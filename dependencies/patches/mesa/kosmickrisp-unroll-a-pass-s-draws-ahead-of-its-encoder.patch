@@ -1,0 +1,918 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:22:52 +0900
+Subject: [PATCH] kosmickrisp: unroll a pass's draws ahead of its encoder
+
+Metal has no primitive restart for lists, no triangle fan, no 8-bit
+indices and no last provoking vertex, so such draws are rewritten by a
+compute dispatch that unrolls their indices. Encoding it where the draw
+is recorded ends the render pass at every draw: a frame of hundreds of
+such draws runs as hundreds of load and store passes.
+
+Record the unrolls of the eligible draws, indexed or not, and encode
+them when the Metal command buffer that holds the pass ends, into a
+command buffer of their own placed ahead of it. That needs that nothing
+in the buffer wrote what they read: it has had no compute encoder, and
+no barrier since its first encoder lets an index or indirect read see
+earlier writes. It also needs that no draw in the buffer reads geometry
+heap data placed before it: the unrolls reset the heap, and would run
+between that draw and what it reads. Otherwise the pass splits the
+command buffer, once it has recorded enough unrolls since it began or
+last split to repay the command storage a split takes, and a bounded
+number of times per recording. Short of that the unrolls stay in order.
+
+A render encoder Metal refuses now fails the recording: the split starts
+the pass again on a new command buffer, and the draws of a pass with no
+encoder were dropped in silence.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 275 +++++++++++++++---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  97 +++++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 141 ++++++++-
+ src/kosmickrisp/vulkan/kk_queue.c             |  20 +-
+ .../tests/test_command_buffer_consolidation.c |   2 +-
+ .../vulkan/tests/test_commit_accounting.m     |  14 +-
+ 6 files changed, 471 insertions(+), 78 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index f54689ce41c20054c2d5b3e8759127477eca41e8..228d587bf8c601868016a896704e527e58ece67a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -94,18 +94,129 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    kk_cmd_release_heaps(cmd);
+ }
+ 
++static void
++kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
++{
++   /* Since there are many Metal command buffers and encoders for each Vulkan
++    * command buffer, we need to copy debug state from Vulkan to Metal when
++    * new Metal objects are created. */
++   if (cmd->vk.base.object_name)
++      mtl_encoder_set_label(encoder, cmd->vk.base.object_name);
++
++   util_dynarray_foreach(&cmd->vk.labels, VkDebugUtilsLabelEXT, label)
++      mtl_encoder_push_debug_group(encoder, label->pLabelName);
++}
++
++/* Puts an ended command buffer ahead of current, which is the last of the
++ * recording's. The caller has made room for it in extras. */
++static void
++kk_cmd_buffer_insert_before_current(struct kk_cmd_buffer *cmd,
++                                    mtl_command_buffer *buffer)
++{
++   struct kk_metal_extra item = {.cmd_buf = buffer, .ordered = false};
++   const unsigned count =
++      util_dynarray_num_elements(&cmd->metal.extras, struct kk_metal_extra);
++
++   if (count == 0u) {
++      /* current is the primary, which follows as the first of extras. */
++      const struct kk_metal_extra moved = {
++         .cmd_buf = cmd->metal.cmd_buf,
++         .ordered = cmd->metal.primary_ordered,
++      };
++      util_dynarray_append(&cmd->metal.extras, moved);
++      cmd->metal.cmd_buf = buffer;
++      cmd->metal.primary_ordered = false;
++   } else {
++      struct kk_metal_extra *last = util_dynarray_element(
++         &cmd->metal.extras, struct kk_metal_extra, count - 1u);
++      const struct kk_metal_extra moved = *last;
++      *last = item;
++      util_dynarray_append(&cmd->metal.extras, moved);
++   }
++}
++
++/* Encodes the group of compute recorded for current into a command buffer of
++ * its own, which goes ahead of current. current must have ended: the
++ * allocator takes one open command buffer at a time. Fails the recording when
++ * Metal or memory refuses. */
++static void
++kk_cmd_buffer_encode_pre_render(struct kk_cmd_buffer *cmd)
++{
++   struct util_dynarray *dispatches = &cmd->metal.pre_render.dispatches;
++
++   if (dispatches->size == 0u)
++      return;
++   if (vk_command_buffer_has_error(&cmd->vk))
++      goto out;
++
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++   mtl_command_buffer *buffer = kk_cmd_pool_get_cmd_buf(pool);
++   if (buffer == NULL ||
++       !util_dynarray_ensure_cap(&cmd->metal.extras,
++                                 cmd->metal.extras.size +
++                                    sizeof(struct kk_metal_extra))) {
++      if (buffer)
++         kk_cmd_pool_return_cmd_buf(pool, buffer);
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      goto out;
++   }
++
++   if (cmd->vk.base.object_name)
++      mtl_command_buffer_set_label(buffer, cmd->vk.base.object_name);
++   mtl_begin_command_buffer(buffer, cmd->metal.allocator);
++
++   mtl_compute_encoder *encoder = mtl_new_compute_command_encoder(buffer);
++   if (encoder == NULL) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   } else {
++      mtl_compute_set_argument_table(encoder, cmd->argument_table);
++      kk_encoder_update_debug(cmd, encoder);
++
++      util_dynarray_foreach(dispatches, struct kk_pre_render_dispatch, d) {
++         mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                          MTL_STAGE_DISPATCH);
++         mtl_set_address(cmd->argument_table, d->data, 0u);
++         mtl_compute_set_pipeline_state(encoder, d->pipeline);
++         mtl_dispatch_threads(encoder, d->grid, d->local_size);
++         mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
++                                          MTL_STAGE_DISPATCH);
++      }
++
++      /* The pass that draws from what these wrote runs after them. */
++      mtl_barrier_after_stages(encoder, MTL_STAGE_ALL, MTL_STAGE_ALL);
++      mtl_end_encoding(encoder);
++      mtl_release(encoder);
++
++      /* Rebind the existing root. */
++      mtl_set_address(cmd->argument_table, cmd->state.root_addr, 0u);
++   }
++
++   /* The recording owns it from here, whether or not its encoder was made. */
++   mtl_end_command_buffer(buffer);
++   kk_cmd_buffer_insert_before_current(cmd, buffer);
++
++out:
++   util_dynarray_clear(dispatches);
++   cmd->metal.pre_render.heap = NULL;
++   cmd->metal.pre_render.heap_demand_B = 0u;
++}
++
+ /* Ends Metal command buffer recording. The allocator stays with the recording
+  * until its commit takes it over, because the GPU reads the storage the
+- * commands were encoded into. */
++ * commands were encoded into. A recording that is being discarded needs no
++ * compute encoded. */
+ static void
+-end_recording(struct kk_cmd_buffer *cmd)
++end_recording(struct kk_cmd_buffer *cmd, bool discard)
+ {
+    if (cmd->vk.state != MESA_VK_COMMAND_BUFFER_STATE_RECORDING)
+       return;
+ 
+    cs_end(cmd);
+-   if (cmd->metal.begun)
++   if (cmd->metal.begun) {
+       mtl_end_command_buffer(cmd->metal.current);
++      if (!discard)
++         kk_cmd_buffer_encode_pre_render(cmd);
++   }
+ }
+ 
+ /* Gives back what a recording that was never committed still holds. A commit
+@@ -125,9 +236,15 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+       mtl_release(cmd->metal.cmd_buf);
+       cmd->metal.cmd_buf = NULL;
+    }
+-   util_dynarray_foreach(&cmd->metal.extras, mtl_command_buffer *, extra)
+-      mtl_release(*extra);
++   util_dynarray_foreach(&cmd->metal.extras, struct kk_metal_extra, extra)
++      mtl_release(extra->cmd_buf);
+    util_dynarray_clear(&cmd->metal.extras);
++   util_dynarray_clear(&cmd->metal.pre_render.dispatches);
++   cmd->metal.pre_render.capture = false;
++   cmd->metal.pre_render.splits = 0u;
++   cmd->metal.pre_render.pass_unrolls = 0u;
++   cmd->metal.pre_render.heap = NULL;
++   cmd->metal.pre_render.heap_demand_B = 0u;
+    if (cmd->metal.allocator) {
+       kk_command_allocator_cache_give(dev->allocator_cache,
+                                       cmd->metal.allocator);
+@@ -136,6 +253,9 @@ release_uncommitted_metal(struct kk_cmd_buffer *cmd)
+    cmd->metal.current = NULL;
+    cmd->metal.begun = false;
+    cmd->metal.current_has_encoder = false;
++   cmd->metal.current_has_compute = false;
++   cmd->metal.current_input_barrier = false;
++   cmd->metal.current_reads_heap = false;
+    cmd->metal.primary_ordered = false;
+ 
+    kk_commit_unref(cmd->last_submission);
+@@ -195,9 +315,10 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+       mtl_release(cmd->drawable);
+ 
+    /* Ensure closed command buffer for safe returns to pool */
+-   end_recording(cmd);
++   end_recording(cmd, true);
+    release_uncommitted_metal(cmd);
+    util_dynarray_fini(&cmd->metal.extras);
++   util_dynarray_fini(&cmd->metal.pre_render.dispatches);
+ 
+    mtl_release(cmd->argument_table);
+ 
+@@ -247,6 +368,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+       goto alloc_fail;
+ 
+    cmd->metal.extras = UTIL_DYNARRAY_INIT;
++   cmd->metal.pre_render.dispatches = UTIL_DYNARRAY_INIT;
+    cmd->ts_resolves = UTIL_DYNARRAY_INIT;
+    cmd->statistics_ends = UTIL_DYNARRAY_INIT;
+    cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
+@@ -297,7 +419,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
+    /* Ensure closed command buffer so we can start it again */
+-   end_recording(cmd);
++   end_recording(cmd, true);
+    release_uncommitted_metal(cmd);
+    kk_cmd_release_resources(dev, cmd);
+ 
+@@ -349,22 +471,56 @@ kk_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
+-   end_recording(cmd);
++   end_recording(cmd, false);
+ 
+    return vk_command_buffer_end(&cmd->vk);
+ }
+ 
+-static void
+-kk_encoder_update_debug(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
++/* Ends current, encodes the compute recorded for it ahead of it, and makes a
++ * new command buffer on the same allocator current, ordered behind the
++ * committed work when asked. Returns false, with the recording failed, when
++ * Metal or memory refuses. */
++static bool
++kk_cmd_buffer_new_part(struct kk_cmd_buffer *cmd, bool ordered)
+ {
+-   /* Since there are many Metal command buffers and encoders for each Vulkan
+-    * command buffer, we need to copy debug state from Vulkan to Metal when
+-    * new Metal objects are created. */
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++   mtl_command_buffer *next = kk_cmd_pool_get_cmd_buf(pool);
++   /* Room for the new one and for the compute that goes ahead of current. */
++   if (next == NULL ||
++       !util_dynarray_ensure_cap(&cmd->metal.extras,
++                                 cmd->metal.extras.size +
++                                    2u * sizeof(struct kk_metal_extra))) {
++      if (next)
++         kk_cmd_pool_return_cmd_buf(pool, next);
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      return false;
++   }
++
++   mtl_end_command_buffer(cmd->metal.current);
++   kk_cmd_buffer_encode_pre_render(cmd);
++
+    if (cmd->vk.base.object_name)
+-      mtl_encoder_set_label(encoder, cmd->vk.base.object_name);
++      mtl_command_buffer_set_label(next, cmd->vk.base.object_name);
++   mtl_begin_command_buffer(next, cmd->metal.allocator);
++   const struct kk_metal_extra extra = {.cmd_buf = next, .ordered = ordered};
++   util_dynarray_append(&cmd->metal.extras, extra);
++   cmd->metal.current = next;
++   cmd->metal.current_has_encoder = false;
++   cmd->metal.current_has_compute = false;
++   cmd->metal.current_input_barrier = false;
++   cmd->metal.current_reads_heap = false;
++   return !vk_command_buffer_has_error(&cmd->vk);
++}
+ 
+-   util_dynarray_foreach(&cmd->vk.labels, VkDebugUtilsLabelEXT, label)
+-      mtl_encoder_push_debug_group(encoder, label->pLabelName);
++bool
++kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd)
++{
++   assert(cmd->metal.render == NULL && cmd->metal.compute == NULL);
++   if (!kk_cmd_buffer_new_part(cmd, false))
++      return false;
++   cmd->metal.pre_render.splits++;
++   cmd->metal.pre_render.pass_unrolls = 0u;
++   return true;
+ }
+ 
+ /* KK_WORKAROUND_21: makes `current` a Metal command buffer the queue starts
+@@ -383,26 +539,7 @@ kk_cmd_buffer_begin_ordered(struct kk_cmd_buffer *cmd)
+       return true;
+    }
+ 
+-   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+-   mtl_command_buffer *extra = kk_cmd_pool_get_cmd_buf(pool);
+-   mtl_command_buffer **slot =
+-      extra ? util_dynarray_grow(&cmd->metal.extras, mtl_command_buffer *, 1)
+-            : NULL;
+-   if (!slot) {
+-      if (extra)
+-         kk_cmd_pool_return_cmd_buf(pool, extra);
+-      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+-      return false;
+-   }
+-
+-   mtl_end_command_buffer(cmd->metal.current);
+-   if (cmd->vk.base.object_name)
+-      mtl_command_buffer_set_label(extra, cmd->vk.base.object_name);
+-   mtl_begin_command_buffer(extra, cmd->metal.allocator);
+-   *slot = extra;
+-   cmd->metal.current = extra;
+-   cmd->metal.current_has_encoder = false;
+-   return true;
++   return kk_cmd_buffer_new_part(cmd, true);
+ }
+ 
+ void
+@@ -425,7 +562,11 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+ 
+    cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
+       cmd->metal.current, state->render_pass_descriptor);
+-   cmd->metal.current_has_encoder = true;
++   /* Metal may refuse an encoder, and the pass's draws are lost without one:
++    * the recording fails. What follows is sent to no encoder. */
++   if (cmd->metal.render == NULL)
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   cmd->metal.current_has_encoder |= cmd->metal.render != NULL;
+    cmd->render_draws = 0;
+    cmd->post_render_timestamps_latched = false;
+ 
+@@ -518,6 +659,7 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+       mtl_compute_encoder *compute =
+          mtl_new_compute_command_encoder(cmd->metal.current);
+       cmd->metal.current_has_encoder |= compute != NULL;
++      cmd->metal.current_has_compute |= compute != NULL;
+       if (compute == NULL) {
+          /* Metal may refuse an encoder, and work recorded without one is
+           * lost: the recording fails, which is also what keeps a timestamp
+@@ -621,6 +763,7 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+       mtl_compute_encoder *publish =
+          mtl_new_compute_command_encoder(cmd->metal.current);
+       cmd->metal.current_has_encoder |= publish != NULL;
++      cmd->metal.current_has_compute |= publish != NULL;
+       if (!publish) {
+          vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+       } else {
+@@ -814,12 +957,38 @@ kk_cmd_resolve_address(struct kk_cmd_buffer *cmd, VkDeviceAddressRangeKHR range,
+    return false;
+ }
+ 
++/* Whether the dependency lets an index or indirect read see earlier writes,
++ * which compute that runs ahead of current would not run after. */
++static bool
++kk_dependency_exposes_draw_inputs(const VkDependencyInfo *dep)
++{
++   VkAccessFlags2 dst = 0;
++   for (uint32_t i = 0; i < dep->memoryBarrierCount; i++)
++      dst |= dep->pMemoryBarriers[i].dstAccessMask;
++   for (uint32_t i = 0; i < dep->bufferMemoryBarrierCount; i++)
++      dst |= dep->pBufferMemoryBarriers[i].dstAccessMask;
++   const VkMemoryRangeBarriersInfoKHR *ranges =
++      vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
++   if (ranges != NULL) {
++      for (uint32_t i = 0; i < ranges->memoryRangeBarrierCount; i++)
++         dst |= ranges->pMemoryRangeBarriers[i].dstAccessMask;
++   }
++
++   return dst & (VK_ACCESS_2_INDEX_READ_BIT |
++                 VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
++                 VK_ACCESS_2_MEMORY_READ_BIT);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
+                        const VkDependencyInfo *pDependencyInfo)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+ 
++   if (cmd->metal.current_has_encoder &&
++       kk_dependency_exposes_draw_inputs(pDependencyInfo))
++      cmd->metal.current_input_barrier = true;
++
+    /* TODO_KOSMICKRISP Lighten barriers according to the actual requested
+     * barrier. To take advantage of this we need to remove the chaining of
+     * encoders. */
+@@ -1165,6 +1334,32 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
+ 
++   struct mtl_size local_size = {
++      .x = prog->info.workgroup_size[0],
++      .y = prog->info.workgroup_size[1],
++      .z = prog->info.workgroup_size[2],
++   };
++
++   if (cmd->metal.pre_render.capture) {
++      assert(grid.mode == KK_GRID_DIRECT);
++      struct kk_ptr args = kk_pool_upload(cmd, data, data_size, 8u);
++      if (unlikely(!args.gpu))
++         return;
++      struct kk_pre_render_dispatch *dispatch = util_dynarray_grow(
++         &cmd->metal.pre_render.dispatches, struct kk_pre_render_dispatch, 1);
++      if (dispatch == NULL) {
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++         return;
++      }
++      *dispatch = (struct kk_pre_render_dispatch){
++         .pipeline = prog->pipeline,
++         .data = args.gpu,
++         .grid = grid.size,
++         .local_size = local_size,
++      };
++      return;
++   }
++
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
+    if (!encoder)
+       return;
+@@ -1178,12 +1373,6 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+    mtl_set_address(cmd->argument_table, data_gpu.gpu, 0u);
+    mtl_compute_set_pipeline_state(encoder, prog->pipeline);
+ 
+-   struct mtl_size local_size = {
+-      .x = prog->info.workgroup_size[0],
+-      .y = prog->info.workgroup_size[1],
+-      .z = prog->info.workgroup_size[2],
+-   };
+-
+    if (grid.mode == KK_GRID_DIRECT)
+       mtl_dispatch_threads(encoder, grid.size, local_size);
+    else
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index c3652ac94cd5d978f5b109a79b83bf0c392c2979..e1fabf10785b1f115e60f30ead2f569b7f18a738 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -365,6 +365,36 @@ struct kk_ts_stage_entry {
+    uint32_t draws;
+ };
+ 
++/* A command buffer of a recording that follows its primary. */
++struct kk_metal_extra {
++   mtl_command_buffer *cmd_buf;
++   /* The queue orders it behind everything committed before
++    * (KK_WORKAROUND_21). */
++   bool ordered;
++};
++
++/* A compute dispatch a render pass launches before its render encoder. */
++struct kk_pre_render_dispatch {
++   mtl_compute_pipeline_state *pipeline;
++   /* GPU address of the kernel's arguments. */
++   uint64_t data;
++   struct mtl_size grid;
++   struct mtl_size local_size;
++};
++
++/* A split is a new command buffer on the recording's allocator, made to put a
++ * pass's compute ahead of its render encoder when what precedes the encoder
++ * could have written what the compute reads. A command buffer's first render
++ * encoder costs a few MiB of command storage until the submission completes,
++ * about what two dozen launches that end a pass cost, so a pass splits only
++ * once it has recorded that many unrolls since it began or last split:
++ * a recording then never holds more than about twice what ending the pass at
++ * each would. A recording splits a bounded number of times. Short of the first
++ * bound or past the second the compute stays in order, each launch ending the
++ * pass. */
++#define KK_PRE_RENDER_SPLIT_AFTER 24u
++#define KK_PRE_RENDER_MAX_SPLITS 8u
++
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+@@ -373,12 +403,18 @@ struct kk_cmd_buffer {
+     * allocator, cmd_buf and extras are empty and begun is false, and the next
+     * recording opens a new Metal command buffer.
+     *
+-    * Everything records into one Metal command buffer on one allocator, but
+-    * for a layered or multiview render encoder (KK_WORKAROUND_21), which
+-    * begins a command buffer of its own: the primary if it has no encoder yet,
+-    * else the next of extras. Command buffers run in that order, the primary
+-    * first, and each one that begins such an encoder is committed on its own,
+-    * behind a queue wait. */
++    * Everything records into command buffers on one allocator. Command buffers
++    * run in the order of the primary and then extras, and only one is open at
++    * a time. A recording has one, but for:
++    *
++    *  - a layered or multiview render encoder (KK_WORKAROUND_21), which begins
++    *    a command buffer of its own: the primary if it has no encoder yet,
++    *    else the next of extras, committed behind a queue wait;
++    *  - the compute a render pass launches before its render encoder for the
++    *    unrolls of its direct draws (pre_render): it gets a command buffer of
++    *    its own, placed before the one that holds the pass, which is split off
++    *    first when something in it could have written what the compute
++    *    reads. */
+    struct {
+       mtl_command_allocator *allocator;
+       /* The primary Metal command buffer. Only open, commit, reset and
+@@ -391,13 +427,40 @@ struct kk_cmd_buffer {
+       /* Whether current has had an encoder opened on it. */
+       bool current_has_encoder;
+       /* The primary begins a layered or multiview encoder, so the queue
+-       * orders it behind everything committed before. Every extra does. */
++       * orders it behind everything committed before. An extra says so for
++       * itself: one begun for such an encoder does, one split off or added
++       * for pre-render compute does not. */
+       bool primary_ordered;
+-      /* The command buffers after the primary (mtl_command_buffer *), owned
++      /* The command buffers after the primary (struct kk_metal_extra), owned
+        * until a commit takes them. */
+       struct util_dynarray extras;
+       mtl_render_encoder *render;
+       mtl_compute_encoder *compute;
++      /* Whether current has had a compute encoder, and whether a barrier since
++       * its first encoder lets an index or indirect read see earlier writes:
++       * with either, compute recorded now cannot run ahead of current. */
++      bool current_has_compute;
++      bool current_input_barrier;
++      /* Whether current holds a render draw that reads geometry heap data
++       * other than what the pre_render waiting to go ahead of current writes.
++       * Compute recorded now resets the heap, so it cannot run ahead of
++       * current either. */
++      bool current_reads_heap;
++      struct {
++         /* struct kk_pre_render_dispatch, recorded for current and encoded
++          * ahead of it when it ends. */
++         struct util_dynarray dispatches;
++         /* kk_dispatch_precomp records into dispatches instead of encoding. */
++         bool capture;
++         /* The splits this recording has made (KK_PRE_RENDER_MAX_SPLITS). */
++         uint32_t splits;
++         /* The unrolls the render pass has recorded since it began or last
++          * split (KK_PRE_RENDER_SPLIT_AFTER). */
++         uint32_t pass_unrolls;
++         /* The geometry heap segment the dispatches reserve from. */
++         struct kk_geometry_heap *heap;
++         uint64_t heap_demand_B;
++      } pre_render;
+    } metal;
+    /* The most recent commit of this command buffer, which a replay waits for
+     * (the commit record is reference counted). */
+@@ -464,6 +527,9 @@ struct kk_cmd_buffer {
+     * heap_demand_B is what the segment's draws are known to reserve. */
+    struct kk_geometry_heap *heap;
+    bool heap_in_segment;
++   /* Whether a stage of the draw being recorded has taken the heap's address,
++    * which kk_heap() alone hands out. */
++   bool draw_takes_heap;
+    uint64_t heap_demand_B;
+    /* Every geometry heap this recording reserved from. Each holds a
+     * reference until the recording is reset, re-recorded or freed. */
+@@ -521,6 +587,21 @@ void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
+                                             uint32_t count);
+ mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
+ void cs_end(struct kk_cmd_buffer *cmd);
++
++/* Whether compute recorded now may run ahead of current: nothing in it could
++ * have written what the compute reads, and no draw in it still has to read the
++ * geometry heap, which the compute resets. */
++static inline bool
++kk_cmd_buffer_pre_render_is_free(const struct kk_cmd_buffer *cmd)
++{
++   return !cmd->metal.current_has_compute &&
++          !cmd->metal.current_input_barrier && !cmd->metal.current_reads_heap;
++}
++
++/* Ends current and makes a new command buffer current, so that compute recorded
++ * now may run ahead of it. The caller has ended any encoder. Returns false,
++ * with the recording failed, when Metal or memory refuses. */
++bool kk_cmd_buffer_pre_render_split(struct kk_cmd_buffer *cmd);
+ uint32_t kk_cmd_timestamp_compute_slot(struct kk_cmd_buffer *cmd,
+                                        mtl_counter_heap *heap,
+                                        uint32_t heap_size);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index dcb973f803f23439c9a30a394d30582d685b36a1..18db05ff797139100c4f62c2f3c168de36d44016 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -418,6 +418,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    struct kk_rendering_state *render = &cmd->state.gfx.render;
+ 
+    memset(render, 0, sizeof(*render));
++   cmd->metal.pre_render.pass_unrolls = 0u;
+    cmd->state.gfx.vertex_amplification_count = 0u;
+ 
+    render->flags = pRenderingInfo->flags;
+@@ -1272,7 +1273,7 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+  * bound, and 130 quad patches at level 64 already need 17.2 MB. So the heap
+  * grows, at least doubling, up to a cap:
+  *
+- * - A direct draw whose reservations the host can bound, the restart unroll
++ * - A direct draw whose reservations the host can bound, the unroll
+  *   and tessellation at the largest level its TCS can write, grows it before
+  *   it is recorded and renders on its first submission. A bound past the cap
+  *   grows the heap to the cap, and the GPU reports the rest.
+@@ -1751,6 +1752,7 @@ kk_heap(struct kk_cmd_buffer *cmd)
+    if (!cmd->heap_in_segment && !kk_heap_prepare(cmd, 0))
+       return 0;
+ 
++   cmd->draw_takes_heap = true;
+    return cmd->heap->bo->gpu;
+ }
+ 
+@@ -4213,7 +4215,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    return draw;
+ }
+ 
+-/* The most a direct draw's restart unroll reserves in one segment: the bound
++/* The most a direct draw's unroll reserves in one segment: the bound
+  * poly_setup_unroll_for_draw() reserves for each of its draws, as if none had
+  * a restart, summed over the entries or, when each is unrolled in a segment of
+  * its own, for the largest one. */
+@@ -4287,17 +4289,103 @@ kk_tess_heap_bound(struct kk_cmd_buffer *cmd, const struct kk_draw_data *draw)
+           align64(patches * points * 8u, 16);
+ }
+ 
++/* Whether the draw's unroll may run ahead of its pass's render encoder: a
++ * direct draw, indexed or not, that Metal cannot draw as it is, whose heap
++ * reservation the CPU can bound, fed to the rasterizer by its vertex shader
++ * alone, outside a layered or multiview pass and with no predicate and no
++ * pipeline statistics, whose compute stays in order with the pass. */
++static bool
++kk_draw_unrolls_before_pass(struct kk_cmd_buffer *cmd,
++                            struct kk_draw_command *data,
++                            const struct kk_draw_emulation *emulation)
++{
++   const struct kk_rendering_state *render = &cmd->state.gfx.render;
++
++   return !data->indirect && data->predicate_count == 0u &&
++          render->view_mask == 0u && render->layer_count <= 1u &&
++          !cmd->state.gfx.descriptors.root.pipeline_stats_flags &&
++          !emulation->tess && !emulation->geometry &&
++          !emulation->transform_feedback && !emulation->line_raster &&
++          !emulation->line_materialize && !emulation->polygon_points &&
++          requires_unroll(cmd, data, emulation);
++}
++
++/* Whether the draw, which reserves at most bound_B of the geometry heap, may
++ * run its unroll ahead of current, whose command buffer then holds the pass's
++ * draws from it. It may when nothing in current could have written what it
++ * reads and the dispatches already ahead of current leave it room on their
++ * heap. Otherwise the pass, once it has recorded enough unrolls since its last
++ * split to repay a new command buffer, splits current: an open render encoder
++ * ends, and the draws that follow are recorded in one that starts in the new
++ * buffer. Returns false for a draw that must unroll in order, or when the split
++ * is refused. */
++static bool
++kk_pre_render_begin(struct kk_cmd_buffer *cmd, uint64_t bound_B)
++{
++   const bool many =
++      cmd->metal.pre_render.pass_unrolls++ >= KK_PRE_RENDER_SPLIT_AFTER;
++
++   if (!kk_cmd_buffer_open(cmd))
++      return false;
++
++   if (kk_cmd_buffer_pre_render_is_free(cmd)) {
++      const struct kk_geometry_heap *heap = cmd->metal.pre_render.heap;
++      if (heap == NULL ||
++          cmd->metal.pre_render.heap_demand_B + bound_B < heap->usable_B)
++         return true;
++   }
++
++   if (!many || cmd->metal.pre_render.splits >= KK_PRE_RENDER_MAX_SPLITS)
++      return false;
++
++   if (cmd->metal.render != NULL) {
++      kk_apply_attachment_store_ops(cmd, true);
++      cs_end(cmd);
++      kk_cmd_buffer_dirty_all_gfx(cmd);
++      cmd->state.gfx.need_to_start_render_pass = true;
++   } else {
++      cs_end(cmd);
++   }
++
++   return kk_cmd_buffer_pre_render_split(cmd);
++}
++
++/* Records the heap reservation and the unroll of a draw into the dispatches
++ * that run ahead of current. They share one heap segment, reset once by their
++ * first dispatch, which the encoder restarts of the passes they feed do not
++ * end: whatever else reserves from the heap starts a segment of its own. */
++static bool
++kk_unroll_before_pass(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
++                      uint64_t bound_B, bool rotate, bool discard_adjacency)
++{
++   struct kk_geometry_heap *heap = cmd->metal.pre_render.heap;
++
++   cmd->heap_in_segment = heap != NULL;
++   if (heap != NULL) {
++      cmd->heap = heap;
++      cmd->heap_demand_B = cmd->metal.pre_render.heap_demand_B;
++   }
++
++   cmd->metal.pre_render.capture = true;
++   const bool recorded =
++      kk_heap_prepare(cmd, bound_B) &&
++      kk_unroll_geometry(cmd, data, rotate, discard_adjacency);
++   cmd->metal.pre_render.capture = false;
++
++   if (cmd->heap_in_segment) {
++      cmd->metal.pre_render.heap = cmd->heap;
++      cmd->metal.pre_render.heap_demand_B = cmd->heap_demand_B;
++   }
++   cmd->heap_in_segment = false;
++   return recorded;
++}
++
+ /* Records the draw once its state is flushed. */
+ static void
+ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+-                const struct kk_draw_emulation *emulation)
++                const struct kk_draw_emulation *emulation, bool pre_render)
+ {
+-   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+-
+-   data->restart = dyn->ia.primitive_restart_enable;
+-   data->restart_index = dyn->ia.primitive_restart_index;
+-   data->flatshade_first =
+-      dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
++   cmd->draw_takes_heap = false;
+ 
+    /* Convert to indirect and process predicates. Skip draw if we fail. */
+    if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
+@@ -4352,8 +4440,18 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    }
+    const uint64_t unroll_bound_B =
+       unroll ? kk_unroll_heap_bound(data, discard_adjacency, unroll_each) : 0u;
+-   if (unroll_each) {
+-      /* The loop below unrolls from the indirect form of the entries. */
++   const bool unrolled_ahead =
++      pre_render && kk_pre_render_begin(cmd, unroll_bound_B);
++   /* The command buffer the unroll goes ahead of. */
++   const mtl_command_buffer *const unrolled_before =
++      unrolled_ahead ? cmd->metal.current : NULL;
++   if (unrolled_ahead) {
++      if (!kk_unroll_before_pass(cmd, data, unroll_bound_B,
++                                 rewrite_direct_provoking, discard_adjacency))
++         return;
++   } else if (unroll_each) {
++      /* The loop below unrolls from the indirect form of the entries. A draw
++       * with an emulated stage never unrolls ahead of the pass. */
+       if (!kk_convert_to_indirect_draw(cmd, data))
+          return;
+    } else {
+@@ -4473,6 +4571,12 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+          kk_flush_gfx_state(cmd);
+ 
+       kk_dispatch_draw(cmd, draw_data);
++
++      /* Only a draw whose unroll still waits to go ahead of current is safe
++       * from the heap reset of a later one. The flush above may have started
++       * the encoder in a new command buffer, after the unroll was placed. */
++      if (cmd->draw_takes_heap && cmd->metal.current != unrolled_before)
++         cmd->metal.current_reads_heap = true;
+    }
+ }
+ 
+@@ -4492,6 +4596,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    kk_cmd_select_line_raster_variant(cmd);
+    data->upload_mask = build_per_draw_upload_mask(cmd);
+ 
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++   data->restart = dyn->ia.primitive_restart_enable;
++   data->restart_index = dyn->ia.primitive_restart_index;
++   data->flatshade_first =
++      dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
++
+    /* The state of a draw that runs compute before its render draw is flushed
+     * to no encoder for that compute to read: the encoder that starts after the
+     * compute marks all of it dirty and receives it again before the render
+@@ -4503,10 +4614,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+       .render_encoder_open = cmd->metal.render != NULL,
+       .emulation = &emulation,
+    };
+-   gfx->launch_before_encoder = kk_draw_launches_before_encoder(&launch);
++   /* A draw that may run its unroll ahead of the pass's encoder, in order or
++    * not, starts that encoder once the compute is recorded, too. */
++   const bool pre_render = kk_draw_unrolls_before_pass(cmd, data, &emulation);
++   gfx->launch_before_encoder =
++      kk_draw_launches_before_encoder(&launch) || pre_render;
+    kk_flush_gfx_state(cmd);
+ 
+-   kk_draw_flushed(cmd, data, &emulation);
++   kk_draw_flushed(cmd, data, &emulation, pre_render);
+    gfx->launch_before_encoder = false;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 3fb873965e201f5677546135701b1044d04f522e..09437e4f52db91c97aa58c7413b6bc2170ecf333 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -745,12 +745,14 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    if (!recording->metal.begun)
+       return VK_SUCCESS;
+ 
+-   mtl_command_buffer **extras = util_dynarray_begin(&recording->metal.extras);
++   const struct kk_metal_extra *extras =
++      util_dynarray_begin(&recording->metal.extras);
+    const uint32_t extra_count = util_dynarray_num_elements(
+-      &recording->metal.extras, mtl_command_buffer *);
++      &recording->metal.extras, struct kk_metal_extra);
+    const uint32_t part_count = 1u + extra_count;
+-   const uint32_t ordered_count =
+-      extra_count + (recording->metal.primary_ordered ? 1u : 0u);
++   uint32_t ordered_count = recording->metal.primary_ordered ? 1u : 0u;
++   for (uint32_t i = 0u; i < extra_count; ++i)
++      ordered_count += extras[i].ordered;
+ 
+    struct kk_commit *commit =
+       calloc(1, sizeof(*commit) + part_count * sizeof(commit->parts[0]));
+@@ -790,8 +792,10 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    for (uint32_t p = 0u; p < part_count; ++p) {
+       struct kk_commit_part *part = &commit->parts[p];
+       part->commit = commit;
+-      part->cmd_buf = p == 0u ? recording->metal.cmd_buf : extras[p - 1u];
+-      part->ordered = p == 0u ? recording->metal.primary_ordered : true;
++      part->cmd_buf =
++         p == 0u ? recording->metal.cmd_buf : extras[p - 1u].cmd_buf;
++      part->ordered = p == 0u ? recording->metal.primary_ordered
++                              : extras[p - 1u].ordered;
+    }
+ 
+    recording->metal.allocator = NULL;
+@@ -800,7 +804,11 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    recording->metal.current = NULL;
+    recording->metal.begun = false;
+    recording->metal.current_has_encoder = false;
++   recording->metal.current_has_compute = false;
++   recording->metal.current_input_barrier = false;
++   recording->metal.current_reads_heap = false;
+    recording->metal.primary_ordered = false;
++   recording->metal.pre_render.splits = 0u;
+ 
+    /* The previous submission of this command buffer is done with, or a replay
+     * would not have been recorded (see kk_wait_for_last_submission). */
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
+index 204050ede7da816008dddac51ce97207fc233662..6682f6e3cf9b65ad368c17a33557a0afcc8e58d5 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
++++ b/src/kosmickrisp/vulkan/tests/test_command_buffer_consolidation.c
+@@ -94,7 +94,7 @@ metal_command_buffers(VkCommandBuffer commands)
+    struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(commands);
+    return cmd->metal.begun
+              ? 1u + util_dynarray_num_elements(&cmd->metal.extras,
+-                                               mtl_command_buffer *)
++                                               struct kk_metal_extra)
+              : 0u;
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+index 3119210e1290529c6cefd8d8bc705b94a969ccb5..da21e79f6334836f25515898a9b2b069b80d5509 100644
+--- a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
++++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+@@ -668,7 +668,7 @@ - (CFTimeInterval)GPUEndTime
+       layered_record(&scene, &scene.rendering, false, 3, false);
+       CHECK(cmd->metal.primary_ordered);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 2);
++                                       struct kk_metal_extra) == 2);
+       CHECK(live_objects(created_buffers) == 3);
+       layered_submit(&f, 3);
+       CHECK(atomic_load(&call_count) == 9);
+@@ -684,7 +684,7 @@ - (CFTimeInterval)GPUEndTime
+       CHECK(cmd->metal.cmd_buf == NULL && !cmd->metal.begun &&
+             !cmd->metal.primary_ordered && !cmd->metal.current_has_encoder &&
+             util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 0);
++                                       struct kk_metal_extra) == 0);
+       wait_gpu_idle(&f);
+       CHECK(mtl_shared_event_get_signaled_value(order) == 3);
+ 
+@@ -706,7 +706,7 @@ - (CFTimeInterval)GPUEndTime
+       layered_record(&scene, &scene.rendering, true, 1, false);
+       CHECK(!cmd->metal.primary_ordered);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 1);
++                                       struct kk_metal_extra) == 1);
+       layered_submit(&f, 2);
+       CHECK(atomic_load(&call_count) == 4);
+       CHECK(calls[0].kind == CALL_COMMIT && calls[0].count == 1);
+@@ -723,7 +723,7 @@ - (CFTimeInterval)GPUEndTime
+       layered_record(&scene, &scene.multiview, true, 1, false);
+       CHECK(!cmd->metal.primary_ordered);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 1);
++                                       struct kk_metal_extra) == 1);
+       layered_submit(&f, 2);
+       CHECK(atomic_load(&call_count) == 4);
+       CHECK(calls[0].kind == CALL_COMMIT);
+@@ -751,7 +751,7 @@ - (CFTimeInterval)GPUEndTime
+       layered_record(&scene, &scene.rendering, false, 2, true);
+       CHECK(!cmd->metal.primary_ordered);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 2);
++                                       struct kk_metal_extra) == 2);
+       layered_submit(&f, 3);
+       kk_serials(feedback, &last, &reported);
+       CHECK(last == 11);
+@@ -767,11 +767,11 @@ - (CFTimeInterval)GPUEndTime
+        * command buffers its layered passes began. */
+       layered_record(&scene, &scene.rendering, false, 3, false);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 2);
++                                       struct kk_metal_extra) == 2);
+       CHECK(live_objects(created_buffers) == 3);
+       CHECK(vkResetCommandBuffer(f.command, 0) == VK_SUCCESS);
+       CHECK(util_dynarray_num_elements(&cmd->metal.extras,
+-                                       mtl_command_buffer *) == 0);
++                                       struct kk_metal_extra) == 0);
+       wait_released(created_buffers, "Metal command buffers of a reset");
+ 
+       [created_buffers release];

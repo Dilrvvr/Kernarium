@@ -22,8 +22,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import NoReturn
 
-sys.path.insert(
-    0, str(pathlib.Path(__file__).resolve().parents[1] / "fex-tests"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "fex-tests"))
 import fex_config  # noqa: E402
 from pinned_source import manifest_identity, sha256_file, verify_checkout  # noqa: E402
 
@@ -75,10 +74,7 @@ EXACT_NATIVE_OVERRIDE_SOURCES = frozenset(
 # SDM's estimate error is disputed, and the native value replaces it. The
 # remaining K quotients lie within that error.
 ESTIMATE_SOURCES = frozenset(
-    {
-        f"tests/single-instruction-tests/{name}/test.s"
-        for name in ("rcp", "rsqrt")
-    }
+    {f"tests/single-instruction-tests/{name}/test.s" for name in ("rcp", "rsqrt")}
 )
 ESTIMATE_RELATIVE_ERROR = 1.5 * 2.0**-12
 
@@ -86,9 +82,7 @@ ESTIMATE_RELATIVE_ERROR = 1.5 * 2.0**-12
 # where the Intel architecture permits another quiet NaN. Keep every other K
 # trace bit-exact so data movement and integer cases cannot inherit a looser
 # comparison merely because an untouched vector happens to encode a NaN.
-K_NAN_CLASS_SOURCES = (
-    NATIVE_OVERRIDE_SOURCES - EXACT_NATIVE_OVERRIDE_SOURCES
-) | frozenset(
+K_NAN_CLASS_SOURCES = (NATIVE_OVERRIDE_SOURCES - EXACT_NATIVE_OVERRIDE_SOURCES) | frozenset(
     {
         f"tests/single-instruction-tests/{name}/test.s"
         for name in (
@@ -142,6 +136,7 @@ ALLOWED_FEX_FEATURES = frozenset(
         "BMI2",
         "MOVBE",
         "AES",
+        "AES256",
         "PCLMUL",
         "XSAVE",
         "FSGSBASE",
@@ -154,7 +149,12 @@ EXCLUDED_FEX_FEATURES = {
     "SSE4A": "AMD-only extension outside x86-64-v3",
     "EMMI": "obsolete AMD multimedia extension",
     "SHA": "post-AVX2 SHA extension",
-    "AES256": "post-AVX2 vector AES extension",
+    "SHA512": "SHA-512 extension outside the guest profile",
+    "AVX_IFMA": "AVX-IFMA extension outside the guest profile",
+    "AVX_NE_CONVERT": "AVX-NE-CONVERT extension outside the guest profile",
+    "AVX_VNNI_INT8": "AVX-VNNI-INT8 extension outside the guest profile",
+    "AVX_VNNI_INT16": "AVX-VNNI-INT16 extension outside the guest profile",
+    "SERIALIZE": "SERIALIZE extension outside the guest profile",
     "CLZERO": "AMD-only cache-zero extension",
     "RAND": "nondeterministic random-number extension outside v3",
     "AFP": "AMD floating-point extension outside v3",
@@ -235,9 +235,7 @@ EXCLUDED_MNEMONICS = {
     "ljmp": "obsolete far control transfer",
 }
 
-SETUP_MNEMONICS = frozenset(
-    {"mov", "movabs", "lea", "push", "pop", "nop", "cld", "std"}
-)
+SETUP_MNEMONICS = frozenset({"mov", "movabs", "lea", "push", "pop", "nop", "cld", "std"})
 
 
 def fail(message: str) -> NoReturn:
@@ -445,9 +443,7 @@ def parse_disassembly(text: str) -> list[Instruction]:
         mnemonic, form = canonical_form(assembly)
         if not mnemonic:
             continue
-        instructions.append(
-            Instruction(int(match.group(1), 16), mnemonic, assembly, form)
-        )
+        instructions.append(Instruction(int(match.group(1), 16), mnemonic, assembly, form))
     return instructions
 
 
@@ -536,9 +532,7 @@ def parse_integer(expression: str, expected_width: int) -> int | None:
     return int(match.group(1)) % (1 << expected_width)
 
 
-def resolve_pointer(
-    expression: str, instruction_offsets: list[int]
-) -> int | None:
+def resolve_pointer(expression: str, instruction_offsets: list[int]) -> int | None:
     text_match = re.search(
         r"ptr \( symloc \( -1 , 0 , 0 , 0 , 0 \) , 64'(-?\d+) \)",
         expression,
@@ -548,9 +542,7 @@ def resolve_pointer(
         if index < 0 or index >= len(instruction_offsets):
             return None
         return CODE_ADDRESS + instruction_offsets[index]
-    stack_match = re.search(
-        r"ptr \( symloc \( 1 , [^)]*\) , 64'(-?\d+) \)", expression
-    )
+    stack_match = re.search(r"ptr \( symloc \( 1 , [^)]*\) , 64'(-?\d+) \)", expression)
     if stack_match is not None:
         return (STACK_ADDRESS + int(stack_match.group(1))) & ((1 << 64) - 1)
     return None
@@ -687,10 +679,7 @@ def parse_k_states(
             if value is None:
                 value = resolve_pointer(expression, instruction_offsets)
             gprs.append(value)
-        vectors = [
-            parse_integer(values.get(f"YMM{index}", ""), 256)
-            for index in range(16)
-        ]
+        vectors = [parse_integer(values.get(f"YMM{index}", ""), 256) for index in range(16)]
         flags = [parse_integer(values.get(name, ""), 1) for name in FLAG_NAMES]
         states.append(State(rip_index, gprs, vectors, flags))
     for index in range(1, len(states)):
@@ -704,35 +693,35 @@ def parse_k_states(
 
 
 def encode_state(state: State, previous: State | None) -> bytes:
-    gpr_valid = sum(
-        (value is not None) << index for index, value in enumerate(state.gprs)
-    )
-    vector_valid = sum(
-        (value is not None) << index for index, value in enumerate(state.vectors)
-    )
-    flag_valid = sum(
-        (value is not None) << index for index, value in enumerate(state.flags)
-    )
+    gpr_valid = sum((value is not None) << index for index, value in enumerate(state.gprs))
+    vector_valid = sum((value is not None) << index for index, value in enumerate(state.vectors))
+    flag_valid = sum((value is not None) << index for index, value in enumerate(state.flags))
     if previous is None:
         gpr_changed = gpr_valid
         vector_changed = vector_valid
         flag_changed = flag_valid
     else:
         gpr_changed = sum(
-            ((value is not None) and
-             (previous.gprs[index] is None or previous.gprs[index] != value))
+            (
+                (value is not None)
+                and (previous.gprs[index] is None or previous.gprs[index] != value)
+            )
             << index
             for index, value in enumerate(state.gprs)
         )
         vector_changed = sum(
-            ((value is not None) and
-             (previous.vectors[index] is None or previous.vectors[index] != value))
+            (
+                (value is not None)
+                and (previous.vectors[index] is None or previous.vectors[index] != value)
+            )
             << index
             for index, value in enumerate(state.vectors)
         )
         flag_changed = sum(
-            ((value is not None) and
-             (previous.flags[index] is None or previous.flags[index] != value))
+            (
+                (value is not None)
+                and (previous.flags[index] is None or previous.flags[index] != value)
+            )
             << index
             for index, value in enumerate(state.flags)
         )
@@ -778,9 +767,9 @@ def encode_k_payload(states: list[State], instruction_offsets: list[int]) -> byt
 
 def needs_native_trace(program: KProgram) -> bool:
     return (
-        program.formal_states is None or
-        program.relative in NATIVE_OVERRIDE_SOURCES or
-        program.relative in ESTIMATE_SOURCES
+        program.formal_states is None
+        or program.relative in NATIVE_OVERRIDE_SOURCES
+        or program.relative in ESTIMATE_SOURCES
     )
 
 
@@ -798,8 +787,7 @@ def within_estimate(formal: int, native: int) -> bool:
     if (formal ^ native) & 0x8000_0000:
         return False
     exact = single_value(formal)
-    return abs(single_value(native) - exact) <= (
-        ESTIMATE_RELATIVE_ERROR * abs(exact))
+    return abs(single_value(native) - exact) <= (ESTIMATE_RELATIVE_ERROR * abs(exact))
 
 
 def estimate_vector(formal: int, native: int) -> int:
@@ -808,12 +796,10 @@ def estimate_vector(formal: int, native: int) -> int:
         shift = 32 * lane
         formal_lane = (formal >> shift) & 0xFFFF_FFFF
         native_lane = (native >> shift) & 0xFFFF_FFFF
-        both_nan = all(
-            value & 0x7FFF_FFFF > 0x7F80_0000
-            for value in (formal_lane, native_lane)
+        both_nan = all(value & 0x7FFF_FFFF > 0x7F80_0000 for value in (formal_lane, native_lane))
+        chosen = (
+            formal_lane if both_nan or within_estimate(formal_lane, native_lane) else native_lane
         )
-        chosen = formal_lane if both_nan or within_estimate(
-            formal_lane, native_lane) else native_lane
         merged |= chosen << shift
     return merged
 
@@ -825,9 +811,9 @@ def native_request(programs: list[KProgram]) -> bytes:
         control = [
             instruction.assembly
             for instruction in program.instructions
-            if instruction.mnemonic.startswith("j") or
-            instruction.mnemonic.startswith("loop") or
-            instruction.mnemonic in {"call", "ret"}
+            if instruction.mnemonic.startswith("j")
+            or instruction.mnemonic.startswith("loop")
+            or instruction.mnemonic in {"call", "ret"}
         ]
         if control:
             fail(
@@ -850,12 +836,17 @@ def native_request(programs: list[KProgram]) -> bytes:
         records.extend(name)
         records.extend(program.code)
     identity = hashlib.sha256(records).digest()
-    return PACK_MAGIC.replace(b"UMLX86T", b"UMLKREQ") + struct.pack(
-        "<II", 1, len(selected)
-    ) + identity + records
+    return (
+        PACK_MAGIC.replace(b"UMLX86T", b"UMLKREQ")
+        + struct.pack("<II", 1, len(selected))
+        + identity
+        + records
+    )
 
 
-def native_states(path: pathlib.Path, request: bytes) -> tuple[dict[str, list[State]], dict[str, str]]:
+def native_states(
+    path: pathlib.Path, request: bytes
+) -> tuple[dict[str, list[State]], dict[str, str]]:
     data = path.read_bytes()
     cursor = 0
 
@@ -863,7 +854,7 @@ def native_states(path: pathlib.Path, request: bytes) -> tuple[dict[str, list[St
         nonlocal cursor
         if size > len(data) - cursor:
             fail("native K response is truncated")
-        value = data[cursor:cursor + size]
+        value = data[cursor : cursor + size]
         cursor += size
         return value
 
@@ -932,9 +923,7 @@ def disassemble_raw(code: bytes, llvm_mc: str) -> list[Instruction]:
                 mnemonic, form = canonical_form(assembly)
                 if not mnemonic:
                     continue
-                instructions.append(
-                    Instruction(index, mnemonic, assembly, form)
-                )
+                instructions.append(Instruction(index, mnemonic, assembly, form))
             if instructions and instructions[-1].mnemonic == "hlt":
                 return instructions
         candidate = code.find(b"\xf4", candidate + 1)
@@ -976,9 +965,7 @@ def collect_k_programs(
         relative = source.relative_to(source_root).as_posix()
         state_path = source.parent / "Output" / "test.kstate"
         if source.stat().st_size == 0:
-            exclusions.append(
-                Exclusion("k", relative, "upstream test source is empty")
-            )
+            exclusions.append(Exclusion("k", relative, "upstream test source is empty"))
             continue
         try:
             code, instructions, offsets = assemble_program(
@@ -1007,30 +994,24 @@ def collect_k_programs(
             exclusions.append(Exclusion("k", relative, reason))
             continue
         states: list[State] | None = None
-        if (state_path.is_file() and state_path.stat().st_size != 0 and
-                "<regstatequeue>" in state_path.read_text()):
+        if (
+            state_path.is_file()
+            and state_path.stat().st_size != 0
+            and "<regstatequeue>" in state_path.read_text()
+        ):
             state_text = state_path.read_text()
-            next_pc_match = re.search(
-                r"<nextLocPc>\s*64'(\d+)\s*</nextLocPc>", state_text
-            )
-            if (next_pc_match is not None and
-                    int(next_pc_match.group(1)) == len(instructions)):
+            next_pc_match = re.search(r"<nextLocPc>\s*64'(\d+)\s*</nextLocPc>", state_text)
+            if next_pc_match is not None and int(next_pc_match.group(1)) == len(instructions):
                 states = parse_k_states(state_path, instructions, offsets)
                 if len(states) < 2:
                     fail(f"K trace has no retired instruction: {relative}")
-        programs.append(
-            KProgram(source, relative, code, instructions, offsets, states)
-        )
+        programs.append(KProgram(source, relative, code, instructions, offsets, states))
     return programs, exclusions
 
 
-def collect_k_records(
-    programs: list[KProgram], native: dict[str, list[State]]
-) -> list[Record]:
+def collect_k_records(programs: list[KProgram], native: dict[str, list[State]]) -> list[Record]:
     records: list[Record] = []
-    required_native = {
-        program.relative for program in programs if needs_native_trace(program)
-    }
+    required_native = {program.relative for program in programs if needs_native_trace(program)}
     if set(native) != required_native:
         missing = sorted(required_native - set(native))
         unexpected = sorted(set(native) - required_native)
@@ -1079,9 +1060,7 @@ def collect_k_records(
                 for actual, expected in zip(native_trace, states)
             ]
             oracle = "native Intel trace with K validity masks"
-            nan_class_equivalence = (
-                program.relative not in EXACT_NATIVE_OVERRIDE_SOURCES
-            )
+            nan_class_equivalence = program.relative not in EXACT_NATIVE_OVERRIDE_SOURCES
         elif program.relative in ESTIMATE_SOURCES:
             native_trace = native[program.relative]
             if len(native_trace) != len(states) or any(
@@ -1094,8 +1073,7 @@ def collect_k_records(
                     expected.rip_index,
                     expected.gprs,
                     [
-                        estimate_vector(value, actual.vectors[index])
-                        if value is not None else None
+                        estimate_vector(value, actual.vectors[index]) if value is not None else None
                         for index, value in enumerate(expected.vectors)
                     ],
                     expected.flags,
@@ -1154,9 +1132,7 @@ def collect_fex_records(
     for item in metadata.get("tests", []):
         source = str(item["source"])
         if bool(item.get("disabled_upstream", False)):
-            exclusions.append(
-                Exclusion("fex", source, "upstream marks this source unsupported")
-            )
+            exclusions.append(Exclusion("fex", source, "upstream marks this source unsupported"))
             continue
         listed_failure = bool(item.get("known_failure_host", False))
         if listed_failure != (source in KNOWN_FAILURE_HOST_SOURCES):
@@ -1180,7 +1156,10 @@ def collect_fex_records(
         config_path = corpus / str(item["config"])
         code = binary_path.read_bytes()
         config = config_path.read_bytes()
-        if sha256_bytes(code) != item["binary_sha256"] or sha256_bytes(config) != item["config_sha256"]:
+        if (
+            sha256_bytes(code) != item["binary_sha256"]
+            or sha256_bytes(config) != item["config_sha256"]
+        ):
             fail(f"FEX corpus hash mismatch: {source}")
         config = full_precision_config(config, source)
         instructions = disassemble_raw(code, llvm_mc)
@@ -1252,9 +1231,7 @@ def case_configuration(
         config = json.loads(body)
     except json.JSONDecodeError as error:
         fail(f"invalid repository case CONFIG: {relative}: {error}")
-    if not isinstance(config, dict) or not set(config) <= {
-        "MemoryRegions", "RegData"
-    }:
+    if not isinstance(config, dict) or not set(config) <= {"MemoryRegions", "RegData"}:
         fail(f"repository case CONFIG takes only MemoryRegions and RegData: {relative}")
     expectations = config.get("RegData")
     if not isinstance(expectations, dict) or not expectations:
@@ -1284,9 +1261,13 @@ def case_configuration(
         address = parse_integer_text(address_text, relative)
         size = parse_integer_text(size_text, relative)
         end = address + size
-        if (size == 0 or address % PAGE_SIZE or size % PAGE_SIZE or
-                end > 1 << 47 or
-                any(address < last and first < end for first, last in occupied)):
+        if (
+            size == 0
+            or address % PAGE_SIZE
+            or size % PAGE_SIZE
+            or end > 1 << 47
+            or any(address < last and first < end for first, last in occupied)
+        ):
             fail(f"invalid repository case region {address:#x}+{size:#x}: {relative}")
         occupied.append((address, end))
         regions.append((address, size))
@@ -1318,9 +1299,7 @@ def collect_repository_cases(
         if b"\xf4" not in code:
             fail(f"repository case has no HLT terminator: {relative}")
         regions, registers = case_configuration(source, relative, len(code))
-        cases.append(
-            RepositoryCase(relative, code, instructions, regions, registers)
-        )
+        cases.append(RepositoryCase(relative, code, instructions, regions, registers))
     return cases
 
 
@@ -1328,8 +1307,8 @@ def case_config(case: RepositoryCase) -> bytes:
     """Encode FEX's configuration record, which the runner already reads."""
     regions = b"".join(struct.pack("<QQ", *region) for region in case.regions)
     registers = b"".join(
-        struct.pack("<IQ", len(values), register_key(name)) +
-        struct.pack(f"<{len(values)}Q", *values)
+        struct.pack("<IQ", len(values), register_key(name))
+        + struct.pack(f"<{len(values)}Q", *values)
         for name, values in case.registers
     )
     header_size = 4 * 8 + 3 * 4 + 4 * 8
@@ -1348,10 +1327,14 @@ def case_config(case: RepositoryCase) -> bytes:
         0,
         1,
         0,
-        offsets[0], len(case.regions),
-        offsets[1], len(case.registers),
-        offsets[2], 0,
-        offsets[3], 0,
+        offsets[0],
+        len(case.regions),
+        offsets[1],
+        len(case.registers),
+        offsets[2],
+        0,
+        offsets[3],
+        0,
     )
     return header + regions + registers
 
@@ -1360,9 +1343,7 @@ def repository_request(cases: list[RepositoryCase]) -> bytes:
     records = bytearray()
     for case in cases:
         name = case.relative.encode()
-        records.extend(
-            struct.pack("<III", len(name), len(case.code), len(case.regions))
-        )
+        records.extend(struct.pack("<III", len(name), len(case.code), len(case.regions)))
         for region in case.regions:
             records.extend(struct.pack("<QQ", *region))
         records.extend(name)
@@ -1387,18 +1368,20 @@ def verify_repository_cases(
     cursor = header.size
     for case in cases:
         name = case.relative.encode()
-        if data[cursor:cursor + 4] != struct.pack("<I", len(name)) or \
-                data[cursor + 4:cursor + 4 + len(name)] != name:
+        if (
+            data[cursor : cursor + 4] != struct.pack("<I", len(name))
+            or data[cursor + 4 : cursor + 4 + len(name)] != name
+        ):
             fail(f"native repository response is out of order at {case.relative}")
         cursor += 4 + len(name)
-        state = data[cursor:cursor + NATIVE_STATE_SIZE]
+        state = data[cursor : cursor + NATIVE_STATE_SIZE]
         if len(state) != NATIVE_STATE_SIZE:
             fail("native repository response is truncated")
         cursor += NATIVE_STATE_SIZE
         event, rip_offset = struct.unpack_from("<II", state)
         gprs = struct.unpack_from("<16Q", state, 8)
-        vectors = [state[136 + index * 32:168 + index * 32] for index in range(16)]
-        if event != 0 or case.code[rip_offset:rip_offset + 1] != b"\xf4":
+        vectors = [state[136 + index * 32 : 168 + index * 32] for index in range(16)]
+        if event != 0 or case.code[rip_offset : rip_offset + 1] != b"\xf4":
             fail(f"native execution did not stop at HLT: {case.relative}")
         for register, values in case.registers:
             if register == "RIP":
@@ -1434,11 +1417,15 @@ def collect_repository_records(cases: list[RepositoryCase]) -> list[Record]:
             case.code,
             case_config(case),
             1,
-            tuple(sorted({
-                instruction.form
-                for instruction in case.instructions
-                if instruction.mnemonic not in {"hlt", "nop"}
-            })),
+            tuple(
+                sorted(
+                    {
+                        instruction.form
+                        for instruction in case.instructions
+                        if instruction.mnemonic not in {"hlt", "nop"}
+                    }
+                )
+            ),
             "native Intel final state",
         )
         for case in cases
@@ -1454,10 +1441,7 @@ def encode_pack(records: list[Record]) -> bytes:
         if len(name) > 0xFFFF or len(source) > 0xFFFF:
             fail(f"corpus record name is too long: {record.name}")
         kind = PACK_KINDS[record.origin]
-        flags = (
-            (1 if record.upstream_disabled else 0)
-            | (2 if record.nan_class_equivalence else 0)
-        )
+        flags = (1 if record.upstream_disabled else 0) | (2 if record.nan_class_equivalence else 0)
         output.extend(
             struct.pack(
                 "<BBHHHIII",
@@ -1521,15 +1505,13 @@ def write_outputs(
     ]
     provenance = {
         "schema": 1,
-        "profile": "x86-64-v3 plus AES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
+        "profile": "x86-64-v3 plus AES, VAES, PCLMUL, XSAVE, FSGSBASE, ADX, and AVX-VNNI",
         "inputs": identities,
         "records": len(records),
         "cases": sum(record.case_count for record in records),
         "k_records": sum(record.origin == "k" for record in records),
         "fex_records": sum(record.origin == "fex" for record in records),
-        "repository_records": sum(
-            record.origin == "repository" for record in records
-        ),
+        "repository_records": sum(record.origin == "repository" for record in records),
         "excluded_records": len(exclusions),
         "pack_sha256": sha256_bytes(pack),
     }
@@ -1601,9 +1583,15 @@ def main() -> int:
     tools = {
         "clang": resolve_tool("UML_X86_CORPUS_CLANG", "/opt/homebrew/opt/llvm/bin/clang"),
         "linker": resolve_tool("UML_X86_CORPUS_LINKER", "ld.lld"),
-        "objcopy": resolve_tool("UML_X86_CORPUS_OBJCOPY", "/opt/homebrew/opt/llvm/bin/llvm-objcopy"),
-        "objdump": resolve_tool("UML_X86_CORPUS_OBJDUMP", "/opt/homebrew/opt/llvm/bin/llvm-objdump"),
-        "readelf": resolve_tool("UML_X86_CORPUS_READELF", "/opt/homebrew/opt/llvm/bin/llvm-readelf"),
+        "objcopy": resolve_tool(
+            "UML_X86_CORPUS_OBJCOPY", "/opt/homebrew/opt/llvm/bin/llvm-objcopy"
+        ),
+        "objdump": resolve_tool(
+            "UML_X86_CORPUS_OBJDUMP", "/opt/homebrew/opt/llvm/bin/llvm-objdump"
+        ),
+        "readelf": resolve_tool(
+            "UML_X86_CORPUS_READELF", "/opt/homebrew/opt/llvm/bin/llvm-readelf"
+        ),
         "llvm_mc": resolve_tool("UML_X86_CORPUS_LLVM_MC", "/opt/homebrew/opt/llvm/bin/llvm-mc"),
     }
     with tempfile.TemporaryDirectory(prefix="uml-x86-unit-corpus-") as directory:
@@ -1611,20 +1599,19 @@ def main() -> int:
             arguments.k_source.resolve(), pathlib.Path(directory), tools
         )
         request = native_request(programs)
-        cases = collect_repository_cases(
-            REPOSITORY_CASES, pathlib.Path(directory), tools
-        )
+        cases = collect_repository_cases(REPOSITORY_CASES, pathlib.Path(directory), tools)
         case_request = repository_request(cases)
         if arguments.native_request is not None or arguments.repository_request is not None:
-            if (arguments.native_response is not None or
-                    arguments.repository_response is not None or arguments.check):
+            if (
+                arguments.native_response is not None
+                or arguments.repository_response is not None
+                or arguments.check
+            ):
                 fail("a native request cannot be combined with a response or --check")
             if arguments.native_request is not None:
                 destination = arguments.native_request.resolve()
                 destination.write_bytes(request)
-                native_count = sum(
-                    needs_native_trace(program) for program in programs
-                )
+                native_count = sum(needs_native_trace(program) for program in programs)
                 print(f"wrote {native_count} native K trace requests to {destination}")
             if arguments.repository_request is not None:
                 destination = arguments.repository_request.resolve()
@@ -1637,9 +1624,7 @@ def main() -> int:
             fail("--fex-corpus is required when generating or checking the corpus")
         if arguments.repository_response is None:
             fail("--repository-response is required when generating or checking the corpus")
-        native, native_identity = native_states(
-            arguments.native_response.resolve(), request
-        )
+        native, native_identity = native_states(arguments.native_response.resolve(), request)
         k_records = collect_k_records(programs, native)
         fex_records, fex_exclusions = collect_fex_records(
             arguments.fex_corpus.resolve(), tools["llvm_mc"], fex_commit

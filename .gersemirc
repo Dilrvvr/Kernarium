@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+line_length: 100
+# Read keyword signatures where they are declared directly. Gersemi
+# treats forwarding wrappers as positional commands.
+definitions:
+  - darwin/app/macos/CMakeLists.txt
+  - darwin/device/gpu/CMakeLists.txt
+  - dependencies/cmake/VerifyAppleGpuPrefix.cmake
+  - dependencies/cmake/VerifyDependencies.cmake
+  - dependencies/cmake/VerifyManifestProduct.cmake
+  - dependencies/cmake/VerifyPrefix.cmake
+  - tests/integration/CMakeLists.txt
+  - tests/unit/arm64/CMakeLists.txt
+  - tests/unit/gpu/CMakeLists.txt
+  - tests/unit/x86_64/CMakeLists.txt

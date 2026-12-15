@@ -121,18 +121,12 @@ class BoundedWorkspace:
         existing_path: Path | None = None,
     ):
         if work_root is not None and existing_path is not None:
-            raise ValueError(
-                "bounded workspace cannot select both a root and an existing path"
-            )
+            raise ValueError("bounded workspace cannot select both a root and an existing path")
         if existing_path is None and (
-            not prefix
-            or Path(prefix).name != prefix
-            or prefix in {".", ".."}
+            not prefix or Path(prefix).name != prefix or prefix in {".", ".."}
         ):
             raise ValueError("bounded workspace prefix is not a plain name")
-        self.source_root = canonical_existing_directory(
-            source_root, "generator source root"
-        )
+        self.source_root = canonical_existing_directory(source_root, "generator source root")
         self.publication_targets = tuple(publication_targets)
         self.work_root = work_root
         self.limits = limits
@@ -165,26 +159,18 @@ class BoundedWorkspace:
         if self.path is not None or self._temporary is not None:
             raise RuntimeError("bounded workspace is already active")
         if self.existing_path is not None:
-            root = canonical_existing_directory(
-                self.existing_path, "existing generator workspace"
-            )
+            root = canonical_existing_directory(self.existing_path, "existing generator workspace")
         elif self.work_root is None:
             root = Path(tempfile.gettempdir()).resolve(strict=True)
         else:
-            root = canonical_existing_directory(
-                self.work_root, "generator work root"
-            )
-        if paths_alias(self.source_root, root) or path_is_ancestor(
-            self.source_root, root
-        ):
+            root = canonical_existing_directory(self.work_root, "generator work root")
+        if paths_alias(self.source_root, root) or path_is_ancestor(self.source_root, root):
             raise ValueError("generator work root is inside the source tree")
         self._require_free_space(root, 0)
         if self.existing_path is not None:
             self.path = root
         else:
-            self._temporary = tempfile.TemporaryDirectory(
-                prefix=self.prefix, dir=root
-            )
+            self._temporary = tempfile.TemporaryDirectory(prefix=self.prefix, dir=root)
             self.path = Path(self._temporary.name).resolve(strict=True)
         try:
             assert self.path is not None
@@ -195,9 +181,7 @@ class BoundedWorkspace:
             )
             output_overlap = False
             for target in self.publication_targets:
-                safe_target = require_no_symlink_components(
-                    target, "generator publication target"
-                )
+                safe_target = require_no_symlink_components(target, "generator publication target")
                 if (
                     paths_alias(safe_target, self.path)
                     or path_is_ancestor(safe_target, self.path)
@@ -206,9 +190,7 @@ class BoundedWorkspace:
                     output_overlap = True
                     break
             if source_overlap or output_overlap:
-                label = (
-                    "source tree" if source_overlap else "publication target"
-                )
+                label = "source tree" if source_overlap else "publication target"
                 raise ValueError(f"generator workspace overlaps the {label}")
             status = self.path.stat()
             self._identity = (status.st_dev, status.st_ino)
@@ -282,8 +264,7 @@ class BoundedWorkspace:
                             path = directory / entry.name
                             if stat.S_ISLNK(status.st_mode):
                                 raise GenerationLimitError(
-                                    "generator workspace contains a symlink: "
-                                    f"{path}"
+                                    f"generator workspace contains a symlink: {path}"
                                 )
                             files += 1
                             if files > self.limits.max_workspace_files:
@@ -291,9 +272,7 @@ class BoundedWorkspace:
                                     "generator workspace exceeds file-count cap"
                                 )
                             if stat.S_ISDIR(status.st_mode):
-                                child = os.open(
-                                    entry.name, flags, dir_fd=descriptor
-                                )
+                                child = os.open(entry.name, flags, dir_fd=descriptor)
                                 child_status = os.fstat(child)
                                 if (
                                     not stat.S_ISDIR(child_status.st_mode)
@@ -302,15 +281,13 @@ class BoundedWorkspace:
                                 ):
                                     os.close(child)
                                     raise GenerationLimitError(
-                                        "generator workspace directory changed "
-                                        f"during scan: {path}"
+                                        f"generator workspace directory changed during scan: {path}"
                                     )
                                 pending.append((path, child))
                                 continue
                             if not stat.S_ISREG(status.st_mode):
                                 raise GenerationLimitError(
-                                    "generator workspace contains a special file: "
-                                    f"{path}"
+                                    f"generator workspace contains a special file: {path}"
                                 )
                             if status.st_size > self.limits.max_artifact_bytes:
                                 raise GenerationLimitError(
@@ -318,9 +295,7 @@ class BoundedWorkspace:
                                 )
                             total += status.st_size
                             if total > self.limits.max_workspace_bytes:
-                                raise GenerationLimitError(
-                                    "generator workspace exceeds byte cap"
-                                )
+                                raise GenerationLimitError("generator workspace exceeds byte cap")
                 finally:
                     os.close(descriptor)
         finally:
@@ -358,19 +333,13 @@ class BoundedWorkspace:
             if callable(isfile) and isfile():
                 size = int(getattr(member, "size"))
                 if size < 0 or size > self.limits.max_artifact_bytes:
-                    raise GenerationLimitError(
-                        "archive member exceeds generator artifact cap"
-                    )
+                    raise GenerationLimitError("archive member exceeds generator artifact cap")
                 regular_sizes.append(size)
         total, files = self.usage()
         if total + sum(regular_sizes) > self.limits.max_workspace_bytes:
-            raise GenerationLimitError(
-                "archive expansion exceeds generator workspace cap"
-            )
+            raise GenerationLimitError("archive expansion exceeds generator workspace cap")
         if files + len(members) > self.limits.max_workspace_files:
-            raise GenerationLimitError(
-                "archive expansion exceeds generator file-count cap"
-            )
+            raise GenerationLimitError("archive expansion exceeds generator file-count cap")
         self._require_free_space(self.require_path(), sum(regular_sizes))
 
     def write_bytes(self, path: Path, payload: bytes) -> None:
@@ -486,9 +455,7 @@ def _capture_streams(
         except (OSError, ValueError) as error:
             with lock:
                 if not violation:
-                    violation.append(
-                        f"generator {label} capture failed: {error}"
-                    )
+                    violation.append(f"generator {label} capture failed: {error}")
                     violation_event.set()
 
     assert process.stdout is not None and process.stderr is not None
@@ -518,9 +485,7 @@ def run_bounded(
     environment: Mapping[str, str] | None = None,
     check: bool = False,
     cancel_event: threading.Event | None = None,
-    process_observer: (
-        Callable[[subprocess.Popen[bytes]], str | None] | None
-    ) = None,
+    process_observer: (Callable[[subprocess.Popen[bytes]], str | None] | None) = None,
 ) -> subprocess.CompletedProcess[str]:
     if (
         not argv
@@ -539,9 +504,7 @@ def run_bounded(
     temporary = workspace.require_path() / "tmp"
     if temporary.exists():
         if temporary.is_symlink() or not temporary.is_dir():
-            raise GenerationLimitError(
-                "generator command temporary path is not a directory"
-            )
+            raise GenerationLimitError("generator command temporary path is not a directory")
     else:
         workspace.reserve(0)
         temporary.mkdir()
@@ -595,17 +558,11 @@ def run_bounded(
                 break
             returncode = process.poll()
             if returncode is not None:
-                if not _group_gone_within(
-                    process.pid, TERMINATION_GRACE_SECONDS
-                ):
-                    violation.append(
-                        "generator leader exited while descendants remained"
-                    )
+                if not _group_gone_within(process.pid, TERMINATION_GRACE_SECONDS):
+                    violation.append("generator leader exited while descendants remained")
                 break
             if time.monotonic() >= deadline:
-                violation.append(
-                    f"generator command exceeded {timeout_seconds} seconds"
-                )
+                violation.append(f"generator command exceeded {timeout_seconds} seconds")
                 break
             try:
                 workspace.check()
@@ -616,15 +573,11 @@ def run_bounded(
                 try:
                     observation = process_observer(process)
                 except Exception as error:
-                    violation.append(
-                        f"generator process observer failed: {error}"
-                    )
+                    violation.append(f"generator process observer failed: {error}")
                     break
                 if observation is not None:
                     if not isinstance(observation, str) or not observation:
-                        violation.append(
-                            "generator process observer returned an invalid reason"
-                        )
+                        violation.append("generator process observer returned an invalid reason")
                         break
                     violation.append(observation)
                     break
@@ -644,9 +597,7 @@ def run_bounded(
             input_thread.join(timeout=TERMINATION_GRACE_SECONDS)
             if input_thread.is_alive():
                 if not violation:
-                    violation.append(
-                        "generator command input writer did not terminate"
-                    )
+                    violation.append("generator command input writer did not terminate")
                 try:
                     _terminate_group(process)
                 except (OSError, subprocess.SubprocessError):
@@ -677,9 +628,7 @@ def run_bounded(
     stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     if violation:
         raise GenerationLimitError(violation[0])
-    completed = subprocess.CompletedProcess(
-        command, process.returncode, stdout, stderr
-    )
+    completed = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
     if check and completed.returncode != 0:
         raise subprocess.CalledProcessError(
             completed.returncode,
@@ -716,15 +665,11 @@ class BoundedCommandRunner:
         timeout: float | None = None,
         env: Mapping[str, str] | None = None,
         cancel_event: threading.Event | None = None,
-        process_observer: (
-            Callable[[subprocess.Popen[bytes]], str | None] | None
-        ) = None,
+        process_observer: (Callable[[subprocess.Popen[bytes]], str | None] | None) = None,
     ) -> subprocess.CompletedProcess[str]:
         if not text:
             raise ValueError("bounded command runner requires text output")
-        if not capture_output and not (
-            stdout is subprocess.PIPE and stderr is subprocess.PIPE
-        ):
+        if not capture_output and not (stdout is subprocess.PIPE and stderr is subprocess.PIPE):
             raise ValueError("bounded command runner requires captured output")
         if input is None:
             encoded = None

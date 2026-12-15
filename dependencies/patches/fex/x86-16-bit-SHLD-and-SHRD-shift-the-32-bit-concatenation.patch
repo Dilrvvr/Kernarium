@@ -15,10 +15,10 @@ out.
  1 file changed, 44 insertions(+), 26 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index ceb293cdf6eb01c967be78bed28f5e25ea9bfaec..727221fcd01bf5d8987c0e7065b13b48482f6115 100644
+index 147ab611d753a49d90ffa88ea46b2c454e8830f5..9ae0a1e27a84cc6ecdb5ed2878123075abab2625 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -1508,14 +1508,23 @@ void OpDispatchBuilder::SHLDOp(OpcodeArgs) {
+@@ -1520,14 +1520,23 @@ void OpDispatchBuilder::SHLDOp(OpcodeArgs) {
      Shift = _And(OpSize::i64Bit, Shift, _InlineConstant(0x1F));
    }
  
@@ -48,7 +48,7 @@ index ceb293cdf6eb01c967be78bed28f5e25ea9bfaec..727221fcd01bf5d8987c0e7065b13b48
  
    // If shift count was zero then output doesn't change
    // Needs to be checked for the 32bit operand case
-@@ -1541,19 +1550,20 @@ void OpDispatchBuilder::SHLDImmediateOp(OpcodeArgs) {
+@@ -1555,19 +1564,20 @@ void OpDispatchBuilder::SHLDImmediateOp(OpcodeArgs) {
    if (Shift != 0) {
      Ref Res {};
      if (Size < 32) {
@@ -76,7 +76,7 @@ index ceb293cdf6eb01c967be78bed28f5e25ea9bfaec..727221fcd01bf5d8987c0e7065b13b48
      CalculateDeferredFlags();
      StoreResultGPR(Op, Res);
    } else if (Shift == 0 && Size == 32) {
-@@ -1581,19 +1591,29 @@ void OpDispatchBuilder::SHRDOp(OpcodeArgs) {
+@@ -1597,19 +1607,29 @@ void OpDispatchBuilder::SHRDOp(OpcodeArgs) {
      Shift = _And(OpSize::i64Bit, Shift, _InlineConstant(0x1F));
    }
  
@@ -108,10 +108,10 @@ index ceb293cdf6eb01c967be78bed28f5e25ea9bfaec..727221fcd01bf5d8987c0e7065b13b48
  
 -  HandleShift(Op, Res, Dest, ShiftType::LSR, Shift);
 +  HandleShift(Op, Res, Shifted, ShiftType::LSR, Shift);
- }
  
- void OpDispatchBuilder::SHRDImmediateOp(OpcodeArgs) {
-@@ -1605,21 +1625,19 @@ void OpDispatchBuilder::SHRDImmediateOp(OpcodeArgs) {
+   AcidTestFlags(X86State::RFLAG_AF_RAW_LOC);
+ }
+@@ -1623,21 +1643,19 @@ void OpDispatchBuilder::SHRDImmediateOp(OpcodeArgs) {
  
    if (Shift != 0) {
      Ref Res {};

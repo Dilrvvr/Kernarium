@@ -28,6 +28,51 @@ int uml_slirp_net_read(void *context, void *buffer, size_t capacity);
 int uml_slirp_net_write(void *context, const void *buffer, size_t length);
 void uml_slirp_net_stop(void *context);
 
+enum {
+    UML_PORT_FORWARD_TCP = 1,
+    UML_PORT_FORWARD_UDP = 2,
+    UML_PORT_FORWARD_LIMIT = 16,
+};
+
+/* An app forward always targets the guest's Ethernet address. */
+typedef struct uml_port_forward {
+    uint64_t id;
+    uint16_t host_port;
+    uint16_t guest_port;
+    uint8_t protocols;
+    uint8_t enabled;
+    uint8_t external;
+} uml_port_forward;
+
+typedef struct uml_port_forward_state {
+    uml_port_forward forward;
+    /* Zero when listening or inactive, otherwise a positive errno. */
+    int error;
+    uint8_t failed_protocol;
+    uint8_t listening;
+} uml_port_forward_state;
+
+/* A null before value adds an entry. A null after value deletes it.
+ * A zero result commits the record. A negative result leaves it as it was.
+ * The detail describes a refused bind, or a committed change awaiting a
+ * retry, when supplied. */
+int uml_slirp_net_change_port_forward(void *context,
+    const uml_port_forward *before, const uml_port_forward *after,
+    uml_port_forward_state *detail);
+int uml_slirp_net_enable_port_forwards(void *context, int enabled);
+int uml_slirp_net_set_port_forward_gate(void *context, int open,
+    int keep_connections);
+/* The asynchronous form lets a caller serialize gate writes with its own
+ * lifecycle lock and then wait outside that lock. Zero needs no wait. */
+uint64_t uml_slirp_net_begin_port_forward_gate(void *context, int open,
+    int keep_connections);
+int uml_slirp_net_wait_port_forward_gate(void *context, uint64_t revision);
+int uml_slirp_net_check_port_forwards(void *context);
+/* Fills up to capacity entries and optionally reports the master switch.
+ * Returns the number of saved entries. */
+int uml_slirp_net_port_forward_states(void *context,
+    uml_port_forward_state *states, size_t capacity, int *master_enabled);
+
 /* What the provider has counted since uml_slirp_net_create, numbers only:
  * never an address, a port or a name. The fields are the NetworkCounts of the
  * provider (network_counters.hpp), which says what each one counts. A reader

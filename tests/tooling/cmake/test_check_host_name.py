@@ -30,15 +30,28 @@ CLEAN = "int fixture(int value) { return value + 1; }\n"
 HOST = f'const char *fixture(void) {{ return "{NAME}"; }}\n'
 TARGETS = {
     "device": ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64-apple-ios27.0"],
-    "simulator": ["xcrun", "--sdk", "iphonesimulator", "clang", "-target", "arm64-apple-ios27.0-simulator"],
+    "simulator": [
+        "xcrun",
+        "--sdk",
+        "iphonesimulator",
+        "clang",
+        "-target",
+        "arm64-apple-ios27.0-simulator",
+    ],
 }
 CHECKER = Path()
 
 
 def run(*command: str | Path, timeout: int = 120) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(part) for part in command], check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, timeout=timeout)
+        [str(part) for part in command],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+    )
 
 
 class Fixtures(unittest.TestCase):
@@ -48,7 +61,9 @@ class Fixtures(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, cls.directory, True)
 
     @classmethod
-    def build(cls, name: str, source: str, target: str = "device", guest: bytes | None = None) -> Path:
+    def build(
+        cls, name: str, source: str, target: str = "device", guest: bytes | None = None
+    ) -> Path:
         """A library whose code is `source`, with `guest` as the guest's own section if it is given."""
         output = cls.directory / f"{name}.dylib"
         (cls.directory / f"{name}.c").write_text(source, encoding="utf-8")
@@ -56,9 +71,13 @@ class Fixtures(unittest.TestCase):
         if guest is not None:
             (cls.directory / f"{name}.guest").write_bytes(guest)
             extra = ["-Wl,-sectcreate,__TEXT,__uml_elf," + str(cls.directory / f"{name}.guest")]
-        done = run(*TARGETS[target], "-dynamiclib", cls.directory / f"{name}.c", "-o", output, *extra)
+        done = run(
+            *TARGETS[target], "-dynamiclib", cls.directory / f"{name}.c", "-o", output, *extra
+        )
         assert done.returncode == 0, done.stderr
-        assert (guest is None) or guest in output.read_bytes(), "the guest section is not in the file"
+        assert (guest is None) or guest in output.read_bytes(), (
+            "the guest section is not in the file"
+        )
         return output
 
     def check(self, mode: str, path: Path) -> subprocess.CompletedProcess[str]:
@@ -87,7 +106,9 @@ class HostCode(Fixtures):
             clean = self.build(f"clean-{target}", CLEAN, target)
             with self.subTest(target):
                 self.holds("--absent", clean)
-                self.fails("--present", clean, "does not carry KERNARIUM_AUDIO_OUTPUT in its host code")
+                self.fails(
+                    "--present", clean, "does not carry KERNARIUM_AUDIO_OUTPUT in its host code"
+                )
 
     def test_the_name_only_in_the_guests_section_is_neither_present_nor_a_trace(self) -> None:
         # The kernel image rides in a section of its own and may name anything.
@@ -144,7 +165,16 @@ class UnreadableFiles(Fixtures):
 
     def test_every_path_is_judged_and_the_first_failure_does_not_hide_the_rest(self) -> None:
         clean, carrier = self.build("many-clean", CLEAN), self.build("many-host", HOST)
-        done = run(sys.executable, "-B", CHECKER, "--absent", NAME, clean, carrier, self.directory / "many-missing")
+        done = run(
+            sys.executable,
+            "-B",
+            CHECKER,
+            "--absent",
+            NAME,
+            clean,
+            carrier,
+            self.directory / "many-missing",
+        )
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("many-host.dylib: carries", done.stderr)
         self.assertIn("many-missing: cannot be read", done.stderr)
@@ -154,7 +184,9 @@ class UnreadableFiles(Fixtures):
 class Universal(Fixtures):
     """The slices of a universal file are read with the archive check's own notion of host code."""
 
-    def test_the_name_in_the_second_slice_is_found_and_only_in_its_guest_section_is_not(self) -> None:
+    def test_the_name_in_the_second_slice_is_found_and_only_in_its_guest_section_is_not(
+        self,
+    ) -> None:
         clean = self.build("slice-clean", CLEAN)
         host = self.build("slice-host", HOST)
         guest = self.build("slice-guest", CLEAN, guest=b"\0" + NAME.encode() + b"\0")
@@ -164,18 +196,38 @@ class Universal(Fixtures):
             for output, second in ((marked, host), (quiet, guest)):
                 # A slice of another architecture, so that lipo accepts the pair.
                 other = self.directory / f"{output.stem}-e.dylib"
-                done = run(*TARGETS["device"][:-1], "arm64e-apple-ios27.0", "-dynamiclib",
-                           second.with_suffix(".c"), "-o", other,
-                           *(["-Wl,-sectcreate,__TEXT,__uml_elf," + str(second.with_suffix(".guest"))]
-                             if second.with_suffix(".guest").exists() else []))
+                done = run(
+                    *TARGETS["device"][:-1],
+                    "arm64e-apple-ios27.0",
+                    "-dynamiclib",
+                    second.with_suffix(".c"),
+                    "-o",
+                    other,
+                    *(
+                        ["-Wl,-sectcreate,__TEXT,__uml_elf," + str(second.with_suffix(".guest"))]
+                        if second.with_suffix(".guest").exists()
+                        else []
+                    ),
+                )
                 self.assertEqual(done.returncode, 0, done.stderr)
-                done = run("xcrun", "lipo", "-create", *(["-fat64"] if wide else []), clean, other, "-output", output)
+                done = run(
+                    "xcrun",
+                    "lipo",
+                    "-create",
+                    *(["-fat64"] if wide else []),
+                    clean,
+                    other,
+                    "-output",
+                    output,
+                )
                 self.assertEqual(done.returncode, 0, done.stderr)
             with self.subTest(wide=wide):
                 self.holds("--present", marked)
                 self.fails("--absent", marked, "carries KERNARIUM_AUDIO_OUTPUT in its host code")
                 self.holds("--absent", quiet)
-                self.fails("--present", quiet, "does not carry KERNARIUM_AUDIO_OUTPUT in its host code")
+                self.fails(
+                    "--present", quiet, "does not carry KERNARIUM_AUDIO_OUTPUT in its host code"
+                )
 
 
 if __name__ == "__main__":

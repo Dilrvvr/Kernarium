@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import SwiftUI
+import Testing
+import UIKit
+@testable import Andarium
+
+/// The Clipboard switch of Home: off for a new guest, drawn only where the
+/// version offers automatic sync and the release names the clipboard, kept in
+/// the guest's stored choices, and read by the start only where it is drawn.
+@MainActor
+@Suite(.serialized)
+struct ClipboardSwitchTests {
+    private let host = HostDevice(
+        name: "iPhone", processorCount: 6, memory: MemoryPolicy(maximumsMiB: [4096]), freeStorageBytes: 40_000_000_000
+    )
+
+    private func model(offered: Bool, syncOffered: Bool = true) -> (model: AppModel, driver: StubDriver) {
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1
+        )
+        let driver = StubDriver(plan: .normal)
+        model.driver = driver
+        model.hapticsAvailable = false
+        model.clipboardOffered = offered
+        model.clipboardSyncOffered = syncOffered
+        return (model, driver)
+    }
+
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    private func switches(in view: UIView) -> [UISwitch] {
+        var found: [UISwitch] = []
+        if let control = view as? UISwitch { found.append(control) }
+        for child in view.subviews { found += switches(in: child) }
+        return found
+    }
+
+    private func show(_ model: AppModel, count: Int, in lease: HostWindow.Lease) async throws -> UIHostingController<some View> {
+        let controller = UIHostingController(rootView: CapabilitiesSection().environment(model).frame(width: 390))
+        lease.window.rootViewController = controller
+        controller.view.layoutIfNeeded()
+        let drawn = await eventually {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            return switches(in: controller.view).count == count
+        }
+        try #require(drawn, "the section drew \(switches(in: controller.view).count) switches, not \(count)")
+        return controller
+    }
+
+    @Test func aNewGuestHasItOffAndNothingIsOfferedWithoutTheRelease() {
+        let (model, _) = model(offered: false)
+        #expect(model.guest?.clipboard == false)
+        #expect(!model.clipboardShownOn)
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardOffered)
+            == [.location, .microphone, .camera])
+        #expect(CapabilitiesSection.rows(hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: true)
+            == [.location, .microphone, .camera, .clipboard])
+    }
+
+    @Test func theSwitchIsTheGuestsChoiceAndIsStored() {
+        let (model, driver) = model(offered: true)
+        model.setClipboard(true)
+        #expect(model.guest?.clipboard == true && model.clipboardShownOn)
+        #expect(driver.savedGuest?.clipboard == true)
+        // Only the clipboard's own choice changed.
+        #expect(model.guest?.bluetooth == false && model.guest?.camera == false && model.guest?.haptics == true)
+        model.setClipboard(false)
+        #expect(model.guest?.clipboard == false && !model.clipboardShownOn)
+        #expect(driver.savedGuest?.clipboard == false)
+    }
+
+    @Test func aReleaseThatDoesNotOfferItLeavesTheStoredChoiceAloneAndShowsItOff() {
+        var guest = Guest.fresh(on: host)
+        guest.clipboard = true
+        let (model, driver) = model(offered: false)
+        model.guest = guest
+        // The stored choice stays for the release that offers it; it is not shown as on.
+        #expect(!model.clipboardShownOn)
+        model.setClipboard(false)
+        #expect(model.guest?.clipboard == true)
+        #expect(driver.savedGuest == nil)
+    }
+
+    @Test func theRowIsBetweenCameraAndHapticsWhereItIsOfferedAndItsSwitchWorks() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let (offered, driver) = model(offered: true)
+        offered.hapticsAvailable = true
+        let controller = try await show(offered, count: 5, in: lease)
+        // Location, Microphone, Camera, Clipboard, then Haptics.
+        let all = switches(in: controller.view)
+        let clipboard = all[3]
+        #expect(!clipboard.isOn)
+        clipboard.setOn(true, animated: false)
+        clipboard.sendActions(for: .valueChanged)
+        #expect(await eventually { offered.guest?.clipboard == true })
+        #expect(driver.savedGuest?.clipboard == true)
+        #expect(switches(in: controller.view).map(\.isOn) == [false, false, false, true, true])
+        let (absent, _) = model(offered: false)
+        absent.hapticsAvailable = true
+        let other = try await show(absent, count: 4, in: lease)
+        #expect(switches(in: other.view).count == 4)
+    }
+
+    @Test func aVersionWithoutAutomaticSyncHasNoRowAndLeavesTheStoredChoiceAlone() async throws {
+        var guest = Guest.fresh(on: host)
+        guest.clipboard = true
+        let (model, driver) = model(offered: true, syncOffered: false)
+        model.guest = guest
+        model.hapticsAvailable = true
+        #expect(!model.clipboardRowShown && !model.clipboardShownOn)
+        #expect(
+            CapabilitiesSection.rows(
+                hapticsAvailable: false, bluetoothOffered: false, clipboardOffered: model.clipboardRowShown)
+                == [.location, .microphone, .camera])
+        model.setClipboard(false)
+        #expect(model.guest?.clipboard == true && driver.savedGuest == nil)
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        _ = try await show(model, count: 4, in: lease)
+    }
+
+    @Test func thisVersionDrawsNoRowAndTakesNothingFromAndroid() {
+        let model = AppModel(
+            guest: Guest.fresh(on: host), host: host,
+            system: SystemInfo(
+                version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages", appVersion: "1"),
+            capabilities: .device, createRequirementBytes: 1
+        )
+        model.clipboardOffered = true
+        #expect(!model.clipboardRowShown)
+        #expect(!model.clipboardReceivesAndroidCopies(switchOn: true))
+    }
+
+    @Test func theStartReadsTheChoiceOnlyWhereSyncIsOffered() {
+        for choice in [false, true] {
+            for withoutSync in [false, true] {
+                #expect(
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: true, withoutSync: withoutSync)
+                        == choice)
+                #expect(
+                    ClipboardFeature.receivesAndroidCopies(switchOn: choice, syncOffered: false, withoutSync: withoutSync)
+                        == withoutSync)
+            }
+        }
+    }
+
+    @Test func theSwitchHasNoNoteUnderItsTitleInAnyLanguage() throws {
+        #expect(ClipboardWords.title == "Clipboard")
+        // The sentence that stood under the title is in no language's table.
+        let gone = "\u{0}missing"
+        for language in ["en", "es", "ja", "zh-Hans", "zh-Hant"] {
+            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
+            let bundle = try #require(Bundle(path: path))
+            let value = bundle.localizedString(
+                forKey: "Copy and paste text between Android and this device.", value: gone, table: nil)
+            #expect(value == gone, "\(language): \(value)")
+        }
+    }
+}

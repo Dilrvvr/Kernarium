@@ -98,10 +98,11 @@ struct EmulatorConfiguration: Equatable {
     typealias DefaultGuestMemory = (_ vCPUCount: Int) -> Int
 
     static let systemDefaultGuestMemory: DefaultGuestMemory = { vCPUCount in
-        Int(kernarium_runtime_loader_default_guest_memory_mib(
-            UInt32(clamping: max(vCPUCount, 1)),
-            launchMemorySet
-        ))
+        Int(
+            kernarium_runtime_loader_default_guest_memory_mib(
+                UInt32(clamping: max(vCPUCount, 1)),
+                launchMemorySet
+            ))
     }
     static let defaultOverlaySizeGiB = 8
     static let defaultAndroidDiskSizeGiB = 8
@@ -129,10 +130,11 @@ struct EmulatorConfiguration: Equatable {
     /// system sets this process, the host's ceiling where it sets none (a
     /// Mac).
     static let systemGuestMemoryBound: GuestMemoryBound = { vCPUCount in
-        Int(kernarium_runtime_loader_maximum_guest_memory_mib(
-            UInt32(clamping: max(vCPUCount, 1)),
-            maximumMemorySet
-        ))
+        Int(
+            kernarium_runtime_loader_maximum_guest_memory_mib(
+                UInt32(clamping: max(vCPUCount, 1)),
+                maximumMemorySet
+            ))
     }
 
     /// The most guest RAM the settings offer at `vCPUCount` vCPUs: a size of
@@ -225,18 +227,21 @@ struct EmulatorConfiguration: Equatable {
         let storedAndroidDiskSizeGiB = stored(
             Key.androidDiskSizeGiB, defaultAndroidDiskSizeGiB
         )
-        let storedRootfsFilename = defaults.string(
-            forKey: Key.rootfsFilename
-        ) ?? RootfsImage.defaultFilename
+        let storedRootfsFilename =
+            defaults.string(
+                forKey: Key.rootfsFilename
+            ) ?? RootfsImage.defaultFilename
         let storedRetinaMode = stored(Key.retinaMode, defaultRetinaMode)
         let storedAutoResizeGuest = stored(
             Key.autoResizeGuest, defaultAutoResizeGuest
         )
-        let storedAndroidBootMode = AndroidBootMode(
-            rawValue: UInt32(clamping: stored(
-                Key.androidBootMode, Int(defaultAndroidBootMode.rawValue)
-            ))
-        ) ?? defaultAndroidBootMode
+        let storedAndroidBootMode =
+            AndroidBootMode(
+                rawValue: UInt32(
+                    clamping: stored(
+                        Key.androidBootMode, Int(defaultAndroidBootMode.rawValue)
+                    ))
+            ) ?? defaultAndroidBootMode
         let environmentVCPUCount = environmentInteger(
             environment[vCPUEnvironmentKey], in: 1...maximumVCPUCount
         )
@@ -269,54 +274,63 @@ struct EmulatorConfiguration: Equatable {
             AndroidBootMode.environmentKey
         ].flatMap { AndroidBootMode(environmentValue: $0) }
 
-        let rootfsFilename = RootfsImage.validatedFilename(
-            storedRootfsFilename
-        ) ?? RootfsImage.defaultFilename
+        let rootfsFilename =
+            RootfsImage.validatedFilename(
+                storedRootfsFilename
+            ) ?? RootfsImage.defaultFilename
 
-        let vCPUCount = environmentVCPUCount ?? min(
-            max(storedVCPUCount, 1), maximumVCPUCount
-        )
+        let vCPUCount =
+            environmentVCPUCount
+            ?? min(
+                max(storedVCPUCount, 1), maximumVCPUCount
+            )
         // A zero is no size: an earlier version saved the size shown where
         // none fit, so the default applies to it as to an absent key.
         let storedMemoryMiB = stored(Key.guestMemoryMiB, 0)
-        let storedGuestMemoryMiB = storedMemoryMiB > 0
+        let storedGuestMemoryMiB =
+            storedMemoryMiB > 0
             ? storedMemoryMiB
             : defaultGuestMemory(vCPUCount)
-        let gpuBudgetApplicationMiB = environmentInteger(
-            environment[gpuBudgetApplicationEnvironmentKey],
-            in: gpuBudgetParameterRangeMiB
-        ) ?? defaultGPUBudgetApplicationMiB
-        let gpuBudgetEngineMiB = environmentInteger(
-            environment[gpuBudgetEngineEnvironmentKey],
-            in: gpuBudgetParameterRangeMiB
-        ) ?? defaultGPUBudgetEngineMiB
-        let gpuBudgetHeadroomMiB = environmentInteger(
-            environment[gpuBudgetHeadroomEnvironmentKey],
-            in: gpuBudgetParameterRangeMiB
-        ) ?? defaultGPUBudgetHeadroomMiB
+        let gpuBudgetApplicationMiB =
+            environmentInteger(
+                environment[gpuBudgetApplicationEnvironmentKey],
+                in: gpuBudgetParameterRangeMiB
+            ) ?? defaultGPUBudgetApplicationMiB
+        let gpuBudgetEngineMiB =
+            environmentInteger(
+                environment[gpuBudgetEngineEnvironmentKey],
+                in: gpuBudgetParameterRangeMiB
+            ) ?? defaultGPUBudgetEngineMiB
+        let gpuBudgetHeadroomMiB =
+            environmentInteger(
+                environment[gpuBudgetHeadroomEnvironmentKey],
+                in: gpuBudgetParameterRangeMiB
+            ) ?? defaultGPUBudgetHeadroomMiB
         let maximumGuestMemoryMiB = steppedBound(guestMemoryBound(vCPUCount))
 
         return Self(
             vCPUCount: vCPUCount,
-            guestMemoryMiB: environmentGuestMemoryMiB ?? min(
-                normalizedGuestMemoryMiB(storedGuestMemoryMiB),
-                maximumGuestMemoryMiB
-            ),
-            overlaySizeGiB: environmentOverlaySizeGiB ?? min(
-                max(storedOverlaySizeGiB, overlaySizeRangeGiB.lowerBound),
-                overlaySizeRangeGiB.upperBound
-            ),
-            androidDiskSizeGiB: environmentAndroidDiskSizeGiB ?? min(
-                max(
-                    storedAndroidDiskSizeGiB,
-                    androidDiskSizeRangeGiB.lowerBound
+            guestMemoryMiB: environmentGuestMemoryMiB
+                ?? min(
+                    normalizedGuestMemoryMiB(storedGuestMemoryMiB),
+                    maximumGuestMemoryMiB
                 ),
-                androidDiskSizeRangeGiB.upperBound
-            ),
+            overlaySizeGiB: environmentOverlaySizeGiB
+                ?? min(
+                    max(storedOverlaySizeGiB, overlaySizeRangeGiB.lowerBound),
+                    overlaySizeRangeGiB.upperBound
+                ),
+            androidDiskSizeGiB: environmentAndroidDiskSizeGiB
+                ?? min(
+                    max(
+                        storedAndroidDiskSizeGiB,
+                        androidDiskSizeRangeGiB.lowerBound
+                    ),
+                    androidDiskSizeRangeGiB.upperBound
+                ),
             rootfsFilename: rootfsFilename,
             retinaMode: environmentRetinaMode ?? storedRetinaMode,
-            autoResizeGuest: environmentAutoResizeGuest ??
-                storedAutoResizeGuest,
+            autoResizeGuest: environmentAutoResizeGuest ?? storedAutoResizeGuest,
             androidBootMode: environmentAndroidBootMode ?? storedAndroidBootMode,
             gpuBudgetApplicationMiB: gpuBudgetApplicationMiB,
             gpuBudgetEngineMiB: gpuBudgetEngineMiB,
@@ -336,8 +350,7 @@ struct EmulatorConfiguration: Equatable {
         defaults.set(overlaySizeGiB, forKey: Key.overlaySizeGiB)
         defaults.set(androidDiskSizeGiB, forKey: Key.androidDiskSizeGiB)
         defaults.set(
-            RootfsImage.validatedFilename(rootfsFilename) ??
-                RootfsImage.defaultFilename,
+            RootfsImage.validatedFilename(rootfsFilename) ?? RootfsImage.defaultFilename,
             forKey: Key.rootfsFilename
         )
         defaults.set(retinaMode, forKey: Key.retinaMode)
@@ -359,10 +372,11 @@ struct EmulatorConfiguration: Equatable {
             guestMemoryRangeMiB.upperBound
         )
         let offset = clamped - guestMemoryRangeMiB.lowerBound
-        let steps = switch rounding {
-        case .nearest: (offset + guestMemoryStepMiB / 2) / guestMemoryStepMiB
-        case .down: offset / guestMemoryStepMiB
-        }
+        let steps =
+            switch rounding {
+            case .nearest: (offset + guestMemoryStepMiB / 2) / guestMemoryStepMiB
+            case .down: offset / guestMemoryStepMiB
+            }
         return guestMemoryRangeMiB.lowerBound + steps * guestMemoryStepMiB
     }
 
@@ -432,18 +446,16 @@ enum RootfsImage {
     /// ubd_path.hpp holds the same rule).
     static func namesOnKernelCommandLine(_ filename: String) -> Bool {
         !filename.utf8.contains { byte in
-            (0x09...0x0d).contains(byte) || byte == 0x20 || byte == 0xa0 ||
-                byte == 0x22 || byte == 0x2c || byte == 0x3a
+            (0x09...0x0d).contains(byte) || byte == 0x20 || byte == 0xa0 || byte == 0x22 || byte == 0x2c || byte == 0x3a
         }
     }
 
     static func validatedFilename(_ filename: String) -> String? {
         let pathExtension = (filename as NSString).pathExtension.lowercased()
         guard !filename.isEmpty,
-              (filename as NSString).lastPathComponent == filename,
-              namesOnKernelCommandLine(filename),
-              pathExtension == "erofs" || pathExtension == "ext4" ||
-                  pathExtension == GuestBundle.pathExtension
+            (filename as NSString).lastPathComponent == filename,
+            namesOnKernelCommandLine(filename),
+            pathExtension == "erofs" || pathExtension == "ext4" || pathExtension == GuestBundle.pathExtension
         else {
             return nil
         }
@@ -460,8 +472,7 @@ enum RootfsImage {
     ) -> GuestSelection? {
         guard let validated = validatedFilename(filename) else { return nil }
         let url = directory.appendingPathComponent(validated)
-        if (validated as NSString).pathExtension.lowercased() ==
-            GuestBundle.pathExtension {
+        if (validated as NSString).pathExtension.lowercased() == GuestBundle.pathExtension {
             return GuestBundle.load(at: url, fileManager: fileManager)
                 .map(GuestSelection.bundle)
         }
@@ -481,19 +492,22 @@ enum RootfsImage {
         fileManager: FileManager = .default
     ) -> [String] {
         let resourceKeys: [URLResourceKey] = [.isRegularFileKey]
-        guard let urls = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: resourceKeys,
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let urls = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: resourceKeys,
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return []
         }
         let images: [String] = urls.compactMap { url -> String? in
             guard let filename = validatedFilename(url.lastPathComponent),
-                  let values = try? url.resourceValues(
-                      forKeys: Set(resourceKeys)
-                  ),
-                  values.isRegularFile == true else {
+                let values = try? url.resourceValues(
+                    forKeys: Set(resourceKeys)
+                ),
+                values.isRegularFile == true
+            else {
                 return nil
             }
             return filename

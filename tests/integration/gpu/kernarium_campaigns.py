@@ -27,9 +27,7 @@ import run_vk_cts as vulkan  # noqa: E402
 import run_vk_gl_cts as cts  # noqa: E402
 
 
-GL_DERIVATIVE_RECEIPT_PATH = Path(__file__).with_name(
-    "vk_gl_cts_derivative_rootfs.json"
-)
+GL_DERIVATIVE_RECEIPT_PATH = Path(__file__).with_name("vk_gl_cts_derivative_rootfs.json")
 VULKAN_LAUNCHER_PATH = vulkan.CTS_SERVICE_PATH
 VULKAN_WRAPPER_PATH = "/usr/local/libexec/uml-vulkan-cts-run"
 VULKAN_SERVICE_NAME = vulkan.CTS_WSI_SERVICE_NAME
@@ -94,9 +92,7 @@ def _gl_inputs() -> tuple[
     dict[str, cts.AppleMatrixShard],
 ]:
     identity = cts.load_identity()
-    receipt, _ = cts.load_derivative_receipt(
-        GL_DERIVATIVE_RECEIPT_PATH, identity
-    )
+    receipt, _ = cts.load_derivative_receipt(GL_DERIVATIVE_RECEIPT_PATH, identity)
     # The desktop GL matrix cell lives in the sealed derivative's receipt, so
     # the shards are expanded against it rather than the base identity.
     return (
@@ -120,9 +116,7 @@ def identifiers() -> tuple[str, ...]:
 def gl_contract(identity: dict[str, Any], image_type: str) -> cts.RootfsContract:
     if image_type == "erofs":
         return cts.select_rootfs_contract(identity, "erofs", None)[1]
-    return cts.select_rootfs_contract(
-        identity, "ext4", GL_DERIVATIVE_RECEIPT_PATH
-    )[1]
+    return cts.select_rootfs_contract(identity, "ext4", GL_DERIVATIVE_RECEIPT_PATH)[1]
 
 
 def _gl_campaign(identifier: str, launcher: str) -> Campaign:
@@ -131,9 +125,7 @@ def _gl_campaign(identifier: str, launcher: str) -> Campaign:
         {
             cts.GUEST_LAUNCHER_PATH: (launcher.encode(), 0o755),
             cts.GUEST_SERVICE_PATH: (cts.CTS_SERVICE.encode(), 0o644),
-            cts.CTS_TARGET_PATH: (
-                cts.cts_target(cts.GUEST_SERVICE_NAME).encode(), 0o644
-            ),
+            cts.CTS_TARGET_PATH: (cts.cts_target(cts.GUEST_SERVICE_NAME).encode(), 0o644),
         },
     )
 
@@ -148,9 +140,7 @@ def _vulkan_campaign(
         VULKAN_LAUNCHER_PATH: (launcher.encode(), 0o755),
         VULKAN_WRAPPER_PATH: (wrapper.encode(), 0o755),
         VULKAN_SERVICE_PATH: (VULKAN_SERVICE.encode(), 0o644),
-        cts.CTS_TARGET_PATH: (
-            cts.cts_target(VULKAN_SERVICE_NAME).encode(), 0o644
-        ),
+        cts.CTS_TARGET_PATH: (cts.cts_target(VULKAN_SERVICE_NAME).encode(), 0o644),
     }
     if case_list is not None:
         files[vulkan.GUEST_CASE_LIST_PATH] = (case_list, 0o644)
@@ -191,9 +181,7 @@ def build(identifier: str, *, image_type: str) -> Campaign:
     shard = shards.get(identifier)
     if shard is not None:
         if shard.api == "gl46" and image_type != "ext4":
-            raise cts.CampaignError(
-                "the official GL matrix requires the sealed ext4 derivative"
-            )
+            raise cts.CampaignError("the official GL matrix requires the sealed ext4 derivative")
         return _gl_campaign(
             identifier,
             cts.build_guest_launcher(
@@ -210,7 +198,10 @@ def build(identifier: str, *, image_type: str) -> Campaign:
             return _gl_campaign(
                 identifier,
                 cts.build_guest_launcher(
-                    None, 0, 900, contract,
+                    None,
+                    0,
+                    900,
+                    contract,
                     config_inventory_api=api,
                 ),
             )
@@ -221,13 +212,10 @@ def _build_vulkan(identifier: str, image_type: str) -> Campaign:
     if identifier == vulkan.APPLE_DEVELOPMENT_CAMPAIGN:
         if image_type != "erofs":
             raise cts.CampaignError(
-                "the development Vulkan identity campaign requires the frozen "
-                "EROFS image"
+                "the development Vulkan identity campaign requires the frozen EROFS image"
             )
         identity = vulkan.load_identity()
-        selection = vulkan.resolve_selection(
-            identity, "smoke", (), None, vulkan.Fraction(0, 1)
-        )
+        selection = vulkan.resolve_selection(identity, "smoke", (), None, vulkan.Fraction(0, 1))
         launcher = vulkan.build_guest_launcher(
             identity,
             selection,
@@ -242,14 +230,10 @@ def _build_vulkan(identifier: str, image_type: str) -> Campaign:
             _selected_cases(selection),
         )
     if image_type != "ext4":
-        raise cts.CampaignError(
-            f"{identifier} requires the sealed Vulkan ext4 derivative"
-        )
+        raise cts.CampaignError(f"{identifier} requires the sealed Vulkan ext4 derivative")
     receipt = vulkan.receipt_contract.validate_receipt(vulkan.RECEIPT_PATH)
     if identifier == vulkan.APPLE_RECEIPT_SMOKE_CAMPAIGN:
-        selection = vulkan.resolve_receipt_selection(
-            "smoke", (), None, vulkan.Fraction(0, 1)
-        )
+        selection = vulkan.resolve_receipt_selection("smoke", (), None, vulkan.Fraction(0, 1))
         options: dict[str, Any] = {"timeout": 900}
     else:
         index = next(

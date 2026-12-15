@@ -92,6 +92,18 @@ function that takes its attributes through [[stage_in]].  All pass on both
 paths - MESA_KK_DEBUG=no_metal_vertex_fetch forces the lowered one, so
 a suspected fixed-function fetch defect can be bisected without a rebuild.
 
+The predicate and the format mapping live in kk_vertex_fetch.h, free of any
+shader or device state, so kosmickrisp_vertex_fetch_decision checks them row by
+row on the CPU: every vertex format, then one change at a time to a pipeline
+state, an attribute and a binding - each ceiling at its last value and one past
+it, a zero divisor, a stride, an offset that does not fit, robustness, dynamic
+vertex input.  A sixth draw in the GPU test walks the argument table through a
+second pipeline, a rebound buffer under the same pipeline and a divisor of two,
+in one pass whose rows are told apart by a dynamic scissor; the main shader
+also reads the colour's alpha, and the single-attribute shader reads three
+components of a two-component attribute, so the MSL's narrowing out of Metal's
+four-component vector is exercised.
+
 A one-off benchmark measured the two paths against each other.  It drew
 degenerate triangles into a tiny attachment, so the pass fetched and
 transformed every vertex and shaded no fragment at all, over vertex buffers
@@ -110,7 +122,7 @@ attributes, and 6.82 us against 7.31 us per draw.  So Metal's fetch is
 the default for monolithic pipelines too, not only where it enables a
 fast link.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/bridge/mtl_compiler.h         |   12 +
  src/kosmickrisp/bridge/mtl_compiler.m         |   36 +
@@ -122,22 +134,24 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_cmd_draw.c          |   15 +-
  src/kosmickrisp/vulkan/kk_debug.c             |    1 +
  src/kosmickrisp/vulkan/kk_debug.h             |    4 +
- src/kosmickrisp/vulkan/kk_gpl.h               |    3 +
  src/kosmickrisp/vulkan/kk_private.h           |   21 +
- src/kosmickrisp/vulkan/kk_shader.c            |  337 +++++-
+ src/kosmickrisp/vulkan/kk_shader.c            |  129 +-
  src/kosmickrisp/vulkan/kk_shader.h            |   20 +
- src/kosmickrisp/vulkan/meson.build            |   14 +
+ src/kosmickrisp/vulkan/kk_vertex_fetch.h      |  233 +++
+ src/kosmickrisp/vulkan/meson.build            |   33 +
  .../metal_vertex_fetch_shaders/fetch.frag     |    7 +
  .../metal_vertex_fetch_shaders/fetch.frag.h   |   20 +
- .../metal_vertex_fetch_shaders/fetch.vert     |   18 +
- .../metal_vertex_fetch_shaders/fetch.vert.h   |   78 ++
+ .../metal_vertex_fetch_shaders/fetch.vert     |   21 +
+ .../metal_vertex_fetch_shaders/fetch.vert.h   |   83 ++
  .../fetch_high_location.vert                  |   15 +
- .../fetch_high_location.vert.h                |   76 ++
- .../fetch_single.vert                         |   16 +
- .../fetch_single.vert.h                       |   76 ++
+ .../fetch_high_location.vert.h                |   76 +
+ .../fetch_single.vert                         |   19 +
+ .../fetch_single.vert.h                       |   81 ++
  .../metal_vertex_fetch_shaders/generate.sh    |    8 +
- .../vulkan/tests/test_metal_vertex_fetch.cpp  | 1058 +++++++++++++++++
- 25 files changed, 1963 insertions(+), 10 deletions(-)
+ .../vulkan/tests/test_metal_vertex_fetch.cpp  | 1249 +++++++++++++++++
+ .../vulkan/tests/test_vertex_fetch_decision.c |  337 +++++
+ 26 files changed, 2548 insertions(+), 10 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_vertex_fetch.h
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.frag.h
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert
@@ -148,12 +162,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert.h
  create mode 100755 src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/test_metal_vertex_fetch.cpp
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_vertex_fetch_decision.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
-index 6fa72ada40ab02a71647b8fa754657c4a550d318..23238140fcfc5b27fff2ea0409df92e5e50ed5ca 100644
+index 20b817311402ac2ff2452ab2a85cacd0361e5fb1..a63f598d39d9d03852b8a5b1cdfa01fc45892733 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h
-@@ -50,6 +50,18 @@ void mtl_render_pipeline_descriptor_set_color_attachment_format(
+@@ -60,6 +60,18 @@ void mtl_render_pipeline_descriptor_set_color_attachment_format(
     mtl_render_pipeline_descriptor *descriptor, uint8_t index,
     enum mtl_pixel_format format);
  
@@ -173,10 +188,10 @@ index 6fa72ada40ab02a71647b8fa754657c4a550d318..23238140fcfc5b27fff2ea0409df92e5
   * blend state Metal cannot express keeps kk_lower_fs_blend instead, so the
   * factors and operations reaching here are always ones Metal has. */
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
-index 6730f8af364c6ca79be47d39b9ddf9e29d6c0d48..def3b7f6a0708a677444b963341c64ba1c0ac709 100644
+index 057c64890e83ec3538fc7a961375dbfb290e56be..c20442e6e5f2cf794b908190b5ab3bb025e8589c 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m
-@@ -158,6 +158,42 @@
+@@ -177,6 +177,42 @@
     }
  }
  
@@ -220,11 +235,11 @@ index 6730f8af364c6ca79be47d39b9ddf9e29d6c0d48..def3b7f6a0708a677444b963341c64ba
  mtl_render_pipeline_descriptor_set_blend(mtl_render_pipeline_descriptor *descriptor,
                                           uint8_t index,
 diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
-index 1a4d1bb622d2a789c5ab0b11abe42b11280190ad..2abf93b7d65a1b33b82f7f3f73b6117a349de03f 100644
+index 3914566f80db74ae81f95d584b4ca6d260c2a5fc..98b31cd1af280f87ecf83c15715739e7ed410a4f 100644
 --- a/src/kosmickrisp/bridge/mtl_types.h
 +++ b/src/kosmickrisp/bridge/mtl_types.h
-@@ -229,6 +229,72 @@ enum mtl_visibility_result_mode {
-    MTL_VISIBILITY_RESULT_MODE_COUNTING = 2,
+@@ -253,6 +253,72 @@ enum mtl_visibility_result_type {
+    MTL_VISIBILITY_RESULT_TYPE_ACCUMULATE = 1,
  };
  
 +/* MTLVertexFormat.  Only the formats KosmicKrisp can hand to Metal's own
@@ -297,10 +312,10 @@ index 1a4d1bb622d2a789c5ab0b11abe42b11280190ad..2abf93b7d65a1b33b82f7f3f73b6117a
   * advanced blend operation, so a pipeline that asks for either keeps the
   * shader-lowered blend path instead. */
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_compiler.c b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-index 6dd3cbae16d50812a28eacc4d4fbb4ea2014aed0..debb4d7534a3fb656727cdfce08930c6311c01a7 100644
+index ec1f7ee467d3c8692798cfcdc1732dff51613896..0e22b76fa230a60a627dd869b8012bf061e03247 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_compiler.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-@@ -79,6 +79,20 @@ mtl_render_pipeline_descriptor_set_raster_sample_count(
+@@ -86,6 +86,20 @@ mtl_render_pipeline_descriptor_set_raster_sample_count(
  {
  }
  
@@ -322,10 +337,10 @@ index 6dd3cbae16d50812a28eacc4d4fbb4ea2014aed0..debb4d7534a3fb656727cdfce08930c6
  mtl_render_pipeline_descriptor_set_blend(
     mtl_render_pipeline_descriptor *descriptor, uint8_t index, bool enabled,
 diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
-index b3f40aab031d50e5143965b27288234a03f4fe80..01f8997d145686eb1c30118b0a8c57f0dc8ef847 100644
+index 65790395c9dc9a16f78c3f7a6fedbad19c5eff8e..f76ac371d7f561b8157e74b1e0b8bfdd5ece9e72 100644
 --- a/src/kosmickrisp/compiler/msl_iomap.c
 +++ b/src/kosmickrisp/compiler/msl_iomap.c
-@@ -264,6 +264,33 @@ fs_input_no_interpolant(struct nir_to_msl_ctx *ctx, uint64_t location)
+@@ -282,6 +282,33 @@ fs_input_no_interpolant(struct nir_to_msl_ctx *ctx, uint64_t location)
     }
  }
  
@@ -359,7 +374,7 @@ index b3f40aab031d50e5143965b27288234a03f4fe80..01f8997d145686eb1c30118b0a8c57f0
  /* Generate the struct definition for the fragment shader input argument */
  static void
  fs_input_block(nir_shader *shader, struct nir_to_msl_ctx *ctx)
-@@ -457,6 +484,8 @@ msl_emit_io_blocks(struct nir_to_msl_ctx *ctx, nir_shader *shader)
+@@ -538,6 +565,8 @@ msl_emit_io_blocks(struct nir_to_msl_ctx *ctx, nir_shader *shader)
  {
     switch (ctx->shader->info.stage) {
     case MESA_SHADER_VERTEX:
@@ -368,7 +383,7 @@ index b3f40aab031d50e5143965b27288234a03f4fe80..01f8997d145686eb1c30118b0a8c57f0
        vs_output_block(shader, ctx);
        break;
     case MESA_SHADER_FRAGMENT:
-@@ -529,6 +558,10 @@ msl_input_name(struct nir_to_msl_ctx *ctx, unsigned location,
+@@ -622,6 +651,10 @@ msl_input_name(struct nir_to_msl_ctx *ctx, unsigned location,
  {
     P(ctx, "in.");
     switch (ctx->shader->info.stage) {
@@ -379,7 +394,7 @@ index b3f40aab031d50e5143965b27288234a03f4fe80..01f8997d145686eb1c30118b0a8c57f0
     case MESA_SHADER_FRAGMENT:
        varying_slot_name(ctx, location, component);
        break;
-@@ -540,8 +573,11 @@ msl_input_name(struct nir_to_msl_ctx *ctx, unsigned location,
+@@ -633,8 +666,11 @@ msl_input_name(struct nir_to_msl_ctx *ctx, unsigned location,
  uint32_t
  msl_input_num_components(struct nir_to_msl_ctx *ctx, uint32_t location)
  {
@@ -394,10 +409,10 @@ index b3f40aab031d50e5143965b27288234a03f4fe80..01f8997d145686eb1c30118b0a8c57f0
     else
        return ctx->inputs_info[location].num_components;
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index b09a76d3b6220a88cddf39dbc0ce44978b1d4625..d77537c3ea6bf584640b043f0b0d553d144e35ad 100644
+index 0b96df9bcd249b7b3d7799d99e3e7b9004fe0730..e5e06a9d41edf68c10493dea8de630fcbcb536e3 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -217,6 +217,12 @@ static void
+@@ -219,6 +219,12 @@ static void
  emit_inputs(struct nir_to_msl_ctx *ctx, nir_shader *shader)
  {
     switch (shader->info.stage) {
@@ -411,10 +426,10 @@ index b09a76d3b6220a88cddf39dbc0ce44978b1d4625..d77537c3ea6bf584640b043f0b0d553d
        P_IND(ctx, "FragmentIn in [[stage_in]],\n");
        break;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index ddd8da4fe0b709afab3950c38f12d55c4b3b8ff4..fcb0582b3f6092b1eeec6b2d258a5e2b47c4a770 100644
+index 6ee0c66e84906d578a459137995554b8ab5b8340..b04be78d3290b40ea83708f175f97c540ab6fcd7 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -170,7 +170,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -253,7 +253,17 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
     {
        mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
        /* Root at 0, samplers at 1 and per draw data at 2 */
@@ -434,10 +449,10 @@ index ddd8da4fe0b709afab3950c38f12d55c4b3b8ff4..fcb0582b3f6092b1eeec6b2d258a5e2b
        mtl_set_address(cmd->argument_table, dev->samplers.table.bo->gpu, 1u);
        mtl_release(desc);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 7834a95e5171c76b9aeddf8c2bd41932463fa27a..8eba16b8772510bcec2321437d1c06871d8089e3 100644
+index e8eafd1ab922d862f047c48afce77c3bcf412edd..9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1809,8 +1809,20 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1983,8 +1983,20 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
     }
  
     if (IS_DIRTY(VI) || IS_DIRTY(VI_BINDINGS_VALID) ||
@@ -459,7 +474,7 @@ index 7834a95e5171c76b9aeddf8c2bd41932463fa27a..8eba16b8772510bcec2321437d1c0687
        unsigned slot = 0;
        u_foreach_bit(i, vs->info.vs.attribs_read) {
           if (dyn->vi->attributes_valid & BITFIELD_BIT(i)) {
-@@ -1827,6 +1839,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -2001,6 +2013,7 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
           slot++;
        }
        desc->root_dirty = true;
@@ -468,10 +483,10 @@ index 7834a95e5171c76b9aeddf8c2bd41932463fa27a..8eba16b8772510bcec2321437d1c0687
  
     if (desc->root_dirty)
 diff --git a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
-index ec1eb26966ef12c4faebe9a3c8a962243f26f807..74c1a9dd7c2428b70ad9325b5b29eaaf46a9c98b 100644
+index 9b42608f73c87d752dfb4762a4a618f6fbb56691..bf5cefe9f37915d815731bc84c05e4385e18419d 100644
 --- a/src/kosmickrisp/vulkan/kk_debug.c
 +++ b/src/kosmickrisp/vulkan/kk_debug.c
-@@ -13,6 +13,7 @@ const struct debug_named_value flags[] = {
+@@ -13,6 +13,7 @@ const struct debug_named_value debug_flags[] = {
     {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
     {"submit_timing", KK_DEBUG_SUBMIT_TIMING},
     {"no_metal_blend", KK_DEBUG_NO_METAL_BLEND},
@@ -480,7 +495,7 @@ index ec1eb26966ef12c4faebe9a3c8a962243f26f807..74c1a9dd7c2428b70ad9325b5b29eaaf
     {NULL, 0},
  };
 diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
-index 0d8bb6e2407132a1f868124d4b87bf8d864bcfb4..f189fbb279506d5be2516a9ac4652e8fb3b6e9a5 100644
+index 62d17d98bd6d02ed8a340b319c28ce080f4bfff9..2390955add1175e4432e02e3f331546636c31efb 100644
 --- a/src/kosmickrisp/vulkan/kk_debug.h
 +++ b/src/kosmickrisp/vulkan/kk_debug.h
 @@ -19,6 +19,10 @@ enum kk_debug {
@@ -494,20 +509,6 @@ index 0d8bb6e2407132a1f868124d4b87bf8d864bcfb4..f189fbb279506d5be2516a9ac4652e8f
     /* Report, for every draw, whether the driver unrolled it and whether it
      * rewrote the draw's vertex order for the provoking vertex, so a workload's
      * unrolls can be counted. */
-diff --git a/src/kosmickrisp/vulkan/kk_gpl.h b/src/kosmickrisp/vulkan/kk_gpl.h
-index 9a3f458f98a38ced65e9838be6b35a78f53bfb1c..7fd010454cd4c5495d28e83b31d0d54d8431d967 100644
---- a/src/kosmickrisp/vulkan/kk_gpl.h
-+++ b/src/kosmickrisp/vulkan/kk_gpl.h
-@@ -10,6 +10,9 @@
- #include "kk_depth_clip.h"
- #include "kk_logic_op.h"
- 
-+#include "kosmickrisp/bridge/mtl_types.h"
-+
-+#include "util/format/u_format.h"
- #include "vk_graphics_state.h"
- 
- #include <string.h>
 diff --git a/src/kosmickrisp/vulkan/kk_private.h b/src/kosmickrisp/vulkan/kk_private.h
 index a31eadde4320459375e9f1e68bb5d39ea24d55d3..4e246852333186c87ebaa80e892f09cc0f24c0ae 100644
 --- a/src/kosmickrisp/vulkan/kk_private.h
@@ -541,20 +542,258 @@ index a31eadde4320459375e9f1e68bb5d39ea24d55d3..4e246852333186c87ebaa80e892f09cc
  #define KK_MAX_PUSH_SIZE                 256
  #define KK_MAX_DYNAMIC_BUFFERS           64
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 705b897306c5860c3e73b68b1bf25f7ccc1a0ead..6c3a505a5c1b42cec3d2a8959e8ec7775b08f01e 100644
+index 1a4c3796b59e32cc7e55535125cdbe542b565523..3bb25bcaa8862a5c38ada1e4b60470e2dc8bbb2f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -369,6 +369,291 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+@@ -23,6 +23,7 @@
+ #include "kk_physical_device.h"
+ #include "kk_sampler.h"
+ #include "kk_shader_info.h"
++#include "kk_vertex_fetch.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/ns_process_info.h"
+@@ -343,6 +344,83 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
     NIR_PASS(_, nir, kk_nir_lower_vbo, attributes, robustness2, byte_strides);
  }
  
++/* Whether the vertex shader lets Metal fetch its attributes.  The two debug
++ * switches read every attribute out of memory in the shader instead, to bisect
++ * a suspected Metal fetch defect without a rebuild. */
++static bool
++kk_use_metal_vertex_fetch(const struct vk_graphics_pipeline_state *state,
++                          const struct vk_pipeline_robustness_state *rs)
++{
++   if (KK_DEBUG(NO_METAL_VERTEX_FETCH) || KK_DEBUG(FORCE_ROBUSTNESS))
++      return false;
++
++   return kk_vertex_input_is_metal_expressible(state, rs);
++}
++
++/* Describe the vertex fetch to Metal instead of lowering it into the shader.
++ * The shader keeps its load_input intrinsics, so nir_to_msl gives it a
++ * [[stage_in]] argument, and its MSL stops depending on the vertex-input
++ * state - which is the whole point, because that state belongs to a different
++ * pipeline library.
++ *
++ * nir_recompute_io_bases compacts the attributes exactly as kk_lower_vs_vbo
++ * needs it to, and the compacted slot is both the [[attribute(n)]] index the
++ * MSL declares and the index Metal's descriptor is filled at, so the two
++ * cannot drift apart. */
++static void
++kk_gather_metal_vertex_fetch(struct kk_shader *shader, nir_shader *nir,
++                             const struct vk_graphics_pipeline_state *state)
++{
++   assert(!(nir->info.inputs_read & BITFIELD64_MASK(VERT_ATTRIB_GENERIC0)) &&
++          "Fixed-function attributes not used in Vulkan");
++   NIR_PASS(_, nir, nir_opt_constant_folding);
++
++   struct kk_shader_info *info = &shader->info;
++   info->vs.metal_vertex_fetch = true;
++   info->vs.vertex_buffers_used = 0u;
++
++   /* The MSL backend names an attribute after its Vulkan location, both in the
++    * VertexIn struct and at its [[attribute(n)]] index, so the vertex
++    * descriptor has to be filled at that same location.  Compacting the
++    * attributes here - which the shader-lowered path does, because it indexes
++    * its own descriptor array - instead left Metal matching each declared
++    * attribute against another one's format, or against nothing at all:
++    * "attribute_5(5) is missing from the vertex descriptor". */
++   u_foreach_bit(i, state->vi->attributes_valid) {
++      const struct vk_vertex_attribute_state *attr = &state->vi->attributes[i];
++      const struct vk_vertex_binding_state *binding =
++         &state->vi->bindings[attr->binding];
++      const unsigned slot = i;
++
++      info->vs.vertex_attributes[slot].format =
++         kk_vertex_format_to_mtl(vk_format_to_pipe_format(attr->format));
++      info->vs.vertex_attributes[slot].offset = attr->offset;
++      info->vs.vertex_attributes[slot].buffer = attr->binding;
++
++      /* Vulkan's divisor zero means every instance reads the first element,
++       * which is Metal's constant step rather than a rate of zero.  Metal
++       * asserts that a constant step carries a rate of zero, so the rate is
++       * the one field that does not follow the divisor here. */
++      const bool instanced =
++         binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
++      info->vs.vertex_layouts[attr->binding].stride = binding->stride;
++      if (!instanced) {
++         info->vs.vertex_layouts[attr->binding].step =
++            MTL_VERTEX_STEP_FUNCTION_PER_VERTEX;
++         info->vs.vertex_layouts[attr->binding].step_rate = 1u;
++      } else if (binding->divisor == 0u) {
++         info->vs.vertex_layouts[attr->binding].step =
++            MTL_VERTEX_STEP_FUNCTION_CONSTANT;
++         info->vs.vertex_layouts[attr->binding].step_rate = 0u;
++      } else {
++         info->vs.vertex_layouts[attr->binding].step =
++            MTL_VERTEX_STEP_FUNCTION_PER_INSTANCE;
++         info->vs.vertex_layouts[attr->binding].step_rate = binding->divisor;
++      }
++      info->vs.vertex_buffers_used |= BITFIELD_BIT(attr->binding);
++   }
++}
++
+ static nir_def *
+ kk_load_fragment_dynamic_state(nir_builder *b)
+ {
+@@ -1277,12 +1355,16 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
+ }
+ 
+ static void
+-modify_nir_info(nir_shader *nir)
++modify_nir_info(nir_shader *nir, bool metal_vertex_fetch)
+ {
+    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+    if (nir->info.stage == MESA_SHADER_VERTEX) {
+-      /* Vertex attribute fetch is done in shader through argument buffers. */
+-      nir->info.inputs_read = 0u;
++      /* A shader that fetches its own attributes reads them from argument
++       * buffers and has no vertex input interface left.  One that lets Metal
++       * fetch keeps its attributes: they are what the [[stage_in]] parameter
++       * and the MTLVertexDescriptor are built from. */
++      if (!metal_vertex_fetch)
++         nir->info.inputs_read = 0u;
+    } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+       /* Some meta shaders like vk-meta-resolve will have depth_layout as NONE
+        * which is not a valid Metal layout */
+@@ -1381,10 +1463,21 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+       if (unbound_attribs)
+          shader->info.vs.attribs_read &= state->vi->attributes_valid;
+ 
++      /* A vertex stage poly turns into a compute dispatch is not a Metal
++       * vertex function: it has no [[stage_in]] to fetch through and no
++       * render-pipeline descriptor to carry an MTLVertexDescriptor, so it
++       * keeps fetching its own attributes. */
++      const bool emulated_vs =
++         nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs;
++
+       /* VBO lowering needs to go here otherwise, the linking step removes all
+        * inputs since we read vertex attributes from UBOs. */
+-      kk_lower_vs_vbo(nir, state, robustness, byte_strides);
+-      if (nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs) {
++      if (!emulated_vs && kk_use_metal_vertex_fetch(state, robustness)) {
++         kk_gather_metal_vertex_fetch(shader, nir, state);
++      } else {
++         kk_lower_vs_vbo(nir, state, robustness, byte_strides);
++      }
++      if (emulated_vs) {
+          /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+           * 32-bit, which we support. Lower vertex outputs to scalar. The line
+           * multiview store lowering below addresses scalar stores. */
+@@ -1470,7 +1563,8 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+    NIR_PASS(_, nir, kk_nir_lower_poly, pipeline_statistics);
+ 
+    msl_optimize_nir(nir);
+-   modify_nir_info(nir);
++   modify_nir_info(nir, nir->info.stage == MESA_SHADER_VERTEX &&
++                           shader->info.vs.metal_vertex_fetch);
+ 
+    struct nir_to_msl_options translate_options = {
+       .mem_ctx = NULL,
+@@ -4113,6 +4207,29 @@ kk_new_render_pipeline_state(struct kk_device *device, struct kk_shader *vs,
+    mtl_render_pipeline_descriptor_set_input_primitive_topology(
+       pipeline_descriptor, vs->info.vs.topology);
+ 
++   /* Metal's own vertex fetch, for a shader that kept its [[stage_in]]
++    * argument.  Attributes are indexed by the compacted shader slot the MSL
++    * declared, layouts by the Vulkan binding the attribute names. */
++   if (vs->info.vs.metal_vertex_fetch) {
++      for (uint32_t i = 0; i < KK_MAX_ATTRIBS; ++i) {
++         if (vs->info.vs.vertex_attributes[i].format ==
++             MTL_VERTEX_FORMAT_INVALID)
++            continue;
++         mtl_render_pipeline_descriptor_set_vertex_attribute(
++            pipeline_descriptor, i, vs->info.vs.vertex_attributes[i].format,
++            vs->info.vs.vertex_attributes[i].offset,
++            KK_VERTEX_BUFFER_BINDING_BASE +
++               vs->info.vs.vertex_attributes[i].buffer);
++      }
++      u_foreach_bit(b, vs->info.vs.vertex_buffers_used) {
++         mtl_render_pipeline_descriptor_set_vertex_layout(
++            pipeline_descriptor, KK_VERTEX_BUFFER_BINDING_BASE + b,
++            vs->info.vs.vertex_layouts[b].stride,
++            vs->info.vs.vertex_layouts[b].step,
++            vs->info.vs.vertex_layouts[b].step_rate);
++      }
++   }
++
+    /* If color attachments are reordered there might be unused / invalid gaps
+     * in the array so need to check them all, not just first
+     * color_attachment_count entries.
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 8689a2753789164189adab493acb6760d88a2625..909f11bb892c45135e3ad6a13ce09e9ca54ac94a 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -10,6 +10,7 @@
+ 
+ #include "kk_device_memory.h"
+ #include "kk_msl_pack.h"
++#include "kk_nir_lower_vbo.h"
+ #include "kk_private.h"
+ #include "kk_raster_variant.h"
+ 
+@@ -127,6 +128,25 @@ struct kk_shader_info {
+             uint8_t write_mask;
+          } stencil_front, stencil_back;
+          uint8_t color_attachment_count;
++         /* Metal's own vertex fetch, used when
++          * kk_vertex_input_is_metal_expressible accepted the pipeline's vertex
++          * input state and the vertex shader therefore kept its load_input
++          * intrinsics and takes a [[stage_in]] argument.  The attributes are
++          * indexed by the compacted shader slot, the layouts by the Vulkan
++          * binding, exactly as the descriptor Metal is handed. */
++         bool metal_vertex_fetch;
++         uint32_t vertex_buffers_used;
++         struct {
++            uint16_t format;
++            uint16_t offset;
++            uint8_t buffer;
++         } vertex_attributes[KK_MAX_ATTRIBS];
++         struct {
++            uint32_t stride;
++            uint32_t step_rate;
++            uint8_t step;
++         } vertex_layouts[KK_MAX_VBUFS];
++
+          /* Metal's own blend state, used when kk_blend_is_metal_expressible
+           * accepted the pipeline's colour blend state and the fragment shader
+           * therefore kept its stores instead of carrying a lowered blend. */
+diff --git a/src/kosmickrisp/vulkan/kk_vertex_fetch.h b/src/kosmickrisp/vulkan/kk_vertex_fetch.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..873bd18ea94e8c8c5200d1ad704639750a053abe
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_vertex_fetch.h
+@@ -0,0 +1,233 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#pragma once
++
++#include "kk_nir_lower_vbo.h"
++#include "kk_private.h"
++
++#include "kosmickrisp/bridge/mtl_types.h"
++
++#include "util/bitset.h"
++#include "util/format/u_format.h"
++#include "util/macros.h"
++#include "vk_format.h"
++#include "vk_graphics_state.h"
++#include "vk_pipeline.h"
++
++#include <assert.h>
++#include <stdbool.h>
++
 +/* Which MTLVertexFormat, if any, fetches this Vulkan vertex format exactly?
 + * Metal's fetch is fixed function, so it has to match Vulkan channel for
 + * channel: a format Metal orders differently (the BGRA ones), scales without
 + * normalizing (USCALED and SSCALED), or does not have at all (64-bit, most
 + * packed layouts) keeps kk_lower_vs_vbo, which reads it out of memory itself.
 + */
-+static enum mtl_vertex_format
++static inline enum mtl_vertex_format
 +kk_vertex_format_to_mtl(enum pipe_format format)
 +{
 +   const struct util_format_description *desc = util_format_description(format);
@@ -564,15 +803,12 @@ index 705b897306c5860c3e73b68b1bf25f7ccc1a0ead..6c3a505a5c1b42cec3d2a8959e8ec777
 +
 +   if (!desc->is_array) {
 +      /* The two packed layouts Metal fetches, and only in the channel order
-+       * and normalization Metal fixes for them. */
++       * and normalization Metal fixes for them.  The shared-exponent and
++       * 11/11/10 float layouts are not plain layouts and never get this far. */
 +      if (format == PIPE_FORMAT_R10G10B10A2_UNORM)
 +         return MTL_VERTEX_FORMAT_UINT_1010102_NORMALIZED;
 +      if (format == PIPE_FORMAT_R10G10B10A2_SNORM)
 +         return MTL_VERTEX_FORMAT_INT_1010102_NORMALIZED;
-+      if (format == PIPE_FORMAT_R11G11B10_FLOAT)
-+         return MTL_VERTEX_FORMAT_FLOAT_RG11B10;
-+      if (format == PIPE_FORMAT_R9G9B9E5_FLOAT)
-+         return MTL_VERTEX_FORMAT_FLOAT_RGB9E5;
 +      return MTL_VERTEX_FORMAT_INVALID;
 +   }
 +
@@ -689,7 +925,7 @@ index 705b897306c5860c3e73b68b1bf25f7ccc1a0ead..6c3a505a5c1b42cec3d2a8959e8ec777
 + * table and indexes its own attribute array, so a binding or a location past
 + * Metal's end keeps that path and the advertised maxVertexInputBindings and
 + * maxVertexInputAttributes stand. */
-+static bool
++static inline bool
 +kk_vertex_input_is_metal_expressible(
 +   const struct vk_graphics_pipeline_state *state,
 +   const struct vk_pipeline_robustness_state *rs)
@@ -697,14 +933,8 @@ index 705b897306c5860c3e73b68b1bf25f7ccc1a0ead..6c3a505a5c1b42cec3d2a8959e8ec777
 +   if (state == NULL || state->vi == NULL)
 +      return false;
 +
-+   if (KK_DEBUG(NO_METAL_VERTEX_FETCH))
-+      return false;
-+
 +   if (rs == NULL ||
 +       rs->vertex_inputs != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED)
-+      return false;
-+
-+   if (KK_DEBUG(FORCE_ROBUSTNESS))
 +      return false;
 +
 +   static const enum mesa_vk_dynamic_graphics_state baked[] = {
@@ -768,202 +998,19 @@ index 705b897306c5860c3e73b68b1bf25f7ccc1a0ead..6c3a505a5c1b42cec3d2a8959e8ec777
 +
 +   return true;
 +}
-+
-+/* Describe the vertex fetch to Metal instead of lowering it into the shader.
-+ * The shader keeps its load_input intrinsics, so nir_to_msl gives it a
-+ * [[stage_in]] argument, and its MSL stops depending on the vertex-input
-+ * state - which is the whole point, because that state belongs to a different
-+ * pipeline library.
-+ *
-+ * nir_recompute_io_bases compacts the attributes exactly as kk_lower_vs_vbo
-+ * needs it to, and the compacted slot is both the [[attribute(n)]] index the
-+ * MSL declares and the index Metal's descriptor is filled at, so the two
-+ * cannot drift apart. */
-+static void
-+kk_gather_metal_vertex_fetch(struct kk_shader *shader, nir_shader *nir,
-+                             const struct vk_graphics_pipeline_state *state)
-+{
-+   assert(!(nir->info.inputs_read & BITFIELD64_MASK(VERT_ATTRIB_GENERIC0)) &&
-+          "Fixed-function attributes not used in Vulkan");
-+   NIR_PASS(_, nir, nir_opt_constant_folding);
-+
-+   struct kk_shader_info *info = &shader->info;
-+   info->vs.metal_vertex_fetch = true;
-+   info->vs.vertex_buffers_used = 0u;
-+
-+   /* The MSL backend names an attribute after its Vulkan location, both in the
-+    * VertexIn struct and at its [[attribute(n)]] index, so the vertex
-+    * descriptor has to be filled at that same location.  Compacting the
-+    * attributes here - which the shader-lowered path does, because it indexes
-+    * its own descriptor array - instead left Metal matching each declared
-+    * attribute against another one's format, or against nothing at all:
-+    * "attribute_5(5) is missing from the vertex descriptor". */
-+   u_foreach_bit(i, state->vi->attributes_valid) {
-+      const struct vk_vertex_attribute_state *attr = &state->vi->attributes[i];
-+      const struct vk_vertex_binding_state *binding =
-+         &state->vi->bindings[attr->binding];
-+      const unsigned slot = i;
-+
-+      info->vs.vertex_attributes[slot].format =
-+         kk_vertex_format_to_mtl(vk_format_to_pipe_format(attr->format));
-+      info->vs.vertex_attributes[slot].offset = attr->offset;
-+      info->vs.vertex_attributes[slot].buffer = attr->binding;
-+
-+      /* Vulkan's divisor zero means every instance reads the first element,
-+       * which is Metal's constant step rather than a rate of zero.  Metal
-+       * asserts that a constant step carries a rate of zero, so the rate is
-+       * the one field that does not follow the divisor here. */
-+      const bool instanced =
-+         binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
-+      info->vs.vertex_layouts[attr->binding].stride = binding->stride;
-+      if (!instanced) {
-+         info->vs.vertex_layouts[attr->binding].step =
-+            MTL_VERTEX_STEP_FUNCTION_PER_VERTEX;
-+         info->vs.vertex_layouts[attr->binding].step_rate = 1u;
-+      } else if (binding->divisor == 0u) {
-+         info->vs.vertex_layouts[attr->binding].step =
-+            MTL_VERTEX_STEP_FUNCTION_CONSTANT;
-+         info->vs.vertex_layouts[attr->binding].step_rate = 0u;
-+      } else {
-+         info->vs.vertex_layouts[attr->binding].step =
-+            MTL_VERTEX_STEP_FUNCTION_PER_INSTANCE;
-+         info->vs.vertex_layouts[attr->binding].step_rate = binding->divisor;
-+      }
-+      info->vs.vertex_buffers_used |= BITFIELD_BIT(attr->binding);
-+   }
-+}
-+
- static nir_def *
- kk_load_depth_clip_array(nir_builder *b, nir_def *viewport,
-                          unsigned array_offset, unsigned element_size)
-@@ -1316,12 +1601,16 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
- }
- 
- static void
--modify_nir_info(nir_shader *nir)
-+modify_nir_info(nir_shader *nir, bool metal_vertex_fetch)
- {
-    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
-    if (nir->info.stage == MESA_SHADER_VERTEX) {
--      /* Vertex attribute fetch is done in shader through argument buffers. */
--      nir->info.inputs_read = 0u;
-+      /* A shader that fetches its own attributes reads them from argument
-+       * buffers and has no vertex input interface left.  One that lets Metal
-+       * fetch keeps its attributes: they are what the [[stage_in]] parameter
-+       * and the MTLVertexDescriptor are built from. */
-+      if (!metal_vertex_fetch)
-+         nir->info.inputs_read = 0u;
-    } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
-       /* Some meta shaders like vk-meta-resolve will have depth_layout as NONE
-        * which is not a valid Metal layout */
-@@ -1407,10 +1696,22 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
-     * are turned to compute shaders that will be dispatched before the draw
-     * call. Tess evalutaion shaders are turned into vertex shaders. */
-    if (stage == MESA_SHADER_VERTEX) {
-+      /* A vertex stage poly turns into a compute dispatch is not a Metal
-+       * vertex function: it has no [[stage_in]] to fetch through and no
-+       * render-pipeline descriptor to carry an MTLVertexDescriptor, so it
-+       * keeps fetching its own attributes. */
-+      const bool emulated_vs =
-+         nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs;
-+
-       /* VBO lowering needs to go here otherwise, the linking step removes all
-        * inputs since we read vertex attributes from UBOs. */
--      kk_lower_vs_vbo(nir, state, robustness, byte_strides);
--      if (nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs) {
-+      if (!emulated_vs &&
-+          kk_vertex_input_is_metal_expressible(state, robustness)) {
-+         kk_gather_metal_vertex_fetch(shader, nir, state);
-+      } else {
-+         kk_lower_vs_vbo(nir, state, robustness, byte_strides);
-+      }
-+      if (emulated_vs) {
-          if (line_multiview)
-             NIR_PASS(_, nir, kk_nir_lower_line_multiview,
-                      state->mv->view_mask);
-@@ -1481,7 +1782,8 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
-    NIR_PASS(_, nir, kk_nir_lower_poly, pipeline_statistics);
- 
-    msl_optimize_nir(nir);
--   modify_nir_info(nir);
-+   modify_nir_info(nir, nir->info.stage == MESA_SHADER_VERTEX &&
-+                           shader->info.vs.metal_vertex_fetch);
- 
-    struct nir_to_msl_options translate_options = {
-       .mem_ctx = NULL,
-@@ -4120,6 +4422,29 @@ kk_new_render_pipeline_state(struct kk_device *device, struct kk_shader *vs,
-    mtl_render_pipeline_descriptor_set_input_primitive_topology(
-       pipeline_descriptor, vs->info.vs.topology);
- 
-+   /* Metal's own vertex fetch, for a shader that kept its [[stage_in]]
-+    * argument.  Attributes are indexed by the compacted shader slot the MSL
-+    * declared, layouts by the Vulkan binding the attribute names. */
-+   if (vs->info.vs.metal_vertex_fetch) {
-+      for (uint32_t i = 0; i < KK_MAX_ATTRIBS; ++i) {
-+         if (vs->info.vs.vertex_attributes[i].format ==
-+             MTL_VERTEX_FORMAT_INVALID)
-+            continue;
-+         mtl_render_pipeline_descriptor_set_vertex_attribute(
-+            pipeline_descriptor, i, vs->info.vs.vertex_attributes[i].format,
-+            vs->info.vs.vertex_attributes[i].offset,
-+            KK_VERTEX_BUFFER_BINDING_BASE +
-+               vs->info.vs.vertex_attributes[i].buffer);
-+      }
-+      u_foreach_bit(b, vs->info.vs.vertex_buffers_used) {
-+         mtl_render_pipeline_descriptor_set_vertex_layout(
-+            pipeline_descriptor, KK_VERTEX_BUFFER_BINDING_BASE + b,
-+            vs->info.vs.vertex_layouts[b].stride,
-+            vs->info.vs.vertex_layouts[b].step,
-+            vs->info.vs.vertex_layouts[b].step_rate);
-+      }
-+   }
-+
-    /* If color attachments are reordered there might be unused / invalid gaps
-     * in the array so need to check them all, not just first
-     * color_attachment_count entries.
-diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 059399497ea496c802d9ee873b7ad9249bbd9e2a..0b96684ea2019494694cae6be04092fc19fc9055 100644
---- a/src/kosmickrisp/vulkan/kk_shader.h
-+++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -9,6 +9,7 @@
- #define KK_SHADER_H 1
- 
- #include "kk_device_memory.h"
-+#include "kk_nir_lower_vbo.h"
- #include "kk_private.h"
- #include "kk_raster_variant.h"
- 
-@@ -122,6 +123,25 @@ struct kk_shader_info {
-             uint8_t write_mask;
-          } stencil_front, stencil_back;
-          uint8_t color_attachment_count;
-+         /* Metal's own vertex fetch, used when
-+          * kk_vertex_input_is_metal_expressible accepted the pipeline's vertex
-+          * input state and the vertex shader therefore kept its load_input
-+          * intrinsics and takes a [[stage_in]] argument.  The attributes are
-+          * indexed by the compacted shader slot, the layouts by the Vulkan
-+          * binding, exactly as the descriptor Metal is handed. */
-+         bool metal_vertex_fetch;
-+         uint32_t vertex_buffers_used;
-+         struct {
-+            uint16_t format;
-+            uint16_t offset;
-+            uint8_t buffer;
-+         } vertex_attributes[KK_MAX_ATTRIBS];
-+         struct {
-+            uint32_t stride;
-+            uint32_t step_rate;
-+            uint8_t step;
-+         } vertex_layouts[KK_MAX_VBUFS];
-+
-          /* Metal's own blend state, used when kk_blend_is_metal_expressible
-           * accepted the pipeline's colour blend state and the fragment shader
-           * therefore kept its stores instead of carrying a lowered blend. */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index b7d4790a83930e562f3b70a1a0337c3e83849670..ca9fa7e504f9905a734872cefdeeef4ac1adc52b 100644
+index 567917ad01a215f4d55efddf28ea60d372e30823..7d6460872ce77a0f9bfc16232d2e7f7316b3a0b9 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -661,6 +661,20 @@ if with_tests
+@@ -98,6 +98,7 @@ kk_files = files(
+   'kk_line_raster.h',
+   'kk_linked_graphics_pipeline.h',
+   'kk_raster_variant.h',
++  'kk_vertex_fetch.h',
+   'kk_raster_edge.h',
+   'kk_instance.h',
+   'kk_instance.c',
+@@ -698,6 +699,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -984,6 +1031,31 @@ index b7d4790a83930e562f3b70a1a0337c3e83849670..ca9fa7e504f9905a734872cefdeeef4a
      test(
        'kosmickrisp_early_sample_mask_count',
        executable(
+@@ -1692,6 +1707,24 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_vertex_fetch_decision',
++    executable(
++      'test_kosmickrisp_vertex_fetch_decision',
++      files('tests/test_vertex_fetch_decision.c'),
++      include_directories : [inc_include, inc_src],
++      dependencies : [
++        idep_mtl_bridge,
++        idep_nir,
++        idep_vulkan_runtime_headers,
++        idep_vulkan_util_headers,
++        idep_vulkan_wsi_headers,
++      ],
++      link_with : libvulkan_kosmickrisp,
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_logic_op',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.frag b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.frag
 new file mode 100644
 index 0000000000000000000000000000000000000000..8e12858af5f32335aad1a506e0675c5da489f3b2
@@ -1025,10 +1097,10 @@ index 0000000000000000000000000000000000000000..50544d69c37b4e3889a931f38533262b
 +0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert
 new file mode 100644
-index 0000000000000000000000000000000000000000..b47798091faf30d8c64a8b6dda1dc079ba30c68d
+index 0000000000000000000000000000000000000000..360396934f64992ca9fc96f5f264d3b042f504b7
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,21 @@
 +#version 450
 +/* One interleaved per-vertex buffer carrying three different formats, and a
 + * separate per-instance buffer, so one draw exercises float32, 8-bit and
@@ -1045,22 +1117,25 @@ index 0000000000000000000000000000000000000000..b47798091faf30d8c64a8b6dda1dc079
 +{
 +   gl_Position =
 +      vec4(in_position.x, in_position.y + float(gl_InstanceIndex), 0.0, 1.0);
-+   out_value = vec4(in_colour.r, in_uv.x, in_scale, float(in_index.x) / 255.0);
++   /* The colour's alpha is read as well, so a vec4 attribute that lost its
++    * last component would show here. */
++   out_value = vec4(in_colour.r, in_uv.x, in_scale,
++                    in_colour.a * float(in_index.x) / 255.0);
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert.h b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..15da88966e170bb3c3109076dde6c865e50d749a
+index 0000000000000000000000000000000000000000..837f8ded76e736c50fd71274a3605052060b04a9
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch.vert.h
-@@ -0,0 +1,78 @@
-+{0x07230203,0x00010600,0x000d000b,0x00000038,
+@@ -0,0 +1,83 @@
++{0x07230203,0x00010600,0x000d000b,0x0000003c,
 +0x00000000,0x00020011,0x00000001,0x0006000b,
 +0x00000001,0x4c534c47,0x6474732e,0x3035342e,
 +0x00000000,0x0003000e,0x00000000,0x00000001,
 +0x000d000f,0x00000000,0x00000004,0x6e69616d,
 +0x00000000,0x0000000d,0x00000012,0x0000001a,
 +0x00000023,0x00000025,0x00000028,0x0000002b,
-+0x0000002f,0x00030047,0x0000000b,0x00000002,
++0x00000032,0x00030047,0x0000000b,0x00000002,
 +0x00050048,0x0000000b,0x00000000,0x0000000b,
 +0x00000000,0x00050048,0x0000000b,0x00000001,
 +0x0000000b,0x00000001,0x00050048,0x0000000b,
@@ -1072,7 +1147,7 @@ index 0000000000000000000000000000000000000000..15da88966e170bb3c3109076dde6c865
 +0x00040047,0x00000025,0x0000001e,0x00000001,
 +0x00040047,0x00000028,0x0000001e,0x00000002,
 +0x00040047,0x0000002b,0x0000001e,0x00000003,
-+0x00040047,0x0000002f,0x0000001e,0x00000004,
++0x00040047,0x00000032,0x0000001e,0x00000004,
 +0x00020013,0x00000002,0x00030021,0x00000003,
 +0x00000002,0x00030016,0x00000006,0x00000020,
 +0x00040017,0x00000007,0x00000006,0x00000004,
@@ -1099,12 +1174,13 @@ index 0000000000000000000000000000000000000000..15da88966e170bb3c3109076dde6c865
 +0x00000001,0x00000007,0x0004003b,0x00000024,
 +0x00000025,0x00000001,0x0004003b,0x00000011,
 +0x00000028,0x00000001,0x0004003b,0x00000014,
-+0x0000002b,0x00000001,0x00040017,0x0000002d,
-+0x00000008,0x00000002,0x00040020,0x0000002e,
-+0x00000001,0x0000002d,0x0004003b,0x0000002e,
-+0x0000002f,0x00000001,0x00040020,0x00000030,
++0x0000002b,0x00000001,0x0004002b,0x00000008,
++0x0000002d,0x00000003,0x00040017,0x00000030,
++0x00000008,0x00000002,0x00040020,0x00000031,
++0x00000001,0x00000030,0x0004003b,0x00000031,
++0x00000032,0x00000001,0x00040020,0x00000033,
 +0x00000001,0x00000008,0x0004002b,0x00000006,
-+0x00000037,0x3b808081,0x00050036,0x00000002,
++0x0000003b,0x3b808081,0x00050036,0x00000002,
 +0x00000004,0x00000000,0x00000003,0x000200f8,
 +0x00000005,0x00050041,0x00000014,0x00000015,
 +0x00000012,0x00000013,0x0004003d,0x00000006,
@@ -1123,14 +1199,18 @@ index 0000000000000000000000000000000000000000..15da88966e170bb3c3109076dde6c865
 +0x00050041,0x00000014,0x00000029,0x00000028,
 +0x00000013,0x0004003d,0x00000006,0x0000002a,
 +0x00000029,0x0004003d,0x00000006,0x0000002c,
-+0x0000002b,0x00050041,0x00000030,0x00000031,
-+0x0000002f,0x00000013,0x0004003d,0x00000008,
-+0x00000032,0x00000031,0x00040070,0x00000006,
-+0x00000033,0x00000032,0x00050085,0x00000006,
-+0x00000035,0x00000033,0x00000037,0x00070050,
-+0x00000007,0x00000036,0x00000027,0x0000002a,
-+0x0000002c,0x00000035,0x0003003e,0x00000023,
-+0x00000036,0x000100fd,0x00010038}
++0x0000002b,0x00050041,0x00000014,0x0000002e,
++0x00000025,0x0000002d,0x0004003d,0x00000006,
++0x0000002f,0x0000002e,0x00050041,0x00000033,
++0x00000034,0x00000032,0x00000013,0x0004003d,
++0x00000008,0x00000035,0x00000034,0x00040070,
++0x00000006,0x00000036,0x00000035,0x00050085,
++0x00000006,0x00000037,0x0000002f,0x00000036,
++0x00050085,0x00000006,0x00000039,0x00000037,
++0x0000003b,0x00070050,0x00000007,0x0000003a,
++0x00000027,0x0000002a,0x0000002c,0x00000039,
++0x0003003e,0x00000023,0x0000003a,0x000100fd,
++0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_high_location.vert b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_high_location.vert
 new file mode 100644
 index 0000000000000000000000000000000000000000..31703b3f87860b263c441f6e1b40e23bb654bff2
@@ -1236,33 +1316,36 @@ index 0000000000000000000000000000000000000000..fd6ea9628e1e36290eec664509332103
 +0x00000028,0x00000037,0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert
 new file mode 100644
-index 0000000000000000000000000000000000000000..76575497bbfece9a6c206c54556233547420e34b
+index 0000000000000000000000000000000000000000..b7cb2421b75addbd6cb64e87edb41d433e6b15bd
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,19 @@
 +#version 450
 +/* One attribute and nothing else, the shape dEQP's vertex_input
 + * single_attribute cases use: the position comes from the vertex index.  Its
 + * location is deliberately not zero, because the MSL backend names an
 + * attribute after its Vulkan location and the vertex descriptor has to be
 + * filled at that same index rather than at a compacted one. */
-+layout(location = 5) in uvec2 in_index;
++layout(location = 5) in uvec3 in_index;
 +layout(location = 0) out vec4 out_value;
 +void main()
 +{
 +   const vec2 corner[3] =
 +      vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
 +   gl_Position = vec4(corner[gl_VertexIndex], 0.0, 1.0);
-+   out_value = vec4(float(in_index.x) / 255.0, float(in_index.y) / 255.0, 0.0,
-+                    1.0);
++   /* The shader declares three components of an attribute whose format carries
++    * two: the third reads as zero, and the load is a three-component one that
++    * the MSL has to narrow out of Metal's four-component vector. */
++   out_value = vec4(float(in_index.x) / 255.0, float(in_index.y) / 255.0,
++                    float(in_index.z), 1.0);
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert.h b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..3978fd743b6c296971ceefd71d8daca8836227e0
+index 0000000000000000000000000000000000000000..b2be2b2efafaa17952b1d0c7d61c3cdb80c12675
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/fetch_single.vert.h
-@@ -0,0 +1,76 @@
-+{0x07230203,0x00010600,0x000d000b,0x00000039,
+@@ -0,0 +1,81 @@
++{0x07230203,0x00010600,0x000d000b,0x0000003d,
 +0x00000000,0x00020011,0x00000001,0x0006000b,
 +0x00000001,0x4c534c47,0x6474732e,0x3035342e,
 +0x00000000,0x0003000e,0x00000000,0x00000001,
@@ -1308,12 +1391,13 @@ index 0000000000000000000000000000000000000000..3978fd743b6c296971ceefd71d8daca8
 +0x00000022,0x3f800000,0x00040020,0x00000026,
 +0x00000003,0x00000007,0x0004003b,0x00000026,
 +0x00000028,0x00000003,0x00040017,0x00000029,
-+0x00000008,0x00000002,0x00040020,0x0000002a,
++0x00000008,0x00000003,0x00040020,0x0000002a,
 +0x00000001,0x00000029,0x0004003b,0x0000002a,
 +0x0000002b,0x00000001,0x0004002b,0x00000008,
 +0x0000002c,0x00000000,0x00040020,0x0000002d,
-+0x00000001,0x00000008,0x0004002b,0x00000006,
-+0x00000038,0x3b808081,0x00050036,0x00000002,
++0x00000001,0x00000008,0x0004002b,0x00000008,
++0x00000037,0x00000002,0x0004002b,0x00000006,
++0x0000003c,0x3b808081,0x00050036,0x00000002,
 +0x00000004,0x00000000,0x00000003,0x000200f8,
 +0x00000005,0x0005003b,0x0000001c,0x0000001d,
 +0x00000007,0x00000018,0x0004003d,0x0000000e,
@@ -1330,14 +1414,18 @@ index 0000000000000000000000000000000000000000..3978fd743b6c296971ceefd71d8daca8
 +0x0000002c,0x0004003d,0x00000008,0x0000002f,
 +0x0000002e,0x00040070,0x00000006,0x00000030,
 +0x0000002f,0x00050085,0x00000006,0x00000032,
-+0x00000030,0x00000038,0x00050041,0x0000002d,
++0x00000030,0x0000003c,0x00050041,0x0000002d,
 +0x00000033,0x0000002b,0x00000009,0x0004003d,
 +0x00000008,0x00000034,0x00000033,0x00040070,
 +0x00000006,0x00000035,0x00000034,0x00050085,
-+0x00000006,0x00000036,0x00000035,0x00000038,
-+0x00070050,0x00000007,0x00000037,0x00000032,
-+0x00000036,0x00000021,0x00000022,0x0003003e,
-+0x00000028,0x00000037,0x000100fd,0x00010038}
++0x00000006,0x00000036,0x00000035,0x0000003c,
++0x00050041,0x0000002d,0x00000038,0x0000002b,
++0x00000037,0x0004003d,0x00000008,0x00000039,
++0x00000038,0x00040070,0x00000006,0x0000003a,
++0x00000039,0x00070050,0x00000007,0x0000003b,
++0x00000032,0x00000036,0x0000003a,0x00000022,
++0x0003003e,0x00000028,0x0000003b,0x000100fd,
++0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/metal_vertex_fetch_shaders/generate.sh
 new file mode 100755
 index 0000000000000000000000000000000000000000..cfce2d234e095076c934abe207ce5d9f9502f44d
@@ -1354,10 +1442,10 @@ index 0000000000000000000000000000000000000000..cfce2d234e095076c934abe207ce5d9f
 +done
 diff --git a/src/kosmickrisp/vulkan/tests/test_metal_vertex_fetch.cpp b/src/kosmickrisp/vulkan/tests/test_metal_vertex_fetch.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7b98a21e9ea1c4528b42df804231032acd64c359
+index 0000000000000000000000000000000000000000..6c2331d2ef4bf1d1adbcd318900229196641d6d8
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_metal_vertex_fetch.cpp
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1249 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -1556,6 +1644,7 @@ index 0000000000000000000000000000000000000000..7b98a21e9ea1c4528b42df804231032a
 +      LOAD_D(vkCmdSetBlendConstants);
 +      LOAD_D(vkCmdDraw);
 +      LOAD_D(vkCmdBindVertexBuffers);
++      LOAD_D(vkCmdSetScissor);
 +      LOAD_D(vkCmdCopyImageToBuffer);
 +      LOAD_D(vkCmdPipelineBarrier);
 +      LOAD_D(vkGetDeviceQueue);
@@ -1898,7 +1987,7 @@ index 0000000000000000000000000000000000000000..7b98a21e9ea1c4528b42df804231032a
 +            kColour[0] / 255.0f,
 +            kUv[0] / 65535.0f,
 +            kScale[instance],
-+            kIndex[0] / 255.0f,
++            (kColour[3] / 255.0f) * (kIndex[0] / 255.0f),
 +         };
 +         for (uint32_t column = 0; column < kExtent; ++column) {
 +            const uint8_t *texel = pixels + (row * kExtent + column) * 4u;
@@ -2114,6 +2203,196 @@ index 0000000000000000000000000000000000000000..7b98a21e9ea1c4528b42df804231032a
 +         vkDestroyPipeline(device, divisor_pipeline, nullptr);
 +         vkDestroyBuffer(device, divisor_buffer, nullptr);
 +         vkFreeMemory(device, divisor_memory, nullptr);
++      }
++
++      /* Metal's own fetch reads each vertex buffer out of the command buffer's
++       * argument table, which a draw fills only for the bindings its pipeline
++       * uses and only when something changed.  Four draws into four rows of
++       * the target, told apart by a dynamic scissor, walk through each way the
++       * table can go stale:
++       *   row 0: binding 0 through the first pipeline;
++       *   row 1: binding 1 through a second pipeline, with no rebinding, so
++       *          the table has to follow the pipeline;
++       *   row 2: the same pipeline, still bound, after binding 1 is rebound,
++       *          so the table has to follow the vertex buffer alone;
++       *   row 3: an instance-rate binding with divisor two, whose two
++       *          instances must both read element zero. */
++      {
++         const uint8_t first_data[3][4] = {
++            {kIndex[0], kIndex[1], 0u, 0u},
++            {kIndex[0], kIndex[1], 0u, 0u},
++            {kIndex[0], kIndex[1], 0u, 0u},
++         };
++         const uint8_t second_data[3][4] = {
++            {50u, 60u, 0u, 0u},
++            {50u, 60u, 0u, 0u},
++            {50u, 60u, 0u, 0u},
++         };
++         const uint8_t rebound_data[3][4] = {
++            {90u, 120u, 0u, 0u},
++            {90u, 120u, 0u, 0u},
++            {90u, 120u, 0u, 0u},
++         };
++         const uint8_t stepped_data[2][4] = {
++            {kIndex[0], kIndex[1], 0u, 0u},
++            {9u, 9u, 0u, 0u},
++         };
++         const struct {
++            const void *data;
++            size_t size;
++         } sources[4] = {
++            {first_data, sizeof(first_data)},
++            {second_data, sizeof(second_data)},
++            {rebound_data, sizeof(rebound_data)},
++            {stepped_data, sizeof(stepped_data)},
++         };
++         VkBuffer table_buffers[4] = {};
++         VkDeviceMemory table_memories[4] = {};
++         for (uint32_t i = 0; i < 4; ++i) {
++            void *map = nullptr;
++            make_buffer(sources[i].size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
++                        &table_buffers[i], &table_memories[i], &map);
++            std::memcpy(map, sources[i].data, sources[i].size);
++         }
++
++         /* The scissor is the only thing that changes between the rows. */
++         const VkDynamicState dynamic_scissor = VK_DYNAMIC_STATE_SCISSOR;
++         VkPipelineDynamicStateCreateInfo dynamic_state{
++            VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
++         dynamic_state.dynamicStateCount = 1;
++         dynamic_state.pDynamicStates = &dynamic_scissor;
++
++         VkPipelineShaderStageCreateInfo table_stages[2] = {stages[0],
++                                                            stages[1]};
++         table_stages[0].module = single_module_kept;
++
++         const auto make_table_pipeline =
++            [&](uint32_t binding, VkVertexInputRate rate,
++                const VkPipelineVertexInputDivisorStateCreateInfoEXT *divisor) {
++               const VkVertexInputBindingDescription table_binding = {
++                  binding, 4u, rate};
++               const VkVertexInputAttributeDescription table_attribute = {
++                  5u, binding, VK_FORMAT_R8G8_UINT, 0u};
++               VkPipelineVertexInputStateCreateInfo table_input{
++                  VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
++               table_input.pNext = divisor;
++               table_input.vertexBindingDescriptionCount = 1;
++               table_input.pVertexBindingDescriptions = &table_binding;
++               table_input.vertexAttributeDescriptionCount = 1;
++               table_input.pVertexAttributeDescriptions = &table_attribute;
++
++               VkGraphicsPipelineCreateInfo table_info = pipeline_info;
++               table_info.pStages = table_stages;
++               table_info.pVertexInputState = &table_input;
++               table_info.pDynamicState = &dynamic_state;
++               VkPipeline created = VK_NULL_HANDLE;
++               require(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
++                                                 &table_info, nullptr,
++                                                 &created) == VK_SUCCESS,
++                       "vkCreateGraphicsPipelines table");
++               return created;
++            };
++
++         const VkVertexInputBindingDivisorDescriptionEXT two_divisor = {0u,
++                                                                         2u};
++         VkPipelineVertexInputDivisorStateCreateInfoEXT two_divisor_state{
++            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT};
++         two_divisor_state.vertexBindingDivisorCount = 1;
++         two_divisor_state.pVertexBindingDivisors = &two_divisor;
++
++         VkPipeline first_pipeline =
++            make_table_pipeline(0u, VK_VERTEX_INPUT_RATE_VERTEX, nullptr);
++         VkPipeline second_pipeline =
++            make_table_pipeline(1u, VK_VERTEX_INPUT_RATE_VERTEX, nullptr);
++         VkPipeline stepped_pipeline = make_table_pipeline(
++            0u, VK_VERTEX_INPUT_RATE_INSTANCE, &two_divisor_state);
++
++         require(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS,
++                 "vkBeginCommandBuffer table");
++         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
++                              0, nullptr, 0, nullptr, 1, &to_colour);
++         vkCmdBeginRendering(command, &rendering_info);
++         const VkDeviceSize zero_offset = 0u;
++         /* A pipeline that is already bound is not bound again: binding it
++          * would mark its shaders changed, and the rebound buffer in row 2
++          * would then be picked up for that reason alone. */
++         VkPipeline bound_pipeline = VK_NULL_HANDLE;
++         const auto draw_row = [&](uint32_t row, VkPipeline row_pipeline,
++                                   uint32_t instances) {
++            const VkRect2D row_scissor = {{0, (int32_t)row}, {kExtent, 1u}};
++            vkCmdSetScissor(command, 0, 1, &row_scissor);
++            if (row_pipeline != bound_pipeline) {
++               vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                                 row_pipeline);
++               bound_pipeline = row_pipeline;
++            }
++            vkCmdDraw(command, 3, instances, 0, 0);
++         };
++
++         vkCmdBindVertexBuffers(command, 0, 1, &table_buffers[0],
++                                &zero_offset);
++         vkCmdBindVertexBuffers(command, 1, 1, &table_buffers[1],
++                                &zero_offset);
++         draw_row(0u, first_pipeline, 1u);
++         draw_row(1u, second_pipeline, 1u);
++         vkCmdBindVertexBuffers(command, 1, 1, &table_buffers[2],
++                                &zero_offset);
++         draw_row(2u, second_pipeline, 1u);
++         vkCmdBindVertexBuffers(command, 0, 1, &table_buffers[3],
++                                &zero_offset);
++         draw_row(3u, stepped_pipeline, 2u);
++         vkCmdEndRendering(command);
++         vkCmdPipelineBarrier(command,
++                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
++                              nullptr, 1, &to_source);
++         vkCmdCopyImageToBuffer(command, image,
++                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback,
++                                1, &copy);
++         require(vkEndCommandBuffer(command) == VK_SUCCESS,
++                 "vkEndCommandBuffer table");
++         require(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS,
++                 "vkQueueSubmit table");
++         require(vkQueueWaitIdle(queue) == VK_SUCCESS, "vkQueueWaitIdle table");
++
++         const uint8_t row_expected[4][2] = {
++            {kIndex[0], kIndex[1]},
++            {50u, 60u},
++            {90u, 120u},
++            {kIndex[0], kIndex[1]},
++         };
++         int table_failures = 0;
++         for (uint32_t row = 0; row < kExtent; ++row) {
++            for (uint32_t column = 0; column < kExtent; ++column) {
++               const uint8_t *texel = pixels + (row * kExtent + column) * 4u;
++               const float expected[4] = {row_expected[row][0] / 255.0f,
++                                          row_expected[row][1] / 255.0f, 0.0f,
++                                          1.0f};
++               for (uint32_t c = 0; c < 4; ++c) {
++                  const float got = texel[c] / 255.0f;
++                  if (std::fabs(got - expected[c]) > 1.5f / 255.0f) {
++                     std::fprintf(stderr,
++                                  "table: row %u column %u channel %u is "
++                                  "%.4f, expected %.4f\n",
++                                  row, column, c, got, expected[c]);
++                     ++table_failures;
++                  }
++               }
++            }
++         }
++         std::printf("  argument table follows pipeline, buffer and step  "
++                     "        %s\n",
++                     table_failures == 0 ? "ok" : "WRONG");
++         failures += table_failures;
++
++         vkDestroyPipeline(device, first_pipeline, nullptr);
++         vkDestroyPipeline(device, second_pipeline, nullptr);
++         vkDestroyPipeline(device, stepped_pipeline, nullptr);
++         for (uint32_t i = 0; i < 4; ++i) {
++            vkDestroyBuffer(device, table_buffers[i], nullptr);
++            vkFreeMemory(device, table_memories[i], nullptr);
++         }
 +      }
 +
 +      /* Metal's own fetch reads its vertex buffers out of the command buffer's
@@ -2415,4 +2694,347 @@ index 0000000000000000000000000000000000000000..7b98a21e9ea1c4528b42df804231032a
 +      vkDestroyInstance(instance, nullptr);
 +      return failures == 0 ? 0 : 1;
 +   }
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_vertex_fetch_decision.c b/src/kosmickrisp/vulkan/tests/test_vertex_fetch_decision.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..49969e81da1dfb92ca78ae80a9a4ae5bbdb09bf8
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_vertex_fetch_decision.c
+@@ -0,0 +1,337 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kosmickrisp/vulkan/kk_vertex_fetch.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static void
++require_at(bool condition, const char *what, int line)
++{
++   if (!condition) {
++      fprintf(stderr, "check failed at line %d: %s\n", line, what);
++      abort();
++   }
++}
++#define require(condition) require_at((condition), #condition, __LINE__)
++
++/* Metal fetches a vertex format only where it matches Vulkan channel for
++ * channel: RGBA order, uniform channels, normalized or pure integer, and
++ * 8, 16 or 32 bits (floats 16 and 32).  Everything else keeps the shader's own
++ * fetch, which reads the bytes itself.
++ */
++static void
++check_formats(void)
++{
++   static const struct {
++      VkFormat vk;
++      enum mtl_vertex_format mtl;
++   } rows[] = {
++      {VK_FORMAT_R8_UNORM, MTL_VERTEX_FORMAT_UCHAR_NORMALIZED},
++      {VK_FORMAT_R8G8_UNORM, MTL_VERTEX_FORMAT_UCHAR2_NORMALIZED},
++      {VK_FORMAT_R8G8B8_UNORM, MTL_VERTEX_FORMAT_UCHAR3_NORMALIZED},
++      {VK_FORMAT_R8G8B8A8_UNORM, MTL_VERTEX_FORMAT_UCHAR4_NORMALIZED},
++      {VK_FORMAT_R8_SNORM, MTL_VERTEX_FORMAT_CHAR_NORMALIZED},
++      {VK_FORMAT_R8G8_SNORM, MTL_VERTEX_FORMAT_CHAR2_NORMALIZED},
++      {VK_FORMAT_R8G8B8_SNORM, MTL_VERTEX_FORMAT_CHAR3_NORMALIZED},
++      {VK_FORMAT_R8G8B8A8_SNORM, MTL_VERTEX_FORMAT_CHAR4_NORMALIZED},
++      {VK_FORMAT_R8_UINT, MTL_VERTEX_FORMAT_UCHAR},
++      {VK_FORMAT_R8G8_UINT, MTL_VERTEX_FORMAT_UCHAR2},
++      {VK_FORMAT_R8G8B8_UINT, MTL_VERTEX_FORMAT_UCHAR3},
++      {VK_FORMAT_R8G8B8A8_UINT, MTL_VERTEX_FORMAT_UCHAR4},
++      {VK_FORMAT_R8_SINT, MTL_VERTEX_FORMAT_CHAR},
++      {VK_FORMAT_R8G8_SINT, MTL_VERTEX_FORMAT_CHAR2},
++      {VK_FORMAT_R8G8B8_SINT, MTL_VERTEX_FORMAT_CHAR3},
++      {VK_FORMAT_R8G8B8A8_SINT, MTL_VERTEX_FORMAT_CHAR4},
++      {VK_FORMAT_R16_UNORM, MTL_VERTEX_FORMAT_USHORT_NORMALIZED},
++      {VK_FORMAT_R16G16_UNORM, MTL_VERTEX_FORMAT_USHORT2_NORMALIZED},
++      {VK_FORMAT_R16G16B16_UNORM, MTL_VERTEX_FORMAT_USHORT3_NORMALIZED},
++      {VK_FORMAT_R16G16B16A16_UNORM, MTL_VERTEX_FORMAT_USHORT4_NORMALIZED},
++      {VK_FORMAT_R16_SNORM, MTL_VERTEX_FORMAT_SHORT_NORMALIZED},
++      {VK_FORMAT_R16G16_SNORM, MTL_VERTEX_FORMAT_SHORT2_NORMALIZED},
++      {VK_FORMAT_R16G16B16_SNORM, MTL_VERTEX_FORMAT_SHORT3_NORMALIZED},
++      {VK_FORMAT_R16G16B16A16_SNORM, MTL_VERTEX_FORMAT_SHORT4_NORMALIZED},
++      {VK_FORMAT_R16_UINT, MTL_VERTEX_FORMAT_USHORT},
++      {VK_FORMAT_R16G16_UINT, MTL_VERTEX_FORMAT_USHORT2},
++      {VK_FORMAT_R16G16B16_UINT, MTL_VERTEX_FORMAT_USHORT3},
++      {VK_FORMAT_R16G16B16A16_UINT, MTL_VERTEX_FORMAT_USHORT4},
++      {VK_FORMAT_R16_SINT, MTL_VERTEX_FORMAT_SHORT},
++      {VK_FORMAT_R16G16_SINT, MTL_VERTEX_FORMAT_SHORT2},
++      {VK_FORMAT_R16G16B16_SINT, MTL_VERTEX_FORMAT_SHORT3},
++      {VK_FORMAT_R16G16B16A16_SINT, MTL_VERTEX_FORMAT_SHORT4},
++      {VK_FORMAT_R32_UINT, MTL_VERTEX_FORMAT_UINT},
++      {VK_FORMAT_R32G32_UINT, MTL_VERTEX_FORMAT_UINT2},
++      {VK_FORMAT_R32G32B32_UINT, MTL_VERTEX_FORMAT_UINT3},
++      {VK_FORMAT_R32G32B32A32_UINT, MTL_VERTEX_FORMAT_UINT4},
++      {VK_FORMAT_R32_SINT, MTL_VERTEX_FORMAT_INT},
++      {VK_FORMAT_R32G32_SINT, MTL_VERTEX_FORMAT_INT2},
++      {VK_FORMAT_R32G32B32_SINT, MTL_VERTEX_FORMAT_INT3},
++      {VK_FORMAT_R32G32B32A32_SINT, MTL_VERTEX_FORMAT_INT4},
++      {VK_FORMAT_R16_SFLOAT, MTL_VERTEX_FORMAT_HALF},
++      {VK_FORMAT_R16G16_SFLOAT, MTL_VERTEX_FORMAT_HALF2},
++      {VK_FORMAT_R16G16B16_SFLOAT, MTL_VERTEX_FORMAT_HALF3},
++      {VK_FORMAT_R16G16B16A16_SFLOAT, MTL_VERTEX_FORMAT_HALF4},
++      {VK_FORMAT_R32_SFLOAT, MTL_VERTEX_FORMAT_FLOAT},
++      {VK_FORMAT_R32G32_SFLOAT, MTL_VERTEX_FORMAT_FLOAT2},
++      {VK_FORMAT_R32G32B32_SFLOAT, MTL_VERTEX_FORMAT_FLOAT3},
++      {VK_FORMAT_R32G32B32A32_SFLOAT, MTL_VERTEX_FORMAT_FLOAT4},
++      /* A byte-wise packed format is the same bytes as the array format. */
++      {VK_FORMAT_A8B8G8R8_UNORM_PACK32, MTL_VERTEX_FORMAT_UCHAR4_NORMALIZED},
++      {VK_FORMAT_A8B8G8R8_SNORM_PACK32, MTL_VERTEX_FORMAT_CHAR4_NORMALIZED},
++      {VK_FORMAT_A8B8G8R8_UINT_PACK32, MTL_VERTEX_FORMAT_UCHAR4},
++      {VK_FORMAT_A8B8G8R8_SINT_PACK32, MTL_VERTEX_FORMAT_CHAR4},
++      {VK_FORMAT_A8B8G8R8_USCALED_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_A2B10G10R10_UNORM_PACK32,
++       MTL_VERTEX_FORMAT_UINT_1010102_NORMALIZED},
++      {VK_FORMAT_A2B10G10R10_SNORM_PACK32,
++       MTL_VERTEX_FORMAT_INT_1010102_NORMALIZED},
++
++      /* Packed layouts that are not plain ones keep the shader's fetch. */
++      {VK_FORMAT_B10G11R11_UFLOAT_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      /* Scaled, which Metal has no fetch for. */
++      {VK_FORMAT_R8_USCALED, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R8G8B8A8_SSCALED, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R16_USCALED, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R16G16B16A16_SSCALED, MTL_VERTEX_FORMAT_INVALID},
++      /* Channels Metal orders differently. */
++      {VK_FORMAT_B8G8R8A8_UNORM, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_B8G8R8_UNORM, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_B8G8R8A8_SNORM, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_A2R10G10B10_UNORM_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_A2R10G10B10_SNORM_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      /* Packed layouts without a Metal form, normalized or not. */
++      {VK_FORMAT_A2B10G10R10_UINT_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_A2B10G10R10_USCALED_PACK32, MTL_VERTEX_FORMAT_INVALID},
++      /* 64-bit channels. */
++      {VK_FORMAT_R64_SFLOAT, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R64G64_UINT, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R64G64B64A64_SINT, MTL_VERTEX_FORMAT_INVALID},
++      /* Not a colour format a vertex buffer carries. */
++      {VK_FORMAT_R8_SRGB, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_R8G8B8A8_SRGB, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_D32_SFLOAT, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_D16_UNORM_S8_UINT, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_UNDEFINED, MTL_VERTEX_FORMAT_INVALID},
++      {VK_FORMAT_BC1_RGB_UNORM_BLOCK, MTL_VERTEX_FORMAT_INVALID},
++   };
++
++   for (unsigned i = 0; i < ARRAY_SIZE(rows); ++i) {
++      const enum mtl_vertex_format got =
++         kk_vertex_format_to_mtl(vk_format_to_pipe_format(rows[i].vk));
++      if (got != rows[i].mtl) {
++         fprintf(stderr, "VkFormat %d: got %d, expected %d\n", (int)rows[i].vk,
++                 (int)got, (int)rows[i].mtl);
++         abort();
++      }
++   }
++
++   /* The mapping takes a Gallium format, and Gallium has normalized 32-bit
++    * ones that no Vulkan vertex format reaches it with.  Metal has no fetch
++    * for them, so they must not fall into the pure 32-bit integer case. */
++   require(kk_vertex_format_to_mtl(PIPE_FORMAT_R32_UNORM) ==
++           MTL_VERTEX_FORMAT_INVALID);
++   require(kk_vertex_format_to_mtl(PIPE_FORMAT_R32G32_SNORM) ==
++           MTL_VERTEX_FORMAT_INVALID);
++   require(kk_vertex_format_to_mtl(PIPE_FORMAT_R32G32B32A32_UNORM) ==
++           MTL_VERTEX_FORMAT_INVALID);
++}
++
++/* One attribute at location 0 reading float4 from binding 0: the shape every
++ * row below starts from and changes one thing about.
++ */
++struct fixture {
++   struct vk_vertex_input_state vi;
++   struct vk_pipeline_robustness_state rs;
++   struct vk_graphics_pipeline_state state;
++};
++
++static void
++reset(struct fixture *f)
++{
++   memset(f, 0, sizeof(*f));
++   f->vi.bindings_valid = BITFIELD_BIT(0);
++   f->vi.bindings[0].stride = 16;
++   f->vi.bindings[0].input_rate = VK_VERTEX_INPUT_RATE_VERTEX;
++   f->vi.bindings[0].divisor = 1;
++   f->vi.attributes_valid = BITFIELD_BIT(0);
++   f->vi.attributes[0].binding = 0;
++   f->vi.attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
++   f->vi.attributes[0].offset = 0;
++   f->rs.vertex_inputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED;
++   f->state.vi = &f->vi;
++}
++
++static bool
++expressible(const struct fixture *f)
++{
++   return kk_vertex_input_is_metal_expressible(&f->state, &f->rs);
++}
++
++static void
++check_pipeline_state(void)
++{
++   struct fixture f;
++
++   reset(&f);
++   require(expressible(&f));
++
++   /* A pipeline without vertex input state has nothing to describe. */
++   reset(&f);
++   f.state.vi = NULL;
++   require(!expressible(&f));
++   require(!kk_vertex_input_is_metal_expressible(NULL, &f.rs));
++
++   /* Metal fetches without bounds checking, so any robust vertex input, and a
++    * pipeline that carries no robustness state at all, keeps the shader's
++    * fetch. */
++   reset(&f);
++   require(!kk_vertex_input_is_metal_expressible(&f.state, NULL));
++   static const VkPipelineRobustnessBufferBehaviorEXT robust[] = {
++      VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT,
++      VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS,
++      VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2,
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(robust); ++i) {
++      reset(&f);
++      f.rs.vertex_inputs = robust[i];
++      require(!expressible(&f));
++   }
++   /* Only the vertex-input robustness matters here. */
++   reset(&f);
++   f.rs.storage_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS;
++   f.rs.uniform_buffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS;
++   require(expressible(&f));
++
++   /* Metal bakes the descriptor into the pipeline state, so a dynamic vertex
++    * input, dynamic binding validity or dynamic stride cannot be baked. */
++   static const enum mesa_vk_dynamic_graphics_state dynamic[] = {
++      MESA_VK_DYNAMIC_VI,
++      MESA_VK_DYNAMIC_VI_BINDINGS_VALID,
++      MESA_VK_DYNAMIC_VI_BINDING_STRIDES,
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(dynamic); ++i) {
++      reset(&f);
++      BITSET_SET(f.state.dynamic, dynamic[i]);
++      require(!expressible(&f));
++   }
++   reset(&f);
++   BITSET_SET(f.state.dynamic, MESA_VK_DYNAMIC_RS_CULL_MODE);
++   require(expressible(&f));
++
++   /* No attribute at all is trivially expressible. */
++   reset(&f);
++   f.vi.attributes_valid = 0;
++   require(expressible(&f));
++}
++
++static void
++check_attributes(void)
++{
++   struct fixture f;
++
++   /* An attribute whose binding is not valid cannot be described, even when
++    * the binding's slot holds an otherwise usable description. */
++   reset(&f);
++   f.vi.attributes[0].binding = 1;
++   f.vi.bindings[1] = f.vi.bindings[0];
++   require(!expressible(&f));
++   f.vi.bindings_valid |= BITFIELD_BIT(1);
++   require(expressible(&f));
++
++   /* MSL numbers [[attribute(n)]] up to KK_MAX_NATIVE_VERTEX_ATTRIBS - 1. */
++   reset(&f);
++   f.vi.attributes_valid = BITFIELD_BIT(KK_MAX_NATIVE_VERTEX_ATTRIBS - 1);
++   f.vi.attributes[KK_MAX_NATIVE_VERTEX_ATTRIBS - 1] = f.vi.attributes[0];
++   require(expressible(&f));
++   reset(&f);
++   f.vi.attributes_valid = BITFIELD_BIT(KK_MAX_NATIVE_VERTEX_ATTRIBS);
++   f.vi.attributes[KK_MAX_NATIVE_VERTEX_ATTRIBS] = f.vi.attributes[0];
++   require(!expressible(&f));
++   /* A sparse mask still has to be checked entirely. */
++   reset(&f);
++   f.vi.attributes_valid = BITFIELD_BIT(5);
++   f.vi.attributes[5] = f.vi.attributes[0];
++   require(expressible(&f));
++
++   /* The argument table holds KK_MAX_NATIVE_VBUFS vertex buffers above its
++    * fixed slots. */
++   reset(&f);
++   f.vi.bindings_valid = BITFIELD_BIT(KK_MAX_NATIVE_VBUFS - 1);
++   f.vi.bindings[KK_MAX_NATIVE_VBUFS - 1] = f.vi.bindings[0];
++   f.vi.attributes[0].binding = KK_MAX_NATIVE_VBUFS - 1;
++   require(expressible(&f));
++   reset(&f);
++   f.vi.bindings_valid = BITFIELD_BIT(KK_MAX_NATIVE_VBUFS);
++   f.vi.bindings[KK_MAX_NATIVE_VBUFS] = f.vi.bindings[0];
++   f.vi.attributes[0].binding = KK_MAX_NATIVE_VBUFS;
++   require(!expressible(&f));
++
++   /* A format Metal cannot fetch keeps the shader's fetch. */
++   reset(&f);
++   f.vi.attributes[0].format = VK_FORMAT_B8G8R8A8_UNORM;
++   f.vi.bindings[0].stride = 4;
++   require(!expressible(&f));
++   f.vi.attributes[0].format = VK_FORMAT_R8G8B8A8_UNORM;
++   require(expressible(&f));
++
++   /* Vulkan's divisor of zero reads the element at firstInstance, which
++    * Metal's constant step cannot; a per-instance rate does not care. */
++   reset(&f);
++   f.vi.bindings[0].input_rate = VK_VERTEX_INPUT_RATE_INSTANCE;
++   f.vi.bindings[0].divisor = 0;
++   require(!expressible(&f));
++   f.vi.bindings[0].divisor = 1;
++   require(expressible(&f));
++   f.vi.bindings[0].divisor = 3;
++   require(expressible(&f));
++   /* A per-vertex binding carries no divisor. */
++   reset(&f);
++   f.vi.bindings[0].divisor = 0;
++   require(expressible(&f));
++
++   /* A zero stride is an error in Metal, not the repeated element of Vulkan. */
++   reset(&f);
++   f.vi.bindings[0].stride = 0;
++   require(!expressible(&f));
++
++   /* The whole attribute has to sit inside the stride. */
++   reset(&f);
++   f.vi.attributes[0].offset = 4;
++   require(!expressible(&f));
++   f.vi.bindings[0].stride = 20;
++   require(expressible(&f));
++   f.vi.bindings[0].stride = 19;
++   require(!expressible(&f));
++   f.vi.attributes[0].offset = 0;
++   f.vi.bindings[0].stride = 15;
++   require(!expressible(&f));
++   f.vi.bindings[0].stride = 16;
++   require(expressible(&f));
++
++   /* The checks run for every attribute, not the first one found. */
++   reset(&f);
++   f.vi.attributes_valid = BITFIELD_BIT(0) | BITFIELD_BIT(1);
++   f.vi.attributes[1] = f.vi.attributes[0];
++   f.vi.attributes[1].format = VK_FORMAT_R64_SFLOAT;
++   f.vi.attributes[1].offset = 8;
++   f.vi.bindings[0].stride = 16;
++   require(!expressible(&f));
++   f.vi.attributes[1].format = VK_FORMAT_R32G32_SFLOAT;
++   require(expressible(&f));
++   f.vi.attributes[1].offset = 12;
++   require(!expressible(&f));
++}
++
++int
++main(void)
++{
++   check_formats();
++   check_pipeline_state();
++   check_attributes();
++   return 0;
 +}

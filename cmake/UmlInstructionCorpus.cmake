@@ -21,14 +21,20 @@ function(uml_generate_instruction_corpus NAME SOURCE_DIRECTORY PACK_NAME)
     endforeach()
     set(_generator "${PROJECT_SOURCE_DIR}/tools/instruction-corpus/source.py")
     set(_pack "${CMAKE_CURRENT_BINARY_DIR}/${PACK_NAME}")
-    add_custom_command(OUTPUT "${_pack}"
+    add_custom_command(
+        OUTPUT "${_pack}"
         BYPRODUCTS ${_metadata}
-        COMMAND ${Python3_EXECUTABLE} -B "${_generator}"
-            --source "${_source}" --output "${CMAKE_CURRENT_BINARY_DIR}"
-        DEPENDS ${_inputs} "${_generator}"
-            "${PROJECT_SOURCE_DIR}/tools/instruction-corpus/loops.py" ${ARGN}
+        COMMAND
+            ${Python3_EXECUTABLE} -B "${_generator}" --source "${_source}" --output
+            "${CMAKE_CURRENT_BINARY_DIR}"
+        DEPENDS
+            ${_inputs}
+            "${_generator}"
+            "${PROJECT_SOURCE_DIR}/tools/instruction-corpus/loops.py"
+            ${ARGN}
         COMMENT "Generating ${NAME} instruction corpus from source"
-        VERBATIM)
+        VERBATIM
+    )
     add_custom_target(${NAME} DEPENDS "${_pack}")
     set(${NAME}_PATH "${_pack}" PARENT_SCOPE)
 endfunction()

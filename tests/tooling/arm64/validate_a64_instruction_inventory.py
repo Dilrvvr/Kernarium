@@ -3,6 +3,7 @@
 """Validate the shared-engine A64 instruction inventory."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -23,8 +24,7 @@ COLUMNS = [
     "engine_status",
 ]
 # Each section numbers its stable IDs under its own prefix.
-SECTION_PREFIXES = {"Base": "BASE", "FP&SIMD": "FPSIMD", "SVE": "SVE",
-                    "SME": "SME"}
+SECTION_PREFIXES = {"Base": "BASE", "FP&SIMD": "FPSIMD", "SVE": "SVE", "SME": "SME"}
 ENGINE_STATUSES = {"absent", "pending", "verified"}
 # Features the virtual CPU omits. An absent entry needs one of them in every
 # alternative; its corpus cases expect its encodings to be UNDEFINED. Every
@@ -33,16 +33,72 @@ ENGINE_STATUSES = {"absent", "pending", "verified"}
 # requirement tokens too, whether or not they have a runtime ArmFeature
 # identity.
 ABSENT_FEATURES = {
-    "cmpbr", "cpa", "d128", "f16f32dot", "f16f32mm", "f16mm", "f32mm", "f64mm",
-    "f8f16mm", "f8f32mm", "faminmax", "fp8", "fp8dot2", "fp8dot4", "fp8fma",
-    "fprcvt", "gcs", "hbc", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v",
-    "lscp", "lse128", "lsfe", "lsui", "lut", "mte", "mte2", "mtetc", "pauth",
-    "sm3", "sm4", "sme2p1", "sme2p2", "sme2p3", "sme_b16b16", "sme_f16f16",
-    "sme_f8f16", "sme_f8f32", "sme_lutv2", "sme_mop4", "sme_tmop", "ssbs",
-    "ssve_fexpa", "ssve_fp8dot2", "ssve_fp8dot4", "ssve_fp8fma", "sve", "sve2",
-    "sve2p1", "sve2p2", "sve2p3", "sve_aes", "sve_aes2", "sve_b16b16",
-    "sve_b16mm", "sve_bfscale", "sve_bitperm", "sve_f16f32mm", "sve_pmull128",
-    "sve_sha3", "sve_sm4", "the", "wfxt", "xs",
+    "cmpbr",
+    "cpa",
+    "d128",
+    "f16f32dot",
+    "f16f32mm",
+    "f16mm",
+    "f32mm",
+    "f64mm",
+    "f8f16mm",
+    "f8f32mm",
+    "faminmax",
+    "fp8",
+    "fp8dot2",
+    "fp8dot4",
+    "fp8fma",
+    "fprcvt",
+    "gcs",
+    "lor",
+    "lrcpc3",
+    "ls64",
+    "ls64_accdata",
+    "ls64_v",
+    "lscp",
+    "lse128",
+    "lsfe",
+    "lsui",
+    "lut",
+    "mte",
+    "mte2",
+    "mtetc",
+    "pauth",
+    "sm3",
+    "sm4",
+    "sme2p1",
+    "sme2p2",
+    "sme2p3",
+    "sme_b16b16",
+    "sme_f16f16",
+    "sme_f8f16",
+    "sme_f8f32",
+    "sme_lutv2",
+    "sme_mop4",
+    "sme_tmop",
+    "ssbs",
+    "ssve_fexpa",
+    "ssve_fp8dot2",
+    "ssve_fp8dot4",
+    "ssve_fp8fma",
+    "sve",
+    "sve2",
+    "sve2p1",
+    "sve2p2",
+    "sve2p3",
+    "sve_aes",
+    "sve_aes2",
+    "sve_b16b16",
+    "sve_b16mm",
+    "sve_bfscale",
+    "sve_bitperm",
+    "sve_f16f32mm",
+    "sve_pmull128",
+    "sve_sha3",
+    "sve_sm4",
+    "the",
+    "wfxt",
+    "xs",
 }
 SUITE_VARIANT_MODELS = {
     "shared-base-control-system": {
@@ -78,13 +134,13 @@ SUITE_VARIANT_MODELS = {
         "tile+slice+element-size+predication+addressing-mode+page-crossing+fault-ordering+za-state+reserved",
     },
 }
+
+
 def fail(message: str) -> None:
     raise ValueError(message)
 
 
-def validate_requirement(
-    value: str, stable_id: str, features: set[str]
-) -> None:
+def validate_requirement(value: str, stable_id: str, features: set[str]) -> None:
     if value == "baseline":
         return
     expression = value
@@ -138,9 +194,7 @@ def main() -> int:
     counts = Counter(row["section"] for row in rows)
     status_counts = Counter(row["engine_status"] for row in rows)
     verified_sections = Counter(
-        row["section"]
-        for row in rows
-        if row["engine_status"] == "verified"
+        row["section"] for row in rows if row["engine_status"] == "verified"
     )
 
     ids = [row["stable_id"] for row in rows]
@@ -157,9 +211,7 @@ def main() -> int:
         if section not in SECTION_PREFIXES:
             fail(f"{row['stable_id']}: unknown section {section!r}")
         section_indices[section] += 1
-        expected_ids.append(
-            f"{SECTION_PREFIXES[section]}-{section_indices[section]:04d}"
-        )
+        expected_ids.append(f"{SECTION_PREFIXES[section]}-{section_indices[section]:04d}")
         for field in ("pdf_label", "current_suite", "current_variant_model"):
             if not row[field].strip():
                 fail(f"{row['stable_id']}: {field} is empty")
@@ -168,15 +220,9 @@ def main() -> int:
         if suite not in SUITE_VARIANT_MODELS:
             fail(f"{row['stable_id']}: unknown current suite {suite!r}")
         if model not in SUITE_VARIANT_MODELS[suite]:
-            fail(
-                f"{row['stable_id']}: variant model {model!r} is not "
-                f"valid for suite {suite!r}"
-            )
+            fail(f"{row['stable_id']}: variant model {model!r} is not valid for suite {suite!r}")
         if row["engine_status"] not in ENGINE_STATUSES:
-            fail(
-                f"{row['stable_id']}: unknown engine status "
-                f"{row['engine_status']!r}"
-            )
+            fail(f"{row['stable_id']}: unknown engine status {row['engine_status']!r}")
         validate_requirement(
             row["native_feature_requirements"],
             row["stable_id"],
@@ -186,10 +232,7 @@ def main() -> int:
             requirement = row["native_feature_requirements"]
             if requirement.startswith("per_variant("):
                 requirement = requirement[len("per_variant(") : -1]
-            if any(
-                not set(term.split("+")) & ABSENT_FEATURES
-                for term in requirement.split("|")
-            ):
+            if any(not set(term.split("+")) & ABSENT_FEATURES for term in requirement.split("|")):
                 fail(
                     f"{row['stable_id']}: absent entry needs an omitted "
                     "feature in every alternative"
@@ -197,13 +240,8 @@ def main() -> int:
     if ids != expected_ids:
         fail("stable IDs are not contiguous in section order")
 
-    sections = ", ".join(
-        f"{counts[section]} {section}" for section in SECTION_PREFIXES
-    )
-    verified = ", ".join(
-        f"{verified_sections[section]} {section}"
-        for section in SECTION_PREFIXES
-    )
+    sections = ", ".join(f"{counts[section]} {section}" for section in SECTION_PREFIXES)
+    verified = ", ".join(f"{verified_sections[section]} {section}" for section in SECTION_PREFIXES)
     print(
         "A64 instruction inventory valid: "
         f"{len(rows)} rows ({sections}); "

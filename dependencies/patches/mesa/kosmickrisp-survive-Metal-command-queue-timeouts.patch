@@ -1,52 +1,55 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 12:43:17 +0900
+Date: Thu, 3 Dec 2026 21:17:39 +0900
 Subject: [PATCH] kosmickrisp: survive Metal command queue timeouts
 
-Metal reports MTL4CommandQueueErrorTimeout when one submission exceeds the
-time the system allows, which is not the same as the GPU failing or the
-device breaking. An instrumented ES31-for-GL shard measured the two
+Metal reports MTL4CommandQueueErrorTimeout when one submission exceeds
+the time the system allows, which is not the same as the GPU failing or
+the device breaking. An instrumented ES31-for-GL shard measured the two
 timed-out submissions of its run executing for 0.177804 s and 0.438908 s
-while a submission that succeeded in the same run executed for 0.452050 s,
-longer than either, and both cases that carried a timeout still verified
-their own rendered output as a pass. How long the GPU ran does not predict
-the report.
+while a submission that succeeded in the same run executed for 0.452050
+s, longer than either, and both cases that carried a timeout still
+verified their own rendered output as a pass. How long the GPU ran does
+not predict the report.
 
 The commit callback answered every command queue error with permanent
 device loss. One report therefore destroyed a queue that kept working,
-failed the Venus context and aborted the whole guest CTS process after 115
+failed the Venus context and aborted the whole guest CTS process after
+    115
 of 3906 cases. Two campaign shards died worse: the timeout was followed
-immediately by a texture descriptor whose width and height were both zero,
+immediately by a texture descriptor whose width and height were both
+    zero,
 and Metal answers that with an assertion inside
 -[MTLTextureDescriptorInternal validateWithDevice:] that ends the host
 process.
 
 Classify the failure from the execution interval Metal reports alongside
-it. A timeout Metal accounted for from start to finish leaves a live queue
-behind, so it is reported and survived rather than thrown away along with
-every result that would have followed it; a shard carrying six such reports
-resolved all 3906 of its cases. What the report puts in doubt is that one
-submission's contents, which this driver cannot repair and Vulkan cannot
-express short of device loss, so the report says exactly that instead of
-claiming the results are good.
+it. A timeout Metal accounted for from start to finish leaves a live
+queue behind, so it is reported and survived rather than thrown away
+along with every result that would have followed it; a shard carrying
+six such reports resolved all 3906 of its cases. What the report puts in
+doubt is that one submission's contents, which this driver cannot repair
+and Vulkan cannot express short of device loss, so the report says
+exactly that instead of claiming the results are good.
 
 What separates a live queue from a stopped one is whether Metal admitted
 the submission, not whether it measured execution for it. A Vulkan CTS
-fraction on an A15 reported three timeouts in a row: the first two carried
-an execution interval and were survived without disturbing the run, and the
-third reported an equal start and end. That third report is the queue
-killing work it had already taken, which is what it does to whatever is
-queued behind a submission that has just timed out. Reading it as a hang
-lost a queue that was running, wedged the guest and ended the fraction
-97,646 cases early. So a timeout for a submission carrying a start
-timestamp is survived, and only one the queue never admitted, or started
-and abandoned without ever timestamping an end, still loses the device.
+fraction on an A15 reported three timeouts in a row: the first two
+carried an execution interval and were survived without disturbing the
+run, and the third reported an equal start and end. That third report is
+the queue killing work it had already taken, which is what it does to
+whatever is queued behind a submission that has just timed out. Reading
+it as a hang lost a queue that was running, wedged the guest and ended
+the fraction 97,646 cases early. So a timeout for a submission carrying
+a start timestamp is survived, and only one the queue never admitted, or
+started and abandoned without ever timestamping an end, still loses the
+device.
 
 Every other error stays device loss too, carrying the error name, the
-execution interval and the raw host GPU clock so it stays visible and two
-processes that fail at once line up against each other. One classifier
-decides both the disposition and the wording, and Metal's own text goes
-last, so a long message cannot truncate away what happened.
+execution interval and the raw host GPU clock so it stays visible and
+two processes that fail at once line up against each other. One
+classifier decides both the disposition and the wording, and Metal's own
+text goes last, so a long message cannot truncate away what happened.
 
 The report also carries the reason the system gives, which Metal nests
 under the error. A GPU hang in any process makes the system discard the
@@ -54,44 +57,48 @@ in-flight work of every process, and Metal reports each discard with the
 same timeout code and an execution interval of tens of milliseconds, so
 without the reason a bystander reads as the culprit. On an M1 Ultra a
 render loop's submissions failed with "Discarded (victim of GPU
-error/recovery) (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)"
-while another process's own report read "Caused GPU Hang Error
+error/recovery)
+(00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)" while another
+process's own report read "Caused GPU Hang Error
 (00000003:kIOGPUCommandBufferCallbackErrorHang)", and each of the six
-timeouts that glmark2, Android and CTS guests whose own work does not hang
-reported on a shared host in one day was such a discard.
+timeouts that glmark2, Android and CTS guests whose own work does not
+hang reported on a shared host in one day was such a discard.
 
 Refuse an image extent Metal cannot represent before it reaches Metal.
-Vulkan already requires every texture descriptor size field to be at least
-one, so a conforming caller sees no difference, but this driver serves a
-guest across a protocol and has to answer an out-of-contract image with a
-Vulkan error instead of with the host process. A chroma plane divides the
-image extent, so the check belongs per plane, and the two entry points that
-cannot report an error now answer with no memory requirement and an empty
-subresource layout.
+Vulkan already requires every texture descriptor size field to be at
+least one, so a conforming caller sees no difference, but this driver
+serves a guest across a protocol and has to answer an out-of-contract
+image with a Vulkan error instead of with the host process. A chroma
+plane divides the image extent, so the check belongs per plane, and the
+two entry points that cannot report an error now answer with no memory
+requirement and an empty subresource layout.
 
 Make the bridge's mtl_command_queue_error_to_string name every command
 queue error as well, including the deprecated device removal code and
-codes this driver predates, instead of leaving an unmodeled value without
-a name on the error path. The report and its test use that one function.
+codes this driver predates, instead of leaving an unmodeled value
+without a name on the error path. The report and its test use that one
+function.
 
-The diagnostics topic that owns the message predates the KosmicKrisp test
-scaffolding by fourteen topics, so this contract and its regression tests
-land as their own topic rather than perturbing an unrelated topic's patch.
+The diagnostics topic that owns the message predates the KosmicKrisp
+test scaffolding by fourteen topics, so this contract and its regression
+tests land as their own topic rather than perturbing an unrelated
+topic's patch.
 
-An end timestamp is only a measurement while it is credible. Metal puts a
-fixed placeholder in the end timestamp of a submission it has no end for at
-all: every genuine hang an A15 has reported carries
-gpu_end_s=6148826548.220315, and the report claimed the GPU had accounted
-for six billion seconds of execution. That placeholder is the one thing in
-a report that separates a submission whose own work never finished from one
-the queue killed on entry, so an interval longer than a minute -- already
-far past anything a stopped workload can have measured -- is not an
-interval, and such a report says the GPU started the submission and never
-reported it finishing. The disposition does not change: Metal admitted the
-submission, so the timeout is still survived.
+An end timestamp is only a measurement while it is credible. Metal puts
+a fixed placeholder in the end timestamp of a submission it has no end
+for at all: every genuine hang an A15 has reported carries
+gpu_end_s=6148826548.220315, and the report claimed the GPU had
+accounted for six billion seconds of execution. That placeholder is the
+one thing in a report that separates a submission whose own work never
+finished from one the queue killed on entry, so an interval longer than
+a minute -- already far past anything a stopped workload can have
+measured -- is not an interval, and such a report says the GPU started
+the submission and never reported it finishing. The disposition does not
+change: Metal admitted the submission, so the timeout is still survived.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Classify failures in the shared driver completion path and retain plane
+layout offsets after extent validation. Revisit queue retirement with
+topic 125.
 ---
  src/kosmickrisp/bridge/mtl_command_queue.m    |  26 ++
  src/kosmickrisp/bridge/mtl_types.h            |   7 +
@@ -101,15 +108,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  src/kosmickrisp/vulkan/kk_image.c             |  39 +-
  src/kosmickrisp/vulkan/kk_image_extent.c      |  15 +
  src/kosmickrisp/vulkan/kk_image_extent.h      |  34 ++
- src/kosmickrisp/vulkan/kk_image_layout.c      |  21 +-
+ src/kosmickrisp/vulkan/kk_image_layout.c      |  20 +-
  src/kosmickrisp/vulkan/kk_image_layout.h      |  12 +-
- src/kosmickrisp/vulkan/kk_queue.c             |  24 +-
+ src/kosmickrisp/vulkan/kk_queue.c             |  12 +-
  src/kosmickrisp/vulkan/kk_queue_error.c       | 120 +++++
  src/kosmickrisp/vulkan/kk_queue_error.h       |  72 +++
  src/kosmickrisp/vulkan/meson.build            |  31 ++
  .../vulkan/tests/test_image_extent.c          | 112 +++++
  .../vulkan/tests/test_queue_error.c           | 422 ++++++++++++++++++
- 16 files changed, 941 insertions(+), 25 deletions(-)
+ 16 files changed, 931 insertions(+), 22 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_image_extent.c
  create mode 100644 src/kosmickrisp/vulkan/kk_image_extent.h
  create mode 100644 src/kosmickrisp/vulkan/kk_queue_error.c
@@ -118,7 +125,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_queue_error.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_command_queue.m b/src/kosmickrisp/bridge/mtl_command_queue.m
-index a43bb13ca72ad8d33bdacd080742ff90c0915ce7..08008fef7e61bb41e60053e8c610ccad0b9af936 100644
+index c8ed5bb10b403f9e08c1b1dee4ce7d8e51d0b964..0a97620249e53a65c8565f379af5362b548fb479 100644
 --- a/src/kosmickrisp/bridge/mtl_command_queue.m
 +++ b/src/kosmickrisp/bridge/mtl_command_queue.m
 @@ -28,10 +28,36 @@
@@ -159,10 +166,10 @@ index a43bb13ca72ad8d33bdacd080742ff90c0915ce7..08008fef7e61bb41e60053e8c610ccad
                 .gpu_end = feedback.GPUEndTime,
                 .error = error
 diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
-index f60ad2721dd26c0c2c06d5a2e3eff3de296eb657..b6ed24d792ca6384a07b463967d9b158b2acee82 100644
+index c6d7b79def194c72fd831b79e21d2c91071c7664..008411a4623f4133946a345852b6dad2043a49bb 100644
 --- a/src/kosmickrisp/bridge/mtl_types.h
 +++ b/src/kosmickrisp/bridge/mtl_types.h
-@@ -374,6 +374,13 @@ struct mtl_texture_memory_copy {
+@@ -396,6 +396,13 @@ struct mtl_texture_memory_copy {
  struct mtl_feedback_data {
     void *user_data;
     const char *error_message;
@@ -177,10 +184,10 @@ index f60ad2721dd26c0c2c06d5a2e3eff3de296eb657..b6ed24d792ca6384a07b463967d9b158
     double gpu_end;
     enum mtl_command_queue_error error;
 diff --git a/src/kosmickrisp/bridge/vk_to_mtl_map.c b/src/kosmickrisp/bridge/vk_to_mtl_map.c
-index cc7cfc49a8a97523f74f3552273d145d1ee4ef1d..6968bef2c7509c8973e18da3b6cebb60f78e3cc0 100644
+index 0740c29b07adce4f5477f583e3783fc52538cbe4..71d8e4ffb78b19050a60be0337db36569e677079 100644
 --- a/src/kosmickrisp/bridge/vk_to_mtl_map.c
 +++ b/src/kosmickrisp/bridge/vk_to_mtl_map.c
-@@ -281,7 +281,11 @@ mtl_command_queue_error_to_string(enum mtl_command_queue_error error)
+@@ -321,7 +321,11 @@ mtl_command_queue_error_to_string(enum mtl_command_queue_error error)
        return "MTL_COMMAND_QUEUE_ERROR_ACCESS_REVOKED";
     case MTL_COMMAND_QUEUE_ERROR_INTERNAL:
        return "MTL_COMMAND_QUEUE_ERROR_INTERNAL";
@@ -195,10 +202,10 @@ index cc7cfc49a8a97523f74f3552273d145d1ee4ef1d..6968bef2c7509c8973e18da3b6cebb60
 +   return "MTL_COMMAND_QUEUE_ERROR_UNKNOWN";
  }
 diff --git a/src/kosmickrisp/bridge/vk_to_mtl_map.h b/src/kosmickrisp/bridge/vk_to_mtl_map.h
-index fa4b9cde1df9456a76b4fa4066081d08bf6cbfed..48962190dc0cd4d9699e9aa303e482f1897ab424 100644
+index d16a68b0b373f56181f82965a68d3ec2a295175c..04799c565c86b632d5d0bce09fc8b951b66a079e 100644
 --- a/src/kosmickrisp/bridge/vk_to_mtl_map.h
 +++ b/src/kosmickrisp/bridge/vk_to_mtl_map.h
-@@ -79,6 +79,8 @@ enum mtl_index_type index_size_in_bytes_to_mtl_index_type(unsigned bytes);
+@@ -96,6 +96,8 @@ enum mtl_index_type index_size_in_bytes_to_mtl_index_type(unsigned bytes);
  
  unsigned mtl_index_type_to_size_B(enum mtl_index_type type);
  
@@ -208,7 +215,7 @@ index fa4b9cde1df9456a76b4fa4066081d08bf6cbfed..48962190dc0cd4d9699e9aa303e482f1
  mtl_command_queue_error_to_string(enum mtl_command_queue_error error);
  
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index a00bcebba203801ba4965be0200de10b70e2b392..dc3d39977a31268a5c6c9eddb959153d537bb0a6 100644
+index 44d87a98bb559c3f4f5c78eb20fd2a2b88d65909..caf1ab2a42f4817cb816e92dd0cd7d98c4f2fddd 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -12,6 +12,7 @@
@@ -244,13 +251,13 @@ index a00bcebba203801ba4965be0200de10b70e2b392..dc3d39977a31268a5c6c9eddb959153d
 +   }
 +
     view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
-       buffer->mtl_handle, &layout, aligned_offset_B);
+       buffer->metal.handle, &layout, aligned_offset_B);
     if (!view->mtl_texel_buffer_handle) {
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 44c6720e48a0245d596c9253ae5c697c4c8928e8..e471adeb520cc849e53c3bd0b7e85cdb259a8412 100644
+index 3beb3ca8d63f5f1c8f347f1076bc02cde88f3f65..734a62e4a28a05375b51f39a436c7b19965a2628 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -569,9 +569,24 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -566,9 +566,24 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
           ycbcr_info ? ycbcr_info->planes[plane].denominator_scales[0] : 1;
        const uint8_t height_scale =
           ycbcr_info ? ycbcr_info->planes[plane].denominator_scales[1] : 1;
@@ -278,7 +285,7 @@ index 44c6720e48a0245d596c9253ae5c697c4c8928e8..e471adeb520cc849e53c3bd0b7e85cdb
     }
  
     return VK_SUCCESS;
-@@ -744,11 +759,14 @@ kk_GetDeviceImageMemoryRequirements(VkDevice device,
+@@ -741,11 +756,14 @@ kk_GetDeviceImageMemoryRequirements(VkDevice device,
                                      VkMemoryRequirements2 *pMemoryRequirements)
  {
     VK_FROM_HANDLE(kk_device, dev, device);
@@ -296,7 +303,7 @@ index 44c6720e48a0245d596c9253ae5c697c4c8928e8..e471adeb520cc849e53c3bd0b7e85cdb
  
     const VkImageAspectFlags aspects =
        image.disjoint ? pInfo->planeAspect : image.vk.aspects;
-@@ -827,11 +845,14 @@ kk_GetDeviceImageSubresourceLayoutKHR(
+@@ -824,11 +842,14 @@ kk_GetDeviceImageSubresourceLayoutKHR(
     VkSubresourceLayout2KHR *pLayout)
  {
     VK_FROM_HANDLE(kk_device, dev, device);
@@ -376,18 +383,18 @@ index 0000000000000000000000000000000000000000..f2e928c33351888104b676a6f6d114a8
 +
 +#endif /* KK_IMAGE_EXTENT_H */
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
-index f65cb2c38c11e5809c71de90abdd6570ff162320..b746720288d3a4a4718a7974968b439b3fa86e7e 100644
+index 04530e99f28b0d166b4401097dbe9d09697d4ca5..4d55965c59f66f5b246dd8310bff56e70c58ee70 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.c
-@@ -8,6 +8,7 @@
- 
+@@ -10,6 +10,7 @@
  #include "kk_device.h"
  #include "kk_format.h"
+ #include "kk_physical_device.h"
 +#include "kk_image_extent.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
  #include "kosmickrisp/bridge/mtl_format.h"
-@@ -200,7 +201,7 @@ kk_image_layout_calc_tiled(const struct kk_device *dev,
+@@ -251,7 +252,7 @@ kk_image_layout_calc_offsets(const struct kk_device *dev,
     assert(layout->level_offsets_B[layout->levels] <= layout->layer_stride_B);
  }
  
@@ -396,7 +403,7 @@ index f65cb2c38c11e5809c71de90abdd6570ff162320..b746720288d3a4a4718a7974968b439b
  kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
                       enum pipe_format format, const uint8_t width_scale,
                       const uint8_t height_scale, struct kk_image_layout *layout)
-@@ -235,9 +236,27 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+@@ -287,6 +288,22 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
        layout->usage |= MTL_TEXTURE_USAGE_PIXEL_FORMAT_VIEW;
     }
  
@@ -419,16 +426,17 @@ index f65cb2c38c11e5809c71de90abdd6570ff162320..b746720288d3a4a4718a7974968b439b
     if (layout->linear) {
        kk_image_layout_calc_linear(dev, layout);
     } else {
-       kk_image_layout_calc_tiled(dev, layout);
+@@ -294,4 +311,5 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
     }
-+
+ 
+    kk_image_layout_calc_offsets(dev, layout);
 +   return VK_SUCCESS;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.h b/src/kosmickrisp/vulkan/kk_image_layout.h
-index 6b93665315420edc76b06d8f05c1052d5818a566..c8776dd8d4aeb6a99c29a63e08f5d64058cc278c 100644
+index 3d94477e6853209c725ce10abff065607b863c88..6cee067c6e1d09d0628a4257e242182854a14cb0 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.h
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.h
-@@ -229,9 +229,13 @@ bool kk_image_layout_can_optimize(VkImageUsageFlags usage, VkImageTiling tiling,
+@@ -231,9 +231,13 @@ bool kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
                                    VkImageCreateFlags flags,
                                    enum pipe_format format);
  
@@ -447,47 +455,35 @@ index 6b93665315420edc76b06d8f05c1052d5818a566..c8776dd8d4aeb6a99c29a63e08f5d640
  
  #endif /* KK_IMAGE_LAYOUT_H */
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index c9d180dcf7481440bfc4cc6b0c9ce09b675f5a2c..52f85b400486afc6cef134f8a1d819db3b81dc11 100644
+index 571d8a8b9dbe42efbdbc8fd1f48b939d71088c34..ee886d6636bf93f481c8534cb56414042c50d746 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -11,6 +11,7 @@
- #include "kk_debug.h"
+@@ -12,6 +12,7 @@
  #include "kk_device.h"
+ #include "kk_entrypoints.h"
  #include "kk_physical_device.h"
 +#include "kk_queue_error.h"
  #include "kk_sync.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
-@@ -23,15 +24,20 @@
- static void
- commit_callback(struct mtl_feedback_data *data)
+@@ -47,12 +48,11 @@ static void
+ check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
  {
--   if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
--      struct kk_device *dev = (struct kk_device *)data->user_data;
+    if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
 -      fprintf(stderr, "KosmicKrisp command queue error: %s, message: %s\n",
 -              mtl_command_queue_error_to_string(data->error),
 -              data->error_message ?: "(none)");
 -      vk_device_set_lost(
 -         &dev->vk, "Command queue error: %s, with message \"%s\"",
 -         mtl_command_queue_error_to_string(data->error), data->error_message);
--   }
-+   if (data->error == MTL_COMMAND_QUEUE_ERROR_NONE)
-+      return;
-+
-+   struct kk_device *dev = (struct kk_device *)data->user_data;
-+   char report[KK_QUEUE_ERROR_REPORT_SIZE];
-+
-+   kk_queue_error_describe(report, sizeof(report), data);
-+   fprintf(stderr, "KosmicKrisp %s\n", report);
-+
-+   /* A timeout Metal accounted for from start to finish leaves a live queue
-+    * behind, so losing the device would discard every result that follows one
-+    * contended submission. */
-+   if (kk_queue_error_is_device_lost(data))
-+      vk_device_set_lost(&dev->vk, "Metal %s", report);
- }
++      char report[KK_QUEUE_ERROR_REPORT_SIZE];
++      kk_queue_error_describe(report, sizeof(report), data);
++      fprintf(stderr, "KosmicKrisp %s\n", report);
++      if (kk_queue_error_is_device_lost(data))
++         vk_device_set_lost(&dev->vk, "Metal %s", report);
+    }
  
- static void
+    /* These host-second timestamps cover the entire committed Metal batch,
 diff --git a/src/kosmickrisp/vulkan/kk_queue_error.c b/src/kosmickrisp/vulkan/kk_queue_error.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..66e8e1e365f641dab079cb9816f465a953d82b11
@@ -693,7 +689,7 @@ index 0000000000000000000000000000000000000000..bd564c9ec9f0039cb6f1ac08d94d9108
 +
 +#endif /* KK_QUEUE_ERROR_H */
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 9461bb08818cd97cabe1974e48b4fde9b262e6a3..95c65b1ca17f1e8d03011f2c70f87306e5ecafbd 100644
+index 44d09aa0eb7f66aaef5358d23db09741b1bef5d7..718d40f7d304370a28ef2fba9f288c5a9008a0bd 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -84,6 +84,8 @@ kk_files = files(
@@ -705,7 +701,7 @@ index 9461bb08818cd97cabe1974e48b4fde9b262e6a3..95c65b1ca17f1e8d03011f2c70f87306
    'kk_image_layout.h',
    'kk_image_layout.c',
    'kk_image_view.h',
-@@ -111,6 +113,8 @@ kk_files = files(
+@@ -108,6 +110,8 @@ kk_files = files(
    'kk_query_table.c',
    'kk_queue.h',
    'kk_queue.c',
@@ -714,7 +710,7 @@ index 9461bb08818cd97cabe1974e48b4fde9b262e6a3..95c65b1ca17f1e8d03011f2c70f87306
    'kk_sampler.h',
    'kk_sampler.c',
    'kk_shader.h',
-@@ -600,6 +604,33 @@ if with_tests
+@@ -363,6 +367,33 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

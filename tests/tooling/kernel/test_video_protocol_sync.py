@@ -11,6 +11,7 @@ the checker cannot read, a stale header copy and a missing UAPI header.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -78,6 +79,9 @@ def main() -> int:
         tool_dir.mkdir()
         tool = tool_dir / "sync-protocol.py"
         shutil.copy(arguments.tool, tool)
+        tooling = root / "tooling"
+        tooling.mkdir()
+        shutil.copy(arguments.tool.parents[1] / "tooling/protocol_sync.py", tooling)
         shutil.copy(arguments.header, tool_dir / "virtio_video.h")
         table = tool_dir / "virtio_video_v4l2_ids.h"
         table.write_text(TABLE)
@@ -93,15 +97,22 @@ def main() -> int:
             return path
 
         def run(path, *flags):
-            return subprocess.run([sys.executable, "-B", str(tool), "--kernel-source", str(path), *flags],
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            return subprocess.run(
+                [sys.executable, "-B", str(tool), "--kernel-source", str(path), *flags],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
 
         good = tree("good")
         copied = good / "include/uapi/linux/virtio_video.h"
 
         result = run(good)
         check("sync", result.returncode == 0, result.stderr)
-        check("sync copies the header", copied.is_file() and copied.read_bytes() == (tool_dir / "virtio_video.h").read_bytes())
+        check(
+            "sync copies the header",
+            copied.is_file() and copied.read_bytes() == (tool_dir / "virtio_video.h").read_bytes(),
+        )
 
         result = run(good, "--verify")
         check("verify", result.returncode == 0, result.stderr)
@@ -115,34 +126,73 @@ def main() -> int:
         # A value that differs from the kernel is named with both numbers.
         table.write_text(TABLE.replace("0x009909cfu", "0x009909ceu"))
         result = run(good)
-        check("wrong value", result.returncode != 0 and "V4L2_CID_FIXTURE_BITRATE" in result.stderr
-              and "0x9909ce" in result.stderr and "0x9909cf" in result.stderr, result.stderr)
+        check(
+            "wrong value",
+            result.returncode != 0
+            and "V4L2_CID_FIXTURE_BITRATE" in result.stderr
+            and "0x9909ce" in result.stderr
+            and "0x9909cf" in result.stderr,
+            result.stderr,
+        )
         check("wrong value is the only complaint", result.stderr.count("V4L2_") == 1, result.stderr)
         result = run(good, "--verify")
-        check("verify checks values too", result.returncode != 0 and "V4L2_CID_FIXTURE_BITRATE" in result.stderr,
-              result.stderr)
+        check(
+            "verify checks values too",
+            result.returncode != 0 and "V4L2_CID_FIXTURE_BITRATE" in result.stderr,
+            result.stderr,
+        )
 
         table.write_text(TABLE + "#define UML_V4L2_FIXTURE_ABSENT 3u\n")
         result = run(good)
-        check("symbol the kernel lacks", result.returncode != 0 and "V4L2_FIXTURE_ABSENT" in result.stderr
-              and "not defined" in result.stderr, result.stderr)
+        check(
+            "symbol the kernel lacks",
+            result.returncode != 0
+            and "V4L2_FIXTURE_ABSENT" in result.stderr
+            and "not defined" in result.stderr,
+            result.stderr,
+        )
 
         table.write_text(TABLE + "#define UML_V4L2_FIXTURE_MODE_FIRST (0)\n")
         result = run(good)
-        check("unreadable table line", result.returncode != 0 and "unreadable" in result.stderr, result.stderr)
+        check(
+            "unreadable table line",
+            result.returncode != 0 and "unreadable" in result.stderr,
+            result.stderr,
+        )
 
         table.write_text("/* nothing */\n")
         result = run(good)
-        check("empty table", result.returncode != 0 and "lists no V4L2 value" in result.stderr, result.stderr)
+        check(
+            "empty table",
+            result.returncode != 0 and "lists no V4L2 value" in result.stderr,
+            result.stderr,
+        )
 
         table.write_text(TABLE)
         result = run(tree("no-videodev", videodev=None))
-        check("missing UAPI header", result.returncode != 0 and "videodev2.h" in result.stderr, result.stderr)
-        result = run(tree("self-reference", controls="#define V4L2_CID_FIXTURE_BITRATE V4L2_CID_FIXTURE_BITRATE\n"))
-        check("self-referential macro", result.returncode != 0 and "terms of itself" in result.stderr, result.stderr)
+        check(
+            "missing UAPI header",
+            result.returncode != 0 and "videodev2.h" in result.stderr,
+            result.stderr,
+        )
+        result = run(
+            tree(
+                "self-reference",
+                controls="#define V4L2_CID_FIXTURE_BITRATE V4L2_CID_FIXTURE_BITRATE\n",
+            )
+        )
+        check(
+            "self-referential macro",
+            result.returncode != 0 and "terms of itself" in result.stderr,
+            result.stderr,
+        )
 
         result = run(root / "not-a-tree")
-        check("not a kernel tree", result.returncode != 0 and "prepared Linux source tree" in result.stderr, result.stderr)
+        check(
+            "not a kernel tree",
+            result.returncode != 0 and "prepared Linux source tree" in result.stderr,
+            result.stderr,
+        )
 
     if failures:
         print("\n".join(failures), file=sys.stderr)

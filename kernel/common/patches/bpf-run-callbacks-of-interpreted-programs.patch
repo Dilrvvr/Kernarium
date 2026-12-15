@@ -39,10 +39,10 @@ restores callback loads as well as calls.
  4 files changed, 220 insertions(+), 5 deletions(-)
 
 diff --git a/include/linux/bpf.h b/include/linux/bpf.h
-index d018a74a882d087a6bcc6664248ff5e850c7e5d2..fe5db34581dd14cc3383dcd6704137e5ff654e34 100644
+index ca45adf8ddd8e45cb5fa3702a950f999feb1be18..3d1e3cc07c0ab74a98a3dfe62bb4ad498a7d7b89 100644
 --- a/include/linux/bpf.h
 +++ b/include/linux/bpf.h
-@@ -1600,6 +1600,7 @@ struct bpf_prog_aux {
+@@ -1607,6 +1607,7 @@ struct bpf_prog_aux {
  	u32 id;
  	u32 func_cnt; /* used by non-func prog as the number of func progs */
  	u32 real_func_cnt; /* includes hidden progs, only used for JIT and freeing progs */
@@ -50,7 +50,7 @@ index d018a74a882d087a6bcc6664248ff5e850c7e5d2..fe5db34581dd14cc3383dcd6704137e5
  	u32 func_idx; /* 0 for non-func prog, the index in func array for func prog */
  	u32 attach_btf_id; /* in-kernel BTF type id to attach to */
  	u32 attach_st_ops_member_off;
-@@ -2739,6 +2740,20 @@ int bpf_check(struct bpf_prog **fp, union bpf_attr *attr, bpfptr_t uattr, u32 ua
+@@ -2761,6 +2762,20 @@ int bpf_check(struct bpf_prog **fp, union bpf_attr *attr, bpfptr_t uattr, u32 ua
  
  #ifndef CONFIG_BPF_JIT_ALWAYS_ON
  void bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth);
@@ -72,10 +72,10 @@ index d018a74a882d087a6bcc6664248ff5e850c7e5d2..fe5db34581dd14cc3383dcd6704137e5
  
  struct btf *bpf_get_btf_vmlinux(void);
 diff --git a/kernel/bpf/core.c b/kernel/bpf/core.c
-index c99d3f396fdc0cdaae18bd1cd1bbd127d95b9bf7..c1e64a00ab470ebbb27ff17e93e3a80f08cfd77d 100644
+index f6caaa1014e3e20672d8ff25f2f4403fb7f441a9..4517196a98719566d0f4151881d57bf861adf468 100644
 --- a/kernel/bpf/core.c
 +++ b/kernel/bpf/core.c
-@@ -2412,6 +2412,164 @@ void bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth)
+@@ -2418,6 +2418,164 @@ void bpf_patch_call_args(struct bpf_insn *insn, u32 stack_depth)
  		__bpf_call_base_args;
  	insn->code = BPF_JMP | BPF_CALL_ARGS;
  }
@@ -240,7 +240,7 @@ index c99d3f396fdc0cdaae18bd1cd1bbd127d95b9bf7..c1e64a00ab470ebbb27ff17e93e3a80f
  #endif
  #endif
  
-@@ -2953,6 +3111,7 @@ static void bpf_prog_free_deferred(struct work_struct *work)
+@@ -2983,6 +3141,7 @@ static void bpf_prog_free_deferred(struct work_struct *work)
  #ifdef CONFIG_BPF_SYSCALL
  	bpf_free_kfunc_btf_tab(aux->kfunc_btf_tab);
  	bpf_prog_stream_free(aux->prog);
@@ -249,10 +249,10 @@ index c99d3f396fdc0cdaae18bd1cd1bbd127d95b9bf7..c1e64a00ab470ebbb27ff17e93e3a80f
  #ifdef CONFIG_CGROUP_BPF
  	if (aux->cgroup_atype != CGROUP_BPF_ATTACH_TYPE_INVALID)
 diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
-index 144d8b1183a98e470f91e43fed493c683a97b1ab..9c647cb4566102df78d1d2b6783c21fe40851728 100644
+index c0901ade5b80c4f3c2bf3a47dccbcd236c29d186..efc74996d9e4e7b62bcdf7efcad966c18353c9bf 100644
 --- a/kernel/bpf/syscall.c
 +++ b/kernel/bpf/syscall.c
-@@ -4950,6 +4950,12 @@ static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
+@@ -4967,6 +4967,12 @@ static struct bpf_insn *bpf_insn_prepare_dump(const struct bpf_prog *prog,
  		if (code != (BPF_LD | BPF_IMM | BPF_DW))
  			continue;
  
@@ -266,10 +266,10 @@ index 144d8b1183a98e470f91e43fed493c683a97b1ab..9c647cb4566102df78d1d2b6783c21fe
  		map = bpf_map_from_imm(prog, imm, &off, &type);
  		if (map) {
 diff --git a/kernel/bpf/verifier.c b/kernel/bpf/verifier.c
-index b89a5d717e42212206125cd8168d14d570159457..c49d74b001abc755c79618528dbce34944a69ff1 100644
+index c21799fbaf3412026c24c13b8d613fd058e167de..6cc91ed36e2d7bec12143e51c85891cdc1a0851f 100644
 --- a/kernel/bpf/verifier.c
 +++ b/kernel/bpf/verifier.c
-@@ -22406,6 +22406,12 @@ static int jit_subprogs(struct bpf_verifier_env *env)
+@@ -22533,6 +22533,12 @@ static int jit_subprogs(struct bpf_verifier_env *env)
  	prog->jit_requested = 0;
  	prog->blinding_requested = 0;
  	for (i = 0, insn = prog->insnsi; i < prog->len; i++, insn++) {
@@ -282,7 +282,7 @@ index b89a5d717e42212206125cd8168d14d570159457..c49d74b001abc755c79618528dbce349
  		if (!bpf_pseudo_call(insn))
  			continue;
  		insn->off = 0;
-@@ -22415,6 +22421,32 @@ static int jit_subprogs(struct bpf_verifier_env *env)
+@@ -22542,6 +22548,32 @@ static int jit_subprogs(struct bpf_verifier_env *env)
  	return err;
  }
  
@@ -315,7 +315,7 @@ index b89a5d717e42212206125cd8168d14d570159457..c49d74b001abc755c79618528dbce349
  static int fixup_call_args(struct bpf_verifier_env *env)
  {
  #ifndef CONFIG_BPF_JIT_ALWAYS_ON
-@@ -22447,11 +22479,14 @@ static int fixup_call_args(struct bpf_verifier_env *env)
+@@ -22573,11 +22605,14 @@ static int fixup_call_args(struct bpf_verifier_env *env)
  	}
  	for (i = 0; i < prog->len; i++, insn++) {
  		if (bpf_pseudo_func(insn)) {

@@ -52,7 +52,7 @@ instructions changed state before their last access could fault:
  create mode 100644 FEXCore/Source/Interface/IR/Passes/EmbedderReadsForWritePass.h
 
 diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
-index 48c262a93ece2f77638c0db46d7eab6ca831d00e..95d8a0376bc0cbc013a6f4802471939320dad1ff 100644
+index bbb756016252011ac2a97ce6bea6702bbc83a275..7757eb28de31e683423a2f2b2d416fb4a592d209 100644
 --- a/FEXCore/Source/CMakeLists.txt
 +++ b/FEXCore/Source/CMakeLists.txt
 @@ -64,6 +64,7 @@ set(SRCS
@@ -64,7 +64,7 @@ index 48c262a93ece2f77638c0db46d7eab6ca831d00e..95d8a0376bc0cbc013a6f48024719393
    Interface/IR/Passes/IRValidation.cpp
    Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index 853e48bcef68b7d31a0c431dd60b8026e5c3d2f9..21cfb9810212da76b15258068d55891e1c06e225 100644
+index b47698775f762bf9332fdddb600d4e1111ce313e..d61221931edf4db6d6b38978aa72b73dad1c927f 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -84,6 +84,19 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
@@ -88,10 +88,10 @@ index 853e48bcef68b7d31a0c431dd60b8026e5c3d2f9..21cfb9810212da76b15258068d55891e
    const auto Host = EmbedderTranslate(Address, Size, Core::EMBEDDER_ACCESS_ATOMIC);
    auto* Site = EmbedderColdSites.back().get();
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 8b2d68653724f209013b848ff2535b52f3c74743..78fd67c232e8849d9d3cec278f6e2b009702ef3d 100644
+index a253411fedb639fb384147cc3d509f1f144558ba..8517d18e1a244321cab3e51c8a31d44fb9e94747 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -703,6 +703,7 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
+@@ -691,6 +691,7 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
    , TempCodeBufferAllocator(ctx->CPUBackendAllocator, 0) {
  
    RAPass = Thread->PassManager->GetPass<IR::RegisterAllocationPass>("RA");
@@ -100,7 +100,7 @@ index 8b2d68653724f209013b848ff2535b52f3c74743..78fd67c232e8849d9d3cec278f6e2b00
    RAPass->AddRegisters(IR::RegClass::GPR, GeneralRegisters.size());
    RAPass->AddRegisters(IR::RegClass::GPRFixed, StaticRegisters.size());
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index 159303b7e95056bc563fc7761679a38b3c56824a..f9e540613574e5490f57d761a8674eb91aae91b6 100644
+index de4dcd54b03c31751e57eeefba59e9527dbf3e70..4e04f5df6c4d22615907411838e9370169e056b2 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -13,6 +13,7 @@ $end_info$
@@ -147,7 +147,7 @@ index 2f782ab60f21f7cb3ccc4ddb49565b88302f9916..82560621dc675f1280d874b82e7f5b3d
        const auto Dst = GetReg(Node);
        switch (OpSize) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5eb07adbd5 100644
+index 2b901700b8b16cbb5229b9143204aa47aa1f092d..4a246c295e7d4617b45136b0de023e4906bbf551 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -168,6 +168,10 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
@@ -161,7 +161,7 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
  
    // RIP (64/32/16 bits)
    auto NewRIP = Pop(GPRSize, SP);
-@@ -356,6 +360,26 @@ void OpDispatchBuilder::PUSHAOp(OpcodeArgs) {
+@@ -361,6 +365,26 @@ void OpDispatchBuilder::PUSHAOp(OpcodeArgs) {
  
    Ref OldSP = _Copy(LoadGPRRegister(X86State::REG_RSP));
  
@@ -188,7 +188,7 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
    Push(Size, LoadGPRRegister(X86State::REG_RAX));
    Push(Size, LoadGPRRegister(X86State::REG_RCX));
    Push(Size, LoadGPRRegister(X86State::REG_RDX));
-@@ -430,6 +454,20 @@ void OpDispatchBuilder::PUSHSegmentOp(OpcodeArgs, uint32_t SegmentReg) {
+@@ -435,6 +459,20 @@ void OpDispatchBuilder::PUSHSegmentOp(OpcodeArgs, uint32_t SegmentReg) {
  }
  
  void OpDispatchBuilder::POPOp(OpcodeArgs) {
@@ -209,7 +209,7 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
    Ref Value = Pop(OpSizeFromSrc(Op));
    StoreResultGPR(Op, Value);
  }
-@@ -439,6 +477,10 @@ void OpDispatchBuilder::POPAOp(OpcodeArgs) {
+@@ -444,6 +482,10 @@ void OpDispatchBuilder::POPAOp(OpcodeArgs) {
    const auto Size = OpSizeFromSrc(Op);
  
    Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
@@ -220,7 +220,7 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
  
    StoreGPRRegister(X86State::REG_RDI, Pop(Size, SP), Size);
    StoreGPRRegister(X86State::REG_RSI, Pop(Size, SP), Size);
-@@ -960,11 +1002,23 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
+@@ -965,11 +1007,23 @@ void OpDispatchBuilder::CALLFARIndirectOp(OpcodeArgs) {
  
    auto NewRIP = GetRelocatedPC(Op);
  
@@ -248,7 +248,7 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
  
    // Set up the new CSSegment.
    _StoreContextGPR(OpSize::i16Bit, NewSegmentCS, offsetof(FEXCore::Core::CPUState, cs_idx));
-@@ -3061,6 +3115,30 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
+@@ -3115,6 +3169,30 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
    const uint16_t AllocSpace = Value & 0xFFFF;
    const uint8_t Level = (Value >> 16) & 0x1F;
  
@@ -280,10 +280,10 @@ index 4bb41525f5283c91c6531f9ac31634cd2edcc1b7..566cd9c0725a5589762035a84014ed5e
      auto OldSP = LoadGPRRegister(X86State::REG_RSP);
      auto NewSP = CTX->Embedded ? EmbeddedPush(GPRSize, Size, Src, OldSP) : _Push(GPRSize, Size, Src, OldSP);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 44a4b53756ee9736923f12c0b84e563e693e04fe..10620b34bd72b72de4c432e4e0087bd96b31802c 100644
+index 985d87867f01bf4baa5d6b1c41e5fd207c5fcefe..77ec7962a46449c56e0c9d6358f273211cdcdd95 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-@@ -3172,6 +3172,10 @@ Ref OpDispatchBuilder::GetMXCSR() {
+@@ -3178,6 +3178,10 @@ Ref OpDispatchBuilder::GetMXCSR() {
  
  void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
    Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
@@ -292,9 +292,9 @@ index 44a4b53756ee9736923f12c0b84e563e693e04fe..10620b34bd72b72de4c432e4e0087bd9
 +    _EmbedderProbe(Mem, 512);
 +  }
  
-   RestoreX87State(Mem);
+   RestoreX87State(Op, Mem);
    RestoreSSEState(Mem);
-@@ -3182,6 +3186,11 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
+@@ -3188,6 +3192,11 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
  
  void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
    const auto OpSize = GetGPROpSize();
@@ -307,10 +307,10 @@ index 44a4b53756ee9736923f12c0b84e563e693e04fe..10620b34bd72b72de4c432e4e0087bd9
    // If a bit in our XSTATE_BV is set, then we restore from that region of the XSAVE area,
    // otherwise, if not set, then we need to set the relevant data the bit corresponds to
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index fda043a90a2fbd3ca8f702bd6ae4502be5fdb4e6..a68446d68e2d0d6c8515d09f30b54d5d6fc32076 100644
+index 1eaf94dde0a3fba23487ebb591ce096594d88793..d576713798932f48aba3457b8884102848bb5a74 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -422,6 +422,10 @@ void OpDispatchBuilder::X87LDENV(OpcodeArgs) {
+@@ -440,6 +440,10 @@ void OpDispatchBuilder::X87LDENV(OpcodeArgs) {
    const auto Size = OpSizeFromSrc(Op);
    Ref Mem = LoadSourceGPR(Op, Op->Src[0], Op->Flags, {.LoadData = false});
    Mem = AppendSegmentOffset(Mem, Op->Flags);
@@ -321,7 +321,7 @@ index fda043a90a2fbd3ca8f702bd6ae4502be5fdb4e6..a68446d68e2d0d6c8515d09f30b54d5d
  
    auto NewFCW = _LoadMemGPR(OpSize::i16Bit, Mem, OpSize::i16Bit);
    _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
-@@ -526,6 +530,10 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
+@@ -545,6 +549,10 @@ void OpDispatchBuilder::X87FRSTOR(OpcodeArgs) {
    _StackForceSlow();
    const auto Size = OpSizeFromSrc(Op);
    Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
@@ -333,10 +333,10 @@ index fda043a90a2fbd3ca8f702bd6ae4502be5fdb4e6..a68446d68e2d0d6c8515d09f30b54d5d
    auto NewFCW = _LoadMemGPR(OpSize::i16Bit, Mem, OpSize::i16Bit);
    _StoreContextGPR(OpSize::i16Bit, NewFCW, offsetof(FEXCore::Core::CPUState, FCW));
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 8805200771f835d1d78895543405f16236cefc92..3085e1da123515bdc131011f2d96b8c555585864 100644
+index 16c29e759041d69538eec3596ba5501f4a81f273..75a6e309030afa44109a9035a16276953ebef6ed 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -711,6 +711,14 @@
+@@ -717,6 +717,14 @@
          "HasSideEffects": true,
          "DestSize": "OpSize::i64Bit"
        },
@@ -682,10 +682,10 @@ index 503fe3fb933182c51c55e20e1086ddbc406091ce..399ed02fadbcce0010d8ba878c2a573f
    SpillSlots.clear();
    NextUses.clear();
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index f7ec970550dcfa2128a435a9c694b62e4391b1d1..ffd341b6cb4bc3ee8c00ced92676052693cf00c1 100644
+index ad685031437adce5abb89cb7e0ff194351b84ba0..38606ac37406e1b8cd121ef9add90b32773bd42b 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -365,6 +365,9 @@ enum EmbedderExitReason : uint32_t {
+@@ -395,6 +395,9 @@ enum EmbedderExitReason : uint32_t {
  constexpr uint64_t EMBEDDER_ACCESS_SIZE_MASK = 0xFF;
  constexpr uint64_t EMBEDDER_ACCESS_WRITE = 1ULL << 8;
  constexpr uint64_t EMBEDDER_ACCESS_ATOMIC = 1ULL << 9;

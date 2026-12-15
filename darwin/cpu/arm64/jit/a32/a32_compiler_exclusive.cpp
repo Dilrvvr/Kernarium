@@ -13,9 +13,12 @@
 //
 // A STREX under a condition (STREXEQ after a CMP, the compare-and-swap
 // idiom) tests the host flags the run's CMP, or a flag-setting ADDS, SUBS,
-// MOVS or logical operation, left, and a conditional forward
-// branch or CBZ/CBNZ between the two (the other compare-and-swap and
-// try-lock idiom, LDREX, CMP, BNE out, STREX) tests them too. An ADC, SBC or
+// MOVS or logical operation, left, and a conditional branch (to code before or
+// after the run) or CBZ/CBNZ between the two (the other compare-and-swap and
+// try-lock idiom, LDREX, CMP, BNE out, STREX) tests them too. A DMB between
+// the two (an acquire-release compare-and-swap) runs as a store-release and a
+// barrier after the store: a barrier inside the host pair may end its
+// monitor, and the two keep the barrier's order on both sides. An ADC, SBC or
 // RSC reads the carry the run's own flag-setting instruction left, or the
 // guest's, loaded before the monitor. When the branch is taken or the
 // store's condition fails, the run is discarded as if it had not started: the
@@ -35,6 +38,7 @@
 #include "a32_operations.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 
 namespace uml::cpu::arm64::jit::a32 {
@@ -47,6 +51,12 @@ namespace {
 constexpr unsigned host_address = 21;
 /* Instructions between the load and the store. */
 constexpr std::size_t maximum_interval = 4;
+/* The hosts that keep the old values of the registers a run overwrites before
+ * its store, for the rollback of a run a predecessor may have linked to (the
+ * run's own instructions use neither: x2 holds a predicated result and x16 a
+ * register-shifted operand, and the run has none of them). */
+constexpr std::size_t saved_register_count = 2;
+constexpr std::array<unsigned, saved_register_count> saved_registers{2, 16};
 
 [[nodiscard]] unsigned size_field(unsigned bytes) noexcept {
   return bytes == 1U ? 0U : bytes == 2U ? 1U : 2U;
@@ -84,6 +94,12 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   bool flags_first = false;
   bool reads_old_flags = false;
   bool leaves = false;
+  // A barrier between the load and the store (see the store's emission), and
+  // the guest registers the run overwrites before the store.
+  bool barrier_full = false;
+  bool barrier_store = false;
+  std::uint16_t written = static_cast<std::uint16_t>(
+      1U << load.t | (pair ? 1U << load.t2 : 0U));
   for (std::size_t index = 1; index < block_.size() &&
                               index <= maximum_interval + 1U; ++index) {
     const auto &d = block_[index];
@@ -106,7 +122,13 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     // A register-only operation: no register-controlled shift, no carry
     // input, no PC, and the base is never rewritten.
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb) {
+      if (inst.cond < 14U)
+        return 0;
+      ((inst.word & 3U) == 2U ? barrier_store : barrier_full) = true;
+      continue;
+    }
+    if (conditional_branch(inst)) {
       // The taken arm leaves the run: a B reads the flags, so a compare must
       // have set them in the run or they are loaded before it starts.
       leaves = true;
@@ -148,6 +170,8 @@ std::size_t A32Compiler::try_fuse_exclusive() {
       return 0;
     if (!compare && (o.d == 15 || static_cast<unsigned>(o.d) == load.n))
       return 0;
+    if (!compare)
+      written = static_cast<std::uint16_t>(written | 1U << o.d);
   }
   if (store_index == 0U)
     return 0;
@@ -174,7 +198,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     const auto &inst = block_[index].inst;
     const auto info = op_info(inst.form);
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb)
+      continue;
+    if (conditional_branch(inst)) {
       if (info.op != Op::b)
         need(static_cast<unsigned>(o.n));
       continue;
@@ -195,18 +221,29 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   const auto slow = cold_exit(ColdPath::Kind::exclusive_slow);
   const auto fault = cold_exit(ColdPath::Kind::memory_fault);
   /*
-   * The exit that discards the run. A fused block is entered only from the
-   * executor (it begins with an exclusive, so it is never a link target), which
-   * loads every core register from CpuState, and the run writes no CpuState
-   * slot before an exit. The exit therefore publishes nothing, whatever the
-   * kept-register hosts hold: both of its masks are empty, and its flags are
-   * the memory state of this point, before load_flags() below.
+   * The exit that discards the run. Its flags are the memory state of this
+   * point, before load_flags() below. A run a predecessor may link to has its
+   * registers in their hosts, so the exit puts back the (at most two) the run
+   * overwrote before the store, from copies taken before the load, and
+   * publishes all fifteen. A run that overwrites more is entered only from the
+   * executor, which loads every core register from CpuState: the run writes no
+   * CpuState slot before an exit, so the exit publishes nothing, whatever the
+   * kept-register hosts hold, and such a block is no link target. A run with
+   * no exit has no state to put back and may be linked to.
    */
+  const bool exits = leaves || conditional;
+  const auto written_count = static_cast<std::size_t>(std::popcount(written));
+  const bool linkable = gprs_kept_across_links() &&
+                        (!exits || written_count <= saved_register_count);
   Arm64Emitter::Label rollback{};
-  if (leaves || conditional) {
+  std::size_t rollback_index = 0;
+  if (exits) {
     rollback = cold_exit(ColdPath::Kind::exclusive_rollback);
-    cold_.back().dirty_gprs = 0;
-    cold_.back().dirty_vectors = 0;
+    rollback_index = cold_.size() - 1U;
+    if (!linkable) {
+      cold_[rollback_index].dirty_gprs = 0;
+      cold_[rollback_index].dirty_vectors = 0;
+    }
   }
 
   if (windowed)
@@ -242,7 +279,9 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     const auto &inst = block_[index].inst;
     const auto info = op_info(inst.form);
     const auto &o = inst.operands;
-    if (continues_past(inst)) {
+    if (info.op == Op::dmb)
+      continue;
+    if (conditional_branch(inst)) {
       if (info.op != Op::b)
         preload(static_cast<unsigned>(o.n));
       continue;
@@ -260,6 +299,20 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     preload(store.t);
   if (pair && !is_loaded(store.t2))
     preload(store.t2);
+  if (exits && linkable) {
+    auto &cold = cold_[rollback_index];
+    std::size_t saved = 0;
+    for (unsigned guest = 0; guest < 15U; ++guest) {
+      if ((written & (1U << guest)) == 0U)
+        continue;
+      const auto host = use(guest, fallback_n);
+      emit(enc::mov(saved_registers[saved], host));
+      cold.restore_host[saved] = static_cast<std::uint8_t>(host);
+      cold.restore_from[saved] = static_cast<std::uint8_t>(saved_registers[saved]);
+      ++saved;
+    }
+    cold.restores = static_cast<std::uint8_t>(saved);
+  }
   // A store that may be skipped, or a run that may be left before it,
   // keeps the status register's old value.
   const auto status =
@@ -277,10 +330,12 @@ std::size_t A32Compiler::try_fuse_exclusive() {
   commit_native_gpr(loaded, load.t, false);
   if (pair)
     commit_native_gpr(loaded_high, load.t2, false);
-  link_target_safe_ = false;
+  link_target_safe_ = linkable;
   count_ = 1;
   for (; count_ < store_index; ++count_) {
-    if (continues_past(cur().inst))
+    if (op_info(cur().inst.form).op == Op::dmb)
+      continue;
+    if (conditional_branch(cur().inst))
       emit_run_exit_branch(rollback);
     else
       (void)emit_operation();
@@ -289,14 +344,24 @@ std::size_t A32Compiler::try_fuse_exclusive() {
     emitter_.branch_condition(rollback, block_[store_index].inst.cond ^ 1U);
   mark_direct_memory_write();
   const auto source = read_native_gpr(store.t, false, fallback_m);
+  /* A barrier between the load and the store orders what comes before it
+   * ahead of the store and of everything after. The host pair holds none (a
+   * barrier inside it may end the monitor): the store is a store-release,
+   * which orders what comes before it, and the barrier follows it, which
+   * orders the store and what comes after as the guest's did. */
+  const bool release = store.release || barrier_full || barrier_store;
   if (pair) {
     const auto source_high = read_native_gpr(store.t2, false, fallback_m);
     emit(enc::stxp_w(status.host, source.host, source_high.host, host_address,
-                     store.release));
+                     release));
   } else {
     emit(enc::stxr(size_field(bytes), status.host, source.host, host_address,
-                   store.release));
+                   release));
   }
+  if (barrier_full)
+    emit(enc::dmb_ish());
+  else if (barrier_store)
+    emit(enc::dmb_ishst());
   commit_native_gpr(status, store.d, false);
   if (track_direct_stores_) {
     // The store's range is recorded at the store's own index (count_), and

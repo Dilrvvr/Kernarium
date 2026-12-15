@@ -3,6 +3,7 @@
 """Exercise every benchmark entry point without booting a guest."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -41,10 +42,20 @@ RUNNER_ARGUMENTS = {
     "run_guest_geekbench.py": ("--console-log", "{directory}/console.log"),
     "run_guest_command_bench.py": ("--command", "true"),
     "run_guest_exec_bench.py": (
-        "--cpus", "1", "--workers", "1", "--executions", "1",
+        "--cpus",
+        "1",
+        "--workers",
+        "1",
+        "--executions",
+        "1",
     ),
     "run_guest_link_bench.py": (
-        "--cpus", "1", "--workers", "1", "--binary", "{directory}/link-loop",
+        "--cpus",
+        "1",
+        "--workers",
+        "1",
+        "--binary",
+        "{directory}/link-loop",
     ),
 }
 
@@ -65,16 +76,11 @@ def verify_engine_forwarding(runner: str) -> None:
                 engine,
                 "--core-class",
                 "efficiency",
-                *(
-                    argument.format(directory=directory)
-                    for argument in RUNNER_ARGUMENTS[runner]
-                ),
+                *(argument.format(directory=directory) for argument in RUNNER_ARGUMENTS[runner]),
             ]
             with (
                 mock.patch.object(sys, "argv", arguments),
-                mock.patch.object(
-                    module, "Guest", side_effect=GuestConstructed
-                ) as constructor,
+                mock.patch.object(module, "Guest", side_effect=GuestConstructed) as constructor,
             ):
                 try:
                     module.main()
@@ -92,16 +98,10 @@ def verify_engine_forwarding(runner: str) -> None:
             )
         if any("--execution-engine" in argument for argument in call.args[4]):
             raise RuntimeError(
-                f"{runner}: engine selection must not be passed as a kernel "
-                "argument"
+                f"{runner}: engine selection must not be passed as a kernel argument"
             )
-        if (
-            runner == "run_guest_geekbench.py"
-            and call.kwargs.get("overlay_shell") is not True
-        ):
-            raise RuntimeError(
-                f"{runner}: Geekbench must enable overlay_shell=True"
-            )
+        if runner == "run_guest_geekbench.py" and call.kwargs.get("overlay_shell") is not True:
+            raise RuntimeError(f"{runner}: Geekbench must enable overlay_shell=True")
 
 
 def load_runner_module(runner: str):
@@ -117,9 +117,7 @@ def load_runner_module(runner: str):
 
 def load_guest_shell_module():
     source_path = TOOLS / "guest-shell.py"
-    spec = importlib.util.spec_from_file_location(
-        "performance_guest_shell_contract", source_path
-    )
+    spec = importlib.util.spec_from_file_location("performance_guest_shell_contract", source_path)
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load guest-shell.py")
     module = importlib.util.module_from_spec(spec)
@@ -144,11 +142,7 @@ def parse_runner_arguments(runner: str, extra: list[str]) -> object:
 def verify_offline_geekbench_contract() -> None:
     module = load_runner_module("run_guest_geekbench.py")
     script = module.WORKLOAD.read_text(encoding="utf-8")
-    runs = [
-        line
-        for line in script.splitlines()
-        if line.strip().startswith('"$benchmark"')
-    ]
+    runs = [line for line in script.splitlines() if line.strip().startswith('"$benchmark"')]
     if not runs or any("--no-upload" not in line for line in runs):
         raise RuntimeError("Geekbench must disable the upload prompt")
     options = parse_runner_arguments(
@@ -226,8 +220,7 @@ def run_geekbench_shutdown_case(
     sink = constructor.call_args.kwargs["console_sink"]
     if sink.name != str(console_log) or not sink.closed:
         raise RuntimeError(
-            f"Geekbench runner did not stream the console into {console_log}: "
-            f"{sink!r}"
+            f"Geekbench runner did not stream the console into {console_log}: {sink!r}"
         )
     return status, error, guest, constructor
 
@@ -236,28 +229,19 @@ def verify_geekbench_shutdown_contract() -> None:
     status, error, guest, _ = run_geekbench_shutdown_case(0, True, 0)
     if status != 0 or error is not None:
         raise RuntimeError(
-            "Geekbench runner rejected a clean emulator exit: "
-            f"status={status}, error={error}"
+            f"Geekbench runner rejected a clean emulator exit: status={status}, error={error}"
         )
     guest.shutdown.assert_called_once_with(60)
 
     status, error, _, _ = run_geekbench_shutdown_case(0, True, 23)
-    if (
-        status is not None
-        or error is None
-        or "emulator exited with status 23" not in str(error)
-    ):
+    if status is not None or error is None or "emulator exited with status 23" not in str(error):
         raise RuntimeError(
             "Geekbench runner allowed a nonzero emulator exit to pass: "
             f"status={status}, error={error}"
         )
 
     status, error, _, _ = run_geekbench_shutdown_case(7, True, 23)
-    if (
-        status is not None
-        or error is None
-        or "Geekbench exited with status 7" not in str(error)
-    ):
+    if status is not None or error is None or "Geekbench exited with status 7" not in str(error):
         raise RuntimeError(
             "Geekbench runner did not preserve benchmark failure precedence: "
             f"status={status}, error={error}"
@@ -335,8 +319,7 @@ def verify_guest_shell_shutdown_contract() -> None:
             f"shutdown timeout: status={status}, stderr={stderr!r}"
         )
 
-    status, stderr, _, constructor = run_guest_shell_case(
-        0, True, 0, audio=True)
+    status, stderr, _, constructor = run_guest_shell_case(0, True, 0, audio=True)
     kernel_arguments = constructor.call_args.args[4]
     if status != 0 or stderr or kernel_arguments.count("--audio") != 1:
         raise RuntimeError(
@@ -360,9 +343,7 @@ def verify_geekbench_payloads() -> None:
             },
         ),
     ):
-        status, error, _, constructor = run_geekbench_shutdown_case(
-            0, True, 0, workloads=workloads
-        )
+        status, error, _, constructor = run_geekbench_shutdown_case(0, True, 0, workloads=workloads)
         payloads = constructor.call_args.kwargs["payloads"]
         contents = {path: payload.contents for path, payload in payloads.items()}
         if status != 0 or error is not None or contents != expected:
@@ -436,24 +417,19 @@ def verify_geekbench_payload_image() -> None:
             except ValueError:
                 continue
             raise RuntimeError(
-                f"Geekbench accepted payload={payload} with "
-                f"payload_sha256={payload_sha256!r}"
+                f"Geekbench accepted payload={payload} with payload_sha256={payload_sha256!r}"
             )
 
 
 def verify_geekbench_boot_options() -> None:
     """The root type and network choices reach the Guest only when made."""
-    options = parse_runner_arguments(
-        "run_guest_geekbench.py", ["--console-log", "console.log"]
-    )
+    options = parse_runner_arguments("run_guest_geekbench.py", ["--console-log", "console.log"])
     if options.root_type != "erofs" or options.no_network:
         raise RuntimeError("Geekbench must boot the usual guest by default")
     _, _, _, constructor = run_geekbench_shutdown_case(0, True, 0)
     unusual = {"root_type", "network"} & set(constructor.call_args.kwargs)
     if unusual:
-        raise RuntimeError(
-            f"the default Geekbench guest was given {sorted(unusual)}"
-        )
+        raise RuntimeError(f"the default Geekbench guest was given {sorted(unusual)}")
     for case, expected in (
         ({"root_type": "ext4"}, {"root_type": "ext4"}),
         ({"no_network": True}, {"network": "image"}),
@@ -462,9 +438,7 @@ def verify_geekbench_boot_options() -> None:
             {"root_type": "ext4", "network": "image"},
         ),
     ):
-        status, error, _, constructor = run_geekbench_shutdown_case(
-            0, True, 0, **case
-        )
+        status, error, _, constructor = run_geekbench_shutdown_case(0, True, 0, **case)
         passed = {
             name: value
             for name, value in constructor.call_args.kwargs.items()
@@ -472,8 +446,7 @@ def verify_geekbench_boot_options() -> None:
         }
         if status != 0 or error is not None or passed != expected:
             raise RuntimeError(
-                f"Geekbench with {case} built {passed}: status={status}, "
-                f"error={error}"
+                f"Geekbench with {case} built {passed}: status={status}, error={error}"
             )
     parsed = parse_runner_arguments(
         "run_guest_geekbench.py",
@@ -486,20 +459,20 @@ def verify_geekbench_boot_options() -> None:
 # The guest scripts the exec and link benches time, at two workers. Recorded
 # results stay comparable only while this text stays the same.
 EXEC_WORKLOAD = (
-    'rm -f /tmp/exec-bench-pids; : >/tmp/exec-bench-pids; worker=0; '
+    "rm -f /tmp/exec-bench-pids; : >/tmp/exec-bench-pids; worker=0; "
     'while [ "$worker" -lt 2 ]; do '
     '(i=0; while [ "$i" -lt 2 ]; do /bin/true || exit; i=$((i + 1)); done) & '
     'echo "$!" >>/tmp/exec-bench-pids; worker=$((worker + 1)); done; '
-    'status=0; for pid in $(cat /tmp/exec-bench-pids); do '
+    "status=0; for pid in $(cat /tmp/exec-bench-pids); do "
     'wait "$pid" || status=1; done; '
     'rm -f /tmp/exec-bench-pids; test "$status" -eq 0'
 )
 LINK_WORKLOAD = (
-    'rm -f /tmp/link-loop-output.*; : >/tmp/link-loop-pids; i=0; '
+    "rm -f /tmp/link-loop-output.*; : >/tmp/link-loop-pids; i=0; "
     'while [ "$i" -lt 2 ]; do /usr/local/libexec/uml-test/guest-link-loop '
     '>"/tmp/link-loop-output.$i" 2>&1 & '
     'echo "$!" >>/tmp/link-loop-pids; i=$((i + 1)); done; '
-    'status=0; for pid in $(cat /tmp/link-loop-pids); do '
+    "status=0; for pid in $(cat /tmp/link-loop-pids); do "
     'wait "$pid" || status=1; done; cat /tmp/link-loop-output.*; '
     'rm -f /tmp/link-loop-output.* /tmp/link-loop-pids; test "$status" -eq 0'
 )
@@ -542,6 +515,7 @@ def run_timed_session(
         def call(*arguments: object, **_options: object) -> object:
             events.append((name, *arguments))
             return result
+
         return call
 
     def clock() -> float:
@@ -567,14 +541,15 @@ def run_timed_session(
         pathlib.Path(directory, "link-loop").write_bytes(b"probe")
 
         def start_sampler(argv: tuple[str, ...], **_options: object) -> object:
-            events.append(
-                ("sample", *(item.replace(resolved, "DIR") for item in argv))
-            )
+            events.append(("sample", *(item.replace(resolved, "DIR") for item in argv)))
             return mock.Mock(wait=mock.Mock(side_effect=record("reap")))
 
         arguments = [
-            str(ROOT / runner), "--emulator", "emulator",
-            "--rootfs", "rootfs.erofs",
+            str(ROOT / runner),
+            "--emulator",
+            "emulator",
+            "--rootfs",
+            "rootfs.erofs",
             *(item.format(directory=directory) for item in extra),
         ]
         with (
@@ -598,9 +573,18 @@ def verify_timed_sessions() -> None:
     emulator = pathlib.Path("emulator").resolve()
     rootfs = pathlib.Path("rootfs.erofs").resolve()
     command = ("--command", "uname -m", "--repetitions", "2")
-    link = ("--binary", "{directory}/link-loop", "--cpus", "2",
-            "--workers", "2", "--repetitions", "2",
-            "--core-class", "efficiency")
+    link = (
+        "--binary",
+        "{directory}/link-loop",
+        "--cpus",
+        "2",
+        "--workers",
+        "2",
+        "--repetitions",
+        "2",
+        "--core-class",
+        "efficiency",
+    )
     sample = ("sample", "/usr/bin/sample", "4242", "1", "-file")
     output = (
         f"aarch64\n{TIMED_RUNS[0]}aarch64\n{TIMED_RUNS[1]}{TIMED_MEDIAN} "
@@ -609,41 +593,83 @@ def verify_timed_sessions() -> None:
     cases = (
         (
             "run_guest_command_bench.py",
-            (*command, "--sample-output", "{directory}/profile.txt",
-             "--sample-seconds", "1"),
+            (*command, "--sample-output", "{directory}/profile.txt", "--sample-seconds", "1"),
             "aarch64",
-            mock.call(emulator, rootfs, "1024M", "tmpfs", ("ncpus=4",),
-                      init_shell=False, overlay_shell=True, engine="jit",
-                      core_class="performance", payloads={}),
-            [("boot_and_login", 180),
-             (*sample, "DIR/profile-1.txt"), *timed("uname -m"), ("reap",),
-             (*sample, "DIR/profile-2.txt"), *timed("uname -m"), ("reap",),
-             ("shutdown", 60)],
+            mock.call(
+                emulator,
+                rootfs,
+                "1024M",
+                "tmpfs",
+                ("ncpus=4",),
+                init_shell=False,
+                overlay_shell=True,
+                engine="jit",
+                core_class="performance",
+                payloads={},
+            ),
+            [
+                ("boot_and_login", 180),
+                (*sample, "DIR/profile-1.txt"),
+                *timed("uname -m"),
+                ("reap",),
+                (*sample, "DIR/profile-2.txt"),
+                *timed("uname -m"),
+                ("reap",),
+                ("shutdown", 60),
+            ],
             output,
         ),
         (
             "run_guest_command_bench.py",
             (*command, "--shell-init", "--timeout", "45"),
             "aarch64",
-            mock.call(emulator, rootfs, "1024M", "tmpfs", ("ncpus=4",),
-                      init_shell=True, overlay_shell=False, engine="jit",
-                      core_class="performance", payloads={}),
-            [("boot_to_shell", 180),
-             ("run", "mount -t tmpfs -o mode=1777 tmpfs /tmp", 30),
-             *timed("uname -m", 45), *timed("uname -m", 45),
-             ("shutdown", 60)],
+            mock.call(
+                emulator,
+                rootfs,
+                "1024M",
+                "tmpfs",
+                ("ncpus=4",),
+                init_shell=True,
+                overlay_shell=False,
+                engine="jit",
+                core_class="performance",
+                payloads={},
+            ),
+            [
+                ("boot_to_shell", 180),
+                ("run", "mount -t tmpfs -o mode=1777 tmpfs /tmp", 30),
+                *timed("uname -m", 45),
+                *timed("uname -m", 45),
+                ("shutdown", 60),
+            ],
             output,
         ),
         (
             "run_guest_exec_bench.py",
-            ("--cpus", "2", "--workers", "2", "--executions", "4",
-             "--repetitions", "2", "--engine", "jit"),
+            (
+                "--cpus",
+                "2",
+                "--workers",
+                "2",
+                "--executions",
+                "4",
+                "--repetitions",
+                "2",
+                "--engine",
+                "jit",
+            ),
             "",
-            mock.call(emulator, rootfs, "1024M", "tmpfs", ("ncpus=2",),
-                      overlay_shell=True, engine="jit",
-                      core_class="performance"),
-            [("boot_and_login",), *timed(EXEC_WORKLOAD),
-             *timed(EXEC_WORKLOAD), ("shutdown", 60)],
+            mock.call(
+                emulator,
+                rootfs,
+                "1024M",
+                "tmpfs",
+                ("ncpus=2",),
+                overlay_shell=True,
+                engine="jit",
+                core_class="performance",
+            ),
+            [("boot_and_login",), *timed(EXEC_WORKLOAD), *timed(EXEC_WORKLOAD), ("shutdown", 60)],
             f"{TIMED_RUNS[0]}{TIMED_RUNS[1]}{TIMED_MEDIAN} "
             "[engine=jit cores=performance cpus=2 workers=2]\n",
         ),
@@ -651,46 +677,48 @@ def verify_timed_sessions() -> None:
             "run_guest_link_bench.py",
             link,
             "UML_PERF_PROBE steps=7\nOK\nOK",
-            mock.call(emulator, rootfs, "1024M", "tmpfs", ("ncpus=2",),
-                      init_shell=False, overlay_shell=True, engine="jit",
-                      core_class="efficiency",
-                      payloads={"/usr/local/libexec/uml-test/guest-link-loop":
-                                mock.ANY}),
-            [("boot_and_login", 180), *timed(LINK_WORKLOAD),
-             *timed(LINK_WORKLOAD), ("shutdown", 60)],
+            mock.call(
+                emulator,
+                rootfs,
+                "1024M",
+                "tmpfs",
+                ("ncpus=2",),
+                init_shell=False,
+                overlay_shell=True,
+                engine="jit",
+                core_class="efficiency",
+                payloads={"/usr/local/libexec/uml-test/guest-link-loop": mock.ANY},
+            ),
+            [
+                ("boot_and_login", 180),
+                *timed(LINK_WORKLOAD),
+                *timed(LINK_WORKLOAD),
+                ("shutdown", 60),
+            ],
             f"guest run 1: UML_PERF_PROBE steps=7\n{TIMED_RUNS[0]}"
             f"guest run 2: UML_PERF_PROBE steps=7\n{TIMED_RUNS[1]}"
             f"{TIMED_MEDIAN} [engine=jit cores=efficiency cpus=2 workers=2]\n",
         ),
     )
     for runner, extra, guest_output, construction, expected, report in cases:
-        events, built, stdout, error = run_timed_session(
-            runner, extra, guest_output
-        )
-        if (error, built, events, stdout) != (
-            None, construction, expected, report
-        ):
+        events, built, stdout, error = run_timed_session(runner, extra, guest_output)
+        if (error, built, events, stdout) != (None, construction, expected, report):
             raise RuntimeError(
                 f"{runner} {extra}: error={error}\nGuest: {built}\n"
                 f"events: {events}\nstdout: {stdout!r}"
             )
         if runner == "run_guest_link_bench.py":
-            probe = built.kwargs["payloads"][
-                "/usr/local/libexec/uml-test/guest-link-loop"
-            ]
+            probe = built.kwargs["payloads"]["/usr/local/libexec/uml-test/guest-link-loop"]
             if (probe.contents, probe.mode) != (b"probe", 0o755):
                 raise RuntimeError(f"link bench installed {probe!r}")
 
     for runner, extra, guest_output, *_ in (cases[0], *cases[2:]):
         for options, message in (
             ({"command_status": 3}, "repetition 1 failed (3)\n"),
-            ({"shutdown_ok": False},
-             "emulator did not halt cleanly within 60 seconds"),
+            ({"shutdown_ok": False}, "emulator did not halt cleanly within 60 seconds"),
             ({"emulator_status": 23}, "emulator exited with status 23"),
         ):
-            *_, error = run_timed_session(
-                runner, extra, guest_output, **options
-            )
+            *_, error = run_timed_session(runner, extra, guest_output, **options)
             if error is None or not error.startswith(message):
                 raise RuntimeError(f"{runner} {options}: error={error}")
     *_, error = run_timed_session(*cases[1][:3], command_status=3)
@@ -724,9 +752,7 @@ def verify_default_cpu_counts() -> None:
         ("run_ios_device_discard_bench.py", []),
     ):
         module = load_runner_module(runner)
-        with mock.patch.object(
-            sys, "argv", [str(ROOT / runner), "--device", "device", *extra]
-        ):
+        with mock.patch.object(sys, "argv", [str(ROOT / runner), "--device", "device", *extra]):
             options = module.parse_arguments()
         if options.cpus != 2:
             raise RuntimeError(f"{runner}: default is {options.cpus} vCPUs")
@@ -749,9 +775,7 @@ def verify_no_root_device_option() -> None:
 def verify_core_class_launcher() -> None:
     """The core-class choice must only change the launcher prefix."""
     support = pathlib.Path(__file__).resolve().parents[2] / "integration" / "support"
-    spec = importlib.util.spec_from_file_location(
-        "guest_core_class_contract", support / "guest.py"
-    )
+    spec = importlib.util.spec_from_file_location("guest_core_class_contract", support / "guest.py")
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load the guest support module")
     guest = importlib.util.module_from_spec(spec)
@@ -775,17 +799,14 @@ def verify_core_class_launcher() -> None:
     performance = build("performance")
     if performance[0] != "/emulator":
         raise RuntimeError(
-            "performance-core runs must launch the emulator directly: "
-            f"{performance}"
+            f"performance-core runs must launch the emulator directly: {performance}"
         )
 
     if sys.platform == "darwin":
         efficiency = build("efficiency")
         prefix = [guest.TASKPOLICY, "-c", "background"]
         if efficiency[: len(prefix)] != prefix:
-            raise RuntimeError(
-                f"efficiency-core runs must apply {prefix}: {efficiency}"
-            )
+            raise RuntimeError(f"efficiency-core runs must apply {prefix}: {efficiency}")
         if efficiency[len(prefix) :] != performance:
             raise RuntimeError(
                 "the core class must change only the launcher prefix: "

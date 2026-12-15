@@ -1,0 +1,10 @@
+      mBottomGestureHeight=64.0
+      mBottomSafeInset=68
+      mPredictionLog=Prediction [1796514935276,2,1615,-1,0.000000,1]
+      mGestureLogInsideInsets=Gesture [1796514935277 [23:55:35.277],alw=TRUE, t3fs=FALSE, left=TRUE, defLeft=FALSE, backAlw=TRUE, disbld=FALSE, qsDisbld=false, blkdAct=FALSE, pip=FALSE, disp=Point(804, 1748), wl=60, il=0, wr=60, ir=0, excl=SkRegion()]
+      mGestureLogOutsideInsets=Gesture [1796514935337 [23:55:35.337],alw=FALSE, t3fs=FALSE, left=TRUE, defLeft=FALSE, backAlw=TRUE, disbld=FALSE, qsDisbld=false, blkdAct=FALSE, pip=FALSE, disp=Point(804, 1748), wl=60, il=0, wr=60, ir=0, excl=SkRegion()]
+      mTrackpadsConnected=
+      mUsingThreeButtonNav=false
+      mDisplayBackGestureHandlers:
+    	DisplayBackGestureHandler (displayId=0)
+    	  displaySize=Point(804, 1748)

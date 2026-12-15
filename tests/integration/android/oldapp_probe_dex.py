@@ -68,17 +68,48 @@ ACC_STATIC = 0x8
 ACC_NATIVE = 0x100
 RUNNABLE = "Ljava/lang/Runnable;"
 THREAD = "Ljava/lang/Thread;"
-ABI12 = ("I", "J", "D", "F", "I", "J", "D", "F", "I", "I", "I", "I")  # 64-bit arguments past the registers, aligned
+ABI12 = (
+    "I",
+    "J",
+    "D",
+    "F",
+    "I",
+    "J",
+    "D",
+    "F",
+    "I",
+    "I",
+    "I",
+    "I",
+)  # 64-bit arguments past the registers, aligned
 #: (name, return type, parameters) of the static native methods besides `run`. tick/tickArm are bound by name (Thumb and
 #: ARM functions of the library), tickReg/tickRegArm and abi12Arm by RegisterNatives.
 NATIVES = (
-    ("tick", "I", ()), ("tickArm", "I", ()), ("tickReg", "I", ()), ("tickRegArm", "I", ()),
-    ("recurse", "I", ("I",)), ("throwing", "V", ()), ("empty", "V", ()),
-    ("abi0", "I", ()), ("abi12", "J", ABI12), ("abi12Arm", "J", ABI12),
-    ("retZ", "Z", ("Z",)), ("retB", "B", ("B",)), ("retC", "C", ("C",)), ("retS", "S", ("S",)), ("retI", "I", ("I",)),
-    ("retJ", "J", ("J",)), ("retF", "F", ("F",)), ("retD", "D", ("D",)), ("retL", base.STRING, (base.STRING,)),
-    ("retV", "V", ("I",)), ("readV", "I", ()),
-    ("sceneInit", "I", ()), ("sceneFrame", "I", ("I",)), ("sceneFrames", "I", ()), ("sceneDone", "V", ("I",)),
+    ("tick", "I", ()),
+    ("tickArm", "I", ()),
+    ("tickReg", "I", ()),
+    ("tickRegArm", "I", ()),
+    ("recurse", "I", ("I",)),
+    ("throwing", "V", ()),
+    ("empty", "V", ()),
+    ("abi0", "I", ()),
+    ("abi12", "J", ABI12),
+    ("abi12Arm", "J", ABI12),
+    ("retZ", "Z", ("Z",)),
+    ("retB", "B", ("B",)),
+    ("retC", "C", ("C",)),
+    ("retS", "S", ("S",)),
+    ("retI", "I", ("I",)),
+    ("retJ", "J", ("J",)),
+    ("retF", "F", ("F",)),
+    ("retD", "D", ("D",)),
+    ("retL", base.STRING, (base.STRING,)),
+    ("retV", "V", ("I",)),
+    ("readV", "I", ()),
+    ("sceneInit", "I", ()),
+    ("sceneFrame", "I", ("I",)),
+    ("sceneFrames", "I", ()),
+    ("sceneDone", "V", ("I",)),
 )
 
 
@@ -97,7 +128,9 @@ def build_dex() -> bytes:
     load_library = pools.method(SYSTEM, "loadLibrary", "V", (base.STRING,))
     set_result = pools.method(base.RECEIVER, "setResultData", "V", (base.STRING,))
     get_bytes = pools.method(base.STRING, "getBytes", BYTES)
-    natives = {name: pools.method(owner, name, result, parameters) for name, result, parameters in NATIVES}
+    natives = {
+        name: pools.method(owner, name, result, parameters) for name, result, parameters in NATIVES
+    }
     spin = pools.method(owner, "spin", "I", ("I",))
     asset = pools.method(owner, "asset", BYTES, ("I", "I"))
     peek = pools.method(owner, "peek", "I", (BYTES, "I"))
@@ -247,17 +280,32 @@ def build_dex() -> bytes:
             align(4)
             list_offsets[parameters] = data_off + len(data)
             data += struct.pack("<I", len(parameters)) + b"".join(
-                struct.pack("<H", pools.type_id(item)) for item in parameters)
+                struct.pack("<H", pools.type_id(item)) for item in parameters
+            )
     interfaces = (RUNNABLE,)  # the class implements Runnable: the render thread's body
     if interfaces not in list_offsets:
         align(4)
         list_offsets[interfaces] = data_off + len(data)
-        data += struct.pack("<I", len(interfaces)) + b"".join(struct.pack("<H", pools.type_id(item)) for item in interfaces)
+        data += struct.pack("<I", len(interfaces)) + b"".join(
+            struct.pack("<H", pools.type_id(item)) for item in interfaces
+        )
     sections.append((base.TYPE_TYPE_LIST, len(list_offsets), first))
 
-    bodies = {init: constructor, on_receive: receive, payload: payload_body, echo: echo_body, spin: spin_body,
-              asset: asset_body, peek: peek_body, scene: scene_body, poke: poke_body, same: same_body,
-              collect: collect_body, render: render_body, run_thread: run_body}
+    bodies = {
+        init: constructor,
+        on_receive: receive,
+        payload: payload_body,
+        echo: echo_body,
+        spin: spin_body,
+        asset: asset_body,
+        peek: peek_body,
+        scene: scene_body,
+        poke: poke_body,
+        same: same_body,
+        collect: collect_body,
+        render: render_body,
+        run_thread: run_body,
+    }
     code_offsets: dict[object, int] = {}
     first_code = None
     for method, body in bodies.items():
@@ -277,23 +325,35 @@ def build_dex() -> bytes:
     # Direct methods (constructor and the statics) and virtual methods, each in method-index order with
     # the index written as the difference from the one before.
     direct = sorted(
-        ((pools.method_id(init), base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, code_offsets[init]),
-         (pools.method_id(run), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0),
-         (pools.method_id(payload), base.ACC_PUBLIC | ACC_STATIC, code_offsets[payload]),
-         (pools.method_id(echo), base.ACC_PUBLIC | ACC_STATIC, code_offsets[echo]),
-         (pools.method_id(spin), base.ACC_PUBLIC | ACC_STATIC, code_offsets[spin]),
-         (pools.method_id(asset), base.ACC_PUBLIC | ACC_STATIC, code_offsets[asset]),
-         (pools.method_id(peek), base.ACC_PUBLIC | ACC_STATIC, code_offsets[peek]),
-         (pools.method_id(scene), base.ACC_PUBLIC | ACC_STATIC, code_offsets[scene]),
-         (pools.method_id(poke), base.ACC_PUBLIC | ACC_STATIC, code_offsets[poke]),
-         (pools.method_id(same), base.ACC_PUBLIC | ACC_STATIC, code_offsets[same]),
-         (pools.method_id(collect), base.ACC_PUBLIC | ACC_STATIC, code_offsets[collect]),
-         (pools.method_id(render), base.ACC_PUBLIC | ACC_STATIC, code_offsets[render]),
-         *((pools.method_id(method), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0) for method in natives.values())))
-    virtual = sorted([(pools.method_id(on_receive), base.ACC_PUBLIC, code_offsets[on_receive]),
-                      (pools.method_id(run_thread), base.ACC_PUBLIC, code_offsets[run_thread])])
+        (
+            (pools.method_id(init), base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, code_offsets[init]),
+            (pools.method_id(run), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0),
+            (pools.method_id(payload), base.ACC_PUBLIC | ACC_STATIC, code_offsets[payload]),
+            (pools.method_id(echo), base.ACC_PUBLIC | ACC_STATIC, code_offsets[echo]),
+            (pools.method_id(spin), base.ACC_PUBLIC | ACC_STATIC, code_offsets[spin]),
+            (pools.method_id(asset), base.ACC_PUBLIC | ACC_STATIC, code_offsets[asset]),
+            (pools.method_id(peek), base.ACC_PUBLIC | ACC_STATIC, code_offsets[peek]),
+            (pools.method_id(scene), base.ACC_PUBLIC | ACC_STATIC, code_offsets[scene]),
+            (pools.method_id(poke), base.ACC_PUBLIC | ACC_STATIC, code_offsets[poke]),
+            (pools.method_id(same), base.ACC_PUBLIC | ACC_STATIC, code_offsets[same]),
+            (pools.method_id(collect), base.ACC_PUBLIC | ACC_STATIC, code_offsets[collect]),
+            (pools.method_id(render), base.ACC_PUBLIC | ACC_STATIC, code_offsets[render]),
+            *(
+                (pools.method_id(method), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0)
+                for method in natives.values()
+            ),
+        )
+    )
+    virtual = sorted(
+        [
+            (pools.method_id(on_receive), base.ACC_PUBLIC, code_offsets[on_receive]),
+            (pools.method_id(run_thread), base.ACC_PUBLIC, code_offsets[run_thread]),
+        ]
+    )
     class_data_offset = data_off + len(data)
-    data += base.uleb128(0) + base.uleb128(0) + base.uleb128(len(direct)) + base.uleb128(len(virtual))
+    data += (
+        base.uleb128(0) + base.uleb128(0) + base.uleb128(len(direct)) + base.uleb128(len(virtual))
+    )
     for group in (direct, virtual):
         previous = 0
         for index, access, code in group:
@@ -303,13 +363,20 @@ def build_dex() -> bytes:
 
     align(4)
     map_offset = data_off + len(data)
-    entries = [(base.TYPE_HEADER, 1, 0), (base.TYPE_STRING_ID, string_count, string_ids_off),
-               (base.TYPE_TYPE_ID, type_count, type_ids_off), (base.TYPE_PROTO_ID, proto_count, proto_ids_off),
-               (base.TYPE_METHOD_ID, method_count, method_ids_off), (base.TYPE_CLASS_DEF, 1, class_defs_off),
-               *sections, (base.TYPE_MAP_LIST, 1, map_offset)]
+    entries = [
+        (base.TYPE_HEADER, 1, 0),
+        (base.TYPE_STRING_ID, string_count, string_ids_off),
+        (base.TYPE_TYPE_ID, type_count, type_ids_off),
+        (base.TYPE_PROTO_ID, proto_count, proto_ids_off),
+        (base.TYPE_METHOD_ID, method_count, method_ids_off),
+        (base.TYPE_CLASS_DEF, 1, class_defs_off),
+        *sections,
+        (base.TYPE_MAP_LIST, 1, map_offset),
+    ]
     entries.sort(key=lambda entry: entry[2])
     data += struct.pack("<I", len(entries)) + b"".join(
-        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries)
+        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries
+    )
 
     tables = bytearray()
     for offset in string_offsets:
@@ -317,21 +384,43 @@ def build_dex() -> bytes:
     for item in pools.sorted_types:
         tables += struct.pack("<I", pools.string_id(item))
     for return_type, parameters in pools.sorted_protos:
-        tables += struct.pack("<III", pools.string_id(base.shorty(return_type, parameters)),
-                              pools.type_id(return_type), list_offsets.get(parameters, 0))
+        tables += struct.pack(
+            "<III",
+            pools.string_id(base.shorty(return_type, parameters)),
+            pools.type_id(return_type),
+            list_offsets.get(parameters, 0),
+        )
     for method in pools.sorted_methods:
-        tables += struct.pack("<HHI", pools.type_id(method.owner),
-                              pools.index["proto"][(method.return_type, method.parameters)],
-                              pools.string_id(method.name))
-    tables += struct.pack("<IIIIIIII", pools.type_id(owner), base.ACC_PUBLIC, pools.type_id(base.RECEIVER),
-                          list_offsets[interfaces], base.NO_INDEX, 0, class_data_offset, 0)
+        tables += struct.pack(
+            "<HHI",
+            pools.type_id(method.owner),
+            pools.index["proto"][(method.return_type, method.parameters)],
+            pools.string_id(method.name),
+        )
+    tables += struct.pack(
+        "<IIIIIIII",
+        pools.type_id(owner),
+        base.ACC_PUBLIC,
+        pools.type_id(base.RECEIVER),
+        list_offsets[interfaces],
+        base.NO_INDEX,
+        0,
+        class_data_offset,
+        0,
+    )
 
     total = data_off + len(data)
     header = bytearray(b"dex\n035\0" + bytes(24))
     header += struct.pack("<IIIII", total, header_size, 0x12345678, 0, 0)
     header += struct.pack("<I", map_offset)
-    for count, offset in ((string_count, string_ids_off), (type_count, type_ids_off), (proto_count, proto_ids_off),
-                          (0, 0), (method_count, method_ids_off), (1, class_defs_off)):
+    for count, offset in (
+        (string_count, string_ids_off),
+        (type_count, type_ids_off),
+        (proto_count, proto_ids_off),
+        (0, 0),
+        (method_count, method_ids_off),
+        (1, class_defs_off),
+    ):
         header += struct.pack("<II", count, offset)
     header += struct.pack("<II", len(data), data_off)
     assert len(header) == header_size, len(header)

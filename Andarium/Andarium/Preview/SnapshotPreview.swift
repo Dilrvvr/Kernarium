@@ -47,7 +47,7 @@ enum SnapshotPreview {
         var seed = PreviewSnapshotSeed.sample()
         switch screen {
         case "welcome", "welcome-entitlements", "create", "create-low-space", "home-new", "boot-first",
-             "snapshots-home-none", "snapshots-none":
+             "snapshots-home-none", "snapshots-none", "profiles-none":
             seed.items = []
             seed.total = nil
         case "snapshots-unavailable-first-start":
@@ -56,10 +56,10 @@ enum SnapshotPreview {
             seed.createRefusal = .noData
         case "snapshots-measuring":
             seed.measuringLatency = .seconds(3600)
-        case "snapshots-many":
+        case "snapshots-many", "profiles-many":
             seed = PreviewSnapshotSeed.many()
-        case "snapshots-unavailable-not-shut-down", "home-closed":
-            seed.createRefusal = screen.hasPrefix("snapshots") ? .notShutDown : nil
+        case "snapshots-unavailable-not-shut-down", "profiles-take-refused", "home-closed":
+            seed.createRefusal = screen == "home-closed" ? nil : .notShutDown
         case "snapshots-unavailable-update", "snapshots-restore-update", "snapshots-space-update":
             seed.createRefusal = .unfinishedUpdate
             seed.updateCopy = SnapshotFigure(bytes: UInt64(2.3 * Double(Limits.bytesPerGiB)))

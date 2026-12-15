@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:28:06 +0900
+Subject: [PATCH] LongJump: declare that SetJump returns twice
+
+Arm64JITCore::EmitJITCode restarts a compile by jumping back to its
+SetJump. Declared as an ordinary function, SetJump lets the compiler give
+the stack slot of a value that the restarted attempt still reads to a
+later value of the first attempt, so the restart can read garbage.
+Whether it does depends on code generation, so a build can pass until an
+unrelated change, compiler or flag moves a slot.
+
+Declare it with returns_twice.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/include/FEXCore/Utils/LongJump.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/FEXCore/include/FEXCore/Utils/LongJump.h b/FEXCore/include/FEXCore/Utils/LongJump.h
+index df8e4b7baa5ee99df31eff0352d4969c6391fd3e..8029eac8b64e0e386702cd3dd57828a7d91ca962 100644
+--- a/FEXCore/include/FEXCore/Utils/LongJump.h
++++ b/FEXCore/include/FEXCore/Utils/LongJump.h
+@@ -33,7 +33,9 @@ struct JumpBuf {
+ };
+ #endif
+ 
+-[[nodiscard]] FEX_DEFAULT_VISIBILITY uint64_t SetJump(JumpBuf& Buffer);
++// Returns a second time from LongJump. Without the attribute the compiler may
++// give a stack slot that the second return still reads to a later value.
++[[nodiscard]] FEX_DEFAULT_VISIBILITY __attribute__((returns_twice)) uint64_t SetJump(JumpBuf& Buffer);
+ [[noreturn]] FEX_DEFAULT_VISIBILITY void LongJump(const JumpBuf& Buffer, uint64_t Value);
+ FEX_DEFAULT_VISIBILITY void ManuallyLoadJumpBuf(const JumpBuf& Buffer, uint64_t Value, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC);
+ } // namespace FEXCore::UncheckedLongJump

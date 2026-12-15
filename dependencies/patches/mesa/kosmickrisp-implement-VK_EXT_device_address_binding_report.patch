@@ -1,46 +1,48 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 14:12:45 +0900
+Date: Thu, 3 Dec 2026 21:17:43 +0900
 Subject: [PATCH] kosmickrisp: implement VK_EXT_device_address_binding_report
 
 VP_ANDROID_17_requirements makes this extension mandatory. It asks an
-implementation to tell a debug-utils messenger when a GPU virtual address
-range becomes bound to, or unbound from, a Vulkan object, so a tool can name
-the object behind an address in a fault report.
+implementation to tell a debug-utils messenger when a GPU virtual
+address range becomes bound to, or unbound from, a Vulkan object, so a
+tool can name the object behind an address in a fault report.
 
-Metal hands out a GPU address for every heap-backed buffer, and this driver
-already keeps one for each allocation, buffer and image plane, so the reports
-are the addresses it has rather than anything new it has to track. Device
-memory is reported as it enters and leaves the device address space, a buffer
-as its Metal handle is bound and released, and an image once per plane,
-because a disjoint image's planes can come from different allocations.
+Metal hands out a GPU address for every heap-backed buffer, and this
+driver already keeps one for each allocation, buffer and image plane, so
+the reports are the addresses it has rather than anything new it has to
+track. Device memory is reported as it enters and leaves the device
+address space, a buffer as its Metal handle is bound and released, and
+an image once per plane, because a disjoint image's planes can come from
+different allocations.
 
 The common runtime's vk_address_binding_report does the rest: it marks a
-report internal when the object is not client visible, and returns at once
-when no messenger is listening, which is what keeps this off the cost of an
-ordinary allocation.
+report internal when the object is not client visible, and returns at
+once when no messenger is listening, which is what keeps this off the
+cost of an ordinary allocation.
 
-Each plane is reported as it is bound. A disjoint image binds one plane per
-VkBindImageMemoryInfo, and a report of the whole image after each bind would
-announce the planes bound earlier a second time, leaving a tool with more
-binds than the image's destruction unbinds. An image bound to a swapchain
-image's memory is reported too, since its destruction reports it unbound. A
-test binds a disjoint two-plane image a plane at a time and finds one bind and
-one unbind for each plane.
+Each plane is reported as it is bound. A disjoint image binds one plane
+per VkBindImageMemoryInfo, and a report of the whole image after each
+bind would announce the planes bound earlier a second time, leaving a
+tool with more binds than the image's destruction unbinds. An image
+bound to a swapchain image's memory is reported too, since its
+destruction reports it unbound. A test binds a disjoint two-plane image
+a plane at a time and finds one bind and one unbind for each plane.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Report bind and unbind with the grouped Metal buffer handle and keep
+placed-map cleanup.
 ---
  src/kosmickrisp/vulkan/kk_buffer.c            |  11 +
- src/kosmickrisp/vulkan/kk_device_memory.c     |  10 +
+ src/kosmickrisp/vulkan/kk_device_memory.c     |   9 +
  src/kosmickrisp/vulkan/kk_image.c             |  41 +++
  src/kosmickrisp/vulkan/kk_physical_device.c   |   4 +
  src/kosmickrisp/vulkan/meson.build            |  13 +
  .../tests/test_address_binding_planes.c       | 245 ++++++++++++++++++
- 6 files changed, 324 insertions(+)
+ 6 files changed, 323 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_address_binding_planes.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index f119907d7fed4cc9c6c51763296dbf9cc376eb5b..2a53a8e6ca7a5c1433388093bd2a740f43c4159d 100644
+index 73fd1f5bd4454732c1a1118a419be4ac292a589d..a90ce1a0193df9f245b5c25b57409a9c4c2a5bfe 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
 @@ -13,6 +13,8 @@
@@ -61,12 +63,12 @@ index f119907d7fed4cc9c6c51763296dbf9cc376eb5b..2a53a8e6ca7a5c1433388093bd2a740f
 +                                buffer->vk.device_address, buffer->vk.size,
 +                                VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
 +
-    if (buffer->mtl_handle)
-       mtl_release(buffer->mtl_handle);
+    if (buffer->metal.handle)
+       mtl_release(buffer->metal.handle);
  
-@@ -173,6 +180,10 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
+@@ -176,6 +183,10 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
      * data in the GPU debugger... */
-    mtl_get_contents(buffer->mtl_handle);
+    mtl_get_contents(buffer->metal.handle);
  
 +   vk_address_binding_report(dev->vk.physical->instance, &buffer->vk.base,
 +                             buffer->vk.device_address, buffer->vk.size,
@@ -76,7 +78,7 @@ index f119907d7fed4cc9c6c51763296dbf9cc376eb5b..2a53a8e6ca7a5c1433388093bd2a740f
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index a52d77379217813115cd017439af5e2f0f5c1544..f504640db6f92c217b934225cfebb4820d2e0581 100644
+index f732d8f9282c5cba7331c0bc73c698ce0bf64434..442e70bc407991c0d04d6cfca63c09fab7a1ff01 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -18,6 +18,8 @@
@@ -99,19 +101,18 @@ index a52d77379217813115cd017439af5e2f0f5c1544..f504640db6f92c217b934225cfebb482
     *pMem = kk_device_memory_to_handle(mem);
  
     return VK_SUCCESS;
-@@ -174,6 +180,10 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
-    list_del(&mem->address_space_link);
-    simple_mtx_unlock(&dev->address_space.mutex);
- 
+@@ -177,6 +183,9 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+    /* According to spec, memory is implicitly unmapped upon free */
+    if (mem->map)
+       kk_bo_unmap(dev, mem->bo, mem->map, false);
 +   vk_address_binding_report(dev->vk.physical->instance, &mem->vk.base,
 +                             mem->bo->gpu, mem->bo->size_B,
 +                             VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
-+
+ 
     kk_destroy_bo(dev, mem->bo);
  
-    vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b7008bc5b 100644
+index a946b330674998f9a6ef2de903a71c6ec2f00583..d6d5f633b48bd0098113d79b5810bd8298706772 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -29,6 +29,12 @@
@@ -127,7 +128,7 @@ index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b
  #include <vulkan/vulkan_metal.h>
  
  static VkFormatFeatureFlags2
-@@ -804,6 +810,9 @@ kk_DestroyImage(VkDevice device, VkImage _image,
+@@ -801,6 +807,9 @@ kk_DestroyImage(VkDevice device, VkImage _image,
     if (!image)
        return;
  
@@ -137,7 +138,7 @@ index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b
     kk_image_finish(dev, image, pAllocator);
     vk_free2(&dev->vk.alloc, pAllocator, image);
  }
-@@ -1018,6 +1027,22 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
+@@ -1015,6 +1024,22 @@ kk_image_plane_create_texture(struct kk_image_plane *plane,
                                            mem_offset_B);
  }
  
@@ -160,7 +161,7 @@ index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b
  static VkResult
  kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
                      struct kk_image_plane *plane, struct kk_device_memory *mem,
-@@ -1071,9 +1096,23 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -1073,9 +1098,23 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
  
     *offset_B += plane_size_B;
  
@@ -184,7 +185,7 @@ index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b
  static VkResult
  kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
  {
-@@ -1107,6 +1146,8 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
+@@ -1109,6 +1148,8 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
              ? mtl_retain(swapchain_plane->mtl_handle_array)
              : NULL;
        plane->addr = swapchain_plane->addr;
@@ -194,21 +195,21 @@ index 30284d04c27c15a0ffb396ed66519192e1926933..18f693770298aff83c38df9b0ab94a4b
        return VK_SUCCESS;
     }
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index f2c96dbea7462a7fa3f73354c844b483bee82f3c..d63f71d45122df8396c2e5044fe140b56c704619 100644
+index 05e8c13d2dd5c93570e5e0557fb754cdd26b7a15..199ec649fe1537803d9aad9644733f9272bf0634 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -181,6 +181,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_metal_objects = true,
+@@ -192,6 +192,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
+       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
 +      .EXT_device_address_binding_report = true,
        .EXT_image_compression_control = true,
        .EXT_image_compression_control_swapchain = true,
        .EXT_image_drm_format_modifier = true,
-@@ -495,6 +496,9 @@ kk_get_device_features(
-       .image2DViewOf3D = true,
-       .sampler2DViewOf3D = true,
- 
+@@ -516,6 +517,9 @@ kk_get_device_features(
+       .memoryMapPlaced = true,
+       .memoryMapRangePlaced = false,
+       .memoryUnmapReserve = true,
 +      /* VK_EXT_device_address_binding_report */
 +      .reportAddressBinding = true,
 +
@@ -216,13 +217,13 @@ index f2c96dbea7462a7fa3f73354c844b483bee82f3c..d63f71d45122df8396c2e5044fe140b5
         * Metal never tells the driver whether it compressed a texture and
         * offers no fixed-rate control, so every query answers "no
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e58523cefcfbb15b01b7ed5b25e9d632d45a223e..696b8d971dc6d2fab57f9a41d35f5811d0a7465a 100644
+index 0512c6ed6d431911fc9437c9463a5dc2c28b62c3..018280ced3bca303efb4a0a5de056defbbb4e393 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -880,6 +880,19 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,19 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_address_binding_planes',
 +      executable(
@@ -237,7 +238,7 @@ index e58523cefcfbb15b01b7ed5b25e9d632d45a223e..696b8d971dc6d2fab57f9a41d35f5811
 +      timeout : 60,
 +    )
      test(
-       'kosmickrisp_line_raster_cache',
+       'kosmickrisp_image_compression_chain',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_address_binding_planes.c b/src/kosmickrisp/vulkan/tests/test_address_binding_planes.c
 new file mode 100644

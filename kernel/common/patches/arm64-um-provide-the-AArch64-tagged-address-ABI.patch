@@ -3,78 +3,41 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 16:50:11 +0900
 Subject: [PATCH] arm64: um: provide the AArch64 tagged-address ABI
 
-arm64 Linux lets a task pass pointers whose top byte holds a tag to
-system calls once it has asked for that with
-prctl(PR_SET_TAGGED_ADDR_CTRL, PR_TAGGED_ADDR_ENABLE)
-(Documentation/arch/arm64/tagged-address-abi.rst). UML had neither
-prctl, so both failed with EINVAL. Bionic then leaves its heap at
-M_HEAP_TAGGING_LEVEL_NONE, no heap pointer carries a tag, and the
-Android CTS, which expects every arm64 device without MTE to tag its
-heap, fails.
-
-The port now provides the ABI as arm64 Linux 6.18 does on a CPU without
-MTE:
-
-- PR_SET_TAGGED_ADDR_CTRL and PR_GET_TAGGED_ADDR_CTRL, the
-  TIF_TAGGED_ADDR flag they keep (inherited by fork and clone, cleared
-  by exec), EINVAL for an AArch32 task, the abi.tagged_addr_disabled
-  sysctl, and NT_ARM_TAGGED_ADDR_CTRL for a tracer.
-- untagged_addr(): the top byte goes unless bit 55 is set.
-  untagged_addr_remote() is the generic one. The generic callers that
-  untag now see it: mprotect, madvise, mincore, mlock, munlock, msync,
-  munmap, the old address of mremap, GUP (process_vm_readv and
-  process_vm_writev, ptrace PEEK and POKE) and pagemap. Native untags
-  these whether or not the task enabled the ABI.
-- access_ok() untags for a task that enabled the ABI and for a kernel
-  thread, which has no flag of its own. The skas uaccess copy and the
-  futex operations untag the address they map, as the LDTR and STTR
-  accesses of the native kernel ignore the tag (TBI0).
-- A fault's si_addr is untagged, except for a TRAP_BRKPT watchpoint
-  (arch_untagged_si_addr()).
-- process_vm_writev() takes the remote address as the caller gave it.
-  Once GUP untags it, the pages pin, and the code invalidation that
-  follows must name the same address: the host rejected the tagged one
-  and the kernel panicked ("unable to invalidate guest mm code").
-  darwin_flush_icache_remote_user_range() untags.
-
-The host's engines ignore the top byte of a data address when it runs
-with top-byte-ignore. A fault they report is the address they
-translated, so the tag is already gone, and segv() must not untag it: a
-host without top-byte-ignore faults at the tagged address, and mapping
-the untagged page would only make the same access fault again. The
-comment in segv() says so. As a result si_addr never carries a tag,
-even with SA_EXPOSE_TAGBITS.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Offer the tagged-address ABI only when the host ignores the top byte
+of guest pointers. Strip the tag for the kernel's user-address checks
+and keep fault addresses untagged.
 ---
- arch/arm64/um/Kconfig             |  7 ++++
- arch/arm64/um/Makefile            |  1 +
- arch/arm64/um/asm/memory.h        | 14 +++++++
- arch/arm64/um/asm/processor.h     |  9 +++++
- arch/arm64/um/asm/signal.h        | 11 ++++++
- arch/arm64/um/ptrace.c            | 46 +++++++++++++++++++++-
- arch/arm64/um/tagged_addr.c       | 65 +++++++++++++++++++++++++++++++
- arch/um/include/asm/thread_info.h |  3 ++
- arch/um/include/asm/uaccess.h     | 19 +++++++++
- arch/um/kernel/exec.c             |  3 ++
- arch/um/kernel/skas/uaccess.c     |  8 +++-
- arch/um/kernel/tlb.c              |  4 ++
- arch/um/kernel/trap.c             |  9 +++++
- 13 files changed, 196 insertions(+), 3 deletions(-)
+ arch/arm64/um/Kconfig                       |  8 +++
+ arch/arm64/um/Makefile                      |  1 +
+ arch/arm64/um/asm/memory.h                  | 14 ++++
+ arch/arm64/um/asm/processor.h               |  9 +++
+ arch/arm64/um/asm/signal.h                  | 11 +++
+ arch/arm64/um/ptrace.c                      | 46 +++++++++++-
+ arch/arm64/um/tagged_addr.c                 | 79 +++++++++++++++++++++
+ arch/um/include/asm/thread_info.h           |  3 +
+ arch/um/include/asm/uaccess.h               | 19 +++++
+ arch/um/kernel/exec.c                       |  3 +
+ arch/um/kernel/skas/uaccess.c               |  8 ++-
+ arch/um/kernel/tlb.c                        |  4 ++
+ arch/um/kernel/trap.c                       |  9 +++
+ arch/um/os-Darwin/uml_darwin_abi_identity.h |  4 +-
+ arch/um/os-Darwin/uml_darwin_cpu.h          |  6 ++
+ 15 files changed, 219 insertions(+), 5 deletions(-)
  create mode 100644 arch/arm64/um/tagged_addr.c
 
 diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
-index e195e71dc38a3774ed660e4f7b722f6fe50705da..b9f9aa50995d24949cf14cfa5e3096f55f20414f 100644
+index e195e71dc38a3774ed660e4f7b722f6fe50705da..a320c267a45380c0b415b75834266b84de849b93 100644
 --- a/arch/arm64/um/Kconfig
 +++ b/arch/arm64/um/Kconfig
-@@ -42,6 +42,13 @@ config UML_ARM64_AARCH32
+@@ -42,6 +42,14 @@ config UML_ARM64_AARCH32
  config COMPAT
  	def_bool UML_ARM64_AARCH32
  
 +# The AArch64 tagged-address ABI of arm64 Linux's ARM64_TAGGED_ADDR_ABI:
 +# PR_SET_TAGGED_ADDR_CTRL, NT_ARM_TAGGED_ADDR_CTRL and the
-+# abi.tagged_addr_disabled sysctl.  The host's engines ignore the top byte
-+# of a data address (TBI0) for the task.
++# abi.tagged_addr_disabled sysctl.  A task may pass a tagged pointer only
++# while the host's engines ignore the top byte of a data address (TBI0), which
++# the kernel asks the host at boot.
 +config UML_ARM64_TAGGED_ADDR_ABI
 +	def_bool y
 +
@@ -248,10 +211,10 @@ index 82097e4b037feec13f154fc8be15f9c516958feb..3c972ab22c74179fdb56ab2d0e80038f
  #ifdef CONFIG_UML_ARM64_SME
 diff --git a/arch/arm64/um/tagged_addr.c b/arch/arm64/um/tagged_addr.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d42af5947de03ff9deebc8d4dabe973c72d838c
+index 0000000000000000000000000000000000000000..29bdb0dbcaa71a204997f259b7df889a222b0748
 --- /dev/null
 +++ b/arch/arm64/um/tagged_addr.c
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,79 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The AArch64 tagged-address ABI (Documentation/arch/arm64/tagged-address-abi.rst),
@@ -262,11 +225,20 @@ index 0000000000000000000000000000000000000000..6d42af5947de03ff9deebc8d4dabe973
 +#include <linux/errno.h>
 +#include <linux/init.h>
 +#include <linux/prctl.h>
++#include <linux/printk.h>
 +#include <linux/sched.h>
 +#include <linux/sysctl.h>
 +#include <linux/thread_info.h>
 +
++extern unsigned long darwin_uml_guest_top_byte_ignore(void);
++
 +static unsigned int tagged_addr_disabled;
++/*
++ * Whether the host's engines ignore the top byte of a data address, as EL0
++ * does with TBI0.  Without it a tagged pointer faults, so the ABI that lets a
++ * task pass one must not be offered.  Fixed for the life of the run.
++ */
++static bool host_top_byte_ignore;
 +
 +long set_tagged_addr_ctrl(struct task_struct *task, unsigned long arg)
 +{
@@ -276,8 +248,10 @@ index 0000000000000000000000000000000000000000..6d42af5947de03ff9deebc8d4dabe973
 +		return -EINVAL;
 +	if (arg & ~PR_TAGGED_ADDR_ENABLE)
 +		return -EINVAL;
-+	/* Not while abi.tagged_addr_disabled forbids it. */
-+	if ((arg & PR_TAGGED_ADDR_ENABLE) && tagged_addr_disabled)
++	/* Not while abi.tagged_addr_disabled forbids it, nor on a host that
++	 * does not ignore a tag. */
++	if ((arg & PR_TAGGED_ADDR_ENABLE) &&
++	    (tagged_addr_disabled || !host_top_byte_ignore))
 +		return -EINVAL;
 +	update_ti_thread_flag(ti, TIF_TAGGED_ADDR, arg & PR_TAGGED_ADDR_ENABLE);
 +	return 0;
@@ -312,6 +286,9 @@ index 0000000000000000000000000000000000000000..6d42af5947de03ff9deebc8d4dabe973
 +
 +static int __init tagged_addr_init(void)
 +{
++	host_top_byte_ignore = darwin_uml_guest_top_byte_ignore() != 0;
++	if (!host_top_byte_ignore)
++		pr_info("tagged-address ABI unavailable: the host keeps the top byte of an address\n");
 +	if (!register_sysctl("abi", tagged_addr_sysctl_table))
 +		return -EINVAL;
 +	return 0;
@@ -462,3 +439,34 @@ index d8a452c5b234ad31f5712d3737201144293c6156..64a1006b06a4fcdee6a3749092d0f81a
  	unsigned long address = FAULT_ADDRESS(fi);
  
  	if (!is_user && regs)
+diff --git a/arch/um/os-Darwin/uml_darwin_abi_identity.h b/arch/um/os-Darwin/uml_darwin_abi_identity.h
+index dca8e59e73bf4c0a4be1b9dcb8d02a42fa44902d..397d5e7467868f6911a82afc578d452ab43a68c6 100644
+--- a/arch/um/os-Darwin/uml_darwin_abi_identity.h
++++ b/arch/um/os-Darwin/uml_darwin_abi_identity.h
+@@ -3,7 +3,7 @@
+ #ifndef UML_DARWIN_ABI_IDENTITY_H
+ #define UML_DARWIN_ABI_IDENTITY_H
+ 
+-#define DARWIN_UML_ABI_VERSION 24U
+-#define DARWIN_UML_ABI_FINGERPRINT 0x1e8fdf51f0a2080dULL
++#define DARWIN_UML_ABI_VERSION 25U
++#define DARWIN_UML_ABI_FINGERPRINT 0x52dddc0658948841ULL
+ 
+ #endif
+diff --git a/arch/um/os-Darwin/uml_darwin_cpu.h b/arch/um/os-Darwin/uml_darwin_cpu.h
+index efd4114d4ef23eb5e6e499fc96b2c6cda2bc9271..8cc3b241887569d8863ce2af1b0a9896e24fde6d 100644
+--- a/arch/um/os-Darwin/uml_darwin_cpu.h
++++ b/arch/um/os-Darwin/uml_darwin_cpu.h
+@@ -23,6 +23,12 @@ unsigned long darwin_uml_guest_hwcap2(void);
+  * exists. Fixed for the life of the process. */
+ unsigned long darwin_uml_guest_compat_hwcap(void);
+ unsigned long darwin_uml_guest_compat_hwcap2(void);
++/* Whether the run's engines ignore the top byte of a data address, as EL0
++ * does with TCR_EL1.TBI0, from bridge ABI 25: 1 when they do, 0 when they
++ * do not. Fixed for the life of the process. An arm64 kernel offers the
++ * tagged-address ABI (PR_SET_TAGGED_ADDR_CTRL) only while it is 1, because a
++ * tagged pointer faults on a host that keeps the tag. */
++unsigned long darwin_uml_guest_top_byte_ignore(void);
+ /* The streaming vector length in bytes when the virtual CPU implements SME
+  * for this run, else 0. Fixed for the life of the process. */
+ unsigned long darwin_uml_guest_sme_vector_length(void);

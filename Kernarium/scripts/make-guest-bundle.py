@@ -42,9 +42,7 @@ def accepted_directory_name() -> str:
     return contract_checks.accepted_directory_name(
         ACCEPTANCE,
         "LINEAGE24_ACCEPTED_DIRECTORY_NAME",
-        lambda message: SystemExit(
-            f"Kernarium/scripts/make-guest-bundle.py: {message}"
-        ),
+        lambda message: SystemExit(f"Kernarium/scripts/make-guest-bundle.py: {message}"),
     )
 
 
@@ -88,16 +86,12 @@ def main() -> int:
     for relative in (MANIFEST, COMMAND_LINE, SYSTEM_DISK, LAYOUT):
         if not (release / relative).is_file():
             fail(f"the release lacks {relative}: {release}")
-    print(
-        f"assembling {output.name} from {manifest['product_family']} "
-        f"{manifest['release_id']}"
-    )
+    print(f"assembling {output.name} from {manifest['product_family']} {manifest['release_id']}")
     output.mkdir(parents=True)
     for relative in (MANIFEST, COMMAND_LINE, SYSTEM_DISK, LAYOUT):
         copy(release / relative, output / relative)
     print(
-        f"guest bundle ready: {output}\n"
-        "  the application creates guest/data.img at the first boot"
+        f"guest bundle ready: {output}\n  the application creates guest/data.img at the first boot"
     )
     return 0
 

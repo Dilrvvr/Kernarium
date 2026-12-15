@@ -26,11 +26,12 @@ struct SettingsOrderTests {
         case stats = "CPU"
         case performance = "When hot"
         case developer = "ADB over network"
+        case portForwarding = "Port forwarding"
         case diagnostics = "Create bug report"
     }
 
     private func model(
-        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal
+        capabilities: Capabilities = .device, browser: Bool = true, mode: StartMode = .normal, portForwarding: Bool = false
     ) -> AppModel {
         let model = AppModel(
             guest: Guest.fresh(on: host), host: host,
@@ -38,6 +39,7 @@ struct SettingsOrderTests {
             capabilities: capabilities, createRequirementBytes: 1
         )
         model.driver = StubDriver(plan: .normal)
+        if portForwarding { model.scriptedPortForwarding = ScriptedPortForwarding() }
         model.refreshPlan()
         if browser {
             model.fileBrowser = FileBrowserModel(backend: FileBrowserModelTests.ScriptedBackend(), center: NotificationCenter())
@@ -54,19 +56,13 @@ struct SettingsOrderTests {
 
     private static func elements(in root: UIView) -> [Element] {
         var found: [Element] = []
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ node: NSObject, depth: Int) {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+        for node in ScreenTree.distinctNodes(in: root) {
             if let label = node.accessibilityLabel, !label.isEmpty {
                 found.append((
                     label, node.accessibilityValue, node.accessibilityFrame, node.accessibilityTraits.contains(.button),
                     node.isAccessibilityElement, node))
             }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { walk(child, depth: depth + 1) }
         }
-        walk(root, depth: 0)
         return found
     }
 
@@ -144,6 +140,22 @@ struct SettingsOrderTests {
         neither.apkInstall = false
         neither.guestFiles = false
         #expect(try await rows(of: model(capabilities: neither)) == [.stats, .performance, .developer, .diagnostics])
+    }
+
+    /// Port forwarding is the first row of the developer options' second group,
+    /// below ADB over network and above the diagnostics, and only where the
+    /// run's runtime carries it.
+    @Test func thePortForwardingEntryStandsBelowAdbOverNetworkWhereTheRuntimeCarriesIt() async throws {
+        let offered = try await rows(of: model(portForwarding: true))
+        #expect(
+            offered == [.install, .files, .stats, .performance, .developer, .portForwarding, .diagnostics], "Settings draws \(offered)")
+        let none = try await rows(of: model())
+        #expect(!none.contains(.portForwarding), "a runtime without port forwarding is offered none: \(none)")
+        // Without ADB over network the group still opens with the entry, under its own header.
+        var noAdb = Capabilities.device
+        noAdb.adbOverNetwork = false
+        let alone = try await rows(of: model(capabilities: noAdb, portForwarding: true))
+        #expect(alone.contains(.portForwarding) && !alone.contains(.developer), "Settings draws \(alone)")
     }
 
     /// ADB over network, on, shows the command for an app on the device itself
@@ -260,7 +272,7 @@ struct SettingsOrderTests {
         #expect(!unlimited.contains(hotLimited))
     }
 
-    /// "120 Hz" is on Home, in Performance (`HomePerformanceTests`), so that
+    /// "120 Hz" is in the Display sheet on Home (`DisplaySheetTests`), so that
     /// the guest's configuration is in one place: Settings, which a run opens,
     /// has no row of it on any screen, and its footnote is gone with it.
     @Test func settingsHasNoHundredAndTwentyHertzRowOnAnyScreen() async throws {

@@ -26,6 +26,15 @@
 
 namespace uml::runtime {
 
+namespace {
+
+/* Whether the JIT of this build is the x86-64 one, which takes its own
+ * budget and executable memory (x86_jit_runtime.hpp). */
+constexpr bool x86_64_jit_product =
+	DARWIN_UML_X86_64_USERSPACE_ONLY != 0 && DARWIN_UML_X86_64_JIT != 0;
+
+} // namespace
+
 struct ThreadStateStore final {
 	struct State final {
 		std::uint64_t registration{};
@@ -129,6 +138,45 @@ struct DomainProviderRegistration final {
 };
 const DomainProviderRegistration domain_provider_registration;
 
+/* Every guest entry resolves its execution object twice, once from
+ * darwin_uml_static_guest_interrupt_sequence() and once from run_common_guest(),
+ * and the answer is per-thread and does not change between retirements. The
+ * resolved object is therefore cached per thread, with the generation of the
+ * Context's execution objects it was resolved in and the thread's lifecycle
+ * slot, and the cache does not own it. That is the whole correctness argument:
+ * retire_thread_execution_states() runs under execution_lifecycle_mutex_ held
+ * exclusively, clears the store, which drops the only reference, and gives the
+ * Context a fresh process-unique generation. A thread compares generations
+ * under the lock held shared, so it uses a cached object only while no
+ * retirement can run and none has run since it was resolved; a stale entry, or
+ * one from another Context, even one built where a destroyed Context stood,
+ * takes the slow path. The one release outside the lock is the thread's own
+ * exit, which clears this cache with the thread's registrations.
+ *
+ * Not owning also preserves destruction order. ThreadExecutionState carries the
+ * engine slots and the guest memory view, and retirement destroys it before the
+ * memory domain behind those caches is retired. An owning cache would defer that
+ * destructor to this thread's next resolution or to thread exit, moving it after
+ * the domain retirement it is ordered before.
+ *
+ * The record is trivially destructible and constant-initialized, so reading it
+ * is one thread-local access with no guard. */
+struct ResolvedThreadExecution final {
+	std::uint64_t generation{};
+	ThreadExecutionState *execution{};
+	std::size_t slot{memory::SlottedSharedMutex::slot_count};
+};
+
+constinit thread_local ResolvedThreadExecution resolved_thread_execution;
+
+std::atomic_uint64_t next_execution_generation{0};
+
+[[nodiscard]] std::uint64_t fresh_execution_generation() noexcept
+{
+	return next_execution_generation.fetch_add(1, std::memory_order_relaxed) +
+		1;
+}
+
 struct ThreadStateRegistration final {
 	std::weak_ptr<ThreadStateStore> store;
 	std::thread::id thread;
@@ -139,6 +187,7 @@ class ThreadStateRegistrations final {
 public:
 	~ThreadStateRegistrations()
 	{
+		resolved_thread_execution = {};
 		for (const auto &entry : entries_)
 			if (auto store = entry.store.lock())
 				store->retire(entry.thread, entry.registration);
@@ -169,38 +218,12 @@ private:
 
 thread_local ThreadStateRegistrations thread_state_registrations;
 
-/* Every guest entry resolves its execution object twice, once from
- * darwin_uml_static_guest_interrupt_sequence() and once from run_common_guest(),
- * and the answer is per-thread and does not change between retirements. The
- * resolved object is therefore cached per thread, and the entry is weak rather
- * than owning. That is what makes it self-invalidating, and it is the whole
- * correctness argument: retire_thread_execution_states() clears the store,
- * which drops the only strong reference - retirement runs under
- * execution_lifecycle_mutex_ held exclusively, so no ThreadExecutionStateAccess
- * can be outstanding to hold another - the object is destroyed, and lock() then
- * fails and sends this thread down the slow path.
- *
- * Weak also preserves destruction order. ThreadExecutionState carries the engine
- * slots and the guest memory view, and retirement destroys it before the memory
- * domain behind those caches is retired. An owning cache would defer that
- * destructor to this thread's next resolution or to thread exit, moving it after
- * the domain retirement it is ordered before.
- *
- * The Context pointer is still needed: two live Contexts resolve different
- * objects for the same thread, and a live entry from one must not answer for the
- * other. */
-struct ResolvedThreadExecution final {
-	const Context *context{};
-	std::weak_ptr<ThreadExecutionState> execution;
-};
-
-thread_local ResolvedThreadExecution resolved_thread_execution;
-
 } // namespace
 
 Context::Context() noexcept
 	: selected_engine_{platform_default}, selected_entry_{entry_for(platform_default)},
-	  memory_domain_{fresh_memory_domain()}
+	  memory_domain_{fresh_memory_domain()},
+	  execution_generation_{fresh_execution_generation()}
 {
 	int descriptors[2];
 
@@ -325,7 +348,9 @@ bool execution_engine_available(ExecutionEngine engine) noexcept
 		engine = resolve_automatic();
 #if DARWIN_UML_X86_64_USERSPACE_ONLY
 	/* The x86-64 product runs no arm64 userspace, so the JIT it selects is
-	 * the x86-64 one, which only its macOS build carries. */
+	 * the x86-64 one, which only a build with DARWIN_UML_X86_64_JIT
+	 * carries and which an iOS device has only once a debugger prepared
+	 * its executable memory. */
 	if (engine == ExecutionEngine::jit) {
 #if DARWIN_UML_X86_64_JIT
 		return x86_jit_available();
@@ -422,12 +447,21 @@ GuestShutdown Context::guest_shutdown() const noexcept
 
 ThreadExecutionStateAccess Context::thread_execution_state()
 {
-	std::shared_lock lifecycle_lock{execution_lifecycle_mutex_};
 	auto &resolved = resolved_thread_execution;
-	if (resolved.context == this) {
-		if (auto execution = resolved.execution.lock())
-			return {std::move(lifecycle_lock), std::move(execution)};
-	}
+	if (resolved.slot == memory::SlottedSharedMutex::slot_count) [[unlikely]]
+		resolved.slot = memory::SlottedSharedMutex::thread_slot();
+	ThreadExecutionStateAccess access{execution_lifecycle_mutex_,
+		resolved.slot};
+	if (resolved.generation == execution_generation_) [[likely]]
+		access.execution_ = resolved.execution;
+	else
+		access.execution_ = &resolve_thread_execution_state();
+	return access;
+}
+
+[[gnu::noinline]] ThreadExecutionState &
+Context::resolve_thread_execution_state()
+{
 	std::shared_ptr<ThreadStateStore> store;
 	{
 		std::lock_guard lock{states_mutex_};
@@ -437,12 +471,15 @@ ThreadExecutionStateAccess Context::thread_execution_state()
 	}
 	auto acquired = store->acquire(std::this_thread::get_id());
 	thread_state_registrations.bind(store, acquired.registration);
-	resolved.context = this;
-	resolved.execution = acquired.execution;
-	return {std::move(lifecycle_lock), std::move(acquired.execution)};
+	auto &resolved = resolved_thread_execution;
+	resolved.generation = execution_generation_;
+	resolved.execution = acquired.execution.get();
+	return *acquired.execution;
 }
+
 void Context::retire_thread_execution_states() noexcept
 {
+	execution_generation_ = fresh_execution_generation();
 	std::shared_ptr<ThreadStateStore> store;
 	{
 		std::lock_guard lock{states_mutex_};
@@ -452,19 +489,13 @@ void Context::retire_thread_execution_states() noexcept
 		store->retire_all();
 }
 
-ActiveRunRouteScope::ActiveRunRouteScope(Context &context, void *network,
-	DeferredPublication) noexcept
-	: route_{&context, network,
-		::uml::routing::ActiveRouteScope::DeferredPublication{}}
+ActiveRunRouteScope::ActiveRunRouteScope(Context &context,
+	void *network) noexcept
+	: route_{&context, network}
 {
 }
 
 ActiveRunRouteScope::~ActiveRunRouteScope() = default;
-
-void ActiveRunRouteScope::commit() noexcept
-{
-	route_.commit();
-}
 
 RunScope::RunScope(Context &context) noexcept
 	: context_{context}, entered_{context.begin_run()}
@@ -531,8 +562,14 @@ bool provide_memory_domain(std::uint64_t &domain) noexcept
 bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	/* The JIT of this product is the x86-64 one: the budget is its own. */
+	return x86_jit_set_cache_budget(
+		total_bytes, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::set_translation_cache_budget(
 		total_bytes, executors, per_executor_bytes);
+#endif
 }
 
 bool aot_in_build() noexcept
@@ -570,7 +607,12 @@ void restore_aot_choice(int choice) noexcept
 
 bool acquire_translation_cache_run_session() noexcept
 {
-	return ::uml::cpu::acquire_translation_cache_run_session();
+	const bool acquired = ::uml::cpu::acquire_translation_cache_run_session();
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	if (!acquired)
+		x86_jit_end_cache_run();
+#endif
+	return acquired;
 }
 
 void set_process_memory_limit(std::size_t bytes) noexcept
@@ -585,22 +627,34 @@ std::size_t gadget_cache_budget_for(std::size_t guest_memory_bytes,
 		return bytes;
 	return guest_memory::gadget_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::process_memory_limit_bytes()),
+			::uml::platform::memory_planning_limit_bytes()),
 		executors);
 }
 
 std::size_t jit_cache_budget_for(std::size_t guest_memory_bytes,
 	unsigned executors) noexcept
 {
-	return gadget_cache_budget_for(guest_memory_bytes, 0, executors);
+	return guest_memory::jit_cache_budget(guest_memory_bytes,
+		static_cast<std::size_t>(
+			::uml::platform::memory_planning_limit_bytes()),
+		executors, x86_64_jit_product);
 }
 
 JitMemoryStatus prepare_jit_memory(std::size_t guest_memory_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
+	/* Before any executable memory is prepared: a build with no JIT for its
+	 * guest reports it, and a boot that asks for one runs on gadgets. */
+	if (!guest_jit_engine_built(DARWIN_UML_X86_64_USERSPACE_ONLY != 0,
+			DARWIN_UML_X86_64_JIT != 0))
+		return JitMemoryStatus::unsupported;
+	const auto budget = jit_cache_budget_for(guest_memory_bytes, executors);
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	return x86_jit_prepare_memory(budget, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::prepare_jit_memory(
-		jit_cache_budget_for(guest_memory_bytes, executors), executors,
-		per_executor_bytes);
+		budget, executors, per_executor_bytes);
+#endif
 }
 
 bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
@@ -608,12 +662,16 @@ bool jit_memory_prepared_for(std::size_t guest_memory_bytes,
 {
 	/* A question that changes nothing: the limit is read without the
 	 * diagnostic a malformed variable prints once. */
-	const auto budget = guest_memory::gadget_cache_budget(guest_memory_bytes,
+	const auto budget = guest_memory::jit_cache_budget(guest_memory_bytes,
 		static_cast<std::size_t>(
-			::uml::platform::quiet_process_memory_limit_bytes()),
-		executors);
+			::uml::platform::memory_planning_limit_bytes(true)),
+		executors, x86_64_jit_product);
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	return x86_jit_memory_prepared_for(budget, executors, per_executor_bytes);
+#else
 	return ::uml::cpu::jit_memory_prepared_for(
 		budget, executors, per_executor_bytes);
+#endif
 }
 
 bool jit_debugger_attached() noexcept
@@ -642,6 +700,9 @@ std::size_t set_gadget_cache_budget(std::size_t guest_memory_bytes,
 void release_translation_cache_run_session() noexcept
 {
 	::uml::cpu::release_translation_cache_run_session();
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+	x86_jit_end_cache_run();
+#endif
 }
 
 std::size_t parse_translation_cache_quantity(const char *text) noexcept

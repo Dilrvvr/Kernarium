@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 02:25:53 +0900
+Subject: [PATCH] media: lock the YCbCr attempt with its own copy of the fence
+
+Reading a GPU-rendered RGBA_FP16 buffer on the CPU through an image
+reader (AImage_getPlaneData) aborted the process with an fdsan double
+close. lockImageFromBuffer tries lockAsyncYCbCr() first for every format
+outside its plain-RGBA list and, when that returns no plane, calls
+lockAsync() with the same fence descriptor, which the first call had
+already closed.
+
+The attempt now locks with its own duplicate of the fence, so the
+fallback still has an open descriptor. Nothing an app can observe
+changes: the formats, the order of the calls, the number of locks and
+the planes returned are the same.
+
+The descriptor is closed exactly once on every path:
+ - fence -1: nothing is duplicated or closed.
+ - duplicate made, the attempt returns a plane: the attempt closed the
+   duplicate and the original is closed here.
+ - duplicate made, the attempt fails or returns no plane: the attempt
+   closed the duplicate and the original goes to lockAsync(), which
+   closes it whether or not that lock succeeds.
+ - the duplicate cannot be made: the fence is waited on here, as the
+   mapper would before it locks, and closed; the attempt and the
+   fallback lock with -1. A failed wait returns its error.
+ - a format outside the YCbCr set: the original goes to lockAsync().
+ - a null buffer or output (either overload), an opaque format, or a
+   rect outside the buffer: the original is closed here. These returns
+   used to leave it open, and lockAsync() and lockAsyncYCbCr() reject
+   such a rect before they take the descriptor, so the rect is checked
+   first and gets the error they give, BAD_VALUE.
+
+One return still leaks. lockAsyncYCbCr() returns without closing the
+descriptor it was given when the plane-layout lookup fails, which leaks
+the duplicate. It needs a buffer with bad layout metadata, and closing
+after a lock error here would close descriptors the mapper already
+closed, so it is left alone.
+---
+ core/jni/android_media_Utils.cpp | 55 +++++++++++++++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/core/jni/android_media_Utils.cpp b/core/jni/android_media_Utils.cpp
+index b0718b5283f73488482d4b7f32778cce3fa7a3f1..8f7907fbaaec08011d770bdd13843758d48739ce 100644
+--- a/core/jni/android_media_Utils.cpp
++++ b/core/jni/android_media_Utils.cpp
+@@ -29,6 +29,11 @@
+ #include <ui/Fence.h>
+ #include <utils/Log.h>
+ 
++#include <errno.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
+ #define ALIGN(x, mask) ( ((x) + (mask) - 1) & ~((mask) - 1) )
+ 
+ // Must be in sync with the value in HeicCompositeStream.cpp
+@@ -700,16 +705,41 @@ static status_t extractP210Gralloc4PlaneLayout(sp<GraphicBuffer> buffer, void *p
+ }
+ #endif
+ 
++static void closeFence(int fenceFd) {
++    if (fenceFd >= 0) {
++        close(fenceFd);
++    }
++}
++
++// lockImageFromBuffer owns fenceFd; -1 means no fence. Each path below either gives the descriptor
++// to exactly one lock call or closes it here.
++//
++// GraphicBuffer::lockAsync() and lockAsyncYCbCr() take the descriptor they are given and close it
++// whether the lock succeeds or fails, so they must be given one that is still open. Two returns
++// do not take it. A rect outside the buffer is rejected by both before they take it, and is
++// checked here first. A failed plane-layout lookup inside lockAsyncYCbCr() returns without
++// closing the descriptor it was given: that leaks the duplicate made for the attempt. It needs a
++// buffer whose layout metadata is bad, and it is left alone because closing after a lock error
++// would close a descriptor the mapper already closed.
+ status_t lockImageFromBuffer(sp<GraphicBuffer> buffer, uint32_t inUsage,
+         const Rect& rect, int fenceFd, LockedImage* outputImage) {
+     ALOGV("%s: Try to lock the GraphicBuffer", __FUNCTION__);
+ 
+     if (buffer == nullptr || outputImage == nullptr) {
+         ALOGE("Input BufferItem or output LockedImage is NULL!");
++        closeFence(fenceFd);
+         return BAD_VALUE;
+     }
+     if (isFormatOpaque(buffer->getPixelFormat())) {
+         ALOGE("Opaque format buffer is not lockable!");
++        closeFence(fenceFd);
++        return BAD_VALUE;
++    }
++    if (rect.left < 0 || rect.right > static_cast<int>(buffer->getWidth()) ||
++            rect.top < 0 || rect.bottom > static_cast<int>(buffer->getHeight())) {
++        ALOGE("locking pixels (%d,%d,%d,%d) outside of buffer (w=%u, h=%u)", rect.left, rect.top,
++                rect.right, rect.bottom, buffer->getWidth(), buffer->getHeight());
++        closeFence(fenceFd);
+         return BAD_VALUE;
+     }
+ 
+@@ -720,7 +750,25 @@ status_t lockImageFromBuffer(sp<GraphicBuffer> buffer, uint32_t inUsage,
+     int flexFormat = format;
+ 
+     if (isPossiblyYUV(format)) {
+-        res = buffer->lockAsyncYCbCr(inUsage, rect, &ycbcr, fenceFd);
++        // The attempt closes the fence it is given and may return no plane, in which case the
++        // lockAsync below needs a descriptor that is still open: lock with a duplicate.
++        int attemptFenceFd = -1;
++        if (fenceFd >= 0) {
++            attemptFenceFd = fcntl(fenceFd, F_DUPFD_CLOEXEC, 0);
++            if (attemptFenceFd < 0) {
++                // No descriptor to spare. Wait for the fence here, as the mapper would before it
++                // locks, and lock without one: the Fence closes the descriptor.
++                ALOGW("Cannot duplicate the fence (format = 0x%x): %s", format, strerror(errno));
++                const status_t waited = sp<Fence>::make(fenceFd)->waitForever(__FUNCTION__);
++                fenceFd = -1;
++                if (waited != OK) {
++                    ALOGE("Waiting for the fence failed with error %d (format = 0x%x)", waited,
++                            format);
++                    return waited;
++                }
++            }
++        }
++        res = buffer->lockAsyncYCbCr(inUsage, rect, &ycbcr, attemptFenceFd);
+ 
+         if (res != OK) {
+             ALOGW("lockAsyncYCbCr failed with error %d (format = 0x%x)", res, format);
+@@ -728,6 +776,10 @@ status_t lockImageFromBuffer(sp<GraphicBuffer> buffer, uint32_t inUsage,
+ 
+         pData = ycbcr.y;
+         flexFormat = HAL_PIXEL_FORMAT_YCbCr_420_888;
++        if (pData != NULL) {
++            // The attempt used its own descriptor, which it has closed.
++            closeFence(fenceFd);
++        }
+     }
+ 
+     // lockAsyncYCbCr for YUV is unsuccessful.
+@@ -776,6 +828,7 @@ status_t lockImageFromBuffer(BufferItem* bufferItem, uint32_t inUsage,
+     ALOGV("%s: Try to lock the BufferItem", __FUNCTION__);
+     if (bufferItem == nullptr || outputImage == nullptr) {
+         ALOGE("Input BufferItem or output LockedImage is NULL!");
++        closeFence(fenceFd);
+         return BAD_VALUE;
+     }
+ 

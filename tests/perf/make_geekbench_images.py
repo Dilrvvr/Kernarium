@@ -19,6 +19,7 @@ The tools are mkfs.erofs and fsck.erofs, and e2fsprogs' e2fsck, resize2fs and
 debugfs, found on PATH or in Homebrew's keg-only e2fsprogs."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -40,8 +41,7 @@ PROGRAMS = ("geekbench_armv7", "geekbench_aarch64")
 PROGRAM = PROGRAMS[0]
 DATA = "geekbench.plar"
 # Where an image carries the release; geekbench.sh finds it by name.
-INSTALL_DIRECTORIES = ("/opt", "/opt/geekbench",
-                       "/opt/geekbench/release")
+INSTALL_DIRECTORIES = ("/opt", "/opt/geekbench", "/opt/geekbench/release")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # Room beyond the payload for the filesystem's own bookkeeping.
 GROWTH_MARGIN = 16 << 20
@@ -64,18 +64,19 @@ def find_tool(name: str) -> str:
             candidate = pathlib.Path(directory, name)
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 return str(candidate)
-        raise ImageToolError(
-            f"{name} is not installed (erofs-utils and e2fsprogs provide it)"
-        )
+        raise ImageToolError(f"{name} is not installed (erofs-utils and e2fsprogs provide it)")
     return found
 
 
-def run(arguments: list[str], *, check: bool = True
-        ) -> subprocess.CompletedProcess[str]:
+def run(arguments: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
-            arguments, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, timeout=TOOL_TIMEOUT, check=False,
+            arguments,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TOOL_TIMEOUT,
+            check=False,
         )
     except subprocess.TimeoutExpired as error:
         raise ImageToolError(f"{arguments[0]} timed out") from error
@@ -95,8 +96,7 @@ def digest(path: pathlib.Path) -> str:
     return value.hexdigest()
 
 
-def release_files(release: pathlib.Path, program_sha256: str
-                  ) -> dict[str, pathlib.Path]:
+def release_files(release: pathlib.Path, program_sha256: str) -> dict[str, pathlib.Path]:
     """The release's program and data, once the program matches its pin."""
     if not SHA256.fullmatch(program_sha256):
         raise ImageToolError("--program-sha256 must be lowercase hex SHA-256")
@@ -105,8 +105,7 @@ def release_files(release: pathlib.Path, program_sha256: str
         if path.is_symlink() or not path.is_file():
             raise ImageToolError(f"{release} has no regular file {name}")
     if digest(files[PROGRAM]) != program_sha256:
-        raise ImageToolError(f"{files[PROGRAM]} does not match "
-                             "--program-sha256")
+        raise ImageToolError(f"{files[PROGRAM]} does not match --program-sha256")
     return files
 
 
@@ -120,9 +119,7 @@ def checked_output(path: pathlib.Path, suffix: str) -> pathlib.Path:
     if not output.parent.is_dir():
         raise ImageToolError(f"{output.parent} is not a directory")
     # Only the ignored build tree may hold such an image.
-    if REPOSITORY in output.parents and (
-        REPOSITORY / ".build" not in output.parents
-    ):
+    if REPOSITORY in output.parents and (REPOSITORY / ".build" not in output.parents):
         raise ImageToolError(
             f"an image carrying Geekbench must stay out of the repository "
             f"(outside .build): {output}"
@@ -137,8 +134,7 @@ def publish(temporary: pathlib.Path, output: pathlib.Path) -> None:
     print(f"{output}\n  size {output.stat().st_size}\n  sha256 {digest(output)}")
 
 
-def make_payload(release: pathlib.Path, program_sha256: str,
-                 output: pathlib.Path) -> None:
+def make_payload(release: pathlib.Path, program_sha256: str, output: pathlib.Path) -> None:
     files = release_files(release, program_sha256)
     mkfs, fsck = find_tool("mkfs.erofs"), find_tool("fsck.erofs")
     output = checked_output(output, ".erofs")
@@ -154,8 +150,7 @@ def make_payload(release: pathlib.Path, program_sha256: str,
             # Uncompressed so decompression is not in the measurement; a
             # 4 KiB block size mounts on the 4 KiB guest, where the default
             # (the host page size) would not.
-            run([mkfs, "-b4096", "-x-1", "--all-root", str(temporary),
-                 str(stage)])
+            run([mkfs, "-b4096", "-x-1", "--all-root", str(temporary), str(stage)])
         run([fsck, str(temporary)])
         with tempfile.TemporaryDirectory(prefix="uml-geekbench-check-") as name:
             extracted = pathlib.Path(name, "tree")
@@ -191,44 +186,47 @@ def debugfs_commands(image: pathlib.Path, commands: list[str]) -> str:
     with tempfile.TemporaryDirectory(prefix="uml-geekbench-debugfs-") as name:
         script = pathlib.Path(name, "commands")
         script.write_text("".join(f"{command}\n" for command in commands))
-        result = run([find_tool("debugfs"), "-w", "-f", str(script),
-                      str(image)])
+        result = run([find_tool("debugfs"), "-w", "-f", str(script), str(image)])
     return result.stdout + result.stderr
 
 
-def install_release(image: pathlib.Path, files: dict[str, pathlib.Path]
-                    ) -> None:
+def install_release(image: pathlib.Path, files: dict[str, pathlib.Path]) -> None:
     """Grow the filesystem and write the release under /opt/geekbench."""
     e2fsck, resize2fs = find_tool("e2fsck"), find_tool("resize2fs")
     run([e2fsck, "-f", "-p", str(image)])
     needed = sum(path.stat().st_size for path in files.values())
     current = image.stat().st_size
-    run([resize2fs, str(image),
-         f"{(current + needed + GROWTH_MARGIN + 1023) // 1024}K"])
+    run([resize2fs, str(image), f"{(current + needed + GROWTH_MARGIN + 1023) // 1024}K"])
     directory = INSTALL_DIRECTORIES[-1]
     commands = []
     for path in INSTALL_DIRECTORIES:
-        stat = run([find_tool("debugfs"), "-R", f"stat {path}", str(image)],
-                   check=False)
+        stat = run([find_tool("debugfs"), "-R", f"stat {path}", str(image)], check=False)
         if stat.returncode != 0 or "Type: directory" not in stat.stdout:
             commands.append(f"mkdir {path}")
     commands.append(f"cd {directory}")
     for name, source in files.items():
         mode = 0o100755 if name == PROGRAM else 0o100644
-        commands += [f"write {source} {name}", f"sif {name} mode 0{mode:o}",
-                     f"sif {name} uid 0", f"sif {name} gid 0"]
+        commands += [
+            f"write {source} {name}",
+            f"sif {name} mode 0{mode:o}",
+            f"sif {name} uid 0",
+            f"sif {name} gid 0",
+        ]
     debugfs_commands(image, commands)
     for name, source in files.items():
         with tempfile.TemporaryDirectory(prefix="uml-geekbench-dump-") as dump:
             copy = pathlib.Path(dump, name)
-            run([find_tool("debugfs"), "-R",
-                 f"dump {directory}/{name} {copy}", str(image)])
+            run([find_tool("debugfs"), "-R", f"dump {directory}/{name} {copy}", str(image)])
             if not copy.is_file() or digest(copy) != digest(source):
                 raise ImageToolError(f"{name} differs in the image")
 
 
-def make_rootfs(starter: pathlib.Path, release: pathlib.Path | None,
-                program_sha256: str | None, output: pathlib.Path) -> None:
+def make_rootfs(
+    starter: pathlib.Path,
+    release: pathlib.Path | None,
+    program_sha256: str | None,
+    output: pathlib.Path,
+) -> None:
     files = None
     if release is not None:
         if program_sha256 is None:
@@ -255,34 +253,43 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--program", choices=PROGRAMS, default=PROGRAM,
-                        help="the Geekbench program to package (default: "
-                        "%(default)s)")
+    parser.add_argument(
+        "--program",
+        choices=PROGRAMS,
+        default=PROGRAM,
+        help="the Geekbench program to package (default: %(default)s)",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     payload = commands.add_parser("payload", help="make the EROFS payload")
-    payload.add_argument("--release-dir", required=True, type=pathlib.Path,
-                         help="the Geekbench 5 release directory")
-    payload.add_argument("--program-sha256", required=True,
-                         help="the release's program SHA-256")
+    payload.add_argument(
+        "--release-dir", required=True, type=pathlib.Path, help="the Geekbench 5 release directory"
+    )
+    payload.add_argument("--program-sha256", required=True, help="the release's program SHA-256")
     payload.add_argument("--output", required=True, type=pathlib.Path)
     rootfs = commands.add_parser("rootfs", help="make the ext4 root image")
-    rootfs.add_argument("--starter-image", required=True, type=pathlib.Path,
-                        help="the armhf starter disk (debian-13-minimal-"
-                        "armhf.img)")
-    rootfs.add_argument("--release-dir", type=pathlib.Path,
-                        help="also install this Geekbench 5 release")
-    rootfs.add_argument("--program-sha256",
-                        help="the release's program SHA-256")
+    rootfs.add_argument(
+        "--starter-image",
+        required=True,
+        type=pathlib.Path,
+        help="the armhf starter disk (debian-13-minimal-armhf.img)",
+    )
+    rootfs.add_argument(
+        "--release-dir", type=pathlib.Path, help="also install this Geekbench 5 release"
+    )
+    rootfs.add_argument("--program-sha256", help="the release's program SHA-256")
     rootfs.add_argument("--output", required=True, type=pathlib.Path)
     arguments = parser.parse_args()
     PROGRAM = arguments.program
     try:
         if arguments.command == "payload":
-            make_payload(arguments.release_dir, arguments.program_sha256,
-                         arguments.output)
+            make_payload(arguments.release_dir, arguments.program_sha256, arguments.output)
         else:
-            make_rootfs(arguments.starter_image, arguments.release_dir,
-                        arguments.program_sha256, arguments.output)
+            make_rootfs(
+                arguments.starter_image,
+                arguments.release_dir,
+                arguments.program_sha256,
+                arguments.output,
+            )
     except ImageToolError as error:
         print(f"make_geekbench_images: {error}", file=sys.stderr)
         return 1

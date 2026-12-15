@@ -19,10 +19,10 @@ the TLS entries in Embedder.SegmentPresent.
  2 files changed, 42 insertions(+), 6 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 10919e0e094b61df9c804bfce9af6cbdf830de8c..a07fae1fe8d30b8cb45529cbf867327c5058a044 100644
+index f4995d874784054ac0e7e375fa71af275df45fe5..8ca203532ca342dfe50059ab134500006fe2b3fd 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3283,8 +3283,10 @@ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
+@@ -3332,8 +3332,10 @@ void OpDispatchBuilder::SGDTOp(OpcodeArgs) {
  void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
    auto DestAddress = LoadSourceGPR(Op, Op->Dest, Op->Flags, {.LoadData = false});
  
@@ -35,7 +35,7 @@ index 10919e0e094b61df9c804bfce9af6cbdf830de8c..a07fae1fe8d30b8cb45529cbf867327c
    auto IDTStoreSize = OpSize::i64Bit;
    if (!Is64BitMode) {
      // Mask off upper bits if 32-bit result.
-@@ -3292,7 +3294,7 @@ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
+@@ -3341,7 +3343,7 @@ void OpDispatchBuilder::SIDTOp(OpcodeArgs) {
      IDTStoreSize = OpSize::i32Bit;
    }
  
@@ -44,7 +44,7 @@ index 10919e0e094b61df9c804bfce9af6cbdf830de8c..a07fae1fe8d30b8cb45529cbf867327c
    _StoreMemGPRAutoTSO(IDTStoreSize, AddressMode {.Base = DestAddress, .Offset = 2, .AddrSize = OpSize::i64Bit}, Constant(IDTAddress));
  }
  
-@@ -5123,9 +5125,40 @@ void OpDispatchBuilder::ALUOp(OpcodeArgs, FEXCore::IR::IROps ALUIROp, FEXCore::I
+@@ -5221,9 +5223,40 @@ void OpDispatchBuilder::ALUOp(OpcodeArgs, FEXCore::IR::IROps ALUIROp, FEXCore::I
  }
  
  void OpDispatchBuilder::LSLOp(OpcodeArgs) {
@@ -89,10 +89,10 @@ index 10919e0e094b61df9c804bfce9af6cbdf830de8c..a07fae1fe8d30b8cb45529cbf867327c
  
  void OpDispatchBuilder::INTOp(OpcodeArgs) {
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index e4b2acca7e62d8c1325a2d892042a0ac0175687e..711e11a6487602b54ee4d4a0c7d2f2a368a86acc 100644
+index f3a3c403d8aa30711ac0d071cb7415f74ed8bc70..0ba6bab8573a9f2db19ab42b36f23b074f12f3bb 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -698,6 +698,9 @@ struct CpuStateFrame {
+@@ -738,6 +738,9 @@ struct CpuStateFrame {
      // SS or DS, gives base 0, and no selector load faults. The host fills it
      // from the descriptors its kernel installed before each dispatch.
      uint32_t SegmentBases[32] {};

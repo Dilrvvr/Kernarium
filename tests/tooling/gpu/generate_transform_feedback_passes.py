@@ -13,8 +13,12 @@ def main() -> None:
         Shader("feedback_raster_vertex", "transform_feedback_passes_raster.vert"),
         Shader("feedback_raster_fragment", "transform_feedback_passes.frag"),
     ]
-    generate("generate_transform_feedback_passes.py", __doc__,
-             "transform_feedback_passes_spirv.hpp", shaders)
+    generate(
+        "generate_transform_feedback_passes.py",
+        __doc__,
+        "transform_feedback_passes_spirv.hpp",
+        shaders,
+    )
 
 
 if __name__ == "__main__":

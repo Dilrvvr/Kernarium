@@ -71,13 +71,16 @@ def signing_team(environment: dict[str, str] | None = None, signing: pathlib.Pat
     if not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise SystemExit(
             f"no development team: set {TEAM_VARIABLE}, or copy {signing.name}.example to "
-            f"{signing.name} in {signing.parent.parent.name}/{signing.parent.name} and name your team there")
+            f"{signing.name} in {signing.parent.parent.name}/{signing.parent.name} and name your team there"
+        )
     return team
 
 
 def kernarium_identifier(project: pathlib.Path = KERNARIUM_PROJECT) -> str:
     """The Kernarium bundle identifier."""
-    identifiers = set(re.findall(r"\bPRODUCT_BUNDLE_IDENTIFIER = ([A-Za-z0-9.-]+);", project.read_text()))
+    identifiers = set(
+        re.findall(r"\bPRODUCT_BUNDLE_IDENTIFIER = ([A-Za-z0-9.-]+);", project.read_text())
+    )
     if not identifiers:
         raise SystemExit(f"{project}: no PRODUCT_BUNDLE_IDENTIFIER")
     return min(identifiers, key=len)
@@ -86,9 +89,17 @@ def kernarium_identifier(project: pathlib.Path = KERNARIUM_PROJECT) -> str:
 def build_command(args: argparse.Namespace) -> list[str]:
     team, identifier = signing_team(), kernarium_identifier()
     command = [
-        "xcodebuild", "-project", str(PROJECT), "-scheme", SUFFIX,
-        "-configuration", args.configuration, "-destination", "generic/platform=iOS",
-        "-derivedDataPath", str(args.derived_data),
+        "xcodebuild",
+        "-project",
+        str(PROJECT),
+        "-scheme",
+        SUFFIX,
+        "-configuration",
+        args.configuration,
+        "-destination",
+        "generic/platform=iOS",
+        "-derivedDataPath",
+        str(args.derived_data),
     ]
     if not args.no_provisioning_updates:
         command.append("-allowProvisioningUpdates")
@@ -102,7 +113,13 @@ def build_command(args: argparse.Namespace) -> list[str]:
 
 
 def built_app(args: argparse.Namespace) -> pathlib.Path:
-    return args.derived_data / "Build" / "Products" / f"{args.configuration}-iphoneos" / f"{SUFFIX}.app"
+    return (
+        args.derived_data
+        / "Build"
+        / "Products"
+        / f"{args.configuration}-iphoneos"
+        / f"{SUFFIX}.app"
+    )
 
 
 def output_app(args: argparse.Namespace) -> pathlib.Path:
@@ -120,8 +137,15 @@ def launch_command(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]
         "DEVICECTL_CHILD_AUDIO_INTERRUPTER_RETRY": str(args.retry),
     }
     command = [
-        "xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
-        "--terminate-existing", "--no-activate" if args.background else "--activate",
+        "xcrun",
+        "devicectl",
+        "device",
+        "process",
+        "launch",
+        "--device",
+        args.device,
+        "--terminate-existing",
+        "--no-activate" if args.background else "--activate",
     ]
     if args.console:
         command.append("--console")
@@ -136,7 +160,10 @@ def run(command: list[str], dry_run: bool, environment: dict[str, str] | None = 
         return 0
     env = dict(os.environ)
     env.update(environment or {})
-    return subprocess.run(command, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+    code = subprocess.run(command, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+    # A child's own 10 is a failure here: only the report count ends with
+    # EXIT_REPORTS_SHORT.
+    return 1 if code == ios_device_reports.EXIT_REPORTS_SHORT else code
 
 
 def require_device(args: argparse.Namespace) -> None:
@@ -145,11 +172,17 @@ def require_device(args: argparse.Namespace) -> None:
 
 
 def check_report_slots(args: argparse.Namespace) -> None:
-    """Free the device's diagnostic-report slots before touching the device."""
+    """Count the device's diagnostic-report slots before touching the device."""
     if args.dry_run:
         return
     try:
         ios_device_reports.preflight(args, [], extra_processes=PROCESSES)
+    except ios_device_reports.ReportsShort as error:
+        print(
+            f"audio-interrupter.py {args.command}: {ios_device_reports.refusal_line(error)}",
+            file=sys.stderr,
+        )
+        raise SystemExit(ios_device_reports.EXIT_REPORTS_SHORT)
     except ios_device_reports.DeviceError as error:
         raise SystemExit(f"audio-interrupter.py {args.command}: {error}")
 
@@ -157,7 +190,11 @@ def check_report_slots(args: argparse.Namespace) -> None:
 def bundle_version(app: pathlib.Path) -> str:
     done = subprocess.run(
         ["/usr/libexec/PlistBuddy", "-c", "Print :CFBundleVersion", str(app / "Info.plist")],
-        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
     return done.stdout.strip()
 
 
@@ -177,8 +214,15 @@ def do_build(args: argparse.Namespace) -> int:
     code = run(["codesign", "--verify", "--deep", "--strict", str(destination)], False)
     if code != 0:
         return code
-    print(json.dumps({"app": str(destination), "bundle_identifier": kernarium_identifier() + SUFFIX,
-                      "version": bundle_version(destination)}))
+    print(
+        json.dumps(
+            {
+                "app": str(destination),
+                "bundle_identifier": kernarium_identifier() + SUFFIX,
+                "version": bundle_version(destination),
+            }
+        )
+    )
     return 0
 
 
@@ -191,8 +235,21 @@ def do_install(args: argparse.Namespace) -> int:
     code = run(["codesign", "--verify", "--deep", "--strict", str(app)], args.dry_run)
     if code != 0:
         return code
-    return run(["xcrun", "devicectl", "device", "install", "app", "--device", args.device, str(app),
-                "--timeout", str(args.timeout)], args.dry_run)
+    return run(
+        [
+            "xcrun",
+            "devicectl",
+            "device",
+            "install",
+            "app",
+            "--device",
+            args.device,
+            str(app),
+            "--timeout",
+            str(args.timeout),
+        ],
+        args.dry_run,
+    )
 
 
 def do_launch(args: argparse.Namespace) -> int:
@@ -204,14 +261,32 @@ def do_launch(args: argparse.Namespace) -> int:
 
 def do_terminate(args: argparse.Namespace) -> int:
     require_device(args)
-    return run(["xcrun", "devicectl", "device", "process", "terminate", "--device", args.device,
-                "--pid", str(args.pid)], args.dry_run)
+    return run(
+        [
+            "xcrun",
+            "devicectl",
+            "device",
+            "process",
+            "terminate",
+            "--device",
+            args.device,
+            "--pid",
+            str(args.pid),
+        ],
+        args.dry_run,
+    )
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    root = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
     root.add_argument("--device", help="device identifier, UDID or name")
-    root.add_argument("--dry-run", action="store_true", help="print the commands without running them")
+    root.add_argument(
+        "--dry-run", action="store_true", help="print the commands without running them"
+    )
     ios_device_reports.add_arguments(root)
     commands = root.add_subparsers(dest="command", required=True)
 
@@ -219,7 +294,9 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--configuration", choices=("Debug", "Release"), default="Release")
     build.add_argument("--derived-data", type=pathlib.Path, default=DEFAULT_OUTPUT / "derived")
     build.add_argument("--output", type=pathlib.Path, default=DEFAULT_OUTPUT)
-    build.add_argument("--build-version", default="1", help="CFBundleVersion, to tell builds apart on a device")
+    build.add_argument(
+        "--build-version", default="1", help="CFBundleVersion, to tell builds apart on a device"
+    )
     build.add_argument("--no-provisioning-updates", action="store_true")
     build.set_defaults(handler=do_build)
 
@@ -231,12 +308,20 @@ def parser() -> argparse.ArgumentParser:
 
     launch = commands.add_parser("launch", help="launch the application")
     launch.add_argument("--mode", choices=MODES, default="direct")
-    launch.add_argument("--hold", type=float, default=60.0, help="seconds of owning the session before it ends")
+    launch.add_argument(
+        "--hold", type=float, default=60.0, help="seconds of owning the session before it ends"
+    )
     launch.add_argument("--end", choices=ENDS, default="quiet")
     launch.add_argument("--max", type=float, default=300.0, help="seconds of life before it exits")
-    launch.add_argument("--retry", type=float, default=5.0, help="seconds between takeover attempts")
-    launch.add_argument("--background", action="store_true", help="launch behind the frontmost application")
-    launch.add_argument("--console", action="store_true", help="stay attached and print its console")
+    launch.add_argument(
+        "--retry", type=float, default=5.0, help="seconds between takeover attempts"
+    )
+    launch.add_argument(
+        "--background", action="store_true", help="launch behind the frontmost application"
+    )
+    launch.add_argument(
+        "--console", action="store_true", help="stay attached and print its console"
+    )
     launch.set_defaults(handler=do_launch)
 
     terminate = commands.add_parser("terminate", help="terminate a running instance by pid")

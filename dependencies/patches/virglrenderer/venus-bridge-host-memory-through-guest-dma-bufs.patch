@@ -1,38 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 12:17:23 +0900
+Date: Sun, 6 Dec 2026 13:07:44 +0900
 Subject: [PATCH] venus: bridge host memory through guest dma-bufs
 
-A shared-memory resource a Venus context imports is consumed as a host
-pointer: VkImportMemoryResourceInfoMESA naming one becomes a
-VK_EXT_external_memory_host import of the resource's own mapping. That
-extension requires the range to stay mapped for as long as the memory
-lives, and the driver reaches it through the CPU as well as the GPU, for a
-host image copy of a linear image bound to it, while the guest destroys the
-resource whenever it likes. The mapping is therefore reference counted: the
-resource holds one reference, each memory that imports it holds another,
-and the pages are unmapped when the last of them is released.
-
-Importing a shared-memory resource into the context ends the request's
-ownership of its descriptor: the import path closes it once the mapping is
-made, so the descriptor no longer outlives the request. Creating a
-shared-memory blob returns the descriptor to its caller and leaves it open.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Import a shared-memory resource as a Vulkan host pointer and
+keep the resource's pages mapped for the lifetime of the device
+memory. Route guest exports and imports through the resource
+table so the guest can hand those pages back through a dma-buf.
+Report an unsupported resource import to the caller without
+ending the context or stranding the ring.
 ---
- src/venus/vkr_context.c         | 124 +++++++++++++++---
+ src/venus/vkr_context.c         | 124 ++++++++++++++---
  src/venus/vkr_context.h         |  26 ++++
  src/venus/vkr_device.c          |  12 ++
  src/venus/vkr_device.h          |   2 +
- src/venus/vkr_device_memory.c   | 226 +++++++++++++++++++++++++++-----
+ src/venus/vkr_device_memory.c   | 227 +++++++++++++++++++++++++++-----
  src/venus/vkr_device_memory.h   |   8 ++
  src/venus/vkr_physical_device.c |  17 +++
  src/venus/vkr_renderer.c        |   4 +-
  src/virgl_resource.c            | 171 ++++++++++++++++++++++++
  src/virgl_resource.h            |  25 ++++
  src/virglrenderer.c             |   2 +-
- 11 files changed, 569 insertions(+), 48 deletions(-)
+ 11 files changed, 569 insertions(+), 49 deletions(-)
 
 diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
 index cc82c42de8af9c4844d71ef23b88809a054fade9..14302e1c0d44a6f2972b7f8d297a27cb1c33bcaf 100644
@@ -327,7 +316,7 @@ index a8c185c6807c5ffc8be7b01b9d23a5b58ea4dc39..fcf875c2c3fcc242342034a04ad1ab1b
  VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb09cbba012 100644
+index 74088a8d857b0df0e83137f4a814bc25cde1a341..4ef2db723a7c8b459c47887562948520c9bf2b05 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -7,6 +7,7 @@
@@ -368,7 +357,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
        .fd = fd,
        .handleType = handle_type,
     };
-@@ -265,19 +259,107 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -265,19 +259,106 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
                                                       guest_mem_type_index);
     alloc_info->memoryTypeIndex = host_mem_type_index;
  
@@ -393,7 +382,6 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
 +      if (!res) {
 +         vkr_log("failed to import resource: invalid res_id %u",
 +                 res_info->resourceId);
-+         vkr_context_set_fatal(ctx);
           args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
           return;
        }
@@ -479,7 +467,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
     }
  
     VkExportMemoryAllocateInfo *export_info =
-@@ -285,6 +367,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -285,6 +366,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
  
     /* track if driver has requested export allocation */
     const bool might_export = export_info && export_info->handleTypes;
@@ -490,7 +478,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
  
     /* Make host-visible memory shareable with the virtio-gpu blob transport.
      * VK_EXT_external_memory_host supplies the direct import path on unified-memory
-@@ -305,17 +391,27 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -305,17 +390,27 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     void *gbm_bo = NULL;
     struct vkr_host_shm *host_shm = NULL;
     VkExportMemoryAllocateInfo local_export_info;
@@ -521,7 +509,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
        host_shm = vkr_host_shm_alloc(
           alloc_info->allocationSize,
           physical_dev->min_imported_host_pointer_alignment);
-@@ -439,6 +535,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -439,6 +534,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
        if (gbm_bo)
           vkr_gbm_bo_destroy(gbm_bo);
        vkr_host_shm_free(host_shm);
@@ -529,7 +517,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
        return;
     }
  
-@@ -449,6 +546,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -449,6 +545,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     mem->udmabuf_fd = udmabuf_fd;
     mem->gbm_bo = gbm_bo;
     mem->host_shm = host_shm;
@@ -538,7 +526,12 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
     mem->allocation_size = alloc_info->allocationSize;
     mem->memory_type_index = host_mem_type_index;
  }
-@@ -507,27 +606,53 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+@@ -503,31 +601,57 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+    struct vkr_resource *res = vkr_context_get_resource(ctx, args->resourceId);
+    if (!res) {
+       vkr_log("failed to query resource props: invalid res_id %u", args->resourceId);
+-      vkr_context_set_fatal(ctx);
++      args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
        return;
     }
  
@@ -605,7 +598,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
  
     VkMemoryResourceAllocationSizePropertiesMESA *alloc_size_props =
        vkr_find_struct(args->pMemoryResourceProperties->pNext,
-@@ -559,7 +684,9 @@ vkr_context_init_device_memory_dispatch(struct vkr_context *ctx)
+@@ -559,7 +683,9 @@ vkr_context_init_device_memory_dispatch(struct vkr_context *ctx)
  void
  vkr_device_memory_release(struct vkr_device_memory *mem)
  {
@@ -615,7 +608,7 @@ index 74088a8d857b0df0e83137f4a814bc25cde1a341..f6acce4536cc5c8955610cc1db69ccb0
     if (mem->gbm_bo)
        vkr_gbm_bo_destroy(mem->gbm_bo);
     if (mem->udmabuf_fd >= 0)
-@@ -621,6 +748,45 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+@@ -621,6 +747,45 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
        return true;
     }
  

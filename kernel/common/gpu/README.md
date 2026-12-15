@@ -1,38 +1,54 @@
-# Private Virtio-GPU memory-report contract
+# UML Virtio-GPU extensions
 
-`virtio_gpu_uml.h` owns the packed little-endian wire of one private extension
-of the Virtio-GPU device: the host tells the guest kernel how near the device
-memory budget is and which guest processes hold it. It is independent of the
-public API and the host/kernel bridge ABI, and the wire is the same for every
-maintained kernel slice.
+`virtio_gpu_uml.h` owns the packed little-endian wire of the private extensions
+of the Virtio-GPU device. They are independent of the public API and the
+host/kernel bridge ABI, and the wire is the same for every maintained kernel
+slice. Wire fields, flags and the ordering rule are documented in the header.
 
-The device offers `VIRTIO_GPU_F_UML_MEMORY_REPORT` (bit 23) only while its
-renderer has a memory budget. With the feature there is one query,
-`VIRTIO_GPU_CMD_UML_GET_MEMORY`, and one event, `VIRTIO_GPU_EVENT_UML_MEMORY`
-(`events_read` bit 1, cleared through `events_clear`):
+## Memory report (`VIRTIO_GPU_F_UML_MEMORY_REPORT`)
 
-- A query answers at once from the host's counters: the budget, the pool's use,
-  what the guest's contexts hold, the refusal count, a state, and up to 16
-  holders by guest process (largest first, filtered by size and idle time). The
-  reply is cut to the writable descriptors the guest gave and never waits for
-  the renderer.
-- `SUBSCRIBE` makes the host raise the event when its pool goes under or out of
-  pressure and when an allocation is refused. A query without it ends the
-  subscription. The state is under pressure once the pool's use and a 96 MiB
-  margin have reached the point the host refuses at, 16 MiB inside the budget,
-  for a second after the host has freed what it caches itself, so the pressure
-  comes before the host refuses the guest, and calm again after five calm
-  seconds; a refusal raises the event at most once a second. A calm guest sees
-  no traffic.
-- `GUEST_RECLAIMS` records that a reclaimer in the guest acts on the reports,
-  and the host's own reclaimer stands down meanwhile. It lasts for the query
-  that set it and the connection.
+The host reports device memory budget pressure and per-process holders to the
+guest kernel. The device offers the feature only while its renderer has a
+memory budget. The query (`VIRTIO_GPU_CMD_UML_GET_MEMORY`) answers immediately
+from host counters without waiting for the renderer; `SUBSCRIBE` enables
+`VIRTIO_GPU_EVENT_UML_MEMORY` notifications on pressure transitions and
+refusals; and `GUEST_RECLAIMS` stands down the host's own reclaimer for the
+connection. Pressure evaluation and thresholds live in
+`darwin/device/gpu/memory_pressure.hpp` and
+[`docs/graphics.md`](../../../docs/graphics.md#device-memory-budget); the
+[kernel README](../README.md#devices) owns the guest sysfs file.
 
-Edit the canonical header, then use `sync-protocol.py --kernel-source PATH` to
-copy it to `drivers/gpu/drm/virtio/virtgpu_uml.h` in each patch-producing
-kernel checkout, amend the owning topic and regenerate each line's series;
-`--verify` is the ordinary check. The tool also refuses a kernel whose
-`virtio_gpu.h` already uses one of the header's feature, event, command or
-response codes. Never edit generated patch output. A change to the driver runs
-`guest-virtgpu-memory-report` before a kernel release. The
-[kernel README](../README.md#devices) describes the guest file.
+## Colour description (`VIRTIO_GPU_F_UML_COLOR`)
+
+The Android product tells the host what colours its committed frames hold, and
+the host may offer an EDID that says what its display can show. The device
+always offers the feature; a kernel built without
+`CONFIG_DRM_VIRTIO_GPU_UML_COLOR` does not negotiate it.
+
+- The guest kernel creates the connector's `Colorspace` and
+  `HDR_OUTPUT_METADATA` properties only when the feature is negotiated, and a
+  host offers wide-colour or HDR EDID blocks only to a driver that negotiated
+  it. Without negotiation the EDID is the sRGB one.
+- An atomic commit that changes the committed `Colorspace` value or metadata
+  blob, and the first commit after a probe or a resume, queues
+  `VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION` on the control queue before its
+  scanout update and flush. The host applies the description to the flushes
+  that follow it in queue order. No description, a device reset and a new
+  negotiation of the features mean an sRGB SDR frame; a suspend keeps the
+  description, which the driver sends again with its first commit after the
+  resume. Metadata with EOTF 0, and no metadata, are SDR.
+- `VIRTIO_GPU_F_UML_SCANOUT_10BIT` (valid only with the colour feature) lets the
+  primary plane list `XBGR2101010` and `ABGR2101010`, which the host refuses
+  unless it was negotiated. The Darwin product host does not offer it yet.
+
+Host handling lives in `darwin/device/gpu`
+([README](../../../darwin/device/gpu/README.md)); the guest contract is in the
+[kernel README](../README.md#devices).
+
+## Maintenance
+
+Edit the canonical header, then run `sync-protocol.py --kernel-source PATH`
+(or `--verify`) to synchronize `drivers/gpu/drm/virtio/virtgpu_uml.h` and check
+for upstream `virtio_gpu.h` code collisions; amend the owning topic and
+regenerate each line's series. Never edit generated patch output. A change to
+the driver runs `guest-virtgpu-memory-report` before a kernel release.

@@ -6,7 +6,6 @@
 
 #include "cpu/arm64/gadgets/program.hpp"
 #include "cpu/arm64/gadgets/sme_layout.h"
-#include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
 #include <array>
@@ -247,8 +246,7 @@ using uml::emulator::tests::address;
 
 [[nodiscard]] bool smstart_implemented()
 {
-	return gadgets::sme_support != arm64::SmeSupport::none &&
-		arm64::implements_sme(gadgets::BuildOptions{}.host_capabilities);
+	return arm64::implements_sme(gadgets::BuildOptions{}.host_capabilities);
 }
 
 /* The SVCR mask and value SMSTART or SMSTOP writes. */

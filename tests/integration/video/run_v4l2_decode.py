@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Decode every advertised V4L2 profile in a disposable Linux guest."""
+
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
@@ -41,8 +43,7 @@ def main() -> int:
             "ncpus=2",
             "panic=1",
         ),
-        precondition="test -c /dev/video0"
-        + (f" && {GPU_PRECONDITION}" if arguments.gpu else ""),
+        precondition="test -c /dev/video0" + (f" && {GPU_PRECONDITION}" if arguments.gpu else ""),
         probe_arguments=("video",),
         probe_timeout_seconds=300,
         command_timeout_seconds=360,

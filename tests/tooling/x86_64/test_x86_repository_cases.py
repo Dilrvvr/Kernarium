@@ -29,10 +29,8 @@ def require(condition: bool, message: str) -> None:
 
 
 def load_producer(path: pathlib.Path):
-    specification = importlib.util.spec_from_file_location(
-        "build_unit_corpus", path)
-    require(specification is not None and specification.loader is not None,
-            f"cannot load {path}")
+    specification = importlib.util.spec_from_file_location("build_unit_corpus", path)
+    require(specification is not None and specification.loader is not None, f"cannot load {path}")
     module = importlib.util.module_from_spec(specification)
     # Its dataclasses resolve their annotations through sys.modules.
     sys.modules[specification.name] = module
@@ -42,31 +40,42 @@ def load_producer(path: pathlib.Path):
 
 def fixture(producer, rax: int):
     return producer.RepositoryCase(
-        "cases/fixture.s", MOV_EAX_42_HLT, [],
-        ((0x2000_0000, 0x1000),), (("RAX", (rax,)),))
+        "cases/fixture.s", MOV_EAX_42_HLT, [], ((0x2000_0000, 0x1000),), (("RAX", (rax,)),)
+    )
 
 
-def run_case(runner: pathlib.Path, scratch: pathlib.Path, code: bytes,
-             config: bytes) -> tuple[int, str]:
+def run_case(
+    runner: pathlib.Path, scratch: pathlib.Path, code: bytes, config: bytes
+) -> tuple[int, str]:
     binary = scratch / "case.bin"
     configuration = scratch / "case.config.bin"
     binary.write_bytes(code)
     configuration.write_bytes(config)
     completed = subprocess.run(
         [str(runner), "--repository", str(binary), str(configuration)],
-        check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, timeout=60)
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+    )
     return completed.returncode, completed.stdout
 
 
-def response(producer, request: bytes, name: bytes, rip_offset: int,
-             rax: int) -> bytes:
+def response(producer, request: bytes, name: bytes, rip_offset: int, rax: int) -> bytes:
     state = bytearray(producer.NATIVE_STATE_SIZE)
     struct.pack_into("<IIQ", state, 0, 0, rip_offset, rax)
-    return (producer.CASE_RESPONSE_MAGIC +
-            struct.pack("<II", 1, 1) + b"GenuineIntel" +
-            struct.pack("<I", 0xc06f2) + request[16:48] +
-            struct.pack("<I", len(name)) + name + bytes(state))
+    return (
+        producer.CASE_RESPONSE_MAGIC
+        + struct.pack("<II", 1, 1)
+        + b"GenuineIntel"
+        + struct.pack("<I", 0xC06F2)
+        + request[16:48]
+        + struct.pack("<I", len(name))
+        + name
+        + bytes(state)
+    )
 
 
 def check_native_authority(producer, scratch: pathlib.Path) -> None:
@@ -75,22 +84,21 @@ def check_native_authority(producer, scratch: pathlib.Path) -> None:
     path = scratch / "response.bin"
     path.write_bytes(response(producer, request, b"cases/fixture.s", 5, 42))
     identity = producer.verify_repository_cases(path, request, [case])
-    require(identity["vendor"] == "GenuineIntel" and
-            identity["cpuid_signature"] == "0x000c06f2",
-            f"native identity was not recorded: {identity}")
+    require(
+        identity["vendor"] == "GenuineIntel" and identity["cpuid_signature"] == "0x000c06f2",
+        f"native identity was not recorded: {identity}",
+    )
     for offset, rax, message in (
         (5, 41, "a declared value native execution did not produce"),
         (0, 42, "a native run that did not stop at HLT"),
     ):
-        path.write_bytes(response(
-            producer, request, b"cases/fixture.s", offset, rax))
+        path.write_bytes(response(producer, request, b"cases/fixture.s", offset, rax))
         try:
             producer.verify_repository_cases(path, request, [case])
         except SystemExit:
             continue
         require(False, f"the producer accepted {message}")
-    path.write_bytes(response(
-        producer, request, b"cases/fixture.s", 5, 42)[:-1])
+    path.write_bytes(response(producer, request, b"cases/fixture.s", 5, 42)[:-1])
     try:
         producer.verify_repository_cases(path, request, [case])
     except SystemExit:
@@ -100,10 +108,11 @@ def check_native_authority(producer, scratch: pathlib.Path) -> None:
 
 def check_vex_pseudo_prefix(producer) -> None:
     """LLVM prints {vex} before an instruction that also has an EVEX form."""
-    mnemonic, form = producer.canonical_form(
-        "{vex}\tvpdpbusd\t%ymm2, %ymm1, %ymm4")
-    require((mnemonic, form) == ("vpdpbusd", "vpdpbusd:ymm,ymm,ymm"),
-            f"the {{vex}} pseudo-prefix became part of a form: {form}")
+    mnemonic, form = producer.canonical_form("{vex}\tvpdpbusd\t%ymm2, %ymm1, %ymm4")
+    require(
+        (mnemonic, form) == ("vpdpbusd", "vpdpbusd:ymm,ymm,ymm"),
+        f"the {{vex}} pseudo-prefix became part of a form: {form}",
+    )
 
 
 def main() -> int:
@@ -115,19 +124,25 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="x86-repository-") as directory:
         scratch = pathlib.Path(directory)
         status, output = run_case(
-            arguments.runner, scratch, MOV_EAX_42_HLT,
-            producer.case_config(fixture(producer, 42)))
-        require(status == 0 and output.startswith("status=passed\t"),
-                f"a matching repository case failed: {output}")
+            arguments.runner, scratch, MOV_EAX_42_HLT, producer.case_config(fixture(producer, 42))
+        )
+        require(
+            status == 0 and output.startswith("status=passed\t"),
+            f"a matching repository case failed: {output}",
+        )
         status, output = run_case(
-            arguments.runner, scratch, MOV_EAX_42_HLT,
-            producer.case_config(fixture(producer, 43)))
-        require(status == 1 and "RAX expected=0x2b actual=0x2a" in output,
-                f"a mismatching repository case was not reported: {output}")
+            arguments.runner, scratch, MOV_EAX_42_HLT, producer.case_config(fixture(producer, 43))
+        )
+        require(
+            status == 1 and "RAX expected=0x2b actual=0x2a" in output,
+            f"a mismatching repository case was not reported: {output}",
+        )
         check_native_authority(producer, scratch)
     check_vex_pseudo_prefix(producer)
-    print("repository cases reach the runner as declared and need a native "
-          "run that ends in their declared state")
+    print(
+        "repository cases reach the runner as declared and need a native "
+        "run that ends in their declared state"
+    )
     return 0
 
 

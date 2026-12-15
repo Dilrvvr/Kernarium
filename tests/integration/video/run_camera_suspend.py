@@ -20,6 +20,7 @@ the Virtio video README; guest-video-camera-reset covers a device that is reset.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -39,8 +40,15 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 
 from guest import Guest, GuestFile  # noqa: E402
 from run_guest_suspend_holds import (  # noqa: E402
-    ManagementConsole, SELF_SUSPEND, SUSPEND_ENTRY, SUSPEND_EXIT, drain,
-    hold_quietly, wait_for_exit_line, wait_for_line)
+    ManagementConsole,
+    SELF_SUSPEND,
+    SUSPEND_ENTRY,
+    SUSPEND_EXIT,
+    drain,
+    hold_quietly,
+    wait_for_exit_line,
+    wait_for_line,
+)
 
 VCPUS = 2
 BOOT_SECONDS = 180
@@ -89,7 +97,9 @@ def last_tick(guest: Guest) -> Tick | None:
     if not ticks:
         return None
     frames, errors, zoom, epoch, video, meta, regressions = ticks[-1]
-    return Tick(int(frames), int(errors), int(zoom, 16), int(epoch), int(video), int(meta), int(regressions))
+    return Tick(
+        int(frames), int(errors), int(zoom, 16), int(epoch), int(video), int(meta), int(regressions)
+    )
 
 
 def wait_for_progress(guest: Guest, frames: int, seconds: float, what: str, epoch: int = 0) -> Tick:
@@ -101,7 +111,9 @@ def wait_for_progress(guest: Guest, frames: int, seconds: float, what: str, epoc
         if tick is not None and tick.frames >= frames and tick.epoch >= epoch:
             return tick
         drain(guest, 0.5)
-    raise RuntimeError(f"{what}: fewer than {frames} frames in the epoch {epoch} in {seconds:g} s (last report {last_tick(guest)})")
+    raise RuntimeError(
+        f"{what}: fewer than {frames} frames in the epoch {epoch} in {seconds:g} s (last report {last_tick(guest)})"
+    )
 
 
 def suspend_by_host(guest: Guest, console: ManagementConsole) -> None:
@@ -147,14 +159,10 @@ def run(arguments: argparse.Namespace, private: pathlib.Path) -> list[str]:
     ) as guest:
         guest.boot_to_shell(BOOT_SECONDS)
         console = ManagementConsole(guest, private)
-        guest.check_command(
-            f"c++ {CXXFLAGS} -o {BINARY} {SOURCE}", BUILD_SECONDS
-        )
+        guest.check_command(f"c++ {CXXFLAGS} -o {BINARY} {SOURCE}", BUILD_SECONDS)
         request = len(guest.output())
         guest.check_command("rm -f /tmp/camera-stop", 30)
-        guest.check_command(
-            f"({BINARY} hold </dev/null >{LOG} 2>&1 &)", 30
-        )
+        guest.check_command(f"({BINARY} hold </dev/null >{LOG} 2>&1 &)", 30)
         deadline = time.monotonic() + READY_SECONDS
         while "CAMSUSP ready" not in guest.run_command(f"cat {LOG}", 30).output:
             if time.monotonic() > deadline:
@@ -183,7 +191,9 @@ def run(arguments: argparse.Namespace, private: pathlib.Path) -> list[str]:
                     f"{META_BUFFERS} metadata buffers came back after the wake"
                 )
             if tick.regressions:
-                problems.append(f"{arm} suspend: {tick.regressions} frames whose sequence did not rise")
+                problems.append(
+                    f"{arm} suspend: {tick.regressions} frames whose sequence did not rise"
+                )
             print(
                 f"{arm} suspend: {tick.frames} frames, zoom {tick.zoom:#x}, buffers "
                 f"{tick.video}/{tick.meta} back, sequences rising",
@@ -204,7 +214,7 @@ def run(arguments: argparse.Namespace, private: pathlib.Path) -> list[str]:
         if failure is not None:
             problems.append(
                 f"the guest printed {failure[0]!r}:\n"
-                + tail[max(0, failure.start() - 1500):][:5000]
+                + tail[max(0, failure.start() - 1500) :][:5000]
             )
         if not problems:
             guest.check_command("echo alive", 30)

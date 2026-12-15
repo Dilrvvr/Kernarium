@@ -5,3 +5,4 @@ patch	build-omit-OTA-only-outputs-when-OTA-is-skipped.patch
 patch	build-allow-inherited-payload-exclusions.patch
 patch	build-forward-the-userdata-ext4-inode-count.patch
 patch	build-never-fetch-device-trees-from-lunch.patch
+patch	build-let-a-board-name-the-dex2oat-instruction-set-features.patch

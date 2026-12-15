@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-<!-- A plain square on the logo's proportions: what the tests and the Debug
+<!-- Two crossing bars on the logo's proportions: what the tests and the Debug
      arrangement draw in place of the logo, which the build takes from the
-     ignored Config/Local directory. -->
+     ignored Config/Local directory. It is a shape, never a filled rectangle,
+     so a drawing that loses the shape is seen. -->
 <svg width="1200" height="1227" viewBox="0 0 1200 1227" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path d="M100 100H1100V1127H100Z" fill="white"/>
+<path d="M100 100H250L1100 967V1127H950L100 260Z" fill="white"/>
+<path d="M1100 100H950L100 967V1127H250L1100 260Z" fill="white"/>
 </svg>

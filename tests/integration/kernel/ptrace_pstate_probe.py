@@ -81,30 +81,45 @@ def main():
     check("setregset keeps a valid pstate", result == 0, errno.errorcode.get(result, str(result)))
     regset(PTRACE_GETREGSET, child, registers)
     check("SS and RES0 cleared", registers[PSTATE] & (SS | PAN | IL) == 0, hex(registers[PSTATE]))
-    check("TCO, DIT and SSBS kept",
-          registers[PSTATE] & (TCO | DIT | SSBS) == TCO | DIT | SSBS, hex(registers[PSTATE]))
+    check(
+        "TCO, DIT and SSBS kept",
+        registers[PSTATE] & (TCO | DIT | SSBS) == TCO | DIT | SSBS,
+        hex(registers[PSTATE]),
+    )
 
     for name, bit in (("mode", MODE_EL1H), ("DAIF", IRQ_MASK)):
         registers[PSTATE] = original | bit
         result = regset(PTRACE_SETREGSET, child, registers)
-        check(f"setregset refuses a {name} bit", result == errno.EINVAL,
-              errno.errorcode.get(result, str(result)))
-        result = ptrace(PTRACE_POKEUSER, child, ctypes.c_void_p(PSTATE * 8),
-                        ctypes.c_void_p(original | bit))
-        check(f"pokeuser refuses a {name} bit", result == errno.EINVAL,
-              errno.errorcode.get(result, str(result)))
+        check(
+            f"setregset refuses a {name} bit",
+            result == errno.EINVAL,
+            errno.errorcode.get(result, str(result)),
+        )
+        result = ptrace(
+            PTRACE_POKEUSER, child, ctypes.c_void_p(PSTATE * 8), ctypes.c_void_p(original | bit)
+        )
+        check(
+            f"pokeuser refuses a {name} bit",
+            result == errno.EINVAL,
+            errno.errorcode.get(result, str(result)),
+        )
     regset(PTRACE_GETREGSET, child, registers)
-    check("refused writes left pstate alone",
-          registers[PSTATE] & (MODE_EL1H | IRQ_MASK) == 0, hex(registers[PSTATE]))
+    check(
+        "refused writes left pstate alone",
+        registers[PSTATE] & (MODE_EL1H | IRQ_MASK) == 0,
+        hex(registers[PSTATE]),
+    )
 
     registers[PSTATE] = original | SS
     regset(PTRACE_SETREGSET, child, registers)
     ptrace(PTRACE_CONT, child, None, None)
     _, status = os.waitpid(child, 0)
     stepped = os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGTRAP
-    check("continued child runs to its exit",
-          os.WIFEXITED(status) and os.WEXITSTATUS(status) == 7,
-          "stopped by a single-step trap" if stepped else f"status {status:#x}")
+    check(
+        "continued child runs to its exit",
+        os.WIFEXITED(status) and os.WEXITSTATUS(status) == 7,
+        "stopped by a single-step trap" if stepped else f"status {status:#x}",
+    )
     if not os.WIFEXITED(status):
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)

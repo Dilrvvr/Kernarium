@@ -43,8 +43,16 @@ import a32_profile_policy as policy
 
 
 COLUMNS = (
-    "stable_id", "section", "heading", "encoding", "isa", "mnemonic", "level",
-    "feature", "profile", "engine_status",
+    "stable_id",
+    "section",
+    "heading",
+    "encoding",
+    "isa",
+    "mnemonic",
+    "level",
+    "feature",
+    "profile",
+    "engine_status",
 )
 SECTION_PREFIXES = {"Base": "BASE", "FP&SIMD": "FPSIMD"}
 ENGINE_STATUSES = ("absent", "pending", "verified")
@@ -82,7 +90,9 @@ def read_statuses(path: Path) -> dict[str, str]:
         statuses = {}
         for row in reader:
             if row["engine_status"] not in ENGINE_STATUSES:
-                raise ValueError(f"{path}: {row['encoding']}: engine status {row['engine_status']!r}")
+                raise ValueError(
+                    f"{path}: {row['encoding']}: engine status {row['engine_status']!r}"
+                )
             statuses[row["encoding"]] = row["engine_status"]
         return statuses
 
@@ -97,16 +107,18 @@ def rows(entries, statuses: dict[str, str] | None = None) -> list[dict[str, str]
     for section, heading, name, isa, mnemonic, level, feature, availability, check, nop in entries:
         counts[section] += 1
         profile = profile_of(name, availability, check, nop)
-        result.append({
-            "stable_id": f"{SECTION_PREFIXES[section]}-{counts[section]:04d}",
-            "section": section,
-            "heading": heading,
-            "encoding": name,
-            "isa": isa,
-            "mnemonic": mnemonic,
-            "level": level,
-            "feature": feature or "baseline",
-            "profile": profile,
-            "engine_status": status_of(profile, statuses.get(name)),
-        })
+        result.append(
+            {
+                "stable_id": f"{SECTION_PREFIXES[section]}-{counts[section]:04d}",
+                "section": section,
+                "heading": heading,
+                "encoding": name,
+                "isa": isa,
+                "mnemonic": mnemonic,
+                "level": level,
+                "feature": feature or "baseline",
+                "profile": profile,
+                "engine_status": status_of(profile, statuses.get(name)),
+            }
+        )
     return result

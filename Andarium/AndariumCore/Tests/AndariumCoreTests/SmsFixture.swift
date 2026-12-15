@@ -13,11 +13,15 @@ enum SmsFixture {
         var bytes: Data
     }
 
-    static func vectors() throws -> [Vector] {
+    static func fixture(_ name: String) throws -> String {
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { url.deleteLastPathComponent() }
-        url.append(path: "tests/unit/andarium/fixtures/sms-golden-frames.txt")
-        let text = try String(contentsOf: url, encoding: .utf8)
+        url.append(path: "tests/unit/andarium/fixtures/\(name)")
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    static func vectors() throws -> [Vector] {
+        let text = try fixture("sms-golden-frames.txt")
         return text.split(separator: "\n").compactMap { line -> Vector? in
             guard !line.hasPrefix("#"), let colon = line.firstIndex(of: ":") else { return nil }
             let rest = line[line.index(after: colon)...]

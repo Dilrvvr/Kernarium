@@ -1,24 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 23:51:15 +0900
+Date: Sun, 6 Dec 2026 13:07:44 +0900
 Subject: [PATCH] build: name an Apple host's foreign resources through Metal
 
-An Apple host has neither GBM nor dma-buf, so a blob another renderer
-context exported is named by a Metal object or by an anonymous
-shared-memory file rather than by a DRM handle. The renderer needs the
-Metal framework to hold and compare those names, and it needs a
-configuration flag it can compile that code against.
-
-Detect the framework on Darwin and publish ENABLE_METAL, so the Venus
-and vrend paths that carry Apple-native resource handles compile only
-where those handles exist.
+Build the Objective-C Metal resource helper on Darwin when the
+Metal framework is available. Enable the host's Objective-C
+compiler and project arguments independently of Venus so a
+Virgl-only Darwin build can also track native resource handles.
 ---
  config.h.meson    |  1 +
- meson.build       | 11 +++++++++++
+ meson.build       | 15 +++++++++++++--
  src/meson.build   |  7 +++++++
  src/virgl_metal.h | 19 +++++++++++++++++++
  src/virgl_metal.m | 22 ++++++++++++++++++++++
- 5 files changed, 60 insertions(+)
+ 5 files changed, 62 insertions(+), 2 deletions(-)
  create mode 100644 src/virgl_metal.h
  create mode 100644 src/virgl_metal.m
 
@@ -35,7 +30,7 @@ index 3b6bfc521a19a3bc835d6b2235102ad52019e536..8c02e34bc704dd289b84839ccbe39b49
  #mesondefine ENABLE_SAME_PROCESS_RENDER_SERVER
  #mesondefine ENABLE_RENDER_SERVER_WORKER_PROCESS
 diff --git a/meson.build b/meson.build
-index 79aa049be2849a9ad57c2485736b737e71c06bce..755fa0fa2e846669da2f8fae51d49267c72c39bc 100644
+index 79aa049be2849a9ad57c2485736b737e71c06bce..99c74af4eb200f2ec0c34b95196922330b266909 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -224,6 +224,17 @@ if cc.has_header('linux/udmabuf.h')
@@ -56,6 +51,24 @@ index 79aa049be2849a9ad57c2485736b737e71c06bce..755fa0fa2e846669da2f8fae51d49267
  foreach b : ['bswap32', 'bswap64', 'clz', 'clzll', 'expect', 'ffs', 'ffsll',
               'popcount', 'popcountll', 'types_compatible_p', 'unreachable']
    if cc.has_function(b)
+@@ -368,7 +379,7 @@ if with_render_server_worker == 'auto'
+    with_render_server_worker = with_render_server
+ endif
+ render_server_install_dir = get_option('prefix') / get_option('libexecdir')
+-if with_venus and with_host_darwin
++if with_host_darwin
+    add_languages('objc', required: true)
+    objcc = meson.get_compiler('objc')
+    add_project_arguments(objcc.get_supported_arguments(warnings), language : 'objc')
+@@ -473,7 +484,7 @@ configure_file(input : 'config.h.meson',
+ 
+ add_project_arguments('-imacros', meson.current_build_dir() / 'config.h', language : 'c')
+ add_project_arguments('-DHAVE_CONFIG_H=1', language : 'c')
+-if with_venus and with_host_darwin
++if with_host_darwin
+    add_project_arguments('-imacros', meson.current_build_dir() / 'config.h', language : 'objc')
+    add_project_arguments('-DHAVE_CONFIG_H=1', language : 'objc')
+ endif
 diff --git a/src/meson.build b/src/meson.build
 index 6fc7f7d98b94644433c50aed90063c225ff44148..d37dec703216cd869773de598a10a6923ca7b225 100644
 --- a/src/meson.build

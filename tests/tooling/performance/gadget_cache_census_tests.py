@@ -3,6 +3,7 @@
 """Contract of the gadget cache census analyzer on synthetic captures."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -16,10 +17,8 @@ import unittest
 from unittest import mock
 
 
-SCRIPT = (pathlib.Path(__file__).resolve().parents[2] /
-          "perf/analyze_gadget_cache_census.py")
-SPEC = importlib.util.spec_from_file_location("analyze_gadget_cache_census",
-                                              SCRIPT)
+SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "perf/analyze_gadget_cache_census.py"
+SPEC = importlib.util.spec_from_file_location("analyze_gadget_cache_census", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 census = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = census  # dataclasses resolve their module by name
@@ -114,9 +113,10 @@ def write(directory: pathlib.Path, text: str) -> pathlib.Path:
 
 def run_main(path: pathlib.Path, *extra: str) -> str:
     output = io.StringIO()
-    with mock.patch.object(sys, "argv",
-                           ["analyze", str(path), *extra]), \
-            contextlib.redirect_stdout(output):
+    with (
+        mock.patch.object(sys, "argv", ["analyze", str(path), *extra]),
+        contextlib.redirect_stdout(output),
+    ):
         census.main()
     return output.getvalue()
 
@@ -137,8 +137,7 @@ class CensusTests(unittest.TestCase):
         contents = census.load(path, blocks[1])
         self.assertEqual(len(contents.translations), 2)
         self.assertEqual([s.generation for s in contents.spaces], [7, 8])
-        self.assertEqual(census.load(path, blocks[0]).words[0][1],
-                         ["g100", "o5", "l1010", "g200"])
+        self.assertEqual(census.load(path, blocks[0]).words[0][1], ["g100", "o5", "l1010", "g200"])
 
     def test_duplication_separates_spaces_from_families(self) -> None:
         path = write(self.root, CAPTURE)
@@ -178,28 +177,37 @@ class CensusTests(unittest.TestCase):
         self.assertNotIn("no memory to record", text)
 
     def test_report_states_what_the_census_could_not_record(self) -> None:
-        path = write(self.root, CAPTURE.replace(
-            "departed=2 distance=", "departed=2 unrecorded=3 distance="))
+        path = write(
+            self.root, CAPTURE.replace("departed=2 distance=", "departed=2 unrecorded=3 distance=")
+        )
         text = run_main(path)
-        self.assertIn("departures and stores the census had no memory to "
-                      "record 3: the repeats above are lower bounds", text)
+        self.assertIn(
+            "departures and stores the census had no memory to "
+            "record 3: the repeats above are lower bounds",
+            text,
+        )
 
     def test_report_states_the_budget(self) -> None:
         budgeted = CAPTURE.replace(
             "total=286624 stream_lookups=0 ",
             "total=286624 stream_lookups=0 budget=2147483648 "
             "metered=104857600 metered_shedding=0 metered_peak=0 reliefs=0 "
-            "shed=0 ").replace(
+            "shed=0 ",
+        ).replace(
             "total=288624 stream_lookups=0 ",
             "total=288624 stream_lookups=0 budget=2147483648 "
             "metered=110100480 metered_shedding=1048576 metered_peak=0 "
-            "reliefs=2 shed=3 ")
+            "reliefs=2 shed=3 ",
+        )
         path = write(self.root, budgeted)
         text = run_main(path)
         # The later snapshot's view of the process.
-        self.assertIn("gadget-cache budget 2048.0 MiB: 105.0 MiB charged, "
-                      "1.0 MiB of it shedding; 2 reliefs shed 3 address "
-                      "spaces", text)
+        self.assertIn(
+            "gadget-cache budget 2048.0 MiB: 105.0 MiB charged, "
+            "1.0 MiB of it shedding; 2 reliefs shed 3 address "
+            "spaces",
+            text,
+        )
 
     def test_series_lists_every_snapshot(self) -> None:
         path = write(self.root, CAPTURE)
@@ -230,8 +238,7 @@ class CensusTests(unittest.TestCase):
 
     def test_destroyed_generations_are_counted_once(self) -> None:
         # Both caches hold space 0x70, whose generation the MMU destroyed.
-        dead = SHARED.replace("link_records=2 limbo=0",
-                              "link_records=2 limbo=0 alive=0")
+        dead = SHARED.replace("link_records=2 limbo=0", "link_records=2 limbo=0 alive=0")
         path = write(self.root, dead)
         blocks = census.scan(path)
         contents = [census.load(path, block) for block in blocks]
@@ -242,8 +249,7 @@ class CensusTests(unittest.TestCase):
         # The column after the dormant share is the destroyed spaces' MiB.
         self.assertEqual(row.split()[9], "0.1")
         self.assertIn("dead MiB", header)
-        live = SHARED.replace("link_records=2 limbo=0",
-                              "link_records=2 limbo=0 alive=1")
+        live = SHARED.replace("link_records=2 limbo=0", "link_records=2 limbo=0 alive=1")
         path = write(self.root, live)
         contents = [census.load(path, block) for block in census.scan(path)]
         self.assertEqual(census.dead_spaces(contents), (0, 0))

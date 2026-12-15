@@ -1,28 +1,36 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 03:49:11 +0900
+Date: Thu, 3 Dec 2026 21:17:30 +0900
 Subject: [PATCH] kosmickrisp: implement graphics pipeline libraries
 
+Hash the upstream device features and complete shader keys, and preserve
+the incomplete-library bypass before reading pipeline state.
+
+Hash the upstream device features and complete shader keys, and preserve
+the incomplete-library bypass before reading pipeline state.
+
+Combine the fragment keys and retain current depth clamp and input-
+attachment fields.
 ---
  src/kosmickrisp/vulkan/kk_device.c            |   9 +-
  src/kosmickrisp/vulkan/kk_device.h            |   6 +
- src/kosmickrisp/vulkan/kk_gpl.h               | 114 ++++
+ src/kosmickrisp/vulkan/kk_gpl.h               | 124 +++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |   8 +-
- src/kosmickrisp/vulkan/kk_shader.c            | 490 +++++++++++++++---
+ src/kosmickrisp/vulkan/kk_shader.c            | 508 ++++++++++++++----
  src/kosmickrisp/vulkan/kk_shader.h            |   4 +
  src/kosmickrisp/vulkan/meson.build            |  11 +
  src/kosmickrisp/vulkan/tests/test_gpl_state.c | 168 ++++++
  src/vulkan/runtime/vk_pipeline.c              |  45 ++
  src/vulkan/runtime/vk_shader.h                |  35 ++
- 10 files changed, 813 insertions(+), 77 deletions(-)
+ 10 files changed, 825 insertions(+), 93 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_gpl.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_gpl_state.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 8361e4f53dc63a913b17923ce1c85b4e445c6953..a7e752317e629beb401313bcb3b24122c00be89b 100644
+index 8483fb6fa60750faa9a54f494aa5b42a58dcb79b..f706820dc3790cb21c8e61a7713b702bc42f82e5 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -311,11 +311,15 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -300,11 +300,15 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
     if (dev->mtl_compiler_handle == NULL)
        goto fail_init;
  
@@ -39,7 +47,7 @@ index 8361e4f53dc63a913b17923ce1c85b4e445c6953..a7e752317e629beb401313bcb3b24122
  
     if (pCreateInfo->queueCreateInfoCount > 0) {
        result =
-@@ -360,6 +364,8 @@ fail_mem_cache:
+@@ -355,6 +359,8 @@ fail_mem_cache:
  fail_vab_memory:
     mtl_release(dev->residency_set.handle);
     simple_mtx_destroy(&dev->residency_set.mutex);
@@ -48,7 +56,7 @@ index 8361e4f53dc63a913b17923ce1c85b4e445c6953..a7e752317e629beb401313bcb3b24122
  fail_compiler:
     kk_release_compiler(dev);
  fail_init:
-@@ -402,6 +408,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+@@ -398,6 +404,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     mtl_release(dev->residency_set.handle);
     simple_mtx_destroy(&dev->residency_set.mutex);
  
@@ -57,10 +65,10 @@ index 8361e4f53dc63a913b17923ce1c85b4e445c6953..a7e752317e629beb401313bcb3b24122
  
     vk_device_finish(&dev->vk);
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index cb6aa034525d6e73ca67adfb5751be8bdc6b04bd..d00c2a4d39777eabfbe2d846c47078661261c5a4 100644
+index 4fa8177125c638c3d79cc682e9fa303082bb52e8..1cc5ecb68b1cebcb9258676783ddea7a1061f2a6 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -94,6 +94,10 @@ struct kk_device {
+@@ -95,6 +95,10 @@ struct kk_device {
  
     struct kk_precompiled_cache precompiled_cache;
  
@@ -71,7 +79,7 @@ index cb6aa034525d6e73ca67adfb5751be8bdc6b04bd..d00c2a4d39777eabfbe2d846c4707866
     bool has_queue;
     struct kk_queue queue;
  
-@@ -119,6 +123,8 @@ VkResult kk_device_init_meta(struct kk_device *dev);
+@@ -117,6 +121,8 @@ VkResult kk_device_init_meta(struct kk_device *dev);
  void kk_device_finish_meta(struct kk_device *dev);
  VkResult kk_device_init_lib(struct kk_device *dev);
  void kk_device_finish_lib(struct kk_device *dev);
@@ -82,10 +90,10 @@ index cb6aa034525d6e73ca67adfb5751be8bdc6b04bd..d00c2a4d39777eabfbe2d846c4707866
                                                mtl_heap *heap);
 diff --git a/src/kosmickrisp/vulkan/kk_gpl.h b/src/kosmickrisp/vulkan/kk_gpl.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ffdd35f9b902675129f89b523e89eb18e4726d0
+index 0000000000000000000000000000000000000000..cbdb559b8c7b95dbd4d061a3719c8e3ea80d58b3
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/kk_gpl.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,124 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -156,7 +164,10 @@ index 0000000000000000000000000000000000000000..6ffdd35f9b902675129f89b523e89eb1
 +   bool sample_shading_enable;
 +   bool alpha_to_coverage_enable;
 +   bool alpha_to_one_enable;
-+   enum kk_fragment_depth_clamp_mode depth_clamp_mode;
++   bool depth_clamp_emulation;
++   bool dynamic_input_attachment_map;
++   uint8_t depth_input_att;
++   uint8_t stencil_input_att;
 +};
 +
 +static inline void
@@ -196,31 +207,38 @@ index 0000000000000000000000000000000000000000..6ffdd35f9b902675129f89b523e89eb1
 +    */
 +   key->depth_attachment_format = state->rp->depth_attachment_format;
 +   key->stencil_attachment_format = state->rp->stencil_attachment_format;
-+   key->depth_clamp_mode = kk_fragment_depth_clamp_mode(state);
++   key->depth_clamp_emulation =
++      kk_is_possible_both_depth_clip_clamp(state, true);
++   key->depth_input_att =
++      state->ial ? state->ial->depth_att : MESA_VK_ATTACHMENT_NO_INDEX;
++   key->stencil_input_att =
++      state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
++   key->dynamic_input_attachment_map =
++      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
 +}
 +
 +#endif /* KK_GPL_H */
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 37ee3d63009edb8bb3ad76699950e228d67d0ad0..09fcec3df77d8b2610d4c72299b3ed0efcecc99b 100644
+index 020544417a659544a65b6a84e42ce86a94c27c58..5f400d9889056e267f77c8309033b70234e5d888 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -143,6 +143,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .KHR_maintenance8 = true,
-       .KHR_maintenance9 = true,
-       .KHR_maintenance10 = true,
+@@ -154,6 +154,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+       .KHR_present_wait = true,
+       .KHR_present_wait2 = true,
+ #endif
 +      .KHR_pipeline_library = true,
        .KHR_robustness2 = true,
        .KHR_shader_fma = true,
        .KHR_shader_maximal_reconvergence = true,
-@@ -172,6 +173,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_dynamic_rendering_unused_attachments = true,
+@@ -182,6 +183,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+       .EXT_depth_clip_enable = true,
        .EXT_extended_dynamic_state3 = true,
        .EXT_external_memory_metal = true,
 +      .EXT_graphics_pipeline_library = true,
        .EXT_external_memory_host = true,
        .EXT_metal_objects = true,
        .EXT_hdr_metadata = true,
-@@ -321,6 +323,7 @@ kk_get_device_features(
+@@ -334,6 +336,7 @@ kk_get_device_features(
        .extendedDynamicState2 = true,
        .extendedDynamicState2LogicOp = false,
        .extendedDynamicState2PatchControlPoints = true,
@@ -228,7 +246,7 @@ index 37ee3d63009edb8bb3ad76699950e228d67d0ad0..09fcec3df77d8b2610d4c72299b3ed0e
        .inlineUniformBlock = true,
        .maintenance4 = true,
        .pipelineCreationCacheControl = true,
-@@ -767,7 +770,10 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -810,7 +813,10 @@ kk_get_device_properties(
        .minImportedHostPointerAlignment = os_page_size,
  
        /* VK_EXT_graphics_pipeline_library */
@@ -241,18 +259,18 @@ index 37ee3d63009edb8bb3ad76699950e228d67d0ad0..09fcec3df77d8b2610d4c72299b3ed0e
  
        /* VK_KHR_line_rasterization */
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7ea5419e0 100644
+index d0e96101aa93a99ff14e5380990c8a60b4d9cb40..73000ce089daccdfa65c9d8a56f652e08c646aff 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -12,6 +12,7 @@
- #include "kk_descriptor_set_layout.h"
+@@ -13,6 +13,7 @@
+ #include "kk_depth_clip.h"
  #include "kk_device.h"
  #include "kk_format.h"
 +#include "kk_gpl.h"
  #include "kk_nir_lower_vbo.h"
  #include "kk_physical_device.h"
  #include "kk_sampler.h"
-@@ -24,6 +25,7 @@
+@@ -26,6 +27,7 @@
  #include "nir_builtin_builder.h"
  #include "nir_control_flow.h"
  #include "nir_lower_blend.h"
@@ -260,7 +278,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
  #include "nir_xfb_info.h"
  
  #include "poly/cl/libpoly.h"
-@@ -97,22 +99,6 @@ kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
+@@ -92,22 +94,6 @@ kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
     NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_options);
  }
  
@@ -283,7 +301,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
  struct kk_vs_key {
     bool is_points;
     bool polygon_point_emulation;
-@@ -171,46 +157,6 @@ kk_populate_vs_key(struct kk_vs_key *key,
+@@ -166,60 +152,6 @@ kk_populate_vs_key(struct kk_vs_key *key,
     key->vi = *state->vi;
  }
  
@@ -295,7 +313,11 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
 -   uint16_t static_sample_mask;
 -   bool sample_shading_enable;
 -   bool has_depth;
--   enum kk_fragment_depth_clamp_mode depth_clamp_mode;
+-   bool has_stencil;
+-   bool dynamic_input_attachment_map;
+-   bool depth_clamp_emulation;
+-   uint8_t depth_input_att;
+-   uint8_t stencil_input_att;
 -};
 -
 -static void
@@ -324,16 +346,27 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
 -
 -   /* Depth writes are removed unless there's an actual attachment */
 -   key->has_depth = state->rp->depth_attachment_format != VK_FORMAT_UNDEFINED;
--   key->depth_clamp_mode = kk_fragment_depth_clamp_mode(state);
+-   key->depth_clamp_emulation = kk_is_possible_both_depth_clip_clamp(state, true);
+-   key->has_stencil =
+-      state->rp->stencil_attachment_format != VK_FORMAT_UNDEFINED;
+-
+-   /* Values that modify if a forced depth is present or not */
+-   key->depth_input_att =
+-      state->ial ? state->ial->depth_att : MESA_VK_ATTACHMENT_NO_INDEX;
+-   key->stencil_input_att =
+-      state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
+-   key->dynamic_input_attachment_map =
+-      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
 -}
 -
- static void
- kk_hash_graphics_state(struct vk_physical_device *device,
-                        const struct vk_graphics_pipeline_state *state,
-@@ -220,6 +166,16 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+ enum kk_feature_key {
+    KK_FEAT_CUSTOM_BORDER = BITFIELD_BIT(0),
+    KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
+@@ -251,6 +183,17 @@ kk_hash_graphics_state(struct vk_physical_device *device,
     struct mesa_blake3 blake3_ctx;
     _mesa_blake3_init(&blake3_ctx);
  
++   enum kk_feature_key feature_key = kk_make_feature_key(enabled_features);
 +   const bool complete = kk_graphics_state_is_complete(state);
 +   _mesa_blake3_update(&blake3_ctx, &complete, sizeof(complete));
 +
@@ -347,15 +380,25 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     if (stages & VK_SHADER_STAGE_VERTEX_BIT) {
        struct kk_vs_key key;
        kk_populate_vs_key(&key, state);
-@@ -235,6 +191,7 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+@@ -266,7 +209,7 @@ kk_hash_graphics_state(struct vk_physical_device *device,
                            sizeof(state->mv->view_mask));
     }
  
+-   enum kk_feature_key feature_key = kk_make_feature_key(enabled_features);
 +done:
-    _mesa_blake3_update(&blake3_ctx, &enabled_features->nullDescriptor,
-                        sizeof(enabled_features->nullDescriptor));
+    _mesa_blake3_update(&blake3_ctx, &feature_key, sizeof(feature_key));
  
-@@ -909,6 +866,9 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+    _mesa_blake3_final(&blake3_ctx, blake3_out);
+@@ -703,7 +646,7 @@ kk_fs_needs_forced_depth_write(const nir_shader *nir,
+    if (!has_depth_ia && !has_stencil_ia)
+       return false;
+ 
+-   if (has_static_depth_stencil_state(state)) {
++   if (kk_graphics_state_has_static_depth_stencil(state)) {
+       const struct vk_depth_stencil_state *ds = state->ds;
+ 
+       const bool writes_depth =
+@@ -881,6 +824,9 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
  {
     struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
  
@@ -365,7 +408,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     struct kk_pipeline_handles *pipe = &shader->pipeline;
  
     if (shader->info.stage == MESA_SHADER_COMPUTE) {
-@@ -1961,7 +1921,7 @@ gather_graphics_pipeline_create_info(
+@@ -1965,7 +1911,7 @@ gather_graphics_pipeline_create_info(
        info->vs.view_mask = state->mv->view_mask;
     }
  
@@ -374,7 +417,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     if (info->vs.has_ds)
        kk_gather_ds_info(state->ds, has_depth, has_stencil, info);
  
-@@ -2298,12 +2258,62 @@ kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
+@@ -2186,12 +2132,62 @@ destroy_vertex:
  }
  
  static VkResult
@@ -443,7 +486,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
  {
     VkResult result = VK_SUCCESS;
     struct kk_device *dev = container_of(device, struct kk_device, vk);
-@@ -2388,8 +2398,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2279,8 +2275,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
           NIR_PASS(_, nir, nir_io_add_intrinsic_xfb_info);
     }
  
@@ -454,7 +497,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
      * fragment. */
     uint32_t total_shaders = shader_count;
     if (state && infos[shader_count - 1u].stage != MESA_SHADER_FRAGMENT) {
-@@ -2618,10 +2628,9 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2511,10 +2507,9 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
               sizeof(pre_gs->msl_data[MESA_SHADER_COMPUTE]));
     }
  
@@ -468,7 +511,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
      */
     if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
        struct kk_shader *s = shaders[0];
-@@ -2666,6 +2675,283 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2559,6 +2554,283 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
     return result;
  }
  
@@ -752,7 +795,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
  static void
  kk_msl_data_serialize(const struct msl_compile_data *data, struct blob *blob)
  {
-@@ -2691,6 +2977,15 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+@@ -2584,6 +2856,15 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
     struct kk_shader *shader = container_of(vk_shader, struct kk_shader, vk);
  
     blob_write_bytes(blob, &shader->info, sizeof(shader->info));
@@ -768,7 +811,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     kk_msl_serialize(shader, shader->info.stage, blob);
     if (shader->info.stage == MESA_SHADER_VERTEX) {
        u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
-@@ -2759,12 +3054,39 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2652,12 +2933,39 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
     if (shader == NULL)
        return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
  
@@ -811,7 +854,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     if (shader->info.stage == MESA_SHADER_VERTEX) {
        u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
           result = kk_msl_deserialize(blob, stage, shader);
-@@ -2856,6 +3178,21 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -2749,6 +3057,21 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     cmd->state.gfx.pipeline_sample_count = shader->info.vs.sample_count;
  }
  
@@ -833,7 +876,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
  static void
  kk_cmd_bind_shaders(struct vk_command_buffer *cmd_buffer, uint32_t stage_count,
                      const mesa_shader_stage *stages,
-@@ -2927,9 +3264,12 @@ const struct vk_device_shader_ops kk_device_shader_ops = {
+@@ -2820,9 +3143,12 @@ const struct vk_device_shader_ops kk_device_shader_ops = {
     .get_spirv_options = kk_get_spirv_options,
     .preprocess_nir = kk_preprocess_nir,
     .hash_state = kk_hash_graphics_state,
@@ -850,7 +893,7 @@ index 30f3e79e3ed19f91608d9813eaa8625a2af45867..f64d59bfe1a3a13987cb5267b57384a7
     .cmd_set_dynamic_graphics_state = vk_cmd_set_dynamic_graphics_state,
     .cmd_bind_shaders = kk_cmd_bind_shaders,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index c3db6c67894eced6b1ac299b77006f39d03624e2..7e187015d14c1cc66ca824f4685ebcde07599ca8 100644
+index 169a0c4ab601ba35b24d0965fc187572aecd516f..68a36ff66666c7330bbafa47ded45cecde184ab7 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
 @@ -14,6 +14,7 @@
@@ -861,7 +904,7 @@ index c3db6c67894eced6b1ac299b77006f39d03624e2..7e187015d14c1cc66ca824f4685ebcde
  
  #include "vk_shader.h"
  
-@@ -58,6 +59,7 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
+@@ -56,6 +57,7 @@ kk_tess_info_merge(struct kk_tess_info a, struct kk_tess_info b)
  struct kk_shader_info {
     mesa_shader_stage stage;
     bool uses_per_draw_data;
@@ -869,9 +912,9 @@ index c3db6c67894eced6b1ac299b77006f39d03624e2..7e187015d14c1cc66ca824f4685ebcde
  
     /* Required for fragment shader cull distance discards. */
     uint8_t num_cull_distances;
-@@ -165,6 +167,8 @@ struct kk_shader {
-    /* struct kk_attachment_variant, owned by this shader. */
-    struct util_dynarray attachment_variants;
+@@ -152,6 +154,8 @@ struct kk_shader {
+ 
+    struct kk_pipeline_handles pipeline;
     struct kk_shader_info info;
 +   struct vk_pipeline_robustness_state deferred_robustness;
 +   struct blob deferred_nir;
@@ -879,7 +922,7 @@ index c3db6c67894eced6b1ac299b77006f39d03624e2..7e187015d14c1cc66ca824f4685ebcde
     struct msl_compile_data transform_feedback_pre_gs_msl;
     struct msl_compile_data geometry_main_msl;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 100493cf8f178ca73da9e7e1a57bd4077bb17ad1..4beaefd360be24573eca96462ce7f282af267530 100644
+index 5809434b82c87f21cd1203c3e6ab153d4a9591f1..3ac262321b76eba5cbec6f89a4ac958d0e8db2f1 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -81,6 +81,7 @@ kk_files = files(
@@ -890,7 +933,7 @@ index 100493cf8f178ca73da9e7e1a57bd4077bb17ad1..4beaefd360be24573eca96462ce7f282
    'kk_image_layout.h',
    'kk_image_layout.c',
    'kk_image_view.h',
-@@ -284,6 +285,16 @@ if with_tests
+@@ -271,6 +272,16 @@ if with_tests
      ),
      suite : ['kosmickrisp'],
    )
@@ -1082,10 +1125,10 @@ index 0000000000000000000000000000000000000000..c99a9547cd68774ecd33f577d83499cb
 +   return 0;
 +}
 diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
-index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48490cc526 100644
+index d134e226736d6d79d7f7861c41ee048c10224800..da04ad98cbee827850e28082b300b201f09003d0 100644
 --- a/src/vulkan/runtime/vk_pipeline.c
 +++ b/src/vulkan/runtime/vk_pipeline.c
-@@ -1143,6 +1143,9 @@ struct vk_graphics_pipeline {
+@@ -1129,6 +1129,9 @@ struct vk_graphics_pipeline {
  
     uint32_t stage_count;
     struct vk_pipeline_stage stages[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
@@ -1095,7 +1138,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
  };
  
  static void
-@@ -1153,6 +1156,13 @@ vk_graphics_pipeline_destroy(struct vk_device *device,
+@@ -1139,6 +1142,13 @@ vk_graphics_pipeline_destroy(struct vk_device *device,
     struct vk_graphics_pipeline *gfx_pipeline =
        container_of(pipeline, struct vk_graphics_pipeline, base);
  
@@ -1109,7 +1152,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
     for (uint32_t i = 0; i < gfx_pipeline->stage_count; i++)
        vk_pipeline_stage_finish(device, &gfx_pipeline->stages[i]);
  
-@@ -1239,6 +1249,12 @@ vk_graphics_pipeline_cmd_bind(struct vk_command_buffer *cmd_buffer,
+@@ -1225,6 +1235,12 @@ vk_graphics_pipeline_cmd_bind(struct vk_command_buffer *cmd_buffer,
     }
     ops->cmd_bind_shaders(cmd_buffer, stage_count, stages, shaders);
  
@@ -1122,7 +1165,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
     if (gfx_pipeline != NULL) {
        cmd_buffer->pipeline_shader_stages |= vk_stages;
        ops->cmd_set_dynamic_graphics_state(cmd_buffer,
-@@ -1307,6 +1323,7 @@ struct vk_graphics_pipeline_compile_info {
+@@ -1308,6 +1324,7 @@ struct vk_graphics_pipeline_compile_info {
  
     bool retain_precomp;
     bool optimize;
@@ -1130,7 +1173,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
  
     uint32_t part_count;
     uint32_t partition[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES + 1];
-@@ -1509,6 +1526,15 @@ vk_get_graphics_pipeline_compile_info(struct vk_graphics_pipeline_compile_info *
+@@ -1510,6 +1527,15 @@ vk_get_graphics_pipeline_compile_info(struct vk_graphics_pipeline_compile_info *
        (libs_info == NULL ||
         (pipeline_flags & VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT));
  
@@ -1146,7 +1189,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
     /* Partition the shaders. Whenever pipelines are used,
      * vertex/geometry/fragment stages are always specified together, so should
      * always be linked. That doesn't break the fast link since the relevant
-@@ -1570,6 +1596,10 @@ vk_get_graphics_pipeline_compile_info(struct vk_graphics_pipeline_compile_info *
+@@ -1571,6 +1597,10 @@ vk_get_graphics_pipeline_compile_info(struct vk_graphics_pipeline_compile_info *
  
        _mesa_blake3_init(&blake3_ctx);
  
@@ -1157,7 +1200,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
        for (uint32_t i = info->partition[p]; i < info->partition[p + 1]; i++) {
           const struct vk_pipeline_stage *stage = &info->stages[i];
  
-@@ -1814,6 +1844,8 @@ vk_graphics_pipeline_compile_shaders(struct vk_device *device,
+@@ -1815,6 +1845,8 @@ vk_graphics_pipeline_compile_shaders(struct vk_device *device,
  
           infos[i] = (struct vk_shader_compile_info) {
              .stage = stage->stage,
@@ -1166,7 +1209,7 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
              .flags = shader_flags,
              .next_stage_mask = next_stage,
              .nir = nir,
-@@ -2154,6 +2186,19 @@ vk_create_graphics_pipeline(struct vk_device *device,
+@@ -2155,6 +2187,19 @@ vk_create_graphics_pipeline(struct vk_device *device,
           goto fail_stages;
     }
  
@@ -1187,10 +1230,10 @@ index 4c06e7db9067394192dd44f554a95f1c161e0855..6b51eb64d5c29ae461a4011c86024d48
     pipeline->set_layout_count = compile_info.set_layout_count;
     for (uint32_t i = 0; i < compile_info.set_layout_count; i++) {
 diff --git a/src/vulkan/runtime/vk_shader.h b/src/vulkan/runtime/vk_shader.h
-index 4e0d4dc84f3ec43554154874eb6802de92fc9141..688f28beb37afce6fef33a04b8468d374d4e98c6 100644
+index bdf576810871aa433f506fca8a825dec1e2ed98d..b931633ef7252b3a82641084d1af2c9be857a70e 100644
 --- a/src/vulkan/runtime/vk_shader.h
 +++ b/src/vulkan/runtime/vk_shader.h
-@@ -76,6 +76,8 @@ int vk_shader_cmp_rt_stages(mesa_shader_stage a, mesa_shader_stage b);
+@@ -77,6 +77,8 @@ int vk_shader_cmp_rt_stages(mesa_shader_stage a, mesa_shader_stage b);
  
  struct vk_shader_compile_info {
     mesa_shader_stage stage;
@@ -1199,7 +1242,7 @@ index 4e0d4dc84f3ec43554154874eb6802de92fc9141..688f28beb37afce6fef33a04b8468d37
     VkShaderCreateFlagsEXT flags;
     /* RT flags only includes :
      *    - VK_PIPELINE_CREATE_2_RAY_TRACING_SKIP_BUILT_IN_PRIMITIVES_BIT_KHR
-@@ -302,6 +304,39 @@ struct vk_device_shader_ops {
+@@ -303,6 +305,39 @@ struct vk_device_shader_ops {
                         const VkAllocationCallbacks* pAllocator,
                         struct vk_shader **shaders_out);
  

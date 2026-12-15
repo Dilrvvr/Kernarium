@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:55:11 +0900
+Subject: [PATCH] media: give an RGBA half-float image one plane of 8 bytes a
+ pixel
+
+isPossiblyYUV() counted RGBA_FP16 as YUV, so locking such a buffer asked
+for a YCbCr layout first. The mapper answers that without a plane and
+the buffer was then locked again, so an image reader held two locks and
+released one, and the plane it reported had a pixel stride of 1 and a
+row stride in pixels.
+
+Lock the buffer once, as the other RGBA formats are locked, and report
+one plane with a pixel stride of 8, a row stride in bytes and a length
+of the whole image. Image.getFormat() now answers RGBA_FP16 for such an
+image and no longer YUV_420_888. No other format changes.
+
+A buffer with no pixel, rows wider than its stride, or a length that
+does not fit an int has no such plane. It is refused before it is
+locked, because a reader or writer that gets no planes does not unlock.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ core/jni/android_media_Utils.cpp | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/core/jni/android_media_Utils.cpp b/core/jni/android_media_Utils.cpp
+index 8f7907fbaaec08011d770bdd13843758d48739ce..3b56cf523920d4c07940383e676a5d17c840ef1d 100644
+--- a/core/jni/android_media_Utils.cpp
++++ b/core/jni/android_media_Utils.cpp
+@@ -73,6 +73,13 @@ int32_t applyFormatOverrides(int32_t imageFormat, int32_t containerFormat) {
+     return containerFormat;
+ }
+ 
++// Whether an RGBA half-float buffer has a plane to describe: at least one pixel, rows no wider than
++// the stride, and a length that fits an int, which then holds the row stride in bytes too. The
++// division bounds the rows before anything is multiplied.
++static bool rgbaF16PlaneFits(uint32_t width, uint32_t height, uint32_t stride) {
++    return width != 0 && height != 0 && stride >= width && height <= INT32_MAX / 8u / stride;
++}
++
+ bool isFormatOpaque(int format) {
+     // This is the only opaque format exposed in the ImageFormat public API.
+     // Note that we do support CPU access for HAL_PIXEL_FORMAT_RAW_OPAQUE
+@@ -99,6 +106,7 @@ bool isPossiblyYUV(PixelFormat format) {
+         case HAL_PIXEL_FORMAT_YCBCR_P010:
+         case static_cast<int>(AidlPixelFormat::YCBCR_P210):
+         case HAL_PIXEL_FORMAT_RGBA_1010102:
++        case HAL_PIXEL_FORMAT_RGBA_FP16:
+             return false;
+ 
+         case HAL_PIXEL_FORMAT_YV12:
+@@ -525,6 +533,22 @@ status_t getLockedImageInfo(LockedImage* buffer, int idx,
+             pStride = bytesPerPixel;
+             rStride = buffer->stride * 4;
+             break;
++        case HAL_PIXEL_FORMAT_RGBA_FP16:
++            // Single plane, 64bpp.
++            bytesPerPixel = 8;
++            LOG_ALWAYS_FATAL_IF(idx != 0, "Wrong index: %d", idx);
++            // lockImageFromBuffer refuses these before it locks. ImageWriter goes on after a
++            // failed lock, so the zeroed image it passes then must not get a plane either.
++            if (!rgbaF16PlaneFits(buffer->width, buffer->height, buffer->stride)) {
++                ALOGE("RGBA_FP16: no plane for %ux%u at a stride of %u", buffer->width,
++                      buffer->height, buffer->stride);
++                return BAD_VALUE;
++            }
++            pData = buffer->data;
++            dataSize = buffer->stride * buffer->height * bytesPerPixel;
++            pStride = bytesPerPixel;
++            rStride = buffer->stride * 8;
++            break;
+         case HAL_PIXEL_FORMAT_RGB_565:
+             // Single plane, 16bpp.
+             bytesPerPixel = 2;
+@@ -742,6 +766,14 @@ status_t lockImageFromBuffer(sp<GraphicBuffer> buffer, uint32_t inUsage,
+         closeFence(fenceFd);
+         return BAD_VALUE;
+     }
++    // Refused before any lock: a caller that gets no plane does not unlock.
++    if (buffer->getPixelFormat() == HAL_PIXEL_FORMAT_RGBA_FP16 &&
++            !rgbaF16PlaneFits(buffer->getWidth(), buffer->getHeight(), buffer->getStride())) {
++        ALOGE("RGBA_FP16: no plane for %ux%u at a stride of %u", buffer->getWidth(),
++                buffer->getHeight(), buffer->getStride());
++        closeFence(fenceFd);
++        return BAD_VALUE;
++    }
+ 
+     void* pData = NULL;
+     android_ycbcr ycbcr = android_ycbcr();

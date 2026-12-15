@@ -15,6 +15,7 @@ Layout inside a slot:
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 

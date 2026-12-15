@@ -42,9 +42,14 @@ from patch_series import SeriesError, git  # noqa: E402
 
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 # The pinned upstream source a line's series apply to.
-IDENTITY = ("UML_KERNEL_RELEASE_VERSION", "UML_KERNEL_UPSTREAM_REPOSITORY",
-            "UML_KERNEL_UPSTREAM_BRANCH", "UML_KERNEL_UPSTREAM_COMMIT",
-            "UML_KERNEL_UPSTREAM_TREE", "UML_KERNEL_BASE_REF")
+IDENTITY = (
+    "UML_KERNEL_RELEASE_VERSION",
+    "UML_KERNEL_UPSTREAM_REPOSITORY",
+    "UML_KERNEL_UPSTREAM_BRANCH",
+    "UML_KERNEL_UPSTREAM_COMMIT",
+    "UML_KERNEL_UPSTREAM_TREE",
+    "UML_KERNEL_BASE_REF",
+)
 
 
 @dataclass(frozen=True)
@@ -106,8 +111,9 @@ def _read_line(metadata: Path) -> tuple[dict[str, str], tuple[Layer, ...]]:
     return values, tuple(layers)
 
 
-def _inherited_identity(metadata: Path, values: dict[str, str],
-                        layers: tuple[Layer, ...]) -> dict[str, str]:
+def _inherited_identity(
+    metadata: Path, values: dict[str, str], layers: tuple[Layer, ...]
+) -> dict[str, str]:
     """Return the upstream identity an overlay takes from the line it extends."""
     inherited = [layer for layer in layers if not layer.owned]
     if not inherited:
@@ -120,7 +126,8 @@ def _inherited_identity(metadata: Path, values: dict[str, str],
         raise SeriesError(f"{metadata}: an overlay of {parent} restates {', '.join(restated)}")
     parent_values, parent_layers = _read_line(parent)
     if [(layer.relative, layer.branch) for layer in parent_layers] != [
-            (layer.relative, layer.branch) for layer in inherited]:
+        (layer.relative, layer.branch) for layer in inherited
+    ]:
         raise SeriesError(f"{metadata}: the inherited series are not the series of {parent}")
     return {key: parent_values[key] for key in IDENTITY if key in parent_values}
 
@@ -145,31 +152,45 @@ def provenance(line: Line) -> tuple[int, str]:
 
 def line_tree(line: Line, repository: Path) -> str:
     return patch_series.series_tree(
-        repository, line.base, [layer.directory for layer in line.layers])
+        repository, line.base, [layer.directory for layer in line.layers]
+    )
 
 
 def _branch_commit(repository: Path, branch: str) -> str | None:
-    result = git(repository, "rev-parse", "--verify", "--quiet",
-                 f"refs/heads/{branch}^{{commit}}", check=False).strip()
+    result = git(
+        repository,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"refs/heads/{branch}^{{commit}}",
+        check=False,
+    ).strip()
     return result or None
 
 
 def _is_ancestor(repository: Path, ancestor: str, descendant: str) -> bool:
-    return subprocess.run(
-        ["git", "-C", str(repository), "merge-base", "--is-ancestor", ancestor, descendant],
-        check=False,
-    ).returncode == 0
+    return (
+        subprocess.run(
+            ["git", "-C", str(repository), "merge-base", "--is-ancestor", ancestor, descendant],
+            check=False,
+        ).returncode
+        == 0
+    )
 
 
 def configure_replay(repository: Path) -> None:
     """Remember conflict resolutions and carry layer branches through rebases."""
-    for key, value in (("rerere.enabled", "true"), ("rerere.autoupdate", "true"),
-                       ("rebase.updateRefs", "true")):
+    for key, value in (
+        ("rerere.enabled", "true"),
+        ("rerere.autoupdate", "true"),
+        ("rebase.updateRefs", "true"),
+    ):
         git(repository, "config", "--local", key, value)
 
 
-def replay(line: Line, repository: Path, *, after: str | None = None,
-           detached: bool = False) -> str:
+def replay(
+    line: Line, repository: Path, *, after: str | None = None, detached: bool = False
+) -> str:
     """Apply the line's series onto the checkout's HEAD.
 
     Without ``after`` the checkout must sit at the upstream base and every
@@ -184,7 +205,7 @@ def replay(line: Line, repository: Path, *, after: str | None = None,
         names = [layer.branch for layer in layers]
         if after not in names:
             raise SeriesError(f"{after} does not end a series of this line")
-        layers = layers[names.index(after) + 1:]
+        layers = layers[names.index(after) + 1 :]
     for index, layer in enumerate(layers):
         patch_series.apply_series(repository, [layer.directory])
         if index != len(layers) - 1 and not detached:
@@ -198,8 +219,7 @@ def replay(line: Line, repository: Path, *, after: str | None = None,
 def _boundaries(line: Line, repository: Path, tip: str) -> list[str]:
     """Return the commit that ends each series, counting back from ``tip``."""
     counts = [len(series.names) for series in check(line)]
-    commits = git(repository, "rev-list", "--reverse",
-                  f"{line.base}..{tip}").split()
+    commits = git(repository, "rev-list", "--reverse", f"{line.base}..{tip}").split()
     if len(commits) != sum(counts):
         raise SeriesError(f"{tip} has {len(commits)} commits; the series have {sum(counts)}")
     boundaries: list[str] = []
@@ -210,8 +230,9 @@ def _boundaries(line: Line, repository: Path, tip: str) -> list[str]:
     return boundaries
 
 
-def verify_branch(line: Line, repository: Path, tip: str, *,
-                  detached: bool = False, mark: bool = False) -> None:
+def verify_branch(
+    line: Line, repository: Path, tip: str, *, detached: bool = False, mark: bool = False
+) -> None:
     """Prove that ``tip`` is exactly the line's series replayed on its base.
 
     Series branches that exist must end their series too, unless ``detached``
@@ -234,7 +255,8 @@ def verify_branch(line: Line, repository: Path, tip: str, *,
             patch_series.export_series(repository, start, end, layer.directory, check=True)
         else:
             expected = patch_series.series_tree(
-                repository, line.base, [item.directory for item in line.layers[:index + 1]])
+                repository, line.base, [item.directory for item in line.layers[: index + 1]]
+            )
             if patch_series.tree_of(repository, end) != expected:
                 raise SeriesError(f"{tip} does not reproduce {layer.relative}")
         if layer is not line.layers[-1] and not detached:
@@ -249,8 +271,11 @@ def verify_branch(line: Line, repository: Path, tip: str, *,
 def _write_final_tree(line: Line, tree: str) -> None:
     text = line.metadata.read_text(encoding="utf-8")
     updated = replace_assignment(
-        text, "UML_KERNEL_FINAL_TREE", f"'{tree}'",
-        lambda message: SeriesError(f"{line.metadata}: {message}"))
+        text,
+        "UML_KERNEL_FINAL_TREE",
+        f"'{tree}'",
+        lambda message: SeriesError(f"{line.metadata}: {message}"),
+    )
     line.metadata.write_text(updated, encoding="utf-8")
 
 
@@ -263,11 +288,13 @@ def regenerate(line: Line, repository: Path) -> str:
         if not start:
             raise SeriesError(f"branch {inherited[-1].branch} is missing")
         expected = patch_series.series_tree(
-            repository, line.base, [layer.directory for layer in inherited])
+            repository, line.base, [layer.directory for layer in inherited]
+        )
         if patch_series.tree_of(repository, start) != expected:
             raise SeriesError(
                 f"branch {inherited[-1].branch} no longer matches its checked-in series; "
-                "run refresh first")
+                "run refresh first"
+            )
     tree = ""
     for layer in line.owned:
         end = _branch_commit(repository, layer.branch)
@@ -301,13 +328,17 @@ def refresh(line: Line, repository: Path) -> str:
         # A lower topic was amended in this checkout and the parent branch
         # moved without the owned commits; its reflog still records where
         # they left it.
-        old_parent = git(repository, "merge-base", "--fork-point", parent.branch,
-                         tip, check=False).strip()
+        old_parent = git(
+            repository, "merge-base", "--fork-point", parent.branch, tip, check=False
+        ).strip()
         if not old_parent:
-            raise SeriesError(f"cannot tell where {line.tip_branch} left {parent.branch}; "
-                              f"rebase it onto {parent.branch} and run regenerate")
+            raise SeriesError(
+                f"cannot tell where {line.tip_branch} left {parent.branch}; "
+                f"rebase it onto {parent.branch} and run regenerate"
+            )
     expected = patch_series.series_tree(
-        repository, line.base, [layer.directory for layer in line.inherited])
+        repository, line.base, [layer.directory for layer in line.inherited]
+    )
     if patch_series.tree_of(repository, old_parent) != expected:
         git(repository, "checkout", "--quiet", "--detach", line.base)
         for layer in line.inherited:
@@ -317,14 +348,24 @@ def refresh(line: Line, repository: Path) -> str:
     git(repository, "checkout", "--quiet", line.tip_branch)
     if new_parent != old_parent:
         result = subprocess.run(
-            ["git", "-C", str(repository), *patch_series.GIT_OPTIONS,
-             "rebase", "--onto", new_parent, old_parent, line.tip_branch],
+            [
+                "git",
+                "-C",
+                str(repository),
+                *patch_series.GIT_OPTIONS,
+                "rebase",
+                "--onto",
+                new_parent,
+                old_parent,
+                line.tip_branch,
+            ],
             env=patch_series.isolated_environment(),
             check=False,
         )
         if result.returncode != 0:
-            raise SeriesError("rebase stopped on a conflict; resolve it, continue the "
-                              "rebase, and run regenerate")
+            raise SeriesError(
+                "rebase stopped on a conflict; resolve it, continue the rebase, and run regenerate"
+            )
     return patch_series.tree_of(repository, line.tip_branch)
 
 
@@ -339,11 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         if name == "replay":
             command.add_argument("--after", help="series branch the checkout already ends")
         if name in ("replay", "verify-branch"):
-            command.add_argument("--detached", action="store_true",
-                                 help="neither create nor check series branches")
+            command.add_argument(
+                "--detached", action="store_true", help="neither create nor check series branches"
+            )
         if name == "verify-branch":
-            command.add_argument("--mark", action="store_true",
-                                 help="create missing series branches once verified")
+            command.add_argument(
+                "--mark", action="store_true", help="create missing series branches once verified"
+            )
             command.add_argument("--tip", required=True)
     arguments = parser.parse_args(argv)
     try:
@@ -356,11 +399,17 @@ def main(argv: list[str] | None = None) -> int:
             if tree != line.final_tree:
                 raise SeriesError(f"series produce {tree}, expected {line.final_tree}")
         elif arguments.command == "replay":
-            print(replay(line, arguments.source, after=arguments.after,
-                         detached=arguments.detached))
+            print(
+                replay(line, arguments.source, after=arguments.after, detached=arguments.detached)
+            )
         elif arguments.command == "verify-branch":
-            verify_branch(line, arguments.source, arguments.tip,
-                          detached=arguments.detached, mark=arguments.mark)
+            verify_branch(
+                line,
+                arguments.source,
+                arguments.tip,
+                detached=arguments.detached,
+                mark=arguments.mark,
+            )
         elif arguments.command == "regenerate":
             print(regenerate(line, arguments.source))
         elif arguments.command == "refresh":

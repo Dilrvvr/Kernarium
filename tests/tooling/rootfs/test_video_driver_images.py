@@ -25,7 +25,7 @@ class VideoDriverImageTests(unittest.TestCase):
     ) -> None:
         producer = text(ROOTFS / "producer.sh")
         start = producer.index("producer_install_uml_va_driver()")
-        helper = producer[start:producer.index("producer_stage()", start)]
+        helper = producer[start : producer.index("producer_stage()", start)]
         build = helper.index("cmake --build")
         unit = helper.index("uml_va_v4l2_tests")
         selftest = helper.index("tests/probe_selftest.sh")
@@ -53,9 +53,7 @@ class VideoDriverImageTests(unittest.TestCase):
             "DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/chromium.d)",
             cmake,
         )
-        self.assertIn(
-            "DESTINATION ${CMAKE_INSTALL_LIBDIR}/dri)", cmake
-        )
+        self.assertIn("DESTINATION ${CMAKE_INSTALL_LIBDIR}/dri)", cmake)
 
     def test_the_gbm_module_installs_where_libgbm_looks_for_backends(self) -> None:
         cmake = text(VIDEO / "CMakeLists.txt")
@@ -70,15 +68,14 @@ class VideoDriverImageTests(unittest.TestCase):
     ) -> None:
         script = text(ROOTFS / "starter/build-all.sh")
         start = script.index("configure_plasma_user()")
-        body = script[start:script.index("build_debian_plasma()", start)]
+        body = script[start : script.index("build_debian_plasma()", start)]
         chromium = body.index("chromium")
         helper = body.index(
-            'producer_install_uml_va_driver "$root" '
-            '"$SCRIPT_DIR/../../video/va-v4l2"'
+            'producer_install_uml_va_driver "$root" "$SCRIPT_DIR/../../video/va-v4l2"'
         )
         self.assertLess(chromium, helper)
         # The helper runs apt and the driver's tests, which need /proc.
-        plasma = script[script.index("build_debian_plasma()"):]
+        plasma = script[script.index("build_debian_plasma()") :]
         self.assertLess(
             plasma.index('mount_chroot_proc "$root"'),
             plasma.index('configure_plasma_user "$root"'),
@@ -90,8 +87,7 @@ class VideoDriverImageTests(unittest.TestCase):
         packages = script.index("apt-get install -y --no-install-recommends")
         chromium = script.index(" chromium", packages)
         helper = script.index(
-            'producer_install_uml_va_driver "$root" '
-            '"$SCRIPT_DIR/../../video/va-v4l2"'
+            'producer_install_uml_va_driver "$root" "$SCRIPT_DIR/../../video/va-v4l2"'
         )
         audit = script.index("verify-elf.py")
         self.assertLess(chromium, helper)

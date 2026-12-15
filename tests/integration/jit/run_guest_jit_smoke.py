@@ -3,6 +3,7 @@
 """Boot one Darwin UML engine and validate its lightweight guest contract."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -37,6 +38,8 @@ HWCAP_ATOMICS = 1 << 8
 HWCAP_FPHP = 1 << 9
 HWCAP_ASIMDHP = 1 << 10
 HWCAP_CPUID = 1 << 11
+HWCAP_PACA = 1 << 30
+HWCAP_PACG = 1 << 31
 HWCAP_ASIMDRDM = 1 << 12
 HWCAP_JSCVT = 1 << 13
 HWCAP_FCMA = 1 << 14
@@ -69,6 +72,7 @@ HWCAP2_SME2 = 1 << 37
 HWCAP2_SME_I16I32 = 1 << 39
 HWCAP2_SME_BI32I32 = 1 << 40
 HWCAP2_MOPS = 1 << 43
+HWCAP2_HBC = 1 << 44
 OPTIONAL_HWCAPS = (
     ("hw.optional.arm.FEAT_AES", HWCAP_AES, "aes"),
     ("hw.optional.arm.FEAT_PMULL", HWCAP_PMULL, "pmull"),
@@ -110,8 +114,7 @@ OPTIONAL_HWCAPS2 = (
     # implements_afp(): FEAT_AFP and every host feature whose instructions
     # would otherwise take a software model without FIZ, AH and NEP.
     (AFP_HOST_FEATURES, HWCAP2_AFP, "afp"),
-    (AFP_HOST_FEATURES + ("hw.optional.arm.FEAT_RPRES",), HWCAP2_RPRES,
-     "rpres"),
+    (AFP_HOST_FEATURES + ("hw.optional.arm.FEAT_RPRES",), HWCAP2_RPRES, "rpres"),
 )
 # arm64 Linux 6.18's name for every AT_HWCAP and AT_HWCAP2 bit, indexed by
 # bit: its hwcap_str table in arch/arm64/kernel/cpuinfo.c, which the guest
@@ -119,28 +122,123 @@ OPTIONAL_HWCAPS2 = (
 # auxiliary vector holds, so an engine that advertises a further feature
 # needs no change here; a bit arm64 Linux has no name for fails the smoke.
 HWCAP_NAMES = (
-    "fp", "asimd", "evtstrm", "aes", "pmull", "sha1", "sha2", "crc32",
-    "atomics", "fphp", "asimdhp", "cpuid", "asimdrdm", "jscvt", "fcma",
-    "lrcpc", "dcpop", "sha3", "sm3", "sm4", "asimddp", "sha512", "sve",
-    "asimdfhm", "dit", "uscat", "ilrcpc", "flagm", "ssbs", "sb", "paca",
-    "pacg", "gcs", "cmpbr", "fprcvt", "f8mm8", "f8mm4", "svef16mm",
-    "sveeltperm", "sveaes2", "svebfscale", "sve2p2", "sme2p2",
-    "smesbitperm", "smeaes", "smesfexpa", "smestmop", "smesmop4",
+    "fp",
+    "asimd",
+    "evtstrm",
+    "aes",
+    "pmull",
+    "sha1",
+    "sha2",
+    "crc32",
+    "atomics",
+    "fphp",
+    "asimdhp",
+    "cpuid",
+    "asimdrdm",
+    "jscvt",
+    "fcma",
+    "lrcpc",
+    "dcpop",
+    "sha3",
+    "sm3",
+    "sm4",
+    "asimddp",
+    "sha512",
+    "sve",
+    "asimdfhm",
+    "dit",
+    "uscat",
+    "ilrcpc",
+    "flagm",
+    "ssbs",
+    "sb",
+    "paca",
+    "pacg",
+    "gcs",
+    "cmpbr",
+    "fprcvt",
+    "f8mm8",
+    "f8mm4",
+    "svef16mm",
+    "sveeltperm",
+    "sveaes2",
+    "svebfscale",
+    "sve2p2",
+    "sme2p2",
+    "smesbitperm",
+    "smeaes",
+    "smesfexpa",
+    "smestmop",
+    "smesmop4",
 )
 HWCAP2_NAMES = (
-    "dcpodp", "sve2", "sveaes", "svepmull", "svebitperm", "svesha3",
-    "svesm4", "flagm2", "frint", "svei8mm", "svef32mm", "svef64mm",
-    "svebf16", "i8mm", "bf16", "dgh", "rng", "bti", "mte", "ecv", "afp",
-    "rpres", "mte3", "sme", "smei16i64", "smef64f64", "smei8i32",
-    "smef16f32", "smeb16f32", "smef32f32", "smefa64", "wfxt", "ebf16",
-    "sveebf16", "cssc", "rprfm", "sve2p1", "sme2", "sme2p1", "smei16i32",
-    "smebi32i32", "smeb16b16", "smef16f16", "mops", "hbc", "sveb16b16",
-    "lrcpc3", "lse128", "fpmr", "lut", "faminmax", "f8cvt", "f8fma",
-    "f8dp4", "f8dp2", "f8e4m3", "f8e5m2", "smelutv2", "smef8f16",
-    "smef8f32", "smesf8fma", "smesf8dp4", "smesf8dp2", "poe",
+    "dcpodp",
+    "sve2",
+    "sveaes",
+    "svepmull",
+    "svebitperm",
+    "svesha3",
+    "svesm4",
+    "flagm2",
+    "frint",
+    "svei8mm",
+    "svef32mm",
+    "svef64mm",
+    "svebf16",
+    "i8mm",
+    "bf16",
+    "dgh",
+    "rng",
+    "bti",
+    "mte",
+    "ecv",
+    "afp",
+    "rpres",
+    "mte3",
+    "sme",
+    "smei16i64",
+    "smef64f64",
+    "smei8i32",
+    "smef16f32",
+    "smeb16f32",
+    "smef32f32",
+    "smefa64",
+    "wfxt",
+    "ebf16",
+    "sveebf16",
+    "cssc",
+    "rprfm",
+    "sve2p1",
+    "sme2",
+    "sme2p1",
+    "smei16i32",
+    "smebi32i32",
+    "smeb16b16",
+    "smef16f16",
+    "mops",
+    "hbc",
+    "sveb16b16",
+    "lrcpc3",
+    "lse128",
+    "fpmr",
+    "lut",
+    "faminmax",
+    "f8cvt",
+    "f8fma",
+    "f8dp4",
+    "f8dp2",
+    "f8e4m3",
+    "f8e5m2",
+    "smelutv2",
+    "smef8f16",
+    "smef8f32",
+    "smesf8fma",
+    "smesf8dp4",
+    "smesf8dp2",
+    "poe",
 )
 # Advertised on every host.
-REQUIRED_HWCAPS2 = HWCAP2_CSSC | HWCAP2_MOPS
+REQUIRED_HWCAPS2 = HWCAP2_CSSC | HWCAP2_MOPS | HWCAP2_HBC
 # The virtual CPU's SME profile (darwin/cpu/arm64/sme_profile.hpp and the
 # ID_AA64SMFR0_EL1 it reports): SME with its base widths, F64F64 and I16I64
 # on a host that has those three, and SME2 with I16I32 and BI32I32 where
@@ -155,8 +253,13 @@ SME_HOST_FEATURES = (
     "hw.optional.arm.FEAT_SME_I16I64",
 )
 SME_HWCAPS2 = (
-    HWCAP2_SME | HWCAP2_SME_I16I64 | HWCAP2_SME_F64F64 | HWCAP2_SME_I8I32
-    | HWCAP2_SME_F16F32 | HWCAP2_SME_B16F32 | HWCAP2_SME_F32F32
+    HWCAP2_SME
+    | HWCAP2_SME_I16I64
+    | HWCAP2_SME_F64F64
+    | HWCAP2_SME_I8I32
+    | HWCAP2_SME_F16F32
+    | HWCAP2_SME_B16F32
+    | HWCAP2_SME_F32F32
 )
 SME2_HWCAPS2 = HWCAP2_SME2 | HWCAP2_SME_I16I32 | HWCAP2_SME_BI32I32
 # The lines of the block arm64 Linux's c_show() (arch/arm64/kernel/cpuinfo.c)
@@ -229,9 +332,7 @@ def host_sysctl_int(name: str) -> int | None:
     sysctlbyname.restype = ctypes.c_int
     value = ctypes.c_uint64()
     size = ctypes.c_size_t(ctypes.sizeof(value))
-    status = sysctlbyname(
-        name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0
-    )
+    status = sysctlbyname(name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0)
     if status != 0 or size.value not in (4, 8):
         return None
     return value.value
@@ -251,8 +352,12 @@ def engine_sme_support(tool: pathlib.Path | None, engine: str) -> str:
             "whether the guest sees SME2"
         )
     output = subprocess.run(
-        [str(tool)], capture_output=True, text=True, check=True,
-        stdin=subprocess.DEVNULL, timeout=30,
+        [str(tool)],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
     ).stdout
     return dict(field.split("=", 1) for field in output.split())[engine]
 
@@ -268,8 +373,7 @@ def expected_sme_hwcap2(tool: pathlib.Path | None, engine: str) -> int:
     svl = host_sysctl_int("hw.optional.arm.sme_max_svl_b") or 0
     if not 16 <= svl <= 256 or svl & (svl - 1):
         return 0
-    if (host_feature("hw.optional.arm.FEAT_SME2")
-            and engine_sme_support(tool, engine) == "sme2"):
+    if host_feature("hw.optional.arm.FEAT_SME2") and engine_sme_support(tool, engine) == "sme2":
         return SME_HWCAPS2 | SME2_HWCAPS2
     return SME_HWCAPS2
 
@@ -307,9 +411,7 @@ def advertised_names(hwcap: int, hwcap2: int) -> list[str]:
         for bit in range(64):
             if value & (1 << bit):
                 if bit >= len(table):
-                    raise RuntimeError(
-                        f"{word} bit {bit} has no name in arm64 Linux"
-                    )
+                    raise RuntimeError(f"{word} bit {bit} has no name in arm64 Linux")
                 names.append(table[bit])
     return names
 
@@ -319,10 +421,7 @@ def arm64_bogomips(counter_frequency: int, hz: int) -> str:
     architected timer sets lpj_fine to DIV_ROUND_CLOSEST(rate, HZ), which
     calibrate_delay() takes as loops_per_jiffy, and c_show() formats that."""
     loops_per_jiffy = (counter_frequency + hz // 2) // hz
-    return (
-        f"{loops_per_jiffy // (500000 // hz)}."
-        f"{loops_per_jiffy // (5000 // hz) % 100:02d}"
-    )
+    return f"{loops_per_jiffy // (500000 // hz)}.{loops_per_jiffy // (5000 // hz) % 100:02d}"
 
 
 def cpuinfo_blocks(guest: Guest) -> list[dict[str, str]]:
@@ -331,10 +430,7 @@ def cpuinfo_blocks(guest: Guest) -> list[dict[str, str]]:
     text = base64.b64decode("".join(encoded.split())).decode()
     blocks = text.split("\n\n")
     if blocks[-1] != "":
-        raise RuntimeError(
-            "/proc/cpuinfo does not end in a blank line: "
-            f"...{text[-160:]!r}"
-        )
+        raise RuntimeError(f"/proc/cpuinfo does not end in a blank line: ...{text[-160:]!r}")
     parsed = []
     for block in blocks[:-1]:
         lines = block.split("\n")
@@ -342,8 +438,7 @@ def cpuinfo_blocks(guest: Guest) -> list[dict[str, str]]:
             line.startswith(label) for line, label in zip(lines, CPUINFO_LINES)
         ):
             raise RuntimeError(
-                f"/proc/cpuinfo block {block!r} does not have the lines "
-                f"{CPUINFO_LINES}"
+                f"/proc/cpuinfo block {block!r} does not have the lines {CPUINFO_LINES}"
             )
         parsed.append(
             {
@@ -354,39 +449,30 @@ def cpuinfo_blocks(guest: Guest) -> list[dict[str, str]]:
     return parsed
 
 
-def check_cpuinfo(
-    guest: Guest, hwcap: int, hwcap2: int, midr: int, counter_frequency: int
-) -> None:
+def check_cpuinfo(guest: Guest, hwcap: int, hwcap2: int, midr: int, counter_frequency: int) -> None:
     """/proc/cpuinfo is the file arm64 Linux prints for the CPU a task sees:
     the BogoMIPS its counter frequency gives, the names of its AT_HWCAP and
     AT_HWCAP2 bits in hwcap_str order, and the MIDR_EL1 fields MRS
     returns."""
     online = int(guest.check_command("getconf _NPROCESSORS_ONLN", 60))
-    hz = int(
-        guest.check_command(
-            "zcat /proc/config.gz | sed -n 's/^CONFIG_HZ=//p'", 60
-        )
-    )
+    hz = int(guest.check_command("zcat /proc/config.gz | sed -n 's/^CONFIG_HZ=//p'", 60))
     expected_bogomips = arm64_bogomips(counter_frequency, hz)
     blocks = cpuinfo_blocks(guest)
     if len(blocks) != online:
-        raise RuntimeError(
-            f"/proc/cpuinfo has {len(blocks)} blocks for {online} online CPUs"
-        )
+        raise RuntimeError(f"/proc/cpuinfo has {len(blocks)} blocks for {online} online CPUs")
     expected_features = " ".join(advertised_names(hwcap, hwcap2))
     expected_identity = {
-        "CPU implementer": f"0x{(midr >> 24) & 0xff:02x}",
+        "CPU implementer": f"0x{(midr >> 24) & 0xFF:02x}",
         # arm64 Linux prints 8 whatever MIDR_EL1's architecture field holds.
         "CPU architecture": "8",
-        "CPU variant": f"0x{(midr >> 20) & 0xf:x}",
-        "CPU part": f"0x{(midr >> 4) & 0xfff:03x}",
-        "CPU revision": f"{midr & 0xf}",
+        "CPU variant": f"0x{(midr >> 20) & 0xF:x}",
+        "CPU part": f"0x{(midr >> 4) & 0xFFF:03x}",
+        "CPU revision": f"{midr & 0xF}",
     }
     for number, values in enumerate(blocks):
         if values["processor"] != str(number):
             raise RuntimeError(
-                f"/proc/cpuinfo block {number} names processor "
-                f"{values['processor']}"
+                f"/proc/cpuinfo block {number} names processor {values['processor']}"
             )
         if values["BogoMIPS"] != expected_bogomips:
             raise RuntimeError(
@@ -407,8 +493,7 @@ def check_cpuinfo(
                 )
         if {**values, "processor": "0"} != blocks[0]:
             raise RuntimeError(
-                f"/proc/cpuinfo block {number} differs from block 0 "
-                "beyond its processor number"
+                f"/proc/cpuinfo block {number} differs from block 0 beyond its processor number"
             )
 
 
@@ -417,12 +502,8 @@ def main() -> int:
     parser.add_argument("--emulator", type=pathlib.Path, required=True)
     parser.add_argument("--rootfs", type=pathlib.Path, required=True)
     parser.add_argument("--memory", default="8G")
-    parser.add_argument(
-        "--engine", choices=("jit", "gadgets"), default="jit"
-    )
-    parser.add_argument(
-        "--hwcap-sanity-binary", type=pathlib.Path, required=True
-    )
+    parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
+    parser.add_argument("--hwcap-sanity-binary", type=pathlib.Path, required=True)
     parser.add_argument("--engine-support-tool", type=pathlib.Path)
     arguments = parser.parse_args()
     hwcap_sanity = arguments.hwcap_sanity_binary.read_bytes()
@@ -441,9 +522,7 @@ def main() -> int:
         },
     ) as guest:
         guest.boot_to_shell(180)
-        guest.check_command(
-            "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp", 60
-        )
+        guest.check_command("mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp", 60)
 
         auxv = auxiliary_vector(guest)
         actual_hwcap = auxv.get(16)
@@ -454,45 +533,29 @@ def main() -> int:
         # WFE timing below checks.
         expected = expected_hwcap(
             OPTIONAL_HWCAPS,
-            HWCAP_FP | HWCAP_ASIMD | HWCAP_EVTSTRM | HWCAP_CPUID,
+            HWCAP_FP | HWCAP_ASIMD | HWCAP_EVTSTRM | HWCAP_CPUID | HWCAP_PACA | HWCAP_PACG,
         )
         if actual_hwcap != expected:
-            raise RuntimeError(
-                "AT_HWCAP mismatch: "
-                f"expected 0x{expected:x}, got {actual_hwcap!r}"
-            )
+            raise RuntimeError(f"AT_HWCAP mismatch: expected 0x{expected:x}, got {actual_hwcap!r}")
         expected2 = expected_hwcap(
             OPTIONAL_HWCAPS2,
-            REQUIRED_HWCAPS2
-            | expected_sme_hwcap2(
-                arguments.engine_support_tool, arguments.engine
-            ),
+            REQUIRED_HWCAPS2 | expected_sme_hwcap2(arguments.engine_support_tool, arguments.engine),
         )
         if actual_hwcap2 != expected2:
             raise RuntimeError(
-                "AT_HWCAP2 mismatch: "
-                f"expected 0x{expected2:x}, got 0x{actual_hwcap2:x}"
+                f"AT_HWCAP2 mismatch: expected 0x{expected2:x}, got 0x{actual_hwcap2:x}"
             )
-        identity = guest.check_command(
-            f"python3 -B {GUEST_CPU_IDENTITY}", 120
-        )
+        identity = guest.check_command(f"python3 -B {GUEST_CPU_IDENTITY}", 120)
         midr_match = re.search(r"^midr=0x([0-9a-f]+)$", identity, re.M)
         counter_match = re.search(r"^cntfrq=([0-9]+)$", identity, re.M)
         wfe_match = re.search(r"^wfe_ticks=([0-9]+)$", identity, re.M)
         llvm_match = re.search(r"^llvm=(.*)$", identity, re.M)
-        if (
-            midr_match is None
-            or counter_match is None
-            or wfe_match is None
-            or llvm_match is None
-        ):
+        if midr_match is None or counter_match is None or wfe_match is None or llvm_match is None:
             raise RuntimeError(f"CPU identity probe failed:\n{identity}")
         # AT_HWCAP's EVTSTRM promises that a WFE with no SEV wakes within the
         # event-stream period; one that waited for an event would never let
         # the probe finish.
-        period_ticks = (
-            int(counter_match.group(1)) * EVENT_STREAM_PERIOD_US // 1000000
-        )
+        period_ticks = int(counter_match.group(1)) * EVENT_STREAM_PERIOD_US // 1000000
         wfe_ticks = int(wfe_match.group(1))
         if wfe_ticks >= WFE_ITERATIONS * period_ticks:
             raise RuntimeError(
@@ -510,9 +573,7 @@ def main() -> int:
         # none it reports no feature at all, not even the baseline NEON.
         llvm_features = llvm_match.group(1).strip().split(",")
         if "+neon" not in llvm_features:
-            raise RuntimeError(
-                f"LLVM sees no host NEON: {llvm_match.group(1)!r}"
-            )
+            raise RuntimeError(f"LLVM sees no host NEON: {llvm_match.group(1)!r}")
 
         # Every advertised family must also execute correctly. The payload
         # reads the auxiliary vector itself and skips what is not advertised.

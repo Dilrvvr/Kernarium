@@ -35,6 +35,7 @@ a deadline and the launcher is stopped through its own process on any exit.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -76,16 +77,19 @@ FD_SHARING = (
 EXTENSION_LINE = re.compile(r"^memory-fd extension (VK_[A-Za-z0-9_]+): (offered|not offered)$")
 FD_CASE_LINE = re.compile(
     r"^memory-fd (opaque-fd|dma-buf) (properties|\d+ bytes(?:, imported by another instance|"
-    r", imported after the exporter was freed|, kept past both devices)?)$")
+    r", imported after the exporter was freed|, kept past both devices)?)$"
+)
 HARDWARE_VERDICT_LINE = re.compile(
-    r"^hardware-buffer verdict: (PASS|FAIL): (\d+) cases imported, (\d+) failed, (\d+) not allocated$")
+    r"^hardware-buffer verdict: (PASS|FAIL): (\d+) cases imported, (\d+) failed, (\d+) not allocated$"
+)
 HARDWARE_LINE = re.compile(r"^(\S+) +(\d+)x(\d+) +stride (\d+) \((\d+) bytes\)$")
 SKIP_LINE = re.compile(r"^(\S+) +(\d+)x(\d+) +SKIP: ")
 VERDICT_LINE = re.compile(r"^  (PASS|FAIL)$")
 NOTE_LINE = re.compile(r"^    \S")
 FINAL_LINE = re.compile(
     r"^(PASS|FAIL): (\d+) cases imported, (\d+) failed, (\d+) not allocated; "
-    r"memory fd (\d+) cases, (\d+) failed$")
+    r"memory fd (\d+) cases, (\d+) failed$"
+)
 
 
 @dataclasses.dataclass
@@ -118,7 +122,7 @@ def parse(output: str) -> Report:
         if not line.strip():
             continue
         if line.startswith(EXIT_MARKER):
-            report.exit_status = int(line[len(EXIT_MARKER):])
+            report.exit_status = int(line[len(EXIT_MARKER) :])
             continue
         if report.final is not None:
             raise Failure(f"line {number} follows the last line: {line!r}")
@@ -156,27 +160,40 @@ def parse(output: str) -> Report:
         hardware_verdict = HARDWARE_VERDICT_LINE.match(line)
         if hardware_verdict:
             if fd_started:
-                raise Failure(f"line {number}: the hardware-buffer verdict follows the fd cases: {line!r}")
+                raise Failure(
+                    f"line {number}: the hardware-buffer verdict follows the fd cases: {line!r}"
+                )
             if report.hardware_verdict is not None:
                 raise Failure(f"line {number}: a second hardware-buffer verdict: {line!r}")
-            report.hardware_verdict = (hardware_verdict.group(1), *(int(hardware_verdict.group(i)) for i in (2, 3, 4)))
+            report.hardware_verdict = (
+                hardware_verdict.group(1),
+                *(int(hardware_verdict.group(i)) for i in (2, 3, 4)),
+            )
             continue
         if SKIP_LINE.match(line):
             if fd_started or report.hardware_verdict is not None:
-                raise Failure(f"line {number}: a hardware-buffer line after the hardware-buffer verdict: {line!r}")
+                raise Failure(
+                    f"line {number}: a hardware-buffer line after the hardware-buffer verdict: {line!r}"
+                )
             report.skipped += 1
             continue
         hardware = HARDWARE_LINE.match(line)
         if hardware:
             if fd_started or report.hardware_verdict is not None:
-                raise Failure(f"line {number}: a hardware-buffer line after the hardware-buffer verdict: {line!r}")
-            pending = Case("hardware", f"{hardware.group(1)} {hardware.group(2)}x{hardware.group(3)}")
+                raise Failure(
+                    f"line {number}: a hardware-buffer line after the hardware-buffer verdict: {line!r}"
+                )
+            pending = Case(
+                "hardware", f"{hardware.group(1)} {hardware.group(2)}x{hardware.group(3)}"
+            )
             report.cases.append(pending)
             continue
         final = FINAL_LINE.match(line)
         if final:
             if pending is not None:
-                raise Failure(f"line {number}: {pending.label!r} has no verdict before the last line")
+                raise Failure(
+                    f"line {number}: {pending.label!r} has no verdict before the last line"
+                )
             report.final = (final.group(1), *(int(final.group(index)) for index in range(2, 7)))
             continue
         raise Failure(f"line {number} is none of the tool's lines: {line!r}")
@@ -206,26 +223,42 @@ def evaluate(report: Report) -> list[str]:
             problems.append(f"{name} is not offered")
     fd = report.of_kind("fd")
     if len(fd) + len(report.of_kind("extensions")) != fd_cases:
-        problems.append(f"the last line counts {fd_cases} memory-fd cases, the lines hold "
-                        f"{len(fd) + len(report.of_kind('extensions'))}")
-    if sum(1 for case in fd if case.verdict != "PASS") + sum(
-            1 for case in report.of_kind("extensions") if case.verdict != "PASS") != fd_failed:
+        problems.append(
+            f"the last line counts {fd_cases} memory-fd cases, the lines hold "
+            f"{len(fd) + len(report.of_kind('extensions'))}"
+        )
+    if (
+        sum(1 for case in fd if case.verdict != "PASS")
+        + sum(1 for case in report.of_kind("extensions") if case.verdict != "PASS")
+        != fd_failed
+    ):
         problems.append("the failed memory-fd cases do not match the last line")
     for fd_type in FD_TYPES:
-        cases = [case.label.split(" ", 1)[1] for case in fd if case.label.startswith(fd_type + " ") and
-                 case.verdict == "PASS"]
+        cases = [
+            case.label.split(" ", 1)[1]
+            for case in fd
+            if case.label.startswith(fd_type + " ") and case.verdict == "PASS"
+        ]
         if "properties" not in cases:
             problems.append(f"{fd_type} has no passing properties case")
         for ending, name in FD_SHARING:
             # A plain sharing case ends in "bytes" and no variant does; the others end in their own text.
-            if not any(label.endswith(ending) and (name != "sharing" or "," not in label) for label in cases):
+            if not any(
+                label.endswith(ending) and (name != "sharing" or "," not in label)
+                for label in cases
+            ):
                 problems.append(f"{fd_type} has no passing {name} case")
     hardware = report.of_kind("hardware")
     if len(hardware) != imported or sum(1 for case in hardware if case.verdict != "PASS") != failed:
         problems.append("the hardware-buffer cases do not match the last line")
     if report.hardware_verdict is None:
         problems.append("the tool printed no hardware-buffer verdict line before the fd cases")
-    elif report.hardware_verdict != (("PASS" if not failed else "FAIL"), imported, failed, _not_allocated):
+    elif report.hardware_verdict != (
+        ("PASS" if not failed else "FAIL"),
+        imported,
+        failed,
+        _not_allocated,
+    ):
         problems.append("the hardware-buffer verdict line does not match the last line")
     if imported < 1:
         problems.append("no hardware-buffer case imported")
@@ -233,21 +266,32 @@ def evaluate(report: Report) -> list[str]:
 
 
 def summary(report: Report) -> str:
-    lines = [f"{name}: {'offered' if offered else 'not offered'}" for name, offered in report.extensions.items()]
+    lines = [
+        f"{name}: {'offered' if offered else 'not offered'}"
+        for name, offered in report.extensions.items()
+    ]
     for case in report.cases:
         if case.kind == "fd":
             lines.append(f"memory-fd {case.label}: {case.verdict}")
     hardware = report.of_kind("hardware")
     if report.hardware_verdict is not None:
-        lines.insert(0, "hardware-buffer verdict line: {}: {} imported, {} failed, {} not allocated".format(
-            *report.hardware_verdict))
-    lines.append(f"hardware buffers: {sum(1 for case in hardware if case.verdict == 'PASS')} of "
-                 f"{len(hardware)} cases passed, {report.skipped} not allocated")
+        lines.insert(
+            0,
+            "hardware-buffer verdict line: {}: {} imported, {} failed, {} not allocated".format(
+                *report.hardware_verdict
+            ),
+        )
+    lines.append(
+        f"hardware buffers: {sum(1 for case in hardware if case.verdict == 'PASS')} of "
+        f"{len(hardware)} cases passed, {report.skipped} not allocated"
+    )
     return "\n".join(lines)
 
 
 def run_tool(device: guest_proc.Device) -> Report:
-    result = device.run("-s", device.serial, "shell", f"{TOOL}; echo {EXIT_MARKER}$?", timeout=TOOL_SECONDS)
+    result = device.run(
+        "-s", device.serial, "shell", f"{TOOL}; echo {EXIT_MARKER}$?", timeout=TOOL_SECONDS
+    )
     print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr.strip():
         print("stderr:\n" + result.stderr.strip(), file=sys.stderr)
@@ -265,13 +309,22 @@ def check(device: guest_proc.Device) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
+    )
     parser.add_argument("--serial", help="a running guest (host:port); no guest is launched")
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--emulator", type=pathlib.Path, help="the Android macOS executable (the launcher's default)")
-    parser.add_argument("--adb-port", type=int,
-                        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)")
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the Android macOS executable (the launcher's default)",
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
     return parser
@@ -289,16 +342,34 @@ def main() -> int:
         log_path = scratch / "launcher.log"
         try:
             if not options.serial:
-                launch = [sys.executable, str(guest_proc.LAUNCHER), "--instance", str(scratch / "instance"),
-                          "--adb", adb, "--adb-port", str(options.adb_port), "--display", "offscreen",
-                          "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout)]
+                launch = [
+                    sys.executable,
+                    str(guest_proc.LAUNCHER),
+                    "--instance",
+                    str(scratch / "instance"),
+                    "--adb",
+                    adb,
+                    "--adb-port",
+                    str(options.adb_port),
+                    "--display",
+                    "offscreen",
+                    "--cpus",
+                    str(options.cpus),
+                    "--boot-timeout",
+                    str(options.boot_timeout),
+                ]
                 if options.release:
                     launch += ["--release", str(options.release)]
                 if options.emulator:
                     launch += ["--emulator", str(options.emulator)]
                 with open(log_path, "wb") as log:
-                    guest = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                    guest = subprocess.Popen(
+                        launch,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    )
             device = guest_proc.Device(adb, serial)
             guest_proc.wait_booted(device, options.boot_timeout, guest)
             check(device)
@@ -307,16 +378,25 @@ def main() -> int:
         except (Failure, subprocess.TimeoutExpired, OSError) as problem:
             print(f"FAIL: {problem!r}", file=sys.stderr)
             if log_path.is_file():
-                print("launcher log tail:\n" + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
-                      file=sys.stderr)
+                print(
+                    "launcher log tail:\n"
+                    + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
+                    file=sys.stderr,
+                )
             return 1
         finally:
             for name in guest_proc.TERMINATION_SIGNALS:
                 signal.signal(name, signal.SIG_IGN)
             if guest is not None:
                 guest_proc.stop_launcher(guest)
-                subprocess.run([adb, "disconnect", serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=30, check=False)
+                subprocess.run(
+                    [adb, "disconnect", serial],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                    check=False,
+                )
 
 
 if __name__ == "__main__":

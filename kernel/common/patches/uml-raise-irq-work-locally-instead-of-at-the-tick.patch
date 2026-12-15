@@ -57,7 +57,7 @@ index fdf83b9b617ca7df5dbe2065fc69d5fc2a3f750d..adfebfa05c59914c8d4622bceea47d9e
  void os_local_ipi_disable(void);
  #else
 diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
-index cc0c6c58a384ebdf37713d4fa7e09deef3b505a5..afbd7c2728430ab2119ba07251b8a7b6838877a6 100644
+index 8ca5a519aca56071e5ae2b32caa3c4ad190f7126..b00efb7aa817c07900c2f869be746c973d8ead2a 100644
 --- a/arch/um/kernel/smp.c
 +++ b/arch/um/kernel/smp.c
 @@ -18,6 +18,7 @@

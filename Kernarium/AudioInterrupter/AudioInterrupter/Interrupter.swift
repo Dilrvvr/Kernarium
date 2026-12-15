@@ -104,9 +104,10 @@ final class Interrupter {
     func start() {
         guard !started else { return }
         started = true
-        log("event=started pid=\(ProcessInfo.processInfo.processIdentifier) mode=\(configuration.mode.rawValue) "
-            + "hold=\(configuration.holdSeconds) end=\(configuration.end.rawValue) "
-            + "max=\(configuration.maximumSeconds) retry=\(configuration.retrySeconds)")
+        log(
+            "event=started pid=\(ProcessInfo.processInfo.processIdentifier) mode=\(configuration.mode.rawValue) "
+                + "hold=\(configuration.holdSeconds) end=\(configuration.end.rawValue) "
+                + "max=\(configuration.maximumSeconds) retry=\(configuration.retrySeconds)")
         registerNowPlaying()
         observe()
         switch configuration.mode {
@@ -253,11 +254,12 @@ final class Interrupter {
             "AVAudioSessionRouteChangeNotification",
             "AVAudioEngineConfigurationChangeNotification",
         ] {
-            observers.append(center.addObserver(
-                forName: Notification.Name(name), object: nil, queue: .main
-            ) { [weak self] notification in
-                MainActor.assumeIsolated { self?.notified(name, notification) }
-            })
+            observers.append(
+                center.addObserver(
+                    forName: Notification.Name(name), object: nil, queue: .main
+                ) { [weak self] notification in
+                    MainActor.assumeIsolated { self?.notified(name, notification) }
+                })
         }
     }
 
@@ -358,7 +360,9 @@ final class Interrupter {
         var four = ""
         if code > 0x2020_2020 {
             let value = UInt32(truncatingIfNeeded: code)
-            let bytes = [UInt8(value >> 24 & 255), UInt8(value >> 16 & 255), UInt8(value >> 8 & 255), UInt8(value & 255)]
+            let bytes = [
+                UInt8(value >> 24 & 255), UInt8(value >> 16 & 255), UInt8(value >> 8 & 255), UInt8(value & 255),
+            ]
             four = String(bytes: bytes, encoding: .ascii).map { " fourcc='\($0)'" } ?? ""
         }
         return "domain=\(nsError.domain) code=\(code)\(four) text=\"\(nsError.localizedDescription)\""

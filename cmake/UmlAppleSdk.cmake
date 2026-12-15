@@ -12,8 +12,11 @@ include_guard(GLOBAL)
 # removes it; both make the build rerun configure before it compiles or
 # links, instead of failing at a link input of the old SDK.
 function(uml_track_apple_sdk)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${CMAKE_OSX_SYSROOT}/SDKSettings.json")
+    set_property(
+        DIRECTORY
+        APPEND
+        PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_OSX_SYSROOT}/SDKSettings.json"
+    )
 endfunction()
 
 # uml_find_sdk_library(<result> <name>) and uml_find_sdk_framework(<result>
@@ -23,18 +26,24 @@ endfunction()
 # files, so the cached entry is dropped and the SDK is searched every time.
 function(uml_find_sdk_library result name)
     unset(${result} CACHE)
-    find_library(${result}
+    find_library(
+        ${result}
         NAMES "${name}"
         PATHS "${CMAKE_OSX_SYSROOT}/usr/lib"
-        NO_DEFAULT_PATH REQUIRED)
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
     set(${result} "${${result}}" PARENT_SCOPE)
 endfunction()
 
 function(uml_find_sdk_framework result name)
     unset(${result} CACHE)
-    find_library(${result}
+    find_library(
+        ${result}
         NAMES "${name}"
         PATHS "${CMAKE_OSX_SYSROOT}/System/Library/Frameworks"
-        NO_DEFAULT_PATH REQUIRED)
+        NO_DEFAULT_PATH
+        REQUIRED
+    )
     set(${result} "${${result}}" PARENT_SCOPE)
 endfunction()

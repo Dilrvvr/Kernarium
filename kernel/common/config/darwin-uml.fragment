@@ -431,6 +431,16 @@ CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_MISC=y
 CONFIG_INPUT_UINPUT=y
 CONFIG_UML_VNC_INPUT=y
+# UHID and hidraw expose virtual HID devices and raw reports to guest userspace.
+# The PlayStation driver depends on the multicolor LED class.
+CONFIG_HIDRAW=y
+CONFIG_UHID=y
+CONFIG_NEW_LEDS=y
+CONFIG_LEDS_CLASS=y
+CONFIG_LEDS_CLASS_MULTICOLOR=y
+CONFIG_HID_PLAYSTATION=y
+CONFIG_HID_MICROSOFT=y
+CONFIG_INPUT_FF_MEMLESS=y
 # The host GPU service is exposed through UML's direct vhost-user transport.
 # DRM, Virtio-GPU, and Virtio input must be built in because UML deliberately
 # ships without loadable-module support.

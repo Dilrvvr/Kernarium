@@ -333,4 +333,5 @@ void direct_operands_live_symbols_and_hot_shapes()
 int main()
 {
 	direct_operands_live_symbols_and_hot_shapes();
+	return 0;
 }

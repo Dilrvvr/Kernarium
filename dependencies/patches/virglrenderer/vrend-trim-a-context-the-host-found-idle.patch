@@ -79,7 +79,7 @@ index 4a4b28791803a38f358d88f499f6caba779e7ef2..168cd8a1755ded1861f0e4a3042d4e2f
  {
     struct virgl_context *ctx = virgl_context_lookup(ctx_id);
 diff --git a/src/virglrenderer.h b/src/virglrenderer.h
-index 88372ec8bc0b688810895001081f6d9d20bd5ff4..2b9c5dab5e96c54f71940a69aebe475bd41c9659 100644
+index 6efe02e378a2e0ed257cb13895279032c76f750c..7ba357cacc684d0e1374542c56fe3454fe372eef 100644
 --- a/src/virglrenderer.h
 +++ b/src/virglrenderer.h
 @@ -487,6 +487,17 @@ VIRGL_EXPORT int virgl_renderer_context_create_fence(uint32_t ctx_id,

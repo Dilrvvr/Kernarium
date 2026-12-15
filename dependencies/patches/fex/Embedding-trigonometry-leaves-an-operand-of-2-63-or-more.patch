@@ -16,10 +16,10 @@ operation's own path.
  1 file changed, 33 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index 128d0a55e24f0511b81fba8cccf96265c1f09608..b390921783d25292e80ef454861e104037c769d3 100644
+index 3a1a8dc58b43eb6a124ad3ea93f0b812e70802a9..e3dd760c43c0aca9b073e08fb087cf1110036bfe 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -814,6 +814,39 @@ void OpDispatchBuilder::X87UpdatePending(Ref FSW, Ref FCW) {
+@@ -843,6 +843,39 @@ void OpDispatchBuilder::X87UpdatePending(Ref FSW, Ref FCW) {
  }
  
  void OpDispatchBuilder::X87OpHelper(OpcodeArgs, FEXCore::IR::IROps IROp, bool ZeroC2) {

@@ -30,9 +30,7 @@ import kernarium  # noqa: E402
 WORKLOAD = Path(__file__).resolve().parent / "guest" / "ubd-discard.sh"
 PARAMETERS = "/etc/uml-discard.env"
 DEFAULT_APP = (
-    REPOSITORY
-    / ".build/kernarium-device-derived/Build/Products/Release-iphoneos"
-    / "Kernarium.app"
+    REPOSITORY / ".build/kernarium-device-derived/Build/Products/Release-iphoneos" / "Kernarium.app"
 )
 DEFAULT_ARTIFACT_ROOT = REPOSITORY / ".build/ios-device-discard-bench"
 MODES = ("batched-128m", "fragmented-32k")
@@ -49,7 +47,7 @@ READY = re.compile(
 
 
 def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--device", required=True)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--rootfs-filename", default="rootfs.erofs")
@@ -57,8 +55,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--memory-mib", type=int, default=1024)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--artifact-root", type=Path, default=DEFAULT_ARTIFACT_ROOT)
-    parser.add_argument("--initramfs-tool", type=Path,
-                        default=kernarium.DEFAULT_INITRAMFS_TOOL)
+    parser.add_argument("--initramfs-tool", type=Path, default=kernarium.DEFAULT_INITRAMFS_TOOL)
     parser.add_argument("--maximum-batched-ms", type=float, default=500.0)
     parser.add_argument("--minimum-speedup", type=float, default=2.0)
     ios_device_reports.add_arguments(parser)
@@ -66,23 +63,17 @@ def parse_arguments() -> argparse.Namespace:
 
 
 def launch(
-    arguments: argparse.Namespace, mode: str, directory: Path
+    arguments: argparse.Namespace, mode: str, directory: Path, redact: ios_device.Redact
 ) -> list[dict[str, int | str]]:
     payload = kernarium.workload_payload(
         kernarium.root_type(arguments.rootfs_filename),
         WORKLOAD.read_bytes(),
-        files={
-            PARAMETERS: guest.GuestFile(f"UML_DISCARD_MODE={mode}\n".encode())
-        },
+        files={PARAMETERS: guest.GuestFile(f"UML_DISCARD_MODE={mode}\n".encode())},
         upper="tmpfs",
     )
-    written = payload.write(
-        directory / f"{mode}.cpio", arguments.initramfs_tool
-    )
+    written = payload.write(directory / f"{mode}.cpio", arguments.initramfs_tool)
     name = kernarium.payload_name(written)
-    ios_device.copy_to_device(
-        arguments.device, kernarium.APPLICATION, written, name, 300
-    )
+    ios_device.copy_to_device(arguments.device, kernarium.APPLICATION, written, name, 300)
     log = directory / f"{mode}.log"
     transcript = ios_device.run_device_console(
         arguments.device,
@@ -101,6 +92,7 @@ def launch(
         timeout=arguments.timeout,
         stall_timeout=arguments.timeout,
         label=f"iPad discard benchmark {mode}",
+        redact=redact,
     )
     kernarium.require_automation_boot(transcript)
     kernarium.report_payload_removal(transcript, name)
@@ -126,13 +118,8 @@ def launch(
     if [sample["run"] for sample in samples] != list(range(1, 8)):
         raise RuntimeError(f"{mode} emitted an incomplete sample set; see {log}")
     for sample in samples:
-        if (
-            sample["requests"] != EXPECTED_REQUESTS[mode]
-            or sample["sectors"] != 1048576
-        ):
-            raise RuntimeError(
-                f"{mode} emitted unexpected block statistics: {sample}"
-            )
+        if sample["requests"] != EXPECTED_REQUESTS[mode] or sample["sectors"] != 1048576:
+            raise RuntimeError(f"{mode} emitted unexpected block statistics: {sample}")
     return samples
 
 
@@ -149,27 +136,31 @@ def main() -> int:
         raise ValueError(f"Kernarium app is unavailable: {app}")
     kernarium.require_automation_app(app)
 
-    artifact = arguments.artifact_root.resolve() / time.strftime(
-        "%Y%m%d-%H%M%S"
-    )
+    redact = ios_device.device_redactor(arguments.device)
+    try:
+        ios_device_reports.preflight(arguments, [kernarium.APPLICATION])
+    except ios_device_reports.ReportsShort as short:
+        print(
+            f"run_ios_device_discard_bench.py: {ios_device_reports.refusal_line(short)}",
+            file=sys.stderr,
+        )
+        return ios_device_reports.EXIT_REPORTS_SHORT
+    # Nothing is written before the count passes: a refused run leaves
+    # nothing, and the same command can be run again.
+    artifact = arguments.artifact_root.resolve() / time.strftime("%Y%m%d-%H%M%S")
     artifact.mkdir(parents=True, exist_ok=False)
-    ios_device_reports.preflight(arguments, [kernarium.APPLICATION])
     ios_device.install_app(arguments.device, app, 300)
     results: dict[str, list[dict[str, int | str]]] = {}
     for mode in MODES:
-        results[mode] = launch(arguments, mode, artifact)
+        results[mode] = launch(arguments, mode, artifact, redact)
 
     medians_ms = {
-        mode: statistics.median(
-            sample["nanoseconds"] for sample in samples
-        )
-        / 1_000_000
+        mode: statistics.median(sample["nanoseconds"] for sample in samples) / 1_000_000
         for mode, samples in results.items()
     }
     speedup = medians_ms["fragmented-32k"] / medians_ms["batched-128m"]
     summary = {
         "schema_version": 1,
-        "device": arguments.device,
         "app": str(app),
         "guest": {
             "cpus": arguments.cpus,

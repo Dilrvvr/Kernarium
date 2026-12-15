@@ -1,33 +1,31 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 27 Sep 2026 13:32:58 +0900
+Date: Thu, 3 Dec 2026 21:17:48 +0900
 Subject: [PATCH] egl: enumerate the software device when it renders zink
 
 A build with zink but no software rasterizer, such as Apple's, hides its
-only EGL device from eglQueryDevicesEXT: the software device is listed only
-under HAVE_SWRAST. Yet on a platform without DRM devices that device is the
-one the surfaceless platform's DRM-less probe binds for zink, so it is the
-device every surfaceless display there renders on.
+only EGL device from eglQueryDevicesEXT: the software device is listed
+only under HAVE_SWRAST. Yet on a platform without DRM devices that
+device is the one the surfaceless platform's DRM-less probe binds for
+zink, so it is the device every surfaceless display there renders on.
 
 A client that needs a display of its own cannot get one without it. Mesa
 keeps one display per platform, native display and attribute list, and
 does not count eglInitialize calls on it, so any other client in the
 process that opens the default surfaceless display shares it and can
-terminate it underneath. EGL_EXT_explicit_device keys a separate display by
-its device, but only a device eglQueryDevicesEXT lists can be named.
+terminate it underneath. EGL_EXT_explicit_device keys a separate display
+by its device, but only a device eglQueryDevicesEXT lists can be named.
 
 List the software device when zink is built as well.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/egl/main/egldevice.c | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/egl/main/egldevice.c b/src/egl/main/egldevice.c
-index ebebda46efedc0131395521b92535769261e028c..8032e66e3aaab2460e3a4168e304c6e7e009cb3e 100644
+index 3aed87b4c8812b3dabb2fc459a7bd400963c4de3..e318d3c12b4a7982dc76c7aec6d591a105da6c20 100644
 --- a/src/egl/main/egldevice.c
 +++ b/src/egl/main/egldevice.c
-@@ -476,7 +476,12 @@ _eglQueryDevicesEXT(EGLint max_devices, _EGLDevice **devices,
+@@ -499,7 +499,12 @@ _eglQueryDevicesEXT(EGLint max_devices, _EGLDevice **devices,
     num_devs = _eglDeviceRefreshList();
     devs = _eglGlobal.DeviceList;
  

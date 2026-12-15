@@ -261,4 +261,5 @@ void translation_selects_every_exact_hot_path()
 int main()
 {
 	translation_selects_every_exact_hot_path();
+	return 0;
 }

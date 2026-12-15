@@ -30,6 +30,10 @@ public enum AppOpenHold: Equatable, Sendable {
     case space
     /// A snapshot operation holds the guest's files; the request goes on when it ends.
     case snapshot
+    /// Home's Turn on JIT waits for StikDebug, and Start waits with it. The
+    /// request goes on when the wait ends in a preparation, and is dropped
+    /// when it ends in anything else (`AppOpenState.stikDebugWaitEnded`).
+    case stikDebug
 }
 
 /// Where a request is.
@@ -130,10 +134,13 @@ public struct AppOpenSituation: Equatable, Sendable {
     /// and not yet been adopted by the model: the guest and the plan in hand
     /// are the ones before it.
     public var restoring: Bool
+    /// Home's Turn on JIT waits for StikDebug, and no start begins meanwhile
+    /// (`JitCoordinator.startWaitsForStikDebug`).
+    public var waitsForStikDebug: Bool
 
     public init(
         phase: Phase, plan: StartPlan, verdict: StartVerdict, holdsGuestFiles: Bool, spacePaused: Bool, guestBusy: Bool = false,
-        restoring: Bool = false
+        restoring: Bool = false, waitsForStikDebug: Bool = false
     ) {
         self.phase = phase
         self.plan = plan
@@ -142,6 +149,7 @@ public struct AppOpenSituation: Equatable, Sendable {
         self.spacePaused = spacePaused
         self.guestBusy = guestBusy
         self.restoring = restoring
+        self.waitsForStikDebug = waitsForStikDebug
     }
 }
 
@@ -167,7 +175,9 @@ public enum AppOpenPlanner {
     /// - At Home the Start button's own rules apply. An unfinished update, a
     ///   device without room and a snapshot operation wait for the person or
     ///   for the operation; a guest that cannot start, a device that cannot
-    ///   draw Android, and no guest at all refuse; every other start starts.
+    ///   draw Android, and no guest at all refuse; every other start starts,
+    ///   unless Home's call to StikDebug is waiting, which holds the start
+    ///   the way it holds Start.
     public static func decide(_ situation: AppOpenSituation) -> AppOpenDecision {
         switch situation.phase {
         case .running(.normal):
@@ -203,7 +213,9 @@ public enum AppOpenPlanner {
         switch situation.verdict {
         case .lowSpace: return .hold(.space)
         case .unfinishedUpdate: return .hold(.update)
-        default: return situation.holdsGuestFiles ? .hold(.snapshot) : .startAndroid
+        default:
+            if situation.holdsGuestFiles { return .hold(.snapshot) }
+            return situation.waitsForStikDebug ? .hold(.stikDebug) : .startAndroid
         }
     }
 }
@@ -316,6 +328,23 @@ public struct AppOpenState: Equatable, Sendable {
             if refusal == .recovery { show(.recovery, for: pending.request, now: now) }
             return .none
         }
+    }
+
+    /// Home's call to StikDebug ended. A debugger that attached and began
+    /// preparing the JIT (`preparing`) lets a request it held go on: its start
+    /// waits for that preparation like any start, and meets the question if
+    /// that fails. Any other end (the time limit, StikDebug that did not
+    /// open, Home left) drops the request, so that nothing starts by itself
+    /// after a wait that got no debugger.
+    public mutating func stikDebugWaitEnded(
+        preparing: Bool, in situation: AppOpenSituation, now: Date
+    ) -> AppOpenEffect {
+        guard let pending, case .waiting(.stikDebug, _) = pending.stage else { return .none }
+        guard preparing else {
+            self.pending = nil
+            return .none
+        }
+        return releaseHold(.stikDebug, in: situation, now: now)
     }
 
     /// The boot reached Android. A request that was starting opens now, or,

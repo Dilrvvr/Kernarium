@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Kernarium controller relay
+BindsTo=dev-uhid.device
+After=dev-uhid.device
+
+[Service]
+User=kernarium-gamepad
+Group=uhid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_VSOCK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/uhid rw
+ExecStart=/usr/local/libexec/kernarium-gamepad
+Restart=on-failure
+RestartSec=2s

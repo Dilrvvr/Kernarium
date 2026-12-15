@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -95,6 +96,12 @@ struct FramePublication final {
 	std::size_t own_count{};
 	std::uint64_t own_records{};
 };
+struct GuestWriteFragment final {
+	std::uint64_t address{};
+	std::span<const std::byte> bytes;
+	/* Set the selected bits in an existing eight-byte image field. */
+	bool merge_bits{};
+};
 #endif
 
 class GuestAddressSpace {
@@ -104,6 +111,43 @@ public:
 					std::span<std::byte> destination) = 0;
 	[[nodiscard]] virtual bool write(std::uint64_t address,
 					 std::span<const std::byte> source) = 0;
+#if DARWIN_UML_X86_64_GUEST
+	/* One architectural image store. Its nonempty, ordered fragments span
+	 * at most two guest pages, and may wrap at 4 GiB. Validate from the
+	 * first through the last selected byte before storing anything, then
+	 * write the fragments alone. At most one preserves old bits. */
+	[[nodiscard]] virtual bool write_image(std::span<const GuestWriteFragment> fragments)
+	{
+		auto first = fragments.front().address;
+		auto last = first;
+		for (const auto &field : fragments) {
+			if (field.address < first) {
+				if (!validate_access(first, last - first + 1, MemoryAccess::write))
+					return false;
+				first = field.address;
+			}
+			last = field.address + field.bytes.size() - 1;
+		}
+		if (!validate_access(first, last - first + 1, MemoryAccess::write))
+			return false;
+		/* Simple backings have stable mappings. Resolve the field that
+		 * preserves old bits before any of their stores, too. */
+		std::array<std::byte, 8> merged{};
+		for (const auto &field : fragments) {
+			if (!field.merge_bits)
+				continue;
+			if (field.bytes.size() != merged.size() || !read(field.address, merged))
+				return false;
+			for (std::size_t index = 0; index < merged.size(); ++index)
+				merged[index] |= field.bytes[index];
+		}
+		for (const auto &field : fragments)
+			if (!write(field.address, field.merge_bits ?
+			    std::span<const std::byte>{merged} : field.bytes))
+				return false;
+		return true;
+	}
+#endif
 	/* Validate an access without changing guest memory. Emulators with
 	 * protection-aware mappings override this so instructions that validate
 	 * a whole transfer before writing preserve architectural fault

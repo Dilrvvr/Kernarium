@@ -34,6 +34,7 @@ command's markers; a poller stamps each line as it arrives.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -203,8 +204,7 @@ class StatsLog:
                 if predicate(line):
                     return line
             time.sleep(0.05)
-        raise RuntimeError(f"no stats line {what} in {seconds:g} s:\n"
-                           + self.text()[-2000:])
+        raise RuntimeError(f"no stats line {what} in {seconds:g} s:\n" + self.text()[-2000:])
 
 
 def carrier_nanoseconds(process_id: int) -> tuple[int, int]:
@@ -212,9 +212,7 @@ def carrier_nanoseconds(process_id: int) -> tuple[int, int]:
     reports it."""
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
     handles = (ctypes.c_uint64 * 4096)()
-    size = libproc.proc_pidinfo(
-        process_id, PROC_PIDLISTTHREADS, 0, handles, ctypes.sizeof(handles)
-    )
+    size = libproc.proc_pidinfo(process_id, PROC_PIDLISTTHREADS, 0, handles, ctypes.sizeof(handles))
     if size <= 0:
         raise RuntimeError(f"cannot list the threads of {process_id}")
     count = 0
@@ -281,29 +279,23 @@ class FakeConsole:
                 continue
             magic, version, length = struct.unpack_from("<III", request)
             self.requests.append(
-                (magic, version, request[12:12 + length]) if len(request) >= 12
-                else (0, 0, b"")
+                (magic, version, request[12 : 12 + length]) if len(request) >= 12 else (0, 0, b"")
             )
-            reply = struct.pack("<III", 1, 0, len(text)) + text.ljust(
-                MCONSOLE_DATA, b"\0"
-            )
+            reply = struct.pack("<III", 1, 0, len(text)) + text.ljust(MCONSOLE_DATA, b"\0")
             self._socket.sendto(reply, client)
 
 
 def run_directory(process_id: int, private: pathlib.Path) -> pathlib.Path:
     directory = private / f"uml-kern{process_id}"
     if not (directory / "mconsole").is_socket():
-        raise RuntimeError(
-            f"the guest's management console is not {directory}/mconsole"
-        )
+        raise RuntimeError(f"the guest's management console is not {directory}/mconsole")
     return directory
 
 
 def check_idle(log: StatsLog, guest: Guest) -> None:
     """A display nobody draws on presents nothing, and an idle guest is idle."""
     guest.check_command(
-        "echo 0 > /sys/class/graphics/fbcon/cursor_blink; "
-        "printf '\\033[?25l' > /dev/tty0",
+        "echo 0 > /sys/class/graphics/fbcon/cursor_blink; printf '\\033[?25l' > /dev/tty0",
         30,
     )
     time.sleep(STATIC_SETTLE_SECONDS)
@@ -330,7 +322,7 @@ def check_idle(log: StatsLog, guest: Guest) -> None:
 def check_animated(log: StatsLog, guest: Guest) -> None:
     """A guest that writes to its display presents frames."""
     guest.check_command(
-        "(i=0; while [ $i -lt 120 ]; do echo \"frame $i\" > /dev/tty0; "
+        '(i=0; while [ $i -lt 120 ]; do echo "frame $i" > /dev/tty0; '
         "sleep 0.1; i=$((i+1)); done) >/dev/null 2>&1 & echo started",
         30,
     )
@@ -349,8 +341,9 @@ def check_animated(log: StatsLog, guest: Guest) -> None:
     print(f"animated: {len(lines)} lines, {rate:.1f} frames/s presented")
     # The writer runs for twelve seconds; let it end before the next phase.
     time.sleep(6.0)
-    log.wait_for(lambda line: line.presented == 0.0, LINE_WAIT_SECONDS,
-                 "with the display static again")
+    log.wait_for(
+        lambda line: line.presented == 0.0, LINE_WAIT_SECONDS, "with the display static again"
+    )
 
 
 def check_busy(log: StatsLog, guest: Guest) -> None:
@@ -373,11 +366,7 @@ def check_busy(log: StatsLog, guest: Guest) -> None:
     if len(lines) < 8:
         raise RuntimeError(f"only {len(lines)} stats lines in the busy window")
     reported = mean([line.cpu for line in lines])
-    libproc = (
-        100.0
-        * (host_after - host_before)
-        / ((host_ended - host_began) * 1e9 * VCPUS)
-    )
+    libproc = 100.0 * (host_after - host_before) / ((host_ended - host_began) * 1e9 * VCPUS)
     counted = 100.0 * (busy_after - busy_before) / (total_after - total_before)
     print(
         f"busy: {len(lines)} lines, reported {reported:.1f}%, "
@@ -400,18 +389,14 @@ def check_busy(log: StatsLog, guest: Guest) -> None:
 def meminfo_mib(guest: Guest) -> tuple[int, int]:
     """The guest's MemTotal, in whole MiB, and its MemTotal less MemAvailable,
     in MiB, from /proc/meminfo."""
-    output = guest.check_command(
-        "grep -E '^Mem(Total|Available):' /proc/meminfo", 30
-    )
+    output = guest.check_command("grep -E '^Mem(Total|Available):' /proc/meminfo", 30)
     values = {
         name: int(value)
-        for name, value in re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB",
-                                      output, re.MULTILINE)
+        for name, value in re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB", output, re.MULTILINE)
     }
     if len(values) != 2:
         raise RuntimeError(f"the guest did not report its memory:\n{output}")
-    return (values["MemTotal"] // 1024,
-            (values["MemTotal"] - values["MemAvailable"]) // 1024)
+    return (values["MemTotal"] // 1024, (values["MemTotal"] - values["MemAvailable"]) // 1024)
 
 
 def check_real_memory(log: StatsLog, guest: Guest) -> None:
@@ -419,8 +404,9 @@ def check_real_memory(log: StatsLog, guest: Guest) -> None:
     its reply parser read: MemTotal exactly, and the memory in use as
     /proc/meminfo has it."""
     log.wait_for(
-        lambda l: l.used is not None, LINE_WAIT_SECONDS,
-        "with the guest's memory (a kernel without the `mem` request?)"
+        lambda l: l.used is not None,
+        LINE_WAIT_SECONDS,
+        "with the guest's memory (a kernel without the `mem` request?)",
     )
     # The launcher reads the memory with every second sample, and a guest that
     # was just busy still moves it: judge only the lines that came after the
@@ -428,10 +414,7 @@ def check_real_memory(log: StatsLog, guest: Guest) -> None:
     began = time.monotonic()
     time.sleep(3.0)
     total, used = meminfo_mib(guest)
-    lines = [
-        line for line in log.lines()
-        if line.used is not None and line.arrived >= began
-    ]
+    lines = [line for line in log.lines() if line.used is not None and line.arrived >= began]
     if not lines:
         raise RuntimeError("no line with the guest's memory in 3 s")
     for line in lines:
@@ -443,16 +426,14 @@ def check_real_memory(log: StatsLog, guest: Guest) -> None:
         if abs(line.used - used) > MEMORY_TOLERANCE_MIB:
             raise RuntimeError(
                 f"the guest's memory in use is {line.used} MiB in the line but "
-                f"{used} MiB in /proc/meminfo (within {MEMORY_TOLERANCE_MIB}):\n"
-                + line.text
+                f"{used} MiB in /proc/meminfo (within {MEMORY_TOLERANCE_MIB}):\n" + line.text
             )
-    print(f"memory: {line.used} MiB in use of {line.total} MiB, "
-          f"/proc/meminfo {used} of {total} MiB")
+    print(
+        f"memory: {line.used} MiB in use of {line.total} MiB, /proc/meminfo {used} of {total} MiB"
+    )
 
 
-def check_old_kernel_console(
-    log: StatsLog, guest: Guest, private: pathlib.Path
-) -> None:
+def check_old_kernel_console(log: StatsLog, guest: Guest, private: pathlib.Path) -> None:
     """Where the console refuses `mem`, as a kernel without it does, the
     launcher sends the one datagram in the console's layout and shows no
     memory part."""
@@ -467,8 +448,7 @@ def check_old_kernel_console(
             time.sleep(0.05)
         if not console.requests:
             raise RuntimeError(
-                f"the refusing console received no request in "
-                f"{LINE_WAIT_SECONDS:g} s"
+                f"the refusing console received no request in {LINE_WAIT_SECONDS:g} s"
             )
         asked = time.monotonic()
         time.sleep(WINDOW_SECONDS / 2)
@@ -481,11 +461,12 @@ def check_old_kernel_console(
         for line in later:
             if line.used is not None:
                 raise RuntimeError(
-                    f"a memory part from a console that refuses `mem`:\n"
-                    + line.text
+                    f"a memory part from a console that refuses `mem`:\n" + line.text
                 )
-        print(f"refusing console: {len(later)} lines without a memory part, "
-              f"{len(console.requests)} requests refused")
+        print(
+            f"refusing console: {len(later)} lines without a memory part, "
+            f"{len(console.requests)} requests refused"
+        )
         for magic, version, data in console.requests:
             if (magic, version, data) != (MCONSOLE_MAGIC, MCONSOLE_VERSION, b"mem"):
                 raise RuntimeError(
@@ -516,24 +497,26 @@ def main() -> int:
             UML_STATS_EMULATOR=str(arguments.emulator.resolve()),
             UML_STATS_LOG=str(log_path),
         )
-        with StatsLog(log_path) as log, Guest(
-            wrapper,
-            arguments.rootfs.resolve(),
-            "1G",
-            "tmpfs",
-            (
-                f"ncpus={VCPUS}",
-                f"--stats={INTERVAL_MS}",
-                "--gpu",
-                "--gpu-display=offscreen",
-            ),
-            init_shell=True,
-            engine=arguments.engine,
-            environment=environment,
-        ) as guest:
+        with (
+            StatsLog(log_path) as log,
+            Guest(
+                wrapper,
+                arguments.rootfs.resolve(),
+                "1G",
+                "tmpfs",
+                (
+                    f"ncpus={VCPUS}",
+                    f"--stats={INTERVAL_MS}",
+                    "--gpu",
+                    "--gpu-display=offscreen",
+                ),
+                init_shell=True,
+                engine=arguments.engine,
+                environment=environment,
+            ) as guest,
+        ):
             guest.boot_to_shell(180)
-            log.wait_for(lambda line: line.vcpus == VCPUS, LINE_WAIT_SECONDS,
-                         f"with {VCPUS} vCPUs")
+            log.wait_for(lambda line: line.vcpus == VCPUS, LINE_WAIT_SECONDS, f"with {VCPUS} vCPUs")
             check_idle(log, guest)
             check_animated(log, guest)
             check_busy(log, guest)

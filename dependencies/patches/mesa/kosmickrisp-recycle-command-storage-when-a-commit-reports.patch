@@ -1,0 +1,3580 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:08:01 +0900
+Subject: [PATCH] kosmickrisp: recycle command storage when a commit reports
+
+A command buffer took its Metal command allocator from a per-pool list when
+it began and kept it until it was reset, so storage never reached another
+recording and a commit that Metal reported late could touch objects the
+device had already freed.
+
+The device now keeps the allocators between recordings in a cache: at most
+24, each of at most 32 MiB and 64 MiB in all, taken last in first out and
+reset when given back. A recording takes one when its first command opens
+Metal, and a recording that records nothing holds none and commits
+nothing. A submission takes the Metal command buffer and the allocator with
+it, and they go back only when Metal reports that commit: a completion
+record owns them, so the report is the only thing that returns the storage,
+and a report that arrives after the device is destroyed finds what it
+touches alive. The commit record, the cache and the queue's feedback block
+are reference counted separately; the completion reaches the device only
+through the feedback block, under its mutex, and the queue only under its
+gate and only while the queue is attached.
+
+Metal cannot run one recording twice, so a submitted buffer that is
+submitted again is recorded again into a buffer of the queue's own. That
+re-record waits until the buffer's last submission has reported, because
+re-recording frees what the earlier commands read and the earlier storage
+returns to the cache at the report. Teardown stops the submit thread, waits
+for the replays in flight, detaches the feedback block and only then frees
+device resources, and kk_DestroyDevice calls it before any of them.
+
+A primary command buffer that was ended and never committed is released
+before its allocator is given to the cache: resetting an allocator while
+such a buffer is alive faults in the driver of the GPU.
+
+Cover the cache caps and the order storage comes back in, the Metal objects
+from record to report with the report held back, replays that must wait for
+a report, a report after the device is gone, each record freed once, and a
+recording of nothing. The tests hold a feedback queue and the GPU with
+dispatch suspension and shared events on a real Metal queue.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/bridge/mtl_command_buffer.h   |   2 +
+ src/kosmickrisp/bridge/mtl_command_buffer.m   |   9 +
+ .../bridge/stubs/mtl_command_buffer.c         |   6 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 140 +++--
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  18 +
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          |  18 +
+ src/kosmickrisp/vulkan/kk_cmd_dispatch.c      |   6 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  17 +
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |   9 +-
+ src/kosmickrisp/vulkan/kk_cmd_pool.c          |  27 -
+ src/kosmickrisp/vulkan/kk_cmd_pool.h          |   4 -
+ src/kosmickrisp/vulkan/kk_device.c            |  96 +++-
+ src/kosmickrisp/vulkan/kk_device.h            |  37 ++
+ src/kosmickrisp/vulkan/kk_query_pool.c        |   2 +
+ src/kosmickrisp/vulkan/kk_queue.c             | 435 ++++++++++++---
+ src/kosmickrisp/vulkan/kk_queue.h             |  38 +-
+ src/kosmickrisp/vulkan/meson.build            | 114 ++++
+ .../vulkan/tests/kk_test_feedback.h           | 354 ++++++++++++
+ .../tests/test_command_allocator_budget.m     | 370 +++++++++++++
+ .../vulkan/tests/test_command_completion.m    | 302 +++++++++++
+ .../vulkan/tests/test_command_resubmit.m      | 222 ++++++++
+ .../vulkan/tests/test_commit_accounting.m     | 513 ++++++++++++++++++
+ .../vulkan/tests/test_empty_recording.c       | 109 ++++
+ 23 files changed, 2695 insertions(+), 153 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/kk_test_feedback.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_command_completion.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_command_resubmit.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_empty_recording.c
+
+diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.h b/src/kosmickrisp/bridge/mtl_command_buffer.h
+index abd902047fce637f43a3d507fa103067a08f614c..45111905ab69c6999666fab00ad7e76048f24b4c 100644
+--- a/src/kosmickrisp/bridge/mtl_command_buffer.h
++++ b/src/kosmickrisp/bridge/mtl_command_buffer.h
+@@ -12,6 +12,8 @@
+ #include <stdint.h>
+ 
+ void mtl_command_allocator_reset(mtl_command_allocator *allocator);
++/* Bytes of command storage the allocator holds, which a reset keeps. */
++uint64_t mtl_command_allocator_allocated_size(mtl_command_allocator *allocator);
+ 
+ void mtl_begin_command_buffer(mtl_command_buffer *command_buffer,
+                               mtl_command_allocator *allocator);
+diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.m b/src/kosmickrisp/bridge/mtl_command_buffer.m
+index eda8b1ad90a90292e27c4a54d1aa10ba97c317d3..f3a6df1d8f4f88f42d40e864f8b619d252170520 100644
+--- a/src/kosmickrisp/bridge/mtl_command_buffer.m
++++ b/src/kosmickrisp/bridge/mtl_command_buffer.m
+@@ -20,6 +20,15 @@
+    }
+ }
+ 
++uint64_t
++mtl_command_allocator_allocated_size(mtl_command_allocator *allocator)
++{
++   @autoreleasepool {
++      id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)allocator;
++      return [alloc allocatedSize];
++   }
++}
++
+ void
+ mtl_begin_command_buffer(mtl_command_buffer *command_buffer,
+                          mtl_command_allocator *allocator)
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
+index 0b8eb6175dff87c80e0faf91cec06fc8e45e23c2..115ca05f9ca2e08311b01e3b4b0191d2e9a29621 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
+@@ -11,6 +11,12 @@ mtl_command_allocator_reset(mtl_command_allocator *allocator)
+ {
+ }
+ 
++uint64_t
++mtl_command_allocator_allocated_size(mtl_command_allocator *allocator)
++{
++   return 0u;
++}
++
+ void
+ mtl_begin_command_buffer(mtl_command_buffer *command_buffer,
+                          mtl_command_allocator *allocator)
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index d623ee63b026d7ba2eed6d0208314bff39112d04..3b3b7e16a4330ec4546efa0dd86d0d377e07d11f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -10,10 +10,12 @@
+ #include "kk_buffer.h"
+ #include "kk_cmd_pool.h"
+ #include "kk_descriptor_set_layout.h"
++#include "kk_device.h"
+ #include "kk_device_memory.h"
+ #include "kk_entrypoints.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
++#include "kk_queue.h"
+ 
+ #include "kosmickrisp/bridge/mtl_bridge.h"
+ #include "kosmickrisp/bridge/mtl_command_buffer.h"
+@@ -88,7 +90,9 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    cmd->post_render_timestamps_latched = false;
+ }
+ 
+-/* Ends Metal command buffer recording and returns allocator to pool for reuse */
++/* Ends Metal command buffer recording. The allocator stays with the recording
++ * until its commit takes it over, because the GPU reads the storage the
++ * commands were encoded into. */
+ static void
+ end_recording(struct kk_cmd_buffer *cmd)
+ {
+@@ -96,9 +100,79 @@ end_recording(struct kk_cmd_buffer *cmd)
+       return;
+ 
+    cs_end(cmd);
+-   mtl_end_command_buffer(cmd->metal.cmd_buf);
+-   kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd), cmd->metal.allocator);
+-   cmd->metal.allocator = NULL;
++   if (cmd->metal.begun)
++      mtl_end_command_buffer(cmd->metal.current);
++}
++
++/* Gives back what a recording that was never committed still holds. A commit
++ * detaches all of it into its commit record, which releases it once the GPU is
++ * done, so after a commit there is nothing here.
++ *
++ * The Metal command buffer goes first, and is released rather than pooled: one
++ * that was begun keeps its storage on the allocator it was begun with, and
++ * resetting that allocator while the command buffer lives faults in the
++ * driver. */
++static void
++release_uncommitted_metal(struct kk_cmd_buffer *cmd)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   if (cmd->metal.cmd_buf) {
++      mtl_release(cmd->metal.cmd_buf);
++      cmd->metal.cmd_buf = NULL;
++   }
++   if (cmd->metal.allocator) {
++      kk_command_allocator_cache_give(dev->allocator_cache,
++                                      cmd->metal.allocator);
++      cmd->metal.allocator = NULL;
++   }
++   cmd->metal.current = NULL;
++   cmd->metal.begun = false;
++
++   kk_commit_unref(cmd->last_submission);
++   cmd->last_submission = NULL;
++}
++
++bool
++kk_cmd_buffer_open(struct kk_cmd_buffer *cmd)
++{
++   if (cmd->metal.begun)
++      return true;
++
++   /* A recording that failed to open, or failed otherwise, encodes nothing:
++    * End reports the error and nothing commits. */
++   if (vk_command_buffer_has_error(&cmd->vk))
++      return false;
++
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
++
++   mtl_command_buffer *primary = kk_cmd_pool_get_cmd_buf(pool);
++   if (primary == NULL)
++      goto fail;
++
++   mtl_command_allocator *allocator =
++      kk_command_allocator_cache_take(dev->allocator_cache);
++   if (allocator == NULL)
++      allocator = mtl_new_command_allocator(dev->mtl_handle);
++   if (allocator == NULL) {
++      kk_cmd_pool_return_cmd_buf(pool, primary);
++      goto fail;
++   }
++
++   if (cmd->vk.base.object_name)
++      mtl_command_buffer_set_label(primary, cmd->vk.base.object_name);
++   mtl_begin_command_buffer(primary, allocator);
++
++   cmd->metal.cmd_buf = primary;
++   cmd->metal.current = primary;
++   cmd->metal.allocator = allocator;
++   cmd->metal.begun = true;
++   return true;
++
++fail:
++   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   return false;
+ }
+ 
+ static void
+@@ -113,9 +187,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+ 
+    /* Ensure closed command buffer for safe returns to pool */
+    end_recording(cmd);
+-   if (cmd->metal.cmd_buf)
+-      kk_cmd_pool_return_cmd_buf(pool, cmd->metal.cmd_buf);
+-   cmd->metal.cmd_buf = NULL;
++   release_uncommitted_metal(cmd);
+ 
+    mtl_release(cmd->argument_table);
+ 
+@@ -199,6 +271,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+ 
+    /* Ensure closed command buffer so we can start it again */
+    end_recording(cmd);
++   release_uncommitted_metal(cmd);
+    kk_cmd_release_resources(dev, cmd);
+ 
+    cmd->uploader.bo = NULL;
+@@ -232,42 +305,15 @@ kk_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+                       const VkCommandBufferBeginInfo *pBeginInfo)
+ {
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+-   struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+-
+-   /* If this is the first time starting the command buffer allocate Metal
+-    * resources */
+-   if (cmd->metal.cmd_buf == NULL) {
+-      cmd->metal.cmd_buf = kk_cmd_pool_get_cmd_buf(pool);
+-
+-      if (cmd->metal.cmd_buf == NULL)
+-         goto fail_cmd;
+-
+-      if (cmd->vk.base.object_name)
+-         mtl_command_buffer_set_label(cmd->metal.cmd_buf,
+-                                      cmd->vk.base.object_name);
+-   }
+ 
++   /* Beginning takes nothing from Metal: the first encoder opens the Metal
++    * command buffer (kk_cmd_buffer_open), so a recording that encodes nothing
++    * holds no allocator. */
+    vk_command_buffer_begin(&cmd->vk, pBeginInfo);
+    cmd->one_time_submit =
+       pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+ 
+-   /* vk_command_buffer_begin will reset the command buffer meaning the
+-    * allocator may be returned to the pool. Request a new one. */
+-   if (cmd->metal.allocator == NULL) {
+-      cmd->metal.allocator = kk_cmd_pool_get_allocator(pool);
+-
+-      if (cmd->metal.allocator == NULL)
+-         goto fail_allocator;
+-   }
+-   mtl_begin_command_buffer(cmd->metal.cmd_buf, cmd->metal.allocator);
+-
+    return VK_SUCCESS;
+-
+-fail_allocator:
+-   kk_cmd_pool_return_cmd_buf(kk_cmd_buffer_pool(cmd), cmd->metal.cmd_buf);
+-   cmd->metal.cmd_buf = NULL;
+-fail_cmd:
+-   return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -303,8 +349,11 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+    /* Ensure no other active encoder, aka compute */
+    cs_end(cmd);
+ 
++   if (!kk_cmd_buffer_open(cmd))
++      return;
++
+    cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
+-      cmd->metal.cmd_buf, state->render_pass_descriptor);
++      cmd->metal.current, state->render_pass_descriptor);
+    cmd->render_draws = 0;
+    cmd->post_render_timestamps_latched = false;
+ 
+@@ -360,8 +409,11 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+    }
+ 
+    if (cmd->metal.compute == NULL) {
++      if (!kk_cmd_buffer_open(cmd))
++         return NULL;
++
+       mtl_compute_encoder *compute =
+-         mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
++         mtl_new_compute_command_encoder(cmd->metal.current);
+       if (compute == NULL) {
+          /* Metal may refuse an encoder, and work recorded without one is
+           * lost: the recording fails, which is also what keeps a timestamp
+@@ -457,13 +509,13 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+             continue;
+ 
+          mtl_command_resolve_counter_heap(
+-            cmd->metal.cmd_buf, r->heap, r->index, 1u, r->dst_addr,
++            cmd->metal.current, r->heap, r->index, 1u, r->dst_addr,
+             cmd->ts_fences[fence], cmd->ts_fences[fence ^ 1]);
+          fence ^= 1;
+       }
+ 
+       mtl_compute_encoder *publish =
+-         mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
++         mtl_new_compute_command_encoder(cmd->metal.current);
+       if (!publish) {
+          vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+       } else {
+@@ -1009,6 +1061,8 @@ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+    struct kk_precompiled_shader *prog = &dev->precompiled_cache.shaders[idx];
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+                                     MTL_STAGE_DISPATCH);
+ 
+@@ -1132,6 +1186,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+ 
+    struct kk_rendering_state *render = &cmd->state.gfx.render;
+    mtl_render_encoder *encoder = cs_get_render(cmd);
++   if (!encoder)
++      return;
+ 
+    force_store |= render->force_attachment_store;
+ 
+@@ -1270,7 +1326,7 @@ kk_CmdWriteMarkerToMemoryAMD(VkCommandBuffer commandBuffer,
+ void
+ kk_cmd_buffer_set_label(struct kk_cmd_buffer *cmd, const char *label)
+ {
+-   if (cmd->metal.cmd_buf)
++   if (cmd->metal.begun)
+       mtl_command_buffer_set_label(cmd->metal.cmd_buf, label);
+ 
+    if (cmd->metal.compute)
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 7370a56ecf6af9e1a00748261f826e55b109d2f6..696e8dcbb724618816c44ddf5efa7b21ba6db8eb 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -27,6 +27,7 @@
+ 
+ struct kk_query_pool;
+ struct kk_device_address;
++struct kk_commit;
+ 
+ struct kk_root_descriptor_table {
+    uint64_t addr;
+@@ -287,12 +288,25 @@ struct kk_ts_stage_entry {
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
++   /* The recording's Metal objects. Nothing is taken until the first encoder
++    * opens (kk_cmd_buffer_open), and a commit takes all of it over: after one,
++    * allocator and cmd_buf are NULL and begun is false, and the next recording
++    * opens a new Metal command buffer. */
+    struct {
+       mtl_command_allocator *allocator;
++      /* The primary Metal command buffer. Only open, commit, reset and
++       * destroy name it. */
+       mtl_command_buffer *cmd_buf;
++      /* The Metal command buffer encoders and resolves go to. It owns
++       * nothing: today the primary. */
++      mtl_command_buffer *current;
++      bool begun;
+       mtl_render_encoder *render;
+       mtl_compute_encoder *compute;
+    } metal;
++   /* The most recent commit of this command buffer, which a replay waits for
++    * (the commit record is reference counted). */
++   struct kk_commit *last_submission;
+    /* Pending timestamp resolves (struct kk_ts_resolve) of the current
+     * encoder, resolved and published when it ends. */
+    struct util_dynarray ts_resolves;
+@@ -376,6 +390,10 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
+    }
+ };
+ 
++/* Takes the Metal command buffer and allocator the first encoder needs. On
++ * failure the recording is in error and every encoder getter answers NULL; the
++ * callers return at once. */
++bool kk_cmd_buffer_open(struct kk_cmd_buffer *cmd);
+ void cs_start_render(struct kk_cmd_buffer *cmd);
+ mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
+ mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+index 651171bd277842eb01e256ea1849d0e400b79ade..a15a6360723b527b0bcc2e7315155b9bf56736a2 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+@@ -60,6 +60,8 @@ kk_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+       return;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+       const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
+       mtl_copy_from_buffer_to_buffer(
+@@ -78,6 +80,8 @@ kk_CmdCopyMemoryKHR(VkCommandBuffer commandBuffer,
+ 
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+ 
+    for (uint32_t i = 0; i < pCopyMemoryInfo->regionCount; i++) {
+       const VkDeviceMemoryCopyKHR *region = &pCopyMemoryInfo->pRegions[i];
+@@ -155,6 +159,8 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+       return;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    for (int r = 0; r < pCopyBufferToImageInfo->regionCount; r++) {
+       const VkBufferImageCopy2 *region = &pCopyBufferToImageInfo->pRegions[r];
+       const uint8_t plane_index = kk_image_memory_aspects_to_plane(
+@@ -190,6 +196,8 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+       return;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    for (unsigned r = 0; r < pCopyImageToBufferInfo->regionCount; r++) {
+       const VkBufferImageCopy2 *region = &pCopyImageToBufferInfo->pRegions[r];
+       const uint8_t plane_index = kk_image_memory_aspects_to_plane(
+@@ -240,6 +248,8 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(kk_image, image, pCopyMemoryInfo->image);
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+ 
+    for (uint32_t r = 0; r < pCopyMemoryInfo->regionCount; r++) {
+       const VkDeviceMemoryImageCopyKHR *region =
+@@ -301,6 +311,8 @@ kk_cmd_update_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+       return;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset, dst.buffer,
+                                   dst.offset, size);
+ }
+@@ -310,6 +322,8 @@ kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
+                    VkDeviceSize size, uint32_t data)
+ {
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    const uint8_t byte = data;
+    if (data == byte * 0x01010101u) {
+       mtl_fill_buffer(encoder, dst.buffer, dst.offset, size, byte);
+@@ -450,6 +464,8 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
+    bool is_dst_compressed = util_format_is_compressed(dst_format);
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return buffer_offset;
+ 
+    const uint32_t buffer_stride_B =
+       util_format_get_stride(src_format, region->extent.width);
+@@ -567,6 +583,8 @@ copy_image(struct kk_cmd_buffer *cmd, struct kk_image *src, uint32_t src_index,
+            struct kk_image *dst, uint32_t dst_index, const VkImageCopy2 *region)
+ {
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    struct kk_image_plane *src_plane = &src->planes[src_index];
+    struct kk_image_plane *dst_plane = &dst->planes[dst_index];
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+index 4df22e7d1880e3caf160bdae89a59a21177e8981..2a5c3e9af05e93bd08807f90b453acb3c3f86a79 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+@@ -21,6 +21,8 @@ static void
+ kk_flush_compute_state(struct kk_cmd_buffer *cmd)
+ {
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+ 
+    // Fill Metal argument buffer with descriptor set addresses
+    struct kk_descriptor_state *desc = &cmd->state.cs.descriptors;
+@@ -81,6 +83,8 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+    struct mtl_size local_size = cs->info.cs.local_size;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    if (cmd->state.cond_render.enabled) {
+       /* Convert to indirect for predication */
+       VkDispatchIndirectCommand indirect = {
+@@ -130,6 +134,8 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
+    struct mtl_size local_size = cs->info.cs.local_size;
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    if (cmd->state.cond_render.enabled) {
+       struct kk_ptr patched =
+          kk_pool_alloc(cmd, sizeof(VkDispatchIndirectCommand), 4u);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index b89ec5345daeb1df07b8bd75225f91adda0ebf0c..8a17ad1e41698d310b69cfa9b067ed5fa51188dc 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -827,6 +827,9 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
+       rects[i].height = maxy - miny;
+    }
+ 
++   /* NULL when the recording could not open its Metal command buffer. This
++    * and the two flush helpers below go on with it, because everything they
++    * send is an Objective-C message and a nil receiver ignores it. */
+    mtl_render_encoder *encoder = cs_get_render(cmd);
+    mtl_set_scissor_rects(encoder, rects, count);
+ 
+@@ -1113,6 +1116,8 @@ kk_heap(struct kk_cmd_buffer *cmd)
+        * since this path is only taken by tessellation and unroll which already
+        * force a compute encoder break */
+       mtl_compute_encoder *encoder = cs_get_compute(cmd);
++      if (!encoder)
++         return dev->heap->gpu;
+       kk_cmd_write(cmd, (struct libkk_imm_write){
+                            addr + offsetof(struct poly_heap, bottom), 0});
+ 
+@@ -1937,6 +1942,8 @@ static void
+ kk_dispatch_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data data)
+ {
+    mtl_render_encoder *enc = cs_get_render(cmd);
++   if (!enc)
++      return;
+ 
+    /* A timestamp's shared render sample must not predate a draw it covers
+     * (see kk_CmdWriteTimestamp2). */
+@@ -2326,6 +2333,8 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+    /* First launch the VS and TCS */
+ 
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
++   if (!enc)
++      return draw;
+    {
+       mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
+       struct mtl_size local_size = {64, 1, 1};
+@@ -2400,6 +2409,8 @@ kk_launch_polygon_points(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+    }
+ 
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
++   if (!enc)
++      return draw;
+    mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
+    struct mtl_size local_size = {64, 1, 1};
+ 
+@@ -2460,6 +2471,8 @@ kk_launch_rectangular_lines(struct kk_cmd_buffer *cmd,
+    }
+ 
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
++   if (!enc)
++      return draw;
+    mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
+    struct mtl_size local_size = {64, 1, 1};
+ 
+@@ -2519,6 +2532,8 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
+    }
+ 
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
++   if (!enc)
++      return draw;
+    mtl_compute_pipeline_state *vs_pipeline = vs->pipeline.gfx.pre_render[0];
+    struct mtl_size vs_local_size = {64, 1, 1};
+ 
+@@ -2643,6 +2658,8 @@ kk_launch_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+    }
+ 
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
++   if (!enc)
++      return draw;
+    mtl_compute_pipeline_state *preceding =
+       vs->pipeline.gfx.pre_render[tes ? 2 : 0];
+    kk_dispatch_geometry_stage(
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+index 7b19681687c3fcc54614ea079260959a0834d576..43ad4ad1c93d8d77c774085dc460e977e47c16bf 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+@@ -262,7 +262,10 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+ 
+    uint32_t view_mask = cmd->state.gfx.render.view_mask;
+    uint32_t layer_ids[KK_MAX_MULTIVIEW_VIEW_COUNT] = {};
+-   mtl_set_vertex_amplification_count(cs_get_render(cmd), layer_ids, 1u);
++   mtl_render_encoder *render = cs_get_render(cmd);
++   if (!render)
++      return;
++   mtl_set_vertex_amplification_count(render, layer_ids, 1u);
+ 
+    /* Preserve conditional rendering state for clearing attachments */
+    struct kk_conditional_rendering_state cond_render = cmd->state.cond_render;
+@@ -281,7 +284,9 @@ kk_CmdClearAttachments(VkCommandBuffer commandBuffer, uint32_t attachmentCount,
+    if (view_mask == 0u) {
+       layer_ids[count++] = 0;
+    }
+-   mtl_set_vertex_amplification_count(cs_get_render(cmd), layer_ids, count);
++   render = cs_get_render(cmd);
++   if (render)
++      mtl_set_vertex_amplification_count(render, layer_ids, count);
+ }
+ 
+ void
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+index d478b8cb80fc74059245977c110161d9bcf86b3a..5d7323bb5cd7542b09d95f3ae668d846650f084f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -86,25 +86,6 @@ kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos)
+    }
+ }
+ 
+-mtl_command_allocator *
+-kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool)
+-{
+-   if (util_dynarray_num_elements(&pool->metal.free_allocators,
+-                                  mtl_command_allocator *) > 0u)
+-      return util_dynarray_pop(&pool->metal.free_allocators,
+-                               mtl_command_allocator *);
+-
+-   struct kk_device *dev = kk_cmd_pool_device(pool);
+-   return mtl_new_command_allocator(dev->mtl_handle);
+-}
+-
+-void
+-kk_cmd_pool_return_allocator(struct kk_cmd_pool *pool,
+-                             mtl_command_allocator *allocator)
+-{
+-   util_dynarray_append(&pool->metal.free_allocators, allocator);
+-}
+-
+ mtl_command_buffer *
+ kk_cmd_pool_get_cmd_buf(struct kk_cmd_pool *pool)
+ {
+@@ -145,7 +126,6 @@ kk_CreateCommandPool(VkDevice _device,
+       return result;
+    }
+ 
+-   pool->metal.free_allocators = UTIL_DYNARRAY_INIT;
+    pool->metal.free_cmd_bufs = UTIL_DYNARRAY_INIT;
+ 
+    list_inithead(&pool->free_bos);
+@@ -159,12 +139,6 @@ kk_CreateCommandPool(VkDevice _device,
+ static void
+ kk_cmd_pool_release_mtl_objects(struct kk_cmd_pool *pool)
+ {
+-   util_dynarray_foreach(&pool->metal.free_allocators, mtl_command_allocator *,
+-                         allocator) {
+-      mtl_release(*allocator);
+-   }
+-   util_dynarray_clear(&pool->metal.free_allocators);
+-
+    util_dynarray_foreach(&pool->metal.free_cmd_bufs, mtl_command_buffer *,
+                          cmd_buf) {
+       mtl_release(*cmd_buf);
+@@ -185,7 +159,6 @@ kk_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
+    vk_command_pool_finish(&pool->vk);
+    kk_cmd_pool_destroy_bos(pool);
+    kk_cmd_pool_release_mtl_objects(pool);
+-   util_dynarray_fini(&pool->metal.free_allocators);
+    util_dynarray_fini(&pool->metal.free_cmd_bufs);
+    vk_free2(&device->vk.alloc, pAllocator, pool);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.h b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+index 479e70e0a7ceb764153d1008dbc8afef482422c8..5de330bb0a7025b1c01858e3f978836732fcaf2b 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+@@ -33,7 +33,6 @@ struct kk_cmd_pool {
+    uint32_t num_free_bos;
+ 
+    struct {
+-      struct util_dynarray free_allocators;
+       struct util_dynarray free_cmd_bufs;
+    } metal;
+ };
+@@ -52,9 +51,6 @@ VkResult kk_cmd_pool_alloc_bo(struct kk_cmd_pool *pool,
+ 
+ void kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos);
+ 
+-mtl_command_allocator *kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool);
+-void kk_cmd_pool_return_allocator(struct kk_cmd_pool *pool,
+-                                  mtl_command_allocator *allocator);
+ mtl_command_buffer *kk_cmd_pool_get_cmd_buf(struct kk_cmd_pool *pool);
+ void kk_cmd_pool_return_cmd_buf(struct kk_cmd_pool *pool,
+                                 mtl_command_buffer *cmd_buf);
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index a43195c9334059d425e66f23bc8580e10eb63468..b11b4cd8c9e173ef5c43dbeb5ed5b60a0062e2ce 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -253,6 +253,78 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++struct kk_command_allocator_cache *
++kk_command_allocator_cache_create(void)
++{
++   struct kk_command_allocator_cache *cache = calloc(1, sizeof(*cache));
++   if (!cache)
++      return NULL;
++   cache->refcount = 1;
++   simple_mtx_init(&cache->mutex, mtx_plain);
++   return cache;
++}
++
++struct kk_command_allocator_cache *
++kk_command_allocator_cache_ref(struct kk_command_allocator_cache *cache)
++{
++   p_atomic_inc(&cache->refcount);
++   return cache;
++}
++
++void
++kk_command_allocator_cache_unref(struct kk_command_allocator_cache *cache)
++{
++   if (!p_atomic_dec_zero(&cache->refcount))
++      return;
++
++   for (unsigned i = 0; i < cache->count; i++)
++      mtl_release(cache->entries[i]);
++   simple_mtx_destroy(&cache->mutex);
++   free(cache);
++}
++
++mtl_command_allocator *
++kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache)
++{
++   mtl_command_allocator *allocator = NULL;
++
++   simple_mtx_lock(&cache->mutex);
++   if (cache->count) {
++      allocator = cache->entries[--cache->count];
++      cache->bytes -= cache->sizes[cache->count];
++   }
++   simple_mtx_unlock(&cache->mutex);
++
++   return allocator;
++}
++
++void
++kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
++                                mtl_command_allocator *allocator)
++{
++   if (!allocator)
++      return;
++
++   /* The caller only reaches here once the GPU has finished with the storage,
++    * which is the condition Metal places on a reset. */
++   mtl_command_allocator_reset(allocator);
++   const uint64_t size = mtl_command_allocator_allocated_size(allocator);
++
++   simple_mtx_lock(&cache->mutex);
++   if (cache->count < KK_COMMAND_ALLOCATOR_CACHE_MAX &&
++       size <= KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B &&
++       size <= KK_COMMAND_ALLOCATOR_RETAIN_MAX_B - cache->bytes) {
++      cache->sizes[cache->count] = size;
++      cache->entries[cache->count++] = allocator;
++      cache->bytes += size;
++      allocator = NULL;
++   }
++   simple_mtx_unlock(&cache->mutex);
++
++   if (allocator)
++      mtl_release(allocator);
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+                 const VkDeviceCreateInfo *pCreateInfo,
+@@ -300,9 +372,15 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (dev->mtl_compiler_handle == NULL)
+       goto fail_init;
+ 
++   dev->allocator_cache = kk_command_allocator_cache_create();
++   if (dev->allocator_cache == NULL) {
++      result = vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++      goto fail_compiler;
++   }
++
+    result = kk_linked_graphics_pipeline_cache_init(dev);
+    if (result != VK_SUCCESS)
+-      goto fail_compiler;
++      goto fail_allocator_cache;
+ 
+    /* We need to initialize the device residency set before any bo is created. */
+    simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
+@@ -368,6 +446,8 @@ fail_vab_memory:
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_linked_pipeline_cache:
+    kk_linked_graphics_pipeline_cache_finish(dev);
++fail_allocator_cache:
++   kk_command_allocator_cache_unref(dev->allocator_cache);
+ fail_compiler:
+    kk_release_compiler(dev);
+ fail_init:
+@@ -392,6 +472,14 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       mtl_stop_gpu_capture();
+    }
+ 
++   /* The queue goes first: until it is finished, the completion of a replayed
++    * submission can still reset its command buffer, which reaches the
++    * resources destroyed below. */
++   if (dev->has_queue) {
++      kk_queue_finish(dev, &dev->queue);
++      dev->has_queue = false;
++   }
++
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
+    kk_device_finish_lib(dev);
+@@ -402,10 +490,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    if (dev->heap)
+       kk_destroy_bo(dev, dev->heap);
+ 
+-   if (dev->has_queue) {
+-      kk_queue_finish(dev, &dev->queue);
+-      dev->has_queue = false;
+-   }
++   /* Completions Metal reports later still give their allocators back to it. */
++   kk_command_allocator_cache_unref(dev->allocator_cache);
+ 
+    /* Release the residency set last once all BOs are released. */
+    assert(list_is_empty(&dev->address_space.allocations));
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index a0fccd7d55a8b7cadacdddd3190a2dd43940c43d..f97b22e9ee57185f7ff57e9379294c2a6c001a3e 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -87,6 +87,40 @@ struct kk_precompiled_cache {
+    uint32_t offline_count;
+ };
+ 
++/* Command allocators recycled between recordings. A Metal command allocator
++ * keeps the storage of its largest recording when it is reset, so the cache
++ * keeps neither an allocator past RECYCLE_MAX_B nor more than RETAIN_MAX_B in
++ * all: a process stays charged only for what its recent recordings need. A
++ * recording past RECYCLE_MAX_B grows a new allocator every time, so the limit
++ * is above the 17 MiB that ten thousand indexed draws with primitive restart
++ * record. The cache is reference counted because a completion Metal reports
++ * after the device is destroyed still gives its allocator back. */
++#define KK_COMMAND_ALLOCATOR_CACHE_MAX 24
++#define KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B (32ull << 20)
++#define KK_COMMAND_ALLOCATOR_RETAIN_MAX_B (64ull << 20)
++
++struct kk_command_allocator_cache {
++   int refcount;
++   simple_mtx_t mutex;
++   unsigned count;
++   uint64_t bytes;
++   mtl_command_allocator *entries[KK_COMMAND_ALLOCATOR_CACHE_MAX];
++   uint64_t sizes[KK_COMMAND_ALLOCATOR_CACHE_MAX];
++};
++
++struct kk_command_allocator_cache *kk_command_allocator_cache_create(void);
++struct kk_command_allocator_cache *
++kk_command_allocator_cache_ref(struct kk_command_allocator_cache *cache);
++void kk_command_allocator_cache_unref(struct kk_command_allocator_cache *cache);
++/* Returns NULL when the cache is empty; the caller creates one instead. */
++mtl_command_allocator *
++kk_command_allocator_cache_take(struct kk_command_allocator_cache *cache);
++/* Takes ownership of an allocator the GPU is done with: it is reset and kept,
++ * or released if the cache is full. Safe to call from Metal's completion
++ * thread. */
++void kk_command_allocator_cache_give(struct kk_command_allocator_cache *cache,
++                                     mtl_command_allocator *allocator);
++
+ struct kk_device {
+    struct vk_device vk;
+ 
+@@ -115,6 +149,9 @@ struct kk_device {
+    struct hash_table *linked_graphics_pipelines;
+    simple_mtx_t linked_graphics_pipelines_lock;
+ 
++   /* Command storage recycled between recordings; see the cache above. */
++   struct kk_command_allocator_cache *allocator_cache;
++
+    bool has_queue;
+    struct kk_queue queue;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 77694262432c6fe757b398dee256cfff9a622c4f..c2e5923bad4700b3a9c67899fc1aadda2ae3ccdd 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -649,6 +649,8 @@ kk_cmd_copy_query_pool_results(
+       cs_end(cmd);
+ 
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   if (!encoder)
++      return;
+    /* The resolveCounterHeap runs on the blit stage and it needs to be available
+     * for the compute job to copy results to the bo. */
+    mtl_barrier_after_queue_stages(encoder, MTL_STAGE_BLIT, MTL_STAGE_DISPATCH);
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 02b21e3645819623c05e7f998f6ccb350462f6e9..c9b26421c7f3fbba16eef4f186820b4212821de0 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -20,19 +20,131 @@
+ 
+ #include "vk_cmd_queue.h"
+ 
++#include "util/os_time.h"
++#include "util/timespec.h"
++
+ #include <stdio.h>
+ 
+-struct kk_commit_data {
++/* A recording's commit.
++ *
++ * Metal cannot run a command buffer twice, so a commit detaches the Metal
++ * objects from the recording that made them, and the commit owns them until
++ * the GPU is done: the allocator's storage is read until then, and a command
++ * buffer is never begun again after a commit (see kk_cmd_buffer_open). The
++ * record holds no device, command buffer or queue pointer that may be used
++ * without a lock, because Metal reports a commit after any of them can be
++ * gone.
++ *
++ * Two counts. holds counts what must finish before the completion action
++ * runs: one per Metal commit part (reported by kk_commit_part_done) and one
++ * for the submitter, which keeps the action from running before the submit has
++ * finished, because commit can report before it returns. refcount keeps the
++ * structure itself: one for the completion, and one while it is the
++ * last_submission of a command buffer, which a replay waits on. */
++struct kk_commit {
++   int refcount;
++   int holds;
++
++   /* Whether the completion action ran, for a replay of the command buffer to
++    * wait on. */
++   mtx_t mutex;
++   struct u_cnd_monotonic reported;
++   bool completed;
++
++   /* Dereferenced only by the completion action, under feedback->gate while
++    * queue_detached is false. */
+    struct kk_queue *queue;
+-   struct kk_cmd_buffer *cmd;
++   /* Retained, so that Metal's feedback service outlives Vulkan teardown. */
++   mtl_command_queue *mtl_queue;
++   struct kk_queue_feedback *feedback;
++   struct kk_command_allocator_cache *allocator_cache;
++
++   mtl_command_allocator *allocator;
++   mtl_command_buffer *primary;
++   /* The queue-owned command buffer this was replayed into, or NULL. */
++   struct kk_cmd_buffer *replay;
++};
++
++/* The payload of one Metal commit's feedback. */
++struct kk_commit_part {
++   struct kk_commit *commit;
++   uint64_t serial;
+ };
+ 
++/* How long a wait on a commit's report sleeps before it checks the device. */
++static const uint64_t kk_queue_wait_slice_ns = 100ull * 1000000ull;
++
++static void
++kk_queue_feedback_unref(struct kk_queue_feedback *feedback)
++{
++   if (p_atomic_dec_zero(&feedback->refcount)) {
++      simple_mtx_destroy(&feedback->signal_mutex);
++      simple_mtx_destroy(&feedback->gate);
++      simple_mtx_destroy(&feedback->mutex);
++      free(feedback);
++   }
++}
++
++static struct kk_queue_feedback *
++kk_queue_feedback_ref(struct kk_queue_feedback *feedback)
++{
++   p_atomic_inc(&feedback->refcount);
++   return feedback;
++}
++
++static struct kk_queue_feedback *
++kk_queue_feedback_new(struct kk_device *dev)
++{
++   struct kk_queue_feedback *feedback = calloc(1, sizeof(*feedback));
++   if (!feedback)
++      return NULL;
++
++   feedback->refcount = 1;
++   simple_mtx_init(&feedback->mutex, mtx_plain);
++   simple_mtx_init(&feedback->gate, mtx_plain);
++   simple_mtx_init(&feedback->signal_mutex, mtx_plain);
++   feedback->device = dev;
++   feedback->device_id = (uintptr_t)dev;
++   feedback->submit_timing = KK_DEBUG(SUBMIT_TIMING);
++   return feedback;
++}
++
++/* Reserve the serial of the Metal commit about to be made. One thread submits
++ * at a time, so the order these are handed out is the order Metal receives the
++ * work. */
++static uint64_t
++kk_queue_reserve_serial(struct kk_queue_feedback *feedback)
++{
++   simple_mtx_lock(&feedback->signal_mutex);
++   uint64_t serial = ++feedback->last_serial;
++   simple_mtx_unlock(&feedback->signal_mutex);
++   return serial;
++}
++
++void
++kk_commit_unref(struct kk_commit *commit)
++{
++   if (!commit || !p_atomic_dec_zero(&commit->refcount))
++      return;
++
++   mtl_release(commit->mtl_queue);
++   kk_queue_feedback_unref(commit->feedback);
++   kk_command_allocator_cache_unref(commit->allocator_cache);
++   u_cnd_monotonic_destroy(&commit->reported);
++   mtx_destroy(&commit->mutex);
++   free(commit);
++}
++
+ static void
+ kk_queue_wait_for_commits(struct kk_queue *queue)
+ {
+    mtx_lock(&queue->mutex);
+-   while (queue->commits_in_flight > 0u)
+-      cnd_wait(&queue->cond, &queue->mutex);
++   while (queue->commits_in_flight > 0u) {
++      struct timespec deadline;
++      timespec_from_nsec(&deadline,
++                         os_time_get_nano() + kk_queue_wait_slice_ns);
++      u_cnd_monotonic_timedwait(&queue->cond, &queue->mutex, &deadline);
++   }
+    mtx_unlock(&queue->mutex);
+ }
+ 
+@@ -44,82 +156,228 @@ kk_queue_release_cmd_buffer_locked(struct kk_queue *queue,
+    util_dynarray_append(&queue->free_cmd_buffers, &cmd->vk);
+ }
+ 
++/* What runs once every part of a commit has reported, on whichever thread
++ * reported last (or on the submitter's, if Metal reported everything before
++ * commit returned). It never runs under the queue's mutex. */
+ static void
+-check_device_lost(struct kk_device *dev, struct mtl_feedback_data *data)
++kk_commit_complete(struct kk_commit *commit)
+ {
+-   if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
+-      char report[KK_QUEUE_ERROR_REPORT_SIZE];
+-      kk_queue_error_describe(report, sizeof(report), data);
+-      fprintf(stderr, "KosmicKrisp %s\n", report);
+-      if (kk_queue_error_is_device_lost(data))
+-         vk_device_set_lost(&dev->vk, "Metal %s", report);
++   struct kk_queue_feedback *feedback = commit->feedback;
++
++   if (commit->replay) {
++      /* The queue may be gone: kk_queue_finish detaches it under the gate, and
++       * a replay buffer that completes after that is leaked with its pool. */
++      simple_mtx_lock(&feedback->gate);
++      if (!feedback->queue_detached) {
++         struct kk_queue *queue = commit->queue;
++         struct kk_device *dev = kk_queue_device(queue);
++
++         /* Completion callbacks are called from multiple threads, so we need
++          * to ensure the access to queue resources is safe. */
++         mtx_lock(&queue->mutex);
++
++         kk_queue_release_cmd_buffer_locked(queue, commit->replay);
++
++         assert(queue->commits_in_flight > 0u);
++         if (--queue->commits_in_flight == 0u) {
++            kk_ResetCommandPool(kk_device_to_handle(dev),
++                                kk_cmd_pool_to_handle(queue->cmd_pool), 0u);
++            u_cnd_monotonic_broadcast(&queue->cond);
++         }
++
++         mtx_unlock(&queue->mutex);
++      }
++      simple_mtx_unlock(&feedback->gate);
+    }
+ 
+-   /* These host-second timestamps cover the entire committed Metal batch,
+-    * including copies and clears. They are not Vulkan timestamp queries.
+-    * The device address is an opaque identifier; do not dereference it here.
+-    * KosmicKrisp exposes one command queue per device.
+-    */
+-   if (KK_DEBUG(SUBMIT_TIMING))
+-      fprintf(stderr,
+-              "KK_SUBMIT_TIMING device=%p gpu_start_s=%.17g gpu_end_s=%.17g error=%u\n",
+-              (void *)dev, data->gpu_start, data->gpu_end, (unsigned)data->error);
++   /* The GPU is done with the command buffer and with the storage it was
++    * encoded into. The storage is reset only by the cache, only here. */
++   mtl_release(commit->primary);
++   commit->primary = NULL;
++   kk_command_allocator_cache_give(commit->allocator_cache, commit->allocator);
++   commit->allocator = NULL;
++
++   mtx_lock(&commit->mutex);
++   commit->completed = true;
++   u_cnd_monotonic_broadcast(&commit->reported);
++   mtx_unlock(&commit->mutex);
++
++   kk_commit_unref(commit);
+ }
+ 
+ static void
+-commit_callback(struct mtl_feedback_data *data)
++kk_commit_drop_hold(struct kk_commit *commit)
+ {
+-   check_device_lost((struct kk_device *)data->user_data, data);
++   if (p_atomic_dec_zero(&commit->holds))
++      kk_commit_complete(commit);
+ }
+ 
++/* The one report every Metal commit makes. */
+ static void
+-rerecord_commit_callback(struct mtl_feedback_data *data)
++kk_commit_part_done(struct mtl_feedback_data *data)
+ {
+-   struct kk_commit_data *commit = (struct kk_commit_data *)data->user_data;
+-   struct kk_queue *queue = commit->queue;
+-   struct kk_device *dev = kk_queue_device(queue);
+-
+-   check_device_lost(dev, data);
++   struct kk_commit_part *part = data->user_data;
++   struct kk_commit *commit = part->commit;
++   struct kk_queue_feedback *feedback = commit->feedback;
+ 
+-   /* Completion callbacks are called from multiple threads, so we need to
+-    * ensure the access to queue resources is safe. */
+-   mtx_lock(&queue->mutex);
++   char report[KK_QUEUE_ERROR_REPORT_SIZE];
++   const bool failed = data->error != MTL_COMMAND_QUEUE_ERROR_NONE;
++   const bool lost = failed && kk_queue_error_is_device_lost(data);
+ 
+-   kk_queue_release_cmd_buffer_locked(queue, commit->cmd);
++   if (failed) {
++      kk_queue_error_describe(report, sizeof(report), data);
++      fprintf(stderr, "KosmicKrisp %s\n", report);
++   }
+ 
+-   assert(queue->commits_in_flight > 0u);
+-   if (--queue->commits_in_flight == 0u) {
+-      kk_ResetCommandPool(kk_device_to_handle(dev),
+-                          kk_cmd_pool_to_handle(queue->cmd_pool), 0u);
+-      cnd_broadcast(&queue->cond);
++   /* A serial is reserved immediately before its commit, so a commit the queue
++    * is still holding keeps this below last_serial. */
++   simple_mtx_lock(&feedback->signal_mutex);
++   assert(part->serial <= feedback->last_serial);
++   ++feedback->reported;
++   simple_mtx_unlock(&feedback->signal_mutex);
++
++   /* Device teardown clears this pointer under the same lock. Never carry
++    * a Vulkan pointer outside the lock into an asynchronous callback. */
++   if (lost) {
++      simple_mtx_lock(&feedback->mutex);
++      if (feedback->device)
++         vk_device_set_lost(&feedback->device->vk, "Metal %s", report);
++      simple_mtx_unlock(&feedback->mutex);
+    }
+ 
+-   mtx_unlock(&queue->mutex);
++   /* These host-second timestamps cover the entire committed Metal batch,
++    * including copies and clears. They are not Vulkan timestamp queries.
++    * The device address is an opaque identifier; do not dereference it here.
++    * KosmicKrisp exposes one command queue per device.
++    */
++   if (feedback->submit_timing)
++      fprintf(stderr,
++              "KK_SUBMIT_TIMING device=%p gpu_start_s=%.17g gpu_end_s=%.17g error=%u\n",
++              (void *)feedback->device_id, data->gpu_start, data->gpu_end,
++              (unsigned)data->error);
+ 
+-   vk_free(&dev->vk.alloc, commit);
++   free(part);
++   kk_commit_drop_hold(commit);
+ }
+ 
+ static bool
+ kk_cmd_buffer_has_work(struct kk_cmd_buffer *cmd)
+ {
+-   return cmd->metal.cmd_buf;
++   return cmd->metal.begun;
+ }
+ 
++/* Commits a recording to the queue and returns its commit record, still
++ * holding the submitter's hold, which the caller drops once its own locks are
++ * released. origin is the Vulkan command buffer the application submitted;
++ * recording is it, or the queue-owned buffer a replay re-recorded it into.
++ * Returns NULL in *commit_out, and no error, for a recording that opened no
++ * Metal command buffer.
++ *
++ * Everything that can fail is allocated before anything is taken from the
++ * recording, so a failure leaves it whole and its reset gives its storage back
++ * as never committed. For a replay the caller holds queue->mutex, and the
++ * in-flight count is raised only once nothing can fail. */
+ static VkResult
+-kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+-                mtl_feedback_handler_callback callback, void *user_data)
++kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
++                          struct kk_cmd_buffer *recording,
++                          struct kk_commit **commit_out)
+ {
+-   assert(kk_cmd_buffer_has_work(cmd));
++   struct kk_device *dev = kk_queue_device(queue);
++   const bool replay = origin != recording;
++
++   *commit_out = NULL;
++   if (!recording->metal.begun)
++      return VK_SUCCESS;
+ 
++   struct kk_commit *commit = calloc(1, sizeof(*commit));
++   struct kk_commit_part *part = malloc(sizeof(*part));
+    mtl_commit_options *options = mtl_new_commit_options();
+-   if (!options)
++   bool mutex_ready = false;
++   if (commit && part && options) {
++      mutex_ready = mtx_init(&commit->mutex, mtx_plain) == thrd_success;
++      if (mutex_ready &&
++          u_cnd_monotonic_init(&commit->reported) != thrd_success) {
++         mtx_destroy(&commit->mutex);
++         mutex_ready = false;
++      }
++   }
++   if (!mutex_ready) {
++      if (options)
++         mtl_release(options);
++      free(part);
++      free(commit);
+       return vk_queue_set_lost(&queue->vk,
+                                "Failed to allocate Metal commit options");
+-   mtl_commit_options_add_feedback_handler(options, callback, user_data);
++   }
+ 
+-   kk_device_commit_to_queue(kk_queue_device(queue), queue->mtl_handle,
+-                             &cmd->metal.cmd_buf, 1u, options);
++   /* The record owns the Metal objects from here. */
++   commit->refcount = 2;
++   commit->holds = 2;
++   commit->queue = queue;
++   commit->mtl_queue = mtl_retain(queue->mtl_handle);
++   commit->feedback = kk_queue_feedback_ref(queue->feedback);
++   commit->allocator_cache =
++      kk_command_allocator_cache_ref(dev->allocator_cache);
++   commit->allocator = recording->metal.allocator;
++   commit->primary = recording->metal.cmd_buf;
++   commit->replay = replay ? recording : NULL;
++
++   recording->metal.allocator = NULL;
++   recording->metal.cmd_buf = NULL;
++   recording->metal.current = NULL;
++   recording->metal.begun = false;
++
++   /* The previous submission of this command buffer is done with, or a replay
++    * would not have been recorded (see kk_wait_for_last_submission). */
++   kk_commit_unref(origin->last_submission);
++   origin->last_submission = commit;
++
++   if (replay)
++      queue->commits_in_flight++;
++
++   part->commit = commit;
++   part->serial = kk_queue_reserve_serial(queue->feedback);
++   mtl_commit_options_add_feedback_handler(options, kk_commit_part_done, part);
++   kk_device_commit_to_queue(dev, queue->mtl_handle, &commit->primary, 1u,
++                             options);
+    mtl_release(options);
++
++   *commit_out = commit;
++   return VK_SUCCESS;
++}
++
++/* Re-recording frees what the last recording's commands read: its uploads, its
++ * large BOs and its descriptor buffers are the recording's, and a replay does
++ * not touch them. What outstanding replays hold is bounded instead: Vulkan
++ * lets a command buffer recorded with SIMULTANEOUS_USE be resubmitted while
++ * its last submission still runs, so wait for that submission to complete
++ * first, which leaves at most one replay of a command buffer outstanding. The
++ * wait holds no queue lock. */
++static VkResult
++kk_wait_for_last_submission(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
++{
++   struct kk_commit *commit = cmd->last_submission;
++   if (!commit)
++      return VK_SUCCESS;
++
++   struct kk_device *dev = kk_queue_device(queue);
++
++   mtx_lock(&commit->mutex);
++   while (!commit->completed) {
++      struct timespec deadline;
++      timespec_from_nsec(&deadline,
++                         os_time_get_nano() + kk_queue_wait_slice_ns);
++      u_cnd_monotonic_timedwait(&commit->reported, &commit->mutex, &deadline);
++      if (commit->completed)
++         break;
++
++      mtx_unlock(&commit->mutex);
++      if (vk_device_is_lost(&dev->vk))
++         return VK_ERROR_DEVICE_LOST;
++      mtx_lock(&commit->mutex);
++   }
++   mtx_unlock(&commit->mutex);
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -130,7 +388,10 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    struct kk_device *dev = kk_queue_device(queue);
+    struct vk_command_buffer *vk_cmd = NULL;
+    struct kk_cmd_buffer *rerecord;
+-   VkResult result = VK_SUCCESS;
++   struct kk_commit *commit = NULL;
++   VkResult result = kk_wait_for_last_submission(queue, cmd);
++   if (result != VK_SUCCESS)
++      return result;
+ 
+    /* Completion callbacks are called from multiple threads, so we need to
+     * ensure the access to queue resources is safe. */
+@@ -167,27 +428,18 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    if (!kk_cmd_buffer_has_work(rerecord))
+       goto release;
+ 
+-   struct kk_commit_data *commit = vk_alloc(&dev->vk.alloc, sizeof(*commit), 8,
+-                                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+-   if (commit == NULL) {
+-      result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
+-      goto release;
+-   }
+-   commit->queue = queue;
+-   commit->cmd = rerecord;
+-
+    /* Need to ensure the new buffers allocated at record are resident. */
+    kk_device_make_resources_resident(dev);
+ 
+-   queue->commits_in_flight++;
+-   result = kk_queue_commit(queue, rerecord, rerecord_commit_callback, commit);
+-   if (result != VK_SUCCESS) {
+-      queue->commits_in_flight--;
+-      vk_free(&dev->vk.alloc, commit);
++   result = kk_queue_commit_recording(queue, cmd, rerecord, &commit);
++   if (result != VK_SUCCESS)
+       goto release;
+-   }
+ 
+    mtx_unlock(&queue->mutex);
++
++   /* The completion action takes the queue's mutex, so it can only run once
++    * this thread has released it. */
++   kk_commit_drop_hold(commit);
+    return VK_SUCCESS;
+ 
+ release:
+@@ -235,10 +487,12 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+          if (result != VK_SUCCESS)
+             return result;
+       } else if (kk_cmd_buffer_has_work(cmd_buffer)) {
+-         VkResult result = kk_queue_commit(queue, cmd_buffer, commit_callback,
+-                                           dev);
++         struct kk_commit *commit;
++         VkResult result =
++            kk_queue_commit_recording(queue, cmd_buffer, cmd_buffer, &commit);
+          if (result != VK_SUCCESS)
+             return result;
++         kk_commit_drop_hold(commit);
+       }
+ 
+       cmd_buffer->submitted = true;
+@@ -295,6 +549,12 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   queue->feedback = kk_queue_feedback_new(dev);
++   if (!queue->feedback) {
++      vk_queue_finish(&queue->vk);
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++
+    const VkCommandPoolCreateInfo pool_info = {
+       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+@@ -304,6 +564,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+    result = kk_CreateCommandPool(kk_device_to_handle(dev), &pool_info, NULL,
+                                  &pool_handle);
+    if (result != VK_SUCCESS) {
++      kk_queue_feedback_unref(queue->feedback);
+       vk_queue_finish(&queue->vk);
+       return result;
+    }
+@@ -312,7 +573,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+    queue->free_cmd_buffers = UTIL_DYNARRAY_INIT;
+    queue->commits_in_flight = 0u;
+    mtx_init(&queue->mutex, mtx_plain);
+-   cnd_init(&queue->cond);
++   u_cnd_monotonic_init(&queue->cond);
+ 
+    queue->mtl_handle = mtl_new_command_queue(dev->mtl_handle);
+    mtl_command_queue_add_residency_set(queue->mtl_handle,
+@@ -326,18 +587,48 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+ void
+ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
+ {
+-   /* There may be in-flight command buffers, wait for them to finish. */
++   struct kk_queue_feedback *feedback = queue->feedback;
++
++   /* Drain and join the submit worker, so that no replay starts after the
++    * wait below. */
++   vk_queue_finish(&queue->vk);
++
++   /* There may be in-flight replays, wait for them to finish. First
++    * submissions are not counted: the commit records outlive the queue, which
++    * is what keeps them safe. */
+    kk_queue_wait_for_commits(queue);
+ 
++   /* A completion action that took the gate earlier has finished with the
++    * queue, because it holds the gate through its queue steps; one that comes
++    * later sees queue_detached and leaves the queue alone. */
++   simple_mtx_lock(&feedback->gate);
++   feedback->queue_detached = true;
++   mtx_lock(&queue->mutex);
++   const uint32_t in_flight = queue->commits_in_flight;
++   mtx_unlock(&queue->mutex);
++   simple_mtx_unlock(&feedback->gate);
++
++   /* Device teardown clears this pointer under the lock callbacks take. */
++   simple_mtx_lock(&feedback->mutex);
++   feedback->device = NULL;
++   simple_mtx_unlock(&feedback->mutex);
++
++   /* A replay still in flight here belongs to a queue that stopped answering:
++    * its pool and its buffers are leaked, because the completion that would
++    * return them is no longer allowed to run. */
++   if (in_flight == 0u) {
++      kk_DestroyCommandPool(kk_device_to_handle(dev),
++                            kk_cmd_pool_to_handle(queue->cmd_pool), NULL);
++      util_dynarray_fini(&queue->free_cmd_buffers);
++   }
++
+    mtl_command_queue_remove_residency_set(queue->mtl_handle,
+                                           dev->residency_set.handle);
+    mtl_release(queue->mtl_handle);
+ 
+-   kk_DestroyCommandPool(kk_device_to_handle(dev),
+-                         kk_cmd_pool_to_handle(queue->cmd_pool), NULL);
+-   util_dynarray_fini(&queue->free_cmd_buffers);
+-   cnd_destroy(&queue->cond);
++   u_cnd_monotonic_destroy(&queue->cond);
+    mtx_destroy(&queue->mutex);
+ 
+-   vk_queue_finish(&queue->vk);
++   kk_queue_feedback_unref(feedback);
++   queue->feedback = NULL;
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
+index ddc9a3cb9c44c22d2d0362e38da4783424147b05..1c6da5cc3d53a855673fa667dcadb832e886746e 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.h
++++ b/src/kosmickrisp/vulkan/kk_queue.h
+@@ -17,10 +17,46 @@
+ #include "vk_queue.h"
+ 
+ #include "c11/threads.h"
++#include "util/cnd_monotonic.h"
++#include "util/simple_mtx.h"
++
++/* What Metal's completion callbacks may touch after Vulkan device teardown.
++ * Reference counted: the queue holds one reference and every commit record
++ * another, so a callback that runs after vkDestroyDevice finds it alive.
++ *
++ * A callback reaches the device only through device, under mutex, and the
++ * queue only in a commit's completion action, under gate while
++ * queue_detached is false (see kk_queue.c, "Teardown"). The lock order is
++ * gate, then the queue's mutex, then signal_mutex or mutex; signal_mutex and
++ * mutex are never held together. */
++struct kk_queue_feedback {
++   int refcount;
++   simple_mtx_t mutex;
++   struct kk_device *device;
++   /* An immutable identifier for logs, usable after teardown. */
++   uintptr_t device_id;
++   bool submit_timing;
++   /* Set by kk_queue_finish under gate once nothing of the queue's may be
++    * touched any more. */
++   simple_mtx_t gate;
++   bool queue_detached;
++   /* Every Metal commit reserves a serial immediately before it is committed
++    * and reports exactly once. reported reaches last_serial when the queue
++    * holds nothing it has not answered for. */
++   simple_mtx_t signal_mutex;
++   uint64_t last_serial;
++   uint64_t reported;
++};
++
++/* The native storage of one recording's commit, and what a replay of it
++ * waits for; see kk_queue.c. Reference counted. */
++struct kk_commit;
++void kk_commit_unref(struct kk_commit *commit);
+ 
+ struct kk_queue {
+    struct vk_queue vk;
+    struct mtl_command_queue *mtl_handle;
++   struct kk_queue_feedback *feedback;
+ 
+    /* Resources for command buffer re-recording. These are required for
+     * SIMULTANEOUS_USE command buffers where the same command buffer can be
+@@ -30,7 +66,7 @@ struct kk_queue {
+    struct util_dynarray free_cmd_buffers;
+    uint32_t commits_in_flight;
+    mtx_t mutex;
+-   cnd_t cond;
++   struct u_cnd_monotonic cond;
+ };
+ 
+ static inline struct kk_device *
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 0c698950bdf2c9bac5fe81093b88b69a5be5be08..f6e321560f97bb01b06ac48eeb6eae1794b2fcc0 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -486,6 +486,28 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    # A recording that records nothing takes and commits nothing.
++    test(
++      'kosmickrisp_empty_recording',
++      executable(
++        'test_kosmickrisp_empty_recording',
++        files('tests/test_empty_recording.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_mtl_bridge,
++          idep_nir,
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++        ],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
++
+     # A recording outlives the timestamp query pools it wrote to.
+     test(
+       'kosmickrisp_query_pool_lifetime',
+@@ -778,6 +800,98 @@ if with_tests
+       timeout : 120,
+     )
+ 
++    # A commit hands its Metal objects back only when its report arrives, and a report after vkDestroyDevice finds them alive.
++    test(
++      'kosmickrisp_command_completion',
++      executable(
++        'test_kosmickrisp_command_completion',
++        files('tests/test_command_completion.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 120,
++    )
++    # The device bounds the command allocator storage it keeps between recordings.
++    test(
++      'kosmickrisp_command_allocator_budget',
++      executable(
++        'test_kosmickrisp_command_allocator_budget',
++        files('tests/test_command_allocator_budget.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 90,
++    )
++    # A replay waits for the previous submission of its command buffer to report.
++    test(
++      'kosmickrisp_command_resubmit',
++      executable(
++        'test_kosmickrisp_command_resubmit',
++        files('tests/test_command_resubmit.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 90,
++    )
++    # Every commit reserves one serial and reports once, and failures leave the recording whole.
++    test(
++      'kosmickrisp_commit_accounting',
++      executable(
++        'test_kosmickrisp_commit_accounting',
++        files('tests/test_commit_accounting.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_whole : libkk,
++        link_args : ['-Wl,-undefined,dynamic_lookup'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 120,
++    )
+     test(
+       'kosmickrisp_timeline_poll',
+       executable(
+diff --git a/src/kosmickrisp/vulkan/tests/kk_test_feedback.h b/src/kosmickrisp/vulkan/tests/kk_test_feedback.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e94cf33e526f2748d547fe77078b36bf2eb5c07d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/kk_test_feedback.h
+@@ -0,0 +1,354 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Metal reports a commit on the feedback queue of the command queue that
++ * received it, some time after the GPU is done. The fence the application
++ * waits on is signalled by the GPU itself, so the two clocks are independent
++ * and a test that needs to see the interval between them has to hold one back.
++ *
++ * kk_held_queue_install() replaces the device's command queue, before any work
++ * is recorded, with one whose feedback queue the test owns:
++ *
++ * - kk_held_queue_hold() suspends the feedback queue. Every report that
++ *   arrives while it is suspended waits, and kk_held_queue_release() lets them
++ *   run. A report that already started is not held.
++ * - kk_gpu_hold_begin() makes the GPU wait, before the next commit's work, for
++ *   an event the test signals with kk_gpu_hold_go(). A commit made while the
++ *   GPU is held cannot be reported until the test lets it run, so the test
++ *   can suspend the feedback queue between making the commit and running it.
++ *
++ * The weak arrays watch the lifetime of the native queue and of the feedback
++ * queue, and live_objects() and wait_released() read them. A weak load
++ * retains for the length of the autorelease pool, so every load is drained. */
++
++#pragma once
++
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "kosmickrisp/bridge/mtl_bridge.h"
++#include "util/list.h"
++#include "util/u_dynarray.h"
++
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++#include <dispatch/dispatch.h>
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "kk_test.h"
++
++struct kk_held_queue {
++   dispatch_queue_t feedback_queue;
++   id<MTL4CommandQueue> native;
++   NSPointerArray *weak_native;
++   NSPointerArray *weak_feedback_queue;
++   bool held;
++};
++
++static inline uint64_t
++kk_monotonic_ns(void)
++{
++   struct timespec now;
++   CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
++   return now.tv_sec * 1000000000ull + now.tv_nsec;
++}
++
++static inline size_t
++live_objects(NSPointerArray *objects)
++{
++   @autoreleasepool {
++      size_t live = 0;
++      for (NSUInteger i = 0; i < objects.count; i++)
++         live += [objects pointerAtIndex:i] != NULL;
++      return live;
++   }
++}
++
++/* Reading a weak reference retains it until the pool drains, so identity has
++ * to be taken inside one, or the observer keeps what it observes alive. */
++static inline void *
++capture_object(NSPointerArray *objects, NSUInteger index)
++{
++   @autoreleasepool {
++      return [objects pointerAtIndex:index];
++   }
++}
++
++static inline void
++wait_released(NSPointerArray *objects, const char *what)
++{
++   const uint64_t deadline = kk_monotonic_ns() + 5000000000ull;
++   while (live_objects(objects) && kk_monotonic_ns() < deadline)
++      usleep(1000);
++   if (live_objects(objects))
++      fprintf(stderr, "%s: %zu of %lu still live\n", what,
++              live_objects(objects), (unsigned long)objects.count);
++   CHECK(live_objects(objects) == 0);
++}
++
++/* Polls a condition for up to five seconds. */
++#define KK_WAIT_UNTIL(condition)                                               \
++   do {                                                                        \
++      const uint64_t wait_deadline_ = kk_monotonic_ns() + 5000000000ull;       \
++      while (!(condition) && kk_monotonic_ns() < wait_deadline_)               \
++         usleep(1000);                                                         \
++      CHECK(condition);                                                        \
++   } while (0)
++
++static inline void
++kk_held_queue_install(struct kk_held_queue *h, struct kk_device *dev)
++{
++   h->feedback_queue = dispatch_queue_create("kosmickrisp.test.held-feedback",
++                                             DISPATCH_QUEUE_SERIAL);
++   h->weak_feedback_queue = [[NSPointerArray weakObjectsPointerArray] retain];
++   [h->weak_feedback_queue addPointer:h->feedback_queue];
++   h->held = false;
++
++   MTL4CommandQueueDescriptor *descriptor = [MTL4CommandQueueDescriptor new];
++   descriptor.feedbackQueue = h->feedback_queue;
++   h->native = [(id<MTLDevice>)dev->mtl_handle
++      newMTL4CommandQueueWithDescriptor:descriptor
++                                  error:NULL];
++   /* Keep dispatch ownership separate from descriptor teardown. */
++   descriptor.feedbackQueue = NULL;
++   [descriptor release];
++   CHECK(h->native != nil);
++
++   mtl_command_queue_remove_residency_set(dev->queue.mtl_handle,
++                                          dev->residency_set.handle);
++   mtl_release(dev->queue.mtl_handle);
++   dev->queue.mtl_handle = (mtl_command_queue *)h->native;
++   mtl_command_queue_add_residency_set(dev->queue.mtl_handle,
++                                       dev->residency_set.handle);
++
++   h->weak_native = [[NSPointerArray weakObjectsPointerArray] retain];
++   [h->weak_native addPointer:h->native];
++}
++
++static inline void
++kk_held_queue_hold(struct kk_held_queue *h)
++{
++   CHECK(!h->held);
++   dispatch_suspend(h->feedback_queue);
++   h->held = true;
++}
++
++static inline void
++kk_held_queue_release(struct kk_held_queue *h)
++{
++   CHECK(h->held);
++   dispatch_resume(h->feedback_queue);
++   h->held = false;
++}
++
++/* Gives up the test's references; a commit still in flight keeps the native
++ * queue, which the weak arrays then watch. */
++static inline void
++kk_held_queue_finish(struct kk_held_queue *h)
++{
++   if (h->held)
++      kk_held_queue_release(h);
++   dispatch_release(h->feedback_queue);
++   h->feedback_queue = NULL;
++}
++
++/* Releases the arrays that watched the queues. */
++static inline void
++kk_held_queue_forget(struct kk_held_queue *h)
++{
++   [h->weak_native release];
++   [h->weak_feedback_queue release];
++}
++
++/* The GPU runs nothing of what is committed next until kk_gpu_hold_go(). */
++static inline id<MTLSharedEvent>
++kk_gpu_hold_begin(struct kk_held_queue *h, struct kk_device *dev,
++                  uint64_t value)
++{
++   id<MTLSharedEvent> event =
++      [(id<MTLDevice>)dev->mtl_handle newSharedEvent];
++   CHECK(event != nil);
++   [h->native waitForEvent:event value:value];
++   return event;
++}
++
++static inline void
++kk_gpu_hold_go(id<MTLSharedEvent> event, uint64_t value)
++{
++   event.signaledValue = value;
++   [event release];
++}
++
++/* The device's allocator cache, read under its lock. */
++static inline unsigned
++kk_cache_count(struct kk_command_allocator_cache *cache)
++{
++   simple_mtx_lock(&cache->mutex);
++   const unsigned count = cache->count;
++   simple_mtx_unlock(&cache->mutex);
++   return count;
++}
++
++static inline uint64_t
++kk_cache_bytes(struct kk_command_allocator_cache *cache)
++{
++   simple_mtx_lock(&cache->mutex);
++   const uint64_t bytes = cache->bytes;
++   simple_mtx_unlock(&cache->mutex);
++   return bytes;
++}
++
++/* What the queue has reserved and what Metal has reported. */
++static inline void
++kk_serials(struct kk_queue_feedback *feedback, uint64_t *last,
++           uint64_t *reported)
++{
++   simple_mtx_lock(&feedback->signal_mutex);
++   *last = feedback->last_serial;
++   *reported = feedback->reported;
++   simple_mtx_unlock(&feedback->signal_mutex);
++}
++
++/* How many replays the queue has in flight. */
++static inline uint32_t
++kk_in_flight(struct kk_device *dev)
++{
++   mtx_lock(&dev->queue.mutex);
++   const uint32_t count = dev->queue.commits_in_flight;
++   mtx_unlock(&dev->queue.mutex);
++   return count;
++}
++
++/* How many command buffers the queue's pool has ever created, and how many of
++ * them are free. */
++static inline unsigned
++kk_pool_buffers(struct kk_device *dev, unsigned *free_buffers)
++{
++   mtx_lock(&dev->queue.mutex);
++   const unsigned total =
++      list_length(&dev->queue.cmd_pool->vk.command_buffers);
++   *free_buffers = util_dynarray_num_elements(&dev->queue.free_cmd_buffers,
++                                              struct vk_command_buffer *);
++   mtx_unlock(&dev->queue.mutex);
++   return total;
++}
++
++/* The setup most tests of the commit lifecycle repeat: a device whose queue
++ * can be held, a host-visible buffer one fill writes, and a command buffer
++ * from a resettable pool. */
++struct kk_fixture {
++   struct kk_test_device t;
++   struct kk_device *dev;
++   struct kk_held_queue held;
++   VkBuffer buffer;
++   VkDeviceMemory memory;
++   uint32_t *mapped;
++   VkCommandPool pool;
++   VkCommandBuffer command;
++   PFN_vkCmdFillBuffer fill;
++};
++
++static void
++kk_fixture_create(struct kk_fixture *f)
++{
++   kk_test_create_instance(&f->t, NULL);
++   kk_test_create_device(&f->t, NULL, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   LOAD_D(vkCmdFillBuffer);
++   f->fill = vkCmdFillBuffer;
++   f->dev = kk_device_from_handle(device);
++
++   /* Before any work is recorded or submitted. */
++   kk_held_queue_install(&f->held, f->dev);
++
++   kk_test_buffer(&f->t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                  KK_TEST_HOST_MEMORY, &f->buffer, &f->memory,
++                  (void **)&f->mapped);
++   VkCommandPoolCreateInfo pool_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++      .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++      .queueFamilyIndex = f->t.queue_family,
++   };
++   CHECK(vkCreateCommandPool(device, &pool_info, NULL, &f->pool) ==
++         VK_SUCCESS);
++   VkCommandBufferAllocateInfo command_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++      .commandPool = f->pool,
++      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++      .commandBufferCount = 1,
++   };
++   CHECK(vkAllocateCommandBuffers(device, &command_info, &f->command) ==
++         VK_SUCCESS);
++}
++
++static void
++kk_fixture_record(struct kk_fixture *f, VkCommandBufferUsageFlags flags,
++                  uint32_t value)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = flags,
++   };
++   CHECK(vkBeginCommandBuffer(f->command, &begin) == VK_SUCCESS);
++   f->fill(f->command, f->buffer, 0, 4096, value);
++   CHECK(vkEndCommandBuffer(f->command) == VK_SUCCESS);
++}
++
++static VkFence
++kk_fixture_submit(struct kk_fixture *f)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkFenceCreateInfo fence_info = {
++      .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++   VkFence fence;
++   CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++   VkSubmitInfo submit_info = {
++      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++      .commandBufferCount = 1,
++      .pCommandBuffers = &f->command,
++   };
++   CHECK(vkQueueSubmit(f->t.queue, 1, &submit_info, fence) == VK_SUCCESS);
++   return fence;
++}
++
++static void
++kk_fixture_wait_fence(struct kk_fixture *f, VkFence fence)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++         VK_SUCCESS);
++   vkDestroyFence(device, fence, NULL);
++}
++
++static void
++kk_fixture_check_filled(struct kk_fixture *f, uint32_t value)
++{
++   for (unsigned i = 0; i < 1024; i++)
++      CHECK(f->mapped[i] == value);
++}
++
++static void
++kk_fixture_destroy(struct kk_fixture *f)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   vkDestroyCommandPool(device, f->pool, NULL);
++   vkUnmapMemory(device, f->memory);
++   vkDestroyBuffer(device, f->buffer, NULL);
++   vkFreeMemory(device, f->memory, NULL);
++}
++
++/* Everything of the fixture: resources, the held queue and the device. */
++static void
++kk_fixture_finish(struct kk_fixture *f)
++{
++   kk_fixture_destroy(f);
++   kk_held_queue_finish(&f->held);
++   kk_test_destroy(&f->t);
++   wait_released(f->held.weak_native, "native queue");
++   wait_released(f->held.weak_feedback_queue, "feedback queue");
++   kk_held_queue_forget(&f->held);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5078a1b69d248c224eb6dfc9a7a6e2428e44c9f
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_command_allocator_budget.m
+@@ -0,0 +1,370 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A Metal command allocator keeps its storage at its high-water mark when it
++ * is reset, so what the device keeps between recordings is bounded: at most
++ * KK_COMMAND_ALLOCATOR_CACHE_MAX allocators, none larger than
++ * KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B, and no more than
++ * KK_COMMAND_ALLOCATOR_RETAIN_MAX_B in all. An allocator over a bound is
++ * released when its recording completes (or is reset), not cached.
++ *
++ * A command buffer that records nothing holds no allocator, after Begin, after
++ * End and after reset, so idle command buffers cannot pin cached storage.
++ *
++ * The test watches every allocator a row takes with a weak reference. A row
++ * has settled when no allocator is alive outside the cache: only the cache and
++ * a recording can keep one alive, and each give either keeps or releases it. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_cmd_buffer.h"
++#include "kk_cmd_pool.h"
++#include "kk_device.h"
++#include "kosmickrisp/bridge/mtl_command_buffer.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "kk_test_feedback.h"
++
++/* More recordings in flight than the cache can hold. */
++#define COMMANDS (KK_COMMAND_ALLOCATOR_CACHE_MAX + 6u)
++/* Each pass and fill costs a few hundred KiB of allocator storage. */
++#define PASS_BYTES_TARGET_KEPT (14ull << 20)
++
++struct fixture {
++   struct kk_test_device t;
++   struct kk_device *dev;
++   struct kk_command_allocator_cache *cache;
++   PFN_vkCmdFillBuffer fill;
++   PFN_vkResetCommandBuffer reset;
++   VkBuffer buffer;
++   VkDeviceMemory buffer_memory;
++   VkImage image;
++   VkDeviceMemory image_memory;
++   VkImageView view;
++   VkCommandPool pool;
++   VkCommandBuffer commands[COMMANDS];
++};
++
++static uint64_t
++allocator_bytes(VkCommandBuffer command)
++{
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   return cmd->metal.allocator
++             ? mtl_command_allocator_allocated_size(cmd->metal.allocator)
++             : 0u;
++}
++
++static void
++check_holds_none(VkCommandBuffer command)
++{
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   CHECK(cmd->metal.allocator == NULL);
++   CHECK(cmd->metal.cmd_buf == NULL);
++   CHECK(cmd->metal.current == NULL);
++   CHECK(!cmd->metal.begun);
++}
++
++static void
++check_cache(struct fixture *f, unsigned *count, uint64_t *bytes)
++{
++   struct kk_command_allocator_cache *cache = f->cache;
++   simple_mtx_lock(&cache->mutex);
++   *count = cache->count;
++   *bytes = cache->bytes;
++   uint64_t sum = 0;
++   for (unsigned i = 0; i < cache->count; i++) {
++      CHECK(cache->sizes[i] <= KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B);
++      sum += cache->sizes[i];
++   }
++   CHECK(sum == cache->bytes);
++   CHECK(cache->count <= KK_COMMAND_ALLOCATOR_CACHE_MAX);
++   CHECK(cache->bytes <= KK_COMMAND_ALLOCATOR_RETAIN_MAX_B);
++   simple_mtx_unlock(&cache->mutex);
++}
++
++/* Every row starts from an empty cache. */
++static void
++empty_cache(struct fixture *f)
++{
++   mtl_command_allocator *allocator;
++   while ((allocator = kk_command_allocator_cache_take(f->cache)))
++      mtl_release(allocator);
++   CHECK(kk_cache_count(f->cache) == 0);
++   CHECK(kk_cache_bytes(f->cache) == 0);
++}
++
++static void
++record_small(struct fixture *f, unsigned i, uint32_t value)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++   };
++   CHECK(vkBeginCommandBuffer(f->commands[i], &begin) == VK_SUCCESS);
++   f->fill(f->commands[i], f->buffer, 0, 4096, value);
++   CHECK(vkEndCommandBuffer(f->commands[i]) == VK_SUCCESS);
++}
++
++/* Records passes until the allocator holds at least `target` bytes. */
++static uint64_t
++record_grown(struct fixture *f, unsigned i, uint64_t target)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkRenderingAttachmentInfo attachment = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++      .imageView = f->view,
++      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++   };
++   VkRenderingInfo rendering = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++      .renderArea = {{0, 0}, {64, 64}},
++      .layerCount = 1,
++      .colorAttachmentCount = 1,
++      .pColorAttachments = &attachment,
++   };
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++   };
++   CHECK(vkBeginCommandBuffer(f->commands[i], &begin) == VK_SUCCESS);
++   uint64_t bytes = 0;
++   for (uint32_t pass = 0; bytes < target; pass++) {
++      f->fill(f->commands[i], f->buffer, 0, 4096, pass);
++      vkCmdBeginRendering(f->commands[i], &rendering);
++      vkCmdEndRendering(f->commands[i]);
++      bytes = allocator_bytes(f->commands[i]);
++      CHECK(pass < 4000u);
++   }
++   CHECK(vkEndCommandBuffer(f->commands[i]) == VK_SUCCESS);
++   return allocator_bytes(f->commands[i]);
++}
++
++static void
++watch_allocator(NSPointerArray *watched, VkCommandBuffer command)
++{
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   CHECK(cmd->metal.allocator != NULL);
++   [watched addPointer:cmd->metal.allocator];
++}
++
++static void
++submit_range(struct fixture *f, unsigned first, unsigned count)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkSubmitInfo submits[COMMANDS];
++   for (unsigned i = 0; i < count; i++)
++      submits[i] = (VkSubmitInfo){
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &f->commands[first + i],
++      };
++   CHECK(vkQueueSubmit(f->t.queue, count, submits, VK_NULL_HANDLE) ==
++         VK_SUCCESS);
++   CHECK(vkQueueWaitIdle(f->t.queue) == VK_SUCCESS);
++}
++
++/* Every allocator of the row has either been kept or released. */
++static void
++settle(struct fixture *f, NSPointerArray *watched)
++{
++   KK_WAIT_UNTIL(live_objects(watched) == kk_cache_count(f->cache));
++   /* No give is still running: the count is stable. */
++   const unsigned count = kk_cache_count(f->cache);
++   usleep(20000);
++   CHECK(kk_cache_count(f->cache) == count);
++   CHECK(live_objects(watched) == count);
++}
++
++int
++main(void)
++{
++   @autoreleasepool {
++      struct fixture f = {0};
++      kk_test_create_instance(&f.t, NULL);
++      VkPhysicalDeviceVulkan13Features features13 = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++         .dynamicRendering = VK_TRUE};
++      kk_test_create_device(&f.t, &features13, NULL, 0, NULL);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      LOAD_D(vkResetCommandBuffer);
++      LOAD_D(vkCmdFillBuffer);
++      f.dev = kk_device_from_handle(device);
++      f.cache = f.dev->allocator_cache;
++      f.fill = vkCmdFillBuffer;
++      f.reset = vkResetCommandBuffer;
++
++      VkImageCreateInfo image_info = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++         .imageType = VK_IMAGE_TYPE_2D,
++         .format = VK_FORMAT_R8G8B8A8_UNORM,
++         .extent = {64, 64, 1},
++         .mipLevels = 1,
++         .arrayLayers = 1,
++         .samples = VK_SAMPLE_COUNT_1_BIT,
++         .tiling = VK_IMAGE_TILING_OPTIMAL,
++         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
++      CHECK(vkCreateImage(device, &image_info, NULL, &f.image) == VK_SUCCESS);
++      f.image_memory = kk_test_image_memory(
++         &f.t, f.image, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++      f.view = kk_test_image_view(&f.t, f.image, VK_IMAGE_VIEW_TYPE_2D,
++                                  VK_FORMAT_R8G8B8A8_UNORM,
++                                  VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++      kk_test_buffer(&f.t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &f.buffer,
++                     &f.buffer_memory, NULL);
++
++      VkCommandPoolCreateInfo pool_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++         .queueFamilyIndex = f.t.queue_family};
++      CHECK(vkCreateCommandPool(device, &pool_info, NULL, &f.pool) ==
++            VK_SUCCESS);
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = f.pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = COMMANDS};
++      CHECK(vkAllocateCommandBuffers(device, &command_info, f.commands) ==
++            VK_SUCCESS);
++
++      unsigned count;
++      uint64_t bytes;
++
++      /* I2: a buffer that records nothing holds no allocator, after Begin,
++       * after End and after reset, and takes nothing from the cache. */
++      {
++         empty_cache(&f);
++         record_small(&f, 0, 1);
++         NSPointerArray *seed = [NSPointerArray weakObjectsPointerArray];
++         watch_allocator(seed, f.commands[0]);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++         settle(&f, seed);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 1);
++
++         VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++         check_holds_none(f.commands[1]);
++         CHECK(vkBeginCommandBuffer(f.commands[1], &begin) == VK_SUCCESS);
++         check_holds_none(f.commands[1]);
++         CHECK(vkEndCommandBuffer(f.commands[1]) == VK_SUCCESS);
++         check_holds_none(f.commands[1]);
++         CHECK(f.reset(f.commands[1], 0) == VK_SUCCESS);
++         check_holds_none(f.commands[1]);
++         unsigned count_after;
++         uint64_t bytes_after;
++         check_cache(&f, &count_after, &bytes_after);
++         CHECK(count_after == count && bytes_after == bytes);
++      }
++
++      /* A recording that grows its allocator past what the cache keeps
++       * releases it at completion. */
++      {
++         empty_cache(&f);
++         NSPointerArray *watched = [NSPointerArray weakObjectsPointerArray];
++         const uint64_t grown =
++            record_grown(&f, 0, KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B + 1u);
++         printf("one recording grew its allocator to %.1f MiB\n",
++                grown / 1048576.0);
++         CHECK(grown > KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B);
++         watch_allocator(watched, f.commands[0]);
++         submit_range(&f, 0, 1);
++         settle(&f, watched);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 0 && bytes == 0);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++         check_holds_none(f.commands[0]);
++      }
++
++      /* More recordings in flight than the cache holds: it keeps its count
++       * bound and releases the rest. */
++      {
++         empty_cache(&f);
++         NSPointerArray *watched = [NSPointerArray weakObjectsPointerArray];
++         for (unsigned i = 0; i < COMMANDS; i++) {
++            record_small(&f, i, i);
++            watch_allocator(watched, f.commands[i]);
++         }
++         CHECK(live_objects(watched) == COMMANDS);
++         submit_range(&f, 0, COMMANDS);
++         settle(&f, watched);
++         check_cache(&f, &count, &bytes);
++         printf("%u recordings left %u allocators, %.1f MiB, in the cache\n",
++                COMMANDS, count, bytes / 1048576.0);
++         CHECK(count == KK_COMMAND_ALLOCATOR_CACHE_MAX);
++         for (unsigned i = 0; i < COMMANDS; i++)
++            CHECK(f.reset(f.commands[i], 0) == VK_SUCCESS);
++      }
++
++      /* Allocators that each fit the cache but not all of them: the byte bound
++       * holds. */
++      {
++         empty_cache(&f);
++         NSPointerArray *watched = [NSPointerArray weakObjectsPointerArray];
++         const unsigned recordings = 6;
++         for (unsigned i = 0; i < recordings; i++) {
++            const uint64_t grown =
++               record_grown(&f, i, PASS_BYTES_TARGET_KEPT);
++            CHECK(grown <= KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B);
++            watch_allocator(watched, f.commands[i]);
++         }
++         submit_range(&f, 0, recordings);
++         settle(&f, watched);
++         check_cache(&f, &count, &bytes);
++         printf("%u large recordings left %u allocators, %.1f MiB\n",
++                recordings, count, bytes / 1048576.0);
++         CHECK(count > 0 && count < recordings);
++         CHECK(bytes <= KK_COMMAND_ALLOCATOR_RETAIN_MAX_B);
++         for (unsigned i = 0; i < recordings; i++)
++            CHECK(f.reset(f.commands[i], 0) == VK_SUCCESS);
++      }
++
++      /* A reset gives back an allocator its recording never committed, if it
++       * is small enough to keep, and drops it otherwise; the buffer holds
++       * none either way, and so does a reusable one after completion. */
++      {
++         empty_cache(&f);
++         NSPointerArray *watched = [NSPointerArray weakObjectsPointerArray];
++         record_grown(&f, 0, KK_COMMAND_ALLOCATOR_RECYCLE_MAX_B + 1u);
++         watch_allocator(watched, f.commands[0]);
++         CHECK(f.reset(f.commands[0], 0) == VK_SUCCESS);
++         check_holds_none(f.commands[0]);
++         CHECK(live_objects(watched) == 0);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 0);
++
++         record_small(&f, 1, 7);
++         watch_allocator(watched, f.commands[1]);
++         CHECK(f.reset(f.commands[1], 0) == VK_SUCCESS);
++         check_holds_none(f.commands[1]);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 1 && live_objects(watched) == 1);
++
++         record_small(&f, 2, 8);
++         NSPointerArray *submitted = [NSPointerArray weakObjectsPointerArray];
++         watch_allocator(submitted, f.commands[2]);
++         submit_range(&f, 2, 1);
++         KK_WAIT_UNTIL(kk_cache_count(f.cache) == 1);
++         CHECK(f.reset(f.commands[2], 0) == VK_SUCCESS);
++         check_holds_none(f.commands[2]);
++         check_cache(&f, &count, &bytes);
++         CHECK(count == 1);
++      }
++
++      vkDestroyCommandPool(device, f.pool, NULL);
++      vkDestroyBuffer(device, f.buffer, NULL);
++      vkFreeMemory(device, f.buffer_memory, NULL);
++      vkDestroyImageView(device, f.view, NULL);
++      vkDestroyImage(device, f.image, NULL);
++      vkFreeMemory(device, f.image_memory, NULL);
++      kk_test_destroy(&f.t);
++   }
++   printf("command allocator budget ok\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_completion.m b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..9126332c54f59909c27e4b0954841879b58c79d7
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+@@ -0,0 +1,302 @@
++/* SPDX-License-Identifier: MIT */
++
++/* What a command buffer's Metal objects do from recording to completion.
++ *
++ * Metal reports a commit some time after the GPU is done with it, and the
++ * report is the only thing that may give the recording's command allocator
++ * back for reuse. The test holds the report back, so the interval between the
++ * GPU finishing (the fence) and the report (the completion action) is long
++ * enough to look at:
++ *
++ * - a recording takes its allocator from the device's cache when its first
++ *   command opens it, and nothing before that;
++ * - a submission takes the Metal objects with it, and the allocator reaches
++ *   the cache only once the completion action has run, never before;
++ * - the Metal command buffer is gone then, and the next recording of the same
++ *   Vulkan command buffer records into the same allocator and into a command
++ *   buffer of its own;
++ * - a report that arrives after vkDestroyDevice finds everything it touches
++ *   alive. A first submission's report is not waited for; a replay's is, and
++ *   the replay's completion action runs while every device resource it resets
++ *   is alive (destroy returns only after it). Each commit record is freed
++ *   once: the allocator cache it references is left with the one reference
++ *   the test holds. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_cmd_buffer.h"
++#include "kk_cmd_pool.h"
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "util/u_atomic.h"
++
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "kk_test_feedback.h"
++
++struct recording_watch {
++   NSPointerArray *primary;
++   NSPointerArray *allocator;
++};
++
++static void
++watch_recording(struct kk_cmd_buffer *cmd, struct recording_watch *watch)
++{
++   CHECK(cmd->metal.begun);
++   CHECK(cmd->metal.allocator != NULL);
++   CHECK(cmd->metal.cmd_buf != NULL);
++   CHECK(cmd->metal.current == cmd->metal.cmd_buf);
++   watch->primary = [[NSPointerArray weakObjectsPointerArray] retain];
++   [watch->primary addPointer:cmd->metal.cmd_buf];
++   watch->allocator = [[NSPointerArray weakObjectsPointerArray] retain];
++   [watch->allocator addPointer:cmd->metal.allocator];
++   CHECK(live_objects(watch->primary) == 1);
++   CHECK(live_objects(watch->allocator) == 1);
++}
++
++static void
++forget_recording(struct recording_watch *watch)
++{
++   [watch->primary release];
++   [watch->allocator release];
++}
++
++static bool
++cache_holds(struct kk_command_allocator_cache *cache, void *allocator)
++{
++   simple_mtx_lock(&cache->mutex);
++   bool found = false;
++   for (unsigned i = 0; i < cache->count; i++)
++      found |= (void *)cache->entries[i] == allocator;
++   simple_mtx_unlock(&cache->mutex);
++   return found;
++}
++
++/* One recording per round: a one-time buffer goes round three times, which is
++ * what shows the allocator coming back. */
++static void
++run_rounds(bool one_time)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      const VkCommandBufferUsageFlags flags =
++         one_time ? VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT : 0;
++      const unsigned rounds = one_time ? 3 : 1;
++
++      NSPointerArray *allocators = [[NSPointerArray weakObjectsPointerArray] retain];
++      void *previous = NULL;
++      for (unsigned round = 0; round < rounds; round++) {
++         const uint32_t value = 0x13579bdfu + round;
++         memset(f.mapped, 0, 4096);
++         kk_fixture_record(&f, flags, value);
++
++         /* Opened by the fill and by nothing before it. */
++         struct recording_watch watch;
++         watch_recording(cmd, &watch);
++         CHECK(cmd->last_submission == NULL);
++         void *allocator = capture_object(watch.allocator, 0);
++         if (round > 0) {
++            /* The completed recording's storage is what this one takes. */
++            CHECK(allocator == previous);
++         } else {
++            [allocators addPointer:allocator];
++         }
++         previous = allocator;
++         CHECK(kk_cache_count(cache) == 0);
++
++         kk_held_queue_hold(&f.held);
++         VkFence fence = kk_fixture_submit(&f);
++         kk_fixture_wait_fence(&f, fence);
++         kk_fixture_check_filled(&f, value);
++
++         /* A submission takes the Metal objects with it. */
++         CHECK(cmd->metal.allocator == NULL);
++         CHECK(cmd->metal.cmd_buf == NULL);
++         CHECK(cmd->metal.current == NULL);
++         CHECK(!cmd->metal.begun);
++         CHECK(cmd->last_submission != NULL);
++
++         /* The GPU is done, the report is not: the storage is still the
++          * commit's, and its command buffer is alive. */
++         usleep(100000);
++         CHECK(kk_cache_count(cache) == 0);
++         CHECK(live_objects(watch.allocator) == 1);
++         CHECK(live_objects(watch.primary) == 1);
++
++         kk_held_queue_release(&f.held);
++         KK_WAIT_UNTIL(kk_cache_count(cache) == 1);
++         CHECK(cache_holds(cache, allocator));
++         wait_released(watch.primary, "recording command buffer");
++         /* Retiring a recording does not purge its storage. */
++         CHECK(live_objects(watch.allocator) == 1);
++
++         uint64_t last, reported;
++         KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),
++                        reported == last && last == round + 1u));
++         forget_recording(&watch);
++      }
++
++      kk_fixture_destroy(&f);
++      kk_held_queue_finish(&f.held);
++      kk_test_destroy(&f.t);
++      /* The device and the last completion have both let go of the cache, so
++       * the recycled storage goes with it. */
++      wait_released(allocators, "recycled command storage");
++      wait_released(f.held.weak_native, "native queue");
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      [allocators release];
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++/* A first submission's report arrives after vkDestroyDevice. The queue does
++ * not count first submissions, so destroy does not wait for it. */
++static void
++run_first_submission_held_past_destroy(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      struct kk_command_allocator_cache *cache =
++         kk_command_allocator_cache_ref(f.dev->allocator_cache);
++
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, 0, 0x2468ace0u);
++      struct recording_watch watch;
++      watch_recording(cmd, &watch);
++
++      kk_held_queue_hold(&f.held);
++      VkFence fence = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, fence);
++      kk_fixture_check_filled(&f, 0x2468ace0u);
++      CHECK(kk_in_flight(f.dev) == 0);
++
++      kk_fixture_destroy(&f);
++      kk_test_destroy(&f.t);
++
++      /* Teardown left the report's side of the queue alone, and the commit
++       * still owns what it was given. */
++      simple_mtx_lock(&feedback->mutex);
++      CHECK(feedback->device == NULL);
++      simple_mtx_unlock(&feedback->mutex);
++      CHECK(live_objects(watch.primary) == 1);
++      CHECK(live_objects(watch.allocator) == 1);
++      CHECK(live_objects(f.held.weak_native) == 1);
++      CHECK(kk_cache_count(cache) == 0);
++      CHECK(p_atomic_read(&cache->refcount) == 2);
++
++      kk_held_queue_release(&f.held);
++      /* The allocator reaches the live cache, the command buffer is released,
++       * and the record is freed once: the cache keeps only the test's
++       * reference. */
++      KK_WAIT_UNTIL(p_atomic_read(&cache->refcount) == 1);
++      CHECK(kk_cache_count(cache) == 1);
++      wait_released(watch.primary, "recording command buffer");
++      wait_released(f.held.weak_native, "native queue");
++      CHECK(live_objects(watch.allocator) == 1);
++
++      kk_command_allocator_cache_unref(cache);
++      wait_released(watch.allocator, "recycled command storage");
++      kk_held_queue_finish(&f.held);
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      forget_recording(&watch);
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++struct destroyer {
++   struct kk_test_device *t;
++   int done;
++};
++
++static void *
++destroy_device_thread(void *data)
++{
++   struct destroyer *destroyer = data;
++   kk_test_destroy_device(destroyer->t);
++   p_atomic_set(&destroyer->done, 1);
++   return NULL;
++}
++
++/* A replay is in flight with its report held when vkDestroyDevice runs.
++ * Destroy waits for it before any device resource goes, so the completion
++ * action resets the replay's buffer while the device is whole. */
++static void
++run_replay_destroy_waits(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      struct kk_command_allocator_cache *cache =
++         kk_command_allocator_cache_ref(f.dev->allocator_cache);
++
++      /* The first submission completes and reports. */
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, 0, 0x2468ace1u);
++      VkFence first = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, first);
++      kk_fixture_check_filled(&f, 0x2468ace1u);
++      uint64_t last, reported;
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),
++                     reported == last && last == 1u));
++      KK_WAIT_UNTIL(kk_cache_count(cache) == 1);
++      CHECK(kk_in_flight(f.dev) == 0);
++
++      /* The second submission of a submitted buffer is a replay, whose
++       * report is held. */
++      memset(f.mapped, 0, 4096);
++      kk_held_queue_hold(&f.held);
++      VkFence second = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, second);
++      kk_fixture_check_filled(&f, 0x2468ace1u);
++      CHECK(kk_in_flight(f.dev) == 1);
++      kk_fixture_destroy(&f);
++
++      struct destroyer destroyer = {.t = &f.t};
++      pthread_t thread;
++      CHECK(pthread_create(&thread, NULL, destroy_device_thread, &destroyer) ==
++            0);
++      usleep(150000);
++      /* It waits for the replay, with the device whole around it. */
++      CHECK(!p_atomic_read(&destroyer.done));
++      CHECK(kk_in_flight(f.dev) == 1);
++
++      kk_held_queue_release(&f.held);
++      CHECK(pthread_join(thread, NULL) == 0);
++      CHECK(p_atomic_read(&destroyer.done));
++      kk_test_destroy(&f.t);
++
++      /* Both commit records are gone, once each. */
++      KK_WAIT_UNTIL(p_atomic_read(&cache->refcount) == 1);
++      CHECK(kk_cache_count(cache) >= 1);
++      wait_released(f.held.weak_native, "native queue");
++      kk_command_allocator_cache_unref(cache);
++      kk_held_queue_finish(&f.held);
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++int
++main(void)
++{
++   /* A destroy that never returns must not strand the test runner. */
++   alarm(80);
++   run_rounds(false);
++   run_rounds(true);
++   run_first_submission_held_past_destroy();
++   run_replay_destroy_waits();
++   alarm(0);
++   printf("command completion ok\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_resubmit.m b/src/kosmickrisp/vulkan/tests/test_command_resubmit.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..f925f3bf0733862ca3a2b9bb8765a7e8cd894a1d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_command_resubmit.m
+@@ -0,0 +1,222 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A command buffer recorded with SIMULTANEOUS_USE may be submitted again while
++ * its last submission is still running. Metal cannot run one recording twice,
++ * so the queue records the buffer again into one of its own, and that re-record
++ * must wait until the last submission has reported: re-recording frees what
++ * the earlier commands read, and the storage the earlier recording used goes
++ * back to a cache any recording can take from. Waiting for the GPU is not
++ * enough, because the report is what returns the storage, so the test holds
++ * the report back after the GPU has finished.
++ *
++ * Three submissions of one recording, each held in turn. The queue never holds
++ * more than one replay of it: its pool creates one command buffer and reuses
++ * it, and the second replay is not recorded until the first has reported. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_cmd_buffer.h"
++#include "kk_cmd_pool.h"
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "util/u_atomic.h"
++
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "kk_test_feedback.h"
++
++struct resubmission {
++   PFN_vkQueueSubmit submit;
++   VkQueue queue;
++   const VkSubmitInfo *info;
++   VkFence fence;
++   VkResult result;
++   int done;
++};
++
++static void *
++resubmit(void *data)
++{
++   struct resubmission *resubmission = data;
++   resubmission->result = resubmission->submit(
++      resubmission->queue, 1, resubmission->info, resubmission->fence);
++   p_atomic_set(&resubmission->done, 1);
++   return NULL;
++}
++
++static void
++start(struct resubmission *resubmission, pthread_t *thread)
++{
++   p_atomic_set(&resubmission->done, 0);
++   CHECK(pthread_create(thread, NULL, resubmit, resubmission) == 0);
++}
++
++int
++main(void)
++{
++   /* A resubmission that never returns must not strand the test runner. */
++   alarm(60);
++   @autoreleasepool {
++      struct kk_test_device t;
++      kk_test_create_instance(&t, NULL);
++      kk_test_create_device(&t, NULL, NULL, 0, NULL);
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      LOAD_D(vkCmdFillBuffer);
++      struct kk_device *dev = kk_device_from_handle(device);
++      struct kk_held_queue held;
++      kk_held_queue_install(&held, dev);
++
++      VkBuffer buffer;
++      VkDeviceMemory memory;
++      uint32_t *mapped;
++      kk_test_buffer(&t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                     KK_TEST_HOST_MEMORY, &buffer, &memory, (void **)&mapped);
++
++      VkCommandPoolCreateInfo pool_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++         .queueFamilyIndex = t.queue_family,
++      };
++      VkCommandPool pool;
++      CHECK(vkCreateCommandPool(device, &pool_info, NULL, &pool) ==
++            VK_SUCCESS);
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      VkCommandBuffer command;
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &command) ==
++            VK_SUCCESS);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++
++      const uint32_t value = 0x2468ace1u;
++      VkCommandBufferBeginInfo begin = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++         .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
++      };
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdFillBuffer(command, buffer, 0, 4096, value);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++
++      VkFenceCreateInfo fence_info = {
++         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++      VkFence fences[3];
++      for (unsigned i = 0; i < 3; i++)
++         CHECK(vkCreateFence(device, &fence_info, NULL, &fences[i]) ==
++               VK_SUCCESS);
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &command,
++      };
++      unsigned free_buffers;
++
++      /* The first submission: the GPU finishes and the report is held. */
++      kk_held_queue_hold(&held);
++      memset(mapped, 0, 4096);
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fences[0]) == VK_SUCCESS);
++      CHECK(vkWaitForFences(device, 1, &fences[0], VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 1024; i++)
++         CHECK(mapped[i] == value);
++      CHECK(cmd->last_submission != NULL);
++      CHECK(kk_in_flight(dev) == 0);
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 0);
++
++      /* The second must wait for that report. Its commit is held on the GPU
++       * too, so that nothing of it can be reported before the test says. */
++      memset(mapped, 0, 4096);
++      id<MTLSharedEvent> second_gpu = kk_gpu_hold_begin(&held, dev, 1);
++      struct resubmission second = {
++         .submit = vkQueueSubmit,
++         .queue = t.queue,
++         .info = &submit,
++         .fence = fences[1],
++      };
++      pthread_t second_thread;
++      start(&second, &second_thread);
++      usleep(300000);
++      CHECK(!p_atomic_read(&second.done));
++      /* Nothing was re-recorded while the first submission was unreported. */
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 0);
++      CHECK(kk_in_flight(dev) == 0);
++      CHECK(mapped[0] == 0u);
++
++      kk_held_queue_release(&held);
++      CHECK(pthread_join(second_thread, NULL) == 0);
++      CHECK(second.result == VK_SUCCESS);
++      /* The second is committed and held on the GPU; its report is held. */
++      kk_held_queue_hold(&held);
++      CHECK(kk_in_flight(dev) == 1);
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 1);
++      CHECK(free_buffers == 0);
++
++      /* The third waits for the second, which is still held on the GPU. */
++      memset(mapped, 0, 4096);
++      id<MTLSharedEvent> third_gpu = kk_gpu_hold_begin(&held, dev, 1);
++      struct resubmission third = {
++         .submit = vkQueueSubmit,
++         .queue = t.queue,
++         .info = &submit,
++         .fence = fences[2],
++      };
++      pthread_t third_thread;
++      start(&third, &third_thread);
++      usleep(300000);
++      CHECK(!p_atomic_read(&third.done));
++
++      /* The GPU finishes the second; its report is still held, and the third
++       * still waits for it. */
++      kk_gpu_hold_go(second_gpu, 1);
++      CHECK(vkWaitForFences(device, 1, &fences[1], VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 1024; i++)
++         CHECK(mapped[i] == value);
++      memset(mapped, 0, 4096);
++      usleep(300000);
++      CHECK(!p_atomic_read(&third.done));
++      CHECK(kk_in_flight(dev) == 1);
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 1);
++      CHECK(free_buffers == 0);
++
++      kk_held_queue_release(&held);
++      CHECK(pthread_join(third_thread, NULL) == 0);
++      CHECK(third.result == VK_SUCCESS);
++      kk_held_queue_hold(&held);
++      /* The one buffer of the queue's pool is reused, not added to. */
++      CHECK(kk_in_flight(dev) == 1);
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 1);
++      CHECK(free_buffers == 0);
++
++      kk_gpu_hold_go(third_gpu, 1);
++      CHECK(vkWaitForFences(device, 1, &fences[2], VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 1024; i++)
++         CHECK(mapped[i] == value);
++
++      kk_held_queue_release(&held);
++      KK_WAIT_UNTIL(kk_in_flight(dev) == 0);
++      CHECK(kk_pool_buffers(dev, &free_buffers) == 1);
++      KK_WAIT_UNTIL((kk_pool_buffers(dev, &free_buffers), free_buffers == 1));
++
++      for (unsigned i = 0; i < 3; i++)
++         vkDestroyFence(device, fences[i], NULL);
++      vkDestroyCommandPool(device, pool, NULL);
++      vkUnmapMemory(device, memory);
++      vkDestroyBuffer(device, buffer, NULL);
++      vkFreeMemory(device, memory, NULL);
++      kk_held_queue_finish(&held);
++      kk_test_destroy(&t);
++      wait_released(held.weak_native, "native queue");
++      wait_released(held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&held);
++   }
++   alarm(0);
++   printf("a resubmitted SIMULTANEOUS_USE command buffer waited for each "
++          "running submission to report\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..9952da453f786a7f7557e15cc7ab511b48290c87
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+@@ -0,0 +1,513 @@
++/* SPDX-License-Identifier: MIT */
++
++/* Every Metal commit reserves one serial immediately before it is committed
++ * and makes exactly one report; a recording that opened no Metal command
++ * buffer commits nothing. Whatever can fail on the way to a commit is done
++ * before anything is taken from the recording, so a failure leaves it whole.
++ *
++ * - One recording per origin, first submission and replay: the serial is
++ *   reserved at the commit and reported once, whenever the GPU is done.
++ * - An empty recording submitted twice commits nothing: no serial, no replay
++ *   in flight, the fence signals, and device teardown has nothing to wait for.
++ * - A report that arrives inside the commit call itself, before it returns,
++ *   for a first submission and for a replay: no deadlock on the queue's lock,
++ *   each record is freed once, and the replay's buffer is back on the queue's
++ *   free list.
++ * - A recording whose allocator cannot be created reports the loss of memory
++ *   at End, the commands after the failure do nothing, a reset gives nothing
++ *   back twice, and the buffer records again.
++ * - A commit that cannot get its options reports the loss of the device;
++ *   the recording keeps its allocator and gives it back at reset, and a
++ *   replay's count in flight is unchanged.
++ * - A submission with no command buffers signals its fence and its timeline.
++ *
++ * Failures are injected by interposing the Metal calls the driver makes. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_cmd_buffer.h"
++#include "kk_cmd_pool.h"
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "util/u_atomic.h"
++
++#import <objc/runtime.h>
++
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "kk_test_feedback.h"
++
++/* The feedback a synchronous report carries. */
++@interface FakeFeedback : NSObject
++@end
++
++@implementation FakeFeedback
++- (NSError *)error
++{
++   return nil;
++}
++- (CFTimeInterval)GPUStartTime
++{
++   return 0.0;
++}
++- (CFTimeInterval)GPUEndTime
++{
++   return 0.0;
++}
++@end
++
++static atomic_int refuse_allocators;
++static atomic_int refuse_options;
++static atomic_bool synchronous;
++static IMP original_new_allocator;
++static IMP original_new_options;
++static IMP original_add_handler;
++static IMP original_commit;
++static const char handler_key;
++
++static id
++refusing_new_allocator(id self, SEL cmd)
++{
++   if (atomic_load(&refuse_allocators) > 0) {
++      atomic_fetch_sub(&refuse_allocators, 1);
++      return nil;
++   }
++   return ((id(*)(id, SEL))original_new_allocator)(self, cmd);
++}
++
++static id
++refusing_new_options(id self, SEL cmd)
++{
++   if (atomic_load(&refuse_options) > 0) {
++      atomic_fetch_sub(&refuse_options, 1);
++      return nil;
++   }
++   return ((id(*)(id, SEL))original_new_options)(self, cmd);
++}
++
++/* In synchronous mode Metal is not given the handler: the commit below calls
++ * it before returning instead. */
++static void
++capturing_add_handler(id self, SEL cmd, MTL4CommitFeedbackHandler handler)
++{
++   if (atomic_load(&synchronous)) {
++      objc_setAssociatedObject(self, &handler_key, handler,
++                               OBJC_ASSOCIATION_COPY);
++      return;
++   }
++   ((void (*)(id, SEL, MTL4CommitFeedbackHandler))original_add_handler)(
++      self, cmd, handler);
++}
++
++static void
++synchronous_commit(id self, SEL cmd, id<MTL4CommandBuffer> const *buffers,
++                   NSUInteger count, MTL4CommitOptions *options)
++{
++   ((void (*)(id, SEL, id<MTL4CommandBuffer> const *, NSUInteger,
++              MTL4CommitOptions *))original_commit)(self, cmd, buffers, count,
++                                                    options);
++   if (!atomic_load(&synchronous))
++      return;
++   MTL4CommitFeedbackHandler handler =
++      objc_getAssociatedObject(options, &handler_key);
++   if (!handler)
++      return;
++   /* The GPU is done with the commit before it is reported, as it is in life:
++    * its allocator is reset by that report. */
++   id<MTL4CommandQueue> queue = (id<MTL4CommandQueue>)self;
++   id<MTLSharedEvent> done = [[queue device] newSharedEvent];
++   [queue signalEvent:done value:1];
++   CHECK([done waitUntilSignaledValue:1 timeoutMS:10000]);
++   [done release];
++   FakeFeedback *feedback = [[FakeFeedback alloc] init];
++   handler((id<MTL4CommitFeedback>)feedback);
++   [feedback release];
++}
++
++/* Installed once, on the classes a device's calls reach. */
++static void
++install_interposers(struct kk_fixture *f)
++{
++   static bool installed;
++   if (installed)
++      return;
++   installed = true;
++
++   Method allocator = class_getInstanceMethod(
++      object_getClass((id)f->dev->mtl_handle), @selector(newCommandAllocator));
++   CHECK(allocator);
++   original_new_allocator = method_getImplementation(allocator);
++   method_setImplementation(allocator, (IMP)refusing_new_allocator);
++
++   Class meta = object_getClass((id)[MTL4CommitOptions class]);
++   Method options = class_getInstanceMethod(meta, @selector(new));
++   CHECK(options);
++   original_new_options = method_getImplementation(options);
++   if (!class_addMethod(meta, @selector(new), (IMP)refusing_new_options,
++                        method_getTypeEncoding(options)))
++      method_setImplementation(options, (IMP)refusing_new_options);
++
++   Method add_handler = class_getInstanceMethod(
++      [MTL4CommitOptions class], @selector(addFeedbackHandler:));
++   CHECK(add_handler);
++   original_add_handler = method_getImplementation(add_handler);
++   method_setImplementation(add_handler, (IMP)capturing_add_handler);
++
++   Method commit = class_getInstanceMethod(object_getClass(f->held.native),
++                                           @selector(commit:count:options:));
++   CHECK(commit);
++   original_commit = method_getImplementation(commit);
++   method_setImplementation(commit, (IMP)synchronous_commit);
++}
++
++static void
++wait_reported(struct kk_fixture *f, uint64_t serial)
++{
++   uint64_t last, reported;
++   KK_WAIT_UNTIL((kk_serials(f->dev->queue.feedback, &last, &reported),
++                  reported == serial && last == serial));
++}
++
++/* One recording per origin. The serial is reserved when the work is
++ * committed; the report comes when Metal makes it. */
++static void
++case_origins(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      uint64_t last, reported;
++
++      kk_serials(f.dev->queue.feedback, &last, &reported);
++      CHECK(last == 0 && reported == 0);
++
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, 0, 0x13579bdfu);
++      kk_held_queue_hold(&f.held);
++      VkFence first = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, first);
++      kk_fixture_check_filled(&f, 0x13579bdfu);
++      kk_serials(f.dev->queue.feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++      CHECK(cmd->last_submission != NULL);
++      kk_held_queue_release(&f.held);
++      wait_reported(&f, 1);
++
++      /* The second submission of a submitted buffer is the replay's. */
++      memset(f.mapped, 0, 4096);
++      kk_held_queue_hold(&f.held);
++      VkFence second = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, second);
++      kk_fixture_check_filled(&f, 0x13579bdfu);
++      kk_serials(f.dev->queue.feedback, &last, &reported);
++      CHECK(last == 2 && reported == 1);
++      CHECK(kk_in_flight(f.dev) == 1);
++      kk_held_queue_release(&f.held);
++      wait_reported(&f, 2);
++      KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
++      unsigned free_buffers;
++      KK_WAIT_UNTIL((kk_pool_buffers(f.dev, &free_buffers), free_buffers == 1));
++      CHECK(kk_pool_buffers(f.dev, &free_buffers) == 1);
++
++      kk_fixture_finish(&f);
++   }
++}
++
++/* A recording that opened no Metal command buffer commits nothing, however
++ * often it is submitted. */
++static void
++case_empty_twice(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++
++      VkCommandBufferBeginInfo begin = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++      CHECK(vkBeginCommandBuffer(f.command, &begin) == VK_SUCCESS);
++      CHECK(vkEndCommandBuffer(f.command) == VK_SUCCESS);
++      CHECK(!cmd->metal.begun && cmd->metal.allocator == NULL);
++
++      for (unsigned i = 0; i < 2; i++) {
++         VkFence fence = kk_fixture_submit(&f);
++         kk_fixture_wait_fence(&f, fence);
++         uint64_t last, reported;
++         kk_serials(f.dev->queue.feedback, &last, &reported);
++         CHECK(last == 0 && reported == 0);
++         CHECK(kk_in_flight(f.dev) == 0);
++         CHECK(cmd->last_submission == NULL);
++         CHECK(kk_cache_count(f.dev->allocator_cache) == 0);
++         CHECK(cmd->metal.allocator == NULL);
++      }
++
++      /* Nothing is in flight to wait for. */
++      kk_fixture_finish(&f);
++   }
++}
++
++/* The report arrives before the commit returns. */
++static void
++case_synchronous_feedback(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      unsigned free_buffers;
++      uint64_t last, reported;
++
++      atomic_store(&synchronous, true);
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, 0, 0x2468ace2u);
++
++      /* A first submission: reported, completed and cached by the time the
++       * submit returns. */
++      VkFence first = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, first);
++      kk_fixture_check_filled(&f, 0x2468ace2u);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      CHECK(kk_cache_count(cache) == 1);
++      CHECK(cmd->last_submission != NULL);
++
++      /* A replay, twice: nothing stays in flight and the queue's one buffer
++       * is free again. */
++      for (unsigned i = 0; i < 2; i++) {
++         memset(f.mapped, 0, 4096);
++         VkFence replay = kk_fixture_submit(&f);
++         kk_fixture_wait_fence(&f, replay);
++         kk_fixture_check_filled(&f, 0x2468ace2u);
++         kk_serials(feedback, &last, &reported);
++         CHECK(last == 2u + i && reported == 2u + i);
++         CHECK(kk_in_flight(f.dev) == 0);
++         CHECK(kk_pool_buffers(f.dev, &free_buffers) == 1);
++         CHECK(free_buffers == 1);
++         CHECK(kk_cache_count(cache) == 1);
++      }
++      atomic_store(&synchronous, false);
++
++      /* Each record was freed once: only the recording's last submission and
++       * the device are left holding the cache. */
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      vkDestroyCommandPool(device, f.pool, NULL);
++      CHECK(p_atomic_read(&cache->refcount) == 1);
++      f.pool = VK_NULL_HANDLE;
++      vkUnmapMemory(device, f.memory);
++      vkDestroyBuffer(device, f.buffer, NULL);
++      vkFreeMemory(device, f.memory, NULL);
++      kk_held_queue_finish(&f.held);
++      kk_test_destroy(&f.t);
++      wait_released(f.held.weak_native, "native queue");
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
++/* The device refuses the recording's allocator at the first command. */
++static void
++case_failed_open(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      LOAD_D(vkResetCommandBuffer);
++      LOAD_D(vkCmdCopyBuffer);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++
++      /* A fresh device has nothing cached, so the open creates one. */
++      CHECK(kk_cache_count(cache) == 0);
++      atomic_store(&refuse_allocators, 1);
++      VkCommandBufferBeginInfo begin = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++      CHECK(vkBeginCommandBuffer(f.command, &begin) == VK_SUCCESS);
++      f.fill(f.command, f.buffer, 0, 4096, 1);
++      CHECK(atomic_load(&refuse_allocators) == 0);
++      /* The commands after the failure do nothing, whichever way they
++       * encode. */
++      VkBufferCopy region = {.srcOffset = 0, .dstOffset = 64, .size = 16};
++      vkCmdCopyBuffer(f.command, f.buffer, f.buffer, 1, &region);
++      f.fill(f.command, f.buffer, 0, 4096, 2);
++      CHECK(vkEndCommandBuffer(f.command) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      CHECK(!cmd->metal.begun);
++      CHECK(cmd->metal.allocator == NULL);
++      CHECK(cmd->metal.cmd_buf == NULL);
++      CHECK(kk_cache_count(cache) == 0);
++
++      /* Reset gives nothing back, and the buffer records again. */
++      CHECK(vkResetCommandBuffer(f.command, 0) == VK_SUCCESS);
++      CHECK(!cmd->metal.begun);
++      CHECK(cmd->metal.allocator == NULL);
++      CHECK(kk_cache_count(cache) == 0);
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++                        0x600dcafeu);
++      VkFence fence = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, fence);
++      kk_fixture_check_filled(&f, 0x600dcafeu);
++      uint64_t last, reported;
++      wait_reported(&f, 1);
++      kk_serials(f.dev->queue.feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++
++      kk_fixture_finish(&f);
++   }
++}
++
++/* The commit cannot get its options: the queue is lost, and the recording
++ * (or the replay's buffer) is left whole. */
++static void
++case_failed_preallocation(bool replay)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      LOAD_D(vkResetCommandBuffer);
++      struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(f.command);
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++      unsigned free_buffers;
++
++      kk_fixture_record(&f, 0, 0x2468ace3u);
++      if (replay) {
++         VkFence first = kk_fixture_submit(&f);
++         kk_fixture_wait_fence(&f, first);
++         wait_reported(&f, 1);
++         KK_WAIT_UNTIL(kk_cache_count(cache) == 1);
++      }
++
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &f.command,
++      };
++      atomic_store(&refuse_options, 1);
++      CHECK(vkQueueSubmit(f.t.queue, 1, &submit, VK_NULL_HANDLE) ==
++            VK_ERROR_DEVICE_LOST);
++      CHECK(atomic_load(&refuse_options) == 0);
++
++      uint64_t last, reported;
++      kk_serials(f.dev->queue.feedback, &last, &reported);
++      CHECK(last == (replay ? 1u : 0u) && reported == last);
++      CHECK(kk_in_flight(f.dev) == 0);
++      if (replay) {
++         /* The replay's buffer went back to the free list with its allocator
++          * given back, once. */
++         CHECK(kk_pool_buffers(f.dev, &free_buffers) == 1);
++         CHECK(free_buffers == 1);
++         CHECK(kk_cache_count(cache) == 1);
++         CHECK(!cmd->metal.begun);
++      } else {
++         /* The recording keeps what it took, and gives it back at reset. */
++         CHECK(cmd->metal.begun);
++         CHECK(cmd->metal.allocator != NULL);
++         CHECK(cmd->metal.cmd_buf != NULL);
++         CHECK(kk_cache_count(cache) == 0);
++         CHECK(vkResetCommandBuffer(f.command, 0) == VK_SUCCESS);
++         CHECK(!cmd->metal.begun);
++         CHECK(cmd->metal.allocator == NULL);
++         CHECK(cmd->metal.cmd_buf == NULL);
++         CHECK(kk_cache_count(cache) == 1);
++      }
++
++      /* A lost device is still destroyed, at once. */
++      kk_fixture_finish(&f);
++   }
++}
++
++/* A submission of no command buffers signals what it is asked to. */
++static void
++case_signal_only(void)
++{
++   @autoreleasepool {
++      struct kk_test_device t;
++      kk_test_create_instance(&t, NULL);
++      VkPhysicalDeviceVulkan12Features features = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++         .timelineSemaphore = VK_TRUE,
++      };
++      kk_test_create_device(&t, &features, NULL, 0, NULL);
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      LOAD_D(vkCreateSemaphore);
++      LOAD_D(vkDestroySemaphore);
++      LOAD_D(vkWaitSemaphores);
++      struct kk_device *dev = kk_device_from_handle(device);
++
++      VkSemaphoreTypeCreateInfo type = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++         .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++      };
++      VkSemaphoreCreateInfo semaphore_info = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++         .pNext = &type,
++      };
++      VkSemaphore semaphore;
++      CHECK(vkCreateSemaphore(device, &semaphore_info, NULL, &semaphore) ==
++            VK_SUCCESS);
++      VkFenceCreateInfo fence_info = {
++         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++      VkFence fence;
++      CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++
++      const uint64_t value = 1;
++      VkTimelineSemaphoreSubmitInfo timeline = {
++         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
++         .signalSemaphoreValueCount = 1,
++         .pSignalSemaphoreValues = &value,
++      };
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .pNext = &timeline,
++         .signalSemaphoreCount = 1,
++         .pSignalSemaphores = &semaphore,
++      };
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++      CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      VkSemaphoreWaitInfo wait = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++         .semaphoreCount = 1,
++         .pSemaphores = &semaphore,
++         .pValues = &value,
++      };
++      CHECK(vkWaitSemaphores(device, &wait, 10000000000ull) == VK_SUCCESS);
++      uint64_t last, reported;
++      kk_serials(dev->queue.feedback, &last, &reported);
++      CHECK(last == 0 && reported == 0);
++      CHECK(kk_in_flight(dev) == 0);
++
++      vkDestroyFence(device, fence, NULL);
++      vkDestroySemaphore(device, semaphore, NULL);
++      kk_test_destroy(&t);
++   }
++}
++
++int
++main(void)
++{
++   /* A hang in any case must not strand the test runner. */
++   alarm(100);
++   case_origins();
++   case_empty_twice();
++   case_synchronous_feedback();
++   case_failed_open();
++   case_failed_preallocation(false);
++   case_failed_preallocation(true);
++   case_signal_only();
++   alarm(0);
++   printf("commit accounting ok\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_empty_recording.c b/src/kosmickrisp/vulkan/tests/test_empty_recording.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b1176d253f456e260586474084b381e98108949
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_empty_recording.c
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A command buffer that records nothing takes nothing and commits nothing.
++ *
++ * Begin and End on an empty buffer open no Metal command buffer, so the
++ * buffer holds no allocator and no Metal command buffer, takes none from the
++ * device's cache, and a submission of it with a fence reserves no serial and
++ * leaves nothing in flight. The fence still signals. A recording that does
++ * record, in the same pool, still commits afterwards. */
++
++#define VK_NO_PROTOTYPES
++#include "kosmickrisp/vulkan/kk_cmd_buffer.h"
++#include "kosmickrisp/vulkan/kk_device.h"
++#include "kosmickrisp/vulkan/kk_queue.h"
++
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "kk_test.h"
++
++static void
++check_holds_none(VkCommandBuffer command)
++{
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   CHECK(cmd->metal.allocator == NULL);
++   CHECK(cmd->metal.cmd_buf == NULL);
++   CHECK(cmd->metal.current == NULL);
++   CHECK(!cmd->metal.begun);
++}
++
++static uint64_t
++last_serial(struct kk_device *dev)
++{
++   struct kk_queue_feedback *feedback = dev->queue.feedback;
++   simple_mtx_lock(&feedback->signal_mutex);
++   const uint64_t serial = feedback->last_serial;
++   simple_mtx_unlock(&feedback->signal_mutex);
++   return serial;
++}
++
++int
++main(void)
++{
++   struct kk_test_device t;
++   kk_test_create_instance(&t, NULL);
++   kk_test_create_device(&t, NULL, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkCmdFillBuffer);
++   struct kk_device *dev = kk_device_from_handle(device);
++
++   VkBuffer buffer;
++   VkDeviceMemory memory;
++   uint32_t *mapped;
++   kk_test_buffer(&t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                  KK_TEST_HOST_MEMORY, &buffer, &memory, (void **)&mapped);
++
++   VkCommandPool pool;
++   VkCommandBuffer command;
++   kk_test_command_buffer(&t, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++                          &pool, &command);
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   VkFenceCreateInfo fence_info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++   VkFence fence;
++   CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
++   CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++   check_holds_none(command);
++   CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++   check_holds_none(command);
++   CHECK(cmd->last_submission == NULL);
++
++   VkSubmitInfo submit = {
++      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++      .commandBufferCount = 1,
++      .pCommandBuffers = &command,
++   };
++   CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++   CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++         VK_SUCCESS);
++   CHECK(last_serial(dev) == 0);
++   CHECK(cmd->last_submission == NULL);
++   check_holds_none(command);
++
++   /* The same buffer records and commits afterwards. */
++   memset(mapped, 0, 4096);
++   begin.flags = 0;
++   CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++   check_holds_none(command);
++   vkCmdFillBuffer(command, buffer, 0, 4096, 0x13579bdfu);
++   CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++   CHECK(cmd->metal.begun);
++   CHECK(kk_test_submit_and_wait(&t, command, 10000000000ull) == VK_SUCCESS);
++   CHECK(last_serial(dev) == 1);
++   for (unsigned i = 0; i < 1024; i++)
++      CHECK(mapped[i] == 0x13579bdfu);
++
++   vkDestroyFence(device, fence, NULL);
++   vkDestroyCommandPool(device, pool, NULL);
++   vkUnmapMemory(device, memory);
++   vkDestroyBuffer(device, buffer, NULL);
++   vkFreeMemory(device, memory, NULL);
++   kk_test_destroy(&t);
++   printf("an empty recording takes nothing and commits nothing\n");
++   return 0;
++}

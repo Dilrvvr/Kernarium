@@ -21,7 +21,6 @@
 using namespace uml::emulator::tests;
 namespace arm64 = uml::cpu::arm64;
 using ::uml::cpu::EngineEvent;
-using ::uml::cpu::JitBackend;
 
 /*
  * The hot lock sequences of the Android runtime on four executor threads,
@@ -31,7 +30,7 @@ using ::uml::cpu::JitBackend;
  * forced-semantic copy of the same words; a fifth thread stores to the
  * granule and its line around the lock word, outside the protocol, so that
  * host store-exclusives fail and retry; and another vCPU holds a software
- * reservation, so every block runs in its tracked variant. A lock row
+ * reservation, so every block runs as its tracked unit. A lock row
  * increments a counter under its lock with plain stores (a lost update is a
  * failed mutual exclusion); a counter row's final value is exact. Every row
  * runs under the legacy backend and under the v2 backend, whose fused run is
@@ -51,13 +50,12 @@ using namespace a64;
  * links its units: an unlinked v2 executor enters every unit by a dispatch,
  * so its count of the entries into fused runs is of their executions, and a
  * linked one is the same rows under the links the dispatcher makes. */
-JitBackend backend_under_test = JitBackend::legacy;
 bool links_under_test = false;
 
 /* The workers' executors count what v2 does with the fused runs. */
 [[nodiscard]] arm64::JitExecutor make_executor() {
   return arm64::JitExecutor{
-      arm64::JitExecutorOptions{.jit_backend = backend_under_test},
+      arm64::JitExecutorOptions{},
       arm64::JitExecutorDiagnosticsOptions{.v2_links = links_under_test}};
 }
 
@@ -65,7 +63,7 @@ bool links_under_test = false;
  * retry: the legacy block takes the retry too, a v2 unit ends at the
  * store-exclusive. */
 [[nodiscard]] std::size_t whole_sequence(std::size_t length) {
-  return backend_under_test == JitBackend::v2 ? length - 1U : length;
+  return length - 1U;
 }
 
 /* Whether the widest block a native worker retired is the whole sequence: a
@@ -73,7 +71,7 @@ bool links_under_test = false;
  * and an unlinked v2 unit is the run and no more, which is also how a v2
  * executor that ran the legacy path would be told. */
 [[nodiscard]] bool native_widest(std::size_t widest, std::size_t length) {
-  return backend_under_test == JitBackend::v2 && !links_under_test
+  return !links_under_test
              ? widest == whole_sequence(length)
              : widest >= whole_sequence(length);
 }
@@ -120,24 +118,24 @@ struct Stats final {
   std::uint64_t retried{};
   std::uint64_t failed_attempts{};
   std::uint64_t operations{};
-  /* What a v2 executor counted: the entries into a fused run, and the
-   * units it gave to the legacy backend as a tracked variant or a single
-   * instruction because a reservation was held. */
+  /* What a v2 executor counted: the entries into a fused run, the entries
+   * into a unit made for a held reservation (tracked units), and the units it
+   * gave to the legacy backend as a tracked variant or a single instruction
+   * because a reservation was held. */
   std::uint64_t fused_entries{};
-  std::uint64_t tracked_variants{};
+  std::uint64_t tracked_units{};
 };
 
 /* What a v2 executor has counted so far. */
 struct V2Counts final {
   std::uint64_t fused_entries{};
-  std::uint64_t tracked_variants{};
+  std::uint64_t tracked_units{};
 };
 
 [[nodiscard]] V2Counts snapshot_v2(const arm64::JitExecutor &executor) {
   const auto diagnostics = executor.cache_validation_diagnostics();
   return {diagnostics.v2_exclusive_run_entries,
-          diagnostics.v2_handoffs_tracked +
-              diagnostics.v2_handoffs_tracked_single};
+          diagnostics.v2_tracked_dispatches};
 }
 
 /* What the executor counted since `warm`, the snapshot taken after its
@@ -147,7 +145,7 @@ void count_v2(const arm64::JitExecutor &executor, const V2Counts &warm,
               Stats &stats) {
   const auto now = snapshot_v2(executor);
   stats.fused_entries = now.fused_entries - warm.fused_entries;
-  stats.tracked_variants = now.tracked_variants - warm.tracked_variants;
+  stats.tracked_units = now.tracked_units - warm.tracked_units;
 }
 
 /* The guest of one row: code at the start of the first page, data on the
@@ -486,17 +484,18 @@ void run_workers(World &world, const Config &config,
 }
 
 /* Which way a native worker's units went under v2. The widest block
- * says nothing: a fused run and its tracked variant retire the same
+ * says nothing: a fused run and its tracked unit retire the same
  * instructions. While another vCPU holds a reservation every unit with a
- * store runs as the legacy tracked variant and none enters a fused run;
- * otherwise a native worker entered fused runs (a forced-semantic copy
- * has none, and may meet a reservation of its own now and then). */
+ * store runs as its tracked unit, the fused runs among them, and none goes to
+ * the legacy backend; otherwise a native worker entered fused runs and no
+ * tracked unit (a forced-semantic copy has none, and may meet a reservation
+ * of its own now and then). */
 void require_v2_path(const Config &config, bool forced, const Stats &stats) {
-  if (backend_under_test != JitBackend::v2 || forced)
+  if (forced)
     return;
   if (config.holder) {
-    require(stats.fused_entries == 0U);
-    require(stats.tracked_variants > 0U);
+    require(stats.fused_entries > 0U);
+    require(stats.tracked_units > 0U);
   } else {
     require(stats.fused_entries > 0U);
   }
@@ -727,7 +726,7 @@ constexpr std::uint64_t upper_value = 0x1122'3344'5566'7788ULL;
     strikes.join();
   Stats counted;
   count_v2(executor, warm, counted);
-  require(backend_under_test != JitBackend::v2 || counted.fused_entries > 0U);
+  require(counted.fused_entries > 0U);
   executor.end_execution();
   require(world.backing().get64(pair_offset) == operations);
   require(world.backing().get64(pair_offset + 8U) == upper_value);
@@ -752,7 +751,7 @@ constexpr std::array<Config, 5> configurations{{
     {false, false, false}, // all native
     {true, false, false},  // one worker forced semantic
     {false, true, false},  // a writer around the word
-    {false, false, true},  // a holder: the tracked variant
+    {false, false, true},  // a holder: the tracked unit
     {true, true, true},    // all of it
 }};
 
@@ -761,11 +760,9 @@ constexpr std::array<Config, 5> configurations{{
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
   require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 10));
-  /* The legacy backend, v2 with every unit entered by a dispatch, and v2
-   * with the links the dispatcher makes. */
-  for (const auto variant : {0, 1, 2}) {
-    backend_under_test = variant == 0 ? JitBackend::legacy : JitBackend::v2;
-    links_under_test = variant == 2;
+  /* Run with and without the links that the dispatcher makes. */
+  for (const bool links : {false, true}) {
+    links_under_test = links;
     for (const auto &config : configurations) {
       lock_row(j_lock, config);
       lock_row(l_lock, config);

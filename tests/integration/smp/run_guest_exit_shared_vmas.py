@@ -12,6 +12,7 @@ exit that takes longer than its limit.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -52,9 +53,7 @@ def main() -> int:
         (f"ncpus={arguments.cpus}",),
         overlay_shell=True,
         engine=arguments.engine,
-        payloads={
-            GUEST_PROBE: GuestFile(arguments.probe.read_bytes(), 0o755)
-        },
+        payloads={GUEST_PROBE: GuestFile(arguments.probe.read_bytes(), 0o755)},
     ) as guest:
         guest.boot_and_login()
         result = guest.run_command(

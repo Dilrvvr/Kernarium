@@ -3,6 +3,7 @@
 """Unit tests for result parsing and LTP expectation classification."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,9 +47,7 @@ class GuestConsoleWriteTests(unittest.TestCase):
             received.extend(bytes(remaining[:count]))
             return count
 
-        with mock.patch.object(
-            guest_support.os, "write", side_effect=short_write
-        ) as write_mock:
+        with mock.patch.object(guest_support.os, "write", side_effect=short_write) as write_mock:
             guest._write(payload.decode())
 
         self.assertEqual(bytes(received), payload)
@@ -87,17 +86,14 @@ class ResultParsingTests(unittest.TestCase):
     def test_repository_disabled_cases_are_not_verified(self) -> None:
         # The two manifests own their rows; a case belongs to one of them.
         disabled = runner.load_disabled_manifest(LTP_ROOT / "disabled-tests.tsv")
-        verified = {
-            case.key for case in runner.load_manifest(LTP_ROOT / "verified-tests.tsv")
-        }
+        verified = {case.key for case in runner.load_manifest(LTP_ROOT / "verified-tests.tsv")}
         self.assertTrue(disabled.keys().isdisjoint(verified))
 
     def test_disabled_manifest_records_design_omissions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "disabled.tsv"
             path.write_text(
-                "# scenario\\ttest_id\\treason\n"
-                "mm\tksm01\tKSM intentionally disabled\n",
+                "# scenario\\ttest_id\\treason\nmm\tksm01\tKSM intentionally disabled\n",
                 encoding="utf-8",
             )
             self.assertEqual(
@@ -141,8 +137,7 @@ class ResultParsingTests(unittest.TestCase):
             ("syscalls\ta\tbogus\tr\n", "invalid expectation"),
             ("syscalls\ta\thardware-exempt\n", "four nonempty"),
             (
-                "syscalls\ta\thardware-exempt\tr\n"
-                "syscalls\ta\thardware-exempt\tr\n",
+                "syscalls\ta\thardware-exempt\tr\nsyscalls\ta\thardware-exempt\tr\n",
                 "duplicate case",
             ),
         ):
@@ -155,13 +150,9 @@ class ResultParsingTests(unittest.TestCase):
 
     def test_repository_x86_64_manifests_match_the_shared_manifest(self) -> None:
         cases = runner.load_manifest(LTP_ROOT / "verified-tests.tsv")
-        runner.load_expectation_overrides(
-            LTP_ROOT / "x86_64/expectations.tsv", cases
-        )
+        runner.load_expectation_overrides(LTP_ROOT / "x86_64/expectations.tsv", cases)
         shared = runner.load_disabled_manifest(LTP_ROOT / "disabled-tests.tsv")
-        x86_64 = runner.load_disabled_manifest(
-            LTP_ROOT / "x86_64/disabled-tests.tsv"
-        )
+        x86_64 = runner.load_disabled_manifest(LTP_ROOT / "x86_64/disabled-tests.tsv")
         self.assertFalse(shared.keys() & x86_64.keys())
 
     def test_the_launcher_owns_the_root_device(self) -> None:
@@ -222,10 +213,7 @@ class ResultParsingTests(unittest.TestCase):
         self.assertIn('[ "$workload" = 1 ] || exec "$entry"', session)
 
     def test_modules_builtin_validation_is_canonical_and_exhaustive(self) -> None:
-        entries = tuple(
-            f"kernel/drivers/audit/driver_{index:03}.ko"
-            for index in range(250)
-        )
+        entries = tuple(f"kernel/drivers/audit/driver_{index:03}.ko" for index in range(250))
         data = ("\n".join(entries) + "\n").encode()
         self.assertEqual(runner.validate_modules_builtin(data), entries)
         invalid = (
@@ -267,9 +255,7 @@ class ResultParsingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid sibling"):
                 runner.load_modules_builtin(modules_builtin)
             release.unlink()
-            with self.assertRaisesRegex(
-                ValueError, "cannot read sibling kernel release"
-            ):
+            with self.assertRaisesRegex(ValueError, "cannot read sibling kernel release"):
                 runner.load_modules_builtin(modules_builtin)
 
     def test_ltp_builtin_driver_payloads_carry_complete_kbuild_output(
@@ -278,10 +264,7 @@ class ResultParsingTests(unittest.TestCase):
         entries = (
             "kernel/fs/binfmt_misc.ko",
             "kernel/drivers/net/veth.ko",
-        ) + tuple(
-            f"kernel/drivers/audit/driver_{index:03}.ko"
-            for index in range(248)
-        )
+        ) + tuple(f"kernel/drivers/audit/driver_{index:03}.ko" for index in range(248))
         data = ("\n".join(entries) + "\n").encode()
         payloads = runner.ltp_builtin_driver_payloads(data, "test-release")
         modules = "/usr/lib/modules/test-release"
@@ -311,9 +294,7 @@ class ResultParsingTests(unittest.TestCase):
             b"expected_kernel_release=test-release",
             payloads[runner.LTP_METADATA_CHECK].contents,
         )
-        self.assertTrue(
-            runner.ltp_guest_command("true").find(f"PATH={tools}:") >= 0
-        )
+        self.assertTrue(runner.ltp_guest_command("true").find(f"PATH={tools}:") >= 0)
         for invalid in ((b"kernel/x.ko\n", "bad release"), (b"", "r")):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 runner.ltp_builtin_driver_payloads(*invalid)
@@ -340,9 +321,7 @@ class ResultParsingTests(unittest.TestCase):
             entry.rsplit("/", 1)[-1].removesuffix(".ko")
             for entry in runner.validate_modules_builtin(data)
         )
-        shim = runner.ltp_kmod_shim(
-            names, release, str(modules_root), str(config), ("gzip", "-cd")
-        )
+        shim = runner.ltp_kmod_shim(names, release, str(modules_root), str(config), ("gzip", "-cd"))
         for tool in ("kmod", "modprobe", "rmmod"):
             (tools / tool).write_text(shim, encoding="utf-8")
             (tools / tool).chmod(0o755)
@@ -380,9 +359,7 @@ class ResultParsingTests(unittest.TestCase):
             modules_root, config = self.install_metadata(root, data)
             tools = root / "tools"
 
-            def run_tool(
-                name: str, *arguments: str
-            ) -> subprocess.CompletedProcess[str]:
+            def run_tool(name: str, *arguments: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
                     [str(tools / name), *arguments],
                     check=False,
@@ -428,9 +405,7 @@ class ResultParsingTests(unittest.TestCase):
             ):
                 with gzip.open(config, "wt", encoding="utf-8") as output:
                     output.write(text)
-                self.assertNotEqual(
-                    run_tool("modprobe", "binfmt_misc").returncode, 0
-                )
+                self.assertNotEqual(run_tool("modprobe", "binfmt_misc").returncode, 0)
             config.unlink()
             self.assertNotEqual(run_tool("modprobe", "binfmt_misc").returncode, 0)
             with gzip.open(config, "wt", encoding="utf-8") as output:
@@ -443,9 +418,7 @@ class ResultParsingTests(unittest.TestCase):
     ) -> None:
         data = b"kernel/drivers/net/veth.ko\n"
         with tempfile.TemporaryDirectory() as directory:
-            modules_root, config = self.install_metadata(
-                pathlib.Path(directory), data
-            )
+            modules_root, config = self.install_metadata(pathlib.Path(directory), data)
             completed = self.run_metadata_check(modules_root, config)
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
@@ -455,9 +428,7 @@ class ResultParsingTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("kernel release mismatch", completed.stderr)
 
-            completed = self.run_metadata_check(
-                modules_root, config, config_reader=("false",)
-            )
+            completed = self.run_metadata_check(modules_root, config, config_reader=("false",))
             self.assertNotEqual(completed.returncode, 0)
 
             for text in (
@@ -501,9 +472,7 @@ class ResultParsingTests(unittest.TestCase):
                 "run_command",
                 return_value=guest_support.CommandResult(1, "kernel release mismatch"),
             ),
-            self.assertRaisesRegex(
-                RuntimeError, "metadata check failed: kernel release mismatch"
-            ),
+            self.assertRaisesRegex(RuntimeError, "metadata check failed: kernel release mismatch"),
         ):
             guest.boot_and_login()
 
@@ -534,9 +503,7 @@ class ResultParsingTests(unittest.TestCase):
             with self.subTest(transcript=transcript):
                 self.assertIsNotNone(root_prompt.search(transcript))
 
-        self.assertIsNotNone(
-            user_prompt.search(b"\r\n\x1b[?2004h\ruml@debian-rootfs:~$ ")
-        )
+        self.assertIsNotNone(user_prompt.search(b"\r\n\x1b[?2004h\ruml@debian-rootfs:~$ "))
 
         # The anchor must still not match a prompt buried mid-line, which is
         # what the `[^\r\n]*` bound is there to prevent.
@@ -585,15 +552,19 @@ class ResultParsingTests(unittest.TestCase):
 
     def test_kernel_arguments_are_appended(self) -> None:
         arguments = guest_support.emulator_arguments(
-            pathlib.Path("uml-darwin"), pathlib.Path("rootfs.erofs"),
-            "1G", kernel_arguments=("ncpus=2",),
+            pathlib.Path("uml-darwin"),
+            pathlib.Path("rootfs.erofs"),
+            "1G",
+            kernel_arguments=("ncpus=2",),
         )
         self.assertEqual(arguments[-1], "ncpus=2")
 
     def test_disposable_swap_disk_is_separate_from_rootfs(self) -> None:
         arguments = guest_support.emulator_arguments(
-            pathlib.Path("uml-darwin"), pathlib.Path("rootfs.erofs"),
-            "1G", swap_path=pathlib.Path("/tmp/swap.img"),
+            pathlib.Path("uml-darwin"),
+            pathlib.Path("rootfs.erofs"),
+            "1G",
+            swap_path=pathlib.Path("/tmp/swap.img"),
         )
         self.assertIn("ubd0c=rootfs.erofs", arguments)
         self.assertIn("ubd1=/tmp/swap.img", arguments)
@@ -646,8 +617,7 @@ class ResultParsingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "verified.tsv"
             path.write_text(
-                "syscalls\ttiming\ttrue\tpass\t120\ttiming fidelity\t"
-                "serial\n",
+                "syscalls\ttiming\ttrue\tpass\t120\ttiming fidelity\tserial\n",
                 encoding="utf-8",
             )
             case = runner.load_manifest(path)[0]
@@ -658,15 +628,13 @@ class ResultParsingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "verified.tsv"
             path.write_text(
-                "syscalls\tduplicate\ttrue\tpass\t120\tinvalid\t"
-                "serial\tserial\n",
+                "syscalls\tduplicate\ttrue\tpass\t120\tinvalid\tserial\tserial\n",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 runner.load_manifest(path)
             path.write_text(
-                "syscalls\tmixed\ttrue\tpass\t120\tinvalid\t"
-                "serial\thost-pressure\n",
+                "syscalls\tmixed\ttrue\tpass\t120\tinvalid\tserial\thost-pressure\n",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "mutually exclusive"):
@@ -681,9 +649,7 @@ class ResultParsingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             case = runner.load_manifest(path)[0]
-            self.assertEqual(
-                case.kernel_arguments, ("hugepagesz=1G", "ncpus=4")
-            )
+            self.assertEqual(case.kernel_arguments, ("hugepagesz=1G", "ncpus=4"))
 
     def test_manifest_rejects_invalid_kernel_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -704,7 +670,12 @@ class ResultParsingTests(unittest.TestCase):
 
     def test_run_case_forwards_kernel_arguments(self) -> None:
         case = runner.Case(
-            "hugetlb", "large", "large", "pass", 120, "large page",
+            "hugetlb",
+            "large",
+            "large",
+            "pass",
+            120,
+            "large page",
             kernel_arguments=("hugepagesz=1G",),
         )
         expected = runner.Result(case, 0, {"passed": 1}, "")
@@ -712,20 +683,32 @@ class ResultParsingTests(unittest.TestCase):
             guest_class.return_value.run.return_value = expected
             metadata = {"/usr/local/libexec/uml-test": runner.GuestFile(b"")}
             actual = runner.run_case(
-                pathlib.Path("emulator"), pathlib.Path("rootfs"), "4G", case,
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "4G",
+                case,
                 driver_metadata=metadata,
             )
         self.assertEqual(actual, expected)
         guest_class.assert_called_once_with(
-            pathlib.Path("emulator"), pathlib.Path("rootfs"), "4G", "tmpfs",
-            kernel_arguments=("hugepagesz=1G",), swap_size=None, cgroup1=None,
-            cgroup2_nsdelegate=False, overlay_shell=True, engine="jit",
+            pathlib.Path("emulator"),
+            pathlib.Path("rootfs"),
+            "4G",
+            "tmpfs",
+            kernel_arguments=("hugepagesz=1G",),
+            swap_size=None,
+            cgroup1=None,
+            cgroup2_nsdelegate=False,
+            overlay_shell=True,
+            engine="jit",
             payloads=metadata,
         )
 
     def test_execution_engine_is_explicitly_selected(self) -> None:
         arguments = guest_support.emulator_arguments(
-            pathlib.Path("uml-darwin"), pathlib.Path("rootfs.erofs"), "1G",
+            pathlib.Path("uml-darwin"),
+            pathlib.Path("rootfs.erofs"),
+            "1G",
             engine="gadgets",
         )
         self.assertEqual(arguments[1], "--execution-engine=gadgets")
@@ -742,8 +725,7 @@ warnings 0
 """
         self.assertEqual(
             runner.parse_result_counts(output),
-            {"passed": 7, "failed": 0, "broken": 0, "skipped": 1,
-             "warnings": 0},
+            {"passed": 7, "failed": 0, "broken": 0, "skipped": 1, "warnings": 0},
         )
 
     def test_uppercase_summary_is_authoritative(self) -> None:
@@ -756,28 +738,21 @@ WARNINGS 0
 """
         self.assertEqual(
             runner.parse_result_counts(output),
-            {"passed": 2, "failed": 0, "broken": 0, "skipped": 0,
-             "warnings": 0},
+            {"passed": 2, "failed": 0, "broken": 0, "skipped": 0, "warnings": 0},
         )
 
     def test_a_timed_out_case_keeps_its_partial_output(self) -> None:
         guest = object.__new__(runner.Guest)
         guest.run_command = mock.Mock(
-            side_effect=runner.CommandTimeout(
-                "guest operation exceeded 5s", "partial output"
-            )
+            side_effect=runner.CommandTimeout("guest operation exceeded 5s", "partial output")
         )
         case = runner.Case("syscalls", "slow01", "slow01", "pass", 5, "")
         result = guest.run(case)
         self.assertEqual(
             result,
-            runner.Result(
-                case, None, {}, "partial output", "guest operation exceeded 5s"
-            ),
+            runner.Result(case, None, {}, "partial output", "guest operation exceeded 5s"),
         )
-        guest.run_command.assert_called_once_with(
-            runner.ltp_guest_command("slow01"), 5
-        )
+        guest.run_command.assert_called_once_with(runner.ltp_guest_command("slow01"), 5)
 
     def test_a_jit_scales_case_bounds_and_the_gadgets_keep_them(self) -> None:
         case = runner.Case("kernel_misc", "zram01", "zram01.sh", "pass", 600, "")
@@ -789,26 +764,19 @@ WARNINGS 0
                 jit = runner.bound_for_engine(case, guest_arch, "jit")
                 self.assertEqual(jit.engine, "jit")
                 self.assertEqual(jit.timeout_seconds, 600 * factor)
-                self.assertEqual(
-                    jit.ltp_timeout_mul, runner.LTP_TIMEOUT_MUL * factor
-                )
+                self.assertEqual(jit.ltp_timeout_mul, runner.LTP_TIMEOUT_MUL * factor)
             with self.subTest(guest_arch=guest_arch, engine="gadgets"):
                 gadgets = runner.bound_for_engine(case, guest_arch, "gadgets")
-                self.assertEqual(
-                    gadgets, runner.dataclasses.replace(case, engine="gadgets")
-                )
-        self.assertEqual(
-            set(runner.JIT_CASE_BOUND_FACTORS), set(runner.GUEST_ARCHITECTURES)
-        )
+                self.assertEqual(gadgets, runner.dataclasses.replace(case, engine="gadgets"))
+        self.assertEqual(set(runner.JIT_CASE_BOUND_FACTORS), set(runner.GUEST_ARCHITECTURES))
 
     def test_a_case_runs_under_its_own_bound_and_ltp_timers(self) -> None:
         guest = object.__new__(runner.Guest)
-        guest.run_command = mock.Mock(
-            side_effect=runner.CommandTimeout("exceeded", "")
-        )
+        guest.run_command = mock.Mock(side_effect=runner.CommandTimeout("exceeded", ""))
         case = runner.bound_for_engine(
             runner.Case("kernel_misc", "zram01", "zram01.sh", "pass", 600, ""),
-            "arm64", "jit",
+            "arm64",
+            "jit",
         )
         guest.run(case)
         command, bound = guest.run_command.call_args.args
@@ -823,8 +791,7 @@ WARNINGS 0
             (0, None),
             (
                 1,
-                "post-test guest health check failed: "
-                "zcat /proc/config.gz exited 1",
+                "post-test guest health check failed: zcat /proc/config.gz exited 1",
             ),
         ):
             guest = object.__new__(runner.Guest)
@@ -852,10 +819,7 @@ WARNINGS 0
         # terminal driver splits every line, or anywhere a full console
         # buffer cut it.
         pattern = guest_support.marker_pattern("__UML_LTP_END_deadbeef__")
-        kernel = (
-            b"[    2.244317] virtio-video virtio0: failed to get stream bitrate"
-            b"\r\n"
-        )
+        kernel = b"[    2.244317] virtio-video virtio0: failed to get stream bitrate\r\n"
         for console in (
             b"__UML_LTP_END_deadbeef__:12" + kernel + b"\r\n",
             b"__UML_LTP_END_dead" + kernel + b"beef__:" + kernel + b"12\r\n",
@@ -878,18 +842,14 @@ WARNINGS 0
     def test_case_runs_from_ltp_binary_directory(self) -> None:
         command = runner.ltp_guest_command("./helper.sh 'argument'")
         self.assertIn(
-            "mkdir -p /tmp/uml-ltp-case "
-            "/tmp/uml-ltp-output &&",
+            "mkdir -p /tmp/uml-ltp-case /tmp/uml-ltp-output &&",
             command,
         )
         self.assertIn(
-            "chmod 1777 /tmp/uml-ltp-case "
-            "/tmp/uml-ltp-output &&",
+            "chmod 1777 /tmp/uml-ltp-case /tmp/uml-ltp-output &&",
             command,
         )
-        self.assertIn(
-            "cd /opt/ltp/testcases/bin &&", command
-        )
+        self.assertIn("cd /opt/ltp/testcases/bin &&", command)
         self.assertIn(
             "PATH=/usr/local/libexec/uml-ltp-tools:/opt/ltp/testcases/bin:$PATH",
             command,
@@ -933,113 +893,147 @@ page dumped because: still mapped when deleted
 
     def test_early_architecture_exemption_is_accepted(self) -> None:
         case = runner.Case(
-            "syscalls", "arch_prctl01", "arch_prctl01",
-            "hardware-exempt", 60, "x86-only test",
+            "syscalls",
+            "arch_prctl01",
+            "arch_prctl01",
+            "hardware-exempt",
+            60,
+            "x86-only test",
         )
         result = runner.Result(case, 32, {"skipped": 1}, "")
         self.assertTrue(runner.accepted(result))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 2, {"passed": 7, "skipped": 1}, "cannot fork")
-        ))
+        self.assertFalse(
+            runner.accepted(runner.Result(case, 2, {"passed": 7, "skipped": 1}, "cannot fork"))
+        )
 
     def test_hardware_failure_exemption_requires_assertion_failure(self) -> None:
         case = runner.Case(
-            "irq", "irqbalance01", "irqbalance01",
-            "hardware-failure-exempt", 60, "no physical IRQ router",
+            "irq",
+            "irqbalance01",
+            "irqbalance01",
+            "hardware-failure-exempt",
+            60,
+            "no physical IRQ router",
         )
-        self.assertTrue(runner.accepted(
-            runner.Result(case, 1, {"failed": 1, "broken": 0}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 0, {"passed": 1}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 32, {"skipped": 1}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 2, {"failed": 1, "broken": 1}, "")
-        ))
+        self.assertTrue(runner.accepted(runner.Result(case, 1, {"failed": 1, "broken": 0}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"passed": 1}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 32, {"skipped": 1}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 2, {"failed": 1, "broken": 1}, "")))
 
     def test_obsolete_userspace_case_is_accepted_as_not_applicable(self) -> None:
         case = runner.Case(
-            "syscalls", "creat07", "creat07",
-            "userspace-exempt", 60, "obsolete since Linux 6.11",
+            "syscalls",
+            "creat07",
+            "creat07",
+            "userspace-exempt",
+            60,
+            "obsolete since Linux 6.11",
         )
         result = runner.Result(case, 32, {"skipped": 1}, "")
         self.assertTrue(runner.accepted(result))
 
     def test_explicit_silent_userspace_case_is_accepted(self) -> None:
         case = runner.Case(
-            "syscalls", "fcntl01", "fcntl01",
-            "userspace-exempt", 60, "upstream success path emits no result",
+            "syscalls",
+            "fcntl01",
+            "fcntl01",
+            "userspace-exempt",
+            60,
+            "upstream success path emits no result",
         )
         result = runner.Result(case, 0, {}, "")
         self.assertTrue(runner.accepted(result))
 
     def test_silent_result_is_not_accepted_as_a_pass(self) -> None:
         case = runner.Case(
-            "syscalls", "silent", "silent", "pass", 60, "",
+            "syscalls",
+            "silent",
+            "silent",
+            "pass",
+            60,
+            "",
         )
         result = runner.Result(case, 0, {}, "")
         self.assertFalse(runner.accepted(result))
 
     def test_legacy_exit_zero_expectation_accepts_silent_success(self) -> None:
         case = runner.Case(
-            "sched", "time-schedule01", "time-schedule",
-            "exit-zero", 60, "legacy benchmark has no LTP result tags",
+            "sched",
+            "time-schedule01",
+            "time-schedule",
+            "exit-zero",
+            60,
+            "legacy benchmark has no LTP result tags",
         )
         self.assertTrue(runner.accepted(runner.Result(case, 0, {}, "")))
         self.assertFalse(runner.accepted(runner.Result(case, 1, {}, "")))
-        self.assertFalse(
-            runner.accepted(runner.Result(case, 0, {"failed": 1}, ""))
-        )
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"failed": 1}, "")))
 
     def test_pass_with_ltp_warning_status_is_accepted(self) -> None:
         case = runner.Case(
-            "syscalls", "stress", "stress", "pass", 60, "",
+            "syscalls",
+            "stress",
+            "stress",
+            "pass",
+            60,
+            "",
         )
         result = runner.Result(
-            case, 4, {"passed": 1, "failed": 0, "broken": 0,
-                      "skipped": 0, "warnings": 1}, "",
+            case,
+            4,
+            {"passed": 1, "failed": 0, "broken": 0, "skipped": 0, "warnings": 1},
+            "",
         )
         self.assertTrue(runner.accepted(result))
 
     def test_warning_status_without_warning_or_pass_is_rejected(self) -> None:
         case = runner.Case(
-            "syscalls", "stress", "stress", "pass", 60, "",
+            "syscalls",
+            "stress",
+            "stress",
+            "pass",
+            60,
+            "",
         )
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 4, {"passed": 1, "warnings": 0}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 4, {"passed": 0, "warnings": 1}, "")
-        ))
+        self.assertFalse(runner.accepted(runner.Result(case, 4, {"passed": 1, "warnings": 0}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 4, {"passed": 0, "warnings": 1}, "")))
 
     def test_missing_packaged_binary_is_accepted_explicitly(self) -> None:
         case = runner.Case(
-            "syscalls", "missing", "missing",
-            "userspace-missing-exempt", 60, "not packaged for this ABI",
+            "syscalls",
+            "missing",
+            "missing",
+            "userspace-missing-exempt",
+            60,
+            "not packaged for this ABI",
         )
         result = runner.Result(case, 127, {}, "missing: not found")
         self.assertTrue(runner.accepted(result))
 
     def test_missing_packaged_binary_contract_is_strict(self) -> None:
         case = runner.Case(
-            "syscalls", "missing", "missing",
-            "userspace-missing-exempt", 60, "not packaged for this ABI",
+            "syscalls",
+            "missing",
+            "missing",
+            "userspace-missing-exempt",
+            60,
+            "not packaged for this ABI",
         )
         self.assertFalse(runner.accepted(runner.Result(case, 0, {}, "")))
-        self.assertFalse(
-            runner.accepted(runner.Result(case, 127, {"broken": 1}, ""))
-        )
+        self.assertFalse(runner.accepted(runner.Result(case, 127, {"broken": 1}, "")))
 
     def test_userspace_setup_break_is_accepted_explicitly(self) -> None:
         case = runner.Case(
-            "containers", "netns_netlink", "netns_netlink",
-            "userspace-broken-exempt", 60, "BusyBox ip lacks link add",
+            "containers",
+            "netns_netlink",
+            "netns_netlink",
+            "userspace-broken-exempt",
+            60,
+            "BusyBox ip lacks link add",
         )
         result = runner.Result(
-            case, 2,
+            case,
+            2,
             {"passed": 0, "failed": 0, "broken": 1, "skipped": 0},
             "BusyBox ip usage followed by an LTP setup TBROK",
         )
@@ -1047,23 +1041,24 @@ page dumped because: still mapped when deleted
 
     def test_userspace_setup_break_contract_is_strict(self) -> None:
         case = runner.Case(
-            "containers", "netns_netlink", "netns_netlink",
-            "userspace-broken-exempt", 60, "BusyBox ip lacks link add",
+            "containers",
+            "netns_netlink",
+            "netns_netlink",
+            "userspace-broken-exempt",
+            60,
+            "BusyBox ip lacks link add",
         )
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 0, {"broken": 1}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 2, {"passed": 1, "broken": 1}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 2, {"failed": 1, "broken": 1}, "")
-        ))
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"broken": 1}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 2, {"passed": 1, "broken": 1}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 2, {"failed": 1, "broken": 1}, "")))
 
     def test_variable_userspace_matrix_requires_a_passed_check(self) -> None:
         case = runner.Case(
-            "controllers", "legacy", "legacy",
-            "userspace-variable-matrix-exempt", 60,
+            "controllers",
+            "legacy",
+            "legacy",
+            "userspace-variable-matrix-exempt",
+            60,
             "obsolete mode produces timing-dependent result ordering",
         )
         for summary in (
@@ -1073,41 +1068,49 @@ page dumped because: still mapped when deleted
             {"passed": 3, "failed": 4, "broken": 0, "skipped": 1},
         ):
             self.assertTrue(runner.accepted(runner.Result(case, 1, summary, "")))
-        self.assertTrue(runner.accepted(runner.Result(
-            case, 4,
-            {
-                "passed": 5,
-                "failed": 0,
-                "broken": 0,
-                "skipped": 0,
-                "warnings": 1,
-            },
-            "",
-        )))
-        self.assertTrue(runner.accepted(
-            runner.Result(case, 0, {"passed": 1}, "")
-        ))
+        self.assertTrue(
+            runner.accepted(
+                runner.Result(
+                    case,
+                    4,
+                    {
+                        "passed": 5,
+                        "failed": 0,
+                        "broken": 0,
+                        "skipped": 0,
+                        "warnings": 1,
+                    },
+                    "",
+                )
+            )
+        )
+        self.assertTrue(runner.accepted(runner.Result(case, 0, {"passed": 1}, "")))
         for return_code, summary in (
             (1, {"failed": 1}),
             (2, {"broken": 1}),
             (32, {"skipped": 1}),
         ):
-            self.assertFalse(
-                runner.accepted(runner.Result(case, return_code, summary, ""))
-            )
+            self.assertFalse(runner.accepted(runner.Result(case, return_code, summary, "")))
 
     def test_static_kernel_module_case_is_accepted_as_not_applicable(self) -> None:
         case = runner.Case(
-            "syscalls", "delete_module01", "delete_module01",
-            "static-kernel-exempt", 60, "loadable modules intentionally disabled",
+            "syscalls",
+            "delete_module01",
+            "delete_module01",
+            "static-kernel-exempt",
+            60,
+            "loadable modules intentionally disabled",
         )
         result = runner.Result(case, 32, {"skipped": 1}, "")
         self.assertTrue(runner.accepted(result))
 
     def test_known_stale_userspace_failure_requires_a_real_failure(self) -> None:
         case = runner.Case(
-            "syscalls", "ioctl_pidfd06", "ioctl_pidfd06",
-            "userspace-failure-exempt", 60,
+            "syscalls",
+            "ioctl_pidfd06",
+            "ioctl_pidfd06",
+            "userspace-failure-exempt",
+            60,
             "installed LTP expects the pre-backport errno",
         )
         stale = runner.Result(case, 1, {"failed": 1, "broken": 0}, "")
@@ -1119,66 +1122,61 @@ page dumped because: still mapped when deleted
 
     def test_legacy_zero_exit_matrix_requires_mixed_results(self) -> None:
         case = runner.Case(
-            "controllers", "legacy", "legacy",
-            "userspace-legacy-matrix-exempt", 60,
+            "controllers",
+            "legacy",
+            "legacy",
+            "userspace-legacy-matrix-exempt",
+            60,
             "legacy wrapper always exits zero",
         )
-        self.assertTrue(runner.accepted(
-            runner.Result(case, 0, {"passed": 14, "failed": 9}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 0, {"passed": 14}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 0, {"failed": 9}, "")
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(
-                case, 0, {"passed": 14, "failed": 9, "broken": 1}, ""
-            )
-        ))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 1, {"passed": 14, "failed": 9}, "")
-        ))
+        self.assertTrue(runner.accepted(runner.Result(case, 0, {"passed": 14, "failed": 9}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"passed": 14}, "")))
+        self.assertFalse(runner.accepted(runner.Result(case, 0, {"failed": 9}, "")))
+        self.assertFalse(
+            runner.accepted(runner.Result(case, 0, {"passed": 14, "failed": 9, "broken": 1}, ""))
+        )
+        self.assertFalse(runner.accepted(runner.Result(case, 1, {"passed": 14, "failed": 9}, "")))
 
     def test_flaky_userspace_exemption_accepts_only_known_outcomes(self) -> None:
         case = runner.Case(
-            "controllers", "memcg_usage_in_bytes",
+            "controllers",
+            "memcg_usage_in_bytes",
             "memcg_usage_in_bytes_test.sh",
-            "userspace-flaky-exempt", 60,
+            "userspace-flaky-exempt",
+            60,
             "kernel charge movement can trip the byte-exact helper delta",
         )
         warning = runner.Result(
-            case, 4,
-            {"passed": 4, "failed": 0, "broken": 0,
-             "skipped": 0, "warnings": 1},
+            case,
+            4,
+            {"passed": 4, "failed": 0, "broken": 0, "skipped": 0, "warnings": 1},
             "",
         )
         partial = runner.Result(
-            case, 6,
+            case,
+            6,
             {"passed": 1, "failed": 0, "broken": 1, "skipped": 0},
             "",
         )
         clean = runner.Result(
-            case, 0,
-            {"passed": 4, "failed": 0, "broken": 0,
-             "skipped": 0, "warnings": 0},
+            case,
+            0,
+            {"passed": 4, "failed": 0, "broken": 0, "skipped": 0, "warnings": 0},
             "",
         )
         self.assertTrue(runner.accepted(clean))
         self.assertTrue(runner.accepted(warning))
         self.assertTrue(runner.accepted(partial))
-        self.assertFalse(runner.accepted(
-            runner.Result(case, 7, {"passed": 1, "failed": 1, "broken": 1}, "")
-        ))
+        self.assertFalse(
+            runner.accepted(runner.Result(case, 7, {"passed": 1, "failed": 1, "broken": 1}, ""))
+        )
 
     def test_parallel_runner_uses_requested_workers(self) -> None:
         barrier = threading.Barrier(2)
         worker_threads: set[int] = set()
         lock = threading.Lock()
         cases = [
-            runner.Case("syscalls", f"case{index}", "true", "pass", 1, "")
-            for index in range(2)
+            runner.Case("syscalls", f"case{index}", "true", "pass", 1, "") for index in range(2)
         ]
 
         def worker(emulator, rootfs, memory, case):
@@ -1189,21 +1187,28 @@ page dumped because: still mapped when deleted
             barrier.wait(timeout=WAIT_SECONDS)
             return runner.Result(case, 0, {"passed": 1}, "")
 
-        results = list(runner.run_cases(
-            pathlib.Path("emulator"),
-            pathlib.Path("rootfs"),
-            "1M",
-            cases,
-            2,
-            worker,
-        ))
+        results = list(
+            runner.run_cases(
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "1M",
+                cases,
+                2,
+                worker,
+            )
+        )
         self.assertEqual({index for index, _ in results}, {1, 2})
         self.assertEqual(len(worker_threads), 2)
 
     def test_host_pressure_runner_preserves_manifest_cpu_topology(self) -> None:
         observed: list[tuple[str, ...]] = []
         case = runner.Case(
-            "syscalls", "explicit-smp", "true", "pass", 1, "",
+            "syscalls",
+            "explicit-smp",
+            "true",
+            "pass",
+            1,
+            "",
             host_pressure=True,
             kernel_arguments=("ncpus=4",),
         )
@@ -1213,20 +1218,36 @@ page dumped because: still mapped when deleted
             observed.append(selected.kernel_arguments)
             return runner.Result(selected, 0, {"passed": 1}, "")
 
-        list(runner.run_cases(
-            pathlib.Path("emulator"), pathlib.Path("rootfs"), "1M",
-            [case], 2, worker,
-        ))
+        list(
+            runner.run_cases(
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "1M",
+                [case],
+                2,
+                worker,
+            )
+        )
         self.assertEqual(observed, [("ncpus=4",)])
 
     def test_single_worker_limits_only_ordinary_guest_topology(self) -> None:
         observed: list[tuple[str, tuple[str, ...]]] = []
         ordinary = runner.Case(
-            "syscalls", "ordinary", "true", "pass", 1, "",
+            "syscalls",
+            "ordinary",
+            "true",
+            "pass",
+            1,
+            "",
             kernel_arguments=("console=tty0", "ncpus=8"),
         )
         pressure = runner.Case(
-            "sched", "smp", "true", "pass", 1, "",
+            "sched",
+            "smp",
+            "true",
+            "pass",
+            1,
+            "",
             host_pressure=True,
         )
 
@@ -1235,14 +1256,23 @@ page dumped because: still mapped when deleted
             observed.append((selected.test_id, selected.kernel_arguments))
             return runner.Result(selected, 0, {"passed": 1}, "")
 
-        list(runner.run_cases(
-            pathlib.Path("emulator"), pathlib.Path("rootfs"), "1M",
-            [pressure, ordinary], 1, worker,
-        ))
-        self.assertEqual(observed, [
-            ("ordinary", ("console=tty0", "ncpus=1")),
-            ("smp", ()),
-        ])
+        list(
+            runner.run_cases(
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "1M",
+                [pressure, ordinary],
+                1,
+                worker,
+            )
+        )
+        self.assertEqual(
+            observed,
+            [
+                ("ordinary", ("console=tty0", "ncpus=1")),
+                ("smp", ()),
+            ],
+        )
 
     def test_cases_from_returns_manifest_suffix(self) -> None:
         cases = [
@@ -1260,24 +1290,36 @@ page dumped because: still mapped when deleted
 
     def test_host_pressure_cases_are_excluded_by_default(self) -> None:
         ordinary = runner.Case(
-            "syscalls", "ordinary", "true", "pass", 1, "",
+            "syscalls",
+            "ordinary",
+            "true",
+            "pass",
+            1,
+            "",
         )
         pressure = runner.Case(
-            "stress", "pressure", "true", "pass", 1, "",
+            "stress",
+            "pressure",
+            "true",
+            "pass",
+            1,
+            "",
             host_pressure=True,
         )
-        selected, skipped = runner.select_host_pressure_cases(
-            [ordinary, pressure], False
-        )
+        selected, skipped = runner.select_host_pressure_cases([ordinary, pressure], False)
         self.assertEqual(selected, [ordinary])
         self.assertEqual(skipped, 1)
 
     def test_host_pressure_cases_require_explicit_cli_option(self) -> None:
         required = [
-            "--emulator", "uml-darwin",
-            "--rootfs", "rootfs.erofs",
-            "--manifest", "verified-tests.tsv",
-            "--modules-builtin", "kernel-build/modules.builtin",
+            "--emulator",
+            "uml-darwin",
+            "--rootfs",
+            "rootfs.erofs",
+            "--manifest",
+            "verified-tests.tsv",
+            "--modules-builtin",
+            "kernel-build/modules.builtin",
         ]
         defaults = runner.parse_arguments(required)
         explicit = runner.parse_arguments(required + ["--run-host-pressure"])
@@ -1286,9 +1328,12 @@ page dumped because: still mapped when deleted
 
     def test_campaign_requires_the_kernel_builds_modules_builtin(self) -> None:
         arguments = [
-            "--emulator", "uml-darwin",
-            "--rootfs", "rootfs.erofs",
-            "--manifest", "verified-tests.tsv",
+            "--emulator",
+            "uml-darwin",
+            "--rootfs",
+            "rootfs.erofs",
+            "--manifest",
+            "verified-tests.tsv",
         ]
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
@@ -1296,10 +1341,20 @@ page dumped because: still mapped when deleted
 
     def test_explicit_host_pressure_selection_preserves_all_cases(self) -> None:
         ordinary = runner.Case(
-            "syscalls", "ordinary", "true", "pass", 1, "",
+            "syscalls",
+            "ordinary",
+            "true",
+            "pass",
+            1,
+            "",
         )
         pressure = runner.Case(
-            "stress", "pressure", "true", "pass", 1, "",
+            "stress",
+            "pressure",
+            "true",
+            "pass",
+            1,
+            "",
             host_pressure=True,
         )
         cases = [ordinary, pressure]
@@ -1309,19 +1364,23 @@ page dumped because: still mapped when deleted
 
     def test_case_memory_override_is_forwarded_to_worker(self) -> None:
         observed: list[str] = []
-        case = runner.Case(
-            "syscalls", "large", "true", "pass", 1, "large scratch", "4G"
-        )
+        case = runner.Case("syscalls", "large", "true", "pass", 1, "large scratch", "4G")
 
         def worker(emulator, rootfs, memory, selected):
             del emulator, rootfs
             observed.append(memory)
             return runner.Result(selected, 0, {"passed": 1}, "")
 
-        list(runner.run_cases(
-            pathlib.Path("emulator"), pathlib.Path("rootfs"), "1G",
-            [case], 1, worker,
-        ))
+        list(
+            runner.run_cases(
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "1G",
+                [case],
+                1,
+                worker,
+            )
+        )
         self.assertEqual(observed, ["4G"])
 
     def test_exclusive_cases_run_in_order_after_parallel_cases(self) -> None:
@@ -1332,18 +1391,35 @@ page dumped because: still mapped when deleted
         exclusive_active = 0
         maximum_exclusive_active = 0
         completion_order: list[str] = []
-        cases = [
-            runner.Case("syscalls", f"regular{index}", "true", "pass", 1, "")
-            for index in range(2)
-        ] + [runner.Case(
-            "syscalls", "serial0", "true", "pass", 1, "", serial=True,
-        )] + [
-            runner.Case(
-                "stress", f"pressure{index}", "true", "pass", 1, "",
-                host_pressure=True,
-            )
-            for index in range(2)
-        ]
+        cases = (
+            [
+                runner.Case("syscalls", f"regular{index}", "true", "pass", 1, "")
+                for index in range(2)
+            ]
+            + [
+                runner.Case(
+                    "syscalls",
+                    "serial0",
+                    "true",
+                    "pass",
+                    1,
+                    "",
+                    serial=True,
+                )
+            ]
+            + [
+                runner.Case(
+                    "stress",
+                    f"pressure{index}",
+                    "true",
+                    "pass",
+                    1,
+                    "",
+                    host_pressure=True,
+                )
+                for index in range(2)
+            ]
+        )
 
         def worker(emulator, rootfs, memory, case):
             nonlocal regular_completed, serial_completed, exclusive_active
@@ -1361,29 +1437,29 @@ page dumped because: still mapped when deleted
                     if case.host_pressure:
                         self.assertEqual(serial_completed, 1)
                     exclusive_active += 1
-                    maximum_exclusive_active = max(
-                        maximum_exclusive_active, exclusive_active
-                    )
+                    maximum_exclusive_active = max(maximum_exclusive_active, exclusive_active)
                     completion_order.append(case.test_id)
                     if case.serial:
                         serial_completed += 1
                     exclusive_active -= 1
             return runner.Result(case, 0, {"passed": 1}, "")
 
-        results = list(runner.run_cases(
-            pathlib.Path("emulator"), pathlib.Path("rootfs"), "1M",
-            cases, 2, worker,
-        ))
-        self.assertEqual({index for index, _ in results}, {1, 2, 3, 4, 5})
-        self.assertEqual(
-            completion_order[-3:], ["serial0", "pressure0", "pressure1"]
+        results = list(
+            runner.run_cases(
+                pathlib.Path("emulator"),
+                pathlib.Path("rootfs"),
+                "1M",
+                cases,
+                2,
+                worker,
+            )
         )
+        self.assertEqual({index for index, _ in results}, {1, 2, 3, 4, 5})
+        self.assertEqual(completion_order[-3:], ["serial0", "pressure0", "pressure1"])
         self.assertEqual(maximum_exclusive_active, 1)
 
     def test_parallel_interrupt_terminates_active_guests(self) -> None:
-        case = runner.Case(
-            "syscalls", "interrupt", "true", "pass", 1, ""
-        )
+        case = runner.Case("syscalls", "interrupt", "true", "pass", 1, "")
 
         def worker(emulator, rootfs, memory, selected):
             del emulator, rootfs, memory, selected
@@ -1391,10 +1467,16 @@ page dumped because: still mapped when deleted
 
         with mock.patch.object(runner, "terminate_active_guests") as terminate:
             with self.assertRaises(KeyboardInterrupt):
-                list(runner.run_cases(
-                    pathlib.Path("emulator"), pathlib.Path("rootfs"), "1M",
-                    [case], 2, worker,
-                ))
+                list(
+                    runner.run_cases(
+                        pathlib.Path("emulator"),
+                        pathlib.Path("rootfs"),
+                        "1M",
+                        [case],
+                        2,
+                        worker,
+                    )
+                )
         terminate.assert_called_once_with()
 
 

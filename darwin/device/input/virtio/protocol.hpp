@@ -53,6 +53,14 @@ inline constexpr std::int32_t toolTypePalm = 2;
 inline constexpr std::uint32_t touchscreenContactCount = 10;
 inline constexpr std::int32_t touchscreenTrackingIdMaximum = 65535;
 inline constexpr std::uint16_t buttonTouch = 0x14a;
+/* The stylus's keys: the pen and eraser tools, and the barrel button. */
+inline constexpr std::uint16_t buttonToolPen = 0x140;
+inline constexpr std::uint16_t buttonToolRubber = 0x141;
+inline constexpr std::uint16_t buttonStylus = 0x14b;
+inline constexpr std::uint16_t absolutePressure = 0x18;
+inline constexpr std::uint16_t absoluteDistance = 0x19;
+inline constexpr std::uint16_t absoluteTiltX = 0x1a;
+inline constexpr std::uint16_t absoluteTiltY = 0x1b;
 inline constexpr std::uint16_t relativeX = 0x00;
 inline constexpr std::uint16_t relativeY = 0x01;
 inline constexpr std::uint16_t relativeHorizontalWheel = 0x06;
@@ -83,6 +91,18 @@ inline constexpr std::uint32_t touchscreenAbsoluteMaximum = 32767;
  * above zero, so the pointer states ten slots and uses the first. */
 inline constexpr std::uint32_t pointerAbsoluteMaximum =
     touchscreenAbsoluteMaximum;
+/* The stylus reports in the touchscreen's range on both axes, and the axes
+ * the touchscreen has no use for: pressure 0..4095, hover distance 0..1000
+ * (a thousandth of the way from the glass to the hover limit) and the tilt of
+ * the barrel on each axis in 0.01 degree units, about 5730 to the radian, up
+ * to 89.99 degrees. The position's resolution is a nominal 100 units to the
+ * millimetre, the stylus's reader needs one and Android ignores it on a
+ * direct device. */
+inline constexpr std::int32_t stylusPressureMaximum = 4095;
+inline constexpr std::int32_t stylusDistanceMaximum = 1000;
+inline constexpr std::int32_t stylusTiltMaximum = 9000;
+inline constexpr std::uint32_t stylusTiltResolution = 5730;
+inline constexpr std::uint32_t stylusPositionResolution = 100;
 inline constexpr std::uint32_t pointerSlotCount = 10;
 /* Linux's KEY_POWER, which a host forwards as a phone's power button. */
 inline constexpr std::uint16_t keyPower = 116;

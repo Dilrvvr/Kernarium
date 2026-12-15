@@ -91,6 +91,7 @@ using Handler = RunResult (*)(CpuState &, GuestMemory &, std::uint32_t);
                                             std::uint32_t);
 [[nodiscard]] RunResult load_literal(CpuState &, GuestMemory &,
                                      std::uint32_t);
+[[nodiscard]] RunResult load_pauth(CpuState &, GuestMemory &, std::uint32_t);
 [[nodiscard]] RunResult load_store_other(CpuState &, GuestMemory &,
                                          std::uint32_t);
 [[nodiscard]] RunResult load_store_exclusive(CpuState &, GuestMemory &,

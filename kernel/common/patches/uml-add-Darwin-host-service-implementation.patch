@@ -3,15 +3,12 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 3 Aug 2026 17:24:06 +0900
 Subject: [PATCH] uml: add Darwin host service implementation
 
-Apply the reviewed final-state topic without intermediate churn.
+Keep carrier lifetime, host-stop wakeup, cross-CPU service, and the
+current-vCPU lookup in the Darwin host implementation. Open physical
+RAM through the bridge's anonymous shared-memory path.
 
-Each virtual CPU runs on one persistent Darwin carrier thread, and a Linux
-task borrows its CPU's carrier instead of owning a host thread. Carrier
-lifetime, host-stop wakeup, cross-CPU service, and the hot current-vCPU
-lookup live here together.
-
-uml_dir= puts the machine's files directly in the directory it names,
-without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
+uml_dir= puts machine files directly in the directory it names
+because Darwin's sun_path holds 104 bytes.
 ---
  arch/um/kernel/ksyms.c           |   2 -
  arch/um/os-Darwin/Makefile       |  15 +
@@ -23,7 +20,7 @@ without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
  arch/um/os-Darwin/irq.c          | 351 +++++++++++++++++
  arch/um/os-Darwin/irq.h          |  10 +
  arch/um/os-Darwin/main.c         |  66 ++++
- arch/um/os-Darwin/mem.c          |  41 ++
+ arch/um/os-Darwin/mem.c          |  24 ++
  arch/um/os-Darwin/process.c      | 102 +++++
  arch/um/os-Darwin/sigio.c        |  34 ++
  arch/um/os-Darwin/signal.c       | 318 +++++++++++++++
@@ -36,7 +33,7 @@ without upstream's <umid>/ level, because Darwin's sun_path holds 104 bytes.
  arch/um/os-Darwin/tty.c          |  22 ++
  arch/um/os-Darwin/umid.c         |  93 +++++
  arch/um/os-Darwin/util.c         | 135 +++++++
- 23 files changed, 3676 insertions(+), 2 deletions(-)
+ 23 files changed, 3659 insertions(+), 2 deletions(-)
  create mode 100644 arch/um/os-Darwin/Makefile
  create mode 100644 arch/um/os-Darwin/bridge.h
  create mode 100644 arch/um/os-Darwin/compat.c
@@ -1358,44 +1355,27 @@ index 0000000000000000000000000000000000000000..cbaf450b37873a730a7928f190a819c5
 +}
 diff --git a/arch/um/os-Darwin/mem.c b/arch/um/os-Darwin/mem.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..968c0de1b7ac9079e5379fd796fb81cf360a226a
+index 0000000000000000000000000000000000000000..182e71b7517618d359bdb9a25526d18c5dc7951c
 --- /dev/null
 +++ b/arch/um/os-Darwin/mem.c
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,24 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +#include <errno.h>
 +#include <fcntl.h>
-+#include <stdlib.h>
-+#include <string.h>
 +#include <unistd.h>
 +#include <os.h>
++#include "bridge.h"
++
++#define UML_ANONYMOUS_PHYSICAL_MEMORY_PATH "uml:anonymous-physical-memory"
 +
 +int create_mem_file(unsigned long long length)
 +{
-+	const char *tmpdir = getenv("TMPDIR");
-+	char *name;
-+	size_t length_needed;
-+	int fd;
++	int fd = darwin_uml_open(UML_ANONYMOUS_PHYSICAL_MEMORY_PATH,
++				 O_RDWR, 0600);
 +
-+	if (tmpdir == NULL || tmpdir[0] == '\0')
-+		tmpdir = "/tmp";
-+	length_needed = strlen(tmpdir) + sizeof("/uml-phys-XXXXXX");
-+	name = malloc(length_needed);
-+	if (name == NULL)
-+		return -ENOMEM;
-+
-+	memcpy(name, tmpdir, strlen(tmpdir));
-+	memcpy(name + strlen(tmpdir), "/uml-phys-XXXXXX",
-+	       sizeof("/uml-phys-XXXXXX"));
-+	fd = mkstemp(name);
-+	if (fd < 0) {
-+		fd = -errno;
-+		free(name);
-+		return fd;
-+	}
-+	unlink(name);
-+	free(name);
++	if (fd < 0)
++		return -errno;
 +	if (ftruncate(fd, (off_t)length) < 0) {
 +		int error = -errno;
 +		close(fd);

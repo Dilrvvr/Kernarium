@@ -82,17 +82,17 @@ SYMBOL_RULES: dict[str, tuple[str, ...]] = {
 # Swift's Foundation overlay reaches the same data through mangled accessors,
 # which carry the property name after its length: ...V40volumeAvailable...
 MANGLED_RULES: list[tuple[re.Pattern[str], tuple[str, ...]]] = [
-    (re.compile(r"URLResourceValuesV\d+(creationDate|contentModificationDate)"),
-     (FILE_TIMESTAMP,)),
-    (re.compile(
-        r"URLResourceValuesV\d+(volumeAvailableCapacity|"
-        r"volumeAvailableCapacityForImportantUsage|"
-        r"volumeAvailableCapacityForOpportunisticUsage|volumeTotalCapacity)"),
-     (DISK_SPACE,)),
-    (re.compile(r"FileAttributeKeyV\d+(creationDate|modificationDate)"),
-     (FILE_TIMESTAMP,)),
-    (re.compile(r"FileAttributeKeyV\d+(systemFreeSize|systemSize)"),
-     (DISK_SPACE,)),
+    (re.compile(r"URLResourceValuesV\d+(creationDate|contentModificationDate)"), (FILE_TIMESTAMP,)),
+    (
+        re.compile(
+            r"URLResourceValuesV\d+(volumeAvailableCapacity|"
+            r"volumeAvailableCapacityForImportantUsage|"
+            r"volumeAvailableCapacityForOpportunisticUsage|volumeTotalCapacity)"
+        ),
+        (DISK_SPACE,),
+    ),
+    (re.compile(r"FileAttributeKeyV\d+(creationDate|modificationDate)"), (FILE_TIMESTAMP,)),
+    (re.compile(r"FileAttributeKeyV\d+(systemFreeSize|systemSize)"), (DISK_SPACE,)),
     (re.compile(r"ProcessInfoC\d+systemUptime"), (SYSTEM_BOOT_TIME,)),
     (re.compile(r"\$s10Foundation12UserDefaultsC"), (USER_DEFAULTS,)),
 ]
@@ -123,8 +123,7 @@ def thin_offset(data: bytes) -> int | None:
     if magic == FAT_MAGIC:
         count = struct.unpack_from(">I", data, 4)[0]
         for index in range(min(count, 16)):
-            cpu, _sub, offset, _size, _align = struct.unpack_from(
-                ">IIIII", data, 8 + 20 * index)
+            cpu, _sub, offset, _size, _align = struct.unpack_from(">IIIII", data, 8 + 20 * index)
             if cpu == CPU_TYPE_ARM64:
                 return offset
         return None
@@ -143,11 +142,11 @@ def section(data: bytes, base: int, wanted: tuple[str, str]) -> bytes:
             sections = struct.unpack_from("<I", data, position + 64)[0]
             entry = position + 72
             for _ in range(sections):
-                name = data[entry:entry + 16].rstrip(b"\0").decode()
-                segment = data[entry + 16:entry + 32].rstrip(b"\0").decode()
+                name = data[entry : entry + 16].rstrip(b"\0").decode()
+                segment = data[entry + 16 : entry + 32].rstrip(b"\0").decode()
                 length, offset = struct.unpack_from("<QI", data, entry + 40)
                 if (segment, name) == wanted:
-                    return data[base + offset:base + offset + length]
+                    return data[base + offset : base + offset + length]
                 entry += 80
         position += size
     return b""
@@ -253,8 +252,7 @@ def bundle_problems(bundle: Path, nm: list[str]) -> list[str]:
     for key in VERSION_KEYS:
         value = info.get(key)
         if not isinstance(value, str) or not VERSION.match(value):
-            found.append(
-                f"{bundle}: Info.plist {key} is {value!r}, not a dotted number")
+            found.append(f"{bundle}: Info.plist {key} is {value!r}, not a dotted number")
     minimum = info.get("MinimumOSVersion")
     if not isinstance(minimum, str) or not VERSION.match(minimum):
         found.append(f"{bundle}: Info.plist MinimumOSVersion is {minimum!r}")
@@ -279,7 +277,8 @@ def bundle_problems(bundle: Path, nm: list[str]) -> list[str]:
             names = " or ".join(categories)
             found.append(
                 f"{bundle}: uses a required-reason API ({how}) but "
-                f"{MANIFEST} declares none of {names}")
+                f"{MANIFEST} declares none of {names}"
+            )
     return found
 
 
@@ -288,9 +287,9 @@ def bundles(root: Path) -> list[Path]:
         raise SystemExit(f"{root}: no such path")
     candidates = [root, *sorted(root.rglob("*"))]
     return [
-        path for path in candidates
-        if path.is_dir() and not path.is_symlink()
-        and path.suffix in (".app", ".framework")
+        path
+        for path in candidates
+        if path.is_dir() and not path.is_symlink() and path.suffix in (".app", ".framework")
     ]
 
 

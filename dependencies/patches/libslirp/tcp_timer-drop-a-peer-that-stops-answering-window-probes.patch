@@ -18,7 +18,7 @@ before that.
  1 file changed, 11 insertions(+)
 
 diff --git a/src/tcp_timer.c b/src/tcp_timer.c
-index 1d4bcc1919cacc687f626b07d6db2c257328186e..d4b5739af268c1259c14a5f090ed9afca9bd5711 100644
+index f0b47bb6eb2964272d5b992ac09a10b7a62070c6..a45c3312c1647ec78255de5070266ba33b34a037 100644
 --- a/src/tcp_timer.c
 +++ b/src/tcp_timer.c
 @@ -238,6 +238,17 @@ static struct tcpcb *tcp_timers(register struct tcpcb *tp, int timer)

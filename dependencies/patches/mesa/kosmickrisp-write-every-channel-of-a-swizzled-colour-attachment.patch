@@ -1,22 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 12:11:34 +0900
+Date: Thu, 3 Dec 2026 21:17:42 +0900
 Subject: [PATCH] kosmickrisp: write every channel of a swizzled colour
  attachment
 
-Metal refuses a swizzled view of a renderable texture, so a colour format
-whose channels Metal only offers in another order, such as
+Metal refuses a swizzled view of a renderable texture, so a colour
+format whose channels Metal only offers in another order, such as
 VK_FORMAT_B4G4R4A4_UNORM_PACK16 on A4B4G4R4, is rendered to in the
 hardware's order with the shader moving the channels. The lowering
 reordered the stored value and left the store's width alone, but a store
 names the attachment channels it writes as its own leading lanes: a
 fragment shader that writes fewer than four channels then wrote the
 hardware's leading lanes instead of the lanes those channels live in, so
-the last channel it wrote was never stored and the lane it did write held
-a component the value does not have. An OpenGL ES 3.2 guest saw it as
-dEQP-GLES3.functional.fragment_out.{basic,array}.fixed.rgba4_* failing
-for the float, vec2 and vec3 outputs and passing for vec4: the channel
-after the ones that happened to line up came back undefined.
+the last channel it wrote was never stored and the lane it did write
+held a component the value does not have. An OpenGL ES 3.2 guest saw it
+as dEQP-GLES3.functional.fragment_out.{basic,array}.fixed.rgba4_*
+failing for the float, vec2 and vec3 outputs and passing for vec4: the
+channel after the ones that happened to line up came back undefined.
 
 Rebuild such a store over all four lanes in the hardware's order and let
 its write mask name the lanes the shader actually wrote, and read a load
@@ -164,10 +164,10 @@ index 0000000000000000000000000000000000000000..a99be20458da387cf5b3d63187d3564a
 +                                     nir_metadata_control_flow, (void *)state);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index efa2fc92ec9c62f972a5aaca1f402088329b13e7..0f701d680fcf5568dac65a84132da2f656ed028a 100644
+index 519fa1a7b0459af31c825e12edbe6bac38143e92..120dd4f5c9ebbe37a731242f14ad67453465daa4 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -281,57 +281,6 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
+@@ -265,57 +265,6 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
     return glsl_count_attribute_slots(type, false);
  }
  
@@ -224,8 +224,8 @@ index efa2fc92ec9c62f972a5aaca1f402088329b13e7..0f701d680fcf5568dac65a84132da2f6
 -
  static void
  kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
-                 const struct vk_pipeline_robustness_state *rs,
-@@ -1296,8 +1245,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+                 const struct vk_pipeline_robustness_state *rs)
+@@ -697,8 +646,7 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
              NULL);
  
     /* Swizzle non-native formats' outputs */
@@ -236,10 +236,10 @@ index efa2fc92ec9c62f972a5aaca1f402088329b13e7..0f701d680fcf5568dac65a84132da2f6
     NIR_PASS(_, nir, msl_nir_fs_io_types);
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 9f0cd9139b883bc7e3332fff669f08347b3694ff..138de17daa7a8769e539537b27a22048f7f0b9d6 100644
+index 1fcc573f914cba42bda7731dc5fa1ae9b69d5451..9e7698191dc11fa4e2d5a5c58e3e7a4af8ebf34d 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -298,6 +298,10 @@ nir_def *kk_nir_border_compare(struct nir_builder *b, nir_def *op,
+@@ -221,6 +221,10 @@ nir_def *kk_nir_border_compare(struct nir_builder *b, nir_def *op,
  nir_def *kk_nir_border_probe_reference(struct nir_builder *b, nir_def *op,
                                         unsigned bit_size);
  
@@ -251,18 +251,18 @@ index 9f0cd9139b883bc7e3332fff669f08347b3694ff..138de17daa7a8769e539537b27a22048
  
  bool kk_nir_lower_vs_multiview(nir_shader *nir, uint32_t view_mask);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index ca9fa7e504f9905a734872cefdeeef4ac1adc52b..8cf078e72b985c1e8f4a98cd06d930e615602fd3 100644
+index 52c85049b4d6e046e5d22301d852183f37e0f5f1..e8b7e56f4253cd6ad0e5a25bd750d3c791ebf3b3 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -98,6 +98,7 @@ kk_files = files(
+@@ -95,6 +95,7 @@ kk_files = files(
    'kk_instance.h',
    'kk_instance.c',
    'kk_nir_lower_custom_border.c',
 +  'kk_nir_lower_fragment_output_swizzle.c',
    'kk_nir_lower_descriptors.c',
+   'kk_nir_lower_image_view_min_lod.c',
    'kk_nir_lower_multiview.c',
-   'kk_nir_lower_null_images.c',
-@@ -1072,6 +1073,26 @@ if with_tests
+@@ -546,6 +547,26 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

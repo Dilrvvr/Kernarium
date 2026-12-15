@@ -10,13 +10,11 @@ TEST_ROOT=$(CDPATH= cd -- "$TEST_ROOT" && pwd -P)
 TEST_NAME=test_create_apple_xcframework.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-stage()
-{
+stage() {
 	python3 -B "$STAGER" "$@"
 }
 
-make_slice()
-{
+make_slice() {
 	platform=$1
 	root="$TEST_ROOT/install-$platform"
 	mkdir -p -- "$root/lib" "$root/include/uml"

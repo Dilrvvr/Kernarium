@@ -46,11 +46,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--pinned-source", type=pathlib.Path, required=True)
     arguments = parser.parse_args()
-    specification = importlib.util.spec_from_file_location(
-        "pinned_source", arguments.pinned_source
+    specification = importlib.util.spec_from_file_location("pinned_source", arguments.pinned_source)
+    require(
+        specification is not None and specification.loader is not None,
+        "cannot load pinned_source.py",
     )
-    require(specification is not None and specification.loader is not None,
-            "cannot load pinned_source.py")
     pinned_source = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(pinned_source)
     inputs = pinned_source.FEX_CORPUS_INPUTS
@@ -84,10 +84,13 @@ def main() -> int:
         (source / "untracked").unlink()
 
         series = commit_file(source, "FEXCore/Source/Core.cpp", "embedded\n")
-        require(not accepted(source, pin, ()),
-                "a checkout without corpus inputs accepted a later commit")
-        require(accepted(source, pin, inputs),
-                "rejected a series that leaves every corpus input alone")
+        require(
+            not accepted(source, pin, ()),
+            "a checkout without corpus inputs accepted a later commit",
+        )
+        require(
+            accepted(source, pin, inputs), "rejected a series that leaves every corpus input alone"
+        )
 
         commit_file(source, "unittests/ASM/Test.asm", "ud2\n")
         require(not accepted(source, pin, inputs), "accepted a changed corpus input")
@@ -98,8 +101,7 @@ def main() -> int:
 
         git(source, "checkout", "--quiet", "--orphan", "unrelated")
         git(source, "commit", "--quiet", "-m", "unrelated history")
-        require(not accepted(source, pin, inputs),
-                "accepted a checkout not based on the pin")
+        require(not accepted(source, pin, inputs), "accepted a checkout not based on the pin")
     print("FEX pinned-source checks passed")
     return 0
 

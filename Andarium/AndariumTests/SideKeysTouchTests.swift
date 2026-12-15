@@ -461,7 +461,7 @@ struct SideKeysTouchTests {
     /// At the default size the tip fits its card with no scrolling in every
     /// language, on the smallest phone's width and the largest's: the title,
     /// the close button and the last line of the text all show.
-    @Test(arguments: ["en", "zh-Hans", "zh-Hant", "ja"], [375.0, 402.0])
+    @Test(arguments: ["en", "zh-Hans", "zh-Hant", "ja", "es"], [375.0, 402.0])
     func theTipFitsItsCardAtTheDefaultTextSizeInEveryLanguage(_ language: String, _ width: Double) async throws {
         let (shown, tip) = try await shownTip(language: language, width: width)
         func plain(_ text: String) -> String { text.filter { $0 != "\u{2060}" } }
@@ -535,17 +535,11 @@ struct SideKeysTouchTests {
     /// frame and whether it is a button, in the order UIKit walks them.
     static func elements(in root: UIView) -> [(label: String, frame: CGRect, button: Bool)] {
         var found: [(label: String, frame: CGRect, button: Bool)] = []
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ node: NSObject, depth: Int) {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+        for node in ScreenTree.distinctNodes(in: root) {
             if let label = node.accessibilityLabel, !label.isEmpty {
                 found.append((label, node.accessibilityFrame, node.accessibilityTraits.contains(.button)))
             }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { walk(child, depth: depth + 1) }
         }
-        walk(root, depth: 0)
         return found
     }
 }

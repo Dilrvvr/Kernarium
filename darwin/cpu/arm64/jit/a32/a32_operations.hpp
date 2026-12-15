@@ -54,6 +54,10 @@ enum class Ext : std::uint8_t {
  * conditional forward branch (B with a condition, CBZ, CBNZ) whose fall-through
  * is the likelier path and whose taken path leaves by a side exit. */
 [[nodiscard]] bool continues_past(const aarch32::Instruction &inst) noexcept;
+/* Whether the instruction is a conditional branch (B with a condition, CBZ,
+ * CBNZ) to anywhere: inside a fused exclusive run the taken arm leaves the
+ * run, so the direction does not matter. */
+[[nodiscard]] bool conditional_branch(const aarch32::Instruction &inst) noexcept;
 
 /* The profile the compiler and the terminal helper decode against: the
  * optional extensions the host has, which are the ones the guest is shown

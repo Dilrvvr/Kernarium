@@ -79,8 +79,18 @@ bool locksSuspended{};
 
 [[nodiscard]] int lockHostFile(int descriptor, struct flock lock) noexcept
 {
-	if (!hostDiskLocks)
-		return 0;
+	if (!hostDiskLocks) {
+		/* Retain no long-lived host lock on iOS. A host preparation
+		 * still excludes guest lock admission while it owns the disk. */
+		if (lock.l_type == F_UNLCK)
+			return 0;
+		if (::fcntl(descriptor, F_GETLK, &lock) != 0)
+			return -1;
+		if (lock.l_type == F_UNLCK)
+			return 0;
+		errno = EAGAIN;
+		return -1;
+	}
 	/* An open file description lock has no owning process: F_OFD_SETLK
 	 * fails unless l_pid is zero. */
 	lock.l_pid = 0;
@@ -206,6 +216,16 @@ int set_guest_file_lock(int descriptor, int command,
 	}
 	if (lockHostFile(descriptor, requested) != 0)
 		return -1;
+	if (requested.l_type != F_UNLCK) {
+		/* An opener may have reached the old inode before a grow's rename,
+		 * then reached this lock call only after the grow released it. */
+		if (::fstat(descriptor, &identity) != 0 || identity.st_nlink == 0) {
+			const int error = identity.st_nlink == 0 ? ESTALE : errno;
+			(void)unlock(descriptor);
+			errno = error;
+			return -1;
+		}
+	}
 	diskLocks[index] = {identity, requested, requested.l_type != F_UNLCK,
 		false};
 	return 0;

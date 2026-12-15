@@ -1,0 +1,13 @@
+{
+  "version": 6,
+  "configurePresets": [{
+    "name": "steam-sdk",
+    "generator": "Ninja",
+    "binaryDir": "${sourceDir}/build",
+    "cacheVariables": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "UML_STEAM_VERIFIED_SDK": true,
+      "RELAY_SOURCE_DIR": "/mnt"
+    }
+  }]
+}

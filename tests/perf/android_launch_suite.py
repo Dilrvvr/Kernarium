@@ -46,6 +46,7 @@ under it, since the copy it keeps is then not what was judged.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -106,8 +107,7 @@ class App:
 
 def read_manifest(path: pathlib.Path) -> dict[str, App]:
     lines = path.read_text().splitlines()
-    if not lines or lines[0].split("\t") != [
-            "name", "component", "done", "limit_seconds"]:
+    if not lines or lines[0].split("\t") != ["name", "component", "done", "limit_seconds"]:
         raise ValueError(f"{path}: unexpected header")
     apps = {}
     for number, line in enumerate(lines[1:], 2):
@@ -116,18 +116,15 @@ def read_manifest(path: pathlib.Path) -> dict[str, App]:
         fields = line.split("\t")
         if len(fields) != 4 or "/" not in fields[1]:
             raise ValueError(f"{path}:{number}: malformed row")
-        apps[fields[0]] = App(fields[0], fields[1], re.compile(fields[2]),
-                              int(fields[3]))
+        apps[fields[0]] = App(fields[0], fields[1], re.compile(fields[2]), int(fields[3]))
     return apps
 
 
-def first_match(logcat: str, pattern: re.Pattern[str],
-                since: float) -> float | None:
+def first_match(logcat: str, pattern: re.Pattern[str], since: float) -> float | None:
     """Timestamp of the first line at or after `since` matching `pattern`."""
     for line in logcat.splitlines():
         match = EPOCH_LINE.match(line)
-        if match and float(match.group(1)) >= since and \
-                pattern.search(match.group(2)):
+        if match and float(match.group(1)) >= since and pattern.search(match.group(2)):
             return float(match.group(1))
     return None
 
@@ -168,8 +165,7 @@ def summarize(records: list[dict]) -> dict[str, dict[str, dict[str, float]]]:
     """Per label and application: completed launches and median seconds."""
     grouped: dict[str, dict[str, list[dict]]] = {}
     for record in records:
-        grouped.setdefault(record["label"], {}).setdefault(
-            record["app"], []).append(record)
+        grouped.setdefault(record["label"], {}).setdefault(record["app"], []).append(record)
     summary = {}
     for label, apps in grouped.items():
         summary[label] = {}
@@ -177,10 +173,8 @@ def summarize(records: list[dict]) -> dict[str, dict[str, dict[str, float]]]:
             done = [run for run in runs if run["seconds"] is not None]
             row = {"launches": len(runs), "completed": len(done)}
             if done:
-                row["median_seconds"] = statistics.median(
-                    run["seconds"] for run in done)
-                row["median_emulator_cpu"] = statistics.median(
-                    run["emulator_cpu"] for run in done)
+                row["median_seconds"] = statistics.median(run["seconds"] for run in done)
+                row["median_emulator_cpu"] = statistics.median(run["emulator_cpu"] for run in done)
             summary[label][app] = row
     return summary
 
@@ -198,22 +192,22 @@ def read_scenario(path: pathlib.Path) -> Scenario:
     data = json.loads(path.read_text())
     steps = tuple(data["steps"])
     for step in steps:
-        if set(step) not in ({"sleep"}, {"tap"}) or (
-                "tap" in step and len(step["tap"]) != 2):
+        if set(step) not in ({"sleep"}, {"tap"}) or ("tap" in step and len(step["tap"]) != 2):
             raise ValueError(f"{path}: a step is one sleep or one tap: {step}")
-    return Scenario(data["app"], steps, re.compile(data["done"]),
-                    int(data["limit_seconds"]),
-                    {name: re.compile(pattern)
-                     for name, pattern in data.get("values", {}).items()})
+    return Scenario(
+        data["app"],
+        steps,
+        re.compile(data["done"]),
+        int(data["limit_seconds"]),
+        {name: re.compile(pattern) for name, pattern in data.get("values", {}).items()},
+    )
 
 
-def scenario_values(logcat: str, scenario: Scenario,
-                    since: float) -> dict | None:
+def scenario_values(logcat: str, scenario: Scenario, since: float) -> dict | None:
     """The completion line's time and captured values, once it appears."""
     for line in logcat.splitlines():
         match = EPOCH_LINE.match(line)
-        if not match or float(match.group(1)) < since or \
-                not scenario.done.search(match.group(2)):
+        if not match or float(match.group(1)) < since or not scenario.done.search(match.group(2)):
             continue
         values = {}
         for name, pattern in scenario.values.items():
@@ -254,22 +248,40 @@ class Guest:
         self._captured = 0
         self._copy_lock = threading.Lock()
         self._copy_stop = threading.Event()
-        command = [sys.executable, str(BOOT),
-                   "--display", arguments.display,
-                   "--vnc-port", str(arguments.vnc_port),
-                   "--emulator", str(arguments.emulator),
-                   "--release", str(arguments.release),
-                   "--instance", str(arguments.work_instance),
-                   "--adb-port", str(arguments.adb_port),
-                   "--adb-timeout", "900",
-                   "--cpus", str(arguments.cpus),
-                   "--memory", arguments.memory,
-                   "--engine", arguments.engine]
+        command = [
+            sys.executable,
+            str(BOOT),
+            "--display",
+            arguments.display,
+            "--vnc-port",
+            str(arguments.vnc_port),
+            "--emulator",
+            str(arguments.emulator),
+            "--release",
+            str(arguments.release),
+            "--instance",
+            str(arguments.work_instance),
+            "--adb-port",
+            str(arguments.adb_port),
+            "--adb-timeout",
+            "900",
+            "--cpus",
+            str(arguments.cpus),
+            "--memory",
+            arguments.memory,
+            "--engine",
+            arguments.engine,
+        ]
         if not arguments.keep_setup_wizard:
             command.append("--provision")
         self.process = subprocess.Popen(
-            command, cwd=REPOSITORY, env=environment, stdin=subprocess.DEVNULL,
-            stdout=self.capture.file, stderr=subprocess.STDOUT)
+            command,
+            cwd=REPOSITORY,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=self.capture.file,
+            stderr=subprocess.STDOUT,
+        )
         self._copier = threading.Thread(target=self._copy_until_stopped, daemon=True)
         self._copier.start()
 
@@ -288,14 +300,18 @@ class Guest:
             data = self.capture.read()
             while self._copied < len(data) and self.mirror_error is None:
                 try:
-                    self._copied += os.write(self.console.fileno(), data[self._copied:self._copied + (1 << 16)])
+                    self._copied += os.write(
+                        self.console.fileno(), data[self._copied : self._copied + (1 << 16)]
+                    )
                 except BlockingIOError:
                     left = None if give_up_at is None else give_up_at - time.monotonic()
                     if left is None or left <= 0:
                         return
                     select.select([], [self.console.fileno()], [], min(0.05, left))
                 except (OSError, ValueError) as error:
-                    self.mirror_error = f"the console file {self.arguments.console} cannot be written: {error}"
+                    self.mirror_error = (
+                        f"the console file {self.arguments.console} cannot be written: {error}"
+                    )
 
     def _copy_until_stopped(self) -> None:
         while not self._copy_stop.wait(0.5):
@@ -320,8 +336,10 @@ class Guest:
         if stat.S_ISREG(named.st_mode) and named.st_size < self.console_start + self._copied:
             return f"the console file {path} was cut: it holds less than this run wrote"
         if self._copied < self._captured:
-            return (f"the console file {path} holds {self._copied} of the {self._captured} bytes this run "
-                    f"wrote: it took no more within {MIRROR_SECONDS} seconds")
+            return (
+                f"the console file {path} holds {self._copied} of the {self._captured} bytes this run "
+                f"wrote: it took no more within {MIRROR_SECONDS} seconds"
+            )
         return None
 
     def finish_console(self) -> None:
@@ -340,8 +358,12 @@ class Guest:
 
     def adb(self, *command: str, timeout: int = 60) -> str:
         result = subprocess.run(
-            ["adb", "-s", self.serial, *command], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=timeout)
+            ["adb", "-s", self.serial, *command],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
         return result.stdout.replace("\r", "")
 
     def shell(self, command: str, timeout: int = 60) -> str:
@@ -350,16 +372,18 @@ class Guest:
     def emulator_pid(self) -> int | None:
         """The launcher starts the emulator as its only child."""
         result = subprocess.run(
-            ["pgrep", "-P", str(self.process.pid)], capture_output=True,
-            text=True, stdin=subprocess.DEVNULL)
+            ["pgrep", "-P", str(self.process.pid)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
         pids = result.stdout.split()
         return int(pids[0]) if len(pids) == 1 else None
 
     def wait_booted(self, deadline: float) -> bool:
         while time.monotonic() < deadline and self.process.poll() is None:
             try:
-                if self.shell("getprop sys.boot_completed",
-                              timeout=20).strip() == "1":
+                if self.shell("getprop sys.boot_completed", timeout=20).strip() == "1":
                     return True
             except subprocess.TimeoutExpired:
                 pass
@@ -385,8 +409,10 @@ class Guest:
             try:
                 return self.process.wait(timeout=LAUNCHER_STOP_SECONDS)
             except subprocess.TimeoutExpired:
-                print(f"launcher {self.process.pid} ignored SIGTERM; "
-                      "killing it and its emulator", file=sys.stderr)
+                print(
+                    f"launcher {self.process.pid} ignored SIGTERM; killing it and its emulator",
+                    file=sys.stderr,
+                )
                 return self.kill()
         finally:
             self.finish_console()
@@ -404,8 +430,12 @@ class Guest:
         if self.process.poll() is not None:
             return self.process.returncode
         result = subprocess.run(
-            ["pgrep", "-P", str(launcher)], capture_output=True, text=True,
-            stdin=subprocess.DEVNULL, timeout=30)
+            ["pgrep", "-P", str(launcher)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
         children = [int(pid) for pid in result.stdout.split()]
         for pid in children:
             try:
@@ -421,23 +451,25 @@ class Guest:
         try:
             status = self.process.wait(timeout=KILL_SECONDS)
         except subprocess.TimeoutExpired:
-            raise RuntimeError(
-                f"Android launcher {launcher} survived SIGKILL") from None
+            raise RuntimeError(f"Android launcher {launcher} survived SIGKILL") from None
         deadline = time.monotonic() + KILL_SECONDS
         while children := [pid for pid in children if process_exists(pid)]:
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    f"children {children} of Android launcher {launcher} "
-                    "survived SIGKILL")
+                    f"children {children} of Android launcher {launcher} survived SIGKILL"
+                )
             time.sleep(0.1)
         return status
 
 
-def run_scenario(guest: Guest, scenario: Scenario, logcat_path: pathlib.Path,
-                 emulator_pid: int) -> dict:
-    cpu0 = cpu_seconds(subprocess.run(
-        ["ps", "-o", "time=", "-p", str(emulator_pid)],
-        capture_output=True, text=True).stdout)
+def run_scenario(
+    guest: Guest, scenario: Scenario, logcat_path: pathlib.Path, emulator_pid: int
+) -> dict:
+    cpu0 = cpu_seconds(
+        subprocess.run(
+            ["ps", "-o", "time=", "-p", str(emulator_pid)], capture_output=True, text=True
+        ).stdout
+    )
     for step in scenario.steps:
         if "sleep" in step:
             time.sleep(float(step["sleep"]))
@@ -449,21 +481,24 @@ def run_scenario(guest: Guest, scenario: Scenario, logcat_path: pathlib.Path,
     result = None
     while result is None and time.monotonic() < deadline:
         time.sleep(2)
-        result = scenario_values(logcat_path.read_text(errors="replace"),
-                                 scenario, started)
-    cpu1 = cpu_seconds(subprocess.run(
-        ["ps", "-o", "time=", "-p", str(emulator_pid)],
-        capture_output=True, text=True).stdout)
-    record = {"scenario_seconds": None, "scenario_values": None,
-              "scenario_emulator_cpu": round(cpu1 - cpu0, 2)}
+        result = scenario_values(logcat_path.read_text(errors="replace"), scenario, started)
+    cpu1 = cpu_seconds(
+        subprocess.run(
+            ["ps", "-o", "time=", "-p", str(emulator_pid)], capture_output=True, text=True
+        ).stdout
+    )
+    record = {
+        "scenario_seconds": None,
+        "scenario_values": None,
+        "scenario_emulator_cpu": round(cpu1 - cpu0, 2),
+    }
     if result is not None:
         record["scenario_seconds"] = round(result["done_at"] - started, 3)
         record["scenario_values"] = result["values"]
     return record
 
 
-def launch(guest: Guest, app: App, emulator_pid: int,
-           scenario: Scenario | None = None) -> dict:
+def launch(guest: Guest, app: App, emulator_pid: int, scenario: Scenario | None = None) -> dict:
     guest.shell(f"am force-stop {app.package}")
     time.sleep(3)
     guest.adb("logcat", "-c")
@@ -471,37 +506,44 @@ def launch(guest: Guest, app: App, emulator_pid: int,
     with open(logcat_path, "w") as logcat_file:
         reader = subprocess.Popen(
             ["adb", "-s", guest.serial, "logcat", "-v", "epoch"],
-            stdin=subprocess.DEVNULL, stdout=logcat_file,
-            stderr=subprocess.DEVNULL)
+            stdin=subprocess.DEVNULL,
+            stdout=logcat_file,
+            stderr=subprocess.DEVNULL,
+        )
         try:
-            cpu0 = cpu_seconds(subprocess.run(
-                ["ps", "-o", "time=", "-p", str(emulator_pid)],
-                capture_output=True, text=True).stdout)
+            cpu0 = cpu_seconds(
+                subprocess.run(
+                    ["ps", "-o", "time=", "-p", str(emulator_pid)], capture_output=True, text=True
+                ).stdout
+            )
             deadline = time.monotonic() + app.limit
             try:
-                start = guest.shell(f"am start -W -n {app.component}",
-                                    timeout=app.limit)
+                start = guest.shell(f"am start -W -n {app.component}", timeout=app.limit)
             except subprocess.TimeoutExpired:
                 start = ""
             seconds = None
             while seconds is None and time.monotonic() < deadline:
                 time.sleep(1)
-                seconds = launch_seconds(
-                    logcat_path.read_text(errors="replace"), app)
-            cpu1 = cpu_seconds(subprocess.run(
-                ["ps", "-o", "time=", "-p", str(emulator_pid)],
-                capture_output=True, text=True).stdout)
-            followed = {} if scenario is None or seconds is None else \
-                run_scenario(guest, scenario, logcat_path, emulator_pid)
+                seconds = launch_seconds(logcat_path.read_text(errors="replace"), app)
+            cpu1 = cpu_seconds(
+                subprocess.run(
+                    ["ps", "-o", "time=", "-p", str(emulator_pid)], capture_output=True, text=True
+                ).stdout
+            )
+            followed = (
+                {}
+                if scenario is None or seconds is None
+                else run_scenario(guest, scenario, logcat_path, emulator_pid)
+            )
         finally:
             reader.terminate()
             reader.wait(timeout=30)
     total = TOTAL_TIME.search(start)
     # A napped emulator runs its threads at priority 4 instead of 31, which
     # alone makes launches several times slower.
-    priorities = thread_priorities(subprocess.run(
-        ["ps", "-M", "-p", str(emulator_pid)], capture_output=True,
-        text=True).stdout)
+    priorities = thread_priorities(
+        subprocess.run(["ps", "-M", "-p", str(emulator_pid)], capture_output=True, text=True).stdout
+    )
     time.sleep(10)
     guest.shell(f"am force-stop {app.package}")
     return {
@@ -526,13 +568,13 @@ def run(arguments: argparse.Namespace) -> int:
         environment["DARWIN_UML_GUEST_SAMPLES"] = arguments.guest_samples
     # The launcher updates an instance whose recorded release differs, which
     # would silently measure an updated install.
-    identity = json.loads((arguments.release / "release-manifest.json")
-                          .read_text())["release_id"]
-    recorded = json.loads(
-        (arguments.source_instance / "instance.json").read_text())
+    identity = json.loads((arguments.release / "release-manifest.json").read_text())["release_id"]
+    recorded = json.loads((arguments.source_instance / "instance.json").read_text())
     if recorded["release_id"] != identity or recorded["pending_update"]:
-        print(f"{arguments.source_instance} does not name release {identity} "
-              "as a settled start", file=sys.stderr)
+        print(
+            f"{arguments.source_instance} does not name release {identity} as a settled start",
+            file=sys.stderr,
+        )
         return 1
     # A clone shares the source's blocks until the guest writes, so each run
     # starts from the source's state without copying it.
@@ -541,13 +583,15 @@ def run(arguments: argparse.Namespace) -> int:
     for stale in [*work.glob("data.img*"), work / "instance.json"]:
         stale.unlink(missing_ok=True)
     staging = work / "data.img.new"
-    subprocess.run(["cp", "-c", str(arguments.source_instance / "data.img"),
-                    str(staging)], check=True, stdin=subprocess.DEVNULL)
+    subprocess.run(
+        ["cp", "-c", str(arguments.source_instance / "data.img"), str(staging)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
     # The source may be read-only to stay unchanged; the guest writes its clone.
     staging.chmod(staging.stat().st_mode | 0o200)
     staging.replace(work / "data.img")
-    shutil.copyfile(arguments.source_instance / "instance.json",
-                    work / "instance.json")
+    shutil.copyfile(arguments.source_instance / "instance.json", work / "instance.json")
 
     guest = Guest(arguments, environment)
     asked = aot_start.asked(environment.get("DARWIN_UML_AOT"))
@@ -571,25 +615,35 @@ def run(arguments: argparse.Namespace) -> int:
             return 1
         # The emulator's CPU seconds at boot completion measure the boot's
         # translation and execution work whatever the host load.
-        boot_cpu = cpu_seconds(subprocess.run(
-            ["ps", "-o", "time=", "-p", str(emulator_pid)],
-            capture_output=True, text=True).stdout)
+        boot_cpu = cpu_seconds(
+            subprocess.run(
+                ["ps", "-o", "time=", "-p", str(emulator_pid)], capture_output=True, text=True
+            ).stdout
+        )
         time.sleep(arguments.settle)
         installed = guest.shell("pm list packages")
         for round_index in range(arguments.launches):
             for app in selected:
-                record = {"label": arguments.label, "app": app.name,
-                          "round": round_index, "cpus": arguments.cpus,
-                          "engine": arguments.engine,
-                          "boot_seconds": boot_seconds,
-                          "boot_emulator_cpu": boot_cpu}
+                record = {
+                    "label": arguments.label,
+                    "app": app.name,
+                    "round": round_index,
+                    "cpus": arguments.cpus,
+                    "engine": arguments.engine,
+                    "boot_seconds": boot_seconds,
+                    "boot_emulator_cpu": boot_cpu,
+                }
                 if f"package:{app.package}\n" not in installed + "\n":
                     record.update(seconds=None, missing=True)
                 else:
-                    record.update(launch(
-                        guest, app, emulator_pid,
-                        scenario if scenario and scenario.app == app.name
-                        else None))
+                    record.update(
+                        launch(
+                            guest,
+                            app,
+                            emulator_pid,
+                            scenario if scenario and scenario.app == app.name else None,
+                        )
+                    )
                 # No launch of a guest that restarted without the translated
                 # libraries is published as one that had them.
                 failure = aot_failure(guest, asked)
@@ -597,7 +651,9 @@ def run(arguments: argparse.Namespace) -> int:
                     print(failure, file=sys.stderr)
                     return 1
                 # Whether they were entered at every start up to this launch.
-                record["aot"] = aot_start.record(asked, guest.console_text(), False, guest.capture.booted())
+                record["aot"] = aot_start.record(
+                    asked, guest.console_text(), False, guest.capture.booted()
+                )
                 with arguments.output.open("a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 print(json.dumps(record), flush=True)
@@ -626,61 +682,85 @@ def aot_failure(guest: Guest, asked: bool | None, final: bool = False) -> str | 
         text, lost = guest.final if guest.final is not None else (guest.console_text(), None)
         lost = lost or guest.console_lost
         if lost is not None:
-            return ("DARWIN_UML_AOT=1 asked for the translated libraries, and the run cannot show it "
-                    f"entered the blob: {lost}")
+            return (
+                "DARWIN_UML_AOT=1 asked for the translated libraries, and the run cannot show it "
+                f"entered the blob: {lost}"
+            )
     else:
         text = guest.console_text()
-    return aot_start.problem(aot_start.record(asked, text, final, guest.capture.booted()), "DARWIN_UML_AOT=1")
+    return aot_start.problem(
+        aot_start.record(asked, text, final, guest.capture.booted()), "DARWIN_UML_AOT=1"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--summary", nargs="+", type=pathlib.Path,
-                        help="print the medians of these record files and exit")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--summary",
+        nargs="+",
+        type=pathlib.Path,
+        help="print the medians of these record files and exit",
+    )
     parser.add_argument("--emulator", type=pathlib.Path)
     parser.add_argument("--release", type=pathlib.Path)
-    parser.add_argument("--source-instance", type=pathlib.Path,
-                        help="a prepared instance directory (data.img and "
-                             "instance.json) that is never written")
-    parser.add_argument("--work-instance", type=pathlib.Path,
-                        help="the instance directory this run boots, "
-                             "recreated from the source")
-    parser.add_argument("--adb-port", type=int,
-                        default=slot_ports.slot_port(slot_ports.ADB_OFFSET,
-                                                     DEFAULT_ADB_PORT),
-                        help="the adb forward's port (default: the guest "
-                             "slot's first port when GUEST_SLOT_PORT_BASE is "
-                             f"set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--source-instance",
+        type=pathlib.Path,
+        help="a prepared instance directory (data.img and instance.json) that is never written",
+    )
+    parser.add_argument(
+        "--work-instance",
+        type=pathlib.Path,
+        help="the instance directory this run boots, recreated from the source",
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="the adb forward's port (default: the guest "
+        "slot's first port when GUEST_SLOT_PORT_BASE is "
+        f"set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--apps", default="settings,3dmark,ab2")
     parser.add_argument("--launches", type=int, default=2)
     parser.add_argument("--label", default="run")
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--console", type=pathlib.Path)
-    parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE",
-                        help="an environment variable of the guest's launcher; "
-                             "DARWIN_UML_AOT=1 asks for the translated "
-                             "libraries and fails the run when any start of "
-                             "the guest did not enter them, =0 asks for none, "
-                             "and nothing stated only records the state in "
-                             "each launch record (`aot`)")
+    parser.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="an environment variable of the guest's launcher; "
+        "DARWIN_UML_AOT=1 asks for the translated "
+        "libraries and fails the run when any start of "
+        "the guest did not enter them, =0 asks for none, "
+        "and nothing stated only records the state in "
+        "each launch record (`aot`)",
+    )
     parser.add_argument("--guest-samples")
     parser.add_argument("--cpus", type=int, default=4)
-    parser.add_argument("--engine", choices=("gadgets", "jit"),
-                        default="gadgets")
+    parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
     parser.add_argument("--memory", default="8G")
-    parser.add_argument("--keep-setup-wizard", action="store_true",
-                        help="do not provision the guest after its boot "
-                             "(boot_android.py --provision), so a source "
-                             "instance that never left Setup Wizard is "
-                             "measured in it")
+    parser.add_argument(
+        "--keep-setup-wizard",
+        action="store_true",
+        help="do not provision the guest after its boot "
+        "(boot_android.py --provision), so a source "
+        "instance that never left Setup Wizard is "
+        "measured in it",
+    )
     parser.add_argument("--settle", type=int, default=45)
-    parser.add_argument("--display", choices=("native", "vnc"),
-                        default="native")
+    parser.add_argument("--display", choices=("native", "vnc"), default="native")
     parser.add_argument("--vnc-port", type=int, default=5900)
-    parser.add_argument("--scenario", type=pathlib.Path,
-                        help="continue one application's launch into a "
-                             "phase it reports (JSON, see android_scenarios/)")
+    parser.add_argument(
+        "--scenario",
+        type=pathlib.Path,
+        help="continue one application's launch into a "
+        "phase it reports (JSON, see android_scenarios/)",
+    )
     return parser
 
 
@@ -688,12 +768,15 @@ def main() -> int:
     parser = build_parser()
     arguments = parser.parse_args()
     if arguments.summary:
-        records = [json.loads(line) for path in arguments.summary
-                   for line in path.read_text().splitlines() if line]
+        records = [
+            json.loads(line)
+            for path in arguments.summary
+            for line in path.read_text().splitlines()
+            if line
+        ]
         print(json.dumps(summarize(records), indent=2))
         return 0
-    for required in ("emulator", "release", "source_instance", "work_instance",
-                     "output"):
+    for required in ("emulator", "release", "source_instance", "work_instance", "output"):
         if getattr(arguments, required) is None:
             parser.error(f"--{required.replace('_', '-')} is required")
     if arguments.work_instance.resolve() == arguments.source_instance.resolve():

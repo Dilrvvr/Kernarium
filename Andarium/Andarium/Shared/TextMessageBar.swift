@@ -87,6 +87,57 @@ private extension Color {
     }
 }
 
+/// SwiftUI exposes autocorrection separately from the UIKit punctuation traits.
+private struct SenderPunctuationTraits: UIViewRepresentable {
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+
+    func updateUIView(_ view: Marker, context: Context) { view.updateTraits() }
+
+    final class Marker: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateTraits()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            updateTraits()
+        }
+
+        func updateTraits() {
+            // The background covers the sender field. Find the UIKit input
+            // at its centre once SwiftUI has laid out both views.
+            Task { @MainActor [weak self] in
+                guard let self, let window, !bounds.isEmpty else { return }
+                let centre = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+                var ancestor = superview
+                while let view = ancestor, view !== window {
+                    if let field = senderField(in: view, at: centre, in: window) {
+                        if field.smartQuotesType != .no { field.smartQuotesType = .no }
+                        if field.smartDashesType != .no { field.smartDashesType = .no }
+                        return
+                    }
+                    ancestor = view.superview
+                }
+            }
+        }
+
+        private func senderField(in view: UIView, at point: CGPoint, in window: UIWindow) -> UITextField? {
+            if let field = view as? UITextField, field.bounds.contains(field.convert(point, from: window)) {
+                return field
+            }
+            for child in view.subviews {
+                if let field = senderField(in: child, at: point, in: window) { return field }
+            }
+            return nil
+        }
+    }
+}
+
 /// The bar's top edge: what the bar is (the Settings row's symbol, "Text
 /// message" and a line of who receives it) with Close beside it, and under
 /// that who the message is from. It is one view so that the edge can change
@@ -143,8 +194,9 @@ private struct TextMessageBarHeader: View {
                     .focused(focus, equals: .sender)
                     .opacity(sending ? 0.5 : 1)
                     .accessibilityLabel(SmsMessages.from)
-                    .accessibilityHint(SmsMessages.senderHint)
+                    .accessibilityHint(SmsMessages.senderHint(rules: state.senderRules))
                     .accessibilityIdentifier("text-message-sender")
+                    .background(SenderPunctuationTraits())
                     .frame(maxWidth: 200)
             }
             .font(.subheadline)

@@ -67,6 +67,7 @@ usage: run_android_oldapp_switch.py --emulator uml-darwin-android17 [--release D
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -87,7 +88,9 @@ import oldswitch_probe_apk as probe  # noqa: E402
 import permission_review  # noqa: E402
 
 # The orientation runner owns the guest: its launcher and its adb.
-SPEC = importlib.util.spec_from_file_location("run_android_orientation", HERE / "run_android_orientation.py")
+SPEC = importlib.util.spec_from_file_location(
+    "run_android_orientation", HERE / "run_android_orientation.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 orient = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = orient  # dataclasses resolve their annotations through sys.modules
@@ -183,23 +186,31 @@ def evaluate_process(result: dict[str, str], value: str, mapped: bool) -> int:
     property and had the layer's library mapped or not; raises when the view differs."""
     context = result.get("context", "")
     if not context.startswith("u:r:untrusted_app_25:"):
-        raise Failure(f"the process is not in the old application's domain untrusted_app_25: context {context!r}")
-    wrong = [f"{key}={result.get(key, '<missing>')!r} (expected {expected!r})"
-             for key, expected in (("get", value), ("set", "denied"), ("after", value), ("done", ""))
-             if result.get(key) != expected]
+        raise Failure(
+            f"the process is not in the old application's domain untrusted_app_25: context {context!r}"
+        )
+    wrong = [
+        f"{key}={result.get(key, '<missing>')!r} (expected {expected!r})"
+        for key, expected in (("get", value), ("set", "denied"), ("after", value), ("done", ""))
+        if result.get(key) != expected
+    ]
     if wrong:
         raise Failure("the old application's view of its property differs: " + ", ".join(wrong))
     if not result.get("pid", "").isdigit():
         raise Failure(f"the process reported no process id: {result.get('pid')!r}")
     if not result.get("setpid", "").isdigit():
-        raise Failure(f"the process reported no process id for its setprop: setpid={result.get('setpid')!r}")
+        raise Failure(
+            f"the process reported no process id for its setprop: setpid={result.get('setpid')!r}"
+        )
     layer = result.get("layer", "")
     if not layer.isdigit():
         raise Failure(f"the process could not read its own memory map: layer={layer!r}")
     if (int(layer) > 0) != mapped:
-        raise Failure(f"the layer's library is {'mapped' if int(layer) else 'not mapped'} in process "
-                      f"{result['pid']}; it must be {'mapped' if mapped else 'absent'} while the switch is "
-                      f"{'on' if mapped else 'off'}")
+        raise Failure(
+            f"the layer's library is {'mapped' if int(layer) else 'not mapped'} in process "
+            f"{result['pid']}; it must be {'mapped' if mapped else 'absent'} while the switch is "
+            f"{'on' if mapped else 'off'}"
+        )
     return int(result["pid"])
 
 
@@ -209,9 +220,11 @@ def evaluate_probe(result: dict[str, str], expected: str) -> str:
     context = result.get("context", "")
     if not context.startswith("u:r:untrusted_app_"):
         raise Failure(f"the probe did not run as an ordinary application: context {context!r}")
-    wrong = [f"{key}={result.get(key, '<missing>')!r} (expected {value!r})"
-             for key, value in (("get", expected), ("set", "denied"), ("after", expected), ("done", ""))
-             if result.get(key) != value]
+    wrong = [
+        f"{key}={result.get(key, '<missing>')!r} (expected {value!r})"
+        for key, value in (("get", expected), ("set", "denied"), ("after", expected), ("done", ""))
+        if result.get(key) != value
+    ]
     if wrong:
         raise Failure("the application's view of the property differs: " + ", ".join(wrong))
     return f"{context.split(':s0')[0]}:s0 read {expected} and could not set it"
@@ -225,8 +238,14 @@ class Serial:
 
     def adb_run(self, *arguments: str, timeout: float = 30) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def run(self, command: str, timeout: float = COMMAND_SECONDS) -> Run:
         """A command in the adb shell: its exit status (adb's shell protocol carries it) and its two streams."""
@@ -236,7 +255,9 @@ class Serial:
     def shell(self, command: str, timeout: float = 30) -> str:
         result = self.run(command, timeout)
         if result.status != 0:
-            raise Failure(f"'{command}' exited {result.status}: {(result.out + result.err).strip()[-500:]}")
+            raise Failure(
+                f"'{command}' exited {result.status}: {(result.out + result.err).strip()[-500:]}"
+            )
         return result.out
 
 
@@ -254,7 +275,9 @@ def install(guest, apk: pathlib.Path, package: str) -> None:
 def update(guest, apk: pathlib.Path, package: str) -> None:
     """Installs over the installed package, which must be signed with the same key: an update in place, which keeps
     the installation (and its first-install time)."""
-    result = guest.adb_run("install", "-r", "--bypass-low-target-sdk-block", str(apk), timeout=INSTALL_SECONDS)
+    result = guest.adb_run(
+        "install", "-r", "--bypass-low-target-sdk-block", str(apk), timeout=INSTALL_SECONDS
+    )
     if result.returncode != 0 or "Success" not in result.stdout:
         raise Failure(f"installing {package}: {(result.stdout + result.stderr).strip()[-400:]}")
 
@@ -268,7 +291,10 @@ def installation_times(guest, package: str) -> Times:
     """What the package manager prints of the installation (`dumpsys package`: the first-install and last-update times
     to the second). An update in place moves the second and keeps the first; a reinstall moves both."""
     dump = guest.shell(f"dumpsys package {package}", timeout=60)
-    found = [re.search(rf"^\s*{name}=(.+?)\s*$", dump, re.MULTILINE) for name in ("firstInstallTime", "lastUpdateTime")]
+    found = [
+        re.search(rf"^\s*{name}=(.+?)\s*$", dump, re.MULTILINE)
+        for name in ("firstInstallTime", "lastUpdateTime")
+    ]
     if not all(found):
         raise Failure(f"`dumpsys package {package}` prints no firstInstallTime and lastUpdateTime")
     return Times(found[0].group(1), found[1].group(1))
@@ -292,7 +318,9 @@ def command_present(guest) -> str:
 def listing_of(guest) -> list[Row]:
     result = guest.run(f"{COMMAND} list")
     if result.status != 0 or result.err.strip():
-        raise Failure(f"'{COMMAND} list' exited {result.status}: {(result.out + result.err).strip()[-500:]}")
+        raise Failure(
+            f"'{COMMAND} list' exited {result.status}: {(result.out + result.err).strip()[-500:]}"
+        )
     return parse_listing(result.out)
 
 
@@ -314,10 +342,16 @@ def check_listing(guest, installed_at: int) -> str:
     if (old.state, old.turned_on) != ("off", 0):
         raise Failure(f"the eligible probe starts as {old.state} {old.turned_on}, not off 0")
     if not installed_at - CLOCK_SLACK_SECONDS <= old.last_update <= now + CLOCK_SLACK_SECONDS:
-        raise Failure(f"last-update {old.last_update} lies outside the install window [{installed_at}, {now}]")
-    unlisted = [probe.package_of(variant) for variant in probe.REFUSED if row_of(rows, variant) is not None]
+        raise Failure(
+            f"last-update {old.last_update} lies outside the install window [{installed_at}, {now}]"
+        )
+    unlisted = [
+        probe.package_of(variant) for variant in probe.REFUSED if row_of(rows, variant) is not None
+    ]
     if unlisted or any(row.package == SYSTEM_PACKAGE for row in rows):
-        raise Failure(f"applications that are not eligible are listed: {unlisted or SYSTEM_PACKAGE}")
+        raise Failure(
+            f"applications that are not eligible are listed: {unlisted or SYSTEM_PACKAGE}"
+        )
     return f"{len(rows)} application(s) listed; {old.package} {old.label!r} off, updated {old.last_update}"
 
 
@@ -328,38 +362,66 @@ def property_value(guest, name: str) -> str:
 def check_refusals(guest) -> str:
     notes = []
     targets = [(probe.package_of(variant), probe.property_of(variant)) for variant in probe.REFUSED]
-    targets += [(SYSTEM_PACKAGE, probe.STORE_PROPERTY_PREFIX + SYSTEM_PACKAGE),
-                (UNKNOWN_PACKAGE, probe.STORE_PROPERTY_PREFIX + UNKNOWN_PACKAGE)]
+    targets += [
+        (SYSTEM_PACKAGE, probe.STORE_PROPERTY_PREFIX + SYSTEM_PACKAGE),
+        (UNKNOWN_PACKAGE, probe.STORE_PROPERTY_PREFIX + UNKNOWN_PACKAGE),
+    ]
     for package, name in targets:
         result = guest.run(f"{COMMAND} set {package} on")
         lines = result.err.strip().splitlines()
         if result.status != EXIT_REFUSED or result.out.strip() or len(lines) != 1:
-            raise Failure(f"set {package} on: status {result.status}, out {result.out.strip()!r}, "
-                          f"err {result.err.strip()!r}; expected status {EXIT_REFUSED} and one line on stderr")
+            raise Failure(
+                f"set {package} on: status {result.status}, out {result.out.strip()!r}, "
+                f"err {result.err.strip()!r}; expected status {EXIT_REFUSED} and one line on stderr"
+            )
         # Off is accepted for any name that can be a property name, so that a choice nothing else could
         # turn off can still be turned off.
         result = guest.run(f"{COMMAND} set {package} off")
         if result.status != 0 or result.out != f"{package}\toff\n" or result.err.strip():
-            raise Failure(f"set {package} off: status {result.status}, out {result.out!r}, "
-                          f"err {result.err.strip()!r}; expected status 0 and '{package}<TAB>off'")
+            raise Failure(
+                f"set {package} off: status {result.status}, out {result.out!r}, "
+                f"err {result.err.strip()!r}; expected status 0 and '{package}<TAB>off'"
+            )
         if property_value(guest, name):
             raise Failure(f"{name} holds a value after a refusal or an off")
         notes.append(package.rsplit(".", 1)[-1])
     for package in UNREPRESENTABLE_PACKAGES:
         for mode in ("on", "off"):
             result = guest.run(f"{COMMAND} set {package} {mode}")
-            if result.status != EXIT_REFUSED or result.out.strip() or len(result.err.strip().splitlines()) != 1:
-                raise Failure(f"set {package} {mode}: status {result.status}, out {result.out.strip()!r}, "
-                              f"err {result.err.strip()!r}; a name that cannot be a property name is refused "
-                              f"(status {EXIT_REFUSED}, one line on stderr)")
-    for arguments in ("", "list extra", "set", f"set {probe.package_of('old')}", f"set {probe.package_of('old')} maybe",
-                      f"set {probe.package_of('old')} on extra", "frobnicate"):
+            if (
+                result.status != EXIT_REFUSED
+                or result.out.strip()
+                or len(result.err.strip().splitlines()) != 1
+            ):
+                raise Failure(
+                    f"set {package} {mode}: status {result.status}, out {result.out.strip()!r}, "
+                    f"err {result.err.strip()!r}; a name that cannot be a property name is refused "
+                    f"(status {EXIT_REFUSED}, one line on stderr)"
+                )
+    for arguments in (
+        "",
+        "list extra",
+        "set",
+        f"set {probe.package_of('old')}",
+        f"set {probe.package_of('old')} maybe",
+        f"set {probe.package_of('old')} on extra",
+        "frobnicate",
+    ):
         result = guest.run(f"{COMMAND} {arguments}".strip())
-        if result.status != EXIT_USAGE or not result.err.startswith("usage: ") or result.out.strip():
-            raise Failure(f"'{COMMAND} {arguments}': status {result.status}, out {result.out.strip()!r}, "
-                          f"err {result.err.strip()!r}; expected status {EXIT_USAGE} and the usage on stderr")
-    return ("on refused (status 2, one line), off accepted: " + ", ".join(notes)
-            + "; unrepresentable names refused; unknown arguments: status 64")
+        if (
+            result.status != EXIT_USAGE
+            or not result.err.startswith("usage: ")
+            or result.out.strip()
+        ):
+            raise Failure(
+                f"'{COMMAND} {arguments}': status {result.status}, out {result.out.strip()!r}, "
+                f"err {result.err.strip()!r}; expected status {EXIT_USAGE} and the usage on stderr"
+            )
+    return (
+        "on refused (status 2, one line), off accepted: "
+        + ", ".join(notes)
+        + "; unrepresentable names refused; unknown arguments: status 64"
+    )
 
 
 def switch_on(guest) -> tuple[str, str]:
@@ -370,11 +432,15 @@ def switch_on(guest) -> tuple[str, str]:
     result = guest.run(f"{COMMAND} set {package} on")
     after = guest_time(guest)
     if result.status != 0 or result.out != f"{package}\ton\n" or result.err.strip():
-        raise Failure(f"set {package} on: status {result.status}, out {result.out!r}, err {result.err.strip()!r}")
+        raise Failure(
+            f"set {package} on: status {result.status}, out {result.out!r}, err {result.err.strip()!r}"
+        )
     value = property_value(guest, name)
     seconds = choice_seconds(value, name)
     if not before - CLOCK_SLACK_SECONDS <= seconds <= after + CLOCK_SLACK_SECONDS:
-        raise Failure(f"{name} holds {value!r}: the turn-on time is not between {before} and {after}")
+        raise Failure(
+            f"{name} holds {value!r}: the turn-on time is not between {before} and {after}"
+        )
     row = row_of(listing_of(guest), "old")
     if row is None or (row.state, row.turned_on) != ("on", seconds):
         raise Failure(f"the listing shows {row} after set on; the property holds {value}")
@@ -385,7 +451,9 @@ def choice_seconds(value: str, name: str) -> int:
     """The turn-on seconds of a stored value, which must be the two numbers the command writes."""
     match = CHOICE_VALUE.fullmatch(value)
     if match is None or int(match.group(2)) <= 0:
-        raise Failure(f"{name} holds {value!r}, not '<turn-on seconds> <first-install milliseconds>'")
+        raise Failure(
+            f"{name} holds {value!r}, not '<turn-on seconds> <first-install milliseconds>'"
+        )
     return int(match.group(1))
 
 
@@ -393,7 +461,9 @@ def lock_listing(guest) -> str:
     """`ls -lZ` of the lock file, which must be a file of the shell user in its own data directory."""
     listing = guest.shell(f"ls -lZ {LOCK_PATH}").strip()
     if LOCK_PATH not in listing or LOCK_TYPE not in listing or " shell " not in f" {listing} ":
-        raise Failure(f"the lock file is not a {LOCK_TYPE} file of the shell user: {listing[-200:]}")
+        raise Failure(
+            f"the lock file is not a {LOCK_TYPE} file of the shell user: {listing[-200:]}"
+        )
     return listing
 
 
@@ -402,12 +472,16 @@ def check_lock_file(guest) -> str:
     one that was loosened is tightened by the next command (which takes the lock, so a command still works)."""
     listing = lock_listing(guest)
     if listing.split()[0] != LOCK_MODE:
-        raise Failure(f"the lock file is not {LOCK_MODE} (an application could open it): {listing[-200:]}")
+        raise Failure(
+            f"the lock file is not {LOCK_MODE} (an application could open it): {listing[-200:]}"
+        )
     guest.shell(f"chmod 666 {LOCK_PATH}")
     result = guest.run(f"{COMMAND} set {UNKNOWN_PACKAGE} off")
     if result.status != 0 or result.out != f"{UNKNOWN_PACKAGE}\toff\n" or result.err.strip():
-        raise Failure(f"set {UNKNOWN_PACKAGE} off over a loosened lock file: status {result.status}, "
-                      f"out {result.out!r}, err {result.err.strip()!r}")
+        raise Failure(
+            f"set {UNKNOWN_PACKAGE} off over a loosened lock file: status {result.status}, "
+            f"out {result.out!r}, err {result.err.strip()!r}"
+        )
     tightened = lock_listing(guest)
     if tightened.split()[0] != LOCK_MODE:
         raise Failure(f"the command did not tighten the lock file: {tightened[-200:]}")
@@ -422,7 +496,9 @@ def check_lock_file(guest) -> str:
             raise Failure(f"{stale} still holds a value after a listing: the cleanup did not run")
         cleaned = lock_listing(guest)
         if cleaned.split()[0] != LOCK_MODE:
-            raise Failure(f"a listing that cleared a choice left the lock file loose: {cleaned[-200:]}")
+            raise Failure(
+                f"a listing that cleared a choice left the lock file loose: {cleaned[-200:]}"
+            )
     finally:
         guest.shell(f"setprop {stale} ''")
     return f"{LOCK_TYPE}, {listing.split()[0]}; a loosened file is tightened again by a set and by a listing that cleans"
@@ -460,7 +536,9 @@ def switch_off(guest) -> str:
     package, name = probe.package_of("old"), probe.property_of("old")
     result = guest.run(f"{COMMAND} set {package} off")
     if result.status != 0 or result.out != f"{package}\toff\n" or result.err.strip():
-        raise Failure(f"set {package} off: status {result.status}, out {result.out!r}, err {result.err.strip()!r}")
+        raise Failure(
+            f"set {package} off: status {result.status}, out {result.out!r}, err {result.err.strip()!r}"
+        )
     held = property_value(guest, name)
     if held:
         raise Failure(f"{name} holds {held!r} after set off")
@@ -473,8 +551,10 @@ def switch_off(guest) -> str:
 def cleared_off(guest, package: str, what: str) -> None:
     result = guest.run(f"{COMMAND} set {package} off")
     if result.status != 0 or result.out != f"{package}\toff\n" or result.err.strip():
-        raise Failure(f"set {package} off with {what}: status {result.status}, out {result.out!r}, "
-                      f"err {result.err.strip()!r}")
+        raise Failure(
+            f"set {package} off with {what}: status {result.status}, out {result.out!r}, "
+            f"err {result.err.strip()!r}"
+        )
 
 
 def check_lifecycle(guest, apks: dict[str, pathlib.Path]) -> str:
@@ -486,7 +566,9 @@ def check_lifecycle(guest, apks: dict[str, pathlib.Path]) -> str:
     def switched_on() -> str:
         result = guest.run(f"{COMMAND} set {package} on")
         if result.status != 0 or result.out != f"{package}\ton\n":
-            raise Failure(f"set {package} on: status {result.status}, out {result.out!r}, err {result.err.strip()!r}")
+            raise Failure(
+                f"set {package} on: status {result.status}, out {result.out!r}, err {result.err.strip()!r}"
+            )
         value = property_value(guest, name)
         choice_seconds(value, name)
         return value
@@ -494,7 +576,9 @@ def check_lifecycle(guest, apks: dict[str, pathlib.Path]) -> str:
     def still_stored(value: str, what: str) -> None:
         held = property_value(guest, name)
         if held != value:
-            raise Failure(f"{name} holds {held!r} after {what}, not {value}: the cleanup is not exercised")
+            raise Failure(
+                f"{name} holds {held!r} after {what}, not {value}: the cleanup is not exercised"
+            )
 
     # Uninstalled and installed again at once: another installation, whatever the clock and the second say.
     value = switched_on()
@@ -518,14 +602,18 @@ def check_lifecycle(guest, apks: dict[str, pathlib.Path]) -> str:
     update(guest, apks["raised"], package)
     after = installation_times(guest, package)
     if after.first_install != before.first_install or after.last_update == after.first_install:
-        raise Failure(f"the raised package did not update the installation in place: first install "
-                      f"{before.first_install} then {after.first_install}, last update {after.last_update}")
+        raise Failure(
+            f"the raised package did not update the installation in place: first install "
+            f"{before.first_install} then {after.first_install}, last update {after.last_update}"
+        )
     still_stored(value, "the update in place")
     if row_of(listing_of(guest), "old") is not None:
         raise Failure("the package is listed after the update that raised its target level")
     if property_value(guest, name):
-        raise Failure(f"{name} still holds a value after the listing, a raised target level (the installation is "
-                      f"the same, first installed {after.first_install})")
+        raise Failure(
+            f"{name} still holds a value after the listing, a raised target level (the installation is "
+            f"the same, first installed {after.first_install})"
+        )
     cleared_off(guest, package, "a raised target level")
     notes.append("a raised target level, updated in place: cleared")
 
@@ -557,8 +645,11 @@ def check_lifecycle(guest, apks: dict[str, pathlib.Path]) -> str:
     # A value that names no installation, or another one, is cleared. The shell may set the property, which
     # is how the earlier one-number form (a proof image wrote it) and a foreign installation are made here.
     install(guest, apks["old"], package)
-    for text, what in (("1700000000", "the earlier one-number form"), ("1700000000 5", "another installation"),
-                       ("on", "a value that is no time")):
+    for text, what in (
+        ("1700000000", "the earlier one-number form"),
+        ("1700000000 5", "another installation"),
+        ("on", "a value that is no time"),
+    ):
         guest.shell(f"setprop {name} '{text}'")
         if property_value(guest, name) != text:
             raise Failure(f"the shell could not set {name} to {text!r}")
@@ -581,16 +672,23 @@ def denials(guest) -> list[str]:
     a failure, never an empty log."""
     read = guest.run("logcat -d -b all", timeout=60)
     if read.status != 0:
-        raise Failure(f"the log could not be read: logcat -d -b all exited {read.status}: "
-                      f"{(read.out + read.err).strip()[-200:]}")
-    return [line.strip() for line in read.out.splitlines()
-            if "avc" in line and "denied" in line and f"scontext={HOOK_DOMAIN}" in line]
+        raise Failure(
+            f"the log could not be read: logcat -d -b all exited {read.status}: "
+            f"{(read.out + read.err).strip()[-200:]}"
+        )
+    return [
+        line.strip()
+        for line in read.out.splitlines()
+        if "avc" in line and "denied" in line and f"scontext={HOOK_DOMAIN}" in line
+    ]
 
 
 def denied_process(line: str) -> int | None:
     """The process a denial is about: the `pid=` the audit text carries, or else the process id that logcat prints
     for the line (logd takes the denied process's from the audit record)."""
-    match = re.search(r"\bpid=(\d+)", line) or re.match(r"\s*\d\d-\d\d\s+[\d:.]+\s+(\d+)\s+\d+\s+\w\s", line)
+    match = re.search(r"\bpid=(\d+)", line) or re.match(
+        r"\s*\d\d-\d\d\s+[\d:.]+\s+(\d+)\s+\d+\s+\w\s", line
+    )
     return int(match.group(1)) if match else None
 
 
@@ -601,21 +699,38 @@ def denial_kind(line: str, context: str, process: int, name: str) -> str | None:
     source = re.search(r"\bscontext=(\S+)", line)
     if denied_process(line) != process or source is None or source.group(1) != context:
         return None
-    if ('comm="setprop"' in line and "{ write }" in line and "tcontext=u:object_r:property_socket:" in line
-            and "tclass=sock_file" in line):
+    if (
+        'comm="setprop"' in line
+        and "{ write }" in line
+        and "tcontext=u:object_r:property_socket:" in line
+        and "tclass=sock_file" in line
+    ):
         return "at the property service's socket"
     named = re.search(r"\bproperty=(\S+)", line)
-    if ("{ set }" in line and named is not None and named.group(1) == name
-            and "tcontext=u:object_r:kernarium_oldapp_prop:" in line and "tclass=property_service" in line):
+    if (
+        "{ set }" in line
+        and named is not None
+        and named.group(1) == name
+        and "tcontext=u:object_r:kernarium_oldapp_prop:" in line
+        and "tclass=property_service" in line
+    ):
         return "by the rule of the property's type"
     return None
 
 
 def denial_summary(line: str) -> str:
     """The process, the permission, the process name, the target type and class of a denial line, for a message."""
-    parts = [re.search(pattern, line) for pattern in (r"(pid=\d+)", r"denied\s+(\{[^}]*\})", r'(comm="[^"]*")',
-                                                     r"(property=\S+)", r"tcontext=u:object_r:([^:\s]+)",
-                                                     r"tclass=(\S+)")]
+    parts = [
+        re.search(pattern, line)
+        for pattern in (
+            r"(pid=\d+)",
+            r"denied\s+(\{[^}]*\})",
+            r'(comm="[^"]*")',
+            r"(property=\S+)",
+            r"tcontext=u:object_r:([^:\s]+)",
+            r"tclass=(\S+)",
+        )
+    ]
     return " ".join(part.group(1) for part in parts if part)
 
 
@@ -624,7 +739,9 @@ def denial_note(guest, before: set[str], result: dict[str, str] | None, name: st
     probe reported, in the probe's domain, naming the probe's property where the audit form does. A denial of
     another process or property is not this probe's evidence, and a log that cannot be read is no evidence."""
     if result is None:
-        raise Failure("the probe reported no result of its set, so there is no process to find a denial of")
+        raise Failure(
+            "the probe reported no result of its set, so there is no process to find a denial of"
+        )
     context, process = result["context"], int(result["setpid"])
     deadline = time.monotonic() + AVC_SECONDS
     unreadable = ""
@@ -638,15 +755,23 @@ def denial_note(guest, before: set[str], result: dict[str, str] | None, name: st
         for line in new:
             kind = denial_kind(line, context, process, name)
             if kind:
-                return f"setprop process {process} refused {kind}: {line[line.index('avc'):][:300]}"
+                return (
+                    f"setprop process {process} refused {kind}: {line[line.index('avc') :][:300]}"
+                )
         if time.monotonic() >= deadline:
             seen = sorted({denial_summary(line) for line in new})
-            raise Failure(f"no avc line for the probe's refused set (setprop process {process} in {context}, "
-                          f"property {name}) within {AVC_SECONDS} s: "
-                          + (unreadable if unreadable else f"{len(new)} new denial(s) to {HOOK_DOMAIN}*"
-                             + (f", none of that process ({'; '.join(seen[:4])})" if seen else ""))
-                          + "; a refused setprop at the property service's socket, or a refused set of the "
-                          "property, of that process is what the step requires")
+            raise Failure(
+                f"no avc line for the probe's refused set (setprop process {process} in {context}, "
+                f"property {name}) within {AVC_SECONDS} s: "
+                + (
+                    unreadable
+                    if unreadable
+                    else f"{len(new)} new denial(s) to {HOOK_DOMAIN}*"
+                    + (f", none of that process ({'; '.join(seen[:4])})" if seen else "")
+                )
+                + "; a refused setprop at the property service's socket, or a refused set of the "
+                "property, of that process is what the step requires"
+            )
         time.sleep(1)
 
 
@@ -666,14 +791,18 @@ def check_hook(guest, apks: dict[str, pathlib.Path], report: Report) -> None:
     def off_process() -> str:
         pid = evaluate_process(probe_result(guest, "running"), "", mapped=False)
         if pid not in process_ids(guest, package):
-            raise Failure(f"process {pid} is not among the application's processes {process_ids(guest, package)}")
+            raise Failure(
+                f"process {pid} is not among the application's processes {process_ids(guest, package)}"
+            )
         state["pid"] = pid
         return f"process {pid} in untrusted_app_25, no layer mapped, property empty"
 
     def switch(mode: str) -> str:
         result = guest.run(f"{COMMAND} set {package} {mode}")
         if result.status != 0 or result.out != f"{package}\t{mode}\n":
-            raise Failure(f"set {package} {mode}: status {result.status}, out {result.out!r}, err {result.err.strip()!r}")
+            raise Failure(
+                f"set {package} {mode}: status {result.status}, out {result.out!r}, err {result.err.strip()!r}"
+            )
         remaining = process_ids(guest, package)
         if remaining:
             raise Failure(f"the application still has processes {remaining} after set {mode}")
@@ -719,12 +848,17 @@ def check_hook(guest, apks: dict[str, pathlib.Path], report: Report) -> None:
         read = report.run("hook: the log is read before the probe's set", read_baseline)
         report.run("hook: on, the new process maps the layer and reads the property", on_process)
         if read:
-            report.run("hook: the denied set leaves an avc line",
-                       lambda: denial_note(guest, state["earlier"], state.get("result"), name))
+            report.run(
+                "hook: the denied set leaves an avc line",
+                lambda: denial_note(guest, state["earlier"], state.get("result"), name),
+            )
         else:
-            report.add("hook: the denied set leaves an avc line", "FAIL",
-                       "not established: the log could not be read before the probe's set, so an earlier denial "
-                       "cannot be told from a new one")
+            report.add(
+                "hook: the denied set leaves an avc line",
+                "FAIL",
+                "not established: the log could not be read before the probe's set, so an earlier denial "
+                "cannot be told from a new one",
+            )
         report.run("hook: set off ends the process", lambda: switch("off"))
         report.run("hook: off again, the next process has no layer", off_again)
         report.run("hook: a stale choice is gone before the next process", stale)
@@ -738,7 +872,9 @@ def check_real(guest, apk: pathlib.Path, package: str, label: str) -> str:
     try:
         row = next((row for row in listing_of(guest) if row.package == package), None)
         if row is None:
-            raise Failure(f"{package} is not listed: it is not eligible, or the command does not see it")
+            raise Failure(
+                f"{package} is not listed: it is not eligible, or the command does not see it"
+            )
         if row.label != label:
             raise Failure(f"{package} is listed as {row.label!r}, not {label!r}")
         return f"{package} is listed as {row.label!r}"
@@ -753,10 +889,19 @@ def open_guest(options: argparse.Namespace, adb: str, private: pathlib.Path):
     if options.serial:
         return Serial(adb, options.serial), lambda: None
     settings = argparse.Namespace(
-        release=options.release, emulator=options.emulator, instance=None, adb_port=options.adb_port,
-        cpus=options.cpus, memory=options.memory, boot_timeout=options.boot_timeout, no_argument=True,
-        extra_arguments=[])
-    launched = orient.start_guest(settings, adb, private / "guest", early=None, holder={}, provision=True)
+        release=options.release,
+        emulator=options.emulator,
+        instance=None,
+        adb_port=options.adb_port,
+        cpus=options.cpus,
+        memory=options.memory,
+        boot_timeout=options.boot_timeout,
+        no_argument=True,
+        extra_arguments=[],
+    )
+    launched = orient.start_guest(
+        settings, adb, private / "guest", early=None, holder={}, provision=True
+    )
     return Serial(adb, launched.serial), lambda: orient.stop_guest(adb, launched)
 
 
@@ -765,15 +910,26 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
     built = [*probe.VARIANTS, *probe.SUCCESSORS, *(probe.RUNNING if options.hook else ())]
     # "old" and its update "raised" are signed with one key, so that the second installs over the first in place.
     keystore = private / "old-family.p12"
-    apks = {variant: probe.build_apk(private / f"{variant}.apk", variant, keystore=keystore) for variant in built}
+    apks = {
+        variant: probe.build_apk(private / f"{variant}.apk", variant, keystore=keystore)
+        for variant in built
+    }
     guest, stop = open_guest(options, adb, private)
     try:
         report.run("the command is in the image", lambda: command_present(guest))
         installed_at = guest_time(guest)
         for variant in probe.VARIANTS:
-            report.run(f"{variant}: install", lambda variant=variant: (
-                install(guest, apks[variant], probe.package_of(variant)) or f"{probe.package_of(variant)} installed"))
-        report.run("list names the eligible application and no other", lambda: check_listing(guest, installed_at))
+            report.run(
+                f"{variant}: install",
+                lambda variant=variant: (
+                    install(guest, apks[variant], probe.package_of(variant))
+                    or f"{probe.package_of(variant)} installed"
+                ),
+            )
+        report.run(
+            "list names the eligible application and no other",
+            lambda: check_listing(guest, installed_at),
+        )
         report.run("set refuses what is not eligible; usage", lambda: check_refusals(guest))
         state: dict[str, str] = {}
 
@@ -783,16 +939,28 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
 
         try:
             if report.run("set on", on):
-                report.run("the lock is a private shell_data_file of the shell user", lambda: check_lock_file(guest))
-                report.run("an application reads it and cannot set it", lambda: application_view(guest, state["value"]))
+                report.run(
+                    "the lock is a private shell_data_file of the shell user",
+                    lambda: check_lock_file(guest),
+                )
+                report.run(
+                    "an application reads it and cannot set it",
+                    lambda: application_view(guest, state["value"]),
+                )
         finally:
             report.run("set off", lambda: switch_off(guest))
-        report.run("a choice does not outlive its installation", lambda: check_lifecycle(guest, apks))
+        report.run(
+            "a choice does not outlive its installation", lambda: check_lifecycle(guest, apks)
+        )
         if options.hook:
             check_hook(guest, apks, report)
         if options.real_apk:
-            report.run("a resource label is listed", lambda: check_real(
-                guest, options.real_apk, options.real_package, options.real_label))
+            report.run(
+                "a resource label is listed",
+                lambda: check_real(
+                    guest, options.real_apk, options.real_package, options.real_label
+                ),
+            )
     finally:
         for variant in probe.VARIANTS:
             guest.adb_run("uninstall", probe.package_of(variant), timeout=60)
@@ -800,26 +968,46 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release built with the command")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release built with the command"
+    )
     parser.add_argument("--serial", help="a running guest (host:port); no guest is launched")
-    parser.add_argument("--hook", action="store_true",
-                        help="the image also carries the framework hook and the compatibility library: add the "
-                        "steps that start an old application's process and look for the layer in it")
-    parser.add_argument("--real-apk", type=pathlib.Path,
-                        help="an old application whose label is a resource, to check the label path")
+    parser.add_argument(
+        "--hook",
+        action="store_true",
+        help="the image also carries the framework hook and the compatibility library: add the "
+        "steps that start an old application's process and look for the layer in it",
+    )
+    parser.add_argument(
+        "--real-apk",
+        type=pathlib.Path,
+        help="an old application whose label is a resource, to check the label path",
+    )
     parser.add_argument("--real-package", help="its package name (with --real-apk)")
-    parser.add_argument("--real-label", help="the label the listing must show for it (with --real-apk)")
+    parser.add_argument(
+        "--real-label", help="the label the listing must show for it (with --real-apk)"
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int,
-                        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900, help="seconds to wait for adbd and boot_completed")
+    parser.add_argument(
+        "--boot-timeout", type=int, default=900, help="seconds to wait for adbd and boot_completed"
+    )
     return parser
 
 
@@ -829,7 +1017,9 @@ def main() -> int:
     if options.cpus <= 0 or options.boot_timeout <= 0:
         print("counts and timeouts must be positive", file=sys.stderr)
         return 2
-    if bool(options.real_apk) != bool(options.real_package) or bool(options.real_apk) != bool(options.real_label):
+    if bool(options.real_apk) != bool(options.real_package) or bool(options.real_apk) != bool(
+        options.real_label
+    ):
         parser.error("--real-apk, --real-package and --real-label go together")
     adb = orient.boot_android.resolve_executable(options.adb, sdk_fallback=True)
     # Short, so every socket path below it stays within sun_path.
@@ -840,11 +1030,19 @@ def main() -> int:
         print("\n".join(f"{status:4} {name}: {detail}" for name, status, detail in report.rows))
         print("FAIL" if report.failed else "PASS")
         return 1 if report.failed else 0
-    except (Failure, orient.boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
+    except (
+        Failure,
+        orient.boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         for log in sorted(private.glob("*/emulator.log")):
-            print(f"{log.parent.name} launcher log tail:\n"
-                  + "\n".join(log.read_text(errors="replace").splitlines()[-30:]), file=sys.stderr)
+            print(
+                f"{log.parent.name} launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         shutil.rmtree(private, ignore_errors=True)

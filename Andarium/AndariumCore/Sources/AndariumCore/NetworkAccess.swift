@@ -190,6 +190,10 @@ public final class NetworkAccessWatcher {
     private var generation = 0
     /// Runs after every change of the notice.
     public var changed: (@MainActor () -> Void)?
+    /// Runs after every report the watcher accepts, a change of the notice or
+    /// not: the path's addresses can change under an unchanged notice (the
+    /// Wi-Fi address of a forward's page).
+    public var reported: (@MainActor () -> Void)?
 
     public init(source: any NetworkPathSource) {
         self.source = source
@@ -215,6 +219,7 @@ public final class NetworkAccessWatcher {
         let before = notice
         notice.apply(report.access)
         if notice != before { changed?() }
+        reported?()
     }
 
     /// The person dismisses the notice.

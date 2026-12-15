@@ -40,8 +40,8 @@ enum class ExclusiveRunWord : unsigned char {
    * forms. A reserved encoding, SP as an operand and a write to SP are not
    * one. */
   middle,
-  /* A conditional branch the run may leave through: B.cond except AL and NV,
-   * CBZ, CBNZ, TBZ, TBNZ. */
+  /* A conditional branch the run may leave through: B.cond and BC.cond
+   * except AL and NV, CBZ, CBNZ, TBZ, TBNZ. */
   side_exit,
 };
 
@@ -119,8 +119,9 @@ exclusive_run_word_kind(std::uint32_t word) noexcept {
                : ExclusiveRunWord::other;
   }
 
-  /* B.cond; BC.cond (bit 4) and the always conditions are not side exits. */
-  if ((word & 0xff00'0010U) == 0x5400'0000U)
+  /* B.cond and BC.cond (bit 4, a hint): all but the always conditions are
+   * side exits. */
+  if ((word & 0xff00'0000U) == 0x5400'0000U)
     return (word & 15U) < 14U ? ExclusiveRunWord::side_exit
                               : ExclusiveRunWord::other;
   /* CBZ, CBNZ, TBZ, TBNZ. */
@@ -163,7 +164,9 @@ static_assert(exclusive_run_word_kind(0x5400'0061U) ==
 static_assert(exclusive_run_word_kind(0x5400'006eU) ==
               ExclusiveRunWord::other); // b.al
 static_assert(exclusive_run_word_kind(0x5400'0071U) ==
-              ExclusiveRunWord::other); // bc.ne
+              ExclusiveRunWord::side_exit); // bc.ne
+static_assert(exclusive_run_word_kind(0x5400'007eU) ==
+              ExclusiveRunWord::other); // bc.al
 static_assert(exclusive_run_word_kind(0x35ff'ff85U) ==
               ExclusiveRunWord::side_exit); // cbnz w5
 static_assert(exclusive_run_word_kind(0x3607'ff85U) ==
@@ -296,18 +299,6 @@ template <typename Fetch>
     ++count;
   }
   return count;
-}
-
-/* The words of the block at `pc` the dispatcher compiles: a v2 unit's
- * superblock, or the legacy backend's block that ends at its first branch. */
-template <bool V2, typename Fetch>
-[[nodiscard]] std::size_t fetch_block_words(std::uint64_t pc,
-                                            std::span<std::uint32_t> words,
-                                            Fetch &&fetch) {
-  if constexpr (V2)
-    return fetch_superblock_words(pc, words, fetch);
-  else
-    return fetch_translation_words(pc, words, fetch);
 }
 
 } // namespace uml::cpu::arm64

@@ -13,10 +13,6 @@
  */
 extern "C" void uml_arm64_jit_sme_enter() noexcept;
 extern "C" void uml_arm64_jit_sme_leave() noexcept;
-/* The SM=1 counterpart of uml_arm64_jit_tlb_translate_preserving, with its
- * register contract. */
-extern "C" void uml_arm64_jit_tlb_translate_streaming() noexcept;
-
 namespace uml::cpu::arm64::jit {
 
 /* The JIT's own CpuState::sme_host_mode bit beside the shared sme_host_*

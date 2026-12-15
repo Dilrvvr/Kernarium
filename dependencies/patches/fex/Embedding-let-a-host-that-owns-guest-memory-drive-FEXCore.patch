@@ -28,28 +28,33 @@ FS or GS changes the selector and keeps the base the host set.
 Darwin: executable memory, its release and its write window come only
 from hooks the host must install, so FEXCore maps no executable memory
 itself; x18 stays reserved, and VirtualDontNeed zeroes.
+
+The first level of the lookup cache keeps its first entry empty, naming guest
+address 1, when it grows too: growing empties the table, and a zeroed first
+entry would take a branch to guest address 0 for a translation at host
+address 0.
 ---
  CodeEmitter/CodeEmitter/Buffer.h              |  25 ++
  FEXCore/Source/CMakeLists.txt                 |   1 +
  FEXCore/Source/Interface/Context/Context.h    |   7 +
  .../Core/ArchHelpers/Arm64Emitter.cpp         |  16 +-
- FEXCore/Source/Interface/Core/Core.cpp        |  32 +-
- .../Interface/Core/Dispatcher/Dispatcher.cpp  |  71 ++-
- .../Interface/Core/Dispatcher/Dispatcher.h    |   8 +
- FEXCore/Source/Interface/Core/Frontend.cpp    |  24 +-
+ FEXCore/Source/Interface/Core/Core.cpp        |  33 +-
+ .../Interface/Core/Dispatcher/Dispatcher.cpp  | 114 ++++-
+ .../Interface/Core/Dispatcher/Dispatcher.h    |  10 +
+ FEXCore/Source/Interface/Core/Frontend.cpp    |  28 +-
  FEXCore/Source/Interface/Core/Frontend.h      |   4 +
  FEXCore/Source/Interface/Core/JIT/ALUOps.cpp  |  12 +
  .../Source/Interface/Core/JIT/AtomicOps.cpp   | 363 ++++++++-------
  .../Source/Interface/Core/JIT/BranchOps.cpp   |  74 ++--
- .../Interface/Core/JIT/EmbedderMemory.cpp     | 416 ++++++++++++++++++
- FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 131 +++++-
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 417 ++++++++++++++++++
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 145 +++++-
  FEXCore/Source/Interface/Core/JIT/JITClass.h  | 102 +++++
  .../Source/Interface/Core/JIT/MemoryOps.cpp   | 409 ++++++++++++++++-
  FEXCore/Source/Interface/Core/JIT/MiscOps.cpp |  12 +
  FEXCore/Source/Interface/Core/LookupCache.cpp |   2 +
- FEXCore/Source/Interface/Core/LookupCache.h   |  11 +-
- .../Interface/Core/OpcodeDispatcher.cpp       | 134 +++++-
- .../Source/Interface/Core/OpcodeDispatcher.h  |  42 +-
+ FEXCore/Source/Interface/Core/LookupCache.h   |  13 +-
+ .../Interface/Core/OpcodeDispatcher.cpp       | 136 +++++-
+ .../Source/Interface/Core/OpcodeDispatcher.h  |  96 +++-
  .../Core/SharedCodeBufferManager.cpp          |   2 +-
  FEXCore/Source/Interface/IR/PassManager.cpp   |   5 +-
  FEXCore/Source/Interface/IR/Passes.h          |   4 +-
@@ -57,10 +62,10 @@ itself; x18 stays reserved, and VirtualDontNeed zeroes.
  .../IR/Passes/x87StackOptimizationPass.cpp    |  40 +-
  FEXCore/Source/Utils/Allocator.cpp            |  32 ++
  FEXCore/include/FEXCore/Core/Context.h        |  19 +
- FEXCore/include/FEXCore/Core/CoreState.h      | 114 +++++
+ FEXCore/include/FEXCore/Core/CoreState.h      | 119 +++++
  FEXCore/include/FEXCore/HLE/SyscallHandler.h  |   3 +
- .../include/FEXCore/Utils/AllocatorHooks.h    |  82 ++++
- 31 files changed, 1980 insertions(+), 235 deletions(-)
+ .../include/FEXCore/Utils/AllocatorHooks.h    |  83 ++++
+ 31 files changed, 2089 insertions(+), 255 deletions(-)
  create mode 100644 FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 
 diff --git a/CodeEmitter/CodeEmitter/Buffer.h b/CodeEmitter/CodeEmitter/Buffer.h
@@ -134,7 +139,7 @@ index 602eeb67472509e0287343f6958a1bcf09b490e1..6688c9efdb1b0a2bce0a4000bedd3cce
  };
  } // namespace ARMEmitter
 diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
-index dd8e4aa240b1579c250b2f510bf0198244cba8e3..48c262a93ece2f77638c0db46d7eab6ca831d00e 100644
+index 61385d2c31c26205d07fb0946fddc97be47982a7..bbb756016252011ac2a97ce6bea6702bbc83a275 100644
 --- a/FEXCore/Source/CMakeLists.txt
 +++ b/FEXCore/Source/CMakeLists.txt
 @@ -45,6 +45,7 @@ set(SRCS
@@ -146,7 +151,7 @@ index dd8e4aa240b1579c250b2f510bf0198244cba8e3..48c262a93ece2f77638c0db46d7eab6c
    Interface/Core/JIT/MoveOps.cpp
    Interface/Core/JIT/VectorOps.cpp
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 9f427da200232228b49543eaf72b74b7d667dccc..01e5cb8f888b7d4d9eb81da01d654c06509c6fe1 100644
+index 9b91055bd084b0b15137eca8a2414faf1894afa7..a0537b552e280a841b7a6cd12929251a355ff869 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -138,6 +138,10 @@ class ContextImpl final : public FEXCore::Context::Context, public CPU::SharedCo
@@ -160,7 +165,7 @@ index 9f427da200232228b49543eaf72b74b7d667dccc..01e5cb8f888b7d4d9eb81da01d654c06
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
  
-@@ -380,6 +384,9 @@ public:
+@@ -381,6 +385,9 @@ public:
  
    FEXCore::Utils::WritePriorityMutex::Mutex CodeInvalidationMutex {};
  
@@ -171,7 +176,7 @@ index 9f427da200232228b49543eaf72b74b7d667dccc..01e5cb8f888b7d4d9eb81da01d654c06
  
    FEXCore::HostFeatures HostFeatures;
 diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
-index 3ebadb5aa88de9e5d1454eb88c3b041ff08bbb52..774e18e24713ca9d53c65fd4ba27e84b560ed1e2 100644
+index 12b81445dada82b50783f96ae719f03510bfb714..cccdd3ab238d28babb07fbd2060dd75924939e15 100644
 --- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
 +++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
 @@ -73,21 +73,35 @@ namespace x64 {
@@ -212,7 +217,7 @@ index 3ebadb5aa88de9e5d1454eb88c3b041ff08bbb52..774e18e24713ca9d53c65fd4ba27e84b
    // All are caller saved
    constexpr std::array<ARMEmitter::VRegister, 16> SRAFPR = {
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 63280a42a3e444682e7b7099838c25874e20ef1c..7aa2029cb3d3ef91accb92ece2adab824ae01807 100644
+index 1946dc946ff56f49fec9403f55fa0f326763d437..57a1ce33f1e766bc1b56c8325d01b1647f6ba3fd 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -386,6 +386,12 @@ void ContextImpl::HandleCallback(FEXCore::Core::InternalThreadState* Thread, uin
@@ -236,22 +241,23 @@ index 63280a42a3e444682e7b7099838c25874e20ef1c..7aa2029cb3d3ef91accb92ece2adab82
  
          // Do a partial register cache flush before every instruction. This
          // prevents cross-instruction static register caching, while allowing
-@@ -635,9 +642,12 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -635,9 +642,13 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
          // It is potentially correctness bearing in that sense, but that is a
          // side effect here and (if that behaviour is required) we should handle
          // that more explicitly later.
 -        Thread->OpDispatcher->FlushRegisterCache(true);
 +        // An embedding host reports guest exceptions with the state at the
-+        // start of the faulting instruction, so nothing may stay cached across
-+        // instructions and every instruction records its RIP.
-+        Thread->OpDispatcher->FlushRegisterCache(!Embedded);
++        // start of the faulting instruction, so publish earlier writes to the
++        // context before recording this instruction's RIP.
++        using RegisterCacheFlush = FEXCore::IR::OpDispatchBuilder::RegisterCacheFlush;
++        Thread->OpDispatcher->FlushRegisterCache(Embedded ? RegisterCacheFlush::WriteThrough : RegisterCacheFlush::SRAOnly);
  
 -        if (ExtendedDebugInfo || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
 +        if (ExtendedDebugInfo || Embedded || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
            Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
          }
  
-@@ -692,6 +702,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -692,6 +703,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            std::invoke(Fn, Thread->OpDispatcher, DecodedInfo);
            if (Thread->OpDispatcher->HadDecodeFailure()) {
              HadDispatchError = true;
@@ -259,7 +265,7 @@ index 63280a42a3e444682e7b7099838c25874e20ef1c..7aa2029cb3d3ef91accb92ece2adab82
            } else {
              if (Thread->OpDispatcher->HasHandledLock() != IsLocked) {
                HadDispatchError = true;
-@@ -728,6 +739,17 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -734,6 +746,17 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            HadInvalidInst = true;
          }
  
@@ -277,7 +283,7 @@ index 63280a42a3e444682e7b7099838c25874e20ef1c..7aa2029cb3d3ef91accb92ece2adab82
          const bool NeedsBlockEnd = (HadDispatchError && TotalInstructions > 0) ||
                                     (Thread->OpDispatcher->NeedsBlockEnder() && i + 1 == InstsInBlock) || HadInvalidInst;
  
-@@ -758,6 +780,12 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -764,6 +787,12 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
      }
  #endif
  
@@ -291,7 +297,7 @@ index 63280a42a3e444682e7b7099838c25874e20ef1c..7aa2029cb3d3ef91accb92ece2adab82
    }
  
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
-index 2f4babd70335ccae2a82264d9bc57cf4e890fce9..a157b098daa4b19d69d30457ba384e2c0e31e7b0 100644
+index 5637b8cefa77c632428367112e578523989fd56c..776614e3198099fe9343dd078b6d31098f5862d6 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 @@ -34,11 +34,12 @@ static void SleepThread(FEXCore::Context::ContextImpl* CTX, FEXCore::Core::CpuSt
@@ -378,27 +384,77 @@ index 2f4babd70335ccae2a82264d9bc57cf4e890fce9..a157b098daa4b19d69d30457ba384e2c
 +  }
 +
    {
-     ThreadPauseHandlerAddressSpillSRA = GetCursorAddress<uint64_t>();
-     SpillStaticRegs(TMP1);
-@@ -2690,6 +2747,16 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
-     Ptrs.GuestSignal_SIGILL = GuestSignal_SIGILL;
+     // Faultless synchronous signal.
+     // Some games abuse SIGILL/SIGTRAP/SIGSEGV heavily and the fault overhead is visible.
+@@ -607,6 +664,46 @@ void Dispatcher::EmitDispatcher() {
+     (void)b(&LoopTop);
+   }
+ 
++  if (CTX->Embedded) {
++    auto EmitLongALUOpHandler = [&](auto R, auto Offset) {
++      auto Address = GetCursorAddress<uint64_t>();
++
++      PushDynamicRegs(TMP4);
++      SpillStaticRegs(TMP4);
++
++      if (!TMP_ABIARGS) {
++        mov(ARMEmitter::XReg::x0, TMP1);
++        mov(ARMEmitter::XReg::x1, TMP2);
++        mov(ARMEmitter::XReg::x2, TMP3);
++      }
++
++      ldr(ARMEmitter::XReg::x3, R, Offset);
++      if (!CTX->Config.DisableVixlIndirectCalls) [[unlikely]] {
++        GenerateIndirectRuntimeCall<__uint128_t, uint64_t, uint64_t, uint64_t>(ARMEmitter::Reg::r3);
++      } else {
++        blr(ARMEmitter::Reg::r3);
++      }
++
++      // Result is now in x0, x1
++      if (!TMP_ABIARGS) {
++        mov(TMP1, ARMEmitter::XReg::x0);
++        mov(TMP2, ARMEmitter::XReg::x1);
++      }
++
++      FillStaticRegs();
++
++      // Fix the stack and any values that were stepped on
++      PopDynamicRegs();
++
++      // Go back to our code block
++      ret();
++      return Address;
++    };
++
++    LUDIVHandlerAddress = EmitLongALUOpHandler(STATE_PTR(CpuStateFrame, Pointers.LUDIV));
++    LDIVHandlerAddress = EmitLongALUOpHandler(STATE_PTR(CpuStateFrame, Pointers.LDIV));
++  }
++
+   EmitF64Sin();
+   EmitF64Cos();
+   EmitF64Tan();
+@@ -2688,6 +2785,19 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
      Ptrs.GuestSignal_SIGTRAP = GuestSignal_SIGTRAP;
      Ptrs.GuestSignal_SIGSEGV = GuestSignal_SIGSEGV;
+     Ptrs.GuestSignal_SynchronousFault = GuestSignal_SynchronousFault;
 +    if (CTX->Embedded) {
 +      // Every guest exception leaves the dispatch; the host reads
 +      // SynchronousFaultData.
 +      Ptrs.GuestSignal_SIGILL = EmbedderBreakAddress;
 +      Ptrs.GuestSignal_SIGTRAP = EmbedderBreakAddress;
 +      Ptrs.GuestSignal_SIGSEGV = EmbedderBreakAddress;
++      Ptrs.GuestSignal_SynchronousFault = EmbedderBreakAddress;
++      Ptrs.LUDIVHandler = LUDIVHandlerAddress;
++      Ptrs.LDIVHandler = LDIVHandlerAddress;
 +      Ptrs.EmbedderExit = EmbedderExitAddress;
 +      Ptrs.EmbedderExitNoSpill = EmbedderExitNoSpillAddress;
 +      Ptrs.EmbedderTLBMiss = EmbedderTLBMissAddress;
 +    }
      Ptrs.SignalReturnHandler = SignalHandlerReturnAddress;
      Ptrs.SignalReturnHandlerRT = SignalHandlerReturnAddressRT;
-     Ptrs.LUDIVHandler = LUDIVHandlerAddress;
+     Ptrs.F64SinHandler = F64SinHandlerAddress;
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
-index 9df667efb76dc739bfcd23eebe3dfd000001067e..8b97f413f9e5f9cbecbce3fe21dded4c3803e678 100644
+index 6f460fc424bb32b8e6395be4cbd475a3f25fad82..7ec8ec037f38ff29da33e24ea57c673b267d41b5 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
 @@ -50,6 +50,10 @@ public:
@@ -412,10 +468,12 @@ index 9df667efb76dc739bfcd23eebe3dfd000001067e..8b97f413f9e5f9cbecbce3fe21dded4c
    void ExecuteJITCallback(FEXCore::Core::CpuStateFrame* Frame, uint64_t RIP) {
      CallbackPtr(Frame, RIP);
    }
-@@ -89,6 +93,10 @@ private:
-   uint64_t GuestSignal_SIGILL {};
+@@ -90,6 +94,12 @@ private:
    uint64_t GuestSignal_SIGTRAP {};
    uint64_t GuestSignal_SIGSEGV {};
+   uint64_t GuestSignal_SynchronousFault {};
++  uint64_t LUDIVHandlerAddress {};
++  uint64_t LDIVHandlerAddress {};
 +  uint64_t EmbedderBreakAddress {};
 +  uint64_t EmbedderExitAddress {};
 +  uint64_t EmbedderExitNoSpillAddress {};
@@ -424,23 +482,23 @@ index 9df667efb76dc739bfcd23eebe3dfd000001067e..8b97f413f9e5f9cbecbce3fe21dded4c
    uint64_t PauseReturnInstruction {};
    std::array<uint64_t, FallbackABI::FABI_UNKNOWN> ABIPointers {};
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 78d5f1a2eca17f23c5b01c03036d8960a279239f..824ae842de97933dabd03b573f37a2633394af51 100644
+index 8d1d8db4719c6f935a942bffc314e7fd138faca4..10a2cdf477853821547aab713e126ab66341265f 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -99,6 +99,7 @@ bool Decoder::CheckRangeExecutable(uint64_t Address, uint64_t Size) {
+@@ -114,6 +114,7 @@ int32_t Decoder::CheckRangeExecutable(uint64_t Address, uint64_t Size) {
      ExecutableRangeBase = RangeInfo.Base;
      ExecutableRangeEnd = RangeInfo.Base + RangeInfo.Size;
      ExecutableRangeWritable = RangeInfo.Writable;
 +    ExecutableRangeHost = RangeInfo.HostBase;
  
      if (RangeInfo.Size == 0) {
-       return false;
-@@ -127,8 +128,18 @@ uint8_t Decoder::ReadByte() {
+       // Return the number of bytes that couldn't be decoded.
+@@ -144,8 +145,18 @@ uint8_t Decoder::ReadByte() {
    return *Byte;
  }
  
 +std::optional<uint8_t> Decoder::ReadHostedCodeByte(uint64_t Address) {
-+  if (!CheckRangeExecutable(Address, 1)) {
++  if (CheckRangeExecutable(Address, 1) != 1) {
 +    return std::nullopt;
 +  }
 +  return ExecutableRangeHost[Address - ExecutableRangeBase];
@@ -451,34 +509,38 @@ index 78d5f1a2eca17f23c5b01c03036d8960a279239f..824ae842de97933dabd03b573f37a263
 +  if (CTX->Embedded) {
 +    return ReadHostedCodeByte(ByteAddress);
 +  }
-   if (CheckRangeExecutable(ByteAddress, 1)) {
+   if (CheckRangeExecutable(ByteAddress, 1) == 1) {
      return InstStream.AdjustedInstStream[InstructionSize + Offset];
    } else {
-@@ -143,7 +154,18 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
+@@ -160,8 +171,21 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
    uint64_t Address = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize);
    LastFieldReadOffset = (uint8_t)InstructionSize;
    LastFieldReadSize = Size;
--  if (CheckRangeExecutable(Address, Size)) {
+-  auto ReadableSize = CheckRangeExecutable(Address, Size);
+-  if (ReadableSize == Size) {
++  int32_t ReadableSize;
 +  if (CTX->Embedded) {
 +    // The bytes may sit on two guest pages with unrelated host addresses.
-+    for (uint8_t i = 0; i < Size; ++i) {
-+      auto Byte = ReadHostedCodeByte(Address + i);
++    uint8_t Read = 0;
++    for (; Read < Size; ++Read) {
++      auto Byte = ReadHostedCodeByte(Address + Read);
 +      if (!Byte) {
 +        HitNonExecutableRange = true;
 +        Res = 0;
 +        break;
 +      }
-+      Res |= static_cast<uint64_t>(*Byte) << (i * 8);
++      Res |= static_cast<uint64_t>(*Byte) << (Read * 8);
 +    }
-+  } else if (CheckRangeExecutable(Address, Size)) {
++    ReadableSize = Read == Size ? Read : -static_cast<int32_t>(Read);
++  } else if ((ReadableSize = CheckRangeExecutable(Address, Size)) == Size) {
      std::memcpy(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size);
    } else {
      HitNonExecutableRange = true;
 diff --git a/FEXCore/Source/Interface/Core/Frontend.h b/FEXCore/Source/Interface/Core/Frontend.h
-index 1fc0e6ed361753d64495a0a1ca37359d189e483b..4fa5d85756a6d50b6178bfc61574692b9b3abe47 100644
+index ade14bc445a99e9ed566b02747c41ba2eb40e551..de3c69129d60a94fd32b804dd5fc14b9ca842ac7 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.h
 +++ b/FEXCore/Source/Interface/Core/Frontend.h
-@@ -151,6 +151,10 @@ private:
+@@ -158,6 +158,10 @@ private:
    uint64_t ExecutableRangeBase {};
    uint64_t ExecutableRangeEnd {};
    bool ExecutableRangeWritable {};
@@ -488,12 +550,12 @@ index 1fc0e6ed361753d64495a0a1ca37359d189e483b..4fa5d85756a6d50b6178bfc61574692b
 +  std::optional<uint8_t> ReadHostedCodeByte(uint64_t Address);
    bool HitNonExecutableRange {};
    bool HitBadRelocation {};
- 
+   uint32_t HitBreakpoint {~0U};
 diff --git a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
-index b65bf80fce77580ebc2cf4cd84a4968d0600ba25..7241f17996d2610ec7d2b46676769cdc996e80c0 100644
+index 7d553cd410f9b6c01f71e4adceb636a0b71356ed..ee198f2faf450ae4f1571c67fc56a582ba6df0f9 100644
 --- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
-@@ -874,6 +874,12 @@ DEF_OP(Div) {
+@@ -1027,6 +1027,12 @@ DEF_OP(Div) {
    auto Lower = GetReg(Op->Lower);
    auto Divisor = GetReg(Op->Divisor);
  
@@ -506,7 +568,7 @@ index b65bf80fce77580ebc2cf4cd84a4968d0600ba25..7241f17996d2610ec7d2b46676769cdc
    if (Op->Upper.IsInvalid()) {
      const auto EmitSize = ConvertSize(IROp);
  
-@@ -974,6 +980,12 @@ DEF_OP(UDiv) {
+@@ -1153,6 +1159,12 @@ DEF_OP(UDiv) {
    const auto Lower = GetReg(Op->Lower);
    const auto Divisor = GetReg(Op->Divisor);
  
@@ -1064,10 +1126,10 @@ index c2b1d8e287859ce96ea33c426e4c0d341dd38459..8211670bf3c2e81359726c5eb69610f1
    PendingTargetLabel = JumpTarget(Op->FalseBlock);
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..853e48bcef68b7d31a0c431dd60b8026e5c3d2f9
+index 0000000000000000000000000000000000000000..b47698775f762bf9332fdddb600d4e1111ce313e
 --- /dev/null
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,417 @@
 +// SPDX-License-Identifier: MIT
 +/*
 +$info$
@@ -1236,6 +1298,7 @@ index 0000000000000000000000000000000000000000..853e48bcef68b7d31a0c431dd60b8026
 +    if (Site->FaultData) {
 +      LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->FaultData);
 +      str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData));
++      str(ARMEmitter::XReg::zr, STATE, offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData.FaultAddress));
 +    }
 +    LoadConstant(ARMEmitter::Size::i32Bit, TMP1, Site->ExitReason);
 +    str(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.ExitReason));
@@ -1334,7 +1397,7 @@ index 0000000000000000000000000000000000000000..853e48bcef68b7d31a0c431dd60b8026
 +    .si_code = 0,
 +    .err_code = 0,
 +  };
-+  memcpy(&Site->FaultData, &Fault, sizeof(Fault));
++  memcpy(&Site->FaultData, &Fault, sizeof(Site->FaultData));
 +  auto* DivideError = &Site->Entry;
 +  EmbedderBudgetSites.push_back(std::move(Site));
 +
@@ -1485,7 +1548,7 @@ index 0000000000000000000000000000000000000000..853e48bcef68b7d31a0c431dd60b8026
 +
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52f3c74743 100644
+index 435afed5ef93d3b75a9942233110dfa8b2a154dc..a253411fedb639fb384147cc3d509f1f144558ba 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 @@ -34,6 +34,7 @@ $end_info$
@@ -1496,10 +1559,24 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
  #include <cstdio>
  #include <cstring>
  #include <optional>
-@@ -70,6 +71,38 @@ LDIV(uint64_t SrcHigh, uint64_t SrcLow, int64_t Divisor) {
-   };
- }
+@@ -46,6 +47,52 @@ $end_info$
+ #endif
  
+ namespace {
++struct DivRem {
++  uint64_t Quotient;
++  uint64_t Remainder;
++};
++
++static struct DivRem LUDIV(uint64_t SrcHigh, uint64_t SrcLow, uint64_t Divisor) {
++  __uint128_t Source = (static_cast<__uint128_t>(SrcHigh) << 64) | SrcLow;
++
++  return {
++    .Quotient = (uint64_t)(Source / Divisor),
++    .Remainder = (uint64_t)(Source % Divisor),
++  };
++}
++
 +// An embedding host raises #DE for a quotient that does not fit 64 bits. The
 +// embedded divide reads that from a remainder equal to the divisor, which no
 +// division leaves.
@@ -1534,8 +1611,8 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
 +
  #ifndef _WIN32
  
- static std::optional<uint64_t>
-@@ -532,7 +565,15 @@ void Arm64JITCore::Op_Unhandled(const IR::IROp_Header* IROp, IR::Ref Node) {
+ static std::optional<uint64_t> RDRANDFallback(uint64_t Reseed) {
+@@ -506,7 +553,15 @@ void Arm64JITCore::Op_Unhandled(const IR::IROp_Header* IROp, IR::Ref Node) {
    }
  }
  
@@ -1551,7 +1628,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
    uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
    auto BranchOffset = JumpThunkStartAddress / 4 - CallerAddress / 4;
-@@ -551,6 +592,7 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
+@@ -525,6 +580,7 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
  }
  
  static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record) {
@@ -1559,7 +1636,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
    uint32_t BranchInst = 0;
    ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
-@@ -564,6 +606,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+@@ -538,6 +594,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
  }
  
  uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
@@ -1567,18 +1644,18 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    auto Thread = Frame->Thread;
    bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
    uintptr_t HostCode {};
-@@ -697,8 +740,8 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
+@@ -671,6 +728,10 @@ Arm64JITCore::Arm64JITCore(FEXCore::Context::ContextImpl* ctx, FEXCore::Core::In
        Ptrs.SyscallHandlerFunc = PMF.GetVTableEntry(CTX->SyscallHandler);
      }
      Ptrs.ExitFunctionLink = reinterpret_cast<uintptr_t>(&Arm64JITCore::ExitFunctionLink);
--    Ptrs.LUDIV = reinterpret_cast<uint64_t>(LUDIV);
--    Ptrs.LDIV = reinterpret_cast<uint64_t>(LDIV);
-+    Ptrs.LUDIV = reinterpret_cast<uint64_t>(CTX->Embedded ? LUDIVChecked : LUDIV);
-+    Ptrs.LDIV = reinterpret_cast<uint64_t>(CTX->Embedded ? LDIVChecked : LDIV);
++    if (CTX->Embedded) {
++      Ptrs.LUDIV = reinterpret_cast<uint64_t>(LUDIVChecked);
++      Ptrs.LDIV = reinterpret_cast<uint64_t>(LDIVChecked);
++    }
      Ptrs.RDRANDFallback = reinterpret_cast<uint64_t>(RDRANDFallback);
    }
  
-@@ -831,10 +874,16 @@ void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool C
+@@ -807,10 +868,16 @@ void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool C
    adr_OrRestart(TMP1, &HeaderLabel);
    str(TMP1, STATE, offsetof(FEXCore::Core::CPUState, InlineJITBlockHeader));
  
@@ -1595,7 +1672,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    if (SpillSlots) {
      const auto TotalSpillSlotsSize = SpillSlots * MaxSpillSlotSize;
  
-@@ -866,6 +915,12 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+@@ -842,6 +909,12 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
      AllocatedInfo = CurrentCodeBuffer->AtomicAllocateBuffer(Size);
  
      if (AllocatedInfo.BufferAllocationOffset == nullptr) {
@@ -1608,7 +1685,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
        // If it didn't fit then clear the buffer and try again.
        // This has the possibility of migrating the SharedCodeBuffer. See above in `Arm64JITCore::ClearCache()`
        CTX->ClearCodeCache(ThreadState);
-@@ -886,7 +941,13 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -862,7 +935,13 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    this->DebugData = DebugData;
    this->IR = IR;
    RequiresFarARM64Jumps = false;
@@ -1622,7 +1699,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
  
    // Prepare restart via long jump in case branch encoding fails.
    // This uses UncheckedLongJump since we don't implement std::longjmp in WoA setups
-@@ -899,15 +960,40 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -875,15 +954,40 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      // Get rid of the claimed buffer immediately, we can't fit in it at all.
      TempCodeBufferAllocator.UnclaimBuffer();
      SSANodeMultiplier *= 2;
@@ -1663,7 +1740,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    Relocations.resize(PrevNumAllocations, FEXCore::CPU::Relocation::Default()); // Discard any relocations generated from a previous attempt
  
    CodeData.EntryPoints.clear();
-@@ -923,6 +1009,9 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -899,6 +1003,9 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    const uint32_t UsableBufferRange = TempCodeBufferInfo.Size - FEXCore::Utils::FEX_PAGE_SIZE;
  
    SetBuffer(TempCodeBuffer, UsableBufferRange);
@@ -1673,7 +1750,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
  
    ThreadState->JITGuardPage = reinterpret_cast<uintptr_t>(TempCodeBuffer) + UsableBufferRange;
    ThreadState->JITGuardOverflowArgument = FEXCore::ToUnderlying(RestartOptions::Control::NeedsLargerJITSpace);
-@@ -979,7 +1068,11 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -955,7 +1062,11 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
          if (PendingTargetLabel->Backward.Location) {
            EmitSuspendInterruptCheck();
          }
@@ -1686,7 +1763,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
          PendingTargetLabel = nullptr;
        }
  
-@@ -1000,6 +1093,12 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -976,6 +1087,12 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
          CodeData.EntryPoints.emplace(BlockStartRIP, GetCursorAddress<uint8_t*>());
          DebugData->GuestOpcodes.push_back({BlockIROp->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
  
@@ -1699,7 +1776,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
          EmitEntryPoint(JITCodeHeaderLabel, CheckTF);
        }
  
-@@ -1035,10 +1134,18 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -1011,10 +1128,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
      if (PendingTargetLabel->Backward.Location) {
        EmitSuspendInterruptCheck();
      }
@@ -1719,7 +1796,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    ARMEmitter::ForwardLabel l_ExitLink;
    for (auto& PendingJumpThunk : PendingJumpThunks) {
      // Align as 64-bit atomics are used on the HostCode field.
-@@ -1103,6 +1210,20 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -1079,6 +1204,20 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    const auto JITRIPEntriesBegin = JITBlockTailLocation + sizeof(JITBlockTail);
    auto JITRIPEntriesLocation = JITRIPEntriesBegin;
  
@@ -1740,7 +1817,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    {
      // Store the RIP entries.
      JITBlockTail.NumberOfRIPEntries = DebugData->GuestOpcodes.size();
-@@ -1142,6 +1263,7 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -1118,6 +1257,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    }
  
    // Migrate the compile output from temporary storage to the actual CodeBuffer.
@@ -1748,7 +1825,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    {
      LOGMAN_THROW_A_FMT(CodeData.Size % 16 == 0, "Needs to be 16B aligned!");
  
-@@ -1204,6 +1326,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+@@ -1180,6 +1320,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
    LOGMAN_THROW_A_FMT(HostBytes.size() % 16 == 0, "Needs to be 16B aligned!");
    auto AllocatedInfo = AllocateCodeBufferInSharedCache(HostBytes.size());
  
@@ -1757,7 +1834,7 @@ index ef7e3329964fb92880b0142782ff6f0c3af1efdc..8b2d68653724f209013b848ff2535b52
    memcpy(Dest, HostBytes.data(), HostBytes.size());
    ClearICache(Dest, HostBytes.size());
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index 17e76910b4755efbf43de011e105d492c26b90f1..159303b7e95056bc563fc7761679a38b3c56824a 100644
+index 980a83237cf91ed592507915f8e0e20fb9e08e92..de4dcd54b03c31751e57eeefba59e9527dbf3e70 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -81,6 +81,8 @@ private:
@@ -2509,7 +2586,7 @@ index d7b716cab9c269c1ef4c77edf0281b3f258970c5..2f782ab60f21f7cb3ccc4ddb49565b88
      const auto GoverningPredicate = PRED_TMP_32B.Zeroing();
      const auto OffsetScaled = Offset / 32;
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index 7d71c91799cab051698f6f8767a122b8c1f01436..b43ff26c1b32b98475135fe30260bf4664d86e05 100644
+index 05da0fc742c7b47d61a200ebba9ae88b17accc60..d637184015dfc54cf7380804a743db16cdd0dd3d 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 @@ -14,6 +14,7 @@ $end_info$
@@ -2528,9 +2605,9 @@ index 7d71c91799cab051698f6f8767a122b8c1f01436..b43ff26c1b32b98475135fe30260bf46
  }
  
  DEF_OP(Fence) {
-@@ -73,6 +75,16 @@ DEF_OP(Break) {
+@@ -74,6 +76,16 @@ DEF_OP(Break) {
    uint64_t Constant {};
-   memcpy(&Constant, &State, sizeof(State));
+   memcpy(&Constant, &State, sizeof(uint64_t));
  
 +  if (Embedded()) {
 +    // A trap retires its instruction, leaving RIP after it: a system call,
@@ -2542,9 +2619,9 @@ index 7d71c91799cab051698f6f8767a122b8c1f01436..b43ff26c1b32b98475135fe30260bf46
 +    EmitEmbedderUnretired(EmbedderUnretired(Trap));
 +  }
 +
-   LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Constant);
-   str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, SynchronousFaultData));
+   LoadConstant(ARMEmitter::Size::i64Bit, TMP1, static_cast<uint64_t>(Constant));
  
+   auto FaultGPR = GetZeroableReg(Op->FaultAddress);
 diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
 index 0b230306f038539587cf7ca1e390fa516a520829..e7af8fa1bf8ed74c72e2ccfe8b66f99e31292c7b 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.cpp
@@ -2566,10 +2643,19 @@ index 0b230306f038539587cf7ca1e390fa516a520829..e7af8fa1bf8ed74c72e2ccfe8b66f99e
    // TODO: Rename this member to avoid confusion with code caching
    CachedCodePages.clear();
 diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
-index 391d48560dfd7dce7ab5c92307f83c27860376c5..dd9ce8ef8c19a9f5e6b50fef8d8bb1ac78c0dc0a 100644
+index 391d48560dfd7dce7ab5c92307f83c27860376c5..34bd20c2bd1a2d5ec8e236e9fcf1273d10e68d45 100644
 --- a/FEXCore/Source/Interface/Core/LookupCache.h
 +++ b/FEXCore/Source/Interface/Core/LookupCache.h
-@@ -312,7 +312,7 @@ public:
+@@ -247,6 +247,8 @@ public:
+         if (CurrentL1Entries < MAX_L1_ENTRIES) {
+           // Entries whose address has the new mask bit set would be unreachable by InvalidateCache
+           FEXCore::Allocator::VirtualDontNeed(reinterpret_cast<void*>(L1Pointer), CurrentL1Entries * sizeof(LookupCacheEntry), false);
++          // The zeroed first entry would match a branch to guest address 0.
++          ResetFirstL1Entry();
+ 
+           CurrentL1Entries <<= 1;
+           L1PointerMask = CurrentL1Entries - 1;
+@@ -312,7 +314,7 @@ public:
      // Do L1
      auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[Address & L1PointerMask];
      if (L1Entry.GuestCode == Address) {
@@ -2578,7 +2664,7 @@ index 391d48560dfd7dce7ab5c92307f83c27860376c5..dd9ce8ef8c19a9f5e6b50fef8d8bb1ac
        // Leave L1Entry.HostCode as is, so that concurrent lookups won't read a null pointer
        // This is a soft guarantee for cross thread invalidation, as atomics are not used
        // and it hasn't been thoroughly tested
-@@ -458,6 +458,15 @@ private:
+@@ -458,6 +460,15 @@ private:
    uintptr_t L1Pointer;
    uintptr_t L1PointerMask;
  
@@ -2595,7 +2681,7 @@ index 391d48560dfd7dce7ab5c92307f83c27860376c5..dd9ce8ef8c19a9f5e6b50fef8d8bb1ac
  
    // Start with 8k entries in L1 to give 128KB of L1 cache to each thread.
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa01e2e2911 100644
+index 1a0366398070c7a42e15388c643fed56c777073e..5ac91a3e3e751cd64cfa3d3ccd8fa51d10c98854 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -40,6 +40,29 @@ void OpDispatchBuilder::SyscallOp(OpcodeArgs, bool IsSyscallInst) {
@@ -2652,7 +2738,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
    const auto GPRSize = GetGPROpSize();
    // Store the new RIP
    _CallbackReturn();
-@@ -460,7 +493,7 @@ void OpDispatchBuilder::LEAVEOp(OpcodeArgs) {
+@@ -465,7 +498,7 @@ void OpDispatchBuilder::LEAVEOp(OpcodeArgs) {
    const auto OperandSize = (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_OPERAND_SIZE) ? OpSize::i16Bit : GPRSize;
  
    // First we move RBP in to RSP and then behave effectively like a pop
@@ -2661,7 +2747,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
    auto NewGPR = Pop(OperandSize, SP);
  
    // Store the new stack pointer
-@@ -1274,6 +1307,10 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+@@ -1280,6 +1313,10 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
        if (!Is64BitMode) {
          _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, gs_idx));
          UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_GS_PREFIX);
@@ -2672,7 +2758,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
        } else {
          LogMan::Msg::EFmt("We don't support modifying GS selector in 64bit mode!");
          DecodeFailure = true;
-@@ -1284,6 +1321,10 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+@@ -1290,6 +1327,10 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
        if (!Is64BitMode) {
          _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, fs_idx));
          UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_FS_PREFIX);
@@ -2683,7 +2769,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
        } else {
          LogMan::Msg::EFmt("We don't support modifying FS selector in 64bit mode!");
          DecodeFailure = true;
-@@ -3003,7 +3044,7 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
+@@ -3057,7 +3098,7 @@ void OpDispatchBuilder::EnterOp(OpcodeArgs) {
  
    const auto PushValue = [&](IR::OpSize Size, Ref Src) -> Ref {
      auto OldSP = LoadGPRRegister(X86State::REG_RSP);
@@ -2692,7 +2778,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
  
      // Store the new stack pointer
      StoreGPRRegister(X86State::REG_RSP, NewSP);
-@@ -3364,6 +3405,74 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+@@ -3449,6 +3490,74 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
      } else {
        StoreGPRRegister(X86State::REG_RSI, Dest_RSI, AddrSize);
      }
@@ -2767,7 +2853,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
    } else {
      // Calculate flags early.
      CalculateDeferredFlags();
-@@ -4206,6 +4315,12 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
+@@ -4305,6 +4414,12 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
  }
  
  void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg) {
@@ -2780,8 +2866,17 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
    // Use BFE to extract the selector index in bits [15,3] of the segment register.
    // In some cases the upper 16-bits of the 32-bit GPR contain garbage to ignore.
    auto GDT = _Bfe(OpSize::i32Bit, 1, 2, Segment);
-@@ -4817,7 +4932,9 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
-     if (CTX->HostFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Linux) {
+@@ -4773,6 +4888,8 @@ void OpDispatchBuilder::ResetWorkingList() {
+   CurrentCodeBlock = nullptr;
+   RegCache.Written = 0;
+   RegCache.Cached = 0;
++  RegCache.Partial = 0;
++  RegCache.WrittenBack = 0;
+ }
+ 
+ void OpDispatchBuilder::UnhandledOp(OpcodeArgs) {
+@@ -4918,7 +5035,9 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
+     if (CTX->HostFeatures.ProcessFeatures.HostType == FEXCore::HostFeatures::HostTypeEnum::Linux) {
        constexpr uint8_t SYSCALL_LITERAL = 0x80;
        if (Literal == SYSCALL_LITERAL) {
 -        if (Is64BitMode) [[unlikely]] {
@@ -2791,7 +2886,7 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
            LogMan::Msg::EFmt("[Unsupported] Trying to execute 32-bit syscall from a 64-bit process.");
            UnhandledOp(Op);
            return;
-@@ -4845,6 +4962,17 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
+@@ -4946,6 +5065,17 @@ void OpDispatchBuilder::INTOp(OpcodeArgs) {
        }
      }
  
@@ -2810,10 +2905,10 @@ index 8dc605ca7adeb46d9a78c48026b0db89594f5d56..23c3ee633c185950797b74e67bf18fa0
      Reason.Signal = Core::FAULT_SIGSEGV;
      // GP is raised when task-gate isn't setup to be valid
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 71766e01005e140b7fc73732c1b26d0761c75510..67db0c3073103299404a25bca2800c6ce1126a73 100644
+index 4477c7266c85e92cd7377b374b0fcbb7f8a44bfa..b285d2914b3fd8db4413569e579a655f63835b39 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -343,6 +343,10 @@ public:
+@@ -348,6 +348,10 @@ public:
    void BeginFunction(uint64_t RIP, const fextl::vector<FEXCore::Frontend::Decoder::DecodedBlocks>* Blocks, uint32_t NumInstructions,
                       bool Is64BitMode, bool MonoBackpatcherBlock);
    void Finalize();
@@ -2824,7 +2919,118 @@ index 71766e01005e140b7fc73732c1b26d0761c75510..67db0c3073103299404a25bca2800c6c
  
    // Dispatch builder functions
  #define OpcodeArgs [[maybe_unused]] FEXCore::X86Tables::DecodedOp Op
-@@ -2621,13 +2625,47 @@ private:
+@@ -1195,7 +1199,12 @@ public:
+     _StoreContext(Size, Class, Value, Offset);
+   }
+ 
+-  void FlushRegisterCache(bool SRAOnly = false, bool MMXOnly = false) {
++  enum class RegisterCacheFlush { All, SRAOnly, MMXOnly, WriteThrough };
++
++  void FlushRegisterCache(RegisterCacheFlush Mode = RegisterCacheFlush::All) {
++    const bool SRAOnly = Mode == RegisterCacheFlush::SRAOnly;
++    const bool MMXOnly = Mode == RegisterCacheFlush::MMXOnly;
++    const bool WriteThrough = Mode == RegisterCacheFlush::WriteThrough;
+     // At block boundaries, fix up the carry flag.
+     if (!SRAOnly) {
+       RectifyCarryInvert(CFInvertedABI);
+@@ -1226,23 +1235,14 @@ public:
+     // Write backwards. This is a heuristic to improve coalescing, since we
+     // often copy from (low) fixed GPRs to (high) PF/AF for celebrity
+     // instructions like "add rax, 1". This hack will go away with clauses.
+-    uint64_t Bits = RegCache.Written;
+-
+-    // We have an SRA only mode that exists as a hack to make register caching
+-    // less aggressive. We should get rid of this once RA can take it.
+-    uint64_t Mask = ~0ULL;
+-
+-    if (SRAOnly) {
+-      const uint64_t GPRMask = ((1ull << (AFIndex - GPR0Index + 1)) - 1) << GPR0Index;
+-      const uint64_t FPRMask = ((1ull << (FPR15Index - FPR0Index + 1)) - 1) << FPR0Index;
+-
+-      Mask &= (GPRMask | FPRMask);
+-      Bits &= Mask;
+-    }
+-
+-    if (MMXOnly) {
+-      Mask &= ((1ull << (MM7Index - MM0Index + 1)) - 1) << MM0Index;
+-      Bits &= Mask;
++    constexpr uint64_t GPRMask = ((1ull << (AFIndex - GPR0Index + 1)) - 1) << GPR0Index;
++    constexpr uint64_t FPRMask = ((1ull << (FPR15Index - FPR0Index + 1)) - 1) << FPR0Index;
++    constexpr uint64_t SRAMask = GPRMask | FPRMask;
++    constexpr uint64_t MMXMask = ((1ull << (MM7Index - MM0Index + 1)) - 1) << MM0Index;
++    const uint64_t Mask = SRAOnly ? SRAMask : MMXOnly ? MMXMask : ~0ULL;
++    uint64_t Bits = RegCache.Written & Mask;
++    if (WriteThrough) {
++      Bits &= ~RegCache.WrittenBack;
+     }
+ 
+     while (Bits != 0) {
+@@ -1293,9 +1293,17 @@ public:
+       Bits &= ~(1ull << Index);
+     }
+ 
++    // Keep the context complete at instruction boundaries while retaining
++    // the non-static registers' SSA values. Static registers still flush to
++    // give the allocator the same coalescing opportunities as SRA-only mode.
++    const uint64_t Drop = WriteThrough ? SRAMask : Mask;
++    if (WriteThrough) {
++      RegCache.WrittenBack |= RegCache.Written & ~SRAMask;
++    }
+     RegCache.Written &= ~Mask;
+-    RegCache.Cached &= ~Mask;
+-    RegCache.Partial &= ~Mask;
++    RegCache.Cached &= ~Drop;
++    RegCache.Partial &= ~Drop;
++    RegCache.WrittenBack &= ~Drop;
+   }
+ 
+   IR::OpSize GetGPROpSize() const {
+@@ -2043,6 +2051,8 @@ private:
+   struct {
+     uint64_t Cached;
+     uint64_t Written;
++    // Slots where the current cached SSA value has already been stored.
++    uint64_t WrittenBack;
+ 
+     // Indicates that Value contains only the lower 64-bit of the full 80-bit
+     // register. Used for MMX/x87 optimization.
+@@ -2067,6 +2077,8 @@ private:
+     uint64_t Bit = (1ull << (uint64_t)Index);
+     RegCache.Cached &= ~Bit;
+     RegCache.Written &= ~Bit;
++    RegCache.Partial &= ~Bit;
++    RegCache.WrittenBack &= ~Bit;
+     RegCache.LastDef[Index] = nullptr;
+   }
+ 
+@@ -2085,6 +2097,7 @@ private:
+       }
+ 
+       RegCache.Value[Index] = Full;
++      RegCache.WrittenBack &= ~Bit;
+     }
+ 
+     if (!(RegCache.Cached & Bit)) {
+@@ -2180,6 +2193,9 @@ private:
+ 
+     uint64_t Bit = (1ull << (uint64_t)Index);
+ 
++    if ((RegCache.WrittenBack & Bit) && RegCache.Value[Index] != Value) {
++      RegCache.WrittenBack &= ~Bit;
++    }
+     RegCache.Value[Index] = Value;
+     RegCache.Cached |= Bit;
+     RegCache.Written |= Bit;
+@@ -2548,7 +2564,7 @@ private:
+     LOGMAN_THROW_A_FMT(MMXState == MMXState_MMX, "Expected state to be MMX");
+     // The opcode dispatcher register cache is used for MMX, but the x87 pass register cache is used for x87, spill to
+     // context to ensure coherence.
+-    FlushRegisterCache(false, true);
++    FlushRegisterCache(RegisterCacheFlush::MMXOnly);
+     // We explicitly initialize to x87 state in StartNewBlock.
+     // So if we ever change this to do something else, we need to
+     // make sure that we consider if we need to explicitly set it there.
+@@ -2717,13 +2733,47 @@ private:
      return _StoreMemPairAutoTSO(RegClass::FPR, Size, A, Value1, Value2, Align);
    }
  
@@ -2873,7 +3079,7 @@ index 71766e01005e140b7fc73732c1b26d0761c75510..67db0c3073103299404a25bca2800c6c
      Ref SP = _RMWHandle(LoadGPRRegister(X86State::REG_RSP));
      Ref Value = _AllocateGPR(false);
  
-@@ -2647,7 +2685,7 @@ private:
+@@ -2743,7 +2793,7 @@ private:
  
    void Push(IR::OpSize Size, Ref Value) {
      auto OldSP = LoadGPRRegister(X86State::REG_RSP);
@@ -3088,21 +3294,22 @@ index f205097a1e0edddf9b889fc185ed2ec25571c6eb..ad03d5745507109a1ff8bfb9ffcc55a7
  }
  } // namespace FEXCore::IR
 diff --git a/FEXCore/Source/Utils/Allocator.cpp b/FEXCore/Source/Utils/Allocator.cpp
-index 18495ce6e0be66b9582b3ddac28bf32108143e8c..ecd27404fd9f4218fa564c1cfd800cfb36f09bff 100644
+index 519622326ea05b1840e70a6b03c285256781da61..293924dfa63a2bc537a92790379b019a6c5f4d0e 100644
 --- a/FEXCore/Source/Utils/Allocator.cpp
 +++ b/FEXCore/Source/Utils/Allocator.cpp
-@@ -23,8 +23,10 @@
- #include <fcntl.h>
+@@ -24,9 +24,11 @@
  #ifndef _WIN32
  #include <sys/mman.h>
+ #include <sys/resource.h>
 +#ifndef __APPLE__
  #include <sys/user.h>
+ #include <unistd.h>
  #endif
 +#endif
  
  namespace fextl::pmr {
  static fextl::pmr::default_resource FEXDefaultResource;
-@@ -34,6 +36,36 @@ std::pmr::memory_resource* get_default_resource() {
+@@ -36,6 +38,36 @@ std::pmr::memory_resource* get_default_resource() {
  } // namespace fextl::pmr
  
  namespace FEXCore::Allocator {
@@ -3170,10 +3377,10 @@ index 8aa448e2e68de002ba7e57da6888fcd024c79e39..693374099f2da4b8883b70fa0d2f3f64
     * @brief Executes the supplied thread context on the current thread until a return is requested
     */
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 80514bfdcddfe70b09d08b2961d68540f7e27ed6..ba14e41aaec27aa97d91f0c456272c237f091466 100644
+index c1cb5f03c8e51616662aad5c05e0a697575bf526..1c418be21d6e74abdb6ad912cee57f2f1fefa663 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -334,6 +334,72 @@ struct FallbackABIInfo {
+@@ -364,6 +364,72 @@ struct FallbackABIInfo {
    uint64_t Func;
  };
  
@@ -3246,9 +3453,9 @@ index 80514bfdcddfe70b09d08b2961d68540f7e27ed6..ba14e41aaec27aa97d91f0c456272c23
  struct JITPointers {
  
    // Process specific
-@@ -356,6 +422,18 @@ struct JITPointers {
-   // Handles returning/calling ARM64EC code from the JIT, expects the target PC in TMP3
-   uint64_t ExitFunctionEC {};
+@@ -390,6 +456,23 @@ struct JITPointers {
+   uint64_t SynchronousExceptionHandler {};
+   /**  @} */
  
 +  // Embedding host: guest memory is translated by the host's software TLB.
 +  // EmbedderExit spills static registers and returns from the dispatch;
@@ -3257,6 +3464,11 @@ index 80514bfdcddfe70b09d08b2961d68540f7e27ed6..ba14e41aaec27aa97d91f0c456272c23
 +  uint64_t EmbedderExitNoSpill {};
 +  // Shared TLB-miss stub: x0 = guest address, x1 = access info, x2 = resume PC.
 +  uint64_t EmbedderTLBMiss {};
++  // Checked long divides called only by the embedded backend.
++  uint64_t LUDIV {};
++  uint64_t LDIV {};
++  uint64_t LUDIVHandler {};
++  uint64_t LDIVHandler {};
 +  // uintptr_t (*)(CpuStateFrame*, uint64_t Address, uint64_t Info): host address or 0 after recording a fault.
 +  uint64_t EmbedderTLBMissHelper {};
 +  // uint64_t (*)(CpuStateFrame*, const EmbedderStringOp*): 0 on success, else the state is spilled and the fault recorded.
@@ -3265,7 +3477,7 @@ index 80514bfdcddfe70b09d08b2961d68540f7e27ed6..ba14e41aaec27aa97d91f0c456272c23
    FallbackABIInfo FallbackHandlerPointers[FallbackHandlerIndex::OPINDEX_MAX];
    uint64_t NamedVectorConstantPointers[FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX];
    uint64_t IndexedNamedVectorConstantPointers[FEXCore::IR::IndexNamedVectorConstant::INDEXED_NAMED_VECTOR_MAX];
-@@ -435,6 +513,42 @@ struct CpuStateFrame {
+@@ -470,6 +553,42 @@ struct CpuStateFrame {
    uint32_t SuspendDoorbell {};
  #endif
  
@@ -3323,7 +3535,7 @@ index 0ba0218e31cc6e95cc13174fd334d0a1f8de7570..0af77a40a0a1487bd4d800818e4032b7
  
  class SyscallHandler;
 diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
-index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db9a012299 100644
+index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..d527361579ea0c55124049b7b7f3fdde0246f728 100644
 --- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
 +++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
 @@ -8,6 +8,8 @@
@@ -3335,7 +3547,7 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
  #else
  #include <malloc.h>
  #endif
-@@ -130,11 +132,65 @@ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size
+@@ -130,11 +132,66 @@ FEX_DEFAULT_VISIBILITY extern void VirtualName(const char* Name, void* Ptr, size
  
  // All commit parameters are ignored here, they are unnecessary as Linux supports overcommit
  
@@ -3384,8 +3596,9 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
 +    if (!Hooks.Allocate) {
 +      ERROR_AND_DIE_FMT("FEXCore needs executable memory, but its embedder installed no hooks");
 +    }
-+    void* Ptr = Hooks.Allocate(Size);
-+    return Ptr ? Ptr : MAP_FAILED;
++    // The host's allocator answers nullptr when it cannot serve the request, which MAP_FAILED, a truthy
++    // pointer, would hide from a caller that tests for it.
++    return Hooks.Allocate(Size);
 +  }
 +#endif
    return FEXCore::Allocator::mmap(nullptr, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -3395,13 +3608,13 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
 +#ifdef __APPLE__
 +  if (Execute) {
 +    // The embedder's allocator places executable memory, never FEXCore.
-+    return Base == nullptr ? VirtualAlloc(Size, true, Commit) : MAP_FAILED;
++    return Base == nullptr ? VirtualAlloc(Size, true, Commit) : nullptr;
 +  }
 +#endif
    return FEXCore::Allocator::mmap(Base, Size, PROT_READ | PROT_WRITE | (Execute ? PROT_EXEC : 0), MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
  }
  
-@@ -142,7 +198,24 @@ inline void VirtualFree(void* Ptr, size_t Size) {
+@@ -142,7 +199,24 @@ inline void VirtualFree(void* Ptr, size_t Size) {
    FEXCore::Allocator::munmap(Ptr, Size);
  }
  inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
@@ -3426,7 +3639,7 @@ index 3d88d07e0fba2794b62f989a9080ed6b0c83f447..50a210e15f7a5436da6970ce786431db
  }
  inline bool VirtualProtect(void* Ptr, size_t Size, ProtectOptions options) {
    int prot {PROT_NONE};
-@@ -172,6 +245,15 @@ inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control)
+@@ -172,6 +246,15 @@ inline void VirtualTHPControl(const void* Ptr, size_t Size, THPControl Control)
  
  #endif
  

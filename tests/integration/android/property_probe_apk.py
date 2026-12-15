@@ -35,20 +35,32 @@ RESULT_FILE = "files/result"
 def manifest_tree() -> binary_xml.Element:
     """A debuggable application with the INTERNET permission and one exported receiver that has no
     intent filter."""
-    return binary_xml.Element("manifest", (("package", PACKAGE), ("versionCode", 1)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", binary_xml.MIN_SDK),
-                                        ("targetSdkVersion", binary_xml.TARGET_SDK))),
-        # An application without it has no network group, so its interface listing fails: the probe
-        # holds what the applications that matter hold.
-        binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),
-        binary_xml.Element("application", (("label", "Property Probe"), ("debuggable", True)), (
-            binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),
-        )),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", PACKAGE), ("versionCode", 1)),
+        (
+            binary_xml.Element(
+                "uses-sdk",
+                (
+                    ("minSdkVersion", binary_xml.MIN_SDK),
+                    ("targetSdkVersion", binary_xml.TARGET_SDK),
+                ),
+            ),
+            # An application without it has no network group, so its interface listing fails: the probe
+            # holds what the applications that matter hold.
+            binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),
+            binary_xml.Element(
+                "application",
+                (("label", "Property Probe"), ("debuggable", True)),
+                (binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),),
+            ),
+        ),
+    )
 
 
-def build_apk(destination: pathlib.Path, control: str, key: str,
-              workdir: pathlib.Path | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path, control: str, key: str, workdir: pathlib.Path | None = None
+) -> pathlib.Path:
     """The signed package at `destination`: the property names the receiver's script reads are
     `control` and `key`."""
     dex = property_probe_dex.build_dex(PACKAGE, control, key)

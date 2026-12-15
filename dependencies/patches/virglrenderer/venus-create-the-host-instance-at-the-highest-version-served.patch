@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 17:17:25 +0900
+Subject: [PATCH] venus: create the host instance at the highest version served
+
+The renderer created the host instance at the version the guest
+application asked for, with 1.1 as the floor, and gated the host's core
+command table by that version. The guest does not hold an application to
+its instance version: Venus lets it enable the features of a newer core
+version the device supports and sends their commands. An application
+that creates a 1.1 instance, enables synchronization2 through the 1.3
+feature structure and calls vkQueueSubmit2 reached a command the table
+held as missing, which ends the context.
+
+The host instance is now created at the highest version the renderer
+serves, or at the application's when that is higher; a host library
+whose instance version is below 1.1 is still refused. The host
+library's own instance version is no bound, because a driver may report
+an instance version below the version of its devices. The physical
+device's version, capped at the same maximum, still bounds the command
+table, so a command the device does not implement stays missing.
+
+Nothing becomes reachable that a guest asking for the highest version
+does not already reach: such a guest gets the same host instance and the
+same table today. The versions and properties a guest reads do not
+depend on the created instance: vkEnumerateInstanceVersion answers from
+the host library and the physical device reports its own capped version.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/venus/vkr_instance.c | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/src/venus/vkr_instance.c b/src/venus/vkr_instance.c
+index c6c7ff10ce16eb6c6ca183e0c6262d93a4d34126..6a2aa1155f68d3e36372f4233b10798f54bbdb5c 100644
+--- a/src/venus/vkr_instance.c
++++ b/src/venus/vkr_instance.c
+@@ -218,15 +218,26 @@ vkr_dispatch_vkCreateInstance(struct vn_dispatch_context *dispatch,
+    create_info->enabledExtensionCount = ext_count;
+    create_info->ppEnabledExtensionNames = ext_names;
+ 
+-   /* patch apiVersion */
++   /* patch apiVersion
++    *
++    * The host instance runs at the highest version the renderer serves, or at
++    * the application's when that is higher. The host driver and the renderer
++    * gate core commands by this version, bounded by the physical device's own
++    * version, while the guest lets an application enable core features beyond
++    * the instance version it created and sends their commands. The host
++    * library's instance version is no bound: a driver may report an instance
++    * version below its devices'. The versions and properties the guest reads
++    * do not follow this version.
++    */
++   const uint32_t host_api_version = VKR_MAX_API_VERSION;
+    VkApplicationInfo app_info = {
+       .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+-      .apiVersion = VK_API_VERSION_1_1,
++      .apiVersion = host_api_version,
+    };
+    if (create_info->pApplicationInfo) {
+       app_info = *create_info->pApplicationInfo;
+-      if (app_info.apiVersion < VK_API_VERSION_1_1)
+-         app_info.apiVersion = VK_API_VERSION_1_1;
++      if (app_info.apiVersion < host_api_version)
++         app_info.apiVersion = host_api_version;
+    }
+    create_info->pApplicationInfo = &app_info;
+ 

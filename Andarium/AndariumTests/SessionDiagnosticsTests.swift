@@ -65,6 +65,17 @@ struct SessionDiagnosticsTests {
             """, memory: "memory at 1794114294 footprint 3221225472 peak 3489660928 available 1073741824")
     }
 
+    /// A layout 9 record, with every slot between the memory slot and the
+    /// graphics one blank.
+    private func layout9Record(graphics: String, state: String) -> String {
+        func padded(_ text: String, to size: Int) -> String {
+            text + String(repeating: " ", count: size - 1 - text.utf8.count) + "\n"
+        }
+        return padded("uml-session 9\nmemory at 1794114410 footprint 2147483648 peak 2415919104\n", to: 8192)
+            + [4096, 512, 256, 1024].map { padded("", to: $0) }.joined()
+            + padded(graphics, to: 16384) + state
+    }
+
     private func write(_ text: String, to url: URL) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -104,6 +115,45 @@ struct SessionDiagnosticsTests {
             #expect(names.contains("andarium/session-earlier-run.txt") == retired, "retired \(retired)")
             #expect(names.contains("andarium/session-current.txt"))
         }
+    }
+
+    @Test func aBugReportSaysWhereTheGraphicsSideWaitedInBothSessions() async throws {
+        let (model, driver) = model()
+        let directory = try diagnostics()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func slot(stalls: Int) -> String {
+            "graphics waits of this session, which began at 2026-11-08T06:25:00Z, last written at 2026-11-08T06:26:00Z\n"
+                + "Seconds below are counted from the guest's start.\n"
+                + "stalls: \(stalls), service calls of 1 s or longer: 0\n"
+        }
+        let session = directory.appendingPathComponent("session.txt")
+        try write(
+            layout9Record(
+                graphics: slot(stalls: 1),
+                state: "state ended\nend guest-panic\nstatus 6\npid 4242\nstarted 1794114290\nended 1794114295\n"),
+            to: session)
+        model.adoptDiagnostics(in: directory, containers: [], endedOutOfForeground: false)
+        try write(
+            layout9Record(
+                graphics: slot(stalls: 0),
+                state: "state running\nend running\nstatus 0\npid 4343\nstarted 1794114400\n"),
+            to: session)
+
+        model.phase = .running(.normal)
+        let android = String(repeating: "== dumpstate: 2026-11-08 10:10:10\n", count: 500)
+        let file = try TestZip.staged(entries: ["bugreport-test.txt": Data(android.utf8)])
+        driver.bugReport = { _ in file }
+        let report = try await model.bugReportWork()({ _ in })
+        let entries = try TestZip.entries(of: report)
+        // Android's own entry is untouched.
+        #expect(entries.first?.data == Data(android.utf8))
+        let entry = try #require(entries.first { $0.name == "andarium/graphics.txt" })
+        let words = String(decoding: entry.data, as: UTF8.self)
+        let sessions = words.components(separatedBy: "== The current session (process 4343) ==")
+        #expect(sessions.count == 2)
+        #expect(sessions.first?.contains("== The previous session (process 4242) ==") == true)
+        #expect(sessions.first?.contains("stalls: 1, service calls") == true)
+        #expect(sessions.last?.contains("stalls: 0, service calls") == true)
     }
 
     @Test func aBugReportCarriesTheRecordsAndReportsWithoutTheContainer() async throws {

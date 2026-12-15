@@ -31,6 +31,7 @@ contract is the driver-removal paragraph of kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -110,10 +111,8 @@ def mconsole(directory: pathlib.Path, command: str) -> str:
             reply.unlink(missing_ok=True)
     error, _, length = struct.unpack_from("<III", answer)
     if error:
-        raise RuntimeError(
-            f"mconsole {command} failed: {answer[12:12 + length]!r}"
-        )
-    return answer[12:12 + length].decode(errors="replace")
+        raise RuntimeError(f"mconsole {command} failed: {answer[12 : 12 + length]!r}")
+    return answer[12 : 12 + length].decode(errors="replace")
 
 
 def fifo(key: str) -> str:
@@ -150,9 +149,7 @@ def find_devices(guest: Guest, keys: tuple[str, ...]):
     nodes = dict(re.findall(r"^NODE (\S+) (/dev/video\d+)$", listing, re.M))
     virtio = {
         int(device, 16): name
-        for name, device in re.findall(
-            r"^VIRTIO (\S+) (0x[0-9a-fA-F]+)$", listing, re.M
-        )
+        for name, device in re.findall(r"^VIRTIO (\S+) (0x[0-9a-fA-F]+)$", listing, re.M)
     }
     found = {}
     for key in keys:
@@ -173,16 +170,10 @@ def start_load(guest: Guest, found: dict) -> None:
     has gone."""
     per_device = max(1, OPENERS // len(found))
     for key, (node, _) in found.items():
+        guest.check_command(f"rm -f {stop_file(key)} {fifo(key)}; mkfifo {fifo(key)}", 30)
+        opener = f"while [ ! -e {stop_file(key)} ]; do ( exec 3<{node} ) 2>/dev/null; done"
         guest.check_command(
-            f"rm -f {stop_file(key)} {fifo(key)}; mkfifo {fifo(key)}", 30
-        )
-        opener = (
-            f"while [ ! -e {stop_file(key)} ]; do "
-            f"( exec 3<{node} ) 2>/dev/null; done"
-        )
-        guest.check_command(
-            " ".join(f"( {opener} ) >/dev/null 2>&1 &" for _ in range(per_device))
-            + " true",
+            " ".join(f"( {opener} ) >/dev/null 2>&1 &" for _ in range(per_device)) + " true",
             30,
         )
         guest.check_command(f"exec {DEVICES[key].descriptor}<{node}", 30)
@@ -190,9 +181,7 @@ def start_load(guest: Guest, found: dict) -> None:
             command = f"python3 {CLIENT} decoder {node} {PACKET} {fifo(key)}"
         else:
             command = f"python3 {CLIENT} encoder {node} {fifo(key)}"
-        guest.check_command(
-            f"{command} >{client_log(key)} 2>&1 & {client_job(key)}=$!", 30
-        )
+        guest.check_command(f"{command} >{client_log(key)} 2>&1 & {client_job(key)}=$!", 30)
     for key in found:
         output = guest.check_command(
             "for i in $(seq 1 300); do "
@@ -210,7 +199,7 @@ def require_clean(tail: str, arm: str) -> None:
     if failure is not None:
         raise RuntimeError(
             f"{arm}: the removal printed {failure[0]!r}:\n"
-            + tail[max(0, failure.start() - 2000):][:8000]
+            + tail[max(0, failure.start() - 2000) :][:8000]
         )
 
 
@@ -221,8 +210,7 @@ def require_exit(guest: Guest, arm: str, request: int) -> None:
     require_clean(tail, arm)
     if guest.return_code != 0:
         raise RuntimeError(
-            f"{arm}: the emulator exited with status {guest.return_code}:\n"
-            + tail[-4000:]
+            f"{arm}: the emulator exited with status {guest.return_code}:\n" + tail[-4000:]
         )
 
 
@@ -233,21 +221,16 @@ def unbind(guest: Guest, found: dict) -> None:
         node, device = found[key]
         guest.check_command(f"echo {device} > {DRIVER}/unbind", 60)
         require_clean(guest.output()[request:], f"unbind {key}")
-        guest.check_command(
-            f"touch {stop_file(key)}; python3 {CLIENT} --gone {node}", 30
-        )
+        guest.check_command(f"touch {stop_file(key)}; python3 {CLIENT} --gone {node}", 30)
         closed = guest.check_command(
-            f"echo go > {fifo(key)}; wait ${client_job(key)}; "
-            f"cat {client_log(key)}",
+            f"echo go > {fifo(key)}; wait ${client_job(key)}; cat {client_log(key)}",
             60,
         )
         expected = f"VIDEO_CLIENT_CLOSED dqbuf_errno={ENODEV}"
         if key == "encoder":
             expected += f" held_errno={ENODEV}"
         if expected not in closed:
-            raise RuntimeError(
-                f"unbind {key}: the client did not see ENODEV:\n{closed}"
-            )
+            raise RuntimeError(f"unbind {key}: the client did not see ENODEV:\n{closed}")
         guest.check_command(f"exec {DEVICES[key].descriptor}>&-", 30)
     guest.check_command("wait; echo alive", 60)
     require_clean(guest.output()[request:], "unbind")
@@ -270,26 +253,21 @@ def poweroff(guest: Guest) -> None:
     require_exit(guest, "poweroff", request)
 
 
-def run_arm(arguments: argparse.Namespace, arm: str,
-            private: pathlib.Path) -> None:
+def run_arm(arguments: argparse.Namespace, arm: str, private: pathlib.Path) -> None:
     keys = tuple(arguments.devices)
     payloads = {
         CLIENT: GuestFile(
-            (REPOSITORY / "tests/integration/kernel/video_teardown_probe.py")
-            .read_bytes(),
+            (REPOSITORY / "tests/integration/kernel/video_teardown_probe.py").read_bytes(),
             0o755,
         ),
-        PACKET: GuestFile(
-            (REPOSITORY / "tests/support/video/h264-baseline.bin").read_bytes()
-        ),
+        PACKET: GuestFile((REPOSITORY / "tests/support/video/h264-baseline.bin").read_bytes()),
     }
     with Guest(
         arguments.emulator,
         arguments.rootfs,
         "1G",
         "tmpfs",
-        (*(DEVICES[key].flag for key in keys), f"ncpus={VCPUS}",
-         "slab_debug=FZPU"),
+        (*(DEVICES[key].flag for key in keys), f"ncpus={VCPUS}", "slab_debug=FZPU"),
         init_shell=True,
         engine=arguments.engine,
         payloads=payloads,
@@ -311,19 +289,17 @@ def main() -> int:
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
+    parser.add_argument("--arm", action="append", choices=("unbind", "halt", "poweroff"))
     parser.add_argument(
-        "--arm", action="append", choices=("unbind", "halt", "poweroff")
-    )
-    parser.add_argument(
-        "--device", choices=("decoder", "encoder", "both"), default="both",
+        "--device",
+        choices=("decoder", "encoder", "both"),
+        default="both",
         help="the device to run with (default: both)",
     )
     arguments = parser.parse_args()
     arguments.emulator = arguments.emulator.resolve()
     arguments.rootfs = arguments.rootfs.resolve()
-    arguments.devices = (
-        tuple(DEVICES) if arguments.device == "both" else (arguments.device,)
-    )
+    arguments.devices = tuple(DEVICES) if arguments.device == "both" else (arguments.device,)
 
     # Short, so the management console's directory fits sun_path inside it.
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-video-"))

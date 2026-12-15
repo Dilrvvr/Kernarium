@@ -44,10 +44,7 @@ def arguments() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=(
-            repository
-            / "tests/unit/arm64/a64_instruction_decode_partitions.tsv"
-        ),
+        default=(repository / "tests/unit/arm64/a64_instruction_decode_partitions.tsv"),
     )
     add_bounded_generation_arguments(parser)
     return parser.parse_args()
@@ -67,9 +64,7 @@ def generate(root: Path) -> list[dict[str, str]]:
             )
     rows: list[dict[str, str]] = []
     for partition in partitions:
-        constraints = ";".join(
-            constraint.text() for constraint in partition.constraints
-        ) or "none"
+        constraints = ";".join(constraint.text() for constraint in partition.constraints) or "none"
         identity = "\0".join(
             (
                 partition.layer,
@@ -84,25 +79,23 @@ def generate(root: Path) -> list[dict[str, str]]:
         )
         rows.append(
             {
-                "partition_id": "decode-"
-                + hashlib.sha256(identity.encode()).hexdigest()[:20],
+                "partition_id": "decode-" + hashlib.sha256(identity.encode()).hexdigest()[:20],
                 "decode_layer": partition.layer,
                 "partition_kind": partition.kind,
                 "decode_class": partition.decode_class,
                 "partition_name": partition.name,
                 "architecture_file": partition.file,
-                "related_stable_ids": "+".join(sorted(
-                    stable_ids_by_file.get(partition.file, [])
-                    or stable_ids_by_class.get(partition.decode_class, set())
-                ))
+                "related_stable_ids": "+".join(
+                    sorted(
+                        stable_ids_by_file.get(partition.file, [])
+                        or stable_ids_by_class.get(partition.decode_class, set())
+                    )
+                )
                 or "none",
                 "architecture_mask": f"{partition.mask:08x}",
                 "architecture_value": f"{partition.value:08x}",
                 "architecture_constraints": constraints,
-                "feature_condition": ";".join(
-                    partition.feature_expressions
-                )
-                or "baseline",
+                "feature_condition": ";".join(partition.feature_expressions) or "baseline",
                 "architecture_oracle": SOURCE_ORACLE,
             }
         )
@@ -119,9 +112,7 @@ def generate(root: Path) -> list[dict[str, str]]:
 
 def main() -> int:
     options = arguments()
-    publication = OneShotPublication.prepare(
-        [options.output], [options.architecture_archive]
-    )
+    publication = OneShotPublication.prepare([options.output], [options.architecture_archive])
     with workspace_from_options(
         options,
         source_root=Path(__file__).resolve().parents[3],

@@ -45,15 +45,12 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(f"test_fex_asm_campaign.py: {message}")
 
 
-def config_expecting_rax(
-    value: int, environment: tuple[tuple[bytes, bytes], ...] = ()
-) -> bytes:
+def config_expecting_rax(value: int, environment: tuple[tuple[bytes, bytes], ...] = ()) -> bytes:
     record = bytearray(CONFIG_HEADER_SIZE)
     struct.pack_into("<I", record, CONFIG_MODE, LONG_MODE)
     struct.pack_into("<II", record, CONFIG_REGISTERS, len(record), 1)
     record += struct.pack("<IQQ", 1, RAX_KEY, value)
-    struct.pack_into("<II", record, CONFIG_ENVIRONMENT, len(record),
-                     len(environment))
+    struct.pack_into("<II", record, CONFIG_ENVIRONMENT, len(record), len(environment))
     for key, setting in environment:
         record += key + b"\0" + setting + b"\0"
     return bytes(record)
@@ -98,30 +95,25 @@ def write_corpus(
 
 def load_campaign(path: pathlib.Path):
     specification = importlib.util.spec_from_file_location("run_asm_corpus", path)
-    require(specification is not None and specification.loader is not None,
-            f"cannot load {path}")
+    require(specification is not None and specification.loader is not None, f"cannot load {path}")
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     return module
 
 
 def check_parser(campaign) -> None:
-    line = ("status=passed\t{test}retired=2\taddress=0x10005\t"
-            "opcode=f4\tdetail=reached HLT with expected state\n")
+    line = (
+        "status=passed\t{test}retired=2\taddress=0x10005\t"
+        "opcode=f4\tdetail=reached HLT with expected state\n"
+    )
     parsed = campaign.parse_runner_output(line.format(test=""), "/a.bin")
     require(parsed["status"] == "passed", "a line without a test field failed")
-    parsed = campaign.parse_runner_output(
-        line.format(test="test=/a.bin\t"), "/a.bin")
-    require(parsed["status"] == "passed",
-            f"the runner's test field was rejected: {parsed}")
-    parsed = campaign.parse_runner_output(
-        line.format(test="test=/b.bin\t"), "/a.bin")
-    require(parsed["status"] == "runner_error",
-            "a result naming another test was accepted")
-    parsed = campaign.parse_runner_output(
-        line.format(test="extra=1\t"), "/a.bin")
-    require(parsed["status"] == "runner_error",
-            "a result with an unknown field was accepted")
+    parsed = campaign.parse_runner_output(line.format(test="test=/a.bin\t"), "/a.bin")
+    require(parsed["status"] == "passed", f"the runner's test field was rejected: {parsed}")
+    parsed = campaign.parse_runner_output(line.format(test="test=/b.bin\t"), "/a.bin")
+    require(parsed["status"] == "runner_error", "a result naming another test was accepted")
+    parsed = campaign.parse_runner_output(line.format(test="extra=1\t"), "/a.bin")
+    require(parsed["status"] == "runner_error", "a result with an unknown field was accepted")
 
 
 def run_campaign(
@@ -134,10 +126,19 @@ def run_campaign(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
-            sys.executable, "-B", str(campaign),
-            str(runner), str(root), str(report_path),
-            "--jobs", "2", "--timeout", "30",
-            "--contradicted", str(record), *extra,
+            sys.executable,
+            "-B",
+            str(campaign),
+            str(runner),
+            str(root),
+            str(report_path),
+            "--jobs",
+            "2",
+            "--timeout",
+            "30",
+            "--contradicted",
+            str(record),
+            *extra,
         ],
         check=False,
         stdin=subprocess.DEVNULL,
@@ -149,6 +150,68 @@ def run_campaign(
 
 
 RECORD_HEADER = "mode\ttest\texpectation\tevidence\n"
+
+
+def check_contract_classifications(arguments, scratch: pathlib.Path) -> None:
+    root = scratch / "contracts"
+    policy = scratch / "empty.tsv"
+    report = scratch / "contracts.json"
+    policy.write_text(RECORD_HEADER)
+    write_corpus(
+        root,
+        {
+            "fip": (
+                UD2,
+                config_expecting_rax(
+                    0,
+                    (
+                        (b"FEX_JITFEATURES", b"enablex87fip"),
+                        (b"FEX_X87REDUCEDPRECISION", b"1"),
+                    ),
+                ),
+            ),
+            "serialize": (bytes.fromhex("0f01e8"), config_expecting_rax(0)),
+            "avx_ne_convert": (bytes.fromhex("c4e27a72c1"), config_expecting_rax(0)),
+            "unclassified": (UD2, config_expecting_rax(0)),
+        },
+        frozenset(),
+    )
+    metadata_path = root / "corpus.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["tests"][1]["host_features"] = ["SERIALIZE"]
+    metadata["tests"][2]["host_features"] = ["AVX_NE_CONVERT"]
+    metadata_path.write_text(json.dumps(metadata))
+    completed = run_campaign(arguments.campaign, arguments.runner, root, report, policy)
+    require(completed.returncode == 1, "classifications changed campaign success")
+    result = json.loads(report.read_text())
+    expected = [
+        {"kind": "requested configuration not supported", "reason": "FEX_JITFEATURES=enablex87fip"},
+        {"kind": "feature-model mismatch", "reason": "SERIALIZE"},
+        {"kind": "feature-model mismatch", "reason": "AVX_NE_CONVERT"},
+        None,
+    ]
+    require(
+        [row.get("classification") for row in result["results"]] == expected,
+        f"wrong contract classifications: {result['results']}",
+    )
+    require(
+        all(row["status"] == "illegal_instruction" for row in result["results"])
+        and result["status_counts"] == {"illegal_instruction": 4}
+        and result["policy"]["status_counts"] == result["status_counts"]
+        and not result["policy"]["set_aside"],
+        "classification changed an execution result or the pass-rate policy",
+    )
+    require(
+        result["classification_counts"]
+        == {
+            "feature-model mismatch": 2,
+            "requested configuration not supported": 1,
+        },
+        "the classification summary lost a row",
+    )
+    print(
+        "FEX campaign classified unsupported requests and features without changing raw or policy counts"
+    )
 
 
 def main() -> int:
@@ -188,69 +251,91 @@ def main() -> int:
         report_path = pathlib.Path(scratch) / "report.json"
         record = pathlib.Path(scratch) / "contradicted.tsv"
         record.write_text(
-            "# fixture\n" + RECORD_HEADER
+            "# fixture\n"
+            + RECORD_HEADER
             + "x86-64\tTest_contradicted.asm\tFEX expects 42\tthe fixture\n"
             + "i386\tTest_32Bit_elsewhere.asm\tanother mode\tthe fixture\n"
         )
         write_corpus(root, cases, frozenset({"known"}))
-        completed = run_campaign(arguments.campaign, arguments.runner, root,
-                                 report_path, record)
-        require(completed.returncode == 1,
-                f"campaign exited {completed.returncode}: "
-                f"{completed.stdout}{completed.stderr}")
+        completed = run_campaign(arguments.campaign, arguments.runner, root, report_path, record)
+        require(
+            completed.returncode == 1,
+            f"campaign exited {completed.returncode}: {completed.stdout}{completed.stderr}",
+        )
         report = json.loads(report_path.read_text())
 
         # Under the policy only set-aside tests fail, so the campaign passes.
         filtered_path = pathlib.Path(scratch) / "filtered.json"
         filtered = run_campaign(
-            arguments.campaign, arguments.runner, root, filtered_path, record,
-            "--filter", r"^Test_(pass|known|contradicted)\.asm$")
-        require(filtered.returncode == 0,
-                f"policy-only failures failed the campaign: "
-                f"{filtered.stdout}{filtered.stderr}")
+            arguments.campaign,
+            arguments.runner,
+            root,
+            filtered_path,
+            record,
+            "--filter",
+            r"^Test_(pass|known|contradicted)\.asm$",
+        )
+        require(
+            filtered.returncode == 0,
+            f"policy-only failures failed the campaign: {filtered.stdout}{filtered.stderr}",
+        )
         filtered_report = json.loads(filtered_path.read_text())
 
         stale = pathlib.Path(scratch) / "stale.tsv"
-        stale.write_text(
-            RECORD_HEADER + "x86-64\tTest_missing.asm\tgone\tthe fixture\n")
-        rejected = run_campaign(arguments.campaign, arguments.runner, root,
-                                pathlib.Path(scratch) / "stale.json", stale)
-        require(rejected.returncode != 0
-                and "names no x86-64 test" in rejected.stderr,
-                f"a record row naming no test was accepted: {rejected.stderr}")
-    require(report["applicable_count"] == 6 and report["passed_count"] == 3,
-            f"campaign counted {report['passed_count']} of "
-            f"{report['applicable_count']}")
+        stale.write_text(RECORD_HEADER + "x86-64\tTest_missing.asm\tgone\tthe fixture\n")
+        rejected = run_campaign(
+            arguments.campaign, arguments.runner, root, pathlib.Path(scratch) / "stale.json", stale
+        )
+        require(
+            rejected.returncode != 0 and "names no x86-64 test" in rejected.stderr,
+            f"a record row naming no test was accepted: {rejected.stderr}",
+        )
+        check_contract_classifications(arguments, pathlib.Path(scratch))
+    require(
+        report["applicable_count"] == 6 and report["passed_count"] == 3,
+        f"campaign counted {report['passed_count']} of {report['applicable_count']}",
+    )
     policy = report["policy"]
-    require(policy["applicable_count"] == 4 and policy["passed_count"] == 2,
-            f"the policy counted {policy['passed_count']} of "
-            f"{policy['applicable_count']}")
+    require(
+        policy["applicable_count"] == 4 and policy["passed_count"] == 2,
+        f"the policy counted {policy['passed_count']} of {policy['applicable_count']}",
+    )
     set_aside = {entry["test"]: entry["status"] for entry in policy["set_aside"]}
-    require(set_aside == {"Test_known.asm": "result_mismatch",
-                          "Test_contradicted.asm": "passed"},
-            f"the policy set aside {set_aside}")
-    require(policy["passing_set_aside_count"] == 1,
-            "the policy did not count the set-aside test matching FEX")
+    require(
+        set_aside == {"Test_known.asm": "result_mismatch", "Test_contradicted.asm": "passed"},
+        f"the policy set aside {set_aside}",
+    )
+    require(
+        policy["passing_set_aside_count"] == 1,
+        "the policy did not count the set-aside test matching FEX",
+    )
     filtered_policy = filtered_report["policy"]
-    require(filtered_report["passed_count"] == 2
-            and filtered_report["applicable_count"] == 3
-            and filtered_policy["passed_count"] == 1
-            and filtered_policy["applicable_count"] == 1,
-            f"the filtered campaign counted {filtered_report['passed_count']}"
-            f"/{filtered_report['applicable_count']} raw and "
-            f"{filtered_policy['passed_count']}/"
-            f"{filtered_policy['applicable_count']} under the policy")
-    require(report["x87_reduced_precision_dropped_count"] == 1,
-            "campaign did not count the dropped reduced-precision request")
+    require(
+        filtered_report["passed_count"] == 2
+        and filtered_report["applicable_count"] == 3
+        and filtered_policy["passed_count"] == 1
+        and filtered_policy["applicable_count"] == 1,
+        f"the filtered campaign counted {filtered_report['passed_count']}"
+        f"/{filtered_report['applicable_count']} raw and "
+        f"{filtered_policy['passed_count']}/"
+        f"{filtered_policy['applicable_count']} under the policy",
+    )
+    require(
+        report["x87_reduced_precision_dropped_count"] == 1,
+        "campaign did not count the dropped reduced-precision request",
+    )
     results = {result["test"]: result for result in report["results"]}
     for test, (status, detail) in expected.items():
         result = results[test]
-        require((result["status"], result["detail"]) == (status, detail),
-                f"{test}: {result['status']} ({result['detail']}), "
-                f"expected {status} ({detail})")
+        require(
+            (result["status"], result["detail"]) == (status, detail),
+            f"{test}: {result['status']} ({result['detail']}), expected {status} ({detail})",
+        )
     check_parser(load_campaign(arguments.campaign))
-    print("FEX campaign reported the runner's pass, mismatch, illegal and "
-          "full-precision results, raw and under the policy")
+    print(
+        "FEX campaign reported the runner's pass, mismatch, illegal and "
+        "full-precision results, raw and under the policy"
+    )
     return 0
 
 

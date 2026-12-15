@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 13 Nov 2026 07:29:03 +0900
+Date: Thu, 3 Dec 2026 21:17:55 +0900
 Subject: [PATCH] u_threaded_context: upload an image directly if staging is
  refused
 
@@ -10,17 +10,15 @@ without checking that the driver made it. A driver that had no memory
 for it left a NULL that the next call dereferenced, which the host's
 process does not survive. The image now goes to the driver directly
 when there is no staging buffer, as it does when it is not staged.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/auxiliary/util/u_threaded_context.c | 12 +++++++++---
  1 file changed, 9 insertions(+), 3 deletions(-)
 
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index ba3695800eb2a6e70396330b240237b1f499da95..ba1764b25b6df0bebfb3caebcfb65ef6115f3f8e 100644
+index 46d0db8123fbaa51a076d2d1b66fa86d2e5134dc..d11132b3e08ada741552525bf32a4f96eb92b158 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -3340,14 +3340,20 @@ tc_texture_subdata(struct pipe_context *_pipe,
+@@ -3779,14 +3779,20 @@ tc_texture_subdata(struct pipe_context *_pipe,
                          tc->options.is_resource_busy &&
                          !tc->options.is_resource_busy(tc->pipe->screen, tres->latest, usage | unsync_usage);
  

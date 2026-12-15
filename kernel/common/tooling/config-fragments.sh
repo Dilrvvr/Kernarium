@@ -13,8 +13,7 @@
 # every step here checks its own result.
 
 # uml_kernel_config_compose SOURCE_DIR CONFIG BASE [FRAGMENT...]
-uml_kernel_config_compose()
-{
+uml_kernel_config_compose() {
 	uml_config_source=$1
 	uml_config_file=$2
 	shift 2
@@ -22,7 +21,7 @@ uml_kernel_config_compose()
 		printf '%s\n' "no kernel config fragments to compose" >&2
 		return 1
 	}
-	for uml_config_fragment do
+	for uml_config_fragment; do
 		[ -f "$uml_config_fragment" ] || {
 			printf '%s\n' "missing kernel config fragment: $uml_config_fragment" >&2
 			return 1
@@ -30,7 +29,7 @@ uml_kernel_config_compose()
 	done
 	cp -- "$1" "$uml_config_file" || return 1
 	shift
-	for uml_config_fragment do
+	for uml_config_fragment; do
 		uml_kernel_config_apply || return 1
 	done
 }
@@ -39,8 +38,7 @@ uml_kernel_config_compose()
 # sets a decimal or string value, or disables a symbol; nothing else is
 # accepted. --keep-case keeps scripts/config from upper-casing symbols such as
 # FONT_8x16.
-uml_kernel_config_apply()
-{
+uml_kernel_config_apply() {
 	while IFS= read -r uml_config_line; do
 		uml_config_symbol=${uml_config_line%%=*}
 		uml_config_symbol=${uml_config_symbol#CONFIG_}
@@ -61,7 +59,7 @@ uml_kernel_config_apply()
 			;;
 		CONFIG_*=*)
 			case "$uml_config_value" in
-			''|*[!0-9]*) set -- ;;
+			'' | *[!0-9]*) set -- ;;
 			*) set -- --set-val "$uml_config_symbol" "$uml_config_value" ;;
 			esac
 			;;
@@ -69,7 +67,7 @@ uml_kernel_config_apply()
 			uml_config_symbol=${uml_config_line#\# CONFIG_}
 			set -- -d "${uml_config_symbol% is not set}"
 			;;
-		\#*|'')
+		\#* | '')
 			continue
 			;;
 		*)
@@ -82,7 +80,7 @@ uml_kernel_config_apply()
 		}
 		"$uml_config_source/scripts/config" --file "$uml_config_file" \
 			--keep-case "$@" || return 1
-	done < "$uml_config_fragment"
+	done <"$uml_config_fragment"
 }
 
 # uml_kernel_config_verify CONFIG FRAGMENT...
@@ -95,8 +93,7 @@ uml_kernel_config_apply()
 # way, and the guest lost every namespace while the fragment still claimed two
 # of them. Compare what was asked for against what the resolved configuration
 # actually holds. The last fragment that names a symbol owns its value.
-uml_kernel_config_verify()
-{
+uml_kernel_config_verify() {
 	uml_config_file=$1
 	shift
 	uml_config_mismatches=$(awk -v config="$uml_config_file" '

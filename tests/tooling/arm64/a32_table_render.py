@@ -87,7 +87,9 @@ def _build(rows, indexes, trees: Trees, used_bits: frozenset[int]) -> int:
     if len(indexes) > LEAF_ROWS:
         best = None
         candidate_bits = {
-            bit for index in indexes for bit in range(32)
+            bit
+            for index in indexes
+            for bit in range(32)
             if rows[index].mask >> bit & 1 and bit not in used_bits
         }
         for bit in sorted(candidate_bits):
@@ -145,9 +147,7 @@ def _enum_declarations() -> list[str]:
     lines = []
     for name in ENUM_ORDER:
         values = codegen.ENUM_VALUES[name]
-        items = ", ".join(
-            codegen.sanitize(value[len(name) + 1:]) for value in values
-        )
+        items = ", ".join(codegen.sanitize(value[len(name) + 1 :]) for value in values)
         lines.append(f"enum class {name} : std::uint8_t {{ {items} }};")
     return lines
 
@@ -331,8 +331,11 @@ def _cache(model: tm.Model) -> dict:
                 constraints.extend(row.constraints)
             placements.append((first, len(row.constraints)))
         cache = {
-            "trees": trees, "rows": rows, "spans": spans,
-            "constraints": constraints, "placements": placements,
+            "trees": trees,
+            "rows": rows,
+            "spans": spans,
+            "constraints": constraints,
+            "placements": placements,
         }
         model._render_cache = cache
     return cache
@@ -356,7 +359,7 @@ def model_constraints(model):
 def _wrap(values: list[str], per_line: int, indent: str = "\t") -> list[str]:
     lines = []
     for start in range(0, len(values), per_line):
-        lines.append(indent + ", ".join(values[start:start + per_line]) + ",")
+        lines.append(indent + ", ".join(values[start : start + per_line]) + ",")
     return lines
 
 
@@ -373,20 +376,17 @@ def render_tables(model: tm.Model, witnesses: dict[str, int]) -> str:
         "",
     ]
     for position, name in enumerate(policy.FEATURE_ORDER):
-        lines.append(
-            f"static_assert(static_cast<unsigned>(Feature::{name}) == {position});"
-        )
+        lines.append(f"static_assert(static_cast<unsigned>(Feature::{name}) == {position});")
     for level, name in enumerate(("base", "simd", "complete")):
-        lines.append(
-            f"static_assert(static_cast<unsigned>(Level::{name}) == {level});"
-        )
+        lines.append(f"static_assert(static_cast<unsigned>(Level::{name}) == {level});")
     lines += ["", "const FormInfo kForms[kFormCount] = {"]
     for form in model.forms:
         encoding = form.encoding
         mnemonic = encoding.mnemonic if encoding is not None else ""
         feature = (
             str(policy.FEATURE_ORDER.index(form.feature))
-            if form.feature is not None else "kNoFeature"
+            if form.feature is not None
+            else "kNoFeature"
         )
         traits = " | ".join(f"trait::{t}" for t in sorted(form.traits)) or "0"
         should_mask = encoding.should_mask if encoding is not None else 0
@@ -456,12 +456,8 @@ def render_operands(model: tm.Model) -> str:
     ]
     for program in model.programs:
         translation = program.translation
-        lines.append(
-            f"/* {program.first_form} */"
-        )
-        lines.append(
-            f"Outcome program_{program.index}([[maybe_unused]] std::uint32_t word,"
-        )
+        lines.append(f"/* {program.first_form} */")
+        lines.append(f"Outcome program_{program.index}([[maybe_unused]] std::uint32_t word,")
         lines.append(
             "\t[[maybe_unused]] const Context &ctx, [[maybe_unused]] Operands &out) noexcept"
         )
@@ -471,8 +467,7 @@ def render_operands(model: tm.Model) -> str:
             field = fields[name]
             mask = (1 << field.width) - 1
             lines.append(
-                f"\tconst std::uint64_t f_{name} = (word >> {field.low}) & "
-                f"UINT64_C(0x{mask:x});"
+                f"\tconst std::uint64_t f_{name} = (word >> {field.low}) & UINT64_C(0x{mask:x});"
             )
         lines += translation.body
         lines.append("\treturn Outcome::ok;")

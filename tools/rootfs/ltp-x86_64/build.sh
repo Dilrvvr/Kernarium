@@ -11,14 +11,12 @@ DEBIAN_SUITE=trixie
 LTP_TAG=20260529
 LTP_REPOSITORY=https://github.com/linux-test-project/ltp.git
 
-fail()
-{
+fail() {
 	printf '%s\n' "tools/rootfs/ltp-x86_64/build.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: tools/rootfs/ltp-x86_64/build.sh --work PATH --output PATH.erofs
 
@@ -32,8 +30,7 @@ EOF
 producer_parse_erofs_options "$@"
 producer_require_host x86_64 chroot debootstrap git mkfs.erofs mountpoint \
 	python3 sha256sum sort sudo
-unmount_root()
-{
+unmount_root() {
 	for mount_point in dev sys proc; do
 		if mountpoint -q "$root/$mount_point"; then
 			sudo umount -R "$root/$mount_point"
@@ -79,7 +76,7 @@ sudo chroot "$root" /bin/bash -euc '
 	make install
 '
 unmount_root
-[ "$(cat "$root/opt/ltp/Version")" = "$LTP_TAG" ] || \
+[ "$(cat "$root/opt/ltp/Version")" = "$LTP_TAG" ] ||
 	fail "installed LTP does not report version $LTP_TAG"
 sudo rm -rf -- "$root/usr/src/ltp"
 
@@ -88,7 +85,7 @@ package_audit=$(sudo chroot "$root" dpkg --audit)
 [ -z "$package_audit" ] || fail "dpkg --audit reported incomplete packages:
 $package_audit"
 sudo chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' |
-	sort > "$staging.packages.tsv"
+	sort >"$staging.packages.tsv"
 
 printf '%s\n' '==> Verifying that every ELF payload is x86-family'
 sudo python3 "$SCRIPT_DIR/../x86_64-desktop/verify-elf.py" \

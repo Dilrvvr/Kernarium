@@ -27,6 +27,7 @@ using word = unsigned long;
 
 #if defined(__x86_64__)
 constexpr long nr_write = 1;
+constexpr long nr_munmap = 11;
 constexpr long nr_rt_sigaction = 13;
 constexpr long nr_setitimer = 38;
 constexpr long nr_getpid = 39;
@@ -2233,6 +2234,216 @@ bool page_fault_protection()
 	return ok;
 }
 
+#if defined(__x86_64__)
+/* A locked read-modify-write whose operand runs off the end of its page, with
+ * either page absent, or present but read-only. x86 reports the access as a
+ * write, though the old value is read first, and the first page the operand
+ * cannot write: a page fault at the first byte of the second page when the
+ * first is writable, at the operand's own first byte when it is not, with U
+ * and W set, and P as well for a page that is there. Nothing is stored. Each
+ * case names the instruction, how many of its operand bytes lie on the first
+ * page, RAX, which a compare-exchange compares with the operand's low bytes
+ * (1), RCX, a value or a bit offset, and how far the base in RDI lies beyond
+ * the operand: a bit operation with a register offset works on the unit its
+ * offset selects, which need not be where its base is. */
+#define LOCKED_SPLIT_CASES(X)                                                  \
+	X(add, "lock addq %rcx, (%rdi)", "LOCK ADD", 4, 0, 2, 0)               \
+	X(add32, "lock addl %ecx, (%rdi)", "LOCK ADD (32-bit)", 2, 0, 2, 0)    \
+	X(add16, "lock addw %cx, (%rdi)", "LOCK ADD (16-bit)", 1, 0, 2, 0)     \
+	X(xadd, "lock xaddq %rcx, (%rdi)", "LOCK XADD", 4, 0, 2, 0)            \
+	X(xchg, "xchgq %rcx, (%rdi)", "XCHG", 4, 0, 2, 0)                      \
+	X(cmpxchg_equal, "lock cmpxchgq %rcx, (%rdi)",                         \
+	  "LOCK CMPXCHG (equal)", 4, 1, 2, 0)                                  \
+	X(cmpxchg_unequal, "lock cmpxchgq %rcx, (%rdi)",                       \
+	  "LOCK CMPXCHG (unequal)", 4, 0, 2, 0)                                \
+	X(cmpxchg8b, "lock cmpxchg8b (%rdi)", "LOCK CMPXCHG8B (unequal)", 4, 0, 2, 0) \
+	X(bts, "lock btsq %rcx, (%rdi)", "LOCK BTS", 4, 0, 2, 0)               \
+	X(btr, "lock btrq %rcx, (%rdi)", "LOCK BTR", 4, 0, 2, 0)               \
+	X(btc, "lock btcq %rcx, (%rdi)", "LOCK BTC", 4, 0, 2, 0)               \
+	X(bts_imm, "lock btsl $2, (%rdi)", "LOCK BTS (32-bit, immediate)", 2, 0, 2, 0) \
+	X(bts_back, "lock btsq %rcx, (%rdi)", "LOCK BTS (negative offset)",    \
+	  4, 0, -62, 8)                                                        \
+	X(btr_far, "lock btrq %rcx, (%rdi)", "LOCK BTR (far offset)",          \
+	  4, 0, 32706, -4088)                                                  \
+	X(btc_back32, "lock btcl %ecx, (%rdi)", "LOCK BTC (32-bit, negative offset)", \
+	  2, 0, -30, 4)                                                        \
+	X(bts_far16, "lock btsw %cx, (%rdi)", "LOCK BTS (16-bit, far offset)", \
+	  1, 0, 32754, -4094)
+
+/* RBX, which CMPXCHG8B takes, is the caller's: it is saved around the case. */
+#define EMIT_LOCKED_SPLIT(name, instruction, description, reach, rax, rcx, shift) \
+	extern "C" void locked_split_##name(word);                             \
+	extern "C" char locked_split_##name##_insn[], locked_split_##name##_end[]; \
+	__asm__(".text\n"                                                      \
+		".global locked_split_" #name "\n"                             \
+		".global locked_split_" #name "_insn\n"                        \
+		".global locked_split_" #name "_end\n"                         \
+		"locked_split_" #name ":\n"                                    \
+		"	push %rbx\n"                                           \
+		"	mov $" #rcx ", %rcx\n"                                 \
+		"	mov $" #rax ", %eax\n"                                 \
+		"	xor %edx, %edx\n"                                      \
+		"locked_split_" #name "_insn:\n"                               \
+		"	" instruction "\n"                                     \
+		"locked_split_" #name "_end:\n"                                \
+		"	pop %rbx\n"                                            \
+		"	ret\n");
+LOCKED_SPLIT_CASES(EMIT_LOCKED_SPLIT)
+#undef EMIT_LOCKED_SPLIT
+
+constexpr word locked_split_page_size = 4096;
+/* Two arrays of two pages: the first serves the cases whose lower page is
+ * present, the second those whose lower page is absent, which cannot come
+ * back. */
+alignas(locked_split_page_size)
+volatile unsigned char locked_split_pages[2 * locked_split_page_size];
+alignas(locked_split_page_size)
+volatile unsigned char locked_split_lost_pages[2 * locked_split_page_size];
+void (*locked_split_work)(word);
+word locked_split_operand;
+
+void run_locked_split_instruction()
+{
+	locked_split_work(locked_split_operand);
+}
+
+/* What a page of the operand is. */
+enum class LockedSplitPage { writable, read_only, absent };
+
+struct LockedSplitCase {
+	void (*work)(word);
+	const char *instruction;
+	const char *end;
+	const char *description;
+	word reach;
+	long shift;
+};
+
+/* Runs every case with the two pages across `pages`' boundary as given. The
+ * operand's first bytes are checked to be unchanged where its page is there to
+ * read. x86 checks a split operand's pages in address order, so the lower
+ * page's refusal is the one that is reported, at the operand's first byte; the
+ * upper page's is reported at its first byte. Either way the access is a
+ * write, with U and W set in the error code, and P as well for a page that is
+ * present. */
+bool locked_split_state(const LockedSplitCase *cases, unsigned count,
+			volatile unsigned char *pages, LockedSplitPage lower,
+			LockedSplitPage upper, const char *state)
+{
+	const word boundary =
+		reinterpret_cast<word>(pages) + locked_split_page_size;
+	bool ok = true;
+	for (unsigned index = 0; index < count; ++index) {
+		const LockedSplitCase &one = cases[index];
+		locked_split_work = one.work;
+		locked_split_operand = boundary - one.reach + one.shift;
+		if (lower == LockedSplitPage::writable)
+			pages[locked_split_page_size - 4] = 1;
+		const bool lower_refused = lower != LockedSplitPage::writable;
+		const LockedSplitPage refused = lower_refused ? lower : upper;
+		const word address =
+			lower_refused ? boundary - one.reach : boundary;
+		const bool present = refused == LockedSplitPage::read_only;
+		const bool delivered = delivers(one.description,
+			run_locked_split_instruction, address_of(one.end),
+			{sigsegv, present ? 2 /* SEGV_ACCERR */ : segv_maperr,
+			 address, address_of(one.instruction), 14, true,
+			 present ? 7U : 6U});
+		const bool unchanged = lower == LockedSplitPage::absent ||
+			expect("operand's first bytes",
+			       *reinterpret_cast<volatile unsigned *>(
+				       pages + locked_split_page_size - 4), 1);
+		const bool passed = delivered && unchanged;
+		put(passed ? "PASS " : "FAIL ");
+		put(one.description);
+		put(state);
+		put(" addr=");
+		put_hex(observed[observed_address]);
+		put(" err=");
+		put_hex(observed[observed_error]);
+		put("\n");
+		ok &= passed;
+	}
+	return ok;
+}
+
+bool locked_split_page_faults()
+{
+#define LOCKED_SPLIT_ENTRY(name, instruction, description, reach, rax, rcx, shift) \
+	{locked_split_##name, locked_split_##name##_insn,                       \
+	 locked_split_##name##_end, description, reach, shift},
+	const LockedSplitCase cases[] = {LOCKED_SPLIT_CASES(LOCKED_SPLIT_ENTRY)};
+#undef LOCKED_SPLIT_ENTRY
+#undef LOCKED_SPLIT_CASES
+	constexpr unsigned count = sizeof(cases) / sizeof(cases[0]);
+
+	const word first = reinterpret_cast<word>(locked_split_pages) +
+			   locked_split_page_size;
+	const word lost = reinterpret_cast<word>(locked_split_lost_pages) +
+			  locked_split_page_size;
+	// Populate every page, so that only the permission or the mapping of
+	// one can fault.
+	locked_split_pages[locked_split_page_size - 4] = 1;
+	locked_split_pages[locked_split_page_size] = 0;
+	locked_split_lost_pages[locked_split_page_size - 4] = 1;
+	locked_split_lost_pages[locked_split_page_size] = 0;
+	if (!install_fault_handlers() ||
+	    raw_syscall(nr_mprotect_protection, first, locked_split_page_size,
+			1 /* PROT_READ */) != 0 ||
+	    raw_syscall(nr_mprotect_protection, lost, locked_split_page_size,
+			1 /* PROT_READ */) != 0) {
+		put("  locked split fault setup failed\n");
+		return false;
+	}
+
+	using Page = LockedSplitPage;
+	bool ok = true;
+	// A writable lower page, then a read-only one, over a read-only upper
+	// page; the upper page goes, and the lower one returns to writable.
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::writable,
+				 Page::read_only, " read-only");
+	if (raw_syscall(nr_mprotect_protection,
+			reinterpret_cast<word>(locked_split_pages),
+			locked_split_page_size, 1 /* PROT_READ */) != 0) {
+		put("  locked split fault mprotect failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::read_only,
+				 Page::read_only, " both read-only");
+	if (raw_syscall(nr_munmap, first, locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::read_only,
+				 Page::absent, " lower read-only, upper absent");
+	if (raw_syscall(nr_mprotect_protection,
+			reinterpret_cast<word>(locked_split_pages),
+			locked_split_page_size, 3 /* PROT_READ | PROT_WRITE */) != 0) {
+		put("  locked split fault mprotect failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_pages, Page::writable,
+				 Page::absent, " absent");
+	// The lower page goes while the upper one is still read-only, then the
+	// upper one too.
+	if (raw_syscall(nr_munmap, reinterpret_cast<word>(locked_split_lost_pages),
+			locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_lost_pages,
+				 Page::absent, Page::read_only,
+				 " lower absent, upper read-only");
+	if (raw_syscall(nr_munmap, lost, locked_split_page_size) != 0) {
+		put("  locked split fault munmap failed\n");
+		return false;
+	}
+	ok &= locked_split_state(cases, count, locked_split_lost_pages,
+				 Page::absent, Page::absent, " both absent");
+	return ok;
+}
+#endif
+
 extern "C" void probe_int_1();
 extern "C" char probe_int_1_end[];
 extern "C" void probe_int_2();
@@ -2616,7 +2827,6 @@ extern "C" void probe_maskmovq_zero(unsigned char *address);
 extern "C" char probe_maskmovq_zero_insn[];
 extern "C" char probe_maskmovq_zero_end[];
 
-constexpr long nr_munmap = 11;
 constexpr word page_bytes = 4096;
 
 alignas(32) word mask_state[16];
@@ -5689,6 +5899,8 @@ int run_all(const char *self, const char *i386_probe)
 	       in_child(self, "page-fault-protection"));
 	report("i386 a page fault sets P for a protection violation",
 	       in_child(i386_probe, "page-fault-protection"));
+	report("x86-64 split locked operands raise write page faults",
+	       in_child(self, "locked-split-page-faults"));
 	report("x86-64 tracer reads and writes the debug registers",
 	       in_child(self, "tracer-debug"));
 	report("i386 tracer reads and writes the debug registers",
@@ -5821,6 +6033,8 @@ extern "C" int probe_main(word *stack)
 		if (equal(mode, "address-wrap"))
 			return addresses_wrap() ? 0 : 1;
 #else
+		if (equal(mode, "locked-split-page-faults"))
+			return locked_split_page_faults() ? 0 : 1;
 		if (equal(mode, "noncanonical"))
 			return noncanonical_faults() ? 0 : 1;
 		if (equal(mode, "divide-error"))

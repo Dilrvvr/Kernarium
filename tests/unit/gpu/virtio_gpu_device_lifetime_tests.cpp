@@ -5,6 +5,7 @@
 #include "fence_deadline.hpp"
 #include "gpu_test_support.hpp"
 #include "platform/frame_figures.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "virtio_gpu_device.hpp"
 #include "virtio_gpu_device_testing.hpp"
 
@@ -21,6 +22,7 @@
 #include <optional>
 #include <source_location>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/event.h>
 #include <sys/mman.h>
@@ -147,6 +149,14 @@ public:
         ++memoryRefusalCount;
     }
 
+    void log(std::string_view line) noexcept override
+    {
+        try {
+            logLines.emplace_back(line);
+        } catch (...) {
+        }
+    }
+
     void clear() noexcept override
     {
         std::fill(framebuffer.begin(), framebuffer.end(), 0);
@@ -164,7 +174,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t rectangleWidth,
-        std::uint32_t rectangleHeight) override
+        std::uint32_t rectangleHeight,
+        const FrameDescription&) override
     {
         failIfRequested(Operation::display_update);
         lastDisplaySourceWidth = sourceWidth;
@@ -732,6 +743,7 @@ public:
     unsigned guestSessionResetCount {};
     bool guestScanoutActive {};
     std::uint32_t memoryRefusalCount {};
+    std::vector<std::string> logLines;
     std::uint32_t lastTextureResource {};
     std::uint32_t lastUnmappedResource {};
     std::uint32_t lastBlobScanoutWidth {};
@@ -1602,6 +1614,106 @@ void refusedBlobIsAnsweredAsOutOfMemory()
     require(dependencies.resources.contains(create.resourceId));
     require(dependencies.memoryRefusalCount == 1,
         "a blob that was created was counted as a refusal");
+}
+
+/* Every refused blob creation says why in one line of the device's log, and
+ * after the first sixteen only at powers of two, so that a guest cannot fill
+ * the log. A blob that is created says nothing. */
+void refusedBlobsAreLoggedWithTheirReason()
+{
+    FakeGpuDependencies dependencies;
+    VirtioGpuDevice device {dependencies, noGuestReads, noGuestMappings};
+    const auto context = createContext(0x931, protocol::venusCapsetId);
+    requireOk(device, requestBytes(context));
+
+    auto create = newRequest<protocol::GpuResourceCreateBlob>(
+        GpuCommand::resourceCreateBlob);
+    create.header.contextId = context.header.contextId;
+    create.resourceId = 0x932;
+    create.memory = protocol::blobMemoryHost3d;
+    create.flags = protocol::blobFlagMappable;
+    create.blobId = 5;
+    create.size = protocol::hostVisibleSharedMemoryAlignment;
+
+    std::size_t refusals = 0;
+    const auto refused = [&](std::vector<std::uint8_t> request,
+                             protocol::GpuResponse answer,
+                             const std::string& reason,
+                             std::uint32_t contextId,
+                             std::uint32_t resourceId) {
+        const auto logged = dependencies.logLines.size();
+        requireResponse(device, request, answer);
+        ++refusals;
+        require(dependencies.logLines.size() == logged + 1,
+            "a refused blob did not log one line");
+        const bool described = resourceId != 0;
+        require(dependencies.logLines.back() ==
+                "Virtio-GPU: blob refused (" + reason + "): context " +
+                    std::to_string(contextId) + " resource " +
+                    std::to_string(resourceId) + " blob " +
+                    std::to_string(described ? create.blobId : 0U) +
+                    " size " +
+                    std::to_string(described ? create.size : 0U) +
+                    " flags 0x" + (described ? "1" : "0") + ", refusal " +
+                    std::to_string(refusals),
+            dependencies.logLines.back());
+    };
+    const auto bytes = [](const protocol::GpuResourceCreateBlob& command) {
+        const auto view = requestBytes(command);
+        return std::vector<std::uint8_t> {view.begin(), view.end()};
+    };
+
+    dependencies.rejectNext(FakeGpuDependencies::Operation::create_resource);
+    refused(bytes(create), protocol::GpuResponse::errorInvalidParameter,
+        "renderer, rc " + std::to_string(EIO), context.header.contextId,
+        create.resourceId);
+    dependencies.rejectNext(
+        FakeGpuDependencies::Operation::create_resource_refused);
+    refused(bytes(create), protocol::GpuResponse::errorOutOfMemory,
+        "renderer, rc " + std::to_string(-ENOMEM), context.header.contextId,
+        create.resourceId);
+
+    auto unknown = create;
+    unknown.header.contextId = 0x933;
+    refused(bytes(unknown), protocol::GpuResponse::errorInvalidContext,
+        "unknown context, rc 0", unknown.header.contextId,
+        unknown.resourceId);
+    auto longer = bytes(create);
+    longer.push_back(0);
+    refused(longer, protocol::GpuResponse::errorInvalidParameter,
+        "bad request size, rc 0", context.header.contextId,
+        create.resourceId);
+    auto shorter = bytes(create);
+    shorter.resize(sizeof(protocol::GpuControlHeader));
+    refused(shorter, protocol::GpuResponse::errorInvalidParameter,
+        "bad arguments, rc 0", context.header.contextId, 0);
+
+    const auto logged = dependencies.logLines.size();
+    requireOk(device, requestBytes(create));
+    require(dependencies.logLines.size() == logged,
+        "a created blob was logged");
+
+    /* The resource is now in use. Sixteen refusals are said each, then the
+     * 32nd and the 64th. */
+    while (refusals < 64) {
+        requireResponse(device, requestBytes(create),
+            protocol::GpuResponse::errorInvalidParameter);
+        ++refusals;
+    }
+    require(dependencies.logLines.size() == 18,
+        "the refused blobs were not limited to a few lines");
+    require(dependencies.logLines.back().ends_with(", refusal 64"),
+        dependencies.logLines.back());
+
+    /* A reset ends the guest session that spent the lines: the next session's
+     * refusals are said again from the first. */
+    device.reset();
+    const auto beforeRefusal = dependencies.logLines.size();
+    requireResponse(device, requestBytes(create),
+        protocol::GpuResponse::errorInvalidContext);
+    require(dependencies.logLines.size() == beforeRefusal + 1 &&
+            dependencies.logLines.back().ends_with(", refusal 1"),
+        "a refused blob after a reset was not logged");
 }
 
 /* The guest is given the file the renderer exports, and the host maps the
@@ -3857,6 +3969,94 @@ void aReusedContextIdStartsWithALiveRing()
     require(fences.orderingRelaxed());
 }
 
+std::uint64_t waitFiguresNow = 0;
+
+std::uint64_t waitFiguresClock() noexcept
+{
+    return waitFiguresNow;
+}
+
+/* What the graphics wait record hears of the held fences: the oldest one,
+ * since when and how often it was looked at, and each way one leaves. */
+void theWaitFiguresHearEachWayAFenceLeaves()
+{
+    using uml::platform::GraphicsRetirement;
+    waitFiguresNow = 1000;
+    uml::platform::GraphicsWaitFigures figures {&waitFiguresClock};
+    DeferredFences fences;
+    fences.publishTo(&figures);
+    auto now = DeferredFences::Clock::now();
+    bool signalled = false;
+    const auto status = [&signalled](const DeferredFence&) {
+        return signalled ? 0 : EBUSY;
+    };
+    const auto hold = [&](std::uint32_t contextId) {
+        protocol::GpuControlHeader header {};
+        header.type = static_cast<std::uint32_t>(GpuCommand::submit3d);
+        header.contextId = contextId;
+        fences.defer(contextId, header, {}, {.contextId = contextId}, now);
+    };
+    /* In the order signalled, relaxed, forced, context gone, gate closed. */
+    const auto left = [&figures](GraphicsRetirement reason) {
+        return figures.snapshot().fences.retirements[
+            static_cast<std::size_t>(reason)];
+    };
+    const auto require_left = [&left](std::uint64_t signalledFences,
+                                  std::uint64_t relaxed, std::uint64_t forced,
+                                  std::uint64_t contextGone,
+                                  std::uint64_t gateClosed) {
+        require(left(GraphicsRetirement::signalled) == signalledFences);
+        require(left(GraphicsRetirement::relaxed) == relaxed);
+        require(left(GraphicsRetirement::forced) == forced);
+        require(left(GraphicsRetirement::contextGone) == contextGone);
+        require(left(GraphicsRetirement::gateClosed) == gateClosed);
+    };
+
+    require(figures.snapshot().fences.pending == 0);
+    hold(21);
+    waitFiguresNow = 2000;
+    hold(22);
+    auto held = figures.snapshot().fences;
+    require(held.pending == 2 && held.sinceNs == 1000 &&
+        held.context == 21 && held.ring == 0 && held.polls == 0 &&
+        held.command == static_cast<std::uint32_t>(GpuCommand::submit3d));
+    fences.retire(now, status);
+    fences.retire(now, status);
+    require(figures.snapshot().fences.polls == 2);
+    require_left(0, 0, 0, 0, 0);
+
+    signalled = true;
+    fences.retire(now, status);
+    signalled = false;
+    require(figures.snapshot().fences.pending == 0);
+    require_left(2, 0, 0, 0, 0);
+
+    hold(23);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, status);
+    require_left(2, 1, 0, 0, 0);
+    require(figures.snapshot().fences.pending == 1);
+    now += DeferredFences::maximumFenceWait;
+    fences.retire(now, status);
+    require_left(2, 1, 1, 0, 0);
+    require(figures.snapshot().fences.pending == 0);
+
+    hold(24);
+    hold(25);
+    fences.forgetContext(24);
+    require_left(2, 1, 1, 1, 0);
+    require(figures.snapshot().fences.pending == 1 &&
+        figures.snapshot().fences.context == 25);
+    require(fences.completeAll() == 1);
+    require_left(2, 1, 1, 1, 1);
+    require(figures.snapshot().fences.pending == 0);
+
+    hold(26);
+    fences.clear();
+    require(figures.snapshot().fences.pending == 0);
+    require_left(2, 1, 1, 1, 1);
+}
+
 /* Completions wait for the transport to take them, so they share the
  * virtqueue's capacity with the commands still held. */
 void heldAndCompletedFencesShareTheQueueCapacity()
@@ -4352,6 +4552,7 @@ int main()
     contextCreateIsRetryableAfterEachAllocationFailure();
     blobCommandsAllocateBeforeCommitAndRetry();
     refusedBlobIsAnsweredAsOutOfMemory();
+    refusedBlobsAreLoggedWithTheirReason();
     blobMapRefusesAFileShorterThanItsCharge();
     blobMapRefusesAFileThatCoversOnlyTheRequestedBytes();
     rendererExecutionFailuresPreserveDeviceState();
@@ -4359,6 +4560,7 @@ int main()
     deferredFencesUseHostTimelineAndMergedRetirement();
     aDestroyedContextsHeldFencesComplete();
     aReusedContextIdStartsWithALiveRing();
+    theWaitFiguresHearEachWayAFenceLeaves();
     heldAndCompletedFencesShareTheQueueCapacity();
     theFencePollBacksOffAndTheWindowsFollowTheClock();
     theFencePollStartsOverWhenTheFencesMove();

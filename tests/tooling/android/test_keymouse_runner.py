@@ -41,8 +41,14 @@ BRIDGE = REPOSITORY / "darwin/emulator/src/hardware_input_bridge.hpp"
 VNC_INPUT = REPOSITORY / "darwin/device/input/vnc/vnc_input.cpp"
 
 
-def hub_device(number: int, name: str, product: int, configuration: str, layout: str = "",
-               character_map: str = "") -> str:
+def hub_device(
+    number: int,
+    name: str,
+    product: int,
+    configuration: str,
+    layout: str = "",
+    character_map: str = "",
+) -> str:
     return (
         f"    {number}: {name}\n"
         "      Classes: KEYBOARD | ALPHAKEY\n"
@@ -56,11 +62,13 @@ def hub_device(number: int, name: str, product: int, configuration: str, layout:
         f"      KeyLayoutFile: {layout}\n"
         f"      KeyCharacterMapFile: {character_map}\n"
         f"      ConfigurationFile: {configuration}\n"
-        "      VideoDevice: <none>\n")
+        "      VideoDevice: <none>\n"
+    )
 
 
-def reader_device(number: int, name: str, external: bool, sources: str, keyboard_type: int,
-                  mapper: str = "") -> str:
+def reader_device(
+    number: int, name: str, external: bool, sources: str, keyboard_type: int, mapper: str = ""
+) -> str:
     return (
         f"  Device {number}: {name}\n"
         f"    EventHub Devices: [ {number} ] \n"
@@ -72,7 +80,8 @@ def reader_device(number: int, name: str, external: bool, sources: str, keyboard
         f"    Sources: {sources}\n"
         f"    KeyboardType: {keyboard_type}\n"
         "    ControllerNum: 0\n"
-        f"{mapper}")
+        f"{mapper}"
+    )
 
 
 CURSOR_MAPPER = (
@@ -83,16 +92,29 @@ CURSOR_MAPPER = (
     "      HaveVWheel: true\n"
     "      ButtonState: 0x00000000\n"
     "      PointerCaptureLed: {led}\n"
-    "      Down: false\n")
+    "      Down: false\n"
+)
 
-SIDE_KEYS_HUB = hub_device(2, "Kernarium Keyboard", 0x0002, "<none>",
-                           "/vendor/usr/keylayout/Vendor_1af4_Product_0002.kl",
-                           "/system/usr/keychars/Generic.kcm")
-KEYBOARD_HUB = hub_device(5, "Kernarium Hardware Keyboard", 0x0003,
-                          "/vendor/usr/idc/Vendor_1af4_Product_0003.idc",
-                          "/system/usr/keylayout/Generic.kl", "/system/usr/keychars/Generic.kcm")
+SIDE_KEYS_HUB = hub_device(
+    2,
+    "Kernarium Keyboard",
+    0x0002,
+    "<none>",
+    "/vendor/usr/keylayout/Vendor_1af4_Product_0002.kl",
+    "/system/usr/keychars/Generic.kcm",
+)
+KEYBOARD_HUB = hub_device(
+    5,
+    "Kernarium Hardware Keyboard",
+    0x0003,
+    "/vendor/usr/idc/Vendor_1af4_Product_0003.idc",
+    "/system/usr/keylayout/Generic.kl",
+    "/system/usr/keychars/Generic.kcm",
+)
 MOUSE_HUB = hub_device(6, "Kernarium Mouse", 0x0004, "/vendor/usr/idc/Vendor_1af4_Product_0004.idc")
-POINTER_HUB = hub_device(7, "Kernarium Pointer", 0x0005, "/vendor/usr/idc/Vendor_1af4_Product_0005.idc")
+POINTER_HUB = hub_device(
+    7, "Kernarium Pointer", 0x0005, "/vendor/usr/idc/Vendor_1af4_Product_0005.idc"
+)
 SIDE_KEYS_READER = reader_device(2, "Kernarium Keyboard", False, "KEYBOARD", 1)
 
 
@@ -101,29 +123,33 @@ def dump(hub: list[str], reader: list[str]) -> str:
         "INPUT MANAGER (dumpsys input)\n\n"
         "Event Hub State:\n"
         "  BuiltInKeyboardId: -2\n"
-        "  Devices:\n"
-        + "".join(hub)
-        + "  Unattached video devices:\n    <none>\n\n"
+        "  Devices:\n" + "".join(hub) + "  Unattached video devices:\n    <none>\n\n"
         f"Input Reader State (Nums of device: {len(reader)}):\n"
         + "".join(reader)
         + "  NextTimeout: -9223372036854775808\n"
         "  Configuration:\n"
-        "    ExcludedDeviceNames: []\n")
+        "    ExcludedDeviceNames: []\n"
+    )
 
 
 def plugged_keyboard(led: str = "true") -> str:
     return dump(
         [SIDE_KEYS_HUB, KEYBOARD_HUB, MOUSE_HUB, POINTER_HUB],
-        [SIDE_KEYS_READER,
-         reader_device(5, "Kernarium Hardware Keyboard", True, "KEYBOARD", 2),
-         reader_device(6, "Kernarium Mouse", True, "MOUSE", 0, CURSOR_MAPPER.format(led=led)),
-         reader_device(7, "Kernarium Pointer", False, "MOUSE", 0)])
+        [
+            SIDE_KEYS_READER,
+            reader_device(5, "Kernarium Hardware Keyboard", True, "KEYBOARD", 2),
+            reader_device(6, "Kernarium Mouse", True, "MOUSE", 0, CURSOR_MAPPER.format(led=led)),
+            reader_device(7, "Kernarium Pointer", False, "MOUSE", 0),
+        ],
+    )
 
 
 class InputDumpTests(unittest.TestCase):
     def test_the_devices_read_by_name(self) -> None:
         parsed = runner.parse_input_dump(plugged_keyboard())
-        self.assertEqual(list(parsed.hub), [runner.SIDE_KEYS, runner.KEYBOARD, runner.MOUSE, runner.POINTER])
+        self.assertEqual(
+            list(parsed.hub), [runner.SIDE_KEYS, runner.KEYBOARD, runner.MOUSE, runner.POINTER]
+        )
         self.assertEqual(list(parsed.reader), list(parsed.hub))
         keyboard = parsed.hub[runner.KEYBOARD]
         self.assertEqual((keyboard.id, keyboard.vendor, keyboard.product), (5, 0x1AF4, 0x0003))
@@ -131,7 +157,9 @@ class InputDumpTests(unittest.TestCase):
         self.assertEqual(keyboard.configuration, "/vendor/usr/idc/Vendor_1af4_Product_0003.idc")
         self.assertEqual(keyboard.key_layout, "/system/usr/keylayout/Generic.kl")
         reader = parsed.reader[runner.KEYBOARD]
-        self.assertEqual((reader.external, reader.keyboard_type, reader.sources), (True, 2, "KEYBOARD"))
+        self.assertEqual(
+            (reader.external, reader.keyboard_type, reader.sources), (True, 2, "KEYBOARD")
+        )
         self.assertIsNone(reader.pointer_capture_led)
         self.assertEqual(parsed.reader[runner.MOUSE].pointer_capture_led, "true")
         self.assertIs(parsed.reader[runner.POINTER].external, False)
@@ -148,8 +176,15 @@ class InputDumpTests(unittest.TestCase):
         self.assertIn("is not an input device", runner.side_keys_problem(parsed))
 
     def test_a_built_in_keyboard_header_keeps_its_name(self) -> None:
-        text = dump([SIDE_KEYS_HUB.replace("2: Kernarium Keyboard", "2: Kernarium Keyboard (aka device 0 - built-in keyboard)")],
-                    [SIDE_KEYS_READER])
+        text = dump(
+            [
+                SIDE_KEYS_HUB.replace(
+                    "2: Kernarium Keyboard",
+                    "2: Kernarium Keyboard (aka device 0 - built-in keyboard)",
+                )
+            ],
+            [SIDE_KEYS_READER],
+        )
         self.assertEqual(list(runner.parse_input_dump(text).hub), [runner.SIDE_KEYS])
 
 
@@ -164,31 +199,45 @@ class VerdictTests(unittest.TestCase):
         parsed = runner.parse_input_dump(plugged_keyboard())
         self.assertIsNone(runner.keyboard_problem(parsed))
         self.assertIsNone(runner.mouse_problem(parsed))
-        self.assertEqual(runner.unplugged_problem(parsed),
-                         "still input devices: ['Kernarium Hardware Keyboard', 'Kernarium Mouse', 'Kernarium Pointer']")
+        self.assertEqual(
+            runner.unplugged_problem(parsed),
+            "still input devices: ['Kernarium Hardware Keyboard', 'Kernarium Mouse', 'Kernarium Pointer']",
+        )
 
     def test_an_internal_or_non_alphabetic_keyboard_is_refused(self) -> None:
         text = plugged_keyboard()
         internal = text.replace(
             "IsExternal: true\n    IsVirtualDevice: false\n    IsWaking: false\n    AssociatedDisplayPort: <none>\n"
-            "    Sources: KEYBOARD\n    KeyboardType: 2", "IsExternal: false\n    IsVirtualDevice: false\n"
-            "    IsWaking: false\n    AssociatedDisplayPort: <none>\n    Sources: KEYBOARD\n    KeyboardType: 2")
-        self.assertIn("IsExternal False", runner.keyboard_problem(runner.parse_input_dump(internal)))
-        plain = text.replace("Sources: KEYBOARD\n    KeyboardType: 2", "Sources: KEYBOARD\n    KeyboardType: 1")
-        self.assertIn("keyboard type 1, not 2", runner.keyboard_problem(runner.parse_input_dump(plain)))
+            "    Sources: KEYBOARD\n    KeyboardType: 2",
+            "IsExternal: false\n    IsVirtualDevice: false\n"
+            "    IsWaking: false\n    AssociatedDisplayPort: <none>\n    Sources: KEYBOARD\n    KeyboardType: 2",
+        )
+        self.assertIn(
+            "IsExternal False", runner.keyboard_problem(runner.parse_input_dump(internal))
+        )
+        plain = text.replace(
+            "Sources: KEYBOARD\n    KeyboardType: 2", "Sources: KEYBOARD\n    KeyboardType: 1"
+        )
+        self.assertIn(
+            "keyboard type 1, not 2", runner.keyboard_problem(runner.parse_input_dump(plain))
+        )
 
     def test_a_keyboard_without_the_product_configuration_is_refused(self) -> None:
         text = plugged_keyboard().replace("/vendor/usr/idc/Vendor_1af4_Product_0003.idc", "<none>")
-        self.assertIn("device configuration '<none>'", runner.keyboard_problem(runner.parse_input_dump(text)))
+        self.assertIn(
+            "device configuration '<none>'", runner.keyboard_problem(runner.parse_input_dump(text))
+        )
 
     def test_a_keyboard_on_a_vendor_layout_is_refused(self) -> None:
-        text = plugged_keyboard().replace("/system/usr/keylayout/Generic.kl",
-                                          "/vendor/usr/keylayout/Vendor_1af4_Product_0003.kl")
+        text = plugged_keyboard().replace(
+            "/system/usr/keylayout/Generic.kl", "/vendor/usr/keylayout/Vendor_1af4_Product_0003.kl"
+        )
         self.assertIn("key layout", runner.keyboard_problem(runner.parse_input_dump(text)))
 
     def test_a_side_keys_device_on_the_generic_layout_is_refused(self) -> None:
-        text = plugged_keyboard().replace("/vendor/usr/keylayout/Vendor_1af4_Product_0002.kl",
-                                          "/system/usr/keylayout/Generic.kl")
+        text = plugged_keyboard().replace(
+            "/vendor/usr/keylayout/Vendor_1af4_Product_0002.kl", "/system/usr/keylayout/Generic.kl"
+        )
         self.assertIn("key layout", runner.keyboard_problem(runner.parse_input_dump(text)))
 
     def test_a_pointer_that_is_external_is_refused(self) -> None:
@@ -202,10 +251,19 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("sources", runner.mouse_problem(parsed))
 
     def test_the_capture_led(self) -> None:
-        self.assertIsNone(runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("true")), "true"))
-        self.assertIsNone(runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("false")), "false"))
-        self.assertIn("not 'false'", runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("true")), "false"))
-        without = runner.parse_input_dump(plugged_keyboard().replace("      PointerCaptureLed: true\n", ""))
+        self.assertIsNone(
+            runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("true")), "true")
+        )
+        self.assertIsNone(
+            runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("false")), "false")
+        )
+        self.assertIn(
+            "not 'false'",
+            runner.capture_led_problem(runner.parse_input_dump(plugged_keyboard("true")), "false"),
+        )
+        without = runner.parse_input_dump(
+            plugged_keyboard().replace("      PointerCaptureLed: true\n", "")
+        )
         self.assertIn("no PointerCaptureLed line", runner.capture_led_problem(without, "true"))
         none = runner.parse_input_dump(plugged_keyboard("<none>"))
         self.assertIn("not 'true'", runner.capture_led_problem(none, "true"))
@@ -245,7 +303,9 @@ class ChoiceSurvivesABootTests(unittest.TestCase):
         with mock.patch.object(runner.time, "sleep", slept.append):
             runner.check_choice_survives_a_boot(guest, lambda: rebooted.append(True))
         self.assertEqual(rebooted, [True])
-        self.assertEqual(slept, [runner.SETTINGS_WRITE_SECONDS])  # the write is given its time before the reboot
+        self.assertEqual(
+            slept, [runner.SETTINGS_WRITE_SECONDS]
+        )  # the write is given its time before the reboot
         self.assertIn(f"cmd settings put secure {runner.KEYBOARD_SETTING} 1", guest.commands)
         self.assertEqual(guest.commands[-1], f"cmd settings put secure {runner.KEYBOARD_SETTING} 0")
 
@@ -260,8 +320,12 @@ class ChoiceSurvivesABootTests(unittest.TestCase):
     def test_a_script_that_ran_again_fails_even_with_the_choice_kept(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "ran again after a reboot"):
             runner.check_choice_survives_a_boot(
-                self.Guest("1", "I kernarium_keyboard_default: the on-screen keyboard setting is already the product's default (1)"),
-                lambda: None)
+                self.Guest(
+                    "1",
+                    "I kernarium_keyboard_default: the on-screen keyboard setting is already the product's default (1)",
+                ),
+                lambda: None,
+            )
 
 
 PROBE_LOG = """\
@@ -294,8 +358,9 @@ class ProbeLogTests(unittest.TestCase):
         self.assertEqual(self.events[5].integer("meta"), 0x41)
 
     def test_devices(self) -> None:
-        self.assertEqual(runner.devices_added(self.events),
-                         {runner.SIDE_KEYS: [1], runner.KEYBOARD: [9]})
+        self.assertEqual(
+            runner.devices_added(self.events), {runner.SIDE_KEYS: [1], runner.KEYBOARD: [9]}
+        )
         self.assertEqual(runner.devices_removed(self.events), {9})
 
     def test_keys(self) -> None:
@@ -310,8 +375,10 @@ class ProbeLogTests(unittest.TestCase):
         self.assertTrue(runner.near(hover, 430, 1203))
         self.assertFalse(runner.near(hover, 430, 1210))
         self.assertEqual(runner.pointer_events(self.events, "scroll")[0].number("vscroll"), -1.0)
-        self.assertEqual(runner.pointer_events(self.events, "touch", action="down")[0].integer("buttons"),
-                         runner.BUTTON_SECONDARY)
+        self.assertEqual(
+            runner.pointer_events(self.events, "touch", action="down")[0].integer("buttons"),
+            runner.BUTTON_SECONDARY,
+        )
 
     def test_relative_motion_reads_either_pair(self) -> None:
         captured = runner.pointer_events(self.events, "captured", action="move")[0]
@@ -321,20 +388,32 @@ class ProbeLogTests(unittest.TestCase):
         self.assertTrue(runner.relative_motion(only_position, 5, -3))
 
     def test_the_launchers_lines(self) -> None:
-        log = ("noise\nHardware keyboard: plugged\nHardware mouse: pointer capture on\n  Hardware indented\n"
-               "Hardware keyboard: registered by the guest\n")
-        self.assertEqual(runner.host_lines(log), [
-            "Hardware keyboard: plugged", "Hardware mouse: pointer capture on",
-            "Hardware keyboard: registered by the guest"])
+        log = (
+            "noise\nHardware keyboard: plugged\nHardware mouse: pointer capture on\n  Hardware indented\n"
+            "Hardware keyboard: registered by the guest\n"
+        )
+        self.assertEqual(
+            runner.host_lines(log),
+            [
+                "Hardware keyboard: plugged",
+                "Hardware mouse: pointer capture on",
+                "Hardware keyboard: registered by the guest",
+            ],
+        )
 
     def test_the_launchers_start_line_is_not_a_plug(self) -> None:
         # The line the launcher prints at start says the devices are offered "unplugged".
         launcher = (REPOSITORY / "darwin/app/macos/main.cpp").read_text()
         # The launcher's literal, which its source splits over two lines.
-        printed = [re.findall(r'"((?:[^"\\]|\\.)*)"', call) for call in
-                   re.findall(r'std::fputs\(((?:\s*"(?:[^"\\]|\\.)*")+)', launcher)]
-        starts = ["".join(parts).removesuffix("\\n") for parts in printed
-                  if "".join(parts).startswith("Hardware input:")]
+        printed = [
+            re.findall(r'"((?:[^"\\]|\\.)*)"', call)
+            for call in re.findall(r'std::fputs\(((?:\s*"(?:[^"\\]|\\.)*")+)', launcher)
+        ]
+        starts = [
+            "".join(parts).removesuffix("\\n")
+            for parts in printed
+            if "".join(parts).startswith("Hardware input:")
+        ]
         self.assertEqual(len(starts), 1)
         start = starts[0]
         self.assertEqual(start, "Hardware input: keyboard, mouse and pointer offered, unplugged")
@@ -345,8 +424,10 @@ class ProbeLogTests(unittest.TestCase):
         self.assertEqual(runner.plug_lines(runner.host_lines(log)), [])
         # What it prints for a plug is one, and only for the line as the runner waits for it.
         plugged = f"{log}Hardware keyboard: plugged\nHardware mouse: plugged\n"
-        self.assertEqual(runner.plug_lines(runner.host_lines(plugged)),
-                         [runner.HOST_KEYBOARD_PLUGGED, runner.HOST_MOUSE_PLUGGED])
+        self.assertEqual(
+            runner.plug_lines(runner.host_lines(plugged)),
+            [runner.HOST_KEYBOARD_PLUGGED, runner.HOST_MOUSE_PLUGGED],
+        )
         bridge = BRIDGE.read_text()
         for line in (runner.HOST_KEYBOARD_PLUGGED, runner.HOST_MOUSE_PLUGGED):
             self.assertIn(f'"{line}\\n"', bridge)
@@ -356,11 +437,17 @@ class WireTests(unittest.TestCase):
     def test_the_client_messages(self) -> None:
         self.assertEqual(runner.key_event(True, 0xFF0D), b"\x04\x01\x00\x00\x00\x00\xff\x0d")
         self.assertEqual(runner.key_event(False, ord("k")), b"\x04\x00\x00\x00\x00\x00\x00\x6b")
-        self.assertEqual(runner.pointer_event(runner.MASK_RIGHT | runner.MASK_WHEEL_UP, 0x0102, 0x0304),
-                         b"\x05\x0c\x01\x02\x03\x04")
-        self.assertEqual(runner.update_request(True, 1, 2, 3, 4), b"\x03\x01\x00\x01\x00\x02\x00\x03\x00\x04")
+        self.assertEqual(
+            runner.pointer_event(runner.MASK_RIGHT | runner.MASK_WHEEL_UP, 0x0102, 0x0304),
+            b"\x05\x0c\x01\x02\x03\x04",
+        )
+        self.assertEqual(
+            runner.update_request(True, 1, 2, 3, 4), b"\x03\x01\x00\x01\x00\x02\x00\x03\x00\x04"
+        )
 
-    def serve(self, banner: bytes, script: list[tuple[str, bytes]]) -> tuple[tuple[int, int, str] | None, bytes, Exception | None]:
+    def serve(
+        self, banner: bytes, script: list[tuple[str, bytes]]
+    ) -> tuple[tuple[int, int, str] | None, bytes, Exception | None]:
         """Runs the handshake against a scripted server; `script` lists what it expects and says next."""
         client, server = socket.socketpair()
         received = bytearray()
@@ -380,7 +467,9 @@ class WireTests(unittest.TestCase):
         result = None
         error = None
         try:
-            result = runner.handshake(lambda count: runner.read_exactly(client, count), client.sendall)
+            result = runner.handshake(
+                lambda count: runner.read_exactly(client, count), client.sendall
+            )
         except runner.RfbError as failure:
             error = failure
         client.close()
@@ -394,21 +483,24 @@ class WireTests(unittest.TestCase):
     def test_version_3_8(self) -> None:
         result, received, error = self.serve(
             b"RFB 003.008\n",
-            [("RFB 003.008\n", b"\x01\x01"), ("\x01", struct.pack(">I", 0)), ("\x01", self.INIT)])
+            [("RFB 003.008\n", b"\x01\x01"), ("\x01", struct.pack(">I", 0)), ("\x01", self.INIT)],
+        )
         self.assertIsNone(error)
         self.assertEqual(result, (1080, 2400, "Guest"))
         self.assertEqual(received, b"RFB 003.008\n\x01\x01")
 
     def test_version_3_7_has_no_security_result(self) -> None:
         result, received, error = self.serve(
-            b"RFB 003.007\n", [("RFB 003.007\n", b"\x01\x01"), ("\x01", b""), ("\x01", self.INIT)])
+            b"RFB 003.007\n", [("RFB 003.007\n", b"\x01\x01"), ("\x01", b""), ("\x01", self.INIT)]
+        )
         self.assertIsNone(error)
         self.assertEqual(result, (1080, 2400, "Guest"))
         self.assertEqual(received, b"RFB 003.007\n\x01\x01")
 
     def test_version_3_3_names_one_security_type(self) -> None:
         result, received, error = self.serve(
-            b"RFB 003.003\n", [("RFB 003.003\n", struct.pack(">I", 1)), ("\x01", self.INIT)])
+            b"RFB 003.003\n", [("RFB 003.003\n", struct.pack(">I", 1)), ("\x01", self.INIT)]
+        )
         self.assertIsNone(error)
         self.assertEqual(result, (1080, 2400, "Guest"))
         self.assertEqual(received, b"RFB 003.003\n\x01")
@@ -416,7 +508,8 @@ class WireTests(unittest.TestCase):
     def test_a_newer_server_is_answered_with_3_8(self) -> None:
         result, received, error = self.serve(
             b"RFB 004.001\n",
-            [("RFB 003.008\n", b"\x01\x01"), ("\x01", struct.pack(">I", 0)), ("\x01", self.INIT)])
+            [("RFB 003.008\n", b"\x01\x01"), ("\x01", struct.pack(">I", 0)), ("\x01", self.INIT)],
+        )
         self.assertIsNone(error)
         self.assertIsNotNone(result)
 
@@ -427,7 +520,11 @@ class WireTests(unittest.TestCase):
     def test_a_failed_security_result_carries_the_reason(self) -> None:
         _, _, error = self.serve(
             b"RFB 003.008\n",
-            [("RFB 003.008\n", b"\x01\x01"), ("\x01", struct.pack(">I", 1) + struct.pack(">I", 4) + b"nope")])
+            [
+                ("RFB 003.008\n", b"\x01\x01"),
+                ("\x01", struct.pack(">I", 1) + struct.pack(">I", 4) + b"nope"),
+            ],
+        )
         self.assertIn("nope", str(error))
 
     def test_something_that_is_not_a_server(self) -> None:
@@ -441,8 +538,14 @@ class KeyTableTests(unittest.TestCase):
     @staticmethod
     def launcher_codes() -> dict[int, int]:
         codes = {}
-        for symbol, code in re.findall(r"Key \{(0x[0-9a-fA-F]+|'(?:\\.|.)'), (\d+)\}", VNC_INPUT.read_text()):
-            value = ord(symbol[1:-1].encode().decode("unicode_escape")) if symbol.startswith("'") else int(symbol, 16)
+        for symbol, code in re.findall(
+            r"Key \{(0x[0-9a-fA-F]+|'(?:\\.|.)'), (\d+)\}", VNC_INPUT.read_text()
+        ):
+            value = (
+                ord(symbol[1:-1].encode().decode("unicode_escape"))
+                if symbol.startswith("'")
+                else int(symbol, 16)
+            )
             codes.setdefault(value, int(code))
         return codes
 
@@ -457,31 +560,76 @@ class KeyTableTests(unittest.TestCase):
     def test_the_names_are_android_s_for_those_scan_codes(self) -> None:
         # linux/input-event-codes.h and Generic.kl: KEY_K 37, KEY_A 30, KEY_ENTER 28, KEY_ESC 1, KEY_END 107,
         # KEY_F5 63, KEY_TAB 15.
-        expected = {37: "KEYCODE_K", 30: "KEYCODE_A", 28: "KEYCODE_ENTER", 1: "KEYCODE_ESCAPE",
-                    107: "KEYCODE_MOVE_END", 63: "KEYCODE_F5", 15: "KEYCODE_TAB"}
+        expected = {
+            37: "KEYCODE_K",
+            30: "KEYCODE_A",
+            28: "KEYCODE_ENTER",
+            1: "KEYCODE_ESCAPE",
+            107: "KEYCODE_MOVE_END",
+            63: "KEYCODE_F5",
+            15: "KEYCODE_TAB",
+        }
         self.assertEqual({scan: name for _, scan, name in runner.KEYS}, expected)
 
     def test_the_wheel_and_button_bits_are_rfc_6143_s(self) -> None:
         self.assertEqual(
-            (runner.MASK_LEFT, runner.MASK_MIDDLE, runner.MASK_RIGHT, runner.MASK_WHEEL_UP, runner.MASK_WHEEL_DOWN),
-            (1, 2, 4, 8, 16))
+            (
+                runner.MASK_LEFT,
+                runner.MASK_MIDDLE,
+                runner.MASK_RIGHT,
+                runner.MASK_WHEEL_UP,
+                runner.MASK_WHEEL_DOWN,
+            ),
+            (1, 2, 4, 8, 16),
+        )
 
 
 class ProbeSourceTests(unittest.TestCase):
     """The probe writes what the runner reads."""
 
     def test_the_event_kinds_and_fields_the_runner_reads_are_the_probes(self) -> None:
-        source = (PROBE / "app/src/org/example/andarium/keymouseprobe/KeyMouseActivity.java").read_text()
-        for kind in ("begin", "device", "device-added", "device-removed", "device-changed", "key", "hover", "touch",
-                     "button", "scroll", "captured", "capture", "capture-request"):
+        source = (
+            PROBE / "app/src/org/example/andarium/keymouseprobe/KeyMouseActivity.java"
+        ).read_text()
+        for kind in (
+            "begin",
+            "device",
+            "device-added",
+            "device-removed",
+            "device-changed",
+            "key",
+            "hover",
+            "touch",
+            "button",
+            "scroll",
+            "captured",
+            "capture",
+            "capture-request",
+        ):
             with self.subTest(kind=kind):
                 self.assertIn(f'"{kind}"', source)
-        for field in ("action=", "code=", "scan=", "meta=", "buttons=", "tool=", "rel_x=", "vscroll=", "hscroll=",
-                      "name=", "keyboard_type=", "state=", "enable=", "id="):
+        for field in (
+            "action=",
+            "code=",
+            "scan=",
+            "meta=",
+            "buttons=",
+            "tool=",
+            "rel_x=",
+            "vscroll=",
+            "hscroll=",
+            "name=",
+            "keyboard_type=",
+            "state=",
+            "enable=",
+            "id=",
+        ):
             with self.subTest(field=field):
                 self.assertIn(field, source)
         self.assertIn(runner.PROBE_PACKAGE, (PROBE / "app/AndroidManifest.xml").read_text())
-        self.assertIn(runner.PROBE_ACTIVITY.split("/")[1][1:], (PROBE / "app/AndroidManifest.xml").read_text())
+        self.assertIn(
+            runner.PROBE_ACTIVITY.split("/")[1][1:], (PROBE / "app/AndroidManifest.xml").read_text()
+        )
         self.assertIn("AndariumKeyMouseProbe", (PROBE / "Android.bp").read_text())
 
 

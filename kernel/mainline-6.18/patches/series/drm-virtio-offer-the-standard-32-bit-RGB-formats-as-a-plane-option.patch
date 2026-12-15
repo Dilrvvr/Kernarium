@@ -27,13 +27,13 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 45 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/Kconfig b/drivers/gpu/drm/virtio/Kconfig
-index fc884fb57b7eaf4217cbdf9277f79b89f5ab9021..f8413ee71ed7a9e2e62275ef7809a08bf42843d9 100644
+index f322c90ede7f4f6c9723a70d914c5552de0fceba..f140598d63aaf49f9ea1a0e4aa6ac1e25a0a2c03 100644
 --- a/drivers/gpu/drm/virtio/Kconfig
 +++ b/drivers/gpu/drm/virtio/Kconfig
-@@ -23,3 +23,16 @@ config DRM_VIRTIO_GPU_KMS
- 	   required.
+@@ -39,3 +39,16 @@ config DRM_VIRTIO_GPU_UML_COLOR
+ 	   A host that does not offer the extension is unaffected.
  
- 	   If unsure, say Y.
+ 	   If unsure, say N.
 +
 +config DRM_VIRTIO_GPU_STANDARD_FORMATS
 +	bool "Offer every 32-bit RGB byte order on the primary plane"
@@ -48,24 +48,24 @@ index fc884fb57b7eaf4217cbdf9277f79b89f5ab9021..f8413ee71ed7a9e2e62275ef7809a08b
 +
 +	   If unsure, say N.
 diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
-index 7c31ff32787d99f2b4df14bdbe3e9a199ba6f6f3..20e38e1b515c85e68cb048b9e667cc3e9f349969 100644
+index be0f75d0a30993ac1711d88d27fae2ae06fa4508..3fb23746aed378c5f900c6a328d9267c6d621256 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_display.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_display.c
-@@ -315,8 +315,7 @@ virtio_gpu_user_framebuffer_create(struct drm_device *dev,
+@@ -317,8 +317,7 @@ virtio_gpu_user_framebuffer_create(struct drm_device *dev,
  	struct virtio_gpu_framebuffer *virtio_gpu_fb;
  	int ret;
  
 -	if (mode_cmd->pixel_format != DRM_FORMAT_HOST_XRGB8888 &&
--	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888)
-+	if (!virtio_gpu_is_scanout_format(mode_cmd->pixel_format))
+-	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888 &&
++	if (!virtio_gpu_is_scanout_format(mode_cmd->pixel_format) &&
+ 	    !virtio_gpu_color_is_scanout_format(dev->dev_private,
+ 						mode_cmd->pixel_format))
  		return ERR_PTR(-ENOENT);
- 
- 	/* lookup object associated with res handle */
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index a5a4646259fc437767bf1e518689af039ebd8300..5ec5807d54c649c976d3704f1def2e6d8fe03dd8 100644
+index 93488a0e811281525651e435dd363f69ce29d8c3..c366c84fc819b37bbcc8f51ff29139f44f5be016 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
-@@ -570,6 +570,7 @@ void virtio_gpu_modeset_fini(struct virtio_gpu_device *vgdev);
+@@ -602,6 +602,7 @@ void virtio_gpu_modeset_fini(struct virtio_gpu_device *vgdev);
  
  /* virtgpu_plane.c */
  uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc);
@@ -74,7 +74,7 @@ index a5a4646259fc437767bf1e518689af039ebd8300..5ec5807d54c649c976d3704f1def2e6d
  					enum drm_plane_type type,
  					int index);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
-index a3bab2b277934d74dc78672d11eb93f99d00c39a..95519e405cbf8a446f4c1d607d187b23140da5fc 100644
+index 3bd58ec2fbb6bd6e54c54a6a4ddb172c028ed028..b66ca3c390604d92a46bdd7f3e7dd20906cbd18d 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_plane.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
 @@ -36,6 +36,14 @@
@@ -92,7 +92,7 @@ index a3bab2b277934d74dc78672d11eb93f99d00c39a..95519e405cbf8a446f4c1d607d187b23
  };
  
  static const uint32_t virtio_gpu_cursor_formats[] = {
-@@ -59,6 +67,18 @@ uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc)
+@@ -62,6 +70,18 @@ uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc)
  	case DRM_FORMAT_BGRA8888:
  		format = VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM;
  		break;
@@ -111,7 +111,7 @@ index a3bab2b277934d74dc78672d11eb93f99d00c39a..95519e405cbf8a446f4c1d607d187b23
  	default:
  		/*
  		 * This should not happen, we handle everything listed
-@@ -71,6 +91,16 @@ uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc)
+@@ -74,6 +94,16 @@ uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc)
  	return format;
  }
  

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The host's pointer reaches the guest as the "Darwin UML VNC Tablet", an
+# absolute device that also reports BTN_TOUCH. Gamescope's libinput path does
+# not move its cursor for an absolute pointer, only for a touchscreen, so the
+# device is classified as one. Right button and wheel do not pass as a result.
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="Darwin UML VNC Tablet", ENV{ID_INPUT_MOUSE}="", ENV{ID_INPUT_TOUCHSCREEN}="1"

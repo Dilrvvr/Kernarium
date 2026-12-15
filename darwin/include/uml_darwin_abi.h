@@ -181,6 +181,10 @@ struct darwin_uml_guest_registers {
 	 * tracer's write, and the host reads it on entry and never writes it,
 	 * because EL0 cannot. Zero for every other task. From bridge ABI 22. */
 	darwin_uml_abi_u64 tpidrro;
+	/* Low and high halves of the arm64 task's generic PAuth key.
+	 * The host reads it on entry and never writes it. Other ISAs
+	 * ignore the field. */
+	darwin_uml_abi_u64 pacga_key[2];
 };
 
 struct darwin_uml_guest_fp_registers {
@@ -223,7 +227,8 @@ struct darwin_uml_guest_sme_registers {
 #define DARWIN_UML_ABI_GUEST_REGISTERS_FPMR_OFFSET 320U
 #define DARWIN_UML_ABI_GUEST_REGISTERS_COMPAT_TLS_OFFSET 336U
 #define DARWIN_UML_ABI_GUEST_REGISTERS_TPIDRRO_OFFSET 384U
-#define DARWIN_UML_ABI_GUEST_REGISTERS_SIZE 392U
+#define DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET 392U
+#define DARWIN_UML_ABI_GUEST_REGISTERS_SIZE 408U
 #define DARWIN_UML_ABI_GUEST_FP_REGISTERS_SIZE 528U
 #define DARWIN_UML_ABI_GUEST_SME_REGISTERS_OFFSET 528U
 #define DARWIN_UML_ABI_GUEST_SME_REGISTERS_SIZE 24U
@@ -255,6 +260,8 @@ static_assert(offsetof(struct darwin_uml_guest_registers, compat_tls) ==
 		DARWIN_UML_ABI_GUEST_REGISTERS_COMPAT_TLS_OFFSET);
 static_assert(offsetof(struct darwin_uml_guest_registers, tpidrro) ==
 		DARWIN_UML_ABI_GUEST_REGISTERS_TPIDRRO_OFFSET);
+static_assert(offsetof(struct darwin_uml_guest_registers, pacga_key) ==
+		DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET);
 static_assert(sizeof(struct darwin_uml_guest_registers) ==
 		DARWIN_UML_ABI_GUEST_REGISTERS_SIZE);
 static_assert(sizeof(struct darwin_uml_faultinfo) == 24U);

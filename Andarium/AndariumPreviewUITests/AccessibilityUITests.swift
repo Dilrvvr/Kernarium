@@ -34,6 +34,21 @@ enum SessionKeys {
         default: return .unstated
         }
     }
+
+    /// Why the Duo's display is not the one the harness states, or nil: a Duo boots on its cover, and a pose
+    /// stated without posing the Simulator would read the cover's rail as keys that start open.
+    static func poseMismatch(in app: XCUIApplication) -> String? {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4", let stated = environment["ANDARIUM_FOLD_POSE"]
+        else { return nil }
+        let window = app.windows.firstMatch
+        guard window.exists else { return nil }
+        let size = window.frame.size
+        let onCover = min(size.width, size.height) < 600
+        guard onCover != (stated == "cover") else { return nil }
+        return "the harness states \(stated) but the app is on the \(onCover ? "cover" : "inner display") "
+            + "(\(Int(size.width)) by \(Int(size.height)) points): the Simulator was not put in that pose"
+    }
 }
 
 extension XCTestCase {
@@ -47,6 +62,10 @@ extension XCTestCase {
         let closed = app.descendants(matching: .any)["side-keys"]
         let power = app.descendants(matching: .any)["side-keys-power"]
         let expected = SessionKeys.expected
+        if let mismatch = SessionKeys.poseMismatch(in: app) {
+            XCTFail(mismatch, file: file, line: line)
+            return nil
+        }
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if closed.exists {
@@ -114,20 +133,22 @@ final class AccessibilityUITests: XCTestCase {
     private static let screens: [(name: String, ready: String)] = [
         ("welcome", ""), ("welcome-entitlements", ""), ("home-entitlements", ""), ("home", ""), ("home-new", ""), ("home-update", ""), ("home-update-failed", ""),
         ("home-blocked", ""), ("home-ended", ""), ("home-memory-warning", ""), ("home-mic-denied", ""),
-        ("home-performance", ""), ("home-jit-active", ""),
+        ("home-performance", ""), ("home-display-120-on", ""), ("home-jit-active", ""),
         ("home-bluetooth-on", ""), ("home-bluetooth-denied", ""), ("home-bluetooth-restricted", ""),
         ("home-bluetooth-unavailable", ""), ("home-bluetooth-alert", ""), ("home-bluetooth-restricted-alert", ""),
         ("home-bluetooth-not-offered", ""),
-        ("create", ""), ("resize", ""), ("system-edit", ""), ("info", ""), ("info-acknowledgements", ""),
-        ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
+        ("create", ""), ("resize", ""), ("system-edit", ""), ("display-sheet", ""), ("display-sheet-120", ""), ("info", ""),
+        ("info-acknowledgements", ""), ("info-license", ""), ("boot", ""), ("boot-first", ""), ("boot-recovery", ""),
         ("session", "side-keys|side-keys-power"), ("session-open", "side-keys-power"), ("session-stats", ""),
         ("session-graphics-notice", ""), ("session-edges-notice", ""), ("session-location-off", "location-notice"),
         ("session-location-not-allowed", "location-notice"), ("session-location-services-off", "location-notice"),
         ("session-location-on", "location-notice-on"), ("settings", "Settings"), ("settings-side-keys", "Settings"),
         ("settings-accessibility", "settings-talkback"), ("settings-adb", "Settings"),
+        ("settings-port-forwarding", "settings-port-forwarding"), ("settings-port-forwarding-page", "portForwarding-all"),
         ("settings-adb-no-address", "Settings"),
         ("install-done", ""), ("install-failed", ""), ("space-pause", "space-pause"),
         ("space-pause-running", "space-pause"), ("recovery-open", "side-keys-power"), ("failed", ""), ("failed-memory", ""),
+        ("failed-no-room", ""),
     ]
 
     override func setUp() {
@@ -208,10 +229,23 @@ final class AccessibilityUITests: XCTestCase {
     @MainActor
     func testEveryScreenHasDescriptionsAndTraits() throws {
         continueAfterFailure = true
+        // The engine the run is on, in the capsule and in Settings' CPU row, in each state.
+        var engineCases: [(String, String, [String])] = []
+        for engine in ["jit", "gadgets"] {
+            engineCases.append(("session-stats", "", ["-runEngine", engine]))
+            engineCases.append(("settings-stats", "Settings", ["-runEngine", engine]))
+        }
         // The screens of the Bluetooth row run with Bluetooth LE available (`-bluetoothLE on`, as the application's
         // `ANDARIUM_BLUETOOTH_LE=on`): without it Home has no row to audit.
-        let cases = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
+        let cases: [(String, String, [String])] = Self.screens.map { ($0.name, $0.ready, $0.name.hasPrefix("home-bluetooth") ? ["-bluetoothLE", "on"] : [String]()) }
             + [("session", "screen-reader-card", ["-voiceOver", "YES"])]
+            + engineCases
+            // Port forwarding's other pages: a forward's, the add sheet and the empty page.
+            + [
+                ("settings-port-forwarding-page", "portForward-apply", ["-portForwardOpen", "0"]),
+                ("settings-port-forwarding-page", "portForwardAdd-add", ["-portForwardAdd", "YES"]),
+                ("settings-port-forwarding-page", "portForwarding-empty-add", ["-portForwardSample", "none"]),
+            ]
         for (screen, ready, arguments) in cases {
             let app = XCUIApplication()
             app.launchArguments = previewTestLanguage + ["-screen", screen] + arguments
@@ -334,6 +368,7 @@ final class AccessibilityUITests: XCTestCase {
         let turnOn = app.buttons["screen-reader-card-turn-on"]
         XCTAssertTrue(turnOn.waitForExistence(timeout: 20), "no card asks")
         XCTAssertTrue(app.buttons["screen-reader-card-not-now"].exists)
+        XCTAssertTrue(app.buttons["screen-reader-card-dont-ask-again"].exists)
         turnOn.tap()
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: turnOn)
         wait(for: [gone], timeout: 10)
@@ -354,6 +389,41 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     @MainActor
+    func testDontAskAgainLeavesTheScreenReaderOffAndTheCardAway() {
+        let app = launch("session", "-voiceOver", "YES")
+        let dontAsk = app.buttons["screen-reader-card-dont-ask-again"]
+        XCTAssertTrue(dontAsk.waitForExistence(timeout: 20), "no card asks")
+        dontAsk.tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: dontAsk)
+        wait(for: [gone], timeout: 10)
+        openSettings(in: app)
+        XCTAssertEqual(talkBackSwitch(in: app).value as? String, "0")
+    }
+
+    @MainActor
+    func testAnotherScreenReaderOnAsksNoCardAndTheSwitchTurnsItOffAndOn() {
+        let app = launch("session", "-voiceOver", "YES", "-talkBack", "other")
+        XCTAssertNotNil(sessionKeys(in: app, timeout: 20), "the session did not start")
+        XCTAssertFalse(app.buttons["screen-reader-card-turn-on"].waitForExistence(timeout: 5), "the card asked")
+        openSettings(in: app)
+        let toggle = talkBackSwitch(in: app)
+        expect(toggle, value: "1")
+        flip(toggle)
+        expect(toggle, value: "0")
+        flip(toggle)
+        expect(toggle, value: "1")
+    }
+
+    @MainActor
+    func testAScreenReaderAmongOtherServicesIsLeftToAndroidsOwnSettings() {
+        let app = launch("settings-accessibility", "-talkBack", "several")
+        let toggle = talkBackSwitch(in: app)
+        expect(toggle, value: "1")
+        XCTAssertFalse(toggle.isEnabled, "the switch could take out the wrong service")
+        XCTAssertTrue(app.staticTexts["Turn it off in Android\u{2019}s accessibility settings."].exists)
+    }
+
+    @MainActor
     func testACardThatCannotTurnItOnKeepsTheReasonAndTryAgain() {
         let app = launch("session", "-voiceOver", "YES", "-talkBack", "fails")
         let turnOn = app.buttons["screen-reader-card-turn-on"]
@@ -364,7 +434,7 @@ final class AccessibilityUITests: XCTestCase {
     }
 
     @MainActor
-    func testTheCardStartsWithItsTitleAndEndsWithItsButtons() {
+    func testTheCardStartsWithItsTitleAndItsButtonsFollowInTheOrderTheyAreLaidOut() {
         let app = launch("session", "-voiceOver", "YES")
         let card = app.descendants(matching: .any)["screen-reader-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 20), "no card asks")
@@ -372,7 +442,41 @@ final class AccessibilityUITests: XCTestCase {
         let texts = card.descendants(matching: .any).allElementsBoundByIndex
             .filter { $0.elementType == .staticText || $0.elementType == .button }
         XCTAssertEqual(texts.first?.label, "Turn on TalkBack?", "the card does not start with its title")
-        XCTAssertEqual(texts.last?.label, "Turn On")
+        // Stacked, as on a phone: Turn On, Not Now, Don't Ask Again from the top. Side by side, as on a wide
+        // card: Don't Ask Again, Not Now, Turn On from the left. The answers are in that order in the card.
+        let turnOn = app.buttons["screen-reader-card-turn-on"].frame
+        let notNow = app.buttons["screen-reader-card-not-now"].frame
+        let dontAsk = app.buttons["screen-reader-card-dont-ask-again"].frame
+        if abs(turnOn.minY - notNow.minY) > 1 {
+            XCTAssertLessThan(turnOn.minY, notNow.minY, "Turn On is not above Not Now")
+            XCTAssertLessThan(notNow.minY, dontAsk.minY, "Not Now is not above Don\u{2019}t Ask Again")
+            XCTAssertEqual(texts.last?.label, "Don\u{2019}t Ask Again")
+        } else {
+            XCTAssertGreaterThan(turnOn.minX, notNow.minX, "Turn On is not after Not Now")
+            XCTAssertGreaterThan(notNow.minX, dontAsk.minX, "Not Now is not after Don\u{2019}t Ask Again")
+            XCTAssertEqual(texts.last?.label, "Turn On")
+        }
+        if app.windows.firstMatch.frame.width < 500 {
+            XCTAssertGreaterThan(notNow.minY, turnOn.minY, "a phone's card does not stack the answers")
+        }
+    }
+
+    /// A guest whose last screen reader was another than TalkBack is offered that one, which the card does not
+    /// name; Turn On turns it on.
+    @MainActor
+    func testTheCardOffersTheScreenReaderTheGuestLastUsed() {
+        let app = launch("session", "-voiceOver", "YES", "-talkBack", "recorded")
+        let turnOn = app.buttons["screen-reader-card-turn-on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 20), "no card asks")
+        let card = app.descendants(matching: .any)["screen-reader-card"]
+        XCTAssertTrue(card.staticTexts["Turn on your Android screen reader?"].exists, "the card does not offer the reader")
+        XCTAssertFalse(card.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "TalkBack")).firstMatch.exists)
+        XCTAssertTrue(card.staticTexts["An Android screen reader can."].exists)
+        turnOn.tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: turnOn)
+        wait(for: [gone], timeout: 10)
+        openSettings(in: app)
+        expect(talkBackSwitch(in: app), value: "1")
     }
 
     /// The footer under Settings' screen reader row, scrolled to; it is the

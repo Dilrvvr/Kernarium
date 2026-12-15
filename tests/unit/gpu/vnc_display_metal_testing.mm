@@ -216,7 +216,8 @@ void verifyClearDiscardsEarlierReadbacks(VncDisplay& display)
             0,
             0,
             width,
-            height);
+            height,
+            {});
         releaseReadbackCompletions();
         waitUntil([&] { return display.readbackIdleForTesting(); },
                   "the readback before the CPU copy did not finish");

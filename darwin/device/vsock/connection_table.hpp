@@ -5,11 +5,13 @@
 #include "protocol.hpp"
 #include "unique_descriptor.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace uml::vsock {
@@ -25,8 +27,8 @@ struct Credit final {
     std::uint32_t peerForwardCount {};
     /* Bytes of stream the host has sent the guest. */
     std::uint32_t sent {};
-    /* Bytes of stream the guest has sent the host, and how many of them the
-     * host's socket has accepted (the fwd_cnt the device reports). */
+    /* Bytes the guest sent and bytes accepted by the host's socket or
+     * discarded during a drain (the fwd_cnt the device reports). */
     std::uint32_t received {};
     std::uint32_t forwarded {};
     /* The forward count in the last packet sent to the guest. */
@@ -100,6 +102,7 @@ struct Connection final {
      * or reached end of stream. */
     bool readable {};
     bool hostEof {};
+    std::optional<std::chrono::steady_clock::time_point> drainDeadline;
 
     /* Which of the stream's filters the event queue has enabled. */
     bool readEnabled {};

@@ -39,7 +39,7 @@ floating-point mode it names.
  9 files changed, 492 insertions(+), 40 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 47bf85df25a7baf353d22af9f4e5c8ebd4c4cfb7..e536fb6aae987fc222fe792f6f0da71255ca7017 100644
+index e6eb9698dd129fca5dde1aca2f50ef86f0636bce..2326df3419507d614e52d47b2130ea5ef9a1bae7 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -144,7 +144,7 @@ public:
@@ -51,7 +51,7 @@ index 47bf85df25a7baf353d22af9f4e5c8ebd4c4cfb7..e536fb6aae987fc222fe792f6f0da712
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
  
-@@ -391,6 +391,9 @@ public:
+@@ -392,6 +392,9 @@ public:
    bool Embedded {false};
    // Set by SetEmbedderFPMode(): Core::EMBEDDER_FP_MODE_* bits.
    uint32_t EmbedderFPMode {};
@@ -62,7 +62,7 @@ index 47bf85df25a7baf353d22af9f4e5c8ebd4c4cfb7..e536fb6aae987fc222fe792f6f0da712
    uint32_t StrictSplitLockMutex {};
  
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 7aa2029cb3d3ef91accb92ece2adab824ae01807..0833ed57f6685475d527e7e6e81e061cb494a8da 100644
+index 57a1ce33f1e766bc1b56c8325d01b1647f6ba3fd..06e5beebb2c0d9ceb7ab6c231de98d7b85173b0f 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -386,10 +386,13 @@ void ContextImpl::HandleCallback(FEXCore::Core::InternalThreadState* Thread, uin
@@ -80,7 +80,7 @@ index 7aa2029cb3d3ef91accb92ece2adab824ae01807..0833ed57f6685475d527e7e6e81e061c
  }
  
  void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
-@@ -700,6 +703,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -701,6 +704,9 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
  
            Thread->OpDispatcher->SetForceTSO(ForceTSO);
            std::invoke(Fn, Thread->OpDispatcher, DecodedInfo);
@@ -90,7 +90,7 @@ index 7aa2029cb3d3ef91accb92ece2adab824ae01807..0833ed57f6685475d527e7e6e81e061c
            if (Thread->OpDispatcher->HadDecodeFailure()) {
              HadDispatchError = true;
              Refused = true;
-@@ -1061,7 +1067,13 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
+@@ -1068,7 +1074,13 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
    auto lk = GuardSignalDeferringSection<std::shared_lock>(CodeInvalidationMutex, Thread);
  
    Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, 1);
@@ -505,7 +505,7 @@ index 0b8fc0a0ab507a5e85f91a263e06c53efdca153d..113312b3b1d500755ae370dbcb04cd81
        if (Site->Dst != Site->Result) {
          mov(Site->Dst.Q(), Site->Result.Q());
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index fedbd62cc4ddb3374ece521e4f86558ced685be5..18c1bf602fd4cc0a93cddaf20616dcc20fd5eafa 100644
+index 1b56b8cfc64625349c7a58a1234ded9761f9a8c7..b4357548792ce55525a4f32314382755480c9e65 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -190,7 +190,12 @@ private:
@@ -523,10 +523,10 @@ index fedbd62cc4ddb3374ece521e4f86558ced685be5..18c1bf602fd4cc0a93cddaf20616dcc2
    // The instructions the unit runs from its entry to its end, which its entry
    // charges the budget for, and their offsets from the entry in order.
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 9d4bb1ee1643a1d1d4bc9ef768286543dec79dfd..631cc1a4ab1f686cab37907918615345db203b66 100644
+index b4970a26e568bb00b04f65d00db4ed7d75e38107..20f35c8a9710e55e0b82b43da3d129cb1639761b 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -321,6 +321,10 @@ public:
+@@ -326,6 +326,10 @@ public:
      return NeedsBlockEnd;
    }
  
@@ -537,7 +537,7 @@ index 9d4bb1ee1643a1d1d4bc9ef768286543dec79dfd..631cc1a4ab1f686cab37907918615345
    void ResetHandledLock() {
      HandledLock = false;
    }
-@@ -1507,6 +1511,15 @@ private:
+@@ -1542,6 +1546,15 @@ private:
    Ref EmbedderFPArith(IROps IROp, IR::OpSize ElementSize, IR::OpSize Size, Ref Result, Ref Source1, Ref Source2);
    // An FMA's EMBEDDER_FP_FMA_* flags for its host IR op.
    static uint32_t EmbedderFMAFlags(IROps IROp);
@@ -554,7 +554,7 @@ index 9d4bb1ee1643a1d1d4bc9ef768286543dec79dfd..631cc1a4ab1f686cab37907918615345
    // mode the context translates for leaves the dispatch.
    void EmbedderFPModeCheck(OpcodeArgs);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
-index 5c41f2e775af7e5fcac3a5917b9c82f905d0ed0b..93eea423cba31076b59b68c44ae2056d0935a7a9 100644
+index 9345e33a543df9e75e6fae01fb88bf3b735aa59e..6e9c7661d8a0d6adc46529b831a4860da7823487 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 @@ -577,21 +577,32 @@ void OpDispatchBuilder::AVX128_InsertCVTGPR_To_FPR(OpcodeArgs, IR::OpSize DstEle
@@ -705,7 +705,7 @@ index 5c41f2e775af7e5fcac3a5917b9c82f905d0ed0b..93eea423cba31076b59b68c44ae2056d
  
    Ref OldFPCR {};
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index e491f62d8de9179fcbe17ca241b041a616a7b76a..d5739f308148154e35992cb40f65b849daa1e3e0 100644
+index 10bdf5b3d8d091e53d19107b2084e0d923deaca1..2a02c4eb4a03fb878ffd98371948b3bfc6af693c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -400,6 +400,7 @@ void OpDispatchBuilder::InsertMMX_To_XMM_Vector_CVT_Int_To_Float(OpcodeArgs) {
@@ -902,7 +902,7 @@ index e491f62d8de9179fcbe17ca241b041a616a7b76a..d5739f308148154e35992cb40f65b849
    Ref Result = VFCMPOpImpl(OpSizeFromSrc(Op), ElementSize, Dest, Src, CompType & 0b111);
  
    StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
-@@ -3521,6 +3588,8 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
+@@ -3533,6 +3600,8 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
    Ref Src1 = LoadSourceFPR_WithOpSize(Op, Op->Dest, OpSize::i128Bit, Op->Flags);
    Ref Src2 = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
  
@@ -911,7 +911,7 @@ index e491f62d8de9179fcbe17ca241b041a616a7b76a..d5739f308148154e35992cb40f65b849
    Comiss(ElementSize, Src1, Src2);
  }
  
-@@ -4287,6 +4356,7 @@ void OpDispatchBuilder::VectorRound(OpcodeArgs, IR::OpSize ElementSize) {
+@@ -4299,6 +4368,7 @@ void OpDispatchBuilder::VectorRound(OpcodeArgs, IR::OpSize ElementSize) {
    Ref Src = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
  
    const uint64_t Mode = Op->Src[1].Literal();
@@ -919,7 +919,7 @@ index e491f62d8de9179fcbe17ca241b041a616a7b76a..d5739f308148154e35992cb40f65b849
    Src = VectorRoundImpl(OpSizeFromDst(Op), ElementSize, Src, Mode);
  
    StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Src);
-@@ -4703,9 +4773,9 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
+@@ -4715,9 +4785,9 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
    Ref Result = DPPOpImplHost(DstSize, Src1, Src2, Mask, ElementSize);
    // The host broadcasts one sum where x86 sums each lane in its own order,
    // which picks among NaNs differently. With no product or no lane selected,
@@ -931,7 +931,7 @@ index e491f62d8de9179fcbe17ca241b041a616a7b76a..d5739f308148154e35992cb40f65b849
      return Result;
    }
    return EmbedderFPResult(Result,
-@@ -4751,10 +4821,12 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
+@@ -4763,10 +4833,12 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
      Temp = _VFMul(DstSize, ElementSize, Src1, Src2);
      // Under DAZ and FTZ the host flushes a product that x86 rounds up to the
      // smallest normal; the sums of what is left flush alike.
@@ -966,10 +966,10 @@ index 7378ac143ad16c657075a9826092b1706c0c680d..b76e5d644975c9d22472f54df5e17b4a
    /**
     * @brief Executes the supplied thread context on the current thread until a return is requested
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 7234a1d694cf4193a83b2bb7f0818fd868755bc3..bc937cb33f766a8a14e82c8e54ddbe9679cd5463 100644
+index 915df0508d4737a7161709b491edaab042639b89..758f42c3adbf4e99d81980743157f4f2a6bcaf45 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -363,6 +363,15 @@ enum EmbedderExitReason : uint32_t {
+@@ -393,6 +393,15 @@ enum EmbedderExitReason : uint32_t {
    // for (Context::SetEmbedderFPMode): RIP names the next instruction, which
    // runs in a context of the new mode.
    EMBEDDER_EXIT_MODE = 7,
@@ -985,7 +985,7 @@ index 7234a1d694cf4193a83b2bb7f0818fd868755bc3..bc937cb33f766a8a14e82c8e54ddbe96
  };
  
  // Access info passed to the TLB-miss stub.
-@@ -398,6 +407,15 @@ constexpr uint8_t EMBEDDER_SIGNAL_DIVIDE = 0xFD;
+@@ -428,6 +437,15 @@ constexpr uint8_t EMBEDDER_SIGNAL_DIVIDE = 0xFD;
  // (Context::SetEmbedderFPMode), which picks the cases its checks test for.
  constexpr uint32_t EMBEDDER_FP_MODE_DAZ = 1U << 0; // MXCSR.DAZ, and FPCR.FZ
  constexpr uint32_t EMBEDDER_FP_MODE_FTZ = 1U << 1; // MXCSR.FTZ
@@ -1001,7 +1001,7 @@ index 7234a1d694cf4193a83b2bb7f0818fd868755bc3..bc937cb33f766a8a14e82c8e54ddbe96
  // The x86 operation an EmbedderFPCheck op checks, of the instruction (or
  // 128-bit part of one) whose result it takes.
  enum EmbedderFPKind : uint8_t {
-@@ -422,8 +440,37 @@ enum EmbedderFPKind : uint8_t {
+@@ -452,8 +470,37 @@ enum EmbedderFPKind : uint8_t {
    // CVTSD2SS and CVTPD2PS: doubles from Source1, then Source2, to singles;
    // the element is the double, the lanes are the singles.
    EMBEDDER_FP_NARROW,
@@ -1039,7 +1039,7 @@ index 7234a1d694cf4193a83b2bb7f0818fd868755bc3..bc937cb33f766a8a14e82c8e54ddbe96
  // An EMBEDDER_FP_FMA's signs: the product negated, and the addend negated
  // in every lane, in the even lanes or in the odd ones.
  constexpr uint32_t EMBEDDER_FP_FMA_NEGATE_PRODUCT = 1U << 0;
-@@ -434,11 +481,15 @@ constexpr uint32_t EMBEDDER_FP_FMA_NEGATE_ODD_ADDENDS = 3U << 1;
+@@ -464,11 +511,15 @@ constexpr uint32_t EMBEDDER_FP_FMA_NEGATE_ODD_ADDENDS = 3U << 1;
  // An EmbedderFPCheck descriptor. Bits 0-7: the kind. Bits 8-9: the element,
  // log2 of its bytes minus one (0 half, 1 single, 2 double), of the source
  // for a conversion. Bits 10-13: the lanes the operation computes, from lane
@@ -1058,7 +1058,7 @@ index 7234a1d694cf4193a83b2bb7f0818fd868755bc3..bc937cb33f766a8a14e82c8e54ddbe96
  constexpr uint32_t EMBEDDER_FP_IMM_SHIFT = 16;
  constexpr uint32_t EMBEDDER_FP_UNRETIRED_SHIFT = 32;
  
-@@ -629,6 +680,10 @@ struct CpuStateFrame {
+@@ -669,6 +720,10 @@ struct CpuStateFrame {
      alignas(16) uint8_t Bounce[64] {};
      // An EmbedderFPCheck op's sources and result, for the host's helper.
      alignas(16) uint8_t FPScratch[64] {};

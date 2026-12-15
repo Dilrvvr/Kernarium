@@ -143,10 +143,10 @@ index 74482ee0a0461c273e1d1badd1ad08c31909e5b5..e38f98895fdb531df18fb0752d035697
  
  enum vkr_context_validate_level {
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index 33226d30225c9c22242ea39499bc394d7449db97..6b0035c49b6f77262f8a74d0a236f80ea94e67c7 100644
+index 4984eda840af282140cc26e86a49a63cf1690322..673f6c448f7ed3b41318b740f5bea060416b7111 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
-@@ -788,8 +788,8 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+@@ -797,8 +797,8 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
  {
     TRACE_FUNC();
  

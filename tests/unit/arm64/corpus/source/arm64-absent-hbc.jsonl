@@ -1,3 +1,0 @@
-{"options":[],"producer":"arm64-absent-hbc","profiles":["4k"],"record":"arm64-absent-hbc","site":"tools/arm64-tests/absent-feature-corpus.py","defaults":{"event":"illegal-instruction","invalid_encoding":true,"minimization":"full","native":[],"ordinals":[0,0],"retired":0},"state_defaults":{"initial":{},"expected":{}}}
-{"$table":{"count":7,"row":{"entry":0,"words":[[0,{"$values":["54000030","54fffff1","547ffff2","5480001b","5400005c","5400005e","5400005f"]}],[4,"d4000001"]],"program":{"$counter":[0,1]}}}}
-{"$table":{"count":7,"row":{"program":{"$counter":[0,1]},"case":{"$values":["BC.EQ is undefined","BC.NE back is undefined","BC.HS far is undefined","BC.LT far back is undefined","BC.GT is undefined","BC.AL is undefined","BC.NV is undefined"]}}}}

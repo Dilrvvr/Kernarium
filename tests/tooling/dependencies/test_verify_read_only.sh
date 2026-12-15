@@ -25,13 +25,11 @@ CACHE="$SCRATCH/cache"
 WORK="$SCRATCH/work"
 mkdir -p "$SCRATCH/parent" "$SOURCES"
 
-snapshot()
-{
+snapshot() {
 	find "$SCRATCH" -exec stat -f '%Fm %N' {} + | LC_ALL=C sort
 }
 
-expect_unchanged()
-{
+expect_unchanged() {
 	after=$(snapshot)
 	[ "$after" = "$1" ] || {
 		printf '%s\n' "before:" "$1" "after:" "$after" >&2
@@ -41,8 +39,7 @@ expect_unchanged()
 
 # expect_read_only_failure DESCRIPTION COMMAND...: COMMAND must fail with a
 # diagnostic and write nothing.
-expect_read_only_failure()
-{
+expect_read_only_failure() {
 	before=$(snapshot)
 	expect_failure "$@"
 	expect_unchanged "$before" "$1"
@@ -52,6 +49,9 @@ expect_read_only_failure()
 for PREFIX in "$SCRATCH/parent/absent" "$SCRATCH/absent-parent/prefix"; do
 	expect_read_only_failure "iOS network verification of $PREFIX" \
 		"$DEPENDENCIES/build-ios-network.sh" --verify-only \
+		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
+	expect_read_only_failure "iOS x86 verification of $PREFIX" \
+		"$DEPENDENCIES/build-ios-x86.sh" --verify-only \
 		--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 	expect_read_only_failure "Apple GPU verification of $PREFIX" \
 		"$DEPENDENCIES/build-apple-gpu.sh" --verify-only \
@@ -82,17 +82,16 @@ expect_unchanged "$BEFORE" "the build manifest check"
 # expect_build_refused DESCRIPTION COMMAND...: COMMAND must reject the
 # unprepared source root and write nothing. The builders look up their build
 # tools first, so those must be on PATH.
-expect_build_refused()
-{
+expect_build_refused() {
 	refused=$1
 	shift
 	before=$(snapshot)
 	expect_failure "$refused" "$@"
 	grep -F 'is not a prepared Git repository' \
 		"$TEST_ROOT/rejected-$FAILURE_NUMBER.err" >/dev/null || {
-		cat "$TEST_ROOT/rejected-$FAILURE_NUMBER.err" >&2
-		fail "$refused failed before it verified its sources"
-	}
+			cat "$TEST_ROOT/rejected-$FAILURE_NUMBER.err" >&2
+			fail "$refused failed before it verified its sources"
+		}
 	expect_unchanged "$before" "$refused"
 }
 
@@ -103,6 +102,9 @@ expect_build_refused "macOS dependency build" \
 	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 expect_build_refused "iOS network build" \
 	"$DEPENDENCIES/build-ios-network.sh" \
+	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
+expect_build_refused "iOS x86 build" \
+	"$DEPENDENCIES/build-ios-x86.sh" \
 	--prefix "$PREFIX" --source-root "$SOURCES" --work-root "$WORK"
 expect_build_refused "Apple GPU build" \
 	"$DEPENDENCIES/build-apple-gpu.sh" \

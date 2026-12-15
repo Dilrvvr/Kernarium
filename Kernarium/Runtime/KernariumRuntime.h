@@ -12,8 +12,14 @@
  * the end of the table; 54 adds set_background_qos at the end of the table;
  * 55 adds set_audio_media_paused at the end of the table; 56 adds
  * read_gpu_waiters at the end of the table; 57 adds set_audio_cushion and
- * audio_cushion_command at the end of the table. */
-#define KERNARIUM_RUNTIME_API_VERSION 57U
+ * audio_cushion_command at the end of the table; 58 adds stylus to the boot
+ * request and send_stylus at the end of the table; 59 adds
+ * KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD to the Android host options;
+ * 60 adds the x86-64 guest flavour; 61 adds the image boot request's
+ * fields to the boot request; 62 adds set_memory_planning_limit at the
+ * end of the table; 63 adds port forwarding; 64 adds the image data layout
+ * to the boot request; 65 adds the image data layout mismatch result. */
+#define KERNARIUM_RUNTIME_API_VERSION 65U
 
 #if defined(__OBJC__)
 @class MTKView;
@@ -27,10 +33,16 @@ extern "C" {
 #endif
 
 /* What the framework's embedded kernel boots. One framework carries exactly
- * one flavour, because the kernel ELF is fixed in its signed carrier. */
+ * one flavour, because the kernel ELF is fixed in its signed carrier.
+ *
+ * KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 (runtime API 60) is a Linux guest whose
+ * userspace is x86-64, run on the gadget engine. It boots as a Linux guest
+ * does, from rootfs_path and overlay_path, and its framework is named
+ * KRuntime_X86_64_*. */
 enum {
     KERNARIUM_RUNTIME_GUEST_LINUX = 0,
     KERNARIUM_RUNTIME_GUEST_ANDROID = 1,
+    KERNARIUM_RUNTIME_GUEST_LINUX_X86_64 = 2,
 };
 
 /* The send_touch coordinates are absolute positions in the guest's
@@ -96,6 +108,13 @@ enum {
      * its Bluetooth stack against that controller; without the bit it declares
      * neither and starts no Bluetooth at all, as an image that has none does. */
     KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH = 1u << 4,
+    /* The application copies text between the guest's clipboard and the
+     * device's (runtime API 59): it is the application's own, which the runtime
+     * neither starts nor reaches. The guest's image then starts its clipboard
+     * monitor and relay, which wait for the application on a vsock port;
+     * without the bit it starts neither, as an image that has none does. The
+     * bit is the run's: every boot of a run states it alike. */
+    KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD = 1u << 5,
 };
 
 /* What the camera does for an Android guest this run (runtime API 37), the
@@ -116,8 +135,43 @@ enum {
     KERNARIUM_RUNTIME_ANDROID_CAMERA_LIVE = 1,
 };
 
-/* A boot request. Linux guests supply rootfs_path and overlay_path. Android
- * guests supply the release directory (guest/system.img, the read-only system
+/* A boot request names exactly one of three shapes, by the paths it fills in.
+ * A Linux runtime (either Linux flavour) takes the Linux shape or the image
+ * shape; an Android runtime takes the Android shape. A request that fills in
+ * fields of two shapes, of a shape its runtime does not boot, or of none, fails
+ * the run with -UML_EMULATOR_INVALID_ARGUMENT and a line on stderr that says
+ * which.
+ *
+ * Linux guests supply rootfs_path and overlay_path; the overlay is a
+ * disposable disk, which the generic boot formats whole and mounts as the
+ * guest's writable layer, so a disk that must persist is never passed there
+ * (the image shape below has a data disk of its own).
+ *
+ * Image guests (runtime API 61) supply image_path, an EROFS image that the
+ * guest mounts read-only as its root, and data_disk_path, the guest's
+ * persistent disk. A data disk supports one runtime process, and iOS-family
+ * hosts do not detect a second. The guest boots the image's own init, image_init (an
+ * absolute path inside the image, or null for the kernel's own search), with no
+ * boot ramdisk and no writable layer of the runtime's. The guest has exactly
+ * these block devices, in this order: the image (ubda), the data disk (ubdb)
+ * and, when seed_path is not null, a further read-only image (ubdc). The
+ * runtime creates a data disk that is absent as a sparse GPT disk of data_gib
+ * GiB (32 when that is 0) holding one data partition and the
+ * marker that tells the image's init to format it, grows one that exists to
+ * data_gib GiB when that is larger (a smaller value keeps the disk as it is),
+ * and never shrinks, formats or otherwise rewrites one. A disk whose table is
+ * not that layout fails the run, and so does a data_gib that is not 0 and lies
+ * outside 16 through 2048, a missing or unusable image or seed, a path the
+ * kernel command line cannot carry, and a session_record_path that is the
+ * image, the seed or the data disk. The runtime reads these fields only from a
+ * request whose struct_size covers them. It writes the data disk's partition
+ * table and nothing else: the filesystem, its growth into a grown partition and
+ * the seeding of it are the image's own init's. data_layout is the image's
+ * data layout number. Zero or a request that ends before the field means 2.
+ * The runtime refuses a disk of another data layout with
+ * KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH before changing it.
+ *
+ * Android guests supply the release directory (guest/system.img, the read-only system
  * disk; guest/partition-layout.json; boot/kernel-command-line.txt), the path of
  * the instance's writable data disk, and the desired boot mode. The runtime
  * creates a data disk that is absent, sized android_data_gib GiB or the
@@ -257,7 +311,14 @@ enum {
  * further than the longest value, and drops one that is not valid with a line
  * on stderr: a screen shape never fails a boot. It is the run's first boot's
  * value; set_android_display_edges gives the boots of a restart theirs. A
- * recovery boot carries none, and a Linux guest ignores the field. */
+ * recovery boot carries none, and a Linux guest ignores the field.
+ *
+ * stylus (runtime API 58) asks for the guest's stylus, a direct tablet device
+ * that send_stylus feeds (darwin/device/input/README.md): a nonzero value adds
+ * the device after every other device of every boot of the run, in either guest
+ * flavour. Zero, and a request whose struct_size does not cover the field, add
+ * nothing, and the guest's devices and kernel command line are exactly what they
+ * were without the field. */
 typedef struct kernarium_runtime_boot {
     uint32_t struct_size;
     uint32_t width;
@@ -288,6 +349,13 @@ typedef struct kernarium_runtime_boot {
     uint32_t android_root;
     uint32_t android_safe_mode;
     const char* android_display_edges;
+    uint32_t stylus;
+    const char* image_path;
+    const char* image_init;
+    const char* data_disk_path;
+    uint32_t data_gib;
+    const char* seed_path;
+    uint32_t data_layout;
 } kernarium_runtime_boot;
 
 /* The value of kernarium_runtime_boot.use_jit. */
@@ -325,9 +393,9 @@ typedef struct kernarium_runtime_gpu_budget {
  * booted again inside this call, on the same view, disk and network, so the
  * call returns only when the guest powers off, the application stops it, a run
  * fails, or the restart-loop guard ends the loop. It returns the guest's own
- * status (0 for a power-off or a stop), a negated uml_emulator error constant
- * for a run or start-up that failed, KERNARIUM_RUNTIME_RESULT_MEMORY_REFUSED
- * or KERNARIUM_RUNTIME_RESULT_RESTART_LOOP.
+ * status (0 for a power-off or a stop), a negated uml_emulator error constant,
+ * or one of the KERNARIUM_RUNTIME_RESULT_* values below. A malformed image
+ * request returns -UML_EMULATOR_INVALID_ARGUMENT.
  * For Android, 0 means the guest powered off cleanly and all its resources have
  * been released: another run may start in this process. A host stop or an
  * unreported shutdown returns an error. */
@@ -336,6 +404,18 @@ typedef int (*kernarium_runtime_run_function)(
     const kernarium_runtime_boot* boot);
 
 enum {
+    /* The host ran out of space or storage quota creating or growing the
+     * image boot's data disk. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_NO_SPACE = -103,
+    /* The image boot's data disk could not be prepared or was in use.
+     * This includes growth on a volume without file cloning. No guest
+     * was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_UNUSABLE = -104,
+    /* The disk's data layout differs from the image's. No guest was started. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_DATA_DISK_LAYOUT_MISMATCH = -105,
+    /* An x86-64 image run left the process's guest claimed. Reopen the app
+     * before starting again. The runtime logs the run's original status. */
+    KERNARIUM_RUNTIME_RESULT_IMAGE_GUEST_SPENT = -102,
     /* The host could not give the guest what its size needs, the address space
      * for its kernel window and heap or the memory limit for its RAM, and
      * nothing was started: the run ended before its kernel began. The size can
@@ -1482,6 +1562,62 @@ enum {
  * no cushion. */
 typedef int (*kernarium_runtime_audio_cushion_command_function)(int command);
 
+/* The bits of kernarium_runtime_stylus_sample.flags (runtime API 58). */
+enum {
+    /* The stylus is in the digitiser's range: hovering or touching. The guest
+     * sees a pen, or an eraser with KERNARIUM_RUNTIME_STYLUS_ERASER, come into
+     * range with the first sample that has it and leave with the first that
+     * does not. */
+    KERNARIUM_RUNTIME_STYLUS_IN_RANGE = 1u << 0,
+    /* The tip (or the eraser end) touches the glass. A contact is a touch
+     * whether or not IN_RANGE is also set: the guest never sees a touch
+     * without a tool. */
+    KERNARIUM_RUNTIME_STYLUS_CONTACT = 1u << 1,
+    /* The eraser end is the one in use, in range or in contact. */
+    KERNARIUM_RUNTIME_STYLUS_ERASER = 1u << 2,
+    /* The barrel button is held; it is reported only while a tool is. */
+    KERNARIUM_RUNTIME_STYLUS_BUTTON = 1u << 3,
+    /* The stylus reports no force: a contact is pressed at half of the range
+     * and `force` is not read. */
+    KERNARIUM_RUNTIME_STYLUS_NO_FORCE = 1u << 4,
+};
+
+/* One sample of the host's stylus (runtime API 58). The call keeps no state:
+ * the runtime turns each sample into one full report of the guest's stylus
+ * (darwin/device/input/virtio/stylus.hpp states the encoding). The caller sets
+ * struct_size.
+ *
+ * x and y are positions in the guest's touchscreen range, 0 through
+ * KERNARIUM_RUNTIME_TOUCH_MAXIMUM on both axes, as send_touch's are, with the
+ * fraction kept; a sample whose x or y is not finite is dropped. force is the
+ * contact's force over the largest force the stylus can report (so 0 through
+ * 1), and the encoder keeps every contact above zero. altitude is the angle in
+ * radians of the stylus above the glass (pi/2 upright, 0 flat) and
+ * azimuth_x/azimuth_y the unit vector, in the guest view's own frame (x to the
+ * right, y down), that points from the tip toward where the cap leans; a
+ * value that is not finite counts as an upright stylus. distance is the hover
+ * height over the largest the stylus senses, 0 through 1, and is read only
+ * while the stylus hovers. */
+typedef struct kernarium_runtime_stylus_sample {
+    uint32_t struct_size;
+    uint32_t flags;
+    double x;
+    double y;
+    double force;
+    double altitude;
+    double azimuth_x;
+    double azimuth_y;
+    double distance;
+} kernarium_runtime_stylus_sample;
+
+/* Sends one sample of the stylus to the guest (runtime API 58). It never wakes
+ * a guest that suspended itself, as a touch never does, and does nothing when
+ * no guest runs, when the run did not ask for the stylus (kernarium_runtime_boot
+ * .stylus), for a null sample, and for one whose struct_size does not cover the
+ * structure. */
+typedef void (*kernarium_runtime_send_stylus_function)(
+    const kernarium_runtime_stylus_sample* sample);
+
 /* The value (runtime API 53) that every restart of the run carries as
  * androidboot.kernarium.edges, in the grammar of
  * kernarium_runtime_boot.android_display_edges; null or an empty string says
@@ -1495,6 +1631,43 @@ typedef int (*kernarium_runtime_audio_cushion_command_function)(int command);
  * never fails a boot. A Linux guest ignores it. */
 typedef int (*kernarium_runtime_set_android_display_edges_function)(
     const char* value);
+
+enum {
+    KERNARIUM_RUNTIME_PORT_FORWARD_TCP = 1,
+    KERNARIUM_RUNTIME_PORT_FORWARD_UDP = 2,
+    KERNARIUM_RUNTIME_PORT_FORWARD_LIMIT = 16,
+};
+
+typedef struct kernarium_runtime_port_forward {
+    uint64_t id;
+    uint16_t host_port;
+    uint16_t guest_port;
+    uint8_t protocols;
+    uint8_t enabled;
+    uint8_t external;
+} kernarium_runtime_port_forward;
+
+typedef struct kernarium_runtime_port_forward_state {
+    kernarium_runtime_port_forward forward;
+    /* A positive errno, or zero. EAGAIN after a failed resume indicates
+     * the gate is waiting for a confirmed wake. */
+    int error;
+    uint8_t failed_protocol;
+    uint8_t listening;
+    uint8_t waiting_for_resume;
+} kernarium_runtime_port_forward_state;
+
+/* One saved record changes on a zero result. Null before adds a record.
+ * Null after deletes it. A revocation commits before the worker closes the
+ * sockets, so it stays committed even if its replacement fails to bind. */
+typedef int (*kernarium_runtime_set_port_forwards_function)(
+    const kernarium_runtime_port_forward* before,
+    const kernarium_runtime_port_forward* after,
+    kernarium_runtime_port_forward_state* detail);
+typedef int (*kernarium_runtime_enable_port_forwarding_function)(int enabled);
+typedef int (*kernarium_runtime_port_forward_states_function)(
+    kernarium_runtime_port_forward_state* states, size_t capacity);
+typedef int (*kernarium_runtime_check_port_forwards_function)(void);
 
 /* The application resolves only this versioned getter after loading exactly
  * one runtime framework. The table is immutable and remains valid until
@@ -1561,6 +1734,15 @@ typedef struct kernarium_runtime_api {
     kernarium_runtime_read_gpu_waiters_function read_gpu_waiters;
     kernarium_runtime_set_audio_cushion_function set_audio_cushion;
     kernarium_runtime_audio_cushion_command_function audio_cushion_command;
+    kernarium_runtime_send_stylus_function send_stylus;
+    /* Runtime API 62. Call before JIT preparation and a run. The limit in
+     * bytes is used by the runtime's cache and GPU plans. Zero selects the
+     * host's ordinary limit. A caller keeps its choice until the run ends. */
+    void (*set_memory_planning_limit)(uint64_t bytes);
+    kernarium_runtime_set_port_forwards_function set_port_forwards;
+    kernarium_runtime_enable_port_forwarding_function enable_port_forwarding;
+    kernarium_runtime_port_forward_states_function port_forward_states;
+    kernarium_runtime_check_port_forwards_function check_port_forwards;
 } kernarium_runtime_api;
 
 #if defined(__GNUC__)

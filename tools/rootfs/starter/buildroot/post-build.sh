@@ -46,8 +46,7 @@ for program in "$@"; do
 done
 
 staging=$(mktemp -d "${target}.minimal.XXXXXX")
-cleanup()
-{
+cleanup() {
 	rm -rf -- "$staging"
 }
 trap cleanup EXIT HUP INT TERM

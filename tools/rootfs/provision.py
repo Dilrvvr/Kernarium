@@ -3,6 +3,7 @@
 """Provision the pinned EROFS rootfs from a local or authenticated artifact."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -39,8 +40,14 @@ def copy_from_url(url: str, destination: Path) -> None:
 
 def verify_signature(statement: Path, signature: Path, public_key: Path) -> None:
     command = [
-        "openssl", "dgst", "-sha256", "-verify", str(public_key),
-        "-signature", str(signature), str(statement),
+        "openssl",
+        "dgst",
+        "-sha256",
+        "-verify",
+        str(public_key),
+        "-signature",
+        str(signature),
+        str(statement),
     ]
     try:
         result = subprocess.run(command, check=False, capture_output=True, text=True)
@@ -89,16 +96,18 @@ def relative_to_manifest(value: str | None, manifest_path: Path) -> Path | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "rootfs.erofs")
-    parser.add_argument(
-        "--source", type=Path, help="local artifact to authenticate and copy"
-    )
+    parser.add_argument("--source", type=Path, help="local artifact to authenticate and copy")
     parser.add_argument("--url", help="authenticated HTTPS release artifact URL")
     parser.add_argument("--statement", type=Path, help="signed release digest statement")
     parser.add_argument("--statement-url", help="HTTPS URL of the release digest statement")
     parser.add_argument("--signature", type=Path, help="detached signature of --statement")
     parser.add_argument("--signature-url", help="HTTPS URL of the detached statement signature")
-    parser.add_argument("--public-key", type=Path, help="trusted public key for the statement signature")
-    parser.add_argument("--allow-network", action="store_true", help="allow the explicit HTTPS download")
+    parser.add_argument(
+        "--public-key", type=Path, help="trusted public key for the statement signature"
+    )
+    parser.add_argument(
+        "--allow-network", action="store_true", help="allow the explicit HTTPS download"
+    )
     parser.add_argument(
         "--replace",
         action="store_true",
@@ -114,14 +123,8 @@ def main() -> int:
         return fail(str(error))
     source = arguments.source
     url = arguments.url or os.environ.get("UML_ROOTFS_URL")
-    statement_url = (
-        arguments.statement_url
-        or os.environ.get("UML_ROOTFS_STATEMENT_URL")
-    )
-    signature_url = (
-        arguments.signature_url
-        or os.environ.get("UML_ROOTFS_SIGNATURE_URL")
-    )
+    statement_url = arguments.statement_url or os.environ.get("UML_ROOTFS_STATEMENT_URL")
+    signature_url = arguments.signature_url or os.environ.get("UML_ROOTFS_SIGNATURE_URL")
     statement = arguments.statement
     signature = arguments.signature
     public_key = arguments.public_key or relative_to_manifest(
@@ -153,13 +156,9 @@ def main() -> int:
                         "pass --allow-network before downloading a release artifact"
                     )
                 if public_key is None or not public_key.is_file():
-                    raise VerificationError(
-                        "release acquisition requires a trusted public key"
-                    )
+                    raise VerificationError("release acquisition requires a trusted public key")
                 if bool(statement) == bool(statement_url):
-                    raise VerificationError(
-                        "provide exactly one local or HTTPS release statement"
-                    )
+                    raise VerificationError("provide exactly one local or HTTPS release statement")
                 if bool(signature) == bool(signature_url):
                     raise VerificationError(
                         "provide exactly one local or HTTPS statement signature"

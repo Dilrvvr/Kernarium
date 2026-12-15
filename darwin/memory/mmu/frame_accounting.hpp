@@ -109,6 +109,11 @@ public:
 	static void release_holder(GenerationState &state, std::uint64_t page,
 		std::uintptr_t word) noexcept;
 
+	/* Whether a mapping may still have translations, while the writer
+	 * holds its mapping lock exclusively, before removing its holder. */
+	[[nodiscard]] static bool may_hold_code(MappedBacking &backing,
+		std::uint64_t offset, std::uint64_t page) noexcept;
+
 	/* The change of the primitive that reserved took effect or did not: the
 	 * locations it added stay, or are taken back. Idempotent. */
 	static void commit(GenerationState &state) noexcept;

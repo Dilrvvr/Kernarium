@@ -1,0 +1,1368 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 20:10:22 +0000
+Subject: [PATCH] Clipboard: bridge the eligible foreground user in
+ system_server
+
+---
+ .../provider/KernariumClipboardSetup.java     |  29 +
+ .../providers/settings/SettingsProvider.java  |   9 +
+ .../clipboardoverlay/ClipboardListener.java   |   5 +-
+ .../server/clipboard/ClipboardService.java    |  70 +-
+ .../KernariumClipboardEligibility.java        |  39 +
+ .../clipboard/KernariumClipboardMonitor.java  | 859 ++++++++++++++++++
+ .../clipboard/KernariumClipboardWire.java     | 195 ++++
+ 7 files changed, 1202 insertions(+), 4 deletions(-)
+ create mode 100644 core/java/android/provider/KernariumClipboardSetup.java
+ create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
+ create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
+ create mode 100644 services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
+
+diff --git a/core/java/android/provider/KernariumClipboardSetup.java b/core/java/android/provider/KernariumClipboardSetup.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1517e5a4571159b459dda150a1463690cb0cccb8
+--- /dev/null
++++ b/core/java/android/provider/KernariumClipboardSetup.java
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: Apache-2.0
++package android.provider;
++
++import java.util.concurrent.atomic.AtomicLong;
++
++/**
++ * Setup invalidation shared by ClipboardService and SettingsProvider in system_server.
++ * @hide
++ */
++public final class KernariumClipboardSetup {
++    private static final AtomicLong sGeneration = new AtomicLong();
++
++    private KernariumClipboardSetup() {}
++
++    /** Zero means SettingsProvider has yet to start tracking on this boot. */
++    public static long generation() {
++        return sGeneration.get();
++    }
++
++    public static void startTracking() {
++        sGeneration.compareAndSet(0, 1);
++    }
++
++    public static void changed() {
++        if (sGeneration.get() != 0) {
++            sGeneration.incrementAndGet();
++        }
++    }
++}
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 8ddd1673ea15f14dc5eeca5f0b1ba23da56d226b..93a1c6d4cc5564d26985bf0dd6686a2c3b4efa96 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -107,6 +107,7 @@ import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.DeviceConfig;
++import android.provider.KernariumClipboardSetup;
+ import android.provider.Settings;
+ import android.provider.Settings.Config.SyncDisabledMode;
+ import android.provider.Settings.Global;
+@@ -449,6 +450,9 @@ public class SettingsProvider extends ContentProvider {
+                         Context.DEVICE_ID_DEFAULT);
+             }
+             mSettingsRegistry.syncSsaidTableOnStartLocked();
++            if ("1".equals(SystemProperties.get("ro.boot.kernarium.clipboard"))) {
++                KernariumClipboardSetup.startTracking();
++            }
+         }
+         handler.post(() -> {
+             registerBroadcastReceivers();
+@@ -4197,6 +4201,11 @@ public class SettingsProvider extends ContentProvider {
+         }
+ 
+         private void notifyForSettingsChange(long key, String name) {
++            if (isSecureSettingsKey(key) && SettingsState.getDeviceIdFromKey(key)
++                    == Context.DEVICE_ID_DEFAULT && Secure.USER_SETUP_COMPLETE.equals(name)) {
++                // Publish while holding the provider lock, before queuing observers.
++                KernariumClipboardSetup.changed();
++            }
+             // Increment the generation first, so observers always see the new value
+             mGenerationRegistry.incrementGeneration(key, name);
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java b/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
+index a6eea297bb943500a9338b8e30055601c6e45dcc..7afed25705dc3654da57144a75c0387dff20db11 100644
+--- a/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
++++ b/packages/SystemUI/src/com/android/systemui/clipboardoverlay/ClipboardListener.java
+@@ -32,6 +32,7 @@ import android.content.ClipboardManager;
+ import android.content.Context;
+ import android.os.Build;
+ import android.os.PersistableBundle;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.Log;
+@@ -65,7 +66,9 @@ public class ClipboardListener implements
+     // TODO (b/358473717): move once suppression controller flag is rolled out
+     static final String SYSTEMUI_PACKAGE = "com.android.systemui";
+     static final Set<String> ALLOWED_PACKAGES =
+-            Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);
++            "1".equals(SystemProperties.get("ro.boot.kernarium.clipboard"))
++                    ? Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE, "android")
++                    : Set.of(SHELL_PACKAGE, SYSTEMUI_PACKAGE);
+     public static final String EXTRA_SUPPRESS_OVERLAY =
+             "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
+ 
+diff --git a/services/core/java/com/android/server/clipboard/ClipboardService.java b/services/core/java/com/android/server/clipboard/ClipboardService.java
+index 19d6c69ceaa189f24408ab0824cd52803a617aa4..e5831d8f976876dd3c325b9b918fc77e63a9cd96 100644
+--- a/services/core/java/com/android/server/clipboard/ClipboardService.java
++++ b/services/core/java/com/android/server/clipboard/ClipboardService.java
+@@ -86,6 +86,7 @@ import android.os.RemoteCallbackList;
+ import android.os.RemoteException;
+ import android.os.ServiceManager;
+ import android.os.SystemClock;
++import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.DeviceConfig;
+@@ -181,6 +182,8 @@ public class ClipboardService extends SystemService {
+     private final IBinder mPermissionOwner;
+     private final Consumer<ClipData> mClipboardMonitor;
+     private final Handler mWorkerHandler;
++    private final KernariumClipboardMonitor mKernariumMonitor;
++    private final ClipboardImpl mBinderService;
+ 
+     @GuardedBy("mLock")
+     // Maps (userId, deviceId) to Clipboard.
+@@ -253,13 +256,31 @@ public class ClipboardService extends SystemService {
+         HandlerThread workerThread = new HandlerThread(TAG);
+         workerThread.start();
+         mWorkerHandler = workerThread.getThreadHandler();
++        mBinderService = new ClipboardImpl();
++        // G1. The capability is fixed by init for this Android boot.
++        mKernariumMonitor = "1".equals(SystemProperties.get("ro.boot.kernarium.clipboard"))
++                ? new KernariumClipboardMonitor(context, mLock, new KernariumClipboardMonitor.Store() {
++                    @Override
++                    public ClipData clip(int user) {
++                        Clipboard clipboard = mClipboards.get(user, DEVICE_ID_DEFAULT);
++                        return clipboard == null ? null : clipboard.primaryClip;
++                    }
++
++                    @Override
++                    public boolean set(int user, ClipData clip, KernariumClipboardMonitor.Token token) {
++                        return setKernariumClipLocked(user, clip, token);
++                    }
++                }, mAmInternal, mWm) : null;
+     }
+ 
+     @Override
+     public void onStart() {
+-        publishBinderService(Context.CLIPBOARD_SERVICE, new ClipboardImpl());
++        publishBinderService(Context.CLIPBOARD_SERVICE, mBinderService);
+         LocalServices.addService(ClipboardManagerInternal.class, new ClipboardInternalImpl());
+         registerVirtualDeviceListener();
++        if (mKernariumMonitor != null) {
++            mKernariumMonitor.start();
++        }
+     }
+ 
+     private void registerVirtualDeviceListener() {
+@@ -599,6 +620,11 @@ public class ClipboardService extends SystemService {
+                 @UserIdInt int userId,
+                 int deviceId,
+                 String sourcePackage) {
++            // SystemUI trusts this attribution to suppress the overlay for bridge sets.
++            if (mKernariumMonitor != null && KernariumClipboardMonitor.SOURCE.equals(sourcePackage)
++                    && Binder.getCallingPid() != Process.myPid()) {
++                throw new SecurityException("Reserved clipboard source");
++            }
+             if (clip == null || clip.getItemCount() <= 0) {
+                 throw new IllegalArgumentException("No items");
+             }
+@@ -988,6 +1014,26 @@ public class ClipboardService extends SystemService {
+     @GuardedBy("mLock")
+     private void setPrimaryClipInternalLocked(
+             @Nullable ClipData clip, int uid, int deviceId, @Nullable String sourcePackage) {
++        setPrimaryClipInternalLocked(clip, uid, deviceId, sourcePackage, null);
++    }
++
++    // G8. Use the ordinary mutation, propagation and auto-clear paths for a host set.
++    @GuardedBy("mLock")
++    private boolean setKernariumClipLocked(int user, ClipData clip,
++            KernariumClipboardMonitor.Token token) {
++        if (getClipboardLocked(user, DEVICE_ID_DEFAULT) == null) {
++            return false;
++        }
++        int uid = UserHandle.getUid(user, Process.SYSTEM_UID);
++        mBinderService.scheduleAutoClear(user, uid, DEVICE_ID_DEFAULT);
++        setPrimaryClipInternalLocked(clip, uid, DEVICE_ID_DEFAULT, KernariumClipboardMonitor.SOURCE,
++                token);
++        return true;
++    }
++
++    @GuardedBy("mLock")
++    private void setPrimaryClipInternalLocked(@Nullable ClipData clip, int uid, int deviceId,
++            @Nullable String sourcePackage, @Nullable KernariumClipboardMonitor.Token token) {
+         if (deviceId == DEVICE_ID_DEFAULT) {
+             mClipboardMonitor.accept(clip);
+         }
+@@ -999,7 +1045,7 @@ public class ClipboardService extends SystemService {
+         if (clipboard == null) {
+             return;
+         }
+-        setPrimaryClipInternalLocked(clipboard, clip, uid, sourcePackage);
++        setPrimaryClipInternalLocked(clipboard, clip, uid, sourcePackage, token);
+ 
+         // Update related users
+         List<UserInfo> related = getRelatedProfiles(userId);
+@@ -1055,23 +1101,41 @@ public class ClipboardService extends SystemService {
+     @GuardedBy("mLock")
+     private void setPrimaryClipInternalLocked(Clipboard clipboard, @Nullable ClipData clip,
+             int uid, @Nullable String sourcePackage) {
++        setPrimaryClipInternalLocked(clipboard, clip, uid, sourcePackage, null);
++    }
++
++    @GuardedBy("mLock")
++    private void setPrimaryClipInternalLocked(Clipboard clipboard, @Nullable ClipData clip,
++            int uid, @Nullable String sourcePackage, @Nullable KernariumClipboardMonitor.Token token) {
+         final int userId = UserHandle.getUserId(uid);
+         if (clip != null) {
+             startClassificationLocked(clip, userId, clipboard.deviceId);
+         }
+ 
+-        setPrimaryClipInternalNoClassifyLocked(clipboard, clip, uid, sourcePackage);
++        setPrimaryClipInternalNoClassifyLocked(clipboard, clip, uid, sourcePackage, token);
+     }
+ 
+     @GuardedBy("mLock")
+     private void setPrimaryClipInternalNoClassifyLocked(Clipboard clipboard,
+             @Nullable ClipData clip, int uid, @Nullable String sourcePackage) {
++        setPrimaryClipInternalNoClassifyLocked(clipboard, clip, uid, sourcePackage, null);
++    }
++
++    @GuardedBy("mLock")
++    private void setPrimaryClipInternalNoClassifyLocked(Clipboard clipboard,
++            @Nullable ClipData clip, int uid, @Nullable String sourcePackage,
++            @Nullable KernariumClipboardMonitor.Token token) {
+         revokeUris(clipboard);
+         clipboard.activePermissionOwners.clear();
+         if (clip == null && clipboard.primaryClip == null) {
+             return;
+         }
+         clipboard.primaryClip = clip;
++        // G4/G5. Every real mutation of the default clipboard passes here, including
++        // auto-clear and the platform's propagation into another user.
++        if (mKernariumMonitor != null && clipboard.deviceId == DEVICE_ID_DEFAULT) {
++            mKernariumMonitor.changed(clipboard.userId, token);
++        }
+         clipboard.mNotifiedUids.clear();
+         clipboard.mNotifiedTextClassifierUids.clear();
+         if (clip != null) {
+diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java b/services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2ace1bff74a719c87a4afc179467d97f480ab7e
+--- /dev/null
++++ b/services/core/java/com/android/server/clipboard/KernariumClipboardEligibility.java
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.clipboard;
++
++import static com.android.server.clipboard.KernariumClipboardWire.ELIGIBLE;
++import static com.android.server.clipboard.KernariumClipboardWire.EMPTY;
++import static com.android.server.clipboard.KernariumClipboardWire.NEWER;
++import static com.android.server.clipboard.KernariumClipboardWire.TOO_LARGE;
++
++/** The transition reported by G14 and the stricter view at a clipboard operation. */
++final class KernariumClipboardEligibility {
++    // G4 and SP14. A live restriction takes effect even ahead of the callback.
++    static int stamp(int cached, int live) {
++        return atUse(cached, live);
++    }
++
++    // G8, G9 and G9n. A refusal leaves the foreground clipboard untouched.
++    static int setRefusal(int cached, int live, boolean tooLarge, boolean based,
++            long reference, long sequence, int clip) {
++        int eligibility = atUse(cached, live);
++        if (eligibility != ELIGIBLE) {
++            return reason(eligibility);
++        }
++        if (tooLarge) {
++            return TOO_LARGE;
++        }
++        return based && reference != sequence && clip != EMPTY ? NEWER : 0;
++    }
++
++    // Only G14 can lift a restriction, even after a live read sees the unlock.
++    private static int atUse(int cached, int live) {
++        return cached == ELIGIBLE ? live : cached;
++    }
++
++    static int reason(int eligibility) {
++        return eligibility + 3;
++    }
++
++    private KernariumClipboardEligibility() {}
++}
+diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5821b7789bff3e08152907180dd794e81c39a4d5
+--- /dev/null
++++ b/services/core/java/com/android/server/clipboard/KernariumClipboardMonitor.java
+@@ -0,0 +1,859 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.clipboard;
++
++import static com.android.server.clipboard.KernariumClipboardEligibility.reason;
++import static com.android.server.clipboard.KernariumClipboardWire.*;
++
++import android.app.ActivityManager;
++import android.app.ActivityManagerInternal;
++import android.app.KeyguardManager;
++import android.app.UserSwitchObserver;
++import android.content.ClipData;
++import android.content.ClipDescription;
++import android.content.Context;
++import android.content.pm.UserInfo;
++import android.database.ContentObserver;
++import android.os.Binder;
++import android.os.Build;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.IRemoteCallback;
++import android.os.PersistableBundle;
++import android.os.RemoteException;
++import android.os.SystemClock;
++import android.os.UserHandle;
++import android.os.UserManager;
++import android.provider.KernariumClipboardSetup;
++import android.provider.Settings;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.system.StructPollfd;
++import android.system.UnixSocketAddress;
++import android.util.Pair;
++import android.util.Slog;
++
++import com.android.server.wm.WindowManagerInternal;
++
++import java.io.FileDescriptor;
++import java.io.IOException;
++import java.util.ArrayDeque;
++import java.util.Iterator;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.ThreadLocalRandom;
++import java.util.concurrent.TimeUnit;
++
++/** Foreground clipboard protocol. The monitor thread owns the link and protocol event order. */
++final class KernariumClipboardMonitor {
++    static final String SOURCE = "android";
++    private static final String TAG = "KernariumClipboard";
++    private static final String SOCKET = "/dev/socket/kernarium_clipboard";
++    private static final String SUPPRESS_OVERLAY = "com.android.systemui.SUPPRESS_CLIPBOARD_OVERLAY";
++    private static final int DEADLINE_MS = 2000;
++    private static final int FIRST_RETRY_MS = 100;
++    private static final int MAX_RETRY_MS = 5000;
++    private static final int MAX_CONTROL = 16;
++    private static final long NONE = -1L;
++
++    interface Store {
++        ClipData clip(int user);
++        boolean set(int user, ClipData clip, Token token);
++    }
++
++    static final class Token {
++        long sequence;
++    }
++
++    private enum Link { BACKOFF, AWAIT_HELLO, OPEN, CLOSING }
++
++    private record Mutation(long sequence, long session, int eligibility) {}
++    private record Snapshot(long sequence, ClipData clip, int eligibility, boolean bridge) {}
++    private record Setup(boolean complete, long generation) {
++        boolean allowed() {
++            return complete && generation != 0
++                    && generation == KernariumClipboardSetup.generation();
++        }
++    }
++
++    private static final Setup SETUP_UNKNOWN = new Setup(false, 0);
++
++    private final Object mLock;
++    private final Context mContext;
++    private final Store mStore;
++    private final ActivityManagerInternal mActivity;
++    private final WindowManagerInternal mWindows;
++    private final UserManager mUsers;
++    private final Handler mEvents;
++
++    // The service's mLock protects the clipboard and the mutation stamps together.
++    private int mUser = UserHandle.USER_NULL;
++    private int mEligibility = INELIGIBLE;
++    private Setup mSetup = SETUP_UNKNOWN;
++    private long mSession;
++    private long mSeq;
++    private long mEligibilityGeneration = 1;
++    private long mDeferred = NONE;
++    // A sequence stays deferred for reconciliation after a reset. This flag
++    // tracks whether its release is still due on the current connection.
++    private boolean mReleasePending;
++    private boolean mBridgeLast;
++    private int mEligLast = INELIGIBLE;
++    private Mutation mSlot;
++
++    // Link, deadlines and sequence guards belong to the monitor thread.
++    private Link mLink = Link.BACKOFF;
++    private Connection mConnection;
++    private int mRetryMs = FIRST_RETRY_MS;
++    private long mLastSetId;
++    private long mLastMark;
++    private final Runnable mSignal = this::settleSlot;
++
++    KernariumClipboardMonitor(Context context, Object lock, Store store,
++            ActivityManagerInternal activity, WindowManagerInternal windows) {
++        mContext = context;
++        mLock = lock;
++        mStore = store;
++        mActivity = activity;
++        mWindows = windows;
++        mUsers = context.getSystemService(UserManager.class);
++        HandlerThread monitor = new HandlerThread(TAG);
++        monitor.start();
++        mEvents = monitor.getThreadHandler();
++    }
++
++    void start() {
++        mEvents.post(this::initialize);
++    }
++
++    // G1. ClipboardService creates the monitor only when the boot property is 1.
++    private void initialize() {
++        try {
++            ActivityManager.getService().registerUserSwitchObserver(new UserSwitchObserver() {
++                @Override
++                public void onBeforeUserSwitching(int user, IRemoteCallback reply) {
++                    mEvents.post(() -> {
++                        try {
++                            switchUser(user);
++                        } finally {
++                            reply(reply);
++                        }
++                    });
++                }
++
++                @Override
++                public void onUserSwitchComplete(int user) {
++                    mEvents.post(() -> completeSwitch(user, mSession, FIRST_RETRY_MS));
++                }
++            }, TAG);
++        } catch (RemoteException e) {
++            Slog.w(TAG, "Could not observe foreground user");
++            return;
++        }
++        mContext.getSystemService(KeyguardManager.class).addKeyguardLockedStateListener(
++                mEvents::post, this::refreshEligibility);
++        mContext.getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(Settings.Secure.USER_SETUP_COMPLETE), false,
++                new ContentObserver(mEvents) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        refreshSetup();
++                    }
++                }, UserHandle.USER_ALL);
++        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
++        int user = users.second == UserHandle.USER_NULL ? users.first : users.second;
++        Setup setup = readSetup(user);
++        int eligibility = eligibilityOf(user, setup);
++        synchronized (mLock) {
++            mUser = user;
++            mSession = identity();
++            mSetup = setup;
++            mEligibility = eligibility;
++        }
++        if (users.second != UserHandle.USER_NULL) {
++            completeSwitch(user, mSession, FIRST_RETRY_MS);
++        }
++        scheduleConnect(FIRST_RETRY_MS);
++    }
++
++    private void completeSwitch(int user, long session, int delay) {
++        if (user != mUser || session != mSession) {
++            return;
++        }
++        if (mActivity.getCurrentAndTargetUserIds().second != UserHandle.USER_NULL) {
++            // UserController calls observers before clearing its target.
++            mEvents.postDelayed(() -> completeSwitch(user, session,
++                    Math.min(delay * 2, MAX_RETRY_MS)), delay);
++        } else {
++            refreshSetup();
++        }
++    }
++
++    private static void reply(IRemoteCallback reply) {
++        if (reply != null) {
++            try {
++                reply.sendResult(null);
++            } catch (RemoteException ignored) {
++                // The user controller handles observer death.
++            }
++        }
++    }
++
++    private static long identity() {
++        long value;
++        do {
++            value = ThreadLocalRandom.current().nextLong();
++        } while (value == 0);
++        return value;
++    }
++
++    private int eligibilityOf(int user, Setup setup) {
++        int live = liveEligibility(user, setup);
++        if (live != ELIGIBLE) {
++            return live;
++        }
++        UserInfo info = mUsers.getUserInfo(user);
++        return info != null && info.isFull() ? ELIGIBLE : INELIGIBLE;
++    }
++
++    private Setup readSetup(int user) {
++        // Read the provider outside mLock. A change during or after this read
++        // invalidates the snapshot until the observer can refresh it.
++        long callingIdentity = Binder.clearCallingIdentity();
++        try {
++            long generation = KernariumClipboardSetup.generation();
++            boolean complete = querySetup(user);
++            if (generation == 0) {
++                // The first query may start the in-process provider.
++                generation = KernariumClipboardSetup.generation();
++                complete = generation != 0 && querySetup(user);
++            }
++            return new Setup(complete, generation);
++        } finally {
++            Binder.restoreCallingIdentity(callingIdentity);
++        }
++    }
++
++    private boolean querySetup(int user) {
++        return Settings.Secure.getIntForUser(mContext.getContentResolver(),
++                Settings.Secure.USER_SETUP_COMPLETE, 0, user) == 1;
++    }
++
++    private void refreshSetup() {
++        Setup setup = readSetup(mUser);
++        synchronized (mLock) {
++            mSetup = setup;
++        }
++        refreshEligibility();
++    }
++
++    // SP14. mLock can nest the user controller's lock to read the user pair.
++    // The window policy accessor reads a volatile flag without a WindowManager lock.
++    // Checking the setup snapshot's generation is an atomic read in system_server.
++    private int liveEligibility(int user, Setup setup) {
++        Pair<Integer, Integer> users = mActivity.getCurrentAndTargetUserIds();
++        if (users.first != user || users.second != UserHandle.USER_NULL) {
++            return SWITCHING;
++        }
++        if (mWindows.isKeyguardShowing()) {
++            return LOCKED;
++        }
++        return setup.allowed() ? ELIGIBLE : SETUP;
++    }
++
++    private int liveIfEligibleLocked() {
++        return mEligibility == ELIGIBLE ? liveEligibility(mUser, mSetup) : mEligibility;
++    }
++
++    private int eligibilityAtUseLocked() {
++        return KernariumClipboardEligibility.stamp(mEligibility, liveIfEligibleLocked());
++    }
++
++    // G4 and G5. This hook runs under the service lock and only stamps, stores and signals.
++    void changed(int user, Token token) {
++        if (user != mUser) {
++            return;
++        }
++        ++mSeq;
++        mEligLast = eligibilityAtUseLocked();
++        mBridgeLast = token != null;
++        if (token != null) {
++            token.sequence = mSeq;
++            mSlot = null;
++        } else {
++            boolean signal = mSlot == null;
++            mSlot = new Mutation(mSeq, mSession, mEligLast);
++            if (signal) {
++                mEvents.post(mSignal);
++            }
++        }
++    }
++
++    private void scheduleConnect(int delay) {
++        mEvents.postDelayed(this::connect, delay);
++    }
++
++    // G2. The relay is local; a full backlog is still bounded by nonblocking connect.
++    private void connect() {
++        FileDescriptor fd = null;
++        try {
++            fd = Os.socket(OsConstants.AF_UNIX,
++                    OsConstants.SOCK_STREAM | OsConstants.SOCK_CLOEXEC | OsConstants.SOCK_NONBLOCK, 0);
++            Os.connect(fd, UnixSocketAddress.createFileSystem(SOCKET));
++            mConnection = new Connection(fd, identity());
++        } catch (IOException | ErrnoException e) {
++            closeFd(fd);
++            mRetryMs = Math.min(mRetryMs * 2, MAX_RETRY_MS);
++            scheduleConnect(mRetryMs);
++            return;
++        }
++        mLastSetId = 0;
++        mLastMark = 0;
++        mRetryMs = FIRST_RETRY_MS;
++        mLink = Link.AWAIT_HELLO;
++        synchronized (mLock) {
++            mConnection.enqueue(state(HELLO_G));
++        }
++        Connection connection = mConnection;
++        try {
++            connection.start();
++        } catch (RuntimeException | Error failure) {
++            reset(connection);
++            throw failure;
++        }
++        mEvents.postDelayed(() -> {
++            if (mConnection == connection && mLink == Link.AWAIT_HELLO) {
++                reset(connection);
++            }
++        }, DEADLINE_MS);
++    }
++
++    private Frame state(int kind) {
++        return frame(kind, 0, mSeq, mEligibilityGeneration, mEligibility,
++                clipState(mStore.clip(mUser)), 0, null);
++    }
++
++    private Frame frame(int kind, int flags, long id, long ref, int eligibility, int clip,
++            int reason, byte[] body) {
++        return new Frame(kind, flags, mConnection.epoch, mSession, id, ref, eligibility,
++                clip, reason, body);
++    }
++
++    private static CharSequence literalText(ClipData clip) {
++        return clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
++    }
++
++    private static int clipState(ClipData clip) {
++        return clip == null ? EMPTY : literalText(clip) == null ? OTHER : TEXT;
++    }
++
++    // R1, R3, R5, R9, R10. Only an eligible report constructs a body.
++    private Frame report(Snapshot snapshot, int flags) {
++        ClipData clip = snapshot.clip();
++        long sequence = snapshot.sequence();
++        CharSequence plain = literalText(clip);
++        String html = plain == null ? null : clip.getItemAt(0).getHtmlText();
++        int plainBytes = -1;
++        int htmlBytes = 0;
++        boolean unencodable = html != null && plain.length() == 0;
++        if (snapshot.eligibility() == ELIGIBLE && plain != null
++                && !unencodable && withinUnits(plain, html)) {
++            plainBytes = utf8Bytes(plain);
++            htmlBytes = html == null ? 0 : utf8Bytes(html);
++            // No literal UTF-8 representation exists for an unpaired UTF-16 surrogate.
++            unencodable = plainBytes < 0 || htmlBytes < 0;
++        }
++        boolean fits = plainBytes >= 0 && !unencodable && 4 + plainBytes + htmlBytes <= MAX_BODY;
++        int clipState = unencodable ? OTHER : clipState(clip);
++        int atBuild;
++        synchronized (mLock) {
++            atBuild = eligibilityAtUseLocked();
++        }
++        int reason = 0;
++        if (atBuild != ELIGIBLE || snapshot.eligibility() != ELIGIBLE) {
++            reason = reason(atBuild != ELIGIBLE ? atBuild : snapshot.eligibility());
++            if (snapshot.eligibility() == ELIGIBLE && fits) {
++                flags = (flags & ~RELEASE) | DEFERRED;
++                mDeferred = sequence;
++                mReleasePending = true;
++            }
++        } else if (clipState == EMPTY) {
++            reason = CLEARED;
++        } else if (clipState == OTHER) {
++            reason = NOT_TEXT;
++        } else if (!fits) {
++            reason = TOO_LARGE;
++        }
++        if (reason != 0) {
++            return frame(NOTICE, flags & ~RELEASE, sequence, 0, 0, clipState, reason, null);
++        }
++        PersistableBundle extras = clip.getDescription().getExtras();
++        if (extras != null && extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE)) {
++            flags |= SENSITIVE;
++        }
++        if (html != null) {
++            flags |= HTML;
++        }
++        if ((flags & RECONCILE) != 0 && sequence == mDeferred) {
++            flags |= RELEASE;
++        }
++        return frame(CLIP, flags, sequence, 0, ELIGIBLE, TEXT, 0,
++                encodeBody(plain, html, plainBytes, htmlBytes));
++    }
++
++    // G3. A session survives relay and host resets.
++    private void hello() {
++        Snapshot snapshot;
++        Frame state;
++        synchronized (mLock) {
++            state = state(STATE);
++            snapshot = new Snapshot(mSeq, mStore.clip(mUser), mEligLast, mBridgeLast);
++            mSlot = null;
++        }
++        mLink = Link.OPEN;
++        Frame reconcile = snapshot.bridge()
++                ? frame(NOTICE, RECONCILE, snapshot.sequence(), 0, 0, TEXT, BRIDGE, null)
++                : report(snapshot, RECONCILE);
++        queue(state);
++        queue(reconcile);
++    }
++
++    // G6 and G7. One slot, coalesced independently of the writer.
++    private void settleSlot() {
++        if (mLink != Link.OPEN) {
++            return;
++        }
++        Snapshot snapshot;
++        synchronized (mLock) {
++            if (mSlot == null || mSlot.session() != mSession) {
++                return;
++            }
++            snapshot = new Snapshot(mSlot.sequence(), mStore.clip(mUser), mSlot.eligibility(), false);
++            mSlot = null;
++        }
++        queue(report(snapshot, 0));
++    }
++
++    // G8, G9 and G9n. The based check, live eligibility guard and service set share mLock.
++    private void set(Frame request, Text text) {
++        mLastSetId = request.id;
++        ClipData content = text.tooLarge() ? null : contentOf(text);
++        Frame ack;
++        synchronized (mLock) {
++            int clip = clipState(mStore.clip(mUser));
++            int refusal = KernariumClipboardEligibility.setRefusal(mEligibility,
++                    liveIfEligibleLocked(), text.tooLarge(), (request.flags & BASED) != 0,
++                    request.ref, mSeq, clip);
++            if (refusal == 0) {
++                Token token = new Token();
++                if (mStore.set(mUser, content, token)) {
++                    ack = frame(ACK, APPLIED, token.sequence, request.id, ELIGIBLE, TEXT, 0, null);
++                } else {
++                    ack = frame(ACK, 0, mSeq, request.id, 0, clip, reason(INELIGIBLE), null);
++                }
++            } else {
++                ack = frame(ACK, 0, mSeq, request.id, 0, clip, refusal, null);
++            }
++        }
++        queue(ack);
++    }
++
++    private static ClipData contentOf(Text text) {
++        ClipData content = text.html() == null
++                ? ClipData.newPlainText("", text.plain())
++                : ClipData.newHtmlText("", text.plain(), text.html());
++        PersistableBundle extras = new PersistableBundle();
++        extras.putBoolean(SUPPRESS_OVERLAY, true);
++        content.getDescription().setExtras(extras);
++        return content;
++    }
++
++    // G13. The writer cannot reorder a pinned report across MARK_ECHO.
++    private void mark(long mark) {
++        mLastMark = mark;
++        settleSlot();
++        if (mLink != Link.OPEN) {
++            return;
++        }
++        mConnection.pin();
++        Frame echo;
++        synchronized (mLock) {
++            echo = frame(MARK_ECHO, 0, mSeq, mark, 0, 0, 0, null);
++        }
++        queue(echo);
++    }
++
++    // G14. Only this row reopens eligibility and releases a deferred report.
++    private void refreshEligibility() {
++        refreshEligibility(false);
++    }
++
++    private void refreshEligibility(boolean notifiedLocked) {
++        int eligibility = eligibilityOf(mUser, mSetup);
++        if (notifiedLocked && eligibility == ELIGIBLE) {
++            // Preserve a delivered lock even if it was followed by an unlock
++            // before this turn. An unlock must still agree with the live guard.
++            eligibility = LOCKED;
++        }
++        Frame state = null;
++        Snapshot release = null;
++        synchronized (mLock) {
++            boolean changed = mEligibility != eligibility;
++            mEligibility = eligibility;
++            if (changed) {
++                ++mEligibilityGeneration;
++            }
++            if (mLink != Link.OPEN) {
++                return;
++            }
++            if (changed) {
++                if (eligibility != ELIGIBLE && mConnection.defer(eligibility, mSeq)) {
++                    mDeferred = mSeq;
++                    mReleasePending = true;
++                }
++                state = state(STATE);
++            }
++            if (eligibility == ELIGIBLE && mReleasePending && mDeferred == mSeq) {
++                release = new Snapshot(mSeq, mStore.clip(mUser), mEligLast, false);
++            }
++        }
++        if (state != null) {
++            queue(state);
++        }
++        if (release != null && mLink == Link.OPEN) {
++            queue(report(release, RELEASE));
++        }
++    }
++
++    // G15. The final STATE belongs to the previous session.
++    private void switchUser(int user) {
++        if (mLink == Link.AWAIT_HELLO) {
++            reset(mConnection);
++        }
++        synchronized (mLock) {
++            ++mEligibilityGeneration;
++            if (mLink == Link.OPEN) {
++                Connection previous = mConnection;
++                Frame state = frame(STATE, 0, mSeq, mEligibilityGeneration, SWITCHING,
++                        clipState(mStore.clip(mUser)), 0, null);
++                mLink = Link.CLOSING;
++                previous.closeAfter(state);
++                mEvents.postDelayed(() -> reset(previous), DEADLINE_MS);
++            }
++            mEligibility = SWITCHING;
++            mUser = user;
++            mSetup = SETUP_UNKNOWN;
++            mSession = identity();
++            mSeq = 0;
++            mBridgeLast = false;
++            mEligLast = SWITCHING;
++            mDeferred = NONE;
++            mReleasePending = false;
++            mSlot = null;
++        }
++    }
++
++    private void receive(Connection connection, Frame frame, Text text) {
++        // G18. Ignore an old or closing stream's data.
++        if (connection != mConnection || mLink == Link.CLOSING) {
++            return;
++        }
++        if (frame.session != mSession || (mLink == Link.AWAIT_HELLO) != (frame.kind == HELLO_H)
++                || (frame.kind == SET && Long.compareUnsigned(frame.id, mLastSetId) <= 0)
++                || (frame.kind == MARK && Long.compareUnsigned(frame.id, mLastMark) <= 0)) {
++            reset(connection);
++            return;
++        }
++        switch (frame.kind) {
++            case HELLO_H -> hello();
++            case SET -> set(frame, text);
++            case MARK -> mark(frame.id);
++            default -> reset(connection);
++        }
++    }
++
++    private void queue(Frame frame) {
++        Connection connection = mConnection;
++        if (connection == null || !connection.enqueue(frame)) {
++            frame.wipe();
++            if (connection != null) {
++                reset(connection);
++            }
++        } else if ((frame.flags & RELEASE) != 0 && frame.id == mDeferred) {
++            mReleasePending = false;
++        }
++    }
++
++    // G16 and G17. A stale error cannot close the replacement connection.
++    private void reset(Connection connection) {
++        if (mConnection != connection) {
++            return;
++        }
++        mConnection = null;
++        mLink = Link.BACKOFF;
++        connection.close();
++        scheduleConnect(FIRST_RETRY_MS);
++    }
++
++    private static void closeFd(FileDescriptor fd) {
++        if (fd != null) {
++            try {
++                Os.close(fd);
++            } catch (ErrnoException ignored) {
++                // Already disconnected.
++            }
++        }
++    }
++
++    private static final class Pending {
++        final Frame frame;
++        final boolean report;
++        boolean pinned;
++
++        Pending(Frame frame) {
++            this.frame = frame;
++            report = frame.kind == CLIP || frame.kind == NOTICE;
++        }
++    }
++
++    private final class Connection {
++        final long epoch;
++        private final FileDescriptor mFd;
++        private final ArrayDeque<Pending> mOut = new ArrayDeque<>();
++        private volatile boolean mClosed;
++        private int mIoThreads;
++        private Frame mClosing;
++
++        Connection(FileDescriptor fd, long epoch) {
++            mFd = fd;
++            this.epoch = epoch;
++        }
++
++        void start() {
++            startIo(this::read, TAG + "-reader");
++            startIo(this::write, TAG + "-writer");
++        }
++
++        private synchronized void startIo(Runnable action, String name) {
++            ++mIoThreads;
++            try {
++                new Thread(() -> {
++                    try {
++                        action.run();
++                    } finally {
++                        ioFinished();
++                    }
++                }, name).start();
++            } catch (RuntimeException | Error failure) {
++                --mIoThreads;
++                throw failure;
++            }
++        }
++
++        private synchronized void ioFinished() {
++            if (--mIoThreads == 0 && mClosed) {
++                closeFd(mFd);
++            }
++        }
++
++        // Q-report and Q-control.
++        synchronized boolean enqueue(Frame frame) {
++            if (mClosed || mClosing != null) {
++                return false;
++            }
++            Pending next = new Pending(frame);
++            int controls = 0;
++            for (Iterator<Pending> entries = mOut.iterator(); entries.hasNext();) {
++                Pending entry = entries.next();
++                if (!entry.report) {
++                    ++controls;
++                } else if (next.report && !entry.pinned) {
++                    entries.remove();
++                    entry.frame.wipe();
++                }
++            }
++            if (!next.report && controls == MAX_CONTROL) {
++                return false;
++            }
++            mOut.addLast(next);
++            notifyAll();
++            return true;
++        }
++
++        synchronized void pin() {
++            for (Pending next : mOut) {
++                if (next.report) {
++                    next.pinned = true;
++                }
++            }
++        }
++
++        synchronized boolean defer(int eligibility, long seq) {
++            ArrayDeque<Pending> converted = new ArrayDeque<>(mOut.size());
++            boolean deferred = false;
++            for (Pending next : mOut) {
++                Frame frame = next.frame;
++                if (frame.kind == CLIP) {
++                    frame.wipe();
++                    Pending notice = new Pending(new Frame(NOTICE,
++                            DEFERRED | (frame.flags & RECONCILE), frame.epoch, frame.session,
++                            frame.id, 0, 0, TEXT, reason(eligibility), null));
++                    notice.pinned = next.pinned;
++                    converted.add(notice);
++                    deferred |= frame.id == seq;
++                } else {
++                    converted.add(next);
++                }
++            }
++            mOut.clear();
++            mOut.addAll(converted);
++            return deferred;
++        }
++
++        synchronized void closeAfter(Frame state) {
++            clearQueue();
++            mClosing = state;
++            mOut.add(new Pending(state));
++            notifyAll();
++        }
++
++        private void clearQueue() {
++            for (Pending next : mOut) {
++                next.frame.wipe();
++            }
++            mOut.clear();
++        }
++
++        synchronized void close() {
++            if (mClosed) {
++                return;
++            }
++            mClosed = true;
++            clearQueue();
++            notifyAll();
++            // Shut down under the connection lock so the last I/O thread cannot
++            // release the descriptor until shutdown has finished waking its peer.
++            try {
++                Os.shutdown(mFd, OsConstants.SHUT_RDWR);
++            } catch (ErrnoException ignored) {
++                // The other end may already be gone.
++            }
++            if (mIoThreads == 0) {
++                closeFd(mFd);
++            }
++        }
++
++        private void read() {
++            try {
++                byte[] header = new byte[HEADER];
++                while (!mClosed) {
++                    transfer(header, 0, 1, false, Long.MAX_VALUE);
++                    long deadline = SystemClock.uptimeMillis() + DEADLINE_MS;
++                    transfer(header, 1, HEADER - 1, false, deadline);
++                    Frame frame = decodeHostHeader(header, epoch);
++                    try {
++                        if (frame.body != null) {
++                            transfer(frame.body, 0, frame.body.length, false, deadline);
++                        }
++                        Text text = frame.kind == SET ? decodeSet(frame) : null;
++                        frame.wipe();
++                        CountDownLatch consumed = new CountDownLatch(1);
++                        mEvents.post(() -> {
++                            try {
++                                log("received", frame);
++                                receive(this, frame, text);
++                            } finally {
++                                consumed.countDown();
++                            }
++                        });
++                        // At most one decoded frame waits for the monitor.
++                        if (!consumed.await(DEADLINE_MS, TimeUnit.MILLISECONDS)) {
++                            break;
++                        }
++                    } finally {
++                        frame.wipe();
++                    }
++                }
++            } catch (IOException | ErrnoException | InterruptedException ignored) {
++                // G16/G17 below.
++            } finally {
++                mEvents.post(() -> reset(this));
++            }
++        }
++
++        private void write() {
++            try {
++                while (true) {
++                    Frame frame;
++                    boolean last;
++                    synchronized (this) {
++                        while (mOut.isEmpty() && !mClosed) {
++                            wait();
++                        }
++                        if (mClosed) {
++                            break;
++                        }
++                        frame = mOut.removeFirst().frame;
++                        last = frame == mClosing;
++                    }
++                    try {
++                        long deadline = SystemClock.uptimeMillis() + DEADLINE_MS;
++                        transfer(frame.header(), 0, HEADER, true, deadline);
++                        if (frame.body != null) {
++                            transfer(frame.body, 0, frame.body.length, true, deadline);
++                        }
++                        log("sent", frame);
++                    } finally {
++                        frame.wipe();
++                    }
++                    if (last) {
++                        break;
++                    }
++                }
++            } catch (IOException | ErrnoException | InterruptedException ignored) {
++                // G16/G17 below.
++            } finally {
++                mEvents.post(() -> reset(this));
++            }
++        }
++
++        private void transfer(byte[] data, int offset, int length, boolean write, long deadline)
++                throws IOException, ErrnoException {
++            StructPollfd poll = new StructPollfd();
++            poll.fd = mFd;
++            poll.events = (short) (write ? OsConstants.POLLOUT : OsConstants.POLLIN);
++            StructPollfd[] fds = {poll};
++            while (length > 0) {
++                long left = deadline - SystemClock.uptimeMillis();
++                if (mClosed || !mFd.valid() || left <= 0
++                        || Os.poll(fds, deadline == Long.MAX_VALUE ? -1 : (int) left) == 0
++                        || !mFd.valid()) {
++                    throw new IOException("stream timeout or closed");
++                }
++                int count;
++                try {
++                    // ART blocks SIGPIPE before Zygote forks system_server. A broken
++                    // pipe is reported as an ErrnoException on this connection.
++                    count = write ? Os.write(mFd, data, offset, length)
++                            : Os.read(mFd, data, offset, length);
++                } catch (ErrnoException e) {
++                    if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {
++                        continue;
++                    }
++                    throw e;
++                }
++                if (count <= 0) {
++                    throw new IOException("stream EOF");
++                }
++                offset += count;
++                length -= count;
++            }
++        }
++    }
++
++    private static void log(String direction, Frame frame) {
++        if (Build.IS_DEBUGGABLE) {
++            Slog.d(TAG, direction + " kind=" + frame.kind + " id=" + Long.toUnsignedString(frame.id)
++                    + " time=" + SystemClock.uptimeMillis());
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java b/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..54cc0bd8154e76467fee4ae1c3bc671c43b2a172
+--- /dev/null
++++ b/services/core/java/com/android/server/clipboard/KernariumClipboardWire.java
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: Apache-2.0
++package com.android.server.clipboard;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.nio.charset.CharacterCodingException;
++import java.nio.charset.StandardCharsets;
++import java.util.Arrays;
++
++/** Clipboard frame layout and validation (3.3). */
++final class KernariumClipboardWire {
++    static final int HEADER = 44;
++    static final int VERSION = 1;
++    static final int MAX_TEXT_BYTES = 393_216;
++    static final int MAX_BODY = 4 + MAX_TEXT_BYTES;
++    static final int MAX_UNITS = 131_072;
++
++    static final int HELLO_H = 1, SET = 2, MARK = 3;
++    static final int HELLO_G = 17, STATE = 18, CLIP = 19, NOTICE = 20, ACK = 21, MARK_ECHO = 22;
++    static final int SENSITIVE = 1, HTML = 2, APPLIED = 4, RECONCILE = 8, BASED = 16,
++            DEFERRED = 32, RELEASE = 64;
++    static final int ELIGIBLE = 0, LOCKED = 1, SETUP = 2, SWITCHING = 3, INELIGIBLE = 4;
++    static final int EMPTY = 0, TEXT = 1, OTHER = 2;
++    static final int CLEARED = 1, NOT_TEXT = 2, TOO_LARGE = 3, BRIDGE = 8, NEWER = 9;
++
++    static final class Frame {
++        final int kind;
++        final long epoch, session, id, ref;
++        final int eligibility, clip, reason;
++        int flags;
++        byte[] body;
++
++        Frame(int kind, int flags, long epoch, long session, long id, long ref,
++                int eligibility, int clip, int reason, byte[] body) {
++            this.kind = kind;
++            this.flags = flags;
++            this.epoch = epoch;
++            this.session = session;
++            this.id = id;
++            this.ref = ref;
++            this.eligibility = eligibility;
++            this.clip = clip;
++            this.reason = reason;
++            this.body = body;
++        }
++
++        byte[] header() {
++            return ByteBuffer.allocate(HEADER).order(ByteOrder.LITTLE_ENDIAN)
++                    .putInt(HEADER - 4 + (body == null ? 0 : body.length))
++                    .put((byte) VERSION).put((byte) kind).putShort((short) flags)
++                    .putLong(epoch).putLong(session).putLong(id).putLong(ref)
++                    .put((byte) eligibility).put((byte) clip).put((byte) reason).put((byte) 0)
++                    .array();
++        }
++
++        void wipe() {
++            if (body != null) {
++                Arrays.fill(body, (byte) 0);
++                body = null;
++            }
++        }
++    }
++
++    static Frame decodeHostHeader(byte[] header, long epoch) throws IOException {
++        if (header.length != HEADER) {
++            throw new IOException("header size");
++        }
++        ByteBuffer bytes = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
++        int bodySize = bytes.getInt() - (HEADER - 4);
++        int version = Byte.toUnsignedInt(bytes.get());
++        int kind = Byte.toUnsignedInt(bytes.get());
++        int flags = Short.toUnsignedInt(bytes.getShort());
++        long incomingEpoch = bytes.getLong();
++        long session = bytes.getLong();
++        long id = bytes.getLong();
++        long ref = bytes.getLong();
++        if (version != VERSION || incomingEpoch != epoch || epoch == 0 || session == 0
++                || bodySize < 0 || bodySize > MAX_BODY || bytes.getInt() != 0) {
++            throw new IOException("header fields");
++        }
++        switch (kind) {
++            case HELLO_H:
++                if (flags != 0 || id != 0 || ref != 0 || bodySize != 0) {
++                    throw new IOException("hello fields");
++                }
++                break;
++            case SET:
++                if ((flags & ~(HTML | BASED)) != 0 || id == 0 || bodySize < 4
++                        || ((flags & BASED) == 0 && ref != 0)) {
++                    throw new IOException("set fields");
++                }
++                break;
++            case MARK:
++                if (flags != 0 || id == 0 || ref != 0 || bodySize != 0) {
++                    throw new IOException("mark fields");
++                }
++                break;
++            default:
++                throw new IOException("direction");
++        }
++        return new Frame(kind, flags, epoch, session, id, ref, 0, 0, 0,
++                bodySize == 0 ? null : new byte[bodySize]);
++    }
++
++    record Text(String plain, String html, boolean tooLarge) {}
++
++    static Text decodeSet(Frame frame) throws IOException {
++        ByteBuffer bytes = ByteBuffer.wrap(frame.body).order(ByteOrder.LITTLE_ENDIAN);
++        int plainLength = bytes.getInt();
++        boolean html = (frame.flags & HTML) != 0;
++        if (plainLength < 0 || plainLength > bytes.remaining()
++                || (!html && plainLength != bytes.remaining()) || (html && plainLength == 0)) {
++            throw new IOException("set body");
++        }
++        String plain = decode(frame.body, 4, plainLength);
++        String formatted = html ? decode(frame.body, 4 + plainLength, bytes.remaining() - plainLength) : null;
++        if (!withinUnits(plain, formatted)) {
++            return new Text(null, null, true);
++        }
++        return new Text(plain, formatted, false);
++    }
++
++    private static String decode(byte[] bytes, int offset, int length)
++            throws CharacterCodingException {
++        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, offset, length))
++                .toString();
++    }
++
++    static boolean withinUnits(CharSequence plain, String html) {
++        return plain.length() <= MAX_UNITS && (html == null || html.length() <= MAX_UNITS - plain.length());
++    }
++
++    /** Size without copying or encoding the clipboard text, or -1 for invalid UTF-16. */
++    static int utf8Bytes(CharSequence text) {
++        int bytes = 0;
++        for (int index = 0; index < text.length(); ++index) {
++            char unit = text.charAt(index);
++            if (unit <= 0x7f) {
++                ++bytes;
++            } else if (unit <= 0x7ff) {
++                bytes += 2;
++            } else if (Character.isHighSurrogate(unit) && index + 1 < text.length()
++                    && Character.isLowSurrogate(text.charAt(index + 1))) {
++                bytes += 4;
++                ++index;
++            } else if (Character.isSurrogate(unit)) {
++                return -1;
++            } else {
++                bytes += 3;
++            }
++        }
++        return bytes;
++    }
++
++    static byte[] encodeBody(CharSequence plain, String html, int plainBytes, int htmlBytes) {
++        ByteBuffer body = ByteBuffer.allocate(4 + plainBytes + htmlBytes).order(ByteOrder.LITTLE_ENDIAN);
++        body.putInt(plainBytes);
++        putUtf8(body, plain);
++        if (html != null) {
++            putUtf8(body, html);
++        }
++        return body.array();
++    }
++
++    private static void putUtf8(ByteBuffer bytes, CharSequence text) {
++        for (int index = 0; index < text.length(); ++index) {
++            int value = text.charAt(index);
++            if (Character.isHighSurrogate((char) value) && index + 1 < text.length()
++                    && Character.isLowSurrogate(text.charAt(index + 1))) {
++                value = Character.toCodePoint((char) value, text.charAt(++index));
++            } else if (Character.isSurrogate((char) value)) {
++                throw new IllegalArgumentException("invalid UTF-16");
++            }
++            if (value <= 0x7f) {
++                bytes.put((byte) value);
++                continue;
++            }
++            if (value <= 0x7ff) {
++                bytes.put((byte) (0xc0 | (value >>> 6)));
++            } else {
++                if (value > 0xffff) {
++                    bytes.put((byte) (0xf0 | (value >>> 18)));
++                    bytes.put((byte) (0x80 | ((value >>> 12) & 0x3f)));
++                } else {
++                    bytes.put((byte) (0xe0 | (value >>> 12)));
++                }
++                bytes.put((byte) (0x80 | ((value >>> 6) & 0x3f)));
++            }
++            bytes.put((byte) (0x80 | (value & 0x3f)));
++        }
++    }
++
++    private KernariumClipboardWire() {}
++}

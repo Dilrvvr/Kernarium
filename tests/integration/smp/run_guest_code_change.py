@@ -29,21 +29,23 @@ from guest import Guest, GuestFile  # noqa: E402
 
 
 VERDICT = re.compile(
-    r"^code-change: abi=a64 checks=(\d+) failed=(\d+) verdict=(\w+)$",
-    re.MULTILINE)
+    r"^code-change: abi=a64 checks=(\d+) failed=(\d+) verdict=(\w+)$", re.MULTILINE
+)
 
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
-    parser.add_argument("--probe", required=True, type=pathlib.Path,
-                        help="the freestanding arm64/Linux probe executable")
-    parser.add_argument("--engine", choices=("gadgets", "jit"),
-                        default="gadgets")
+    parser.add_argument(
+        "--probe",
+        required=True,
+        type=pathlib.Path,
+        help="the freestanding arm64/Linux probe executable",
+    )
+    parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
     parser.add_argument("--cpus", type=int, default=4)
-    parser.add_argument("--rounds", type=int, default=3,
-                        help="times to run the probe in one boot")
+    parser.add_argument("--rounds", type=int, default=3, help="times to run the probe in one boot")
     return parser.parse_args()
 
 
@@ -72,12 +74,13 @@ def main() -> int:
                     print(line, flush=True)
             match = VERDICT.search(result.output)
             if match is None:
-                raise RuntimeError(f"round {round_index}: exit "
-                                   f"{result.return_code}, no verdict in "
-                                   f"{result.output!r}")
+                raise RuntimeError(
+                    f"round {round_index}: exit "
+                    f"{result.return_code}, no verdict in "
+                    f"{result.output!r}"
+                )
             print(match.group(0), flush=True)
-            if (result.return_code != 0 or match.group(3) != "ok" or
-                    match.group(2) != "0"):
+            if result.return_code != 0 or match.group(3) != "ok" or match.group(2) != "0":
                 return 1
         return 0
     finally:

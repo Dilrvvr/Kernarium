@@ -39,8 +39,7 @@ class MachO:
     """
 
     def __init__(self, data: bytes, name: str):
-        if len(data) < HEADER_SIZE or \
-                struct.unpack_from("<I", data)[0] != MH_MAGIC_64:
+        if len(data) < HEADER_SIZE or struct.unpack_from("<I", data)[0] != MH_MAGIC_64:
             raise ValueError(f"{name}: not a thin 64-bit Mach-O file")
         self.data = data
         self.name = name
@@ -59,27 +58,29 @@ class MachO:
             offset += size
 
     def _text(self, offset: int) -> str:
-        return self.data[offset:offset + 16].rstrip(b"\0").decode()
+        return self.data[offset : offset + 16].rstrip(b"\0").decode()
 
     def _segment(self, offset: int) -> None:
         segment = self._text(offset + 8)
-        self.segments[segment] = struct.unpack_from(
-            "<Q", self.data, offset + 24)[0]
+        self.segments[segment] = struct.unpack_from("<Q", self.data, offset + 24)[0]
         count = struct.unpack_from("<I", self.data, offset + 64)[0]
         for entry in range(offset + 72, offset + 72 + 80 * count, 80):
-            self.sections[(self._text(entry + 16), self._text(entry))] = \
-                Section(*struct.unpack_from("<QQII", self.data, entry + 32))
+            self.sections[(self._text(entry + 16), self._text(entry))] = Section(
+                *struct.unpack_from("<QQII", self.data, entry + 32)
+            )
 
-    def _symbols(self, symbol_offset: int, count: int, string_offset: int,
-                 _string_size: int) -> None:
+    def _symbols(
+        self, symbol_offset: int, count: int, string_offset: int, _string_size: int
+    ) -> None:
         self.symbol_names = []
         for index in range(count):
             string, kind, _, _, value = struct.unpack_from(
-                "<IBBHQ", self.data, symbol_offset + 16 * index)
+                "<IBBHQ", self.data, symbol_offset + 16 * index
+            )
             if kind & N_STAB:
                 continue
             end = self.data.index(b"\0", string_offset + string)
-            name = self.data[string_offset + string:end].decode()
+            name = self.data[string_offset + string : end].decode()
             self.symbol_names.append(name)
             self.symbols.setdefault(name, value)
 
@@ -87,7 +88,7 @@ class MachO:
         section = self.sections.get((segment, name))
         if section is None:
             return None
-        return self.data[section.offset:section.offset + section.size]
+        return self.data[section.offset : section.offset + section.size]
 
     def words(self, section: Section, begin: int, end: int) -> tuple[int, ...]:
         """The 32-bit words at addresses begin up to end of a section."""

@@ -1,38 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 01:28:59 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] mesa/st: store integer pixel transfers without a blit
 
-A pixel transfer saturates an integer into the destination range. The blit
-paths hand the texels to a colour attachment, which keeps only the
-destination's low bits, so a conversion between two different pure-integer
-formats loses that saturation. ReadPixels already refused the signed/unsigned
-half of it. Report the conversion from the formats instead, so narrowing and
-component changes are covered too, and refuse it in the texture upload,
-GetTexImage, and pixel-buffer paths that had no such check.
+A pixel transfer saturates an integer into the destination range. The
+blit paths hand the texels to a colour attachment, which keeps only the
+destination's low bits, so a conversion between two different
+pure-integer formats loses that saturation. ReadPixels already refused
+the signed/unsigned half of it. Report the conversion from the formats
+instead, so narrowing and component changes are covered too, and refuse
+it in the texture upload, GetTexImage, and pixel-buffer paths that had
+no such check.
 
-Conversions through a floating-point or normalized format, and transfers whose
-source and destination formats match, keep their blit. Check that the ones
-still routed through a blit are exactly the ones the generated blit shader
-reproduces.
+Conversions through a floating-point or normalized format, and transfers
+whose source and destination formats match, keep their blit. Check that
+the ones still routed through a blit are exactly the ones the generated
+blit shader reproduces.
 
-Routing those reads past the blit sends them to the ReadPixels fallback, whose
-compute download named slice 0 of the read attachment's texture instead of the
-slice the attachment is bound to. Every read of a layered attachment therefore
-returned layer 0 once the region was large enough for the driver to prefer the
-compute download over the CPU copy, so the OpenGL CTS reported layer 0's
-contents for every other layer of a 320x64x8 R32 image:
-dEQP-GL45-ES31.functional.image_load_store.{2d_array,3d}.atomic.*_return_value.
-Cube faces were unaffected because their base layer already selects the face.
-Name the attachment's slice so the download reads it.
+Routing those reads past the blit sends them to the ReadPixels fallback,
+whose compute download named slice 0 of the read attachment's texture
+instead of the slice the attachment is bound to. Every read of a layered
+attachment therefore returned layer 0 once the region was large enough
+for the driver to prefer the compute download over the CPU copy, so the
+OpenGL CTS reported layer 0's contents for every other layer of a
+320x64x8 R32 image:
+The ES31 image load/store atomic return-value cases cover 2D-array
+and 3D textures.
+Cube faces were unaffected because their base layer already selects the
+face. Name the attachment's slice so the download reads it.
 
 An array slice reaches the download through the sampler view, but its
-conversion shader samples a 3D texture at the invocation's own z and has no
-depth offset to start from, so it silently dropped the one GetTexSubImage
-already passed it. Refuse a 3D download that starts away from the first slice
-and let the CPU copy, which honours it, take those reads.
-
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+conversion shader samples a 3D texture at the invocation's own z and has
+no depth offset to start from, so it silently dropped the one
+GetTexSubImage already passed it. Refuse a 3D download that starts away
+from the first slice and let the CPU copy, which honours it, take those
+reads.
 ---
  src/gallium/auxiliary/meson.build             |  13 +
  .../util/u_blitter_transfer_test.cpp          | 249 ++++++++++++++++++
@@ -45,10 +47,10 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  create mode 100644 src/gallium/auxiliary/util/u_blitter_transfer_test.cpp
 
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
-index f975629a019145de04f991960511e14f51d4fbc5..b9385528911d1e5df6519b05f469c3360505420d 100644
+index 041d43d5fe7f833ff52e12eda2fd05d72a7adad6..e335af08e3e3ecd73978fd1585c69c408bf818ce 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
-@@ -549,6 +549,19 @@ if with_tests
+@@ -547,6 +547,19 @@ if with_tests
        suite : 'gallium',
        protocol : 'gtest',
      )
@@ -324,7 +326,7 @@ index 0000000000000000000000000000000000000000..6ef00acfd41c911070b3a42dc58c9207
 +
 +}  // namespace
 diff --git a/src/mesa/state_tracker/st_cb_readpixels.c b/src/mesa/state_tracker/st_cb_readpixels.c
-index bf6b0623b13ae9eaddde79165f9d4b20814cdd6b..4b63ccc665f3b1d98d299a8373420998e24e00c6 100644
+index cf28b3b646212d08b096fadf07d40ab8773497e0..4fd1a3a647e7ef2dbdf3a64ba6cd65b93ec8eb9a 100644
 --- a/src/mesa/state_tracker/st_cb_readpixels.c
 +++ b/src/mesa/state_tracker/st_cb_readpixels.c
 @@ -68,31 +68,6 @@
@@ -359,7 +361,7 @@ index bf6b0623b13ae9eaddde79165f9d4b20814cdd6b..4b63ccc665f3b1d98d299a8373420998
  static bool
  try_pbo_readpixels(struct st_context *st, struct gl_renderbuffer *rb,
                     bool invert_y,
-@@ -497,6 +472,16 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
+@@ -503,6 +478,16 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
        goto fallback;
     }
  
@@ -376,7 +378,7 @@ index bf6b0623b13ae9eaddde79165f9d4b20814cdd6b..4b63ccc665f3b1d98d299a8373420998
     if (st->pbo.download_enabled && pack->BufferObj) {
        if (try_pbo_readpixels(st, rb,
                               _mesa_fb_orientation(ctx->ReadBuffer) == Y_0_TOP,
-@@ -506,10 +491,6 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
+@@ -512,10 +497,6 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
           return;
     }
  
@@ -387,7 +389,7 @@ index bf6b0623b13ae9eaddde79165f9d4b20814cdd6b..4b63ccc665f3b1d98d299a8373420998
     /* Cache a staging texture for back-to-back ReadPixels, to avoid CPU-GPU
      * synchronization overhead.
      */
-@@ -578,7 +559,13 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
+@@ -584,7 +565,13 @@ st_ReadPixels(struct gl_context *ctx, GLint x, GLint y,
  
  fallback:
     if (rb->TexImage && (st->allow_compute_based_texture_transfer || st->force_compute_based_texture_transfer)) {
@@ -403,10 +405,10 @@ index bf6b0623b13ae9eaddde79165f9d4b20814cdd6b..4b63ccc665f3b1d98d299a8373420998
     }
     _mesa_readpixels(ctx, x, y, width, height, format, type, pack, pixels);
 diff --git a/src/mesa/state_tracker/st_cb_texture.c b/src/mesa/state_tracker/st_cb_texture.c
-index 99249aa91ab6b2ecbe0c0a9a90ac0c059b7b3243..75ba80e31497368929fc5a1f71a26ad7e31cd5b9 100644
+index 75614162c99113ed14142641ef76cf74dbbf1eaa..5c7e22d088e1ac5649409fd4a496246a962fd858 100644
 --- a/src/mesa/state_tracker/st_cb_texture.c
 +++ b/src/mesa/state_tracker/st_cb_texture.c
-@@ -2253,6 +2253,18 @@ st_TexSubImage(struct gl_context *ctx, GLuint dims,
+@@ -2255,6 +2255,18 @@ st_TexSubImage(struct gl_context *ctx, GLuint dims,
        goto fallback;
     }
  
@@ -425,7 +427,7 @@ index 99249aa91ab6b2ecbe0c0a9a90ac0c059b7b3243..75ba80e31497368929fc5a1f71a26ad7
     if (unpack->BufferObj) {
        if (try_pbo_upload(ctx, dims, texImage, format, type, dst_format,
                           xoffset, yoffset, zoffset,
-@@ -2735,6 +2747,15 @@ st_GetTexSubImage(struct gl_context * ctx,
+@@ -2743,6 +2755,15 @@ st_GetTexSubImage(struct gl_context * ctx,
     if (dst_format == PIPE_FORMAT_NONE)
        goto non_blit_transfer;
  
@@ -442,7 +444,7 @@ index 99249aa91ab6b2ecbe0c0a9a90ac0c059b7b3243..75ba80e31497368929fc5a1f71a26ad7
        if (try_pbo_download(st, texImage,
                             src_format, dst_format,
 diff --git a/src/mesa/state_tracker/st_pbo_compute.c b/src/mesa/state_tracker/st_pbo_compute.c
-index 7409515ff1dc699e0757bfb4e9f3d1a425ba506e..cfd14f0c010eae4977c1153097d4c7b0f4bcdb0f 100644
+index b1c6f2c696c673b454fb45411553ced7867223f2..44fd1c98531b219d3db4147aa47ab3d25c417035 100644
 --- a/src/mesa/state_tracker/st_pbo_compute.c
 +++ b/src/mesa/state_tracker/st_pbo_compute.c
 @@ -1315,6 +1315,13 @@ st_GetTexSubImage_shader(struct gl_context * ctx,

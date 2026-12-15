@@ -36,6 +36,30 @@ struct ReleaseBootOptionsTests {
         #expect(ReleaseBootOptions().bluetooth == false)
     }
 
+    @Test func aReleaseThatNamesTheClipboardOffersItAndTheNamesAreIndependent() {
+        #expect(ReleaseBootOptions.clipboardName == "clipboard")
+        #expect(ReleaseBootOptions(manifest: manifest(["clipboard"])) == ReleaseBootOptions(clipboard: true))
+        #expect(
+            ReleaseBootOptions(manifest: manifest(["safe_mode", "bluetooth", "edges", "clipboard"]))
+                == ReleaseBootOptions(safeMode: true, bluetooth: true, edges: true, clipboard: true))
+        for other in ["safe_mode", "bluetooth", "edges"] {
+            #expect(!ReleaseBootOptions(manifest: manifest([other])).clipboard, "option \(other)")
+        }
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).bluetooth)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"])).edges)
+        for options in [["Clipboard"], ["clipboard "], ["clip_board"], ["copy_paste"]] {
+            #expect(!ReleaseBootOptions(manifest: manifest(options)).clipboard, "options \(options)")
+        }
+        // No list, no android section, no JSON, a list of repeated names or of another kind: no clipboard.
+        #expect(!ReleaseBootOptions(manifest: manifest(nil)).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(nil, android: false)).clipboard)
+        #expect(!ReleaseBootOptions(manifest: Data("not json".utf8)).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard", "clipboard"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard", 7])).clipboard)
+        #expect(ReleaseBootOptions(manifest: manifest(["something_new", "clipboard"])).clipboard)
+        #expect(ReleaseBootOptions().clipboard == false)
+    }
+
     @Test func aReleaseThatNamesEdgesTakesTheScreensShapeAtBootAndTheNamesAreIndependent() {
         #expect(ReleaseBootOptions.edgesName == "edges")
         #expect(ReleaseBootOptions(manifest: manifest(["edges"])) == ReleaseBootOptions(edges: true))
@@ -88,5 +112,14 @@ struct ReleaseBootOptionsTests {
         for options in [["Safe_Mode"], ["safe-mode"], ["safe_mode "], ["safemode"]] {
             #expect(!ReleaseBootOptions(manifest: manifest(options)).safeMode, "options \(options)")
         }
+    }
+
+    @Test func clipboardRequiresAValidManifestOption() throws {
+        #expect(ReleaseBootOptions(manifest: manifest(["clipboard"])).clipboard)
+        #expect(ReleaseBootOptions(manifest: manifest(["clipboard", "edges"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest([])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["bluetooth"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard", "clipboard"])).clipboard)
+        #expect(!ReleaseBootOptions(manifest: manifest(["clipboard"], android: false)).clipboard)
     }
 }

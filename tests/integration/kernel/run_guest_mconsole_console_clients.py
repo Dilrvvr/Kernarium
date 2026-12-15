@@ -74,6 +74,7 @@ The contract is the management-console paragraph of kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -133,9 +134,7 @@ REDIRTY = (
     "2>/dev/null && grep ^Dirty /proc/meminfo"
 )
 SUSPEND_ENTRY = "PM: suspend entry"
-SELF_SUSPEND = (
-    "(echo mem > /sys/power/state; echo $? > /tmp/self-suspend-rc) &\n"
-)
+SELF_SUSPEND = "(echo mem > /sys/power/state; echo $? > /tmp/self-suspend-rc) &\n"
 # Seconds after the guest printed its own suspend entry at which the host's
 # suspend is sent, one attempt each.
 GUEST_STARTED_DELAYS = (0.0, 0.005, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
@@ -144,14 +143,11 @@ MCONSOLE_VERSION = 2
 MCONSOLE_DATA = 512
 WRITERS = (
     "writers=; for c in 1 2 3; do taskset -c $c sh -c 'while :; do "
-    "echo \"console clients $$ 0123456789abcdef0123456789abcdef\" "
-    "> /dev/kmsg; done' </dev/null >/dev/null 2>&1 & writers=\"$writers $!\"; "
+    'echo "console clients $$ 0123456789abcdef0123456789abcdef" '
+    '> /dev/kmsg; done\' </dev/null >/dev/null 2>&1 & writers="$writers $!"; '
     "done; echo $writers > /tmp/console-writers"
 )
-STOP_WRITERS = (
-    "kill $(cat /tmp/console-writers); wait $(cat /tmp/console-writers); "
-    "echo stopped"
-)
+STOP_WRITERS = "kill $(cat /tmp/console-writers); wait $(cat /tmp/console-writers); echo stopped"
 FAILURE = re.compile(
     r"WARNING:|BUG:|Oops|Kernel panic|Darwin UML panic|Kernel mode fault|"
     r"Kernel mode signal"
@@ -162,8 +158,7 @@ class GuestGone(RuntimeError):
     pass
 
 
-def exchange(guest: Guest, directory: pathlib.Path, serial: int,
-             command: str) -> tuple[bool, str]:
+def exchange(guest: Guest, directory: pathlib.Path, serial: int, command: str) -> tuple[bool, str]:
     """One request from a client socket of its own, read to its final
     reply. Returns whether the final reply is an error, and its text."""
     reply = directory / f"mc-clients-{serial}"
@@ -190,22 +185,21 @@ def exchange(guest: Guest, directory: pathlib.Path, serial: int,
                 if guest.wait_for_exit(0.002):
                     raise GuestGone(f"exchange {serial}: the guest exited")
                 if time.monotonic() > deadline:
-                    raise RuntimeError(
-                        f"exchange {serial}: no final reply in {REPLY_SECONDS:g} s"
-                    )
+                    raise RuntimeError(f"exchange {serial}: no final reply in {REPLY_SECONDS:g} s")
                 continue
             error, more, length = struct.unpack_from("<III", answer)
             if not more:
                 # The reply's length counts the NUL that ends its text.
-                text = answer[12:12 + min(length, MCONSOLE_DATA)]
+                text = answer[12 : 12 + min(length, MCONSOLE_DATA)]
                 return bool(error), text.rstrip(b"\0").decode(errors="replace")
     finally:
         endpoint.close()
         reply.unlink(missing_ok=True)
 
 
-def require_status(guest: Guest, directory: pathlib.Path, serial: int,
-                   command: str, status: str, refused: bool) -> None:
+def require_status(
+    guest: Guest, directory: pathlib.Path, serial: int, command: str, status: str, refused: bool
+) -> None:
     """The final reply to `command` is `status`, an error if `refused`."""
     error, text = exchange(guest, directory, serial, command)
     if error != refused or text != status:
@@ -221,8 +215,7 @@ def check_clean(guest: Guest) -> None:
     failure = FAILURE.search(output)
     if failure is not None:
         raise RuntimeError(
-            f"the guest printed {failure[0]!r}:\n"
-            + output[max(0, failure.start() - 2000):][:6000]
+            f"the guest printed {failure[0]!r}:\n" + output[max(0, failure.start() - 2000) :][:6000]
         )
 
 
@@ -231,15 +224,13 @@ def gone_report(guest: Guest, gone: GuestGone, done: int) -> RuntimeError:
     output = guest.output() + "\n" + guest.host_output()
     failure = FAILURE.search(output)
     start = max(0, failure.start() - 2000) if failure else -6000
-    return RuntimeError(
-        f"{gone} after {done} exchanges:\n" + output[start:][:6000]
-    )
+    return RuntimeError(f"{gone} after {done} exchanges:\n" + output[start:][:6000])
 
 
-def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
-        private: pathlib.Path) -> None:
-    with Guest(emulator, rootfs, "1G", "tmpfs", (f"ncpus={CPUS}",),
-               init_shell=True, engine=engine) as guest:
+def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path) -> None:
+    with Guest(
+        emulator, rootfs, "1G", "tmpfs", (f"ncpus={CPUS}",), init_shell=True, engine=engine
+    ) as guest:
         guest.boot_to_shell(180)
         directory = private / f"uml-kern{guest.process_id}"
         guest.check_command(WRITERS, 30)
@@ -247,53 +238,56 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
         done = 0
         try:
             while done < EXCHANGES and time.monotonic() - started < EXCHANGE_SECONDS:
-                require_status(guest, directory, done + 1, "sysrq s",
-                               "sysrq s ok", False)
+                require_status(guest, directory, done + 1, "sysrq s", "sysrq s ok", False)
                 done += 1
             elapsed = time.monotonic() - started
             # A command that prints the kernel's stack ends the same way, and
             # a key without an operation is an error that names it.
-            require_status(guest, directory, done + 1, "stack 1",
-                           "stack ok", False)
-            require_status(guest, directory, done + 2, "sysrq a",
-                           "sysrq a failed", True)
+            require_status(guest, directory, done + 1, "stack 1", "stack ok", False)
+            require_status(guest, directory, done + 2, "sysrq a", "sysrq a failed", True)
         except GuestGone as gone:
             raise gone_report(guest, gone, done) from None
         guest.run_command(STOP_WRITERS, 60)
         check_clean(guest)
-        print(f"{done} sysrq s exchanges in {elapsed:.1f} s while three vCPUs "
-              "printed, each ending with sysrq s ok")
+        print(
+            f"{done} sysrq s exchanges in {elapsed:.1f} s while three vCPUs "
+            "printed, each ending with sysrq s ok"
+        )
         if not guest.shutdown(60):
             raise RuntimeError("the guest did not power off")
 
 
-def run_sysrq_off(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
-                  private: pathlib.Path) -> None:
+def run_sysrq_off(
+    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path
+) -> None:
     """A guest with SysRq off, as Android's init leaves it, refuses the
     operation and says so, although it prints nothing a client could see."""
-    with Guest(emulator, rootfs, "1G", "tmpfs",
-               (f"ncpus={CPUS}", "sysctl.kernel.sysrq=0"),
-               init_shell=True, engine=engine) as guest:
+    with Guest(
+        emulator,
+        rootfs,
+        "1G",
+        "tmpfs",
+        (f"ncpus={CPUS}", "sysctl.kernel.sysrq=0"),
+        init_shell=True,
+        engine=engine,
+    ) as guest:
         guest.boot_to_shell(180)
         directory = private / f"uml-kern{guest.process_id}"
         guest.check_command("cat /proc/sys/kernel/sysrq", 30, expected="0")
         done = 0
         try:
             while done < DISABLED_EXCHANGES:
-                require_status(guest, directory, done + 1, "sysrq s",
-                               "sysrq s disabled", True)
+                require_status(guest, directory, done + 1, "sysrq s", "sysrq s disabled", True)
                 done += 1
             # stack is no SysRq operation, and ends as it does with SysRq on.
-            require_status(guest, directory, done + 1, "stack 1",
-                           "stack ok", False)
+            require_status(guest, directory, done + 1, "stack 1", "stack ok", False)
         except GuestGone as gone:
             raise gone_report(guest, gone, done) from None
         # The refusal ran nothing: the console shows no sync.
         if "Emergency Sync" in guest.output():
             raise RuntimeError("a refused sysrq s synced the file systems")
         check_clean(guest)
-        print(f"{done} sysrq s exchanges with SysRq off, each ending with "
-              "sysrq s disabled")
+        print(f"{done} sysrq s exchanges with SysRq off, each ending with sysrq s disabled")
         if not guest.shutdown(60):
             raise RuntimeError("the guest did not power off")
 
@@ -323,12 +317,14 @@ def background_edge(guest: Guest, directory: pathlib.Path, serial: int) -> None:
     check_clean(guest)
 
 
-def require_status_prefix(guest: Guest, directory: pathlib.Path, serial: int,
-                          command: str, prefix: str) -> None:
+def require_status_prefix(
+    guest: Guest, directory: pathlib.Path, serial: int, command: str, prefix: str
+) -> None:
     error, text = exchange(guest, directory, serial, command)
     if error or not text.startswith(prefix):
-        raise RuntimeError(f"{command!r} ended with "
-                           f"{'an error' if error else 'a success'} {text!r}")
+        raise RuntimeError(
+            f"{command!r} ended with {'an error' if error else 'a success'} {text!r}"
+        )
 
 
 def payload_bytes(image: pathlib.Path, byte: int = PAYLOAD_BYTE) -> int:
@@ -336,10 +332,14 @@ def payload_bytes(image: pathlib.Path, byte: int = PAYLOAD_BYTE) -> int:
     return image.read_bytes().count(bytes([byte]))
 
 
-def dirty_then_kill(emulator: pathlib.Path, rootfs: pathlib.Path,
-                    engine: str, private: pathlib.Path, label: str,
-                    request: str | None
-                    ) -> tuple[int, tuple[bool, str] | None, int]:
+def dirty_then_kill(
+    emulator: pathlib.Path,
+    rootfs: pathlib.Path,
+    engine: str,
+    private: pathlib.Path,
+    label: str,
+    request: str | None,
+) -> tuple[int, tuple[bool, str] | None, int]:
     """Boots a guest with SysRq off and an ext4 disk, dirties a file that
     only the guest's page cache holds, asks `request` if there is one, and
     kills the emulator outright. Returns how many of the image's bytes are the
@@ -352,23 +352,29 @@ def dirty_then_kill(emulator: pathlib.Path, rootfs: pathlib.Path,
         handle.truncate(DISK_BYTES)
     answer = None
     at_reply = 0
-    with Guest(emulator, rootfs, "1G", "tmpfs",
-               ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
-               init_shell=True, engine=engine) as guest:
+    with Guest(
+        emulator,
+        rootfs,
+        "1G",
+        "tmpfs",
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        init_shell=True,
+        engine=engine,
+    ) as guest:
         guest.boot_to_shell(180)
         directory = private / f"uml-kern{guest.process_id}"
         guest.check_command("cat /proc/sys/kernel/sysrq", 30, expected="0")
         # Recorded, not required: a suspend syncs only while this is set, so
         # only the console's sync confirms the storage.
-        print(f"{label}: /sys/power/sync_on_suspend:",
-              guest.check_command("cat /sys/power/sync_on_suspend", 30).strip())
+        print(
+            f"{label}: /sys/power/sync_on_suspend:",
+            guest.check_command("cat /sys/power/sync_on_suspend", 30).strip(),
+        )
         guest.check_command(DIRTY_SETUP, 60)
         output = guest.check_command(WRITE_PAYLOAD, 60)
         dirty = re.search(r"Dirty:\s+(\d+) kB", output)
         if dirty is None or int(dirty[1]) < PAYLOAD_BYTES // 1024 // 2:
-            raise RuntimeError(
-                f"{label}: the payload is not dirty in the guest: {output!r}"
-            )
+            raise RuntimeError(f"{label}: the payload is not dirty in the guest: {output!r}")
         # Nothing of it reached the image yet, or the control proves nothing.
         if request is not None:
             try:
@@ -384,8 +390,7 @@ def dirty_then_kill(emulator: pathlib.Path, rootfs: pathlib.Path,
     return payload_bytes(image), answer, at_reply
 
 
-def suspend_exchange(guest: Guest, directory: pathlib.Path,
-                     serial: int) -> tuple[bool, str]:
+def suspend_exchange(guest: Guest, directory: pathlib.Path, serial: int) -> tuple[bool, str]:
     """The host's suspend request, asked again while the guest answers busy
     (a wake source fired while it synced), as the host does."""
     for attempt in range(40):
@@ -401,14 +406,12 @@ def check_payload_dirty(guest: Guest, label: str, command: str) -> None:
     output = guest.check_command(command, 60)
     dirty = re.search(r"Dirty:\s+(\d+) kB", output)
     if dirty is None or int(dirty[1]) < PAYLOAD_BYTES // 1024 // 2:
-        raise RuntimeError(
-            f"{label}: the payload is not dirty in the guest: {output!r}"
-        )
+        raise RuntimeError(f"{label}: the payload is not dirty in the guest: {output!r}")
 
 
-def suspend_on_then_off(emulator: pathlib.Path, rootfs: pathlib.Path,
-                        engine: str, private: pathlib.Path
-                        ) -> list[tuple[str, str, int]]:
+def suspend_on_then_off(
+    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path
+) -> list[tuple[str, str, int]]:
     """Boots one guest with an ext4 disk whose write-back is held off. With
     sync_on_suspend on, then off, in that guest, it dirties a file only the
     page cache holds, asks for a suspend with no sync before it, and wakes the
@@ -417,39 +420,41 @@ def suspend_on_then_off(emulator: pathlib.Path, rootfs: pathlib.Path,
     image = private / "disk-suspend.img"
     with open(image, "wb") as handle:
         handle.truncate(DISK_BYTES)
-    phases = (("on", True, WRITE_PAYLOAD, PAYLOAD_BYTE),
-              ("off", False, WRITE_SECOND_PAYLOAD, SECOND_PAYLOAD_BYTE))
+    phases = (
+        ("on", True, WRITE_PAYLOAD, PAYLOAD_BYTE),
+        ("off", False, WRITE_SECOND_PAYLOAD, SECOND_PAYLOAD_BYTE),
+    )
     results = []
-    with Guest(emulator, rootfs, "1G", "tmpfs",
-               ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
-               init_shell=True, engine=engine) as guest:
+    with Guest(
+        emulator,
+        rootfs,
+        "1G",
+        "tmpfs",
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        init_shell=True,
+        engine=engine,
+    ) as guest:
         guest.boot_to_shell(180)
         directory = private / f"uml-kern{guest.process_id}"
         guest.check_command(DIRTY_SETUP, 60)
         serial = 1
         for label, enabled, write, byte in phases:
             label = f"sync_on_suspend {label}"
-            guest.check_command(
-                f"echo {int(enabled)} > /sys/power/sync_on_suspend", 30)
-            guest.check_command("cat /sys/power/sync_on_suspend", 30,
-                                expected=str(int(enabled)))
+            guest.check_command(f"echo {int(enabled)} > /sys/power/sync_on_suspend", 30)
+            guest.check_command("cat /sys/power/sync_on_suspend", 30, expected=str(int(enabled)))
             check_payload_dirty(guest, label, write)
             # Nothing of it reached the image yet, or the reply proves
             # nothing.
             if payload_bytes(image, byte) >= PAYLOAD_BYTES // 4:
-                raise RuntimeError(
-                    f"{label}: the image holds the payload before any request"
-                )
+                raise RuntimeError(f"{label}: the image holds the payload before any request")
             try:
                 error, text = suspend_exchange(guest, directory, serial)
                 at_reply = payload_bytes(image, byte)
                 if error:
-                    raise RuntimeError(f"{label}: 'suspend' ended with an "
-                                       f"error {text!r}")
+                    raise RuntimeError(f"{label}: 'suspend' ended with an error {text!r}")
                 error, woken = exchange(guest, directory, serial + 100, "wake")
                 if error:
-                    raise RuntimeError(f"{label}: 'wake' ended with an error "
-                                       f"{woken!r}")
+                    raise RuntimeError(f"{label}: 'wake' ended with an error {woken!r}")
             except GuestGone as gone:
                 raise gone_report(guest, gone, 0) from None
             serial += 200
@@ -461,16 +466,17 @@ def suspend_on_then_off(emulator: pathlib.Path, rootfs: pathlib.Path,
     return results
 
 
-def run_suspend_states_its_sync(emulator: pathlib.Path, rootfs: pathlib.Path,
-                                engine: str, private: pathlib.Path,
-                                statement: str) -> None:
+def run_suspend_states_its_sync(
+    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path, statement: str
+) -> None:
     """The suspend's reply says whether its sync returned, and the image
     holds the file when it did, in one guest with the setting on and then off.
     What the off run's image shows is only that it did not hold the file by
     the reply: a write-back that is not the suspend's own would show the same
     way, which the reply cannot account for."""
-    (on_label, on_text, on_bytes), (off_label, off_text, off_bytes) = \
-        suspend_on_then_off(emulator, rootfs, engine, private)
+    (on_label, on_text, on_bytes), (off_label, off_text, off_bytes) = suspend_on_then_off(
+        emulator, rootfs, engine, private
+    )
     if statement == "none":
         for label, text in ((on_label, on_text), (off_label, off_text)):
             if text != "suspended":
@@ -478,16 +484,15 @@ def run_suspend_states_its_sync(emulator: pathlib.Path, rootfs: pathlib.Path,
                     f"{label}: the suspend replied {text!r}; a kernel "
                     "without the statement replies 'suspended'"
                 )
-        print(f"suspend replied {on_text!r} with sync_on_suspend on ({on_bytes} "
-              f"payload bytes of {PAYLOAD_BYTES} in the image) and "
-              f"{off_text!r} with it off ({off_bytes}): no statement, as "
-              "expected of a kernel without it")
+        print(
+            f"suspend replied {on_text!r} with sync_on_suspend on ({on_bytes} "
+            f"payload bytes of {PAYLOAD_BYTES} in the image) and "
+            f"{off_text!r} with it off ({off_bytes}): no statement, as "
+            "expected of a kernel without it"
+        )
         return
     if on_text != "suspended, synced":
-        raise RuntimeError(
-            f"{on_label}: the suspend replied {on_text!r}, not "
-            "'suspended, synced'"
-        )
+        raise RuntimeError(f"{on_label}: the suspend replied {on_text!r}, not 'suspended, synced'")
     if on_bytes < PAYLOAD_BYTES:
         raise RuntimeError(
             f"the suspend replied {on_text!r}, and the image held only "
@@ -507,14 +512,15 @@ def run_suspend_states_its_sync(emulator: pathlib.Path, rootfs: pathlib.Path,
             "'not synced': something wrote the file back before the reply "
             "that the reply does not account for"
         )
-    print(f"suspend replied {on_text!r}: the image held {on_bytes} payload "
-          f"bytes right after the reply, of {PAYLOAD_BYTES}; then, in the "
-          f"same guest with sync_on_suspend off, it replied {off_text!r} and "
-          f"the second file's image held {off_bytes}")
+    print(
+        f"suspend replied {on_text!r}: the image held {on_bytes} payload "
+        f"bytes right after the reply, of {PAYLOAD_BYTES}; then, in the "
+        f"same guest with sync_on_suspend off, it replied {off_text!r} and "
+        f"the second file's image held {off_bytes}"
+    )
 
 
-def wake_until_alive(guest: Guest, directory: pathlib.Path,
-                     serial: int) -> int:
+def wake_until_alive(guest: Guest, directory: pathlib.Path, serial: int) -> int:
     """Wakes the guest and waits until its shell answers twice, 1.5 s apart,
     and returns how many wakes that took. One ends a suspend. A guest that
     was put to sleep again by a retry of the request, after the suspend that
@@ -531,8 +537,7 @@ def wake_until_alive(guest: Guest, directory: pathlib.Path,
                 # The kernel's own lines may be mixed into the output.
                 answer = guest.run_command("echo alive", 10)
                 if answer.return_code != 0 or "alive" not in answer.output:
-                    raise RuntimeError(
-                        f"the guest answered 'echo alive' with {answer!r}")
+                    raise RuntimeError(f"the guest answered 'echo alive' with {answer!r}")
             return wakes
         except CommandTimeout:
             continue
@@ -563,14 +568,14 @@ def request_met_the_transition(log: str) -> bool:
                 own = task
             elif task != own and worker is None:
                 worker = when
-        elif task == own and disabled is None and \
-                text.startswith("Disabling non-boot CPUs"):
+        elif task == own and disabled is None and text.startswith("Disabling non-boot CPUs"):
             disabled = when
     return worker is not None and disabled is not None and worker < disabled
 
 
-def awake_command(guest: Guest, directory: pathlib.Path, serial: int,
-                  command: str) -> tuple[str, int]:
+def awake_command(
+    guest: Guest, directory: pathlib.Path, serial: int, command: str
+) -> tuple[str, int]:
     """Runs `command`, and while the guest does not answer wakes it and asks
     again (a kernel that lets the request's retry put the guest to sleep
     again does it at a time of its own). Returns the output and how many
@@ -585,11 +590,14 @@ def awake_command(guest: Guest, directory: pathlib.Path, serial: int,
     raise RuntimeError(f"the guest does not answer {command!r}")
 
 
-def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
-                              engine: str, private: pathlib.Path,
-                              expected: str,
-                              delays: tuple[float, ...] = GUEST_STARTED_DELAYS
-                              ) -> None:
+def run_guest_started_suspend(
+    emulator: pathlib.Path,
+    rootfs: pathlib.Path,
+    engine: str,
+    private: pathlib.Path,
+    expected: str,
+    delays: tuple[float, ...] = GUEST_STARTED_DELAYS,
+) -> None:
     """A suspend that the guest started itself, past its sync, takes the
     host's request at its entry, and the statement in the reply is not the
     request's: it must be the bare 'suspended' (`expected`, the control on a
@@ -602,17 +610,22 @@ def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
     with open(image, "wb") as handle:
         handle.truncate(DISK_BYTES)
     outcomes: list[str] = []
-    with Guest(emulator, rootfs, "1G", "tmpfs",
-               ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
-               init_shell=True, engine=engine) as guest:
+    with Guest(
+        emulator,
+        rootfs,
+        "1G",
+        "tmpfs",
+        ("ncpus=2", f"ubd1={image}", "sysctl.kernel.sysrq=0"),
+        init_shell=True,
+        engine=engine,
+    ) as guest:
         guest.boot_to_shell(180)
         directory = private / f"uml-kern{guest.process_id}"
         guest.check_command(DIRTY_SETUP, 60)
         guest.check_command("cat /sys/power/sync_on_suspend", 30, expected="1")
         for attempt, delay in enumerate(delays):
             awake_command(guest, directory, 4000 + attempt * 10, REDIRTY)
-            awake_command(guest, directory, 5000 + attempt * 10,
-                          "rm -f /tmp/self-suspend-rc")
+            awake_command(guest, directory, 5000 + attempt * 10, "rm -f /tmp/self-suspend-rc")
             entries = guest.output().count(SUSPEND_ENTRY)
             begun = len(guest.output())
             guest._write(SELF_SUSPEND)
@@ -620,30 +633,30 @@ def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
             while guest.output().count(SUSPEND_ENTRY) <= entries:
                 if time.monotonic() > deadline:
                     raise RuntimeError(
-                        "the guest never printed its suspend entry:\n"
-                        + guest.output()[-4000:]
+                        "the guest never printed its suspend entry:\n" + guest.output()[-4000:]
                     )
                 guest.wait_for_exit(0.002)
             time.sleep(delay)
             try:
                 started = time.monotonic()
-                error, text = exchange(guest, directory, 1000 + attempt,
-                                       "suspend")
+                error, text = exchange(guest, directory, 1000 + attempt, "suspend")
                 answered = time.monotonic() - started
                 wakes = wake_until_alive(guest, directory, 2000 + attempt * 10)
             except GuestGone as gone:
                 raise gone_report(guest, gone, attempt) from None
             check_clean(guest)
             status, more = awake_command(
-                guest, directory, 3000 + attempt * 10,
-                "sleep 1; cat /tmp/self-suspend-rc")
+                guest, directory, 3000 + attempt * 10, "sleep 1; cat /tmp/self-suspend-rc"
+            )
             wakes += more
             status = status.strip().splitlines()[-1] if status.strip() else ""
             if not request_met_the_transition(guest.output()[begun:]):
-                outcomes.append(f"{delay:g} s: the request did not reach the "
-                                "guest's own suspend before it entered (the "
-                                f"reply {text!r}, the guest's write returned "
-                                f"{status})")
+                outcomes.append(
+                    f"{delay:g} s: the request did not reach the "
+                    "guest's own suspend before it entered (the "
+                    f"reply {text!r}, the guest's write returned "
+                    f"{status})"
+                )
                 continue
             if error or status != "0":
                 raise RuntimeError(
@@ -659,13 +672,15 @@ def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
                     f"({delay:g} s after its entry; answered after "
                     f"{answered:.3f} s) and was answered {text!r}, not "
                     f"{expected!r}: "
-                    + ("the statement is the guest's own transition's sync, "
-                       "not one the request ran"
-                       if text.startswith("suspended,") else
-                       "a kernel that binds the statement to the request "
-                       "does not state it for another suspend's sync"
-                       if text == "suspended" else
-                       "an unexpected reply")
+                    + (
+                        "the statement is the guest's own transition's sync, "
+                        "not one the request ran"
+                        if text.startswith("suspended,")
+                        else "a kernel that binds the statement to the request "
+                        "does not state it for another suspend's sync"
+                        if text == "suspended"
+                        else "an unexpected reply"
+                    )
                 )
             if wakes != 1 and expected == "suspended":
                 raise RuntimeError(
@@ -676,11 +691,13 @@ def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
                 )
             for outcome in outcomes:
                 print("earlier attempt, " + outcome)
-            print(f"the host's suspend overlapped the guest's own suspend "
-                  f"{delay:g} s after its entry (attempt {attempt + 1} of "
-                  f"{len(delays)}) and was answered {text!r} "
-                  f"after {answered:.3f} s, as expected; the guest needed "
-                  f"{wakes} wake(s) to run again")
+            print(
+                f"the host's suspend overlapped the guest's own suspend "
+                f"{delay:g} s after its entry (attempt {attempt + 1} of "
+                f"{len(delays)}) and was answered {text!r} "
+                f"after {answered:.3f} s, as expected; the guest needed "
+                f"{wakes} wake(s) to run again"
+            )
             # Not shut down: a control kernel may put the guest to sleep
             # once more, and nothing here needs the guest's clean end.
             guest.terminate()
@@ -689,26 +706,23 @@ def run_guest_started_suspend(emulator: pathlib.Path, rootfs: pathlib.Path,
             return
     raise RuntimeError(
         "not reproduced: no attempt overlapped the guest's own suspend, so "
-        "the run proves nothing about the request's statement:\n  "
-        + "\n  ".join(outcomes)
+        "the run proves nothing about the request's statement:\n  " + "\n  ".join(outcomes)
     )
 
 
-def run_sync_reaches_the_image(emulator: pathlib.Path, rootfs: pathlib.Path,
-                               engine: str, private: pathlib.Path,
-                               request: str) -> None:
+def run_sync_reaches_the_image(
+    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, private: pathlib.Path, request: str
+) -> None:
     """The control loses the dirty file at a hard kill; the guest that was
     asked to write back first has it in the image."""
-    lost, _, _ = dirty_then_kill(emulator, rootfs, engine, private, "control",
-                                 None)
+    lost, _, _ = dirty_then_kill(emulator, rootfs, engine, private, "control", None)
     if lost >= PAYLOAD_BYTES // 4:
         raise RuntimeError(
             f"the control reached the image without a request ({lost} "
             f"payload bytes of {PAYLOAD_BYTES}): the setup does not hold the "
             "file back, and the check below proves nothing"
         )
-    kept, answer, at_reply = dirty_then_kill(emulator, rootfs, engine,
-                                             private, "request", request)
+    kept, answer, at_reply = dirty_then_kill(emulator, rootfs, engine, private, "request", request)
     assert answer is not None
     refused, text = answer
     if refused:
@@ -734,9 +748,11 @@ def run_sync_reaches_the_image(emulator: pathlib.Path, rootfs: pathlib.Path,
             f"holds {kept} of the payload's {PAYLOAD_BYTES} bytes (the "
             f"control held {lost})"
         )
-    print(f"{request!r} replied {text!r}; the image held {at_reply} payload "
-          f"bytes right after the reply and {kept} after a hard kill, of "
-          f"{PAYLOAD_BYTES}, the control {lost}")
+    print(
+        f"{request!r} replied {text!r}; the image held {at_reply} payload "
+        f"bytes right after the reply and {kept} after a hard kill, of "
+        f"{PAYLOAD_BYTES}, the control {lost}"
+    )
 
 
 def main() -> int:
@@ -744,32 +760,52 @@ def main() -> int:
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
-    parser.add_argument("--only-sync", action="store_true",
-                        help="run only the kill-after-request scenario")
-    parser.add_argument("--only-suspend-statement", action="store_true",
-                        help="run only the suspend-statement scenarios")
-    parser.add_argument("--only-guest-started", action="store_true",
-                        help="run only the guest-started suspend scenario")
-    parser.add_argument("--guest-started-delays", default=None,
-                        help="the seconds after the guest's own suspend entry "
-                        "at which the host's suspend is sent, comma "
-                        "separated, one attempt each (default "
-                        + ",".join(f"{d:g}" for d in GUEST_STARTED_DELAYS) + ")")
-    parser.add_argument("--guest-started-reply", choices=("bare", "synced"),
-                        default="bare",
-                        help="what the host's suspend, overlapping a suspend "
-                        "the guest started, is answered: the bare "
-                        "'suspended' (default), or, as the control on a "
-                        "kernel without the request binding, "
-                        "'suspended, synced'")
-    parser.add_argument("--suspend-statement", choices=("stated", "none"),
-                        default="stated",
-                        help="whether the kernel states in its suspend reply "
-                        "whether the suspend synced (default), or is one "
-                        "without the statement, which replies 'suspended'")
-    parser.add_argument("--request", default="sync",
-                        help="the command that must reach the image (default "
-                        "sync); only sync passes on every kernel that has it")
+    parser.add_argument(
+        "--only-sync", action="store_true", help="run only the kill-after-request scenario"
+    )
+    parser.add_argument(
+        "--only-suspend-statement",
+        action="store_true",
+        help="run only the suspend-statement scenarios",
+    )
+    parser.add_argument(
+        "--only-guest-started",
+        action="store_true",
+        help="run only the guest-started suspend scenario",
+    )
+    parser.add_argument(
+        "--guest-started-delays",
+        default=None,
+        help="the seconds after the guest's own suspend entry "
+        "at which the host's suspend is sent, comma "
+        "separated, one attempt each (default "
+        + ",".join(f"{d:g}" for d in GUEST_STARTED_DELAYS)
+        + ")",
+    )
+    parser.add_argument(
+        "--guest-started-reply",
+        choices=("bare", "synced"),
+        default="bare",
+        help="what the host's suspend, overlapping a suspend "
+        "the guest started, is answered: the bare "
+        "'suspended' (default), or, as the control on a "
+        "kernel without the request binding, "
+        "'suspended, synced'",
+    )
+    parser.add_argument(
+        "--suspend-statement",
+        choices=("stated", "none"),
+        default="stated",
+        help="whether the kernel states in its suspend reply "
+        "whether the suspend synced (default), or is one "
+        "without the statement, which replies 'suspended'",
+    )
+    parser.add_argument(
+        "--request",
+        default="sync",
+        help="the command that must reach the image (default "
+        "sync); only sync passes on every kernel that has it",
+    )
     arguments = parser.parse_args()
 
     # Short, so the management console's directory fits sun_path inside it.
@@ -779,24 +815,33 @@ def main() -> int:
     try:
         emulator = arguments.emulator.resolve()
         rootfs = arguments.rootfs.resolve()
-        delays = GUEST_STARTED_DELAYS if arguments.guest_started_delays is None \
+        delays = (
+            GUEST_STARTED_DELAYS
+            if arguments.guest_started_delays is None
             else tuple(float(d) for d in arguments.guest_started_delays.split(","))
-        only = (arguments.only_sync or arguments.only_suspend_statement
-                or arguments.only_guest_started)
+        )
+        only = (
+            arguments.only_sync or arguments.only_suspend_statement or arguments.only_guest_started
+        )
         for scenario in () if only else (run, run_sysrq_off):
             scenario(emulator, rootfs, arguments.engine, private)
-        if not (arguments.only_suspend_statement
-                or arguments.only_guest_started):
-            run_sync_reaches_the_image(emulator, rootfs, arguments.engine,
-                                       private, arguments.request)
+        if not (arguments.only_suspend_statement or arguments.only_guest_started):
+            run_sync_reaches_the_image(
+                emulator, rootfs, arguments.engine, private, arguments.request
+            )
         if not (arguments.only_sync or arguments.only_guest_started):
-            run_suspend_states_its_sync(emulator, rootfs, arguments.engine,
-                                        private, arguments.suspend_statement)
+            run_suspend_states_its_sync(
+                emulator, rootfs, arguments.engine, private, arguments.suspend_statement
+            )
         if not arguments.only_sync and arguments.suspend_statement == "stated":
             run_guest_started_suspend(
-                emulator, rootfs, arguments.engine, private,
-                "suspended" if arguments.guest_started_reply == "bare"
-                else "suspended, synced", delays)
+                emulator,
+                rootfs,
+                arguments.engine,
+                private,
+                "suspended" if arguments.guest_started_reply == "bare" else "suspended, synced",
+                delays,
+            )
     finally:
         shutil.rmtree(private, ignore_errors=True)
     return 0

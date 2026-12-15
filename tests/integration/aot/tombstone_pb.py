@@ -119,6 +119,7 @@ ARM64 = 1
 REQUIRED_REGISTERS = tuple(f"x{n}" for n in range(30)) + ("lr", "sp", "pc", "pst")
 OPTIONAL_REGISTERS = ("esr", "vg")
 
+
 class TombstoneError(ValueError):
     """A tombstone that decodes but is not one the model can use."""
 
@@ -147,15 +148,22 @@ def mappings_of(tomb: dict) -> list[records.Mapping]:
     for number, item in enumerate(tomb["memory_mappings"]):
         low, high = item["begin_address"], item["end_address"]
         if high <= low:
-            raise TombstoneError(f"mapping {number} ends at {high:#x}, not after its begin {low:#x}")
-        protection = ("r" if item["read"] else "-") + ("w" if item["write"] else "-") + \
-                     ("x" if item["execute"] else "-")
+            raise TombstoneError(
+                f"mapping {number} ends at {high:#x}, not after its begin {low:#x}"
+            )
+        protection = (
+            ("r" if item["read"] else "-")
+            + ("w" if item["write"] else "-")
+            + ("x" if item["execute"] else "-")
+        )
         maps.append((low, high, item["offset"], item["mapping_name"], protection))
     maps.sort(key=lambda each: (each[0], each[1]))
     for before, after in zip(maps, maps[1:]):
         if after[0] < before[1]:
-            raise TombstoneError(f"the mappings {before[0]:#x}-{before[1]:#x} and {after[0]:#x}-{after[1]:#x} "
-                                 f"overlap")
+            raise TombstoneError(
+                f"the mappings {before[0]:#x}-{before[1]:#x} and {after[0]:#x}-{after[1]:#x} "
+                f"overlap"
+            )
     if not maps:
         raise TombstoneError("the tombstone lists no memory mapping")
     return maps
@@ -187,7 +195,9 @@ def build(tomb: dict) -> list[Record]:
         # boundary or not.
         raise TombstoneError("the tombstone ends before its last field (lineage_version)")
     if tomb["arch"] != ARM64:
-        raise TombstoneError(f"the tombstone's architecture is {ARCHITECTURES[tomb['arch']]}, not arm64")
+        raise TombstoneError(
+            f"the tombstone's architecture is {ARCHITECTURES[tomb['arch']]}, not arm64"
+        )
     maps = mappings_of(tomb)
     crashing, others = threads_of(tomb)
 
@@ -195,27 +205,64 @@ def build(tomb: dict) -> list[Record]:
         return records.resolve(value, maps, thread_stacks=True, keep_paths=True)
 
     signal = tomb["signal_info"]
-    out: list[Record] = [Record("tomb.head", (
-        ("arch", ARCHITECTURES[tomb["arch"]]), ("lineage", tomb["lineage_version"]),
-        ("fingerprint", tomb["build_fingerprint"]), ("kernel", tomb["kernel_release"]),
-        ("revision", tomb["revision"]), ("uid", tomb["uid"]), ("selinux", tomb["selinux_label"]),
-        ("page_size", tomb["page_size"]), ("kernel_16k", "yes" if tomb["has_been_16kb_mode"] else "no")))]
+    out: list[Record] = [
+        Record(
+            "tomb.head",
+            (
+                ("arch", ARCHITECTURES[tomb["arch"]]),
+                ("lineage", tomb["lineage_version"]),
+                ("fingerprint", tomb["build_fingerprint"]),
+                ("kernel", tomb["kernel_release"]),
+                ("revision", tomb["revision"]),
+                ("uid", tomb["uid"]),
+                ("selinux", tomb["selinux_label"]),
+                ("page_size", tomb["page_size"]),
+                ("kernel_16k", "yes" if tomb["has_been_16kb_mode"] else "no"),
+            ),
+        )
+    ]
     for index, argument in enumerate(tomb["command_line"]):
         out.append(Record("tomb.cmdline", (("index", index), ("argument", argument))))
-    out.append(Record("tomb.process", (
-        ("pid", tomb["pid"]), ("ppid", tomb["ppid"]), ("tid", tomb["tid"]), ("name", crashing["name"]),
-        ("executable", tomb["executable_name"]))))
-    out.append(Record("tomb.state", (("tagged_addr_ctrl", crashing["tagged_addr_ctrl"]),
-                                     ("pac_enabled_keys", crashing["pac_enabled_keys"]))))
+    out.append(
+        Record(
+            "tomb.process",
+            (
+                ("pid", tomb["pid"]),
+                ("ppid", tomb["ppid"]),
+                ("tid", tomb["tid"]),
+                ("name", crashing["name"]),
+                ("executable", tomb["executable_name"]),
+            ),
+        )
+    )
+    out.append(
+        Record(
+            "tomb.state",
+            (
+                ("tagged_addr_ctrl", crashing["tagged_addr_ctrl"]),
+                ("pac_enabled_keys", crashing["pac_enabled_keys"]),
+            ),
+        )
+    )
     fault = signal["fault_address"] if signal["has_fault_address"] else None
     fault_at: Value = "none" if fault is None else where(fault)
     if isinstance(fault_at, int):
         fault_at = "outside every mapping"
-    out.append(Record("tomb.signal", (
-        ("signo", signal["number"]), ("name", signal["name"]), ("code", signal["code"]),
-        ("code_name", signal["code_name"]), ("sender", "yes" if signal["has_sender"] else "no"),
-        ("fault", "none" if fault is None else "address"),
-        ("page_offset", 0 if fault is None else fault & 0xfff), ("fault_at", fault_at))))
+    out.append(
+        Record(
+            "tomb.signal",
+            (
+                ("signo", signal["number"]),
+                ("name", signal["name"]),
+                ("code", signal["code"]),
+                ("code_name", signal["code_name"]),
+                ("sender", "yes" if signal["has_sender"] else "no"),
+                ("fault", "none" if fault is None else "address"),
+                ("page_offset", 0 if fault is None else fault & 0xFFF),
+                ("fault_at", fault_at),
+            ),
+        )
+    )
     out.append(Record("tomb.abort", (("message", tomb["abort_message"]),)))
 
     registers: list[tuple[str, Value]] = []
@@ -224,7 +271,9 @@ def build(tomb: dict) -> list[Record]:
         if name in dict(registers):
             raise TombstoneError(f"the register {name} of the crashing thread is listed twice")
         if name not in REQUIRED_REGISTERS and name not in OPTIONAL_REGISTERS:
-            raise TombstoneError(f"the crashing thread has a register {name!r} the model does not know")
+            raise TombstoneError(
+                f"the crashing thread has a register {name!r} the model does not know"
+            )
         registers.append((name, where(item["u64"])))
     missing = [name for name in REQUIRED_REGISTERS if name not in dict(registers)]
     if missing:
@@ -233,26 +282,50 @@ def build(tomb: dict) -> list[Record]:
 
     out.append(Record("tomb.frames", (("count", len(crashing["current_backtrace"])),)))
     for index, frame in enumerate(crashing["current_backtrace"]):
-        out.append(Record("tomb.frame", (
-            ("index", index), ("rel_pc", frame["rel_pc"]), ("file", frame["file_name"]),
-            ("function", frame["function_name"]), ("function_offset", frame["function_offset"]),
-            ("file_offset", frame["file_map_offset"]), ("build_id", frame["build_id"]))))
+        out.append(
+            Record(
+                "tomb.frame",
+                (
+                    ("index", index),
+                    ("rel_pc", frame["rel_pc"]),
+                    ("file", frame["file_name"]),
+                    ("function", frame["function_name"]),
+                    ("function_offset", frame["function_offset"]),
+                    ("file_offset", frame["file_map_offset"]),
+                    ("build_id", frame["build_id"]),
+                ),
+            )
+        )
 
     for dump in crashing["memory_dump"]:
         if dump["register_name"] not in ("pc", "lr"):
             continue
         start = where(dump["begin_address"])
-        out.append(Record("tomb.code", (
-            ("region", dump["register_name"]),
-            ("start", "outside every mapping" if isinstance(start, int) else start),
-            ("mapping", dump["mapping_name"]), ("bytes", dump["memory"].hex()))))
+        out.append(
+            Record(
+                "tomb.code",
+                (
+                    ("region", dump["register_name"]),
+                    ("start", "outside every mapping" if isinstance(start, int) else start),
+                    ("mapping", dump["mapping_name"]),
+                    ("bytes", dump["memory"].hex()),
+                ),
+            )
+        )
 
     for thread in others:
         out.append(Record("tomb.thread", (("name", thread["name"]),)))
         for index, frame in enumerate(thread["current_backtrace"]):
             # Where a thread was caught while it ran is not a fact of the
             # guest: its first frame keeps the library and nothing else.
-            out.append(Record("tomb.thread_frame", (
-                ("index", index), ("file", frame["file_name"]),
-                ("function", "" if index == 0 else frame["function_name"]))))
+            out.append(
+                Record(
+                    "tomb.thread_frame",
+                    (
+                        ("index", index),
+                        ("file", frame["file_name"]),
+                        ("function", "" if index == 0 else frame["function_name"]),
+                    ),
+                )
+            )
     return out

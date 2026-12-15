@@ -74,7 +74,7 @@ index 6f54254aaf443d0420bc02e6e67e3285ce99c68e..74ffbeb857a75e2f670033d24906f300
  #include <linux/types.h>
  #include <asm/vm-flags.h>
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 8914ece2ca2d81399169f75c2c1aa0ca5851c374..1abe4b56b3ba15b32dbea0577976d1efe8a38ca6 100644
+index ec93acee6d3411cda928baa21ebbd6888fa5b4a6..57d0c8a2b0db8fcd35a34a042c06b049007ba560 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -202,6 +202,10 @@ extern void uml_rtc_stop_alarm_thread(void);

@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# UTF-8 bytes in hex. Expand each alphabet row alone and in first, middle
+# and last position. The Java PDU test also expands each row to every
+# encodable septet length and checks the originating address.
+#
+# alphabet <septet cost> <character bytes>
+# accept|refuse <sender bytes, or - for empty> [host expectation if different]
+alphabet 1 40
+alphabet 1 c2a3
+alphabet 1 24
+alphabet 1 c2a5
+alphabet 1 c3a8
+alphabet 1 c3a9
+alphabet 1 c3b9
+alphabet 1 c3ac
+alphabet 1 c3b2
+alphabet 1 c387
+alphabet 1 0a
+alphabet 1 c398
+alphabet 1 c3b8
+alphabet 1 0d
+alphabet 1 c385
+alphabet 1 c3a5
+alphabet 1 ce94
+alphabet 1 5f
+alphabet 1 cea6
+alphabet 1 ce93
+alphabet 1 ce9b
+alphabet 1 cea9
+alphabet 1 cea0
+alphabet 1 cea8
+alphabet 1 cea3
+alphabet 1 ce98
+alphabet 1 ce9e
+alphabet 1 c386
+alphabet 1 c3a6
+alphabet 1 c39f
+alphabet 1 c389
+alphabet 1 20
+alphabet 1 21
+alphabet 1 22
+alphabet 1 23
+alphabet 1 c2a4
+alphabet 1 25
+alphabet 1 26
+alphabet 1 27
+alphabet 1 28
+alphabet 1 29
+alphabet 1 2a
+alphabet 1 2b
+alphabet 1 2c
+alphabet 1 2d
+alphabet 1 2e
+alphabet 1 2f
+alphabet 1 30
+alphabet 1 31
+alphabet 1 32
+alphabet 1 33
+alphabet 1 34
+alphabet 1 35
+alphabet 1 36
+alphabet 1 37
+alphabet 1 38
+alphabet 1 39
+alphabet 1 3a
+alphabet 1 3b
+alphabet 1 3c
+alphabet 1 3d
+alphabet 1 3e
+alphabet 1 3f
+alphabet 1 c2a1
+alphabet 1 41
+alphabet 1 42
+alphabet 1 43
+alphabet 1 44
+alphabet 1 45
+alphabet 1 46
+alphabet 1 47
+alphabet 1 48
+alphabet 1 49
+alphabet 1 4a
+alphabet 1 4b
+alphabet 1 4c
+alphabet 1 4d
+alphabet 1 4e
+alphabet 1 4f
+alphabet 1 50
+alphabet 1 51
+alphabet 1 52
+alphabet 1 53
+alphabet 1 54
+alphabet 1 55
+alphabet 1 56
+alphabet 1 57
+alphabet 1 58
+alphabet 1 59
+alphabet 1 5a
+alphabet 1 c384
+alphabet 1 c396
+alphabet 1 c391
+alphabet 1 c39c
+alphabet 1 c2a7
+alphabet 1 c2bf
+alphabet 1 61
+alphabet 1 62
+alphabet 1 63
+alphabet 1 64
+alphabet 1 65
+alphabet 1 66
+alphabet 1 67
+alphabet 1 68
+alphabet 1 69
+alphabet 1 6a
+alphabet 1 6b
+alphabet 1 6c
+alphabet 1 6d
+alphabet 1 6e
+alphabet 1 6f
+alphabet 1 70
+alphabet 1 71
+alphabet 1 72
+alphabet 1 73
+alphabet 1 74
+alphabet 1 75
+alphabet 1 76
+alphabet 1 77
+alphabet 1 78
+alphabet 1 79
+alphabet 1 7a
+alphabet 1 c3a4
+alphabet 1 c3b6
+alphabet 1 c3b1
+alphabet 1 c3bc
+alphabet 1 c3a0
+alphabet 2 0c
+alphabet 2 5e
+alphabet 2 7b
+alphabet 2 7d
+alphabet 2 5c
+alphabet 2 5b
+alphabet 2 7e
+alphabet 2 5d
+alphabet 2 7c
+alphabet 2 e282ac
+# Boundary cases, including 7 septets (7 padding bits) and 8 with a final @.
+accept 412e4578616d706c65
+accept 582d31202620436f
+accept 4142434445464748494a4b
+accept 414141414141414141e282ac
+accept e282ace282ace282ace282ace282ac41
+accept 41424344454640
+accept 4142434445464740
+accept 41414141e282ac40
+accept 4141414141e282ac40
+accept 0d0a -
+accept 2020412020 41
+accept 2020202020202020202020 -
+accept 2b3132333435363738393031323334353637383930
+refuse 4142434445464748494a4b4c
+refuse 41414141414141414141e282ac
+refuse e282ace282ace282ace282ace282ace282ac
+refuse 202020202020202020202020
+refuse 313233343536373839303132333435363738393031
+refuse 2b313233343536373839303132333435363738393031
+# Empty, raw ESC, broken bar, national-only, other scripts, emoji,
+# undefined punctuation/control characters, and a combining sequence.
+refuse -
+refuse 1b
+refuse 411b42
+refuse c2a6
+refuse 41c2a642
+refuse c3a7
+refuse c49e
+refuse c3a1
+refuse c4b1
+refuse e6bca2
+refuse d9a1d9a2
+refuse f09f9880
+refuse 60
+refuse 09
+refuse 00
+refuse 7f
+refuse e2808b
+refuse 65cc81 c3a9
+refuse efbfbe
+refuse efbfbf

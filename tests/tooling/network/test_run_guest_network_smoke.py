@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -12,8 +13,7 @@ import unittest
 from unittest import mock
 
 
-SCRIPT = (Path(__file__).resolve().parents[2] /
-          "integration/network/run_guest_network_smoke.py")
+SCRIPT = Path(__file__).resolve().parents[2] / "integration/network/run_guest_network_smoke.py"
 SPEC = importlib.util.spec_from_file_location("run_guest_network_smoke", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 run_guest_network_smoke = importlib.util.module_from_spec(SPEC)
@@ -62,23 +62,15 @@ class NetworkSmokeTaxonomyTests(unittest.TestCase):
 
         with (
             mock.patch.object(sys, "argv", arguments),
-            mock.patch.object(
-                run_guest_network_smoke, "Guest", return_value=FakeGuest()
-            ),
-            mock.patch.object(
-                run_guest_network_smoke, "start_guest_dhcp_client"
-            ) as start_dhcp,
+            mock.patch.object(run_guest_network_smoke, "Guest", return_value=FakeGuest()),
+            mock.patch.object(run_guest_network_smoke, "start_guest_dhcp_client") as start_dhcp,
             mock.patch.object(
                 run_guest_network_smoke,
                 "wait_for_slirp_lease",
                 return_value=("", "", ""),
             ) as wait_for_lease,
-            mock.patch.object(
-                run_guest_network_smoke, "verify_slirp_lease"
-            ) as verify_lease,
-            mock.patch.object(
-                run_guest_network_smoke, "run_node", side_effect=run_node
-            ),
+            mock.patch.object(run_guest_network_smoke, "verify_slirp_lease") as verify_lease,
+            mock.patch.object(run_guest_network_smoke, "run_node", side_effect=run_node),
             mock.patch.object(
                 run_guest_network_smoke, "verify_concurrent_forward"
             ) as verify_forward,

@@ -65,12 +65,12 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  7 files changed, 44 insertions(+), 7 deletions(-)
 
 diff --git a/include/linux/memfd.h b/include/linux/memfd.h
-index 6f606d9573c385a28c315559e0ebcceb9f46c08c..cc74de3dbcfe93d327f45748439e9cf604bba5e7 100644
+index 97b8a94cd0b31d213f8824356ea570b1e59d63cc..88faba3213c5ad6ac9fe74aad1d70fb9ad2110ae 100644
 --- a/include/linux/memfd.h
 +++ b/include/linux/memfd.h
-@@ -4,6 +4,8 @@
- 
- #include <linux/file.h>
+@@ -13,6 +13,8 @@ static inline int memfd_check_seals_mode(unsigned int seals, umode_t old_mode,
+ 	return 0;
+ }
  
 +#define MEMFD_ANON_NAME "[memfd]"
 +
@@ -78,10 +78,10 @@ index 6f606d9573c385a28c315559e0ebcceb9f46c08c..cc74de3dbcfe93d327f45748439e9cf6
  extern long memfd_fcntl(struct file *file, unsigned int cmd, unsigned int arg);
  struct folio *memfd_alloc_folio(struct file *memfd, pgoff_t idx);
 diff --git a/mm/memfd.c b/mm/memfd.c
-index f7ba1e9dea49a049f9177d276bf57c288c799e92..a090b758fdf202602c2cbb7437c6f3204f3d296a 100644
+index 158a4b95980da8bbbf2ffb2c71e59c62d57c856d..58dfe874c451d6fbb419275b58c6dc5f89ebd6c3 100644
 --- a/mm/memfd.c
 +++ b/mm/memfd.c
-@@ -460,6 +460,8 @@ static struct file *alloc_file(const char *name, unsigned int flags)
+@@ -468,6 +468,8 @@ static struct file *alloc_file(const char *name, unsigned int flags)
  {
  	unsigned int *file_seals;
  	struct file *file;
@@ -90,7 +90,7 @@ index f7ba1e9dea49a049f9177d276bf57c288c799e92..a090b758fdf202602c2cbb7437c6f320
  
  	if (flags & MFD_HUGETLB) {
  		file = hugetlb_file_setup(name, 0, VM_NORESERVE,
-@@ -471,12 +473,20 @@ static struct file *alloc_file(const char *name, unsigned int flags)
+@@ -479,14 +481,22 @@ static struct file *alloc_file(const char *name, unsigned int flags)
  	}
  	if (IS_ERR(file))
  		return file;
@@ -105,6 +105,8 @@ index f7ba1e9dea49a049f9177d276bf57c288c799e92..a090b758fdf202602c2cbb7437c6f320
 +	}
 +
  	file->f_mode |= FMODE_LSEEK | FMODE_PREAD | FMODE_PWRITE;
+ 	/* a regular file like any other: POSIX.1-2008/SUSv4 Section XSI 2.9.7 */
+ 	file->f_mode |= FMODE_ATOMIC_POS;
  	file->f_flags |= O_LARGEFILE;
  
  	if (flags & MFD_NOEXEC_SEAL) {
@@ -114,7 +116,7 @@ index f7ba1e9dea49a049f9177d276bf57c288c799e92..a090b758fdf202602c2cbb7437c6f320
  		file_seals = memfd_file_seals_ptr(file);
  		if (file_seals) {
 diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
-index 03ecfc6de2c3eb8494984c9d74d9e31f9788f54e..80b949409d37cd39a9e8a1316d08ab8113d1f16f 100644
+index 211d2f2f5fb36fd6dea29a03b17a5b95e8e0dd54..2e480f8868bf466e2ff483f2e6c0541c75adfa97 100644
 --- a/security/selinux/hooks.c
 +++ b/security/selinux/hooks.c
 @@ -93,6 +93,7 @@

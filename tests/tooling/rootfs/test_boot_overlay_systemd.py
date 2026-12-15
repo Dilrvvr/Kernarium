@@ -67,7 +67,7 @@ def guest_files(command: list[str]) -> dict[str, Path]:
     files = {}
     for argument in command:
         if argument.startswith(prefix):
-            archive, _, host = argument[len(prefix):].partition("=")
+            archive, _, host = argument[len(prefix) :].partition("=")
             files[archive] = Path(host)
     return files
 
@@ -128,8 +128,7 @@ def main() -> int:
                 "UML_SESSION_RESOLVER": "user-network",
                 "UML_SESSION_CONTAINER_STATE": "tmpfs",
             },
-            "the session does not start systemd with its resolver and "
-            "container state",
+            "the session does not start systemd with its resolver and container state",
         )
 
         retired = run(arguments.launcher, rootfs, options=("--root-device", "/dev/ubdb"))

@@ -583,6 +583,14 @@ void settingsFromControls()
     auto color = encodeSettings(colored, defaults).color;
     require(color.primaries == VideoColorPrimaries::bt709 && color.transfer == VideoTransferFunction::bt709 &&
             color.matrix == VideoMatrixCoefficients::bt709 && !color.fullRange, "Rec.709 defaults");
+    colored.info.colorspace = UML_V4L2_COLORSPACE_470_SYSTEM_BG;
+    colored.info.transfer = UML_V4L2_XFER_FUNC_709;
+    colored.info.matrix = UML_V4L2_YCBCR_ENC_601;
+    colored.info.quantization = UML_V4L2_QUANTIZATION_LIM_RANGE;
+    require(sanitized(colored.info) == colored.info, "preserve explicit BT.601 625-line colorimetry");
+    require(encodeSettings(colored, defaults).color == (VideoEncodeColor {VideoColorPrimaries::bt601Pal,
+            VideoTransferFunction::bt709, VideoMatrixCoefficients::bt601, false}), "BT.601 625-line primaries");
+    colored.info = StreamInfo {};
     colored.info.colorspace = UML_V4L2_COLORSPACE_SRGB;
     color = encodeSettings(colored, defaults).color;
     require(color.primaries == VideoColorPrimaries::bt709 && color.transfer == VideoTransferFunction::srgb &&

@@ -7,10 +7,13 @@
  * and ran the words, so that a program the legacy backend ran for both would
  * not pass.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
+#include "arm64_ordered_encoding_test_support.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 using namespace uml::emulator::tests;
@@ -19,6 +22,67 @@ namespace {
 
 using namespace v2_rows;
 namespace v2 = uml::cpu::arm64::jit::v2;
+
+void ordered_and_atomic_encodings_keep_their_native_ordering()
+{
+	using namespace arm64_ordered_encoding_test;
+	auto host = uml::cpu::host_capabilities();
+	for (const auto feature : {uml::cpu::ArmFeature::lse,
+				   uml::cpu::ArmFeature::lrcpc,
+				   uml::cpu::ArmFeature::lrcpc2})
+		host.supported.set(static_cast<std::size_t>(feature));
+	const uml::cpu::HostCapabilitiesScope scope{host};
+	const auto check = [](std::uint32_t word, bool store, bool unscaled,
+			      bool has_source = false) {
+		const std::array guest{word, svc};
+		require(v2::unit_length(guest) == guest.size());
+		v2::UnitBuilder unit{code_base, guest.size()};
+		v2::lower_unit(unit, guest);
+		require(unit.ok() && unit.store_mask() == static_cast<unsigned>(store));
+		constexpr std::uint32_t registers = (31U << 16U) | (31U << 5U) | 31U;
+		const auto native = word & ~(unscaled ? 0x1ffU << 12U : 0U);
+		/* No native operand may use x18, including the translated address. */
+		require(std::ranges::count_if(unit.words(), [&](std::uint32_t emitted) {
+			if ((emitted & ~registers) != (native & ~registers))
+				return false;
+			require(((emitted >> 5U) & 31U) != 18U, "ordered Rn names x18");
+			require((emitted & 31U) != 18U, "ordered Rt names x18");
+			if (has_source)
+				require(((emitted >> 16U) & 31U) != 18U, "ordered Rs names x18");
+			if (unscaled)
+				require(((emitted >> 12U) & 0x1ffU) == 0U);
+			return true;
+		}) == 1);
+	};
+	for (const unsigned rn : {5U, 31U}) {
+		for (unsigned size = 0; size < 4; ++size) {
+			check(ordered(stlr_form, size, rn, 3), true, false);
+			check(ordered(ldar_form, size, rn, 4), false, false);
+			check(ordered(ldapr_form, size, rn, 4), false, false);
+			check(ordered_unscaled(0, size, -8, rn, 3), true, true);
+			check(ordered_unscaled(1, size, 8, rn, 4), false, true);
+			if (size < 3)
+				check(ordered_unscaled(2, size, -1, rn, 4), false, true);
+			if (size < 2)
+				check(ordered_unscaled(3, size, 1, rn, 4), false, true);
+			for (const bool acquire : {false, true}) {
+				for (const bool release : {false, true}) {
+					for (unsigned op = 0; op < 9; ++op)
+						check(atomic(size, acquire, release, op, rn, 6, 7),
+							      true, false, true);
+					check(compare_swap(size, acquire, release, rn, 6, 7),
+						      true, false, true);
+				}
+			}
+		}
+	}
+	check(atomic(3, true, true, 0, 31, 9, 9), true, false, true);
+	check(atomic(3, true, true, 0, 31, 18, 18), true, false, true);
+	check(atomic(2, true, false, 8, 5, 31, 31), true, false, true);
+	check(compare_swap(3, true, true, 31, 9, 9), true, false, true);
+	check(compare_swap(3, true, true, 31, 18, 18), true, false, true);
+	check(compare_swap(2, true, false, 5, 31, 31), true, false, true);
+}
 
 /* The registers a program of ordered and atomic accesses addresses: x1 and x2
  * pinned, x24, x26 and x27 held in the frame, SP, all in the data pages. */
@@ -112,11 +176,11 @@ void every_ordered_and_atomic_form_matches_the_legacy_backend()
 	auto words = every_form_list();
 	words.push_back(svc);
 	const auto cpu = ordered_state();
-	const auto runs = twice(words, cpu, false);
+	const auto runs = compare_twice(words, cpu, false);
 	const auto &result = runs.v2_cold;
 	require(result.event == Event::system_call);
 	require(result.executed == words.size());
-	require_v2_ran_warm(runs, words.size() - 1);
+	require_v2_ran_warm(runs, words.size());
 	require(result.v2_counts.units == 1);
 	/* The program stored and exchanged: the data changed. */
 	Machine fresh{next_generation++, words};
@@ -173,7 +237,7 @@ void require_alignment_faults(const std::vector<Misaligned> &rows)
 			const auto words = program_of(row, before);
 			const std::size_t prefix = words.size() - 2U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu);
+			const auto runs = compare_twice(words, cpu);
 			const auto &result = runs.v2_cold;
 			if (result.event != Event::memory_fault)
 				std::fprintf(stderr, "no fault: word %08x base %llx\n",
@@ -186,7 +250,7 @@ void require_alignment_faults(const std::vector<Misaligned> &rows)
 			require(result.fault_address ==
 				row.base + static_cast<std::uint64_t>(row.displacement));
 			require(result.fault_access == row.access);
-			require_v2_ran_warm(runs, prefix + 1);
+			require_v2_ran_warm(runs, prefix + 2);
 			require(result.v2_counts.terminals == 1);
 			require(runs.v2_warm.v2_counts.terminals == 1);
 			/* The access did nothing before it faulted. */
@@ -267,15 +331,16 @@ void a_misaligned_access_inside_a_block_is_done_by_the_helper()
 			const auto words = program_of(row, before, true);
 			const std::size_t retired_before = words.size() - 3U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu, false);
+			const auto runs = compare_cold_and_warm_with_gadgets(words, cpu);
 			const auto &result = runs.v2_cold;
 			if (!lse2)
 				continue;
 			require(result.event == Event::system_call);
 			require(result.executed == words.size());
-			/* The unit of the words up to the one after the access, which
-			 * leaves it through the helper, and the unit of that word. */
-			require_v2_ran_warm(runs, retired_before + 3U);
+			/* The unit of the words up to the SVC, which leaves at the
+			 * access through the helper, and the unit of the word after
+			 * it and the SVC. */
+			require_v2_ran_warm(runs, retired_before + 5U);
 			require(result.v2_counts.units == 2);
 			require(result.v2_counts.terminals == 1);
 			require(runs.v2_warm.v2_counts.terminals == 1);
@@ -295,16 +360,14 @@ void a_misaligned_sp_is_the_alignment_fault_for_the_ordered_forms()
 			auto cpu = ordered_state();
 			cpu.sp = (tbi ? tag : 0) | (data_base + 0x808);
 			cpu.tbi_enabled = tbi;
-			const auto runs = twice({word, svc}, cpu);
+			const auto runs = compare_twice({word, svc}, cpu);
 			const auto &result = runs.v2_cold;
 			require(result.event == Event::memory_fault);
 			require(result.executed == 0);
 			require(result.fault_alignment);
-			/* The report is the address, the tag it came with or not. */
-			const auto untagged = result.fault_address & 0x00ff'ffff'ffff'ffffULL;
-			require(untagged == data_base + 0x808 ||
-				untagged == data_base + 0x808 + 12);
-			require_v2_ran_warm(runs, 1);
+			require(result.fault_address == cpu.sp,
+				"SP alignment must report the full SP before address generation");
+			require_v2_ran_warm(runs, 2);
 			require(result.cpu.sp == cpu.sp);
 		}
 	}
@@ -329,14 +392,14 @@ void a_misaligned_atomic_runs_the_legacy_helper_after_the_unit()
 			const auto words = program_of(row, before, true);
 			const std::size_t retired_before = words.size() - 3U;
 			const auto cpu = state_of(row);
-			const auto runs = twice(words, cpu);
+			const auto runs = compare_twice(words, cpu);
 			const auto &result = runs.v2_cold;
 			require(result.event == Event::memory_fault);
 			require(result.executed == retired_before);
 			require(result.cpu.pc == code_base + 4 * retired_before);
 			require(result.fault_alignment);
 			require(result.fault_address == row.base);
-			require_v2_ran_warm(runs, retired_before + 2U);
+			require_v2_ran_warm(runs, retired_before + 3U);
 			require(result.v2_counts.terminals == 1);
 			require(result.cpu.registers[0] ==
 				cpu.registers[0] + (before == 1U ? 1U : 0U));
@@ -369,13 +432,13 @@ void an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word()
 		};
 		auto cpu = ordered_state();
 		cpu.registers[1] = row.base;
-		const auto runs = twice(words, cpu);
+		const auto runs = compare_twice(words, cpu);
 		const auto &result = runs.v2_cold;
 		require(result.event == Event::memory_fault);
 		require(result.executed == 1);
 		require(result.cpu.pc == code_base + 4);
 		require(!result.fault_alignment);
-		require_v2_ran_warm(runs, 2);
+		require_v2_ran_warm(runs, 3);
 		require(result.v2_counts.terminals == 1);
 		Machine fresh{next_generation++, words};
 		require(result.data == fresh.data());
@@ -400,133 +463,91 @@ void a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_hel
 	cpu.registers[25] = data_base + 0x600;
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
-	const auto tracked = both(words, cpu);
+	const auto tracked = compare_case(words, cpu);
 	arm64::end_jit_reservation(holder);
 	require(tracked.v2.event == Event::system_call);
 	require(tracked.v2.executed == words.size());
-	require(tracked.v2.v2_counts.units == 1);
-	require(tracked.v2.v2_counts.tracked == 1);
-	require(tracked.v2.v2_counts.tracked_single == 0);
-	require(tracked.v2.v2_counts.dispatches == 0);
-	const auto direct = both(words, cpu);
-	require(direct.v2.v2_counts.tracked == 0);
+	require(tracked.v2.v2_counts.units == 2);
+	require(tracked.v2.v2_counts.tracked_units == 1);
+	require(tracked.v2.v2_counts.dispatches == 1);
+	const auto direct = compare_case(words, cpu);
+	require(direct.v2.v2_counts.tracked_units == 0);
 	require(direct.v2.v2_counts.dispatches == 1);
 	require(direct.v2.data == tracked.v2.data);
 	Machine fresh{next_generation++, words};
 	require(direct.v2.data != fresh.data());
 }
 
-/* A reservation the program made itself, by a load-exclusive the legacy
- * backend runs: the ordered and atomic stores after it, to the reserved
- * address, leave the store-exclusive the status the legacy backend gives. */
-void an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends()
+/* Each ordered or atomic write to the reserved address must invalidate
+ * the load-exclusive's reservation. A subsequent read-only access to a
+ * fresh reservation must leave it intact. */
+void an_ordered_or_atomic_store_invalidates_the_reservation()
 {
-	const std::array<std::uint32_t, 4> stores{
-		0xc89f'fc23,  // stlr x3, [x1]
-		0xf823'0025,  // ldadd x3, x5, [x1]
-		0xf823'8025,  // swp x3, x5, [x1]
-		0xc8a3'7c24,  // cas x3, x4, [x1]
+	struct Store final {
+		std::uint32_t word;
+		std::uint64_t operand;
+		std::uint64_t replacement;
+		std::uint64_t expected;
 	};
-	for (const auto store : stores) {
+	constexpr std::uint64_t initial = 11;
+	const std::array stores{
+		Store{0xc89f'fc23, 13, 0, 13},    // stlr x3, [x1]
+		Store{0xf823'0025, 13, 0, 24},    // ldadd x3, x5, [x1]
+		Store{0xf823'8025, 13, 0, 13},    // swp x3, x5, [x1]
+		Store{0xc8a3'7c29, initial, 93, 93}, // cas x3, x9, [x1]
+		/* A same-bits write requires a version change even when the value
+		 * check in the store-exclusive could still succeed. */
+		Store{0xc89f'fc23, initial, 0, initial},
+		Store{0xf823'0025, 0, 0, initial},
+		Store{0xf823'8025, initial, 0, initial},
+		Store{0xc8a3'7c29, initial, initial, initial},
+	};
+	for (const auto &store : stores) {
 		const std::vector<std::uint32_t> words{
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
-			store,
-			0xc805'7c24,  // stxr w5, x4, [x1]
+			store.word,
+			0xc807'7c28,  // stxr w7, x8, [x1]
 			0xc85f'7c20,  // ldxr x0, [x1]
 			0x1400'0001,  // b .+4
 			0xc8df'fc26,  // ldar x6, [x1]
 			0xc805'7c24,  // stxr w5, x4, [x1]
 			svc,
 		};
-		const auto cpu = ordered_state();
-		const auto runs = twice(words, cpu, false);
-		const auto &result = runs.v2_cold;
+		Machine machine{next_generation++, words};
+		auto executor = make_executor();
+		auto cpu = ordered_state();
+		machine.put_data64(0x100, initial);
+		cpu.registers[3] = store.operand;
+		cpu.registers[4] = 93;
+		cpu.registers[8] = 77;
+		cpu.registers[9] = store.replacement;
+		const auto result = run(executor, machine, cpu);
+		if (cpu.registers[7] != 1 || cpu.registers[0] != store.expected ||
+		    cpu.registers[6] != store.expected)
+			std::fprintf(stderr, "store %08x: first STXR status %llu, "
+				"LDXR value %llu, LDAR value %llu, expected %llu\n", store.word,
+				static_cast<unsigned long long>(cpu.registers[7]),
+				static_cast<unsigned long long>(cpu.registers[0]),
+				static_cast<unsigned long long>(cpu.registers[6]),
+				static_cast<unsigned long long>(store.expected));
+		require(cpu.registers[7] == 1);
+		require(cpu.registers[0] == store.expected && cpu.registers[6] == store.expected);
+		/* The second STXR has only seen an intervening load. */
+		require(cpu.registers[5] == 0);
+		std::uint64_t stored{};
+		std::memcpy(&stored, result.data.data() + (cpu.registers[1] - data_base),
+			    sizeof(stored));
+		require(stored == cpu.registers[4]);
 		require(result.event == Event::system_call);
 		require(result.executed == words.size());
 		/* The words behind each branch: the store's unit ran as v2's, with
 		 * the reservation held. */
 		require(result.v2_counts.guest_instructions >= 3);
-		require(result.v2_counts.refused == 0);
-		require(result.v2_counts.tracked + result.v2_counts.tracked_single >= 1);
+		require(result.v2_counts.tracked_units >= 1);
 	}
 }
 
-/* The lowering decision is the legacy backend's: over words made by changing a
- * few bits of the words of the class, and over words at random in it, on each
- * profile, v2 lowers LDAR, STLR, LDAPR, LDAPUR, STLUR, the LSE atomics and CAS
- * when the legacy backend translates them, and no other word of the class. */
-[[nodiscard]] bool ordered_or_atomic_word(std::uint32_t word)
-{
-	if ((word & 0x0400'0000U) != 0U)
-		return false;
-	return (word & 0x3fff'fc00U) == 0x08df'fc00U ||
-	       (word & 0x3fff'fc00U) == 0x089f'fc00U ||
-	       (word & 0x3fff'fc00U) == 0x38bf'c000U ||
-	       (word & 0x3f20'0c00U) == 0x1900'0000U ||
-	       (word & 0x3f20'0c00U) == 0x3820'0000U ||
-	       (word & 0x3fa0'0000U) == 0x08a0'0000U;
-}
-
-void the_ordered_lowering_decision_is_the_legacy_backends()
-{
-	std::uint64_t seed = 0x1357'9bdf'2468'ace0ULL;
-	const auto next = [&seed] {
-		seed ^= seed << 13;
-		seed ^= seed >> 7;
-		seed ^= seed << 17;
-		return seed;
-	};
-	std::size_t lowered = 0;
-	std::size_t of_the_class = 0;
-	std::size_t refused_in_the_class = 0;
-	const auto check = [&](std::uint32_t word) {
-		const bool v2_lowers = v2::lowers(word);
-		const auto legacy = legacy_translation(word);
-		if (v2_lowers && !legacy.translated)
-			std::fprintf(stderr, "v2 lowers %08x, legacy does not\n", word);
-		require(!v2_lowers || legacy.translated);
-		/* The forms of the class that the legacy backend translates are
-		 * v2's; a word outside it is lowered by some other class's rule or
-		 * not at all. */
-		if (ordered_or_atomic_word(word)) {
-			if (v2_lowers != legacy.translated)
-				std::fprintf(stderr, "decisions differ at %08x\n", word);
-			require(v2_lowers == legacy.translated);
-			++of_the_class;
-			refused_in_the_class += !v2_lowers;
-		}
-		lowered += v2_lowers;
-	};
-	const auto &forms = every_form_list();
-	std::vector<std::uint32_t> base{forms.begin(), forms.end()};
-	/* The neighbours the class excludes: the exclusive and limited-ordering
-	 * forms, the pair, the SIMD&FP and the unprivileged. */
-	for (const std::uint32_t word :
-	     {0xc85f'7c20U, 0xc805'7c24U, 0xc8df'7c20U, 0x4822'7c24U, 0xc87f'8820U,
-	      0xf840'0820U, 0x3dc0'0020U, 0xd960'c020U})
-		base.push_back(word);
-	for (const auto &profile : capability_profiles()) {
-		const uml::cpu::HostCapabilitiesScope scope{profile};
-		for (std::size_t round = 0; round < 60; ++round) {
-			for (const auto word : base) {
-				auto changed = word;
-				const unsigned flips = 1U + static_cast<unsigned>(next() % 4U);
-				for (unsigned flip = 0; flip < flips; ++flip) {
-					unsigned bit = 10U + static_cast<unsigned>(next() % 22U);
-					if (bit == 25U || bit == 27U)
-						bit = 28U;
-					changed ^= 1U << bit;
-				}
-				check(changed);
-			}
-		}
-		for (std::size_t count = 0; count < 10'000; ++count)
-			check((static_cast<std::uint32_t>(next()) | 0x0800'0000U) &
-			      ~0x0600'0000U);
-	}
-	require(lowered != 0 && of_the_class != 0 && refused_in_the_class != 0);
-}
 
 } // namespace
 
@@ -538,6 +559,7 @@ int main(int argc, char **argv)
 	require(arm64::set_jit_cache_budget(256U * 1024U * 1024U, 2));
 	require(jit_available() == 1);
 	std::signal(SIGABRT, &report_row);
+	ROW(ordered_and_atomic_encodings_keep_their_native_ordering);
 	ROW(every_ordered_and_atomic_form_matches_the_legacy_backend);
 	ROW(an_ordered_access_across_a_block_is_the_alignment_fault_at_its_word);
 	ROW(a_misaligned_unscaled_or_acquire_access_faults_at_its_address);
@@ -546,8 +568,7 @@ int main(int argc, char **argv)
 	ROW(a_misaligned_atomic_runs_the_legacy_helper_after_the_unit);
 	ROW(an_ordered_or_atomic_access_to_an_unmapped_page_faults_at_its_word);
 	ROW(a_unit_with_ordered_and_atomic_stores_is_tracked_while_a_reservation_is_held);
-	ROW(an_ordered_or_atomic_store_to_the_reserved_address_is_the_legacy_backends);
-	ROW(the_ordered_lowering_decision_is_the_legacy_backends);
+	ROW(an_ordered_or_atomic_store_invalidates_the_reservation);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

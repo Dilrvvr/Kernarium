@@ -42,6 +42,7 @@
  *   uml_camera_reset_tests KERNEL INIT SCRATCH reset|slow-clear|slow-stop
  */
 #include "uml/emulator.h"
+#include "start_descriptors.hpp"
 
 #include "boot_initramfs.hpp"
 #include "camera_device.hpp"
@@ -77,6 +78,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern char **environ;
@@ -293,15 +295,18 @@ std::optional<virtio_video_cmd_hdr> command(std::uint32_t queue,
 			trigger->shim = shim.get();
 			return shim;
 		}};
-	const std::string device = uml::gpu::virtioDeviceArgument(
-		service.takeConnectionName(), uml::camera::cameraDeviceId);
-	const std::string ubd = "ubd0c=" + disk;
-	const std::string initrd_argument = "initrd=" + initrd;
-	const char *arguments[]{"uml-camera-reset", ubd.c_str(),
-		initrd_argument.c_str(), "mem=512M", "ncpus=2",
-		"slab_debug=FZPU", device.c_str()};
-	const int result = uml_emulator_run(created,
-		static_cast<int>(std::size(arguments)), arguments, nullptr);
+	std::vector<std::string> command{"uml-camera-reset", "ubd0c=" + disk,
+		"initrd=" + initrd, "mem=512M", "ncpus=2",
+		"slab_debug=FZPU"};
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.append_virtio(command, service.takeConnectionDescriptor(),
+		uml::camera::cameraDeviceId);
+	std::vector<const char *> arguments;
+	for (const auto &argument : command)
+		arguments.push_back(argument.c_str());
+	const int result = uml::emulator::run_with_descriptors(created,
+		static_cast<int>(arguments.size()), arguments.data(), nullptr,
+		std::move(descriptors));
 	service.stop();
 	log_line("run returned " + std::to_string(result));
 	std::_Exit(result == 0 ? 0 : 11);

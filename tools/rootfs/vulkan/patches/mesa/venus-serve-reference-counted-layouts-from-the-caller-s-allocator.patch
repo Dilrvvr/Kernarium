@@ -1,24 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 14:26:52 +0900
+Date: Thu, 3 Dec 2026 19:53:09 +0900
 Subject: [PATCH] venus: serve reference-counted layouts from the caller's
  allocator
 
 vkCreateDescriptorSetLayout and vkCreatePipelineLayout ignored the
-VkAllocationCallbacks the application passed and took the layout's storage
-from the device's own allocator instead, because both layouts are reference
-counted and can outlive their destroy command. An application that installs
-callbacks therefore never sees the allocation its layout costs, and a layout
-created while every one of its callbacks refuses memory still succeeds.
+VkAllocationCallbacks the application passed and took the layout's
+storage from the device's own allocator instead, because both layouts
+are reference counted and can outlive their destroy command. An
+application that installs callbacks therefore never sees the allocation
+its layout costs, and a layout created while every one of its callbacks
+refuses memory still succeeds.
 
-Vulkan asks an implementation to serve an object's host allocations from the
-callbacks its create command carried, and the object management CTS observes
-it:
+Vulkan asks an implementation to serve an object's host allocations from
+the callbacks its create command carried, and the object management CTS
+observes it:
 
-    dEQP-VK.api.object_management.alloc_callback_fail.pipeline_layout_empty
-    dEQP-VK.api.object_management.alloc_callback_fail.pipeline_layout_single
-    dEQP-VK.api.object_management.alloc_callback_fail.descriptor_set_layout_empty
-    dEQP-VK.api.object_management.alloc_callback_fail.descriptor_set_layout_single
+    dEQP-VK.api.object_management.alloc_callback_fail cases:
+    pipeline_layout_empty, pipeline_layout_single,
+    descriptor_set_layout_empty, descriptor_set_layout_single
 
 create each layout with an allocator that fails its first allocation and
 expect VK_ERROR_OUT_OF_HOST_MEMORY; all four reported the QualityWarning
@@ -31,16 +31,17 @@ reference goes away. Reference counting is unchanged: the layout still
 survives the descriptor sets, pipelines, update templates and push
 descriptors that describe themselves with it, and its renderer object is
 still destroyed with the last reference. The storage keeps the device
-allocation scope that extended lifetime needs, so an application that pools
-by scope pools it with the rest of the device's memory, and the callbacks a
-destroy command carries must already be compatible with the ones its create
-command carried.
+allocation scope that extended lifetime needs, so an application that
+pools by scope pools it with the rest of the device's memory, and the
+callbacks a destroy command carries must already be compatible with the
+ones its create command carried.
 
-vn_object_alloc.h holds the allocate-and-keep pair both layouts use, and the
-vn_object_alloc test in the venus suite pins the contract: the creating
-command's callbacks serve the storage and receive it back, absent callbacks
-fall back to the device's own, and callbacks that refuse the allocation fail
-the object instead of letting the device's allocator serve it quietly.
+vn_object_alloc.h holds the allocate-and-keep pair both layouts use, and
+the vn_object_alloc test in the venus suite pins the contract: the
+creating command's callbacks serve the storage and receive it back,
+absent callbacks fall back to the device's own, and callbacks that
+refuse the allocation fail the object instead of letting the device's
+allocator serve it quietly.
 ---
  src/virtio/vulkan/meson.build                 |   6 +
  .../vulkan/tests/vn_object_alloc_test.c       | 167 ++++++++++++++++++
@@ -54,10 +55,10 @@ the object instead of letting the device's allocator serve it quietly.
  create mode 100644 src/virtio/vulkan/vn_object_alloc.h
 
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
-index 507d0b327c026eb7aaa04464462a8629291e72cc..57604e32f1d873da882ee2f9ffd178ec69b580a2 100644
+index 199e036cca8b0773d76a0a8967f9c85b56457774..491450b6c2bcb929f29fdf06d98f841e700c41df 100644
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build
-@@ -190,4 +190,10 @@ if with_tests
+@@ -192,4 +192,10 @@ if with_tests
                 include_directories : inc_include),
      suite : ['venus'],
    )
@@ -242,7 +243,7 @@ index 0000000000000000000000000000000000000000..c7d7e3d6b24b56e80b5ee3f902999536
 +   return 0;
 +}
 diff --git a/src/virtio/vulkan/vn_descriptor_set.c b/src/virtio/vulkan/vn_descriptor_set.c
-index 10a4c002608056501a5f6dbbbbae8459fed0e5d0..eef6ab0d17c00eab181c5af59b1d7214f8fcfdf8 100644
+index 1a498f98acad1e3b28f06aa246e546be7b542aee..21a8038017ddca774e982b36750af5fdb7f9c46b 100644
 --- a/src/virtio/vulkan/vn_descriptor_set.c
 +++ b/src/virtio/vulkan/vn_descriptor_set.c
 @@ -18,6 +18,9 @@
@@ -270,7 +271,7 @@ index 10a4c002608056501a5f6dbbbbae8459fed0e5d0..eef6ab0d17c00eab181c5af59b1d7214
  }
  
  static void
-@@ -161,8 +163,6 @@ vn_CreateDescriptorSetLayout(
+@@ -209,8 +211,6 @@ vn_CreateDescriptorSetLayout(
     VkDescriptorSetLayout *pSetLayout)
  {
     struct vn_device *dev = vn_device_from_handle(device);
@@ -279,7 +280,7 @@ index 10a4c002608056501a5f6dbbbbae8459fed0e5d0..eef6ab0d17c00eab181c5af59b1d7214
  
     STACK_ARRAY(VkDescriptorSetLayoutBinding, bindings,
                 pCreateInfo->bindingCount);
-@@ -196,14 +196,17 @@ vn_CreateDescriptorSetLayout(
+@@ -222,14 +222,17 @@ vn_CreateDescriptorSetLayout(
  
     const size_t layout_size =
        offsetof(struct vn_descriptor_set_layout, bindings[last_binding + 1]);
@@ -302,7 +303,7 @@ index 10a4c002608056501a5f6dbbbbae8459fed0e5d0..eef6ab0d17c00eab181c5af59b1d7214
     vn_object_base_init(&layout->base, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
                         &dev->base);
 diff --git a/src/virtio/vulkan/vn_descriptor_set.h b/src/virtio/vulkan/vn_descriptor_set.h
-index d692473ac166cc9c87d0cdebb500aba98b893534..2bdbfeb5b41666dfb65b1fd0cb5b1f705c790660 100644
+index b4ed70715df6ba06c2c080b5854bc245ddcd0fa1..3cd5cc01cb364c8bf29e4e3e1a507ae0db3e2482 100644
 --- a/src/virtio/vulkan/vn_descriptor_set.h
 +++ b/src/virtio/vulkan/vn_descriptor_set.h
 @@ -12,6 +12,7 @@
@@ -406,7 +407,7 @@ index 0000000000000000000000000000000000000000..d068b8dd261b6d299ec37283f16813ad
 +
 +#endif /* VN_OBJECT_ALLOC_H */
 diff --git a/src/virtio/vulkan/vn_pipeline.c b/src/virtio/vulkan/vn_pipeline.c
-index 4b1e77e12ba81eac7e8e3097a18db0eb628b4757..e4204caf371aba50b9029a12333c6290dfce3337 100644
+index 050649577daf61ab240dbe7a43b1ff06e32a4684..cf3e8ee765aaa90341cd6f14d8882003bc18316f 100644
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c
 @@ -297,7 +297,6 @@ static void

@@ -12,6 +12,7 @@
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
 #include "cpu/arm64/jit/v2/v2_patch_table.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
+#include "cpu/arm64/aarch32/guest_key.hpp"
 
 #include <array>
 #include <csignal>
@@ -157,6 +158,38 @@ void a_unit_only_a_dispatch_may_enter_is_not_linked_to()
 	/* It links onward as a source as any unit does. */
 	require(table.link(memory.writer(), b, memory.at(39), a, epoch) ==
 		LinkOutcome::linked);
+}
+
+/* A unit keyed with the tracked bit, or with it and the top-byte-ignore bit,
+ * holds the guest bytes of its masked address: a write over them retires it
+ * with its ordinary twin, a write beside them retires neither, and the
+ * tracked unit is no link target. */
+void a_tracked_key_names_the_guest_bytes_of_its_address()
+{
+	namespace aarch32 = uml::cpu::arm64::aarch32;
+	Memory memory;
+	v2::PatchTable table{16, 16, memory.words.data()};
+	const auto plain = add(table, memory, 0, 16, pc_a);
+	const auto tracked = add(table, memory, 32, 16,
+				 pc_a | aarch32::a64_tracked_key_bit);
+	const auto both = add(table, memory, 64, 16,
+			      pc_a | aarch32::a64_tracked_key_bit |
+				      aarch32::a64_tbi_key_bit);
+	activate(table, plain);
+	activate(table, tracked);
+	activate(table, both);
+	require(aarch32::key_fetch_address(
+			pc_a | aarch32::a64_tracked_key_bit) == pc_a);
+	/* A write beside the 64 bytes of the guest span retires none. */
+	require(table.retire_overlapping(memory.writer(), 0,
+					 std::array<v2::CodeRange, 1>{
+						 {{pc_a + 64, 4}}}) == 0);
+	require(!table.dead(plain) && !table.dead(tracked) && !table.dead(both));
+	/* A write over its guest bytes retires all three. */
+	require(table.retire_overlapping(memory.writer(), 0,
+					 std::array<v2::CodeRange, 1>{
+						 {{pc_a + 4, 4}}}) == 3);
+	require(table.dead(plain) && table.dead(tracked) && table.dead(both));
 }
 
 /* A source that is retired gets no write when its target is retired later:
@@ -586,6 +619,7 @@ int main(int argc, char **argv)
 		only_row = argv[1];
 	std::signal(SIGABRT, &report_row);
 	ROW(a_link_patches_its_site_and_a_retirement_restores_it);
+	ROW(a_tracked_key_names_the_guest_bytes_of_its_address);
 	ROW(a_retired_source_receives_no_unpatch_write);
 	ROW(a_unit_is_listed_in_one_context_only);
 	ROW(a_unit_only_a_dispatch_may_enter_is_not_linked_to);

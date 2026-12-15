@@ -47,9 +47,22 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest, GuestFile  # noqa: E402
 from mm_shared_log import (  # noqa: E402
-    MARK, ORDERING, UNORDERED_SHARED, Entry, changes, history, logged)
+    MARK,
+    ORDERING,
+    UNORDERED_SHARED,
+    Entry,
+    changes,
+    history,
+    logged,
+)
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, I386, X86_64, add_arguments, build_probes, check_files)
+    GUEST_DIRECTORY,
+    I386,
+    X86_64,
+    add_arguments,
+    build_probes,
+    check_files,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("tso_litmus_probe.cpp")
@@ -84,8 +97,7 @@ RANGE = re.compile(
 CPUS = 4
 
 
-def check_cycle(case: str, hits: list[Entry], engine: str, start: int,
-                unshare: int) -> list[str]:
+def check_cycle(case: str, hits: list[Entry], engine: str, start: int, unshare: int) -> list[str]:
     """The problems of one cycle's log, in the probe's code: its address space
     must be marked shared exactly from each system call that starts a shared
     interval (returning to `start`) to the one that ends it (returning to
@@ -100,8 +112,11 @@ def check_cycle(case: str, hits: list[Entry], engine: str, start: int,
     if engine == "jit":
         kinds.append((ORDERING, "ran ordered code"))
     marks = changes(hits, MARK)
-    leaders = [generation for generation, changed in marks.items()
-               if any(entry.rip == start for entry in changed)]
+    leaders = [
+        generation
+        for generation, changed in marks.items()
+        if any(entry.rip == start for entry in changed)
+    ]
     if len(leaders) != 1:
         return [f"{len(leaders)} address spaces changed their mark at {start:#x}"]
     leader = leaders[0]
@@ -117,8 +132,10 @@ def check_cycle(case: str, hits: list[Entry], engine: str, start: int,
                 problems.append("the probe's first dispatch did not run unordered code")
             states = states[1:]
         if states != expected:
-            problems.append(f"the probe's address space {name} other than from "
-                            f"each {start:#x} to the next {unshare:#x}")
+            problems.append(
+                f"the probe's address space {name} other than from "
+                f"each {start:#x} to the next {unshare:#x}"
+            )
         if threads:
             continue
         agents = [generation for generation in by_generation if generation != leader]
@@ -127,8 +144,10 @@ def check_cycle(case: str, hits: list[Entry], engine: str, start: int,
             problems.append(f"{len(agents)} agent processes logged {event}, expected {count}")
         for generation in agents:
             if [entry.state for entry in by_generation[generation]] != [1]:
-                problems.append(f"agent generation {generation} {name} only in part: "
-                                f"{history(by_generation[generation])}")
+                problems.append(
+                    f"agent generation {generation} {name} only in part: "
+                    f"{history(by_generation[generation])}"
+                )
     if threads and len(marks) != 1:
         problems.append(f"{len(marks) - 1} other address spaces changed their mark")
     return problems
@@ -170,39 +189,42 @@ def run_cases(
                 if result.return_code not in (0, 1) or header is None:
                     raise RuntimeError(f"{abi} {case}: the probe failed: {output!r}")
                 for match in RESULT.finditer(output):
-                    key = (match.group(1), match.group(2), int(match.group(3) or 0),
-                           match.group(4))
+                    key = (match.group(1), match.group(2), int(match.group(3) or 0), match.group(4))
                     if key in counts or int(match.group(5)) != rounds:
                         raise RuntimeError(f"unexpected result line: {match.group(0)}")
                     counts[key] = int(match.group(7))
                 phases = range(1, PHASES + 1) if case.endswith("-cycle") else (0,)
-                expected = {(abi, case, phase, test)
-                            for phase in phases for test in TESTS[case]}
+                expected = {(abi, case, phase, test) for phase in phases for test in TESTS[case]}
                 missing = expected - counts.keys()
                 if missing:
                     raise RuntimeError(f"{abi} {case}: no result for {sorted(missing)}")
                 if not case.endswith("-cycle"):
                     continue
-                low, high, clone, share, unshare = (int(header.group(index), 16)
-                                                    for index in range(2, 7))
+                low, high, clone, share, unshare = (
+                    int(header.group(index), 16) for index in range(2, 7)
+                )
                 hits = [entry for entry in logged(log)[before:] if low <= entry.rip < high]
                 start = clone if case == "thread-cycle" else share
                 for problem in check_cycle(case, hits, arguments.engine, start, unshare):
                     problems.append(f"{abi} {case}: {problem}")
-    problems += [f"generation {entry.generation} ran unordered code at {entry.rip:#x} "
-                 "while marked shared"
-                 for entry in logged(log) if entry.event == UNORDERED_SHARED]
+    problems += [
+        f"generation {entry.generation} ran unordered code at {entry.rip:#x} while marked shared"
+        for entry in logged(log)
+        if entry.event == UNORDERED_SHARED
+    ]
     return counts, problems
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_arguments(parser)
-    parser.add_argument("--rounds", type=int, default=1_000_000,
-                        help="rounds of each test in each case and ABI")
+    parser.add_argument(
+        "--rounds", type=int, default=1_000_000, help="rounds of each test in each case and ABI"
+    )
     parser.add_argument("--timeout", type=int, default=180, help="boot timeout")
-    parser.add_argument("--probe-timeout", type=int, default=900,
-                        help="timeout of one case under one ABI")
+    parser.add_argument(
+        "--probe-timeout", type=int, default=900, help="timeout of one case under one ABI"
+    )
     arguments = parser.parse_args()
 
     check_files(parser, arguments)
@@ -221,8 +243,10 @@ def main() -> int:
         passed = count == 0
         failures += not passed
         where = f" phase {phase}" if phase else ""
-        print(f"{'PASS' if passed else 'FAIL'} {abi} {case}{where} {test}: "
-              f"{count} forbidden outcome(s) in {arguments.rounds} rounds")
+        print(
+            f"{'PASS' if passed else 'FAIL'} {abi} {case}{where} {test}: "
+            f"{count} forbidden outcome(s) in {arguments.rounds} rounds"
+        )
     for problem in problems:
         print(f"FAIL {problem}")
     failures += len(problems)

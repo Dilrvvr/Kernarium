@@ -3,6 +3,7 @@
 """Build the Geekbench measurement images from a stand-in release and disk."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -79,8 +80,20 @@ class GeekbenchImageTests(unittest.TestCase):
             (tree / "opt").mkdir(exist_ok=True)
         filesystem = self.root / "base.ext4"
         filesystem.unlink(missing_ok=True)
-        IMAGES.run([IMAGES.find_tool("mke2fs"), "-q", "-t", "ext4", "-b", "4096",
-                    "-d", str(tree), str(filesystem), "8M"])
+        IMAGES.run(
+            [
+                IMAGES.find_tool("mke2fs"),
+                "-q",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-d",
+                str(tree),
+                str(filesystem),
+                "8M",
+            ]
+        )
         contents = filesystem.read_bytes()
         sectors = len(contents) // gpt.SECTOR_SIZE
         disk = self.root / "starter.img"
@@ -109,28 +122,31 @@ class GeekbenchImageTests(unittest.TestCase):
     def dump(self, image: pathlib.Path, path: str) -> bytes:
         target = self.root / "dump.bin"
         target.unlink(missing_ok=True)
-        IMAGES.run([IMAGES.find_tool("debugfs"), "-R", f"dump {path} {target}",
-                    str(image)])
+        IMAGES.run([IMAGES.find_tool("debugfs"), "-R", f"dump {path} {target}", str(image)])
         return target.read_bytes()
 
     def stat(self, image: pathlib.Path, path: str) -> str:
-        return IMAGES.run([IMAGES.find_tool("debugfs"), "-R", f"stat {path}",
-                           str(image)]).stdout
+        return IMAGES.run([IMAGES.find_tool("debugfs"), "-R", f"stat {path}", str(image)]).stdout
 
     def test_the_payload_image_holds_the_release_at_its_root(self) -> None:
         output = self.root / "payload.erofs"
         status, text = self.run_tool(
-            "payload", "--release-dir", str(self.release),
-            "--program-sha256", self.digest, "--output", str(output))
+            "payload",
+            "--release-dir",
+            str(self.release),
+            "--program-sha256",
+            self.digest,
+            "--output",
+            str(output),
+        )
         self.assertEqual(status, 0, text)
         self.assertIn(sha256(output.read_bytes()), text)
         extracted = self.root / "extracted"
-        IMAGES.run([IMAGES.find_tool("fsck.erofs"), f"--extract={extracted}",
-                    str(output)])
-        self.assertEqual(sorted(path.name for path in extracted.iterdir()),
-                         ["geekbench.plar", "geekbench_armv7"])
-        self.assertEqual((extracted / "geekbench_armv7").read_bytes(),
-                         self.program)
+        IMAGES.run([IMAGES.find_tool("fsck.erofs"), f"--extract={extracted}", str(output)])
+        self.assertEqual(
+            sorted(path.name for path in extracted.iterdir()), ["geekbench.plar", "geekbench_armv7"]
+        )
+        self.assertEqual((extracted / "geekbench_armv7").read_bytes(), self.program)
         self.assertEqual((extracted / "geekbench.plar").read_bytes(), self.data)
         # Its 4 KiB blocks mount on a 16 KiB-page guest as well as a 4 KiB
         # one; the superblock's blkszbits is 12.
@@ -142,17 +158,25 @@ class GeekbenchImageTests(unittest.TestCase):
         output = self.root / "payload64.erofs"
         try:
             status, text = self.run_tool(
-                "--program", "geekbench_aarch64", "payload",
-                "--release-dir", str(self.release), "--program-sha256",
-                sha256(program), "--output", str(output))
+                "--program",
+                "geekbench_aarch64",
+                "payload",
+                "--release-dir",
+                str(self.release),
+                "--program-sha256",
+                sha256(program),
+                "--output",
+                str(output),
+            )
         finally:
             IMAGES.PROGRAM = "geekbench_armv7"
         self.assertEqual(status, 0, text)
         extracted = self.root / "extracted64"
-        IMAGES.run([IMAGES.find_tool("fsck.erofs"), f"--extract={extracted}",
-                    str(output)])
-        self.assertEqual(sorted(path.name for path in extracted.iterdir()),
-                         ["geekbench.plar", "geekbench_aarch64"])
+        IMAGES.run([IMAGES.find_tool("fsck.erofs"), f"--extract={extracted}", str(output)])
+        self.assertEqual(
+            sorted(path.name for path in extracted.iterdir()),
+            ["geekbench.plar", "geekbench_aarch64"],
+        )
         self.assertEqual((extracted / "geekbench_aarch64").read_bytes(), program)
 
     def test_a_wrong_pin_or_an_incomplete_release_is_refused(self) -> None:
@@ -162,14 +186,26 @@ class GeekbenchImageTests(unittest.TestCase):
             (self.digest.upper(), "lowercase hex"),
         ):
             status, text = self.run_tool(
-                "payload", "--release-dir", str(self.release),
-                "--program-sha256", pin, "--output", str(output))
+                "payload",
+                "--release-dir",
+                str(self.release),
+                "--program-sha256",
+                pin,
+                "--output",
+                str(output),
+            )
             self.assertEqual(status, 1)
             self.assertIn(expected, text)
         (self.release / "geekbench.plar").unlink()
         status, text = self.run_tool(
-            "payload", "--release-dir", str(self.release),
-            "--program-sha256", self.digest, "--output", str(output))
+            "payload",
+            "--release-dir",
+            str(self.release),
+            "--program-sha256",
+            self.digest,
+            "--output",
+            str(output),
+        )
         self.assertEqual(status, 1)
         self.assertIn("has no regular file geekbench.plar", text)
         self.assertFalse(output.exists())
@@ -184,8 +220,14 @@ class GeekbenchImageTests(unittest.TestCase):
             (inside, "must stay out of the repository"),
         ):
             status, text = self.run_tool(
-                "payload", "--release-dir", str(self.release),
-                "--program-sha256", self.digest, "--output", str(output))
+                "payload",
+                "--release-dir",
+                str(self.release),
+                "--program-sha256",
+                self.digest,
+                "--output",
+                str(output),
+            )
             self.assertEqual(status, 1, text)
             self.assertIn(expected, text)
         self.assertEqual(existing.read_bytes(), b"keep")
@@ -195,7 +237,8 @@ class GeekbenchImageTests(unittest.TestCase):
         disk, contents = self.starter_disk()
         output = self.root / "rootfs.ext4"
         status, text = self.run_tool(
-            "rootfs", "--starter-image", str(disk), "--output", str(output))
+            "rootfs", "--starter-image", str(disk), "--output", str(output)
+        )
         self.assertEqual(status, 0, text)
         self.assertEqual(output.read_bytes(), contents)
 
@@ -205,24 +248,30 @@ class GeekbenchImageTests(unittest.TestCase):
                 disk, _ = self.starter_disk(with_opt)
                 output = self.root / f"measurement-{with_opt}.ext4"
                 status, text = self.run_tool(
-                    "rootfs", "--starter-image", str(disk),
-                    "--release-dir", str(self.release),
-                    "--program-sha256", self.digest, "--output", str(output))
+                    "rootfs",
+                    "--starter-image",
+                    str(disk),
+                    "--release-dir",
+                    str(self.release),
+                    "--program-sha256",
+                    self.digest,
+                    "--output",
+                    str(output),
+                )
                 self.assertEqual(status, 0, text)
                 self.assertEqual(
-                    self.dump(output, f"{RELEASE_DIRECTORY}/geekbench_armv7"),
-                    self.program)
+                    self.dump(output, f"{RELEASE_DIRECTORY}/geekbench_armv7"), self.program
+                )
                 self.assertEqual(
-                    self.dump(output, f"{RELEASE_DIRECTORY}/geekbench.plar"),
-                    self.data)
-                self.assertEqual(self.dump(output, "/etc/os-release"),
-                                 b"ID=debian\n")
-                program = self.stat(output,
-                                    f"{RELEASE_DIRECTORY}/geekbench_armv7")
+                    self.dump(output, f"{RELEASE_DIRECTORY}/geekbench.plar"), self.data
+                )
+                self.assertEqual(self.dump(output, "/etc/os-release"), b"ID=debian\n")
+                program = self.stat(output, f"{RELEASE_DIRECTORY}/geekbench_armv7")
                 self.assertIn("Mode:  0755", program)
                 self.assertIn("User:     0   Group:     0", program)
-                self.assertIn("Mode:  0644", self.stat(
-                    output, f"{RELEASE_DIRECTORY}/geekbench.plar"))
+                self.assertIn(
+                    "Mode:  0644", self.stat(output, f"{RELEASE_DIRECTORY}/geekbench.plar")
+                )
 
     def test_a_release_needs_its_pin_and_a_pin_needs_its_release(self) -> None:
         disk, _ = self.starter_disk()
@@ -232,14 +281,18 @@ class GeekbenchImageTests(unittest.TestCase):
             (["--program-sha256", self.digest], "needs --release-dir"),
         ):
             status, text = self.run_tool(
-                "rootfs", "--starter-image", str(disk), *options,
-                "--output", str(output))
+                "rootfs", "--starter-image", str(disk), *options, "--output", str(output)
+            )
             self.assertEqual(status, 1)
             self.assertIn(expected, text)
         self.assertFalse(output.exists())
         status, text = self.run_tool(
-            "rootfs", "--starter-image", str(self.release / "geekbench.plar"),
-            "--output", str(output))
+            "rootfs",
+            "--starter-image",
+            str(self.release / "geekbench.plar"),
+            "--output",
+            str(output),
+        )
         self.assertEqual(status, 1)
         self.assertIn("is not a starter image", text)
 

@@ -5,6 +5,7 @@
  * engine credits the design that inspired this arrangement.
  */
 #include "../../layout/assembly_offsets.h"
+#include "../../layout/tlb_victim.h"
 #include "../../../gadget_host_frame.inc"
 
 /* Apple Silicon exposes the Armv8 CRC and cryptographic extensions. Keep the
@@ -94,9 +95,26 @@ CSYM(uml_arm64_gadget_\name):
 	msr fpsr, x16
 .endm
 
+/* A read that missed its entry: serve it from the displaced read translation
+ * (memory/tlb.hpp) when \key names that page, taking one from the countdown,
+ * with x12 the delta. A miss of the key, or the countdown's last one, branches
+ * to \miss, which fills the entry and so exchanges the two. Scratch: x10-x12
+ * and NZCV. */
+.macro victim_read key, miss
+	add x10, _swtlb, #(UML_TLB_VICTIM_BASE >> 12), lsl #12
+	ldp x11, x12, [x10, #UML_TLB_VICTIM_PAGE]
+	cmp x11, \key
+	b.ne \miss
+	ldrb w11, [x10, #UML_TLB_VICTIM_BUDGET]
+	sub w11, w11, #1
+	strb w11, [x10, #UML_TLB_VICTIM_BUDGET]
+	cbz w11, \miss
+.endm
+
 /* Translate guest address x7 through the persistent software TLB of 16,384
- * direct-mapped entries. On success x7 is the host address. The miss helper
- * updates the entry.
+ * direct-mapped entries. On success x7 is the host address. A read that misses
+ * its entry tries the displaced read translation before the miss helper, which
+ * updates the entry. The caller has made sure the access stays in one page.
  */
 .macro translate access, page_offset, forward=0, fault=uml_arm64_gadget_memory_fault
 	/* Entries are keyed by guest page number (address >> page shift). */
@@ -108,6 +126,11 @@ CSYM(uml_arm64_gadget_\name):
 	ldp x11, x12, [x10, #\page_offset]
 	cmp x8, x11
 	b.eq 91f
+	.if !\access
+	victim_read x8, 93f
+	b 91f
+93:
+	.endif
 	stp x1, x2, [sp, #-16]!
 	mov x0, x2
 	mov x1, x7
@@ -190,6 +213,14 @@ Ltbi_strip_done\@:
 \cold:
 	.if \bytes > 1
 	branch_if_cross_page \address, \bytes, x9, \cross
+	.endif
+	.if !\access
+	/* x8 is still the page of the transfer's last byte, which is the page
+	 * of its first once it has not crossed. */
+	victim_read x8, Lvictim_walk\@
+	add \address, x12, \address
+	b \resume
+Lvictim_walk\@:
 	.endif
 	stp x1, x2, [sp, #-16]!
 	mov x0, x2

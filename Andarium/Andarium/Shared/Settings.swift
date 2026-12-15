@@ -10,10 +10,11 @@ import UniformTypeIdentifiers
 /// browse the guest's files (the first sections, where the side keys' tip
 /// points), watch the stats, set how far the closed side keys fade when left
 /// alone, connect a computer with adb, make a bug report,
-/// turn Android's screen reader (TalkBack) on and off and, last, choose what
+/// turn Android's screen reader on and off and, last, choose what
 /// Android does when they leave (its own Background section). An operation on
 /// the guest dismisses Settings and shows the full-screen progress, and then how
-/// it ended.
+/// it ended. It opens at half height, or at the full height, and while
+/// VoiceOver runs it has the full height alone.
 struct SessionSettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -25,13 +26,19 @@ struct SessionSettingsSheet: View {
     @State private var filesBarInset: CGFloat = 0
     @State private var filesBarHeight: CGFloat = 0
     @State private var detent: PresentationDetent
+    /// VoiceOver runs: the full height alone, and nothing behind the sheet
+    /// takes a touch.
+    private let voiceOver: Bool
     /// The Old app compatibility page is pushed.
     @State private var oldAppsOpen = false
     /// The Add to Home Screen page is pushed.
     @State private var addToHomeOpen = false
+    /// The Port forwarding page is pushed.
+    @State private var portForwardingOpen = false
 
-    init(large: Bool) {
-        _detent = State(initialValue: large ? .large : .medium)
+    init(large: Bool, voiceOver: Bool = false) {
+        self.voiceOver = voiceOver
+        _detent = State(initialValue: large || voiceOver ? .large : .medium)
     }
 
     var body: some View {
@@ -47,7 +54,8 @@ struct SessionSettingsSheet: View {
                     if normalSession { PerformanceSection() }
                     if model.host.supportsPointer { pointer }
                     if let probe = model.inputProbe { inputProbe(probe) }
-                    if normalSession, model.capabilities.adbOverNetwork || model.capabilities.textMessages {
+                    if normalSession,
+                       model.capabilities.adbOverNetwork || model.capabilities.textMessages || model.offersPortForwarding {
                         developer(session)
                     }
                     if normalSession, model.capabilities.bugReport { diagnostics }
@@ -64,6 +72,11 @@ struct SessionSettingsSheet: View {
                     guard model.sessionPreset.oldAppsPage else { return }
                     try? await Task.sleep(for: .milliseconds(400))
                     oldAppsOpen = true
+                }
+                .task {
+                    guard model.sessionPreset.portForwardPage, model.offersPortForwarding else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    portForwardingOpen = true
                 }
                 .task {
                     guard model.sessionPreset.addToHomePage, model.hostOffersAddToHomeScreen else { return }
@@ -86,6 +99,7 @@ struct SessionSettingsSheet: View {
                 }
             }
             .navigationDestination(isPresented: $oldAppsOpen) { OldAppsPage() }
+            .navigationDestination(isPresented: $portForwardingOpen) { PortForwardingPage() }
             .navigationDestination(isPresented: $addToHomeOpen) {
                 AddToHomeScreenPage(query: model.sessionPreset.addToHomeQuery ?? "")
             }
@@ -122,7 +136,9 @@ struct SessionSettingsSheet: View {
         .readFilesBarHeight(into: $filesBarHeight)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { filesBarInset = $0 }
         .animation(.snappy, value: model.fileBrowser?.browsing)
-        .interactiveDismissDisabled(model.fileBrowser?.running == true)
+        // A running transfer would end with the sheet, and so would a forward's
+        // draft that is not applied.
+        .interactiveDismissDisabled(model.fileBrowser?.running == true || model.session.portForwarding.draftPending)
         .confirmationDialog("Stop the transfer?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop and Close", role: .destructive) {
                 model.fileBrowser?.closeTransfer()
@@ -139,9 +155,15 @@ struct SessionSettingsSheet: View {
             model.fileBrowser?.sheetClosed()
             model.documentPickerProblem = nil
         }
-        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDetents(voiceOver ? [.large] : [.medium, .large], selection: $detent)
+        .presentationSizing(SettingsSizing(page: voiceOver))
         .presentationBackground(Color(.systemGroupedBackground))
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .presentationBackgroundInteraction(voiceOver ? .disabled : .enabled(upThrough: .medium))
+        // VoiceOver turned on with the sheet up. It stays at the full height
+        // when VoiceOver turns off again, until it is dragged down.
+        .onChange(of: voiceOver) { _, on in
+            if on { detent = .large }
+        }
         // The picker takes a copy of the file (`CopyDocumentPicker`).
         .documentCopyPicker(isPresented: $importing, types: InstallRefusal.pickerTypes) { result in
             switch result {
@@ -205,11 +227,12 @@ struct SessionSettingsSheet: View {
 
     // MARK: Accessibility
 
-    /// TalkBack, Android's screen reader, and Android's own Accessibility
-    /// page. The switch follows what Android reports, read while Settings is
-    /// open (`AppModel.watchSettings`), and the line under it says every state
-    /// the switch cannot: not read yet, no answer, no screen reader in the
-    /// image, a change under way or failed, a transfer that holds the channel.
+    /// Android's screen reader, TalkBack or another, and Android's own
+    /// Accessibility page. The switch follows what Android reports, read while
+    /// Settings is open (`AppModel.watchSettings`), and the line under it says
+    /// every state the switch cannot: not read yet, no answer, no screen reader
+    /// in the image, one that only Android's page can turn off, a change under
+    /// way or failed, a transfer that holds the channel.
     private func accessibility(_ session: SessionState) -> some View {
         let reader = session.reader
         let row = model.screenReaderRow
@@ -219,14 +242,14 @@ struct SessionSettingsSheet: View {
                 HStack(spacing: 12) {
                     IconTile(symbol: "accessibility", color: unavailable ? .gray : .accentColor)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(ScreenReaderWords.name)
+                        Text(ScreenReaderWords.title)
                         if let line = row.line {
                             Text(line)
                                 .font(.footnote)
                                 .foregroundStyle(row.isFailure ? Color.red : Color.secondary)
                         }
                         if case .failed(_, let reason) = row {
-                            Text(reason)
+                            Text(reason.keepingTogether)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -339,14 +362,15 @@ struct SessionSettingsSheet: View {
     // MARK: Developer
 
     /// ADB over network with its footer, and, as a group of its own under that
-    /// footer, the entrance to the text message bar, so the footer describes
-    /// the toggle alone.
+    /// footer, the entrances to port forwarding and the text message bar, so
+    /// the footer describes the toggle alone.
     @ViewBuilder
     private func developer(_ session: SessionState) -> some View {
         if model.capabilities.adbOverNetwork { adbOverNetwork(session) }
-        if model.offersTextMessage {
+        if model.offersPortForwarding || model.offersTextMessage {
             Section {
-                textMessageRow
+                if model.offersPortForwarding { PortForwardingRow { portForwardingOpen = true } }
+                if model.offersTextMessage { textMessageRow }
             } header: {
                 // The group stands alone only where there is no ADB section above it.
                 if !model.capabilities.adbOverNetwork { Text("Developer") }
@@ -525,9 +549,16 @@ struct SessionSettingsSheet: View {
     private func stats(_ session: SessionState) -> some View {
         @Bindable var session = session
         let memoryMiB = model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound
+        #if !NO_JIT
+        let jit = model.runOnJit
+        #endif
         return Section("Stats") {
             LabeledContent {
                 HStack(spacing: 10) {
+                    // The engine this run is on, where there is one to say.
+                    #if !NO_JIT
+                    if let jit { JitTag(jit: jit) }
+                    #endif
                     Sparkline(values: session.readout.history)
                         .frame(width: 44, height: 18)
                     value(session.readout.cpuText)
@@ -599,12 +630,53 @@ extension View {
     /// ends the application.
     func sessionSettings(isPresented: Binding<Bool>, large: Bool, model: AppModel) -> some View {
         sheet(isPresented: isPresented) {
-            SessionSettingsSheet(large: large)
-                .environment(model)
-                .statusBarHidden(true)
-                // On a turned inner display the sheet rises to the fold and
-                // lets touches through to the guest above it.
-                .foldSheet(model, reachesBehind: true)
+            PresentedSessionSettings(large: large, model: model)
         }
+    }
+}
+
+/// A page's size while `page`, and the system's own otherwise. With the full
+/// height as its only one, a sheet of the system's own size is a small card in
+/// the middle of an iPad.
+private struct SettingsSizing: PresentationSizing {
+    let page: Bool
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        page
+            ? PagePresentationSizing.page.proposedSize(for: root, context: context)
+            : AutomaticPresentationSizing.automatic.proposedSize(for: root, context: context)
+    }
+}
+
+/// The sheet as it is presented over a session. While VoiceOver runs it has the
+/// full height alone: at less it is not modal, and VoiceOver gives a touch meant
+/// for it to what is behind, where Android's screen reader makes the display one
+/// element as large as the screen.
+private struct PresentedSessionSettings: View {
+    let large: Bool
+    let model: AppModel
+    /// Read when the sheet comes up and whenever VoiceOver turns on or off
+    /// while it is up.
+    @State private var voiceOver: Bool
+
+    init(large: Bool, model: AppModel) {
+        self.large = large
+        self.model = model
+        _voiceOver = State(initialValue: model.voiceOverRunning())
+    }
+
+    var body: some View {
+        SessionSettingsSheet(large: large, voiceOver: voiceOver)
+            .environment(model)
+            .statusBarHidden(true)
+            // On a turned inner display the sheet rises to the fold and
+            // lets touches through to the guest above it.
+            .foldSheet(model, reachesBehind: true, fullHeight: voiceOver)
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+                voiceOver = model.voiceOverRunning()
+            }
+            // A change between reading it in `init` and listening above is not heard.
+            .onAppear { voiceOver = model.voiceOverRunning() }
     }
 }

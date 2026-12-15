@@ -66,6 +66,7 @@ public:
     [[nodiscard]] virtual bool configure(
         const PlaybackParameters& parameters) = 0;
     [[nodiscard]] virtual bool prepare() = 0;
+    // A start of an already running healthy output preserves scheduled sound.
     [[nodiscard]] virtual bool start() = 0;
     virtual void stop() noexcept = 0;
     virtual void release() noexcept = 0;

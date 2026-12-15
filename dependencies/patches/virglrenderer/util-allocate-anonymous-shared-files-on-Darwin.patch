@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:07:45 +0900
+Subject: [PATCH] util: allocate anonymous shared files on Darwin
+
+Keep POSIX shared memory names within Darwin's limit while
+preserving unique names for concurrent calls. When the sandbox
+denies POSIX shared memory, use an unlinked file in the app's
+temporary directory to provide the same shared mapping.
+---
+ src/mesa/util/anon_file.c | 45 +++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/src/mesa/util/anon_file.c b/src/mesa/util/anon_file.c
+index 062f3ced7e9e2fea3a4feb7a84bc15b242d0ebdf..3f482315b0b2b742a269dc0725fddad907f843d9 100644
+--- a/src/mesa/util/anon_file.c
++++ b/src/mesa/util/anon_file.c
+@@ -32,6 +32,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
++#include <stdbool.h>
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -136,6 +137,19 @@ os_create_unlinked_file(off_t size, const char *tag)
+    return fd;
+ }
+ 
++#if defined(__APPLE__)
++/*
++ * Whether VIRGL_ANON_FILE_UNLINKED asks for unlinked files in place of POSIX
++ * shared memory on an Apple host: set and neither empty nor "0".
++ */
++static bool
++os_use_unlinked_files(void)
++{
++   const char *value = getenv("VIRGL_ANON_FILE_UNLINKED");
++   return value && value[0] && strcmp(value, "0") != 0;
++}
++#endif
++
+ /*
+  * Create a new, unique, anonymous file of the given size, and
+  * return the file descriptor for it. The file descriptor is set
+@@ -170,11 +184,29 @@ os_create_anonymous_file(off_t size, const char *debug_name)
+    fd = shm_open(SHM_ANON, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+ #elif defined(__APPLE__)
+    const char *tag = (debug_name && debug_name[0]) ? debug_name : "mesa";
++   /* VIRGL_ANON_FILE_UNLINKED asks for the file an iOS application gets,
++    * where POSIX shared memory is denied.  Its pages belong to a file, which
++    * the memory accounting of an iOS application leaves out, while POSIX
++    * shared memory is anonymous and counted.  A macOS run that sets it reads
++    * the memory of the same guest as an iOS run, which is what a
++    * measurement wants.  It is not a default: those pages can be written
++    * back to the volume of the temporary directory. */
++   if (os_use_unlinked_files())
++      return os_create_unlinked_file(size, "mesa-shared");
+    const unsigned int nonce = arc4random();
+    for (unsigned int i = 0; i < 32; i++) {
+      char shm_name[64];
+-     snprintf(shm_name, sizeof(shm_name), "/%s-%d-%x-%x", tag, getpid(), nonce,
+-              i);
++     /* Darwin caps a POSIX shared-memory name at PSHMNAMLEN characters,
++      * counting the leading slash, and fails a longer one with ENAMETOOLONG
++      * instead of truncating it. The identity lives in the process id, the
++      * nonce, and the attempt, so keep those whole and give the caller's
++      * debugging tag whatever room is left. */
++     const int unique = snprintf(NULL, 0, "-%d-%x-%x", getpid(), nonce, i);
++     int tag_room = 31 - 1 - (unique < 0 ? 0 : unique);
++     if (tag_room < 0)
++       tag_room = 0;
++     snprintf(shm_name, sizeof(shm_name), "/%.*s-%d-%x-%x", tag_room, tag,
++              getpid(), nonce, i);
+      /* macOS shm_open() rejects O_CLOEXEC with EINVAL; set close-on-exec
+       * explicitly afterwards instead. */
+      fd = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+@@ -187,6 +219,15 @@ os_create_anonymous_file(off_t size, const char *debug_name)
+      if (errno != EEXIST)
+        break;
+    }
++   if (fd < 0 && (errno == EPERM || errno == EACCES)) {
++     /* A sandboxed Apple application is not allowed to create POSIX shared
++      * memory unless its name belongs to an entitled application group, and
++      * an iOS application has no such entitlement by default. An unlinked
++      * file in the process temporary directory -- inside the app container,
++      * on the same volume -- maps MAP_SHARED just as well, which is all a
++      * caller of this function needs. */
++     return os_create_unlinked_file(size, "mesa-shared");
++   }
+ #elif defined(__OpenBSD__)
+    char template[] = "/tmp/mesa-XXXXXXXXXX";
+    fd = shm_mkstemp(template);

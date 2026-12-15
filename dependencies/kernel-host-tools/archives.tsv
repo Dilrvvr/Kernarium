@@ -3,4 +3,4 @@
 # replaces a pool file on every stable update, so each URL is a fixed
 # snapshot.debian.org timestamp; the SHA-256 is the package identity.
 name	url	sha256
-linux-libc-dev_6.12.113-1_all.deb	https://snapshot.debian.org/archive/debian/20261029T211301Z/pool/main/l/linux/linux-libc-dev_6.12.113-1_all.deb	b2d475e01aaf0030c72bd3a0300d311f8be64aa9e82d82eae5da1a04f4010071
+linux-libc-dev_6.12.118-1_all.deb	https://snapshot.debian.org/archive/debian-security/20261125T223343Z/pool/updates/main/l/linux/linux-libc-dev_6.12.118-1_all.deb	e3616a753c42c5591778df05c98a22db3b8731e7e8611aaeed4b89e14cb5271b

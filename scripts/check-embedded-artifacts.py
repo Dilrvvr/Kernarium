@@ -29,6 +29,25 @@ Android release (--android-release):
     since the release was built; a descriptor that records no IDs fails as
     unverifiable.
 
+Deckarium image release (--deckarium-image):
+  - the descriptor tools/rootfs/steam-x86_64/metadata/accepted-release.env names
+    a release. A tree that accepted none fails: an application that carries the
+    image archives a release, never an absence;
+  - the release as installed below .build/deckarium/releases
+    (accept-release.py --install) is the one the descriptor names: its manifest
+    carries the descriptor's digests, input trees and kernel identity, and its
+    system image is the file the manifest declares, a 4 KiB block, zstd
+    compressed EROFS of its own volume label;
+  - the staged system (.build/deckarium-system) and, with --app, the packaged
+    one (deckarium-system) are that release's staged files byte for byte, so a
+    candidate that was staged but never accepted fails, and the packaged
+    folder is the staged one;
+  - the Git object ID of every input path of the release
+    (tools/rootfs/steam-x86_64/metadata/input-paths.tsv) equals the one the
+    descriptor records, as for the Android release, and a changed input is
+    pending the same way. The kernel the image was qualified with is
+    provenance: the accepted x86_64 kernel bundle is checked by --kernel x86_64.
+
 Kernel bundle (--kernel android|arm64|x86_64):
   - the tracked final tree of the line (UML_KERNEL_FINAL_TREE) equals the one
     the accepted descriptor records, which is every patch of the series;
@@ -44,7 +63,7 @@ AOT artifact (--aot):
   - without an accepted descriptor (android/lineage-24/metadata/accepted-aot.env)
     an application that packages UmlArm64Aot.framework fails. The descriptor's
     archive field (LINEAGE24_ACCEPTED_AOT_ARCHIVES) is the one switch that lets
-    an archive of Andarium's Release configuration carry the component: a framework in an
+    an archive of Andarium's Release or AltStore configuration carry the component: a framework in an
     archive while it is "no" fails, and so does an archive without one while
     it is "yes";
   - a packaged runtime framework whose load commands name UmlArm64Aot.framework
@@ -64,7 +83,7 @@ AOT artifact (--aot):
     partitions, the library list) equals what it was built with: a changed
     one is pending, as for the other artifacts.
 
-Acknowledgements (--acknowledgements, with --aot):
+Acknowledgements (--acknowledgements with --aot or --deckarium-image):
   - an application that packages the AOT component, or an archive that may,
     lists the notices of the accepted AOT artifact: the Acknowledgements
     resource (the application's own copy with --app, else the work tree's)
@@ -79,7 +98,12 @@ Acknowledgements (--acknowledgements, with --aot):
     installed artifact alone. No decision covers it: the list is the
     application's own statement of its licences. With the artifact not
     installed, nothing can be compared and that fails too, though the
-    artifact's pending tools finding stays one a decision may cover.
+    artifact's pending tools finding stays one a decision may cover;
+  - a Deckarium archive passes --deckarium-image --acknowledgements. The
+    licence inventory must match the accepted package list and cover the
+    components installed outside dpkg. The archive checks the full rendered
+    host notices. Missing producer records for the guest graphics and boot
+    base block Release archives.
 
 The inputs, the descriptors and the files the checks read must be clean in the
 work tree: an uncommitted change would be archived without a commit that
@@ -94,8 +118,7 @@ covers nothing, so it cannot carry over to a later release. A dirty input, a
 staged or packaged artifact that is not the accepted one and a kernel that is
 not the descriptor's are never covered.
 
-Andarium's Release configuration runs it as a build phase when the action is an
-archive; any other build is not checked.
+Deckarium runs it for every archive. Andarium runs it for Release archives.
 """
 
 from __future__ import annotations
@@ -105,24 +128,41 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import os
 import re
 import stat
 import struct
 import sys
+import tarfile
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parents[1]
-for _tools in ("kernel/common/artifacts", "android/lineage-24/tools", "tools/aot", "Andarium/scripts"):
+for _tools in (
+    "kernel/common/artifacts",
+    "android/lineage-24/tools",
+    "tools/aot",
+    "Andarium/scripts",
+    "scripts",
+):
     sys.path.insert(0, str(HERE / _tools))
 import acknowledgements as acknowledgements_generator  # noqa: E402
 import contract_checks  # noqa: E402
+import deckarium_acknowledgements  # noqa: E402
+import ios_runtime_framework as runtime  # noqa: E402
+import kernel_artifact  # noqa: E402
 import magisk_image  # noqa: E402
 import release_artifact  # noqa: E402
 import release_inputs  # noqa: E402
 import runtime_release_identity  # noqa: E402
 
 DECISION_ENV = "PENDING_INPUTS_DECISION"
+DECKARIUM_PRODUCER = "tools/rootfs/steam-x86_64"
+DECKARIUM_DESCRIPTOR = f"{DECKARIUM_PRODUCER}/metadata/accepted-release.env"
+DECKARIUM_INPUT_LIST = f"{DECKARIUM_PRODUCER}/metadata/input-paths.tsv"
+STAGED_DECKARIUM = ".build/deckarium-system"
+INSTALLED_DECKARIUM = ".build/deckarium/releases"
+PACKAGED_DECKARIUM = "deckarium-system"
 ANDROID_DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
 INPUT_TREES_KEY = "LINEAGE24_ACCEPTED_INPUT_TREES"
 ROOT_RECORD_KEY = "LINEAGE24_ACCEPTED_ROOT_RECORD_SHA256"
@@ -187,6 +227,7 @@ KERNELS = {
             f"{MAINLINE}/config/mainline.fragment",
             f"{MAINLINE}/slices/x86_64/config/userspace.fragment",
         ),
+        "framework": "KRuntime_X86_64_6_18_4K",
     },
 }
 
@@ -219,21 +260,27 @@ class Report:
                     warnings.append((f"{title}; the archive will not carry it", details))
                 continue
             for title, details in findings:
-                self.errors.append((
-                    title,
-                    details + (
-                        "build and accept a new artifact first; shipping this one "
-                        "as it is waits for the user's decision "
-                        f"({DECISION_ENV}={artifact_id})",
-                    ),
-                ))
+                self.errors.append(
+                    (
+                        title,
+                        details
+                        + (
+                            "build and accept a new artifact first; shipping this one "
+                            "as it is waits for the user's decision "
+                            f"({DECISION_ENV}={artifact_id})",
+                        ),
+                    )
+                )
         for line in self.notes:
             print(f"check-embedded-artifacts: {line}")
         for title, details in warnings:
             emit("warning", title, details)
         for unused in sorted(self.decisions - covered):
-            emit("warning", f"{DECISION_ENV} names {unused}, which has no pending change; "
-                 "it covers nothing", ())
+            emit(
+                "warning",
+                f"{DECISION_ENV} names {unused}, which has no pending change; it covers nothing",
+                (),
+            )
         for title, details in self.errors:
             emit("error", title, details)
         return 1 if self.errors else 0
@@ -290,7 +337,9 @@ def dirty_paths(repo, paths):
 
 def commits_touching(repo, path, newest_first_limit=HISTORY_LIMIT):
     """(full hash, short hash, subject) of the commits that changed a path, newest first."""
-    out = git_text(repo, "log", f"-n{newest_first_limit}", "--format=%H\t%h\t%s", "HEAD", "--", path)
+    out = git_text(
+        repo, "log", f"-n{newest_first_limit}", "--format=%H\t%h\t%s", "HEAD", "--", path
+    )
     return [tuple(line.split("\t", 2)) for line in out.splitlines() if line.count("\t") == 2]
 
 
@@ -345,7 +394,11 @@ def is_link_or_file(path):
         return False
 
 
-def real_directories(report, base, label, relatives):
+STAGE_ANDARIUM = "Andarium/scripts/stage-system-image.py"
+STAGE_DECKARIUM = f"{DECKARIUM_PRODUCER}/stage-system-image.py"
+
+
+def real_directories(report, base, label, relatives, stager=STAGE_ANDARIUM):
     """Each of `relatives` below `base` ("" is `base` itself) is a real directory,
     checked before any is read: a link stays behind when a tree is moved, whatever it
     holds now. A directory that is missing is left to the check that reads it."""
@@ -355,7 +408,7 @@ def real_directories(report, base, label, relatives):
             report.error(
                 f"{label} {f'has a {relative}/ that is' if relative else 'is'} not a real directory",
                 f"{path} is a link or a file: stage the accepted release with "
-                "Andarium/scripts/stage-system-image.py and package that",
+                f"{stager} and package that",
             )
             return False
     return True
@@ -621,11 +674,13 @@ def input_findings(recorded, paths, current):
         elif current[path] is None:
             findings.append((path, f"was removed (recorded {short(recorded[path])})", None))
         elif current[path] != recorded[path]:
-            findings.append((
-                path,
-                f"changed (recorded {short(recorded[path])}, now {short(current[path])})",
-                recorded[path],
-            ))
+            findings.append(
+                (
+                    path,
+                    f"changed (recorded {short(recorded[path])}, now {short(current[path])})",
+                    recorded[path],
+                )
+            )
     return findings
 
 
@@ -653,24 +708,30 @@ def check_android(repo, report, staged_root, app):
     expected = installed[0] if installed is not None else None
     staged = staged_root
     staged_manifest = check_staged_system(
-        report, release_id, descriptor, staged, f"the staged system ({label})")
+        report, release_id, descriptor, staged, f"the staged system ({label})"
+    )
     if staged_manifest is not None and expected is not None:
         check_staged_disk(report, staged, f"the staged system ({label})", expected)
     if installed is not None and is_accepted(staged_manifest, release_id):
-        check_root_files(report, staged, staged_manifest, installed[1], f"the staged system ({label})")
+        check_root_files(
+            report, staged, staged_manifest, installed[1], f"the staged system ({label})"
+        )
     if app is not None:
         packaged = app / PACKAGED_SYSTEM
         packaged_manifest = check_staged_system(
-            report, release_id, descriptor, packaged, f"the packaged system ({label})")
+            report, release_id, descriptor, packaged, f"the packaged system ({label})"
+        )
         if (
-            staged_manifest is not None and packaged_manifest is not None
+            staged_manifest is not None
+            and packaged_manifest is not None
             and staged_manifest.get("release_id") == release_id
             and packaged_manifest.get("release_id") == release_id
         ):
             check_packaged_disk(report, staged, packaged, release_id, expected)
         if installed is not None and is_accepted(packaged_manifest, release_id):
             check_root_files(
-                report, packaged, packaged_manifest, installed[1], f"the packaged system ({label})")
+                report, packaged, packaged_manifest, installed[1], f"the packaged system ({label})"
+            )
 
     recorded_text = descriptor.get(INPUT_TREES_KEY)
     if recorded_text is None:
@@ -698,9 +759,186 @@ def check_android(repo, report, staged_root, app):
             continue
         since = commits_since_object(repo, path, recorded_id)
         if since is None:
-            details.append("    the recorded tree is not in the last "
-                           f"{HISTORY_LIMIT} changes of this path's history (a history rewrite, "
-                           "or built from a checkout never committed)")
+            details.append(
+                "    the recorded tree is not in the last "
+                f"{HISTORY_LIMIT} changes of this path's history (a history rewrite, "
+                "or built from a checkout never committed)"
+            )
+        else:
+            details.extend(f"    {line}" for line in commit_lines(since))
+    report.pend(
+        release_id,
+        f"{label} is behind this commit: {len(findings)} input path"
+        f"{'s' if len(findings) != 1 else ''} differ from what it was built from",
+        *details,
+    )
+
+
+# --------------------------------------------------------------- Deckarium --
+
+
+def load_image_release():
+    """The image release module, read from the checkout that runs this check."""
+    path = HERE / DECKARIUM_PRODUCER / "image_release.py"
+    specification = importlib.util.spec_from_file_location("deckarium_image_release", path)
+    module = importlib.util.module_from_spec(specification)
+    sys.modules[specification.name] = module
+    specification.loader.exec_module(module)
+    return module
+
+
+def check_deckarium_system(report, image, values, system, label, installed):
+    """A staged or packaged system is the accepted release, and the installed one's files."""
+    if not real_directories(report, system, label, ("", "guest", "inventory"), STAGE_DECKARIUM):
+        return
+    try:
+        manifest = image.verify_staged(system, installed)
+        image.verify_acceptance(manifest, values, image.sha256_file(system / image.MANIFEST))
+    except SystemExit as stop:
+        report.error(
+            f"{label} is not the accepted Deckarium image release {values[image.PREFIX + 'RELEASE_ID']}",
+            str(stop),
+            f"{system}: stage the accepted release with {DECKARIUM_PRODUCER}/stage-system-image.py",
+        )
+
+
+def check_deckarium_acknowledgements(repo, report, app, installed, manifest, release=True):
+    notices = deckarium_acknowledgements
+    source = repo / notices.RESOURCE
+    resource = app / BUNDLED_ACKNOWLEDGEMENTS if app is not None else source
+    try:
+        inventory = notices.read_inventory(repo, manifest, installed)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        tarfile.TarError,
+        acknowledgements_generator.Problem,
+    ) as error:
+        report.error("Deckarium's accepted licence inventory is unreadable", str(error))
+        return
+    if inventory.problems:
+        report.error(
+            f"Deckarium's accepted image licence inventory has {len(inventory.problems)} incomplete rows",
+            *inventory.problems,
+        )
+    if inventory.producer_pending:
+        title = "Deckarium's image producer licence records are pending"
+        if release:
+            report.error(title, *inventory.producer_pending)
+        else:
+            report.note(f"{title} for Release: {'; '.join(inventory.producer_pending)}")
+    try:
+        document = read_json(resource)
+        problems = notices.check_document(repo, document, inventory.project, inventory.digest)
+        if app is not None and resource.read_bytes() != source.read_bytes():
+            problems.append("the packaged resource differs from the committed resource")
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        tarfile.TarError,
+        acknowledgements_generator.Problem,
+    ) as error:
+        problems = [str(error)]
+    if problems:
+        report.error(
+            "Deckarium's acknowledgements do not match the accepted image or runtime",
+            *problems,
+            "regenerate with scripts/deckarium_acknowledgements.py",
+        )
+    elif not inventory.problems and not inventory.producer_pending:
+        report.note(
+            "Deckarium's acknowledgements list the licences of the accepted image and runtime"
+        )
+
+
+def check_deckarium(repo, report, staged, app, acknowledgements=False, release=True):
+    try:
+        image = load_image_release()
+        values = image.read_acceptance(repo / DECKARIUM_DESCRIPTOR)
+        paths = release_inputs.input_paths(repo / DECKARIUM_INPUT_LIST)
+    except (SystemExit, ValueError, release_inputs.InputError) as error:
+        report.error("the Deckarium image descriptor or its input list is unreadable", str(error))
+        return
+    if values is None:
+        report.error(
+            "no Deckarium image release is accepted",
+            f"{DECKARIUM_DESCRIPTOR} names none: build and publish a release, then commit "
+            "the descriptor that accept-release.py --print-acceptance prints",
+        )
+        return
+    release_id = values[image.PREFIX + "RELEASE_ID"]
+    label = f"the Deckarium image release {release_id}"
+
+    if release and values[image.PREFIX + "SCHEMA"] != str(image.SCHEMA_VERSION):
+        report.pend(
+            release_id,
+            f"{label} needs a schema {image.SCHEMA_VERSION} replacement for release archives",
+        )
+
+    installed = repo / INSTALLED_DECKARIUM / values[image.PREFIX + "DIRECTORY_NAME"]
+    installed_ok = False
+    if not installed.exists() and not installed.is_symlink():
+        report.error(
+            f"{label} is not installed here, so the staged images cannot be tied to it",
+            f"{installed}: install it with {DECKARIUM_PRODUCER}/accept-release.py --install",
+        )
+    elif real_directories(
+        report, installed, f"the installed {label}", ("", "guest", "inventory"), STAGE_DECKARIUM
+    ):
+        try:
+            manifest = image.verify_release(installed, repo, descriptor=repo / DECKARIUM_DESCRIPTOR)
+            installed_ok = True
+        except SystemExit as stop:
+            report.error(f"the installed {label} is not the one the descriptor accepted", str(stop))
+    reference = installed if installed_ok else None
+    if installed_ok and acknowledgements:
+        check_deckarium_acknowledgements(repo, report, app, installed, manifest, release)
+    check_deckarium_system(report, image, values, staged, f"the staged system ({label})", reference)
+    if app is not None:
+        packaged = app / PACKAGED_DECKARIUM
+        check_deckarium_system(
+            report, image, values, packaged, f"the packaged system ({label})", reference
+        )
+        if real_directories(
+            report, packaged, "the packaged system", ("",), STAGE_DECKARIUM
+        ) and real_directories(report, staged, "the staged system", ("",), STAGE_DECKARIUM):
+            for relative in image.STAGED_FILES:
+                ours, theirs = staged / relative, packaged / relative
+                if ours.is_file() and theirs.is_file() and ours.read_bytes() != theirs.read_bytes():
+                    report.error(
+                        f"the packaged {relative} is not the staged one of release {release_id}",
+                        f"{theirs} differs from {ours}; package from the staged system in the same run",
+                    )
+                    break
+
+    try:
+        recorded = release_inputs.parse_trees(values[image.PREFIX + "INPUT_TREES"])
+    except release_inputs.InputError as error:
+        report.error(f"the accepted descriptor's input trees are malformed: {error}")
+        return
+    current = object_ids_at(repo, paths)
+    findings = input_findings(recorded, paths, current)
+    if not findings:
+        report.note(f"{label}: its {len(recorded)} input paths are the ones on this commit")
+        return
+    details = []
+    for path, what, recorded_id in findings:
+        details.append(f"{path} {what}")
+        if recorded_id is None:
+            continue
+        since = commits_since_object(repo, path, recorded_id)
+        if since is None:
+            details.append(
+                "    the recorded tree is not in the last "
+                f"{HISTORY_LIMIT} changes of this path's history (a history rewrite, "
+                "or built from a checkout never committed)"
+            )
         else:
             details.extend(f"    {line}" for line in commit_lines(since))
     report.pend(
@@ -729,12 +967,17 @@ def check_blob_release(report, app, blob):
         )
         return
     try:
-        _, _, named = release_artifact.parse_blob_header(blob[:release_artifact.BLOB_HEADER_BYTES])
+        magic, version, named = release_artifact.parse_blob_header(
+            blob[: release_artifact.BLOB_HEADER_BYTES]
+        )
+        release_artifact.check_blob_format(magic.decode("ascii", "replace"), version)
         # The identity the launcher states: the manifest's own digest, and for
         # a staged proof the staged-from manifest's as well.
         booted = runtime_release_identity.read_identity(app / PACKAGED_SYSTEM)
     except (release_artifact.ArtifactError, runtime_release_identity.IdentityError) as error:
-        report.error("the packaged AOT blob cannot be compared with the packaged system", str(error))
+        report.error(
+            "the packaged AOT blob cannot be compared with the packaged system", str(error)
+        )
         return
     differing = runtime_release_identity.differing(booted, named)
     if differing:
@@ -757,51 +1000,70 @@ def check_acknowledgements(repo, report, app, installed, description, label):
     regenerate = (
         f"regenerate the list with {ACKNOWLEDGEMENTS_GENERATOR} (it reads the dependency sources "
         f"that dependencies/prepare.sh verifies and the accepted AOT artifact installed below "
-        f"{INSTALLED_AOT}), then commit it")
+        f"{INSTALLED_AOT}), then commit it"
+    )
     try:
         document = read_json(resource)
     except (OSError, ValueError) as error:
         report.error(
             "the Acknowledgements cannot be compared with the notices of the accepted AOT artifact",
-            f"{resource} is unreadable: {error}")
+            f"{resource} is unreadable: {error}",
+        )
         return
     generated = document.get(ACKNOWLEDGEMENTS_FROM)
     recorded = generated.get(ACKNOWLEDGEMENTS_LICENCES) if isinstance(generated, dict) else None
     if not isinstance(recorded, str):
         report.error(
             "the Acknowledgements record no digest of the AOT notices they were generated from",
-            f"{resource} has no {ACKNOWLEDGEMENTS_FROM}.{ACKNOWLEDGEMENTS_LICENCES}", regenerate)
+            f"{resource} has no {ACKNOWLEDGEMENTS_FROM}.{ACKNOWLEDGEMENTS_LICENCES}",
+            regenerate,
+        )
         return
     expected = description["files"]["licences.json"]
     if recorded != expected:
         report.error(
             f"the Acknowledgements list the notices of another AOT artifact than {label}",
             f"{resource} was generated from licences.json {short(recorded)}; "
-            f"the accepted artifact's is {short(expected)}", regenerate)
+            f"the accepted artifact's is {short(expected)}",
+            regenerate,
+        )
         return
     # The digest says which artifact the list came from, not that the text it
     # shows is that artifact's: the entry itself is compared.
     try:
         wanted = acknowledgements_generator.translated_project(
-            acknowledgements_generator.notices_of(read_json(installed / "licences.json")))
+            acknowledgements_generator.notices_of(read_json(installed / "licences.json"))
+        )
     except (OSError, ValueError, acknowledgements_generator.Problem) as error:
         report.error(f"the notices of {label} cannot be listed in the Acknowledgements", str(error))
         return
     projects = document.get("projects")
-    found = [project for project in projects if isinstance(project, dict)
-             and project.get("id") == wanted["id"]] if isinstance(projects, list) else []
+    found = (
+        [
+            project
+            for project in projects
+            if isinstance(project, dict) and project.get("id") == wanted["id"]
+        ]
+        if isinstance(projects, list)
+        else []
+    )
     if len(found) != 1:
         report.error(
             f"the Acknowledgements have {'no' if not found else 'more than one'} "
             f"{wanted['id']} entry for the notices of {label}",
-            f"{resource} lists {len(found)}; the list has exactly one", regenerate)
+            f"{resource} lists {len(found)}; the list has exactly one",
+            regenerate,
+        )
         return
     if found[0] != wanted:
-        differing = sorted(key for key in set(found[0]) | set(wanted) if found[0].get(key) != wanted.get(key))
+        differing = sorted(
+            key for key in set(found[0]) | set(wanted) if found[0].get(key) != wanted.get(key)
+        )
         report.error(
             f"the Acknowledgements' {wanted['id']} entry is not the one the notices of {label} produce",
             f"{resource} differs from licences.json {short(expected)} in: {', '.join(differing)}",
-            regenerate)
+            regenerate,
+        )
         return
     report.note(f"the Acknowledgements list the notices of {label}")
 
@@ -824,7 +1086,9 @@ def check_aot(repo, report, app, acknowledgements=False):
         for runtime, reason in unreadable:
             report.error(
                 f"the packaged framework {runtime} cannot be read as a Mach-O file, "
-                f"so what it links is unknown", reason)
+                f"so what it links is unknown",
+                reason,
+            )
         for runtime in linking:
             report.error(
                 f"the packaged runtime {runtime} links {AOT_NAME}.framework, but the application carries no AOT framework",
@@ -892,11 +1156,13 @@ def check_aot(repo, report, app, acknowledgements=False):
                 # about the artifact's tools covers.
                 report.error(
                     f"the Acknowledgements cannot be compared with the notices of {label}: it is not installed",
-                    f"expected at {INSTALLED_AOT}/{release_directory} (install-release.py --aot-artifact)")
+                    f"expected at {INSTALLED_AOT}/{release_directory} (install-release.py --aot-artifact)",
+                )
         return
     try:
         description = release_artifact.verify(
-            installed, repo=repo, accepted=descriptor_path, generator=False)
+            installed, repo=repo, accepted=descriptor_path, generator=False
+        )
     except release_artifact.ArtifactError as error:
         report.error(f"the installed AOT artifact is not the accepted one: {error}")
         return
@@ -964,7 +1230,8 @@ def config_mismatches(repo, kernel, config_text):
         if got != wanted:
             problems.append(
                 f"{symbol}: {fragment} requests {wanted}, the packaged kernel has "
-                f"{got if symbol in built else 'absent'}")
+                f"{got if symbol in built else 'absent'}"
+            )
     for key, wanted in (("required", "y"), ("forbidden", "n")):
         if key not in kernel:
             continue
@@ -973,7 +1240,8 @@ def config_mismatches(repo, kernel, config_text):
             if symbol and not symbol.startswith("#") and built.get(symbol, "n") != wanted:
                 problems.append(
                     f"{symbol}: {kernel[key]} requires {wanted}, the packaged kernel has "
-                    f"{built.get(symbol, 'absent')}")
+                    f"{built.get(symbol, 'absent')}"
+                )
     return problems
 
 
@@ -1012,11 +1280,11 @@ def macho_section(path, wanted):
                 sections = struct.unpack_from("<I", data, position + 64)[0]
                 entry = position + 72
                 for _ in range(sections):
-                    name = data[entry:entry + 16].rstrip(b"\0").decode("ascii", "replace")
-                    segment = data[entry + 16:entry + 32].rstrip(b"\0").decode("ascii", "replace")
+                    name = data[entry : entry + 16].rstrip(b"\0").decode("ascii", "replace")
+                    segment = data[entry + 16 : entry + 32].rstrip(b"\0").decode("ascii", "replace")
                     length, offset = struct.unpack_from("<QI", data, entry + 40)
                     if (segment, name) == wanted:
-                        return data[base + offset:base + offset + length]
+                        return data[base + offset : base + offset + length]
                     entry += 80
             position += size
     except (MachOError, struct.error):
@@ -1052,14 +1320,16 @@ def macho_dylibs(path):
             raise MachOError(f"load command {index} starts past the end of the file")
         command, size = struct.unpack_from("<II", data, position)
         if size < 8 or position + size > len(data):
-            raise MachOError(f"load command {index} is shorter than its header or runs past the end of the file")
+            raise MachOError(
+                f"load command {index} is shorter than its header or runs past the end of the file"
+            )
         if command in STRONG_DYLIB_COMMANDS:
             if size < 24:
                 raise MachOError(f"dylib load command {index} is shorter than its header")
             offset = struct.unpack_from("<I", data, position + 8)[0]
             if not 24 <= offset < size:
                 raise MachOError(f"dylib load command {index} names its dependency outside itself")
-            raw = data[position + offset:position + size]
+            raw = data[position + offset : position + size]
             names.append(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
         position += size
     return names
@@ -1089,19 +1359,24 @@ def runtimes_requiring(app, framework_name):
 
 
 def kernel_banner_releases(image):
-    return sorted({
-        match.group(1).decode("ascii")
-        for match in re.finditer(rb"Linux version ([0-9][0-9A-Za-z._+~-]*) \(", image)
-    })
+    return sorted(
+        {
+            match.group(1).decode("ascii")
+            for match in re.finditer(rb"Linux version ([0-9][0-9A-Za-z._+~-]*) \(", image)
+        }
+    )
 
 
 def kernel_banner_builders(image):
     """The user@host pairs of the kernel's Linux banner and /proc/version format."""
-    return sorted({
-        match.group(1).decode("ascii", "replace")
-        for match in re.finditer(
-            rb"(?:Linux version [0-9][0-9A-Za-z._+~-]*|%s version %s) \(([^()]*)\)", image)
-    })
+    return sorted(
+        {
+            match.group(1).decode("ascii", "replace")
+            for match in re.finditer(
+                rb"(?:Linux version [0-9][0-9A-Za-z._+~-]*|%s version %s) \(([^()]*)\)", image
+            )
+        }
+    )
 
 
 def embedded_config(image):
@@ -1110,7 +1385,7 @@ def embedded_config(image):
     if start < 0 or end < 0:
         return None
     try:
-        return gzip.decompress(image[start + 8:end]).decode("utf-8", "replace")
+        return gzip.decompress(image[start + 8 : end]).decode("utf-8", "replace")
     except (OSError, EOFError):
         return None
 
@@ -1130,7 +1405,9 @@ def check_kernel(repo, report, name, app):
         accepted_release = descriptor["UML_KERNEL_ARTIFACT_RELEASE"]
         tracked_tree = metadata["UML_KERNEL_FINAL_TREE"]
     except (ValueError, KeyError) as error:
-        report.error(f"the {name} kernel descriptor or its tracked metadata is unreadable", str(error))
+        report.error(
+            f"the {name} kernel descriptor or its tracked metadata is unreadable", str(error)
+        )
         return
     label = f"the {name} kernel bundle {release_id}"
 
@@ -1146,13 +1423,18 @@ def check_kernel(repo, report, name, app):
                 since = full
                 break
         if since is None:
-            details.append("the accepted tree is not in the last "
-                           f"{HISTORY_LIMIT} changes of the metadata's history")
+            details.append(
+                "the accepted tree is not in the last "
+                f"{HISTORY_LIMIT} changes of the metadata's history"
+            )
         else:
             paths = list(kernel["series"]) + [kernel["metadata"]]
             changed = git_text(repo, "diff", "--name-only", f"{since}..HEAD", "--", *paths).split()
-            details.append("changed series paths: " + ", ".join(changed[:12])
-                           + (f" and {len(changed) - 12} more" if len(changed) > 12 else ""))
+            details.append(
+                "changed series paths: "
+                + ", ".join(changed[:12])
+                + (f" and {len(changed) - 12} more" if len(changed) > 12 else "")
+            )
             log = git_text(repo, "log", "--format=%H\t%h\t%s", f"{since}..HEAD", "--", *paths)
             commits = [tuple(line.split("\t", 2)) for line in log.splitlines()]
             details.extend(commit_lines(commits))
@@ -1162,13 +1444,20 @@ def check_kernel(repo, report, name, app):
 
     if app is None or "framework" not in kernel:
         return
-    framework = app / "Frameworks" / f"{kernel['framework']}.framework" / kernel["framework"]
-    if not framework.is_file():
-        report.error(f"the application embeds no {kernel['framework']} for {label}", str(framework))
+    # The file the loader opens: the one the framework's Info.plist declares.
+    framework, why = runtime.declared_executable(
+        app / "Frameworks" / f"{kernel['framework']}.framework"
+    )
+    if framework is None or not framework.is_file():
+        report.error(
+            f"the application embeds no {kernel['framework']} for {label}", why or str(framework)
+        )
         return
     image = macho_section(framework, ELF_SECTION)
     if image is None:
-        report.error(f"{kernel['framework']} carries no {ELF_SECTION[1]} kernel image", str(framework))
+        report.error(
+            f"{kernel['framework']} carries no {ELF_SECTION[1]} kernel image", str(framework)
+        )
         return
     releases = kernel_banner_releases(image)
     if releases != [accepted_release]:
@@ -1192,9 +1481,43 @@ def check_kernel(repo, report, name, app):
             "CONFIG_IKCONFIG embeds it",
         )
         return
+    if name == "x86_64":
+        common = repo / "kernel/common"
+        try:
+            directory = descriptor["UML_KERNEL_ARTIFACT_DIRECTORY_NAME"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", directory):
+                raise ValueError("unsafe accepted artifact directory name")
+            bundle = repo / ".build/kernel/artifacts" / directory
+            kernel_artifact.verify_compatible_artifact(
+                bundle,
+                common,
+                common / "abi/identity.env",
+                "mainline-6.18",
+                "x86_64",
+                "6.18",
+                repo / kernel["descriptor"],
+            )
+            accepted_image = (bundle / "kernel/vmlinux").read_bytes()
+        except (KeyError, OSError, ValueError, SystemExit) as error:
+            report.error(
+                f"cannot verify the installed accepted kernel bundle for {label}", str(error)
+            )
+            return
+        if image != accepted_image:
+            report.error(
+                f"the kernel in {kernel['framework']} differs from the verified accepted kernel image",
+                "package the frameworks from the accepted bundle in the same run",
+            )
+            return
+        report.note(
+            f"{label}: the packaged kernel matches the verified accepted image byte for byte"
+        )
+
     problems = config_mismatches(repo, kernel, config)
     if problems:
-        paths = list(kernel["fragments"]) + [kernel[key] for key in ("required", "forbidden") if key in kernel]
+        paths = list(kernel["fragments"]) + [
+            kernel[key] for key in ("required", "forbidden") if key in kernel
+        ]
         accepted_at = last_commit(repo, kernel["descriptor"])
         details = problems[:12]
         if len(problems) > 12:
@@ -1223,33 +1546,77 @@ def parse_decisions(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repository", type=Path, default=HERE,
-                        help="the Git work tree being built (default: this one)")
-    parser.add_argument("--app", type=Path,
-                        help="the built application, whose packaged system and runtimes are checked")
-    parser.add_argument("--staged", type=Path,
-                        help=f"the staged system (default: <repository>/{STAGED_SYSTEM})")
-    parser.add_argument("--android-release", action="store_true",
-                        help="check the accepted Android release")
-    parser.add_argument("--kernel", action="append", default=[], choices=sorted(KERNELS),
-                        help="check an accepted kernel bundle (repeatable)")
-    parser.add_argument("--aot", action="store_true",
-                        help="check the AOT artifact and, with --app, the framework that packages it")
-    parser.add_argument("--acknowledgements", action="store_true",
-                        help="with --aot, check that the Acknowledgements list the notices "
-                             "of the accepted AOT artifact")
-    parser.add_argument("--decision", default=None,
-                        help=f"the release IDs the user decided to ship as they are "
-                             f"(default: ${DECISION_ENV})")
+    parser.add_argument(
+        "--repository",
+        type=Path,
+        default=HERE,
+        help="the Git work tree being built (default: this one)",
+    )
+    parser.add_argument(
+        "--app",
+        type=Path,
+        help="the built application, whose packaged system and runtimes are checked",
+    )
+    parser.add_argument(
+        "--staged", type=Path, help=f"the staged system (default: <repository>/{STAGED_SYSTEM})"
+    )
+    parser.add_argument(
+        "--android-release", action="store_true", help="check the accepted Android release"
+    )
+    parser.add_argument(
+        "--deckarium-image", action="store_true", help="check the accepted Deckarium image release"
+    )
+    parser.add_argument(
+        "--deckarium-staged",
+        type=Path,
+        help=f"the staged Deckarium system (default: <repository>/{STAGED_DECKARIUM})",
+    )
+    parser.add_argument(
+        "--kernel",
+        action="append",
+        default=[],
+        choices=sorted(KERNELS),
+        help="check an accepted kernel bundle (repeatable)",
+    )
+    parser.add_argument(
+        "--aot",
+        action="store_true",
+        help="check the AOT artifact and, with --app, the framework that packages it",
+    )
+    parser.add_argument(
+        "--acknowledgements",
+        action="store_true",
+        help="check acknowledgement notices for --aot or --deckarium-image",
+    )
+    parser.add_argument(
+        "--configuration",
+        default="Release",
+        help="archive configuration for Deckarium producer holds (default: Release)",
+    )
+    parser.add_argument(
+        "--decision",
+        default=None,
+        help=f"the release IDs the user decided to ship as they are (default: ${DECISION_ENV})",
+    )
     options = parser.parse_args(argv)
-    if not options.android_release and not options.kernel and not options.aot:
-        parser.error("name an artifact: --android-release, --kernel or --aot")
-    if options.acknowledgements and not options.aot:
-        parser.error("--acknowledgements compares with the AOT artifact: name --aot too")
+    if (
+        not options.android_release
+        and not options.deckarium_image
+        and not options.kernel
+        and not options.aot
+    ):
+        parser.error("name an artifact: --android-release, --deckarium-image, --kernel or --aot")
+    if options.acknowledgements and not (options.aot or options.deckarium_image):
+        parser.error(
+            "--acknowledgements compares with the AOT artifact or Deckarium image: "
+            "name --aot or --deckarium-image too"
+        )
+    deckarium_notices = options.deckarium_image and options.acknowledgements
 
     repo = options.repository.resolve()
     decisions = parse_decisions(
-        options.decision if options.decision is not None else os.environ.get(DECISION_ENV))
+        options.decision if options.decision is not None else os.environ.get(DECISION_ENV)
+    )
     report = Report(decisions)
     try:
         release_inputs.git(repo, "rev-parse", "--git-dir")
@@ -1264,14 +1631,45 @@ def main(argv=None):
             covered += release_inputs.input_paths(repo / release_inputs.LIST_RELATIVE)
         except release_inputs.InputError:
             pass  # check_android reports the unreadable list
+    if options.deckarium_image:
+        covered += [DECKARIUM_DESCRIPTOR, DECKARIUM_INPUT_LIST]
+        try:
+            covered += release_inputs.input_paths(repo / DECKARIUM_INPUT_LIST)
+        except release_inputs.InputError:
+            pass  # check_deckarium reports the unreadable list
+    if deckarium_notices:
+        covered += [
+            deckarium_acknowledgements.RESOURCE,
+            deckarium_acknowledgements.PROJECT,
+            deckarium_acknowledgements.LLVM_ARCHIVES,
+            deckarium_acknowledgements.LICENCE_NAMES,
+            deckarium_acknowledgements.HOST_DIGEST,
+            deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR,
+            acknowledgements_generator.SOURCE_DIGESTS,
+        ]
+        covered += [
+            f"{deckarium_acknowledgements.PLATFORMS}/{contract}"
+            for contract in (
+                *deckarium_acknowledgements.HOST_CONTRACTS,
+                *deckarium_acknowledgements.X86_CONTRACTS.values(),
+            )
+        ]
     if options.aot:
-        covered += [release_artifact.ACCEPTED_DESCRIPTOR, ANDROID_DESCRIPTOR,
-                    *release_artifact.GENERATOR_INPUTS]
+        covered += [
+            release_artifact.ACCEPTED_DESCRIPTOR,
+            ANDROID_DESCRIPTOR,
+            *release_artifact.GENERATOR_INPUTS,
+        ]
         if options.acknowledgements:
             covered.append(ACKNOWLEDGEMENTS)
     for name in options.kernel:
         kernel = KERNELS[name]
-        covered += [kernel["descriptor"], kernel["metadata"], *kernel["series"], *kernel["fragments"]]
+        covered += [
+            kernel["descriptor"],
+            kernel["metadata"],
+            *kernel["series"],
+            *kernel["fragments"],
+        ]
         covered += [kernel[key] for key in ("required", "forbidden") if key in kernel]
     try:
         dirty = dirty_paths(repo, sorted(set(covered)))
@@ -1288,6 +1686,20 @@ def main(argv=None):
     if options.android_release:
         staged = options.staged if options.staged is not None else repo / STAGED_SYSTEM
         check_android(repo, report, staged, options.app)
+    release = options.configuration == "Release"
+    if deckarium_notices:
+        boot_pending = deckarium_acknowledgements.BOOT_BASE_PENDING
+        if release:
+            report.error(boot_pending, deckarium_acknowledgements.BOOT_BASE_DESCRIPTOR)
+        else:
+            report.note(f"pending for Release: {boot_pending}")
+    if options.deckarium_image:
+        staged = (
+            options.deckarium_staged
+            if options.deckarium_staged is not None
+            else repo / STAGED_DECKARIUM
+        )
+        check_deckarium(repo, report, staged, options.app, deckarium_notices, release)
     for name in options.kernel:
         check_kernel(repo, report, name, options.app)
     if options.aot:

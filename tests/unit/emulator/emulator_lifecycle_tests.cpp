@@ -81,6 +81,8 @@ public:
 	/* A guest that cannot suspend: it refuses "suspend" for a reason that
 	 * waiting does not cure (not busy), and keeps running. */
 	bool refuseSuspend {false};
+	enum class Wake { accepted, refused, silent };
+	Wake wake {Wake::accepted};
 	/* A guest that takes "trim on" and "trim off" and never replies to them,
 	 * as one that is busy for longer than a request waits. */
 	bool silentToggles {false};
@@ -153,6 +155,33 @@ public:
 	{
 		(void)::close(descriptor_);
 		descriptor_ = bindServer(path_);
+	}
+
+	/* The reset Darwin leaves on the console when a request's socket closes
+	 * while its reply is being sent: the console's socket is connected to a
+	 * socket that then closes. */
+	void leaveReset() const
+	{
+		const std::string peerPath = path_ + "-peer";
+		const int peer = bindServer(peerPath);
+		sockaddr_un address {};
+		address.sun_family = AF_UNIX;
+		std::memcpy(address.sun_path, peerPath.c_str(),
+			peerPath.size() + 1U);
+		require(::connect(descriptor_,
+			reinterpret_cast<const sockaddr *>(&address),
+			sizeof(address)) == 0);
+		(void)::close(peer);
+		(void)::unlink(peerPath.c_str());
+	}
+
+	/* Poll and read as the fixture would, before a client can queue data. */
+	void expectNoRequest() const
+	{
+		if (!awaitRequest(descriptor_, 0))
+			return;
+		(void)answer();
+		uml::testing::fail("a reset before the request was taken for one");
 	}
 
 	/* Answers `count` requests in another thread while `operation` runs,
@@ -238,6 +267,12 @@ private:
 				memoryClientLength_, 0U, memoryFigures),
 				"the waiting memory request is still open");
 			memoryClientLength_ = 0;
+		}
+		if (command == "wake" && wake == Wake::silent)
+			return command;
+		if (command == "wake" && wake == Wake::refused) {
+			text = "Wake failed: refused by the test";
+			error = 1U;
 		}
 		if (command == "suspend" && refuseSuspend) {
 			text = "Suspend failed: refused by the test";
@@ -1447,6 +1482,35 @@ void aHibernatedGuestIsWholeBeforeItIsWoken()
 	}) == Requests {"wake"});
 	require(hibernationLog.take() == Entries {"abort", "restore", "release",
 		"console:wake"}, "the RAM is back and the threads run before the wake");
+}
+
+void resumeRequiresAnAcceptedWake()
+{
+	const auto emulator = makeEmulator();
+	require(uml_emulator_resume(emulator.get()) == 0,
+		"no host suspension needs a console");
+	{
+		FakeGuestConsole console;
+		require(console.requests(3U, [&] {
+			require(uml_emulator_quiesce_resident(emulator.get(), nullptr) == 0);
+		}) == Requests {"sync", "trim once", "suspend"});
+		console.wake = FakeGuestConsole::Wake::refused;
+		require(console.requests(1U, [&] {
+			require(uml_emulator_resume(emulator.get()) < 0, "wake refused");
+		}) == Requests {"wake"});
+		console.wake = FakeGuestConsole::Wake::silent;
+		require(console.requests(1U, [&] {
+			require(uml_emulator_resume(emulator.get()) < 0, "wake unanswered");
+		}) == Requests {"wake"});
+	}
+	require(uml_emulator_resume(emulator.get()) < 0, "console missing");
+	FakeGuestConsole console;
+	require(console.requests(1U, [&] {
+		require(uml_emulator_resume(emulator.get()) == 0, "wake accepted");
+	}) == Requests {"wake"});
+	require(console.requests(0U, [&] {
+		require(uml_emulator_resume(emulator.get()) == 0, "wake already confirmed");
+	}).empty());
 }
 
 void aSecondQuiesceKeepsTheHibernation()
@@ -2975,6 +3039,23 @@ void aQuiesceDoesNotWaitForAMemoryRequest()
 	(void)hibernationLog.take();
 }
 
+/* A reset on the console is no request, and costs the next reply nothing. */
+void aResetLeftOnTheConsoleIsNoRequest()
+{
+	const auto emulator = makeEmulator();
+	FakeGuestConsole console;
+	console.leaveReset();
+	console.expectNoRequest();
+
+	auto settle = blankSettle();
+	console.onRequest = [&](const std::string &) { console.leaveReset(); };
+	require(console.requests(1U, [&] {
+		require(uml_emulator_sync(emulator.get(), &settle) == 0);
+	}) == Requests {"sync"});
+	require(settle.guest_storage == UML_EMULATOR_GUEST_STORAGE_CONFIRMED,
+		"a reset before the reply lost the reply");
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -3049,6 +3130,7 @@ int main(int argc, char **argv)
 	theGuestsMemoryIsRead(emulator.get(), console);
 	anAnswerThatIsNotTheFiguresIsNoReading(emulator.get(), console);
 	aHibernatedGuestIsWholeBeforeItIsWoken();
+	resumeRequiresAnAcceptedWake();
 	aSecondQuiesceKeepsTheHibernation();
 	aResidentQuiesceWritesNoRam();
 	aQuiesceKeepsWhateverHoldsTheGuest();
@@ -3072,6 +3154,7 @@ int main(int argc, char **argv)
 	aPressureEndMetByAQuiesceThatLeavesTheGuestRunningIsSentWhenItEnds();
 	aPressureTrimBesideATrimChangeIsBusyThenSent();
 	aQuiesceDoesNotWaitForAMemoryRequest();
+	aResetLeftOnTheConsoleIsNoRequest();
 	aQuiesceBesideAPressureTrimThatSpentTheWaitSendsNoSecondTrim();
 	aQuiesceBesideAPressureTrimWaitsForWhatIsLeft();
 	aQuiesceWithNothingAheadWaitsTheWholeTrimWait();

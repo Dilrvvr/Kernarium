@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Enable with git config core.hooksPath scripts/git-hooks.
+set -eu
+root=$(/usr/bin/git rev-parse --show-toplevel)
+CDPATH= cd -- "$root"
+exec python3 scripts/check-formatting.py --scope staged --allow-empty-diff

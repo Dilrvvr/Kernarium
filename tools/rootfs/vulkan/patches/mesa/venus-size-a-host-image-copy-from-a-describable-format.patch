@@ -1,29 +1,30 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 21:33:52 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: size a host image copy from a describable format
 
 vn_get_copy_size() takes the texel block size from
 vk_format_get_blocksize(), which describes a Vulkan format through its
-gallium pipe format and answers one byte for a format gallium has no entry
-for instead of reporting that it cannot describe it.
+gallium pipe format and answers one byte for a format gallium has no
+entry for instead of reporting that it cannot describe it.
 
-VK_FORMAT_R12X4G12X4B12X4A12X4_UNORM_4PACK16 is such a format.  Its ten-bit
-sibling is mapped and this one is not, so a 240x240 host image copy asked
-the renderer for 57600 bytes where the copy writes 460800.  The renderer
-points the driver at that reply blob in guest-visible shared memory, so the
-driver wrote 403200 bytes past its end, which landed on an unmapped page,
-a read-only page, or live memory depending on the allocator.
+VK_FORMAT_R12X4G12X4B12X4A12X4_UNORM_4PACK16 is such a format.  Its
+ten-bit sibling is mapped and this one is not, so a 240x240 host image
+copy asked the renderer for 57600 bytes where the copy writes 460800.
+The renderer points the driver at that reply blob in guest-visible
+shared memory, so the driver wrote 403200 bytes past its end, which
+landed on an unmapped page, a read-only page, or live memory depending
+on the allocator.
 
 Answer the size the specification defines for the formats gallium cannot
-describe, and report the rest as unknown so the copy is refused rather than
-under-sized.
+describe, and report the rest as unknown so the copy is refused rather
+than under-sized.
 ---
  src/virtio/vulkan/vn_host_copy.c | 37 +++++++++++++++++++++++++++++++-
  1 file changed, 36 insertions(+), 1 deletion(-)
 
 diff --git a/src/virtio/vulkan/vn_host_copy.c b/src/virtio/vulkan/vn_host_copy.c
-index d83b72a1c83212a08abad01ac24725c4efc58386..9df4cbf0d5ff03e8bd5a928f95a0503148b0f6ac 100644
+index b66d042bbb30ba6b50e9e78a1a98fe35a5f81b06..e9b6c9a6bd022ab0317d76bb911dbdbeb062fd7f 100644
 --- a/src/virtio/vulkan/vn_host_copy.c
 +++ b/src/virtio/vulkan/vn_host_copy.c
 @@ -107,6 +107,32 @@ vn_get_memcpy_size(VkDevice dev_handle,

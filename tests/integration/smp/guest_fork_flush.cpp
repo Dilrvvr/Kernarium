@@ -678,8 +678,13 @@ void fork_loop(const char *mode, long forks, unsigned char *rwx)
 			print("fork-flush: fork failed\n");
 			leave(4);
 		}
+		/* Exit without a call: the parent's text and RWX calls touch
+		 * a stack page that the bare parent leaves absent. A child
+		 * stack write would mix COW and first-touch faults in the
+		 * registration counts. */
 		if (child == 0)
-			leave(0);
+			for (;;)
+				raw_syscall(nr_exit_group, 0);
 		wait_for(child);
 		if (rwx != nullptr)
 			reinterpret_cast<void (*)()>(rwx)();

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise atomic futex updates and priority-inheritance locks in a disposable guest."""
+
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path

@@ -10,6 +10,7 @@ that failed and the last thing it said.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -62,19 +63,14 @@ def parse_arguments(
     parser.add_argument("--log", type=pathlib.Path)
     arguments = parser.parse_args()
     binary = arguments.probe.read_bytes()
-    if (
-        not 64 <= len(binary) <= PROBE_SIZE_LIMIT
-        or binary[:6] != b"\x7fELF\x02\x01"
-    ):
+    if not 64 <= len(binary) <= PROBE_SIZE_LIMIT or binary[:6] != b"\x7fELF\x02\x01":
         parser.error("probe must be a bounded little-endian ELF64 executable")
     if struct.unpack_from("<H", binary, 18)[0] not in GUEST_MACHINES:
         parser.error("probe must use the x86_64 or AArch64 guest ABI")
     return arguments
 
 
-def probe_payloads(
-    probe: bytes, fixtures: Mapping[str, bytes]
-) -> dict[str, GuestFile]:
+def probe_payloads(probe: bytes, fixtures: Mapping[str, bytes]) -> dict[str, GuestFile]:
     """The probe, its fixtures and their checksum list, as guest payloads.
 
     Fixture names are relative to the probe's directory."""
@@ -86,18 +82,14 @@ def probe_payloads(
         for name, contents in sorted(files.items())
     )
     payloads = {
-        f"{PROBE_DIRECTORY}/{name}": GuestFile(
-            contents, 0o755 if name == "probe" else 0o644
-        )
+        f"{PROBE_DIRECTORY}/{name}": GuestFile(contents, 0o755 if name == "probe" else 0o644)
         for name, contents in files.items()
     }
     payloads[f"{PROBE_DIRECTORY}/{CHECKSUMS}"] = GuestFile(checksums.encode())
     return payloads
 
 
-def failure_message(
-    subject: str, probe: str, status: int, output: str, pass_marker: str
-) -> str:
+def failure_message(subject: str, probe: str, status: int, output: str, pass_marker: str) -> str:
     """Say which probe failed, how, in which step and with what last words."""
     step = "before any step"
     last = ""
@@ -133,9 +125,7 @@ def run_probe(
     in RESULT_LOG, which must contain pass_marker; a step that fails ends the
     run with a message that names the probe, its status, the step and the last
     line it printed."""
-    probe = shlex.join(
-        ("timeout", str(probe_timeout_seconds), "./probe", *probe_arguments)
-    )
+    probe = shlex.join(("timeout", str(probe_timeout_seconds), "./probe", *probe_arguments))
     with Guest(
         arguments.emulator.resolve(),
         arguments.rootfs.resolve(),
@@ -158,8 +148,7 @@ def run_probe(
                 ("probe", probe),
             ]
             script = "; ".join(
-                f"echo {shlex.quote(STEP_MARKER + name)}; {command}"
-                for name, command in steps
+                f"echo {shlex.quote(STEP_MARKER + name)}; {command}" for name, command in steps
             )
             # The session shell is the guest's PID 1, so a failing step under
             # its own `set -e` would end the guest before it could say why. A
@@ -168,9 +157,7 @@ def run_probe(
                 f"( set -e; {script} ) >{RESULT_LOG} 2>&1",
                 command_timeout_seconds,
             )
-            report = guest.run_command(
-                f"cat {RESULT_LOG}", REPORT_TIMEOUT_SECONDS
-            )
+            report = guest.run_command(f"cat {RESULT_LOG}", REPORT_TIMEOUT_SECONDS)
             print(report.output, flush=True)
             if (
                 result.return_code != 0
@@ -186,10 +173,7 @@ def run_probe(
                         pass_marker,
                     )
                 )
-            if (
-                not guest.shutdown(SHUTDOWN_TIMEOUT_SECONDS)
-                or guest.return_code != 0
-            ):
+            if not guest.shutdown(SHUTDOWN_TIMEOUT_SECONDS) or guest.return_code != 0:
                 raise RuntimeError(f"{subject} guest did not shut down cleanly")
             transcript = guest.output()
             if any(marker in transcript for marker in KERNEL_FAILURE_MARKERS):

@@ -5,6 +5,7 @@
 #include "cpu/execution_types.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
 #include "cpu/x86_64/segments.hpp"
+#include "platform/apple/host_features.hpp"
 #if UML_FEX_ASM_SWITCH && !UML_FEX_ASM_JIT
 #error "UML_FEX_ASM_SWITCH extends the JIT runner"
 #endif
@@ -15,8 +16,12 @@
 #endif
 #if UML_FEX_ASM_JIT
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+#include "cpu/x86_64/jit/translated_code_store.hpp"
+extern "C" std::uint64_t UmlX86CodeStoreChecked() noexcept;
+extern "C" std::uint64_t UmlX86CodeStoreDifferences() noexcept;
+#endif
 #include "fex_emitted_registers.hpp"
-#include "platform/apple/host_features.hpp"
 #endif
 #if UML_FEX_ASM_GADGETS
 #include "cpu/x86_64/gadgets/program.hpp"
@@ -32,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <initializer_list>
 #include <iomanip>
@@ -166,15 +172,10 @@ public:
 	[[nodiscard]] bool validate_access(std::uint64_t address, std::size_t size,
 		uml::memory::MemoryAccess access) override
 	{
-		if (!mapped(address, size)) {
-			set_fault(address, access);
+		if (const auto refused = first_refused(address, size,
+			access == uml::memory::MemoryAccess::write)) {
+			set_fault(*refused, access);
 			return false;
-		}
-		if (access == uml::memory::MemoryAccess::write) {
-			if (const auto refused = first_read_only(address, size)) {
-				set_fault(*refused, access);
-				return false;
-			}
 		}
 		return true;
 	}
@@ -198,11 +199,7 @@ public:
 		std::span<const std::byte> source) override
 	{
 		clobber_caller_saved_registers();
-		if (!mapped(address, source.size())) {
-			set_fault(address, uml::memory::MemoryAccess::write);
-			return false;
-		}
-		if (const auto refused = first_read_only(address, source.size())) {
+		if (const auto refused = first_refused(address, source.size(), true)) {
 			set_fault(*refused, uml::memory::MemoryAccess::write);
 			return false;
 		}
@@ -252,6 +249,17 @@ public:
 	 * publication moves a page's stamp and the address space's code-change
 	 * sequence, so a cached translation survives exactly the stores nobody
 	 * published. */
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	[[nodiscard]] bool extended_code_page_stamp(std::uint64_t address, void *context,
+		uml::memory::ExtendedCodePageStamp &stamp) noexcept override
+	{
+		if (!code_page_stamp(address, context, stamp.stamp))
+			return false;
+		stamp.epoch = *code_changes_;
+		return true;
+	}
+#endif
+
 	void model_code_pages(std::uint64_t *code_changes) noexcept
 	{
 		code_changes_ = code_changes;
@@ -326,18 +334,42 @@ private:
 		std::array<std::byte, page_size> bytes{};
 	};
 
-	[[nodiscard]] bool mapped(std::uint64_t address,
+	[[nodiscard]] std::optional<std::uint64_t> first_unmapped(std::uint64_t address,
 		std::size_t size) const noexcept
 	{
 		if (size == 0)
-			return true;
+			return {};
 		if (address > std::numeric_limits<std::uint64_t>::max() - size)
-			return false;
-		const auto end = address + size;
-		return std::any_of(regions_.begin(), regions_.end(),
-			[address, end](const Region &region) {
-				return address >= region.begin && end <= region.end;
+			return address;
+		const auto region = std::find_if(regions_.begin(), regions_.end(),
+			[address](const Region &candidate) {
+				return address >= candidate.begin && address < candidate.end;
 			});
+		if (region == regions_.end())
+			return address;
+		if (size > region->end - address)
+			return region->end;
+		return {};
+	}
+
+	[[nodiscard]] bool mapped(std::uint64_t address,
+		std::size_t size) const noexcept
+	{
+		return !first_unmapped(address, size);
+	}
+
+	/* The first byte, in address order, that an access cannot make: one that
+	 * is unmapped or, for a write, read-only. */
+	[[nodiscard]] std::optional<std::uint64_t> first_refused(
+		std::uint64_t address, std::size_t size, bool writing) const noexcept
+	{
+		auto refused = first_unmapped(address, size);
+		if (writing) {
+			if (const auto read_only = first_read_only(address, size);
+				read_only && (!refused || *read_only < *refused))
+				refused = read_only;
+		}
+		return refused;
 	}
 
 	/* The first address in [address, address + size) that is read-only. */
@@ -360,9 +392,9 @@ private:
 		std::span<std::byte> destination, uml::memory::MemoryAccess access,
 		bool record_fault)
 	{
-		if (!mapped(address, destination.size())) {
+		if (const auto refused = first_unmapped(address, destination.size())) {
 			if (record_fault)
-				set_fault(address, access);
+				set_fault(*refused, access);
 			return false;
 		}
 		std::size_t offset{};
@@ -446,6 +478,11 @@ struct Configuration final {
 	std::optional<RaceStore> race;
 	std::vector<RegisterExpectation> registers;
 	std::vector<MemoryData> memory_data;
+	std::vector<MemoryData> expected_memory;
+	bool orders_stores{true};
+	bool force_wrap{};
+	bool timestamp_faults{};
+	std::optional<std::uint64_t> resume_at{};
 	uml::cpu::x86_64::ExecutionMode mode{
 		uml::cpu::x86_64::ExecutionMode::long64};
 };
@@ -663,11 +700,19 @@ struct ReportedResult final {
 	uml::memory::MemoryAccess fault_access{uml::memory::MemoryAccess::read};
 	/* RAX where a fault or other stop left it. */
 	std::uint64_t rax{};
+	std::uint64_t rdx{};
 	/* RFLAGS, the x87 status word and MXCSR there, as the runtime saves
 	 * them into the guest's signal frame. */
 	std::uint64_t flags{};
 	std::uint16_t x87_status{};
 	std::uint32_t mxcsr{};
+	std::uint32_t syndrome{};
+	bool floating_point_trap{};
+	std::uint64_t xmm0{};
+	std::array<uml::cpu::x86_64::X87Register, 2> x87{};
+	bool wrapped{};
+	bool resumed{};
+	bool memory_matches{true};
 };
 ReportedResult reported;
 bool capture_results = false;
@@ -680,9 +725,14 @@ void report_stop_state(uml::cpu::x86_64::CpuState &cpu,
 	reported.fault_access = fault.access;
 	uml::cpu::x86_64::materialize_flags(cpu);
 	reported.rax = cpu.gpr(uml::cpu::x86_64::Register::rax);
+	reported.rdx = cpu.gpr(uml::cpu::x86_64::Register::rdx);
 	reported.flags = cpu.rflags;
-	reported.x87_status = cpu.x87_status;
+	reported.x87_status = static_cast<std::uint16_t>(
+		(cpu.x87_status & ~0x3800U) | (cpu.x87_top << 11U));
 	reported.mxcsr = cpu.mxcsr;
+	std::memcpy(&reported.xmm0, cpu.vectors[0].data(), sizeof(reported.xmm0));
+	for (std::size_t i = 0; i != reported.x87.size(); ++i)
+		reported.x87[i] = cpu.x87[(cpu.x87_top + i) & 7U];
 }
 
 void print_result(std::string_view status, std::size_t retired,
@@ -849,7 +899,7 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * marker. */
 [[nodiscard]] std::optional<int> finish_at_marker(
 	const Configuration &configuration,
-	const uml::cpu::x86_64::CpuState &cpu, std::span<const std::byte> opcode,
+	uml::cpu::x86_64::CpuState &cpu, std::span<const std::byte> opcode,
 	std::size_t retired, bool quiet_success, std::string_view test)
 {
 	if (opcode.empty() || opcode.front() != std::byte{0xf4})
@@ -857,8 +907,11 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
 	std::string status;
 	std::string detail;
 	const auto passed = compare_registers(configuration, cpu, status, detail);
-	if (!passed || !quiet_success)
+	if (!passed || !quiet_success) {
 		print_result(status, retired, cpu.rip, opcode, detail, test);
+		if (capture_results)
+			report_stop_state(cpu, {});
+	}
 	return passed ? 0 : 1;
 }
 
@@ -919,6 +972,13 @@ void linux_segments(uml::cpu::x86_64::CpuState &cpu,
  * --require-growth then requires to have happened. */
 uml::cpu::x86_64::jit::FexEngineOptions jit_options{};
 bool require_growth = false;
+/* --code-buffer-bytes fixes each address space's code buffer at a small size,
+ * so that a compile finds it full and starts it over; --require-wraps then
+ * requires at least that many of those restarts. */
+std::uint64_t required_wraps = 0;
+/* --require-splits requires at least that many units too large for the
+ * fixed buffer, which the engine then compiles from fewer instructions. */
+std::uint64_t required_splits = 0;
 /* --emitted-registers: check that no block FEXCore emits for the corpus
  * names x18 (fex_emitted_registers.hpp). */
 bool check_emitted_registers = false;
@@ -927,8 +987,10 @@ bool check_emitted_registers = false;
  * runs in a fresh address-space generation, so no translation, software-TLB
  * entry or code-page registration crosses cases. */
 struct JitHarness final {
-	uml::cpu::x86_64::jit::FexEngine engine{
-		uml::platform::apple::probed_host_capabilities(), jit_options};
+	explicit JitHarness(const uml::cpu::x86_64::jit::FexEngineOptions &options = jit_options)
+		: engine{uml::platform::apple::probed_host_capabilities(), options} {}
+
+	uml::cpu::x86_64::jit::FexEngine engine;
 	unsigned long generation{};
 	uml::cpu::InterruptToken interrupt{};
 
@@ -952,13 +1014,14 @@ struct JitHarness final {
 
 	[[nodiscard]] uml::cpu::x86_64::jit::JitRunResult run(
 		uml::cpu::x86_64::CpuState &cpu, SparseMemory &memory,
-		unsigned long run_generation, std::size_t budget)
+		unsigned long run_generation, std::size_t budget, bool orders_stores = true)
 	{
 		return engine.run(cpu, memory, {
 			.generation = run_generation,
 			.instruction_budget = budget,
 			.execution_context = nullptr,
 			.interrupt = &interrupt,
+			.orders_stores = orders_stores,
 		});
 	}
 };
@@ -971,8 +1034,8 @@ JitHarness &jit_harness()
 
 constexpr std::uint64_t rflags_trap = 1ULL << 8U;
 constexpr std::uint64_t rflags_resume = 1ULL << 16U;
-constexpr std::uint32_t vector_general_protection = 13;
 #endif
+constexpr std::uint32_t vector_general_protection = 13;
 #if UML_FEX_ASM_GADGETS
 [[nodiscard]] const char *event_name(uml::cpu::EngineEvent event) noexcept
 {
@@ -1084,6 +1147,7 @@ public:
 				const auto selected = executor_.select_program(memory_,
 					cpu.rip, cpu.execution_mode);
 				built.status = selected.status;
+				built.fault_address = selected.fault_address;
 				program = selected.program;
 			} else {
 				built = build(memory_, cpu.rip, cpu.execution_mode);
@@ -1094,6 +1158,8 @@ public:
 				out.reason = built.status == BuildStatus::fetch_fault ?
 					ExitReason::memory_fault :
 					ExitReason::illegal_instruction;
+				if (built.status == BuildStatus::fetch_fault)
+					out.fault = {built.fault_address, uml::memory::MemoryAccess::execute};
 				break;
 			}
 			const auto result = execute(*program, cpu, memory_, executor_,
@@ -1146,6 +1212,17 @@ private:
 	bool quiet_success, Dispatch dispatch)
 {
 	SparseMemory memory;
+	struct CheckMemoryAtExit {
+		const SparseMemory &memory;
+		std::span<const MemoryData> expected;
+
+		~CheckMemoryAtExit()
+		{
+			for (const auto &range : expected)
+				if (memory.snapshot(range.address, range.bytes.size()) != range.bytes)
+					reported.memory_matches = false;
+		}
+	} check_memory{memory, configuration.expected_memory};
 	CodeSequences sequences;
 #if UML_FEX_ASM_JIT
 	/* The engine fetches through is_executable: every mapped page may hold
@@ -1189,11 +1266,18 @@ private:
 		memory.race_store(*configuration.race);
 
 	uml::cpu::x86_64::CpuState cpu{};
+	cpu.timestamp_faults = configuration.timestamp_faults;
 #if UML_FEX_ASM_JIT
 	cpu.rip = code_address;
 	cpu.rflags = 0x202;
 	linux_segments(cpu, configuration.mode);
-	auto &harness = jit_harness();
+	std::optional<JitHarness> small_buffer;
+	if (configuration.force_wrap) {
+		auto options = jit_options;
+		options.code_buffer_bytes = 65536;
+		small_buffer.emplace(options);
+	}
+	auto &harness = small_buffer ? *small_buffer : jit_harness();
 	const auto generation = harness.begin(configuration.mode,
 		sequences.code_changes);
 #if UML_FEX_ASM_SWITCH
@@ -1218,12 +1302,12 @@ private:
 			uml::cpu::x86_64::materialize_flags(cpu);
 			switch_taken = switch_taken || gadgets.has_value();
 			dispatched = harness.run(cpu, memory, generation,
-				instruction_limit - retired).execution;
+				instruction_limit - retired, configuration.orders_stores).execution;
 		}
 		const auto &result = dispatched;
 #else
 		const auto &result = harness.run(cpu, memory, generation,
-			instruction_limit - retired).execution;
+			instruction_limit - retired, configuration.orders_stores).execution;
 #endif
 		retired += result.retired_instructions;
 		if (result.reason == uml::cpu::ExitReason::instruction_budget) {
@@ -1250,6 +1334,18 @@ private:
 		print_result(status, retired, cpu.rip,
 			memory.snapshot(cpu.rip, 15), detail, test);
 		report_stop_state(cpu, result.fault);
+		reported.syndrome = result.syndrome;
+		reported.floating_point_trap =
+			result.reason == uml::cpu::ExitReason::floating_point_trap;
+		reported.wrapped = small_buffer && harness.engine.code_buffer_wraps() != 0;
+		if (configuration.resume_at) {
+			// Resume at a known NOP, followed by HLT, using the same context.
+			cpu.rip = *configuration.resume_at;
+			const auto follow = harness.run(cpu, memory, generation, 4).execution;
+			reported.resumed = follow.reason == uml::cpu::ExitReason::breakpoint &&
+				follow.syndrome == vector_general_protection &&
+				follow.retired_instructions == 1 && cpu.rip == *configuration.resume_at + 1;
+		}
 		return 1;
 	}
 #else
@@ -1287,6 +1383,7 @@ private:
 			const auto selected = executor.select_program(
 				memory, cpu.rip, cpu.execution_mode);
 			built.status = selected.status;
+			built.fault_address = selected.fault_address;
 			program = selected.program;
 		} else {
 			built = uml::cpu::x86_64::gadgets::build(
@@ -1307,6 +1404,7 @@ private:
 				detail = "gadget allocation failed";
 			}
 			print_result(status, retired, cpu.rip, opcode, detail, test);
+			report_stop_state(cpu, {built.fault_address, uml::memory::MemoryAccess::execute});
 			return 1;
 		}
 		const auto remaining = instruction_limit - retired;
@@ -1332,6 +1430,10 @@ private:
 			print_result(status, retired, cpu.rip,
 				memory.snapshot(cpu.rip, 15), event_name(result.event), test);
 			report_stop_state(cpu, result.fault);
+			reported.floating_point_trap =
+				result.event == uml::cpu::EngineEvent::floating_point_trap;
+			reported.syndrome = result.event == uml::cpu::EngineEvent::general_protection ?
+				vector_general_protection : result.vector;
 			return 1;
 		}
 		if (result.instruction_budget_exhausted)
@@ -1928,11 +2030,38 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 	}
 #if UML_FEX_ASM_JIT
 	const auto restarts = jit_harness().engine.code_buffer_restarts();
+	const auto wraps = jit_harness().engine.code_buffer_wraps();
+	const auto splits = jit_harness().engine.code_buffer_splits();
 	if (require_growth && restarts == 0) {
 		print_result("no_growth", 0, 0, {},
 			"no compile outgrew its first code buffer");
 		++failures;
 	}
+	if (wraps < required_wraps) {
+		print_result("no_wrap", 0, 0, {},
+			"fewer compiles than required found the code buffer full");
+		++failures;
+	}
+	if (splits < required_splits) {
+		print_result("no_split", 0, 0, {},
+			"fewer units than required were too large for the code buffer");
+		++failures;
+	}
+	if (check_emitted_registers && wraps != 0) {
+		/* A buffer that starts over writes new blocks over the old ones
+		 * the scan has not read, and leaves old bytes after the new. */
+		print_result("wrapped", 0, 0, {},
+			"the code buffer started over during the scan; give the run "
+			"a larger --code-buffer-bytes");
+		++failures;
+	}
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+	if (jit_options.translated_store &&
+	    (UmlX86CodeStoreChecked() == 0 || UmlX86CodeStoreDifferences() != 0)) {
+		print_result("store_reference", 0, 0, {}, "missing or different translated-code placements");
+		++failures;
+	}
+#endif
 	if (check_emitted_registers) {
 		std::cout << "emitted-registers: " << emitted_registers.summary()
 			  << '\n';
@@ -1943,7 +2072,8 @@ using Exclusions = std::map<std::string, std::string, std::less<>>;
 		<< "records=" << record_count << '\t' << "cases=" << cases << '\t'
 		<< "failures=" << failures;
 #if UML_FEX_ASM_JIT
-	std::cout << '\t' << "restarts=" << restarts;
+	std::cout << '\t' << "restarts=" << restarts << '\t' << "wraps=" << wraps
+		  << '\t' << "splits=" << splits;
 #endif
 	if (!exclusions.empty()) {
 		std::uint32_t excluded{};
@@ -1973,6 +2103,9 @@ struct StopState final {
 	std::optional<MaskedValue> x87_status;
 	std::optional<MaskedValue> mxcsr;
 	std::optional<MaskedValue> rax;
+	std::optional<std::uint64_t> xmm0{};
+	std::optional<std::array<std::uint64_t, 2>> x87_significands{};
+	std::optional<std::array<std::uint16_t, 2>> x87_exponents{};
 
 	[[nodiscard]] bool matches(const ReportedResult &stop) const noexcept
 	{
@@ -1982,7 +2115,12 @@ struct StopState final {
 		};
 		return holds(flags, stop.flags) &&
 			holds(x87_status, stop.x87_status) && holds(mxcsr, stop.mxcsr) &&
-			holds(rax, stop.rax);
+			holds(rax, stop.rax) &&
+			(!xmm0 || stop.xmm0 == *xmm0) &&
+			(!x87_significands || *x87_significands == std::array{
+				stop.x87[0].significand, stop.x87[1].significand}) &&
+			(!x87_exponents || *x87_exponents == std::array{
+				stop.x87[0].sign_exponent, stop.x87[1].sign_exponent});
 	}
 };
 
@@ -2011,7 +2149,7 @@ struct FaultSite final {
 struct RetirementCase final {
 	std::string_view name;
 	std::vector<std::uint8_t> code;
-	std::vector<Region> regions;
+	std::vector<Region> regions{};
 	std::string_view status;
 	std::size_t retired{};
 	std::uint64_t address{};
@@ -2041,6 +2179,16 @@ struct RetirementCase final {
 	 * handover after it holds the state although the JIT ran the stop. Zero
 	 * names none. */
 	std::size_t gadgets_settle{};
+	std::vector<MemoryData> memory_data{};
+	std::vector<RegisterExpectation> registers{};
+	std::optional<std::uint32_t> syndrome{};
+	std::optional<std::uint64_t> resume_at{};
+	bool orders_stores{true};
+	bool force_wrap{};
+	bool requires_sha{};
+	bool timestamp_faults{};
+	std::optional<std::uint64_t> stop_rdx{};
+	std::vector<MemoryData> expected_memory{};
 };
 
 [[nodiscard]] std::vector<RetirementCase> retirement_cases()
@@ -2133,7 +2281,49 @@ struct RetirementCase final {
 		0x20, 0xc7, 0x02, target[0], target[1], target[2], target[3], 0x66,
 		0xc7, 0x42, 0x04, 0x23, 0x00, 0xbc, 0x00, 0x08, 0x00, 0x20, 0xff,
 		0x1a, 0xf4, 0xcb};
-	return {
+	constexpr FaultSite absent{0x3000'0000, uml::memory::MemoryAccess::read};
+	constexpr FaultSite next_page{data + page_size, uml::memory::MemoryAccess::read};
+	constexpr std::size_t wrap_blocks = 3000;
+	std::vector<std::uint8_t> wrap_divide;
+	for (std::size_t block = 0; block != wrap_blocks; ++block)
+		wrap_divide.insert(wrap_divide.end(), {0xeb, 1, 0x90});
+	// RDX:RAX = 1:0 divided by RCX = 1 overflows a 64-bit quotient.
+	const auto divide_offset = wrap_divide.size() + 12;
+	wrap_divide.insert(wrap_divide.end(), {0xba, 1, 0, 0, 0, 0xb9, 1, 0, 0, 0,
+		0x31, 0xc0, 0x48, 0xf7, 0xf1, 0x90, 0xf4});
+	std::vector<std::byte> invalid_mxcsr(512);
+	invalid_mxcsr[24] = std::byte{0x80};
+	invalid_mxcsr[25] = std::byte{0x1f};
+	invalid_mxcsr[26] = std::byte{1};
+	auto fp_unchanged = mxcsr_is(~std::uint32_t{}, 0x1f80);
+	fp_unchanged.x87_status = MaskedValue{0xffff, 0x3800};
+	fp_unchanged.xmm0 = data;
+	fp_unchanged.x87_significands = std::array<std::uint64_t, 2>{1ULL << 63, 0};
+	fp_unchanged.x87_exponents = std::array<std::uint16_t, 2>{0x3fff, 0};
+	auto full_stack = x87_status_is(0xffff, 0x82c1);
+	full_stack.x87_significands = std::array<std::uint64_t, 2>{1ULL << 63, 0};
+	full_stack.x87_exponents = std::array<std::uint16_t, 2>{0x3fff, 0};
+	std::vector<std::byte> fip_images(1024);
+	fip_images[0] = std::byte{0x7f};
+	fip_images[1] = std::byte{3};
+	fip_images[8] = std::byte{0x11};
+	fip_images[24] = std::byte{0x80};
+	fip_images[25] = std::byte{0x1f};
+	fip_images[512 + 8] = std::byte{0x22};
+	fip_images[512 + 12] = std::byte{0x33};
+	fip_images[512 + 16] = std::byte{0x44};
+	fip_images[512 + 20] = std::byte{0x55};
+	// SHA-256 round inputs in x86 lane order (FEBA and HGDC). The two
+	// XMM2 results were computed with the scalar SHA-256 round function.
+	constexpr std::array<std::uint32_t, 16> sha_words{
+		0xa5b6c7d8, 0x12349876, 0xf1239000, 0x4a1234bc,
+		0x76543210, 0xfedcba98, 0xdecafbad, 0x87654321,
+		0x01234567, 0x89abcdef, 0xdeadbeef, 0x12345678,
+		0xfedc0123, 0x1234abcd, 0x55aa55aa, 0xa5a5a5a5};
+	std::vector<std::byte> sha_data(sizeof(sha_words));
+	std::memcpy(sha_data.data(), sha_words.data(), sizeof(sha_words));
+	constexpr auto xmm2 = 1U << 19U;
+	std::vector<RetirementCase> cases{
 		/* nop; nop; mov $0x30000000, %rbx; mov (%rbx), %rax; nop; hlt */
 		{"load-fault", {0x90, 0x90, 0x48, 0xc7, 0xc3, 0x00, 0x00, 0x00, 0x30,
 			0x48, 0x8b, 0x03, 0x90, 0xf4}, {}, "memory_fault", 3,
@@ -2255,6 +2445,431 @@ struct RetirementCase final {
 		/* nop; xor %ecx, %ecx; xor %edx, %edx; div %ecx; nop; hlt */
 		{"divide-error", {0x90, 0x31, 0xc9, 0x31, 0xd2, 0xf7, 0xf1, 0x90,
 			0xf4}, {}, "unexpected_event", 3, code_address + 5},
+		{.name = "serialize",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xe8, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .syndrome = vector_general_protection},
+		/* PR_SET_TSC(SIGSEGV) sets CR4.TSD for user-mode timestamp reads.
+		 * Both forms fault before updating the result registers. */
+		{.name = "rdtsc-disabled",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0x0f, 0x31, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .stop_rax = 0x1234,
+		 .syndrome = vector_general_protection,
+		 .timestamp_faults = true},
+		{.name = "rdtscp-disabled",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0x0f, 0x01, 0xf9, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .stop_rax = 0x1234,
+		 .syndrome = vector_general_protection,
+		 .timestamp_faults = true},
+		{.name = "rdpid-with-tsc-disabled",
+		 .code = {0x48, 0xc7, 0xc1, 0xff, 0xff, 0xff, 0xff,
+			 0xf3, 0x0f, 0xc7, 0xf9, 0xf4},
+		 .status = "passed",
+		 .retired = 2,
+		 .address = code_address + 11,
+		 .registers = {{1U << 3U, {0}}},
+		 .timestamp_faults = true},
+		{.name = "xgetbv-zero",
+		 .code = {0x31, 0xc9, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "passed", .retired = 2, .address = code_address + 5,
+		 .rax = 7, .registers = {{1U << 4U, {0}}}},
+		{.name = "xgetbv-ignores-rcx-high",
+		 .code = {0x48, 0xb9, 0, 0, 0, 0, 1, 0, 0, 0, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "passed", .retired = 2, .address = code_address + 13,
+		 .rax = 7, .registers = {{1U << 4U, {0}}}},
+		{.name = "xgetbv-unadvertised-index",
+		 .code = {0xb8, 0x34, 0x12, 0, 0, 0xba, 0x78, 0x56, 0, 0,
+			 0xb9, 1, 0, 0, 0, 0x0f, 0x01, 0xd0, 0xf4},
+		 .status = "unexpected_event", .retired = 3, .address = code_address + 15,
+		 .stop_rax = 0x1234, .syndrome = vector_general_protection, .stop_rdx = 0x5678},
+		{.name = "xsetbv-66",
+		 .code = {0x90, 0x90, 0x66, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv-f2",
+		 .code = {0x90, 0x90, 0xf2, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "xsetbv-f3",
+		 .code = {0x90, 0x90, 0xf3, 0x0f, 0x01, 0xd1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "swapgs",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xf8, 0xf4},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .syndrome = vector_general_protection},
+		{.name = "compat32-swapgs",
+		 .code = {0x90, 0x90, 0x0f, 0x01, 0xf8, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2,
+		 .mode = compat32},
+		{.name = "long64-alu-82",
+		 .code = {0x90, 0x90, 0x82, 0xc0, 0x05, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "compat32-alu-82",
+		 .code = {0x90, 0x90, 0x82, 0xc0, 0x05, 0xf4},
+		 .status = "passed",
+		 .retired = 3,
+		 .address = code_address + 5,
+		 .rax = 5,
+		 .mode = compat32},
+		/* With an LDT, 66 SLDT writes AX and leaves EAX's high half. */
+		{"compat32-sldt-66", {0xb8, 0xff, 0xff, 0x34, 0x12, 0x90, 0x66,
+			0x0f, 0x00, 0xc0, 0xf4}, {}, "passed", 3, code_address + 10,
+			0x12340050, compat32},
+		{.name = "vcvtneps2bf16",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0x72, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneoph2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x78, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneeph2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x79, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneebf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vcvtneobf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7b, 0xb0, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vbcstnesh2ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x79, 0xb1, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		{.name = "vbcstnebf162ps",
+		 .code = {0x90, 0x90, 0xc4, 0xe2, 0x7a, 0xb1, 0x00, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 2},
+		// ECX=0x8001 distinguishes POPCNT, TZCNT, LZCNT and BSF/BSR.
+		// SETZ also distinguishes TZCNT from BSF, whose nonzero input clears ZF.
+		{.name = "prefix-f3f2-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-f2f3-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x2,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f366-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340002,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f3-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xb8, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340002,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f266-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-66f2-b8",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xb8, 0xc1, 0xf4},
+		 .status = "illegal_instruction",
+		 .retired = 2,
+		 .address = code_address + 10},
+		{.name = "prefix-f3f2-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x0,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f2f3-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x0,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f366-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-66f3-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f266-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f2-bc",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xbc, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f3f2-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0xf2,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0xf,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f2f3-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0xf3,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x10,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-f366-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf3, 0x66,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-66f3-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf3,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x12340000,
+		 .registers = {{1U << 4U, {1}}}},
+		{.name = "prefix-f266-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0xf2, 0x66,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x1234000f,
+		 .registers = {{1U << 4U, {0}}}},
+		{.name = "prefix-66f2-bd",
+		 .code = {0xb9, 0x01, 0x80, 0x00, 0x00, 0xb8, 0x00, 0x00, 0x34, 0x12, 0x66, 0xf2,
+			 0x0f, 0xbd, 0xc1, 0x0f, 0x94, 0xc2, 0xf4},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18,
+		 .rax = 0x1234000f,
+		 .registers = {{1U << 4U, {0}}}},
+		// The later write kills the loaded value or the flags computed from it.
+		{.name = "unused-mov-ordinary",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x8b, 0x03, 0xb8, 0x01, 0x00, 0x00,
+			 0x00, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = false},
+		{.name = "unused-mov-tso",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x8b, 0x03, 0xb8, 0x01, 0x00, 0x00,
+			 0x00, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = true},
+		{.name = "unused-cmp-ordinary",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x3b, 0x03, 0x31, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = false},
+		{.name = "unused-cmp-tso",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0x48, 0x3b, 0x03, 0x31, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent,
+		 .orders_stores = true},
+		{.name = "unused-vbroadcastss",
+		 .code = {0xbb, 0x00, 0x00, 0x00, 0x30, 0xc4, 0xe2, 0x79, 0x18, 0x03, 0xc5, 0xf8,
+			 0x57, 0xc0, 0xf4},
+		 .status = "memory_fault",
+		 .retired = 1,
+		 .address = code_address + 5,
+		 .fault = absent},
+		{.name = "unused-vmaskmovps-active",
+		 .code = {0xbb, 0xfc, 0x0f, 0x00, 0x20, 0xc5, 0xf1, 0x76, 0xc9, 0xc5, 0xf1, 0x73,
+			 0xf9, 0x04, 0xc4, 0xe2, 0x71, 0x2c, 0x03, 0xc5, 0xf8, 0x57, 0xc0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault",
+		 .retired = 3,
+		 .address = code_address + 14,
+		 .fault = next_page},
+		{.name = "unused-vmaskmovps-inactive",
+		 .code = {0xbb, 0xfc, 0x0f, 0x00, 0x20, 0xc5, 0xf1, 0xef, 0xc9, 0xc4, 0xe2, 0x71,
+			 0x2c, 0x03, 0xc5, 0xf8, 0x57, 0xc0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 4,
+		 .address = code_address + 18},
+		{.name = "ldmxcsr-reserved-bit",
+		 .code = {0xd9, 0xe8, 0xb8, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x6e, 0xc0, 0x0f,
+			 0xae, 0x10, 0x90, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 3,
+		 .address = code_address + 11,
+		 .stop_state = fp_unchanged,
+		 .memory_data = {{data, {std::byte{0x80}, std::byte{0x1f}, std::byte{1}, std::byte{0}}}},
+		 .syndrome = vector_general_protection,
+		 .resume_at = code_address + 14},
+		{.name = "fxrstor-reserved-bit",
+		 .code = {0xd9, 0xe8, 0xb8, 0x00, 0x00, 0x00, 0x20, 0x66, 0x0f, 0x6e, 0xc0, 0x0f,
+			 0xae, 0x08, 0x90, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 3,
+		 .address = code_address + 11,
+		 .stop_state = fp_unchanged,
+		 .memory_data = {{data, invalid_mxcsr}},
+		 .syndrome = vector_general_protection,
+		 .resume_at = code_address + 14},
+		{.name = "fxtract-full-unmasked",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9,
+			 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0x28, 0xd9,
+			 0xf4, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 11,
+		 .address = code_address + 25,
+		 .stop_state = full_stack,
+		 .memory_data = {{data, {std::byte{0x7e}, std::byte{3}}}}},
+		{.name = "long-divide-after-wrap",
+		 .code = std::move(wrap_divide),
+		 .status = "unexpected_event",
+		 .retired = wrap_blocks + 3,
+		 .address = code_address + divide_offset,
+		 .syndrome = 0,
+		 .force_wrap = true},
+		{.name = "fxsave-fip-prefill",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0x0f, 0xae, 0x08, 0xd9, 0xe8, 0x0f, 0xae,
+			 0x80, 0x00, 0x02, 0x00, 0x00, 0x8b, 0x80, 0x08, 0x02, 0x00, 0x00,
+			 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 5,
+		 .address = code_address + 23,
+		 .rax = 0,
+		 .memory_data = {{data, fip_images}},
+		 .expected_memory = {{data + 520, std::vector<std::byte>(16)}}},
+		{.name = "xsaveopt64-x87-pointers-zero",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0xb8, 1, 0, 0, 0, 0xd9, 0xe8,
+			0x48, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 16,
+		 .memory_data = {{data + 8, std::vector<std::byte>(16, std::byte{0xa5})}},
+		 .expected_memory = {{data + 8, std::vector<std::byte>(16)}}},
+		{.name = "fnstenv-fip-zero",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0x0f, 0xae, 0x08, 0xd9, 0xe8, 0xd9, 0xb0,
+			 0x00, 0x02, 0x00, 0x00, 0x8b, 0x80, 0x0c, 0x02, 0x00, 0x00, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 5,
+		 .address = code_address + 22,
+		 .rax = 0,
+		 .memory_data = {{data, fip_images}}},
+		/* Exercise the block-local SHA peephole across intermediate writes
+		 * and every instruction boundary where a tier handover can land. */
+		{.name = "sha256rnds2-copy-before-write",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x0f, 0x28, 0xcb, 0x0f, 0x28, 0xd5, 0x66, 0x0f,
+			 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb, 0xd1, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 10,
+		 .address = code_address + 43,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa4a403a8058190e5, 0x7a6632761049eb34}}},
+		 .requires_sha = true},
+		{.name = "sha256rnds2-no-copy",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x66, 0x0f, 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb,
+			 0xd3, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 8,
+		 .address = code_address + 37,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa1e5fd9772c26795, 0x77cda8bcd4a999e1}}},
+		 .requires_sha = true},
+		{.name = "sha256rnds2-write-before-copy",
+		 .code = {0xb8, 0x00, 0x00, 0x00, 0x20, 0xf3, 0x0f, 0x6f, 0x00, 0xf3, 0x0f, 0x6f,
+			 0x50, 0x10, 0xf3, 0x0f, 0x6f, 0x58, 0x20, 0xf3, 0x0f, 0x6f, 0x68, 0x30,
+			 0x0f, 0x38, 0xcb, 0xda, 0x0f, 0x28, 0xd5, 0x0f, 0x28, 0xcb, 0x66, 0x0f,
+			 0x70, 0xc0, 0x0e, 0x0f, 0x38, 0xcb, 0xd1, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed",
+		 .retired = 10,
+		 .address = code_address + 43,
+		 .memory_data = {{data, sha_data}},
+		 .registers = {{xmm2, {0xa4a403a8058190e5, 0x7a6632761049eb34}}},
+		 .requires_sha = true},
 		/* nop; nop; ud2; nop; hlt */
 		{"ud2", {0x90, 0x90, 0x0f, 0x0b, 0x90, 0xf4}, {},
 			"illegal_instruction", 2, code_address + 2},
@@ -2302,8 +2917,10 @@ struct RetirementCase final {
 		{"rep-stosb-fault", {0x48, 0xc7, 0xc7, 0xf0, 0x0f, 0x00, 0x20, 0xb9,
 			0x64, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xfc, 0xf3, 0xaa, 0x90, 0xf4},
 			{{data, data + 0x1000}}, "memory_fault", 4, code_address + 15},
-		{"fetch-fault", std::move(straddle), {}, "memory_fault", 4,
-			code_address + 0xffe},
+		{.name = "fetch-fault", .code = std::move(straddle), .regions = {},
+			.status = "memory_fault", .retired = 4, .address = code_address + 0xffe,
+			.fault = FaultSite{code_address + page_size,
+				uml::memory::MemoryAccess::execute}},
 		/* movb $0x90, 1f(%rip); movb $0x90, 1f+1(%rip); 1: inc %eax; hlt:
 		 * each store rewrites the block it runs in. */
 		{"code-write", {0xc6, 0x05, 0x07, 0x00, 0x00, 0x00, 0x90, 0xc6, 0x05,
@@ -2340,7 +2957,8 @@ struct RetirementCase final {
 		 * operand runs off its page; nop; hlt */
 		{"split-locked-fault", {0x48, 0xc7, 0xc7, 0xfc, 0x0f, 0x00, 0x20,
 			0x90, 0xf0, 0x48, 0x01, 0x07, 0x90, 0xf4}, {{data, data + 0x1000}},
-			"memory_fault", 2, code_address + 8},
+			"memory_fault", 2, code_address + 8, {}, long64, {}, {}, {}, {},
+			write_at(data + page_size)},
 		/* mov $0x32, %eax; mov $0x11111123, %ebx; 8 x nop;
 		 * lock xor %rbx, 1f+1(%rip); 1: mov $0x11111111, %eax; hlt: a
 		 * locked operand across a granule rewrites the block it runs in. */
@@ -2424,7 +3042,307 @@ struct RetirementCase final {
 			6, code_address + 24, {}, compat32},
 		{"compat32-code-write", code_write32, {}, "passed", 4,
 			code_address + 16, 0, compat32},
+		{.name = "xsaveopt-unaligned-image",
+		 .code = {0xbf, 1, 0, 0, 0x20, 0xb8, 7, 0, 0, 0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "unexpected_event",
+		 .retired = 2,
+		 .address = code_address + 10,
+		 .syndrome = vector_general_protection},
+		{.name = "xsaveopt-cross-page-store",
+		 .code = {0xbf, 0, 0x0d, 0, 0x20, 0xb8, 4, 0, 0, 0,
+			 0xc4, 0x41, 0x05, 0x76, 0xff, // vpcmpeqd %ymm15, %ymm15, %ymm15
+			 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault",
+		 .retired = 3,
+		 .address = code_address + 15,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xd00, std::vector<std::byte>(768)}}},
+		{.name = "xsaveopt-x87-fault-is-atomic",
+		 .code = {0xbf, 0, 0x0e, 0, 0x20, 0xb8, 1, 0, 0, 0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 10,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe00, std::vector<std::byte>(512)}}},
+		{.name = "xsave-full-fault-is-atomic",
+		 .code = {0xbf, 0x40, 0x0e, 0, 0x20, 0xb8, 7, 0, 0, 0, 0x0f, 0xae, 0x27, 0xf4},
+		 .regions = {{data, data + 2 * page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 10,
+		 .read_only = {{data + page_size, data + 2 * page_size}},
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe40, std::vector<std::byte>(448)}}},
+		{.name = "xsaveopt-empty-mask-only-header",
+		 .code = {0xbf, 0, 0xfe, 0xff, 0x1f, 0x31, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 3, .address = code_address + 10,
+		 .memory_data = {{data, {std::byte{0xa5}}}},
+		 .expected_memory = {{data, {std::byte{0xa5}}}}},
+		{.name = "xsaveopt-empty-mask-missing-header",
+		 .code = {0xbf, 0, 0x0e, 0, 0x20, 0x31, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 2, .address = code_address + 7,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xe00, std::vector<std::byte>(512)}}},
+		{.name = "xsaveopt-compat32-eight-ymm",
+		 .code = {0xbf, 0x40, 0x0d, 0, 0x20, 0xb8, 4, 0, 0, 0,
+			 0xc5, 0xfd, 0x76, 0xc0, 0x0f, 0xae, 0x37, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 17,
+		 .mode = compat32,
+		 .expected_memory = {{data + 0xd40 + 576, std::vector<std::byte>(16, std::byte{0xff})}}},
+		{.name = "xsaveopt-compat32-eight-xmm",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0xb8, 2, 0, 0, 0, 0x0f, 0xae, 0x37,
+			 0x8b, 0x87, 0x20, 1, 0, 0, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "passed", .retired = 4, .address = code_address + 19,
+		 .rax = 0x12345678, .mode = compat32,
+		 .memory_data = {{data + 288, {std::byte{0x78}, std::byte{0x56},
+			 std::byte{0x34}, std::byte{0x12}}}}},
+		{.name = "fxsave-cross-page-store",
+		 .code = {0xbf, 0, 0x0f, 0, 0x20, 0x0f, 0xae, 0x07, 0xf4},
+		 .regions = {{data, data + page_size}},
+		 .status = "memory_fault", .retired = 1, .address = code_address + 5,
+		 .fault = write_at(data + page_size),
+		 .expected_memory = {{data + 0xf00, std::vector<std::byte>(256)}}},
+		{.name = "fxsave-whole-image-unmapped",
+		 .code = {0xbf, 0, 0, 0, 0x20, 0x0f, 0xae, 0x07, 0xf4},
+		 .status = "memory_fault", .retired = 1, .address = code_address + 5,
+		 .fault = write_at(data)},
+		{.name = "vaesimc-reserved-vvvv",
+		 .code = {0xc4, 0xe2, 0x71, 0xdb, 0xc0, 0xf4},
+		 .status = "illegal_instruction", .address = code_address},
+		{.name = "vaeskeygenassist-reserved-vvvv",
+		 .code = {0xc4, 0xe3, 0x71, 0xdf, 0xc0, 1, 0xf4},
+		 .status = "illegal_instruction", .address = code_address},
 	};
+	struct SplitVectorLoad {
+		std::string_view name128;
+		std::string_view name256;
+		std::uint8_t map;
+		std::uint8_t opcode;
+	};
+	constexpr SplitVectorLoad loads[]{
+		{"vaesenc-xmm-cross-page", "vaesenc-ymm-cross-page", 0xe2, 0xdc},
+		{"vaesenclast-xmm-cross-page", "vaesenclast-ymm-cross-page", 0xe2, 0xdd},
+		{"vaesdec-xmm-cross-page", "vaesdec-ymm-cross-page", 0xe2, 0xde},
+		{"vaesdeclast-xmm-cross-page", "vaesdeclast-ymm-cross-page", 0xe2, 0xdf},
+		{"vpclmulqdq-xmm-cross-page", "vpclmulqdq-ymm-cross-page", 0xe3, 0x44},
+	};
+	for (const auto &load : loads) {
+		for (const bool wide : {false, true}) {
+			/* Put half the memory operand on each side of the page boundary. */
+			const auto offset = wide ? std::uint8_t{0xf0} : std::uint8_t{0xf8};
+			const auto vex = wide ? std::uint8_t{0x7d} : std::uint8_t{0x79};
+			std::vector<std::uint8_t> code{0xbf, offset, 0x0f, 0, 0x20,
+				0xb8, 0x34, 0x12, 0, 0, 0x66, 0x48, 0x0f, 0x6e, 0xc0,
+				0xc4, load.map, vex, load.opcode, 0x07};
+			if (load.opcode == 0x44)
+				code.push_back(0x11);
+			code.push_back(0xf4);
+			cases.push_back({.name = wide ? load.name256 : load.name128,
+				.code = std::move(code),
+				.regions = {{data, data + page_size}},
+				.status = "memory_fault",
+				.retired = 3,
+				.address = code_address + 15,
+				.stop_state = {.xmm0 = 0x1234},
+				.fault = next_page});
+		}
+	}
+	/* A locked read-modify-write whose operand runs off its page reports a
+	 * write, though its old value is read first, at the first page the
+	 * operand cannot write: the first byte of the next page when the first
+	 * is writable, the operand's own first byte when it is not. Each page may
+	 * be absent or present but read-only. The operand and the registers stay
+	 * as they were. `reach` is how many of the operand's bytes lie on the
+	 * first page; RAX starts at `rax`, which a compare-exchange compares with
+	 * the zero memory. */
+	struct LockedSplit {
+		std::string_view name;
+		std::vector<std::uint8_t> instruction;
+		std::uint64_t reach;
+		std::uint8_t rax;
+	};
+	const LockedSplit locked_splits[]{
+		{"add", {0xf0, 0x48, 0x01, 0x0f}, 4, 0},
+		{"add-32-bit", {0xf0, 0x01, 0x0f}, 2, 0},
+		{"add-16-bit", {0x66, 0xf0, 0x01, 0x0f}, 1, 0},
+		{"xadd", {0xf0, 0x48, 0x0f, 0xc1, 0x0f}, 4, 0},
+		{"xchg", {0x48, 0x87, 0x0f}, 4, 0},
+		{"cmpxchg-equal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 0},
+		{"cmpxchg-unequal", {0xf0, 0x48, 0x0f, 0xb1, 0x0f}, 4, 1},
+		{"cmpxchg8b-unequal", {0xf0, 0x0f, 0xc7, 0x0f}, 4, 1},
+		{"bts", {0xf0, 0x48, 0x0f, 0xab, 0x0f}, 4, 0},
+		{"btr", {0xf0, 0x48, 0x0f, 0xb3, 0x0f}, 4, 0},
+		{"btc", {0xf0, 0x48, 0x0f, 0xbb, 0x0f}, 4, 0},
+		{"bts-32-bit-immediate", {0xf0, 0x0f, 0xba, 0x2f, 0x02}, 2, 0},
+	};
+	/* How the two pages across the operand's boundary are mapped. */
+	enum class Page { writable, read_only, absent };
+	struct PageState {
+		std::string_view suffix;
+		Page lower;
+		Page upper;
+	};
+	const PageState page_states[]{
+		{"-absent", Page::writable, Page::absent},
+		{"-read-only", Page::writable, Page::read_only},
+		{"-lower-read-only-upper-absent", Page::read_only, Page::absent},
+		{"-lower-absent-upper-read-only", Page::absent, Page::read_only},
+		{"-both-absent", Page::absent, Page::absent},
+		{"-both-read-only", Page::read_only, Page::read_only},
+	};
+	/* The cases name themselves by view, so the names outlive this call. */
+	static std::deque<std::string> locked_names;
+	for (const auto &locked : locked_splits) {
+		for (const auto &state : page_states) {
+			const std::string_view name = locked_names.emplace_back(
+				std::string{"locked-split-"} + std::string{locked.name} +
+				std::string{state.suffix});
+			const auto start = data + page_size - locked.reach;
+			const auto operand = le32(start);
+			/* mov $operand, %rdi; mov $2, %ecx, a bit offset and a value;
+			 * mov $rax, %eax, unless zero */
+			std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, operand[0],
+				operand[1], operand[2], operand[3], 0xb9, 2, 0, 0, 0};
+			if (locked.rax != 0)
+				code.insert(code.end(), {0xb8, locked.rax, 0, 0, 0});
+			const auto at = code_address + code.size();
+			const std::size_t before = locked.rax != 0 ? 3 : 2;
+			code.insert(code.end(), locked.instruction.begin(),
+				locked.instruction.end());
+			code.push_back(0xf4);
+			/* A page that is there is mapped; a memory region that lies
+			 * nowhere near the operand stands in when neither is. */
+			std::vector<Region> regions;
+			std::vector<Region> read_only;
+			if (state.lower != Page::absent)
+				regions.push_back({data, data + page_size});
+			if (state.upper != Page::absent)
+				regions.push_back({data + page_size, data + 2 * page_size});
+			if (regions.empty())
+				regions.push_back({data + 2 * page_size, data + 3 * page_size});
+			if (state.lower == Page::read_only)
+				read_only.push_back({data, data + page_size});
+			if (state.upper == Page::read_only)
+				read_only.push_back({data + page_size, data + 2 * page_size});
+			/* The eight bytes below the boundary stay zero, the operand's own
+			 * and its neighbours': a faulting instruction writes nothing. */
+			std::vector<MemoryData> unchanged;
+			if (state.lower != Page::absent)
+				unchanged.push_back({data + page_size - 8,
+					std::vector<std::byte>(8)});
+			cases.push_back({.name = name,
+				.code = std::move(code),
+				.regions = std::move(regions),
+				.status = "memory_fault",
+				.retired = before,
+				.address = at,
+				.stop_rax = locked.rax,
+				.read_only = std::move(read_only),
+				.fault = write_at(state.lower == Page::writable ?
+					data + page_size : start),
+				.expected_memory = std::move(unchanged)});
+		}
+	}
+	/* A locked bit operation with a register offset works on the unit its
+	 * offset selects: a word, doubleword or quadword at the base plus the
+	 * offset's quotient, signed, times the operand's size. Only that operand
+	 * faults, and it faults for its pages whatever the base's are. Each case
+	 * is a base, an offset in RCX, and `reach` bytes of the selected unit on
+	 * the first page; the eight bytes below the boundary must stay zero. */
+	struct BitOffset {
+		std::string_view name;
+		std::vector<std::uint8_t> instruction;
+		std::uint64_t base;
+		std::int32_t offset;
+		std::uint64_t reach;
+		Page upper;
+	};
+	const BitOffset bit_offsets[]{
+		/* A base on the next page, an offset that goes back across the
+		 * boundary, or forward from a base far below it. */
+		{"bts-64-bit-negative-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size + 4, -62, 4, Page::absent},
+		{"bts-64-bit-negative-offset-upper-read-only", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size + 4, -62, 4, Page::read_only},
+		{"bts-32-bit-negative-offset-upper-read-only", {0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size + 2, -30, 2, Page::read_only},
+		{"bts-16-bit-negative-offset-upper-read-only", {0x66, 0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size + 1, -14, 1, Page::read_only},
+		{"btr-64-bit-far-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xb3, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::absent},
+		{"btc-64-bit-far-offset-upper-read-only", {0xf0, 0x48, 0x0f, 0xbb, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::read_only},
+		{"bts-64-bit-far-offset-upper-absent", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + 4, 511 * 64 + 2, 4, Page::absent},
+		{"bts-32-bit-far-offset-upper-absent", {0xf0, 0x0f, 0xab, 0x0f},
+			data + 6, 1022 * 32 + 2, 2, Page::absent},
+		{"bts-16-bit-far-offset-upper-read-only", {0x66, 0xf0, 0x0f, 0xab, 0x0f},
+			data + 1, 2047 * 16 + 2, 1, Page::read_only},
+	};
+	for (const auto &bit : bit_offsets) {
+		const std::string_view name = locked_names.emplace_back(
+			std::string{"locked-split-"} + std::string{bit.name});
+		const auto base = le32(bit.base);
+		const auto offset = le32(static_cast<std::uint32_t>(bit.offset));
+		/* mov $base, %rdi; mov $offset, %rcx, sign-extended */
+		std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, base[0], base[1],
+			base[2], base[3], 0x48, 0xc7, 0xc1, offset[0], offset[1],
+			offset[2], offset[3]};
+		const auto at = code_address + code.size();
+		code.insert(code.end(), bit.instruction.begin(), bit.instruction.end());
+		code.push_back(0xf4);
+		std::vector<Region> regions{{data, data + page_size}};
+		std::vector<Region> read_only;
+		if (bit.upper != Page::absent)
+			regions.push_back({data + page_size, data + 2 * page_size});
+		if (bit.upper == Page::read_only)
+			read_only.push_back({data + page_size, data + 2 * page_size});
+		cases.push_back({.name = name,
+			.code = std::move(code),
+			.regions = std::move(regions),
+			.status = "memory_fault",
+			.retired = 2,
+			.address = at,
+			.read_only = std::move(read_only),
+			.fault = write_at(data + page_size),
+			.expected_memory = {{data + page_size - 8,
+				std::vector<std::byte>(8)}}});
+	}
+	/* A base across the boundary whose selected unit lies on the first page
+	 * entirely does not fault, and the bit lands there. */
+	const BitOffset in_page[]{
+		{"bts-64-bit-straddling-base-selects-writable-unit", {0xf0, 0x48, 0x0f, 0xab, 0x0f},
+			data + page_size - 4, -62, 12, Page::read_only},
+		{"bts-32-bit-straddling-base-selects-writable-unit", {0xf0, 0x0f, 0xab, 0x0f},
+			data + page_size - 2, -30, 6, Page::read_only},
+	};
+	for (const auto &bit : in_page) {
+		const std::string_view name = locked_names.emplace_back(
+			std::string{"locked-split-"} + std::string{bit.name});
+		const auto base = le32(bit.base);
+		const auto offset = le32(static_cast<std::uint32_t>(bit.offset));
+		std::vector<std::uint8_t> code{0x48, 0xc7, 0xc7, base[0], base[1],
+			base[2], base[3], 0x48, 0xc7, 0xc1, offset[0], offset[1],
+			offset[2], offset[3]};
+		code.insert(code.end(), bit.instruction.begin(), bit.instruction.end());
+		const auto end = code_address + code.size();
+		code.push_back(0xf4);
+		/* Bit 2 of the unit's first byte is the only one that changed. */
+		std::vector<std::byte> unit(8);
+		unit[0] = std::byte{4};
+		cases.push_back({.name = name,
+			.code = std::move(code),
+			.regions = {{data, data + 2 * page_size}},
+			.status = "passed",
+			.retired = 3,
+			.address = end,
+			.read_only = {{data + page_size, data + 2 * page_size}},
+			.expected_memory = {{data + page_size - bit.reach, std::move(unit)}}});
+	}
+	return cases;
 }
 
 /* The engine that ran the instruction that stopped a case. */
@@ -2444,6 +3362,12 @@ enum class Tier {
 		reported.retired == test.retired &&
 		reported.address == test.address &&
 		(!test.stop_rax || reported.rax == *test.stop_rax) &&
+		(!test.stop_rdx || reported.rdx == *test.stop_rdx) &&
+		reported.memory_matches &&
+		(!test.syndrome || reported.syndrome == *test.syndrome) &&
+		(!test.force_wrap || reported.floating_point_trap) &&
+		(tier == Tier::gadgets || ((!test.force_wrap || reported.wrapped) &&
+			(!test.resume_at || reported.resumed))) &&
 		(!test.fault || (reported.fault_address == test.fault->address &&
 			reported.fault_access == test.fault->access));
 	if (tier != Tier::gadgets && !test.jit_gap.empty()) {
@@ -2467,7 +3391,14 @@ constexpr Tier first_run_tier = Tier::gadgets;
 {
 	std::uint32_t failures{};
 	const auto cases = retirement_cases();
+	std::size_t executed{};
 	for (const auto &test : cases) {
+		if (test.requires_sha &&
+			!uml::platform::apple::probed_host_capabilities().sha2) {
+			std::cout << "status=unavailable\ttest=" << test.name << "\thost=SHA2\n";
+			continue;
+		}
+		++executed;
 		std::vector<std::byte> code(test.code.size());
 		std::transform(test.code.begin(), test.code.end(), code.begin(),
 			[](std::uint8_t byte) { return std::byte{byte}; });
@@ -2476,6 +3407,13 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		configuration.read_only_regions = test.read_only;
 		configuration.race = test.race;
 		configuration.mode = test.mode;
+		configuration.memory_data = test.memory_data;
+		configuration.expected_memory = test.expected_memory;
+		configuration.registers = test.registers;
+		configuration.resume_at = test.resume_at;
+		configuration.orders_stores = test.orders_stores;
+		configuration.force_wrap = test.force_wrap;
+		configuration.timestamp_faults = test.timestamp_faults;
 		if (test.rax) {
 			/* Expectation keys: bit 0 names RIP, bit 1 RAX. */
 			configuration.registers.push_back({1U << 1U, {*test.rax}});
@@ -2491,7 +3429,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		 * instruction that stops the case is the one after the `retired`
 		 * the case names, and the gadgets run it when the handover comes
 		 * after them. */
-		for (switch_after = 1; switch_sweep && passed &&
+		for (switch_after = 1; switch_sweep && passed && !test.force_wrap &&
 			switch_after <= instruction_limit;
 			switch_after = next_switch_point(switch_after)) {
 			switch_taken = false;
@@ -2522,15 +3460,22 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		if (test.stop_rax)
 			std::cout << '\t' << "rax=0x" << std::hex << reported.rax <<
 				std::dec;
+		if (test.stop_rdx)
+			std::cout << '\t' << "rdx=0x" << std::hex << reported.rdx <<
+				std::dec;
+		if (!test.expected_memory.empty())
+			std::cout << '\t' << "memory=" <<
+				(reported.memory_matches ? "expected" : "different");
 #if UML_FEX_ASM_JIT
 		if (!test.jit_gap.empty())
 			std::cout << '\t' << "jit-gap=" << test.jit_gap;
 #endif
-		if (test.fault)
+		if (test.fault) {
+			constexpr std::array fault_access_names{"read", "write", "execute"};
 			std::cout << '\t' << "fault=0x" << std::hex <<
-				reported.fault_address << std::dec <<
-				(reported.fault_access ==
-					uml::memory::MemoryAccess::write ? ",write" : ",other");
+				reported.fault_address << std::dec << ',' <<
+				fault_access_names[static_cast<std::size_t>(reported.fault_access)];
+		}
 		if (test.stop_state.rax)
 			std::cout << '\t' << "stop_rax=0x" << std::hex <<
 				(reported.rax & test.stop_state.rax->mask) << std::dec;
@@ -2569,7 +3514,7 @@ constexpr Tier first_run_tier = Tier::gadgets;
 		std::cout << '\n';
 	}
 	std::cout << "status=" << (failures == 0 ? "passed" : "failed") << '\t'
-		<< "cases=" << cases.size() << '\t' << "failures=" << failures << '\n';
+		<< "cases=" << executed << '\t' << "failures=" << failures << '\n';
 	return failures == 0 ? 0 : 1;
 }
 
@@ -2616,6 +3561,37 @@ int main(int argc, char **argv)
 		} else if (option == "--require-growth") {
 			require_growth = true;
 			++index;
+		} else if (option == "--code-buffer-bytes" ||
+			option == "--require-wraps" || option == "--require-splits") {
+			const std::string_view value{argv[index + 1]};
+			std::uint64_t parsed_value{};
+			const auto parsed = std::from_chars(value.data(),
+				value.data() + value.size(), parsed_value);
+			if (parsed.ec != std::errc{} ||
+				parsed.ptr != value.data() + value.size() ||
+				parsed_value == 0 ||
+				(option == "--code-buffer-bytes" &&
+					(parsed_value % 16384 != 0 || parsed_value > UINT32_MAX))) {
+				print_result("malformed_input", 0, 0, {},
+					"--code-buffer-bytes needs a size in whole 16 KiB "
+					"pages and --require-wraps and --require-splits a "
+					"positive count");
+				return 2;
+			}
+			if (option == "--require-wraps")
+				required_wraps = parsed_value;
+			else if (option == "--require-splits")
+				required_splits = parsed_value;
+			else
+				jit_options.code_buffer_bytes =
+					static_cast<std::uint32_t>(parsed_value);
+			index += 2;
+#if UML_X86_TRANSLATED_CODE_REFERENCE
+		} else if (option == "--translated-store") {
+			static uml::cpu::x86_64::jit::TranslatedCodeStore store;
+			jit_options.translated_store = &store;
+			++index;
+#endif
 		} else if (option == "--emitted-registers") {
 			check_emitted_registers = true;
 			++index;
@@ -2658,6 +3634,8 @@ int main(int argc, char **argv)
 #if UML_FEX_ASM_JIT
 		"usage: runner [--exclusions LIST] [--clobber-calls] "
 		"[--code-size-per-node BYTES] [--require-growth] "
+		"[--code-buffer-bytes BYTES] [--require-wraps COUNT] "
+		"[--require-splits COUNT] "
 		"[--emitted-registers] [--switch-sweep] CORPUS | "
 #else
 		"usage: runner [--exclusions LIST] [--clobber-calls] CORPUS | "

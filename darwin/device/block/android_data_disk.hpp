@@ -3,6 +3,7 @@
 #define UML_DEVICE_BLOCK_ANDROID_DATA_DISK_HPP
 
 #include "android_layout.hpp"
+#include "sparse_gpt_disk.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -11,7 +12,9 @@
  * host creates from the release layout's data disk template and only ever
  * grows. It holds `misc` (the bootloader message), `metadata` and `userdata`;
  * the guest formats the last two itself on first boot, so the host writes no
- * filesystem and a new disk costs only its partition tables. */
+ * filesystem and a new disk costs only its partition tables. The writer is the
+ * one every sparse GPT disk shares (sparse_gpt_disk.hpp); this file states
+ * what the Android disk is. */
 namespace uml::android {
 
 enum class DataDiskChange { none, created, grown };

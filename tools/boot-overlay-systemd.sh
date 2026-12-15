@@ -14,8 +14,7 @@ systemd_unit="${UML_SYSTEMD_UNIT:-multi-user.target}"
 dry_run=false
 extra_kernel_arguments=()
 
-usage()
-{
+usage() {
 	cat <<EOF
 Usage: $(basename "$0") [options] [-- kernel-argument ...]
 
@@ -41,11 +40,10 @@ image's systemd. Host standard input is the guest console throughout.
 EOF
 }
 
-validate_kernel_argument()
-{
+validate_kernel_argument() {
 	argument=$1
 	case "$argument" in
-	ubd0*=*|root=*|rootfstype=*|init=*|initrd=*|--guest-*|mem=*|console=*|systemd.unit=*)
+	ubd0*=* | root=* | rootfstype=* | init=* | initrd=* | --guest-* | mem=* | console=* | systemd.unit=*)
 		echo "$0: kernel argument is controlled by the launcher: $argument" >&2
 		exit 2
 		;;
@@ -90,7 +88,7 @@ while (($# != 0)); do
 		dry_run=true
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;

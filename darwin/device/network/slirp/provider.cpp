@@ -162,6 +162,9 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 		 * DNS, which the provider answers itself. The host's other addresses
 		 * are refused in answer_locally. */
 		config.disable_host_loopback = true;
+#if UML_SLIRP_TESTING
+		config.disable_host_loopback = !guest_loopback_for_testing_;
+#endif
 		/* SLiRP's DNS proxy sends a guest's queries to the host's first
 		 * configured server, usually a local-network router. The
 		 * provider answers the name server itself (answer_locally and
@@ -187,17 +190,9 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 		 * and frees it again when the host port is taken. A refused forward
 		 * is reported but never fails the guest network: losing one
 		 * convenience port must not cost every guest its only interface. */
-		for (const auto &forward : forwards_) {
-			if (install_forward(forward) == 0)
-				continue;
-			std::fprintf(stderr,
-				"Unable to forward host %s:%u to guest %s:%u\n",
-				forward.host_address.c_str(),
-				static_cast<unsigned int>(forward.host_port),
-				forward.guest_address.c_str(),
-				static_cast<unsigned int>(forward.guest_port));
-		}
 		try {
+			listeners_.reserve(forwards_.size() + 2 * UML_PORT_FORWARD_LIMIT + 2);
+			install_environment_forwards();
 			/*
 			 * ITIMER_REAL is UML's guest clock and must run only on its
 			 * designated CPU pthread. Darwin otherwise may select this
@@ -226,6 +221,7 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 				    },
 				    stream_paths) != 0) {
 				slirp_.reset();
+				listeners_.clear();
 				return -EIO;
 			}
 			/* DNS over TCP to the name server, and to the gateway as
@@ -303,9 +299,19 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 					makeAppleHostNetworkPathMonitor(path_state_);
 #endif
 			}
-			worker_ = std::jthread{[this](std::stop_token stop_token) {
-				event_loop(stop_token);
-			}};
+			{
+				std::lock_guard forward_lock{forward_mutex_};
+				forward_running_ = true;
+				forward_gate_pending_ = true;
+				try {
+					worker_ = std::jthread{[this](std::stop_token stop_token) {
+						event_loop(stop_token);
+					}};
+				} catch (...) {
+					forward_running_ = false;
+					throw;
+				}
+			}
 		} catch (...) {
 			/* A thread or the path monitor that could not be made (the
 			 * system is out of memory): nothing of this open may stay but
@@ -315,6 +321,7 @@ int SlirpProvider::open(std::span<unsigned char, 6> mac,
 			path_state_.set_observer(nullptr, nullptr);
 			resolver_.stop();
 			slirp_.reset();
+			listeners_.clear();
 			return -EIO;
 		}
 		started_.store(true, std::memory_order_release);
@@ -337,36 +344,23 @@ int SlirpProvider::set_mac(std::span<const unsigned char, 6> mac)
 	return 0;
 }
 
-int SlirpProvider::install_forward(const HostForward &forward) noexcept
-{
-	in_addr host_address{};
-	in_addr target_address{};
-
-	if (inet_pton(AF_INET, forward.host_address.c_str(), &host_address) != 1)
-		return -EINVAL;
-	if (inet_pton(AF_INET, forward.guest_address.c_str(), &target_address) != 1)
-		return -EINVAL;
-#if UML_SLIRP_TESTING
-	if (worker_.joinable())
-		forwards_installed_while_running_for_testing_.fetch_add(
-			1, std::memory_order_relaxed);
-#endif
-	if (slirp_add_hostfwd(slirp_.get(), forward.udp ? 1 : 0, host_address,
-			      forward.host_port, target_address,
-			      forward.guest_port) != 0)
-		return errno == 0 ? -EADDRINUSE : -errno;
-	return 0;
-}
-
 int SlirpProvider::add_forward(const HostForward &forward)
 {
 	std::lock_guard lock{start_mutex_};
+	std::lock_guard forward_lock{forward_mutex_};
 	if (forward.host_port == 0 || forward.guest_port == 0)
 		return -EINVAL;
 	/* A running worker walks the instance's socket lists without a lock, so
 	 * a forward joins only the next instance open() creates. */
 	if (started_.load(std::memory_order_acquire))
 		return -EBUSY;
+	if (forward.udp && std::ranges::any_of(forwards_, [&](const auto &saved) {
+		    return saved.udp && saved.guest_port == forward.guest_port;
+	    })) {
+		std::fprintf(stderr, "Darwin user network: duplicate UDP guest port (errno %d)\n",
+			EADDRINUSE);
+		return -EADDRINUSE;
+	}
 	forwards_.push_back(forward);
 	return 0;
 }
@@ -388,6 +382,7 @@ void SlirpProvider::stop() noexcept
 	 * that mutex is released; cleanup takes the same mutexes below. */
 	started_.store(false, std::memory_order_release);
 	stopping_.store(true, std::memory_order_release);
+	finish_forward_requests();
 	worker_.request_stop();
 #if UML_SLIRP_TESTING
 	{
@@ -434,6 +429,8 @@ void SlirpProvider::stop() noexcept
 		drain_pipe(wake_pipe_[0]);
 	}
 	slirp_.reset();
+	listeners_.clear();
+	flow_owners_.fill({});
 	timers_.clear();
 	address_reset_hold_.clear();
 }
@@ -721,9 +718,6 @@ extern "C" int uml_slirp_net_open(
 {
 	if (context == nullptr || mac == nullptr || mtu == nullptr)
 		return -EINVAL;
-	if (const auto *disabled = std::getenv("UML_DISABLE_NETWORK");
-	    disabled != nullptr && disabled[0] != '\0' && disabled[0] != '0')
-		return -ENETDOWN;
 	try {
 		return static_cast<uml::network::SlirpProvider *>(context)->open(
 			std::span<unsigned char, 6>{mac, 6}, *mtu);
@@ -796,6 +790,79 @@ extern "C" int uml_slirp_net_add_forward(
 	} catch (...) {
 		return -EIO;
 	}
+}
+
+extern "C" int uml_slirp_net_change_port_forward(void *context,
+	const uml_port_forward *before, const uml_port_forward *after,
+	uml_port_forward_state *detail)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	try {
+		return static_cast<uml::network::SlirpProvider *>(context)
+			->change_port_forward(before, after, detail);
+	} catch (...) {
+		return -EIO;
+	}
+}
+
+extern "C" int uml_slirp_net_enable_port_forwards(void *context, int enabled)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	try {
+		return static_cast<uml::network::SlirpProvider *>(context)
+			->enable_port_forwards(enabled != 0);
+	} catch (...) {
+		return -EIO;
+	}
+}
+
+extern "C" int uml_slirp_net_set_port_forward_gate(void *context, int open,
+	int keep_connections)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	return static_cast<uml::network::SlirpProvider *>(context)
+		->set_port_forward_gate(open != 0, keep_connections != 0);
+}
+
+extern "C" uint64_t uml_slirp_net_begin_port_forward_gate(void *context, int open,
+	int keep_connections)
+{
+	if (context == nullptr)
+		return 0;
+	return static_cast<uml::network::SlirpProvider *>(context)
+		->begin_port_forward_gate(open != 0, keep_connections != 0);
+}
+
+extern "C" int uml_slirp_net_wait_port_forward_gate(void *context, uint64_t revision)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	return static_cast<uml::network::SlirpProvider *>(context)
+		->wait_port_forward_gate(revision);
+}
+
+extern "C" int uml_slirp_net_check_port_forwards(void *context)
+{
+	if (context == nullptr)
+		return -EINVAL;
+	try {
+		return static_cast<uml::network::SlirpProvider *>(context)
+			->check_port_forwards();
+	} catch (...) {
+		return -EIO;
+	}
+}
+
+extern "C" int uml_slirp_net_port_forward_states(void *context,
+	uml_port_forward_state *states, size_t capacity, int *master_enabled)
+{
+	if (context == nullptr || (states == nullptr && capacity != 0))
+		return -EINVAL;
+	return static_cast<uml::network::SlirpProvider *>(context)
+		->port_forward_states({states, capacity}, master_enabled);
 }
 
 extern "C" int uml_slirp_net_read_counters(

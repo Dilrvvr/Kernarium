@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pinned_source
+
 # pinned_source puts the contract checks on sys.path.
 from contract_checks import parse_assignments  # noqa: E402
 
@@ -109,7 +110,7 @@ TOOL_FIELDS = {"tools", "tool_files"}
 NAME_LINE = re.compile(r'^(\s*)name:\s*"([^"]+)"(,?)\s*$')
 LIST_OPEN = re.compile(r"^\s*([a-z_0-9]+):\s*\[\s*$")
 LIST_CLOSE = re.compile(r"^\s*\],?\s*$")
-INLINE_LIST = re.compile(r'^(\s*)([a-z_0-9]+):\s*\[(.*)\](,?)\s*$')
+INLINE_LIST = re.compile(r"^(\s*)([a-z_0-9]+):\s*\[(.*)\](,?)\s*$")
 QUOTED = re.compile(r'"([^"]*)"')
 BLOCK_END = re.compile(r"^\}\s*$")
 COMPAT = "venus_kernarium_compat_args"
@@ -134,11 +135,7 @@ BLOCK_TYPE = re.compile(r"^([a-z_0-9]+)\s*\{\s*$")
 
 
 def checkout_files(root: Path, name: str) -> list[Path]:
-    return [
-        path
-        for path in sorted(root.rglob(name))
-        if ".git" not in path.parts
-    ]
+    return [path for path in sorted(root.rglob(name)) if ".git" not in path.parts]
 
 
 def bp_files(root: Path) -> list[Path]:
@@ -192,26 +189,22 @@ def rewrite_block(
             continue
         if field in REF_FIELDS:
             line = QUOTED.sub(
-                lambda m: f'"{PREFIX}{m.group(1)}"'
-                if m.group(1) in names
-                else m.group(0),
+                lambda m: f'"{PREFIX}{m.group(1)}"' if m.group(1) in names else m.group(0),
                 line,
             )
         else:
             inline = INLINE_LIST.match(line)
             if inline is not None and inline.group(2) in REF_FIELDS:
                 body = QUOTED.sub(
-                    lambda m: f'"{PREFIX}{m.group(1)}"'
-                    if m.group(1) in names
-                    else m.group(0),
+                    lambda m: f'"{PREFIX}{m.group(1)}"' if m.group(1) in names else m.group(0),
                     inline.group(3),
                 )
                 line = f"{inline.group(1)}{inline.group(2)}: [{body}]{inline.group(4)}"
         line = colon.sub(lambda m: ":" + PREFIX + m.group(1), line)
         line = label.sub(
-            lambda m: f"$({m.group(1)} {PREFIX}{m.group(2)})"
-            if m.group(2) in tools
-            else m.group(0),
+            lambda m: (
+                f"$({m.group(1)} {PREFIX}{m.group(2)})" if m.group(2) in tools else m.group(0)
+            ),
             line,
         )
         out.append(line)
@@ -388,8 +381,10 @@ def repair_python(root: Path, blueprints: list[Blueprint], license: str) -> int:
             for entry in list_items(block, "srcs"):
                 if entry.startswith(":"):
                     group = groups.get(entry[1:])
-                    if kind != "python_binary_host" or group is None or all(
-                        source.endswith(".py") for source in group[1]
+                    if (
+                        kind != "python_binary_host"
+                        or group is None
+                        or all(source.endswith(".py") for source in group[1])
                     ):
                         srcs.append(entry)
                         continue
@@ -438,13 +433,15 @@ def repair_python(root: Path, blueprints: list[Blueprint], license: str) -> int:
         name = python_library_name(root, directory)
         if any(block_name(block) == name for block in bp.blocks):
             continue
-        bp.blocks.append([
-            "",
-            "python_library_host {",
-            f'    name: "{name}",',
-            '    srcs: ["*.py"],',
-            "}",
-        ])
+        bp.blocks.append(
+            [
+                "",
+                "python_library_host {",
+                f'    name: "{name}",',
+                '    srcs: ["*.py"],',
+                "}",
+            ]
+        )
     return repaired
 
 
@@ -462,23 +459,23 @@ def repair_needed(blueprints: list[Blueprint]) -> int:
             if name is None:
                 continue
             enabled = not any(line.strip() == "enabled: false," for line in block)
-            refs = set(QUOTED.findall("\n".join(
-                line for line in block if NAME_LINE.match(line) is None
-            )))
+            refs = set(
+                QUOTED.findall("\n".join(line for line in block if NAME_LINE.match(line) is None))
+            )
             modules[name] = (bp, index, enabled, refs)
     repaired = 0
     for name, (bp, index, enabled, _refs) in modules.items():
         if enabled:
             continue
         users = {
-            other for other, module in modules.items()
+            other
+            for other, module in modules.items()
             if other != name and module[2] and name in module[3]
         }
         if not users:
             continue
         drop = {name} | {
-            other for other, module in modules.items()
-            if other != name and name in module[3]
+            other for other, module in modules.items() if other != name and name in module[3]
         }
         block = []
         for line in bp.blocks[index]:
@@ -507,9 +504,7 @@ def repair_nativebase(blueprints: list[Blueprint]) -> int:
             headers = list_items(block, "header_libs")
             if "libnativebase_headers" in headers:
                 continue
-            bp.blocks[index] = set_list(
-                block, "header_libs", headers + ["libnativebase_headers"]
-            )
+            bp.blocks[index] = set_list(block, "header_libs", headers + ["libnativebase_headers"])
             repaired += 1
     return repaired
 
@@ -694,8 +689,7 @@ def warning_exceptions(table: dict[str, object]) -> list[dict[str, object]]:
     for entry in entries:
         if not isinstance(entry.get("module"), str) or not entry.get("reason"):
             raise SystemExit(
-                "generate-mesa-venus-port.py: a warning exception needs a module "
-                "and a reason"
+                "generate-mesa-venus-port.py: a warning exception needs a module and a reason"
             )
         flags = [field for field in FLAG_FIELDS if field in entry]
         if not flags or set(entry) - {"module", "reason", *FLAG_FIELDS}:
@@ -779,30 +773,71 @@ SELECT_GROUP = {
     "genrule": "genrule",
 }
 SOONG_CONFIGURABLE = {
-    "cc": frozenset({
-        "cflags", "cppflags", "device_first_generated_headers", "exclude_srcs",
-        "export_cflags", "export_header_lib_headers", "export_include_dirs",
-        "generated_headers", "header_libs", "include_dirs", "ldflags",
-        "local_include_dirs", "min_sdk_version", "shared_libs", "srcs",
-        "static_libs", "whole_static_libs",
-    }),
-    "genrule": frozenset({
-        "cmd", "common_os_srcs", "device_common_srcs", "device_first_srcs",
-        "host_first_srcs", "host_second_srcs", "srcs",
-    }),
+    "cc": frozenset(
+        {
+            "cflags",
+            "cppflags",
+            "device_first_generated_headers",
+            "exclude_srcs",
+            "export_cflags",
+            "export_header_lib_headers",
+            "export_include_dirs",
+            "generated_headers",
+            "header_libs",
+            "include_dirs",
+            "ldflags",
+            "local_include_dirs",
+            "min_sdk_version",
+            "shared_libs",
+            "srcs",
+            "static_libs",
+            "whole_static_libs",
+        }
+    ),
+    "genrule": frozenset(
+        {
+            "cmd",
+            "common_os_srcs",
+            "device_common_srcs",
+            "device_first_srcs",
+            "host_first_srcs",
+            "host_second_srcs",
+            "srcs",
+        }
+    ),
 }
 SOONG_ARCH_VARIANT = {
-    "cc": frozenset({
-        "allow_undefined_symbols", "asflags", "clang", "clang_asflags",
-        "clang_cflags", "conlyflags", "exclude_generated_sources",
-        "exclude_runtime_libs", "export_generated_headers",
-        "export_shared_lib_headers", "export_static_lib_headers",
-        "export_system_include_dirs", "generated_sources", "group_static_libs",
-        "host_ldlibs", "ignore_max_page_size", "installable", "instruction_set",
-        "no_crt_pad_segment", "no_libcrt", "nocrt", "optimize_for_size", "rtti",
-        "runtime_libs", "system_shared_libs", "tidy_disabled_srcs",
-        "tidy_timeout_srcs",
-    }),
+    "cc": frozenset(
+        {
+            "allow_undefined_symbols",
+            "asflags",
+            "clang",
+            "clang_asflags",
+            "clang_cflags",
+            "conlyflags",
+            "exclude_generated_sources",
+            "exclude_runtime_libs",
+            "export_generated_headers",
+            "export_shared_lib_headers",
+            "export_static_lib_headers",
+            "export_system_include_dirs",
+            "generated_sources",
+            "group_static_libs",
+            "host_ldlibs",
+            "ignore_max_page_size",
+            "installable",
+            "instruction_set",
+            "no_crt_pad_segment",
+            "no_libcrt",
+            "nocrt",
+            "optimize_for_size",
+            "rtti",
+            "runtime_libs",
+            "system_shared_libs",
+            "tidy_disabled_srcs",
+            "tidy_timeout_srcs",
+        }
+    ),
     "genrule": frozenset({"exclude_srcs", "out"}),
 }
 SELECT_CLOSE = "    ] + select(arch(), {"
@@ -876,7 +911,7 @@ def take_arch(block: list[str]) -> tuple[list[str], dict[str, dict[str, list[str
     arches: dict[str, dict[str, list[str]]] = {}
     arch: str | None = None
     field: str | None = None
-    for line in block[start + 1:end]:
+    for line in block[start + 1 : end]:
         if (m := re.match(r"^        ([a-z0-9_]+): \{$", line)) is not None:
             arch = m.group(1)
             arches.setdefault(arch, {})
@@ -894,7 +929,7 @@ def take_arch(block: list[str]) -> tuple[list[str], dict[str, dict[str, list[str
                 f"generate-mesa-venus-port.py: {block_name(block)} has an arch block "
                 f"this tool cannot read: {line.strip()}"
             )
-    return block[:start] + block[end + 1:], arches
+    return block[:start] + block[end + 1 :], arches
 
 
 def add_arch(block: list[str], moved: dict[str, dict[str, list[str]]]) -> list[str]:
@@ -941,11 +976,13 @@ def lift_arch_selects(blueprints: list[Blueprint], port: Port) -> int:
                     if items:
                         moved.setdefault(arch, {})[choice.field] = items
                 start = choice.first
-                if (m := TOP_LIST.match(lines[start - 1])) is not None and m.group(1) == choice.field:
+                if (m := TOP_LIST.match(lines[start - 1])) is not None and m.group(
+                    1
+                ) == choice.field:
                     start -= 1  # nothing precedes the select: drop the empty list too
-                    lines[start:choice.last + 1] = []
+                    lines[start : choice.last + 1] = []
                 else:
-                    lines[start:choice.last + 1] = ["    ],"]
+                    lines[start : choice.last + 1] = ["    ],"]
                 lifted += 1
             if moved:
                 lines = add_arch(lines, moved)
@@ -1040,12 +1077,15 @@ def split_consumer(
     out = list(block)
     for field in sorted({m.group(1) for line in block if (m := TOP_LIST.match(line))}):
         start = next(
-            i for i, line in enumerate(out)
+            i
+            for i, line in enumerate(out)
             if (m := TOP_LIST.match(line)) is not None and m.group(1) == field
         )
         end, plain = top_list_end(out, start)
         refs = [
-            item for line in out[start + 1:end] for item in QUOTED.findall(line)
+            item
+            for line in out[start + 1 : end]
+            for item in QUOTED.findall(line)
             if item.removeprefix(":") in renames
         ]
         if not plain:
@@ -1054,7 +1094,9 @@ def split_consumer(
                 if re.match(r"^    [a-z_0-9]+:", body[index]):
                     body = body[:index]
                     break
-            if any(item.removeprefix(":") in renames for line in body for item in QUOTED.findall(line)):
+            if any(
+                item.removeprefix(":") in renames for line in body for item in QUOTED.findall(line)
+            ):
                 raise SystemExit(
                     f"generate-mesa-venus-port.py: {block_name(block)} names an arch-specific "
                     f"generator inside a conditional {field}"
@@ -1104,7 +1146,8 @@ def split_arch_genrules(
     for platform in others:
         shared &= set(variants[platform])
     differing = sorted(
-        key for key in shared
+        key
+        for key in shared
         if len({tuple(variants[platform][key]) for platform in port.host_platforms}) > 1
     )
     files = {bp.path.relative_to(root).as_posix(): bp for bp in blueprints}
@@ -1118,7 +1161,9 @@ def split_arch_genrules(
         for platform in others:
             arch = port.platform_arch[platform]
             arch_names[arch] = f"{name}_{arch}"
-            group.append(retarget(trimmed(variants[platform][(path, name)]), name, arch_names[arch]))
+            group.append(
+                retarget(trimmed(variants[platform][(path, name)]), name, arch_names[arch])
+            )
         renames[name] = arch_names
         # A block is one module; it carries the blank lines that follow it.
         copies = [block + [""] for block in group]
@@ -1130,7 +1175,7 @@ def split_arch_genrules(
         else:
             blanks = len(bp.blocks[index]) - len(trimmed(bp.blocks[index]))
             copies[-1] = copies[-1][:-1] + [""] * blanks
-            bp.blocks[index:index + 1] = copies
+            bp.blocks[index : index + 1] = copies
     if not renames:
         return 0
     for bp in blueprints:
@@ -1146,6 +1191,9 @@ def split_arch_genrules(
 
 PROTOCOL_DIRECTORY = "src/virtio/venus-protocol"
 PROTOCOL_HEADERS = "vn_protocol_driver*.h"
+# The Venus driver's own directory: it marks a Mesa checkout, so the codec
+# directory is only ever created inside one.
+MESA_CHECKOUT_MARKER = "src/virtio/vulkan"
 
 
 def pinned_checkout(path: Path, label: str, tree: str) -> Path:
@@ -1171,10 +1219,17 @@ def pinned_checkout(path: Path, label: str, tree: str) -> Path:
 def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> None:
     """Write, or with --check compare, the port's Venus protocol codec."""
     target = args.checkout / PROTOCOL_DIRECTORY
-    if target.is_symlink() or not target.is_dir():
+    # Mesa 26.3 dropped its own copy of the codec, so a clean base lacks the
+    # directory and the first generation creates that one directory, inside a
+    # checkout that already has the Venus driver's.
+    marker = args.checkout / MESA_CHECKOUT_MARKER
+    if marker.is_symlink() or not marker.is_dir():
         raise SystemExit(
-            f"generate-mesa-venus-port.py: the checkout has no {PROTOCOL_DIRECTORY}"
+            f"generate-mesa-venus-port.py: {MESA_CHECKOUT_MARKER} is not a directory "
+            f"of the Mesa checkout {args.checkout}"
         )
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise SystemExit(f"generate-mesa-venus-port.py: {PROTOCOL_DIRECTORY} is not a directory")
     for key in ("MESA_VENUS_PROTOCOL_TREE", "MESA_VENUS_VULKAN_HEADERS_TREE"):
         if key not in metadata:
             raise SystemExit(f"generate-mesa-venus-port.py: the metadata lacks {key}")
@@ -1216,8 +1271,7 @@ def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> Non
             )
         if git(protocol, "status", "--porcelain", "--untracked-files=all"):
             raise SystemExit(
-                "generate-mesa-venus-port.py: the venus-protocol generator wrote into "
-                "its source"
+                "generate-mesa-venus-port.py: the venus-protocol generator wrote into its source"
             )
         generated = {path.name: path.read_bytes() for path in output.glob(PROTOCOL_HEADERS)}
         main_header = generated.get("vn_protocol_driver.h", b"")
@@ -1229,7 +1283,8 @@ def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> Non
         existing = {path.name: path for path in target.glob(PROTOCOL_HEADERS)}
         stale = sorted(existing.keys() - generated.keys())
         changed = sorted(
-            name for name, payload in generated.items()
+            name
+            for name, payload in generated.items()
             if name not in existing or existing[name].read_bytes() != payload
         )
         if args.check:
@@ -1240,14 +1295,12 @@ def generate_protocol(args: argparse.Namespace, metadata: dict[str, str]) -> Non
                 )
             print(f"the {len(generated)} protocol headers match the pinned generation")
             return
+        target.mkdir(exist_ok=True)
         for name in stale:
             existing[name].unlink()
         for name in changed:
             (target / name).write_bytes(generated[name])
-    print(
-        f"wrote {len(generated)} protocol headers: {len(changed)} changed, "
-        f"{len(stale)} removed"
-    )
+    print(f"wrote {len(generated)} protocol headers: {len(changed)} changed, {len(stale)} removed")
 
 
 def generate_soong(args: argparse.Namespace, metadata: dict[str, str]) -> None:
@@ -1259,9 +1312,7 @@ def generate_soong(args: argparse.Namespace, metadata: dict[str, str]) -> None:
     if not args.platforms.is_file():
         raise SystemExit("generate-mesa-venus-port.py: the platform description is missing")
     if args.dependencies is None:
-        args.dependencies = (
-            args.android_root / "third_party/mesa-venus/soong-dependencies.toml"
-        )
+        args.dependencies = args.android_root / "third_party/mesa-venus/soong-dependencies.toml"
     if not args.dependencies.is_file():
         raise SystemExit("generate-mesa-venus-port.py: the dependency map is missing")
     port = Port(args.config, metadata.get("MESA_VENUS_HAL_MODULE", ""))
@@ -1273,7 +1324,9 @@ def generate_soong(args: argparse.Namespace, metadata: dict[str, str]) -> None:
     blueprints = load(args.checkout)
     lifted = lift_arch_selects(blueprints, port)
     if lifted:
-        print(f"moved {lifted} selects on properties Soong does not make configurable into arch blocks")
+        print(
+            f"moved {lifted} selects on properties Soong does not make configurable into arch blocks"
+        )
     if variants:
         split = split_arch_genrules(args.checkout, blueprints, variants, port)
         print(f"split {split} generators that differ between host platforms")
@@ -1290,9 +1343,7 @@ def generate_soong(args: argparse.Namespace, metadata: dict[str, str]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate the Kernarium Mesa port")
     steps = parser.add_subparsers(dest="step", required=True)
-    protocol = steps.add_parser(
-        "protocol", help="write the paired Venus protocol codec"
-    )
+    protocol = steps.add_parser("protocol", help="write the paired Venus protocol codec")
     protocol.add_argument(
         "--protocol-source",
         type=Path,
@@ -1357,11 +1408,7 @@ def block_refs(block: list[str]) -> set[str]:
     `$(location name)` in a genrule command. Any other string that happens to
     equal a module name only keeps that module."""
     text = "\n".join(line for line in block if NAME_LINE.match(line) is None)
-    return (
-        set(QUOTED.findall(text))
-        | set(LABEL.findall(text))
-        | set(LOCATION.findall(text))
-    )
+    return set(QUOTED.findall(text)) | set(LABEL.findall(text)) | set(LOCATION.findall(text))
 
 
 def prune(blueprints: list[Blueprint], keep: set[str]) -> list[Blueprint]:
@@ -1397,8 +1444,7 @@ def prune(blueprints: list[Blueprint], keep: set[str]) -> list[Blueprint]:
     removed = 0
     for bp in blueprints:
         bp.blocks = [
-            block for block in bp.blocks
-            if (name := block_name(block)) is None or name in reached
+            block for block in bp.blocks if (name := block_name(block)) is None or name in reached
         ]
         if any(block_name(block) is not None for block in bp.blocks):
             # A block carries the blank lines that follow it.
@@ -1419,7 +1465,9 @@ def compat_block(wide_offset_arches: list[str]) -> list[str]:
     """The defaults every compiled module uses: the AOSP-strictness flags, and
     Meson's large-file define for each arch that needs it."""
     flags = "".join(f'        "{flag}",\n' for flag in COMPAT_FLAGS)
-    arch = "\n".join(arch_block({a: {"cflags": [LARGE_FILE_FLAG]} for a in sorted(wide_offset_arches)}))
+    arch = "\n".join(
+        arch_block({a: {"cflags": [LARGE_FILE_FLAG]} for a in sorted(wide_offset_arches)})
+    )
     text = COMPAT_BLOCK % (COMPAT, flags, flags, arch + "\n" if wide_offset_arches else "")
     return text.split("\n")[:-1]
 
@@ -1440,8 +1488,7 @@ def scope(
     already = {name for name in names if name.startswith(PREFIX)}
     if already:
         raise SystemExit(
-            f"generate-mesa-venus-port.py: module names are already scoped: "
-            f"{sorted(already)[:3]}"
+            f"generate-mesa-venus-port.py: module names are already scoped: {sorted(already)[:3]}"
         )
     alternation = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
     colon = re.compile(r":(" + alternation + r")(?![A-Za-z0-9_.])")

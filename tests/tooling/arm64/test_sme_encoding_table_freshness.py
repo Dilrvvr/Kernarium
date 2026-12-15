@@ -38,8 +38,7 @@ def main() -> int:
         )
         if output.read_bytes() != TABLE.read_bytes():
             print(
-                f"{TABLE.name} differs from a regeneration; rerun "
-                "generate_sme_encoding_table.py",
+                f"{TABLE.name} differs from a regeneration; rerun generate_sme_encoding_table.py",
                 file=sys.stderr,
             )
             return 1

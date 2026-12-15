@@ -12,6 +12,7 @@ probe's exclusives check alone.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -39,14 +40,20 @@ def main() -> int:
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--elf", required=True, type=pathlib.Path)
     parser.add_argument("--elf-4k", required=True, type=pathlib.Path)
-    parser.add_argument("--aarch64-helper", required=True, type=pathlib.Path,
-                        help="aarch64_dirty.s")
-    parser.add_argument("--only", choices=("exclusives",),
-                        help="run the probe's exclusives check alone")
+    parser.add_argument(
+        "--aarch64-helper", required=True, type=pathlib.Path, help="aarch64_dirty.s"
+    )
+    parser.add_argument(
+        "--only", choices=("exclusives",), help="run the probe's exclusives check alone"
+    )
     parser.add_argument("--ncpus", type=int, default=2)
-    parser.add_argument("--probe-timeout", type=int, metavar="SECONDS",
-                        help="the probe's whole run; default 300 on the JIT "
-                        "engine and 900 on the slower gadget engine")
+    parser.add_argument(
+        "--probe-timeout",
+        type=int,
+        metavar="SECONDS",
+        help="the probe's whole run; default 300 on the JIT "
+        "engine and 900 on the slower gadget engine",
+    )
     arguments = parser.parse_args()
     if arguments.probe_timeout is None:
         arguments.probe_timeout = 300 if arguments.engine == "jit" else 900
@@ -77,9 +84,7 @@ def main() -> int:
         )
         print(result.output.strip())
         if result.return_code != 0:
-            raise RuntimeError(
-                f"the AArch32 probe reported {result.return_code} failure(s)"
-            )
+            raise RuntimeError(f"the AArch32 probe reported {result.return_code} failure(s)")
         guest.check_command("echo alive", 20)
         return 0
 

@@ -91,11 +91,17 @@ void SlirpProvider::process_transmit_queue() noexcept
 		processed_transmits_for_testing_.fetch_add(
 			1, std::memory_order_release);
 #endif
+#if UML_SLIRP_TESTING
+		if (!guest_loopback_for_testing_ && answer_locally({frame.data(), length}))
+#else
 		if (answer_locally({frame.data(), length}))
+#endif
 			continue;
 		observer_.from_guest(
 			{reinterpret_cast<const std::uint8_t *>(frame.data()),
 			 length});
+		std::lock_guard forward_lock{forward_mutex_};
+		reconcile_forward_revocations();
 		slirp_input(slirp_.get(),
 			reinterpret_cast<const std::uint8_t *>(frame.data()),
 			static_cast<int>(length));

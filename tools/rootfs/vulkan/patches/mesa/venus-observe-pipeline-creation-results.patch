@@ -1,20 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 28 Aug 2026 08:02:38 -0400
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: observe pipeline creation results
 
-Pipeline creation on the primary ring was asynchronous, which reports VK_SUCCESS before the renderer has run the command. Native backends can reject a pipeline for reasons other than allocation failure; retaining a guest handle for an object the renderer never created makes the command stream fatal on first use. Always use the synchronous call so the application receives the real result and failed handles are released locally. This costs one round trip per pipeline-creation call.
+Pipeline creation on the primary ring was asynchronous, which reports
+VK_SUCCESS before the renderer has run the command. Native backends can
+reject a pipeline for reasons other than allocation failure; retaining a
+guest handle for an object the renderer never created makes the command
+stream fatal on first use. Always use the synchronous call so the
+application receives the real result and failed handles are released
+locally. This costs one round trip per pipeline-creation call.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Keep the upstream feedback helper signature while observing all pipeline
+creation results synchronously.
 ---
  src/virtio/vulkan/vn_pipeline.c | 96 ++++++++++++---------------------
  1 file changed, 34 insertions(+), 62 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_pipeline.c b/src/virtio/vulkan/vn_pipeline.c
-index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e212f3b8b2 100644
+index d36a9b43ffc653fe09bb4b80ff2d0a563f53c857..a95a30108c80a581fafa92703a4b3417545a7e7e 100644
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c
-@@ -639,10 +639,6 @@ vn_destroy_failed_pipeline_handles(struct vn_device *dev,
+@@ -640,10 +640,6 @@ vn_destroy_failed_pipeline_handles(struct vn_device *dev,
                                          alloc, true);
  }
  
@@ -25,7 +32,7 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
  static struct vn_graphics_pipeline_fix_tmp *
  vn_graphics_pipeline_fix_tmp_alloc(const VkAllocationCallbacks *alloc,
                                     uint32_t info_count,
-@@ -1682,7 +1678,6 @@ vn_CreateGraphicsPipelines(VkDevice device,
+@@ -1683,7 +1679,6 @@ vn_CreateGraphicsPipelines(VkDevice device,
     struct vn_device *dev = vn_device_from_handle(device);
     const VkAllocationCallbacks *alloc =
        pAllocator ? pAllocator : &dev->base.vk.alloc;
@@ -33,7 +40,7 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
     VkResult result;
  
     /* silence -Wmaybe-uninitialized false alarm on release build with gcc */
-@@ -1704,8 +1699,6 @@ vn_CreateGraphicsPipelines(VkDevice device,
+@@ -1705,8 +1700,6 @@ vn_CreateGraphicsPipelines(VkDevice device,
  
        const VkPipelineCreateFlags2 flags2 = vn_pipeline_create_flags2(
           pCreateInfos[i].pNext, pCreateInfos[i].flags);
@@ -99,10 +106,10 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
 -          VN_PIPELINE_CREATE_SYNC_MASK)
 -         want_sync = true;
 -
-       vn_invalidate_pipeline_creation_feedback(
-          (const VkBaseInStructure *)pCreateInfos[i].pNext);
+       vn_invalidate_pipeline_creation_feedback(pCreateInfos[i].pNext);
     }
-@@ -1808,19 +1794,15 @@ vn_CreateComputePipelines(VkDevice device,
+ 
+@@ -1807,19 +1793,15 @@ vn_CreateComputePipelines(VkDevice device,
        return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
     }
  
@@ -131,7 +138,7 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
  
     return vn_result(dev->instance, result);
  }
-@@ -1861,7 +1843,6 @@ vn_CreateRayTracingPipelinesKHR(
+@@ -1860,7 +1842,6 @@ vn_CreateRayTracingPipelinesKHR(
     struct vn_device *dev = vn_device_from_handle(device);
     const VkAllocationCallbacks *alloc =
        pAllocator ? pAllocator : &dev->base.vk.alloc;
@@ -139,7 +146,7 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
     VkResult result = VK_SUCCESS;
  
     memset(pPipelines, 0, sizeof(*pPipelines) * createInfoCount);
-@@ -1879,11 +1860,6 @@ vn_CreateRayTracingPipelinesKHR(
+@@ -1878,11 +1859,6 @@ vn_CreateRayTracingPipelinesKHR(
           pipeline->layout = vn_pipeline_layout_ref(dev, layout);
        }
  
@@ -148,10 +155,10 @@ index 0b2dfa12821bdbf963819944c2668d593d1824eb..ded98f36d07d1c1d5c2d58e4008175e2
 -          VN_PIPELINE_CREATE_SYNC_MASK)
 -         want_sync = true;
 -
-       vn_invalidate_pipeline_creation_feedback(
-          (const VkBaseInStructure *)pCreateInfos[i].pNext);
+       vn_invalidate_pipeline_creation_feedback(pCreateInfos[i].pNext);
     }
-@@ -1898,19 +1874,15 @@ vn_CreateRayTracingPipelinesKHR(
+ 
+@@ -1896,19 +1872,15 @@ vn_CreateRayTracingPipelinesKHR(
     /* The VUID-VkRayTracingPipelineCreateInfoKHR-* set of VUs have well
      * validated the create info here. Nothing needs to be done.
      */

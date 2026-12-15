@@ -12,8 +12,7 @@
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-fail()
-{
+fail() {
 	echo "UML_SESSION_ERROR:$*"
 	exit 1
 }
@@ -31,7 +30,7 @@ parameters=/etc/uml-session.env
 if [ -f "$parameters" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-		''|'#'*) continue ;;
+		'' | '#'*) continue ;;
 		*=*) ;;
 		*) fail "malformed $parameters line: $line" ;;
 		esac
@@ -47,7 +46,7 @@ if [ -f "$parameters" ]; then
 		UML_SESSION_CGROUP) cgroup=$value ;;
 		*) fail "unknown $parameters parameter: ${line%%=*}" ;;
 		esac
-	done < "$parameters"
+	done <"$parameters"
 fi
 workload=0
 case "$entry" in
@@ -67,22 +66,22 @@ systemd)
 	;;
 *) fail "unsupported entry: $entry" ;;
 esac
-case "$resolver" in image|user-network) ;; *) fail "unsupported resolver: $resolver" ;; esac
-case "$container_state" in image|tmpfs) ;; *) fail "unsupported container state: $container_state" ;; esac
-case "$runtime_mounts" in 0|1) ;; *) fail "UML_SESSION_RUNTIME_MOUNTS must be 0 or 1" ;; esac
-case "$network" in image|user-network) ;; *) fail "unsupported network: $network" ;; esac
-case "$workspace" in tmpfs|ext2) ;; *) fail "unsupported workspace: $workspace" ;; esac
-case "$swap" in ''|/dev/*) ;; *) fail "UML_SESSION_SWAP must name a device" ;; esac
+case "$resolver" in image | user-network) ;; *) fail "unsupported resolver: $resolver" ;; esac
+case "$container_state" in image | tmpfs) ;; *) fail "unsupported container state: $container_state" ;; esac
+case "$runtime_mounts" in 0 | 1) ;; *) fail "UML_SESSION_RUNTIME_MOUNTS must be 0 or 1" ;; esac
+case "$network" in image | user-network) ;; *) fail "unsupported network: $network" ;; esac
+case "$workspace" in tmpfs | ext2) ;; *) fail "unsupported workspace: $workspace" ;; esac
+case "$swap" in '' | /dev/*) ;; *) fail "UML_SESSION_SWAP must name a device" ;; esac
 case "$cgroup" in
-''|v2-nsdelegate) ;;
-v1:*[!a-z0-9_,]*|v1:) fail "unsupported cgroup v1 controller: ${cgroup#v1:}" ;;
+'' | v2-nsdelegate) ;;
+v1:*[!a-z0-9_,]* | v1:) fail "unsupported cgroup v1 controller: ${cgroup#v1:}" ;;
 v1:*) ;;
 *) fail "unsupported cgroup: $cgroup" ;;
 esac
 if [ "$workload" = 0 ] && [ "$entry" != /bin/sh ]; then
 	# systemd mounts these itself and owns the network and the workspace.
-	[ "$runtime_mounts" = 0 ] && [ "$network" = image ] && \
-		[ "$workspace" = tmpfs ] && [ -z "$swap$cgroup" ] || \
+	[ "$runtime_mounts" = 0 ] && [ "$network" = image ] &&
+		[ "$workspace" = tmpfs ] && [ -z "$swap$cgroup" ] ||
 		fail "runtime mounts, network, workspace, swap and cgroups need a shell or workload entry"
 fi
 
@@ -94,15 +93,15 @@ if [ "$resolver" = user-network ]; then
 		'nameserver 1.1.1.1' \
 		'nameserver 8.8.8.8' \
 		'nameserver 10.0.2.3' \
-		'options timeout:1 attempts:3 rotate' > /etc/resolv.conf || \
+		'options timeout:1 attempts:3 rotate' >/etc/resolv.conf ||
 		fail "cannot write the resolver configuration"
 fi
 
 # Container images and layers stay out of the overlay's upper layer.
 if [ "$container_state" = tmpfs ]; then
 	for directory in /var/lib/docker /var/lib/containerd; do
-		mkdir -p "$directory" && \
-			mount -t tmpfs -o mode=0711,nosuid,nodev tmpfs "$directory" || \
+		mkdir -p "$directory" &&
+			mount -t tmpfs -o mode=0711,nosuid,nodev tmpfs "$directory" ||
 			fail "cannot mount $directory"
 	done
 fi
@@ -111,12 +110,12 @@ fi
 # ptys, security modules' files and shared mount propagation, which
 # unshare(1) relies on.
 if [ "$runtime_mounts" = 1 ]; then
-	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run && \
-		mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp && \
-		mkdir -p /dev/shm /dev/pts && \
-		mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm && \
-		mount -t devpts -o gid=5,mode=620,ptmxmode=000 devpts /dev/pts && \
-		mount -t securityfs securityfs /sys/kernel/security && \
+	mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run &&
+		mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp &&
+		mkdir -p /dev/shm /dev/pts &&
+		mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm &&
+		mount -t devpts -o gid=5,mode=620,ptmxmode=000 devpts /dev/pts &&
+		mount -t securityfs securityfs /sys/kernel/security &&
 		mount --make-rshared / || fail "cannot mount the runtime filesystems"
 fi
 
@@ -124,9 +123,9 @@ fi
 if [ "$network" = user-network ]; then
 	ip link set lo up || fail "cannot bring up lo"
 	if ip link show eth0 >/dev/null 2>&1; then
-		ip link set eth0 up && \
-			ip addr add 10.0.2.15/24 dev eth0 && \
-			ip route add default via 10.0.2.2 || \
+		ip link set eth0 up &&
+			ip addr add 10.0.2.15/24 dev eth0 &&
+			ip route add default via 10.0.2.2 ||
 			fail "cannot configure eth0"
 	fi
 fi
@@ -134,15 +133,15 @@ fi
 # LTP's disposable ext2 workspace, backed by memory like the tmpfs default.
 if [ "$workspace" = ext2 ]; then
 	image=/run/uml-ltp-workspace.ext2
-	dd if=/dev/zero of="$image" bs=1M count=0 seek=512 2>/dev/null && \
-		loop=$(losetup -f) && losetup "$loop" "$image" || \
+	dd if=/dev/zero of="$image" bs=1M count=0 seek=512 2>/dev/null &&
+		loop=$(losetup -f) && losetup "$loop" "$image" ||
 		fail "cannot attach the ext2 workspace"
 	if command -v mkfs.ext2 >/dev/null 2>&1; then
 		mkfs.ext2 -q "$loop"
 	else
 		mke2fs -q -t ext2 "$loop"
 	fi || fail "cannot format the ext2 workspace"
-	mount -t ext2 -o noatime "$loop" /tmp && chmod 1777 /tmp || \
+	mount -t ext2 -o noatime "$loop" /tmp && chmod 1777 /tmp ||
 		fail "cannot mount the ext2 workspace"
 fi
 
@@ -152,16 +151,16 @@ fi
 
 case "$cgroup" in
 v2-nsdelegate)
-	mkdir -p /sys/fs/cgroup && \
-		mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup || \
+	mkdir -p /sys/fs/cgroup &&
+		mount -t cgroup2 -o nsdelegate cgroup2 /sys/fs/cgroup ||
 		fail "cannot mount the cgroup v2 hierarchy"
 	;;
 v1:*)
 	controller=${cgroup#v1:}
-	mount -t tmpfs -o mode=755 cgroup-root /sys/fs/cgroup && \
-		mkdir -p "/sys/fs/cgroup/$controller" && \
+	mount -t tmpfs -o mode=755 cgroup-root /sys/fs/cgroup &&
+		mkdir -p "/sys/fs/cgroup/$controller" &&
 		mount -t cgroup -o "$controller" "$controller" \
-			"/sys/fs/cgroup/$controller" || \
+			"/sys/fs/cgroup/$controller" ||
 		fail "cannot mount the cgroup v1 $controller hierarchy"
 	;;
 esac

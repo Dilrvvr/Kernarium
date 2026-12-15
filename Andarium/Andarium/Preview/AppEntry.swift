@@ -10,6 +10,8 @@ import UIKit
 /// directly with mock data, so a simulator driven only by `simctl` reaches
 /// every flow. The arguments are the keys `fromArguments()` reads.
 struct AppEntry {
+    func attachJitDisplay(to window: UIWindow) {}
+
     var screen: String
     /// Boot screens animate and continue into the session instead of holding.
     var play: Bool
@@ -38,6 +40,10 @@ struct AppEntry {
     /// Graphics memory in use, in MiB, held with `statsReadings`: a figure
     /// near the budget turns its bar orange.
     var statsVramMiB: Int?
+    /// The engine the mock run is on ("-runEngine jit" or "gadgets"): the
+    /// capsule and Settings' CPU row say so. Absent, no run has launched the
+    /// runtime and nothing is said, as on a build with no JIT.
+    var runEngine: String?
     /// The mock device: "iphone-18-pro-max", "ipad-mini-6" or "mac-64-gib"
     /// (a ruler of about a thousand positions); absent, the idiom's own mock.
     var device: String?
@@ -63,11 +69,16 @@ struct AppEntry {
     /// The model takes VoiceOver as running, which the Simulator never has,
     /// so a run shows the card that asks about Android's screen reader.
     var voiceOver: Bool
-    /// The mock guest's screen reader: "on", "missing" for a system without
-    /// one, "unreadable" for a guest whose answer never comes, "fails" for one
-    /// that refuses a change, "slow" for a change that takes long and
-    /// "transfer" for a file transfer that holds the channel; absent, the
-    /// system carries it and it is off.
+    /// The mock guest's screen reader: "on", "other" for another screen reader
+    /// than TalkBack turned on, "several" for such a reader among other
+    /// services, "recorded" for none on and another reader the guest's last,
+    /// "setup" for Android's setup wizard running with none on,
+    /// "booting" for Android that has not finished booting, "missing" for a
+    /// system without one, "unreadable" for a guest whose answer never comes,
+    /// "fails" for one that refuses a change, "slow" for a change that takes
+    /// long, "transfer" for a file transfer that holds the channel and
+    /// "doesNotStart" for "recorded" whose reader does not start when turned
+    /// on; absent, the system carries it and it is off.
     var talkBack: String?
     /// What the preview does of its own once the mock guest has been read:
     /// "change" turns the screen reader on from Settings' switch, "card" from
@@ -99,6 +110,33 @@ struct AppEntry {
     /// application's launch setting `ANDARIUM_BLUETOOTH_LE=on` does; absent, it
     /// is not offered, as in every shipped build, and Home has no Bluetooth row.
     var bluetoothLE = BluetoothLEAvailability.off
+    /// What Create is refused over ("-setUpRefusal incompleteStorage",
+    /// "unreadableFolder" or "firstReleaseDisk"), as a driver would report it
+    /// for a folder with files in it; absent, Create sets the mock guest up.
+    var setUpRefusal: SetUpRefusal?
+    /// The JIT decision a Start on Home reaches ("-jitStart no-debugger",
+    /// "failed", "other-settings", "preparing", "prepares" or "unsupported"):
+    /// the boot screen asks as a start by a person who turned JIT on does;
+    /// absent, the start plays its steps.
+    var jitStart: String?
+    /// Seconds after which Home's wait for StikDebug ends as a timeout
+    /// ("-jitWaitEnds 2"), on the screen that waits (`home-jit-waiting`).
+    var jitWaitEnds: Int?
+    /// An address the application would open elsewhere ("-recordOpenedAddress YES") is shown in an alert
+    /// that names it instead, so a test reads where a button goes without the network.
+    var recordOpenedAddress = false
+    /// The virtual machines Home shows ("-machines Work,Games"), the one in
+    /// use ("-machineInUse Work") and the one chosen for the next start
+    /// ("-machineNext Games"; "Default" names the ordinary one); absent, nothing
+    /// of them is drawn, as in a harness's launch.
+    var machines: String?
+    var machineInUse: String?
+    var machineNext: String?
+
+    /// The preview has no launch to read: the ordinary virtual machine's cache.
+    nonisolated static func hubLocation() -> AndroidAppsHub.Location {
+        AndroidAppsHub.Location(directory: AndroidAppsHub.defaultDirectory(), owner: nil)
+    }
 
     static func fromArguments() -> AppEntry {
         let defaults = UserDefaults.standard
@@ -113,6 +151,7 @@ struct AppEntry {
             systemCamera: defaults.bool(forKey: "systemCamera"),
             statsReadings: defaults.string(forKey: "statsReadings").flatMap { Int($0) },
             statsVramMiB: defaults.string(forKey: "statsVramMiB").flatMap { Int($0) },
+            runEngine: defaults.string(forKey: "runEngine"),
             device: defaults.string(forKey: "device"),
             entitlements: defaults.string(forKey: "entitlements"),
             memoryMiB: defaults.string(forKey: "memoryMiB").flatMap { Int($0) },
@@ -129,14 +168,21 @@ struct AppEntry {
             displayEdges: defaults.string(forKey: "displayEdges").flatMap { Int($0) },
             screenArea: defaults.string(forKey: "screenArea").flatMap(ScreenArea.init(rawValue:)),
             backgroundModes: BackgroundModeAvailability(launchValue: defaults.string(forKey: "backgroundModes")),
-            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE"))
+            bluetoothLE: BluetoothLEAvailability(launchValue: defaults.string(forKey: "bluetoothLE")),
+            setUpRefusal: defaults.string(forKey: "setUpRefusal").flatMap(Self.setUpRefusal(named:)),
+            jitStart: defaults.string(forKey: "jitStart"),
+            jitWaitEnds: defaults.string(forKey: "jitWaitEnds").flatMap { Int($0) },
+            recordOpenedAddress: defaults.bool(forKey: "recordOpenedAddress"),
+            machines: defaults.string(forKey: "machines"),
+            machineInUse: defaults.string(forKey: "machineInUse"),
+            machineNext: defaults.string(forKey: "machineNext")
         )
     }
 
     /// What the screens of the capability notice say the mock installation was
     /// signed without (`-entitlements` states another).
     private static let screenEntitlements: [String: String] = [
-        "home-entitlements": "iml", "welcome-entitlements": "iml",
+        "home-entitlements": "iml", "welcome-entitlements": "iml", "failed-no-room": "iml",
     ]
 
     /// The mock device a screen is about (`-device` states another): a Mac whose
@@ -150,7 +196,8 @@ struct AppEntry {
     /// Where Home scrolls to for a screen that shows a lower section.
     private static let scrollTargets: [String: String] = [
         "home-options": "erase", "home-erase": "erase", "erase": "erase",
-        "home-resolution": "resolution", "home-screen-area": "screen-area",
+        "home-display": "display", "home-display-120": "display", "home-display-120-on": "display",
+        "home-no-performance": "display",
         "home-capabilities": "capabilities", "home-mic-on": "capabilities", "home-mic-denied": "capabilities",
         "home-haptics-off": "capabilities",
         "home-mic-alert": "capabilities",
@@ -167,11 +214,12 @@ struct AppEntry {
         "home-bluetooth-restricted": "capabilities", "home-bluetooth-unavailable": "capabilities",
         "home-bluetooth-alert": "capabilities", "home-bluetooth-restricted-alert": "capabilities",
         "home-bluetooth-not-offered": "capabilities",
+        "home-clipboard": "capabilities", "home-clipboard-on": "capabilities",
         "home-backup": "backup",
         "home-jit-off": "performance", "home-jit-preparing": "performance", "home-jit-active": "performance",
         "home-jit-reopen": "performance", "home-jit-failed": "performance",
         "home-jit-turn-on": "performance", "home-jit-waiting": "performance", "home-jit-timeout": "performance",
-        "home-performance": "performance", "home-performance-on": "performance",
+        "home-performance": "performance",
         "home-background": "background", "home-background-pause": "background",
         "home-background-picture": "background",
         "home-background-mac": "background", "home-background-mac-picture": "background",
@@ -183,7 +231,7 @@ struct AppEntry {
         "settings-stats": "stats",
         "settings-side-keys": "sideKeys",
         "settings-feedback": "diagnostics",
-        "settings-text-message": "developer",
+        "settings-text-message": "developer", "settings-port-forwarding": "developer",
         "settings-adb": "developer", "settings-adb-no-address": "developer", "settings-adb-off": "developer",
         "settings-accessibility": "accessibility",
         "settings-performance": "stats", "settings-performance-menu": "stats", "settings-performance-off": "stats",
@@ -227,6 +275,15 @@ struct AppEntry {
         try? Tips.configure([.displayFrequency(.immediate)])
     }
 
+    private static func setUpRefusal(named name: String) -> SetUpRefusal? {
+        switch name {
+        case "incompleteStorage": .incompleteStorage
+        case "unreadableFolder": .unreadableFolder
+        case "firstReleaseDisk": .firstReleaseDisk
+        default: nil
+        }
+    }
+
     func makeModel() -> AppModel {
         CaptureState.begin(screen: screen)
         applyColorScheme()
@@ -245,7 +302,10 @@ struct AppEntry {
             createRequirementBytes: PreviewData.createRequirementBytes
         )
         applyDisplay(to: model)
+        MachinesPreview.apply(
+            machines: machines, inUse: machineInUse, next: machineNext, screen: screen, to: model)
         model.backgroundModes = backgroundModes
+        model.previewSetUpRefusal = setUpRefusal
         if let displayEdges { model.system.displayEdges = displayEdges }
         if let screenArea { model.screenArea = screenArea }
         model.sideKeysIdleOpacity = SideKeysPreference.clampedIdleOpacity(Double(sideKeysIdleOpacity ?? 100) / 100)
@@ -255,7 +315,8 @@ struct AppEntry {
         MockFolderProbe.browser = browser
         model.fileBrowser = browser
         let freeze = !play
-        model.jitAvailable = true
+        // Home without JIT has no Performance section (`home-no-performance`).
+        model.jitAvailable = screen != "home-no-performance"
         // The preview's image passes Android's media through only on the
         // screens of the Background section that say so: an image without the
         // media reader tool offers no Keep media playing
@@ -277,6 +338,11 @@ struct AppEntry {
         model.bluetoothLE = bluetoothLE
         model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: screen != "home-bluetooth-not-offered")
         model.bluetoothAccess = .notDetermined
+        // The mock release names the clipboard only on the screens of its row, which show it as a release that
+        // offers sync would.
+        model.clipboardOffered = ["home-clipboard", "home-clipboard-on"].contains(screen)
+        if model.clipboardOffered { model.clipboardSyncOffered = true }
+        if screen == "session-clipboard-offer" { model.clipboardPaste = PreviewClipboardPasting(model: model) }
         if voiceOver {
             model.voiceOverRunning = { true }
             // The Simulator's VoiceOver is off and reports no end of a sentence.
@@ -287,6 +353,20 @@ struct AppEntry {
         switch talkBack {
         case "on":
             mockReader.state.enabledServices = [ScreenReader.services[0]]
+        case "other":
+            mockReader.state.enabledServices = [PreviewScreenReader.otherReader]
+            mockReader.state.touchExploration = true
+        case "several":
+            mockReader.state.enabledServices = [PreviewScreenReader.otherService, PreviewScreenReader.otherReader]
+            mockReader.state.touchExploration = true
+        case "recorded", "doesNotStart":
+            // Off, the guest's last reader another one than TalkBack.
+            model.guest?.screenReader = ScreenReaderChoices(lastReaders: [PreviewScreenReader.otherReader])
+            if talkBack == "doesNotStart" { mockReader.fault = .doesNotStart }
+        case "setup":
+            mockReader.state.setupComplete = false
+        case "booting":
+            mockReader.state.bootCompleted = false
         case "missing":
             mockReader.state = ScreenReaderState(installedService: nil, enabledServices: [])
         case "unreadable": mockReader.fault = .unreadable
@@ -367,7 +447,7 @@ struct AppEntry {
         case "home-memory-warning", "system-memory-warning":
             model.guest = PreviewData.highMemoryGuest(on: host)
         case "home-options", "home-display", "home-capabilities", "home-backup", "system-edit",
-             "home-location-ask", "home-camera-ask", "home-performance", "home-performance-on":
+             "home-location-ask", "home-camera-ask", "home-performance", "home-no-performance":
             break
         case "home-background", "home-background-no-bridge", "home-background-mac", "home-background-mac-picture":
             break
@@ -428,6 +508,8 @@ struct AppEntry {
             model.bluetoothAccess = .restricted
         case "home-bluetooth-unavailable":
             model.bluetoothAccess = .unavailable
+        case "home-clipboard-on":
+            model.guest?.clipboard = true
         case "busy-create":
             model.busy = BusyState(title: String(localized: "Creating virtual machine"), detail: String(localized: "Setting up Andarium with \(Formats.size(gib: 16))."), progress: 0.42)
         case "busy-erase":
@@ -488,7 +570,7 @@ struct AppEntry {
              "session-graphics-notice", "session-edges-notice", "session-thermal-notice", "session-network-cellular",
              "session-network-wifi", "session-camera-notice", "session-camera-off-notice", "session-thermal-alert",
              "session-thermal-off", "session-location-off", "session-location-not-allowed",
-             "session-location-services-off", "session-location-on", "session-notices":
+             "session-location-services-off", "session-location-on", "session-notices", "session-clipboard-offer":
             model.session.showStats = screen == "session-stats"
             model.session.sideKeysOpen = ["session-open", "session-off", "session-left", "session-volume"].contains(screen)
             model.sessionPreset = SessionPreset(
@@ -520,6 +602,7 @@ struct AppEntry {
             if screen == "session-location-not-allowed" { model.previewLocationNotice(.notAllowed) }
             if screen == "session-location-services-off" { model.previewLocationNotice(.servicesOff) }
             if screen == "session-location-on" { model.previewLocationConfirmation() }
+            if screen == "session-clipboard-offer" { model.previewClipboardOffer() }
             // A measuring run reads the screen reader card's words from the frames this writes.
             if voiceOver { Task { await NoticeReport.write(after: .seconds(1.5)) } }
         case "sms-bar", "sms-bar-typing", "sms-bar-near-limit", "sms-bar-sending", "sms-bar-sent",
@@ -544,7 +627,8 @@ struct AppEntry {
              "install-part-too-large", "install-legacy-hint", "install-legacy-hint-data",
              "settings-old-apps", "settings-old-apps-page", "settings-old-apps-turn-on", "settings-old-apps-turn-on-open",
              "settings-old-apps-turn-off", "settings-old-apps-refused", "settings-old-apps-empty",
-             "settings-old-apps-failed", "settings-old-apps-loading":
+             "settings-old-apps-failed", "settings-old-apps-loading",
+             "settings-port-forwarding", "settings-port-forwarding-page":
             let session = model.session
             switch screen {
             case "settings-adb":
@@ -564,15 +648,24 @@ struct AppEntry {
                 break
             }
             Self.playOldApps(screen: screen, in: model, play: play)
+            Self.playPortForwarding(screen: screen, in: model)
             // The guest operations play on the full-screen overlay with
             // Settings already gone.
             let operation = Self.operationScreens.contains(screen)
-            model.sessionPreset = SessionPreset(
+            var preset = SessionPreset(
                 settings: !operation,
-                settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings",
+                settingsLarge: Self.settingsScrolls.keys.contains(screen) || screen == "settings"
+                    || screen == "settings-port-forwarding-page",
                 settingsScroll: Self.settingsScrolls[screen],
                 oldAppsPage: screen.hasPrefix("settings-old-apps-")
             )
+            if screen == "settings-port-forwarding-page" {
+                let defaults = UserDefaults.standard
+                preset.portForwardPage = true
+                preset.portForwardOpen = defaults.string(forKey: "portForwardOpen").flatMap { Int($0) }
+                preset.portForwardAdd = defaults.bool(forKey: "portForwardAdd")
+            }
+            model.sessionPreset = preset
             model.phase = .running(.normal)
             // The real operation lasts a few seconds, too short for a
             // screenshot to catch: hold its overlay part way unless `-play`.
@@ -597,8 +690,9 @@ struct AppEntry {
             Task { await NoticeReport.write(after: .seconds(1.5)) }
         case let name where name.hasPrefix("files"):
             MockGuestFiles.present(name, browser: browser, files: files, model: model)
-        case "recovery", "recovery-open":
+        case "recovery", "recovery-open", "recovery-stats":
             model.session.sideKeysOpen = screen == "recovery-open"
+            model.session.showStats = screen == "recovery-stats"
             model.phase = .running(.recovery)
         case "failed":
             // The failure path a real run takes: a crash after 42 minutes.
@@ -613,6 +707,15 @@ struct AppEntry {
                     result: -101,
                     memoryRefusedMiB: model.guest?.memoryMiB ?? Limits.defaultMemoryRangeMiB.lowerBound),
                 uptimeSeconds: nil)
+        case "failed-no-room":
+            // What a start ends with where the installation leaves the process no room for any virtual machine:
+            // the guest's memory is zero, and the loader's refusal names no size. The words depend on what
+            // the installation was signed without (`-entitlements`).
+            model.guest?.memoryMiB = 0
+            model.fail(
+                RunEnd(
+                    result: -1, startFailure: MemoryRefusal.reason(memoryMiB: 0, ceilingMiB: 0), memoryRefusedMiB: 0),
+                uptimeSeconds: nil)
         case "stopped":
             // What Stop on the slow-start notice leaves: the run ended by the person.
             model.fail(RunEnd(result: -5, stoppedByUser: true), uptimeSeconds: 203)
@@ -624,6 +727,8 @@ struct AppEntry {
         default:
             break
         }
+        if let jitStart { model.playJitStart(jitStart) }
+        if let jitWaitEnds { model.playJitWaitEnds(after: jitWaitEnds) }
         HeatLimitPreview.apply(screen: screen, to: model)
         WhatsNewPreview.apply(screen: screen, to: model)
         UpdatePreview.apply(screen: screen, to: model)
@@ -637,6 +742,12 @@ struct AppEntry {
             )
             if let statsVramMiB { model.session.readout.vramUsedBytes = UInt64(statsVramMiB) * Limits.bytesPerMiB }
         }
+        switch runEngine {
+        case "jit"?: model.runStarted(on: .jit)
+        case "gadgets"?: model.runStarted(on: .gadgets)
+        default: break
+        }
+        if recordOpenedAddress { OpenedAddressProbe.install(on: model) }
         if systemMicrophone { useSystemMicrophone(in: model) }
         if systemLocation { useSystemLocation(in: model) }
         if systemCamera { useSystemCamera(in: model) }
@@ -672,6 +783,44 @@ struct AppEntry {
         default:
             state.apply(.apps(ScriptedOldApps.sampleApps))
         }
+    }
+
+    /// Port forwarding's screens: the forwards the runtime plays and how it
+    /// answers. `-portForwardSample` picks the forwards (`sample`, with a port
+    /// another app holds, `healthy`, `private` (none open to other devices),
+    /// `none`, `many` for the limit), and the
+    /// other launch arguments change one thing each: `-portForwardAllOff`,
+    /// `-portForwardNoWifi`, `-portForwardBusyPorts 2222,8090`,
+    /// `-portForwardNotAllowedPorts 80`, `-portForwardExpire`.
+    @MainActor
+    private static func playPortForwarding(screen: String, in model: AppModel) {
+        guard screen.hasPrefix("settings-port-forwarding") else { return }
+        let defaults = UserDefaults.standard
+        let sample = defaults.string(forKey: "portForwardSample") ?? "sample"
+        var forwards: [PortForward]
+        switch sample {
+        case "none": forwards = []
+        case "private": forwards = ScriptedPortForwarding.sampleForwards.map { $0.with(otherDevices: false) }
+        case "many":
+            forwards = (0..<PortForwardLimits.maximumForwards).map { index in
+                PortForward(name: "Server \(index + 1)", androidPort: 9000 + index, otherDevices: index % 3 == 0)
+            }
+        default: forwards = ScriptedPortForwarding.sampleForwards
+        }
+        let allOn = !defaults.bool(forKey: "portForwardAllOff")
+        let scripted = ScriptedPortForwarding(forwards: forwards, allOn: allOn)
+        if sample == "sample" { scripted.busyPorts[2222] = .tcp }
+        func ports(_ key: String) -> [Int] {
+            (defaults.string(forKey: key) ?? "").split(separator: ",").compactMap { Int($0) }
+        }
+        for port in ports("portForwardBusyPorts") { scripted.busyPorts[port] = .tcp }
+        scripted.notAllowedPorts = Set(ports("portForwardNotAllowedPorts"))
+        if defaults.bool(forKey: "portForwardNoWifi") { scripted.wifiAddress = nil }
+        if defaults.bool(forKey: "portForwardExpire") { scripted.outcomeOverride = .expired }
+        model.guest?.portForwards = forwards
+        model.guest?.portForwardingOn = allOn
+        model.scriptedPortForwarding = scripted
+        model.refreshPortForwarding()
     }
 
     /// The screens that show a guest operation on the full-screen overlay.
@@ -893,10 +1042,8 @@ struct AppEntry {
             }
             await model.refreshCameraReserve().value
             model.sheet = .system
-        case "resolution-sheet":
-            model.sheet = .resolution
-        case "screen-area-sheet":
-            model.sheet = .screenArea
+        case "display-sheet", "display-sheet-120", "display-sheet-120-on":
+            model.sheet = .display
         case "home-mic-alert":
             model.setMicrophone(true)
         case "home-location-alert", "home-location-restricted-alert", "home-location-services-off-alert",
@@ -983,6 +1130,7 @@ struct AppEntry {
             try? await Task.sleep(for: .milliseconds(450))
             model.legacyInstallQuestion = LegacyInstallQuestion(target: LegacyTarget(appLevel: 7, requiredLevel: 24))
         default:
+            MachinesPreview.applyDeferred(screen: screen, to: model)
             await SnapshotPreview.applyDeferred(screen: screen, to: model)
         }
     }

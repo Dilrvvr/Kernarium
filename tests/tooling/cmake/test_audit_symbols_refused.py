@@ -64,8 +64,7 @@ def main() -> int:
         raise SystemExit("nm is not on PATH")
     audit_only = sorted(
         name
-        for name in defined_symbols(nm, options.audited)
-        - defined_symbols(nm, options.production)
+        for name in defined_symbols(nm, options.audited) - defined_symbols(nm, options.production)
         if MEMORY_NAME.match(name)
     )
     if len(audit_only) < LEAST_SYMBOLS:

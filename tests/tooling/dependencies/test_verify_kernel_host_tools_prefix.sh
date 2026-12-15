@@ -12,21 +12,18 @@ TEST_NAME=test-verify-kernel-host-tools-prefix.sh
 
 SOURCES="musl-obstack elfutils libbpf dwarves"
 
-verify()
-{
+verify() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" -P "$VERIFIER"
 }
 
 # pahole OUTPUT VERSION [ARCH]: an executable that reports VERSION.
-pahole()
-{
+pahole() {
 	printf '#include <stdio.h>\nint main(void) { puts("%s"); return 0; }\n' \
 		"$2" >"$TEST_ROOT/pahole.c"
 	xcrun --sdk macosx clang -arch "${3:-arm64}" "$TEST_ROOT/pahole.c" -o "$1"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	cp -R "$BASE_PREFIX" "$1"
 }
 

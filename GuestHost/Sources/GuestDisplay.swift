@@ -33,10 +33,10 @@ struct GuestDisplayAccessibility: Equatable {
 }
 
 struct GuestDisplayView: UIViewControllerRepresentable {
-    /// Kernarium's on-screen text: the guest's view then takes characters
-    /// (`TextGuestMetalView`) and this says whether the system keyboard shows.
-    /// Without it the view takes no text, so becoming first responder shows
-    /// no keyboard and no shortcut bar, whatever has the focus.
+    /// Opts the display into on-screen text input when it is created. Keep
+    /// the binding in place and change its value to show or hide the system
+    /// keyboard independently of hardware focus. Set it to false while a
+    /// sheet or alert has the keys. A system dismissal writes false back.
     var keyboardVisible: Binding<Bool>?
     /// How many guest pixels the display draws to a point of the view, or the
     /// screen's own pixels (`GuestDisplayScale`). The density the guest is told
@@ -57,6 +57,11 @@ struct GuestDisplayView: UIViewControllerRepresentable {
     /// Whether the display holds the keyboard focus the hardware keys need:
     /// the application says no while a sheet or an alert has the keys.
     var hardwareFocus = false
+    /// The guest's stylus, when it has one: a display with it sends an Apple
+    /// Pencil's touches, hover, double tap and squeeze to it, and every other
+    /// touch to the touchscreen as before. A display without one takes the
+    /// Pencil for a finger.
+    var stylus: GuestStylusState?
     /// Told of each contact sent to the guest's touchscreen: its slot, and
     /// whether it is down. A test uses it to see which touches the guest got.
     var contactDidChange: (@MainActor (_ slot: Int, _ pressed: Bool) -> Void)?
@@ -64,6 +69,35 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         GuestMetalView,
         GuestDisplayGeometry
     ) -> Void
+
+    @MainActor
+    final class Coordinator {
+        var keyboardVisible: Binding<Bool>?
+        private var dismissalPending = false
+
+        var softwareKeyboardWanted: Bool {
+            !dismissalPending && keyboardVisible?.wrappedValue == true
+        }
+
+        func softwareKeyboardDidResign(_ view: GuestMetalView) {
+            dismissalPending = true
+            // Let UIKit finish changing responders before asking for focus
+            // again, and don't write SwiftUI state from a responder callback.
+            Task { @MainActor [weak self, weak view] in
+                guard let self, let view, dismissalPending else { return }
+                keyboardVisible?.wrappedValue = false
+                dismissalPending = false
+                view.finishSoftwareKeyboardDismissal()
+            }
+        }
+
+        func dismantle() {
+            keyboardVisible = nil
+            dismissalPending = false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> GuestDisplayViewController {
         let device = MTLCreateSystemDefaultDevice()
@@ -79,7 +113,11 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.autoResizeDrawable = false
         view.isMultipleTouchEnabled = true
         view.hardwareInput = hardwareInput
+        view.stylus = stylus
         view.applyAccessibility(accessibility)
+        let coordinator = context.coordinator
+        coordinator.keyboardVisible = keyboardVisible
+        view.softwareKeyboardDidResign = { [weak coordinator] in coordinator?.softwareKeyboardDidResign($0) }
         return GuestDisplayViewController(metalView: view)
     }
 
@@ -92,36 +130,61 @@ struct GuestDisplayView: UIViewControllerRepresentable {
         view.contactDidChange = contactDidChange
         view.scale = scale
         view.hardwareInput = hardwareInput
+        view.stylus = stylus
         view.applyAccessibility(accessibility)
-        if let keyboardVisible {
-            view.setKeyboardVisible(keyboardVisible.wrappedValue)
-        } else {
-            view.setHardwareFocus(hardwareFocus)
-        }
+        context.coordinator.keyboardVisible = keyboardVisible
+        view.setKeyboardFocus(softwareVisible: context.coordinator.softwareKeyboardWanted, hardwareFocus: hardwareFocus)
         view.reportLayout()
     }
 
     static func dismantleUIViewController(
         _ controller: GuestDisplayViewController,
-        coordinator: ()
+        coordinator: Coordinator
     ) {
+        coordinator.dismantle()
+        controller.metalView.softwareKeyboardDidResign = nil
         controller.metalView.cancelTrackedTouches()
+        controller.stopObservingSceneGeometry()
         controller.metalView.finishHostResize()
         controller.metalView.hardwareInput = nil
-        controller.metalView.resignFirstResponder()
+        // The stylus is let go of last: a view that is replaced attached its
+        // replacement first, so this reaches a state that is no longer its own.
+        controller.metalView.stylus = nil
+        controller.metalView.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
     }
 }
 
 
 
+/// A window scene supplies the resize-gesture state independently of the
+/// view controller's size transitions.
+protocol GuestDisplaySceneGeometry: AnyObject {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation
+}
+
+extension UIWindowScene: GuestDisplaySceneGeometry {
+    func observeInteractiveResize(_ changed: @escaping @MainActor (Bool) -> Void) -> NSKeyValueObservation {
+        observe(\.effectiveGeometry, options: [.initial, .new]) { scene, _ in
+            MainActor.assumeIsolated { changed(scene.effectiveGeometry.isInteractivelyResizing) }
+        }
+    }
+}
+
 final class GuestDisplayViewController: UIViewController {
     let metalView: GuestMetalView
     private var resizeHold = GuestResizeHold()
+    private(set) weak var observedScene: (any GuestDisplaySceneGeometry)?
+    private weak var disconnectedScene: UIWindowScene?
     private var sceneGeometryObservation: NSKeyValueObservation?
+    private var followsScene = true
 
     init(metalView: GuestMetalView) {
         self.metalView = metalView
         super.init(nibName: nil, bundle: nil)
+        metalView.windowDidChange = { [weak self] in self?.updateSceneGeometryObservation() }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(sceneDidDisconnect(_:)), name: UIScene.didDisconnectNotification, object: nil)
+        center.addObserver(self, selector: #selector(sceneDidActivate(_:)), name: UIScene.didActivateNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -137,6 +200,7 @@ final class GuestDisplayViewController: UIViewController {
         to size: CGSize,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
+        metalView.endStylusHover()
         let (token, action) = resizeHold.transitionWillBegin()
         perform(action)
         super.viewWillTransition(to: size, with: coordinator)
@@ -148,20 +212,55 @@ final class GuestDisplayViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard sceneGeometryObservation == nil,
-              let scene = view.window?.windowScene else { return }
-        // An interactive window resize reports no transition of its own to
-        // hold across, so the scene's geometry says when the gesture runs.
-        sceneGeometryObservation = scene.observe(
-            \.effectiveGeometry, options: [.initial, .new]
-        ) { [weak self] scene, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.perform(self.resizeHold.interactiveResizeChanged(
-                    scene.effectiveGeometry.isInteractivelyResizing
-                ))
-            }
+        updateSceneGeometryObservation()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // A retained window can change scenes without the view changing windows.
+        updateSceneGeometryObservation()
+    }
+
+    private func updateSceneGeometryObservation() {
+        guard followsScene else { return }
+        let scene = metalView.window?.windowScene
+        bindSceneGeometry(scene === disconnectedScene ? nil : scene)
+    }
+
+    @objc private func sceneDidDisconnect(_ notification: Notification) {
+        guard followsScene, let scene = notification.object as? UIWindowScene, observedScene === scene else { return }
+        // A hidden retained window may have no layout or window movement.
+        // Do not follow the disconnected scene even if UIKit still reports it.
+        disconnectedScene = scene
+        bindSceneGeometry(nil)
+    }
+
+    @objc private func sceneDidActivate(_ notification: Notification) {
+        if let scene = notification.object as? UIWindowScene, disconnectedScene === scene { disconnectedScene = nil }
+        updateSceneGeometryObservation()
+    }
+
+    fileprivate func stopObservingSceneGeometry() {
+        followsScene = false
+        bindSceneGeometry(nil)
+    }
+
+    func bindSceneGeometry(_ scene: (any GuestDisplaySceneGeometry)?) {
+        if let scene, observedScene === scene { return }
+        guard scene != nil || sceneGeometryObservation != nil else { return }
+        sceneGeometryObservation?.invalidate()
+        sceneGeometryObservation = nil
+        observedScene = scene
+        // Let go of the old scene's gesture, not an ongoing view transition.
+        sceneInteractiveResizeChanged(false)
+        sceneGeometryObservation = scene?.observeInteractiveResize { [weak self, weak scene] resizing in
+            guard let self, let scene, self.observedScene === scene else { return }
+            self.sceneInteractiveResizeChanged(resizing)
         }
+    }
+
+    func sceneInteractiveResizeChanged(_ resizing: Bool) {
+        perform(resizeHold.interactiveResizeChanged(resizing))
     }
 
     private func perform(_ action: GuestResizeHold.Action) {
@@ -190,7 +289,7 @@ private extension Notification.Name {
     )
 }
 
-class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
+class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteractionDelegate, UIPencilInteractionDelegate {
     var viewDidLayout: (@MainActor (
         GuestMetalView,
         GuestDisplayGeometry
@@ -201,9 +300,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     @objc private(set) var umlGuestResizeInProgress = false
     /// A host resize has ended: the final layout was reported while it ran, and the flag is clear.
     var resizeDidEnd: (@MainActor () -> Void)?
+    fileprivate var windowDidChange: (@MainActor () -> Void)?
+    fileprivate var softwareKeyboardDidResign: (@MainActor (GuestMetalView) -> Void)?
     private var touchContacts = GuestTouchContacts<ObjectIdentifier>()
     private var guestContentSize: CGSize?
     private var hardwareFocusWanted = false
+    fileprivate private(set) var softwareKeyboardWanted = false
     private var hoverRecognizer: UIHoverGestureRecognizer?
     private var scrollRecognizers: [UIPanGestureRecognizer] = []
     private var pointerInteraction: UIPointerInteraction?
@@ -212,6 +314,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// became meanwhile, and a touch that began as a finger stays one.
     private var pointerTouchIDs = Set<ObjectIdentifier>()
     private var windowObserver: NSObjectProtocol?
+    /// Which touches are the stylus's; see `stylus`.
+    private var stylusRouting = GuestStylusRouting<ObjectIdentifier>()
+    private var stylusOwner: GuestStylusState.Owner?
+    /// The mapping the Pencil's samples were last read through (`checkStylusMapping`).
+    private var stylusMapping: GuestPointerMapping?
+    private var stylusHoverRecognizer: UIHoverGestureRecognizer?
+    private var pencilInteraction: UIPencilInteraction?
+    private var stylusObservers: [NSObjectProtocol] = []
+    /// What the mouse's hover recogniser takes while the guest has no stylus.
+    private var mouseHoverTouchTypes: [NSNumber]?
     /// The direct-touch element while the display describes itself that way,
     /// and whether the focus was last allowed to go to it.
     private var directTouchElement: GuestDisplayElement?
@@ -234,6 +346,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
                 oldValue.pointerStyleOwner = nil
             }
             pointerTouchIDs.removeAll()
+            releaseStylus()
             if let hardwareInput {
                 hardwareInput.pointerStyleOwner = self
                 hardwareInput.hidesSystemPointerDidChange = { [weak self] in self?.pointerStyleDidChange() }
@@ -241,6 +354,29 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             } else {
                 removePointerRecognizers()
             }
+        }
+    }
+
+    /// The guest's stylus, when it has one. A view becomes the stylus's owner
+    /// when it takes it and stops being it when it lets it go; the state sends
+    /// nothing a view that is no longer its owner does, so a replaced view
+    /// cannot end its replacement's stroke. With a stylus the view takes the
+    /// Pencil's touches at their beginning (before anything decides whether the
+    /// touch is a finger's or the mouse's), its hover, double tap and squeeze.
+    var stylus: GuestStylusState? {
+        didSet {
+            guard stylus !== oldValue else { return }
+            if let oldValue, let stylusOwner { oldValue.retire(stylusOwner) }
+            stylusOwner = stylus?.attach()
+            if stylus != nil {
+                installStylusRecognizers()
+            } else {
+                removeStylusRecognizers()
+            }
+            restrictMouseHover()
+            #if DEBUG
+            GuestStylusScriptSource.shared.view(self, hasStylus: stylus != nil)
+            #endif
         }
     }
 
@@ -276,6 +412,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         super.layoutSubviews()
         directTouchElement?.accessibilityFrameInContainerSpace = bounds
         reportLayout()
+        checkStylusMapping()
         pointerStyleDidChange()
     }
 
@@ -320,6 +457,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     @objc(umlSetGuestDisplayWidth:height:)
     func setGuestDisplay(width: UInt32, height: UInt32) {
         cancelTrackedTouches()
+        releaseStylus()
         defer { pointerStyleDidChange() }
         guard width > 0, height > 0 else {
             guestContentSize = nil
@@ -329,6 +467,8 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             width: CGFloat(width),
             height: CGFloat(height)
         )
+        // The release above is the change's: the new mapping is the baseline.
+        stylusMapping = pointerMapping()
     }
 
     func applyAccessibility(_ accessibility: GuestDisplayAccessibility?) {
@@ -377,20 +517,16 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         isAccessibilityElement ? true : super.accessibilityActivate()
     }
 
-    func setKeyboardVisible(_ visible: Bool) {
-        if visible {
-            becomeFirstResponder()
-        } else {
-            resignFirstResponder()
-        }
-    }
-
     // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         reclaimHardwareFocus()
-        let (pointerTouches, fingers) = split(touches, beginning: true)
+        // A Pencil's touch is the stylus's before it can be a finger's or the
+        // mouse's, whatever the application gives the display.
+        let (stylusTouches, others) = splitStylus(touches, beginning: true)
+        for touch in stylusTouches { stylusTouchBegan(touch) }
+        let (pointerTouches, fingers) = split(others, beginning: true)
         for touch in fingers where touch.type == .indirectPointer {
             hardwareInput?.pointerTouchBeganUnrouted()
         }
@@ -407,7 +543,9 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesMoved(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches { stylusTouchMoved(touch, event) }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             let coalesced = (event?.coalescedTouches(for: touch) ?? []).map {
                 $0.location(in: self)
@@ -426,7 +564,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches {
+            stylusTouchEnded(touch)
+            stylusRouting.finish(ObjectIdentifier(touch))
+        }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             sendTouchEvents(touchContacts.end(
                 ObjectIdentifier(touch),
@@ -443,7 +586,12 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         with event: UIEvent?
     ) {
         super.touchesCancelled(touches, with: event)
-        let (pointerTouches, fingers) = split(touches, beginning: false)
+        let (stylusTouches, others) = splitStylus(touches, beginning: false)
+        for touch in stylusTouches {
+            stylusTouchCancelled(touch)
+            stylusRouting.finish(ObjectIdentifier(touch))
+        }
+        let (pointerTouches, fingers) = split(others, beginning: false)
         for touch in fingers {
             sendTouchEvents(touchContacts.cancel(ObjectIdentifier(touch)))
         }
@@ -524,6 +672,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             )
             contactDidChange?(Int(contact.slot), contact.event.pressed)
         }
+        touchContacts.didSend(events)
     }
 
     func cancelTrackedTouches() {
@@ -549,31 +698,42 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         if window == nil {
             cancelTrackedTouches()
             hardwareInput?.releaseAll()
-        } else if hardwareFocusWanted {
-            claimHardwareFocus()
+            releaseStylus()
+        } else if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         }
         if window != nil, appliedAccessibility?.takesFocus == true, !focusWasAllowed {
             applyAccessibility(appliedAccessibility)
         }
+        windowDidChange?()
     }
 
-    // MARK: Hardware keyboard
+    // MARK: Keyboard focus
 
-    /// Whether the display holds the keyboard focus for the hardware keys.
-    /// Becoming first responder of a view that takes no text shows no
-    /// keyboard, so the display holds it whenever the guest is on screen and
-    /// nothing else (a sheet, an alert) needs the keys.
+    func setKeyboardFocus(softwareVisible: Bool, hardwareFocus: Bool) {
+        let softwareWanted = softwareVisible && self is TextGuestMetalView
+        let reload = isFirstResponder && softwareKeyboardWanted != softwareWanted
+        updateSoftwareKeyboardWanted(softwareWanted)
+        setHardwareFocus(hardwareFocus)
+        if reload, isFirstResponder { reloadInputViews() }
+    }
+
+    private func updateSoftwareKeyboardWanted(_ wanted: Bool) {
+        guard wanted != softwareKeyboardWanted else { return }
+        softwareKeyboardWanted = wanted
+        (self as? TextGuestMetalView)?.updateAssistantBar()
+    }
+
     func setHardwareFocus(_ wanted: Bool) {
-        guard hardwareInput != nil || !wanted else { return }
-        hardwareFocusWanted = wanted
-        if wanted {
-            claimHardwareFocus()
+        hardwareFocusWanted = wanted && hardwareInput != nil
+        if hardwareFocusWanted || softwareKeyboardWanted {
+            claimKeyboardFocus()
         } else if isFirstResponder {
             resignFirstResponder()
         }
     }
 
-    private func claimHardwareFocus() {
+    private func claimKeyboardFocus() {
         guard window != nil, !isFirstResponder else { return }
         becomeFirstResponder()
     }
@@ -581,14 +741,38 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     /// A touch on the display is the person turning to the guest: it takes
     /// the keys back from anything that had them.
     private func reclaimHardwareFocus() {
-        if hardwareFocusWanted { claimHardwareFocus() }
+        if hardwareFocusWanted { claimKeyboardFocus() }
+    }
+
+    @discardableResult
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { hardwareInput?.gate?.gateResponderChanged(true) }
+        return became
     }
 
     @discardableResult
     override func resignFirstResponder() -> Bool {
+        // When the display asks to resign, it has already cleared software intent.
+        if isFirstResponder, softwareKeyboardWanted, let softwareKeyboardDidResign {
+            guard super.resignFirstResponder() else { return false }
+            updateSoftwareKeyboardWanted(false)
+            softwareKeyboardDidResign(self)
+            return true
+        }
         // Keys held when the keys go elsewhere are not released by anyone else.
         hardwareInput?.releaseKeys()
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned { hardwareInput?.gate?.gateResponderChanged(false) }
+        return resigned
+    }
+
+    fileprivate func finishSoftwareKeyboardDismissal() {
+        if hardwareFocusWanted, window?.isKeyWindow == true { claimKeyboardFocus() }
+        if !isFirstResponder {
+            hardwareInput?.releaseKeys()
+            hardwareInput?.gate?.gateResponderChanged(false)
+        }
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -606,10 +790,40 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             }
             keys[UInt32(truncatingIfNeeded: key.keyCode.rawValue)] = key.modifierFlags.contains(.alphaShift)
         }
-        for usage in HardwareKeyboardState.ordered(Array(keys.keys), pressing: true) {
-            hardwareInput.keyDown(usage: usage, alphaShift: keys[usage] ?? false)
+        var passedUp = Set<UIPress>()
+        for usage in HardwareKeyboardState.ordered(Array(keys.keys), pressing: true)
+        where hardwareInput.keyDown(usage: usage, alphaShift: keys[usage] ?? false) {
+            // The bridge's Cmd-V: the V goes on up the responder chain, to the key command.
+            passedUp.formUnion(presses.filter { Self.usage(of: $0) == usage })
         }
+        if !passedUp.isEmpty { super.pressesBegan(passedUp, with: event) }
         if !others.isEmpty { super.pressesBegan(others, with: event) }
+    }
+
+    private static func usage(of press: UIPress) -> UInt32? {
+        press.key.map { UInt32(truncatingIfNeeded: $0.keyCode.rawValue) }
+    }
+
+    // MARK: Cmd-V for the clipboard bridge
+
+    /// Cmd-V exists only while the bridge claims it: the V that goes up the
+    /// responder chain (`GuestKeyGate`) then runs it, and `paste(_:)` is the
+    /// one place the pasteboard is read for a key. Nothing else of the view
+    /// answers a paste.
+    override var keyCommands: [UIKeyCommand]? {
+        guard hardwareInput?.gate?.gateClaimsPaste == true else { return super.keyCommands }
+        let command = UIKeyCommand(action: #selector(paste(_:)), input: "v", modifierFlags: .command)
+        command.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [command]
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) { return hardwareInput?.gate?.gateClaimsPaste == true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        hardwareInput?.gate?.gatePaste()
     }
 
     override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -627,9 +841,11 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
             return
         }
         let usages = presses.compactMap { $0.key.map { UInt32(truncatingIfNeeded: $0.keyCode.rawValue) } }
-        for usage in HardwareKeyboardState.ordered(usages, pressing: false) {
-            hardwareInput.keyUp(usage: usage)
+        var passedUp = Set<UIPress>()
+        for usage in HardwareKeyboardState.ordered(usages, pressing: false) where hardwareInput.keyUp(usage: usage) {
+            passedUp.formUnion(presses.filter { Self.usage(of: $0) == usage })
         }
+        if !passedUp.isEmpty { super.pressesEnded(passedUp, with: event) }
         let others = presses.filter { $0.key == nil }
         if !others.isEmpty { super.pressesEnded(others, with: event) }
     }
@@ -654,6 +870,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
         hover.delegate = self
         addGestureRecognizer(hover)
         hoverRecognizer = hover
+        restrictMouseHover()
         // A trackpad's two-finger scroll is continuous and a wheel's step is
         // discrete; the two differ in how far a step of the guest's wheel is.
         for mask in [UIScrollTypeMask.continuous, .discrete] {
@@ -676,6 +893,7 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
     private func removePointerRecognizers() {
         if let hoverRecognizer { removeGestureRecognizer(hoverRecognizer) }
         hoverRecognizer = nil
+        mouseHoverTouchTypes = nil
         for recognizer in scrollRecognizers { removeGestureRecognizer(recognizer) }
         scrollRecognizers = []
         if let pointerInteraction { removeInteraction(pointerInteraction) }
@@ -751,7 +969,43 @@ class GuestMetalView: MTKView, UIGestureRecognizerDelegate, UIPointerInteraction
 /// keyboard map, by character. Andarium's view takes no text, and its keys
 /// are positions (`GuestHardwareInput`).
 final class TextGuestMetalView: GuestMetalView, UIKeyInput {
-    var hasText: Bool { true }
+    private lazy var emptyInputView = UIView(frame: .zero)
+    private let sendKey: @MainActor (UInt16, Bool) -> Void
+    private var savedAssistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
+
+    init(
+        frame: CGRect, device: MTLDevice?,
+        sendKey: @escaping @MainActor (UInt16, Bool) -> Void = { code, pressed in
+            kernarium_runtime_loader_send_key(code, pressed ? 1 : 0)
+        }
+    ) {
+        self.sendKey = sendKey
+        super.init(frame: frame, device: device)
+        updateAssistantBar()
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    fileprivate func updateAssistantBar() {
+        let item = inputAssistantItem
+        if softwareKeyboardWanted {
+            guard let savedAssistantGroups else { return }
+            item.leadingBarButtonGroups = savedAssistantGroups.leading
+            item.trailingBarButtonGroups = savedAssistantGroups.trailing
+            self.savedAssistantGroups = nil
+        } else {
+            savedAssistantGroups = (item.leadingBarButtonGroups, item.trailingBarButtonGroups)
+            item.leadingBarButtonGroups = []
+            item.trailingBarButtonGroups = []
+        }
+    }
+
+    // Replace the system keyboard, not the first responder, while only
+    // hardware keys are wanted.
+    override var inputView: UIView? { softwareKeyboardWanted ? nil : emptyInputView }
+    var hasText: Bool { softwareKeyboardWanted }
     var keyboardType: UIKeyboardType = .asciiCapable
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -760,28 +1014,239 @@ final class TextGuestMetalView: GuestMetalView, UIKeyInput {
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
     func insertText(_ text: String) {
+        guard softwareKeyboardWanted else { return }
         for character in text {
             guard let stroke = LinuxKeyboard.stroke(for: character) else {
                 print("Kernarium: unsupported keyboard character \(character)")
                 continue
             }
             if stroke.shifted {
-                sendKey(code: LinuxKeyboard.leftShift, pressed: true)
+                sendKey(LinuxKeyboard.leftShift, true)
             }
-            sendKey(code: stroke.code, pressed: true)
-            sendKey(code: stroke.code, pressed: false)
+            sendKey(stroke.code, true)
+            sendKey(stroke.code, false)
             if stroke.shifted {
-                sendKey(code: LinuxKeyboard.leftShift, pressed: false)
+                sendKey(LinuxKeyboard.leftShift, false)
             }
         }
     }
 
     func deleteBackward() {
-        sendKey(code: LinuxKeyboard.backspace, pressed: true)
-        sendKey(code: LinuxKeyboard.backspace, pressed: false)
+        guard softwareKeyboardWanted else { return }
+        sendKey(LinuxKeyboard.backspace, true)
+        sendKey(LinuxKeyboard.backspace, false)
+    }
+}
+
+// MARK: Apple Pencil
+
+/// The guest's stylus (`GuestMetalView.stylus`): what UIKit says of an Apple
+/// Pencil, as the plain values `GuestStylusState` decides on. The view only
+/// reads UIKit; nothing here decides what the guest is told.
+extension GuestMetalView {
+    /// A Pencil touch is the stylus's from the moment it begins, when the guest
+    /// has a stylus, whatever the application gives the display (the mouse's
+    /// routing, the finger path's early return); every other touch is as it was
+    /// before the stylus existed, a Pencil touch on a guest without one
+    /// included. A touch keeps its destination to its end.
+    fileprivate func splitStylus(
+        _ touches: Set<UITouch>, beginning: Bool
+    ) -> (stylus: [UITouch], others: Set<UITouch>) {
+        var taken: [UITouch] = []
+        var others = touches
+        for touch in touches {
+            let identity = ObjectIdentifier(touch)
+            let destination = beginning
+                ? stylusRouting.begin(identity, isPencil: touch.type == .pencil, hasStylus: stylus != nil)
+                : stylusRouting.follow(identity)
+            if destination == .stylus {
+                taken.append(touch)
+                others.remove(touch)
+            }
+        }
+        return (taken, others)
     }
 
-    private func sendKey(code: UInt16, pressed: Bool) {
-        kernarium_runtime_loader_send_key(code, pressed ? 1 : 0)
+    /// Where the Pencil is at `touch`'s sample, in the touchscreen's range;
+    /// nil while the view has no display to map to.
+    private func pencilPose(_ touch: UITouch) -> GuestStylusPose? {
+        guard let position = pointerMapping()?.position(of: touch.preciseLocation(in: self)) else { return nil }
+        let azimuth = touch.azimuthUnitVector(in: self)
+        return GuestStylusPose(
+            x: Double(position.x), y: Double(position.y), inside: position.inside,
+            force: Double(touch.force), maximumForce: Double(touch.maximumPossibleForce),
+            altitude: Double(touch.altitudeAngle), azimuthX: Double(azimuth.dx), azimuthY: Double(azimuth.dy))
     }
+
+    /// A host-only change of the view (a resize with the guest's display as it
+    /// was, a window that is widened) changes where a point of the view lies on
+    /// the display without a guest-size notice, which a display change is the
+    /// only other cause of. What the Pencil held was drawn through the old
+    /// mapping, so it ends here, and the touch it belonged to is retired through
+    /// its end like any forced release's.
+    fileprivate func checkStylusMapping() {
+        guard stylus != nil else { return }
+        let mapping = pointerMapping()
+        if let before = stylusMapping, before != mapping { releaseStylus() }
+        stylusMapping = mapping
+    }
+
+    fileprivate func stylusTouchBegan(_ touch: UITouch) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        // A touch with no position is the state's as well: it ends a hover
+        // the guest still shows, and the touch's later samples are its own.
+        stylus.touchBegan(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
+    }
+
+    /// One pose for each of UIKit's coalesced samples, and the touch's own when
+    /// it is not the last of them.
+    fileprivate func stylusTouchMoved(_ touch: UITouch, _ event: UIEvent?) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        var poses = (event?.coalescedTouches(for: touch) ?? []).compactMap { pencilPose($0) }
+        if let current = pencilPose(touch) {
+            let last = poses.last
+            if last == nil || last?.x != current.x || last?.y != current.y || last?.force != current.force {
+                poses.append(current)
+            }
+        }
+        stylus.touchMoved(stylusOwner, touch: ObjectIdentifier(touch), poses: poses)
+    }
+
+    fileprivate func stylusTouchEnded(_ touch: UITouch) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        stylus.touchEnded(stylusOwner, touch: ObjectIdentifier(touch), pose: pencilPose(touch))
+    }
+
+    fileprivate func stylusTouchCancelled(_ touch: UITouch) {
+        guard let stylus, let stylusOwner else { return }
+        stylus.touchCancelled(stylusOwner, touch: ObjectIdentifier(touch))
+    }
+
+    /// The view stops being in a state to hold the Pencil: it leaves its
+    /// window, its display changes, the application leaves the front.
+    fileprivate func releaseStylus() {
+        guard let stylus, let stylusOwner else { return }
+        stylus.release(stylusOwner)
+    }
+
+    fileprivate func endStylusHover() {
+        guard let stylus, let stylusOwner else { return }
+        stylus.hoverEnded(stylusOwner)
+    }
+
+    fileprivate func installStylusRecognizers() {
+        if stylusHoverRecognizer == nil {
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            hover.delegate = self
+            addGestureRecognizer(hover)
+            stylusHoverRecognizer = hover
+        }
+        if pencilInteraction == nil {
+            let interaction = UIPencilInteraction(delegate: self)
+            addInteraction(interaction)
+            pencilInteraction = interaction
+        }
+        if stylusObservers.isEmpty {
+            stylusObservers = [
+                UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                UIScene.willDeactivateNotification,
+            ].map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notice in
+                    let scene = notice.object as? UIScene
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        if let scene, scene !== self.window?.windowScene { return }
+                        self.releaseStylus()
+                    }
+                }
+            }
+        }
+    }
+
+    fileprivate func removeStylusRecognizers() {
+        if let stylusHoverRecognizer { removeGestureRecognizer(stylusHoverRecognizer) }
+        stylusHoverRecognizer = nil
+        if let pencilInteraction { removeInteraction(pencilInteraction) }
+        pencilInteraction = nil
+        for observer in stylusObservers { NotificationCenter.default.removeObserver(observer) }
+        stylusObservers = []
+    }
+
+    /// The mouse's hover recogniser takes the system pointer alone while the
+    /// guest has a stylus, so that a hovering Pencil reaches the stylus's
+    /// recogniser only; it takes what it did before, with none.
+    fileprivate func restrictMouseHover() {
+        guard let hover = hoverRecognizer else { return }
+        if stylus != nil {
+            if mouseHoverTouchTypes == nil { mouseHoverTouchTypes = hover.allowedTouchTypes }
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        } else if let saved = mouseHoverTouchTypes {
+            hover.allowedTouchTypes = saved
+            mouseHoverTouchTypes = nil
+        }
+    }
+
+    @objc fileprivate func pencilHovered(_ recognizer: UIHoverGestureRecognizer) {
+        checkStylusMapping()
+        guard let stylus, let stylusOwner else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            if let scene = window?.windowScene, scene.activationState != .foregroundActive { return }
+            guard let position = pointerMapping()?.position(of: recognizer.location(in: self)) else { return }
+            let azimuth = recognizer.azimuthUnitVector(in: self)
+            let height = Double(recognizer.zOffset)
+            stylus.hoverChanged(stylusOwner, pose: GuestStylusPose(
+                x: Double(position.x), y: Double(position.y), inside: position.inside,
+                altitude: Double(recognizer.altitudeAngle), azimuthX: Double(azimuth.dx), azimuthY: Double(azimuth.dy),
+                distance: height.isFinite ? min(max(height, 0), 1) : 0))
+        case .ended, .cancelled, .failed:
+            stylus.hoverEnded(stylusOwner)
+        default:
+            break
+        }
+    }
+
+    /// What the iPad's Pencil setting says an interaction does, in the terms of
+    /// the state: a setting that leaves it to the application, the system's
+    /// shortcut, or off.
+    private static func pencilAction(_ preferred: UIPencilPreferredAction) -> GuestPencilAction {
+        switch preferred {
+        case .ignore: .ignore
+        case .runSystemShortcut: .systemShortcut
+        default: .application
+        }
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard let stylus, let stylusOwner else { return }
+        stylus.doubleTap(stylusOwner, action: Self.pencilAction(UIPencilInteraction.preferredTapAction))
+    }
+
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard let stylus, let stylusOwner else { return }
+        let phase: GuestPencilPhase
+        switch squeeze.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        @unknown default: phase = .cancelled
+        }
+        stylus.squeeze(
+            stylusOwner, phase: phase, action: Self.pencilAction(UIPencilInteraction.preferredSqueezeAction))
+    }
+
+    #if DEBUG
+    /// A scripted run drives the state as this view's owner: the view that
+    /// replaced this one retires the token, and the run's calls are refused as
+    /// a dismantled view's late callbacks are.
+    func scriptedStylusRun() -> GuestStylusScriptRun? {
+        guard let stylus, let stylusOwner else { return nil }
+        return GuestStylusScriptRun(state: stylus, owner: stylusOwner)
+    }
+    #endif
 }

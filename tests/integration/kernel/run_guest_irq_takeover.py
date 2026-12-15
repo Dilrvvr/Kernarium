@@ -32,6 +32,7 @@ what the console reports.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -50,6 +51,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 from run_guest_suspend_holds import drain, require_clean  # noqa: E402
 
@@ -103,7 +105,7 @@ SERVER = "/opt/uml-test/irq_takeover_echo.py"
 SPINNER = "/opt/uml-test/irq_takeover_spin.py"
 SPINNER_PIDS = "/tmp/irq-takeover-spin.pids"
 
-GUEST_SERVER = r'''
+GUEST_SERVER = r"""
 import os, socket, sys
 
 port, cpu = int(sys.argv[1]), int(sys.argv[2])
@@ -123,16 +125,16 @@ while True:
             if not data:
                 break
             connection.sendall(data)
-'''
+"""
 
-GUEST_SPINNER = r'''
+GUEST_SPINNER = r"""
 import os, sys
 
 os.sched_setaffinity(0, {int(sys.argv[1])})
 os.nice(19)
 while True:
     pass
-'''
+"""
 
 # phase name -> the CPUs that run a spinner
 PHASES = (
@@ -203,8 +205,9 @@ def echo(stream: socket.socket, number: int) -> tuple[float, int]:
     return elapsed, began
 
 
-def run_echoes(guest: Guest, stream: socket.socket, seconds: float,
-               first: int) -> list[tuple[float, int]]:
+def run_echoes(
+    guest: Guest, stream: socket.socket, seconds: float, first: int
+) -> list[tuple[float, int]]:
     """Round trips at 50 Hz for ``seconds``, each as (milliseconds, when it
     began), while the console stays drained."""
     times: list[tuple[float, int]] = []
@@ -235,21 +238,19 @@ def wait_for_server(guest: Guest, port: int) -> None:
 
 def set_spinners(guest: Guest, cpus: tuple[int, ...]) -> None:
     guest.check_command(
-        f"if [ -s {SPINNER_PIDS} ]; then kill -9 $(cat {SPINNER_PIDS}); fi; "
-        f"rm -f {SPINNER_PIDS}",
+        f"if [ -s {SPINNER_PIDS} ]; then kill -9 $(cat {SPINNER_PIDS}); fi; rm -f {SPINNER_PIDS}",
         30,
     )
     for cpu in cpus:
         guest.check_command(
-            f"(python3 {SPINNER} {cpu} >/dev/null 2>&1 </dev/null & "
-            f"echo $! >> {SPINNER_PIDS})",
+            f"(python3 {SPINNER} {cpu} >/dev/null 2>&1 </dev/null & echo $! >> {SPINNER_PIDS})",
             30,
         )
 
 
-def judge_holds(holds: list[tuple[int, int]],
-                echoes: list[tuple[float, int]],
-                bound_ms: float) -> dict:
+def judge_holds(
+    holds: list[tuple[int, int]], echoes: list[tuple[float, int]], bound_ms: float
+) -> dict:
     """Judge the echoes that began while a hold lasted.
 
     Returns "failed", the holds with an echo over the bound, each as (hold
@@ -277,12 +278,12 @@ def judge_holds(holds: list[tuple[int, int]],
             unjudged.append(number)
         elif worst[0] > bound_ms:
             failed.append((number, worst[0], worst[1]))
-    return {"failed": failed, "unjudged": unjudged, "judged": judged,
-            "skipped": skipped}
+    return {"failed": failed, "unjudged": unjudged, "judged": judged, "skipped": skipped}
 
 
-def run_phase(guest: Guest, library: HoldLibrary, port: int, name: str,
-              spinners: tuple[int, ...]) -> dict:
+def run_phase(
+    guest: Guest, library: HoldLibrary, port: int, name: str, spinners: tuple[int, ...]
+) -> dict:
     set_spinners(guest, spinners)
     with connect(port) as stream:
         drain(guest, 1.0)
@@ -293,7 +294,9 @@ def run_phase(guest: Guest, library: HoldLibrary, port: int, name: str,
             # The echoes outlast the last hold's start by half a period, so
             # that hold is judged too.
             held_echoes = run_echoes(
-                guest, stream, HOLD_SECONDS + HOLD_PERIOD_MILLISECONDS / 2000.0,
+                guest,
+                stream,
+                HOLD_SECONDS + HOLD_PERIOD_MILLISECONDS / 2000.0,
                 1 << 20,
             )
         finally:
@@ -322,8 +325,7 @@ def run_phase(guest: Guest, library: HoldLibrary, port: int, name: str,
         "holds_judged": judged_holds,
         "holds_unjudged": len(unjudged),
         "holds_failed": len(failed),
-        "held_min_ms": round(min(lasted for lasted, _ in holds) / 1e6, 1)
-        if holds else 0.0,
+        "held_min_ms": round(min(lasted for lasted, _ in holds) / 1e6, 1) if holds else 0.0,
     }
     print(
         f"{name}: {len(held)} echoes through {len(holds)} holds of CPU{HOLD_CPU} "
@@ -336,15 +338,14 @@ def run_phase(guest: Guest, library: HoldLibrary, port: int, name: str,
         f"a hold, {outcome['control_max_ms']} ms, plus {BOUND_ALLOWANCE_MS:g})"
     )
     for number, ms, offset in failed:
-        print(f"  hold {number}: an echo took {ms:.1f} ms, begun {offset:+.1f} ms "
-              f"from the start of the hold")
-    if unjudged:
-        print(f"  holds in which no echo began, not judged: "
-              f"{', '.join(map(str, unjudged))}")
-    if len(holds) < HOLDS_MINIMUM:
-        raise RuntimeError(
-            f"{name}: only {len(holds)} holds, {HOLDS_MINIMUM} were needed"
+        print(
+            f"  hold {number}: an echo took {ms:.1f} ms, begun {offset:+.1f} ms "
+            f"from the start of the hold"
         )
+    if unjudged:
+        print(f"  holds in which no echo began, not judged: {', '.join(map(str, unjudged))}")
+    if len(holds) < HOLDS_MINIMUM:
+        raise RuntimeError(f"{name}: only {len(holds)} holds, {HOLDS_MINIMUM} were needed")
     if min(lasted for lasted, _ in holds) < HELD_MINIMUM_NS:
         raise RuntimeError(
             f"{name}: a hold lasted {outcome['held_min_ms']} ms, under "
@@ -403,15 +404,11 @@ def main() -> int:
             request = len(guest.output())
             library = HoldLibrary(private)
             guest.check_command(
-                f"(python3 {SERVER} {ECHO_PORT} {1} "
-                ">/run/irq-takeover-echo.log 2>&1 </dev/null &)",
+                f"(python3 {SERVER} {ECHO_PORT} {1} >/run/irq-takeover-echo.log 2>&1 </dev/null &)",
                 30,
             )
             wait_for_server(guest, port)
-            report = [
-                run_phase(guest, library, port, name, spinners)
-                for name, spinners in PHASES
-            ]
+            report = [run_phase(guest, library, port, name, spinners) for name, spinners in PHASES]
             set_spinners(guest, ())
             # Every phase runs before the bound judges any of them.
             slow = [
@@ -428,8 +425,7 @@ def main() -> int:
             print(json.dumps(report))
             if slow:
                 raise RuntimeError(
-                    f"echoes took too long while CPU{HOLD_CPU} was held: "
-                    + "; ".join(slow)
+                    f"echoes took too long while CPU{HOLD_CPU} was held: " + "; ".join(slow)
                 )
             if not guest.shutdown(60):
                 raise RuntimeError("the guest did not power off")

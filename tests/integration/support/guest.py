@@ -2,6 +2,7 @@
 """Shared serial-console guest harness for integration and performance runners."""
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -61,9 +62,7 @@ def require_host_fast_paths(transcript: str) -> None:
     """Refuse a boot whose kernel turned a host fast path off."""
     for line in transcript.splitlines():
         if any(warning in line for warning in DISABLED_FAST_PATH_WARNINGS):
-            raise RuntimeError(
-                f"the guest kernel turned a host fast path off: {line.strip()}"
-            )
+            raise RuntimeError(f"the guest kernel turned a host fast path off: {line.strip()}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -99,9 +98,7 @@ def core_class_prefix(core_class: str) -> list[str]:
     if core_class == "performance":
         return []
     if sys.platform != "darwin" or not os.path.exists(TASKPOLICY):
-        raise RuntimeError(
-            "efficiency-core measurement requires Darwin's taskpolicy"
-        )
+        raise RuntimeError("efficiency-core measurement requires Darwin's taskpolicy")
     return [TASKPOLICY, "-c", "background"]
 
 
@@ -140,9 +137,7 @@ def emulator_arguments(
     if init_path is not None and guest_files:
         raise ValueError("a guest boots either its own init or guest files")
     direct_boot = (
-        ("root=/dev/ubda", "rootfstype=erofs", f"init={init_path}")
-        if init_path is not None
-        else ()
+        ("root=/dev/ubda", "rootfstype=erofs", f"init={init_path}") if init_path is not None else ()
     )
     arguments = [
         *core_class_prefix(core_class),
@@ -179,9 +174,7 @@ def validate_payload_path(path: str) -> None:
         raise ValueError(f"invalid guest payload path {path!r}")
     for hidden in HIDDEN_PAYLOAD_ROOTS:
         if path == hidden or path.startswith(hidden + "/"):
-            raise ValueError(
-                f"guest payload {path!r} would be hidden by {hidden}"
-            )
+            raise ValueError(f"guest payload {path!r} would be hidden by {hidden}")
 
 
 def session_parameters(
@@ -355,9 +348,7 @@ def remove_emulator_run_directories(process_id: int) -> None:
 
 def create_swap_image(value: str) -> pathlib.Path:
     """Create a per-guest sparse raw disk without allocating its data blocks."""
-    descriptor, name = tempfile.mkstemp(
-        prefix=f"uml-ltp-swap-{os.getpid()}-", suffix=".img"
-    )
+    descriptor, name = tempfile.mkstemp(prefix=f"uml-ltp-swap-{os.getpid()}-", suffix=".img")
     try:
         os.ftruncate(descriptor, size_bytes(value))
     except BaseException:
@@ -676,8 +667,7 @@ class ConsoleProcess:
         begin = f"__UML_COMMAND_BEGIN_{token}__"
         end = f"__UML_COMMAND_END_{token}__"
         wrapped = (
-            f"{preamble}printf '\\n{begin}\\n'; {command}; rc=$?; "
-            f"printf '\\n{end}:%s\\n' \"$rc\"\n"
+            f"{preamble}printf '\\n{begin}\\n'; {command}; rc=$?; printf '\\n{end}:%s\\n' \"$rc\"\n"
         )
         start = len(self._transcript)
         if single_write:
@@ -698,9 +688,7 @@ class ConsoleProcess:
         try:
             match = self._read_until(marker_pattern(end), timeout_seconds, start)
         except TimeoutError as error:
-            raise CommandTimeout(
-                str(error), output(bytes(self._transcript[start:]))
-            ) from error
+            raise CommandTimeout(str(error), output(bytes(self._transcript[start:]))) from error
         return CommandResult(
             marker_status(match),
             output(bytes(self._transcript[start : match.start()])),
@@ -719,13 +707,11 @@ class ConsoleProcess:
         result = self.run_command(command, timeout_seconds)
         if result.return_code != 0:
             raise RuntimeError(
-                f"guest command failed ({result.return_code}): {command}\n"
-                f"{result.output}"
+                f"guest command failed ({result.return_code}): {command}\n{result.output}"
             )
         if expected is not None and result.output.strip() != expected:
             raise RuntimeError(
-                f"guest command {command!r} returned {result.output!r}, "
-                f"expected {expected!r}"
+                f"guest command {command!r} returned {result.output!r}, expected {expected!r}"
             )
         return result.output
 
@@ -736,9 +722,7 @@ class ConsoleProcess:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            readable, _, _ = select.select(
-                self._readable(), [], [], min(remaining, 0.25)
-            )
+            readable, _, _ = select.select(self._readable(), [], [], min(remaining, 0.25))
             if readable:
                 self._drain()
         self._drain()
@@ -853,8 +837,7 @@ class ConsoleProcess:
             written = 0
         if written != len(payload):
             raise RuntimeError(
-                f"guest console accepted {written} of {len(payload)} bytes "
-                "in one write"
+                f"guest console accepted {written} of {len(payload)} bytes in one write"
             )
 
     def _read_until(
@@ -874,17 +857,11 @@ class ConsoleProcess:
                 if match is not None:
                     return match
                 self._exited_without_output()
-                raise RuntimeError(
-                    f"guest exited with status {self._process.returncode}"
-                )
+                raise RuntimeError(f"guest exited with status {self._process.returncode}")
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(
-                    f"guest operation exceeded {timeout_seconds:g}s"
-                )
-            readable, _, _ = select.select(
-                self._readable(), [], [], min(remaining, 0.25)
-            )
+                raise TimeoutError(f"guest operation exceeded {timeout_seconds:g}s")
+            readable, _, _ = select.select(self._readable(), [], [], min(remaining, 0.25))
             if readable:
                 self._drain()
 
@@ -987,9 +964,7 @@ class Guest(ConsoleProcess):
         separate_host_output: bool = False,
     ) -> None:
         if init_shell == overlay_shell:
-            raise ValueError(
-                "a guest boots exactly one of init_shell or overlay_shell"
-            )
+            raise ValueError("a guest boots exactly one of init_shell or overlay_shell")
         self._swap_path: pathlib.Path | None = None
         self._staging: pathlib.Path | None = None
         self._core_class = core_class
@@ -1004,12 +979,8 @@ class Guest(ConsoleProcess):
             )
             self._swap_path = create_swap_image(swap_size) if swap_size else None
             cleanup_stale_guest_files()
-            self._staging = pathlib.Path(
-                tempfile.mkdtemp(prefix=f"{STAGING_PREFIX}{os.getpid()}-")
-            )
-            guest_files = stage_guest_files(
-                self._staging, session, payloads, root_type
-            )
+            self._staging = pathlib.Path(tempfile.mkdtemp(prefix=f"{STAGING_PREFIX}{os.getpid()}-"))
+            guest_files = stage_guest_files(self._staging, session, payloads, root_type)
             super().__init__(
                 emulator_arguments(
                     emulator,
@@ -1033,18 +1004,12 @@ class Guest(ConsoleProcess):
     def boot_to_shell(self, timeout_seconds: float = BOOT_TIMEOUT_SECONDS) -> None:
         """Reach the root shell the session starts."""
         ready = self._read_until(
-            re.compile(
-                console_text(f"{SESSION_READY_MARKER}/bin/sh")
-                + _KERNEL_LINES
-                + rb"\r?\n"
-            ),
+            re.compile(console_text(f"{SESSION_READY_MARKER}/bin/sh") + _KERNEL_LINES + rb"\r?\n"),
             timeout_seconds,
         )
         # The search starts on the marker's line feed: a pattern's ``^`` does
         # not match where a search starts.
-        self._read_until(
-            re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1
-        )
+        self._read_until(re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1)
         # Every vCPU's carrier has come up by the time the session runs.
         require_host_fast_paths(self.output())
         require_host_fast_paths(self.host_output())
@@ -1056,26 +1021,30 @@ class Guest(ConsoleProcess):
         self,
         timeout_seconds: float = BOOT_TIMEOUT_SECONDS,
         command: str = "reboot -f",
+        *,
+        sample_report: pathlib.Path,
     ) -> None:
         """Restart the guest and reach the root shell of its next boot.
 
         The launcher boots a guest that restarts itself again in the same
         emulator process, so the console, the process and its ID carry on and
         only the guest is new."""
+        from launcher_sample import sample_launcher
+
         start = len(self._transcript)
         self._write(f"sync; {command}\n")
-        ready = self._read_until(
-            re.compile(
-                console_text(f"{SESSION_READY_MARKER}/bin/sh")
-                + _KERNEL_LINES
-                + rb"\r?\n"
-            ),
-            timeout_seconds,
-            start,
-        )
-        self._read_until(
-            re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1
-        )
+        try:
+            ready = self._read_until(
+                re.compile(
+                    console_text(f"{SESSION_READY_MARKER}/bin/sh") + _KERNEL_LINES + rb"\r?\n"
+                ),
+                timeout_seconds,
+                start,
+            )
+            self._read_until(re.compile(ROOT_PROMPT), timeout_seconds, ready.end() - 1)
+        except TimeoutError:
+            sample_launcher(self._process, sample_report)
+            raise
 
     def shutdown(self, timeout_seconds: float = 30) -> bool:
         """Request an orderly halt and wait for the emulator to exit."""

@@ -950,7 +950,7 @@ index af02b5f9911d343b3089f40aea3d6d595b47f7f4..e739fa5ab8f956ab8802ee7a759eb213
  
  	return fd;
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index 8fc2974ed990740df90e8dfdc5ecebc60cb19526..175767459fda9ac776b9395ff5fc3a29b0d86226 100644
+index 804c43563aa79d1f605d193dc683fa4707b3cc1d..61fc166ac155ceb1368781f32d3a4a1cf322d034 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -31,6 +31,7 @@

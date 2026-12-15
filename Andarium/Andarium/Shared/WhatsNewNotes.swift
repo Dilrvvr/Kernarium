@@ -44,12 +44,13 @@ struct WhatsNewSheet: View {
     }
 }
 
-/// Every release's notes, in Info.
+/// Every release's notes, in Info: the entries about a feature this build
+/// lacks left out (`WhatsNewModel.history`).
 struct WhatsNewHistoryPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        WhatsNewNotesList(releases: model.whatsNew.releases)
+        WhatsNewNotesList(releases: model.whatsNew.history)
             .navigationTitle("What\u{2019}s New")
             .navigationBarTitleDisplayMode(.inline)
     }
@@ -189,8 +190,14 @@ struct WhatsNewPoints: View {
 /// The notes are written in English in `WhatsNew.json` and translated in
 /// `WhatsNew.xcstrings`, which holds each note under its English text; a note
 /// with no entry is shown as written. A new build's notes are added to both.
+/// The notes of an addition file (`WhatsNewCatalog.additionNames`) are in the
+/// table of the same name, which a build without that file leaves out as well.
 enum WhatsNewWords {
     static func localized(_ note: String) -> String {
-        String(localized: String.LocalizationValue(note), table: "WhatsNew")
+        for table in ["WhatsNew", "WhatsNewJIT"] {
+            let words = String(localized: String.LocalizationValue(note), table: table)
+            if words != note { return words }
+        }
+        return note
     }
 }

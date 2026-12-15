@@ -64,6 +64,7 @@ inline auto run_standard(CpuState &cpu, Function &&function) noexcept
 /* One operation on bit patterns, in half, single and double precision. The
  * half-precision form needs the host's FP16 arithmetic, which every
  * supported host has. */
+// clang-format off
 #define UML_A32_FP_BINARY(name, insn)                                                      \
 	[[nodiscard]] inline std::uint16_t name(std::uint16_t a, std::uint16_t b) noexcept \
 	{                                                                                  \
@@ -124,6 +125,7 @@ inline auto run_standard(CpuState &cpu, Function &&function) noexcept
 				 : "v0", "v1");                                       \
 		return r;                                                             \
 	}
+// clang-format on
 
 UML_A32_FP_BINARY(add, "fadd")
 UML_A32_FP_BINARY(sub, "fsub")

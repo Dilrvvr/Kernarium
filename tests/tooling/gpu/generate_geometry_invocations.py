@@ -12,7 +12,7 @@ def line_output(words: list[int]) -> None:
     cursor = 5
     changed = 0
     while cursor < len(words):
-        size, opcode = words[cursor] >> 16, words[cursor] & 0xffff
+        size, opcode = words[cursor] >> 16, words[cursor] & 0xFFFF
         if not size or cursor + size > len(words):
             raise ValueError("invalid SPIR-V instruction")
         if opcode == 16 and words[cursor + 2] == 27:  # OpExecutionMode OutputPoints
@@ -24,17 +24,27 @@ def line_output(words: list[int]) -> None:
 
 
 def main() -> None:
-    shaders = [Shader("gi_vertex", "geometry_invocations.vert"),
-               Shader("gi_fragment", "geometry_invocations.frag")]
+    shaders = [
+        Shader("gi_vertex", "geometry_invocations.vert"),
+        Shader("gi_fragment", "geometry_invocations.frag"),
+    ]
     for invocations in (2, 4):
         for explicit in (0, 1):
-            shaders.append(Shader(f"gi_i{invocations}_end{explicit}",
-                                  "geometry_invocations.geom",
-                                  [f"-DINVOCATIONS={invocations}",
-                                   f"-DEXPLICIT_END={explicit}"],
-                                  line_output))
-    generate("generate_geometry_invocations.py", __doc__,
-             "geometry_invocations_spirv.hpp", shaders, validator=True)
+            shaders.append(
+                Shader(
+                    f"gi_i{invocations}_end{explicit}",
+                    "geometry_invocations.geom",
+                    [f"-DINVOCATIONS={invocations}", f"-DEXPLICIT_END={explicit}"],
+                    line_output,
+                )
+            )
+    generate(
+        "generate_geometry_invocations.py",
+        __doc__,
+        "geometry_invocations_spirv.hpp",
+        shaders,
+        validator=True,
+    )
 
 
 if __name__ == "__main__":

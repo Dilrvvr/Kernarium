@@ -209,4 +209,5 @@ void direct_operands_and_live_bank()
 int main()
 {
 	direct_operands_and_live_bank();
+	return 0;
 }

@@ -24,7 +24,10 @@ SUPPORT = TESTS / "integration" / "support"
 RUNNERS = {
     "run_android_adb_debugging": (TESTS / "integration/android/run_android_adb_debugging.py", 5575),
     "run_android_oobe": (TESTS / "integration/android/run_android_oobe.py", 5576),
-    "run_android_microg_spoofing": (TESTS / "integration/android/run_android_microg_spoofing.py", 5577),
+    "run_android_microg_spoofing": (
+        TESTS / "integration/android/run_android_microg_spoofing.py",
+        5577,
+    ),
     "run_android_thermal": (TESTS / "integration/android/run_android_thermal.py", 5578),
     "run_android_gamepad": (TESTS / "integration/android/run_android_gamepad.py", 5579),
     "run_android_camera": (TESTS / "integration/android/run_android_camera.py", 5580),
@@ -32,7 +35,26 @@ RUNNERS = {
     "run_android_wifi_network": (TESTS / "integration/android/run_android_wifi_network.py", 5584),
     "run_android_orientation": (TESTS / "integration/android/run_android_orientation.py", 5586),
     "run_android_vulkan_smoke": (TESTS / "integration/android/run_android_vulkan_smoke.py", 5587),
-    "run_android_root_safe_mode": (TESTS / "integration/android/run_android_root_safe_mode.py", 5588),
+    "run_android_root_safe_mode": (
+        TESTS / "integration/android/run_android_root_safe_mode.py",
+        5588,
+    ),
+    "run_android_rgb888_buffers": (
+        TESTS / "integration/android/run_android_rgb888_buffers.py",
+        5592,
+    ),
+    "run_android_wide_render_targets": (
+        TESTS / "integration/android/run_android_wide_render_targets.py",
+        5593,
+    ),
+    "run_android_vk_surface_formats": (
+        TESTS / "integration/android/run_android_vk_surface_formats.py",
+        5594,
+    ),
+    "run_android_colour_extension": (
+        TESTS / "integration/android/run_android_colour_extension.py",
+        5596,
+    ),
     "android_launch_suite": (TESTS / "perf/android_launch_suite.py", 5601),
 }
 SLOT = "21300"
@@ -93,14 +115,18 @@ class RunnerDefaultTests(unittest.TestCase):
         for name in RUNNERS:
             with self.subTest(runner=name):
                 self.assertEqual(
-                    self.default_port(name, **{slot_ports.SLOT_PORT_VARIABLE: SLOT}), 21300)
+                    self.default_port(name, **{slot_ports.SLOT_PORT_VARIABLE: SLOT}), 21300
+                )
 
     def test_an_explicit_port_wins(self) -> None:
         for name in RUNNERS:
             with self.subTest(runner=name):
                 self.assertEqual(
-                    self.default_port(name, "--adb-port", "6001",
-                                      **{slot_ports.SLOT_PORT_VARIABLE: SLOT}), 6001)
+                    self.default_port(
+                        name, "--adb-port", "6001", **{slot_ports.SLOT_PORT_VARIABLE: SLOT}
+                    ),
+                    6001,
+                )
 
 
 if __name__ == "__main__":

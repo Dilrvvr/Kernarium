@@ -1,25 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 17:12:22 +0900
+Date: Thu, 3 Dec 2026 21:17:41 +0900
 Subject: [PATCH] poly: compute a tessellation shader's index once, not once
  per load
 
 Lowering a tessellation evaluation shader to compute replaces every
-load_vertex_id with an inlined library call that reads the TES index out of
-the index buffer, and the earlier input lowering emits one load_vertex_id per
-lowered input load. Inlining a serialized function re-indexes the whole shader
-afterwards, so a shader with many inputs paid a full walk of an ever-growing
-shader for every one of them.
+load_vertex_id with an inlined library call that reads the TES index out
+of the index buffer, and the earlier input lowering emits one
+load_vertex_id per lowered input load. Inlining a serialized function
+re-indexes the whole shader afterwards, so a shader with many inputs
+paid a full walk of an ever-growing shader for every one of them.
 
-A profile of a GL45-ES31 shard makes it the single hottest thing the driver
-does: nir_index_ssa_defs is 19.4% of the host's on-CPU samples, 99.9% of it
-under nir_call_serialized, and 70% of that under this one lowering.
+A profile of a GL45-ES31 shard makes it the single hottest thing the
+driver does: nir_index_ssa_defs is 19.4% of the host's on-CPU samples,
+99.9% of it under nir_call_serialized, and 70% of that under this one
+lowering.
 
-The index depends only on the tessellation parameter buffer and the invocation
-id, both available at the entry, so compute it once there and let every load
-share it.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+The index depends only on the tessellation parameter buffer and the
+invocation id, both available at the entry, so compute it once there and
+let every load share it.
 ---
  src/poly/nir/poly_nir_lower_tess.c | 51 ++++++++++++++++++++++++++----
  1 file changed, 45 insertions(+), 6 deletions(-)

@@ -33,7 +33,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, I386, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    I386,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("rflags_probe.cpp")
@@ -66,9 +71,7 @@ def main() -> int:
         )
         print(result.output.strip())
         if result.return_code != 0:
-            raise RuntimeError(
-                f"the RFLAGS probe reported {result.return_code} failure(s)"
-            )
+            raise RuntimeError(f"the RFLAGS probe reported {result.return_code} failure(s)")
     return 0
 
 

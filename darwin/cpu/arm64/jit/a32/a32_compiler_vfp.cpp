@@ -26,8 +26,10 @@ constexpr unsigned scratch_d = 6;
 
 } // namespace
 
-unsigned A32Compiler::fp_result(unsigned r, bool dp) noexcept {
-  return dp || !s_shadowing_ ? scratch_result : take_s_shadow(r);
+unsigned A32Compiler::fp_result(unsigned r, bool dp) {
+  if (dp)
+    return d_result(r);
+  return !s_shadowing_ ? scratch_result : take_s_shadow(r);
 }
 
 A32Compiler::Flow A32Compiler::emit_vfp(const OpInfo &, const VInfo &v) {
@@ -199,7 +201,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_convert(const VInfo &v) {
     const unsigned half_lane = static_cast<unsigned>(o.lowbit) / 16U;
     if (o.convert_from_half) {
       const unsigned m = static_cast<unsigned>(o.m);
-      const unsigned host = read_native_vector(m >> 2, scratch_m).host;
+      const unsigned host = read_q(m >> 2, scratch_m, (m & 2U) == 0U).host;
       emit(enc::vec::dup_scalar(1, scratch_n, host, 2U * (m & 3U) + half_lane));
       emit(enc::vec::fcvt(0, 3, scratch_result, scratch_n));
       s_write(static_cast<unsigned>(o.d), scratch_result);
@@ -207,7 +209,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_convert(const VInfo &v) {
       const unsigned source = s_use(static_cast<unsigned>(o.m), scratch_n);
       emit(enc::vec::fcvt(3, 0, scratch_result, source));
       const unsigned d = static_cast<unsigned>(o.d);
-      const auto destination = q_def(d >> 2, true, 2);
+      const auto destination = write_q(d >> 2, true, 2, (d & 2U) == 0U);
       emit(enc::vec::ins_element(1, destination.host,
                                  2U * (d & 3U) + half_lane, scratch_result, 0));
       q_done(destination, d >> 2);
@@ -410,7 +412,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
         done(dest);
         return Flow::next;
       }
-      const unsigned host = read_native_vector(s >> 2, scratch_n).host;
+      const unsigned host = read_q(s >> 2, scratch_n, (s & 2U) == 0U).host;
       const auto dest = def(static_cast<unsigned>(o.t), false, fallback_n);
       emit(enc::vec::umov(2, dest.native.host, host, s & 3U));
       done(dest);
@@ -420,7 +422,8 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
       if (s_shadowing_)
         emit(enc::vec::float_int(enc::vec::fmov_from_w, 0, false,
                                  take_s_shadow(s), source));
-      const auto destination = q_def(s >> 2, true, s_shadowing_ ? 6U : 2U);
+      const auto destination =
+          write_q(s >> 2, true, s_shadowing_ ? 6U : 2U, (s & 2U) == 0U);
       emit(enc::vec::ins_general(2, destination.host, s & 3U, source));
       q_done(destination, s >> 2);
     }
@@ -431,7 +434,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
     // VMOV Rt, Rt2, Dm / VMOV Dm, Rt, Rt2.
     const unsigned dm = static_cast<unsigned>(o.m);
     if (o.to_arm_registers) {
-      const unsigned host = read_native_vector(dm >> 1, scratch_n).host;
+      const unsigned host = read_q(dm >> 1, scratch_n, (dm & 1U) == 0U).host;
       emit(enc::vec::umov(3, 0, host, dm & 1U));
       const auto low = def(static_cast<unsigned>(o.t), false, fallback_n);
       emit(enc::mov(low.native.host, 0));
@@ -443,7 +446,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
       const unsigned first = use(static_cast<unsigned>(o.t), fallback_n);
       const unsigned second = use(static_cast<unsigned>(o.t2), fallback_m);
       emit(enc::x::orr(0, first, second, enc::lsl, 32));
-      const auto destination = q_def(dm >> 1, true, 2);
+      const auto destination = write_q(dm >> 1, true, 2, (dm & 1U) == 0U);
       emit(enc::vec::ins_general(3, destination.host, dm & 1U, 0));
       q_done(destination, dm >> 1);
     }
@@ -455,23 +458,23 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
     const unsigned s0 = static_cast<unsigned>(o.m);
     const unsigned s1 = static_cast<unsigned>(o.m2);
     if (o.to_arm_registers) {
-      const unsigned h0 = read_native_vector(s0 >> 2, scratch_n).host;
+      const unsigned h0 = read_q(s0 >> 2, scratch_n, (s0 & 2U) == 0U).host;
       const auto first = def(static_cast<unsigned>(o.t), false, fallback_n);
       emit(enc::vec::umov(2, first.native.host, h0, s0 & 3U));
       done(first);
-      const unsigned h1 = read_native_vector(s1 >> 2, scratch_n).host;
+      const unsigned h1 = read_q(s1 >> 2, scratch_n, (s1 & 2U) == 0U).host;
       const auto second = def(static_cast<unsigned>(o.t2), false, fallback_n);
       emit(enc::vec::umov(2, second.native.host, h1, s1 & 3U));
       done(second);
     } else {
       const unsigned first = use(static_cast<unsigned>(o.t), fallback_n);
       {
-        const auto destination = q_def(s0 >> 2, true, 2);
+        const auto destination = write_q(s0 >> 2, true, 2, (s0 & 2U) == 0U);
         emit(enc::vec::ins_general(2, destination.host, s0 & 3U, first));
         q_done(destination, s0 >> 2);
       }
       const unsigned second = use(static_cast<unsigned>(o.t2), fallback_m);
-      const auto destination = q_def(s1 >> 2, true, 2);
+      const auto destination = write_q(s1 >> 2, true, 2, (s1 & 2U) == 0U);
       emit(enc::vec::ins_general(2, destination.host, s1 & 3U, second));
       q_done(destination, s1 >> 2);
     }
@@ -483,7 +486,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
     const unsigned size = static_cast<unsigned>(o.lsb);
     const unsigned lanes = 8U >> size;
     const unsigned source = use(static_cast<unsigned>(o.t), fallback_n);
-    const auto destination = q_def(d >> 1, true, 2);
+    const auto destination = write_q(d >> 1, true, 2, (d & 1U) == 0U);
     emit(enc::vec::ins_general(size, destination.host,
                                (d & 1U) * lanes +
                                    static_cast<unsigned>(o.index_value),
@@ -496,7 +499,7 @@ A32Compiler::Flow A32Compiler::emit_vfp_move(const VInfo &v) {
     const unsigned n = static_cast<unsigned>(o.n);
     const unsigned size = static_cast<unsigned>(o.lsb);
     const unsigned lanes = 8U >> size;
-    const unsigned host = read_native_vector(n >> 1, scratch_n).host;
+    const unsigned host = read_q(n >> 1, scratch_n, (n & 1U) == 0U).host;
     const auto dest = def(static_cast<unsigned>(o.t), false, fallback_n);
     const unsigned index =
         (n & 1U) * lanes + static_cast<unsigned>(o.index_value);

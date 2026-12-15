@@ -80,7 +80,7 @@ struct SideKeysOverlay: View {
 
     /// How long the closed keys stay fully opaque after they appear or are
     /// touched.
-    static let idleDelay: Duration = .seconds(3)
+    static let idleDelay = SideKeysFade.idleDelay
 
     /// What keeps the closed keys opaque, as it stands: the person's
     /// accessibility settings, their tip and a finger dragging them.

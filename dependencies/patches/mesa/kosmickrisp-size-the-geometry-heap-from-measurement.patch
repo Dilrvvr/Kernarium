@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 18 Sep 2026 17:57:39 +0900
+Date: Sat, 5 Dec 2026 00:19:50 +0900
 Subject: [PATCH] kosmickrisp: size the geometry heap from measurement
 
 The per-device geometry heap was a fixed 128 MiB placement heap, taken whole
@@ -16,27 +16,36 @@ under-measured real heap demand, though: demand is linear in patches and
 primitives, which the API does not bound, and 130 quad patches at level 64
 already need 17.2 MB. So the measurement sets where the heap starts, and the
 heap grows, at least doubling and in one step to what a draw is known to
-need, up to 128 MiB or the starting size, whichever is larger:
+need, up to 128 MiB or the starting size, whichever is larger.
 
-- A direct draw whose reservations the host can bound grows it before it is
-  recorded and renders on its first submission. The restart unroll reserves
-  a known bound. Tessellation is bounded by every patch at the largest level
-  the TCS writes when every level the domain reads is a constant, and at the
-  level-64 maximum, 132 KB for a quad patch, otherwise; kk_tess_bound.h
-  gives each domain's bound at a level. The first heap is created at the
-  size the draw that needs it takes, and a multi-draw grows the heap once
-  for all its entries. A draw that does not fit beside the earlier draws of
-  its render segment moves the segment to the grown heap. A bound past the
-  cap grows the heap to the cap and leaves the rest to the GPU.
+A segment is the work between two render encoder starts or ends. Every
+segment starts by resetting the heap, a one-thread compute dispatch that
+frees what the segment before reserved, so a heap only has to hold one
+segment's reservations. A draw that reserves from the heap splits the render
+encoder, so each such draw is a segment of its own, and the draws of a
+multi-draw are too.
+
+- A direct draw whose reservations the host can bound grows the heap before
+  it is recorded and renders on its first submission. The restart unroll
+  reserves a known bound. Tessellation is bounded by every patch at the
+  largest level the TCS writes when every level the domain reads is a
+  constant, and at the level-64 maximum, 132 KB for a quad patch, otherwise;
+  kk_tess_bound.h gives each domain's bound at a level. The first heap is
+  created at the size the draw that needs it takes, and a multi-draw grows
+  the heap once for its largest entry. A draw that does not fit beside the
+  earlier draws of its segment moves the segment to the grown heap. A bound
+  past the cap grows the heap to the cap and leaves the rest to the GPU.
+  A direct draw that captures transform feedback writes its records to the
+  pool and does not pin the heap.
 - A reservation only the GPU can size is refused when it does not fit, and
   its draw loses its output. The heap header counts refusals, and the next
   draw that pins the heap, or the reset of a recording that used it, grows it
-  for later command buffers in one step to hold what every refused render
-  segment needed: what it reserved plus every size it was refused. The kernel
-  that resets the heap for each segment folds the segment before it into the
-  header, and the host adds the segment still open. The first loss is logged
-  once per device. Vulkan cannot fail a command buffer after it ran short of
-  losing the device, so none fails.
+  for later command buffers in one step to hold what every refused segment
+  needed: what it reserved plus every size it was refused. The kernel that
+  resets the heap folds the segment before it into the header, and the host
+  adds the segment still open. The first loss is logged once per device.
+  Vulkan cannot fail a command buffer after it ran short of losing the
+  device, so none fails.
 
 A recording pins every heap it reserved from until it is reset, re-recorded
 or freed, and a heap that grew is freed with its last pin. A device that
@@ -58,17 +67,24 @@ it leaves and the most heap memory it held at once. A 24 MB fan and 130 and
 256 quad patches at level 64, whether the TCS writes the level as a constant
 or not, render whole on the first submission when drawn directly and hold
 only the 32 or 64 MiB heap they leave. Drawn indirectly, the first
-submission loses them and reports it, and the second renders them whole. 100
-and then 120 patches, which each fit 16 MiB but not together, both render on
-the first submission, as do the same patches in one multi-draw, which holds
-only 32 MiB. At a constant level 1, 256 patches and 500 draws of 64 stay at
-16 MiB; at a level the compiler cannot see, the 500 draws grow the heap in
-steps to 128 MiB and hold 240 MiB at most. A device that draws a triangle
-list has no heap, and one whose fan fits keeps 16 MiB. Six indirect draws of
-39 patches at level 64 and then one of 64 lose their last four on the
-first submission, and the second renders them whole: the render pass needs
-what the first three reserved plus every refused size, more than either
-the largest refused end or the refused sizes alone.
+submission loses them and reports it, and the second renders them whole.
+Each draw is a segment of its own, so 100 and then 120 patches, the same two
+in one multi-draw, and six indirect draws of 39 patches followed by one of 64
+all stay on 16 MiB, render whole and lose nothing. At a constant level 1, 256
+patches and 500 draws of 64 stay at 16 MiB, and so do the 500 draws at a
+level the compiler cannot see, which are bounded by level 64, as are 130
+patches whose TCS writes one level at an offset the compiler cannot see or
+leaves the inner levels unwritten: each grows the heap to 32 MiB for the bound.
+An indirect draw of 256 patches that is refused, followed by one of 4 that
+fits, grows the heap for the refused segment and not only for the open one, so
+the second submission renders both whole. A device that draws a triangle list
+or captures transform feedback directly has no heap, one whose fan fits keeps
+16 MiB, and with every recording freed a device holds its heap and no other.
+
+kosmickrisp_command_completion runs its two delayed-replay cases with a fan
+draw as well: the replay and the device each hold the heap, the replay's pin
+outlives the destroyed recording until its reset, and the heap is freed once
+the replay has reset and the device has released it.
 
 kosmickrisp_heap_overflow_gpu checks that the heap's reset folds a segment's
 reserved and refused units into the need, keeps a larger need, and
@@ -78,42 +94,63 @@ kosmickrisp_tess_bound_gpu tessellates patches at levels up to each of 19
 maxima from 0.5 to 64, for every domain, partitioning and point mode, and
 checks that none exceeds the bound kk_tess_patch_bound() gives.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+An emulated stage runs compute after an entry of a multi-draw has drawn,
+which ends the segment. One unroll for every entry would leave the later
+entries' indices to be overwritten after the next reset, so such a multi-draw
+unrolls each entry in the segment that draws it and pins the largest entry's
+bound rather than the sum.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/libkk/kk_geometry.cl          |   8 +
  src/kosmickrisp/vulkan/kk_cmd_buffer.c        |   7 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  24 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 487 ++++++++++++--
- src/kosmickrisp/vulkan/kk_device.c            |   8 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 536 +++++++++++--
+ src/kosmickrisp/vulkan/kk_device.c            |   9 +-
  src/kosmickrisp/vulkan/kk_device.h            |  37 +-
  src/kosmickrisp/vulkan/kk_shader.c            |  60 ++
  src/kosmickrisp/vulkan/kk_shader.h            |   6 +
  src/kosmickrisp/vulkan/kk_tess_bound.h        |  53 ++
- src/kosmickrisp/vulkan/meson.build            |  61 ++
+ src/kosmickrisp/vulkan/meson.build            |  63 +-
+ .../tests/heap_growth_shaders/capture.vert    |  10 +
+ .../tests/heap_growth_shaders/capture.vert.h  |  54 ++
  .../tests/heap_growth_shaders/dynamic.tesc    |  18 +
  .../tests/heap_growth_shaders/dynamic.tesc.h  |  89 +++
  .../tests/heap_growth_shaders/generate.sh     |   7 +
+ .../tests/heap_growth_shaders/indexed.tesc    |  17 +
+ .../tests/heap_growth_shaders/indexed.tesc.h  |  87 ++
  .../tests/heap_growth_shaders/level1.tesc     |  14 +
- .../tests/heap_growth_shaders/level1.tesc.h   |  79 +++
+ .../tests/heap_growth_shaders/level1.tesc.h   |  79 ++
  .../tests/heap_growth_shaders/level64.tesc    |  14 +
- .../tests/heap_growth_shaders/level64.tesc.h  |  79 +++
+ .../tests/heap_growth_shaders/level64.tesc.h  |  79 ++
+ .../tests/heap_growth_shaders/outer_only.tesc |  13 +
+ .../heap_growth_shaders/outer_only.tesc.h     |  69 ++
  .../tests/heap_growth_shaders/tile.tese       |   9 +
  .../tests/heap_growth_shaders/tile.tese.h     |  63 ++
- .../vulkan/tests/test_heap_growth.c           | 627 ++++++++++++++++++
+ .../vulkan/tests/kk_test_fan_draw.h           | 169 ++++
+ .../vulkan/tests/test_command_completion.m    | 103 ++-
+ .../vulkan/tests/test_heap_growth.c           | 746 ++++++++++++++++++
  .../vulkan/tests/test_heap_overflow_gpu.c     |  35 +
- .../vulkan/tests/test_heap_size_override.c    | 419 ++++++++++++
- .../vulkan/tests/test_tess_bound_gpu.c        | 246 +++++++
- 23 files changed, 2399 insertions(+), 51 deletions(-)
+ .../vulkan/tests/test_heap_size_override.c    | 419 ++++++++++
+ .../vulkan/tests/test_tess_bound_gpu.c        | 246 ++++++
+ 31 files changed, 3072 insertions(+), 71 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_tess_bound.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert.h
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/dynamic.tesc
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/dynamic.tesc.h
  create mode 100755 src/kosmickrisp/vulkan/tests/heap_growth_shaders/generate.sh
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc.h
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/level1.tesc
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/level1.tesc.h
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/level64.tesc
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/level64.tesc.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc
+ create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc.h
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/tile.tese
  create mode 100644 src/kosmickrisp/vulkan/tests/heap_growth_shaders/tile.tese.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/kk_test_fan_draw.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_heap_growth.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_heap_size_override.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_tess_bound_gpu.c
@@ -138,35 +175,35 @@ index b16501d89a4447da46c9765cd87e54e8add420a8..bc56afd6293d53a6e3add7fea93f1906
  libkk_increment_ia(global uint32_t *ia_vertices,
                     global uint32_t *ia_primitives,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index fcb0582b3f6092b1eeec6b2d258a5e2b47c4a770..684b2e0e12c067bbc42bbe6cc08f3ce4f43256de 100644
+index b04be78d3290b40ea83708f175f97c540ab6fcd7..f54689ce41c20054c2d5b3e8759127477eca41e8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -56,6 +56,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
-       kk_destroy_bo(dev, *bo);
-    }
-    util_dynarray_clear(&cmd->large_bos);
+@@ -90,6 +90,8 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->ts_stage_map);
+    cmd->render_draws = 0;
+    cmd->post_render_timestamps_latched = false;
 +
 +   kk_cmd_release_heaps(cmd);
  }
  
- /* Drops a lane's pending timestamp work and the query-pool objects it holds. */
-@@ -107,6 +109,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
-    util_dynarray_fini(&cmd->statistics_queries);
-    util_dynarray_fini(&cmd->submit_cmd_bufs);
-    util_dynarray_fini(&cmd->large_bos);
+ /* Ends Metal command buffer recording. The allocator stays with the recording
+@@ -214,6 +216,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    }
+    util_dynarray_fini(&cmd->ts_resolves);
+    util_dynarray_fini(&cmd->ts_stage_map);
 +   util_dynarray_fini(&cmd->pinned_heaps);
  
     vk_free(&pool->vk.alloc, cmd);
  }
-@@ -189,6 +192,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -271,6 +274,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+ 
     cmd->statistics_queries = UTIL_DYNARRAY_INIT;
-    cmd->submit_cmd_bufs = UTIL_DYNARRAY_INIT;
     cmd->large_bos = UTIL_DYNARRAY_INIT;
 +   cmd->pinned_heaps = UTIL_DYNARRAY_INIT;
  
     cmd->vk.dynamic_graphics_state.vi = &cmd->state.gfx._dynamic_vi;
     cmd->vk.dynamic_graphics_state.ms.sample_locations =
-@@ -238,7 +242,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+@@ -301,7 +305,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
     cmd->uploader.offset = 0;
  
     memset(&cmd->state, 0, sizeof(cmd->state));
@@ -177,10 +214,10 @@ index fcb0582b3f6092b1eeec6b2d258a5e2b47c4a770..684b2e0e12c067bbc42bbe6cc08f3ce4
  
  static void
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 92ae55f0bf63d4bedddc67b24a96dd389d46c762..3f05efbb0b72b5b5ca7564475f4eac175d8f75b0 100644
+index 05de93987b95165948361a652913c67846d7fc1c..c3652ac94cd5d978f5b109a79b83bf0c392c2979 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -386,8 +386,17 @@ struct kk_cmd_buffer {
+@@ -457,8 +457,17 @@ struct kk_cmd_buffer {
     /* Owned large BOs */
     struct util_dynarray large_bos;
  
@@ -200,17 +237,17 @@ index 92ae55f0bf63d4bedddc67b24a96dd389d46c762..3f05efbb0b72b5b5ca7564475f4eac17
     /* Set at vkBeginCommandBuffer. One-time-submit buffers skip command
      * enqueueing in the trampolines since they can never be replayed. */
     bool one_time_submit;
-@@ -428,6 +437,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
- };
- 
- void kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd);
+@@ -502,6 +511,9 @@ kk_get_descriptors_state(struct kk_cmd_buffer *cmd,
+  * failure the recording is in error and every encoder getter answers NULL; the
+  * callers return at once. */
+ bool kk_cmd_buffer_open(struct kk_cmd_buffer *cmd);
 +/* Reads the refusals of every geometry heap the recording pinned, then drops
 + * the pins. */
 +void kk_cmd_release_heaps(struct kk_cmd_buffer *cmd);
  void cs_start_render(struct kk_cmd_buffer *cmd);
  mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
  void kk_cmd_buffer_set_vertex_amplification(struct kk_cmd_buffer *cmd,
-@@ -447,10 +459,10 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
+@@ -524,10 +536,10 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
     cmd->state.gfx.dirty = ~0u;
     cmd->state.gfx.descriptors.root_dirty = true;
  
@@ -226,18 +263,18 @@ index 92ae55f0bf63d4bedddc67b24a96dd389d46c762..3f05efbb0b72b5b5ca7564475f4eac17
  
  void kk_cmd_release_dynamic_ds_state(struct kk_cmd_buffer *cmd);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba7910d01d84 100644
+index 9b9fe23420290e0e6ae6490a7dd12f8d3cc03a54..b3d68f7b2723448ef717d7a27ed4feb1c6de9aea 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -17,6 +17,7 @@
- #include "kk_image_view.h"
+@@ -18,6 +18,7 @@
+ #include "kk_layered_draw.h"
  #include "kk_line_raster.h"
  #include "kk_raster_edge.h"
 +#include "kk_tess_bound.h"
  #include "kk_logic_op.h"
- #include "kk_query_pool.h"
- 
-@@ -28,6 +29,8 @@
+ #include "kk_physical_device.h"
+ #include "kk_logic_op.h"
+@@ -33,6 +34,8 @@
  
  #include "util/u_math.h"
  
@@ -246,7 +283,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
  #include "poly/geometry.h"
  #include "poly/tessellator.h"
  
-@@ -1129,43 +1132,358 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1257,52 +1260,364 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
     }
  }
  
@@ -254,8 +291,9 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 -kk_init_heap(const void *data)
 +/* The geometry heap holds what the emulated stages reserve on the GPU: unrolled
 + * index buffers, tessellated domain points and indices, geometry and line
-+ * outputs. A render segment resets it after its work, so a heap only has to
-+ * hold one segment's reservations.
++ * outputs. Each segment, the work between two render encoder starts or ends,
++ * starts by resetting it, so a heap only has to hold one segment's
++ * reservations.
 + *
 + * It starts at 16 MiB, because a Venus host pays it once per guest VkDevice
 + * that draws through it. The heaviest command buffer in the CTS
@@ -329,16 +367,16 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +      .size = heap->usable_B,
     };
 +   return heap;
- }
- 
++}
++
 +static void
 +kk_geometry_heap_free(struct kk_device *dev, struct kk_geometry_heap *heap)
 +{
 +   p_atomic_add(&dev->heap_live_B, -(int64_t)heap->bo->size_B);
 +   kk_destroy_bo(dev, heap->bo);
 +   free(heap);
-+}
-+
+ }
+ 
 +void
 +kk_geometry_heap_unref(struct kk_device *dev, struct kk_geometry_heap *heap)
 +{
@@ -449,26 +487,31 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +   return --old->refcount == 0 ? old : NULL;
 +}
 +
-+/* Pins a heap for the render segment being recorded, grown first to hold
-+ * direct_B, the most the draw about to be recorded is known to reserve, and
-+ * whatever refusals asked for, and queues the heap's reset for the segment.
-+ * A draw that does not fit beside the segment's earlier ones moves the
-+ * segment to the grown heap; those already recorded keep theirs. A call that
-+ * knows no bound, from a stage re-pinning after a render encoder restarted
-+ * inside its draw, keeps the heap the draw's earlier stages reserved from,
-+ * however another recording has grown the device's. Only a device with no
-+ * heap at all fails the draw, and its recording. */
++/* Pins a heap for the segment being recorded, grown first to hold direct_B,
++ * the most the draw about to be recorded is known to reserve, and whatever
++ * refusals asked for, and records the heap's reset in front of it. A segment
++ * is the work between two render encoder starts or ends. A draw that does not
++ * fit beside the segment's earlier ones moves the segment to the grown heap;
++ * those already recorded keep theirs. A call that knows no bound, from a
++ * stage re-pinning after a render encoder restarted inside its draw, keeps
++ * the heap the draw's earlier stages reserved from, however another recording
++ * has grown the device's. Only a device with no heap at all fails the draw,
++ * and its recording. */
 +static bool
 +kk_heap_prepare(struct kk_cmd_buffer *cmd, uint64_t direct_B)
-+{
-+   struct kk_device *dev = kk_cmd_buffer_device(cmd);
-+
+ {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
+-   util_call_once_data(&dev->heap_init_once, kk_init_heap, cmd);
 +   if (cmd->heap_in_segment &&
 +       cmd->heap_demand_B + direct_B < cmd->heap->usable_B) {
 +      cmd->heap_demand_B += direct_B;
 +      return true;
 +   }
-+
+ 
+-   /* We need to free all allocations after each command buffer execution */
+-   if (!cmd->uses_heap) {
+-      uint64_t addr = dev->heap->gpu;
 +   simple_mtx_lock(&dev->heap_lock);
 +   if (!dev->heap_attempted)
 +      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, direct_B));
@@ -477,7 +520,15 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +      return false;
 +   }
-+
+ 
+-      /* Zeroing the allocated index frees everything. Force compute encoder
+-       * since this path is only taken by tessellation and unroll which already
+-       * force a compute encoder break */
+-      mtl_compute_encoder *encoder = cs_get_compute(cmd);
+-      if (!encoder)
+-         return dev->heap->gpu;
+-      kk_cmd_write(cmd, (struct libkk_imm_write){
+-                           addr + offsetof(struct poly_heap, bottom), 0});
 +   /* A draw that does not fit beside the segment's earlier draws on the
 +    * device's heap needs a larger one, which it then starts on alone. */
 +   kk_heap_observe_locked(dev, dev->heap);
@@ -509,10 +560,11 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +         *slot = heap;
 +         heap->refcount++;
 +      }
-+
+ 
+-      /* Ensure heap is set to 0 before we allocate anything. */
+-      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_DISPATCH,
+-                                       MTL_STAGE_DISPATCH);
 +      cmd->heap = heap;
-+      cmd->heap_in_segment = true;
-+      cmd->heap_demand_B = direct_B;
 +   } else {
 +      cmd->heap_demand_B += direct_B;
 +   }
@@ -522,48 +574,48 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +      kk_geometry_heap_free(dev, retired);
 +
 +   /* The reset frees everything the segment before reserved, after folding
-+    * what that segment needed into the header. Recorded mid-render, it lands
-+    * after the segment's work. */
-+   if (switched)
-+      libkk_heap_reset(cmd, kk_grid_1d(1), !cmd->gfx.encoder, heap->bo->gpu);
++    * what that segment needed into the header. It is a compute dispatch, so
++    * it ends an open render encoder, and every restart ends a segment: the new
++    * one starts once the reset is recorded, and the reservations that follow
++    * it in the encoder are counted against it. */
++   if (switched) {
++      libkk_heap_reset(cmd, kk_grid_1d(1), true, heap->bo->gpu);
++      cmd->heap_in_segment = true;
++      cmd->heap_demand_B = direct_B;
++   }
 +   return true;
 +}
 +
-+/* Grows the device's heap ahead of a multi-draw whose entries together are
-+ * known to reserve total_B, when they do not fit beside the render
-+ * segment's earlier draws, so the first entry moves the segment to a heap
-+ * that holds them all instead of each entry growing it a step. */
++/* Grows the device's heap ahead of a multi-draw whose largest entry is known
++ * to reserve largest_B, when it does not fit beside the segment's earlier
++ * draws, so the first entry moves the segment to a heap that holds it instead
++ * of each entry growing it a step. The entries are segments of their own: the
++ * render encoder restarts between them, and every restart ends a segment. */
 +static void
-+kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t total_B)
- {
-    struct kk_device *dev = kk_cmd_buffer_device(cmd);
++kk_heap_expect(struct kk_cmd_buffer *cmd, uint64_t largest_B)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
 +   if (cmd->heap_in_segment &&
-+       cmd->heap_demand_B + total_B < cmd->heap->usable_B)
++       cmd->heap_demand_B + largest_B < cmd->heap->usable_B)
 +      return;
  
--   util_call_once_data(&dev->heap_init_once, kk_init_heap, cmd);
+-      cmd->uses_heap = true;
 +   simple_mtx_lock(&dev->heap_lock);
 +   struct kk_geometry_heap *retired = NULL;
 +   if (!dev->heap_attempted) {
-+      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, total_B));
++      kk_heap_create_first_locked(dev, MAX2(dev->heap_wanted_B, largest_B));
 +   } else if (dev->heap != NULL) {
 +      const uint64_t need_B = cmd->heap_in_segment && cmd->heap == dev->heap
-+                                 ? cmd->heap_demand_B + total_B
-+                                 : total_B;
++                                 ? cmd->heap_demand_B + largest_B
++                                 : largest_B;
 +      retired = kk_heap_grow_locked(dev, MAX2(dev->heap_wanted_B, need_B));
-+   }
+    }
 +   simple_mtx_unlock(&dev->heap_lock);
- 
--   /* We need to free all allocations after each command buffer execution */
--   if (!cmd->uses_heap) {
--      uint64_t addr = dev->heap->gpu;
++
 +   if (retired != NULL)
 +      kk_geometry_heap_free(dev, retired);
 +}
- 
--      /* Zeroing the allocated index frees everything */
--      kk_cmd_write(cmd, (struct libkk_imm_write){
--                           addr + offsetof(struct poly_heap, bottom), 0});
++
 +void
 +kk_cmd_release_heaps(struct kk_cmd_buffer *cmd)
 +{
@@ -576,8 +628,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +   cmd->heap_demand_B = 0;
 +   if (count == 0)
 +      return;
- 
--      cmd->uses_heap = true;
++
 +   /* Vulkan forbids resetting or freeing a pending command buffer, and a
 +    * re-record waits for the last submission, so the work that used these
 +    * heaps has run, and what it had refused is in their headers. */
@@ -588,10 +639,9 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +      assert(heaps[i]->refcount > 0);
 +      if (--heaps[i]->refcount == 0)
 +         heaps[unused++] = heaps[i];
-    }
++   }
 +   simple_mtx_unlock(&dev->heap_lock);
- 
--   return dev->heap->gpu;
++
 +   for (unsigned i = 0; i < unused; ++i)
 +      kk_geometry_heap_free(dev, heaps[i]);
 +   util_dynarray_clear(&cmd->pinned_heaps);
@@ -606,7 +656,8 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +{
 +   if (!cmd->heap_in_segment && !kk_heap_prepare(cmd, 0))
 +      return 0;
-+
+ 
+-   return dev->heap->gpu;
 +   return cmd->heap->bo->gpu;
 +}
 +
@@ -625,7 +676,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
  }
  
  enum kk_predicate_op : uint16_t {
-@@ -1376,7 +1694,6 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
+@@ -1518,7 +1833,6 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
                            const struct poly_gs_info *gsi,
                            bool application_gs)
  {
@@ -633,7 +684,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
     const uint32_t wg_size[3] = {KK_GEOMETRY_THREADGROUP_WIDTH, 1, 1};
-@@ -1428,10 +1745,7 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
+@@ -1570,10 +1884,7 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
     if (indirect) {
        if (gsi->shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
           kk_heap(cmd);
@@ -645,15 +696,15 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
        }
     } else {
        if (gsi->output_vertex_stride) {
-@@ -2101,7 +2415,6 @@ static bool
+@@ -2278,7 +2589,6 @@ static bool
  kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-                    bool rotate_provoking_to_first, bool discard_adjacency)
+                    bool rotate, bool discard_adjacency)
  {
 -   struct kk_device *dev = kk_cmd_buffer_device(cmd);
  
     if (unlikely(!kk_convert_to_indirect_draw(cmd, data)))
        return false;
-@@ -2147,8 +2460,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2322,8 +2632,7 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     data->prim = discard_adjacency ? u_reduced_prim(data->prim)
                                    : u_decomposed_prim(data->prim);
     /* TODO_KOSMICKRISP Self-contained until we have rodata at the device. */
@@ -663,15 +714,15 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
     data->restart_index = UINT32_MAX;
     data->index_buffer_el_size_B = 4u;
     data->indirect = true;
-@@ -2186,7 +2498,6 @@ kk_unroll_raster_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
-        !rotate_provoking_to_first)
+@@ -2364,7 +2673,6 @@ kk_unroll_raster_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+        !emulate_flatshade_last)
        return draw;
  
 -   struct kk_device *dev = kk_cmd_buffer_device(cmd);
     uint64_t in_draw;
     uint32_t in_draw_stride_el;
  
-@@ -2259,10 +2570,7 @@ kk_unroll_raster_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
+@@ -2437,10 +2745,7 @@ kk_unroll_raster_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
     libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024), true, args);
  
     draw.grid = kk_grid_indirect(out_draw.gpu);
@@ -683,7 +734,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
     draw.index.el_size_B = sizeof(uint32_t);
     draw.vertex_offset = 0;
     draw.line_raster_run_starts_addr =
-@@ -2782,7 +3090,6 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
+@@ -3066,7 +3371,6 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
  static struct kk_draw_data
  kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
  {
@@ -691,7 +742,7 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     struct kk_grid grid_vs, grid_tcs, grid_tess;
  
-@@ -2884,8 +3191,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -3170,8 +3474,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
  
     draw.grid = kk_grid_indirect(gfx->tess.out_draws_addr);
  
@@ -701,16 +752,17 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
     draw.index.el_size_B = 4u;
     draw.primitive_type = mesa_prim_to_mtl_primitive_type(gfx->tess.prim);
     return draw;
-@@ -3456,6 +3762,78 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3750,6 +4053,80 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     return draw;
  }
  
-+/* The most a direct draw's restart unroll reserves: the bound
++/* The most a direct draw's restart unroll reserves in one segment: the bound
 + * poly_setup_unroll_for_draw() reserves for each of its draws, as if none had
-+ * a restart. */
++ * a restart, summed over the entries or, when each is unrolled in a segment of
++ * its own, for the largest one. */
 +static uint64_t
 +kk_unroll_heap_bound(const struct kk_draw_command *data,
-+                     bool discard_adjacency)
++                     bool discard_adjacency, bool per_entry)
 +{
 +   if (data->indirect)
 +      return 0;
@@ -727,7 +779,8 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +      uint64_t draw_B = prims * per_prim * sizeof(uint32_t);
 +      if (data->line_raster_runs)
 +         draw_B += prims * sizeof(uint32_t);
-+      total_B += align64(draw_B, 16);
++      draw_B = align64(draw_B, 16);
++      total_B = per_entry ? MAX2(total_B, draw_B) : total_B + draw_B;
 +   }
 +   return total_B;
 +}
@@ -777,105 +830,147 @@ index 8eba16b8772510bcec2321437d1c06871d8089e3..6f549b0299febe743e8624bf1a22ba79
 +          align64(patches * points * 8u, 16);
 +}
 +
+ /* Records the draw once its state is flushed. */
  static void
- kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
- {
-@@ -3530,15 +3908,41 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3785,30 +4162,93 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    const bool discard_adjacency =
+       requires_unroll_adjacency(data, emulation);
+    const bool unroll = requires_unroll(cmd, data, emulation);
++   /* A stage the driver emulates runs compute after an entry of a multi-draw
++    * has drawn. That ends the render encoder and with it the heap segment, and
++    * the next segment's reset lets the stage's outputs overwrite what one
++    * unroll produced for the later entries. Unroll each entry in the segment
++    * that draws it. */
++   const bool unroll_each =
++      unroll && data->draw_count > 1u &&
++      (emulate_transform_feedback || emulate_geometry || emulate_line_raster ||
++       materialize_line_raster || emulate_polygon_points);
+    if (KK_DEBUG(UNROLL))
        fprintf(stderr,
                "KK_UNROLL unrolled=%u provoking_rewrite=%u provoking_last=%u\n",
-               requires_unroll, rewrite_direct_provoking, provoking_last);
-+   /* Every stage the driver emulates, and every unroll, allocates from the
-+    * device heap. */
-+   const bool needs_heap = requires_unroll || tess || emulate_geometry ||
-+                           emulate_transform_feedback ||
+               unroll, unroll && rewrite_direct_provoking,
+               emulation->provoking_last);
++   /* Every unroll and every stage the driver emulates, other than transform
++    * feedback, allocates from the device heap. A direct draw that captures
++    * transform feedback writes its records to the pool, and an indirect one
++    * pins the heap where its setup reserves, as does an unroll above. */
++   const bool needs_heap = unroll || tess || emulate_geometry ||
 +                           emulate_line_raster || emulate_polygon_points ||
 +                           materialize_line_raster;
-    if (requires_unroll) {
+    if (unroll) {
        data->line_raster_runs =
-          emulate_line_raster &&
-          (!materialize_line_raster || emulate_transform_feedback) &&
+          emulation->line_raster &&
+          (!emulation->line_materialize || emulation->transform_feedback) &&
           (data->prim == MESA_PRIM_LINE_STRIP ||
            data->prim == MESA_PRIM_LINE_STRIP_ADJACENCY);
 -      if (!kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
 -                              discard_adjacency))
--         return;
 +   }
-+   /* A tessellated draw pins the heap for each of its draws below, before
-+    * anything uses it, so that the first heap is already large enough. */
-+   if (needs_heap && !tess &&
-+       !kk_heap_prepare(cmd, requires_unroll ? kk_unroll_heap_bound(
-+                                                  data, discard_adjacency)
-+                                             : 0))
-+      return;
++   const uint64_t unroll_bound_B =
++      unroll ? kk_unroll_heap_bound(data, discard_adjacency, unroll_each) : 0u;
++   if (unroll_each) {
++      /* The loop below unrolls from the indirect form of the entries. */
++      if (!kk_convert_to_indirect_draw(cmd, data))
++         return;
++   } else {
++      /* A tessellated draw pins the heap for each of its draws below, before
++       * anything uses it, so that the first heap is already large enough. */
++      if (needs_heap && !tess && !kk_heap_prepare(cmd, unroll_bound_B))
++         return;
 +
-+   if (requires_unroll && !kk_unroll_geometry(cmd, data,
-+                                              rewrite_direct_provoking,
-+                                              discard_adjacency))
-+      return;
-+
-+   /* The entries of a direct multi-draw pin the heap one by one; grow it once
-+    * for all of them. */
-+   if (tess && data->draw_count > 1u) {
-+      uint64_t total_B = 0;
-+      for (uint32_t i = 0; i < data->draw_count; i++) {
-+         const struct kk_draw_data entry = build_draw_data(cmd, data, i);
-+         total_B += kk_tess_heap_bound(cmd, &entry);
-+      }
-+      kk_heap_expect(cmd, total_B);
++      if (unroll && !kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
++                                        discard_adjacency))
+          return;
     }
  
-    for (uint32_t i = 0; i < data->draw_count; i++) {
-@@ -3550,6 +3954,11 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+-   for (uint32_t i = 0; i < data->draw_count; i++) {
++   /* The entries of a direct multi-draw pin the heap one by one; grow it once
++    * for the largest of them. */
++   if (tess && data->draw_count > 1u) {
++      uint64_t largest_B = 0;
++      for (uint32_t i = 0; i < data->draw_count; i++) {
++         const struct kk_draw_data entry = build_draw_data(cmd, data, i);
++         largest_B = MAX2(largest_B, kk_tess_heap_bound(cmd, &entry));
++      }
++      kk_heap_expect(cmd, largest_B);
++   }
++
++   struct kk_draw_command *const batch = data;
++   struct kk_draw_command entry;
++   for (uint32_t i = 0; i < batch->draw_count; i++) {
+       /* KK_WORKAROUND_26: every entry of a multi-draw is a Metal draw of its
+        * own, so one that follows a draw in the same encoder restarts it just
+        * as a separate draw call's flush would. */
+       if (i > 0u && kk_layered_draw_needs_encoder_restart(cmd))
+          kk_flush_gfx_state(cmd);
  
-       struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
- 
+-      struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
++      /* `data` is what entry `index` of draws this iteration: the batch, or a
++       * batch of this one entry, unrolled where its heap segment begins. */
++      uint32_t index = i;
++      if (unroll_each) {
++         entry = *batch;
++         entry.indirect_command.addr +=
++            (uint64_t)i * entry.indirect_command.stride;
++         entry.draw_count = 1;
++         if (!kk_heap_prepare(cmd, unroll_bound_B) ||
++             !kk_unroll_geometry(cmd, &entry, rewrite_direct_provoking,
++                                 discard_adjacency))
++            return;
++         data = &entry;
++         index = 0;
++      }
++
++      struct kk_draw_data draw_data = build_draw_data(cmd, data, index);
++
 +      /* The per-draw upload records the heap the tessellator reserves from,
 +       * so it has to grow first. */
 +      if (tess && !kk_heap_prepare(cmd, kk_tess_heap_bound(cmd, &draw_data)))
 +         return;
-+
+ 
        if (data->upload_mask &&
            !kk_upload_per_draw_data(cmd, data->upload_mask, i, &draw_data,
-                                    data->prim))
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 954f3eb96626ab721bcf0af834f2e955df797655..83ccc40a2920313e3978351cc724e76cd4f49e37 100644
+index d14417b2171cc3c1ac6cdea0b6f75c7f10c91e85..d26746f34ae1b8bb66b7ba37f922c531addf4bc5 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -410,6 +410,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -400,6 +400,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
  
     simple_mtx_init(&dev->address_space.mutex, mtx_plain);
     list_inithead(&dev->address_space.allocations);
 +   simple_mtx_init(&dev->heap_lock, mtx_plain);
  
-    dev->allocator_cache = kk_command_allocator_cache_create();
-    if (dev->allocator_cache == NULL) {
-@@ -460,6 +461,7 @@ fail_mem_cache:
+    if (pCreateInfo->queueCreateInfoCount > 0) {
+       result =
+@@ -448,6 +449,7 @@ fail_mem_cache:
+       dev->has_queue = false;
+    }
  fail_vab_memory:
-    if (dev->allocator_cache)
-       kk_command_allocator_cache_unref(dev->allocator_cache);
 +   simple_mtx_destroy(&dev->heap_lock);
     simple_mtx_destroy(&dev->address_space.mutex);
     mtl_release(dev->residency_set.handle);
     simple_mtx_destroy(&dev->residency_set.mutex);
-@@ -500,9 +502,11 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+@@ -493,9 +495,12 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     kk_query_table_finish(dev, &dev->occlusion_queries);
     kk_destroy_sampler_heap(dev, &dev->samplers);
  
 -   /* Geometry heap */
 +   /* Geometry heap. Every command buffer is freed by now, so the device holds
-+    * the last reference. */
++    * the last reference, except for a replay that a stalled queue left behind:
++    * its pin keeps the heap, and the heap leaks with it. */
     if (dev->heap)
 -      kk_destroy_bo(dev, dev->heap);
 +      kk_geometry_heap_unref(dev, dev->heap);
 +   simple_mtx_destroy(&dev->heap_lock);
  
-    /* Outstanding completion callbacks keep their own reference. */
+    /* Completions Metal reports later still give their allocators back to it. */
     kk_command_allocator_cache_unref(dev->allocator_cache);
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 16ec133e7201e835ec4678e0340a00a572616b12..b6abffab30bf792984aa9890ae4d44b0abf3ba76 100644
+index 273f4b05c91f0a02f6cc236fe327828377e9d6d8..dbb394b6171415c020027e064d3bc4dd6587ebd1 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -68,6 +68,20 @@ struct kk_rc_sampler {
+@@ -73,6 +73,20 @@ struct kk_rc_sampler {
     uint16_t index;
  };
  
@@ -896,7 +991,7 @@ index 16ec133e7201e835ec4678e0340a00a572616b12..b6abffab30bf792984aa9890ae4d44b0
  struct kk_sampler_heap {
     simple_mtx_t lock;
  
-@@ -156,9 +170,23 @@ struct kk_device {
+@@ -163,9 +177,23 @@ struct kk_device {
  
     struct vk_meta_device meta;
  
@@ -920,10 +1015,10 @@ index 16ec133e7201e835ec4678e0340a00a572616b12..b6abffab30bf792984aa9890ae4d44b0
 +    * recordings still pin, and the most there have been. */
 +   uint64_t heap_live_B;
 +   uint64_t heap_peak_B;
+ };
  
-    uint64_t disabled_workarounds;
-    bool gpu_capture_enabled;
-@@ -179,6 +207,9 @@ void kk_device_finish_lib(struct kk_device *dev);
+ VK_DEFINE_HANDLE_CASTS(kk_device, vk.base, VkDevice, VK_OBJECT_TYPE_DEVICE)
+@@ -183,6 +211,9 @@ void kk_device_finish_lib(struct kk_device *dev);
  VkResult kk_linked_graphics_pipeline_cache_init(struct kk_device *dev);
  void kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev);
  void kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap);
@@ -934,11 +1029,11 @@ index 16ec133e7201e835ec4678e0340a00a572616b12..b6abffab30bf792984aa9890ae4d44b0
                                                mtl_heap *heap);
  void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 17fa07010f1e2ce21974d0d7cdb07f28529b0b27..95605adc464b416be9f6a530a222b13866e3434d 100644
+index 4819d8b8fd0e3c25c80e0dbf0847806df4e39e46..5f701b35adeabd8c8faa777b8f922f76a5d8c85b 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1528,6 +1528,65 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
-    vk_shader_free(&dev->vk, pAllocator, &shader->vk);
+@@ -1330,6 +1330,65 @@ fs_uses_flat_varying(nir_shader *nir)
+    return false;
  }
  
 +/* Records which tessellation levels the TCS writes only with constants, and
@@ -1003,19 +1098,19 @@ index 17fa07010f1e2ce21974d0d7cdb07f28529b0b27..95605adc464b416be9f6a530a222b138
  static void
  gather_shader_info(struct kk_shader *shader, nir_shader *nir,
                     const struct vk_graphics_pipeline_state *state)
-@@ -1694,6 +1753,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
-           * For the non-emulated path we need to subtract base_instance... */
-          NIR_PASS(_, nir, msl_nir_lower_instance_id);
-    } else if (stage == MESA_SHADER_TESS_CTRL) {
+@@ -1509,6 +1568,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+       NIR_PASS(_, nir, nir_lower_io_to_scalar,
+                nir_var_shader_in | nir_var_shader_out, NULL, NULL);
+ 
 +      kk_gather_tcs_levels(shader, nir);
        NIR_PASS(_, nir, poly_nir_lower_tcs, false);
  
        shader->info.tess.info.ccw = nir->info.tess.ccw;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 138de17daa7a8769e539537b27a22048f7f0b9d6..0fe1e8a99b062c08deddf8dff0b84e0ffbcb51ed 100644
+index 2a7f7bb6135f7859a4626e4752c550983f2164b3..6ab812d279b66ffbe728d25e9ee0432ee184688f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -173,6 +173,12 @@ struct kk_shader_info {
+@@ -176,6 +176,12 @@ struct kk_shader_info {
           uint32_t tcs_output_stride;
           uint8_t tcs_output_patch_size;
           uint8_t tcs_nr_patch_outputs;
@@ -1088,18 +1183,27 @@ index 0000000000000000000000000000000000000000..65ad692a99d258a32b9bcb17037d6dc2
 +   }
 +}
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5d84173db82fa02d10e172ef576aaabcdd9cc4f7..478e19e0518d324294022801cf03a08c944f6c95 100644
+index 7de2e2842675cfbdb064c1ecec370ebe7442a935..6aa95d446d054ab73593da8f90ff41b1085b5e97 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -95,6 +95,7 @@ kk_files = files(
-   'kk_line_raster.h',
-   'kk_raster_variant.h',
+@@ -101,6 +101,7 @@ kk_files = files(
+   'kk_vertex_fetch.h',
+   'kk_msl_library_cache.h',
    'kk_raster_edge.h',
 +  'kk_tess_bound.h',
    'kk_instance.h',
    'kk_instance.c',
    'kk_nir_lower_custom_border.c',
-@@ -281,6 +282,26 @@ if with_tests
+@@ -986,7 +987,7 @@ if with_tests
+       ),
+       suite : ['kosmickrisp'],
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+-      timeout : 150,
++      timeout : 240,
+     )
+     # The device bounds the command allocator storage it keeps between recordings.
+     test(
+@@ -1304,6 +1305,26 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -1126,9 +1230,9 @@ index 5d84173db82fa02d10e172ef576aaabcdd9cc4f7..478e19e0518d324294022801cf03a08c
      test(
        'kosmickrisp_tess_setup_gpu',
        executable(
-@@ -907,6 +928,46 @@ if with_tests
+@@ -1523,6 +1544,46 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 60,
+       timeout : 120,
      )
 +    test(
 +      'kosmickrisp_heap_size_override',
@@ -1173,6 +1277,82 @@ index 5d84173db82fa02d10e172ef576aaabcdd9cc4f7..478e19e0518d324294022801cf03a08c
      test(
        'kosmickrisp_line_raster_cache',
        executable(
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert
+new file mode 100644
+index 0000000000000000000000000000000000000000..a39948a0a57522821afdc0c61126a0d68112aacb
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: MIT */
++#version 450
++layout(location = 0, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 16)
++   out vec4 captured;
++void main()
++{
++   gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
++   gl_PointSize = 1.0;
++   captured = vec4(float(gl_VertexIndex), 1.0, 2.0, 3.0);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert.h b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b85eb07d4b5e5b5104cc2ea1aba1d2c40f4c2d03
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/capture.vert.h
+@@ -0,0 +1,54 @@
++{0x07230203,0x00010600,0x000d000b,0x00000020,
++0x00000000,0x00020011,0x00000001,0x00020011,
++0x00000035,0x0006000b,0x00000001,0x4c534c47,
++0x6474732e,0x3035342e,0x00000000,0x0003000e,
++0x00000000,0x00000001,0x0008000f,0x00000000,
++0x00000004,0x6e69616d,0x00000000,0x0000000d,
++0x00000018,0x0000001a,0x00030010,0x00000004,
++0x0000000b,0x00030047,0x0000000b,0x00000002,
++0x00050048,0x0000000b,0x00000000,0x0000000b,
++0x00000000,0x00050048,0x0000000b,0x00000001,
++0x0000000b,0x00000001,0x00050048,0x0000000b,
++0x00000002,0x0000000b,0x00000003,0x00050048,
++0x0000000b,0x00000003,0x0000000b,0x00000004,
++0x00040047,0x0000000d,0x00000024,0x00000000,
++0x00040047,0x0000000d,0x00000025,0x00000010,
++0x00040047,0x00000018,0x0000001e,0x00000000,
++0x00040047,0x00000018,0x00000023,0x00000000,
++0x00040047,0x00000018,0x00000024,0x00000000,
++0x00040047,0x00000018,0x00000025,0x00000010,
++0x00040047,0x0000001a,0x0000000b,0x0000002a,
++0x00020013,0x00000002,0x00030021,0x00000003,
++0x00000002,0x00030016,0x00000006,0x00000020,
++0x00040017,0x00000007,0x00000006,0x00000004,
++0x00040015,0x00000008,0x00000020,0x00000000,
++0x0004002b,0x00000008,0x00000009,0x00000001,
++0x0004001c,0x0000000a,0x00000006,0x00000009,
++0x0006001e,0x0000000b,0x00000007,0x00000006,
++0x0000000a,0x0000000a,0x00040020,0x0000000c,
++0x00000003,0x0000000b,0x0004003b,0x0000000c,
++0x0000000d,0x00000003,0x00040015,0x0000000e,
++0x00000020,0x00000001,0x0004002b,0x0000000e,
++0x0000000f,0x00000000,0x0004002b,0x00000006,
++0x00000010,0x00000000,0x0004002b,0x00000006,
++0x00000011,0x3f800000,0x0007002c,0x00000007,
++0x00000012,0x00000010,0x00000010,0x00000010,
++0x00000011,0x00040020,0x00000013,0x00000003,
++0x00000007,0x0004002b,0x0000000e,0x00000015,
++0x00000001,0x00040020,0x00000016,0x00000003,
++0x00000006,0x0004003b,0x00000013,0x00000018,
++0x00000003,0x00040020,0x00000019,0x00000001,
++0x0000000e,0x0004003b,0x00000019,0x0000001a,
++0x00000001,0x0004002b,0x00000006,0x0000001d,
++0x40000000,0x0004002b,0x00000006,0x0000001e,
++0x40400000,0x00050036,0x00000002,0x00000004,
++0x00000000,0x00000003,0x000200f8,0x00000005,
++0x00050041,0x00000013,0x00000014,0x0000000d,
++0x0000000f,0x0003003e,0x00000014,0x00000012,
++0x00050041,0x00000016,0x00000017,0x0000000d,
++0x00000015,0x0003003e,0x00000017,0x00000011,
++0x0004003d,0x0000000e,0x0000001b,0x0000001a,
++0x0004006f,0x00000006,0x0000001c,0x0000001b,
++0x00070050,0x00000007,0x0000001f,0x0000001c,
++0x00000011,0x0000001d,0x0000001e,0x0003003e,
++0x00000018,0x0000001f,0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/dynamic.tesc b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/dynamic.tesc
 new file mode 100644
 index 0000000000000000000000000000000000000000..05595144ab1f71635218f1ab92d172576cf4b5c7
@@ -1294,7 +1474,7 @@ index 0000000000000000000000000000000000000000..3ef4a542f5e836860ba4bea8b681e51a
 +0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/generate.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..321b79d662f0157d0813e6dc1965f9fbc496b4ff
+index 0000000000000000000000000000000000000000..49bd935b6116fed38076633f0f95e5750785a2ea
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/generate.sh
 @@ -0,0 +1,7 @@
@@ -1302,9 +1482,125 @@ index 0000000000000000000000000000000000000000..321b79d662f0157d0813e6dc1965f9fb
 +# SPDX-License-Identifier: MIT
 +set -eu
 +cd -- "$(dirname -- "$0")"
-+for shader in level64.tesc level1.tesc dynamic.tesc tile.tese; do
++for shader in level64.tesc level1.tesc dynamic.tesc tile.tese capture.vert indexed.tesc outer_only.tesc; do
 +   glslc -O --target-env=vulkan1.3 -mfmt=c "$shader" -o "$shader.h"
 +done
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee6513648cf41587148017281a2451ea36d5f071
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: MIT */
++#version 450
++/* One-vertex patches at the constant level 1, except for one outer level that
++ * a store at an offset the compiler cannot see sets to 64: the primitive ID
++ * shifted past any the draws reach is the index, so it is always 0. */
++layout(vertices = 1) out;
++void main()
++{
++   gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
++   gl_TessLevelOuter[0] = 1.0;
++   gl_TessLevelOuter[1] = 1.0;
++   gl_TessLevelOuter[2] = 1.0;
++   gl_TessLevelOuter[3] = 1.0;
++   gl_TessLevelInner[0] = 1.0;
++   gl_TessLevelInner[1] = 1.0;
++   gl_TessLevelOuter[gl_PrimitiveID >> 30] = 64.0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc.h b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b1128606644ec6932f3f4c2ece742dd5ab53c40
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/indexed.tesc.h
+@@ -0,0 +1,87 @@
++{0x07230203,0x00010600,0x000d000b,0x00000038,
++0x00000000,0x00020011,0x00000003,0x0006000b,
++0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++0x00000000,0x0003000e,0x00000000,0x00000001,
++0x000b000f,0x00000001,0x00000004,0x6e69616d,
++0x00000000,0x0000000e,0x00000011,0x00000018,
++0x00000022,0x0000002f,0x00000032,0x00040010,
++0x00000004,0x0000001a,0x00000001,0x00030047,
++0x0000000b,0x00000002,0x00050048,0x0000000b,
++0x00000000,0x0000000b,0x00000000,0x00050048,
++0x0000000b,0x00000001,0x0000000b,0x00000001,
++0x00050048,0x0000000b,0x00000002,0x0000000b,
++0x00000003,0x00050048,0x0000000b,0x00000003,
++0x0000000b,0x00000004,0x00040047,0x00000011,
++0x0000000b,0x00000008,0x00030047,0x00000014,
++0x00000002,0x00050048,0x00000014,0x00000000,
++0x0000000b,0x00000000,0x00050048,0x00000014,
++0x00000001,0x0000000b,0x00000001,0x00050048,
++0x00000014,0x00000002,0x0000000b,0x00000003,
++0x00050048,0x00000014,0x00000003,0x0000000b,
++0x00000004,0x00040047,0x00000022,0x0000000b,
++0x0000000b,0x00030047,0x00000022,0x0000000f,
++0x00040047,0x0000002f,0x0000000b,0x0000000c,
++0x00030047,0x0000002f,0x0000000f,0x00040047,
++0x00000032,0x0000000b,0x00000007,0x00020013,
++0x00000002,0x00030021,0x00000003,0x00000002,
++0x00030016,0x00000006,0x00000020,0x00040017,
++0x00000007,0x00000006,0x00000004,0x00040015,
++0x00000008,0x00000020,0x00000000,0x0004002b,
++0x00000008,0x00000009,0x00000001,0x0004001c,
++0x0000000a,0x00000006,0x00000009,0x0006001e,
++0x0000000b,0x00000007,0x00000006,0x0000000a,
++0x0000000a,0x0004001c,0x0000000c,0x0000000b,
++0x00000009,0x00040020,0x0000000d,0x00000003,
++0x0000000c,0x0004003b,0x0000000d,0x0000000e,
++0x00000003,0x00040015,0x0000000f,0x00000020,
++0x00000001,0x00040020,0x00000010,0x00000001,
++0x0000000f,0x0004003b,0x00000010,0x00000011,
++0x00000001,0x0004002b,0x0000000f,0x00000013,
++0x00000000,0x0006001e,0x00000014,0x00000007,
++0x00000006,0x0000000a,0x0000000a,0x0004002b,
++0x00000008,0x00000015,0x00000020,0x0004001c,
++0x00000016,0x00000014,0x00000015,0x00040020,
++0x00000017,0x00000001,0x00000016,0x0004003b,
++0x00000017,0x00000018,0x00000001,0x00040020,
++0x0000001a,0x00000001,0x00000007,0x00040020,
++0x0000001d,0x00000003,0x00000007,0x0004002b,
++0x00000008,0x0000001f,0x00000004,0x0004001c,
++0x00000020,0x00000006,0x0000001f,0x00040020,
++0x00000021,0x00000003,0x00000020,0x0004003b,
++0x00000021,0x00000022,0x00000003,0x0004002b,
++0x00000006,0x00000023,0x3f800000,0x00040020,
++0x00000024,0x00000003,0x00000006,0x0004002b,
++0x0000000f,0x00000026,0x00000001,0x0004002b,
++0x0000000f,0x00000028,0x00000002,0x0004002b,
++0x0000000f,0x0000002a,0x00000003,0x0004002b,
++0x00000008,0x0000002c,0x00000002,0x0004001c,
++0x0000002d,0x00000006,0x0000002c,0x00040020,
++0x0000002e,0x00000003,0x0000002d,0x0004003b,
++0x0000002e,0x0000002f,0x00000003,0x0004003b,
++0x00000010,0x00000032,0x00000001,0x0004002b,
++0x0000000f,0x00000034,0x0000001e,0x0004002b,
++0x00000006,0x00000036,0x42800000,0x00050036,
++0x00000002,0x00000004,0x00000000,0x00000003,
++0x000200f8,0x00000005,0x0004003d,0x0000000f,
++0x00000012,0x00000011,0x00060041,0x0000001a,
++0x0000001b,0x00000018,0x00000012,0x00000013,
++0x0004003d,0x00000007,0x0000001c,0x0000001b,
++0x00060041,0x0000001d,0x0000001e,0x0000000e,
++0x00000012,0x00000013,0x0003003e,0x0000001e,
++0x0000001c,0x00050041,0x00000024,0x00000025,
++0x00000022,0x00000013,0x0003003e,0x00000025,
++0x00000023,0x00050041,0x00000024,0x00000027,
++0x00000022,0x00000026,0x0003003e,0x00000027,
++0x00000023,0x00050041,0x00000024,0x00000029,
++0x00000022,0x00000028,0x0003003e,0x00000029,
++0x00000023,0x00050041,0x00000024,0x0000002b,
++0x00000022,0x0000002a,0x0003003e,0x0000002b,
++0x00000023,0x00050041,0x00000024,0x00000030,
++0x0000002f,0x00000013,0x0003003e,0x00000030,
++0x00000023,0x00050041,0x00000024,0x00000031,
++0x0000002f,0x00000026,0x0003003e,0x00000031,
++0x00000023,0x0004003d,0x0000000f,0x00000033,
++0x00000032,0x000500c3,0x0000000f,0x00000035,
++0x00000033,0x00000034,0x00050041,0x00000024,
++0x00000037,0x00000022,0x00000035,0x0003003e,
++0x00000037,0x00000036,0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/level1.tesc b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/level1.tesc
 new file mode 100644
 index 0000000000000000000000000000000000000000..e08f29abd746affaaabe0845ee8f985b037963a4
@@ -1515,6 +1811,100 @@ index 0000000000000000000000000000000000000000..199a13b6f610c01f65ecaed4813e1d51
 +0x00050041,0x00000024,0x00000031,0x0000002f,
 +0x00000026,0x0003003e,0x00000031,0x00000023,
 +0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc
+new file mode 100644
+index 0000000000000000000000000000000000000000..36eed188c48669fa913c719839eaa627a6159bb0
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: MIT */
++#version 450
++/* One-vertex patches that write the constant level 1 to the outer levels and
++ * leave the inner ones undefined. */
++layout(vertices = 1) out;
++void main()
++{
++   gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
++   gl_TessLevelOuter[0] = 1.0;
++   gl_TessLevelOuter[1] = 1.0;
++   gl_TessLevelOuter[2] = 1.0;
++   gl_TessLevelOuter[3] = 1.0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc.h b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..deaeef4b16c4e7c95b15bc5437797a53bbb34d36
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/outer_only.tesc.h
+@@ -0,0 +1,69 @@
++{0x07230203,0x00010600,0x000d000b,0x0000002c,
++0x00000000,0x00020011,0x00000003,0x0006000b,
++0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++0x00000000,0x0003000e,0x00000000,0x00000001,
++0x0009000f,0x00000001,0x00000004,0x6e69616d,
++0x00000000,0x0000000e,0x00000011,0x00000018,
++0x00000022,0x00040010,0x00000004,0x0000001a,
++0x00000001,0x00030047,0x0000000b,0x00000002,
++0x00050048,0x0000000b,0x00000000,0x0000000b,
++0x00000000,0x00050048,0x0000000b,0x00000001,
++0x0000000b,0x00000001,0x00050048,0x0000000b,
++0x00000002,0x0000000b,0x00000003,0x00050048,
++0x0000000b,0x00000003,0x0000000b,0x00000004,
++0x00040047,0x00000011,0x0000000b,0x00000008,
++0x00030047,0x00000014,0x00000002,0x00050048,
++0x00000014,0x00000000,0x0000000b,0x00000000,
++0x00050048,0x00000014,0x00000001,0x0000000b,
++0x00000001,0x00050048,0x00000014,0x00000002,
++0x0000000b,0x00000003,0x00050048,0x00000014,
++0x00000003,0x0000000b,0x00000004,0x00040047,
++0x00000022,0x0000000b,0x0000000b,0x00030047,
++0x00000022,0x0000000f,0x00020013,0x00000002,
++0x00030021,0x00000003,0x00000002,0x00030016,
++0x00000006,0x00000020,0x00040017,0x00000007,
++0x00000006,0x00000004,0x00040015,0x00000008,
++0x00000020,0x00000000,0x0004002b,0x00000008,
++0x00000009,0x00000001,0x0004001c,0x0000000a,
++0x00000006,0x00000009,0x0006001e,0x0000000b,
++0x00000007,0x00000006,0x0000000a,0x0000000a,
++0x0004001c,0x0000000c,0x0000000b,0x00000009,
++0x00040020,0x0000000d,0x00000003,0x0000000c,
++0x0004003b,0x0000000d,0x0000000e,0x00000003,
++0x00040015,0x0000000f,0x00000020,0x00000001,
++0x00040020,0x00000010,0x00000001,0x0000000f,
++0x0004003b,0x00000010,0x00000011,0x00000001,
++0x0004002b,0x0000000f,0x00000013,0x00000000,
++0x0006001e,0x00000014,0x00000007,0x00000006,
++0x0000000a,0x0000000a,0x0004002b,0x00000008,
++0x00000015,0x00000020,0x0004001c,0x00000016,
++0x00000014,0x00000015,0x00040020,0x00000017,
++0x00000001,0x00000016,0x0004003b,0x00000017,
++0x00000018,0x00000001,0x00040020,0x0000001a,
++0x00000001,0x00000007,0x00040020,0x0000001d,
++0x00000003,0x00000007,0x0004002b,0x00000008,
++0x0000001f,0x00000004,0x0004001c,0x00000020,
++0x00000006,0x0000001f,0x00040020,0x00000021,
++0x00000003,0x00000020,0x0004003b,0x00000021,
++0x00000022,0x00000003,0x0004002b,0x00000006,
++0x00000023,0x3f800000,0x00040020,0x00000024,
++0x00000003,0x00000006,0x0004002b,0x0000000f,
++0x00000026,0x00000001,0x0004002b,0x0000000f,
++0x00000028,0x00000002,0x0004002b,0x0000000f,
++0x0000002a,0x00000003,0x00050036,0x00000002,
++0x00000004,0x00000000,0x00000003,0x000200f8,
++0x00000005,0x0004003d,0x0000000f,0x00000012,
++0x00000011,0x00060041,0x0000001a,0x0000001b,
++0x00000018,0x00000012,0x00000013,0x0004003d,
++0x00000007,0x0000001c,0x0000001b,0x00060041,
++0x0000001d,0x0000001e,0x0000000e,0x00000012,
++0x00000013,0x0003003e,0x0000001e,0x0000001c,
++0x00050041,0x00000024,0x00000025,0x00000022,
++0x00000013,0x0003003e,0x00000025,0x00000023,
++0x00050041,0x00000024,0x00000027,0x00000022,
++0x00000026,0x0003003e,0x00000027,0x00000023,
++0x00050041,0x00000024,0x00000029,0x00000022,
++0x00000028,0x0003003e,0x00000029,0x00000023,
++0x00050041,0x00000024,0x0000002b,0x00000022,
++0x0000002a,0x0003003e,0x0000002b,0x00000023,
++0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/heap_growth_shaders/tile.tese b/src/kosmickrisp/vulkan/tests/heap_growth_shaders/tile.tese
 new file mode 100644
 index 0000000000000000000000000000000000000000..ecf6902f3fe67e20f0e4f2650d9743ea2230ad55
@@ -1599,16 +1989,389 @@ index 0000000000000000000000000000000000000000..fc45533d63f086795bfbcc8fcadd2d74
 +0x00000027,0x00050041,0x0000002e,0x0000002f,
 +0x0000001b,0x0000001c,0x0003003e,0x0000002f,
 +0x0000002d,0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/kk_test_fan_draw.h b/src/kosmickrisp/vulkan/tests/kk_test_fan_draw.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..59c9c213d70533ffafcab4ae0ee1aa7735345e7d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/kk_test_fan_draw.h
+@@ -0,0 +1,169 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A draw that goes through the geometry heap, for tests of what a recording
++ * holds that is not a Metal object: a triangle fan is unrolled by the driver,
++ * so recording one pins the device's heap until the recording is reset or
++ * freed. The fan covers a 64 x 64 attachment with red. Needs the dynamic
++ * rendering feature. */
++
++#pragma once
++
++#include "kk_test.h"
++
++static const uint32_t kk_fan_vertex_spirv[] =
++#include "statistics_shaders/fullscreen.vert.h"
++   ;
++static const uint32_t kk_fan_fragment_spirv[] =
++#include "alpha_to_coverage_shaders/a2c_red.frag.h"
++   ;
++
++struct kk_fan_draw {
++   VkImage image;
++   VkDeviceMemory memory;
++   VkImageView view;
++   VkShaderModule modules[2];
++   VkPipelineLayout layout;
++   VkPipeline pipeline;
++};
++
++static void
++kk_fan_draw_create(const struct kk_test_device *t, struct kk_fan_draw *d)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(*t);
++   const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
++   VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = format,
++      .extent = {64, 64, 1},
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++   };
++   VK_CHECK(vkCreateImage(device, &image_info, NULL, &d->image));
++   d->memory = kk_test_image_memory(t, d->image, 0);
++   d->view = kk_test_image_view(t, d->image, VK_IMAGE_VIEW_TYPE_2D, format,
++                                VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++
++   const uint32_t *codes[2] = {kk_fan_vertex_spirv, kk_fan_fragment_spirv};
++   const size_t sizes[2] = {sizeof(kk_fan_vertex_spirv),
++                            sizeof(kk_fan_fragment_spirv)};
++   const VkShaderStageFlagBits bits[2] = {VK_SHADER_STAGE_VERTEX_BIT,
++                                          VK_SHADER_STAGE_FRAGMENT_BIT};
++   VkPipelineShaderStageCreateInfo stages[2];
++   for (unsigned i = 0; i < 2; i++) {
++      VkShaderModuleCreateInfo module_info = {
++         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
++         .codeSize = sizes[i],
++         .pCode = codes[i],
++      };
++      VK_CHECK(vkCreateShaderModule(device, &module_info, NULL, &d->modules[i]));
++      stages[i] = (VkPipelineShaderStageCreateInfo){
++         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++         .stage = bits[i],
++         .module = d->modules[i],
++         .pName = "main",
++      };
++   }
++   VkPipelineLayoutCreateInfo layout_info = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
++   };
++   VK_CHECK(vkCreatePipelineLayout(device, &layout_info, NULL, &d->layout));
++   VkPipelineVertexInputStateCreateInfo vertex_input = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
++   };
++   VkPipelineInputAssemblyStateCreateInfo assembly = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
++      .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
++   };
++   VkViewport viewport = {0, 0, 64, 64, 0, 1};
++   VkRect2D scissor = {{0, 0}, {64, 64}};
++   VkPipelineViewportStateCreateInfo viewport_state = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
++      .viewportCount = 1,
++      .pViewports = &viewport,
++      .scissorCount = 1,
++      .pScissors = &scissor,
++   };
++   VkPipelineRasterizationStateCreateInfo raster = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
++      .polygonMode = VK_POLYGON_MODE_FILL,
++      .cullMode = VK_CULL_MODE_NONE,
++      .lineWidth = 1,
++   };
++   VkPipelineMultisampleStateCreateInfo multisample = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
++      .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
++   };
++   VkPipelineColorBlendAttachmentState blend_attachment = {
++      .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
++                        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
++   };
++   VkPipelineColorBlendStateCreateInfo blend = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
++      .attachmentCount = 1,
++      .pAttachments = &blend_attachment,
++   };
++   VkPipelineRenderingCreateInfo rendering_info = {
++      .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
++      .colorAttachmentCount = 1,
++      .pColorAttachmentFormats = &format,
++   };
++   VkGraphicsPipelineCreateInfo pipeline_info = {
++      .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
++      .pNext = &rendering_info,
++      .stageCount = 2,
++      .pStages = stages,
++      .pVertexInputState = &vertex_input,
++      .pInputAssemblyState = &assembly,
++      .pViewportState = &viewport_state,
++      .pRasterizationState = &raster,
++      .pMultisampleState = &multisample,
++      .pColorBlendState = &blend,
++      .layout = d->layout,
++   };
++   VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
++                                      &pipeline_info, NULL, &d->pipeline));
++}
++
++/* Records the fan in a render pass of its own into a command buffer that is
++ * recording. */
++static void
++kk_fan_draw_record(const struct kk_test_device *t, const struct kk_fan_draw *d,
++                   VkCommandBuffer command)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(*t);
++   VkRenderingAttachmentInfo color_attachment = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++      .imageView = d->view,
++      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++   };
++   VkRenderingInfo rendering = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++      .renderArea = {{0, 0}, {64, 64}},
++      .layerCount = 1,
++      .colorAttachmentCount = 1,
++      .pColorAttachments = &color_attachment,
++   };
++   vkCmdBeginRendering(command, &rendering);
++   vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipeline);
++   vkCmdDraw(command, 3, 1, 0, 0);
++   vkCmdEndRendering(command);
++}
++
++static void
++kk_fan_draw_destroy(const struct kk_test_device *t, struct kk_fan_draw *d)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(*t);
++   vkDestroyPipeline(device, d->pipeline, NULL);
++   vkDestroyPipelineLayout(device, d->layout, NULL);
++   vkDestroyShaderModule(device, d->modules[0], NULL);
++   vkDestroyShaderModule(device, d->modules[1], NULL);
++   vkDestroyImageView(device, d->view, NULL);
++   vkDestroyImage(device, d->image, NULL);
++   vkFreeMemory(device, d->memory, NULL);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_completion.m b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+index aa963484d2736b7b44bb7ceca962591f71dbf4ec..a8f37915ca2243d1831f417f0792afb8df3e49e1 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_completion.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+@@ -25,7 +25,11 @@
+  *   hold destroy for ever: the queue has stopped, destroy loses the device
+  *   at the stopped-queue bound and returns, and a report that arrives after
+  *   that finds the queue detached, leaves it and the device alone, leaves the
+- *   replay's buffer with the queue's pool and frees its record once. */
++ *   replay's buffer with the queue's pool and frees its record once;
++ * - both replay cases again with a triangle fan in the recording, which the
++ *   driver unrolls through the device's geometry heap: the recording pins the
++ *   heap, so the replay's reset releases the pin under the device's heap lock
++ *   and destroy frees the heap only after it. */
+ 
+ #define VK_NO_PROTOTYPES
+ #include "kk_cmd_buffer.h"
+@@ -40,6 +44,7 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
++#include "kk_test_fan_draw.h"
+ #include "kk_test_feedback.h"
+ 
+ struct recording_watch {
+@@ -232,22 +237,78 @@
+    return NULL;
+ }
+ 
++/* A fixture that can record a fan, and the fan. */
++static void
++create_fixture(struct kk_fixture *f, struct kk_fan_draw *fan, bool draw)
++{
++   if (!draw) {
++      kk_fixture_create(f);
++      return;
++   }
++   VkPhysicalDeviceVulkan13Features features13 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++      .dynamicRendering = VK_TRUE,
++   };
++   kk_fixture_create_with(f, &features13);
++   kk_fan_draw_create(&f->t, fan);
++}
++
++/* kk_fixture_record, with the fan drawn after the fill when there is one. */
++static void
++record_fixture(struct kk_fixture *f, struct kk_fan_draw *fan, bool draw,
++               uint32_t value)
++{
++   if (!draw) {
++      kk_fixture_record(f, 0, value);
++      return;
++   }
++   KK_LOAD_DEVICE_FUNCTIONS(f->t);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++   };
++   CHECK(vkBeginCommandBuffer(f->command, &begin) == VK_SUCCESS);
++   f->fill(f->command, f->buffer, 0, 4096, value);
++   kk_fan_draw_record(&f->t, fan, f->command);
++   CHECK(vkEndCommandBuffer(f->command) == VK_SUCCESS);
++}
++
++/* How many holders the device's geometry heap has: the device, and every
++ * recording that pinned it. */
++static uint32_t
++heap_holders(struct kk_device *dev)
++{
++   simple_mtx_lock(&dev->heap_lock);
++   CHECK(dev->heap != NULL);
++   const uint32_t holders = dev->heap->refcount;
++   simple_mtx_unlock(&dev->heap_lock);
++   return holders;
++}
++
+ /* A replay is in flight with its report held when vkDestroyDevice runs.
+  * Destroy waits for it before any device resource goes, so the completion
+  * action resets the replay's buffer while the device is whole. */
+ static void
+-run_replay_destroy_waits(void)
++run_replay_destroy_waits(bool draw)
+ {
+    @autoreleasepool {
+       struct kk_fixture f;
+-      kk_fixture_create(&f);
++      struct kk_fan_draw fan;
++      create_fixture(&f, &fan, draw);
+       struct kk_queue_feedback *feedback = f.dev->queue.feedback;
+       struct kk_command_allocator_cache *cache =
+          kk_command_allocator_cache_ref(f.dev->allocator_cache);
+ 
+       /* The first submission completes and reports. */
+       memset(f.mapped, 0, 4096);
+-      kk_fixture_record(&f, 0, 0x2468ace1u);
++      record_fixture(&f, &fan, draw, 0x2468ace1u);
++      NSPointerArray *heap_object = NULL;
++      if (draw) {
++         /* The recording pinned the heap the fan was unrolled through. */
++         CHECK(heap_holders(f.dev) == 2);
++         heap_object = [[NSPointerArray weakObjectsPointerArray] retain];
++         [heap_object addPointer:f.dev->heap->bo->map];
++         CHECK(live_objects(heap_object) == 1);
++      }
+       VkFence first = kk_fixture_submit(&f);
+       kk_fixture_wait_fence(&f, first);
+       kk_fixture_check_filled(&f, 0x2468ace1u);
+@@ -266,6 +327,11 @@
+       kk_fixture_check_filled(&f, 0x2468ace1u);
+       CHECK(kk_in_flight(f.dev) == 1);
+       kk_fixture_destroy(&f);
++      if (draw) {
++         kk_fan_draw_destroy(&f.t, &fan);
++         /* Only the replay's recording still pins the heap. */
++         CHECK(heap_holders(f.dev) == 2);
++      }
+ 
+       struct destroyer destroyer = {.t = &f.t};
+       pthread_t thread;
+@@ -275,6 +341,8 @@
+       /* It waits for the replay, with the device whole around it. */
+       CHECK(!p_atomic_read(&destroyer.done));
+       CHECK(kk_in_flight(f.dev) == 1);
++      if (draw)
++         CHECK(heap_holders(f.dev) == 2);
+ 
+       kk_held_queue_release(&f.held);
+       CHECK(pthread_join(thread, NULL) == 0);
+@@ -285,6 +353,12 @@
+       KK_WAIT_UNTIL(p_atomic_read(&cache->refcount) == 1);
+       CHECK(kk_cache_count(cache) >= 1);
+       wait_released(f.held.weak_native, "native queue");
++      if (draw) {
++         /* The replay's reset gave up its pin and the device its own, and the
++          * last of them freed the heap. */
++         wait_released(heap_object, "geometry heap");
++         [heap_object release];
++      }
+       kk_command_allocator_cache_unref(cache);
+       kk_held_queue_finish(&f.held);
+       wait_released(f.held.weak_feedback_queue, "feedback queue");
+@@ -297,18 +371,21 @@
+  * device is lost and destroy returns with the replay in flight. The report
+  * arrives afterwards. */
+ static void
+-run_replay_destroy_stalls(void)
++run_replay_destroy_stalls(bool draw)
+ {
+    @autoreleasepool {
+       struct kk_fixture f;
+-      kk_fixture_create(&f);
++      struct kk_fan_draw fan;
++      create_fixture(&f, &fan, draw);
+       struct kk_queue_feedback *feedback = f.dev->queue.feedback;
+       struct kk_command_allocator_cache *cache =
+          kk_command_allocator_cache_ref(f.dev->allocator_cache);
+ 
+       /* The first submission completes and reports. */
+       memset(f.mapped, 0, 4096);
+-      kk_fixture_record(&f, 0, 0x2468ace2u);
++      record_fixture(&f, &fan, draw, 0x2468ace2u);
++      if (draw)
++         CHECK(heap_holders(f.dev) == 2);
+       VkFence first = kk_fixture_submit(&f);
+       kk_fixture_wait_fence(&f, first);
+       kk_fixture_check_filled(&f, 0x2468ace2u);
+@@ -326,6 +403,10 @@
+       kk_fixture_check_filled(&f, 0x2468ace2u);
+       CHECK(kk_in_flight(f.dev) == 1);
+       kk_fixture_destroy(&f);
++      if (draw) {
++         kk_fan_draw_destroy(&f.t, &fan);
++         CHECK(heap_holders(f.dev) == 2);
++      }
+ 
+       struct destroyer destroyer = {.t = &f.t};
+       pthread_t thread;
+@@ -374,12 +455,14 @@
+ main(void)
+ {
+    /* A destroy that never returns must not strand the test runner. */
+-   alarm(100);
++   alarm(170);
+    run_rounds(false);
+    run_rounds(true);
+    run_first_submission_held_past_destroy();
+-   run_replay_destroy_waits();
+-   run_replay_destroy_stalls();
++   run_replay_destroy_waits(false);
++   run_replay_destroy_waits(true);
++   run_replay_destroy_stalls(false);
++   run_replay_destroy_stalls(true);
+    alarm(0);
+    printf("command completion ok\n");
+    return 0;
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_growth.c b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594da31bc9f9
+index 0000000000000000000000000000000000000000..c09937acb9ad105cfb883613d8f11e4c256748ff
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_heap_growth.c
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,746 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* The geometry heap grows for draws that need more than it holds.
 + *
++ * Each segment of a recording, the work between two render encoder starts or
++ * ends, resets the heap first, and a draw that reserves from it splits the
++ * encoder, so a draw only has to fit beside the draws of its own segment.
 + * A direct draw whose reservations the host can bound, a triangle fan the
 + * driver unrolls through the heap or a tessellated draw, renders whole on its
 + * first submission. Tessellation is bounded by the levels the TCS writes when
@@ -1617,7 +2380,8 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 + * reports, and a later submission of the same command buffer renders whole.
 + * Each case runs on a device of its own at the default 16 MiB and reports the
 + * heap it leaves and the most heap memory it held at once. A device that
-+ * never draws through the heap has none. */
++ * never draws through the heap has none, and a direct draw that captures
++ * transform feedback does not draw through it. */
 +
 +#define VK_NO_PROTOTYPES
 +#include "kk_bo.h"
@@ -1648,11 +2412,20 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +static const uint32_t dynamic_spirv[] =
 +#include "heap_growth_shaders/dynamic.tesc.h"
 +   ;
++static const uint32_t indexed_spirv[] =
++#include "heap_growth_shaders/indexed.tesc.h"
++   ;
++static const uint32_t outer_only_spirv[] =
++#include "heap_growth_shaders/outer_only.tesc.h"
++   ;
 +static const uint32_t evaluation_spirv[] =
 +#include "heap_growth_shaders/tile.tese.h"
 +   ;
 +static const uint32_t red_spirv[] =
 +#include "alpha_to_coverage_shaders/a2c_red.frag.h"
++   ;
++static const uint32_t capture_spirv[] =
++#include "heap_growth_shaders/capture.vert.h"
 +   ;
 +
 +/* A 16 x 16 grid of 4 x 4 tiles, one per patch. */
@@ -1667,6 +2440,8 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   LIST,
 +   /* A triangle fan, which the driver unrolls through the heap. */
 +   FAN,
++   /* Points whose vertex shader captures transform feedback. */
++   XFB,
 +   /* One-vertex quad patches, each covering its own tile, at the constant
 +    * level 64, at the constant level 1, and at level 64 or 1 through a
 +    * level the compiler cannot see. */
@@ -1674,10 +2449,15 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   TESS_LEVEL1,
 +   TESS_DYNAMIC64,
 +   TESS_DYNAMIC1,
++   /* Level 1 except for a store at an offset the compiler cannot see, and
++    * outer levels only. */
++   TESS_INDEXED,
++   TESS_OUTER_ONLY,
 +};
 +
 +static const char *const kind_names[] = {
-+   "list", "fan", "tess", "tess level 1", "tess dynamic 64", "tess dynamic 1",
++   "list", "fan", "transform feedback", "tess", "tess level 1",
++   "tess dynamic 64", "tess dynamic 1", "tess indexed", "tess outer only",
 +};
 +
 +struct draw_case {
@@ -1693,7 +2473,12 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +
 +struct outcome {
 +   uint32_t red[2];
++   /* The records the capture buffer holds after the last submission. */
++   uint32_t captured;
 +   uint64_t heap_B, peak_B;
++   /* The heap memory still held with every recording freed: the device's heap
++    * and nothing else. */
++   uint64_t live_B;
 +   bool loss_reported;
 +};
 +
@@ -1705,6 +2490,7 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   const bool indirect = c->indirect;
 +   const unsigned submissions = c->submissions;
 +   const bool tess = kind >= TESS;
++   const bool xfb = kind == XFB;
 +   LOAD_I(vkGetPhysicalDeviceMemoryProperties);
 +   LOAD_I(vkCreateDevice);
 +   LOAD_I(vkGetDeviceProcAddr);
@@ -1719,21 +2505,31 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT,
 +      .multiDraw = c->multi,
 +   };
++   VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_features = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
++      .pNext = &multi_draw,
++      .transformFeedback = xfb,
++   };
 +   VkPhysicalDeviceVulkan13Features features13 = {
 +      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-+      .pNext = &multi_draw,
++      .pNext = &xfb_features,
 +      .dynamicRendering = VK_TRUE,
 +   };
 +   VkPhysicalDeviceFeatures features = {
 +      .tessellationShader = tess,
 +   };
-+   const char *const extensions[] = {VK_EXT_MULTI_DRAW_EXTENSION_NAME};
++   const char *extensions[2];
++   uint32_t extension_count = 0u;
++   if (c->multi)
++      extensions[extension_count++] = VK_EXT_MULTI_DRAW_EXTENSION_NAME;
++   if (xfb)
++      extensions[extension_count++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
 +   VkDeviceCreateInfo device_info = {
 +      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 +      .pNext = &features13,
 +      .queueCreateInfoCount = 1,
 +      .pQueueCreateInfos = &queue_info,
-+      .enabledExtensionCount = c->multi ? 1 : 0,
++      .enabledExtensionCount = extension_count,
 +      .ppEnabledExtensionNames = extensions,
 +      .pEnabledFeatures = &features,
 +   };
@@ -1770,6 +2566,18 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   LOAD_D(vkCmdBindPipeline);
 +   LOAD_D(vkCmdDraw);
 +   LOAD_D(vkCmdDrawIndirect);
++   PFN_vkCmdBindTransformFeedbackBuffersEXT vkCmdBindTransformFeedbackBuffersEXT =
++      (PFN_vkCmdBindTransformFeedbackBuffersEXT)vkGetDeviceProcAddr(
++         device, "vkCmdBindTransformFeedbackBuffersEXT");
++   PFN_vkCmdBeginTransformFeedbackEXT vkCmdBeginTransformFeedbackEXT =
++      (PFN_vkCmdBeginTransformFeedbackEXT)vkGetDeviceProcAddr(
++         device, "vkCmdBeginTransformFeedbackEXT");
++   PFN_vkCmdEndTransformFeedbackEXT vkCmdEndTransformFeedbackEXT =
++      (PFN_vkCmdEndTransformFeedbackEXT)vkGetDeviceProcAddr(
++         device, "vkCmdEndTransformFeedbackEXT");
++   CHECK(!xfb || (vkCmdBindTransformFeedbackBuffersEXT &&
++                  vkCmdBeginTransformFeedbackEXT &&
++                  vkCmdEndTransformFeedbackEXT));
 +   PFN_vkCmdDrawMultiEXT vkCmdDrawMultiEXT =
 +      (PFN_vkCmdDrawMultiEXT)vkGetDeviceProcAddr(device, "vkCmdDrawMultiEXT");
 +   CHECK(!c->multi || vkCmdDrawMultiEXT);
@@ -1823,13 +2631,16 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   VK_CHECK(vkCreateImageView(device, &view_info, NULL, &view));
 +
 +   /* One host-visible buffer holds the pixels and, after them, the indirect
-+    * draw. */
++    * draws and the room for the captured records. */
 +   const VkDeviceSize pixels_B = EXTENT * EXTENT * 4u;
++   const VkDeviceSize capture_B = pixels_B + 2u * sizeof(VkDrawIndirectCommand);
++   const uint32_t capture_records = 16u;
 +   VkBufferCreateInfo buffer_info = {
 +      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-+      .size = pixels_B + 2u * sizeof(VkDrawIndirectCommand),
-+      .usage =
-+         VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
++      .size = capture_B + capture_records * 16u,
++      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
++               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
++               VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT,
 +   };
 +   VkBuffer buffer = VK_NULL_HANDLE;
 +   VK_CHECK(vkCreateBuffer(device, &buffer_info, NULL, &buffer));
@@ -1858,23 +2669,40 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   const VkDrawIndirectCommand draws[2] = {{count, 1, 0, 0},
 +                                           {second, 1, 0, 0}};
 +   memcpy(pixels + pixels_B, draws, sizeof(draws));
++   memset(pixels + capture_B, 0xff, capture_records * 16u);
 +
-+   const uint32_t *control =
-+      kind == TESS_LEVEL1 ? level1_spirv
-+      : kind == TESS_DYNAMIC64 || kind == TESS_DYNAMIC1 ? dynamic_spirv
-+                                                       : level64_spirv;
-+   const size_t control_size =
-+      kind == TESS_LEVEL1 ? sizeof(level1_spirv)
-+      : kind == TESS_DYNAMIC64 || kind == TESS_DYNAMIC1 ? sizeof(dynamic_spirv)
-+                                                       : sizeof(level64_spirv);
++   const uint32_t *control = level64_spirv;
++   size_t control_size = sizeof(level64_spirv);
++   switch (kind) {
++   case TESS_LEVEL1:
++      control = level1_spirv;
++      control_size = sizeof(level1_spirv);
++      break;
++   case TESS_DYNAMIC64:
++   case TESS_DYNAMIC1:
++      control = dynamic_spirv;
++      control_size = sizeof(dynamic_spirv);
++      break;
++   case TESS_INDEXED:
++      control = indexed_spirv;
++      control_size = sizeof(indexed_spirv);
++      break;
++   case TESS_OUTER_ONLY:
++      control = outer_only_spirv;
++      control_size = sizeof(outer_only_spirv);
++      break;
++   default:
++      break;
++   }
 +   const uint32_t *codes[4] = {
-+      tess ? point_spirv : fullscreen_spirv,
++      xfb ? capture_spirv : tess ? point_spirv : fullscreen_spirv,
 +      control,
 +      evaluation_spirv,
 +      red_spirv,
 +   };
 +   const size_t sizes[4] = {
-+      tess ? sizeof(point_spirv) : sizeof(fullscreen_spirv),
++      xfb ? sizeof(capture_spirv)
++          : tess ? sizeof(point_spirv) : sizeof(fullscreen_spirv),
 +      control_size,
 +      sizeof(evaluation_spirv),
 +      sizeof(red_spirv),
@@ -1922,6 +2750,7 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   VkPipelineInputAssemblyStateCreateInfo assembly = {
 +      .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
 +      .topology = tess          ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
++                  : xfb         ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
 +                  : kind == FAN ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN
 +                                : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
 +   };
@@ -2015,6 +2844,12 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   };
 +   vkCmdBeginRendering(commands, &rendering);
 +   vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++   if (xfb) {
++      const VkDeviceSize capture_size = capture_records * 16u;
++      vkCmdBindTransformFeedbackBuffersEXT(commands, 0, 1, &buffer, &capture_B,
++                                           &capture_size);
++      vkCmdBeginTransformFeedbackEXT(commands, 0, 0, NULL, NULL);
++   }
 +   if (c->multi) {
 +      const VkMultiDrawInfoEXT entries[2] = {{0, count}, {0, second}};
 +      vkCmdDrawMultiEXT(commands, 2, entries, 1, 0,
@@ -2032,6 +2867,8 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +      else if (second != 0u)
 +         vkCmdDraw(commands, second, 1, 0, 0);
 +   }
++   if (xfb)
++      vkCmdEndTransformFeedbackEXT(commands, 0, 0, NULL, NULL);
 +   vkCmdEndRendering(commands);
 +   VkImageMemoryBarrier to_transfer = {
 +      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -2072,11 +2909,20 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +      }
 +   }
 +
++   /* The shader captured the index of every vertex it ran, one vec4 each. */
++   const float *records = (const float *)(pixels + capture_B);
++   for (uint32_t i = 0u; i < capture_records; i++) {
++      if (records[i * 4u + 1u] == 1.0f && records[i * 4u + 2u] == 2.0f &&
++          records[i * 4u + 3u] == 3.0f && records[i * 4u] == (float)i)
++         outcome.captured++;
++   }
++
 +   /* Freeing the command buffer reads the refusals of the last submission. */
 +   vkDestroyCommandPool(device, pool, NULL);
 +   struct kk_device *dev = kk_device_from_handle(device);
 +   outcome.heap_B = dev->heap ? dev->heap->bo->size_B : 0u;
 +   outcome.peak_B = dev->heap_peak_B;
++   outcome.live_B = dev->heap_live_B;
 +   outcome.loss_reported = dev->heap_loss_reported;
 +
 +   vkDestroyPipeline(device, pipeline, NULL);
@@ -2099,15 +2945,19 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +       const struct draw_case *c)
 +{
 +   struct outcome outcome = run(instance, physical, c);
++   CHECK(outcome.live_B == outcome.heap_B);
 +   printf("%s %s %u", c->indirect ? "indirect" : "direct",
 +          kind_names[c->kind], c->count);
 +   if (c->draws > 1u)
 +      printf(" x %u draws", c->draws);
++
 +   if (c->second != 0u)
 +      printf(c->multi ? " and %u in one multi-draw" : " then %u", c->second);
 +   printf(":");
 +   for (unsigned s = 0u; s < c->submissions; s++)
 +      printf(" submission %u %u red,", s + 1u, outcome.red[s]);
++   if (c->kind == XFB)
++      printf(" %u records captured,", outcome.captured);
 +   printf(" heap %llu MiB, at most %llu MiB%s\n",
 +          (unsigned long long)(outcome.heap_B >> 20),
 +          (unsigned long long)(outcome.peak_B >> 20),
@@ -2151,6 +3001,17 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +   CHECK(o.red[0] == full && o.heap_B == MIB(16) && o.peak_B == MIB(16) &&
 +         !o.loss_reported);
 +
++   /* A direct draw that captures transform feedback writes its records to
++    * the pool, so it needs no heap either. */
++   o = report(instance, physical,
++              &(struct draw_case){XFB, 3, 1, 0, false, false, 1});
++   CHECK(o.captured == 3u && o.heap_B == 0u && o.peak_B == 0u &&
++         !o.loss_reported);
++   o = report(instance, physical,
++              &(struct draw_case){XFB, 16, 1, 0, false, false, 1});
++   CHECK(o.captured == 16u && o.heap_B == 0u && o.peak_B == 0u &&
++         !o.loss_reported);
++
 +   /* The fan's unroll needs 24 MB. Direct, the first heap is made large
 +    * enough for it; indirect, only the GPU knows its size, so the first
 +    * submission loses it. */
@@ -2184,37 +3045,55 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +            o.loss_reported);
 +   }
 +
-+   /* 100 and then 120 patches each fit the 16 MiB heap but not together. The
-+    * second draw moves the render pass to a grown heap instead of being lost:
-+    * it covers 120 tiles, the first 100 of them the first draw's. The first
-+    * heap stays with the recording until it is freed. As the two entries of
-+    * one multi-draw, they grow the first heap once to hold both. */
++   /* 100 and then 120 patches each fit the 16 MiB heap, and so do both, one
++    * after the other: the render encoder restarts between the draws, every
++    * restart ends a segment, and the next draw's reset frees what the draw
++    * before reserved. The heap does not grow for them, whether they are two
++    * draws or the two entries of one multi-draw. */
 +   o = report(instance, physical,
 +              &(struct draw_case){TESS, 100u, 1, 120u, false, false, 1});
-+   CHECK(o.red[0] == 120u * TILE_TEXELS && o.heap_B == MIB(32) &&
-+         o.peak_B == MIB(48) && !o.loss_reported);
++   CHECK(o.red[0] == 120u * TILE_TEXELS && o.heap_B == MIB(16) &&
++         o.peak_B == MIB(16) && !o.loss_reported);
 +   o = report(instance, physical,
 +              &(struct draw_case){TESS, 100u, 1, 120u, false, true, 1});
-+   CHECK(o.red[0] == 120u * TILE_TEXELS && o.heap_B == MIB(32) &&
-+         o.peak_B == MIB(32) && !o.loss_reported);
++   CHECK(o.red[0] == 120u * TILE_TEXELS && o.heap_B == MIB(16) &&
++         o.peak_B == MIB(16) && !o.loss_reported);
 +
 +   /* Six indirect draws of 39 patches at level 64, 5.2 MB each, and then one
-+    * of 64 patches, 8.5 MB, 39.4 MB together. On the 16 MiB heap the first
-+    * three fit and the rest are refused one after another, so the render
-+    * pass needs what the three reserved plus every refused size. Neither
-+    * the largest refused end nor the refused sizes' sum, 23.9 MB each, is
-+    * enough: grown to hold only that, the second submission loses the last
-+    * draw again. */
++    * of 64 patches, 8.5 MB. Each is a segment of its own, so each fits the
++    * 16 MiB heap whatever the draws before it reserved, and nothing is
++    * refused on either submission. */
 +   o = report(instance, physical,
 +              &(struct draw_case){TESS, 39u, 6, 64u, true, false, 2});
-+   CHECK(o.red[0] < 64u * TILE_TEXELS && o.red[1] == 64u * TILE_TEXELS &&
-+         o.heap_B == MIB(64) && o.loss_reported);
++   CHECK(o.red[0] == 64u * TILE_TEXELS && o.red[1] == 64u * TILE_TEXELS &&
++         o.heap_B == MIB(16) && !o.loss_reported);
++
++   /* A level the TCS writes at an offset only the GPU knows, and levels it
++    * does not write at all, are not constants: both are bounded by level 64,
++    * whatever the other stores write. 130 patches grow the heap to 32 MiB
++    * for the bound, though their real need is far less. */
++   o = report(instance, physical,
++              &(struct draw_case){TESS_INDEXED, 130u, 1, 0, false, false, 1});
++   CHECK(o.heap_B == MIB(32) && o.peak_B == MIB(32) && !o.loss_reported);
++   o = report(instance, physical,
++              &(struct draw_case){TESS_OUTER_ONLY, 130u, 1, 0, false, false, 1});
++   CHECK(o.heap_B == MIB(32) && o.peak_B == MIB(32) && !o.loss_reported);
++
++   /* An indirect draw of 256 patches loses its output on the first
++    * submission, and a draw of 4 after it fits, so the reset that starts its
++    * segment folds the refused one into what the heap needed. The second
++    * submission renders both whole, because the heap grew for the refused
++    * segment and not only for the segment still open. */
++   o = report(instance, physical,
++              &(struct draw_case){TESS, 256u, 1, 4u, true, false, 2});
++   CHECK(o.red[0] == 4u * TILE_TEXELS && o.red[1] == full &&
++         o.heap_B > MIB(16) && o.loss_reported);
 +
 +   /* 256 patches at the constant level 1 need a few hundred kilobytes, so
-+    * the heap keeps its 16 MiB. So do 500 draws of 64 in one render pass.
-+    * The same draws at level 1 through a level the compiler cannot see are
-+    * bounded by level 64 and grow the heap to its 128 MiB cap, holding each
-+    * size on the way until the recording is freed. */
++    * the heap keeps its 16 MiB. So do 500 draws of 64 in one render pass,
++    * and the same draws at level 1 through a level the compiler cannot see,
++    * which are bounded by level 64, 8.4 MB each: none of them needs the
++    * heap to hold more than itself. */
 +   o = report(instance, physical,
 +              &(struct draw_case){TESS_LEVEL1, 256u, 1, 0, false, false, 1});
 +   CHECK(o.red[0] == full && o.heap_B == MIB(16) && o.peak_B == MIB(16) &&
@@ -2225,19 +3104,19 @@ index 0000000000000000000000000000000000000000..0f3f81d0b81d24ea29d4fe1d8230594d
 +         o.peak_B == MIB(16) && !o.loss_reported);
 +   o = report(instance, physical,
 +              &(struct draw_case){TESS_DYNAMIC1, 64u, 500, 0, false, false, 1});
-+   CHECK(o.red[0] == 64u * TILE_TEXELS && o.heap_B == MIB(128) &&
-+         o.peak_B == MIB(16 + 32 + 64 + 128) && !o.loss_reported);
++   CHECK(o.red[0] == 64u * TILE_TEXELS && o.heap_B == MIB(16) &&
++         o.peak_B == MIB(16) && !o.loss_reported);
 +
 +   vkDestroyInstance(instance, NULL);
 +   printf("the geometry heap grows for the draws that need it\n");
 +   return 0;
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
-index 587401849fb8378a8d39b01553f487b6367e21d3..02f3a11a5243a1e5ac0f7b484eb5d7469268ef5b 100644
+index f39decb0ee510860ae2165a41f87be2675a37698..ff6507c7f8b5e7bc5089b02095fa410ca45f9bdd 100644
 --- a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
 +++ b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
-@@ -408,6 +408,32 @@ check_wrap(struct context *ctx, const char *name, uint32_t refused_units,
-    printf("heap wrap PASS %s\n", name);
+@@ -613,6 +613,32 @@ check_line_wrap(struct context *ctx, const char *name, uint32_t refused_units,
+    printf("heap line wrap PASS %s\n", name);
  }
  
 +/* The reset that starts a render segment on the heap folds the segment
@@ -2269,9 +3148,9 @@ index 587401849fb8378a8d39b01553f487b6367e21d3..02f3a11a5243a1e5ac0f7b484eb5d746
  int
  main(void)
  {
-@@ -499,6 +525,15 @@ main(void)
-    check_wrap(&ctx, "counts", 0u, 0u);
-    check_wrap(&ctx, "saturates", 0xffffff00u, 0xffffffffu);
+@@ -855,6 +881,15 @@ main(void)
+    check_line_wrap(&ctx, "counts", 0u, 0u);
+    check_line_wrap(&ctx, "saturates", 0xffffff00u, 0xffffffffu);
  
 +   const struct fold_case folds[] = {
 +      {"reserved-and-refused", 0x100, HEAP_SIZE, 5, 0, 0x10 + 5},

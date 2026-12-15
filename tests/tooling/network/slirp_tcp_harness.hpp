@@ -175,14 +175,17 @@ inline std::vector<std::uint8_t> tcp_frame(
 
 class Network {
 public:
-	Network()
+	explicit Network(in_addr alias = in_addr{htonl(0x0a000202)},
+	                 bool isolate_loopback = false)
+		: alias_{alias}
 	{
 		SlirpConfig config{};
 		config.version = 6;
 		config.in_enabled = true;
 		(void)inet_pton(AF_INET, "10.0.2.0", &config.vnetwork);
 		(void)inet_pton(AF_INET, "255.255.255.0", &config.vnetmask);
-		(void)inet_pton(AF_INET, "10.0.2.2", &config.vhost);
+		config.vhost = alias_;
+		config.disable_host_loopback = isolate_loopback;
 		(void)inet_pton(AF_INET, "10.0.2.15", &config.vdhcp_start);
 		(void)inet_pton(AF_INET, "10.0.2.3", &config.vnameserver);
 		config.if_mtu = 1500;
@@ -215,9 +218,7 @@ public:
 	void pump(std::int64_t advance_ms, int wait_ms = 0)
 	{
 		now_ns_ += advance_ms * 1'000'000;
-		descriptors_.clear();
-		std::uint32_t timeout = 0;
-		slirp_pollfds_fill_socket(slirp_, &timeout, add_descriptor, this);
+		poll_timeout(0);
 		const int result = poll(descriptors_.data(),
 					static_cast<nfds_t>(descriptors_.size()),
 					wait_ms);
@@ -225,6 +226,18 @@ public:
 			++ready_polls_;
 		slirp_pollfds_poll(slirp_, result < 0, descriptor_events, this);
 	}
+
+	std::uint32_t poll_timeout(std::uint32_t timeout)
+	{
+		descriptors_.clear();
+		slirp_pollfds_fill_socket(slirp_, &timeout, add_descriptor, this);
+		return timeout;
+	}
+
+	int registered_fd() const { return registered_fd_; }
+	int unregistered_fd() const { return unregistered_fd_; }
+	unsigned registrations() const { return registrations_; }
+	unsigned unregistrations() const { return unregistrations_; }
 
 	/* How many passes found a descriptor ready: an event loop with nothing
 	 * to do finds none, and one that spins finds one on every pass. */
@@ -238,7 +251,9 @@ public:
 		return frames_;
 	}
 
-	/* The guest asks for the gateway, so SLiRP learns the guest's MAC. */
+	/* The guest asks for a gateway service so SLiRP learns its MAC.
+	 * The DNS address is on the virtual subnet even with a test alias
+	 * outside it. */
 	[[nodiscard]] bool resolve()
 	{
 		std::vector<std::uint8_t> request(42, 0);
@@ -253,10 +268,10 @@ public:
 		request[18] = 6;
 		request[19] = 4;
 		put16(request, 20, 1);
-		for (std::size_t index = 0; index < 4; ++index) {
+		for (std::size_t index = 0; index < 4; ++index)
 			request[28 + index] = guest_ip[index];
-			request[38 + index] = gateway_ip[index];
-		}
+		put32(request, 38, alias_.s_addr == htonl(0x0a000202)
+			? 0x0a000202 : 0x0a000203);
 		input(request);
 		for (const auto &frame : frames_)
 			if (frame.size() >= 42 && get16(frame, 12) == 0x0806 &&
@@ -296,7 +311,19 @@ private:
 	static void timer_free(void *, void *) {}
 	static void timer_modify(void *, std::int64_t, void *) {}
 	static void notify(void *) {}
-	static void poll_socket(slirp_os_socket, void *) {}
+	static void register_socket(slirp_os_socket descriptor, void *opaque)
+	{
+		auto &network = *static_cast<Network *>(opaque);
+		network.registered_fd_ = descriptor;
+		++network.registrations_;
+	}
+
+	static void unregister_socket(slirp_os_socket descriptor, void *opaque)
+	{
+		auto &network = *static_cast<Network *>(opaque);
+		network.unregistered_fd_ = descriptor;
+		++network.unregistrations_;
+	}
 
 	static int add_descriptor(slirp_os_socket descriptor, int events,
 				  void *opaque)
@@ -344,13 +371,18 @@ private:
 			.timer_mod = timer_modify,
 			.notify = notify,
 			.timer_new_opaque = timer_new,
-			.register_poll_socket = poll_socket,
-			.unregister_poll_socket = poll_socket,
+			.register_poll_socket = register_socket,
+			.unregister_poll_socket = unregister_socket,
 		};
 		return value;
 	}
 
+	in_addr alias_;
 	Slirp *slirp_{};
+	int registered_fd_{-1};
+	int unregistered_fd_{-1};
+	unsigned registrations_{};
+	unsigned unregistrations_{};
 	/* Start well past zero: SLiRP treats a zero fast-timer stamp as unset. */
 	std::int64_t now_ns_{1'000'000'000};
 	std::vector<pollfd> descriptors_;

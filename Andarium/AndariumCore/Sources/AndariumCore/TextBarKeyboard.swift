@@ -2,6 +2,7 @@
 
 import CoreGraphics
 import Foundation
+import GuestHostCore
 
 /// Where the text message bar goes while the iPad's keyboard is not docked.
 /// A docked keyboard is the system's to avoid: it takes the bottom of the
@@ -16,15 +17,10 @@ import Foundation
 /// the keyboard covers it, and never partly above the top of its space.
 public enum TextBarKeyboard {
     /// The frame a keyboard notification reports, if it is a keyboard that
-    /// is on screen and not docked. Both rectangles are in the screen's space.
-    /// A docked keyboard spans the screen's width and ends at its bottom; a
-    /// hidden one has no height, and a floating one that goes reports an empty frame.
+    /// is on screen and not docked (`KeyboardFrame`, which both applications
+    /// read keyboards by). Both rectangles are in the screen's space.
     public static func undockedFrame(_ frame: CGRect, screen: CGRect) -> CGRect? {
-        guard frame.width > 0, frame.height > 0 else { return nil }
-        let tolerance: CGFloat = 0.5
-        let docked = frame.minX <= screen.minX + tolerance && frame.maxX >= screen.maxX - tolerance
-            && frame.maxY >= screen.maxY - tolerance
-        return docked ? nil : frame
+        KeyboardFrame.undockedFrame(frame, screen: screen)
     }
 
     /// How far the bar rises from where it rests at the bottom of its space.

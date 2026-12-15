@@ -54,7 +54,9 @@ def run(command: list[str], **keywords: object) -> subprocess.CompletedProcess:
 def superblock(image: Path) -> dict[str, str]:
     output = subprocess.run(
         ["dump.erofs", "-s", str(image)],
-        check=True, capture_output=True, text=True,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     fields = {}
     for line in output.splitlines():
@@ -65,9 +67,7 @@ def superblock(image: Path) -> dict[str, str]:
 
 
 def tool_version(tool: str) -> str:
-    output = subprocess.run(
-        [tool, "--version"], check=True, capture_output=True, text=True
-    ).stdout
+    output = subprocess.run([tool, "--version"], check=True, capture_output=True, text=True).stdout
     return output.splitlines()[0].strip()
 
 
@@ -144,35 +144,32 @@ def reset_machine_id(root: Path) -> None:
         if (root / directory).is_symlink():
             raise DerivationError(f"the image's /{directory} is a symbolic link")
     machine_id = root / "etc/machine-id"
-    if machine_id.is_symlink() or (
-        machine_id.exists() and not machine_id.is_file()
-    ):
+    if machine_id.is_symlink() or (machine_id.exists() and not machine_id.is_file()):
         raise DerivationError("the image's /etc/machine-id is not a file")
     machine_id.unlink(missing_ok=True)
     systemd = os.path.lexists(root / "usr/lib/systemd/systemd") or (
-        not (root / "lib").is_symlink()
-        and os.path.lexists(root / "lib/systemd/systemd")
+        not (root / "lib").is_symlink() and os.path.lexists(root / "lib/systemd/systemd")
     )
     if systemd:
-        descriptor = os.open(
-            machine_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444
-        )
+        descriptor = os.open(machine_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
         os.close(descriptor)
         os.chmod(machine_id, 0o444)
     dbus = root / "var/lib/dbus"
     if dbus.is_dir():
         copy = dbus / "machine-id"
         if copy.is_dir() and not copy.is_symlink():
-            raise DerivationError(
-                "the image's /var/lib/dbus/machine-id is a directory"
-            )
+            raise DerivationError("the image's /var/lib/dbus/machine-id is a directory")
         copy.unlink(missing_ok=True)
         copy.symlink_to("/etc/machine-id")
 
 
 def derive(
-    image: str, source: Path, output: Path, work: Path,
-    driver: Path | None = None, gbm_module: Path | None = None,
+    image: str,
+    source: Path,
+    output: Path,
+    work: Path,
+    driver: Path | None = None,
+    gbm_module: Path | None = None,
 ) -> dict:
     descriptor = json.loads(DESCRIPTOR.read_text(encoding="utf-8"))
     try:
@@ -193,8 +190,7 @@ def derive(
     setup = DIRECTORY / entry["setup"]
     if "driver" in entry and (driver is None or gbm_module is None):
         raise DerivationError(
-            f"{image} carries the VA-API driver and its gbm module: pass --driver "
-            "and --gbm-module"
+            f"{image} carries the VA-API driver and its gbm module: pass --driver and --gbm-module"
         )
     if "driver" not in entry and (driver is not None or gbm_module is not None):
         raise DerivationError(f"{image} carries no VA-API driver")
@@ -206,10 +202,15 @@ def derive(
     root = stage / "root"
     mounted: list[Path] = []
     try:
-        run([
-            "fsck.erofs", f"--extract={root}", "--xattrs", "--preserve",
-            str(source),
-        ])
+        run(
+            [
+                "fsck.erofs",
+                f"--extract={root}",
+                "--xattrs",
+                "--preserve",
+                str(source),
+            ]
+        )
         for target, arguments in (
             (root / "proc", ["-t", "proc", "proc"]),
             (root / "dev", ["--bind", "/dev"]),
@@ -224,7 +225,8 @@ def derive(
         with setup.open("rb") as script:
             run(
                 ["chroot", str(root), "/bin/sh", "-s"],
-                stdin=script, env=SETUP_ENVIRONMENT,
+                stdin=script,
+                env=SETUP_ENVIRONMENT,
             )
         if installed is not None:
             # The driver and the module must resolve every library on the image
@@ -232,21 +234,28 @@ def derive(
             for installed_file in (installed, installed["gbm"]):
                 linked = subprocess.run(
                     ["chroot", str(root), "/usr/bin/ldd", "/" + installed_file["destination"]],
-                    check=True, capture_output=True, text=True,
+                    check=True,
+                    capture_output=True,
+                    text=True,
                     env=SETUP_ENVIRONMENT,
                 ).stdout
                 if "not found" in linked:
                     raise DerivationError(
-                        f"/{installed_file['destination']} needs libraries the image lacks:\n" + linked
+                        f"/{installed_file['destination']} needs libraries the image lacks:\n"
+                        + linked
                     )
         while mounted:
             run(["umount", str(mounted.pop())])
         reset_machine_id(root)
         temporary = output.with_name(f".{output.name}.{os.getpid()}")
-        run([
-            "mkfs.erofs", f"-z{entry['compression']}", str(temporary),
-            str(root),
-        ])
+        run(
+            [
+                "mkfs.erofs",
+                f"-z{entry['compression']}",
+                str(temporary),
+                str(root),
+            ]
+        )
         run(["fsck.erofs", str(temporary)])
         os.link(temporary, output)
         temporary.unlink()
@@ -284,41 +293,49 @@ def derive(
             "host": f"{platform.system()} {platform.release()} {platform.machine()}",
         },
     }
-    receipt_path.write_text(
-        json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return receipt
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", required=True,
-                        help="an image named in images.json")
+    parser.add_argument("--image", required=True, help="an image named in images.json")
     parser.add_argument("--source", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path,
-                        help="the new image; never an existing file")
-    parser.add_argument("--driver", type=Path,
-                        help="the VA-API driver (uml_drv_video.so) an image "
-                             "that names one carries")
-    parser.add_argument("--gbm-module", type=Path,
-                        help="the gbm backend module (virtio_gpu_gbm.so) built "
-                             "with the driver")
-    parser.add_argument("--work", type=Path,
-                        help="where the tree is extracted (default: beside "
-                             "the output)")
+    parser.add_argument(
+        "--output", required=True, type=Path, help="the new image; never an existing file"
+    )
+    parser.add_argument(
+        "--driver",
+        type=Path,
+        help="the VA-API driver (uml_drv_video.so) an image that names one carries",
+    )
+    parser.add_argument(
+        "--gbm-module",
+        type=Path,
+        help="the gbm backend module (virtio_gpu_gbm.so) built with the driver",
+    )
+    parser.add_argument(
+        "--work", type=Path, help="where the tree is extracted (default: beside the output)"
+    )
     options = parser.parse_args()
     if os.geteuid() != 0:
         print("derive.py: extraction and the chroot need root", file=sys.stderr)
         return 1
     if not re.fullmatch(r"[A-Za-z0-9._-]+\.erofs", options.output.name):
-        print("derive.py: the output must be a plain *.erofs name that a "
-              "kernel command line can carry", file=sys.stderr)
+        print(
+            "derive.py: the output must be a plain *.erofs name that a "
+            "kernel command line can carry",
+            file=sys.stderr,
+        )
         return 1
     output = options.output.resolve()
     work = (options.work or output.parent).resolve()
     try:
         receipt = derive(
-            options.image, options.source.resolve(), output, work,
+            options.image,
+            options.source.resolve(),
+            output,
+            work,
             options.driver.resolve() if options.driver else None,
             options.gbm_module.resolve() if options.gbm_module else None,
         )

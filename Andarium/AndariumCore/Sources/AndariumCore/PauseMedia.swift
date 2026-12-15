@@ -124,7 +124,9 @@ public protocol PauseTimerHandle: AnyObject {
 /// A test supplies its own and moves time by hand.
 @MainActor
 public protocol PauseTimers: AnyObject {
-    /// Runs `action` once, `seconds` from now, on the main actor.
+    /// Runs `action` once, `seconds` from now, on the main actor: never sooner,
+    /// and later by whatever the process is busy with; timers that are all due
+    /// by then run in no set order.
     func schedule(after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void) -> any PauseTimerHandle
     /// Keeps the process scheduled (a background task) until the handle is
     /// cancelled, or iOS expires it.
@@ -141,7 +143,17 @@ public final class SystemPauseTimers: PauseTimers {
         func cancel() { task?.cancel() }
     }
 
-    public init() {}
+    /// Waits until the instant it is given: the continuous clock's sleep, or a
+    /// test's own.
+    private let sleep: @Sendable (ContinuousClock.Instant) async throws -> Void
+
+    public convenience init() {
+        self.init { try await Task.sleep(until: $0, clock: .continuous) }
+    }
+
+    init(sleep: @escaping @Sendable (ContinuousClock.Instant) async throws -> Void) {
+        self.sleep = sleep
+    }
 
     public func schedule(
         after seconds: TimeInterval, _ action: @escaping @MainActor () -> Void
@@ -152,8 +164,9 @@ public final class SystemPauseTimers: PauseTimers {
         // its seconds from the end of that wait.
         let deadline = ContinuousClock.now + .seconds(max(seconds, 0))
         let handle = Handle()
+        let sleep = self.sleep
         handle.task = Task { @MainActor in
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            try? await sleep(deadline)
             guard !Task.isCancelled else { return }
             action()
         }

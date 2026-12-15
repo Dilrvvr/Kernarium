@@ -1,48 +1,54 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 11:24:15 +0900
+Date: Thu, 3 Dec 2026 21:17:43 +0900
 Subject: [PATCH] kosmickrisp: implement VK_EXT_image_drm_format_modifier
 
-The Android 2025 baseline that VP_ANDROID_17_requirements inherits makes this
-extension mandatory, and the guest Venus driver uses it as the other of the two
-conditions for offering VK_ANDROID_native_buffer and the Android hardware
-buffer import.
+The Android 2025 baseline that VP_ANDROID_17_requirements inherits makes
+this extension mandatory, and the guest Venus driver uses it as the
+other of the two conditions for offering VK_ANDROID_native_buffer and
+the Android hardware buffer import.
 
-The driver already sized and validated VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
-images: the layout code treats every non-optimal tiling as linear, the image
-format query restricts a modifier image to a single 2D level and layer, and its
-memory requirements ask for a dedicated allocation. What was missing was the
+The driver already sized and validated
+VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT images: the layout code treats
+every non-optimal tiling as linear, the image format query restricts a
+modifier image to a single 2D level and layer, and its memory
+requirements ask for a dedicated allocation. What was missing was the
 extension itself, so nothing could ask for one.
 
-Metal describes no tiling an agent outside this driver could agree on, so
-DRM_FORMAT_MOD_LINEAR is the only modifier offered, the way lavapipe does it on
-a platform without real modifiers. A modifier image is then exactly a linear
-image with a name for its layout, and that decides the rest: the modifier is
-reported for the formats linear tiling supports, the image format query answers
-about linear tiling once it has seen a supported modifier, and an explicit plane
-layout is accepted only where it matches the layout Metal's own alignment rule
-produces, because this driver cannot lay a texture out any other way.
+Metal describes no tiling an agent outside this driver could agree on,
+so DRM_FORMAT_MOD_LINEAR is the only modifier offered, the way lavapipe
+does it on a platform without real modifiers. A modifier image is then
+exactly a linear image with a name for its layout, and that decides the
+rest: the modifier is reported for the formats linear tiling supports,
+the image format query answers about linear tiling once it has seen a
+supported modifier, and an explicit plane layout is accepted only where
+it matches the layout Metal's own alignment rule produces, because this
+driver cannot lay a texture out any other way.
 
-A modifier image does carry one capability plain linear tiling does not: it can
-be a colour attachment. Advertising a modifier that nothing renderable can use
-breaks every window system that presents through one, because Mesa's common WSI
-filters the modifier list with vkGetPhysicalDeviceImageFormatProperties2 and has
-no fallback when nothing survives -- it fails vkCreateSwapchainKHR with
-VK_ERROR_OUT_OF_HOST_MEMORY, which dEQP records as a ResourceError that ends the
-whole CTS session. Metal renders into a linear texture perfectly well, and this
-driver already asks for MTLTextureUsageRenderTarget whenever a linear image is a
-transfer destination. What Metal refuses, by an assertion that ends the process,
-is a linear texture of any type but MTLTextureType2D, and this driver binds every
-input attachment as a 2D array. So a linear layout refuses an input attachment
-rather than a colour attachment, plain linear tiling keeps the capabilities it
-has always had, and a layout Metal could not represent becomes a Vulkan error
-before Metal ever sees the descriptor. kk_linear_layout.h owns that policy and
-its Meson test pins it.
+A modifier image does carry one capability plain linear tiling does not:
+it can be a colour attachment. Advertising a modifier that nothing
+renderable can use breaks every window system that presents through one,
+because Mesa's common WSI filters the modifier list with
+vkGetPhysicalDeviceImageFormatProperties2 and has no fallback when
+nothing survives -- it fails vkCreateSwapchainKHR with
+VK_ERROR_OUT_OF_HOST_MEMORY, which dEQP records as a ResourceError that
+ends the whole CTS session. Metal renders into a linear texture
+perfectly well, and this driver already asks for
+MTLTextureUsageRenderTarget whenever a linear image is a transfer
+destination. What Metal refuses, by an assertion that ends the process,
+is a linear texture of any type but MTLTextureType2D, and this driver
+binds every input attachment as a 2D array. So a linear layout refuses
+an input attachment rather than a colour attachment, plain linear tiling
+keeps the capabilities it has always had, and a layout Metal could not
+represent becomes a Vulkan error before Metal ever sees the descriptor.
+kk_linear_layout.h owns that policy and its Meson test pins it.
 
-The modifier is kept in struct kk_image rather than struct vk_image, whose
-drm_format_mod field the common runtime carries only on Linux and the BSDs.
+The modifier is kept in struct kk_image rather than struct vk_image,
+whose drm_format_mod field the common runtime carries only on Linux and
+the BSDs.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Advertise DRM modifiers beside the upstream image LOD feature. Legacy
+vertex attribute exposure remains with topic 58.
 ---
  src/kosmickrisp/vulkan/kk_format.c            |  55 +++++-
  src/kosmickrisp/vulkan/kk_image.c             | 158 ++++++++++++++++--
@@ -57,7 +63,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_linear_layout.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_format.c b/src/kosmickrisp/vulkan/kk_format.c
-index 6512a40d8ada6748b16bd2d2096b23b3b6ea2537..08eeba36f09f019b5c2803450b843af1e62470d1 100644
+index a13f5415fb2eb7edc383a98d16347bbf9493fa10..2029f8f71018df6bc9ea0903c815cb0918040c5b 100644
 --- a/src/kosmickrisp/vulkan/kk_format.c
 +++ b/src/kosmickrisp/vulkan/kk_format.c
 @@ -16,6 +16,9 @@
@@ -70,7 +76,7 @@ index 6512a40d8ada6748b16bd2d2096b23b3b6ea2537..08eeba36f09f019b5c2803450b843af1
  
  #define MTL_FMT_ALL_NO_ATOMIC(width)                                           \
     .bit_widths = width, .filter = 1u, .write = 1u, .color = 1u, .blend = 1u,   \
-@@ -389,11 +392,17 @@ kk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+@@ -391,11 +394,17 @@ kk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
  {
     VK_FROM_HANDLE(kk_physical_device, pdevice, physicalDevice);
  
@@ -89,7 +95,7 @@ index 6512a40d8ada6748b16bd2d2096b23b3b6ea2537..08eeba36f09f019b5c2803450b843af1
     buffer2 = kk_get_buffer_format_features(pdevice, format);
  
     pFormatProperties->formatProperties = (VkFormatProperties){
-@@ -412,6 +421,50 @@ kk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+@@ -414,6 +423,50 @@ kk_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
           break;
        }
  
@@ -138,10 +144,10 @@ index 6512a40d8ada6748b16bd2d2096b23b3b6ea2537..08eeba36f09f019b5c2803450b843af1
 +      }
 +
        default:
-          vk_debug_ignored_stype(ext->sType);
+          vk_debug_ignored_stype(sType);
           break;
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6fd1eba61b 100644
+index 734a62e4a28a05375b51f39a436c7b19965a2628..9aa94b06b85c0cea6d8a6cbb3a44c4ac6e74168d 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -7,6 +7,8 @@
@@ -182,7 +188,7 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
     /* Metal does not support linear tiling for compressed formats */
     if (tiling == VK_IMAGE_TILING_LINEAR && vk_format_is_compressed(vk_format))
        return 0;
-@@ -69,7 +86,8 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
+@@ -66,7 +83,8 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
     }
  
     /* We disable A8 format due to lower blend pass issues */
@@ -192,7 +198,7 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
         vk_format != VK_FORMAT_A8_UNORM) {
        features |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT;
        features |= VK_FORMAT_FEATURE_2_BLIT_DST_BIT;
-@@ -237,6 +255,33 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -234,6 +252,33 @@ kk_GetPhysicalDeviceImageFormatProperties2(
     memset(&pImageFormatProperties->imageFormatProperties, 0,
            sizeof(pImageFormatProperties->imageFormatProperties));
  
@@ -226,7 +232,7 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
     /* Metal does not support depth/stencil textures that are not 2D (we make 1D
      * textures 2D) */
     if (vk_format_is_depth_or_stencil(pImageFormatInfo->format) &&
-@@ -261,34 +306,29 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -258,34 +303,29 @@ kk_GetPhysicalDeviceImageFormatProperties2(
     VkFormatFeatureFlags2 features;
     if (ycbcr_info == NULL) {
        features = kk_get_image_plane_format_features(
@@ -270,7 +276,7 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
        return VK_ERROR_FORMAT_NOT_SUPPORTED;
  
     if (ycbcr_info && pImageFormatInfo->type != VK_IMAGE_TYPE_2D)
-@@ -537,6 +577,48 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -534,6 +574,48 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
  {
     vk_image_init(&dev->vk, &image->vk, pCreateInfo);
  
@@ -319,7 +325,7 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
     if ((image->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) &&
         image->vk.samples > 1) {
-@@ -589,6 +671,52 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -586,6 +668,52 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
        }
     }
  
@@ -373,10 +379,10 @@ index e471adeb520cc849e53c3bd0b7e85cdb259a8412..ef38be429500e3de85e20f05d9481f6f
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_image.h b/src/kosmickrisp/vulkan/kk_image.h
-index 33afaa676a436b1f924d6fc00aff642f127909dd..8f4e3b4e689969ce8ffe9a9179953b291af0010b 100644
+index 40e75a2bd6ccb8a3b4055701537027b31f0af34a..8365f6c759b32fd6bb736ee92cd7fd71469acd19 100644
 --- a/src/kosmickrisp/vulkan/kk_image.h
 +++ b/src/kosmickrisp/vulkan/kk_image.h
-@@ -52,6 +52,14 @@ struct kk_image {
+@@ -55,6 +55,14 @@ struct kk_image {
  
     uint8_t plane_count;
     struct kk_image_plane planes[3];
@@ -392,18 +398,18 @@ index 33afaa676a436b1f924d6fc00aff642f127909dd..8f4e3b4e689969ce8ffe9a9179953b29
  
  #define kk_foreach_slice(ndx, image, subresource_member)                       \
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
-index b746720288d3a4a4718a7974968b439b3fa86e7e..707e9efd32fa9950cd2831c172558a615cb6be1f 100644
+index 4d55965c59f66f5b246dd8310bff56e70c58ee70..580eb412fafdc7bbbf9384035a87821979003cd2 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.c
-@@ -9,6 +9,7 @@
- #include "kk_device.h"
+@@ -11,6 +11,7 @@
  #include "kk_format.h"
+ #include "kk_physical_device.h"
  #include "kk_image_extent.h"
 +#include "kk_linear_layout.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
  #include "kosmickrisp/bridge/mtl_format.h"
-@@ -252,6 +253,14 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
+@@ -304,6 +305,14 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
     if (!kk_image_extent_is_creatable(&extent))
        return VK_ERROR_INITIALIZATION_FAILED;
  
@@ -492,22 +498,22 @@ index 0000000000000000000000000000000000000000..3e3033f8b37b45eb83f5ea105cdf492c
 +
 +#endif /* KK_LINEAR_LAYOUT_H */
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index fb3cd714bb3a433a3413a1ce6160011528322886..42716090f5c48b55a0081ec11684e307622b7498 100644
+index 5c09133c843145f7dcd1bf78830ed6affb36eacc..1ef6e36cf6ee625316e113e5e2b9bb1da4b1cec0 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -181,6 +181,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_metal_objects = true,
+@@ -192,6 +192,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
+       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
 +      .EXT_image_drm_format_modifier = true,
-       .EXT_legacy_vertex_attributes = true,
        .EXT_load_store_op_none = true,
+       .EXT_map_memory_placed = true,
        .EXT_memory_budget = true,
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 8cf078e72b985c1e8f4a98cd06d930e615602fd3..ee1b25169211bd930fe09046a6f12eb6994a2d88 100644
+index e8b7e56f4253cd6ad0e5a25bd750d3c791ebf3b3..354f8e7c33b3600ea08f8d386597e254471ee8a9 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -946,6 +946,16 @@ if with_tests
+@@ -451,6 +451,16 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

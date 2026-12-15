@@ -3,8 +3,10 @@
 
 #include "cpu/arm64/aarch32/decode.hpp"
 #include "cpu/arm64/aarch32/guest_key.hpp"
-#include "cpu/arm64/jit/jit_compiler.hpp"
+#include "cpu/arm64/jit/jit_emitter.hpp"
+#include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_compiler_families.hpp"
+#include "memory/tlb.hpp"
 #include "a32_operations.hpp"
 #include "a32_transfer.hpp"
 #include "a32_vector_operations.hpp"
@@ -33,8 +35,62 @@ struct Request final {
   bool single{};
 };
 
+enum class SiteReason : std::uint8_t {
+  eligible,
+  not_kept,
+  scratch_window,
+  dirty_vector,
+  pending_shadow,
+  address,
+  no_head,
+  other_slow,
+  count,
+};
+
+/* What one translation emitted, counted at emission in every build. The
+ * fields are narrow because the compiler holds them in every build, on the
+ * stack of every compilation. */
+struct EmissionCounts final {
+  using Count = std::uint16_t;
+  std::array<Count, static_cast<unsigned>(SiteReason::count)> sites{};
+  Count memory_sites{};
+  /* Of the dirty-vector sites, those that also hold a pending D shadow
+   * (which the reason order reports as the dirty vector). */
+  Count dirty_vector_shadowed{};
+  Count needs_s{};
+  Count crossing_paths{};
+  Count crossing_tests{};
+  Count fold_sites{};
+  Count slow_eligible{};
+  Count slow_excluded{};
+  /* The linked exits and the words of their link counters; traffic_words
+   * is the total of every counter increment the translation holds. */
+  LinkExitCounts exits;
+  Count noncanonical_targets{};
+  Count traffic_words{};
+  std::uint8_t all_convert{};
+  std::uint8_t last_refill_read{};
+  std::uint8_t last_refill_write{};
+  std::uint8_t last_slow{};
+  std::uint8_t bulk_tail{};
+  std::uint8_t kept_entry{};
+  std::uint8_t pool_padding_words{};
+  // Bucket 0 is zero, bucket n covers [2^(n-1), 2^n).
+  std::uint8_t relocation_bucket{};
+};
+
+/* The nested compile phases of a measurement build, which the compiler adds
+ * to a sink the executor sets (collect_phase_ticks). */
+struct PhaseTicks final {
+  std::uint64_t decode{};
+  std::uint64_t probe{};
+  std::uint64_t emit{};
+  std::uint64_t finish{};
+  unsigned probe_compiles{};
+};
+
 struct Result final {
-  JitCompiler::Result translation;
+  JitTranslation translation;
   /* The guest units the translation consumed: words for A32, halfwords for
    * T32 (aarch32::isa_unit_bytes of the key's ISA). The translation's
    * guest_instructions counts instructions. */
@@ -48,9 +104,6 @@ struct Result final {
  * integer arithmetic is on W registers, so every result keeps that form. */
 class A32Compiler final : private JitCompilerFamilies {
 public:
-  using JitCompilerFamilies::IndirectLinkResolver;
-  using JitCompilerFamilies::LinkResolver;
-
   /* `arena`, when set, holds the compilation's containers
    * (jit_compile_arena.hpp). The Result's spans point into them, so they are
    * valid while the compiler lives, as without an arena (a container that
@@ -64,18 +117,38 @@ public:
                        CompileArena *arena = nullptr) noexcept;
 
   [[nodiscard]] Result compile(const Request &request);
+  using JitCompilerFamilies::count_link_transitions;
+  void count_prospective_head(bool present) noexcept { prospective_head_ = present; }
+  void measure_phases(bool enabled) noexcept { measure_phases_ = enabled; }
+  void collect_phase_ticks(PhaseTicks *sink) noexcept { phase_ticks_ = sink; }
+  /* What the last compile emitted; zero for the probe's and a refused one. */
+  [[nodiscard]] const EmissionCounts &counts() const noexcept { return counts_; }
 
 private:
+  /* Sets the loop-probe flag for tests/unit/arm64/arm64_jit_a32_counts_tests.cpp. */
+  friend struct A32CompilerProbeAccess;
+
   using Instruction = aarch32::Instruction;
   using Form = aarch32::Form;
   using Isa = aarch32::Isa;
 
   struct Decoded final {
+    /* Decodes into the element: an Instruction is large, and a block holds
+     * them all. */
+    Decoded(std::uint32_t word, std::uint32_t address, aarch32::ItState state,
+            const aarch32::Profile &profile, bool thumb) noexcept
+        : inst{thumb ? aarch32::decode_thumb(word, state, profile)
+                     : aarch32::decode_a32(word, profile)},
+          pc{address}, it{state.bits()} {}
+
     Instruction inst;
     /* The instruction's AArch32 address. */
     std::uint32_t pc{};
     /* ITSTATE before it. */
     std::uint8_t it{};
+    /* continues_through() held when the block was decoded, so when the block
+     * goes on past it, it leaves by a side exit when taken. */
+    bool side_exit{};
   };
 
   enum class Flow : std::uint8_t {
@@ -115,8 +188,28 @@ private:
     std::uint16_t dirty_gprs{};
     std::uint32_t dirty_vectors{};
     GuestFlagsState flags{GuestFlagsState::memory};
+    /* The dirty D shadows at the edge (see flush_d_shadows_for_exit): pairs
+     * of the slot of Q n and the slot of the shadow. */
+    std::array<std::uint8_t, 12> pending{};
+    std::uint8_t pending_count{};
+    /* What the measurement counts see of the edge (a32_compiler_memory.cpp).
+     * Bit-fields in the padding after pending_count: the record stays 64
+     * bytes, and a compilation's cold paths come out of the compile arena,
+     * where a larger one pushes an ordinary block onto the heap. */
+    bool scratch_window : 1 {};
+    bool memory_site : 1 {};
+    bool direct_slow : 1 {};
+    bool unconverted_site : 1 {};
     std::uint64_t target{};
+    /* A rollback that a predecessor's registers survive (a fused run that
+     * may be linked to): the hosts that hold the registers the run
+     * overwrote, and the scratch hosts that hold their old values. */
+    std::uint8_t restores{};
+    std::array<std::uint8_t, 2> restore_host{};
+    std::array<std::uint8_t, 2> restore_from{};
   };
+  static_assert(sizeof(ColdPath) == 64,
+                "a cold path is one cache line of the compile arena");
 
   /* A guarded floating-point operation whose operands or result were not
    * clean: it runs under the Standard FPSCR value and returns. */
@@ -229,6 +322,10 @@ private:
   [[nodiscard]] Flow emit_operation();
   void emit_cold_paths();
   void emit_slow_helper(const ColdPath &cold);
+  /* The words that the cold paths of one translation share: the call of the
+   * slow helper, the write-back of the kept registers and the refill of the
+   * TLB. */
+  void emit_shared_tails();
   void emit_deferred_exclusive(const ColdPath &cold);
   [[nodiscard]] ResidencyMark mark_residency() const;
   void restore_residency(const ResidencyMark &mark);
@@ -238,6 +335,11 @@ private:
   [[nodiscard]] std::uint64_t key_at(std::uint32_t pc) const noexcept;
   [[nodiscard]] std::uint64_t key_of(const Decoded &d) const noexcept {
     return key_at(d.pc);
+  }
+  /* The top bits that every key of this translation's ISA has. */
+  [[nodiscard]] std::uint64_t key_base() const noexcept {
+    return thumb_ ? aarch32::aarch32_key_bit | aarch32::thumb_key_bit
+                  : aarch32::aarch32_key_bit;
   }
   [[nodiscard]] std::uint64_t next_key() const noexcept {
     return key_at(cur().pc + cur().inst.length);
@@ -258,6 +360,10 @@ private:
    * since this run's translations were validated, as the A64 compiler's
    * check does (JitCompiler::emit_code_change_check). */
   void emit_code_change_check();
+
+  /* Hides JitCompilerFamilies::emit(), which reaches the emitter through two
+   * calls that cannot be inlined across translation units. */
+  void emit(std::uint32_t word) { emitter_.append_word(word); }
 
   // Registers and constants (a32_compiler_alu.cpp).
   [[nodiscard]] const Decoded &cur() const noexcept { return block_[count_]; }
@@ -327,6 +433,11 @@ private:
   void emit_tlb_index(unsigned address);
   void emit_translation_cold(const TranslationColdPath &path);
   void emit_crossing_cold(const CrossingColdPath &path);
+#if UML_JIT_MEASUREMENT
+  /* Where a translation compiled to count links counts what it executes
+   * too: add `amount` to the word of JitChainTraffic at `field`. */
+  void count_traffic(std::size_t field, unsigned amount = 1U);
+#endif
   void emit_alignment_check(unsigned address, unsigned alignment,
                             Arm64Emitter::Label slow);
   /* The address of a single or paired transfer in x8 (the base for a
@@ -389,6 +500,50 @@ private:
    * bits. */
   [[nodiscard]] unsigned s_use(unsigned s, unsigned scratch);
   void s_write(unsigned s, unsigned result);
+  /* A Q register's host register, which a Q register that has no resident
+   * slot stages in `fallback`. Every access to the vectors comes through
+   * these, so that the shadow of D(2n+1) can make way for Q n and any access
+   * to Q n finds the high half current. `low_only` is a read of the low half
+   * only, `keeps_high` a write of the low half only. */
+  [[nodiscard]] NativeVector read_q(unsigned q, unsigned fallback,
+                                    bool low_only = false);
+  [[nodiscard]] NativeVector write_q(unsigned q, bool reads_old,
+                                     unsigned fallback, bool keeps_high = false);
+  /* D shadows: D(2n+1) is the high half of Q n, so every VFP operation on an
+   * odd D register moved it out of the vector and back into it around the
+   * operation. In an unconditional VFP instruction an odd D register that is
+   * read, loaded or written keeps its value in a vector register that no Q
+   * register holds (a slot of the resident bank that is unbound, which no
+   * scratch use and no call out of the block touches), and the instructions
+   * that follow take it from there. A shadow is written back: the Q register
+   * lags behind it (the shadow is dirty) until something reads Q n, an
+   * instruction that does not know shadows begins, a Q register needs the
+   * slot, or the block leaves: every exit and every cold path writes the dirty
+   * shadows into their Q registers first (flush_d_shadows_for_exit, which
+   * the vector flush calls), from the shadows the translation held where the
+   * path was made. A write to Q n retires the shadow. begin_d_shadows()
+   * classifies the instruction about to be translated: it leaves the shadows
+   * alone, writes them back and forgets them, or may use and make them. */
+  void begin_d_shadows();
+  void forget_d_shadows();
+  /* Retires the shadow of D n, writing it back first when the instruction
+   * goes on to read the other half of Q n. */
+  void drop_d_shadow(unsigned d, bool write_back);
+  void write_back_d_shadow(std::size_t entry);
+  [[nodiscard]] std::size_t find_d_shadow(unsigned d) const noexcept;
+  void release_d_shadow(std::size_t entry) noexcept;
+  /* The host register of D n's shadow where the instruction may use shadows
+   * and it has one, or -1. */
+  [[nodiscard]] int d_shadow_host(unsigned d) noexcept;
+  /* The host register of the shadow D n takes, or -1 where the instruction
+   * may not make shadows or none can be held. */
+  [[nodiscard]] int take_d_shadow(unsigned d);
+  [[nodiscard]] unsigned d_result(unsigned d);
+  void ensure_q_slot(unsigned q);
+  /* The A32 side of the vector flush: the dirty shadows that the Q registers
+   * of `mask` wait for. */
+  void flush_d_shadows_for_exit(std::uint32_t mask);
+  void snapshot_d_shadows(ColdPath &path) const noexcept;
   /* S shadows: in a run of instructions that leave V0-V4 and V7 alone, an
    * S register that was read from its lane or written keeps a copy in the
    * low lane of one of them, which the next read takes instead of the lane.
@@ -406,7 +561,7 @@ private:
   [[nodiscard]] unsigned take_s_shadow(unsigned s) noexcept;
   /* The register the last instruction of a VFP operation on S or D n
    * writes, for fp_write: S n's shadow when the instruction may use them. */
-  [[nodiscard]] unsigned fp_result(unsigned r, bool dp) noexcept;
+  [[nodiscard]] unsigned fp_result(unsigned r, bool dp);
   /* A VFP operand: a single or a double register. */
   [[nodiscard]] unsigned fp_use(unsigned r, bool dp, unsigned scratch) {
     return dp ? d_use(r, scratch) : s_use(r, scratch);
@@ -531,7 +686,18 @@ private:
   [[nodiscard]] std::uint32_t link_value() const noexcept;
   [[nodiscard]] bool barrier_option_is_store() const noexcept;
 
+  /* The edge made for `label`, which later edges do not displace. */
+  [[nodiscard]] ColdPath *cold_edge(Arm64Emitter::Label label) noexcept;
+  [[nodiscard]] SiteReason site_reason(const ColdPath &slow,
+                                       unsigned address) const noexcept;
+
   // Per-block state.
+  EmissionCounts counts_{};
+  std::array<bool, 2> unconverted_refill_{};
+  bool unconverted_slow_{};
+  bool prospective_head_{};
+  [[maybe_unused]] bool measure_phases_{};
+  [[maybe_unused]] PhaseTicks *phase_ticks_{};
   CompileArena *arena_{};
   Arm64Emitter emitter_;
   ArenaVector<Decoded> block_;
@@ -571,6 +737,30 @@ private:
   std::size_t s_shadow_clock_{};
   unsigned s_shadow_pinned_{};
   bool s_shadowing_{};
+  /* The D shadows: the odd D register each holds, the slot of the resident
+   * bank that is its host (marked in vector_slots_ so that no Q register
+   * takes it), the clock of its last use and whether Q n lags behind it; the
+   * shadows the instruction being translated holds; whether it may use and
+   * make them. */
+  struct DShadow final {
+    int d{-1};
+    std::size_t slot{};
+    std::size_t used{};
+    bool dirty{};
+  };
+  static constexpr std::size_t d_shadow_limit = 6;
+  /* What a slot that no Q register may take holds as its guest. */
+  static constexpr unsigned reserved_guest = unbound_guest + 1U;
+  std::array<DShadow, d_shadow_limit> d_shadows_{};
+  std::size_t d_shadow_clock_{};
+  unsigned d_shadow_pinned_{};
+  bool d_shadowing_{};
+  /* The dirty shadows of the cold path being emitted: pairs of the slot of
+   * Q n and of its shadow. */
+  static_assert(decltype(ColdPath::pending){}.size() == 2 * d_shadow_limit);
+  std::array<std::uint8_t, 2 * d_shadow_limit> exit_pending_{};
+  std::size_t exit_pending_count_{};
+  bool exit_pending_set_{};
   bool looping_{};
   LoopPlan plan_{};
   Arm64Emitter::Label loop_head_{};
@@ -594,6 +784,14 @@ private:
   enum class FpMode : std::uint8_t { unknown, guest, standard };
   FpMode fp_mode_{FpMode::unknown};
   bool link_target_safe_{true};
+  std::array<std::uint32_t, 10> cold_words_{};
+  /* The one call of the slow helper that every slow path of the translation
+   * branches to. */
+  std::optional<Arm64Emitter::Label> slow_tail_;
+  /* The refill of the TLB, one for reads and one for writes. A path calls it
+   * with the guest address in x1 and the TLB in x14; it returns the host
+   * pointer in x0, or zero for a fault, and changes no flag. */
+  std::array<std::optional<Arm64Emitter::Label>, 2> refill_tail_;
   bool guest_illegal_{};
   std::uint64_t memory_write_mask_{};
   std::uint64_t direct_memory_write_mask_{};

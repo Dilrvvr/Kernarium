@@ -11,6 +11,7 @@ has to reach the runner as an exception rather than end the guest first.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -116,22 +117,21 @@ class FixtureTransferTests(unittest.TestCase):
         self.assertEqual(timeout, 60)
         # The session shell is the guest's PID 1: a bare `set -e` would end it.
         self.assertTrue(command.startswith("( set -e; "), command)
-        self.assertTrue(
-            command.endswith(f") >{fixture_transfer.RESULT_LOG} 2>&1"), command
-        )
+        self.assertTrue(command.endswith(f") >{fixture_transfer.RESULT_LOG} 2>&1"), command)
         steps = [
-            "precondition", "guest page size", "payload directory",
-            "payload checksums", "probe",
+            "precondition",
+            "guest page size",
+            "payload directory",
+            "payload checksums",
+            "probe",
         ]
         positions = [
-            command.index(f"echo '{fixture_transfer.STEP_MARKER}{step}'")
-            for step in steps
+            command.index(f"echo '{fixture_transfer.STEP_MARKER}{step}'") for step in steps
         ]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("test -c /dev/x", command)
         self.assertIn("timeout 30 ./probe --flag value", command)
-        self.assertEqual(
-            report[0], f"cat {fixture_transfer.RESULT_LOG}")
+        self.assertEqual(report[0], f"cat {fixture_transfer.RESULT_LOG}")
 
     def test_a_failing_probe_is_named_with_its_status_step_and_message(
         self,
@@ -150,9 +150,7 @@ class FixtureTransferTests(unittest.TestCase):
         self.assertFalse(guest.shut_down)
 
     def test_a_step_that_says_nothing_is_still_named(self) -> None:
-        _, _, failure = self.run_probe(
-            1, "UML_PROBE_STEP: precondition\n", precondition="false"
-        )
+        _, _, failure = self.run_probe(1, "UML_PROBE_STEP: precondition\n", precondition="false")
         self.assertEqual(
             str(failure),
             "guest demo regression failed: probe demo_probe.arm64 exited 1 in "
@@ -160,9 +158,7 @@ class FixtureTransferTests(unittest.TestCase):
         )
 
     def test_a_probe_that_exits_zero_without_the_marker_fails(self) -> None:
-        _, _, failure = self.run_probe(
-            0, "UML_PROBE_STEP: probe\nall good, probably\n"
-        )
+        _, _, failure = self.run_probe(0, "UML_PROBE_STEP: probe\nall good, probably\n")
         self.assertEqual(
             str(failure),
             f"guest demo regression failed: probe demo_probe.arm64 did not "
@@ -178,8 +174,10 @@ class FixtureTransferTests(unittest.TestCase):
             probe = pathlib.Path(directory) / "demo_probe.arm64"
             probe.write_bytes(b"\x7fELF probe")
             arguments = argparse.Namespace(
-                emulator=pathlib.Path("/e"), rootfs=pathlib.Path("/r"),
-                probe=probe, log=None,
+                emulator=pathlib.Path("/e"),
+                rootfs=pathlib.Path("/r"),
+                probe=probe,
+                log=None,
             )
             with (
                 mock.patch.object(fixture_transfer, "Guest", guest),

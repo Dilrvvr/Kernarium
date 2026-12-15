@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:48:58 +0900
+Subject: [PATCH] Embedding: reach the miss path through a shared trampoline
+
+Every access of an embedded unit keeps a cold miss site, and each site
+built the guest RIP of its instruction, stored it, saved TMP4 and loaded
+the miss path's address. The unit's RIP entries already name that
+instruction, and the rest is the same at every site.
+
+A code buffer now starts with a stub that its units share: it saves
+TMP4, stores the address the miss path returns to and enters that path.
+A cold site passes the guest address, the access info and the resume
+address, and branches. The embedder names the instruction with
+RestoreRIPFromHostPC of the word before the resume address, so
+Embedder.AccessRIP becomes Embedder.MissReturn. A miss call that resumes
+in cold code adds a RIP entry for its instruction.
+
+A buffer longer than a branch reaches, and a context whose code has to
+be relocatable, get no stubs, and their units keep the sequence inline.
+The stubs are laid out as a unit of no guest code, and a buffer that
+starts over keeps them. Installing them opens its own write scope.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Core/Core.cpp        |  2 +
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 80 ++++++++++++++++---
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 23 +++++-
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  | 23 +++++-
+ .../Interface/Core/SharedCodeBufferManager.h  | 29 ++++++-
+ FEXCore/include/FEXCore/Core/CoreState.h      |  6 +-
+ 6 files changed, 145 insertions(+), 18 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 183029a1f0ba9b4982e9a7b4bcea5202ce51b305..9149acf9c4af322557de34494495abeb07c44d3f 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -172,6 +172,8 @@ uint64_t ContextImpl::RestoreRIPFromHostPC(FEXCore::Core::InternalThreadState* T
+     }
+   }
+ 
++  // An embedding host asks only about a miss that a unit took.
++  LOGMAN_THROW_A_FMT(!Embedded, "Host PC {:#x} is outside the unit", HostPC);
+   // Fallback to what is stored in the RIP currently.
+   return Frame->State.rip;
+ }
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index ce4e2d26ee7d15eb43b12c39cd4e3de276180eed..eb882eb17e1cd4495ed54907d11c1fb967561fa7 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -7,6 +7,7 @@ $end_info$
+ */
+ 
+ #include "Interface/Context/Context.h"
++#include "Interface/Core/JIT/DebugData.h"
+ #include "Interface/Core/JIT/JITClass.h"
+ 
+ #include <FEXCore/Core/CoreState.h>
+@@ -226,12 +227,70 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Base,
+   return EmbedderTranslate(Address, Size, Flags, std::move(PreStore));
+ }
+ 
++void Arm64JITCore::InstallEmbedderStubs() {
++  // The emitter has no unit. A caller may or may not hold a write scope.
++  FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++  uint8_t* const Base = CurrentCodeBuffer->GetBufferBase();
++  SetBuffer(static_cast<uint8_t*>(FEXCore::Allocator::WritableAlias(Base)), EmbedderStubBytes);
++  dc32(EmbedderStubTailOffset);
++
++  // The miss trampoline. TMP1 = guest address, TMP2 = access info, TMP3 =
++  // resume address, which also names the access's instruction. TMP4 is as the
++  // access left it, and the miss path returns it so.
++  LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubMissOffset, "The miss trampoline moved");
++  str(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissSavedTMP4));
++  str(TMP3, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissReturn));
++  ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderTLBMiss));
++  br(TMP4);
++  LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubMissOffset + EmbedderStubMissBytes, "The miss trampoline grew");
++
++  SetCursorOffset(EmbedderStubTailOffset);
++  const JITCodeTail Tail {
++    .Size = EmbedderStubBytes,
++    .RIP = ~uint64_t {0},
++    .GuestSize = 0,
++    .NumberOfRIPEntries = 0,
++    .OffsetToRIPEntries = sizeof(JITCodeTail),
++    .SpinLockFutex = 0,
++    .SingleInst = false,
++  };
++  memcpy(GetCursorAddress<uint8_t*>(), &Tail, sizeof(Tail));
++  SetBuffer(nullptr, 0);
++
++  CurrentCodeBuffer->ReserveSharedStubs(EmbedderStubBytes);
++  ClearICache(Base, EmbedderStubTailOffset);
++}
++
++void Arm64JITCore::EmitEmbedderStubBranch(uint32_t Target) {
++  EmbedderStubBranches.push_back({static_cast<uint32_t>(GetCursorOffset()), Target});
++  // Replaced by the branch; a unit published without it would trap.
++  brk(0);
++}
++
++void Arm64JITCore::EmbedderEnterMiss() {
++  if (EmbedderUseStubs) {
++    EmitEmbedderStubBranch(EmbedderStubMissOffset);
++    return;
++  }
++  // A unit that uses no stubs does the trampoline's work itself.
++  str(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissSavedTMP4));
++  str(TMP3, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissReturn));
++  ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderTLBMiss));
++  br(TMP4);
++}
++
++void Arm64JITCore::EmbedderAddRIPEntry(uint64_t GuestRIP) {
++  // A miss call that resumes in cold code is past the entry of the unit's last
++  // instruction, so it names its own.
++  DebugData->GuestOpcodes.push_back({GuestRIP - Entry, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
++}
++
+ // Enters the host's miss path from a cold site, with TMP3 holding where it returns to: Return, in the unit's
+ // main code. A unit too large for a short ADR to reach Return was compiled again with far branches, and
+ // a long address is relative to the page of the temporary buffer the unit is written in, but the unit then moves
+ // into the code buffer to an offset that is not a whole page. Out of ADR's reach the call returns to a branch
+ // placed after it instead, which is relative to itself and reaches as far as a unit goes.
+-void Arm64JITCore::EmbedderCallMiss(ARMEmitter::BackwardLabel* Return) {
++void Arm64JITCore::EmbedderCallMiss(ARMEmitter::BackwardLabel* Return, uint64_t GuestRIP) {
+   // ADR's immediate is 21 bits.
+   const int64_t Distance = reinterpret_cast<int64_t>(Return->Location) - GetCursorAddress<int64_t>();
+   const bool Direct = Distance >= -(int64_t {1} << 20) && Distance < (int64_t {1} << 20);
+@@ -240,9 +299,9 @@ void Arm64JITCore::EmbedderCallMiss(ARMEmitter::BackwardLabel* Return) {
+     adr_OrRestart(TMP3, Return);
+   } else {
+     adr_OrRestart(TMP3, &Back);
++    EmbedderAddRIPEntry(GuestRIP);
+   }
+-  ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderTLBMiss));
+-  br(TMP4);
++  EmbedderEnterMiss();
+   if (!Direct) {
+     (void)Bind(&Back);
+     b_OrRestart(Return);
+@@ -256,9 +315,9 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     // A block too large for a short branch to reach its cold code is
+     // compiled again with far branches.
+     BindOrRestart(&Site->Entry);
+-    // The miss path returns with TMP4 as it found it.
+-    str(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissSavedTMP4));
+ 
++    // Nothing up to the miss call writes TMP4: the miss path saves it there
++    // and returns it to the access as it was.
+     if (Site->PreStore) {
+       // Put the value where the host can complete a page-crossing store from.
+       LoadConstant(ARMEmitter::Size::i64Bit, TMP2, BounceOffset);
+@@ -269,16 +328,14 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     if (Site->Address != TMP1) {
+       mov(ARMEmitter::Size::i64Bit, TMP1, Site->Address);
+     }
+-    LoadConstant(ARMEmitter::Size::i64Bit, TMP4, Site->GuestRIP);
+-    str(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.AccessRIP));
+     LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Site->Info);
+     ARMEmitter::ForwardLabel SplitCheck;
+     if (Site->SplitOp) {
+       adr_OrRestart(TMP3, &SplitCheck);
+-      ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderTLBMiss));
+-      br(TMP4);
++      EmbedderAddRIPEntry(Site->GuestRIP);
++      EmbedderEnterMiss();
+     } else {
+-      EmbedderCallMiss(&Site->Resume);
++      EmbedderCallMiss(&Site->Resume, Site->GuestRIP);
+     }
+ 
+     if (Site->SplitOp) {
+@@ -301,9 +358,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+       // The host writes the copy back and unlocks, which cannot fault: it
+       // checked the operand for the store before handing out the copy. Or it
+       // publishes the change the op made to the operand itself.
+-      str(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.MissSavedTMP4));
+       LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Site->Info | Core::EMBEDDER_ACCESS_COMMIT);
+-      EmbedderCallMiss(&Site->Done);
++      EmbedderCallMiss(&Site->Done, Site->GuestRIP);
+     }
+   }
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index cc8a49e8a3705736a3f91ac5bd426301a0171f7e..dfff656c7a81f6aa249614fc8211e91f5fae96d0 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -915,10 +915,14 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+ 
+   // Attempt to allocate a buffer from the SharedCodeBuffers.
+   while (AllocatedInfo.BufferAllocationOffset == nullptr) {
++    // A buffer's shared stubs go in before the first unit it holds.
++    if (Embedded() && CurrentCodeBuffer->SharedStubsInReach()) {
++      std::call_once(CurrentCodeBuffer->SharedStubsOnce, [this] { InstallEmbedderStubs(); });
++    }
+     AllocatedInfo = CurrentCodeBuffer->AtomicAllocateBuffer(Size);
+ 
+     if (AllocatedInfo.BufferAllocationOffset == nullptr) {
+-      if (Size > CurrentCodeBuffer->UsableSize()) {
++      if (Size > CurrentCodeBuffer->CapacityForUnits()) {
+         // A unit that could not fit an empty buffer must not wait for room that clearing never makes. The
+         // caller compiles fewer of its instructions.
+         return {};
+@@ -976,6 +980,11 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   DebugData->Subblocks.clear();
+ 
+   uint32_t SSACount = IR->GetSSACount();
++  EmbedderStubBranches.clear();
++  // Every buffer this context allocates is as long as this one or grows no
++  // further than a branch reaches. A unit that branches into the stubs runs
++  // only where it was placed, so code that has to be relocatable uses none.
++  EmbedderUseStubs = Embedded() && CurrentCodeBuffer->SharedStubsInReach() && !CTX->RequiresRelocatableConstants();
+   EmbedderColdSites.clear();
+   EmbedderBudgetSites.clear();
+   EmbedderLoopSites.clear();
+@@ -1291,6 +1300,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     LOGMAN_THROW_A_FMT((reinterpret_cast<uintptr_t>(AllocatedInfo.BufferAllocationOffset) % 16) == 0, "Allocated buffer wasn't 16B "
+                                                                                                       "aligned?");
+ 
++    // Branches to the buffer's stubs, now that the unit has its place.
++    for (const auto& Branch : EmbedderStubBranches) {
++      const int64_t Distance = (AllocatedInfo.BufferBase + Branch.Target) - (AllocatedInfo.BufferAllocationOffset + Branch.Offset);
++      if (Distance < -(int64_t {1} << 27) || Distance >= 0) {
++        ERROR_AND_DIE_FMT("A shared stub is {} bytes from its branch", Distance);
++      }
++      uint32_t BranchInst = 0;
++      ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
++      BranchEmit.b(static_cast<uint32_t>(Distance / 4));
++      memcpy(TempCodeBuffer + Branch.Offset, &BranchInst, sizeof(BranchInst));
++    }
++
+     // Adjust host addresses
+     const auto Delta = AllocatedInfo.BufferAllocationOffset - CodeData.BlockBegin;
+     CodeData.BlockBegin += Delta;
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 44e6e650c8bb9209dafa65ac56517e07429b313a..0121fb8f7155df58558d09ff05acef05231fa82f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -263,7 +263,28 @@ private:
+     }
+   }
+   void EmitEmbedderColdSites();
+-  void EmbedderCallMiss(ARMEmitter::BackwardLabel* Return);
++  void EmbedderCallMiss(ARMEmitter::BackwardLabel* Return, uint64_t GuestRIP);
++
++  // Code that the units of one buffer share, at the buffer's start. It is laid
++  // out as a unit of no guest code, so that a walk of the buffer reads it as
++  // one: a JITCodeHeader, the stubs, a JITCodeTail.
++  static constexpr uint32_t EmbedderStubMissOffset = sizeof(JITCodeHeader);
++  static constexpr uint32_t EmbedderStubMissBytes = 4 * 4;
++  static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubMissOffset + EmbedderStubMissBytes + 7) & ~7U;
++  static constexpr uint32_t EmbedderStubBytes = (EmbedderStubTailOffset + sizeof(JITCodeTail) + 15) & ~15U;
++
++  // A branch of the unit being compiled to a stub, written once the unit has
++  // its place in the buffer.
++  struct EmbedderStubBranch {
++    uint32_t Offset;
++    uint32_t Target;
++  };
++  fextl::vector<EmbedderStubBranch> EmbedderStubBranches;
++  bool EmbedderUseStubs {};
++  void EmitEmbedderStubBranch(uint32_t Target);
++  void EmbedderEnterMiss();
++  void EmbedderAddRIPEntry(uint64_t GuestRIP);
++  void InstallEmbedderStubs();
+   void EmitEmbedderString(bool IsCopy, uint32_t ElementSize, ARMEmitter::Register Dest, std::optional<ARMEmitter::Register> Src,
+                           ARMEmitter::Register Value, ARMEmitter::Register Length, IR::OrderedNodeWrapper Direction,
+                           ARMEmitter::Register OutDest, std::optional<ARMEmitter::Register> OutSrc);
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+index c28fcd3d911315fad55f90d67876453e92aa846d..01bd6046ce1aecc4f93260259441d97fd3122a9f 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -14,6 +14,7 @@ $end_info$
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <mutex>
+ 
+ namespace FEXCore {
+ struct GuestToHostMap;
+@@ -81,12 +82,35 @@ struct CodeBuffer {
+     return CodeBufferOffset - Ptr;
+   }
+ 
+-  // Trivially reset the allocator.
++  // Trivially reset the allocator. The stubs at the start of the buffer stay.
+   void Reset() {
+-    CodeBufferOffset = Ptr;
++    CodeBufferOffset = Ptr + ReservedBytes;
+     ++Resets;
+   }
+ 
++  // The start of an empty buffer can hold stubs that its units' cold paths
++  // branch to. Units start after them. A `b` reaches them from anywhere in a
++  // buffer no longer than its range; a longer buffer has no stubs.
++  static constexpr size_t SharedStubReach = 128 * 1024 * 1024;
++
++  bool SharedStubsInReach() const {
++    return UsableSize() <= SharedStubReach;
++  }
++
++  // Makes the first Bytes of an empty buffer its stubs'.
++  void ReserveSharedStubs(size_t Bytes) {
++    LOGMAN_THROW_A_FMT(CodeBufferOffset.load() == Ptr && Bytes % 16 == 0, "Stubs go at the start of an empty buffer");
++    ReservedBytes = Bytes;
++    CodeBufferOffset = Ptr + Bytes;
++  }
++
++  // The bytes an empty buffer has for one unit.
++  size_t CapacityForUnits() const {
++    return UsableSize() - ReservedBytes;
++  }
++
++  std::once_flag SharedStubsOnce;
++
+   // How many times the buffer has started over. A caller that held a position in it across a call that may
+   // compile compares the count to know whether the code it was in is still there.
+   uint64_t ResetCount() const {
+@@ -106,6 +130,7 @@ private:
+   // Code buffer allocation information.
+   std::atomic<uint8_t*> CodeBufferOffset {};
+   uint64_t Resets {};
++  size_t ReservedBytes {};
+ };
+ 
+ /**
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index 87a381a497e30a5ac6f6c044a423241e4dfade59..49d1ac0fa8dce39c93c2f6578db3f4161ef324b7 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -744,8 +744,10 @@ struct CpuStateFrame {
+     uint32_t ExitReason {};
+     uint32_t FaultAccess {};
+     uint64_t FaultAddress {};
+-    // Guest RIP of the instruction whose access missed, set by each miss site.
+-    uint64_t AccessRIP {};
++    // The host address the miss path returns to, set on the way into it. The
++    // word before it belongs to the instruction whose access missed, which
++    // RestoreRIPFromHostPC names.
++    uint64_t MissReturn {};
+     // Opaque host pointer for the helpers.
+     uint64_t HostContext {};
+     // TMP4 across a TLB miss, which the miss site needs as a scratch register

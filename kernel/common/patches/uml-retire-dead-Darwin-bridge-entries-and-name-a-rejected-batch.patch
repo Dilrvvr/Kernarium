@@ -78,7 +78,7 @@ index b8cb01088c5fa5cb9f05f17fbc68f8e8de27f186..5d52597843faacbcd6f5a4ef1140a137
  	unsigned long from;
  	unsigned long to;
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 6c022aa9698cec9b1ef5fe4f60e6a7a04c700274..2b1a007cd64b3197b25b8d994240e0bc28379237 100644
+index 0532e7ef313b0cc0604328aed6ef11b51a11bfcd..42e182b9b98cf5986f7cd0db62deeb2ede8a542a 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -293,7 +293,6 @@ extern int darwin_uml_vm_map_generation(unsigned long generation,

@@ -510,7 +510,7 @@ final class AndroidAppsIndexWriter {
 
     init(hub: AndroidAppsHub) {
         self.hub = hub
-        tilesKey = Self.key(of: [], store: hub.store)
+        tilesKey = Self.key(of: [], store: hub.store, owner: hub.owner)
     }
 
     /// Makes Spotlight and the shortcut tiles what the catalog and the switch
@@ -535,12 +535,14 @@ final class AndroidAppsIndexWriter {
     func reindex(_ identifiers: [String]?) async throws {
         await acquire()
         defer { release() }
-        guard hub.hostOffers, hub.preference.isOn else { return }
+        guard hub.publishes, hub.preference.isOn else { return }
         let apps = hub.listedApps()
         let index = hub.searchIndex
         if let identifiers {
+            // The system asks by entity identifier, which carries the owner.
             let wanted = Set(identifiers)
-            let chosen = apps.filter { wanted.contains($0.id) }
+            let owner = hub.owner
+            let chosen = apps.filter { wanted.contains(AndroidAppIdentity(owner: owner, component: $0.component).identifier) }
             // An add changes what Spotlight holds whatever the saved state says
             // ("off" included): from here it is not known, and the next
             // reconcile writes what the switch says, offer or withdrawal.
@@ -549,7 +551,7 @@ final class AndroidAppsIndexWriter {
         } else {
             // What is offered and the fingerprint recorded for it come from the
             // same instant: artwork that arrives during the offer is not in it.
-            let wanted = "on:" + Self.key(of: apps, store: hub.store)
+            let wanted = "on:" + Self.key(of: apps, store: hub.store, owner: hub.owner)
             // From the delete on, what Spotlight holds is not known: an offer
             // that fails or is cut short leaves the next reconcile to repair it.
             hub.preference.keepIndexed(nil)
@@ -559,10 +561,10 @@ final class AndroidAppsIndexWriter {
     }
 
     private func judge() async {
-        guard hub.hostOffers else { return }
+        guard hub.publishes else { return }
         let index = hub.searchIndex
         let apps = hub.listedApps()
-        let key = Self.key(of: apps, store: hub.store)
+        let key = Self.key(of: apps, store: hub.store, owner: hub.owner)
         if key != tilesKey {
             tilesKey = key
             index.shortcutsChanged()
@@ -580,8 +582,11 @@ final class AndroidAppsIndexWriter {
     /// What the system is told of: each app's identifier, name, icon key and
     /// whether its picture is there. It changes when the artwork does though
     /// the rows are the same.
-    static func key(of apps: [AndroidApp], store: AndroidAppStore) -> String {
+    static func key(of apps: [AndroidApp], store: AndroidAppStore, owner: VirtualMachineID? = nil) -> String {
         var hasher = SHA256()
+        // The ordinary virtual machine's fingerprint is the one earlier
+        // versions recorded; another's differs, so a switch writes again.
+        if let owner { hasher.update(data: Data("owner:\(owner.rawValue)\n".utf8)) }
         for app in apps {
             hasher.update(data: Data("\(app.id)\t\(app.label)\t\(app.iconTag)\t\(store.hasIcon(of: app) ? 1 : 0)\n".utf8))
         }
@@ -610,6 +615,39 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
     private var preferenceKept = AndroidAppSearchPreference()
     private var hostOffersKept = AndroidAppsHub.processOffersAddToHomeScreen
     private var writerKept: AndroidAppsIndexWriter?
+    private var ownerKept: VirtualMachineID?
+    private var isolatedKept = false
+    private var lookupKept: @Sendable (VirtualMachineID) -> MachineAnswer = AndroidAppsHub.lookUpMachine
+    private var locateKept: @Sendable () -> Location = AppEntry.hubLocation
+
+    /// Where the cache is and which virtual machine it belongs to; nil owner
+    /// is the ordinary one. A harness's isolated instance has no owner either,
+    /// so its entities would be taken for the ordinary virtual machine's:
+    /// `isolated` keeps it out of what the system sees.
+    struct Location {
+        var directory: URL
+        var owner: VirtualMachineID?
+        var isolated = false
+    }
+
+    /// What is known of the virtual machine an icon was made in.
+    enum MachineAnswer: Equatable, Sendable {
+        case named(String)
+        case gone
+        /// The folder of virtual machines could not be read.
+        case unknown
+    }
+
+    /// Whose an entity identifier is, as this process runs a virtual machine.
+    enum Ownership: Equatable, Sendable {
+        /// The one this process runs; the identifier of the app in its cache.
+        case ours(String)
+        /// `id` is nil for the ordinary one.
+        case another(id: VirtualMachineID?, name: String)
+        case removed
+        /// No identity, or a virtual machine that cannot be looked up.
+        case unknown
+    }
 
     /// The host has a Home Screen to add to (an iPhone or an iPad) and
     /// Shortcuts has the tile for each app (iOS 27 and later): a Mac, a Vision
@@ -631,22 +669,98 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
         set { lock.withLock { preferenceKept = newValue } }
     }
 
-    /// The cache, in the application's support folder unless a launch put it elsewhere.
-    var store: AndroidAppStore {
-        lock.withLock {
-            if let kept { return kept }
-            let store = AndroidAppStore(directory: Self.defaultDirectory())
-            kept = store
-            return store
+    /// The cache of the virtual machine this process runs: in the application's
+    /// support folder for the ordinary one, and where a launch put it otherwise.
+    /// A process the system starts only to answer a query has no model yet, and
+    /// reads the same launch the entry will (`AppEntry.hubLocation`).
+    var store: AndroidAppStore { located().store }
+
+    /// The virtual machine this process runs; nil is the ordinary one.
+    var owner: VirtualMachineID? { located().owner }
+
+    /// This process runs a harness's isolated instance, whose apps are neither
+    /// offered to the system nor opened for it: an entity of the ordinary
+    /// virtual machine is the person's, not the instance's.
+    var isIsolated: Bool { located().isolated }
+
+    /// The apps of this process are the system's to see: the host offers them
+    /// and the process runs a virtual machine of the person's.
+    var publishes: Bool { hostOffers && !isIsolated }
+
+    /// The cache and its owner, read from the launch when nothing set them. The
+    /// lock is not held while the launch is asked: the answer is read on the
+    /// main thread, which takes the lock too, so holding it would stop both.
+    private func located() -> (store: AndroidAppStore, owner: VirtualMachineID?, isolated: Bool) {
+        let (known, ask) = lock.withLock {
+            (kept.map { (store: $0, owner: ownerKept, isolated: isolatedKept) }, locateKept)
+        }
+        if let known { return known }
+        let found = ask()
+        return lock.withLock {
+            // A launch that put the cache somewhere meanwhile stands.
+            let store = kept ?? AndroidAppStore(directory: found.directory)
+            if kept == nil {
+                kept = store
+                ownerKept = found.owner
+                isolatedKept = found.isolated
+            }
+            return (store: store, owner: ownerKept, isolated: isolatedKept)
         }
     }
 
-    /// Puts the cache somewhere else (an isolated test guest, a hosted test,
-    /// the preview). Done before the first use; a model made afterwards adopts it.
-    func configure(directory: URL) {
+    /// Where the launch says the cache is; a test replaces it.
+    var locate: @Sendable () -> Location {
+        get { lock.withLock { locateKept } }
+        set { lock.withLock { locateKept = newValue } }
+    }
+
+    /// Puts the cache somewhere else (an isolated test guest, a virtual machine
+    /// of the person's, a hosted test, the preview). Done before the first use;
+    /// a model made afterwards adopts it. A launch that names the place the hub
+    /// already holds (a Shortcuts query read the same launch before the scene
+    /// existed) keeps the store and the writer: a second writer would take its
+    /// own turn at the index while the first is still writing to it.
+    func configure(directory: URL, owner: VirtualMachineID? = nil, isolated: Bool = false) {
         lock.withLock {
+            if let kept, kept.directory.standardizedFileURL == directory.standardizedFileURL,
+               ownerKept == owner, isolatedKept == isolated {
+                return
+            }
             kept = AndroidAppStore(directory: directory)
+            ownerKept = owner
+            isolatedKept = isolated
             writerKept = nil
+        }
+    }
+
+    /// How an icon of another virtual machine finds its name; a test replaces it.
+    var machineLookup: @Sendable (VirtualMachineID) -> MachineAnswer {
+        get { lock.withLock { lookupKept } }
+        set { lock.withLock { lookupKept = newValue } }
+    }
+
+    static func lookUpMachine(_ id: VirtualMachineID) -> MachineAnswer {
+        guard let store = VirtualMachineStore.standard() else { return .unknown }
+        guard let machines = try? store.list() else { return .unknown }
+        return machines.first { $0.id == id }.map { .named($0.name) } ?? .gone
+    }
+
+    /// Whose the entity identifier `identifier` is: this process's, another
+    /// virtual machine's (named, as an icon says which to choose), one that
+    /// is deleted, or no identity at all. An identifier without an owner is
+    /// the ordinary virtual machine's, as every earlier version made it.
+    func ownership(of identifier: String) -> Ownership {
+        guard let identity = AndroidAppIdentity(identifier: identifier) else { return .unknown }
+        // An isolated instance opens no one's icon: its own entities are not offered, and an
+        // identifier without an owner is the person's ordinary virtual machine's, not its.
+        if isIsolated { return .unknown }
+        let mine = owner
+        if identity.owner == mine { return .ours(identity.component.identifier) }
+        guard let other = identity.owner else { return .another(id: nil, name: VirtualMachineWords.defaultName) }
+        switch machineLookup(other) {
+        case let .named(name): return .another(id: other, name: name)
+        case .gone: return .removed
+        case .unknown: return .unknown
         }
     }
 
@@ -701,7 +815,7 @@ nonisolated final class AndroidAppsHub: @unchecked Sendable {
     /// The apps of the cache, the ones the system is told of: none where the
     /// host offers none.
     func listedApps() -> [AndroidApp] {
-        hostOffers ? (store.catalog()?.apps ?? []) : []
+        publishes ? (store.catalog()?.apps ?? []) : []
     }
 
     /// The entities of the cache, as the query answers.

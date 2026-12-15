@@ -24,8 +24,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tools" /
-                       "aot"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tools" / "aot"))
 
 import a64decode  # noqa: E402
 import rewrite  # noqa: E402
@@ -43,8 +42,13 @@ def find_objdump() -> str | None:
     if found:
         return found
     try:
-        result = subprocess.run(["xcrun", "--find", "llvm-objdump"], capture_output=True,
-                                text=True, check=False, timeout=30)
+        result = subprocess.run(
+            ["xcrun", "--find", "llvm-objdump"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     path = result.stdout.strip()
@@ -52,12 +56,12 @@ def find_objdump() -> str | None:
 
 
 def sample_words(decoder: a64decode.Decoder) -> list[tuple[int, a64decode.Encoding]]:
-    rng = random.Random(0x5eed)
+    rng = random.Random(0x5EED)
     words: list[tuple[int, a64decode.Encoding]] = []
     for encoding in decoder.encodings():
         taken = 0
         for _ in range(200):
-            word = encoding.value | (rng.getrandbits(32) & ~encoding.mask & 0xffffffff)
+            word = encoding.value | (rng.getrandbits(32) & ~encoding.mask & 0xFFFFFFFF)
             if decoder.decode(word) is not encoding:
                 continue
             values = [(word >> position) & 31 for position in POSITIONS]
@@ -77,10 +81,19 @@ def disassemble(objdump: str, words: list[int]) -> dict[int, str]:
         source = pathlib.Path(directory) / "words.s"
         source.write_text(".text\n" + "".join(f".inst {word:#010x}\n" for word in words))
         obj = pathlib.Path(directory) / "words.o"
-        subprocess.run(["clang", "--target=arm64-apple-macos", "-c", str(source), "-o", str(obj)],
-                       check=True, capture_output=True, timeout=300)
-        text = subprocess.run([objdump, "-d", "--mattr=+all", str(obj)], check=True,
-                              capture_output=True, text=True, timeout=300).stdout
+        subprocess.run(
+            ["clang", "--target=arm64-apple-macos", "-c", str(source), "-o", str(obj)],
+            check=True,
+            capture_output=True,
+            timeout=300,
+        )
+        text = subprocess.run(
+            [objdump, "-d", "--mattr=+all", str(obj)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        ).stdout
     rows: dict[int, str] = {}
     for line in text.splitlines():
         match = LINE.match(line)
@@ -136,9 +149,11 @@ class RegisterFieldSweep(unittest.TestCase):
             # or the zero register an alias leaves out; only the registers the
             # disassembler prints decide.
             if not general <= actual or actual & vector:
-                failures.append(f"{word:#010x} {encoding.name} ({encoding.decode_class}): "
-                                f"rewriter {sorted(actual)}, general {sorted(general)}, "
-                                f"vector {sorted(vector)}: {text}")
+                failures.append(
+                    f"{word:#010x} {encoding.name} ({encoding.decode_class}): "
+                    f"rewriter {sorted(actual)}, general {sorted(general)}, "
+                    f"vector {sorted(vector)}: {text}"
+                )
         self.assertGreater(checked, 1000)
         self.assertEqual(failures[:20], [], f"{len(failures)} of {checked} words disagree")
 

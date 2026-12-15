@@ -70,13 +70,10 @@ def _validate_header_tree(header_root: Path) -> None:
         if stat.S_ISREG(mode):
             actual.append(relative)
         elif not stat.S_ISDIR(mode):
-            raise StagingError(
-                f"public header tree contains a non-regular entry: {path}"
-            )
+            raise StagingError(f"public header tree contains a non-regular entry: {path}")
     if tuple(actual) != PUBLIC_HEADERS:
         raise StagingError(
-            "public header tree must contain exactly "
-            f"{list(PUBLIC_HEADERS)!r}, found {actual!r}"
+            f"public header tree must contain exactly {list(PUBLIC_HEADERS)!r}, found {actual!r}"
         )
 
 
@@ -84,9 +81,7 @@ def _parse_slices(values: list[str]) -> dict[str, Path]:
     slices: dict[str, Path] = {}
     for value in values:
         if value.count("=") != 1:
-            raise StagingError(
-                f"malformed --slice {value!r}; expected PLATFORM=INSTALL_ROOT"
-            )
+            raise StagingError(f"malformed --slice {value!r}; expected PLATFORM=INSTALL_ROOT")
         platform, root_text = value.split("=", 1)
         if platform not in SLICE_POLICIES:
             raise StagingError(f"unsupported Apple slice platform: {platform!r}")
@@ -138,9 +133,7 @@ def stage_xcframework(slices: dict[str, Path], output: Path) -> None:
         inputs[platform] = (library, headers)
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary_root = Path(
-        tempfile.mkdtemp(prefix=f".{PACKAGE_NAME}.", dir=output.parent)
-    )
+    temporary_root = Path(tempfile.mkdtemp(prefix=f".{PACKAGE_NAME}.", dir=output.parent))
     staged = temporary_root / PACKAGE_NAME
     try:
         staged.mkdir()
@@ -154,8 +147,7 @@ def stage_xcframework(slices: dict[str, Path], output: Path) -> None:
 
         plist = {
             "AvailableLibraries": [
-                _library_entry(platform)
-                for platform in ("ios", "macos", "ios-simulator")
+                _library_entry(platform) for platform in ("ios", "macos", "ios-simulator")
             ],
             "CFBundlePackageType": "XFWK",
             "XCFrameworkFormatVersion": "1.0",

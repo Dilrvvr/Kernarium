@@ -9,14 +9,12 @@ set -eu
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 LINE_ROOT="$ROOT_DIR/kernel/mainline-6.18"
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/verify-replay.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: kernel/mainline-6.18/scripts/verify-replay.sh \
        --work-root PATH [--keep] [--skip-build] [--jobs N]
@@ -52,7 +50,7 @@ while [ "$#" -gt 0 ]; do
 		JOBS=$2
 		shift 2
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -72,8 +70,7 @@ WORK_ROOT=$(CDPATH= cd -- "$WORK_ROOT" && pwd -P)
 REPLAY_DIR=$(mktemp -d "$WORK_ROOT/uml-linux-replay.XXXXXX") ||
 	fail "cannot create a replay directory below $WORK_ROOT"
 
-cleanup()
-{
+cleanup() {
 	if [ "$KEEP" -eq 0 ]; then
 		rm -rf -- "$REPLAY_DIR"
 	fi
@@ -86,15 +83,14 @@ trap cleanup 0 HUP INT TERM
 UML_KERNEL_SOURCE_CONFIG="$REPLAY_DIR/source-location.conf"
 export UML_KERNEL_SOURCE_CONFIG
 printf 'UML_KERNEL_SOURCE_DIR=%s\n' "$REPLAY_DIR/linux" \
-	> "$UML_KERNEL_SOURCE_CONFIG"
+	>"$UML_KERNEL_SOURCE_CONFIG"
 
 "$LINE_ROOT/scripts/prepare-source.sh" --slice arm64
 "$LINE_ROOT/scripts/prepare-source.sh" --slice arm64 --verify --no-fetch
 
 # build_slice SLICE [PRODUCT] builds one slice into the replay directory.
 # Only the Android product names its product and its directory.
-build_slice()
-{
+build_slice() {
 	set -- --slice "$1" --build "$REPLAY_DIR/build-$1-4k${2:+-$2}" \
 		${2:+--product "$2"}
 	[ -z "$JOBS" ] || set -- "$@" --jobs "$JOBS"

@@ -15,6 +15,7 @@ usage: test_guest_runners.py --runners DIRECTORY
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -27,10 +28,23 @@ import sys
 import tempfile
 
 COMMON_FLAGS = [
-    "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
-    "-fno-exceptions", "-fno-rtti", "-fno-stack-protector",
-    "-fno-asynchronous-unwind-tables", "-fno-pic", "-nostdlib", "-static",
-    "-fuse-ld=lld", "-Wl,-e,_start", "-Wl,-z,max-page-size=4096", "-Wl,-s",
+    "-std=c++20",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-ffreestanding",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-stack-protector",
+    "-fno-asynchronous-unwind-tables",
+    "-fno-pic",
+    "-nostdlib",
+    "-static",
+    "-fuse-ld=lld",
+    "-Wl,-e,_start",
+    "-Wl,-z,max-page-size=4096",
+    "-Wl,-s",
 ]
 X86_64 = ["--target=x86_64-unknown-linux-gnu", "-mno-red-zone"]
 I386 = ["--target=i686-unknown-linux-gnu", "-march=i686"]
@@ -58,55 +72,66 @@ RUNNERS = {
     "smoke": (options(TIMEOUT), "timeout must be positive", None),
     "fenv": (
         options(TIMEOUT).replace(ROOTFS, f"{ROOTFS}       x86-64 image with g++ and glibc"),
-        "timeout must be positive", None),
+        "timeout must be positive",
+        None,
+    ),
     "code_change": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("code_change_probe.cpp",
-         (("code-change-probe", X86_64), ("code-change-probe32", I386)))),
+        ("code_change_probe.cpp", (("code-change-probe", X86_64), ("code-change-probe32", I386))),
+    ),
     "exceptions": (
-        options(compiler(BOTH), TIMEOUT), "timeout must be positive",
-        ("exception_probe.cpp",
-         (("exception-probe", X86_64), ("exception-probe32", I386)))),
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        ("exception_probe.cpp", (("exception-probe", X86_64), ("exception-probe32", I386))),
+    ),
     "fork_cow": (
         options(compiler(BOTH), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("fork_cow_probe.cpp",
-         (("fork-cow-probe", X86_64), ("fork-cow-probe32", I386)))),
+        ("fork_cow_probe.cpp", (("fork-cow-probe", X86_64), ("fork-cow-probe32", I386))),
+    ),
     "fork_flush": (
         options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("guest_fork_flush.cpp", (("fork-flush-probe", X86_64),))),
+        ("guest_fork_flush.cpp", (("fork-flush-probe", X86_64),)),
+    ),
     "page_cache_flush": (
         options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("page_cache_flush_probe.cpp", (("page-cache-flush-probe", X86_64),))),
+        ("page_cache_flush_probe.cpp", (("page-cache-flush-probe", X86_64),)),
+    ),
     "pinned_code_write": (
         options(compiler(ONE), f"{TIMEOUT}     boot timeout"),
         "timeout must be positive",
-        ("pinned_code_write_probe.cpp",
-         (("pinned-code-write-probe", X86_64),))),
+        ("pinned_code_write_probe.cpp", (("pinned-code-write-probe", X86_64),)),
+    ),
     "rflags": (
-        options(compiler(BOTH), TIMEOUT), "timeout must be positive",
-        ("rflags_probe.cpp",
-         (("rflags-probe", X86_64), ("rflags-probe32", I386)))),
+        options(compiler(BOTH), TIMEOUT),
+        "timeout must be positive",
+        ("rflags_probe.cpp", (("rflags-probe", X86_64), ("rflags-probe32", I386))),
+    ),
     "mm_shared": (
-        options(compiler(ONE), TIMEOUT), "timeout must be positive",
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
         # No -mno-red-zone: the probe has always been built without it.
-        ("mm_shared_probe.cpp",
-         (("mm-shared-probe", X86_64[:1]),))),
+        ("mm_shared_probe.cpp", (("mm-shared-probe", X86_64[:1]),)),
+    ),
     "vnni": (
-        options(compiler(ONE), TIMEOUT), "timeout must be positive",
-        ("vnni_probe.cpp", (("vnni-probe", X86_64),))),
+        options(compiler(ONE), TIMEOUT),
+        "timeout must be positive",
+        ("vnni_probe.cpp", (("vnni-probe", X86_64),)),
+    ),
     "tso_litmus": (
-        options(compiler(BOTH),
-                "  --rounds ROUNDS       rounds of each test in each case and ABI",
-                f"{TIMEOUT}     boot timeout",
-                "  --probe-timeout PROBE_TIMEOUT",
-                "                        timeout of one case under one ABI"),
+        options(
+            compiler(BOTH),
+            "  --rounds ROUNDS       rounds of each test in each case and ABI",
+            f"{TIMEOUT}     boot timeout",
+            "  --probe-timeout PROBE_TIMEOUT",
+            "                        timeout of one case under one ABI",
+        ),
         "rounds and timeouts must be positive",
-        ("tso_litmus_probe.cpp",
-         (("tso-litmus-probe", X86_64), ("tso-litmus-probe32", I386)))),
+        ("tso_litmus_probe.cpp", (("tso-litmus-probe", X86_64), ("tso-litmus-probe32", I386))),
+    ),
 }
 
 FAKE_COMPILER = f"""#!{sys.executable}
@@ -131,27 +156,45 @@ class Failures(list):
 
 def run(command: list[str], environment: dict[str, str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        command, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
-        text=True, timeout=60)
+        command,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 def usage_and_options(script: pathlib.Path, environment: dict[str, str]) -> tuple[int, str, str]:
     result = run([sys.executable, "-I", str(script), "--help"], environment)
     text = result.stdout
-    return (result.returncode, text.partition("options:\n")[2],
-            text.partition("usage: ")[2].partition("\n\n")[0])
+    return (
+        result.returncode,
+        text.partition("options:\n")[2],
+        text.partition("usage: ")[2].partition("\n\n")[0],
+    )
 
 
-def check_runner(failures: Failures, name: str, script: pathlib.Path,
-                 positivity: str, probes, scratch: pathlib.Path,
-                 environment: dict[str, str]) -> None:
+def check_runner(
+    failures: Failures,
+    name: str,
+    script: pathlib.Path,
+    positivity: str,
+    probes,
+    scratch: pathlib.Path,
+    environment: dict[str, str],
+) -> None:
     expected_options = RUNNERS[name][0]
     status, listed, usage = usage_and_options(script, environment)
     failures.check(status == 0, f"{name}: --help exits {status} under python3 -I")
-    failures.check(listed == expected_options,
-                   f"{name}: options differ:\n{listed}\nexpected:\n{expected_options}")
-    failures.check(usage.startswith(script.name + " [-h] --emulator EMULATOR --rootfs ROOTFS"),
-                   f"{name}: usage line is {usage!r}")
+    failures.check(
+        listed == expected_options,
+        f"{name}: options differ:\n{listed}\nexpected:\n{expected_options}",
+    )
+    failures.check(
+        usage.startswith(script.name + " [-h] --emulator EMULATOR --rootfs ROOTFS"),
+        f"{name}: usage line is {usage!r}",
+    )
 
     executable = scratch / "emulator"
     plain = scratch / "plain-file"
@@ -163,19 +206,34 @@ def check_runner(failures: Failures, name: str, script: pathlib.Path,
     base = [sys.executable, "-I", str(script)]
     refusals = (
         ([*base, "--rootfs", str(rootfs)], "the following arguments are required"),
-        ([*base, "--emulator", str(plain), "--rootfs", str(rootfs)],
-         "emulator is not executable"),
-        ([*base, "--emulator", str(executable), "--rootfs", str(scratch)],
-         "rootfs is not a regular file"),
-        ([*base, "--emulator", str(executable), "--rootfs", str(rootfs),
-          "--engine", "interpreter"], "invalid choice"),
-        ([*base, "--emulator", str(executable), "--rootfs", str(rootfs),
-          "--timeout", "0"], positivity),
+        ([*base, "--emulator", str(plain), "--rootfs", str(rootfs)], "emulator is not executable"),
+        (
+            [*base, "--emulator", str(executable), "--rootfs", str(scratch)],
+            "rootfs is not a regular file",
+        ),
+        (
+            [
+                *base,
+                "--emulator",
+                str(executable),
+                "--rootfs",
+                str(rootfs),
+                "--engine",
+                "interpreter",
+            ],
+            "invalid choice",
+        ),
+        (
+            [*base, "--emulator", str(executable), "--rootfs", str(rootfs), "--timeout", "0"],
+            positivity,
+        ),
     )
     for command, message in refusals:
         result = run(command, environment)
-        failures.check(result.returncode == 2 and message in result.stderr,
-                       f"{name}: {command[3:]} gave {result.returncode}: {result.stderr!r}")
+        failures.check(
+            result.returncode == 2 and message in result.stderr,
+            f"{name}: {command[3:]} gave {result.returncode}: {result.stderr!r}",
+        )
 
     if probes is None:
         return
@@ -185,36 +243,142 @@ def check_runner(failures: Failures, name: str, script: pathlib.Path,
     fake = scratch / "fake-clang"
     fake.write_text(FAKE_COMPILER)
     fake.chmod(0o755)
-    result = run([*base, "--emulator", str(executable), "--rootfs", str(rootfs),
-                  "--compiler", str(fake), "--timeout", "1"],
-                 {**environment, "FAKE_COMPILER_LOG": str(log),
-                  "FAKE_COMPILER_FAIL_AT": str(len(binaries))})
-    failures.check(result.returncode != 0 and "CalledProcessError" in result.stderr,
-                   f"{name}: the runner did not stop at the failing compiler: "
-                   f"{result.returncode} {result.stderr[-300:]!r}")
+    result = run(
+        [
+            *base,
+            "--emulator",
+            str(executable),
+            "--rootfs",
+            str(rootfs),
+            "--compiler",
+            str(fake),
+            "--timeout",
+            "1",
+        ],
+        {**environment, "FAKE_COMPILER_LOG": str(log), "FAKE_COMPILER_FAIL_AT": str(len(binaries))},
+    )
+    failures.check(
+        result.returncode != 0 and "CalledProcessError" in result.stderr,
+        f"{name}: the runner did not stop at the failing compiler: "
+        f"{result.returncode} {result.stderr[-300:]!r}",
+    )
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    expected = [[*target, *COMMON_FLAGS, source, "-o", binary]
-                for binary, target in binaries]
+    expected = [[*target, *COMMON_FLAGS, source, "-o", binary] for binary, target in binaries]
     # The source and the output sit in the repository and a temporary
     # directory; their names are what a probe's bytes and its guest path pin.
-    calls = [[*call[:-3], pathlib.PurePath(call[-3]).name, call[-2],
-              pathlib.PurePath(call[-1]).name] for call in calls]
+    calls = [
+        [*call[:-3], pathlib.PurePath(call[-3]).name, call[-2], pathlib.PurePath(call[-1]).name]
+        for call in calls
+    ]
     failures.check(calls == expected, f"{name}: compiler commands {calls}, expected {expected}")
+
+
+def check_mm_shared(failures: Failures, runners: pathlib.Path) -> None:
+    sys.path.insert(0, str(runners.resolve()))
+    from run_guest_x86_64_mm_shared import Entry, Expect, MARK, ORDERING, check_mode
+
+    share, unshare = 0x100, 0x200
+    parent = Entry(MARK, 1, 1, share)
+    child = Entry(MARK, 2, 1, share)
+    parent_ordered = Entry(ORDERING, 1, 1, share)
+    child_ordered = Entry(ORDERING, 2, 1, share)
+    late_ordered = Entry(ORDERING, 1, 1, 0x180)
+    end = Entry(MARK, 1, 0, unshare)
+    end_order = Entry(ORDERING, 1, 0, unshare)
+    exact = Expect(1, ends=True, exact_share=True, exact_unshare=True)
+    cases = (
+        ("untiered requires a dispatch", Expect(0), [], False, "the JIT logged no dispatch"),
+        ("tiered can stay in gadgets", Expect(1), [parent], True, None),
+        (
+            "untiered requires the child dispatch",
+            Expect(2),
+            [parent, child, parent_ordered],
+            False,
+            "were marked shared",
+        ),
+        (
+            "tiered permits a gadget-only child",
+            Expect(2),
+            [parent, child, parent_ordered],
+            True,
+            None,
+        ),
+        (
+            "untiered orders both shared spaces",
+            Expect(2),
+            [parent, child, parent_ordered, child_ordered],
+            False,
+            None,
+        ),
+        (
+            "tiered cannot order an unmarked space",
+            Expect(1),
+            [parent, parent_ordered, child_ordered],
+            True,
+            "were marked shared",
+        ),
+        (
+            "tiered still requires the kernel mark",
+            Expect(2),
+            [parent, parent_ordered],
+            True,
+            "expected 2",
+        ),
+        (
+            "untiered requires the exact ordering start",
+            exact,
+            [parent, end, late_ordered, end_order],
+            False,
+            "share call's return",
+        ),
+        (
+            "tiered can first order after the share call",
+            exact,
+            [parent, end, late_ordered, end_order],
+            True,
+            None,
+        ),
+        (
+            "tiered still checks the end of ordering",
+            exact,
+            [parent, end, late_ordered],
+            True,
+            "until the probe ended",
+        ),
+        (
+            "untiered checks both ordering transitions",
+            exact,
+            [parent, end, parent_ordered, end_order],
+            False,
+            None,
+        ),
+    )
+    for name, expect, entries, tiered, expected in cases:
+        problem = check_mode(expect, entries, "jit", share, unshare, tiered=tiered)
+        if expected is None:
+            matches = problem is None
+        else:
+            matches = problem is not None and expected in problem
+        failures.check(matches, f"mm_shared {name}: {problem!r}, expected {expected!r}")
+    print(f"checked mm_shared tier policy ({len(cases)} cases)")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--runners", type=pathlib.Path, required=True,
-                        help="tests/integration/x86_64")
+    parser.add_argument(
+        "--runners", type=pathlib.Path, required=True, help="tests/integration/x86_64"
+    )
     arguments = parser.parse_args()
 
     failures = Failures()
+    check_mm_shared(failures, arguments.runners)
     environment = {**os.environ, "COLUMNS": "100"}
     for name, (_, positivity, probes) in RUNNERS.items():
         script = arguments.runners / f"run_guest_x86_64_{name}.py"
         with tempfile.TemporaryDirectory(prefix="uml-x86-runners-") as scratch:
-            check_runner(failures, name, script, positivity, probes,
-                         pathlib.Path(scratch), environment)
+            check_runner(
+                failures, name, script, positivity, probes, pathlib.Path(scratch), environment
+            )
         print(f"checked {name}")
     if failures:
         print(f"{len(failures)} check(s) failed", file=sys.stderr)

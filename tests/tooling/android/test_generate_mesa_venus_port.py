@@ -70,7 +70,7 @@ def genrule(name: str, size: str, tools: str = "gen_tool") -> str:
 
 
 def consumer(kind: str, extra: str = "") -> str:
-    return f'''{kind} {{
+    return f"""{kind} {{
     name: "consumer",
     generated_headers: [
         "marshal.h",
@@ -81,7 +81,7 @@ def consumer(kind: str, extra: str = "") -> str:
         "a.c",
     ],
 {extra}}}
-'''
+"""
 
 
 def write(root: Path, relative: str, text: str) -> None:
@@ -104,9 +104,13 @@ def variants_for(generator, scratch: Path, sizes: dict[str, str]) -> dict:
     for platform, size in sizes.items():
         root = scratch / platform
         write(
-            root, "gen/Android.bp",
-            genrule("marshal.h", size) + "\n" + genrule("table.c", size)
-            + "\n" + genrule("same.c", "common"),
+            root,
+            "gen/Android.bp",
+            genrule("marshal.h", size)
+            + "\n"
+            + genrule("table.c", size)
+            + "\n"
+            + genrule("same.c", "common"),
         )
         out[platform] = blocks(generator, root, "gen/Android.bp")
     return out
@@ -120,20 +124,53 @@ def variants_for(generator, scratch: Path, sizes: dict[str, str]) -> dict:
 # set. The cc module types read these four structs; genrule reads the last two.
 SOONG_STRUCTS = {
     ("cc", "cc/compiler.go", "BaseCompilerProperties"): (
-        ["cflags", "cppflags", "device_first_generated_headers", "exclude_srcs",
-         "generated_headers", "include_dirs", "local_include_dirs", "srcs"],
-        ["asflags", "clang_asflags", "clang_cflags", "conlyflags",
-         "exclude_generated_sources", "generated_sources", "instruction_set",
-         "rtti", "tidy_disabled_srcs", "tidy_timeout_srcs"],
+        [
+            "cflags",
+            "cppflags",
+            "device_first_generated_headers",
+            "exclude_srcs",
+            "generated_headers",
+            "include_dirs",
+            "local_include_dirs",
+            "srcs",
+        ],
+        [
+            "asflags",
+            "clang_asflags",
+            "clang_cflags",
+            "conlyflags",
+            "exclude_generated_sources",
+            "generated_sources",
+            "instruction_set",
+            "rtti",
+            "tidy_disabled_srcs",
+            "tidy_timeout_srcs",
+        ],
     ),
     ("cc", "cc/linker.go", "BaseLinkerProperties"): (
-        ["export_header_lib_headers", "header_libs", "ldflags", "shared_libs",
-         "static_libs", "whole_static_libs"],
-        ["allow_undefined_symbols", "exclude_runtime_libs",
-         "export_generated_headers", "export_shared_lib_headers",
-         "export_static_lib_headers", "group_static_libs", "host_ldlibs",
-         "ignore_max_page_size", "no_crt_pad_segment", "no_libcrt", "nocrt",
-         "runtime_libs", "system_shared_libs"],
+        [
+            "export_header_lib_headers",
+            "header_libs",
+            "ldflags",
+            "shared_libs",
+            "static_libs",
+            "whole_static_libs",
+        ],
+        [
+            "allow_undefined_symbols",
+            "exclude_runtime_libs",
+            "export_generated_headers",
+            "export_shared_lib_headers",
+            "export_static_lib_headers",
+            "group_static_libs",
+            "host_ldlibs",
+            "ignore_max_page_size",
+            "no_crt_pad_segment",
+            "no_libcrt",
+            "nocrt",
+            "runtime_libs",
+            "system_shared_libs",
+        ],
     ),
     ("cc", "cc/library.go", "FlagExporterProperties"): (
         ["export_cflags", "export_include_dirs"],
@@ -144,14 +181,23 @@ SOONG_STRUCTS = {
         ["clang", "installable", "optimize_for_size"],
     ),
     ("genrule", "genrule/genrule.go", "generatorProperties"): (
-        ["cmd", "common_os_srcs", "device_common_srcs", "device_first_srcs",
-         "host_first_srcs", "host_second_srcs", "srcs"],
+        [
+            "cmd",
+            "common_os_srcs",
+            "device_common_srcs",
+            "device_first_srcs",
+            "host_first_srcs",
+            "host_second_srcs",
+            "srcs",
+        ],
         ["exclude_srcs"],
     ),
     ("genrule", "genrule/genrule.go", "genRuleProperties"): ([], ["out"]),
 }
 CONFIGURABLE = {
-    group: frozenset(n for (g, _, _), (conf, _) in SOONG_STRUCTS.items() if g == group for n in conf)
+    group: frozenset(
+        n for (g, _, _), (conf, _) in SOONG_STRUCTS.items() if g == group for n in conf
+    )
     for group in ("cc", "genrule")
 }
 ARCH_VARIANT = {
@@ -159,14 +205,16 @@ ARCH_VARIANT = {
     for group in ("cc", "genrule")
 }
 GROUPS = {
-    "cc_binary": "cc", "cc_defaults": "cc", "cc_library_headers": "cc",
-    "cc_library_shared": "cc", "cc_library_static": "cc", "cc_object": "cc",
+    "cc_binary": "cc",
+    "cc_defaults": "cc",
+    "cc_library_headers": "cc",
+    "cc_library_shared": "cc",
+    "cc_library_static": "cc",
+    "cc_object": "cc",
     "genrule": "genrule",
 }
 
-PORT = SimpleNamespace(
-    host_platforms=["p64", "p32"], platform_arch={"p64": "arm64", "p32": "arm"}
-)
+PORT = SimpleNamespace(host_platforms=["p64", "p32"], platform_arch={"p64": "arm64", "p32": "arm"})
 
 
 def check_split(generator, scratch: Path) -> None:
@@ -176,13 +224,19 @@ def check_split(generator, scratch: Path) -> None:
     # and drops another one, so the merged output has marshal.h with the last
     # platform's command and no table.c.
     write(merged, "gen/Android.bp", genrule("marshal.h", "4") + "\n" + genrule("same.c", "common"))
-    write(merged, "lib/Android.bp", consumer("cc_library_static") + "\n" + '''cc_library_static {
+    write(
+        merged,
+        "lib/Android.bp",
+        consumer("cc_library_static")
+        + "\n"
+        + """cc_library_static {
     name: "bystander",
     srcs: [
         "b.c",
     ],
 }
-''')
+""",
+    )
     blueprints = generator.load(merged)
     count = generator.split_arch_genrules(merged, blueprints, variants, PORT)
     if count != 2:
@@ -191,27 +245,29 @@ def check_split(generator, scratch: Path) -> None:
         bp.save()
     gen = (merged / "gen/Android.bp").read_text()
     for wanted in (
-        'name: "marshal.h",', 'name: "marshal.h_arm",', 'name: "table.c",',
-        'name: "table.c_arm",', "in.xml 8 >", "in.xml 4 >",
+        'name: "marshal.h",',
+        'name: "marshal.h_arm",',
+        'name: "table.c",',
+        'name: "table.c_arm",',
+        "in.xml 8 >",
+        "in.xml 4 >",
     ):
         if wanted not in gen:
             fail(f"the generators lack {wanted}:\n{gen}")
     if gen.count('name: "same.c"') != 1 or "same.c_arm" in gen:
         fail("a generator that is the same on both platforms must stay as it is")
     names = [generator.block_name(b) for b in generator.Blueprint(merged / "gen/Android.bp").blocks]
-    if sorted(names) != sorted(
-        ["marshal.h", "marshal.h_arm", "table.c", "table.c_arm", "same.c"]
-    ):
+    if sorted(names) != sorted(["marshal.h", "marshal.h_arm", "table.c", "table.c_arm", "same.c"]):
         fail(f"each generator is a module of its own: {names}")
     lib = (merged / "lib/Android.bp").read_text()
     for wanted in (
-        '''    generated_headers: [
+        """    generated_headers: [
         "other.h",
-    ],''',
-        '''    srcs: [
+    ],""",
+        """    srcs: [
         "a.c",
-    ],''',
-        '''    arch: {
+    ],""",
+        """    arch: {
         arm: {
             generated_headers: [
                 "marshal.h_arm",
@@ -228,7 +284,7 @@ def check_split(generator, scratch: Path) -> None:
                 ":table.c",
             ],
         },
-    },''',
+    },""",
     ):
         if wanted not in lib:
             fail(f"the consumer lacks:\n{wanted}\nin\n{lib}")
@@ -239,8 +295,15 @@ def check_split(generator, scratch: Path) -> None:
 def check_unchanged(generator, scratch: Path) -> None:
     variants = variants_for(generator, scratch / "same-variants", {"p64": "8", "p32": "8"})
     merged = scratch / "same-merged"
-    write(merged, "gen/Android.bp", genrule("marshal.h", "8") + "\n" + genrule("table.c", "8")
-          + "\n" + genrule("same.c", "common"))
+    write(
+        merged,
+        "gen/Android.bp",
+        genrule("marshal.h", "8")
+        + "\n"
+        + genrule("table.c", "8")
+        + "\n"
+        + genrule("same.c", "common"),
+    )
     write(merged, "lib/Android.bp", consumer("cc_library_static"))
     before = {p: p.read_text() for p in merged.rglob("Android.bp")}
     blueprints = generator.load(merged)
@@ -269,7 +332,8 @@ def check_refusals(generator, scratch: Path) -> None:
         return ""
 
     # A reference inside a field that already carries a select cannot be moved.
-    message = split('''cc_library_static {
+    message = split(
+        """cc_library_static {
     name: "consumer",
     srcs: [
         "a.c",
@@ -280,7 +344,9 @@ def check_refusals(generator, scratch: Path) -> None:
         default: [],
     }),
 }
-''', "conditional")
+""",
+        "conditional",
+    )
     if "conditional srcs" not in message:
         fail(f"a reference in a conditional list is refused: {message}")
     message = split(consumer("cc_defaults"), "defaults")
@@ -305,7 +371,7 @@ def check_soong_tables(generator) -> None:
         fail("cc cppflags and srcs are configurable in Soong")
 
 
-LIFT_INPUT = '''cc_defaults {
+LIFT_INPUT = """cc_defaults {
     name: "defs",
     conlyflags: [
         "-DA",
@@ -366,7 +432,7 @@ cc_library_static {
         },
     },
 }
-'''
+"""
 
 
 def check_lift(generator, scratch: Path) -> None:
@@ -380,7 +446,7 @@ def check_lift(generator, scratch: Path) -> None:
     text = (root / "Android.bp").read_text()
     defaults, library = text.split("\ncc_library_static {\n")
     for wanted in (
-        '''    conlyflags: [
+        """    conlyflags: [
         "-DA",
     ],
     cppflags: [
@@ -398,16 +464,16 @@ def check_lift(generator, scratch: Path) -> None:
             ],
         },
     },
-}''',
+}""",
     ):
         if wanted not in defaults:
             fail(f"the defaults lack:\n{wanted}\nin\n{defaults}")
     for wanted in (
-        '''    srcs: [
+        """    srcs: [
         "a.c",
-    ] + select(arch(), {''',
+    ] + select(arch(), {""",
         # The empty list before a lifted select goes with it.
-        '''    conlyflags: [
+        """    conlyflags: [
         "-DE",
     ],
     arch: {
@@ -431,7 +497,7 @@ def check_lift(generator, scratch: Path) -> None:
             ],
         },
     },
-}''',
+}""",
     ):
         if wanted not in library:
             fail(f"the library lacks:\n{wanted}\nin\n{library}")
@@ -463,7 +529,7 @@ def check_lift_refusals(generator, scratch: Path) -> None:
         return ""
 
     def module(kind: str, field: str, extra: str = "") -> str:
-        return f'''{kind} {{
+        return f"""{kind} {{
     name: "m",
     {field}: [
         "x",
@@ -474,7 +540,7 @@ def check_lift_refusals(generator, scratch: Path) -> None:
         default: [],
     }}),
 {extra}}}
-'''
+"""
 
     message = lift("plain", module("genrule", "tools"))
     if "neither makes configurable nor lets an arch block set" not in message:
@@ -482,7 +548,9 @@ def check_lift_refusals(generator, scratch: Path) -> None:
     message = lift("kind", module("filegroup", "srcs"))
     if "neither makes configurable" not in message:
         fail(f"a module type the tables do not name is refused: {message}")
-    message = lift("nested", '''cc_library_static {
+    message = lift(
+        "nested",
+        """cc_library_static {
     name: "m",
     target: {
         android: {
@@ -494,16 +562,20 @@ def check_lift_refusals(generator, scratch: Path) -> None:
         },
     },
 }
-''')
+""",
+    )
     if "cannot read" not in message:
         fail(f"a select below the top level is refused: {message}")
-    message = lift("bare", '''cc_library_static {
+    message = lift(
+        "bare",
+        """cc_library_static {
     name: "m",
     srcs: select(arch(), {
         default: [],
     }),
 }
-''')
+""",
+    )
     if "cannot read" not in message:
         fail(f"a select with no list before it is refused: {message}")
     message = lift("other-arch", module("cc_defaults", "conlyflags").replace("arm64", "x86"))
@@ -512,8 +584,12 @@ def check_lift_refusals(generator, scratch: Path) -> None:
     message = lift("audit", module("cc_defaults", "conlyflags"), audit=True)
     if "still selects conlyflags" not in message:
         fail(f"a select left on conlyflags fails the audit: {message}")
-    message = lift("arch-shape", module(
-        "cc_defaults", "conlyflags", "    arch: {\n        arm: { cflags: [\"x\"] },\n    },\n"))
+    message = lift(
+        "arch-shape",
+        module(
+            "cc_defaults", "conlyflags", '    arch: {\n        arm: { cflags: ["x"] },\n    },\n'
+        ),
+    )
     if "arch block" not in message:
         fail(f"an arch block the tool did not write is refused: {message}")
 
@@ -529,7 +605,7 @@ def platforms_toml(**pointers: dict[str, int] | None) -> str:
     for name, sizes in pointers.items():
         text += f'[[platform]]\nname = "{name}"\n'
         for language in ("c", "cpp"):
-            text += f"[platform.{language}]\ncompiler_id = \"clang\"\n"
+            text += f'[platform.{language}]\ncompiler_id = "clang"\n'
             if sizes:
                 text += f"[platform.{language}.sizeof.sizes]\n"
                 text += "".join(f'"{spelling}" = {size}\n' for spelling, size in sizes.items())
@@ -537,8 +613,9 @@ def platforms_toml(**pointers: dict[str, int] | None) -> str:
 
 
 def check_large_file_arches(generator, scratch: Path) -> None:
-    both = SimpleNamespace(host_platforms=["p64", "p32"],
-                           platform_arch={"p64": "arm64", "p32": "arm"})
+    both = SimpleNamespace(
+        host_platforms=["p64", "p32"], platform_arch={"p64": "arm64", "p32": "arm"}
+    )
     four = {"void*": 4, "void *": 4}
 
     def arches(port, **pointers) -> list[str]:
@@ -551,12 +628,21 @@ def check_large_file_arches(generator, scratch: Path) -> None:
     if arches(SimpleNamespace(host_platforms=["p64"], platform_arch={}), p64=None) != []:
         fail("a 64-bit port needs no large-file define, and its output must not change")
     for label, port, pointers in (
-        ("the two spellings of void* disagreeing", both,
-         {"p64": None, "p32": {"void*": 4, "void *": 8}}),
-        ("a pointer that is neither four nor eight bytes", both,
-         {"p64": None, "p32": {"void*": 2, "void *": 2}}),
-        ("a 32-bit platform without an arch", SimpleNamespace(
-            host_platforms=["p32"], platform_arch={}), {"p32": four}),
+        (
+            "the two spellings of void* disagreeing",
+            both,
+            {"p64": None, "p32": {"void*": 4, "void *": 8}},
+        ),
+        (
+            "a pointer that is neither four nor eight bytes",
+            both,
+            {"p64": None, "p32": {"void*": 2, "void *": 2}},
+        ),
+        (
+            "a 32-bit platform without an arch",
+            SimpleNamespace(host_platforms=["p32"], platform_arch={}),
+            {"p32": four},
+        ),
         ("a host platform the description lacks", both, {"p64": None}),
     ):
         try:
@@ -583,18 +669,22 @@ cc_defaults {
 """
     for label, arches in (("64", []), ("32", ["arm"])):
         root = scratch / f"scope-{label}"
-        write(root, "Android.bp",
-              'cc_library_shared {\n    name: "lib",\n    srcs: [\n        "a.c",\n    ],\n}\n'
-              'cc_library_static {\n    name: "helper",\n    srcs: [\n        "b.c",\n    ],\n}\n')
+        write(
+            root,
+            "Android.bp",
+            'cc_library_shared {\n    name: "lib",\n    srcs: [\n        "a.c",\n    ],\n}\n'
+            'cc_library_static {\n    name: "helper",\n    srcs: [\n        "b.c",\n    ],\n}\n',
+        )
         blueprints = generator.load(root)
         generator.scope(root, blueprints, {"lib"}, arches)
         text = blueprints[0].text()
-        defaults = text[text.index("\ncc_defaults {"):]
+        defaults = text[text.index("\ncc_defaults {") :]
         if arches:
             wanted = sixty_four[: sixty_four.rindex("}")] + (
                 "    arch: {\n        arm: {\n            cflags: [\n"
                 f'                "{LARGE_FILE_FLAG}",\n'
-                "            ],\n        },\n    },\n}\n")
+                "            ],\n        },\n    },\n}\n"
+            )
         else:
             wanted = sixty_four
         if defaults.strip() != wanted.strip():
@@ -626,20 +716,27 @@ def check_committed_large_file(generator, root: Path) -> None:
     """Every module the committed port compiles carries Meson's large-file
     define for arm, and the 64-bit modules are as the port had them."""
     blocks_by_name = {
-        generator.block_name(b): b for bp in generator.load(root) for b in bp.blocks
+        generator.block_name(b): b
+        for bp in generator.load(root)
+        for b in bp.blocks
         if generator.block_name(b) is not None
     }
     compiled = [
-        name for name, block in sorted(blocks_by_name.items())
+        name
+        for name, block in sorted(blocks_by_name.items())
         if generator.block_kind(block) in ("cc_library_shared", "cc_library_static", "cc_binary")
     ]
     if len(compiled) < 30:
-        fail(f"the committed port compiles only {len(compiled)} modules; the check would prove little")
+        fail(
+            f"the committed port compiles only {len(compiled)} modules; the check would prove little"
+        )
     for name in compiled:
         arm = effective_flags(generator, blocks_by_name, blocks_by_name[name], "arm")
         if LARGE_FILE_FLAG not in arm:
-            fail(f"{name} is built for arm without {LARGE_FILE_FLAG}: its mmap and lseek would "
-                 "take a 32-bit off_t and fail on a DRM offset above 4 GiB")
+            fail(
+                f"{name} is built for arm without {LARGE_FILE_FLAG}: its mmap and lseek would "
+                "take a 32-bit off_t and fail on a DRM offset above 4 GiB"
+            )
         arm64 = effective_flags(generator, blocks_by_name, blocks_by_name[name], "arm64")
         if LARGE_FILE_FLAG in arm64:
             fail(f"{name} gains {LARGE_FILE_FLAG} for arm64, which changes the 64-bit port")
@@ -658,7 +755,7 @@ def committed_port_files(source_root: Path, scratch: Path) -> Path:
             continue
         if not any(l == "--- /dev/null" for l in lines):
             fail(f"{target} is not a new file, so the patch cannot restate it whole")
-        body = [l[1:] for l in lines[lines.index("--- /dev/null") + 3:] if l.startswith("+")]
+        body = [l[1:] for l in lines[lines.index("--- /dev/null") + 3 :] if l.startswith("+")]
         write(root, target.removeprefix("+++ b/"), "\n".join(body) + "\n")
         count += 1
     if count < 50:
@@ -686,10 +783,16 @@ def check_committed_port(generator, source_root: Path, scratch: Path) -> None:
         fail("a select in the committed port was not parsed")
     # The one flag the arm64 platform alone sets reaches the arch block.
     defaults = [
-        b for bp in generator.load(root) for b in bp.blocks
+        b
+        for bp in generator.load(root)
+        for b in bp.blocks
         if generator.block_name(b) == "venus_aosp_mesa_venus_c_project_args"
     ]
-    if len(defaults) != 1 or "            conlyflags: [\n                \"-DHAVE_UINT128\",\n" not in "\n".join(defaults[0]):
+    if len(
+        defaults
+    ) != 1 or '            conlyflags: [\n                "-DHAVE_UINT128",\n' not in "\n".join(
+        defaults[0]
+    ):
         fail("-DHAVE_UINT128 belongs in an arm64 arch block of the C defaults")
     check_committed_large_file(generator, root)
 

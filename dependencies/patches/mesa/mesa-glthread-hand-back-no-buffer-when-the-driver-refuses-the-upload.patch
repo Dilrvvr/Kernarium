@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 11 Nov 2026 19:13:01 +0900
+Date: Thu, 3 Dec 2026 21:17:54 +0900
 Subject: [PATCH] mesa/glthread: hand back no buffer when the driver refuses
  the upload
 
@@ -22,8 +22,6 @@ the command stream, which needs no upload buffer. The shared path now
 returns the same way. It took no reference, and the release before it
 left the private reference count at zero, so the next upload starts
 clean and asks the driver again.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/mesa/main/glthread_bufferobj.c | 10 ++++++++++
  1 file changed, 10 insertions(+)

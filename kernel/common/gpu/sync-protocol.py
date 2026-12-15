@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Synchronize the private Virtio-GPU memory-report header into a kernel tree.
+"""Synchronize the private Virtio-GPU extensions header into a kernel tree.
 
 Every run, with or without --verify, also checks that no feature bit, event bit,
-command or response code of the header is one the tree's own virtio_gpu.h
-already uses, so a kernel base that grows a colliding code is caught here
-instead of on the wire.
+command, response or format code of the header is one the tree's own
+virtio_gpu.h already uses, or one the header uses twice, so a kernel base that
+grows a colliding code is caught here instead of on the wire.
 """
-__import__("sys").dont_write_bytecode = True
 
-import argparse
 import re
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling"))
+from protocol_sync import literal_value, parse_args, strip_comments, sync_header
 
 HEADER = "virtio_gpu_uml.h"
 DESTINATION = "drivers/gpu/drm/virtio/virtgpu_uml.h"
@@ -19,38 +22,24 @@ UPSTREAM = "include/uapi/linux/virtio_gpu.h"
 
 DEFINE = re.compile(r"^\s*#\s*define\s+(VIRTIO_GPU_\w+)\s+(.+?)\s*$")
 ENUMERATOR = re.compile(r"^\s*(VIRTIO_GPU_\w+)\s*(?:=\s*(.+?))?\s*,?\s*$")
-SAFE = re.compile(r"^[0-9a-fA-FxX<>()|+\-uUlL ]+$")
 
 # The wire codes the header owns, by the class they must not share with the tree.
 CLASSES = (
     ("feature bit", re.compile(r"^VIRTIO_GPU_F_")),
     ("event bit", re.compile(r"^VIRTIO_GPU_EVENT_")),
     ("control code", re.compile(r"^VIRTIO_GPU_(CMD|RESP)_")),
+    ("format code", re.compile(r"^VIRTIO_GPU_(UML_)?FORMAT_")),
 )
-
-
-def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
 
 
 def numbers(text):
     """Return {name: value} for the integer macros and enumerators of text."""
     values, previous = {}, None
 
-    def evaluate(expression):
-        expression = re.sub(r"(?<=[0-9a-fA-F])[uUlL]+\b", "", expression.strip())
-        if not SAFE.match(expression):
-            return None
-        try:
-            return int(eval(expression, {"__builtins__": {}}, {}))  # noqa: S307 (digits and operators only)
-        except (SyntaxError, ValueError, TypeError):
-            return None
-
     for line in strip_comments(text).splitlines():
         define = DEFINE.match(line)
         if define:
-            value = evaluate(define.group(2))
+            value = literal_value(define.group(2))
             if value is not None:
                 values[define.group(1)] = value
             continue
@@ -59,7 +48,7 @@ def numbers(text):
             continue
         name, expression = enumerator.groups()
         if expression is not None:
-            value = evaluate(expression)
+            value = literal_value(expression)
         else:
             value = None if previous is None else previous + 1
         if value is not None:
@@ -80,29 +69,32 @@ def collisions(ours, theirs):
     return problems
 
 
+def duplicates(values):
+    problems = []
+    for label, pattern in CLASSES:
+        seen = {}
+        for name, value in values.items():
+            if not pattern.match(name):
+                continue
+            if value in seen:
+                problems.append(f"{name} ({label} {value:#x}) is also {seen[value]} in {HEADER}")
+            seen.setdefault(value, name)
+    return problems
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel-source", type=Path, required=True)
-    parser.add_argument("--verify", action="store_true")
-    args = parser.parse_args()
+    parser, args = parse_args(__doc__)
     source = Path(__file__).with_name(HEADER)
-    destination = args.kernel_source / DESTINATION
+    sync_header(parser, args, source, DESTINATION, "Virtio-GPU extensions header copy is stale")
     upstream = args.kernel_source / UPSTREAM
-    if not (args.kernel_source / "Makefile").is_file() or not destination.parent.is_dir():
-        parser.error("--kernel-source must name a prepared Linux source tree")
-    if args.verify:
-        if not destination.is_file() or source.read_bytes() != destination.read_bytes():
-            parser.error("Virtio-GPU memory-report header copy is stale")
-    else:
-        destination.write_bytes(source.read_bytes())
     if not upstream.is_file():
         parser.error(f"{upstream} is missing")
     ours = numbers(source.read_text())
     if not any(name.startswith("VIRTIO_GPU_F_UML_") for name in ours):
         parser.error(f"{HEADER} defines no feature bit")
-    problems = collisions(ours, numbers(upstream.read_text()))
+    problems = duplicates(ours) + collisions(ours, numbers(upstream.read_text()))
     if problems:
-        parser.error("Virtio-GPU memory-report codes collide with the kernel:\n  " + "\n  ".join(problems))
+        parser.error("Virtio-GPU extension codes collide:\n  " + "\n  ".join(problems))
 
 
 if __name__ == "__main__":

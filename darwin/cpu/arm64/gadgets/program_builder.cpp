@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "program_builder_decode.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "afp_twin.hpp"
 #include "gadget_selection.hpp"
 #include "execution_histogram.hpp"
@@ -1215,7 +1216,8 @@ BuildResult Builder::build(
 				words[emitted_start]);
 #endif
 		if (decoded == DecodeResult::terminal && !streaming &&
-		    instruction == 0xd65f'03c0U && compiled == compiled_before + 1)
+		    detail::plain_pauth_branch(instruction) == 0xd65f'03c0U &&
+		    compiled == compiled_before + 1)
 			epilogue::place(words, suffixes, window, compiled_before,
 				group_starts
 #if UML_GADGET_EXECUTION_HISTOGRAM

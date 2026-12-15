@@ -77,6 +77,7 @@
 	.equ E_SME_I8I32,	34
 	.equ E_SME_F64F64,	35
 	.equ E_SME_I16I64,	36
+	.equ E_HBC,		37
 
 	.equ AT_HWCAP,		16
 	.equ AT_HWCAP2,		26
@@ -111,6 +112,7 @@
 	.equ HWCAP2_SME_F32F32,	29
 	.equ HWCAP2_CSSC,	34
 	.equ HWCAP2_MOPS,	43
+	.equ HWCAP2_HBC,	44
 
 	/* FPCR.FIZ, AH and NEP, the FEAT_AFP controls, are bits 0, 1 and 2. */
 	.equ FPCR_AH,		1 << 1
@@ -128,6 +130,21 @@
 	svc	#0
 	mov	x0, #\code
 	b	.Lexit
+	.endm
+
+	/* BC.cond \cond, three words on, which a CMP of 5 and 7 (N set, Z, C and
+	 * V clear) either takes to the second MOV or falls through to the first.
+	 * The assembler does not name BC.cond without FEAT_HBC, so the word is
+	 * written out: 0x54000010, the displacement at bit 5 and the condition
+	 * at bit 0. */
+	.macro hbc_probe cond, taken
+	cmp	x23, x24
+	.inst	0x54000010 | (3 << 5) | \cond
+	mov	x25, #0
+	b	4f
+	mov	x25, #1
+4:	cmp	x25, #\taken
+	b.ne	.Lfail_hbc
 	.endm
 
 	/* Every element of the first slice of ZA tile 0, stored to sme_row, has
@@ -590,6 +607,44 @@ _start:
 	b.ne	.Lfail_mops
 .Lskip_mops:
 
+	tbz	x29, #HWCAP2_HBC, .Lskip_hbc
+	/* FEAT_HBC: BC.cond is B.cond, so each of the sixteen conditions
+	 * branches as the flags of 5 - 7 (N set) say; a loop closed by a BC.NE
+	 * that goes back two words runs five times and leaves its counter at
+	 * zero; and ID_AA64ISAR2_EL1.BC, the field Linux derives HWCAP2_HBC
+	 * from, reads 1. */
+	mov	x23, #5
+	mov	x24, #7
+	hbc_probe 0, 0		/* eq */
+	hbc_probe 1, 1		/* ne */
+	hbc_probe 2, 0		/* hs */
+	hbc_probe 3, 1		/* lo */
+	hbc_probe 4, 1		/* mi */
+	hbc_probe 5, 0		/* pl */
+	hbc_probe 6, 0		/* vs */
+	hbc_probe 7, 1		/* vc */
+	hbc_probe 8, 0		/* hi */
+	hbc_probe 9, 1		/* ls */
+	hbc_probe 10, 0		/* ge */
+	hbc_probe 11, 1		/* lt */
+	hbc_probe 12, 0		/* gt */
+	hbc_probe 13, 1		/* le */
+	hbc_probe 14, 1		/* al */
+	hbc_probe 15, 1		/* nv */
+	mov	x25, #5
+	mov	x26, #0
+5:	add	x26, x26, #1
+	subs	x25, x25, #1
+	.inst	0x54000011 | (((-2) & 0x7ffff) << 5)	/* bc.ne 5b */
+	cbnz	x25, .Lfail_hbc
+	cmp	x26, #5
+	b.ne	.Lfail_hbc
+	mrs	x26, s3_0_c0_c6_2	/* ID_AA64ISAR2_EL1 */
+	ubfx	x26, x26, #20, #4
+	cmp	x26, #1
+	b.ne	.Lfail_hbc
+.Lskip_hbc:
+
 	tbz	x29, #HWCAP2_AFP, .Lno_afp
 	/* FEAT_AFP: ID_AA64MMFR1_EL1.AFP, the field Linux derives HWCAP2_AFP
 	 * from, reads 1 and FPCR keeps FIZ, AH and NEP. Under NEP a scalar
@@ -856,6 +911,7 @@ _start:
 .Lfail_ecv:		fail E_ECV, msg_ecv
 .Lfail_cssc:		fail E_CSSC, msg_cssc
 .Lfail_mops:		fail E_MOPS, msg_mops
+.Lfail_hbc:		fail E_HBC, msg_hbc
 .Lfail_afp:		fail E_AFP, msg_afp
 .Lfail_rpres:		fail E_RPRES, msg_rpres
 .Lfail_sme:		fail E_SME, msg_sme
@@ -987,6 +1043,8 @@ msg_cssc:
 	.ascii "FAIL cssc       \n"
 msg_mops:
 	.ascii "FAIL mops       \n"
+msg_hbc:
+	.ascii "FAIL hbc        \n"
 msg_afp:
 	.ascii "FAIL afp        \n"
 msg_rpres:

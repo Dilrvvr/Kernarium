@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "platform/descriptor.hpp"
+
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -48,11 +50,9 @@ public:
         return systemdUnit_;
     }
 
-    /* The relay's virtio_uml.device argument, or empty without a payload.
-     * A relay serves one guest: its connection name can be taken once, so a
-     * guest that restarts is given a new relay (the old one ends with the
-     * guest it served). */
-    [[nodiscard]] std::string relayDeviceArgument();
+    /* The relay serves one attempt. An empty descriptor means no payload. */
+    [[nodiscard]] uml::platform::UniqueDescriptor takeRelayDescriptor();
+    void stopRelay() noexcept;
 
 private:
     AutomationBoot();
@@ -61,7 +61,6 @@ private:
     std::string systemdUnit_;
     std::mutex* stdoutMutex_ {};
     std::unique_ptr<ArtifactRelay> relay_;
-    bool relayTaken_ {};
 };
 
 } // namespace kernarium::harness

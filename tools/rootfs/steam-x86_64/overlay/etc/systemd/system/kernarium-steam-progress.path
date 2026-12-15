@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Watch for Steam startup milestones
+
+[Path]
+PathExists=/run/kernarium-steam-progress/steam-starting
+PathExists=/run/kernarium-steam-progress/steam-ready
+
+[Install]
+WantedBy=paths.target

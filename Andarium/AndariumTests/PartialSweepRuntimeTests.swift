@@ -68,6 +68,25 @@ struct PartialSweepRuntimeTests {
         #expect(runtime.runMark == second)
     }
 
+    @Test func aRestartInsideTheRunEndsTheWriteBackOfTheRunBefore() throws {
+        let (runtime, model, directory) = try makeRuntime()
+        defer {
+            withExtendedLifetime(model) {}
+            try? FileManager.default.removeItem(at: directory)
+        }
+        // An install of the run the guest is in asks for its write-back; the
+        // restart ends that run, and a request that was made for it no longer
+        // reaches the guest that boots next.
+        let before = runtime.operations.writeBack
+        #expect(before.run == runtime.runMark)
+        runtime.guestRestarted(.began(restart: 1))
+        #expect(before.request(reason: "install") == .staleRun)
+        let after = runtime.operations.writeBack
+        #expect(after.run == runtime.runMark)
+        #expect(after.run != before.run)
+        if case .staleRun = after.request(reason: "install") { Issue.record("the new run's request was dropped") }
+    }
+
     @Test func anImportCutOffByARestartIsSweptByTheNextBootOfTheSameRun() async throws {
         let (runtime, model, directory) = try makeRuntime()
         defer {

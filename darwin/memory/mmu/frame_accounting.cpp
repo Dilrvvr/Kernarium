@@ -494,6 +494,18 @@ void FrameAccounting::release_holder(GenerationState &state,
 		{state.accounting.alias, page});
 }
 
+bool FrameAccounting::may_hold_code(MappedBacking &backing,
+	std::uint64_t offset, std::uint64_t page) noexcept
+{
+	if (!tracks(page))
+		return true;
+	const auto *record = backing.find_frame_record(offset);
+	/* A missing record or a holder at another alias is conservative.
+	 * The mapping lock excludes registration at the address being changed. */
+	return record == nullptr ||
+		record->summary.load(std::memory_order_acquire) != 0;
+}
+
 void FrameAccounting::commit(GenerationState &state) noexcept
 {
 	state.accounting.reservation.commit();

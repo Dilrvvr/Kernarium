@@ -72,10 +72,10 @@ index f203ba928383e593dc1887f07c9d193507aab767..9d41904f55bbda6ef3767c41b62fd3d7
      COMMON_UNARY_X87_OP(XTRACT_SIG)
      COMMON_UNARY_X87_OP(BCDSTORE)
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 7e8d3de42eafe63a42c7d8d1663cfef7221e7cb4..fa4f6846f8085789ce6f35ebf7ae7a9b231f5611 100644
+index 5275d7f006fa6170c56b0342d03c70b59b7244d2..eed79364631e09902663c3fb5bde633ae3c607b9 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -3359,6 +3359,11 @@
+@@ -3388,6 +3388,11 @@
          "HasSideEffects": true,
          "JITDispatch": false
        },
@@ -112,10 +112,10 @@ index 491f1d090e6ebf5d59abf4238d12e16af692730d..f53310936de149a81190b15d25c7af71
          }
          HandleUnop(OP_F64TAN, false, OP_F80TAN);
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index c12f83da21c56932bbf3c2d688f1ac30ca0fa287..91041396df5a925b4ca6c8cd2ccb60cad6190c66 100644
+index b5c2d8394f32ae914e66cd544b078082f83ca5e0..575dbfe0b8994fe407528ee72a2da0eb63ebb2e0 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -291,6 +291,7 @@ enum FallbackHandlerIndex {
+@@ -321,6 +321,7 @@ enum FallbackHandlerIndex {
    OPINDEX_F80SIN,
    OPINDEX_F80COS,
    OPINDEX_F80SINCOS,

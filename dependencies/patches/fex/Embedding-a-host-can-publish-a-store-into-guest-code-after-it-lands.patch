@@ -37,7 +37,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 27 insertions(+), 4 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index c6e0d7bde3ae5626e669931a377b93550beeb491..ab60009bf2554263bd2ef232baf0bfbb08762e9e 100644
+index e1c48c5e1157cfe9c06d5de12e11bcbdc949e92a..48294c62c98766bd1d8152c2c3f73f31ee241cf3 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -54,6 +54,10 @@ ARMEmitter::Register Arm64JITCore::EmbedderTranslate(ARMEmitter::Register Addres
@@ -77,7 +77,7 @@ index c6e0d7bde3ae5626e669931a377b93550beeb491..ab60009bf2554263bd2ef232baf0bfbb
        LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Site->Info | Core::EMBEDDER_ACCESS_COMMIT);
        adr_OrRestart(TMP3, &Site->Done);
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index 870b4966bd518a275cf2de05c6687915a90b2d2a..b60cd56b6694e16a5fe315296f672b3a531ae51b 100644
+index d5a104140b2882552afc8dae5a56fdcbc13cd362..30daac1c099512da29f1d486590b7d4e690befdb 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -127,11 +127,14 @@ private:
@@ -98,10 +98,10 @@ index 870b4966bd518a275cf2de05c6687915a90b2d2a..b60cd56b6694e16a5fe315296f672b3a
      ARMEmitter::BackwardLabel Done;
    };
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 91041396df5a925b4ca6c8cd2ccb60cad6190c66..617b47ffbf1f948da63ff6bff9f1cdb88f64db76 100644
+index 575dbfe0b8994fe407528ee72a2da0eb63ebb2e0..c5a3f79214531f248fd400673d895f1c9fd66fa0 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -408,6 +408,12 @@ constexpr uint64_t EMBEDDER_ACCESS_GATHER = 1ULL << 13;
+@@ -438,6 +438,12 @@ constexpr uint64_t EMBEDDER_ACCESS_GATHER = 1ULL << 13;
  // A part of a wider operand, which the alignment check does not hold to its
  // own size. The backend's own; the host ignores it.
  constexpr uint64_t EMBEDDER_ACCESS_PART = 1ULL << 14;
@@ -114,7 +114,7 @@ index 91041396df5a925b4ca6c8cd2ccb60cad6190c66..617b47ffbf1f948da63ff6bff9f1cdb8
  // Bits 32 and up: the instructions a fault at this access leaves unretired
  // of those its unit charged the budget for.
  constexpr uint32_t EMBEDDER_ACCESS_UNRETIRED_SHIFT = 32;
-@@ -718,6 +724,11 @@ struct CpuStateFrame {
+@@ -758,6 +764,11 @@ struct CpuStateFrame {
      // itself: the checks pass it, and so does the guard of an access they do
      // not cover.
      uint32_t SegmentBypass {};

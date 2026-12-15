@@ -20,18 +20,18 @@ outside 64-bit mode, raises #UD in 64-bit mode only, and its ADD, OR,
 AND, SUB and XOR forms, which SecondaryALUOp did not name, run as
 0x80's do.
 ---
- FEXCore/Source/Interface/Core/Frontend.cpp    | 18 ++++++++---
- .../Interface/Core/OpcodeDispatcher.cpp       | 30 ++++++++++++++++++-
+ FEXCore/Source/Interface/Core/Frontend.cpp    | 18 ++++++++++---
+ .../Interface/Core/OpcodeDispatcher.cpp       | 25 ++++++++++++++++++-
  .../Source/Interface/Core/OpcodeDispatcher.h  |  1 +
  .../Core/X86Tables/SecondaryTables.cpp        |  2 +-
  FEXCore/include/FEXCore/Core/CoreState.h      |  5 ++++
- 5 files changed, 50 insertions(+), 6 deletions(-)
+ 5 files changed, 45 insertions(+), 6 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 824ae842de97933dabd03b573f37a2633394af51..fbf5fdd1e6d503d1cd4a740b362cc8d90858e316 100644
+index 10a2cdf477853821547aab713e126ab66341265f..6f054a181ee8535223d3837f7ed0d37ffd4288a3 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -720,6 +720,10 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
+@@ -741,6 +741,10 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
  
  #define OPD(group, prefix, Reg) (((group - FEXCore::X86Tables::TYPE_GROUP_1) << 6) | (prefix) << 3 | (Reg))
      Op = OPD(Info->Type, Info->MoreBytes, ModRM.reg);
@@ -42,7 +42,7 @@ index 824ae842de97933dabd03b573f37a2633394af51..fbf5fdd1e6d503d1cd4a740b362cc8d9
      return NormalOp(&PrimaryInstGroupOps[Op], Op);
  #undef OPD
    } else if (Info->Type >= FEXCore::X86Tables::TYPE_GROUP_6 && Info->Type <= FEXCore::X86Tables::TYPE_GROUP_P) {
-@@ -1777,10 +1781,16 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
+@@ -1809,10 +1813,16 @@ void Decoder::SetupDecodeInstructionsAtEntry(FEXCore::Core::InternalThreadState*
    MaxCondBranchBackwards = ~0ULL;
    DecodedBuffer = PoolObject.ReownOrClaimBuffer();
  
@@ -64,7 +64,7 @@ index 824ae842de97933dabd03b573f37a2633394af51..fbf5fdd1e6d503d1cd4a740b362cc8d9
    EntryPoint = PC;
    BlockInfo.EntryPoints = {PC};
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 566cd9c0725a5589762035a84014ed5eb07adbd5..1b7012d3512636513bb0d52844000bc64ffb251b 100644
+index 4a246c295e7d4617b45136b0de023e4906bbf551..33d03e3ebdce582173c73a3531e79850d71db95d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -129,6 +129,14 @@ void OpDispatchBuilder::LEAOp(OpcodeArgs) {
@@ -82,43 +82,7 @@ index 566cd9c0725a5589762035a84014ed5eb07adbd5..1b7012d3512636513bb0d52844000bc6
  void OpDispatchBuilder::RETOp(OpcodeArgs) {
    const auto GPRSize = GetGPROpSize();
  
-@@ -222,30 +230,35 @@ void OpDispatchBuilder::SecondaryALUOp(OpcodeArgs) {
-   switch (Op->OP) {
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x80), 0):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x81), 0):
-+  case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x82), 0):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x83), 0):
-     IROp = FEXCore::IR::IROps::OP_ADD;
-     AtomicIROp = FEXCore::IR::IROps::OP_ATOMICFETCHADD;
-     break;
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x80), 1):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x81), 1):
-+  case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x82), 1):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x83), 1):
-     IROp = FEXCore::IR::IROps::OP_OR;
-     AtomicIROp = FEXCore::IR::IROps::OP_ATOMICFETCHOR;
-     break;
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x80), 4):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x81), 4):
-+  case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x82), 4):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x83), 4):
-     IROp = FEXCore::IR::IROps::OP_ANDWITHFLAGS;
-     AtomicIROp = FEXCore::IR::IROps::OP_ATOMICFETCHAND;
-     break;
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x80), 5):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x81), 5):
-+  case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x82), 5):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x83), 5):
-     IROp = FEXCore::IR::IROps::OP_SUB;
-     AtomicIROp = FEXCore::IR::IROps::OP_ATOMICFETCHSUB;
-     break;
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x80), 6):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x81), 6):
-+  case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x82), 6):
-   case OPD(FEXCore::X86Tables::TYPE_GROUP_1, OpToIndex(0x83), 6):
-     IROp = FEXCore::IR::IROps::OP_XOR;
-     AtomicIROp = FEXCore::IR::IROps::OP_ATOMICFETCHXOR;
-@@ -4411,10 +4424,25 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
+@@ -4510,10 +4518,25 @@ void OpDispatchBuilder::CheckLegacySegmentWrite(Ref NewNode, uint32_t SegmentReg
  }
  
  void OpDispatchBuilder::UpdatePrefixFromSegment(Ref Segment, uint32_t SegmentReg) {
@@ -146,10 +110,10 @@ index 566cd9c0725a5589762035a84014ed5eb07adbd5..1b7012d3512636513bb0d52844000bc6
    }
    // Use BFE to extract the selector index in bits [15,3] of the segment register.
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index bc93b3c63a260e9e39c6addebbf07a4ed1535b8c..37b159f31dabe734528636c6aad61464a9fcad2b 100644
+index 4d29d27ebb093981f6e1df3a63c89c49b537e6aa..c6e4a972e043364b197a176602c1a2d83132f04d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -375,6 +375,7 @@ public:
+@@ -380,6 +380,7 @@ public:
    void ThunkOp(OpcodeArgs);
    void LEAOp(OpcodeArgs);
    void NOPOp(OpcodeArgs);
@@ -158,7 +122,7 @@ index bc93b3c63a260e9e39c6addebbf07a4ed1535b8c..37b159f31dabe734528636c6aad61464
    void IRETOp(OpcodeArgs);
    void CallbackReturnOp(OpcodeArgs);
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
-index a08c243c23fdfd09a6ea15f7fda4e8f24d266a83..96ad40743d104fab9ca06d8e8e7a0fc4df4d6890 100644
+index cd793be9e360350584e8cc13f89c1d23a7d90052..a15d794391043f32d383618ea3571250f1b4b99e 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
 @@ -26,7 +26,7 @@ enum Secondary_LUT {
@@ -171,10 +135,10 @@ index a08c243c23fdfd09a6ea15f7fda4e8f24d266a83..96ad40743d104fab9ca06d8e8e7a0fc4
    },
    {
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index ffd341b6cb4bc3ee8c00ced92676052693cf00c1..b6add6a8a8f5a66a80b1c8f5e535f208280ea7f0 100644
+index 38606ac37406e1b8cd121ef9add90b32773bd42b..7a1d17de09e3efaac665745a9db14af9d4f42be8 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -548,6 +548,11 @@ struct CpuStateFrame {
+@@ -588,6 +588,11 @@ struct CpuStateFrame {
      uint32_t CodeSizePerNode {};
      // Compiles on this thread that restarted for a larger buffer.
      uint32_t CodeBufferRestarts {};

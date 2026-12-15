@@ -64,6 +64,9 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
     var configuration: String
     /// How the person said Andarium was installed; nil when they did not say.
     var installMethod: SendFeedbackInstallMethod?
+    /// The install source the build states itself, which the line says in place of `installMethod`; nil
+    /// for a build that asks the person.
+    var installChannel: String?
     /// The hardware's machine identifier ("iPhone18,1"); the Mac's model for
     /// an iPad app on a Mac; nil or empty when it cannot be read.
     var deviceModel: String?
@@ -105,7 +108,7 @@ nonisolated struct SendFeedbackInformation: Equatable, Sendable {
     var lines: [String] {
         var lines = [
             "App: Andarium \(appVersion) (\(build)), \(configuration)",
-            SendFeedbackInstallMethod.line(for: installMethod),
+            SendFeedbackInstallMethod.line(for: installMethod, channel: installChannel),
             "Device: \(deviceText)",
             "iOS: \(systemVersion)",
             "Language: \(language)",

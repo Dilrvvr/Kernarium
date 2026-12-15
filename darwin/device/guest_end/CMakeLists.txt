@@ -8,5 +8,4 @@
 add_library(uml_device_guest_end STATIC guest_end.cpp)
 add_library(UML::DeviceGuestEnd ALIAS uml_device_guest_end)
 uml_declare_architecture_target(uml_device_guest_end device)
-target_include_directories(uml_device_guest_end PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_device_guest_end PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

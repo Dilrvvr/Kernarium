@@ -22,6 +22,7 @@ oops or filesystem error. Every `--block-size` is a round; sizes below the
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -48,17 +49,14 @@ FAILURE = re.compile(
     r"WARNING:|BUG:|Oops|Call Trace:|EXT4-fs (error|warning)|Kernel panic|"
     r"Darwin UML panic|Darwin POSIX|Kernel mode fault"
 )
-RESULT = re.compile(
-    r"^EXT4_PA_(RECLAIM|FREE|CONTENT|FSCK) (.*)$", re.MULTILINE
-)
+RESULT = re.compile(r"^EXT4_PA_(RECLAIM|FREE|CONTENT|FSCK) (.*)$", re.MULTILINE)
 
 
 def parse(output: str) -> dict[str, dict[str, int]]:
     results: dict[str, dict[str, int]] = {}
     for match in RESULT.finditer(output):
         results[match[1]] = {
-            key: int(value)
-            for key, value in (field.split("=") for field in match[2].split())
+            key: int(value) for key, value in (field.split("=") for field in match[2].split())
         }
     return results
 
@@ -69,9 +67,7 @@ def round_trip(
     engine: str,
     block_size: int,
 ) -> None:
-    probe = (
-        REPOSITORY / "tests/integration/kernel/ext4_prealloc_reclaim_probe.py"
-    ).read_bytes()
+    probe = (REPOSITORY / "tests/integration/kernel/ext4_prealloc_reclaim_probe.py").read_bytes()
     with tempfile.TemporaryDirectory(prefix="uml-ext4-prealloc-") as scratch:
         image = pathlib.Path(scratch) / "disk.img"
         with open(image, "wb") as handle:
@@ -89,9 +85,7 @@ def round_trip(
             guest.boot_to_shell(180)
             guest.check_command("mount -t tmpfs -o mode=1777 tmpfs /tmp", 20)
             mark = len(guest.output())
-            output = guest.check_command(
-                f"python3 {PROBE} /dev/ubdb {block_size}", PROBE_SECONDS
-            )
+            output = guest.check_command(f"python3 {PROBE} /dev/ubdb {block_size}", PROBE_SECONDS)
             results = parse(output)
             for name in ("RECLAIM", "FREE", "CONTENT", "FSCK"):
                 if name not in results:
@@ -132,12 +126,10 @@ def round_trip(
                 tail = guest.output()[mark:]
                 raise RuntimeError(
                     f"block size {block_size}: the guest printed "
-                    f"{failure[0]!r}:\n" + tail[max(0, failure.start() - 2000):][:8000]
+                    f"{failure[0]!r}:\n" + tail[max(0, failure.start() - 2000) :][:8000]
                 )
             if not guest.shutdown(60) or guest.return_code != 0:
-                raise RuntimeError(
-                    f"block size {block_size}: the guest did not power off cleanly"
-                )
+                raise RuntimeError(f"block size {block_size}: the guest did not power off cleanly")
             print(
                 f"block size {block_size}: {reclaim['releases']} inode "
                 f"preallocations released at reclaim time, "
@@ -151,9 +143,7 @@ def main() -> int:
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
-    parser.add_argument(
-        "--block-size", type=int, action="append", choices=(1024, 2048, 4096)
-    )
+    parser.add_argument("--block-size", type=int, action="append", choices=(1024, 2048, 4096))
     arguments = parser.parse_args()
     for block_size in arguments.block_size or (4096, 1024):
         round_trip(

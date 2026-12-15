@@ -2,9 +2,38 @@
 
 import AndariumCore
 import CoreGraphics
+import Foundation
+import GameController
 import GuestHostCore
 import Testing
 @testable import Andarium
+
+@MainActor
+struct GameControllerHardwareTests {
+    @Test func presenceNotificationsAreObservedOnlyWhileStarted() {
+        let center = NotificationCenter()
+        let hardware = GameControllerHardware(center: center)
+        let names: [Notification.Name] = [
+            .GCKeyboardDidConnect, .GCKeyboardDidDisconnect, .GCMouseDidConnect, .GCMouseDidDisconnect,
+        ]
+        var changes = 0
+        hardware.changed = { changes += 1 }
+
+        hardware.start()
+        hardware.start()
+        for name in names { center.post(name: name, object: nil) }
+        #expect(changes == names.count)
+
+        hardware.stop()
+        for name in names { center.post(name: name, object: nil) }
+        #expect(changes == names.count)
+
+        hardware.start()
+        center.post(name: .GCKeyboardDidConnect, object: nil)
+        #expect(changes == names.count + 1)
+        hardware.stop()
+    }
+}
 
 /// iOS's end of the hardware keyboard and mouse, driven by a test.
 @MainActor

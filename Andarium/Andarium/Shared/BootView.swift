@@ -37,6 +37,9 @@ struct BootView: View {
 
     @State private var stage = 0
     @State private var startedAt = Date()
+    /// The Stop question is taken away for a moment so that it is presented
+    /// again.
+    @State private var stopWithdrawn = false
 
     struct Step {
         let title: String
@@ -100,6 +103,11 @@ struct BootView: View {
                 await followRuntime(stepCount: steps.count)
                 return
             }
+            #if ANDARIUM_PREVIEW
+            // The preview's stand-in for the runtime's decision about the JIT.
+            if let gate = model.previewBootGate, await !gate(kind) { return }
+            if Task.isCancelled { return }
+            #endif
             for (index, step) in steps.enumerated() {
                 withAnimation(.snappy) { stage = index }
                 try? await Task.sleep(for: .seconds(step.seconds))
@@ -144,9 +152,11 @@ struct BootView: View {
                 ?? String(localized: "Preparing")
             steps[0] = Step(title: steps[0].title, detail: detail, seconds: 0)
         }
+        #if !NO_JIT
         if model.preparingJit {
             steps[0] = Step(title: steps[0].title, detail: JitStatusLook.preparing.title, seconds: 0)
         }
+        #endif
         // A start with root that puts the Magisk app in the guest has one more
         // step, after Startup; no other start does (`RootAppStep`).
         if model.rootAppInstalling, kind != .recovery {
@@ -221,9 +231,22 @@ struct BootView: View {
                 AppOpenBootCard(request: pending.request, dimmed: dimmed)
             }
 
+            // The JIT question takes the slow notice's place while it shows (the
+            // clock is held, so the notice does not rise over it); the notice
+            // comes back if the boot goes on and is still slow.
+            #if !NO_JIT
+            if let question = model.jitQuestion {
+                JitQuestionPanel(
+                    question: question, dimmed: dimmed,
+                    start: { model.answerJitQuestion(.withoutJit) }, stop: { model.stopJitQuestion() })
+            } else if model.slowStart.showing {
+                slowNotice(steps: steps, current: current)
+            }
+            #else
             if model.slowStart.showing {
                 slowNotice(steps: steps, current: current)
             }
+            #endif
 
             VStack(spacing: 0) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
@@ -364,14 +387,22 @@ struct BootView: View {
             .accessibilityIdentifier("boot-stop")
             // An alert, not a confirmation dialog: on iPhone and iPad that is a
             // popover that shows no Cancel.
+            // UIKit refuses it while the Send feedback sheet is going, and
+            // SwiftUI does not ask again: offered until it shows, put away
+            // by its buttons.
             .alert(
                 "Stop the virtual machine?",
-                isPresented: Binding(get: { model.confirmingStop }, set: { model.confirmingStop = $0 })
+                isPresented: Binding(get: { model.confirmingStop && !stopWithdrawn }, set: { _ in })
             ) {
                 Button("Stop", role: .destructive) { model.stopStart() }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) { model.confirmingStop = false }
             } message: {
                 Text("To start it again, close Andarium in the App Switcher and open it again.")
+            }
+            .taskFollowingActive(id: model.confirmingStop) { active in
+                guard active else { return }
+                await PresentedAlert.offer(
+                    $stopWithdrawn, while: { model.confirmingStop }, unless: { PresentedAlert.isUp })
             }
             // Cancel takes the tint: the app's teal is 2.1:1 to 2.3:1 on the
             // dark alert's glass, this one 4.1:1 to 4.7:1. After the alert,
@@ -548,7 +579,7 @@ struct BootView: View {
 /// Buttons side by side at one width: the ideal width of the widest label, so
 /// that `ViewThatFits` stacks them as soon as either needs more than half of
 /// the row, and a label that changes does not move the other.
-private struct EqualWidthRow: Layout {
+struct EqualWidthRow: Layout {
     let spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

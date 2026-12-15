@@ -31,6 +31,7 @@ as a loaded host would: the result must not change.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -78,7 +79,7 @@ LINE_HELD = re.compile(r"^CONSOLE_LINE_HELD bytes=(\d+)$", re.MULTILINE)
 
 def record(index: int) -> bytes:
     body = f"R{index:06d}:" + "abcdefghijklmnopqrstuvwxyz0123456789" * 2
-    return (body[:RECORD - 1] + "\n").encode()
+    return (body[: RECORD - 1] + "\n").encode()
 
 
 class Drain(threading.Thread):
@@ -136,10 +137,7 @@ class SocketChannel:
 
     def acknowledge(self, received: int) -> None:
         """Send one byte for each full window read so far."""
-        while (
-            self._connection is not None
-            and (self._acknowledged + 1) * HVC_WINDOW <= received
-        ):
+        while self._connection is not None and (self._acknowledged + 1) * HVC_WINDOW <= received:
             self._connection.send(ACKNOWLEDGE)
             self._acknowledged += 1
 
@@ -161,8 +159,7 @@ def parse(output: str) -> dict[str, dict[str, float]]:
     results: dict[str, dict[str, float]] = {}
     for match in RESULT.finditer(output):
         results[match[1]] = {
-            key: float(value)
-            for key, value in (field.split("=") for field in match[2].split())
+            key: float(value) for key, value in (field.split("=") for field in match[2].split())
         }
     return results
 
@@ -200,18 +197,13 @@ def await_probe(guest: Guest, done) -> str:
             raise RuntimeError("the probe ended first:\n" + output[-4000:])
         if time.monotonic() > deadline:
             raise RuntimeError(
-                f"the probe did not get there in {PROBE_SECONDS} s:\n"
-                + output[-4000:]
+                f"the probe did not get there in {PROBE_SECONDS} s:\n" + output[-4000:]
             )
         guest.wait_for_exit(0.2)
 
 
-def check(
-    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, delay: float
-) -> None:
-    probe = (
-        REPOSITORY / "tests/integration/console/console_write_memory_probe.py"
-    ).read_bytes()
+def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, delay: float) -> None:
+    probe = (REPOSITORY / "tests/integration/console/console_write_memory_probe.py").read_bytes()
     expected = b"".join(record(index) for index in range(RECORDS))
     with tempfile.TemporaryDirectory(prefix="uml-console-memory-") as private:
         console = os.path.join(private, "console.sock")
@@ -253,9 +245,7 @@ def check(
                 )
                 # The host reads ttyS1 only once the guest says the line
                 # refused it room.
-                held_output = await_probe(
-                    guest, lambda text: LINE_HELD.search(text) is not None
-                )
+                held_output = await_probe(guest, lambda text: LINE_HELD.search(text) is not None)
                 if "CONSOLE_WRITES" in held_output:
                     raise RuntimeError(
                         "the ttyS1 writer finished before the host read "
@@ -270,8 +260,7 @@ def check(
                 for name in ("WRITES", "ALLOCATIONS"):
                     if name not in results:
                         raise RuntimeError(
-                            f"the probe printed no CONSOLE_{name} line:\n"
-                            + output[-4000:]
+                            f"the probe printed no CONSOLE_{name} line:\n" + output[-4000:]
                         )
                 writes, allocations = results["WRITES"], results["ALLOCATIONS"]
                 for channel in ("hvc", "line"):
@@ -282,8 +271,7 @@ def check(
                         )
                 if allocations["lost"] != 0:
                     raise RuntimeError(
-                        f"the trace lost {int(allocations['lost'])} events:\n"
-                        + output[-4000:]
+                        f"the trace lost {int(allocations['lost'])} events:\n" + output[-4000:]
                     )
                 if allocations["hvc"] or allocations["line"]:
                     raise RuntimeError(
@@ -323,7 +311,7 @@ def check(
                 if failure is not None:
                     raise RuntimeError(
                         f"the guest printed {failure[0]!r}:\n"
-                        + tail[max(0, failure.start() - 2000):][:8000]
+                        + tail[max(0, failure.start() - 2000) :][:8000]
                     )
                 if not guest.shutdown(60) or guest.return_code != 0:
                     raise RuntimeError("the guest did not power off cleanly")

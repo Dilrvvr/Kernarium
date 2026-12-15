@@ -292,9 +292,7 @@ def shader_files(meson_text: str, variable: str, label: str) -> list[str]:
 
 
 def source_digest(base: str, inputs: dict[str, str]) -> str:
-    text = f"mesa {base}\n" + "".join(
-        f"{blob} {path}\n" for path, blob in sorted(inputs.items())
-    )
+    text = f"mesa {base}\n" + "".join(f"{blob} {path}\n" for path, blob in sorted(inputs.items()))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -383,8 +381,7 @@ class Record:
             rows.append(("source", name, "inputs", self.sources[name]))
             rows.extend(("kernel", name, kernel, "-") for kernel in self.kernels[name])
             rows.extend(
-                ("input", name, path, blob)
-                for path, blob in sorted(self.inputs[name].items())
+                ("input", name, path, blob) for path, blob in sorted(self.inputs[name].items())
             )
         lines = ["\t".join(RECORD_HEADER)] + ["\t".join(row) for row in rows]
         return RECORD_PREAMBLE + "\n".join(lines) + "\n"
@@ -433,8 +430,7 @@ def read_record(path: Path) -> Record:
 def manifest_series(root: Path) -> tuple[str, list[Path]]:
     for row in read_tsv(
         root / MANIFEST,
-        ("name", "version", "products", "repository", "commit", "source_paths",
-         "patch_series"),
+        ("name", "version", "products", "repository", "commit", "source_paths", "patch_series"),
     ):
         if row["name"] != DEPENDENCY:
             continue
@@ -587,14 +583,18 @@ def check(root: Path) -> None:
             continue
         blob = git_blob_id(diff.literal)
         if blob != diff.new_id:
-            problems.append(f"{output.path}: literal hashes to {blob}, index line says {diff.new_id}")
+            problems.append(
+                f"{output.path}: literal hashes to {blob}, index line says {diff.new_id}"
+            )
         if blob != record.blobs[name]:
             problems.append(
                 f"{output.path}: the series embeds {blob}, the record names {record.blobs[name]}"
             )
         digest = hashlib.sha256(diff.literal).hexdigest()
         if digest != record.sha256[name]:
-            problems.append(f"{output.path}: SHA-256 {digest} is not the recorded {record.sha256[name]}")
+            problems.append(
+                f"{output.path}: SHA-256 {digest} is not the recorded {record.sha256[name]}"
+            )
         for function, count in sorted(max_divisions(diff.literal, output.path).items()):
             problems.append(
                 f"{output.path}: {function} divides the 32-bit maximum by a run-time "
@@ -689,22 +689,26 @@ def build(source: Path, work: Path, output_dir: Path, toolchain: Path) -> None:
     output_dir = output_dir.resolve()
     source = source.resolve()
     environment = clean_environment()
-    run(["meson", "setup", str(work), str(source), *MESON_OPTIONS], env=environment,
-        timeout=900)
-    run(["ninja", "-C", str(work), "src/compiler/clc/mesa_clc"], env=environment,
-        timeout=3600)
+    run(["meson", "setup", str(work), str(source), *MESON_OPTIONS], env=environment, timeout=900)
+    run(["ninja", "-C", str(work), "src/compiler/clc/mesa_clc"], env=environment, timeout=3600)
     work = work.resolve()
     compiler = work / "src/compiler/clc/mesa_clc"
     prefix_maps = (f"-fmacro-prefix-map={source}/=", f"-fmacro-prefix-map={work}/=")
     for output in OUTPUTS:
-        files = shader_files((source / output.meson).read_text(), output.variable,
-                             output.meson)
+        files = shader_files((source / output.meson).read_text(), output.variable, output.meson)
         run(
-            [str(compiler), "-o", str(output_dir / f"{output.name}.spv"),
-             "--depfile", str(output_dir / f"{output.name}.d"),
-             *(f"{output.directory}/{name}" for name in files), "--",
-             *(f"-I{include}" for include in output.includes),
-             *prefix_maps, *CL_ARGUMENTS],
+            [
+                str(compiler),
+                "-o",
+                str(output_dir / f"{output.name}.spv"),
+                "--depfile",
+                str(output_dir / f"{output.name}.d"),
+                *(f"{output.directory}/{name}" for name in files),
+                "--",
+                *(f"-I{include}" for include in output.includes),
+                *prefix_maps,
+                *CL_ARGUMENTS,
+            ],
             cwd=source,
             env=environment,
             timeout=900,
@@ -725,10 +729,17 @@ def git(checkout: Path, *arguments: str) -> str:
     return run(["git", "-C", str(checkout), *arguments]).strip()
 
 
-def remote(host: str, command: str, *, stdin: object = subprocess.DEVNULL,
-           timeout: float = 600, capture: bool = True) -> str:
-    return run(["ssh", "-o", "BatchMode=yes", host, command], stdin=stdin,
-               timeout=timeout, capture=capture)
+def remote(
+    host: str,
+    command: str,
+    *,
+    stdin: object = subprocess.DEVNULL,
+    timeout: float = 600,
+    capture: bool = True,
+) -> str:
+    return run(
+        ["ssh", "-o", "BatchMode=yes", host, command], stdin=stdin, timeout=timeout, capture=capture
+    )
 
 
 def depfile_inputs(path: Path, label: str) -> list[str]:
@@ -745,30 +756,38 @@ def depfile_inputs(path: Path, label: str) -> list[str]:
     return sorted(set(inputs))
 
 
-def compile_remotely(checkout: Path, host: str, remote_root: str, keep: bool,
-                     destination: Path) -> None:
+def compile_remotely(
+    checkout: Path, host: str, remote_root: str, keep: bool, destination: Path
+) -> None:
     if git(checkout, "status", "--porcelain", "--untracked-files=no"):
         fail(f"{checkout}: the checkout has uncommitted changes")
     run_dir = remote(
         host,
         f"mkdir -p {shlex.quote(remote_root)} && "
-        f"CDPATH= cd -- {shlex.quote(remote_root)} && mktemp -d \"$PWD/run.XXXXXX\"",
+        f'CDPATH= cd -- {shlex.quote(remote_root)} && mktemp -d "$PWD/run.XXXXXX"',
     ).strip()
     if not run_dir.startswith("/"):
         fail(f"{host}: could not create a run directory")
     quoted = shlex.quote(run_dir)
     try:
-        for local, name in ((Path(__file__), "generate.py"),
-                            (DEFAULT_ROOT / TOOLCHAIN, "toolchain.tsv")):
+        for local, name in (
+            (Path(__file__), "generate.py"),
+            (DEFAULT_ROOT / TOOLCHAIN, "toolchain.tsv"),
+        ):
             with local.open("rb") as stream:
                 remote(host, f"cat > {quoted}/{name}", stdin=stream)
         archive = subprocess.Popen(
             ["git", "-C", str(checkout), "archive", "--format=tar", "HEAD"],
-            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
         )
         try:
-            remote(host, f"mkdir {quoted}/source && tar -xf - -C {quoted}/source",
-                   stdin=archive.stdout, timeout=1200)
+            remote(
+                host,
+                f"mkdir {quoted}/source && tar -xf - -C {quoted}/source",
+                stdin=archive.stdout,
+                timeout=1200,
+            )
         finally:
             archive.stdout.close()
             if archive.wait(timeout=60) != 0:
@@ -783,8 +802,11 @@ def compile_remotely(checkout: Path, host: str, remote_root: str, keep: bool,
         with tempfile.TemporaryFile() as bundle:
             result = subprocess.run(
                 ["ssh", "-o", "BatchMode=yes", host, f"tar -cf - -C {quoted}/output ."],
-                stdin=subprocess.DEVNULL, stdout=bundle, stderr=subprocess.PIPE,
-                timeout=600, check=False,
+                stdin=subprocess.DEVNULL,
+                stdout=bundle,
+                stderr=subprocess.PIPE,
+                timeout=600,
+                check=False,
             )
             if result.returncode != 0:
                 fail(f"{host}: could not fetch the outputs: {result.stderr.decode().strip()}")
@@ -802,8 +824,9 @@ def compile_remotely(checkout: Path, host: str, remote_root: str, keep: bool,
             remote(host, f"rm -rf {quoted}")
 
 
-def generate(checkout: Path, host: str, remote_root: str, keep: bool,
-             output: Path, record_path: Path) -> Record:
+def generate(
+    checkout: Path, host: str, remote_root: str, keep: bool, output: Path, record_path: Path
+) -> Record:
     checkout = checkout.resolve()
     if output.exists() and any(output.iterdir()):
         fail(f"{output}: the output directory is not empty")
@@ -812,22 +835,24 @@ def generate(checkout: Path, host: str, remote_root: str, keep: bool,
         fetched = Path(scratch)
         compile_remotely(checkout, host, remote_root, keep, fetched)
         base, _ = manifest_series(DEFAULT_ROOT)
-        record = Record(toolchain_digest(DEFAULT_ROOT / TOOLCHAIN), base,
-                        {}, {}, {}, {}, {})
+        record = Record(toolchain_digest(DEFAULT_ROOT / TOOLCHAIN), base, {}, {}, {}, {}, {})
         for item in OUTPUTS:
             blob = fetched / f"{item.name}.spv"
             if not blob.is_file():
                 fail(f"{host} produced no {blob.name}")
             data = blob.read_bytes()
-            files = shader_files(git(checkout, "show", f"HEAD:{item.meson}"),
-                                 item.variable, item.meson)
+            files = shader_files(
+                git(checkout, "show", f"HEAD:{item.meson}"), item.variable, item.meson
+            )
             kernels = kernels_in(
                 [git(checkout, "show", f"HEAD:{item.directory}/{name}") for name in files]
             )
             points = entry_points(data, blob.name)
             if sorted(points) != kernels:
-                fail(f"{blob.name}: entry points {sorted(points)} are not the KERNEL() "
-                     f"names {kernels}")
+                fail(
+                    f"{blob.name}: entry points {sorted(points)} are not the KERNEL() "
+                    f"names {kernels}"
+                )
             inputs = depfile_inputs(fetched / f"{item.name}.d", item.name)
             for required in (item.meson, *(f"{item.directory}/{n}" for n in files)):
                 if required not in inputs:
@@ -862,7 +887,9 @@ def verify(checkout: Path, host: str, remote_root: str, keep: bool) -> None:
             generated = (scratch_path / "output" / f"{item.name}.spv").read_bytes()
             committed = subprocess.run(
                 ["git", "-C", str(checkout), "show", f"HEAD:{item.path}"],
-                stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, check=True,
+                stdout=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                check=True,
             ).stdout
             if generated != committed:
                 problems.append(
@@ -872,8 +899,9 @@ def verify(checkout: Path, host: str, remote_root: str, keep: bool) -> None:
         if record_path.read_text() != (DEFAULT_ROOT / RECORD).read_text():
             problems.append(f"{RECORD} differs from the regenerated record")
         if problems:
-            fail("regeneration does not reproduce the committed SPIR-V:\n  "
-                 + "\n  ".join(problems))
+            fail(
+                "regeneration does not reproduce the committed SPIR-V:\n  " + "\n  ".join(problems)
+            )
     check(DEFAULT_ROOT)
 
 
@@ -882,20 +910,39 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("generate", "verify"):
         command = commands.add_parser(name)
-        command.add_argument("--source", type=Path, required=True,
-                             help="clean Mesa topic checkout whose HEAD is compiled")
-        command.add_argument("--host", required=True,
-                             help="SSH host running arm64 Debian with the pinned packages")
-        command.add_argument("--remote-root", default=DEFAULT_REMOTE_ROOT,
-                             help="work directory on the host, relative to its home")
-        command.add_argument("--keep-remote", action="store_true",
-                             help="keep the host's run directory for inspection")
+        command.add_argument(
+            "--source",
+            type=Path,
+            required=True,
+            help="clean Mesa topic checkout whose HEAD is compiled",
+        )
+        command.add_argument(
+            "--host", required=True, help="SSH host running arm64 Debian with the pinned packages"
+        )
+        command.add_argument(
+            "--remote-root",
+            default=DEFAULT_REMOTE_ROOT,
+            help="work directory on the host, relative to its home",
+        )
+        command.add_argument(
+            "--keep-remote",
+            action="store_true",
+            help="keep the host's run directory for inspection",
+        )
         if name == "generate":
-            command.add_argument("--output", type=Path, required=True,
-                                 help="empty directory that receives both blobs")
+            command.add_argument(
+                "--output",
+                type=Path,
+                required=True,
+                help="empty directory that receives both blobs",
+            )
     guard = commands.add_parser("check")
-    guard.add_argument("--root", type=Path, default=DEFAULT_ROOT,
-                       help="repository root holding the series and record")
+    guard.add_argument(
+        "--root",
+        type=Path,
+        default=DEFAULT_ROOT,
+        help="repository root holding the series and record",
+    )
     remote_build = commands.add_parser("build")
     for option in ("--source", "--work", "--output", "--toolchain"):
         remote_build.add_argument(option, type=Path, required=True)
@@ -906,14 +953,18 @@ def main(argv: list[str] | None = None) -> int:
         elif arguments.command == "build":
             build(arguments.source, arguments.work, arguments.output, arguments.toolchain)
         elif arguments.command == "generate":
-            record = generate(arguments.source, arguments.host, arguments.remote_root,
-                              arguments.keep_remote, arguments.output,
-                              DEFAULT_ROOT / RECORD)
+            record = generate(
+                arguments.source,
+                arguments.host,
+                arguments.remote_root,
+                arguments.keep_remote,
+                arguments.output,
+                DEFAULT_ROOT / RECORD,
+            )
             for item in OUTPUTS:
                 print(f"{item.path}\t{record.blobs[item.name]}\t{record.sha256[item.name]}")
         else:
-            verify(arguments.source, arguments.host, arguments.remote_root,
-                   arguments.keep_remote)
+            verify(arguments.source, arguments.host, arguments.remote_root, arguments.keep_remote)
     except SpirvError as error:
         print(f"generate.py: {error}", file=sys.stderr)
         return 1

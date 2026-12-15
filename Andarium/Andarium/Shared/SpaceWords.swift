@@ -15,6 +15,14 @@ enum StartSpaceWords {
     }
 }
 
+/// What Home says when Resize is asked at the largest size storage can have.
+enum StorageSizeWords {
+    /// The alert's title; the figure is the last size Resize offers.
+    static func largest(gib: Int) -> String {
+        String(localized: "\(Formats.size(gib: gib)) is the largest size")
+    }
+}
+
 /// What the screen over a guest paused for want of space says, as
 /// `SpacePause` says it in English: the figures and the stage are its, the
 /// sentences are one string each so a language can order them as it needs. A

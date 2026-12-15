@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:37:38 +0900
+Subject: [PATCH] Testing: validate reused translated units
+
+Compile the reference oracle and publication observer only for their
+separate test archives. Compare against a fresh compile at the reserved
+destination using the held proof bytes.
+---
+ FEXCore/Source/Interface/Core/CPUBackend.h | 12 +++++
+ FEXCore/Source/Interface/Core/Core.cpp     | 56 +++++++++++++++++++++-
+ FEXCore/Source/Interface/Core/Frontend.cpp | 11 +++++
+ FEXCore/Source/Interface/Core/Frontend.h   |  3 ++
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp  | 24 ++++++++++
+ 5 files changed, 105 insertions(+), 1 deletion(-)
+
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index c5fb9dc0fae449da970424b7edf8412b8a86c4d8..e469880a1eac510e82b8e3207ae05ba9e107a9e2 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -45,11 +45,23 @@ namespace CodeSerialize {
+ struct GuestToHostMap;
+ 
+ namespace CPU {
++#if FEX_TRANSLATED_CODE_REFERENCE
++  struct StoreReference {
++    CodeBuffer::CodeBufferAllocation Destination;
++    const Context::StoredCode& Expected;
++    size_t Difference {};
++    bool Equal {};
++  };
++#endif
++
+   struct StoreCompile {
+     Context::EmbedderCodeStore* Store {};
+     const Context::StoreReadRecord* Reads {};
+     const uint8_t* Page {};
+     std::span<Context::StoreSite> Sites;
++#if FEX_TRANSLATED_CODE_REFERENCE
++    StoreReference* Reference {};
++#endif
+   };
+ 
+   class CPUBackend {
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index e45e4baa0c8b5b6f54031dab8abf4806bbeb534e..282d8139458dddd976024ac998bf4cf09878e29d 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -863,6 +863,14 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+   };
+ }
+ 
++#if FEX_TRANSLATED_CODE_REFERENCE
++extern "C" bool FEXTranslatedCodeReferenceEnabled() noexcept;
++extern "C" void FEXTranslatedCodeReferenceResult(bool Equal, bool Shifted, size_t Difference) noexcept;
++#endif
++#if FEX_TRANSLATED_CODE_OBSERVER
++extern "C" void FEXTranslatedCodePublication(uint64_t Entry, uint64_t Begin, uint64_t Length, bool Placed) noexcept;
++#endif
++
+ StoreConfiguration ContextImpl::GetStoreConfiguration() const {
+   const auto Features = HostFeatures.HashForCaching();
+   return {{
+@@ -891,6 +899,38 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+   }
+ 
+   const auto GuestPage = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
++#if FEX_TRANSLATED_CODE_REFERENCE
++  if (FEXTranslatedCodeReferenceEnabled()) {
++    // Lookup proved these exact bytes in the held mapping. Compiling them in
++    // isolation keeps a concurrent write from changing the oracle's input.
++    auto& Decoder = *Thread->FrontendDecoder;
++    StoreReadRecord Snapshot;
++    for (auto Byte : Unit.Bytes) {
++      Snapshot.Observe(Byte.Offset, Byte.Value);
++    }
++    auto& Scratch = CodeStore->Scratch();
++    auto& Observed = Scratch.Reads;
++    Observed.Reset();
++    CPU::StoreReference Reference {Destination, Unit};
++    CPU::StoreCompile Compile {.Sites = Scratch.Sites, .Reference = &Reference};
++    Decoder.StoreSnapshot = &Snapshot;
++    Decoder.StoreReads = &Observed;
++    Decoder.StorePageBase = GuestPage;
++    Decoder.SetupDecodeInstructionsAtEntry(Thread, GuestRIP, 0);
++    auto Result = CompileCode(Thread, GuestRIP, 0, &Compile);
++    (void)Result;
++    Decoder.StoreSnapshot = nullptr;
++    Decoder.StoreReads = nullptr;
++    Thread->CPUBackend->ClearRelocations();
++    const bool Equal = Reference.Equal && Observed.Valid && Observed.Read == Snapshot.Read;
++    FEXTranslatedCodeReferenceResult(Equal, Unit.SourceRIP != GuestRIP, Reference.Difference);
++    if (!Equal) {
++      Decoder.ResetExecutableRangeCache();
++      Page = nullptr;
++      return 0;
++    }
++  }
++#endif
+   if (!CodeStore->ReadyToPublish()) {
+     Thread->FrontendDecoder->ResetExecutableRangeCache();
+     Page = nullptr;
+@@ -905,6 +945,9 @@ uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uin
+   auto* HostEntry = Destination.BufferAllocationOffset + Unit.EntryOffset;
+   Thread->LookupCache->AddBlockMapping(Thread, GuestRIP, std::span {&GuestPage, 1}, HostEntry);
+   CodeStore->Placed();
++#if FEX_TRANSLATED_CODE_OBSERVER
++  FEXTranslatedCodePublication(GuestRIP, GuestRIP, 0, true);
++#endif
+   return reinterpret_cast<uintptr_t>(HostEntry);
+ }
+ 
+@@ -934,7 +977,11 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+     // We could lock CodeBufferWriteMutex earlier to prevent this from happening,
+     // but this would increase lock contention. Redundant frontend runs aren't
+     // as expensive and are easily reverted.
+-    if (MaxInst != 1) {
++    if (MaxInst != 1
++#if FEX_TRANSLATED_CODE_REFERENCE
++        && !(Store && Store->Reference)
++#endif
++    ) {
+       if (auto Block = Thread->LookupCache->FindBlock(Thread, GuestRIP)) {
+         // Raced to compile, release the OpDispatcher IR.
+         Thread->OpDispatcher->DelayedDisownBuffer();
+@@ -956,6 +1003,9 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+     // The store only handles the usual embedded basic block and its
+     // complete, single-page source observation.
+     if (Store &&
++#if FEX_TRANSLATED_CODE_REFERENCE
++        !Store->Reference &&
++#endif
+         (!NeedsAddGuestCodeRanges || StartAddr != GuestRIP || Length == 0 ||
+          Thread->FrontendDecoder->GetDecodedBlockInfo()->CodePages.size() != 1)) {
+       Store = nullptr;
+@@ -1114,6 +1164,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     return reinterpret_cast<uintptr_t>(CodePtr);
+   }
+ 
++#if FEX_TRANSLATED_CODE_OBSERVER
++  FEXTranslatedCodePublication(GuestRIP, StartAddr, Length, false);
++#endif
++
+   if (DiskCacheGuestCodeKey && Hit && DiskCache.IsValidating()) {
+     DiskCache.Validate(*DiskCacheGuestCodeKey, *Hit, CompiledCode, Region);
+   }
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 526d908094dc6ae74914eff87905a0a0a9998a76..1a85867101ce8b7cb6af656b8c94dce1011ef455 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -150,6 +150,17 @@ std::optional<uint8_t> Decoder::ReadHostedCodeByte(uint64_t Address) {
+   if (StorePageDenied && Offset < Context::StorePageSize) {
+     return std::nullopt;
+   }
++#if FEX_TRANSLATED_CODE_REFERENCE
++  if (StoreSnapshot) {
++    if (Offset >= Context::StorePageSize || !StoreSnapshot->Read[Offset]) {
++      StoreReads->Valid = false;
++      return std::nullopt;
++    }
++    const auto Byte = StoreSnapshot->Values[Offset];
++    StoreReads->Observe(Offset, Byte);
++    return Byte;
++  }
++#endif
+   if (CheckRangeExecutable(Address, 1) != 1) {
+     if (StoreReads) {
+       StoreReads->Valid = false;
+diff --git a/FEXCore/Source/Interface/Core/Frontend.h b/FEXCore/Source/Interface/Core/Frontend.h
+index 2a6b2c5cb0fdc0d919ad62262cf564c4c4cc709f..cea1733c5e79ffb3475203d3ad6cc5bdaecef8d2 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -108,6 +108,9 @@ public:
+   }
+ 
+   Context::StoreReadRecord* StoreReads {};
++#if FEX_TRANSLATED_CODE_REFERENCE
++  const Context::StoreReadRecord* StoreSnapshot {};
++#endif
+   uint64_t StorePageBase {};
+   bool StorePageDenied {};
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 1cfde84ad7c24fc8d16ec0350abd582706cca82a..b7416a4d3c22a52c727954310b805fac2388831d 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -1296,6 +1296,30 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     SetBuffer(nullptr, 0);
+   }
+ 
++#if FEX_TRANSLATED_CODE_REFERENCE
++  if (Store && Store->Reference) {
++    auto& Ref = *Store->Reference;
++    const auto& Expected = Ref.Expected;
++    bool StubsValid = true;
++    for (const auto& Branch : EmbedderStubBranches) {
++      StubsValid &= PatchStoreStub(TempCodeBuffer, Ref.Destination, Branch.Offset, Branch.Target);
++    }
++    const auto EntryPoint = CodeData.EntryPoints.find(Entry);
++    Ref.Equal = StubsValid && !StoreUnsupported && EmbedderUseStubs == Expected.SharedStubs &&
++                CodeData.EntryPoints.size() == 1 && EntryPoint != CodeData.EntryPoints.end() &&
++                EntryPoint->second - CodeData.BlockBegin == Expected.EntryOffset && CodeData.Size == Expected.Code.size();
++    if (Ref.Equal) {
++      const auto Mismatch = std::mismatch(Expected.Code.begin(), Expected.Code.end(), TempCodeBuffer);
++      Ref.Equal = Mismatch.first == Expected.Code.end();
++      Ref.Difference = Mismatch.first - Expected.Code.begin();
++    }
++    TempCodeBufferAllocator.DelayedDisownBuffer();
++    this->IR = nullptr;
++    RecordStoreSites = false;
++    return {};
++  }
++#endif
++
+   // Migrate the compile output from temporary storage to the actual CodeBuffer.
+   FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
+   {

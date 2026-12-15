@@ -61,10 +61,8 @@ def flags(response: bytes, case: int) -> int:
 
 
 # Smallest normal and significand bits of half, single and double.
-FORMATS = {16: (0x0400, 11, -14), 32: (0x00800000, 24, -126),
-           64: (0x0010000000000000, 53, -1022)}
-SCALAR_FMA = {0x99, 0x9B, 0x9D, 0x9F, 0xA9, 0xAB, 0xAD, 0xAF,
-              0xB9, 0xBB, 0xBD, 0xBF}
+FORMATS = {16: (0x0400, 11, -14), 32: (0x00800000, 24, -126), 64: (0x0010000000000000, 53, -1022)}
+SCALAR_FMA = {0x99, 0x9B, 0x9D, 0x9F, 0xA9, 0xAB, 0xAD, 0xAF, 0xB9, 0xBB, 0xBD, 0xBF}
 
 
 def decode(encoding: bytes) -> dict:
@@ -100,13 +98,21 @@ def decode(encoding: bytes) -> dict:
     opcode = encoding[index]
     modrm = encoding[index + 1]
     reg, rm = (modrm >> 3) & 7, modrm & 7
-    scalar = (space == 1 and prefix in (2, 3) and
-              (0x51 <= opcode <= 0x5F or opcode == 0xC2)) or \
-        (space == 1 and opcode in (0x2E, 0x2F)) or \
-        (space == 2 and opcode in SCALAR_FMA)
+    scalar = (
+        (space == 1 and prefix in (2, 3) and (0x51 <= opcode <= 0x5F or opcode == 0xC2))
+        or (space == 1 and opcode in (0x2E, 0x2F))
+        or (space == 2 and opcode in SCALAR_FMA)
+    )
     sources = (vvvv, rm) if vex else (reg, rm)
-    return {"space": space, "opcode": opcode, "prefix": prefix, "wide": wide,
-            "scalar": scalar, "sources": sources, "immediate": encoding[-1]}
+    return {
+        "space": space,
+        "opcode": opcode,
+        "prefix": prefix,
+        "wide": wide,
+        "scalar": scalar,
+        "sources": sources,
+        "immediate": encoding[-1],
+    }
 
 
 def result_bits(name: str, decoded: dict, double: bool) -> int:
@@ -119,8 +125,10 @@ def result_bits(name: str, decoded: dict, double: bool) -> int:
 
 def lanes(data: bytes, bits: int) -> list[int]:
     width = bits // 8
-    return [int.from_bytes(data[index:index + width], "little")
-            for index in range(0, len(data), width)]
+    return [
+        int.from_bytes(data[index : index + width], "little")
+        for index in range(0, len(data), width)
+    ]
 
 
 def value(bits: int, element: int) -> fractions.Fraction:
@@ -130,17 +138,17 @@ def value(bits: int, element: int) -> fractions.Fraction:
     biased = (bits >> fraction_bits) & ((1 << exponent_bits) - 1)
     significand = bits & ((1 << fraction_bits) - 1)
     if biased == 0:
-        magnitude = fractions.Fraction(significand, 1 << fraction_bits) * \
-            fractions.Fraction(2) ** minimum
+        magnitude = (
+            fractions.Fraction(significand, 1 << fraction_bits) * fractions.Fraction(2) ** minimum
+        )
     else:
-        magnitude = fractions.Fraction((1 << fraction_bits) | significand,
-                                       1 << fraction_bits) * \
-            fractions.Fraction(2) ** (biased - (1 << (exponent_bits - 1)) + 1)
+        magnitude = fractions.Fraction(
+            (1 << fraction_bits) | significand, 1 << fraction_bits
+        ) * fractions.Fraction(2) ** (biased - (1 << (exponent_bits - 1)) + 1)
     return -magnitude if bits >> (element - 1) else magnitude
 
 
-def rounds_up_to_normal(exact: fractions.Fraction, element: int,
-                        rounding: int) -> bool:
+def rounds_up_to_normal(exact: fractions.Fraction, element: int, rounding: int) -> bool:
     """A tiny exact result that rounds, with an unbounded exponent, to the
     smallest normal: not tiny for x86, tiny for the host."""
     _smallest, precision, minimum = FORMATS[element]
@@ -172,13 +180,14 @@ def is_nan(bits: int, element: int) -> bool:
     return exponent == (1 << exponent_bits) - 1 and bits & ((1 << fraction_bits) - 1) != 0
 
 
-def candidate_bits(name: str, decoded: dict, double: bool, mxcsr: int,
-                   inputs: bytes, result: bytes, expected: int) -> int:
+def candidate_bits(
+    name: str, decoded: dict, double: bool, mxcsr: int, inputs: bytes, result: bytes, expected: int
+) -> int:
     """Bits 6 and 7 of the flags byte, from the Xeon's result."""
     element = result_bits(name, decoded, double)
     fma = decoded["space"] == 2 and 0x96 <= decoded["opcode"] <= 0xBF
     dot = decoded["space"] == 3 and decoded["opcode"] in (0x40, 0x41)
-    computed = result[:element // 8] if decoded["scalar"] else result
+    computed = result[: element // 8] if decoded["scalar"] else result
     marks = 0
     if dot:
         element = 64 if decoded["opcode"] == 0x41 else 32
@@ -191,10 +200,12 @@ def candidate_bits(name: str, decoded: dict, double: bool, mxcsr: int,
                 if not selected >> lane & 1:
                     continue
                 offset = half * 16 + lane * (element // 8)
-                a = int.from_bytes(inputs[left * 32 + offset:left * 32 + offset +
-                                          element // 8], "little")
-                b = int.from_bytes(inputs[right * 32 + offset:right * 32 + offset +
-                                          element // 8], "little")
+                a = int.from_bytes(
+                    inputs[left * 32 + offset : left * 32 + offset + element // 8], "little"
+                )
+                b = int.from_bytes(
+                    inputs[right * 32 + offset : right * 32 + offset + element // 8], "little"
+                )
                 if is_nan(a, element) or is_nan(b, element):
                     continue
                 exponent_mask = {32: 0x7F800000, 64: 0x7FF0000000000000}[element]
@@ -202,32 +213,43 @@ def candidate_bits(name: str, decoded: dict, double: bool, mxcsr: int,
                     continue
                 if mxcsr & 0x40 and (a & exponent_mask == 0 or b & exponent_mask == 0):
                     continue
-                if rounds_up_to_normal(value(a, element) * value(b, element),
-                                       element, rounding):
+                if rounds_up_to_normal(value(a, element) * value(b, element), element, rounding):
                     marks |= 0x40
-    elif decoded["space"] == 3 and decoded["opcode"] == 0x1D or fma or \
-            (decoded["space"] == 1 and decoded["opcode"] in (0x59, 0x5E, 0x5A)):
+    elif (
+        decoded["space"] == 3
+        and decoded["opcode"] == 0x1D
+        or fma
+        or (decoded["space"] == 1 and decoded["opcode"] in (0x59, 0x5E, 0x5A))
+    ):
         smallest = FORMATS[element][0]
-        if any(lane & ~(1 << (element - 1)) == smallest
-               for lane in lanes(computed, element)):
+        if any(lane & ~(1 << (element - 1)) == smallest for lane in lanes(computed, element)):
             marks |= 0x40
-    if fma and not expected & 1 and any(is_nan(lane, element)
-                                        for lane in lanes(computed, element)):
+    if fma and not expected & 1 and any(is_nan(lane, element) for lane in lanes(computed, element)):
         marks |= 0x80
     return marks
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--xe2", required=True, type=pathlib.Path,
-                        help="directory with req-, nat- and names- files")
-    parser.add_argument("--raw", required=True, action="append", type=pathlib.Path,
-                        help="directory with one engine's raw responses, "
-                        "PREFIX-SET.bin; give one per engine")
-    parser.add_argument("--raw-prefix", required=True, action="append",
-                        help="file prefix inside the matching --raw directory")
-    parser.add_argument("--all", action="store_true",
-                        help="keep every case, for a run of the whole sets")
+    parser.add_argument(
+        "--xe2", required=True, type=pathlib.Path, help="directory with req-, nat- and names- files"
+    )
+    parser.add_argument(
+        "--raw",
+        required=True,
+        action="append",
+        type=pathlib.Path,
+        help="directory with one engine's raw responses, PREFIX-SET.bin; give one per engine",
+    )
+    parser.add_argument(
+        "--raw-prefix",
+        required=True,
+        action="append",
+        help="file prefix inside the matching --raw directory",
+    )
+    parser.add_argument(
+        "--all", action="store_true", help="keep every case, for a run of the whole sets"
+    )
     parser.add_argument("--output", required=True, type=pathlib.Path)
     parser.add_argument("--provenance", required=True, type=pathlib.Path)
     arguments = parser.parse_args()
@@ -245,10 +267,15 @@ def main() -> int:
         names_path = arguments.xe2 / f"names-{name_set}.tsv"
         request = request_path.read_bytes()
         native = native_path.read_bytes()
-        raw = [(directory / f"{prefix}-{name_set}.bin").read_bytes()
-               for directory, prefix in zip(arguments.raw, arguments.raw_prefix)]
-        for path, data in ((request_path, request), (native_path, native),
-                           (names_path, names_path.read_bytes())):
+        raw = [
+            (directory / f"{prefix}-{name_set}.bin").read_bytes()
+            for directory, prefix in zip(arguments.raw, arguments.raw_prefix)
+        ]
+        for path, data in (
+            (request_path, request),
+            (native_path, native),
+            (names_path, names_path.read_bytes()),
+        ):
             hashes[path.name] = hashlib.sha256(data).hexdigest()
         rows = [line.split("\t") for line in names_path.read_text().splitlines()]
         magic, programs = struct.unpack_from("<II", request, 0)
@@ -259,7 +286,7 @@ def main() -> int:
         for row in rows:
             name, _shape, double, daz, ftz, _rounding, count = row
             length = request[offset]
-            encoding = request[offset + 1:offset + 1 + length]
+            encoding = request[offset + 1 : offset + 1 + length]
             mxcsr, program_cases = struct.unpack_from("<II", request, offset + 16)
             offset += 24
             if program_cases != int(count) or mxcsr > 0xFFFF:
@@ -269,40 +296,54 @@ def main() -> int:
             if key not in instructions:
                 instructions[key] = len(instruction_rows)
                 instruction_rows.append(
-                    bytes([len(name)]) + name.encode() + bytes([length]) +
-                    encoding + bytes([kept]))
+                    bytes([len(name)]) + name.encode() + bytes([length]) + encoding + bytes([kept])
+                )
             decoded = decode(encoding)
             for _ in range(program_cases):
                 expected = flags(native, case)
                 group = (name, daz, ftz, expected) + tuple(flags(r, case) for r in raw)
                 if arguments.all or group not in seen:
                     seen.add(group)
-                    data = request[offset:offset + CASE_INPUT]
-                    result = native[case * RESPONSE:case * RESPONSE + 32]
-                    marks = candidate_bits(name, decoded, double == "1", mxcsr,
-                                           data, result[:kept], expected)
-                    inputs = b"".join(data[register * 32:register * 32 + kept]
-                                      for register in range(3))
-                    cases.append(struct.pack("<HHB", instructions[key], mxcsr,
-                                             expected | marks) + inputs)
+                    data = request[offset : offset + CASE_INPUT]
+                    result = native[case * RESPONSE : case * RESPONSE + 32]
+                    marks = candidate_bits(
+                        name, decoded, double == "1", mxcsr, data, result[:kept], expected
+                    )
+                    inputs = b"".join(
+                        data[register * 32 : register * 32 + kept] for register in range(3)
+                    )
+                    cases.append(
+                        struct.pack("<HHB", instructions[key], mxcsr, expected | marks) + inputs
+                    )
                 offset += CASE_INPUT
                 case += 1
         if offset != len(request) or case * RESPONSE != len(native):
             raise SystemExit(f"{request_path}: sizes disagree with the responses")
     if len(instruction_rows) > 0xFFFF:
         raise SystemExit("too many instructions for a 16-bit index")
-    output = (OUTPUT_MAGIC + struct.pack("<I", len(instruction_rows)) +
-              b"".join(instruction_rows) + struct.pack("<I", len(cases)) +
-              b"".join(cases))
+    output = (
+        OUTPUT_MAGIC
+        + struct.pack("<I", len(instruction_rows))
+        + b"".join(instruction_rows)
+        + struct.pack("<I", len(cases))
+        + b"".join(cases)
+    )
     arguments.output.write_bytes(output)
-    arguments.provenance.write_text(json.dumps({
-        "cases": len(cases),
-        "instructions": len(instruction_rows),
-        "native_oracle": {"cpuid_signature": "0x000c06f2", "vendor": "GenuineIntel"},
-        "inputs": hashes,
-        "selection": [f"{prefix}-SET.bin" for prefix in arguments.raw_prefix],
-        "subset_sha256": hashlib.sha256(output).hexdigest(),
-    }, indent=2, sort_keys=True) + "\n")
+    arguments.provenance.write_text(
+        json.dumps(
+            {
+                "cases": len(cases),
+                "instructions": len(instruction_rows),
+                "native_oracle": {"cpuid_signature": "0x000c06f2", "vendor": "GenuineIntel"},
+                "inputs": hashes,
+                "selection": [f"{prefix}-SET.bin" for prefix in arguments.raw_prefix],
+                "subset_sha256": hashlib.sha256(output).hexdigest(),
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
     return 0
 
 

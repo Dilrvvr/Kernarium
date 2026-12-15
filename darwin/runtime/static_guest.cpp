@@ -10,6 +10,7 @@
 #include "runtime/x86_jit_runtime.hpp"
 #endif
 #include "platform/apple/host_features.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine.hpp"
@@ -102,6 +103,10 @@ static_assert(DARWIN_UML_GUEST_SME_STATE_SIZE(16) == arm64::sme_storage_size(16)
 static_assert(DARWIN_UML_GUEST_SME_STATE_SIZE(64) == arm64::sme_storage_size(64));
 static_assert(DARWIN_UML_GUEST_SME_STATE_SIZE(256) ==
 	      arm64::sme_storage_size(256));
+static_assert(offsetof(darwin_uml_guest_fp_registers, vectors) == 0);
+static_assert(DARWIN_UML_ABI_GUEST_REGISTERS_SIZE -
+	      DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET ==
+	      UML_ARM64_PACGA_KEY_BEFORE_VECTORS);
 
 /* The FPCR fields a restored context may set: those of an MSR FPCR on this
  * host, decided once from the host the engines translate for. */

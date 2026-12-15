@@ -9,7 +9,6 @@
 #endif
 
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <thread>
@@ -21,11 +20,9 @@ namespace {
  * sequence-stamped copy beside it, because every vCPU carrier is such a thread
  * and resolves its route on every software-TLB miss: a process-wide mutex
  * there is contended in proportion to the vCPU count. A reader copies values
- * and never follows `sole_fallback`, so a scope may end while it reads. */
+ * without following a scope pointer, so a scope may end while it reads. */
 struct RouteRegistry final {
 	std::mutex mutex;
-	std::size_t active_count{};
-	ActiveRouteScope *sole_fallback{};
 	std::atomic<std::uint64_t> sequence{};
 	std::atomic<void *> published_runtime{};
 	std::atomic<void *> published_network{};
@@ -96,44 +93,23 @@ public:
 	RoutePublication(const RoutePublication &) = delete;
 	RoutePublication &operator=(const RoutePublication &) = delete;
 
-	static void publish(const Route &fallback, bool has_fallback) noexcept
+	static void publish(const Route &route) noexcept
 	{
 		route_registry->published_runtime.store(
-			has_fallback ? fallback.runtime : nullptr,
-			std::memory_order_relaxed);
+			route.runtime, std::memory_order_relaxed);
 		route_registry->published_network.store(
-			has_fallback ? fallback.network : nullptr,
-			std::memory_order_relaxed);
+			route.network, std::memory_order_relaxed);
 	}
 };
 
 } // namespace
 
 ActiveRouteScope::ActiveRouteScope(void *runtime, void *network) noexcept
-	: ActiveRouteScope{runtime, network, DeferredPublication{}}
-{
-	commit();
-}
-
-ActiveRouteScope::ActiveRouteScope(void *runtime, void *network,
-	DeferredPublication) noexcept
 	: route_{runtime, network}
 {
-}
-
-void ActiveRouteScope::commit() noexcept
-{
-	if (committed_)
-		return;
 	std::lock_guard lock{route_registry->mutex};
 	RoutePublication publication;
-	previous_thread_ = thread_route;
-	route_registry->sole_fallback =
-		route_registry->active_count == 0 ? this : nullptr;
-	++route_registry->active_count;
-	RoutePublication::publish(
-		route_, route_registry->sole_fallback != nullptr);
-	committed_ = true;
+	RoutePublication::publish(route_);
 	thread_route = this;
 #if UML_RUN_ROUTING_TESTING
 	pause_transaction(testing::TransactionBoundary::commit);
@@ -142,20 +118,15 @@ void ActiveRouteScope::commit() noexcept
 
 ActiveRouteScope::~ActiveRouteScope()
 {
-	if (committed_) {
+	{
 		std::lock_guard lock{route_registry->mutex};
 		RoutePublication publication;
-		if (route_registry->sole_fallback == this)
-			route_registry->sole_fallback = nullptr;
-		--route_registry->active_count;
-		RoutePublication::publish({},
-			route_registry->sole_fallback != nullptr);
+		RoutePublication::publish({});
 #if UML_RUN_ROUTING_TESTING
 		pause_transaction(testing::TransactionBoundary::retirement);
 #endif
 	}
-	if (committed_)
-		thread_route = previous_thread_;
+	thread_route = nullptr;
 }
 
 Route current_route() noexcept

@@ -1,34 +1,50 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 04:14:50 +0900
+Date: Thu, 3 Dec 2026 21:17:30 +0900
 Subject: [PATCH] kosmickrisp: implement device address commands
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
+Keep upstream barrier and placed-map cleanup, validate address copies in
+the serial compute path, and preserve the timestamp and occlusion result
+layout.
+
+Keep upstream barrier and placed-map cleanup, validate address copies in
+the serial compute path, and preserve the timestamp and occlusion result
+layout.
+
+Keep a single fill and update implementation with the topic’s Metal-
+address validation.
+Use the bound Metal buffer view for core fills and updates while
+validating address commands separately.
 ---
  src/kosmickrisp/bridge/mtl_encoder.h          |   3 +
- src/kosmickrisp/bridge/mtl_encoder.m          |  11 ++
+ src/kosmickrisp/bridge/mtl_encoder.m          |  11 +
  src/kosmickrisp/bridge/stubs/mtl_encoder.c    |   6 +
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  13 ++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  21 ++
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   5 +
- src/kosmickrisp/vulkan/kk_cmd_copy.c          | 168 ++++++++++++++++++
+ src/kosmickrisp/vulkan/kk_cmd_copy.c          | 225 ++++++++++++++++++
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |  32 ---
  src/kosmickrisp/vulkan/kk_device.c            |   6 +
- src/kosmickrisp/vulkan/kk_device.h            |  11 ++
+ src/kosmickrisp/vulkan/kk_device.h            |  11 +
  src/kosmickrisp/vulkan/kk_device_address.h    |  28 +++
- src/kosmickrisp/vulkan/kk_device_memory.c     |  35 ++++
- src/kosmickrisp/vulkan/kk_device_memory.h     |  11 ++
+ src/kosmickrisp/vulkan/kk_device_memory.c     |  35 +++
+ src/kosmickrisp/vulkan/kk_device_memory.h     |  11 +
  src/kosmickrisp/vulkan/kk_event.c             |  10 +-
  src/kosmickrisp/vulkan/kk_physical_device.c   |   4 +
- src/kosmickrisp/vulkan/kk_query_pool.c        |  53 ++++--
- src/kosmickrisp/vulkan/meson.build            |  12 ++
- .../vulkan/tests/test_device_address.c        |  48 +++++
- 16 files changed, 412 insertions(+), 12 deletions(-)
+ src/kosmickrisp/vulkan/kk_query_pool.c        |  52 +++-
+ src/kosmickrisp/vulkan/meson.build            |  12 +
+ .../vulkan/tests/test_device_address.c        |  48 ++++
+ 17 files changed, 477 insertions(+), 43 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_device_address.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_device_address.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
-index 23efebf7f99149c004363fa56a346c0208dc54d7..1d6ea7188b6c46cef7310f9d7fb5cae64da035f3 100644
+index 65f2018caba0a52c7fd0a2b7f824ce237d78d340..538748bdf4c1123b4385920a73c5aae87fbba217 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.h
 +++ b/src/kosmickrisp/bridge/mtl_encoder.h
-@@ -38,6 +38,9 @@ void mtl_copy_from_buffer_to_buffer(mtl_compute_encoder *encoder,
+@@ -46,6 +46,9 @@ void mtl_copy_from_buffer_to_buffer(mtl_compute_encoder *encoder,
                                      mtl_buffer *dst_buf, size_t dst_offset,
                                      size_t size);
  
@@ -39,10 +55,10 @@ index 23efebf7f99149c004363fa56a346c0208dc54d7..1d6ea7188b6c46cef7310f9d7fb5cae6
                                       struct mtl_buffer_image_copy *data);
  
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
-index a8c7e74e3e0ea7d177234602999463b4c3bf4ca9..5e0c19fd3e24007b00c24c725a5c6c40ab125796 100644
+index b356b5237e91af13f8ca5a7264193cbad54e3f97..a546dd041ce2ad6b1bd89ddb8341b23a21cd05ac 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.m
 +++ b/src/kosmickrisp/bridge/mtl_encoder.m
-@@ -104,6 +104,17 @@
+@@ -140,6 +140,17 @@
     }
  }
  
@@ -61,10 +77,10 @@ index a8c7e74e3e0ea7d177234602999463b4c3bf4ca9..5e0c19fd3e24007b00c24c725a5c6c40
  mtl_copy_from_buffer_to_texture(mtl_compute_encoder *encoder,
                                  struct mtl_buffer_image_copy *data)
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_encoder.c b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
-index b984fd54f57b0ff0600ff7bcac27fa852e23932c..108d2e6be4ab0f19d844048a581393be16f2891a 100644
+index 38995b506bcc308f98cd5eaa012267b767e4ebde..418f6d4bb45c5887593b8e0058ec8afc0947b4a6 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_encoder.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
-@@ -57,6 +57,12 @@ mtl_copy_from_buffer_to_buffer(mtl_compute_encoder *encoder,
+@@ -77,6 +77,12 @@ mtl_copy_from_buffer_to_buffer(mtl_compute_encoder *encoder,
  {
  }
  
@@ -78,7 +94,7 @@ index b984fd54f57b0ff0600ff7bcac27fa852e23932c..108d2e6be4ab0f19d844048a581393be
  mtl_copy_from_buffer_to_texture(mtl_compute_encoder *encoder,
                                  struct mtl_buffer_image_copy *data)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index a626735fb73a470bab751333b79b6c870fe90046..6d407cee3ecb011f1ab2f9cd731a8a4437e6336a 100644
+index 22f4bf7f3f15880512ee85912f9c3638ce2993a2..18bd74eb6bc25b5139f2d7fa32d268893956e2fd 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -10,6 +10,7 @@
@@ -87,10 +103,25 @@ index a626735fb73a470bab751333b79b6c870fe90046..6d407cee3ecb011f1ab2f9cd731a8a44
  #include "kk_descriptor_set_layout.h"
 +#include "kk_device_memory.h"
  #include "kk_entrypoints.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
+@@ -440,6 +441,14 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+       src |= dep->pImageMemoryBarriers[i].srcAccessMask;
+       dst |= dep->pImageMemoryBarriers[i].dstAccessMask;
+    }
++   const VkMemoryRangeBarriersInfoKHR *ranges =
++      vk_find_struct_const(dep->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
++   if (ranges != NULL) {
++      for (uint32_t i = 0; i < ranges->memoryRangeBarrierCount; i++) {
++         src |= ranges->pMemoryRangeBarriers[i].srcAccessMask;
++         dst |= ranges->pMemoryRangeBarriers[i].dstAccessMask;
++      }
++   }
  
- #include "kosmickrisp/bridge/mtl_bridge.h"
-@@ -454,6 +455,18 @@ kk_cmd_bind_root_to_argument_table(struct kk_cmd_buffer *cmd, uint64_t addr)
-    cmd->state.root_addr = addr;
+    if (src & any_write_access)
+       render->write_available = true;
+@@ -455,6 +464,18 @@ kk_barrier_requires_encoder_split(struct kk_cmd_buffer *cmd,
+           (dst & VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT);
  }
  
 +bool
@@ -109,10 +140,10 @@ index a626735fb73a470bab751333b79b6c870fe90046..6d407cee3ecb011f1ab2f9cd731a8a44
  kk_CmdPipelineBarrier2(VkCommandBuffer commandBuffer,
                         const VkDependencyInfo *pDependencyInfo)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index f9879e5770e21b5d6837e650b7b744fd77fd0768..fcef60698ec9162be7f09be7ae3982127c30e11b 100644
+index acdbe66b894556df7338fa3a7402db471f359e4a..28356188a568436d242c2fd8e8eebbae21d8a1f1 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -27,6 +27,7 @@
+@@ -26,6 +26,7 @@
  #include <stdio.h>
  
  struct kk_query_pool;
@@ -120,7 +151,7 @@ index f9879e5770e21b5d6837e650b7b744fd77fd0768..fcef60698ec9162be7f09be7ae398212
  
  struct kk_root_descriptor_table {
     uint64_t addr;
-@@ -395,6 +396,10 @@ struct kk_ptr kk_pool_alloc(struct kk_cmd_buffer *cmd, uint32_t size,
+@@ -382,6 +383,10 @@ struct kk_ptr kk_pool_alloc(struct kk_cmd_buffer *cmd, uint32_t size,
  struct kk_ptr kk_pool_upload(struct kk_cmd_buffer *cmd, const void *data,
                               uint32_t size, uint32_t alignment);
  
@@ -132,7 +163,7 @@ index f9879e5770e21b5d6837e650b7b744fd77fd0768..fcef60698ec9162be7f09be7ae398212
                                     VkPipelineBindPoint bind_point);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362fd91857f 100644
+index 67bb33ffbd3dc0e64541cbdbe8f4740680862207..2e04d1f086c1de714b9c74f076aea4dcd1d4e32f 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -10,6 +10,7 @@
@@ -155,7 +186,7 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
 +      return;
 +
 +   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
-+   mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
 +
 +   for (uint32_t i = 0; i < pCopyMemoryInfo->regionCount; i++) {
 +      const VkDeviceMemoryCopyKHR *region = &pCopyMemoryInfo->pRegions[i];
@@ -177,7 +208,7 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
  struct kk_buffer_image_copy_info {
     struct mtl_buffer_image_copy mtl_data;
     size_t buffer_slice_size_B;
-@@ -145,6 +173,146 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+@@ -143,6 +171,203 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
     }
  }
  
@@ -207,7 +238,7 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
 +
 +   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
 +   VK_FROM_HANDLE(kk_image, image, pCopyMemoryInfo->image);
-+   mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
 +
 +   for (uint32_t r = 0; r < pCopyMemoryInfo->regionCount; r++) {
 +      const VkDeviceMemoryImageCopyKHR *region =
@@ -256,6 +287,95 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
 +   kk_cmd_copy_memory_image(commandBuffer, pCopyMemoryInfo, false);
 +}
 +
++static void
++kk_cmd_update_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
++                     VkDeviceSize size, const void *data)
++{
++   assert(size <= UINT32_MAX);
++   struct kk_ptr src =
++      kk_pool_upload(cmd, data, size, sizeof(uint32_t));
++   if (!src.gpu)
++      return;
++
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset, dst.buffer,
++                                  dst.offset, size);
++}
++
++static void
++kk_cmd_fill_buffer(struct kk_cmd_buffer *cmd, struct kk_device_address dst,
++                   VkDeviceSize size, uint32_t data)
++{
++   mtl_compute_encoder *encoder = cs_get_compute(cmd);
++   const uint8_t byte = data;
++   if (data == byte * 0x01010101u) {
++      mtl_fill_buffer(encoder, dst.buffer, dst.offset, size, byte);
++      return;
++   }
++
++   struct kk_ptr pattern =
++      kk_pool_upload(cmd, &data, sizeof(data), sizeof(data));
++   if (!pattern.gpu)
++      return;
++
++   mtl_copy_from_buffer_to_buffer(encoder, pattern.buffer, pattern.offset,
++                                  dst.buffer, dst.offset, sizeof(data));
++
++   VkDeviceSize filled = sizeof(data);
++   while (filled < size) {
++      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_BLIT,
++                                       MTL_STAGE_BLIT);
++      const VkDeviceSize copy_size = MIN2(filled, size - filled);
++      mtl_copy_from_buffer_to_buffer(encoder, dst.buffer, dst.offset,
++                                     dst.buffer, dst.offset + filled,
++                                     copy_size);
++      filled += copy_size;
++   }
++}
++
++/* Use the Metal buffer view for buffer commands. It can have a different GPU
++ * address from the allocation's backing buffer, especially under validation.
++ */
++static bool
++kk_cmd_bound_buffer_address(struct kk_cmd_buffer *cmd,
++                            const struct kk_buffer *buffer, VkDeviceSize offset,
++                            struct kk_device_address *address)
++{
++   if (!buffer->metal.handle) {
++      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
++      return false;
++   }
++   *address = (struct kk_device_address){
++      .buffer = buffer->metal.handle,
++      .offset = kk_buffer_mtl_offset(buffer, offset),
++   };
++   return true;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdUpdateBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
++                   VkDeviceSize dstOffset, VkDeviceSize dataSize,
++                   const void *pData)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
++   struct kk_device_address address;
++   if (dataSize && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
++      kk_cmd_update_buffer(cmd, address, dataSize, pData);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++kk_CmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
++                 VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data)
++{
++   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
++   VK_FROM_HANDLE(kk_buffer, dst, dstBuffer);
++   const VkDeviceSize bytes = vk_buffer_range(&dst->vk, dstOffset, size) & ~3ull;
++   struct kk_device_address address;
++   if (bytes && kk_cmd_bound_buffer_address(cmd, dst, dstOffset, &address))
++      kk_cmd_fill_buffer(cmd, address, bytes, data);
++}
++
 +VKAPI_ATTR void VKAPI_CALL
 +kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
 +                      const VkDeviceAddressRangeKHR *pDstRange,
@@ -270,15 +390,7 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
 +   if (!kk_cmd_resolve_address(cmd, *pDstRange, &dst))
 +      return;
 +
-+   assert(dataSize <= UINT32_MAX);
-+   struct kk_ptr src =
-+      kk_pool_upload(cmd, pData, dataSize, sizeof(uint32_t));
-+   if (!src.gpu)
-+      return;
-+
-+   mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
-+   mtl_copy_from_buffer_to_buffer(encoder, src.buffer, src.offset, dst.buffer,
-+                                  dst.offset, dataSize);
++   kk_cmd_update_buffer(cmd, dst, dataSize, pData);
 +}
 +
 +VKAPI_ATTR void VKAPI_CALL
@@ -294,41 +406,60 @@ index a5fcf3768d00cbc93e1896f002379687519a52e1..8636a37742d03b93db2000f29bd4c362
 +   if (!kk_cmd_resolve_address(cmd, *pDstRange, &dst))
 +      return;
 +
-+   mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
-+   const uint8_t byte = data;
-+   if (data == byte * 0x01010101u) {
-+      mtl_fill_buffer(encoder, dst.buffer, dst.offset, pDstRange->size, byte);
-+      return;
-+   }
-+
-+   struct kk_ptr pattern =
-+      kk_pool_upload(cmd, &data, sizeof(data), sizeof(data));
-+   if (!pattern.gpu)
-+      return;
-+
-+   mtl_copy_from_buffer_to_buffer(encoder, pattern.buffer, pattern.offset,
-+                                  dst.buffer, dst.offset, sizeof(data));
-+
-+   VkDeviceSize filled = sizeof(data);
-+   while (filled < pDstRange->size) {
-+      mtl_barrier_after_encoder_stages(encoder, MTL_STAGE_BLIT,
-+                                       MTL_STAGE_BLIT);
-+      const VkDeviceSize copy_size = MIN2(filled, pDstRange->size - filled);
-+      mtl_copy_from_buffer_to_buffer(encoder, dst.buffer, dst.offset,
-+                                     dst.buffer, dst.offset + filled,
-+                                     copy_size);
-+      filled += copy_size;
-+   }
++   kk_cmd_fill_buffer(cmd, dst, pDstRange->size, data);
 +}
 +
  /* Copies images by doing a texture->buffer->texture transfer. Returns the new
   * buffer offset for subsequent copies. */
  static size_t
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+index 9163df5643a787b549b1c39c145184b40300ca3c..7b19681687c3fcc54614ea079260959a0834d576 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
+@@ -200,38 +200,6 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+    memcpy(desc->root.push, save->push, sizeof(save->push));
+ }
+ 
+-VKAPI_ATTR void VKAPI_CALL
+-kk_CmdFillMemoryKHR(VkCommandBuffer commandBuffer,
+-                    const VkDeviceAddressRangeKHR *dstRange,
+-                    VkAddressCommandFlagsKHR dstFlags, uint32_t data)
+-{
+-   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+-
+-   struct kk_meta_save save;
+-   kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_COMPUTE,
+-                 "meta:vkCmdFillMemoryKHR");
+-   vk_meta_fill_memory(&cmd->vk, &dev->meta, dstRange, dstFlags, data);
+-   kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_COMPUTE);
+-}
+-
+-VKAPI_ATTR void VKAPI_CALL
+-kk_CmdUpdateMemoryKHR(VkCommandBuffer commandBuffer,
+-                      const VkDeviceAddressRangeKHR *pDstRange,
+-                      VkAddressCommandFlagsKHR dstFlags, VkDeviceSize dataSize,
+-                      const void *pData)
+-{
+-   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+-
+-   struct kk_meta_save save;
+-   kk_meta_begin(cmd, &save, VK_PIPELINE_BIND_POINT_COMPUTE,
+-                 "meta:vkCmdUpdateMemoryKHR");
+-   vk_meta_update_memory(&cmd->vk, &dev->meta, pDstRange, dstFlags, dataSize,
+-                         pData);
+-   kk_meta_end(cmd, &save, VK_PIPELINE_BIND_POINT_COMPUTE);
+-}
+-
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdBlitImage2(VkCommandBuffer commandBuffer,
+                  const VkBlitImageInfo2 *pBlitImageInfo)
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index a7e752317e629beb401313bcb3b24122c00be89b..09c0985e13c5487b23c21aaa218f82fc1c8d6ad3 100644
+index f706820dc3790cb21c8e61a7713b702bc42f82e5..39363a396692cfdb10b08420699e0bfa5ce077e8 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -321,6 +321,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -310,6 +310,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
     if (dev->residency_set.handle == NULL)
        goto fail_linked_pipeline_cache;
  
@@ -338,7 +469,7 @@ index a7e752317e629beb401313bcb3b24122c00be89b..09c0985e13c5487b23c21aaa218f82fc
     if (pCreateInfo->queueCreateInfoCount > 0) {
        result =
           kk_queue_init(dev, &dev->queue, &pCreateInfo->pQueueCreateInfos[0], 0);
-@@ -362,6 +365,7 @@ fail_mem_cache:
+@@ -357,6 +360,7 @@ fail_mem_cache:
        dev->has_queue = false;
     }
  fail_vab_memory:
@@ -346,7 +477,7 @@ index a7e752317e629beb401313bcb3b24122c00be89b..09c0985e13c5487b23c21aaa218f82fc
     mtl_release(dev->residency_set.handle);
     simple_mtx_destroy(&dev->residency_set.mutex);
  fail_linked_pipeline_cache:
-@@ -405,6 +409,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+@@ -401,6 +405,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     }
  
     /* Release the residency set last once all BOs are released. */
@@ -356,7 +487,7 @@ index a7e752317e629beb401313bcb3b24122c00be89b..09c0985e13c5487b23c21aaa218f82fc
     simple_mtx_destroy(&dev->residency_set.mutex);
  
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index d00c2a4d39777eabfbe2d846c47078661261c5a4..053e458d3c356ef7a05c922885580600a1f1f228 100644
+index 1cc5ecb68b1cebcb9258676783ddea7a1061f2a6..5028e481015a582a9bfc623bb8ba7c62c8840715 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -19,6 +19,7 @@
@@ -379,7 +510,7 @@ index d00c2a4d39777eabfbe2d846c47078661261c5a4..053e458d3c356ef7a05c922885580600
  struct mtl_sampler_packed {
     enum mtl_sampler_address_mode mode_u;
     enum mtl_sampler_address_mode mode_v;
-@@ -92,6 +98,11 @@ struct kk_device {
+@@ -93,6 +99,11 @@ struct kk_device {
      * recording as required by Metal. */
     struct kk_residency_set residency_set;
  
@@ -426,7 +557,7 @@ index 0000000000000000000000000000000000000000..e5c4fc12b96525c2d58f8d6daeda9e8e
 +
 +#endif /* KK_DEVICE_ADDRESS_H */
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index 0e11cc2479bc913a8d1fe5e108c65e5871bbf510..a52d77379217813115cd017439af5e2f0f5c1544 100644
+index e658bd7d39cbf0002c5da215a87f361335f576a6..f732d8f9282c5cba7331c0bc73c698ce0bf64434 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -147,6 +147,10 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
@@ -440,7 +571,7 @@ index 0e11cc2479bc913a8d1fe5e108c65e5871bbf510..a52d77379217813115cd017439af5e2f
     *pMem = kk_device_memory_to_handle(mem);
  
     return VK_SUCCESS;
-@@ -166,11 +170,42 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+@@ -166,6 +170,10 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
     if (!mem)
        return;
  
@@ -448,8 +579,10 @@ index 0e11cc2479bc913a8d1fe5e108c65e5871bbf510..a52d77379217813115cd017439af5e2f
 +   list_del(&mem->address_space_link);
 +   simple_mtx_unlock(&dev->address_space.mutex);
 +
-    kk_destroy_bo(dev, mem->bo);
- 
+    /* According to spec, memory is implicitly unmapped upon free */
+    if (mem->map)
+       kk_bo_unmap(dev, mem->bo, mem->map, false);
+@@ -175,6 +183,33 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
     vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
  }
  
@@ -484,7 +617,7 @@ index 0e11cc2479bc913a8d1fe5e108c65e5871bbf510..a52d77379217813115cd017439af5e2f
  kk_MapMemory2KHR(VkDevice device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
                   void **ppData)
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
-index 6aff54bb5dc52316f6ca67bafdbe237cab704222..3fd99f4e63b214972052d56e84208a4607c63e0b 100644
+index fee1d2123a181b5be3e838f1414f4d0a7a6cc65b..a5dc874964d07e3ac128c6162047bcdfaa377939 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.h
 @@ -11,6 +11,7 @@
@@ -543,40 +676,40 @@ index 3e6db313375cdcc79ff65e1022288c3563223f1a..88ba3f81d0a641c6e9bfde72e2d84b34
 +      kk_CmdPipelineBarrier2(commandBuffer, &pDependencyInfos[i]);
  }
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 09fcec3df77d8b2610d4c72299b3ed0efcecc99b..64a69a57e7c23abe5d9215ec419f101ac483d157 100644
+index 5f400d9889056e267f77c8309033b70234e5d888..304711912bc0d79c1caa4454d77c0a74dfbee53c 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -139,6 +139,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
- 
+@@ -144,6 +144,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        /* Optional extensions */
        .KHR_calibrated_timestamps = true,
+       .KHR_deferred_host_operations = true,
 +      .KHR_device_address_commands = true,
        .KHR_maintenance7 = true,
        .KHR_maintenance8 = true,
        .KHR_maintenance9 = true,
-@@ -433,6 +434,9 @@ kk_get_device_features(
+@@ -465,6 +466,9 @@ kk_get_device_features(
        /* VK_EXT_custom_resolve */
        .customResolve = true,
  
 +      /* VK_KHR_device_address_commands */
 +      .deviceAddressCommands = true,
 +
-       /* VK_EXT_custom_border_color */
-       .customBorderColors = true,
-       .customBorderColorWithoutFormat = true,
+       /* VK_EXT_depth_clip_control */
+       .depthClipControl = true,
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 19710b5353d2dee4d28fd94806ec90db12e30624..9e308db4c3d1881c896f836de55593f5ac8bf298 100644
+index d1387cb8db8a3a088c5d81556fff15fb40e7dbb6..e241a911bd8f179c730681043413a1b31534d861 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
-@@ -594,15 +594,15 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+@@ -600,14 +600,15 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
     return status;
  }
  
 -VKAPI_ATTR void VKAPI_CALL
--kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
--                           uint32_t firstQuery, uint32_t queryCount,
--                           VkBuffer dstBuffer, VkDeviceSize dstOffset,
--                           VkDeviceSize stride, VkQueryResultFlags flags)
+-kk_CmdCopyQueryPoolResultsToMemoryKHR(
+-   VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery,
+-   uint32_t queryCount, const VkStridedDeviceAddressRangeKHR *pDstRange,
+-   VkAddressCommandFlagsKHR dstFlags, VkQueryResultFlags flags)
 +static void
 +kk_cmd_copy_query_pool_results(
 +   struct kk_cmd_buffer *cmd, struct kk_query_pool *pool, uint32_t firstQuery,
@@ -585,19 +718,18 @@ index 19710b5353d2dee4d28fd94806ec90db12e30624..9e308db4c3d1881c896f836de55593f5
  {
 -   VK_FROM_HANDLE(kk_cmd_buffer, cmd, commandBuffer);
 -   VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
--   VK_FROM_HANDLE(kk_buffer, dst_buf, dstBuffer);
 +   if (queryCount == 0)
 +      return;
 +
     struct kk_device *dev = kk_cmd_buffer_device(cmd);
  
     /* Timestamp results are resolved into the pool BO on a deferred command
-@@ -624,11 +624,44 @@ kk_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
-       .availability = pool->bo->gpu,
+@@ -628,11 +629,44 @@ kk_CmdCopyQueryPoolResultsToMemoryKHR(
+       .availability = kk_pool_is_ts(pool) ? 0u : pool->bo->gpu,
        .results = results_bo->gpu + pool->query_start,
-       .oq_index = pool->bo->gpu + pool->index_start,
--      .dst_addr = dst_buf->vk.device_address + dstOffset,
--      .dst_stride = stride,
+       .oq_index = kk_pool_is_oq(pool) ? pool->bo->gpu + pool->index_start : 0u,
+-      .dst_addr = pDstRange->address,
+-      .dst_stride = pDstRange->stride,
 +      .dst_addr = dstRange->address,
 +      .dst_stride = dstRange->stride,
        .first_query = firstQuery,
@@ -640,7 +772,7 @@ index 19710b5353d2dee4d28fd94806ec90db12e30624..9e308db4c3d1881c896f836de55593f5
 +                                  queryResultFlags);
 +}
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 4beaefd360be24573eca96462ce7f282af267530..9e6ccb694f501ecd17b1ea87faed332ac2e11368 100644
+index 3ac262321b76eba5cbec6f89a4ac958d0e8db2f1..87e7c3d75a361cd37436c88ffc0eab04a48f1c0a 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -73,6 +73,7 @@ kk_files = files(
@@ -651,7 +783,7 @@ index 4beaefd360be24573eca96462ce7f282af267530..9e6ccb694f501ecd17b1ea87faed332a
    'kk_device_memory.h',
    'kk_device_memory.c',
    'kk_device.h',
-@@ -275,6 +276,17 @@ if with_tests
+@@ -262,6 +263,17 @@ if with_tests
      )
    endif
  

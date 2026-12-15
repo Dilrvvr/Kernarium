@@ -37,8 +37,7 @@ def align_up(value: int, alignment: int) -> int:
 
 def verify(image: bytes, host_page_size: int) -> int:
     require(
-        host_page_size >= 4096
-        and host_page_size & (host_page_size - 1) == 0,
+        host_page_size >= 4096 and host_page_size & (host_page_size - 1) == 0,
         "host page size must be a power of two",
     )
     require(len(image) >= ELF_HEADER.size, "truncated ELF header")
@@ -65,8 +64,7 @@ def verify(image: bytes, host_page_size: int) -> int:
     require(program_count > 0, "kernel image has no program headers")
     table_size = program_count * program_entry_size
     require(
-        program_offset <= len(image)
-        and table_size <= len(image) - program_offset,
+        program_offset <= len(image) and table_size <= len(image) - program_offset,
         "program header table is outside the image",
     )
 
@@ -107,8 +105,7 @@ def verify(image: bytes, host_page_size: int) -> int:
                 "signed executable PT_LOAD contains anonymous tail bytes",
             )
             require(
-                file_offset % host_page_size
-                == virtual_address % host_page_size,
+                file_offset % host_page_size == virtual_address % host_page_size,
                 "signed executable PT_LOAD file/virtual offsets are incongruent",
             )
             require(

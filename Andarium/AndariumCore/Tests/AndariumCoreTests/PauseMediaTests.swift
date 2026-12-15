@@ -188,6 +188,19 @@ private final class Settings {
     var run = MediaRunConditions()
 }
 
+/// What `onGuestCanBeAskedChanged` was told, in order.
+@MainActor
+private final class AskabilityLog {
+    var told: [Told] = []
+    var order: [String] = []
+}
+
+private struct Told: Equatable {
+    var value: Bool
+    /// `guestCanBeAsked` as the controller said it while it told.
+    var reading: Bool
+}
+
 // MARK: The rig
 
 @MainActor
@@ -946,6 +959,65 @@ struct PauseMediaGraceTests {
         rig.controller.mediaSessionDidChange(musicSession(state: 2))
         rig.timers.advance(by: 11)
         #expect(!rig.controller.guestCanBeAsked)
+    }
+
+    /// The value that `onGuestCanBeAskedChanged` was told, with what the controller said while it was told.
+    private func watchingAskability(_ rig: Rig, awake: (@MainActor () -> Void)? = nil) -> AskabilityLog {
+        let log = AskabilityLog()
+        let controller = rig.controller
+        controller.onGuestAwake = {
+            log.order.append("awake")
+            awake?()
+        }
+        controller.onGuestCanBeAskedChanged = { value in
+            log.told.append(Told(value: value, reading: controller.guestCanBeAsked))
+            log.order.append("asked(\(value))")
+        }
+        return log
+    }
+
+    @Test func aGuestPausedBehindTheEdgeIsToldOnceAndWokenByAPlayIsToldOnceMoreWhileTheApplicationIsOut() throws {
+        // The background wake of a guest that media paused: no foreground resume, so no awake callback, yet the
+        // guest can be asked once its resume finishes.
+        let rig = try Rig()
+        let log = watchingAskability(rig)
+        rig.leaveWhilePlaying()
+        #expect(log.told.isEmpty, "kept for the media: it can be asked still")
+        rig.controller.mediaSessionDidChange(musicSession(state: 2))
+        rig.timers.advance(by: 11)
+        #expect(log.told == [Told(value: false, reading: false)], "the grace ended and the guest paused")
+        rig.controller.remoteCommand(.play)
+        #expect(log.told.count == 1, "the resume is under way: nothing can be asked yet")
+        rig.effects.pendingResume?()
+        #expect(log.told == [Told(value: false, reading: false), Told(value: true, reading: true)])
+        #expect(rig.controller.phase == .paused && !rig.controller.guestIsAwake, "behind the screen, not in front")
+        #expect(!log.order.contains("awake"), "no foreground callback is involved")
+        rig.controller.audioEvent(.outputStarted)
+        rig.controller.mediaSessionDidChange(musicSession())
+        #expect(log.told.count == 2, "a value that did not change is not told")
+    }
+
+    @Test func anEdgeThatPausesTheGuestAndTheReturnThatWakesItAreTold() throws {
+        let rig = try Rig()
+        let log = watchingAskability(rig)
+        rig.controller.didEnterBackground()
+        #expect(log.told == [Told(value: false, reading: false)])
+        rig.controller.willEnterForeground()
+        #expect(log.told.count == 1, "the resume is under way")
+        rig.effects.pendingResume?()
+        #expect(log.told == [Told(value: false, reading: false), Told(value: true, reading: true)])
+        #expect(log.order == ["asked(false)", "awake", "asked(true)"], "the application's own work first")
+    }
+
+    @Test func aGuestThatEndsAndOneThatStartsAreTold() throws {
+        let rig = try Rig()
+        let log = watchingAskability(rig)
+        rig.controller.guestDidEnd()
+        #expect(log.told == [Told(value: false, reading: false)])
+        rig.controller.guestDidEnd()
+        #expect(log.told.count == 1, "no change, no word")
+        rig.controller.guestDidStart()
+        #expect(log.told == [Told(value: false, reading: false), Told(value: true, reading: true)])
     }
 
     // MARK: Interruptions and routes

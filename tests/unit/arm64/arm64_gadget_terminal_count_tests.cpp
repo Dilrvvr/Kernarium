@@ -446,10 +446,14 @@ void linked_successor_is_found_across_arena_chunks(bool fault_first)
 {
 	static unsigned long next_generation = 770;
 	const auto generation = next_generation++;
-	/* One instruction a block keeps the whole linked chain under the
-	 * 4,096-instruction limit, whose exit reports the unexecuted target's
-	 * precharge and would make the total inexact for a reason of its own. */
-	constexpr std::size_t chain = 4000;
+	/* One instruction a block puts the chain past the 4,096-instruction
+	 * limit, where the walk returns to the dispatcher once and the total
+	 * stays exact. A limit exit reports what ran, so the walk re-enters
+	 * after 4,095 branches, and the chain is long enough that its last entry
+	 * and the faulting block lie in different arena chunks whichever was
+	 * translated last: at 4,500 they shared one when the fault was last, and
+	 * the lookup across chunks went unexercised. */
+	constexpr std::size_t chain = 7000;
 	constexpr std::size_t adds = 62;
 	constexpr auto fault_block = code_base;
 	constexpr auto first_link =
@@ -576,6 +580,55 @@ void indirect_link_learning_still_uses_and_clears_scratch()
 	require(hit.cpu.gadget_indirect_miss == nullptr);
 }
 
+/* MOVZ X0, #n; SUB X0, X0, #1; CBNZ X0, .-4; SVC #0 retires 2n + 2. The loop
+ * is one self-linked block, so the chain limit sends it back to the
+ * dispatcher every 2,047 passes, and what the entries report adds up to the
+ * instructions that ran: the exit before a pass that would run past the limit
+ * does not charge it. */
+void counted_loop_retires_exactly(std::uint16_t n)
+{
+	static unsigned long next_generation = 800;
+	const auto generation = next_generation++;
+	constexpr std::array<std::uint32_t, 3> tail{
+		0xd100'0400U, // sub x0, x0, #1
+		0xb5ff'ffe0U, // cbnz x0, .-4
+		0xd400'0001U, // svc #0
+	};
+	JitBacking backing{1};
+	backing.put32(0, 0xd280'0000U | (std::uint32_t{n} << 5)); // movz x0, #n
+	for (std::size_t index = 0; index < tail.size(); ++index)
+		backing.put32((index + 1) * sizeof(std::uint32_t), tail[index]);
+	JitMapping mapping{
+		generation, code_base, backing, 1, PROT_READ | PROT_EXEC};
+	StaticGuestMemory memory;
+	GadgetExecutor executor;
+
+	arm64::CpuState cpu{};
+	cpu.pc = code_base;
+	std::size_t retired = 0;
+	std::size_t limit_exits = 0;
+	::uml::cpu::EngineEvent event{::uml::cpu::EngineEvent::fatal};
+	/* One round for each pass of the chain limit, with a few for the
+	 * unlinked edges the first passes resolve. */
+	for (std::size_t round = 0; round < 16 + n / 1024; ++round) {
+		const auto outcome =
+			execute_block(executor, memory, generation, cpu);
+		retired += outcome.executed;
+		cpu = outcome.cpu;
+		event = outcome.event;
+		if (event != ::uml::cpu::EngineEvent::continued)
+			break;
+		if (outcome.executed > 4000)
+			++limit_exits;
+	}
+	require(event == ::uml::cpu::EngineEvent::system_call);
+	require(cpu.registers[0] == 0);
+	require(cpu.pc == code_base + 4 * sizeof(std::uint32_t));
+	require(retired == 2 * std::size_t{n} + 2);
+	/* The longer loops did cross the limit on the way. */
+	require(n < 4096 || limit_exits != 0);
+}
+
 } // namespace
 
 int main()
@@ -597,5 +650,7 @@ int main()
 	linked_successor_is_found_across_arena_chunks(true);
 	linked_successor_is_found_across_arena_chunks(false);
 	indirect_link_learning_still_uses_and_clears_scratch();
+	for (const std::uint16_t n : {1, 2046, 2047, 2048, 2049, 4096, 10000, 60000})
+		counted_loop_retires_exactly(n);
 	return 0;
 }

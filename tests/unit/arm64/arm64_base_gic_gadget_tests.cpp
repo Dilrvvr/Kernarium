@@ -50,4 +50,5 @@ int main()
 {
 	feature_disabled_aliases_fold_to_illegal();
 	std::puts("arm64-base-gic-gadget: specialization passed");
+	return 0;
 }

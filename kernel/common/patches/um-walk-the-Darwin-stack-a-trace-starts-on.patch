@@ -71,7 +71,7 @@ index 1bdad33f906f5739c0559ac40e22bbf16e25057a..a1c6fd8c126fb07c2fe99f719b89187c
  	return NULL;
  }
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 1abe4b56b3ba15b32dbea0577976d1efe8a38ca6..6c022aa9698cec9b1ef5fe4f60e6a7a04c700274 100644
+index 57d0c8a2b0db8fcd35a34a042c06b049007ba560..0532e7ef313b0cc0604328aed6ef11b51a11bfcd 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -272,7 +272,8 @@ extern void mark_sigio_pending(void);

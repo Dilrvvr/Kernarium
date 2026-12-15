@@ -14,10 +14,10 @@ first.
  2 files changed, 13 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index b8437997fd7993649bd371ac178d48ab108525d7..07731b85653551d1771f0b91ca25d58fe0c6fc28 100644
+index 29ee20649123ce1c5ad6472b76fe9c7fdd3f2867..91ab36b337ae672aec97f3d0a35dedffffc99e25 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -5322,6 +5322,7 @@ void OpDispatchBuilder::MOVBEOp(OpcodeArgs) {
+@@ -5427,6 +5427,7 @@ void OpDispatchBuilder::MOVBEOp(OpcodeArgs) {
  void OpDispatchBuilder::CLWBOrTPause(OpcodeArgs) {
    if (DestIsMem(Op)) {
      Ref DestMem = MakeSegmentAddress(Op, Op->Dest);
@@ -25,7 +25,7 @@ index b8437997fd7993649bd371ac178d48ab108525d7..07731b85653551d1771f0b91ca25d58f
      _CacheLineClean(DestMem);
    } else {
      if (!CTX->HostFeatures.SupportsWFXT) {
-@@ -5341,8 +5342,17 @@ void OpDispatchBuilder::CLWBOrTPause(OpcodeArgs) {
+@@ -5446,8 +5447,17 @@ void OpDispatchBuilder::CLWBOrTPause(OpcodeArgs) {
    }
  }
  
@@ -43,7 +43,7 @@ index b8437997fd7993649bd371ac178d48ab108525d7..07731b85653551d1771f0b91ca25d58f
    _CacheLineClear(DestMem, false);
  }
  
-@@ -5371,6 +5381,7 @@ void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
+@@ -5476,6 +5486,7 @@ void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
    } else {
      // This is a CLFlush
      Ref DestMem = MakeSegmentAddress(Op, Op->Dest);
@@ -52,10 +52,10 @@ index b8437997fd7993649bd371ac178d48ab108525d7..07731b85653551d1771f0b91ca25d58f
    }
  }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 325e0f10d96a5029e8551761845b7af5b1591de3..d6113ab814c36f2b7996a4c6bdd7316c2e4e9473 100644
+index 2f4519d7c2d3e98b1aa56c584151edae7b3df76d..84ebeca136a951aa22c541cab0d4155fddd766c3 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1545,6 +1545,8 @@ private:
+@@ -1580,6 +1580,8 @@ private:
    // Alignment, as FXSAVE, FXRSTOR, XSAVE and XRSTOR do for their image. It
    // ends the block, so the caller computes its values after it.
    void EmbedderRequireAlignment(OpcodeArgs, Ref Addr, uint32_t Alignment);

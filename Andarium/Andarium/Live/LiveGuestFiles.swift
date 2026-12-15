@@ -333,8 +333,12 @@ extension AdbGuestOperations {
     /// can be written, and that it has ended once its file is in place or its
     /// partial file is known to be gone. Throws, with nothing written, when it
     /// cannot be told.
+    ///
+    /// The guest is asked to write its storage back once the file has its
+    /// name, unless `syncAfter` is false: a batch of imports asks once, at
+    /// its end (`finishImport`), and not after every file.
     func upload(
-        _ pick: FilePick, to path: String, replacing: Bool, partials: PartialSweepLedger,
+        _ pick: FilePick, to path: String, replacing: Bool, partials: PartialSweepLedger, syncAfter: Bool = true,
         progress: @escaping @Sendable (UInt64, UInt64) -> Void
     ) async throws {
         let run = run
@@ -343,18 +347,38 @@ extension AdbGuestOperations {
         let coordinator = FileCoordinatorBox()
         let throttle = ProgressThrottle(deliver: progress)
         let hostFree = hostFree
+        let writeBack = writeBack
         try partials.importBegan(mark: run)
         do {
             try await perform(onCancel: { coordinator.cancel() }) { session in
                 try FileUploadOperation.run(
                     session: session, coordinator: coordinator, pick: pick, path: path, temporary: temporary,
                     replacing: replacing, hostFree: hostFree, progress: throttle.report)
+                // The file is in place under its own name, but only in the
+                // guest's page cache; the media index it was announced to is
+                // rebuilt by Android's scanner and is left out.
+                if syncAfter { writeBack.request(reason: "import") }
             }
         } catch {
             removeInBackground(temporary) { partials.importEnded(mark: run, clean: $0) }
             throw error
         }
         partials.importEnded(mark: run, clean: true)
+    }
+
+    /// Asks the guest to write its storage back after a batch of imports that
+    /// did not ask after each file (`upload`'s `syncAfter`). It returns within
+    /// the write-back's bound and does not throw: what it asks for is a
+    /// safeguard, and the files are in place whatever it comes to.
+    func finishImport() async {
+        let writeBack = writeBack
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            // The request waits on its worker; the caller's thread does not.
+            DispatchQueue.global(qos: .userInitiated).async {
+                writeBack.request(reason: "import")
+                continuation.resume()
+            }
+        }
     }
 
     /// Removes a partial file. It waits for a guest that is paused, and for
@@ -388,6 +412,11 @@ final class LiveGuestFiles: GuestFilesBackend {
     private let operations: () -> AdbGuestOperations
     private let partials: PartialSweepLedger
     private let hostFree: @Sendable () -> UInt64
+    /// The operations the import batch under way began with, run mark and all.
+    /// The batch asks the guest to write back through these at its end, so a
+    /// guest that restarted meanwhile finds the request of a run that is over
+    /// (`GuestWriteBack`) and not one made in its own name.
+    private var batchOperations: AdbGuestOperations?
 
     /// `operations` is read for each call, since the key and the run's mark
     /// change; `partials` is the guest's record of the partial files its
@@ -420,6 +449,8 @@ final class LiveGuestFiles: GuestFilesBackend {
     }
 
     func prepareImport(bytes: UInt64, into folder: String) async throws {
+        // A batch begins: what an earlier one that never ended left is not its.
+        batchOperations = nil
         try await operations().prepareImport(bytes: bytes, into: folder, hostFree: hostFree())
     }
 
@@ -439,7 +470,16 @@ final class LiveGuestFiles: GuestFilesBackend {
         _ pick: FilePick, to path: String, replacing: Bool,
         progress: @escaping @Sendable (UInt64, UInt64) -> Void
     ) async throws {
-        try await operations().upload(pick, to: path, replacing: replacing, partials: partials, progress: progress)
+        let current = operations()
+        if batchOperations == nil { batchOperations = current }
+        try await current.upload(
+            pick, to: path, replacing: replacing, partials: partials, syncAfter: false, progress: progress)
+    }
+
+    func finishImport() async {
+        guard let batch = batchOperations else { return }
+        batchOperations = nil
+        await batch.finishImport()
     }
 
     func receive(

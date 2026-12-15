@@ -25,6 +25,7 @@ The contract is darwin/device/block/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -57,9 +58,7 @@ PATTERN_LINE = "ANDROID-DISK-PATTERN"
 MOUNT = "/mnt/userdata"
 # Hosts keep a sparse 4 GiB data disk far below its size after a mkfs.
 SPARSE_LIMIT_BYTES = 512 << 20
-GPT_WARNING = re.compile(
-    r"GPT:|Alternate GPT|Primary GPT|invalid partition|corrupt", re.IGNORECASE
-)
+GPT_WARNING = re.compile(r"GPT:|Alternate GPT|Primary GPT|invalid partition|corrupt", re.IGNORECASE)
 
 
 class Failures:
@@ -72,9 +71,7 @@ class Failures:
 
     def raise_if_any(self, boot: str) -> None:
         if self.lines:
-            raise RuntimeError(
-                f"{boot}: " + "; ".join(self.lines)
-            )
+            raise RuntimeError(f"{boot}: " + "; ".join(self.lines))
 
 
 def tool(disk_tool: pathlib.Path, *arguments: object) -> subprocess.CompletedProcess:
@@ -162,8 +159,7 @@ def check_system_disk(guest: Guest, layout: dict, failures: Failures) -> None:
     found = partitions_of(guest, SYSTEM_DEVICE)
     failures.expect(
         set(found) == set(expected),
-        f"the system disk's partitions are {sorted(found)}, "
-        f"expected {sorted(expected)}",
+        f"the system disk's partitions are {sorted(found)}, expected {sorted(expected)}",
     )
     for name, partition in expected.items():
         if name not in found:
@@ -179,25 +175,22 @@ def check_system_disk(guest: Guest, layout: dict, failures: Failures) -> None:
             f"head -c {partition['size_bytes']} /dev/{node} | sha256sum", 60
         ).split()[0]
         failures.expect(digest == partition["sha256"], f"{name} hashes to {digest}")
-        stray = guest.check_command(
-            f"tail -c +{image + 1} /dev/{node} | tr -d '\\0' | wc -c", 60
-        ).strip().splitlines()[-1]
+        stray = (
+            guest.check_command(f"tail -c +{image + 1} /dev/{node} | tr -d '\\0' | wc -c", 60)
+            .strip()
+            .splitlines()[-1]
+        )
         failures.expect(stray == "0", f"{name} has {stray} nonzero bytes of padding")
     node = found.get("system", ("", 0, 0))[0]
     if node:
         written = guest.run_command(
-            f"dd if=/dev/zero of=/dev/{node} bs=4096 count=1 conv=notrunc "
-            "oflag=direct",
+            f"dd if=/dev/zero of=/dev/{node} bs=4096 count=1 conv=notrunc oflag=direct",
             30,
         )
-        failures.expect(
-            written.return_code != 0, "a write to the system disk succeeded"
-        )
+        failures.expect(written.return_code != 0, "a write to the system disk succeeded")
 
 
-def check_data_disk(
-    guest: Guest, layout: dict, gib: int, failures: Failures
-) -> dict[str, str]:
+def check_data_disk(guest: Guest, layout: dict, gib: int, failures: Failures) -> dict[str, str]:
     sectors, expected = data_expectation(layout, gib)
     failures.expect(
         sysfs_number(guest, f"/sys/block/{DATA_DEVICE}/size") == sectors,
@@ -224,22 +217,21 @@ def check_data_disk(
         nodes[name] = node
         failures.expect(
             (found_start, found_size) == (start, size),
-            f"{name} is at sector {found_start} for {found_size}, "
-            f"expected {start} for {size}",
+            f"{name} is at sector {found_start} for {found_size}, expected {start} for {size}",
         )
     return nodes
 
 
 def check_blank(guest: Guest, nodes: dict[str, str], failures: Failures) -> None:
     for name, node in nodes.items():
-        stray = guest.check_command(
-            f"head -c 4096 /dev/{node} | tr -d '\\0' | wc -c", 30
-        ).strip().splitlines()[-1]
+        stray = (
+            guest.check_command(f"head -c 4096 /dev/{node} | tr -d '\\0' | wc -c", 30)
+            .strip()
+            .splitlines()[-1]
+        )
         failures.expect(stray == "0", f"the blank {name} holds {stray} nonzero bytes")
     for name in ("metadata", "userdata"):
-        signature = guest.run_command(
-            f"blkid -p -s TYPE -o value /dev/{nodes[name]}", 30
-        )
+        signature = guest.run_command(f"blkid -p -s TYPE -o value /dev/{nodes[name]}", 30)
         failures.expect(
             signature.output.strip() == "",
             f"the blank {name} carries a {signature.output.strip()} signature",
@@ -249,9 +241,7 @@ def check_blank(guest: Guest, nodes: dict[str, str], failures: Failures) -> None
 def format_and_write(guest: Guest, nodes: dict[str, str]) -> str:
     guest.check_command(f"mkfs.ext4 -q -F -L at-metadata /dev/{nodes['metadata']}", 120)
     guest.check_command(f"mkfs.ext4 -q -F -L at-userdata /dev/{nodes['userdata']}", 300)
-    guest.check_command(
-        f"mkdir -p {MOUNT} && mount -t ext4 /dev/{nodes['userdata']} {MOUNT}", 60
-    )
+    guest.check_command(f"mkdir -p {MOUNT} && mount -t ext4 /dev/{nodes['userdata']} {MOUNT}", 60)
     guest.check_command(
         f"yes {PATTERN_LINE} | head -c {PATTERN_BYTES} > {MOUNT}/pattern && sync", 120
     )
@@ -270,9 +260,7 @@ def grow_and_verify(guest: Guest, nodes: dict[str, str], digest: str) -> int:
     kept = guest.check_command(f"sha256sum {MOUNT}/pattern", 60).split()[0]
     if kept != digest:
         raise RuntimeError("the first guest's file changed across the grow")
-    block_size, blocks = guest.check_command(
-        f"stat -f -c '%S %b' {MOUNT}", 30
-    ).split()[-2:]
+    block_size, blocks = guest.check_command(f"stat -f -c '%S %b' {MOUNT}", 30).split()[-2:]
     capacity = int(block_size) * int(blocks)
     guest.check_command(f"umount {MOUNT}", 60)
     guest.check_command(f"e2fsck -fn /dev/{node}", 120)
@@ -301,9 +289,7 @@ def power_off(guest: Guest, label: str) -> None:
     if not guest.shutdown(60):
         raise RuntimeError(f"{label}: the guest did not power off")
     if guest.return_code != 0:
-        raise RuntimeError(
-            f"{label}: the emulator exited with status {guest.return_code}"
-        )
+        raise RuntimeError(f"{label}: the emulator exited with status {guest.return_code}")
 
 
 def main() -> int:
@@ -322,9 +308,13 @@ def main() -> int:
         root = pathlib.Path(scratch).resolve()
         subprocess.run(
             [
-                sys.executable, "-B", str(FIXTURE),
-                "--android-root", str(arguments.android_root.resolve()),
-                "--output", str(root / "fixture"),
+                sys.executable,
+                "-B",
+                str(FIXTURE),
+                "--android-root",
+                str(arguments.android_root.resolve()),
+                "--output",
+                str(root / "fixture"),
             ],
             check=True,
             stdin=subprocess.DEVNULL,
@@ -363,16 +353,19 @@ def main() -> int:
             raise RuntimeError("the guest changed the system disk")
         allocated = os.stat(data_path).st_blocks * SECTOR
         if allocated > SPARSE_LIMIT_BYTES:
-            raise RuntimeError(
-                f"the data disk holds {allocated} bytes of its {FIRST_GIB} GiB"
-            )
+            raise RuntimeError(f"the data disk holds {allocated} bytes of its {FIRST_GIB} GiB")
         smaller = tool_must_succeed(disk_tool, "prepare", release, data_path, FIRST_GIB - 1)
-        if smaller["capacity-gib"] != str(FIRST_GIB) or os.stat(data_path).st_size != FIRST_GIB * GIB:
+        if (
+            smaller["capacity-gib"] != str(FIRST_GIB)
+            or os.stat(data_path).st_size != FIRST_GIB * GIB
+        ):
             raise RuntimeError("the library changed the data disk for a smaller request")
         tool_must_succeed(disk_tool, "prepare", release, data_path, GROWN_GIB)
         if os.stat(data_path).st_size != GROWN_GIB * GIB:
             raise RuntimeError("the data disk did not grow")
-        print(f"host: guest left both disks valid; grown to {GROWN_GIB} GiB; smaller request kept it")
+        print(
+            f"host: guest left both disks valid; grown to {GROWN_GIB} GiB; smaller request kept it"
+        )
 
         with boot(emulator, rootfs, system_disk, data_disk, arguments.engine) as guest:
             guest.boot_to_shell(180)

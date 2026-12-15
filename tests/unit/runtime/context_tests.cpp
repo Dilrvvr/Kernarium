@@ -27,6 +27,8 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <optional>
 #include <fcntl.h>
 #include <poll.h>
 #include <ranges>
@@ -399,6 +401,21 @@ void test_rejected_begin_preserves_active_execution_state()
 	context.end_run();
 	require(destroyed.load(std::memory_order_acquire) == 1,
 		"active execution state was not retired exactly once");
+	/* Retirement alone, before any next admission, must turn this thread's
+	 * resolved object away. The lookup then resolves afresh and meets the
+	 * injected allocation failure; a stale hit would return the retired
+	 * object without allocating, and it is never dereferenced here. */
+	uml::testing::fail_next_allocation();
+	bool resolved_afresh = false;
+	try {
+		[[maybe_unused]] auto retired = context.thread_execution_state();
+	} catch (const std::bad_alloc &) {
+		resolved_afresh = true;
+	}
+	const bool failure_consumed =
+		!uml::testing::cancel_pending_allocation_failure();
+	require(resolved_afresh && failure_consumed,
+		"run retirement left this thread's execution object resolved");
 	require(context.begin_run(), "admission could not be retried");
 	{
 		auto retried = context.thread_execution_state();
@@ -431,9 +448,9 @@ void test_context_destruction_retires_state_before_domain()
 
 /* The resolution cache is one thread-local entry, so a thread that alternates
  * between two live contexts must be answered from the right one. Without the
- * context comparison the second resolution returns the first context's object,
- * and the two would share engine slots and guest memory across a boundary that
- * exists precisely to keep them apart. */
+ * generation comparison the second resolution returns the first context's
+ * object, and the two would share engine slots and guest memory across a
+ * boundary that exists precisely to keep them apart. */
 void test_execution_state_is_not_shared_between_contexts()
 {
 	uml::runtime::Context first;
@@ -450,6 +467,136 @@ void test_execution_state_is_not_shared_between_contexts()
 		"second context did not resolve to its own object");
 	require(&*first.thread_execution_state() == first_state,
 		"first context did not resolve to its own object");
+}
+
+/* The cache keys its object by the generation of the Context's execution
+ * objects, not by the Context's address: a Context built where a destroyed one
+ * stood must not be answered with the object its predecessor's destruction
+ * retired. */
+void test_context_at_a_reused_address_resolves_its_own_state()
+{
+	constexpr std::uint64_t marker = 0x0bad'cafe'0dd5'0eedULL;
+	alignas(uml::runtime::Context) std::byte storage[sizeof(
+		uml::runtime::Context)];
+	std::atomic_size_t destroyed{};
+	auto *first = ::new (static_cast<void *>(storage)) uml::runtime::Context;
+	{
+		auto state = first->thread_execution_state();
+		state->cpu.registers[0] = marker;
+		state->engines.slot<EngineKind::gadgets>() =
+			std::make_unique<DestructionCounterEngine>(destroyed);
+	}
+	first->~Context();
+	require(destroyed.load(std::memory_order_acquire) == 1,
+		"Context destruction did not destroy its execution object");
+
+	auto *second = ::new (static_cast<void *>(storage)) uml::runtime::Context;
+	bool fresh = false;
+	{
+		auto state = second->thread_execution_state();
+		fresh = execution_state_is_fresh(*state, marker);
+	}
+	second->~Context();
+	require(fresh, "a Context at a reused address resolved its predecessor's "
+		"execution object");
+}
+
+[[nodiscard]] bool set_within(const std::atomic_bool &flag,
+	std::chrono::milliseconds limit)
+{
+	const auto deadline = std::chrono::steady_clock::now() + limit;
+	while (!flag.load(std::memory_order_acquire) &&
+	       std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(1ms);
+	return flag.load(std::memory_order_acquire);
+}
+
+/* A run boundary takes the lifecycle lock exclusively, so it completes only if
+ * every shared hold was released exactly once. A lock left unbalanced would
+ * keep it waiting for good, so the test ends there rather than joining it. */
+void require_run_boundary_completes(uml::runtime::Context &context,
+	const char *message)
+{
+	auto completed = std::make_shared<std::atomic_bool>(false);
+	std::thread boundary{[&context, completed] {
+		if (context.begin_run())
+			context.end_run();
+		completed->store(true, std::memory_order_release);
+	}};
+	if (!set_within(*completed, 5s)) {
+		std::fprintf(stderr, "runtime context test failed: %s\n", message);
+		std::_Exit(EXIT_FAILURE);
+	}
+	boundary.join();
+}
+
+/* Runs a competing end_run() while the caller holds an access, then calls
+ * release() to drop it, and reports whether retirement waited for the hold.
+ * Retirement that stays stuck after the release fails the test where it
+ * stands, as require_run_boundary_completes() does. */
+template <typename Release>
+[[nodiscard]] bool run_retirement_waits_for(uml::runtime::Context &context,
+	Release release, const char *message)
+{
+	auto started = std::make_shared<std::atomic_bool>(false);
+	auto finished = std::make_shared<std::atomic_bool>(false);
+	std::thread finisher{[&context, started, finished] {
+		started->store(true, std::memory_order_release);
+		context.end_run();
+		finished->store(true, std::memory_order_release);
+	}};
+	const bool finished_while_held =
+		set_within(*started, 5s) && set_within(*finished, 100ms);
+	release();
+	if (!set_within(*finished, 5s)) {
+		std::fprintf(stderr, "runtime context test failed: %s\n", message);
+		std::_Exit(EXIT_FAILURE);
+	}
+	finisher.join();
+	return !finished_while_held;
+}
+
+/* An access releases its hold once, from wherever it was moved to: once the
+ * source is gone, the destination alone keeps retirement waiting, and once
+ * the destination goes too, the lock is balanced. */
+void test_moved_execution_state_access_releases_once()
+{
+	uml::runtime::Context context;
+	require(context.begin_run(), "moved-access run was not admitted");
+	std::optional<uml::runtime::ThreadExecutionStateAccess> destination;
+	{
+		auto source = context.thread_execution_state();
+		auto *const object = &*source;
+		destination.emplace(std::move(source));
+		require(&**destination == object,
+			"a moved access changed its execution object");
+	}
+	require(run_retirement_waits_for(context, [&] { destination.reset(); },
+			"run retirement stayed stuck after a moved-to access left"),
+		"run retirement did not wait for a moved-to access");
+	require_run_boundary_completes(context,
+		"a moved access left the lifecycle lock unbalanced");
+}
+
+/* A resolution that fails to allocate releases the hold it took, and the next
+ * one resolves. */
+void test_failed_resolution_releases_its_hold()
+{
+	uml::runtime::Context context;
+	uml::testing::fail_next_allocation();
+	bool failed = false;
+	try {
+		[[maybe_unused]] auto state = context.thread_execution_state();
+	} catch (const std::bad_alloc &) {
+		failed = true;
+	}
+	require(failed && !uml::testing::cancel_pending_allocation_failure(),
+		"execution-state resolution did not fail on its allocation");
+	require_run_boundary_completes(context,
+		"a failed resolution kept its lifecycle hold");
+	auto state = context.thread_execution_state();
+	require(state.operator->() != nullptr,
+		"execution-state resolution did not recover after a failure");
 }
 
 void test_named_engine_slots_share_execution_state_lifetime()
@@ -1115,15 +1262,34 @@ void test_jit_query_does_not_report_a_malformed_memory_limit()
 
 } // namespace
 
+void test_a_build_without_a_jit_for_its_guest_prepares_none()
+{
+	using uml::runtime::guest_jit_engine_built;
+	/* The arm64-userspace product has the arm64 JIT. */
+	require(guest_jit_engine_built(false, false) &&
+			guest_jit_engine_built(false, true),
+		"an arm64-userspace build lost its JIT");
+	/* The x86-64 userspace-only product has the x86-64 JIT or none; the arm64
+	 * one it would otherwise prepare memory for is refused by its run. */
+	require(guest_jit_engine_built(true, true),
+		"the x86-64 build with its JIT lost it");
+	require(!guest_jit_engine_built(true, false),
+		"the x86-64 build without a JIT offered one");
+}
+
 int main()
 {
 	try {
+		test_a_build_without_a_jit_for_its_guest_prepares_none();
 		test_jit_query_does_not_report_a_malformed_memory_limit();
 		test_pre_run_memory_domain_is_retired_before_run();
 		test_pre_run_execution_states_do_not_cross_run_boundary();
 		test_rejected_begin_preserves_active_execution_state();
 		test_context_destruction_retires_state_before_domain();
 		test_execution_state_is_not_shared_between_contexts();
+		test_context_at_a_reused_address_resolves_its_own_state();
+		test_moved_execution_state_access_releases_once();
+		test_failed_resolution_releases_its_hold();
 		test_named_engine_slots_share_execution_state_lifetime();
 		test_run_admission_waits_for_pre_run_execution_state_access();
 		test_run_retirement_waits_for_execution_state_access();

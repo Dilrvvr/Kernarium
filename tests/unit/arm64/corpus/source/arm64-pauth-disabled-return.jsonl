@@ -1,0 +1,6 @@
+{"options":[],"producer":"arm64-pauth-disabled-return","profiles":["4k"],"record":"arm64-pauth-disabled-return","site":"tools/arm64-tests/pauth-disabled-corpus.py","defaults":{"event":"system-call","invalid_encoding":false,"minimization":"full","native":[],"ordinals":[0,0],"retired":2},"state_defaults":{"initial":{"x30":"0x000000004f000810"},"expected":{"pc":"0x000000004f000814"}}}
+{"$table":{"count":4,"row":{"entry":2048,"words":[[2048,{"$values":["d65f0bff","d65f0fff","d69f0bff","d69f0fff"]}],[{"$counter":[2064,-12,0,2,2]},"d4000001"]],"program":{"$counter":[0,1]}}}}
+{"program":0,"case":"RETAA"}
+{"program":1,"case":"RETAB"}
+{"event":"illegal-instruction","program":2,"retired":0,"initial":{"$omit":["x30"]},"expected":{"$omit":["pc"]},"case":"ERETAA"}
+{"event":"illegal-instruction","program":3,"retired":0,"initial":{"$omit":["x30"]},"expected":{"$omit":["pc"]},"case":"ERETAB"}

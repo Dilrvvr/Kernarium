@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <utility>
 
 namespace uml::memory {
 namespace {
@@ -21,6 +22,9 @@ constexpr std::uint64_t page_size = DARWIN_UML_GUEST_PAGE_SIZE;
 }
 
 static_assert(sizeof(TlbEntry) == 32);
+/* The displaced read and its countdown take the table's alignment slack: each
+ * executor's TLB is no larger for them. */
+static_assert(sizeof(Tlb) == 526400);
 static_assert(offsetof(TlbEntry, read_page) == 0);
 static_assert(offsetof(TlbEntry, read_data_minus_address) == 8);
 static_assert(offsetof(TlbEntry, write_page) == 16);
@@ -45,6 +49,7 @@ Tlb::Tlb()
 
 void Tlb::flush()
 {
+	victim_page = tlb_empty_key;
 	if (dirty_count > tlb_dirty_capacity) {
 		std::ranges::fill(entries, TlbEntry{});
 	} else {
@@ -56,6 +61,9 @@ void Tlb::flush()
 
 void Tlb::invalidate(std::uint64_t address, std::uint64_t length)
 {
+	/* The displaced read goes with every range: it is one translation, so
+	 * finding whether the range names its page is not worth a test. */
+	victim_page = tlb_empty_key;
 	/* Keys may carry a logical tag in the top byte (translate_tagged), and
 	 * the index never depends on that byte, so a masked compare finds every
 	 * key of the page in its own entry. */
@@ -216,6 +224,16 @@ std::byte *Tlb::translate(std::uint64_t address, Access access)
 		return reinterpret_cast<std::byte *>(base + address);
 	}
 
+	/* The displaced read: it goes back into its entry, which takes the
+	 * other one out. An invalidation would have dropped it, so the entry it
+	 * returns to is one a fill has recorded since the last flush. */
+	if (access == Access::read && victim_page == key) {
+		std::swap(entry.read_page, victim_page);
+		std::swap(entry.read_data_minus_address, victim_delta);
+		return reinterpret_cast<std::byte *>(
+			entry.read_data_minus_address + address);
+	}
+
 	void *translated = nullptr;
 	const auto host_access = access == Access::write ?
 		DARWIN_UML_STATIC_WRITE : DARWIN_UML_STATIC_READ;
@@ -243,6 +261,10 @@ std::byte *Tlb::translate(std::uint64_t address, Access access)
 		entry.write_data_minus_address = host_page - page;
 		entry.write_page = key;
 	} else {
+		if (entry.read_page != tlb_empty_key) {
+			victim_page = entry.read_page;
+			victim_delta = entry.read_data_minus_address;
+		}
 		entry.read_data_minus_address = host_page - page;
 		entry.read_page = key;
 	}

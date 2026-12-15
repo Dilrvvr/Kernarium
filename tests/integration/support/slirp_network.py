@@ -10,6 +10,7 @@ emulator's user-mode network to answer with the documented lease: address
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -52,12 +53,10 @@ def start_guest_dhcp_client(guest: Guest) -> None:
     # directory owned by anyone else, which is what its unit's
     # RuntimeDirectory= would have created for it.
     guest.check_command(
-        "install -d -o systemd-network -g systemd-network -m 0755 "
-        f"{NETWORKD_RUNTIME}",
+        f"install -d -o systemd-network -g systemd-network -m 0755 {NETWORKD_RUNTIME}",
     )
     guest.check_command(
-        "printf '%s\\n' '[Match]' 'Name=eth0' '[Network]' 'DHCP=ipv4' "
-        f"> {NETWORK_UNIT}",
+        f"printf '%s\\n' '[Match]' 'Name=eth0' '[Network]' 'DHCP=ipv4' > {NETWORK_UNIT}",
     )
     # The console harness appends "; rc=$?" to every command, so a trailing
     # ampersand would be a shell syntax error.  The subshell detaches the
@@ -91,9 +90,7 @@ def wait_for_slirp_lease(
         time.sleep(LEASE_POLL_SECONDS)
 
 
-def verify_slirp_lease(
-    route_table: str, interfaces: str, addresses: str
-) -> None:
+def verify_slirp_lease(route_table: str, interfaces: str, addresses: str) -> None:
     """Check the tables that wait_for_slirp_lease returned.
 
     That wait returns only once route_table holds the default route through
@@ -104,6 +101,4 @@ def verify_slirp_lease(
     # The single SLiRP lease is also the default target of a host forward, so
     # the address the guest is handed is part of the network's contract.
     if SLIRP_LEASE_ADDRESS.search(addresses) is None:
-        raise RuntimeError(
-            f"eth0 did not receive the SLiRP lease 10.0.2.15/24:\n{addresses}"
-        )
+        raise RuntimeError(f"eth0 did not receive the SLiRP lease 10.0.2.15/24:\n{addresses}")

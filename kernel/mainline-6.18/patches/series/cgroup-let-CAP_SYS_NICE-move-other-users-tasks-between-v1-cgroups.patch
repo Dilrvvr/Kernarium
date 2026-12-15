@@ -35,7 +35,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/init/Kconfig b/init/Kconfig
-index 1858e55bfd7cde401a0109369d513997d88be51d..86890b5206971ffd9decf8847a078600a5e8fae0 100644
+index 97603e51026ce0283cfca35a84031f46b61ed8b2..bf4a82f2800b846c057fef80f762657e4e6c0e94 100644
 --- a/init/Kconfig
 +++ b/init/Kconfig
 @@ -1031,6 +1031,21 @@ config CGROUP_FAVOR_DYNMODS

@@ -3,13 +3,6 @@
 import Darwin
 import Foundation
 
-/// Opens a stream to the guest's adbd for a client that reached the
-/// listener. The call blocks; the descriptor it returns is a connected
-/// `SOCK_STREAM` socket the caller owns.
-public protocol GuestStreamOpener: Sendable {
-    func openStream() throws -> Int32
-}
-
 /// ADB over the network: a listener on the device's network addresses whose
 /// every accepted connection is joined to a fresh stream to the guest's adbd.
 /// The bridge copies bytes both ways and understands none of them, so the

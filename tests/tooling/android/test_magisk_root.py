@@ -39,8 +39,18 @@ from pathlib import Path
 
 import magisk_fixture
 from magisk_fixture import (
-    APK_NATIVE, TEST_VERSION, Fixture, lz4_legacy, lz4_matches, make_apk_bytes,
-    newc_dump, patch_script, apk_members, pseudo_random, reference_patched, stock_entries,
+    APK_NATIVE,
+    TEST_VERSION,
+    Fixture,
+    lz4_legacy,
+    lz4_matches,
+    make_apk_bytes,
+    newc_dump,
+    patch_script,
+    apk_members,
+    pseudo_random,
+    reference_patched,
+    stock_entries,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -60,8 +70,14 @@ def run_tool(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", str(TOOLS / script), *map(str, arguments)],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False,
-        env=None if env is None else {**os.environ, **{key: str(value) for key, value in env.items()}},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        env=None
+        if env is None
+        else {**os.environ, **{key: str(value) for key, value in env.items()}},
     )
 
 
@@ -139,7 +155,8 @@ class FormatTests(unittest.TestCase):
         for data in samples:
             with self.subTest(length=len(data)):
                 self.assertEqual(
-                    magisk_image._lz4_block(lz4_matches(data), 1 << 20, SystemExit), data)
+                    magisk_image._lz4_block(lz4_matches(data), 1 << 20, SystemExit), data
+                )
 
     def test_lz4_blocks_end_as_the_kernels_decoder_requires(self) -> None:
         # What the guest unpacks is what LZ4_decompress_safe accepts into an 8 MiB
@@ -156,7 +173,8 @@ class FormatTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "does not end with its literals"):
             decode(bytes([0xD0]) + literals[:13] + bytes([8, 0]) + b"\x00")
         self.assertEqual(
-            decode(bytes([0xE0]) + literals[:14] + bytes([8, 0]) + b"\x00"), literals[:14] + b"6789")
+            decode(bytes([0xE0]) + literals[:14] + bytes([8, 0]) + b"\x00"), literals[:14] + b"6789"
+        )
         self.assertEqual(decode(bytes([0x50]) + b"hello"), b"hello")
         data = b"abcd" * 10
         block = lz4_matches(data)
@@ -168,7 +186,7 @@ class FormatTests(unittest.TestCase):
         data = b"hello ramdisk " * 5000
         stream = b"\x02\x21\x4c\x18"
         for start in range(0, len(data), 40000):
-            block = lz4_matches(data[start:start + 40000])
+            block = lz4_matches(data[start : start + 40000])
             stream += struct.pack("<I", len(block)) + block
         self.assertEqual(magisk_image.lz4_legacy_decode(stream, SystemExit), data)
         self.assertEqual(magisk_image.lz4_legacy_decode(lz4_legacy(data), SystemExit), data)
@@ -178,7 +196,10 @@ class FormatTests(unittest.TestCase):
             ("a block that runs past the stream", stream[:-3]),
             ("a size field cut short", stream + b"\x01\x02"),
             ("a zero size", stream + b"\0\0\0\0"),
-            ("an offset before the data", magic + struct.pack("<I", 4) + bytes([0x04, 0x61, 0x09, 0x00])),
+            (
+                "an offset before the data",
+                magic + struct.pack("<I", 4) + bytes([0x04, 0x61, 0x09, 0x00]),
+            ),
             ("a zero offset", magic + struct.pack("<I", 4) + bytes([0x10, 0x61, 0x00, 0x00])),
             ("literals past the block", magic + struct.pack("<I", 2) + bytes([0xF0, 0x01])),
         ):
@@ -208,13 +229,17 @@ class FormatTests(unittest.TestCase):
         self.assertLess(peak, 1024 * 1024)
         # An xz stream that declares a dictionary of 4 GiB is refused by the decoder's
         # memory limit; the members of a real patch need 16 MiB.
-        packed = lzma.compress(b"hello" * 10, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64,
-                               filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}])
+        packed = lzma.compress(
+            b"hello" * 10,
+            format=lzma.FORMAT_XZ,
+            check=lzma.CHECK_CRC64,
+            filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}],
+        )
         header_size = (packed[12] + 1) * 4
-        header = bytearray(packed[12:12 + header_size])
+        header = bytearray(packed[12 : 12 + header_size])
         header[header.index(b"\x21\x01", 2) + 2] = 40
         header[-4:] = struct.pack("<I", zlib.crc32(bytes(header[:-4])))
-        huge = packed[:12] + bytes(header) + packed[12 + header_size:]
+        huge = packed[:12] + bytes(header) + packed[12 + header_size :]
         with self.assertRaisesRegex(SystemExit, "(?i)memory"):
             magisk_image.xz_decode(huge, SystemExit)
         self.assertEqual(magisk_image.xz_decode(packed, SystemExit), b"hello" * 10)
@@ -233,8 +258,11 @@ class FormatTests(unittest.TestCase):
             else:
                 for index in range(start + 2, start + 60):
                     data[index] ^= 0x5A
-            with self.subTest(label), zipfile.ZipFile(io.BytesIO(bytes(data))) as archive, \
-                    self.assertRaisesRegex(SystemExit, "cannot read lib/arm64-v8a/libmagiskinit.so"):
+            with (
+                self.subTest(label),
+                zipfile.ZipFile(io.BytesIO(bytes(data))) as archive,
+                self.assertRaisesRegex(SystemExit, "cannot read lib/arm64-v8a/libmagiskinit.so"),
+            ):
                 magisk_image.apk_member(archive, magisk_image.MAGISKINIT_MEMBER, SystemExit)
 
     def test_a_partition_larger_than_a_boot_image_can_be_is_refused_before_it_is_read(self) -> None:
@@ -244,11 +272,19 @@ class FormatTests(unittest.TestCase):
         with disk.open("wb") as handle:
             handle.truncate(size)
         layout = directory / "partition-layout.json"
-        layout.write_text(json.dumps({
-            "schema_version": 2,
-            "system_disk": {"size_bytes": size, "partitions": [
-                {"name": "init_boot", "start_bytes": 4096, "size_bytes": size - 8192}]},
-        }))
+        layout.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "system_disk": {
+                        "size_bytes": size,
+                        "partitions": [
+                            {"name": "init_boot", "start_bytes": 4096, "size_bytes": size - 8192}
+                        ],
+                    },
+                }
+            )
+        )
         with self.assertRaisesRegex(SystemExit, "larger than"):
             magisk_image.read_partition(disk, layout.read_bytes(), "init_boot", SystemExit)
 
@@ -304,7 +340,9 @@ class FormatTests(unittest.TestCase):
                 try:
                     with scenario():
                         try:
-                            stock = magisk_image.read_partition(fixture.disk, layout, "init_boot", SystemExit)
+                            stock = magisk_image.read_partition(
+                                fixture.disk, layout, "init_boot", SystemExit
+                            )
                         except SystemExit as refused:
                             self.assertRegex(str(refused), "regular non-symlink file")
                         else:
@@ -326,15 +364,19 @@ class FormatTests(unittest.TestCase):
                 magisk_image.xz_decode(bad, SystemExit)
         with self.assertRaises(SystemExit):
             magisk_image.xz_decode(
-                lzma.compress(b"\0" * 5000, format=lzma.FORMAT_XZ), SystemExit, limit=100)
+                lzma.compress(b"\0" * 5000, format=lzma.FORMAT_XZ), SystemExit, limit=100
+            )
 
     def test_newc_keeps_the_fields_a_guest_sees_and_not_the_numbers(self) -> None:
         entries = stock_entries()
-        parsed = magisk_image.parse_newc(newc_dump(entries, order=list(entries), tail=512), SystemExit)
+        parsed = magisk_image.parse_newc(
+            newc_dump(entries, order=list(entries), tail=512), SystemExit
+        )
         self.assertEqual(parsed, entries)
         self.assertEqual(
             magisk_image.parse_newc(newc_dump(entries, mtime=7), SystemExit),
-            magisk_image.parse_newc(newc_dump(entries, mtime=9, order=sorted(entries)), SystemExit))
+            magisk_image.parse_newc(newc_dump(entries, mtime=9, order=sorted(entries)), SystemExit),
+        )
         for label, bad in (
             ("data after the trailer", newc_dump(entries) + b"x"),
             ("a truncated archive", newc_dump(entries)[:-40]),
@@ -356,10 +398,18 @@ class VerifierTests(unittest.TestCase):
         self.fixture = Fixture(self.directory)
         self.apk_path = self.fixture.apk(script=patch_script())
 
-    def patched(self, edit=None, *, preinit: str | None = None, compress=lz4_legacy,
-                os_version: int | None = None, **archive) -> bytes:
+    def patched(
+        self,
+        edit=None,
+        *,
+        preinit: str | None = None,
+        compress=lz4_legacy,
+        os_version: int | None = None,
+        **archive,
+    ) -> bytes:
         entries = reference_patched(
-            self.fixture.stock, preinit or self.fixture.preinit, self.fixture.stock_sha1)
+            self.fixture.stock, preinit or self.fixture.preinit, self.fixture.stock_sha1
+        )
         if edit is not None:
             edit(entries)
         header = bytearray(self.fixture.stock_image[:4096])
@@ -373,7 +423,12 @@ class VerifierTests(unittest.TestCase):
     def verify(self, patched: bytes, preinit: str | None = None) -> None:
         with zipfile.ZipFile(self.apk_path) as archive:
             magisk_image.verify_patched(
-                patched, self.fixture.stock_image, archive, preinit or self.fixture.preinit, SystemExit)
+                patched,
+                self.fixture.stock_image,
+                archive,
+                preinit or self.fixture.preinit,
+                SystemExit,
+            )
 
     def test_the_patch_of_the_stock_image_verifies(self) -> None:
         self.verify(self.patched())
@@ -387,9 +442,17 @@ class VerifierTests(unittest.TestCase):
         def replace(name, **changes):
             def edit(entries):
                 entry = entries[name]
-                entries[name] = Entry(**{
-                    "mode": entry.mode, "uid": entry.uid, "gid": entry.gid, "rdev": entry.rdev,
-                    "payload": entry.payload, **changes})
+                entries[name] = Entry(
+                    **{
+                        "mode": entry.mode,
+                        "uid": entry.uid,
+                        "gid": entry.gid,
+                        "rdev": entry.rdev,
+                        "payload": entry.payload,
+                        **changes,
+                    }
+                )
+
             return edit
 
         def drop(name):
@@ -397,15 +460,22 @@ class VerifierTests(unittest.TestCase):
 
         def add(name):
             return lambda entries: entries.__setitem__(
-                name, Entry(stat.S_IFREG | 0o644, 0, 0, (0, 0), b"x"))
+                name, Entry(stat.S_IFREG | 0o644, 0, 0, (0, 0), b"x")
+            )
 
         for label, edit in (
-            ("an /init that is not the APK's magiskinit", replace("init", payload=b"stock-init-binary")),
+            (
+                "an /init that is not the APK's magiskinit",
+                replace("init", payload=b"stock-init-binary"),
+            ),
             ("an /init without the execute bits", replace("init", mode=stat.S_IFREG | 0o644)),
             ("an /init owned by a user", replace("init", uid=1000)),
             ("a changed stock entry", replace("system/bin/toolbox", payload=b"other")),
             ("a stock entry with another owner", replace("system/bin/toolbox", gid=0)),
-            ("a stock entry with another mode", replace("system/bin/toolbox", mode=stat.S_IFREG | 0o700)),
+            (
+                "a stock entry with another mode",
+                replace("system/bin/toolbox", mode=stat.S_IFREG | 0o700),
+            ),
             ("a changed link target", replace("sbin", payload=b"/system/xbin")),
             ("a removed stock entry", drop("system/bin/toolbox")),
             ("an unexpected added entry", add("system/bin/su")),
@@ -415,20 +485,53 @@ class VerifierTests(unittest.TestCase):
             ("a missing configuration", drop(".backup/.magisk")),
             ("a missing removal list", drop(".backup/.rmlist")),
             ("a missing .backup directory", drop(".backup")),
-            ("a magisk.xz that is not the APK's", replace("overlay.d/sbin/magisk.xz", payload=xz(b"other"))),
-            ("an init-ld.xz that is not the APK's", replace("overlay.d/sbin/init-ld.xz", payload=xz(b"other"))),
-            ("a magisk.xz with trailing data", replace(
-                "overlay.d/sbin/magisk.xz", payload=xz(APK_NATIVE["lib/arm64-v8a/libmagisk.so"]) + b"x")),
-            ("a backup that is not the stock /init", replace(".backup/init.xz", payload=xz(b"other"))),
-            ("an overlay directory with another mode", replace("overlay.d", mode=stat.S_IFDIR | 0o755)),
-            ("a configuration with another flag", replace(
-                ".backup/.magisk", payload=config.replace(b"KEEPVERITY=true", b"KEEPVERITY=false"))),
-            ("a configuration with another SHA-1", replace(
-                ".backup/.magisk", payload=magisk_image.backup_config("ubdb3", "0" * 40))),
-            ("a configuration without the pre-init partition", replace(
-                ".backup/.magisk", payload=magisk_image.backup_config(
-                    "ubdb3", self.fixture.stock_sha1, with_preinit=False))),
-            ("a removal list that misses an entry", replace(".backup/.rmlist", payload=b"overlay.d\0overlay.d/sbin\0")),
+            (
+                "a magisk.xz that is not the APK's",
+                replace("overlay.d/sbin/magisk.xz", payload=xz(b"other")),
+            ),
+            (
+                "an init-ld.xz that is not the APK's",
+                replace("overlay.d/sbin/init-ld.xz", payload=xz(b"other")),
+            ),
+            (
+                "a magisk.xz with trailing data",
+                replace(
+                    "overlay.d/sbin/magisk.xz",
+                    payload=xz(APK_NATIVE["lib/arm64-v8a/libmagisk.so"]) + b"x",
+                ),
+            ),
+            (
+                "a backup that is not the stock /init",
+                replace(".backup/init.xz", payload=xz(b"other")),
+            ),
+            (
+                "an overlay directory with another mode",
+                replace("overlay.d", mode=stat.S_IFDIR | 0o755),
+            ),
+            (
+                "a configuration with another flag",
+                replace(
+                    ".backup/.magisk",
+                    payload=config.replace(b"KEEPVERITY=true", b"KEEPVERITY=false"),
+                ),
+            ),
+            (
+                "a configuration with another SHA-1",
+                replace(".backup/.magisk", payload=magisk_image.backup_config("ubdb3", "0" * 40)),
+            ),
+            (
+                "a configuration without the pre-init partition",
+                replace(
+                    ".backup/.magisk",
+                    payload=magisk_image.backup_config(
+                        "ubdb3", self.fixture.stock_sha1, with_preinit=False
+                    ),
+                ),
+            ),
+            (
+                "a removal list that misses an entry",
+                replace(".backup/.rmlist", payload=b"overlay.d\0overlay.d/sbin\0"),
+            ),
         ):
             with self.subTest(label), self.assertRaises(SystemExit):
                 self.verify(self.patched(edit))
@@ -441,7 +544,11 @@ class VerifierTests(unittest.TestCase):
         # is dropped; a CRC archive is checked and stops at its first bad sum. Real
         # Magisk output has link count 1, unique inodes, parents first and 070701.
         names = sorted(reference_patched(self.fixture.stock, "ubdb3", self.fixture.stock_sha1))
-        init, later, earlier = "init", "system/bin/toolbox", "first_stage_ramdisk/system/etc/fstab.uml"
+        init, later, earlier = (
+            "init",
+            "system/bin/toolbox",
+            "first_stage_ramdisk/system/etc/fstab.uml",
+        )
         self.assertLess(names.index(earlier), names.index(init))
         self.assertLess(names.index(init), names.index(later))
         shared = 4242
@@ -450,10 +557,14 @@ class VerifierTests(unittest.TestCase):
         stock_last = [name for name in names if name != "system/bin"]
         stock_last.insert(stock_last.index("system/bin/toolbox") + 1, "system/bin")
         for label, archive in (
-            ("a later file hard linked to /init (the kernel writes it into /init)",
-             dict(inodes={init: shared, later: shared}, links={init: 2, later: 2})),
-            ("an earlier file hard linked to /init (the kernel writes /init into it)",
-             dict(inodes={earlier: shared, init: shared}, links={earlier: 2, init: 2})),
+            (
+                "a later file hard linked to /init (the kernel writes it into /init)",
+                dict(inodes={init: shared, later: shared}, links={init: 2, later: 2}),
+            ),
+            (
+                "an earlier file hard linked to /init (the kernel writes /init into it)",
+                dict(inodes={earlier: shared, init: shared}, links={earlier: 2, init: 2}),
+            ),
             ("a link count of two on a lone file", dict(links={later: 2})),
             ("one inode on two files", dict(inodes={init: shared, later: shared})),
             ("an overlay file before its directory", dict(order=moved)),
@@ -467,7 +578,8 @@ class VerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "070701"):
             magisk_image.parse_newc(
                 newc_dump(stock_entries(), order=list(stock_entries()), magics={"init": b"070702"}),
-                SystemExit)
+                SystemExit,
+            )
 
     def test_a_stock_archive_the_kernel_would_unpack_differently_is_refused(self) -> None:
         # The stock side of the comparison is read as a guest reads it too. A stock
@@ -483,8 +595,10 @@ class VerifierTests(unittest.TestCase):
         shared = 4242
         for label, archive in (
             ("a stock file before its directory", dict(order=child_first)),
-            ("stock files hard linked to each other",
-             dict(inodes={first: shared, second: shared}, links={first: 2, second: 2})),
+            (
+                "stock files hard linked to each other",
+                dict(inodes={first: shared, second: shared}, links={first: 2, second: 2}),
+            ),
             ("a link count of two on a lone stock file", dict(links={first: 2})),
             ("one inode on two stock files", dict(inodes={first: shared, second: shared})),
             ("a CRC stock archive entry", dict(magics={first: b"070702"})),
@@ -492,26 +606,36 @@ class VerifierTests(unittest.TestCase):
             with self.subTest(label):
                 raw = newc_dump(stock, **({"order": names} | archive), tail=196)
                 image = magisk_fixture.boot_image(raw, size=len(self.fixture.stock_image))
-                entries = reference_patched(stock, self.fixture.preinit, hashlib.sha1(image).hexdigest())
+                entries = reference_patched(
+                    stock, self.fixture.preinit, hashlib.sha1(image).hexdigest()
+                )
                 header = bytearray(image[:4096])
                 ramdisk = lz4_legacy(newc_dump(entries))
                 struct.pack_into("<I", header, 12, len(ramdisk))
                 patched = bytes(header) + ramdisk + b"\0" * (-len(ramdisk) % 4096)
                 patched += b"\0" * max(0, len(image) - len(patched))
-                with zipfile.ZipFile(self.apk_path) as archive_apk, self.assertRaisesRegex(SystemExit, "stock"):
-                    magisk_image.verify_patched(patched, image, archive_apk, self.fixture.preinit, SystemExit)
+                with (
+                    zipfile.ZipFile(self.apk_path) as archive_apk,
+                    self.assertRaisesRegex(SystemExit, "stock"),
+                ):
+                    magisk_image.verify_patched(
+                        patched, image, archive_apk, self.fixture.preinit, SystemExit
+                    )
 
     def test_header_and_ramdisk_departures_are_refused(self) -> None:
         good = self.patched()
         with_data = bytearray(good)
         with_data[-1] = 1
         garbled = bytearray(good)
-        garbled[4096 + 100:4096 + 104] = b"ZZZZ"
+        garbled[4096 + 100 : 4096 + 104] = b"ZZZZ"
         for label, image in (
             ("a header that differs beyond the ramdisk size", self.patched(os_version=0x4321)),
             ("a raw ramdisk", self.patched(compress=lambda raw: raw)),
             ("data after the ramdisk", bytes(with_data)),
-            ("a ramdisk that is neither raw nor lz4", self.patched(compress=lambda raw: b"\x1f\x8b" + raw)),
+            (
+                "a ramdisk that is neither raw nor lz4",
+                self.patched(compress=lambda raw: b"\x1f\x8b" + raw),
+            ),
             ("a garbled ramdisk", bytes(garbled)),
         ):
             with self.subTest(label), self.assertRaises(SystemExit):
@@ -529,19 +653,30 @@ class VerifierTests(unittest.TestCase):
 
     def test_an_apk_with_other_binaries_does_not_verify(self) -> None:
         other = self.directory / "other.apk"
-        make_apk_bytes(other, apk_members(patch_script()) | {"lib/arm64-v8a/libmagiskinit.so": b"another build"})
+        make_apk_bytes(
+            other,
+            apk_members(patch_script()) | {"lib/arm64-v8a/libmagiskinit.so": b"another build"},
+        )
         missing = self.directory / "missing.apk"
         make_apk_bytes(missing, apk_members(patch_script(), omit=("lib/arm64-v8a/libinit-ld.so",)))
         for path in (other, missing):
             with zipfile.ZipFile(path) as archive, self.assertRaises(SystemExit):
                 magisk_image.verify_patched(
-                    self.patched(), self.fixture.stock_image, archive, "ubdb3", SystemExit)
+                    self.patched(), self.fixture.stock_image, archive, "ubdb3", SystemExit
+                )
 
     def test_the_preinit_partition_follows_the_layout(self) -> None:
-        self.assertEqual(magisk_image.preinit_device(magisk_image.read_layout(self.fixture.layout, SystemExit), SystemExit), "ubdb3")
+        self.assertEqual(
+            magisk_image.preinit_device(
+                magisk_image.read_layout(self.fixture.layout, SystemExit), SystemExit
+            ),
+            "ubdb3",
+        )
         other = Fixture(Path(self.enterContext(tempfile.TemporaryDirectory())), userdata=False)
         with self.assertRaises(SystemExit):
-            magisk_image.preinit_device(magisk_image.read_layout(other.layout, SystemExit), SystemExit)
+            magisk_image.preinit_device(
+                magisk_image.read_layout(other.layout, SystemExit), SystemExit
+            )
 
 
 class PatcherTests(unittest.TestCase):
@@ -554,9 +689,19 @@ class PatcherTests(unittest.TestCase):
 
     def patch(self, apk: Path, *, pin: Path | None = None) -> subprocess.CompletedProcess:
         return run_tool(
-            "magisk-boot.py", "patch", "--magisk-apk", apk, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--output-dir", self.output,
-            "--pin", pin or self.fixture.pin(apk))
+            "magisk-boot.py",
+            "patch",
+            "--magisk-apk",
+            apk,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--output-dir",
+            self.output,
+            "--pin",
+            pin or self.fixture.pin(apk),
+        )
 
     def assert_refused(self, result: subprocess.CompletedProcess, pattern: str) -> None:
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -571,30 +716,70 @@ class PatcherTests(unittest.TestCase):
         patched = image.read_bytes()
         self.assertEqual(patched, self.fixture.patched_reference())
         self.assertEqual(len(patched), len(self.fixture.stock_image))
-        self.assertEqual((self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), apk.read_bytes())
-        self.assertEqual(sorted(path.name for path in self.output.iterdir()),
-                         [f"Magisk-{TEST_VERSION}.apk", "init_boot-magisk.img"])
+        self.assertEqual(
+            (self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), apk.read_bytes()
+        )
+        self.assertEqual(
+            sorted(path.name for path in self.output.iterdir()),
+            [f"Magisk-{TEST_VERSION}.apk", "init_boot-magisk.img"],
+        )
         # The verifier's own command line agrees, from the disk and from a stock file.
         verified = run_tool(
-            "verify-magisk-boot.py", "--image", image, "--apk", apk, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--pin", self.fixture.pin(apk))
+            "verify-magisk-boot.py",
+            "--image",
+            image,
+            "--apk",
+            apk,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--pin",
+            self.fixture.pin(apk),
+        )
         self.assertEqual(verified.returncode, 0, verified.stderr)
         stock = self.directory / "stock.img"
         stock.write_bytes(self.fixture.stock_image)
         by_file = run_tool(
-            "verify-magisk-boot.py", "--image", image, "--apk", apk, "--stock-image", stock,
-            "--layout", self.fixture.layout)
+            "verify-magisk-boot.py",
+            "--image",
+            image,
+            "--apk",
+            apk,
+            "--stock-image",
+            stock,
+            "--layout",
+            self.fixture.layout,
+        )
         self.assertEqual(by_file.returncode, 0, by_file.stderr)
         # An image that is not the stock one's patch does not verify, nor does an APK that is not the pin.
         image.write_bytes(self.fixture.stock_image)
         refused = run_tool(
-            "verify-magisk-boot.py", "--image", image, "--apk", apk, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout)
+            "verify-magisk-boot.py",
+            "--image",
+            image,
+            "--apk",
+            apk,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+        )
         self.assertNotEqual(refused.returncode, 0)
         other = self.fixture.apk("other.apk", script=patch_script(exit_status=1))
         not_pinned = run_tool(
-            "verify-magisk-boot.py", "--image", image, "--apk", other, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--pin", self.fixture.pin(apk))
+            "verify-magisk-boot.py",
+            "--image",
+            image,
+            "--apk",
+            other,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--pin",
+            self.fixture.pin(apk),
+        )
         self.assertRegex(not_pinned.stderr, "is not the pinned Magisk")
 
     def test_record_prints_the_manifest_root_record_of_a_producers_files(self) -> None:
@@ -602,30 +787,54 @@ class PatcherTests(unittest.TestCase):
         pin = self.fixture.pin(apk)
         self.assertEqual(self.patch(apk, pin=pin).returncode, 0)
         result = run_tool(
-            "magisk-boot.py", "record", "--root-dir", self.output, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--pin", pin)
+            "magisk-boot.py",
+            "record",
+            "--root-dir",
+            self.output,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--pin",
+            pin,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         record = json.loads(result.stdout)
         patched = (self.output / "init_boot-magisk.img").read_bytes()
         stock = self.fixture.stock_image
         self.assertEqual(record["magisk"]["version_name"], TEST_VERSION)
-        self.assertEqual(record["apk"], {
-            "path": f"root/Magisk-{TEST_VERSION}.apk",
-            "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
-            "size": apk.stat().st_size,
-        })
-        self.assertEqual(record["boot_image"], {
-            "path": "root/init_boot-magisk.img",
-            "sha256": hashlib.sha256(patched).hexdigest(),
-            "size": len(patched),
-            "stock_init_boot_sha256": hashlib.sha256(stock).hexdigest(),
-            "stock_init_boot_sha1": hashlib.sha1(stock).hexdigest(),
-        })
+        self.assertEqual(
+            record["apk"],
+            {
+                "path": f"root/Magisk-{TEST_VERSION}.apk",
+                "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+                "size": apk.stat().st_size,
+            },
+        )
+        self.assertEqual(
+            record["boot_image"],
+            {
+                "path": "root/init_boot-magisk.img",
+                "sha256": hashlib.sha256(patched).hexdigest(),
+                "size": len(patched),
+                "stock_init_boot_sha256": hashlib.sha256(stock).hexdigest(),
+                "stock_init_boot_sha1": hashlib.sha1(stock).hexdigest(),
+            },
+        )
         # No patched image, or an APK that is not the pin, gives no record.
         (self.output / "init_boot-magisk.img").unlink()
         missing = run_tool(
-            "magisk-boot.py", "record", "--root-dir", self.output, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--pin", pin)
+            "magisk-boot.py",
+            "record",
+            "--root-dir",
+            self.output,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--pin",
+            pin,
+        )
         self.assertNotEqual(missing.returncode, 0)
         self.assertRegex(missing.stderr, "Magisk-patched init_boot is missing")
         other = self.fixture.apk("other.apk", script=patch_script(exit_status=1))
@@ -634,40 +843,73 @@ class PatcherTests(unittest.TestCase):
         (wrong / f"Magisk-{TEST_VERSION}.apk").write_bytes(other.read_bytes())
         (wrong / "init_boot-magisk.img").write_bytes(patched)
         not_pinned = run_tool(
-            "magisk-boot.py", "record", "--root-dir", wrong, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--pin", pin)
+            "magisk-boot.py",
+            "record",
+            "--root-dir",
+            wrong,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--pin",
+            pin,
+        )
         self.assertRegex(not_pinned.stderr, "is not the pinned Magisk")
 
     def test_a_script_that_writes_the_pre_init_line_gives_the_same_image(self) -> None:
         result = self.patch(self.fixture.apk(script=patch_script(preinit=True)))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            (self.output / "init_boot-magisk.img").read_bytes(), self.fixture.patched_reference())
+            (self.output / "init_boot-magisk.img").read_bytes(), self.fixture.patched_reference()
+        )
 
     def test_an_apk_that_is_not_the_pin_is_refused(self) -> None:
         apk = self.fixture.apk(script=patch_script())
         pin = self.fixture.pin(apk)
         other = self.fixture.apk("other.apk", script=patch_script(exit_status=1))
         self.assert_refused(self.patch(other, pin=pin), "is not the pinned Magisk")
-        pin.write_text(pin.read_text().replace(hashlib.sha256(apk.read_bytes()).hexdigest(), "0" * 64))
+        pin.write_text(
+            pin.read_text().replace(hashlib.sha256(apk.read_bytes()).hexdigest(), "0" * 64)
+        )
         self.assert_refused(self.patch(apk, pin=pin), "is not the pinned Magisk")
 
     def test_each_misbehaving_patcher_is_refused(self) -> None:
         for label, kwargs, pattern in (
-            ("a script that fails", {"script": patch_script(exit_status=3)}, r"boot_patch\.sh failed \(3\)"),
-            ("a script that leaves /init alone", {"script": patch_script(add_init=False)},
-             "did not add|magiskinit"),
-            ("a script that adds no init-ld", {"script": patch_script(add_init_ld=False)}, "did not add"),
-            ("a tool that does not compress the ramdisk",
-             {"script": patch_script(), "options": ("--raw-ramdisk",)}, "not lz4 legacy"),
-            ("a tool whose output differs between runs",
-             {"script": patch_script(), "options": ("--nondeterministic",)}, "different images"),
-            ("an APK without the arm64 magiskinit",
-             {"script": patch_script(), "omit": ("lib/arm64-v8a/libmagiskinit.so",)},
-             "has no lib/arm64-v8a/libmagiskinit.so"),
-            ("an APK without the builder's magiskboot",
-             {"script": patch_script(), "omit": ("lib/x86_64/libmagiskboot.so",)},
-             "has no lib/x86_64/libmagiskboot.so"),
+            (
+                "a script that fails",
+                {"script": patch_script(exit_status=3)},
+                r"boot_patch\.sh failed \(3\)",
+            ),
+            (
+                "a script that leaves /init alone",
+                {"script": patch_script(add_init=False)},
+                "did not add|magiskinit",
+            ),
+            (
+                "a script that adds no init-ld",
+                {"script": patch_script(add_init_ld=False)},
+                "did not add",
+            ),
+            (
+                "a tool that does not compress the ramdisk",
+                {"script": patch_script(), "options": ("--raw-ramdisk",)},
+                "not lz4 legacy",
+            ),
+            (
+                "a tool whose output differs between runs",
+                {"script": patch_script(), "options": ("--nondeterministic",)},
+                "different images",
+            ),
+            (
+                "an APK without the arm64 magiskinit",
+                {"script": patch_script(), "omit": ("lib/arm64-v8a/libmagiskinit.so",)},
+                "has no lib/arm64-v8a/libmagiskinit.so",
+            ),
+            (
+                "an APK without the builder's magiskboot",
+                {"script": patch_script(), "omit": ("lib/x86_64/libmagiskboot.so",)},
+                "has no lib/x86_64/libmagiskboot.so",
+            ),
         ):
             with self.subTest(label):
                 self.assert_refused(self.patch(self.fixture.apk(**kwargs)), pattern)
@@ -679,9 +921,15 @@ class PatcherTests(unittest.TestCase):
         return tool
 
     def patch_in_process(self, tool, apk: Path, pin: Path) -> None:
-        tool.patch(argparse.Namespace(
-            pin=pin, magisk_apk=apk, disk=self.fixture.disk, layout=self.fixture.layout,
-            output_dir=self.output))
+        tool.patch(
+            argparse.Namespace(
+                pin=pin,
+                magisk_apk=apk,
+                disk=self.fixture.disk,
+                layout=self.fixture.layout,
+                output_dir=self.output,
+            )
+        )
 
     def test_the_apk_is_one_set_of_bytes_whatever_happens_to_the_path(self) -> None:
         # The path is checked against the pin, and then used for the extraction, the
@@ -709,10 +957,12 @@ class PatcherTests(unittest.TestCase):
                 with mock.patch.object(magisk_image, name, swapping):
                     self.patch_in_process(tool, original, pin)
                 self.assertEqual(
-                    (self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), original_bytes)
+                    (self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), original_bytes
+                )
                 self.assertEqual(
                     (self.output / "init_boot-magisk.img").read_bytes(),
-                    self.fixture.patched_reference())
+                    self.fixture.patched_reference(),
+                )
 
     def test_an_apk_that_is_a_link_is_refused(self) -> None:
         apk = self.fixture.apk(script=patch_script())
@@ -732,15 +982,44 @@ class PatcherTests(unittest.TestCase):
         record.mkdir()
         os.mkfifo(record / f"Magisk-{TEST_VERSION}.apk")
         (record / "init_boot-magisk.img").write_bytes(b"x")
-        verify = ("verify-magisk-boot.py", "--image", apk, "--apk", apk, "--layout", self.fixture.layout,
-                  "--stock-image", pipe)
+        verify = (
+            "verify-magisk-boot.py",
+            "--image",
+            apk,
+            "--apk",
+            apk,
+            "--layout",
+            self.fixture.layout,
+            "--stock-image",
+            pipe,
+        )
         for name, arguments in {
             "the APK of the patcher": (
-                "magisk-boot.py", "patch", "--magisk-apk", pipe, "--disk", self.fixture.disk,
-                "--layout", self.fixture.layout, "--output-dir", self.output, "--pin", pin),
+                "magisk-boot.py",
+                "patch",
+                "--magisk-apk",
+                pipe,
+                "--disk",
+                self.fixture.disk,
+                "--layout",
+                self.fixture.layout,
+                "--output-dir",
+                self.output,
+                "--pin",
+                pin,
+            ),
             "the APK of a record": (
-                "magisk-boot.py", "record", "--root-dir", record, "--disk", self.fixture.disk,
-                "--layout", self.fixture.layout, "--pin", pin),
+                "magisk-boot.py",
+                "record",
+                "--root-dir",
+                record,
+                "--disk",
+                self.fixture.disk,
+                "--layout",
+                self.fixture.layout,
+                "--pin",
+                pin,
+            ),
             "the stock image of the verifier": verify,
         }.items():
             with self.subTest(name):
@@ -802,11 +1081,16 @@ class PatcherTests(unittest.TestCase):
         retry = self.patch(apk, pin=pin)
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(
-            (self.output / "init_boot-magisk.img").read_bytes(), self.fixture.patched_reference())
-        self.assertEqual((self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), apk.read_bytes())
+            (self.output / "init_boot-magisk.img").read_bytes(), self.fixture.patched_reference()
+        )
+        self.assertEqual(
+            (self.output / f"Magisk-{TEST_VERSION}.apk").read_bytes(), apk.read_bytes()
+        )
         self.assertEqual(sorted(path.name for path in self.output.parent.iterdir()), ["root"])
 
-    def test_an_output_directory_with_other_files_is_refused_and_an_empty_one_is_filled(self) -> None:
+    def test_an_output_directory_with_other_files_is_refused_and_an_empty_one_is_filled(
+        self,
+    ) -> None:
         apk = self.fixture.apk(script=patch_script())
         pin = self.fixture.pin(apk)
         self.output.mkdir(parents=True)
@@ -819,7 +1103,8 @@ class PatcherTests(unittest.TestCase):
         self.assertEqual(self.patch(apk, pin=pin).returncode, 0)
         self.assertEqual(
             sorted(path.name for path in self.output.iterdir()),
-            [f"Magisk-{TEST_VERSION}.apk", "init_boot-magisk.img"])
+            [f"Magisk-{TEST_VERSION}.apk", "init_boot-magisk.img"],
+        )
 
     def test_the_patcher_does_not_run_as_root(self) -> None:
         # Magisk's script unmounts and moves system directories when it aborts outside
@@ -829,8 +1114,10 @@ class PatcherTests(unittest.TestCase):
         real.write_text("         0          0 4294967295\n")
         tool = self.load_tool()
         tool.UID_MAP = str(real)
-        with mock.patch.object(os, "geteuid", lambda: 0), \
-                self.assertRaisesRegex(SystemExit, "must not run as root"):
+        with (
+            mock.patch.object(os, "geteuid", lambda: 0),
+            self.assertRaisesRegex(SystemExit, "must not run as root"),
+        ):
             self.patch_in_process(tool, apk, self.fixture.pin(apk))
         self.assertFalse(self.output.exists())
 
@@ -860,16 +1147,31 @@ class PatcherTests(unittest.TestCase):
                 else:
                     self.patch_in_process(tool, apk, pin)
                     self.assertEqual(
-                        (self.output / "init_boot-magisk.img").read_bytes(), self.fixture.patched_reference())
+                        (self.output / "init_boot-magisk.img").read_bytes(),
+                        self.fixture.patched_reference(),
+                    )
 
-    NOISE = b'n=0; while [ $n -lt 60 ]; do n=$((n+1)); echo "progress $n"; done\n./magiskboot unpack'
+    NOISE = (
+        b'n=0; while [ $n -lt 60 ]; do n=$((n+1)); echo "progress $n"; done\n./magiskboot unpack'
+    )
 
     def run_with_log_directory(self, apk: Path, pin: Path, kept: Path | str):
         shutil.rmtree(self.output, ignore_errors=True)
         return run_tool(
-            "magisk-boot.py", "patch", "--magisk-apk", apk, "--disk", self.fixture.disk,
-            "--layout", self.fixture.layout, "--output-dir", self.output, "--pin", pin,
-            env={"MAGISK_BOOT_LOG_DIR": kept})
+            "magisk-boot.py",
+            "patch",
+            "--magisk-apk",
+            apk,
+            "--disk",
+            self.fixture.disk,
+            "--layout",
+            self.fixture.layout,
+            "--output-dir",
+            self.output,
+            "--pin",
+            pin,
+            env={"MAGISK_BOOT_LOG_DIR": kept},
+        )
 
     def test_the_steps_keep_their_whole_output_where_the_caller_asks(self) -> None:
         # A refusal repeats the last 40 lines of a failing step and a step that passes
@@ -891,7 +1193,8 @@ class PatcherTests(unittest.TestCase):
         self.assertIn("progress 60\n", log)
         self.assertRegex(log, r"exit status 0\n$")
         self.assertEqual(
-            (kept / "run1-new-boot.img").read_bytes(), (kept / "run2-new-boot.img").read_bytes())
+            (kept / "run1-new-boot.img").read_bytes(), (kept / "run2-new-boot.img").read_bytes()
+        )
         # A failing step keeps its whole output and the refusal still says only the tail.
         failing = patch_script(exit_status=3).replace(b"./magiskboot unpack", self.NOISE)
         bad = self.fixture.apk("bad.apk", script=failing)
@@ -919,16 +1222,36 @@ class PatcherTests(unittest.TestCase):
         # and an abort does not run that cleanup (it still removes the script's own TMPDIR,
         # /dev/tmp, which the patcher does not guard). A caller's own BOOTMODE is not
         # passed on.
-        shown = patch_script().replace(b"./magiskboot unpack", b'echo "BOOTMODE=$BOOTMODE"\n./magiskboot unpack')
+        shown = patch_script().replace(
+            b"./magiskboot unpack", b'echo "BOOTMODE=$BOOTMODE"\n./magiskboot unpack'
+        )
         apk = self.fixture.apk(script=shown)
         kept = self.directory / "kept-bootmode"
         shutil.rmtree(self.output, ignore_errors=True)
         result = subprocess.run(
-            [sys.executable, "-B", str(TOOLS / "magisk-boot.py"), "patch", "--magisk-apk", str(apk),
-             "--disk", str(self.fixture.disk), "--layout", str(self.fixture.layout),
-             "--output-dir", str(self.output), "--pin", str(self.fixture.pin(apk))],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
-            env={**os.environ, "MAGISK_BOOT_LOG_DIR": str(kept), "BOOTMODE": "false"})
+            [
+                sys.executable,
+                "-B",
+                str(TOOLS / "magisk-boot.py"),
+                "patch",
+                "--magisk-apk",
+                str(apk),
+                "--disk",
+                str(self.fixture.disk),
+                "--layout",
+                str(self.fixture.layout),
+                "--output-dir",
+                str(self.output),
+                "--pin",
+                str(self.fixture.pin(apk)),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env={**os.environ, "MAGISK_BOOT_LOG_DIR": str(kept), "BOOTMODE": "false"},
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         for run in ("run1", "run2"):
             self.assertIn("BOOTMODE=true\n", (kept / f"{run}-boot_patch.sh.log").read_text())
@@ -960,22 +1283,34 @@ class PatcherTests(unittest.TestCase):
     def test_runs_that_differ_say_where_and_keep_both_images(self) -> None:
         # The two runs of the patcher must agree. When they do not, the refusal names
         # the first byte that differs and both images are kept for a comparison.
-        varying = patch_script().replace(
-            b"cp -af ramdisk.cpio ramdisk.cpio.orig", b"cp -af ramdisk.cpio ramdisk.cpio.orig\necho $$ > pid"
-        ).replace(
-            b'"mkdir 0750 overlay.d/sbin" \\', b'"mkdir 0750 overlay.d/sbin" \\\n"add 0644 overlay.d/sbin/pid pid" \\')
+        varying = (
+            patch_script()
+            .replace(
+                b"cp -af ramdisk.cpio ramdisk.cpio.orig",
+                b"cp -af ramdisk.cpio ramdisk.cpio.orig\necho $$ > pid",
+            )
+            .replace(
+                b'"mkdir 0750 overlay.d/sbin" \\',
+                b'"mkdir 0750 overlay.d/sbin" \\\n"add 0644 overlay.d/sbin/pid pid" \\',
+            )
+        )
         apk = self.fixture.apk(script=varying)
         kept = self.directory / "kept-differ"
         result = self.run_with_log_directory(apk, self.fixture.pin(apk), kept)
         self.assertNotEqual(result.returncode, 0)
-        self.assertRegex(result.stderr, r"gave different images \(run 1: [0-9a-f]{64}, run 2: [0-9a-f]{64}, "
-                                        r"first difference at byte \d+\)")
+        self.assertRegex(
+            result.stderr,
+            r"gave different images \(run 1: [0-9a-f]{64}, run 2: [0-9a-f]{64}, "
+            r"first difference at byte \d+\)",
+        )
         self.assertTrue((kept / "run1-new-boot.img").is_file())
         self.assertTrue((kept / "run2-new-boot.img").is_file())
 
     def test_the_tail_of_a_failing_step_shows_the_scripts_own_words(self) -> None:
         script = patch_script(exit_status=3).replace(
-            b"./magiskboot unpack", b"for n in $(seq 1 30); do echo \"progress $n\"; done\n./magiskboot unpack")
+            b"./magiskboot unpack",
+            b'for n in $(seq 1 30); do echo "progress $n"; done\n./magiskboot unpack',
+        )
         result = self.patch(self.fixture.apk(script=script))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("progress 1\n", result.stderr)
@@ -996,8 +1331,19 @@ class PatcherTests(unittest.TestCase):
         fixture = Fixture(Path(self.enterContext(tempfile.TemporaryDirectory())), userdata=False)
         apk = fixture.apk(script=patch_script())
         result = run_tool(
-            "magisk-boot.py", "patch", "--magisk-apk", apk, "--disk", fixture.disk,
-            "--layout", fixture.layout, "--output-dir", self.output, "--pin", fixture.pin(apk))
+            "magisk-boot.py",
+            "patch",
+            "--magisk-apk",
+            apk,
+            "--disk",
+            fixture.disk,
+            "--layout",
+            fixture.layout,
+            "--output-dir",
+            self.output,
+            "--pin",
+            fixture.pin(apk),
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertRegex(result.stderr, "no single userdata partition")
 
@@ -1008,7 +1354,12 @@ class AssembleOptionTests(unittest.TestCase):
     def assemble(self, *arguments: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(ROOT / "android/lineage-24/build/assemble-image.sh"), *arguments],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
 
     def test_the_usage_names_the_option_and_the_root_files(self) -> None:
         result = self.assemble("--help")
@@ -1017,10 +1368,24 @@ class AssembleOptionTests(unittest.TestCase):
         self.assertIn("init_boot-magisk.img", result.stdout)
 
     def test_the_option_needs_an_absolute_path(self) -> None:
-        required = ["--target-files", "/t.zip", "--kernel-artifact", "/k", "--mkbootfs", "/m",
-                    "--mkbootimg", "/i", "--output-dir", "/o"]
+        required = [
+            "--target-files",
+            "/t.zip",
+            "--kernel-artifact",
+            "/k",
+            "--mkbootfs",
+            "/m",
+            "--mkbootimg",
+            "/i",
+            "--output-dir",
+            "/o",
+        ]
         for label, arguments, pattern in (
-            ("a relative path", ["--magisk-apk", "Magisk.apk"], "Magisk APK must be an absolute local path"),
+            (
+                "a relative path",
+                ["--magisk-apk", "Magisk.apk"],
+                "Magisk APK must be an absolute local path",
+            ),
             ("no path", ["--magisk-apk"], "--magisk-apk requires a path"),
         ):
             with self.subTest(label):

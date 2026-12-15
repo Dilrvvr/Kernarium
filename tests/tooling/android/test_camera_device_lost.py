@@ -32,7 +32,10 @@ import unittest
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 # UML_CAMERA_HAL_SERIES names another directory of the series (a staged one); the default is the repository's.
-SERIES = Path(os.environ.get("UML_CAMERA_HAL_SERIES") or REPOSITORY / "android/lineage-24/patches/projects/p0030/series")
+SERIES = Path(
+    os.environ.get("UML_CAMERA_HAL_SERIES")
+    or REPOSITORY / "android/lineage-24/patches/projects/p0030/series"
+)
 OVERLAY = REPOSITORY / "android/lineage-24/overlay/camera/hal"
 PROBE = Path(__file__).resolve().parent / "camera_hal_probe"
 HWL = "devices/EmulatedCamera/hwl"
@@ -47,8 +50,11 @@ TOPIC = "handle-the-host-ending-the-video-of-a-camera.patch"
 
 
 def patch_names() -> list[str]:
-    return [line.split("\t", 1)[1] for line in (SERIES / "series.tsv").read_text(encoding="utf-8").splitlines()
-            if line.startswith("patch\t")]
+    return [
+        line.split("\t", 1)[1]
+        for line in (SERIES / "series.tsv").read_text(encoding="utf-8").splitlines()
+        if line.startswith("patch\t")
+    ]
 
 
 def rebuilt_files() -> dict[str, str]:
@@ -61,8 +67,17 @@ def rebuilt_files() -> dict[str, str]:
             text = (SERIES / name).read_text(encoding="utf-8")
             if not any(f"diff --git a/{path} " in text for path in paths):
                 continue
-            subprocess.run(["git", "-C", directory, "apply", *(f"--include={path}" for path in paths), str(SERIES / name)],
-                           check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    directory,
+                    "apply",
+                    *(f"--include={path}" for path in paths),
+                    str(SERIES / name),
+                ],
+                check=True,
+            )
         return {path: (Path(directory) / path).read_text(encoding="utf-8") for path in paths}
 
 
@@ -98,13 +113,35 @@ class SensorCallbackTests(unittest.TestCase):
         cls.directory = tempfile.mkdtemp(prefix="camera-sensor-")
         sensor = Path(cls.directory) / "EmulatedSensorHost.cpp"
         sensor.write_text(rebuilt_files()[SENSOR], encoding="utf-8")
-        compiler = os.environ.get("UML_CXX") or shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
+        compiler = (
+            os.environ.get("UML_CXX")
+            or shutil.which("c++")
+            or shutil.which("clang++")
+            or shutil.which("g++")
+        )
         if compiler is None:
             raise unittest.SkipTest("no C++ compiler")
         cls.probe = Path(cls.directory) / "probe"
-        subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", str(PROBE / "stub"),
-                        "-I", str(OVERLAY), str(sensor), str(PROBE / "sensor_probe.cpp"), "-o", str(cls.probe)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Wno-unused-parameter",
+                "-I",
+                str(PROBE / "stub"),
+                "-I",
+                str(OVERLAY),
+                str(sensor),
+                str(PROBE / "sensor_probe.cpp"),
+                "-o",
+                str(cls.probe),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -116,11 +153,21 @@ class SensorCallbackTests(unittest.TestCase):
         for event in events:
             if event.startswith("ERROR_DEVICE f"):
                 frame = event.removeprefix("ERROR_DEVICE ")
-                self.assertIn(f"ERROR_REQUEST {frame}", events, f"{event} names a request the framework is never told failed")
-                self.assertLess(events.index(event), events.index(f"ERROR_REQUEST {frame}"), "after the device error")
+                self.assertIn(
+                    f"ERROR_REQUEST {frame}",
+                    events,
+                    f"{event} names a request the framework is never told failed",
+                )
+                self.assertLess(
+                    events.index(event),
+                    events.index(f"ERROR_REQUEST {frame}"),
+                    "after the device error",
+                )
 
     def run_raw(self, scenario: str) -> str:
-        return subprocess.run([str(self.probe), scenario], check=True, capture_output=True, text=True, timeout=60).stdout
+        return subprocess.run(
+            [str(self.probe), scenario], check=True, capture_output=True, text=True, timeout=60
+        ).stdout
 
     def run_probe(self, scenario: str) -> tuple[dict[str, str], list[str]]:
         """The probe's `key value` lines and the events it listed, in order."""
@@ -140,10 +187,16 @@ class SensorCallbackTests(unittest.TestCase):
     def test_one_output_completes_and_another_meets_the_loss(self) -> None:
         # The mixed completion of the HAL review: the first output was produced, the second failed under the lost camera.
         values, events = self.run_probe("mixed-completion")
-        self.assertEqual(events[:2], ["ERROR_DEVICE f7", "ERROR_REQUEST f7"],
-                         "the framework is told the device is gone, first, and that the request failed")
-        self.assertEqual(sorted(events[2:]), ["BUFFER f7 s1 ERROR", "BUFFER f7 s2 ERROR"],
-                         "and every buffer of the request goes back with an error status, the one that was filled too")
+        self.assertEqual(
+            events[:2],
+            ["ERROR_DEVICE f7", "ERROR_REQUEST f7"],
+            "the framework is told the device is gone, first, and that the request failed",
+        )
+        self.assertEqual(
+            sorted(events[2:]),
+            ["BUFFER f7 s1 ERROR", "BUFFER f7 s2 ERROR"],
+            "and every buffer of the request goes back with an error status, the one that was filled too",
+        )
         self.assert_every_device_error_is_a_failed_request(events)
         self.assertNotIn("SHUTTER", " ".join(events), "a failed request has no shutter")
         self.assertNotIn("ERROR_BUFFER", " ".join(events), "and no buffer error of its own")
@@ -153,46 +206,86 @@ class SensorCallbackTests(unittest.TestCase):
     def test_the_requests_a_lost_session_still_holds_drain_without_the_source(self) -> None:
         raw = self.run_raw("drain")
         _, events = self.run_probe("drain")
-        self.assertEqual([e for e in events if e.startswith("ERROR")], ["ERROR_REQUEST f8", "ERROR_REQUEST f9", "ERROR_REQUEST f10"],
-                         "each request drains as a failed request, in order, and none tells the device is gone again")
+        self.assertEqual(
+            [e for e in events if e.startswith("ERROR")],
+            ["ERROR_REQUEST f8", "ERROR_REQUEST f9", "ERROR_REQUEST f10"],
+            "each request drains as a failed request, in order, and none tells the device is gone again",
+        )
         for frame in (8, 9, 10):
             buffers = sorted(e for e in events if e.startswith(f"BUFFER f{frame} "))
-            self.assertEqual(buffers, [f"BUFFER f{frame} s1 ERROR", f"BUFFER f{frame} s2 ERROR"], "every buffer goes back as an error")
-            self.assertLess(events.index(f"ERROR_REQUEST f{frame}"), events.index(buffers[0]), "after the request's error")
+            self.assertEqual(
+                buffers,
+                [f"BUFFER f{frame} s1 ERROR", f"BUFFER f{frame} s2 ERROR"],
+                "every buffer goes back as an error",
+            )
+            self.assertLess(
+                events.index(f"ERROR_REQUEST f{frame}"),
+                events.index(buffers[0]),
+                "after the request's error",
+            )
         self.assertEqual(raw.count("metadata reset"), 3, "a drained request carries no results")
-        self.assertIn("source begun 0 produced 0", raw, "and the source is not asked for anything: production is not restarted")
+        self.assertIn(
+            "source begun 0 produced 0",
+            raw,
+            "and the source is not asked for anything: production is not restarted",
+        )
 
     def test_the_device_gone_is_told_once_per_session(self) -> None:
         _, events = self.run_probe("later-loss")
         self.assertEqual(events.count("ERROR_DEVICE f5"), 1)
         self.assertNotIn("ERROR_DEVICE f6", events)
         self.assertIn("ERROR_REQUEST f6", events)
-        self.assertEqual(events.count("ERROR_REQUEST f5"), 1, "the request that met the loss failed as a request as well")
+        self.assertEqual(
+            events.count("ERROR_REQUEST f5"),
+            1,
+            "the request that met the loss failed as a request as well",
+        )
         self.assertLess(events.index("ERROR_DEVICE f5"), events.index("ERROR_REQUEST f5"))
-        self.assertLess(events.index("ERROR_REQUEST f5"), events.index("ERROR_REQUEST f6"), "in order")
+        self.assertLess(
+            events.index("ERROR_REQUEST f5"), events.index("ERROR_REQUEST f6"), "in order"
+        )
         self.assert_every_device_error_is_a_failed_request(events)
 
-    def test_the_first_request_of_a_session_that_is_over_tells_the_device_gone_and_fails_as_a_request(self) -> None:
+    def test_the_first_request_of_a_session_that_is_over_tells_the_device_gone_and_fails_as_a_request(
+        self,
+    ) -> None:
         # The loss was latched earlier (by the frame source of an earlier sensor, or the session): the first request that reaches
         # the sensor carries the news, and every buffer of it and of the next goes back as an error.
         raw = self.run_raw("lost-first")
         _, events = self.run_probe("lost-first")
         self.assertEqual(events[:2], ["ERROR_DEVICE f11", "ERROR_REQUEST f11"])
-        self.assertEqual([e for e in events if e.startswith("ERROR")], ["ERROR_DEVICE f11", "ERROR_REQUEST f11", "ERROR_REQUEST f12"],
-                         "the next request only fails")
+        self.assertEqual(
+            [e for e in events if e.startswith("ERROR")],
+            ["ERROR_DEVICE f11", "ERROR_REQUEST f11", "ERROR_REQUEST f12"],
+            "the next request only fails",
+        )
         for frame in (11, 12):
             buffers = sorted(e for e in events if e.startswith(f"BUFFER f{frame} "))
             self.assertEqual(buffers, [f"BUFFER f{frame} s1 ERROR", f"BUFFER f{frame} s2 ERROR"])
-            self.assertLess(events.index(f"ERROR_REQUEST f{frame}"), events.index(buffers[0]), "after the request's error")
+            self.assertLess(
+                events.index(f"ERROR_REQUEST f{frame}"),
+                events.index(buffers[0]),
+                "after the request's error",
+            )
         self.assertEqual(raw.count("metadata reset"), 2, "neither carries results")
         self.assertIn("source begun 0 produced 0", raw)
         self.assert_every_device_error_is_a_failed_request(events)
 
     def test_a_reconfiguration_does_not_clear_the_state_of_the_session(self) -> None:
         # A new sensor with a new source, the session's own health: the request drains, the new source is not touched.
-        done = subprocess.run([str(self.probe), "reconfigured"], check=True, capture_output=True, text=True, timeout=60)
+        done = subprocess.run(
+            [str(self.probe), "reconfigured"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
         self.assertIn("fresh source begun 0 produced 0", done.stdout)
-        self.assertIn("ERROR_REQUEST f20", done.stdout, "the request that met the loss told the framework; this one only fails")
+        self.assertIn(
+            "ERROR_REQUEST f20",
+            done.stdout,
+            "the request that met the loss told the framework; this one only fails",
+        )
         self.assertIn("BUFFER f20 s1 ERROR", done.stdout)
 
     def test_a_healthy_session_and_the_other_failures_are_as_before(self) -> None:
@@ -200,7 +293,11 @@ class SensorCallbackTests(unittest.TestCase):
         self.assertEqual(healthy[0], "SHUTTER f1")
         self.assertEqual(sorted(healthy[1:]), ["BUFFER f1 s1 OK", "BUFFER f1 s2 OK"])
         values, events = self.run_probe("all-failed")
-        self.assertEqual(events[0], "ERROR_REQUEST f3", "a request none of whose outputs was produced is a failed request")
+        self.assertEqual(
+            events[0],
+            "ERROR_REQUEST f3",
+            "a request none of whose outputs was produced is a failed request",
+        )
         self.assertEqual(values["lost"], "0", "and not a lost device")
         self.assertEqual(values["metadata"], "reset")
         values, events = self.run_probe("some-failed")
@@ -224,37 +321,76 @@ class WiringTests(unittest.TestCase):
         cls.sensor_setup = added_lines(SENSOR_SETUP)
 
     def test_a_frame_source_is_not_lost_unless_it_says_so(self) -> None:
-        self.assertRegex(self.interface, r"virtual bool DeviceLost\(\) const \{\s*return false;\s*\}")
-        self.assertRegex(self.interface, r"virtual void SetSessionHealth\(std::shared_ptr<andarium::camera::SessionHealth>")
+        self.assertRegex(
+            self.interface, r"virtual bool DeviceLost\(\) const \{\s*return false;\s*\}"
+        )
+        self.assertRegex(
+            self.interface,
+            r"virtual void SetSessionHealth\(std::shared_ptr<andarium::camera::SessionHealth>",
+        )
 
     def test_the_v4l2_source_reports_the_loss_and_keeps_the_sessions_health(self) -> None:
-        self.assertRegex(self.header, r"bool DeviceLost\(\) const override \{\s*return device_lost_;\s*\}")
+        self.assertRegex(
+            self.header, r"bool DeviceLost\(\) const override \{\s*return device_lost_;\s*\}"
+        )
         self.assertRegex(self.header, r"std::atomic<bool> device_lost_\{false\};")
-        self.assertRegex(self.header, r"void SetSessionHealth\(std::shared_ptr<andarium::camera::SessionHealth> health\) override")
+        self.assertRegex(
+            self.header,
+            r"void SetSessionHealth\(std::shared_ptr<andarium::camera::SessionHealth> health\) override",
+        )
         self.assertIn("andarium::camera::ReopenGate reopen;", self.header)
-        self.assertIn("camera_request.hpp", self.header, "the rule lives in the overlay's request header")
+        self.assertIn(
+            "camera_request.hpp", self.header, "the rule lives in the overlay's request header"
+        )
 
     def test_only_a_failed_buffer_of_a_video_stream_is_asked_about_the_loss(self) -> None:
         # The one place that notes a failed buffer is the video path's error branch: a failed still (ProduceBlob) never ends a
         # camera, and nothing that does not fail is asked.
         self.assertEqual(self.source.count("NoteFailedBuffer(camera, *pending.stream)"), 1)
-        produce_frame = block(self.source[self.source.index("status_t V4l2FrameSource::ProduceFrame("):], ") {")
+        produce_frame = block(
+            self.source[self.source.index("status_t V4l2FrameSource::ProduceFrame(") :], ") {"
+        )
         failed = block(produce_frame, "if (completion.error) {")
-        self.assertRegex(failed, r"NoteFailedBuffer\(camera, \*pending\.stream\);\s*return UNKNOWN_ERROR;")
-        produce_blob = self.source[self.source.index("status_t V4l2FrameSource::ProduceBlob("):]
-        produce_blob = produce_blob[:produce_blob.index("\n}\n")]
+        self.assertRegex(
+            failed, r"NoteFailedBuffer\(camera, \*pending\.stream\);\s*return UNKNOWN_ERROR;"
+        )
+        produce_blob = self.source[self.source.index("status_t V4l2FrameSource::ProduceBlob(") :]
+        produce_blob = produce_blob[: produce_blob.index("\n}\n")]
         self.assertNotIn("NoteFailedBuffer", produce_blob)
 
-    def test_the_decision_is_the_overlay_rule_over_the_newest_record_and_the_sessions_kind(self) -> None:
-        note = block(self.source, "void V4l2FrameSource::NoteFailedBuffer(Camera* camera, const V4l2Stream& stream) {")
-        self.assertIn("camera->meta->Latest(&latest)", note, "the camera's newest metadata record decides, not a guess")
-        self.assertRegex(note, r"andarium::camera::camera_lost\(\s*stream\.params\(\)\.kind == V4l2Stream::Kind::kVideo,\s*true,")
+    def test_the_decision_is_the_overlay_rule_over_the_newest_record_and_the_sessions_kind(
+        self,
+    ) -> None:
+        note = block(
+            self.source,
+            "void V4l2FrameSource::NoteFailedBuffer(Camera* camera, const V4l2Stream& stream) {",
+        )
+        self.assertIn(
+            "camera->meta->Latest(&latest)",
+            note,
+            "the camera's newest metadata record decides, not a guess",
+        )
+        self.assertRegex(
+            note,
+            r"andarium::camera::camera_lost\(\s*stream\.params\(\)\.kind == V4l2Stream::Kind::kVideo,\s*true,",
+        )
         self.assertIn("health_->response() == andarium::camera::LossResponse::device_error", note)
-        self.assertIn("device_lost_.exchange(true)", note, "an encoder session latches the loss, and logs it once")
-        self.assertIn("camera->reopen.note_loss();", note, "any other session asks for its streams to be reopened")
+        self.assertIn(
+            "device_lost_.exchange(true)",
+            note,
+            "an encoder session latches the loss, and logs it once",
+        )
+        self.assertIn(
+            "camera->reopen.note_loss();",
+            note,
+            "any other session asks for its streams to be reopened",
+        )
 
     def test_the_streams_are_closed_between_requests_and_only_the_video_ones(self) -> None:
-        begin = block(self.source, "status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Buffers* buffers) {")
+        begin = block(
+            self.source,
+            "status_t V4l2FrameSource::BeginRequest(const LogicalCameraSettings& settings, Buffers* buffers) {",
+        )
         taken = begin.index("pending_.clear();")
         reopen = begin.index("entry.second.reopen.take(reopen_now)")
         self.assertLess(taken, reopen, "after the buffers of earlier requests were taken back")
@@ -263,39 +399,81 @@ class WiringTests(unittest.TestCase):
         self.assertIn("V4l2Stream::Kind::kVideo", close)
         self.assertIn("camera->streams.erase(it)", close)
 
-    def test_the_sensor_latches_the_loss_in_the_session_and_reports_the_device_gone_once(self) -> None:
+    def test_the_sensor_latches_the_loss_in_the_session_and_reports_the_device_gone_once(
+        self,
+    ) -> None:
         self.assertIn("session_health_->latch_lost();", self.sensor)
-        self.assertEqual(self.sensor.count("claim_device_error()"), 2, "the draining path and the loss path claim it")
-        self.assertEqual(self.sensor.count("fail_request(session_health_->claim_device_error());"), 1)
-        self.assertEqual(self.sensor.count("fail_request(device_lost && session_health_->claim_device_error());"), 1)
+        self.assertEqual(
+            self.sensor.count("claim_device_error()"),
+            2,
+            "the draining path and the loss path claim it",
+        )
+        self.assertEqual(
+            self.sensor.count("fail_request(session_health_->claim_device_error());"), 1
+        )
+        self.assertEqual(
+            self.sensor.count(
+                "fail_request(device_lost && session_health_->claim_device_error());"
+            ),
+            1,
+        )
         self.assertNotIn("frame_source_->DeviceLost() ? ErrorCode::kErrorDevice", self.sensor)
 
-    def test_a_failed_request_is_always_told_to_the_framework_and_the_device_gone_comes_besides(self) -> None:
+    def test_a_failed_request_is_always_told_to_the_framework_and_the_device_gone_comes_besides(
+        self,
+    ) -> None:
         fail = block(self.sensor, "auto fail_request = [&](bool device_error) {")
-        self.assertEqual(fail.count("ErrorCode::kErrorDevice"), 1, "the one place that names the device error")
+        self.assertEqual(
+            fail.count("ErrorCode::kErrorDevice"), 1, "the one place that names the device error"
+        )
         self.assertEqual(fail.count("ErrorCode::kErrorRequest"), 1)
         device = block(fail, "if (device_error) {")
         self.assertIn("ErrorCode::kErrorDevice", device, "only the request that claimed it")
-        self.assertNotIn("ErrorCode::kErrorRequest", device, "the request error does not depend on the claim")
-        self.assertLess(fail.index("ErrorCode::kErrorDevice"), fail.index("ErrorCode::kErrorRequest"), "after the device error")
+        self.assertNotIn(
+            "ErrorCode::kErrorRequest", device, "the request error does not depend on the claim"
+        )
+        self.assertLess(
+            fail.index("ErrorCode::kErrorDevice"),
+            fail.index("ErrorCode::kErrorRequest"),
+            "after the device error",
+        )
         self.assertEqual(self.sensor.count("ErrorCode::kErrorDevice"), 1)
 
     def test_the_opened_session_owns_the_health_and_guards_its_entries(self) -> None:
         self.assertRegex(self.session, r"emulated_sensor->SetSessionHealth\(health_\);")
         # processCaptureRequest (SubmitRequestLocked), flush, configureStreams (ConfigurePipeline) and BuildPipelines.
         self.assertGreaterEqual(self.session.count("if (health_->lost()) {"), 4)
-        self.assertEqual(self.session.count("return UNKNOWN_ERROR;"), 4, "each answers the internal error")
-        self.assertRegex(self.session, r"health_->set_encoder_stream\(HasEncoderStream\(request_config\) \|\|\s*HasEncoderStream\(overall_config\)\);")
-        self.assertIn("static_assert(GRALLOC_USAGE_HW_VIDEO_ENCODER == andarium::camera::usage_video_encoder", self.session)
-        self.assertIn("std::shared_ptr<andarium::camera::SessionHealth> health_ =", added_lines(f"{HWL}/EmulatedCameraDeviceSessionHWLImpl.h"))
-        self.assertIn("SetSessionHealth(std::shared_ptr<andarium::camera::SessionHealth> health)", self.sensor_header)
+        self.assertEqual(
+            self.session.count("return UNKNOWN_ERROR;"), 4, "each answers the internal error"
+        )
+        self.assertRegex(
+            self.session,
+            r"health_->set_encoder_stream\(HasEncoderStream\(request_config\) \|\|\s*HasEncoderStream\(overall_config\)\);",
+        )
+        self.assertIn(
+            "static_assert(GRALLOC_USAGE_HW_VIDEO_ENCODER == andarium::camera::usage_video_encoder",
+            self.session,
+        )
+        self.assertIn(
+            "std::shared_ptr<andarium::camera::SessionHealth> health_ =",
+            added_lines(f"{HWL}/EmulatedCameraDeviceSessionHWLImpl.h"),
+        )
+        self.assertIn(
+            "SetSessionHealth(std::shared_ptr<andarium::camera::SessionHealth> health)",
+            self.sensor_header,
+        )
         self.assertIn("frame_source_->SetSessionHealth(session_health_);", self.sensor_setup)
 
-    def test_a_flush_of_a_session_that_is_over_ends_its_requests_and_answers_the_internal_error(self) -> None:
+    def test_a_flush_of_a_session_that_is_over_ends_its_requests_and_answers_the_internal_error(
+        self,
+    ) -> None:
         # The interface answers an error for a device that met a serious error (only close may follow), and a successful flush
         # promises that no request or buffer is outstanding, which a sensor that holds a frame between its stages cannot promise.
-        self.assertRegex(self.session, r"if \(health_->lost\(\)\) \{\n(?:\s*//[^\n]*\n)+\s*if \(request_processor_ != nullptr\) \{\n"
-                                       r"\s*request_processor_->Flush\(\);\n\s*\}\n\s*return UNKNOWN_ERROR;\n\s*\}")
+        self.assertRegex(
+            self.session,
+            r"if \(health_->lost\(\)\) \{\n(?:\s*//[^\n]*\n)+\s*if \(request_processor_ != nullptr\) \{\n"
+            r"\s*request_processor_->Flush\(\);\n\s*\}\n\s*return UNKNOWN_ERROR;\n\s*\}",
+        )
 
     def test_nothing_else_reports_the_device_gone(self) -> None:
         # ERROR_DEVICE ends the session for the framework; an ordinary hiccup must never take that path.

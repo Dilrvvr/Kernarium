@@ -3,6 +3,7 @@
 """Measure cached gadget-block link throughput in a standalone guest."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -96,34 +97,29 @@ def workload_command(workers: int, probe_arguments: list[str]) -> str:
         "rm -f /tmp/link-loop-output.*; "
         ": >/tmp/link-loop-pids; "
         "i=0; "
-        f"while [ \"$i\" -lt {workers} ]; do "
-        f"{probe} >\"/tmp/link-loop-output.$i\" 2>&1 & "
-        "echo \"$!\" >>/tmp/link-loop-pids; "
+        f'while [ "$i" -lt {workers} ]; do '
+        f'{probe} >"/tmp/link-loop-output.$i" 2>&1 & '
+        'echo "$!" >>/tmp/link-loop-pids; '
         "i=$((i + 1)); "
         "done; "
         "status=0; "
         "for pid in $(cat /tmp/link-loop-pids); do "
-        "wait \"$pid\" || status=1; "
+        'wait "$pid" || status=1; '
         "done; "
         "cat /tmp/link-loop-output.*; "
         "rm -f /tmp/link-loop-output.* /tmp/link-loop-pids; "
-        "test \"$status\" -eq 0"
+        'test "$status" -eq 0'
     )
 
 
-def check_probe_output(
-    workers: int, repetition: int, result: CommandResult
-) -> None:
+def check_probe_output(workers: int, repetition: int, result: CommandResult) -> None:
     """Print each probe report; require one OK line from every worker."""
     output_lines = result.output.splitlines()
     for line in output_lines:
         if line.startswith("UML_PERF_PROBE "):
             print(f"guest run {repetition}: {line}", flush=True)
     if [line for line in output_lines if line == "OK"] != ["OK"] * workers:
-        raise RuntimeError(
-            f"repetition {repetition} returned "
-            f"unexpected output {result.output!r}"
-        )
+        raise RuntimeError(f"repetition {repetition} returned unexpected output {result.output!r}")
 
 
 def main() -> int:
@@ -145,20 +141,14 @@ def main() -> int:
         "tmpfs",
         (
             f"ncpus={arguments.cpus}",
-            *(("--guest-top-byte-ignore",)
-              if arguments.guest_top_byte_ignore else ()),
-            *(("--guest-no-top-byte-ignore",)
-              if arguments.guest_no_top_byte_ignore else ()),
+            *(("--guest-top-byte-ignore",) if arguments.guest_top_byte_ignore else ()),
+            *(("--guest-no-top-byte-ignore",) if arguments.guest_no_top_byte_ignore else ()),
         ),
         init_shell=arguments.shell_init,
         overlay_shell=not arguments.shell_init,
         engine=arguments.engine,
         core_class=arguments.core_class,
-        payloads={
-            GUEST_LINK_LOOP: GuestFile(
-                arguments.binary.resolve().read_bytes(), 0o755
-            )
-        },
+        payloads={GUEST_LINK_LOOP: GuestFile(arguments.binary.resolve().read_bytes(), 0o755)},
     ) as guest:
         boot(guest, arguments.shell_init, arguments.boot_timeout)
         elapsed, utilization = measure(

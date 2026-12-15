@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 /// What the iPhone, iPad or Mac running Andarium offers.
 public struct HostDevice: Equatable, Sendable {
@@ -39,6 +40,11 @@ public struct HostDevice: Equatable, Sendable {
     /// offers no such choice, which Home leaves out.
     public var supportsPictureInPicture: Bool
 
+    /// Whether this is the iPad app on an Apple Vision Pro, which has the
+    /// iPad's idiom and none of its hardware (`IPadAppHost`). The application
+    /// states it where it builds the host; a host that does not say is not one.
+    public var isiOSAppOnVision: Bool
+
     public enum Idiom: Equatable, Sendable { case phone, pad, mac }
 
     /// `processorCount` is the vCPU limit. Whoever builds a host says what kind
@@ -50,7 +56,7 @@ public struct HostDevice: Equatable, Sendable {
         name: String, processorCount: Int, memory: MemoryPolicy, freeStorageBytes: UInt64,
         runsGuestGraphics: Bool = true, supportsPointer: Bool = true, idiom: Idiom, hasHaptics: Bool,
         hasCompass: Bool, hasCamera: Bool, memoryEntitlements: MemoryEntitlements,
-        supportsPictureInPicture: Bool = false
+        supportsPictureInPicture: Bool = false, isiOSAppOnVision: Bool = false
     ) {
         self.name = name
         self.processorCount = max(1, processorCount)
@@ -64,9 +70,18 @@ public struct HostDevice: Equatable, Sendable {
         self.hasCamera = hasCamera
         self.memoryEntitlements = memoryEntitlements
         self.supportsPictureInPicture = supportsPictureInPicture
+        self.isiOSAppOnVision = isiOSAppOnVision
     }
 
     public func hasRoom(for bytes: UInt64) -> Bool { freeStorageBytes >= bytes }
+
+    /// Whether the guest has a stylus from boot: an iPad can have an Apple
+    /// Pencil, an iPhone cannot, and the iPad app on a Mac or on a Vision Pro
+    /// has none (`GuestApplicationHost.hasStylusDevice`).
+    public var hasStylusDevice: Bool {
+        GuestApplicationHost.hasStylusDevice(
+            isPad: idiom == .pad, isiOSAppOnMac: idiom == .mac, isiOSAppOnVision: isiOSAppOnVision)
+    }
 }
 
 /// What Home says on a device that cannot draw the guest. The requirement is

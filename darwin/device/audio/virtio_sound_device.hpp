@@ -230,21 +230,24 @@ private:
         // the cushion out: the sink is stopped, or released, once it has.
         bool stopDeferred {};
         bool releaseDeferred {};
-        // The guest stopped or released the stream while the host held its
-        // media: the sound the sink keeps waits for the Play (`heldReleaseAt`
-        // is when the guest's stream ended), and the stream the guest sets up
-        // next continues behind it (`adopted`: the sink is not set up again).
+        // The sink keeps the sound for Play and the guest's next stream can
+        // adopt it without setting the sink up again.
         bool heldRelease {};
         bool adopted {};
         // A period of the stream was left on the guest's ring until its START
         // (the transport offers it again when the device wakes it).
         bool awaitsStart {};
-        ClockTime heldReleaseAt {};
+        // The kept-tail console episode.
+        bool keptSoundReported {};
+        // A late keep can retain the tail without a deadline.
+        ClockTime heldReleaseDeadline {ClockTime::max()};
         // The hub's flush generation this stream has acted on.
         std::uint64_t flushesSeen {};
         // The cushion's level as the console last said it: its state, and
         // when it was said.
         std::uint8_t cushionReported {};
+        std::uint16_t keptPeriodsPlayed {};
+        std::uint16_t keptPeriodsDiscarded {};
         ClockTime cushionReportedAt {};
     };
 
@@ -274,7 +277,9 @@ private:
     void holdPaced(PlaybackStream& stream, bool held, ClockTime now);
     // The guest's stream ended while the host held the media: its sound stays
     // for the Play.
-    void keepHeldSound(PlaybackStream& stream, ClockTime now) noexcept;
+    void keepHeldSound(PlaybackStream& stream, ClockTime deadline) noexcept;
+    static void reportKeptSoundEnd(PlaybackStream& stream, const char* reason,
+        std::size_t periods) noexcept;
     // Drops the cushion, and the sound the sink holds.
     void flushCushion(PlaybackStream& stream, ClockTime now);
     // Takes the sink's completions after it dropped what it held.

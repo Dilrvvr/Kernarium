@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:56:23 +0900
+Subject: [PATCH] kosmickrisp: place mappings through vm_ routines on iOS
+
+Mesa 26.3.1 places a mapping for VK_EXT_map_memory_placed with
+mach_vm_remap, mach_vm_map and mach_vm_deallocate, and includes
+<mach/mach_vm.h> on every Apple platform.  The iOS SDK's mach_vm.h is an
+#error, so the KosmicKrisp library did not build for the iOS device.
+
+On iOS take the same calls from <mach/vm_map.h>: vm_remap, vm_map and
+vm_deallocate take the same arguments, and vm_address_t and vm_size_t are
+as wide as the mach_vm_ types on arm64.  The macOS build keeps the
+mach_vm_ routines.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_bo.c | 31 +++++++++++++++++++++++--------
+ 1 file changed, 23 insertions(+), 8 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
+index 63424ac87866d47bdf50cb16488d48f825fd7421..a4c057132529949becee627491ba68074f72db80 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.c
++++ b/src/kosmickrisp/vulkan/kk_bo.c
+@@ -14,8 +14,23 @@
+ #include "util/u_memory.h"
+ 
+ #if DETECT_OS_APPLE
++#include <TargetConditionals.h>
+ #include <mach/mach_init.h>
++#if TARGET_OS_IPHONE
++/* The iOS SDK has no mach_vm.h.  Its vm_ routines take the same arguments, and
++ * on arm64 vm_address_t and vm_size_t are as wide as the mach_vm_ types. */
++#include <mach/vm_map.h>
++typedef vm_address_t kk_vm_address_t;
++#define kk_vm_remap vm_remap
++#define kk_vm_map vm_map
++#define kk_vm_deallocate vm_deallocate
++#else
+ #include <mach/mach_vm.h>
++typedef mach_vm_address_t kk_vm_address_t;
++#define kk_vm_remap mach_vm_remap
++#define kk_vm_map mach_vm_map
++#define kk_vm_deallocate mach_vm_deallocate
++#endif /* TARGET_OS_IPHONE */
+ #endif /* DETECT_OS_APPLE */
+ 
+ static VkResult
+@@ -165,8 +180,8 @@ VkResult
+ kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr)
+ {
+ #if DETECT_OS_APPLE
+-   mach_vm_address_t src_addr = (mach_vm_address_t)bo->cpu;
+-   mach_vm_address_t dst_addr = (mach_vm_address_t)*addr;
++   kk_vm_address_t src_addr = (kk_vm_address_t)bo->cpu;
++   kk_vm_address_t dst_addr = (kk_vm_address_t)*addr;
+ 
+    int flags = VM_FLAGS_ANYWHERE;
+    if (dst_addr)
+@@ -179,9 +194,9 @@ kk_bo_map_placed(struct kk_device *dev, struct kk_bo *bo, void **addr)
+     * allows us to create a second mapping pointing to that same memory, placed
+     * wherever the caller requests. Note that this is used even without a fixed
+     * address, since we need a unique mapping to support reserved unmap. */
+-   kern_return_t ret = mach_vm_remap(mach_task_self(), &dst_addr, bo->size_B, 0,
+-                                     flags, mach_task_self(), src_addr, false,
+-                                     &cur_prot, &max_prot, VM_INHERIT_DEFAULT);
++   kern_return_t ret = kk_vm_remap(mach_task_self(), &dst_addr, bo->size_B, 0,
++                                   flags, mach_task_self(), src_addr, false,
++                                   &cur_prot, &max_prot, VM_INHERIT_DEFAULT);
+    if (ret != KERN_SUCCESS)
+       return vk_errorf(dev, VK_ERROR_MEMORY_MAP_FAILED,
+                        "mach_vm_remap failed: %d", ret);
+@@ -196,10 +211,10 @@ VkResult
+ kk_bo_unmap(struct kk_device *dev, struct kk_bo *bo, void *addr, bool reserved)
+ {
+ #if DETECT_OS_APPLE
+-   mach_vm_address_t unmap_addr = (mach_vm_address_t)addr;
++   kk_vm_address_t unmap_addr = (kk_vm_address_t)addr;
+    if (reserved) {
+       /* Replace with a reserved mapping using mach_vm_map */
+-      kern_return_t ret = mach_vm_map(
++      kern_return_t ret = kk_vm_map(
+          mach_task_self(), &unmap_addr, bo->size_B, 0,
+          VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, MEMORY_OBJECT_NULL, 0, false,
+          VM_PROT_NONE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
+@@ -209,7 +224,7 @@ kk_bo_unmap(struct kk_device *dev, struct kk_bo *bo, void *addr, bool reserved)
+    } else {
+       /* According to spec, we can only return a fail code here if the reserve
+        * flag is set, so ignore the result */
+-      mach_vm_deallocate(mach_task_self(), unmap_addr, bo->size_B);
++      kk_vm_deallocate(mach_task_self(), unmap_addr, bo->size_B);
+    }
+ #endif /* DETECT_OS_APPLE */
+ 

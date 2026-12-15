@@ -21,6 +21,13 @@ class Binder;
 
 namespace uml::cpu::arm64::aot::diagnostics {
 
+/* The units (libraries, boot images and test fixtures, each with an index in
+ * the blob) the report keeps counters for. A unit past it would run uncounted
+ * and show as never entered, so a diagnostics build that rewrote more than
+ * this stops (aot/CMakeLists.txt reads this number) and the differential test
+ * checks again. */
+inline constexpr std::size_t library_slots = 128;
+
 /* The number of library instances a binder (one per executor thread) holds
  * before it replaces the oldest, as the runtime was built: tests that need
  * more instances than that ask it. */

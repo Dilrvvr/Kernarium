@@ -30,7 +30,7 @@
     "build_targets": [
       "cmake",
       "--build",
-      "/home/build/U5-source33/build/VK-GL-CTS-1.4.6.2",
+      "/home/build/gfxuprev-source34/build/VK-GL-CTS-1.4.6.2",
       "--target",
       "deqp-vk"
     ],
@@ -38,9 +38,9 @@
       "cmake",
       "--fresh",
       "-S",
-      "/home/build/U5-source33/sources/VK-GL-CTS",
+      "/home/build/gfxuprev-source34/sources/VK-GL-CTS",
       "-B",
-      "/home/build/U5-source33/build/VK-GL-CTS-1.4.6.2",
+      "/home/build/gfxuprev-source34/build/VK-GL-CTS-1.4.6.2",
       "-G",
       "Ninja",
       "-DCMAKE_BUILD_TYPE=Release",
@@ -90,7 +90,7 @@
     "filesystem": "ext4",
     "filesystem_uuid": "2240061a-2b64-4626-b8bf-dd0f9993a4a9",
     "read_only": true,
-    "sha256": "757c0222fea1bea9426213f446f8cc7e6ae5d220dcfb93be8fb82ca7ce7be8fc",
+    "sha256": "728cc39d2456f83e8af49a6780a99250cc31175dfd3253d9ab67e29a46884483",
     "size": 8589934592
   },
   "exclusions": [
@@ -123,8 +123,8 @@
   ],
   "guest_receipt": {
     "path": "/usr/share/uml-vulkan/rootfs-build-receipt.json",
-    "sha256": "42f5a1dc1ea8dacba32a7bddae1de55c18e06a0c6a6962722f9dba75e709a816",
-    "size": 90626
+    "sha256": "7ac2194298d386e4de83ba6b109b0d56e81e4c422c137a845d7d2384e74cbca8",
+    "size": 90752
   },
   "install_closure": [
     {
@@ -361,8 +361,8 @@
       "consumer": "/usr/lib/aarch64-linux-gnu/dri/libdril_dri.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
-        "sha256": "1c77e7af886ef0b6aa6b7655a5efd9d9ba52c19b2e7f1cae90009c73f0b725d7",
-        "size": 75488
+        "sha256": "0b0ee30d70cb39ba10c3556472fe535e32725028d4fe779249c4bdf1d376a53c",
+        "size": 75544
       },
       "needed": "libgbm.so.1",
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0"
@@ -420,12 +420,12 @@
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
       "file": {
-        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
-        "sha256": "698f9f136c8569984372a0764bb53020b2cdde7105226fd28c53eef0790b481c",
-        "size": 24312144
+        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
+        "sha256": "fd8596911661cebe620a6a510602a6a04e971ccf8deaa3da2598030a91108b1b",
+        "size": 24070400
       },
-      "needed": "libgallium-26.2.6.so",
-      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so"
+      "needed": "libgallium-26.3.1.so",
+      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so"
     },
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
@@ -610,19 +610,19 @@
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
       "file": {
-        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
-        "sha256": "698f9f136c8569984372a0764bb53020b2cdde7105226fd28c53eef0790b481c",
-        "size": 24312144
+        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
+        "sha256": "fd8596911661cebe620a6a510602a6a04e971ccf8deaa3da2598030a91108b1b",
+        "size": 24070400
       },
-      "needed": "libgallium-26.2.6.so",
-      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so"
+      "needed": "libgallium-26.3.1.so",
+      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so"
     },
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
-        "sha256": "1c77e7af886ef0b6aa6b7655a5efd9d9ba52c19b2e7f1cae90009c73f0b725d7",
-        "size": 75488
+        "sha256": "0b0ee30d70cb39ba10c3556472fe535e32725028d4fe779249c4bdf1d376a53c",
+        "size": 75544
       },
       "needed": "libgbm.so.1",
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0"
@@ -860,12 +860,12 @@
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
       "file": {
-        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
-        "sha256": "698f9f136c8569984372a0764bb53020b2cdde7105226fd28c53eef0790b481c",
-        "size": 24312144
+        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
+        "sha256": "fd8596911661cebe620a6a510602a6a04e971ccf8deaa3da2598030a91108b1b",
+        "size": 24070400
       },
-      "needed": "libgallium-26.2.6.so",
-      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so"
+      "needed": "libgallium-26.3.1.so",
+      "resolved_path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so"
     },
     {
       "consumer": "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
@@ -1108,7 +1108,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libXdmcp.so.6.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libdrm.so.2.124.0",
         "sha256": "537fa6aaa3f5f9337739aa8719a9aa30b3bd0424524e54c862d732ffe3e24803",
@@ -1118,7 +1118,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libdrm.so.2.124.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libexpat.so.1.12.2",
         "sha256": "560e0f073579ccf5bbe2c780c6c22ed3c9e3370a406a28555b230e03b51bc6a0",
@@ -1128,7 +1128,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libexpat.so.1.12.2"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libz.so.1.3.1",
         "sha256": "6fe00acadf8119ff245855e5dcc7f26c6c0ffaf4bfa2baa88feab58f23727d65",
@@ -1138,7 +1138,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libz.so.1.3.1"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libzstd.so.1.5.7",
         "sha256": "1279c4edfbfb08878b5b7fb40d392c1bdc9b30100d9b7a019d4aefaf10d2046c",
@@ -1148,7 +1148,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libzstd.so.1.5.7"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb.so.1.1.0",
         "sha256": "e8ede627b1ff9101854931904ee57a7c19ed2a359fa7bc2fb9522cf923950210",
@@ -1158,7 +1158,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb.so.1.1.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb-randr.so.0.1.0",
         "sha256": "1893abee0152e989e0df7f98e342f2e3f786d003470f4a63e1462fe6bc62f343",
@@ -1168,7 +1168,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb-randr.so.0.1.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb-dri3.so.0.1.0",
         "sha256": "666d74ad91142bb36be01a8bbe358e762e7d78e750272ffaae1a3c0e74f80bdc",
@@ -1178,7 +1178,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb-dri3.so.0.1.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb-present.so.0.0.0",
         "sha256": "8c99c56e0e4224588aa87c641989af38d99363b19e4c8a914749b55b395a5ae9",
@@ -1188,7 +1188,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb-present.so.0.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0.0.0",
         "sha256": "ea47ff0969f4df4a507b4ada5fc144a0511a00e1a54cd32044d92ae18d6bc441",
@@ -1198,7 +1198,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb-xfixes.so.0.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxcb-sync.so.1.0.0",
         "sha256": "a85a58cebf2fe248ef49991d2302d34f8aa4b3cb96f4eee2afb630159a734561",
@@ -1208,7 +1208,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxcb-sync.so.1.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libxshmfence.so.1.0.0",
         "sha256": "5f201d5fb65642fb898a7d89591e1bbd72a71a16ef9295f45c09ea029a44917c",
@@ -1218,7 +1218,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libxshmfence.so.1.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.33",
         "sha256": "fff1f0050a33ddf29c44634c7639ac16e2573a61e3daab4fcc4c007b432ccf19",
@@ -1228,7 +1228,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libstdc++.so.6.0.33"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libm.so.6",
         "sha256": "a8afb2d1f4a0c5e14c0fc82f794ec839eafe29738907aa92895410f57630bbe2",
@@ -1238,7 +1238,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libm.so.6"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
         "sha256": "9a146967dc38c3820c5dc21c3209812655f66b6551264072b187bd0e787947e0",
@@ -1248,7 +1248,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libgcc_s.so.1"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libc.so.6",
         "sha256": "9a325944115b36e74077786b29531963d96cd55cd6c82f11750a352cdb58fab0",
@@ -1258,7 +1258,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libc.so.6"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
         "sha256": "1d8b77f28b7cec0329dca107a28fb0a850193b1dcce59be68fa0b06b514548cc",
@@ -1268,7 +1268,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libXau.so.6.0.0",
         "sha256": "66ba1611449064d4beb81d33d9200eed4cfad41771dbbf38895774690c29bb26",
@@ -1278,7 +1278,7 @@
       "resolved_path": "/usr/lib/aarch64-linux-gnu/libXau.so.6.0.0"
     },
     {
-      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+      "consumer": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
       "file": {
         "path": "/usr/lib/aarch64-linux-gnu/libXdmcp.so.6.0.0",
         "sha256": "d2374e9168c2d221a527088b18781cd11da9735b8053b8231359f4fe11428298",
@@ -1529,24 +1529,24 @@
     }
   ],
   "mesa": {
-    "base_commit": "8e87a503ebd91408c88596d1b9eeb5f4c0b2088d",
-    "base_tree": "6be46b1ba3653c7b76c240f974ddb659fd6126f8",
+    "base_commit": "fec8830e9c94b1d67f3d8469467d5529fb2978cd",
+    "base_tree": "b05971cf8123f93b5b6259ebeda3f87e0504f177",
     "build_targets": [
       "env",
-      "DESTDIR=/home/build/U5-source33/stage/mesa",
+      "DESTDIR=/home/build/gfxuprev-source34/stage/mesa",
       "meson",
       "install",
       "-C",
-      "/home/build/U5-source33/build/mesa",
+      "/home/build/gfxuprev-source34/build/mesa",
       "--tags",
       "runtime"
     ],
     "configure_argv": [
       "meson",
       "setup",
-      "/home/build/U5-source33/build/mesa",
-      "/home/build/U5-source33/sources/mesa",
-      "--wrap-mode=nodownload",
+      "/home/build/gfxuprev-source34/build/mesa",
+      "/home/build/gfxuprev-source34/sources/mesa",
+      "--wrap-mode=nofallback",
       "--prefix=/usr",
       "--libdir=lib/aarch64-linux-gnu",
       "--buildtype=release",
@@ -1575,48 +1575,48 @@
       "-Dxmlconfig=enabled",
       "-Dshader-cache=enabled",
       "-Dzstd=enabled",
-      "-Dvenus-protocol-dir=/home/build/U5-source33/build/venus-protocol"
+      "-Dvenus-protocol-dir=/home/build/gfxuprev-source34/build/venus-protocol"
     ],
     "files": [
       {
         "path": "/usr/lib/aarch64-linux-gnu/dri/libdril_dri.so",
-        "sha256": "bf07af107eb9d2e700f4b748ca8859f4e5f23e68cc0a796e0274ba25748e6357",
+        "sha256": "a04e772a551c74a71414c9b1b905a365edc59f01b2b6a5599bffa6b40dec950e",
         "size": 144208
       },
       {
         "path": "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
-        "sha256": "694879f866661decc0953b4497f490fbfd879e0e233f5f098a6a9d96a8a477f9",
-        "size": 149976
+        "sha256": "428a62c0c88eb1f7640b36d6acacec36c886ad6437dc7fa4a4bfd6f73323f15a",
+        "size": 152440
       },
       {
         "path": "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
-        "sha256": "5f285f6aac7b8741732c232b5e70d51da73b964e0948e931839ff7a5742a55c3",
-        "size": 474544
+        "sha256": "31f2997960a5ae34697447dd31e0a1590bee811309de1fb82b8a6b2c1324df18",
+        "size": 473912
       },
       {
         "path": "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-        "sha256": "46dc238b5207ba2531a6791c8311a374160ade1e1b8b97aabc4da5f0b96380ef",
-        "size": 494720
+        "sha256": "a8e81684f380c98b7857b671986acf7d1428fc7ac881bb52e11cad278769907d",
+        "size": 497192
       },
       {
-        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
-        "sha256": "698f9f136c8569984372a0764bb53020b2cdde7105226fd28c53eef0790b481c",
-        "size": 24312144
+        "path": "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
+        "sha256": "fd8596911661cebe620a6a510602a6a04e971ccf8deaa3da2598030a91108b1b",
+        "size": 24070400
       },
       {
         "path": "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
-        "sha256": "1c77e7af886ef0b6aa6b7655a5efd9d9ba52c19b2e7f1cae90009c73f0b725d7",
-        "size": 75488
+        "sha256": "0b0ee30d70cb39ba10c3556472fe535e32725028d4fe779249c4bdf1d376a53c",
+        "size": 75544
       },
       {
         "path": "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
-        "sha256": "a1a140870f0f8498d41d42ce70f3fddc05707f723f146fe121540d3e01703a9f",
-        "size": 2155920
+        "sha256": "f73194258741da6dcda04d87956d4c14af4f928c8fd325c44a36f1aadee59c42",
+        "size": 2156816
       },
       {
         "path": "/usr/share/drirc.d/00-mesa-defaults.conf",
-        "sha256": "2058060fea7fa3493166268ffcee4a8112c616f0ebba8a888fc7fa2a5ccb928b",
-        "size": 36400
+        "sha256": "2c96ea0db60570d6420dd3a6670cec4d3ac424e93c4fea5b1a22f7ee1d5f4f12",
+        "size": 37547
       },
       {
         "path": "/usr/share/drirc.d/00-venus-defaults.conf",
@@ -1645,11 +1645,11 @@
       }
     ],
     "install_prefix": "/usr",
-    "patched_tree": "50213a575e470eeab141a4bb9d32a6328087bccf",
+    "patched_tree": "420f4cbf20b32c17ecf7f69569ac308e244eccc3",
     "portability_driver": false,
-    "release": "mesa-26.2.6",
-    "release_object": "66b63490b62bc685f7075cb9f99d26747ff8d80f",
-    "release_ref": "mesa-26.2.6",
+    "release": "mesa-26.3.1",
+    "release_object": "ba2f95e9c2f0973096cbe5c241e234e101b97922",
+    "release_ref": "mesa-26.3.1",
     "reported_api_version": "1.4.363",
     "repository": "https://gitlab.freedesktop.org/mesa/mesa.git"
   },
@@ -2169,13 +2169,13 @@
       "configure_argv": [
         "meson",
         "setup",
-        "/home/build/U5-source33/build/venus-protocol",
-        "/home/build/U5-source33/sources/venus-protocol",
+        "/home/build/gfxuprev-source34/build/venus-protocol",
+        "/home/build/gfxuprev-source34/sources/venus-protocol",
         "--wrap-mode=nofallback",
-        "-Dvulkan-headers-dir=/home/build/U5-source33/sources/Vulkan-Headers"
+        "-Dvulkan-headers-dir=/home/build/gfxuprev-source34/sources/Vulkan-Headers"
       ],
       "driver_headers": {
-        "vn_protocol_driver.h": "3bb49d9a1397f03095f2c272cd059ded9e4df09c50f55eb1b93e53a86ff0520a",
+        "vn_protocol_driver.h": "f6a5522530a059ce1f93c738463bf9552c7e58411ee1b89eff2decbce94a48e1",
         "vn_protocol_driver_acceleration_structure.h": "bdd20cd64611de781a68dcb4fe6239ba60af3d17c6d812de246bb5c0f7f7fbfb",
         "vn_protocol_driver_buffer.h": "4885711e57fd386b68bacbd5baddba92eee3caa5ca0af7040eebc80f11060b65",
         "vn_protocol_driver_buffer_view.h": "077a30585827bc583a933d25c560ccd936805132117122092daf6d280babd88d",
@@ -2263,20 +2263,20 @@
     "build_targets": [
       "cmake",
       "--build",
-      "/home/build/U5-source33/build/Vulkan-Headers",
+      "/home/build/gfxuprev-source34/build/Vulkan-Headers",
       "--target",
       "install"
     ],
     "configure_argv": [
       "cmake",
       "-S",
-      "/home/build/U5-source33/sources/Vulkan-Headers",
+      "/home/build/gfxuprev-source34/sources/Vulkan-Headers",
       "-B",
-      "/home/build/U5-source33/build/Vulkan-Headers",
+      "/home/build/gfxuprev-source34/build/Vulkan-Headers",
       "-G",
       "Ninja",
       "-DCMAKE_BUILD_TYPE=Release",
-      "-DCMAKE_INSTALL_PREFIX=/home/build/U5-source33/stage/vulkan-headers"
+      "-DCMAKE_INSTALL_PREFIX=/home/build/gfxuprev-source34/stage/vulkan-headers"
     ],
     "installed_in_guest": false,
     "patched": false,
@@ -2292,14 +2292,14 @@
     "build_targets": [
       "cmake",
       "--build",
-      "/home/build/U5-source33/build/Vulkan-Loader"
+      "/home/build/gfxuprev-source34/build/Vulkan-Loader"
     ],
     "configure_argv": [
       "cmake",
       "-S",
-      "/home/build/U5-source33/sources/Vulkan-Loader",
+      "/home/build/gfxuprev-source34/sources/Vulkan-Loader",
       "-B",
-      "/home/build/U5-source33/build/Vulkan-Loader",
+      "/home/build/gfxuprev-source34/build/Vulkan-Loader",
       "-G",
       "Ninja",
       "-DCMAKE_BUILD_TYPE=Release",
@@ -2307,14 +2307,14 @@
       "-DCMAKE_INSTALL_LIBDIR=lib/aarch64-linux-gnu",
       "-DUPDATE_DEPS=OFF",
       "-DBUILD_TESTS=OFF",
-      "-DVULKAN_HEADERS_INSTALL_DIR=/home/build/U5-source33/stage/vulkan-headers"
+      "-DVULKAN_HEADERS_INSTALL_DIR=/home/build/gfxuprev-source34/stage/vulkan-headers"
     ],
     "install_argv": [
       "env",
-      "DESTDIR=/home/build/U5-source33/stage/vulkan-loader",
+      "DESTDIR=/home/build/gfxuprev-source34/stage/vulkan-loader",
       "cmake",
       "--install",
-      "/home/build/U5-source33/build/Vulkan-Loader"
+      "/home/build/gfxuprev-source34/build/Vulkan-Loader"
     ],
     "install_prefix": "/usr",
     "patched": false,

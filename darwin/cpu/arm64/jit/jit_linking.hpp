@@ -36,11 +36,6 @@ constexpr std::array<std::uint8_t, 6> jit_link_selector_capabilities{
 constexpr std::size_t jit_link_selector_count =
     jit_link_selector_capabilities.size();
 constexpr std::uint8_t invalid_link_selector = 0xffU;
-/* A selector no link record allows (a record's mask has a bit for each of the
- * selectors above and none beyond): a chain started with it returns to the
- * executor at the end of its first block, whatever that block links to. */
-constexpr std::uint8_t unlinked_chain_selector = 31;
-static_assert(jit_link_selector_count < unlinked_chain_selector);
 
 [[nodiscard]] constexpr bool
 valid_link_capabilities(std::uint8_t capabilities) noexcept {
@@ -166,7 +161,8 @@ inline constexpr std::uint64_t jit_a64_target_pc_mask =
     ~std::uint64_t{0xffff'0000'0000'0003U};
 
 /* Whether a translation key (translation_key()) can be a table key: a mode
- * with no SVCR bit, and a PC that is a word-aligned address below 2^48. */
+ * with no SVCR bit and not tracked, and a PC that is a word-aligned address
+ * below 2^48. */
 [[nodiscard]] constexpr bool
 jit_a64_target_key_valid(std::uint64_t translation_key) noexcept {
   return (translation_key & ~jit_a64_target_pc_mask &

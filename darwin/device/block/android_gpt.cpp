@@ -238,6 +238,19 @@ File::File(const std::filesystem::path &path)
 					"cannot open " + path.string());
 }
 
+File::File(int descriptor)
+{
+	struct stat details {};
+	if (fstat(descriptor, &details) != 0)
+		throw std::system_error(errno, std::generic_category(), "cannot inspect disk");
+	if (!S_ISREG(details.st_mode) || details.st_size < 0)
+		throw std::invalid_argument("the disk is not a regular file");
+	size_ = static_cast<std::uint64_t>(details.st_size);
+	descriptor_ = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+	if (descriptor_ < 0)
+		throw std::system_error(errno, std::generic_category(), "cannot retain disk descriptor");
+}
+
 File::File(int directory, const char *name)
 {
 	/* O_NONBLOCK: a pipe at this name must be refused below, not waited on

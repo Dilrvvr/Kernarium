@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:27:48 +0900
+Subject: [PATCH] slirp: leave the slow timer idle with only listeners
+
+Keep the timer for active TCP sockets, accept-once expiry and queued
+IP fragments.
+---
+ src/slirp.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/slirp.c b/src/slirp.c
+index 4c671e6bf5466a1e4467198baf60a9d83362a759..da678376e5784e20719eb8d84b91b0115796b105 100644
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -828,14 +828,18 @@ void slirp_pollfds_fill_socket(Slirp *slirp, uint32_t *timeout,
+      * *_slowtimo needs calling if there are IP fragments
+      * in the fragment queue, or there are TCP connections active
+      */
+-    slirp->do_slowtimo = ((slirp->tcb.so_next != &slirp->tcb) ||
+-                          (&slirp->ipq.ip_link != slirp->ipq.ip_link.next));
++    slirp->do_slowtimo = &slirp->ipq.ip_link != slirp->ipq.ip_link.next;
+ 
+     for (so = slirp->tcb.so_next; so != &slirp->tcb; so = so_next) {
+         int events = 0;
+ 
+         so_next = so->so_next;
+ 
++        /* Permanent listeners have no timers. Accept-once sockets can
++         * expire even if no connection has arrived. */
++        if ((so->so_state & (SS_FACCEPTCONN | SS_FACCEPTONCE)) != SS_FACCEPTCONN)
++            slirp->do_slowtimo = true;
++
+         so->pollfds_idx = -1;
+ 
+         /*

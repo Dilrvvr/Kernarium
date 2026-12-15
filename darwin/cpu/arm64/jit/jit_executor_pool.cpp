@@ -20,8 +20,7 @@ namespace {
 [[nodiscard]] bool same_configuration(
     const JitExecutorOptions &first,
     const JitExecutorOptions &second) noexcept {
-  return first.host_capabilities == second.host_capabilities &&
-         first.jit_backend == second.jit_backend;
+  return first.host_capabilities == second.host_capabilities;
 }
 
 [[nodiscard]] constexpr std::uint64_t bit_for(unsigned slot) noexcept {

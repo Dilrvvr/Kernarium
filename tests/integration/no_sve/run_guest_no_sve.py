@@ -10,6 +10,7 @@ off, since the virtual CPU implements no SVE either way.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -24,23 +25,21 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "support"))
 from guest import ConsoleProcess, emulator_arguments  # noqa: E402
 
 
-SUMMARY = re.compile(
-    rb"no-sve-probe: (?P<failures>\d+) failure\(s\) in (?P<checks>\d+) check\(s\)"
-)
+SUMMARY = re.compile(rb"no-sve-probe: (?P<failures>\d+) failure\(s\) in (?P<checks>\d+) check\(s\)")
 HOST_CRASH = re.compile(rb"SIGILL|[Ii]llegal instruction|host fault|Kernel panic")
 
 
 def run_probe_boot(arguments: argparse.Namespace) -> int:
     """Boot the probe as /init; returns its failure count."""
     command = emulator_arguments(
-        arguments.emulator, arguments.rootfs, "512M",
-        (f"ncpus={arguments.ncpus}", "console=tty0", "console=ttyS0",
-         *arguments.kernel_argument),
+        arguments.emulator,
+        arguments.rootfs,
+        "512M",
+        (f"ncpus={arguments.ncpus}", "console=tty0", "console=ttyS0", *arguments.kernel_argument),
         engine=arguments.engine,
     )
     # The launcher's per-run initramfs takes the probe as its /init.
-    command.insert(command.index(str(arguments.emulator)) + 1,
-                   f"--guest-init={arguments.probe}")
+    command.insert(command.index(str(arguments.emulator)) + 1, f"--guest-init={arguments.probe}")
     with ConsoleProcess(command) as guest:
         match = guest._read_until(SUMMARY, arguments.timeout)
         guest.wait_for_exit(30)

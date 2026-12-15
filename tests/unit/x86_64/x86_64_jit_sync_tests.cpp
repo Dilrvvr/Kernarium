@@ -4,6 +4,7 @@
  * first, before either of the two returns that skip the hand-over, because
  * it concerns code that no address-space change describes. */
 #include "cpu/x86_64/jit/fex_engine.hpp"
+#include "execution_gate.hpp"
 #include "require.hpp"
 #include "runtime/x86_jit_sync.hpp"
 #include "uml_darwin_static_mmu.h"
@@ -26,6 +27,8 @@ struct StubEngine final {
 	bool consumed{};
 	std::uint64_t mapping_seen{};
 	std::uint64_t code_seen{};
+	std::size_t code_ranges{};
+	bool all_code{};
 
 	void settle_stuck_participants(unsigned long, ExecutionMode) noexcept
 	{
@@ -39,14 +42,17 @@ struct StubEngine final {
 		return consumed;
 	}
 	void apply_changes(unsigned long, ExecutionMode,
-		const uml::cpu::x86_64::jit::AddressSpaceChanges &, bool) noexcept
+		const Changes &changes, bool) noexcept
 	{
 		calls += 'a';
+		code_ranges = changes.code_ranges.size();
+		all_code = changes.all_code;
 	}
 };
 
 struct StubScope final {
-	[[nodiscard]] void *context() const noexcept { return nullptr; }
+	void *execution{};
+	[[nodiscard]] void *context() const noexcept { return execution; }
 };
 
 darwin_uml_static_sequences sequences(std::uint64_t mapping, std::uint64_t code)
@@ -81,11 +87,48 @@ void test_the_stuck_participants_are_settled_before_every_return()
 		"changes");
 }
 
+void test_replay_limit_matches_the_ring()
+{
+	constexpr unsigned long generation = 91;
+	constexpr unsigned long address = 0x10000;
+	constexpr std::size_t capacity = 4096;
+	const StubScope scope{darwin_uml_static_vm_execution_context_create(generation)};
+	require(scope.context() != nullptr);
+	require(darwin_uml_static_vm_execution_context_begin(scope.context(), address) == 0);
+	const auto before = darwin_uml_static_vm_execution_context_sequences(scope.context());
+	StubEngine engine;
+	engine.consumed = true;
+	engine.mapping_seen = before.mapping_changes;
+	engine.code_seen = before.code_changes;
+	const auto publish = [&] {
+		require(uml::memory::execution_context_publish_code_change(
+			scope.context(), address));
+	};
+	for (std::size_t change = 0; change < capacity; ++change)
+		publish();
+	const auto sync = [&] {
+		uml::runtime::sync_x86_jit_engine(engine, scope, generation,
+			ExecutionMode::long64,
+			darwin_uml_static_vm_execution_context_sequences(scope.context()), true);
+	};
+	sync();
+	require(engine.code_ranges == capacity && !engine.all_code,
+		"the JIT could not replay a full ring");
+	publish();
+	sync();
+	require(engine.code_ranges == 0 && engine.all_code,
+		"the JIT did not retire all code after an overflow");
+	require(darwin_uml_static_vm_execution_context_end(scope.context()) == 0);
+	darwin_uml_static_vm_execution_context_destroy(scope.context());
+	require(darwin_uml_static_vm_destroy(generation) == 0);
+}
+
 } // namespace
 
 int main()
 {
 	test_the_stuck_participants_are_settled_before_every_return();
+	test_replay_limit_matches_the_ring();
 	std::puts("x86-64 JIT sync tests passed");
 	return EXIT_SUCCESS;
 }

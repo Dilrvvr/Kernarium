@@ -26,8 +26,7 @@ CHECKER_WEDGE_SECONDS = 60
 
 # The licence texts of the tree under test seed every fixture, so a fixture
 # checks the real markers rather than restating them.
-SEED_TEXTS = ("LICENSE", "LICENSES/Apache-2.0.txt", "LICENSES/MIT.txt",
-              "LICENSES/BSD-3-Clause.txt")
+SEED_TEXTS = ("LICENSE", "LICENSES/Apache-2.0.txt", "LICENSES/MIT.txt", "LICENSES/BSD-3-Clause.txt")
 
 EXCEPTIONS = (
     "# fixture\n"
@@ -47,7 +46,7 @@ CLEAN = {
     "App/View.swift": "// SPDX-License-Identifier: GPL-2.0-or-later\n\nimport SwiftUI\n",
     "CMakeLists.txt": "# SPDX-License-Identifier: GPL-2.0-or-later\n",
     "docs/guide.md": "No header is needed here.\n",
-    "data/cases.jsonl": "{\"a\": 1}\n",
+    "data/cases.jsonl": '{"a": 1}\n',
     "tests/fixture.py": (
         "# SPDX-License-Identifier: GPL-2.0-or-later\n"
         + "\n" * 20
@@ -128,10 +127,21 @@ class Fixture:
 
     def run(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-B", str(self.checker), "--source-root",
-             str(self.root), "--exceptions", str(self.root / "exceptions.tsv")],
-            check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=CHECKER_WEDGE_SECONDS)
+            [
+                sys.executable,
+                "-B",
+                str(self.checker),
+                "--source-root",
+                str(self.root),
+                "--exceptions",
+                str(self.root / "exceptions.tsv"),
+            ],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=CHECKER_WEDGE_SECONDS,
+        )
 
 
 def findings(output: str) -> set[tuple[str, int, str]]:
@@ -148,145 +158,276 @@ def findings(output: str) -> set[tuple[str, int, str]]:
 def expect(fixture: Fixture, label: str, *expected: tuple[str, int, str]) -> None:
     result = fixture.run()
     got = findings(result.stdout)
-    require(got == set(expected),
-            f"{label}: expected {sorted(expected)}, got {sorted(got)}:\n{result.stdout}")
-    require((result.returncode == 0) == (not expected),
-            f"{label}: exit status {result.returncode}")
+    require(
+        got == set(expected),
+        f"{label}: expected {sorted(expected)}, got {sorted(got)}:\n{result.stdout}",
+    )
+    require((result.returncode == 0) == (not expected), f"{label}: exit status {result.returncode}")
 
 
 def test_clean(fixture: Fixture) -> None:
     fixture.reset()
     result = fixture.run()
-    require(result.returncode == 0 and "no findings" in result.stdout,
-            f"the clean fixture failed:\n{result.stdout}")
+    require(
+        result.returncode == 0 and "no findings" in result.stdout,
+        f"the clean fixture failed:\n{result.stdout}",
+    )
     # What the clean fixture proves: a patch file, a fixture string past the
     # header, data and an uncommented overlay config are not headers.
     require(findings(result.stdout) == set(), "the clean fixture has findings")
 
 
-def mutate(fixture: Fixture, label: str, name: str, text: str,
-           *expected: tuple[str, int, str]) -> None:
+def mutate(
+    fixture: Fixture, label: str, name: str, text: str, *expected: tuple[str, int, str]
+) -> None:
     fixture.reset()
     write(fixture.root, name, text)
     expect(fixture, label, *expected)
 
 
 def test_headers(fixture: Fixture) -> None:
-    mutate(fixture, "deprecated GPL-2.0", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: GPL-2.0 */\n",
-           ("darwin/a.cpp", 1, "H3"))
-    mutate(fixture, "deprecated GPL-2.0+", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: GPL-2.0+ */\n",
-           ("darwin/a.cpp", 1, "H3"))
-    mutate(fixture, "deprecated in an expression", "tools/run.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier: MIT OR GPL-3.0\n",
-           ("tools/run.py", 2, "H3"))
-    mutate(fixture, "GPL-3.0-or-later outside its location", "tools/run.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-3.0-or-later\n",
-           ("tools/run.py", 2, "H2"))
-    mutate(fixture, "GPL-3.0-or-later in the Android host tools",
-           "android/lineage-24/tools/build.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-3.0-or-later\n",
-           ("android/lineage-24/tools/build.py", 2, "H2"))
-    mutate(fixture, "Apache-2.0 in default code", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: Apache-2.0 */\n",
-           ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "MIT in default code", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: MIT */\n", ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "GPL-2.0-only without an exception", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: GPL-2.0-only */\n",
-           ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "GPL in the Android overlay",
-           "android/lineage-24/overlay/init.rc",
-           "# SPDX-License-Identifier: GPL-2.0-or-later\n",
-           ("android/lineage-24/overlay/init.rc", 1, "H2"))
-    mutate(fixture, "GPL in an Android test app",
-           "tests/integration/android/webgl/Android.bp",
-           "// SPDX-License-Identifier: GPL-2.0-or-later\n",
-           ("tests/integration/android/webgl/Android.bp", 1, "H2"))
-    mutate(fixture, "Apache in the Android test runners",
-           "tests/integration/android/run_adb.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier: Apache-2.0\n",
-           ("tests/integration/android/run_adb.py", 2, "H2"))
-    mutate(fixture, "Apache in Mesa's build files",
-           "android/lineage-24/third_party/mesa-venus/soong-port.toml",
-           "# SPDX-License-Identifier: Apache-2.0\n",
-           ("android/lineage-24/third_party/mesa-venus/soong-port.toml", 1, "H2"))
-    mutate(fixture, "the patched project's licence on a series manifest",
-           "dependencies/patches/mesa/series.tsv",
-           "# SPDX-License-Identifier: MIT\n",
-           ("dependencies/patches/mesa/series.tsv", 1, "H2"))
-    mutate(fixture, "an empty identifier", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: */\n", ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "a blank identifier", "tools/run.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier:\n",
-           ("tools/run.py", 2, "H2"))
-    mutate(fixture, "a malformed expression", "darwin/a.cpp",
-           "/* SPDX-License-Identifier: GPL-2.0-or-later OR */\n",
-           ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "a tag that is not in a comment", "darwin/a.cpp",
-           'const char *t = "SPDX-License-Identifier: GPL-2.0-or-later";\n',
-           ("darwin/a.cpp", 1, "H2"))
-    mutate(fixture, "a missing header in C++", "darwin/a.cpp", "int a;\n",
-           ("darwin/a.cpp", 1, "H1"))
-    mutate(fixture, "a missing header in Swift", "App/View.swift",
-           "import SwiftUI\n", ("App/View.swift", 1, "H1"))
-    mutate(fixture, "a missing header in an assembler include",
-           "darwin/gadgets/engine.inc", "gadget x\n",
-           ("darwin/gadgets/engine.inc", 1, "H1"))
-    mutate(fixture, "a missing header in a script without a suffix",
-           "tools/launch", "#!/bin/sh\necho hi\n", ("tools/launch", 1, "H1"))
-    mutate(fixture, "a missing header in CMake", "CMakeLists.txt",
-           "project(x)\n", ("CMakeLists.txt", 1, "H1"))
-    mutate(fixture, "a header past the first lines", "darwin/a.cpp",
-           "\n" * 8 + "/* SPDX-License-Identifier: GPL-2.0-or-later */\n",
-           ("darwin/a.cpp", 1, "H1"))
-    mutate(fixture, "a fixture string is no header", "darwin/a.cpp",
-           "int a;\n" + 'const char *t = "SPDX-License-Identifier: GPL-2.0";\n',
-           ("darwin/a.cpp", 2, "H2"))
-    mutate(fixture, "a missing header in an overlay config",
-           "android/lineage-24/overlay/sepolicy/file_contexts",
-           "/dev/hvc0 u:object_r:x:s0\n",
-           ("android/lineage-24/overlay/sepolicy/file_contexts", 1, "H1"))
-    mutate(fixture, "a missing header in an overlay XML",
-           "android/lineage-24/overlay/config/audio.xml", "<a/>\n",
-           ("android/lineage-24/overlay/config/audio.xml", 1, "H1"))
-    mutate(fixture, "a new overlay file without a header",
-           "android/lineage-24/overlay/new.rc", "service x /bin/x\n",
-           ("android/lineage-24/overlay/new.rc", 1, "H1"))
+    mutate(
+        fixture,
+        "deprecated GPL-2.0",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: GPL-2.0 */\n",
+        ("darwin/a.cpp", 1, "H3"),
+    )
+    mutate(
+        fixture,
+        "deprecated GPL-2.0+",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: GPL-2.0+ */\n",
+        ("darwin/a.cpp", 1, "H3"),
+    )
+    mutate(
+        fixture,
+        "deprecated in an expression",
+        "tools/run.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: MIT OR GPL-3.0\n",
+        ("tools/run.py", 2, "H3"),
+    )
+    mutate(
+        fixture,
+        "GPL-3.0-or-later outside its location",
+        "tools/run.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-3.0-or-later\n",
+        ("tools/run.py", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL-3.0-or-later in the Android host tools",
+        "android/lineage-24/tools/build.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-3.0-or-later\n",
+        ("android/lineage-24/tools/build.py", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache-2.0 in default code",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: Apache-2.0 */\n",
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "MIT in default code",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: MIT */\n",
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL-2.0-only without an exception",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: GPL-2.0-only */\n",
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL in the Android overlay",
+        "android/lineage-24/overlay/init.rc",
+        "# SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("android/lineage-24/overlay/init.rc", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL in an Android test app",
+        "tests/integration/android/webgl/Android.bp",
+        "// SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("tests/integration/android/webgl/Android.bp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache in the Android test runners",
+        "tests/integration/android/run_adb.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: Apache-2.0\n",
+        ("tests/integration/android/run_adb.py", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache in Mesa's build files",
+        "android/lineage-24/third_party/mesa-venus/soong-port.toml",
+        "# SPDX-License-Identifier: Apache-2.0\n",
+        ("android/lineage-24/third_party/mesa-venus/soong-port.toml", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "the patched project's licence on a series manifest",
+        "dependencies/patches/mesa/series.tsv",
+        "# SPDX-License-Identifier: MIT\n",
+        ("dependencies/patches/mesa/series.tsv", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "an empty identifier",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: */\n",
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "a blank identifier",
+        "tools/run.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier:\n",
+        ("tools/run.py", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "a malformed expression",
+        "darwin/a.cpp",
+        "/* SPDX-License-Identifier: GPL-2.0-or-later OR */\n",
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "a tag that is not in a comment",
+        "darwin/a.cpp",
+        'const char *t = "SPDX-License-Identifier: GPL-2.0-or-later";\n',
+        ("darwin/a.cpp", 1, "H2"),
+    )
+    mutate(
+        fixture, "a missing header in C++", "darwin/a.cpp", "int a;\n", ("darwin/a.cpp", 1, "H1")
+    )
+    mutate(
+        fixture,
+        "a missing header in Swift",
+        "App/View.swift",
+        "import SwiftUI\n",
+        ("App/View.swift", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a missing header in an assembler include",
+        "darwin/gadgets/engine.inc",
+        "gadget x\n",
+        ("darwin/gadgets/engine.inc", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a missing header in a script without a suffix",
+        "tools/launch",
+        "#!/bin/sh\necho hi\n",
+        ("tools/launch", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a missing header in CMake",
+        "CMakeLists.txt",
+        "project(x)\n",
+        ("CMakeLists.txt", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a header past the first lines",
+        "darwin/a.cpp",
+        "\n" * 8 + "/* SPDX-License-Identifier: GPL-2.0-or-later */\n",
+        ("darwin/a.cpp", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a fixture string is no header",
+        "darwin/a.cpp",
+        "int a;\n" + 'const char *t = "SPDX-License-Identifier: GPL-2.0";\n',
+        ("darwin/a.cpp", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "a missing header in an overlay config",
+        "android/lineage-24/overlay/sepolicy/file_contexts",
+        "/dev/hvc0 u:object_r:x:s0\n",
+        ("android/lineage-24/overlay/sepolicy/file_contexts", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a missing header in an overlay XML",
+        "android/lineage-24/overlay/config/audio.xml",
+        "<a/>\n",
+        ("android/lineage-24/overlay/config/audio.xml", 1, "H1"),
+    )
+    mutate(
+        fixture,
+        "a new overlay file without a header",
+        "android/lineage-24/overlay/new.rc",
+        "service x /bin/x\n",
+        ("android/lineage-24/overlay/new.rc", 1, "H1"),
+    )
     # Carried patch content and uncommented data are never scanned.
-    mutate(fixture, "a patch with another project's header",
-           "dependencies/patches/mesa/0002-y.patch",
-           "+/* SPDX-License-Identifier: GPL-2.0+ */\n")
-    mutate(fixture, "Apache-2.0 in the Android build-host tools",
-           "android/lineage-24/tools/build.py",
-           "#!/usr/bin/env python3\n# SPDX-License-Identifier: Apache-2.0\n",
-           ("android/lineage-24/tools/build.py", 2, "H2"))
-    mutate(fixture, "Apache-2.0 in the Android build scripts",
-           "android/lineage-24/build/build-aosp.sh",
-           "#!/bin/bash\n# SPDX-License-Identifier: Apache-2.0\n",
-           ("android/lineage-24/build/build-aosp.sh", 2, "H2"))
-    mutate(fixture, "Apache-2.0 in the Android recorded metadata",
-           "android/lineage-24/metadata/accepted.env",
-           "# SPDX-License-Identifier: Apache-2.0\n",
-           ("android/lineage-24/metadata/accepted.env", 1, "H2"))
-    mutate(fixture, "GPL on the digest-bound route table",
-           "android/lineage-24/patches/projects.tsv",
-           "# SPDX-License-Identifier: GPL-2.0-or-later\n",
-           ("android/lineage-24/patches/projects.tsv", 1, "H2"))
-    mutate(fixture, "GPL on an Android series manifest",
-           "android/lineage-24/patches/projects/p0001/series/series.tsv",
-           "# SPDX-License-Identifier: GPL-2.0-or-later\n",
-           ("android/lineage-24/patches/projects/p0001/series/series.tsv", 1, "H2"))
+    mutate(
+        fixture,
+        "a patch with another project's header",
+        "dependencies/patches/mesa/0002-y.patch",
+        "+/* SPDX-License-Identifier: GPL-2.0+ */\n",
+    )
+    mutate(
+        fixture,
+        "Apache-2.0 in the Android build-host tools",
+        "android/lineage-24/tools/build.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: Apache-2.0\n",
+        ("android/lineage-24/tools/build.py", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache-2.0 in the Android build scripts",
+        "android/lineage-24/build/build-aosp.sh",
+        "#!/bin/bash\n# SPDX-License-Identifier: Apache-2.0\n",
+        ("android/lineage-24/build/build-aosp.sh", 2, "H2"),
+    )
+    mutate(
+        fixture,
+        "Apache-2.0 in the Android recorded metadata",
+        "android/lineage-24/metadata/accepted.env",
+        "# SPDX-License-Identifier: Apache-2.0\n",
+        ("android/lineage-24/metadata/accepted.env", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL on the digest-bound route table",
+        "android/lineage-24/patches/projects.tsv",
+        "# SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("android/lineage-24/patches/projects.tsv", 1, "H2"),
+    )
+    mutate(
+        fixture,
+        "GPL on an Android series manifest",
+        "android/lineage-24/patches/projects/p0001/series/series.tsv",
+        "# SPDX-License-Identifier: GPL-2.0-or-later\n",
+        ("android/lineage-24/patches/projects/p0001/series/series.tsv", 1, "H2"),
+    )
 
 
 def test_texts(fixture: Fixture) -> None:
     fixture.reset()
     (fixture.root / "LICENSES/MIT.txt").unlink()
-    write(fixture.root, "tools/mit.py",
-          "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n")
-    write(fixture.root, "android/lineage-24/third_party/mesa-venus/soong-port.toml",
-          "# SPDX-License-Identifier: MIT\n")
+    write(
+        fixture.root,
+        "tools/mit.py",
+        "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later\n",
+    )
+    write(
+        fixture.root,
+        "android/lineage-24/third_party/mesa-venus/soong-port.toml",
+        "# SPDX-License-Identifier: MIT\n",
+    )
     expect(fixture, "a missing MIT text", ("LICENSES/MIT.txt", 1, "H4"))
 
     fixture.reset()
@@ -299,61 +440,74 @@ def test_texts(fixture: Fixture) -> None:
 
     fixture.reset()
     (fixture.root / "LICENSES/Linux-syscall-note.txt").unlink()
-    expect(fixture, "a missing exception text",
-           ("LICENSES/Linux-syscall-note.txt", 1, "H4"))
+    expect(fixture, "a missing exception text", ("LICENSES/Linux-syscall-note.txt", 1, "H4"))
 
     fixture.reset()
     write(fixture.root, "LICENSES/BSD-3-Clause.txt", "Redistribute freely.\n")
     result = fixture.run()
     got = findings(result.stdout)
-    require({(p, rule) for p, _, rule in got} == {("LICENSES/BSD-3-Clause.txt", "H4")},
-            f"a text that is not BSD-3-Clause: {sorted(got)}:\n{result.stdout}")
+    require(
+        {(p, rule) for p, _, rule in got} == {("LICENSES/BSD-3-Clause.txt", "H4")},
+        f"a text that is not BSD-3-Clause: {sorted(got)}:\n{result.stdout}",
+    )
 
     fixture.reset()
     text = (fixture.root / "LICENSE").read_text(encoding="utf-8")
     write(fixture.root, "LICENSE", "Valid-License-Identifier: GPL-2.0\nLicense-Text:\n\n" + text)
     result = fixture.run()
     got = findings(result.stdout)
-    require({(p, rule) for p, _, rule in got} == {("LICENSE", "H4")},
-            f"a LICENSE with the kernel metadata header: {sorted(got)}:\n{result.stdout}")
+    require(
+        {(p, rule) for p, _, rule in got} == {("LICENSE", "H4")},
+        f"a LICENSE with the kernel metadata header: {sorted(got)}:\n{result.stdout}",
+    )
 
     fixture.reset()
     write(fixture.root, "LICENSE", "The GPL, in spirit.\n")
     result = fixture.run()
     got = findings(result.stdout)
-    require({(p, rule) for p, _, rule in got} == {("LICENSE", "H4")},
-            f"a LICENSE that is not the GPL-2.0 text: {sorted(got)}:\n{result.stdout}")
+    require(
+        {(p, rule) for p, _, rule in got} == {("LICENSE", "H4")},
+        f"a LICENSE that is not the GPL-2.0 text: {sorted(got)}:\n{result.stdout}",
+    )
 
     fixture.reset()
     write(fixture.root, "LICENSES/Apache-2.0.txt", "\n")
     result = fixture.run()
     got = findings(result.stdout)
-    require({(p, rule) for p, _, rule in got} == {("LICENSES/Apache-2.0.txt", "H4")},
-            f"an empty Apache-2.0 text: {sorted(got)}:\n{result.stdout}")
+    require(
+        {(p, rule) for p, _, rule in got} == {("LICENSES/Apache-2.0.txt", "H4")},
+        f"an empty Apache-2.0 text: {sorted(got)}:\n{result.stdout}",
+    )
 
 
 def test_exceptions(fixture: Fixture) -> None:
-    mutate(fixture, "an exception whose header changed",
-           "kernel/common/video/virtio_video.h",
-           "/* SPDX-License-Identifier: GPL-2.0-or-later */\n",
-           ("kernel/common/video/virtio_video.h", 1, "H5"))
-    mutate(fixture, "a derived file that says the wrong kernel identifier",
-           "darwin/derived/kernel_file.cpp",
-           "/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */\n",
-           ("darwin/derived/kernel_file.cpp", 1, "H5"))
+    mutate(
+        fixture,
+        "an exception whose header changed",
+        "kernel/common/video/virtio_video.h",
+        "/* SPDX-License-Identifier: GPL-2.0-or-later */\n",
+        ("kernel/common/video/virtio_video.h", 1, "H5"),
+    )
+    mutate(
+        fixture,
+        "a derived file that says the wrong kernel identifier",
+        "darwin/derived/kernel_file.cpp",
+        "/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */\n",
+        ("darwin/derived/kernel_file.cpp", 1, "H5"),
+    )
     fixture.reset()
     (fixture.root / "darwin/derived/kernel_file.cpp").unlink()
     result = fixture.run()
-    require(result.returncode == 1 and "H5" in result.stdout
-            and "matches no file" in result.stdout,
-            f"a stale exception was accepted:\n{result.stdout}")
+    require(
+        result.returncode == 1 and "H5" in result.stdout and "matches no file" in result.stdout,
+        f"a stale exception was accepted:\n{result.stdout}",
+    )
     fixture.reset()
     write(fixture.root, "exceptions.tsv", EXCEPTIONS + "bad line\n")
     result = fixture.run()
     require(result.returncode == 2, f"a malformed exceptions file: {result.returncode}")
     fixture.reset()
-    write(fixture.root, "exceptions.tsv",
-          EXCEPTIONS + "darwin/x.cpp\tGPL-2.0-only\n")
+    write(fixture.root, "exceptions.tsv", EXCEPTIONS + "darwin/x.cpp\tGPL-2.0-only\n")
     result = fixture.run()
     require(result.returncode == 2, f"an exception without a reason: {result.returncode}")
 
@@ -366,10 +520,15 @@ def test_git(fixture: Fixture) -> None:
     write(fixture.root, "darwin/untracked.cpp", "int untracked;\n")
     environment = dict(os.environ)
     environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
-    subprocess.run(["git", "init", "-q", str(fixture.root)], check=True,
-                   env=environment, timeout=60)
-    subprocess.run(["git", "-C", str(fixture.root), "add", "--", "darwin/a.cpp"],
-                   check=True, env=environment, timeout=60)
+    subprocess.run(
+        ["git", "init", "-q", str(fixture.root)], check=True, env=environment, timeout=60
+    )
+    subprocess.run(
+        ["git", "-C", str(fixture.root), "add", "--", "darwin/a.cpp"],
+        check=True,
+        env=environment,
+        timeout=60,
+    )
     expect(fixture, "an untracked file in a work tree", ("darwin/untracked.cpp", 1, "H1"))
     # A tracked file that was deleted from the work tree is skipped.
     (fixture.root / "darwin/a.cpp").unlink()
@@ -380,8 +539,12 @@ def test_git(fixture: Fixture) -> None:
 def test_tree(checker: Path, source_root: Path) -> None:
     result = subprocess.run(
         [sys.executable, "-B", str(checker), "--source-root", str(source_root)],
-        check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        timeout=CHECKER_WEDGE_SECONDS)
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=CHECKER_WEDGE_SECONDS,
+    )
     require(result.returncode == 0, f"the tree has licence findings:\n{result.stdout}")
     print(result.stdout, end="")
 

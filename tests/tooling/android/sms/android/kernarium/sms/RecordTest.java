@@ -545,10 +545,10 @@ public final class RecordTest {
         // A request that passes the parser but breaks the rules is answered on a first attempt, and a retry
         // closes its identifier first.
         final DeliveryService rules = new DeliveryService(rig.record());
-        same(notHanded(X, "invalid"), new String(rules.answer(SmsServiceTest.request("first", X, "Bank!!", "hello")),
+        same(notHanded(X, "invalid"), new String(rules.answer(SmsServiceTest.request("first", X, "Bank😀", "hello")),
                 StandardCharsets.US_ASCII), "a sender that is not one");
         same(0, rig.plans.get(), "the plan was not asked");
-        same(uncertain(Y, "unknown"), new String(rules.answer(SmsServiceTest.request("retry", Y, "Bank!!", "hello")),
+        same(uncertain(Y, "unknown"), new String(rules.answer(SmsServiceTest.request("retry", Y, "Bank😀", "hello")),
                 StandardCharsets.US_ASCII), "a retry runs no rules");
     }
 

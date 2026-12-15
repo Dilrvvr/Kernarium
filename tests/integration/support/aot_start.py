@@ -36,6 +36,7 @@ rewritten under it, in bytes it had already read as well as in the rest.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -50,14 +51,16 @@ LINE = re.compile(
     r"^Darwin AOT: (?:entered release (?P<release>\S+) "
     r"\(blob (?P<bytes>[0-9]+) bytes, (?P<libraries>[0-9]+) libraries\)"
     r"|not entered: (?P<reason>[^\r\n]+?))\r?$",
-    re.MULTILINE)
+    re.MULTILINE,
+)
 # Whatever begins like a line about the component, complete or not.
 PREFIX = re.compile(r"^Darwin AOT:", re.MULTILINE)
 # The launchers announce a restart at the start of a line (darwin/app/macos/main.cpp,
 # Kernarium/Runtime/KernariumRestartLoop.hpp), and the guest's kernel announces
 # each boot with its banner behind a kernel timestamp.
 RESTART = re.compile(
-    r"^(?:Kernarium: )?guest restarting \(command '[^\r\n]*', restart [0-9]+\)\r?$", re.MULTILINE)
+    r"^(?:Kernarium: )?guest restarting \(command '[^\r\n]*', restart [0-9]+\)\r?$", re.MULTILINE
+)
 BANNER = re.compile(r"^\[ *[0-9]+\.[0-9]+\]\[ *T[0-9]+\] Linux version [0-9]", re.MULTILINE)
 # What Kernarium's runtime says of a restarted guest (Kernarium/Runtime/KernariumRestartLoop.hpp,
 # KernariumRuntime.mm): it waits while the application holds the guest, says when it may boot,
@@ -65,11 +68,15 @@ BANNER = re.compile(r"^\[ *[0-9]+\.[0-9]+\]\[ *T[0-9]+\] Linux version [0-9]", r
 # that has entered does.
 HOLD = re.compile(
     r"^Kernarium: the restarted guest waits until the application releases its GPU requests "
-    r"or resumes the guest\r?$", re.MULTILINE)
+    r"or resumes the guest\r?$",
+    re.MULTILINE,
+)
 RELEASE = re.compile(r"^Kernarium: the restarted guest may boot\r?$", re.MULTILINE)
 ANSWER = re.compile(
     r"^Kernarium: restart [0-9]+: the new guest's console "
-    r"(?:answers|has not answered; sending the event anyway)\r?$", re.MULTILINE)
+    r"(?:answers|has not answered; sending the event anyway)\r?$",
+    re.MULTILINE,
+)
 
 
 def asked(value: str | None) -> bool | None:
@@ -88,8 +95,10 @@ def describe(line: Mapping[str, str | None]) -> str:
     """A start's line without the "Darwin AOT: " that starts it."""
     if line["release"] is None:
         return f"not entered: {line['reason']}"
-    return (f"entered release {line['release']} "
-            f"(blob {line['bytes']} bytes, {line['libraries']} libraries)")
+    return (
+        f"entered release {line['release']} "
+        f"(blob {line['bytes']} bytes, {line['libraries']} libraries)"
+    )
 
 
 def cancelled_before_entry(segment: str) -> bool:
@@ -139,7 +148,9 @@ def observed_starts(text: str, booted: str = "") -> tuple[int, int, int | None, 
     return expected, len(markers), undecided, cancelled
 
 
-def record(asked_for: bool | None, text: str, final: bool = True, booted: str = "") -> dict[str, object]:
+def record(
+    asked_for: bool | None, text: str, final: bool = True, booted: str = ""
+) -> dict[str, object]:
     """What a run asked and what its console says it got, for the run's result:
     whether the component was entered at every start, the first start that did
     not enter it and why, and the size and release of the last start that did.
@@ -149,15 +160,18 @@ def record(asked_for: bool | None, text: str, final: bool = True, booted: str = 
     (`undecided_start`, `cut_off`) and not judged. `booted` is the console as
     the run read it when the guest had booted: a boot after it is another start."""
     found = starts(text)
-    refused = next(((number, line) for number, line in enumerate(found, 1)
-                    if line["release"] is None), None)
+    refused = next(
+        ((number, line) for number, line in enumerate(found, 1) if line["release"] is None), None
+    )
     entered = [line for line in found if line["release"] is not None]
     last = entered[-1] if entered else None
     expected, restarts, undecided, cancelled = observed_starts(text, booted)
     cut_off = len(PREFIX.findall(text)) - len(found)
     return {
         "asked": asked_for,
-        "entered": bool(found) and refused is None and (not final or (not cut_off and undecided is None)),
+        "entered": bool(found)
+        and refused is None
+        and (not final or (not cut_off and undecided is None)),
         "release": last["release"] if last else None,
         "blob_bytes": int(last["bytes"]) if last else None,
         "libraries": int(last["libraries"]) if last else None,
@@ -179,22 +193,33 @@ def problem(result: Mapping[str, object], setting: str) -> str | None:
     if result["asked"] is not True or result["entered"]:
         return None
     if result["not_entered"] is not None:
-        where = ("the guest" if result["starts"] == 1
-                 else f"start {result['not_entered_start']} of {result['starts']}")
-        return (f"{setting} asked for the translated libraries, and {where} ran "
-                f"without them: {result['not_entered']}")
+        where = (
+            "the guest"
+            if result["starts"] == 1
+            else f"start {result['not_entered_start']} of {result['starts']}"
+        )
+        return (
+            f"{setting} asked for the translated libraries, and {where} ran "
+            f"without them: {result['not_entered']}"
+        )
     if result.get("cut_off"):
-        return (f"{setting} asked for the translated libraries, and a \"Darwin AOT:\" line of the console "
-                "is cut off: the console was truncated or the run ended inside a start, so the run cannot "
-                "show it entered the blob")
+        return (
+            f'{setting} asked for the translated libraries, and a "Darwin AOT:" line of the console '
+            "is cut off: the console was truncated or the run ended inside a start, so the run cannot "
+            "show it entered the blob"
+        )
     if not result["starts"]:
-        return (f"{setting} asked for the translated libraries, and the console has no "
-                "\"Darwin AOT:\" line: the installed build carries no ahead-of-time component "
-                "or predates the line, so the run cannot show it entered the blob")
+        return (
+            f"{setting} asked for the translated libraries, and the console has no "
+            '"Darwin AOT:" line: the installed build carries no ahead-of-time component '
+            "or predates the line, so the run cannot show it entered the blob"
+        )
     if result.get("undecided_start") is not None:
-        return (f"{setting} asked for the translated libraries, and start {result['undecided_start']} of "
-                f"{result['expected_starts']} (a restart or a boot the console shows) has no complete "
-                "\"Darwin AOT:\" line: the run cannot show it entered the blob")
+        return (
+            f"{setting} asked for the translated libraries, and start {result['undecided_start']} of "
+            f"{result['expected_starts']} (a restart or a boot the console shows) has no complete "
+            '"Darwin AOT:" line: the run cannot show it entered the blob'
+        )
     return None
 
 
@@ -242,9 +267,15 @@ class Capture:
         begins with what an earlier read showed: bytes already judged were
         rewritten, even to the same length and even if restored since."""
         length, digest = self._seen
-        if length and self._rewritten is None and hashlib.sha256(data[:length]).hexdigest() != digest:
-            self._rewritten = ("the console file changed under the run: bytes the run had already "
-                               "read were rewritten")
+        if (
+            length
+            and self._rewritten is None
+            and hashlib.sha256(data[:length]).hexdigest() != digest
+        ):
+            self._rewritten = (
+                "the console file changed under the run: bytes the run had already "
+                "read were rewritten"
+            )
         if len(data) >= length:
             self._seen = (len(data), hashlib.sha256(data).hexdigest())
 
@@ -270,8 +301,10 @@ class Capture:
             return "the console file has a hole: it was truncated while the launcher wrote to it"
         written = os.lseek(self.file.fileno(), 0, os.SEEK_CUR)
         if len(data) != written:
-            return (f"the console file holds {len(data)} bytes where the launcher wrote {written}: "
-                    "it was truncated or appended to")
+            return (
+                f"the console file holds {len(data)} bytes where the launcher wrote {written}: "
+                "it was truncated or appended to"
+            )
         if self.path is not None:
             try:
                 named = os.stat(self.path)

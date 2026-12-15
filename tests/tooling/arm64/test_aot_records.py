@@ -74,63 +74,136 @@ class EncodingTest(unittest.TestCase):
 
     def test_each_type_decodes_to_its_value(self):
         self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tn\t0", "n"), 0)
-        self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tn\tffffffffffffffff", "n"), (1 << 64) - 1)
+        self.assertEqual(
+            self.decode_one(f"AOT\tprobe\tvalue\tn\tffffffffffffffff", "n"), (1 << 64) - 1
+        )
         self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\ti\t-5", "i"), -5)
         self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tt\tlibz.so", "t"), "libz.so")
         self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tt\ta%20b%3dc", "t"), "a b=c")
-        self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tm\tlibz.so\t12190", "v"), Named("libz.so", 0x12190))
-        self.assertEqual(self.decode_one(f"AOT\tprobe\tvalue\tu\t100000\trw-\t1\t3\t1234", "v"),
-                         Unnamed(0x100000, "rw-", 1, 3, 0x1234))
+        self.assertEqual(
+            self.decode_one(f"AOT\tprobe\tvalue\tm\tlibz.so\t12190", "v"), Named("libz.so", 0x12190)
+        )
+        self.assertEqual(
+            self.decode_one(f"AOT\tprobe\tvalue\tu\t100000\trw-\t1\t3\t1234", "v"),
+            Unnamed(0x100000, "rw-", 1, 3, 0x1234),
+        )
 
     def test_numbers_are_exact(self):
-        for bad in ("", "0x", "0x0", "00", "07", "0X1", "1F", "g", " 1", "1 ", "-1", "+1", "10000000000000000",
-                    "1" * 17):
+        for bad in (
+            "",
+            "0x",
+            "0x0",
+            "00",
+            "07",
+            "0X1",
+            "1F",
+            "g",
+            " 1",
+            "1 ",
+            "-1",
+            "+1",
+            "10000000000000000",
+            "1" * 17,
+        ):
             with self.subTest(number=bad):
                 self.refused(f"AOT\tprobe\tvalue\tn\t{bad}", "n")
 
     def test_signed_numbers_are_exact(self):
-        for bad in ("", "+5", "-0", "05", "-05", "1e3", "0x5", "5 ", "--5", "9223372036854775808",
-                    "-9223372036854775809", "1.0"):
+        for bad in (
+            "",
+            "+5",
+            "-0",
+            "05",
+            "-05",
+            "1e3",
+            "0x5",
+            "5 ",
+            "--5",
+            "9223372036854775808",
+            "-9223372036854775809",
+            "1.0",
+        ):
             with self.subTest(number=bad):
                 self.refused(f"AOT\tprobe\tvalue\ti\t{bad}", "i")
-        self.assertEqual(self.decode_one("AOT\tprobe\tvalue\ti\t-9223372036854775808", "i"), -(1 << 63))
+        self.assertEqual(
+            self.decode_one("AOT\tprobe\tvalue\ti\t-9223372036854775808", "i"), -(1 << 63)
+        )
 
     def test_text_is_exact(self):
-        for bad in ("a b", "a=b", "a%2", "a%", "a%zz", "a%41", "a%2D", "a%0A%", "café", "a\r", "a\\"):
+        for bad in (
+            "a b",
+            "a=b",
+            "a%2",
+            "a%",
+            "a%zz",
+            "a%41",
+            "a%2D",
+            "a%0A%",
+            "café",
+            "a\r",
+            "a\\",
+        ):
             with self.subTest(text=bad):
                 self.refused(f"AOT\tprobe\tvalue\tt\t{bad}", "t")
         self.refused("AOT\tprobe\tvalue\tt\ta\tb", "t")
 
     def test_places_are_exact(self):
-        for bad in ("AOT\tprobe\tvalue\tm\tlibz.so", "AOT\tprobe\tvalue\tm\tlibz.so\t", "AOT\tprobe\tvalue\tm\tlibz.so\t0x10",
-                    "AOT\tprobe\tvalue\tm\tlibz.so\t010", "AOT\tprobe\tvalue\tm\tlibz.so\t10\t1",
-                    "AOT\tprobe\tvalue\tm\tlib z\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\trw-\t1\t3",
-                    "AOT\tprobe\tvalue\tu\t100000\trw-\t3\t3\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\trw-\t0\t0\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\tr_-\t0\t1\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\trwxp\t0\t1\t10",
-                    "AOT\tprobe\tvalue\tu\t0100000\trw-\t0\t1\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\trw-\t01\t2\t10",
-                    "AOT\tprobe\tvalue\tu\t100000\trw-\t0\t1\t10\t5"):
+        for bad in (
+            "AOT\tprobe\tvalue\tm\tlibz.so",
+            "AOT\tprobe\tvalue\tm\tlibz.so\t",
+            "AOT\tprobe\tvalue\tm\tlibz.so\t0x10",
+            "AOT\tprobe\tvalue\tm\tlibz.so\t010",
+            "AOT\tprobe\tvalue\tm\tlibz.so\t10\t1",
+            "AOT\tprobe\tvalue\tm\tlib z\t10",
+            "AOT\tprobe\tvalue\tu\t100000\trw-\t1\t3",
+            "AOT\tprobe\tvalue\tu\t100000\trw-\t3\t3\t10",
+            "AOT\tprobe\tvalue\tu\t100000\trw-\t0\t0\t10",
+            "AOT\tprobe\tvalue\tu\t100000\tr_-\t0\t1\t10",
+            "AOT\tprobe\tvalue\tu\t100000\trwxp\t0\t1\t10",
+            "AOT\tprobe\tvalue\tu\t0100000\trw-\t0\t1\t10",
+            "AOT\tprobe\tvalue\tu\t100000\trw-\t01\t2\t10",
+            "AOT\tprobe\tvalue\tu\t100000\trw-\t0\t1\t10\t5",
+        ):
             with self.subTest(line=bad):
                 self.refused(bad)
 
     def test_a_line_that_is_not_the_encoding_of_what_it_says_is_refused(self):
-        for bad in ("AOT\tprobe\tvalue\tn\t1\r", "AOT\tprobe\tvalue\tn\t1 ", " AOT\tprobe\tvalue\tn\t1",
-                    "AOT probe value n 1", "AOT  probe\tvalue\tn\t1", "aot\tprobe\tvalue\tn\t1",
-                    "AOT\tProbe\tvalue\tn\t1", "AOT\tprobe\tValue\tn\t1", "AOT\tprobe\t\tn\t1",
-                    "AOT\t\tvalue\tn\t1", "AOT\tprobe\tvalue\tx\t1", "AOT\tprobe\tvalue\tn", "AOT\tprobe\tvalue",
-                    "AOT\tprobe", "AOT", "", "FAIL something", "x07=0 sp=S+0x0", "AOT\tprobe\t1value\tn\t1"):
+        for bad in (
+            "AOT\tprobe\tvalue\tn\t1\r",
+            "AOT\tprobe\tvalue\tn\t1 ",
+            " AOT\tprobe\tvalue\tn\t1",
+            "AOT probe value n 1",
+            "AOT  probe\tvalue\tn\t1",
+            "aot\tprobe\tvalue\tn\t1",
+            "AOT\tProbe\tvalue\tn\t1",
+            "AOT\tprobe\tValue\tn\t1",
+            "AOT\tprobe\t\tn\t1",
+            "AOT\t\tvalue\tn\t1",
+            "AOT\tprobe\tvalue\tx\t1",
+            "AOT\tprobe\tvalue\tn",
+            "AOT\tprobe\tvalue",
+            "AOT\tprobe",
+            "AOT",
+            "",
+            "FAIL something",
+            "x07=0 sp=S+0x0",
+            "AOT\tprobe\t1value\tn\t1",
+        ):
             with self.subTest(line=bad):
                 self.refused(bad)
 
     def test_a_value_of_the_wrong_type_for_its_field_is_refused(self):
-        for kind_type, line in (("n", "AOT\tprobe\tvalue\tt\t5"), ("t", "AOT\tprobe\tvalue\tn\t5"),
-                                ("n", "AOT\tprobe\tvalue\tm\tlibz.so\t5"), ("i", "AOT\tprobe\tvalue\tn\t5"),
-                                ("n", "AOT\tprobe\tvalue\ti\t5"), ("t", "AOT\tprobe\tvalue\tm\tlibz.so\t5"),
-                                ("n", "AOT\tprobe\tvalue\tu\t10\trw-\t0\t1\t5"), ("v", "AOT\tprobe\tvalue\tt\t5"),
-                                ("v", "AOT\tprobe\tvalue\ti\t5")):
+        for kind_type, line in (
+            ("n", "AOT\tprobe\tvalue\tt\t5"),
+            ("t", "AOT\tprobe\tvalue\tn\t5"),
+            ("n", "AOT\tprobe\tvalue\tm\tlibz.so\t5"),
+            ("i", "AOT\tprobe\tvalue\tn\t5"),
+            ("n", "AOT\tprobe\tvalue\ti\t5"),
+            ("t", "AOT\tprobe\tvalue\tm\tlibz.so\t5"),
+            ("n", "AOT\tprobe\tvalue\tu\t10\trw-\t0\t1\t5"),
+            ("v", "AOT\tprobe\tvalue\tt\t5"),
+            ("v", "AOT\tprobe\tvalue\ti\t5"),
+        ):
             with self.subTest(line=line, field=kind_type):
                 self.refused(line, kind_type)
 
@@ -139,19 +212,51 @@ class EncodingTest(unittest.TestCase):
         self.assertEqual(self.decode_one("AOT\tprobe\tvalue\tm\tx\t5", "v"), Named("x", 5))
 
     def test_the_writer_refuses_what_the_reader_would(self):
-        for kind_type, value in (("n", -1), ("n", 1 << 64), ("n", "x"), ("t", 5), ("t", Named("x", 1)),
-                                 ("n", Named("x", 1)), ("i", 1 << 63), ("i", -(1 << 63) - 1), ("i", "5"),
-                                 ("v", "5"), ("v", Unnamed(0x1000, "rw-", 2, 2, 0)),
-                                 ("v", Unnamed(0x1000, "rwx!", 0, 1, 0)), ("v", Unnamed(0x1000, "rw-", 0, 1, -1)),
-                                 ("v", Named("x", -1)), ("v", Named("x", 1 << 64)), ("v", 1.5)):
+        for kind_type, value in (
+            ("n", -1),
+            ("n", 1 << 64),
+            ("n", "x"),
+            ("t", 5),
+            ("t", Named("x", 1)),
+            ("n", Named("x", 1)),
+            ("i", 1 << 63),
+            ("i", -(1 << 63) - 1),
+            ("i", "5"),
+            ("v", "5"),
+            ("v", Unnamed(0x1000, "rw-", 2, 2, 0)),
+            ("v", Unnamed(0x1000, "rwx!", 0, 1, 0)),
+            ("v", Unnamed(0x1000, "rw-", 0, 1, -1)),
+            ("v", Named("x", -1)),
+            ("v", Named("x", 1 << 64)),
+            ("v", 1.5),
+        ):
             with self.subTest(kind_type=kind_type, value=value):
                 with self.assertRaises(RecordError):
                     line_of(kind_type, value)
 
     def test_hostile_text_round_trips(self):
-        names = ["", "plain", "a b", "a=b", "a\tb", "a\nAOT\tregs\tx06\tn\t0", "x06=0 sp=S+0x0", "a\r\nb", "100%",
-                 "%41", "%", "café", "☃\U0001f600", "\\n", "[anon:space x06 0 x4 0]", "x" * 600,
-                 "AOT\tprobe\tvalue\tn\t1", "\x00", "\x7f", "\x1b[31m"]
+        names = [
+            "",
+            "plain",
+            "a b",
+            "a=b",
+            "a\tb",
+            "a\nAOT\tregs\tx06\tn\t0",
+            "x06=0 sp=S+0x0",
+            "a\r\nb",
+            "100%",
+            "%41",
+            "%",
+            "café",
+            "☃\U0001f600",
+            "\\n",
+            "[anon:space x06 0 x4 0]",
+            "x" * 600,
+            "AOT\tprobe\tvalue\tn\t1",
+            "\x00",
+            "\x7f",
+            "\x1b[31m",
+        ]
         for name in names:
             with self.subTest(name=name[:30]):
                 line = line_of("t", name)
@@ -180,17 +285,21 @@ class EncodingTest(unittest.TestCase):
         lines = self.good_regs()
         at = next(n for n, line in enumerate(lines) if line.split(TAB)[2] == "x06")
         cases = {
-            "x06 twice": lines[:at + 1] + [lines[at]] + lines[at + 1:],
-            "x06 missing": lines[:at] + lines[at + 1:],
-            "x06 and x07 swapped": lines[:at] + [lines[at + 1], lines[at]] + lines[at + 2:],
-            "an unknown field": lines[:at] + ["AOT\tregs\tx99\tn\t0"] + lines[at + 1:],
+            "x06 twice": lines[: at + 1] + [lines[at]] + lines[at + 1 :],
+            "x06 missing": lines[:at] + lines[at + 1 :],
+            "x06 and x07 swapped": lines[:at] + [lines[at + 1], lines[at]] + lines[at + 2 :],
+            "an unknown field": lines[:at] + ["AOT\tregs\tx99\tn\t0"] + lines[at + 1 :],
             "cut short": lines[:at],
             "cut short at the first field": lines[:1],
-            "another record in the middle": lines[:at] + rec.encode_record(fixture.step(1)) + lines[at:],
+            "another record in the middle": lines[:at]
+            + rec.encode_record(fixture.step(1))
+            + lines[at:],
             "the last field missing": lines[:-1],
             "a field repeated at the end": lines + [lines[-1]],
             "an unknown kind": ["AOT\tnothing\tf\tn\t0"],
-            "a name of one record on a line of another": lines[:at] + [lines[at].replace("regs", "step")] + lines[at + 1:],
+            "a name of one record on a line of another": lines[:at]
+            + [lines[at].replace("regs", "step")]
+            + lines[at + 1 :],
         }
         for label, broken in cases.items():
             with self.subTest(label):
@@ -249,14 +358,33 @@ class NativeTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        compiler = os.environ.get("UML_CXX") or shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
+        compiler = (
+            os.environ.get("UML_CXX")
+            or shutil.which("c++")
+            or shutil.which("clang++")
+            or shutil.which("g++")
+        )
         if compiler is None:
             raise unittest.SkipTest("no C++ compiler")
         cls.directory = tempfile.mkdtemp(prefix="aot-records-")
         cls.harness = pathlib.Path(cls.directory) / "harness"
-        subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(AOT),
-                        str(HERE / "aot_records_harness.cpp"), "-o", str(cls.harness)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(AOT),
+                str(HERE / "aot_records_harness.cpp"),
+                "-o",
+                str(cls.harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         cls.compiler = compiler
 
     @classmethod
@@ -264,7 +392,9 @@ class NativeTest(unittest.TestCase):
         shutil.rmtree(cls.directory, ignore_errors=True)
 
     def run_harness(self, *arguments: str) -> list[str]:
-        done = subprocess.run([str(self.harness), *arguments], check=True, capture_output=True, timeout=60)
+        done = subprocess.run(
+            [str(self.harness), *arguments], check=True, capture_output=True, timeout=60
+        )
         output = done.stdout.decode("ascii")
         self.assertTrue(output == "" or output.endswith("\n"))
         return output.splitlines()
@@ -291,35 +421,37 @@ class NativeTest(unittest.TestCase):
         return [value for low, high, *_ in mappings for value in (low, low + 0x10, high - 1)]
 
     def test_both_name_a_mixed_layout_alike(self):
-        base = 0x7ff1ae500000
+        base = 0x7FF1AE500000
         mappings: list[Mapping] = [
             (0x400000, 0x401000, 0, "/system/bin/toybox", "r-x"),
-            (base, base + 0xb0000, 0x6000, "/apex/com.android.runtime/lib64/bionic/libc.so", "r-x"),
-            (base + 0xb0000, base + 0xb3000, 0, "[anon:.bss]", "rw-"),
-            (base + 0xc0000, base + 0x1c0000, 0, "", "rw-"),
+            (base, base + 0xB0000, 0x6000, "/apex/com.android.runtime/lib64/bionic/libc.so", "r-x"),
+            (base + 0xB0000, base + 0xB3000, 0, "[anon:.bss]", "rw-"),
+            (base + 0xC0000, base + 0x1C0000, 0, "", "rw-"),
             (base + 0x200000, base + 0x300000, 0, "", "rw-"),
             (base + 0x300000, base + 0x340000, 0, "", "rw-"),
             (base + 0x340000, base + 0x440000, 0, "", "r--"),
             (base + 0x440000, base + 0x540000, 0, "", "rw-"),
         ]
-        values = self.inside(mappings) + [0x1000, base + 0x1c0000 + 0x10, base + 0x540000]
+        values = self.inside(mappings) + [0x1000, base + 0x1C0000 + 0x10, base + 0x540000]
         lines = self.agree(mappings, values)
         places = dict(zip(values, self.decoded(lines)))
         self.assertEqual(places[0x400000], Named("toybox", 0))
         self.assertEqual(places[base + 0x10], Named("libc.so", 0x6010))
-        self.assertEqual(places[base + 0xb0010], Named("[anon:.bss]", 0x10))
+        self.assertEqual(places[base + 0xB0010], Named("[anon:.bss]", 0x10))
         self.assertEqual(places[0x1000], 0x1000)
         self.assertEqual(places[base + 0x540000], base + 0x540000)
         # Three unnamed 1 MiB read-write mappings, told apart by their place
         # among the three.
-        self.assertEqual([places[base + low + 0x10] for low in (0xc0000, 0x200000, 0x440000)],
-                         [Unnamed(0x100000, "rw-", ordinal, 3, 0x10) for ordinal in range(3)])
+        self.assertEqual(
+            [places[base + low + 0x10] for low in (0xC0000, 0x200000, 0x440000)],
+            [Unnamed(0x100000, "rw-", ordinal, 3, 0x10) for ordinal in range(3)],
+        )
 
     def test_both_name_more_than_128_shapes_alike(self):
         """A layout of 129 distinct shapes, and then two mappings of the last:
         nothing in the program is a table of shapes, so the two mappings of
         the last shape are told apart."""
-        base = 0x7ff100000000
+        base = 0x7FF100000000
         mappings: list[Mapping] = []
         at = base
         for pages in range(1, 130):
@@ -338,12 +470,23 @@ class NativeTest(unittest.TestCase):
         """A mapping whose name has a space, `=`, `%`, a tab, a field label, a
         600-character stretch and a byte that is no UTF-8: the name travels
         whole in one line, and both encoders write the same line."""
-        base = 0x7ff100000000
-        names = ["[anon:space x06 0 x4 0]", "[anon:x06=0 sp=S+0x0 pc=libz.so+0x1 nzcv=0x0]", "[anon:100% sure]",
-                 "[anon:tab\there]", "[anon:" + "x" * 600 + "]", "[anon:\udcff\udcfe]", "[anon:café]",
-                 "[anon:AOT\tregs\tx06\tn\t0]", "/system/lib64/lib with space.so", "[anon:" + "y" * 5000 + "]"]
-        mappings: list[Mapping] = [(base + n * 0x10000, base + n * 0x10000 + PAGE, 0, name, "rw-")
-                                   for n, name in enumerate(names)]
+        base = 0x7FF100000000
+        names = [
+            "[anon:space x06 0 x4 0]",
+            "[anon:x06=0 sp=S+0x0 pc=libz.so+0x1 nzcv=0x0]",
+            "[anon:100% sure]",
+            "[anon:tab\there]",
+            "[anon:" + "x" * 600 + "]",
+            "[anon:\udcff\udcfe]",
+            "[anon:café]",
+            "[anon:AOT\tregs\tx06\tn\t0]",
+            "/system/lib64/lib with space.so",
+            "[anon:" + "y" * 5000 + "]",
+        ]
+        mappings: list[Mapping] = [
+            (base + n * 0x10000, base + n * 0x10000 + PAGE, 0, name, "rw-")
+            for n, name in enumerate(names)
+        ]
         values = [low + 0x10 for low, *_ in mappings]
         lines = self.agree(mappings, values)
         self.assertEqual(len(lines), len(names))
@@ -351,24 +494,54 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(line.count(TAB), 5, line)
             self.assertTrue(line.startswith(f"AOT\tprobe\tvalue\tm\t"))
         decoded = self.decoded(lines)
-        self.assertEqual([place.identity for place in decoded],
-                         [name.rsplit("/", 1)[1] if name.startswith("/") else name for name in names])
+        self.assertEqual(
+            [place.identity for place in decoded],
+            [name.rsplit("/", 1)[1] if name.startswith("/") else name for name in names],
+        )
         self.assertEqual({place.offset for place in decoded}, {0x10})
 
     def test_both_write_every_value_alike(self):
-        hostile = [b"", b"plain", b"a b", b"a=b", b"a\tb", b"a\nAOT\tregs\tx06\tn\t0", b"a\r\nb", b"100%", b"%41",
-                   "café".encode(), b"\xff\xfe\x80", b"x" * 600, bytes(range(256)), b"\x00", b"AOT\tx\ty\tn\t1"]
+        hostile = [
+            b"",
+            b"plain",
+            b"a b",
+            b"a=b",
+            b"a\tb",
+            b"a\nAOT\tregs\tx06\tn\t0",
+            b"a\r\nb",
+            b"100%",
+            b"%41",
+            "café".encode(),
+            b"\xff\xfe\x80",
+            b"x" * 600,
+            bytes(range(256)),
+            b"\x00",
+            b"AOT\tx\ty\tn\t1",
+        ]
         lines = self.run_harness("text", *[each.hex() for each in hostile])
-        self.assertEqual(lines, [line_of("t", each.decode("utf-8", "surrogateescape")) for each in hostile])
-        self.assertEqual([each.get("value") for each in rec.decode(lines, probe_schema("t"))],
-                         [each.decode("utf-8", "surrogateescape") for each in hostile])
+        self.assertEqual(
+            lines, [line_of("t", each.decode("utf-8", "surrogateescape")) for each in hostile]
+        )
+        self.assertEqual(
+            [each.get("value") for each in rec.decode(lines, probe_schema("t"))],
+            [each.decode("utf-8", "surrogateescape") for each in hostile],
+        )
         for each in hostile:
             name = each.decode("utf-8", "surrogateescape")
             with self.subTest(name=name[:20]):
                 lines = self.run_harness("named", each.hex(), "7f")
-                self.assertEqual(lines, [line_of("v", Named(name, 0x7f))])
-                self.assertEqual(self.decoded(lines), [Named(name, 0x7f)])
-        for number in (0, 1, 0xf, 0x10, 0xdeadbeef, 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff):
+                self.assertEqual(lines, [line_of("v", Named(name, 0x7F))])
+                self.assertEqual(self.decoded(lines), [Named(name, 0x7F)])
+        for number in (
+            0,
+            1,
+            0xF,
+            0x10,
+            0xDEADBEEF,
+            0x7FFFFFFFFFFFFFFF,
+            0x8000000000000000,
+            0xFFFFFFFFFFFFFFFF,
+        ):
             lines = self.run_harness("number", f"{number:x}")
             self.assertEqual(lines, [line_of("n", number)])
             self.assertEqual(rec.decode(lines, probe_schema("n"))[0].get("value"), number)
@@ -381,9 +554,12 @@ class NativeTest(unittest.TestCase):
         """x07 points into a mapping named like the other registers: the
         record has every field once, x06 is the place it points to, and the
         name is x07's own."""
-        base = 0x7ff100000000
+        base = 0x7FF100000000
         hostile = "[anon:x06=0 x07=1 sp=S+0x0 nzcv=0x0]"
-        mappings: list[Mapping] = [(base, base + 0x100000, 0, "", "rw-"), (base + 0x200000, base + 0x201000, 0, hostile, "rw-")]
+        mappings: list[Mapping] = [
+            (base, base + 0x100000, 0, "", "rw-"),
+            (base + 0x200000, base + 0x201000, 0, hostile, "rw-"),
+        ]
         path = pathlib.Path(self.directory) / "regs-maps"
         path.write_bytes(maps_text(mappings))
         lines = self.run_harness("regs", str(path), f"{base + 0x1234:x}", f"{base + 0x200020:x}")
@@ -398,7 +574,7 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(sum(1 for line in lines if line.split(TAB)[2] in ("x06", "x07")), 2)
 
     def test_the_runner_accepts_the_emitters_output_and_judges_a_moved_pointer(self):
-        base = 0x7ff100000000
+        base = 0x7FF100000000
         path = pathlib.Path(self.directory) / "judged-maps"
 
         def regs(layout: list[Mapping], x06: int, x07: int) -> list[Record]:
@@ -406,14 +582,21 @@ class NativeTest(unittest.TestCase):
             return rec.decode(self.run_harness("regs", str(path), f"{x06:x}", f"{x07:x}"))
 
         def names(first: str, second: str) -> list[Mapping]:
-            return [(base, base + 0x100000, 0, "", "rw-"), (base + 0x200000, base + 0x201000, 0, first, "rw-"),
-                    (base + 0x300000, base + 0x301000, 0, second, "rw-")]
+            return [
+                (base, base + 0x100000, 0, "", "rw-"),
+                (base + 0x200000, base + 0x201000, 0, first, "rw-"),
+                (base + 0x300000, base + 0x301000, 0, second, "rw-"),
+            ]
 
         # the names hold other numbers of tokens and look like fields
-        first = regs(names("[anon:left one two]", "[anon:x06=0 right]"), base + 0x1234, base + 0x300020)
+        first = regs(
+            names("[anon:left one two]", "[anon:x06=0 right]"), base + 0x1234, base + 0x300020
+        )
         second = regs(names("[anon:left]", "[anon:x06=0 right]"), base + 0x1234, base + 0x300020)
         control = regs(names("[anon:left]", "[anon:x06=0 right]"), base + 0x1234, base + 0x300020)
-        moved = regs(names("[anon:left one two]", "[anon:x06=0 right]"), base + 0x1238, base + 0x300020)
+        moved = regs(
+            names("[anon:left one two]", "[anon:x06=0 right]"), base + 0x1238, base + 0x300020
+        )
         compared, masked = rows.compare("ptrace", [first, second, first], control)
         self.assertGreater(compared, 30)
         with self.assertRaises(rows.DebugFailure) as caught:
@@ -460,30 +643,56 @@ class GuestMapsTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        compiler = os.environ.get("UML_CXX") or shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
+        compiler = (
+            os.environ.get("UML_CXX")
+            or shutil.which("c++")
+            or shutil.which("clang++")
+            or shutil.which("g++")
+        )
         if compiler is None:
             raise unittest.SkipTest("no C++ compiler")
         source = (AOT / "aot_guest_debug.cpp").read_text()
-        functions = source[source.index("char maps_text[1 << 17];"):source.index("// Where a register's value points")]
+        functions = source[
+            source.index("char maps_text[1 << 17];") : source.index(
+                "// Where a register's value points"
+            )
+        ]
         cls.directory = tempfile.mkdtemp(prefix="aot-guest-maps-")
         program = pathlib.Path(cls.directory) / "probe.cpp"
         program.write_text(GUEST_PROBE % {"functions": functions})
         cls.probe = pathlib.Path(cls.directory) / "probe"
-        subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-I", str(AOT), str(program), "-o", str(cls.probe)],
-                       check=True, capture_output=True, text=True)
+        subprocess.run(
+            [
+                compiler,
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-I",
+                str(AOT),
+                str(program),
+                "-o",
+                str(cls.probe),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.directory, ignore_errors=True)
 
     def output(self, which: str) -> str:
-        return subprocess.run([str(self.probe), which], check=True, capture_output=True, text=True,
-                              timeout=30).stdout
+        return subprocess.run(
+            [str(self.probe), which], check=True, capture_output=True, text=True, timeout=30
+        ).stdout
 
     def judged(self, extra: str):
         lines = fixture.Wire.lines(fixture.ptrace_records(True))
         at = next(n for n, line in enumerate(lines) if line.split(TAB)[1] == "regs") + 7
-        text = "pid=4242\n" + "\n".join(lines[:at]) + "\n" + extra + "\n".join(lines[at:]) + "\nrc=0\n"
+        text = (
+            "pid=4242\n" + "\n".join(lines[:at]) + "\n" + extra + "\n".join(lines[at:]) + "\nrc=0\n"
+        )
         return rows.run_mode(lambda *_args, **_kw: text, "ptrace")
 
     def test_a_maps_text_that_fits_is_no_failure(self):
@@ -499,7 +708,9 @@ class GuestMapsTest(unittest.TestCase):
         self.assertTrue(output.startswith("\nFAIL"), repr(output))
 
     def test_a_maps_text_that_does_not_fit_fails_the_row_even_in_the_middle_of_a_record(self):
-        failure = "\n".join(line for line in self.output("full").splitlines() if "FAIL" in line) + "\n"
+        failure = (
+            "\n".join(line for line in self.output("full").splitlines() if "FAIL" in line) + "\n"
+        )
         with self.assertRaises(rows.DebugFailure) as caught:
             self.judged("\n" + failure)
         self.assertIn("FAIL", str(caught.exception))

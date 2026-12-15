@@ -25,6 +25,9 @@ namespace uml::cpu::jit_memory {
  * on an iOS device. */
 inline constexpr std::size_t host_page_bytes = 16U * 1024U;
 
+/* An iOS debugger prepared a 401 MiB region and failed at 457 MiB. */
+inline constexpr std::size_t maximum_executable_region_bytes = 400 * 1024 * 1024;
+
 /* Whether this process can run JIT code. On macOS: a publication route exists
  * and a JIT mapping succeeds; the answer is probed once per process, and a
  * process that can claims the window allocate serves from then, before other
@@ -66,7 +69,8 @@ void set_writable(bool writable);
 [[nodiscard]] void *writable_alias(void *executable) noexcept;
 
 /* Makes size bytes of instructions written at code visible to instruction
- * fetch. Call it after closing the write window.
+ * fetch. Call it once they are written, with the write window open or closed:
+ * the publication is the same either way, and a region has no window.
  */
 void invalidate_instruction_cache(void *code, std::size_t size);
 
@@ -107,8 +111,8 @@ enum class RegionStatus : std::uint8_t {
 	ready,
 	/* This product has no such route: macOS or the Simulator. */
 	unsupported,
-	/* No debugger is attached to the process (P_TRACED is clear), so no
-	 * request is made. */
+	/* No debugger is attached, or it left without preparing usable pages.
+	 * Preparation can be retried. */
 	no_debugger,
 	/* The region could not be mapped, the debugger did not bless it in time,
 	 * the pages could not be wired, or code did not run from them. */

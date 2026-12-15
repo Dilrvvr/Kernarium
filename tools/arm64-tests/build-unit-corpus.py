@@ -93,15 +93,43 @@ NO_VALIDATOR = 0xFFFF
 # Exported state order; see write_state() in the C++ exporter.
 EXPORT_STATE = struct.Struct("<31QQQI512sIIQQBBH256sBHBQBBIBBBBBBBQQQQQBBQBBB10QB")
 EXPORT_FIELDS = (
-    "pc", "nzcv", "vectors", "fpcr", "fpsr", "fpmr", "tls", "mte_enabled",
-    "tbi_enabled", "mte_exclude", "mte_tag_choices", "mte_random_tags",
-    "mte_seed", "mte_tag", "mte_random_state", "cpa_enabled",
-    "cpa_multiply_enabled", "accdata", "pstate_ssbs", "pstate_dit",
-    "pstate_tco", "pstate_sm", "pstate_za", "pstate_daif_access",
-    "pstate_daif", "exclusive_address", "exclusive_key", "exclusive_value",
-    "exclusive_value2", "exclusive_version", "exclusive_size", "fp_dirty",
-    "gcs_pointer", "gcs_implemented", "gcs_push_enabled",
-    "gcs_store_enabled", "pointer_auth_keys",
+    "pc",
+    "nzcv",
+    "vectors",
+    "fpcr",
+    "fpsr",
+    "fpmr",
+    "tls",
+    "mte_enabled",
+    "tbi_enabled",
+    "mte_exclude",
+    "mte_tag_choices",
+    "mte_random_tags",
+    "mte_seed",
+    "mte_tag",
+    "mte_random_state",
+    "cpa_enabled",
+    "cpa_multiply_enabled",
+    "accdata",
+    "pstate_ssbs",
+    "pstate_dit",
+    "pstate_tco",
+    "pstate_sm",
+    "pstate_za",
+    "pstate_daif_access",
+    "pstate_daif",
+    "exclusive_address",
+    "exclusive_key",
+    "exclusive_value",
+    "exclusive_value2",
+    "exclusive_version",
+    "exclusive_size",
+    "fp_dirty",
+    "gcs_pointer",
+    "gcs_implemented",
+    "gcs_push_enabled",
+    "gcs_store_enabled",
+    "pointer_auth_keys",
     "pointer_authentication_enabled",
 )
 
@@ -127,6 +155,8 @@ STATE_FIELDS = (
     # only in a record with an SVL.
     (38, "svcr", "B"),
     (39, "tpidr2", "Q"),
+    (41, "pacga_key_low", "Q"),
+    (42, "pacga_key_high", "Q"),
 )
 SME_FIELDS = frozenset({"svcr", "tpidr2"})
 SVCR_SM = 1
@@ -138,9 +168,9 @@ ZT0_BYTES = 64
 # SVL, and the sparse remainder of most others.
 NO_SME = ((), (), (), None)
 
-# The virtual CPU implements no FEAT_MTE, FEAT_GCS, FEAT_CPA, FEAT_PAuth,
+# The virtual CPU implements no FEAT_MTE, FEAT_GCS, FEAT_CPA,
 # FEAT_LS64, FEAT_FP8, FEAT_SSBS, or FEAT_SME. Producer exports and packs made
-# before their removal still carry these option, event, state, allocation-tag,
+# before their removal or the disabled-key PAuth profile still carry these option, event, state, allocation-tag,
 # and validator slots, so they stay readable; the absent-feature-corpus.py
 # rewrite removes them, and the pack encoder refuses them. Their pack ids and
 # codes stay reserved.
@@ -168,21 +198,23 @@ RETIRED_FIELDS = (
     (37, "pointer_authentication_enabled", "B"),
     (40, "sve_live", "B"),
 )
-RETIRED_OPTIONS = frozenset({"enable_guarded_control_flow",
-                             "enable_pointer_authentication",
-                             "without_sve"})
+RETIRED_OPTIONS = frozenset(
+    {"enable_guarded_control_flow", "enable_pointer_authentication", "without_sve"}
+)
 RETIRED_EVENTS = frozenset({"gcs-fault"})
-RETIRED_VALIDATORS = frozenset({
-    "guarded-control-call-fault-atomicity/v1",
-    "guarded-control-return-fault/v1",
-    "guarded-control-zero-target-fault/v1",
-    "permitted-tag-generator-choice/v1",
-    "permitted-transformed-branch-failure/v1",
-    "permitted-transformed-code/v1",
-    "permitted-transformed-generic/v1",
-    "transformed-address-fault-state/v1",
-    "unpredictable-nonfault-load-elements/v1",
-})
+RETIRED_VALIDATORS = frozenset(
+    {
+        "guarded-control-call-fault-atomicity/v1",
+        "guarded-control-return-fault/v1",
+        "guarded-control-zero-target-fault/v1",
+        "permitted-tag-generator-choice/v1",
+        "permitted-transformed-branch-failure/v1",
+        "permitted-transformed-code/v1",
+        "permitted-transformed-generic/v1",
+        "transformed-address-fault-state/v1",
+        "unpredictable-nonfault-load-elements/v1",
+    }
+)
 RETIRED_FIELD_NAMES = frozenset(name for _i, name, _f in RETIRED_FIELDS)
 # Nor does it implement FEAT_EBF16, whose FPCR.EBF control is RES0. The
 # rewrite clears it from producer states, and the encoder refuses a state that
@@ -196,28 +228,59 @@ READ_FIELDS = tuple(sorted(STATE_FIELDS + RETIRED_FIELDS))
 FIELD_BY_NAME = {name: (identifier, fmt) for identifier, name, fmt in READ_FIELDS}
 FIELD_BY_ID = {identifier: (name, fmt) for identifier, name, fmt in READ_FIELDS}
 DETERMINISTIC_KEYS = (
-    0x84BE_85CE_9804_E94B, 0xEC28_0D07_4B7A_C6D3,
-    0x4A65_7B64_56CB_C3D1, 0x2B7E_1516_28AE_D2A6,
-    0x09CF_4F3C_ABF7_1528, 0x7F4A_7C15_9E37_79B9,
-    0xD1B5_4A32_D192_ED03, 0x94D0_49BB_1331_11EB,
-    0x2545_F491_4F6C_DD1D, 0xBF58_476D_1CE4_E5B9,
+    0x84BE_85CE_9804_E94B,
+    0xEC28_0D07_4B7A_C6D3,
+    0x4A65_7B64_56CB_C3D1,
+    0x2B7E_1516_28AE_D2A6,
+    0x09CF_4F3C_ABF7_1528,
+    0x7F4A_7C15_9E37_79B9,
+    0xD1B5_4A32_D192_ED03,
+    0x94D0_49BB_1331_11EB,
+    0x2545_F491_4F6C_DD1D,
+    0xBF58_476D_1CE4_E5B9,
 )
 # The retired fields' defaults decode producer exports and pre-removal packs.
 DEFAULT_STATE = {
-    "pc": 0, "nzcv": 0, "fpcr": 0, "fpsr": 0, "fpmr": 0, "tls": 0,
-    "mte_enabled": 0, "tbi_enabled": 0, "mte_exclude": 0,
-    "mte_tag_choices": bytes(256), "mte_random_tags": 0, "mte_seed": 1,
-    "mte_tag": 0, "mte_random_state": 0x9E37_79B9_7F4A_7C15,
-    "cpa_enabled": 0, "cpa_multiply_enabled": 0, "accdata": 0,
-    "pstate_ssbs": 0, "pstate_dit": 0, "pstate_tco": 0, "pstate_sm": 0,
-    "pstate_za": 0, "pstate_daif_access": 0, "pstate_daif": 0,
-    "exclusive_address": 0xFFFF_FFFF_FFFF_FFFF, "exclusive_key": 0,
-    "exclusive_value": 0, "exclusive_value2": 0, "exclusive_version": 0,
-    "exclusive_size": 0, "fp_dirty": 0, "gcs_pointer": 0,
-    "gcs_implemented": 0, "gcs_push_enabled": 0, "gcs_store_enabled": 0,
+    "pc": 0,
+    "nzcv": 0,
+    "fpcr": 0,
+    "fpsr": 0,
+    "fpmr": 0,
+    "tls": 0,
+    "mte_enabled": 0,
+    "tbi_enabled": 0,
+    "mte_exclude": 0,
+    "mte_tag_choices": bytes(256),
+    "mte_random_tags": 0,
+    "mte_seed": 1,
+    "mte_tag": 0,
+    "mte_random_state": 0x9E37_79B9_7F4A_7C15,
+    "cpa_enabled": 0,
+    "cpa_multiply_enabled": 0,
+    "accdata": 0,
+    "pstate_ssbs": 0,
+    "pstate_dit": 0,
+    "pstate_tco": 0,
+    "pstate_sm": 0,
+    "pstate_za": 0,
+    "pstate_daif_access": 0,
+    "pstate_daif": 0,
+    "exclusive_address": 0xFFFF_FFFF_FFFF_FFFF,
+    "exclusive_key": 0,
+    "exclusive_value": 0,
+    "exclusive_value2": 0,
+    "exclusive_version": 0,
+    "exclusive_size": 0,
+    "fp_dirty": 0,
+    "gcs_pointer": 0,
+    "gcs_implemented": 0,
+    "gcs_push_enabled": 0,
+    "gcs_store_enabled": 0,
     "pointer_auth_keys": struct.pack("<10Q", *DETERMINISTIC_KEYS),
     "pointer_authentication_enabled": 1,
-    "svcr": 0, "tpidr2": 0, "sve_live": 0,
+    "svcr": 0,
+    "tpidr2": 0,
+    "sve_live": 0,
 }
 
 
@@ -258,8 +321,7 @@ def fill_z(index: int, svl: int) -> bytes:
 
 
 def fill_p(index: int, svl: int) -> bytes:
-    return bytes(fill_hash(0x2000 | index << 5 | byte)
-                 for byte in range(svl // 8))
+    return bytes(fill_hash(0x2000 | index << 5 | byte) for byte in range(svl // 8))
 
 
 def fill_za(row: int, svl: int) -> bytes:
@@ -318,10 +380,20 @@ class Case:
 
     def identity(self) -> tuple:
         return (
-            self.name, self.entry, self.words, self.event,
-            self.invalid_encoding, self.minimization, self.retired,
-            self.fault, self.syndrome, self.native, self.validator,
-            self.initial, self.expected, self.memory,
+            self.name,
+            self.entry,
+            self.words,
+            self.event,
+            self.invalid_encoding,
+            self.minimization,
+            self.retired,
+            self.fault,
+            self.syndrome,
+            self.native,
+            self.validator,
+            self.initial,
+            self.expected,
+            self.memory,
         )
 
 
@@ -332,9 +404,7 @@ class Record:
     site: str
     options: int
     profiles: int
-    programs: list[tuple[int, tuple[tuple[int, int], ...]]] = field(
-        default_factory=list
-    )
+    programs: list[tuple[int, tuple[tuple[int, int], ...]]] = field(default_factory=list)
     cases: list[tuple[int, Case]] = field(default_factory=list)
     # The streaming vector length in bytes that the cases' SME state is sized
     # for and their expectations hold at; 0 for a record without SME state.
@@ -352,6 +422,7 @@ class Corpus:
 def derived_tag_choices(enabled: int, exclude: int) -> bytes:
     """The retired MTE tag-choice table the producer harness derived from
     (enabled, exclude)."""
+
     def choose(start: int, offset: int) -> int:
         if not enabled or exclude == 0xFFFF:
             return 0
@@ -377,8 +448,7 @@ def stored_fields(state: dict, base: dict) -> tuple:
     fields = []
     for _identifier, name, _format in READ_FIELDS:
         if name == "mte_tag_choices":
-            if state[name] != derived_tag_choices(state["mte_enabled"],
-                                                  state["mte_exclude"]):
+            if state[name] != derived_tag_choices(state["mte_enabled"], state["mte_exclude"]):
                 fields.append((name, state[name]))
         elif state[name] != base[name]:
             fields.append((name, state[name]))
@@ -433,8 +503,7 @@ def apply_state(base: dict, sparse: tuple) -> dict:
         state[name] = value
         explicit_table = explicit_table or name == "mte_tag_choices"
     if not explicit_table:
-        state["mte_tag_choices"] = derived_tag_choices(state["mte_enabled"],
-                                                       state["mte_exclude"])
+        state["mte_tag_choices"] = derived_tag_choices(state["mte_enabled"], state["mte_exclude"])
     return state
 
 
@@ -468,7 +537,7 @@ def runs_between(initial: bytes, expected: bytes) -> tuple[tuple[int, bytes], ..
                 gap += 1
             offset += 1
         while end - start > 0xFFFF:
-            runs.append((start, expected[start:start + 0xFFFF]))
+            runs.append((start, expected[start : start + 0xFFFF]))
             start += 0xFFFF
         runs.append((start, expected[start:end]))
         offset = end
@@ -499,7 +568,7 @@ class ByteReader:
         self.offset = 0
 
     def take(self, size: int) -> bytes:
-        value = self.data[self.offset:self.offset + size]
+        value = self.data[self.offset : self.offset + size]
         if len(value) != size:
             fail("truncated input")
         self.offset += size
@@ -559,11 +628,11 @@ def read_export_state(reader: ByteReader) -> dict:
     index = 0
     for name in EXPORT_FIELDS:
         if name == "pointer_auth_keys":
-            state[name] = struct.pack("<10Q", *values[index:index + 10])
+            state[name] = struct.pack("<10Q", *values[index : index + 10])
             index += 10
         elif name == "vectors":
             data = values[index]
-            state["vectors"] = [data[offset:offset + 16] for offset in range(0, 512, 16)]
+            state["vectors"] = [data[offset : offset + 16] for offset in range(0, 512, 16)]
             index += 1
         else:
             state[name] = values[index]
@@ -598,8 +667,18 @@ class ExportProfile:
     forced: int
 
 
-def read_export_directory(directory: pathlib.Path, page_size: int,
-                          blobs: dict[str, bytes]) -> ExportProfile:
+# The producer's export (export-unit-corpus.py, in the producer commit)
+# classifies every case by check site, terminal event, invalid-encoding flag,
+# harness options, retirement and fault expectation, validator relation, native
+# requirements, entry offset, and each program word's decode partition,
+# allocation predicates and register-31 fields. A class keeps its first and last
+# case, a fixed-seed uniform sample of at most the sample limit, and every case
+# that gives an operand field a boundary value no earlier case of the class gave
+# it (0, 30 and 31 for a register field; 0 and 1 for a bit; 0 and all ones for a
+# wider field). The checks below fail an export that misses any of them.
+def read_export_directory(
+    directory: pathlib.Path, page_size: int, blobs: dict[str, bytes]
+) -> ExportProfile:
     streams = sorted(directory.glob("*.cases.gz"))
     if not streams:
         fail(f"{directory}: contains no export streams")
@@ -608,7 +687,7 @@ def read_export_directory(directory: pathlib.Path, page_size: int,
     classes = declared = covering = forced = 0
     exclusions: dict[str, dict[str, int]] = collections.defaultdict(dict)
     for stream in streams:
-        producer = stream.name[:-len(".cases.gz")]
+        producer = stream.name[: -len(".cases.gz")]
         counts = {}
         covering_counts = {}
         with (directory / f"{producer}.classes.tsv").open(encoding="utf-8") as source:
@@ -668,8 +747,7 @@ def read_export_directory(directory: pathlib.Path, page_size: int,
             if exported[key] != min(count, limit):
                 fail(f"{producer}: class is not fully represented: {key}")
             if covered[key] != covering_counts[key]:
-                fail(f"{producer}: class boundary values are not fully "
-                     f"represented: {key}")
+                fail(f"{producer}: class boundary values are not fully represented: {key}")
         if (set(exported) | set(covered)) - set(counts):
             fail(f"{producer}: exported an undeclared class")
         classes += len(counts)
@@ -678,22 +756,22 @@ def read_export_directory(directory: pathlib.Path, page_size: int,
         with exclusion_path.open(encoding="utf-8") as source:
             rows = list(csv.reader(source, delimiter="\t"))
         for reason, _site, count in rows[1:]:
-            exclusions[reason][producer] = (
-                exclusions[reason].get(producer, 0) + int(count)
-            )
+            exclusions[reason][producer] = exclusions[reason].get(producer, 0) + int(count)
     return ExportProfile(
-        page_size=page_size, limit=limit, seed=seed, cases=cases,
-        classes=classes, declared=declared,
-        exclusions={key: dict(sorted(value.items()))
-                    for key, value in sorted(exclusions.items())},
+        page_size=page_size,
+        limit=limit,
+        seed=seed,
+        cases=cases,
+        classes=classes,
+        declared=declared,
+        exclusions={key: dict(sorted(value.items())) for key, value in sorted(exclusions.items())},
         producers=len(streams),
         covering=covering,
         forced=forced,
     )
 
 
-def read_export_case(reader: ByteReader, producer: str,
-                     blobs: dict[str, bytes]) -> ExportCase:
+def read_export_case(reader: ByteReader, producer: str, blobs: dict[str, bytes]) -> ExportCase:
     name = reader.string32()
     site = reader.string32()
     class_key = reader.string32()
@@ -737,16 +815,20 @@ def read_export_case(reader: ByteReader, producer: str,
         expected_bytes = reader.take(size) if region_flags & 32 else initial_bytes
         tag_lists = []
         for _tag_list in range(2):
-            tag_lists.append(tuple(
-                (reader.u32(), reader.u8()) for _ in range(reader.u32())
-            ))
+            tag_lists.append(tuple((reader.u32(), reader.u8()) for _ in range(reader.u32())))
         digest = hashlib.sha256(initial_bytes).hexdigest()
         blobs.setdefault(digest, initial_bytes)
-        memory.append(Region(
-            address=address, size=size, flags=region_flags & 31,
-            blob=digest, runs=runs_between(initial_bytes, expected_bytes),
-            tags=tag_lists[0], expected_tags=tag_lists[1],
-        ))
+        memory.append(
+            Region(
+                address=address,
+                size=size,
+                flags=region_flags & 31,
+                blob=digest,
+                runs=runs_between(initial_bytes, expected_bytes),
+                tags=tag_lists[0],
+                expected_tags=tag_lists[1],
+            )
+        )
     reader.u64()  # observed interpreter retirement
     reader.u8()  # executed lanes
     compare_fault = bool(flags & 2)
@@ -754,20 +836,32 @@ def read_export_case(reader: ByteReader, producer: str,
         fail(f"{producer}: {name}: initial PC is not the entry")
     initial_sparse = sparse_initial(initial, entry)
     expected_sparse = sparse_expected(initial, expected)
-    if apply_state(base_state(entry), initial_sparse) != initial or \
-            apply_state(initial, expected_sparse) != expected:
+    if (
+        apply_state(base_state(entry), initial_sparse) != initial
+        or apply_state(initial, expected_sparse) != expected
+    ):
         fail(f"{producer}: {name}: sparse state does not reproduce the export")
     return ExportCase(
-        producer=producer, site=site, class_key=class_key, options=options,
-        ordinal=ordinal, sampled=bool(selection & 1),
-        covering=bool(selection & 4), forced=bool(selection & 2),
+        producer=producer,
+        site=site,
+        class_key=class_key,
+        options=options,
+        ordinal=ordinal,
+        sampled=bool(selection & 1),
+        covering=bool(selection & 4),
+        forced=bool(selection & 2),
         case=Case(
-            name=name, entry=entry, words=words, event=event,
-            invalid_encoding=bool(flags & 1), minimization=minimization,
+            name=name,
+            entry=entry,
+            words=words,
+            event=event,
+            invalid_encoding=bool(flags & 1),
+            minimization=minimization,
             retired=retired,
             fault=(fault_address, fault_access) if compare_fault else None,
             syndrome=syndrome if event == "floating-point-trap" else 0,
-            native=native, validator=validator,
+            native=native,
+            validator=validator,
             initial=initial_sparse,
             expected=expected_sparse,
             memory=tuple(memory),
@@ -775,17 +869,17 @@ def read_export_case(reader: ByteReader, producer: str,
     )
 
 
-def merge_exports(profiles: dict[int, ExportProfile], blobs: dict[str, bytes],
-                  meta: dict) -> Corpus:
-    groups: dict[tuple, dict[int, list[Case]]] = collections.defaultdict(
-        lambda: {1: [], 2: []}
-    )
+def merge_exports(
+    profiles: dict[int, ExportProfile], blobs: dict[str, bytes], meta: dict
+) -> Corpus:
+    groups: dict[tuple, dict[int, list[Case]]] = collections.defaultdict(lambda: {1: [], 2: []})
     for page_size, profile in profiles.items():
         mask = PROFILES[page_size]
         for item in profile.cases:
             ordinals = (item.ordinal, 0) if mask == 1 else (0, item.ordinal)
             groups[(item.producer, item.site, item.options)][mask].append(
-                dataclasses.replace(item.case, ordinals=ordinals))
+                dataclasses.replace(item.case, ordinals=ordinals)
+            )
     records: list[Record] = []
     for (producer, site, options), by_profile in sorted(groups.items()):
         pool: dict[tuple, list[int]] = collections.defaultdict(list)
@@ -798,13 +892,14 @@ def merge_exports(profiles: dict[int, ExportProfile], blobs: dict[str, bytes],
             if matches:
                 index = matches.pop(0)
                 taken.add(index)
-                split[3].append(dataclasses.replace(
-                    case, ordinals=(case.ordinals[0],
-                                    by_profile[2][index].ordinals[1])))
+                split[3].append(
+                    dataclasses.replace(
+                        case, ordinals=(case.ordinals[0], by_profile[2][index].ordinals[1])
+                    )
+                )
             else:
                 split[1].append(case)
-        split[2] = [case for index, case in enumerate(by_profile[2])
-                    if index not in taken]
+        split[2] = [case for index, case in enumerate(by_profile[2]) if index not in taken]
         for mask in (3, 1, 2):
             if not split[mask]:
                 continue
@@ -814,8 +909,7 @@ def merge_exports(profiles: dict[int, ExportProfile], blobs: dict[str, bytes],
                 name += f"/options={options:x}"
             if mask != 3:
                 name += f"/{PROFILE_NAMES[mask]}"
-            record = Record(name=name, producer=producer, site=site,
-                            options=options, profiles=mask)
+            record = Record(name=name, producer=producer, site=site, options=options, profiles=mask)
             program_index: dict[tuple, int] = {}
             for case in split[mask]:
                 program = (case.entry, case.words)
@@ -827,11 +921,12 @@ def merge_exports(profiles: dict[int, ExportProfile], blobs: dict[str, bytes],
     names = [record.name for record in records]
     if len(set(names)) != len(names):
         fail("record names are not unique")
-    used = {region.blob for record in records for _p, case in record.cases
-            for region in case.memory}
-    return Corpus(meta=meta,
-                  blobs={digest: blobs[digest] for digest in sorted(used)},
-                  records=records)
+    used = {
+        region.blob for record in records for _p, case in record.cases for region in case.memory
+    }
+    return Corpus(
+        meta=meta, blobs={digest: blobs[digest] for digest in sorted(used)}, records=records
+    )
 
 
 # --------------------------------------------------------------------------
@@ -923,12 +1018,13 @@ def decode_sparse(reader: ByteReader, svl: int) -> tuple:
     sme = NO_SME
     if svl:
         parts = []
-        for count, mask_bytes, size in ((Z_REGISTERS, 4, svl),
-                                        (P_REGISTERS, 2, svl // 8),
-                                        (svl, svl // 8, svl)):
+        for count, mask_bytes, size in (
+            (Z_REGISTERS, 4, svl),
+            (P_REGISTERS, 2, svl // 8),
+            (svl, svl // 8, svl),
+        ):
             mask = int.from_bytes(reader.take(mask_bytes), "little")
-            parts.append(tuple([(index, reader.take(size))
-                                for index in set_bits(mask, count)]))
+            parts.append(tuple([(index, reader.take(size)) for index in set_bits(mask, count)]))
         flag = reader.u8()
         if flag > 1:
             fail("invalid ZT0 flag")
@@ -958,8 +1054,7 @@ def retired_use(record: Record, case: Case) -> str | None:
                 return f"state field {name}"
             if name == "fpcr" and value & RETIRED_FPCR_BITS:
                 return "FPCR.EBF"
-            if name == "fpcr" and value & AFP_FPCR_BITS and \
-                    "afp" not in case.native:
+            if name == "fpcr" and value & AFP_FPCR_BITS and "afp" not in case.native:
                 return "FPCR.FIZ, AH, or NEP without native FEAT_AFP"
     if any(region.tags or region.expected_tags for region in case.memory):
         return "allocation tags"
@@ -987,14 +1082,14 @@ def invalid_sme_state(record: Record, case: Case) -> str | None:
     if not valid_svl(svl):
         return f"invalid SVL {svl}"
     initial_svcr = field_value(case.initial, "svcr", 0)
-    for state, svcr in ((case.initial, initial_svcr),
-                        (case.expected,
-                         field_value(case.expected, "svcr", initial_svcr))):
+    for state, svcr in (
+        (case.initial, initial_svcr),
+        (case.expected, field_value(case.expected, "svcr", initial_svcr)),
+    ):
         _gprs, vectors, _others, (z, p, za, zt0) = state
         if svcr & ~(SVCR_SM | SVCR_ZA):
             return f"SVCR {svcr:#x} sets a reserved bit"
-        sizes = ((z, Z_REGISTERS, svl), (p, P_REGISTERS, svl // 8),
-                 (za, svl, svl))
+        sizes = ((z, Z_REGISTERS, svl), (p, P_REGISTERS, svl // 8), (za, svl, svl))
         for items, count, size in sizes:
             for index, value in items:
                 if index >= count or len(value) != size:
@@ -1015,13 +1110,17 @@ def encode_pack(corpus: Corpus, tokens: tuple[str, ...]) -> bytes:
     validators: dict[str, int] = {}
     for record in corpus.records:
         if record.profiles & RETIRED_PROFILE_BIT:
-            fail(f"{record.name}: holds the retired 16 KiB profile; rewrite "
-                 "the dump with retire-16k-corpus.py")
+            fail(
+                f"{record.name}: holds the retired 16 KiB profile; rewrite "
+                "the dump with retire-16k-corpus.py"
+            )
         for _program, case in record.cases:
             retired = retired_use(record, case)
             if retired is not None:
-                fail(f"{record.name}: {case.name}: retired {retired}; "
-                     "rewrite the dump with absent-feature-corpus.py")
+                fail(
+                    f"{record.name}: {case.name}: retired {retired}; "
+                    "rewrite the dump with absent-feature-corpus.py"
+                )
             invalid = invalid_sme_state(record, case)
             if invalid is not None:
                 fail(f"{record.name}: {case.name}: {invalid}")
@@ -1062,16 +1161,21 @@ def encode_pack(corpus: Corpus, tokens: tuple[str, ...]) -> bytes:
                 body.pack("HI", offset, word)
         body.pack("I", len(record.cases))
         for program, case in record.cases:
-            encode_case(body, program, case, native_sets, validators,
-                        blob_index, record.svl)
+            encode_case(body, program, case, native_sets, validators, blob_index, record.svl)
     payload = body.value()
     header = PACK_MAGIC + struct.pack("<IIQ", PACK_VERSION, 0, len(payload))
     return header + zlib.compress(payload, 9)
 
 
-def encode_case(writer: ByteWriter, program: int, case: Case,
-                native_sets: dict, validators: dict, blob_index: dict,
-                svl: int) -> None:
+def encode_case(
+    writer: ByteWriter,
+    program: int,
+    case: Case,
+    native_sets: dict,
+    validators: dict,
+    blob_index: dict,
+    svl: int,
+) -> None:
     writer.pack("I", program)
     writer.string16(case.name)
     writer.pack("II", *case.ordinals)
@@ -1082,22 +1186,23 @@ def encode_case(writer: ByteWriter, program: int, case: Case,
         writer.pack("BI", 0, case.retired[1])
     elif case.retired[0] == "pattern":
         _kind, minimum, step, maximum = case.retired
-        writer.pack("BIII", 1, minimum, step,
-                    UNBOUNDED if maximum is None else maximum)
+        writer.pack("BIII", 1, minimum, step, UNBOUNDED if maximum is None else maximum)
     else:
         writer.pack("B", 2)
     if case.fault:
         writer.pack("QB", case.fault[0], ACCESSES.index(case.fault[1]))
     if case.event == "floating-point-trap":
         writer.pack("I", case.syndrome)
-    writer.pack("HH", native_sets[case.native],
-                NO_VALIDATOR if case.validator is None else validators[case.validator])
+    writer.pack(
+        "HH",
+        native_sets[case.native],
+        NO_VALIDATOR if case.validator is None else validators[case.validator],
+    )
     encode_sparse(writer, case.initial, svl)
     encode_sparse(writer, case.expected, svl)
     writer.pack("B", len(case.memory))
     for region in case.memory:
-        writer.pack("QIBI", region.address, region.size, region.flags,
-                    blob_index[region.blob])
+        writer.pack("QIBI", region.address, region.size, region.flags, blob_index[region.blob])
         writer.pack("H", len(region.runs))
         for offset, data in region.runs:
             writer.pack("IH", offset, len(data))
@@ -1133,31 +1238,46 @@ def decode_pack(data: bytes) -> tuple[Corpus, tuple[str, ...]]:
         blobs[digest] = blob
     records = []
     for _ in range(reader.u32()):
-        record = Record(name=reader.string16(), producer=reader.string16(),
-                        site=reader.string16(), options=0, profiles=0)
+        record = Record(
+            name=reader.string16(),
+            producer=reader.string16(),
+            site=reader.string16(),
+            options=0,
+            profiles=0,
+        )
         if version == 1:
             record.profiles, record.options = reader.unpack("BH")
         else:
             record.profiles, record.options, record.svl = reader.unpack("BHH")
         for _program in range(reader.u32()):
             entry, count = reader.unpack("HH")
-            record.programs.append(
-                (entry, tuple(reader.unpack("HI") for _ in range(count)))
-            )
+            record.programs.append((entry, tuple(reader.unpack("HI") for _ in range(count))))
         for _case in range(reader.u32()):
             program = reader.u32()
             entry, words = record.programs[program]
-            record.cases.append((program, decode_case(
-                reader, entry, words, native_sets, validators, blob_list,
-                record.svl)))
+            record.cases.append(
+                (
+                    program,
+                    decode_case(
+                        reader, entry, words, native_sets, validators, blob_list, record.svl
+                    ),
+                )
+            )
         records.append(record)
     if not reader.done():
         fail("trailing pack data")
     return Corpus(meta=meta, blobs=blobs, records=records), tokens
 
 
-def decode_case(reader: ByteReader, entry: int, words: tuple, native_sets: list,
-                validators: list, blob_list: list, svl: int) -> Case:
+def decode_case(
+    reader: ByteReader,
+    entry: int,
+    words: tuple,
+    native_sets: list,
+    validators: list,
+    blob_list: list,
+    svl: int,
+) -> Case:
     name = reader.string16()
     ordinals = reader.unpack("II")
     event_index, flags = reader.unpack("BB")
@@ -1188,16 +1308,32 @@ def decode_case(reader: ByteReader, entry: int, words: tuple, native_sets: list,
         tag_lists = []
         for _tags in range(2):
             tag_lists.append(tuple(reader.unpack("IB") for _ in range(reader.u16())))
-        memory.append(Region(address=address, size=size, flags=region_flags,
-                             blob=blob_list[blob], runs=tuple(runs),
-                             tags=tag_lists[0], expected_tags=tag_lists[1]))
+        memory.append(
+            Region(
+                address=address,
+                size=size,
+                flags=region_flags,
+                blob=blob_list[blob],
+                runs=tuple(runs),
+                tags=tag_lists[0],
+                expected_tags=tag_lists[1],
+            )
+        )
     return Case(
-        name=name, entry=entry, words=words, event=event,
+        name=name,
+        entry=entry,
+        words=words,
+        event=event,
         invalid_encoding=bool(flags & 1),
-        minimization=MINIMIZATION[(flags >> 2) & 3], retired=retired,
-        fault=fault, syndrome=syndrome, native=native_sets[native_index],
+        minimization=MINIMIZATION[(flags >> 2) & 3],
+        retired=retired,
+        fault=fault,
+        syndrome=syndrome,
+        native=native_sets[native_index],
         validator=None if validator_index == NO_VALIDATOR else validators[validator_index],
-        initial=initial, expected=expected, memory=tuple(memory),
+        initial=initial,
+        expected=expected,
+        memory=tuple(memory),
         ordinals=ordinals,
     )
 
@@ -1264,19 +1400,26 @@ def load_sparse(values: dict) -> tuple:
         else:
             fail(f"unknown state field {key}")
     order = {name: identifier for identifier, name, _fmt in READ_FIELDS}
-    return (tuple(sorted(gprs)), tuple(sorted(vectors)),
-            tuple(sorted(others, key=lambda item: order[item[0]])),
-            (tuple(sorted(sme["z"])), tuple(sorted(sme["p"])),
-             tuple(sorted(sme["za"])), zt0))
+    return (
+        tuple(sorted(gprs)),
+        tuple(sorted(vectors)),
+        tuple(sorted(others, key=lambda item: order[item[0]])),
+        (tuple(sorted(sme["z"])), tuple(sorted(sme["p"])), tuple(sorted(sme["za"])), zt0),
+    )
 
 
 def dump_corpus(corpus: Corpus, tokens: tuple[str, ...]) -> Iterable[str]:
-    yield json.dumps({"format": "arm64-instruction-corpus", "version": PACK_VERSION,
-                      "meta": corpus.meta, "feature_tokens": list(tokens)},
-                     sort_keys=True)
+    yield json.dumps(
+        {
+            "format": "arm64-instruction-corpus",
+            "version": PACK_VERSION,
+            "meta": corpus.meta,
+            "feature_tokens": list(tokens),
+        },
+        sort_keys=True,
+    )
     for digest, data in corpus.blobs.items():
-        yield json.dumps({"blob": digest,
-                          "zlib": zlib.compress(data, 9).hex()}, sort_keys=True)
+        yield json.dumps({"blob": digest, "zlib": zlib.compress(data, 9).hex()}, sort_keys=True)
     for item in dump_records(corpus):
         yield json.dumps(item, sort_keys=True)
 
@@ -1291,14 +1434,15 @@ def dump_records(corpus: Corpus, producers: Iterable[str] | None = None) -> Iter
         if wanted is not None and record.producer not in wanted:
             continue
         item = {
-            "record": record.name, "producer": record.producer,
+            "record": record.name,
+            "producer": record.producer,
             "site": record.site,
             "profiles": PROFILE_NAMES[record.profiles].split("+"),
-            "options": [name for bit, name in enumerate(OPTION_NAMES)
-                        if record.options >> bit & 1],
-            "programs": [{"entry": entry,
-                          "words": [[offset, f"{word:08x}"] for offset, word in words]}
-                         for entry, words in record.programs],
+            "options": [name for bit, name in enumerate(OPTION_NAMES) if record.options >> bit & 1],
+            "programs": [
+                {"entry": entry, "words": [[offset, f"{word:08x}"] for offset, word in words]}
+                for entry, words in record.programs
+            ],
             "cases": [dump_case(program, case) for program, case in record.cases],
         }
         if record.svl:
@@ -1308,7 +1452,9 @@ def dump_records(corpus: Corpus, producers: Iterable[str] | None = None) -> Iter
 
 def dump_case(program: int, case: Case) -> dict:
     result = {
-        "name": case.name, "program": program, "event": case.event,
+        "name": case.name,
+        "program": program,
+        "event": case.event,
         "ordinals": list(case.ordinals),
         "invalid_encoding": case.invalid_encoding,
         "minimization": case.minimization,
@@ -1319,8 +1465,9 @@ def dump_case(program: int, case: Case) -> dict:
     if case.retired[0] == "exact":
         result["retired"] = case.retired[1]
     elif case.retired[0] == "pattern":
-        result["retired"] = ordered({"minimum": case.retired[1], "step": case.retired[2],
-                                     "maximum": case.retired[3]})
+        result["retired"] = ordered(
+            {"minimum": case.retired[1], "step": case.retired[2], "maximum": case.retired[3]}
+        )
     else:
         result["retired"] = None
     if case.fault:
@@ -1330,21 +1477,30 @@ def dump_case(program: int, case: Case) -> dict:
     if case.validator is not None:
         result["validator"] = case.validator
     if case.memory:
-        result["memory"] = [ordered({
-            "address": hex64(region.address), "size": region.size,
-            "flags": region.flags, "blob": region.blob,
-            "expected": [[offset, data.hex()] for offset, data in region.runs],
-            "tags": [list(tag) for tag in region.tags],
-            "expected_tags": [list(tag) for tag in region.expected_tags],
-        }) for region in case.memory]
+        result["memory"] = [
+            ordered(
+                {
+                    "address": hex64(region.address),
+                    "size": region.size,
+                    "flags": region.flags,
+                    "blob": region.blob,
+                    "expected": [[offset, data.hex()] for offset, data in region.runs],
+                    "tags": [list(tag) for tag in region.tags],
+                    "expected_tags": [list(tag) for tag in region.expected_tags],
+                }
+            )
+            for region in case.memory
+        ]
     return ordered(result)
 
 
 def load_dump(lines: Iterable[str]) -> tuple[Corpus, tuple[str, ...]]:
     iterator = iter(lines)
     header = json.loads(next(iterator))
-    if header.get("format") != "arm64-instruction-corpus" or \
-            header.get("version") not in READ_VERSIONS:
+    if (
+        header.get("format") != "arm64-instruction-corpus"
+        or header.get("version") not in READ_VERSIONS
+    ):
         fail("unsupported corpus dump")
     tokens = tuple(header["feature_tokens"])
     blobs: dict[str, bytes] = {}
@@ -1361,12 +1517,21 @@ def load_dump(lines: Iterable[str]) -> tuple[Corpus, tuple[str, ...]]:
             continue
         profiles = sum({"16k": 1, "4k": 2}[name] for name in item["profiles"])
         options = sum(1 << OPTION_NAMES.index(name) for name in item["options"])
-        record = Record(name=item["record"], producer=item["producer"],
-                        site=item["site"], options=options, profiles=profiles,
-                        svl=item.get("svl", 0))
+        record = Record(
+            name=item["record"],
+            producer=item["producer"],
+            site=item["site"],
+            options=options,
+            profiles=profiles,
+            svl=item.get("svl", 0),
+        )
         for program in item["programs"]:
-            record.programs.append((program["entry"], tuple(
-                (offset, int(word, 16)) for offset, word in program["words"])))
+            record.programs.append(
+                (
+                    program["entry"],
+                    tuple((offset, int(word, 16)) for offset, word in program["words"]),
+                )
+            )
         for case in item["cases"]:
             entry, words = record.programs[case["program"]]
             record.cases.append((case["program"], load_case(case, entry, words, blobs)))
@@ -1381,8 +1546,12 @@ def load_case(item: dict, entry: int, words: tuple, blobs: dict) -> Case:
     elif isinstance(retired_value, int):
         retired = ("exact", retired_value)
     else:
-        retired = ("pattern", retired_value["minimum"], retired_value["step"],
-                   retired_value["maximum"])
+        retired = (
+            "pattern",
+            retired_value["minimum"],
+            retired_value["step"],
+            retired_value["maximum"],
+        )
     fault = item.get("fault")
     memory = []
     for region in item.get("memory", []):
@@ -1390,23 +1559,31 @@ def load_case(item: dict, entry: int, words: tuple, blobs: dict) -> Case:
             fail(f"{item['name']}: unknown memory blob")
         if len(blobs[region["blob"]]) != region["size"]:
             fail(f"{item['name']}: memory blob size mismatch")
-        memory.append(Region(
-            address=int(region["address"], 16), size=region["size"],
-            flags=region["flags"], blob=region["blob"],
-            runs=tuple((offset, bytes.fromhex(data))
-                       for offset, data in region["expected"]),
-            tags=tuple(tuple(tag) for tag in region["tags"]),
-            expected_tags=tuple(tuple(tag) for tag in region["expected_tags"]),
-        ))
+        memory.append(
+            Region(
+                address=int(region["address"], 16),
+                size=region["size"],
+                flags=region["flags"],
+                blob=region["blob"],
+                runs=tuple((offset, bytes.fromhex(data)) for offset, data in region["expected"]),
+                tags=tuple(tuple(tag) for tag in region["tags"]),
+                expected_tags=tuple(tuple(tag) for tag in region["expected_tags"]),
+            )
+        )
     if item["event"] not in EVENTS:
         fail(f"{item['name']}: unknown event")
     return Case(
-        name=item["name"], entry=entry, words=words, event=item["event"],
+        name=item["name"],
+        entry=entry,
+        words=words,
+        event=item["event"],
         invalid_encoding=item["invalid_encoding"],
-        minimization=item["minimization"], retired=retired,
+        minimization=item["minimization"],
+        retired=retired,
         fault=(int(fault["address"], 16), fault["access"]) if fault else None,
         syndrome=int(item.get("syndrome", "0"), 16),
-        native=tuple(item["native"]), validator=item.get("validator"),
+        native=tuple(item["native"]),
+        validator=item.get("validator"),
         initial=load_sparse(item["initial"]),
         expected=load_sparse(item["expected"]),
         memory=tuple(memory),
@@ -1455,20 +1632,35 @@ class Classifier:
         self.allocations = []
         with ALLOCATIONS.open(encoding="utf-8") as source:
             for row in csv.DictReader(source, delimiter="\t"):
-                self.allocations.append((
-                    Pattern(row["architecture_mask"], row["architecture_value"],
-                            row["architecture_constraints"]),
-                    row["stable_id"],
-                ))
+                self.allocations.append(
+                    (
+                        Pattern(
+                            row["architecture_mask"],
+                            row["architecture_value"],
+                            row["architecture_constraints"],
+                        ),
+                        row["stable_id"],
+                    )
+                )
         self.hierarchy = []
         self.tables: dict[str, list] = collections.defaultdict(list)
         with PARTITIONS.open(encoding="utf-8") as source:
             for row in csv.DictReader(source, delimiter="\t"):
-                related = [] if row["related_stable_ids"] == "none" else \
-                    row["related_stable_ids"].split("+")
-                item = (Pattern(row["architecture_mask"], row["architecture_value"],
-                                row["architecture_constraints"]),
-                        row["partition_kind"], row["decode_class"], related)
+                related = (
+                    []
+                    if row["related_stable_ids"] == "none"
+                    else row["related_stable_ids"].split("+")
+                )
+                item = (
+                    Pattern(
+                        row["architecture_mask"],
+                        row["architecture_value"],
+                        row["architecture_constraints"],
+                    ),
+                    row["partition_kind"],
+                    row["decode_class"],
+                    related,
+                )
                 if row["decode_layer"] == "hierarchy":
                     self.hierarchy.append(item)
                 else:
@@ -1480,8 +1672,7 @@ class Classifier:
             for top in range(256)
         ]
         self.hierarchy_by_top = [
-            [item for item in self.hierarchy if item[0].admits_top_byte(top)]
-            for top in range(256)
+            [item for item in self.hierarchy if item[0].admits_top_byte(top)] for top in range(256)
         ]
 
     def classify(self, word: int) -> tuple[str, ...]:
@@ -1493,17 +1684,18 @@ class Classifier:
         if word in self.cache:
             return self.cache[word]
         top = word >> 24
-        ids = {stable_id for pattern, stable_id in self.allocations_by_top[top]
-               if pattern.matches(word)}
-        leaves = [item for item in self.hierarchy_by_top[top]
-                  if item[0].matches(word)]
+        ids = {
+            stable_id
+            for pattern, stable_id in self.allocations_by_top[top]
+            if pattern.matches(word)
+        }
+        leaves = [item for item in self.hierarchy_by_top[top] if item[0].matches(word)]
         if len(leaves) == 1:
             _pattern, kind, decode_class, related = leaves[0]
             if kind == "unallocated":
                 ids.update(related)
             else:
-                rows = [item for item in self.tables[decode_class]
-                        if item[0].matches(word)]
+                rows = [item for item in self.tables[decode_class] if item[0].matches(word)]
                 if len(rows) == 1:
                     ids.update(rows[0][3])
         result = tuple(sorted(ids))
@@ -1533,8 +1725,7 @@ def coverage_rows(corpus: Corpus) -> tuple[list[list[str]], dict]:
             for stable_id in ids:
                 counts[stable_id][column] += 1
                 words[stable_id].add(word)
-    rows = [["stable_id", "section", "label", "cases", "illegal_cases",
-             "distinct_entry_words"]]
+    rows = [["stable_id", "section", "label", "cases", "illegal_cases", "distinct_entry_words"]]
     covered = illegal = 0
     with INVENTORY.open(encoding="utf-8") as source:
         for row in csv.DictReader(source, delimiter="\t"):
@@ -1542,9 +1733,16 @@ def coverage_rows(corpus: Corpus) -> tuple[list[list[str]], dict]:
             count = counts[stable_id]
             covered += count["cases"] > 0
             illegal += count["illegal"] > 0
-            rows.append([stable_id, row["section"], row["pdf_label"],
-                         str(count["cases"]), str(count["illegal"]),
-                         str(len(words[stable_id]))])
+            rows.append(
+                [
+                    stable_id,
+                    row["section"],
+                    row["pdf_label"],
+                    str(count["cases"]),
+                    str(count["illegal"]),
+                    str(len(words[stable_id])),
+                ]
+            )
     summary = {
         "entries": len(rows) - 1,
         "entries_with_cases": covered,
@@ -1581,8 +1779,19 @@ def render_tsv(rows: list[list[str]]) -> bytes:
 
 
 def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
-    manifest = [["name", "producer", "site", "options", "profiles", "programs",
-                 "cases", "code_sha256", "payload_sha256"]]
+    manifest = [
+        [
+            "name",
+            "producer",
+            "site",
+            "options",
+            "profiles",
+            "programs",
+            "cases",
+            "code_sha256",
+            "payload_sha256",
+        ]
+    ]
     profile_cases = collections.Counter()
     minimization = collections.Counter()
     validators = collections.Counter()
@@ -1590,10 +1799,19 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
     programs = 0
     for record in corpus.records:
         code_hash, payload_hash = record_hashes(record)
-        manifest.append([record.name, record.producer, record.site,
-                         f"{record.options:x}", PROFILE_NAMES[record.profiles],
-                         str(len(record.programs)), str(len(record.cases)),
-                         code_hash, payload_hash])
+        manifest.append(
+            [
+                record.name,
+                record.producer,
+                record.site,
+                f"{record.options:x}",
+                PROFILE_NAMES[record.profiles],
+                str(len(record.programs)),
+                str(len(record.cases)),
+                code_hash,
+                payload_hash,
+            ]
+        )
         programs += len(record.programs)
         profile_cases[PROFILE_NAMES[record.profiles]] += len(record.cases)
         for _program, case in record.cases:
@@ -1606,34 +1824,76 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
     provenance = {
         "schema": 1,
         "producer_commit": corpus.meta["producer_commit"],
-        **({"force_include": corpus.meta["force_include"]}
-           if "force_include" in corpus.meta else {}),
-        **({"lse2_alignment": corpus.meta["lse2_alignment"]}
-           if "lse2_alignment" in corpus.meta else {}),
-        **({"absent_features": corpus.meta["absent_features"]}
-           if "absent_features" in corpus.meta else {}),
-        **({"sme_native": corpus.meta["sme_native"]}
-           if "sme_native" in corpus.meta else {}),
-        **({"floating_trap_native": corpus.meta["floating_trap_native"]}
-           if "floating_trap_native" in corpus.meta else {}),
-        **({"sm0_vl": corpus.meta["sm0_vl"]}
-           if "sm0_vl" in corpus.meta else {}),
-        **({"tbi_memory": corpus.meta["tbi_memory"]}
-           if "tbi_memory" in corpus.meta else {}),
-        **({"control_target": corpus.meta["control_target"]}
-           if "control_target" in corpus.meta else {}),
-        **({"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
-           if "indirect_polymorphic" in corpus.meta else {}),
-        **({"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
-           if "exclusive_mismatch" in corpus.meta else {}),
-        **({"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
-           if "exclusive_lifetime" in corpus.meta else {}),
-        **({"ordered_inline": corpus.meta["ordered_inline"]}
-           if "ordered_inline" in corpus.meta else {}),
-        **({"retired_16k": corpus.meta["retired_16k"]}
-           if "retired_16k" in corpus.meta else {}),
-        **({"invalid_encoding": corpus.meta["invalid_encoding"]}
-           if "invalid_encoding" in corpus.meta else {}),
+        **(
+            {"force_include": corpus.meta["force_include"]}
+            if "force_include" in corpus.meta
+            else {}
+        ),
+        **(
+            {"lse2_alignment": corpus.meta["lse2_alignment"]}
+            if "lse2_alignment" in corpus.meta
+            else {}
+        ),
+        **(
+            {"absent_features": corpus.meta["absent_features"]}
+            if "absent_features" in corpus.meta
+            else {}
+        ),
+        **({"sme_native": corpus.meta["sme_native"]} if "sme_native" in corpus.meta else {}),
+        **(
+            {"floating_trap_native": corpus.meta["floating_trap_native"]}
+            if "floating_trap_native" in corpus.meta
+            else {}
+        ),
+        **({"sm0_vl": corpus.meta["sm0_vl"]} if "sm0_vl" in corpus.meta else {}),
+        **({"tbi_memory": corpus.meta["tbi_memory"]} if "tbi_memory" in corpus.meta else {}),
+        **(
+            {"control_target": corpus.meta["control_target"]}
+            if "control_target" in corpus.meta
+            else {}
+        ),
+        **(
+            {"indirect_polymorphic": corpus.meta["indirect_polymorphic"]}
+            if "indirect_polymorphic" in corpus.meta
+            else {}
+        ),
+        **(
+            {"lowered_words": corpus.meta["lowered_words"]}
+            if "lowered_words" in corpus.meta
+            else {}
+        ),
+        **(
+            {"fp_environment": corpus.meta["fp_environment"]}
+            if "fp_environment" in corpus.meta
+            else {}
+        ),
+        **(
+            {"exclusive_mismatch": corpus.meta["exclusive_mismatch"]}
+            if "exclusive_mismatch" in corpus.meta
+            else {}
+        ),
+        **(
+            {"exclusive_lifetime": corpus.meta["exclusive_lifetime"]}
+            if "exclusive_lifetime" in corpus.meta
+            else {}
+        ),
+        **(
+            {"ordered_inline": corpus.meta["ordered_inline"]}
+            if "ordered_inline" in corpus.meta
+            else {}
+        ),
+        **(
+            {"sp_fault_address": corpus.meta["sp_fault_address"]}
+            if "sp_fault_address" in corpus.meta
+            else {}
+        ),
+        **({"bc_cond": corpus.meta["bc_cond"]} if "bc_cond" in corpus.meta else {}),
+        **({"retired_16k": corpus.meta["retired_16k"]} if "retired_16k" in corpus.meta else {}),
+        **(
+            {"invalid_encoding": corpus.meta["invalid_encoding"]}
+            if "invalid_encoding" in corpus.meta
+            else {}
+        ),
         "sample_limit": corpus.meta["sample_limit"],
         "seed": corpus.meta["seed"],
         "exports": corpus.meta["exports"],
@@ -1652,8 +1912,7 @@ def metadata(corpus: Corpus, pack: bytes) -> dict[str, bytes]:
     return {
         "manifest.tsv": render_tsv(manifest),
         "coverage.tsv": render_tsv(coverage),
-        "provenance.json": (json.dumps(provenance, indent=2, sort_keys=True)
-                            + "\n").encode(),
+        "provenance.json": (json.dumps(provenance, indent=2, sort_keys=True) + "\n").encode(),
     }
 
 
@@ -1708,17 +1967,21 @@ def build(options: argparse.Namespace) -> int:
         with options.text.open("w", encoding="utf-8") as sink:
             for line in dump_corpus(corpus, tokens):
                 sink.write(line + "\n")
-        print(f"wrote {options.text}: {len(corpus.records)} records, "
-              f"{sum(len(record.cases) for record in corpus.records)} cases")
+        print(
+            f"wrote {options.text}: {len(corpus.records)} records, "
+            f"{sum(len(record.cases) for record in corpus.records)} cases"
+        )
         return 0
     pack = encode_pack(corpus, tokens)
     options.output.mkdir(parents=True, exist_ok=True)
     (options.output / PACK_NAME).write_bytes(pack)
     for name, data in metadata(corpus, pack).items():
         (options.output / name).write_bytes(data)
-    print(f"wrote {options.output / PACK_NAME}: {len(pack)} bytes, "
-          f"{len(corpus.records)} records, "
-          f"{sum(len(record.cases) for record in corpus.records)} cases")
+    print(
+        f"wrote {options.output / PACK_NAME}: {len(pack)} bytes, "
+        f"{len(corpus.records)} records, "
+        f"{sum(len(record.cases) for record in corpus.records)} cases"
+    )
     return 0
 
 
@@ -1751,25 +2014,31 @@ def check(options: argparse.Namespace) -> int:
     # default features and failing list.
     step = corpus.meta.get("absent_features")
     script = REPOSITORY / ABSENT_FEATURES_SCRIPT
-    if step is None or step["script"] != ABSENT_FEATURES_SCRIPT or \
-            sha256(script.read_bytes()) != step["sha256"]:
+    if (
+        step is None
+        or step["script"] != ABSENT_FEATURES_SCRIPT
+        or sha256(script.read_bytes()) != step["sha256"]
+    ):
         stale.append(ABSENT_FEATURES_SCRIPT + " (not the rewrite of the pack)")
     else:
         text = script.read_text(encoding="utf-8")
         start = text.index("DEFAULT_FEATURES = (")
-        defaults = [item.strip().strip('"') for item in
-                    text[start:text.index(")", start)].split("(", 1)[1]
-                    .split(",") if item.strip()]
+        defaults = [
+            item.strip().strip('"')
+            for item in text[start : text.index(")", start)].split("(", 1)[1].split(",")
+            if item.strip()
+        ]
         if step["features"] != defaults:
             stale.append(ABSENT_FEATURES_SCRIPT + " (feature list)")
         failing = step.get("failing")
-        if failing is None or sha256(
-                (REPOSITORY / failing["file"]).read_bytes()) != failing["sha256"]:
+        if (
+            failing is None
+            or sha256((REPOSITORY / failing["file"]).read_bytes()) != failing["sha256"]
+        ):
             stale.append("absent-feature failing list")
         # Its SVE and SME words are the encoding table's witnesses.
         table = step.get("sme_table")
-        if table is None or sha256(
-                (REPOSITORY / table["file"]).read_bytes()) != table["sha256"]:
+        if table is None or sha256((REPOSITORY / table["file"]).read_bytes()) != table["sha256"]:
             stale.append("SVE/SME encoding table (changed since the rewrite)")
     # The native SME records and the SM = 0 vector-length records are the
     # current scripts', from the current encoding table; each native script's
@@ -1778,115 +2047,158 @@ def check(options: argparse.Namespace) -> int:
         native = corpus.meta.get(step)
         if native is None:
             continue
-        if sha256((REPOSITORY / native["script"]).read_bytes()) != \
-                native["sha256"]:
+        if sha256((REPOSITORY / native["script"]).read_bytes()) != native["sha256"]:
             stale.append(native["script"] + " (not the native records' script)")
         table = native["table"]
         if sha256((REPOSITORY / table["file"]).read_bytes()) != table["sha256"]:
-            stale.append("SVE/SME encoding table (changed since the native "
-                         "records)")
+            stale.append("SVE/SME encoding table (changed since the native records)")
     # The step before the last retires the 16 KiB page profile.
     step = corpus.meta.get("retired_16k")
-    if step is None or step["script"] != RETIRE_16K_SCRIPT or \
-            sha256((REPOSITORY / step["script"]).read_bytes()) != \
-            step["sha256"]:
-        stale.append(RETIRE_16K_SCRIPT + " (not the retirement of the pack's "
-                     "16 KiB profile)")
-    held = sum(1 for record in corpus.records
-               if record.profiles & RETIRED_PROFILE_BIT)
+    if (
+        step is None
+        or step["script"] != RETIRE_16K_SCRIPT
+        or sha256((REPOSITORY / step["script"]).read_bytes()) != step["sha256"]
+    ):
+        stale.append(RETIRE_16K_SCRIPT + " (not the retirement of the pack's 16 KiB profile)")
+    held = sum(1 for record in corpus.records if record.profiles & RETIRED_PROFILE_BIT)
     if held:
         stale.append(f"{held} records (hold the retired 16 KiB profile)")
     # The last step sets the invalid-encoding bits from the current
     # classifier and the current tables.
     step = corpus.meta.get("invalid_encoding")
-    if step is None or step["script"] != INVALID_ENCODING_SCRIPT or \
-            sha256((REPOSITORY / step["script"]).read_bytes()) != \
-            step["sha256"]:
-        stale.append(INVALID_ENCODING_SCRIPT + " (not the last step of the "
-                     "pack)")
+    if (
+        step is None
+        or step["script"] != INVALID_ENCODING_SCRIPT
+        or sha256((REPOSITORY / step["script"]).read_bytes()) != step["sha256"]
+    ):
+        stale.append(INVALID_ENCODING_SCRIPT + " (not the last step of the pack)")
     else:
         classifier = step["classifier"]
-        if sha256((REPOSITORY / classifier["file"]).read_bytes()) != \
-                classifier["sha256"]:
+        if sha256((REPOSITORY / classifier["file"]).read_bytes()) != classifier["sha256"]:
             stale.append(classifier["file"] + " (not the pack's classifier)")
         for table in step["tables"]:
-            if sha256((REPOSITORY / table["file"]).read_bytes()) != \
-                    table["sha256"]:
-                stale.append(table["file"] + " (changed since the "
-                             "invalid-encoding step)")
+            if sha256((REPOSITORY / table["file"]).read_bytes()) != table["sha256"]:
+                stale.append(table["file"] + " (changed since the invalid-encoding step)")
     # So are the native floating-point trap records.
     trap = corpus.meta.get("floating_trap_native")
-    if trap is not None and sha256(
-            (REPOSITORY / trap["script"]).read_bytes()) != trap["sha256"]:
-        stale.append(trap["script"] + " (not the native trap records' "
-                     "script)")
+    if trap is not None and sha256((REPOSITORY / trap["script"]).read_bytes()) != trap["sha256"]:
+        stale.append(trap["script"] + " (not the native trap records' script)")
     # And the top-byte-ignore memory records.
     memory = corpus.meta.get("tbi_memory")
-    if memory is not None and sha256(
-            (REPOSITORY / memory["script"]).read_bytes()) != memory["sha256"]:
-        stale.append(memory["script"] + " (not the top-byte-ignore memory "
-                     "records' script)")
+    if (
+        memory is not None
+        and sha256((REPOSITORY / memory["script"]).read_bytes()) != memory["sha256"]
+    ):
+        stale.append(memory["script"] + " (not the top-byte-ignore memory records' script)")
     # And the indirect-branch target records.
     target = corpus.meta.get("control_target")
-    if target is not None and sha256(
-            (REPOSITORY / target["script"]).read_bytes()) != target["sha256"]:
-        stale.append(target["script"] + " (not the indirect-branch target "
-                     "records' script)")
+    if (
+        target is not None
+        and sha256((REPOSITORY / target["script"]).read_bytes()) != target["sha256"]
+    ):
+        stale.append(target["script"] + " (not the indirect-branch target records' script)")
+    # And the FP-environment records.
+    environment = corpus.meta.get("fp_environment")
+    if (
+        environment is not None
+        and sha256((REPOSITORY / environment["script"]).read_bytes()) != environment["sha256"]
+    ):
+        stale.append(environment["script"] + " (not the FP-environment records' script)")
     # And the polymorphic indirect-branch records.
     polymorphic = corpus.meta.get("indirect_polymorphic")
-    if polymorphic is not None and sha256(
-            (REPOSITORY / polymorphic["script"]).read_bytes()) != \
-            polymorphic["sha256"]:
-        stale.append(polymorphic["script"] + " (not the polymorphic "
-                     "indirect-branch records' script)")
+    if (
+        polymorphic is not None
+        and sha256((REPOSITORY / polymorphic["script"]).read_bytes()) != polymorphic["sha256"]
+    ):
+        stale.append(
+            polymorphic["script"] + " (not the polymorphic indirect-branch records' script)"
+        )
+    # And the mid-unit cases of the words the JIT's v2 backend lowers.
+    lowered = corpus.meta.get("lowered_words")
+    if (
+        lowered is not None
+        and sha256((REPOSITORY / lowered["script"]).read_bytes()) != lowered["sha256"]
+    ):
+        stale.append(lowered["script"] + " (not the lowered-words records' script)")
     # And the compare-retry exclusive records.
     mismatch = corpus.meta.get("exclusive_mismatch")
-    if mismatch is not None and sha256(
-            (REPOSITORY / mismatch["script"]).read_bytes()) != \
-            mismatch["sha256"]:
-        stale.append(mismatch["script"] + " (not the compare-retry "
-                     "exclusive records' script)")
+    if (
+        mismatch is not None
+        and sha256((REPOSITORY / mismatch["script"]).read_bytes()) != mismatch["sha256"]
+    ):
+        stale.append(mismatch["script"] + " (not the compare-retry exclusive records' script)")
     # And the long-reservation exclusive records.
     lifetime = corpus.meta.get("exclusive_lifetime")
-    if lifetime is not None and sha256(
-            (REPOSITORY / lifetime["script"]).read_bytes()) != \
-            lifetime["sha256"]:
-        stale.append(lifetime["script"] + " (not the long-reservation "
-                     "exclusive records' script)")
+    if (
+        lifetime is not None
+        and sha256((REPOSITORY / lifetime["script"]).read_bytes()) != lifetime["sha256"]
+    ):
+        stale.append(lifetime["script"] + " (not the long-reservation exclusive records' script)")
     # And the mid-block ordered-access records.
     ordered = corpus.meta.get("ordered_inline")
-    if ordered is not None and sha256(
-            (REPOSITORY / ordered["script"]).read_bytes()) != \
-            ordered["sha256"]:
-        stale.append(ordered["script"] + " (not the mid-block ordered-access "
-                     "records' script)")
+    if (
+        ordered is not None
+        and sha256((REPOSITORY / ordered["script"]).read_bytes()) != ordered["sha256"]
+    ):
+        stale.append(ordered["script"] + " (not the mid-block ordered-access records' script)")
+    sp_fault = corpus.meta.get("sp_fault_address")
+    if sp_fault is not None:
+        if sha256((REPOSITORY / sp_fault["script"]).read_bytes()) != sp_fault["sha256"]:
+            stale.append(sp_fault["script"] + " (not the SP fault-address records' script)")
+        sp_cases = sum(
+            len(record.cases)
+            for record in corpus.records
+            if record.producer == "arm64-sp-fault-address"
+        )
+        if sp_cases != sp_fault["cases"]:
+            stale.append("SP fault-address case count")
+    # And the BC.cond records.
+    conditional = corpus.meta.get("bc_cond")
+    if (
+        conditional is not None
+        and sha256((REPOSITORY / conditional["script"]).read_bytes()) != conditional["sha256"]
+    ):
+        stale.append(conditional["script"] + " (not the BC.cond records' script)")
+    pauth = corpus.meta.get("pauth_disabled")
+    if pauth is not None and sha256((REPOSITORY / pauth["script"]).read_bytes()) != pauth["sha256"]:
+        stale.append(pauth["script"] + " (not the disabled-key PAuth records' script)")
     if stale:
         fail("stale corpus files: " + ", ".join(stale))
     # Every inventory entry has a case, or an illegal-instruction case.
-    uncovered = [row["stable_id"] for row in csv.DictReader(
-                     files["coverage.tsv"].decode().splitlines(), delimiter="\t")
-                 if row["cases"] == row["illegal_cases"] == "0"]
+    uncovered = [
+        row["stable_id"]
+        for row in csv.DictReader(files["coverage.tsv"].decode().splitlines(), delimiter="\t")
+        if row["cases"] == row["illegal_cases"] == "0"
+    ]
     if uncovered:
-        fail(f"{len(uncovered)} inventory entries have no case in the pack: " +
-             ", ".join(uncovered))
+        fail(
+            f"{len(uncovered)} inventory entries have no case in the pack: " + ", ".join(uncovered)
+        )
     # An evidence binding names a pack case whose entry word is its witness,
     # by producer and case name, or "-" for both columns when no case is.
-    witnesses = {(record.producer, case.name, entry_word(case))
-                 for record in corpus.records
-                 for _program, case in record.cases}
+    witnesses = {
+        (record.producer, case.name, entry_word(case))
+        for record in corpus.records
+        for _program, case in record.cases
+    }
     with BINDINGS.open(encoding="utf-8", newline="") as source:
-        unbound = [f"{row['stable_id']} ({row['ctest']}: {row['case']})"
-                   for row in csv.DictReader(source, delimiter="\t")
-                   if (row["ctest"], row["case"]) != ("-", "-") and
-                   (row["ctest"], row["case"], int(row["encoding"], 16))
-                   not in witnesses]
+        unbound = [
+            f"{row['stable_id']} ({row['ctest']}: {row['case']})"
+            for row in csv.DictReader(source, delimiter="\t")
+            if (row["ctest"], row["case"]) != ("-", "-")
+            and (row["ctest"], row["case"], int(row["encoding"], 16)) not in witnesses
+        ]
     if unbound:
-        fail(f"{BINDINGS.name}: {len(unbound)} bindings name no pack case "
-             "whose entry word is their witness; name one, or set their "
-             "ctest and case to -: " + ", ".join(unbound))
-    print(f"A64 instruction corpus is fresh: "
-          f"{sum(len(record.cases) for record in corpus.records)} cases in "
-          f"{len(corpus.records)} records")
+        fail(
+            f"{BINDINGS.name}: {len(unbound)} bindings name no pack case "
+            "whose entry word is their witness; name one, or set their "
+            "ctest and case to -: " + ", ".join(unbound)
+        )
+    print(
+        f"A64 instruction corpus is fresh: "
+        f"{sum(len(record.cases) for record in corpus.records)} cases in "
+        f"{len(corpus.records)} records"
+    )
     return 0
 
 
@@ -1910,34 +2222,52 @@ def repack(options: argparse.Namespace) -> int:
     (options.output / PACK_NAME).write_bytes(pack)
     for name, data in metadata(corpus, pack).items():
         (options.output / name).write_bytes(data)
-    print(f"re-packed {sum(len(record.cases) for record in corpus.records)} "
-          f"cases into {options.output / PACK_NAME}")
+    print(
+        f"re-packed {sum(len(record.cases) for record in corpus.records)} "
+        f"cases into {options.output / PACK_NAME}"
+    )
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=pathlib.Path,
-                        default=REPOSITORY / ".build/corpora/arm64",
-                        help="corpus directory (default: %(default)s)")
+    parser.add_argument(
+        "--output",
+        type=pathlib.Path,
+        default=REPOSITORY / ".build/corpora/arm64",
+        help="corpus directory (default: %(default)s)",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--export-16k", type=pathlib.Path,
-                      help="16 KiB export directory; requires --export-4k")
-    mode.add_argument("--check", action="store_true",
-                      help="verify metadata freshness against the pack")
-    mode.add_argument("--dump", type=pathlib.Path, metavar="PACK",
-                      help="write a reviewable JSON-lines dump of PACK")
-    mode.add_argument("--repack", type=pathlib.Path, metavar="DUMP",
-                      help="rebuild the pack and metadata from a dump")
+    mode.add_argument(
+        "--export-16k", type=pathlib.Path, help="16 KiB export directory; requires --export-4k"
+    )
+    mode.add_argument(
+        "--check", action="store_true", help="verify metadata freshness against the pack"
+    )
+    mode.add_argument(
+        "--dump",
+        type=pathlib.Path,
+        metavar="PACK",
+        help="write a reviewable JSON-lines dump of PACK",
+    )
+    mode.add_argument(
+        "--repack",
+        type=pathlib.Path,
+        metavar="DUMP",
+        help="rebuild the pack and metadata from a dump",
+    )
     parser.add_argument("--export-4k", type=pathlib.Path)
-    parser.add_argument("--producer-commit",
-                        help="commit whose harness produced both exports")
-    parser.add_argument("--include", type=pathlib.Path,
-                        help="force-include directives both exports used")
-    parser.add_argument("--text", type=pathlib.Path,
-                        help="dump destination (default: standard output); "
-                        "with --export-16k, dump the exports instead of "
-                        "packing them")
+    parser.add_argument("--producer-commit", help="commit whose harness produced both exports")
+    parser.add_argument(
+        "--include", type=pathlib.Path, help="force-include directives both exports used"
+    )
+    parser.add_argument(
+        "--text",
+        type=pathlib.Path,
+        help="dump destination (default: standard output); "
+        "with --export-16k, dump the exports instead of "
+        "packing them",
+    )
     options = parser.parse_args()
     if options.export_16k is not None:
         if options.export_4k is None or not options.producer_commit:

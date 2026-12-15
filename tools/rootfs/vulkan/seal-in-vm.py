@@ -130,7 +130,7 @@ def architecture_profile(debian_architecture: str) -> dict[str, Any]:
         f"{libraries}/gbm/dri_gbm.so",
         f"{libraries}/libEGL_mesa.so.0.0.0",
         f"{libraries}/libGLX_mesa.so.0.0.0",
-        f"{libraries}/libgallium-26.2.6.so",
+        f"{libraries}/libgallium-26.3.1.so",
         f"{libraries}/libgbm.so.1.0.0",
         f"{libraries}/libvulkan_virtio.so",
         "usr/share/drirc.d/00-mesa-defaults.conf",
@@ -250,7 +250,7 @@ def architecture_profile(debian_architecture: str) -> dict[str, Any]:
             f"/{libraries}/gbm/dri_gbm.so",
             f"/{libraries}/libEGL_mesa.so.0.0.0",
             f"/{libraries}/libGLX_mesa.so.0.0.0",
-            f"/{libraries}/libgallium-26.2.6.so",
+            f"/{libraries}/libgallium-26.3.1.so",
             f"/{libraries}/libgbm.so.1.0.0",
             f"/{libraries}/libvulkan.so.1.4.363",
         ),
@@ -552,7 +552,7 @@ def verify_mesa_build(
     mesa_build_root: Path,
     protocol_build: Path,
     profile: dict[str, Any] = ARCHITECTURE,
-) -> str:
+) -> tuple[str, list[str]]:
     info_root = mesa_build_root / "meson-info"
     info = json.loads((info_root / "meson-info.json").read_text(encoding="utf-8"))
     if not isinstance(info, dict) or info.get("error") is not False:
@@ -585,7 +585,10 @@ def verify_mesa_build(
     wrap_mode = options.get("wrap_mode")
     if wrap_mode not in {"nodownload", "nofallback"}:
         fail("Mesa build must use an offline wrap mode before synchronization")
-    return wrap_mode
+    pkg_config_path = options.get("pkg_config_path", [])
+    if not isinstance(pkg_config_path, list) or not all(isinstance(path, str) for path in pkg_config_path):
+        fail("Mesa pkg-config search path is malformed")
+    return wrap_mode, pkg_config_path
 
 
 def verify_mesa_stage_inventory(
@@ -617,12 +620,12 @@ def verify_mesa_build_stage(
     protocol_build: Path,
     profile: dict[str, Any] = ARCHITECTURE,
 ) -> list[str]:
-    wrap_mode = verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile)
+    configuration = verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile)
     # A topic can change at the same source path. Let the owning build system
     # synchronize that confined build before authenticating its staged bytes.
     run(("meson", "compile", "-C", mesa_build_root, "-j", "4"))
-    if verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile) != wrap_mode:
-        fail("Mesa offline wrap mode changed during synchronization")
+    if verify_mesa_build(mesa_tree, mesa_build_root, protocol_build, profile) != configuration:
+        fail("Mesa dependency lookup changed during synchronization")
     introspection = json.loads(output((
         "meson", "introspect", "--installed", "--install-plan", mesa_build_root,
     )))
@@ -670,8 +673,10 @@ def verify_mesa_build_stage(
         for relative in sorted(runtime):
             if sha256(mesa_stage / relative) != sha256(canonical / relative):
                 fail(f"Mesa staged runtime differs from the selected build: {relative}")
+    wrap_mode, pkg_config_path = configuration
+    pkg_config_options = [f"--pkg-config-path={','.join(pkg_config_path)}"] if pkg_config_path else []
     return ["meson", "setup", str(mesa_build_root), str(mesa_tree),
-            f"--wrap-mode={wrap_mode}", *profile["mesa_options"],
+            f"--wrap-mode={wrap_mode}", *pkg_config_options, *profile["mesa_options"],
             f"-Dvenus-protocol-dir={protocol_build}"]
 
 

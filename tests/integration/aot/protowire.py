@@ -54,6 +54,7 @@ class Field:
     bytes (length-delimited), message (a nested message named by `message`),
     map (a repeated entry message of a key kind and a message value).
     """
+
     name: str
     kind: str
     message: str = ""
@@ -66,12 +67,23 @@ class Field:
 class Reading:
     """What a decode found: the values by field name, and the numbers of the
     fields that were skipped as (message, number) counts."""
+
     values: dict = field(default_factory=dict)
     skipped: Counter = field(default_factory=Counter)
 
 
-WIRE_OF_KIND = {"u32": VARINT, "u64": VARINT, "i32": VARINT, "i64": VARINT, "bool": VARINT, "enum": VARINT,
-                "string": LENGTH, "bytes": LENGTH, "message": LENGTH, "map": LENGTH}
+WIRE_OF_KIND = {
+    "u32": VARINT,
+    "u64": VARINT,
+    "i32": VARINT,
+    "i64": VARINT,
+    "bool": VARINT,
+    "enum": VARINT,
+    "string": LENGTH,
+    "bytes": LENGTH,
+    "message": LENGTH,
+    "map": LENGTH,
+}
 
 
 def read_varint(data: bytes, at: int, end: int, where: str) -> tuple[int, int]:
@@ -85,7 +97,7 @@ def read_varint(data: bytes, at: int, end: int, where: str) -> tuple[int, int]:
         # The tenth byte holds the 64th bit and no more, and ends the varint.
         if index == 9 and byte > 1:
             raise WireError(f"{where}: a varint that does not fit 64 bits, ending at offset {at}")
-        value |= (byte & 0x7f) << (7 * index)
+        value |= (byte & 0x7F) << (7 * index)
         if not byte & 0x80:
             return value, at
     raise AssertionError("a tenth byte of at most 1 ends the varint")
@@ -96,7 +108,7 @@ def scalar(kind: str, value: int, where: str, field_name: str, allowed: tuple[in
     if kind == "u64":
         return value
     if kind == "u32":
-        if value > 0xffffffff:
+        if value > 0xFFFFFFFF:
             raise WireError(f"{where}: {field_name} is {value}, which does not fit 32 bits")
         return value
     if kind in ("i32", "i64"):
@@ -137,8 +149,15 @@ def decode(data: bytes, root: str, tables: dict[str, dict[int, Field]]) -> Readi
     return reading
 
 
-def decode_message(data: bytes, start: int, end: int, name: str, tables: dict[str, dict[int, Field]],
-                   skipped: Counter, where: str) -> dict:
+def decode_message(
+    data: bytes,
+    start: int,
+    end: int,
+    name: str,
+    tables: dict[str, dict[int, Field]],
+    skipped: Counter,
+    where: str,
+) -> dict:
     table = tables[name]
     values: dict = {}
     for entry in table.values():
@@ -151,26 +170,34 @@ def decode_message(data: bytes, start: int, end: int, name: str, tables: dict[st
         if number == 0 or number > MAX_FIELD_NUMBER:
             raise WireError(f"{where}: field number {number} at offset {at}")
         if wire not in (VARINT, FIXED64, LENGTH, FIXED32):
-            raise WireError(f"{where}: wire type {wire} (field {number}) at offset {at} is no value type")
+            raise WireError(
+                f"{where}: wire type {wire} (field {number}) at offset {at} is no value type"
+            )
         at = after
         if wire == VARINT:
             raw, at = read_varint(data, at, end, f"{where} field {number}")
             payload = raw
         elif wire == FIXED64:
             if at + 8 > end:
-                raise WireError(f"{where} field {number}: eight bytes expected at offset {at}, {end - at} left")
-            payload = int.from_bytes(data[at:at + 8], "little")
+                raise WireError(
+                    f"{where} field {number}: eight bytes expected at offset {at}, {end - at} left"
+                )
+            payload = int.from_bytes(data[at : at + 8], "little")
             at += 8
         elif wire == FIXED32:
             if at + 4 > end:
-                raise WireError(f"{where} field {number}: four bytes expected at offset {at}, {end - at} left")
-            payload = int.from_bytes(data[at:at + 4], "little")
+                raise WireError(
+                    f"{where} field {number}: four bytes expected at offset {at}, {end - at} left"
+                )
+            payload = int.from_bytes(data[at : at + 4], "little")
             at += 4
         else:
             length, at = read_varint(data, at, end, f"{where} field {number}")
             if length > end - at:
-                raise WireError(f"{where} field {number}: a length of {length} at offset {at} runs past "
-                                f"the {end - at} bytes of its message")
+                raise WireError(
+                    f"{where} field {number}: a length of {length} at offset {at} runs past "
+                    f"the {end - at} bytes of its message"
+                )
             payload = (at, at + length)
             at += length
         entry = table.get(number)
@@ -178,13 +205,17 @@ def decode_message(data: bytes, start: int, end: int, name: str, tables: dict[st
             skipped[(name, number)] += 1
             continue
         if WIRE_OF_KIND[entry.kind] != wire:
-            raise WireError(f"{where}: field {number} ({entry.name}) arrives with wire type {wire}, "
-                            f"which a {entry.kind} is not")
+            raise WireError(
+                f"{where}: field {number} ({entry.name}) arrives with wire type {wire}, "
+                f"which a {entry.kind} is not"
+            )
         label = f"{where}.{entry.name}"
         if entry.kind in ("string", "bytes"):
             low, high = payload
             raw_bytes = data[low:high]
-            value = raw_bytes if entry.kind == "bytes" else raw_bytes.decode("utf-8", "surrogateescape")
+            value = (
+                raw_bytes if entry.kind == "bytes" else raw_bytes.decode("utf-8", "surrogateescape")
+            )
         elif entry.kind == "message":
             low, high = payload
             value = decode_message(data, low, high, entry.message, tables, skipped, label)
@@ -197,14 +228,23 @@ def decode_message(data: bytes, start: int, end: int, name: str, tables: dict[st
             values[entry.name].append(value)
         else:
             if entry.name in seen:
-                raise WireError(f"{where}: the singular field {number} ({entry.name}) arrives twice")
+                raise WireError(
+                    f"{where}: the singular field {number} ({entry.name}) arrives twice"
+                )
             seen.add(entry.name)
             values[entry.name] = value
     return values
 
 
-def decode_entry(data: bytes, start: int, end: int, entry: Field, tables: dict[str, dict[int, Field]],
-                 skipped: Counter, where: str) -> tuple[int, dict]:
+def decode_entry(
+    data: bytes,
+    start: int,
+    end: int,
+    entry: Field,
+    tables: dict[str, dict[int, Field]],
+    skipped: Counter,
+    where: str,
+) -> tuple[int, dict]:
     """One entry of a map field: its key (field 1) and its message (field 2),
     each exactly once."""
     key = None
@@ -221,11 +261,15 @@ def decode_entry(data: bytes, start: int, end: int, entry: Field, tables: dict[s
         elif number == 2 and wire == LENGTH:
             length, at = read_varint(data, at, end, where)
             if length > end - at:
-                raise WireError(f"{where}: a map entry whose message of {length} bytes runs past the "
-                                f"{end - at} left")
+                raise WireError(
+                    f"{where}: a map entry whose message of {length} bytes runs past the "
+                    f"{end - at} left"
+                )
             if message is not None:
                 raise WireError(f"{where}: a map entry with two values")
-            message = decode_message(data, at, at + length, entry.message, tables, skipped, f"{where}[value]")
+            message = decode_message(
+                data, at, at + length, entry.message, tables, skipped, f"{where}[value]"
+            )
             at += length
         else:
             raise WireError(f"{where}: a map entry with field {number} of wire type {wire}")
@@ -236,5 +280,9 @@ def decode_entry(data: bytes, start: int, end: int, entry: Field, tables: dict[s
 
 def describe(skipped: Counter) -> str:
     """The skipped field numbers as `Message.number xcount`, in order."""
-    return ", ".join(f"{message}.{number} x{count}" for (message, number), count in sorted(skipped.items())) \
+    return (
+        ", ".join(
+            f"{message}.{number} x{count}" for (message, number), count in sorted(skipped.items())
+        )
         or "none"
+    )

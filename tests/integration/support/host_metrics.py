@@ -2,6 +2,7 @@
 """Host-side metrics shared by guest integration and benchmark runners."""
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -27,9 +28,4 @@ def cpu_time_seconds(process_id: int) -> float:
         hours, minutes, seconds = fields
     else:
         raise RuntimeError(f"unrecognized ps CPU time: {value!r}")
-    return (
-        days * 86400
-        + int(hours) * 3600
-        + int(minutes) * 60
-        + float(seconds)
-    )
+    return days * 86400 + int(hours) * 3600 + int(minutes) * 60 + float(seconds)

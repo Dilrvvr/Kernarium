@@ -179,6 +179,16 @@ final class SideKeysIdleUITests: XCTestCase {
             }
             swipes += 1
         }
+        // A swipe can leave the slider under the sheet's bar (the short sheet of a folding iPhone's inner display in
+        // a book), where it counts as hittable but a drag on it moves the sheet: a short slow drag of the list brings
+        // it below the bar.
+        let bar = app.navigationBars["Settings"]
+        if slider.exists, bar.exists, slider.frame.minY < bar.frame.maxY,
+           let list = app.collectionViews.allElementsBoundByIndex.last {
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 160)), withVelocity: .slow,
+                        thenHoldForDuration: 0.3)
+        }
         XCTAssertTrue(slider.exists && slider.isHittable, "Settings has no slider for the side keys on screen")
         return slider
     }

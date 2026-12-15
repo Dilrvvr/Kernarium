@@ -33,8 +33,12 @@ def inspect(paths):
     content = b""
     for path in paths:
         symbols += subprocess.run(
-            ["/usr/bin/nm", "-g", str(path)], check=True,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+            ["/usr/bin/nm", "-g", str(path)],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        ).stdout
         content += path.read_bytes()
     return symbols, content
 
@@ -83,11 +87,9 @@ def check_the_patterns():
 def main(argv) -> int:
     # The runtime is more than one object: a path argument may itself be a
     # semicolon-separated list, as CMake joins the objects of a target.
-    paths = [pathlib.Path(item) for argument in argv[1:]
-             for item in argument.split(";") if item]
+    paths = [pathlib.Path(item) for argument in argv[1:] for item in argument.split(";") if item]
     if not paths:
-        print("usage: test_aot_runtime_product.py <object>...",
-              file=sys.stderr)
+        print("usage: test_aot_runtime_product.py <object>...", file=sys.stderr)
         return 2
     problems = check_the_patterns() + check(*inspect(paths))
     for problem in problems:

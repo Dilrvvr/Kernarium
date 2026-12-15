@@ -327,6 +327,165 @@ bool bluetoothFileMayBeWritten(const std::filesystem::path &file)
 
 namespace {
 
+/* No record of the tools is larger than this; a larger file is not looked at. */
+constexpr std::size_t maximumStateSize = 64U * 1024U;
+
+bool isKeyStoreName(std::string_view name)
+{
+	std::string lowered{name};
+	std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+		       [](char letter) {
+			       return letter >= 'A' && letter <= 'Z' ?
+					      static_cast<char>(letter + ('a' - 'A')) :
+					      letter;
+		       });
+	return lowered == keyStoreIndexFileName ||
+	       lowered.starts_with(keyStoreFilePrefix);
+}
+
+bool isJsonSpace(char letter) noexcept
+{
+	return letter == ' ' || letter == '\t' || letter == '\n' ||
+	       letter == '\r';
+}
+
+/* Whether the JSON object `text` has exactly one top-level member `schema`,
+ * whose value is written as the integer 1 or 2. This is a scan, not a parser,
+ * and it errs towards no: the text must be one object followed by nothing but
+ * space, a member name is compared as it is written, so a name with an escape
+ * is doubtful, and so is a second `schema`. Strings and nested values are
+ * walked past. */
+bool declaresToolsSchema(std::string_view text) noexcept
+{
+	std::size_t at = 0;
+	while (at < text.size() && isJsonSpace(text[at]))
+		++at;
+	if (at >= text.size() || text[at] != '{')
+		return false;
+	int depth = 0;
+	bool found = false;
+	for (; at < text.size(); ++at) {
+		const char letter = text[at];
+		if (letter == '{' || letter == '[') {
+			++depth;
+			continue;
+		}
+		if (letter == '}' || letter == ']') {
+			if (--depth > 0)
+				continue;
+			for (++at; at < text.size(); ++at)
+				if (!isJsonSpace(text[at]))
+					return false;
+			return found;
+		}
+		if (letter != '"')
+			continue;
+		const std::size_t begin = ++at;
+		bool escaped = false;
+		while (at < text.size() && text[at] != '"') {
+			escaped = escaped || text[at] == '\\';
+			at += text[at] == '\\' ? 2U : 1U;
+		}
+		if (at >= text.size())
+			return false;
+		/* A member name is the only string that a colon follows. */
+		std::size_t after = at + 1U;
+		while (after < text.size() && isJsonSpace(text[after]))
+			++after;
+		if (depth != 1 || after >= text.size() || text[after] != ':')
+			continue;
+		if (escaped)
+			return false;
+		if (text.substr(begin, at - begin) != "schema")
+			continue;
+		if (found)
+			return false;
+		++after;
+		while (after < text.size() && isJsonSpace(text[after]))
+			++after;
+		const std::size_t token = after;
+		while (after < text.size() && !isJsonSpace(text[after]) &&
+		       text[after] != ',' && text[after] != '}')
+			++after;
+		const auto value = text.substr(token, after - token);
+		if (value != "1" && value != "2")
+			return false;
+		found = true;
+		at = after - 1U;
+	}
+	return false;
+}
+
+/* What the tools' record beside the disk is: nothing when there is no entry
+ * for it, and nothing known when it is there and is too large, is no regular
+ * file, leads nowhere or cannot be read. */
+GuestFolder::Record readRecord(const std::filesystem::path &file)
+{
+	/* A pipe with no writer does not block (O_NONBLOCK) and is no regular
+	 * file; a link is followed, as the tools follow it. */
+	const int descriptor =
+		open(file.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0) {
+		/* A name that leads nowhere is absent only where there is no
+		 * entry for it: a link to nothing is an entry whose record is
+		 * somewhere that cannot be looked at. */
+		struct stat entry {};
+		if (lstat(file.c_str(), &entry) == 0)
+			return GuestFolder::Record::unrecognised;
+		return errno == ENOENT || errno == ENOTDIR ?
+			       GuestFolder::Record::absent :
+			       GuestFolder::Record::unrecognised;
+	}
+	Descriptor guard{descriptor};
+	struct stat details {};
+	if (fstat(descriptor, &details) != 0 || !S_ISREG(details.st_mode))
+		return GuestFolder::Record::unrecognised;
+	std::string text;
+	std::array<char, 512> chunk{};
+	for (;;) {
+		const auto count = read(descriptor, chunk.data(), chunk.size());
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0)
+			return GuestFolder::Record::unrecognised;
+		if (count == 0)
+			return declaresToolsSchema(text) ?
+				       GuestFolder::Record::tools :
+				       GuestFolder::Record::unrecognised;
+		text.append(chunk.data(), static_cast<std::size_t>(count));
+		if (text.size() > maximumStateSize)
+			return GuestFolder::Record::unrecognised;
+	}
+}
+
+} // namespace
+
+GuestFolder inspectGuestFolder(const std::filesystem::path &dataDisk)
+{
+	const auto folder = dataDisk.has_parent_path() ?
+				    dataDisk.parent_path() :
+				    std::filesystem::path{"."};
+	std::error_code error;
+	std::filesystem::directory_iterator entry{folder, error};
+	const std::filesystem::directory_iterator end;
+	if (error == std::errc::no_such_file_or_directory ||
+	    error == std::errc::not_a_directory)
+		return {};
+	GuestFolder result;
+	/* A listing that fails, at the first entry or later, ends the loop with
+	 * its error. */
+	for (; entry != end; entry.increment(error))
+		result.keyStoreFile =
+			result.keyStoreFile ||
+			isKeyStoreName(entry->path().filename().string());
+	if (error)
+		failWith(error.value(), "cannot list " + folder.string());
+	result.record = readRecord(folder / stateFileName);
+	return result;
+}
+
+namespace {
+
 /* Where `name` leads as the kernel resolves it now: its directory through
  * links and `..` (a part of the path that does not exist yet stays as it is),
  * then its own name. Two names of a file that is not there yet are one name

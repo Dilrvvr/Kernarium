@@ -346,6 +346,15 @@ struct FoldSessionHostingTests {
 
         var guestFrame: CGRect { guest.convert(guest.bounds, to: holder) }
 
+        /// Whether the guest's display and every view that holds it in the rig are shown in full. The display
+        /// fades in as the run's screen replaces Home. iOS 26 fades the alpha of the view that hosts it, and
+        /// UIKit's hit test passes over a view whose alpha is next to nothing, so a hit test is asked only
+        /// once the display is in.
+        var guestIsShownInFull: Bool {
+            sequence(first: guest as UIView, next: \.superview).prefix { $0 !== holder }
+                .allSatisfy { !$0.isHidden && $0.alpha > 0.99 }
+        }
+
         /// The guest's rectangle in the pose's window, from the design's table, for the model's
         /// "Screen area".
         var guestRect: CGRect { pose.guest(whole: model.areaInForce != .safeArea, release: release) }
@@ -373,6 +382,15 @@ struct FoldSessionHostingTests {
             return view === guest || view.isDescendant(of: guest)
         }
 
+        /// Whether a touch at `point`, on the closed keys over the guest, stays with the keys. Asked on iOS 27.1
+        /// and later alone, where a folding display is read (`FoldSceneReader`): iOS 26's SwiftUI answers a hit
+        /// test without an event with the guest's view beneath the keys' content shape wherever no glass is
+        /// drawn, though a real touch there opens the keys and reaches no guest.
+        func closedKeysKeep(_ point: CGPoint) -> Bool {
+            guard #available(iOS 27.1, *) else { return true }
+            return !reachesGuest(point)
+        }
+
         /// Moves the closed side keys as low as they go, as VoiceOver's "Move down" does, until it is offered no
         /// more. Returns how many moves it took.
         func dragTheKeysToTheLowestPlace() async -> Int {
@@ -398,7 +416,7 @@ struct FoldSessionHostingTests {
         var found: [(String, CGRect)] = []
         var seen: Set<String> = []
         func add(_ node: NSObject) {
-            guard let label = node.accessibilityLabel, !label.isEmpty, node !== root,
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root,
                 let screen = holder.window?.screen else { return }
             let frame = holder.convert(node.accessibilityFrame, from: screen.coordinateSpace)
             if seen.insert("\(label)|\(Int(frame.minX))|\(Int(frame.minY))").inserted { found.append((label, frame)) }
@@ -433,7 +451,9 @@ struct FoldSessionHostingTests {
                     if let child = node.accessibilityElement(at: index) as? NSObject { walk(child, depth: depth + 1) }
                 }
             }
-            if let label = node.accessibilityLabel, !label.isEmpty, node !== root { found.append(node) }
+            if !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root {
+                found.append(node)
+            }
         }
         func walkViews(_ view: UIView) {
             walk(view, depth: 0)
@@ -452,7 +472,7 @@ struct FoldSessionHostingTests {
         var display: [(NSObject, String, CGRect)] = []
         var seen: Set<String> = []
         func add(_ node: NSObject) {
-            guard let label = node.accessibilityLabel, !label.isEmpty, node !== root,
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty, node !== root,
                 let screen = holder.window?.screen else { return }
             let frame = holder.convert(node.accessibilityFrame, from: screen.coordinateSpace)
             if node === apart {
@@ -483,10 +503,14 @@ struct FoldSessionHostingTests {
     /// views UIKit draws a toolbar's buttons with.
     static func allLabels(in root: UIView) -> [String] {
         var labels: [String] = []
+        func add(_ node: NSObject) {
+            guard !ScreenTree.isUnreadImage(node), let label = node.accessibilityLabel, !label.isEmpty else { return }
+            labels.append(label)
+        }
         func walk(_ view: UIView) {
-            if let label = view.accessibilityLabel, !label.isEmpty { labels.append(label) }
-            for element in view.accessibilityElements ?? [] {
-                if let label = (element as? NSObject)?.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            add(view)
+            for case let element as NSObject in view.accessibilityElements ?? [] {
+                add(element)
             }
             for subview in view.subviews { walk(subview) }
         }
@@ -511,6 +535,7 @@ struct FoldSessionHostingTests {
         #expect(
             await eventually { near(rig.guestFrame, want) }, "\(pose), \(setup): the guest is at \(rig.guestFrame)")
         #expect(rig.model.sessionPlan?.guest == want, "\(pose), \(setup)")
+        #expect(await eventually { rig.guestIsShownInFull }, "\(pose), \(setup): the guest's display is not shown")
         let frame = rig.guestFrame
         // Inside the guest's corners a touch reaches it; beside it, it does not.
         for point in [
@@ -778,7 +803,7 @@ struct FoldSessionHostingTests {
             #expect(
                 rig.reachesGuest(CGPoint(x: strip.minX + 10, y: strip.midY)) == takesStrip,
                 "\(why): the camera's column is \(takesStrip ? "Android's" : "empty")")
-            #expect(!rig.reachesGuest(CGPoint(x: closed.frame.midX, y: closed.frame.midY)), "\(why): the keys let a touch through")
+            #expect(rig.closedKeysKeep(CGPoint(x: closed.frame.midX, y: closed.frame.midY)), "\(why): the keys let a touch through")
         }
         try await checkClosed("before the answer", takesStrip: false)
         let beforeAnswer = try #require(pieces().first { $0.label == "Side keys" }).frame
@@ -804,7 +829,7 @@ struct FoldSessionHostingTests {
         #expect(model.session.keysEdge == .right, "the edge the way back names: \(String(describing: model.session.keysEdge))")
         let atTheEdge = try #require(pieces().first { $0.label == "Side keys" })
         let touch = CGPoint(x: read.window.maxX - 1, y: atTheEdge.frame.midY)
-        #expect(!rig.reachesGuest(touch), "a touch at the display's right edge at the keys' height reaches Android: \(touch)")
+        #expect(rig.closedKeysKeep(touch), "a touch at the display's right edge at the keys' height reaches Android: \(touch)")
         #expect(rig.reachesGuest(CGPoint(x: touch.x, y: atTheEdge.frame.maxY + 40)), "the edge below the keys is Android's")
 
         // A tap opens them into the keys of an iPhone, all in the safe area.
@@ -967,7 +992,7 @@ struct FoldSessionHostingTests {
         let keys = try #require(rig.labelledApartFromDisplay().controls.first { $0.label == "Side keys" }, "back flat: \(labels())")
         #expect(model.session.keysEdge == .right, "\(pause) s: the way back names \(String(describing: model.session.keysEdge))")
         let border = CGPoint(x: Pose.turnedFlat.reading.window.maxX - 1, y: keys.frame.midY)
-        #expect(!rig.reachesGuest(border), "\(pause) s: a click on the right border at the keys' height reaches Android")
+        #expect(rig.closedKeysKeep(border), "\(pause) s: a click on the right border at the keys' height reaches Android")
     }
 
     /// The keys' place left as high as it goes on the inner display (whose range starts higher than the cover's) is
@@ -1138,8 +1163,7 @@ struct FoldSessionHostingTests {
     }
 
     /// Home states the guest's resolution from the display the next start gives, and that follows the screen area:
-    /// the row's words and the pixels the model reads, with the choice stated by its own row on Home. The sheet's
-    /// own wiring is `ScreenAreaSheetTests`'.
+    /// the Display row's words and the pixels the model reads. The sheet's own wiring is `DisplaySheetTests`'.
     @Test(arguments: [Pose.cover, .coverTurned, .uprightFlat, .turnedFlat], Release.allCases)
     func homesResolutionFollowsTheScreenArea(_ pose: Pose, _ release: Release) async throws {
         // Home states the size the guest has once Android has been told (`statedSessionPlan`), so the release's
@@ -1148,22 +1172,21 @@ struct FoldSessionHostingTests {
         defer { rig.end() }
         // A choice that is a point of the display to a pixel states the display's own size.
         rig.model.chooseResolution(.points)
-        func stated(_ prefix: String) -> String? {
+        func stated() -> String? {
             rig.controller.view.layoutIfNeeded()
-            return rig.labelled().first { $0.label.hasPrefix(prefix) }?.label
+            return rig.labelled().first { $0.label.hasPrefix("Display, ") }?.label
         }
-        #expect(await eventually { stated("Screen area, ") != nil }, "\(pose), \(release): Home has no row for the screen area")
+        #expect(await eventually { stated() != nil }, "\(pose), \(release): Home has no Display row")
         for whole in [true, false, true] {
             rig.model.setScreenArea(whole ? .bottom : .safeArea)
             let size = pose.guest(whole: whole).size
-            let words = "Resolution, \(Int(size.width)) by \(Int(size.height))"
-            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), \(release), whole \(whole): points \(String(describing: rig.model.displayPoints))")
-            #expect(await eventually { stated("Resolution, ")?.hasPrefix(words) ?? false }, "\(pose), \(release), whole \(whole): Home says \(String(describing: stated("Resolution, "))), not \(words)")
             // The row names the choice the display will get: the whole screen on a display without a housing, which
             // is the inner display and an iPad's own, whatever pose the test plays on it.
             let withoutHousing = pose.inner || UIDevice.current.userInterfaceIdiom == .pad
             let name = !whole ? "Safe area" : (withoutHousing ? "Whole screen" : "Extend to bottom")
-            #expect(await eventually { stated("Screen area, ") == "Screen area, \(name)" }, "\(pose), \(release), whole \(whole): \(String(describing: stated("Screen area, ")))")
+            let words = "Display, \(Int(size.width)) by \(Int(size.height)), \(name)"
+            #expect(await eventually { rig.model.displayPoints == size }, "\(pose), \(release), whole \(whole): points \(String(describing: rig.model.displayPoints))")
+            #expect(await eventually { stated() == words }, "\(pose), \(release), whole \(whole): Home says \(String(describing: stated())), not \(words)")
         }
     }
 
@@ -1387,11 +1410,21 @@ struct FoldSessionHostingTests {
     /// pose, with the pose's safe area: the navigation stack Home puts it in
     /// lays out by the window the system has, which is not the pose's here, and
     /// its bar and strip are the captures'.
-    private func welcome(on pose: Pose, plain: Bool = false) async throws -> (column: CGRect, footer: CGRect, scrolls: Bool) {
+    private func welcome(
+        on pose: Pose, plain: Bool = false, withProfiles: Bool = false
+    ) async throws -> (column: CGRect, footer: CGRect, scrolls: Bool) {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = steadyModel()
         model.guest = nil
+        if withProfiles {
+            let folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("welcome-\(UUID().uuidString)", isDirectory: true)
+            let defaults = try #require(UserDefaults(suiteName: "welcome-\(UUID().uuidString)"))
+            model.machines = VirtualMachineSwitcher(
+                store: VirtualMachineStore(root: folder.appendingPathComponent("Guests", isDirectory: true)),
+                choice: VirtualMachineChoice(defaults: defaults), inUse: nil, forget: { _ in true })
+        }
         model.fold = plain ? nil : pose.reading
         let container = UIViewController()
         lease.window.rootViewController = container
@@ -1464,6 +1497,14 @@ struct FoldSessionHostingTests {
             let plain = try await welcome(on: pose, plain: true)
             #expect(!plain.scrolls, "with no hinge Welcome scrolls")
         }
+    }
+
+    /// With profiles Welcome is in a scroll view in every pose, flat included: on the smallest iPhone
+    /// their capsule and a card can make it taller than its place.
+    @Test(arguments: Pose.allCases)
+    func welcomeWithProfilesIsInAScrollViewInEveryPose(_ pose: Pose) async throws {
+        let shown = try await welcome(on: pose, withProfiles: true)
+        #expect(shown.scrolls, "\(pose): Welcome with the section does not scroll")
     }
 
     /// Home's Start, as a screen reads it: the bar's button (not Start in

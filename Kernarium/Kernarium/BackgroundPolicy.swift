@@ -26,8 +26,7 @@ enum BackgroundMode: String, CaseIterable, Identifiable {
         case .off:
             "The guest pauses while you are away."
         case .pictureInPicture:
-            "The guest keeps running in a small window. Close it to " +
-                "pause the guest."
+            "The guest keeps running in a small window. Close it to " + "pause the guest."
         }
     }
 }
@@ -56,7 +55,8 @@ struct BackgroundSettings {
 
     func mode(forGuest guest: String) -> BackgroundMode {
         if let forced = environment[Self.environmentKey]
-            .flatMap(BackgroundMode.init(rawValue:)) {
+            .flatMap(BackgroundMode.init(rawValue:))
+        {
             return forced
         }
         return defaults.string(forKey: Self.keyPrefix + guest)
@@ -188,8 +188,7 @@ final class BackgroundController: PictureInPictureEvents {
         holdGPU(before: deadline)
         switch chosen {
         case .pictureInPicture
-        where effects.pictureInPictureActive ||
-            effects.pictureInPictureCanStart:
+        where effects.pictureInPictureActive || effects.pictureInPictureCanStart:
             effects.flushGuest(until: deadline)
             if effects.pictureInPictureActive {
                 keepGuestRunning()

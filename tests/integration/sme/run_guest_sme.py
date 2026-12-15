@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run the guest SME tests on one execution engine.
 
-The tests need a host with SME and an engine at SmeSupport control or better
-(the SME control core). While the host or the
+The tests need a host with SME and an engine at SmeSupport::complete or
+better. While the host or the
 engine falls short, the runner names the test, says why it is skipped and
 exits with CTest's skip status. Otherwise it runs, with the guest-SME policy
 at its default (on), in order:
@@ -30,6 +30,7 @@ on any host and engine, and checks that the run shows no SME at all.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -49,10 +50,9 @@ from guest import ConsoleProcess, Guest, GuestFile, emulator_arguments  # noqa: 
 
 
 SKIP = 77
-SUPPORT_LEVELS = ("none", "control", "complete", "sme2")
+SUPPORT_LEVELS = ("complete", "sme2")
 PROBE_MODES = ("kernel", "spin", "engine", "engine-spin")
 SME_MODES = (*PROBE_MODES, "terminate", "glibc")
-ENGINE_MODES = ("engine", "engine-spin", "glibc")
 # Each terminating signal and the emulator's status after it: the kernel's
 # fatal handlers exit 128 + n for SIGINT and SIGTERM, and SIGHUP takes its
 # default action. SIGQUIT is blocked on the carriers with them and takes the
@@ -71,15 +71,22 @@ GLIBC_PROBE = "/usr/local/libexec/uml-test/glibc_za_probe.py"
 def host_has_sme() -> bool:
     result = subprocess.run(
         ["sysctl", "-n", "hw.optional.arm.FEAT_SME"],
-        capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
     )
     return result.returncode == 0 and result.stdout.strip() == "1"
 
 
 def engine_support(tool: pathlib.Path, engine: str) -> str:
     output = subprocess.run(
-        [str(tool)], capture_output=True, text=True, check=True,
-        stdin=subprocess.DEVNULL, timeout=30,
+        [str(tool)],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
     ).stdout
     levels = dict(field.split("=", 1) for field in output.split())
     return levels[engine]
@@ -88,21 +95,26 @@ def engine_support(tool: pathlib.Path, engine: str) -> str:
 def probe_arguments(arguments: argparse.Namespace, mode: str) -> list[str]:
     return [
         *emulator_arguments(
-            arguments.emulator, arguments.rootfs, "512M",
-            (f"ncpus={arguments.ncpus}", f"SME_PROBE_MODE={mode}",
-             "console=tty0", "console=ttyS0", *arguments.kernel_argument),
+            arguments.emulator,
+            arguments.rootfs,
+            "512M",
+            (
+                f"ncpus={arguments.ncpus}",
+                f"SME_PROBE_MODE={mode}",
+                "console=tty0",
+                "console=ttyS0",
+                *arguments.kernel_argument,
+            ),
             engine=arguments.engine,
         ),
     ]
 
 
-def run_probe_boot(arguments: argparse.Namespace, mode: str,
-                   terminating: str | None = None) -> int:
+def run_probe_boot(arguments: argparse.Namespace, mode: str, terminating: str | None = None) -> int:
     """Boot sme_probe as /init in `mode`; returns its failure count."""
     command = probe_arguments(arguments, mode)
     # The launcher's per-run initramfs takes the probe as its /init.
-    command.insert(command.index(str(arguments.emulator)) + 1,
-                   f"--guest-init={arguments.probe}")
+    command.insert(command.index(str(arguments.emulator)) + 1, f"--guest-init={arguments.probe}")
     with ConsoleProcess(command) as guest:
         if mode in ("spin", "engine-spin"):
             guest._read_until(SPINNING, arguments.timeout)
@@ -121,9 +133,12 @@ def run_probe_boot(arguments: argparse.Namespace, mode: str,
                     raise RuntimeError(
                         f"{terminating}: the emulator exited with status "
                         f"{guest.return_code}, not {expected}, or after the "
-                        "probe finished")
-                print(f"PASS {terminating}: the emulator exited with status "
-                      f"{expected} while streaming")
+                        "probe finished"
+                    )
+                print(
+                    f"PASS {terminating}: the emulator exited with status "
+                    f"{expected} while streaming"
+                )
                 return 0
             for _ in range(20):
                 for host_signal in (signal.SIGUSR1, signal.SIGCHLD):
@@ -144,7 +159,10 @@ def run_probe_boot(arguments: argparse.Namespace, mode: str,
 
 def run_glibc(arguments: argparse.Namespace) -> int:
     with Guest(
-        arguments.emulator, arguments.rootfs, "1G", "tmpfs",
+        arguments.emulator,
+        arguments.rootfs,
+        "1G",
+        "tmpfs",
         (f"ncpus={arguments.ncpus}", *arguments.kernel_argument),
         init_shell=True,
         engine=arguments.engine,
@@ -166,10 +184,10 @@ def main() -> int:
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--glibc-probe", required=True, type=pathlib.Path)
     parser.add_argument("--engine-support-tool", type=pathlib.Path)
-    parser.add_argument("--minimum-support", choices=SUPPORT_LEVELS,
-                        default="control")
-    parser.add_argument("--modes", default=",".join(SME_MODES),
-                        help='SME modes, comma-separated, or "off" alone')
+    parser.add_argument("--minimum-support", choices=("none", *SUPPORT_LEVELS), default="complete")
+    parser.add_argument(
+        "--modes", default=",".join(SME_MODES), help='SME modes, comma-separated, or "off" alone'
+    )
     parser.add_argument("--ncpus", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--kernel-argument", action="append", default=[])
@@ -181,8 +199,7 @@ def main() -> int:
     if modes == ["off"]:
         os.environ["DARWIN_UML_GUEST_SME"] = "0"
         if run_probe_boot(arguments, "off"):
-            raise RuntimeError(f"{arguments.name}: the probe found SME with the "
-                               "policy off")
+            raise RuntimeError(f"{arguments.name}: the probe found SME with the policy off")
         print(f"{arguments.name}: the run shows no SME with the policy off")
         return 0
     if unknown := set(modes) - set(SME_MODES):
@@ -193,17 +210,15 @@ def main() -> int:
         return SKIP
     if arguments.minimum_support != "none":
         if arguments.engine_support_tool is None:
-            parser.error("--engine-support-tool is required unless "
-                         "--minimum-support none")
+            parser.error("--engine-support-tool is required unless --minimum-support none")
         level = engine_support(arguments.engine_support_tool, arguments.engine)
-        if SUPPORT_LEVELS.index(level) < SUPPORT_LEVELS.index(
-                arguments.minimum_support):
-            print(f"{arguments.name}: SKIP: the {arguments.engine} engine's SME "
-                  f"support is {level}; these tests need "
-                  f"{arguments.minimum_support}")
+        if SUPPORT_LEVELS.index(level) < SUPPORT_LEVELS.index(arguments.minimum_support):
+            print(
+                f"{arguments.name}: SKIP: the {arguments.engine} engine's SME "
+                f"support is {level}; these tests need "
+                f"{arguments.minimum_support}"
+            )
             return SKIP
-        if level == "none":
-            modes = [mode for mode in modes if mode not in ENGINE_MODES]
 
     os.environ.pop("DARWIN_UML_GUEST_SME", None)
     failures = 0

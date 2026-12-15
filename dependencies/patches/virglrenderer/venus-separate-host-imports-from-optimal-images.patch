@@ -1,31 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 15:51:18 +0900
+Date: Sun, 6 Dec 2026 13:07:44 +0900
 Subject: [PATCH] venus: separate host imports from optimal images
 
-A unified-memory driver exposes one host-visible, device-local memory type
-but needs heap-backed memory for optimal images. With VK_EXT_external_memory_
-host the guest is shown two types instead: a device-local one for optimal
-images and a host-visible one that imports guest memory as a native buffer.
-Memory requirements, allocation and the external-memory properties go through
-the guest-to-host type table this adds.
-
-The renderer's own memory-type spoof (mem_type_spoof, VKR_DEBUG=
-no_mem_type_spoof) splits the same unified type by shifting every index by
-one. It cannot run beside this table, which every allocation and requirement
-query already goes through, so this topic takes its place and the spoof is
-not carried.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Expose separate guest memory types for device-local Metal heaps
+and host-visible imported pages when a unified-memory driver
+supports host pointer imports. Use the guest-to-host type table
+for requirements and allocation in place of the renderer's old
+index-shifting spoof. Include the host-visible type for linear
+images that can use imported pages.
 ---
  src/venus/vkr_buffer.c          | 20 +++++---
  src/venus/vkr_common.c          |  1 -
  src/venus/vkr_common.h          |  1 -
  src/venus/vkr_device_memory.c   | 23 +++++----
- src/venus/vkr_image.c           | 19 ++++---
+ src/venus/vkr_image.c           | 27 +++++++---
+ src/venus/vkr_image.h           |  1 +
  src/venus/vkr_physical_device.c | 87 +++++++++++++++++++++++++++------
  src/venus/vkr_physical_device.h | 22 ++++++---
- 7 files changed, 122 insertions(+), 51 deletions(-)
+ 8 files changed, 131 insertions(+), 51 deletions(-)
 
 diff --git a/src/venus/vkr_buffer.c b/src/venus/vkr_buffer.c
 index e9236fa49cde77270173206edde0f83fd32e4f05..d4d23097d94637ae990c9f5aa1f4990a66ffcecf 100644
@@ -169,10 +162,30 @@ index 4ef34d957d06476b5d5457e5b85358ce4bb987cf..74088a8d857b0df0e83137f4a814bc25
     VkMemoryResourceAllocationSizePropertiesMESA *alloc_size_props =
        vkr_find_struct(args->pMemoryResourceProperties->pNext,
 diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
-index c8a6358a048a3d4cec743df88b090936c48e68ac..8f27a367cd308e8bda6d112dc337e72b8b3cefcb 100644
+index c8a6358a048a3d4cec743df88b090936c48e68ac..6e94ecb87f383b3ef2f3b8483821e551f9f6a558 100644
 --- a/src/venus/vkr_image.c
 +++ b/src/venus/vkr_image.c
-@@ -59,8 +59,9 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+@@ -12,6 +12,7 @@ static void
+ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCreateImage *args)
+ {
++   const VkImageTiling tiling = args->pCreateInfo->tiling;
+    /* XXX If VkExternalMemoryImageCreateInfo is chained by the app, all is
+     * good.  If it is not chained, we might still bind an external memory to
+     * the image, because vkr_dispatch_vkAllocateMemory makes any HOST_VISIBLE
+@@ -39,6 +40,7 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+       image->format = format;
+       image->mip_levels = mip_levels;
+       image->array_layers = array_layers;
++      image->tiling = tiling;
+    }
+ }
+ 
+@@ -56,11 +58,14 @@ vkr_dispatch_vkGetImageMemoryRequirements(
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   struct vkr_image *image = vkr_image_from_handle(args->image);
  
     vn_replace_vkGetImageMemoryRequirements_args_handle(args);
     vk->GetImageMemoryRequirements(args->device, args->image, args->pMemoryRequirements);
@@ -180,11 +193,16 @@ index c8a6358a048a3d4cec743df88b090936c48e68ac..8f27a367cd308e8bda6d112dc337e72b
 -                                      &args->pMemoryRequirements->memoryTypeBits);
 +   args->pMemoryRequirements->memoryTypeBits =
 +      vkr_physical_device_get_guest_memory_type_bits(
-+         dev->physical_device, args->pMemoryRequirements->memoryTypeBits, false);
++         dev->physical_device, args->pMemoryRequirements->memoryTypeBits,
++         image->tiling == VK_IMAGE_TILING_LINEAR);
  }
  
  static void
-@@ -73,9 +74,10 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+@@ -70,12 +75,15 @@ vkr_dispatch_vkGetImageMemoryRequirements2(
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   struct vkr_image *image = vkr_image_from_handle(args->pInfo->image);
  
     vn_replace_vkGetImageMemoryRequirements2_args_handle(args);
     vk->GetImageMemoryRequirements2(args->device, args->pInfo, args->pMemoryRequirements);
@@ -194,11 +212,18 @@ index c8a6358a048a3d4cec743df88b090936c48e68ac..8f27a367cd308e8bda6d112dc337e72b
 +   args->pMemoryRequirements->memoryRequirements.memoryTypeBits =
 +      vkr_physical_device_get_guest_memory_type_bits(
 +         dev->physical_device,
-+         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, false);
++         args->pMemoryRequirements->memoryRequirements.memoryTypeBits,
++         image->tiling == VK_IMAGE_TILING_LINEAR);
  }
  
  static void
-@@ -242,9 +244,10 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+@@ -238,13 +246,16 @@ vkr_dispatch_vkGetDeviceImageMemoryRequirements(
+ {
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vn_device_proc_table *vk = &dev->proc_table;
++   const bool linear =
++      args->pInfo->pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR;
+ 
     vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args);
     vk->GetDeviceImageMemoryRequirements(args->device, args->pInfo,
                                          args->pMemoryRequirements);
@@ -208,10 +233,22 @@ index c8a6358a048a3d4cec743df88b090936c48e68ac..8f27a367cd308e8bda6d112dc337e72b
 +   args->pMemoryRequirements->memoryRequirements.memoryTypeBits =
 +      vkr_physical_device_get_guest_memory_type_bits(
 +         dev->physical_device,
-+         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, false);
++         args->pMemoryRequirements->memoryRequirements.memoryTypeBits, linear);
  }
  
  static void
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index ef1d33b8870c49ba40b273b999ce3ee05d9c00f2..fd1185b340364db79aa7433a55358a20c85885eb 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -14,6 +14,7 @@ struct vkr_image {
+    VkFormat format;
+    uint32_t mip_levels;
+    uint32_t array_layers;
++   VkImageTiling tiling;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+ 
 diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
 index 5d7a95522a5abf0b1bed75abc76ffac31fd6128d..6efa397a866dcf3a3ca3b4356213a3151fb3cb35 100644
 --- a/src/venus/vkr_physical_device.c

@@ -56,7 +56,8 @@ nonisolated enum ApkInstallOperation {
                     try sendPlain(
                         session: session, reader: FileChunkReader(contentsOf: readable, capacity: chunkBytes),
                         name: url.lastPathComponent, device: device,
-                        bypassLowTargetSdkBlock: bypassLowTargetSdkBlock, hostFree: hostFree, update: update)
+                        bypassLowTargetSdkBlock: bypassLowTargetSdkBlock, hostFree: hostFree,
+                        writeBack: data.writeBack, update: update)
                     return .installed
                 }
                 return try ContainerInstallOperation.run(
@@ -69,10 +70,15 @@ nonisolated enum ApkInstallOperation {
     }
 
     /// One APK, sent whole with the package manager's `install`, from the
-    /// file `reader` has open (its size is that file's).
+    /// file `reader` has open (its size is that file's). Once the package
+    /// manager has answered `Success`, the guest is asked to write its storage
+    /// back (`writeBack`): the package manager does not force the APK to disk.
+    /// A caller that has a limit of its own passes nil and asks for itself
+    /// (`AdbGuestOperations.installReleaseApk`).
     static func sendPlain(
         session: AdbSession, reader: FileChunkReader, name: String, device: String, bypassLowTargetSdkBlock: Bool,
-        hostFree: @Sendable () -> UInt64, update: @escaping @Sendable (BusyUpdate) -> Void
+        hostFree: @Sendable () -> UInt64, writeBack: GuestWriteBack? = GuestWriteBack(),
+        update: @escaping @Sendable (BusyUpdate) -> Void
     ) throws {
         let bytes = reader.size
         guard bytes > 0 else { throw AdbFailure(message: PackageInstallMessages.message(forCode: "FAILED_INVALID_APK")) }
@@ -127,5 +133,6 @@ nonisolated enum ApkInstallOperation {
                 throw AdbFailure(message: message)
             }
         }
+        writeBack?.request(reason: "install")
     }
 }

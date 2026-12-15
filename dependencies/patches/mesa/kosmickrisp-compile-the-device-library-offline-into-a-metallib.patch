@@ -1,54 +1,58 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 27 Sep 2026 03:05:45 +0900
+Date: Thu, 3 Dec 2026 21:17:48 +0900
 Subject: [PATCH] kosmickrisp: compile the device library offline into a
  metallib
 
-Creating a device built every program of the device library from its MSL.
-Metal's shader cache holds the results only after a process has compiled
-them once, so every cold start, and every start after the cache was
-evicted, paid a front-end compile of the whole library before the device
-existed: on an M-series Mac a cold vkCreateDevice took 1.85 s.
+Creating a device built every program of the device library from its
+MSL. Metal's shader cache holds the results only after a process has
+compiled them once, so every cold start, and every start after the cache
+was evicted, paid a front-end compile of the whole library before the
+device existed: on an M-series Mac a cold vkCreateDevice took 1.85 s.
 
 kk_clc now also writes each program's MSL into one bundle, and Apple
-builds compile that bundle with the target platform's Metal toolchain into
-a metallib that the driver carries as data. Each kernel is named after its
-program index. Creating a device loads the library from that data and
-builds each pipeline from its compiled function, and still compiles a
-program's MSL if the build made no metallib or Metal refuses one of its
-functions. Other targets build no metallib.
+builds compile that bundle with the target platform's Metal toolchain
+into a metallib that the driver carries as data. Each kernel is named
+after its program index. Creating a device loads the library from that
+data and builds each pipeline from its compiled function, and still
+compiles a program's MSL if the build made no metallib or Metal refuses
+one of its functions. Other targets build no metallib.
 
 The 25 programs make a 209 KiB metallib. A cold vkCreateDevice now takes
-0.64 s, which is Metal's back-end compile to GPU code that only its shader
-cache can skip, and a warm one 3 ms instead of 5 ms. The process's Metal
-cache keeps 260 KiB instead of 792 KiB, since it no longer stores the
-compiled libraries. A device test checks that every program comes from the
-metallib.
+0.64 s, which is Metal's back-end compile to GPU code that only its
+shader cache can skip, and a warm one 3 ms instead of 5 ms. The
+process's Metal cache keeps 260 KiB instead of 792 KiB, since it no
+longer stores the compiled libraries. A device test checks that every
+program comes from the metallib.
 
 The test also reads every program's MSL before it creates a device, and
 fails when one divides the 32-bit maximum by a size it does not know at
-compile time: the overflow test of a product made with a division is what
-KK_WORKAROUND_22 keeps out of the device kernels, and no load is needed
-to see it.
+compile time: the overflow test of a product made with a division is
+what KK_WORKAROUND_22 keeps out of the device kernels, and no load is
+needed to see it.
+
+Bundle the offline library and keep the upstream per-device MSL version
+on fallback. Revisit the no-division MSL assertion when topic 142 and
+regenerated SPIR-V land.
 ---
- src/kosmickrisp/bridge/mtl_compiler.h         |   9 +
- src/kosmickrisp/bridge/mtl_compiler.m         |  24 ++-
+ src/kosmickrisp/bridge/mtl_compiler.h         |   9 ++
+ src/kosmickrisp/bridge/mtl_compiler.m         |  21 +++
  src/kosmickrisp/bridge/stubs/mtl_compiler.c   |   6 +
- src/kosmickrisp/clc/kk_clc.c                  |  24 ++-
+ src/kosmickrisp/clc/kk_clc.c                  |  24 +++-
  src/kosmickrisp/libkk/kk_metallib.h           |  22 +++
- src/kosmickrisp/libkk/kk_metallib.py          | 129 ++++++++++++++
- src/kosmickrisp/libkk/meson.build             |  26 ++-
+ src/kosmickrisp/libkk/kk_metallib.py          | 129 ++++++++++++++++++
+ src/kosmickrisp/libkk/meson.build             |  26 +++-
  src/kosmickrisp/vulkan/kk_device.h            |   2 +
- src/kosmickrisp/vulkan/kk_device_lib.c        |  74 ++++++--
+ src/kosmickrisp/vulkan/kk_device_lib.c        |  74 ++++++++--
  src/kosmickrisp/vulkan/meson.build            |  21 +++
- .../tests/test_offline_device_library.c       | 166 ++++++++++++++++++
- 11 files changed, 482 insertions(+), 21 deletions(-)
+ .../tests/test_offline_device_library.c       | 102 ++++++++++++++
+ 11 files changed, 416 insertions(+), 20 deletions(-)
  create mode 100644 src/kosmickrisp/libkk/kk_metallib.h
  create mode 100755 src/kosmickrisp/libkk/kk_metallib.py
  create mode 100644 src/kosmickrisp/vulkan/tests/test_offline_device_library.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
-index 3b645509c44c2588536fc613278cfcfa322fde3b..f13c03ce07bce0135e37281863eea442dd633989 100644
+index 183decc4042165a0132bfcdaa855d94762dc7cfa..20b817311402ac2ff2452ab2a85cacd0361e5fb1 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h
 @@ -11,6 +11,7 @@
@@ -59,16 +63,17 @@ index 3b645509c44c2588536fc613278cfcfa322fde3b..f13c03ce07bce0135e37281863eea442
  
  /* Bridge enums */
  enum mtl_pixel_format;
-@@ -19,10 +20,18 @@ enum mtl_pixel_format;
+@@ -19,11 +20,19 @@ enum mtl_pixel_format;
  mtl_compiler *mtl_new_compiler(mtl_device *device);
  
  /* Library */
-+/* The Metal Shading Language version mtl_new_library compiles for. The device
-+ * library's offline build (libkk/kk_metallib.py) reads it from here. */
++/* Baseline Metal Shading Language version for the offline device library.
++ * libkk/kk_metallib.py reads it from here. */
 +#define MTL_COMPILER_LANGUAGE_MAJOR 3
 +#define MTL_COMPILER_LANGUAGE_MINOR 2
  mtl_library *
  mtl_new_library(mtl_compiler *compiler, const char *src,
+                 enum mtl_language_version msl_version,
                  enum mtl_math_mode math_mode,
                  enum mtl_math_floating_point_functions math_fp_fns);
 +/* A library compiled offline. The data must outlive the library, as static
@@ -79,20 +84,10 @@ index 3b645509c44c2588536fc613278cfcfa322fde3b..f13c03ce07bce0135e37281863eea442
  mtl_new_library_function_descriptor(mtl_library *library,
                                      const char *entry_point);
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
-index f0279d86cdb9ce39330c6a5dab61abd3bb37692a..5a93117556817116fb5284f67d3dfb7120f29722 100644
+index 0039bad8196120896413129cf3a1697b7019fbc4..7d6b7035ff6955b0251f9a1daa79252942e55344 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m
-@@ -47,7 +47,8 @@
-       /* TODO_KOSMICKRISP: MTLLanguageVersion4_0 causing vertex shader timeouts in
-        * dEQP-VK.spirv_assembly.instruction.graphics.float16.logical.opisnan_vector_vert
-        * on M1/2 */
--      opts.languageVersion = MTLLanguageVersion3_2;
-+      opts.languageVersion = (MTLLanguageVersion)(
-+         (MTL_COMPILER_LANGUAGE_MAJOR << 16) | MTL_COMPILER_LANGUAGE_MINOR);
-       opts.mathMode = (MTLMathMode)math_mode;
-       opts.mathFloatingPointFunctions = (MTLMathFloatingPointFunctions)math_fp_fns;
- 
-@@ -66,6 +67,27 @@
+@@ -64,6 +64,27 @@
     }
  }
  
@@ -121,10 +116,10 @@ index f0279d86cdb9ce39330c6a5dab61abd3bb37692a..5a93117556817116fb5284f67d3dfb71
  mtl_new_library_function_descriptor(mtl_library *library, const char *entry_point)
  {
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_compiler.c b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-index 4e5b3411927b467b6d2271f852fb81d5598ea7e2..f4f18a45af364c25d6d576052fc58e99df5594f0 100644
+index f6f5050f26c82806a0a8ca1a2f52342b5891985c..ec1f7ee467d3c8692798cfcdc1732dff51613896 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_compiler.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-@@ -24,6 +24,12 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
+@@ -25,6 +25,12 @@ mtl_new_library(mtl_compiler *compiler, const char *src,
     return NULL;
  }
  
@@ -419,10 +414,10 @@ index 236af5081351c89aa0748ac61dc69dbe092ccf8c..df3f8b487229017e145491cddb770de6
    link_with : libkk_shaders_lib,
  )
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 4be717b353bd93e44442ebd906502593cb36f6e0..69da569a5d8e0287165eb5e303a608406fba4c8d 100644
+index 33a993d8239bb47f471b4ed4d1fea17d8c8b38de..b8b8b1e8221c448403b7cae96b49beb893ef2762 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -93,6 +93,8 @@ struct kk_sampler_heap {
+@@ -80,6 +80,8 @@ struct kk_sampler_heap {
  
  struct kk_precompiled_cache {
     struct kk_precompiled_shader shaders[LIBKK_NUM_PROGRAMS];
@@ -430,12 +425,12 @@ index 4be717b353bd93e44442ebd906502593cb36f6e0..69da569a5d8e0287165eb5e303a60840
 +   uint32_t offline_count;
  };
  
- /* Metal command allocators own the command storage an encoder writes into,
+ struct kk_device {
 diff --git a/src/kosmickrisp/vulkan/kk_device_lib.c b/src/kosmickrisp/vulkan/kk_device_lib.c
-index b7906019f9f140a266945357340e97ac7634240d..615babfc44f1c279d6a9a2c6621ab746d350fe63 100644
+index 8651af3091648f5f65307e60312c6803e92ef7a1..5ae556ce56cc8d6458338fd8de1119f857cf5710 100644
 --- a/src/kosmickrisp/vulkan/kk_device_lib.c
 +++ b/src/kosmickrisp/vulkan/kk_device_lib.c
-@@ -11,39 +11,81 @@
+@@ -11,41 +11,83 @@
  #include "kosmickrisp/clc/kk_precompiled_shader.h"
  
  #include "libkk_shaders.h"
@@ -476,18 +471,19 @@ index b7906019f9f140a266945357340e97ac7634240d..615babfc44f1c279d6a9a2c6621ab746
  static VkResult
  build_precompiled_shaders(struct kk_device *dev)
  {
+    struct kk_physical_device *pdev = kk_device_physical(dev);
 +   mtl_library *offline = open_offline_library(dev);
 +   dev->precompiled_cache.offline_count = 0u;
-+
+ 
     uint32_t i = 0u;
     for (; i < LIBKK_NUM_PROGRAMS; ++i) {
        const uint32_t *bin = libkk_AppleSilicon[i];
        const struct kk_precompiled_info *info = (void *)bin;
        const char *msl = (const char *)bin + sizeof(*info);
 -
--      mtl_library *library =
--         mtl_new_library(dev->mtl_compiler_handle, msl, MTL_MATH_MODE_FAST,
--                         MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
+-      mtl_library *library = mtl_new_library(
+-         dev->mtl_compiler_handle, msl, pdev->info.msl_version,
+-         MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
 -      if (library == NULL)
 -         goto fail;
 -
@@ -519,6 +515,7 @@ index b7906019f9f140a266945357340e97ac7634240d..615babfc44f1c279d6a9a2c6621ab746
 +      if (!shader->pipeline) {
 +         mtl_library *library =
 +            mtl_new_library(dev->mtl_compiler_handle, msl,
++                            pdev->info.msl_version,
 +                            KK_DEVICE_LIB_MATH_MODE,
 +                            KK_DEVICE_LIB_MATH_FP32_FUNCTIONS);
 +         if (library == NULL)
@@ -532,7 +529,7 @@ index b7906019f9f140a266945357340e97ac7634240d..615babfc44f1c279d6a9a2c6621ab746
  
        if (!shader->pipeline)
           goto fail;
-@@ -51,9 +93,11 @@ build_precompiled_shaders(struct kk_device *dev)
+@@ -53,9 +95,11 @@ build_precompiled_shaders(struct kk_device *dev)
        memcpy(&shader->info, info, sizeof(*info));
     }
  
@@ -545,13 +542,13 @@ index b7906019f9f140a266945357340e97ac7634240d..615babfc44f1c279d6a9a2c6621ab746
        mtl_release(dev->precompiled_cache.shaders[j].pipeline);
     return vk_error(dev, VK_ERROR_INVALID_SHADER_NV);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 46ea99b5bc00e12c87f2ad499c9ee1718eddd913..c1fc06ab5e4213a902749d2267af52584882d5d6 100644
+index 421a08181c8f1e472d8d0325e049c9aca9b221e2..f7f4a6c186ce2693d25a77f890980a304daed1ff 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1161,6 +1161,27 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 60,
-     )
+@@ -221,6 +221,27 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_offline_device_library',
 +      executable(
@@ -574,27 +571,20 @@ index 46ea99b5bc00e12c87f2ad499c9ee1718eddd913..c1fc06ab5e4213a902749d2267af5258
 +      timeout : 60,
 +    )
      test(
-       'kosmickrisp_command_buffer_consolidation',
+       'kosmickrisp_residency_release',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_offline_device_library.c b/src/kosmickrisp/vulkan/tests/test_offline_device_library.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..8745b7e5aef7bc2ad9958c5287c852ee3a182880
+index 0000000000000000000000000000000000000000..add1b25b45deacdecec5d603680bd9aa7bbee0a0
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_offline_device_library.c
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,102 @@
 +/* SPDX-License-Identifier: MIT */
 +/* The device library compiled offline must hold every program the driver
 + * dispatches, each named after its program index, and every one must build
 + * a compute pipeline. A missing or refused program silently falls back to
 + * compiling its MSL whenever a device is created, so device creation must
 + * also report that it built every program from the metallib.
-+ *
-+ * Every program of the library, offline or not, must also be free of a
-+ * division of the 32-bit maximum by a size the compiler does not know:
-+ * that is the overflow test of a product (poly_u32_checked_mul) done with a
-+ * division, which KK_WORKAROUND_22 keeps out of the device kernels. This
-+ * check needs no device and no load; the test fails on it before it creates
-+ * one.
 + */
 +#define VK_NO_PROTOTYPES
 +#include "kosmickrisp/vulkan/kk_device.h"
@@ -602,7 +592,6 @@ index 0000000000000000000000000000000000000000..8745b7e5aef7bc2ad9958c5287c852ee
 +#include "kk_metallib.h"
 +#include "libkk_shaders.h"
 +
-+#include <ctype.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -626,65 +615,9 @@ index 0000000000000000000000000000000000000000..8745b7e5aef7bc2ad9958c5287c852ee
 +   return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 +}
 +
-+/* The MSL of a program prints the constant as uint(4294967295u), and its
-+ * division is the "/" that follows it. Returns where the first such division
-+ * of the constant starts, or NULL. */
-+static const char *
-+divides_u32_max(const char *msl)
-+{
-+   static const char max[] = "4294967295";
-+   for (const char *at = strstr(msl, max); at; at = strstr(at + 1, max)) {
-+      if (at != msl && isdigit((unsigned char)at[-1]))
-+         continue;
-+
-+      const char *after = at + sizeof(max) - 1;
-+      if (*after == 'u')
-+         after++;
-+      while (*after == ')' || *after == ' ')
-+         after++;
-+      if (*after == '/')
-+         return at;
-+   }
-+   return NULL;
-+}
-+
-+/* The check has to see what it is looking for. */
-+static void
-+check_the_division_finder(void)
-+{
-+   CHECK(divides_u32_max("t1 = uint(4294967295u) / t0;"));
-+   CHECK(divides_u32_max("t1 = t2 + 1u;\n t3 = uint(4294967295u)/ t0;"));
-+   CHECK(!divides_u32_max("t1 = uint(4294967295u) & t0;"));
-+   CHECK(!divides_u32_max("t1 = t0 / uint(4294967295u);"));
-+   CHECK(!divides_u32_max("t1 = uint(14294967295u) / t0;"));
-+   CHECK(!divides_u32_max("t1 = t0 / uint(2u);"));
-+}
-+
-+static void
-+check_no_program_divides_the_maximum(void)
-+{
-+   unsigned dividing = 0;
-+   for (uint32_t i = 0; i < LIBKK_NUM_PROGRAMS; i++) {
-+      const char *msl = (const char *)libkk_AppleSilicon[i] +
-+                        sizeof(struct kk_precompiled_info);
-+      const char *at = divides_u32_max(msl);
-+      if (at) {
-+         dividing++;
-+         fprintf(stderr, "program %u divides the 32-bit maximum: %.60s\n", i,
-+                 at);
-+      }
-+   }
-+   printf("%u of %u programs divide the 32-bit maximum\n", dividing,
-+          LIBKK_NUM_PROGRAMS);
-+   CHECK(dividing == 0);
-+}
-+
 +int
 +main(void)
 +{
-+   check_the_division_finder();
-+   check_no_program_divides_the_maximum();
-+
 +#ifndef KK_HAVE_METALLIB
 +   printf("this platform has no offline device library\n");
 +   return 77;

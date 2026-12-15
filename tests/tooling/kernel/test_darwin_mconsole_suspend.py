@@ -12,6 +12,7 @@ the interrupt stamps before it queues, that the suspend claims
 suspend_request before it asks whether a wake overtook it and before it
 enters the PM core, and that the wake records itself through the helper.
 """
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
@@ -95,7 +96,7 @@ def bookkeeping(found):
         start = hunk.index(FIRST)
         last = next(i for i, text in enumerate(hunk) if text.startswith(HELPER))
         end = next(i for i in range(last, len(hunk)) if hunk[i] == "}")
-        return "\n".join(hunk[start:end + 1]) + "\n"
+        return "\n".join(hunk[start : end + 1]) + "\n"
     raise SystemExit("the wake bookkeeping is not one hunk after suspend_request")
 
 
@@ -108,11 +109,11 @@ def before(lines, first, second):
 
 def call_order(found):
     lines = [text for hunk in found for text in hunk]
-    if not before(lines, "mconsole_stamp_request(&new->request);",
-                  "list_add(&new->list, &mc_requests);"):
+    if not before(
+        lines, "mconsole_stamp_request(&new->request);", "list_add(&new->list, &mc_requests);"
+    ):
         raise SystemExit("the interrupt must stamp a request before it queues it")
-    if not before(lines, "cmpxchg(&suspend_request, NULL, req)",
-                  "mconsole_overtaken(req)"):
+    if not before(lines, "cmpxchg(&suspend_request, NULL, req)", "mconsole_overtaken(req)"):
         raise SystemExit("a suspend must claim suspend_request before it reads the wakes")
     if not before(lines, "mconsole_overtaken(req)", "error = pm_suspend(PM_SUSPEND_MEM);"):
         raise SystemExit("a suspend must ask whether a wake overtook it before the PM core")
@@ -130,11 +131,30 @@ def main():
             work = Path(temporary)
             source = work / "mconsole_suspend.c"
             source.write_text('#include "kernel.h"\n' + text + TAIL, encoding="utf-8")
-            run("cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", f"-I{fixtures}",
-                "-c", str(source), "-o", str(work / "mconsole_suspend.o"))
-            run("c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{fixtures}",
-                str(fixtures / "driver.cpp"), str(work / "mconsole_suspend.o"),
-                "-o", str(work / "check"))
+            run(
+                "cc",
+                "-std=gnu11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{fixtures}",
+                "-c",
+                str(source),
+                "-o",
+                str(work / "mconsole_suspend.o"),
+            )
+            run(
+                "c++",
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{fixtures}",
+                str(fixtures / "driver.cpp"),
+                str(work / "mconsole_suspend.o"),
+                "-o",
+                str(work / "check"),
+            )
             run(str(work / "check"))
 
 

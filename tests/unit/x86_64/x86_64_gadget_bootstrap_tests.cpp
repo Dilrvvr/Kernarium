@@ -3,7 +3,9 @@
 #include "cpu/gadget_cache_budget.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpu_state.hpp"
+#include "cpu/guest_identity.hpp"
 #include "cpu/x86_64/cpuid.hpp"
+#include "x86_64_cpuid_cases.hpp"
 #include "cpu/x86_64/decoder.hpp"
 #include "cpu/x86_64/gadgets/exception_checks.hpp"
 #include "cpu/x86_64/gadgets/executor.hpp"
@@ -1970,6 +1972,48 @@ void cache_chains_direct_branches()
 	require(restored.event == uml::cpu::EngineEvent::system_call &&
 		restored.retired_instructions == 3 && cpu.rip == 23,
 		"validated native target was not reactivated");
+}
+
+/* MOV ECX, 500; DEC ECX; JNZ -4; SYSCALL retires 2 * 500 + 2. The loop is a
+ * block that links to itself, so each budget ends it at a link. The runs add
+ * up to the instructions that ran whatever the budget: a link that is not
+ * followed leaves its target's count out of what the run reports. */
+void counted_loop_retires_exactly_across_budgets()
+{
+	using namespace uml::cpu::x86_64;
+	constexpr std::size_t passes = 500;
+	TestMemory memory;
+	memory.load(0, {
+		0xb9, 0xf4, 0x01, 0x00, 0x00, // mov ecx, 500
+		0xff, 0xc9,                   // dec ecx
+		0x75, 0xfc,                   // jnz -4
+		0x0f, 0x05,                   // syscall
+	});
+	for (const std::size_t budget :
+	     {std::size_t{7}, std::size_t{64}, std::size_t{4096}}) {
+		gadgets::Executor executor;
+		executor.prepare(memory, 42, 1, 1);
+		CpuState cpu{};
+		std::size_t retired = 0;
+		auto event = uml::cpu::EngineEvent::continued;
+		for (std::size_t round = 0;
+		     round < 4 * passes && event == uml::cpu::EngineEvent::continued;
+		     ++round) {
+			const auto selected = executor.select_program(
+				memory, cpu.rip, ExecutionMode::long64);
+			require(selected.program != nullptr,
+				"the counted loop did not build");
+			const auto result = gadgets::execute(
+				*selected.program, cpu, memory, executor, budget);
+			require(result.retired_instructions <= budget,
+				"a run of the counted loop retired past its budget");
+			retired += result.retired_instructions;
+			event = result.event;
+		}
+		require(event == uml::cpu::EngineEvent::system_call &&
+				cpu.rip == 11 && retired == 2 * passes + 2,
+			"the counted loop did not retire exactly across its budgets");
+	}
 }
 
 /* Every indirect branch in an address space shares one tier keyed on the
@@ -5923,8 +5967,9 @@ void expose_consistent_xsave_cpuid_state()
 	require(result.event == uml::cpu::EngineEvent::continued &&
 			cpu.gpr(Register::rax) == (1ULL << 4) &&
 			cpu.gpr(Register::rbx) == 0 && cpu.gpr(Register::rcx) == 0 &&
-			cpu.gpr(Register::rdx) == 0,
-		"CPUID leaf 7 subleaf 1 did not report exactly AVX-VNNI");
+			cpu.gpr(Register::rdx) ==
+				uml::test::x86_64_cpuid::expected(7, 1).edx,
+		"CPUID leaf 7 subleaf 1 did not report AVX-VNNI and the selected profile");
 	result = run_cpuid(7, 2, cpu);
 	require(result.event == uml::cpu::EngineEvent::continued &&
 			cpu.gpr(Register::rax) == 0 && cpu.gpr(Register::rbx) == 0 &&
@@ -8020,39 +8065,22 @@ void cpuid_table_matches_the_gadget()
 		gadgets::build(memory, 0, ExecutionMode::long64, 1),
 		"CPUID did not build");
 
-	/* Every leaf the table answers, the leaf above each maximum, and a
-	 * subleaf of each enumerating leaf that must read as zero. */
-	static constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 16>
-		probed{{
-			{0U, 0U}, {1U, 0U}, {7U, 0U}, {7U, 1U}, {7U, 2U},
-			{13U, 0U}, {13U, 1U}, {13U, 2U}, {13U, 3U},
-			{2U, 0U}, {14U, 0U},
-			{0x8000'0000U, 0U}, {0x8000'0001U, 0U},
-			{0x8000'0002U, 0U}, {0x8000'0003U, 0U},
-			{0x8000'0004U, 0U},
-		}};
-	for (const auto &[leaf, subleaf] : probed) {
-		CpuState cpu{};
-		cpu.gpr(Register::rax) = leaf;
-		cpu.gpr(Register::rcx) = subleaf;
-		const auto result =
-			gadgets::execute(built.program, cpu, memory, 1);
-		const auto table = cpuid(leaf, subleaf);
-		char message[128];
+	namespace probe = uml::test::x86_64_cpuid;
+	probe::for_each_query([&](std::uint32_t leaf, std::uint32_t subleaf) {
+		const auto want = probe::expected(leaf, subleaf);
+		char message[144];
 		std::snprintf(message, sizeof message,
-			"CPUID leaf 0x%08x subleaf %u disagrees with cpuid.hpp",
+			"CPUID leaf 0x%08x subleaf %u disagrees with table or snapshot",
 			leaf, subleaf);
-		require(result.event == uml::cpu::EngineEvent::continued &&
-				static_cast<std::uint32_t>(
-					cpu.gpr(Register::rax)) == table.eax &&
-				static_cast<std::uint32_t>(
-					cpu.gpr(Register::rbx)) == table.ebx &&
-				static_cast<std::uint32_t>(
-					cpu.gpr(Register::rcx)) == table.ecx &&
-				static_cast<std::uint32_t>(
-					cpu.gpr(Register::rdx)) == table.edx,
-			message);
-	}
+		for (const auto flags : probe::input_flags) {
+			CpuState cpu{};
+			probe::seed(cpu, leaf, subleaf, flags);
+			const auto result = gadgets::execute(built.program, cpu, memory, 1);
+			require(result.event == uml::cpu::EngineEvent::continued &&
+				cpu.rip == 2 && want == cpuid(leaf, subleaf) &&
+				probe::matches(cpu, want, flags), message);
+		}
+	});
 
 	/* The brand string is what a guest prints as the model name, so it is
 	 * read the way a guest reads it: little-endian bytes, EAX through EDX,
@@ -11677,6 +11705,10 @@ void faulting_split_operand_releases_the_lock()
 	const auto faulted = gadgets::execute(built.program, cpu, memory, 64);
 	require(faulted.event == uml::cpu::EngineEvent::memory_fault,
 		"a locked operand past the end of memory did not fault");
+	/* Its old value is read first, but x86 reports a locked operand as a
+	 * write. */
+	require(faulted.fault.access == uml::memory::MemoryAccess::write,
+		"a locked operand past the end of memory did not fault as a write");
 	std::atomic<bool> finished{false};
 	std::atomic<bool> completed{false};
 	std::thread successor{[&] {
@@ -13399,6 +13431,7 @@ int main(int argc, char **argv)
 	a_validation_does_not_outlive_the_epochs_it_counts();
 	cache_links_common_successors();
 	cache_chains_direct_branches();
+	counted_loop_retires_exactly_across_budgets();
 	cache_chains_indirect_transfers();
 	indirect_transfers_to_the_all_ones_address_leave_like_a_cold_site();
 	an_unrelated_code_change_leaves_a_link_armed();

@@ -4,6 +4,14 @@ import AndariumCore
 import UIKit
 
 extension AppEntry {
+    /// What the build says of the update notice to the release notes
+    /// (`WhatsNewFeature.updateNotice`): whether its Info names an update
+    /// source. It is the build's, so every launch states it, a harness's too.
+    @MainActor
+    func stateUpdateSource(on model: AppModel, info: [String: Any]? = Bundle.main.infoDictionary) {
+        model.offersUpdateNotice = UpdateConfiguration(info: info) != nil
+    }
+
     /// The update notice of this launch: a newer version of Andarium, found
     /// by one read of the version file the build names. A build that names
     /// none (every Debug build, and a Release build made without the ignored

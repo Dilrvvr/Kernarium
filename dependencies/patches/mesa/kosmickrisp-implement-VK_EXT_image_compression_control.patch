@@ -1,43 +1,51 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 14:09:51 +0900
+Date: Thu, 3 Dec 2026 21:17:43 +0900
 Subject: [PATCH] kosmickrisp: implement VK_EXT_image_compression_control
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-VP_ANDROID_17_requirements makes this extension and its swapchain companion
-mandatory. Both are queries: an application asks what compression an image
-would get and may ask for a different one, and an implementation that
-compresses nothing it can describe still has to answer.
+VP_ANDROID_17_requirements makes this extension and its swapchain
+companion mandatory. Both are queries: an application asks what
+compression an image would get and may ask for a different one, and an
+implementation that compresses nothing it can describe still has to
+answer.
 
 Metal is exactly that implementation. It decides for itself whether a
-texture's contents are compressed, never reports it, and offers no fixed-rate
-control, so this driver answers every compression query with
-VK_IMAGE_COMPRESSION_DISABLED_EXT and VK_IMAGE_COMPRESSION_FIXED_RATE_NONE_EXT
-from one helper, and refuses a format query that insists on an explicit fixed
-rate. The answer is one link of the caller's output chain, so the helper sets
-only those two flags and leaves sType and pNext alone; a test checks that the
-format and subresource layout queries both keep the chain intact. A VkImageCompressionControlEXT asking for the default or for compression
-to be disabled is accepted, because there is nothing to turn off; the common
-runtime already reads it out of the image creation chain.
+texture's contents are compressed, never reports it, and offers no
+fixed-rate control, so this driver answers every compression query with
+VK_IMAGE_COMPRESSION_DISABLED_EXT and
+VK_IMAGE_COMPRESSION_FIXED_RATE_NONE_EXT from one helper, and refuses a
+format query that insists on an explicit fixed rate. The answer is one
+link of the caller's output chain, so the helper sets only those two
+flags and leaves sType and pNext alone; a test checks that the format
+and subresource layout queries both keep the chain intact. A
+VkImageCompressionControlEXT asking for the default or for compression
+to be disabled is accepted, because there is nothing to turn off; the
+common runtime already reads it out of the image creation chain.
 
-The swapchain companion needs nothing further here: Mesa's common WSI forwards
-the control into swapchain image creation and fills the compression properties
-of a surface format as soon as the device advertises the first extension.
+The swapchain companion needs nothing further here: Mesa's common WSI
+forwards the control into swapchain image creation and fills the
+compression properties of a surface format as soon as the device
+advertises the first extension.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Keep compression-control reporting, the existing upstream image
+features, and the topic’s compression-chain test.
 ---
  src/kosmickrisp/vulkan/kk_image.c             |  18 +++
  src/kosmickrisp/vulkan/kk_image.h             |  16 ++
- src/kosmickrisp/vulkan/kk_physical_device.c   |  10 ++
+ src/kosmickrisp/vulkan/kk_physical_device.c   |  12 +-
  src/kosmickrisp/vulkan/meson.build            |  20 +++
  .../tests/test_image_compression_chain.c      | 147 ++++++++++++++++++
- 5 files changed, 211 insertions(+)
+ 5 files changed, 211 insertions(+), 2 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_image_compression_chain.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index ef38be429500e3de85e20f05d9481f6fd1eba61b..30284d04c27c15a0ffb396ed66519192e1926933 100644
+index 9aa94b06b85c0cea6d8a6cbb3a44c4ac6e74168d..a946b330674998f9a6ef2de903a71c6ec2f00583 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -255,6 +255,15 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -252,6 +252,15 @@ kk_GetPhysicalDeviceImageFormatProperties2(
     memset(&pImageFormatProperties->imageFormatProperties, 0,
            sizeof(pImageFormatProperties->imageFormatProperties));
  
@@ -53,7 +61,7 @@ index ef38be429500e3de85e20f05d9481f6fd1eba61b..30284d04c27c15a0ffb396ed66519192
     /* A modifier image is a linear image with an agreed layout, and
      * DRM_FORMAT_MOD_LINEAR is the only modifier this driver offers. Every
      * limit a linear image has applies, so ask the rest of this function about
-@@ -552,6 +561,10 @@ kk_GetPhysicalDeviceImageFormatProperties2(
+@@ -549,6 +558,10 @@ kk_GetPhysicalDeviceImageFormatProperties2(
           host_props->identicalMemoryLayout = host_props->optimalDeviceAccess;
           break;
        }
@@ -62,9 +70,9 @@ index ef38be429500e3de85e20f05d9481f6fd1eba61b..30284d04c27c15a0ffb396ed66519192
 +         break;
 +      }
        default:
-          vk_debug_ignored_stype(s->sType);
+          vk_debug_ignored_stype(sType);
           break;
-@@ -954,6 +967,11 @@ kk_get_image_subresource_layout(struct kk_device *dev, struct kk_image *image,
+@@ -951,6 +964,11 @@ kk_get_image_subresource_layout(struct kk_device *dev, struct kk_image *image,
     if (memcpy_size) {
        memcpy_size->size = pLayout->subresourceLayout.size;
     }
@@ -77,10 +85,10 @@ index ef38be429500e3de85e20f05d9481f6fd1eba61b..30284d04c27c15a0ffb396ed66519192
  
  VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/kosmickrisp/vulkan/kk_image.h b/src/kosmickrisp/vulkan/kk_image.h
-index 8f4e3b4e689969ce8ffe9a9179953b291af0010b..b96eeec993ce569cd356babceec691048608d933 100644
+index 8365f6c759b32fd6bb736ee92cd7fd71469acd19..7b6ae9c8f12ab540e726c236be1adceee9881288 100644
 --- a/src/kosmickrisp/vulkan/kk_image.h
 +++ b/src/kosmickrisp/vulkan/kk_image.h
-@@ -62,6 +62,22 @@ struct kk_image {
+@@ -65,6 +65,22 @@ struct kk_image {
     uint64_t drm_format_mod;
  };
  
@@ -104,22 +112,22 @@ index 8f4e3b4e689969ce8ffe9a9179953b291af0010b..b96eeec993ce569cd356babceec69104
     for (uint32_t ndx = region->subresource_member.baseArrayLayer;              \
          ndx < (region->subresource_member.baseArrayLayer +                     \
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 2710b0b940ccdd3d2c59cb43ff11edaeb6e0350f..f2c96dbea7462a7fa3f73354c844b483bee82f3c 100644
+index b14bcd90da499244b192f9a52b9d477c81c4f600..05e8c13d2dd5c93570e5e0557fb754cdd26b7a15 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -181,6 +181,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_metal_objects = true,
+@@ -192,6 +192,8 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
+       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
 +      .EXT_image_compression_control = true,
 +      .EXT_image_compression_control_swapchain = true,
        .EXT_image_drm_format_modifier = true,
-       .EXT_legacy_vertex_attributes = true,
        .EXT_load_store_op_none = true,
-@@ -493,6 +495,14 @@ kk_get_device_features(
-       .image2DViewOf3D = true,
-       .sampler2DViewOf3D = true,
- 
+       .EXT_map_memory_placed = true,
+@@ -514,6 +516,14 @@ kk_get_device_features(
+       .memoryMapPlaced = true,
+       .memoryMapRangePlaced = false,
+       .memoryUnmapReserve = true,
 +      /* VK_EXT_image_compression_control and its swapchain companion.
 +       * Metal never tells the driver whether it compressed a texture and
 +       * offers no fixed-rate control, so every query answers "no
@@ -128,17 +136,26 @@ index 2710b0b940ccdd3d2c59cb43ff11edaeb6e0350f..f2c96dbea7462a7fa3f73354c844b483
 +      .imageCompressionControl = true,
 +      .imageCompressionControlSwapchain = true,
 +
-       /* VK_EXT_legacy_vertex_attributes */
-       .legacyVertexAttributes = true,
  
+       /* VK_EXT_multi_draw */
+       .multiDraw = true,
+@@ -880,8 +890,6 @@ kk_get_device_properties(
+       .resolveSrgbFormatAppliesTransferFunction = true,
+       .resolveSrgbFormatSupportsTransferFunctionControl = true,
+ 
+-      /* VK_EXT_legacy_vertex_attributes */
+-      .nativeUnalignedPerformance = true,
+ 
+       /* VK_EXT_map_memory_placed */
+       .minPlacedMemoryMapAlignment = os_page_size,
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 940d1dd7e0db9ead6ef3ce27a703095a41247ac4..e58523cefcfbb15b01b7ed5b25e9d632d45a223e 100644
+index ce6a6bb702c4d8adc88cf27ccb3a9844fc55514e..0512c6ed6d431911fc9437c9463a5dc2c28b62c3 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -517,6 +517,26 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,26 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_image_compression_chain',
 +      executable(
@@ -160,7 +177,7 @@ index 940d1dd7e0db9ead6ef3ce27a703095a41247ac4..e58523cefcfbb15b01b7ed5b25e9d632
 +      timeout : 60,
 +    )
      test(
-       'kosmickrisp_integer_point_target',
+       'kosmickrisp_metal_blend',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_image_compression_chain.c b/src/kosmickrisp/vulkan/tests/test_image_compression_chain.c
 new file mode 100644

@@ -16,6 +16,8 @@ __import__("sys").dont_write_bytecode = True
 import argparse
 import importlib.util
 from pathlib import Path
+import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -53,10 +55,14 @@ android
 [ ] com.android.internal.systemui.navbar.transparent
 [ ] com.android.internal.systemui.navbar.gestural
 """
-OVERLAYS_GESTURAL = OVERLAYS_THREE_BUTTON.replace("[ ] com.android.internal.systemui.navbar.gestural",
-                                                  "[x] com.android.internal.systemui.navbar.gestural")
-WIFI_LINE = ('mWifiInfo SSID: "VirtWifi", BSSID: c6:73:8b:52:2e:17, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, '
-             'Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: unknown, RSSI: -50')
+OVERLAYS_GESTURAL = OVERLAYS_THREE_BUTTON.replace(
+    "[ ] com.android.internal.systemui.navbar.gestural",
+    "[x] com.android.internal.systemui.navbar.gestural",
+)
+WIFI_LINE = (
+    'mWifiInfo SSID: "VirtWifi", BSSID: c6:73:8b:52:2e:17, MAC: 02:15:b2:00:00:00, IP: /10.0.2.16, '
+    "Security type: 0, Supplicant state: COMPLETED, Wi-Fi standard: unknown, RSSI: -50"
+)
 
 
 def node(text: str = "", resource_id: str = "", bounds: str = "[0,0][100,100]") -> str:
@@ -64,7 +70,11 @@ def node(text: str = "", resource_id: str = "", bounds: str = "[0,0][100,100]") 
 
 
 def hierarchy(*nodes: str) -> str:
-    return '<?xml version=\'1.0\' encoding=\'UTF-8\' standalone=\'yes\' ?><hierarchy rotation="0">' + "".join(nodes) + "</hierarchy>"
+    return (
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">"
+        + "".join(nodes)
+        + "</hierarchy>"
+    )
 
 
 class ReadingTests(unittest.TestCase):
@@ -82,7 +92,9 @@ class ReadingTests(unittest.TestCase):
                 "org.lineageos.setupwizard.system.DeviceSpecificActivity",
             },
         )
-        self.assertEqual(runner.disabled_components("      enabledComponents:\n        a.B\n"), set())
+        self.assertEqual(
+            runner.disabled_components("      enabledComponents:\n        a.B\n"), set()
+        )
 
     def test_the_wizard_disables_the_components_the_runner_expects(self) -> None:
         disabled = runner.disabled_components(DISABLED_AFTER_SETUP)
@@ -101,32 +113,58 @@ class WizardPageTests(unittest.TestCase):
 
     def test_welcome_taps_start(self) -> None:
         self.assertEqual(
-            self.action(runner.WELCOME_ACTIVITY,
-                        node("Welcome to Andarium", f"{runner.WIZARD}:id/welcome_title", "[32,890][688,1077]"),
-                        node("Start", f"{runner.WIZARD}:id/start", "[181,1098][688,1226]")),
-            ("tap", 434, 1162))
+            self.action(
+                runner.WELCOME_ACTIVITY,
+                node(
+                    "Welcome to Andarium", f"{runner.WIZARD}:id/welcome_title", "[32,890][688,1077]"
+                ),
+                node("Start", f"{runner.WIZARD}:id/start", "[181,1098][688,1226]"),
+            ),
+            ("tap", 434, 1162),
+        )
 
     def test_the_language_page_takes_its_first_item(self) -> None:
         self.assertEqual(
-            self.action(runner.LOCALE_ACTIVITY,
-                        node("Language", f"{runner.WIZARD}:id/suc_layout_title", "[32,144][688,212]"),
-                        node("English (United States)", f"{runner.WIZARD}:id/sud_items_title", "[53,255][667,286]"),
-                        node("Español", f"{runner.WIZARD}:id/sud_items_title", "[53,333][667,364]")),
-            ("tap", 360, 270))
+            self.action(
+                runner.LOCALE_ACTIVITY,
+                node("Language", f"{runner.WIZARD}:id/suc_layout_title", "[32,144][688,212]"),
+                node(
+                    "English (United States)",
+                    f"{runner.WIZARD}:id/sud_items_title",
+                    "[53,255][667,286]",
+                ),
+                node("Español", f"{runner.WIZARD}:id/sud_items_title", "[53,333][667,364]"),
+            ),
+            ("tap", 360, 270),
+        )
 
     def test_the_closing_page_is_not_a_page_the_runner_answers(self) -> None:
         # The product skips it: Finish on the Theme page goes home, so there is no home icon to tap.
         with self.assertRaisesRegex(runner.Failure, "does not know"):
-            self.action(runner.FINISH_ACTIVITY,
-                        node("Tap the home button to go home", f"{runner.WIZARD}:id/swipe_hint_text", "[100,1000][600,1040]"),
-                        node("", f"{runner.WIZARD}:id/swipe_hint_icon", "[300,900][420,1000]"))
+            self.action(
+                runner.FINISH_ACTIVITY,
+                node(
+                    "Tap the home button to go home",
+                    f"{runner.WIZARD}:id/swipe_hint_text",
+                    "[100,1000][600,1040]",
+                ),
+                node("", f"{runner.WIZARD}:id/swipe_hint_icon", "[300,900][420,1000]"),
+            )
 
     def test_buttons_are_found_by_text(self) -> None:
-        for activity, label in ((runner.DATETIME_ACTIVITY, "Next"), (runner.THEME_ACTIVITY, "Finish")):
+        for activity, label in (
+            (runner.DATETIME_ACTIVITY, "Next"),
+            (runner.THEME_ACTIVITY, "Finish"),
+        ):
             with self.subTest(activity=activity):
                 self.assertEqual(
-                    self.action(activity, node("Title", "", "[0,0][10,10]"), node(label, "", "[32,1162][687,1237]")),
-                    ("tap", 359, 1199))
+                    self.action(
+                        activity,
+                        node("Title", "", "[0,0][10,10]"),
+                        node(label, "", "[32,1162][687,1237]"),
+                    ),
+                    ("tap", 359, 1199),
+                )
 
     def test_the_theme_page_is_the_last_and_says_so(self) -> None:
         self.assertEqual(runner.PAGES[runner.THEME_ACTIVITY], ("text", "Finish"))
@@ -134,19 +172,30 @@ class WizardPageTests(unittest.TestCase):
         self.assertNotIn(runner.FINISH_ACTIVITY, runner.FLOW)
 
     def test_the_flow_is_the_reviewed_pages_in_order(self) -> None:
-        self.assertEqual([page.split("/")[-1] for page in runner.FLOW],
-                         [".WelcomeActivity", ".locale.LocaleActivity", ".time.DateTimeActivity",
-                          ".settings.ThemeSettingsActivity"])
+        self.assertEqual(
+            [page.split("/")[-1] for page in runner.FLOW],
+            [
+                ".WelcomeActivity",
+                ".locale.LocaleActivity",
+                ".time.DateTimeActivity",
+                ".settings.ThemeSettingsActivity",
+            ],
+        )
 
     def test_the_pages_the_product_hides_are_not_known(self) -> None:
-        for activity in ("com.android.settings/.network.NetworkSetupActivity",
-                         f"{runner.WIZARD}/.backup.RestoreIntroActivity",
-                         f"{runner.WIZARD}/.privacy.LocationSettingsActivity",
-                         f"{runner.WIZARD}/.settings.LineageSettingsActivity",
-                         "com.android.settings/.password.SetupChooseLockGeneric",
-                         f"{runner.WIZARD}/.settings.NavigationSettingsActivity",
-                         runner.FINISH_ACTIVITY):
-            with self.subTest(activity=activity), self.assertRaisesRegex(runner.Failure, "does not know"):
+        for activity in (
+            "com.android.settings/.network.NetworkSetupActivity",
+            f"{runner.WIZARD}/.backup.RestoreIntroActivity",
+            f"{runner.WIZARD}/.privacy.LocationSettingsActivity",
+            f"{runner.WIZARD}/.settings.LineageSettingsActivity",
+            "com.android.settings/.password.SetupChooseLockGeneric",
+            f"{runner.WIZARD}/.settings.NavigationSettingsActivity",
+            runner.FINISH_ACTIVITY,
+        ):
+            with (
+                self.subTest(activity=activity),
+                self.assertRaisesRegex(runner.Failure, "does not know"),
+            ):
                 self.action(activity, node("Next"))
 
     def test_a_page_without_its_button_is_a_failure(self) -> None:
@@ -167,13 +216,22 @@ class StrictFlowTests(unittest.TestCase):
         for position in range(len(runner.FLOW)):
             self.assertEqual(runner.next_page(position, runner.FLOW[position]), position)
             if position + 1 < len(runner.FLOW):
-                self.assertEqual(runner.next_page(position, runner.FLOW[position + 1]), position + 1)
+                self.assertEqual(
+                    runner.next_page(position, runner.FLOW[position + 1]), position + 1
+                )
 
     def test_a_page_out_of_order_is_a_failure(self) -> None:
-        for position, activity in ((0, runner.DATETIME_ACTIVITY), (1, runner.THEME_ACTIVITY),
-                                   (2, runner.LOCALE_ACTIVITY), (3, runner.WELCOME_ACTIVITY),
-                                   (3, runner.FINISH_ACTIVITY)):
-            with self.subTest(position=position), self.assertRaisesRegex(runner.Failure, "expected"):
+        for position, activity in (
+            (0, runner.DATETIME_ACTIVITY),
+            (1, runner.THEME_ACTIVITY),
+            (2, runner.LOCALE_ACTIVITY),
+            (3, runner.WELCOME_ACTIVITY),
+            (3, runner.FINISH_ACTIVITY),
+        ):
+            with (
+                self.subTest(position=position),
+                self.assertRaisesRegex(runner.Failure, "expected"),
+            ):
                 runner.next_page(position, activity)
 
     def test_a_hidden_page_is_a_failure_wherever_it_shows(self) -> None:
@@ -182,11 +240,15 @@ class StrictFlowTests(unittest.TestCase):
                 runner.next_page(position, f"{runner.WIZARD}/.privacy.LocationSettingsActivity")
 
     def test_the_failure_names_the_page_and_what_was_expected(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "LocationSettingsActivity.*DateTimeActivity.*ThemeSettingsActivity"):
+        with self.assertRaisesRegex(
+            runner.Failure, "LocationSettingsActivity.*DateTimeActivity.*ThemeSettingsActivity"
+        ):
             runner.next_page(2, f"{runner.WIZARD}/.privacy.LocationSettingsActivity")
 
     def test_the_last_page_expects_only_itself(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "FinishActivity.*expected .*ThemeSettingsActivity"):
+        with self.assertRaisesRegex(
+            runner.Failure, "FinishActivity.*expected .*ThemeSettingsActivity"
+        ):
             runner.next_page(len(runner.FLOW) - 1, runner.FINISH_ACTIVITY)
 
 
@@ -201,11 +263,14 @@ class FakeWizard:
         return self.activities.pop(0) if len(self.activities) > 1 else self.activities[0]
 
     def ui_nodes(self) -> list[dict[str, str]]:
-        return runner.parse_nodes(hierarchy(
-            node("Start", f"{runner.WIZARD}:id/start", "[0,0][100,100]"),
-            node("English", f"{runner.WIZARD}:id/sud_items_title", "[0,0][100,100]"),
-            node("Next", "", "[0,0][100,100]"),
-            node("Finish", "", "[0,0][100,100]")))
+        return runner.parse_nodes(
+            hierarchy(
+                node("Start", f"{runner.WIZARD}:id/start", "[0,0][100,100]"),
+                node("English", f"{runner.WIZARD}:id/sud_items_title", "[0,0][100,100]"),
+                node("Next", "", "[0,0][100,100]"),
+                node("Finish", "", "[0,0][100,100]"),
+            )
+        )
 
     def shell(self, command: str) -> str:
         self.taps.append(command)
@@ -227,14 +292,21 @@ class CompleteWizardTests(unittest.TestCase):
         self.assertEqual(len(device.taps), 2 * len(runner.FLOW))
 
     def test_the_flow_may_be_slow_to_change_page(self) -> None:
-        device = self.run_flow([runner.WELCOME_ACTIVITY] * 3 + [""] + list(runner.FLOW[1:]) + [self.LAUNCHER])
+        device = self.run_flow(
+            [runner.WELCOME_ACTIVITY] * 3 + [""] + list(runner.FLOW[1:]) + [self.LAUNCHER]
+        )
         self.assertGreaterEqual(len(device.taps), len(runner.FLOW))
 
     def test_a_hidden_page_is_a_failure(self) -> None:
-        for hidden in ("com.android.settings/.network.NetworkSetupActivity",
-                       f"{runner.WIZARD}/.privacy.LocationSettingsActivity",
-                       "com.android.settings/.password.SetupChooseLockGeneric"):
-            with self.subTest(hidden=hidden), self.assertRaisesRegex(runner.Failure, "the product does not"):
+        for hidden in (
+            "com.android.settings/.network.NetworkSetupActivity",
+            f"{runner.WIZARD}/.privacy.LocationSettingsActivity",
+            "com.android.settings/.password.SetupChooseLockGeneric",
+        ):
+            with (
+                self.subTest(hidden=hidden),
+                self.assertRaisesRegex(runner.Failure, "the product does not"),
+            ):
                 self.run_flow([runner.WELCOME_ACTIVITY, runner.LOCALE_ACTIVITY, hidden])
 
     def test_a_reviewed_page_out_of_order_is_a_failure(self) -> None:
@@ -259,8 +331,11 @@ class CompleteWizardTests(unittest.TestCase):
         self.assertEqual(len(device.taps), len(runner.FLOW))
 
     def test_the_closing_page_after_theme_is_a_failure(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "closing page, which the product skips: Finish on the "
-                                                    r".*ThemeSettingsActivity page goes straight to the home screen"):
+        with self.assertRaisesRegex(
+            runner.Failure,
+            "closing page, which the product skips: Finish on the "
+            r".*ThemeSettingsActivity page goes straight to the home screen",
+        ):
             self.run_flow(list(runner.FLOW) + [runner.FINISH_ACTIVITY, self.LAUNCHER])
 
     def test_the_closing_page_is_a_failure_even_when_it_is_the_only_page_seen(self) -> None:
@@ -272,15 +347,22 @@ class DefaultsTests(unittest.TestCase):
     def test_overlay_states_are_read_from_the_listing(self) -> None:
         self.assertEqual(
             runner.overlay_states(OVERLAYS_THREE_BUTTON),
-            {runner.NAVBAR_3BUTTON: " ", "com.android.internal.systemui.navbar.transparent": " ",
-             runner.NAVBAR_GESTURAL: " "})
+            {
+                runner.NAVBAR_3BUTTON: " ",
+                "com.android.internal.systemui.navbar.transparent": " ",
+                runner.NAVBAR_GESTURAL: " ",
+            },
+        )
         self.assertEqual(runner.overlay_states(OVERLAYS_GESTURAL)[runner.NAVBAR_GESTURAL], "x")
         self.assertEqual(runner.overlay_states("--- some.package\n")["some.package"], "-")
         self.assertEqual(runner.overlay_states(""), {})
 
     def test_the_wifi_network_is_read_from_the_dump(self) -> None:
         self.assertEqual(runner.wifi_network(WIFI_LINE), ("VirtWifi", "COMPLETED"))
-        self.assertEqual(runner.wifi_network(WIFI_LINE.replace("COMPLETED", "SCANNING")), ("VirtWifi", "SCANNING"))
+        self.assertEqual(
+            runner.wifi_network(WIFI_LINE.replace("COMPLETED", "SCANNING")),
+            ("VirtWifi", "SCANNING"),
+        )
         self.assertIsNone(runner.wifi_network("Wifi is disabled"))
 
 
@@ -382,9 +464,15 @@ class WizardReleasedTests(unittest.TestCase):
 
     def test_a_wizard_that_holds_the_status_bar_fails_both_guests(self) -> None:
         for by_wizard in (True, False):
-            with self.subTest(by_wizard=by_wizard), self.assertRaisesRegex(runner.Failure, "no status bar lock"):
+            with (
+                self.subTest(by_wizard=by_wizard),
+                self.assertRaisesRegex(runner.Failure, "no status bar lock"),
+            ):
                 self.check(self.Guest(True, []), by_wizard=by_wizard)
-            with self.subTest(by_wizard=by_wizard, unreadable=True), self.assertRaises(runner.Failure):
+            with (
+                self.subTest(by_wizard=by_wizard, unreadable=True),
+                self.assertRaises(runner.Failure),
+            ):
                 self.check(self.Guest(None, []), by_wizard=by_wizard)
 
     def test_the_helper_leaves_no_wizard_process_and_the_wizard_may_linger(self) -> None:
@@ -431,20 +519,31 @@ class StatusBarLockTests(unittest.TestCase):
         self.assertIs(runner.wizard_holds_status_bar(STATUS_BAR_AFTER_WIZARD), False)
 
     def test_a_record_with_a_flag_is_a_lock(self) -> None:
-        for first, second in (("0x00010000", "0x00000000"), ("0x00000000", "0x00000002"), ("0x7fffffff", "0x1")):
+        for first, second in (
+            ("0x00010000", "0x00000000"),
+            ("0x00000000", "0x00000002"),
+            ("0x7fffffff", "0x1"),
+        ):
             with self.subTest(first=first, second=second):
                 held = STATUS_BAR_AFTER_WIZARD.replace(
                     "what1=0x00000000 what2=0x00000000 pkg=org.lineageos.setupwizard",
-                    f"what1={first} what2={second} pkg=org.lineageos.setupwizard")
+                    f"what1={first} what2={second} pkg=org.lineageos.setupwizard",
+                )
                 self.assertIs(runner.wizard_holds_status_bar(held), True)
 
     def test_only_the_wizards_own_record_counts(self) -> None:
-        other = STATUS_BAR_AFTER_WIZARD.replace("what1=0x00000000 what2=0x00000000 pkg=com.android.systemui",
-                                                "what1=0x00010000 what2=0x00000000 pkg=com.android.systemui", 1)
+        other = STATUS_BAR_AFTER_WIZARD.replace(
+            "what1=0x00000000 what2=0x00000000 pkg=com.android.systemui",
+            "what1=0x00010000 what2=0x00000000 pkg=com.android.systemui",
+            1,
+        )
         self.assertIs(runner.wizard_holds_status_bar(other), False)
-        prefix = STATUS_BAR_AFTER_WIZARD.replace("pkg=org.lineageos.setupwizard ", "pkg=org.lineageos.setupwizard.other ") \
-            .replace("what1=0x00000000 what2=0x00000000 pkg=org.lineageos.setupwizard.other",
-                     "what1=0x00010000 what2=0x00000000 pkg=org.lineageos.setupwizard.other")
+        prefix = STATUS_BAR_AFTER_WIZARD.replace(
+            "pkg=org.lineageos.setupwizard ", "pkg=org.lineageos.setupwizard.other "
+        ).replace(
+            "what1=0x00000000 what2=0x00000000 pkg=org.lineageos.setupwizard.other",
+            "what1=0x00010000 what2=0x00000000 pkg=org.lineageos.setupwizard.other",
+        )
         self.assertIs(runner.wizard_holds_status_bar(prefix), False)
 
     def test_a_dump_without_the_record_list_is_unreadable(self) -> None:
@@ -471,12 +570,16 @@ class WizardDisablesWaitTests(unittest.TestCase):
             raise runner.Failure(f"{description}: not within {seconds} s")
 
         sequence = iter(answers + [answers[-1]] * 4)
-        with mock.patch.object(runner, "wait_for", polling), \
-                mock.patch.object(runner, "disabled_components", side_effect=lambda _dump: next(sequence)), \
-                mock.patch.object(runner, "check_wizard_released"), \
-                mock.patch.object(runner, "check_wizard_did_not_crash"), \
-                mock.patch.object(runner, "check_defaults"), \
-                mock.patch.object(runner, "check_launcher"):
+        with (
+            mock.patch.object(runner, "wait_for", polling),
+            mock.patch.object(
+                runner, "disabled_components", side_effect=lambda _dump: next(sequence)
+            ),
+            mock.patch.object(runner, "check_wizard_released"),
+            mock.patch.object(runner, "check_wizard_did_not_crash"),
+            mock.patch.object(runner, "check_defaults"),
+            mock.patch.object(runner, "check_launcher"),
+        ):
             runner.check_provisioned(guest, by_wizard=True)
         return polls
 
@@ -488,7 +591,9 @@ class WizardDisablesWaitTests(unittest.TestCase):
 
     def test_a_manager_that_stays_enabled_fails_and_names_it(self) -> None:
         only_activity = {f"{runner.WIZARD}.SetupWizardActivity"}
-        with self.assertRaisesRegex(runner.Failure, r"did not disable \['wizardmanager\.WizardManager'\] within 30 s"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"did not disable \['wizardmanager\.WizardManager'\] within 30 s"
+        ):
             self.run_check([only_activity, only_activity])
 
 
@@ -525,13 +630,19 @@ class WizardSkippedFinishTests(unittest.TestCase):
             return self.log
 
     def test_the_closing_pages_creation_is_its_log_tag(self) -> None:
-        self.assertEqual(runner.finish_activity_lines(FINISH_LOG),
-                         ["11-08 04:10:22.310 I/FinishActivity( 1450): onCreate: finishState=NONE"])
+        self.assertEqual(
+            runner.finish_activity_lines(FINISH_LOG),
+            ["11-08 04:10:22.310 I/FinishActivity( 1450): onCreate: finishState=NONE"],
+        )
         self.assertEqual(runner.finish_activity_lines("--------- beginning of main\n"), [])
 
     def test_other_tags_that_name_the_page_are_not_it(self) -> None:
-        self.assertEqual(runner.finish_activity_lines(
-            "11-08 04:10:22.310 I/ActivityTaskManager( 900): START u0 {cmp=org.lineageos.setupwizard/.FinishActivity}\n"), [])
+        self.assertEqual(
+            runner.finish_activity_lines(
+                "11-08 04:10:22.310 I/ActivityTaskManager( 900): START u0 {cmp=org.lineageos.setupwizard/.FinishActivity}\n"
+            ),
+            [],
+        )
 
     def test_a_wizard_that_never_started_the_page_passes(self) -> None:
         guest = self.Guest("--------- beginning of main\n")
@@ -541,7 +652,10 @@ class WizardSkippedFinishTests(unittest.TestCase):
         self.assertIn("FinishActivity:V", guest.commands[0])
 
     def test_a_wizard_that_started_the_page_fails_and_shows_the_line(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "started its closing page, which the product skips: .*onCreate: finishState=NONE"):
+        with self.assertRaisesRegex(
+            runner.Failure,
+            "started its closing page, which the product skips: .*onCreate: finishState=NONE",
+        ):
             runner.check_wizard_skipped_finish(self.Guest(FINISH_LOG))
 
 
@@ -557,18 +671,29 @@ class WizardCrashTests(unittest.TestCase):
     def test_the_wizards_process_line_is_a_crash(self) -> None:
         self.assertEqual(
             runner.wizard_fatals(WIZARD_CRASH),
-            ["11-07 09:40:55.611  1777  1777 E AndroidRuntime: Process: org.lineageos.setupwizard, PID: 1777"])
+            [
+                "11-07 09:40:55.611  1777  1777 E AndroidRuntime: Process: org.lineageos.setupwizard, PID: 1777"
+            ],
+        )
 
     def test_other_processes_and_an_empty_buffer_are_not(self) -> None:
         self.assertEqual(runner.wizard_fatals(OTHER_CRASH), [])
         self.assertEqual(runner.wizard_fatals("--------- beginning of crash\n"), [])
         self.assertEqual(runner.wizard_fatals(""), [])
         # A package that only shares the wizard's prefix is not the wizard.
-        self.assertEqual(runner.wizard_fatals("E AndroidRuntime: Process: org.lineageos.setupwizard.remote, PID: 9"), [])
+        self.assertEqual(
+            runner.wizard_fatals(
+                "E AndroidRuntime: Process: org.lineageos.setupwizard.remote, PID: 9"
+            ),
+            [],
+        )
 
     def test_a_wizard_crash_fails_the_check_and_names_the_process(self) -> None:
         guest = self.Guest(WIZARD_CRASH)
-        with self.assertRaisesRegex(runner.Failure, r"the setup wizard crashed: .*Process: org\.lineageos\.setupwizard, PID: 1777"):
+        with self.assertRaisesRegex(
+            runner.Failure,
+            r"the setup wizard crashed: .*Process: org\.lineageos\.setupwizard, PID: 1777",
+        ):
             runner.check_wizard_did_not_crash(guest)
         self.assertEqual(guest.commands, ["logcat -b crash -d"])
 
@@ -583,17 +708,40 @@ class WizardCrashTests(unittest.TestCase):
         guest.resumed.return_value = f"{runner.LAUNCHER_PACKAGE}/.Launcher"
         for by_wizard in (True, False):
             calls.clear()
-            with self.subTest(by_wizard=by_wizard), \
-                    mock.patch.object(runner, "wait_for"), \
-                    mock.patch.object(runner, "disabled_components",
-                                      return_value={f"{runner.WIZARD}.{name}" for name in runner.WIZARD_DISABLES}), \
-                    mock.patch.object(runner, "check_wizard_released", side_effect=lambda *a, **k: calls.append("released")), \
-                    mock.patch.object(runner, "check_wizard_did_not_crash", side_effect=lambda *a, **k: calls.append("crash")), \
-                    mock.patch.object(runner, "check_wizard_skipped_finish", side_effect=lambda *a, **k: calls.append("finish")), \
-                    mock.patch.object(runner, "check_defaults", side_effect=lambda *a, **k: calls.append("defaults")), \
-                    mock.patch.object(runner, "check_launcher", side_effect=lambda *a, **k: calls.append("launcher")):
+            with (
+                self.subTest(by_wizard=by_wizard),
+                mock.patch.object(runner, "wait_for"),
+                mock.patch.object(
+                    runner,
+                    "disabled_components",
+                    return_value={f"{runner.WIZARD}.{name}" for name in runner.WIZARD_DISABLES},
+                ),
+                mock.patch.object(
+                    runner,
+                    "check_wizard_released",
+                    side_effect=lambda *a, **k: calls.append("released"),
+                ),
+                mock.patch.object(
+                    runner,
+                    "check_wizard_did_not_crash",
+                    side_effect=lambda *a, **k: calls.append("crash"),
+                ),
+                mock.patch.object(
+                    runner,
+                    "check_wizard_skipped_finish",
+                    side_effect=lambda *a, **k: calls.append("finish"),
+                ),
+                mock.patch.object(
+                    runner, "check_defaults", side_effect=lambda *a, **k: calls.append("defaults")
+                ),
+                mock.patch.object(
+                    runner, "check_launcher", side_effect=lambda *a, **k: calls.append("launcher")
+                ),
+            ):
                 # `pm list packages -d`: the wizard ends enabled, and the helper disables its package.
-                guest.shell.return_value = "package:com.other" if by_wizard else f"package:{runner.WIZARD}"
+                guest.shell.return_value = (
+                    "package:com.other" if by_wizard else f"package:{runner.WIZARD}"
+                )
                 runner.check_provisioned(guest, by_wizard=by_wizard)
             self.assertEqual(calls, ["released", "crash", "finish", "defaults", "launcher"])
 
@@ -619,8 +767,18 @@ DUMP_TAIL = """\
 """
 
 
-def dump_item(item_id: int, kind: str, package: str, class_name: str, *, page: int = 0, x: int = 0, y: int = 0,
-              type_name: str = "APP", index: int | None = None) -> str:
+def dump_item(
+    item_id: int,
+    kind: str,
+    package: str,
+    class_name: str,
+    *,
+    page: int = 0,
+    x: int = 0,
+    y: int = 0,
+    type_name: str = "APP",
+    index: int | None = None,
+) -> str:
     fields = []
     if kind == "hotseat":
         fields = [f"index: {item_id}"] if index is None else [f"index: {index}"]
@@ -629,33 +787,51 @@ def dump_item(item_id: int, kind: str, package: str, class_name: str, *, page: i
         fields += [f"grid_y: {y}"] if y else []
         fields += [f"page_index: {page}"] if page else []
     body = "".join(f"  {field}\n" for field in fields)
-    return (f"    \tItemInfo(id={item_id} type={type_name} container=# com.android.launcher3.logger.LauncherAtom"
-            f"$ContainerInfo@21c970c\n{kind} {{\n{body}}} targetComponent=ComponentInfo{{{package}/{class_name}}} "
-            f"ResolvedTargetInfo=ResolvedTargetInfo(componentName=ComponentInfo{{{package}/{class_name}}}) "
-            f"screen={page} cell({x},{y}) span(1,1) title=null, items: [])\n")
+    return (
+        f"    \tItemInfo(id={item_id} type={type_name} container=# com.android.launcher3.logger.LauncherAtom"
+        f"$ContainerInfo@21c970c\n{kind} {{\n{body}}} targetComponent=ComponentInfo{{{package}/{class_name}}} "
+        f"ResolvedTargetInfo=ResolvedTargetInfo(componentName=ComponentInfo{{{package}/{class_name}}}) "
+        f"screen={page} cell({x},{y}) span(1,1) title=null, items: [])\n"
+    )
 
 
 def workspace_tree(*, pages: int = 1, widgets: int = 0) -> str:
     """The launcher's view hierarchy as the activity dump prints it: a page is a CellLayout below the Workspace."""
-    lines = ["                com.android.launcher3.Workspace{b549cbe V.ED..... ........ 0,0-720,1280 #7f0903fa app:id/workspace}"]
+    lines = [
+        "                com.android.launcher3.Workspace{b549cbe V.ED..... ........ 0,0-720,1280 #7f0903fa app:id/workspace}"
+    ]
     for page in range(pages):
-        lines.append(f"                  com.android.launcher3.CellLayout{{8b2995{page} V.ED..... ........ 0,37-720,1140}}")
-        lines.append("                    com.android.launcher3.ShortcutAndWidgetContainer{d47add7 V.E...... ........ 13,14-707,1089}")
+        lines.append(
+            f"                  com.android.launcher3.CellLayout{{8b2995{page} V.ED..... ........ 0,37-720,1140}}"
+        )
+        lines.append(
+            "                    com.android.launcher3.ShortcutAndWidgetContainer{d47add7 V.E...... ........ 13,14-707,1089}"
+        )
         if page == pages - 1:
             for widget in range(widgets):
-                lines.append("                      com.android.launcher3.widget.LauncherAppWidgetHostView{ed1f61%d VFE....L. "
-                             "R.....ID 0,0-695,215 #%d}" % (widget, widget + 2))
-                lines.append("                        android.widget.LinearLayout{56f4e2 VFE...C.. ......ID 0,0-695,215}")
-            lines.append("                      com.android.launcher3.views.DoubleShadowBubbleTextView{1e5369 VFED..CL. ......ID 139,860-278,1075 #3}")
-    lines.append("                com.android.launcher3.Hotseat{3bcd11f V.ED..... ........ 0,1158-720,1280 #7f0901c2 app:id/hotseat}")
+                lines.append(
+                    "                      com.android.launcher3.widget.LauncherAppWidgetHostView{ed1f61%d VFE....L. "
+                    "R.....ID 0,0-695,215 #%d}" % (widget, widget + 2)
+                )
+                lines.append(
+                    "                        android.widget.LinearLayout{56f4e2 VFE...C.. ......ID 0,0-695,215}"
+                )
+            lines.append(
+                "                      com.android.launcher3.views.DoubleShadowBubbleTextView{1e5369 VFED..CL. ......ID 139,860-278,1075 #3}"
+            )
+    lines.append(
+        "                com.android.launcher3.Hotseat{3bcd11f V.ED..... ........ 0,1158-720,1280 #7f0901c2 app:id/hotseat}"
+    )
     return "\n".join(lines) + "\n"
 
 
 def home_dump(*, pages: int = 1, widgets: int = 0, dock_ranks: tuple[int, int] = (1, 3)) -> str:
     """The home screen of release r18: Files and Settings in the dock, an empty workspace."""
     files, settings = sorted(runner.DOCK_APPS, key=lambda app: app[0] != "com.android.documentsui")
-    items = [dump_item(2, "hotseat", *files, index=dock_ranks[0], x=dock_ranks[0]),
-             dump_item(3, "hotseat", *settings, index=dock_ranks[1], x=dock_ranks[1])]
+    items = [
+        dump_item(2, "hotseat", *files, index=dock_ranks[0], x=dock_ranks[0]),
+        dump_item(3, "hotseat", *settings, index=dock_ranks[1], x=dock_ranks[1]),
+    ]
     return workspace_tree(pages=pages, widgets=widgets) + DUMP_HEAD + "".join(items) + DUMP_TAIL
 
 
@@ -672,7 +848,9 @@ class LauncherWorkspaceTests(unittest.TestCase):
         # The grid decides the slots (the verifier pins them per grid); the runner reads which items are in the dock.
         for ranks in ((0, 1), (1, 3), (2, 3), (1, 2)):
             with self.subTest(ranks=ranks):
-                self.assertEqual(runner.launcher_problems(runner.launcher_items(home_dump(dock_ranks=ranks))), [])
+                self.assertEqual(
+                    runner.launcher_problems(runner.launcher_items(home_dump(dock_ranks=ranks))), []
+                )
 
     def test_the_prediction_items_are_not_items(self) -> None:
         items = runner.launcher_items(DUMP_HEAD + DUMP_TAIL)
@@ -684,46 +862,89 @@ class LauncherWorkspaceTests(unittest.TestCase):
 
     def test_release_r17s_six_applications_on_the_workspace_are_a_failure(self) -> None:
         old = DUMP_HEAD
-        for index, (package, class_name) in enumerate(sorted(runner.DOCK_APPS) + [
+        for index, (package, class_name) in enumerate(
+            sorted(runner.DOCK_APPS)
+            + [
                 ("org.lineageos.etar", "com.android.calendar.AllInOneActivity"),
                 ("org.lineageos.glimpse", "org.lineageos.glimpse.MainActivity"),
                 ("org.lineageos.twelve", "org.lineageos.twelve.MainActivity"),
-                ("com.android.calculator2", "com.android.calculator2.Calculator")]):
+                ("com.android.calculator2", "com.android.calculator2.Calculator"),
+            ]
+        ):
             old += dump_item(index + 2, "workspace", package, class_name, x=index % 5, y=index // 5)
         problems = runner.launcher_problems(runner.launcher_items(old + DUMP_TAIL))
         text = "; ".join(problems)
         self.assertIn("6 items, expected 2", text)
-        self.assertIn("com.android.settings/com.android.settings.Settings is on the workspace page 0, which stays empty", text)
-        self.assertIn("org.lineageos.etar/com.android.calendar.AllInOneActivity (APP) is not Files or Settings", text)
+        self.assertIn(
+            "com.android.settings/com.android.settings.Settings is on the workspace page 0, which stays empty",
+            text,
+        )
+        self.assertIn(
+            "org.lineageos.etar/com.android.calendar.AllInOneActivity (APP) is not Files or Settings",
+            text,
+        )
         self.assertEqual(text.count("is on the workspace page"), 6)
 
     def test_release_r16s_widget_and_second_page_are_a_failure(self) -> None:
-        old = (DUMP_HEAD
-               + dump_item(2, "workspace", "org.lineageos.twelve", "org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider",
-                           page=1, type_name="WIDGET")
-               + dump_item(3, "workspace", "org.lineageos.glimpse", "org.lineageos.glimpse.MainActivity", page=1, x=1, y=4)
-               + DUMP_TAIL)
+        old = (
+            DUMP_HEAD
+            + dump_item(
+                2,
+                "workspace",
+                "org.lineageos.twelve",
+                "org.lineageos.twelve.ui.widgets.NowPlayingAppWidgetProvider",
+                page=1,
+                type_name="WIDGET",
+            )
+            + dump_item(
+                3,
+                "workspace",
+                "org.lineageos.glimpse",
+                "org.lineageos.glimpse.MainActivity",
+                page=1,
+                x=1,
+                y=4,
+            )
+            + DUMP_TAIL
+        )
         text = "; ".join(runner.launcher_problems(runner.launcher_items(old)))
         self.assertIn("(WIDGET) is not Files or Settings", text)
-        self.assertIn("org.lineageos.glimpse/org.lineageos.glimpse.MainActivity is on the workspace page 1", text)
-        self.assertIn("com.android.documentsui/com.android.documentsui.LauncherActivity is missing from the dock", text)
-        self.assertIn("com.android.settings/com.android.settings.Settings is missing from the dock", text)
+        self.assertIn(
+            "org.lineageos.glimpse/org.lineageos.glimpse.MainActivity is on the workspace page 1",
+            text,
+        )
+        self.assertIn(
+            "com.android.documentsui/com.android.documentsui.LauncherActivity is missing from the dock",
+            text,
+        )
+        self.assertIn(
+            "com.android.settings/com.android.settings.Settings is missing from the dock", text
+        )
 
     def test_files_on_the_workspace_is_a_failure(self) -> None:
         dump = home_dump().replace(
             "    \tItemInfo(id=2 type=APP container=# com.android.launcher3.logger.LauncherAtom$ContainerInfo@21c970c\nhotseat {",
             "    \tItemInfo(id=2 type=APP container=# com.android.launcher3.logger.LauncherAtom$ContainerInfo@21c970c\nworkspace {",
-            1)
+            1,
+        )
         problems = runner.launcher_problems(runner.launcher_items(dump))
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("is on the workspace page 0, which stays empty", problems[0])
 
     def test_a_third_item_is_a_failure(self) -> None:
-        dump = home_dump().replace(DUMP_TAIL, dump_item(9, "hotseat", "org.lineageos.etar", "com.android.calendar.AllInOneActivity",
-                                                      index=0) + DUMP_TAIL)
+        dump = home_dump().replace(
+            DUMP_TAIL,
+            dump_item(
+                9, "hotseat", "org.lineageos.etar", "com.android.calendar.AllInOneActivity", index=0
+            )
+            + DUMP_TAIL,
+        )
         problems = runner.launcher_problems(runner.launcher_items(dump))
         self.assertTrue(any("3 items, expected 2" in problem for problem in problems), problems)
-        self.assertTrue(any("com.android.calendar.AllInOneActivity" in problem for problem in problems), problems)
+        self.assertTrue(
+            any("com.android.calendar.AllInOneActivity" in problem for problem in problems),
+            problems,
+        )
 
     def test_a_missing_dock_application_is_named(self) -> None:
         dump = home_dump()
@@ -732,7 +953,10 @@ class LauncherWorkspaceTests(unittest.TestCase):
         problems = runner.launcher_problems(runner.launcher_items(dump[:start] + dump[end:]))
         self.assertEqual(len(problems), 2, problems)
         self.assertIn("1 items, expected 2", problems[0])
-        self.assertEqual(problems[1], "com.android.settings/com.android.settings.Settings is missing from the dock")
+        self.assertEqual(
+            problems[1],
+            "com.android.settings/com.android.settings.Settings is missing from the dock",
+        )
 
 
 DROPS = """\
@@ -763,7 +987,11 @@ class LauncherLayoutLogTests(unittest.TestCase):
 
     def test_a_log_without_the_load_has_no_answer(self) -> None:
         # None is not "no drops": the caller refuses it.
-        self.assertIsNone(runner.launcher_layout_drops("11-07 03:59:01.110 E/AutoInstalls( 1080): Favorite not found: x/y\n"))
+        self.assertIsNone(
+            runner.launcher_layout_drops(
+                "11-07 03:59:01.110 E/AutoInstalls( 1080): Favorite not found: x/y\n"
+            )
+        )
 
     def test_the_last_load_is_the_one_that_counts(self) -> None:
         self.assertEqual(runner.launcher_layout_drops(DROPS + CLEAN), [])
@@ -777,12 +1005,16 @@ class WorkspaceViewTests(unittest.TestCase):
     def test_a_second_page_is_a_problem(self) -> None:
         # Release r16 showed an empty first page and the items on a second one.
         self.assertEqual(runner.workspace_view(home_dump(pages=2)), (2, []))
-        self.assertEqual(runner.workspace_view_problems(runner.workspace_view(home_dump(pages=2))),
-                         ["2 workspace pages, expected exactly one"])
+        self.assertEqual(
+            runner.workspace_view_problems(runner.workspace_view(home_dump(pages=2))),
+            ["2 workspace pages, expected exactly one"],
+        )
 
     def test_no_page_is_a_problem(self) -> None:
-        self.assertEqual(runner.workspace_view_problems(runner.workspace_view(home_dump(pages=0))),
-                         ["0 workspace pages, expected exactly one"])
+        self.assertEqual(
+            runner.workspace_view_problems(runner.workspace_view(home_dump(pages=0))),
+            ["0 workspace pages, expected exactly one"],
+        )
 
     def test_a_widget_is_a_problem_wherever_it_sits(self) -> None:
         # The music widget of release r16 was a LauncherAppWidgetHostView on the second page.
@@ -796,7 +1028,9 @@ class WorkspaceViewTests(unittest.TestCase):
     def test_a_dump_without_the_workspace_view_cannot_pass(self) -> None:
         for dump in ("", DUMP_HEAD + DUMP_TAIL):
             self.assertIsNone(runner.workspace_view(dump))
-            self.assertIn("no workspace view", runner.workspace_view_problems(runner.workspace_view(dump))[0])
+            self.assertIn(
+                "no workspace view", runner.workspace_view_problems(runner.workspace_view(dump))[0]
+            )
 
     def test_the_dock_and_other_views_are_not_pages(self) -> None:
         dump = home_dump() + "                  com.android.launcher3.CellLayout{99 V.E 0,0-1,1}\n"
@@ -809,14 +1043,24 @@ class WorkspaceViewTests(unittest.TestCase):
 def drawer_hierarchy(*labels: str, search: bool = True) -> str:
     nodes = [node("Search apps", runner.DRAWER_SEARCH_ID, "[23,186][1155,343]")] if search else []
     for index, label in enumerate(labels):
-        nodes.append(node(label, runner.DRAWER_ICON_ID, f"[{24 + 226 * (index % 5)},373][{250 + 226 * (index % 5)},733]"))
-    nodes.append(node("", "com.android.launcher3:id/accessibility_action_view", "[0,84][1179,2256]"))
+        nodes.append(
+            node(
+                label,
+                runner.DRAWER_ICON_ID,
+                f"[{24 + 226 * (index % 5)},373][{250 + 226 * (index % 5)},733]",
+            )
+        )
+    nodes.append(
+        node("", "com.android.launcher3:id/accessibility_action_view", "[0,84][1179,2256]")
+    )
     return hierarchy(*nodes)
 
 
 def workspace_hierarchy() -> str:
     # The workspace's and the dock's icons carry no resource id, so they are not the drawer's.
-    return hierarchy(node("Files", "", "[25,2000][251,2200]"), node("Settings", "", "[701,2000][927,2200]"))
+    return hierarchy(
+        node("Files", "", "[25,2000][251,2200]"), node("Settings", "", "[701,2000][927,2200]")
+    )
 
 
 SIX = ("Calculator", "Calendar", "Files", "Gallery", "Music", "Settings")
@@ -869,20 +1113,33 @@ class AppDrawerTests(unittest.TestCase):
         self.assertEqual(runner.drawer_problems(None), ["the app drawer did not open"])
 
     def test_an_application_missing_from_the_drawer_is_named(self) -> None:
-        labels = runner.drawer_labels(runner.parse_nodes(drawer_hierarchy("Calendar", "Files", "Gallery", "Settings")))
+        labels = runner.drawer_labels(
+            runner.parse_nodes(drawer_hierarchy("Calendar", "Files", "Gallery", "Settings"))
+        )
         problems = runner.drawer_problems(labels)
-        self.assertEqual(problems, ["Calculator is not in the app drawer: it is off the home screen only, not uninstalled",
-                                    "Music is not in the app drawer: it is off the home screen only, not uninstalled"])
+        self.assertEqual(
+            problems,
+            [
+                "Calculator is not in the app drawer: it is off the home screen only, not uninstalled",
+                "Music is not in the app drawer: it is off the home screen only, not uninstalled",
+            ],
+        )
 
     def test_a_dock_application_missing_from_the_drawer_is_named_without_the_excuse(self) -> None:
-        labels = runner.drawer_labels(runner.parse_nodes(drawer_hierarchy(*[label for label in SIX if label != "Files"])))
+        labels = runner.drawer_labels(
+            runner.parse_nodes(drawer_hierarchy(*[label for label in SIX if label != "Files"]))
+        )
         self.assertEqual(runner.drawer_problems(labels), ["Files is not in the app drawer"])
 
     def test_an_extra_or_repeated_application_is_a_problem(self) -> None:
         labels = runner.drawer_labels(runner.parse_nodes(drawer_hierarchy(*SIX, "Camera", "Music")))
-        self.assertEqual(runner.drawer_problems(labels),
-                         ["Camera is in the app drawer, which lists only the six applications of the image",
-                          "Music is in the app drawer twice"])
+        self.assertEqual(
+            runner.drawer_problems(labels),
+            [
+                "Camera is in the app drawer, which lists only the six applications of the image",
+                "Music is in the app drawer twice",
+            ],
+        )
 
     def test_the_four_applications_are_the_drawer_only_ones(self) -> None:
         self.assertEqual(runner.DRAWER_ONLY_LABELS, {"Calendar", "Gallery", "Music", "Calculator"})
@@ -893,13 +1150,22 @@ class AppDrawerTests(unittest.TestCase):
         with mock.patch.object(runner.time, "sleep"):
             labels = runner.open_app_drawer(guest)
         self.assertEqual(labels, list(SIX))
-        self.assertEqual(guest.commands, ["input keyevent KEYCODE_HOME", f"am start -a {runner.ALL_APPS_ACTION}",
-                                          "input keyevent KEYCODE_HOME"])
+        self.assertEqual(
+            guest.commands,
+            [
+                "input keyevent KEYCODE_HOME",
+                f"am start -a {runner.ALL_APPS_ACTION}",
+                "input keyevent KEYCODE_HOME",
+            ],
+        )
 
     def test_a_drawer_that_never_opens_is_none(self) -> None:
         guest = FakeLauncher(home_dump(), CLEAN, drawer=None)
         clock = iter(range(0, 1000, 10))
-        with mock.patch.object(runner.time, "sleep"), mock.patch.object(runner.time, "monotonic", side_effect=lambda: next(clock)):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
             self.assertIsNone(runner.open_app_drawer(guest))
 
     def test_a_dump_that_fails_while_the_drawer_opens_is_tried_again(self) -> None:
@@ -919,7 +1185,10 @@ class AppDrawerTests(unittest.TestCase):
 
 class CheckLauncherTests(unittest.TestCase):
     def check(self, guest: FakeLauncher) -> None:
-        with mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 0), mock.patch.object(runner.time, "sleep"):
+        with (
+            mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 0),
+            mock.patch.object(runner.time, "sleep"),
+        ):
             runner.check_launcher(guest)
 
     def test_the_default_layout_passes(self) -> None:
@@ -933,9 +1202,18 @@ class CheckLauncherTests(unittest.TestCase):
         self.assertIn(f"am start -a {runner.ALL_APPS_ACTION}", guest.commands)
 
     def test_an_uninstalled_application_is_a_failure(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "app drawer is not the six applications: Music is not in the app drawer: "
-                                                    "it is off the home screen only, not uninstalled"):
-            self.check(FakeLauncher(home_dump(), CLEAN, drawer=("Calculator", "Calendar", "Files", "Gallery", "Settings")))
+        with self.assertRaisesRegex(
+            runner.Failure,
+            "app drawer is not the six applications: Music is not in the app drawer: "
+            "it is off the home screen only, not uninstalled",
+        ):
+            self.check(
+                FakeLauncher(
+                    home_dump(),
+                    CLEAN,
+                    drawer=("Calculator", "Calendar", "Files", "Gallery", "Settings"),
+                )
+            )
 
     def test_a_second_page_is_a_failure(self) -> None:
         with self.assertRaisesRegex(runner.Failure, "2 workspace pages, expected exactly one"):
@@ -954,16 +1232,27 @@ class CheckLauncherTests(unittest.TestCase):
                 return super().shell(command, timeout)
 
         guest = Binding(home_dump(), CLEAN)
-        with mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 60), mock.patch.object(runner.time, "sleep"):
+        with (
+            mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 60),
+            mock.patch.object(runner.time, "sleep"),
+        ):
             runner.check_launcher(guest)
         self.assertEqual(guest.dumps, 2)
 
     def test_a_log_without_the_layout_load_is_a_failure(self) -> None:
         # The check must not skip itself: it fails when the line is missing, rotated out or never logged.
-        for log in ("--------- beginning of main\n", "",
-                    "11-07 03:59:01.110 E/AutoInstalls( 1080): Favorite not found: x/y\n"):
-            with self.subTest(log=log), self.assertRaisesRegex(
-                    runner.Failure, "no 'loading default workspace' line, though the log buffers were raised to 64 MiB"):
+        for log in (
+            "--------- beginning of main\n",
+            "",
+            "11-07 03:59:01.110 E/AutoInstalls( 1080): Favorite not found: x/y\n",
+        ):
+            with (
+                self.subTest(log=log),
+                self.assertRaisesRegex(
+                    runner.Failure,
+                    "no 'loading default workspace' line, though the log buffers were raised to 64 MiB",
+                ),
+            ):
                 self.check(FakeLauncher(home_dump(), log))
 
     def test_the_log_is_read_from_the_main_buffer(self) -> None:
@@ -984,7 +1273,9 @@ class CheckLauncherTests(unittest.TestCase):
             self.check(FakeLauncher(DUMP_HEAD + DUMP_TAIL, CLEAN))
 
     def test_a_dropped_item_is_a_failure_even_when_the_workspace_looks_right(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "dropped items of its default layout: DefaultLayoutParser"):
+        with self.assertRaisesRegex(
+            runner.Failure, "dropped items of its default layout: DefaultLayoutParser"
+        ):
             self.check(FakeLauncher(home_dump(), DROPS))
 
     def test_the_launcher_may_load_after_the_check_starts(self) -> None:
@@ -996,7 +1287,10 @@ class CheckLauncherTests(unittest.TestCase):
                 return super().shell(command, timeout)
 
         guest = Slow(home_dump(), CLEAN)
-        with mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 60), mock.patch.object(runner.time, "sleep"):
+        with (
+            mock.patch.object(runner, "LAUNCHER_LOAD_SECONDS", 60),
+            mock.patch.object(runner.time, "sleep"),
+        ):
             runner.check_launcher(guest)
         self.assertEqual(guest.dumps, 3)
 
@@ -1035,30 +1329,44 @@ class FakeLogDevice:
 class LogBufferTests(unittest.TestCase):
     def test_sizes_are_read_in_bytes_whatever_the_unit(self) -> None:
         self.assertEqual(
-            runner.log_buffer_sizes(LOG_SIZES_RAISED), {"main": 64 << 20, "system": 64 << 20, "crash": 64 << 20})
+            runner.log_buffer_sizes(LOG_SIZES_RAISED),
+            {"main": 64 << 20, "system": 64 << 20, "crash": 64 << 20},
+        )
         self.assertEqual(runner.log_buffer_sizes(LOG_SIZES_DEFAULT)["main"], 256 << 10)
-        self.assertEqual(runner.log_buffer_sizes("main: ring buffer is 256Kb (4Kb consumed)")["main"], 256 << 10)
-        self.assertEqual(runner.log_buffer_sizes("events: ring buffer is 1.5 MiB (0 B consumed)")["events"], 3 << 19)
-        self.assertEqual(runner.log_buffer_sizes("crash: ring buffer is 512 B (0 B consumed)")["crash"], 512)
+        self.assertEqual(
+            runner.log_buffer_sizes("main: ring buffer is 256Kb (4Kb consumed)")["main"], 256 << 10
+        )
+        self.assertEqual(
+            runner.log_buffer_sizes("events: ring buffer is 1.5 MiB (0 B consumed)")["events"],
+            3 << 19,
+        )
+        self.assertEqual(
+            runner.log_buffer_sizes("crash: ring buffer is 512 B (0 B consumed)")["crash"], 512
+        )
         self.assertEqual(runner.log_buffer_sizes("logcat: unable to open the log"), {})
 
     def test_the_buffers_a_plain_logcat_reads_are_raised_and_read_back(self) -> None:
         guest = FakeLogDevice()
         runner.size_log_buffers(guest)
-        self.assertEqual(guest.commands, [
-            "logcat -b main -b system -b crash -G 64M", "logcat -b main -b system -b crash -g"])
+        self.assertEqual(
+            guest.commands,
+            ["logcat -b main -b system -b crash -G 64M", "logcat -b main -b system -b crash -g"],
+        )
         self.assertIn("main", runner.LOG_BUFFERS)
         self.assertGreaterEqual(runner.LOG_BUFFER_MIB, 64)
 
     def test_a_buffer_that_kept_its_size_is_a_failure_naming_it(self) -> None:
         guest = FakeLogDevice(accepts=False)
-        with self.assertRaisesRegex(runner.Failure, r"not 64 MiB after logcat -G: \{'main': 262144, 'system': 262144, "):
+        with self.assertRaisesRegex(
+            runner.Failure, r"not 64 MiB after logcat -G: \{'main': 262144, 'system': 262144, "
+        ):
             runner.size_log_buffers(guest)
 
     def test_a_buffer_the_guest_does_not_report_is_a_failure(self) -> None:
         guest = FakeLogDevice()
         guest.shell = lambda command, timeout=30: (  # type: ignore[method-assign]
-            "" if " -G " in command else LOG_SIZES_RAISED.replace("crash:", "kernel:"))
+            "" if " -G " in command else LOG_SIZES_RAISED.replace("crash:", "kernel:")
+        )
         with self.assertRaisesRegex(runner.Failure, r"'crash': None"):
             runner.size_log_buffers(guest)
 
@@ -1070,7 +1378,9 @@ class LogBufferTests(unittest.TestCase):
 class FakeBootingGuest:
     """A guest whose adb answers after `silent` connects and whose boot completes after `polls` reads."""
 
-    def __init__(self, silent: int = 0, polls: int = 0, sizing: FakeLogDevice | None = None) -> None:
+    def __init__(
+        self, silent: int = 0, polls: int = 0, sizing: FakeLogDevice | None = None
+    ) -> None:
         self.silent = silent
         self.polls = polls
         self.log = sizing or FakeLogDevice()
@@ -1100,13 +1410,15 @@ class WaitBootedTests(unittest.TestCase):
         with mock.patch.object(runner.time, "sleep"):
             runner.wait_booted(guest, seconds, None)
 
-    def test_the_buffers_are_raised_when_adb_first_answers_and_before_the_boot_completes(self) -> None:
+    def test_the_buffers_are_raised_when_adb_first_answers_and_before_the_boot_completes(
+        self,
+    ) -> None:
         guest = FakeBootingGuest(silent=2, polls=3)
         self.wait(guest)
         self.assertEqual(guest.events[:3], ["connect", "connect", "connect"])
         resize = guest.events.index("resize")
         self.assertEqual(guest.events[3], "boot=")  # the empty answer that told adb was up
-        self.assertEqual(guest.events[resize:resize + 2], ["resize", "read-sizes"])
+        self.assertEqual(guest.events[resize : resize + 2], ["resize", "read-sizes"])
         self.assertLess(resize, guest.events.index("boot=1"))
         self.assertEqual(guest.events.count("resize"), 1)
 
@@ -1114,7 +1426,9 @@ class WaitBootedTests(unittest.TestCase):
         guest = FakeBootingGuest(silent=1, polls=0)
         self.wait(guest)
         self.assertEqual(guest.events.count("resize"), 1)
-        self.assertLess(guest.events.index("resize"), guest.events.index("boot=1", guest.events.index("resize")))
+        self.assertLess(
+            guest.events.index("resize"), guest.events.index("boot=1", guest.events.index("resize"))
+        )
 
     def test_a_resize_that_did_not_take_ends_the_wait_with_its_own_failure(self) -> None:
         guest = FakeBootingGuest(polls=3, sizing=FakeLogDevice(accepts=False))
@@ -1132,19 +1446,35 @@ class WaitBootedTests(unittest.TestCase):
         order: list[str] = []
         guest = mock.Mock()
         guest.poll.return_value = 0
-        options = mock.Mock(adb_port=5576, boot_timeout=100)
-        with mock.patch.object(runner, "launch", return_value=(guest, Path("launcher.log"))), \
-                mock.patch.object(runner, "stop_launcher"), \
-                mock.patch.object(runner, "wait_booted", side_effect=lambda *args: order.append("sized and booted")):
-            runner.run_guest(options, Path("."), "wizard", "adb", {}, [], lambda *args: order.append("exercise"))
+        options = mock.Mock(adb_port=5576, boot_timeout=100, locale_speech_probe=None)
+        with (
+            mock.patch.object(runner, "launch", return_value=(guest, Path("launcher.log"))),
+            mock.patch.object(runner, "stop_launcher"),
+            mock.patch.object(
+                runner, "wait_booted", side_effect=lambda *args: order.append("sized and booted")
+            ),
+        ):
+            runner.run_guest(
+                options, Path("."), "wizard", "adb", {}, [], lambda *args: order.append("exercise")
+            )
         self.assertEqual(order, ["sized and booted", "exercise"])
 
 
 class LaunchCommandTests(unittest.TestCase):
     def command(self, **display) -> list[str]:
-        options = argparse.Namespace(adb_port=5576, cpus=4, boot_timeout=100, release=None, emulator=None,
-                                     **{"width": None, "height": None, "dpi": None, **display})
-        with mock.patch.object(runner.subprocess, "Popen") as popen, tempfile.TemporaryDirectory() as scratch:
+        options = argparse.Namespace(
+            adb_port=5576,
+            cpus=4,
+            boot_timeout=100,
+            release=None,
+            emulator=None,
+            locale_speech_probe=None,
+            **{"width": None, "height": None, "dpi": None, **display},
+        )
+        with (
+            mock.patch.object(runner.subprocess, "Popen") as popen,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
             runner.launch(options, Path(scratch), "wizard", "adb", [])
         return popen.call_args.args[0]
 
@@ -1156,6 +1486,164 @@ class LaunchCommandTests(unittest.TestCase):
         command = self.command(width=1179, height=2400, dpi=480)
         for name, value in (("--width", "1179"), ("--height", "2400"), ("--dpi", "480")):
             self.assertEqual(command[command.index(name) + 1], value)
+
+
+class LocaleSpeechTests(unittest.TestCase):
+    ROWS = (
+        "LOCALE SPEECH ROW\t\tzh-Hans\t简体中文\t简体中文\ten-US\tSimplified Chinese\n"
+        "LOCALE SPEECH ROW\t\ten-US\tEnglish (United States)\tEnglish (United States)\ten-US\t\n"
+        "LOCALE SPEECH ROW\tzh-Hans\tzh-Hans-CN\t中国\t中国\ten-US\tChina\n"
+    )
+    SUMMARY = "LOCALE SPEECH PASS: 2 language rows, 1 region rows in 1 lists"
+
+    def proof_options(self, scratch: Path, port: int) -> argparse.Namespace:
+        release = scratch / "proof"
+        release.mkdir()
+        (release / "release-manifest.json").write_text('{"acceptance":"unsigned-proof"}')
+        return runner.build_parser().parse_args(
+            [
+                "--release",
+                str(release),
+                "--emulator",
+                "emulator",
+                "--locale-speech-probe",
+                "probe.dex",
+                "--adb-port",
+                str(port),
+            ]
+        )
+
+    def test_locale_speech_boots_the_proof_directly_with_a_fresh_instance(self) -> None:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            options = self.proof_options(scratch, port)
+            manifest = options.release / "release-manifest.json"
+            with mock.patch.object(runner.subprocess, "Popen") as popen:
+                manifest.write_text('{"acceptance":"accepted"}')
+                with self.assertRaisesRegex(runner.Failure, "unsigned proof"):
+                    runner.launch(options, scratch, "locale-speech", "adb", [])
+                popen.assert_not_called()
+                manifest.write_text('{"acceptance":"unsigned-proof"}')
+                runner.launch(options, scratch, "locale-speech", "adb", [])
+            instance = scratch / "locale-speech-instance"
+            self.assertTrue(instance.is_dir())
+            command = popen.call_args.args[0]
+            self.assertEqual(command[0], "emulator")
+            self.assertIn(f"--android-data-disk={instance / runner.DATA_DISK}", command)
+            self.assertIn(f"--net-forward=tcp:127.0.0.1:{port}-5555", command)
+            self.assertIn("--audio-output=null", command)
+
+    def test_occupied_proof_port_prevents_emulator_launch_and_adb_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+            scratch = Path(directory)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            options = self.proof_options(scratch, listener.getsockname()[1])
+            with (
+                mock.patch.object(runner.subprocess, "Popen") as popen,
+                mock.patch.object(runner.subprocess, "run") as commands,
+            ):
+                with self.assertRaisesRegex(runner.Failure, "ADB forwarding port .* unavailable"):
+                    runner.run_guest(options, scratch, "locale-speech", "adb", {}, [], mock.Mock())
+            popen.assert_not_called()
+            commands.assert_not_called()
+
+    def mock_probe_start(self) -> None:
+        self.enterContext(mock.patch.object(runner, "check_unprovisioned"))
+        self.enterContext(mock.patch.object(runner, "ui_nodes"))
+        self.enterContext(mock.patch.object(runner, "wizard_action", return_value=("tap", 1, 2)))
+        self.enterContext(mock.patch.object(runner, "wait_for"))
+        self.enterContext(mock.patch("builtins.print"))
+
+    def probe_device(self, result, cleanup=None):
+        device = mock.Mock(serial="127.0.0.1:5576")
+        device.shell.side_effect = lambda command: (
+            "en-US" if command == "getprop ro.product.locale" else ""
+        )
+        device.run.side_effect = [
+            subprocess.CompletedProcess([], 0, "pushed"),
+            result,
+            cleanup if cleanup is not None else subprocess.CompletedProcess([], 0, ""),
+        ]
+        return device
+
+    def test_probe_requires_row_records_and_a_successful_exit(self) -> None:
+        self.mock_probe_start()
+        success = self.ROWS + self.SUMMARY
+        device = self.probe_device(subprocess.CompletedProcess([], 0, success))
+        runner.locale_speech_guest(device, Path("probe.dex"))
+        device.run.assert_called_with(
+            "-s", device.serial, "shell", f"rm -f {runner.LOCALE_SPEECH_DEX}", timeout=15
+        )
+        self.assertEqual(
+            device.shell.call_args_list.count(mock.call("getprop ro.product.locale")), 2
+        )
+        cases = (
+            (1, success, "locale speech probe exited"),
+            (0, self.SUMMARY, "summary does not match"),
+            (0, "PASS", "summary does not match"),
+            (0, success.replace("2 language", "0 language"), "summary does not match"),
+            (0, success.replace("1 lists", "2 lists"), "summary does not match"),
+            (
+                0,
+                success.replace("zh-Hans\tzh-Hans-CN", "zh-Hant\tzh-Hans-CN"),
+                "summary does not match",
+            ),
+            (0, self.ROWS + self.ROWS + self.SUMMARY, "duplicate locale speech language"),
+            (0, success.replace("en-US\tChina", "ja-JP\tChina"), "invalid locale speech record"),
+        )
+        for code, output, message in cases:
+            with self.subTest(code=code, output=output):
+                device = self.probe_device(subprocess.CompletedProcess([], code, output))
+                with self.assertRaisesRegex(runner.Failure, message):
+                    runner.locale_speech_guest(device, Path("probe.dex"))
+
+    def test_probe_checks_interface_locale_after_probe(self) -> None:
+        self.mock_probe_start()
+        device = self.probe_device(subprocess.CompletedProcess([], 0, self.ROWS + self.SUMMARY))
+
+        def shell(command):
+            if command == "getprop persist.sys.locale":
+                return "ja-JP" if device.run.call_count == 2 else "en-US"
+            return ""
+
+        device.shell.side_effect = shell
+        with self.assertRaisesRegex(runner.Failure, "requires the en-US interface, found 'ja-JP'"):
+            runner.locale_speech_guest(device, Path("probe.dex"))
+
+    def test_structure_only_requires_its_own_matching_row_records(self) -> None:
+        self.mock_probe_start()
+        rows = (
+            "LOCALE STRUCTURE ROW\t\tzh-Hans\t简体中文\n"
+            "LOCALE STRUCTURE ROW\tzh-Hans\tzh-Hans-CN\t中国\n"
+        )
+        summary = "LOCALE STRUCTURE PASS: 1 language rows, 1 region rows in 1 lists"
+        device = self.probe_device(subprocess.CompletedProcess([], 0, rows + summary))
+        runner.locale_speech_guest(device, Path("probe.dex"), structure_only=True)
+        self.assertTrue(
+            device.run.call_args_list[1].args[-1].endswith("LocaleSpeechProbe --structure-only")
+        )
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(summary, structure_only=True)
+        with self.assertRaisesRegex(runner.Failure, "summary does not match"):
+            runner.check_locale_speech_records(rows + summary)
+
+    def test_cleanup_preserves_timeout_and_lost_adb_failures(self) -> None:
+        self.mock_probe_start()
+        failure = subprocess.TimeoutExpired("app_process", 900)
+        device = self.probe_device(failure, subprocess.TimeoutExpired("rm", 15))
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            runner.locale_speech_guest(device, Path("probe.dex"))
+        self.assertIs(raised.exception, failure)
+
+        device = self.probe_device(
+            subprocess.CompletedProcess([], 1, "device offline"), OSError("adb gone")
+        )
+        with self.assertRaisesRegex(runner.Failure, "locale speech probe exited 1: device offline"):
+            runner.locale_speech_guest(device, Path("probe.dex"))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ keeps its existing behavior.
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/meson.build b/meson.build
-index efa7e89354ae45a1279068f1934efb8b38486d64..0836fe2214298527e550773b0eb851cc635ddab6 100644
+index 9f073620e4004a974a948920d49b56576f0cd60d..1b356b7cf5cf67b50ca1a0378a1030650b483649 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -748,7 +748,6 @@ functions = [

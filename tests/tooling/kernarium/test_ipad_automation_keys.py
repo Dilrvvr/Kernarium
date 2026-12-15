@@ -29,17 +29,13 @@ DEVICE = ["--device", "00000000-0000000000000000"]
 
 
 def key_command(*arguments: str) -> dict:
-    return automation.build_command(
-        automation.parse([*DEVICE, "key", *arguments]))
+    return automation.build_command(automation.parse([*DEVICE, "key", *arguments]))
 
 
 class KeyCommandTests(unittest.TestCase):
     def test_return_is_sent_as_the_character_xctest_delivers(self) -> None:
-        self.assertEqual(
-            key_command("return"),
-            {"op": "key", "key": "\n", "modifiers": []})
-        self.assertEqual(
-            key_command("return", "--modifiers", "shift,control")["key"], "\n")
+        self.assertEqual(key_command("return"), {"op": "key", "key": "\n", "modifiers": []})
+        self.assertEqual(key_command("return", "--modifiers", "shift,control")["key"], "\n")
         # A carriage return names the same key.
         self.assertEqual(key_command("\r")["key"], "\n")
 
@@ -47,8 +43,12 @@ class KeyCommandTests(unittest.TestCase):
         # The arrows are XCUIKeyboardKey's iOS values. Its macOS values,
         # U+F700 to U+F703, press nothing on a device.
         for name, character in (
-            ("tab", "\t"), ("space", " "), ("up", "\u2191"),
-            ("down", "\u2193"), ("left", "\u2190"), ("right", "\u2192"),
+            ("tab", "\t"),
+            ("space", " "),
+            ("up", "\u2191"),
+            ("down", "\u2193"),
+            ("left", "\u2190"),
+            ("right", "\u2192"),
         ):
             with self.subTest(name=name):
                 self.assertEqual(key_command(name)["key"], character)
@@ -56,13 +56,16 @@ class KeyCommandTests(unittest.TestCase):
     def test_characters_pass_through(self) -> None:
         self.assertEqual(
             key_command("c", "--modifiers", "control"),
-            {"op": "key", "key": "c", "modifiers": ["control"]})
+            {"op": "key", "key": "c", "modifiers": ["control"]},
+        )
         self.assertEqual(key_command("\n")["key"], "\n")
 
     def test_keys_xctest_drops_are_refused_with_a_working_route(self) -> None:
         for key, route in (
-            ("delete", "type $'\\x7f'"), ("\x7f", "type $'\\x7f'"),
-            ("\b", "type $'\\x7f'"), ("escape", "tap --label Escape"),
+            ("delete", "type $'\\x7f'"),
+            ("\x7f", "type $'\\x7f'"),
+            ("\b", "type $'\\x7f'"),
+            ("escape", "tap --label Escape"),
             ("\x1b", "tap --label Escape"),
         ):
             with self.subTest(key=repr(key)):

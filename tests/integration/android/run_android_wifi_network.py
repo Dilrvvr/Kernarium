@@ -147,6 +147,7 @@ usage: run_android_wifi_network.py --emulator uml-darwin-android17 [--release DI
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -175,10 +176,13 @@ from xml.etree import ElementTree
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 ANDROID_TOOLS = REPOSITORY / "android" / "lineage-24" / "tools"
-BOOT_SCRIPT = REPOSITORY / "android" / "lineage-24" / "overlay" / "tools" / "kernarium_wifi_network.sh"
+BOOT_SCRIPT = (
+    REPOSITORY / "android" / "lineage-24" / "overlay" / "tools" / "kernarium_wifi_network.sh"
+)
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import gpu_suspend_log  # noqa: E402
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 
 def load_module(name: str, path: pathlib.Path):
@@ -208,6 +212,9 @@ GUEST_WIFI_ADDRESS = "10.0.2.16"
 ECHO_PORT = 7001
 FORWARD_OFFSET = 3
 DEFAULT_FORWARD_PORT = 5994
+APP_FORWARD_OFFSET = 4
+APP_ECHO_PORT = 7002
+GUEST_ETHERNET_ADDRESS = "10.0.2.15"
 ECHO_DIRECTORY = "/data/local/tmp/wifi-wake"
 ECHO_SECONDS = 10.0
 ECHO_ATTEMPTS = 20
@@ -273,7 +280,9 @@ PROBE_SETTINGS = {
 }
 # What fails the check alone, leaving the network itself alone: a strict private DNS name that does not resolve
 # fails the network (the platform reports it invalid), so the warning sections leave the private DNS settings out.
-CHECK_SETTINGS = {key: value for key, value in PROBE_SETTINGS.items() if not key.startswith("private_dns")}
+CHECK_SETTINGS = {
+    key: value for key, value in PROBE_SETTINGS.items() if not key.startswith("private_dns")
+}
 PRIVATE_DNS_SETTINGS = ("private_dns_mode", "private_dns_specifier")
 # The platform's switch for the HTTPS probe is a flag of the `connectivity` namespace of DeviceConfig (`cmd
 # device_config`), not a global setting: the image's NetworkStack sends the HTTPS probe whatever the setting of that
@@ -347,6 +356,7 @@ class CaptureFailure(Failure):
 
 # ---- What the guest prints, read.
 
+
 def script_seconds(script: str, name: str) -> int:
     """A wait of the boot script, from its `name=` line."""
     match = re.search(rf"^{name}=(\d+)\s*$", script, re.M)
@@ -365,6 +375,7 @@ class Waits:
     """How long a section waits after a boot for the script, which gives the station `settle` seconds before
     it saves the network again, and for the platform to join a network the script saved: `rejoin` more. The
     script no longer waits for that join, so `rejoin` is the platform's time, not a value of the script."""
+
     settle: int
     rejoin: int
 
@@ -416,7 +427,9 @@ def selection_status(dump: str) -> str | None:
 
 def selection_disable_reason(dump: str) -> str | None:
     """The reason of a disabled network, or None."""
-    match = re.search(r"^\s*mNetworkSelectionDisableReason (NETWORK_SELECTION_DISABLED_\w+)\s*$", dump, re.M)
+    match = re.search(
+        r"^\s*mNetworkSelectionDisableReason (NETWORK_SELECTION_DISABLED_\w+)\s*$", dump, re.M
+    )
     return match[1] if match else None
 
 
@@ -426,13 +439,17 @@ def no_internet_count(dump: str) -> int:
     The dump prints the network more than once, each time with its counters, so a reason counts once."""
     total = 0
     for reason in ("PERMANENT", "TEMPORARY"):
-        counts = re.findall(rf"^NETWORK_SELECTION_DISABLED_NO_INTERNET_{reason} counter:(\d+)\s*$", dump, re.M)
+        counts = re.findall(
+            rf"^NETWORK_SELECTION_DISABLED_NO_INTERNET_{reason} counter:(\d+)\s*$", dump, re.M
+        )
         total += max((int(count) for count in counts), default=0)
     return total
 
 
 UNPROBED_MARKER = "Wi-Fi is validated without probes"
-VALIDATED_WIFI = re.compile(r"^\s*NetworkAgentInfo\{[^\n]*ni\{WIFI CONNECTED[^\n]*(?<![A-Z_])IS_VALIDATED(?![A-Z_])", re.M)
+VALIDATED_WIFI = re.compile(
+    r"^\s*NetworkAgentInfo\{[^\n]*ni\{WIFI CONNECTED[^\n]*(?<![A-Z_])IS_VALIDATED(?![A-Z_])", re.M
+)
 
 
 def failure_reached_platform(network_stack_dump: str, image_under_test: bool) -> str | None:
@@ -443,8 +460,10 @@ def failure_reached_platform(network_stack_dump: str, image_under_test: bool) ->
     evaluated, shows it. The statement that Wi-Fi is validated without probes is the true statement of an earlier
     release's platform alone, so only a previous release's guest is told by it; on the image under test it is not
     accepted (see `check_not_disabled`, which fails on it)."""
-    statements = [(CHECK_FAILED_LINE, "its internet check failed and the network stays validated"),
-                  (PRIVATE_DNS_PROBE, "it evaluated the private DNS name")]
+    statements = [
+        (CHECK_FAILED_LINE, "its internet check failed and the network stays validated"),
+        (PRIVATE_DNS_PROBE, "it evaluated the private DNS name"),
+    ]
     if not image_under_test:
         statements.append((UNPROBED_MARKER, "it validates Wi-Fi without probes"))
     for line, what in statements:
@@ -482,7 +501,9 @@ def configuration_autojoin(dump: str, network: int) -> list[bool]:
         if header:
             current = int(header[1])
         elif current == network:
-            values += [value == "true" for value in re.findall(r"\ballowAutojoin=(true|false)\b", line)]
+            values += [
+                value == "true" for value in re.findall(r"\ballowAutojoin=(true|false)\b", line)
+            ]
     return values
 
 
@@ -490,8 +511,11 @@ def avc_denials(log: str, domain: str) -> list[str]:
     """The SELinux denials in a log that name the domain, its executable or its property type, as the
     source or the target."""
     named = re.compile(rf"u:(?:object_)?r:{domain}(?:_exec|_prop)?:")
-    return [line.strip() for line in log.splitlines()
-            if "avc:" in line and "denied" in line and named.search(line)]
+    return [
+        line.strip()
+        for line in log.splitlines()
+        if "avc:" in line and "denied" in line and named.search(line)
+    ]
 
 
 def repair_logged(log: str) -> bool:
@@ -531,8 +555,11 @@ def wifi_networks(dump: str) -> dict[int, frozenset[str]]:
     capability. It is added to the set as PRIVATE_DNS_BROKEN."""
     found: dict[int, frozenset[str]] = {}
     for line in dump.splitlines():
-        match = re.match(r"\s*NetworkAgentInfo\{network\{(\d+)\}.*?\bni\{WIFI\b.*?"
-                         r"\bnc\{(\[ Transports: WIFI Capabilities: ([A-Z_&]+).*)", line)
+        match = re.match(
+            r"\s*NetworkAgentInfo\{network\{(\d+)\}.*?\bni\{WIFI\b.*?"
+            r"\bnc\{(\[ Transports: WIFI Capabilities: ([A-Z_&]+).*)",
+            line,
+        )
         if match:
             capabilities = set(match[3].split("&"))
             if PRIVATE_DNS_BROKEN_TOKEN.search(match[2].split("  factorySerialNumber=")[0]):
@@ -546,7 +573,9 @@ def last_validated(dump: str) -> dict[int, int]:
     sets only when the capability changes, so it stays put while a check reports on a validated network)."""
     found: dict[int, int] = {}
     for line in dump.splitlines():
-        match = re.match(r"\s*NetworkAgentInfo\{network\{(\d+)\}.*?\bni\{WIFI\b.*?\blastValidated (\d+)", line)
+        match = re.match(
+            r"\s*NetworkAgentInfo\{network\{(\d+)\}.*?\bni\{WIFI\b.*?\blastValidated (\d+)", line
+        )
         if match:
             found[int(match[1])] = int(match[2])
     return found
@@ -601,7 +630,10 @@ def validation_entries(dump: str) -> dict[int, list[tuple[str, str]]]:
 
 def validation_logs(dump: str) -> dict[int, list[str]]:
     """The messages of each network's validation log in `dumpsys network_stack`, by network ID."""
-    return {net_id: [message for _, message in entries] for net_id, entries in validation_entries(dump).items()}
+    return {
+        net_id: [message for _, message in entries]
+        for net_id, entries in validation_entries(dump).items()
+    }
 
 
 class LogUnion:
@@ -619,7 +651,9 @@ class LogUnion:
         return sum(1 for _, message in self.entries if text in message)
 
 
-def check_log_problems(messages: list[str], expected: str, probes_failed: bool = False) -> list[str]:
+def check_log_problems(
+    messages: list[str], expected: str, probes_failed: bool = False
+) -> list[str]:
     """What the validation log of the network lacks: the line of the check's result, and with `probes_failed`
     a failed HTTP and a failed HTTPS probe (a page answer ends the probing before the HTTPS probe fails)."""
     problems = []
@@ -627,7 +661,10 @@ def check_log_problems(messages: list[str], expected: str, probes_failed: bool =
         problems.append(f"the validation log has no line {expected!r}")
     if probes_failed:
         for probe in ("PROBE_HTTP", "PROBE_HTTPS"):
-            if not any(message.startswith(f"{probe} ") and "Probe failed" in message for message in messages):
+            if not any(
+                message.startswith(f"{probe} ") and "Probe failed" in message
+                for message in messages
+            ):
                 problems.append(f"the validation log shows no failed {probe}")
     return problems
 
@@ -635,12 +672,22 @@ def check_log_problems(messages: list[str], expected: str, probes_failed: bool =
 def first_validation_problems(messages: list[str]) -> list[str]:
     """Whether the network was validated before its first check: the log's reason line comes before any
     probe of the check (the private DNS probe of a strict name comes before the validation, as stock)."""
-    reason = next((index for index, message in enumerate(messages) if VALIDATED_FIRST_LINE in message), None)
-    probe = next((index for index, message in enumerate(messages)
-                  if re.match(r"PROBE_(?!PRIVDNS)\w+ ", message)), None)
+    reason = next(
+        (index for index, message in enumerate(messages) if VALIDATED_FIRST_LINE in message), None
+    )
+    probe = next(
+        (
+            index
+            for index, message in enumerate(messages)
+            if re.match(r"PROBE_(?!PRIVDNS)\w+ ", message)
+        ),
+        None,
+    )
     if reason is None:
-        return [f"the validation log has no line {VALIDATED_FIRST_LINE!r}: the network was not validated "
-                "before its check"]
+        return [
+            f"the validation log has no line {VALIDATED_FIRST_LINE!r}: the network was not validated "
+            "before its check"
+        ]
     if probe is not None and probe < reason:
         return ["a probe of the check completed before the network was validated"]
     return []
@@ -655,26 +702,47 @@ def completed_before_problems(messages: list[str]) -> list[str]:
     """While the first request of the section is held, the network's log holds no internet probe or check that
     completed: an attempt that completed or failed before the held one means the held request is a retry, not
     the first check."""
-    done = [message for message in messages
-            if PROBE_COMPLETION.match(message) or CHECK_PASSED_LINE in message or CHECK_FAILED_LINE in message]
-    return [f"a probe or check had completed before the held request, so it is not the first: {done[0][:160]!r}"] \
-        if done else []
+    done = [
+        message
+        for message in messages
+        if PROBE_COMPLETION.match(message)
+        or CHECK_PASSED_LINE in message
+        or CHECK_FAILED_LINE in message
+    ]
+    return (
+        [
+            f"a probe or check had completed before the held request, so it is not the first: {done[0][:160]!r}"
+        ]
+        if done
+        else []
+    )
 
 
 def first_completion_problems(messages: list[str], scenario: str, code: int) -> list[str]:
     """After the held request is answered, the first probe that completed in the network's log is that request's
     (an HTTP probe of the scenario's URL that received `code`), and no check result comes before it."""
-    completions = [index for index, message in enumerate(messages) if PROBE_COMPLETION.match(message)]
+    completions = [
+        index for index, message in enumerate(messages) if PROBE_COMPLETION.match(message)
+    ]
     if not completions:
         return ["the validation log shows no probe that completed"]
     first = messages[completions[0]]
     problems = []
-    if not (first.startswith("PROBE_HTTP ") and f"{scenario}/generate_204" in first and f" ret={code} " in first
-            and "Probe failed" not in first):
-        problems.append(f"the first probe to complete is not the held request's ({code} for {scenario}): "
-                        f"{first[:160]}")
-    results = [index for index, message in enumerate(messages)
-               if CHECK_PASSED_LINE in message or CHECK_FAILED_LINE in message]
+    if not (
+        first.startswith("PROBE_HTTP ")
+        and f"{scenario}/generate_204" in first
+        and f" ret={code} " in first
+        and "Probe failed" not in first
+    ):
+        problems.append(
+            f"the first probe to complete is not the held request's ({code} for {scenario}): "
+            f"{first[:160]}"
+        )
+    results = [
+        index
+        for index, message in enumerate(messages)
+        if CHECK_PASSED_LINE in message or CHECK_FAILED_LINE in message
+    ]
     if results and results[0] < completions[0]:
         problems.append("a check result is logged before the first probe completed")
     return problems
@@ -695,7 +763,9 @@ def probe_answer_problems(messages: list[str], scenario: str, code: int) -> list
     """Whether the current network's HTTP probe of this scenario's URL received the answer `code`: a line
     of the validation log names the URL and the code (`ret=`), and is not a probe that failed (a request
     that the server saw and the probe timed out on is no answer)."""
-    lines = [message for message in messages if message.startswith("PROBE_HTTP ") and scenario in message]
+    lines = [
+        message for message in messages if message.startswith("PROBE_HTTP ") and scenario in message
+    ]
     if not lines:
         return [f"the validation log shows no HTTP probe of {scenario}"]
     answered = [line for line in lines if f" ret={code} " in line and "Probe failed" not in line]
@@ -704,7 +774,9 @@ def probe_answer_problems(messages: list[str], scenario: str, code: int) -> list
         if failures:
             return [f"the HTTP probe of {scenario} failed without an answer: {failures[-1][:160]}"]
         return [f"the HTTP probe of {scenario} did not receive {code}: {lines[-1][:160]}"]
-    if code == 200 and any("interpreted as failed" in line and scenario in line for line in messages):
+    if code == 200 and any(
+        "interpreted as failed" in line and scenario in line for line in messages
+    ):
         return [f"the 200 answer of {scenario} was taken for a failed answer, not a page"]
     return []
 
@@ -713,7 +785,11 @@ def https_off_problems(messages: list[str]) -> list[str]:
     """With the HTTPS flag at 0 a check asks the HTTP probe alone: a log line for an HTTPS probe means the platform
     did not take the flag, and the answer that passed is not the host's server's alone."""
     sent = [message for message in messages if message.startswith("PROBE_HTTPS ")]
-    return [f"the platform sent an HTTPS probe with the HTTPS flag at 0: {sent[0][:160]}"] if sent else []
+    return (
+        [f"the platform sent an HTTPS probe with the HTTPS flag at 0: {sent[0][:160]}"]
+        if sent
+        else []
+    )
 
 
 def stock_answer_problems(messages: list[str]) -> list[str]:
@@ -723,8 +799,12 @@ def stock_answer_problems(messages: list[str]) -> list[str]:
     problems = []
     for probe, url in (("PROBE_HTTP", STOCK_HTTP_URL), ("PROBE_HTTPS", STOCK_HTTPS_URL)):
         lines = [message for message in messages if message.startswith(f"{probe} ")]
-        if not any(line.startswith(f"{probe} {url} ") and " ret=204 " in line and "Probe failed" not in line
-                   for line in lines):
+        if not any(
+            line.startswith(f"{probe} {url} ")
+            and " ret=204 " in line
+            and "Probe failed" not in line
+            for line in lines
+        ):
             last = f": the last is {lines[-1][:160]!r}" if lines else ""
             problems.append(f"the validation log shows no {probe} of {url} that received 204{last}")
     return problems
@@ -741,8 +821,10 @@ def retry_problems(times: list[float]) -> list[str]:
         gap = times[index] - times[index - 1]
         floor = BACKOFF_FLOOR * INITIAL_BACKOFF_SECONDS * 2 ** (index - 1)
         if gap < floor:
-            problems.append(f"check {index + 1} came {gap:.1f} s after the one before, under the back-off "
-                            f"of {floor:.1f} s")
+            problems.append(
+                f"check {index + 1} came {gap:.1f} s after the one before, under the back-off "
+                f"of {floor:.1f} s"
+            )
     return problems
 
 
@@ -759,15 +841,18 @@ def private_dns_failed_problems(capabilities: frozenset[str] | None) -> list[str
     return problems
 
 
-def request_entries(before: list[tuple[str, str]], entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def request_entries(
+    before: list[tuple[str, str]], entries: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
     """The entries a validation log gained after `before`, the entries it held when a request was made, in time
     order. An older line with the same words is in `before`, so it is not the request's."""
     seen = set(before)
     return sorted((entry for entry in entries if entry not in seen), key=lambda entry: entry[0])
 
 
-def forced_request_problems(before: list[tuple[str, str]], entries: list[tuple[str, str]],
-                            checked: bool) -> list[str]:
+def forced_request_problems(
+    before: list[tuple[str, str]], entries: list[tuple[str, str]], checked: bool
+) -> list[str]:
     """What the validation log of the network shows of one forced re-evaluation request: a NEW line that says
     it was forced (an older one proves nothing), and then either no internet check anywhere from the request to
     the end of the hold (a network whose private DNS failed is not checked, so a check between two such lines
@@ -775,27 +860,41 @@ def forced_request_problems(before: list[tuple[str, str]], entries: list[tuple[s
     gained = request_entries(before, entries)
     forced = [index for index, (_, message) in enumerate(gained) if message.startswith(FORCED_LINE)]
     if not forced:
-        return [f"the validation log has no new {FORCED_LINE!r} line after the request: the platform did not "
-                "take the forced re-evaluation"]
-    checks = [index for index, (_, message) in enumerate(gained) if "Wi-Fi internet check" in message]
+        return [
+            f"the validation log has no new {FORCED_LINE!r} line after the request: the platform did not "
+            "take the forced re-evaluation"
+        ]
+    checks = [
+        index for index, (_, message) in enumerate(gained) if "Wi-Fi internet check" in message
+    ]
     if checked:
         if not any(index > forced[0] for index in checks):
             return ["the validation log has no internet check after the forced re-evaluation"]
         return []
-    return [f"an internet check ran after the forced re-evaluation request: {gained[checks[0]][1]!r}"] if checks else []
+    return (
+        [f"an internet check ran after the forced re-evaluation request: {gained[checks[0]][1]!r}"]
+        if checks
+        else []
+    )
 
 
 def connectivity_notifications(dump: str) -> list[str]:
     """The records `dumpsys notification` lists that ConnectivityService posted (no Internet, partial
     connectivity, lost Internet, Sign in to network all carry the tag ConnectivityNotification:<netId>)."""
-    return [line.strip()[:200] for line in dump.splitlines()
-            if re.search(r"\btag=ConnectivityNotification:\d+", line)]
+    return [
+        line.strip()[:200]
+        for line in dump.splitlines()
+        if re.search(r"\btag=ConnectivityNotification:\d+", line)
+    ]
 
 
 def captive_portal_activities(dump: str) -> list[str]:
     """The lines of `dumpsys activity activities` that name the captive portal login activity."""
-    return [line.strip()[:200] for line in dump.splitlines()
-            if re.search(r"captiveportallogin|CaptivePortalLogin", line)]
+    return [
+        line.strip()[:200]
+        for line in dump.splitlines()
+        if re.search(r"captiveportallogin|CaptivePortalLogin", line)
+    ]
 
 
 @dataclass(frozen=True)
@@ -822,8 +921,10 @@ def ui_nodes(hierarchy: str) -> list[UiNode]:
         root = ElementTree.fromstring(hierarchy[start:end] if end >= 0 else hierarchy[start:])
     except ElementTree.ParseError as error:
         raise Failure(f"the UI dump is not XML: {error}") from error
-    return [UiNode(node.get("text", ""), node.get("content-desc", ""), node.get("package", ""))
-            for node in root.iter("node")]
+    return [
+        UiNode(node.get("text", ""), node.get("content-desc", ""), node.get("package", ""))
+        for node in root.iter("node")
+    ]
 
 
 def summary_limited(nodes: list[UiNode]) -> bool:
@@ -839,15 +940,21 @@ def summary_connected(nodes: list[UiNode]) -> bool:
 def status_bar_no_internet(nodes: list[UiNode]) -> bool:
     """Whether the status bar's Wi-Fi icon of a connected network speaks "No internet" (its description is the
     signal level, a comma and "No internet"; the icon of a disconnected Wi-Fi says "No internet" as well)."""
-    return any(node.package == SYSTEMUI_PACKAGE and NO_INTERNET in node.description
-               and "disconnected" not in node.description.lower() for node in nodes)
+    return any(
+        node.package == SYSTEMUI_PACKAGE
+        and NO_INTERNET in node.description
+        and "disconnected" not in node.description.lower()
+        for node in nodes
+    )
 
 
 def status_bar_present(nodes: list[UiNode]) -> bool:
     """Whether the dump holds the status bar's Wi-Fi icon at all (a mark is judged absent only where it
     could be seen)."""
-    return any(node.package == SYSTEMUI_PACKAGE and re.search(r"wi-?fi", node.description, re.I)
-               for node in nodes)
+    return any(
+        node.package == SYSTEMUI_PACKAGE and re.search(r"wi-?fi", node.description, re.I)
+        for node in nodes
+    )
 
 
 def mark_problems(nodes: list[UiNode], shown: bool) -> list[str]:
@@ -866,7 +973,9 @@ def mark_problems(nodes: list[UiNode], shown: bool) -> list[str]:
         if not summary_connected(nodes):
             problems.append("the Wi-Fi list does not say 'Connected'")
         if not status_bar_present(nodes):
-            problems.append("the dump has no status bar Wi-Fi icon, so its mark cannot be judged absent")
+            problems.append(
+                "the dump has no status bar Wi-Fi icon, so its mark cannot be judged absent"
+            )
         elif status_bar_no_internet(nodes):
             problems.append(f"the status bar's Wi-Fi icon still says {NO_INTERNET!r}")
     return problems
@@ -892,8 +1001,15 @@ def load_verifier():
         sys.path.remove(str(ANDROID_TOOLS))
 
 
-def wait_for(description: str, seconds: float, check: Callable[[], str | None],
-             guest: "Guest | None" = None, interval: float = 2.0) -> None:
+def wait_for(
+    description: str,
+    seconds: float,
+    check: Callable[[], str | None],
+    guest: "Guest | None" = None,
+    interval: float = 2.0,
+    *,
+    replacement_boot: bool = False,
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -904,6 +1020,8 @@ def wait_for(description: str, seconds: float, check: Callable[[], str | None],
         if message is None:
             return
         time.sleep(interval)
+    if replacement_boot and guest is not None:
+        sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
     raise Failure(f"{description}: {message} (after {seconds:.0f} s)")
 
 
@@ -965,7 +1083,9 @@ class ProbeServer:
     @staticmethod
     def page() -> bytes:
         """A page that is not the expected answer: 2 KiB of HTML."""
-        head = b"<html><head><title>Terms of use</title></head><body><p>Sign in to continue.</p><!--"
+        head = (
+            b"<html><head><title>Terms of use</title></head><body><p>Sign in to continue.</p><!--"
+        )
         tail = b"--></body></html>"
         return head + b"x" * (PAGE_BYTES - len(head) - len(tail)) + tail
 
@@ -984,8 +1104,12 @@ class ProbeServer:
         reader splits. True when its answer is held, which the caller does not send until the hold is over."""
         with self.lock:
             self.seen.append((time.monotonic() if when is None else when, path, status))
-            if (self.hold is None or self.hold[1] != "armed" or not path.startswith(self.hold[0] + "/")
-                    or not path.endswith("/generate_204")):
+            if (
+                self.hold is None
+                or self.hold[1] != "armed"
+                or not path.startswith(self.hold[0] + "/")
+                or not path.endswith("/generate_204")
+            ):
                 return False
             self.hold = (self.hold[0], "open")
             return True
@@ -993,7 +1117,9 @@ class ProbeServer:
     def requests(self, scenario: str | None = None) -> list[tuple[float, str, int]]:
         """The requests (time, path, status), in order, of one scenario or all."""
         with self.lock:
-            return [seen for seen in self.seen if scenario is None or seen[1].startswith(scenario + "/")]
+            return [
+                seen for seen in self.seen if scenario is None or seen[1].startswith(scenario + "/")
+            ]
 
     def probes(self, scenario: str | None = None) -> list[str]:
         """The paths the guest's probes asked for, in order."""
@@ -1053,15 +1179,17 @@ class Console:
             self.reply.unlink(missing_ok=True)
             endpoint.bind(str(self.reply))
             data = command.encode()
-            endpoint.sendto(struct.pack("<III", MAGIC, VERSION, len(data)) + data.ljust(DATA, b"\0"),
-                            str(self.directory / "mconsole"))
+            endpoint.sendto(
+                struct.pack("<III", MAGIC, VERSION, len(data)) + data.ljust(DATA, b"\0"),
+                str(self.directory / "mconsole"),
+            )
             endpoint.settimeout(seconds)
             try:
                 answer = endpoint.recv(12 + DATA)
             except socket.timeout:
                 raise Failure(f"mconsole {command}: no reply in {seconds:.0f} s") from None
             error, _, length = struct.unpack_from("<III", answer)
-            text = answer[12:12 + length].decode(errors="replace").rstrip("\0")
+            text = answer[12 : 12 + length].decode(errors="replace").rstrip("\0")
             if error:
                 raise Failure(f"mconsole {command} failed: {text!r}")
             return text
@@ -1169,14 +1297,17 @@ class EchoServer:
             last = problem
             connection.close()
             time.sleep(1)
-        raise Failure(f"the guest's echo server does not answer at {GUEST_WIFI_ADDRESS}:{ECHO_PORT} through the "
-                      f"launcher's forward (host port {self.guest.forward_port}): {last}")
+        raise Failure(
+            f"the guest's echo server does not answer at {GUEST_WIFI_ADDRESS}:{ECHO_PORT} through the "
+            f"launcher's forward (host port {self.guest.forward_port}): {last}"
+        )
 
 
 @dataclass
 class Wake:
     """One watched wake: the line the runner logged before the suspend, when the wake was answered (the
     monotonic clock), and what the guest's request WAKE_REQUEST_SECONDS after it printed."""
+
     mark: str
     at: float = 0.0
     request: str = ""
@@ -1187,8 +1318,15 @@ class Guest:
     wake: Wake | None = None
     forward_port: int = DEFAULT_FORWARD_PORT
 
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 console: Console, private: pathlib.Path) -> None:
+    def __init__(
+        self,
+        adb: str,
+        serial: str,
+        process: subprocess.Popen,
+        log: pathlib.Path,
+        console: Console,
+        private: pathlib.Path,
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
@@ -1207,10 +1345,17 @@ class Guest:
         """A guest of the release under test is the one whose log is captured; a previous release's is not."""
         return self.capture is not None
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, check=False, timeout=timeout)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+            timeout=timeout,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -1221,13 +1366,17 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
         if self.capture is not None:
             self.capture.check_stream()
 
     def open_log_stream(self, boot: int, segment: int) -> LogStream:
-        return LogStream(self.adb, self.serial, self.private / f"logcat-{self.stream_id}-{boot}-{segment}.txt")
+        return LogStream(
+            self.adb, self.serial, self.private / f"logcat-{self.stream_id}-{boot}-{segment}.txt"
+        )
 
     # What the guest says about the network.
     def status(self) -> str:
@@ -1273,25 +1422,38 @@ class Guest:
         """Starts the echo server on the station's address: the address must be the one the launcher forwards to."""
         held = self.shell("ip -4 -o addr show dev wlan0 2>/dev/null; true")
         if GUEST_WIFI_ADDRESS not in held:
-            raise Failure(f"wlan0 does not hold {GUEST_WIFI_ADDRESS}, the address the launcher's forward reaches: "
-                          f"{held.strip()[-200:] or 'no address'}")
+            raise Failure(
+                f"wlan0 does not hold {GUEST_WIFI_ADDRESS}, the address the launcher's forward reaches: "
+                f"{held.strip()[-200:] or 'no address'}"
+            )
         directory = self.private / "echo"
         directory.mkdir(exist_ok=True)
         self.shell(f"rm -rf {ECHO_DIRECTORY}; mkdir -p {ECHO_DIRECTORY}")
         for name, text in (("serve.sh", ECHO_SERVER), ("echo.sh", ECHO_CONNECTION)):
             (directory / name).write_text(text)
-            pushed = self.adb_run("push", str(directory / name), f"{ECHO_DIRECTORY}/{name}", timeout=60)
+            pushed = self.adb_run(
+                "push", str(directory / name), f"{ECHO_DIRECTORY}/{name}", timeout=60
+            )
             if pushed.returncode != 0:
-                raise Failure(f"adb push {name}: {pushed.stdout.decode(errors='replace').strip()[-300:]}")
-        self.shell(f"nohup sh {ECHO_DIRECTORY}/serve.sh > {ECHO_DIRECTORY}/serve.log 2>&1 < /dev/null & "
-                   f"echo $! > {ECHO_DIRECTORY}/pid", timeout=20)
+                raise Failure(
+                    f"adb push {name}: {pushed.stdout.decode(errors='replace').strip()[-300:]}"
+                )
+        self.shell(
+            f"nohup sh {ECHO_DIRECTORY}/serve.sh > {ECHO_DIRECTORY}/serve.log 2>&1 < /dev/null & "
+            f"echo $! > {ECHO_DIRECTORY}/pid",
+            timeout=20,
+        )
 
     def stop_echo(self) -> None:
         """Ends the echo server and every connection it still holds, by the process it started and by the script of
         its connections (the bracket keeps the pattern from matching the command that carries it)."""
         try:
-            self.adb_run("shell", f"kill $(cat {ECHO_DIRECTORY}/pid) 2>/dev/null; "
-                         f"pkill -f '[w]ifi-wake/echo.sh' 2>/dev/null; rm -rf {ECHO_DIRECTORY}", timeout=30)
+            self.adb_run(
+                "shell",
+                f"kill $(cat {ECHO_DIRECTORY}/pid) 2>/dev/null; "
+                f"pkill -f '[w]ifi-wake/echo.sh' 2>/dev/null; rm -rf {ECHO_DIRECTORY}",
+                timeout=30,
+            )
         except (subprocess.TimeoutExpired, OSError):
             pass
 
@@ -1346,11 +1508,15 @@ class Guest:
     def diagnose(self) -> str:
         parts = []
         for title, command in (
-                ("wifi status", "cmd wifi status | head -5"),
-                ("saved networks", "cmd wifi list-networks"),
-                ("selection", "dumpsys wifi | grep -E 'NetworkSelectionStatus|mNetworkSelectionDisableReason|"
-                              "DISABLED_NO_INTERNET|meteredOverride' | head -12"),
-                ("boot script log", f"logcat -d -s {SCRIPT_LOG_TAG} | tail -5")):
+            ("wifi status", "cmd wifi status | head -5"),
+            ("saved networks", "cmd wifi list-networks"),
+            (
+                "selection",
+                "dumpsys wifi | grep -E 'NetworkSelectionStatus|mNetworkSelectionDisableReason|"
+                "DISABLED_NO_INTERNET|meteredOverride' | head -12",
+            ),
+            ("boot script log", f"logcat -d -s {SCRIPT_LOG_TAG} | tail -5"),
+        ):
             try:
                 parts.append(f"{title}:\n{self.shell(command, timeout=60).strip()}")
             except (Failure, subprocess.TimeoutExpired, OSError) as problem:
@@ -1371,8 +1537,11 @@ class Guest:
 
     def ui(self) -> str:
         """The windows on the screen: Settings, and the status bar as a window of its own."""
-        return self.shell(f"uiautomator dump --windows {UI_DUMP} >/dev/null 2>&1; cat {UI_DUMP} 2>/dev/null; "
-                          f"rm -f {UI_DUMP}", timeout=90)
+        return self.shell(
+            f"uiautomator dump --windows {UI_DUMP} >/dev/null 2>&1; cat {UI_DUMP} 2>/dev/null; "
+            f"rm -f {UI_DUMP}",
+            timeout=90,
+        )
 
     def script_service(self) -> str:
         """The state init keeps for the boot script's service: running, stopped, or empty before it started."""
@@ -1390,21 +1559,31 @@ class Guest:
         or any error is a failure: a section that forces a check must see it run."""
         result = self.adb_run("shell", f"cmd connectivity reevaluate {net_id}", timeout=60)
         output = result.stdout.decode(errors="replace").strip()
-        if result.returncode != 0 or re.search(r"Unknown network|Exception|Error|denied|not found", output, re.I):
-            raise Failure(f"cmd connectivity reevaluate {net_id} (rc {result.returncode}): {output[-300:]}")
+        if result.returncode != 0 or re.search(
+            r"Unknown network|Exception|Error|denied|not found", output, re.I
+        ):
+            raise Failure(
+                f"cmd connectivity reevaluate {net_id} (rc {result.returncode}): {output[-300:]}"
+            )
 
     def reverse(self, port: int) -> None:
         """The guest's loopback port to the host's server (the shared adb server, named with -s)."""
         result = self.adb_run("reverse", f"tcp:{port}", f"tcp:{port}", timeout=60)
         if result.returncode != 0:
-            raise Failure(f"adb reverse tcp:{port}: {result.stdout.decode(errors='replace').strip()[-300:]}")
+            raise Failure(
+                f"adb reverse tcp:{port}: {result.stdout.decode(errors='replace').strip()[-300:]}"
+            )
 
     def unreverse(self, port: int) -> None:
         self.adb_run("reverse", "--remove", f"tcp:{port}", timeout=60)
 
     def show_internet_page(self) -> None:
         """Settings' Internet page, in front, on a lit screen."""
-        for command in ("svc power stayon true", "input keyevent KEYCODE_WAKEUP", "wm dismiss-keyguard"):
+        for command in (
+            "svc power stayon true",
+            "input keyevent KEYCODE_WAKEUP",
+            "wm dismiss-keyguard",
+        ):
             self.shell(f"{command} >/dev/null 2>&1; true")
         started = self.shell("am start -W -a android.settings.WIFI_SETTINGS")
         if "Error" in started:
@@ -1443,14 +1622,18 @@ class Guest:
         self.shell(f"cmd device_config put {HTTPS_FLAG_NAMESPACE} {key} {value}")
         read = self.read_flag(key)
         if read != value:
-            raise Failure(f"cmd device_config put {HTTPS_FLAG_NAMESPACE} {key} {value}: it reads {read!r}")
+            raise Failure(
+                f"cmd device_config put {HTTPS_FLAG_NAMESPACE} {key} {value}: it reads {read!r}"
+            )
 
     def delete_flag(self, key: str) -> None:
         """Deletes a flag of the namespace (one that is not set is no error) and reads it back as unset."""
         self.adb_run("shell", f"cmd device_config delete {HTTPS_FLAG_NAMESPACE} {key}")
         read = self.read_flag(key)
         if read not in ("", "null"):
-            raise Failure(f"cmd device_config delete {HTTPS_FLAG_NAMESPACE} {key}: it still reads {read!r}")
+            raise Failure(
+                f"cmd device_config delete {HTTPS_FLAG_NAMESPACE} {key}: it still reads {read!r}"
+            )
 
     def read_setting(self, key: str) -> str:
         return self.shell(f"settings get global {key}").strip()
@@ -1467,12 +1650,18 @@ class Guest:
         identifier = network_id(self.listing())
         if identifier is not None:
             self.shell(f"cmd wifi forget-network {identifier}")
-        wait_for("the network is forgotten", 30, lambda: None if network_id(self.listing()) is None
-                 else "still saved", self)
+        wait_for(
+            "the network is forgotten",
+            30,
+            lambda: None if network_id(self.listing()) is None else "still saved",
+            self,
+        )
         self.shell(f"cmd wifi add-network {SSID} open")
 
     def wait_joined(self, seconds: float, what: str) -> None:
-        wait_for(what, seconds, lambda: None if self.joined() else "the station has not joined", self)
+        wait_for(
+            what, seconds, lambda: None if self.joined() else "the station has not joined", self
+        )
 
     def log_size(self) -> int:
         """How much the launcher's own log (the host's messages and the guest kernel's console) holds now."""
@@ -1485,7 +1674,9 @@ class Guest:
         """The mark of the guest's last suspend, pending until the section that suspended it settles it."""
         pending = self.__dict__.get("pending_suspend")
         if pending is None:
-            pending = self.__dict__["pending_suspend"] = gpu_suspend_log.Pending(self.log_size, self.log_since)
+            pending = self.__dict__["pending_suspend"] = gpu_suspend_log.Pending(
+                self.log_size, self.log_since
+            )
         return pending
 
     def settle_suspend_log(self) -> str | None:
@@ -1504,8 +1695,13 @@ class Guest:
         if self.capture is not None:
             self.capture.confirm(self)
 
-    def suspend_and_wake(self, watch: bool = False, frozen: Callable[[], None] | None = None,
-                         prepared: bool = False, stay: float = FROZEN_STAY_SECONDS) -> None:
+    def suspend_and_wake(
+        self,
+        watch: bool = False,
+        frozen: Callable[[], None] | None = None,
+        prepared: bool = False,
+        stay: float = FROZEN_STAY_SECONDS,
+    ) -> None:
         """The route the host's quiesce takes. With `watch`, a line is logged before the suspend and a request goes
         out WAKE_REQUEST_SECONDS after the wake (`self.wake`); with `frozen` the stay is the one of `stay_frozen`, `stay`
         seconds long.
@@ -1540,8 +1736,12 @@ class Guest:
             pending.settle()
             raise Failure(found)
 
-    def suspend_and_wake_guest(self, watch: bool = False, frozen: Callable[[], None] | None = None,
-                               stay: float = FROZEN_STAY_SECONDS) -> None:
+    def suspend_and_wake_guest(
+        self,
+        watch: bool = False,
+        frozen: Callable[[], None] | None = None,
+        stay: float = FROZEN_STAY_SECONDS,
+    ) -> None:
         wake = Wake(self.mark_log()) if watch else None
         # A suspend can be refused while the guest is busy (EBUSY); it is asked for again.
         answer = ""
@@ -1573,8 +1773,14 @@ class Guest:
         wait_for("adb answers after the wake", RESUME_SECONDS, lambda: self.adb_answers(), self)
 
     def adb_answers(self) -> str | None:
-        subprocess.run([self.adb, "connect", self.serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=30, check=False)
+        subprocess.run(
+            [self.adb, "connect", self.serial],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
         try:
             return None if self.shell("echo up", timeout=30).strip() == "up" else "no answer"
         except (Failure, subprocess.TimeoutExpired):
@@ -1614,40 +1820,75 @@ class Guest:
                 return "the guest does not answer"
             return None
 
-        wait_for("the guest restarts", BOOT_SECONDS, rebooted, self, interval=3.0)
+        wait_for(
+            "the guest restarts", BOOT_SECONDS, rebooted, self, interval=3.0, replacement_boot=True
+        )
 
 
 # ---- Starting and stopping a guest.
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, release: pathlib.Path | None,
-                instance: pathlib.Path, provision: bool, watched: bool = False) -> Guest:
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(release)] if release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    release: pathlib.Path | None,
+    instance: pathlib.Path,
+    provision: bool,
+    watched: bool = False,
+    app_forward_port: int | None = None,
+) -> Guest:
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(release)] if release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release_directory = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release_directory)
     decision = boot_android.plan_start(boot_options, identity, instance)
     boot_android.android_instance.apply(instance, identity, decision)
     command = boot_android.emulator_command(
-        boot_options, release_directory, instance / boot_android.android_instance.DATA_DISK, emulator,
-        boot_android.data_capacity(boot_options, identity))
-    command.append(f"--net-forward=tcp:127.0.0.1:{options.forward_port}-{GUEST_WIFI_ADDRESS}:{ECHO_PORT}")
+        boot_options,
+        release_directory,
+        instance / boot_android.android_instance.DATA_DISK,
+        emulator,
+        boot_android.data_capacity(boot_options, identity),
+    )
+    command.append(
+        f"--net-forward=tcp:127.0.0.1:{options.forward_port}-{GUEST_WIFI_ADDRESS}:{ECHO_PORT}"
+    )
+    if app_forward_port is not None:
+        command.append(f"--app-net-forward={app_forward_port}-{APP_ECHO_PORT}")
     log = private / f"emulator-{instance.name}-{int(time.time())}.log"
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True,
-                                   env={**os.environ, "TMPDIR": str(private), "PYTHONDONTWRITEBYTECODE": "1"})
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env={**os.environ, "TMPDIR": str(private), "PYTHONDONTWRITEBYTECODE": "1"},
+        )
     serial = f"127.0.0.1:{options.adb_port}"
-    guest = Guest(adb, serial, process, log, Console(private / f"uml-kern{process.pid}", private), private)
+    guest = Guest(
+        adb, serial, process, log, Console(private / f"uml-kern{process.pid}", private), private
+    )
     guest.forward_port = options.forward_port
     try:
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
@@ -1681,6 +1922,7 @@ def stop(guest: Guest) -> None:
 
 # ---- The sections.
 
+
 class Report:
     def __init__(self) -> None:
         self.failures: list[str] = []
@@ -1701,7 +1943,9 @@ class Report:
         # scanned here whether the section passed or not, and the diagnosis is the section's failure.
         gpu = guest.settle_suspend_log() if guest is not None else None
         if gpu is not None:
-            problem = Failure(gpu if problem is None else f"{gpu} (the section had failed with: {problem})")
+            problem = Failure(
+                gpu if problem is None else f"{gpu} (the section had failed with: {problem})"
+            )
         if capture is not None:
             try:
                 crashed = capture.end(guest)
@@ -1725,13 +1969,22 @@ class Report:
 def check_overlay(guest: Guest) -> str | None:
     listing = guest.shell("cmd overlay list --user 0")
     if not overlay_enabled(listing):
-        raise Failure(f"the Wi-Fi module's overlay {OVERLAY_PACKAGE} is not enabled: {listing[-300:].strip()}")
+        raise Failure(
+            f"the Wi-Fi module's overlay {OVERLAY_PACKAGE} is not enabled: {listing[-300:].strip()}"
+        )
     # adb pull is refused for /vendor/overlay; the shell may read the file.
-    result = subprocess.run([guest.adb, "-s", guest.serial, "exec-out", "cat", OVERLAY_FILE],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            check=False, timeout=60)
+    result = subprocess.run(
+        [guest.adb, "-s", guest.serial, "exec-out", "cat", OVERLAY_FILE],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=60,
+    )
     if result.returncode != 0 or not result.stdout:
-        raise Failure(f"cannot read {OVERLAY_FILE}: {result.stderr.decode(errors='replace').strip()[-300:]}")
+        raise Failure(
+            f"cannot read {OVERLAY_FILE}: {result.stderr.decode(errors='replace').strip()[-300:]}"
+        )
     verifier = load_verifier()
     try:
         integers = overlay_integers(result.stdout)
@@ -1739,13 +1992,20 @@ def check_overlay(guest: Guest) -> str | None:
         raise Failure(f"{OVERLAY_FILE} has no readable resource table: {error}") from error
     for name in verifier.WIFI_NO_INTERNET_THRESHOLDS:
         if integers.get(name) != [verifier.WIFI_NEVER_DISABLED_THRESHOLD]:
-            raise Failure(f"the overlay sets {name} to {integers.get(name)}, not "
-                          f"{verifier.WIFI_NEVER_DISABLED_THRESHOLD}")
+            raise Failure(
+                f"the overlay sets {name} to {integers.get(name)}, not "
+                f"{verifier.WIFI_NEVER_DISABLED_THRESHOLD}"
+            )
     return None
 
 
 def check_saved_and_joined(guest: Guest) -> str | None:
-    wait_for("VirtWifi is saved", 60, lambda: None if network_id(guest.listing()) is not None else "not saved", guest)
+    wait_for(
+        "VirtWifi is saved",
+        60,
+        lambda: None if network_id(guest.listing()) is not None else "not saved",
+        guest,
+    )
     # The boot script has saved the network: the denials of its first commands are read before they rotate out.
     guest.read_denials()
     guest.wait_joined(JOIN_SECONDS, "the station joins VirtWifi")
@@ -1766,8 +2026,10 @@ def check_not_disabled(guest: Guest) -> str | None:
         dump = guest.dump()
         status = selection_status(dump)
         if status != "NETWORK_SELECTION_ENABLED":
-            raise Failure(f"the network became {status} ({selection_disable_reason(dump)}) after a failed "
-                          f"internet check (counted {no_internet_count(dump)})")
+            raise Failure(
+                f"the network became {status} ({selection_disable_reason(dump)}) after a failed "
+                f"internet check (counted {no_internet_count(dump)})"
+            )
         time.sleep(POLL_SECONDS)
     if not guest.joined():
         raise Failure("the station left the network")
@@ -1775,22 +2037,29 @@ def check_not_disabled(guest: Guest) -> str | None:
     stack = guest.network_stack_dump()
     if guest.image_under_test and UNPROBED_MARKER in stack:
         # The old patch (validate without probes) is in the image: it is a failure whatever was counted.
-        raise Failure(f"the validation log says {UNPROBED_MARKER!r}: the platform of the image under test validates "
-                      "Wi-Fi first and checks it after, so the patch that skips the probes is still in the image")
+        raise Failure(
+            f"the validation log says {UNPROBED_MARKER!r}: the platform of the image under test validates "
+            "Wi-Fi first and checks it after, so the patch that skips the probes is still in the image"
+        )
     if counted < 1:
         # Nothing counted: the injected failures did not reach the platform, or the platform does not count them
         # against a network (it validates Wi-Fi before its check, so a failed check leaves it validated). Its own
         # validation log says which.
         reached = failure_reached_platform(stack, guest.image_under_test)
         if reached is None:
-            raise Failure("the platform counted no failed internet check and its validation log does not say that "
-                          "it handled the injected failures, so they did not reach it and the network was never "
-                          "at risk")
+            raise Failure(
+                "the platform counted no failed internet check and its validation log does not say that "
+                "it handled the injected failures, so they did not reach it and the network was never "
+                "at risk"
+            )
         # Whether the network is validated is only reported: the injected strict private DNS name does not resolve,
         # which the platform's validation reports as not validated.
-        state = ("validated" if wifi_validated(guest.connectivity_dump())
-                 else "not validated (the injected private DNS name does not resolve)")
-        return (f"no failed internet check counted: {reached}; the network stays enabled and joined, {state}")
+        state = (
+            "validated"
+            if wifi_validated(guest.connectivity_dump())
+            else "not validated (the injected private DNS name does not resolve)"
+        )
+        return f"no failed internet check counted: {reached}; the network stays enabled and joined, {state}"
     return f"{counted} failed internet checks counted, none disabled the network"
 
 
@@ -1834,8 +2103,10 @@ def connection_problems(guest: Guest, connections: dict[str, Echo]) -> list[str]
         started = request_time(guest.wake.request) if guest.wake is not None else None
         ended = closed_at(guest.echo_log(), "A")
         if started is None or ended is None or ended > started:
-            problems.append("the connection that the host closed during the stay was not ended for the guest within "
-                            f"{WAKE_REQUEST_SECONDS:.0f} s of the wake (its end: {ended}, the request began at {started})")
+            problems.append(
+                "the connection that the host closed during the stay was not ended for the guest within "
+                f"{WAKE_REQUEST_SECONDS:.0f} s of the wake (its end: {ended}, the request began at {started})"
+            )
     return problems
 
 
@@ -1862,7 +2133,9 @@ def keeps_station_through_stay(guest: Guest, frozen: bool = False) -> str:
             raise Failure("the suspend left no record of the wake")
         problems += request_problems(wake.request)
         if not guest.joined():
-            problems.append(f"the station is not joined {WAKE_REQUEST_SECONDS:.0f} s after the wake")
+            problems.append(
+                f"the station is not joined {WAKE_REQUEST_SECONDS:.0f} s after the wake"
+            )
         problems += connection_problems(guest, connections)
         problems += kept_problems(guest, before, wake)
     status = selection_status(guest.dump())
@@ -1870,8 +2143,10 @@ def keeps_station_through_stay(guest: Guest, frozen: bool = False) -> str:
         problems.append(f"the saved network is {status} after the wake")
     if problems:
         raise Failure("; ".join(problems))
-    return (f"network {before} kept, no disconnect, the request answered, "
-            f"{len(connections)} connection{'s' if len(connections) > 1 else ''} carrying data")
+    return (
+        f"network {before} kept, no disconnect, the request answered, "
+        f"{len(connections)} connection{'s' if len(connections) > 1 else ''} carrying data"
+    )
 
 
 def check_suspend(guest: Guest) -> str | None:
@@ -1884,7 +2159,9 @@ def check_suspend_after_wifi_toggle(guest: Guest) -> str | None:
     a suspend must outlast that, and the new network is the one the suspend must keep."""
     before = newest_wifi_network(guest.connectivity())
     guest.shell("cmd wifi set-wifi-enabled disabled")
-    wait_for("Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest)
+    wait_for(
+        "Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest
+    )
     guest.shell("cmd wifi set-wifi-enabled enabled")
     guest.wait_joined(JOIN_SECONDS, "the station joins after Wi-Fi was turned on")
 
@@ -1912,15 +2189,22 @@ def suspend_inside_connect(guest: Guest) -> str:
     console request, well inside the two seconds that virt_wifi takes to finish a connect. The emulator is stopped for
     CONNECT_STAY_SECONDS, then continued and woken. Returns the mark that the log was marked with before."""
     guest.shell("cmd wifi set-wifi-enabled disabled")
-    wait_for("Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest)
+    wait_for(
+        "Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest
+    )
     mark = guest.mark_log()
     guest.prepare_suspend()
     started = guest.adb_run(
-        "shell", f"cmd wifi set-wifi-enabled enabled; timeout {CONNECT_WAIT_SECONDS} logcat -T 1 -m 1 -e "
-        f"'{CONNECT_START_LINE}' >/dev/null; echo status=$?", timeout=CONNECT_WAIT_SECONDS + 30)
+        "shell",
+        f"cmd wifi set-wifi-enabled enabled; timeout {CONNECT_WAIT_SECONDS} logcat -T 1 -m 1 -e "
+        f"'{CONNECT_START_LINE}' >/dev/null; echo status=$?",
+        timeout=CONNECT_WAIT_SECONDS + 30,
+    )
     if "status=0" not in started.stdout.decode(errors="replace"):
-        raise Failure(f"the supplicant did not begin to connect within {CONNECT_WAIT_SECONDS} s of Wi-Fi being turned "
-                      f"on: {started.stdout.decode(errors='replace').strip()[-200:]}")
+        raise Failure(
+            f"the supplicant did not begin to connect within {CONNECT_WAIT_SECONDS} s of Wi-Fi being turned "
+            f"on: {started.stdout.decode(errors='replace').strip()[-200:]}"
+        )
     guest.suspend_and_wake(frozen=lambda: None, prepared=True, stay=CONNECT_STAY_SECONDS)
     return mark
 
@@ -1942,37 +2226,65 @@ def check_suspend_in_connect_delay(guest: Guest) -> str | None:
             if not guest.joined():
                 return "the station is not joined"
             found = request_problems(guest.wake_request())
-            return ("the framework says the station is joined, but " + "; ".join(found)) if found else None
+            return (
+                ("the framework says the station is joined, but " + "; ".join(found))
+                if found
+                else None
+            )
 
         try:
-            wait_for("the station is joined and a request works", RESUME_SECONDS, working, guest, interval=3.0)
+            wait_for(
+                "the station is joined and a request works",
+                RESUME_SECONDS,
+                working,
+                guest,
+                interval=3.0,
+            )
         except Failure as problem:
             problems.append(str(problem))
         took = connect_took(guest.log_text(), mark)
         held = took is not None and took > CONNECT_HELD_SECONDS
-        print(f"     attempt {attempt}: the connect took "
-              f"{'no recorded time' if took is None else f'{took:.1f} s'}: {'inside' if held else 'outside'} the delay")
+        print(
+            f"     attempt {attempt}: the connect took "
+            f"{'no recorded time' if took is None else f'{took:.1f} s'}: {'inside' if held else 'outside'} the delay"
+        )
         if held or problems:
             break
     problems += console_problems(guest.log_since(console_from))
     held = took is not None and took > CONNECT_HELD_SECONDS
     if not held and not problems:
-        raise Failure(f"the suspend did not land inside the connect delay in {CONNECT_ATTEMPTS} attempts (the last "
-                      f"connect took {took}): the row has shown nothing")
+        raise Failure(
+            f"the suspend did not land inside the connect delay in {CONNECT_ATTEMPTS} attempts (the last "
+            f"connect took {took}): the row has shown nothing"
+        )
     if problems:
         raise Failure("; ".join(problems))
-    return (f"the station joined and a request works after a suspend {attempt} attempt(s) in, the connect held "
-            f"{took:.0f} s across the stay, the console quiet")
+    return (
+        f"the station joined and a request works after a suspend {attempt} attempt(s) in, the connect held "
+        f"{took:.0f} s across the stay, the console quiet"
+    )
 
 
 def suspend_sections(guest: Guest, report: "Report") -> None:
-    report.section("the station stays joined through a suspend and wake", guest, lambda: check_suspend(guest))
-    report.section("the station stays joined through a suspend that follows Wi-Fi being turned off and on", guest,
-                   lambda: check_suspend_after_wifi_toggle(guest))
-    report.section("the station stays joined through a stay with the emulator stopped", guest,
-                   lambda: check_frozen_stay(guest))
-    report.section("a stay with the emulator stopped inside the station's connect delay ends with a working network "
-                   "and a quiet console", guest, lambda: check_suspend_in_connect_delay(guest))
+    report.section(
+        "the station stays joined through a suspend and wake", guest, lambda: check_suspend(guest)
+    )
+    report.section(
+        "the station stays joined through a suspend that follows Wi-Fi being turned off and on",
+        guest,
+        lambda: check_suspend_after_wifi_toggle(guest),
+    )
+    report.section(
+        "the station stays joined through a stay with the emulator stopped",
+        guest,
+        lambda: check_frozen_stay(guest),
+    )
+    report.section(
+        "a stay with the emulator stopped inside the station's connect delay ends with a working network "
+        "and a quiet console",
+        guest,
+        lambda: check_suspend_in_connect_delay(guest),
+    )
 
 
 def check_restart(guest: Guest) -> str | None:
@@ -1991,7 +2303,12 @@ def check_no_repair_logged(guest: Guest, when: str) -> None:
 
 def check_metered_kept(guest: Guest, waits: Waits) -> str | None:
     guest.shell(f"cmd wifi add-network {SSID} open -m")
-    wait_for("the metered network is joined", JOIN_SECONDS, lambda: None if guest.joined() else "not joined", guest)
+    wait_for(
+        "the metered network is joined",
+        JOIN_SECONDS,
+        lambda: None if guest.joined() else "not joined",
+        guest,
+    )
     if metered_override(guest.dump()) != 1:
         raise Failure("the network is not marked metered")
     guest.restart()
@@ -2008,7 +2325,11 @@ def script_ended(guest: Guest) -> str | None:
     starts the service on this boot and the reboot clears it, so 'stopped' is a run that began and ended on the
     current boot; init exposes no exit status, so a script that ends early at marker 2 ends like one that ran."""
     state = guest.script_service()
-    return None if state == "stopped" else f"the boot script's service is {state or 'not started'!r}, not 'stopped'"
+    return (
+        None
+        if state == "stopped"
+        else f"the boot script's service is {state or 'not started'!r}, not 'stopped'"
+    )
 
 
 def check_autojoin_kept(guest: Guest, waits: Waits, left_alone: bool | None = None) -> str | None:
@@ -2025,6 +2346,7 @@ def check_autojoin_kept(guest: Guest, waits: Waits, left_alone: bool | None = No
     marker the shell cannot read. The script's lines are looked for at every poll and kept once seen, because the
     main log buffer is small."""
     guest.shell(f"cmd wifi add-network {SSID} open -d")
+
     def autojoin_off() -> str | None:
         network = network_id(guest.listing())
         if network is None:
@@ -2047,19 +2369,34 @@ def check_autojoin_kept(guest: Guest, waits: Waits, left_alone: bool | None = No
         raise Failure("VirtWifi is not saved after the restart")
     values = configuration_autojoin(guest.dump(), network)
     if not values:
-        raise Failure("the Wi-Fi service's dump shows no Auto-connect for VirtWifi's configuration after the "
-                      "restart: nothing shows that the setting was kept")
+        raise Failure(
+            "the Wi-Fi service's dump shows no Auto-connect for VirtWifi's configuration after the "
+            "restart: nothing shows that the setting was kept"
+        )
     if any(values):
-        raise Failure("Auto-connect is on again after a restart: the boot script saved the network again")
+        raise Failure(
+            "Auto-connect is on again after a restart: the boot script saved the network again"
+        )
     if repaired:
-        raise Failure("the boot script saved the network again although the user turned Auto-connect off")
-    wait_for("the boot script ends on this boot", waits.repair, lambda: script_ended(guest), guest,
-             interval=POLL_SECONDS)
+        raise Failure(
+            "the boot script saved the network again although the user turned Auto-connect off"
+        )
+    wait_for(
+        "the boot script ends on this boot",
+        waits.repair,
+        lambda: script_ended(guest),
+        guest,
+        interval=POLL_SECONDS,
+    )
     if left_alone is True and not said:
-        raise Failure("the boot script did not say that it left the network alone: it did not read Auto-connect "
-                      "from the Wi-Fi service's dump in its own domain, or it found the network joined")
+        raise Failure(
+            "the boot script did not say that it left the network alone: it did not read Auto-connect "
+            "from the Wi-Fi service's dump in its own domain, or it found the network joined"
+        )
     if left_alone is False and said:
-        raise Failure("the boot script says that it left the network alone, which only a boot without marker 2 does")
+        raise Failure(
+            "the boot script says that it left the network alone, which only a boot without marker 2 does"
+        )
     return None
 
 
@@ -2068,7 +2405,12 @@ def check_forgotten_stays_forgotten(guest: Guest, waits: Waits) -> str | None:
     if identifier is None:
         raise Failure("VirtWifi is not saved")
     guest.shell(f"cmd wifi forget-network {identifier}")
-    wait_for("the network is forgotten", 30, lambda: None if network_id(guest.listing()) is None else "saved", guest)
+    wait_for(
+        "the network is forgotten",
+        30,
+        lambda: None if network_id(guest.listing()) is None else "saved",
+        guest,
+    )
     guest.restart()
     time.sleep(waits.quiet)
     if SSID in saved_ssids(guest.listing()):
@@ -2083,7 +2425,9 @@ def check_wifi_off_stays_off(guest: Guest, waits: Waits) -> str | None:
     guest.shell(f"cmd wifi add-network {SSID} open")
     guest.wait_joined(JOIN_SECONDS, "the station joins the network saved again")
     guest.shell("cmd wifi set-wifi-enabled disabled")
-    wait_for("Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest)
+    wait_for(
+        "Wi-Fi is off", 60, lambda: None if not wifi_enabled(guest.status()) else "still on", guest
+    )
     guest.restart()
     time.sleep(waits.quiet)
     if wifi_enabled(guest.status()):
@@ -2100,8 +2444,10 @@ def check_no_denials(guest: Guest) -> str | None:
     log found count too, since the log may have rotated them out since."""
     logged = guest.read_denials()
     if guest.denials:
-        raise Failure(f"SELinux denied the boot script's domain {len(guest.denials)} times:\n"
-                      + "\n".join(guest.denials[:5]))
+        raise Failure(
+            f"SELinux denied the boot script's domain {len(guest.denials)} times:\n"
+            + "\n".join(guest.denials[:5])
+        )
     return f"{logged} denials logged in all, none for {SCRIPT_DOMAIN} in {guest.denial_reads} reads of the log"
 
 
@@ -2110,10 +2456,16 @@ CRASH_SECTION = "NetworkStack, SystemUI and Settings neither crash nor stop answ
 # manifest's own process name, not its package), the status bar and Settings. A name that only starts with one
 # of these, another package or a private subprocess such as com.android.systemui:screenshot, is another
 # process, and none of those subprocesses is read as one of these three.
-WARNING_PROCESSES = ("com.android.networkstack.process", "com.android.systemui", "com.android.settings")
+WARNING_PROCESSES = (
+    "com.android.networkstack.process",
+    "com.android.systemui",
+    "com.android.settings",
+)
 # `logcat -v threadtime`: date, time, pid, tid, priority, tag, message. The log's own columns bind the lines of
 # one record, which other processes' lines may interleave.
-LOG_LINE = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFS])\s+(\S+)\s*:\s?(.*)$")
+LOG_LINE = re.compile(
+    r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFS])\s+(\S+)\s*:\s?(.*)$"
+)
 JAVA_PROCESS_LINE = re.compile(r"Process: (\S+), PID: (\d+)")
 ANR_LINE = re.compile(r"ANR in (\S+)(?: \(\S*\))?")
 NATIVE_PROCESS_LINE = re.compile(r"pid: \d+, (?:ppid: \d+, )?tid: \d+, name: .*  >>> (\S+) <<<")
@@ -2144,6 +2496,7 @@ class LogLine:
 @dataclass(frozen=True)
 class Finding:
     """A crash, an ANR or an illegal instruction in a log: the time stamp of its record, and what it says."""
+
     when: str
     problem: str
 
@@ -2153,7 +2506,9 @@ def log_lines(log: str) -> list[LogLine]:
     for text in log.splitlines():
         match = LOG_LINE.match(text)
         if match:
-            lines.append(LogLine(match[1], int(match[2]), int(match[3]), match[5], match[6], text.strip()))
+            lines.append(
+                LogLine(match[1], int(match[2]), int(match[3]), match[5], match[6], text.strip())
+            )
     return lines
 
 
@@ -2162,7 +2517,7 @@ def next_of_record(lines: list[LogLine], index: int, same_time: bool) -> LogLine
     tag, however many lines of other processes come between. One logged message that has several lines (a
     crash's header and its process line) carries one time stamp."""
     first = lines[index]
-    for line in lines[index + 1:]:
+    for line in lines[index + 1 :]:
         if line.stream == first.stream and (line.when == first.when or not same_time):
             return line
     return None
@@ -2199,7 +2554,11 @@ def crash_findings(log: str) -> list[Finding]:
             follow = next_of_record(lines, index, same_time=True)
             named = JAVA_PROCESS_LINE.fullmatch(follow.message.strip()) if follow else None
             if named is None:
-                found.append(Finding(line.when, f"a process crashed without naming itself: {line.text[:160]}"))
+                found.append(
+                    Finding(
+                        line.when, f"a process crashed without naming itself: {line.text[:160]}"
+                    )
+                )
             elif named[1] in WARNING_PROCESSES:
                 found.append(Finding(line.when, f"{named[1]} crashed: {line.text[:160]}"))
         anr = ANR_LINE.fullmatch(message)
@@ -2210,10 +2569,16 @@ def crash_findings(log: str) -> list[Finding]:
             # Signal 4 is reported above in any process.
             process = tombstone_process(lines, index)
             if process is None:
-                found.append(Finding(line.when, f"a native crash that names no process: {line.text[:160]}"))
+                found.append(
+                    Finding(line.when, f"a native crash that names no process: {line.text[:160]}")
+                )
             elif process in WARNING_PROCESSES:
-                found.append(Finding(line.when, f"{process} died of signal {signal[1]} ({signal[2]}): "
-                                                f"{line.text[:160]}"))
+                found.append(
+                    Finding(
+                        line.when,
+                        f"{process} died of signal {signal[1]} ({signal[2]}): {line.text[:160]}",
+                    )
+                )
     return found
 
 
@@ -2225,8 +2590,16 @@ def crash_problems(log: str) -> list[str]:
 # kind: the supplicant's disconnect and the platform's own (ConnectivityService says it of the network by its ID) are
 # what a station that the kernel dropped at the suspend shows within a tenth of a second of the wake.
 STATION_DROPS = (
-    ("wpa_supplicant", re.compile(r"\bCTRL-EVENT-DISCONNECTED\b"), "the supplicant reported a disconnect"),
-    ("ConnectivityService", re.compile(r"\[\d+ WIFI\] disconnected\b"), "ConnectivityService disconnected a network"),
+    (
+        "wpa_supplicant",
+        re.compile(r"\bCTRL-EVENT-DISCONNECTED\b"),
+        "the supplicant reported a disconnect",
+    ),
+    (
+        "ConnectivityService",
+        re.compile(r"\[\d+ WIFI\] disconnected\b"),
+        "ConnectivityService disconnected a network",
+    ),
 )
 
 
@@ -2235,7 +2608,7 @@ def lines_after(log: str, token: str) -> list[LogLine] | None:
     lines = log_lines(log)
     for index, line in enumerate(lines):
         if token in line.message:
-            return lines[index + 1:]
+            return lines[index + 1 :]
     return None
 
 
@@ -2244,9 +2617,15 @@ def disconnect_problems(log: str, mark: str) -> list[str]:
     log that no longer holds the mark cannot be read, which is no pass."""
     after = lines_after(log, mark)
     if after is None:
-        return ["the guest's log no longer holds the line logged before the suspend, so the stay cannot be read"]
-    return [f"{what}: {line.text[:160]}" for line in after for tag, pattern, what in STATION_DROPS
-            if line.tag == tag and pattern.search(line.message)]
+        return [
+            "the guest's log no longer holds the line logged before the suspend, so the stay cannot be read"
+        ]
+    return [
+        f"{what}: {line.text[:160]}"
+        for line in after
+        for tag, pattern, what in STATION_DROPS
+        if line.tag == tag and pattern.search(line.message)
+    ]
 
 
 def kept_network_problems(networks: dict[int, frozenset[str]], before: int) -> list[str]:
@@ -2264,7 +2643,12 @@ def log_seconds(when: str) -> float:
     date, clock = when.split()
     month, day = date.split("-")
     hours, minutes, seconds = clock.split(":")
-    return ((int(month) * 31 + int(day)) * 24 * 3600 + int(hours) * 3600 + int(minutes) * 60 + float(seconds))
+    return (
+        (int(month) * 31 + int(day)) * 24 * 3600
+        + int(hours) * 3600
+        + int(minutes) * 60
+        + float(seconds)
+    )
 
 
 def connect_took(log: str, mark: str) -> float | None:
@@ -2293,19 +2677,28 @@ CONSOLE_FAULTS = re.compile(r"\bWARNING:|\bCall Trace:")
 def console_problems(console: str) -> list[str]:
     """The lines of the launcher's log (the guest kernel's console among them) that report a kernel warning or print
     a call trace."""
-    return [f"the guest console says: {line.strip()[:200]}" for line in console.splitlines()
-            if CONSOLE_FAULTS.search(line)]
+    return [
+        f"the guest console says: {line.strip()[:200]}"
+        for line in console.splitlines()
+        if CONSOLE_FAULTS.search(line)
+    ]
 
 
 # The request that the guest makes WAKE_REQUEST_SECONDS after a wake, through its default network as an app's would
 # go: an ICMP echo to the launcher's gateway and a DNS query for `localhost` over TCP to its name server, both
 # answered inside the host. It prints the guest's clock at its start (the clock that the echo server logs with), the
 # ping's status and the bytes of the DNS answer (an error message goes to the null device: a refusal counts none).
-DNS_QUERY = bytes([0x00, 0x1b, 0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 9]) + b"localhost" + bytes([0, 0, 1, 0, 1])
+DNS_QUERY = (
+    bytes([0x00, 0x1B, 0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 9])
+    + b"localhost"
+    + bytes([0, 0, 1, 0, 1])
+)
 DNS_QUERY_OCTAL = "".join("\\%03o" % byte for byte in DNS_QUERY)
-WAKE_REQUEST = ("t=$(date +%s.%N); ping -c 1 -W 2 10.0.2.2 >/dev/null 2>&1; p=$?; "
-                f"n=$(printf '{DNS_QUERY_OCTAL}' | nc -w 3 10.0.2.3 53 2>/dev/null | wc -c); "
-                'echo "request t=$t ping_rc=$p dns_tcp_bytes=$n"')
+WAKE_REQUEST = (
+    "t=$(date +%s.%N); ping -c 1 -W 2 10.0.2.2 >/dev/null 2>&1; p=$?; "
+    f"n=$(printf '{DNS_QUERY_OCTAL}' | nc -w 3 10.0.2.3 53 2>/dev/null | wc -c); "
+    'echo "request t=$t ping_rc=$p dns_tcp_bytes=$n"'
+)
 REQUEST_LINE = re.compile(r"^request t=(\d+(?:\.\d+)?) ping_rc=(\d+) dns_tcp_bytes=(\d+)\s*$", re.M)
 
 
@@ -2314,13 +2707,19 @@ def request_problems(output: str) -> list[str]:
     server answered the query over TCP."""
     match = REQUEST_LINE.search(output)
     if match is None:
-        return [f"the request after the wake printed no answer: {output.strip()[-200:] or 'nothing'}"]
+        return [
+            f"the request after the wake printed no answer: {output.strip()[-200:] or 'nothing'}"
+        ]
     problems = []
     if match[2] != "0":
-        problems.append(f"the gateway did not answer a ping {WAKE_REQUEST_SECONDS:.0f} s after the wake (status {match[2]})")
+        problems.append(
+            f"the gateway did not answer a ping {WAKE_REQUEST_SECONDS:.0f} s after the wake (status {match[2]})"
+        )
     if int(match[3]) < DNS_ANSWER_MIN_BYTES:
-        problems.append(f"the name server did not answer a query over TCP {WAKE_REQUEST_SECONDS:.0f} s after the wake "
-                        f"({match[3]} bytes)")
+        problems.append(
+            f"the name server did not answer a query over TCP {WAKE_REQUEST_SECONDS:.0f} s after the wake "
+            f"({match[3]} bytes)"
+        )
     return problems
 
 
@@ -2355,8 +2754,13 @@ class LogStream:
         for buffer in ("main", "system", "crash"):
             arguments += ["-b", buffer]
         with self.path.open("wb") as output:
-            self.process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=output,
-                                            stderr=subprocess.STDOUT, start_new_session=True)
+            self.process = subprocess.Popen(
+                arguments,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
 
     def text(self) -> str:
         return self.path.read_text(errors="replace")
@@ -2373,8 +2777,10 @@ class LogStream:
             self.process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             self.stop()
-            raise CaptureFailure(f"the log stream did not end of itself in {seconds:.0f} s: it was stopped, and "
-                                 "what its guest still held for it was not read") from None
+            raise CaptureFailure(
+                f"the log stream did not end of itself in {seconds:.0f} s: it was stopped, and "
+                "what its guest still held for it was not read"
+            ) from None
 
     def stop(self) -> None:
         """Stops the logcat this object started, by its own process."""
@@ -2465,8 +2871,10 @@ class LogCapture:
 
     def check_stream(self) -> None:
         if not self.expect_end and self.boots and self.current.ended():
-            raise Failure("the log stream of this boot ended while the guest is up: crashes and ANRs after "
-                          "this point cannot be seen")
+            raise Failure(
+                "the log stream of this boot ended while the guest is up: crashes and ANRs after "
+                "this point cannot be seen"
+            )
 
     def stop(self) -> None:
         for segments in self.boots:
@@ -2487,13 +2895,17 @@ class LogCapture:
             if at >= 0:
                 line_end = text.find("\n", at)
                 line_start = text.rfind("\n", 0, at) + 1
-                parsed = log_lines(text[line_start:line_end if line_end >= 0 else len(text)])
+                parsed = log_lines(text[line_start : line_end if line_end >= 0 else len(text)])
                 if parsed:
-                    return (len(self.boots) - 1, parsed[0].when), text[:line_end if line_end >= 0 else len(text)]
+                    return (len(self.boots) - 1, parsed[0].when), text[
+                        : line_end if line_end >= 0 else len(text)
+                    ]
             if self.current.ended():
                 raise Failure("the log stream ended before it carried a line the guest logged")
             if time.monotonic() >= deadline:
-                raise Failure(f"the log stream did not carry a line the guest logged in {SYNC_SECONDS} s")
+                raise Failure(
+                    f"the log stream did not carry a line the guest logged in {SYNC_SECONDS} s"
+                )
             time.sleep(0.5)
 
     def scan(self, snapshot: str) -> list[tuple[tuple[int, str], str]]:
@@ -2554,6 +2966,7 @@ def check_no_crashes(guest: Guest) -> str | None:
 class Pin:
     """The network a section judges, and when the platform last gave it the validated capability: the same
     network, never given it again, is what "validated throughout" means."""
+
     net_id: int
     validated_at: int
 
@@ -2572,11 +2985,15 @@ def pin_problems(dump: str, pin: Pin) -> list[str]:
     if now is None:
         problems.append(f"network {pin.net_id} is no longer validated")
     elif now != pin.validated_at:
-        problems.append(f"network {pin.net_id} was validated again (lastValidated {pin.validated_at} -> {now})")
+        problems.append(
+            f"network {pin.net_id} was validated again (lastValidated {pin.validated_at} -> {now})"
+        )
     return problems
 
 
-def pin_network(guest: "Guest", seconds: float = WARNING_SECONDS, newer_than: int | None = None) -> Pin:
+def pin_network(
+    guest: "Guest", seconds: float = WARNING_SECONDS, newer_than: int | None = None
+) -> Pin:
     """Waits for the newest Wi-Fi network (newer than `newer_than`, when given) to be validated, and pins it."""
     found: list[Pin] = []
 
@@ -2599,8 +3016,13 @@ def pin_network(guest: "Guest", seconds: float = WARNING_SECONDS, newer_than: in
     return found[-1]
 
 
-def wait_problems(description: str, seconds: float, guest: Guest, problems: Callable[[], list[str]],
-                  interval: float = 5.0) -> None:
+def wait_problems(
+    description: str,
+    seconds: float,
+    guest: Guest,
+    problems: Callable[[], list[str]],
+    interval: float = 5.0,
+) -> None:
     """Waits until `problems` returns none; the last ones are the failure."""
     wait_for(description, seconds, lambda: "; ".join(problems()) or None, guest, interval=interval)
 
@@ -2609,9 +3031,14 @@ def sign_in_problems(guest: Guest) -> list[str]:
     """Whether anything asks to sign in: a notification of ConnectivityService (Sign in to network, and the
     no Internet, partial connectivity and lost Internet notices that tap through to a dialog whose answer
     tears the network down), or the captive portal login activity."""
-    problems = [f"a notification of ConnectivityService: {line}"
-                for line in connectivity_notifications(guest.notifications())]
-    problems += [f"the captive portal login activity: {line}" for line in captive_portal_activities(guest.activities())]
+    problems = [
+        f"a notification of ConnectivityService: {line}"
+        for line in connectivity_notifications(guest.notifications())
+    ]
+    problems += [
+        f"the captive portal login activity: {line}"
+        for line in captive_portal_activities(guest.activities())
+    ]
     return problems
 
 
@@ -2633,7 +3060,9 @@ def warning_problems(guest: Guest, probes_failed: bool, pin: Pin | None = None) 
     return problems
 
 
-def cleared_problems(guest: Guest, pin: Pin | None = None, after_failure: bool = False) -> list[str]:
+def cleared_problems(
+    guest: Guest, pin: Pin | None = None, after_failure: bool = False
+) -> list[str]:
     """What differs from a validated network whose check passed: the same, with the check's passing line and
     without the mark (and the status bar's icon in the dump). With `after_failure` the passing line is a
     new one, after the last failed check of the same network."""
@@ -2644,7 +3073,11 @@ def cleared_problems(guest: Guest, pin: Pin | None = None, after_failure: bool =
     problems = pin_problems(dump, pin) if pin is not None else []
     problems += validation_problems(wifi_networks(dump).get(net_id))
     logs = validation_logs(guest.network_stack()).get(net_id, [])
-    problems += passed_after_failed_problems(logs) if after_failure else check_log_problems(logs, CHECK_PASSED_LINE)
+    problems += (
+        passed_after_failed_problems(logs)
+        if after_failure
+        else check_log_problems(logs, CHECK_PASSED_LINE)
+    )
     problems += sign_in_problems(guest)
     problems += mark_problems(ui_nodes(guest.ui()), shown=False)
     return problems
@@ -2657,7 +3090,9 @@ def stays_validated(guest: Guest, pin: Pin | None = None) -> None:
     dump = guest.dump()
     status = selection_status(dump)
     if status != "NETWORK_SELECTION_ENABLED":
-        raise Failure(f"the network became {status} ({selection_disable_reason(dump)}) while the check failed")
+        raise Failure(
+            f"the network became {status} ({selection_disable_reason(dump)}) while the check failed"
+        )
     values = autojoin_values(dump)
     if not values or not all(values):
         raise Failure("Auto-connect is off")
@@ -2666,7 +3101,9 @@ def stays_validated(guest: Guest, pin: Pin | None = None) -> None:
     connectivity = guest.connectivity()
     net_id = pin.net_id if pin is not None else newest_wifi_network(connectivity)
     problems = pin_problems(connectivity, pin) if pin is not None else []
-    problems += validation_problems(None if net_id is None else wifi_networks(connectivity).get(net_id))
+    problems += validation_problems(
+        None if net_id is None else wifi_networks(connectivity).get(net_id)
+    )
     problems += sign_in_problems(guest)
     if problems:
         raise Failure("; ".join(problems))
@@ -2681,7 +3118,9 @@ def hold_validated(guest: Guest, seconds: float, pin: Pin | None = None) -> None
         time.sleep(POLL_SECONDS)
 
 
-def hold_quiet(guest: Guest, server: "ProbeServer", scenario: str, seconds: float, pin: Pin) -> None:
+def hold_quiet(
+    guest: Guest, server: "ProbeServer", scenario: str, seconds: float, pin: Pin
+) -> None:
     """For `seconds` the network stays as `stays_validated` says and no check reaches the server: a check that
     comes after a pass is a timer that the pass left, and it would pass for the forced check that follows."""
     seen = len(server.checks(scenario))
@@ -2691,14 +3130,23 @@ def hold_quiet(guest: Guest, server: "ProbeServer", scenario: str, seconds: floa
         stays_validated(guest, pin)
         extra = len(server.checks(scenario)) - seen
         if extra:
-            raise Failure(f"{extra} check(s) reached the server in the {seconds:.0f} s after a check passed: "
-                          "a timer was left, and the forced check would not be told from it")
+            raise Failure(
+                f"{extra} check(s) reached the server in the {seconds:.0f} s after a check passed: "
+                "a timer was left, and the forced check would not be told from it"
+            )
         time.sleep(POLL_SECONDS)
 
 
-def wait_watching(description: str, seconds: float, guest: Guest, pin: Pin, check: Callable[[], str | None],
-                  interval: float = 3.0) -> None:
+def wait_watching(
+    description: str,
+    seconds: float,
+    guest: Guest,
+    pin: Pin,
+    check: Callable[[], str | None],
+    interval: float = 3.0,
+) -> None:
     """Waits for `check` while the network stays the one validated network: a change of it fails at once."""
+
     def step() -> str | None:
         stays_validated(guest, pin)
         return check()
@@ -2706,11 +3154,15 @@ def wait_watching(description: str, seconds: float, guest: Guest, pin: Pin, chec
     wait_for(description, seconds, step, guest, interval=interval)
 
 
-def warning_shown(guest: Guest, probes_failed: bool, seconds: float, what: str, pin: Pin | None = None) -> None:
+def warning_shown(
+    guest: Guest, probes_failed: bool, seconds: float, what: str, pin: Pin | None = None
+) -> None:
     """The warning shows within WARNING_SECONDS, and is held for `seconds`, with the Internet page in front."""
     guest.show_internet_page()
     try:
-        wait_problems(what, WARNING_SECONDS, guest, lambda: warning_problems(guest, probes_failed, pin))
+        wait_problems(
+            what, WARNING_SECONDS, guest, lambda: warning_problems(guest, probes_failed, pin)
+        )
         hold_validated(guest, seconds, pin)
         problems = warning_problems(guest, probes_failed, pin)
         if problems:
@@ -2737,7 +3189,13 @@ def check_warning_after_wake(guest: Guest) -> str | None:
         raise Failure("the suspend left no record of the wake")
     problems = kept_problems(guest, pin.net_id, guest.wake)
     try:
-        warning_shown(guest, True, SHORT_HOLD_SECONDS, "the failed check shows only the warning after the wake", pin)
+        warning_shown(
+            guest,
+            True,
+            SHORT_HOLD_SECONDS,
+            "the failed check shows only the warning after the wake",
+            pin,
+        )
     except Failure as problem:
         problems.append(str(problem))
     if problems:
@@ -2748,9 +3206,11 @@ def check_warning_after_wake(guest: Guest) -> str | None:
 def page_settings(port: int, scenario: str = "") -> dict[str, str]:
     """The probes' HTTP and fallback URLs at the host's server (through `adb reverse` on the guest's loopback),
     under the scenario's path, and the HTTPS URL at the black hole, so a page answer is all the check gets."""
-    return {"captive_portal_http_url": f"http://127.0.0.1:{port}{scenario}/generate_204",
-            "captive_portal_fallback_url": f"http://127.0.0.1:{port}{scenario}/gen_204",
-            "captive_portal_https_url": f"https://{BLACKHOLE}/generate_204"}
+    return {
+        "captive_portal_http_url": f"http://127.0.0.1:{port}{scenario}/generate_204",
+        "captive_portal_fallback_url": f"http://127.0.0.1:{port}{scenario}/gen_204",
+        "captive_portal_https_url": f"https://{BLACKHOLE}/generate_204",
+    }
 
 
 PAGE_CODES = {"redirect": 302, "page": 200}
@@ -2758,11 +3218,15 @@ PAGE_CODES = {"redirect": 302, "page": 200}
 
 def server_answer_problems(server: "ProbeServer", scenario: str, code: int) -> list[str]:
     """What the server gave the HTTP probes of the scenario: some request, each answered with `code`."""
-    statuses = [status for _, path, status in server.requests(scenario) if path.endswith("/generate_204")]
+    statuses = [
+        status for _, path, status in server.requests(scenario) if path.endswith("/generate_204")
+    ]
     if not statuses:
         return [f"the server saw no HTTP probe of {scenario}"]
     wrong = sorted({status for status in statuses if status != code})
-    return [f"the server answered the probes of {scenario} with {wrong}, not {code}"] if wrong else []
+    return (
+        [f"the server answered the probes of {scenario} with {wrong}, not {code}"] if wrong else []
+    )
 
 
 def check_page_answer_warns(guest: Guest, server: "ProbeServer", mode: str) -> str | None:
@@ -2775,19 +3239,37 @@ def check_page_answer_warns(guest: Guest, server: "ProbeServer", mode: str) -> s
     server.mode = mode
     server.clear()
     guest.reverse(server.port)
-    guest.rejoin_with_settings(page_settings(server.port, scenario), clear=(*PRIVATE_DNS_SETTINGS, USE_HTTPS_FLAG))
+    guest.rejoin_with_settings(
+        page_settings(server.port, scenario), clear=(*PRIVATE_DNS_SETTINGS, USE_HTTPS_FLAG)
+    )
     pin = pin_network(guest)
-    wait_for("a probe reaches the host's server", WARNING_SECONDS,
-             lambda: None if server.probes(scenario) else "the server has seen no request of this scenario", guest)
-    wait_problems(f"the current network's probe received the {mode} answer", WARNING_SECONDS, guest,
-                  lambda: probe_answer_problems(guest.validation_log(pin.net_id), scenario, code)
-                  + server_answer_problems(server, scenario, code), interval=2.0)
-    warning_shown(guest, False, WARNING_HOLD_SECONDS, f"the {mode} answer shows only the warning", pin)
+    wait_for(
+        "a probe reaches the host's server",
+        WARNING_SECONDS,
+        lambda: (
+            None if server.probes(scenario) else "the server has seen no request of this scenario"
+        ),
+        guest,
+    )
+    wait_problems(
+        f"the current network's probe received the {mode} answer",
+        WARNING_SECONDS,
+        guest,
+        lambda: (
+            probe_answer_problems(guest.validation_log(pin.net_id), scenario, code)
+            + server_answer_problems(server, scenario, code)
+        ),
+        interval=2.0,
+    )
+    warning_shown(
+        guest, False, WARNING_HOLD_SECONDS, f"the {mode} answer shows only the warning", pin
+    )
     return f"{len(server.probes(scenario))} requests answered {code} and read by the network's own probe"
 
 
-def validated_while_unanswered(guest: Guest, server: "ProbeServer", scenario: str,
-                               seconds: float = WARNING_SECONDS) -> Pin:
+def validated_while_unanswered(
+    guest: Guest, server: "ProbeServer", scenario: str, seconds: float = WARNING_SECONDS
+) -> Pin:
     """Waits for the first check of the network (the scenario's first HTTP probe, which the server holds) to be
     at the server, looks at `dumpsys connectivity` while that request is open and unanswered (open before the
     look and still open after it, so the whole look fell inside), and requires the newest network to be
@@ -2803,14 +3285,18 @@ def validated_while_unanswered(guest: Guest, server: "ProbeServer", scenario: st
         if state in ("idle", "armed"):
             return "the server has seen no check"
         if state == "released":
-            raise Failure("the first check's answer was out before a look at the network was made: "
-                          f"no look fell inside the {HELD_ANSWER_SECONDS:.0f} s hold")
+            raise Failure(
+                "the first check's answer was out before a look at the network was made: "
+                f"no look fell inside the {HELD_ANSWER_SECONDS:.0f} s hold"
+            )
         dump = guest.connectivity()
         net_id = newest_wifi_network(dump)
         messages = [] if net_id is None else guest.validation_log(net_id)
         if server.hold_state(scenario) != "open":
-            raise Failure("the held answer was out before the look at the network was complete: "
-                          f"no look fell inside the {HELD_ANSWER_SECONDS:.0f} s hold")
+            raise Failure(
+                "the held answer was out before the look at the network was complete: "
+                f"no look fell inside the {HELD_ANSWER_SECONDS:.0f} s hold"
+            )
         problems = validation_problems(None if net_id is None else wifi_networks(dump)[net_id])
         problems += completed_before_problems(messages)
         when = None if net_id is None else last_validated(dump).get(net_id)
@@ -2822,7 +3308,13 @@ def validated_while_unanswered(guest: Guest, server: "ProbeServer", scenario: st
         return None
 
     try:
-        wait_for("the first check's request is held at the host's server", seconds, look, guest, interval=1.0)
+        wait_for(
+            "the first check's request is held at the host's server",
+            seconds,
+            look,
+            guest,
+            interval=1.0,
+        )
     finally:
         server.release()
     return found[-1]
@@ -2843,20 +3335,38 @@ def check_recovery_on_one_network(guest: Guest, server: "ProbeServer") -> str | 
     guest.reverse(server.port)
     guest.show_internet_page()
     try:
-        guest.rejoin_with_settings({**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"},
-                                   clear=PRIVATE_DNS_SETTINGS)
+        guest.rejoin_with_settings(
+            {**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"},
+            clear=PRIVATE_DNS_SETTINGS,
+        )
         pin = validated_while_unanswered(guest, server, scenario)
         # The answer is out: the check's result is logged, and the network was validated before any probe of it.
-        wait_problems("the first check's result is logged", WARNING_SECONDS, guest,
-                      lambda: check_log_problems(guest.validation_log(pin.net_id), CHECK_FAILED_LINE), interval=1.0)
+        wait_problems(
+            "the first check's result is logged",
+            WARNING_SECONDS,
+            guest,
+            lambda: check_log_problems(guest.validation_log(pin.net_id), CHECK_FAILED_LINE),
+            interval=1.0,
+        )
         messages = guest.validation_log(pin.net_id)
-        first = first_validation_problems(messages) + first_completion_problems(messages, scenario, 200)
+        first = first_validation_problems(messages) + first_completion_problems(
+            messages, scenario, 200
+        )
         if first:
             raise Failure("; ".join(first))
-        wait_watching("the failed check shows in Settings and in the status bar, with no other action",
-                      WARNING_SECONDS, guest, pin,
-                      lambda: "; ".join(warning_problems(guest, False, pin)
-                                        + probe_answer_problems(guest.validation_log(pin.net_id), scenario, 200)) or None)
+        wait_watching(
+            "the failed check shows in Settings and in the status bar, with no other action",
+            WARNING_SECONDS,
+            guest,
+            pin,
+            lambda: (
+                "; ".join(
+                    warning_problems(guest, False, pin)
+                    + probe_answer_problems(guest.validation_log(pin.net_id), scenario, 200)
+                )
+                or None
+            ),
+        )
 
         def retried() -> str | None:
             times = server.checks(scenario)
@@ -2867,37 +3377,69 @@ def check_recovery_on_one_network(guest: Guest, server: "ProbeServer") -> str | 
                 raise Failure("; ".join(problems))
             return None
 
-        wait_watching("the check comes back after the back-off", WARNING_SECONDS, guest, pin, retried)
+        wait_watching(
+            "the check comes back after the back-off", WARNING_SECONDS, guest, pin, retried
+        )
         wrong = server_answer_problems(server, scenario, 200)
         if wrong:
             raise Failure("; ".join(wrong))
         # The server now gives the expected answer, and the HTTP probe alone is asked: nothing else changes,
         # and no rejoin.
         server.mode = "expected"
-        wait_watching("the warning goes from Settings and the status bar when the host's server passes a check",
-                      WARNING_SECONDS, guest, pin,
-                      lambda: "; ".join(cleared_problems(guest, pin, after_failure=True)
-                                        + https_off_problems(guest.validation_log(pin.net_id))) or None)
+        wait_watching(
+            "the warning goes from Settings and the status bar when the host's server passes a check",
+            WARNING_SECONDS,
+            guest,
+            pin,
+            lambda: (
+                "; ".join(
+                    cleared_problems(guest, pin, after_failure=True)
+                    + https_off_problems(guest.validation_log(pin.net_id))
+                )
+                or None
+            ),
+        )
         # A forced re-evaluation checks the network again. No timer is left after a pass, which the quiet hold
         # shows, so a new check at the server is the forced one.
         hold_quiet(guest, server, scenario, QUIET_SECONDS, pin)
         server.mode = "page"
         seen = len(server.checks(scenario))
         guest.reevaluate(pin.net_id)
-        wait_watching("a forced re-evaluation checks the network again", FORCE_SECONDS, guest, pin,
-                      lambda: None if len(server.checks(scenario)) > seen else "the server saw no new check")
-        wait_watching("the warning returns after the forced check", WARNING_SECONDS, guest, pin,
-                      lambda: "; ".join(warning_problems(guest, False, pin)) or None)
+        wait_watching(
+            "a forced re-evaluation checks the network again",
+            FORCE_SECONDS,
+            guest,
+            pin,
+            lambda: None if len(server.checks(scenario)) > seen else "the server saw no new check",
+        )
+        wait_watching(
+            "the warning returns after the forced check",
+            WARNING_SECONDS,
+            guest,
+            pin,
+            lambda: "; ".join(warning_problems(guest, False, pin)) or None,
+        )
         server.mode = "expected"
-        wait_watching("the warning goes again when the next check passes at the host's server", WARNING_SECONDS,
-                      guest, pin,
-                      lambda: "; ".join(cleared_problems(guest, pin, after_failure=True)
-                                        + https_off_problems(guest.validation_log(pin.net_id))) or None)
+        wait_watching(
+            "the warning goes again when the next check passes at the host's server",
+            WARNING_SECONDS,
+            guest,
+            pin,
+            lambda: (
+                "; ".join(
+                    cleared_problems(guest, pin, after_failure=True)
+                    + https_off_problems(guest.validation_log(pin.net_id))
+                )
+                or None
+            ),
+        )
         hold_validated(guest, SHORT_HOLD_SECONDS, pin)
     finally:
         guest.leave_internet_page()
-    return (f"network {pin.net_id} validated while its first check was unanswered and at {pin.validated_at} "
-            f"throughout, {len(server.checks(scenario))} checks at the host's server (HTTPS probe off)")
+    return (
+        f"network {pin.net_id} validated while its first check was unanswered and at {pin.validated_at} "
+        f"throughout, {len(server.checks(scenario))} checks at the host's server (HTTPS probe off)"
+    )
 
 
 def same_network_problems(networks: dict[int, frozenset[str]], net_id: int) -> list[str]:
@@ -2937,8 +3479,13 @@ def pin_recovered(guest: Guest, net_id: int, seconds: float = WARNING_SECONDS) -
         found.append(Pin(net_id, when))
         return None
 
-    wait_for("the network is validated again and its private DNS is not broken", seconds, recovered, guest,
-             interval=2.0)
+    wait_for(
+        "the network is validated again and its private DNS is not broken",
+        seconds,
+        recovered,
+        guest,
+        interval=2.0,
+    )
     return found[-1]
 
 
@@ -2949,7 +3496,9 @@ def first_pass_problems(messages: list[str]) -> str | None:
     return "; ".join(https_off_problems(messages)) or None
 
 
-def check_forced_evaluation_after_private_dns_failed(guest: Guest, server: "ProbeServer") -> str | None:
+def check_forced_evaluation_after_private_dns_failed(
+    guest: Guest, server: "ProbeServer"
+) -> str | None:
     """A forced re-evaluation of a network whose strict private DNS name fails is evaluated as the stock
     platform does: the network stays not validated, with its private DNS broken, and no check runs (a check
     would report it validated while its private DNS is broken). Each request is judged by itself: the log
@@ -2961,17 +3510,28 @@ def check_forced_evaluation_after_private_dns_failed(guest: Guest, server: "Prob
     server.mode = "expected"
     server.clear()
     guest.reverse(server.port)
-    guest.rejoin_with_settings({**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"},
-                               clear=PRIVATE_DNS_SETTINGS)
+    guest.rejoin_with_settings(
+        {**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"}, clear=PRIVATE_DNS_SETTINGS
+    )
     pin = pin_network(guest)
     net_id = pin.net_id
-    wait_watching("the first check passes at the host's server", WARNING_SECONDS, guest, pin,
-                  lambda: first_pass_problems(guest.validation_log(net_id)))
+    wait_watching(
+        "the first check passes at the host's server",
+        WARNING_SECONDS,
+        guest,
+        pin,
+        lambda: first_pass_problems(guest.validation_log(net_id)),
+    )
     union = LogUnion()
     # The setting changes with no rejoin: the platform evaluates the name for the network it has.
     guest.put_settings({"private_dns_mode": "hostname", "private_dns_specifier": UNRESOLVED_NAME})
-    wait_problems("the platform reports the name that does not resolve: not validated, private DNS broken",
-                  WARNING_SECONDS, guest, lambda: unresolved_problems(guest, net_id), interval=2.0)
+    wait_problems(
+        "the platform reports the name that does not resolve: not validated, private DNS broken",
+        WARNING_SECONDS,
+        guest,
+        lambda: unresolved_problems(guest, net_id),
+        interval=2.0,
+    )
     checks = len(server.checks(scenario))
     union.add(guest.validation_entries(net_id))
     before = list(union.entries)
@@ -3003,10 +3563,17 @@ def check_forced_evaluation_after_private_dns_failed(guest: Guest, server: "Prob
             return "the server saw no new check"
         return "; ".join(forced_request_problems(before, list(union.entries), checked=True)) or None
 
-    wait_watching("a forced re-evaluation checks the network that is validated again", FORCE_SECONDS, guest,
-                  recovered, checked)
-    return (f"network {net_id}: not validated and no check for {UNVALIDATED_SECONDS} s after the forced "
-            "re-evaluation, validated and checked again once the name was gone")
+    wait_watching(
+        "a forced re-evaluation checks the network that is validated again",
+        FORCE_SECONDS,
+        guest,
+        recovered,
+        checked,
+    )
+    return (
+        f"network {net_id}: not validated and no check for {UNVALIDATED_SECONDS} s after the forced "
+        "re-evaluation, validated and checked again once the name was gone"
+    )
 
 
 def private_dns_probe_problems(first: int, last: int) -> list[str]:
@@ -3015,8 +3582,10 @@ def private_dns_probe_problems(first: int, last: int) -> list[str]:
     if first < 1:
         return ["the log shows no private DNS probe: the strict name was never evaluated"]
     if last > first:
-        return [f"private DNS was probed {last - first} more times while the checks failed ({first} -> {last}): "
-                "each check evaluates it again"]
+        return [
+            f"private DNS was probed {last - first} more times while the checks failed ({first} -> {last}): "
+            "each check evaluates it again"
+        ]
     return []
 
 
@@ -3028,13 +3597,19 @@ def check_strict_private_dns_holds(guest: Guest, server: "ProbeServer") -> str |
     server.mode = "page"
     server.clear()
     guest.reverse(server.port)
-    settings = {**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0", "private_dns_mode": "hostname",
-                "private_dns_specifier": PRIVATE_DNS_HOST}
+    settings = {
+        **page_settings(server.port, scenario),
+        USE_HTTPS_FLAG: "0",
+        "private_dns_mode": "hostname",
+        "private_dns_specifier": PRIVATE_DNS_HOST,
+    }
     guest.rejoin_with_settings(settings, clear=())
     try:
         pin = pin_network(guest)
     except Failure as problem:
-        raise Failure(f"{problem}; the host must reach the private DNS server {PRIVATE_DNS_HOST}") from problem
+        raise Failure(
+            f"{problem}; the host must reach the private DNS server {PRIVATE_DNS_HOST}"
+        ) from problem
     union = LogUnion()
     first: list[int] = []
 
@@ -3045,8 +3620,14 @@ def check_strict_private_dns_holds(guest: Guest, server: "ProbeServer") -> str |
             first.append(union.count(PRIVATE_DNS_PROBE))
         return None if failed >= RETRIES_NEEDED + 1 else f"{failed} failed checks so far"
 
-    wait_watching("the checks fail one after the other while the network stays validated", WARNING_SECONDS,
-                  guest, pin, failed_enough, interval=2.0)
+    wait_watching(
+        "the checks fail one after the other while the network stays validated",
+        WARNING_SECONDS,
+        guest,
+        pin,
+        failed_enough,
+        interval=2.0,
+    )
     last = union.count(PRIVATE_DNS_PROBE)
     problems = private_dns_probe_problems(first[0], last)
     if problems:
@@ -3063,15 +3644,22 @@ def check_passing_check_clears(guest: Guest, server: "ProbeServer") -> str | Non
     server.mode = "expected"
     server.clear()
     guest.reverse(server.port)
-    guest.rejoin_with_settings({**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"},
-                               clear=PRIVATE_DNS_SETTINGS)
+    guest.rejoin_with_settings(
+        {**page_settings(server.port, scenario), USE_HTTPS_FLAG: "0"}, clear=PRIVATE_DNS_SETTINGS
+    )
     pin = pin_network(guest)
     guest.show_internet_page()
     try:
-        wait_problems("the warning is not there when the host's server passes the check", WARNING_SECONDS, guest,
-                      lambda: cleared_problems(guest, pin)
-                      + probe_answer_problems(guest.validation_log(pin.net_id), scenario, 204)
-                      + https_off_problems(guest.validation_log(pin.net_id)))
+        wait_problems(
+            "the warning is not there when the host's server passes the check",
+            WARNING_SECONDS,
+            guest,
+            lambda: (
+                cleared_problems(guest, pin)
+                + probe_answer_problems(guest.validation_log(pin.net_id), scenario, 204)
+                + https_off_problems(guest.validation_log(pin.net_id))
+            ),
+        )
         hold_validated(guest, SHORT_HOLD_SECONDS, pin)
     finally:
         guest.leave_internet_page()
@@ -3086,8 +3674,15 @@ def check_stock_servers_clear(guest: Guest) -> str | None:
     pin = pin_network(guest)
     guest.show_internet_page()
     try:
-        wait_problems("the stock servers leave no warning (the host must reach them)", WARNING_SECONDS, guest,
-                      lambda: cleared_problems(guest, pin) + stock_answer_problems(guest.validation_log(pin.net_id)))
+        wait_problems(
+            "the stock servers leave no warning (the host must reach them)",
+            WARNING_SECONDS,
+            guest,
+            lambda: (
+                cleared_problems(guest, pin)
+                + stock_answer_problems(guest.validation_log(pin.net_id))
+            ),
+        )
     finally:
         guest.leave_internet_page()
     return None
@@ -3099,26 +3694,53 @@ def warning_sections(guest: Guest, server: "ProbeServer", report: "Report") -> N
     is not probed again for each check. The settings are deleted after, so the sections that follow start
     from the stock ones."""
     try:
-        report.section("a failed internet check shows only the warning, and the network stays validated", guest,
-                       lambda: check_failed_check_warns(guest))
-        report.section("the warning stays on the same network after a suspend and wake", guest,
-                       lambda: check_warning_after_wake(guest))
-        report.section("a sign-in page in place of the expected answer shows only the warning", guest,
-                       lambda: check_page_answer_warns(guest, server, "redirect"))
-        report.section("a block page in place of the expected answer shows only the warning", guest,
-                       lambda: check_page_answer_warns(guest, server, "page"))
-        report.section("the warning follows one network from a failing check to a passing one and back, at the "
-                       "host's server with the HTTPS probe off", guest,
-                       lambda: check_recovery_on_one_network(guest, server))
-        report.section("a forced re-evaluation does not validate a network whose strict private DNS failed "
-                       "(the host's server answers, the HTTPS probe off)", guest,
-                       lambda: check_forced_evaluation_after_private_dns_failed(guest, server))
-        report.section("a check that the host's server passes, with the HTTPS probe off, leaves no warning", guest,
-                       lambda: check_passing_check_clears(guest, server))
-        report.section("a check that the stock servers pass, with both probes asked, leaves no warning", guest,
-                       lambda: check_stock_servers_clear(guest))
-        report.section("a failing check does not probe a strict private DNS name again", guest,
-                       lambda: check_strict_private_dns_holds(guest, server))
+        report.section(
+            "a failed internet check shows only the warning, and the network stays validated",
+            guest,
+            lambda: check_failed_check_warns(guest),
+        )
+        report.section(
+            "the warning stays on the same network after a suspend and wake",
+            guest,
+            lambda: check_warning_after_wake(guest),
+        )
+        report.section(
+            "a sign-in page in place of the expected answer shows only the warning",
+            guest,
+            lambda: check_page_answer_warns(guest, server, "redirect"),
+        )
+        report.section(
+            "a block page in place of the expected answer shows only the warning",
+            guest,
+            lambda: check_page_answer_warns(guest, server, "page"),
+        )
+        report.section(
+            "the warning follows one network from a failing check to a passing one and back, at the "
+            "host's server with the HTTPS probe off",
+            guest,
+            lambda: check_recovery_on_one_network(guest, server),
+        )
+        report.section(
+            "a forced re-evaluation does not validate a network whose strict private DNS failed "
+            "(the host's server answers, the HTTPS probe off)",
+            guest,
+            lambda: check_forced_evaluation_after_private_dns_failed(guest, server),
+        )
+        report.section(
+            "a check that the host's server passes, with the HTTPS probe off, leaves no warning",
+            guest,
+            lambda: check_passing_check_clears(guest, server),
+        )
+        report.section(
+            "a check that the stock servers pass, with both probes asked, leaves no warning",
+            guest,
+            lambda: check_stock_servers_clear(guest),
+        )
+        report.section(
+            "a failing check does not probe a strict private DNS name again",
+            guest,
+            lambda: check_strict_private_dns_holds(guest, server),
+        )
     finally:
         try:
             guest.delete_settings(ALL_CHECK_SETTINGS)
@@ -3127,27 +3749,98 @@ def warning_sections(guest: Guest, server: "ProbeServer", report: "Report") -> N
             print(f"     the probe settings were not deleted: {problem}", file=sys.stderr)
 
 
-def fresh(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits) -> None:
+def app_forward_echo(guest: Guest, port: int) -> str:
+    held = guest.shell("ip -4 -o addr show dev eth0")
+    if GUEST_ETHERNET_ADDRESS not in held:
+        raise Failure(f"eth0 does not hold {GUEST_ETHERNET_ADDRESS}")
+    pid = guest.shell(
+        f"nohup nc -s {GUEST_ETHERNET_ADDRESS} -p {APP_ECHO_PORT} -L cat "
+        "</dev/null >/dev/null 2>&1 & echo $!"
+    ).strip()
+    if not pid.isascii() or not pid.isdigit() or int(pid) <= 1:
+        raise Failure("the eth0 echo server did not give its process ID")
+
+    def echo() -> str | None:
+        try:
+            connection = Echo(port, "app-forward-eth0")
+        except OSError as problem:
+            return str(problem)
+        try:
+            return connection.exchange("app-forward-eth0")
+        finally:
+            connection.close()
+
+    try:
+        wait_for("the eth0 app forward echoes", 30, echo, guest, interval=1)
+        return "the app forward delivered a TCP echo on eth0"
+    finally:
+        guest.shell(f"kill {pid} 2>/dev/null || true", timeout=10)
+
+
+def fresh(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits
+) -> None:
     print("fresh data disk")
-    guest = start_guest(options, adb, private, options.release, private / "fresh", provision=True, watched=True)
+    app_port = slot_ports.slot_port(APP_FORWARD_OFFSET, 0)
+    if not app_port:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            app_port = reservation.getsockname()[1]
+    guest = start_guest(
+        options,
+        adb,
+        private,
+        options.release,
+        private / "fresh",
+        provision=True,
+        watched=True,
+        app_forward_port=app_port,
+    )
     server: ProbeServer | None = None
     try:
         server = ProbeServer()
         report.section("overlay is applied", guest, lambda: check_overlay(guest))
-        report.section("VirtWifi is saved and joined at the first boot", guest, lambda: check_saved_and_joined(guest))
-        report.section("the boot script runs without SELinux denials", guest, lambda: check_no_denials(guest))
+        report.section(
+            "VirtWifi is saved and joined at the first boot",
+            guest,
+            lambda: check_saved_and_joined(guest),
+        )
+        report.section(
+            "the app forward reaches the guest Ethernet address",
+            guest,
+            lambda: app_forward_echo(guest, app_port),
+        )
+        report.section(
+            "the boot script runs without SELinux denials", guest, lambda: check_no_denials(guest)
+        )
         warning_sections(guest, server, report)
-        report.section("a failed internet check does not disable the network", guest,
-                       lambda: check_not_disabled(guest))
+        report.section(
+            "a failed internet check does not disable the network",
+            guest,
+            lambda: check_not_disabled(guest),
+        )
         suspend_sections(guest, report)
-        report.section("the station joins again after a restart", guest, lambda: check_restart(guest))
-        report.section("a joined network keeps its metered setting across a restart", guest,
-                       lambda: check_metered_kept(guest, waits))
-        report.section("a network with Auto-connect off keeps it across a restart", guest,
-                       lambda: check_autojoin_kept(guest, waits))
-        report.section("a forgotten network stays forgotten", guest,
-                       lambda: check_forgotten_stays_forgotten(guest, waits))
-        report.section("Wi-Fi that is off stays off", guest, lambda: check_wifi_off_stays_off(guest, waits))
+        report.section(
+            "the station joins again after a restart", guest, lambda: check_restart(guest)
+        )
+        report.section(
+            "a joined network keeps its metered setting across a restart",
+            guest,
+            lambda: check_metered_kept(guest, waits),
+        )
+        report.section(
+            "a network with Auto-connect off keeps it across a restart",
+            guest,
+            lambda: check_autojoin_kept(guest, waits),
+        )
+        report.section(
+            "a forgotten network stays forgotten",
+            guest,
+            lambda: check_forgotten_stays_forgotten(guest, waits),
+        )
+        report.section(
+            "Wi-Fi that is off stays off", guest, lambda: check_wifi_off_stays_off(guest, waits)
+        )
         report.section(CRASH_SECTION, guest, lambda: check_no_crashes(guest))
     finally:
         if server is not None:
@@ -3159,14 +3852,26 @@ def wake_only(options: argparse.Namespace, adb: str, private: pathlib.Path, repo
     """The sections that judge a suspend and wake, on a fresh data disk: the warning of a failed check on the network
     that a wake keeps, and the three stays."""
     print("fresh data disk (a suspend and wake only)")
-    guest = start_guest(options, adb, private, options.release, private / "fresh", provision=True, watched=True)
+    guest = start_guest(
+        options, adb, private, options.release, private / "fresh", provision=True, watched=True
+    )
     try:
-        report.section("VirtWifi is saved and joined at the first boot", guest, lambda: check_saved_and_joined(guest))
+        report.section(
+            "VirtWifi is saved and joined at the first boot",
+            guest,
+            lambda: check_saved_and_joined(guest),
+        )
         try:
-            report.section("a failed internet check shows only the warning, and the network stays validated", guest,
-                           lambda: check_failed_check_warns(guest))
-            report.section("the warning stays on the same network after a suspend and wake", guest,
-                           lambda: check_warning_after_wake(guest))
+            report.section(
+                "a failed internet check shows only the warning, and the network stays validated",
+                guest,
+                lambda: check_failed_check_warns(guest),
+            )
+            report.section(
+                "the warning stays on the same network after a suspend and wake",
+                guest,
+                lambda: check_warning_after_wake(guest),
+            )
         finally:
             try:
                 guest.delete_settings(ALL_CHECK_SETTINGS)
@@ -3187,8 +3892,10 @@ def check_repaired(guest: Guest, waits: Waits) -> str | None:
     # The script has polled the station by now.
     guest.read_denials()
     if state != "NETWORK_SELECTION_PERMANENTLY_DISABLED" and not logged:
-        raise Failure(f"the data disk holds the network {state}, not disabled: the previous release's disabled "
-                      "state did not reach the disk, so no repair is shown")
+        raise Failure(
+            f"the data disk holds the network {state}, not disabled: the previous release's disabled "
+            "state did not reach the disk, so no repair is shown"
+        )
 
     def joined() -> str | None:
         nonlocal logged
@@ -3199,7 +3906,13 @@ def check_repaired(guest: Guest, waits: Waits) -> str | None:
             guest.read_denials()
         return None if station else "the station has not joined"
 
-    wait_for("the first boot of the release joins the network", waits.repair, joined, guest, interval=POLL_SECONDS)
+    wait_for(
+        "the first boot of the release joins the network",
+        waits.repair,
+        joined,
+        guest,
+        interval=POLL_SECONDS,
+    )
     status = selection_status(guest.dump())
     if status != "NETWORK_SELECTION_ENABLED":
         raise Failure(f"the network joined but is {status}")
@@ -3218,15 +3931,19 @@ def check_disabled_on_disk(guest: Guest) -> None:
     while True:
         guest.alive()
         if guest.joined():
-            raise Failure("the station joined the network after a restart of the previous release, so its "
-                          "disk holds the network enabled")
+            raise Failure(
+                "the station joined the network after a restart of the previous release, so its "
+                "disk holds the network enabled"
+            )
         if time.monotonic() >= deadline:
             break
         time.sleep(POLL_SECONDS)
     state = selection_status(guest.dump())
     if state != "NETWORK_SELECTION_PERMANENTLY_DISABLED":
-        raise Failure(f"the network is {state} after a restart of the previous release, so its "
-                      "disabled state did not reach the disk")
+        raise Failure(
+            f"the network is {state} after a restart of the previous release, so its "
+            "disabled state did not reach the disk"
+        )
     if guest.joined():
         raise Failure("the station joined the network after a restart of the previous release")
 
@@ -3264,10 +3981,20 @@ def prepare_kept(guest: Guest, waits: Waits) -> str | None:
     (saving it again would reset that), and the probes fail the check; a restart of this guest shows what
     the disk holds: the script does nothing more, so it finishes again and the metered setting is still
     there."""
-    wait_for("VirtWifi is saved", 60, lambda: None if network_id(guest.listing()) is not None else "not saved", guest)
+    wait_for(
+        "VirtWifi is saved",
+        60,
+        lambda: None if network_id(guest.listing()) is not None else "not saved",
+        guest,
+    )
     guest.wait_joined(JOIN_SECONDS, "the previous release joins VirtWifi")
-    wait_for("the boot script marks the network joined", waits.repair, lambda: boot_script_finished(guest), guest,
-             interval=POLL_SECONDS)
+    wait_for(
+        "the boot script marks the network joined",
+        waits.repair,
+        lambda: boot_script_finished(guest),
+        guest,
+        interval=POLL_SECONDS,
+    )
     guest.shell(f"cmd wifi add-network {SSID} open -m")
     guest.wait_joined(JOIN_SECONDS, "the metered network is joined")
     if metered_override(guest.dump()) != 1:
@@ -3276,11 +4003,18 @@ def prepare_kept(guest: Guest, waits: Waits) -> str | None:
     guest.put_settings(CHECK_SETTINGS)
     guest.restart()
     guest.wait_joined(JOIN_SECONDS, "the station joins after the restart")
-    wait_for("the boot script finishes after the restart", waits.repair, lambda: boot_script_finished(guest), guest,
-             interval=POLL_SECONDS)
+    wait_for(
+        "the boot script finishes after the restart",
+        waits.repair,
+        lambda: boot_script_finished(guest),
+        guest,
+        interval=POLL_SECONDS,
+    )
     if metered_override(guest.dump()) != 1:
-        raise Failure(f"the disk holds metered {metered_override(guest.dump())}, not 1: the boot script saved the "
-                      "network again")
+        raise Failure(
+            f"the disk holds metered {metered_override(guest.dump())}, not 1: the boot script saved the "
+            "network again"
+        )
     if selection_status(guest.dump()) != "NETWORK_SELECTION_ENABLED":
         raise Failure("the previous release's network is not enabled")
     return None
@@ -3291,8 +4025,13 @@ def check_left_alone(guest: Guest, waits: Waits) -> str | None:
     nothing again: it finishes at once, and the metered setting and the join are the disk's."""
     guest.wait_joined(JOIN_SECONDS, "the station joins after the first boot of the release")
     time.sleep(MARGIN_SECONDS)
-    wait_for("the boot script finishes on the first boot of the release", waits.repair,
-             lambda: boot_script_finished(guest), guest, interval=POLL_SECONDS)
+    wait_for(
+        "the boot script finishes on the first boot of the release",
+        waits.repair,
+        lambda: boot_script_finished(guest),
+        guest,
+        interval=POLL_SECONDS,
+    )
     if metered_override(guest.dump()) != 1:
         raise Failure("the boot script saved a joined network again and reset its metered setting")
     status = selection_status(guest.dump())
@@ -3308,8 +4047,13 @@ def check_warning_on_disk(guest: Guest) -> str | None:
     if lost:
         raise Failure(f"the data disk lost the probe settings {lost}")
     pin = pin_network(guest)
-    warning_shown(guest, True, WARNING_HOLD_SECONDS, "the failed check shows only the warning on the upgraded disk",
-                  pin)
+    warning_shown(
+        guest,
+        True,
+        WARNING_HOLD_SECONDS,
+        "the failed check shows only the warning on the upgraded disk",
+        pin,
+    )
     return None
 
 
@@ -3321,19 +4065,28 @@ QUICK_TRIGGERS = {
 }
 
 
-def stop_when(options: argparse.Namespace, adb: str, private: pathlib.Path, instance: pathlib.Path,
-              trigger: str) -> None:
+def stop_when(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    instance: pathlib.Path,
+    trigger: str,
+) -> None:
     """Boots a fresh data disk and stops the guest the moment the trigger holds: the Wi-Fi service lists VirtWifi
     (the boot script saved it a moment before) or the station reports the join."""
     guest = start_guest(options, adb, private, options.release, instance, provision=False)
     try:
         try:
-            guest.shell(f"end=$(( $(date +%s) + {QUICK_FIRST_SECONDS} )); while [ $(date +%s) -lt $end ]; do "
-                        f"{QUICK_TRIGGERS[trigger]} && exit 0; sleep 0.2; done; exit 1",
-                        timeout=QUICK_FIRST_SECONDS + 30)
+            guest.shell(
+                f"end=$(( $(date +%s) + {QUICK_FIRST_SECONDS} )); while [ $(date +%s) -lt $end ]; do "
+                f"{QUICK_TRIGGERS[trigger]} && exit 0; sleep 0.2; done; exit 1",
+                timeout=QUICK_FIRST_SECONDS + 30,
+            )
         except (Failure, subprocess.TimeoutExpired) as problem:
-            raise Failure(f"the first boot did not reach the stop point ({trigger}) within {QUICK_FIRST_SECONDS} s "
-                          f"of boot_completed: {problem}") from problem
+            raise Failure(
+                f"the first boot did not reach the stop point ({trigger}) within {QUICK_FIRST_SECONDS} s "
+                f"of boot_completed: {problem}"
+            ) from problem
     finally:
         stop(guest)
 
@@ -3341,6 +4094,7 @@ def stop_when(options: argparse.Namespace, adb: str, private: pathlib.Path, inst
 @dataclass
 class Quick:
     """What the boot after a stop showed: whether the stopped data lacked the network at the first observation."""
+
     landed: bool | None = None
 
 
@@ -3378,51 +4132,88 @@ def judge_quick_boot(guest: Guest, waits: Waits, quick: Quick) -> str | None:
     if leased is None or leased > LEASE_SECONDS or not saved:
         raise Failure(
             f"the data {'that the stop left without' if quick.landed else 'that held'} {SSID} "
-            + (f"held an address only {leased:.0f} s after boot_completed" if leased is not None
-               else f"held no address within {LEASE_SECONDS} s of boot_completed")
+            + (
+                f"held an address only {leased:.0f} s after boot_completed"
+                if leased is not None
+                else f"held no address within {LEASE_SECONDS} s of boot_completed"
+            )
             + f", and the Wi-Fi service lists {'it' if saved else 'nothing'}; the boot script "
-            + f"{'logged' if seen['not_stored'] else 'did not log'} that it saved the network again")
+            + f"{'logged' if seen['not_stored'] else 'did not log'} that it saved the network again"
+        )
     if not quick.landed:
         return f"the stop came after the store wrote the network; the lease took {leased:.0f} s"
-    wait_for("the boot script ends", waits.quiet, lambda: None if guest.script_service() == "stopped"
-             else "the boot script is still running", guest, interval=POLL_SECONDS)
+    wait_for(
+        "the boot script ends",
+        waits.quiet,
+        lambda: None if guest.script_service() == "stopped" else "the boot script is still running",
+        guest,
+        interval=POLL_SECONDS,
+    )
     read_log()
     if seen["two"]:
-        raise Failure("the boot that had to save the network set marker 2: a stop before the store's write "
-                      "would then leave marker 2 and no network, which nothing repairs")
+        raise Failure(
+            "the boot that had to save the network set marker 2: a stop before the store's write "
+            "would then leave marker 2 and no network, which nothing repairs"
+        )
     if not seen["one"]:
         raise Failure("the boot script did not log that it left marker 1 after saving the network")
     check_no_denials(guest)
     guest.restart()
     if network_id(guest.listing()) is None:
-        raise Failure(f"{SSID} is not listed after a restart: the store did not hold the network the script saved")
-    wait_for("the boot script ends after the restart", waits.quiet, lambda: None if guest.script_service() == "stopped"
-             else "the boot script is still running", guest, interval=POLL_SECONDS)
+        raise Failure(
+            f"{SSID} is not listed after a restart: the store did not hold the network the script saved"
+        )
+    wait_for(
+        "the boot script ends after the restart",
+        waits.quiet,
+        lambda: None if guest.script_service() == "stopped" else "the boot script is still running",
+        guest,
+        interval=POLL_SECONDS,
+    )
     if not marker_two_logged(guest.script_log()):
-        raise Failure("the boot that found the network stored and joined did not log that it set marker 2")
-    return (f"the data lost the network; the script saved it again, the lease took {leased:.0f} s, the boot left "
-            "marker 1 and the next boot set 2")
+        raise Failure(
+            "the boot that found the network stored and joined did not log that it set marker 2"
+        )
+    return (
+        f"the data lost the network; the script saved it again, the lease took {leased:.0f} s, the boot left "
+        "marker 1 and the next boot set 2"
+    )
 
 
-def run_quick_case(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits,
-                   trigger: str, title: str, required: bool, attempts: int = QUICK_ATTEMPTS) -> None:
+def run_quick_case(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    report: Report,
+    waits: Waits,
+    trigger: str,
+    title: str,
+    required: bool,
+    attempts: int = QUICK_ATTEMPTS,
+) -> None:
     """Stops fresh guests at the trigger, boots the same data, and judges that boot. A stop that came after the
     store wrote the network is tried again; when none came before it, the case fails if `required` and is a note
     if not."""
     for attempt in range(1, attempts + 1):
         instance = private / f"quick-{trigger}-{attempt}"
         stop_when(options, adb, private, instance, trigger)
-        guest = start_guest(options, adb, private, options.release, instance, provision=False, watched=True)
+        guest = start_guest(
+            options, adb, private, options.release, instance, provision=False, watched=True
+        )
         quick = Quick()
         failed = len(report.failures)
         try:
-            report.section(f"{title} (attempt {attempt})", guest, lambda: judge_quick_boot(guest, waits, quick))
+            report.section(
+                f"{title} (attempt {attempt})", guest, lambda: judge_quick_boot(guest, waits, quick)
+            )
         finally:
             stop(guest)
             shutil.rmtree(instance, ignore_errors=True)
         if quick.landed or len(report.failures) > failed:
             return
-    message = f"{title}: no stop came before the Wi-Fi service stored the network in {attempts} attempts"
+    message = (
+        f"{title}: no stop came before the Wi-Fi service stored the network in {attempts} attempts"
+    )
     if required:
         print(f"FAIL {message}", file=sys.stderr)
         report.failures.append(message)
@@ -3430,27 +4221,59 @@ def run_quick_case(options: argparse.Namespace, adb: str, private: pathlib.Path,
         print(f"     not exercised: {message}")
 
 
-def quick_stop(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits) -> None:
+def quick_stop(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits
+) -> None:
     print("quick stop: a guest stopped before the Wi-Fi service stored the network")
-    run_quick_case(options, adb, private, report, waits, "saved",
-                   "a guest stopped when the Wi-Fi service lists VirtWifi gets it back", required=True)
-    run_quick_case(options, adb, private, report, waits, "joined",
-                   "a guest stopped at the first reported join keeps no marker 2 beside a missing network",
-                   required=False, attempts=QUICK_JOIN_ATTEMPTS)
+    run_quick_case(
+        options,
+        adb,
+        private,
+        report,
+        waits,
+        "saved",
+        "a guest stopped when the Wi-Fi service lists VirtWifi gets it back",
+        required=True,
+    )
+    run_quick_case(
+        options,
+        adb,
+        private,
+        report,
+        waits,
+        "joined",
+        "a guest stopped at the first reported join keeps no marker 2 beside a missing network",
+        required=False,
+        attempts=QUICK_JOIN_ATTEMPTS,
+    )
 
 
-def upgrade(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits) -> None:
+def upgrade(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits
+) -> None:
     current = boot_android.release_path(options.release)
     for index, release in enumerate(options.previous_release):
         previous = boot_android.release_path(release)
         if previous == current:
-            print("upgrade: the previous release is the release under test; nothing to upgrade from")
+            print(
+                "upgrade: the previous release is the release under test; nothing to upgrade from"
+            )
             continue
-        upgrade_from(options, adb, private, report, waits, previous, current, private / f"upgrade-{index}")
+        upgrade_from(
+            options, adb, private, report, waits, previous, current, private / f"upgrade-{index}"
+        )
 
 
-def upgrade_from(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report, waits: Waits,
-                 previous: pathlib.Path, current: pathlib.Path, instance: pathlib.Path) -> None:
+def upgrade_from(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    report: Report,
+    waits: Waits,
+    previous: pathlib.Path,
+    current: pathlib.Path,
+    instance: pathlib.Path,
+) -> None:
     print(f"upgrade: a data disk of {previous.name} booted by {current.name}")
     guest = start_guest(options, adb, private, previous, instance, provision=True)
     prepared = False
@@ -3459,14 +4282,26 @@ def upgrade_from(options: argparse.Namespace, adb: str, private: pathlib.Path, r
 
         def disable() -> str | None:
             nonlocal prepared
-            wait_for("VirtWifi is saved", 60, lambda: None if network_id(guest.listing()) is not None
-                     else "not saved", guest)
+            wait_for(
+                "VirtWifi is saved",
+                60,
+                lambda: None if network_id(guest.listing()) is not None else "not saved",
+                guest,
+            )
             guest.inject_failing_checks()
             guest.forget_and_save()
             guest.wait_joined(JOIN_SECONDS, "the station joins the network saved again")
-            wait_for("the previous release disables the network", HOLD_SECONDS + JOIN_SECONDS,
-                     lambda: None if selection_status(guest.dump()) == "NETWORK_SELECTION_PERMANENTLY_DISABLED"
-                     else "still enabled", guest, interval=POLL_SECONDS)
+            wait_for(
+                "the previous release disables the network",
+                HOLD_SECONDS + JOIN_SECONDS,
+                lambda: (
+                    None
+                    if selection_status(guest.dump()) == "NETWORK_SELECTION_PERMANENTLY_DISABLED"
+                    else "still enabled"
+                ),
+                guest,
+                interval=POLL_SECONDS,
+            )
             # The Wi-Fi service stores the change a few seconds later, and the disk the release under test
             # boots holds only what was stored: a restart of this guest shows what that is.
             check_disabled_on_disk(guest)
@@ -3480,34 +4315,68 @@ def upgrade_from(options: argparse.Namespace, adb: str, private: pathlib.Path, r
             return note
 
         if kept:
-            report.section(f"{previous.name} leaves VirtWifi joined and metered on its disk, with the probes failing",
-                           guest, keep)
+            report.section(
+                f"{previous.name} leaves VirtWifi joined and metered on its disk, with the probes failing",
+                guest,
+                keep,
+            )
         else:
             report.section(f"{previous.name} leaves VirtWifi disabled on its disk", guest, disable)
     finally:
         stop(guest)
     if not prepared:
         return
-    guest = start_guest(options, adb, private, options.release, instance, provision=False, watched=True)
+    guest = start_guest(
+        options, adb, private, options.release, instance, provision=False, watched=True
+    )
     try:
         if kept:
-            report.section("the first boot of the release leaves the joined network alone", guest,
-                           lambda: check_left_alone(guest, waits))
-            report.section("the boot script runs without SELinux denials", guest, lambda: check_no_denials(guest))
-            report.section("a failed internet check shows only the warning on the upgraded disk", guest,
-                           lambda: check_warning_on_disk(guest))
-            report.section("Auto-connect turned off on the upgraded disk stays off across a restart", guest,
-                           lambda: check_autojoin_kept(guest, waits, left_alone=False))
+            report.section(
+                "the first boot of the release leaves the joined network alone",
+                guest,
+                lambda: check_left_alone(guest, waits),
+            )
+            report.section(
+                "the boot script runs without SELinux denials",
+                guest,
+                lambda: check_no_denials(guest),
+            )
+            report.section(
+                "a failed internet check shows only the warning on the upgraded disk",
+                guest,
+                lambda: check_warning_on_disk(guest),
+            )
+            report.section(
+                "Auto-connect turned off on the upgraded disk stays off across a restart",
+                guest,
+                lambda: check_autojoin_kept(guest, waits, left_alone=False),
+            )
         else:
-            report.section("the first boot of the release repairs the network", guest,
-                           lambda: check_repaired(guest, waits))
-            report.section("the boot script runs without SELinux denials", guest, lambda: check_no_denials(guest))
-            report.section("the repaired network joins again after a suspend and wake", guest,
-                           lambda: check_suspend(guest))
-            report.section("a failed internet check shows only the warning after the repair", guest,
-                           lambda: check_failed_check_warns(guest))
-            report.section("Auto-connect turned off after the repair stays off across a restart", guest,
-                           lambda: check_autojoin_kept(guest, waits, left_alone=True))
+            report.section(
+                "the first boot of the release repairs the network",
+                guest,
+                lambda: check_repaired(guest, waits),
+            )
+            report.section(
+                "the boot script runs without SELinux denials",
+                guest,
+                lambda: check_no_denials(guest),
+            )
+            report.section(
+                "the repaired network joins again after a suspend and wake",
+                guest,
+                lambda: check_suspend(guest),
+            )
+            report.section(
+                "a failed internet check shows only the warning after the repair",
+                guest,
+                lambda: check_failed_check_warns(guest),
+            )
+            report.section(
+                "Auto-connect turned off after the repair stays off across a restart",
+                guest,
+                lambda: check_autojoin_kept(guest, waits, left_alone=True),
+            )
         report.section(CRASH_SECTION, guest, lambda: check_no_crashes(guest))
     finally:
         stop(guest)
@@ -3515,29 +4384,59 @@ def upgrade_from(options: argparse.Namespace, adb: str, private: pathlib.Path, r
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release under test (default: accepted)")
-    parser.add_argument("--previous-release", type=pathlib.Path, action="append",
-                        help="installed release whose data disk the upgrade section boots first (the section "
-                        "runs only when this is given; give the option once for each release)")
-    parser.add_argument("--quick-stop-only", action="store_true",
-                        help="run the quick-stop case alone (a short run that shows an image's defect or fix)")
-    parser.add_argument("--wake-only", action="store_true",
-                        help="run the sections that judge a suspend and wake alone (a short run that shows a "
-                        "kernel's defect or fix: the failed check's warning, and the three stays)")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release",
+        type=pathlib.Path,
+        help="installed Android release under test (default: accepted)",
+    )
+    parser.add_argument(
+        "--previous-release",
+        type=pathlib.Path,
+        action="append",
+        help="installed release whose data disk the upgrade section boots first (the section "
+        "runs only when this is given; give the option once for each release)",
+    )
+    parser.add_argument(
+        "--quick-stop-only",
+        action="store_true",
+        help="run the quick-stop case alone (a short run that shows an image's defect or fix)",
+    )
+    parser.add_argument(
+        "--wake-only",
+        action="store_true",
+        help="run the sections that judge a suspend and wake alone (a short run that shows a "
+        "kernel's defect or fix: the failed check's warning, and the three stays)",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
-    parser.add_argument("--forward-port", type=int, default=slot_ports.slot_port(FORWARD_OFFSET, DEFAULT_FORWARD_PORT),
-                        help="loopback port the launcher forwards to the guest's Wi-Fi address (default: the guest "
-                        f"slot's fourth port when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_FORWARD_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
+    parser.add_argument(
+        "--forward-port",
+        type=int,
+        default=slot_ports.slot_port(FORWARD_OFFSET, DEFAULT_FORWARD_PORT),
+        help="loopback port the launcher forwards to the guest's Wi-Fi address (default: the guest "
+        f"slot's fourth port when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_FORWARD_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=BOOT_SECONDS,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=BOOT_SECONDS,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -3547,7 +4446,10 @@ def main() -> int:
         print("counts and timeouts must be positive", file=sys.stderr)
         return 2
     if options.wake_only and (options.quick_stop_only or options.previous_release):
-        print("--wake-only runs on its own: it takes neither --quick-stop-only nor --previous-release", file=sys.stderr)
+        print(
+            "--wake-only runs on its own: it takes neither --quick-stop-only nor --previous-release",
+            file=sys.stderr,
+        )
         return 2
     adb = str(boot_android.resolve_executable(options.adb, sdk_fallback=True))
     script = BOOT_SCRIPT.read_text(encoding="utf-8")

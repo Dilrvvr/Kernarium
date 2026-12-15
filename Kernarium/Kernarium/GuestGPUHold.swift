@@ -66,10 +66,10 @@ nonisolated final class GuestGPUHold: @unchecked Sendable {
         held = true
         lock.unlock()
         if let deadline {
-            let left = Double(
-                Int64(clamping: deadline.uptimeNanoseconds) -
-                    Int64(clamping: DispatchTime.now().uptimeNanoseconds)
-            ) / 1_000_000_000
+            let left =
+                Double(
+                    Int64(clamping: deadline.uptimeNanoseconds) - Int64(clamping: DispatchTime.now().uptimeNanoseconds)
+                ) / 1_000_000_000
             gate.hold(within: left)
         } else {
             gate.hold()

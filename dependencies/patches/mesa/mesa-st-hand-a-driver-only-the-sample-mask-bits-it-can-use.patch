@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 7 Nov 2026 08:11:15 +0900
+Date: Thu, 3 Dec 2026 21:17:52 +0900
 Subject: [PATCH] mesa/st: hand a driver only the sample mask bits it can use
 
 A sample mask bit past the framebuffer's sample count selects no
@@ -24,17 +24,15 @@ work for a full mask, as KosmicKrisp does, still skips it. The update
 already runs again whenever the framebuffer changes, because the
 sample count is read from it. 512 draws with random unused bits now
 take 1.1 s instead of 34 s, the time of sixteen compiles.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/mesa/state_tracker/st_atom_msaa.c | 11 +++++++++++
  1 file changed, 11 insertions(+)
 
 diff --git a/src/mesa/state_tracker/st_atom_msaa.c b/src/mesa/state_tracker/st_atom_msaa.c
-index 52c1688fb431a19f667e8b743c9807002ed1ade3..d1e39ef35a536b033ecc67b5b3740d308dd60e95 100644
+index c758629ff7e482d5a77b621f0cff1fa228a518ee..f30d54823302390d6fd2921640cf835df6786b29 100644
 --- a/src/mesa/state_tracker/st_atom_msaa.c
 +++ b/src/mesa/state_tracker/st_atom_msaa.c
-@@ -133,6 +133,17 @@ st_update_sample_state(struct st_context *st)
+@@ -144,6 +144,17 @@ st_update_sample_state(struct st_context *st)
        }
        if (st->ctx->Multisample.SampleMask)
           sample_mask &= st->ctx->Multisample.SampleMaskValue;
@@ -51,4 +49,4 @@ index 52c1688fb431a19f667e8b743c9807002ed1ade3..d1e39ef35a536b033ecc67b5b3740d30
 +         sample_mask &= effective;
     }
  
-    cso_set_sample_mask(st->cso_context, sample_mask);
+    cso_set_sample_coverage(st->cso_context, coverage, coverage_invert);

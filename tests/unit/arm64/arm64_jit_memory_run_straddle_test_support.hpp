@@ -84,6 +84,8 @@ struct Case final {
   bool store{};
   /* Every access lies on one page: the block retires in one dispatch. */
   bool native{true};
+  /* A crossing non-SP span below 33 bytes takes v2's terminal helper. */
+  bool v2_short_gpr_span{};
 };
 
 /* The first data page's guest address. */
@@ -95,7 +97,7 @@ struct Case final {
  * system call, and calls check(cpu, backing) with the final state and the
  * data pages' backing (offset 0 is the first data page). */
 template <typename Check>
-void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
+void check_with_backend(const Case &test_case, arm64::CpuState cpu, Check &verify) {
   engine::JitBacking backing{3};
   std::size_t word = 0;
   const auto put = [&](std::uint32_t instruction) {
@@ -117,13 +119,15 @@ void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
 
   engine::JitMapping mapping{test_case.generation, test_case.guest, backing,
                              3};
-  arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
+  arm64::JitExecutor executor{uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory memory;
   cpu.pc = test_case.guest;
   cpu.registers[0] = data(test_case);
   cpu.registers[1] = data(test_case) + page_size;
 
   std::size_t first_dispatch = 0;
+  std::uint64_t first_pc = 0;
+  std::size_t retired = 0;
   bool finished = false;
   for (unsigned dispatch = 0; dispatch < 16U && !finished; ++dispatch) {
     engine::require(executor.begin_execution(test_case.generation, cpu.pc));
@@ -131,21 +135,36 @@ void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
     const auto event =
         executor.run_block(cpu, memory, test_case.generation, executed);
     executor.end_execution();
-    if (dispatch == 0U)
+    if (dispatch == 0U) {
       first_dispatch = executed;
+      first_pc = cpu.pc;
+    }
+    retired += executed;
     finished = event == ::uml::cpu::EngineEvent::system_call;
     engine::require(finished || event == ::uml::cpu::EngineEvent::continued,
                     test_case.name);
   }
   engine::require(finished, test_case.name);
   engine::require(cpu.pc == test_case.guest + word, test_case.name);
-  engine::require(test_case.native ? first_dispatch == block
-                                   : first_dispatch < block,
-                  test_case.name);
+  engine::require(retired == block, "crossing run changed retirement");
+  if (test_case.v2_short_gpr_span) {
+    engine::require(first_dispatch == 3U &&
+                        first_pc == test_case.guest + 12U,
+                    "short v2 straddle did not resume after the first access");
+  } else {
+    engine::require(test_case.native ? first_dispatch == block
+                                     : first_dispatch < block,
+                    test_case.name);
+  }
   verify(static_cast<const arm64::CpuState &>(cpu),
          [&](std::uint64_t offset) {
            return backing.get64(page_size + offset);
          });
+}
+
+template <typename Check>
+void check(const Case &test_case, arm64::CpuState cpu, Check &&verify) {
+  check_with_backend(test_case, cpu, verify);
 }
 
 } // namespace arm64_jit_memory_run_straddle_test

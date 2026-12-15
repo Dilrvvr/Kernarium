@@ -27,9 +27,21 @@ SME_SECTION = 0x8000
 
 # The profile features a row can need, as runtime ArmFeature tokens, in the
 # table's bit order.
-FEATURES = ("sme", "sme2", "sme_f64f64", "sme_i16i64", "bf16", "i8mm", "sve",
-            "sve2", "sve_aes", "sve_pmull128", "sve_sha3", "sve_bitperm",
-            "sve_sm4")
+FEATURES = (
+    "sme",
+    "sme2",
+    "sme_f64f64",
+    "sme_i16i64",
+    "bf16",
+    "i8mm",
+    "sve",
+    "sve2",
+    "sve_aes",
+    "sve_pmull128",
+    "sve_sha3",
+    "sve_bitperm",
+    "sve_sm4",
+)
 
 
 class TableError(ValueError):
@@ -46,9 +58,11 @@ def sm0_vector_length_word(word: int) -> bool:
     darwin/cpu/arm64/detail/sm0_vector_length.hpp, which arm64-sm0-vector-length
     checks against the table's rows."""
     count = word & 0xFF30_FC00
-    return count in (0x0420_E000, 0x0430_E000, 0x0430_E400) or \
-        word & 0xFFFF_F800 == 0x04BF_5000 or \
-        word & 0xFFA0_F800 == 0x0420_5000
+    return (
+        count in (0x0420_E000, 0x0430_E000, 0x0430_E400)
+        or word & 0xFFFF_F800 == 0x04BF_5000
+        or word & 0xFFA0_F800 == 0x0420_5000
+    )
 
 
 def sm0_spill_word(word: int) -> bool:
@@ -58,8 +72,10 @@ def sm0_spill_word(word: int) -> bool:
     executes them outside streaming mode, moving 16 bytes for Z and 2 for P
     (a deliberate departure, like the vector-length family). This mirrors
     sm0_spill_word() in darwin/cpu/arm64/detail/sm0_vector_length.hpp."""
-    return word & 0xFFC0_E000 in (0x8580_4000, 0xE580_4000) or \
-        word & 0xFFC0_E010 in (0x8580_0000, 0xE580_0000)
+    return word & 0xFFC0_E000 in (0x8580_4000, 0xE580_4000) or word & 0xFFC0_E010 in (
+        0x8580_0000,
+        0xE580_0000,
+    )
 
 
 def sm0_family_word(word: int) -> bool:
@@ -210,18 +226,20 @@ def _array(text: str, element: str, name: str) -> list[str]:
     against N."""
     match = re.search(
         rf"inline constexpr std::array<{re.escape(element)}, (\d+)> "
-        rf"{re.escape(name)}\{{\{{\n(.*?)\n\}}\}};", text, re.DOTALL)
+        rf"{re.escape(name)}\{{\{{\n(.*?)\n\}}\}};",
+        text,
+        re.DOTALL,
+    )
     if match is None:
         raise TableError(f"{TABLE_PATH}: lacks {name}")
-    lines = [line.strip() for line in match.group(2).splitlines()
-             if line.strip()]
+    lines = [line.strip() for line in match.group(2).splitlines() if line.strip()]
     if element.endswith("uint32_t"):
-        values = [item.strip() for line in lines
-                  for item in line.split(",") if item.strip()]
+        values = [item.strip() for line in lines for item in line.split(",") if item.strip()]
         lines = values
     if len(lines) != int(match.group(1)):
-        raise TableError(f"{TABLE_PATH}: {name} has {len(lines)} entries, "
-                         f"declares {match.group(1)}")
+        raise TableError(
+            f"{TABLE_PATH}: {name} has {len(lines)} entries, declares {match.group(1)}"
+        )
     return lines
 
 
@@ -246,26 +264,30 @@ def _flags(text: str, prefix: str) -> tuple[str, ...]:
         item = item.strip()
         if not item.startswith(prefix):
             raise TableError(f"{TABLE_PATH}: unexpected flag {item!r}")
-        names.append(item[len(prefix):])
+        names.append(item[len(prefix) :])
     return tuple(names)
 
 
 _OPERAND = re.compile(
     r"^SmeOperand\{SmeOperandKind::(\w+), (\d+), (\d+), (\d+), "
-    r"\{\{(.*)\}\}\},$")
+    r"\{\{(.*)\}\}\},$"
+)
 _MEMORY = re.compile(
     r"^SmeMemory\{SmeMemoryShape::(\w+), SmeMemoryDirection::(\w+), "
     r"SmeAddressOffset::(\w+), (\d+), (\{\}|sme_field\(\d+, \d+\)), (\d+), "
     r"(\d+), (\d+), (true|false), (true|false), (true|false), (\d+), "
     r"\{\{(.*?)\}\}, (\d+), (\d+|sme_no_operand), SmeVectorLength::(\w+), "
-    r"(\d+), (\d+), (\{\}|sme_field\(\d+, \d+\))\},$")
+    r"(\d+), (\d+), (\{\}|sme_field\(\d+, \d+\))\},$"
+)
 _ROW = re.compile(
     r"^SmeEncoding\{(0x[0-9a-f']+U), (0x[0-9a-f']+U), (\d+)U, ([^,]+), "
     r"([^,]+), ([^,]+), ([^,]+), (\d+), (\d+), (\d+), (\d+)\}, "
-    r"// (\S+) (\S+)$")
+    r"// (\S+) (\S+)$"
+)
 _FP_SIMD = re.compile(
     r"^FpSimdStreamingClass\{(0x[0-9a-f']+U), (0x[0-9a-f']+U), (\d+)U, "
-    r"(true|false)\}, // (\S+) (\S+)$")
+    r"(true|false)\}, // (\S+) (\S+)$"
+)
 
 
 def load(path: pathlib.Path = TABLE) -> Table:
@@ -286,79 +308,131 @@ def load(path: pathlib.Path = TABLE) -> Table:
         match = _MEMORY.match(line)
         if match is None:
             raise TableError(f"{TABLE_PATH}: cannot read memory {line!r}")
-        (shape, direction, offset, esize, shift, msize, registers, stride,
-         sign, nontemporal, signed, immediate_count, immediate, base,
-         index, vector_length, index_bits, index_shift,
-         index_sign) = match.groups()
+        (
+            shape,
+            direction,
+            offset,
+            esize,
+            shift,
+            msize,
+            registers,
+            stride,
+            sign,
+            nontemporal,
+            signed,
+            immediate_count,
+            immediate,
+            base,
+            index,
+            vector_length,
+            index_bits,
+            index_shift,
+            index_sign,
+        ) = match.groups()
         shift_segments = _segments(shift)
         sign_segments = _segments(index_sign)
         immediate_segments = _segments(immediate)
         if len(immediate_segments) != int(immediate_count):
             raise TableError(f"{TABLE_PATH}: memory {line!r}")
-        memories.append(Memory(
-            shape=shape, direction=direction, offset=offset,
-            esize=int(esize),
-            esize_shift=shift_segments[0] if shift_segments else None,
-            msize=int(msize), registers=int(registers), stride=int(stride),
-            sign_extend=sign == "true", nontemporal=nontemporal == "true",
-            immediate_signed=signed == "true",
-            immediate=immediate_segments, base_operand=int(base),
-            index_operand=None if index == "sme_no_operand" else int(index),
-            vector_length=vector_length, index_bits=int(index_bits),
-            index_shift=int(index_shift),
-            index_sign=sign_segments[0] if sign_segments else None))
-    witnesses = [_number(item) for item in _array(
-        text, "std::uint32_t", "sme_encoding_witnesses")]
+        memories.append(
+            Memory(
+                shape=shape,
+                direction=direction,
+                offset=offset,
+                esize=int(esize),
+                esize_shift=shift_segments[0] if shift_segments else None,
+                msize=int(msize),
+                registers=int(registers),
+                stride=int(stride),
+                sign_extend=sign == "true",
+                nontemporal=nontemporal == "true",
+                immediate_signed=signed == "true",
+                immediate=immediate_segments,
+                base_operand=int(base),
+                index_operand=None if index == "sme_no_operand" else int(index),
+                vector_length=vector_length,
+                index_bits=int(index_bits),
+                index_shift=int(index_shift),
+                index_sign=sign_segments[0] if sign_segments else None,
+            )
+        )
+    witnesses = [_number(item) for item in _array(text, "std::uint32_t", "sme_encoding_witnesses")]
     rows = []
     for index, line in enumerate(_array(text, "SmeEncoding", "sme_encodings")):
         match = _ROW.match(line)
         if match is None:
             raise TableError(f"{TABLE_PATH}: cannot read row {line!r}")
-        (mask, value, form, requirement, non_streaming, checks, mode,
-         operand_count, operand_begin, memory, min_svl, stable_id,
-         encoding) = match.groups()
+        (
+            mask,
+            value,
+            form,
+            requirement,
+            non_streaming,
+            checks,
+            mode,
+            operand_count,
+            operand_begin,
+            memory,
+            min_svl,
+            stable_id,
+            encoding,
+        ) = match.groups()
         form = int(form)
-        expected_id = (f"SME-{form - SME_SECTION:04d}" if form & SME_SECTION
-                       else f"SVE-{form:04d}")
+        expected_id = f"SME-{form - SME_SECTION:04d}" if form & SME_SECTION else f"SVE-{form:04d}"
         if stable_id != expected_id:
-            raise TableError(f"{TABLE_PATH}: row {index} names {stable_id}, "
-                             f"form {form} is {expected_id}")
+            raise TableError(
+                f"{TABLE_PATH}: row {index} names {stable_id}, form {form} is {expected_id}"
+            )
         begin, count = int(operand_begin), int(operand_count)
         if begin + count > len(operands) or int(memory) > len(memories):
             raise TableError(f"{TABLE_PATH}: row {index} indexes past a table")
-        rows.append(Row(
-            index=index, mask=_number(mask), value=_number(value), form=form,
-            stable_id=stable_id, encoding=encoding,
-            requirement=_flags(requirement, "sme_feature_"),
-            non_streaming_requirement=_flags(non_streaming, "sme_feature_"),
-            checks=_flags(checks, "sme_check_"),
-            mode=_flags(mode, "sme_mode_"),
-            operands=tuple(operands[begin:begin + count]),
-            memory=memories[int(memory) - 1] if int(memory) else None,
-            min_svl=int(min_svl), witness=witnesses[index]))
+        rows.append(
+            Row(
+                index=index,
+                mask=_number(mask),
+                value=_number(value),
+                form=form,
+                stable_id=stable_id,
+                encoding=encoding,
+                requirement=_flags(requirement, "sme_feature_"),
+                non_streaming_requirement=_flags(non_streaming, "sme_feature_"),
+                checks=_flags(checks, "sme_check_"),
+                mode=_flags(mode, "sme_mode_"),
+                operands=tuple(operands[begin : begin + count]),
+                memory=memories[int(memory) - 1] if int(memory) else None,
+                min_svl=int(min_svl),
+                witness=witnesses[index],
+            )
+        )
     for row in rows:
         if not row.matches(row.witness):
-            raise TableError(f"{TABLE_PATH}: {row.stable_id} {row.encoding}: "
-                             "witness does not match its row")
-        if (set(row.requirement) | set(row.non_streaming_requirement)) - \
-                set(FEATURES):
+            raise TableError(
+                f"{TABLE_PATH}: {row.stable_id} {row.encoding}: witness does not match its row"
+            )
+        if (set(row.requirement) | set(row.non_streaming_requirement)) - set(FEATURES):
             raise TableError(f"{TABLE_PATH}: {row.stable_id}: unknown feature")
-    fp_witnesses = [_number(item) for item in _array(
-        text, "std::uint32_t", "fp_simd_streaming_witnesses")]
+    fp_witnesses = [
+        _number(item) for item in _array(text, "std::uint32_t", "fp_simd_streaming_witnesses")
+    ]
     fp_simd = []
-    for index, line in enumerate(_array(
-            text, "FpSimdStreamingClass", "fp_simd_streaming_classes")):
+    for index, line in enumerate(_array(text, "FpSimdStreamingClass", "fp_simd_streaming_classes")):
         match = _FP_SIMD.match(line)
         if match is None:
             raise TableError(f"{TABLE_PATH}: cannot read class {line!r}")
         mask, value, form, advsimd, stable_id, encoding = match.groups()
-        row = FpSimdRow(index=index, mask=_number(mask), value=_number(value),
-                        form=int(form), stable_id=stable_id,
-                        encoding=encoding, advsimd=advsimd == "true",
-                        witness=fp_witnesses[index])
+        row = FpSimdRow(
+            index=index,
+            mask=_number(mask),
+            value=_number(value),
+            form=int(form),
+            stable_id=stable_id,
+            encoding=encoding,
+            advsimd=advsimd == "true",
+            witness=fp_witnesses[index],
+        )
         if row.witness & row.mask != row.value:
-            raise TableError(f"{TABLE_PATH}: {stable_id} {encoding}: witness "
-                             "does not match its class")
+            raise TableError(
+                f"{TABLE_PATH}: {stable_id} {encoding}: witness does not match its class"
+            )
         fp_simd.append(row)
-    return Table(rows=tuple(rows), fp_simd=tuple(fp_simd),
-                 sha256=hashlib.sha256(data).hexdigest())
+    return Table(rows=tuple(rows), fp_simd=tuple(fp_simd), sha256=hashlib.sha256(data).hexdigest())

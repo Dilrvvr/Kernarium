@@ -381,13 +381,8 @@ extern constexpr std::array<Gadget, 16> pstate_daif_clear_gadgets{
 		return uml_arm64_gadget_csdb;
 	if (immediate == 22U)
 		return uml_arm64_gadget_clrbhb;
-	/* The remaining allocated hints have no guest-visible effect in the
-	 * currently exposed architecture: pointer authentication, guarded
-	 * pages, GCS, RAS delivery, profiling, trace, and a blocking event
-	 * register are not advertised.
-	 * Their architectural feature-absent or unguarded behavior is NOP. Keep
-	 * that policy at translation time so the valid hot path has no decoder.
-	 */
+	/* The decoder handles XPACLRI separately. The address-key hints
+	 * resolve to NOP at translation time because those keys are disabled. */
 	return uml_arm64_gadget_nop;
 }
 

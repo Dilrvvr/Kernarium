@@ -58,6 +58,9 @@ public:
 			.Allocate = &allocate,
 			.Free = &release,
 			.SetWritable = state.original.SetWritable,
+			.WritableAlias = state.original.WritableAlias,
+			.InvalidateInstructionCache =
+				state.original.InvalidateInstructionCache,
 		});
 		state.installed = true;
 	}
@@ -142,7 +145,8 @@ private:
 		}
 		{
 			FEXCore::Allocator::ScopedExecutableWrite write;
-			std::memset(mapping, 0, size < minimum_code_buffer ? size :
+			std::memset(FEXCore::Allocator::WritableAlias(mapping), 0,
+				size < minimum_code_buffer ? size :
 				written(reinterpret_cast<std::uintptr_t>(mapping), size));
 		}
 		state.original.Free(mapping, size);

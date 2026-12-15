@@ -37,13 +37,16 @@ sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
 import magisk_fixture  # noqa: E402
 import release_artifact  # noqa: E402
 import runtime_release_identity  # noqa: E402
+
 # The scripted artifacts of the artifact tool's own tests: a blob of the layout the tool verifies.
 import test_aot_release_artifact as artifact_fixtures  # noqa: E402
 
 SCRIPT = REPOSITORY / "Andarium/scripts/stage-system-image.py"
 PACKAGER = REPOSITORY / "Kernarium/scripts/package-ios-frameworks.sh"
 DISK_FIXTURE = REPOSITORY / "tests/support/android/android_release_fixture.py"
-STAGED_PROOF_GOLDEN = REPOSITORY / "tests/unit/andarium/fixtures/staged-unsigned-proof-manifest.json"
+STAGED_PROOF_GOLDEN = (
+    REPOSITORY / "tests/unit/andarium/fixtures/staged-unsigned-proof-manifest.json"
+)
 
 RELEASE_ID = "20261031-los24-r4"
 FAMILY = "lineage-24-mainline-6.18-4k"
@@ -58,22 +61,30 @@ def make_release(root: pathlib.Path, **overrides) -> pathlib.Path:
     disk = overrides.get("disk", SYSTEM_DISK)
     (release / "guest/system.img").write_bytes(disk)
     (release / "boot/kernel-command-line.txt").write_text("init=/init console=ttyS0\n")
-    layout = json.dumps({
-        "schema_version": overrides.get("layout_schema", 2),
-        "sector_size": 512,
-        "system_disk": {
-            "size_bytes": overrides.get("layout_bytes", len(disk)),
-            "sha256": overrides.get("layout_sha256", hashlib.sha256(disk).hexdigest()),
-        },
-        "data_disk": {"filesystem": "ext4"},
-    })
+    layout = json.dumps(
+        {
+            "schema_version": overrides.get("layout_schema", 2),
+            "sector_size": 512,
+            "system_disk": {
+                "size_bytes": overrides.get("layout_bytes", len(disk)),
+                "sha256": overrides.get("layout_sha256", hashlib.sha256(disk).hexdigest()),
+            },
+            "data_disk": {"filesystem": "ext4"},
+        }
+    )
     (release / "guest/partition-layout.json").write_text(layout)
     inventory = [
-        {"path": "boot/kernel-command-line.txt", "role": "kernel-command-line",
-         "size": (release / "boot/kernel-command-line.txt").stat().st_size},
+        {
+            "path": "boot/kernel-command-line.txt",
+            "role": "kernel-command-line",
+            "size": (release / "boot/kernel-command-line.txt").stat().st_size,
+        },
         {"path": "guest/partition-layout.json", "role": "partition-layout", "size": len(layout)},
-        {"path": "guest/system.img", "role": overrides.get("disk_role", "system-disk"),
-         "size": overrides.get("disk_size", len(disk))},
+        {
+            "path": "guest/system.img",
+            "role": overrides.get("disk_role", "system-disk"),
+            "size": overrides.get("disk_size", len(disk)),
+        },
         {"path": "kernel/vmlinux", "role": "kernel-elf", "size": 1},
     ]
     manifest = {
@@ -97,7 +108,10 @@ def make_acceptance(path: pathlib.Path, **overrides) -> pathlib.Path:
         "LINEAGE24_ACCEPTED_ANDROID_MAJOR": "17",
     }
     values.update(overrides)
-    lines = [f"{key}='{value}'" if not value.isdigit() else f"{key}={value}" for key, value in values.items()]
+    lines = [
+        f"{key}='{value}'" if not value.isdigit() else f"{key}={value}"
+        for key, value in values.items()
+    ]
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -114,9 +128,19 @@ def proof_template() -> pathlib.Path:
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="proof-template."))
         atexit.register(shutil.rmtree, scratch, ignore_errors=True)
         subprocess.run(
-            [sys.executable, "-B", str(DISK_FIXTURE), "--android-root", str(REPOSITORY / "android/lineage-24"),
-             "--output", str(scratch)],
-            check=True, capture_output=True, stdin=subprocess.DEVNULL)
+            [
+                sys.executable,
+                "-B",
+                str(DISK_FIXTURE),
+                "--android-root",
+                str(REPOSITORY / "android/lineage-24"),
+                "--output",
+                str(scratch),
+            ],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
         _PROOF_TEMPLATE.append(scratch / "release")
     return _PROOF_TEMPLATE[0]
 
@@ -125,15 +149,20 @@ def proof_manifest(digest: str | None = None) -> dict:
     """The manifest of an unsigned proof as its producer writes it: no major, no
     kernel, no inventory, no source."""
     producer = {
-        "entry_point": "proof.sh", "limit": "Built from the unsigned target files.",
-        "proof_for_release_id": "ff1", "target_files_sha256": "d" * 64,
+        "entry_point": "proof.sh",
+        "limit": "Built from the unsigned target files.",
+        "proof_for_release_id": "ff1",
+        "target_files_sha256": "d" * 64,
     }
     if digest is not None:
         producer["system_disk_sha256"] = digest
     return {
         "acceptance": "unsigned-proof",
         "android": {
-            "build_id": "CP2A.260101.001", "build_number": 29, "security_patch": "2026-10-01", "signed": False,
+            "build_id": "CP2A.260101.001",
+            "build_number": 29,
+            "security_patch": "2026-10-01",
+            "signed": False,
             "fingerprint": "Andarium/lineage_andarium/andarium:17/CP2A.260101.001/29:user/test-keys",
         },
         "directory_name": PROOF_DIRECTORY,
@@ -157,7 +186,9 @@ def make_proof(root: pathlib.Path, edit=None, digest: bool = True) -> pathlib.Pa
     manifest = proof_manifest(layout["system_disk"]["sha256"] if digest else None)
     if edit is not None:
         edit(proof, manifest)
-    (proof / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    (proof / "release-manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    )
     return proof
 
 
@@ -172,41 +203,62 @@ class Checkout:
 
 
 def make_checkout(
-    root: pathlib.Path, major: int = 17, page_size: int = 4096, kernel_page_size: int = 4096,
-    family: str = FAMILY, git: bool = False,
+    root: pathlib.Path,
+    major: int = 17,
+    page_size: int = 4096,
+    kernel_page_size: int = 4096,
+    family: str = FAMILY,
+    git: bool = False,
 ) -> Checkout:
     for relative in (
-        "Andarium/scripts/stage-system-image.py", "Andarium/scripts/runtime_release_identity.py",
+        "Andarium/scripts/stage-system-image.py",
+        "Andarium/scripts/runtime_release_identity.py",
         "tools/aot/release_artifact.py",
         "kernel/common/artifacts/contract_checks.py",
-        "android/lineage-24/tools/ubd-disk.py", "android/lineage-24/tools/verify-magisk-boot.py",
-        "android/lineage-24/tools/magisk_image.py", "android/lineage-24/tools/android_image.py",
+        "android/lineage-24/tools/ubd-disk.py",
+        "android/lineage-24/tools/verify-magisk-boot.py",
+        "android/lineage-24/tools/magisk_image.py",
+        "android/lineage-24/tools/android_image.py",
     ):
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPOSITORY / relative, root / relative)
     metadata = root / "android/lineage-24/metadata"
     metadata.mkdir(parents=True)
     (metadata / "lineage.env").write_text(
-        f"LINEAGE24_ANDROID_MAJOR={major}\nLINEAGE24_KERNEL_PAGE_SIZE={page_size}\n")
+        f"LINEAGE24_ANDROID_MAJOR={major}\nLINEAGE24_KERNEL_PAGE_SIZE={page_size}\n"
+    )
     make_acceptance(metadata / "accepted-release.env", LINEAGE24_ACCEPTED_PRODUCT_FAMILY=family)
     kernel = root / "kernel/mainline-6.18/artifacts"
     kernel.mkdir(parents=True)
     (kernel / "accepted-android-4k.env").write_text(
-        f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\nUML_KERNEL_ARTIFACT_PAGE_SIZE={kernel_page_size}\n")
+        f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\nUML_KERNEL_ARTIFACT_PAGE_SIZE={kernel_page_size}\n"
+    )
     revision = None
     if git:
         for command in (["init", "-q", "."], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
-            subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True,
-                           stdin=subprocess.DEVNULL)
-        revision = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True,
-                                  text=True, stdin=subprocess.DEVNULL).stdout.strip()
+            subprocess.run(
+                ["git", "-C", str(root), *command],
+                check=True,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+            )
+        revision = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        ).stdout.strip()
     return Checkout(root / "Andarium/scripts/stage-system-image.py", revision)
 
 
 def run_script(script: pathlib.Path, *arguments: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-B", str(script), *arguments],
-        capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
     )
 
 
@@ -215,7 +267,9 @@ def run(*arguments: str) -> subprocess.CompletedProcess:
 
 
 def tree(directory: pathlib.Path) -> list[str]:
-    return sorted(str(path.relative_to(directory)) for path in directory.rglob("*") if path.is_file())
+    return sorted(
+        str(path.relative_to(directory)) for path in directory.rglob("*") if path.is_file()
+    )
 
 
 class StageSystemImageTests(unittest.TestCase):
@@ -231,34 +285,58 @@ class StageSystemImageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             tree(self.output),
-            ["boot/kernel-command-line.txt", "guest/partition-layout.json",
-             "guest/system.img", "release-manifest.json"],
+            [
+                "boot/kernel-command-line.txt",
+                "guest/partition-layout.json",
+                "guest/system.img",
+                "release-manifest.json",
+            ],
         )
         for relative in tree(self.output):
-            self.assertEqual((self.output / relative).read_bytes(), (release / relative).read_bytes(), relative)
+            self.assertEqual(
+                (self.output / relative).read_bytes(), (release / relative).read_bytes(), relative
+            )
         self.assertIn(RELEASE_ID, result.stdout)
 
     def test_the_accepted_release_is_found_through_the_acceptance_file(self):
         make_release(self.root / "releases")
         acceptance = make_acceptance(self.root / "accepted-release.env")
-        result = run("--acceptance", str(acceptance), "--releases", str(self.root / "releases"),
-                     "--output", str(self.output))
+        result = run(
+            "--acceptance",
+            str(acceptance),
+            "--releases",
+            str(self.root / "releases"),
+            "--output",
+            str(self.output),
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.output / "release-manifest.json").is_file())
 
     def test_a_release_that_is_not_the_accepted_one_is_refused(self):
         make_release(self.root / "releases", release_id="20260101-other")
         acceptance = make_acceptance(self.root / "accepted-release.env")
-        result = run("--acceptance", str(acceptance), "--releases", str(self.root / "releases"),
-                     "--output", str(self.output))
+        result = run(
+            "--acceptance",
+            str(acceptance),
+            "--releases",
+            str(self.root / "releases"),
+            "--output",
+            str(self.output),
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release_id", result.stderr)
         self.assertFalse(self.output.exists())
 
     def test_a_missing_release_is_named(self):
         acceptance = make_acceptance(self.root / "accepted-release.env")
-        result = run("--acceptance", str(acceptance), "--releases", str(self.root / "none"),
-                     "--output", str(self.output))
+        result = run(
+            "--acceptance",
+            str(acceptance),
+            "--releases",
+            str(self.root / "none"),
+            "--output",
+            str(self.output),
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not installed", result.stderr)
 
@@ -295,19 +373,26 @@ class StageSystemImageTests(unittest.TestCase):
         before = (self.output / "release-manifest.json").read_text()
 
         broken = make_release(self.root / "broken", page_size=16384)
-        self.assertNotEqual(run("--release", str(broken), "--output", str(self.output)).returncode, 0)
+        self.assertNotEqual(
+            run("--release", str(broken), "--output", str(self.output)).returncode, 0
+        )
         self.assertEqual((self.output / "release-manifest.json").read_text(), before)
 
-        second = make_release(self.root / "second", release_id="20261101-los24-r5", disk=b"newer disk")
+        second = make_release(
+            self.root / "second", release_id="20261101-los24-r5", disk=b"newer disk"
+        )
         self.assertEqual(run("--release", str(second), "--output", str(self.output)).returncode, 0)
         self.assertIn("20261101-los24-r5", (self.output / "release-manifest.json").read_text())
         self.assertEqual((self.output / "guest/system.img").read_bytes(), b"newer disk")
         # No scratch directory is left beside the output.
-        self.assertEqual([entry.name for entry in self.output.parent.iterdir()], ["andarium-system"])
+        self.assertEqual(
+            [entry.name for entry in self.output.parent.iterdir()], ["andarium-system"]
+        )
 
 
 def set_path(*keys, value):
     """An edit that sets one manifest field, or removes it when the value is None."""
+
     def edit(_directory, manifest):
         owner = manifest
         for key in keys[:-1]:
@@ -316,6 +401,7 @@ def set_path(*keys, value):
             owner.pop(keys[-1], None)
         else:
             owner[keys[-1]] = value
+
     return edit
 
 
@@ -336,10 +422,22 @@ class UnsignedProofTests(unittest.TestCase):
         self.output = self.root / "out/andarium-system"
         self.checkout = make_checkout(self.root / "checkout")
 
-    def stage(self, proof: pathlib.Path, *extra: str, output: pathlib.Path | None = None,
-              checkout: Checkout | None = None):
-        return run_script((checkout or self.checkout).script, "--release", str(proof), "--unsigned-proof",
-                          "--output", str(output or self.output), *extra)
+    def stage(
+        self,
+        proof: pathlib.Path,
+        *extra: str,
+        output: pathlib.Path | None = None,
+        checkout: Checkout | None = None,
+    ):
+        return run_script(
+            (checkout or self.checkout).script,
+            "--release",
+            str(proof),
+            "--unsigned-proof",
+            "--output",
+            str(output or self.output),
+            *extra,
+        )
 
     def test_a_proof_is_staged_with_a_manifest_that_still_says_it_is_one(self):
         proof = make_proof(self.root / "proofs")
@@ -347,10 +445,21 @@ class UnsignedProofTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             tree(self.output),
-            ["boot/kernel-command-line.txt", "guest/partition-layout.json",
-             "guest/system.img", "release-manifest.json"])
-        for relative in ("boot/kernel-command-line.txt", "guest/partition-layout.json", "guest/system.img"):
-            self.assertEqual((self.output / relative).read_bytes(), (proof / relative).read_bytes(), relative)
+            [
+                "boot/kernel-command-line.txt",
+                "guest/partition-layout.json",
+                "guest/system.img",
+                "release-manifest.json",
+            ],
+        )
+        for relative in (
+            "boot/kernel-command-line.txt",
+            "guest/partition-layout.json",
+            "guest/system.img",
+        ):
+            self.assertEqual(
+                (self.output / relative).read_bytes(), (proof / relative).read_bytes(), relative
+            )
         staged = json.loads((self.output / "release-manifest.json").read_text())
         original = json.loads((proof / "release-manifest.json").read_text())
         self.assertEqual(staged["acceptance"], "unsigned-proof")
@@ -362,13 +471,18 @@ class UnsignedProofTests(unittest.TestCase):
                 self.assertEqual(staged[key], value, key)
         self.assertEqual(staged["android"], {**original["android"], "major": 17})
         self.assertEqual(staged["kernel"], {"page_size": 4096, "release": KERNEL_RELEASE})
-        self.assertEqual(staged["proof_staging"]["derived"], ["android.major", "kernel.page_size", "kernel.release"])
+        self.assertEqual(
+            staged["proof_staging"]["derived"],
+            ["android.major", "kernel.page_size", "kernel.release"],
+        )
 
     def test_the_staged_manifest_is_the_golden_one_the_application_reads(self):
         # AndariumCore's SystemInfo and ReleaseIdentity read the same file.
         proof = make_proof(self.root / "proofs", digest=False)
         self.assertEqual(self.stage(proof).returncode, 0)
-        self.assertEqual((self.output / "release-manifest.json").read_text(), STAGED_PROOF_GOLDEN.read_text())
+        self.assertEqual(
+            (self.output / "release-manifest.json").read_text(), STAGED_PROOF_GOLDEN.read_text()
+        )
 
     def test_the_output_says_what_a_proof_is_and_where_it_runs(self):
         proof = make_proof(self.root / "proofs")
@@ -376,7 +490,8 @@ class UnsignedProofTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for needle in (
             f"staged UNSIGNED PROOF {FAMILY} {PROOF_ID}",
-            "developer build only", "a Release archive refuses it",
+            "developer build only",
+            "a Release archive refuses it",
             "only on a fresh or isolated guest instance (ANDARIUM_GUEST_INSTANCE=<name>)",
             "a guest with data of another system cannot start until Erase virtual machine",
             "a guest made from this proof cannot start another system",
@@ -388,18 +503,30 @@ class UnsignedProofTests(unittest.TestCase):
 
     def test_the_revision_is_said_to_be_in_this_checkout_when_it_is(self):
         checkout = make_checkout(self.root / "repository", git=True)
-        proof = make_proof(self.root / "proofs", set_path("outer", "revision", value=checkout.revision))
+        proof = make_proof(
+            self.root / "proofs", set_path("outer", "revision", value=checkout.revision)
+        )
         result = self.stage(proof, checkout=checkout)
-        self.assertIn(f"built from revision {checkout.revision[:12]}, which is in this checkout's history", result.stdout)
+        self.assertIn(
+            f"built from revision {checkout.revision[:12]}, which is in this checkout's history",
+            result.stdout,
+        )
 
     def test_the_output_lists_everything_that_is_not_checked(self):
         with_digest = self.stage(make_proof(self.root / "with"))
-        without = self.stage(make_proof(self.root / "without", digest=False), output=self.root / "out/other")
+        without = self.stage(
+            make_proof(self.root / "without", digest=False), output=self.root / "out/other"
+        )
         for result in (with_digest, without):
             line = next(each for each in result.stdout.splitlines() if "not checked:" in each)
             for needle in (
-                "the signature", "the target files", "the input trees", "the source provenance",
-                "the inventory", "the command line's content", "the tracked disk policy",
+                "the signature",
+                "the target files",
+                "the input trees",
+                "the source provenance",
+                "the inventory",
+                "the command line's content",
+                "the tracked disk policy",
             ):
                 self.assertIn(needle, line)
         self.assertNotIn("the producer's own disk digest", with_digest.stdout)
@@ -416,8 +543,15 @@ class UnsignedProofTests(unittest.TestCase):
     def test_the_flag_alone_finds_no_release(self):
         make_proof(self.root / "releases")
         acceptance = make_acceptance(self.root / "accepted-release.env")
-        result = run("--unsigned-proof", "--acceptance", str(acceptance), "--releases", str(self.root / "releases"),
-                     "--output", str(self.output))
+        result = run(
+            "--unsigned-proof",
+            "--acceptance",
+            str(acceptance),
+            "--releases",
+            str(self.root / "releases"),
+            "--output",
+            str(self.output),
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--release names", result.stderr)
         self.assertFalse(self.output.exists())
@@ -426,8 +560,14 @@ class UnsignedProofTests(unittest.TestCase):
         for acceptance in ("accepted", "candidate"):
             with self.subTest(acceptance):
                 release = make_release(self.root / acceptance, acceptance=acceptance)
-                result = run_script(self.checkout.script, "--release", str(release), "--unsigned-proof",
-                                    "--output", str(self.output))
+                result = run_script(
+                    self.checkout.script,
+                    "--release",
+                    str(release),
+                    "--unsigned-proof",
+                    "--output",
+                    str(self.output),
+                )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("--unsigned-proof stages an unsigned proof", result.stderr)
                 self.assertIn(repr(acceptance), result.stderr)
@@ -440,7 +580,9 @@ class UnsignedProofTests(unittest.TestCase):
             disk = directory / "guest/system.img"
             data = bytearray(disk.read_bytes())
             layout = json.loads((directory / "guest/partition-layout.json").read_text())
-            system = next(item for item in layout["system_disk"]["partitions"] if item["name"] == "system")
+            system = next(
+                item for item in layout["system_disk"]["partitions"] if item["name"] == "system"
+            )
             data[system["start_bytes"] + 7] ^= 0xFF
             disk.write_bytes(bytes(data))
             digest = hashlib.sha256(bytes(data)).hexdigest()
@@ -450,16 +592,19 @@ class UnsignedProofTests(unittest.TestCase):
         def edited_layout(change):
             def edit(directory, _manifest):
                 rewrite_layout(directory, lambda layout: change(directory, layout))
+
             return edit
 
         def remove(relative):
             def edit(directory, _manifest):
                 (directory / relative).unlink()
+
             return edit
 
         def write_text(relative, text):
             def edit(directory, _manifest):
                 (directory / relative).write_text(text)
+
             return edit
 
         def truncate(directory, _manifest):
@@ -475,32 +620,69 @@ class UnsignedProofTests(unittest.TestCase):
         cases = {
             "layout digest": (
                 edited_layout(lambda _d, layout: layout["system_disk"].update(sha256="0" * 64)),
-                "sha256 in the partition layout"),
+                "sha256 in the partition layout",
+            ),
             "partition digest": (partition_digest, "does not match its partition layout"),
-            "producer digest": (set_path("producer", "system_disk_sha256", value="1" * 64), "producer recorded"),
+            "producer digest": (
+                set_path("producer", "system_disk_sha256", value="1" * 64),
+                "producer recorded",
+            ),
             "truncated disk": (truncate, "size in the partition layout"),
             "missing disk": (remove("guest/system.img"), "missing or unsafe"),
             "linked disk": (link_disk, "missing or unsafe"),
             "missing layout": (remove("guest/partition-layout.json"), "missing or unsafe"),
             "missing command line": (remove("boot/kernel-command-line.txt"), "missing or unsafe"),
-            "layout schema": (edited_layout(lambda _d, layout: layout.update(schema_version=1)), "schema 2"),
+            "layout schema": (
+                edited_layout(lambda _d, layout: layout.update(schema_version=1)),
+                "schema 2",
+            ),
             "stated page size": (set_path("kernel", "page_size", value=16384), "4096-byte-page"),
             "family": (set_path("product_family", value="aosp-17"), "product family"),
-            "release ID": (set_path("release_id", value="20261101-los24-r5"), "does not start with"),
-            "release ID the app refuses": (set_path("release_id", value="unsigned-proof-Q!"), "application accepts"),
-            "release ID of another proof": (set_path("producer", "proof_for_release_id", value="ff2"), "producer names"),
+            "release ID": (
+                set_path("release_id", value="20261101-los24-r5"),
+                "does not start with",
+            ),
+            "release ID the app refuses": (
+                set_path("release_id", value="unsigned-proof-Q!"),
+                "application accepts",
+            ),
+            "release ID of another proof": (
+                set_path("producer", "proof_for_release_id", value="ff2"),
+                "producer names",
+            ),
             "no producer": (set_path("producer", value=None), "no producer section"),
             "signed": (set_path("android", "signed", value=True), "unsigned"),
             "no signed statement": (set_path("android", "signed", value=None), "unsigned"),
             "other major": (set_path("android", "major", value=16), "Android major"),
             "no fingerprint": (set_path("android", "fingerprint", value=None), "no fingerprint"),
             "build number": (set_path("android", "build_number", value=0), "build_number"),
-            "boolean build number": (set_path("android", "build_number", value=True), "build_number"),
-            "eleven-digit build number": (set_path("android", "build_number", value=10**10), "build_number"),
-            "patch level that is no string": (set_path("android", "security_patch", value=20261001), "security_patch"),
-            "bare proof prefix": (set_path("release_id", value="unsigned-proof-", ), "name a release"),
-            "stated kernel release": (set_path("kernel", "release", value="6.18.1-gstated"), "accepted Android kernel's"),
-            "empty command line": (write_text("boot/kernel-command-line.txt", "  \n"), "command line is empty"),
+            "boolean build number": (
+                set_path("android", "build_number", value=True),
+                "build_number",
+            ),
+            "eleven-digit build number": (
+                set_path("android", "build_number", value=10**10),
+                "build_number",
+            ),
+            "patch level that is no string": (
+                set_path("android", "security_patch", value=20261001),
+                "security_patch",
+            ),
+            "bare proof prefix": (
+                set_path(
+                    "release_id",
+                    value="unsigned-proof-",
+                ),
+                "name a release",
+            ),
+            "stated kernel release": (
+                set_path("kernel", "release", value="6.18.1-gstated"),
+                "accepted Android kernel's",
+            ),
+            "empty command line": (
+                write_text("boot/kernel-command-line.txt", "  \n"),
+                "command line is empty",
+            ),
             "no android section": (set_path("android", value=None), "no android section"),
             "no kernel section": (set_path("kernel", value=None), "no kernel section"),
         }
@@ -515,7 +697,10 @@ class UnsignedProofTests(unittest.TestCase):
 
     def test_the_tracked_line_must_be_a_four_kib_line(self):
         proof = make_proof(self.root / "proofs")
-        for name, change in (("image line", {"page_size": 16384}), ("kernel", {"kernel_page_size": 16384})):
+        for name, change in (
+            ("image line", {"page_size": 16384}),
+            ("kernel", {"kernel_page_size": 16384}),
+        ):
             with self.subTest(name):
                 checkout = make_checkout(self.root / name, **change)
                 result = self.stage(proof, checkout=checkout)
@@ -529,7 +714,12 @@ class UnsignedProofTests(unittest.TestCase):
 
         for name, relative, key, value in (
             ("manifest acceptance", "release-manifest.json", "acceptance", '"unsigned-proof"'),
-            ("manifest release ID", "release-manifest.json", "release_id", '"unsigned-proof-other"'),
+            (
+                "manifest release ID",
+                "release-manifest.json",
+                "release_id",
+                '"unsigned-proof-other"',
+            ),
             ("layout schema", "guest/partition-layout.json", "schema_version", "2"),
         ):
             with self.subTest(name):
@@ -542,8 +732,11 @@ class UnsignedProofTests(unittest.TestCase):
                 self.assertFalse((self.root / "out" / name).exists())
 
     def test_a_proof_that_states_a_field_the_tracked_line_agrees_with_keeps_it(self):
-        edits = [set_path("android", "major", value=17), set_path("kernel", "release", value=KERNEL_RELEASE),
-                 set_path("kernel", "page_size", value=4096)]
+        edits = [
+            set_path("android", "major", value=17),
+            set_path("kernel", "release", value=KERNEL_RELEASE),
+            set_path("kernel", "page_size", value=4096),
+        ]
 
         def edit(directory, manifest):
             for each in edits:
@@ -562,32 +755,52 @@ class UnsignedProofTests(unittest.TestCase):
         bad = make_proof(self.root / "bad", set_path("android", "signed", value=True))
         self.assertNotEqual(self.stage(bad).returncode, 0)
         self.assertEqual((self.output / "release-manifest.json").read_bytes(), before)
-        self.assertEqual([entry.name for entry in self.output.parent.iterdir()], ["andarium-system"])
+        self.assertEqual(
+            [entry.name for entry in self.output.parent.iterdir()], ["andarium-system"]
+        )
 
     def test_the_tracked_metadata_of_this_checkout_supplies_the_missing_fields(self):
         sys.path.insert(0, str(REPOSITORY / "kernel/common/artifacts"))
         import contract_checks
 
-        accepted = contract_checks.parse_assignments(REPOSITORY / "android/lineage-24/metadata/accepted-release.env")
-        image = contract_checks.parse_assignments(REPOSITORY / "android/lineage-24/metadata/lineage.env")
+        accepted = contract_checks.parse_assignments(
+            REPOSITORY / "android/lineage-24/metadata/accepted-release.env"
+        )
+        image = contract_checks.parse_assignments(
+            REPOSITORY / "android/lineage-24/metadata/lineage.env"
+        )
         kernel = contract_checks.parse_assignments(
-            REPOSITORY / "kernel/mainline-6.18/artifacts/accepted-android-4k.env")
-        proof = make_proof(self.root / "proofs", set_path("product_family", value=accepted["LINEAGE24_ACCEPTED_PRODUCT_FAMILY"]))
+            REPOSITORY / "kernel/mainline-6.18/artifacts/accepted-android-4k.env"
+        )
+        proof = make_proof(
+            self.root / "proofs",
+            set_path("product_family", value=accepted["LINEAGE24_ACCEPTED_PRODUCT_FAMILY"]),
+        )
         result = run("--release", str(proof), "--unsigned-proof", "--output", str(self.output))
         self.assertEqual(result.returncode, 0, result.stderr)
         staged = json.loads((self.output / "release-manifest.json").read_text())
         self.assertEqual(staged["android"]["major"], int(image["LINEAGE24_ANDROID_MAJOR"]))
         self.assertEqual(staged["kernel"]["release"], kernel["UML_KERNEL_ARTIFACT_RELEASE"])
-        self.assertEqual(staged["kernel"]["page_size"], int(kernel["UML_KERNEL_ARTIFACT_PAGE_SIZE"]))
-        self.assertEqual(staged["proof_staging"]["from"], [
-            "android/lineage-24/metadata/lineage.env", "kernel/mainline-6.18/artifacts/accepted-android-4k.env"])
+        self.assertEqual(
+            staged["kernel"]["page_size"], int(kernel["UML_KERNEL_ARTIFACT_PAGE_SIZE"])
+        )
+        self.assertEqual(
+            staged["proof_staging"]["from"],
+            [
+                "android/lineage-24/metadata/lineage.env",
+                "kernel/mainline-6.18/artifacts/accepted-android-4k.env",
+            ],
+        )
 
     def test_a_signed_release_is_staged_as_before(self):
         release = make_release(self.root / "releases")
         result = run("--release", str(release), "--output", str(self.output))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"staged {FAMILY} {RELEASE_ID}: {self.output}\n")
-        self.assertEqual((self.output / "release-manifest.json").read_bytes(), (release / "release-manifest.json").read_bytes())
+        self.assertEqual(
+            (self.output / "release-manifest.json").read_bytes(),
+            (release / "release-manifest.json").read_bytes(),
+        )
         self.assertNotIn("proof_staging", (self.output / "release-manifest.json").read_text())
 
 
@@ -629,7 +842,14 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         self.output = self.root / "out/andarium-system"
 
     def stage(self, proof, output=None, *extra):
-        return run("--release", str(proof), "--unsigned-proof", "--output", str(output or self.output), *extra)
+        return run(
+            "--release",
+            str(proof),
+            "--unsigned-proof",
+            "--output",
+            str(output or self.output),
+            *extra,
+        )
 
     def staged_proof(self, **keywords):
         proof = make_proof(self.root / "proofs", **keywords)
@@ -643,8 +863,12 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         staged = runtime_release_identity.read_identity(self.output)
         for key in runtime_release_identity.RELEASE_KEYS[::2]:
             self.assertEqual(staged[key], built[key], key)
-        self.assertEqual(staged[runtime_release_identity.AS_BUILT_KEY], built["release_manifest_sha256"])
-        self.assertEqual(staged["release_manifest_sha256"], sha256_of_file(self.output / "release-manifest.json"))
+        self.assertEqual(
+            staged[runtime_release_identity.AS_BUILT_KEY], built["release_manifest_sha256"]
+        )
+        self.assertEqual(
+            staged["release_manifest_sha256"], sha256_of_file(self.output / "release-manifest.json")
+        )
         self.assertNotEqual(staged["release_manifest_sha256"], built["release_manifest_sha256"])
         self.assertEqual(runtime_release_identity.differing(staged, built), [])
 
@@ -659,22 +883,31 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         other = make_proof(self.root / "others", set_path("android", "build_number", value=30))
         staged = runtime_release_identity.read_identity(self.output)
         built = release_artifact.release_identity(other)
-        self.assertNotIn(built["release_manifest_sha256"], runtime_release_identity.manifest_digests(staged))
-        self.assertEqual(runtime_release_identity.differing(staged, built), ["release_manifest_sha256"])
+        self.assertNotIn(
+            built["release_manifest_sha256"], runtime_release_identity.manifest_digests(staged)
+        )
+        self.assertEqual(
+            runtime_release_identity.differing(staged, built), ["release_manifest_sha256"]
+        )
 
     def test_the_staged_file_is_not_what_the_artifact_of_the_proof_binds(self):
         # Why the manifest records the digest: the staged file is another file.
         proof, _ = self.staged_proof()
         built = release_artifact.release_identity(proof)
         by_its_bytes = release_artifact.release_identity(self.output)
-        self.assertNotEqual(by_its_bytes["release_manifest_sha256"], built["release_manifest_sha256"])
+        self.assertNotEqual(
+            by_its_bytes["release_manifest_sha256"], built["release_manifest_sha256"]
+        )
         recorded = json.loads((self.output / "release-manifest.json").read_text())["proof_staging"]
         self.assertEqual(recorded["original_manifest_sha256"], built["release_manifest_sha256"])
 
     def test_an_artifact_of_another_system_or_id_does_not_match(self):
         self.staged_proof()
         staged = runtime_release_identity.read_identity(self.output)
-        for key, other in (("system_partition_sha256", "e" * 64), ("release_id", "unsigned-proof-ff2")):
+        for key, other in (
+            ("system_partition_sha256", "e" * 64),
+            ("release_id", "unsigned-proof-ff2"),
+        ):
             with self.subTest(key=key):
                 bound = {**staged, key: other}
                 self.assertEqual(runtime_release_identity.differing(staged, bound), [key])
@@ -688,19 +921,29 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         identity = runtime_release_identity.read_identity(self.output)
         self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
         built = release_artifact.release_identity(proof)
-        self.assertEqual(runtime_release_identity.differing(identity, built), ["release_manifest_sha256"])
-        self.assertEqual(runtime_release_identity.differing(identity, release_artifact.release_identity(self.output)), [])
+        self.assertEqual(
+            runtime_release_identity.differing(identity, built), ["release_manifest_sha256"]
+        )
+        self.assertEqual(
+            runtime_release_identity.differing(
+                identity, release_artifact.release_identity(self.output)
+            ),
+            [],
+        )
         self.assertIn("records no digest of its system disk", result.stdout)
 
     def test_a_proof_whose_disk_is_not_the_one_it_committed_to_is_not_staged(self):
         # The manifest as built, the layout and the producer's digest all stand; the vendor image changed.
         def alter_vendor(directory, _manifest):
             layout = json.loads((directory / "guest/partition-layout.json").read_text())
-            vendor = next(item for item in layout["system_disk"]["partitions"] if item["name"] == "vendor")
+            vendor = next(
+                item for item in layout["system_disk"]["partitions"] if item["name"] == "vendor"
+            )
             disk = directory / "guest/system.img"
             data = bytearray(disk.read_bytes())
             data[vendor["start_bytes"] + 11] ^= 0x5A
             disk.write_bytes(bytes(data))
+
         proof = make_proof(self.root / "altered", alter_vendor)
         result = self.stage(proof)
         self.assertNotEqual(result.returncode, 0)
@@ -708,7 +951,9 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_the_commitment_is_the_producers_and_it_must_be_the_layouts(self):
-        proof = make_proof(self.root / "wrong", set_path("producer", "system_disk_sha256", value="1" * 64))
+        proof = make_proof(
+            self.root / "wrong", set_path("producer", "system_disk_sha256", value="1" * 64)
+        )
         result = self.stage(proof)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("producer recorded", result.stderr)
@@ -718,11 +963,19 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         release = make_release(self.root / "releases")
         result = run("--release", str(release), "--output", str(self.output))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.output / "release-manifest.json").read_bytes(), (release / "release-manifest.json").read_bytes())
+        self.assertEqual(
+            (self.output / "release-manifest.json").read_bytes(),
+            (release / "release-manifest.json").read_bytes(),
+        )
         # The release fixture's layout carries no partition list; give it the template's.
-        shutil.copy(proof_template() / "guest/partition-layout.json", self.output / "guest/partition-layout.json")
+        shutil.copy(
+            proof_template() / "guest/partition-layout.json",
+            self.output / "guest/partition-layout.json",
+        )
         identity = runtime_release_identity.read_identity(self.output)
-        self.assertEqual(identity["release_manifest_sha256"], sha256_of_file(release / "release-manifest.json"))
+        self.assertEqual(
+            identity["release_manifest_sha256"], sha256_of_file(release / "release-manifest.json")
+        )
         self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
 
     def test_a_proof_that_staging_already_completed_is_not_staged_again(self):
@@ -735,7 +988,9 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
 
     def test_the_output_names_both_digests_the_proof_is_named_by(self):
         proof, result = self.staged_proof()
-        self.assertIn(f"sha256 {sha256_of_file(proof / 'release-manifest.json')[:12]}", result.stdout)
+        self.assertIn(
+            f"sha256 {sha256_of_file(proof / 'release-manifest.json')[:12]}", result.stdout
+        )
         self.assertIn("or from this staged directory", result.stdout)
 
     def test_an_artifact_made_from_the_proof_as_built_is_accepted_at_staging(self):
@@ -759,19 +1014,30 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         result = self.stage(proof, output, "--aot-artifact", str(artifact))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("was not made from the system being staged", result.stderr)
-        self.assertIn(f"release_manifest_sha256 (artifact {sha256_of_file(other / 'release-manifest.json')[:12]}, staged ",
-                      result.stderr)
+        self.assertIn(
+            f"release_manifest_sha256 (artifact {sha256_of_file(other / 'release-manifest.json')[:12]}, staged ",
+            result.stderr,
+        )
         self.assertIn(" or ", result.stderr.split("staged ", 1)[1])
         self.assertFalse(output.exists(), "a refused staging left a staged system")
 
     def test_an_artifact_of_another_system_or_id_stops_the_staging(self):
         proof = make_proof(self.root / "proofs")
         for key, edit in (
-            ("release_id", lambda directory, manifest: manifest.update(release_id="unsigned-proof-ff2",
-                                                                      producer={**manifest["producer"],
-                                                                                "proof_for_release_id": "ff2"})),
-            ("system_partition_sha256", lambda directory, manifest: rewrite_layout(
-                directory, lambda layout: layout["system_disk"]["partitions"][2].update(sha256="c" * 64))),
+            (
+                "release_id",
+                lambda directory, manifest: manifest.update(
+                    release_id="unsigned-proof-ff2",
+                    producer={**manifest["producer"], "proof_for_release_id": "ff2"},
+                ),
+            ),
+            (
+                "system_partition_sha256",
+                lambda directory, manifest: rewrite_layout(
+                    directory,
+                    lambda layout: layout["system_disk"]["partitions"][2].update(sha256="c" * 64),
+                ),
+            ),
         ):
             with self.subTest(key=key):
                 other = make_proof(self.root / f"other-{key}", edit)
@@ -785,7 +1051,10 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
     def test_a_folder_that_holds_only_artifact_json_is_refused(self):
         proof = make_proof(self.root / "proofs")
         bound = release_artifact.release_identity(proof)
-        artifact = write_artifact(self.root / "artifact", {key: bound[key] for key in runtime_release_identity.RELEASE_KEYS})
+        artifact = write_artifact(
+            self.root / "artifact",
+            {key: bound[key] for key in runtime_release_identity.RELEASE_KEYS},
+        )
         result = self.stage(proof, None, "--aot-artifact", str(artifact))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot compare the AOT artifact", result.stderr)
@@ -817,7 +1086,10 @@ class ProofKeepsItsArtifactTests(unittest.TestCase):
         good = make_proof(self.root / "good")
         self.assertEqual(self.stage(good).returncode, 0)
         before = (self.output / "release-manifest.json").read_bytes()
-        other = real_artifact(self.root / "artifact", make_proof(self.root / "others", set_path("android", "build_number", value=30)))
+        other = real_artifact(
+            self.root / "artifact",
+            make_proof(self.root / "others", set_path("android", "build_number", value=30)),
+        )
         self.assertNotEqual(self.stage(good, None, "--aot-artifact", str(other)).returncode, 0)
         self.assertEqual((self.output / "release-manifest.json").read_bytes(), before)
 
@@ -841,10 +1113,22 @@ def rooted_release(root: pathlib.Path, *, proof: bool = False, edit=None) -> pat
     (work / "images/init_boot.img").write_bytes(synthetic.stock_image)
     release = root / (PROOF_DIRECTORY if proof else DIRECTORY)
     subprocess.run(
-        [sys.executable, "-B", str(REPOSITORY / "android/lineage-24/tools/ubd-disk.py"), "assemble",
-         "--policy", str(REPOSITORY / "android/lineage-24/support/image/disk-policy.json"),
-         "--images-dir", str(work / "images"), "--output-dir", str(release / "guest")],
-        check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        [
+            sys.executable,
+            "-B",
+            str(REPOSITORY / "android/lineage-24/tools/ubd-disk.py"),
+            "assemble",
+            "--policy",
+            str(REPOSITORY / "android/lineage-24/support/image/disk-policy.json"),
+            "--images-dir",
+            str(work / "images"),
+            "--output-dir",
+            str(release / "guest"),
+        ],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
     (release / "boot").mkdir()
     (release / "boot/kernel-command-line.txt").write_text("init=/init console=ttyS0\n")
     (release / ROOT_DIRECTORY).mkdir()
@@ -853,36 +1137,67 @@ def rooted_release(root: pathlib.Path, *, proof: bool = False, edit=None) -> pat
     (release / "root/init_boot-magisk.img").write_bytes(patched)
     (release / f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk").write_bytes(apk)
     record = {
-        "magisk": {"name": "Magisk", "version_name": magisk_fixture.TEST_VERSION,
-                   "version_code": magisk_fixture.TEST_VERSION_CODE},
-        "apk": {"path": f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk",
-                "sha256": hashlib.sha256(apk).hexdigest(), "size": len(apk)},
-        "boot_image": {"path": "root/init_boot-magisk.img", "sha256": hashlib.sha256(patched).hexdigest(),
-                      "size": len(patched), "stock_init_boot_sha256": hashlib.sha256(synthetic.stock_image).hexdigest(),
-                      "stock_init_boot_sha1": hashlib.sha1(synthetic.stock_image).hexdigest()},
+        "magisk": {
+            "name": "Magisk",
+            "version_name": magisk_fixture.TEST_VERSION,
+            "version_code": magisk_fixture.TEST_VERSION_CODE,
+        },
+        "apk": {
+            "path": f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk",
+            "sha256": hashlib.sha256(apk).hexdigest(),
+            "size": len(apk),
+        },
+        "boot_image": {
+            "path": "root/init_boot-magisk.img",
+            "sha256": hashlib.sha256(patched).hexdigest(),
+            "size": len(patched),
+            "stock_init_boot_sha256": hashlib.sha256(synthetic.stock_image).hexdigest(),
+            "stock_init_boot_sha1": hashlib.sha1(synthetic.stock_image).hexdigest(),
+        },
     }
     layout = json.loads((release / "guest/partition-layout.json").read_text())
     if proof:
         manifest = proof_manifest(layout["system_disk"]["sha256"])
     else:
-        sizes = {name: (release / name).stat().st_size for name in (
-            "boot/kernel-command-line.txt", "guest/partition-layout.json", "guest/system.img")}
+        sizes = {
+            name: (release / name).stat().st_size
+            for name in (
+                "boot/kernel-command-line.txt",
+                "guest/partition-layout.json",
+                "guest/system.img",
+            )
+        }
         manifest = {
-            "acceptance": "accepted", "android": {"major": 17},
-            "kernel": {"page_size": 4096, "release": "6.18.54-gabc"}, "product_family": FAMILY,
-            "release_id": RELEASE_ID, "schema_version": 8,
+            "acceptance": "accepted",
+            "android": {"major": 17},
+            "kernel": {"page_size": 4096, "release": "6.18.54-gabc"},
+            "product_family": FAMILY,
+            "release_id": RELEASE_ID,
+            "schema_version": 8,
             "inventory": [
-                {"path": "boot/kernel-command-line.txt", "role": "kernel-command-line",
-                 "size": sizes["boot/kernel-command-line.txt"]},
-                {"path": "guest/partition-layout.json", "role": "partition-layout",
-                 "size": sizes["guest/partition-layout.json"]},
-                {"path": "guest/system.img", "role": "system-disk", "size": sizes["guest/system.img"]},
+                {
+                    "path": "boot/kernel-command-line.txt",
+                    "role": "kernel-command-line",
+                    "size": sizes["boot/kernel-command-line.txt"],
+                },
+                {
+                    "path": "guest/partition-layout.json",
+                    "role": "partition-layout",
+                    "size": sizes["guest/partition-layout.json"],
+                },
+                {
+                    "path": "guest/system.img",
+                    "role": "system-disk",
+                    "size": sizes["guest/system.img"],
+                },
             ],
         }
     manifest["root"] = record
     if edit is not None:
         edit(release, manifest)
-    (release / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    (release / "release-manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    )
     return release
 
 
@@ -915,7 +1230,15 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
 
     def stage(self, proof=None):
         with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
-            self.module.main(["--release", str(proof or self.proof), "--unsigned-proof", "--output", str(self.output)])
+            self.module.main(
+                [
+                    "--release",
+                    str(proof or self.proof),
+                    "--unsigned-proof",
+                    "--output",
+                    str(self.output),
+                ]
+            )
 
     def swapping(self, when: str):
         """A copy that changes the source disk just before ("before") or just after ("after")
@@ -929,6 +1252,7 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
             real_copy(source, destination)
             if source.name == "system.img" and when == "after":
                 flip_a_vendor_byte(proof)
+
         return mock.patch.object(self.module, "copy", copy)
 
     def published(self) -> dict:
@@ -949,15 +1273,22 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
         staging = self.published()["proof_staging"]
         self.assertEqual(staging["staged_disk_sha256"], disk)
         self.assertEqual(self.published()["producer"]["system_disk_sha256"], disk)
-        self.assertEqual(runtime_release_identity.read_identity(self.output)[runtime_release_identity.AS_BUILT_KEY],
-                         staging["original_manifest_sha256"])
+        self.assertEqual(
+            runtime_release_identity.read_identity(self.output)[
+                runtime_release_identity.AS_BUILT_KEY
+            ],
+            staging["original_manifest_sha256"],
+        )
 
     def test_the_recorded_digests_are_those_of_the_published_disk(self):
         self.stage()
         staging = self.published()["proof_staging"]
         disk = sha256_of_file(self.output / "guest/system.img")
         self.assertEqual(staging["staged_disk_sha256"], disk)
-        self.assertEqual(staging["original_manifest_sha256"], sha256_of_file(self.proof / "release-manifest.json"))
+        self.assertEqual(
+            staging["original_manifest_sha256"],
+            sha256_of_file(self.proof / "release-manifest.json"),
+        )
 
     def test_a_proof_with_no_commitment_records_neither_digest(self):
         proof = make_proof(self.root / "uncommitted", digest=False)
@@ -969,20 +1300,36 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
     def test_a_failed_verification_of_the_staged_copy_keeps_the_previous_output(self):
         self.stage()
         before = {path.name: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}
-        failing = mock.patch.object(self.module, "verify_staged_disk", side_effect=self.module.StageError("injected"))
+        failing = mock.patch.object(
+            self.module, "verify_staged_disk", side_effect=self.module.StageError("injected")
+        )
         with failing, self.assertRaises(SystemExit) as raised:
             self.stage()
         self.assertIn("injected", str(raised.exception))
-        self.assertEqual({path.name: path.read_bytes() for path in self.output.rglob("*") if path.is_file()}, before)
-        self.assertEqual(sorted(path.name for path in self.output.parent.iterdir()), ["andarium-system"])
+        self.assertEqual(
+            {path.name: path.read_bytes() for path in self.output.rglob("*") if path.is_file()},
+            before,
+        )
+        self.assertEqual(
+            sorted(path.name for path in self.output.parent.iterdir()), ["andarium-system"]
+        )
 
     def test_the_artifact_check_sees_the_sealed_manifest(self):
         # --aot-artifact compares the artifact with the staged directory as it will be published,
         # the sealed manifest included: an artifact of the proof as built binds only through it.
         artifact = real_artifact(self.root / "artifact", self.proof)
         with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
-            self.module.main(["--release", str(self.proof), "--unsigned-proof", "--output", str(self.output),
-                              "--aot-artifact", str(artifact)])
+            self.module.main(
+                [
+                    "--release",
+                    str(self.proof),
+                    "--unsigned-proof",
+                    "--output",
+                    str(self.output),
+                    "--aot-artifact",
+                    str(artifact),
+                ]
+            )
         self.assertTrue((self.output / "release-manifest.json").exists())
 
     def test_a_directory_the_previous_revision_staged_is_named_by_its_own_bytes_alone(self):
@@ -991,11 +1338,15 @@ class StagedDiskIsThePublishedDiskTests(unittest.TestCase):
         self.stage()
         manifest = self.published()
         del manifest["proof_staging"]["staged_disk_sha256"]
-        (self.output / "release-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        (self.output / "release-manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+        )
         identity = runtime_release_identity.read_identity(self.output)
         self.assertIsNone(identity[runtime_release_identity.AS_BUILT_KEY])
         built = release_artifact.release_identity(self.proof)
-        self.assertEqual(runtime_release_identity.differing(identity, built), ["release_manifest_sha256"])
+        self.assertEqual(
+            runtime_release_identity.differing(identity, built), ["release_manifest_sha256"]
+        )
 
 
 class RootFilesTests(unittest.TestCase):
@@ -1008,15 +1359,26 @@ class RootFilesTests(unittest.TestCase):
         self.output = self.root / "out/andarium-system"
         self.checkout = make_checkout(self.root / "checkout")
         self.files = [
-            "boot/kernel-command-line.txt", "guest/partition-layout.json", "guest/system.img",
-            "release-manifest.json", "root/init_boot-magisk.img",
+            "boot/kernel-command-line.txt",
+            "guest/partition-layout.json",
+            "guest/system.img",
+            "release-manifest.json",
+            "root/init_boot-magisk.img",
             f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk",
         ]
 
-    def stage(self, release: pathlib.Path, *extra: str, proof: bool = False) -> subprocess.CompletedProcess:
+    def stage(
+        self, release: pathlib.Path, *extra: str, proof: bool = False
+    ) -> subprocess.CompletedProcess:
         return run_script(
-            self.checkout.script, "--release", str(release), "--output", str(self.output),
-            *(["--unsigned-proof"] if proof else []), *extra)
+            self.checkout.script,
+            "--release",
+            str(release),
+            "--output",
+            str(self.output),
+            *(["--unsigned-proof"] if proof else []),
+            *extra,
+        )
 
     def test_the_root_files_are_staged_beside_the_disk_as_copies(self):
         release = rooted_release(self.root / "releases")
@@ -1024,8 +1386,12 @@ class RootFilesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(tree(self.output), sorted(self.files))
         for relative in self.files:
-            self.assertEqual((self.output / relative).read_bytes(), (release / relative).read_bytes(), relative)
-        self.assertEqual(result.stdout, f"staged {FAMILY} {RELEASE_ID} with Magisk root files: {self.output}\n")
+            self.assertEqual(
+                (self.output / relative).read_bytes(), (release / relative).read_bytes(), relative
+            )
+        self.assertEqual(
+            result.stdout, f"staged {FAMILY} {RELEASE_ID} with Magisk root files: {self.output}\n"
+        )
 
     def test_a_proof_with_root_files_stages_them_and_keeps_saying_it_is_a_proof(self):
         proof = rooted_release(self.root / "proofs", proof=True)
@@ -1037,7 +1403,9 @@ class RootFilesTests(unittest.TestCase):
         self.assertEqual(staged["acceptance"], "unsigned-proof")
         self.assertEqual(staged["root"], original["root"])
         self.assertIn("with Magisk root files", result.stdout)
-        self.assertIn("root files: checked against the proof's own init_boot and the APK", result.stdout)
+        self.assertIn(
+            "root files: checked against the proof's own init_boot and the APK", result.stdout
+        )
 
     def test_a_release_without_root_files_stages_none(self):
         release = make_release(self.root / "releases")
@@ -1049,6 +1417,7 @@ class RootFilesTests(unittest.TestCase):
             def edit(directory, manifest):
                 path = directory / relative
                 path.write_bytes(change(path.read_bytes()))
+
             return edit
 
         def flip(data):
@@ -1058,15 +1427,20 @@ class RootFilesTests(unittest.TestCase):
             manifest["root"]["boot_image"]["stock_init_boot_sha256"] = "0" * 64
 
         def stock_as_patched(directory, manifest):
-            stock = magisk_fixture.Fixture(pathlib.Path(tempfile.mkdtemp(dir=self.root))).stock_image
+            stock = magisk_fixture.Fixture(
+                pathlib.Path(tempfile.mkdtemp(dir=self.root))
+            ).stock_image
             (directory / "root/init_boot-magisk.img").write_bytes(stock)
             manifest["root"]["boot_image"]["sha256"] = hashlib.sha256(stock).hexdigest()
             manifest["root"]["boot_image"]["size"] = len(stock)
 
         def other_magiskinit(directory, manifest):
             other = self.root / "other.apk"
-            magisk_fixture.make_apk_bytes(other, magisk_fixture.apk_members(magisk_fixture.patch_script()) | {
-                "lib/arm64-v8a/libmagiskinit.so": b"another build"})
+            magisk_fixture.make_apk_bytes(
+                other,
+                magisk_fixture.apk_members(magisk_fixture.patch_script())
+                | {"lib/arm64-v8a/libmagiskinit.so": b"another build"},
+            )
             payload = other.read_bytes()
             (directory / f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk").write_bytes(payload)
             manifest["root"]["apk"]["sha256"] = hashlib.sha256(payload).hexdigest()
@@ -1084,20 +1458,30 @@ class RootFilesTests(unittest.TestCase):
 
         cases = {
             "a missing patched image": (unlink("root/init_boot-magisk.img"), "root/ is partial"),
-            "a missing APK": (unlink(f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk"), "root/ is partial"),
+            "a missing APK": (
+                unlink(f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk"),
+                "root/ is partial",
+            ),
             "a patched image that is not the recorded one": (
-                replace("root/init_boot-magisk.img", flip), "recorded size or SHA-256"),
+                replace("root/init_boot-magisk.img", flip),
+                "recorded size or SHA-256",
+            ),
             "an APK that is not the recorded one": (
-                replace(f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk", flip), "recorded size or SHA-256"),
+                replace(f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk", flip),
+                "recorded size or SHA-256",
+            ),
             "stock digests that are not the disk's": (stale_stock, "stock digests are not those"),
             "a patched image that is the stock image": (stock_as_patched, "lz4 legacy"),
             "an APK with another magiskinit": (other_magiskinit, "not the APK's arm64 magiskinit"),
             "a root/ with no record": (no_record, "does not declare a root record"),
             "a file beside the two root files": (
                 lambda directory, manifest: (directory / "root/extra.bin").write_bytes(b"x"),
-                "does not declare"),
+                "does not declare",
+            ),
             "an empty directory beside the two root files": (
-                lambda directory, manifest: (directory / "root/empty").mkdir(), "does not declare"),
+                lambda directory, manifest: (directory / "root/empty").mkdir(),
+                "does not declare",
+            ),
             "a root/ that is a link": (link_root, "real directory"),
         }
         for proof in (False, True):
@@ -1111,7 +1495,6 @@ class RootFilesTests(unittest.TestCase):
                     self.assertIn(message, result.stderr)
                     self.assertFalse(self.output.exists())
 
-
     def test_a_directory_that_is_a_link_is_refused_before_anything_is_read_through_it(self):
         # Each directory the script reads below must be a real one. The disk behind a
         # linked guest/ is not the one the manifest names, so that is the refusal if
@@ -1122,6 +1505,7 @@ class RootFilesTests(unittest.TestCase):
                 (directory / name).symlink_to(f"{name}.real")
                 if disk is not None:
                     (directory / f"{name}.real/system.img").write_bytes(disk)
+
             return edit
 
         cases = {
@@ -1137,7 +1521,9 @@ class RootFilesTests(unittest.TestCase):
                     release = rooted_release(directory, proof=proof, edit=edit)
                     result = self.stage(release, proof=proof)
                     self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertRegex(result.stderr, f"the release's {name}/ must be a real directory")
+                    self.assertRegex(
+                        result.stderr, f"the release's {name}/ must be a real directory"
+                    )
                     self.assertFalse(self.output.exists())
 
 
@@ -1164,7 +1550,8 @@ class StagedRootFilesTests(unittest.TestCase):
         manifest = json.loads((release / "release-manifest.json").read_text())
         self.assertEqual(
             self.module.check_root(release, manifest),
-            ["root/init_boot-magisk.img", f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk"])
+            ["root/init_boot-magisk.img", f"root/Magisk-{magisk_fixture.TEST_VERSION}.apk"],
+        )
         manifest["root"]["boot_image"]["path"] = "../../escape.bin"
         with self.assertRaisesRegex(self.module.StageError, "root record"):
             self.module.check_root(release, manifest)
@@ -1190,11 +1577,17 @@ class StagedRootFilesTests(unittest.TestCase):
             if destination.name == "init_boot-magisk.img":
                 destination.write_bytes(destination.read_bytes()[:-1] + b"\x01")
 
-        with mock.patch.object(self.module, "copy", corrupting), \
-                self.assertRaisesRegex(self.module.StageError, "staged root files do not verify"):
+        with (
+            mock.patch.object(self.module, "copy", corrupting),
+            self.assertRaisesRegex(self.module.StageError, "staged root files do not verify"),
+        ):
             self.module.stage(release, self.output, None, extra)
-        self.assertEqual({path: (self.output / path).read_bytes() for path in self.module.FILES}, before)
-        self.assertEqual(sorted(path.name for path in self.output.parent.iterdir()), ["andarium-system"])
+        self.assertEqual(
+            {path: (self.output / path).read_bytes() for path in self.module.FILES}, before
+        )
+        self.assertEqual(
+            sorted(path.name for path in self.output.parent.iterdir()), ["andarium-system"]
+        )
 
 
 class PackageOptionTests(unittest.TestCase):
@@ -1203,13 +1596,16 @@ class PackageOptionTests(unittest.TestCase):
     def package(self, *arguments: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["/bin/sh", str(PACKAGER), *arguments],
-            capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
         )
 
     def test_an_unknown_runtime_set_is_refused(self):
         result = self.package("--runtimes", "linux")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--runtimes takes all or android", result.stderr)
+        self.assertIn("--runtimes takes all, android or x86_64", result.stderr)
 
     def test_runtimes_needs_a_value(self):
         result = self.package("--runtimes")
@@ -1220,6 +1616,11 @@ class PackageOptionTests(unittest.TestCase):
         result = self.package("--runtimes", "android", "--automation")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--automation", result.stderr)
+
+    def test_the_android_automation_runtime_is_not_an_x86_64_only_package(self):
+        result = self.package("--runtimes", "x86_64", "--android-automation")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--android-automation", result.stderr)
 
     def test_an_unknown_option_shows_the_usage_with_the_new_option(self):
         result = self.package("--bogus")

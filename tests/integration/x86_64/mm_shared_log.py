@@ -46,12 +46,19 @@ def logged(log: pathlib.Path) -> list[Entry]:
     for line in log.read_text().splitlines():
         match = LOG_LINE.fullmatch(line)
         if match is None or FIELDS[match.group(1)] != (
-                match.group(3) is not None, match.group(4) is not None):
+            match.group(3) is not None,
+            match.group(4) is not None,
+        ):
             raise RuntimeError(f"unexpected log line: {line!r}")
         state = match.group(3) or match.group(4)
-        entries.append(Entry(match.group(1), int(match.group(2)),
-                             None if state is None else int(state),
-                             int(match.group(5), 16)))
+        entries.append(
+            Entry(
+                match.group(1),
+                int(match.group(2)),
+                None if state is None else int(state),
+                int(match.group(5), 16),
+            )
+        )
     return entries
 
 

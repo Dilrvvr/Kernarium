@@ -3,6 +3,7 @@
 import AndariumCore
 import AVFoundation
 import Foundation
+import GuestHostCore
 
 extension IPadAppHost {
     /// This process, as the system and the hardware report it. The system
@@ -10,24 +11,11 @@ extension IPadAppHost {
     /// (`isiOSAppOnVision`); a system below it gives no answer, and the
     /// hardware's name says (`IPadAppHost.init(isiOSAppOnMac:visionAnswer:machine:)`).
     nonisolated static var system: IPadAppHost {
-        let info = ProcessInfo.processInfo
-        var answer: Bool?
-        if #available(iOS 26.1, *) { answer = info.isiOSAppOnVision }
         var tiles = false
         if #available(iOS 27.0, *) { tiles = true }
         return IPadAppHost(
-            isiOSAppOnMac: info.isiOSAppOnMac, visionAnswer: answer, machine: hardwareMachine(),
-            hasAppTilesInShortcuts: tiles)
-    }
-
-    /// The hardware's own name: `uname`'s machine, which an iPad app on a
-    /// Vision Pro reads as the Vision Pro's.
-    private nonisolated static func hardwareMachine() -> String {
-        var name = utsname()
-        guard uname(&name) == 0 else { return "" }
-        return withUnsafeBytes(of: &name.machine) { raw in
-            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-        }
+            isiOSAppOnMac: ProcessInfo.processInfo.isiOSAppOnMac, visionAnswer: GuestApplicationHost.systemVisionAnswer,
+            machine: GuestApplicationHost.hardwareMachine(), hasAppTilesInShortcuts: tiles)
     }
 }
 

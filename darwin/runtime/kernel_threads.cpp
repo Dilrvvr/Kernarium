@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mach/mach_time.h>
 #include <time.h>
 
 namespace uml::runtime {
@@ -47,10 +48,10 @@ std::atomic<bool> reclaim_inhibited{false};
 std::atomic<std::uint32_t> fence_epoch{0};
 std::atomic<unsigned> reclaims_active{0};
 
-/* A creator that finds the table full while it is inhibited waits for the
- * inhibition to end instead of giving up the list, up to this long. */
-constexpr unsigned inhibited_wait_microseconds = 5U * 1000U * 1000U;
-constexpr unsigned inhibited_poll_microseconds = 200;
+/* Bound the polls while a fence inhibits reclaim or creators contend for
+ * the slots being recycled. Time spent held by a fence does not count. */
+constexpr unsigned claim_wait_microseconds = 5U * 1000U * 1000U;
+constexpr unsigned claim_poll_microseconds = 200;
 
 /* A thread whose pthread_join has returned can still be terminating: Darwin
  * wakes the joiner before the thread is gone, so for a moment its port still
@@ -66,17 +67,42 @@ void pause_for(unsigned microseconds) noexcept
 	(void)nanosleep(&delay, nullptr);
 }
 
-/* Frees the slots of threads that have ended. It is the only place a recorded
- * port is given back, and it never runs while a fence is reading ports. */
-void reclaim() noexcept
+/* A wait inside libsystem_kernel alone, where a fence can hold the thread:
+ * nanosleep is in libsystem_c, and a fence defers a thread inside it on every
+ * pass. */
+void wait_holdable(unsigned microseconds) noexcept
 {
-	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
-	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
-		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
-		return;
+	mach_timebase_info_data_t base{};
+	(void)mach_timebase_info(&base);
+	const std::uint64_t deadline = mach_absolute_time() +
+		static_cast<std::uint64_t>(microseconds) * 1000ULL * base.denom /
+			base.numer;
+	while (mach_wait_until(deadline) == KERN_ABORTED &&
+	       mach_absolute_time() < deadline) {
 	}
-	for (Slot &slot : slots) {
+}
+
+enum class ReclaimResult { inhibited, retry, full };
+
+/* One pass over the slots. It frees the slot of every thread that has ended,
+ * and reports whether it met a slot that was not a running thread or a
+ * creator's reservation. With `before`, a slot whose word differs from the one
+ * an earlier pass read counts the same. `after` receives the words read. */
+[[nodiscard]] bool scan(const std::uint64_t *before,
+	std::uint64_t *after) noexcept
+{
+	bool progress = false;
+	for (std::size_t index = 0; index < slots.size(); ++index) {
+		Slot &slot = slots[index];
 		std::uint64_t seen = slot.word.load(std::memory_order_acquire);
+		if (after != nullptr)
+			after[index] = seen;
+		if (before != nullptr && seen != before[index])
+			progress = true;
+		if (seen == 0 || (seen >> 32) == reclaiming) {
+			progress = true;
+			continue;
+		}
 		const auto port = static_cast<mach_port_t>(seen & 0xffffffffU);
 		if (port == MACH_PORT_NULL || (seen >> 32) != 0)
 			continue;
@@ -86,13 +112,35 @@ void reclaim() noexcept
 			    reinterpret_cast<thread_info_t>(&information),
 			    &count) == KERN_SUCCESS)
 			continue;
+		progress = true;
 		if (!slot.word.compare_exchange_strong(seen, pack(reclaiming, 0),
 			    std::memory_order_acq_rel))
 			continue;
 		(void)mach_port_deallocate(mach_task_self(), port);
 		slot.word.store(0, std::memory_order_release);
 	}
+	return progress;
+}
+
+/* Frees the slots of threads that have ended. It is the only place a recorded
+ * port is given back. With `confirm_full` it reports `full` only when a second
+ * pass finds every slot holding the word the first pass read, and that word
+ * is a running thread or a creator's reservation: the table was full at the
+ * instant between the passes. Anything else is `retry`, and the caller tries
+ * again for the slot it may have lost. */
+[[nodiscard]] ReclaimResult reclaim(bool confirm_full) noexcept
+{
+	reclaims_active.fetch_add(1, std::memory_order_seq_cst);
+	if (reclaim_inhibited.load(std::memory_order_seq_cst)) {
+		reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
+		return ReclaimResult::inhibited;
+	}
+	std::array<std::uint64_t, kernel_thread_capacity> first;
+	bool progress = scan(nullptr, confirm_full ? first.data() : nullptr);
+	if (confirm_full && !progress)
+		progress = scan(first.data(), nullptr);
 	reclaims_active.fetch_sub(1, std::memory_order_seq_cst);
+	return progress ? ReclaimResult::retry : ReclaimResult::full;
 }
 
 [[nodiscard]] Slot *take(mach_port_t creator) noexcept
@@ -114,15 +162,19 @@ void reclaim() noexcept
 		if (Slot *const slot = take(creator))
 			return slot;
 		if (!reclaim_inhibited.load(std::memory_order_seq_cst)) {
-			reclaim();
-			return take(creator);
+			const auto result = reclaim(true);
+			if (result != ReclaimResult::inhibited) {
+				Slot *const slot = take(creator);
+				if (slot != nullptr || result == ReclaimResult::full)
+					return slot;
+			}
 		}
-		/* A fence is reading the ports. This thread is one it holds, or is
-		 * about to, and goes on when it is let go. */
-		if (waited >= inhibited_wait_microseconds)
+		/* Reclaim was inhibited, or the slots it found went to other
+		 * creators. Back off where a fence can hold us. */
+		if (waited >= claim_wait_microseconds)
 			return nullptr;
-		pause_for(inhibited_poll_microseconds);
-		waited += inhibited_poll_microseconds;
+		wait_holdable(claim_poll_microseconds);
+		waited += claim_poll_microseconds;
 	}
 }
 
@@ -180,7 +232,7 @@ std::size_t reclaim_ended_kernel_threads() noexcept
 {
 	std::size_t in_use = 0;
 	for (unsigned waited = 0;; waited += ending_poll_microseconds) {
-		reclaim();
+		(void)reclaim(false);
 		in_use = 0;
 		for (const Slot &slot : slots)
 			if (slot.word.load(std::memory_order_acquire) != 0)

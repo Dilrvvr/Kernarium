@@ -435,7 +435,11 @@ std::optional<std::string> run_case(Fixture &fixture, std::size_t offset,
   for (unsigned i = 0; i < 15; ++i)
     cpu.registers[i] = c.initial.r[i];
   cpu.nzcv = c.initial.nzcv();
+  const auto exits_before = aarch32::a32_library_exit_total();
   const auto result = fixture.run(cpu);
+  /* Only a faulting instruction goes through the library (the slow helper
+   * reports the fault); a case that completes makes no library exit. */
+  const auto exits = aarch32::a32_library_exit_total() - exits_before;
   char text[256];
   const auto bad = [&](const char *what) {
     std::snprintf(text, sizeof text, "%s (retired %zu, expected %zu)", what,
@@ -469,7 +473,11 @@ std::optional<std::string> run_case(Fixture &fixture, std::size_t offset,
       return bad("fault alignment");
     if (cpu.pc != key::a32_key(code_base + static_cast<std::uint32_t>(offset + 4 * e.retired)))
       return bad("fault pc");
+    if (exits > 1U)
+      return bad("more than one library exit before the fault");
   } else {
+    if (exits != 0U)
+      return bad("a library exit without a fault");
     if (result.reason != ExitReason::system_call)
       return bad("expected the svc");
     if (result.retired_instructions != c.program.size() + 1)
@@ -622,8 +630,152 @@ void loads_over_the_offset() {
       }
     }
   }
+  aarch32::count_a32_library_exits(false);
+}
+
+/* T32 STM, STMDB, LDM and LDMDB of one register are UNPREDICTABLE in the
+ * XML and execute as a one-word transfer, in translated code: no aligned one
+ * takes the library. */
+void single_register_block_transfers() {
+  struct Form final {
+    std::uint16_t first, second;
+    unsigned base, moved;
+    // The word's offset from the base, and the base's change.
+    std::int32_t word, writeback;
+    bool load;
+  };
+  const Form forms[] = {
+      {0xe880, 0x0004, 0, 2, 0, 0, false},     // stm.w r0,{r2}
+      {0xe8a0, 0x0004, 0, 2, 0, 4, false},     // stm.w r0!,{r2}
+      {0xe900, 0x0004, 0, 2, -4, 0, false},    // stmdb r0,{r2}
+      {0xe920, 0x0004, 0, 2, -4, -4, false},   // stmdb r0!,{r2}
+      {0xe92d, 0x4000, 13, 14, -4, -4, false}, // push.w {lr}
+      {0xe890, 0x0004, 0, 2, 0, 0, true},      // ldm.w r0,{r2}
+      {0xe8b0, 0x0004, 0, 2, 0, 4, true},      // ldm.w r0!,{r2}
+      {0xe910, 0x0004, 0, 2, -4, 0, true},     // ldmdb r0,{r2}
+      {0xe930, 0x0004, 0, 2, -4, -4, true},    // ldmdb r0!,{r2}
+      {0xe8bd, 0x0004, 13, 2, 0, 4, true},     // pop.w {r2}
+  };
+  constexpr std::uint16_t svc = 0xdf00U;
+  unsigned long generation = 0x1a32'0210;
+  aarch32::reset_a32_library_exits();
+  aarch32::count_a32_library_exits(true);
+  for (const Form &form : forms) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {form.first, form.second, svc});
+    for (unsigned i = 0; i < 4; ++i)
+      fixture.data32(0x38 + 4 * i, 0x3000'0000U + i);
+    const std::uint32_t word = 0x40 + static_cast<std::uint32_t>(form.word);
+    auto cpu = Fixture::task(true);
+    cpu.registers[form.base] = data_base + 0x40;
+    if (!form.load)
+      cpu.registers[form.moved] = 0x0063'6261U;
+    const auto result = fixture.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    require(result.retired_instructions == 2);
+    require(cpu.registers[form.base] ==
+            data_base + 0x40 + static_cast<std::uint32_t>(form.writeback));
+    if (form.load)
+      require(cpu.registers[form.moved] == 0x3000'0000U + (word - 0x38) / 4);
+    for (std::uint32_t at = 0x38; at < 0x48; at += 4)
+      require(fixture.read32(at) == (!form.load && at == word
+                                         ? 0x0063'6261U
+                                         : 0x3000'0000U + (at - 0x38) / 4));
+  }
+
+  // The tail of Bionic's stpcpy: stm.w r0,{r2} ; add.w r0,r0,#3.
+  {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xe880, 0x0004, 0xf100, 0x0003, svc});
+    auto cpu = Fixture::task(true);
+    cpu.registers[0] = data_base + 0x40;
+    cpu.registers[2] = 0x0063'6261U;
+    require(fixture.run(cpu).reason == ExitReason::system_call);
+    require(fixture.read32(0x40) == 0x0063'6261U);
+    require(cpu.registers[0] == data_base + 0x43);
+  }
+
+  // ldm.w sp!,{pc} and ldmdb.w sp!,{pc} interwork: bit 0 selects T32.
+  for (const std::uint16_t first :
+       {std::uint16_t{0xe8bd}, std::uint16_t{0xe93d}}) {
+    for (const bool thumb : {false, true}) {
+      Fixture fixture{generation++};
+      fixture.code16(0, {first, 0x8000});
+      if (thumb)
+        fixture.code16(0x10, {0x2001, svc}); // movs r0,#1
+      else
+        fixture.code32(0x10, {0xe3a0'0001U, 0xef00'0000U}); // mov r0,#1
+      const std::uint32_t word = first == 0xe8bd ? 0x40 : 0x3c;
+      fixture.data32(word, code_base + 0x10 + (thumb ? 1U : 0U));
+      auto cpu = Fixture::task(true);
+      cpu.registers[13] = data_base + 0x40;
+      const auto result = fixture.run(cpu);
+      require(result.reason == ExitReason::system_call);
+      require(result.retired_instructions == 3);
+      require(cpu.registers[0] == 1);
+      require(cpu.registers[13] ==
+              data_base + (first == 0xe8bd ? 0x44U : 0x3cU));
+      require(cpu.pc == (thumb ? key::t32_key(code_base + 0x14)
+                               : key::a32_key(code_base + 0x18)));
+    }
+  }
+
+  // it eq ; stmeq.w r0,{r2} ; it eq ; popeq.w {pc}
+  for (const bool passes : {false, true}) {
+    Fixture fixture{generation++};
+    fixture.code16(0, {0xbf08, 0xe880, 0x0004, 0xbf08, 0xe8bd, 0x8000, svc});
+    fixture.code16(0x20, {0x2001, svc});
+    fixture.data32(0x40, code_base + 0x21);
+    fixture.data32(0x44, 0U);
+    auto cpu = Fixture::task(true);
+    cpu.registers[0] = data_base + 0x44;
+    cpu.registers[2] = 7;
+    cpu.registers[13] = data_base + 0x40;
+    cpu.nzcv = passes ? 0x4000'0000U : 0U;
+    require(fixture.run(cpu).reason == ExitReason::system_call);
+    require(fixture.read32(0x44) == (passes ? 7U : 0U));
+    require(cpu.registers[0] == (passes ? 1U : data_base + 0x44));
+    require(cpu.registers[13] == data_base + (passes ? 0x44U : 0x40U));
+  }
   require(aarch32::a32_library_exit_total() == 0U);
   aarch32::count_a32_library_exits(false);
+
+  /* An unaligned base is an alignment fault at the first address, with
+   * nothing moved and the base unchanged, as for two registers. */
+  struct Unaligned final {
+    std::uint16_t first, one, two;
+    std::uint32_t at_one, at_two;
+    bool load;
+  };
+  const Unaligned unaligned[] = {
+      {0xe880, 0x0004, 0x000c, 0x42, 0x42, false},
+      {0xe8a0, 0x0004, 0x000c, 0x42, 0x42, false},
+      {0xe900, 0x0004, 0x000c, 0x3e, 0x3a, false},
+      {0xe890, 0x0004, 0x000c, 0x42, 0x42, true},
+      {0xe910, 0x0004, 0x000c, 0x3e, 0x3a, true},
+  };
+  for (const Unaligned &form : unaligned) {
+    for (const bool two : {false, true}) {
+      Fixture fixture{generation++};
+      fixture.code16(0, {form.first, two ? form.two : form.one, svc});
+      fixture.data32(0x40, 0x1122'3344U);
+      auto cpu = Fixture::task(true);
+      cpu.registers[0] = data_base + 0x42;
+      cpu.registers[2] = 0x5555'5555U;
+      const auto result = fixture.run(cpu);
+      require(result.reason == ExitReason::memory_fault);
+      require(result.retired_instructions == 0);
+      require(result.fault.alignment);
+      require(result.fault.address ==
+              data_base + (two ? form.at_two : form.at_one));
+      require(result.fault.access == (form.load
+                                          ? ::uml::memory::MemoryAccess::read
+                                          : ::uml::memory::MemoryAccess::write));
+      require(cpu.registers[0] == data_base + 0x42);
+      require(cpu.registers[2] == 0x5555'5555U);
+      require(fixture.read32(0x40) == 0x1122'3344U);
+    }
+  }
 }
 
 } // namespace
@@ -636,6 +788,7 @@ int main(int argc, char **argv) {
     programs = static_cast<unsigned>(std::atoi(argv[1]));
   random_sequences(0x1a32'0200, 0x9e37'79b9'7f4aULL, programs, 10);
   loads_over_the_offset();
+  single_register_block_transfers();
   std::printf("arm64-jit-a32-memory: ok (%u programs, %u faulting, %u alignment, "
               "%u clean, %u clean faulting, %u instructions)\n",
               programs, faulting_cases, alignment_faults, clean_programs,

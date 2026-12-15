@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 17:33:07 +0900
+Date: Thu, 3 Dec 2026 19:53:11 +0900
 Subject: [PATCH] kosmickrisp: classify half NaNs with integer operations
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] kosmickrisp: classify half NaNs with integer operations
  2 files changed, 38 insertions(+), 12 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
-index 11b78d1466aa07f66467d584a1f83f03fe52eca1..a65587e0589e4f9509966fb50432ecd8110b4766 100644
+index 12e46d59566b536d964efeded6fcfa4d588a0678..1beb57c0255ed86c9f4c7375465da9ecc4e80da4 100644
 --- a/src/kosmickrisp/compiler/msl_type_inference.c
 +++ b/src/kosmickrisp/compiler/msl_type_inference.c
-@@ -753,11 +753,11 @@ emit_src_component(struct nir_to_msl_ctx *ctx, nir_src *src, unsigned comp)
+@@ -759,11 +759,11 @@ emit_src_component(struct nir_to_msl_ctx *ctx, nir_src *src, unsigned comp)
     case TYPE_FLOAT: {
        double v = nir_src_comp_as_float(*src, comp);
        if (v == INFINITY) {
@@ -28,10 +28,10 @@ index 11b78d1466aa07f66467d584a1f83f03fe52eca1..a65587e0589e4f9509966fb50432ecd8
           /* Building the types explicitly is required since the MSL compiler is
            * too dumb to understand that "max(as_type<int>(t53), -2147483648)" is
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 305f6ef5eb89f266bdeb3b1c9a687b005681719d..975c7237b61428dee0e47c80dc2ef2294674b6f1 100644
+index 580fcaa563d8f35975eb84ab1e479acb416e6f8f..f17db3741f88cea1e773edc8ee04ea9b9a3aa6c8 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -245,6 +245,34 @@ alu_funclike_precise(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr,
+@@ -247,6 +247,34 @@ alu_funclike_precise(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr,
     alu_funclike(ctx, instr, name);
  }
  
@@ -66,7 +66,7 @@ index 305f6ef5eb89f266bdeb3b1c9a687b005681719d..975c7237b61428dee0e47c80dc2ef229
  #define ALU_BINOP(op)                                                          \
     do {                                                                        \
        alu_src_to_msl(ctx, instr, 0);                                           \
-@@ -262,9 +290,10 @@ alu_fcmp_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr,
+@@ -264,9 +292,10 @@ alu_fcmp_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr,
        /* fneu is unordered (true on NaN), the others are ordered. */
        bool ordered = instr->op != nir_op_fneu;
        for (unsigned i = 0; i < 2; i++) {
@@ -80,7 +80,7 @@ index 305f6ef5eb89f266bdeb3b1c9a687b005681719d..975c7237b61428dee0e47c80dc2ef229
        }
     }
     ALU_BINOP(op);
-@@ -360,9 +389,8 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+@@ -362,9 +391,8 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
     case nir_op_feq:
        /* "x == x" is a special case checking for non-NANs */
        if (nir_alu_srcs_equal(instr, instr, 0, 1)) {
@@ -92,7 +92,7 @@ index 305f6ef5eb89f266bdeb3b1c9a687b005681719d..975c7237b61428dee0e47c80dc2ef229
        } else
           alu_fcmp_to_msl(ctx, instr, "==");
        break;
-@@ -372,9 +400,7 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+@@ -374,9 +402,7 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
     case nir_op_fneu:
        /* "x != x" is a special case checking for NANs */
        if (nir_alu_srcs_equal(instr, instr, 0, 1)) {

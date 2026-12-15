@@ -10,25 +10,27 @@ Use one tessellator index winding for native and software consumers. Match indir
 Size the buffers and grids a tessellated draw takes from application draw words with checked 32-bit arithmetic, one helper for the host and the indirect setup kernel: the TCS outputs, each patch's coordinate allocation and index count, the TCS grid and, for an indirect draw, the vertex outputs. A wrapped size would hand the TCS and the tessellator a small allocation to write far past. A direct draw that does not fit fails the recording with VK_ERROR_OUT_OF_DEVICE_MEMORY; an indirect one launches nothing, counts no statistic and draws nothing. The index prefix sum refuses a total that wrapped or that its 32-bit heap cannot address the same way: it draws nothing and clears the patch count, which the tessellator kernels respect. A reservation the heap cannot hold is refused the same way rather than aborted, since the MSL backend's abort() ends only the calling invocation and would leave the grids, patch count and draw words it had not cleared: the setup and the prefix sum launch nothing.
 
 The prefix sum reserves a draw's indices and the domain points of all its patches at once, and turns the point counts the tessellator's counting pass recorded into each patch's offset among them, in the same work-group scan that sums the index counts and with a per-patch check for either sum wrapping. The patches of a draw therefore never contend for the heap, and a draw whose points the heap cannot hold draws nothing and counts no TES invocations rather than leave a patch's share of it unwritten. kosmickrisp_tess_draw_size records the direct refusal, and kosmickrisp_tess_setup_gpu launches the setup and prefix-sum kernels on bounded heaps with index or point counts that wrap, within one work group or past it, and with sizes the heap cannot hold, and checks every patch's index end and first point. It also tessellates one quad patch at level 64 over a heap that would hold the patch's indices but not its points, which must empty the draw and leave the heap as it was, and four patches at levels 64 and 1, culled, and 64, whose points must start at 0, 4225, 4229 and 4229.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/libkk/kk_geometry.cl          | 108 +++-
+ src/kosmickrisp/libkk/kk_geometry.cl          | 108 ++-
  src/kosmickrisp/libkk/kk_tessellation.cl      |  51 +-
  src/kosmickrisp/libkk/kk_tessellator.cl       |  10 +
- src/kosmickrisp/libkk/kk_tessellator.h        |  34 ++
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  87 ++--
- src/kosmickrisp/vulkan/kk_shader.c            | 151 +++++-
- src/kosmickrisp/vulkan/meson.build            |  34 ++
+ src/kosmickrisp/libkk/kk_tessellator.h        |  52 ++
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  86 ++-
+ src/kosmickrisp/vulkan/kk_shader.c            | 165 ++++-
+ src/kosmickrisp/vulkan/meson.build            |  34 +
  .../tests/tess_draw_size_shaders/generate.sh  |   7 +
  .../tests/tess_draw_size_shaders/wide.tesc    |  20 +
- .../tests/tess_draw_size_shaders/wide.tesc.h  | 114 ++++
+ .../tests/tess_draw_size_shaders/wide.tesc.h  | 114 +++
  .../tests/tess_draw_size_shaders/wide.tese    |   8 +
  .../tests/tess_draw_size_shaders/wide.tese.h  |  50 ++
- .../vulkan/tests/test_tess_draw_size.cpp      | 354 +++++++++++++
- .../vulkan/tests/test_tess_setup_gpu.c        | 488 ++++++++++++++++++
+ .../vulkan/tests/test_tess_draw_size.cpp      | 354 ++++++++++
+ .../vulkan/tests/test_tess_setup_gpu.c        | 660 ++++++++++++++++++
  src/poly/cl/tessellation.cl                   |   2 +-
  src/poly/cl/tessellator.h                     |  56 +-
  src/poly/tessellator.h                        |  21 +-
- 17 files changed, 1470 insertions(+), 125 deletions(-)
+ 17 files changed, 1671 insertions(+), 127 deletions(-)
  create mode 100755 src/kosmickrisp/vulkan/tests/tess_draw_size_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/tess_draw_size_shaders/wide.tesc
  create mode 100644 src/kosmickrisp/vulkan/tests/tess_draw_size_shaders/wide.tesc.h
@@ -38,7 +40,7 @@ The prefix sum reserves a draw's indices and the domain points of all its patche
  create mode 100644 src/kosmickrisp/vulkan/tests/test_tess_setup_gpu.c
 
 diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geometry.cl
-index 6f45578ceafd3bf93883e25a4f74530735b7c5bd..b16501d89a4447da46c9765cd87e54e8add420a8 100644
+index 59023804982bb1c5b19360e7ac9dafef0d6ef448..b16501d89a4447da46c9765cd87e54e8add420a8 100644
 --- a/src/kosmickrisp/libkk/kk_geometry.cl
 +++ b/src/kosmickrisp/libkk/kk_geometry.cl
 @@ -422,41 +422,119 @@ libkk_line_raster_setup_indirect(
@@ -134,7 +136,7 @@ index 6f45578ceafd3bf93883e25a4f74530735b7c5bd..b16501d89a4447da46c9765cd87e54e8
 +    * either: the tessellator skips every patch once nr_patches is zero. */
     uint32_t elsize_B = sizeof(uint32_t);
 -   uint32_t size_B = total * elsize_B;
--   uint alloc_B = poly_heap_alloc_offs(p->heap, size_B);
+-   uint alloc_B = poly_heap_alloc_offs(p->heap, size_B, 16);
 -   p->index_buffer = (global uint32_t *)(((uintptr_t)p->heap->base) + alloc_B);
 -
 -   /* ...and now we can generate the API indexed draw */
@@ -177,7 +179,7 @@ index 6f45578ceafd3bf93883e25a4f74530735b7c5bd..b16501d89a4447da46c9765cd87e54e8
        uint prims = p->points_mode ? total
                     : p->isolines  ? (total / 2)
 diff --git a/src/kosmickrisp/libkk/kk_tessellation.cl b/src/kosmickrisp/libkk/kk_tessellation.cl
-index 0e8c1a91ac9c44e0d171a36fc287baba12c23610..0dda4747c507b451ed4b6df7043bc0603ac84f89 100644
+index 99d45406c229c98c3bb3b30be87b1781872d5f3f..0dda4747c507b451ed4b6df7043bc0603ac84f89 100644
 --- a/src/kosmickrisp/libkk/kk_tessellation.cl
 +++ b/src/kosmickrisp/libkk/kk_tessellation.cl
 @@ -5,13 +5,14 @@
@@ -237,7 +239,7 @@ index 0e8c1a91ac9c44e0d171a36fc287baba12c23610..0dda4747c507b451ed4b6df7043bc060
     alloc += vb_size;
  
 -   /* Allocate all patch calculations in one go */
--   global uchar *blob = poly_heap_alloc(p->heap, alloc);
+-   global uchar *blob = poly_heap_alloc(p->heap, alloc, 16);
 +   /* All patch calculations share the one reservation made above, which
 +    * the same sizes bound. */
 +   global uchar *blob = p->heap->base + blob_offs;
@@ -314,7 +316,7 @@ index fc6e8dad59a973f3f9e9aa9a7821520ebdb64034..c827db03d5233a18e80d237fbf84b3e6
     poly_tess_quad_process(p, patch, tess_mode);
  }
 diff --git a/src/kosmickrisp/libkk/kk_tessellator.h b/src/kosmickrisp/libkk/kk_tessellator.h
-index 5d687f40a3ab7ff0ace370f94882993923730d88..58a668b71f8b99b3814283dfae078a3e6f2f379c 100644
+index 5d687f40a3ab7ff0ace370f94882993923730d88..7128907d40671a44e6b352650a240b5b5e9333f9 100644
 --- a/src/kosmickrisp/libkk/kk_tessellator.h
 +++ b/src/kosmickrisp/libkk/kk_tessellator.h
 @@ -7,6 +7,7 @@
@@ -325,7 +327,7 @@ index 5d687f40a3ab7ff0ace370f94882993923730d88..58a668b71f8b99b3814283dfae078a3e
  #include "poly/tessellator.h"
  
  #define libkk_tessellate(context, grid, barrier, prim, mode, state)            \
-@@ -18,3 +19,36 @@
+@@ -18,3 +19,54 @@
        assert(prim == TESS_PRIMITIVE_ISOLINES);                                 \
        libkk_tess_isoline(context, grid, barrier, state, mode);                 \
     }
@@ -362,11 +364,29 @@ index 5d687f40a3ab7ff0ace370f94882993923730d88..58a668b71f8b99b3814283dfae078a3e
 +                               &patch_B) &&
 +          poly_u32_checked_add(tcs_B, patch_B, size_B);
 +}
++
++/* The host reserves a direct draw's patch buffers and the `trailer_B` bytes of
++ * draw words that follow them in one allocation, so the two together have to
++ * fit the same 32 bits. Returns that allocation's size in `size_B`.
++ */
++static inline bool
++kk_tess_direct_draw_size(uint32_t patches, uint32_t instances,
++                         uint32_t tcs_stride_el, uint32_t output_patch_size,
++                         uint32_t trailer_B, uint32_t *unrolled_patches,
++                         uint32_t *size_B)
++{
++   uint32_t buffers_B;
++
++   return kk_tess_patch_buffers_size(patches, instances, tcs_stride_el,
++                                     output_patch_size, unrolled_patches,
++                                     &buffers_B) &&
++          poly_u32_checked_add(buffers_B, trailer_B, size_B);
++}
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e716197e8 100644
+index 315dd9742fb58d8dba910527d3f35a438713b6be..6c0804fb025d49a3e342d0a91f999d8c1f29851c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1461,11 +1461,10 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
+@@ -1640,11 +1640,10 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
     return kk_pool_upload(cmd, &params, sizeof(params), 8).gpu;
  }
  
@@ -379,7 +399,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
     struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
-@@ -1490,6 +1489,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1669,6 +1668,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
        .partitioning = partitioning,
        .points_mode = gfx->tess.info.points,
        .isolines = gfx->tess.info.mode == TESS_PRIMITIVE_ISOLINES,
@@ -387,7 +407,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
     };
  
     if (!args.points_mode && gfx->tess.info.mode != TESS_PRIMITIVE_ISOLINES) {
-@@ -1501,13 +1501,26 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1680,13 +1680,25 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
     uint32_t draw_stride_el = 5;
     size_t draw_stride_B = draw_stride_el * sizeof(uint32_t);
  
@@ -406,19 +426,18 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
 +       * allocation to write past, so such a draw fails the recording, and
 +       * the arithmetic below cannot wrap. */
 +      unsigned unrolled_patches;
-+      uint32_t patch_buffers_B;
-+      if (!kk_tess_patch_buffers_size(in_patches, draw->grid.size.y,
-+                                      args.tcs_stride_el,
-+                                      args.output_patch_size,
-+                                      &unrolled_patches, &patch_buffers_B) ||
-+          patch_buffers_B > UINT32_MAX - draw_stride_B) {
++      uint32_t alloc_B;
++      if (!kk_tess_direct_draw_size(in_patches, draw->grid.size.y,
++                                    args.tcs_stride_el, args.output_patch_size,
++                                    draw_stride_B, &unrolled_patches,
++                                    &alloc_B)) {
 +         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +         return false;
 +      }
  
        uint32_t alloc = 0;
        uint32_t tcs_out_offs = alloc;
-@@ -1524,6 +1537,8 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1703,6 +1715,8 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
        alloc += draw_stride_B;
  
        struct kk_ptr ptr = kk_pool_alloc(cmd, alloc, 4);
@@ -427,7 +446,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
        gfx->tess.out_draws_addr = ptr.gpu + draw_offs;
        uint64_t addr = ptr.gpu;
        args.tcs_buffer = addr + tcs_out_offs;
-@@ -1533,16 +1548,19 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1712,16 +1726,19 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
        args.out_draws = addr + draw_offs;
        args.counts = addr + count_offs;
     } else {
@@ -449,7 +468,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
  }
  
  static bool
-@@ -1663,15 +1681,6 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1824,15 +1841,6 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
         IS_SHADER_DIRTY(TESS_CTRL) || IS_SHADER_DIRTY(TESS_EVAL) ||
         IS_SHADER_DIRTY(VERTEX)) {
        bool front_face_ccw = dyn->rs.front_face != VK_FRONT_FACE_CLOCKWISE;
@@ -465,7 +484,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
        mtl_set_front_face_winding(enc, front_face_ccw
                                           ? MTL_WINDING_COUNTER_CLOCKWISE
                                           : MTL_WINDING_CLOCKWISE);
-@@ -2513,8 +2522,9 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2848,8 +2856,9 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
     }
  
     if (transform_feedback) {
@@ -476,7 +495,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
                                     &vs->info.vs.transform_feedback, false);
        if (!gfx->per_draw_data.geometry_params)
           return false;
-@@ -2543,9 +2553,8 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2878,9 +2887,8 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
        struct kk_ptr tess_args =
           kk_pool_alloc(cmd, sizeof(struct poly_tess_params), 4);
        gfx->per_draw_data.tess_params = tess_args.gpu;
@@ -487,7 +506,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
     }
  
     if (polygon_points || line_raster) {
-@@ -2560,10 +2569,6 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2895,10 +2903,6 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
        gfx->per_draw_data.polygon_point_clip_flags =
           (vk_rasterization_state_depth_clip_enable(&dyn->rs) ? 1u : 0u) |
           (dyn->vp.depth_clip_negative_one_to_one ? 2u : 0u) |
@@ -498,7 +517,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
           (dyn->rs.depth_bias.enable ? 8u : 0u) |
           (dyn->rs.depth_clamp_enable ? 16u : 0u);
        gfx->per_draw_data.polygon_depth_bias_constant =
-@@ -2652,8 +2657,7 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
+@@ -2987,8 +2991,7 @@ kk_dispatch_compute(mtl_compute_encoder *enc, struct kk_grid grid,
     if (grid.mode == KK_GRID_DIRECT)
        mtl_dispatch_threads(enc, grid.size, local_size);
     else
@@ -508,7 +527,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
  }
  
  static struct kk_draw_data
-@@ -2679,6 +2683,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -3014,6 +3017,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
        &gfx->descriptors, VK_QUERY_PIPELINE_STATISTIC_CLIPPING_INVOCATIONS_BIT);
  
     if (vs->info.vs.geometry_shader_emulation ||
@@ -516,7 +535,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
         dyn->rs.rasterizer_discard_enable) {
        c_primitives = 0;
        c_invocations = 0;
-@@ -2704,7 +2709,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -3039,7 +3043,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
  
        libkk_tess_setup_indirect_struct(cmd, kk_grid_1d(1), true, args);
  
@@ -525,7 +544,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
        grid_vs = kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 0u * grid_stride);
        grid_tcs =
           kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 1u * grid_stride);
-@@ -3057,6 +3062,7 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
+@@ -3398,6 +3402,7 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
                               struct kk_draw_data draw, enum mesa_prim prim)
  {
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
@@ -533,7 +552,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     const struct poly_gs_info *gsi = &vs->info.vs.transform_feedback;
     bool indirect = kk_grid_is_indirect(draw.grid);
-@@ -3077,7 +3083,8 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
+@@ -3418,7 +3423,8 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
           .vp = gfx->per_draw_data.vertex_params,
           .p = gfx->per_draw_data.geometry_params,
           .heap = kk_heap(cmd),
@@ -543,10 +562,10 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
           .index_size_B = draw.index.el_size_B,
           .index_buffer_range_el = kk_draw_index_range_el(&draw),
           .prim = prim,
-@@ -3089,7 +3096,11 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
-    }
- 
-    mtl_compute_encoder *enc = cs_get_compute(cmd, true);
+@@ -3432,7 +3438,11 @@ kk_launch_transform_feedback(struct kk_cmd_buffer *cmd,
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
+    if (!enc)
+       return draw;
 -   mtl_compute_pipeline_state *vs_pipeline = vs->pipeline.gfx.pre_render[0];
 +   /* TES runs once as the software producer after VS/TCS/tessellation.  The
 +    * synthetic raster stage only reads its ordered records and captures XFB;
@@ -556,7 +575,7 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
     struct mtl_size vs_local_size = {64, 1, 1};
  
     mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
-@@ -3419,15 +3430,24 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3730,15 +3740,24 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
                                     data->prim))
           return;
  
@@ -584,10 +603,10 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
  
        const enum mesa_prim source_raster_prim =
           emulate_geometry ? vs->info.vs.geometry.mode
-@@ -3451,7 +3471,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3762,7 +3781,8 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
         * requested provoking vertex itself.  Keep its non-indexed vertex IDs
         * intact: they also address the generated XFB records. */
-       if (rasterize && provoking_last && !emulate_line_raster &&
+       if (emulation->rasterize && provoking_last && !emulate_line_raster &&
 -          !emulate_polygon_points && (emulate_geometry || tess))
 +          !emulate_polygon_points &&
 +          (emulate_geometry || tess) && !emulate_transform_feedback)
@@ -595,10 +614,10 @@ index 17d22754b16d26f9b1f2cabca9bb3733be9ed57d..1360a8a8b8cf670ce68b5d72c77d451e
              kk_rewrite_raster_provoking(cmd, draw_data, raster_prim);
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e05ce94b04 100644
+index 13b372cebf72ebcc53cc48906eb46a19b37beb46..0ed2d6b556922cc87cacd1568f52c0d840063f31 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1219,6 +1219,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+@@ -1382,6 +1382,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
           NIR_PASS(_, nir, poly_nir_lower_vs_before_gs);
           nir->info.stage = MESA_SHADER_COMPUTE;
           memset(&nir->info.cs, 0, sizeof(nir->info.cs));
@@ -606,7 +625,37 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
        }
     }
  
-@@ -1485,12 +1486,7 @@ kk_polygon_area(nir_builder *b, nir_def *positions[3],
+@@ -1576,6 +1577,8 @@ struct kk_polygon_point_output {
+    nir_alu_type type;
+    uint8_t components;
+    uint8_t component_mask;
++   /* The type comes from a store that reaches the rasterizer. */
++   bool varying_type;
+ };
+ 
+ static bool
+@@ -1593,10 +1596,18 @@ kk_collect_polygon_point_output(nir_builder *b, nir_intrinsic_instr *intr,
+    struct kk_polygon_point_output *output = &outputs[slot];
+    nir_alu_type type = nir_intrinsic_src_type(intr);
+ 
+-   if (output->type == nir_type_invalid)
++   /* A store that only feeds transform feedback may borrow components of a
++    * slot whose varying has another type: the records carry raw words, and
++    * the slot keeps the type of what the rasterizer reads. */
++   if (sem.no_varying) {
++      if (output->type == nir_type_invalid)
++         output->type = type;
++   } else if (!output->varying_type) {
+       output->type = type;
+-   else
++      output->varying_type = true;
++   } else {
+       assert(output->type == type);
++   }
+ 
+    unsigned component = nir_intrinsic_component(intr);
+    uint8_t mask = nir_intrinsic_write_mask(intr) << component;
+@@ -1661,12 +1672,7 @@ kk_polygon_area(nir_builder *b, nir_def *positions[3],
        nir_fmul(b, nir_channel(b, a, 1), nir_channel(b, c, 0)));
     /* Vulkan framebuffer Y points down. A negative viewport height reverses
      * facingness. Perspective division is required before the area test. */
@@ -620,7 +669,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  }
  
  static nir_def *
-@@ -2416,10 +2412,8 @@ kk_create_line_materialize_shader(const nir_shader *source)
+@@ -2592,10 +2598,8 @@ kk_create_line_materialize_shader(const nir_shader *source)
  {
     nir_shader *nir = nir_shader_clone(NULL, source);
     if (nir->info.stage == MESA_SHADER_TESS_EVAL) {
@@ -633,7 +682,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
        NIR_PASS(_, nir, poly_nir_lower_tes, true);
     }
  
-@@ -3272,6 +3266,82 @@ kk_lower_xfb_raster_flat_outputs(nir_shader *raster, const nir_shader *vs,
+@@ -3448,6 +3452,82 @@ kk_lower_xfb_raster_flat_outputs(nir_shader *raster, const nir_shader *vs,
                                nir_metadata_control_flow, &state);
  }
  
@@ -716,7 +765,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  static nir_shader *
  kk_create_transform_feedback_passthrough(
     const nir_shader *vs, enum mesa_prim primitive,
-@@ -3326,6 +3396,13 @@ kk_create_transform_feedback_passthrough(
+@@ -3502,6 +3582,13 @@ kk_create_transform_feedback_passthrough(
            !gs_info->prefix_sum);
     ralloc_free(builder.shader);
  
@@ -730,7 +779,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
     *pre_gs_out = pre_gs;
     return raster;
  }
-@@ -4051,16 +4128,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4355,16 +4442,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        if (info->nir->info.stage == MESA_SHADER_TESS_EVAL)
           tess_eval_shader = i;
  
@@ -753,7 +802,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  
     const enum mesa_prim line_raster_prim =
        state ? kk_graphics_raster_primitive(shader_count, infos, state)
-@@ -4122,7 +4198,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4426,7 +4512,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
           ((polygon_point_emulation || line_raster_emulation) &&
            nir->info.stage == MESA_SHADER_VERTEX) ||
           (transform_feedback_emulation &&
@@ -763,9 +812,9 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  
        /* With a geometry shader, fragment PrimitiveID is the value authored by
         * that shader, not Metal's rasterizer-generated primitive ID.  Expose it
-@@ -4292,16 +4369,16 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4601,16 +4688,16 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
           dev, nir_shaders, &total_shaders, pre_gs, true, pipeline_statistics,
-          gs_compile, state);
+          gs_compile, state, features);
     } else if (transform_feedback_emulation) {
 -      assert(nir_shaders[0]->info.stage == MESA_SHADER_VERTEX);
 +      nir_shader *producer = nir_shaders[xfb_shader];
@@ -785,7 +834,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
           &transform_feedback_info);
        NIR_PASS(_, raster, kk_nir_lower_poly, pipeline_statistics);
  
-@@ -4316,12 +4393,14 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4625,12 +4712,14 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        if (line_raster_materialize) {
           line_source_clone = nir_shader_clone(NULL, raster);
           line_source = line_source_clone;
@@ -794,19 +843,19 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
            * has not passed through the driver's IO/descriptor lowering. */
           line_raster_materialize_shader = kk_append_line_materialize(
              dev, nir_shaders, &total_shaders, line_source, pipeline_statistics,
--            &infos[0], state);
-+            producer_compile, state);
+-            &infos[0], state, features);
++            producer_compile, state, features);
        } else {
 +         raster_stages[1]->info.prev_stage = MESA_SHADER_VERTEX;
           nir_opt_varyings_bulk(raster_stages, ARRAY_SIZE(raster_stages), true,
                                 UINT32_MAX, UINT32_MAX, nir_opts, NULL);
           nir_opt_varyings_bulk(raster_stages, ARRAY_SIZE(raster_stages), true,
-@@ -4330,13 +4409,29 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4639,13 +4728,29 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
  
        transform_feedback_pre_gs_shader = kk_append_generated_stage(
           dev, nir_shaders, &total_shaders, pre_gs, false, pipeline_statistics,
--         &infos[0], state);
-+         producer_compile, state);
+-         &infos[0], state, features);
++         producer_compile, state, features);
 +
 +      /* The application IA still contains patches for TES.  This synthetic
 +       * final vertex stage consumes the tessellator's decomposed primitive,
@@ -824,8 +873,8 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
 +      raster_state.ia = &raster_ia;
        transform_feedback_raster_shader = kk_append_generated_stage(
           dev, nir_shaders, &total_shaders, raster, false, pipeline_statistics,
--         &infos[0], state);
-+         producer_compile, &raster_state);
+-         &infos[0], state, features);
++         producer_compile, &raster_state, features);
     }
  
 -   if (line_raster_materialize && tess && !geometry_shader_emulation) {
@@ -834,7 +883,7 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
        line_source = nir_shaders[tess_eval_shader];
        line_source_compile = &infos[tess_eval_shader];
        line_raster_materialize_shader = kk_append_line_materialize(
-@@ -4425,7 +4520,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4734,7 +4839,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        force_sw_vs |= geometry_shader_emulation &&
                       (i == 0 ||
                        nir_shaders[i]->info.stage == MESA_SHADER_TESS_EVAL);
@@ -844,10 +893,10 @@ index 1751488594bea2cd426353b07e24ab4c82d5295c..ff1f36fb770cde1d4508dceec05b49e0
  
        mesa_shader_stage logical_stage = nir_shaders[i]->info.stage;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index ed974a512a1eb9c26984dbabd30099063effd321..0cdebbf5690213b2adde248c9fb169947cc0fb73 100644
+index 12a278ba46c01c2bd9a9800e55dc0b6b94f7d8d4..2cc21bf62541a2d975ef636da4ba5c78833fc5a8 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -276,6 +276,26 @@ if with_tests
+@@ -1203,6 +1203,26 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -874,7 +923,7 @@ index ed974a512a1eb9c26984dbabd30099063effd321..0cdebbf5690213b2adde248c9fb16994
      test(
        'kosmickrisp_metal_objects_export',
        executable(
-@@ -316,6 +336,20 @@ if with_tests
+@@ -1243,6 +1263,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -1486,10 +1535,10 @@ index 0000000000000000000000000000000000000000..64c467737fab0ca914bc6d904fe65838
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_tess_setup_gpu.c b/src/kosmickrisp/vulkan/tests/test_tess_setup_gpu.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab2716848c
+index 0000000000000000000000000000000000000000..930fc0e9e212dae7c74f94d0a91255305a24b40d
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_tess_setup_gpu.c
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,660 @@
 +/* SPDX-License-Identifier: MIT */
 +
 +/* Launch only the production tessellation setup and index prefix sum. An
@@ -1604,6 +1653,9 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +      .input_patch_size = test->input_patch_size,
 +      .output_patch_size = test->output_patch_size,
 +      .tcs_stride_el = test->tcs_stride_el,
++      /* A refused draw has to clear the count itself, not rely on it
++       * starting at zero. */
++      .nr_patches = 0x7e57ab1eu,
 +   };
 +   struct kk_ptr p = kk_pool_upload(cmd, &tess, sizeof(tess), 8);
 +   struct kk_ptr vp = kk_pool_upload(cmd, &vertex, sizeof(vertex), 8);
@@ -1677,11 +1729,18 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +      total_points += point_words[i];
 +   }
 +   memset(out_draw.cpu, 0xa5, 5 * sizeof(uint32_t));
++   /* The tessellation evaluation statistic counts the draw's domain points,
++    * and a refused draw adds nothing. */
++   const uint64_t statistic_start = 5;
++   struct kk_ptr statistic =
++      kk_pool_upload(cmd, &statistic_start, sizeof(statistic_start), 8);
++   CHECK(statistic.cpu);
 +   const struct poly_tess_params tess = {
 +      .heap = heap_ptr.gpu,
 +      .counts = counts.gpu,
 +      .coord_allocs = coord_allocs.gpu,
 +      .out_draws = out_draw.gpu,
++      .statistic = statistic.gpu,
 +      .nr_patches = test->patches,
 +   };
 +   struct kk_ptr p = kk_pool_upload(cmd, &tess, sizeof(tess), 8);
@@ -1692,6 +1751,8 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +   const struct poly_tess_params *actual = p.cpu;
 +   const struct poly_heap *actual_heap = heap_ptr.cpu;
 +   const uint32_t *desc = out_draw.cpu;
++   CHECK(*(const uint64_t *)statistic.cpu ==
++         statistic_start + (test->valid ? total_points : 0));
 +   if (test->valid) {
 +      /* Each patch ends its indices at the inclusive sum of the counts and
 +       * starts its points at the exclusive sum of the points, which follow
@@ -1721,6 +1782,106 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +      CHECK(actual_heap->bottom == HEAP_BOTTOM);
 +   }
 +   printf("tessellation prefix sum PASS %s\n", test->name);
++}
++
++/* The sizes a tessellated draw needs, against 64-bit arithmetic that cannot
++ * wrap. Every row but the first few fails only one of the checks, so a missing
++ * check leaves a wrapped, small size that the reference rejects. */
++struct sizing_case {
++   const char *name;
++   uint32_t patches, instances, tcs_stride_el, output_patch_size;
++};
++
++static void
++check_sizing(const struct sizing_case *test)
++{
++   const uint64_t unrolled = (uint64_t)test->patches * test->instances;
++   bool valid = unrolled <= UINT32_MAX;
++   uint64_t size = 0;
++   if (valid && unrolled != 0) {
++      /* No patch at all launches nothing, whatever one instance needs. */
++      const uint64_t tcs_threads = (uint64_t)test->patches *
++                                   test->output_patch_size;
++      const uint64_t tcs_el = unrolled * test->tcs_stride_el;
++      valid = tcs_threads <= UINT32_MAX && tcs_el <= UINT32_MAX &&
++              tcs_el * 4 <= UINT32_MAX && unrolled * 8 <= UINT32_MAX &&
++              tcs_el * 4 + unrolled * 8 <= UINT32_MAX;
++      if (valid)
++         size = tcs_el * 4 + unrolled * 8;
++   }
++
++   uint32_t unrolled_patches = 0x5a5a5a5au, size_B = 0x5a5a5a5au;
++   const bool fits = kk_tess_patch_buffers_size(
++      test->patches, test->instances, test->tcs_stride_el,
++      test->output_patch_size, &unrolled_patches, &size_B);
++   CHECK(fits == valid);
++   if (valid) {
++      CHECK(unrolled_patches == unrolled);
++      CHECK(size_B == size);
++   }
++
++   /* The host's direct draw keeps its 20 draw bytes in the same allocation. */
++   uint32_t alloc_B = 0x5a5a5a5au;
++   const bool direct_fits = kk_tess_direct_draw_size(
++      test->patches, test->instances, test->tcs_stride_el,
++      test->output_patch_size, 20, &unrolled_patches, &alloc_B);
++   CHECK(direct_fits == (valid && size + 20 <= UINT32_MAX));
++   if (direct_fits)
++      CHECK(alloc_B == size + 20);
++   printf("tessellation sizing PASS %s\n", test->name);
++}
++
++/* A launch can outlive its draw: the tessellation grid is encoded before the
++ * prefix sum knows whether the heap holds the draw, and a refusal leaves no
++ * patch for the tessellator. It must then write no index and no point, even
++ * though the tessellation factors and the prefix-summed counts are all still
++ * there. The same launch with a patch to tessellate does write both, so the
++ * canaries can tell the two apart. */
++static void
++check_unlaunched(struct context *ctx, const char *name, int primitive,
++                 uint32_t patches)
++{
++   enum { CANARY_B = 16 * 1024 };
++   struct kk_cmd_buffer *cmd = begin(ctx);
++   struct kk_ptr indices = kk_pool_alloc(cmd, CANARY_B, 16);
++   struct kk_ptr points = kk_pool_alloc(cmd, CANARY_B, 16);
++   const float factors[8] = {4, 4, 4, 4, 4, 4, 0, 0};
++   struct kk_ptr tcs = kk_pool_upload(cmd, factors, sizeof(factors), 4);
++   const uint32_t zero = 0;
++   struct kk_ptr counts = kk_pool_upload(cmd, &zero, sizeof(zero), 4);
++   struct kk_ptr coord_allocs = kk_pool_upload(cmd, &zero, sizeof(zero), 4);
++   CHECK(indices.cpu && points.cpu && tcs.cpu && counts.cpu &&
++         coord_allocs.cpu);
++   memset(indices.cpu, 0xa5, CANARY_B);
++   memset(points.cpu, 0xa5, CANARY_B);
++   const struct poly_tess_params tess = {
++      .patch_coord_buffer = points.gpu,
++      .index_buffer = indices.gpu,
++      .coord_allocs = coord_allocs.gpu,
++      .tcs_buffer = tcs.gpu,
++      .counts = counts.gpu,
++      .input_patch_size = 4,
++      .output_patch_size = 4,
++      .patches_per_instance = 1,
++      .tcs_stride_el = 8,
++      .nr_patches = patches,
++      .partitioning = POLY_TESS_PARTITIONING_INTEGER,
++      .winding_in_index_buffer = true,
++   };
++   struct kk_ptr p = kk_pool_upload(cmd, &tess, sizeof(tess), 8);
++   CHECK(p.cpu);
++   libkk_tessellate(cmd, kk_grid_1d(1), true, primitive,
++                    POLY_TESS_MODE_WITH_COUNTS, p.gpu);
++   submit(ctx);
++
++   bool wrote_indices = false, wrote_points = false;
++   for (unsigned i = 0; i < CANARY_B; i++) {
++      wrote_indices |= ((const uint8_t *)indices.cpu)[i] != 0xa5;
++      wrote_points |= ((const uint8_t *)points.cpu)[i] != 0xa5;
++   }
++   CHECK(wrote_indices == (patches != 0));
++   CHECK(wrote_points == (patches != 0));
++   printf("tessellator launch PASS %s\n", name);
 +}
 +
 +/* One quad patch at level 64 has 4225 domain points and 24576 indices. The
@@ -1927,6 +2088,29 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +   VK_CHECK(ctx.api->AllocateCommandBuffers(ctx.device, &allocation,
 +                                            &ctx.command));
 +
++   /* The sizing is plain arithmetic: its rows need no device. Edges of
++    * each check come first, then ordinary draws. */
++   const struct sizing_case sizings[] = {
++      {"patches", 6, 2, 10, 3},
++      {"no-patches", 0, 7, 1u << 31, 1u << 31},
++      {"no-instances", 1u << 20, 0, 1, 1u << 20},
++      {"unrolled-wraps", 1u << 16, 1u << 16, 1, 1},
++      {"tcs-grid-wraps", 1u << 16, 1, 0, 1u << 16},
++      {"tcs-words-wrap", 1u << 16, 1, 1u << 16, 1},
++      {"tcs-bytes-wrap", 1u << 16, 1, 1u << 14, 1},
++      {"patch-bytes-wrap", 1u << 29, 1, 0, 1},
++      {"sum-wraps", 1u << 28, 1, 2, 1},
++      {"patch-bytes-fit", 0x1fffffffu, 1, 0, 1},
++      {"unrolled-max", 0xffffffffu, 1, 0, 0},
++      {"large-sum", 1u << 27, 1, 3, 1},
++      /* 36 bytes a patch: a size in the last 20 bytes of 32 bits that only
++       * the draw words behind it push over. */
++      {"draw-words-wrap", 119304647u, 1, 7, 1},
++      {"draw-words-fit", 119304646u, 1, 7, 1},
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(sizings); i++)
++      check_sizing(&sizings[i]);
++
 +   /* The wrapped sizes are small: 2^16 x 2^16 patches wrap to none, 2^16
 +    * patches of 2^16 TCS words wrap the TCS buffer to nothing, and 2^22
 +    * vertices of 64 outputs wrap the vertex buffer to nothing. */
@@ -1939,6 +2123,18 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +      {"vertex-size-overflow", 1u << 22, 1, 32, 1, 1, UINT64_MAX, false},
 +      /* 1000 patches of 1000 TCS words fit 32 bits but not the heap. */
 +      {"heap-overflow", 3000, 1, 3, 3, 1000, 1, false},
++      /* Each of these wraps one size only: the vertex count of a draw whose
++       * patch count fits, the TCS grid, the TCS words, the patch words and
++       * their sum, and finally the patch buffers added to the vertex
++       * buffer, which add up to exactly 2^32. A zero patch count with
++       * oversized patches launches nothing and is not an error. */
++      {"vertices-overflow", 1u << 16, 1u << 16, 1u << 16, 1, 1, 0, false},
++      {"tcs-grid-overflow", 1u << 16, 1, 1, 1u << 16, 0, 0, false},
++      {"tcs-words-overflow", 1u << 16, 1, 1, 1, 1u << 16, 0, false},
++      {"patch-words-overflow", 1u << 29, 1, 1, 1, 0, 0, false},
++      {"patch-buffers-overflow", 1u << 28, 1, 1, 1, 2, 0, false},
++      {"blob-overflow", 1u << 20, 1, 1, 1, 1018, 1, false},
++      {"empty-instances-wide-patches", 1u << 16, 0, 1, 1u << 16, 1, 0, true},
 +   };
 +   for (unsigned i = 0; i < ARRAY_SIZE(setups); i++) {
 +      VK_CHECK(ctx.api->ResetCommandPool(ctx.device, pool, 0));
@@ -1956,6 +2152,13 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +      {"points-wrap-past-one-group", 2049, 2048, 1, 1, 1u << 21, 8, false},
 +      {"size-overflow", 1, 1, 1u << 30, 0, 0, 0, false},
 +      {"heap-overflow", 1, 1, 1u << 20, 0, 0, 0, false},
++      /* Each of these wraps one size only: the index bytes that cannot be
++       * aligned to 16 within 32 bits, the point bytes, and the indices
++       * aligned plus the points, which add up to exactly 2^32. */
++      {"index-bytes-unalignable", 2, 1, 0x3ffffffeu, 1, 0, 0, false},
++      {"point-bytes-overflow", 2, 1, 1, 1, 1u << 28, 1u << 28, false},
++      {"allocation-overflow", 2, 1, 1u << 28, 1u << 28, 1u << 27, 1u << 27,
++       false},
 +   };
 +   for (unsigned i = 0; i < ARRAY_SIZE(sums); i++) {
 +      VK_CHECK(ctx.api->ResetCommandPool(ctx.device, pool, 0));
@@ -1972,6 +2175,24 @@ index 0000000000000000000000000000000000000000..63d57dd9ad7a62dce1a0616fe16ee4ab
 +   }
 +   VK_CHECK(ctx.api->ResetCommandPool(ctx.device, pool, 0));
 +   check_points_many(&ctx);
++
++   const struct {
++      const char *name;
++      int primitive;
++   } primitives[] = {
++      {"quads", TESS_PRIMITIVE_QUADS},
++      {"triangles", TESS_PRIMITIVE_TRIANGLES},
++      {"isolines", TESS_PRIMITIVE_ISOLINES},
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(primitives); i++) {
++      for (uint32_t patches = 0; patches < 2; patches++) {
++         char name[64];
++         snprintf(name, sizeof(name), "%s-%s", primitives[i].name,
++                  patches ? "patch" : "no-patch");
++         VK_CHECK(ctx.api->ResetCommandPool(ctx.device, pool, 0));
++         check_unlaunched(&ctx, name, primitives[i].primitive, patches);
++      }
++   }
 +
 +   ctx.api->DestroyCommandPool(ctx.device, pool, NULL);
 +   ctx.api->DestroyDevice(ctx.device, NULL);
@@ -1992,7 +2213,7 @@ index d0004cbf96f5a6c5a28c5f3a3165317094238c80..aef5b82ef3e5f24748fe9d66d47c6f2d
  
        if (id == 1)
 diff --git a/src/poly/cl/tessellator.h b/src/poly/cl/tessellator.h
-index f46081cdcf6de0167307e46ea4319e17f7c963b2..0a88b71456d737d0b7e56c3ad6d18d7a70e03c3b 100644
+index 3e8ad48631689a250153ef2b0735a7465d5bd109..0a88b71456d737d0b7e56c3ad6d18d7a70e03c3b 100644
 --- a/src/poly/cl/tessellator.h
 +++ b/src/poly/cl/tessellator.h
 @@ -90,6 +90,7 @@ struct INDEX_PATCH_CONTEXT2 {
@@ -2038,7 +2259,7 @@ index f46081cdcf6de0167307e46ea4319e17f7c963b2..0a88b71456d737d0b7e56c3ad6d18d7a
     }
  
 -   uint32_t elsize_B = sizeof(struct poly_tess_point);
--   uint32_t alloc_B = poly_heap_alloc_offs(p->heap, elsize_B * count);
+-   uint32_t alloc_B = poly_heap_alloc_offs(p->heap, elsize_B * count, 16);
 -   uint32_t alloc_el = alloc_B / elsize_B;
 -
 -   p->coord_allocs[patch] = alloc_el;

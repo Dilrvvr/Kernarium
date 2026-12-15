@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory_resource>
 #include <span>
 #include <thread>
@@ -352,8 +353,9 @@ gadgets::Program precharged(const gadgets::Program &program)
 
 /* A chain-limit exit leaves at the body a link names without running it:
  * it stores the PC in that body's header, an AArch32 or T32 key whole, and
- * charges the body's count, and behind an FP/SIMD body's entry word it
- * reads them as behind any other's and leaves the FP/SIMD state alone. */
+ * leaves the body's count out of the total, and behind an FP/SIMD body's
+ * entry word it reads them as behind any other's and leaves the FP/SIMD
+ * state alone. */
 void chain_limit_exits()
 {
 	namespace aarch32 = arm64::aarch32;
@@ -380,7 +382,7 @@ void chain_limit_exits()
 		cpu.a32 = 1;
 		cpu.a32_cp15ben = 1;
 		cpu.pc = aarch32::a32_key(0x1000);
-		require(leave(source.program, cpu) == 8192 + 2);
+		require(leave(source.program, cpu) == 8192);
 		require(cpu.pc == aarch32::a32_key(0x1040));
 		require(cpu.registers[0] == 0);
 	}
@@ -399,7 +401,7 @@ void chain_limit_exits()
 		cpu.a32 = 1;
 		cpu.a32_cp15ben = 1;
 		cpu.pc = aarch32::t32_key(0x2000);
-		require(leave(source.program, cpu) == 8192 + 2);
+		require(leave(source.program, cpu) == 8192);
 		require(cpu.pc == aarch32::t32_key(0x2040));
 		require(cpu.registers[0] == 0);
 	}
@@ -417,12 +419,163 @@ void chain_limit_exits()
 		for (const bool loaded : {true, false}) {
 			arm64::CpuState cpu{};
 			cpu.fp_loaded = loaded;
-			require(leave(source.program, cpu) == 8192 + 2);
+			require(leave(source.program, cpu) == 8192);
 			require(cpu.pc == 0x4040);
 			require(cpu.fp_loaded == loaded && !cpu.fp_dirty);
 			require(cpu.registers[0] == 0);
 		}
 	}
+}
+
+
+/* A self-linked block is forced out at the chain limit at the last branch
+ * that fits under it, and each entry reports what ran: the same count every
+ * time, wherever the block is entered from. B . retires one instruction per
+ * pass, so 4095 fit. */
+void self_linked_branch_reports_what_ran()
+{
+	LinkTarget self{0x4000};
+	const std::array instructions{direct_branch(0x4000, 0x4000)};
+	auto built = gadgets::Builder{}.build(0x4000, instructions,
+		[&](std::uint64_t) { return &self.link; });
+	self.resolve(built);
+	arm64::CpuState cpu{};
+	::uml::memory::Tlb tlb;
+	for (unsigned entry = 0; entry < 3; ++entry) {
+		std::size_t executed = 0;
+		require(gadgets::execute(built.program, cpu, tlb, executed) ==
+			::uml::cpu::EngineEvent::continued);
+		require(cpu.pc == 0x4000);
+		require(executed == 4095);
+	}
+}
+
+/* ADD X0, X0, #1; B .-4 retires two a pass: 2,047 passes fit, and the
+ * registers show that they are the ones counted. */
+void self_linked_loop_reports_what_ran()
+{
+	LinkTarget self{0x4000};
+	const std::array instructions{
+		0x9100'0400U, direct_branch(0x4004, 0x4000)};
+	auto built = gadgets::Builder{}.build(0x4000, instructions,
+		[&](std::uint64_t) { return &self.link; });
+	self.resolve(built);
+	arm64::CpuState cpu{};
+	::uml::memory::Tlb tlb;
+	for (unsigned entry = 1; entry <= 3; ++entry) {
+		std::size_t executed = 0;
+		require(gadgets::execute(built.program, cpu, tlb, executed) ==
+			::uml::cpu::EngineEvent::continued);
+		require(cpu.pc == 0x4000);
+		require(executed == 4094);
+		require(cpu.registers[0] == 2047ULL * entry);
+	}
+}
+
+/* B . in A32 and in T32 takes the same exit. */
+void self_linked_aarch32_branch_reports_what_ran(bool thumb)
+{
+	namespace aarch32 = arm64::aarch32;
+	const std::array<std::uint32_t, 1> a32_branch{0xeaff'fffeU};
+	const std::array<std::uint16_t, 1> t32_branch{0xe7feU};
+	const auto key = thumb ? aarch32::t32_key(0x2000) :
+		aarch32::a32_key(0x1000);
+	const std::span<const std::byte> bytes = thumb ?
+		std::span<const std::byte>{
+			std::as_bytes(std::span{t32_branch})} :
+		std::span<const std::byte>{
+			std::as_bytes(std::span{a32_branch})};
+	LinkTarget self{key};
+	const auto built = build_aarch32(key, bytes, &self.link);
+	require(built.program.instruction_count() == 1);
+	self.resolve(built);
+	arm64::CpuState cpu{};
+	cpu.a32 = 1;
+	cpu.a32_cp15ben = 1;
+	cpu.pc = key;
+	::uml::memory::Tlb tlb;
+	for (unsigned entry = 0; entry < 3; ++entry) {
+		std::size_t executed = 0;
+		require(gadgets::execute(built.program, cpu, tlb, executed) ==
+			::uml::cpu::EngineEvent::continued);
+		require(cpu.pc == key);
+		require(executed == 4095);
+	}
+}
+
+/* A ring of blocks of different lengths, each ending in a branch to the next
+ * and counting itself in X3 and its body in X2, entered again at each exit
+ * as the executor does. The exits land on a block of every length, and what
+ * the entries report always adds up to the instructions that ran, which the
+ * registers count independently: a block's instructions are X2's share and
+ * two more for the X3 increment and the branch. */
+void chain_limit_lands_on_blocks_of_every_length()
+{
+	constexpr std::array<std::size_t, 5> lengths{31, 5, 200, 17, 3};
+	constexpr std::size_t count = lengths.size();
+	const auto block_pc = [](std::size_t index) {
+		return std::uint64_t{0x10000} + 0x400 * index;
+	};
+	std::deque<LinkTarget> targets;
+	for (std::size_t index = 0; index < count; ++index)
+		targets.emplace_back(block_pc(index));
+	std::vector<gadgets::BuildResult> built;
+	for (std::size_t index = 0; index < count; ++index) {
+		const auto next = (index + 1) % count;
+		std::vector<std::uint32_t> instructions(
+			lengths[index] - 2, 0x9100'0442U); // add x2, x2, #1
+		instructions.push_back(0x9100'0463U); // add x3, x3, #1
+		instructions.push_back(direct_branch(
+			block_pc(index) + 4 * (lengths[index] - 1),
+			block_pc(next)));
+		require(instructions.size() == lengths[index]);
+		built.push_back(gadgets::Builder{}.build(
+			block_pc(index), instructions,
+			[&](std::uint64_t pc) -> const gadgets::BlockLink * {
+				require(pc == block_pc(next));
+				return &targets[next].link;
+			}));
+		require(built.back().program.instruction_count() ==
+			lengths[index]);
+	}
+	for (std::size_t index = 0; index < count; ++index)
+		targets[index].resolve(built[index]);
+
+	/* From block `from`, the walk the chain limit allows: a block is
+	 * followed only while the total stays under 4,096. */
+	struct Exit final {
+		std::size_t retired;
+		std::size_t next;
+	};
+	const auto walk = [&](std::size_t from) {
+		std::size_t retired = lengths[from];
+		for (std::size_t at = from;;) {
+			const auto next = (at + 1) % count;
+			if (retired + lengths[next] >= 4096)
+				return Exit{retired, next};
+			retired += lengths[next];
+			at = next;
+		}
+	};
+
+	arm64::CpuState cpu{};
+	::uml::memory::Tlb tlb;
+	std::size_t entry = 0;
+	std::size_t retired = 0;
+	unsigned landed = 0;
+	for (unsigned round = 0; round < 2 * count; ++round) {
+		const auto expected = walk(entry);
+		std::size_t executed = 0;
+		require(gadgets::execute(built[entry].program, cpu, tlb,
+			executed) == ::uml::cpu::EngineEvent::continued);
+		require(executed == expected.retired);
+		require(cpu.pc == block_pc(expected.next));
+		retired += executed;
+		require(retired == cpu.registers[2] + 2 * cpu.registers[3]);
+		landed |= 1U << expected.next;
+		entry = expected.next;
+	}
+	require(landed == (1U << count) - 1);
 }
 
 } // namespace
@@ -753,7 +906,9 @@ int main()
 	}
 
 	/* A self-linked hot loop is forced out at the 4K chain boundary so the
-	 * executor can observe interrupts and enforce its 64K budget. */
+	 * executor can observe interrupts and enforce its 64K budget. The
+	 * branch that would run past the boundary does not run, so what the
+	 * entry reports is what ran. */
 	{
 		LinkTarget self{0x4000};
 		const std::array instructions{0x1400'0000U}; // b .
@@ -767,7 +922,7 @@ int main()
 		require(gadgets::execute(loop.program, cpu, tlb, executed) ==
 			::uml::cpu::EngineEvent::continued);
 		require(cpu.pc == 0x4000);
-		require(executed == 4096);
+		require(executed == 4095);
 	}
 
 	/* A caller that precharges the counter above the chain limit must leave at
@@ -791,10 +946,15 @@ int main()
 		require(gadgets::execute(precharged, cpu, tlb, executed) ==
 			::uml::cpu::EngineEvent::continued);
 		require(cpu.pc == 0x4000);
-		require(executed == 8193);
+		require(executed == 8192);
 	}
 
 	chain_limit_exits();
+	self_linked_branch_reports_what_ran();
+	self_linked_loop_reports_what_ran();
+	self_linked_aarch32_branch_reports_what_ran(false);
+	self_linked_aarch32_branch_reports_what_ran(true);
+	chain_limit_lands_on_blocks_of_every_length();
 	retargeted_record_follow();
 
 	return 0;

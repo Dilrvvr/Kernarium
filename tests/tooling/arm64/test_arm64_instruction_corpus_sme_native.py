@@ -39,8 +39,7 @@ GENERATOR = REPOSITORY / "tools" / "arm64-tests" / "sme-native-corpus.py"
 
 
 def load_generator():
-    spec = importlib.util.spec_from_file_location("sme_native_corpus",
-                                                  GENERATOR)
+    spec = importlib.util.spec_from_file_location("sme_native_corpus", GENERATOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -52,8 +51,7 @@ STREAMING_RESET = 0x0800_009F
 
 def changes_streaming_mode(word: int) -> bool:
     """SMSTART, SMSTOP, the other MSR SVCRxx forms, or MSR SVCR, Xt."""
-    return (word & 0xFFFF_F0FF) == 0xD503_407F or \
-        (word & 0xFFFF_FFE0) == 0xD51B_4240
+    return (word & 0xFFFF_F0FF) == 0xD503_407F or (word & 0xFFFF_FFE0) == 0xD51B_4240
 
 
 def check(native, records: list[dict], meta: dict) -> str:
@@ -61,8 +59,7 @@ def check(native, records: list[dict], meta: dict) -> str:
     if meta.get("request_sha256") != hashlib.sha256(request).hexdigest():
         raise SystemExit("the pack's native records answer another request")
     if meta.get("svl") != native.SVL or meta.get("script") != native.SITE:
-        raise SystemExit("the pack's native records name another SVL or "
-                         "script")
+        raise SystemExit("the pack's native records name another SVL or script")
     drafts = native.drafts()
     by_key: dict[tuple, list] = {}
     project_defined = 0
@@ -74,22 +71,27 @@ def check(native, records: list[dict], meta: dict) -> str:
             continue
         by_key.setdefault(draft.group, []).append(draft)
     if project_defined != 19:
-        raise SystemExit(f"{project_defined} project-defined cases; the "
-                         "SM = 0 family has 19 words")
+        raise SystemExit(f"{project_defined} project-defined cases; the SM = 0 family has 19 words")
     keys = [group for group in native.GROUPS if group in by_key]
-    if [(record["record"].split("/")[1], tuple(record["options"]))
-            for record in records] != [(key, ()) for key in keys]:
+    if [(record["record"].split("/")[1], tuple(record["options"])) for record in records] != [
+        (key, ()) for key in keys
+    ]:
         raise SystemExit("the native records are not the script's groups")
     total = 0
     for record, key in zip(records, keys):
-        if (record["producer"], record["site"], record.get("svl"),
-                record["profiles"]) != \
-                (native.PRODUCER, native.SITE, native.SVL, ["4k"]):
+        if (record["producer"], record["site"], record.get("svl"), record["profiles"]) != (
+            native.PRODUCER,
+            native.SITE,
+            native.SVL,
+            ["4k"],
+        ):
             raise SystemExit(f"{record['record']}: not the script's record")
         expected = by_key[key]
         if len(record["cases"]) != len(expected):
-            raise SystemExit(f"{record['record']}: {len(record['cases'])} "
-                             f"cases, the script writes {len(expected)}")
+            raise SystemExit(
+                f"{record['record']}: {len(record['cases'])} "
+                f"cases, the script writes {len(expected)}"
+            )
         for draft, case in zip(expected, record["cases"]):
             wire = draft.wire()
             program = record["programs"][case["program"]]
@@ -98,23 +100,24 @@ def check(native, records: list[dict], meta: dict) -> str:
             if words != wire.words or program["entry"] != wire.entry:
                 raise SystemExit(f"{draft.name}: not the script's program")
             got = {key: case.get(key) for key in skeleton if key != "memory"}
-            want = {key: value for key, value in skeleton.items()
-                    if key != "memory"}
+            want = {key: value for key, value in skeleton.items() if key != "memory"}
             if got != want:
                 raise SystemExit(f"{draft.name}: not the script's case")
-            regions = [{key: value for key, value in region.items()
-                        if key != "expected"}
-                       for region in case.get("memory", [])]
-            if regions != [{key: value for key, value in region.items()
-                            if key != "expected"}
-                           for region in skeleton.get("memory", [])]:
+            regions = [
+                {key: value for key, value in region.items() if key != "expected"}
+                for region in case.get("memory", [])
+            ]
+            if regions != [
+                {key: value for key, value in region.items() if key != "expected"}
+                for region in skeleton.get("memory", [])
+            ]:
                 raise SystemExit(f"{draft.name}: not the script's regions")
             illegal = case["event"] == "illegal-instruction"
             if draft.expect and (draft.expect == "illegal") != illegal:
-                raise SystemExit(f"{draft.name}: {case['event']}, but the "
-                                 f"table expects it {draft.expect}")
-            pc = int(case["expected"].get(
-                "pc", native.hex64(native.corpus.CODE_BASE)), 16)
+                raise SystemExit(
+                    f"{draft.name}: {case['event']}, but the table expects it {draft.expect}"
+                )
+            pc = int(case["expected"].get("pc", native.hex64(native.corpus.CODE_BASE)), 16)
             # Each instruction before the PC retired: a completed SVC
             # leaves it after the SVC, a trap at the trapping word. A BRK
             # leaves it at the BRK, which retired as well
@@ -123,42 +126,38 @@ def check(native, records: list[dict], meta: dict) -> str:
             breakpoint = case["event"] == "breakpoint"
             retired = before + breakpoint
             if case["retired"] != retired:
-                raise SystemExit(f"{draft.name}: retired count and PC "
-                                 "disagree")
-            if case["event"] == "system-call" and \
-                    words[before - 1] != native.SVC:
-                raise SystemExit(f"{draft.name}: completes with the PC "
-                                 "not after an SVC")
-            if breakpoint and (before >= len(words) or
-                               words[before] & 0xFFE0_001F != 0xD420_0000):
-                raise SystemExit(f"{draft.name}: a breakpoint with the PC "
-                                 "not at a BRK")
+                raise SystemExit(f"{draft.name}: retired count and PC disagree")
+            if case["event"] == "system-call" and words[before - 1] != native.SVC:
+                raise SystemExit(f"{draft.name}: completes with the PC not after an SVC")
+            if breakpoint and (before >= len(words) or words[before] & 0xFFE0_001F != 0xD420_0000):
+                raise SystemExit(f"{draft.name}: a breakpoint with the PC not at a BRK")
             # A literal load of the program's own words loads them, SVCs
             # included, not the oracle's sentinel in their place.
-            if native.literal_load(words[0]) and \
-                    case["event"] == "system-call":
+            if native.literal_load(words[0]) and case["event"] == "system-call":
                 size = 4 << (words[0] >> 30)
-                loaded = bytes.fromhex(case["expected"].get(
-                    f"z{words[0] & 31}", ""))[:size]
-                if loaded != b"".join(word.to_bytes(4, "little")
-                                      for word in words[:size // 4]):
-                    raise SystemExit(f"{draft.name}: the literal load "
-                                     "does not load its program")
+                loaded = bytes.fromhex(case["expected"].get(f"z{words[0] & 31}", ""))[:size]
+                if loaded != b"".join(word.to_bytes(4, "little") for word in words[: size // 4]):
+                    raise SystemExit(f"{draft.name}: the literal load does not load its program")
             # XNU sets FPSR to 0x0800009F on every kernel entry in
             # streaming mode; the oracle reads FPSR before any, so a case
             # that keeps PSTATE.SM set holds what its instructions left.
             initial, final = case["initial"], case["expected"]
             svcr = int(initial.get("svcr", "0"), 16)
             fpsr = int(final.get("fpsr", initial.get("fpsr", "0")), 16)
-            if svcr & native.SM and \
-                    int(final.get("svcr", hex(svcr)), 16) & native.SM and \
-                    fpsr == STREAMING_RESET and \
-                    not any(map(changes_streaming_mode, words)):
-                raise SystemExit(f"{draft.name}: expects the FPSR a kernel "
-                                 "entry in streaming mode leaves")
+            if (
+                svcr & native.SM
+                and int(final.get("svcr", hex(svcr)), 16) & native.SM
+                and fpsr == STREAMING_RESET
+                and not any(map(changes_streaming_mode, words))
+            ):
+                raise SystemExit(
+                    f"{draft.name}: expects the FPSR a kernel entry in streaming mode leaves"
+                )
             total += 1
-    return (f"native SME records: {total} cases in {len(records)} records "
-            f"re-derived from {native.SITE} at SVL {native.SVL}")
+    return (
+        f"native SME records: {total} cases in {len(records)} records "
+        f"re-derived from {native.SITE} at SVL {native.SVL}"
+    )
 
 
 def main() -> int:
@@ -171,9 +170,52 @@ def main() -> int:
     if meta is None and not records:
         raise SystemExit("the pack holds no native SME records")
     if meta is None or not records:
-        raise SystemExit("the pack's native records and their provenance "
-                         "disagree")
+        raise SystemExit("the pack's native records and their provenance disagree")
     print(check(native, records, meta))
+    supplements = list(builder.dump_records(corpus, native.DECODE_PRODUCERS))
+    receipts = meta.get("decode", {})
+    expected_groups = {"advsimd", "compare-zero", "gpr-rmw", "gpr-destinations"}
+    expected_records = sorted(native.decode_identity(group) for group in expected_groups)
+    actual_records = sorted((record["record"], record["producer"]) for record in supplements)
+    if set(receipts) != expected_groups or actual_records != expected_records:
+        raise SystemExit("the native decode records or receipts are incomplete")
+    for record in supplements:
+        group = record["record"].split("/")[1]
+        if (
+            record["site"] != native.SITE
+            or record["profiles"] != ["4k"]
+            or record["svl"] != native.SVL
+            or record["options"]
+        ):
+            raise SystemExit(f"{group}: invalid native decode record envelope")
+        drafts = native.decode_drafts(group)
+        wire = [draft.wire() for draft in drafts]
+        if group == "compare-zero":
+            allocation = builder.dump_records(corpus, ["arm64-simd-fcmp-allocation"])
+            history = list(native.compare_zero_history(allocation))
+            for case, draft in history:
+                if case["event"] != "system-call" or case["retired"] != 2:
+                    raise SystemExit(f"{draft.name}: stale compare-zero allocation")
+                wire.append(draft.wire())
+        digest = hashlib.sha256(native.write_request(wire, native.SVL)).hexdigest()
+        if receipts[group]["request_sha256"] != digest:
+            raise SystemExit(f"{group}: native decode request changed")
+        for draft, request, case in zip(drafts, wire[: len(drafts)], record["cases"], strict=True):
+            program = record["programs"][case["program"]]
+            words = tuple(int(word, 16) for _, word in program["words"])
+            expected = native.case_skeleton(draft, request, case["program"])
+            if (
+                words != request.words
+                or program["entry"] != request.entry
+                or any(case.get(key) != value for key, value in expected.items())
+            ):
+                raise SystemExit(f"{draft.name}: native decode input changed")
+            event, retired = (
+                ("illegal-instruction", 0) if draft.expect == "illegal" else ("system-call", 2)
+            )
+            if case["event"] != event or case["retired"] != retired:
+                raise SystemExit(f"{draft.name}: native decode outcome changed")
+        print(f"{group}: {len(drafts)} native decode cases")
     return 0
 
 

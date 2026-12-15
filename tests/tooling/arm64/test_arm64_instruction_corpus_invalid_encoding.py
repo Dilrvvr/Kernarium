@@ -25,6 +25,7 @@ installed.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -56,41 +57,47 @@ def check_features(ie) -> list[str]:
     """The classifier's feature lists against the tables and the engines."""
     problems = []
     decided = ie.OMITTED_TOKENS | ie.IMPLEMENTED_TOKENS
-    unknown = sorted(token for token in ie.classifier().tokens - decided
-                     if not token.startswith(("sve", "sme", "ssve")))
+    unknown = sorted(
+        token
+        for token in ie.classifier().tokens - decided
+        if not token.startswith(("sve", "sme", "ssve"))
+    )
     if unknown:
-        problems.append("allocation-table feature tokens that "
-                        "invalid_encoding.py decides neither implemented "
-                        "nor omitted: " + ", ".join(unknown))
+        problems.append(
+            "allocation-table feature tokens that "
+            "invalid_encoding.py decides neither implemented "
+            "nor omitted: " + ", ".join(unknown)
+        )
     # The virtual CPU executes SVE only in streaming mode, so every SVE
     # feature of the encoding table is unimplemented outside the SME rows.
-    sve = frozenset(token for token in ie.sme_table.FEATURES
-                    if token.startswith("sve"))
+    sve = frozenset(token for token in ie.sme_table.FEATURES if token.startswith("sve"))
     if sve - ie.UNIMPLEMENTED_PROFILE_FEATURES:
-        problems.append("SVE features of the encoding table that "
-                        "invalid_encoding.py treats as implemented: " +
-                        ", ".join(sorted(
-                            sve - ie.UNIMPLEMENTED_PROFILE_FEATURES)))
+        problems.append(
+            "SVE features of the encoding table that "
+            "invalid_encoding.py treats as implemented: "
+            + ", ".join(sorted(sve - ie.UNIMPLEMENTED_PROFILE_FEATURES))
+        )
     both = sorted(ie.OMITTED_TOKENS & ie.IMPLEMENTED_TOKENS)
     if both:
-        problems.append("tokens listed as implemented and omitted: " +
-                        ", ".join(both))
-    absent = load("absent_feature_corpus",
-                  TOOLS / "absent-feature-corpus.py")
+        problems.append("tokens listed as implemented and omitted: " + ", ".join(both))
+    absent = load("absent_feature_corpus", TOOLS / "absent-feature-corpus.py")
     # FEAT_SME and FEAT_SVE are two-sided, and FEAT_EBF16 has no encodings.
-    removed = [feature for name, feature in absent.FEATURES.items()
-               if name not in ("sme", "sve", "ebf16")]
+    removed = [
+        feature for name, feature in absent.FEATURES.items() if name not in ("sme", "sve", "ebf16")
+    ]
     for feature in removed:
         missing = sorted(feature.tokens - ie.OMITTED_TOKENS)
         if missing:
-            problems.append("the absent-feature script removes tokens that "
-                            "invalid_encoding.py does not omit: " +
-                            ", ".join(missing))
+            problems.append(
+                "the absent-feature script removes tokens that "
+                "invalid_encoding.py does not omit: " + ", ".join(missing)
+            )
         missing = sorted(feature.conditions - ie.OMITTED_CONDITIONS)
         if missing:
-            problems.append("the absent-feature script removes conditions "
-                            "that invalid_encoding.py does not omit: " +
-                            ", ".join(missing))
+            problems.append(
+                "the absent-feature script removes conditions "
+                "that invalid_encoding.py does not omit: " + ", ".join(missing)
+            )
     return problems
 
 
@@ -127,7 +134,8 @@ def check_examples(ie) -> None:
             raise SystemExit(
                 f"{word:08x} {options}: expected "
                 f"{'an invalid' if invalid else 'a valid'} encoding, got "
-                f"{decision}")
+                f"{decision}"
+            )
 
 
 def check_pack(ie, meta: dict, records: list[dict]) -> str:
@@ -148,34 +156,49 @@ def check_pack(ie, meta: dict, records: list[dict]) -> str:
             decided += 1
             if bool(case["invalid_encoding"]) != decision.invalid:
                 word = classifier.trapping_word(record, case)
-                wrong.append((record["record"], (
-                    f"{case['name']} ({word:08x}): bit "
-                    f"{'set' if case['invalid_encoding'] else 'clear'}, "
-                    f"should be {'set' if decision.invalid else 'clear'}: "
-                    f"{decision.reason}")))
+                wrong.append(
+                    (
+                        record["record"],
+                        (
+                            f"{case['name']} ({word:08x}): bit "
+                            f"{'set' if case['invalid_encoding'] else 'clear'}, "
+                            f"should be {'set' if decision.invalid else 'clear'}: "
+                            f"{decision.reason}"
+                        ),
+                    )
+                )
     if wrong:
         by_record: dict[str, list[str]] = {}
         for name, line in wrong:
             by_record.setdefault(name, []).append(line)
         for name, lines in by_record.items():
-            print(f"  {name}: {len(lines)} cases, e.g. {lines[0]}",
-                  file=sys.stderr)
+            print(f"  {name}: {len(lines)} cases, e.g. {lines[0]}", file=sys.stderr)
         raise SystemExit(
             f"{len(wrong)} of {decided} decided cases carry the wrong "
-            f"invalid-encoding bit, in {len(by_record)} records")
+            f"invalid-encoding bit, in {len(by_record)} records"
+        )
     if (step["illegal_cases"], step["decided_cases"]) != (illegal, decided):
-        raise SystemExit("provenance.json counts "
-                         f"{step['illegal_cases']} illegal-instruction cases "
-                         f"and {step['decided_cases']} decided; the pack "
-                         f"holds {illegal} and {decided}")
-    return (f"invalid-encoding bits: {decided} of {illegal} "
-            "illegal-instruction cases agree with invalid_encoding.py")
+        raise SystemExit(
+            "provenance.json counts "
+            f"{step['illegal_cases']} illegal-instruction cases "
+            f"and {step['decided_cases']} decided; the pack "
+            f"holds {illegal} and {decided}"
+        )
+    return (
+        f"invalid-encoding bits: {decided} of {illegal} "
+        "illegal-instruction cases agree with invalid_encoding.py"
+    )
 
 
 def check_llvm(ie, records: list[dict]) -> str | None:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    from a64_llvm_oracle import (PINNED_LLVM_VERSION, decoder_instructions,
-                                 find_llvm_mc, llvm_version)
+    from a64_llvm_oracle import (
+        PINNED_LLVM_VERSION,
+        decoder_instructions,
+        find_llvm_mc,
+        llvm_version,
+    )
+
     try:
         tool = find_llvm_mc().resolve(strict=True)
         version = llvm_version(tool)
@@ -188,24 +211,22 @@ def check_llvm(ie, records: list[dict]) -> str | None:
     clear: dict[int, str] = {}
     for record in records:
         for case in record["cases"]:
-            if case["event"] == "illegal-instruction" and \
-                    not case["invalid_encoding"]:
+            if case["event"] == "illegal-instruction" and not case["invalid_encoding"]:
                 word = classifier.trapping_word(record, case)
                 if word is not None:
-                    clear.setdefault(word, f"{record['record']}: "
-                                           f"{case['name']}")
+                    clear.setdefault(word, f"{record['record']}: {case['name']}")
     words = sorted(clear)
     decoded = decoder_instructions(tool, words, mattr="+all")
-    undecoded = [(word, clear[word]) for word, result in zip(words, decoded)
-                 if result is None]
+    undecoded = [(word, clear[word]) for word, result in zip(words, decoded) if result is None]
     if undecoded:
         for word, where in undecoded[:25]:
             print(f"  {word:08x} {where}", file=sys.stderr)
-        raise SystemExit(f"{len(undecoded)} of {len(words)} words with a "
-                         "clear invalid-encoding bit are invalid encodings "
-                         f"to LLVM MC {version}")
-    return (f"LLVM MC {version} decodes all {len(words)} words with a clear "
-            "invalid-encoding bit")
+        raise SystemExit(
+            f"{len(undecoded)} of {len(words)} words with a "
+            "clear invalid-encoding bit are invalid encodings "
+            f"to LLVM MC {version}"
+        )
+    return f"LLVM MC {version} decodes all {len(words)} words with a clear invalid-encoding bit"
 
 
 def main() -> int:

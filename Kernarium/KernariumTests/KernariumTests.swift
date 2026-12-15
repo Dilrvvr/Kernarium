@@ -19,8 +19,7 @@ struct KernariumTests {
                 phase: .start,
                 state: .nominal,
                 uptime: 12.5
-            ) == "Kernarium thermal state: phase=start state=nominal " +
-                "uptime=12.500"
+            ) == "Kernarium thermal state: phase=start state=nominal " + "uptime=12.500"
         )
     }
 
@@ -48,29 +47,33 @@ struct KernariumTests {
         let coordinates = GuestInputCoordinateSpace(
             size: CGSize(width: 440, height: 860)
         )
-        let portrait = try #require(coordinates.location(
-            CGPoint(x: 200, y: 400),
-            in: CGSize(width: 400, height: 800)
-        ))
-        let landscape = try #require(coordinates.location(
-            CGPoint(x: 500, y: 250),
-            in: CGSize(width: 1000, height: 500)
-        ))
+        let portrait = try #require(
+            coordinates.location(
+                CGPoint(x: 200, y: 400),
+                in: CGSize(width: 400, height: 800)
+            ))
+        let landscape = try #require(
+            coordinates.location(
+                CGPoint(x: 500, y: 250),
+                in: CGSize(width: 1000, height: 500)
+            ))
         #expect(portrait.x == 220)
         #expect(portrait.y == 430)
         #expect(landscape.x == portrait.x)
         #expect(landscape.y == portrait.y)
 
-        let lowerEdge = try #require(coordinates.location(
-            CGPoint(x: 1000, y: 500),
-            in: CGSize(width: 1000, height: 500)
-        ))
+        let lowerEdge = try #require(
+            coordinates.location(
+                CGPoint(x: 1000, y: 500),
+                in: CGSize(width: 1000, height: 500)
+            ))
         #expect(lowerEdge.x == 439)
         #expect(lowerEdge.y == 859)
-        #expect(coordinates.location(
-            CGPoint(x: CGFloat.nan, y: 1),
-            in: CGSize(width: 1000, height: 500)
-        ) == nil)
+        #expect(
+            coordinates.location(
+                CGPoint(x: CGFloat.nan, y: 1),
+                in: CGSize(width: 1000, height: 500)
+            ) == nil)
 
         let oversized = GuestInputCoordinateSpace.boundedDisplaySize(
             CGSize(width: 6016, height: 3384)
@@ -88,50 +91,56 @@ struct KernariumTests {
         let bounds = CGSize(width: 500, height: 250)
         let drawable = CGSize(width: 1000, height: 500)
         let square = CGSize(width: 800, height: 800)
-        let viewport = try #require(GuestDisplayViewport.aspectFit(
-            contentSize: square,
-            in: drawable
-        ))
+        let viewport = try #require(
+            GuestDisplayViewport.aspectFit(
+                contentSize: square,
+                in: drawable
+            ))
         #expect(viewport == CGRect(x: 250, y: 0, width: 500, height: 500))
 
-        #expect(coordinates.location(
-            CGPoint(x: 100, y: 125),
-            in: bounds,
-            drawableSize: drawable,
-            contentSize: square
-        ) == nil)
+        #expect(
+            coordinates.location(
+                CGPoint(x: 100, y: 125),
+                in: bounds,
+                drawableSize: drawable,
+                contentSize: square
+            ) == nil)
 
-        let center = try #require(coordinates.location(
-            CGPoint(x: 250, y: 125),
-            in: bounds,
-            drawableSize: drawable,
-            contentSize: square
-        ))
+        let center = try #require(
+            coordinates.location(
+                CGPoint(x: 250, y: 125),
+                in: bounds,
+                drawableSize: drawable,
+                contentSize: square
+            ))
         #expect(center.x == 200)
         #expect(center.y == 400)
 
-        let clampedBar = try #require(coordinates.location(
-            CGPoint(x: 100, y: 125),
-            in: bounds,
-            drawableSize: drawable,
-            contentSize: square,
-            clampToContent: true
-        ))
+        let clampedBar = try #require(
+            coordinates.location(
+                CGPoint(x: 100, y: 125),
+                in: bounds,
+                drawableSize: drawable,
+                contentSize: square,
+                clampToContent: true
+            ))
         #expect(clampedBar.x == 0)
         #expect(clampedBar.y == 400)
 
-        let wideModeCenter = try #require(coordinates.location(
-            CGPoint(x: 250, y: 125),
-            in: bounds,
-            drawableSize: drawable,
-            contentSize: CGSize(width: 1600, height: 900)
-        ))
+        let wideModeCenter = try #require(
+            coordinates.location(
+                CGPoint(x: 250, y: 125),
+                in: bounds,
+                drawableSize: drawable,
+                contentSize: CGSize(width: 1600, height: 900)
+            ))
         #expect(wideModeCenter.x == center.x)
         #expect(wideModeCenter.y == center.y)
-        #expect(GuestDisplayViewport.aspectFit(
-            contentSize: .zero,
-            in: drawable
-        ) == nil)
+        #expect(
+            GuestDisplayViewport.aspectFit(
+                contentSize: .zero,
+                in: drawable
+            ) == nil)
     }
 
     @Test
@@ -149,18 +158,21 @@ struct KernariumTests {
             CGSize(width: 1133, height: 692),
             CGSize(width: 3000, height: 2000),
         ] {
-            let origin = try #require(coordinates.location(
-                .zero,
-                in: bounds
-            ))
-            let center = try #require(coordinates.location(
-                CGPoint(x: bounds.width / 2, y: bounds.height / 2),
-                in: bounds
-            ))
-            let corner = try #require(coordinates.location(
-                CGPoint(x: bounds.width, y: bounds.height),
-                in: bounds
-            ))
+            let origin = try #require(
+                coordinates.location(
+                    .zero,
+                    in: bounds
+                ))
+            let center = try #require(
+                coordinates.location(
+                    CGPoint(x: bounds.width / 2, y: bounds.height / 2),
+                    in: bounds
+                ))
+            let corner = try #require(
+                coordinates.location(
+                    CGPoint(x: bounds.width, y: bounds.height),
+                    in: bounds
+                ))
             #expect(origin.x == 0 && origin.y == 0)
             #expect(center.x == 16384 && center.y == 16384)
             #expect(corner.x == maximum && corner.y == maximum)
@@ -176,10 +188,11 @@ struct KernariumTests {
         let bounds = CGSize(width: 3000, height: 2000)
         var previous: UInt32?
         for column in 0..<3000 {
-            let location = try #require(coordinates.location(
-                CGPoint(x: CGFloat(column) + 0.5, y: 1000),
-                in: bounds
-            ))
+            let location = try #require(
+                coordinates.location(
+                    CGPoint(x: CGFloat(column) + 0.5, y: 1000),
+                    in: bounds
+                ))
             if let previous { #expect(location.x > previous) }
             previous = location.x
         }
@@ -188,219 +201,245 @@ struct KernariumTests {
     @Test
     @MainActor
     func touchPathReportsFullRangeCoordinates() throws {
-        let geometry = try #require(GuestTouchGeometry(
-            coordinateSpace: .touchscreen,
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        let geometry = try #require(
+            GuestTouchGeometry(
+                coordinateSpace: .touchscreen,
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
         var path = GuestTouchPath()
 
         // The guest square spans bounds x 125...375 (drawable 250...750).
-        #expect(path.begin(
-            at: CGPoint(x: 250, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 16384, y: 16384, pressed: true),
-        ])
-        #expect(path.move(
-            to: CGPoint(x: 200, y: 62.5),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 9830, y: 8192, pressed: true),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 250, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 16384, y: 16384, pressed: true)
+            ])
+        #expect(
+            path.move(
+                to: CGPoint(x: 200, y: 62.5),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 9830, y: 8192, pressed: true)
+            ])
         // The path leaves through the right edge of the guest square, at the
         // top of the range's last column.
-        #expect(path.end(
-            at: CGPoint(x: 450, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 32767, y: 13926, pressed: false),
-        ])
+        #expect(
+            path.end(
+                at: CGPoint(x: 450, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 32767, y: 13926, pressed: false)
+            ])
     }
 
     @Test
     @MainActor
     func touchPathStartsAndEndsAtGuestDisplayEdges() throws {
-        let geometry = try #require(GuestTouchGeometry(
-            coordinateSpace: GuestInputCoordinateSpace(
-                size: CGSize(width: 400, height: 800)
-            ),
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        let geometry = try #require(
+            GuestTouchGeometry(
+                coordinateSpace: GuestInputCoordinateSpace(
+                    size: CGSize(width: 400, height: 800)
+                ),
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
         var path = GuestTouchPath()
 
-        #expect(path.begin(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ).isEmpty)
-        #expect(path.move(
-            to: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 0, y: 400, pressed: true),
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-        ])
-        #expect(path.move(
-            to: CGPoint(x: 450, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 399, y: 400, pressed: false),
-        ])
-        #expect(path.move(
-            to: CGPoint(x: 300, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 399, y: 400, pressed: true),
-            GuestTouchEvent(x: 280, y: 400, pressed: true),
-        ])
-        #expect(path.end(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 0, y: 400, pressed: false),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ).isEmpty)
+        #expect(
+            path.move(
+                to: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 0, y: 400, pressed: true),
+                GuestTouchEvent(x: 120, y: 400, pressed: true),
+            ])
+        #expect(
+            path.move(
+                to: CGPoint(x: 450, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 399, y: 400, pressed: false)
+            ])
+        #expect(
+            path.move(
+                to: CGPoint(x: 300, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 399, y: 400, pressed: true),
+                GuestTouchEvent(x: 280, y: 400, pressed: true),
+            ])
+        #expect(
+            path.end(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 0, y: 400, pressed: false)
+            ])
     }
 
     @Test
     @MainActor
     func coalescedTouchSegmentsCrossTheGuestDisplay() throws {
-        let geometry = try #require(GuestTouchGeometry(
-            coordinateSpace: GuestInputCoordinateSpace(
-                size: CGSize(width: 400, height: 800)
-            ),
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        let geometry = try #require(
+            GuestTouchGeometry(
+                coordinateSpace: GuestInputCoordinateSpace(
+                    size: CGSize(width: 400, height: 800)
+                ),
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
         var path = GuestTouchPath()
 
-        #expect(path.begin(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ).isEmpty)
-        #expect(path.move(
-            to: CGPoint(x: 450, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 0, y: 400, pressed: true),
-            GuestTouchEvent(x: 399, y: 400, pressed: false),
-        ])
-        #expect(path.end(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 399, y: 400, pressed: true),
-            GuestTouchEvent(x: 0, y: 400, pressed: false),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ).isEmpty)
+        #expect(
+            path.move(
+                to: CGPoint(x: 450, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 0, y: 400, pressed: true),
+                GuestTouchEvent(x: 399, y: 400, pressed: false),
+            ])
+        #expect(
+            path.end(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 399, y: 400, pressed: true),
+                GuestTouchEvent(x: 0, y: 400, pressed: false),
+            ])
     }
 
     @Test
     @MainActor
     func coalescedCurvedTouchPathPreservesViewportCrossings() throws {
-        let geometry = try #require(GuestTouchGeometry(
-            coordinateSpace: GuestInputCoordinateSpace(
-                size: CGSize(width: 400, height: 800)
-            ),
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        let geometry = try #require(
+            GuestTouchGeometry(
+                coordinateSpace: GuestInputCoordinateSpace(
+                    size: CGSize(width: 400, height: 800)
+                ),
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
         let start = CGPoint(x: 50, y: 50)
         let firstInterior = CGPoint(x: 200, y: 75)
         let secondInterior = CGPoint(x: 300, y: 175)
         let current = CGPoint(x: 50, y: 200)
 
         var endpointOnlyPath = GuestTouchPath()
-        #expect(endpointOnlyPath.begin(
-            at: start,
-            geometry: geometry
-        ).isEmpty)
-        #expect(endpointOnlyPath.move(
-            to: current,
-            geometry: geometry
-        ).isEmpty)
+        #expect(
+            endpointOnlyPath.begin(
+                at: start,
+                geometry: geometry
+            ).isEmpty)
+        #expect(
+            endpointOnlyPath.move(
+                to: current,
+                geometry: geometry
+            ).isEmpty)
 
         let samples = GuestTouchSamples.ordered(
             coalesced: [firstInterior, secondInterior, current],
             current: current
         )
         #expect(samples == [firstInterior, secondInterior, current])
-        #expect(GuestTouchSamples.ordered(
-            coalesced: [firstInterior, secondInterior],
-            current: current
-        ) == [firstInterior, secondInterior, current])
+        #expect(
+            GuestTouchSamples.ordered(
+                coalesced: [firstInterior, secondInterior],
+                current: current
+            ) == [firstInterior, secondInterior, current])
 
         var coalescedPath = GuestTouchPath()
-        #expect(coalescedPath.begin(
-            at: start,
-            geometry: geometry
-        ).isEmpty)
-        #expect(coalescedPath.move(
-            through: samples,
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 0, y: 200, pressed: true),
-            GuestTouchEvent(x: 120, y: 240, pressed: true),
-            GuestTouchEvent(x: 280, y: 560, pressed: true),
-            GuestTouchEvent(x: 0, y: 616, pressed: false),
-        ])
+        #expect(
+            coalescedPath.begin(
+                at: start,
+                geometry: geometry
+            ).isEmpty)
+        #expect(
+            coalescedPath.move(
+                through: samples,
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 0, y: 200, pressed: true),
+                GuestTouchEvent(x: 120, y: 240, pressed: true),
+                GuestTouchEvent(x: 280, y: 560, pressed: true),
+                GuestTouchEvent(x: 0, y: 616, pressed: false),
+            ])
     }
 
     @Test
     @MainActor
     func endingTouchProcessesItsFinalViewportCrossing() throws {
-        let geometry = try #require(GuestTouchGeometry(
-            coordinateSpace: GuestInputCoordinateSpace(
-                size: CGSize(width: 400, height: 800)
-            ),
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        let geometry = try #require(
+            GuestTouchGeometry(
+                coordinateSpace: GuestInputCoordinateSpace(
+                    size: CGSize(width: 400, height: 800)
+                ),
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
         var path = GuestTouchPath()
 
-        #expect(path.begin(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-        ])
-        #expect(path.end(
-            at: CGPoint(x: 450, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 399, y: 400, pressed: false),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true)
+            ])
+        #expect(
+            path.end(
+                at: CGPoint(x: 450, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 399, y: 400, pressed: false)
+            ])
 
-        #expect(path.begin(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ).isEmpty)
-        #expect(path.end(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 0, y: 400, pressed: true),
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-            GuestTouchEvent(x: 120, y: 400, pressed: false),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ).isEmpty)
+        #expect(
+            path.end(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 0, y: 400, pressed: true),
+                GuestTouchEvent(x: 120, y: 400, pressed: true),
+                GuestTouchEvent(x: 120, y: 400, pressed: false),
+            ])
     }
 
     /// The guest square spans bounds x 125...375 of a 500 x 250 view, and
     /// maps onto a 400 x 800 touchscreen.
     @MainActor
     private func cancelGeometry() throws -> GuestTouchGeometry {
-        try #require(GuestTouchGeometry(
-            coordinateSpace: GuestInputCoordinateSpace(
-                size: CGSize(width: 400, height: 800)
-            ),
-            boundsSize: CGSize(width: 500, height: 250),
-            drawableSize: CGSize(width: 1000, height: 500),
-            contentSize: CGSize(width: 800, height: 800)
-        ))
+        try #require(
+            GuestTouchGeometry(
+                coordinateSpace: GuestInputCoordinateSpace(
+                    size: CGSize(width: 400, height: 800)
+                ),
+                boundsSize: CGSize(width: 500, height: 250),
+                drawableSize: CGSize(width: 1000, height: 500),
+                contentSize: CGSize(width: 800, height: 800)
+            ))
     }
 
     @Test
@@ -409,40 +448,45 @@ struct KernariumTests {
         let geometry = try cancelGeometry()
         var path = GuestTouchPath()
 
-        #expect(path.begin(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-        ])
-        #expect(path.move(
-            to: CGPoint(x: 250, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 200, y: 400, pressed: true),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true)
+            ])
+        #expect(
+            path.move(
+                to: CGPoint(x: 250, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 200, y: 400, pressed: true)
+            ])
         // The cancel states the last point the guest was given, and the
         // contact is no longer there: a second one has nothing to cancel.
-        #expect(path.cancel() == [
-            GuestTouchEvent(x: 200, y: 400, pressed: false, cancelled: true),
-        ])
+        #expect(
+            path.cancel() == [
+                GuestTouchEvent(x: 200, y: 400, pressed: false, cancelled: true)
+            ])
         #expect(path.cancel().isEmpty)
         // UIKit may still report the cancelled touch; the path ignores it
         // until a new touch begins, which starts a contact like any other.
-        #expect(path.begin(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true)
+            ])
         // It ends as a release, with the final position before it.
-        #expect(path.end(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-            GuestTouchEvent(x: 120, y: 400, pressed: false),
-        ])
+        #expect(
+            path.end(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true),
+                GuestTouchEvent(x: 120, y: 400, pressed: false),
+            ])
     }
 
     @Test
@@ -452,27 +496,30 @@ struct KernariumTests {
         var path = GuestTouchPath()
 
         // It began outside the guest's square: the guest has no contact.
-        #expect(path.begin(
-            at: CGPoint(x: 50, y: 125),
-            geometry: geometry
-        ).isEmpty)
+        #expect(
+            path.begin(
+                at: CGPoint(x: 50, y: 125),
+                geometry: geometry
+            ).isEmpty)
         #expect(path.cancel().isEmpty)
 
         // It left the square: leaving released it, as a real release, and
         // the cancel that follows has nothing left to withdraw.
-        #expect(path.begin(
-            at: CGPoint(x: 200, y: 125),
-            geometry: geometry
-        ) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-        ])
+        #expect(
+            path.begin(
+                at: CGPoint(x: 200, y: 125),
+                geometry: geometry
+            ) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true)
+            ])
         let leaving = path.move(
             to: CGPoint(x: 450, y: 125),
             geometry: geometry
         )
-        #expect(leaving == [
-            GuestTouchEvent(x: 399, y: 400, pressed: false),
-        ])
+        #expect(
+            leaving == [
+                GuestTouchEvent(x: 399, y: 400, pressed: false)
+            ])
         #expect(path.cancel().isEmpty)
     }
 
@@ -495,8 +542,7 @@ struct KernariumTests {
             geometry: geometry
         )
         events += path.end(at: CGPoint(x: 300, y: 125), geometry: geometry)
-        #expect(events.map(\.pressed) ==
-            [true, false, true, true, false, true, true, false])
+        #expect(events.map(\.pressed) == [true, false, true, true, false, true, true, false])
         #expect(events.allSatisfy { !$0.cancelled })
         #expect(path.cancel().isEmpty)
     }
@@ -506,55 +552,68 @@ struct KernariumTests {
     func cancellingContactsCancelsEveryOneInItsSlot() throws {
         let geometry = try cancelGeometry()
         var contacts = GuestTouchContacts<Int>()
-        let first = try #require(contacts.begin(
-            1, at: CGPoint(x: 200, y: 125), geometry: geometry
-        ).first)
-        let second = try #require(contacts.begin(
-            2, at: CGPoint(x: 300, y: 125), geometry: geometry
-        ).first)
+        let first = try #require(
+            contacts.begin(
+                1, at: CGPoint(x: 200, y: 125), geometry: geometry
+            ).first)
+        let second = try #require(
+            contacts.begin(
+                2, at: CGPoint(x: 300, y: 125), geometry: geometry
+            ).first)
         // A finger that began outside the guest's square holds a slot and
         // gives the guest nothing, to start or to cancel.
-        #expect(contacts.begin(
-            3, at: CGPoint(x: 50, y: 125), geometry: geometry
-        ).isEmpty)
+        #expect(
+            contacts.begin(
+                3, at: CGPoint(x: 50, y: 125), geometry: geometry
+            ).isEmpty)
         #expect(first.slot != second.slot)
 
-        #expect(contacts.cancel(2) == [GuestTouchContactEvent(
-            slot: second.slot,
-            event: GuestTouchEvent(
-                x: 280, y: 400, pressed: false, cancelled: true
-            )
-        )])
+        #expect(
+            contacts.cancel(2) == [
+                GuestTouchContactEvent(
+                    slot: second.slot,
+                    event: GuestTouchEvent(
+                        x: 280, y: 400, pressed: false, cancelled: true
+                    )
+                )
+            ])
         // A cancelled finger is gone: UIKit's later phases for it do nothing.
-        #expect(contacts.move(
-            2, through: [CGPoint(x: 310, y: 125)], geometry: geometry
-        ).isEmpty)
-        #expect(contacts.end(
-            2, at: CGPoint(x: 310, y: 125), geometry: geometry
-        ).isEmpty)
+        #expect(
+            contacts.move(
+                2, through: [CGPoint(x: 310, y: 125)], geometry: geometry
+            ).isEmpty)
+        #expect(
+            contacts.end(
+                2, at: CGPoint(x: 310, y: 125), geometry: geometry
+            ).isEmpty)
         #expect(contacts.cancel(2).isEmpty)
 
         // The display mode changes: what the guest still holds is cancelled,
         // in slot order, and the finger outside has nothing to cancel.
-        #expect(contacts.cancelAll() == [GuestTouchContactEvent(
-            slot: first.slot,
-            event: GuestTouchEvent(
-                x: 120, y: 400, pressed: false, cancelled: true
-            )
-        )])
+        #expect(
+            contacts.cancelAll() == [
+                GuestTouchContactEvent(
+                    slot: first.slot,
+                    event: GuestTouchEvent(
+                        x: 120, y: 400, pressed: false, cancelled: true
+                    )
+                )
+            ])
         #expect(contacts.cancelAll().isEmpty)
 
         // The slots are free again.
-        let third = try #require(contacts.begin(
-            4, at: CGPoint(x: 200, y: 125), geometry: geometry
-        ).first)
+        let third = try #require(
+            contacts.begin(
+                4, at: CGPoint(x: 200, y: 125), geometry: geometry
+            ).first)
         #expect(third.slot == first.slot)
-        #expect(contacts.end(
-            4, at: CGPoint(x: 200, y: 125), geometry: geometry
-        ).map(\.event) == [
-            GuestTouchEvent(x: 120, y: 400, pressed: true),
-            GuestTouchEvent(x: 120, y: 400, pressed: false),
-        ])
+        #expect(
+            contacts.end(
+                4, at: CGPoint(x: 200, y: 125), geometry: geometry
+            ).map(\.event) == [
+                GuestTouchEvent(x: 120, y: 400, pressed: true),
+                GuestTouchEvent(x: 120, y: 400, pressed: false),
+            ])
     }
 
     @Test
@@ -687,9 +746,10 @@ struct KernariumTests {
 
         // The data disk is the runtime's to create; a release missing a
         // required file is no bundle.
-        try manager.removeItem(at: directory.appendingPathComponent(
-            GuestBundle.Android.layout
-        ))
+        try manager.removeItem(
+            at: directory.appendingPathComponent(
+                GuestBundle.Android.layout
+            ))
         #expect(GuestBundle.load(at: directory, fileManager: manager) == nil)
     }
 
@@ -708,10 +768,11 @@ struct KernariumTests {
         // The runtime's own default at the loaded vCPU count: what the system
         // leaves a device, and 4096 on a Mac, which sets no limit.
         #expect(
-            configuration.guestMemoryMiB ==
-                Int(kernarium_runtime_loader_default_guest_memory_mib(
-                    6, kernarium_runtime_loader_launch_memory_set()
-                ))
+            configuration.guestMemoryMiB
+                == Int(
+                    kernarium_runtime_loader_default_guest_memory_mib(
+                        6, kernarium_runtime_loader_launch_memory_set()
+                    ))
         )
         #expect(configuration.overlaySizeGiB == 8)
         #expect(configuration.androidDiskSizeGiB == 8)
@@ -784,9 +845,10 @@ struct KernariumTests {
         let launch = kernarium_runtime_loader_launch_memory_set()
         func defaults(limitMiB: UInt64) -> [Int] {
             (1...8).map { vCPUs in
-                Int(kernarium_runtime_loader_default_guest_memory_mib_for_limit(
-                    limitMiB << 20, UInt32(vCPUs), launch
-                ))
+                Int(
+                    kernarium_runtime_loader_default_guest_memory_mib_for_limit(
+                        limitMiB << 20, UInt32(vCPUs), launch
+                    ))
             }
         }
         #expect(defaults(limitMiB: 2867) == Array(repeating: 1536, count: 8))
@@ -800,22 +862,22 @@ struct KernariumTests {
         let tight = defaults(limitMiB: 2048)
         #expect(tight == [1472, 1472, 1408, 1408, 1408, 1408, 1408, 1344])
         for vCPUs in 1...8 {
-            #expect(EmulatorConfiguration.systemDefaultGuestMemory(vCPUs) ==
-                Int(kernarium_runtime_loader_default_guest_memory_mib(
-                    UInt32(vCPUs), launch
-                )))
+            #expect(
+                EmulatorConfiguration.systemDefaultGuestMemory(vCPUs)
+                    == Int(
+                        kernarium_runtime_loader_default_guest_memory_mib(
+                            UInt32(vCPUs), launch
+                        )))
         }
         // Zero vCPUs count as one.
-        #expect(EmulatorConfiguration.systemDefaultGuestMemory(0) ==
-            EmulatorConfiguration.systemDefaultGuestMemory(1))
+        #expect(EmulatorConfiguration.systemDefaultGuestMemory(0) == EmulatorConfiguration.systemDefaultGuestMemory(1))
         #expect(
             EmulatorConfiguration.guestMemoryRangeMiB.contains(
                 EmulatorConfiguration.systemDefaultGuestMemory(6)
             )
         )
         #expect(
-            EmulatorConfiguration.systemDefaultGuestMemory(6) %
-                EmulatorConfiguration.guestMemoryStepMiB == 0
+            EmulatorConfiguration.systemDefaultGuestMemory(6) % EmulatorConfiguration.guestMemoryStepMiB == 0
         )
     }
 
@@ -891,16 +953,17 @@ struct KernariumTests {
                 defaults: defaults,
                 physicalProcessorCount: 6,
                 guestMemoryBound: Self.unboundedGuestMemory
-            ) == EmulatorConfiguration(
-                vCPUCount: 4,
-                guestMemoryMiB: 2048,
-                overlaySizeGiB: 16,
-                androidDiskSizeGiB: 32,
-                rootfsFilename: "phosh.erofs",
-                    retinaMode: true,
-                autoResizeGuest: false,
-                androidBootMode: .recovery
             )
+                == EmulatorConfiguration(
+                    vCPUCount: 4,
+                    guestMemoryMiB: 2048,
+                    overlaySizeGiB: 16,
+                    androidDiskSizeGiB: 32,
+                    rootfsFilename: "phosh.erofs",
+                    retinaMode: true,
+                    autoResizeGuest: false,
+                    androidBootMode: .recovery
+                )
         )
 
         defaults.set(99, forKey: "emulator.vCPUCount")
@@ -1014,26 +1077,29 @@ struct KernariumTests {
     }
 
     /// No bound at all: a host that sets no memory limit.
-    private static let unboundedGuestMemory: EmulatorConfiguration
-        .GuestMemoryBound = { _ in 4096 }
+    private static let unboundedGuestMemory:
+        EmulatorConfiguration
+            .GuestMemoryBound = { _ in 4096 }
 
     /// The iPad mini 6's 2,867 MiB with the maximum set (A, E_rest and S of
     /// zero), the rows the runtime's own formula gives at 1 through 6 vCPUs.
     private static let mainGuestMemoryRows = [
         1: 2304, 2: 2304, 3: 2240, 4: 2240, 5: 2176, 6: 2176,
     ]
-    private static let mainGuestMemoryBound: EmulatorConfiguration
-        .GuestMemoryBound = { vCPUCount in
-        mainGuestMemoryRows[vCPUCount] ?? 2176
-    }
+    private static let mainGuestMemoryBound:
+        EmulatorConfiguration
+            .GuestMemoryBound = { vCPUCount in
+                mainGuestMemoryRows[vCPUCount] ?? 2176
+            }
 
     @Test
     func theLoaderGivesTheRuntimesGuestMemoryMaximumPerVCPUCount() {
         func maximums(_ set: kernarium_launch_memory_set) -> [Int] {
             (1...8).map { vCPUs in
-                Int(kernarium_runtime_loader_maximum_guest_memory_mib_for_limit(
-                    2867 << 20, UInt32(vCPUs), set
-                ))
+                Int(
+                    kernarium_runtime_loader_maximum_guest_memory_mib_for_limit(
+                        2867 << 20, UInt32(vCPUs), set
+                    ))
             }
         }
         // The maximum set counts none of A, E_rest and S: the most a person
@@ -1056,27 +1122,31 @@ struct KernariumTests {
         #expect(maximums(launch) == [1792, 1728, 1728, 1664, 1664, 1664, 1600, 1600])
         // Other sets keep the formula's shape.
         #expect(
-            maximums(kernarium_launch_memory_set(
-                application_mib: 56, engine_mib: 563, headroom_mib: 64
-            )) == [1664, 1600, 1536, 1536, 1536, 1472, 1472, 1472]
+            maximums(
+                kernarium_launch_memory_set(
+                    application_mib: 56, engine_mib: 563, headroom_mib: 64
+                )) == [1664, 1600, 1536, 1536, 1536, 1472, 1472, 1472]
         )
         #expect(
-            maximums(kernarium_launch_memory_set(
-                application_mib: 64, engine_mib: 604, headroom_mib: 128
-            )) == [1536, 1472, 1472, 1408, 1408, 1408, 1344, 1344]
+            maximums(
+                kernarium_launch_memory_set(
+                    application_mib: 64, engine_mib: 604, headroom_mib: 128
+                )) == [1536, 1472, 1472, 1408, 1408, 1408, 1344, 1344]
         )
         #expect(
-            maximums(kernarium_launch_memory_set(
-                application_mib: 80, engine_mib: 644, headroom_mib: 192
-            )) == [1408, 1344, 1344, 1280, 1280, 1280, 1216, 1216]
+            maximums(
+                kernarium_launch_memory_set(
+                    application_mib: 80, engine_mib: 644, headroom_mib: 192
+                )) == [1408, 1344, 1344, 1280, 1280, 1280, 1216, 1216]
         )
         // No limit: the whole range, up to the host's ceiling, whatever the
         // vCPU count. The ceiling is the window the runtime puts the kernel in
         // and the host's RAM, on the steps and never under 4096.
         let ceiling = kernarium_runtime_loader_guest_memory_ceiling_mib()
         #expect(ceiling >= 4096 && ceiling <= 1 << 20)
-        #expect((Int(ceiling) - EmulatorConfiguration.guestMemoryRangeMiB.lowerBound)
-            % EmulatorConfiguration.guestMemoryStepMiB == 0)
+        #expect(
+            (Int(ceiling) - EmulatorConfiguration.guestMemoryRangeMiB.lowerBound)
+                % EmulatorConfiguration.guestMemoryStepMiB == 0)
         #expect(Int(ceiling) == EmulatorConfiguration.guestMemoryCeilingMiB)
         for vCPUs: UInt32 in [0, 1, 6, 8, 64] {
             #expect(
@@ -1107,16 +1177,13 @@ struct KernariumTests {
         // The launch set the loader reports is the one the GPU budget
         // defaults follow.
         #expect(
-            Int(launch.application_mib) ==
-                EmulatorConfiguration.defaultGPUBudgetApplicationMiB
+            Int(launch.application_mib) == EmulatorConfiguration.defaultGPUBudgetApplicationMiB
         )
         #expect(
-            Int(launch.engine_mib) ==
-                EmulatorConfiguration.defaultGPUBudgetEngineMiB
+            Int(launch.engine_mib) == EmulatorConfiguration.defaultGPUBudgetEngineMiB
         )
         #expect(
-            Int(launch.headroom_mib) ==
-                EmulatorConfiguration.defaultGPUBudgetHeadroomMiB
+            Int(launch.headroom_mib) == EmulatorConfiguration.defaultGPUBudgetHeadroomMiB
         )
         // The system's own answer is some size of the stepper's range.
         var configuration = EmulatorConfiguration(
@@ -1127,15 +1194,17 @@ struct KernariumTests {
         let system = configuration.maximumGuestMemoryMiB(vCPUCount: 4)
         #expect(EmulatorConfiguration.guestMemoryRangeMiB.contains(system))
         #expect(
-            (system - EmulatorConfiguration.guestMemoryRangeMiB.lowerBound) %
-                EmulatorConfiguration.guestMemoryStepMiB == 0
+            (system - EmulatorConfiguration.guestMemoryRangeMiB.lowerBound) % EmulatorConfiguration.guestMemoryStepMiB
+                == 0
         )
         // It is the maximum set's answer for this process, whatever launch
         // parameters the configuration states for the host GPU's budget.
         #expect(
-            system == Int(kernarium_runtime_loader_maximum_guest_memory_mib(
-                4, maximumSet
-            ))
+            system
+                == Int(
+                    kernarium_runtime_loader_maximum_guest_memory_mib(
+                        4, maximumSet
+                    ))
         )
         configuration.gpuBudgetApplicationMiB = 900
         configuration.gpuBudgetEngineMiB = 900
@@ -1198,20 +1267,20 @@ struct KernariumTests {
     func theRestatedRangeIsTheLoadersRule() {
         let range = kernarium_runtime_loader_guest_memory_range()
         #expect(
-            EmulatorConfiguration.guestMemoryRangeMiB ==
-                Int(range.minimum_mib)...Int(range.largest_mib)
+            EmulatorConfiguration.guestMemoryRangeMiB == Int(range.minimum_mib)...Int(range.largest_mib)
         )
         #expect(EmulatorConfiguration.guestMemoryStepMiB == Int(range.step_mib))
         let ceiling = EmulatorConfiguration.guestMemoryCeilingMiB
-        let sizes = Array(0...20_000) +
-            Array(max(ceiling - 130, 0)...(ceiling + 130))
+        let sizes = Array(0...20_000) + Array(max(ceiling - 130, 0)...(ceiling + 130))
         let differing = sizes.filter { mib in
-            let inShape = EmulatorConfiguration.guestMemoryRangeMiB.contains(mib)
+            let inShape =
+                EmulatorConfiguration.guestMemoryRangeMiB.contains(mib)
                 && (mib - EmulatorConfiguration.guestMemoryRangeMiB.lowerBound)
                     % EmulatorConfiguration.guestMemoryStepMiB == 0
-            return (kernarium_runtime_loader_guest_memory_admitted(
-                UInt32(clamping: mib)
-            ) != 0) != (inShape && mib <= ceiling)
+            return
+                (kernarium_runtime_loader_guest_memory_admitted(
+                    UInt32(clamping: mib)
+                ) != 0) != (inShape && mib <= ceiling)
         }
         #expect(
             differing.isEmpty,
@@ -1422,12 +1491,10 @@ struct KernariumTests {
         )
         let bound = Self.mainGuestMemoryBound
         #expect(
-            configuration.maximumGuestMemoryMiB(vCPUCount: 1, bound: bound) ==
-                2304
+            configuration.maximumGuestMemoryMiB(vCPUCount: 1, bound: bound) == 2304
         )
         #expect(
-            configuration.maximumGuestMemoryMiB(vCPUCount: 6, bound: bound) ==
-                2176
+            configuration.maximumGuestMemoryMiB(vCPUCount: 6, bound: bound) == 2176
         )
 
         // Raising the count clamps, in the stepper's steps.
@@ -1563,8 +1630,7 @@ struct KernariumTests {
             )
             #expect(loaded.retinaMode == EmulatorConfiguration.defaultRetinaMode)
             #expect(
-                loaded.autoResizeGuest ==
-                    EmulatorConfiguration.defaultAutoResizeGuest
+                loaded.autoResizeGuest == EmulatorConfiguration.defaultAutoResizeGuest
             )
         }
     }
@@ -1583,8 +1649,7 @@ struct KernariumTests {
         #expect(configuration.rootfsFilename == "rootfs.erofs")
         configuration.save(defaults: defaults)
         #expect(
-            defaults.string(forKey: "emulator.rootfsFilename") ==
-                "rootfs.erofs"
+            defaults.string(forKey: "emulator.rootfsFilename") == "rootfs.erofs"
         )
     }
 
@@ -1611,7 +1676,7 @@ struct KernariumTests {
                 EmulatorConfiguration.overlaySizeEnvironmentKey: "8",
                 EmulatorConfiguration.retinaEnvironmentKey: "0",
                 EmulatorConfiguration.autoResizeGuestEnvironmentKey: "1",
-                AndroidBootMode.environmentKey: "recovery"
+                AndroidBootMode.environmentKey: "recovery",
             ],
             guestMemoryBound: Self.unboundedGuestMemory
         )
@@ -1631,7 +1696,7 @@ struct KernariumTests {
                 EmulatorConfiguration.overlaySizeEnvironmentKey: "0",
                 EmulatorConfiguration.retinaEnvironmentKey: "false",
                 EmulatorConfiguration.autoResizeGuestEnvironmentKey: "true",
-                AndroidBootMode.environmentKey: "invalid"
+                AndroidBootMode.environmentKey: "invalid",
             ],
             guestMemoryBound: Self.unboundedGuestMemory
         )
@@ -1685,7 +1750,7 @@ struct KernariumTests {
         // or misread.
         for unusable in [
             "My Disk.ext4", "tab\tdisk.erofs", "a,b.erofs", "a:b.erofs",
-            "quote\".erofs", "\u{00A0}nbsp.erofs", "\u{8800}.erofs"
+            "quote\".erofs", "\u{00A0}nbsp.erofs", "\u{8800}.erofs",
         ] {
             #expect(RootfsImage.validatedFilename(unusable) == nil)
         }
@@ -1712,14 +1777,16 @@ struct KernariumTests {
         )
         #expect(
             manager.createFile(
-                atPath: directory
+                atPath:
+                    directory
                     .appendingPathComponent("pmos-sxmo.erofs").path,
                 contents: Data()
             )
         )
         #expect(
             manager.createFile(
-                atPath: directory
+                atPath:
+                    directory
                     .appendingPathComponent("rootfs-gl-gles.ext4").path,
                 contents: Data()
             )

@@ -17,14 +17,14 @@ mode
   FP&SIMD words (cpu/arm64/detail/sme_encodings.hpp);
 - calls a helper outside the region, through its veneer, or branches to a
   register other than a return or a gadget dispatch; or
-- leaves the region up to the SME part's end, so reaches the SVE part,
-  which follows it and runs only outside streaming mode, or reaches a zero
-  word.
+- leaves the base and SME parts or the integer-only PAuth tail, or
+  reaches a zero word.
 
 usage: test_gadget_streaming_safety.py IMAGE...
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,14 +46,12 @@ def load(name: str, path: Path):
     return module
 
 
-layout = load("gadget_region_layout", Path(__file__).with_name(
-    "test_gadget_region_layout.py"))
-encodings = load("sme_encoding_table",
-                 ROOT / "tools/arm64-tests/sme_encoding_table.py")
+layout = load("gadget_region_layout", Path(__file__).with_name("test_gadget_region_layout.py"))
+encodings = load("sme_encoding_table", ROOT / "tools/arm64-tests/sme_encoding_table.py")
 
 PREFIX = "uml_arm64_gadget_"
 SMSTART_SM = {0xD503437F, 0xD503477F}  # SMSTART SM, SMSTART
-SMSTOP_SM = {0xD503427F, 0xD503467F}   # SMSTOP SM, SMSTOP
+SMSTOP_SM = {0xD503427F, 0xD503467F}  # SMSTOP SM, SMSTOP
 ZERO_STRIDE = 16
 GADGET_ALIGNMENT = 16
 
@@ -65,8 +63,7 @@ def streaming_rows(source: Path) -> list[tuple[str, str | None]]:
     body = source.read_text().split("_streaming_rows_begin):", 1)[1]
     body = body.split("_streaming_rows_end):", 1)[0]
     rows: list[tuple[str, str | None]] = []
-    for begin, end in re.findall(
-            r"^\s*streaming_row (\w+), (\w+)$", body, re.M):
+    for begin, end in re.findall(r"^\s*streaming_row (\w+), (\w+)$", body, re.M):
         rows.append((begin, end))
     for name in re.findall(r"^\s*streaming_entry (\w+)$", body, re.M):
         rows.append((name, None))
@@ -80,10 +77,21 @@ class Walker:
         self.image = image
         self.path = path
         self.text = image.sections[("__TEXT", "__text")]
-        self.region = (image.symbol("uml_arm64_gadget_region_bank"),
-                       image.symbol("uml_arm64_gadget_sme_section_end"))
-        self.veneers = (image.symbol("uml_arm64_gadget_veneer_section_begin"),
-                        image.symbol("uml_arm64_gadget_veneer_section_end"))
+        self.regions = [
+            (
+                image.symbol("uml_arm64_gadget_region_bank"),
+                image.symbol("uml_arm64_gadget_sme_section_end"),
+            )
+        ]
+        # Run heads precede this tail and remain outside the streaming audit.
+        if "_" + PREFIX + "pacga" in image.symbols:
+            self.regions.append(
+                (image.symbol(PREFIX + "pacga"), image.symbol(PREFIX + "runs_section_end"))
+            )
+        self.veneers = (
+            image.symbol("uml_arm64_gadget_veneer_section_begin"),
+            image.symbol("uml_arm64_gadget_veneer_section_end"),
+        )
         self.suspend = image.symbols["uml_arm64_gadget_sme_suspend"]
         self.resume = image.symbols["uml_arm64_gadget_sme_resume"]
         table = encodings.load()
@@ -91,9 +99,9 @@ class Walker:
         # The rows that can match a word, by its top byte and in the table's order (the first row that
         # matches decides), as the A64 corpus tests index their own encoding tables.
         self.fp_simd_by_top = [
-            [row for row in fp_simd
-             if ((row[1] >> 24) ^ top) & (row[0] >> 24) & 0xFF == 0]
-            for top in range(256)]
+            [row for row in fp_simd if ((row[1] >> 24) ^ top) & (row[0] >> 24) & 0xFF == 0]
+            for top in range(256)
+        ]
         self.advsimd_words: dict[int, bool] = {}
         self.names: dict[int, str] = {}
         for name, value in image.symbols.items():
@@ -114,8 +122,7 @@ class Walker:
         return known
 
     def where(self, address: int) -> str:
-        best = max((value for value in self.names
-                    if value <= address), default=None)
+        best = max((value for value in self.names if value <= address), default=None)
         if best is None:
             return f"0x{address:x}"
         return f"{self.names[best]}+0x{address - best:x}"
@@ -131,7 +138,7 @@ class Walker:
                 if (pc, state) in self.seen:
                     break
                 self.seen.add((pc, state))
-                if not self.region[0] <= pc < self.region[1]:
+                if not any(begin <= pc < end for begin, end in self.regions):
                     errors.append(f"{self.where(pc)}: leaves the region")
                     break
                 word = self.word(pc)
@@ -143,8 +150,7 @@ class Walker:
                 elif word in SMSTOP_SM:
                     state = False
                 elif state and self.advsimd(word):
-                    errors.append(f"{self.where(pc)}: AdvSIMD word "
-                                  f"{word:08x} in streaming mode")
+                    errors.append(f"{self.where(pc)}: AdvSIMD word {word:08x} in streaming mode")
                 if word & 0xFC000000 == 0x94000000:  # BL
                     destination = layout.target(word, pc)
                     if destination == self.suspend:
@@ -153,8 +159,7 @@ class Walker:
                         state = True
                     elif self.veneers[0] <= destination < self.veneers[1]:
                         if state:
-                            errors.append(f"{self.where(pc)}: helper call "
-                                          "in streaming mode")
+                            errors.append(f"{self.where(pc)}: helper call in streaming mode")
                     else:
                         # A routine of the region returns in the mode it
                         # was called in.
@@ -164,8 +169,7 @@ class Walker:
                 if word & 0xFC000000 == 0x14000000:  # B
                     pc = layout.target(word, pc)
                     continue
-                if word & 0xFF000010 == 0x54000000 or \
-                        word & 0x7E000000 in (0x34000000, 0x36000000):
+                if word & 0xFF000010 == 0x54000000 or word & 0x7E000000 in (0x34000000, 0x36000000):
                     work.append((layout.target(word, pc), state))
                     pc += 4
                     continue
@@ -180,8 +184,9 @@ class Walker:
 
 def entries(image, rows: list[tuple[str, str | None]]) -> list[int]:
     """Every entry a streaming program may select."""
-    symbols = sorted({value for name, value in image.symbols.items()
-                      if name.startswith("_" + PREFIX)})
+    symbols = sorted(
+        {value for name, value in image.symbols.items() if name.startswith("_" + PREFIX)}
+    )
     found = []
     for begin_name, end_name in rows:
         if "_" + PREFIX + begin_name not in image.symbols:
@@ -192,8 +197,7 @@ def entries(image, rows: list[tuple[str, str | None]]) -> list[int]:
     table = image.symbol(PREFIX + "sm_za_zero_table")
     table_end = image.symbol(PREFIX + "sm_za_zero_table_end")
     if (table_end - table) != 256 * ZERO_STRIDE:
-        raise ValueError("the ZERO { mask } table is not 256 entries of "
-                         f"{ZERO_STRIDE} bytes")
+        raise ValueError(f"the ZERO {{ mask }} table is not 256 entries of {ZERO_STRIDE} bytes")
     found.extend(range(table, table_end, ZERO_STRIDE))
     # The generated gadgets carry no symbols: every 16-byte boundary of
     # their range, which includes every entry.
@@ -212,15 +216,16 @@ def check(path: Path, rows: list[tuple[str, str | None]]) -> list[str]:
     errors = []
     for entry in selected:
         errors.extend(walker.walk(entry, True))
-    errors.extend(walker.walk(
-        image.symbol(PREFIX + "enter_streaming"), False))
+    errors.extend(walker.walk(image.symbol(PREFIX + "enter_streaming"), False))
     # The two routines themselves: nothing they run in streaming mode is
     # AdvSIMD, whichever mode they start in.
     for routine in (walker.suspend, walker.resume):
         errors.extend(walker.walk(routine, True))
         errors.extend(walker.walk(routine, False))
-    print(f"{path.name}: {len(selected)} streaming entries, "
-          f"{len(walker.seen)} instruction states walked")
+    print(
+        f"{path.name}: {len(selected)} streaming entries, "
+        f"{len(walker.seen)} instruction states walked"
+    )
     return sorted(set(errors))
 
 

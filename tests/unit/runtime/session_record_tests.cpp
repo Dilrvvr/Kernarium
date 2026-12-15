@@ -5,8 +5,10 @@
  * finds, and the record file through a session's begin, its first end, a
  * kernel crash and an exit() of the process, which runs in a child.
  */
+#include "platform/jit_link_figures.hpp"
 #include "session_record.hpp"
 #include "require.hpp"
+#include "scratch_directory.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -54,8 +56,8 @@ bool has(const std::string &text, const std::string &part)
 
 std::string temporary_record()
 {
-	char path[] = "/tmp/uml-session-record-XXXXXX";
-	const int descriptor = mkstemp(path);
+	auto path = uml::testing::scratch_template("uml-session-record-XXXXXX");
+	const int descriptor = mkstemp(path.data());
 	require(descriptor >= 0, "no temporary record");
 	close(descriptor);
 	return path;
@@ -645,7 +647,7 @@ void test_the_record_names_the_processs_signing()
 		words.find(" free_run_mib=none") != std::string::npos,
 		"the line is not the decision and its readings: " + words);
 	/* The reader of the record takes it as one of its keys. */
-	require(record.starts_with("uml-session 8\nmemory at ") &&
+	require(record.starts_with("uml-session 9\nmemory at ") &&
 		record[slot_bytes - 1] == '\n',
 		"the memory slot's layout changed");
 	uml::runtime::end_session_record(SessionEnd::powered_off, 0);
@@ -658,7 +660,7 @@ void test_record_lifecycle()
 	const std::string path = temporary_record();
 	require(uml::runtime::begin_session_record(path, {}));
 	std::string record = read_file(path);
-	require(record.starts_with("uml-session 8\nmemory at ") &&
+	require(record.starts_with("uml-session 9\nmemory at ") &&
 		record.size() > state_offset && record[slot_bytes - 1] == '\n' &&
 		record.substr(state_offset).starts_with(
 			"state running\nend running\n"),
@@ -1716,6 +1718,51 @@ void test_run_figures_in_a_row()
 	finish_session(path);
 }
 
+/* The slot says what full tables of links cost the AArch32 JIT since the
+ * session began, from the product's reader too, and says nothing where the
+ * reader has no such figure. */
+void test_jit_link_line()
+{
+	using F = uml::runtime::RunFigures;
+	uml::runtime::reset_session_record();
+	uml::runtime::set_memory_terms_reader(&fixed_terms);
+	uml::runtime::set_run_figures_reader(&scripted_figures);
+	F first;
+	first.sources = F::jit_links;
+	first.jit_unlinked_hits = 100;
+	first.jit_link_recycles = 1;
+	script_set(first);
+	const std::string path = temporary_record();
+	require(uml::runtime::begin_session_record(path, {}));
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	require(has(slot_of(read_file(path)),
+			"\njit-links unlinked-hits 0 recycles 0\nhistory "),
+		"the session's first checkpoint did not count from itself");
+	F second = first;
+	second.jit_unlinked_hits = 5100;
+	second.jit_link_recycles = 3;
+	script_set(second);
+	uml::runtime::checkpoint_session_memory();
+	require(has(slot_of(read_file(path)),
+			"\njit-links unlinked-hits 5000 recycles 2\n"),
+		"the slot did not count the session's links");
+	F third;
+	third.sources = F::frames;
+	script_set(third);
+	uml::runtime::checkpoint_session_memory();
+	require(!has(slot_of(read_file(path)), "jit-links"),
+		"a reader without the figure wrote the line");
+	const auto before = uml::runtime::run_figures(false);
+	uml::platform::noteJitUnlinkedHits(4096);
+	uml::platform::noteJitLinkRecycle();
+	const auto after = uml::runtime::run_figures(false);
+	require((after.sources & F::jit_links) != 0 &&
+			after.jit_unlinked_hits - before.jit_unlinked_hits == 4096 &&
+			after.jit_link_recycles - before.jit_link_recycles == 1,
+		"the product's reader did not report the JIT's counts");
+	finish_session(path);
+}
+
 /* A row of the older history stands for the checkpoints between it and the
  * older row before, and says what the run did in all of them. */
 void test_older_rows_sum_their_window()
@@ -1967,7 +2014,7 @@ void test_size_bound_and_stall_slot()
 {
 	using uml::runtime::session_record_max_bytes;
 	using uml::runtime::session_stall_slot_bytes;
-	static_assert(session_record_max_bytes == 19200,
+	static_assert(session_record_max_bytes == 35584,
 		"the record's largest size is stated in the documentation");
 	uml::runtime::reset_session_record();
 	const std::string path = temporary_record();
@@ -2243,6 +2290,55 @@ void the_storage_slot_matches_the_golden_file(const char *golden_path)
 			text.c_str());
 		require(false, "the storage slot differs from the golden file");
 	}
+	uml::runtime::reset_session_record();
+	unlink(path.c_str());
+}
+
+/* The graphics slot sits between the camera slot and the state, starts blank
+ * and takes only a slot of its own size, while the session runs. */
+void test_graphics_slot()
+{
+	using uml::runtime::session_graphics_offset;
+	using uml::runtime::session_graphics_slot_bytes;
+	static_assert(session_graphics_offset == 14080 &&
+			session_graphics_slot_bytes == 16384 &&
+			session_graphics_offset + session_graphics_slot_bytes ==
+				state_offset,
+		"the graphics slot sits between the camera slot and the state");
+	uml::runtime::reset_session_record();
+	const std::string path = temporary_record();
+	const std::vector<std::string> arguments;
+	require(uml::runtime::begin_session_record(path, arguments));
+	const std::string begun = read_file(path);
+	const auto slot_of = [](const std::string &record) {
+		return record.substr(
+			session_graphics_offset, session_graphics_slot_bytes);
+	};
+	require(slot_of(begun).starts_with(
+			"graphics waits of this session, which began at ") &&
+		has(slot_of(begun),
+			"stalls: 0, service calls of 1 s or longer: 0\n") &&
+		begun[state_offset - 1] == '\n',
+		"a session starts with an empty graphics slot");
+
+	uml::runtime::write_session_graphics_slot(std::string(100, 'x'));
+	uml::runtime::write_session_graphics_slot(
+		std::string(session_graphics_slot_bytes + 1, 'x'));
+	require(read_file(path) == begun, "a wrong-sized slot was written");
+	std::string slot(session_graphics_slot_bytes, 'g');
+	slot.back() = '\n';
+	uml::runtime::write_session_graphics_slot(slot);
+	const std::string changed = read_file(path);
+	require(changed.size() == begun.size() && slot_of(changed) == slot &&
+		changed.substr(0, session_graphics_offset) ==
+			begun.substr(0, session_graphics_offset) &&
+		changed.substr(state_offset) == begun.substr(state_offset),
+		"the graphics slot touched another part");
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
+	const std::string ended = read_file(path);
+	uml::runtime::write_session_graphics_slot(
+		std::string(session_graphics_slot_bytes, 'y'));
+	require(read_file(path) == ended, "a slot was written after the end");
 	uml::runtime::reset_session_record();
 	unlink(path.c_str());
 }
@@ -2544,9 +2640,9 @@ void test_camera_slot()
 	using uml::runtime::session_camera_slot_bytes;
 	static_assert(session_camera_offset == 13056 &&
 			session_camera_slot_bytes == 1024 &&
-			state_offset == session_camera_offset +
-				session_camera_slot_bytes,
-		"the camera slot sits between the storage slot and the state");
+			uml::runtime::session_graphics_offset ==
+				session_camera_offset + session_camera_slot_bytes,
+		"the camera slot sits between the storage and the graphics slot");
 	const auto slot_of = [](const std::string &record) {
 		return record.substr(session_camera_offset,
 			session_camera_slot_bytes);
@@ -3111,6 +3207,7 @@ int main(int argc, char **argv)
 		test_storage_slot();
 		test_camera_slot();
 		test_camera_presentation();
+		test_graphics_slot();
 		test_front_device_facts();
 		/* The registration passes the golden files; a run without them
 		 * fails rather than skipping the check. */
@@ -3120,6 +3217,7 @@ int main(int argc, char **argv)
 		the_camera_slot_matches_the_golden_file(argv[3]);
 		test_memory_terms();
 		test_run_figures_in_a_row();
+		test_jit_link_line();
 		test_older_rows_sum_their_window();
 		test_rows_never_overflow_the_slot();
 		test_kernel_crash();

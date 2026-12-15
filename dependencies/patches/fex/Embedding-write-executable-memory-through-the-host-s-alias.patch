@@ -1,0 +1,633 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 07:10:15 +0900
+Subject: [PATCH] Embedding: write executable memory through the host's alias
+
+A host that blesses one executable region once and keeps it read-execute
+for the life of the process cannot let FEXCore write there: every store
+to executable memory would fault. The executable-memory hooks gain the
+host's writable alias of memory it served, and every write FEXCore makes
+to executable memory goes through it, while every address FEXCore
+records, branches to, links to, frees or flushes stays the executable
+one. Where the write window makes the memory writable the alias is the
+address itself, and nothing changes.
+
+The dispatcher is emitted through the alias of its memory and records
+each entry point as an address of the executable memory; a compile
+copies its code through the alias, and the delinkers and
+ExitFunctionLink patch call sites, jump thunks and link records through
+it. Instruction-cache maintenance goes through a hook of the host too,
+so that the host's own memory owner is the one place that publishes
+instructions.
+Without a hook, an Apple build flushes with sys_icache_invalidate,
+since the iOS SDK exports no __clear_cache that the compiler's builtin
+could call.
+
+ExitFunctionLink also cleaned the data cache line named by the value of
+the record's HostCode field, not by its address.
+
+A dispatcher whose memory could not be allocated stops the process: FEXCore's
+assertions are compiled out of a release build.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ CodeEmitter/CodeEmitter/Buffer.h              | 18 ++++
+ .../Interface/Core/Dispatcher/Dispatcher.cpp  | 95 ++++++++++---------
+ .../Interface/Core/Dispatcher/Dispatcher.h    | 11 +++
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 22 +++--
+ FEXCore/Source/Utils/Allocator.cpp            |  5 +-
+ FEXCore/Source/Utils/ArchHelpers/Arm64.cpp    |  8 ++
+ .../include/FEXCore/Utils/AllocatorHooks.h    | 22 +++++
+ 7 files changed, 127 insertions(+), 54 deletions(-)
+
+diff --git a/CodeEmitter/CodeEmitter/Buffer.h b/CodeEmitter/CodeEmitter/Buffer.h
+index 6688c9efdb1b0a2bce0a4000bedd3cceb720263e..909331c34b52d5cd4c59b93aadf3c04b51afd2f1 100644
+--- a/CodeEmitter/CodeEmitter/Buffer.h
++++ b/CodeEmitter/CodeEmitter/Buffer.h
+@@ -4,8 +4,17 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <type_traits>
++#ifdef __APPLE__
++#include <libkern/OSCacheControl.h>
++#endif
+ 
+ namespace ARMEmitter {
++// Where an embedding host makes written instructions visible to instruction
++// fetch, when the compiler's own cache maintenance is not the host's to
++// choose. Null uses the compiler's.
++using InstructionCacheHook = void (*)(void* Begin, std::size_t Length);
++inline InstructionCacheHook InstructionCacheInvalidator {};
++
+ class Buffer {
+ public:
+   Buffer() {
+@@ -82,7 +91,16 @@ public:
+   }
+ 
+   static void ClearICache(void* Begin, std::size_t Length) {
++    if (InstructionCacheInvalidator) {
++      InstructionCacheInvalidator(Begin, Length);
++      return;
++    }
++#ifdef __APPLE__
++    // The iOS SDK exports no __clear_cache; this is what it does on Darwin.
++    sys_icache_invalidate(Begin, Length);
++#else
+     __builtin___clear_cache(static_cast<char*>(Begin), static_cast<char*>(Begin) + Length);
++#endif
+   }
+ 
+   size_t GetCursorOffset() const {
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 024dc3f9a991e0c859becde2f9b5098a5eb9012b..e63fd6e335f7a95af78af663f841f02218cc8f5f 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -37,18 +37,25 @@ static void SleepThread(FEXCore::Context::ContextImpl* CTX, FEXCore::Core::CpuSt
+ constexpr size_t MAX_DISPATCHER_CODE_SIZE = FEXCore::Utils::FEX_PAGE_SIZE * 8;
+ 
+ Dispatcher::Dispatcher(FEXCore::Context::ContextImpl* ctx)
+-  : Arm64Emitter(ctx, FEXCore::Allocator::VirtualAlloc(MAX_DISPATCHER_CODE_SIZE, true), MAX_DISPATCHER_CODE_SIZE)
+-  , CTX {ctx} {
++  : Dispatcher(ctx, static_cast<uint8_t*>(FEXCore::Allocator::VirtualAlloc(MAX_DISPATCHER_CODE_SIZE, true))) {}
++
++Dispatcher::Dispatcher(FEXCore::Context::ContextImpl* ctx, uint8_t* Executable)
++  : Arm64Emitter(ctx, FEXCore::Allocator::WritableAlias(Executable), MAX_DISPATCHER_CODE_SIZE)
++  , CTX {ctx}
++  , ExecutableBase {Executable} {
++  if (!Executable) {
++    // Always checked: a host whose executable memory is a fixed budget can run out of it.
++    ERROR_AND_DIE_FMT("Couldn't allocate the dispatcher");
++  }
+   FEXCore::Allocator::ScopedExecutableWrite WriteScope;
+   EmitDispatcher();
+ 
+-  FEXCore::Allocator::VirtualName("FEXMem_Misc", reinterpret_cast<void*>(GetBufferBase()), MAX_DISPATCHER_CODE_SIZE);
++  FEXCore::Allocator::VirtualName("FEXMem_Misc", reinterpret_cast<void*>(ExecutableBase), MAX_DISPATCHER_CODE_SIZE);
+ }
+ 
+ Dispatcher::~Dispatcher() {
+-  auto BufferSize = GetBufferSize();
+-  if (BufferSize) {
+-    FEXCore::Allocator::VirtualFreeExecutable(GetBufferBase(), BufferSize);
++  if (ExecutableBase) {
++    FEXCore::Allocator::VirtualFreeExecutable(ExecutableBase, MAX_DISPATCHER_CODE_SIZE);
+   }
+ }
+ 
+@@ -59,7 +66,7 @@ void Dispatcher::EmitDispatcher() {
+   const auto DisasmBegin = GetCursorAddress<const vixl::aarch64::Instruction*>();
+ #endif
+ 
+-  DispatchPtr = GetCursorAddress<AsmDispatch>();
++  DispatchPtr = GetExecutableCursorAddress<AsmDispatch>();
+ 
+   // while (true) {
+   //    Ptr = FindBlock(RIP)
+@@ -88,7 +95,7 @@ void Dispatcher::EmitDispatcher() {
+   str(ARMEmitter::XReg::x0, STATE_PTR(CpuStateFrame, ReturningStackLocation));
+ 
+   ARMEmitter::ForwardLabel CompileSingleStep;
+-  AbsoluteLoopTopAddressFillSRA = GetCursorAddress<uint64_t>();
++  AbsoluteLoopTopAddressFillSRA = GetExecutableCursorAddress<uint64_t>();
+ 
+   FillStaticRegs();
+   ldr(RipReg, STATE_PTR(CpuStateFrame, State.rip));
+@@ -99,7 +106,7 @@ void Dispatcher::EmitDispatcher() {
+ #ifdef ARCHITECTURE_arm64ec
+   (void)b(&LoopTop);
+ 
+-  AbsoluteLoopTopAddressEnterECFillSRA = GetCursorAddress<uint64_t>();
++  AbsoluteLoopTopAddressEnterECFillSRA = GetExecutableCursorAddress<uint64_t>();
+   ldr(STATE, EC_ENTRY_CPUAREA_REG, CPU_AREA_EMULATOR_DATA_OFFSET);
+   FillStaticRegs();
+ 
+@@ -110,7 +117,7 @@ void Dispatcher::EmitDispatcher() {
+   // Enter JIT
+   (void)b(&LoopTop);
+ 
+-  AbsoluteLoopTopAddressEnterEC = GetCursorAddress<uint64_t>();
++  AbsoluteLoopTopAddressEnterEC = GetExecutableCursorAddress<uint64_t>();
+   // Load ThreadState and write the target PC there
+   ldr(STATE, EC_ENTRY_CPUAREA_REG, CPU_AREA_EMULATOR_DATA_OFFSET);
+   str(EC_CALL_CHECKER_PC_REG, STATE_PTR(CpuStateFrame, State.rip));
+@@ -142,7 +149,7 @@ void Dispatcher::EmitDispatcher() {
+   Align16B();
+ 
+   (void)Bind(&LoopTop);
+-  AbsoluteLoopTopAddress = GetCursorAddress<uint64_t>();
++  AbsoluteLoopTopAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   // Load in our RIP
+   ldr(RipReg, STATE_PTR(CpuStateFrame, State.rip));
+@@ -238,10 +245,10 @@ void Dispatcher::EmitDispatcher() {
+   }
+ 
+   {
+-    ThreadStopHandlerAddressSpillSRA = GetCursorAddress<uint64_t>();
++    ThreadStopHandlerAddressSpillSRA = GetExecutableCursorAddress<uint64_t>();
+     SpillStaticRegs(TMP1);
+ 
+-    ThreadStopHandlerAddress = GetCursorAddress<uint64_t>();
++    ThreadStopHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+     PopCalleeSavedRegisters();
+ 
+@@ -290,7 +297,7 @@ void Dispatcher::EmitDispatcher() {
+   };
+ 
+   {
+-    ExitFunctionLinkerAddress = GetCursorAddress<uint64_t>();
++    ExitFunctionLinkerAddress = GetExecutableCursorAddress<uint64_t>();
+     EmitSignalGuardedRegion([&]() {
+       SpillStaticRegs(TMP1);
+ 
+@@ -383,7 +390,7 @@ void Dispatcher::EmitDispatcher() {
+   }
+ 
+   {
+-    SignalHandlerReturnAddress = GetCursorAddress<uint64_t>();
++    SignalHandlerReturnAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+     // Now to get back to our old location we need to do a fault dance
+     // We can't use SIGTRAP here since gdb catches it and never gives it to the application!
+@@ -391,7 +398,7 @@ void Dispatcher::EmitDispatcher() {
+   }
+ 
+   {
+-    SignalHandlerReturnAddressRT = GetCursorAddress<uint64_t>();
++    SignalHandlerReturnAddressRT = GetExecutableCursorAddress<uint64_t>();
+ 
+     // Now to get back to our old location we need to do a fault dance
+     // We can't use SIGTRAP here since gdb catches it and never gives it to the application!
+@@ -401,7 +408,7 @@ void Dispatcher::EmitDispatcher() {
+   {
+     // Guest SIGILL handler
+     // Needs to be distinct from the SignalHandlerReturnAddress
+-    GuestSignal_SIGILL = GetCursorAddress<uint64_t>();
++    GuestSignal_SIGILL = GetExecutableCursorAddress<uint64_t>();
+ 
+     SpillStaticRegs(TMP1);
+ 
+@@ -411,7 +418,7 @@ void Dispatcher::EmitDispatcher() {
+   {
+     // Guest SIGTRAP handler
+     // Needs to be distinct from the SignalHandlerReturnAddress
+-    GuestSignal_SIGTRAP = GetCursorAddress<uint64_t>();
++    GuestSignal_SIGTRAP = GetExecutableCursorAddress<uint64_t>();
+ 
+     SpillStaticRegs(TMP1);
+ 
+@@ -421,7 +428,7 @@ void Dispatcher::EmitDispatcher() {
+   {
+     // Guest Overflow handler
+     // Needs to be distinct from the SignalHandlerReturnAddress
+-    GuestSignal_SIGSEGV = GetCursorAddress<uint64_t>();
++    GuestSignal_SIGSEGV = GetExecutableCursorAddress<uint64_t>();
+ 
+     SpillStaticRegs(TMP1);
+ 
+@@ -444,14 +451,14 @@ void Dispatcher::EmitDispatcher() {
+     // Embedder exits. Break ops (guest exceptions, SYSCALL and INT 0x80)
+     // arrive through the GuestSignal pointers with SynchronousFaultData and
+     // RIP stored; budget, fault and unsupported exits set their own reason.
+-    EmbedderBreakAddress = GetCursorAddress<uint64_t>();
++    EmbedderBreakAddress = GetExecutableCursorAddress<uint64_t>();
+     LoadConstant(ARMEmitter::Size::i32Bit, TMP1, FEXCore::Core::EMBEDDER_EXIT_BREAK);
+     str(TMP1.W(), STATE_PTR(CpuStateFrame, Embedder.ExitReason));
+ 
+-    EmbedderExitAddress = GetCursorAddress<uint64_t>();
++    EmbedderExitAddress = GetExecutableCursorAddress<uint64_t>();
+     SpillStaticRegs(TMP1);
+ 
+-    EmbedderExitNoSpillAddress = GetCursorAddress<uint64_t>();
++    EmbedderExitNoSpillAddress = GetExecutableCursorAddress<uint64_t>();
+     ldr(ARMEmitter::XReg::x0, STATE_PTR(CpuStateFrame, ReturningStackLocation));
+     add(ARMEmitter::Size::i64Bit, ARMEmitter::Reg::rsp, ARMEmitter::Reg::r0, 0);
+     PopCalleeSavedRegisters();
+@@ -461,7 +468,7 @@ void Dispatcher::EmitDispatcher() {
+     // Returns to x2 with the host address in x0, or leaves the dispatch with
+     // the state spilled when the helper recorded a fault.
+     ARMEmitter::ForwardLabel l_Fault;
+-    EmbedderTLBMissAddress = GetCursorAddress<uint64_t>();
++    EmbedderTLBMissAddress = GetExecutableCursorAddress<uint64_t>();
+     stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::x2, ARMEmitter::XReg::x30, ARMEmitter::Reg::rsp, -16);
+     // The miss lands inside an op, where the register allocator may hold any
+     // 64-bit value in the PF and AF registers; the state spill keeps only
+@@ -501,7 +508,7 @@ void Dispatcher::EmitDispatcher() {
+     // the helper recorded an exit (#XM, before the instruction wrote
+     // anything). The registers are kept as across a TLB miss.
+     ARMEmitter::ForwardLabel l_FPExit;
+-    EmbedderFPCheckAddress = GetCursorAddress<uint64_t>();
++    EmbedderFPCheckAddress = GetExecutableCursorAddress<uint64_t>();
+     stp<ARMEmitter::IndexType::PRE>(ARMEmitter::XReg::x2, ARMEmitter::XReg::x30, ARMEmitter::Reg::rsp, -16);
+     stp<ARMEmitter::IndexType::PRE>(REG_PF.X(), REG_AF.X(), ARMEmitter::Reg::rsp, -16);
+     stp<ARMEmitter::IndexType::PRE>(VTMP1.Q(), VTMP2.Q(), ARMEmitter::Reg::rsp, -32);
+@@ -532,7 +539,7 @@ void Dispatcher::EmitDispatcher() {
+     // Some games abuse SIGILL/SIGTRAP/SIGSEGV heavily and the fault overhead is visible.
+     // Instead of double faulting, clean up state and jump to the frontend to handle this.
+     // `FEXCore::Core::CpuStateFrame::SynchronousFaultData` needs to be setup at this point.
+-    GuestSignal_SynchronousFault = GetCursorAddress<uint64_t>();
++    GuestSignal_SynchronousFault = GetExecutableCursorAddress<uint64_t>();
+ 
+     SpillStaticRegs(TMP1);
+ 
+@@ -548,10 +555,10 @@ void Dispatcher::EmitDispatcher() {
+   }
+ 
+   {
+-    ThreadPauseHandlerAddressSpillSRA = GetCursorAddress<uint64_t>();
++    ThreadPauseHandlerAddressSpillSRA = GetExecutableCursorAddress<uint64_t>();
+     SpillStaticRegs(TMP1);
+ 
+-    ThreadPauseHandlerAddress = GetCursorAddress<uint64_t>();
++    ThreadPauseHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+     // We are pausing, this means the frontend should be waiting for this thread to idle
+     // We will have faulted and jumped to this location at this point
+ 
+@@ -565,7 +572,7 @@ void Dispatcher::EmitDispatcher() {
+       blr(ARMEmitter::Reg::r2);
+     }
+ 
+-    PauseReturnInstruction = GetCursorAddress<uint64_t>();
++    PauseReturnInstruction = GetExecutableCursorAddress<uint64_t>();
+     // Fault to start running again
+     hlt(0);
+   }
+@@ -586,7 +593,7 @@ void Dispatcher::EmitDispatcher() {
+     // On return to the thunk, the thunk can get whatever its return value is from the thread context depending on ABI handling on its end
+     // When the thunk itself returns, it'll do its regular return logic there
+     // void ReentrantCallback(FEXCore::Core::InternalThreadState *Thread, uint64_t RIP);
+-    CallbackPtr = GetCursorAddress<JITCallback>();
++    CallbackPtr = GetExecutableCursorAddress<JITCallback>();
+ 
+     // We expect the thunk to have previously pushed the registers it was using
+     PushCalleeSavedRegisters();
+@@ -625,7 +632,7 @@ void Dispatcher::EmitDispatcher() {
+   {
+     // All dynamic and static registers are spilled coming in to this handler.
+     // It's also the end of block and RIP might have changed, so we jump directly to the top of the loop.
+-    ThreadDispatchSyscallHandler = GetCursorAddress<uint64_t>();
++    ThreadDispatchSyscallHandler = GetExecutableCursorAddress<uint64_t>();
+ 
+     // Store in the state that we are in a syscall
+     // 16bit LoadConstant to be a single instruction
+@@ -676,7 +683,7 @@ void Dispatcher::EmitDispatcher() {
+   {
+     // All dynamic and static registers are spilled coming in to this handler.
+     // It's also the end of block and RIP might have changed, so we jump directly to the top of the loop.
+-    ThreadDispatchRemoveCodeEntry = GetCursorAddress<uint64_t>();
++    ThreadDispatchRemoveCodeEntry = GetExecutableCursorAddress<uint64_t>();
+ 
+     // Arguments are already in x0, x1. Just jump to the handler.
+     ldr(ARMEmitter::XReg::x2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.ThreadRemoveCodeEntryFromJIT));
+@@ -697,7 +704,7 @@ void Dispatcher::EmitDispatcher() {
+ 
+   if (CTX->Embedded) {
+     auto EmitLongALUOpHandler = [&](auto R, auto Offset) {
+-      auto Address = GetCursorAddress<uint64_t>();
++      auto Address = GetExecutableCursorAddress<uint64_t>();
+ 
+       PushDynamicRegs(TMP4);
+       SpillStaticRegs(TMP4);
+@@ -789,7 +796,7 @@ void Dispatcher::EmitDispatcher() {
+   dc64(PMFCompileSingleStep.GetConvertedPointer());
+ 
+   Start = reinterpret_cast<uint64_t>(DispatchPtr);
+-  End = GetCursorAddress<uint64_t>();
++  End = GetExecutableCursorAddress<uint64_t>();
+   ClearICache(reinterpret_cast<void*>(DispatchPtr), End - reinterpret_cast<uint64_t>(DispatchPtr));
+ 
+   if (CTX->Config.BlockJITNaming()) {
+@@ -1081,7 +1088,7 @@ void Dispatcher::EmitF64ToExtF80() {
+ }
+ 
+ void Dispatcher::EmitF64Sin() {
+-  F64SinHandlerAddress = GetCursorAddress<uint64_t>();
++  F64SinHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto V2 = ARMEmitter::VReg::v2;
+   constexpr auto V3 = ARMEmitter::VReg::v3;
+@@ -1212,7 +1219,7 @@ void Dispatcher::EmitF64Sin() {
+ }
+ 
+ void Dispatcher::EmitF64Cos() {
+-  F64CosHandlerAddress = GetCursorAddress<uint64_t>();
++  F64CosHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -1335,7 +1342,7 @@ void Dispatcher::EmitF64Cos() {
+ }
+ 
+ void Dispatcher::EmitF64Tan() {
+-  F64TanHandlerAddress = GetCursorAddress<uint64_t>();
++  F64TanHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -1480,7 +1487,7 @@ void Dispatcher::EmitF64Tan() {
+ void Dispatcher::EmitF64Scale() {
+   // Computes result = src1 * 2^trunc(src2).
+   // Input: VTMP1 = base (src1), VTMP2 = exponent (src2). Output: VTMP1.
+-  F64ScaleHandlerAddress = GetCursorAddress<uint64_t>();
++  F64ScaleHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   ARMEmitter::ForwardLabel Fallback;
+ 
+@@ -1531,7 +1538,7 @@ void Dispatcher::EmitF64F2XM1() {
+   // then compute 2^x - 1 = 2^n * (2^r - 1) + (2^n - 1).
+   // 2^r - 1 is approximated via a 13-term Horner polynomial in r.
+   // Input in VTMP1.D(), output in VTMP1.D().
+-  F64F2XM1HandlerAddress = GetCursorAddress<uint64_t>();
++  F64F2XM1HandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -1655,7 +1662,7 @@ void Dispatcher::EmitF64F2XM1() {
+ // Algorithm: 20-term Horner polynomial from ARM optimized-routines atan_data.c.
+ // atan(z) = z + z^3 * P(z^2), with range reduction to [0,1] and quadrant adjustment.
+ void Dispatcher::EmitF64Atan() {
+-  F64AtanHandlerAddress = GetCursorAddress<uint64_t>();
++  F64AtanHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -1834,7 +1841,7 @@ void Dispatcher::EmitF64Atan() {
+ // Input: VTMP1 = x, VTMP2 = y. Output: VTMP1 = y * log2(x).
+ // Constants in `C` are shared with EmitF64FYL2XP1 and emitted by EmitF64Log2Constants.
+ void Dispatcher::EmitF64FYL2X(F64Log2Constants& C) {
+-  F64FYL2XHandlerAddress = GetCursorAddress<uint64_t>();
++  F64FYL2XHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -1935,7 +1942,7 @@ void Dispatcher::EmitF64FYL2X(F64Log2Constants& C) {
+ // Loses 1-2 ulps of precision near x=0 (FYL2XP1's original purpose) but
+ // matches main's lowering and avoids the range-check cliff into a fallback.
+ void Dispatcher::EmitF64FYL2XP1(F64Log2Constants& C) {
+-  F64FYL2XP1HandlerAddress = GetCursorAddress<uint64_t>();
++  F64FYL2XP1HandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Accum = ARMEmitter::VReg::v2;
+ 
+@@ -2193,7 +2200,7 @@ void Dispatcher::EmitF64Log2Constants(F64Log2Constants& C) {
+ void Dispatcher::EmitF64FPREM() {
+   // JIT-inlined double-precision FPREM (C-library style truncated remainder).
+   // Input: VTMP1 = dividend (src1), VTMP2 = divisor (src2). Output: VTMP1.
+-  F64FPREMHandlerAddress = GetCursorAddress<uint64_t>();
++  F64FPREMHandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Scratch = ARMEmitter::VReg::v2;
+   ARMEmitter::ForwardLabel ReturnX;
+@@ -2319,7 +2326,7 @@ void Dispatcher::EmitF64FPREM() {
+ void Dispatcher::EmitF64FPREM1() {
+   // JIT-inlined double-precision FPREM1 (IEEE round-to-nearest remainder).
+   // Input: VTMP1 = dividend (src1), VTMP2 = divisor (src2). Output: VTMP1.
+-  F64FPREM1HandlerAddress = GetCursorAddress<uint64_t>();
++  F64FPREM1HandlerAddress = GetExecutableCursorAddress<uint64_t>();
+ 
+   constexpr auto Scratch = ARMEmitter::VReg::v2;
+   ARMEmitter::ForwardLabel ReturnX;
+@@ -2407,7 +2414,7 @@ void Dispatcher::EmitF64FPREM1() {
+ }
+ 
+ uint64_t Dispatcher::GenerateABICall(FallbackABI ABI) {
+-  auto Address = GetCursorAddress<uint64_t>();
++  auto Address = GetExecutableCursorAddress<uint64_t>();
+   constexpr static auto FallbackPointerReg = TMP4;
+   constexpr static auto ABI1 = ARMEmitter::XReg::x0;
+   constexpr static auto ABI2 = ARMEmitter::XReg::x1;
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index afa665138c0f1fe47ccf7d0d3375414f01f1d93f..25224be693dd5a069383a3def7c33ffab30443f9 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -68,6 +68,15 @@ public:
+ protected:
+   FEXCore::Context::ContextImpl* CTX;
+ 
++  // The executable memory the dispatcher is emitted into. The emitter itself writes the host's writable alias
++  // of it; every address the dispatcher records, flushes and branches to is an address of this memory.
++  uint8_t* ExecutableBase {};
++
++  template<typename T>
++  T GetExecutableCursorAddress() const {
++    return reinterpret_cast<T>(ExecutableBase + GetCursorOffset());
++  }
++
+   using AsmDispatch = void (*)(FEXCore::Core::CpuStateFrame* Frame, bool SingleInst);
+   using JITCallback = void (*)(FEXCore::Core::CpuStateFrame* Frame, uint64_t RIP);
+ 
+@@ -121,6 +130,8 @@ private:
+   uint64_t F64FPREMHandlerAddress {};
+   uint64_t F64FPREM1HandlerAddress {};
+ 
++  Dispatcher(FEXCore::Context::ContextImpl* ctx, uint8_t* Executable);
++
+   void EmitDispatcher();
+   uint64_t GenerateABICall(FallbackABI ABI);
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 9ca50124911a9f3b8bc83e8682d48818476a35d0..b4de1fb9bc30ec54e0d52687d3699e27db02bbb1 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -575,7 +575,8 @@ static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record,
+     BranchEmit.b(BranchOffset);
+   }
+ 
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++  // Written through the host's alias of the code, made visible where the code executes.
++  std::atomic_ref<uint32_t>(*FEXCore::Allocator::WritableAlias(reinterpret_cast<uint32_t*>(CallerAddress))).store(BranchInst, std::memory_order::relaxed);
+   ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
+ }
+ 
+@@ -587,7 +588,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+   // Restore branch +2 instructions to jump to the linker block
+   BranchEmit.b(0x2);
+ 
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(BranchInst, std::memory_order::relaxed);
++  std::atomic_ref<uint32_t>(*FEXCore::Allocator::WritableAlias(reinterpret_cast<uint32_t*>(JumpThunkStartAddress))).store(BranchInst, std::memory_order::relaxed);
+   ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
+ 
+   // No need to reset HostCode here as the exit linker pointer is stored separately, and if the block is relinked it will be updated.
+@@ -656,20 +657,23 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+         GuestRip, Record, [](FEXCore::Context::ExitFunctionLinkData* Record) { DirectBlockDelinker(Record, false); }, lk);
+     }
+ 
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
++    std::atomic_ref<uint32_t>(*FEXCore::Allocator::WritableAlias(reinterpret_cast<uint32_t*>(CallerAddress))).store(BranchInst, std::memory_order::relaxed);
+     ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
+   } else {
+     // This case is common between calls and jumps as the thunk callsite can be left untouched.
+-    std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::seq_cst);
++    // The record is packed, so its field's address is formed from the record's.
++    auto* const HostCodeLocation =
++      reinterpret_cast<uint64_t*>(reinterpret_cast<uintptr_t>(Record) + offsetof(FEXCore::Context::ExitFunctionLinkData, HostCode));
++    std::atomic_ref<uint64_t>(*FEXCore::Allocator::WritableAlias(HostCodeLocation)).store(HostCode, std::memory_order::seq_cst);
+ #ifdef ARCHITECTURE_arm64
+     // Make memory write visible to other threads reading the same location
+-    asm volatile("dc cvau, %0; dsb ish" : : "r"(Record->HostCode) :);
++    asm volatile("dc cvau, %0; dsb ish" : : "r"(HostCodeLocation) :);
+ #endif
+ 
+     uint32_t LdrInst = 0;
+     ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
+     LdrEmit.ldr(TMP1, reinterpret_cast<uint64_t>(&Record->HostCode) - JumpThunkStartAddress);
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(LdrInst, std::memory_order::relaxed);
++    std::atomic_ref<uint32_t>(*FEXCore::Allocator::WritableAlias(reinterpret_cast<uint32_t*>(JumpThunkStartAddress))).store(LdrInst, std::memory_order::relaxed);
+     ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
+ 
+     Thread->LookupCache->AddBlockLink(GuestRip, Record, IndirectBlockDelinker, lk);
+@@ -1279,8 +1283,8 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     CodeBegin += Delta;
+     CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();
+ 
+-    // Copy over CodeBuffer contents
+-    memcpy(AllocatedInfo.BufferAllocationOffset, TempCodeBuffer, CodeData.Size);
++    // Copy over CodeBuffer contents, through the host's alias of the code
++    memcpy(FEXCore::Allocator::WritableAlias(AllocatedInfo.BufferAllocationOffset), TempCodeBuffer, CodeData.Size);
+   }
+ 
+   TempCodeBufferAllocator.DelayedDisownBuffer();
+@@ -1326,7 +1330,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+ 
+   FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
+   uint8_t* Dest = AllocatedInfo.BufferAllocationOffset;
+-  memcpy(Dest, HostBytes.data(), HostBytes.size());
++  memcpy(FEXCore::Allocator::WritableAlias(Dest), HostBytes.data(), HostBytes.size());
+   ClearICache(Dest, HostBytes.size());
+ 
+   CPUBackend::CompiledCode Result;
+diff --git a/FEXCore/Source/Utils/Allocator.cpp b/FEXCore/Source/Utils/Allocator.cpp
+index 293924dfa63a2bc537a92790379b019a6c5f4d0e..dccd74b97efcc5a93de9f1af3fb0f24bde543367 100644
+--- a/FEXCore/Source/Utils/Allocator.cpp
++++ b/FEXCore/Source/Utils/Allocator.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #include "Utils/Allocator/HostAllocator.h"
+ #include "Utils/Allocator.h"
++#include <CodeEmitter/Buffer.h>
+ #include <FEXCore/Utils/Allocator.h>
+ #include <FEXCore/Utils/CompilerDefs.h>
+ #include <FEXCore/Utils/LogManager.h>
+@@ -45,10 +46,12 @@ namespace {
+ } // namespace
+ 
+ void SetExecutableMemoryHooks(const ExecutableMemoryHooks& Hooks) {
+-  if (!Hooks.Allocate || !Hooks.Free || !Hooks.SetWritable) {
++  if (!Hooks.Allocate || !Hooks.Free || !Hooks.SetWritable || !Hooks.WritableAlias || !Hooks.InvalidateInstructionCache) {
+     ERROR_AND_DIE_FMT("Executable-memory hooks must set every member");
+   }
+   ExecutableHooks = Hooks;
++  // Every flush of written code goes through the host, which owns the cache maintenance of its executable memory.
++  ARMEmitter::InstructionCacheInvalidator = Hooks.InvalidateInstructionCache;
+ }
+ 
+ const ExecutableMemoryHooks& GetExecutableMemoryHooks() {
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 01e5bb22e93c0e6fcb4de625d02f0e536f887411..58b015230c0a66cc9d3382f681fd67563f2c6362 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -12,6 +12,9 @@
+ 
+ #include <atomic>
+ #include <cstdint>
++#ifdef __APPLE__
++#include <libkern/OSCacheControl.h>
++#endif
+ 
+ namespace FEXCore::ArchHelpers::Arm64 {
+ constexpr uint32_t CASPAL_MASK = 0xBF'E0'FC'00;
+@@ -120,7 +123,12 @@ static constexpr uint32_t GetRmReg(uint32_t Instr) {
+ }
+ 
+ static void ClearICache(void* Begin, std::size_t Length) {
++#ifdef __APPLE__
++  // The iOS SDK exports no __clear_cache; this is what it does on Darwin.
++  sys_icache_invalidate(Begin, Length);
++#else
+   __builtin___clear_cache(static_cast<char*>(Begin), static_cast<char*>(Begin) + Length);
++#endif
+ }
+ 
+ static __uint128_t LoadAcquire128(uint64_t Addr) {
+diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+index d527361579ea0c55124049b7b7f3fdde0246f728..b20209542abc8ff019829ffc04fe24e0ab3038b5 100644
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -144,6 +144,16 @@ struct ExecutableMemoryHooks {
+   /* Opens (true) or closes (false) the calling thread's write window on every
+    * executable allocation. Calls do not nest; FEXCore counts them. */
+   void (*SetWritable)(bool Writable);
++  /* The address to write the bytes of the executable memory at Executable
++   * through, for memory Allocate served: Executable itself where the write
++   * window makes it writable, and another mapping of the same bytes where the
++   * host keeps executable memory read-only for good. FEXCore writes executable
++   * memory only through it. Every address it records, links to, branches to or
++   * flushes is the executable one, and so is every address it frees. */
++  void* (*WritableAlias)(void* Executable);
++  /* Makes the instructions written in [Code, Code + Size) visible to
++   * instruction fetch. Code is an executable address, never an alias. */
++  void (*InvalidateInstructionCache)(void* Code, size_t Size);
+ };
+ /* Every member must be set. */
+ FEX_DEFAULT_VISIBILITY void SetExecutableMemoryHooks(const ExecutableMemoryHooks& Hooks);
+@@ -170,6 +180,18 @@ public:
+   ScopedExecutableWrite& operator=(const ScopedExecutableWrite&) = delete;
+ };
+ 
++/* The address to write the executable memory at Executable through, inside a
++ * ScopedExecutableWrite. Executable stays the address that is recorded,
++ * branched to and flushed. */
++template<typename T>
++inline T* WritableAlias(T* Executable) {
++#ifdef __APPLE__
++  return static_cast<T*>(GetExecutableMemoryHooks().WritableAlias(Executable));
++#else
++  return Executable;
++#endif
++}
++
+ inline void* VirtualAlloc(size_t Size, bool Execute = false, bool Commit = true) {
+ #ifdef __APPLE__
+   if (Execute) {

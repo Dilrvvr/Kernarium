@@ -36,10 +36,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 app/src/main/java/org/lineageos/aperture/utils/LensZoomRatioUtils.kt
 
 diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
-index 9d51ad19e01fbed191f84a0a101b5480d0a52e65..a1f5caa90d4d66ca80f4fa28910d7a3d60e3a95f 100644
+index 5d3c6fad07512f827fd9c99db56c473cc09ff9d2..956905b3ae250ce1523fd5527a5fc38b0a2601c7 100644
 --- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
 +++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
-@@ -1091,11 +1091,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+@@ -1105,11 +1105,15 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
          launch {
              viewModel.zoomState.collectLatest { zoomState ->
                  zoomState?.takeIf { it.minZoomRatio != it.maxZoomRatio }?.let {

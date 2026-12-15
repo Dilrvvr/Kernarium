@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Andarium/scripts/check-release-archive.py holds a Release archive to what any archive needs.
+"""Andarium/scripts/check-release-archive.py holds a Release or AltStore archive to what any archive needs.
 
 Each case builds a fixture application bundle, changes one thing and runs the
-script on it. The Release archive's build phase runs the script; Debug builds,
-the Preview and an ordinary Release build do not, so a fixture with the example
+script on it. The Release and AltStore archives' build phase runs the script;
+Debug builds, the Preview and an ordinary Release build do not, so a fixture with the example
 handle stays usable everywhere else. The rows for the executable and the
 frameworks link small libraries with the iPhone SDK's compiler: what the build
 host leaves in them (a linker debug map, a home, volume or temporary path), a
@@ -46,8 +46,13 @@ USAGE_TEXT = "Fixture text of the Bluetooth prompt."
 
 def run(app: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-B", str(SCRIPT), str(app)], check=False, stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=120)
+        [sys.executable, "-B", str(SCRIPT), str(app)],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
 
 
 class Fixtures(unittest.TestCase):
@@ -66,9 +71,15 @@ class Fixtures(unittest.TestCase):
         app = self.root / f"fixture-{self.count}" / "Andarium.app"
         app.mkdir(parents=True)
         (app / "Andarium").write_bytes(code)
-        keys = {"CFBundleIdentifier": "org.example.Fixture", "CFBundleExecutable": "Andarium", USAGE_KEY: USAGE_TEXT,
-                **info}
-        (app / "Info.plist").write_bytes(plistlib.dumps({k: v for k, v in keys.items() if v is not None}))
+        keys = {
+            "CFBundleIdentifier": "org.example.Fixture",
+            "CFBundleExecutable": "Andarium",
+            USAGE_KEY: USAGE_TEXT,
+            **info,
+        }
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({k: v for k, v in keys.items() if v is not None})
+        )
         return app
 
     def passes(self, app: Path) -> None:
@@ -103,7 +114,17 @@ class FollowXHandle(Fixtures):
                 self.passes(self.app(**{HANDLE_KEY: handle}))
 
     def test_a_malformed_handle_is_refused(self) -> None:
-        for handle in ("abcdefghijklmnop", "with.dot", "with space", "-dash", "x/y", "@name", "héllo", " ", "a\nb"):
+        for handle in (
+            "abcdefghijklmnop",
+            "with.dot",
+            "with space",
+            "-dash",
+            "x/y",
+            "@name",
+            "héllo",
+            " ",
+            "a\nb",
+        ):
             with self.subTest(handle=handle):
                 self.refuses(self.app(**{HANDLE_KEY: handle}), HANDLE_KEY)
 
@@ -132,14 +153,33 @@ class FeedbackReceiver(Fixtures):
         self.passes(self.app(**{FEEDBACK_KEY: ""}))
 
     def test_a_well_formed_receiver_passes(self) -> None:
-        for address in ("maker@mail.fixture", "a.b+c@mail.example.fixture", "a_b%c-d@x-y.mail.fixture", "m@a.bc"):
+        for address in (
+            "maker@mail.fixture",
+            "a.b+c@mail.example.fixture",
+            "a_b%c-d@x-y.mail.fixture",
+            "m@a.bc",
+        ):
             with self.subTest(address=address):
                 self.passes(self.app(**{FEEDBACK_KEY: address}))
 
     def test_an_address_the_mail_cannot_go_to_is_refused(self) -> None:
-        for address in ("maker", "maker@", "@mail.fixture", "a@b", "a@b.", "a b@mail.fixture", "a@b@mail.fixture",
-                        ".a@mail.fixture", "a..b@mail.fixture", "a@-b.fixture", "a@b-.fixture", "a@b.t1",
-                        "<a@mail.fixture>", "a@mail.fixture;", "x" * 65 + "@mail.fixture"):
+        for address in (
+            "maker",
+            "maker@",
+            "@mail.fixture",
+            "a@b",
+            "a@b.",
+            "a b@mail.fixture",
+            "a@b@mail.fixture",
+            ".a@mail.fixture",
+            "a..b@mail.fixture",
+            "a@-b.fixture",
+            "a@b-.fixture",
+            "a@b.t1",
+            "<a@mail.fixture>",
+            "a@mail.fixture;",
+            "x" * 65 + "@mail.fixture",
+        ):
             with self.subTest(address=address):
                 self.refuses(self.app(**{FEEDBACK_KEY: address}), FEEDBACK_KEY)
 
@@ -150,15 +190,29 @@ class FeedbackReceiver(Fixtures):
 
     def test_the_example_receiver_is_refused_in_every_case(self) -> None:
         # What Feedback.local.xcconfig.example names: copied unchanged, it would send the mail to it.
-        for address in ("feedback@example.com", "Feedback@EXAMPLE.COM", "a@mail.example.org", "a@example.net"):
+        for address in (
+            "feedback@example.com",
+            "Feedback@EXAMPLE.COM",
+            "a@mail.example.org",
+            "a@example.net",
+        ):
             with self.subTest(address=address):
                 self.refuses(self.app(**{FEEDBACK_KEY: address}), "example")
 
     def test_a_receiver_at_a_reserved_top_level_domain_is_refused_in_every_case(self) -> None:
         # RFC 2606 and RFC 6761 reserve these: no mailbox is at one, so the receiver is a placeholder.
-        for address in ("maker@mail.test", "maker@mail.invalid", "maker@mail.example", "maker@mail.localhost",
-                        "maker@MAIL.TEST", "maker@Mail.Invalid", "maker@mail.EXAMPLE", "maker@mail.LocalHost",
-                        "a.b+c@mail.example.invalid", "a_b%c-d@x-y.mail.test"):
+        for address in (
+            "maker@mail.test",
+            "maker@mail.invalid",
+            "maker@mail.example",
+            "maker@mail.localhost",
+            "maker@MAIL.TEST",
+            "maker@Mail.Invalid",
+            "maker@mail.EXAMPLE",
+            "maker@mail.LocalHost",
+            "a.b+c@mail.example.invalid",
+            "a_b%c-d@x-y.mail.test",
+        ):
             with self.subTest(address=address):
                 self.refuses(self.app(**{FEEDBACK_KEY: address}), "placeholder")
 
@@ -181,6 +235,12 @@ class UpdateAddress(Fixtures):
         self.passes(self.app())
         self.passes(self.app(UpdateSourceHost=""))
 
+    def test_an_altstore_bundle_has_no_update_key_and_no_url_scheme(self) -> None:
+        # The AltStore configuration reads no source and declares no altstore, sidestore or stikdebug scheme: none of
+        # the keys is in its Info.plist, and the scan holds it to nothing the notice would need.
+        self.passes(self.app(LSApplicationQueriesSchemes=None, AndariumFollowXHandle="a_developer"))
+        self.refuses(self.update(LSApplicationQueriesSchemes=None), "LSApplicationQueriesSchemes")
+
     def test_a_complete_address_passes(self) -> None:
         self.passes(self.update())
         self.passes(self.update(UpdateLinkHosts=""))
@@ -189,15 +249,36 @@ class UpdateAddress(Fixtures):
         self.passes(self.update(LSApplicationQueriesSchemes=["sidestore", "altstore", "other"]))
 
     def test_a_host_the_notice_does_not_read_is_refused(self) -> None:
-        for host in ("Maker.Test", "maker", "a b.test", "-a.test", "a-.test", "a..test", ".test", "maker.test.",
-                     "maker.test:8443", "https://maker.test", "maker.test/x", "user@maker.test", "mäker.test",
-                     "a" * 64 + ".test", "a." * 130 + "test", 7):
+        for host in (
+            "Maker.Test",
+            "maker",
+            "a b.test",
+            "-a.test",
+            "a-.test",
+            "a..test",
+            ".test",
+            "maker.test.",
+            "maker.test:8443",
+            "https://maker.test",
+            "maker.test/x",
+            "user@maker.test",
+            "mäker.test",
+            "a" * 64 + ".test",
+            "a." * 130 + "test",
+            7,
+        ):
             with self.subTest(host=host):
                 self.refuses(self.update(UpdateSourceHost=host), "UpdateSourceHost")
 
     def test_the_example_address_is_refused(self) -> None:
         # What Update.local.xcconfig.example names: copied unchanged, it would ship a read of it.
-        for host in ("example.com", "example.org", "example.net", "www.example.com", "a.b.example.org"):
+        for host in (
+            "example.com",
+            "example.org",
+            "example.net",
+            "www.example.com",
+            "a.b.example.org",
+        ):
             with self.subTest(host=host):
                 self.refuses(self.update(UpdateSourceHost=host), "example")
 
@@ -208,8 +289,17 @@ class UpdateAddress(Fixtures):
         self.refuses(self.update(UpdateSourcePath=None), "UpdateSourcePath")
 
     def test_a_link_host_that_is_no_host_or_is_the_example_is_refused(self) -> None:
-        for hosts in ("*", "*.", "a_b.c", "*.example.com", "example.org", "files.maker.test *.example.net",
-                      "https://maker.test", "maker.test:443", 7):
+        for hosts in (
+            "*",
+            "*.",
+            "a_b.c",
+            "*.example.com",
+            "example.org",
+            "files.maker.test *.example.net",
+            "https://maker.test",
+            "maker.test:443",
+            7,
+        ):
             with self.subTest(hosts=hosts):
                 self.refuses(self.update(UpdateLinkHosts=hosts), "UpdateLinkHosts")
 
@@ -223,10 +313,14 @@ class UpdateAddress(Fixtures):
         # Without the two query schemes the system never says a tool is installed, and the rows never show.
         for schemes in (None, [], ["altstore"], ["sidestore"], ["other"], "altstore sidestore"):
             with self.subTest(schemes=schemes):
-                self.refuses(self.update(LSApplicationQueriesSchemes=schemes), "LSApplicationQueriesSchemes")
+                self.refuses(
+                    self.update(LSApplicationQueriesSchemes=schemes), "LSApplicationQueriesSchemes"
+                )
 
     def test_every_problem_is_named(self) -> None:
-        done = run(self.update(UpdateSourceHost="example.com", UpdateAppIdentifier="org.example.Other"))
+        done = run(
+            self.update(UpdateSourceHost="example.com", UpdateAppIdentifier="org.example.Other")
+        )
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("UpdateSourceHost", done.stderr)
         self.assertIn("UpdateAppIdentifier", done.stderr)
@@ -256,7 +350,12 @@ HARMLESS_PATHS = (
     "};\n"
 )
 # A symbol of the test-support library, as Swift mangles a type of its module.
-TEST_SUPPORT_SYMBOL = "int _s23AndariumCoreTestSupport13GamepadScriptV7controllerSayAA0A10ControllerVGvgZ(void) { return 1; }\n"
+TEST_SUPPORT_SYMBOL = (
+    "int _s23AndariumCoreTestSupport24BluetoothHostFrameReaderVMn(void) { return 1; }\n"
+)
+GUEST_HOST_TEST_SUPPORT_SYMBOL = (
+    "int _s24GuestHostCoreTestSupport13GamepadScriptV5namesSaySSGvgZ(void) { return 1; }\n"
+)
 # The name of the setting that asks a Simulator runtime for the silent audio output, as that runtime
 # keeps it.
 SIMULATOR_SETTING = 'const char *fixture(void) { return "KERNARIUM_AUDIO_OUTPUT"; }\n'
@@ -266,8 +365,16 @@ SDK_ARM64E = ["xcrun", "--sdk", "iphoneos", "clang", "-target", "arm64e-apple-io
 
 
 def tool(command: list[str], cwd: Path | None = None) -> None:
-    done = subprocess.run(command, cwd=cwd, check=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, timeout=120)
+    done = subprocess.run(
+        command,
+        cwd=cwd,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=120,
+    )
     if done.returncode != 0:
         raise AssertionError(f"{' '.join(command[:4])} failed:\n{done.stdout}")
 
@@ -286,15 +393,29 @@ class Libraries(Fixtures):
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(source, encoding="utf-8")
-            tool([*SDK, "-dynamiclib", str(cls.libraries / f"{name}.c"), "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}", *extra, *(LINK_BLUETOOTH if bluetooth else [])])
+            tool(
+                [
+                    *SDK,
+                    "-dynamiclib",
+                    str(cls.libraries / f"{name}.c"),
+                    "-o",
+                    str(output),
+                    f"-Wl,-install_name,@rpath/{output.name}",
+                    *extra,
+                    *(LINK_BLUETOOTH if bluetooth else []),
+                ]
+            )
         return output
 
     @classmethod
     def stub(cls, name: str, install_name: str) -> Path:
         """A library of one function that installs itself as `install_name`."""
-        return cls.build(f"stub-{name}", f"int stub_{name.replace('-', '_')}(void) {{ return 1; }}\n",
-                         f"-Wl,-install_name,{install_name}", bluetooth=False)
+        return cls.build(
+            f"stub-{name}",
+            f"int stub_{name.replace('-', '_')}(void) {{ return 1; }}\n",
+            f"-Wl,-install_name,{install_name}",
+            bluetooth=False,
+        )
 
     @classmethod
     def build_loading(cls, name: str, *stubs: Path, bluetooth: bool = True) -> Path:
@@ -302,13 +423,29 @@ class Libraries(Fixtures):
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(CLEAN, encoding="utf-8")
-            tool([*SDK, "-dynamiclib", str(cls.libraries / f"{name}.c"), *map(str, stubs), "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}", *(LINK_BLUETOOTH if bluetooth else [])])
+            tool(
+                [
+                    *SDK,
+                    "-dynamiclib",
+                    str(cls.libraries / f"{name}.c"),
+                    *map(str, stubs),
+                    "-o",
+                    str(output),
+                    f"-Wl,-install_name,@rpath/{output.name}",
+                    *(LINK_BLUETOOTH if bluetooth else []),
+                ]
+            )
         return output
 
     @classmethod
-    def build_with_debug_map(cls, name: str, directory: str | None = None, work_name: str = "Volumes/NAME",
-                             stubs: tuple[Path, ...] = (), source: str = CLEAN) -> Path:
+    def build_with_debug_map(
+        cls,
+        name: str,
+        directory: str | None = None,
+        work_name: str = "Volumes/NAME",
+        stubs: tuple[Path, ...] = (),
+        source: str = CLEAN,
+    ) -> Path:
         """A library linked from an object compiled with -g: the linker keeps a
         debug map whose N_OSO entry names the object file, which sits in
         `work_name` below the fixtures' directory (by default one that looks
@@ -319,12 +456,33 @@ class Libraries(Fixtures):
             work = cls.libraries / work_name
             work.mkdir(parents=True, exist_ok=True)
             (work / f"{name}.c").write_text(source, encoding="utf-8")
-            tool([*SDK, "-g", *([f"-fdebug-compilation-dir={directory}"] if directory else []),
-                  "-c", f"{name}.c" if directory else str(work / f"{name}.c"), "-o", str(work / f"{name}.o")],
-                 cwd=work)
-            tool([*SDK, "-dynamiclib", str(work / f"{name}.o"), *map(str, stubs), "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}", *LINK_BLUETOOTH])
-            assert f"/{work_name}/".encode() in output.read_bytes(), "the debug map names no object under the directory"
+            tool(
+                [
+                    *SDK,
+                    "-g",
+                    *([f"-fdebug-compilation-dir={directory}"] if directory else []),
+                    "-c",
+                    f"{name}.c" if directory else str(work / f"{name}.c"),
+                    "-o",
+                    str(work / f"{name}.o"),
+                ],
+                cwd=work,
+            )
+            tool(
+                [
+                    *SDK,
+                    "-dynamiclib",
+                    str(work / f"{name}.o"),
+                    *map(str, stubs),
+                    "-o",
+                    str(output),
+                    f"-Wl,-install_name,@rpath/{output.name}",
+                    *LINK_BLUETOOTH,
+                ]
+            )
+            assert f"/{work_name}/".encode() in output.read_bytes(), (
+                "the debug map names no object under the directory"
+            )
         return output
 
     @classmethod
@@ -336,21 +494,32 @@ class Libraries(Fixtures):
             tool(["xcrun", "--sdk", "iphoneos", "strip", "-S", str(stripped)])
         return stripped
 
-    def bundle(self, executable: Path, framework: Path | None = None, usage: object = USAGE_TEXT) -> Path:
+    def bundle(
+        self, executable: Path, framework: Path | None = None, usage: object = USAGE_TEXT
+    ) -> Path:
         """An application whose executable is `executable`, whose Bluetooth usage text is `usage` (None leaves the key
         out) and which embeds `framework` as Runtime."""
         self.count += 1
         app = self.root / f"bundle-{self.count}" / "Andarium.app"
         app.mkdir(parents=True)
         shutil.copyfile(executable, app / "Andarium")
-        info = {"CFBundleIdentifier": "org.example.Fixture", "CFBundleExecutable": "Andarium", USAGE_KEY: usage}
-        (app / "Info.plist").write_bytes(plistlib.dumps({key: value for key, value in info.items() if value is not None}))
+        info = {
+            "CFBundleIdentifier": "org.example.Fixture",
+            "CFBundleExecutable": "Andarium",
+            USAGE_KEY: usage,
+        }
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({key: value for key, value in info.items() if value is not None})
+        )
         if framework is not None:
             runtime = app / "Frameworks" / "Runtime.framework"
             runtime.mkdir(parents=True)
             shutil.copyfile(framework, runtime / "Runtime")
-            (runtime / "Info.plist").write_bytes(plistlib.dumps(
-                {"CFBundleIdentifier": "org.example.Runtime", "CFBundleExecutable": "Runtime"}))
+            (runtime / "Info.plist").write_bytes(
+                plistlib.dumps(
+                    {"CFBundleIdentifier": "org.example.Runtime", "CFBundleExecutable": "Runtime"}
+                )
+            )
         return app
 
 
@@ -372,56 +541,103 @@ class HostTraces(Libraries):
     def test_a_home_directory_path_is_refused(self) -> None:
         homed, clean = self.build("homed", HOME_PATH), self.build("clean", CLEAN)
         self.refuses(self.bundle(homed), "/Users/NAME/work/project/file.c")
-        self.refuses(self.bundle(clean, framework=homed),
-                     "Runtime.framework/Runtime: names a path under a home directory")
+        self.refuses(
+            self.bundle(clean, framework=homed),
+            "Runtime.framework/Runtime: names a path under a home directory",
+        )
 
     def test_a_home_directory_path_that_is_not_utf8_is_refused_without_a_traceback(self) -> None:
-        library = self.build("home-not-utf8", 'const char *fixture(void) { return "/Users/\\377\\376/work/file.c"; }\n')
+        library = self.build(
+            "home-not-utf8",
+            'const char *fixture(void) { return "/Users/\\377\\376/work/file.c"; }\n',
+        )
         self.assertIn(b"/Users/\xff\xfe/work/file.c", library.read_bytes())
-        self.refuses(self.bundle(library), "Andarium: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c")
-        self.refuses(self.bundle(self.build("clean", CLEAN), framework=library),
-                     "Runtime.framework/Runtime: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c")
+        self.refuses(
+            self.bundle(library),
+            "Andarium: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c",
+        )
+        self.refuses(
+            self.bundle(self.build("clean", CLEAN), framework=library),
+            "Runtime.framework/Runtime: names a path under a home directory (1): /Users/\\xff\\xfe/work/file.c",
+        )
 
     def test_a_volume_path_is_refused(self) -> None:
-        volumed, spaced = self.build("volumed", VOLUME_PATH), self.build("spaced", VOLUME_NAME_WITH_SPACE)
+        volumed, spaced = (
+            self.build("volumed", VOLUME_PATH),
+            self.build("spaced", VOLUME_NAME_WITH_SPACE),
+        )
         clean = self.build("clean", CLEAN)
         self.refuses(self.bundle(volumed), "/Volumes/NAME/prefix/share/locale")
-        self.refuses(self.bundle(clean, framework=volumed),
-                     "Runtime.framework/Runtime: names a path on a mounted volume")
+        self.refuses(
+            self.bundle(clean, framework=volumed),
+            "Runtime.framework/Runtime: names a path on a mounted volume",
+        )
         self.refuses(self.bundle(clean, framework=spaced), "/Volumes/NAME 2/prefix/lib")
 
     def test_a_volume_or_home_directory_of_any_name_is_refused(self) -> None:
         # Any character a path component can hold: spaces, parentheses, non-ASCII.
         clean = self.build("clean", CLEAN)
-        for index, (kind, name) in enumerate((
-            ("volume", "Build (CI)"), ("volume", "ビルド"), ("volume", "Build Data"),
-            ("volume", "Build [2] & Co."), ("home", "Jane Doe"), ("home", "名前"), ("home", "o'brien (work)"),
-            # A literal name that merely begins with a bracket, a brace, a
-            # parenthesis or @ is a path: a disk called "[CI] Build SSD" is a
-            # realistic build location. Only a recognizable pattern or
-            # placeholder (below) is no path.
-            ("volume", "[CI] Build SSD"), ("volume", "(Backup) Disk"), ("volume", "{CI} Disk"),
-            ("volume", "@Build Disk"), ("volume", "{CI}"), ("home", "(work) jane"), ("home", "{jane} home"),
-            ("home", "@jane"), ("home", "[ci] runner"), ("home", "<jane> home"), ("home", "$jane"),
-        )):
+        for index, (kind, name) in enumerate(
+            (
+                ("volume", "Build (CI)"),
+                ("volume", "ビルド"),
+                ("volume", "Build Data"),
+                ("volume", "Build [2] & Co."),
+                ("home", "Jane Doe"),
+                ("home", "名前"),
+                ("home", "o'brien (work)"),
+                # A literal name that merely begins with a bracket, a brace, a
+                # parenthesis or @ is a path: a disk called "[CI] Build SSD" is a
+                # realistic build location. Only a recognizable pattern or
+                # placeholder (below) is no path.
+                ("volume", "[CI] Build SSD"),
+                ("volume", "(Backup) Disk"),
+                ("volume", "{CI} Disk"),
+                ("volume", "@Build Disk"),
+                ("volume", "{CI}"),
+                ("home", "(work) jane"),
+                ("home", "{jane} home"),
+                ("home", "@jane"),
+                ("home", "[ci] runner"),
+                ("home", "<jane> home"),
+                ("home", "$jane"),
+            )
+        ):
             root = "Volumes" if kind == "volume" else "Users"
-            named = self.build(f"named{index}", f'const char *fixture(void) {{ return "/{root}/{name}/prefix/lib"; }}\n')
+            named = self.build(
+                f"named{index}",
+                f'const char *fixture(void) {{ return "/{root}/{name}/prefix/lib"; }}\n',
+            )
             label = "a mounted volume" if kind == "volume" else "a home directory"
             with self.subTest(kind=kind, name=name):
-                self.refuses(self.bundle(named), f"names a path on {label}" if kind == "volume" else f"names a path under {label}")
-                self.refuses(self.bundle(clean, framework=named), "Runtime.framework/Runtime: names a path")
+                self.refuses(
+                    self.bundle(named),
+                    f"names a path on {label}"
+                    if kind == "volume"
+                    else f"names a path under {label}",
+                )
+                self.refuses(
+                    self.bundle(clean, framework=named), "Runtime.framework/Runtime: names a path"
+                )
 
     def test_a_compiled_source_path_on_a_bracketed_volume_is_refused(self) -> None:
         # A framework's compiled __FILE__ string on a disk called "[CI] Build SSD".
-        source = self.build("bracketed", 'const char *fixture(void) { return "/Volumes/[CI] Build SSD/checkout/source.c"; }\n')
+        source = self.build(
+            "bracketed",
+            'const char *fixture(void) { return "/Volumes/[CI] Build SSD/checkout/source.c"; }\n',
+        )
         clean = self.build("clean", CLEAN)
-        self.refuses(self.bundle(clean, framework=source),
-                     "Runtime.framework/Runtime: names a path on a mounted volume (1): /Volumes/[CI] Build SSD/checkout/source.c")
+        self.refuses(
+            self.bundle(clean, framework=source),
+            "Runtime.framework/Runtime: names a path on a mounted volume (1): /Volumes/[CI] Build SSD/checkout/source.c",
+        )
 
     def test_a_temporary_directory_path_is_refused(self) -> None:
         temporary, clean = self.build("temporary", TEMPORARY_PATH), self.build("clean", CLEAN)
         self.refuses(self.bundle(temporary), "names a path in a temporary build directory")
-        self.refuses(self.bundle(clean, framework=temporary), "/var/folders/NAME/T/source-build.abc123/stage")
+        self.refuses(
+            self.bundle(clean, framework=temporary), "/var/folders/NAME/T/source-build.abc123/stage"
+        )
 
     def test_strings_that_are_no_path_of_a_build_pass(self) -> None:
         harmless = self.build("harmless", HARMLESS_PATHS)
@@ -432,15 +648,20 @@ class HostTraces(Libraries):
         # only an embedded framework's map is the check's concern.
         mapped, clean = self.build_with_debug_map("mapped"), self.build("clean", CLEAN)
         self.passes(self.bundle(mapped))
-        self.refuses(self.bundle(clean, framework=mapped),
-                     "Runtime.framework/Runtime: carries the linker's debug map")
+        self.refuses(
+            self.bundle(clean, framework=mapped),
+            "Runtime.framework/Runtime: carries the linker's debug map",
+        )
         # The map is reported once, as the map: its object paths are no path of
         # the code.
         done = run(self.bundle(clean, framework=mapped))
         self.assertNotIn("mounted volume", done.stderr)
 
     def test_the_source_directory_of_a_debug_map_is_not_reported_as_a_path(self) -> None:
-        mapped_home, clean = self.build_with_debug_map("mapped-home", "/Users/NAME/src"), self.build("clean", CLEAN)
+        mapped_home, clean = (
+            self.build_with_debug_map("mapped-home", "/Users/NAME/src"),
+            self.build("clean", CLEAN),
+        )
         self.passes(self.bundle(mapped_home))
         app = self.bundle(clean, framework=mapped_home)
         self.refuses(app, "Runtime.framework/Runtime: carries the linker's debug map")
@@ -479,7 +700,9 @@ class TestBundles(Libraries):
                 member = app / relative
                 if is_directory:
                     member.mkdir(parents=True)
-                    (member / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.Test"}))
+                    (member / "Info.plist").write_bytes(
+                        plistlib.dumps({"CFBundleIdentifier": "org.example.Test"})
+                    )
                 else:
                     shutil.copyfile(clean, member)
                 self.refuses(app, f"{relative}: a test bundle or test framework")
@@ -515,7 +738,10 @@ class LoadedTestLibraries(Libraries):
             self.assertIn(install_name.encode(), loading.read_bytes())
             with self.subTest(install_name):
                 self.refuses(self.bundle(loading), f"Andarium: loads {install_name}")
-                self.refuses(self.bundle(clean, framework=loading), f"Runtime.framework/Runtime: loads {install_name}")
+                self.refuses(
+                    self.bundle(clean, framework=loading),
+                    f"Runtime.framework/Runtime: loads {install_name}",
+                )
 
     def test_the_load_commands_of_a_clean_library_pass(self) -> None:
         # The system's libraries and an embedded framework of the application's own.
@@ -528,40 +754,67 @@ class LinkedTestSupport(Libraries):
     """No library that only tests link is linked into the application."""
 
     def test_a_linked_test_support_library_is_refused(self) -> None:
-        linked, clean = self.build("linked", TEST_SUPPORT_SYMBOL), self.build("clean", CLEAN)
-        self.refuses(self.bundle(linked), "Andarium: links AndariumCoreTestSupport")
-        self.refuses(self.bundle(clean, framework=linked), "Runtime.framework/Runtime: links AndariumCoreTestSupport")
+        clean = self.build("clean", CLEAN)
+        for module, source in (
+            ("AndariumCoreTestSupport", TEST_SUPPORT_SYMBOL),
+            ("GuestHostCoreTestSupport", GUEST_HOST_TEST_SUPPORT_SYMBOL),
+        ):
+            with self.subTest(module=module):
+                linked = self.build(f"linked-{module}", source)
+                self.refuses(self.bundle(linked), f"Andarium: links {module}")
+                self.refuses(
+                    self.bundle(clean, framework=linked),
+                    f"Runtime.framework/Runtime: links {module}",
+                )
 
     def test_the_name_in_a_debug_map_only_is_not_linkage(self) -> None:
         # A Derived Data directory of that name puts it in the object paths and
         # the source directory of the executable's debug map, which Xcode
         # strips when it archives.
         mapped = self.build_with_debug_map(
-            "mapped-support", "/derived/AndariumCoreTestSupport-build/src", "derived/AndariumCoreTestSupport-build")
+            "mapped-support",
+            "/derived/AndariumCoreTestSupport-build/src",
+            "derived/AndariumCoreTestSupport-build",
+        )
         self.assertIn(b"AndariumCoreTestSupport-build", mapped.read_bytes())
         self.passes(self.bundle(mapped))
 
     def test_a_real_load_command_still_fails_beside_the_debug_map(self) -> None:
-        stub = self.stub("support", "@rpath/AndariumCoreTestSupport.framework/AndariumCoreTestSupport")
+        stub = self.stub(
+            "support", "@rpath/AndariumCoreTestSupport.framework/AndariumCoreTestSupport"
+        )
         mapped = self.build_with_debug_map(
-            "mapped-loading", None, "derived/AndariumCoreTestSupport-build", stubs=(stub,))
-        self.refuses(self.bundle(mapped), "Andarium: loads @rpath/AndariumCoreTestSupport.framework/AndariumCoreTestSupport")
+            "mapped-loading", None, "derived/AndariumCoreTestSupport-build", stubs=(stub,)
+        )
+        self.refuses(
+            self.bundle(mapped),
+            "Andarium: loads @rpath/AndariumCoreTestSupport.framework/AndariumCoreTestSupport",
+        )
 
     def test_a_symbol_of_the_library_still_fails_with_a_debug_map(self) -> None:
         # Symbol names that a function's debug stab shares with the symbol are evidence too.
         mapped = self.build_with_debug_map(
-            "mapped-symbol", None, "derived/Other-build", source=TEST_SUPPORT_SYMBOL)
+            "mapped-symbol", None, "derived/Other-build", source=TEST_SUPPORT_SYMBOL
+        )
         self.refuses(self.bundle(mapped), "Andarium: links AndariumCoreTestSupport")
 
 
 class SimulatorOnlySettings(Libraries):
     """An archive holds the device's runtimes, which read no setting of the Simulator's."""
 
-    def test_the_name_of_the_silent_audio_output_is_refused_in_the_executable_and_in_a_framework(self) -> None:
-        named, clean = self.build("simulator-setting", SIMULATOR_SETTING), self.build("clean", CLEAN)
+    def test_the_name_of_the_silent_audio_output_is_refused_in_the_executable_and_in_a_framework(
+        self,
+    ) -> None:
+        named, clean = (
+            self.build("simulator-setting", SIMULATOR_SETTING),
+            self.build("clean", CLEAN),
+        )
         self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", named.read_bytes())
         self.refuses(self.bundle(named), "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
-        self.refuses(self.bundle(clean, framework=named), "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT")
+        self.refuses(
+            self.bundle(clean, framework=named),
+            "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT",
+        )
 
     def test_code_without_the_name_passes(self) -> None:
         clean = self.build("clean", CLEAN)
@@ -571,7 +824,9 @@ class SimulatorOnlySettings(Libraries):
         # The guest's own sections carry what was built elsewhere.
         guest = self.libraries / "guest-setting.bin"
         guest.write_bytes(b"\0UML_ROOTFS\0KERNARIUM_AUDIO_OUTPUT\0")
-        carrier = self.build("carrier-setting", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest))
+        carrier = self.build(
+            "carrier-setting", CLEAN, "-Wl,-sectcreate,__TEXT,__uml_elf," + str(guest)
+        )
         self.assertIn(b"KERNARIUM_AUDIO_OUTPUT", carrier.read_bytes())
         self.passes(self.bundle(self.build("clean", CLEAN), framework=carrier))
 
@@ -590,8 +845,17 @@ class BluetoothArchive(Libraries):
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
             (cls.libraries / f"{name}.c").write_text(CLEAN, encoding="utf-8")
-            tool([*SDK, "-dynamiclib", str(cls.libraries / f"{name}.c"), f"-Wl,-weak_library,{stub}", "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}"])
+            tool(
+                [
+                    *SDK,
+                    "-dynamiclib",
+                    str(cls.libraries / f"{name}.c"),
+                    f"-Wl,-weak_library,{stub}",
+                    "-o",
+                    str(output),
+                    f"-Wl,-install_name,@rpath/{output.name}",
+                ]
+            )
         return output
 
     @classmethod
@@ -601,7 +865,9 @@ class BluetoothArchive(Libraries):
     @classmethod
     def debug_loader(cls) -> Path:
         """An executable that has no CoreBluetooth and loads @rpath/Andarium.debug.dylib, as a debug build's does."""
-        return cls.build_loading("debug-loader", cls.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False)
+        return cls.build_loading(
+            "debug-loader", cls.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
+        )
 
     def test_an_application_with_the_text_and_the_framework_passes(self) -> None:
         clean = self.build("clean", CLEAN)
@@ -616,13 +882,23 @@ class BluetoothArchive(Libraries):
                 self.refuses(self.bundle(self.build("clean", CLEAN), usage=text), USAGE_KEY)
 
     def test_the_peripheral_usage_text_is_refused_by_name(self) -> None:
-        self.refuses(self.app(NSBluetoothPeripheralUsageDescription="Any text"), "NSBluetoothPeripheralUsageDescription")
-        self.refuses(self.app(NSBluetoothPeripheralUsageDescription="Any text", **{USAGE_KEY: None}), USAGE_KEY)
+        self.refuses(
+            self.app(NSBluetoothPeripheralUsageDescription="Any text"),
+            "NSBluetoothPeripheralUsageDescription",
+        )
+        self.refuses(
+            self.app(NSBluetoothPeripheralUsageDescription="Any text", **{USAGE_KEY: None}),
+            USAGE_KEY,
+        )
 
     def test_a_background_mode_that_names_bluetooth_is_refused(self) -> None:
         self.passes(self.app(UIBackgroundModes=["audio"]))
         self.passes(self.app(UIBackgroundModes=[]))
-        for modes in (["bluetooth-central"], ["audio", "bluetooth-peripheral"], ["Bluetooth-Central"]):
+        for modes in (
+            ["bluetooth-central"],
+            ["audio", "bluetooth-peripheral"],
+            ["Bluetooth-Central"],
+        ):
             with self.subTest(modes=modes):
                 self.refuses(self.app(UIBackgroundModes=modes), "UIBackgroundModes names")
 
@@ -632,35 +908,64 @@ class BluetoothArchive(Libraries):
         self.passes(self.app(UIRequiredDeviceCapabilities=[]))
         self.passes(self.app(UIRequiredDeviceCapabilities={}))
         # A dictionary that sets the key false forbids the hardware, which is as much a requirement as true.
-        for capabilities in (["arm64", "bluetooth-le"], ["bluetooth-le"], ["Bluetooth-LE"],
-                             {"metal": True, "bluetooth-le": True}, {"metal": True, "bluetooth-le": False},
-                             {"bluetooth-le": False}, {"bluetooth-le": "no"}, {"bluetooth-le": 0}):
+        for capabilities in (
+            ["arm64", "bluetooth-le"],
+            ["bluetooth-le"],
+            ["Bluetooth-LE"],
+            {"metal": True, "bluetooth-le": True},
+            {"metal": True, "bluetooth-le": False},
+            {"bluetooth-le": False},
+            {"bluetooth-le": "no"},
+            {"bluetooth-le": 0},
+        ):
             with self.subTest(capabilities=capabilities):
                 self.refuses_alone(
-                    self.app(UIRequiredDeviceCapabilities=capabilities), "UIRequiredDeviceCapabilities names")
+                    self.app(UIRequiredDeviceCapabilities=capabilities),
+                    "UIRequiredDeviceCapabilities names",
+                )
 
     def test_an_executable_that_does_not_load_core_bluetooth_is_refused(self) -> None:
         # The condition that compiles the radio in is not defined: the Home row and the whole feature are gone.
         without = self.without_core_bluetooth()
         self.assertNotIn(b"CoreBluetooth", without.read_bytes())
         self.refuses_alone(self.bundle(without), f"Andarium: {self.NO_BLUETOOTH}")
-        self.refuses_alone(self.bundle(without, framework=self.build("clean", CLEAN)), f"Andarium: {self.NO_BLUETOOTH}")
+        self.refuses_alone(
+            self.bundle(without, framework=self.build("clean", CLEAN)),
+            f"Andarium: {self.NO_BLUETOOTH}",
+        )
 
     def test_a_framework_that_loads_core_bluetooth_is_not_the_applications_radio(self) -> None:
-        self.refuses(self.bundle(self.without_core_bluetooth(), framework=self.build("clean", CLEAN)), self.NO_BLUETOOTH)
+        self.refuses(
+            self.bundle(self.without_core_bluetooth(), framework=self.build("clean", CLEAN)),
+            self.NO_BLUETOOTH,
+        )
 
     def test_a_weak_load_command_is_enough(self) -> None:
-        weak = self.build_weakly_loading("weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH))
-        listing = subprocess.run(["xcrun", "otool", "-l", str(weak)], check=True, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=120).stdout
+        weak = self.build_weakly_loading(
+            "weak-core-bluetooth", self.stub("core-bluetooth", self.CORE_BLUETOOTH)
+        )
+        listing = subprocess.run(
+            ["xcrun", "otool", "-l", str(weak)],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
         self.assertIn("LC_LOAD_WEAK_DYLIB", listing)
         self.passes(self.bundle(weak))
 
     def test_the_debug_dylib_the_executable_loads_may_carry_it(self) -> None:
         # A debug build of the application keeps its code in Andarium.debug.dylib, which its executable loads.
         loader = self.debug_loader()
-        listing = subprocess.run(["xcrun", "otool", "-L", str(loader)], check=True, stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=120).stdout
+        listing = subprocess.run(
+            ["xcrun", "otool", "-L", str(loader)],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
         self.assertIn("@rpath/Andarium.debug.dylib", listing)
         self.assertNotIn("CoreBluetooth", listing)
         app = self.bundle(loader)
@@ -687,33 +992,45 @@ class BluetoothArchive(Libraries):
 
     def test_the_debug_dylib_the_executable_loads_must_be_there_and_be_a_mach_o(self) -> None:
         loader = self.debug_loader()
-        self.refuses_alone(self.bundle(loader), "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O")
+        self.refuses_alone(
+            self.bundle(loader),
+            "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O",
+        )
         script = self.libraries / "script-dylib.sh"
         script.write_bytes(b"#!/bin/sh\nexit 0\n")
         app = self.bundle(loader)
         shutil.copyfile(script, app / "Andarium.debug.dylib")
-        self.refuses_alone(app, "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O")
+        self.refuses_alone(
+            app, "Andarium.debug.dylib: Andarium loads its code from it, and it is no Mach-O"
+        )
 
     def test_only_the_systems_core_bluetooth_by_its_install_name_is_the_radio(self) -> None:
-        for index, name in enumerate((
-            "@rpath/CoreBluetooth.framework/CoreBluetooth",
-            "@rpath/CoreBluetooth.framework/Helper.framework/Helper",
-            "/System/Library/Frameworks/CoreBluetooth.framework/Helper.framework/Helper",
-            "/Applications/Fixture.app/Frameworks/CoreBluetooth.framework/CoreBluetooth",
-            "/usr/lib/CoreBluetooth.framework/CoreBluetooth",
-            "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth",
-            "/System/Library/Frameworks/CoreBluetooth.framework/Versions/B/CoreBluetooth",
-        )):
+        for index, name in enumerate(
+            (
+                "@rpath/CoreBluetooth.framework/CoreBluetooth",
+                "@rpath/CoreBluetooth.framework/Helper.framework/Helper",
+                "/System/Library/Frameworks/CoreBluetooth.framework/Helper.framework/Helper",
+                "/Applications/Fixture.app/Frameworks/CoreBluetooth.framework/CoreBluetooth",
+                "/usr/lib/CoreBluetooth.framework/CoreBluetooth",
+                "@rpath/NotCoreBluetooth.framework/NotCoreBluetooth",
+                "/System/Library/Frameworks/CoreBluetooth.framework/Versions/B/CoreBluetooth",
+            )
+        ):
             with self.subTest(name):
                 like = self.stub(f"like-{index}", name)
                 self.refuses_alone(
                     self.bundle(self.build_loading(f"loading-like-{index}", like, bluetooth=False)),
-                    f"Andarium: {self.NO_BLUETOOTH}")
+                    f"Andarium: {self.NO_BLUETOOTH}",
+                )
 
     def test_the_versioned_install_name_of_the_framework_is_the_radio_too(self) -> None:
         versioned = self.stub(
-            "versioned-core-bluetooth", "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth")
-        self.passes(self.bundle(self.build_loading("loading-versioned", versioned, bluetooth=False)))
+            "versioned-core-bluetooth",
+            "/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth",
+        )
+        self.passes(
+            self.bundle(self.build_loading("loading-versioned", versioned, bluetooth=False))
+        )
 
     def test_the_message_names_the_framework_and_the_key(self) -> None:
         app = self.bundle(self.without_core_bluetooth(), usage=None)
@@ -745,15 +1062,21 @@ class MalformedApplications(Fixtures):
 
     def test_an_executable_that_is_not_in_the_bundle_is_refused(self) -> None:
         self.refuses_alone(
-            self.app(CFBundleExecutable="Missing"), "Missing: the executable that CFBundleExecutable names is not in")
+            self.app(CFBundleExecutable="Missing"),
+            "Missing: the executable that CFBundleExecutable names is not in",
+        )
         app = self.app()
         (app / "Andarium").unlink()
         (app / "Andarium").mkdir()
         self.refuses_alone(app, "Andarium: the executable that CFBundleExecutable names is not in")
 
     def test_a_file_that_is_no_mach_o_is_no_executable(self) -> None:
-        for name, code in (("empty", b""), ("three bytes", b"abc"), ("a script", b"#!/bin/sh\nexit 0\n"),
-                           ("zeros", bytes(64))):
+        for name, code in (
+            ("empty", b""),
+            ("three bytes", b"abc"),
+            ("a script", b"#!/bin/sh\nexit 0\n"),
+            ("zeros", bytes(64)),
+        ):
             with self.subTest(name):
                 self.refuses_alone(self.app_with(code), self.NO_MACH_O)
 
@@ -762,13 +1085,17 @@ class MalformedApplications(Fixtures):
             with self.subTest(length=length):
                 self.refuses_alone(
                     self.app_with(bytes(self.valid()[:length])),
-                    "Andarium: is a Mach-O cut short of its header, which this check does not read")
+                    "Andarium: is a Mach-O cut short of its header, which this check does not read",
+                )
         # A universal header with no table.
         self.refuses_alone(
             self.app_with(struct.pack(">I", 0xCAFEBABE)),
-            "Andarium: is a universal binary cut short of its header, which this check does not read")
+            "Andarium: is a universal binary cut short of its header, which this check does not read",
+        )
 
-    def test_a_load_command_that_is_too_small_or_past_its_commands_ends_the_walk_with_a_refusal(self) -> None:
+    def test_a_load_command_that_is_too_small_or_past_its_commands_ends_the_walk_with_a_refusal(
+        self,
+    ) -> None:
         total = struct.unpack_from("<I", self.valid(), 20)[0]
         for size in (0, 1, 7):
             with self.subTest(size=size):
@@ -776,14 +1103,16 @@ class MalformedApplications(Fixtures):
                 struct.pack_into("<I", code, self.HEADER + 4, size)
                 self.refuses_alone(
                     self.app_with(bytes(code)),
-                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands")
+                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands",
+                )
         for size in (total + 8, 0x7FFFFFFF, 0xFFFFFFFF):
             with self.subTest(size=size):
                 code = self.valid()
                 struct.pack_into("<I", code, self.HEADER + 4, size)
                 self.refuses_alone(
                     self.app_with(bytes(code)),
-                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands")
+                    f"Andarium: is a Mach-O whose load command 0 has size {size}, outside its load commands",
+                )
 
     def test_more_commands_than_their_size_holds_ends_the_walk_with_a_refusal(self) -> None:
         total = struct.unpack_from("<I", self.valid(), 20)[0]
@@ -792,7 +1121,9 @@ class MalformedApplications(Fixtures):
                 code = self.valid()
                 struct.pack_into("<I", code, 16, count)
                 self.refuses_alone(
-                    self.app_with(bytes(code)), f"Andarium: is a Mach-O that claims {count} load commands in {total} bytes")
+                    self.app_with(bytes(code)),
+                    f"Andarium: is a Mach-O that claims {count} load commands in {total} bytes",
+                )
 
     def test_load_commands_that_run_past_the_file_are_refused(self) -> None:
         code = self.valid()
@@ -804,7 +1135,10 @@ class MalformedApplications(Fixtures):
         # Two commands are counted and one is there: the walk reaches the end of the commands.
         code = self.valid()
         struct.pack_into("<I", code, 16, 2)
-        self.refuses_alone(self.app_with(bytes(code)), "Andarium: is a Mach-O whose load command 1 lies past its load commands")
+        self.refuses_alone(
+            self.app_with(bytes(code)),
+            "Andarium: is a Mach-O whose load command 1 lies past its load commands",
+        )
 
     def test_a_library_name_that_lies_outside_its_command_is_refused(self) -> None:
         for offset in (0, 23, 4096, 0xFFFFFFFF):
@@ -812,11 +1146,15 @@ class MalformedApplications(Fixtures):
                 code = self.valid()
                 struct.pack_into("<I", code, self.HEADER + 8, offset)
                 self.refuses_alone(
-                    self.app_with(bytes(code)), "Andarium: is a Mach-O with a load command that names a library outside itself")
+                    self.app_with(bytes(code)),
+                    "Andarium: is a Mach-O with a load command that names a library outside itself",
+                )
         code = self.valid()
         struct.pack_into("<I", code, self.HEADER + 4, 16)
         self.refuses_alone(
-            self.app_with(bytes(code)), "Andarium: is a Mach-O with a library load command too small to name a library")
+            self.app_with(bytes(code)),
+            "Andarium: is a Mach-O with a library load command too small to name a library",
+        )
 
     def test_a_dylib_beside_the_executable_with_a_bad_load_command_is_refused_too(self) -> None:
         broken = self.valid()
@@ -824,7 +1162,9 @@ class MalformedApplications(Fixtures):
         app = self.app()
         (app / "Andarium.debug.dylib").write_bytes(bytes(broken))
         self.refuses_alone(
-            app, "Andarium.debug.dylib: cannot be read (a Mach-O whose load command 0 has size 0, outside its load commands)")
+            app,
+            "Andarium.debug.dylib: cannot be read (a Mach-O whose load command 0 has size 0, outside its load commands)",
+        )
         app = self.app()
         (app / "Other.dylib").write_bytes(bytes(self.valid()[:20]))
         self.refuses_alone(app, "Other.dylib: cannot be read (a Mach-O cut short of its header)")
@@ -836,10 +1176,13 @@ class TwoLevelImports(Libraries):
     its imports at the start of the application."""
 
     IMPORTS_LIBSYSTEM = "#include <unistd.h>\nint fixture(void) { return (int)getpid(); }\n"
-    IMPORTS_NOTHING_THAT_EXISTS = "int uml_unresolved_import(void);\nint fixture(void) { return uml_unresolved_import(); }\n"
+    IMPORTS_NOTHING_THAT_EXISTS = (
+        "int uml_unresolved_import(void);\nint fixture(void) { return uml_unresolved_import(); }\n"
+    )
     IMPORTS_WEAKLY = (
         "extern int uml_unresolved_weak_import(void) __attribute__((weak));\n"
-        "int fixture(void) { return uml_unresolved_weak_import ? uml_unresolved_weak_import() : 0; }\n")
+        "int fixture(void) { return uml_unresolved_weak_import ? uml_unresolved_weak_import() : 0; }\n"
+    )
     FLAT = "is linked in the flat namespace (no MH_TWOLEVEL)"
 
     @classmethod
@@ -848,11 +1191,15 @@ class TwoLevelImports(Libraries):
 
     @classmethod
     def flat(cls) -> Path:
-        return cls.build("flat", cls.IMPORTS_LIBSYSTEM, "-Wl,-flat_namespace", "-Wl,-undefined,suppress")
+        return cls.build(
+            "flat", cls.IMPORTS_LIBSYSTEM, "-Wl,-flat_namespace", "-Wl,-undefined,suppress"
+        )
 
     @classmethod
     def looked_up(cls) -> Path:
-        return cls.build("looked-up", cls.IMPORTS_NOTHING_THAT_EXISTS, "-Wl,-undefined,dynamic_lookup")
+        return cls.build(
+            "looked-up", cls.IMPORTS_NOTHING_THAT_EXISTS, "-Wl,-undefined,dynamic_lookup"
+        )
 
     @classmethod
     def looked_up_weakly(cls) -> Path:
@@ -860,39 +1207,62 @@ class TwoLevelImports(Libraries):
 
     @staticmethod
     def listing(*command: str) -> str:
-        return subprocess.run(["xcrun", *command], check=True, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=120).stdout
+        return subprocess.run(
+            ["xcrun", *command],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
 
     def test_the_fixtures_are_what_they_claim_to_be(self) -> None:
         self.assertRegex(self.listing("otool", "-hv", str(self.two_level())), r"\bTWOLEVEL\b")
         self.assertNotRegex(self.listing("otool", "-hv", str(self.flat())), r"\bTWOLEVEL\b")
         self.assertRegex(self.listing("otool", "-hv", str(self.looked_up())), r"\bTWOLEVEL\b")
-        self.assertIn("(dynamically looked up)", self.listing("nm", "-m", "-u", str(self.looked_up())))
+        self.assertIn(
+            "(dynamically looked up)", self.listing("nm", "-m", "-u", str(self.looked_up()))
+        )
         self.assertIn("(from libSystem)", self.listing("nm", "-m", "-u", str(self.two_level())))
 
     def test_a_two_level_binary_passes_as_the_executable_and_as_a_framework(self) -> None:
         self.passes(self.bundle(self.two_level()))
         self.passes(self.bundle(self.build("clean", CLEAN), framework=self.two_level()))
 
-    def test_a_binary_linked_in_the_flat_namespace_is_refused_in_the_executable_and_in_a_framework(self) -> None:
+    def test_a_binary_linked_in_the_flat_namespace_is_refused_in_the_executable_and_in_a_framework(
+        self,
+    ) -> None:
         self.refuses(self.bundle(self.flat()), f"Andarium: {self.FLAT}")
-        self.refuses(self.bundle(self.build("clean", CLEAN), framework=self.flat()),
-                     f"Runtime.framework/Runtime: {self.FLAT}")
+        self.refuses(
+            self.bundle(self.build("clean", CLEAN), framework=self.flat()),
+            f"Runtime.framework/Runtime: {self.FLAT}",
+        )
 
-    def test_an_import_bound_by_dynamic_lookup_is_refused_by_name_in_the_executable_and_in_a_framework(self) -> None:
-        self.refuses(self.bundle(self.looked_up()), "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_import")
-        self.refuses(self.bundle(self.build("clean", CLEAN), framework=self.looked_up()),
-                     "Runtime.framework/Runtime: binds 1 imports by dynamic lookup, first: _uml_unresolved_import")
+    def test_an_import_bound_by_dynamic_lookup_is_refused_by_name_in_the_executable_and_in_a_framework(
+        self,
+    ) -> None:
+        self.refuses(
+            self.bundle(self.looked_up()),
+            "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_import",
+        )
+        self.refuses(
+            self.bundle(self.build("clean", CLEAN), framework=self.looked_up()),
+            "Runtime.framework/Runtime: binds 1 imports by dynamic lookup, first: _uml_unresolved_import",
+        )
 
     def test_a_weak_import_bound_by_dynamic_lookup_is_refused_too(self) -> None:
         self.assertIn("weak", self.listing("nm", "-m", "-u", str(self.looked_up_weakly())))
-        self.refuses(self.bundle(self.looked_up_weakly()),
-                     "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_weak_import")
+        self.refuses(
+            self.bundle(self.looked_up_weakly()),
+            "Andarium: binds 1 imports by dynamic lookup, first: _uml_unresolved_weak_import",
+        )
 
     def test_a_dylib_beside_the_executable_is_read_too(self) -> None:
         # A debug build of the application keeps its code in Andarium.debug.dylib.
-        for name, library, expect in (("flat", self.flat(), self.FLAT),
-                                      ("looked up", self.looked_up(), "binds 1 imports by dynamic lookup")):
+        for name, library, expect in (
+            ("flat", self.flat(), self.FLAT),
+            ("looked up", self.looked_up(), "binds 1 imports by dynamic lookup"),
+        ):
             with self.subTest(name):
                 app = self.bundle(self.build("clean", CLEAN))
                 shutil.copyfile(library, app / "Andarium.debug.dylib")
@@ -909,7 +1279,9 @@ class UniversalBinaries(Libraries):
     MARKER = b"KERNARIUM_AUDIO_OUTPUT"
 
     @classmethod
-    def thin(cls, name: str, arch: str, guest: bool = False, marked: bool = False, bluetooth: bool = True) -> Path:
+    def thin(
+        cls, name: str, arch: str, guest: bool = False, marked: bool = False, bluetooth: bool = True
+    ) -> Path:
         """A library for `arch` that names the setting in its host code (`marked`), or only in the guest
         section the runtime carries its kernel in (`guest`), or nowhere, and links CoreBluetooth unless
         `bluetooth` is False."""
@@ -922,16 +1294,36 @@ class UniversalBinaries(Libraries):
                 section = cls.libraries / f"{name}-{arch}.guest"
                 section.write_bytes(b"\0UML_ROOTFS\0" + cls.MARKER + b"\0")
                 extra = ["-Wl,-sectcreate,__TEXT,__uml_elf," + str(section)]
-            tool([*(SDK_ARM64E if arch == "arm64e" else SDK), "-dynamiclib", str(source), "-o", str(output),
-                  f"-Wl,-install_name,@rpath/{output.name}", *extra, *(LINK_BLUETOOTH if bluetooth else [])])
+            tool(
+                [
+                    *(SDK_ARM64E if arch == "arm64e" else SDK),
+                    "-dynamiclib",
+                    str(source),
+                    "-o",
+                    str(output),
+                    f"-Wl,-install_name,@rpath/{output.name}",
+                    *extra,
+                    *(LINK_BLUETOOTH if bluetooth else []),
+                ]
+            )
         return output
 
     @classmethod
     def universal(cls, name: str, first: Path, second: Path, wide: bool = False) -> Path:
         output = cls.libraries / f"lib{name}.dylib"
         if not output.exists():
-            tool(["xcrun", "lipo", "-create", *(["-fat64"] if wide else []), str(first), str(second),
-                  "-output", str(output)])
+            tool(
+                [
+                    "xcrun",
+                    "lipo",
+                    "-create",
+                    *(["-fat64"] if wide else []),
+                    str(first),
+                    str(second),
+                    "-output",
+                    str(output),
+                ]
+            )
         return output
 
     @staticmethod
@@ -943,9 +1335,13 @@ class UniversalBinaries(Libraries):
         found = []
         for index in range(count):
             if wide:
-                _cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(">IIQQII", data, 8 + 32 * index)
+                _cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(
+                    ">IIQQII", data, 8 + 32 * index
+                )
             else:
-                _cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, 8 + 20 * index)
+                _cpu, _sub, offset, size, _align = struct.unpack_from(
+                    ">IIIII", data, 8 + 20 * index
+                )
             found.append((offset, size))
         return found
 
@@ -954,19 +1350,27 @@ class UniversalBinaries(Libraries):
         data = path.read_bytes()
         (_, _), (offset, size) = self.architectures(path)
         found = [at for at in range(len(data)) if data.startswith(self.MARKER, at)]
-        self.assertTrue(found and all(offset <= at < offset + size for at in found), (found, offset, size))
+        self.assertTrue(
+            found and all(offset <= at < offset + size for at in found), (found, offset, size)
+        )
 
-    def test_the_name_in_the_host_code_of_the_second_architecture_is_refused_in_either_layout(self) -> None:
+    def test_the_name_in_the_host_code_of_the_second_architecture_is_refused_in_either_layout(
+        self,
+    ) -> None:
         clean, marked = self.thin("clean", "arm64"), self.thin("marked", "arm64e", marked=True)
         for wide in (False, True):
             universal = self.universal(f"host-{wide}", clean, marked, wide)
             self.in_second_architecture_only(universal)
             with self.subTest(wide=wide):
                 self.refuses(self.bundle(universal), "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
-                self.refuses(self.bundle(self.build("clean", CLEAN), framework=universal),
-                             "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT")
+                self.refuses(
+                    self.bundle(self.build("clean", CLEAN), framework=universal),
+                    "Runtime.framework/Runtime: carries KERNARIUM_AUDIO_OUTPUT",
+                )
 
-    def test_the_name_only_in_a_guest_section_of_the_second_architecture_is_not_the_hosts(self) -> None:
+    def test_the_name_only_in_a_guest_section_of_the_second_architecture_is_not_the_hosts(
+        self,
+    ) -> None:
         clean, guest = self.thin("clean", "arm64"), self.thin("guest", "arm64e", guest=True)
         for wide in (False, True):
             universal = self.universal(f"guest-{wide}", clean, guest, wide)
@@ -980,8 +1384,10 @@ class UniversalBinaries(Libraries):
         guest = self.thin("guest", "arm64", guest=True)
         for wide in (False, True):
             with self.subTest(wide=wide):
-                self.refuses(self.bundle(self.universal(f"first-host-{wide}", marked, clean, wide)),
-                             "Andarium: carries KERNARIUM_AUDIO_OUTPUT")
+                self.refuses(
+                    self.bundle(self.universal(f"first-host-{wide}", marked, clean, wide)),
+                    "Andarium: carries KERNARIUM_AUDIO_OUTPUT",
+                )
                 self.passes(self.bundle(self.universal(f"first-guest-{wide}", guest, clean, wide)))
 
     def test_a_clean_universal_binary_passes_in_either_layout(self) -> None:
@@ -998,26 +1404,43 @@ class UniversalBinaries(Libraries):
                 self.passes(self.bundle(self.universal(f"radio-both-{wide}", radio, radio_e, wide)))
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-first-{wide}", radio, bare_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64e slice")
+                    "Andarium: loads no CoreBluetooth.framework in its arm64e slice",
+                )
                 self.refuses_alone(
                     self.bundle(self.universal(f"radio-last-{wide}", bare, radio_e, wide)),
-                    "Andarium: loads no CoreBluetooth.framework in its arm64 slice")
+                    "Andarium: loads no CoreBluetooth.framework in its arm64 slice",
+                )
                 neither = self.bundle(self.universal(f"radio-neither-{wide}", bare, bare_e, wide))
-                self.refuses(neither, "Andarium: loads no CoreBluetooth.framework in its arm64 slice")
-                self.refuses(neither, "Andarium: loads no CoreBluetooth.framework in its arm64e slice")
+                self.refuses(
+                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64 slice"
+                )
+                self.refuses(
+                    neither, "Andarium: loads no CoreBluetooth.framework in its arm64e slice"
+                )
 
     def test_every_slice_of_the_debug_dylib_must_carry_it_too(self) -> None:
         radio, bare_e = self.thin("radio", "arm64"), self.thin("bare", "arm64e", bluetooth=False)
         radio_e = self.thin("radio", "arm64e")
-        loader = self.build_loading("debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False)
+        loader = self.build_loading(
+            "debug-loader", self.stub("debug-dylib", "@rpath/Andarium.debug.dylib"), bluetooth=False
+        )
         for wide in (False, True):
             with self.subTest(wide=wide):
                 app = self.bundle(loader)
-                shutil.copyfile(self.universal(f"debug-both-{wide}", radio, radio_e, wide), app / "Andarium.debug.dylib")
+                shutil.copyfile(
+                    self.universal(f"debug-both-{wide}", radio, radio_e, wide),
+                    app / "Andarium.debug.dylib",
+                )
                 self.passes(app)
                 app = self.bundle(loader)
-                shutil.copyfile(self.universal(f"debug-one-{wide}", radio, bare_e, wide), app / "Andarium.debug.dylib")
-                self.refuses_alone(app, "Andarium.debug.dylib: loads no CoreBluetooth.framework in its arm64e slice")
+                shutil.copyfile(
+                    self.universal(f"debug-one-{wide}", radio, bare_e, wide),
+                    app / "Andarium.debug.dylib",
+                )
+                self.refuses_alone(
+                    app,
+                    "Andarium.debug.dylib: loads no CoreBluetooth.framework in its arm64e slice",
+                )
 
     def test_a_container_the_check_does_not_read_is_refused_by_name(self) -> None:
         thin = self.thin("clean", "arm64").read_bytes()
@@ -1025,7 +1448,12 @@ class UniversalBinaries(Libraries):
 
         def one(cpu: int, offset: int, size: int, body: bytes) -> bytes:
             """A universal file of one architecture that the table says is at `offset`."""
-            return struct.pack(">IIIIIII", 0xCAFEBABE, 1, cpu, 0, offset, size, 14).ljust(offset, b"\0") + body
+            return (
+                struct.pack(">IIIIIII", 0xCAFEBABE, 1, cpu, 0, offset, size, 14).ljust(
+                    offset, b"\0"
+                )
+                + body
+            )
 
         wrong = {
             "a static library archive": b"!<arch>\n" + pad,
@@ -1036,18 +1464,29 @@ class UniversalBinaries(Libraries):
             "a 64-bit universal binary of the other byte order": bytes.fromhex("bfbafeca") + pad,
             "a universal binary of 0 architectures": struct.pack(">II", 0xCAFEBABE, 0) + pad,
             "a universal binary of 17 architectures": struct.pack(">II", 0xCAFEBABE, 17) + pad * 20,
-            "a universal binary whose architecture table is cut short": struct.pack(">II", 0xCAFEBABF, 2) + bytes(40),
-            "a universal binary whose architecture 0 lies outside the file": one(0x0100000C, 4096, len(thin), pad),
-            "a universal binary whose architecture 0 is not a 64-bit Mach-O": one(0x0100000C, 128, 64, bytes(64)),
+            "a universal binary whose architecture table is cut short": struct.pack(
+                ">II", 0xCAFEBABF, 2
+            )
+            + bytes(40),
+            "a universal binary whose architecture 0 lies outside the file": one(
+                0x0100000C, 4096, len(thin), pad
+            ),
+            "a universal binary whose architecture 0 is not a 64-bit Mach-O": one(
+                0x0100000C, 128, 64, bytes(64)
+            ),
             "a universal binary with no arm64 architecture": one(0x01000007, 128, len(thin), thin),
         }
         for index, (name, content) in enumerate(wrong.items()):
             broken = self.libraries / f"broken-{index}.bin"
             broken.write_bytes(content)
             with self.subTest(name):
-                self.refuses(self.bundle(broken), f"Andarium: is {name}, which this check does not read")
-                self.refuses(self.bundle(self.build("clean", CLEAN), framework=broken),
-                             f"Runtime.framework/Runtime: is {name}, which this check does not read")
+                self.refuses(
+                    self.bundle(broken), f"Andarium: is {name}, which this check does not read"
+                )
+                self.refuses(
+                    self.bundle(self.build("clean", CLEAN), framework=broken),
+                    f"Runtime.framework/Runtime: is {name}, which this check does not read",
+                )
 
     def test_a_framework_that_is_no_mach_o_at_all_is_left_to_the_other_checks(self) -> None:
         text = self.libraries / "script.sh"

@@ -124,7 +124,8 @@ extension AppModel {
     /// admission and its refusals. A start that cannot begin leaves the pause
     /// ended and says what Start would say.
     func tryRootAgain() {
-        guard guest != nil else { return }
+        guard guest != nil, !jitCoordinator.startWaitsForStikDebug else { return }
+        rootActionCapture = guest?.root
         guest?.root.tryAgain()
         rootPeriod &+= 1
         persistNow()
@@ -152,7 +153,7 @@ extension AppModel {
 
     /// The card's button: asks first, as the alert says what stays changed.
     func askSafeStart() {
-        guard rootSafeStartOffered else { return }
+        guard rootSafeStartOffered, !jitCoordinator.startWaitsForStikDebug else { return }
         rootSafeStartAlertShowing = true
     }
 
@@ -167,7 +168,8 @@ extension AppModel {
     /// admission, its refusals, an unfinished update tried again).
     func startSafely() {
         rootSafeStartAlertShowing = false
-        guard rootSafeStartOffered else { return }
+        guard rootSafeStartOffered, !jitCoordinator.startWaitsForStikDebug else { return }
+        rootActionCapture = guest?.root
         switch guest?.root.attention {
         case .failedStart: guest?.root.tryAgain()
         case .stoppedStart: guest?.root.attention = nil
@@ -198,11 +200,12 @@ extension AppModel {
         persistNow()
     }
 
-    /// The card's "Take snapshot…": the Snapshots sheet opens and raises its
-    /// own Take prompt once the listing is read and Take is allowed.
+    /// The card's "Take snapshot…": the Snapshots sheet, or the Profiles one
+    /// where there are profiles, opens and raises its own Take prompt once the
+    /// listing is read and Take is allowed.
     func takeSnapshotBeforeRootedUpdate() {
         snapshots.takeWhenReady = true
-        sheet = .snapshots
+        sheet = machines == nil ? .snapshots : .profiles
     }
 
     /// A snapshot was taken: the card that asked for one has nothing left to say.
@@ -225,7 +228,8 @@ extension AppModel {
     /// forgotten and Android starts through the Start button's path, whose
     /// Magisk app step then puts the official app in and opens it.
     func reinstallMagiskApp() {
-        guard rootAppReinstallOffered else { return }
+        guard rootAppReinstallOffered, !jitCoordinator.startWaitsForStikDebug else { return }
+        rootActionCapture = guest?.root
         guest?.root.forgetApp()
         rootPeriod &+= 1
         persistNow()
@@ -281,6 +285,7 @@ extension AppModel {
             installing: { @MainActor [weak self] in
                 guard let self, self.bootRun == run, self.rootPeriod == period else { return }
                 self.rootAppInstalling = true
+                self.startTimeline?.reach(.rootApp, at: self.clock())
                 installing()
             },
             install: { [weak self] in

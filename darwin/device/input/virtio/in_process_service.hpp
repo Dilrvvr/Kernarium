@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "platform/descriptor.hpp"
 #include "protocol.hpp"
 #include "virtio_input_device.hpp"
 
@@ -23,6 +24,7 @@ public:
     InProcessInputService(const InProcessInputService&) = delete;
     InProcessInputService& operator=(const InProcessInputService&) = delete;
 
+    [[nodiscard]] uml::platform::UniqueDescriptor takeConnectionDescriptor();
     [[nodiscard]] std::string takeConnectionName();
     void send(std::span<const protocol::InputEvent> events) noexcept;
     /* States the device's one switch before the guest probes it

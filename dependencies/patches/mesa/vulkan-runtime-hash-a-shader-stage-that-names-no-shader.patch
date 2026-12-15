@@ -1,30 +1,29 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 21 Nov 2026 06:51:45 +0900
+Date: Thu, 3 Dec 2026 21:17:56 +0900
 Subject: [PATCH] vulkan/runtime: hash a shader stage that names no shader
 
-vk_pipeline_hash_shader_stage_blake3() hashes a stage by its module, by a
-VkShaderModuleCreateInfo chained to it, or by a module identifier, and
+vk_pipeline_hash_shader_stage_blake3() hashes a stage by its module, by
+a VkShaderModuleCreateInfo chained to it, or by a module identifier, and
 asserted that the identifier was there when the first two were not.  A
 release build compiles the assert out, so a stage with a null module and
 nothing chained read the identifier through a null pointer, and an
-identifier that names a size but no bytes read through another.  The entry
-point name was measured with strlen() whether or not it was there.  The
-Venus renderer runs in the application's own process on Apple hosts, and its
-driver is handed whatever a guest sends, so each ended the process.
+identifier that names a size but no bytes read through another.  The
+entry point name was measured with strlen() whether or not it was there.
+The Venus renderer runs in the application's own process on Apple hosts,
+and its driver is handed whatever a guest sends, so each ended the
+process.
 
-Hash nothing of the shader for a stage that names none, and nothing of an
-absent name or identifier.  Building such a stage already fails in
-vk_pipeline_shader_stage_to_nir() with "No shader module provided"; give an
-absent entry point name the same refusal there.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Hash nothing of the shader for a stage that names none, and nothing of
+an absent name or identifier.  Building such a stage already fails in
+vk_pipeline_shader_stage_to_nir() with "No shader module provided"; give
+an absent entry point name the same refusal there.
 ---
  src/vulkan/runtime/vk_pipeline.c | 20 ++++++++++++++++----
  1 file changed, 16 insertions(+), 4 deletions(-)
 
 diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
-index 0a3eac7238e78bf15c711b979c98d6f5ba2774ce..f159e5d1875823eb1cf7989d6956cd6a8381c4ed 100644
+index 3c968aabc42622c49c4504df4003ebafb67b29c5..db6d9d3fa2020b1a17c48bae724d2ad694c44168 100644
 --- a/src/vulkan/runtime/vk_pipeline.c
 +++ b/src/vulkan/runtime/vk_pipeline.c
 @@ -192,6 +192,11 @@ vk_pipeline_shader_stage_to_nir(struct vk_device *device,
@@ -39,7 +38,7 @@ index 0a3eac7238e78bf15c711b979c98d6f5ba2774ce..f159e5d1875823eb1cf7989d6956cd6a
     const uint32_t *spirv_data;
     uint32_t spirv_size;
     if (module != NULL) {
-@@ -284,18 +289,25 @@ vk_pipeline_hash_shader_stage_blake3(VkPipelineCreateFlags2KHR pipeline_flags,
+@@ -284,18 +289,25 @@ vk_pipeline_hash_shader_stage(VkPipelineCreateFlags2KHR pipeline_flags,
        blake3_hash module_hash;
        vk_shader_module_hash(minfo, module_hash);
        _mesa_blake3_update(&ctx, module_hash, sizeof(module_hash));

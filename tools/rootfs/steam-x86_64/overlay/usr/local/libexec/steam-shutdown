@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Ask the running Steam client to exit and wait for it. Allow 25 seconds for
+# the request, 15 for the client to leave and up to 10 for the reaper to exit.
+# The session's scope is stopped only after this runs (session-.scope.d), so a
+# client that is up is still there to be asked. Only the client that has shown
+# Big Picture is asked: kernarium-steam.py keeps client-shown while it runs.
+# Any other client is fetching, updating or starting, so it answers late or not
+# at all, and with no client running a request would start a second one. A client that quits
+# between the check and the request is started again, so avoiding a second
+# client is best effort.
+# It never fails: the power-off goes on whatever Steam does.
+set -u
+user=deck
+uid=$(id -u "$user" 2>/dev/null) || exit 0
+if [ -e /run/kernarium-steam-progress/client-shown ] &&
+	pgrep -u "$user" -x steamwebhelper >/dev/null 2>&1; then
+	timeout 25 runuser -u "$user" -- env HOME="/home/$user" XDG_RUNTIME_DIR="/run/user/$uid" \
+		/usr/local/bin/steam -shutdown >/dev/null 2>&1
+	waited=0
+	while [ "$waited" -lt 30 ] && pgrep -u "$user" -x steam >/dev/null 2>&1; do
+		sleep 0.5
+		waited=$((waited + 1))
+	done
+fi
+# The reaper can exit when its primary child leaves, before the scope sends
+# signals to every process. Read the user-owned PID record as the session user.
+if [ -f /run/kernarium-steam-progress/supervisor.pid ]; then
+	timeout -k 1 9 runuser -u "$user" -- /usr/bin/python3 -B \
+		/usr/local/libexec/kernarium-steam.py --stop >/dev/null 2>&1
+fi
+exit 0

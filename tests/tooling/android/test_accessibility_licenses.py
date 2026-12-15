@@ -26,9 +26,16 @@ UPSTREAM_TEXTS = {
     "espeak-ng": {"COPYING", "COPYING.APACHE", "sonic/LICENSE"},
 }
 TEXTS = {
-    "GPL-2.0-or-later": ("licenses/GPL-2.0.txt", "GNU GENERAL PUBLIC LICENSE", "Version 2, June 1991"),
+    "GPL-2.0-or-later": (
+        "licenses/GPL-2.0.txt",
+        "GNU GENERAL PUBLIC LICENSE",
+        "Version 2, June 1991",
+    ),
     "LGPL-2.1-or-later": (
-        "licenses/LGPL-2.1.txt", "GNU LESSER GENERAL PUBLIC LICENSE", "Version 2.1, February 1999"),
+        "licenses/LGPL-2.1.txt",
+        "GNU LESSER GENERAL PUBLIC LICENSE",
+        "Version 2.1, February 1999",
+    ),
 }
 COPYLEFT = ("GPL-2.0-or-later", "LGPL-2.1-or-later", "GPL-3.0-or-later")
 
@@ -41,7 +48,7 @@ def added_files(project: str) -> dict[str, str]:
         if line.startswith("diff --git "):
             current = None
         elif line.startswith("+++ b/"):
-            current = files.setdefault(line[len("+++ b/"):], [])
+            current = files.setdefault(line[len("+++ b/") :], [])
         elif current is not None and line.startswith("+") and not line.startswith("+++"):
             current.append(line[1:])
     return {path: "\n".join(lines) + "\n" for path, lines in files.items()}
@@ -104,18 +111,24 @@ class AccessibilityLicenseTests(unittest.TestCase):
     def test_every_copyleft_kind_names_a_full_text(self) -> None:
         for project, modules in self.licenses.items():
             for name, (directory, body) in modules.items():
-                kinds = [kind.removeprefix("SPDX-license-identifier-") for kind in listed(body, "license_kinds")]
+                kinds = [
+                    kind.removeprefix("SPDX-license-identifier-")
+                    for kind in listed(body, "license_kinds")
+                ]
                 texts = listed(body, "license_text")
                 if any(kind in COPYLEFT for kind in kinds):
                     self.assertTrue(texts, f"{project} {name}: a copyleft licence without its text")
                 for kind in kinds:
                     if kind in TEXTS:
-                        self.assertIn(TEXTS[kind][0], texts, f"{project} {name}: {kind} has no licence text")
+                        self.assertIn(
+                            TEXTS[kind][0], texts, f"{project} {name}: {kind} has no licence text"
+                        )
                 for path in texts:
                     shipped = self.files[project].get(str(Path(directory, path)))
                     if shipped is None:
                         self.assertIn(
-                            path, UPSTREAM_TEXTS[project],
+                            path,
+                            UPSTREAM_TEXTS[project],
                             f"{project} {name}: {path} is neither added by the series nor held upstream",
                         )
                         continue

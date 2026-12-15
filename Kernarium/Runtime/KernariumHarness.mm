@@ -112,9 +112,9 @@ public:
     ArtifactRelay(const ArtifactRelay&) = delete;
     ArtifactRelay& operator=(const ArtifactRelay&) = delete;
 
-    [[nodiscard]] std::string takeConnectionName()
+    [[nodiscard]] uml::platform::UniqueDescriptor takeConnectionDescriptor()
     {
-        return service_->takeConnectionName();
+        return service_->takeConnectionDescriptor();
     }
 
 private:
@@ -360,18 +360,18 @@ std::unique_ptr<AutomationBoot> AutomationBoot::fromEnvironment(
     return boot;
 }
 
-std::string AutomationBoot::relayDeviceArgument()
+uml::platform::UniqueDescriptor AutomationBoot::takeRelayDescriptor()
 {
     if (stdoutMutex_ == nullptr)
         return {};
-    if (relayTaken_) {
-        // Ends the old relay, which joins its reader, before the next starts.
-        relay_.reset();
+    if (!relay_)
         relay_ = std::make_unique<ArtifactRelay>(*stdoutMutex_);
-    }
-    relayTaken_ = true;
-    return uml::gpu::virtioDeviceArgument(
-        relay_->takeConnectionName(), uml::console::protocol::deviceId);
+    return relay_->takeConnectionDescriptor();
+}
+
+void AutomationBoot::stopRelay() noexcept
+{
+    relay_.reset();
 }
 
 } // namespace kernarium::harness

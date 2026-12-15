@@ -97,9 +97,12 @@ class ThermalDumpTests(unittest.TestCase):
     def test_a_second_sensor_is_seen(self) -> None:
         text = THERMAL_DUMP.replace(
             "Current cooling devices from HAL:",
-            "\tTemperature{mValue=30.2, mType=2, mName=battery, mStatus=0}\nCurrent cooling devices from HAL:")
-        self.assertEqual([entry[:2] for entry in runner.parse_thermal_dump(text).hal],
-                         [("skin", 3), ("battery", 2)])
+            "\tTemperature{mValue=30.2, mType=2, mName=battery, mStatus=0}\nCurrent cooling devices from HAL:",
+        )
+        self.assertEqual(
+            [entry[:2] for entry in runner.parse_thermal_dump(text).hal],
+            [("skin", 3), ("battery", 2)],
+        )
 
     def test_thresholds_that_differ_are_not_the_expected_ones(self) -> None:
         wrong = THERMAL_DUMP.replace("34.0, 37.0", "33.0, 37.0")
@@ -153,7 +156,10 @@ class DisplayDumpTests(unittest.TestCase):
 
     def test_the_vote_minimum_is_read(self) -> None:
         self.assertEqual(runner.parse_display_dump(DISPLAY_DUMP_CAPPED).skin_vote_minimum, 0.0)
-        wrong = DISPLAY_DUMP_CAPPED.replace("mMinRefreshRate=0.0, mMaxRefreshRate=30.0", "mMinRefreshRate=15.0, mMaxRefreshRate=30.0")
+        wrong = DISPLAY_DUMP_CAPPED.replace(
+            "mMinRefreshRate=0.0, mMaxRefreshRate=30.0",
+            "mMinRefreshRate=15.0, mMaxRefreshRate=30.0",
+        )
         self.assertEqual(runner.parse_display_dump(wrong).skin_vote_minimum, 15.0)
         self.assertIsNone(runner.parse_display_dump(DISPLAY_DUMP_IDLE).skin_vote_minimum)
 
@@ -180,7 +186,8 @@ def frame_lines(*rates: float) -> str:
     """The launcher's frame statistics lines of a measurement, in the order they were printed."""
     return "\n".join(
         f"Native display frames: guest {rate}/s presented {rate}/s dropped 0.0/s (0.0%) cpu-fallback 0.0/s"
-        for rate in rates)
+        for rate in rates
+    )
 
 
 class FrameStatisticsTests(unittest.TestCase):
@@ -207,7 +214,11 @@ class FrameStatisticsTests(unittest.TestCase):
         self.assertIsNone(runner.presented_rate(frame_lines(43.0, 0.0)))
         self.assertIsNone(runner.presented_rate(frame_lines(43.0, 4.9, 0.3)))
         self.assertIsNone(runner.presented_rate(""))
-        self.assertIsNone(runner.presented_rate("Native display frames: guest 0.0/s presented 0.0/s dropped 0.0/s"))
+        self.assertIsNone(
+            runner.presented_rate(
+                "Native display frames: guest 0.0/s presented 0.0/s dropped 0.0/s"
+            )
+        )
 
 
 class CapCheckTests(unittest.TestCase):
@@ -220,7 +231,11 @@ class CapCheckTests(unittest.TestCase):
 
     class Guest:
         def __init__(
-            self, capped: bool, clock: float, host: float | None, vote: float | None = None,
+            self,
+            capped: bool,
+            clock: float,
+            host: float | None,
+            vote: float | None = None,
             vote_minimum: float = 0.0,
         ) -> None:
             self.capped, self.clock, self.host, self.vote = capped, clock, host, vote
@@ -233,7 +248,9 @@ class CapCheckTests(unittest.TestCase):
         def display(self):
             maximum = 30.0 if self.capped else self.vote
             minimum = self.vote_minimum if maximum is not None else None
-            return runner.DisplayDump(3 if self.capped else 0, True, True, minimum, maximum, maximum is not None)
+            return runner.DisplayDump(
+                3 if self.capped else 0, True, True, minimum, maximum, maximum is not None
+            )
 
         def render_rates(self) -> list[float]:
             return [30.0] if self.capped else [59.99]
@@ -266,7 +283,12 @@ class CapCheckTests(unittest.TestCase):
         # A 15 to 60 Hz vote has the maximum of the hold and still lets Android render at 15.
         with mock.patch.object(runner, "STATE_SECONDS", 0.5):
             with self.assertRaisesRegex(runner.Failure, "not a 0 to 60 Hz render vote"):
-                self.check(self.Guest(False, 59.4, 60.0, vote=60.0, vote_minimum=15.0), False, "moderate", hold=60.0)
+                self.check(
+                    self.Guest(False, 59.4, 60.0, vote=60.0, vote_minimum=15.0),
+                    False,
+                    "moderate",
+                    hold=60.0,
+                )
             with self.assertRaisesRegex(runner.Failure, "not a 0 to 30 Hz render vote"):
                 self.check(self.Guest(True, 29.7, 30.0, vote_minimum=15.0), True, "severe")
 

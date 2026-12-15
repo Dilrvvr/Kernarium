@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 18:28:11 +0900
+Subject: [PATCH] RegisterAllocation: start every register class empty
+
+The backend adds registers to four of the register classes, and Run()
+computes the free set of every class from its register count. For the
+other two the count was whatever the allocation held, so the shift that
+builds the set was undefined.
+
+Value-initialize the classes, which leaves those two with no registers.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+index 1bc414ec390a1ded63abe8d1a18e0c17022e10ce..d859e034147fc755100d336e83c8135da5f581b7 100644
+--- a/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
++++ b/FEXCore/Source/Interface/IR/Passes/RegisterAllocationPass.cpp
+@@ -67,7 +67,8 @@ public:
+   bool TryPostRAMerge(Ref LastNode, Ref CodeNode, IROp_Header* IROp);
+ 
+ private:
+-  RegisterClassData Classes[IR::NumClasses];
++  // The backend adds registers to some classes only; the others hold none.
++  RegisterClassData Classes[IR::NumClasses] {};
+ 
+   IREmitter* IREmit {};
+   IRListView* IR {};

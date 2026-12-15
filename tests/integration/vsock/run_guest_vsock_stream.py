@@ -27,6 +27,7 @@ The contract is the device's README, darwin/device/vsock/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -43,11 +44,11 @@ import tempfile
 import threading
 import time
 
-
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+
 # The runner of the suspend contract owns the management console.
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 from run_guest_suspend_holds import (  # noqa: E402
@@ -56,7 +57,6 @@ from run_guest_suspend_holds import (  # noqa: E402
     hold,
     require_clean,
 )
-
 
 VCPUS = 2
 BOOT_SECONDS = 180
@@ -96,7 +96,7 @@ SERVER = "/opt/uml-test/vsock_server.py"
 SERVER_LOG = "/run/vsock-server.log"
 FORWARD = re.compile(r"vsock forward (\S+):(\d+) -> guest port (\d+)")
 
-GUEST_SERVER = r'''
+GUEST_SERVER = r"""
 import hashlib, os, socket, sys, threading, time, traceback
 
 PORT = int(sys.argv[1])
@@ -208,7 +208,7 @@ while True:
     connection, _ = listener.accept()
     connection.settimeout(120)
     threading.Thread(target=serve, args=(connection,), daemon=True).start()
-'''
+"""
 
 
 class Counter:
@@ -252,7 +252,10 @@ class Background:
 
 
 def open_stream(
-    port: int, request: str, *, receive_buffer: int | None = None,
+    port: int,
+    request: str,
+    *,
+    receive_buffer: int | None = None,
     send_buffer: int | None = None,
 ) -> socket.socket:
     """A connection through the forward, with the guest server's request sent."""
@@ -284,8 +287,12 @@ def read_line(stream: socket.socket) -> str:
 
 
 def read_body(
-    stream: socket.socket, length: int, digest, counter: Counter | None = None,
-    stall: tuple[int, float] | None = None, stalled: dict | None = None,
+    stream: socket.socket,
+    length: int,
+    digest,
+    counter: Counter | None = None,
+    stall: tuple[int, float] | None = None,
+    stalled: dict | None = None,
 ) -> None:
     """Reads exactly ``length`` bytes into ``digest``. A ``stall`` of
     (bytes, seconds) stops reading for that long once that many have come."""
@@ -324,8 +331,9 @@ def pieces(length: int):
         index += 1
 
 
-def expect_end(stream: socket.socket, seconds: float, what: str,
-               reset_is_end: bool = False) -> None:
+def expect_end(
+    stream: socket.socket, seconds: float, what: str, reset_is_end: bool = False
+) -> None:
     """Requires the stream to end, with end of file, within ``seconds``."""
     stream.settimeout(seconds)
     try:
@@ -340,19 +348,23 @@ def expect_end(stream: socket.socket, seconds: float, what: str,
         raise RuntimeError(f"{what}: the stream carried {data!r} past its end")
 
 
-def upload(port: int, name: str, length: int, *, pace: float = 0.0,
-           stall: tuple[int, float] | None = None,
-           counter: Counter | None = None,
-           small_buffer: bool = False) -> dict:
+def upload(
+    port: int,
+    name: str,
+    length: int,
+    *,
+    pace: float = 0.0,
+    stall: tuple[int, float] | None = None,
+    counter: Counter | None = None,
+    small_buffer: bool = False,
+) -> dict:
     """Sends a body to the guest, which answers with its digest."""
     request = f"sink {name} {length}"
     if stall is not None:
         request += f" {stall[0]} {stall[1]}"
     counter = counter or Counter()
     digest = hashlib.sha256()
-    with open_stream(
-        port, request, send_buffer=PIECE if small_buffer else None
-    ) as stream:
+    with open_stream(port, request, send_buffer=PIECE if small_buffer else None) as stream:
         start = time.monotonic()
         for piece in pieces(length):
             stream.sendall(piece)
@@ -368,16 +380,21 @@ def upload(port: int, name: str, length: int, *, pace: float = 0.0,
     return result("host-to-guest", name, length, elapsed)
 
 
-def download(port: int, name: str, length: int, *, pace_ms: int = 0,
-             stall: tuple[int, float] | None = None,
-             counter: Counter | None = None,
-             stalled: dict | None = None,
-             small_buffer: bool = False) -> dict:
+def download(
+    port: int,
+    name: str,
+    length: int,
+    *,
+    pace_ms: int = 0,
+    stall: tuple[int, float] | None = None,
+    counter: Counter | None = None,
+    stalled: dict | None = None,
+    small_buffer: bool = False,
+) -> dict:
     """Receives a body from the guest, which follows it with its digest."""
     digest = hashlib.sha256()
     with open_stream(
-        port, f"source {name} {length} {pace_ms}",
-        receive_buffer=PIECE if small_buffer else None
+        port, f"source {name} {length} {pace_ms}", receive_buffer=PIECE if small_buffer else None
     ) as stream:
         start = time.monotonic()
         read_body(stream, length, digest, counter, stall, stalled)
@@ -385,8 +402,7 @@ def download(port: int, name: str, length: int, *, pace_ms: int = 0,
         elapsed = time.monotonic() - start
         if trailer != digest.hexdigest():
             raise RuntimeError(
-                f"{name}: the guest sent {trailer}, the host received "
-                f"{digest.hexdigest()}"
+                f"{name}: the guest sent {trailer}, the host received {digest.hexdigest()}"
             )
         # The guest ends its side and waits for the host's end.
         stream.shutdown(socket.SHUT_WR)
@@ -436,8 +452,7 @@ def forward_ports(guest: Guest) -> dict[int, int]:
     found: dict[int, int] = {}
     for _, host_port, guest_port in FORWARD.findall(guest.host_output()):
         if int(guest_port) in found:
-            raise RuntimeError(
-                f"the launcher announced the forward to {guest_port} twice")
+            raise RuntimeError(f"the launcher announced the forward to {guest_port} twice")
         found[int(guest_port)] = int(host_port)
     for port in (SERVER_PORT, REFUSED_PORT):
         if port not in found:
@@ -447,13 +462,10 @@ def forward_ports(guest: Guest) -> dict[int, int]:
 
 def start_server(guest: Guest) -> None:
     guest.check_command(
-        "python3 -c 'import socket; "
-        "socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'",
+        "python3 -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'",
         30,
     )
-    guest.check_command(
-        f"(python3 {SERVER} {SERVER_PORT} >{SERVER_LOG} 2>&1 </dev/null &)", 30
-    )
+    guest.check_command(f"(python3 {SERVER} {SERVER_PORT} >{SERVER_LOG} 2>&1 </dev/null &)", 30)
 
 
 def wait_for_server(guest: Guest, port: int) -> None:
@@ -473,12 +485,10 @@ def wait_for_server(guest: Guest, port: int) -> None:
 def run_bulk(guest: Guest, port: int) -> list[dict]:
     outcomes = []
     for function, name in ((upload, "bulk-up"), (download, "bulk-down")):
-        outcome = Background(function, port, name, BULK_BYTES).join(
-            guest, BULK_LIMIT_SECONDS, name)
+        outcome = Background(function, port, name, BULK_BYTES).join(guest, BULK_LIMIT_SECONDS, name)
         outcomes.append(outcome)
         print(
-            f"{name}: {BULK_BYTES >> 20} MiB in {outcome['seconds']} s, "
-            f"{outcome['mb_per_s']} MB/s"
+            f"{name}: {BULK_BYTES >> 20} MiB in {outcome['seconds']} s, {outcome['mb_per_s']} MB/s"
         )
     return outcomes
 
@@ -512,11 +522,16 @@ def run_stalled_host_reader(guest: Guest, port: int) -> None:
     stream stays responsive meanwhile."""
     counter, stalled = Counter(), {}
     transfer = Background(
-        download, port, "stall-down", STALL_BYTES,
-        stall=(STALL_AFTER, STALL_SECONDS), counter=counter, stalled=stalled,
-        small_buffer=True)
-    wait_until(guest, lambda: "start" in stalled, 60,
-               "the host reader never reached its stall")
+        download,
+        port,
+        "stall-down",
+        STALL_BYTES,
+        stall=(STALL_AFTER, STALL_SECONDS),
+        counter=counter,
+        stalled=stalled,
+        small_buffer=True,
+    )
+    wait_until(guest, lambda: "start" in stalled, 60, "the host reader never reached its stall")
     # Let the guest's sender run into the stall before measuring it.
     drain(guest, STALL_SECONDS / 3)
     sent = int(guest_reply(port, "progress stall-down"))
@@ -543,10 +558,15 @@ def run_stalled_guest_reader(guest: Guest, port: int) -> None:
     """A guest reader that stops holds the host's sender back."""
     counter = Counter()
     transfer = Background(
-        upload, port, "stall-up", STALL_BYTES,
-        stall=(STALL_AFTER, STALL_SECONDS), counter=counter, small_buffer=True)
-    wait_until(guest, lambda: counter.value >= STALL_AFTER, 60,
-               "the host sender never started")
+        upload,
+        port,
+        "stall-up",
+        STALL_BYTES,
+        stall=(STALL_AFTER, STALL_SECONDS),
+        counter=counter,
+        small_buffer=True,
+    )
+    wait_until(guest, lambda: counter.value >= STALL_AFTER, 60, "the host sender never started")
     # The counter, sampled while the guest reads nothing.
     samples: list[tuple[float, int]] = []
     start = time.monotonic()
@@ -567,8 +587,7 @@ def run_stalled_guest_reader(guest: Guest, port: int) -> None:
             f"{STALL_AFTER + BACKPRESSURE_BYTES}"
         )
     transfer.join(guest, STREAM_TIMEOUT_SECONDS, "stall-up")
-    print(f"stall-up: the host sender was held back for {idle:.1f} s at "
-          f"{held_at} bytes")
+    print(f"stall-up: the host sender was held back for {idle:.1f} s at {held_at} bytes")
 
 
 def longest_idle(samples: list[tuple[float, int]]) -> tuple[float, int]:
@@ -674,13 +693,22 @@ def run_suspend(guest: Guest, console: ManagementConsole, port: int) -> dict:
         raise RuntimeError("suspend: the echo stream did not echo")
     up, down = Counter(), Counter()
     uploading = Background(
-        upload, port, "straddle-up", STRADDLE_BYTES,
-        pace=STRADDLE_PACE_SECONDS, counter=up)
+        upload, port, "straddle-up", STRADDLE_BYTES, pace=STRADDLE_PACE_SECONDS, counter=up
+    )
     downloading = Background(
-        download, port, "straddle-down", STRADDLE_BYTES,
-        pace_ms=int(STRADDLE_PACE_SECONDS * 1000), counter=down)
-    wait_until(guest, lambda: min(up.value, down.value) >= 1 << 20, 60,
-               "suspend: the streams never started")
+        download,
+        port,
+        "straddle-down",
+        STRADDLE_BYTES,
+        pace_ms=int(STRADDLE_PACE_SECONDS * 1000),
+        counter=down,
+    )
+    wait_until(
+        guest,
+        lambda: min(up.value, down.value) >= 1 << 20,
+        60,
+        "suspend: the streams never started",
+    )
     if uploading.done() or downloading.done():
         raise RuntimeError("suspend: a stream ended before the suspend")
     samples: list[tuple[float, int, int]] = []
@@ -699,11 +727,9 @@ def run_suspend(guest: Guest, console: ManagementConsole, port: int) -> dict:
         moved = max(s[index] for s in steady) - min(s[index] for s in steady)
         if moved > IDLE_BYTES:
             raise RuntimeError(
-                f"suspend: the {direction} stream moved {moved} bytes while "
-                "the guest was suspended"
+                f"suspend: the {direction} stream moved {moved} bytes while the guest was suspended"
             )
-    if max(s[1] for s in samples) >= STRADDLE_BYTES or \
-            max(s[2] for s in samples) >= STRADDLE_BYTES:
+    if max(s[1] for s in samples) >= STRADDLE_BYTES or max(s[2] for s in samples) >= STRADDLE_BYTES:
         raise RuntimeError("suspend: a stream was over before the guest resumed")
     answered = bytearray()
     idle.settimeout(ECHO_SECONDS)
@@ -720,8 +746,7 @@ def run_suspend(guest: Guest, console: ManagementConsole, port: int) -> dict:
         downloading.join(guest, STREAM_TIMEOUT_SECONDS, "suspend download"),
     ]
     print(
-        f"suspend: both streams and the echo stream ({echoed} bytes) survived "
-        "a suspend and resume"
+        f"suspend: both streams and the echo stream ({echoed} bytes) survived a suspend and resume"
     )
     return {"echoed": echoed, "streams": outcomes}
 
@@ -740,13 +765,13 @@ def check_refused(port: int, what: str) -> None:
         stream.close()
 
 
-def run_restart(guest: Guest, ports: dict[int, int]) -> None:
+def run_restart(guest: Guest, ports: dict[int, int], private: pathlib.Path) -> None:
     port = ports[SERVER_PORT]
     stream = open_stream(port, "echo restart")
     stream.sendall(b"p")
     if stream.recv(1) != b"p":
         raise RuntimeError("restart: the echo stream did not echo")
-    guest.restart_to_shell(BOOT_SECONDS)
+    guest.restart_to_shell(BOOT_SECONDS, sample_report=private / "launcher.sample.txt")
     expect_end(stream, RESTART_EOF_SECONDS, "restart", True)
     stream.close()
     # The new boot has its own device and server. The forwarder is the
@@ -759,9 +784,9 @@ def run_restart(guest: Guest, ports: dict[int, int]) -> None:
     start_server(guest)
     wait_for_server(guest, port)
     outcome = Background(upload, port, "after-restart", 4 << 20).join(
-        guest, STREAM_TIMEOUT_SECONDS, "after restart")
-    print(f"restart: the open stream ended, and the next boot carried "
-          f"{outcome['bytes'] >> 20} MiB")
+        guest, STREAM_TIMEOUT_SECONDS, "after restart"
+    )
+    print(f"restart: the open stream ended, and the next boot carried {outcome['bytes'] >> 20} MiB")
 
 
 def main() -> int:
@@ -810,7 +835,7 @@ def main() -> int:
             if log:
                 raise RuntimeError(f"the guest server reported:\n{log}")
             require_clean(guest, "vsock", request)
-            run_restart(guest, ports)
+            run_restart(guest, ports, private)
             print(json.dumps(report))
             if not guest.shutdown(60):
                 raise RuntimeError("the guest did not power off")

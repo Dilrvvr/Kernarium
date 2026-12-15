@@ -53,7 +53,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  6 files changed, 165 insertions(+), 10 deletions(-)
 
 diff --git a/arch/um/include/shared/kern_util.h b/arch/um/include/shared/kern_util.h
-index 260f69b22aa5cc7a5633bf1975299e73a35020b3..5a09df19640fde539603624516fa61d37268d333 100644
+index 2a7f19b5178da0fe51e7313d321f2a92603d4295..2a9c14b30df067dc1b544dfdcc6cc43adc1ce84e 100644
 --- a/arch/um/include/shared/kern_util.h
 +++ b/arch/um/include/shared/kern_util.h
 @@ -30,6 +30,7 @@ extern void relay_signal(int sig, struct siginfo *si, struct uml_pt_regs *regs,

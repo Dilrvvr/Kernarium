@@ -21,10 +21,10 @@ go with it.
  8 files changed, 52 insertions(+), 40 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 82f17d6c63b73942d3585daba01016c8c9e50f40..f2504e15ee8d30db655a750f39a8870f9ff2b91e 100644
+index 374adcba8aa95a11bf00bbacc3873ca27d414e39..579ac85c06124379498b4dad9c8df58952f8bda4 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -713,22 +713,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -714,22 +714,7 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            if (Embedded && !BlockInfo->Is64BitMode) {
              Thread->OpDispatcher->EmbedderSegmentCheck(DecodedInfo);
            }
@@ -48,10 +48,10 @@ index 82f17d6c63b73942d3585daba01016c8c9e50f40..f2504e15ee8d30db655a750f39a8870f
              Thread->OpDispatcher->EmbedderFPEndInstruction();
            }
 diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
-index 08d8b838461d4344ba81a92ced6d4c9ad72a0b73..dc86d37df559b785e4c089d4989e662a49427a74 100644
+index 666987ceb1048659b65d46e7dd6be2ade4f87988..0726c69291fdc7bffb2f5f4cbd20b7e691b2c0f3 100644
 --- a/FEXCore/Source/Interface/Core/Frontend.cpp
 +++ b/FEXCore/Source/Interface/Core/Frontend.cpp
-@@ -900,6 +900,10 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+@@ -927,6 +927,10 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
        switch (EscapeOp) {
        case 0x0F:
          [[unlikely]] { // 3DNow!
@@ -85,10 +85,10 @@ index b82c6f9136eb66ad761fced628506878028c5040..1b0b6a24cbffeaf0f3f1df5283daf693
    const auto Op = IROp->C<IR::IROp_EmbedderRaiseInexact>();
    LOGMAN_THROW_A_FMT(Embedded(), "EmbedderRaiseInexact outside embedding");
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 48a59d31f8115a77e2bae8806b6085cf1f812dc9..325e0f10d96a5029e8551761845b7af5b1591de3 100644
+index eeb087d273fa9c882f892053b3ddb5548974238d..2f4519d7c2d3e98b1aa56c584151edae7b3df76d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -387,6 +387,7 @@ public:
+@@ -392,6 +392,7 @@ public:
    void MOVVectorUnalignedOp(OpcodeArgs);
    void MOVVectorUnalignedNoNopOp(OpcodeArgs);
    void MOVVectorNTOp(OpcodeArgs, bool IsAVX);
@@ -96,7 +96,7 @@ index 48a59d31f8115a77e2bae8806b6085cf1f812dc9..325e0f10d96a5029e8551761845b7af5
    void ALURAXOp(OpcodeArgs, FEXCore::IR::IROps ALUIROp);
    void ALUOp(OpcodeArgs, FEXCore::IR::IROps ALUIROp, FEXCore::IR::IROps AtomicFetchOp, unsigned SrcIdx, bool DestRAX);
    void LSLOp(OpcodeArgs);
-@@ -771,6 +772,7 @@ public:
+@@ -777,6 +778,7 @@ public:
    void FTST(OpcodeArgs);
    void FXCH(OpcodeArgs);
    void X87EMMS(OpcodeArgs);
@@ -136,7 +136,7 @@ index e62278bb5c01ae97de1a10113c955514e570f61e..80c4433cadd2bee0b439d0b33635d6ff
    {0x2D, 1, &OpDispatchBuilder::Bind<&OpDispatchBuilder::CVTFPR_To_GPR, OpSize::i64Bit, true>},
    {0x51, 1, &OpDispatchBuilder::Bind<&OpDispatchBuilder::VectorScalarUnaryInsertALUOp, IR::OP_VFSQRTSCALARINSERT, OpSize::i64Bit>},
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da3cf07dbe 100644
+index f615f081dbc6364b7d589b7518aa7a2cae17f9eb..635ef6b05acc924fb61694b92d154d32702672bf 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -49,6 +49,16 @@ void OpDispatchBuilder::MOVVectorUnalignedNoNopOp(OpcodeArgs) {
@@ -156,7 +156,7 @@ index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da
  void OpDispatchBuilder::MOVVectorNTOp(OpcodeArgs, bool IsAVX) {
    const auto Size = OpSizeFromDst(Op);
  
-@@ -6379,6 +6389,12 @@ void OpDispatchBuilder::VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
+@@ -6391,6 +6401,12 @@ void OpDispatchBuilder::VPGATHER(OpcodeArgs, OpSize AddrElementSize) {
  }
  
  void OpDispatchBuilder::Extrq_imm(OpcodeArgs) {
@@ -169,7 +169,7 @@ index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da
    const uint8_t MaskWidth = Op->Src[1].Literal() & 0x3F;
    const uint8_t Shift = (Op->Src[1].Literal() >> 8) & 0x3F;
  
-@@ -6396,6 +6412,12 @@ void OpDispatchBuilder::Extrq_imm(OpcodeArgs) {
+@@ -6408,6 +6424,12 @@ void OpDispatchBuilder::Extrq_imm(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::Insertq_imm(OpcodeArgs) {
@@ -182,7 +182,7 @@ index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da
    const uint8_t MaskWidth = Op->Src[1].Literal() & 0x3F;
    const uint8_t Shift = (Op->Src[1].Literal() >> 8) & 0x3F;
  
-@@ -6421,6 +6443,12 @@ void OpDispatchBuilder::Insertq_imm(OpcodeArgs) {
+@@ -6433,6 +6455,12 @@ void OpDispatchBuilder::Insertq_imm(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::Extrq(OpcodeArgs) {
@@ -195,7 +195,7 @@ index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da
    Ref Dest = LoadSourceFPR(Op, Op->Dest, Op->Flags);
    Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
  
-@@ -6446,6 +6474,12 @@ void OpDispatchBuilder::Extrq(OpcodeArgs) {
+@@ -6458,6 +6486,12 @@ void OpDispatchBuilder::Extrq(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::Insertq(OpcodeArgs) {
@@ -209,11 +209,11 @@ index 2bedab1c85f76025a79d1dd6f90fa9492106e5e6..642d51856b85527db8d53a64269fc9da
    Ref Src = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index b390921783d25292e80ef454861e104037c769d3..abc3e4ddf518078153deda6117e8b9a264b754f2 100644
+index e3dd760c43c0aca9b073e08fb087cf1110036bfe..510dcd83d6dab7123232f1287ca4ab8747c3df76 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -976,6 +976,15 @@ void OpDispatchBuilder::X87EMMS(OpcodeArgs) {
-   _InvalidateStack(0xff);
+@@ -1012,6 +1012,15 @@ void OpDispatchBuilder::X87EMMS(OpcodeArgs) {
+   StoreX87FIP(Op);
  }
  
 +// FEMMS is AMD's 3DNow! EMMS, which an Intel core does not have.
@@ -229,10 +229,10 @@ index b390921783d25292e80ef454861e104037c769d3..abc3e4ddf518078153deda6117e8b9a2
    CalculateDeferredFlags();
  
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 6e938a737a41feca6f25d6e44eb80bb22b14a840..5c664b079685f49230ce48b4250542cb21b0e840 100644
+index 1e693df0c14dd90edc423954564f26638a47e585..e2205d14d69f31831112d6e400b2e313c97e48b6 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -731,17 +731,6 @@
+@@ -737,17 +737,6 @@
                  ],
          "HasSideEffects": true
        },

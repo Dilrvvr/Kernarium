@@ -40,8 +40,16 @@ HEX40 = re.compile(r"[0-9a-f]{40}")
 UNSAFE_PARTS = frozenset(("", ".", "..", ".git", ".repo"))
 Error = Callable[[str], Exception]
 AOSP_ROUTE_HEADER = (
-    "order", "route_id", "manifest_remote", "manifest_project", "checkout_path",
-    "manifest_revision", "base_commit", "base_tree", "final_tree", "series_dir",
+    "order",
+    "route_id",
+    "manifest_remote",
+    "manifest_project",
+    "checkout_path",
+    "manifest_revision",
+    "base_commit",
+    "base_tree",
+    "final_tree",
+    "series_dir",
 )
 ROUTE_ID = re.compile(r"p[0-9]{4}")
 REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -188,8 +196,16 @@ def read_route_table(
     routes: list[Route] = []
     for index, values in enumerate(table(path, AOSP_ROUTE_HEADER, error), 1):
         (
-            order_text, route_id, remote, project, checkout_path, upstream,
-            base_commit, base_tree, final_tree, series_dir_text,
+            order_text,
+            route_id,
+            remote,
+            project,
+            checkout_path,
+            upstream,
+            base_commit,
+            base_tree,
+            final_tree,
+            series_dir_text,
         ) = values
         if order_text != str(index):
             raise error("project route order is not contiguous")
@@ -204,15 +220,26 @@ def read_route_table(
         if series_dir_text != expected_series_dir:
             raise error(f"route {route_id} series must be isolated at {expected_series_dir}")
         for label, value in (
-            ("base commit", base_commit), ("base tree", base_tree), ("final tree", final_tree)
+            ("base commit", base_commit),
+            ("base tree", base_tree),
+            ("final tree", final_tree),
         ):
             if not HEX40.fullmatch(value):
                 raise error(f"route {route_id} has invalid {label}")
         read_generated_series(android_root / series_dir_text, f"route {route_id}", error)
-        routes.append(Route(
-            index, route_id, remote, project, checkout_path, upstream,
-            base_commit, base_tree, final_tree,
-        ))
+        routes.append(
+            Route(
+                index,
+                route_id,
+                remote,
+                project,
+                checkout_path,
+                upstream,
+                base_commit,
+                base_tree,
+                final_tree,
+            )
+        )
     if len({route.route_id for route in routes}) != len(routes):
         raise error("project route IDs are not unique")
     if len({(route.remote, route.project) for route in routes}) != len(routes):
@@ -300,21 +327,22 @@ def verify_device_tree(android_root: Path, workspace: Path, error: Error) -> Non
     if not tool.is_file():
         raise error("device-tree sync tool is missing")
     run(
-        str(tool), "--android-root", str(android_root),
-        "--workspace", str(workspace.resolve()), "--verify", error=error,
+        str(tool),
+        "--android-root",
+        str(android_root),
+        "--workspace",
+        str(workspace.resolve()),
+        "--verify",
+        error=error,
     )
 
 
-def read_metadata(
-    path: Path, required: set[str], label: str, error: Error
-) -> dict[str, str]:
+def read_metadata(path: Path, required: set[str], label: str, error: Error) -> dict[str, str]:
     values = parse_assignments(path, error)
     if set(values) != required:
         missing = sorted(required - set(values))
         extra = sorted(set(values) - required)
-        raise error(
-            f"{label} metadata keys differ (missing={missing}, extra={extra})"
-        )
+        raise error(f"{label} metadata keys differ (missing={missing}, extra={extra})")
     return values
 
 
@@ -369,9 +397,10 @@ def open_checkout(
     status = run("git", "status", "--porcelain", "--untracked-files=all", cwd=source, error=error)
     if set(status.splitlines()) - {f"?? {path}/" for path in nested}:
         raise error(f"materialized {label} checkout is dirty")
-    if run("git", "remote", "get-url", "origin", cwd=source, error=error) != values[
-        f"{prefix}_UPSTREAM_REPOSITORY"
-    ]:
+    if (
+        run("git", "remote", "get-url", "origin", cwd=source, error=error)
+        != values[f"{prefix}_UPSTREAM_REPOSITORY"]
+    ):
         raise error(f"materialized {label} origin differs from metadata")
     return source
 
@@ -432,14 +461,13 @@ def regenerate(
         metadata = parse_assignments(metadata_path, RegenerationError)
         if topic.is_symlink() or not topic.is_dir():
             raise RegenerationError("topic checkout must be a non-symlink directory")
-        toplevel = run(
-            "git", "rev-parse", "--show-toplevel", cwd=topic, error=RegenerationError
-        )
+        toplevel = run("git", "rev-parse", "--show-toplevel", cwd=topic, error=RegenerationError)
         if Path(toplevel).resolve() != topic:
             raise RegenerationError("topic path is not the Git checkout root")
-        if run(
-            "git", "branch", "--show-current", cwd=topic, error=RegenerationError
-        ) != metadata[branch_key]:
+        if (
+            run("git", "branch", "--show-current", cwd=topic, error=RegenerationError)
+            != metadata[branch_key]
+        ):
             raise RegenerationError(f"topic checkout is not on {branch_key}")
         base = find_base(topic, metadata)
         final_tree = patch_series.export_series(

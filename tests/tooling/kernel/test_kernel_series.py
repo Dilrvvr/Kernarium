@@ -42,9 +42,7 @@ def git(repository: Path, *arguments: str) -> str:
         check=False,
     )
     if result.returncode != 0:
-        raise AssertionError(
-            f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}"
-        )
+        raise AssertionError(f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}")
     return result.stdout.decode().strip()
 
 
@@ -66,8 +64,9 @@ def expect_error(label: str, fragment: str, action) -> None:
     raise AssertionError(f"{label}: accepted")
 
 
-def write_line(path: Path, base: str | None, series: list[tuple[Path, str]],
-               owned: list[Path], final_tree: str) -> kernel_series.Line:
+def write_line(
+    path: Path, base: str | None, series: list[tuple[Path, str]], owned: list[Path], final_tree: str
+) -> kernel_series.Line:
     entries = " ".join(f"{directory}:{branch}" for directory, branch in series)
     path.write_text(
         "UML_KERNEL_SERIES_SCHEMA=4\n"
@@ -95,30 +94,47 @@ def run(scratch: Path) -> None:
     source = scratch / "source"
     source.mkdir()
     git(source, "init", "-q", "-b", "upstream")
-    base = commit(source, "upstream", {
-        "core.c": "".join(f"core {index}\n" for index in range(30)),
-        "arch.c": "".join(f"arch {index}\n" for index in range(30)),
-    })
+    base = commit(
+        source,
+        "upstream",
+        {
+            "core.c": "".join(f"core {index}\n" for index in range(30)),
+            "arch.c": "".join(f"arch {index}\n" for index in range(30)),
+        },
+    )
     git(source, "switch", "-q", "-c", "common")
-    commit(source, "core: first", {
-        "core.c": "core first\n" + "".join(f"core {index}\n" for index in range(1, 30)),
-    })
+    commit(
+        source,
+        "core: first",
+        {
+            "core.c": "core first\n" + "".join(f"core {index}\n" for index in range(1, 30)),
+        },
+    )
     commit(source, "core: second", {"extra.c": "extra\n"})
     git(source, "switch", "-q", "-c", "overlay")
-    commit(source, "arch: overlay", {
-        "arch.c": "".join(f"arch {index}\n" for index in range(29)) + "arch overlay\n",
-    })
+    commit(
+        source,
+        "arch: overlay",
+        {
+            "arch.c": "".join(f"arch {index}\n" for index in range(29)) + "arch overlay\n",
+        },
+    )
 
     common_dir, overlay_dir = scratch / "common", scratch / "overlay"
     common_dir.mkdir()
     overlay_dir.mkdir()
     common_tree = patch_series.export_series(source, base, "common", common_dir)
     overlay_tree = patch_series.export_series(source, "common", "overlay", overlay_dir)
-    common_line = write_line(scratch / "common.env", base, [(common_dir, "common")],
-                             [common_dir], common_tree)
-    overlay_line = write_line(scratch / "overlay.env", base,
-                              [(common_dir, "common"), (overlay_dir, "overlay")],
-                              [overlay_dir], overlay_tree)
+    common_line = write_line(
+        scratch / "common.env", base, [(common_dir, "common")], [common_dir], common_tree
+    )
+    overlay_line = write_line(
+        scratch / "overlay.env",
+        base,
+        [(common_dir, "common"), (overlay_dir, "overlay")],
+        [overlay_dir],
+        overlay_tree,
+    )
     assert [layer.owned for layer in overlay_line.layers] == [False, True]
     assert kernel_series.line_tree(overlay_line, source) == overlay_tree
     kernel_series.verify_branch(overlay_line, source, "overlay")
@@ -126,27 +142,57 @@ def run(scratch: Path) -> None:
     assert count == 3 and len(digest) == 64
 
     # Metadata that cannot describe a layered line is refused.
-    expect_error("owned prefix", "trailing series", lambda: write_line(
-        scratch / "bad.env", base, [(common_dir, "common"), (overlay_dir, "overlay")],
-        [common_dir], overlay_tree))
-    expect_error("shared branch", "same branch", lambda: write_line(
-        scratch / "bad.env", base, [(common_dir, "same"), (overlay_dir, "same")],
-        [overlay_dir], overlay_tree))
+    expect_error(
+        "owned prefix",
+        "trailing series",
+        lambda: write_line(
+            scratch / "bad.env",
+            base,
+            [(common_dir, "common"), (overlay_dir, "overlay")],
+            [common_dir],
+            overlay_tree,
+        ),
+    )
+    expect_error(
+        "shared branch",
+        "same branch",
+        lambda: write_line(
+            scratch / "bad.env",
+            base,
+            [(common_dir, "same"), (overlay_dir, "same")],
+            [overlay_dir],
+            overlay_tree,
+        ),
+    )
 
     # An overlay of the line whose metadata sits beside its last inherited
     # series takes that line's upstream identity and restates none of it.
     parent_dir = scratch / "parent/series"
     parent_dir.mkdir(parents=True)
-    write_line(scratch / "parent/metadata.env", base, [(parent_dir, "parent")],
-               [parent_dir], common_tree)
+    write_line(
+        scratch / "parent/metadata.env", base, [(parent_dir, "parent")], [parent_dir], common_tree
+    )
     inheriting = [(parent_dir, "parent"), (overlay_dir, "overlay")]
-    assert write_line(scratch / "inheriting.env", None, inheriting,
-                      [overlay_dir], overlay_tree).base == base
-    expect_error("restated identity", "restates UML_KERNEL_UPSTREAM_COMMIT", lambda: write_line(
-        scratch / "bad.env", base, inheriting, [overlay_dir], overlay_tree))
-    expect_error("foreign series", "not the series of", lambda: write_line(
-        scratch / "bad.env", None, [(parent_dir, "other"), (overlay_dir, "overlay")],
-        [overlay_dir], overlay_tree))
+    assert (
+        write_line(scratch / "inheriting.env", None, inheriting, [overlay_dir], overlay_tree).base
+        == base
+    )
+    expect_error(
+        "restated identity",
+        "restates UML_KERNEL_UPSTREAM_COMMIT",
+        lambda: write_line(scratch / "bad.env", base, inheriting, [overlay_dir], overlay_tree),
+    )
+    expect_error(
+        "foreign series",
+        "not the series of",
+        lambda: write_line(
+            scratch / "bad.env",
+            None,
+            [(parent_dir, "other"), (overlay_dir, "overlay")],
+            [overlay_dir],
+            overlay_tree,
+        ),
+    )
 
     # A replay from the upstream commit reproduces the tree and marks each
     # layer's branch; a detached replay leaves the branches alone.
@@ -171,12 +217,18 @@ def run(scratch: Path) -> None:
     git(source, "branch", "squashed-overlay", squashed)
     git(source, "switch", "-q", "squashed-overlay")
     git(source, "cherry-pick", "overlay")
-    expect_error("squashed common", "the series have 3",
-                 lambda: kernel_series.verify_branch(overlay_line, source, "squashed-overlay"))
+    expect_error(
+        "squashed common",
+        "the series have 3",
+        lambda: kernel_series.verify_branch(overlay_line, source, "squashed-overlay"),
+    )
     git(source, "switch", "-q", "overlay")
     git(replay, "branch", "-f", "common", "common~1")
-    expect_error("moved layer branch", "does not end",
-                 lambda: kernel_series.verify_branch(overlay_line, replay, "overlay"))
+    expect_error(
+        "moved layer branch",
+        "does not end",
+        lambda: kernel_series.verify_branch(overlay_line, replay, "overlay"),
+    )
     git(replay, "branch", "-f", "common", "overlay~1")
     # A replay made before its series was split gains the missing branch.
     git(replay, "branch", "-D", "common")
@@ -200,8 +252,11 @@ def run(scratch: Path) -> None:
     (source / "extra.c").write_text("extra, amended\n")
     git(source, "commit", "-q", "--amend", "-a", "-m", "core: second, amended")
     kernel_series.regenerate(common_line, source)
-    expect_error("overlay left behind", "is not based on",
-                 lambda: kernel_series.regenerate(overlay_line, source))
+    expect_error(
+        "overlay left behind",
+        "is not based on",
+        lambda: kernel_series.regenerate(overlay_line, source),
+    )
     overlay_patch = (overlay_dir / "arch-overlay-amended.patch").read_bytes()
     refreshed = kernel_series.refresh(overlay_line, source)
     assert git(source, "branch", "--show-current") == "overlay"
@@ -213,8 +268,11 @@ def run(scratch: Path) -> None:
 
     # Another checkout's common branch still ends at the old topic, so the
     # refresh replays the checked-in common series under its overlay.
-    expect_error("stale inherited branch", "run refresh first",
-                 lambda: kernel_series.regenerate(overlay_line, replay))
+    expect_error(
+        "stale inherited branch",
+        "run refresh first",
+        lambda: kernel_series.regenerate(overlay_line, replay),
+    )
     assert kernel_series.refresh(overlay_line, replay) == overlay_line.final_tree
     assert git(replay, "rev-parse", "common^{tree}") == git(source, "rev-parse", "common^{tree}")
 
@@ -223,8 +281,9 @@ def run(scratch: Path) -> None:
     (source / "extra.c").write_text("extra, amended twice\n")
     git(source, "commit", "-q", "--amend", "-a", "-m", "core: second, amended twice")
     git(source, "reflog", "expire", "--expire=all", "--all")
-    expect_error("no fork point", "cannot tell where",
-                 lambda: kernel_series.refresh(overlay_line, source))
+    expect_error(
+        "no fork point", "cannot tell where", lambda: kernel_series.refresh(overlay_line, source)
+    )
 
 
 if __name__ == "__main__":

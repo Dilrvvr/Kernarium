@@ -118,6 +118,8 @@ void SlirpProvider::timer_modify_callback(
 void SlirpProvider::register_poll_socket(
 	slirp_os_socket descriptor, void *opaque) noexcept
 {
+	if (auto *provider = from_opaque(opaque))
+		provider->register_forward_listener(descriptor);
 #if UML_SLIRP_TESTING
 	if (auto *emulator = from_opaque(opaque); emulator != nullptr) {
 		sockaddr_storage address{};
@@ -146,14 +148,20 @@ void SlirpProvider::register_poll_socket(
 void SlirpProvider::unregister_poll_socket(
 	slirp_os_socket descriptor, void *opaque) noexcept
 {
-	(void)descriptor;
-	(void)opaque;
+	if (auto *provider = from_opaque(opaque)) {
+		for (auto &listener : provider->listeners_) {
+			if (listener.descriptor == descriptor)
+				listener.descriptor = -1;
+		}
+	}
 }
 
 int SlirpProvider::add_poll_descriptor(
 	slirp_os_socket descriptor, int events, void *opaque) noexcept
 {
 	auto &state = *static_cast<PollState *>(opaque);
+	if (!state.provider->forward_gate_ && state.provider->app_listener(descriptor))
+		return -1;
 	const auto index = state.descriptors.size();
 	if (index > static_cast<std::size_t>(std::numeric_limits<int>::max()))
 		return -1;
@@ -360,11 +368,12 @@ void SlirpProvider::reset_flows_on_lost_addresses() noexcept
 
 void SlirpProvider::event_loop(std::stop_token stop_token) noexcept
 {
-	PollState state;
+	PollState state{.provider = this};
 	/* The wake pipe keeps index 0, which SLiRP is never handed. Clearing
 	 * keeps the capacity, so the wake entry never allocates after this. */
 	state.descriptors.reserve(64);
 	while (!stop_token.stop_requested()) {
+		process_forward_requests();
 		std::uint32_t timeout = 1000;
 #if UML_SLIRP_TESTING
 		event_loop_passes_for_testing_.fetch_add(
@@ -374,8 +383,11 @@ void SlirpProvider::event_loop(std::stop_token stop_token) noexcept
 		check_address_reset();
 		state.descriptors.clear();
 		state.descriptors.push_back({wake_pipe_[0].get(), POLLIN, 0});
-		slirp_pollfds_fill_socket(slirp_.get(), &timeout,
-					 add_poll_descriptor, &state);
+		{
+			std::lock_guard lock{forward_mutex_};
+			slirp_pollfds_fill_socket(slirp_.get(), &timeout,
+						 add_poll_descriptor, &state);
+		}
 		timeout = timer_timeout(timeout);
 		timeout = address_reset_timeout(timeout);
 		const int result = poll(state.descriptors.data(),
@@ -389,9 +401,17 @@ void SlirpProvider::event_loop(std::stop_token stop_token) noexcept
 		}
 		if (stop_token.stop_requested())
 			break;
-		slirp_pollfds_poll(slirp_.get(), result < 0,
-				  get_poll_events, &state);
-		handle_expired_timers();
+		{
+			/* Revocation and the use of pending events share a commit
+			 * boundary. A returned revocation wins even against a poll
+			 * pass woken by a client just before the wake pipe fired. */
+			std::lock_guard lock{forward_mutex_};
+			reconcile_forward_revocations();
+			retire_poll_failures(state);
+			slirp_pollfds_poll(slirp_.get(), result < 0,
+					  get_poll_events, &state);
+			handle_expired_timers();
+		}
 	}
 }
 

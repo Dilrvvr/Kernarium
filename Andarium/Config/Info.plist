@@ -10,14 +10,18 @@
 	<key>AndariumFollowXHandle</key>
 	<string>$(FOLLOW_X_HANDLE)</string>
 #endif
+#if !defined(NO_JIT) || defined(UPDATE_NOTICE)
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 #ifdef UPDATE_NOTICE
 		<string>altstore</string>
 		<string>sidestore</string>
 #endif
+#ifndef NO_JIT
 		<string>stikdebug</string>
+#endif
 	</array>
+#endif
 #ifdef UPDATE_NOTICE
 	<key>UpdateAppIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>

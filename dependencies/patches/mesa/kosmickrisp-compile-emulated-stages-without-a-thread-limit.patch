@@ -24,18 +24,21 @@ geometry shader reads zeroed patch vertices and rasterizes a different image
 than the hardware post-tessellation path.
 
 Compile those pipelines without a thread limit, and record it as
-KK_WORKAROUND_16 so it can be disabled. Application compute shaders keep the
+KK_WORKAROUND_25 so it can be disabled. Application compute shaders keep the
 threadgroup size they declare, which is the size Metal has to honour.
 
 Add two KosmicKrisp tests: one draws isolines through a tessellation
 evaluation shader that indexes a sampler array with four indices read from
 its input records, and one renders all three tessellation domains with and
 without a passthrough geometry shader and compares the images.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  29 +
  src/kosmickrisp/bridge/mtl_compiler.m         |   5 +-
- src/kosmickrisp/vulkan/kk_shader.c            |  48 +-
- src/kosmickrisp/vulkan/meson.build            |  28 +
+ .../vulkan/kk_compute_thread_limit.h          |  32 +
+ src/kosmickrisp/vulkan/kk_shader.c            |  28 +-
+ src/kosmickrisp/vulkan/meson.build            |  38 +
  .../tests/tes_sampler_shaders/dynamic.tese    |  39 +
  .../tests/tes_sampler_shaders/dynamic.tese.h  | 137 ++++
  .../tests/tes_sampler_shaders/generate.sh     |   2 +-
@@ -56,9 +59,11 @@ without a passthrough geometry shader and compares the images.
  .../tess_passthrough_shaders/triangles.geom.h |  57 ++
  .../tests/tess_passthrough_shaders/tris.tese  |  28 +
  .../tess_passthrough_shaders/tris.tese.h      | 107 +++
+ .../vulkan/tests/test_compute_thread_limit.c  |  50 ++
  .../test_tes_sampler_dynamic_indexing.cpp     | 682 ++++++++++++++++++
  .../tests/test_tess_passthrough_geometry.cpp  | 664 +++++++++++++++++
- 26 files changed, 2422 insertions(+), 13 deletions(-)
+ 28 files changed, 2494 insertions(+), 13 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_compute_thread_limit.h
  create mode 100644 src/kosmickrisp/vulkan/tests/tes_sampler_shaders/dynamic.tese
  create mode 100644 src/kosmickrisp/vulkan/tests/tes_sampler_shaders/dynamic.tese.h
  create mode 100755 src/kosmickrisp/vulkan/tests/tess_passthrough_shaders/generate.sh
@@ -78,18 +83,19 @@ without a passthrough geometry shader and compares the images.
  create mode 100644 src/kosmickrisp/vulkan/tests/tess_passthrough_shaders/triangles.geom.h
  create mode 100644 src/kosmickrisp/vulkan/tests/tess_passthrough_shaders/tris.tese
  create mode 100644 src/kosmickrisp/vulkan/tests/tess_passthrough_shaders/tris.tese.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_compute_thread_limit.c
  create mode 100644 src/kosmickrisp/vulkan/tests/test_tes_sampler_dynamic_indexing.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/test_tess_passthrough_geometry.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 0f2057716dadb7792a1940fb3b5a777a77784855..8248ca1636417559b5ad7f6824277d8e682eba70 100644
+index 84cd2e15f347aa55632ccfde3245a7c8869a4d63..f5cc443cb381309b96764d42ad3065f018a96fc4 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -49,6 +49,35 @@ info on what was updated.
  Workarounds
  ===========
  
-+KK_WORKAROUND_16
++KK_WORKAROUND_25
 +----------------
 +| macOS version: 26.x
 +| Metal ticket: Not reported
@@ -118,14 +124,14 @@ index 0f2057716dadb7792a1940fb3b5a777a77784855..8248ca1636417559b5ad7f6824277d8e
 +| Log:
 +| 2026-09-07: Workaround implemented
 +
- KK_WORKAROUND_15
+ KK_WORKAROUND_24
  ----------------
  | macOS version: 26.x
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
-index 92c532e4137a6ee7e8e71881d4745b34252fb0e4..87e93c0a930beb883b7f3ddbd05d3b9c7812b9a1 100644
+index 7d6b7035ff6955b0251f9a1daa79252942e55344..057c64890e83ec3538fc7a961375dbfb290e56be 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m
-@@ -91,7 +91,10 @@
+@@ -110,7 +110,10 @@
  
        MTL4ComputePipelineDescriptor *desc = [[MTL4ComputePipelineDescriptor new] autorelease];
        desc.computeFunctionDescriptor = (MTL4FunctionDescriptor *)function;
@@ -137,36 +143,57 @@ index 92c532e4137a6ee7e8e71881d4745b34252fb0e4..87e93c0a930beb883b7f3ddbd05d3b9c
  
        NSError *error;
        id<MTLComputePipelineState> pipeline = [comp newComputePipelineStateWithDescriptor:desc compilerTaskOptions:nil
-diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d4e7fea43 100644
---- a/src/kosmickrisp/vulkan/kk_shader.c
-+++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -3463,10 +3463,32 @@ get_empty_nir(struct kk_device *dev, mesa_shader_stage stage,
-    return nir;
- }
- 
-+/* KK_WORKAROUND_16
+diff --git a/src/kosmickrisp/vulkan/kk_compute_thread_limit.h b/src/kosmickrisp/vulkan/kk_compute_thread_limit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..02c2905b1c3c8fd80a4cce338f17c98f7528e4f0
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_compute_thread_limit.h
+@@ -0,0 +1,32 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#pragma once
++
++#include "util/macros.h"
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* KK_WORKAROUND_25
 + *
 + * The stages a graphics pipeline emulates in compute inline the whole
 + * application shader, and their threadgroup size is a driver constant rather
 + * than something the application asked for.  Metal miscompiles such a kernel
 + * when it is also promised a small threadgroup: values read past the first
 + * few threads of the dispatch come back as zeros.  Compile them without a
-+ * thread limit instead; only the application's own compute shaders keep the
-+ * size they declare.
++ * thread limit instead (zero); only the application's own compute shaders
++ * keep the size they declare.
 + */
-+static uint32_t
-+kk_compute_pipeline_thread_limit(const struct kk_device *device,
++static inline uint32_t
++kk_compute_pipeline_thread_limit(uint64_t disabled_workarounds,
 +                                 uint32_t local_size_threads,
 +                                 bool emulated_stage)
 +{
-+   if (!emulated_stage ||
-+       (device->disabled_workarounds & BITFIELD64_BIT(16)))
++   if (!emulated_stage || (disabled_workarounds & BITFIELD64_BIT(25)))
 +      return local_size_threads;
 +
 +   return 0u;
 +}
-+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 0ed2d6b556922cc87cacd1568f52c0d840063f31..a3a3718de030896c8a21c6888db007974995d8db 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -8,6 +8,7 @@
+ #include "kk_shader.h"
+ 
+ #include "kk_cmd_buffer.h"
++#include "kk_compute_thread_limit.h"
+ #include "kk_debug.h"
+ #include "kk_descriptor_set_layout.h"
+ #include "kk_depth_clip.h"
+@@ -3639,7 +3640,7 @@ kk_msl_new_library(struct kk_device *device, const struct msl_compile_data *data
  static VkResult
  kk_compile_compute_pipeline(struct kk_device *device,
                              const struct msl_compile_data *data,
@@ -174,19 +201,20 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
 +                            uint32_t local_size_threads, bool emulated_stage,
                              mtl_compute_pipeline_state **pipe)
  {
-    mtl_library *library = mtl_new_library(
-@@ -3478,7 +3500,9 @@ kk_compile_compute_pipeline(struct kk_device *device,
+    mtl_library *library = kk_msl_new_library(device, data);
+@@ -3649,7 +3650,10 @@ kk_compile_compute_pipeline(struct kk_device *device,
     mtl_function_descriptor *function =
        mtl_new_library_function_descriptor(library, data->entrypoint_name);
     mtl_compute_pipeline_state *pipeline = mtl_new_compute_pipeline_state(
 -      device->mtl_compiler_handle, function, local_size_threads);
 +      device->mtl_compiler_handle, function,
-+      kk_compute_pipeline_thread_limit(device, local_size_threads,
-+                                       emulated_stage));
++      kk_compute_pipeline_thread_limit(
++         kk_device_physical(device)->settings.disabled_workarounds,
++         local_size_threads, emulated_stage));
     mtl_release(function);
     mtl_release(library);
  
-@@ -3871,7 +3895,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -4103,7 +4107,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
              ? vs->info.vs.tess_local_thread_size
              : 64u;
        result = kk_compile_compute_pipeline(device, &vs->msl_data[vs_stage],
@@ -195,7 +223,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
                                             &pipe->gfx.pre_render[i]);
  
        if (result != VK_SUCCESS)
-@@ -3881,7 +3905,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -4113,7 +4117,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
  
     if (vs->info.vs.transform_feedback_emulation) {
        result = kk_compile_compute_pipeline(
@@ -204,7 +232,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
           &pipe->gfx.transform_feedback_pre_gs);
        if (result != VK_SUCCESS)
           return VK_ERROR_INVALID_SHADER_NV;
-@@ -3889,7 +3913,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -4121,7 +4125,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
  
     if (vs->info.vs.line_raster_materialize) {
        result = kk_compile_compute_pipeline(
@@ -213,7 +241,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
           &pipe->gfx.line_raster_materialize);
        if (result != VK_SUCCESS)
           return VK_ERROR_INVALID_SHADER_NV;
-@@ -3897,7 +3921,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -4129,7 +4133,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
  
     if (vs->info.vs.line_raster_stipple || vs->info.vs.line_raster_procedural) {
        result = kk_compile_compute_pipeline(
@@ -222,7 +250,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
           &pipe->gfx.line_stipple_prefix);
        if (result != VK_SUCCESS)
           return VK_ERROR_INVALID_SHADER_NV;
-@@ -3905,21 +3929,22 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -4137,21 +4141,22 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
  
     if (vs->info.vs.geometry_shader_emulation) {
        result = kk_compile_compute_pipeline(device, &vs->geometry_main_msl, 64,
@@ -248,7 +276,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
        if (result != VK_SUCCESS)
           return VK_ERROR_INVALID_SHADER_NV;
     }
-@@ -4677,7 +4702,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4962,7 +4967,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
                                      s->info.cs.local_size.z;
        result =
           kk_compile_compute_pipeline(dev, &s->msl_data[MESA_SHADER_COMPUTE],
@@ -258,7 +286,7 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
     } else {
        uint32_t skipped_shaders = 0;
        if (transform_feedback_pre_gs_shader != UINT32_MAX)
-@@ -5843,7 +5869,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -6116,7 +6122,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
                                      shader->info.cs.local_size.z;
        result = kk_compile_compute_pipeline(
           dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
@@ -268,10 +296,18 @@ index f04574b19f162d29a290723989b6feb4207e0f99..6a5e3ea4f75f3cc99baec3b0866ade5d
        result = kk_compile_graphics_pipeline(dev, shader);
     }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 487077991e5da860c0450e1085f107089eb75f30..590acd10b627eebc788466c3e751702e2bc9c55f 100644
+index 06702f9ded76f03bcd86893ceac068dcc773d196..d0e3a8dd1c7954415f8f83ce820ad14e025686ff 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -396,6 +396,20 @@ if with_tests
+@@ -93,6 +93,7 @@ kk_files = files(
+   'kk_image_view.c',
+   'kk_image.h',
+   'kk_image.c',
++  'kk_compute_thread_limit.h',
+   'kk_line_raster.h',
+   'kk_linked_graphics_pipeline.h',
+   'kk_raster_variant.h',
+@@ -1291,6 +1292,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -292,7 +328,7 @@ index 487077991e5da860c0450e1085f107089eb75f30..590acd10b627eebc788466c3e751702e
      test(
        'kosmickrisp_blend_pipeline_key',
        executable(
-@@ -525,6 +539,20 @@ if with_tests
+@@ -1346,6 +1361,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -313,6 +349,22 @@ index 487077991e5da860c0450e1085f107089eb75f30..590acd10b627eebc788466c3e751702e
      test(
        'kosmickrisp_pipeline_statistics_gpu',
        executable(
+@@ -1539,6 +1568,15 @@ if with_tests
+     ),
+     suite : ['kosmickrisp'],
+   )
++  test(
++    'kosmickrisp_compute_thread_limit',
++    executable(
++      'test_kosmickrisp_compute_thread_limit',
++      files('tests/test_compute_thread_limit.c'),
++      include_directories : [inc_include, inc_src],
++    ),
++    suite : ['kosmickrisp'],
++  )
+   test(
+     'kosmickrisp_raster_variant',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/tes_sampler_shaders/dynamic.tese b/src/kosmickrisp/vulkan/tests/tes_sampler_shaders/dynamic.tese
 new file mode 100644
 index 0000000000000000000000000000000000000000..61854566af82d3b9941827f657804799f2d8bc0e
@@ -1416,9 +1468,65 @@ index 0000000000000000000000000000000000000000..71afd071c3148a7e44e16d621599224b
 +0x0000001e,0x0000005c,0x00000056,0x0000005b,
 +0x0003003e,0x00000048,0x0000005c,0x000100fd,
 +0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/test_compute_thread_limit.c b/src/kosmickrisp/vulkan/tests/test_compute_thread_limit.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ebb365bf02c6d4ac9d2f4578e43bfcf6cde9e75a
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_compute_thread_limit.c
+@@ -0,0 +1,50 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++/* KK_WORKAROUND_25: the stages a graphics pipeline emulates in compute are
++ * compiled without a thread limit, application compute shaders keep the
++ * threadgroup size they declare, and disabling the workaround gives the
++ * emulated stages their launch size again. */
++
++#include "kosmickrisp/vulkan/kk_compute_thread_limit.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++#define CHECK(condition)                                                       \
++   do {                                                                        \
++      if (!(condition)) {                                                      \
++         fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__,      \
++                 #condition);                                                  \
++         abort();                                                              \
++      }                                                                        \
++   } while (0)
++
++int
++main(void)
++{
++   const uint64_t all_but_25 = ~BITFIELD64_BIT(25);
++
++   /* Emulated stages: no limit, whatever else is disabled. */
++   CHECK(kk_compute_pipeline_thread_limit(0, 64, true) == 0);
++   CHECK(kk_compute_pipeline_thread_limit(0, 1, true) == 0);
++   CHECK(kk_compute_pipeline_thread_limit(BITFIELD64_BIT(24), 64, true) == 0);
++   CHECK(kk_compute_pipeline_thread_limit(BITFIELD64_BIT(26), 64, true) == 0);
++   CHECK(kk_compute_pipeline_thread_limit(all_but_25, 64, true) == 0);
++
++   /* Application compute shaders keep their declared size. */
++   CHECK(kk_compute_pipeline_thread_limit(0, 64, false) == 64);
++   CHECK(kk_compute_pipeline_thread_limit(0, 1024, false) == 1024);
++   CHECK(kk_compute_pipeline_thread_limit(BITFIELD64_BIT(25), 64, false) == 64);
++   CHECK(kk_compute_pipeline_thread_limit(all_but_25, 64, false) == 64);
++
++   /* Disabling the workaround restores the launch size for emulated stages. */
++   CHECK(kk_compute_pipeline_thread_limit(BITFIELD64_BIT(25), 64, true) == 64);
++   CHECK(kk_compute_pipeline_thread_limit(BITFIELD64_BIT(25), 1, true) == 1);
++   CHECK(kk_compute_pipeline_thread_limit(~UINT64_C(0), 64, true) == 64);
++
++   printf("compute thread limit PASS\n");
++   return 0;
++}
 diff --git a/src/kosmickrisp/vulkan/tests/test_tes_sampler_dynamic_indexing.cpp b/src/kosmickrisp/vulkan/tests/test_tes_sampler_dynamic_indexing.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..85a10b7adbf08a26dc071ab4498d942bffe3ea1c
+index 0000000000000000000000000000000000000000..b4c7e64e5dba17ecdd61b21f18ab679b1c923e07
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_tes_sampler_dynamic_indexing.cpp
 @@ -0,0 +1,682 @@
@@ -1430,7 +1538,7 @@ index 0000000000000000000000000000000000000000..85a10b7adbf08a26dc071ab4498d942b
 + * indexing tests: every lookup index comes from the executor's input record,
 + * so the emulated evaluation stage computes four descriptor addresses from
 + * storage buffer loads.  Metal loses the first lookup's texel in that kernel
-+ * when the kernel is also compiled for a small threadgroup (KK_WORKAROUND_16),
++ * when the kernel is also compiled for a small threadgroup (KK_WORKAROUND_25),
 + * and the wrong texel is only visible past the first few tessellated vertices.
 + */
 +

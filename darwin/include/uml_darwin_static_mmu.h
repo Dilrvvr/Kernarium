@@ -32,6 +32,9 @@ struct darwin_uml_static_code_change {
 	uint64_t length;
 };
 
+/* History depth in builds with the x86-64 JIT runtime. */
+enum { DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY = 4096 };
+
 struct darwin_uml_static_sequences {
 	uint64_t mapping_changes;
 	uint64_t code_changes;
@@ -159,6 +162,14 @@ uint64_t darwin_uml_static_vm_changes(unsigned long generation);
 /* Copies mapping ranges changed after `sequence` and returns their count.
  * A negative result means the caller must invalidate its complete TLB.  The
  * returned current_sequence is an atomic snapshot taken with the ranges.
+ *
+ * The sequence moves, a step for each range changed and with a record, when
+ * a mapping change replaces, re-protects or removes a page that was present
+ * or changes code; a standalone map moves it as well. It does not move for a
+ * batch that changes no present page and no non-empty code span, one that
+ * only maps pages where none was, and that batch leaves no record: a cache of
+ * the sequence holds what was present and never an absence, so a caller that
+ * missed on such a page asks again.
  */
 int darwin_uml_static_vm_mapping_changes(
 	unsigned long generation, uint64_t sequence,
@@ -195,9 +206,12 @@ const uint64_t *darwin_uml_static_vm_execution_context_code_sequence(
  * goes away, or holds other bytes (another backing or another place in it).
  * A protection or writability change that keeps execute and the bytes, and
  * a mapping where none was, publish none; they appear only in the mapping
- * changes, which name the pages whose cached host addresses to retire.  A
- * published page also moves its code-page stamp, which no store can once the
- * page cannot be executed.
+ * changes, which name the pages whose cached host addresses to retire (a
+ * batch that only maps pages where none was appears in neither).
+ * The x86-only product can omit changes to frames with no code holder.
+ * Losing a translatable mapping moves its code-page stamp even when its
+ * range is omitted. Revoking the immutable mapping fact can publish without
+ * moving the stamp.
  */
 int darwin_uml_static_vm_execution_context_code_change_ranges(
 	void *context, uint64_t sequence,

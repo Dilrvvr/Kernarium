@@ -7,6 +7,7 @@ appending their own kernel arguments after the separator.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -21,10 +22,7 @@ from typing import Sequence
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GUEST_HARNESS = REPO_ROOT / "tests/integration/gpu/run_gpu_guest.py"
 DEFAULT_EMULATOR = REPO_ROOT / ".build/presets/macos-integration/bin/uml-darwin"
-DEFAULT_ROOTFS = (
-    REPO_ROOT
-    / ".build/rootfs/starter-20260928-kde-setup/debian-13-plasma-wayland.img"
-)
+DEFAULT_ROOTFS = REPO_ROOT / ".build/rootfs/starter-20260928-kde-setup/debian-13-plasma-wayland.img"
 # A starter image is a partitioned ext4 disk that owns its whole session: the
 # per-run initramfs starts its own /sbin/init, its getty@tty1 autologin starts
 # Plasma, and it configures DHCP itself. A legacy image is the unified KDE
@@ -45,9 +43,7 @@ ROOT_DEVICE_BY_IMAGE_PROFILE = {
 CDROM_DEVICE = "/dev/ubdb"
 CDROM_MOUNT_POINT = "/mnt/cdrom"
 # The image's systemd mounts the ISO; both image kinds run systemd 257.
-ISO_MOUNT_ARGUMENT = (
-    f"systemd.mount-extra={CDROM_DEVICE}:{CDROM_MOUNT_POINT}:iso9660:ro"
-)
+ISO_MOUNT_ARGUMENT = f"systemd.mount-extra={CDROM_DEVICE}:{CDROM_MOUNT_POINT}:iso9660:ro"
 # The legacy image's desktop setup, installed as a payload and run before the
 # display manager starts. The desktop image derivation bakes the same file
 # into the KDE images it produces.
@@ -87,9 +83,7 @@ def port_number(value: str) -> int:
 def vnc_password(value: str) -> str:
     length = len(value.encode("utf-8"))
     if length == 0 or length > 8:
-        raise argparse.ArgumentTypeError(
-            "must contain between 1 and 8 UTF-8 bytes"
-        )
+        raise argparse.ArgumentTypeError("must contain between 1 and 8 UTF-8 bytes")
     return value
 
 
@@ -98,13 +92,9 @@ def iso_image(value: str) -> Path:
     try:
         resolved = candidate.resolve(strict=True)
     except OSError as error:
-        raise argparse.ArgumentTypeError(
-            f"cannot access ISO image {candidate}: {error}"
-        ) from error
+        raise argparse.ArgumentTypeError(f"cannot access ISO image {candidate}: {error}") from error
     if not resolved.is_file() or not os.access(resolved, os.R_OK):
-        raise argparse.ArgumentTypeError(
-            f"not a readable regular file: {resolved}"
-        )
+        raise argparse.ArgumentTypeError(f"not a readable regular file: {resolved}")
     return resolved
 
 
@@ -116,8 +106,11 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         )
     )
     parser.add_argument(
-        "--display", choices=("native", "vnc"), default="native",
-        help="display backend (default: native)")
+        "--display",
+        choices=("native", "vnc"),
+        default="native",
+        help="display backend (default: native)",
+    )
     parser.add_argument(
         "--bind",
         type=ipv4_address,
@@ -125,15 +118,15 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         help="VNC IPv4 bind address (default: 127.0.0.1)",
     )
     parser.add_argument(
-        "--port", type=port_number, default=None,
-        help="VNC TCP port (0 selects a dynamically bound port)")
+        "--port",
+        type=port_number,
+        default=None,
+        help="VNC TCP port (0 selects a dynamically bound port)",
+    )
     parser.add_argument(
         "--password",
         type=vnc_password,
-        help=(
-            "enable VNC password authentication (the VNC protocol accepts "
-            "at most 8 bytes)"
-        ),
+        help=("enable VNC password authentication (the VNC protocol accepts at most 8 bytes)"),
     )
     parser.add_argument("--width", type=positive_integer, default=1280)
     parser.add_argument("--height", type=positive_integer, default=720)
@@ -180,25 +173,17 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument(
         "--iso",
         type=iso_image,
-        help=(
-            "attach an ISO image read-only and mount it at /mnt/cdrom in "
-            "the guest"
-        ),
+        help=("attach an ISO image read-only and mount it at /mnt/cdrom in the guest"),
     )
     parser.add_argument(
         "--serial-socket",
         type=Path,
-        help=(
-            "expose ttyS0 at this Unix-domain socket for an attachable "
-            "interactive console"
-        ),
+        help=("expose ttyS0 at this Unix-domain socket for an attachable interactive console"),
     )
     parser.add_argument(
         "--virtio-console-socket",
         type=Path,
-        help=(
-            "attach guest hvc0 at this reconnectable Unix-domain socket"
-        ),
+        help=("attach guest hvc0 at this reconnectable Unix-domain socket"),
     )
     parser.add_argument(
         "--dry-run",
@@ -207,8 +192,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     )
     options = parser.parse_args(arguments)
     if options.display != "vnc" and any(
-        value is not None
-        for value in (options.bind, options.port, options.password)
+        value is not None for value in (options.bind, options.port, options.password)
     ):
         parser.error("--bind, --port, and --password require --display vnc")
     if options.bind is None:
@@ -216,20 +200,15 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     if options.port is None:
         options.port = 5900
     if options.image_profile is None:
-        options.image_profile = DEFAULT_IMAGE_PROFILE_BY_TYPE[
-            options.rootfs_type
-        ]
+        options.image_profile = DEFAULT_IMAGE_PROFILE_BY_TYPE[options.rootfs_type]
     if options.image_profile == "starter" and options.rootfs_type != "ext4":
         parser.error("a starter image is an ext4 disk")
     if options.root_device is None:
-        options.root_device = ROOT_DEVICE_BY_IMAGE_PROFILE[
-            options.image_profile
-        ]
+        options.root_device = ROOT_DEVICE_BY_IMAGE_PROFILE[options.image_profile]
     if (
         options.serial_socket is not None
         and options.virtio_console_socket is not None
-        and options.serial_socket.resolve()
-        == options.virtio_console_socket.resolve()
+        and options.serial_socket.resolve() == options.virtio_console_socket.resolve()
     ):
         parser.error("serial and Virtio console sockets must be different")
     return options
@@ -258,35 +237,39 @@ def build_harness_command(options: argparse.Namespace) -> list[str]:
     if options.image_profile == "starter":
         command.append("--image-init")
     else:
-        command.extend((
-            "--guest-file",
-            f"{LEGACY_KDE_SEED_GUEST_PATH}={LEGACY_KDE_SEED}",
-            "--command",
-            LEGACY_KDE_SEED_GUEST_PATH,
-        ))
+        command.extend(
+            (
+                "--guest-file",
+                f"{LEGACY_KDE_SEED_GUEST_PATH}={LEGACY_KDE_SEED}",
+                "--command",
+                LEGACY_KDE_SEED_GUEST_PATH,
+            )
+        )
     if options.serial_socket is not None:
         command.extend(("--serial-socket", str(options.serial_socket)))
     if options.virtio_console_socket is not None:
-        command.extend(
-            ("--virtio-console-socket", str(options.virtio_console_socket))
-        )
+        command.extend(("--virtio-console-socket", str(options.virtio_console_socket)))
     if options.dry_run:
         command.append("--dry-run")
-    command.extend((
-        "--",
-        f"ncpus={options.cpus}",
-        f"--execution-engine={options.engine}",
-    ))
+    command.extend(
+        (
+            "--",
+            f"ncpus={options.cpus}",
+            f"--execution-engine={options.engine}",
+        )
+    )
     if options.image_profile == "legacy":
         # Legacy SDDM images must keep a getty off the display manager's VT
         # from the start of boot, as their seed explains. Their getty@tty0
         # autologin otherwise opens the VT that SDDM has just given the Plasma
         # session and hangs it up. A starter image's Plasma session starts
         # from its getty@tty1 autologin, so its getties stay unmasked.
-        command.extend((
-            "systemd.mask=getty@tty0.service",
-            "systemd.mask=getty@tty1.service",
-        ))
+        command.extend(
+            (
+                "systemd.mask=getty@tty0.service",
+                "systemd.mask=getty@tty1.service",
+            )
+        )
     if options.serial_socket is not None:
         command.append("systemd.wants=serial-getty@ttyS0.service")
     if options.virtio_console_socket is None:
@@ -297,10 +280,12 @@ def build_harness_command(options: argparse.Namespace) -> list[str]:
         command.extend((f"ubd1r={options.iso}", ISO_MOUNT_ARGUMENT))
     command.extend(("--audio", "--gpu", f"--gpu-display={options.display}"))
     if options.display == "vnc":
-        command.extend((
-            f"--gpu-vnc-bind={options.bind}",
-            f"--gpu-vnc-port={options.port}",
-        ))
+        command.extend(
+            (
+                f"--gpu-vnc-bind={options.bind}",
+                f"--gpu-vnc-port={options.port}",
+            )
+        )
         if options.password is not None:
             command.append(f"--gpu-vnc-password={options.password}")
     command.extend(

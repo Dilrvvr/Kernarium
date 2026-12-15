@@ -1,0 +1,863 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 22:37:37 +0900
+Subject: [PATCH] Embedding: reuse proved translated units
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep capture storage with its carrier so an ordinary compile does
+not reserve the store’s observation and relocation buffers.
+---
+ FEXCore/Source/Interface/Context/Context.cpp  |   4 +
+ FEXCore/Source/Interface/Context/Context.h    |   9 +-
+ FEXCore/Source/Interface/Core/CPUBackend.h    |  16 ++-
+ FEXCore/Source/Interface/Core/Core.cpp        | 105 ++++++++++++++-
+ FEXCore/Source/Interface/Core/Frontend.cpp    |  17 ++-
+ FEXCore/Source/Interface/Core/Frontend.h      |  12 ++
+ FEXCore/Source/Interface/Core/JIT/ALUOps.cpp  |   2 +-
+ .../Interface/Core/JIT/Arm64Relocations.cpp   |  21 ++-
+ .../Source/Interface/Core/JIT/BranchOps.cpp   |   7 +-
+ .../Interface/Core/JIT/EmbedderFloat.cpp      |   2 +-
+ .../Interface/Core/JIT/EmbedderMemory.cpp     |   6 +-
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 124 +++++++++++++++++-
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  30 ++++-
+ .../Source/Interface/Core/JIT/MemoryOps.cpp   |   2 +-
+ FEXCore/include/FEXCore/Core/Context.h        |   5 +
+ .../include/FEXCore/Core/EmbedderCodeStore.h  |  96 ++++++++++++++
+ FEXCore/include/FEXCore/Utils/SHMStats.h      |   2 +
+ 17 files changed, 438 insertions(+), 22 deletions(-)
+ create mode 100644 FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
+
+diff --git a/FEXCore/Source/Interface/Context/Context.cpp b/FEXCore/Source/Interface/Context/Context.cpp
+index 7e0aafa8760736244499371d938ac443196a1d5c..9a47e615681aa9414340494a183524b4cf028fdf 100644
+--- a/FEXCore/Source/Interface/Context/Context.cpp
++++ b/FEXCore/Source/Interface/Context/Context.cpp
+@@ -56,6 +56,10 @@ bool FEXCore::Context::ContextImpl::IsAddressInCodeBuffer(FEXCore::Core::Interna
+   return Thread->CPUBackend->IsAddressInCodeBuffer(Address) || CodeCache.IsAddressInMappedCodeBuffer(Address);
+ }
+ 
++void FEXCore::Context::Context::SetEmbedderCodeStore(EmbedderCodeStore* Store) {
++  static_cast<ContextImpl*>(this)->CodeStore = Store;
++}
++
+ bool FEXCore::Context::ContextImpl::RequiresRelocatableConstants() const {
+   // Support relocation when generating a cache or when generating reference code for validation
+   return CodeCache.IsGeneratingCache || FEXCore::Config::Get_ENABLECODECACHEVALIDATION() || DiskCache.IsWritingDiskCache();
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 154dd7a6e2c9ad7cad61f168ab420114bd72f152..7c447e309fdb5efdd03c5ddecaf925d7c455bce5 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -8,6 +8,7 @@
+ #include "Interface/Core/SharedCodeBufferManager.h"
+ #include <Interface/IR/IntrusiveIRList.h>
+ #include <FEXCore/Config/Config.h>
++#include <FEXCore/Core/EmbedderCodeStore.h>
+ #include <FEXCore/Core/Context.h>
+ #include <FEXCore/Core/CoreState.h>
+ #include <FEXCore/Core/HostFeatures.h>
+@@ -53,6 +54,8 @@ namespace HLE {
+ } // namespace HLE
+ } // namespace FEXCore
+ 
++namespace FEXCore::CPU { struct StoreCompile; }
++
+ namespace FEXCore::Context {
+ struct FEX_PACKED ExitFunctionLinkData {
+   uint64_t HostCode;
+@@ -505,7 +508,11 @@ public:
+     bool NeedsAddGuestCodeRanges;
+   };
+   [[nodiscard]]
+-  CompileCodeResult CompileCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, uint64_t MaxInst = 0);
++  CompileCodeResult CompileCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, uint64_t MaxInst = 0,
++                                CPU::StoreCompile* Store = nullptr);
++  EmbedderCodeStore* CodeStore {};
++  StoreConfiguration GetStoreConfiguration() const;
++  uintptr_t TryPlaceStoredCode(Core::InternalThreadState* Thread, uint64_t GuestRIP, const uint8_t*& Page);
+   uintptr_t CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst = 0);
+   uintptr_t CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP);
+ 
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index d946b290bdb1e5775c85eec5af9e41771a45a98c..c5fb9dc0fae449da970424b7edf8412b8a86c4d8 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -10,6 +10,7 @@ $end_info$
+ 
+ #include "Interface/Core/SharedCodeBufferManager.h"
+ 
++#include <FEXCore/Core/EmbedderCodeStore.h>
+ #include <FEXCore/Utils/CompilerDefs.h>
+ #include <FEXCore/Utils/SignalScopeGuards.h>
+ #include <FEXCore/fextl/memory.h>
+@@ -44,6 +45,13 @@ namespace CodeSerialize {
+ struct GuestToHostMap;
+ 
+ namespace CPU {
++  struct StoreCompile {
++    Context::EmbedderCodeStore* Store {};
++    const Context::StoreReadRecord* Reads {};
++    const uint8_t* Page {};
++    std::span<Context::StoreSite> Sites;
++  };
++
+   class CPUBackend {
+   public:
+ 
+@@ -119,7 +127,13 @@ namespace CPU {
+      */
+     [[nodiscard]]
+     virtual CompiledCode EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+-                                     FEXCore::Core::DebugData* DebugData, bool CheckTF) = 0;
++                                     FEXCore::Core::DebugData* DebugData, bool CheckTF, StoreCompile* Store = nullptr) = 0;
++
++    virtual CodeBuffer::CodeBufferAllocation PrepareStoredCode(uint64_t GuestRIP, Context::StoredCode& Unit) {
++      return {};
++    }
++
++    virtual void PublishStoredCode(uint8_t* Destination, std::span<const uint8_t> Code) {}
+ 
+     virtual CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) {
+       return {};
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 9149acf9c4af322557de34494495abeb07c44d3f..e45e4baa0c8b5b6f54031dab8abf4806bbeb534e 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -61,6 +61,7 @@ $end_info$
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <bit>
+ #include <chrono>
+ #include <condition_variable>
+ #include <fcntl.h>
+@@ -862,7 +863,53 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+   };
+ }
+ 
+-ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, uint64_t MaxInst) {
++StoreConfiguration ContextImpl::GetStoreConfiguration() const {
++  const auto Features = HostFeatures.HashForCaching();
++  return {{
++    Features.HostFeaturesHash,
++    std::bit_cast<uint8_t>(Features.ProcessFeaturesHash),
++    Config.TSCScale,
++    static_cast<uint64_t>(Config.MaxInstPerBlock()),
++    static_cast<uint64_t>(EmbedderFPMode) | (static_cast<uint64_t>(EmbedderSegmented) << 32),
++    static_cast<uint64_t>(Config.Is64BitMode()) | (uint64_t {IsAtomicTSOEnabled()} << 1) |
++      (uint64_t {IsVectorAtomicTSOEnabled()} << 2) | (uint64_t {IsStackAtomicTSOEnabled()} << 3) |
++      (uint64_t {IsMemcpyAtomicTSOEnabled()} << 4) | (uint64_t {Config.x87ReducedPrecision()} << 5) |
++      (uint64_t {SoftwareRNGEnabled()} << 6) | (uint64_t {Config.NeedsPendingInterruptFaultCheck} << 7) |
++      (uint64_t {Config.StrictInProcessSplitLocks()} << 8) |
++      (static_cast<uint64_t>(Config.JITFeatures()) << 16),
++  }};
++}
++
++uintptr_t ContextImpl::TryPlaceStoredCode(Core::InternalThreadState* Thread, uint64_t GuestRIP, const uint8_t*& Page) {
++  StoredCode Unit;
++  if (!CodeStore->Lookup(std::span<const uint8_t, StorePageSize> {Page, StorePageSize}, Unit)) {
++    return 0;
++  }
++  auto Destination = Thread->CPUBackend->PrepareStoredCode(GuestRIP, Unit);
++  if (!Destination.BufferAllocationOffset) {
++    return 0;
++  }
++
++  const auto GuestPage = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
++  if (!CodeStore->ReadyToPublish()) {
++    Thread->FrontendDecoder->ResetExecutableRangeCache();
++    Page = nullptr;
++    return 0;
++  }
++
++  Thread->CPUBackend->PublishStoredCode(Destination.BufferAllocationOffset, Unit.Code);
++  const fextl::set<uint64_t> Entries {GuestRIP};
++  if (Thread->LookupCache->AddBlockExecutableRange(Thread, Entries, GuestPage, StorePageSize)) {
++    SyscallHandler->MarkGuestExecutableRange(Thread, GuestPage, StorePageSize);
++  }
++  auto* HostEntry = Destination.BufferAllocationOffset + Unit.EntryOffset;
++  Thread->LookupCache->AddBlockMapping(Thread, GuestRIP, std::span {&GuestPage, 1}, HostEntry);
++  CodeStore->Placed();
++  return reinterpret_cast<uintptr_t>(HostEntry);
++}
++
++ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP, uint64_t MaxInst,
++                                                         CPU::StoreCompile* Store) {
+   if (SourcecodeResolver && Config.GDBSymbols()) {
+     auto MappedSection = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
+     if (MappedSection) {
+@@ -906,7 +953,14 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+     // If the trap flag is set we generate single instruction blocks that each check to generate a single step exception.
+     bool TFSet = Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
+ 
+-    auto CompiledCode = Thread->CPUBackend->EmitJITCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet);
++    // The store only handles the usual embedded basic block and its
++    // complete, single-page source observation.
++    if (Store &&
++        (!NeedsAddGuestCodeRanges || StartAddr != GuestRIP || Length == 0 ||
++         Thread->FrontendDecoder->GetDecodedBlockInfo()->CodePages.size() != 1)) {
++      Store = nullptr;
++    }
++    auto CompiledCode = Thread->CPUBackend->EmitJITCode(GuestRIP, Length, TotalInstructions == 1, &*IRView, DebugData.get(), TFSet, Store);
+ 
+     // Release the IR
+     Thread->OpDispatcher->DelayedDisownBuffer();
+@@ -922,6 +976,8 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+       }
+       ++Thread->CurrentFrame->Embedder.CodeBufferSplits;
+       MaxInst = TotalInstructions / 2;
++      Store = nullptr;
++      Thread->FrontendDecoder->StoreReads = nullptr;
+       Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
+       continue;
+     }
+@@ -951,7 +1007,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   auto Thread = Frame->Thread;
+   EmbedderFPSRGuard FPSRGuard {Embedded};
+   FEXCORE_PROFILE_SCOPED("CompileBlock");
+-  FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
++  FEXCore::SHMStats::AccumulationBlock CompileTime {Thread->ThreadStats ? &Thread->ThreadStats->AccumulatedJITTime : nullptr};
+ 
+   static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
+ 
+@@ -964,6 +1020,47 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     return HostCode;
+   }
+ 
++  // Embedded contexts have no disk source, custom relocations or debugger
++  // code the store can handle. Capped requests and instruction
++  // breakpoints must go through the ordinary compiler.
++  auto* Store = CodeStore;
++  if (MaxInst || Frame->State.flags[X86State::RFLAG_TF_RAW_LOC] || Frame->State.Dr7 ||
++      Config.SingleStepConfig() || Config.Multiblock() || Config.BlockJITNaming() || Config.LibraryJITNaming() ||
++      Config.GDBSymbols() || Config.SMCChecks() == FEXCore::Config::CONFIG_SMC_FULL ||
++      AreMonoHacksActive() || RequiresRelocatableConstants() ||
++      DiskCache.IsReadingDiskCache() || HasCustomIRHandlers.load(std::memory_order_relaxed) || !ForceTSOInstructions.empty()) {
++    Store = nullptr;
++  }
++  auto& Decoder = *Thread->FrontendDecoder;
++  struct StoreScope {
++    EmbedderCodeStore* Store;
++    Frontend::Decoder& Decoder;
++    ~StoreScope() {
++      if (Store) {
++        Decoder.StoreReads = nullptr;
++        Decoder.StorePageDenied = false;
++        Store->End();
++      }
++    }
++  } Scope {Store, Decoder};
++  CPU::StoreCompile Capture;
++  if (Store) {
++    Store->Begin(GuestRIP, GetStoreConfiguration());
++    if (auto* Page = Decoder.StorePage(GuestRIP)) {
++      if (const auto Placed = TryPlaceStoredCode(Thread, GuestRIP, Page)) {
++        CompileTime.Cancel();
++        return Placed;
++      }
++      if (Page) {
++        auto& Scratch = Store->Scratch();
++        Scratch.Reads.Reset();
++        Decoder.StorePageBase = GuestRIP & FEXCore::Utils::FEX_PAGE_MASK;
++        Decoder.StoreReads = &Scratch.Reads;
++        Capture = {Store, &Scratch.Reads, Page, Scratch.Sites};
++      }
++    }
++  }
++
+   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
+ 
+   std::optional<ExecutableFileSectionInfo> Region = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
+@@ -1008,7 +1105,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   // Accumulate a JIT count now, as even if another thread raced us, it should count as a compile.
+   FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedJITCount, 1);
+ 
+-  auto [CompiledCode, DebugData, StartAddr, Length, NeedsAddGuestCodeRanges] = CompileCode(Thread, GuestRIP, MaxInst);
++  auto [CompiledCode, DebugData, StartAddr, Length, NeedsAddGuestCodeRanges] = CompileCode(Thread, GuestRIP, MaxInst, Capture.Page ? &Capture : nullptr);
+   auto CodePtr = CompiledCode.EntryPoints[GuestRIP];
+   if (CodePtr == nullptr) {
+     return 0;
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 138006bb36067b7f01f6e6501ce01f6ca2774635..526d908094dc6ae74914eff87905a0a0a9998a76 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -146,10 +146,25 @@ uint8_t Decoder::ReadByte() {
+ }
+ 
+ std::optional<uint8_t> Decoder::ReadHostedCodeByte(uint64_t Address) {
++  const auto Offset = Address - StorePageBase;
++  if (StorePageDenied && Offset < Context::StorePageSize) {
++    return std::nullopt;
++  }
+   if (CheckRangeExecutable(Address, 1) != 1) {
++    if (StoreReads) {
++      StoreReads->Valid = false;
++    }
+     return std::nullopt;
+   }
+-  return ExecutableRangeHost[Address - ExecutableRangeBase];
++  const auto Byte = ExecutableRangeHost[Address - ExecutableRangeBase];
++  if (StoreReads) {
++    if (Offset >= Context::StorePageSize) {
++      StoreReads->Valid = false;
++    } else {
++      StoreReads->Observe(Offset, Byte);
++    }
++  }
++  return Byte;
+ }
+ 
+ std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
+diff --git a/FEXCore/Source/Interface/Core/Frontend.h b/FEXCore/Source/Interface/Core/Frontend.h
+index 584df04c201e3430de3f7cb0e873ba6319a7e6ec..2a6b2c5cb0fdc0d919ad62262cf564c4c4cc709f 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
++#include <FEXCore/Core/EmbedderCodeStore.h>
+ 
+ #include "Interface/Core/X86Tables/X86Tables.h"
+ #include "Interface/IR/IR.h"
+@@ -99,6 +100,17 @@ public:
+     PoolObject.ValidateDisownedOrFree();
+   }
+ 
++  const uint8_t* StorePage(uint64_t Address) {
++    ResetExecutableRangeCache();
++    StorePageBase = Address & ~(Context::StorePageSize - 1);
++    StorePageDenied = CheckRangeExecutable(Address, 1) != 1;
++    return StorePageDenied ? nullptr : ExecutableRangeHost;
++  }
++
++  Context::StoreReadRecord* StoreReads {};
++  uint64_t StorePageBase {};
++  bool StorePageDenied {};
++
+   void ResetExecutableRangeCache() {
+     ExecutableRangeBase = ExecutableRangeEnd = 0;
+   }
+diff --git a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+index 7009dbf699148ef5b528056ef9e395443946c738..62194e3d39031139ab880e421404b25cef5ab9c4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+@@ -62,7 +62,7 @@ DEF_OP(EntrypointOffset) {
+     Mask = 0xFFFF'FFFFULL;
+   }
+ 
+-  InsertGuestRIPMove(GetReg(Node), Constant & Mask);
++  InsertGuestRIPMove(GetReg(Node), Constant & Mask, OpSize == IR::OpSize::i32Bit);
+ }
+ 
+ DEF_OP(PatchableGuestData) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/Arm64Relocations.cpp b/FEXCore/Source/Interface/Core/JIT/Arm64Relocations.cpp
+index bb00718c481008677e2958b01f6256f6eb3b713e..f71d8927be041e61dc49b1837feb67553618e2e8 100644
+--- a/FEXCore/Source/Interface/Core/JIT/Arm64Relocations.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/Arm64Relocations.cpp
+@@ -21,6 +21,7 @@ uint64_t GetNamedSymbolLiteral(FEXCore::Context::ContextImpl& CTX, FEXCore::CPU:
+ }
+ 
+ void Arm64JITCore::InsertNamedThunkRelocation(ARMEmitter::Register Reg, const IR::SHA256Sum& Sum) {
++  StoreUnsupported |= RecordStoreSites;
+   Relocation MoveABI {};
+   MoveABI.NamedThunkMove.Header = {.Offset = GetCursorOffset(), .Type = FEXCore::CPU::RelocationTypes::RELOC_NAMED_THUNK_MOVE};
+   MoveABI.NamedThunkMove.Symbol = Sum;
+@@ -55,7 +56,7 @@ Arm64JITCore::NamedSymbolLiteralPair Arm64JITCore::InsertNamedSymbolLiteral(FEXC
+   return Lit;
+ }
+ 
+-void Arm64JITCore::PlaceNamedSymbolLiteral(NamedSymbolLiteralPair Lit) {
++void Arm64JITCore::PlaceNamedSymbolLiteral(NamedSymbolLiteralPair Lit, bool Narrow) {
+   switch (Lit.MoveABI.Header.Type) {
+   case RelocationTypes::RELOC_NAMED_SYMBOL_LITERAL:
+   case RelocationTypes::RELOC_GUEST_RIP_LITERAL:
+@@ -67,6 +68,14 @@ void Arm64JITCore::PlaceNamedSymbolLiteral(NamedSymbolLiteralPair Lit) {
+   default: ERROR_AND_DIE_FMT("Unknown relocation type for {}", __FUNCTION__);
+   }
+ 
++  if (RecordStoreSites) {
++    if (Lit.MoveABI.Header.Type == RelocationTypes::RELOC_GUEST_RIP_LITERAL) {
++      RecordStoreSite({static_cast<uint32_t>(GetCursorOffset()),
++                            Narrow ? Context::StoreSiteKind::RIP32 : Context::StoreSiteKind::RIP64});
++    } else {
++      StoreUnsupported = true;
++    }
++  }
+   BindOrRestart(&Lit.Loc);
+   dc64(Lit.Lit);
+   Relocations.emplace_back(Lit.MoveABI);
+@@ -88,7 +97,14 @@ auto Arm64JITCore::InsertGuestRIPLiteral(uint64_t GuestRIP) -> NamedSymbolLitera
+   };
+ }
+ 
+-void Arm64JITCore::InsertGuestRIPMove(ARMEmitter::Register Reg, uint64_t Constant) {
++void Arm64JITCore::InsertGuestRIPMove(ARMEmitter::Register Reg, uint64_t Constant, bool Narrow) {
++  if (RecordStoreSites) {
++    RecordStoreSite({static_cast<uint32_t>(GetCursorOffset()),
++                          Narrow ? Context::StoreSiteKind::Move32 : Context::StoreSiteKind::Move64,
++                          static_cast<uint8_t>(Reg.Idx())});
++    EmitStoredMove(Reg, Constant, Narrow);
++    return;
++  }
+   Relocation MoveABI {};
+   MoveABI.GuestRIP.Header = {.Offset = GetCursorOffset(), .Type = FEXCore::CPU::RelocationTypes::RELOC_GUEST_RIP_MOVE};
+   // NOTE: Cache serialization will subtract the guest binary base address later to produce consistency results
+@@ -123,6 +139,7 @@ auto Arm64JITCore::InsertGuestPatchableRIPLiteral(uint64_t GuestRIP, uint64_t Si
+ 
+ void Arm64JITCore::InsertGuestPatchableMove(FEXCore::CPU::RelocationTypes Type, ARMEmitter::Register Reg, uint64_t Value,
+                                             uint64_t SiteAddress, uint8_t ValueSize) {
++  StoreUnsupported |= RecordStoreSites;
+   Relocation MoveABI = Relocation::Default();
+   MoveABI.GuestPatchableData.Header = {.Offset = GetCursorOffset(), .Type = Type};
+   MoveABI.GuestPatchableData.RegisterIndex = Reg.Idx();
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 0e9c79b05af6b334e2dbda92b0b0b4abd63f9282..eddd57922cd5a46de960773e5608795081acdfa6 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -78,7 +78,10 @@ DEF_OP(ExitFunction) {
+     return;
+   }
+ 
+-  if (IsInlineConstant(Op->NewRIP, &NewRIP) || IsInlineEntrypointOffset(Op->NewRIP, &NewRIP)) {
++  const bool RelativeRIP = IsInlineEntrypointOffset(Op->NewRIP, &NewRIP);
++  if (RelativeRIP || IsInlineConstant(Op->NewRIP, &NewRIP)) {
++    // A plain constant is not a tagged guest-PC expression.
++    StoreUnsupported |= RecordStoreSites && !RelativeRIP;
+ #ifdef ARCHITECTURE_arm64ec
+     if (NewRIP < EC_CODE_BITMAP_MAX_ADDRESS && RtlIsEcCode(NewRIP)) {
+       str(REG_CALLRET_SP, STATE_PTR(CpuStateFrame, State.callret_sp));
+@@ -182,7 +185,7 @@ DEF_OP(ExitFunction) {
+         ldrb(TMP1, STATE_PTR(CpuStateFrame, State.flags[X86State::RFLAG_TF_RAW_LOC]));
+         (void)cbz(ARMEmitter::Size::i32Bit, TMP1, &TFUnset);
+         // todo do we need to account for cache patching here?
+-        InsertGuestRIPMove(TMP1, NewRIP);
++        InsertGuestRIPMove(TMP1, NewRIP, !CTX->Config.Is64BitMode());
+         str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+         ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+         blr(TMP2);
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+index 13cbf4e857c1de9d9c50e1a25e5c7fafc4e9253e..1ac84ae19aa0346913502f96e1ebc1cc60637627 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+@@ -733,7 +733,7 @@ void Arm64JITCore::EmitEmbedderFPSites() {
+     }
+     str(Site->Result.Q(), STATE, Scratch + Core::EMBEDDER_FP_SCRATCH_RESULT);
+     LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->Descriptor);
+-    LoadConstant(ARMEmitter::Size::i64Bit, TMP2, Site->GuestRIP);
++    LoadEmbedderRIP(TMP2, Site->GuestRIP);
+     ARMEmitter::ForwardLabel Resume;
+     adr_OrRestart(TMP3, &Resume);
+     ldr(TMP4, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderFPCheck));
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index 52fa85b5f1a11ff56855cf0aa95f0566eb161199..37df81ba48ce615c63ea1e3211085918b78e7432 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -392,7 +392,7 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     }
+     EmitEmbedderUnretired(Site->Unretired);
+     if (!Site->RIPInState) {
+-      LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->GuestRIP);
++      LoadEmbedderRIP(TMP1, Site->GuestRIP);
+       str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+     }
+     if (Site->FaultData) {
+@@ -424,7 +424,7 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     b_OrRestart(Site->Target);
+     (void)Bind(&Exhausted);
+     EmitEmbedderUnretired(Site->Unretired);
+-    LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->GuestRIP);
++    LoadEmbedderRIP(TMP1, Site->GuestRIP);
+     str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+     LoadConstant(ARMEmitter::Size::i32Bit, TMP1, Site->ExitReason);
+     str(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.ExitReason));
+@@ -640,7 +640,7 @@ void Arm64JITCore::EmitEmbedderUnsupported(const char* What) {
+   // at the instruction, reported to the host, instead of touching host memory.
+   LogMan::Msg::EFmt("Embedded JIT: unsupported {} at RIP {:#x}", What, EmbedderCurrentRIP);
+   EmitEmbedderUnretired(EmbedderUnretired(false));
+-  LoadConstant(ARMEmitter::Size::i64Bit, TMP1, EmbedderCurrentRIP);
++  LoadEmbedderRIP(TMP1, EmbedderCurrentRIP);
+   str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+   LoadConstant(ARMEmitter::Size::i32Bit, TMP1, Core::EMBEDDER_EXIT_UNSUPPORTED);
+   str(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.ExitReason));
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index dfc051924ee2d36708934f48d03b2830f4638f5a..1cfde84ad7c24fc8d16ec0350abd582706cca82a 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -943,7 +943,7 @@ CodeBuffer::CodeBufferAllocation Arm64JITCore::AllocateCodeBufferInSharedCache(s
+ }
+ 
+ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+-                                                   FEXCore::Core::DebugData* DebugData, bool CheckTF) {
++                                                   FEXCore::Core::DebugData* DebugData, bool CheckTF, StoreCompile* Store) {
+   FEXCORE_PROFILE_SCOPED("Arm64::EmitJITCode");
+ 
+   const auto PrevNumAllocations = Relocations.size();
+@@ -981,6 +981,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+ 
+   uint32_t SSACount = IR->GetSSACount();
+   EmbedderStubBranches.clear();
++  RecordStoreSites = Store != nullptr;
++  StoreUnsupported = false;
++  StoreSites = Store ? Store->Sites : std::span<Context::StoreSite>{};
++  StoreSiteCount = 0;
+   // Every buffer this context allocates is as long as this one or grows no
+   // further than a branch reaches. A unit that branches into the stubs runs
+   // only where it was placed, so code that has to be relocatable uses none.
+@@ -1196,7 +1200,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+       PlaceNamedSymbolLiteral(
+         InsertGuestPatchableRIPLiteral(PendingJumpThunk.GuestRIP, PendingJumpThunk.PatchSiteAddress, PendingJumpThunk.PatchSiteSize));
+     } else {
+-      PlaceNamedSymbolLiteral(InsertGuestRIPLiteral(PendingJumpThunk.GuestRIP)); // GuestRIP
++      PlaceNamedSymbolLiteral(InsertGuestRIPLiteral(PendingJumpThunk.GuestRIP), !CTX->Config.Is64BitMode()); // GuestRIP
+     }
+     dc64(PendingJumpThunk.CallerAddress - ThunkAddress); // CallerOffset
+   }
+@@ -1303,12 +1307,17 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+       TempCodeBufferAllocator.DelayedDisownBuffer();
+       Relocations.resize(PrevNumAllocations, FEXCore::CPU::Relocation::Default());
+       this->IR = nullptr;
++      RecordStoreSites = false;
+       return {.TooLarge = true};
+     }
+     // NOTE: 16-byte alignment of the new cursor offset must be preserved for block linking records
+     LOGMAN_THROW_A_FMT((reinterpret_cast<uintptr_t>(AllocatedInfo.BufferAllocationOffset) % 16) == 0, "Allocated buffer wasn't 16B "
+                                                                                                       "aligned?");
+ 
++    if (Store && Store->Reads && Store->Reads->Valid) {
++      SaveStoreEmission(*Store);
++    }
++
+     // Branches to the buffer's stubs, now that the unit has its place.
+     for (const auto& Branch : EmbedderStubBranches) {
+       const int64_t Distance = (AllocatedInfo.BufferBase + Branch.Target) - (AllocatedInfo.BufferAllocationOffset + Branch.Offset);
+@@ -1366,10 +1375,121 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   DebugData->Relocations = &Relocations;
+ 
+   this->IR = nullptr;
++  RecordStoreSites = false;
+ 
+   return std::move(CodeData);
+ }
+ 
++void Arm64JITCore::EmitStoredMove(ARMEmitter::Register Reg, uint64_t Value, bool Narrow) {
++  const auto Width = Narrow ? ARMEmitter::Size::i32Bit : ARMEmitter::Size::i64Bit;
++  movz(Width, Reg, Value & 0xffff);
++  for (unsigned Shift = 16; Shift < (Narrow ? 32U : 64U); Shift += 16) {
++    movk(Width, Reg, (Value >> Shift) & 0xffff, Shift);
++  }
++}
++
++bool Arm64JITCore::PatchStoreStub(uint8_t* Code, CodeBuffer::CodeBufferAllocation Allocation, uint32_t Offset, uint32_t Target) {
++  const auto Distance = static_cast<int64_t>(Target) - (Allocation.BufferAllocationOffset - Allocation.BufferBase) - Offset;
++  if (Distance < -(int64_t {1} << 27) || Distance >= 0 || Distance % 4 != 0) {
++    return false;
++  }
++  uint32_t Inst {};
++  ARMEmitter::Emitter Branch(reinterpret_cast<uint8_t*>(&Inst), sizeof(Inst));
++  Branch.b(static_cast<uint32_t>(Distance / 4));
++  memcpy(Code + Offset, &Inst, sizeof(Inst));
++  return true;
++}
++
++void Arm64JITCore::SaveStoreEmission(StoreCompile& Store) {
++  const auto EntryPoint = CodeData.EntryPoints.find(Entry);
++  if (StoreUnsupported || CodeData.EntryPoints.size() != 1 || EntryPoint == CodeData.EntryPoints.end()) {
++    Store.Store->Compiled(std::span<const uint8_t, Context::StorePageSize> {Store.Page, Context::StorePageSize}, *Store.Reads, nullptr);
++    return;
++  }
++  for (const auto& Branch : EmbedderStubBranches) {
++    RecordStoreSite({Branch.Offset, Branch.Target == EmbedderStubMissOffset ? Context::StoreSiteKind::MissStub
++                                                                                : Context::StoreSiteKind::BudgetStub});
++  }
++  if (StoreUnsupported) {
++    return;
++  }
++  const Context::StoreEmission Emission {
++    .EntryOffset = static_cast<uint32_t>(EntryPoint->second - CodeData.BlockBegin),
++    .SharedStubs = EmbedderUseStubs,
++    .Sites = StoreSites.first(StoreSiteCount),
++    .Code = {CodeData.BlockBegin, CodeData.Size},
++  };
++  Store.Store->Compiled(std::span<const uint8_t, Context::StorePageSize> {Store.Page, Context::StorePageSize}, *Store.Reads, &Emission);
++}
++
++CodeBuffer::CodeBufferAllocation Arm64JITCore::PrepareStoredCode(uint64_t GuestRIP, Context::StoredCode& Unit) {
++  using Context::StoreSiteKind;
++  if (Unit.SharedStubs != CurrentCodeBuffer->SharedStubsInReach() || Unit.EntryOffset >= Unit.Code.size() ||
++      Unit.EntryOffset % 4 != 0 || Unit.Code.size() % 16 != 0) {
++    return {};
++  }
++
++  auto Allocation = AllocateCodeBufferInSharedCache(Unit.Code.size());
++  if (!Allocation.BufferAllocationOffset || Unit.SharedStubs != CurrentCodeBuffer->SharedStubsInReach()) {
++    return {};
++  }
++  const auto Delta = GuestRIP - Unit.SourceRIP;
++  for (const auto& Site : Unit.Sites) {
++    const auto Width = Site.Kind == StoreSiteKind::Move64 ? 16U :
++                       Site.Kind == StoreSiteKind::Move32 || Site.Kind == StoreSiteKind::RIP64 ||
++                       Site.Kind == StoreSiteKind::RIP32 ? 8U : 4U;
++    if (Site.Offset % 4 != 0 || Site.Offset >= Unit.Code.size() || Width > Unit.Code.size() - Site.Offset) {
++      return {};
++    }
++    auto* Address = Unit.Code.data() + Site.Offset;
++    switch (Site.Kind) {
++    case StoreSiteKind::MissStub:
++    case StoreSiteKind::BudgetStub:
++      if (!Unit.SharedStubs || !PatchStoreStub(Unit.Code.data(), Allocation, Site.Offset,
++              Site.Kind == StoreSiteKind::MissStub ? EmbedderStubMissOffset : EmbedderStubBudgetOffset)) {
++        return {};
++      }
++      break;
++    case StoreSiteKind::RIP64:
++    case StoreSiteKind::RIP32: {
++      uint64_t RIP;
++      memcpy(&RIP, Address, sizeof(RIP));
++      RIP += Delta;
++      if (Site.Kind == StoreSiteKind::RIP32) {
++        RIP = static_cast<uint32_t>(RIP);
++      }
++      memcpy(Address, &RIP, sizeof(RIP));
++      break;
++    }
++    case StoreSiteKind::Move64:
++    case StoreSiteKind::Move32: {
++      if (Site.Register >= 31) {
++        return {};
++      }
++      uint64_t RIP {};
++      for (unsigned Offset = 0; Offset < Width; Offset += 4) {
++        uint32_t Inst;
++        memcpy(&Inst, Address + Offset, sizeof(Inst));
++        RIP |= static_cast<uint64_t>((Inst >> 5) & 0xffff) << (Offset * 4);
++      }
++      SetBuffer(Address, Width);
++      EmitStoredMove(ARMEmitter::Register {Site.Register}, RIP + Delta, Site.Kind == StoreSiteKind::Move32);
++      SetBuffer(nullptr, 0);
++      break;
++    }
++    }
++  }
++  return Allocation;
++}
++
++void Arm64JITCore::PublishStoredCode(uint8_t* Destination, std::span<const uint8_t> Code) {
++  {
++    FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
++    memcpy(FEXCore::Allocator::WritableAlias(Destination), Code.data(), Code.size());
++  }
++  ClearICache(Destination, Code.size());
++}
++
+ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> HostBytes) {
+   // we stored it aligned, better still be?
+   LOGMAN_THROW_A_FMT(HostBytes.size() % 16 == 0, "Needs to be 16B aligned!");
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 197db1c5b691f1b99547c5833847b71374fd0857..6e3b9aafe1c04feac2ee304d4f31466853c89ea6 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -53,7 +53,10 @@ public:
+ 
+   [[nodiscard]]
+   CPUBackend::CompiledCode EmitJITCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+-                                       FEXCore::Core::DebugData* DebugData, bool CheckTF) override;
++                                       FEXCore::Core::DebugData* DebugData, bool CheckTF, StoreCompile* Store) override;
++
++  CodeBuffer::CodeBufferAllocation PrepareStoredCode(uint64_t GuestRIP, Context::StoredCode& Unit) override;
++  void PublishStoredCode(uint8_t* Destination, std::span<const uint8_t> Code) override;
+ 
+   [[nodiscard]]
+   CPUBackend::CompiledCode LoadCachedCode(std::span<const uint8_t> HostBytes) override;
+@@ -282,6 +285,27 @@ private:
+     uint32_t Target;
+   };
+   fextl::vector<EmbedderStubBranch> EmbedderStubBranches;
++  std::span<Context::StoreSite> StoreSites;
++  size_t StoreSiteCount {};
++  bool RecordStoreSites {};
++  bool StoreUnsupported {};
++  void LoadEmbedderRIP(ARMEmitter::Register Reg, uint64_t RIP) {
++    if (RecordStoreSites) {
++      InsertGuestRIPMove(Reg, RIP);
++    } else {
++      LoadConstant(ARMEmitter::Size::i64Bit, Reg, RIP);
++    }
++  }
++  void RecordStoreSite(Context::StoreSite Site) {
++    if (StoreSiteCount < StoreSites.size()) {
++      StoreSites[StoreSiteCount++] = Site;
++    } else {
++      StoreUnsupported = true;
++    }
++  }
++  void EmitStoredMove(ARMEmitter::Register Reg, uint64_t Value, bool Narrow);
++  static bool PatchStoreStub(uint8_t* Code, CodeBuffer::CodeBufferAllocation Allocation, uint32_t Offset, uint32_t Target);
++  void SaveStoreEmission(StoreCompile& Store);
+   bool EmbedderUseStubs {};
+   void EmitEmbedderStubBranch(uint32_t Target);
+   void EmbedderEnterMiss();
+@@ -740,7 +764,7 @@ private:
+    * @param Reg - The GPR to move the guest RIP in to
+    * @param Constant - The guest RIP that will be relocated
+    */
+-  void InsertGuestRIPMove(ARMEmitter::Register Reg, uint64_t Constant);
++  void InsertGuestRIPMove(ARMEmitter::Register Reg, uint64_t Constant, bool Narrow = false);
+ 
+   void InsertGuestPatchableMove(FEXCore::CPU::RelocationTypes Type, ARMEmitter::Register Reg, uint64_t Value, uint64_t SiteAddress,
+                                 uint8_t ValueSize);
+@@ -774,7 +798,7 @@ private:
+    *
+    * @param Lit - Which literal to place
+    */
+-  void PlaceNamedSymbolLiteral(NamedSymbolLiteralPair Lit);
++  void PlaceNamedSymbolLiteral(NamedSymbolLiteralPair Lit, bool Narrow = false);
+ 
+   fextl::vector<FEXCore::CPU::Relocation> Relocations;
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+index ebc570f5fc630aabbc6ab298ce05f3a2314cdd8b..56a894c87817431a5ae838ccb6fc4637dbf1a6ae 100644
+--- a/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/MemoryOps.cpp
+@@ -2151,7 +2151,7 @@ void Arm64JITCore::EmitEmbedderString(bool IsCopy, uint32_t ElementSize, ARMEmit
+   LoadConstant(ARMEmitter::Size::i64Bit, TMP1,
+                ElementSize | (static_cast<uint64_t>(IsCopy) << 32) | (static_cast<uint64_t>(EmbedderUnretired(false)) << 48));
+   str(TMP1, ARMEmitter::Reg::rsp, offsetof(Core::EmbedderStringOp, ElementSize));
+-  LoadConstant(ARMEmitter::Size::i64Bit, TMP1, EmbedderCurrentRIP);
++  LoadEmbedderRIP(TMP1, EmbedderCurrentRIP);
+   str(TMP1, ARMEmitter::Reg::rsp, offsetof(Core::EmbedderStringOp, GuestRIP));
+ 
+   // As the TLB-miss path: the state spill keeps only the low halves of the
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 9697c8c9ccb936190edce8b3b99dce0cfc67272a..bd50786dcd1f52867f7b394ca8d9f195ef36bf52 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -46,9 +46,14 @@ using CustomIREntrypointHandler = std::function<void(uintptr_t Entrypoint, IR::I
+ 
+ using ExitHandler = std::function<void(Core::InternalThreadState* Thread)>;
+ 
++class EmbedderCodeStore;
++
+ class Context {
+ public:
+   virtual ~Context() = default;
++
++  /// Enable the process-local macOS lab store for an embedded context.
++  FEX_DEFAULT_VISIBILITY void SetEmbedderCodeStore(EmbedderCodeStore* Store);
+   /**
+    * @brief [[threadsafe]] Create a new FEXCore context object
+    *
+diff --git a/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h b/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..265555456317b107c5d1753387cd7c4f4378e860
+--- /dev/null
++++ b/FEXCore/include/FEXCore/Core/EmbedderCodeStore.h
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <bitset>
++#include <cstdint>
++#include <span>
++
++namespace FEXCore::Context {
++
++inline constexpr size_t StorePageSize = 4096;
++
++struct StoreByte {
++  uint16_t Offset;
++  uint8_t Value;
++  uint8_t Reserved {};
++  bool operator==(const StoreByte&) const = default;
++};
++
++struct StoreReadRecord {
++  std::array<uint8_t, StorePageSize> Values;
++  std::bitset<StorePageSize> Read;
++  bool Valid {true};
++  uint16_t First {StorePageSize};
++  uint16_t End {};
++
++  void Reset() {
++    Read.reset();
++    Valid = true;
++    First = StorePageSize;
++    End = 0;
++  }
++
++  void Observe(uint16_t Offset, uint8_t Value) {
++    if (Read[Offset]) {
++      Valid &= Values[Offset] == Value;
++    } else {
++      Values[Offset] = Value;
++      Read.set(Offset);
++      First = std::min(First, Offset);
++      End = std::max<uint16_t>(End, Offset + 1);
++    }
++  }
++};
++
++enum class StoreSiteKind : uint8_t {
++  RIP64, RIP32, Move64, Move32, MissStub, BudgetStub,
++};
++
++struct StoreSite {
++  uint32_t Offset;
++  StoreSiteKind Kind;
++  uint8_t Register {};
++  uint16_t Reserved {};
++};
++
++struct StoreCompileScratch {
++  StoreReadRecord Reads;
++  std::array<StoreSite, 1024> Sites;
++};
++
++struct StoredCode {
++  uint64_t SourceRIP {};
++  uint32_t EntryOffset {};
++  bool SharedStubs {};
++  std::span<const StoreByte> Bytes;
++  std::span<const StoreSite> Sites;
++  std::span<uint8_t> Code;
++};
++
++struct StoreEmission {
++  uint32_t EntryOffset;
++  bool SharedStubs;
++  std::span<const StoreSite> Sites;
++  std::span<const uint8_t> Code;
++};
++
++struct StoreConfiguration {
++  std::array<uint64_t, 6> Words {};
++  bool operator==(const StoreConfiguration&) const = default;
++};
++
++class EmbedderCodeStore {
++public:
++  virtual ~EmbedderCodeStore() = default;
++  virtual StoreCompileScratch& Scratch() noexcept = 0;
++  virtual void Begin(uint64_t RIP, StoreConfiguration Config) noexcept = 0;
++  virtual bool Lookup(std::span<const uint8_t, StorePageSize> Page, StoredCode& Unit) noexcept = 0;
++  virtual void Compiled(std::span<const uint8_t, StorePageSize> Page, const StoreReadRecord& Reads,
++                        const StoreEmission* Emission) noexcept = 0;
++  virtual bool ReadyToPublish() noexcept = 0;
++  virtual void Placed() noexcept = 0;
++  virtual void End() noexcept = 0;
++};
++} // namespace FEXCore::Context
+diff --git a/FEXCore/include/FEXCore/Utils/SHMStats.h b/FEXCore/include/FEXCore/Utils/SHMStats.h
+index c5844fe1020f64a610acd7894cc0a8a60ad9a450..ed68eea0e8658a382a61d478afbcf16c8d50220e 100644
+--- a/FEXCore/include/FEXCore/Utils/SHMStats.h
++++ b/FEXCore/include/FEXCore/Utils/SHMStats.h
+@@ -87,6 +87,8 @@ public:
+     : Begin {Stat ? GetCycleCounter() : 0}
+     , Stat {Stat} {}
+ 
++  void Cancel() { Stat = nullptr; }
++
+   ~AccumulationBlock() {
+     if (Stat) {
+       const auto Duration = GetCycleCounter() - Begin + FlatOffset;

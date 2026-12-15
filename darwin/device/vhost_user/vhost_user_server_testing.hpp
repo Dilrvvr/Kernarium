@@ -19,4 +19,7 @@ void setBackendWaitTiming(
     std::chrono::milliseconds bound,
     int pollIntervalMilliseconds) noexcept;
 
+/* Shortens the real time between startup reports. Zero restores the period. */
+void setStartupReportInterval(std::chrono::milliseconds interval) noexcept;
+
 } // namespace uml::gpu::testing

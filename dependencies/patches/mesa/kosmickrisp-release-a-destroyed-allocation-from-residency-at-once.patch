@@ -1,19 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 26 Sep 2026 23:33:37 +0900
+Date: Thu, 3 Dec 2026 21:17:48 +0900
 Subject: [PATCH] kosmickrisp: release a destroyed allocation from residency at
  once
 
 A residency set holds every allocation of its last commit, and removing
 an allocation takes effect only at the next commit. The device set is
-committed only when work is submitted, so memory freed after a submission
-had made it resident stayed allocated until the device's next
+committed only when work is submitted, so memory freed after a
+submission had made it resident stayed allocated until the device's next
 submission. A client that frees and reallocates without submitting, or
 never submits again, accumulated the freed memory.
 
-Commit the set whenever an allocation leaves it. Vulkan requires the work
-that uses an object to finish before the object is destroyed, so the
-commit cannot take residency from pending work.
+Commit the set whenever an allocation leaves it. Vulkan requires the
+work that uses an object to finish before the object is destroyed, so
+the commit cannot take residency from pending work.
 
 That commit and the release after it run on the freeing thread, beside
 the queue commits of the submitting thread. Metal reads the residency
@@ -33,22 +33,25 @@ allocations and the submitting thread nothing.
 test_residency_commit_race allocates and frees memory on one thread
 while another submits, under shader validation; without the lock it
 crashes almost every run.
+
+Use the residency lock in the common upstream direct and re-recorded
+commit path. Add this wrapper to the probe when topics 125 and 130 land.
 ---
  src/kosmickrisp/vulkan/kk_device.c            |  47 +++-
  src/kosmickrisp/vulkan/kk_device.h            |   5 +
- src/kosmickrisp/vulkan/kk_queue.c             |   6 +-
+ src/kosmickrisp/vulkan/kk_queue.c             |   4 +-
  src/kosmickrisp/vulkan/meson.build            |  37 +++
  .../tests/test_residency_commit_race.cpp      | 257 ++++++++++++++++++
  .../vulkan/tests/test_residency_release.m     | 117 ++++++++
- 6 files changed, 460 insertions(+), 9 deletions(-)
+ 6 files changed, 458 insertions(+), 9 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_residency_commit_race.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/test_residency_release.m
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 83ccc40a2920313e3978351cc724e76cd4f49e37..17247a46280e67677483b64f9ab04ba98ce526fa 100644
+index 39363a396692cfdb10b08420699e0bfa5ce077e8..16a33712d3e53c8bfa50ae260122fceb05a60e2b 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -554,14 +554,30 @@ kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap)
+@@ -447,14 +447,30 @@ kk_device_add_heap_to_residency_set(struct kk_device *dev, mtl_heap *heap)
     simple_mtx_unlock(&dev->residency_set.mutex);
  }
  
@@ -82,7 +85,7 @@ index 83ccc40a2920313e3978351cc724e76cd4f49e37..17247a46280e67677483b64f9ab04ba9
  void
  kk_device_add_buffer_to_residency_set(struct kk_device *dev, mtl_buffer *buffer)
  {
-@@ -574,9 +590,7 @@ void
+@@ -467,9 +483,7 @@ void
  kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
                                             mtl_buffer *buffer)
  {
@@ -93,7 +96,7 @@ index 83ccc40a2920313e3978351cc724e76cd4f49e37..17247a46280e67677483b64f9ab04ba9
  }
  
  void
-@@ -590,9 +604,28 @@ kk_device_add_texture_to_residency_set(struct kk_device *dev, mtl_texture *textu
+@@ -483,9 +497,28 @@ kk_device_add_texture_to_residency_set(struct kk_device *dev, mtl_texture *textu
  void
  kk_device_remove_texture_from_residency_set(struct kk_device *dev,
                                              mtl_texture *texture)
@@ -124,10 +127,10 @@ index 83ccc40a2920313e3978351cc724e76cd4f49e37..17247a46280e67677483b64f9ab04ba9
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index b6abffab30bf792984aa9890ae4d44b0abf3ba76..e726ab2ed10d6d309944ffe67f53eca7fec883cc 100644
+index 5028e481015a582a9bfc623bb8ba7c62c8840715..33a993d8239bb47f471b4ed4d1fea17d8c8b38de 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -221,6 +221,11 @@ void kk_device_add_texture_to_residency_set(struct kk_device *dev,
+@@ -146,6 +146,11 @@ void kk_device_add_texture_to_residency_set(struct kk_device *dev,
  void kk_device_remove_texture_from_residency_set(struct kk_device *dev,
                                                  mtl_texture *texture);
  void kk_device_make_resources_resident(struct kk_device *dev);
@@ -140,37 +143,28 @@ index b6abffab30bf792984aa9890ae4d44b0abf3ba76..e726ab2ed10d6d309944ffe67f53eca7
  /* Required to create a sampler */
  mtl_sampler *kk_sampler_create(struct kk_device *dev,
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index d595b8a606cdcd547dd3c8b75fc9e40aedfd27d9..ed0a65c9d0fa19e8a439d473f052b2d6362998f1 100644
+index ee886d6636bf93f481c8534cb56414042c50d746..02b21e3645819623c05e7f998f6ccb350462f6e9 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -508,7 +508,8 @@ kk_queue_probe(struct kk_queue *queue)
-                                            storage);
-    mtl_commit_options_add_feedback_handler(options, queue->feedback_callback,
-                                            submission);
--   mtl_command_queue_commit(queue->mtl_handle, &command_buffer, 1, options);
-+   kk_device_commit_to_queue(dev, queue->mtl_handle, &command_buffer, 1,
-+                             options);
-    mtl_release(options);
-    probed = true;
+@@ -117,8 +117,8 @@ kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+                                "Failed to allocate Metal commit options");
+    mtl_commit_options_add_feedback_handler(options, callback, user_data);
  
-@@ -680,7 +681,8 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
-          }
-          mtl_commit_options_add_feedback_handler(
-             options, queue->feedback_callback, submission);
--         mtl_command_queue_commit(queue->mtl_handle, cmds, count, options);
-+         kk_device_commit_to_queue(dev, queue->mtl_handle, cmds, count,
-+                                   options);
-          mtl_release(options);
-          if (recording)
-             kk_completed_recording_unref(recording);
+-   mtl_command_queue_commit(queue->mtl_handle, &cmd->metal.cmd_buf, 1u,
+-                            options);
++   kk_device_commit_to_queue(kk_queue_device(queue), queue->mtl_handle,
++                             &cmd->metal.cmd_buf, 1u, options);
+    mtl_release(options);
+    return VK_SUCCESS;
+ }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index ac065196b3c6d9094c1f3f029346001888c8c60b..07a6ddc1cc762571c2d37e6cc60a9d64c6317f9e 100644
+index 2446ee116f21f63b3f717d70e43e5a570101242e..421a08181c8f1e472d8d0325e049c9aca9b221e2 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1083,6 +1083,43 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 60,
-     )
+@@ -221,6 +221,43 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_residency_release',
 +      executable(
@@ -209,7 +203,7 @@ index ac065196b3c6d9094c1f3f029346001888c8c60b..07a6ddc1cc762571c2d37e6cc60a9d64
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_line_raster_cache',
+       'kosmickrisp_invalid_view_type',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_residency_commit_race.cpp b/src/kosmickrisp/vulkan/tests/test_residency_commit_race.cpp
 new file mode 100644

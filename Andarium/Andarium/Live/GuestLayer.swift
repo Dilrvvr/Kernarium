@@ -84,6 +84,8 @@ struct GuestLayer: View {
         display.contactDidChange = { [model] slot, pressed in
             model.inputProbe?.record("touch \(slot) \(pressed ? "down" : "up")")
         }
+        // An Apple Pencil is the guest's stylus where the guest has one.
+        display.stylus = (model.driver as? LiveRuntime)?.stylus
         return display
     }
 

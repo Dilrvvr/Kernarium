@@ -1,27 +1,29 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 14:39:23 +0900
+Date: Thu, 3 Dec 2026 19:53:09 +0900
 Subject: [PATCH] venus: pass through VK_KHR_pipeline_binary
 
-The local venus-protocol series gives the extension's five commands their
-command ids and codecs, and the renderer now tracks VkPipelineBinaryKHR as an
-object, so the driver can carry the extension by forwarding each command and
-naming the binaries it creates.
+The local venus-protocol series gives the extension's five commands
+their command ids and codecs, and the renderer now tracks
+VkPipelineBinaryKHR as an object, so the driver can carry the extension
+by forwarding each command and naming the binaries it creates.
 
-vkCreatePipelineBinariesKHR is the only command with work of its own. Its
-count is in-out inside VkPipelineBinaryHandlesInfoKHR and an application asks
-how many binaries a pipeline yields by offering no handle array, so a query
-names no objects and creates none. When handles are offered, the driver names
-one object per handle up front, because the renderer needs an id for each
-binary before it can create one, and releases the objects the host driver did
-not take once the reply says how many it filled. The renderer never saw those
-ids, so releasing them crosses no ring.
+vkCreatePipelineBinariesKHR is the only command with work of its own.
+Its count is in-out inside VkPipelineBinaryHandlesInfoKHR and an
+application asks how many binaries a pipeline yields by offering no
+handle array, so a query names no objects and creates none. When handles
+are offered, the driver names one object per handle up front, because
+the renderer needs an id for each binary before it can create one, and
+releases the objects the host driver did not take once the reply says
+how many it filled. The renderer never saw those ids, so releasing them
+crosses no ring.
 
-vkReleaseCapturedPipelineDataKHR is submitted asynchronously. It returns no
-data, its only failure is host allocation, and waiting for a reply would stall
-the ring for a capture-tooling command.
+vkReleaseCapturedPipelineDataKHR is submitted asynchronously. It returns
+no data, its only failure is host allocation, and waiting for a reply
+would stall the ring for a capture-tooling command.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Place the pipeline binary queries after upstream maintenance11 and
+retain both extensions.
 ---
  src/virtio/vulkan/vn_physical_device.c |   6 +
  src/virtio/vulkan/vn_pipeline.c        | 162 +++++++++++++++++++++++++
@@ -29,26 +31,26 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  3 files changed, 176 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index b5be4de93f825391dfd457f5d5e94843fbb4fc49..cad47760ad53f58501c18c07871b1d3a5ee703c5 100644
+index 4d130b5d4cc20d279b7455db986a80fda7213416..8f99ca8a6535045086ab85a5f975c5aa06e0bb69 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -188,6 +188,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
-       VkPhysicalDeviceMaintenance8FeaturesKHR maintenance_8;
+@@ -181,6 +181,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
        VkPhysicalDeviceMaintenance9FeaturesKHR maintenance_9;
        VkPhysicalDeviceMaintenance10FeaturesKHR maintenance_10;
+       VkPhysicalDeviceMaintenance11FeaturesKHR maintenance_11;
 +      VkPhysicalDevicePipelineBinaryFeaturesKHR pipeline_binary;
        VkPhysicalDeviceRayQueryFeaturesKHR ray_query;
        VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR
           ray_tracing_maintenance_1;
-@@ -377,6 +378,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
-    VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_8_FEATURES_KHR, local_feats.maintenance_8, exts->KHR_maintenance8);
+@@ -376,6 +377,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
     VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_9_FEATURES_KHR, local_feats.maintenance_9, exts->KHR_maintenance9);
     VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_10_FEATURES_KHR, local_feats.maintenance_10, exts->KHR_maintenance10);
+    VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_11_FEATURES_KHR, local_feats.maintenance_11, exts->KHR_maintenance11);
 +   VN_ADD_PNEXT_EXT(feats2, PIPELINE_BINARY_FEATURES_KHR, local_feats.pipeline_binary, exts->KHR_pipeline_binary);
     VN_ADD_PNEXT_EXT(feats2, RAY_QUERY_FEATURES_KHR, local_feats.ray_query, exts->KHR_ray_query);
     VN_ADD_PNEXT_EXT(feats2, RAY_TRACING_MAINTENANCE_1_FEATURES_KHR, local_feats.ray_tracing_maintenance_1, exts->KHR_ray_tracing_maintenance1);
     VN_ADD_PNEXT_EXT(feats2, RAY_TRACING_PIPELINE_FEATURES_KHR, local_feats.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
-@@ -661,6 +663,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
+@@ -665,6 +667,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
        VkPhysicalDeviceMaintenance7PropertiesKHR maintenance_7;
        VkPhysicalDeviceMaintenance9PropertiesKHR maintenance_9;
        VkPhysicalDeviceMaintenance10PropertiesKHR maintenance_10;
@@ -56,7 +58,7 @@ index b5be4de93f825391dfd457f5d5e94843fbb4fc49..cad47760ad53f58501c18c07871b1d3a
        VkPhysicalDeviceRayTracingPipelinePropertiesKHR ray_tracing_pipeline;
        VkPhysicalDeviceRobustness2PropertiesKHR robustness_2;
  
-@@ -760,6 +763,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
+@@ -766,6 +769,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
     VN_ADD_PNEXT_EXT(props2, MAINTENANCE_7_PROPERTIES_KHR, local_props.maintenance_7, exts->KHR_maintenance7);
     VN_ADD_PNEXT_EXT(props2, MAINTENANCE_9_PROPERTIES_KHR, local_props.maintenance_9, exts->KHR_maintenance9);
     VN_ADD_PNEXT_EXT(props2, MAINTENANCE_10_PROPERTIES_KHR, local_props.maintenance_10, exts->KHR_maintenance10);
@@ -64,7 +66,7 @@ index b5be4de93f825391dfd457f5d5e94843fbb4fc49..cad47760ad53f58501c18c07871b1d3a
     VN_ADD_PNEXT_EXT(props2, RAY_TRACING_PIPELINE_PROPERTIES_KHR, local_props.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
     VN_ADD_PNEXT_EXT(props2, ROBUSTNESS_2_PROPERTIES_KHR, local_props.robustness_2, exts->KHR_robustness2 || exts->EXT_robustness2);
  
-@@ -846,6 +850,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
+@@ -854,6 +858,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
     VN_SET_VK_PROPS_EXT(props, &local_props.maintenance_7, exts->KHR_maintenance7);
     VN_SET_VK_PROPS_EXT(props, &local_props.maintenance_9, exts->KHR_maintenance9);
     VN_SET_VK_PROPS_EXT(props, &local_props.maintenance_10, exts->KHR_maintenance10);
@@ -72,19 +74,19 @@ index b5be4de93f825391dfd457f5d5e94843fbb4fc49..cad47760ad53f58501c18c07871b1d3a
     VN_SET_VK_PROPS_EXT(props, &local_props.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
     VN_SET_VK_PROPS_EXT(props, &local_props.robustness_2, exts->KHR_robustness2 || exts->EXT_robustness2);
  
-@@ -1334,6 +1339,7 @@ vn_physical_device_get_passthrough_extensions(
-       .KHR_maintenance8 = true,
+@@ -1363,6 +1368,7 @@ vn_physical_device_get_passthrough_extensions(
        .KHR_maintenance9 = true,
        .KHR_maintenance10 = true,
+       .KHR_maintenance11 = true,
 +      .KHR_pipeline_binary = true,
        .KHR_pipeline_library = true,
        .KHR_ray_query = physical_dev->ray_tracing,
        .KHR_ray_tracing_maintenance1 = physical_dev->ray_tracing,
 diff --git a/src/virtio/vulkan/vn_pipeline.c b/src/virtio/vulkan/vn_pipeline.c
-index e4204caf371aba50b9029a12333c6290dfce3337..b07fe5ecde323cbf818470fedffbef076b2772d9 100644
+index cf3e8ee765aaa90341cd6f14d8882003bc18316f..50b5562c02ba81920684559739db4b5953daecd2 100644
 --- a/src/virtio/vulkan/vn_pipeline.c
 +++ b/src/virtio/vulkan/vn_pipeline.c
-@@ -543,6 +543,168 @@ vn_MergePipelineCaches(VkDevice device,
+@@ -544,6 +544,168 @@ vn_MergePipelineCaches(VkDevice device,
     return VK_SUCCESS;
  }
  

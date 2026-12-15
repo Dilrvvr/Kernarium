@@ -21,6 +21,7 @@ kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -65,29 +66,29 @@ def main() -> int:
         )
         found = re.search(
             r"dumps=(\d+) workers=(\d+) traces=(\d+) entries=(\d+) "
-            r"unreliable=(\d+)", dumped.output)
+            r"unreliable=(\d+)",
+            dumped.output,
+        )
         dumps, workers, traces, entries, unreliable = (
-            tuple(int(found[index]) for index in range(1, 6))
-            if found else (0, 0, 0, 0, 0))
+            tuple(int(found[index]) for index in range(1, 6)) if found else (0, 0, 0, 0, 0)
+        )
         # The emulator's stderr shares the console, so a host fault report
         # made during the dump lands inside the command's output.
         reports = len(re.findall(r"^Darwin POSIX ", dumped.output, re.MULTILINE))
-        print(f"sysrq t ran {dumps} time(s), listed {workers} kernel workers "
-              f"with {entries} entries ({unreliable} unreliable) in {traces} "
-              f"Call Traces "
-              f"and printed {reports} host fault report line(s)")
+        print(
+            f"sysrq t ran {dumps} time(s), listed {workers} kernel workers "
+            f"with {entries} entries ({unreliable} unreliable) in {traces} "
+            f"Call Traces "
+            f"and printed {reports} host fault report line(s)"
+        )
         if dumped.return_code != 0 or dumps != 1 or workers < 1:
-            raise RuntimeError("sysrq t did not dump the kernel workers:\n"
-                               + dumped.output)
+            raise RuntimeError("sysrq t did not dump the kernel workers:\n" + dumped.output)
         if traces < 1 or entries < 1:
-            raise RuntimeError("sysrq t printed only empty Call Traces:\n"
-                               + dumped.output)
+            raise RuntimeError("sysrq t printed only empty Call Traces:\n" + dumped.output)
         if unreliable:
-            raise RuntimeError("sysrq t marked Call Trace entries unreliable:\n"
-                               + dumped.output)
+            raise RuntimeError("sysrq t marked Call Trace entries unreliable:\n" + dumped.output)
         if reports:
-            raise RuntimeError("the host reported recovered nofault reads:\n"
-                               + dumped.output)
+            raise RuntimeError("the host reported recovered nofault reads:\n" + dumped.output)
         guest.check_command("echo alive", 30, expected="alive")
         return 0
 

@@ -89,7 +89,9 @@ def main() -> None:
                 # release is the one the tracked pin names. An accepted release that
                 # is installed later is history, bound by its descriptor instead.
                 verify_release(
-                    source, android_root, acceptance_path=descriptor,
+                    source,
+                    android_root,
+                    acceptance_path=descriptor,
                     pin=android_root / "metadata/magisk.env",
                 )
             finally:
@@ -117,9 +119,11 @@ def main() -> None:
         # An accepted descriptor that names this release selects its artifact.
         accepted = android_root / "metadata/accepted-aot.env"
         try:
-            if accepted.is_file() and release_artifact.read_accepted(accepted)[
-                "LINEAGE24_ACCEPTED_AOT_RELEASE_ID"
-            ] == manifest["release_id"]:
+            if (
+                accepted.is_file()
+                and release_artifact.read_accepted(accepted)["LINEAGE24_ACCEPTED_AOT_RELEASE_ID"]
+                == manifest["release_id"]
+            ):
                 aot_accepted = accepted
             release_artifact.verify(
                 aot_artifact, repo=outer_root, release=source, accepted=aot_accepted
@@ -133,9 +137,9 @@ def main() -> None:
     if destination.exists() or destination.is_symlink():
         fail("accepted release is already installed")
 
-    staging_parent = Path(tempfile.mkdtemp(
-        prefix=f".{manifest['directory_name']}.", dir=destination_root
-    ))
+    staging_parent = Path(
+        tempfile.mkdtemp(prefix=f".{manifest['directory_name']}.", dir=destination_root)
+    )
     staging_path = staging_parent / manifest["directory_name"]
     staging_path.mkdir()
     try:

@@ -96,7 +96,9 @@ struct SessionView: View {
             }
             .overlay(alignment: .top) {
                 if model.session.showStats {
-                    StatsPill(readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery)
+                    StatsPill(
+                        readout: model.session.readout, memoryMiB: guestModel.memoryMiB, recovery: mode == .recovery,
+                        jit: model.runOnJit)
                         .transition(.move(edge: .top).combined(with: .opacity))
                         .padding(.top, StatsPlacement.capsuleTop(lift: model.hudLift))
                         .allowsHitTesting(false)

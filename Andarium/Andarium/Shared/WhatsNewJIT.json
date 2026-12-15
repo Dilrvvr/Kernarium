@@ -1,0 +1,44 @@
+[
+  {
+    "build": 20,
+    "after": "apple-pencil",
+    "entries": [
+      {
+        "id": "jit-status",
+        "title": "JIT",
+        "text": "Stats now shows whether Android runs on JIT. If you turned JIT on but it is not ready, Andarium asks before it starts without JIT.",
+        "symbol": "bolt.fill",
+        "requirement": {
+          "feature": "jit"
+        }
+      }
+    ]
+  },
+  {
+    "build": 20,
+    "replaces": "performance",
+    "entries": [
+      {
+        "id": "performance",
+        "title": "Performance",
+        "text": "Apps open up to 20% faster than in 1.2. With JIT, they open up to 51% faster, and 32-bit apps run up to 91% faster.",
+        "symbol": "speedometer"
+      }
+    ]
+  },
+  {
+    "build": 19,
+    "after": "screen-area",
+    "entries": [
+      {
+        "id": "jit",
+        "title": "JIT",
+        "text": "JIT now turns on by itself when StikDebug attaches: on iPhone and iPad, tap Turn on JIT in Performance on Home. JIT improves CPU performance by more than 100% while reducing host load by about 5%. 32-bit apps run much slower with JIT, so leave JIT off if you use them.",
+        "symbol": "bolt.fill",
+        "requirement": {
+          "feature": "jit"
+        }
+      }
+    ]
+  }
+]

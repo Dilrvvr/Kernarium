@@ -18,6 +18,7 @@ those counts must show.
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import re
@@ -62,8 +63,10 @@ RECLAIM_ROUND_CHILDREN = (6, 3, 3)
 def command(mode: str, round_: int | None = None) -> str:
     # The names of the rounds are digits: a round is one of RECLAIM_ROUNDS.
     choice = "" if round_ is None else f"AOT_SHARE_ROUND={round_} "
-    return (f"cd /data/local/tmp && AOT_SHARE_MODE={mode} {choice}LD_PRELOAD={PROGRAM} "
-            f"/system/bin/toybox true; echo rc=$?")
+    return (
+        f"cd /data/local/tmp && AOT_SHARE_MODE={mode} {choice}LD_PRELOAD={PROGRAM} "
+        f"/system/bin/toybox true; echo rc=$?"
+    )
 
 
 def invocations(mode: str) -> tuple[int | None, ...]:
@@ -71,13 +74,29 @@ def invocations(mode: str) -> tuple[int | None, ...]:
     return tuple(range(RECLAIM_ROUNDS)) if mode == "reclaim" else (None,)
 
 
-EXPECTED_CHILDREN = {"fork": 16, "copy": 16, "cow": 10, "cow-parent": 7, "mprotect": 6,
-                     "mprotect-write": 6, "pressure": 15, "evict": 6, "reclaim": 12}
+EXPECTED_CHILDREN = {
+    "fork": 16,
+    "copy": 16,
+    "cow": 10,
+    "cow-parent": 7,
+    "mprotect": 6,
+    "mprotect-write": 6,
+    "pressure": 15,
+    "evict": 6,
+    "reclaim": 12,
+}
 # Children that write a text page of their own copy, in the modes that make them,
 # and the children that run the library's unchanged pages.
 COW_WRITERS = {"cow": 3, "cow-parent": 7, "mprotect-write": 3}
-UNCHANGED_CHILDREN = {"cow": 7, "cow-parent": 0, "mprotect": 6, "mprotect-write": 3, "pressure": 15, "evict": 6,
-                      "reclaim": 12}
+UNCHANGED_CHILDREN = {
+    "cow": 7,
+    "cow-parent": 0,
+    "mprotect": 6,
+    "mprotect-write": 3,
+    "pressure": 15,
+    "evict": 6,
+    "reclaim": 12,
+}
 
 
 def modes(study: bool) -> tuple[str, ...]:
@@ -102,8 +121,7 @@ def run_mode(shell: Callable[..., str], mode: str, round_: int | None = None) ->
     children = [line for line in record if CHILD.match(line)]
     expected = EXPECTED_CHILDREN[mode] if round_ is None else RECLAIM_ROUND_CHILDREN[round_]
     if len(children) != expected:
-        raise ShareFailure(f"{mode}: {len(children)} children reported, "
-                           f"not {expected}:\n{output}")
+        raise ShareFailure(f"{mode}: {len(children)} children reported, not {expected}:\n{output}")
     return record
 
 
@@ -121,14 +139,16 @@ def compare(mode: str, off: list[str], on: list[str]) -> int:
     if off != on:
         for number, (before, after) in enumerate(zip(off, on), 1):
             if before != after:
-                raise ShareFailure(f"{mode} line {number}: {before!r} without the "
-                                   f"component, {after!r} with it")
+                raise ShareFailure(
+                    f"{mode} line {number}: {before!r} without the component, {after!r} with it"
+                )
         raise ShareFailure(f"{mode}: {len(off)} lines without the component, {len(on)} with it")
     return len(on)
 
 
 PRESSURE_ROUND = re.compile(
-    r"^# round (\d+): (\d+) faults read libz\.so's pages back; the pressure child exited -?\d+$")
+    r"^# round (\d+): (\d+) faults read libz\.so's pages back; the pressure child exited -?\d+$"
+)
 
 
 def check_readbacks(records: dict[str, list[str]]) -> str:
@@ -147,19 +167,27 @@ def check_readbacks(records: dict[str, list[str]]) -> str:
         raise ShareFailure("the pressure and evict rows lack their read-back counts")
     from_pressure = sum(int(m.group(2)) for m in pressure)
     from_evict = int(libz.group(2))
-    return (f"stock rows (informational): {from_pressure + from_evict} faults read libz.so's pages back "
-            f"({from_pressure} after pressure, {from_evict} after the eviction)")
+    return (
+        f"stock rows (informational): {from_pressure + from_evict} faults read libz.so's pages back "
+        f"({from_pressure} after pressure, {from_evict} after the eviction)"
+    )
 
 
 CONTROL = re.compile(r"^# control: (\d+) of 256 pages cached before, (\d+) after$")
 LIBZ = re.compile(r"^# libz\.so: (\d+) faults read pages back before the eviction, (\d+) after$")
-RECLAIM = re.compile(r"^# reclaim: libz\.so (\d+) pages cached before the eviction, (\d+) after; "
-                     r"(\d+) faults read them back$")
+RECLAIM = re.compile(
+    r"^# reclaim: libz\.so (\d+) pages cached before the eviction, (\d+) after; "
+    r"(\d+) faults read them back$"
+)
 
 
-def check_counts(mode: str, delta: dict[str, int], fork_shared: int | None,
-                 record: list[str] | None = None,
-                 per_round: list[dict[str, int]] | None = None) -> str:
+def check_counts(
+    mode: str,
+    delta: dict[str, int],
+    fork_shared: int | None,
+    record: list[str] | None = None,
+    per_round: list[dict[str, int]] | None = None,
+) -> str:
     """The framework's counters of libz.so around a mode in a diagnostics
     build: pages verified by their hash, verifications a verdict of another
     address space answered, and pages refused for lack of the kernel's
@@ -169,18 +197,24 @@ def check_counts(mode: str, delta: dict[str, int], fork_shared: int | None,
     shared = delta.get("shared", 0)
     hashed = delta.get("verified", 0)
     refused = delta.get("mutable", 0)
-    text = (f"share row {mode}: libz.so pages verified by hash {hashed}, answered by a "
-            f"shared verdict {shared}, refused for lack of the immutable fact {refused}")
+    text = (
+        f"share row {mode}: libz.so pages verified by hash {hashed}, answered by a "
+        f"shared verdict {shared}, refused for lack of the immutable fact {refused}"
+    )
     if mode == "fork":
         if shared < FORK_MIN_SHARED:
-            raise ShareFailure(f"{text}: sixteen children over the read-only library "
-                               f"found fewer than {FORK_MIN_SHARED} verdicts to reuse")
+            raise ShareFailure(
+                f"{text}: sixteen children over the read-only library "
+                f"found fewer than {FORK_MIN_SHARED} verdicts to reuse"
+            )
         if refused:
             raise ShareFailure(f"{text}: a page of the read-only library was refused")
     elif mode == "copy":
         if fork_shared is None or shared * 4 > fork_shared:
-            raise ShareFailure(f"{text}: a copy on a writable file system shared "
-                               f"verdicts (fork mode: {fork_shared})")
+            raise ShareFailure(
+                f"{text}: a copy on a writable file system shared "
+                f"verdicts (fork mode: {fork_shared})"
+            )
         # The kernel does not declare the copy's pages immutable: rewritten
         # code is not entered for them, and the page verification says so.
         if refused < 12:
@@ -190,8 +224,10 @@ def check_counts(mode: str, delta: dict[str, int], fork_shared: int | None,
         # system's, whatever its mapping says: each child that ran it must
         # have been refused it, and the pages nothing changed still shared.
         if refused < COW_WRITERS[mode]:
-            raise ShareFailure(f"{text}: {COW_WRITERS[mode]} children ran a copied page and "
-                               f"it was refused fewer times")
+            raise ShareFailure(
+                f"{text}: {COW_WRITERS[mode]} children ran a copied page and "
+                f"it was refused fewer times"
+            )
         if shared < max(UNCHANGED_CHILDREN[mode], 4):
             raise ShareFailure(f"{text}: the library's unchanged pages were not shared")
     elif mode == "mprotect":
@@ -203,8 +239,9 @@ def check_counts(mode: str, delta: dict[str, int], fork_shared: int | None,
             raise ShareFailure(f"{text}: the library's pages were not shared")
     elif mode == "pressure":
         if shared < UNCHANGED_CHILDREN[mode] or refused:
-            raise ShareFailure(f"{text}: the pages of the read-only library were not shared "
-                               "(or one was refused)")
+            raise ShareFailure(
+                f"{text}: the pages of the read-only library were not shared (or one was refused)"
+            )
     elif mode == "evict":
         text += evict_check(record or [], hashed, shared, refused)
     elif mode == "reclaim":
@@ -225,22 +262,33 @@ def reclaim_evicted(record: list[str]) -> int:
     for number, found in enumerate(rounds, 1):
         before, after, readbacks = (int(found.group(i)) for i in (1, 2, 3))
         if before < RECLAIM_MIN_CACHED:
-            raise ShareFailure(f"round {number}: libz.so had {before} pages cached, fewer than "
-                               f"{RECLAIM_MIN_CACHED}: the row cannot observe an eviction")
+            raise ShareFailure(
+                f"round {number}: libz.so had {before} pages cached, fewer than "
+                f"{RECLAIM_MIN_CACHED}: the row cannot observe an eviction"
+            )
         if (before - after) * 2 < before:
-            raise ShareFailure(f"round {number}: the guest evicted {before - after} of {before} pages "
-                               "of libz.so: it is not the study's privileged one (a stock kernel "
-                               "spares mapped file pages and reports every page of a read-only "
-                               "file resident)")
+            raise ShareFailure(
+                f"round {number}: the guest evicted {before - after} of {before} pages "
+                "of libz.so: it is not the study's privileged one (a stock kernel "
+                "spares mapped file pages and reports every page of a read-only "
+                "file resident)"
+            )
         if readbacks < 1:
-            raise ShareFailure(f"round {number}: {before - after} pages of libz.so were evicted and "
-                               "reading them back took no fault: the pages never left the page cache")
+            raise ShareFailure(
+                f"round {number}: {before - after} pages of libz.so were evicted and "
+                "reading them back took no fault: the pages never left the page cache"
+            )
         lost += before - after
     return lost
 
 
-def reclaim_check(record: list[str], hashed: int, shared: int, refused: int,
-                  per_round: list[dict[str, int]] | None = None) -> str:
+def reclaim_check(
+    record: list[str],
+    hashed: int,
+    shared: int,
+    refused: int,
+    per_round: list[dict[str, int]] | None = None,
+) -> str:
     """The reclaim mode: in each round the study kernel must have evicted most
     of libz.so's pages from every address space (the row fails on a guest that
     spares them) and reading them back must have taken faults; the children
@@ -257,25 +305,36 @@ def reclaim_check(record: list[str], hashed: int, shared: int, refused: int,
         raise ShareFailure("a page of the read-only library was refused")
     due = max(RECLAIM_MIN_HASHED * RECLAIM_ROUNDS, lost // 2)
     if hashed < due:
-        raise ShareFailure(f"{lost} pages of libz.so were evicted in {RECLAIM_ROUNDS} rounds and the "
-                           f"children that ran it again hashed only {hashed} pages (at least "
-                           f"{due} are due): a verdict of a frame the page cache gave up "
-                           "answered for the page read back")
+        raise ShareFailure(
+            f"{lost} pages of libz.so were evicted in {RECLAIM_ROUNDS} rounds and the "
+            f"children that ran it again hashed only {hashed} pages (at least "
+            f"{due} are due): a verdict of a frame the page cache gave up "
+            "answered for the page read back"
+        )
     if shared < 2:
         raise ShareFailure("the children after the eviction shared no verdict")
-    if per_round is None or len(per_round) != RECLAIM_ROUNDS or \
-            any("rehash" not in counted for counted in per_round):
-        raise ShareFailure("the reclaim row needs the framework's re-hash count of each round "
-                           f"({RECLAIM_ROUNDS} rounds, from a diagnostics build)")
+    if (
+        per_round is None
+        or len(per_round) != RECLAIM_ROUNDS
+        or any("rehash" not in counted for counted in per_round)
+    ):
+        raise ShareFailure(
+            "the reclaim row needs the framework's re-hash count of each round "
+            f"({RECLAIM_ROUNDS} rounds, from a diagnostics build)"
+        )
     forced = [counted["rehash"] for counted in per_round]
     for number, count in enumerate(forced[1:], 2):
         if count < RECLAIM_MIN_EPOCH_REHASHES:
-            raise ShareFailure(f"round {number}: no page was hashed again because the epoch of its "
-                               "frame had moved (re-hashes per round: "
-                               f"{', '.join(map(str, forced))}): the page cache gave no frame back to "
-                               "the page it held, so the row cannot observe the reuse")
-    return (f"; libz.so lost {lost} pages in {RECLAIM_ROUNDS} rounds, hashed again because the epoch "
-            f"moved {', '.join(map(str, forced))} (per round)")
+            raise ShareFailure(
+                f"round {number}: no page was hashed again because the epoch of its "
+                "frame had moved (re-hashes per round: "
+                f"{', '.join(map(str, forced))}): the page cache gave no frame back to "
+                "the page it held, so the row cannot observe the reuse"
+            )
+    return (
+        f"; libz.so lost {lost} pages in {RECLAIM_ROUNDS} rounds, hashed again because the epoch "
+        f"moved {', '.join(map(str, forced))} (per round)"
+    )
 
 
 def evict_check(record: list[str], hashed: int, shared: int, refused: int) -> str:

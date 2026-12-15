@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.example.andarium.speechprobe">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
+    <application android:label="Speech proof" android:allowBackup="false" android:debuggable="true">
+        <activity android:name=".SpeechProbe$CaptureActivity" android:exported="false" />
+        <service android:name=".SpeechProbe$CaptureService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+    <instrumentation android:name=".SpeechProbe"
+        android:targetPackage="org.example.andarium.speechprobe" />
+</manifest>

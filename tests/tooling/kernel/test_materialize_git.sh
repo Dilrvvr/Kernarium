@@ -24,9 +24,9 @@ TEST_NAME=test-materialize-git.sh
 # macOS host can only exercise the mandatory refusal without manufacturing a
 # transient source volume for a host-only tooling test.
 CASE_CONFIG="$TEST_ROOT/case-source.conf"
-printf 'UML_KERNEL_SOURCE_DIR=%s\n' "$TEST_ROOT/case-source" > "$CASE_CONFIG"
+printf 'UML_KERNEL_SOURCE_DIR=%s\n' "$TEST_ROOT/case-source" >"$CASE_CONFIG"
 if ! "$SOURCE_LOCATION" --config "$CASE_CONFIG" \
-	> "$TEST_ROOT/case-source.out" 2> "$TEST_ROOT/case-source.err"; then
+	>"$TEST_ROOT/case-source.out" 2>"$TEST_ROOT/case-source.err"; then
 	grep -F 'is case-insensitive' "$TEST_ROOT/case-source.err" >/dev/null ||
 		fail "source-location validation failed for an unexpected reason"
 	expect_failure "missing source-location configuration" \
@@ -73,20 +73,18 @@ UML_KERNEL_UPSTREAM_TREE='$TREE'
 UML_KERNEL_BASE_REF='$BASE_REF'
 EOF
 
-materialize_with_metadata()
-{
+materialize_with_metadata() {
 	metadata=$1
 	destination=$2
 	cache=${3:-$CACHE}
 	config="$TEST_ROOT/source-location-$FAILURE_NUMBER.conf"
-	printf 'UML_KERNEL_SOURCE_DIR=%s\n' "$destination" > "$config"
+	printf 'UML_KERNEL_SOURCE_DIR=%s\n' "$destination" >"$config"
 	UML_KERNEL_METADATA_PATH="$metadata" \
-	UML_KERNEL_SOURCE_CONFIG="$config" \
+		UML_KERNEL_SOURCE_CONFIG="$config" \
 		"$MATERIALIZER" --cache "$cache" --no-fetch
 }
 
-materialize()
-{
+materialize() {
 	materialize_with_metadata "$METADATA" "$1"
 }
 
@@ -121,8 +119,8 @@ expect_failure "replacement of an existing source checkout" materialize "$SOURCE
 
 expect_failure "missing source-location configuration" \
 	env UML_KERNEL_METADATA_PATH="$METADATA" \
-		UML_KERNEL_SOURCE_CONFIG="$TEST_ROOT/missing-source.conf" \
-		"$MATERIALIZER" --cache "$CACHE" --no-fetch
+	UML_KERNEL_SOURCE_CONFIG="$TEST_ROOT/missing-source.conf" \
+	"$MATERIALIZER" --cache "$CACHE" --no-fetch
 
 git -C "$CACHE_REPOSITORY" remote set-url origin \
 	https://example.invalid/wrong.git
@@ -163,8 +161,7 @@ mkdir "$RACE_BIN"
 	printf 'exec %s "$@"\n' "$(command -v git)"
 } >"$RACE_BIN/git"
 chmod +x "$RACE_BIN/git"
-materialize_during_race()
-{
+materialize_during_race() {
 	(
 		PATH="$RACE_BIN:$PATH"
 		UML_TEST_RACE_SOURCE=$1

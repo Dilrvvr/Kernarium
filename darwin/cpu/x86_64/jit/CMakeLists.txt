@@ -1,16 +1,40 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
-# The macOS-only x86-64 JIT: FEXCore embedded behind the static MMU. Only the
-# macOS prefix carries FEXCore, and only a macOS configuration may create this
-# target (UML_BUILD_X86_64_JIT). Its engine kind lets it link the shared x86
-# target and the executable-memory owner, never the gadget engine.
-add_library(uml_x86_64_jit OBJECT fex_engine.cpp)
+# The x86-64 JIT: FEXCore embedded behind the static MMU. The macOS prefix and
+# the iOS device prefix carry FEXCore, so only a configuration that builds the
+# x86-64 guest and has one may create this target (UML_BUILD_X86_64_JIT). Its
+# engine kind lets it link the shared x86 target and the executable-memory
+# owner, never the gadget engine.
+add_library(
+    uml_x86_64_jit
+    OBJECT
+    code_memory.cpp
+    fex_engine.cpp
+    jit_cache_geometry.cpp
+    jit_memory_preparation.cpp
+    translated_code_store.cpp
+)
 uml_declare_architecture_target(uml_x86_64_jit cpu native)
-target_link_libraries(uml_x86_64_jit
+target_link_libraries(
+    uml_x86_64_jit
     PUBLIC uml_x86_64_target
-    PRIVATE
-        UML::CpuContract
-        uml_cpu_executable_memory
-        UML::ThirdPartyFEXCore)
-target_include_directories(uml_x86_64_jit PUBLIC
-    ${PROJECT_SOURCE_DIR}/darwin)
+    PRIVATE UML::CpuContract uml_cpu_executable_memory UML::ThirdPartyFEXCore
+)
+target_include_directories(uml_x86_64_jit PUBLIC ${PROJECT_SOURCE_DIR}/darwin)
+if(UML_X86_TRANSLATED_CODE_MEASUREMENT)
+    # Compose the test declarations into the measurement compilation only.
+    set_property(
+        SOURCE fex_engine.cpp jit_cache_geometry.cpp
+        APPEND
+        PROPERTY
+            COMPILE_OPTIONS
+                -include
+                "${PROJECT_SOURCE_DIR}/tests/support/x86_64/translated_code_store_observer.hpp"
+    )
+    target_compile_definitions(
+        uml_x86_64_jit
+        PRIVATE
+            UML_X86_TRANSLATED_CODE_MEASUREMENT=1
+            UML_X86_TRANSLATED_CODE_REFERENCE=$<BOOL:${UML_X86_TRANSLATED_CODE_REFERENCE}>
+    )
+endif()

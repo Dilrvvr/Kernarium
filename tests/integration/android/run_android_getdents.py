@@ -25,6 +25,7 @@ usage: run_android_getdents.py --emulator uml-darwin-android17 [--release DIR] [
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -43,7 +44,9 @@ sys.path.insert(0, str(HERE))
 import getdents_probe_apk as probe  # noqa: E402
 
 # The orientation runner owns the guest: its launcher and its adb.
-SPEC = importlib.util.spec_from_file_location("run_android_orientation", HERE / "run_android_orientation.py")
+SPEC = importlib.util.spec_from_file_location(
+    "run_android_orientation", HERE / "run_android_orientation.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 orient = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = orient  # dataclasses resolve their annotations through sys.modules
@@ -80,8 +83,11 @@ def broadcast_data(output: str) -> str:
 
 def evidence_lines(log: str, limit: int = 8) -> str:
     """The lines of a log that tell of a kill by the policy, shortened, as one text."""
-    lines = [line.strip() for line in log.splitlines()
-             if " adbd " not in line and any(word in line for word in SIGSYS_WORDS)]
+    lines = [
+        line.strip()
+        for line in log.splitlines()
+        if " adbd " not in line and any(word in line for word in SIGSYS_WORDS)
+    ]
     return " | ".join(line[-220:] for line in lines[-limit:])
 
 
@@ -89,16 +95,27 @@ def evaluate(result: dict[str, str], evidence: str = "") -> str:
     """The note of a passing probe. The failure names every line that differs from what the probe must report and, for
     a probe that never reported (the process ended), what the log says: the kill by the policy, or another end."""
     if "done" not in result:
-        reason = ("the application process was killed by the seccomp policy "
-                  "(a 32-bit app process makes a system call that the app policy traps)"
-                  if "SYS_SECCOMP" in evidence or "SIGSYS" in evidence else
-                  "the application process ended before its last line")
-        raise Failure(f"{reason}; the probe read: {sorted(result.items())}" + (f"; the log: {evidence}" if evidence else ""))
-    wrong = [f"{key}={result.get(key, '<missing>')} (expected {value})"
-             for key, value in EXPECTED.items() if result.get(key) != value]
+        reason = (
+            "the application process was killed by the seccomp policy "
+            "(a 32-bit app process makes a system call that the app policy traps)"
+            if "SYS_SECCOMP" in evidence or "SIGSYS" in evidence
+            else "the application process ended before its last line"
+        )
+        raise Failure(
+            f"{reason}; the probe read: {sorted(result.items())}"
+            + (f"; the log: {evidence}" if evidence else "")
+        )
+    wrong = [
+        f"{key}={result.get(key, '<missing>')} (expected {value})"
+        for key, value in EXPECTED.items()
+        if result.get(key) != value
+    ]
     if wrong:
-        raise Failure(", ".join(wrong) + f"; the probe read: {sorted(result.items())}"
-                      + (f"; the log: {evidence}" if evidence else ""))
+        raise Failure(
+            ", ".join(wrong)
+            + f"; the probe read: {sorted(result.items())}"
+            + (f"; the log: {evidence}" if evidence else "")
+        )
     return ", ".join(f"{key}={value}" for key, value in result.items())
 
 
@@ -110,8 +127,14 @@ class Serial:
 
     def adb_run(self, *arguments: str, timeout: float = 30) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = 30) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -145,7 +168,9 @@ def run_probe(guest) -> str:
     guest.adb_run("shell", f"am force-stop {probe.PACKAGE}", timeout=30)
     output = guest.shell(f"am broadcast -n {probe.component()}", timeout=BROADCAST_SECONDS)
     if "Broadcast completed" not in output:
-        raise Failure(f"the broadcast to {probe.PACKAGE} was not delivered: {output.strip()[-300:]}")
+        raise Failure(
+            f"the broadcast to {probe.PACKAGE} was not delivered: {output.strip()[-300:]}"
+        )
     result = parse_result(broadcast_data(output))
     evidence = ""
     if result.get("getdents") != "pass" or "done" not in result:
@@ -153,8 +178,11 @@ def run_probe(guest) -> str:
         evidence = evidence_lines(log)
         if "done" not in result:
             words = ("FATAL EXCEPTION", "UnsatisfiedLinkError")
-            others = [line.strip()[-160:] for line in log.splitlines()
-                      if any(word in line for word in words) and probe.PACKAGE in line]
+            others = [
+                line.strip()[-160:]
+                for line in log.splitlines()
+                if any(word in line for word in words) and probe.PACKAGE in line
+            ]
             evidence = " | ".join(part for part in (evidence, *others[-4:]) if part)
     return evaluate(result, evidence)
 
@@ -163,7 +191,9 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
     clang = options.clang or shutil.which("clang++")
     lld = options.lld or shutil.which("ld.lld")
     if not clang or not lld:
-        raise Failure("--clang and --lld (or clang++ and ld.lld on PATH) build the armeabi-v7a library")
+        raise Failure(
+            "--clang and --lld (or clang++ and ld.lld on PATH) build the armeabi-v7a library"
+        )
     private.mkdir(parents=True, exist_ok=True)
     library = probe.compile_library(private / f"lib{probe.PROBE_LIBRARY}.so", clang=clang, lld=lld)
     apk = probe.build_apk(private / "getdents-probe.apk", library)
@@ -172,35 +202,59 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         stop = lambda: None  # noqa: E731
     else:
         settings = argparse.Namespace(
-            release=options.release, emulator=options.emulator, instance=None, adb_port=options.adb_port,
-            cpus=options.cpus, memory=options.memory, boot_timeout=options.boot_timeout, no_argument=True,
-            extra_arguments=[])
-        guest = orient.start_guest(settings, adb, private / "guest", early=None, holder={}, provision=True)
+            release=options.release,
+            emulator=options.emulator,
+            instance=None,
+            adb_port=options.adb_port,
+            cpus=options.cpus,
+            memory=options.memory,
+            boot_timeout=options.boot_timeout,
+            no_argument=True,
+            extra_arguments=[],
+        )
+        guest = orient.start_guest(
+            settings, adb, private / "guest", early=None, holder={}, provision=True
+        )
         stop = lambda: orient.stop_guest(adb, guest)  # noqa: E731
     try:
         report.run("the image runs 32-bit applications", lambda: thirty_two_bit(guest))
         report.run("install the 32-bit probe", lambda: install(guest, apk))
-        report.run("a 32-bit application process lists a directory with getdents (ARM 141)", lambda: run_probe(guest))
+        report.run(
+            "a 32-bit application process lists a directory with getdents (ARM 141)",
+            lambda: run_probe(guest),
+        )
     finally:
         stop()
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
     parser.add_argument("--serial", help="a running guest (host:port); no guest is launched")
     parser.add_argument("--clang", help="clang++ that builds armv7 (default: on PATH)")
     parser.add_argument("--lld", help="ld.lld (default: on PATH)")
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int,
-                        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900, help="seconds to wait for adbd and boot_completed")
+    parser.add_argument(
+        "--boot-timeout", type=int, default=900, help="seconds to wait for adbd and boot_completed"
+    )
     return parser
 
 
@@ -218,11 +272,19 @@ def main() -> int:
         print("\n".join(f"{status:4} {name}: {detail}" for name, status, detail in report.rows))
         print("FAIL" if report.failed else "PASS")
         return 1 if report.failed else 0
-    except (Failure, orient.boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
+    except (
+        Failure,
+        orient.boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         for log in sorted(private.glob("*/emulator.log")):
-            print(f"{log.parent.name} launcher log tail:\n"
-                  + "\n".join(log.read_text(errors="replace").splitlines()[-30:]), file=sys.stderr)
+            print(
+                f"{log.parent.name} launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         shutil.rmtree(private, ignore_errors=True)

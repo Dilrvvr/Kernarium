@@ -38,8 +38,13 @@ FILES = (
 
 def check(sources: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-B", str(ROOT / SCRIPT), str(sources)], check=False,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        [sys.executable, "-B", str(ROOT / SCRIPT), str(sources)],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 class Tree(unittest.TestCase):
@@ -88,55 +93,74 @@ class FileImporter(Tree):
         self.accepted()
 
     def test_an_importer_in_another_source_fails(self) -> None:
-        self.add("Shared/Third.swift",
-                 "struct Third: View {\n    var body: some View {\n"
-                 "        Color.clear.fileImporter(isPresented: .constant(false),\n"
-                 "                                 allowedContentTypes: [.item]) { _ in }\n    }\n}\n")
+        self.add(
+            "Shared/Third.swift",
+            "struct Third: View {\n    var body: some View {\n"
+            "        Color.clear.fileImporter(isPresented: .constant(false),\n"
+            "                                 allowedContentTypes: [.item]) { _ in }\n    }\n}\n",
+        )
         self.refused("Shared/Third.swift:3", "fileImporter")
 
     def test_an_importer_in_a_call_site_fails(self) -> None:
-        self.edit("Shared/Settings.swift", ".documentCopyPicker(",
-                  ".fileImporter(isPresented: .constant(false), allowedContentTypes: [.item]) { _ in }\n        .documentCopyPicker(")
+        self.edit(
+            "Shared/Settings.swift",
+            ".documentCopyPicker(",
+            ".fileImporter(isPresented: .constant(false), allowedContentTypes: [.item]) { _ in }\n        .documentCopyPicker(",
+        )
         self.refused("Shared/Settings.swift", "fileImporter")
 
     def test_an_importer_in_a_comment_or_a_string_is_no_code(self) -> None:
-        self.add("Shared/Third.swift",
-                 "// .fileImporter(isPresented: x, allowedContentTypes: []) { _ in }\n"
-                 "/* fileImporter(isPresented: x) /* nested */ fileImporter( */\n"
-                 'let words = "fileImporter(is not called"\n')
+        self.add(
+            "Shared/Third.swift",
+            "// .fileImporter(isPresented: x, allowedContentTypes: []) { _ in }\n"
+            "/* fileImporter(isPresented: x) /* nested */ fileImporter( */\n"
+            'let words = "fileImporter(is not called"\n',
+        )
         self.accepted()
 
 
 class DocumentPicker(Tree):
     def test_a_picker_without_the_copy_flag_fails(self) -> None:
-        self.add("Shared/Third.swift",
-                 "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])\n")
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])\n",
+        )
         self.refused("Shared/Third.swift:1", "asCopy")
 
     def test_a_picker_with_the_copy_flag_off_fails(self) -> None:
-        self.add("Shared/Third.swift",
-                 "let picker = UIDocumentPickerViewController(\n"
-                 "    forOpeningContentTypes: [.item], asCopy: false)\n")
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController(\n"
+            "    forOpeningContentTypes: [.item], asCopy: false)\n",
+        )
         self.refused("Shared/Third.swift:1", "asCopy")
 
     def test_an_export_picker_without_the_copy_flag_fails(self) -> None:
-        self.add("Shared/Third.swift",
-                 "let picker = UIDocumentPickerViewController(forExporting: [url])\n")
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController(forExporting: [url])\n",
+        )
         self.refused("Shared/Third.swift:1", "asCopy")
 
     def test_an_init_spelling_does_not_hide_a_picker(self) -> None:
-        self.add("Shared/Third.swift",
-                 "let picker = UIDocumentPickerViewController.init(forOpeningContentTypes: [.item])\n")
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController.init(forOpeningContentTypes: [.item])\n",
+        )
         self.refused("Shared/Third.swift:1")
 
     def test_a_copy_picker_outside_the_presenter_fails(self) -> None:
-        self.add("Shared/Third.swift",
-                 "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)\n")
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)\n",
+        )
         self.refused("Shared/Third.swift:1", "CopyDocumentPicker.swift")
 
     def test_a_picker_in_a_comment_is_no_code(self) -> None:
-        self.add("Shared/Third.swift",
-                 "/// A picker (`UIDocumentPickerViewController(forOpeningContentTypes: [.item])`).\n")
+        self.add(
+            "Shared/Third.swift",
+            "/// A picker (`UIDocumentPickerViewController(forOpeningContentTypes: [.item])`).\n",
+        )
         self.accepted()
 
 
@@ -150,7 +174,9 @@ class Presenter(Tree):
         self.refused("Shared/CopyDocumentPicker.swift", "creates no document picker")
 
     def test_the_presenter_without_its_modifier_fails(self) -> None:
-        self.edit("Shared/CopyDocumentPicker.swift", "func documentCopyPicker(", "func somethingElse(")
+        self.edit(
+            "Shared/CopyDocumentPicker.swift", "func documentCopyPicker(", "func somethingElse("
+        )
         self.refused("Shared/CopyDocumentPicker.swift", "documentCopyPicker")
 
     def test_a_missing_presenter_fails(self) -> None:
@@ -168,16 +194,24 @@ class CallSites(Tree):
         self.refused("Shared/FileBrowserBar.swift", "presents no documentCopyPicker")
 
     def test_send_feedback_without_the_copy_picker_fails(self) -> None:
-        self.edit("Shared/Feedback/SendFeedbackSheet.swift", ".documentCopyPicker(", ".somethingElse(")
+        self.edit(
+            "Shared/Feedback/SendFeedbackSheet.swift", ".documentCopyPicker(", ".somethingElse("
+        )
         self.refused("Shared/Feedback/SendFeedbackSheet.swift", "presents no documentCopyPicker")
 
     def test_send_feedback_opening_files_in_place_fails(self) -> None:
-        self.add("Shared/Feedback/SendFeedbackFilePicker.swift",
-                 "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)\n")
+        self.add(
+            "Shared/Feedback/SendFeedbackFilePicker.swift",
+            "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)\n",
+        )
         self.refused("Shared/Feedback/SendFeedbackFilePicker.swift:1", "asCopy")
 
     def test_a_call_site_that_only_mentions_the_modifier_fails(self) -> None:
-        self.edit("Shared/Settings.swift", ".documentCopyPicker(", "// .documentCopyPicker(\n        .somethingElse(")
+        self.edit(
+            "Shared/Settings.swift",
+            ".documentCopyPicker(",
+            "// .documentCopyPicker(\n        .somethingElse(",
+        )
         self.refused("Shared/Settings.swift", "presents no documentCopyPicker")
 
     def test_a_missing_call_site_fails(self) -> None:
@@ -189,9 +223,13 @@ class BuildPhase(Tree):
     """The build phase "Check document pickers" runs the check on every build."""
 
     def phase(self) -> str:
-        project = json.loads(re.sub(
-            r",(\s*[}\]])", r"\1",
-            (ROOT / "Andarium/Andarium.xcodeproj/project.xcproj").read_text(encoding="utf-8")))
+        project = json.loads(
+            re.sub(
+                r",(\s*[}\]])",
+                r"\1",
+                (ROOT / "Andarium/Andarium.xcodeproj/project.xcproj").read_text(encoding="utf-8"),
+            )
+        )
         found = []
 
         def walk(value) -> None:
@@ -209,11 +247,20 @@ class BuildPhase(Tree):
         return found[0] if isinstance(found[0], str) else "\n".join(found[0])
 
     def run_phase(self, srcroot: Path, configuration: str) -> subprocess.CompletedProcess[str]:
-        environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SRCROOT": str(srcroot),
-                       "CONFIGURATION": configuration}
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "SRCROOT": str(srcroot),
+            "CONFIGURATION": configuration,
+        }
         return subprocess.run(
-            ["/bin/sh", "-c", self.phase()], env=environment, check=False,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            ["/bin/sh", "-c", self.phase()],
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
 
     def srcroot(self) -> Path:
         """What the phase sees as SRCROOT (Andarium/): the real script beside the fixture sources."""
@@ -225,15 +272,20 @@ class BuildPhase(Tree):
 
     def test_the_phase_passes_a_tree_that_holds_to_it_in_every_configuration(self) -> None:
         srcroot = self.srcroot()
-        for configuration in ("Debug", "Release"):
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration):
                 result = self.run_phase(srcroot, configuration)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_the_phase_stops_a_build_whose_sources_open_files_in_place_in_every_configuration(self) -> None:
-        self.add("Shared/Third.swift", "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])\n")
+    def test_the_phase_stops_a_build_whose_sources_open_files_in_place_in_every_configuration(
+        self,
+    ) -> None:
+        self.add(
+            "Shared/Third.swift",
+            "let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item])\n",
+        )
         srcroot = self.srcroot()
-        for configuration in ("Debug", "Release"):
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration):
                 result = self.run_phase(srcroot, configuration)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

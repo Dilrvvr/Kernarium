@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "jit_runtime_contract.hpp"
+
+#include <cstddef>
+
+/* The shared frame of the AArch32 translations (jit_a32_frame.S). A
+ * translation's first words jump to an enter routine with x0-x2 as the
+ * executor passed them and x3 the address of the body; its exits jump to the
+ * leave routine. The routines are assembly, so what they hard-code is
+ * checked here. */
+extern "C" void uml_arm64_jit_a32_enter() noexcept;
+extern "C" void uml_arm64_jit_a32_enter_kept() noexcept;
+extern "C" void uml_arm64_jit_a32_leave() noexcept;
+
+namespace uml::cpu::arm64::jit {
+
+static_assert(maximum_chain_instructions == 4096);
+static_assert(offsetof(JitChainState, remaining_instructions) == 0);
+static_assert(offsetof(JitChainState, link_selector) == 24);
+
+} // namespace uml::cpu::arm64::jit

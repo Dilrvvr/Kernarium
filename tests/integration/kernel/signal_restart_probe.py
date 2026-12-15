@@ -20,7 +20,7 @@ import tempfile
 # nop; subs x1, x1, #1; b.ne .-4; ret: spins x1 times and returns x0
 # untouched. A wrongly restarted system call moves the pc back one
 # instruction, which the leading nop keeps inside the mapping.
-CODE = bytes.fromhex("1f2003d5" "210400f1" "e1ffff54" "c0035fd6")
+CODE = bytes.fromhex("1f2003d5210400f1e1ffff54c0035fd6")
 LOOPS = 1 << 22
 ROUNDS = 2000
 WANTED_SIGNALS = 3
@@ -28,8 +28,14 @@ CODES = (512, 513, 514, 516)
 MASK = (1 << 64) - 1
 
 libc = ctypes.CDLL(None, use_errno=True)
-libc.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
-                      ctypes.c_int, ctypes.c_int, ctypes.c_long)
+libc.mmap.argtypes = (
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_long,
+)
 libc.mmap.restype = ctypes.c_void_p
 
 
@@ -39,8 +45,14 @@ def spin_function():
     with tempfile.TemporaryFile(dir="/tmp") as code_file:
         code_file.write(CODE)
         code_file.flush()
-        address = libc.mmap(None, mmap.PAGESIZE, mmap.PROT_READ | mmap.PROT_EXEC,
-                            mmap.MAP_PRIVATE, code_file.fileno(), 0)
+        address = libc.mmap(
+            None,
+            mmap.PAGESIZE,
+            mmap.PROT_READ | mmap.PROT_EXEC,
+            mmap.MAP_PRIVATE,
+            code_file.fileno(),
+            0,
+        )
     if address in (None, ctypes.c_void_p(-1).value):
         raise OSError(ctypes.get_errno(), "mmap of the spin code failed")
     prototype = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64)

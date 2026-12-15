@@ -20,6 +20,7 @@
 #include <memory>
 #include <memory_resource>
 #include <mutex>
+#include <os/lock.h>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -443,8 +444,19 @@ public:
 private:
 	static constexpr std::size_t shard_count = 8;
 
+	/* A last release drops this lock before taking page locks. Let the
+	 * releasing carrier reacquire it without a forced handoff per body. */
+	class ShardLock final {
+	public:
+		void lock() noexcept { os_unfair_lock_lock(&lock_); }
+		void unlock() noexcept { os_unfair_lock_unlock(&lock_); }
+
+	private:
+		os_unfair_lock lock_ = OS_UNFAIR_LOCK_INIT;
+	};
+
 	struct Shard final {
-		mutable std::mutex mutex;
+		mutable ShardLock mutex;
 		/* These grow with the code the address space runs. The records
 		 * live in chunks, so each stays where translated link cells name
 		 * it, until a sweep of a private address space releases what

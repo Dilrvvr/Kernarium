@@ -55,6 +55,7 @@ stalldefault  The same with the default thresholds: the underrun xruns exactly
               once, the stream recovers, and it then plays at the rate of
               audio.
 """
+
 import ctypes
 import re
 import sys
@@ -106,12 +107,8 @@ for name in (
     "snd_pcm_sw_params_set_start_threshold",
     "snd_pcm_sw_params_set_stop_threshold",
 ):
-    getattr(alsa, name).argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong
-    ]
-alsa.snd_pcm_sw_params_get_boundary.argtypes = [
-    ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)
-]
+    getattr(alsa, name).argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+alsa.snd_pcm_sw_params_get_boundary.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
 alsa.snd_pcm_pause.argtypes = [ctypes.c_void_p, ctypes.c_int]
 for name in ("snd_pcm_drop", "snd_pcm_prepare", "snd_pcm_drain", "snd_pcm_close"):
     getattr(alsa, name).argtypes = [ctypes.c_void_p]
@@ -159,9 +156,7 @@ def open_stream(what="the open"):
         alsa.snd_pcm_close(pcm)
         raise Failure(f"{what}: snd_pcm_set_params returned {describe(code)}")
     with open(HW_PARAMS) as parameters:
-        sizes = dict(
-            (key, int(value)) for key, value in PARAMETER.findall(parameters.read())
-        )
+        sizes = dict((key, int(value)) for key, value in PARAMETER.findall(parameters.read()))
     return pcm, sizes["period_size"], sizes["buffer_size"]
 
 
@@ -271,15 +266,15 @@ def case_position():
         recover_from_suspend(pcm, period)
         written, recovered = write(pcm, silence(period), period)
         if written != period or recovered is not None:
-            raise Failure(
-                f"the period after the recovery was not written: {describe(written)}"
-            )
+            raise Failure(f"the period after the recovery was not written: {describe(written)}")
         # The first completion moves the position; one more is never queued.
         wait_for_position(1)
         time.sleep(SETTLE_SECONDS)
         position = pointers()[0]
-        say(f"VSND position hw_ptr {before[0]} before the suspend, {position} "
-            f"after one period played since the recovery")
+        say(
+            f"VSND position hw_ptr {before[0]} before the suspend, {position} "
+            f"after one period played since the recovery"
+        )
         if position != period:
             raise Failure(
                 f"hw_ptr is {position} after one period, expected {period}: "
@@ -380,8 +375,10 @@ def drain_once(name, frames, start):
         code = alsa.snd_pcm_drain(pcm)
         took = time.monotonic() - began
         after = state(pcm)
-        say(f"VSND drains {name}: wrote {frames} (start {start}), drain returned "
-            f"{code} in {took:.2f} s, state {after}")
+        say(
+            f"VSND drains {name}: wrote {frames} (start {start}), drain returned "
+            f"{code} in {took:.2f} s, state {after}"
+        )
         if code != 0:
             return f"{name}: drain returned {describe(code)} after {took:.2f} s"
         if name != "drainwhole" and took >= DRAIN_SECONDS:
@@ -501,8 +498,10 @@ def case_stall(boundary):
                     announced = False
                     continue
                 errors.append((round(now - go, 2), int(written)))
-                say(f"VSND stall{leg} write error {describe(written)} "
-                    f"{now - go:.2f} s after the stop")
+                say(
+                    f"VSND stall{leg} write error {describe(written)} "
+                    f"{now - go:.2f} s after the stop"
+                )
                 if alsa.snd_pcm_recover(pcm, int(written), 1) < 0:
                     time.sleep(0.2)
                 else:
@@ -518,8 +517,10 @@ def case_stall(boundary):
         alsa.snd_pcm_close(pcm)
     if boundary:
         late = [code for when, code in errors if when > STALL_SETTLE_SECONDS]
-        say(f"VSND stall{leg} the position advanced {advance} frames in "
-            f"{STALL_WINDOW_SECONDS} s after the stop; write errors {errors}")
+        say(
+            f"VSND stall{leg} the position advanced {advance} frames in "
+            f"{STALL_WINDOW_SECONDS} s after the stop; write errors {errors}"
+        )
         if advance is None or advance < STALL_ADVANCE * RATE:
             raise Failure(
                 f"the position advanced {advance} frames in "
@@ -534,8 +535,11 @@ def case_stall(boundary):
             )
         return
     underruns = [when for when, code in errors if code == -EPIPE]
-    stray = [(when, code) for when, code in errors
-             if code != -EPIPE and (when > STALL_SETTLE_SECONDS or code != -EIO)]
+    stray = [
+        (when, code)
+        for when, code in errors
+        if code != -EPIPE and (when > STALL_SETTLE_SECONDS or code != -EIO)
+    ]
     say(f"VSND stall{leg} write errors {errors}, rate window {window}")
     if len(underruns) != 1:
         raise Failure(
@@ -549,8 +553,7 @@ def case_stall(boundary):
     frames = window[1][1] - window[0][1]
     seconds = window[1][0] - window[0][0]
     rate = frames / (seconds * RATE)
-    say(f"VSND stall{leg} {frames} frames in {seconds:.2f} s after the underrun: "
-        f"{rate:.2f}x")
+    say(f"VSND stall{leg} {frames} frames in {seconds:.2f} s after the underrun: {rate:.2f}x")
     if not 0.8 <= rate <= 1.25:
         raise Failure(f"the stream played at {rate:.2f}x after its underrun, expected 1x")
 

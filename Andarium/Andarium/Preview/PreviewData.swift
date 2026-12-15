@@ -16,7 +16,7 @@ enum PreviewData {
         version: "17", release: systemRelease,
         securityPatch: SystemInfo.patchLevel("2026-10-05"), kernel: "Linux 6.18.54",
         architecture: SystemInfo.architecture(pageKiB: 4), abis: ["arm64-v8a", "armeabi-v7a", "armeabi"],
-        appVersion: "1.0 (1)"
+        speech: 1, appVersion: "1.0 (1)"
     )
 
     /// An iPad Pro or an iPhone, by idiom, or the device a launch names

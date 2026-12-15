@@ -159,9 +159,7 @@ def known_campaigns(
 
 def stage_payload(options: argparse.Namespace, documents: Path) -> str:
     """Write the campaign's boot payload into the container; return its name."""
-    campaign = kernarium_campaigns.build(
-        options.campaign, image_type="ext4"
-    )
+    campaign = kernarium_campaigns.build(options.campaign, image_type="ext4")
     options.artifact_root.mkdir(parents=True, exist_ok=True)
     written = campaign.payload().write(
         options.artifact_root / "payload.cpio", options.initramfs_tool
@@ -173,9 +171,7 @@ def stage_payload(options: argparse.Namespace, documents: Path) -> str:
     return name
 
 
-def rootfs_identity(
-    campaign: str, receipt_path: Path
-) -> tuple[Path, int, str, dict]:
+def rootfs_identity(campaign: str, receipt_path: Path) -> tuple[Path, int, str, dict]:
     """Name the checked receipt this campaign runs against, and the image.
 
     The campaign launchers are generated against the checked receipt of each
@@ -187,17 +183,13 @@ def rootfs_identity(
         derivative = receipt["derivative"]
         return checked, derivative["size"], derivative["sha256"], receipt
     checked = CHECKED_RECEIPT
-    receipt, contract = cts.load_derivative_receipt(
-        receipt_path, cts.load_identity()
-    )
+    receipt, contract = cts.load_derivative_receipt(receipt_path, cts.load_identity())
     if contract.filesystem_type != "ext4":
         fail("the application boots the rendered ext4 image")
     return checked, contract.size, contract.sha256, receipt
 
 
-def launch_environment(
-    campaign: str, shard: cts.AppleMatrixShard | None
-) -> dict[str, str]:
+def launch_environment(campaign: str, shard: cts.AppleMatrixShard | None) -> dict[str, str]:
     """The host switches this campaign's stack needs, named by the drivers.
 
     The GL selection belongs to the GL driver rather than to this lane. A
@@ -210,9 +202,7 @@ def launch_environment(
         return settings
     if shard is None:
         return settings
-    scope = argparse.Namespace(
-        renderer=shard.renderer_backend, gl46_scope=shard.api == "gl46"
-    )
+    scope = argparse.Namespace(renderer=shard.renderer_backend, gl46_scope=shard.api == "gl46")
     for name in cts.gl_scope_launch_environment(scope):
         settings[name] = "1"
     return settings
@@ -221,12 +211,18 @@ def launch_environment(
 def build_command(options: argparse.Namespace, action: str) -> list[str]:
     command = [
         "xcodebuild",
-        "-project", str(options.project),
-        "-scheme", "Kernarium",
-        "-configuration", "Release",
-        "-destination", DESTINATION,
-        "-derivedDataPath", str(options.derived_data),
-        "-jobs", str(options.jobs),
+        "-project",
+        str(options.project),
+        "-scheme",
+        "Kernarium",
+        "-configuration",
+        "Release",
+        "-destination",
+        DESTINATION,
+        "-derivedDataPath",
+        str(options.derived_data),
+        "-jobs",
+        str(options.jobs),
         # The application stays optimized; testability is raised only so the
         # hosted bundle may import it.
         "ENABLE_TESTABILITY=YES",
@@ -237,9 +233,7 @@ def build_command(options: argparse.Namespace, action: str) -> list[str]:
     return command
 
 
-def session_environment(
-    options: argparse.Namespace, payload: str
-) -> dict[str, str]:
+def session_environment(options: argparse.Namespace, payload: str) -> dict[str, str]:
     """`xcodebuild` forwards TEST_RUNNER_-prefixed variables to the app."""
     settings = {
         **launch_environment(options.campaign, options.shard),
@@ -262,9 +256,7 @@ def session_environment(
     return environment
 
 
-def run_session(
-    options: argparse.Namespace, documents: Path, payload: str
-) -> Path:
+def run_session(options: argparse.Namespace, documents: Path, payload: str) -> Path:
     log = documents / SESSION_LOG
     if log.exists():
         log.unlink()
@@ -289,8 +281,7 @@ def run_session(
     print(f"harness log: {harness}")
     if not log.is_file():
         fail(
-            "the application recorded no session log; see the harness log for "
-            "why it did not launch"
+            "the application recorded no session log; see the harness log for why it did not launch"
         )
     return log
 
@@ -318,10 +309,10 @@ def report(artifacts: dict[str, bytes], transcript: str) -> int:
             print(f"results: unusable QPA: {error}")
         else:
             counts = Counter(results.values())
-            print(f"cases={len(results)} " + " ".join(
-                f"{status}={count}"
-                for status, count in sorted(counts.items())
-            ))
+            print(
+                f"cases={len(results)} "
+                + " ".join(f"{status}={count}" for status, count in sorted(counts.items()))
+            )
     print("--------------------------")
     return 0 if text.strip() == "cts_rc=0" else 1
 
@@ -329,15 +320,20 @@ def report(artifacts: dict[str, bytes], transcript: str) -> int:
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--campaign", required=True,
+        "--campaign",
+        required=True,
         help="a campaign kernarium_campaigns.py builds",
     )
     parser.add_argument(
-        "--rootfs", type=Path, required=True,
+        "--rootfs",
+        type=Path,
+        required=True,
         help="sealed rendered ext4 image for this epoch",
     )
     parser.add_argument(
-        "--rootfs-receipt", type=Path, required=True,
+        "--rootfs-receipt",
+        type=Path,
+        required=True,
         help="that image's identity receipt",
     )
     parser.add_argument("--artifact-root", type=Path, default=DEFAULT_ARTIFACT_ROOT)
@@ -346,22 +342,31 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--cpus", type=int, default=8)
     parser.add_argument("--memory-mib", type=int, default=4096)
-    parser.add_argument("--engine", choices=("auto", "gadgets", "jit"),
-                        default="gadgets")
-    parser.add_argument("--initramfs-tool", type=Path,
-                        default=kernarium.DEFAULT_INITRAMFS_TOOL,
-                        help="uml-initramfs, which writes the boot payload")
-    parser.add_argument("--timeout", type=int, default=7200,
-                        help="bound in seconds on the guest session")
-    parser.add_argument("--no-build", action="store_true",
-                        help="use the automation application already built "
-                             "and installed")
-    parser.add_argument("--keep-image", action="store_true",
-                        help="leave the staged copy in the container")
+    parser.add_argument("--engine", choices=("auto", "gadgets", "jit"), default="gadgets")
     parser.add_argument(
-        "--host-env", action="append", default=[], metavar="NAME=VALUE",
+        "--initramfs-tool",
+        type=Path,
+        default=kernarium.DEFAULT_INITRAMFS_TOOL,
+        help="uml-initramfs, which writes the boot payload",
+    )
+    parser.add_argument(
+        "--timeout", type=int, default=7200, help="bound in seconds on the guest session"
+    )
+    parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="use the automation application already built and installed",
+    )
+    parser.add_argument(
+        "--keep-image", action="store_true", help="leave the staged copy in the container"
+    )
+    parser.add_argument(
+        "--host-env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
         help="extra variable for the application process, repeatable "
-             "(host GPU diagnostics: MESA_LOG_LEVEL, VIRGL_LOG_LEVEL)",
+        "(host GPU diagnostics: MESA_LOG_LEVEL, VIRGL_LOG_LEVEL)",
     )
     return parser.parse_args(argv)
 
@@ -374,10 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         options.campaign, options.rootfs_receipt
     )
     if cts.sha256_file(options.rootfs_receipt) != cts.sha256_file(checked):
-        fail(
-            "the receipt does not match the one the application was built "
-            f"with ({checked})"
-        )
+        fail(f"the receipt does not match the one the application was built with ({checked})")
     identity = cts.load_identity()
     gl_receipt = (
         receipt
@@ -386,10 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     campaigns, shards = known_campaigns(identity, gl_receipt)
     if options.campaign not in campaigns:
-        fail(
-            f"there is no campaign {options.campaign}; "
-            f"{len(campaigns)} are available"
-        )
+        fail(f"there is no campaign {options.campaign}; {len(campaigns)} are available")
     options.shard = shards.get(options.campaign)
     if options.rootfs.stat().st_size != image_size:
         fail("the image size does not match its receipt")
@@ -409,9 +408,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         log = run_session(options, documents, payload)
         transcript = log.read_text(encoding="utf-8", errors="replace")
-        (options.artifact_root / "session.log").write_text(
-            transcript, encoding="utf-8"
-        )
+        (options.artifact_root / "session.log").write_text(transcript, encoding="utf-8")
         kernarium.require_automation_boot(transcript)
         artifacts = cts.decode_artifacts(transcript)
         cts.write_artifacts(artifacts, options.artifact_root / "artifacts")

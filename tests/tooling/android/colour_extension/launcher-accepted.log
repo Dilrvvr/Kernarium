@@ -1,0 +1,2 @@
+[drm] features: +virgl +edid +resource_blob +host_visible
+[drm] features: +context_init +memory_report

@@ -27,21 +27,19 @@ TAG_OBJECT=
 TAG_COMMIT=
 TAG_CHECKOUT=
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/prepare.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: dependencies/prepare.sh [options]
 
 Options:
-  --product NAME  macos (default), ios-network, apple-gpu-vulkan-experiment,
-                  kernel-host-tools, x86-conformance, andarium-accessibility,
-                  or all
+  --product NAME  macos (default), ios-network, ios-x86, ios-x86-device,
+                  apple-gpu-vulkan-experiment, kernel-host-tools,
+                  x86-conformance, andarium-accessibility, or all
   --root PATH     Prepared source root (default: external/sources); a source
                   with paths that differ only by case needs a case-sensitive
                   file system, and is refused on any other
@@ -123,7 +121,7 @@ while [ "$#" -gt 0 ]; do
 		TAG_CHECKOUT=$6
 		shift 6
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -132,11 +130,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$PRODUCT" in
-*[!A-Za-z0-9._+-]*|'') fail "unsafe dependency product: $PRODUCT" ;;
+*[!A-Za-z0-9._+-]* | '') fail "unsafe dependency product: $PRODUCT" ;;
 esac
 
-sha256_file()
-{
+sha256_file() {
 	if command -v shasum >/dev/null 2>&1; then
 		shasum -a 256 "$1" | awk '{print $1}'
 	else
@@ -183,7 +180,7 @@ PY_ARCHIVES
 	fi
 	tab=$(printf '\t')
 	while IFS="$tab" read -r archive_name archive_url archive_sha256; do
-		case "$archive_name" in \#*|name|'') continue ;; esac
+		case "$archive_name" in \#* | name | '') continue ;; esac
 		archive="$CACHE_ROOT/archives/$archive_sha256-$archive_name"
 		if [ ! -f "$archive" ]; then
 			[ "$FETCH" -eq 1 ] && [ "$VERIFY_ONLY" -eq 0 ] ||
@@ -205,7 +202,7 @@ PY_ARCHIVES
 				fail "cached dependency archive hash differs: $archive_name"
 		fi
 		printf 'verified dependency archive: %s\n' "$archive"
-	done < "$ARCHIVE_MANIFEST"
+	done <"$ARCHIVE_MANIFEST"
 	exit 0
 fi
 
@@ -224,7 +221,7 @@ if [ -n "$TAG_REPOSITORY" ]; then
 	git check-ref-format "$TAG_REF" >/dev/null 2>&1 || fail "invalid tag ref"
 	for identity in "$TAG_OBJECT" "$TAG_COMMIT"; do
 		case "$identity" in
-		*[!0-9a-f]*|'') fail "tag identities must be SHA-1 object IDs" ;;
+		*[!0-9a-f]* | '') fail "tag identities must be SHA-1 object IDs" ;;
 		esac
 		[ "${#identity}" -eq 40 ] || fail "tag identities must be SHA-1 object IDs"
 	done
@@ -254,7 +251,7 @@ if [ -n "$RESOLVE_REPOSITORY" ]; then
 	*) fail "--resolve-ref requires an HTTPS repository" ;;
 	esac
 	case "$RESOLVE_REF" in
-	refs/heads/?*|refs/tags/?*) ;;
+	refs/heads/?* | refs/tags/?*) ;;
 	*) fail "--resolve-ref requires an exact refs/heads/ or refs/tags/ name" ;;
 	esac
 	git check-ref-format "$RESOLVE_REF" >/dev/null 2>&1 ||
@@ -268,7 +265,7 @@ if [ -n "$RESOLVE_REPOSITORY" ]; then
 		END { if (!direct) exit 1; print peeled ? peeled : direct }
 	') || fail "dependency ref response was ambiguous"
 	case "$object" in
-	*[!0-9a-f]*|'') fail "dependency ref did not resolve to a Git object ID" ;;
+	*[!0-9a-f]* | '') fail "dependency ref did not resolve to a Git object ID" ;;
 	esac
 	[ "${#object}" -eq 40 ] || fail "dependency ref object ID must be SHA-1"
 	ref_object=$(printf '%s\n' "$resolved" | awk -v ref="$RESOLVE_REF" '$2 == ref { print $1 }')
@@ -321,18 +318,16 @@ fi
 
 tab=$(printf '\t')
 
-safe_relative_path()
-{
+safe_relative_path() {
 	case "$1" in
-	''|/*|*\\*|..|../*|*/../*|*/..|*//* ) return 1 ;;
+	'' | /* | *\\* | .. | ../* | */../* | */.. | *//*) return 1 ;;
 	esac
 	return 0
 }
 
 # series-field.sh owns the field grammar. The last layer of a stack records
 # the tree of the whole stack.
-resolve_series_layer()
-{
+resolve_series_layer() {
 	case "$1" in
 	rootfs-vulkan:*)
 		series_relative=${1#rootfs-vulkan:}
@@ -361,11 +356,11 @@ resolve_series_layer()
 
 # Sets SERIES_PATHS to the layers' series.tsv paths, one per line in
 # application order, and series_path to the last of them.
-resolve_series()
-{
+resolve_series() {
 	case "$patch_series" in
-	*[!A-Za-z0-9._/:+-]*|+*|*+|*++*)
-		fail "$name has a malformed patch-series field: $patch_series" ;;
+	*[!A-Za-z0-9._/:+-]* | +* | *+ | *++*)
+		fail "$name has a malformed patch-series field: $patch_series"
+		;;
 	esac
 	SERIES_PATHS=
 	old_ifs=$IFS
@@ -390,8 +385,7 @@ resolve_series()
 # Every metadata path is absolute and joins a physical directory (pwd -P) to a
 # validated relative path, so a symbolic link can only be one of its own
 # components. Testing each prefix needs no process of its own.
-verify_metadata_path()
-{
+verify_metadata_path() {
 	metadata_prefix=$1
 	while [ -n "$metadata_prefix" ]; do
 		[ ! -L "$metadata_prefix" ] ||
@@ -403,10 +397,9 @@ verify_metadata_path()
 	done
 }
 
-validate_vulkan_pair()
-{
+validate_vulkan_pair() {
 	case "$name:$patch_series" in
-	venus-protocol:*|vulkan-headers:*|mesa:rootfs-vulkan:*) ;;
+	venus-protocol:* | vulkan-headers:* | mesa:rootfs-vulkan:*) ;;
 	*) return 0 ;;
 	esac
 	metadata_outer=$(CDPATH= cd -- "$PATCH_ROOT/.." && pwd -P)
@@ -439,8 +432,7 @@ validate_vulkan_pair()
 	fi
 }
 
-validate_products()
-{
+validate_products() {
 	old_ifs=$IFS
 	IFS=,
 	set -- $products
@@ -448,26 +440,23 @@ validate_products()
 	[ "$#" -gt 0 ] || fail "$name has no build product"
 	for product_name in "$@"; do
 		case "$product_name" in
-		*[!A-Za-z0-9._+-]*|'') fail "$name has an unsafe build product" ;;
+		*[!A-Za-z0-9._+-]* | '') fail "$name has an unsafe build product" ;;
 		esac
 	done
 }
 
 # The manifest keeps its source_paths column, but every source is complete.
-validate_source_paths()
-{
+validate_source_paths() {
 	[ "$source_paths" = . ] ||
 		fail "$name source_paths must be '.': partial sources are unsupported"
 }
 
-series_tool()
-{
+series_tool() {
 	python3 -B "$PATCH_SERIES" "$@"
 }
 
 # Adds the number of patch rows in the series file $1 to SERIES_COUNT.
-count_series_patches()
-{
+count_series_patches() {
 	while IFS="$tab" read -r series_row_kind series_row_rest ||
 		[ -n "$series_row_kind" ]; do
 		if [ "$series_row_kind" = patch ]; then
@@ -479,8 +468,7 @@ count_series_patches()
 # A generated series records the tree it produces on the pinned commit. That
 # tree, not the patch bytes, identifies the prepared source. Reading it checks
 # every layer's files.
-series_values()
-{
+series_values() {
 	SERIES_COUNT=0
 	SERIES_TREE=
 	[ "$patch_series" != '-' ] || return 0
@@ -501,8 +489,7 @@ series_values()
 
 # Runs the series tool with one --series-dir per layer, in order, after the
 # given arguments.
-series_tool_layers()
-{
+series_tool_layers() {
 	(
 		IFS='
 '
@@ -515,17 +502,15 @@ series_tool_layers()
 	)
 }
 
-validate_series()
-{
+validate_series() {
 	[ "$patch_series" != '-' ] || return 0
 	series_values
 	[ "$SERIES_COUNT" -gt 0 ] || fail "$name patch series is empty"
 }
 
-validate_row()
-{
+validate_row() {
 	case "$name" in
-	*[!A-Za-z0-9._+-]*|'') fail "unsafe dependency name: $name" ;;
+	*[!A-Za-z0-9._+-]* | '') fail "unsafe dependency name: $name" ;;
 	esac
 	[ -n "$version" ] || fail "$name has an empty version"
 	validate_products
@@ -534,7 +519,7 @@ validate_row()
 	*) fail "$name repository must be an HTTPS Git URL ending in .git" ;;
 	esac
 	case "$commit" in
-	*[!0-9a-f]*|'') fail "$name commit is invalid" ;;
+	*[!0-9a-f]* | '') fail "$name commit is invalid" ;;
 	esac
 	[ "${#commit}" -eq 40 ] || fail "$name commit must be a full Git OID"
 	validate_source_paths
@@ -545,18 +530,17 @@ validate_row()
 while IFS="$tab" read -r name version products repository commit source_paths \
 	patch_series; do
 	case "$name" in
-	\#*|name|'') continue ;;
+	\#* | name | '') continue ;;
 	esac
 	validate_row
-done < "$MANIFEST"
+done <"$MANIFEST"
 
 paired_count=$(awk -F '\t' '$1 == "vulkan-headers" || $1 == "venus-protocol" \
 	{ count++ } END { print count + 0 }' "$MANIFEST")
 [ "$paired_count" -eq 0 ] || [ "$paired_count" -eq 2 ] ||
 	fail "the experimental Vulkan SDK and protocol inputs must be declared together"
 
-validate_patch_inventory()
-{
+validate_patch_inventory() {
 	manifest_series=$(awk -F '\t' '
 		/^#/ || /^[[:space:]]*$/ || $1 == "name" || $7 == "-" { next }
 		{
@@ -606,8 +590,7 @@ if [ -d "$CACHE_ROOT" ]; then
 fi
 
 STAGING_ROOT=
-cleanup()
-{
+cleanup() {
 	if [ -n "${STAGING_ROOT:-}" ] && [ -d "$STAGING_ROOT" ]; then
 		rm -rf -- "$STAGING_ROOT"
 	fi
@@ -618,19 +601,16 @@ PUBLISHER="$ROOT_DIR/dependencies/publish-prefix.py"
 
 # RENAME_EXCL: never replace a destination another process published. The
 # publisher exits with status 1 when that destination already exists.
-publish_exclusively()
-{
+publish_exclusively() {
 	python3 "$PUBLISHER" "$1" "$2"
 }
 
 # RENAME_SWAP: exchange a verified replacement with the stale repository.
-swap_atomically()
-{
+swap_atomically() {
 	python3 "$PUBLISHER" --swap "$1" "$2"
 }
 
-selected_product()
-{
+selected_product() {
 	[ "$PRODUCT" = all ] && return 0
 	case ",$products," in
 	*",$PRODUCT,"*) return 0 ;;
@@ -638,16 +618,14 @@ selected_product()
 	return 1
 }
 
-git_value()
-{
+git_value() {
 	git -C "$1" config --get "$2" 2>/dev/null || true
 }
 
 # Succeeds when the file system holding the existing path $1 ignores case: the
 # path still resolves with its last component upper-cased. It writes nothing,
 # so it also serves read-only verification.
-path_ignores_case()
-{
+path_ignores_case() {
 	probe_leaf=${1##*/}
 	probe_upper=$(printf '%s' "$probe_leaf" | tr '[:lower:]' '[:upper:]')
 	[ "$probe_upper" != "$probe_leaf" ] && [ -e "${1%/*}/$probe_upper" ]
@@ -656,8 +634,7 @@ path_ignores_case()
 # Prints a description of the paths in the tree of commit $2 of repository $1
 # that differ only by case, and nothing when there are none. Such a tree has
 # no faithful checkout on a case-insensitive file system.
-tree_case_collisions()
-{
+tree_case_collisions() {
 	python3 -B - "$1" "$2" <<'PY_CASE_COLLISIONS'
 import subprocess
 import sys
@@ -686,8 +663,7 @@ PY_CASE_COLLISIONS
 # Refuses, before anything is checked out, a pinned tree that the staging root's
 # file system cannot hold: two paths that differ only by case collapse into one
 # file there, and the repository would read as modified.
-refuse_case_collisions()
-{
+refuse_case_collisions() {
 	path_ignores_case "$STAGING_ROOT" || return 0
 	case_collisions=$(tree_case_collisions "$cache_repository" "$commit") ||
 		fail "$name could not be examined for case-only path differences"
@@ -697,8 +673,7 @@ refuse_case_collisions()
 
 # Sets the SOURCE_* variables to the uml.source.* settings of repository $1,
 # which one Git run reads; Git lists variable names in lower case.
-read_source_settings()
-{
+read_source_settings() {
 	SOURCE_REPOSITORY=
 	SOURCE_COMMIT=
 	SOURCE_PATHS=
@@ -724,8 +699,7 @@ EOF_SOURCE_SETTINGS
 
 # Set REPOSITORY_PROBLEM and fail the check without leaving the script, so
 # preparation can decide whether --recreate may replace the repository.
-check_repository()
-{
+check_repository() {
 	repository_directory=$1
 	REPOSITORY_PROBLEM=
 	[ -d "$repository_directory/.git" ] || {
@@ -757,17 +731,17 @@ check_repository()
 	# verification leaves the repository untouched.
 	[ -z "$(git --no-optional-locks -C "$repository_directory" status \
 		--porcelain --untracked-files=all)" ] || {
-		REPOSITORY_PROBLEM="$name prepared repository is dirty"
-		# On a case-insensitive file system a tree with case-only path
-		# differences always reads as modified; say so.
-		if path_ignores_case "$repository_directory/.git"; then
-			case_collisions=$(tree_case_collisions "$repository_directory" \
-				HEAD 2>/dev/null) || case_collisions=
-			[ -z "$case_collisions" ] ||
-				REPOSITORY_PROBLEM="$name tracks paths that differ only by case ($case_collisions), so it reads as modified on this case-insensitive file system; prepare it below a case-sensitive --root"
-		fi
-		return 1
-	}
+			REPOSITORY_PROBLEM="$name prepared repository is dirty"
+			# On a case-insensitive file system a tree with case-only path
+			# differences always reads as modified; say so.
+			if path_ignores_case "$repository_directory/.git"; then
+				case_collisions=$(tree_case_collisions "$repository_directory" \
+					HEAD 2>/dev/null) || case_collisions=
+				[ -z "$case_collisions" ] ||
+					REPOSITORY_PROBLEM="$name tracks paths that differ only by case ($case_collisions), so it reads as modified on this case-insensitive file system; prepare it below a case-sensitive --root"
+			fi
+			return 1
+		}
 	actual_base=$(git -C "$repository_directory" rev-parse "$commit^{commit}" 2>/dev/null || true)
 	[ "$actual_base" = "$commit" ] || {
 		REPOSITORY_PROBLEM="$name base commit is unavailable"
@@ -792,15 +766,13 @@ check_repository()
 	}
 }
 
-verify_repository()
-{
+verify_repository() {
 	check_repository "$1" || fail "$REPOSITORY_PROBLEM"
 }
 
 # --recreate replaces only what preparation itself made: a clean repository of
 # the same upstream whose branches point only at commits the Git cache holds.
-recreatable_repository()
-{
+recreatable_repository() {
 	[ ! -L "$1" ] && [ -d "$1/.git" ] || return 1
 	[ "$(git_value "$1" uml.source.repository)" = "$repository" ] || return 1
 	[ -z "$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" ] ||
@@ -811,8 +783,7 @@ recreatable_repository()
 	done
 }
 
-obtain_cache()
-{
+obtain_cache() {
 	cache_parent="$CACHE_ROOT/git"
 	cache_repository="$cache_parent/$name"
 	if [ ! -e "$cache_repository" ] && [ ! -L "$cache_repository" ]; then
@@ -848,8 +819,7 @@ obtain_cache()
 	[ -z "$missing" ] || fail "$name full source is incomplete in the Git cache"
 }
 
-prepare_repository()
-{
+prepare_repository() {
 	directory="$DEPENDENCY_ROOT/$name"
 	replacing=0
 	if [ -e "$directory" ] || [ -L "$directory" ]; then
@@ -910,7 +880,7 @@ matched=0
 while IFS="$tab" read -r name version products repository commit source_paths \
 	patch_series; do
 	case "$name" in
-	\#*|name|'') continue ;;
+	\#* | name | '') continue ;;
 	esac
 	selected_product || continue
 	matched=1
@@ -919,7 +889,7 @@ while IFS="$tab" read -r name version products repository commit source_paths \
 	else
 		prepare_repository
 	fi
-done < "$MANIFEST"
+done <"$MANIFEST"
 
 [ "$matched" -eq 1 ] || fail "manifest contains no sources for product $PRODUCT"
 printf '%s\n' "verified $PRODUCT dependency repositories below $DEPENDENCY_ROOT"

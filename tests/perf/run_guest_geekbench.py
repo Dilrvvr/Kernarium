@@ -7,6 +7,7 @@ on a 32-bit Arm one; the guest script finds whichever the image or payload
 carries."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -95,9 +96,7 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def verified_payload(
-    image: pathlib.Path, expected: str | None
-) -> pathlib.Path:
+def verified_payload(image: pathlib.Path, expected: str | None) -> pathlib.Path:
     """Return the payload image's path once its SHA-256 matches."""
     if expected is None or not SHA256.fullmatch(expected):
         raise ValueError("--payload needs --payload-sha256, in lowercase hex")
@@ -141,39 +140,38 @@ def main() -> int:
         boot_options["network"] = "image"
 
     arguments.console_log.parent.mkdir(parents=True, exist_ok=True)
-    with arguments.console_log.open("wb") as console_log, Guest(
-        arguments.emulator.resolve(),
-        arguments.rootfs.resolve(),
-        arguments.memory,
-        "tmpfs",
-        (
-            f"ncpus={arguments.cpus}",
-            *disks,
-            *arguments.kernel_argument,
-        ),
-        overlay_shell=True,
-        engine=arguments.engine,
-        core_class=arguments.core_class,
-        console_sink=console_log,
-        payloads=payloads,
-        **boot_options,
-    ) as guest:
+    with (
+        arguments.console_log.open("wb") as console_log,
+        Guest(
+            arguments.emulator.resolve(),
+            arguments.rootfs.resolve(),
+            arguments.memory,
+            "tmpfs",
+            (
+                f"ncpus={arguments.cpus}",
+                *disks,
+                *arguments.kernel_argument,
+            ),
+            overlay_shell=True,
+            engine=arguments.engine,
+            core_class=arguments.core_class,
+            console_sink=console_log,
+            payloads=payloads,
+            **boot_options,
+        ) as guest,
+    ):
         guest.boot_and_login(180)
         print(f"geekbench guest {topology(arguments)}", flush=True)
         result = guest.run_command(GUEST_WORKLOAD, arguments.timeout)
         print(result.output, flush=True)
         shutdown_ok = guest.shutdown(60)
         if result.return_code != 0:
-            raise RuntimeError(
-                f"Geekbench exited with status {result.return_code}"
-            )
+            raise RuntimeError(f"Geekbench exited with status {result.return_code}")
         if not shutdown_ok:
             raise RuntimeError("guest did not halt cleanly after Geekbench")
         emulator_status = guest.return_code
         if emulator_status != 0:
-            raise RuntimeError(
-                f"emulator exited with status {emulator_status} after Geekbench"
-            )
+            raise RuntimeError(f"emulator exited with status {emulator_status} after Geekbench")
     return 0
 
 

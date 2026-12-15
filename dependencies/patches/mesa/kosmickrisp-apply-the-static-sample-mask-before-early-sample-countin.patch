@@ -50,41 +50,60 @@ left half of a four-sample target and counts it three times through a precise
 occlusion query: with the mask in the fragment shader and late tests, with the
 same mask in pSampleMask and early tests, and with no mask at all.  It reads
 1024/2048/2048 before this change and 1024/1024/2048 after it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   7 +
  src/kosmickrisp/vulkan/kk_cmd_draw.c          |  29 +-
- src/kosmickrisp/vulkan/kk_gpl.h               |  28 ++
+ src/kosmickrisp/vulkan/kk_gpl.h               |  28 +
  src/kosmickrisp/vulkan/kk_physical_device.c   |   6 +-
- src/kosmickrisp/vulkan/kk_shader.c            |  76 ++-
+ src/kosmickrisp/vulkan/kk_shader.c            |  75 ++-
  src/kosmickrisp/vulkan/kk_shader.h            |   6 +
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../tests/early_sample_mask_shaders/esm.vert  |  11 +
- .../early_sample_mask_shaders/esm.vert.h      |  59 +++
+ .../early_sample_mask_shaders/esm.vert.h      |  59 ++
  .../early_sample_mask_shaders/esm_early.frag  |  11 +
- .../esm_early.frag.h                          |  31 ++
+ .../esm_early.frag.h                          |  31 +
+ .../early_sample_mask_shaders/esm_helper.frag |   9 +
+ .../esm_helper.frag.h                         |  34 +
  .../early_sample_mask_shaders/esm_late.frag   |   9 +
- .../early_sample_mask_shaders/esm_late.frag.h |  32 ++
+ .../early_sample_mask_shaders/esm_late.frag.h |  32 +
+ .../early_sample_mask_shaders/esm_max.frag    |  18 +
+ .../early_sample_mask_shaders/esm_max.frag.h  |  65 ++
+ .../early_sample_mask_shaders/esm_max.vert    |  14 +
+ .../early_sample_mask_shaders/esm_max.vert.h  |  82 +++
  .../early_sample_mask_shaders/esm_plain.frag  |   7 +
  .../esm_plain.frag.h                          |  19 +
- .../early_sample_mask_shaders/generate.sh     |   7 +
- .../tests/test_early_sample_mask_count.cpp    | 449 ++++++++++++++++++
- 17 files changed, 796 insertions(+), 5 deletions(-)
+ .../early_sample_mask_shaders/esm_post.frag   |  11 +
+ .../early_sample_mask_shaders/esm_post.frag.h |  39 ++
+ .../early_sample_mask_shaders/generate.sh     |   8 +
+ .../tests/test_early_sample_mask_count.cpp    | 596 ++++++++++++++++++
+ src/kosmickrisp/vulkan/tests/test_gpl_state.c |  90 +++
+ 26 files changed, 1306 insertions(+), 4 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm.vert.h
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_early.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_early.frag.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag.h
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_late.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_late.frag.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert.h
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_plain.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_plain.frag.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag
+ create mode 100644 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag.h
  create mode 100755 src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 25d7aecc45c04ad280e222555cd1271b5edaf963..92ae55f0bf63d4bedddc67b24a96dd389d46c762 100644
+index 6a0ec042b1ca2c50e0aab23f6d614e929c815ae2..05de93987b95165948361a652913c67846d7fc1c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -55,6 +55,13 @@ struct kk_root_descriptor_table {
+@@ -57,6 +57,13 @@ struct kk_root_descriptor_table {
           uint32_t fragment_dynamic_state;
           uint32_t api_geometry_shader;
           uint32_t clip_statistics;
@@ -99,10 +118,10 @@ index 25d7aecc45c04ad280e222555cd1271b5edaf963..92ae55f0bf63d4bedddc67b24a96dd38
        struct {
           uint32_t base_group[3];
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index a1457b264e611f9f164c7781f920b54d6e1d05b6..97e3d22466c81d39e5f91ea4c25e91aa7b6dfaed 100644
+index 45ef18e731d2086de8b53d843daedd138f80d952..e8eafd1ab922d862f047c48afce77c3bcf412edd 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1825,8 +1825,17 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -2010,8 +2010,17 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
        kk_cmd_bind_root_to_argument_table(cmd, desc->root.addr);
     }
  
@@ -122,7 +141,7 @@ index a1457b264e611f9f164c7781f920b54d6e1d05b6..97e3d22466c81d39e5f91ea4c25e91aa
                                       gfx->occlusion.index * sizeof(uint64_t));
     }
  }
-@@ -1852,6 +1861,22 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
+@@ -2037,6 +2046,22 @@ kk_flush_gfx_state(struct kk_cmd_buffer *cmd)
        desc->root.draw.clip_statistics != clip_statistics;
     desc->root.draw.clip_statistics = clip_statistics;
  
@@ -146,10 +165,10 @@ index a1457b264e611f9f164c7781f920b54d6e1d05b6..97e3d22466c81d39e5f91ea4c25e91aa
        kk_cmd_buffer_flush_push_descriptors(cmd, desc);
  
 diff --git a/src/kosmickrisp/vulkan/kk_gpl.h b/src/kosmickrisp/vulkan/kk_gpl.h
-index de3e4d7158ce0e569afd1c490d3d632c150a483a..fe1de5ed5aea8a91980dd71163d546051de05580 100644
+index feda1459fb611d54bb8904e1c7835aeaa1135ea0..196b04825f7f83cc5e13e8eccb0d8b9f1e6d8f28 100644
 --- a/src/kosmickrisp/vulkan/kk_gpl.h
 +++ b/src/kosmickrisp/vulkan/kk_gpl.h
-@@ -53,6 +53,34 @@ kk_graphics_state_has_static_depth_stencil(
+@@ -54,6 +54,34 @@ kk_graphics_state_has_static_depth_stencil(
        BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK));
  }
  
@@ -185,10 +204,10 @@ index de3e4d7158ce0e569afd1c490d3d632c150a483a..fe1de5ed5aea8a91980dd71163d54605
   * is cached device-wide under this key, so it must describe every attachment
   * the compiled Metal pipeline and its depth-stencil state are built from.
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 82f5d4aff2015f1e0bb72a28ec399f8a69d6a141..50f97c4fb549e15259ad97b1855ed13e8491a75c 100644
+index 99c1c3de264f8c8b5b1bc3c7fc0105de0210ff57..87eeabba58954a792d666599fdb24ccaf8d67478 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -805,7 +805,11 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -908,7 +908,11 @@ kk_get_device_properties(
  
        /* VK_KHR_maintenance5 */
        .earlyFragmentMultisampleCoverageAfterSampleCounting = true,
@@ -202,10 +221,10 @@ index 82f5d4aff2015f1e0bb72a28ec399f8a69d6a141..50f97c4fb549e15259ad97b1855ed13e
        .polygonModePointSize = true,
        .nonStrictSinglePixelWideLinesUseParallelogram = false,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 969e22bf1033d129b243745e7e9f86f8adaa638e..6e00807230fe733939d329ffa3322843b835ace3 100644
+index 59d839270202dcda9a9d7aec7c2917b07265b973..1a4c3796b59e32cc7e55535125cdbe542b565523 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -743,6 +743,63 @@ kk_nir_lower_fs_pipeline_statistics(nir_shader *nir)
+@@ -685,6 +685,63 @@ kk_nir_lower_fs_pipeline_statistics(nir_shader *nir)
     nir_progress(true, b.impl, nir_metadata_none);
  }
  
@@ -268,16 +287,8 @@ index 969e22bf1033d129b243745e7e9f86f8adaa638e..6e00807230fe733939d329ffa3322843
 +
  static void
  kk_lower_fs(struct kk_device *dev, nir_shader *nir,
-             const struct vk_graphics_pipeline_state *state, bool writes_depth,
-@@ -1099,7 +1156,6 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
-       shader->info.fs.flat_inputs =
-          nir->info.inputs_read &
-          ~(nir->info.linear_varyings | nir->info.perspective_varyings);
--
-       /* Some meta shaders like vk-meta-resolve will have depth_layout as NONE
-        * which is not a valid Metal layout */
-       if (nir->info.fs.depth_layout == FRAG_DEPTH_LAYOUT_NONE)
-@@ -1263,6 +1319,19 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+             const struct vk_graphics_pipeline_state *state,
+@@ -1397,6 +1454,19 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
        msl_nir_lower_clip_cull_distance(nir, num_cull_distances);
     }
  
@@ -297,7 +308,7 @@ index 969e22bf1033d129b243745e7e9f86f8adaa638e..6e00807230fe733939d329ffa3322843
     NIR_PASS(_, nir, kk_nir_lower_poly, pipeline_statistics);
  
     msl_optimize_nir(nir);
-@@ -3695,8 +3764,11 @@ gather_graphics_pipeline_create_info(
+@@ -3894,8 +3964,11 @@ gather_graphics_pipeline_create_info(
        if (s->info.stage == MESA_SHADER_TESS_CTRL)
           info->vs.tess_local_thread_size = s->info.tess.tcs_output_patch_size;
  
@@ -311,10 +322,10 @@ index 969e22bf1033d129b243745e7e9f86f8adaa638e..6e00807230fe733939d329ffa3322843
  
     uint8_t topology = state->ia->primitive_topology;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index b8a5ad1cec6b3fddbd26c0cba8774775dbdd0762..70ea704cd8c78b5a36cb9364225a45268d611cca 100644
+index c8a69326d965fdd455e593feef083f8a4f964827..8689a2753789164189adab493acb6760d88a2625 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -128,6 +128,9 @@ struct kk_shader_info {
+@@ -145,6 +145,9 @@ struct kk_shader_info {
           bool has_ds;
           bool has_depth_write;
           bool has_stencil_test;
@@ -324,10 +335,10 @@ index b8a5ad1cec6b3fddbd26c0cba8774775dbdd0762..70ea704cd8c78b5a36cb9364225a4526
        } vs;
  
        struct {
-@@ -142,6 +145,9 @@ struct kk_shader_info {
- 
+@@ -160,6 +163,9 @@ struct kk_shader_info {
        struct {
           uint64_t flat_inputs;
+          bool uses_flat_varyings;
 +         /* Set when the static sample mask must be applied before sample
 +          * counting; see kk_fs_counts_occlusion_samples. */
 +         bool counts_occlusion_samples;
@@ -335,10 +346,10 @@ index b8a5ad1cec6b3fddbd26c0cba8774775dbdd0762..70ea704cd8c78b5a36cb9364225a4526
  
        struct {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index b363852063b866c217eae4f6bc472997b968e35e..69cb8f4bde563fca9eaaa5aafb815ef5044e904e 100644
+index c3c1a0cdaac10fe066f3c309af0cc518ca57485d..567917ad01a215f4d55efddf28ea60d372e30823 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -633,6 +633,20 @@ if with_tests
+@@ -698,6 +698,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -495,6 +506,61 @@ index 0000000000000000000000000000000000000000..0dab30cbeadb09983e0227519e59031d
 +0x0000000d,0x0000000e,0x0000000b,0x0000000c,
 +0x0003003e,0x0000000e,0x0000000c,0x0003003e,
 +0x00000012,0x00000015,0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag
+new file mode 100644
+index 0000000000000000000000000000000000000000..2db9673febfad534062c5923a9dc94e0d5aae45e
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag
+@@ -0,0 +1,9 @@
++#version 460
++/* SPDX-License-Identifier: MIT */
++/* Early fragment tests with derivatives, so Metal runs helper lanes along the
++ * quad's diagonal edge; those lanes are not samples and must not be counted. */
++layout (early_fragment_tests) in;
++layout (location=0) out vec4 fragColor;
++void main (void) {
++    fragColor = vec4(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y), 0.0, 1.0);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag.h b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..070d6c3b461824004be153428981f50c473909ae
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_helper.frag.h
+@@ -0,0 +1,34 @@
++{0x07230203,0x00010600,0x000d000b,0x00000019,
++0x00000000,0x00020011,0x00000001,0x0006000b,
++0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++0x00000000,0x0003000e,0x00000000,0x00000001,
++0x0007000f,0x00000004,0x00000004,0x6e69616d,
++0x00000000,0x00000009,0x0000000b,0x00030010,
++0x00000004,0x00000007,0x00030010,0x00000004,
++0x00000009,0x00040047,0x00000009,0x0000001e,
++0x00000000,0x00040047,0x0000000b,0x0000000b,
++0x0000000f,0x00020013,0x00000002,0x00030021,
++0x00000003,0x00000002,0x00030016,0x00000006,
++0x00000020,0x00040017,0x00000007,0x00000006,
++0x00000004,0x00040020,0x00000008,0x00000003,
++0x00000007,0x0004003b,0x00000008,0x00000009,
++0x00000003,0x00040020,0x0000000a,0x00000001,
++0x00000007,0x0004003b,0x0000000a,0x0000000b,
++0x00000001,0x00040015,0x0000000c,0x00000020,
++0x00000000,0x0004002b,0x0000000c,0x0000000d,
++0x00000000,0x00040020,0x0000000e,0x00000001,
++0x00000006,0x0004002b,0x0000000c,0x00000012,
++0x00000001,0x0004002b,0x00000006,0x00000016,
++0x00000000,0x0004002b,0x00000006,0x00000017,
++0x3f800000,0x00050036,0x00000002,0x00000004,
++0x00000000,0x00000003,0x000200f8,0x00000005,
++0x00050041,0x0000000e,0x0000000f,0x0000000b,
++0x0000000d,0x0004003d,0x00000006,0x00000010,
++0x0000000f,0x000400cf,0x00000006,0x00000011,
++0x00000010,0x00050041,0x0000000e,0x00000013,
++0x0000000b,0x00000012,0x0004003d,0x00000006,
++0x00000014,0x00000013,0x000400d0,0x00000006,
++0x00000015,0x00000014,0x00070050,0x00000007,
++0x00000018,0x00000011,0x00000015,0x00000016,
++0x00000017,0x0003003e,0x00000009,0x00000018,
++0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_late.frag b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_late.frag
 new file mode 100644
 index 0000000000000000000000000000000000000000..62ba92baec7790405504f080bdcd4fa94577502a
@@ -548,6 +614,209 @@ index 0000000000000000000000000000000000000000..61b6933d61c72b59ffec755bb2e95957
 +0x0000000c,0x0003003e,0x0000000f,0x0000000d,
 +0x0003003e,0x00000013,0x00000016,0x000100fd,
 +0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf53e19649f99014a217634e24e4e4205a679b46
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag
+@@ -0,0 +1,18 @@
++#version 460
++/* SPDX-License-Identifier: MIT */
++/* Early fragment tests with every varying the device carries consumed: the
++ * pipeline has no room for a counter of its own. */
++layout(early_fragment_tests) in;
++layout(constant_id = 0) const int arraySize = 1;
++layout(location = 0) flat in ivec4 inputData[arraySize];
++layout(location = 0) out vec4 fragColor;
++void main (void) {
++    fragColor = vec4(1.0, 0.0, 0.0, 1.0);
++    bool result = true;
++    for (int i = 0; i < arraySize; i++) {
++        if (result && inputData[i] != ivec4(i))
++            result = false;
++    }
++    if (result)
++        fragColor = vec4(0.0, 1.0, 0.0, 1.0);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag.h b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..286dc7f7e4c906b1e19596cdb87b48f787957971
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.frag.h
+@@ -0,0 +1,65 @@
++{0x07230203,0x00010600,0x000d000b,0x00000040,
++0x00000000,0x00020011,0x00000001,0x0006000b,
++0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++0x00000000,0x0003000e,0x00000000,0x00000001,
++0x0007000f,0x00000004,0x00000004,0x6e69616d,
++0x00000000,0x00000009,0x00000023,0x00030010,
++0x00000004,0x00000007,0x00030010,0x00000004,
++0x00000009,0x00040047,0x00000009,0x0000001e,
++0x00000000,0x00040047,0x0000001b,0x00000001,
++0x00000000,0x00030047,0x00000023,0x0000000e,
++0x00040047,0x00000023,0x0000001e,0x00000000,
++0x00020013,0x00000002,0x00030021,0x00000003,
++0x00000002,0x00030016,0x00000006,0x00000020,
++0x00040017,0x00000007,0x00000006,0x00000004,
++0x00040020,0x00000008,0x00000003,0x00000007,
++0x0004003b,0x00000008,0x00000009,0x00000003,
++0x0004002b,0x00000006,0x0000000a,0x3f800000,
++0x0004002b,0x00000006,0x0000000b,0x00000000,
++0x0007002c,0x00000007,0x0000000c,0x0000000a,
++0x0000000b,0x0000000b,0x0000000a,0x00020014,
++0x0000000d,0x00030029,0x0000000d,0x00000010,
++0x00040015,0x00000011,0x00000020,0x00000001,
++0x0004002b,0x00000011,0x00000014,0x00000000,
++0x00040032,0x00000011,0x0000001b,0x00000001,
++0x00040017,0x00000020,0x00000011,0x00000004,
++0x0004001c,0x00000021,0x00000020,0x0000001b,
++0x00040020,0x00000022,0x00000001,0x00000021,
++0x0004003b,0x00000022,0x00000023,0x00000001,
++0x00040020,0x00000025,0x00000001,0x00000020,
++0x00040017,0x0000002a,0x0000000d,0x00000004,
++0x0003002a,0x0000000d,0x00000030,0x0004002b,
++0x00000011,0x00000032,0x00000001,0x0007002c,
++0x00000007,0x00000037,0x0000000b,0x0000000a,
++0x0000000b,0x0000000a,0x00050036,0x00000002,
++0x00000004,0x00000000,0x00000003,0x000200f8,
++0x00000005,0x0003003e,0x00000009,0x0000000c,
++0x000200f9,0x00000015,0x000200f8,0x00000015,
++0x000700f5,0x0000000d,0x00000039,0x00000010,
++0x00000005,0x0000003f,0x00000018,0x000700f5,
++0x00000011,0x00000038,0x00000014,0x00000005,
++0x00000033,0x00000018,0x000500b1,0x0000000d,
++0x0000001c,0x00000038,0x0000001b,0x000400f6,
++0x00000017,0x00000018,0x00000000,0x000400fa,
++0x0000001c,0x00000016,0x00000017,0x000200f8,
++0x00000016,0x000300f7,0x0000001f,0x00000000,
++0x000400fa,0x00000039,0x0000001e,0x0000001f,
++0x000200f8,0x0000001e,0x00050041,0x00000025,
++0x00000026,0x00000023,0x00000038,0x0004003d,
++0x00000020,0x00000027,0x00000026,0x00070050,
++0x00000020,0x00000029,0x00000038,0x00000038,
++0x00000038,0x00000038,0x000500ab,0x0000002a,
++0x0000002b,0x00000027,0x00000029,0x0004009a,
++0x0000000d,0x0000002c,0x0000002b,0x000200f9,
++0x0000001f,0x000200f8,0x0000001f,0x000700f5,
++0x0000000d,0x0000002d,0x00000039,0x00000016,
++0x0000002c,0x0000001e,0x000600a9,0x0000000d,
++0x0000003f,0x0000002d,0x00000030,0x00000039,
++0x000200f9,0x00000018,0x000200f8,0x00000018,
++0x00050080,0x00000011,0x00000033,0x00000038,
++0x00000032,0x000200f9,0x00000015,0x000200f8,
++0x00000017,0x000300f7,0x00000036,0x00000000,
++0x000400fa,0x00000039,0x00000035,0x00000036,
++0x000200f8,0x00000035,0x0003003e,0x00000009,
++0x00000037,0x000200f9,0x00000036,0x000200f8,
++0x00000036,0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert
+new file mode 100644
+index 0000000000000000000000000000000000000000..658d37b35ba718173dbecc0d3cd8bc5116569176
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert
+@@ -0,0 +1,14 @@
++#version 460
++/* SPDX-License-Identifier: MIT */
++/* The left-half quad of esm.vert with arraySize flat integer varyings. */
++layout(constant_id = 0) const int arraySize = 1;
++layout(location = 0) out ivec4 outputData[arraySize];
++vec2 quad[6] = vec2[](
++    vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(-1.0, 1.0),
++    vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(-1.0, 1.0)
++);
++void main (void) {
++    gl_Position = vec4(quad[gl_VertexIndex % 6], 0.5, 1.0);
++    for (int i = 0; i < arraySize; i++)
++        outputData[i] = ivec4(i);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert.h b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf582ceb27bfaa5477bed84d8e3a34246f412d7c
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_max.vert.h
+@@ -0,0 +1,82 @@
++{0x07230203,0x00010600,0x000d000b,0x00000045,
++0x00000000,0x00020011,0x00000001,0x0006000b,
++0x00000001,0x4c534c47,0x6474732e,0x3035342e,
++0x00000000,0x0003000e,0x00000000,0x00000001,
++0x0008000f,0x00000000,0x00000004,0x6e69616d,
++0x00000000,0x0000001a,0x0000001e,0x00000039,
++0x00030047,0x00000018,0x00000002,0x00050048,
++0x00000018,0x00000000,0x0000000b,0x00000000,
++0x00050048,0x00000018,0x00000001,0x0000000b,
++0x00000001,0x00050048,0x00000018,0x00000002,
++0x0000000b,0x00000003,0x00050048,0x00000018,
++0x00000003,0x0000000b,0x00000004,0x00040047,
++0x0000001e,0x0000000b,0x0000002a,0x00040047,
++0x00000033,0x00000001,0x00000000,0x00040047,
++0x00000039,0x0000001e,0x00000000,0x00020013,
++0x00000002,0x00030021,0x00000003,0x00000002,
++0x00030016,0x00000006,0x00000020,0x00040017,
++0x00000007,0x00000006,0x00000002,0x00040015,
++0x00000008,0x00000020,0x00000000,0x0004002b,
++0x00000008,0x00000009,0x00000006,0x0004001c,
++0x0000000a,0x00000007,0x00000009,0x0004002b,
++0x00000006,0x0000000d,0xbf800000,0x0005002c,
++0x00000007,0x0000000e,0x0000000d,0x0000000d,
++0x0004002b,0x00000006,0x0000000f,0x00000000,
++0x0005002c,0x00000007,0x00000010,0x0000000f,
++0x0000000d,0x0004002b,0x00000006,0x00000011,
++0x3f800000,0x0005002c,0x00000007,0x00000012,
++0x0000000d,0x00000011,0x0005002c,0x00000007,
++0x00000013,0x0000000f,0x00000011,0x0009002c,
++0x0000000a,0x00000014,0x0000000e,0x00000010,
++0x00000012,0x00000010,0x00000013,0x00000012,
++0x00040017,0x00000015,0x00000006,0x00000004,
++0x0004002b,0x00000008,0x00000016,0x00000001,
++0x0004001c,0x00000017,0x00000006,0x00000016,
++0x0006001e,0x00000018,0x00000015,0x00000006,
++0x00000017,0x00000017,0x00040020,0x00000019,
++0x00000003,0x00000018,0x0004003b,0x00000019,
++0x0000001a,0x00000003,0x00040015,0x0000001b,
++0x00000020,0x00000001,0x0004002b,0x0000001b,
++0x0000001c,0x00000000,0x00040020,0x0000001d,
++0x00000001,0x0000001b,0x0004003b,0x0000001d,
++0x0000001e,0x00000001,0x0004002b,0x0000001b,
++0x00000020,0x00000006,0x0004002b,0x00000006,
++0x00000025,0x3f000000,0x00040020,0x00000029,
++0x00000003,0x00000015,0x00040032,0x0000001b,
++0x00000033,0x00000001,0x00020014,0x00000034,
++0x00040017,0x00000036,0x0000001b,0x00000004,
++0x0004001c,0x00000037,0x00000036,0x00000033,
++0x00040020,0x00000038,0x00000003,0x00000037,
++0x0004003b,0x00000038,0x00000039,0x00000003,
++0x00040020,0x0000003d,0x00000003,0x00000036,
++0x0004002b,0x0000001b,0x00000040,0x00000001,
++0x00040020,0x00000042,0x00000007,0x0000000a,
++0x00040020,0x00000043,0x00000007,0x00000007,
++0x00050036,0x00000002,0x00000004,0x00000000,
++0x00000003,0x000200f8,0x00000005,0x0004003b,
++0x00000042,0x0000000c,0x00000007,0x0003003e,
++0x0000000c,0x00000014,0x0004003d,0x0000001b,
++0x0000001f,0x0000001e,0x0005008b,0x0000001b,
++0x00000021,0x0000001f,0x00000020,0x00050041,
++0x00000043,0x00000023,0x0000000c,0x00000021,
++0x0004003d,0x00000007,0x00000024,0x00000023,
++0x00050051,0x00000006,0x00000026,0x00000024,
++0x00000000,0x00050051,0x00000006,0x00000027,
++0x00000024,0x00000001,0x00070050,0x00000015,
++0x00000028,0x00000026,0x00000027,0x00000025,
++0x00000011,0x00050041,0x00000029,0x0000002a,
++0x0000001a,0x0000001c,0x0003003e,0x0000002a,
++0x00000028,0x000200f9,0x0000002d,0x000200f8,
++0x0000002d,0x000700f5,0x0000001b,0x00000044,
++0x0000001c,0x00000005,0x00000041,0x0000002e,
++0x000500b1,0x00000034,0x00000035,0x00000044,
++0x00000033,0x000400f6,0x0000002f,0x0000002e,
++0x00000000,0x000400fa,0x00000035,0x0000002e,
++0x0000002f,0x000200f8,0x0000002e,0x00070050,
++0x00000036,0x0000003c,0x00000044,0x00000044,
++0x00000044,0x00000044,0x00050041,0x0000003d,
++0x0000003e,0x00000039,0x00000044,0x0003003e,
++0x0000003e,0x0000003c,0x00050080,0x0000001b,
++0x00000041,0x00000044,0x00000040,0x000200f9,
++0x0000002d,0x000200f8,0x0000002f,0x000100fd,
++0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_plain.frag b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_plain.frag
 new file mode 100644
 index 0000000000000000000000000000000000000000..287a3f799418c271145f1d2440be03e8b5bc60b6
@@ -586,25 +855,88 @@ index 0000000000000000000000000000000000000000..8589eacd001776dafd5641a335ef4c3d
 +0x00050036,0x00000002,0x00000004,0x00000000,
 +0x00000003,0x000200f8,0x00000005,0x0003003e,
 +0x00000009,0x0000000c,0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag
+new file mode 100644
+index 0000000000000000000000000000000000000000..04b7d17b3613a6b1fc584b320da3d921a807cefd
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag
+@@ -0,0 +1,11 @@
++#version 460
++#extension GL_ARB_post_depth_coverage : require
++/* SPDX-License-Identifier: MIT */
++/* Post-depth coverage keeps the mask that extension promises, so the pipeline
++ * keeps Metal's visibility counter. */
++layout(early_fragment_tests) in;
++layout(post_depth_coverage) in;
++layout(location = 0) out vec4 fragColor;
++void main (void) {
++    fragColor = vec4(float(gl_SampleMaskIn[0] & 1u), 1.0, 0.0, 1.0);
++}
+diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag.h b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a92218db0edcd36cd27dd15436c9c4925b0328d
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/esm_post.frag.h
+@@ -0,0 +1,39 @@
++{0x07230203,0x00010600,0x000d000b,0x0000001a,
++0x00000000,0x00020011,0x00000001,0x00020011,
++0x0000115f,0x0008000a,0x5f565053,0x5f52484b,
++0x74736f70,0x7065645f,0x635f6874,0x7265766f,
++0x00656761,0x0006000b,0x00000001,0x4c534c47,
++0x6474732e,0x3035342e,0x00000000,0x0003000e,
++0x00000000,0x00000001,0x0007000f,0x00000004,
++0x00000004,0x6e69616d,0x00000000,0x00000009,
++0x0000000f,0x00030010,0x00000004,0x00000007,
++0x00030010,0x00000004,0x00000009,0x00030010,
++0x00000004,0x0000115e,0x00040047,0x00000009,
++0x0000001e,0x00000000,0x00040047,0x0000000f,
++0x0000000b,0x00000014,0x00030047,0x0000000f,
++0x0000000e,0x00020013,0x00000002,0x00030021,
++0x00000003,0x00000002,0x00030016,0x00000006,
++0x00000020,0x00040017,0x00000007,0x00000006,
++0x00000004,0x00040020,0x00000008,0x00000003,
++0x00000007,0x0004003b,0x00000008,0x00000009,
++0x00000003,0x00040015,0x0000000a,0x00000020,
++0x00000001,0x00040015,0x0000000b,0x00000020,
++0x00000000,0x0004002b,0x0000000b,0x0000000c,
++0x00000001,0x0004001c,0x0000000d,0x0000000a,
++0x0000000c,0x00040020,0x0000000e,0x00000001,
++0x0000000d,0x0004003b,0x0000000e,0x0000000f,
++0x00000001,0x0004002b,0x0000000a,0x00000010,
++0x00000000,0x00040020,0x00000011,0x00000001,
++0x0000000a,0x0004002b,0x00000006,0x00000017,
++0x3f800000,0x0004002b,0x00000006,0x00000018,
++0x00000000,0x00050036,0x00000002,0x00000004,
++0x00000000,0x00000003,0x000200f8,0x00000005,
++0x00050041,0x00000011,0x00000012,0x0000000f,
++0x00000010,0x0004003d,0x0000000a,0x00000013,
++0x00000012,0x0004007c,0x0000000b,0x00000014,
++0x00000013,0x000500c7,0x0000000b,0x00000015,
++0x00000014,0x0000000c,0x00040070,0x00000006,
++0x00000016,0x00000015,0x00070050,0x00000007,
++0x00000019,0x00000016,0x00000017,0x00000018,
++0x00000017,0x0003003e,0x00000009,0x00000019,
++0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/generate.sh
 new file mode 100755
-index 0000000000000000000000000000000000000000..643eb9f43d032a6548e2f2b19097494e435e07dd
+index 0000000000000000000000000000000000000000..6552371ec32ffa5f4c1d673b0b38d7926f9ecdcf
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/early_sample_mask_shaders/generate.sh
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +#!/bin/sh
 +# SPDX-License-Identifier: MIT
 +set -eu
 +cd -- "$(dirname -- "$0")"
-+for shader in esm.vert esm_late.frag esm_early.frag esm_plain.frag; do
++for shader in esm.vert esm_late.frag esm_early.frag esm_plain.frag esm_max.vert \
++              esm_max.frag esm_post.frag esm_helper.frag; do
 +   glslc -O --target-env=vulkan1.3 -mfmt=c "$shader" -o "$shader.h"
 +done
 diff --git a/src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp b/src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a0722199f05
+index 0000000000000000000000000000000000000000..2cad9a41cf8c8e0fc476ed8272bb18ea076d1501
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_early_sample_mask_count.cpp
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,596 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -616,9 +948,12 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 + * fragment function's [[sample_mask]] output reaches its visibility counter
 + * only when the function does not declare early fragment tests, so such a
 + * pipeline counts the samples itself.  This renders a pixel-aligned half of
-+ * the target so the expected counts are exact, and reads three occlusion
-+ * queries: a shader-written mask without early tests, a static mask with
-+ * early tests, and a draw with neither.
++ * the target so the expected counts are exact, and reads occlusion queries
++ * for a shader-written mask without early tests, a static mask with early
++ * tests, a draw with neither, pipelines that change inside a query, the
++ * pipelines that cannot count in the shader (no room for one more varying;
++ * post-depth coverage), helper lanes, and a query that changes under a bound
++ * pipeline or ends before a counting draw.
 + */
 +
 +#define VK_NO_PROTOTYPES
@@ -663,6 +998,26 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +static const uint32_t plain_spirv[] =
 +#include "early_sample_mask_shaders/esm_plain.frag.h"
 +;
++static const uint32_t max_vertex_spirv[] =
++#include "early_sample_mask_shaders/esm_max.vert.h"
++;
++static const uint32_t max_fragment_spirv[] =
++#include "early_sample_mask_shaders/esm_max.frag.h"
++;
++static const uint32_t post_spirv[] =
++#include "early_sample_mask_shaders/esm_post.frag.h"
++;
++static const uint32_t helper_spirv[] =
++#include "early_sample_mask_shaders/esm_helper.frag.h"
++;
++
++/* A fragment function that writes memory costs Metal one varying component,
++ * so the pipeline keeps the counter only while it consumes fewer than 124 of
++ * them: thirty flat ivec4 varyings leave room for it, thirty-one do not. */
++static const int32_t kCountedVaryings = 30;
++static const int32_t kFullVaryings = 31;
++
++static const uint32_t kQueries = 11;
 +
 +int main()
 +{
@@ -679,6 +1034,7 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +   LOAD_I(vkDestroyInstance);
 +   LOAD_I(vkEnumeratePhysicalDevices);
 +   LOAD_I(vkGetPhysicalDeviceProperties);
++   LOAD_I(vkGetPhysicalDeviceProperties2);
 +   LOAD_I(vkGetPhysicalDeviceQueueFamilyProperties);
 +   LOAD_I(vkCreateDevice);
 +   LOAD_I(vkGetDeviceProcAddr);
@@ -698,8 +1054,12 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +   constexpr uint32_t width = 32, height = 32;
 +   /* The quad covers the left half of the target exactly. */
 +   constexpr uint64_t covered = uint64_t(width / 2) * height * sample_count;
-+   /* 0xA keeps two of every four samples. */
++   /* The shader-written mask 0xA keeps two of every four samples. */
 +   constexpr uint64_t masked = covered / 2;
++   /* The static mask 0x7 keeps three of them, which no other mask of three
++    * bits shares a count with (a mask and its complement would). */
++   constexpr VkSampleMask static_mask = 0x7u;
++   constexpr uint64_t kept = covered / 4 * 3;
 +
 +   for (VkPhysicalDevice physical : physicals) {
 +      VkPhysicalDeviceProperties properties{};
@@ -707,6 +1067,18 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      require((properties.limits.framebufferColorSampleCounts & samples) &&
 +                 (properties.limits.framebufferDepthSampleCounts & samples),
 +              "four sample framebuffers");
++      require(properties.limits.maxVertexOutputComponents >=
++                 uint32_t(kFullVaryings + 1) * 4u &&
++                 properties.limits.maxFragmentInputComponents >=
++                    uint32_t(kFullVaryings) * 4u,
++              "thirty-one varyings");
++
++      VkPhysicalDeviceMaintenance5Properties maintenance5{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_PROPERTIES};
++      VkPhysicalDeviceProperties2 properties2{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
++      properties2.pNext = &maintenance5;
++      vkGetPhysicalDeviceProperties2(physical, &properties2);
 +
 +      uint32_t queue_count = 0;
 +      vkGetPhysicalDeviceQueueFamilyProperties(physical, &queue_count, nullptr);
@@ -730,6 +1102,9 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      features.features.occlusionQueryPrecise = VK_TRUE;
 +      VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
 +      device_info.pNext = &features;
++      const char *extensions[] = {VK_EXT_POST_DEPTH_COVERAGE_EXTENSION_NAME};
++      device_info.enabledExtensionCount = 1;
++      device_info.ppEnabledExtensionNames = extensions;
 +      device_info.queueCreateInfoCount = 1;
 +      device_info.pQueueCreateInfos = &queue_info;
 +      VkDevice device = VK_NULL_HANDLE;
@@ -844,6 +1219,12 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      VkShaderModule late = make_module(late_spirv, sizeof(late_spirv));
 +      VkShaderModule early = make_module(early_spirv, sizeof(early_spirv));
 +      VkShaderModule plain = make_module(plain_spirv, sizeof(plain_spirv));
++      VkShaderModule max_vertex =
++         make_module(max_vertex_spirv, sizeof(max_vertex_spirv));
++      VkShaderModule max_fragment =
++         make_module(max_fragment_spirv, sizeof(max_fragment_spirv));
++      VkShaderModule post = make_module(post_spirv, sizeof(post_spirv));
++      VkShaderModule helper = make_module(helper_spirv, sizeof(helper_spirv));
 +
 +      VkPipelineLayoutCreateInfo layout_info{
 +         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -851,16 +1232,21 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      result = vkCreatePipelineLayout(device, &layout_info, nullptr, &layout);
 +      require(result == VK_SUCCESS, "create layout", result);
 +
-+      auto make_pipeline = [&](VkShaderModule fragment, VkSampleMask mask) {
++      auto make_pipeline = [&](VkShaderModule vertex_module,
++                               VkShaderModule fragment, VkSampleMask mask,
++                               const VkSpecializationInfo *specialization =
++                                  nullptr) {
 +         VkPipelineShaderStageCreateInfo stages[2]{};
 +         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 +         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-+         stages[0].module = vertex;
++         stages[0].module = vertex_module;
 +         stages[0].pName = "main";
++         stages[0].pSpecializationInfo = specialization;
 +         stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 +         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 +         stages[1].module = fragment;
 +         stages[1].pName = "main";
++         stages[1].pSpecializationInfo = specialization;
 +         VkPipelineVertexInputStateCreateInfo vertex_input{
 +            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
 +         VkPipelineInputAssemblyStateCreateInfo assembly{
@@ -924,13 +1310,25 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +         require(result == VK_SUCCESS, "create pipeline", result);
 +         return pipeline;
 +      };
-+      VkPipeline pipeline_late = make_pipeline(late, 0xFFFFFFFFu);
-+      VkPipeline pipeline_early = make_pipeline(early, 0xAAAAAAAAu);
-+      VkPipeline pipeline_plain = make_pipeline(plain, 0xFFFFFFFFu);
++      VkPipeline pipeline_late = make_pipeline(vertex, late, 0xFFFFFFFFu);
++      VkPipeline pipeline_early = make_pipeline(vertex, early, static_mask);
++      VkPipeline pipeline_plain = make_pipeline(vertex, plain, 0xFFFFFFFFu);
++      VkPipeline pipeline_post = make_pipeline(vertex, post, static_mask);
++      VkPipeline pipeline_helper = make_pipeline(vertex, helper, static_mask);
++
++      auto make_varyings_pipeline = [&](int32_t varyings) {
++         VkSpecializationMapEntry entry{0u, 0u, sizeof(varyings)};
++         VkSpecializationInfo specialization{1u, &entry, sizeof(varyings),
++                                             &varyings};
++         return make_pipeline(max_vertex, max_fragment, static_mask,
++                              &specialization);
++      };
++      VkPipeline pipeline_counted = make_varyings_pipeline(kCountedVaryings);
++      VkPipeline pipeline_full = make_varyings_pipeline(kFullVaryings);
 +
 +      VkQueryPoolCreateInfo query_info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
 +      query_info.queryType = VK_QUERY_TYPE_OCCLUSION;
-+      query_info.queryCount = 3;
++      query_info.queryCount = kQueries;
 +      VkQueryPool query_pool = VK_NULL_HANDLE;
 +      result = vkCreateQueryPool(device, &query_info, nullptr, &query_pool);
 +      require(result == VK_SUCCESS, "create query pool", result);
@@ -953,7 +1351,7 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 +      result = vkBeginCommandBuffer(command, &begin);
 +      require(result == VK_SUCCESS, "begin command buffer", result);
-+      vkCmdResetQueryPool(command, query_pool, 0, 3);
++      vkCmdResetQueryPool(command, query_pool, 0, kQueries);
 +
 +      VkRenderingAttachmentInfo color_attachment{
 +         VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -977,14 +1375,81 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      rendering_info.pDepthAttachment = &depth_attachment;
 +      vkCmdBeginRendering(command, &rendering_info);
 +
-+      const VkPipeline pipelines[3] = {pipeline_late, pipeline_early,
-+                                       pipeline_plain};
-+      for (uint32_t i = 0; i < 3; ++i) {
-+         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[i]);
-+         vkCmdBeginQuery(command, query_pool, i, VK_QUERY_CONTROL_PRECISE_BIT);
-+         vkCmdDraw(command, 6, 1, 0, 0);
-+         vkCmdEndQuery(command, query_pool, i);
++      auto bind = [&](VkPipeline pipeline) {
++         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++      };
++      auto draw = [&]() { vkCmdDraw(command, 6, 1, 0, 0); };
++      auto begin_query = [&](uint32_t query) {
++         vkCmdBeginQuery(command, query_pool, query,
++                         VK_QUERY_CONTROL_PRECISE_BIT);
++      };
++      auto end_query = [&](uint32_t query) {
++         vkCmdEndQuery(command, query_pool, query);
++      };
++
++      /* Queries 0 to 2: one pipeline each, bound before the query begins. */
++      uint32_t query = 0;
++      for (VkPipeline pipeline : {pipeline_late, pipeline_early, pipeline_plain}) {
++         bind(pipeline);
++         begin_query(query);
++         draw();
++         end_query(query);
++         ++query;
 +      }
++
++      /* Queries 3 and 4: the pipeline changes inside the query, so the
++       * counter has to follow the pipeline and not the query. */
++      bind(pipeline_plain);
++      begin_query(query);
++      draw();
++      bind(pipeline_early);
++      draw();
++      end_query(query++);
++
++      bind(pipeline_early);
++      begin_query(query);
++      draw();
++      bind(pipeline_plain);
++      draw();
++      end_query(query++);
++
++      /* Queries 5 and 6: a pipeline that consumes every varying the device
++       * carries has no room for a counter. */
++      bind(pipeline_counted);
++      begin_query(query);
++      draw();
++      end_query(query++);
++
++      bind(pipeline_full);
++      begin_query(query);
++      draw();
++      end_query(query++);
++
++      /* Query 7: post-depth coverage keeps the visibility counter. */
++      bind(pipeline_post);
++      begin_query(query);
++      draw();
++      end_query(query++);
++
++      /* Query 8: helper lanes run along the quad's diagonal edge. */
++      bind(pipeline_helper);
++      begin_query(query);
++      draw();
++      end_query(query++);
++
++      /* Queries 9 and 10: the pipeline stays bound while the query changes,
++       * so the counter has to follow the query.  Then a draw after query 10
++       * ended: with no query running the counting pipeline must not touch the
++       * last query's slot. */
++      bind(pipeline_early);
++      begin_query(query);
++      draw();
++      end_query(query++);
++      begin_query(query);
++      draw();
++      end_query(query++);
++      draw();
++      require(query == kQueries, "query count");
 +      vkCmdEndRendering(command);
 +      result = vkEndCommandBuffer(command);
 +      require(result == VK_SUCCESS, "end command buffer", result);
@@ -997,47 +1462,61 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +      result = vkQueueWaitIdle(device_queue);
 +      require(result == VK_SUCCESS, "wait idle", result);
 +
-+      uint64_t counts[3] = {0, 0, 0};
-+      result = vkGetQueryPoolResults(device, query_pool, 0, 3, sizeof(counts),
-+                                     counts, sizeof(uint64_t),
++      uint64_t counts[kQueries] = {};
++      result = vkGetQueryPoolResults(device, query_pool, 0, kQueries,
++                                     sizeof(counts), counts, sizeof(uint64_t),
 +                                     VK_QUERY_RESULT_64_BIT |
 +                                        VK_QUERY_RESULT_WAIT_BIT);
 +      require(result == VK_SUCCESS, "query results", result);
 +
-+      std::printf("%s\n", properties.deviceName);
-+      std::printf("  covered samples                       %llu\n",
-+                  (unsigned long long)covered);
-+      std::printf("  shader mask, no early tests           %llu (expect %llu)\n",
-+                  (unsigned long long)counts[0], (unsigned long long)masked);
-+      std::printf("  static mask, early fragment tests     %llu (expect %llu)\n",
-+                  (unsigned long long)counts[1], (unsigned long long)masked);
-+      std::printf("  no mask, no early tests               %llu (expect %llu)\n",
-+                  (unsigned long long)counts[2], (unsigned long long)covered);
++      struct Expectation {
++         const char *name;
++         uint64_t expected;
++      };
++      const Expectation expectations[kQueries] = {
++         {"shader mask, no early tests", masked},
++         {"static mask, early fragment tests", kept},
++         {"no mask, no early tests", covered},
++         {"unmasked draw, then masked draw in one query", covered + kept},
++         {"masked draw, then unmasked draw in one query", kept + covered},
++         {"static mask, thirty varyings", kept},
++         {"static mask, thirty-one varyings (no room for a counter)", covered},
++         {"static mask, post-depth coverage", covered},
++         {"static mask, derivatives (helper lanes)", kept},
++         {"static mask, pipeline bound before the query", kept},
++         {"static mask, next query, then a draw after it ended", kept},
++      };
 +
++      std::printf("%s\n", properties.deviceName);
++      std::printf("  covered samples %llu, kept by the masks %llu and %llu\n",
++                  (unsigned long long)covered, (unsigned long long)masked,
++                  (unsigned long long)kept);
 +      bool ok = true;
-+      if (counts[0] != masked) {
-+         std::fprintf(stderr,
-+                      "a shader-written sample mask must reach the count\n");
-+         ok = false;
++      for (uint32_t i = 0; i < kQueries; ++i) {
++         std::printf("  %-60s %llu (expect %llu)\n", expectations[i].name,
++                     (unsigned long long)counts[i],
++                     (unsigned long long)expectations[i].expected);
++         if (counts[i] != expectations[i].expected) {
++            std::fprintf(stderr, "%s: got %llu, expected %llu\n",
++                         expectations[i].name, (unsigned long long)counts[i],
++                         (unsigned long long)expectations[i].expected);
++            ok = false;
++         }
 +      }
-+      if (counts[1] != masked) {
-+         std::fprintf(stderr,
-+                      "the sample mask test must be performed before sample "
-+                      "counting: got %llu, expected %llu\n",
-+                      (unsigned long long)counts[1], (unsigned long long)masked);
-+         ok = false;
-+      }
-+      if (counts[2] != covered) {
-+         std::fprintf(stderr, "an unmasked draw must count every covered "
-+                              "sample\n");
++      if (!maintenance5.earlyFragmentSampleMaskTestBeforeSampleCounting) {
++         std::fprintf(stderr, "earlyFragmentSampleMaskTestBeforeSampleCounting "
++                              "must be reported\n");
 +         ok = false;
 +      }
 +      vkDestroyQueryPool(device, query_pool, nullptr);
 +      vkDestroyCommandPool(device, command_pool, nullptr);
-+      for (VkPipeline pipeline : {pipeline_late, pipeline_early, pipeline_plain})
++      for (VkPipeline pipeline :
++            {pipeline_late, pipeline_early, pipeline_plain, pipeline_post,
++             pipeline_helper, pipeline_counted, pipeline_full})
 +         vkDestroyPipeline(device, pipeline, nullptr);
 +      vkDestroyPipelineLayout(device, layout, nullptr);
-+      for (VkShaderModule module : {vertex, late, early, plain})
++      for (VkShaderModule module : {vertex, late, early, plain, max_vertex,
++                                     max_fragment, post, helper})
 +         vkDestroyShaderModule(device, module, nullptr);
 +      for (VkImageView view : views)
 +         vkDestroyImageView(device, view, nullptr);
@@ -1054,3 +1533,111 @@ index 0000000000000000000000000000000000000000..42707615bb0b54ec3d1c1f3c409c4a07
 +   vkDestroyInstance(instance, nullptr);
 +   return 0;
 +}
+diff --git a/src/kosmickrisp/vulkan/tests/test_gpl_state.c b/src/kosmickrisp/vulkan/tests/test_gpl_state.c
+index c99a9547cd68774ecd33f577d83499cbb511c807..a8be7fa4b2331234c3d2f694d8fd19fbc74c1dd8 100644
+--- a/src/kosmickrisp/vulkan/tests/test_gpl_state.c
++++ b/src/kosmickrisp/vulkan/tests/test_gpl_state.c
+@@ -121,6 +121,95 @@ check_fragment_output_key(void)
+    require(memcmp(&four_samples, &two_samples, sizeof(four_samples)) != 0);
+ }
+ 
++/* The sample count reaches the decision as a run-time value, so a sample
++ * count beyond the width of the mask word cannot be folded away as an
++ * undefined shift.
++ */
++static void
++set_samples(struct vk_multisample_state *ms, VkSampleCountFlagBits samples)
++{
++   static volatile uint32_t held;
++   held = samples;
++   ms->rasterization_samples = held;
++}
++
++/* A pipeline counts occlusion samples in its fragment function only when the
++ * static sample mask can discard a sample the early tests kept: the function
++ * declares early fragment tests, the pipeline is multisampled, and the mask
++ * clears a bit of a sample the pipeline has.  Every other pipeline leaves the
++ * count to Metal's visibility counter.
++ */
++static void
++check_counts_occlusion_samples(void)
++{
++   struct vk_multisample_state ms = {
++      .rasterization_samples = VK_SAMPLE_COUNT_4_BIT,
++      .sample_mask = 0x5,
++   };
++   struct vk_graphics_pipeline_state state = {.ms = &ms};
++
++   require(kk_fs_counts_occlusion_samples(&state, true));
++
++   /* Without early tests the visibility counter already sees the mask. */
++   require(!kk_fs_counts_occlusion_samples(&state, false));
++
++   /* No multisample state, or a single-sample pipeline, has no mask to apply
++    * (a one-sample mask of zero is a rasterizer that draws nothing, which the
++    * visibility counter reports as zero as well). */
++   state.ms = NULL;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++   state.ms = &ms;
++   require(!kk_fs_counts_occlusion_samples(NULL, true));
++   set_samples(&ms, VK_SAMPLE_COUNT_1_BIT);
++   ms.sample_mask = 0x0;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++
++   /* A mask that keeps every sample the pipeline has changes nothing, even
++    * with bits set above the sample count. */
++   set_samples(&ms, VK_SAMPLE_COUNT_4_BIT);
++   ms.sample_mask = 0xf;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0xffff;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++
++   /* Bits above the sample count do not stand for a sample: a mask that is
++    * set only above them still discards every real sample, and clearing only
++    * them discards none. */
++   ms.sample_mask = 0xfff0;
++   require(kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0xf;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++
++   /* Each single cleared sample bit is enough. */
++   for (uint32_t bit = 0; bit < 4; ++bit) {
++      ms.sample_mask = 0xffffu & ~(1u << bit);
++      require(kk_fs_counts_occlusion_samples(&state, true));
++   }
++
++   /* The mask has sixteen bits: a 64-sample pipeline is masked by those. */
++   set_samples(&ms, VK_SAMPLE_COUNT_64_BIT);
++   ms.sample_mask = 0xffff;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0xfffe;
++   require(kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0x7fff;
++   require(kk_fs_counts_occlusion_samples(&state, true));
++
++   /* Two samples are masked as well: the smallest multisampled pipeline. */
++   set_samples(&ms, VK_SAMPLE_COUNT_2_BIT);
++   ms.sample_mask = 0x1;
++   require(kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0x3;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++
++   /* Sixteen samples fill the mask exactly, with no shift past the word. */
++   set_samples(&ms, VK_SAMPLE_COUNT_16_BIT);
++   ms.sample_mask = 0xffff;
++   require(!kk_fs_counts_occlusion_samples(&state, true));
++   ms.sample_mask = 0xff7f;
++   require(kk_fs_counts_occlusion_samples(&state, true));
++}
++
+ int
+ main(void)
+ {
+@@ -163,6 +252,7 @@ main(void)
+    require(!kk_graphics_state_is_complete(&state));
+ 
+    check_fragment_output_key();
++   check_counts_occlusion_samples();
+ 
+    return 0;
+ }

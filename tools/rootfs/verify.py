@@ -3,6 +3,7 @@
 """Authenticate a rootfs artifact before provisioning it."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 

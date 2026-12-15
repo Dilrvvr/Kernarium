@@ -416,7 +416,7 @@ struct EdgesRuntimeTests {
             sent: guest.requests.map(\.payload))
     }
 
-    /// An iPhone with a home button is offered no Screen area row, so an install that never stored a choice runs
+    /// An iPhone with a home button is offered no screen area, so an install that never stored a choice runs
     /// there as it did while the default was Extend to bottom, in every respect: the same area, the same
     /// exchange (an `off`, which Android answers or not) and no notice when the exchange fails.
     @Test func aDisplayWithNoScreenAreaRunsTheDefaultAsExtendToBottomDid() async throws {
@@ -429,13 +429,13 @@ struct EdgesRuntimeTests {
             #expect(byDefault == extend, "\(behaviour): \(byDefault) against \(extend)")
             #expect(byDefault.inForce == .bottom && byDefault.guestArea == nil && byDefault.statedGuestSize == nil)
             #expect(byDefault.sent == [.off], "\(behaviour)")
-            #expect(byDefault.notice == nil, "\(behaviour): a failed exchange says nothing where there is no row")
+            #expect(byDefault.notice == nil, "\(behaviour): a failed exchange says nothing where there is no choice")
         }
     }
 
-    /// A display that has the row keeps the whole screen as the default and the notice after a failure: an
+    /// A display that offers the choice keeps the whole screen as the default and the notice after a failure: an
     /// island iPhone and the folding phone's cover.
-    @Test func aDisplayWithTheScreenAreaRowStillGetsTheNoticeOnTheDefault() async throws {
+    @Test func aDisplayWithAScreenAreaChoiceStillGetsTheNoticeOnTheDefault() async throws {
         let fresh = ScreenAreaPreference.defaultArea
         for (name, screen) in [("island", ScreenFixtures.island()), ("cover", ScreenFixtures.cover())] {
             #expect(GuestEdges.isOffered(screen), "\(name)")

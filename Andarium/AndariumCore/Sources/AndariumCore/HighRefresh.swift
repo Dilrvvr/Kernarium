@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Home's "120 Hz" in Performance: whether the next Android start asks
+/// The Display sheet's "120 Hz": whether the next Android start asks
 /// for a 120 Hz display. Off is the default and the display is what it has
 /// always been. The choice lasts across launches. A display that is 120 Hz is
 /// fixed at the start, so a change applies when Android next starts.
@@ -71,7 +71,7 @@ public enum HighRefresh {
     private static let maximumEdidDimension = 4095
     private static let maximumDetailedTimingClock = 65535
 
-    /// Whether Home offers the setting: the screen shows at least 100
+    /// Whether the Display sheet offers the setting: the screen shows at least 100
     /// frames a second, the host is an iPhone or an iPad (not an iPad app on a
     /// Mac or on a Vision Pro), and the display the next start gives the guest
     /// is a size whose 120 Hz mode the EDID can state. A size not known yet

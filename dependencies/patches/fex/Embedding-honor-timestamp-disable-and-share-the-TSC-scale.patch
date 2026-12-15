@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:19:16 +0900
+Subject: [PATCH] Embedding: honor timestamp disable and share the TSC scale
+
+Check the runtime CR4.TSD setting before writing the result of RDTSC
+or RDTSCP. Reuse the embedded precise general-protection exit so the
+faulting instruction stays unretired.
+
+SetEmbedderTSCScale takes the host policy before initialization.
+Only standalone contexts compute SmallTSCScale. Shift the counter
+in 64 bits before splitting it into EAX and EDX.
+---
+ FEXCore/Source/Interface/Context/Context.h    |  3 +++
+ FEXCore/Source/Interface/Core/Core.cpp        | 20 ++++++++++---------
+ .../Interface/Core/OpcodeDispatcher.cpp       | 16 +++++++--------
+ FEXCore/include/FEXCore/Core/Context.h        |  3 +++
+ FEXCore/include/FEXCore/Core/CoreState.h      |  2 ++
+ 5 files changed, 27 insertions(+), 17 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 77faf75a28ff075c6e4e68b0e678c79974f4a848..154dd7a6e2c9ad7cad61f168ab420114bd72f152 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -182,6 +182,9 @@ public:
+   void EnableEmbedding() override {
+     Embedded = true;
+   }
++  void SetEmbedderTSCScale(uint32_t Shift) override {
++    Config.TSCScale = Shift;
++  }
+   void SetEmbedderFPMode(uint32_t Mode) override {
+     EmbedderFPMode = Mode;
+   }
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 4f8c077fc2e68989c240ceaa82e2bbf5eb4ad707..183029a1f0ba9b4982e9a7b4bcea5202ce51b305 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -93,15 +93,6 @@ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
+     Symbols.InitFile(Features.ProcessPID);
+   }
+ 
+-  uint64_t FrequencyCounter = FEXCore::GetCycleCounterFrequency();
+-  if (FrequencyCounter && FrequencyCounter < FEXCore::Context::TSC_SCALE_MAXIMUM && Config.SmallTSCScale()) {
+-    // Scale TSC until it is at the minimum required.
+-    while (FrequencyCounter < FEXCore::Context::TSC_SCALE_MAXIMUM) {
+-      FrequencyCounter <<= 1;
+-      ++Config.TSCScale;
+-    }
+-  }
+-
+   // Track atomic TSO emulation configuration.
+   UpdateAtomicTSOEmulationConfig();
+ 
+@@ -353,6 +344,17 @@ void ContextImpl::SetFlagsFromCompactedEFLAGS(FEXCore::Core::InternalThreadState
+ }
+ 
+ bool ContextImpl::InitCore() {
++  if (!Embedded) {
++    uint64_t FrequencyCounter = FEXCore::GetCycleCounterFrequency();
++    if (FrequencyCounter && FrequencyCounter < FEXCore::Context::TSC_SCALE_MAXIMUM && Config.SmallTSCScale()) {
++      // Scale TSC until it is at the minimum required.
++      while (FrequencyCounter < FEXCore::Context::TSC_SCALE_MAXIMUM) {
++        FrequencyCounter <<= 1;
++        ++Config.TSCScale;
++      }
++    }
++  }
++
+   if (CodeCache.IsGeneratingCache || FEXCore::Config::Get_ENABLECODECACHINGWIP()) {
+     // Start with a larger code buffer to avoid resizes that would discard code
+     StartMaximalCodeBuffer();
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index a4781982f32c60b54335dbce3f6999ee5d1ddc3f..e60603840d423296717b14929bffff04415322f6 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -3463,16 +3463,16 @@ void OpDispatchBuilder::SLDTOp(OpcodeArgs) {
+ }
+ 
+ OpDispatchBuilder::CycleCounterPair OpDispatchBuilder::CycleCounter(bool SelfSynchronizingLoads) {
+-  Ref CounterLow {};
+-  Ref CounterHigh {};
+-  auto Counter = _CycleCounter(SelfSynchronizingLoads);
++  if (CTX->Embedded) {
++    _EmbedderRaiseGP(_LoadContextGPR(OpSize::i32Bit, offsetof(Core::CpuStateFrame, Embedder.TimestampFaults)));
++  }
++
++  Ref Counter = _CycleCounter(SelfSynchronizingLoads);
+   if (CTX->Config.TSCScale) {
+-    CounterLow = _Lshl(OpSize::i32Bit, Counter, Constant(CTX->Config.TSCScale));
+-    CounterHigh = _Lshr(OpSize::i64Bit, Counter, Constant(32 - CTX->Config.TSCScale));
+-  } else {
+-    CounterLow = _Bfe(OpSize::i64Bit, 32, 0, Counter);
+-    CounterHigh = _Bfe(OpSize::i64Bit, 32, 32, Counter);
++    Counter = _Lshl(OpSize::i64Bit, Counter, Constant(CTX->Config.TSCScale));
+   }
++  auto CounterLow = _Bfe(OpSize::i64Bit, 32, 0, Counter);
++  auto CounterHigh = _Bfe(OpSize::i64Bit, 32, 32, Counter);
+ 
+   return {
+     .CounterLow = CounterLow,
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index e44fea5826dedd24fcd1c3dbb269d1302bf9c67a..9697c8c9ccb936190edce8b3b99dce0cfc67272a 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -80,6 +80,9 @@ public:
+    */
+   FEX_DEFAULT_VISIBILITY virtual void EnableEmbedding() = 0;
+ 
++  /// The host-selected left shift of the hardware counter. Call before InitCore.
++  FEX_DEFAULT_VISIBILITY virtual void SetEmbedderTSCScale(uint32_t Shift) = 0;
++
+   /**
+    * @brief Sets the floating-point mode an embedded context translates for.
+    * Call before InitCore.
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index b35cdba853be89d0941335cf5518e08c4a28a907..87a381a497e30a5ac6f6c044a423241e4dfade59 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -779,6 +779,8 @@ struct CpuStateFrame {
+     // the op on the operand itself and then makes the COMMIT call, which
+     // publishes and clears this.
+     uint32_t PublishAfter {};
++    // Whether userspace RDTSC and RDTSCP must raise #GP (CR4.TSD).
++    uint32_t TimestampFaults {};
+     // Bounce buffer for an access that crosses a guest page, an ordered
+     // access across a 16-byte granule, and the copy of a locked operand
+     // across one.

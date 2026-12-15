@@ -124,6 +124,16 @@ struct EmulatorOptions final {
 [[nodiscard]] unsigned launch_guest_cpu_count(
 	const std::vector<std::string> &arguments) noexcept;
 
+/* The most arguments prepare_emulator_options appends to a caller's vector:
+ * the root disk, its name and filesystem, two consoles, the memory size, the
+ * management console's two, the guest's write-back policy and, on the macOS
+ * x86-64 slice, its cgroup accounting. */
+[[nodiscard]] int maximum_appended_arguments() noexcept;
+
+/* Whether `argc` caller arguments leave the final count, with everything the
+ * policy appends, representable by the kernel entry's `int`. */
+[[nodiscard]] bool argument_count_fits(int argc) noexcept;
+
 [[nodiscard]] EmulatorOptions prepare_emulator_options(
 	int argc, const char *const argv[], std::string_view rootfs);
 

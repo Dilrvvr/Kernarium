@@ -27,22 +27,21 @@ requested leaves the count again and waits for the next submission, so
 it can only be counted twice, never not at all.
 mtl_heap_make_resident() now says whether it made the request.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/bridge/mtl_heap.h             |  3 +-
- src/kosmickrisp/bridge/mtl_heap.m             |  9 +-
- src/kosmickrisp/bridge/stubs/mtl_heap.c       |  3 +-
- src/kosmickrisp/vulkan/kk_bo.c                | 25 ++++-
- src/kosmickrisp/vulkan/kk_bo.h                |  2 +
- src/kosmickrisp/vulkan/kk_device.h            |  5 +
- .../vulkan/kk_device_memory_pool.c            | 20 ++++
- .../vulkan/kk_device_memory_pool.h            | 14 +++
- .../vulkan/tests/test_device_memory_pool.c    | 98 +++++++++++++++++++
- 9 files changed, 171 insertions(+), 8 deletions(-)
+ src/kosmickrisp/bridge/mtl_heap.h             |   3 +-
+ src/kosmickrisp/bridge/mtl_heap.m             |   9 +-
+ src/kosmickrisp/bridge/stubs/mtl_heap.c       |   3 +-
+ src/kosmickrisp/vulkan/kk_bo.c                |  25 ++++-
+ src/kosmickrisp/vulkan/kk_bo.h                |   2 +
+ src/kosmickrisp/vulkan/kk_device.h            |   5 +
+ .../vulkan/kk_device_memory_pool.c            |  20 ++++
+ .../vulkan/kk_device_memory_pool.h            |  14 +++
+ .../vulkan/tests/test_device_memory_pool.c    | 101 ++++++++++++++++++
+ 9 files changed, 174 insertions(+), 8 deletions(-)
 
 diff --git a/src/kosmickrisp/bridge/mtl_heap.h b/src/kosmickrisp/bridge/mtl_heap.h
-index 345d0514435dd516aafd7849f4fe6233897f17b5..21eeca1bc60326869ea1f24c4c5e670f32a20ef9 100644
+index c4c16e62ae1b05e869ebbd3ffd23ba7b60a1cb83..1fd36e6e7a5eface946d45eff1d92e1c83a90c7c 100644
 --- a/src/kosmickrisp/bridge/mtl_heap.h
 +++ b/src/kosmickrisp/bridge/mtl_heap.h
 @@ -10,6 +10,7 @@
@@ -63,7 +62,7 @@ index 345d0514435dd516aafd7849f4fe6233897f17b5..21eeca1bc60326869ea1f24c4c5e670f
  /* Allocation from heap */
  mtl_buffer *mtl_new_buffer_with_length(mtl_heap *heap, uint64_t size_B,
 diff --git a/src/kosmickrisp/bridge/mtl_heap.m b/src/kosmickrisp/bridge/mtl_heap.m
-index a5212dacf2ff415388502d51b580b0db7bbc18d9..0294123601b4187793fa2a7d342ce218fe2d757f 100644
+index e021695a1ce34193fff13f8769cd2189fa9a6bec..a47b4d2254e96cc76721f7c42ce89dabed4e633c 100644
 --- a/src/kosmickrisp/bridge/mtl_heap.m
 +++ b/src/kosmickrisp/bridge/mtl_heap.m
 @@ -41,8 +41,10 @@
@@ -95,7 +94,7 @@ index a5212dacf2ff415388502d51b580b0db7bbc18d9..0294123601b4187793fa2a7d342ce218
  }
  
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_heap.c b/src/kosmickrisp/bridge/stubs/mtl_heap.c
-index 53cf2e58e0a529823d846a0a34d94848991571b0..1083ddc511ed40bb8a39db2b60287ff9d36ecbce 100644
+index 8e8834e05a797c3422b02351880f84ef061319ee..57d5957110dd9656c8064b2a28fab2c3a45eeb77 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_heap.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_heap.c
 @@ -21,9 +21,10 @@ mtl_heap_get_size(mtl_heap *heap)
@@ -111,10 +110,10 @@ index 53cf2e58e0a529823d846a0a34d94848991571b0..1083ddc511ed40bb8a39db2b60287ff9
  
  /* Allocation from heap */
 diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
-index a62d01c717055e5766f0f332592d20c3f809e13d..ce94cffe6556619815e08fd41200ea98b08cb3b3 100644
+index 36aab042c02b0eadcd9762ca83bc5c58546c7bb4..63424ac87866d47bdf50cb16488d48f825fd7421 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.c
 +++ b/src/kosmickrisp/vulkan/kk_bo.c
-@@ -80,9 +80,23 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+@@ -87,9 +87,23 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
      * between them could together pass its limit. A pooled device makes every
      * heap resident here, before its reservation ends, so both readings count
      * it from then on; its next submission would have made it resident
@@ -141,7 +140,7 @@ index a62d01c717055e5766f0f332592d20c3f809e13d..ce94cffe6556619815e08fd41200ea98
  
     *bo_out = bo;
     if (reserved)
-@@ -125,6 +139,11 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+@@ -132,6 +146,11 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
  
     mtl_release(bo->map);
  
@@ -152,12 +151,12 @@ index a62d01c717055e5766f0f332592d20c3f809e13d..ce94cffe6556619815e08fd41200ea98
 +
     if (bo->mtl_handle) {
        mtl_release(bo->mtl_handle);
-       kk_freed_memory_add(bo->size_B);
+       /* An import is released, not freed: the holder keeps the heap. */
 diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
-index 2407a1cc7262e976b840197c1223a498a0bb7042..c01658ea49a115b29d34627c48d3256a96644722 100644
+index 9e7ba8042f1b47b1b6d0d630c3861850531e2795..2354186b10b2f1ae58a3d7a0955d9ebe688c5b1a 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.h
 +++ b/src/kosmickrisp/vulkan/kk_bo.h
-@@ -20,6 +20,8 @@ struct kk_bo {
+@@ -21,6 +21,8 @@ struct kk_bo {
     mtl_heap *mtl_handle;
     mtl_buffer *map;
     uint64_t size_B;
@@ -165,12 +164,12 @@ index 2407a1cc7262e976b840197c1223a498a0bb7042..c01658ea49a115b29d34627c48d3256a
 +   uint64_t resident_B;
     uint64_t gpu; // GPU address
     void *cpu;    // CPU address
- };
+    /* The heap is the holder's (VK_EXT_external_memory_metal): the device keeps
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 4995b6b8eb30ba8e4aeec6025e378be073930c26..dd3e79ec0460f4e6dfac3a0320b326b83ff99521 100644
+index 6268f4d67ac5f434a310e7be9ceb27572bef6f00..164bb3e38f962e1e00d00ece65e137626773f7be 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -252,6 +252,11 @@ void kk_imported_host_memory_add(uint64_t bytes);
+@@ -229,6 +229,11 @@ void kk_imported_host_memory_add(uint64_t bytes);
  void kk_imported_host_memory_sub(uint64_t bytes);
  /* Counts a heap the device made and destroyed. */
  void kk_freed_memory_add(uint64_t bytes);
@@ -183,10 +182,10 @@ index 4995b6b8eb30ba8e4aeec6025e378be073930c26..dd3e79ec0460f4e6dfac3a0320b326b8
  static inline struct kk_physical_device *
  kk_device_physical(const struct kk_device *dev)
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.c b/src/kosmickrisp/vulkan/kk_device_memory_pool.c
-index cbaf99b46a8b2b65852dc8c9c2d837a0b3121849..d96dc6f253f694ef4dcf9b84d33e035ff76815db 100644
+index 6c66f2f8f690f6a31381150dde53b1feb99a3c42..3c66b83608d8b231160a8a68d8c87c0f7cb0d429 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.c
-@@ -150,6 +150,26 @@ kk_freed_memory_bytes(void)
+@@ -151,6 +151,26 @@ kk_freed_memory_bytes(void)
     return p_atomic_read(&kk_freed_memory_B);
  }
  
@@ -214,11 +213,11 @@ index cbaf99b46a8b2b65852dc8c9c2d837a0b3121849..d96dc6f253f694ef4dcf9b84d33e035f
  kk_wait_for_pool_headroom(uint32_t timeout_ms)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-index 5536479de76e63079f455f294f330af95783d07e..f21696bb1fc2c433c702fb1c1b6adc3500b3554b 100644
+index bfe1e97ed37c3679f314384894937153b88ea40f..050e5cd3f8c1cb5c549bc717b2b181d99d9e4811 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-@@ -104,6 +104,20 @@ uint64_t kk_imported_host_memory_bytes(void);
-  * learn whether the release freed anything. Exported by the driver library. */
+@@ -96,6 +96,20 @@ uint64_t kk_imported_host_memory_bytes(void);
+  * device lets go of it, not when Metal does. Exported by the driver library. */
  uint64_t kk_freed_memory_bytes(void);
  
 +/* The bytes of the heaps the process's pooled devices made resident when they
@@ -235,14 +234,14 @@ index 5536479de76e63079f455f294f330af95783d07e..f21696bb1fc2c433c702fb1c1b6adc35
 + * Exported by the driver library. */
 +uint64_t kk_resident_heap_bytes(void);
 +
- /* Waits until the pool has the room for the request it last refused the
-  * calling thread, or for timeout_ms; the refusal is forgotten either way. Memory a device frees counts in Metal's
-  * allocation at once but in the graphics ledger a short while later, and the
+ /* Waits until the process pool has the room for the request it last refused
+  * the calling thread, or for timeout_ms; the refusal is forgotten either way.
+  * Only the process pool is polled: a pool a device was given of its own is not
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
-index 679e608c78d767ba4cb6d715e8d910a88099c950..04cf1f3b88424cf83728095064cf23a06475a84e 100644
+index 52d9df6bc9d3fa73b0fe595e5d834baed94dd0c9..dc19ea714ea554bce4a873274d93451e28f3de27 100644
 --- a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 +++ b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
-@@ -184,6 +184,51 @@ wait_without_refusal(void *arg)
+@@ -241,6 +241,51 @@ wait_without_refusal(void *arg)
     return NULL;
  }
  
@@ -294,7 +293,7 @@ index 679e608c78d767ba4cb6d715e8d910a88099c950..04cf1f3b88424cf83728095064cf23a0
  int
  main(void)
  {
-@@ -205,11 +250,14 @@ main(void)
+@@ -262,11 +307,15 @@ main(void)
      * footprint counts the heap as well as Metal: no work has been submitted
      * that would make the heaps resident. */
     VkDeviceMemory memory[3] = {0}, extra = VK_NULL_HANDLE;
@@ -305,11 +304,12 @@ index 679e608c78d767ba4cb6d715e8d910a88099c950..04cf1f3b88424cf83728095064cf23a0
              VK_SUCCESS);
     CHECK(process.uncounted == 0u);
 +   /* The heaps are in the count of resident heaps, at their sizes. */
-+   CHECK(kk_resident_heap_bytes() - resident >= MIB(96));
++   CHECK(kk_resident_heap_bytes() - resident >= MIB(96) &&
++         kk_resident_heap_bytes() - resident < MIB(96 + 16));
     process.check_footprint = false;
     CHECK(process.live_B == MIB(96));
     CHECK(process.reserved_B == 0u);
-@@ -279,6 +327,8 @@ main(void)
+@@ -363,6 +412,8 @@ main(void)
     for (unsigned i = 1; i < 3; i++)
        release(&t, MIB(32), memory[i], &process);
     CHECK(process.live_B == 0u && process.reserved_B == 0u);
@@ -318,7 +318,16 @@ index 679e608c78d767ba4cb6d715e8d910a88099c950..04cf1f3b88424cf83728095064cf23a0
     CHECK(process.reserves == process.releases + process.refusals);
  
     /* Clearing the pool frees every device of its bound; a pool with a
-@@ -303,6 +353,54 @@ main(void)
+@@ -375,6 +426,8 @@ main(void)
+    const int64_t footprint = graphics_footprint_B();
+    CHECK(allocate(&t, device_type, MIB(128), &large, NULL) == VK_SUCCESS);
+    CHECK(footprint < 0 || graphics_footprint_B() - footprint < (int64_t)MIB(64));
++   /* and it is not in the count of resident heaps. */
++   CHECK(kk_resident_heap_bytes() == resident);
+    release(&t, MIB(128), large, NULL);
+    VkDeviceMemoryPoolCreateInfoKK incomplete = pool_info(&process);
+    incomplete.pfnHeadroom = NULL;
+@@ -391,6 +444,54 @@ main(void)
           VK_ERROR_OUT_OF_DEVICE_MEMORY);
     CHECK(allocate(&t, device_type, MIB(32), &large, &process) == VK_SUCCESS);
     release(&t, MIB(32), large, &process);

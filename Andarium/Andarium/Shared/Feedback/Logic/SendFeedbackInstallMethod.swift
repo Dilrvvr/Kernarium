@@ -33,10 +33,20 @@ nonisolated enum SendFeedbackInstallMethod: String, CaseIterable, Sendable {
     }
 
     /// The information block's line, "Installed with: SideStore"; nothing
-    /// chosen says "not stated".
-    static func line(for method: SendFeedbackInstallMethod?) -> String {
-        "Installed with: \(method?.name ?? "not stated")"
+    /// chosen says "not stated". A build that states its own channel
+    /// (`SendFeedbackInstallChannel`) says that one, whatever was chosen.
+    static func line(for method: SendFeedbackInstallMethod?, channel: String? = nil) -> String {
+        "Installed with: \(channel ?? method?.name ?? "not stated")"
     }
+}
+
+/// The install source a distribution states itself. A build of one reports it
+/// in every mail in place of the person's choice and does not ask, so a choice
+/// kept by another build never reaches the mail. It is English and the same
+/// whatever the interface language, as the rest of the block is.
+nonisolated enum SendFeedbackInstallChannel {
+    /// The AltStore configuration's.
+    static let altStorePAL = "AltStore PAL"
 }
 
 /// The last tool the person chose, kept on the device so the next sheet offers

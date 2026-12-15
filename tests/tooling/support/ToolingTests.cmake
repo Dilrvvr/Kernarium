@@ -8,7 +8,8 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_macho.py
     LABELS cpu;emulator
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The interruption runner reads a booted Simulator device's processes from
 # `ps`, whose rows of a process with multi-line arguments include lines that
@@ -20,4 +21,23 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_run_ios_interruption.py
         --runner ${PROJECT_SOURCE_DIR}/tests/integration/audio/run_ios_interruption.py
     LABELS device;audio
-    TIMEOUT 60)
+    TIMEOUT 60
+)
+
+# The wrapper of a packaging row that expects the checker to refuse an input,
+# which holds the exit status that a CTest output expression would ignore.
+uml_add_tooling_test(
+    NAME expect-refusal-wrapper
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_expect_refusal.py
+    LABELS audit
+    TIMEOUT 60
+)
+
+uml_add_tooling_test(
+    NAME replacement-boot-launcher-sample
+    COMMAND ${Python3_EXECUTABLE} -B
+        ${PROJECT_SOURCE_DIR}/tests/tooling/support/test_launcher_sample.py
+    LABELS guest
+    TIMEOUT 30
+)

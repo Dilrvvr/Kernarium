@@ -3,6 +3,7 @@
 """Run a matched command repeatedly in an EROFS overlay-root guest."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -62,9 +63,7 @@ def parse_arguments() -> argparse.Namespace:
 
 
 @contextlib.contextmanager
-def sample_profile(
-    arguments: argparse.Namespace, process_id: int, repetition: int
-):
+def sample_profile(arguments: argparse.Namespace, process_id: int, repetition: int):
     """Capture a macOS sample profile of the emulator around one command."""
     path = arguments.sample_output
     if arguments.repetitions != 1:
@@ -127,9 +126,7 @@ def main() -> int:
         boot(guest, arguments.shell_init)
         sampler = None
         if arguments.sample_output is not None:
-            sampler = functools.partial(
-                sample_profile, arguments, guest.process_id
-            )
+            sampler = functools.partial(sample_profile, arguments, guest.process_id)
         elapsed, utilization = measure(
             guest,
             arguments.command,

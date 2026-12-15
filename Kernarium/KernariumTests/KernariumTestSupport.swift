@@ -72,7 +72,8 @@ private func accessibilityElement(
     // UIAccessibilityIdentification.
     let getter = NSSelectorFromString("accessibilityIdentifier")
     if node.responds(to: getter),
-       node.perform(getter)?.takeUnretainedValue() as? String == identifier {
+        node.perform(getter)?.takeUnretainedValue() as? String == identifier
+    {
         return node
     }
     guard depth < 64 else { return nil }

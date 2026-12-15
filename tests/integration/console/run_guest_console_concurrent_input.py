@@ -13,6 +13,7 @@ reported instead of blocking.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -61,8 +62,7 @@ print("stream lines=%d got=%d bad=%d first=%r" % (n, got, bad, first))
 
 
 def stream_line(index: int) -> str:
-    return (f"{index:08d}:"
-            + "".join(chr(97 + (index + k) % 26) for k in range(PAD)) + "\n")
+    return f"{index:08d}:" + "".join(chr(97 + (index + k) % 26) for k in range(PAD)) + "\n"
 
 
 def main() -> int:
@@ -86,9 +86,7 @@ def main() -> int:
         guest.check_command("stty -echo", 20)
         for round_index in range(ROUNDS):
             try:
-                result = guest.run_command(
-                    command, ROUND_TIMEOUT_SECONDS, stdin=payload
-                )
+                result = guest.run_command(command, ROUND_TIMEOUT_SECONDS, stdin=payload)
             except TimeoutError as error:
                 raise RuntimeError(
                     f"round {round_index}: console input stopped while two "
@@ -99,9 +97,7 @@ def main() -> int:
                 result.output,
             )
             if result.return_code != 0 or found is None:
-                raise RuntimeError(
-                    f"round {round_index}: the reader failed:\n{result.output}"
-                )
+                raise RuntimeError(f"round {round_index}: the reader failed:\n{result.output}")
             print(f"round {round_index}: {len(payload)} bytes: {found[0]}")
             if int(found[2]) != LINES or int(found[3]) != 0:
                 raise RuntimeError(

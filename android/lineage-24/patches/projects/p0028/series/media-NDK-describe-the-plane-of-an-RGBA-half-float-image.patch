@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 21:25:40 +0900
+Subject: [PATCH] media: NDK: describe the plane of an RGBA half-float image
+
+AImageReader accepts AIMAGE_FORMAT_RGBA_FP16 and counts one plane, but
+AImage had no layout for it. Report a pixel stride of 8, a row stride
+in bytes and a length of the whole image. A buffer with no pixel, rows
+wider than its stride, or a length that does not fit an int is refused:
+neither its data nor its row stride is handed to the app.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ media/ndk/NdkImage.cpp | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/media/ndk/NdkImage.cpp b/media/ndk/NdkImage.cpp
+index ecf98cb2ad8a1ce082ade0fe0a55d6dc1ddb6ab3..87ba8572ce55fd9de505857d1effc69bdb848b48 100644
+--- a/media/ndk/NdkImage.cpp
++++ b/media/ndk/NdkImage.cpp
+@@ -32,6 +32,13 @@ using namespace android;
+ using AidlPixelFormat = aidl::android::hardware::graphics::common::PixelFormat;
+ #define ALIGN(x, mask) ( ((x) + (mask) - 1) & ~((mask) - 1) )
+ 
++// Whether an RGBA half-float buffer has a plane to describe: at least one pixel, rows no wider than
++// the stride, and a length that fits an int, which then holds the row stride in bytes too. The
++// division bounds the rows before anything is multiplied.
++static bool rgbaF16PlaneFits(uint32_t width, uint32_t height, uint32_t stride) {
++    return width != 0 && height != 0 && stride >= width && height <= INT32_MAX / 8u / stride;
++}
++
+ AImage::AImage(AImageReader* reader, int32_t format, uint64_t usage, BufferItem* buffer,
+         int64_t timestamp, int32_t width, int32_t height, int32_t numPlanes,
+         android_dataspace dataspace, AImageCropRect cropRect) :
+@@ -301,6 +308,10 @@ AImage::getPlanePixelStride(int planeIdx, /*out*/int32_t* pixelStride) const {
+         case HAL_PIXEL_FORMAT_RGBX_8888:
+             *pixelStride = 4;
+             return AMEDIA_OK;
++        case HAL_PIXEL_FORMAT_RGBA_FP16:
++            // Single plane, 64bpp.
++            *pixelStride = 8;
++            return AMEDIA_OK;
+         case HAL_PIXEL_FORMAT_RGB_888:
+             // Single plane, 24bpp.
+             *pixelStride = 3;
+@@ -396,6 +407,16 @@ AImage::getPlaneRowStride(int planeIdx, /*out*/int32_t* rowStride) const {
+         case HAL_PIXEL_FORMAT_RGBX_8888:
+             *rowStride = mLockedBuffer->stride * 4;
+             return AMEDIA_OK;
++        case HAL_PIXEL_FORMAT_RGBA_FP16:
++            // Single plane, 64bpp.
++            if (!rgbaF16PlaneFits(mLockedBuffer->width, mLockedBuffer->height,
++                    mLockedBuffer->stride)) {
++                ALOGE("RGBA_FP16: no plane for %ux%u at a stride of %u", mLockedBuffer->width,
++                        mLockedBuffer->height, mLockedBuffer->stride);
++                return AMEDIA_ERROR_UNKNOWN;
++            }
++            *rowStride = mLockedBuffer->stride * 8;
++            return AMEDIA_OK;
+         case HAL_PIXEL_FORMAT_RGB_888:
+             // Single plane, 24bpp.
+             *rowStride = mLockedBuffer->stride * 3;
+@@ -665,6 +686,18 @@ AImage::getPlaneData(int planeIdx,/*out*/uint8_t** data, /*out*/int* dataLength)
+             dataSize =
+                 mLockedBuffer->stride * mLockedBuffer->height * bytesPerPixel;
+             break;
++        case HAL_PIXEL_FORMAT_RGBA_FP16:
++            // Single plane, 64bpp.
++            bytesPerPixel = 8;
++            if (!rgbaF16PlaneFits(mLockedBuffer->width, mLockedBuffer->height,
++                    mLockedBuffer->stride)) {
++                ALOGE("RGBA_FP16: no plane for %ux%u at a stride of %u", mLockedBuffer->width,
++                        mLockedBuffer->height, mLockedBuffer->stride);
++                return AMEDIA_ERROR_UNKNOWN;
++            }
++            pData = mLockedBuffer->data;
++            dataSize = mLockedBuffer->stride * mLockedBuffer->height * bytesPerPixel;
++            break;
+         case HAL_PIXEL_FORMAT_RGB_565:
+             // Single plane, 16bpp.
+             bytesPerPixel = 2;

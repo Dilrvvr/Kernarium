@@ -11,13 +11,16 @@
 #include "page_index.hpp"
 
 #include <atomic>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <shared_mutex>
 #include <span>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -43,9 +46,77 @@ struct AddressSpaceLifetime final {
 	std::atomic_bool retired{};
 };
 
+struct CodeChangeRecord final {
+	std::atomic_uint64_t sequence{};
+	std::atomic_uint64_t address{};
+	std::atomic_uint64_t length{};
+};
+
+class CodeChangeRing final {
+public:
+#if DARWIN_UML_X86_64_JIT || (DARWIN_UML_X86_64_GUEST && UML_MEMORY_ALLOCATION_TESTING)
+	static constexpr std::size_t capacity = DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY;
+#else
+	static constexpr std::size_t capacity = 1024;
+#endif
+
+	CodeChangeRing()
+		: storage_{static_cast<std::byte *>(
+			  HeapRegion::instance().take(storage_bytes, DomainHeap::vm_tag))}
+	{
+		if (storage_ == nullptr)
+			throw std::bad_alloc{};
+	}
+
+	~CodeChangeRing() { HeapRegion::instance().give(storage_, storage_bytes); }
+	CodeChangeRing(const CodeChangeRing &) = delete;
+	CodeChangeRing &operator=(const CodeChangeRing &) = delete;
+
+	/* Commit object lifetimes only in the Apple host page being written.
+	 * Readers and competing writers may conservatively miss a record
+	 * while the first writer initializes that page. */
+	[[nodiscard]] CodeChangeRecord *record(std::size_t index, bool write) noexcept
+	{
+		const auto page = index / records_per_page;
+		auto *bytes = storage_ + page * host_page_bytes;
+		auto &state = states_[page];
+		auto phase = state.load(std::memory_order_acquire);
+		if (phase == cold && write &&
+		    state.compare_exchange_strong(phase, initializing, std::memory_order_acq_rel)) {
+			new (bytes) Page{};
+			state.store(ready, std::memory_order_release);
+			phase = ready;
+		}
+		if (phase != ready)
+			return nullptr;
+		return &(*std::launder(reinterpret_cast<Page *>(bytes)))[
+			index % records_per_page];
+	}
+
+#if UML_MEMORY_ALLOCATION_TESTING
+	[[nodiscard]] std::span<const std::byte> mapped_bytes_for_testing() const noexcept
+	{
+		return {storage_, storage_bytes};
+	}
+#endif
+
+private:
+	static constexpr std::size_t host_page_bytes = 16U * 1024U;
+	static constexpr std::size_t records_per_page =
+		host_page_bytes / sizeof(CodeChangeRecord);
+	static constexpr std::size_t pages =
+		(capacity + records_per_page - 1) / records_per_page;
+	static constexpr std::size_t storage_bytes = pages * host_page_bytes;
+	using Page = std::array<CodeChangeRecord, records_per_page>;
+	static_assert(std::is_trivially_destructible_v<Page>);
+	enum Phase : std::uint8_t { cold, initializing, ready };
+	std::byte *const storage_;
+	std::array<std::atomic<Phase>, pages> states_{};
+};
+
 struct GenerationState final {
 #if DARWIN_UML_X86_64_GUEST
-	/* Throws std::bad_alloc when the accounting has no alias id for it. */
+	/* Creating the history and assigning the accounting alias can fail. */
 	GenerationState(std::shared_ptr<DomainHeap> domain_heap,
 		std::shared_ptr<FrameAccountingDomain> frame_domain,
 		std::uint64_t generation)
@@ -54,8 +125,8 @@ struct GenerationState final {
 	{
 	}
 #else
-	GenerationState() noexcept = default;
-	explicit GenerationState(std::shared_ptr<DomainHeap> domain_heap) noexcept
+	GenerationState() = default;
+	explicit GenerationState(std::shared_ptr<DomainHeap> domain_heap)
 		: heap{std::move(domain_heap)}, fill_index{heap.get()}
 	{
 	}
@@ -102,17 +173,15 @@ struct GenerationState final {
 	 * rejects it, and the atomics are what make the rejected copy no data
 	 * race.
 	 */
-	struct CodeChangeRecord final {
-		std::atomic_uint64_t sequence{};
-		std::atomic_uint64_t address{};
-		std::atomic_uint64_t length{};
-	};
-	using CodeChangeRing = std::array<CodeChangeRecord, 1024>;
 	CodeChangeRing code_history{};
 #if DARWIN_UML_X86_64_GUEST
 	/* The generation's writer locations (frame_accounting.hpp), guarded by
 	 * the mapping lock. */
 	StateAccounting accounting;
+#if UML_MEMORY_ALLOCATION_TESTING
+	/* Exercise the x86-only publication rule in the mixed-ISA unit build. */
+	bool filter_mapping_code_changes_for_testing{};
+#endif
 #endif
 };
 
@@ -120,23 +189,19 @@ struct GenerationState final {
  * buffer of it. */
 using CodeChangeRange = darwin_uml_static_code_change;
 
-using CodeChangeRing = GenerationState::CodeChangeRing;
-
 /* The record is three words, lock-free, as it was when the fields were plain. */
-static_assert(sizeof(GenerationState::CodeChangeRecord) ==
+static_assert(sizeof(CodeChangeRecord) ==
 	3 * sizeof(std::uint64_t) &&
-	alignof(GenerationState::CodeChangeRecord) == alignof(std::uint64_t) &&
+	alignof(CodeChangeRecord) == alignof(std::uint64_t) &&
 	std::atomic_uint64_t::is_always_lock_free,
 	"the code change record keeps its size and layout");
 
-[[nodiscard]] inline GenerationState::CodeChangeRecord &code_change_record(
-	CodeChangeRing &ring, std::uint64_t sequence) noexcept
+[[nodiscard]] inline std::size_t code_change_index(std::uint64_t sequence) noexcept
 {
-	return ring[sequence & (ring.size() - 1U)];
+	return sequence & (CodeChangeRing::capacity - 1U);
 }
 
-static_assert((std::tuple_size_v<CodeChangeRing> &
-	(std::tuple_size_v<CodeChangeRing> - 1U)) == 0,
+static_assert((CodeChangeRing::capacity & (CodeChangeRing::capacity - 1U)) == 0,
 	"the ring index masks the sequence");
 
 /* The record protocol. A publication reserves its sequences, then claims,
@@ -173,10 +238,12 @@ inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 [[nodiscard]] inline bool claim_code_change(
 	CodeChangeRing &ring, std::uint64_t sequence) noexcept
 {
-	auto &record = code_change_record(ring, sequence);
-	auto stamp = record.sequence.load(std::memory_order_relaxed);
+	auto *record = ring.record(code_change_index(sequence), true);
+	if (record == nullptr)
+		return false;
+	auto stamp = record->sequence.load(std::memory_order_relaxed);
 	while (stamp != code_change_claimed && stamp < sequence) {
-		if (record.sequence.compare_exchange_weak(stamp,
+		if (record->sequence.compare_exchange_weak(stamp,
 			code_change_claimed, std::memory_order_acquire,
 			std::memory_order_relaxed)) {
 			/* The claim is visible before any field is written. */
@@ -190,7 +257,7 @@ inline constexpr std::uint64_t code_change_claimed = ~std::uint64_t{0};
 inline void fill_code_change(CodeChangeRing &ring, std::uint64_t sequence,
 	const CodeChangeRange &range) noexcept
 {
-	auto &record = code_change_record(ring, sequence);
+	auto &record = *ring.record(code_change_index(sequence), false);
 	record.address.store(range.address, std::memory_order_relaxed);
 	record.length.store(range.length, std::memory_order_relaxed);
 }
@@ -198,7 +265,7 @@ inline void fill_code_change(CodeChangeRing &ring, std::uint64_t sequence,
 inline void seal_code_change(
 	CodeChangeRing &ring, std::uint64_t sequence) noexcept
 {
-	code_change_record(ring, sequence).sequence.store(
+	ring.record(code_change_index(sequence), false)->sequence.store(
 		sequence, std::memory_order_release);
 }
 
@@ -259,18 +326,19 @@ inline void publish_untracked_code_changes(
 	if (sequence >= current)
 		return 0;
 	if (current - sequence > capacity ||
-	    current - sequence > ring.size())
+	    current - sequence > CodeChangeRing::capacity)
 		return -1;
 	std::size_t count = 0;
 	for (auto wanted = sequence + 1; wanted <= current; ++wanted) {
-		auto &record = code_change_record(ring, wanted);
-		if (record.sequence.load(std::memory_order_acquire) != wanted)
+		auto *record = ring.record(code_change_index(wanted), false);
+		if (record == nullptr ||
+		    record->sequence.load(std::memory_order_acquire) != wanted)
 			return -1;
 		const CodeChangeRange range{
-			record.address.load(std::memory_order_relaxed),
-			record.length.load(std::memory_order_relaxed)};
+			record->address.load(std::memory_order_relaxed),
+			record->length.load(std::memory_order_relaxed)};
 		std::atomic_thread_fence(std::memory_order_acquire);
-		if (record.sequence.load(std::memory_order_relaxed) != wanted)
+		if (record->sequence.load(std::memory_order_relaxed) != wanted)
 			return -1;
 		output[count++] = range;
 	}

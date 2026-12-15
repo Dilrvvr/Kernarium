@@ -6,7 +6,8 @@ import Observation
 import UIKit
 
 /// What a person is told of Android's screen reader in Settings: the line under
-/// the switch.
+/// the switch. The screen reader is TalkBack or another one the person turned
+/// on (`ScreenReaderState.isOn`).
 enum ScreenReaderRow: Equatable {
     /// Not read yet.
     case checking
@@ -16,6 +17,9 @@ enum ScreenReaderRow: Equatable {
     case unavailable
     case off
     case on
+    /// On, and the switch cannot say which service to take out: Android's own
+    /// page does.
+    case onInAndroid
     /// A change is under way.
     case switching(turningOn: Bool)
     /// The last change did not happen.
@@ -30,6 +34,7 @@ enum ScreenReaderRow: Equatable {
         case .couldntCheck: ScreenReaderWords.couldntCheck
         case .unavailable: ScreenReaderWords.notInImage
         case .off, .on: nil
+        case .onInAndroid: ScreenReaderWords.turnOffInAndroid
         case .switching(let on): on ? ScreenReaderWords.turningOn : ScreenReaderWords.turningOff
         case .failed(let on, _): ScreenReaderWords.didntChange(turningOn: on)
         case .waitsForTransfer: ScreenReaderWords.waitsForTransfer
@@ -105,6 +110,10 @@ final class ScreenReaderSession {
     @ObservationIgnored private var answered = false
     /// The card that says the image has none has been shown in this session.
     var toldMissing = false
+    /// The reader on record was turned on in this session and did not bind: the
+    /// next turn-on is TalkBack's, which the record does not stop and does not
+    /// lose, until that reader is seen in use by itself.
+    var recordedMissed = false
     /// How many Settings sheets watch the state.
     var settingsOpen = 0
     /// The sentence that says what the run is, announced as the run began, is
@@ -246,20 +255,26 @@ final class ScreenReaderSession {
 
     // MARK: Row
 
-    func row(channelBusy: Bool) -> ScreenReaderRow {
+    /// `choices` are what the guest remembers of its screen reader. A reader
+    /// that is on is told before the image is said to have none.
+    func row(channelBusy: Bool, choices: ScreenReaderChoices) -> ScreenReaderRow {
         if let changing { return .switching(turningOn: changing) }
         if let failure { return .failed(turningOn: failure.turningOn, reason: failure.reason) }
-        if let state, !state.isInstalled { return .unavailable }
+        if let state, !state.isInstalled, !state.isOn { return .unavailable }
         // Nothing is asked while a transfer holds the channel, so what is not
         // known yet waits for it too.
         if channelBusy { return .waitsForTransfer }
         guard let state else { return readFailed ? .couldntCheck : .checking }
+        // Before Android has booted its settings say nothing of its services.
+        guard state.bootCompleted else { return .checking }
+        if state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders) { return .onInAndroid }
         return state.isOn ? .on : .off
     }
 
     /// Whether the switch can be used now.
-    func canChange(channelBusy: Bool) -> Bool {
+    func canChange(channelBusy: Bool, choices: ScreenReaderChoices) -> Bool {
         guard changing == nil, !channelBusy, let state else { return false }
-        return state.isInstalled
+        return (state.isInstalled || state.isOn) && state.bootCompleted
+            && !state.readerIsUnknown(recorded: choices.lastReaders, notReaders: choices.notReaders)
     }
 }

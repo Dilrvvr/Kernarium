@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 2 Nov 2026 17:37:28 +0900
+Date: Thu, 3 Dec 2026 21:17:51 +0900
 Subject: [PATCH] kosmickrisp: complete image atomics before the thread's later
  accesses
 
@@ -36,19 +36,20 @@ MESA_KK_DISABLE_WORKAROUNDS=20 its --expect-loss mode reproduces the
 loss. kosmickrisp_msl_image_atomic_order checks where the fence goes
 for straight-line code, a trailing atomic and atomics in a loop.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Keep the upstream-adapted coherent scalar workaround label and add the
+image-atomic fence and both tests in the current layout.
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  46 +++
  src/kosmickrisp/compiler/msl_private.h        |   2 +
  src/kosmickrisp/compiler/nir_to_msl.c         |  82 +++++
- src/kosmickrisp/vulkan/meson.build            |   2 +
+ src/kosmickrisp/vulkan/meson.build            |  28 ++
  .../image_atomic_order_shaders/read.comp      |  19 ++
  .../image_atomic_order_shaders/read.comp.h    |  56 +++
  .../image_atomic_order_shaders/write.comp     |  20 ++
  .../image_atomic_order_shaders/write.comp.h   |  59 ++++
  .../vulkan/tests/test_image_atomic_order.c    | 319 ++++++++++++++++++
  .../tests/test_msl_image_atomic_order.c       | 188 +++++++++++
- 10 files changed, 793 insertions(+)
+ 10 files changed, 819 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/image_atomic_order_shaders/read.comp
  create mode 100644 src/kosmickrisp/vulkan/tests/image_atomic_order_shaders/read.comp.h
  create mode 100644 src/kosmickrisp/vulkan/tests/image_atomic_order_shaders/write.comp
@@ -57,12 +58,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_msl_image_atomic_order.c
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 4274805a938b137d374590eca901be2d26097313..8757ad59c8de95a8094cea64182f2e9319bca5dc 100644
+index 94f316f0e269d6112d6365cccc92759cbee49517..d56d52cb5b2503b2595cfa2e662c4e5ef7fd4058 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -127,6 +127,52 @@ failure keeps the workaround.
- | 2026-11-27: Workaround moved into ``poly_u32_checked_mul``, which every
-   setup kernel shares, after a later change brought the divisions back
+@@ -85,6 +85,52 @@ pointer qualifier for application coherency as well.
+ | Log:
+ | 2026-09-12: Workaround implemented
  
 +KK_WORKAROUND_20
 +----------------
@@ -114,7 +115,7 @@ index 4274805a938b137d374590eca901be2d26097313..8757ad59c8de95a8094cea64182f2e93
  ----------------
  | macOS version: 27.0
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
-index ba7a292d87de9080797b3487eecfbbde368e39bc..7f9b87debb5679b795b88595b3cc98ef0e4a58de 100644
+index bdbdee73b60956b02f5c2c433f20e44139d3d5c7..87bcedb5a8a237cbee0f435cb3825626746353ed 100644
 --- a/src/kosmickrisp/compiler/msl_private.h
 +++ b/src/kosmickrisp/compiler/msl_private.h
 @@ -25,6 +25,8 @@ struct nir_to_msl_ctx {
@@ -127,10 +128,10 @@ index ba7a292d87de9080797b3487eecfbbde368e39bc..7f9b87debb5679b795b88595b3cc98ef
     struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
     struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036c0e5c151 100644
+index ce9260f9bc8404fad7dcf3dc6395dc91f4439c20..4eb2303906f23dea1d512fba03d09ba07458676e 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -309,6 +309,65 @@ msl_emit_terminate(struct nir_to_msl_ctx *ctx)
+@@ -279,6 +279,65 @@ msl_emit_terminate(struct nir_to_msl_ctx *ctx)
     P_IND(ctx, "return {};\n");
  }
  
@@ -193,10 +194,10 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
 +   return false;
 +}
 +
- /* KK_WORKAROUND_17 */
+ /* KK_WORKAROUND_23 */
  static bool
  msl_coherent_scalar_is_atomic(const char *scalar_type)
-@@ -1508,6 +1567,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1495,6 +1554,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
         instr->intrinsic == nir_intrinsic_load_barycentric_at_offset)
        return;
  
@@ -207,7 +208,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
     const nir_intrinsic_info *info = &nir_intrinsic_infos[instr->intrinsic];
     if (instrinsic_needs_dest_type(instr)) {
        P_IND(ctx, "t%d = ", instr->def.index);
-@@ -2054,6 +2117,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -2056,6 +2119,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        P(ctx, ", ");
        src_to_msl(ctx, &instr->src[3]);
        P(ctx, ").x;\n");
@@ -215,7 +216,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        break;
     case nir_intrinsic_bindless_image_atomic_swap: {
        const char *type = msl_type_for_def(ctx->types, &instr->def);
-@@ -2066,6 +2130,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -2068,6 +2132,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        P(ctx, ", &ta%d, ", instr->def.index);
        src_to_msl(ctx, &instr->src[4]);
        P(ctx, "); %s t%d = ta%d.x;\n", type, instr->def.index, instr->def.index);
@@ -223,7 +224,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        break;
     }
     case nir_intrinsic_bindless_image_fence_kk: {
-@@ -2558,6 +2623,9 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+@@ -2569,6 +2634,9 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
     }
     case nir_cf_node_if: {
        nir_if *ifnode = nir_cf_node_as_if(node);
@@ -233,7 +234,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        P_IND(ctx, "if (");
        src_to_msl(ctx, &ifnode->condition);
        P(ctx, ") {\n");
-@@ -2566,6 +2634,8 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+@@ -2577,6 +2645,8 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
           cf_node_to_metal(ctx, node);
        }
        ctx->indentlevel--;
@@ -242,7 +243,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        if (!nir_cf_list_is_empty_block(&ifnode->else_list)) {
           P_IND(ctx, "} else {\n");
           ctx->indentlevel++;
-@@ -2574,6 +2644,7 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+@@ -2585,6 +2655,7 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
           }
           ctx->indentlevel--;
        }
@@ -250,7 +251,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        P_IND(ctx, "}\n");
        break;
     }
-@@ -2589,11 +2660,20 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+@@ -2600,11 +2671,20 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
                 "; ++no_crash) {\n",
                 UINT64_MAX);
        }
@@ -271,7 +272,7 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
        P_IND(ctx, "}\n");
        break;
     }
-@@ -2938,6 +3018,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+@@ -2979,6 +3059,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
     foreach_list_typed(nir_cf_node, node, node, &impl->body) {
        cf_node_to_metal(&ctx, node);
     }
@@ -281,25 +282,51 @@ index 91ed11fad6f28cc5309d3153403f26cb8807bc16..8fa23b4077e5553c0071de0ca4466036
     ctx.indentlevel--;
     P(&ctx, "}\n");
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 44165532c6713722fc25e3783c4e837fb3b64a78..c8e8cbbed8be57cd3feb530766f7237e0ee1be1c 100644
+index 295146e8fd0e5eca9975fd80b5a22e491e663798..30de953c97579a374088fefcf2b9417056ae5ba7 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -403,6 +403,7 @@ if with_tests
-     foreach kk_public_test : [
-       ['metal_objects_export', []],
-       ['texel_buffer_bounds', []],
-+      ['image_atomic_order', []],
-       ['address_binding_planes', []],
-       ['drm_plane_offset', []],
-       ['undescribed_format', []],
-@@ -749,6 +750,7 @@ if with_tests
-     'msl_temporaries',
-     'msl_coherent_access',
-     'msl_compare_exchange',
-+    'msl_image_atomic_order',
-     'subgroup_stages',
-   ]
+@@ -334,6 +334,20 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    test(
++      'kosmickrisp_image_atomic_order',
++      executable(
++        'test_kosmickrisp_image_atomic_order',
++        files('tests/test_image_atomic_order.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
++
      test(
+       'kosmickrisp_sysmem_heap_override',
+       executable(
+@@ -888,6 +902,20 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_msl_image_atomic_order',
++    executable(
++      'test_kosmickrisp_msl_image_atomic_order',
++      files('tests/test_msl_image_atomic_order.c'),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir,
++        idep_msl_to_nir,
++      ],
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_subgroup_stages',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/image_atomic_order_shaders/read.comp b/src/kosmickrisp/vulkan/tests/image_atomic_order_shaders/read.comp
 new file mode 100644
 index 0000000000000000000000000000000000000000..cbf0492f9fcd29b072f03a639c23d9fb2934c496

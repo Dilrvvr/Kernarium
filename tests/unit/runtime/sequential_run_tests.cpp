@@ -38,6 +38,7 @@
 #include "options.hpp"
 #include "platform/host_environment.hpp"
 #include "require.hpp"
+#include "refused_device_run.hpp"
 #include "testing.hpp"
 #include "uml_darwin_host.h"
 
@@ -90,6 +91,7 @@ bool claim_guest_ram = true;
 using ::uml::runtime::GuestShutdownKind;
 using uml::emulator::testing::GuestHandBackReport;
 using uml::testing::make_emulator;
+using uml::testing::refused_device_run;
 using uml::testing::require;
 
 /* Stands in for the start of a UML boot: setup_physmem() opens guest RAM. */
@@ -124,7 +126,9 @@ void require_first_guest(uml_emulator *emulator)
 void require_refused(uml_emulator *emulator)
 {
 	const int entries = kernel_entries;
-	require(run(emulator) == -UML_EMULATOR_UNSUPPORTED,
+	const char *arguments[]{"uml-sequential-runs-spent"};
+	require(refused_device_run(emulator, arguments) ==
+			-UML_EMULATOR_UNSUPPORTED,
 		"a run after the process's guest did not fail as unsupported");
 	require(kernel_entries == entries,
 		"a run after the process's guest entered its kernel");
@@ -860,7 +864,7 @@ void a_refused_start_leaves_no_cache_budget()
 	auto emulator = make_emulator(kernel);
 	const char *refused[]{"uml-sequential-runs", "ncpus=1",
 		"--execution-engine=jit", "--jit-cache-budget=128M", "--aot=on"};
-	require(uml_emulator_run(emulator.get(), 5, refused, nullptr) ==
+	require(refused_device_run(emulator.get(), refused) ==
 		-UML_EMULATOR_UNSUPPORTED,
 		"a start for the component with no release was not refused");
 	require(kernel_entries == 0, "a refused start entered its kernel");
@@ -881,6 +885,7 @@ struct LimitRace final {
 	std::condition_variable changed;
 	bool waiting{};
 	bool returned{};
+	bool claim_after_wait{};
 	int status{};
 	uml_emulator *second{};
 	std::thread starting;
@@ -897,14 +902,13 @@ void note_the_second_start_waiting(void *) noexcept
 
 /* The first run's kernel: while it runs, the second handle starts, and the
  * limit the process holds is read once that start waits or has returned. */
-int kernel_while_another_starts(int, char *const[], char *const[])
+int kernel_while_another_starts(int argc, char *const argv[],
+	char *const envp[])
 {
-	++kernel_entries;
 	limit_race.starting = std::thread{[] {
 		const char *arguments[]{"uml-sequential-runs", "--memory-limit=2G",
-			"--aot=on"};
-		const int status = uml_emulator_run(
-			limit_race.second, 3, arguments, nullptr);
+			limit_race.claim_after_wait ? "--aot=off" : "--aot=on"};
+		const int status = refused_device_run(limit_race.second, arguments);
 		const std::lock_guard lock{limit_race.mutex};
 		limit_race.status = status;
 		limit_race.returned = true;
@@ -919,22 +923,28 @@ int kernel_while_another_starts(int, char *const[], char *const[])
 	require(uml::platform::configured_process_memory_limit_bytes() ==
 		first_memory_limit,
 		"a start that did not own the process changed the memory limit");
+	if (limit_race.claim_after_wait)
+		return kernel(argc, argv, envp);
+	++kernel_entries;
 	return kernel_left_memory;
 }
 
-void a_waiting_start_leaves_the_memory_limit_alone()
+void a_waiting_start_leaves_the_memory_limit_alone(bool claim_after_wait)
 {
 	uml::emulator::testing::set_address_space_admission_hooks(
 		nullptr, note_the_second_start_waiting, nullptr, nullptr);
 	auto first = make_emulator(kernel_while_another_starts);
 	auto second = make_emulator(kernel);
 	limit_race.second = second.get();
+	limit_race.claim_after_wait = claim_after_wait;
 	const char *arguments[]{"uml-sequential-runs", "--memory-limit=4G"};
 	require(uml_emulator_run(first.get(), 2, arguments, nullptr) ==
-		kernel_left_memory, "the first run did not return its kernel's result");
+		(claim_after_wait ? kernel_booted : kernel_left_memory),
+		"the first run did not return its kernel's result");
 	limit_race.starting.join();
 	require(limit_race.status == -UML_EMULATOR_UNSUPPORTED,
-		"the second start for the component with no release was not refused");
+		"the queued start was not refused");
+	require(kernel_entries == 1, "the queued start entered its kernel");
 	require(uml::platform::configured_process_memory_limit_bytes() ==
 		first_memory_limit,
 		"the refused start changed the memory limit after the first run");
@@ -1200,8 +1210,8 @@ void a_failed_start_leaves_the_aot_choice_alone()
 	require(release.has_value(), "the framework names no release");
 	const std::string matching = release_argument(*release);
 	auto emulator = make_emulator(kernel);
-	require(uml_emulator_run(emulator.get(), refused_cache_arguments,
-		refused_cache, nullptr) == -UML_EMULATOR_RUNTIME_ERROR,
+	require(refused_device_run(emulator.get(), refused_cache) ==
+			-UML_EMULATOR_RUNTIME_ERROR,
 		"a start with a budget below the minimum did not fail");
 	require(kernel_entries == 0, "a failed start entered its kernel");
 	/* Nothing ran, so the process has chosen nothing: the retry states the
@@ -1234,7 +1244,7 @@ void a_budget_that_cannot_fund_the_component_refuses_it_on_request()
 	 * undecided process (off), which the funded start below must not meet. */
 	const int before = uml::cpu::arm64::aot::choice();
 	StderrCapture capture;
-	const int refused = uml_emulator_run(emulator.get(), 6, arguments, nullptr);
+	const int refused = refused_device_run(emulator.get(), arguments);
 	const std::string said = capture.finish();
 	require(refused == -UML_EMULATOR_UNSUPPORTED,
 		"a start that insists on the component with an unfunded budget ran");
@@ -1311,8 +1321,8 @@ void a_failed_restart_keeps_the_choice_of_its_session()
 		kernel_booted && run_end_kind(emulator.get()) ==
 			UML_EMULATOR_RUN_END_RESTART,
 		"the first boot did not take the component and restart");
-	require(uml_emulator_run(emulator.get(), refused_cache_arguments,
-		refused_cache, nullptr) == -UML_EMULATOR_RUNTIME_ERROR,
+	require(refused_device_run(emulator.get(), refused_cache) ==
+			-UML_EMULATOR_RUNTIME_ERROR,
 		"a restart with a budget below the minimum did not fail");
 	require(run_stating(emulator.get(), "--aot=on", matching) ==
 		kernel_booted,
@@ -1343,7 +1353,7 @@ void a_loader_refusal_leaves_the_aot_choice_alone()
 		.kernel_image_size = sizeof(one_byte),
 	});
 	const char *arguments[]{"uml-sequential-runs", "--aot=off"};
-	require(uml_emulator_run(refused.get(), 2, arguments, nullptr) == 126,
+	require(refused_device_run(refused.get(), arguments) == 126,
 		"the loader did not refuse the image");
 	require(kernel_entries == 0, "a refused image entered a kernel");
 	/* Nothing ran, so the process has chosen nothing: another handle with a
@@ -1409,7 +1419,7 @@ void a_build_without_the_component_does_not_blame_the_cache_budget()
 	const char *insisting[]{budget_jit[0], budget_jit[1], budget_jit[2],
 		budget_jit[3], "--aot=on"};
 	StderrCapture capture;
-	const int refused = uml_emulator_run(emulator.get(), 5, insisting, nullptr);
+	const int refused = refused_device_run(emulator.get(), insisting);
 	const std::string said = capture.finish();
 	require(refused == -UML_EMULATOR_UNSUPPORTED,
 		"a start that insists on a component the build lacks ran");
@@ -1521,7 +1531,9 @@ void a_borrowed_view_stops_the_restart()
 	const auto before = uml::runtime::kernel_resource_counts();
 	require(before.descriptors != 0, "the kernel left no descriptors");
 	for (int attempt = 0; attempt < 2; ++attempt) {
-		require(run(emulator.get()) == -UML_EMULATOR_RUNTIME_ERROR,
+		const char *arguments[]{"uml-restart-borrowed-view"};
+		require(refused_device_run(emulator.get(), arguments) ==
+				-UML_EMULATOR_RUNTIME_ERROR,
 			"a restart over a borrowed view did not fail");
 		require(kernel_entries == entries,
 			"a refused restart entered its kernel");
@@ -1559,7 +1571,9 @@ void a_running_thread_stops_the_restart()
 	const int entries = kernel_entries;
 	const auto before = uml::runtime::kernel_resource_counts();
 	require(before.descriptors != 0, "the kernel left no descriptors");
-	require(run(emulator.get()) == -UML_EMULATOR_RUNTIME_ERROR,
+	const char *arguments[]{"uml-restart-running-thread"};
+	require(refused_device_run(emulator.get(), arguments) ==
+			-UML_EMULATOR_RUNTIME_ERROR,
 		"a restart with a running kernel thread did not fail");
 	require(kernel_entries == entries,
 		"a refused restart entered its kernel");
@@ -1754,7 +1768,9 @@ int main(int argc, char **argv)
 		else if (mode == "refused-start-no-cache-budget")
 			a_refused_start_leaves_no_cache_budget();
 		else if (mode == "waiting-start-memory-limit")
-			a_waiting_start_leaves_the_memory_limit_alone();
+			a_waiting_start_leaves_the_memory_limit_alone(false);
+		else if (mode == "waiting-start-spent-guest")
+			a_waiting_start_leaves_the_memory_limit_alone(true);
 #if UML_TEST_AOT
 		else if (mode == "release-reselects-aot")
 			a_release_lets_the_next_session_choose_its_aot_afresh();

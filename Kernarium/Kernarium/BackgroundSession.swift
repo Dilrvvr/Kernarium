@@ -24,12 +24,13 @@ struct BackgroundMarker {
     let url: URL
 
     static let defaultURL: URL = {
-        let directory = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? FileManager.default.temporaryDirectory
+        let directory =
+            (try? FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )) ?? FileManager.default.temporaryDirectory
         return directory.appendingPathComponent("background-session.json")
     }()
 
@@ -92,14 +93,19 @@ struct GuestRestart: Equatable {
 /// launches.
 @MainActor
 final class BackgroundSession: ObservableObject {
-    static let shared = BackgroundSession(marker: BackgroundMarker(
-        url: BackgroundMarker.defaultURL
-    ))
+    static let shared = BackgroundSession(
+        marker: BackgroundMarker(
+            url: BackgroundMarker.defaultURL
+        ))
 
     private let marker: BackgroundMarker
     private var inForeground = true
     /// Resumes of a quiesced guest that have started and not returned.
     private var resumesInFlight = 0
+    /// A quiesced guest is being resumed: its input does not run yet.
+    var isResumingGuest: Bool { resumesInFlight > 0 }
+    /// Runs on the main actor whenever a resume starts or returns.
+    var resumeDidChange: (@MainActor () -> Void)?
     /// Set when this launch follows a process that ended in the background,
     /// until the user dismisses it.
     @Published private(set) var restart: GuestRestart?
@@ -111,9 +117,8 @@ final class BackgroundSession: ObservableObject {
         }
         if let restart {
             print(
-                "Kernarium: the previous process ended in the background " +
-                    "(entered at \(restart.enteredBackgroundAt)); the guest " +
-                    "started again from boot"
+                "Kernarium: the previous process ended in the background "
+                    + "(entered at \(restart.enteredBackgroundAt)); the guest " + "started again from boot"
             )
         }
     }
@@ -138,6 +143,7 @@ final class BackgroundSession: ObservableObject {
     /// A quiesced guest is being resumed.
     func guestResumeStarted() {
         resumesInFlight += 1
+        resumeDidChange?()
     }
 
     /// The resume returned, so the guest and everything it hibernated are
@@ -145,6 +151,7 @@ final class BackgroundSession: ObservableObject {
     func guestResumeFinished() {
         resumesInFlight = max(resumesInFlight - 1, 0)
         disarmWhenSettled()
+        resumeDidChange?()
     }
 
     private func disarmWhenSettled() {

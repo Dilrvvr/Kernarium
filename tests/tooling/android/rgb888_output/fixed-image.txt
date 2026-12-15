@@ -1,0 +1,88 @@
+PASS supported-240x400
+PASS allocated-240x400
+  described 240x400 layers 1 format 3 usage 0x300 stride 240
+PASS described-240x400
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-240x400
+PASS framebuffer-texture-240x400
+PASS framebuffer-renderbuffer-240x400
+PASS alpha-clear-240x400
+PASS shared-storage-240x400
+PASS alpha-sampled-240x400
+PASS upload-240x400
+PASS copy-240x400
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-240x400
+PASS supported-241x400
+PASS allocated-241x400
+  described 241x400 layers 1 format 3 usage 0x300 stride 244
+PASS described-241x400
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-241x400
+PASS framebuffer-texture-241x400
+PASS framebuffer-renderbuffer-241x400
+PASS alpha-clear-241x400
+PASS shared-storage-241x400
+PASS alpha-sampled-241x400
+PASS upload-241x400
+PASS copy-241x400
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-241x400
+PASS supported-240x320
+PASS allocated-240x320
+  described 240x320 layers 1 format 3 usage 0x300 stride 240
+PASS described-240x320
+  internal format 0x8051 by glEGLImageTargetTexture2DOES, 0x8051 by glEGLImageTargetTexStorageEXT
+PASS texture-format-240x320
+PASS framebuffer-texture-240x320
+PASS framebuffer-renderbuffer-240x320
+PASS alpha-clear-240x320
+PASS shared-storage-240x320
+PASS alpha-sampled-240x320
+PASS upload-240x320
+PASS copy-240x320
+  lock 0x2 -> -38, lock 0x20 -> -38
+PASS lock-refused-240x320
+  usage 0x333: isSupported=0 allocate=-2147483648
+  usage 0x102: isSupported=0 allocate=-2147483648
+  usage 0x220: isSupported=0 allocate=-2147483648
+  usage 0x903: isSupported=0 allocate=-2147483648
+PASS gpu-cpu-refused
+  usage 0x33: isSupported=0 allocate=-2147483648
+  usage 0x2: isSupported=0 allocate=-2147483648
+  usage 0x20: isSupported=0 allocate=-2147483648
+PASS cpu-only-unsupported
+  overlay: isSupported=1 allocate=0
+PASS overlay-allocates
+  query R8G8B8_UNORM over a hardware buffer, usage 0x4, after R8G8B8A8_UNORM VK_SUCCESS (max width 16384): VK_ERROR_FORMAT_NOT_SUPPORTED, output zero
+  query R8G8B8_UNORM over a hardware buffer, usage 0x14, after R8G8B8A8_UNORM VK_SUCCESS (max width 16384): VK_ERROR_FORMAT_NOT_SUPPORTED, output zero
+  query R8G8B8_UNORM over a hardware buffer, usage 0x17, after R8G8B8A8_UNORM VK_SUCCESS (max width 16384): VK_ERROR_FORMAT_NOT_SUPPORTED, output zero
+PASS vulkan-query-refused
+  properties of the buffer: VK_ERROR_INVALID_EXTERNAL_HANDLE format 0 features 0x0
+PASS vulkan-properties-refused
+  import of the 24-bit buffer: base properties VK_SUCCESS (size 393216, memory type 0), vkCreateImage VK_SUCCESS, vkAllocateMemory VK_ERROR_INITIALIZATION_FAILED, vkBindImageMemory not reached
+PASS vulkan-import-fails
+  control R8G8B8A8: image-format query over a hardware buffer VK_SUCCESS
+  control R8G8B8A8: properties VK_SUCCESS format 37 features 0x3dd83
+  import of R8G8B8A8: base properties VK_SUCCESS (size 393216, memory type 0), vkCreateImage VK_SUCCESS, vkAllocateMemory VK_SUCCESS, vkBindImageMemory VK_SUCCESS
+  control R8G8B8X8: properties VK_SUCCESS format 37 features 0x3dd83
+  import of R8G8B8X8: base properties VK_SUCCESS (size 393216, memory type 0), vkCreateImage VK_SUCCESS, vkAllocateMemory VK_SUCCESS, vkBindImageMemory VK_SUCCESS
+PASS vulkan-controls-accepted
+  matrix R8G8B8A8      combinations 236: buffer-supported 112, renderer-supported too 112, buffer-only   0, renderer-only 124 | 64x64 buffer: VK_SUCCESS format 37 features 0x3dd83
+  matrix R8G8B8X8      combinations   0: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only   0 | 64x64 buffer: VK_SUCCESS format 37 features 0x3dd83
+  matrix R8G8B8        combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only   0 | 64x64 buffer: VK_ERROR_INVALID_EXTERNAL_HANDLE format 0 features 0x0
+  matrix R5G6B5        combinations 236: buffer-supported 112, renderer-supported too 112, buffer-only   0, renderer-only 124 | 64x64 buffer: VK_SUCCESS format 4 features 0x3dd81
+  matrix R16G16B16A16F combinations 236: buffer-supported  48, renderer-supported too  48, buffer-only   0, renderer-only 188 | 64x64 buffer: VK_SUCCESS format 97 features 0x3dd83
+  matrix R10G10B10A2   combinations 236: buffer-supported  48, renderer-supported too  48, buffer-only   0, renderer-only 188 | 64x64 buffer: VK_SUCCESS format 64 features 0x3dd83
+  matrix D16           combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only 236 | 64x64 buffer: not allocated
+  matrix D24           combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only   0 | 64x64 buffer: not allocated
+  matrix D24S8         combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only   0 | 64x64 buffer: not allocated
+  matrix D32F          combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only 236 | 64x64 buffer: not allocated
+  matrix D32FS8        combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only 236 | 64x64 buffer: not allocated
+  matrix S8            combinations 236: buffer-supported   0, renderer-supported too   0, buffer-only   0, renderer-only 236 | 64x64 buffer: not allocated
+  matrix R8            combinations 236: buffer-supported  48, renderer-supported too  48, buffer-only   0, renderer-only 188 | 64x64 buffer: VK_SUCCESS format 9 features 0x3dd83
+  matrix B8G8R8A8      combinations 236: buffer-supported 112, renderer-supported too 112, buffer-only   0, renderer-only 124 | 64x64 buffer: VK_SUCCESS format 44 features 0x3dd83
+PASS vulkan-query-subset
+PASS vulkan-properties-sampled
+PASS: 45 checks, 0 failed
+kernarium-exit=0

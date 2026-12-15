@@ -1,37 +1,39 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 22:44:01 +0900
+Date: Thu, 3 Dec 2026 21:17:44 +0900
 Subject: [PATCH] zink: keep a queued barrier's resource alive until it is
  emitted
 
 ctx->need_barriers[] holds bare struct zink_resource pointers, but every
 counter that decides when an entry goes in or comes out - bind_count,
-fb_bind_count, sampler_bind_count - is counted on the zink_resource, which all
-the contexts of a screen share. A context that only barriers a resource, in a
-blit, a transfer or a readpixels, therefore queues it whenever some other
-context of the share group has it bound, and nothing ever removes that entry:
-update_img_bind_count() and unbind_fb_surface() remove from the set of the
-context that makes the unbind, resource_release() cleans only the context it is
-called on, and zink_resource_destroy() runs at screen level with no context at
-all. The next draw of the queueing context then reads a freed resource.
+fb_bind_count, sampler_bind_count - is counted on the zink_resource,
+which all the contexts of a screen share. A context that only barriers a
+resource, in a blit, a transfer or a readpixels, therefore queues it
+whenever some other context of the share group has it bound, and nothing
+ever removes that entry: update_img_bind_count() and unbind_fb_surface()
+remove from the set of the context that makes the unbind,
+resource_release() cleans only the context it is called on, and
+zink_resource_destroy() runs at screen level with no context at all. The
+next draw of the queueing context then reads a freed resource.
 
-A virglrenderer host is exactly that share group - one pipe_context per guest
-virgl context, one resource table - and it crashes there. Two guest OpenGL ES
-conformance cases reproduce it, KHR-GLES3.packed_depth_stencil.verify_partial_-
-attachments.depth24_stencil8 and KHR-GLES3.copy_tex_image_conversions.required.-
-texture2d_texture2d, in zink_update_barriers() reading res->obj out of a block
-that has already been recycled. An instrumented build that tags every queueing
-site and marks a resource dead in zink_resource_destroy() caught twenty such
-keys in a single 813-case shard, nine of them queued by
-resource_defer_image_barrier() and the rest from sites whose resource address
-had since been reused.
+A virglrenderer host is exactly that share group - one pipe_context per
+guest virgl context, one resource table - and it crashes there. Two
+guest OpenGL ES conformance cases reproduce it,
+KHR-GLES3.packed_depth_stencil.verify_partial_-
+attachments.depth24_stencil8 and
+KHR-GLES3.copy_tex_image_conversions.required.- texture2d_texture2d, in
+zink_update_barriers() reading res->obj out of a block that has already
+been recycled. An instrumented build that tags every queueing site and
+marks a resource dead in zink_resource_destroy() caught twenty such keys
+in a single 813-case shard, nine of them queued by
+resource_defer_image_barrier() and the rest from sites whose resource
+address had since been reused.
 
-Give a queued entry a reference to the resource it names. The owning context
-drains its queue on the next draw or dispatch and drops the reference again, so
-the resource lives no longer than the barrier that asks for it, and no context
-can be left holding a pointer to a resource another context destroyed.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Give a queued entry a reference to the resource it names. The owning
+context drains its queue on the next draw or dispatch and drops the
+reference again, so the resource lives no longer than the barrier that
+asks for it, and no context can be left holding a pointer to a resource
+another context destroyed.
 ---
  src/gallium/drivers/zink/zink_batch.c         |   2 +-
  src/gallium/drivers/zink/zink_context.c       | 125 +++++++++++++++---
@@ -40,10 +42,10 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  4 files changed, 119 insertions(+), 22 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index f1e6258b9957145fef0c9bc927c690fb8c6528df..846ae0a748f5981974093ae599f44e87d4cfe06a 100644
+index 7bbf8723caac70c44f9be385d5eb26636339cee1..d88bf02c6727da4eeb8b173bcab2fb5b97ca49ff 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
-@@ -956,7 +956,7 @@ zink_end_batch(struct zink_context *ctx)
+@@ -979,7 +979,7 @@ zink_end_batch(struct zink_context *ctx)
         */
        for (unsigned i = 0; i < ARRAY_SIZE(ctx->need_barriers); i++) {
           if (res->bind_count[i])
@@ -53,7 +55,7 @@ index f1e6258b9957145fef0c9bc927c690fb8c6528df..846ae0a748f5981974093ae599f44e87
  
        for (; res; res = zink_resource(res->base.b.next)) {
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa1413b9716c2 100644
+index 2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c..0644f4e061c5d16f889e7f47428fb14e4321d718 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -97,6 +97,8 @@ check_resource_for_batch_ref(struct zink_context *ctx, struct zink_resource *res
@@ -93,7 +95,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
  #if HAVE_RENDERDOC_INTEGRATION
     if (screen->base.num_contexts == 1 && screen->renderdoc_capturing) {
        ctx->bs->has_work = true;
-@@ -1373,13 +1396,69 @@ zink_set_polygon_stipple(struct pipe_context *pctx,
+@@ -1381,13 +1404,69 @@ zink_set_polygon_stipple(struct pipe_context *pctx,
  {
  }
  
@@ -165,7 +167,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
     zink_resource_reference(&res, NULL);
  }
  
-@@ -1390,7 +1469,7 @@ update_img_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
+@@ -1398,7 +1477,7 @@ update_img_bind_count(struct zink_context *ctx, struct zink_resource *res, bool
     if (decrement) {
        assert(res->bind_count[is_compute]);
        if (p_atomic_dec_zero(&res->bind_count[is_compute]))
@@ -174,7 +176,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
        check_resource_for_batch_ref(ctx, res);
     } else
        p_atomic_inc(&res->bind_count[is_compute]);
-@@ -2031,9 +2110,9 @@ update_binds_for_samplerviews(struct zink_context *ctx, struct zink_resource *re
+@@ -2055,9 +2134,9 @@ update_binds_for_samplerviews(struct zink_context *ctx, struct zink_resource *re
        }
      }
      if (gfx_rebind)
@@ -186,7 +188,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
  }
  
  static void
-@@ -2064,14 +2143,19 @@ check_for_layout_update(struct zink_context *ctx, struct zink_resource *res, boo
+@@ -2088,14 +2167,19 @@ check_for_layout_update(struct zink_context *ctx, struct zink_resource *res, boo
     bool ret = false;
     if (!is_compute && res->fb_binds && !(ctx->feedback_loops & res->fb_binds)) {
        /* always double check feedback loops */
@@ -211,7 +213,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
     }
     return ret;
  }
-@@ -2093,7 +2177,7 @@ unbind_shader_image(struct zink_context *ctx, mesa_shader_stage stage, unsigned
+@@ -2117,7 +2201,7 @@ unbind_shader_image(struct zink_context *ctx, mesa_shader_stage stage, unsigned
     if (image_view->import2d) {
        unbind_buffer_descriptor_stage(res, stage);
        unbind_buffer_descriptor_reads(res, stage == MESA_SHADER_COMPUTE);
@@ -220,7 +222,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
     } else if (image_view->base.resource->target == PIPE_BUFFER) {
        unbind_buffer_descriptor_stage(res, stage);
        unbind_buffer_descriptor_reads(res, stage == MESA_SHADER_COMPUTE);
-@@ -4202,7 +4286,7 @@ unbind_fb_surface(struct zink_context *ctx, const struct pipe_surface *surf, uns
+@@ -4225,7 +4309,7 @@ unbind_fb_surface(struct zink_context *ctx, const struct pipe_surface *surf, uns
     }
     res->fb_bind_count--;
     if (!res->fb_bind_count && !res->bind_count[0])
@@ -229,7 +231,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
     unsigned feedback_loops = ctx->feedback_loops;
     if (!general_layout && ctx->feedback_loops & BITFIELD_BIT(idx)) {
        ctx->dynamic_fb.attachments[idx].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-@@ -4236,7 +4320,7 @@ unbind_fb_surface(struct zink_context *ctx, const struct pipe_surface *surf, uns
+@@ -4259,7 +4343,7 @@ unbind_fb_surface(struct zink_context *ctx, const struct pipe_surface *surf, uns
              update_res_sampler_layouts(ctx, res);
              VkImageLayout layout = zink_descriptor_util_image_layout_eval(ctx, res, false);
              if (res->layout != layout && !ctx->blitting)
@@ -238,7 +240,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
           }
        }
     }
-@@ -5684,7 +5768,7 @@ rebind_image(struct zink_context *ctx, struct zink_resource *res)
+@@ -5729,7 +5813,7 @@ rebind_image(struct zink_context *ctx, struct zink_resource *res)
              ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_IMAGE, j, 1);
              update_descriptor_state_image(ctx, i, j, res);
              if (!general_layout)
@@ -247,7 +249,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
           }
        }
     }
-@@ -5795,7 +5879,7 @@ zink_rebind_all_images(struct zink_context *ctx)
+@@ -5840,7 +5924,7 @@ zink_rebind_all_images(struct zink_context *ctx)
              ctx->invalidate_descriptor_state(ctx, i, ZINK_DESCRIPTOR_TYPE_IMAGE, j, 1);
              update_descriptor_state_image(ctx, i, j, res);
              if (!general_layout)
@@ -256,7 +258,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
           }
        }
     }
-@@ -6462,9 +6546,14 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6522,9 +6606,14 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
     ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
     set_foreach(need_barriers, he) {
        struct zink_resource *res = (struct zink_resource *)he->key;
@@ -272,7 +274,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
           if (!need_barriers->entries)
              break;
           continue;
-@@ -6495,9 +6584,11 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6555,9 +6644,11 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
            * image write binds and image read binds
            */
           if (res->write_bind_count[is_compute] && res->bind_count[is_compute] > 1)
@@ -286,7 +288,7 @@ index a57e5843cce3e386ee219a4bebcf9e8099661487..86fd508be22e6b69cd1070b3154fa141
           break;
     }
 diff --git a/src/gallium/drivers/zink/zink_context.h b/src/gallium/drivers/zink/zink_context.h
-index 18e231b7261b6acd9d8c9118e671e75a5537f28a..72c10eca23aa9af9321d9d5efb5f570e7bd07134 100644
+index 93989da45573f4429575fd0f454010c5a4d5af6a..aefb139983dc126f6c8e5183ce2c9a4194b459c0 100644
 --- a/src/gallium/drivers/zink/zink_context.h
 +++ b/src/gallium/drivers/zink/zink_context.h
 @@ -224,6 +224,12 @@ zink_init_grid_functions(struct zink_context *ctx);
@@ -303,7 +305,7 @@ index 18e231b7261b6acd9d8c9118e671e75a5537f28a..72c10eca23aa9af9321d9d5efb5f570e
  zink_update_barriers(struct zink_context *ctx, bool is_compute,
                       struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count);
 diff --git a/src/gallium/drivers/zink/zink_synchronization.cpp b/src/gallium/drivers/zink/zink_synchronization.cpp
-index 1521a9e2c175f9e3173a2035ce2e6b1fe03542ef..a14dd2780b8a62fcdbc4b6e16ca778aa208945a5 100644
+index 7db11d6f3859c5aa48240b5d6a3def22c0c82390..ef920a70c1f32678a2fb5eb3a846ee164447daa9 100644
 --- a/src/gallium/drivers/zink/zink_synchronization.cpp
 +++ b/src/gallium/drivers/zink/zink_synchronization.cpp
 @@ -108,11 +108,11 @@ resource_check_defer_buffer_barrier(struct zink_context *ctx, struct zink_resour

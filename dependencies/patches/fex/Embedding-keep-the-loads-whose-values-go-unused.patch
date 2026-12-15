@@ -10,10 +10,10 @@ a guard-page probe such as a safepoint poll runs on past an unmapped
 page. An embedding host owns guest memory, so for it every guest load
 stays, whether or not its value is read.
 ---
- FEXCore/Source/Interface/IR/PassManager.cpp   |  2 +-
- FEXCore/Source/Interface/IR/Passes.h          |  2 +-
- .../RedundantFlagCalculationElimination.cpp   | 23 +++++++++++++++++--
- 3 files changed, 23 insertions(+), 4 deletions(-)
+ FEXCore/Source/Interface/IR/PassManager.cpp         |  2 +-
+ FEXCore/Source/Interface/IR/Passes.h                |  2 +-
+ .../Passes/RedundantFlagCalculationElimination.cpp  | 13 +++++++++++--
+ 3 files changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/IR/PassManager.cpp b/FEXCore/Source/Interface/IR/PassManager.cpp
 index aaedcc4142dcf8d4f6c8f7d9c8e22b9fece16f8a..7d18ebf66a42455d525ef358ac10bb208e367381 100644
@@ -42,7 +42,7 @@ index f0d98842499c517ed6a38ff5d23d79cbed6312df..51a9b26490bd1768e047e23131626557
  fextl::unique_ptr<Pass> CreateRegisterAllocationPass(const CPUIDEmu* CPUID, bool Embedded);
  fextl::unique_ptr<Pass> CreateX87StackOptimizationPass(const HostFeatures&, OpSize GPROpSize, bool Embedded = false);
 diff --git a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
-index dc44f1606b4e086e29f89f952b275899017aa1e4..873ad68233d1201bb5c0e4437feea6f17120edfb 100644
+index dc44f1606b4e086e29f89f952b275899017aa1e4..ca118c5880d39a8d9957ecc5b2519fce5df15e7d 100644
 --- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
 +++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
 @@ -150,9 +150,14 @@ struct ControlFlowGraph {
@@ -60,28 +60,18 @@ index dc44f1606b4e086e29f89f952b275899017aa1e4..873ad68233d1201bb5c0e4437feea6f1
    FlagInfo Classify(IROp_Header* Node);
    unsigned FlagsForCondClassType(CondClass Cond);
    bool EliminateDeadCode(IREmitter* IREmit, Ref CodeNode, IROp_Header* IROp);
-@@ -451,6 +456,20 @@ bool DeadFlagCalculationEliminination::EliminateDeadCode(IREmitter* IREmit, Ref
+@@ -451,6 +456,10 @@ bool DeadFlagCalculationEliminination::EliminateDeadCode(IREmitter* IREmit, Ref
      return false;
    }
  
-+  if (Embedded) {
-+    switch (IROp->Op) {
-+    case OP_LOADMEM:
-+    case OP_LOADMEMTSO:
-+    case OP_LOADMEMX87SVEOPTPREDICATE:
-+    case OP_VLOADVECTORMASKED:
-+    case OP_VLOADVECTORGATHERMASKED:
-+    case OP_VLOADVECTORGATHERMASKEDQPS:
-+    case OP_VLOADVECTORELEMENT:
-+    case OP_VBROADCASTFROMMEM: return false;
-+    default: break;
-+    }
++  if (Embedded && (IROp->Op == OP_LOADMEMX87SVEOPTPREDICATE || IROp->Op == OP_VBROADCASTFROMMEM)) {
++    return false;
 +  }
 +
    IREmit->Remove(CodeNode);
    return true;
  }
-@@ -748,8 +767,8 @@ void DeadFlagCalculationEliminination::Run(IREmitter* IREmit) {
+@@ -748,8 +757,8 @@ void DeadFlagCalculationEliminination::Run(IREmitter* IREmit) {
    }
  }
  

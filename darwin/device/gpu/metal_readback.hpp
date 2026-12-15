@@ -93,15 +93,15 @@ public:
         std::uint32_t generation,
         ReadbackSource source = ReadbackSource::guest) noexcept;
     /* Keep the scanout's whole view, without reading it, for a later
-     * refresh() that counts it as the given source. Returns false, and keeps
-     * nothing, for a scanout this readback cannot convert. */
-    bool remember(
+     * refresh() that counts it as the given source. Keeps nothing for a
+     * scanout this readback cannot convert. */
+    void remember(
         const MetalScanout& scanout,
         ReadbackTarget target,
         ReadbackSource source = ReadbackSource::guest) noexcept;
     /* Read back the whole view of the remembered scanout, if any, and
      * release it. The request is not a guest frame. */
-    [[nodiscard]] bool refresh(std::uint32_t generation) noexcept;
+    void refresh(std::uint32_t generation) noexcept;
     void forget() noexcept;
     /* Copy the damaged rectangle of the display's CPU image of the whole
      * guest mode, BGRA with rowBytes per row, into a host texture of that

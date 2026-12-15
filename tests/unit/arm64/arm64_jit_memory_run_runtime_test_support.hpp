@@ -102,7 +102,8 @@ inline void remapped_page_uses_new_backing(const ScalarBase &scalar) {
   replacement.put64(0, new_first);
   replacement.put64(8, new_second);
   engine::JitMapping mapping{generation, base, original, 2};
-  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor executor{
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -122,7 +123,8 @@ inline void remapped_page_uses_new_backing(const ScalarBase &scalar) {
   engine::require(run.event == ::uml::cpu::EngineEvent::system_call);
   engine::require(run.executed == 3);
   engine::require(cpu.registers[first] == new_first &&
-                  cpu.registers[second] == new_second);
+                  cpu.registers[second] == new_second,
+                  "remap did not refresh both scalar load results");
 }
 
 enum class ReservationTarget : unsigned {
@@ -133,7 +135,8 @@ enum class ReservationTarget : unsigned {
 
 inline void tracked_store_reservation_case(const ScalarBase &scalar,
                                            unsigned size_shift,
-                                           ReservationTarget target) {
+                                           ReservationTarget target,
+                                           bool warm_writer) {
   const auto case_index =
       size_shift * 3U + static_cast<unsigned>(target);
   const auto generation = scalar.tracked_generation + case_index;
@@ -171,8 +174,9 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
   backing.put64(page_size + nonoverlap_offset, 0);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor first{::uml::emulator::tests::legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor second{::uml::emulator::tests::legacy_jit_backend()};
+  const uml::cpu::EngineConfiguration configuration{};
+  uml::cpu::arm64::JitExecutor first{configuration};
+  uml::cpu::arm64::JitExecutor second{configuration};
   uml::memory::StaticGuestMemory shared_memory;
   arm64::CpuState first_cpu{};
   arm64::CpuState second_cpu{};
@@ -183,6 +187,14 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
   set_base(second_cpu, scalar, base + page_size);
   second_cpu.registers[first_transfer] = first_value;
   second_cpu.registers[second_transfer] = second_value;
+
+  /* Fill the write TLB before the reservation, then repeat the same stores. */
+  if (warm_writer) {
+    const auto warm = run_once(second, shared_memory, generation, second_cpu);
+    engine::require(warm.event == ::uml::cpu::EngineEvent::system_call &&
+                    warm.executed == 3);
+    second_cpu.pc = base + 8U;
+  }
 
   engine::require(first.begin_execution(generation, first_cpu.pc));
   std::size_t executed = 0;
@@ -213,7 +225,8 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
                   ::uml::cpu::EngineEvent::continued);
   engine::require(executed == 1);
   const bool overlaps = target != ReservationTarget::nonoverlap;
-  engine::require(first_cpu.registers[6] == (overlaps ? 1U : 0U));
+  engine::require(first_cpu.registers[6] == (overlaps ? 1U : 0U),
+                  "tracked scalar run published the wrong ranges");
   engine::require(first_cpu.exclusive_size == 0);
   if (!overlaps)
     engine::require(
@@ -223,11 +236,16 @@ inline void tracked_store_reservation_case(const ScalarBase &scalar,
 }
 
 inline void tracked_store_runs_track_every_range(const ScalarBase &scalar) {
-  for (unsigned size_shift = 0; size_shift < 4U; ++size_shift)
+  for (unsigned size_shift = 0; size_shift < 4U; ++size_shift) {
     for (const auto target : {ReservationTarget::first,
                               ReservationTarget::second,
-                              ReservationTarget::nonoverlap})
-      tracked_store_reservation_case(scalar, size_shift, target);
+                              ReservationTarget::nonoverlap}) {
+      tracked_store_reservation_case(scalar, size_shift, target,
+                                     false);
+      tracked_store_reservation_case(scalar, size_shift, target,
+                                       true);
+    }
+  }
 }
 
 /* Ends a test: every harness case ran on both engines with none skipped,

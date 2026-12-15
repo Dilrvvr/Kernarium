@@ -43,7 +43,9 @@ class LayoutSet(unittest.TestCase):
         self.assertEqual(len(back), 36)
         # 2 small x 2 flash x 3 manual states x 2 concurrent, and the large tier twice (front 1080p, 2160p).
         self.assertEqual(sum(1 for layout in back if layout.tier == "small"), 12)
-        self.assertEqual(sum(1 for layout in back if layout.tier == "large" and not layout.front2160), 12)
+        self.assertEqual(
+            sum(1 for layout in back if layout.tier == "large" and not layout.front2160), 12
+        )
         self.assertEqual(sum(1 for layout in back if layout.front2160), 12)
 
     def test_a_name_says_its_dimensions_and_nothing_else(self):
@@ -57,17 +59,24 @@ class LayoutSet(unittest.TestCase):
             self.assertEqual("raw" in parts, layout.raw, layout.name)
             self.assertEqual("concurrent" in parts, layout.concurrent, layout.name)
             self.assertEqual("front2160" in parts, layout.front2160, layout.name)
-            self.assertTrue(set(parts) <= {"bf", "small", "large", "flash", "manual", "raw", "concurrent",
-                                           "front2160"}, layout.name)
+            self.assertTrue(
+                set(parts)
+                <= {"bf", "small", "large", "flash", "manual", "raw", "concurrent", "front2160"},
+                layout.name,
+            )
 
     def test_no_layout_has_an_impossible_combination(self):
         for layout in generator.all_layouts():
             if layout.raw:
                 self.assertTrue(layout.manual, f"{layout.name}: RAW without manual control")
             if layout.front2160:
-                self.assertEqual(layout.tier, "large", f"{layout.name}: front 2160p in the small tier")
+                self.assertEqual(
+                    layout.tier, "large", f"{layout.name}: front 2160p in the small tier"
+                )
             if not layout.has_back:
-                self.assertFalse(layout.flash or layout.raw or layout.concurrent or layout.front2160, layout.name)
+                self.assertFalse(
+                    layout.flash or layout.raw or layout.concurrent or layout.front2160, layout.name
+                )
 
     def test_names_are_safe_in_a_command_line_and_an_init_trigger(self):
         for layout in generator.all_layouts():
@@ -80,20 +89,41 @@ class Features(unittest.TestCase):
     def test_features_follow_the_dimensions(self):
         layouts = generator.by_name()
         self.assertEqual(layouts["none"].features, ())
-        self.assertEqual(layouts["front"].features,
-                         ("android.hardware.camera.any", "android.hardware.camera.front"))
-        self.assertEqual(layouts["front-manual"].features,
-                         ("android.hardware.camera.any", "android.hardware.camera.front",
-                          "android.hardware.camera.capability.manual_sensor"))
+        self.assertEqual(
+            layouts["front"].features,
+            ("android.hardware.camera.any", "android.hardware.camera.front"),
+        )
+        self.assertEqual(
+            layouts["front-manual"].features,
+            (
+                "android.hardware.camera.any",
+                "android.hardware.camera.front",
+                "android.hardware.camera.capability.manual_sensor",
+            ),
+        )
         full = layouts["bf-large-flash-manual-raw-concurrent-front2160"].features
-        self.assertEqual(full, (
-            "android.hardware.camera.any", "android.hardware.camera", "android.hardware.camera.front",
-            "android.hardware.camera.autofocus", "android.hardware.camera.flash",
-            "android.hardware.camera.capability.manual_sensor", "android.hardware.camera.capability.raw",
-            "android.hardware.camera.concurrent"))
-        self.assertEqual(layouts["bf-small"].features, (
-            "android.hardware.camera.any", "android.hardware.camera", "android.hardware.camera.front",
-            "android.hardware.camera.autofocus"))
+        self.assertEqual(
+            full,
+            (
+                "android.hardware.camera.any",
+                "android.hardware.camera",
+                "android.hardware.camera.front",
+                "android.hardware.camera.autofocus",
+                "android.hardware.camera.flash",
+                "android.hardware.camera.capability.manual_sensor",
+                "android.hardware.camera.capability.raw",
+                "android.hardware.camera.concurrent",
+            ),
+        )
+        self.assertEqual(
+            layouts["bf-small"].features,
+            (
+                "android.hardware.camera.any",
+                "android.hardware.camera",
+                "android.hardware.camera.front",
+                "android.hardware.camera.autofocus",
+            ),
+        )
 
     def test_no_layout_declares_a_level_the_hal_does_not_have(self):
         for layout in generator.all_layouts():
@@ -116,21 +146,27 @@ class Fallback(unittest.TestCase):
             self.assertEqual(chain[0], layout.name)
             self.assertEqual(chain[-1], "none")
             self.assertTrue(set(chain) <= names, layout.name)
-            self.assertEqual(len(chain), len(set(chain)), f"{layout.name}: a layout twice in its chain")
+            self.assertEqual(
+                len(chain), len(set(chain)), f"{layout.name}: a layout twice in its chain"
+            )
 
     def test_the_largest_layout_falls_back_one_dimension_at_a_time_in_the_set_order(self):
         # concurrent, then RAW, then the front camera's 2160p, then the flash, then the tier,
         # then manual control, then "front", then "none".
-        self.assertEqual(generator.fallback_chain("bf-large-flash-manual-raw-concurrent-front2160"), [
-            "bf-large-flash-manual-raw-concurrent-front2160",
-            "bf-large-flash-manual-raw-front2160",
-            "bf-large-flash-manual-front2160",
-            "bf-large-flash-manual",
-            "bf-large-manual",
-            "bf-small-manual",
-            "bf-small",
-            "front",
-            "none"])
+        self.assertEqual(
+            generator.fallback_chain("bf-large-flash-manual-raw-concurrent-front2160"),
+            [
+                "bf-large-flash-manual-raw-concurrent-front2160",
+                "bf-large-flash-manual-raw-front2160",
+                "bf-large-flash-manual-front2160",
+                "bf-large-flash-manual",
+                "bf-large-manual",
+                "bf-small-manual",
+                "bf-small",
+                "front",
+                "none",
+            ],
+        )
 
     def test_each_step_drops_exactly_one_dimension(self):
         layouts = generator.by_name()
@@ -139,9 +175,22 @@ class Fallback(unittest.TestCase):
             for earlier, later in zip(chain, chain[1:]):
                 if later.name in ("front", "none") or earlier.name in ("front", "front-manual"):
                     continue
-                before = (earlier.tier, earlier.flash, earlier.manual, earlier.raw, earlier.concurrent,
-                          earlier.front2160)
-                after = (later.tier, later.flash, later.manual, later.raw, later.concurrent, later.front2160)
+                before = (
+                    earlier.tier,
+                    earlier.flash,
+                    earlier.manual,
+                    earlier.raw,
+                    earlier.concurrent,
+                    earlier.front2160,
+                )
+                after = (
+                    later.tier,
+                    later.flash,
+                    later.manual,
+                    later.raw,
+                    later.concurrent,
+                    later.front2160,
+                )
                 changed = [index for index in range(6) if before[index] != after[index]]
                 # Dropping manual control drops RAW with it, and leaving the large tier drops front 2160p.
                 self.assertLessEqual(len(changed), 2, (earlier.name, later.name))
@@ -152,7 +201,9 @@ class Fallback(unittest.TestCase):
             earlier = set(layout.features)
             for name in generator.fallback_chain(layout.name)[1:]:
                 later = set(layouts[name].features)
-                self.assertTrue(later <= earlier, f"{layout.name} -> {name} gains {sorted(later - earlier)}")
+                self.assertTrue(
+                    later <= earlier, f"{layout.name} -> {name} gains {sorted(later - earlier)}"
+                )
                 earlier = later
 
     def test_resolve_takes_the_first_layout_the_image_has(self):
@@ -166,7 +217,9 @@ class Fallback(unittest.TestCase):
         self.assertEqual(generator.resolve(wanted, set()), "none")
 
     def test_front_only_layouts_never_fall_back_to_a_back_camera(self):
-        self.assertEqual(generator.fallback_chain("front-manual"), ["front-manual", "front", "none"])
+        self.assertEqual(
+            generator.fallback_chain("front-manual"), ["front-manual", "front", "none"]
+        )
         self.assertEqual(generator.fallback_chain("front"), ["front", "none"])
         self.assertEqual(generator.fallback_chain("none"), ["none"])
 
@@ -193,11 +246,20 @@ class MediaProfiles(unittest.TestCase):
         result = {}
         for profiles in root.findall("CamcorderProfiles"):
             result[int(profiles.get("cameraId"))] = {
-                profile.get("quality"): (int(profile.find("Video").get("width")),
-                                         int(profile.find("Video").get("height")))
-                for profile in profiles.findall("EncoderProfile")}
-        cap = next(element for element in root.findall("VideoEncoderCap") if element.get("name") == "h264")
-        return result, (int(cap.get("maxFrameWidth")), int(cap.get("maxFrameHeight")), int(cap.get("maxBitRate")))
+                profile.get("quality"): (
+                    int(profile.find("Video").get("width")),
+                    int(profile.find("Video").get("height")),
+                )
+                for profile in profiles.findall("EncoderProfile")
+            }
+        cap = next(
+            element for element in root.findall("VideoEncoderCap") if element.get("name") == "h264"
+        )
+        return result, (
+            int(cap.get("maxFrameWidth")),
+            int(cap.get("maxFrameHeight")),
+            int(cap.get("maxBitRate")),
+        )
 
     def test_the_caps_cover_the_largest_profile_of_the_variant(self):
         for variant in generator.media_variants():
@@ -224,8 +286,11 @@ class MediaProfiles(unittest.TestCase):
         # The HAL adds a JPEG at the camera's recording size (the largest profile CTS reads), cut from the video mode
         # of that size: that is only the host's largest mode when the media profiles stop where the tier's video does.
         text = (REPOSITORY / "darwin/device/camera/camera_tiers.hpp").read_text()
-        limits = re.search(r"tier == CameraTier::small \? CameraTierLimits \{(\d+), (\d+),[^}]*\}\s*:\s*"
-                           r"CameraTierLimits \{(\d+), (\d+),", text)
+        limits = re.search(
+            r"tier == CameraTier::small \? CameraTierLimits \{(\d+), (\d+),[^}]*\}\s*:\s*"
+            r"CameraTierLimits \{(\d+), (\d+),",
+            text,
+        )
         self.assertIsNotNone(limits)
         small, large = (int(limits[1]), int(limits[2])), (int(limits[3]), int(limits[4]))
         self.assertEqual((small, large), ((1920, 1080), (3840, 2160)))
@@ -261,7 +326,9 @@ class MediaProfiles(unittest.TestCase):
 class Files(unittest.TestCase):
     def test_every_generated_file_is_checked_in_exactly_as_rendered(self):
         files = generator.render()
-        present = {str(path.relative_to(GENERATED)) for path in GENERATED.rglob("*") if path.is_file()}
+        present = {
+            str(path.relative_to(GENERATED)) for path in GENERATED.rglob("*") if path.is_file()
+        }
         self.assertEqual(present, set(files))
         for name, data in files.items():
             self.assertEqual((GENERATED / name).read_bytes(), data, name)
@@ -269,14 +336,20 @@ class Files(unittest.TestCase):
     def test_every_file_parses_and_carries_the_licence_line(self):
         for name, data in generator.render().items():
             text = data.decode()
-            self.assertIn("SPDX-License-Identifier: Apache-2.0", text.splitlines()[0] + text.splitlines()[1], name)
+            self.assertIn(
+                "SPDX-License-Identifier: Apache-2.0",
+                text.splitlines()[0] + text.splitlines()[1],
+                name,
+            )
             if name.endswith(".xml"):
                 ElementTree.fromstring(data)
         for layout in generator.all_layouts():
             if layout.features:
                 root = ElementTree.fromstring(generator.permissions_file(layout))
-                self.assertEqual([element.get("name") for element in root.findall("feature")],
-                                 list(layout.features))
+                self.assertEqual(
+                    [element.get("name") for element in root.findall("feature")],
+                    list(layout.features),
+                )
 
     def test_the_makefile_installs_each_file_once_to_the_place_the_framework_reads(self):
         text = generator.makefile().decode()
@@ -288,17 +361,28 @@ class Files(unittest.TestCase):
         self.assertEqual(installed, set(files) - {generator.TABLE, generator.MAKEFILE})
         for layout in generator.all_layouts():
             if layout.features:
-                self.assertIn(f"$(TARGET_COPY_OUT_VENDOR)/etc/permissions/sku_{layout.name}/kernarium_camera.xml",
-                              destinations)
+                self.assertIn(
+                    f"$(TARGET_COPY_OUT_VENDOR)/etc/permissions/sku_{layout.name}/kernarium_camera.xml",
+                    destinations,
+                )
         for variant in generator.media_variants():
-            self.assertIn(f"$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles{variant}.xml", destinations)
+            self.assertIn(
+                f"$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles{variant}.xml", destinations
+            )
         self.assertIn(f"$(TARGET_COPY_OUT_VENDOR)/etc/init/{generator.INIT_FILE}", destinations)
-        self.assertIn(f"$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/{generator.PROVIDER_INIT_FILE}", destinations)
+        self.assertIn(
+            f"$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/{generator.PROVIDER_INIT_FILE}", destinations
+        )
         # No camera file lands outside the vendor partition but the provider's init file, which init reads
         # without the vendor_init context, and no vintf manifest is named after a layout.
         for destination in destinations:
-            if destination != f"$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/{generator.PROVIDER_INIT_FILE}":
-                self.assertTrue(destination.startswith("$(TARGET_COPY_OUT_VENDOR)/etc/"), destination)
+            if (
+                destination
+                != f"$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/{generator.PROVIDER_INIT_FILE}"
+            ):
+                self.assertTrue(
+                    destination.startswith("$(TARGET_COPY_OUT_VENDOR)/etc/"), destination
+                )
             self.assertNotIn("vintf", destination)
 
     def test_the_installed_paths_name_the_partitions_of_the_archive(self):
@@ -309,15 +393,23 @@ class Files(unittest.TestCase):
 
     def test_the_init_file_selects_the_variant_of_each_layout_that_has_one(self):
         text = generator.init_file().decode()
-        triggers = re.findall(r"^on property:(\S+)=(\S+)\n    setprop (\S+) (\S+)$", text, re.MULTILINE)
-        expected = {layout.name: layout.media_variant for layout in generator.all_layouts() if layout.media_variant}
+        triggers = re.findall(
+            r"^on property:(\S+)=(\S+)\n    setprop (\S+) (\S+)$", text, re.MULTILINE
+        )
+        expected = {
+            layout.name: layout.media_variant
+            for layout in generator.all_layouts()
+            if layout.media_variant
+        }
         self.assertEqual({name: variant for _, name, _, variant in triggers}, expected)
         for prop, _, target, _ in triggers:
             self.assertEqual(prop, generator.SKU_PROPERTY)
             self.assertEqual(target, generator.MEDIA_PROPERTY)
         self.assertEqual(len(triggers), len(expected))
 
-    def test_the_provider_init_file_starts_the_provider_with_cameraserver_in_the_layouts_that_have_cameras_and_no_other(self):
+    def test_the_provider_init_file_starts_the_provider_with_cameraserver_in_the_layouts_that_have_cameras_and_no_other(
+        self,
+    ):
         # cameraserver lists only a provider that has registered, and nothing but init starts the lazy AIDL
         # provider: the first time, and when cameraserver starts again after the provider has exited. So the
         # action is on cameraserver's state (and the layout's SKU), never on the SKU alone.
@@ -327,8 +419,11 @@ class Files(unittest.TestCase):
             match = re.match(r"on (.+)\n((?:    .+\n)*)", action)
             if match is not None:
                 actions[match[1]] = [line.strip() for line in match[2].splitlines()]
-        wanted = {generator.provider_trigger(layout.name): [f"restart {generator.PROVIDER_SERVICE}"]
-                  for layout in generator.all_layouts() if layout.has_front}
+        wanted = {
+            generator.provider_trigger(layout.name): [f"restart {generator.PROVIDER_SERVICE}"]
+            for layout in generator.all_layouts()
+            if layout.has_front
+        }
         self.assertEqual(actions, wanted)
         self.assertNotIn(generator.provider_trigger("none"), actions)
         self.assertEqual(text.count(f"restart {generator.PROVIDER_SERVICE}"), len(wanted))
@@ -339,29 +434,43 @@ class Files(unittest.TestCase):
         self.assertNotIn("start ", profile)
         self.assertNotIn(generator.SERVER_PROPERTY, profile)
 
-    def test_the_vendor_file_triggers_on_the_sku_alone_and_the_provider_file_on_cameraserver_s_status(self):
+    def test_the_vendor_file_triggers_on_the_sku_alone_and_the_provider_file_on_cameraserver_s_status(
+        self,
+    ):
         # init reads a vendor script in the vendor_init context, which may read ro.boot.* but not
         # init.svc.cameraserver (the verifier checks both against the image's policy).
         triggers = re.findall(r"^on property:(\S+?)=", generator.init_file().decode(), re.MULTILINE)
         self.assertTrue(triggers)
         self.assertEqual({trigger for trigger in triggers}, {generator.SKU_PROPERTY})
         self.assertTrue(generator.SKU_PROPERTY.startswith("ro.boot."))
-        provider = re.findall(r"^on property:(\S+?)=running", generator.provider_init_file().decode(), re.MULTILINE)
+        provider = re.findall(
+            r"^on property:(\S+?)=running", generator.provider_init_file().decode(), re.MULTILINE
+        )
         self.assertEqual(set(provider), {generator.SERVER_PROPERTY})
 
     def test_the_provider_trigger_is_cameraserver_running_and_the_layout(self):
-        self.assertEqual(generator.provider_trigger("phone"),
-                         "property:init.svc.cameraserver=running && property:ro.boot.product.vendor.sku=phone")
+        self.assertEqual(
+            generator.provider_trigger("phone"),
+            "property:init.svc.cameraserver=running && property:ro.boot.product.vendor.sku=phone",
+        )
 
     def test_the_provider_service_is_the_one_of_the_stock_lazy_rc(self):
         self.assertEqual(generator.PROVIDER_SERVICE, "vendor.camera-provider-2-7-google")
 
     def test_the_table_lists_every_layout_with_its_fallback(self):
-        rows = [line.split("\t") for line in generator.table().decode().splitlines() if not line.startswith("#")]
-        self.assertEqual([row[0] for row in rows], [layout.name for layout in generator.all_layouts()])
+        rows = [
+            line.split("\t")
+            for line in generator.table().decode().splitlines()
+            if not line.startswith("#")
+        ]
+        self.assertEqual(
+            [row[0] for row in rows], [layout.name for layout in generator.all_layouts()]
+        )
         for row in rows:
             self.assertEqual(len(row), 10)
-            self.assertEqual([] if row[9] == "-" else row[9].split(","), generator.fallback_chain(row[0])[1:])
+            self.assertEqual(
+                [] if row[9] == "-" else row[9].split(","), generator.fallback_chain(row[0])[1:]
+            )
 
 
 if __name__ == "__main__":

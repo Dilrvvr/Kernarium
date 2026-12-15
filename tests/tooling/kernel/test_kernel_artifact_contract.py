@@ -50,9 +50,7 @@ def manifest(
     return {
         "schema_version": module.SCHEMA_VERSION,
         "release_id": release_id,
-        "directory_name": (
-            f"{family}-{kernel_slice}-{page_size // 1024}k-{release_id}"
-        ),
+        "directory_name": (f"{family}-{kernel_slice}-{page_size // 1024}k-{release_id}"),
         "family": family,
         "slice": kernel_slice,
         "published_at_utc": "2026-01-01T00:00:00Z",
@@ -107,8 +105,7 @@ def require_rejected(
         )
     else:
         raise AssertionError(
-            "invalid kernel artifact identity was accepted: "
-            f"{family}, {kernel_slice}, {page_size}"
+            f"invalid kernel artifact identity was accepted: {family}, {kernel_slice}, {page_size}"
         )
 
 
@@ -119,9 +116,7 @@ def schema_identities(path: Path) -> set[tuple[str, str, int]]:
     identities: set[tuple[str, str, int]] = set()
     for branch in schema["oneOf"]:
         properties = branch["properties"]
-        identities.add(
-            (properties["family"]["const"], properties["slice"]["const"], page_size)
-        )
+        identities.add((properties["family"]["const"], properties["slice"]["const"], page_size))
     return identities
 
 
@@ -133,9 +128,7 @@ def config_values(kernel_slice: str) -> dict[str, str]:
         "CONFIG_MODULES": "n",
         "CONFIG_PAGE_SHIFT": "12",
         "CONFIG_PAGE_SIZE_4KB": "y",
-        "CONFIG_UML_X86_64_USERSPACE_ONLY": (
-            "y" if kernel_slice == "x86_64" else "n"
-        ),
+        "CONFIG_UML_X86_64_USERSPACE_ONLY": ("y" if kernel_slice == "x86_64" else "n"),
         "CONFIG_BPF": "y",
         "CONFIG_BPF_SYSCALL": "y",
         "CONFIG_CGROUP_BPF": "y",
@@ -164,15 +157,32 @@ def write_elf(path: Path, sections: list[tuple[str, int, int]]) -> None:
         headers.append(
             struct.pack(
                 "<IIQQQQIIQQ",
-                name, kind, flags, 0, data_offset + len(payload), 16, 0, 0, 1, 0,
+                name,
+                kind,
+                flags,
+                0,
+                data_offset + len(payload),
+                16,
+                0,
+                0,
+                1,
+                0,
             )
         )
         payload += b"\xa5" * 16
     headers.append(
         struct.pack(
             "<IIQQQQIIQQ",
-            names_name, SHT_STRTAB, 0, 0, data_offset + len(payload),
-            len(names), 0, 0, 1, 0,
+            names_name,
+            SHT_STRTAB,
+            0,
+            0,
+            data_offset + len(payload),
+            len(names),
+            0,
+            0,
+            1,
+            0,
         )
     )
     payload += names
@@ -214,7 +224,7 @@ SHT_SYMTAB = 2
 PROGRAM_HEADERS = (64, 120, 176)
 
 
-def kernel_elf(imports: list[str]) -> bytearray:
+def kernel_elf(imports: list[str], *, with_btf: bool = False) -> bytearray:
     """Return an AArch64 ET_DYN kernel image that imports these names.
 
     Its loads align to the 16 KiB Darwin host page.
@@ -223,21 +233,38 @@ def kernel_elf(imports: list[str]) -> bytearray:
     """
     names = bytearray(b"\0")
     symbols = bytearray(24)
-    for name, section in [("darwin_uml_defined_here", 1)] + [
-        (name, 0) for name in imports
-    ]:
+    for name, section in [("darwin_uml_defined_here", 1)] + [(name, 0) for name in imports]:
         symbols += struct.pack("<IBBHQQ", len(names), 0x10, 0, section, 0, 0)
         names += name.encode("ascii") + b"\0"
     section_names = b"\0.symtab\0.strtab\0.shstrtab\0"
+    btf_name = len(section_names)
+    if with_btf:
+        section_names += b".BTF\0"
     symtab = 64 + 56 * len(PROGRAM_HEADERS)
     strtab = symtab + len(symbols)
     shstrtab = strtab + len(names)
     section_table = shstrtab + len(section_names)
-    image = bytearray(section_table + 64 * 4)
+    section_count = 5 if with_btf else 4
+    btf_offset = section_table + 64 * section_count
+    image = bytearray(btf_offset + int(with_btf))
     image[:7] = b"\x7fELF\x02\x01\x01"
     struct.pack_into(
-        "<HHIQQQIHHHHHH", image, 16,
-        3, 183, 1, 0, 64, section_table, 0, 64, 56, len(PROGRAM_HEADERS), 64, 4, 3,
+        "<HHIQQQIHHHHHH",
+        image,
+        16,
+        3,
+        183,
+        1,
+        0,
+        64,
+        section_table,
+        0,
+        64,
+        56,
+        len(PROGRAM_HEADERS),
+        64,
+        section_count,
+        3,
     )
     for offset, (kind, flags, address, size, alignment) in zip(
         PROGRAM_HEADERS,
@@ -248,8 +275,17 @@ def kernel_elf(imports: list[str]) -> bytearray:
         ),
     ):
         struct.pack_into(
-            "<IIQQQQQQ", image, offset,
-            kind, flags, 0, address, address, size, size, alignment,
+            "<IIQQQQQQ",
+            image,
+            offset,
+            kind,
+            flags,
+            0,
+            address,
+            address,
+            size,
+            size,
+            alignment,
         )
     image[symtab:section_table] = symbols + names + section_names
     for index, (name, kind, offset, size, link, entry_size) in enumerate(
@@ -261,8 +297,35 @@ def kernel_elf(imports: list[str]) -> bytearray:
         )
     ):
         struct.pack_into(
-            "<IIQQQQIIQQ", image, section_table + 64 * index,
-            name, kind, 0, 0, offset, size, link, 0, 1, entry_size,
+            "<IIQQQQIIQQ",
+            image,
+            section_table + 64 * index,
+            name,
+            kind,
+            0,
+            0,
+            offset,
+            size,
+            link,
+            0,
+            1,
+            entry_size,
+        )
+    if with_btf:
+        struct.pack_into(
+            "<IIQQQQIIQQ",
+            image,
+            section_table + 64 * 4,
+            btf_name,
+            1,
+            2,
+            0,
+            btf_offset,
+            1,
+            0,
+            0,
+            1,
+            0,
         )
     return image
 
@@ -370,8 +433,7 @@ def verify_kernel_elf_contract(module: ModuleType, root: Path) -> None:
         ("<Q", load + 40, 1, "ELF program header 0 has file size above memory size"),
         ("<Q", data + 8, 0x40000, "ELF segment 1 is outside the file"),
         ("<I", stack + 4, PF_R | PF_W | PF_X, "kernel GNU stack is executable"),
-        ("<I", data + 4, PF_R | PF_W | PF_X,
-         "ELF load segment 1 is writable and executable"),
+        ("<I", data + 4, PF_R | PF_W | PF_X, "ELF load segment 1 is writable and executable"),
         ("<Q", load + 48, 0x800, "ELF load segment 0 has invalid alignment 0x800"),
         ("<Q", load + 48, 0x6000, "ELF load segment 0 has invalid alignment 0x6000"),
         ("<Q", data + 16, 0x10010, "ELF load segment 1 violates alignment congruence"),
@@ -389,8 +451,7 @@ def verify_kernel_elf_contract(module: ModuleType, root: Path) -> None:
         (mutated("<I", symbols + 4, 1), "ELF contains no symbol table"),
         (mutated("<Q", symbols + 56, 16), "ELF symbol table 1 is malformed"),
         (mutated("<Q", symbols + 32, 25), "ELF symbol table 1 is malformed"),
-        (mutated("<I", symbols + 40, 9),
-         "ELF symbol table 1 has an invalid string table"),
+        (mutated("<I", symbols + 40, 9), "ELF symbol table 1 has an invalid string table"),
         (unterminated, "ELF symbol name is unterminated"),
     ):
         check(image, diagnostic)
@@ -460,9 +521,7 @@ def verify_kernel_elf_contract(module: ModuleType, root: Path) -> None:
         write_bridge_policy(abi, [*policy, row])
         check(kernel_elf(active), "ABI import policy is malformed at line 4")
     for availability in ("arm64-only", "x86_64-only"):
-        write_bridge_policy(
-            abi, [*policy, f"darwin_uml_undeclared\t{availability}\tfixture"]
-        )
+        write_bridge_policy(abi, [*policy, f"darwin_uml_undeclared\t{availability}\tfixture"])
         check(kernel_elf(active), "ABI import policy names undeclared bridge symbols")
     (abi / "import-policy.tsv").write_text(
         "symbol\tavailability\n" + "\n".join(policy) + "\n", encoding="utf-8"
@@ -514,9 +573,7 @@ def require_config_rejected(
             f"invalid kernel config was rejected for the wrong reason: {error}",
         )
     else:
-        raise AssertionError(
-            f"invalid {kernel_slice} kernel config accepted {symbol}={observed}"
-        )
+        raise AssertionError(f"invalid {kernel_slice} kernel config accepted {symbol}={observed}")
 
 
 def verify_config_policy_contract(module: ModuleType, root: Path) -> None:
@@ -571,9 +628,7 @@ def verify_bundle_page_size_contract(module: ModuleType, root: Path) -> None:
         value = manifest(module, "mainline-6.18", kernel_slice, 16384)
         bundle = root / value["directory_name"]
         bundle.mkdir()
-        (bundle / "kernel-artifact.json").write_text(
-            json.dumps(value), encoding="utf-8"
-        )
+        (bundle / "kernel-artifact.json").write_text(json.dumps(value), encoding="utf-8")
         try:
             module.verify_artifact(bundle, root, root / "kernel.env", root / "abi.env")
         except SystemExit as error:
@@ -616,8 +671,7 @@ def verify_descriptor_contract(module: ModuleType, root: Path) -> None:
     value = manifest(module, "mainline-6.18", "arm64", 4096)
     abi = root / "descriptor-abi.env"
     abi.write_text(
-        "DARWIN_UML_ABI_VERSION=1\n"
-        "DARWIN_UML_ABI_FINGERPRINT='0x0000000000000001'\n",
+        "DARWIN_UML_ABI_VERSION=1\nDARWIN_UML_ABI_FINGERPRINT='0x0000000000000001'\n",
         encoding="utf-8",
     )
     descriptor = root / "accepted.env"
@@ -672,9 +726,16 @@ def verify_descriptor_contract(module: ModuleType, root: Path) -> None:
     def run(*arguments: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [
-                sys.executable, "-B", str(verifier),
-                "--artifact", str(bundle), "--common-root", str(root),
-                "--abi-metadata", str(abi), *arguments,
+                sys.executable,
+                "-B",
+                str(verifier),
+                "--artifact",
+                str(bundle),
+                "--common-root",
+                str(root),
+                "--abi-metadata",
+                str(abi),
+                *arguments,
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -682,16 +743,22 @@ def verify_descriptor_contract(module: ModuleType, root: Path) -> None:
         )
 
     compatible = (
-        "--compatible", "--expected-family", "mainline-6.18",
-        "--expected-slice", "arm64", "--expected-release-series", "6.18",
-        "--descriptor", str(descriptor),
+        "--compatible",
+        "--expected-family",
+        "mainline-6.18",
+        "--expected-slice",
+        "arm64",
+        "--expected-release-series",
+        "6.18",
+        "--descriptor",
+        str(descriptor),
     )
     write_descriptor(descriptor, {**matching, "FINAL_TREE": "3" * 40})
     drifted = run(*compatible)
     require(
         drifted.returncode != 0
-        and f"{DESCRIPTOR_PREFIX}FINAL_TREE={'3' * 40}, but the bundle manifest has "
-        f"{'2' * 40}" in drifted.stderr,
+        and f"{DESCRIPTOR_PREFIX}FINAL_TREE={'3' * 40}, but the bundle manifest has {'2' * 40}"
+        in drifted.stderr,
         f"a drifted descriptor did not fail the verifier: {drifted}",
     )
     # With a matching descriptor the check passes, and the bundle, which holds
@@ -757,9 +824,7 @@ def main() -> int:
         ("mainline-6.18", "x86_64"),
         ("android-6.18", "arm64"),
     ):
-        require_rejected(
-            module, family, kernel_slice, 16384, "kernel page size is unsupported"
-        )
+        require_rejected(module, family, kernel_slice, 16384, "kernel page size is unsupported")
 
     with tempfile.TemporaryDirectory(prefix="uml-kernel-config-contract-") as raw:
         root = Path(raw)

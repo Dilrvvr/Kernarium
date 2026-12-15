@@ -122,6 +122,66 @@ std::byte *StaticGuestMemory::atomic_pointer(
 	return translate(address, access);
 }
 
+#if DARWIN_UML_X86_64_GUEST
+bool StaticGuestMemory::write_image(std::span<const GuestWriteFragment> fragments)
+{
+	struct Page {
+		std::uint64_t address{};
+		std::byte *bytes{};
+	};
+	std::array<Page, 2> pages{};
+	std::size_t count{};
+	const auto resolve = [&](std::uint64_t address) -> std::byte * {
+		const auto offset = address & (page_size - 1);
+		const auto base = address - offset;
+		for (std::size_t i = 0; i < count; ++i)
+			if (pages[i].address == base)
+				return pages[i].bytes + offset;
+		if (count == pages.size()) {
+			record_fault(address, MemoryAccess::write);
+			return nullptr;
+		}
+		/* Report where the image first reaches this page, even if its
+		 * first field starts later than the page boundary. */
+		const auto first = count == 0 ? address : base;
+		auto *pointer = translate(first, MemoryAccess::write);
+		if (pointer == nullptr)
+			return nullptr;
+		auto *bytes = pointer - (first - base);
+		pages[count++] = {base, bytes};
+		return bytes + offset;
+	};
+	const auto visit = [&](auto apply) {
+		for (const auto &field : fragments) {
+			for (std::size_t done = 0; done < field.bytes.size();) {
+				const auto address = field.address + done;
+				const auto size = std::min<std::size_t>(
+					field.bytes.size() - done,
+					page_size - (address & (page_size - 1)));
+				auto *target = resolve(address);
+				if (target == nullptr)
+					return false;
+				apply(target, field.bytes.subspan(done, size), field.merge_bits);
+				done += size;
+			}
+		}
+		return true;
+	};
+	// Resolve every destination before copying. The mapping stays alive
+	// for the execution context, as for the two-page write() above.
+	if (!visit([](std::byte *, std::span<const std::byte>, bool) {}))
+		return false;
+	return visit([](std::byte *target, std::span<const std::byte> bytes, bool merge) {
+		if (merge) {
+			for (std::size_t i = 0; i < bytes.size(); ++i)
+				target[i] |= bytes[i];
+		} else {
+			std::memcpy(target, bytes.data(), bytes.size());
+		}
+	});
+}
+#endif
+
 bool StaticGuestMemory::is_executable(std::uint64_t address) noexcept
 {
 	/* This no-fault probe also primes the physical code-page handle used by
@@ -536,7 +596,7 @@ bool StaticGuestMemory::copy_from_guest(
 			return false;
 		std::memcpy(destination.data() + completed, source, length);
 #if UML_STATIC_GUEST_MEMORY_TESTING
-		if (registering)
+		if (access == ::uml::memory::MemoryAccess::execute)
 			if (const auto observer =
 				    fetch_observer().load(std::memory_order_acquire))
 				observer(current);

@@ -1649,10 +1649,10 @@ index 5b80a3a89c201e670a9ac4bf5df33c9c0266fa82..41d0c399dbb0fca2d0a42c0eb3ab1bcc
  
  	if (err == -EACCES) {
 diff --git a/include/linux/mm.h b/include/linux/mm.h
-index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..a27d472d699f63eb45bf8f5dcb35ecc3f456448b 100644
+index 156d0a178ffaa1fc3f594491bdd71374127f5523..2a3c5ac2d7056a716f3cb99541ac61e7af2bd16c 100644
 --- a/include/linux/mm.h
 +++ b/include/linux/mm.h
-@@ -1631,6 +1631,8 @@ static inline void put_page(struct page *page)
+@@ -1696,6 +1696,8 @@ static inline void put_page(struct page *page)
  #define GUP_PIN_COUNTING_BIAS (1U << 10)
  
  void unpin_user_page(struct page *page);
@@ -1662,10 +1662,10 @@ index 2c0503bbcc1902d1558bedbbdb658c84d10e7f42..a27d472d699f63eb45bf8f5dcb35ecc3
  void unpin_user_pages_dirty_lock(struct page **pages, unsigned long npages,
  				 bool make_dirty);
 diff --git a/mm/gup.c b/mm/gup.c
-index 2264a36bc773f84cb3408cacc8bebc85d20bcba0..1c06cf8ab1b0e41357823fe715c93c24492a52a5 100644
+index 72fc72115f3efa7d74652ee7330ea34334cda96a..b5f3b6d8d243d8cc0c35bb90880b74fba1972715 100644
 --- a/mm/gup.c
 +++ b/mm/gup.c
-@@ -482,6 +482,53 @@ static inline void mm_set_has_pinned_flag(struct mm_struct *mm)
+@@ -492,6 +492,53 @@ static inline void mm_set_has_pinned_flag(struct mm_struct *mm)
  		mm_flags_set(MMF_HAS_PINNED, mm);
  }
  
@@ -1720,7 +1720,7 @@ index 2264a36bc773f84cb3408cacc8bebc85d20bcba0..1c06cf8ab1b0e41357823fe715c93c24
  
  #ifdef CONFIG_HAVE_GUP_FAST
 diff --git a/mm/mmu_gather.c b/mm/mmu_gather.c
-index 5619ee967f3c7d853c6c873d4d164537a6c75f3f..ac7842d2a4fc802e7173055f11939cfb82dec586 100644
+index b01ba6456dae112c78b5ee9919a1f9e4565109ab..8318d9c929ea8a3d253188a445c83faa64483bef 100644
 --- a/mm/mmu_gather.c
 +++ b/mm/mmu_gather.c
 @@ -14,6 +14,10 @@
@@ -1734,7 +1734,7 @@ index 5619ee967f3c7d853c6c873d4d164537a6c75f3f..ac7842d2a4fc802e7173055f11939cfb
  #ifndef CONFIG_MMU_GATHER_NO_GATHER
  
  static bool tlb_next_batch(struct mmu_gather *tlb)
-@@ -513,7 +517,8 @@ void tlb_finish_mmu(struct mmu_gather *tlb)
+@@ -515,7 +519,8 @@ void tlb_finish_mmu(struct mmu_gather *tlb)
  	 * may result in having stale TLB entries for some architectures,
  	 * e.g. aarch64, that could specify flush what level TLB.
  	 */

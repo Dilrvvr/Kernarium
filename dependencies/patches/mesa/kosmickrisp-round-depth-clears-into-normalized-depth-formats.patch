@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 12 Sep 2026 02:35:49 +0900
+Date: Thu, 3 Dec 2026 21:17:40 +0900
 Subject: [PATCH] kosmickrisp: round depth clears into normalized depth formats
 
 Round a render pass clear depth to the attachment's representable value
-before handing it to Metal, and offset it into the middle of that texel's
-interval.
+before handing it to Metal, and offset it into the middle of that
+texel's interval.
 
 Metal converts MTLRenderPassDepthAttachmentDescriptor.clearDepth into a
 Depth16Unorm attachment by truncating rather than rounding, so a clear
@@ -21,15 +21,21 @@ internalFormat_GL_DEPTH_COMPONENT16_type_GL_UNSIGNED_SHORT_pixelSize_1_
 texLevel_4 fills a D16 level with raw 1 and clears it with the same
 value, then reads 0 back. Depth formats Metal stores as floats are
 unaffected and keep their exact value.
+
+Round normalized depth in the upstream begin-rendering depth attachment
+path. Revisit the moved attachment builder with topic 49.
+
+Remove the duplicate depth-clear rounding helper from the conflict
+resolution.
 ---
- src/kosmickrisp/vulkan/kk_cmd_draw.c | 33 +++++++++++++++++++++++++++-
- 1 file changed, 32 insertions(+), 1 deletion(-)
+ src/kosmickrisp/vulkan/kk_cmd_draw.c | 32 +++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 9a850d4d51f045a505bc987850c78ba065bf333b..6f61cd6e72688228ac0a9062e576dba0b798c2a0 100644
+index 32ced0d0d5ee9d2d6368427358f7a9042b573807..42277de196d78dfcb6555835744bb28f5d735c7c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -26,6 +26,8 @@
+@@ -24,6 +24,8 @@
  #include "kosmickrisp/libkk/kk_geometry.h"
  #include "kosmickrisp/libkk/kk_tessellator.h"
  
@@ -38,7 +44,7 @@ index 9a850d4d51f045a505bc987850c78ba065bf333b..6f61cd6e72688228ac0a9062e576dba0
  #include "poly/geometry.h"
  #include "poly/tessellator.h"
  
-@@ -193,6 +195,32 @@ vk_clear_color_value_to_mtl_clear_color(union VkClearColorValue color,
+@@ -210,6 +212,32 @@ vk_clear_color_value_to_mtl_clear_color(union VkClearColorValue color,
     return swizzled_color;
  }
  
@@ -71,15 +77,14 @@ index 9a850d4d51f045a505bc987850c78ba065bf333b..6f61cd6e72688228ac0a9062e576dba0
  static void
  kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
                           struct kk_rendering_state *render,
-@@ -259,7 +287,10 @@ kk_set_depth_stencil_attachments(
-        * action does not clear the attachment. */
-       if (render->depth_att.load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
+@@ -405,7 +433,9 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+           VK_ATTACHMENT_LOAD_OP_CLEAR)
           mtl_render_pass_attachment_descriptor_set_clear_depth(
--            depth_descriptor, render->depth_att.clear_value.depthStencil.depth);
-+            depth_descriptor,
+             attachment_descriptor,
+-            pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth);
 +            kk_mtl_clear_depth(
 +               iview->planes[0].format,
-+               render->depth_att.clear_value.depthStencil.depth));
-    }
++               pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth));
  
-    mtl_render_pass_attachment_descriptor *stencil_descriptor =
+       if (renderpass_resolve)
+          mtl_render_pass_attachment_descriptor_set_depth_resolve_filter(

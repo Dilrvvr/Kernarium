@@ -25,8 +25,6 @@ extern "C" std::uint32_t uml_arm64_memory_transfer(
 	std::size_t count = 0;
 	std::size_t completed = 0;
 	while (completed < size) {
-		if (count == pages.size())
-			return 0;
 		const auto current = address + completed;
 		auto *translated = tlb->translate_tagged(current, direction);
 		if (translated == nullptr)

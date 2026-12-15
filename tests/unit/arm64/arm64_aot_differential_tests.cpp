@@ -73,6 +73,24 @@ using namespace uml::emulator::tests::gadget_runtime;
  * executor without it, so each of them is a check of the host that runs it. */
 bool g_jit_executor = false;
 
+struct Function final {
+	std::uint64_t start, end;
+};
+
+[[nodiscard]] bool includes_pc(const std::vector<Function> &ranges,
+	std::uint64_t pc)
+{
+	const auto after = std::ranges::upper_bound(ranges, pc, {}, &Function::start);
+	return after != ranges.begin() && pc < (after - 1)->end;
+}
+
+[[nodiscard]] bool has_native_i8mm()
+{
+	static const bool supported = ::uml::platform::apple::probed_host_capabilities()
+		.has(::uml::cpu::ArmFeature::i8mm);
+	return supported;
+}
+
 class Executor final {
 public:
 	Executor()
@@ -114,10 +132,28 @@ public:
 		StaticGuestMemory &memory, unsigned long generation,
 		std::size_t &executed)
 	{
+		require(!needs_i8mm_check() || i8mm_checked);
+		require(!i8mm_excluded(cpu.pc));
 		return jit_ ?
 			jit_->run_aot_block(cpu, memory, generation, executed) :
 			gadgets_->run_aot_block(cpu, memory, generation, executed);
 	}
+	void add_i8mm_ranges(std::uint64_t bias, const std::vector<Function> &ranges)
+	{
+		for (const auto &range : ranges)
+			i8mm_ranges_.push_back({bias + range.start, bias + range.end});
+		std::ranges::sort(i8mm_ranges_, {}, &Function::start);
+	}
+	[[nodiscard]] bool needs_i8mm_check() const noexcept
+	{
+		return !i8mm_ranges_.empty();
+	}
+	[[nodiscard]] bool i8mm_excluded(std::uint64_t pc) const noexcept
+	{
+		pc &= 0x00ff'ffff'ffff'ffffULL;
+		return includes_pc(i8mm_ranges_, pc);
+	}
+	bool i8mm_checked{};
 	void set_single_step(bool enabled) noexcept
 	{
 		if (jit_)
@@ -148,6 +184,7 @@ public:
 	}
 
 private:
+	std::vector<Function> i8mm_ranges_;
 	std::unique_ptr<gadgets::GadgetExecutor> gadgets_;
 	std::unique_ptr<arm64::JitExecutor> jit_;
 };
@@ -189,6 +226,13 @@ constexpr std::size_t max_blocks = 1500;
  * engine step and one block: the AOT run needs far more blocks than the
  * reference for the same work. */
 constexpr std::size_t aot_max_blocks = 500000;
+/* The blocks a reference run (rewritten code off) may take: the JIT runs a
+ * loop a lap to a block, so the reference of a long loop takes as many as the
+ * run with rewritten code does. */
+[[nodiscard]] std::size_t reference_blocks() noexcept
+{
+	return g_jit_executor ? aot_max_blocks : max_blocks;
+}
 
 struct SplitMix final {
 	std::uint64_t state;
@@ -211,9 +255,28 @@ struct Segment final {
 struct LibraryImage final {
 	std::vector<std::byte> bytes;
 	std::size_t pages{};
+	std::vector<Function> i8mm_excluded;
+	std::size_t index{};
 };
 
-[[nodiscard]] LibraryImage load_library(const std::string &path)
+[[nodiscard]] std::vector<Function> i8mm_exclusions(std::size_t index)
+{
+	std::ifstream in{AOT_TEST_I8MM_EXCLUDED};
+	require(in.good());
+	std::vector<Function> result;
+	std::size_t library;
+	std::uint64_t start, end;
+	while (in >> std::dec >> library >> std::hex >> start >> end)
+		if (library == index) {
+			require(start < end && (result.empty() || result.back().end < start));
+			result.push_back({start, end});
+		}
+	require(in.eof());
+	return result;
+}
+
+[[nodiscard]] LibraryImage load_library(const std::string &path,
+	std::size_t index)
 {
 	std::ifstream in{path, std::ios::binary};
 	require(in.good());
@@ -254,6 +317,7 @@ struct LibraryImage final {
 		end = std::max(end, s.vaddr + s.memsz);
 	}
 	LibraryImage image;
+	image.index = index;
 	image.pages = (end + page_bytes - 1) / page_bytes;
 	image.bytes.assign(image.pages * page_bytes, std::byte{0});
 	for (const auto &s : segments) {
@@ -269,6 +333,8 @@ struct LibraryImage final {
 			std::memcpy(&image.bytes[page * page_bytes], &file[from], n);
 		}
 	}
+	if (!has_native_i8mm())
+		image.i8mm_excluded = i8mm_exclusions(index);
 	return image;
 }
 
@@ -300,12 +366,8 @@ std::vector<std::uint64_t> g_cross_targets;
 		static_cast<int>((w >> 5) & 31U) : -1;
 }
 
-struct Function final {
-	std::uint64_t start, end;
-};
-
 [[nodiscard]] std::vector<Function> load_functions(
-	const std::string &path, std::size_t library)
+	const std::string &path, const LibraryImage &image)
 {
 	std::ifstream in{path};
 	require(in.good());
@@ -313,11 +375,31 @@ struct Function final {
 	std::size_t index;
 	std::string a, b;
 	while (in >> index >> a >> b)
-		if (index == library)
+		if (index == image.index)
 			out.push_back({std::strtoull(a.c_str(), nullptr, 0),
 				std::strtoull(b.c_str(), nullptr, 0)});
 	require(!out.empty());
-	return out;
+	if (image.i8mm_excluded.empty())
+		return out;
+	std::vector<Function> kept;
+	std::size_t excluded_words = 0;
+	for (const auto &f : out) {
+		auto start = f.start;
+		auto x = std::ranges::upper_bound(image.i8mm_excluded, start,
+			{}, &Function::end);
+		for (; x != image.i8mm_excluded.end() && x->start < f.end; ++x) {
+			if (start < x->start)
+				kept.push_back({start, x->start});
+			excluded_words += (std::min(x->end, f.end) -
+				std::max(start, x->start)) / 4;
+			start = x->end;
+		}
+		if (start < f.end)
+			kept.push_back({start, f.end});
+	}
+	std::fprintf(stderr, "I8MM library %zu: excluded %zu covered starts\n",
+		image.index, excluded_words);
+	return kept;
 }
 
 /* A sample of each kind of instruction the rewriter inlined, per library:
@@ -328,7 +410,7 @@ struct Site final {
 };
 
 [[nodiscard]] std::vector<Site> load_sites(const std::string &path,
-	std::size_t library)
+	const LibraryImage &image)
 {
 	std::ifstream in{path};
 	require(in.good());
@@ -336,8 +418,14 @@ struct Site final {
 	std::size_t index;
 	std::string offset, kind;
 	while (in >> index >> offset >> kind)
-		if (index == library)
+		if (index == image.index)
 			out.push_back({std::strtoull(offset.c_str(), nullptr, 16), kind});
+	const auto removed = std::erase_if(out, [&](const Site &site) {
+		return includes_pc(image.i8mm_excluded, site.offset);
+	});
+	if (!image.i8mm_excluded.empty())
+		std::fprintf(stderr, "I8MM library %zu: dropped %zu sampled sites\n",
+			image.index, removed);
 	return out;
 }
 
@@ -499,6 +587,7 @@ struct Environment final {
 			PROT_READ | PROT_EXEC, true}
 	{
 		backing.put(0, image_.bytes);
+		executor.add_i8mm_ranges(bias, image_.i8mm_excluded);
 		/* A run of the arm64 engines registers its generation as a holder
 		 * of every frame it fetches code from (run_translated_loop), and
 		 * the rewritten code's own reads of a page are fetches too. */
@@ -537,6 +626,7 @@ struct Environment final {
 
 	void add_library(std::uint64_t other_bias, const LibraryImage &image)
 	{
+		executor.add_i8mm_ranges(other_bias, image.i8mm_excluded);
 		extra_backing = std::make_unique<JitBacking>(image.pages);
 		extra_backing->put(0, image.bytes);
 		extra_map = std::make_unique<GenerationMapping>(generation,
@@ -619,6 +709,7 @@ struct Result final {
 	std::uint32_t end_syndrome{};
 	bool end_alignment{};
 	bool finished{};
+	bool i8mm_excluded{};
 	std::size_t blocks{};
 	std::size_t max_block{};
 	/* The instructions the blocks reported as retired, added up. */
@@ -809,12 +900,22 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 [[nodiscard]] Result run_from(Executor &executor,
 	StaticGuestMemory &memory, unsigned long generation, Arena &arena,
 	arm64::CpuState cpu, std::size_t blocks, const Observer &observer = {},
-	bool stop_at_fault = false, const Observer &on_fault = {})
+	bool stop_at_fault = false, const Observer &on_fault = {},
+	std::optional<std::size_t> i8mm_trace = {})
 {
 	Result r;
 	std::size_t faults_taken = 0;
 	warm_pages(memory, generation, arena);
 	for (; r.blocks < blocks; ++r.blocks) {
+		if (i8mm_trace) {
+			require(!aot_runtime::enabled());
+			if (executor.i8mm_excluded(cpu.pc)) {
+				r.i8mm_excluded = true;
+				break;
+			}
+			if (r.retired == *i8mm_trace)
+				break;
+		}
 		const auto before = cpu.pc;
 		const auto out = run_selected(
 			executor, memory, generation, cpu);
@@ -824,6 +925,7 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 				cpu.pc, aot::stats().enters});
 		r.max_block = std::max(r.max_block, out.executed);
 		r.retired += out.executed;
+		require(!i8mm_trace || (out.executed <= 1 && r.retired <= *i8mm_trace));
 		r.last = out.event;
 		if (out.event == EngineEvent::continued ||
 		    out.event == EngineEvent::interrupt) {
@@ -879,7 +981,8 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 [[nodiscard]] Result drive_on(Executor &executor,
 	StaticGuestMemory &memory, unsigned long generation, std::uint64_t bias,
 	Arena &arena, Case c, std::size_t blocks, const Observer &observer = {},
-	bool stop_at_fault = false, const Observer &on_fault = {})
+	bool stop_at_fault = false, const Observer &on_fault = {},
+	std::optional<std::size_t> i8mm_trace = {})
 {
 	c.cpu.pc = bias + c.pc_offset;
 	for (std::size_t i = 0; i < arena.total(); ++i)
@@ -888,7 +991,7 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 	SplitMix fill{c.seed};
 	arena.fill(fill);
 	return run_from(executor, memory, generation, arena, c.cpu, blocks,
-		observer, stop_at_fault, on_fault);
+		observer, stop_at_fault, on_fault, i8mm_trace);
 }
 
 [[nodiscard]] Result drive(Environment &env, Arena &arena, Case c,
@@ -898,6 +1001,19 @@ void warm_pages(StaticGuestMemory &memory, unsigned long generation,
 	return drive_on(env.executor, env.memory, env.generation, env.bias,
 		arena, std::move(c), blocks, observer, false, on_fault);
 }
+
+/* The proof authorizes only the immediately following run in this executor. */
+struct I8MMProof final {
+	explicit I8MMProof(Executor &executor_) : executor{executor_}
+	{
+		require(!executor.i8mm_checked);
+		executor.i8mm_checked = true;
+	}
+	~I8MMProof() { executor.i8mm_checked = false; }
+	I8MMProof(const I8MMProof &) = delete;
+	I8MMProof &operator=(const I8MMProof &) = delete;
+	Executor &executor;
+};
 
 /* The same, with the blocks of a case in one run of the executor, as the
  * engine's loop makes it: a reservation ages from block to block, which a
@@ -1217,6 +1333,32 @@ void randomize_fp_state(Case &c)
 	return bias + arena_offset;
 }
 
+/* Replay a case on the engine alone. Every instruction boundary is checked,
+ * including destinations reached through registers or an exception return. */
+[[nodiscard]] bool i8mm_clear_path(Environment &reference, Arena &arena,
+	const Case &c, const Result &want, std::uint64_t bias)
+{
+	if (!reference.executor.needs_i8mm_check())
+		return true;
+	if (!want.done())
+		return false;
+	require(!aot_runtime::enabled());
+	reference.executor.set_single_step(true);
+	const auto trace = drive_on(reference.executor, reference.memory,
+		reference.generation, bias, arena, c, want.retired + 16, {},
+		false, {}, want.retired);
+	reference.executor.set_single_step(false);
+	if (trace.i8mm_excluded)
+		return false;
+	if (trace.retired != want.retired && !(trace.done() && identical(trace, want))) {
+		std::fprintf(stderr, "I8MM trace checked %zu of %zu retired "
+			"instructions at start %llx\n", trace.retired, want.retired,
+			static_cast<unsigned long long>(bias + c.pc_offset));
+		return false;
+	}
+	return true;
+}
+
 /* Where an AOT run first leaves the reference's path: the reference single
  * steps and records every instruction's state, the state at each fault it
  * repairs and the state it ends in; each state the AOT run returns the engine
@@ -1234,6 +1376,11 @@ void randomize_fp_state(Case &c)
 		Arena fresh_aot_arena{fresh_aot.generation, arena_base(bias)};
 		aot::set_enabled(false);
 		const auto a = drive(fresh_ref, fresh_ref_arena, c, max_blocks);
+		if (!i8mm_clear_path(fresh_ref, fresh_ref_arena, c, a, bias)) {
+			std::fprintf(stderr, "I8MM path excluded from replay\n");
+			return false;
+		}
+		const I8MMProof checked{fresh_aot.executor};
 		aot::set_enabled(true);
 		const auto b = drive(fresh_aot, fresh_aot_arena, c, aot_max_blocks);
 		aot::set_enabled(false);
@@ -1261,12 +1408,19 @@ void randomize_fp_state(Case &c)
 	const auto record = [&](const arm64::CpuState &cpu, bool fault) {
 		trace.push(snapshot_of(cpu), fault);
 	};
-	const auto ref_ended = drive(ref, ref_arena, c, 300000,
+	const auto ref_ended = drive_on(ref.executor, ref.memory, ref.generation,
+		bias, ref_arena, c, 300000,
 		[&](const arm64::CpuState &cpu) { record(cpu, false); },
-		[&](const arm64::CpuState &cpu) { record(cpu, true); });
+		false, [&](const arm64::CpuState &cpu) { record(cpu, true); },
+		ref.executor.needs_i8mm_check() ? std::optional<std::size_t>{300000} :
+			std::nullopt);
+	if (ref_ended.i8mm_excluded ||
+	    (ref.executor.needs_i8mm_check() && !ref_ended.done()))
+		return false;
 	if (ref_ended.last != EngineEvent::memory_fault)
 		record(ref_ended.cpu, false);
 	aot::set_enabled(true);
+	const I8MMProof checked{test.executor};
 	std::size_t at = 0;
 	std::size_t exits = 0;
 	bool reported = false;
@@ -1354,7 +1508,7 @@ void randomize_fp_state(Case &c)
 
 struct Totals final {
 	std::size_t cases{}, compared{}, skipped{}, faulted{}, fault_events{},
-		finished{}, nondeterministic{}, slow{}, deferred{}, flagged{};
+		finished{}, nondeterministic{}, slow{}, deferred{}, flagged{}, i8mm{};
 };
 
 struct Config final {
@@ -1462,10 +1616,16 @@ Totals differential(const Config &config, const LibraryImage &image,
 			++t.skipped;
 			return;
 		}
+		if (!i8mm_clear_path(ref, ref_arena, c, want, bias)) {
+			++t.skipped;
+			++t.i8mm;
+			return;
+		}
 		if (std::getenv("AOT_TRACE") != nullptr) {
 			describe("running", c);
 			std::fflush(stderr);
 		}
+		const I8MMProof checked{aot_env.executor};
 		aot::set_enabled(true);
 		const auto got = drive(aot_env, aot_arena, c, aot_max_blocks);
 		aot::set_enabled(false);
@@ -1547,8 +1707,11 @@ void default_off_and_single_step(const LibraryImage &image,
 		require(aot::stats().enters == 0);
 		if (!want.finished || want.blocks > 40)
 			continue;
+		if (!i8mm_clear_path(ref.env, ref.arena, c, want, bias))
+			continue;
 		/* Enabled, but single-stepping: the engine runs one
 		 * instruction a block and the AOT code is never entered. */
+		const I8MMProof checked{one.env.executor};
 		aot::set_enabled(true);
 		one.env.executor.set_single_step(true);
 		const auto got = drive(one.env, one.arena, c, 400000);
@@ -1805,25 +1968,9 @@ struct SharedRun final {
 #ifndef AOT_TEST_COUNT_RETIRED
 #define AOT_TEST_COUNT_RETIRED 0
 #endif
-#ifndef AOT_TEST_COUNT_RUNS
-#define AOT_TEST_COUNT_RUNS 0
-#endif
-#ifndef AOT_TEST_COUNT_TAGS
-#define AOT_TEST_COUNT_TAGS 0
-#endif
-#ifndef AOT_TEST_SHARED_VERDICTS
-#define AOT_TEST_SHARED_VERDICTS 1
-#endif
-
-/* Whether a second address space on a shared immutable frame is answered by
- * the table (the default) or hashes the page again, which is all a build
- * with UML_AOT_SHARED_VERDICTS off does: every row that expects an answer
- * expects the other outcome there, and the results stay the same. */
 [[nodiscard]] bool answered_by_the_table(const aot::Stats &s)
 {
-	if (AOT_TEST_SHARED_VERDICTS != 0)
-		return s.shared_hits >= 1 && s.verifications == 0;
-	return s.shared_hits == 0 && s.verifications >= 1;
+	return s.shared_hits >= 1 && s.verifications == 0;
 }
 
 /* A verdict that a physical page held a library page's bytes is shared by
@@ -1895,15 +2042,9 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		/* A verification reads the page's stamp once to admit the page,
 		 * which is also the stamp it holds before the fetch, and once more
 		 * after a hash that matched: the page that was answered cost one
-		 * query, the page that was hashed two (a build that shares
-		 * nothing reads no second stamp). */
-		if (AOT_TEST_SHARED_VERDICTS != 0) {
-			require(a.stats.stamp_queries == 2 * a.stats.verifications);
-			require(b.stats.stamp_queries == b.stats.shared_hits);
-		} else {
-			require(a.stats.stamp_queries == a.stats.verifications &&
-				b.stats.stamp_queries == b.stats.verifications);
-		}
+		 * query, the page that was hashed two. */
+		require(a.stats.stamp_queries == 2 * a.stats.verifications);
+		require(b.stats.stamp_queries == b.stats.shared_hits);
 		/* The memory layer's count of this frame's executable mappings is
 		 * what the two guests' words say, as a guest run audits it. */
 		const auto audit = ::uml::memory::audit_executable_counts();
@@ -2003,8 +2144,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		put_changed_page(frame);
 		require(darwin_uml_static_vm_activate(first->env.generation) == 0);
 		first->env.memory.invalidate_code(first->env.bias + fn.start);
@@ -2015,10 +2155,8 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		require(d.stats.verifications >= 1 && d.stats.poisoned >= 1);
 		/* The verdict filed for the old bytes names this frame, this page
 		 * and the epoch before the publication: the page is hashed again
-		 * because the epoch moved, and the counter says so (a build that
-		 * shares nothing files nothing and has none to blame). */
-		require(AOT_TEST_SHARED_VERDICTS != 0 ?
-			d.stats.epoch_rehashes >= 1 : d.stats.epoch_rehashes == 0);
+		 * because the epoch moved, and the counter says so. */
+		require(d.stats.epoch_rehashes >= 1);
 	}
 
 	/* The last executable mapping of the page goes, the frame is reused for
@@ -2034,8 +2172,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		unmap_page(*first);
 		unmap_page(*second);
 		put_changed_page(frame);
@@ -2045,8 +2182,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		require(d.stats.verifications >= 1 && d.stats.poisoned >= 1);
 		/* The frame came back for other bytes under a later epoch: the
 		 * counter is how a guest run sees that a frame was given back. */
-		require(AOT_TEST_SHARED_VERDICTS != 0 ?
-			d.stats.epoch_rehashes >= 1 : d.stats.epoch_rehashes == 0);
+		require(d.stats.epoch_rehashes >= 1);
 	}
 
 	/* The backing is replaced: the same address, the same offset and the
@@ -2067,8 +2203,7 @@ void verdicts_are_shared_between_address_spaces(const LibraryImage &image,
 		const auto b = run_shared(*second, c);
 		require(same(want, a.result, c) && same(want, b.result, c));
 		require(a.stats.enters > 0 && b.stats.enters > 0 &&
-			(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits >= 1 :
-			 b.stats.shared_hits == 0));
+			b.stats.shared_hits >= 1);
 		auto third = guest(replacement, true);
 		const auto d = run_shared(*third, c);
 		require(same(want_changed, d.result, c));
@@ -2319,13 +2454,10 @@ void another_generations_change_reaches_native_code(
 				require(same(want, b.result, c));
 				refused += b.stats.enters == 0 ? 1 : 0;
 			}
-			/* The page's retry is answered by the table when verdicts are
-			 * shared, and by one hash when they are not. */
+			/* The page's retry is answered by the table. */
 			require(b.stats.enters > 0 && b.stats.steps == 0 && refused > 1 &&
 				answered_by_the_table(b.stats) &&
-				b.stats.binds - refused_binds + 1 ==
-					(AOT_TEST_SHARED_VERDICTS != 0 ? b.stats.shared_hits :
-					 b.stats.verifications));
+				b.stats.binds - refused_binds + 1 == b.stats.shared_hits);
 			writer.change(changed, route);
 			const auto d = run_shared(*retried, c);
 			if (!same(want_changed, d.result, c) || d.stats.enters != 0) {
@@ -2693,6 +2825,7 @@ void cross_library_branches(const LibraryImage &image,
 	SplitMix rng{41};
 	aot::reset_stats();
 	std::size_t compared = 0;
+	std::size_t i8mm_excluded = 0;
 	for (std::size_t round = 0; round < 3; ++round)
 		for (std::size_t i = 0; i < functions.size(); ++i) {
 			/* Some cases start in the other library, so that its
@@ -2710,6 +2843,11 @@ void cross_library_branches(const LibraryImage &image,
 				ref.generation, at, ref_arena, c, max_blocks);
 			if (!want.done())
 				continue;
+			if (!i8mm_clear_path(ref, ref_arena, c, want, at)) {
+				++i8mm_excluded;
+				continue;
+			}
+			const I8MMProof checked{got.executor};
 			aot::set_enabled(true);
 			const auto have = drive_on(got.executor, got.memory,
 				got.generation, at, got_arena, c, aot_max_blocks);
@@ -2718,6 +2856,9 @@ void cross_library_branches(const LibraryImage &image,
 			++compared;
 		}
 	g_cross_targets.clear();
+	if (ref.executor.needs_i8mm_check())
+		std::fprintf(stderr, "cross-library: %zu I8MM paths excluded\n",
+			i8mm_excluded);
 	const auto st = aot::stats();
 	std::fprintf(stderr, "cross-library: %zu cases; enters %llu steps %llu "
 		"cross hits %llu cross misses %llu\n", compared,
@@ -2827,7 +2968,7 @@ void loop_through_another_range(const LibraryImage &image,
 	c.cpu.registers[1] = 0;
 	c.cpu.registers[3] = 50000;
 	aot::set_enabled(false);
-	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	const auto want = drive(ref.env, ref.arena, c, reference_blocks());
 	require(want.finished);
 	require(want.cpu.registers[0] == 50000);
 	aot::reset_stats();
@@ -3652,19 +3793,21 @@ void cas_outcomes_and_permissions(const LibraryImage &image)
 }
 
 /* A naturally misaligned CAS inside one 16-byte granule: the engine faults
- * it under the baseline profile (no FEAT_LSE2) and performs it under the
- * profile the runtime probes. Rewritten code leaves such an
- * access to the engine, so it ends as the engine does under either. */
+ * it with FEAT_LSE alone and performs it with FEAT_LSE2. Rewritten code
+ * leaves the access to the engine under either profile. */
 [[gnu::noinline]]
 void misaligned_cas_follows_the_profile(const LibraryImage &image)
 {
 	const auto bias = Fixture::bias;
 	const auto probed = ::uml::platform::apple::probed_host_capabilities();
+	require(probed.has(::uml::cpu::ArmFeature::lse));
 	for (const bool lse2 : {false, true}) {
 		if (lse2 && !probed.has(::uml::cpu::ArmFeature::lse2))
 			continue;
-		const ::uml::cpu::HostCapabilitiesScope scope{
-			lse2 ? probed : ::uml::cpu::baseline_host_capabilities()};
+		auto profile = probed;
+		profile.supported.set(static_cast<std::size_t>(
+			::uml::cpu::ArmFeature::lse2), lse2);
+		const ::uml::cpu::HostCapabilitiesScope scope{profile};
 		Fixture ref{4570 + (lse2 ? 2UL : 0UL), image};
 		Fixture got{4571 + (lse2 ? 2UL : 0UL), image};
 		SplitMix rng{91};
@@ -3726,7 +3869,7 @@ void more_instances_than_the_binder_holds(const LibraryImage &image)
 	aot::set_enabled(false);
 	for (std::size_t i = 0; i < copies; ++i)
 		want.push_back(drive_on(executor, memory, generation, bias_of(i),
-			arena, cases[i], max_blocks));
+			arena, cases[i], reference_blocks()));
 	aot::reset_stats();
 	aot::set_enabled(true);
 	for (int round = 0; round < 2; ++round)
@@ -4216,6 +4359,7 @@ constexpr std::size_t series_steps = 40;
 /* tools/aot/fixture.py (SVC_STEP_AT, FPCR_AT): `add x0, x0, #1; svc #0; add x0,
  * x0, #2; ret`, and `msr fpcr, x1; fadd d0, d0, d1; ret`. */
 constexpr std::uint64_t svc_at = 0x3400, fpcr_at = 0x3440;
+constexpr std::uint64_t xpaclri_at = 0x3480, xpaclri_done_at = 0x3490;
 /* tools/aot/fixture.py (STEPFAIL_AT): `add x0, x0, #1` and sixty-two
  * structure loads off the stack pointer, which rewritten code leaves to the
  * engine: the block the JIT compiles for the step is as long as a block can
@@ -4687,6 +4831,169 @@ void a_crossing_on_a_pages_last_word_is_the_engines(const LibraryImage &image)
 	}
 }
 
+void sha512_runs_without_steps(const LibraryImage &image)
+{
+	constexpr auto bias = Fixture::bias;
+	Fixture ref{4911, image}, native{4912, image};
+	SplitMix rng{512};
+	/* SHA512_AT in tools/aot/fixture.py. Each form writes a different
+	 * vector, so the final state observes all four results. */
+	auto c = make_case(rng, bias, 0x6160, false, true, arena_base(bias));
+	enterable(c);
+	aot::set_enabled(false);
+	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive(native.env, native.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want.finished && have.finished);
+	require(same(want, have, c));
+	const auto stats = aot::stats();
+	require(stats.enters == 1 && stats.steps == 0);
+}
+
+extern "C" const std::uint8_t uml_aot_blob[];
+extern "C" const std::uint8_t uml_aot_blob_end[];
+
+constexpr std::uint64_t i8mm_fixture_pc = 0x8010;
+
+void i8mm_fixture_is_native(const LibraryImage &image)
+{
+	const auto read = []<typename T>(std::size_t offset) {
+		require(offset + sizeof(T) <= static_cast<std::size_t>(
+			uml_aot_blob_end - uml_aot_blob));
+		T value;
+		std::memcpy(&value, uml_aot_blob + offset, sizeof(value));
+		return value;
+	};
+	const auto record = read.operator()<std::uint32_t>(20) + 256 * image.index;
+	const auto base = read.operator()<std::uint64_t>(record + 152);
+	const auto table = read.operator()<std::uint32_t>(record + 168);
+	const auto unit = read.operator()<std::uint32_t>(record + 200);
+	const auto entry = [&](std::uint64_t pc) {
+		require(pc >= base);
+		const auto word = (pc - base) / 4;
+		const auto group = table + word / 16 * 20;
+		const auto anchor = static_cast<std::int64_t>(group) +
+			read.operator()<std::int32_t>(group + 16);
+		const auto delta = read.operator()<std::uint8_t>(group + word % 16);
+		require(delta != 0);
+		const auto position = anchor + 4 * delta;
+		if (position < table)
+			return position;
+		const auto branch = read.operator()<std::uint32_t>(position);
+		require((branch & 0xfc000000U) == 0x14000000U);
+		const auto signed_words = static_cast<std::int32_t>(branch << 6) >> 6;
+		return position + 4LL * signed_words;
+	};
+	std::ifstream sites{AOT_TEST_I8MM_SITES};
+	require(sites.good());
+	std::size_t index, count = 0;
+	std::uint64_t source, code;
+	while (sites >> std::dec >> index >> std::hex >> source >> code) {
+		if (index != image.index)
+			continue;
+		require(source == i8mm_fixture_pc + 4 * count);
+		require(source + 4 <= image.bytes.size());
+		std::uint32_t word;
+		std::memcpy(&word, image.bytes.data() + source, sizeof(word));
+		const auto position = static_cast<std::int64_t>(unit + code);
+		require(entry(source) <= position && position < entry(source + 4));
+		require(read.operator()<std::uint32_t>(position) == word);
+		++count;
+	}
+	require(sites.eof() && count == 6);
+	const auto steps = load_steps(AOT_TEST_STEPS, image.index);
+	require(steps.contains(i8mm_fixture_pc + 24));
+	require(steps.contains(i8mm_fixture_pc + 28));
+	const auto excluded = i8mm_exclusions(image.index);
+	require(std::any_of(excluded.begin(), excluded.end(), [](const Function &f) {
+		return f.start <= i8mm_fixture_pc && i8mm_fixture_pc + 24 <= f.end;
+	}));
+	LibraryImage restricted;
+	restricted.index = image.index;
+	restricted.i8mm_excluded = excluded;
+	const auto starts = load_functions(AOT_TEST_FUNCTIONS, restricted);
+	require(!includes_pc(starts, i8mm_fixture_pc));
+	require(includes_pc(starts, i8mm_fixture_pc + 24));
+	std::fprintf(stderr, "I8MM fixture: %zu native words at their entries, "
+		"two neighbours stepped, neighbour starts retained\n", count);
+}
+
+void i8mm_runs_without_steps(const LibraryImage &image)
+{
+	if (!has_native_i8mm()) {
+		std::fprintf(stderr, "I8MM execution row needs FEAT_I8MM\n");
+		return;
+	}
+	const auto probed = ::uml::platform::apple::probed_host_capabilities();
+	const ::uml::cpu::HostCapabilitiesScope scope{probed};
+	const auto bias = Fixture::bias;
+	Fixture reference{4941, image}, native{4942, image};
+	SplitMix rng{8010};
+	auto c = make_case(rng, bias, i8mm_fixture_pc, false, true, arena_base(bias));
+	enterable(c);
+	aot::set_enabled(false);
+	const auto want = drive(reference.env, reference.arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive(native.env, native.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	/* The final neighbour is an intentionally unallocated instruction. */
+	require(want.last == EngineEvent::illegal_instruction);
+	require(same(want, have, c));
+	const auto stats = aot::stats();
+	/* Each step exit ends one entry, and the two stepped words follow each
+	 * other at +24 and +28: the second entry lands on +28 and leaves at
+	 * once. */
+	require(stats.enters == 2 && stats.steps == 2);
+	std::fprintf(stderr, "I8MM fixture: six native words and two neighbour steps agreed\n");
+}
+
+void i8mm_incomplete_trace_is_refused(const LibraryImage &image)
+{
+	auto guarded = image;
+	guarded.i8mm_excluded = i8mm_exclusions(image.index);
+	Fixture reference{4943, guarded};
+	SplitMix rng{8011};
+	const auto c = make_case(rng, Fixture::bias, i8mm_fixture_pc + 32,
+		false, true, arena_base(Fixture::bias));
+	aot::set_enabled(false);
+	auto want = drive(reference.env, reference.arena, c, max_blocks);
+	require(want.finished);
+	/* An engine-only replay that ends sooner in a different state does
+	 * not prove the path. Only this case must be left out. */
+	++want.retired;
+	want.cpu.registers[0] ^= 1;
+	require(!i8mm_clear_path(reference.env, reference.arena, c, want,
+		Fixture::bias));
+}
+
+void unsized_assembly_preserves_execution(const LibraryImage &image)
+{
+	constexpr auto bias = Fixture::bias;
+	Fixture ref{4921, image}, native{4922, image};
+	SplitMix rng{6800};
+	/* COVER_EXPORTED, an interior word of COVER_CFI, and COVER_DIRECT.
+	 * The computed destination at 0x6858 has no entry and must still run. */
+	for (const auto &[pc, result] : {std::pair{0x6840U, 10U},
+		std::pair{0x6864U, 4U}, std::pair{0x6870U, 6U}}) {
+		auto c = make_case(rng, bias, pc, false, true, arena_base(bias));
+		enterable(c);
+		c.cpu.registers[0] = 1;
+		aot::set_enabled(false);
+		const auto want = drive(ref.env, ref.arena, c, max_blocks);
+		aot::reset_stats();
+		aot::set_enabled(true);
+		const auto have = drive(native.env, native.arena, c, aot_max_blocks);
+		aot::set_enabled(false);
+		require(want.finished && have.finished);
+		require(same(want, have, c));
+		require(have.cpu.registers[0] == result);
+		require(aot::stats().enters == 1);
+	}
+}
+
 /* The count of retired instructions an entry of rewritten code reports. A
  * layout that counts each instruction (UML_AOT_COUNT_RETIRED) reports the
  * engine's number, and so does every row here. The product's is the budget
@@ -5021,7 +5328,7 @@ void a_late_step_stays_within_the_dispatch_bound(const LibraryImage &image)
 	/* The whole run, with and without rewritten code. */
 	aot::set_enabled(false);
 	const auto want = drive_on(ref_env.executor, ref_env.memory,
-		ref_env.generation, bias, ref_arena, c, max_blocks);
+		ref_env.generation, bias, ref_arena, c, reference_blocks());
 	aot::set_enabled(true);
 	const auto whole = drive_on(whole_env.executor, whole_env.memory,
 		whole_env.generation, bias, whole_arena, c, aot_max_blocks);
@@ -5074,94 +5381,6 @@ void a_late_step_stays_within_the_dispatch_bound(const LibraryImage &image)
 	 * runs past the entries' bound, as the dispatch bound says it may. */
 	if (g_jit_executor)
 		require(most > entry_bound());
-}
-
-/* The layouts that count runs of accesses (UML_AOT_COUNT_RUNS) and tagged
- * accesses (UML_AOT_COUNT_TAGS) count each access once, where it completes,
- * however the TLB answers it: a miss that the refill thunk fills sends the
- * instruction through its entry again, and what it counted before is given
- * back. The first access of an entry has no previous one to differ from, in
- * its tag. The fixture's COUNT rows are loads off x1 (tagged) and x4
- * (untagged) and a system call; the first run of each is on a cold TLB, the
- * second on a warm one, and both count the same. */
-[[gnu::noinline]]
-void a_counted_access_is_counted_once(const LibraryImage &image)
-{
-	if (AOT_TEST_COUNT_RETIRED == 0 ||
-	    (AOT_TEST_COUNT_RUNS == 0 && AOT_TEST_COUNT_TAGS == 0))
-		return;
-	struct Row final {
-		const char *what;
-		std::uint64_t at;
-		std::size_t instructions;
-		/* Accesses, tagged accesses, changes (tags); runs, crossing runs,
-		 * members (runs); -1 where the planner's answer is not the row's
-		 * point. */
-		std::array<long, 3> tags;
-		std::array<long, 3> runs;
-		/* The second load of the pair is at the first byte of a page nothing
-		 * maps: the engine runs it and faults, and the entry has not counted
-		 * it as a member of its run. What the entries counted is the first
-		 * load; the second and the call after the page is repaired are the
-		 * engine's. */
-		bool faults{};
-	};
-	const Row rows[] = {
-		{"two loads off one tagged base", 0x6200, 3, {2, 2, 0}, {1, 0, 2}},
-		{"tagged, untagged, tagged", 0x6210, 4, {3, 2, 2}, {-1, -1, -1}},
-		{"untagged, then tagged", 0x6230, 3, {2, 1, 1}, {-1, -1, -1}},
-		{"two loads, the second at an unmapped page", 0x6200, 3,
-			{-1, -1, -1}, {1, 1, 1}, true},
-	};
-	const auto bias = Fixture::bias;
-	const auto base = arena_base(bias);
-	SplitMix rng{71};
-	unsigned long id = 5001;
-	for (const auto &row : rows) {
-		auto c = make_case(rng, bias, row.at, false, true, base);
-		enterable(c);
-		c.kinds.assign(arena_pages + stack_pages, 2);
-		c.cpu.registers[1] = (std::uint64_t{0x2a} << 56) |
-			(base + 2 * page_bytes + 0x100);
-		c.cpu.registers[4] = base + 3 * page_bytes + 0x200;
-		if (row.faults) {
-			c.cpu.registers[1] = base + 3 * page_bytes - 8;
-			c.kinds[3] = 0;
-		}
-		Environment env{id, bias, image, SIZE_MAX};
-		Arena arena{id, base};
-		id += 1;
-		for (const bool warm : {false, true}) {
-			aot::reset_stats();
-			aot::set_enabled(true);
-			const auto have = drive(env, arena, c, aot_max_blocks);
-			aot::set_enabled(false);
-			const auto st = aot::stats();
-			std::fprintf(stderr, "  %s, %s TLB: %llu instructions, %llu "
-				"refills, counters %llu %llu %llu\n", row.what,
-				warm ? "warm" : "cold",
-				static_cast<unsigned long long>(st.retired),
-				static_cast<unsigned long long>(st.refills),
-				static_cast<unsigned long long>(st.run_leaders),
-				static_cast<unsigned long long>(st.run_crossings),
-				static_cast<unsigned long long>(st.run_members));
-			require(have.finished);
-			require(st.svc_exits == (row.faults ? 0U : 1U));
-			if (!warm)
-				require(st.refills > 0);
-			require(st.retired == row.instructions - (row.faults ? 2 : 0));
-			require(have.retired == row.instructions);
-			const auto &want = AOT_TEST_COUNT_TAGS != 0 ? row.tags : row.runs;
-			if (want[0] >= 0) {
-				require(st.run_leaders ==
-					static_cast<std::uint64_t>(want[0]));
-				require(st.run_crossings ==
-					static_cast<std::uint64_t>(want[1]));
-				require(st.run_members ==
-					static_cast<std::uint64_t>(want[2]));
-			}
-		}
-	}
 }
 
 /* A function that retires a handful of instructions costs more to enter than
@@ -5362,21 +5581,14 @@ void a_step_is_resolved_in_the_call_that_found_it(const LibraryImage &image)
 	require(same_block(want, have));
 }
 
-/* The block that resolves a step cannot always be built: the JIT may fail to
- * allocate for it. The entry before it has advanced the guest (the addition
- * ran, the PC is at the first load), so the call must report what retired
- * even as it unwinds, as the engine's own catch adds it to the request's
- * count: zero retired with a guest that has moved would lose the
- * instructions of the entry. Every allocation the call makes is failed in
- * turn; wherever it lands, the guest has moved only where the call reports
- * the charge of its entry, which a run that fails at the load (the stack
- * pointer maps nothing) reports as the control does. */
+/* The AOT entry advances the guest to a load before the step allocates.
+ * The JIT recovers and reports the read fault. The gadget step can throw;
+ * the entry loop must still finish its step accounting and publish the
+ * retirement and guest state from before the load. */
 [[gnu::noinline]]
 void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 	const LibraryImage &image)
 {
-	if (!g_jit_executor)
-		return;
 	const auto bias = Fixture::bias;
 	auto c = loop_case(91, bias, stepfail_at, arena_base(bias));
 	c.kinds.assign(arena_pages + stack_pages, 2);
@@ -5387,15 +5599,26 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 
 	struct Run final {
 		bool threw;
+		/* Whether the failure was met: the call made more allocations
+		 * than `allowed`. */
+		bool injected;
 		EngineEvent event;
 		std::size_t executed;
-		arm64::CpuState cpu;
+		std::size_t allocations;
+		std::uint64_t steps_run;
+		std::uint64_t fault_address;
+		::uml::memory::Access fault_access;
+		bool fault_alignment;
+		Snapshot state;
 	};
-	/* One dispatch of the AOT block on a fresh executor, whose first
-	 * `allowed` allocations succeed and whose next one fails (SIZE_MAX:
-	 * none does). */
-	const auto run = [&](unsigned long id, std::size_t allowed) {
-		Fixture f{id, image};
+	enum class Failing { none, one, every };
+	/* One dispatch of the AOT block on a fresh executor. Its first `allowed`
+	 * allocations succeed, and then the next one fails (Failing::one) or
+	 * every later one does (Failing::every); with Failing::none none fails
+	 * and the allocations are counted. */
+	unsigned long next_id = 5700;
+	const auto run = [&](Failing failing, std::size_t allowed) {
+		Fixture f{next_id++, image};
 		auto b = c;
 		b.cpu.pc = start_pc;
 		for (std::size_t i = 0; i < f.arena.total(); ++i)
@@ -5420,8 +5643,11 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		std::size_t executed = 0;
 		auto event = EngineEvent::continued;
 		bool threw = false;
-		if (allowed != SIZE_MAX)
+		const auto steps_before = aot::stats().steps_run;
+		if (failing == Failing::one)
 			uml::testing::fail_after_allocations(allowed);
+		else if (failing == Failing::every)
+			uml::testing::fail_every_allocation_after(allowed);
 		else
 			uml::testing::begin_allocation_count();
 		try {
@@ -5430,64 +5656,87 @@ void a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
 		} catch (const std::bad_alloc &) {
 			threw = true;
 		}
-		if (allowed == SIZE_MAX)
-			std::fprintf(stderr, "step that fails to build: the call made "
-				"%zu allocations\n", uml::testing::end_allocation_count());
+		const bool injected = uml::testing::last_allocation_failure().observed;
+		const auto allocations = failing == Failing::none ?
+			uml::testing::end_allocation_count() : 0U;
 		(void)uml::testing::cancel_pending_allocation_failure();
+		const auto fault_address = f.env.executor.fault_address();
+		const auto fault_access = f.env.executor.fault_access();
+		const auto fault_alignment = f.env.executor.fault_alignment();
 		f.env.executor.end_execution();
 		aot::set_enabled(false);
 		arm64::restore_native_fp_environment(cpu);
 		cpu.access_fp_state();
-		return Run{threw, event, executed, cpu};
+		return Run{threw, injected, event, executed, allocations,
+			aot::stats().steps_run - steps_before,
+			fault_address, fault_access, fault_alignment,
+			snapshot_of(cpu, hash_bytes(f.arena.snapshot()))};
 	};
 
-	/* The control: nothing fails; the entry retires the addition and the
-	 * block at the first load takes the read fault there. */
 	aot::reset_stats();
-	const auto control = run(5700, SIZE_MAX);
+	const auto control = run(Failing::none, 0);
 	const auto st = aot::stats();
-	std::fprintf(stderr, "step that fails to build: control event %d "
-		"retired %zu pc %llx x0 %llu, enters %llu steps %llu\n",
-		static_cast<int>(control.event), control.executed,
-		static_cast<unsigned long long>(control.cpu.pc),
-		static_cast<unsigned long long>(control.cpu.registers[0]),
-		static_cast<unsigned long long>(st.enters),
-		static_cast<unsigned long long>(st.steps));
 	require(!control.threw && control.event == EngineEvent::memory_fault);
-	require(control.cpu.pc == start_pc + 4 && control.cpu.registers[0] == 41);
+	require(control.state.pc == start_pc + 4 && control.state.x[0] == 41);
+	require(control.fault_address == c.cpu.sp &&
+		control.fault_access == ::uml::memory::Access::read &&
+		!control.fault_alignment);
 	require(st.enters >= 1 && st.steps >= 1);
-	require(control.executed >= 1);
+	require(control.executed >= 1 && control.allocations > 0);
+#if AOT_TEST_COUNT_RETIRED
+	require(control.executed == 1);
+#endif
+	require(control.steps_run == 1);
 
-	std::size_t thrown = 0, moved = 0;
-	for (std::size_t allowed = 0; allowed < 512; ++allowed) {
-		const auto out = run(5701 + allowed, allowed);
-		if (!out.threw) {
-			/* Past the last allocation of the call: the control's. */
-			require(out.event == control.event &&
-				out.executed == control.executed);
-			break;
+	for (const auto failing : {Failing::one, Failing::every}) {
+		std::size_t advanced_throws = 0;
+		/* The gadget control can initialize process-wide tables on first use.
+		 * Test every successive allocation until the step completes without
+		 * reaching the injection, with a finite bound on the search. */
+		const auto allocation_limit = g_jit_executor ? control.allocations : 512U;
+		bool finished = false;
+		for (std::size_t allowed = 0; allowed <= allocation_limit; ++allowed) {
+			const auto out = run(failing, allowed);
+			if (g_jit_executor)
+				require(out.injected == (allowed < control.allocations));
+			if (!g_jit_executor && out.threw) {
+				require(out.injected);
+				if (out.state.pc == start_pc) {
+					require(out.executed == 0 && out.state.x[0] == 40);
+					continue;
+				}
+				++advanced_throws;
+				require(out.executed == control.executed);
+				require(out.steps_run == control.steps_run);
+				require(out.state == control.state);
+				continue;
+			}
+			require(!out.threw && out.event == control.event);
+			require(out.executed == control.executed);
+			require(out.fault_address == control.fault_address &&
+				out.fault_access == control.fault_access &&
+				out.fault_alignment == control.fault_alignment);
+			require(out.state == control.state);
+			if (!out.injected) {
+				finished = true;
+				break;
+			}
 		}
-		++thrown;
-		const bool advanced = out.cpu.pc != start_pc ||
-			out.cpu.registers[0] != 40;
-		if (!advanced) {
-			require(out.executed == 0);
+		require(finished);
+		if (!g_jit_executor) {
+			require(advanced_throws > 0);
+			std::fprintf(stderr, "AOT gadget step allocation (%s): %zu "
+				"throws preserved %zu retired and %llu counted steps\n",
+				failing == Failing::one ? "one-shot" : "persistent",
+				advanced_throws, control.executed,
+				static_cast<unsigned long long>(control.steps_run));
 			continue;
 		}
-		++moved;
-		/* The guest is where the control had it when the load was reached:
-		 * the entry's count stands, whatever failed after it. */
-		require(out.cpu.pc == control.cpu.pc &&
-			out.cpu.registers[0] == control.cpu.registers[0]);
-		if (out.executed != control.executed)
-			std::fprintf(stderr, "allocation %zu failed: guest moved, "
-				"retired %zu, the control %zu\n", allowed, out.executed,
-				control.executed);
-		require(out.executed == control.executed);
+		std::fprintf(stderr, "AOT step allocation recovery (%s): %zu "
+			"failure positions preserve the read fault and %zu retired\n",
+			failing == Failing::one ? "one-shot" : "persistent",
+			control.allocations, control.executed);
 	}
-	std::fprintf(stderr, "step that fails to build: %zu failures, %zu with "
-		"the guest moved\n", thrown, moved);
-	require(thrown >= 1 && moved >= 1);
 }
 
 /* Stage 1 of the exclusive rule: while any vCPU holds a reservation the JIT's
@@ -5806,6 +6055,27 @@ void a_ring_that_wraps_retires_the_live_instances_it_overlaps(
 	darwin_uml_static_vm_execution_context_destroy(context);
 }
 
+[[gnu::noinline]]
+void xpaclri_strips_in_covered_code(const LibraryImage &image)
+{
+	const auto bias = Fixture::bias;
+	Fixture ref{5631, image}, got{5632, image};
+	auto c = loop_case(29, bias, xpaclri_at, arena_base(bias));
+	c.cpu.registers[30] = 0xa500'0000'0000'1234ULL;
+	c.cpu.registers[15] = bias + xpaclri_done_at;
+	aot::set_enabled(false);
+	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	aot::reset_stats();
+	aot::set_enabled(true);
+	const auto have = drive(got.env, got.arena, c, aot_max_blocks);
+	aot::set_enabled(false);
+	require(want.finished && have.finished);
+	require(want.cpu.registers[0] == 0x1234);
+	require(want.cpu.registers[30] == 0x1234);
+	require(same(want, have, c));
+	require(aot::stats().enters != 0 && aot::stats().steps == 0);
+}
+
 /* The trap enables a write of the FPCR set are read before the instruction
  * that follows it: with invalid-operation traps enabled, the addition of two
  * infinities of opposite signs traps, whether the write was reached through
@@ -5866,7 +6136,7 @@ void an_entry_is_refused_while_a_reservation_is_held(
 	c.cpu.registers[3] = 5000;
 	c.kinds.assign(arena_pages + stack_pages, 2);
 	aot::set_enabled(false);
-	const auto want = drive(ref.env, ref.arena, c, max_blocks);
+	const auto want = drive(ref.env, ref.arena, c, reference_blocks());
 	require(want.done());
 	arm64::CpuState holder{};
 	require(arm64::begin_jit_reservation(holder));
@@ -5933,7 +6203,8 @@ void an_aarch32_key_is_never_entered(const LibraryImage &image)
 	Fixture ref{5641, image}, got{5642, image};
 	for (const auto key : {uml::cpu::arm64::aarch32::aarch32_key_bit,
 	     uml::cpu::arm64::aarch32::thumb_key_bit,
-	     uml::cpu::arm64::aarch32::a64_tbi_key_bit}) {
+	     uml::cpu::arm64::aarch32::a64_tbi_key_bit,
+	     uml::cpu::arm64::aarch32::a64_tracked_key_bit}) {
 		auto c = loop_case(9, bias, 0x1000, arena_base(bias));
 		c.kinds.assign(arena_pages + stack_pages, 2);
 		c.pc_offset |= key;
@@ -6672,7 +6943,8 @@ struct Stepped final {
 };
 
 [[nodiscard, gnu::noinline]]
-Stepped run_stepped(Environment &env, Arena &arena, const Case &c, std::size_t cap, bool hash_memory)
+Stepped run_stepped(Environment &env, Arena &arena, const Case &c,
+	std::size_t cap, bool hash_memory, std::optional<std::size_t> i8mm_trace = {})
 {
 	Stepped out;
 	aot::set_enabled(false);
@@ -6694,7 +6966,7 @@ Stepped run_stepped(Environment &env, Arena &arena, const Case &c, std::size_t c
 	out.result = run_from(env.executor, env.memory, env.generation, arena,
 		start.cpu, cap, [&](const arm64::CpuState &cpu) {
 		record(cpu, false);
-	}, false, [&](const arm64::CpuState &cpu) { record(cpu, true); });
+	}, false, [&](const arm64::CpuState &cpu) { record(cpu, true); }, i8mm_trace);
 	env.executor.set_single_step(false);
 	/* A run that ends at a fault ends in the state recorded for it, which is
 	 * not also an instruction boundary. */
@@ -6774,7 +7046,7 @@ void the_matcher_notices_every_field(const Trace &trace)
 
 struct TraceTotals final {
 	std::size_t candidates{}, tried{}, traced{}, unbounded{},
-		unsteppable{}, exits{}, steps{};
+		unsteppable{}, exits{}, steps{}, i8mm{};
 };
 
 /* A sample of the starts the differential uses, each run on the engine one
@@ -6824,7 +7096,12 @@ TraceTotals exits_lie_on_the_stepped_trace(
 			continue;
 		}
 		const auto stepped = run_stepped(step, step_arena, c,
-			config.trace_cap, true);
+			config.trace_cap, true, step.executor.needs_i8mm_check() ?
+				std::optional{want.retired} : std::nullopt);
+		if (stepped.result.i8mm_excluded) {
+			++t.i8mm;
+			continue;
+		}
 		if (!stepped.result.done()) {
 			++t.unbounded;
 			continue;
@@ -6861,6 +7138,7 @@ TraceTotals exits_lie_on_the_stepped_trace(
 				std::fprintf(stderr, "  the state is on the trace, "
 					"earlier, at %zu\n", earlier);
 		};
+		const I8MMProof checked{test.executor};
 		aot::set_enabled(true);
 		const auto got = drive(test, test_arena, c, aot_max_blocks,
 			[&](const arm64::CpuState &cpu) {
@@ -7769,6 +8047,9 @@ std::size_t code_synchronization_in_rewritten_code(const LibraryImage &image,
 		"the page is mapped in the active generation only"};
 	unsigned long generation = 8100;
 	const auto chosen = std::min(most, sites.size());
+	/* These direct production-engine calls do not use the differential's
+	 * checked Executor. They may only run with no I8MM exclusion to enter. */
+	require(chosen == 0 || image.i8mm_excluded.empty());
 	for (std::size_t n = 0; n < chosen; ++n) {
 		const auto site = sites[n * sites.size() / chosen];
 		std::uint32_t word;
@@ -7963,11 +8244,13 @@ int main(int argc, char **argv)
 			executors * 256U * 1024U * 1024U, executors));
 	}
 	const auto libraries = load_libraries(cfg.libraries);
-	/* The diagnostics report keeps its per-library counters in tables of 64:
-	 * a 65th unit would run uncounted, and a library the guest runs but the
-	 * report shows as never entered is the result this build exists to
-	 * catch. */
-	require(libraries.size() <= 64);
+	/* The diagnostics report keeps its per-library counters in tables of
+	 * library_slots (aot_diagnostics.hpp): a unit past them would run
+	 * uncounted, and a library the guest runs but the report shows as never
+	 * entered is the result this build exists to catch. The build refuses a
+	 * larger set already (aot/CMakeLists.txt); this is the same bound where it
+	 * is used. */
+	require(libraries.size() <= aot::library_slots);
 	/* The component is on by default; the harness turns it on and off row by
 	 * row (set_enabled) and starts each scenario from the engine alone. */
 	require(aot_runtime::enabled());
@@ -7980,8 +8263,17 @@ int main(int argc, char **argv)
 		require(std::sscanf(cfg.only.c_str(), "%llx:%llx:%d:%d", &seed,
 			&pc, &faulting, &tbi) == 4);
 		constexpr std::uint64_t bias = 0x7123'0000'0000ULL;
-		const auto image = load_library(
-			libraries[cfg.library < 0 ? 0 : cfg.library].host);
+		const auto &file = libraries[cfg.library < 0 ? 0 : cfg.library];
+		const auto image = load_library(file.host, file.index);
+		for (const auto &range : image.i8mm_excluded) {
+			if (range.start <= pc && pc < range.end) {
+				std::fprintf(stderr, "I8MM replay PC %llx is in excluded "
+					"range [%llx, %llx) of library %zu\n", pc,
+					static_cast<unsigned long long>(range.start),
+					static_cast<unsigned long long>(range.end), file.index);
+				return 1;
+			}
+		}
 		g_sites_image = &image;
 		auto c = make_case_from_seed(seed, bias, pc, faulting != 0,
 			tbi != 0, arena_base(bias));
@@ -8008,11 +8300,33 @@ int main(int argc, char **argv)
 			call; \
 		} \
 	} while (0)
-	const auto fixture_rows = [&](const LibraryImage &image,
+	const auto fixture_rows = [&](const LibraryImage &full_image,
 	                              const std::vector<Function> &functions) {
-		AOT_ROW(loop_through_another_range(image, functions));
-		AOT_ROW(code_change_in_the_dispatch_window(image, functions, false));
-		AOT_ROW(code_change_in_the_dispatch_window(image, functions, true));
+		AOT_ROW(i8mm_fixture_is_native(full_image));
+		AOT_ROW(i8mm_runs_without_steps(full_image));
+		AOT_ROW(i8mm_incomplete_trace_is_refused(full_image));
+		std::optional<LibraryImage> fixed;
+		std::vector<Function> fixed_functions;
+		if (!full_image.i8mm_excluded.empty()) {
+			/* The fixed-address scenarios map only the pages before the
+			 * dedicated I8MM page. The generic differential above and
+			 * replay keep the whole image and check the full path. */
+			const auto end = i8mm_fixture_pc & ~(page_bytes - 1);
+			for (const auto &range : full_image.i8mm_excluded)
+				require(range.start >= end);
+			fixed = full_image;
+			fixed->bytes.resize(end);
+			fixed->pages = end / page_bytes;
+			fixed->i8mm_excluded.clear();
+			for (const auto &f : functions)
+				if (f.start < end)
+					fixed_functions.push_back({f.start, std::min(f.end, end)});
+		}
+		const auto &image = fixed ? *fixed : full_image;
+		const auto &scenario_functions = fixed ? fixed_functions : functions;
+		AOT_ROW(loop_through_another_range(image, scenario_functions));
+		AOT_ROW(code_change_in_the_dispatch_window(image, scenario_functions, false));
+		AOT_ROW(code_change_in_the_dispatch_window(image, scenario_functions, true));
 		AOT_ROW(edges_into_a_page_that_differs(image));
 		AOT_ROW(edges_into_a_page_that_matches(image));
 		AOT_ROW(next_page_changes_after_its_neighbour_was_compared(image));
@@ -8022,8 +8336,8 @@ int main(int argc, char **argv)
 		AOT_ROW(misaligned_cas_follows_the_profile(image));
 		AOT_ROW(more_instances_than_the_binder_holds(image));
 		AOT_ROW(a_dropped_binder_gives_back_its_page_states(image));
-		AOT_ROW(code_change_history_overflows(image, functions));
-		AOT_ROW(a_changed_bit_anywhere_in_a_page_is_refused(image, functions));
+		AOT_ROW(code_change_history_overflows(image, scenario_functions));
+		AOT_ROW(a_changed_bit_anywhere_in_a_page_is_refused(image, scenario_functions));
 		AOT_ROW(a_shootdown_reaches_a_native_loop(image));
 		AOT_ROW(memory_copy_and_set_match_the_engine(image));
 		AOT_ROW(memory_copy_and_set_started_at_the_epilogue(image));
@@ -8032,20 +8346,21 @@ int main(int argc, char **argv)
 		AOT_ROW(accesses_over_a_boundary_match_the_engine(image));
 		AOT_ROW(a_crossing_on_a_pages_last_word_is_the_engines(image));
 		AOT_ROW(a_system_call_retires_once(image));
+		AOT_ROW(xpaclri_strips_in_covered_code(image));
+		AOT_ROW(sha512_runs_without_steps(image));
+		AOT_ROW(unsized_assembly_preserves_execution(image));
 		AOT_ROW(an_unpaid_run_before_a_stepped_fault_reports_what_was_paid(
 			image));
 		AOT_ROW(a_series_of_unpaid_entries_stays_within_the_bound(image));
 		AOT_ROW(a_cycle_of_unpaid_entries_returns_for_the_poll(image));
 		AOT_ROW(a_late_step_stays_within_the_dispatch_bound(image));
-		AOT_ROW(a_counted_access_is_counted_once(image));
 		AOT_ROW(short_entries_are_left_to_the_engine(image));
 		AOT_ROW(a_series_of_entries_is_cut_off_at_its_cap(image));
 		AOT_ROW(a_ring_that_wraps_retires_the_live_instances_it_overlaps(image));
 		AOT_ROW(a_system_call_retires_what_the_executor_alone_retires(image));
+		AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(image));
 		if (g_jit_executor) {
 			AOT_ROW(a_step_is_resolved_in_the_call_that_found_it(image));
-			AOT_ROW(a_step_that_cannot_be_built_keeps_the_count_of_its_entry(
-				image));
 			AOT_ROW(a_step_runs_one_block_whatever_its_links_say(image));
 			AOT_ROW(an_unfused_reservation_is_broken_by_a_store_of_rewritten_code(
 				image));
@@ -8084,9 +8399,9 @@ int main(int argc, char **argv)
 		if ((!cfg.rows.empty() || cfg.fixture_only) &&
 		    !file.guest.ends_with("/libaotfixture.so"))
 			continue;
-		const auto image = load_library(file.host);
+		const auto image = load_library(file.host, file.index);
 		g_sites_image = &image;
-		const auto functions = load_functions(cfg.functions, file.index);
+		const auto functions = load_functions(cfg.functions, image);
 		std::fprintf(stderr, "library %zu %s: %zu functions\n", file.index,
 			file.guest.c_str(), functions.size());
 		/* A sample of a large library: evenly spaced functions. */
@@ -8116,9 +8431,12 @@ int main(int argc, char **argv)
 			scenarios_done = true;
 		}
 		aot::reset_stats();
-		const auto sites = load_sites(cfg.sites, file.index);
+		const auto sites = load_sites(cfg.sites, image);
 		const auto t = differential(cfg, image, sample, sites);
 		const auto st = aot::stats();
+		if (!image.i8mm_excluded.empty())
+			std::fprintf(stderr, "I8MM library %zu: %zu differential paths excluded\n",
+				image.index, t.i8mm);
 		std::fprintf(stderr,
 			"differential: %zu cases, %zu compared, %zu unbounded "
 			"(%zu not repeatable, %zu too slow), %zu finished, %zu faulting, "
@@ -8127,7 +8445,7 @@ int main(int argc, char **argv)
 			"binds %llu verifications %llu retired %llu refills %llu "
 			"refusals sp %llu fp %llu poisoned %llu unreadable %llu "
 			"crossings performed %llu\n",
-			t.cases, t.compared, t.skipped, t.nondeterministic, t.slow,
+			t.cases, t.compared, t.skipped - t.i8mm, t.nondeterministic, t.slow,
 			t.finished, t.faulted, t.fault_events, t.flagged, t.deferred,
 			static_cast<unsigned long long>(st.enters),
 			static_cast<unsigned long long>(st.steps),
@@ -8160,6 +8478,9 @@ int main(int argc, char **argv)
 		const auto traced =
 			exits_lie_on_the_stepped_trace(cfg, image, sample, sites);
 		const auto trace_stats = aot::stats();
+		if (!image.i8mm_excluded.empty())
+			std::fprintf(stderr, "I8MM library %zu: %zu stepped traces excluded\n",
+				image.index, traced.i8mm);
 		std::fprintf(stderr, "stepped trace: %zu of %zu starts followed "
 			"(%zu tried, %zu unbounded, %zu not steppable), %zu exits on "
 			"%zu recorded states; enters %llu\n", traced.traced,
@@ -8245,11 +8566,10 @@ int main(int argc, char **argv)
 			++at;
 		const auto &first = libraries[at];
 		const auto &second = libraries[(at + 1) % libraries.size()];
-		const auto image = load_library(first.host);
-		const auto other = load_library(second.host);
-		cross_library_branches(image, load_functions(cfg.functions,
-			first.index), other, load_functions(cfg.functions,
-			second.index));
+		const auto image = load_library(first.host, first.index);
+		const auto other = load_library(second.host, second.index);
+		cross_library_branches(image, load_functions(cfg.functions, image),
+			other, load_functions(cfg.functions, other));
 	}
 	/* Nothing in the whole run counted a departure that had nothing to count
 	 * out. */

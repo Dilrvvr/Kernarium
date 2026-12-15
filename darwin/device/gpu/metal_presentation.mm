@@ -2,7 +2,6 @@
 
 #include "metal_presentation.hpp"
 
-#include "display_activity_log.hpp"
 #include "display_geometry.hpp"
 #include "frame_tap_registry.hpp"
 #include "metal_scanout_shader.hpp"
@@ -45,11 +44,8 @@ namespace {
 {
     static const double interval = [] {
         const char* value = std::getenv("UML_GPU_FRAME_STATS");
-        if (value == nullptr) {
-            /* The display activity log wants the same counters, and asking
-             * for it is an explicit opt-in already. */
-            return displayActivityLog().enabled() ? 1.0 : 0.0;
-        }
+        if (value == nullptr)
+            return 0.0;
         char* end = nullptr;
         const double seconds = std::strtod(value, &end);
         if (end == value || !(seconds > 0.0))
@@ -455,34 +451,12 @@ struct MetalPresentationState final :
             if (!scanoutPassSamples(texture) || texture.device != device ||
                 texture.width < scanout.sourceWidth ||
                 texture.height < scanout.sourceHeight) {
-                displayActivityLog().record(
-                    "present display=native reject=texture handle=%p "
-                    "type=%lu layers=%lu size=%lux%lu need=%ux%u "
-                    "same-device=%d",
-                    scanout.texture,
-                    static_cast<unsigned long>(texture.textureType),
-                    static_cast<unsigned long>(texture.arrayLength),
-                    static_cast<unsigned long>(texture.width),
-                    static_cast<unsigned long>(texture.height),
-                    scanout.sourceWidth,
-                    scanout.sourceHeight,
-                    texture.device == device ? 1 : 0);
                 return PresentOutcome::unsupported;
             }
             /* The pass scales the scanout rectangle into the drawable at the
              * rectangle's own aspect, whatever size the framebuffer has. */
             const auto sampling = scanoutPassSampling(texture, scanout);
             if (!sampling) {
-                displayActivityLog().record(
-                    "present display=native reject=geometry texture=%p "
-                    "source=%ux%u view=%ux%u+%u+%u",
-                    scanout.texture,
-                    scanout.sourceWidth,
-                    scanout.sourceHeight,
-                    scanout.width,
-                    scanout.height,
-                    scanout.sourceX,
-                    scanout.sourceY);
                 return PresentOutcome::unsupported;
             }
             bool superseded = false;
@@ -843,7 +817,6 @@ struct MetalPresentationState final :
         if (frameStatisticsInterval() <= 0.0)
             return;
         const DisplayStatistics total = snapshot();
-        recordDisplayStatistics("native", true, total);
         std::fprintf(
             stderr,
             "Native display final: guest %llu presented %llu dropped %llu "
@@ -885,7 +858,6 @@ struct MetalPresentationState final :
         reportedPresentedFrames = total.presentedFrames;
         reportedDroppedFrames = total.droppedFrames;
         reportedCpuFallbackFrames = total.cpuFallbackFrames;
-        recordDisplayStatistics("native", false, total);
         std::fprintf(
             stderr,
             "Native display frames: guest %.1f/s presented %.1f/s dropped "

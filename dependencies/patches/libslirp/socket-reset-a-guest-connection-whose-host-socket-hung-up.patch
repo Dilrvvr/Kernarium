@@ -95,10 +95,10 @@ index 9b7526afdf9cc2be956356c1a69a80f9d5966cb1..c577ab4f380144b6f52ee285161e342f
              /*
               * Check for URG data
 diff --git a/src/socket.c b/src/socket.c
-index 6b65be197eea31e8bcb4ce22b1c29327a11198de..3d72b938be4615a441a45a7df0cc61331cc9c174 100644
+index 0b4e5e396d3dc8b969b39535f4abcba51665fa02..4c25b5a0ba647f9674f544f6c0a0862046ace817 100644
 --- a/src/socket.c
 +++ b/src/socket.c
-@@ -169,6 +169,58 @@ size_t sopreprbuf(struct socket *so, struct iovec *iov, int *np)
+@@ -171,6 +171,58 @@ size_t sopreprbuf(struct socket *so, struct iovec *iov, int *np)
      return iov[0].iov_len + (n - 1) * iov[1].iov_len;
  }
  
@@ -157,7 +157,7 @@ index 6b65be197eea31e8bcb4ce22b1c29327a11198de..3d72b938be4615a441a45a7df0cc6133
  /*
   * Read from so's socket into sb_snd, updating all relevant sbuf fields
   * NOTE: This will only be called if it is select()ed for reading, so
-@@ -198,16 +250,14 @@ int soread(struct socket *so)
+@@ -200,16 +252,14 @@ int soread(struct socket *so)
          else {
              int err;
              socklen_t elen = sizeof err;
@@ -177,7 +177,7 @@ index 6b65be197eea31e8bcb4ce22b1c29327a11198de..3d72b938be4615a441a45a7df0cc6133
                  } else {
                      if (getsockopt(so->s, SOL_SOCKET, SO_ERROR, &err, &elen) < 0) {
                          err = errno;
-@@ -219,8 +269,7 @@ int soread(struct socket *so)
+@@ -221,8 +271,7 @@ int soread(struct socket *so)
                         errno, g_strerror(errno));
              sofcantrcvmore(so);
  
@@ -187,7 +187,7 @@ index 6b65be197eea31e8bcb4ce22b1c29327a11198de..3d72b938be4615a441a45a7df0cc6133
                  tcp_drop(sototcpcb(so), err);
              } else {
                  tcp_sockclosed(sototcpcb(so));
-@@ -978,6 +1027,72 @@ void sofwdrain(struct socket *so)
+@@ -980,6 +1029,72 @@ void sofwdrain(struct socket *so)
          sofcantsendmore(so);
  }
  
@@ -279,7 +279,7 @@ index c7c683401eef71a0bedbabe31758cf3209a2b375..819638272cde92d20db89b7e23fc768f
  /* Prepare iov for storing into the sb */
  size_t sopreprbuf(struct socket *so, struct iovec *iov, int *np);
 diff --git a/src/tcp_input.c b/src/tcp_input.c
-index 3e80126029ea25b40f3cb72db003a5989137667e..898ea8fe1407bc391dfe1eaf177d180502257401 100644
+index 16cb908d6d8a28402f07e95f911db38b88f0e06b..d40fb1c1ece02bf893c3e650ca9be65d1b0fdaa8 100644
 --- a/src/tcp_input.c
 +++ b/src/tcp_input.c
 @@ -47,6 +47,25 @@
@@ -338,7 +338,7 @@ index 3e80126029ea25b40f3cb72db003a5989137667e..898ea8fe1407bc391dfe1eaf177d1805
  
              /*
               * If this is a short packet, then ACK now - with Nagel
-@@ -1316,11 +1323,7 @@ dodata:
+@@ -1318,11 +1325,7 @@ dodata:
              tp->t_flags |= TF_DELACK;
              tp->rcv_nxt += ti->ti_len;
              tiflags = ti->ti_flags & TH_FIN;

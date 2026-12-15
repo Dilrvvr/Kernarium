@@ -46,8 +46,7 @@ LSL_X0_3 = 0xD37D_F000
 
 
 def load_generator():
-    spec = importlib.util.spec_from_file_location("indirect_polymorphic_corpus",
-                                                  GENERATOR)
+    spec = importlib.util.spec_from_file_location("indirect_polymorphic_corpus", GENERATOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -67,8 +66,7 @@ def run(words: list[int], registers: list[int], table: list[int]):
         word = words[index]
         retired += 1
         if retired > RETIRE_LIMIT:
-            raise SystemExit("the program does not stop within the runner's "
-                             "limit")
+            raise SystemExit("the program does not stop within the runner's limit")
         here = CODE_BASE + 4 * index
         nxt = index + 1
         rd, rn = word & 31, (word >> 5) & 31
@@ -100,23 +98,24 @@ def run(words: list[int], registers: list[int], table: list[int]):
             slot = (registers[2] + 8 * registers[9] - DATA) // 8
             registers[8] = table[slot]
         else:
-            raise SystemExit(f"{word:08x} is not an instruction of these "
-                             "programs")
+            raise SystemExit(f"{word:08x} is not an instruction of these programs")
         index = nxt
 
 
 def check_record(gen, record: dict, meta: dict) -> int:
     if record != gen.build():
         raise SystemExit(f"{record['record']}: not the script's record")
-    if meta.get("script") != gen.SITE or \
-            any(meta.get(key) != value for key, value in gen.counts().items()) \
-            or meta.get("sha256") != hashlib.sha256(
-                GENERATOR.read_bytes()).hexdigest():
+    if (
+        meta.get("script") != gen.SITE
+        or any(meta.get(key) != value for key, value in gen.counts().items())
+        or meta.get("sha256") != hashlib.sha256(GENERATOR.read_bytes()).hexdigest()
+    ):
         raise SystemExit("provenance.json describes another script")
     if record["options"] != [] or record["profiles"] != ["4k"]:
         raise SystemExit(f"{record['record']}: not an optionless 4 KiB record")
-    programs = [[int(word, 16) for _offset, word in program["words"]]
-                for program in record["programs"]]
+    programs = [
+        [int(word, 16) for _offset, word in program["words"]] for program in record["programs"]
+    ]
     fill = gen.corpus.FILL_REGISTERS
     names = set()
     shapes = set()
@@ -124,8 +123,12 @@ def check_record(gen, record: dict, meta: dict) -> int:
         name = case["name"]
         names.add(name)
         words = programs[case["program"]]
-        if case["event"] != "system-call" or case["invalid_encoding"] or \
-                case["native"] or "fault" in case:
+        if (
+            case["event"] != "system-call"
+            or case["invalid_encoding"]
+            or case["native"]
+            or "fault" in case
+        ):
             raise SystemExit(f"{name}: not a completed plain case")
         initial = case["initial"]
         if "tbi_enabled" in initial and int(initial["tbi_enabled"], 16) != 1:
@@ -144,38 +147,39 @@ def check_record(gen, record: dict, meta: dict) -> int:
             if int(region["address"], 16) != DATA or region["flags"] != 19:
                 raise SystemExit(f"{name}: the table is not at {DATA:#x}")
             svc = words.index(SVC)
-            table = [CODE_BASE + 4 * (svc + 1 + 3 * target)
-                     for target in range(4)]
-            page = bytearray(bytes((index * 0x9D + 0x3B) & 0xFF
-                                   for index in range(4096)))
+            table = [CODE_BASE + 4 * (svc + 1 + 3 * target) for target in range(4)]
+            page = bytearray(bytes((index * 0x9D + 0x3B) & 0xFF for index in range(4096)))
             for target, address in enumerate(table):
-                page[8 * target:8 * target + 8] = address.to_bytes(8, "little")
-            if region["blob"] != hashlib.sha256(bytes(page)).hexdigest() or \
-                    region["expected"]:
-                raise SystemExit(f"{name}: the table page is not written "
-                                 "out here")
+                page[8 * target : 8 * target + 8] = address.to_bytes(8, "little")
+            if region["blob"] != hashlib.sha256(bytes(page)).hexdigest() or region["expected"]:
+                raise SystemExit(f"{name}: the table page is not written out here")
         start = list(registers)
         retired, pc = run(words, registers, table)
         if retired != case["retired"]:
-            raise SystemExit(f"{name}: retires {retired}, the case says "
-                             f"{case['retired']}")
-        expected = {key: int(value, 16)
-                    for key, value in case["expected"].items()}
+            raise SystemExit(f"{name}: retires {retired}, the case says {case['retired']}")
+        expected = {key: int(value, 16) for key, value in case["expected"].items()}
         if expected.pop("pc") != pc:
             raise SystemExit(f"{name}: the PC after the SVC differs")
-        changed = {f"x{number}": registers[number]
-                   for number in range(31) if registers[number] != start[number]}
-        if {f"x{int(key[1:])}": value for key, value in expected.items()} != \
-                changed:
-            raise SystemExit(f"{name}: the registers it changes are not the "
-                             "case's expectation")
-        shapes.add(("ret" if RET in words and BLR_X8 not in words and
-                    BR_X8 not in words else "blr" if BLR_X8 in words else "br",
-                    "tbi" if "tbi_enabled" in initial else "plain"))
+        changed = {
+            f"x{number}": registers[number]
+            for number in range(31)
+            if registers[number] != start[number]
+        }
+        if {f"x{int(key[1:])}": value for key, value in expected.items()} != changed:
+            raise SystemExit(f"{name}: the registers it changes are not the case's expectation")
+        shapes.add(
+            (
+                "ret"
+                if RET in words and BLR_X8 not in words and BR_X8 not in words
+                else "blr"
+                if BLR_X8 in words
+                else "br",
+                "tbi" if "tbi_enabled" in initial else "plain",
+            )
+        )
     if len(names) != len(record["cases"]):
         raise SystemExit("two cases share a name")
-    if shapes != {(kind, mode) for kind in ("ret", "blr", "br")
-                  for mode in ("plain", "tbi")}:
+    if shapes != {(kind, mode) for kind in ("ret", "blr", "br") for mode in ("plain", "tbi")}:
         raise SystemExit("a branch kind lacks a mode")
     return len(record["cases"])
 
@@ -186,10 +190,8 @@ def main() -> int:
     corpus, _tokens = builder.decode_pack(pathlib.Path(sys.argv[1]).read_bytes())
     ours = list(builder.dump_records(corpus, [gen.PRODUCER]))
     if len(ours) != 1:
-        raise SystemExit(f"{len(ours)} arm64-indirect-polymorphic records, "
-                         "expected one")
-    cases = check_record(gen, ours[0], corpus.meta.get("indirect_polymorphic",
-                                                        {}))
+        raise SystemExit(f"{len(ours)} arm64-indirect-polymorphic records, expected one")
+    cases = check_record(gen, ours[0], corpus.meta.get("indirect_polymorphic", {}))
     print(f"polymorphic indirect-branch records: {cases} cases")
     return 0
 

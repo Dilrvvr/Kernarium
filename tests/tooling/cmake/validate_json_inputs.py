@@ -137,13 +137,8 @@ def validate(path: Path) -> list[str]:
     try:
         parsed = json.loads(source, object_pairs_hook=JsonObject)
     except json.JSONDecodeError as error:
-        return [
-            f"{path}:{error.lineno}:{error.colno}: invalid JSON: {error.msg}"
-        ]
-    return [
-        f"{path}: duplicate JSON member at {member}"
-        for member in duplicate_paths(parsed)
-    ]
+        return [f"{path}:{error.lineno}:{error.colno}: invalid JSON: {error.msg}"]
+    return [f"{path}: duplicate JSON member at {member}" for member in duplicate_paths(parsed)]
 
 
 def maintained_inputs(source_root: Path) -> list[Path]:
@@ -152,14 +147,10 @@ def maintained_inputs(source_root: Path) -> list[Path]:
         current = Path(directory)
         if current == source_root:
             directories[:] = sorted(
-                name
-                for name in directories
-                if name not in EXCLUDED_ROOT_DIRECTORIES
+                name for name in directories if name not in EXCLUDED_ROOT_DIRECTORIES
             )
         else:
-            directories[:] = sorted(
-                name for name in directories if name != "__pycache__"
-            )
+            directories[:] = sorted(name for name in directories if name != "__pycache__")
         for name in sorted(files):
             if Path(name).suffix.lower() in {".json", ".jsonc"}:
                 inputs.append(current / name)
@@ -172,10 +163,7 @@ def parse_arguments() -> argparse.Namespace:
     selection.add_argument(
         "--source-root",
         type=Path,
-        help=(
-            "scan maintained inputs while excluding build, external, "
-            "and Linux trees"
-        ),
+        help=("scan maintained inputs while excluding build, external, and Linux trees"),
     )
     selection.add_argument(
         "--input",
@@ -192,8 +180,7 @@ def main() -> int:
         source_root = arguments.source_root.resolve()
         if not source_root.is_dir():
             print(
-                f"JSON input policy: source root is not a directory: "
-                f"{source_root}",
+                f"JSON input policy: source root is not a directory: {source_root}",
                 file=sys.stderr,
             )
             return 2

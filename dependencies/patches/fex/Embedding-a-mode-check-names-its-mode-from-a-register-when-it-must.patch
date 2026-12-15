@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 04:21:06 +0900
+Subject: [PATCH] Embedding: a mode check names its mode from a register when
+ it must
+
+The check after an instruction that may change the floating-point mode
+xors the mode it read with the mode the translation assumes. The
+logical-immediate form of eor holds one run of ones repeated across the
+register, so a mode of DAZ with CHECK_SPECIAL, FTZ with CHECK_ALL and
+more have none. The emitter leaves its immediate fields unset for such
+a value and its assertion is compiled out, so the instruction gets an
+immediate nobody chose: bits left on the emitter's stack, which in a
+release build name the mode of DAZ alone.
+
+The check was then wrong in both directions. It ended the dispatch when
+the mode had not changed, and it did not end it when the mode changed
+to that other one, so code made for the old mode went on running.
+
+Load a mode with no immediate form into a register first.
+---
+ FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+index 1b0b6a24cbffeaf0f3f1df5283daf6939e929900..13cbf4e857c1de9d9c50e1a25e5c7fafc4e9253e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
+@@ -665,7 +665,15 @@ DEF_OP(EmbedderFPModeCheck) {
+                                                Core::EMBEDDER_FP_MODE_CHECK_ALL | Core::EMBEDDER_FP_MODE_X87 |
+                                                Core::EMBEDDER_FP_MODE_ALIGNMENT);
+   if (Expected != 0) {
+-    eor(ARMEmitter::Size::i32Bit, TMP2, TMP2, Expected);
++    // A logical immediate is one run of ones repeated across the register,
++    // which only some sets of mode bits are (DAZ with CHECK_SPECIAL is not).
++    // The others come from a register.
++    if (IsImmLogical(Expected, 32)) {
++      eor(i32, TMP2, TMP2, Expected);
++    } else {
++      mov(i32, TMP3, Expected);
++      eor(i32, TMP2, TMP2, TMP3);
++    }
+   }
+   cbnz_OrRestart(ARMEmitter::Size::i32Bit, TMP2, &Site->Entry);
+   EmbedderBudgetSites.push_back(std::move(Site));

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "arm64_base_system_operation_test_support.hpp"
+#include "arm64_counter_gadget_test_support.hpp"
 
 #include "cpu/arm64/gadgets/program.hpp"
 
@@ -49,5 +50,7 @@ void all_profile_illegal_families_fold_at_translation()
 int main()
 {
 	all_profile_illegal_families_fold_at_translation();
+	arm64_counter_gadget_test::gadget_counter_reads_are_direct();
 	std::puts("arm64-base-system-operation-gadget: specialization passed");
+	return 0;
 }

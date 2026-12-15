@@ -412,7 +412,7 @@ index 7c9695b9355ece6bdeed3b6e64c5caefede2d07a..8f933869e2aea0948b3b19dd161a9090
  };
  
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
-index 76023fed59a434d5aa2323fba443e4b8ab68fc79..b9b109b90eacfaca28eaa1435caf1113861c811e 100644
+index 9bff4d1669f3ae707eec0f7ff4c17ccd7c6b98a1..9d74b4d34853d66c2d55ae47d8ab89c55973682b 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 @@ -92,10 +92,10 @@ constexpr std::array<DispatchTableEntry, 143> X87F64OpTable = {{

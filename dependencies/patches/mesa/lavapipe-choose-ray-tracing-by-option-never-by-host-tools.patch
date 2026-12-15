@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 21:17:56 +0900
+Subject: [PATCH] lavapipe: choose ray tracing by option, never by host tools
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep Darwin auto builds independent of glslang. An explicit request
+for ray tracing requires the shader compiler.
+
+Guard the current acceleration builder without restoring the removed
+radix sorter. Keep the existing Darwin default and honor the lavapipe
+option independently of other drivers’ BVH needs.
+---
+ meson.build                                   | 15 +++++++-
+ meson.options                                 |  7 ++++
+ .../lavapipe/lvp_acceleration_structure.c     | 21 ++++++++++
+ src/gallium/frontends/lavapipe/lvp_device.c   | 38 +++++++++++--------
+ src/gallium/frontends/lavapipe/lvp_formats.c  |  2 +
+ src/gallium/frontends/lavapipe/meson.build    |  4 ++
+ 6 files changed, 69 insertions(+), 18 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 6c01167c4ec5ccc9ba0975e0f898bcab3eac8348..dac59dd9754efe7f16daa15148ae341e32bcc6d4 100644
+--- a/meson.build
++++ b/meson.build
+@@ -731,16 +731,27 @@ if with_gallium_d3d12 and not _with_gallium_d3d12_video.disabled()
+   pre_args += '-DHAVE_GALLIUM_D3D12_VIDEO'
+ endif
+ 
+-with_bvh = with_amd_vk or with_intel_vk or with_swrast_vk or with_freedreno_vk
++_with_bvh_required = with_amd_vk or with_intel_vk or with_freedreno_vk
+ _glslang_preamble_version = '12.2'
+ 
+ # GLSL has interesting version output and Meson doesn't parse it correctly as of
+ # Meson 1.4.0
++_lvp_rt = get_option('lavapipe-ray-tracing').disable_auto_if(
++  host_machine.system() == 'darwin')
++if with_vulkan_overlay_layer or with_aco_tests or _with_bvh_required
++  _glslang_required = true
++elif with_swrast_vk
++  _glslang_required = _lvp_rt
++else
++  _glslang_required = false
++endif
+ prog_glslang = find_program(
+   'glslangValidator',
+   native : true,
+-  required : with_vulkan_overlay_layer or with_aco_tests or with_bvh
++  required : _glslang_required
+ )
++with_lvp_rt = with_swrast_vk and not _lvp_rt.disabled() and prog_glslang.found()
++with_bvh = _with_bvh_required or with_lvp_rt
+ 
+ if prog_glslang.found()
+   _glslang_version = run_command(prog_glslang, ['--version'], check : false).stdout().split(':')[2]
+diff --git a/meson.options b/meson.options
+index e5bed502e346a8ffcd3d20b90cadb223e792a43f..dc0f03cc75d1e6b022e56ae185a12217c34e6bf1 100644
+--- a/meson.options
++++ b/meson.options
+@@ -208,6 +208,13 @@ option(
+                 'will be built'
+ )
+ 
++option(
++  'lavapipe-ray-tracing',
++  type : 'feature',
++  value : 'auto',
++  description : 'Build lavapipe ray tracing (auto is disabled on Darwin).'
++)
++
+ # Note that the freedreno gallium driver doesn't support KGSL.
+ # On those systems, zink with Turnip should be used instead.
+ # WSL is only supported for the replay tool.
+diff --git a/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c b/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
+index cde55b0e107dbc442a3f73c2d5aada2c1c46f833..3edf257a7c8ad17652874a035afbca6ce52e9c0f 100644
+--- a/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
++++ b/src/gallium/frontends/lavapipe/lvp_acceleration_structure.c
+@@ -7,6 +7,7 @@
+ #include "lvp_entrypoints.h"
+ #include "lvp_private.h"
+ 
++#ifdef LVP_RAY_TRACING
+ #include "bvh/vk_bvh_defines.h"
+ 
+ static uint32_t
+@@ -643,3 +644,23 @@ lvp_CmdBuildAccelerationStructuresKHR(VkCommandBuffer commandBuffer, uint32_t in
+ 
+    lvp_enqueue_restore_state(commandBuffer);
+ }
++
++#else /* !LVP_RAY_TRACING */
++
++/* Without the runtime BVH builder the device advertises no acceleration
++ * structures, ray queries or ray tracing pipelines. */
++VkResult
++lvp_device_init_accel_struct_state(struct lvp_device *device)
++{
++   return VK_SUCCESS;
++}
++
++void
++lvp_encode_as(struct vk_acceleration_structure *dst, VkDeviceAddress intermediate_as_addr,
++              VkDeviceAddress intermediate_header_addr, uint32_t leaf_count,
++              VkGeometryTypeKHR geometry_type)
++{
++   UNREACHABLE("acceleration structures are not supported");
++}
++
++#endif /* LVP_RAY_TRACING */
+diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
+index 98b3c580ddf2d594149ca1ca9547ad60ccb13a4e..58dbe1efa21aa1623de482e4c1acb595a994e2e0 100644
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -133,10 +133,16 @@ static const struct vk_instance_extension_table lvp_instance_extensions_supporte
+ #endif
+ };
+ 
++#ifdef LVP_RAY_TRACING
++#define LVP_RT_SUPPORTED true
++#else
++#define LVP_RT_SUPPORTED false
++#endif
++
+ static const struct vk_device_extension_table lvp_device_extensions_supported = {
+    .KHR_8bit_storage                      = true,
+    .KHR_16bit_storage                     = true,
+-   .KHR_acceleration_structure            = true,
++   .KHR_acceleration_structure            = LVP_RT_SUPPORTED,
+    .KHR_bind_memory2                      = true,
+    .KHR_buffer_device_address             = true,
+    .KHR_create_renderpass2                = true,
+@@ -194,10 +200,10 @@ static const struct vk_device_extension_table lvp_device_extensions_supported =
+    .KHR_multiview                         = true,
+    .KHR_push_descriptor                   = true,
+    .KHR_pipeline_library                  = true,
+-   .KHR_ray_query                         = true,
+-   .KHR_ray_tracing_maintenance1          = true,
+-   .KHR_ray_tracing_pipeline              = true,
+-   .KHR_ray_tracing_position_fetch        = true,
++   .KHR_ray_query                         = LVP_RT_SUPPORTED,
++   .KHR_ray_tracing_maintenance1          = LVP_RT_SUPPORTED,
++   .KHR_ray_tracing_pipeline              = LVP_RT_SUPPORTED,
++   .KHR_ray_tracing_position_fetch        = LVP_RT_SUPPORTED,
+    .KHR_relaxed_block_layout              = true,
+    .KHR_robustness2                       = true,
+    .KHR_sampler_mirror_clamp_to_edge      = true,
+@@ -288,7 +294,7 @@ static const struct vk_device_extension_table lvp_device_extensions_supported =
+ #endif
+    .EXT_pipeline_creation_feedback        = true,
+    .EXT_pipeline_creation_cache_control   = true,
+-   .EXT_pipeline_library_group_handles    = true,
++   .EXT_pipeline_library_group_handles    = LVP_RT_SUPPORTED,
+    .EXT_pipeline_protected_access         = true,
+    .EXT_pipeline_robustness               = true,
+    .EXT_post_depth_coverage               = true,
+@@ -598,11 +604,11 @@ lvp_get_features(const struct lvp_physical_device *pdevice,
+       .pushDescriptor = true,
+ 
+       /* VK_KHR_acceleration_structure */
+-      .accelerationStructure = true,
++      .accelerationStructure = LVP_RT_SUPPORTED,
+       .accelerationStructureCaptureReplay = false,
+       .accelerationStructureIndirectBuild = false,
+       .accelerationStructureHostCommands = false,
+-      .descriptorBindingAccelerationStructureUpdateAfterBind = true,
++      .descriptorBindingAccelerationStructureUpdateAfterBind = LVP_RT_SUPPORTED,
+ 
+       /* VK_EXT_descriptor_buffer */
+       .descriptorBuffer = true,
+@@ -669,24 +675,24 @@ lvp_get_features(const struct lvp_physical_device *pdevice,
+       .advancedBlendCoherentOperations = true,
+ 
+       /* VK_KHR_ray_query */
+-      .rayQuery = true,
++      .rayQuery = LVP_RT_SUPPORTED,
+ 
+       /* VK_KHR_ray_tracing_maintenance1 */
+-      .rayTracingMaintenance1 = true,
+-      .rayTracingPipelineTraceRaysIndirect2 = true,
++      .rayTracingMaintenance1 = LVP_RT_SUPPORTED,
++      .rayTracingPipelineTraceRaysIndirect2 = LVP_RT_SUPPORTED,
+ 
+       /* VK_KHR_ray_tracing_pipeline */
+-      .rayTracingPipeline = true,
++      .rayTracingPipeline = LVP_RT_SUPPORTED,
+       .rayTracingPipelineShaderGroupHandleCaptureReplay = false,
+       .rayTracingPipelineShaderGroupHandleCaptureReplayMixed = false,
+-      .rayTracingPipelineTraceRaysIndirect = true,
+-      .rayTraversalPrimitiveCulling = true,
++      .rayTracingPipelineTraceRaysIndirect = LVP_RT_SUPPORTED,
++      .rayTraversalPrimitiveCulling = LVP_RT_SUPPORTED,
+ 
+       /* VK_EXT_pipeline_library_group_handles */
+-      .pipelineLibraryGroupHandles = true,
++      .pipelineLibraryGroupHandles = LVP_RT_SUPPORTED,
+ 
+       /* VK_KHR_ray_tracing_position_fetch */
+-      .rayTracingPositionFetch = true,
++      .rayTracingPositionFetch = LVP_RT_SUPPORTED,
+ 
+       /* VK_EXT_shader_object */
+       .shaderObject = true,
+diff --git a/src/gallium/frontends/lavapipe/lvp_formats.c b/src/gallium/frontends/lavapipe/lvp_formats.c
+index 8c335b66f322659befba8c29734b6efe12d6eb26..61173e323fc1720cad888a3acbba5ed115d3f34a 100644
+--- a/src/gallium/frontends/lavapipe/lvp_formats.c
++++ b/src/gallium/frontends/lavapipe/lvp_formats.c
+@@ -209,8 +209,10 @@ lvp_physical_device_get_format_properties(struct lvp_physical_device *physical_d
+                    VK_FORMAT_FEATURE_2_BLIT_DST_BIT);
+    }
+ 
++#ifdef LVP_RAY_TRACING
+    if (vk_acceleration_struct_vtx_format_supported(format))
+       buffer_features |= VK_FORMAT_FEATURE_2_ACCELERATION_STRUCTURE_VERTEX_BUFFER_BIT_KHR;
++#endif
+ 
+    /* VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16 (and the pipe format it
+     * maps to) must not advertise blit or buffer features per the Vulkan spec. */
+diff --git a/src/gallium/frontends/lavapipe/meson.build b/src/gallium/frontends/lavapipe/meson.build
+index 085eee22506952bb0e799a1661b0413a011b22ae..427e2b33778fecd4d6fac025715c1b21b96d02eb 100644
+--- a/src/gallium/frontends/lavapipe/meson.build
++++ b/src/gallium/frontends/lavapipe/meson.build
+@@ -58,6 +58,10 @@ endif
+ lvp_deps = []
+ lvp_flags = []
+ 
++if with_lvp_rt
++  lvp_flags += '-DLVP_RAY_TRACING'
++endif
++
+ if with_platform_x11
+   lvp_deps += dep_xcb_dri3
+ endif

@@ -30,7 +30,8 @@ std::size_t configured_option_bytes(
 }
 
 std::string default_guest_memory_argument(
-	const std::vector<std::string> &arguments, std::string_view fallback)
+	const std::vector<std::string> &arguments, std::string_view fallback,
+	bool x86_64_jit)
 {
 	auto limit = configured_option_bytes(arguments, "--memory-limit=");
 	if (limit == 0)
@@ -38,9 +39,13 @@ std::string default_guest_memory_argument(
 			::uml::platform::configured_process_memory_limit_bytes());
 	if (limit == 0)
 		return std::string{fallback};
+	/* A Mac run sizes its guest as the device does: from the launch set of
+	 * the runtime it runs. */
 	return "mem=" + std::to_string(
 		::uml::runtime::guest_memory::default_guest_memory_mib(
-			limit, launch_guest_cpu_count(arguments))) + "M";
+			limit, launch_guest_cpu_count(arguments),
+			::uml::runtime::guest_memory::runtime_launch_memory_set(
+				x86_64_jit, limit))) + "M";
 }
 
 bool parse_gpu_budget_bytes(
@@ -84,15 +89,21 @@ GpuBudgetPlan plan_gpu_budget(std::uint64_t guest_memory,
 	if (memory_limit_option != 0)
 		::uml::runtime::set_process_memory_limit(memory_limit_option);
 	GpuBudgetPlan plan;
-	plan.process_limit = ::uml::platform::process_memory_limit_bytes();
+	plan.process_limit = ::uml::platform::memory_planning_limit_bytes();
 	plan.guest_memory = guest_memory;
 	plan.guest_cpus = guest_cpus;
 	plan.parameters = parameters;
+	/* The JIT's step is part of the guest side's memory beyond the gadget
+	 * cache; it is added here, once, for a launch whose parameters ask. */
+	const auto step = parameters.x86_64_jit_step &&
+			!parameters.engine_rest_stated ?
+		::uml::runtime::guest_memory::x86_jit_cache_extra(plan.process_limit) :
+		0;
 	plan.engine = ::uml::runtime::guest_memory::engine_memory(
 		::uml::runtime::gadget_cache_budget_for(
 			static_cast<std::size_t>(guest_memory),
 			gadget_cache_option, guest_cpus),
-		guest_cpus, parameters.engine_rest);
+		guest_cpus, parameters.engine_rest + step);
 	plan.budget = ::uml::platform::compute_gpu_budget({
 		.process_limit = plan.process_limit,
 		.guest_memory = plan.guest_memory,

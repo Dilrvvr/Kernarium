@@ -14,8 +14,11 @@ import Testing
 /// provider chain initializes on this Metal device, independent of a guest.
 ///
 /// The iOS Simulator has no Metal 4 device, so its stack is Mesa's software
-/// renderer (llvmpipe) with no Vulkan driver and no KosmicKrisp. The same
-/// checks state that contract there.
+/// renderers: llvmpipe for OpenGL and lavapipe, linked the same way, as the
+/// Vulkan driver, with no KosmicKrisp. The same checks state that contract
+/// there, and the Simulator's own cases state what its Vulkan driver accepts
+/// from a guest.
+@Suite(.serialized)
 struct HostGraphicsStackTests {
     private static let eglDefaultDisplay = UnsafeMutableRawPointer(bitPattern: 0)
     private static let eglNoContext = UnsafeMutableRawPointer(bitPattern: 0)
@@ -31,43 +34,50 @@ struct HostGraphicsStackTests {
     private static let glRenderer: UInt32 = 0x1F01
     private static let glVersion: UInt32 = 0x1F02
 
-#if targetEnvironment(simulator)
-    /// The renderer's name in `GL_RENDERER`, and whether a Vulkan driver is
-    /// packaged: the Simulator's software renderer and none.
+    #if targetEnvironment(simulator)
+    /// The renderer's name in `GL_RENDERER`, and the framework that holds the
+    /// Vulkan driver: the Simulator's software renderers.
     private static let rendererName = "llvmpipe"
-    private static let packagesVulkanDriver = false
-#else
+    private static let vulkanDriver = "Lavapipe"
+    #else
     private static let rendererName = "zink"
-    private static let packagesVulkanDriver = true
-#endif
+    private static let vulkanDriver = "KosmicKrisp"
+    #endif
 
-    private typealias GetPlatformDisplay = @convention(c) (
-        UInt32, UnsafeMutableRawPointer?, UnsafePointer<Int32>?
-    ) -> UnsafeMutableRawPointer?
-    private typealias Initialize = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?,
-        UnsafeMutablePointer<Int32>?
-    ) -> UInt32
+    private typealias GetPlatformDisplay =
+        @convention(c) (
+            UInt32, UnsafeMutableRawPointer?, UnsafePointer<Int32>?
+        ) -> UnsafeMutableRawPointer?
+    private typealias Initialize =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?,
+            UnsafeMutablePointer<Int32>?
+        ) -> UInt32
     private typealias Terminate = @convention(c) (UnsafeMutableRawPointer?) -> UInt32
     private typealias BindAPI = @convention(c) (UInt32) -> UInt32
-    private typealias CreateContext = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
-        UnsafeMutableRawPointer?, UnsafePointer<Int32>?
-    ) -> UnsafeMutableRawPointer?
-    private typealias DestroyContext = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
-    ) -> UInt32
-    private typealias MakeCurrent = @convention(c) (
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
-        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
-    ) -> UInt32
-    private typealias QueryString = @convention(c) (
-        UnsafeMutableRawPointer?, Int32
-    ) -> UnsafePointer<CChar>?
+    private typealias CreateContext =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+            UnsafeMutableRawPointer?, UnsafePointer<Int32>?
+        ) -> UnsafeMutableRawPointer?
+    private typealias DestroyContext =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+        ) -> UInt32
+    private typealias MakeCurrent =
+        @convention(c) (
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?,
+            UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+        ) -> UInt32
+    private typealias QueryString =
+        @convention(c) (
+            UnsafeMutableRawPointer?, Int32
+        ) -> UnsafePointer<CChar>?
     private typealias GetError = @convention(c) () -> Int32
-    private typealias GetProcAddress = @convention(c) (
-        UnsafePointer<CChar>
-    ) -> UnsafeMutableRawPointer?
+    private typealias GetProcAddress =
+        @convention(c) (
+            UnsafePointer<CChar>
+        ) -> UnsafeMutableRawPointer?
     private typealias GetString = @convention(c) (UInt32) -> UnsafePointer<UInt8>?
 
     private static func symbol<T>(_ name: String, as type: T.Type) throws -> T {
@@ -87,23 +97,62 @@ struct HostGraphicsStackTests {
     }
 
     @Test
-    func vulkanDriverEntryPointIsPackagedOnADeviceOnly() throws {
+    func vulkanDriverEntryPointsResolveToThePackagedDriver() throws {
         try Self.selectRuntime()
-        // KosmicKrisp is linked directly rather than discovered through a
-        // Vulkan loader, so its own entry points must be in the process. The
-        // Simulator embeds no KosmicKrisp, so none may be.
+        // The Vulkan driver is linked directly rather than discovered through
+        // a Vulkan loader, so its own entry points must be in the process, and
+        // they must be the ones of the driver this product packages.
         for entryPoint in [
             "vkGetInstanceProcAddr",
             "vk_icdGetInstanceProcAddr",
             "vk_icdNegotiateLoaderICDInterfaceVersion",
         ] {
+            let address = try #require(
+                dlsym(UnsafeMutableRawPointer(bitPattern: -2), entryPoint),
+                "the process has no \(entryPoint)"
+            )
+            var image = Dl_info()
+            try #require(
+                dladdr(address, &image) != 0 && image.dli_fname != nil,
+                "\(entryPoint) belongs to no image"
+            )
+            let path = String(cString: image.dli_fname)
             #expect(
-                (dlsym(UnsafeMutableRawPointer(bitPattern: -2), entryPoint)
-                    != nil) == Self.packagesVulkanDriver,
-                "\(entryPoint) (Vulkan driver packaged: \(Self.packagesVulkanDriver))"
+                path.contains("/\(Self.vulkanDriver).framework/"),
+                "\(entryPoint) is in \(path)"
             )
         }
     }
+
+    #if targetEnvironment(simulator)
+    @Test
+    func simulatorVulkanDeviceIsLavapipeWithoutRayTracing() throws {
+        try Self.selectRuntime()
+        let failure = KernariumSimulatorVulkanDevice()
+        #expect(failure == nil, "\(failure ?? "")")
+    }
+
+    /// The guest states the layout of every image it shares, and the driver
+    /// writes into the guest's own memory, so each layout it must refuse is a
+    /// case here beside the ones it must accept.
+    @Test(arguments: [
+        KernariumLinearImageRow.offsetAndPitch,
+        .shortMemory,
+        .otherModifier,
+        .planeCount,
+        .pitchAndOffset,
+        .paddedRows,
+        .widthLimit,
+        .planeLayouts,
+    ])
+    func simulatorVulkanDriverHoldsAGuestImageLayoutToItsMemory(
+        row: KernariumLinearImageRow
+    ) throws {
+        try Self.selectRuntime()
+        let failure = KernariumSimulatorVulkanLinearImage(row)
+        #expect(failure == nil, "row \(row.rawValue): \(failure ?? "")")
+    }
+    #endif
 
     @Test
     func surfacelessDesktopContextRendersOnTheHostProvider() throws {
@@ -193,5 +242,17 @@ struct HostGraphicsStackTests {
         )
         #expect(vendor.lowercased().contains("mesa"), "vendor: \(vendor)")
         #expect(version.hasPrefix("4.6"), "version: \(version)")
+
+        #if targetEnvironment(simulator)
+        // A guest that uses OpenGL and Vulkan runs both software renderers in
+        // this one process, so each must still draw after the other has. The
+        // order is fixed: OpenGL, Vulkan, OpenGL again.
+        let first = KernariumSimulatorOpenGLDraw(0, 255, 0)
+        #expect(first == nil, "OpenGL before Vulkan: \(first ?? "")")
+        let between = KernariumSimulatorVulkanDraw()
+        #expect(between == nil, "Vulkan after OpenGL: \(between ?? "")")
+        let second = KernariumSimulatorOpenGLDraw(0, 0, 255)
+        #expect(second == nil, "OpenGL after Vulkan: \(second ?? "")")
+        #endif
     }
 }

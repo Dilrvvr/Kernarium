@@ -15,7 +15,7 @@ SetPackedRFLAG takes the mask of the flags it writes.
  3 files changed, 23 insertions(+), 12 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 23c3ee633c185950797b74e67bf18fa01e2e2911..cec1bb54a6080874b1491e01bad5cdca83f9adb8 100644
+index 5ac91a3e3e751cd64cfa3d3ccd8fa51d10c98854..bbfe26febf91d879e35dc5e264f789ec5a24b652 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 @@ -176,8 +176,9 @@ void OpDispatchBuilder::IRETOp(OpcodeArgs) {
@@ -30,7 +30,7 @@ index 23c3ee633c185950797b74e67bf18fa01e2e2911..cec1bb54a6080874b1491e01bad5cdca
  
    if (Is64BitMode) {
      // RSP and SS only happen in 64-bit mode or if this is a CPL mode jump!
-@@ -3786,20 +3787,19 @@ void OpDispatchBuilder::BSWAPOp(OpcodeArgs) {
+@@ -3871,20 +3872,19 @@ void OpDispatchBuilder::BSWAPOp(OpcodeArgs) {
  void OpDispatchBuilder::PUSHFOp(OpcodeArgs) {
    const auto Size = OpSizeFromSrc(Op);
  
@@ -59,12 +59,12 @@ index 23c3ee633c185950797b74e67bf18fa01e2e2911..cec1bb54a6080874b1491e01bad5cdca
    auto NewRIP = GetRelocatedPC(Op);
    ExitFunction(NewRIP, BranchHint::CheckTF);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 67db0c3073103299404a25bca2800c6ce1126a73..bc93b3c63a260e9e39c6addebbf07a4ed1535b8c 100644
+index b285d2914b3fd8db4413569e579a655f63835b39..5eed9a41a641b409871319f62e5014b83d234e78 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1135,7 +1135,14 @@ public:
+@@ -1155,7 +1155,14 @@ public:
    void InvalidOp(OpcodeArgs);
-   void NoExecOp(OpcodeArgs);
+   void NoExecOrPartialOp(OpcodeArgs);
  
 -  void SetPackedRFLAG(bool Lower8, Ref Src);
 +  // The flags POPF may load at CPL 3 with IOPL 0: every status and

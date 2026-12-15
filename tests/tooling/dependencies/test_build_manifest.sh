@@ -11,8 +11,7 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-build-manifest.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-check_manifest()
-{
+check_manifest() {
 	UML_DEPENDENCY_MANIFEST="$1" "$BUILD" --check-manifest-only
 }
 

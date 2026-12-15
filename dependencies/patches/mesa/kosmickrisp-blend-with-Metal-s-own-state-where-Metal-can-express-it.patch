@@ -1,94 +1,105 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 17:19:59 +0900
+Date: Thu, 3 Dec 2026 21:17:40 +0900
 Subject: [PATCH] kosmickrisp: blend with Metal's own state where Metal can
  express it
 
 KosmicKrisp lowered every blend into the fragment shader, which made the
-shader's MSL a function of the colour-blend state.  That state belongs to the
-fragment-output interface library, not to the library holding the fragment
-shader, so the shader could not be compiled until the two were linked, and
-VK_EXT_graphics_pipeline_library's link had to carry Metal's whole MSL to AIR
-compile - about 95% of its cost, and the reason
-dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.compare_link_times
+shader's MSL a function of the colour-blend state.  That state belongs
+to the fragment-output interface library, not to the library holding the
+fragment shader, so the shader could not be compiled until the two were
+linked, and VK_EXT_graphics_pipeline_library's link had to carry Metal's
+whole MSL to AIR compile - about 95% of its cost, and the reason
+dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.compare_li
+    nk_times
 warns.
 
 Metal has a fixed-function blend for every Vulkan blend factor and every
 Vulkan blend operation, including the constant-colour factors and the
-saturate, plus the write mask, and it applies them in the attachment's own
-format, so an sRGB target blends in linear space exactly as the specification
-asks.  Use it.  What Metal has no form of at all - a logic op, an advanced
-blend operation - keeps kk_lower_fs_blend, and so does a dual-source factor
-until the MSL backend can emit a second colour index, and so does a pipeline
-that makes blend enables, equations, write masks, the logic op or the
-attachment count dynamic, because Metal bakes all of those into the pipeline
-state.  kk_blend_is_metal_expressible is the single predicate, and it
-deliberately ignores MESA_VK_DYNAMIC_CB_BLEND_ADVANCED: the runtime sets that
-bit whenever advancedBlendCoherentOperations is disabled, which means the
-advanced state is ignored rather than deferred.
+saturate, plus the write mask, and it applies them in the attachment's
+own format, so an sRGB target blends in linear space exactly as the
+specification asks.  Use it.  What Metal has no form of at all - a logic
+op, an advanced blend operation - keeps kk_lower_fs_blend, and so does a
+dual-source factor until the MSL backend can emit a second colour index,
+and so does a pipeline that makes blend enables, equations, write masks,
+the logic op or the attachment count dynamic, because Metal bakes all of
+those into the pipeline state.  kk_blend_is_metal_expressible is the
+single predicate, and it deliberately ignores
+MESA_VK_DYNAMIC_CB_BLEND_ADVANCED: the runtime sets that bit whenever
+advancedBlendCoherentOperations is disabled, which means the advanced
+state is ignored rather than deferred.
 
-Blend constants stay dynamic on both paths.  Metal takes them on the encoder,
-so a pipeline blending with Metal's state binds them there instead of writing
-them into the root descriptor table, and the bind repeats when the shader is
-rebound because the pipeline can change without the constants changing.
+Blend constants stay dynamic on both paths.  Metal takes them on the
+encoder, so a pipeline blending with Metal's state binds them there
+instead of writing them into the root descriptor table, and the bind
+repeats when the shader is rebound because the pipeline can change
+without the constants changing.
 
-The attachment's shape decides whether Metal can own the equation at all, in
-two ways the lowered path used to hide.  KosmicKrisp declared the fragment
-function's return with the attachment's component count, which was safe only
-because kk_lower_fs_blend narrowed every colour store to match; with the blend
-left to Metal, that return both names components the declared type lacks - the
-MSL failed to compile for every attachment narrower than four components - and
-would rob the blend unit of the source alpha it weights with, since Metal reads
-that alpha from the return value.  A shader left independent of the blend state
+The attachment's shape decides whether Metal can own the equation at
+all, in two ways the lowered path used to hide.  KosmicKrisp declared
+the fragment function's return with the attachment's component count,
+which was safe only because kk_lower_fs_blend narrowed every colour
+store to match; with the blend left to Metal, that return both names
+components the declared type lacks - the MSL failed to compile for every
+attachment narrower than four components - and would rob the blend unit
+of the source alpha it weights with, since Metal reads that alpha from
+the return value.  A shader left independent of the blend state
 therefore keeps returning four components, which Metal narrows to the
-attachment itself while still supplying the destination alpha of 1.0 that a
-format without one is defined to read.  And a format Metal has no native form
-of is reached through the view's MTLTextureSwizzleChannels, which sits between
-the shader and the texture but not between the texture and the blend unit, so
-the three four-bit packed formats blend their destination in the hardware's
-channel order; those stay on the lowered path, which reads the destination back
-through the same swizzle.
+attachment itself while still supplying the destination alpha of 1.0
+that a format without one is defined to read.  And a format Metal has no
+native form of is reached through the view's MTLTextureSwizzleChannels,
+which sits between the shader and the texture but not between the
+texture and the blend unit, so the three four-bit packed formats blend
+their destination in the hardware's channel order; those stay on the
+lowered path, which reads the destination back through the same swizzle.
 
-A fragment shader may also declare an index 1 output that no blend factor
-names.  It feeds nothing but a dual-source factor, so it is dead - but
-nir_lower_blend is what consumed it, unconditionally, and Metal has neither a
-second colour source nor, in this backend, a second colour index to emit.
-Leaving it in place while Metal blends produced a shader the backend could not
-express; dropping it keeps the pipeline on the fixed-function path and leaves
-the same MSL whichever expressible blend state the link supplies.  A factor
-that does name SRC1 still falls back to kk_lower_fs_blend.
+A fragment shader may also declare an index 1 output that no blend
+factor names.  It feeds nothing but a dual-source factor, so it is dead
+- but nir_lower_blend is what consumed it, unconditionally, and Metal
+has neither a second colour source nor, in this backend, a second colour
+index to emit. Leaving it in place while Metal blends produced a shader
+the backend could not express; dropping it keeps the pipeline on the
+fixed-function path and leaves the same MSL whichever expressible blend
+state the link supplies.  A factor that does name SRC1 still falls back
+to kk_lower_fs_blend.
 
-The new kosmickrisp_metal_blend test renders a covered target through fourteen
-blend states - every operation, the dst, one-minus-dst, constant and saturate
-factors, three write masks - and compares every channel the format holds
-against the same equation evaluated on the host.  It runs them against an
-attachment of each shape: R8G8B8A8_UNORM and R8G8B8A8_SRGB, the three-, two-
-and one-component R5G6B5_UNORM_PACK16, R8G8_UNORM and R8_UNORM, and the
-swizzle-emulated B4G4R4A4_UNORM_PACK16, plus an R8G8B8A8_UNORM target drawn
-with a fragment shader carrying a dead index 1 output.  It passes on both
-paths, which is what MESA_KK_DEBUG=no_metal_blend is for:
-it forces the lowered path so the two can be compared, and so a suspected
-fixed-function blend defect can be bisected without a rebuild.
-A one-off benchmark timed four hundred covering draws over a 1024x1024
-attachment with a GPU timestamp around the pass; on an M1 Ultra with the host
-otherwise busy, the best of four alternating runs was 8.57 us per draw with
-Metal's blend and 9.54 us with the lowered one, so the fixed-function path is
-no slower and is the better default for a monolithic pipeline as well.
+The new kosmickrisp_metal_blend test renders a covered target through
+fourteen blend states - every operation, the dst, one-minus-dst,
+constant and saturate factors, three write masks - and compares every
+channel the format holds against the same equation evaluated on the
+host.  It runs them against an attachment of each shape: R8G8B8A8_UNORM
+and R8G8B8A8_SRGB, the three-, two- and one-component
+R5G6B5_UNORM_PACK16, R8G8_UNORM and R8_UNORM, and the swizzle-emulated
+B4G4R4A4_UNORM_PACK16, plus an R8G8B8A8_UNORM target drawn with a
+fragment shader carrying a dead index 1 output.  It passes on both
+paths, which is what MESA_KK_DEBUG=no_metal_blend is for: it forces the
+lowered path so the two can be compared, and so a suspected
+fixed-function blend defect can be bisected without a rebuild. A one-off
+benchmark timed four hundred covering draws over a 1024x1024 attachment
+with a GPU timestamp around the pass; on an M1 Ultra with the host
+otherwise busy, the best of four alternating runs was 8.57 us per draw
+with Metal's blend and 9.54 us with the lowered one, so the
+fixed-function path is no slower and is the better default for a
+monolithic pipeline as well.
+
+Configure native blend on the upstream attachment declarations and keep
+upstream alpha lowering. Revisit the per-mask render pipeline builder
+with topic 49.
 ---
  src/kosmickrisp/bridge/mtl_compiler.h         |  14 +
  src/kosmickrisp/bridge/mtl_compiler.m         |  35 +
  src/kosmickrisp/bridge/mtl_encoder.h          |   6 +
  src/kosmickrisp/bridge/mtl_encoder.m          |  10 +
  src/kosmickrisp/bridge/mtl_types.h            |  41 +
- src/kosmickrisp/bridge/stubs/mtl_compiler.c   |  17 +
+ src/kosmickrisp/bridge/stubs/mtl_compiler.c   |  29 +
  src/kosmickrisp/bridge/stubs/mtl_encoder.c    |   6 +
  src/kosmickrisp/bridge/vk_to_mtl_map.c        |  73 ++
- src/kosmickrisp/bridge/vk_to_mtl_map.h        |  18 +
+ src/kosmickrisp/bridge/vk_to_mtl_map.h        |  17 +
  src/kosmickrisp/vulkan/kk_cmd_draw.c          |  19 +-
  src/kosmickrisp/vulkan/kk_debug.c             |   1 +
  src/kosmickrisp/vulkan/kk_debug.h             |   5 +
  src/kosmickrisp/vulkan/kk_gpl.h               |   1 +
- src/kosmickrisp/vulkan/kk_shader.c            | 248 +++++-
+ src/kosmickrisp/vulkan/kk_shader.c            | 251 +++++-
  src/kosmickrisp/vulkan/kk_shader.h            |  14 +
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../tests/metal_blend_shaders/blend.frag      |   9 +
@@ -99,7 +110,7 @@ no slower and is the better default for a monolithic pipeline as well.
  .../metal_blend_shaders/blend_dual.frag.h     |  35 +
  .../tests/metal_blend_shaders/generate.sh     |   7 +
  .../vulkan/tests/test_metal_blend.cpp         | 797 ++++++++++++++++++
- 24 files changed, 1454 insertions(+), 16 deletions(-)
+ 24 files changed, 1463 insertions(+), 21 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_blend_shaders/blend.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_blend_shaders/blend.frag.h
  create mode 100644 src/kosmickrisp/vulkan/tests/metal_blend_shaders/blend.vert
@@ -110,10 +121,10 @@ no slower and is the better default for a monolithic pipeline as well.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_metal_blend.cpp
 
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.h b/src/kosmickrisp/bridge/mtl_compiler.h
-index b433ac9b048ab98215b4bbe2238cb978a6f4b536..6fa72ada40ab02a71647b8fa754657c4a550d318 100644
+index d0976539b3c7b51b1409a14ec9557346a422463d..183decc4042165a0132bfcdaa855d94762dc7cfa 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.h
 +++ b/src/kosmickrisp/bridge/mtl_compiler.h
-@@ -50,6 +50,20 @@ void mtl_render_pipeline_descriptor_set_color_attachment_format(
+@@ -51,6 +51,20 @@ void mtl_render_pipeline_descriptor_set_color_attachment_format(
     mtl_render_pipeline_descriptor *descriptor, uint8_t index,
     enum mtl_pixel_format format);
  
@@ -135,10 +146,10 @@ index b433ac9b048ab98215b4bbe2238cb978a6f4b536..6fa72ada40ab02a71647b8fa754657c4
     mtl_render_pipeline_descriptor *descriptor, uint32_t sample_count);
  
 diff --git a/src/kosmickrisp/bridge/mtl_compiler.m b/src/kosmickrisp/bridge/mtl_compiler.m
-index 87e93c0a930beb883b7f3ddbd05d3b9c7812b9a1..6730f8af364c6ca79be47d39b9ddf9e29d6c0d48 100644
+index f0f6a612ca2d10bcdcb7a07d784d5702f32e942e..0039bad8196120896413129cf3a1697b7019fbc4 100644
 --- a/src/kosmickrisp/bridge/mtl_compiler.m
 +++ b/src/kosmickrisp/bridge/mtl_compiler.m
-@@ -158,6 +158,41 @@
+@@ -153,6 +153,41 @@
     }
  }
  
@@ -181,10 +192,10 @@ index 87e93c0a930beb883b7f3ddbd05d3b9c7812b9a1..6730f8af364c6ca79be47d39b9ddf9e2
  mtl_render_pipeline_descriptor_set_raster_sample_count(mtl_render_pipeline_descriptor *descriptor,
                                                         uint32_t sample_count)
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
-index 1d6ea7188b6c46cef7310f9d7fb5cae64da035f3..eecbcde7e73fb6ddc299e63b9bfbf98f79342f4c 100644
+index 538748bdf4c1123b4385920a73c5aae87fbba217..857f375b86e1bc4602428eb0dd107b6fcef09e71 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.h
 +++ b/src/kosmickrisp/bridge/mtl_encoder.h
-@@ -101,6 +101,12 @@ void mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+@@ -109,6 +109,12 @@ void mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
                                      enum mtl_visibility_result_mode mode,
                                      size_t offset);
  
@@ -198,10 +209,10 @@ index 1d6ea7188b6c46cef7310f9d7fb5cae64da035f3..eecbcde7e73fb6ddc299e63b9bfbf98f
                          float slope_scale, float clamp);
  
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
-index 5e0c19fd3e24007b00c24c725a5c6c40ab125796..e1e6a46ddbea1740a5ecb7ae0fd355d538932419 100644
+index a546dd041ce2ad6b1bd89ddb8341b23a21cd05ac..53f53be2f21856489b862c804228f9164dbb9414 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.m
 +++ b/src/kosmickrisp/bridge/mtl_encoder.m
-@@ -357,6 +357,16 @@
+@@ -393,6 +393,16 @@
     }
  }
  
@@ -219,10 +230,10 @@ index 5e0c19fd3e24007b00c24c725a5c6c40ab125796..e1e6a46ddbea1740a5ecb7ae0fd355d5
  mtl_set_depth_bias(mtl_render_encoder *encoder, float depth_bias,
                     float slope_scale, float clamp)
 diff --git a/src/kosmickrisp/bridge/mtl_types.h b/src/kosmickrisp/bridge/mtl_types.h
-index b6ed24d792ca6384a07b463967d9b158b2acee82..1a4d1bb622d2a789c5ab0b11abe42b11280190ad 100644
+index 008411a4623f4133946a345852b6dad2043a49bb..2b0f8ed31c22344ca000f54d88531a9ec5d56334 100644
 --- a/src/kosmickrisp/bridge/mtl_types.h
 +++ b/src/kosmickrisp/bridge/mtl_types.h
-@@ -229,6 +229,47 @@ enum mtl_visibility_result_mode {
+@@ -246,6 +246,47 @@ enum mtl_visibility_result_mode {
     MTL_VISIBILITY_RESULT_MODE_COUNTING = 2,
  };
  
@@ -271,10 +282,10 @@ index b6ed24d792ca6384a07b463967d9b158b2acee82..1a4d1bb622d2a789c5ab0b11abe42b11
     MTL_DEPTH_CLIP_MODE_CLIP = 0,
     MTL_DEPTH_CLIP_MODE_CLAMP = 1,
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_compiler.c b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-index c8b1a1be2c88d6bb2793868a1b89d18371e557d1..6dd3cbae16d50812a28eacc4d4fbb4ea2014aed0 100644
+index 11af4e79ba56922b19419eaa9bf334b09e42a291..f6f5050f26c82806a0a8ca1a2f52342b5891985c 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_compiler.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_compiler.c
-@@ -79,6 +79,23 @@ mtl_render_pipeline_descriptor_set_raster_sample_count(
+@@ -80,6 +80,35 @@ mtl_render_pipeline_descriptor_set_raster_sample_count(
  {
  }
  
@@ -295,14 +306,26 @@ index c8b1a1be2c88d6bb2793868a1b89d18371e557d1..6dd3cbae16d50812a28eacc4d4fbb4ea
 +{
 +}
 +
++void
++mtl_render_pipeline_descriptor_set_alpha_to_coverage(
++   mtl_render_pipeline_descriptor *descriptor, bool enabled)
++{
++}
++
++void
++mtl_render_pipeline_descriptor_set_alpha_to_one(
++   mtl_render_pipeline_descriptor *descriptor, bool enabled)
++{
++}
++
  void
- mtl_render_pipeline_descriptor_set_alpha_to_coverage(
+ mtl_render_pipeline_descriptor_set_rasterization_enabled(
     mtl_render_pipeline_descriptor *descriptor, bool enabled)
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_encoder.c b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
-index 108d2e6be4ab0f19d844048a581393be16f2891a..ad18d56a1c604a534e4f3c604c4424934579c56a 100644
+index 418f6d4bb45c5887593b8e0058ec8afc0947b4a6..258960248f500d6c5546a4b0ac28bcee63b497ad 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_encoder.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
-@@ -178,6 +178,12 @@ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
+@@ -198,6 +198,12 @@ mtl_set_visibility_result_mode(mtl_render_encoder *encoder,
  {
  }
  
@@ -316,10 +339,10 @@ index 108d2e6be4ab0f19d844048a581393be16f2891a..ad18d56a1c604a534e4f3c604c442493
  mtl_set_depth_bias(mtl_render_encoder *encoder, float depth_bias,
                     float slope_scale, float clamp)
 diff --git a/src/kosmickrisp/bridge/vk_to_mtl_map.c b/src/kosmickrisp/bridge/vk_to_mtl_map.c
-index 6968bef2c7509c8973e18da3b6cebb60f78e3cc0..328eefc67e7555dae3529bca0707d881ebbd7b47 100644
+index 71d8e4ffb78b19050a60be0337db36569e677079..75625cea1ab2a5621a6b795a8d6d08a63c234bac 100644
 --- a/src/kosmickrisp/bridge/vk_to_mtl_map.c
 +++ b/src/kosmickrisp/bridge/vk_to_mtl_map.c
-@@ -184,6 +184,79 @@ vk_sampler_mipmap_mode_to_mtl_sampler_mip_filter(enum VkSamplerMipmapMode mode)
+@@ -196,6 +196,79 @@ vk_sampler_reduction_mode_to_mtl_sampler_reduction_mode(
     }
  }
  
@@ -400,7 +423,7 @@ index 6968bef2c7509c8973e18da3b6cebb60f78e3cc0..328eefc67e7555dae3529bca0707d881
  vk_compare_op_to_mtl_compare_function(enum VkCompareOp op)
  {
 diff --git a/src/kosmickrisp/bridge/vk_to_mtl_map.h b/src/kosmickrisp/bridge/vk_to_mtl_map.h
-index 48962190dc0cd4d9699e9aa303e482f1897ab424..3e2c59b6686259df2e4baba4bb74847456a2a70a 100644
+index 04799c565c86b632d5d0bce09fc8b951b66a079e..9749f87d827dc892ba01960fa75855a8167c91c0 100644
 --- a/src/kosmickrisp/bridge/vk_to_mtl_map.h
 +++ b/src/kosmickrisp/bridge/vk_to_mtl_map.h
 @@ -6,6 +6,8 @@
@@ -412,7 +435,7 @@ index 48962190dc0cd4d9699e9aa303e482f1897ab424..3e2c59b6686259df2e4baba4bb748474
  struct mtl_origin;
  struct mtl_size;
  enum mtl_primitive_type;
-@@ -19,6 +21,9 @@ enum mtl_sampler_mip_filter;
+@@ -20,6 +22,9 @@ enum mtl_sampler_reduction_mode;
  enum mtl_compare_function;
  enum mtl_winding;
  enum mtl_cull_mode;
@@ -421,8 +444,8 @@ index 48962190dc0cd4d9699e9aa303e482f1897ab424..3e2c59b6686259df2e4baba4bb748474
 +enum mtl_color_write_mask;
  enum mtl_index_type;
  enum mtl_command_queue_error;
- 
-@@ -30,6 +35,8 @@ enum VkAttachmentLoadOp;
+ enum mtl_depth_resolve_filter;
+@@ -33,6 +38,8 @@ enum VkAttachmentLoadOp;
  enum VkAttachmentStoreOp;
  enum VkSamplerAddressMode;
  enum VkBorderColor;
@@ -430,11 +453,11 @@ index 48962190dc0cd4d9699e9aa303e482f1897ab424..3e2c59b6686259df2e4baba4bb748474
 +enum VkBlendOp;
  enum VkFilter;
  enum VkSamplerMipmapMode;
- enum VkCompareOp;
-@@ -68,6 +75,17 @@ vk_filter_to_mtl_sampler_min_mag_filter(enum VkFilter filter);
- enum mtl_sampler_mip_filter
- vk_sampler_mipmap_mode_to_mtl_sampler_mip_filter(enum VkSamplerMipmapMode mode);
- 
+ enum VkSamplerReductionMode;
+@@ -76,6 +83,16 @@ vk_sampler_mipmap_mode_to_mtl_sampler_mip_filter(enum VkSamplerMipmapMode mode);
+ enum mtl_sampler_reduction_mode
+ vk_sampler_reduction_mode_to_mtl_sampler_reduction_mode(
+    enum VkSamplerReductionMode mode);
 +/* Metal expresses every Vulkan blend factor and operation except the two
 + * dual-source families; kk_blend_is_metal_expressible rejects those before a
 + * pipeline reaches here, so an unmapped value is a driver bug. */
@@ -445,15 +468,14 @@ index 48962190dc0cd4d9699e9aa303e482f1897ab424..3e2c59b6686259df2e4baba4bb748474
 +/* VkColorComponentFlagBits numbers red as the low bit and MTLColorWriteMask
 + * numbers alpha as the low bit, so the mask is translated, not cast. */
 +enum mtl_color_write_mask vk_color_write_mask_to_mtl(uint32_t mask);
-+
+ 
  enum mtl_compare_function
  vk_compare_op_to_mtl_compare_function(enum VkCompareOp op);
- 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 97e3d22466c81d39e5f91ea4c25e91aa7b6dfaed..7834a95e5171c76b9aeddf8c2bd41932463fa27a 100644
+index 42277de196d78dfcb6555835744bb28f5d735c7c..ac7d764ca04a97a9e3356fd7f6108e695eee4cac 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1779,14 +1779,25 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1619,14 +1619,25 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
           enc, cmd->vk.dynamic_graphics_state.ds.stencil.front.reference,
           cmd->vk.dynamic_graphics_state.ds.stencil.back.reference);
  
@@ -484,19 +506,19 @@ index 97e3d22466c81d39e5f91ea4c25e91aa7b6dfaed..7834a95e5171c76b9aeddf8c2bd41932
  
     if (IS_DIRTY(CB_LOGIC_OP)) {
 diff --git a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
-index 22e5116fc659d199e8a7b74b2f6348dfed72d58d..ec1eb26966ef12c4faebe9a3c8a962243f26f807 100644
+index aa8ed0e87f2c81075811106b18bb6c9ebbcadb98..4058ec4c43fd850afdbeb7fc2dda896278a7116b 100644
 --- a/src/kosmickrisp/vulkan/kk_debug.c
 +++ b/src/kosmickrisp/vulkan/kk_debug.c
-@@ -12,6 +12,7 @@ const struct debug_named_value flags[] = {
+@@ -12,6 +12,7 @@ const struct debug_named_value debug_flags[] = {
     {"msl", KK_DEBUG_MSL},
     {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
     {"submit_timing", KK_DEBUG_SUBMIT_TIMING},
 +   {"no_metal_blend", KK_DEBUG_NO_METAL_BLEND},
-    {"unroll", KK_DEBUG_UNROLL},
     {NULL, 0},
  };
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
-index f49650854a297c2b1a1e684c57938eaebbe2ec5f..0d8bb6e2407132a1f868124d4b87bf8d864bcfb4 100644
+index 8789789766899bf0d43428c6587a0db76eeae562..5cf989da07f9376277eeda4362c44ffd512bb31b 100644
 --- a/src/kosmickrisp/vulkan/kk_debug.h
 +++ b/src/kosmickrisp/vulkan/kk_debug.h
 @@ -14,6 +14,11 @@ enum kk_debug {
@@ -508,11 +530,11 @@ index f49650854a297c2b1a1e684c57938eaebbe2ec5f..0d8bb6e2407132a1f868124d4b87bf8d
 +    * suspected fixed-function blend defect can be bisected without a
 +    * rebuild. */
 +   KK_DEBUG_NO_METAL_BLEND = 1ull << 4,
-    /* Report, for every draw, whether the driver unrolled it and whether it
-     * rewrote the draw's vertex order for the provoking vertex, so a workload's
-     * unrolls can be counted. */
+ };
+ 
+ extern enum kk_debug kk_mesa_debug_flags;
 diff --git a/src/kosmickrisp/vulkan/kk_gpl.h b/src/kosmickrisp/vulkan/kk_gpl.h
-index fe1de5ed5aea8a91980dd71163d546051de05580..9a3f458f98a38ced65e9838be6b35a78f53bfb1c 100644
+index 9ccd1f5a55d3d0a5a983173579858c4124666037..feda1459fb611d54bb8904e1c7835aeaa1135ea0 100644
 --- a/src/kosmickrisp/vulkan/kk_gpl.h
 +++ b/src/kosmickrisp/vulkan/kk_gpl.h
 @@ -6,6 +6,7 @@
@@ -524,20 +546,13 @@ index fe1de5ed5aea8a91980dd71163d546051de05580..9a3f458f98a38ced65e9838be6b35a78
  #include "kk_logic_op.h"
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7ccc1a0ead 100644
+index fe4e1f77dff7a7080c8cb1651f604cefed15c93f..519fa1a7b0459af31c825e12edbe6bac38143e92 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -596,6 +596,142 @@ kk_nir_remove_undeclared_fs_output(nir_builder *b,
-    return true;
+@@ -429,6 +429,135 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
+    return (state->cal) ? state->cal->color_map[i] : i;
  }
  
-+/* An index-1 fragment output feeds nothing but a dual-source blend factor, so
-+ * when no factor names one it is dead.  Metal's blend unit has no second
-+ * colour source and the MSL backend emits no second colour index, and today
-+ * nir_lower_blend is what consumes the store - unconditionally, whether or not
-+ * a factor reads it.  Dropping it here lets a shader that merely declares the
-+ * output keep Metal's fixed-function blend, and leaves the same MSL whichever
-+ * expressible blend state the link finally supplies. */
 +static bool
 +kk_nir_remove_dual_source_fs_output(nir_builder *b, nir_intrinsic_instr *intrin,
 +                                    void *data)
@@ -670,9 +685,9 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
  static void
  kk_lower_fs_blend(nir_shader *nir,
                    const struct vk_graphics_pipeline_state *state)
-@@ -829,8 +965,18 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
-             kk_nir_remove_undeclared_fs_output, nir_metadata_control_flow,
-             (void *)state);
+@@ -528,8 +657,18 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+    if (nir->info.fs.uses_sample_shading)
+       NIR_PASS(_, nir, msl_nir_lower_sample_shading);
  
 -   if (state->cb)
 -      kk_lower_fs_blend(nir, state);
@@ -691,7 +706,7 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
  
     enum pipe_format rts[MAX_DRAW_BUFFERS] = {PIPE_FORMAT_NONE};
     const struct vk_render_pass_state *rp = state->rp;
-@@ -1347,16 +1493,28 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+@@ -1139,16 +1278,28 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
            * to coverage with unused attachments. */
           translate_options.rts_component_count[i] = 4;
        }
@@ -730,7 +745,7 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
           }
        }
     }
-@@ -3681,6 +3839,26 @@ kk_compile_depth_stencil_state(struct kk_device *device,
+@@ -1895,6 +2046,26 @@ kk_compile_depth_stencil_state(struct kk_device *device,
     return kk_compile_ds_state(device, &info);
  }
  
@@ -757,7 +772,7 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
  /* Copies all msl shader data to the vertex and gathers information for pipeline
   * compilation. */
  static void
-@@ -3713,6 +3891,40 @@ gather_graphics_pipeline_create_info(
+@@ -1927,6 +2098,40 @@ gather_graphics_pipeline_create_info(
                 ? MTL_PIXEL_FORMAT_INVALID
                 : vk_format_to_mtl_pixel_format(format);
        }
@@ -798,10 +813,17 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
        info->vs.d_format =
           has_depth ? vk_format_to_mtl_pixel_format(rp->depth_attachment_format)
                     : MTL_PIXEL_FORMAT_INVALID;
-@@ -3916,6 +4128,18 @@ kk_new_render_pipeline_state(struct kk_device *device, struct kk_shader *vs,
-       assert(vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID);
-       mtl_render_pipeline_descriptor_set_color_attachment_format(
-          pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+@@ -2123,14 +2328,26 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+     * color_attachment_count entries.
+     */
+    for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
+-      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
+-         mtl_render_pipeline_descriptor_set_color_attachment_format(
+-            pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
++      if (vs->info.vs.rt_formats[i] == MTL_PIXEL_FORMAT_INVALID)
++         continue;
++      mtl_render_pipeline_descriptor_set_color_attachment_format(
++         pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
 +
 +      if (!vs->info.vs.metal_blend)
 +         continue;
@@ -816,12 +838,18 @@ index 6e00807230fe733939d329ffa3322843b835ace3..705b897306c5860c3e73b68b1bf25f7c
 +         vs->info.vs.blend[i].alpha_operation);
     }
  
+-   if (vs->info.vs.has_ds) {
++   if (vs->info.vs.has_ds)
+       pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+-   }
+ 
     if (vs->info.vs.view_mask) {
+       uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 70ea704cd8c78b5a36cb9364225a45268d611cca..059399497ea496c802d9ee873b7ad9249bbd9e2a 100644
+index 9319640aa78b0bc21cb81e8c7f5ae28796519e8e..1fcc573f914cba42bda7731dc5fa1ae9b69d5451 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -122,6 +122,20 @@ struct kk_shader_info {
+@@ -99,6 +99,20 @@ struct kk_shader_info {
              uint8_t write_mask;
           } stencil_front, stencil_back;
           uint8_t color_attachment_count;
@@ -840,16 +868,16 @@ index 70ea704cd8c78b5a36cb9364225a45268d611cca..059399497ea496c802d9ee873b7ad924
 +            bool enabled;
 +         } blend[MAX_DRAW_BUFFERS];
           bool has_ms;
-          bool has_alpha_to_coverage_enabled;
-          bool has_alpha_to_one_enabled;
+          bool has_ds;
+          bool has_depth_write;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 13ea8da615534e4aa72300d795ec10fb1cff6a9c..b7d4790a83930e562f3b70a1a0337c3e83849670 100644
+index 4483d709970e97ab47af31bd0a347f2f8e3ba084..52c85049b4d6e046e5d22301d852183f37e0f5f1 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -647,6 +647,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -220,6 +220,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_metal_blend',
 +      executable(
@@ -865,7 +893,7 @@ index 13ea8da615534e4aa72300d795ec10fb1cff6a9c..b7d4790a83930e562f3b70a1a0337c3e
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_early_sample_mask_count',
+       'kosmickrisp_pipeline_library_link_time',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/metal_blend_shaders/blend.frag b/src/kosmickrisp/vulkan/tests/metal_blend_shaders/blend.frag
 new file mode 100644

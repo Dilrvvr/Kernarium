@@ -27,15 +27,31 @@ struct JitExecutorDiagnosticsOptions final {
 	bool reuse_validated_stale_blocks{true};
 	/* Zero selects the ordinary production arena size. */
 	std::size_t code_arena_size{};
+	enum class UnavailableArena { none, code, single_instruction };
+	UnavailableArena unavailable_arena{};
 	/* Empty selects the production geometry. A supplied value, including
 	 * zero, caps the corresponding stable table for focused exhaustion tests.
 	 */
 	std::optional<std::size_t> direct_link_capacity;
 	std::optional<std::size_t> indirect_link_capacity;
+	/* Lowers the warm entries into unlinked AArch32 blocks at which the
+	 * cache is recycled (jit_executor_internal.hpp). */
+	std::optional<std::uint64_t> a32_unlinked_hit_limit;
 	/* Caps the saved-word arena, in words, the same way. */
 	std::optional<std::size_t> saved_word_capacity;
 	/* Caps the v2 backend's tables of units and of links the same way. */
 	std::optional<std::size_t> v2_unit_capacity;
+	/* Make the first patch-table insertion refuse its unit. */
+	bool v2_refuse_first_insert{};
+	enum class V2CompileFailure { none, lowering, metadata };
+	V2CompileFailure v2_compile_failure{};
+	/* The records the table of cold stubs holds, at most. */
+	std::optional<std::size_t> v2_site_capacity;
+	/* The words and the records of stubs the builder that the compiles lower
+	 * a unit into holds, at most: a unit that does not fit is lowered again
+	 * from a prefix of its words. */
+	std::optional<std::size_t> v2_builder_words;
+	std::optional<std::size_t> v2_builder_sites;
 	std::optional<std::size_t> v2_edge_capacity;
 	/* False runs the v2 backend's units unlinked: the dispatcher makes no
 	 * link and trains no entry of the table of indirect targets, so every
@@ -44,7 +60,7 @@ struct JitExecutorDiagnosticsOptions final {
 	bool v2_links{true};
 	/* Called by the v2 backend just before it reads the history of code
 	 * changes to bring a link context up to date: after the dispatch's own
-	 * read for the legacy links, which another vCPU's publication may
+	 * read for the shared link context, which another vCPU's publication may
 	 * follow. A test makes that publication here. */
 	void (*before_v2_history_read)(void *){};
 	void *before_v2_history_read_context{};
@@ -53,6 +69,14 @@ struct JitExecutorDiagnosticsOptions final {
 	 * store publication) while a unit's access is in flight. */
 	void (*on_v2_refill)(void *){};
 	void *on_v2_refill_context{};
+	/* Before one-word recovery takes its fresh publication. */
+	void (*before_v2_recovery)(void *){};
+	void *before_v2_recovery_context{};
+	/* After a recovery placement attempt, before validation or entry.
+	 * Reports the execution context, guest PC and selected tracking mode. */
+	void (*after_v2_recovery_placement)(void *, void *execution_context,
+					    std::uint64_t pc, bool tracked){};
+	void *after_v2_recovery_placement_context{};
 };
 
 struct JitCacheValidationDiagnostics final {
@@ -92,43 +116,38 @@ struct JitCacheValidationDiagnostics final {
 	 * published. */
 	std::uint64_t dispatches{};
 	std::uint64_t reserved_dispatches{};
-	/* The v2 backend (JitBackend::v2): units compiled, the guest
+	/* A64 units compiled, the guest
 	 * instructions and the code words they hold, and the units entered (a
-	 * cache hit enters one too). What goes to the legacy backend instead is
-	 * counted by reason, one count for each dispatch it takes, in the order
-	 * the dispatch tests them: a guest in an SME mode (every dispatch, a
-	 * cached legacy block included), a single step or an enabled
-	 * floating-point trap (every dispatch; neither looks the PC up), a miss
-	 * whose first word v2 does not lower (zero length) and a miss whose unit
-	 * was refused or could not be placed (each counted at the miss that
-	 * leaves a legacy block in the cache), and a hit on that legacy block
-	 * (cached; the block does not say which of the two made it). A unit
-	 * with stores that runs while a reservation is held goes as its
-	 * legacy tracked variant (tracked), or as the legacy backend's single
-	 * instruction when that variant cannot be had (tracked_single). */
+	 * cache hit enters one too). */
 	std::uint64_t v2_units{};
 	std::uint64_t v2_guest_instructions{};
 	std::uint64_t v2_words{};
 	std::uint64_t v2_dispatches{};
-	std::uint64_t v2_handoffs_zero_length{};
-	/* Of the zero-length handoffs, those at an SVC: the word a program
-	 * that no longer traps ends on, which v2 does not lower. */
-	std::uint64_t v2_handoffs_zero_length_svc{};
-	std::uint64_t v2_handoffs_refused{};
-	std::uint64_t v2_handoffs_sme{};
-	std::uint64_t v2_handoffs_step{};
-	std::uint64_t v2_handoffs_trap{};
-	std::uint64_t v2_handoffs_cached{};
-	std::uint64_t v2_handoffs_tracked{};
-	std::uint64_t v2_handoffs_tracked_single{};
+	/* The flags the last unit entered ran with (UML_V2_FLAG_VECTORS and
+	 * UML_V2_FLAG_NATIVE_FP): what the dispatch set up. */
+	std::uint64_t v2_dispatch_flags{};
+	/* The instructions that the cold path ran as a unit of their own
+	 * (single_units), each also a unit entered (v2_dispatches). */
+	std::uint64_t v2_single_units{};
+	std::uint64_t v2_deferred_under_publication{};
+	std::uint64_t v2_decoder_misses{};
+	std::uint64_t v2_builder_failures{};
+	std::uint64_t v2_lowering_failures{};
+	std::uint64_t v2_placement_failures{};
+	std::uint64_t v2_metadata_failures{};
+	std::uint64_t v2_tracked_dispatches{};
 	/* What the units' memory accesses did: the units entered that hold a
 	 * load or store, the TLB misses that took the refill, and the accesses
-	 * that left through the terminal exit to the legacy helper (a fault, a
+	 * that left through the terminal semantic exit (a fault, a
 	 * page crossing, a misaligned SP). The accesses that hit are not
 	 * counted. */
 	std::uint64_t v2_memory_units{};
 	std::uint64_t v2_refills{};
+	/* The refills that a run's own stub took (one probe for several accesses),
+	 * not those of the accesses of a straddle, each behind a probe of its own. */
+	std::uint64_t v2_run_refills{};
 	std::uint64_t v2_terminals{};
+	std::uint64_t v2_mops_resumed{};
 	/* The units compiled that are a fused exclusive run, and the entries
 	 * into them (a cache hit included); a run that went as a tracked
 	 * variant or as a single instruction is not an entry. */
@@ -161,6 +180,16 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_indirect_trains{};
 	std::uint64_t v2_edge_pool_resets{};
 	std::uint64_t v2_unit_pool_resets{};
+	std::uint64_t v2_unit_insert_refusals{};
+	/* The cache recycled because the table of the stubs' records was full. */
+	std::uint64_t v2_site_table_resets{};
+	/* The units the builder could not hold, which were lowered again from a
+	 * prefix of their words (each halving counts), and the units that were
+	 * placed after the one recycle of the cache that a compile makes when a
+	 * table or the arena is full. A unit that is still not placed after the
+	 * recycle is a refusal. */
+	std::uint64_t v2_prefix_relowers{};
+	std::uint64_t v2_placed_after_recycle{};
 	std::uint64_t v2_ranged_passes{};
 	std::uint64_t v2_units_retired{};
 	std::uint64_t v2_link_wipes{};
@@ -170,6 +199,9 @@ struct JitCacheValidationDiagnostics final {
 	std::uint64_t v2_unit_high_water{};
 	std::uint64_t v2_edge_capacity{};
 	std::uint64_t v2_unit_capacity{};
+	/* The bytes of the executor's compile arena: its backend's charge
+	 * (jit_cache_geometry.hpp). */
+	std::uint64_t compile_arena_capacity{};
 };
 
 struct JitIndirectLinkDiagnostics final {
@@ -245,6 +277,9 @@ public:
 	cache_validation_diagnostics() const noexcept;
 	[[nodiscard]] JitIndirectLinkDiagnostics
 	indirect_link_diagnostics() const noexcept;
+	/* Whether a miss in the executor's TLB is filled through the execution
+	 * context the executor holds (once one was made: begin_execution). */
+	[[nodiscard]] bool tlb_fills_through_execution_context() const noexcept;
 #endif
 
 private:

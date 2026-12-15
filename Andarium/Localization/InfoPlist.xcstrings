@@ -9,6 +9,12 @@
             "value" : "Andarium"
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -32,6 +38,12 @@
     "CFBundleName" : {
       "localizations" : {
         "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium"
+          }
+        },
+        "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium"
@@ -65,6 +77,12 @@
             "value" : "Andarium uses Bluetooth only when you turn on Bluetooth LE, so that apps in the virtual machine can use it."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa Bluetooth cuando activas Bluetooth LE, para que las apps de la máquina virtual puedan usarlo."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -93,6 +111,12 @@
             "value" : "Andarium uses the camera only when you turn on Camera, so that apps in the virtual machine can use it."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo usa la cámara cuando activas Cámara, para que las apps de la máquina virtual puedan usarla."
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -118,25 +142,31 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apps running in Andarium use this to connect to devices on your local network, such as printers, media servers and computers, and ADB over network uses it to let a computer on your network connect to Andarium. Internet access doesn't need it."
+            "value" : "Apps running in Andarium use this to connect to devices on your local network. Internet access doesn't need it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las apps que se ejecutan en Andarium usan este permiso para conectarse a dispositivos de tu red local. El acceso a Internet no lo necesita."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Andarium内で動作するアプリが、プリンタ、メディアサーバ、コンピュータなど、ローカルネットワーク上のデバイスに接続するために使用します。また、“ネットワーク経由のADB”でネットワーク上のコンピュータをAndariumに接続させるためにも使用します。インターネットへのアクセスには必要ありません。"
+            "value" : "Andarium内で動作するアプリが、ローカルネットワーク上のデバイスに接続するために使用します。インターネットへのアクセスには必要ありません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Andarium中运行的应用会使用此权限连接本地网络上的设备（例如打印机、媒体服务器和电脑），“通过网络使用ADB”也会使用此权限，让你网络上的电脑连接到Andarium。访问互联网不需要此权限。"
+            "value" : "在Andarium中运行的应用会使用此权限连接本地网络上的设备。访问互联网不需要此权限。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在Andarium中執行的應用程式會使用此權限連線到區域網路上的裝置（例如印表機、媒體伺服器和電腦），「透過網路使用ADB」也會使用此權限，讓你網路上的電腦連線到Andarium。連線到網際網路不需要此權限。"
+            "value" : "在Andarium中執行的應用程式會使用此權限連線到區域網路上的裝置。連線到網際網路不需要此權限。"
           }
         }
       }
@@ -147,6 +177,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium shares this device's location only when you turn on Location, so that apps in the virtual machine can use it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo comparte la ubicación de este dispositivo cuando activas Ubicación, para que las apps de la máquina virtual puedan usarla."
           }
         },
         "ja" : {
@@ -175,6 +211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Andarium records from the microphone only when you turn on Microphone, so that apps in the virtual machine can use it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andarium solo graba con el micrófono cuando activas Micrófono, para que las apps de la máquina virtual puedan usarlo."
           }
         },
         "ja" : {

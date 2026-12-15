@@ -12,21 +12,18 @@ TEST_NAME=test-verify-ios-network-prefix.sh
 
 ARCHIVES="libpcre2-8.a libffi.a libintl.a libglib-2.0.a libslirp.a"
 
-verify()
-{
+verify() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" -DPLATFORM="$2" \
 		-P "$VERIFIER"
 }
 
-series_tree()
-{
+series_tree() {
 	awk -F '\t' '$1 == "tree" { print $2 }' \
 		"$ROOT_DIR/dependencies/patches/$1/series.tsv"
 }
 
 # archive OUTPUT SDK TARGET: a one-member static archive for TARGET.
-archive()
-{
+archive() {
 	object="$TEST_ROOT/object-$$-$(basename -- "$1").o"
 	xcrun --sdk "$2" clang -target "$3" -c "$TEST_ROOT/fixture.c" -o "$object"
 	rm -f -- "$1"
@@ -34,14 +31,17 @@ archive()
 }
 
 # make_prefix PREFIX PLATFORM: a prefix that passes verification.
-make_prefix()
-{
+make_prefix() {
 	prefix=$1
 	case "$2" in
-	ios) sdk=iphoneos target=arm64-apple-ios26.0
-		receipt=ios-device-network-arm64.tsv ;;
-	ios-simulator) sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
-		receipt=ios-simulator-network-arm64.tsv ;;
+	ios)
+		sdk=iphoneos target=arm64-apple-ios26.0
+		receipt=ios-device-network-arm64.tsv
+		;;
+	ios-simulator)
+		sdk=iphonesimulator target=arm64-apple-ios26.0-simulator
+		receipt=ios-simulator-network-arm64.tsv
+		;;
 	esac
 	mkdir -p "$prefix/lib/glib-2.0/include" "$prefix/include/glib-2.0" \
 		"$prefix/include/slirp" "$prefix/share/uml-dependencies"
@@ -64,8 +64,7 @@ make_prefix()
 	} >"$prefix/share/uml-dependencies/source-trees.tsv"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	cp -R "$DEVICE" "$1"
 }
 
@@ -280,8 +279,7 @@ cp "$ROOT_DIR/dependencies/platforms/ios-device-network-arm64.tsv" \
 awk -F '\t' -v OFS='\t' \
 	'$1 == "pcre2" { $7 = "patches/pcre2/series.tsv" } { print }' \
 	"$ROOT_DIR/dependencies/manifest.tsv" >"$SOURCE/dependencies/manifest.tsv"
-verify_patched_pcre2()
-{
+verify_patched_pcre2() {
 	cmake -DPREFIX="$1" -DSOURCE_ROOT="$SOURCE" -DPLATFORM=ios \
 		-P "$VERIFIER"
 }

@@ -136,7 +136,7 @@ index 0000000000000000000000000000000000000000..ae6b892773f3d92d13b839acb0a08ff3
 +	return feature < ARRAY_SIZE(hwcap_str) ? hwcap_str[feature] : NULL;
 +}
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index 175767459fda9ac776b9395ff5fc3a29b0d86226..335dbab37bb2c88b5e020181fc2b37352a385bd7 100644
+index 61fc166ac155ceb1368781f32d3a4a1cf322d034..9cfcb6be64e25d5f6389164d7627e414f40d89f3 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -74,9 +74,11 @@ static char host_info[(__NEW_UTS_LEN + 1) * 5];

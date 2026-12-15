@@ -12,6 +12,7 @@ usage: test_gadget_engine_labels.py TARGET OBJECT [TARGET OBJECT ...]
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -55,15 +56,17 @@ def main() -> int:
             failed = True
             continue
         if not names:
-            print(f"{target}: {path} has an empty symbol table",
-                  file=sys.stderr)
+            print(f"{target}: {path} has an empty symbol table", file=sys.stderr)
             failed = True
             continue
         dotted = sorted(n for n in names if n.startswith(".L"))
         if dotted:
             plural = "" if len(dotted) == 1 else "s"
-            print(f"{target}: {path} names {len(dotted)} .L symbol{plural}; "
-                  "write private labels with the L prefix:", file=sys.stderr)
+            print(
+                f"{target}: {path} names {len(dotted)} .L symbol{plural}; "
+                "write private labels with the L prefix:",
+                file=sys.stderr,
+            )
             for symbol in dotted[:SHOWN]:
                 print(f"  {symbol}", file=sys.stderr)
             if len(dotted) > SHOWN:

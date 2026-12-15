@@ -3,6 +3,7 @@
 """Measure cold translation and exec throughput with repeated /bin/true."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -45,18 +46,18 @@ def workload_command(workers: int, executions: int) -> str:
     return (
         "rm -f /tmp/exec-bench-pids; : >/tmp/exec-bench-pids; "
         "worker=0; "
-        f"while [ \"$worker\" -lt {workers} ]; do "
+        f'while [ "$worker" -lt {workers} ]; do '
         "(i=0; "
-        f"while [ \"$i\" -lt {count} ]; do /bin/true || exit; "
+        f'while [ "$i" -lt {count} ]; do /bin/true || exit; '
         "i=$((i + 1)); done) & "
-        "echo \"$!\" >>/tmp/exec-bench-pids; "
+        'echo "$!" >>/tmp/exec-bench-pids; '
         "worker=$((worker + 1)); "
         "done; "
         "status=0; "
         "for pid in $(cat /tmp/exec-bench-pids); do "
-        "wait \"$pid\" || status=1; done; "
+        'wait "$pid" || status=1; done; '
         "rm -f /tmp/exec-bench-pids; "
-        "test \"$status\" -eq 0"
+        'test "$status" -eq 0'
     )
 
 
@@ -67,9 +68,7 @@ def main() -> int:
         raise ValueError("--cpus must be between 1 and the host CPU count")
     if not 1 <= arguments.workers <= arguments.cpus:
         raise ValueError("--workers must be between 1 and --cpus")
-    if arguments.executions < arguments.workers or (
-        arguments.executions % arguments.workers
-    ):
+    if arguments.executions < arguments.workers or (arguments.executions % arguments.workers):
         raise ValueError("--executions must be a positive multiple of --workers")
     if arguments.repetitions < 1:
         raise ValueError("--repetitions must be positive")

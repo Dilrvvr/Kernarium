@@ -23,6 +23,7 @@ sooner, because the stream position moves a period at a time.
 Prints "VSND delay ok" or "VSND delay FAIL: <reason>" with what it measured;
 the exit status is the number of failures.
 """
+
 import ctypes
 import re
 import sys
@@ -50,11 +51,19 @@ SLACK_SECONDS = 0.03
 
 alsa = ctypes.CDLL("libasound.so.2")
 alsa.snd_pcm_open.argtypes = [
-    ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int, ctypes.c_int
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_int,
 ]
 alsa.snd_pcm_set_params.argtypes = [
-    ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
-    ctypes.c_int, ctypes.c_uint,
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_uint,
+    ctypes.c_uint,
+    ctypes.c_int,
+    ctypes.c_uint,
 ]
 alsa.snd_pcm_writei.restype = ctypes.c_long
 alsa.snd_pcm_writei.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
@@ -92,17 +101,19 @@ class Stream:
         if code < 0:
             raise Failure(f"the open returned {describe(code)}")
         code = alsa.snd_pcm_set_params(
-            self.pcm, FORMAT_S16_LE, ACCESS_RW_INTERLEAVED, CHANNELS, RATE, 0,
+            self.pcm,
+            FORMAT_S16_LE,
+            ACCESS_RW_INTERLEAVED,
+            CHANNELS,
+            RATE,
+            0,
             LATENCY_US,
         )
         if code < 0:
             alsa.snd_pcm_close(self.pcm)
             raise Failure(f"snd_pcm_set_params returned {describe(code)}")
         with open(HW_PARAMS) as parameters:
-            sizes = dict(
-                (key, int(value))
-                for key, value in PARAMETER.findall(parameters.read())
-            )
+            sizes = dict((key, int(value)) for key, value in PARAMETER.findall(parameters.read()))
         self.period = sizes["period_size"]
         self.buffer = sizes["buffer_size"]
         self.data = ctypes.create_string_buffer(self.period * FRAME)
@@ -189,9 +200,7 @@ def measure(limit_ms):
         raise Failure("the latency past a completion changed at the end")
     earliest = predicted - milliseconds(period) / 1000.0 - SLACK_SECONDS
     if not earliest <= drained <= predicted + SLACK_SECONDS:
-        raise Failure(
-            "the last period did not complete when snd_pcm_delay said"
-        )
+        raise Failure("the last period did not complete when snd_pcm_delay said")
 
 
 def main():

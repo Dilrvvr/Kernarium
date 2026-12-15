@@ -90,14 +90,12 @@ final class MicrophoneSetting: ObservableObject {
         }
         switch access {
         case .granted:
-            return "The guest can record, and iOS shows its recording " +
-                "indicator while it does. This applies at once."
+            return "The guest can record, and iOS shows its recording "
+                + "indicator while it does. This applies at once."
         case .notAsked:
-            return "Waiting for your answer to iOS. Until then the guest " +
-                "records silence."
+            return "Waiting for your answer to iOS. Until then the guest " + "records silence."
         case .denied:
-            return "iOS doesn\u{2019}t allow it, so the guest records " +
-                "silence. Allow it for Kernarium in Settings."
+            return "iOS doesn\u{2019}t allow it, so the guest records " + "silence. Allow it for Kernarium in Settings."
         }
     }
 }

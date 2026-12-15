@@ -29,8 +29,7 @@ JOBS=8
 DEPLOYMENT_TARGET=26.0
 NATIVE_DEPLOYMENT_TARGET=27.0
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-apple-gpu-llvm.sh: $*" >&2
 	exit 1
 }
@@ -65,7 +64,7 @@ done
 	fail "--prefix and --work-root are required"
 [ ! -e "$PREFIX" ] || fail "the output prefix already exists: $PREFIX"
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 
@@ -110,8 +109,7 @@ mkdir -p -- "$SOURCE"
 # No ambient prefix may feed either pass: the search variables are cleared
 # for every command, nothing under Homebrew or /usr/local is considered, and
 # the build tools are named rather than found on a search path.
-llvm_cmake()
-{
+llvm_cmake() {
 	llvm_log="$WORK_ROOT/llvm-$LLVM_STEP.log"
 	if ! env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="${TMPDIR:-/tmp}" \
 		"$CMAKE" "$@" >"$llvm_log" 2>&1; then
@@ -169,7 +167,7 @@ llvm_cmake -S "$SOURCE/llvm" -B "$SIMULATOR_BUILD" "$@" \
 LLVM_STEP=simulator-build
 llvm_cmake --build "$SIMULATOR_BUILD" -j "$JOBS" \
 	--target install-llvm-libraries install-llvm-headers \
-		install-cmake-exports
+	install-cmake-exports
 mkdir -p -- "$PREFIX/bin"
 install -m 0755 "$NATIVE_BUILD/bin/llvm-config" "$PREFIX/bin/llvm-config"
 

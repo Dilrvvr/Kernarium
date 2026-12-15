@@ -1,20 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 6 Sep 2026 20:33:46 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] gallium: return NULL for failed threaded buffer maps
 
-A driver buffer_map failure leaves the output transfer untouched, but the
-threaded context annotated it anyway and dereferenced an uninitialized
-pointer. A failed read used to populate a CPU shadow also published the
-uninitialized shadow as valid.
+A driver buffer_map failure leaves the output transfer untouched, but
+the threaded context annotated it anyway and dereferenced an
+uninitialized pointer. A failed read used to populate a CPU shadow also
+published the uninitialized shadow as valid.
 
-Annotate a transfer only after the driver map succeeded. When populating a
-CPU shadow fails, free and unpublish the shadow, release the driver-thread
-marker, and return NULL so the same context can still map later.
+Annotate a transfer only after the driver map succeeded. When populating
+a CPU shadow fails, free and unpublish the shadow, release the
+driver-thread marker, and return NULL so the same context can still map
+later.
 
-The gallium-threaded-map test drives the production threaded context with a
-minimal driver whose map fails once, covering synchronized, unsynchronized,
-thread-safe, and CPU-shadow paths and the recovery map afterwards.
+The gallium-threaded-map test drives the production threaded context
+with a minimal driver whose map fails once, covering synchronized,
+unsynchronized, thread-safe, and CPU-shadow paths and the recovery map
+afterwards.
 ---
  src/gallium/auxiliary/meson.build             |  14 ++
  .../auxiliary/util/u_threaded_context.c       |  13 +-
@@ -23,10 +25,10 @@ thread-safe, and CPU-shadow paths and the recovery map afterwards.
  create mode 100644 src/gallium/auxiliary/util/u_threaded_context_test.cpp
 
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
-index b9385528911d1e5df6519b05f469c3360505420d..d6730a9715aa550350cce6213287cbc18ea95915 100644
+index e335af08e3e3ecd73978fd1585c69c408bf818ce..07a63e0bd06d6a32aa64cc3a07b6b81410760c26 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
-@@ -562,6 +562,20 @@ if with_tests
+@@ -560,6 +560,20 @@ if with_tests
        suite : 'gallium',
        protocol : 'gtest',
      )
@@ -48,10 +50,10 @@ index b9385528911d1e5df6519b05f469c3360505420d..d6730a9715aa550350cce6213287cbc1
  endif
  
 diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
-index 3ac16907116e6ffad2e9da107f799358a2ffb7e9..d498eb6fea9c8c37e75ebe2e24eb41f9e490273b 100644
+index 8896a439d62b020216db9eb24713efc73d69ea96..e4e3e6b87700d651687e7b8ee97d288ad496bb6d 100644
 --- a/src/gallium/auxiliary/util/u_threaded_context.c
 +++ b/src/gallium/auxiliary/util/u_threaded_context.c
-@@ -2774,6 +2774,13 @@ tc_buffer_map(struct pipe_context *_pipe,
+@@ -2913,6 +2913,13 @@ tc_buffer_map(struct pipe_context *_pipe,
  
              void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
                                           0, PIPE_MAP_READ, &box2, &transfer2);
@@ -65,7 +67,7 @@ index 3ac16907116e6ffad2e9da107f799358a2ffb7e9..d498eb6fea9c8c37e75ebe2e24eb41f9
              memcpy(&((uint8_t*)tres->cpu_storage)[tres->valid_buffer_range.start],
                     ret,
                     valid_range_len);
-@@ -2855,8 +2862,10 @@ tc_buffer_map(struct pipe_context *_pipe,
+@@ -3037,8 +3044,10 @@ tc_buffer_map(struct pipe_context *_pipe,
  
     void *ret = pipe->buffer_map(pipe, tres->latest ? tres->latest : resource,
                                  level, usage, box, transfer);

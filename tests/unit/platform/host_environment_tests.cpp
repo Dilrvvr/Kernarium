@@ -32,6 +32,7 @@ public:
 
 	~LimitScope()
 	{
+		platform::set_memory_planning_limit_bytes(0);
 		platform::set_configured_process_memory_limit(0);
 		if (had_)
 			::setenv(platform::memory_limit_variable, saved_.c_str(), 1);
@@ -227,6 +228,23 @@ void aHostWithoutALimitTakesTheStatedOne()
 	require(!platform::process_memory_limit_is_virtual());
 }
 
+void aPlanningLimitLeavesTheProcessLimitAlone()
+{
+	const LimitScope scope;
+	setVariable("8192");
+	const auto processLimit = platform::process_memory_limit_bytes();
+	require(platform::memory_planning_limit_bytes() == processLimit);
+
+	platform::set_memory_planning_limit_bytes(6144 * mib);
+	require(platform::memory_planning_limit_bytes() == 6144 * mib);
+	require(platform::memory_planning_limit_bytes(true) == 6144 * mib);
+	require(platform::process_memory_limit_bytes() == processLimit);
+	require(platform::quiet_process_memory_limit_bytes() == processLimit);
+
+	platform::set_memory_planning_limit_bytes(0);
+	require(platform::memory_planning_limit_bytes() == processLimit);
+}
+
 } // namespace
 
 int main()
@@ -243,6 +261,8 @@ int main()
 			aLaunchReadsTheLimitItsRunWillHave},
 		{"a-host-without-a-limit-takes-the-stated-one",
 			aHostWithoutALimitTakesTheStatedOne},
+		{"a-planning-limit-leaves-the-process-limit-alone",
+			aPlanningLimitLeavesTheProcessLimitAlone},
 	};
 	return uml::testing::runNamedTests(tests);
 }

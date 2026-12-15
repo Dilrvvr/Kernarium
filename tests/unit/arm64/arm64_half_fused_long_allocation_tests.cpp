@@ -94,4 +94,5 @@ int main()
 	test::require(
 		!decode_half_fused_long(0x0f80'0400U).recognized,
 		"reserved indexed opcode was recognized");
+	return 0;
 }

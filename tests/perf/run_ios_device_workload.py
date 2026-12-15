@@ -36,52 +36,52 @@ WORKLOAD_LIST = re.compile(r"[0-9]+(?:,[0-9]+)*")
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", required=True,
-                        help="devicectl device identifier, UDID, or name")
-    parser.add_argument("--app", type=Path,
-                        help="the automation .app bundle to install first")
-    parser.add_argument("--rootfs-filename", default="rootfs.erofs",
-                        help="the image in the application's Documents")
-    workload = parser.add_mutually_exclusive_group(required=True)
-    workload.add_argument("--geekbench", action="store_true",
-                          help="run guest/geekbench.sh")
-    workload.add_argument("--script", type=Path,
-                          help="run this POSIX shell script")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
-        "--geekbench-workloads", metavar="LIST",
+        "--device", required=True, help="devicectl device identifier, UDID, or name"
+    )
+    parser.add_argument("--app", type=Path, help="the automation .app bundle to install first")
+    parser.add_argument(
+        "--rootfs-filename", default="rootfs.erofs", help="the image in the application's Documents"
+    )
+    workload = parser.add_mutually_exclusive_group(required=True)
+    workload.add_argument("--geekbench", action="store_true", help="run guest/geekbench.sh")
+    workload.add_argument("--script", type=Path, help="run this POSIX shell script")
+    parser.add_argument(
+        "--geekbench-workloads",
+        metavar="LIST",
         help="only these comma-separated single-core Geekbench workloads",
     )
     parser.add_argument(
-        "--file", action="append", default=[], metavar="GUEST=HOST",
+        "--file",
+        action="append",
+        default=[],
+        metavar="GUEST=HOST",
         help="also install a host file at a guest path, keeping its mode",
     )
     parser.add_argument(
-        "--upper", choices=("ext4", "tmpfs"), default="ext4",
+        "--upper",
+        choices=("ext4", "tmpfs"),
+        default="ext4",
         help="the writable layer; tmpfs leaves the overlay disk to the script",
     )
     parser.add_argument("--cpus", type=int, default=2)
     parser.add_argument("--memory-mib", type=int, default=1536)
-    parser.add_argument("--engine", choices=("gadgets", "jit"),
-                        default="gadgets")
+    parser.add_argument("--engine", choices=("gadgets", "jit"), default="gadgets")
     parser.add_argument("--timeout", type=int, default=3600)
     parser.add_argument("--stall-timeout", type=int, default=900)
     parser.add_argument("--install-timeout", type=int, default=600)
-    parser.add_argument("--artifact-root", type=Path,
-                        default=DEFAULT_ARTIFACT_ROOT)
-    parser.add_argument("--initramfs-tool", type=Path,
-                        default=kernarium.DEFAULT_INITRAMFS_TOOL)
+    parser.add_argument("--artifact-root", type=Path, default=DEFAULT_ARTIFACT_ROOT)
+    parser.add_argument("--initramfs-tool", type=Path, default=kernarium.DEFAULT_INITRAMFS_TOOL)
     ios_device_reports.add_arguments(parser)
     options = parser.parse_args(argv)
     if options.geekbench_workloads is not None and (
-        not options.geekbench
-        or WORKLOAD_LIST.fullmatch(options.geekbench_workloads) is None
+        not options.geekbench or WORKLOAD_LIST.fullmatch(options.geekbench_workloads) is None
     ):
         parser.error("--geekbench-workloads takes --geekbench and numbers")
     if options.cpus < 1 or options.memory_mib < 512:
         parser.error("guest CPU and memory settings are invalid")
-    if min(options.timeout, options.stall_timeout,
-           options.install_timeout) < 1:
+    if min(options.timeout, options.stall_timeout, options.install_timeout) < 1:
         parser.error("timeouts must be positive")
     return options
 
@@ -92,12 +92,9 @@ def build_payload(options: argparse.Namespace) -> kernarium.Payload:
         script = GEEKBENCH.read_bytes()
         if options.geekbench_workloads is not None:
             if GEEKBENCH_PARAMETERS in files:
-                raise kernarium.KernariumError(
-                    f"{GEEKBENCH_PARAMETERS} is named twice"
-                )
+                raise kernarium.KernariumError(f"{GEEKBENCH_PARAMETERS} is named twice")
             files[GEEKBENCH_PARAMETERS] = guest.GuestFile(
-                "UML_GEEKBENCH_WORKLOADS="
-                f"{options.geekbench_workloads}\n".encode()
+                f"UML_GEEKBENCH_WORKLOADS={options.geekbench_workloads}\n".encode()
             )
     else:
         script = options.script.read_bytes()
@@ -111,21 +108,29 @@ def build_payload(options: argparse.Namespace) -> kernarium.Payload:
 
 def main(argv: list[str] | None = None) -> int:
     options = parse_arguments(argv)
-    artifact = options.artifact_root.resolve() / time.strftime(
-        "%Y%m%d-%H%M%S"
-    )
+    redact = ios_device.device_redactor(options.device)
+    try:
+        ios_device_reports.preflight(options, [kernarium.APPLICATION])
+    except ios_device_reports.ReportsShort as short:
+        print(
+            f"run_ios_device_workload.py: {ios_device_reports.refusal_line(short)}", file=sys.stderr
+        )
+        return ios_device_reports.EXIT_REPORTS_SHORT
+    # Nothing is written before the count passes: a refused run leaves
+    # nothing, and the same command can be run again.
+    artifact = options.artifact_root.resolve() / time.strftime("%Y%m%d-%H%M%S")
     artifact.mkdir(parents=True, exist_ok=False)
-    ios_device_reports.preflight(options, [kernarium.APPLICATION])
-    written = build_payload(options).write(
-        artifact / "payload.cpio", options.initramfs_tool
-    )
+    written = build_payload(options).write(artifact / "payload.cpio", options.initramfs_tool)
     name = kernarium.payload_name(written)
     if options.app is not None:
         app = options.app.resolve()
         kernarium.require_automation_app(app)
         ios_device.install_app(options.device, app, options.install_timeout)
     ios_device.copy_to_device(
-        options.device, kernarium.APPLICATION, written, name,
+        options.device,
+        kernarium.APPLICATION,
+        written,
+        name,
         options.install_timeout,
     )
     settings = kernarium.settings_for(
@@ -147,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=options.timeout,
         stall_timeout=options.stall_timeout,
         label="the device workload",
+        redact=redact,
     )
     elapsed = time.monotonic() - started
     kernarium.require_automation_boot(transcript)
@@ -155,7 +161,6 @@ def main(argv: list[str] | None = None) -> int:
     runtime = kernarium.runtime_result(transcript)
     summary = {
         "schema_version": 1,
-        "device": options.device,
         "rootfs": options.rootfs_filename,
         "payload": name,
         "guest": {
@@ -172,8 +177,11 @@ def main(argv: list[str] | None = None) -> int:
     (artifact / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"workload status {status}, runtime returned {runtime}, "
-          f"{elapsed:.0f} s, cpus={options.cpus}; console: {log}", flush=True)
+    print(
+        f"workload status {status}, runtime returned {runtime}, "
+        f"{elapsed:.0f} s, cpus={options.cpus}; console: {log}",
+        flush=True,
+    )
     return 0 if status == 0 and runtime == 0 else 1
 
 

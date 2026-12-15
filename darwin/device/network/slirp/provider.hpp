@@ -11,6 +11,7 @@
 
 #include <libslirp.h>
 #include <poll.h>
+#include <netinet/in.h>
 
 #include <array>
 #include <atomic>
@@ -22,6 +23,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <optional>
 #include <span>
 #include <stop_token>
@@ -29,6 +31,8 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#include "uml_slirp_net.h"
 
 #ifndef UML_SLIRP_TESTING
 #define UML_SLIRP_TESTING 0
@@ -108,7 +112,10 @@ struct Timer final {
 /* The descriptors one event-loop pass polls: the wake pipe first, then one
  * per socket SLiRP asks for, however many flows the guest has open. The
  * vector is kept across passes, so a steady flow count allocates nothing. */
+class SlirpProvider;
+
 struct PollState final {
+	SlirpProvider *provider{};
 	std::vector<pollfd> descriptors;
 };
 
@@ -137,6 +144,15 @@ public:
 	 * Returns 0, -EINVAL for a zero port, or -EBUSY while the provider is
 	 * open. A host port that cannot be claimed is reported at open(). */
 	int add_forward(const HostForward &forward);
+	int change_port_forward(const uml_port_forward *before,
+		const uml_port_forward *after, uml_port_forward_state *detail);
+	int enable_port_forwards(bool enabled);
+	int set_port_forward_gate(bool open, bool keep_connections);
+	uint64_t begin_port_forward_gate(bool open, bool keep_connections);
+	int wait_port_forward_gate(uint64_t revision);
+	int check_port_forwards();
+	int port_forward_states(std::span<uml_port_forward_state> states,
+		int *master_enabled = nullptr);
 	/* The active-session IRQ descriptor is borrowed from the provider and keeps
 	 * the same numeric identity across stop/reopen. It closes only when the
 	 * provider itself is destroyed, after users have released registrations. */
@@ -190,6 +206,31 @@ public:
 	}
 	void pause_transmit_for_testing() noexcept;
 	[[nodiscard]] bool wait_for_transmit_pause_for_testing() noexcept;
+	[[nodiscard]] std::optional<in_addr> app_bind_address_for_testing(
+		uint64_t owner) noexcept;
+	[[nodiscard]] bool wait_app_listener_readable_for_testing(
+		uint64_t owner, int timeout_ms) noexcept;
+	[[nodiscard]] bool replace_app_listener_for_testing(
+		uint64_t owner, bool close_only) noexcept;
+	void allow_guest_loopback_for_testing() noexcept
+	{
+		guest_loopback_for_testing_ = true;
+	}
+	[[nodiscard]] bool wait_for_forward_request_for_testing() noexcept;
+	using ForwardBindHook = std::function<int(uint8_t, uint16_t, uint16_t, bool)>;
+	void set_before_app_bind_for_testing(ForwardBindHook hook)
+	{
+		before_app_bind_for_testing_ = std::move(hook);
+	}
+	[[nodiscard]] bool replace_accepted_socket_for_testing(uint16_t host_port) noexcept;
+	[[nodiscard]] size_t failed_accepted_checks_for_testing() const noexcept
+	{
+		return failed_accepted_checks_for_testing_.load(std::memory_order_acquire);
+	}
+	void set_app_bind_hook_for_testing(std::function<void()> hook)
+	{
+		app_bind_hook_for_testing_ = std::move(hook);
+	}
 	void resume_transmit_for_testing() noexcept;
 	[[nodiscard]] std::size_t transmit_space_waiters_for_testing() noexcept;
 	void pause_next_write_before_commit_for_testing() noexcept;
@@ -369,8 +410,67 @@ private:
 	static int add_poll_descriptor(slirp_os_socket descriptor, int events,
 				       void *opaque) noexcept;
 	static int get_poll_events(int index, void *opaque) noexcept;
-	/* Called with start_mutex_ held and slirp_ valid. */
-	int install_forward(const HostForward &forward) noexcept;
+	struct Listener final {
+		uint64_t owner{};
+		in_addr host{};
+		in_addr guest{};
+		uint16_t host_port{};
+		uint16_t guest_port{};
+		uint8_t protocol{};
+		slirp_os_socket descriptor{-1};
+		bool provisional{};
+	};
+	struct ForwardRecord final {
+		uml_port_forward_state state{};
+		uint64_t revision{};
+		bool needs_bind{};
+	};
+	struct ForwardRequest final {
+		enum class Kind { change, enable, check };
+		Kind kind{Kind::change};
+		uml_port_forward before{};
+		uml_port_forward after{};
+		bool enable{};
+		bool cancelled{};
+		bool abandoned{};
+		bool settled{};
+		uint64_t expected_revision{};
+		uint64_t expected_master_revision{};
+		uint64_t expected_gate_revision{};
+		int result{};
+		uml_port_forward_state detail{};
+	};
+	int submit_forward_request(ForwardRequest request,
+		uml_port_forward_state *detail);
+	int validate_forward_change(const ForwardRequest &request) const;
+	void commit_forward_change(const ForwardRequest &request,
+		uml_port_forward_state detail, bool needs_bind = false) noexcept;
+	int install_forward(Listener listener, uint64_t request_id = 0) noexcept;
+	int commit_udp_forward(const Listener &listener) noexcept;
+	void commit_app_udp_forward(uml_port_forward_state &state,
+		bool provisional_only) noexcept;
+	void install_environment_forwards() noexcept;
+	void remove_forward(std::size_t index) noexcept;
+	void remove_app_listeners(uint64_t owner) noexcept;
+	void remember_forward(const uml_port_forward &forward) noexcept;
+	void end_forward_flows(uint64_t owner) noexcept;
+	void reconcile_forward_revocations() noexcept;
+	void process_forward_requests() noexcept;
+	void finish_forward_requests() noexcept;
+	void run_forward_change(uint64_t id, const ForwardRequest &request) noexcept;
+	void run_forward_enable(uint64_t id, const ForwardRequest &request) noexcept;
+	uml_port_forward_state bind_forward(const uml_port_forward &forward,
+		uint64_t request_id = 0, uint8_t protocols = 0,
+		bool provisional = false) noexcept;
+	void bind_saved_forwards(bool retry_failed, uint64_t owner = 0,
+		bool commit_udp = true) noexcept;
+	void check_forward_sockets() noexcept;
+	void retire_poll_failures(PollState &state) noexcept;
+	bool can_bind_forward(uint64_t request_id) noexcept;
+	bool app_listener(slirp_os_socket descriptor) const noexcept;
+	static bool accepted_socket_failed(slirp_os_socket descriptor,
+		void *opaque) noexcept;
+	void register_forward_listener(slirp_os_socket descriptor) noexcept;
 	/* Reads the host's addresses into host_addresses_; false, with the table
 	 * as it was and as old, when the system cannot list them. */
 	bool read_host_addresses_now() noexcept;
@@ -443,6 +543,25 @@ private:
 	std::size_t transmit_tail_{};
 	std::list<std::unique_ptr<Timer>> timers_;
 	std::vector<HostForward> forwards_;
+	/* Serializes the saved list, gate and pending outcomes. Listener
+	 * descriptors and the accepted-flow owners belong to the SLiRP driver. */
+	std::mutex forward_mutex_;
+	std::condition_variable forward_condition_;
+	std::array<ForwardRecord, UML_PORT_FORWARD_LIMIT> app_forwards_{};
+	std::array<ForwardRecord, UML_PORT_FORWARD_LIMIT> flow_owners_{};
+	std::map<uint64_t, ForwardRequest> forward_requests_;
+	std::vector<Listener> listeners_;
+	Listener *registering_listener_{};
+	uint64_t next_forward_request_{};
+	uint64_t next_forward_revision_{};
+	uint64_t master_revision_{};
+	uint64_t closed_gate_revision_{};
+	uint64_t confirmed_gate_revision_{};
+	bool forward_gate_{};
+	bool forward_master_enabled_{true};
+	bool forward_running_{};
+	bool forward_gate_pending_{};
+	bool end_flows_at_gate_close_{};
 	/* Guarded by start_mutex_. */
 	std::array<unsigned char, 6> mac_{default_guest_mac};
 	std::unique_ptr<Slirp, SlirpDeleter> slirp_;
@@ -490,6 +609,10 @@ private:
 	std::atomic_uint64_t processed_transmits_for_testing_{};
 	std::atomic_uint64_t event_loop_passes_for_testing_{};
 	std::atomic_size_t forwards_installed_while_running_for_testing_{};
+	std::function<void()> app_bind_hook_for_testing_;
+	ForwardBindHook before_app_bind_for_testing_;
+	bool guest_loopback_for_testing_{};
+	std::atomic_size_t failed_accepted_checks_for_testing_{};
 	std::atomic_size_t internet_sockets_for_testing_{};
 	std::uint32_t dns_interface_for_testing_{};
 	bool dns_streams_unavailable_for_testing_{};

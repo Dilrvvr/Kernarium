@@ -18,6 +18,7 @@ usage: test_gadget_same_base_register.py SOURCE_ROOT
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -32,8 +33,7 @@ OWNER = ENGINE / "engine" / "same_base.inc"
 FRAME = Path("darwin/cpu/gadget_host_frame.inc")
 NAME = re.compile(r"(?<![\w\\])[xw]25(?!\w)")
 # The frame's save and restore, and its layout comment.
-FRAME_LINE = re.compile(
-    r"^\s*(?:(?:stp|ldp)\s+x25,\s*x26,\s*\[sp,\s*#0x40\]|\*.*)$")
+FRAME_LINE = re.compile(r"^\s*(?:(?:stp|ldp)\s+x25,\s*x26,\s*\[sp,\s*#0x40\]|\*.*)$")
 # In the disassembly: a symbol, an instruction, and the frame's two.
 SYMBOL = re.compile(r"^[0-9a-f]+ <(?P<name>[^>]+)>:$")
 INSTRUCTION = re.compile(r"^\s*[0-9a-f]+:\s*(?P<text>.*)$")
@@ -48,8 +48,8 @@ def object_names(objdump: str, target: str, path: Path) -> list[str]:
     if not path.is_file():
         return [f"{target}: {path} does not exist"]
     disassembly = subprocess.run(
-        [objdump, "-d", "--no-show-raw-insn", str(path)],
-        check=True, capture_output=True, text=True).stdout
+        [objdump, "-d", "--no-show-raw-insn", str(path)], check=True, capture_output=True, text=True
+    ).stdout
     symbol = None
     owned = saves = restores = 0
     stray: list[str] = []
@@ -74,14 +74,19 @@ def object_names(objdump: str, target: str, path: Path) -> list[str]:
     if len(stray) > SHOWN:
         problems.append(f"{target}: ... and {len(stray) - SHOWN} more")
     if owned == 0:
-        problems.append(f"{target}: {path.name}: no same-base entry names "
-                        "x25; this check has nothing to guard")
+        problems.append(
+            f"{target}: {path.name}: no same-base entry names x25; this check has nothing to guard"
+        )
     if saves != 1 or restores != 1:
-        problems.append(f"{target}: {path.name}: expected one save and one "
-                        f"restore of x25, found {saves} and {restores}")
+        problems.append(
+            f"{target}: {path.name}: expected one save and one "
+            f"restore of x25, found {saves} and {restores}"
+        )
     if not problems:
-        print(f"{target}: {path.name}: x25 in {owned} instructions of the "
-              "same-base entries and the frame's save and restore")
+        print(
+            f"{target}: {path.name}: x25 in {owned} instructions of the "
+            "same-base entries and the frame's save and restore"
+        )
     return problems
 
 
@@ -89,9 +94,11 @@ def sources(root: Path) -> list[Path]:
     """engine.S and everything under engine/, as repository paths."""
     engine = root / ENGINE
     found = [ENGINE / "engine.S"]
-    found += sorted(path.relative_to(root)
-                    for path in (engine / "engine").rglob("*")
-                    if path.is_file() and path.suffix in {".inc", ".S", ".py"})
+    found += sorted(
+        path.relative_to(root)
+        for path in (engine / "engine").rglob("*")
+        if path.is_file() and path.suffix in {".inc", ".S", ".py"}
+    )
     return found
 
 
@@ -109,33 +116,35 @@ def main() -> int:
     checked = sources(root)
     for relative in checked:
         text = (root / relative).read_text(encoding="utf-8")
-        hits = [(number, line) for number, line in
-                enumerate(text.splitlines(), 1) if NAME.search(line)]
+        hits = [
+            (number, line) for number, line in enumerate(text.splitlines(), 1) if NAME.search(line)
+        ]
         if relative == OWNER:
             names = len(hits)
             continue
         for number, line in hits:
-            print(f"{relative}:{number}: names x25 outside {OWNER.name}: "
-                  f"{line.strip()}", file=sys.stderr)
+            print(
+                f"{relative}:{number}: names x25 outside {OWNER.name}: {line.strip()}",
+                file=sys.stderr,
+            )
             failed = True
     if names == 0:
-        print(f"{OWNER}: names no x25; this check has nothing to guard",
-              file=sys.stderr)
+        print(f"{OWNER}: names no x25; this check has nothing to guard", file=sys.stderr)
         failed = True
     saved = 0
-    for number, line in enumerate(
-            (root / FRAME).read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate((root / FRAME).read_text(encoding="utf-8").splitlines(), 1):
         if not NAME.search(line):
             continue
         if not FRAME_LINE.match(line):
-            print(f"{FRAME}:{number}: does more with x25 than save or "
-                  f"restore it: {line.strip()}", file=sys.stderr)
+            print(
+                f"{FRAME}:{number}: does more with x25 than save or restore it: {line.strip()}",
+                file=sys.stderr,
+            )
             failed = True
         elif re.match(r"^\s*(?:stp|ldp)\b", line):
             saved += 1
     if saved != 2:
-        print(f"{FRAME}: expected one save and one restore of x25, found "
-              f"{saved}", file=sys.stderr)
+        print(f"{FRAME}: expected one save and one restore of x25, found {saved}", file=sys.stderr)
         failed = True
     if arguments.object is not None:
         target, name = arguments.object
@@ -144,8 +153,10 @@ def main() -> int:
             failed = True
     if failed:
         return 1
-    print(f"{len(checked)} engine sources: x25 only in {OWNER.name} "
-          f"({names} lines) and the host frame's save and restore")
+    print(
+        f"{len(checked)} engine sources: x25 only in {OWNER.name} "
+        f"({names} lines) and the host frame's save and restore"
+    )
     return 0
 
 

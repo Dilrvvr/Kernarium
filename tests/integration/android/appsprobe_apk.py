@@ -51,9 +51,15 @@ RESOURCE_VARIANTS = ("second", "bad")
 #: The framework classes the activities are, one for each activity of a package: a class that needs no code.
 #: The attributes the probe's XML uses (the shared table's, and the icon, the drawable of a layer, enabled and the
 #: alias's target), with their android.R.attr ids.
-ATTRIBUTES = {**binary_xml.ATTRIBUTES, "icon": 0x01010002, "enabled": 0x0101000E, "drawable": 0x01010199,
-              "targetActivity": 0x01010202,
-              "permission": 0x01010006, "testOnly": 0x01010272}
+ATTRIBUTES = {
+    **binary_xml.ATTRIBUTES,
+    "icon": 0x01010002,
+    "enabled": 0x0101000E,
+    "drawable": 0x01010199,
+    "targetActivity": 0x01010202,
+    "permission": 0x01010006,
+    "testOnly": 0x01010272,
+}
 
 #: The resource ids of the second package's table (package 0x7f; types 1 mipmap, 2 drawable, 3 color, 4 string).
 RES_MIPMAP_ICON = 0x7F010000
@@ -102,7 +108,11 @@ def package_of(variant: str) -> str:
 
 def activity_names(variant: str) -> tuple[str, ...]:
     """The activities a variant's manifest declares."""
-    return ("listed", "long", "hidden", "plain", "guarded") if variant.startswith("first") else ("only",)
+    return (
+        ("listed", "long", "hidden", "plain", "guarded")
+        if variant.startswith("first")
+        else ("only",)
+    )
 
 
 def alias_component() -> str:
@@ -116,10 +126,14 @@ def component(variant: str, activity: str) -> str:
 
 
 def launcher_filter() -> binary_xml.Element:
-    return binary_xml.Element("intent-filter", (), (
-        binary_xml.Element("action", (("name", "android.intent.action.MAIN"),)),
-        binary_xml.Element("category", (("name", "android.intent.category.LAUNCHER"),)),
-    ))
+    return binary_xml.Element(
+        "intent-filter",
+        (),
+        (
+            binary_xml.Element("action", (("name", "android.intent.action.MAIN"),)),
+            binary_xml.Element("category", (("name", "android.intent.category.LAUNCHER"),)),
+        ),
+    )
 
 
 def manifest_tree(variant: str) -> binary_xml.Element:
@@ -127,38 +141,77 @@ def manifest_tree(variant: str) -> binary_xml.Element:
     activities: list[binary_xml.Element] = []
     resource_backed = variant in RESOURCE_VARIANTS
     for activity in activity_names(variant):
-        attributes: list[tuple[str, str | int | bool | binary_xml.Reference]] = [("name", CLASSES[activity])]
+        attributes: list[tuple[str, str | int | bool | binary_xml.Reference]] = [
+            ("name", CLASSES[activity])
+        ]
         attributes.append(("exported", activity != "hidden"))
         if activity == "guarded":
             attributes.append(("permission", GUARD_PERMISSION))
-        label: str | binary_xml.Reference | None = {"listed": HOSTILE_LABEL, "long": LONG_LABEL}.get(activity)
+        label: str | binary_xml.Reference | None = {
+            "listed": HOSTILE_LABEL,
+            "long": LONG_LABEL,
+        }.get(activity)
         if activity == "only":
             label = binary_xml.Reference(RES_STRING_LABEL)
         if label is not None:
             attributes.append(("label", label))
         has_filter = activity != "plain"
-        activities.append(binary_xml.Element("activity", tuple(attributes), (launcher_filter(),) if has_filter else ()))
+        activities.append(
+            binary_xml.Element(
+                "activity", tuple(attributes), (launcher_filter(),) if has_filter else ()
+            )
+        )
     if variant.startswith("first"):
-        activities.append(binary_xml.Element("activity-alias", (
-            ("name", ALIAS_NAME), ("targetActivity", ALIAS_TARGET), ("exported", True), ("enabled", False),
-            ("label", ALIAS_LABEL)), (launcher_filter(),)))
+        activities.append(
+            binary_xml.Element(
+                "activity-alias",
+                (
+                    ("name", ALIAS_NAME),
+                    ("targetActivity", ALIAS_TARGET),
+                    ("exported", True),
+                    ("enabled", False),
+                    ("label", ALIAS_LABEL),
+                ),
+                (launcher_filter(),),
+            )
+        )
     application: list[tuple[str, str | int | bool | binary_xml.Reference]] = [
-        ("label", "Apps Probe Application"), ("hasCode", False), ("testOnly", True)]
+        ("label", "Apps Probe Application"),
+        ("hasCode", False),
+        ("testOnly", True),
+    ]
     if resource_backed:
         application.append(("icon", binary_xml.Reference(RES_MIPMAP_ICON)))
-    return binary_xml.Element("manifest", (("package", package_of(variant)), ("versionCode", version)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", binary_xml.MIN_SDK),
-                                        ("targetSdkVersion", binary_xml.TARGET_SDK))),
-        binary_xml.Element("application", tuple(application), tuple(activities)),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", package_of(variant)), ("versionCode", version)),
+        (
+            binary_xml.Element(
+                "uses-sdk",
+                (
+                    ("minSdkVersion", binary_xml.MIN_SDK),
+                    ("targetSdkVersion", binary_xml.TARGET_SDK),
+                ),
+            ),
+            binary_xml.Element("application", tuple(application), tuple(activities)),
+        ),
+    )
 
 
 def icon_tree() -> binary_xml.Element:
     """The adaptive icon: a colour background and a bitmap foreground."""
-    return binary_xml.Element("adaptive-icon", (), (
-        binary_xml.Element("background", (("drawable", binary_xml.Reference(RES_COLOR_BACKGROUND)),)),
-        binary_xml.Element("foreground", (("drawable", binary_xml.Reference(RES_DRAWABLE_FOREGROUND)),)),
-    ))
+    return binary_xml.Element(
+        "adaptive-icon",
+        (),
+        (
+            binary_xml.Element(
+                "background", (("drawable", binary_xml.Reference(RES_COLOR_BACKGROUND)),)
+            ),
+            binary_xml.Element(
+                "foreground", (("drawable", binary_xml.Reference(RES_DRAWABLE_FOREGROUND)),)
+            ),
+        ),
+    )
 
 
 def foreground_png() -> bytes:
@@ -168,14 +221,20 @@ def foreground_png() -> bytes:
     for y in range(size):
         rows.append(0)
         for x in range(size):
-            inside = (x + 0.5 - middle) ** 2 + (y + 0.5 - middle) ** 2 <= DISC_RADIUS ** 2
+            inside = (x + 0.5 - middle) ** 2 + (y + 0.5 - middle) ** 2 <= DISC_RADIUS**2
             rows += bytes((*FOREGROUND_RGB, 255)) if inside else b"\0\0\0\0"
 
     def chunk(kind: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
 
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 # ---- The resource table (resources.arsc) of the resource-backed package.
@@ -194,18 +253,68 @@ CONFIG_SIZE = 52
 
 #: (type id, type name, entry name, spec flags, density, sdk, value type, value) for every resource of the table.
 RESOURCES = (
-    (1, "mipmap", "ic_launcher", CONFIG_DENSITY | CONFIG_VERSION, DENSITY_ANY, 26, VALUE_STRING, ICON_XML),
-    (2, "drawable", "layer_foreground", CONFIG_DENSITY, DENSITY_XXXHIGH, 0, VALUE_STRING, FOREGROUND_PNG),
-    (3, "color", "layer_background", 0, 0, 0, VALUE_COLOR,
-     0xFF000000 | BACKGROUND_RGB[0] << 16 | BACKGROUND_RGB[1] << 8 | BACKGROUND_RGB[2]),
+    (
+        1,
+        "mipmap",
+        "ic_launcher",
+        CONFIG_DENSITY | CONFIG_VERSION,
+        DENSITY_ANY,
+        26,
+        VALUE_STRING,
+        ICON_XML,
+    ),
+    (
+        2,
+        "drawable",
+        "layer_foreground",
+        CONFIG_DENSITY,
+        DENSITY_XXXHIGH,
+        0,
+        VALUE_STRING,
+        FOREGROUND_PNG,
+    ),
+    (
+        3,
+        "color",
+        "layer_background",
+        0,
+        0,
+        0,
+        VALUE_COLOR,
+        0xFF000000 | BACKGROUND_RGB[0] << 16 | BACKGROUND_RGB[1] << 8 | BACKGROUND_RGB[2],
+    ),
     (4, "string", "probe_label", 0, 0, 0, VALUE_STRING, SECOND_LABEL),
 )
 
 
 def _config(density: int, sdk: int) -> bytes:
     """A ResTable_config of CONFIG_SIZE bytes, with only the density and the SDK version set."""
-    return struct.pack("<IIIBBHBBBBHHHHBBHHH12sBBH", CONFIG_SIZE, 0, 0, 0, 0, density, 0, 0, 0, 0, 0, 0, sdk, 0, 0, 0,
-                       0, 0, 0, b"\0" * 12, 0, 0, 0)
+    return struct.pack(
+        "<IIIBBHBBBBHHHHBBHHH12sBBH",
+        CONFIG_SIZE,
+        0,
+        0,
+        0,
+        0,
+        density,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        sdk,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        b"\0" * 12,
+        0,
+        0,
+        0,
+    )
 
 
 def build_resource_table(package: str) -> bytes:
@@ -217,25 +326,51 @@ def build_resource_table(package: str) -> bytes:
     key_names = [row[2] for row in RESOURCES]
     chunks = bytearray()
     for index, (type_id, _, _, flags, density, sdk, kind, value) in enumerate(RESOURCES):
-        chunks += struct.pack("<HHIBBHI", TYPE_SPEC, 16, 16 + 4, type_id, 0, 0, 1) + struct.pack("<I", flags)
+        chunks += struct.pack("<HHIBBHI", TYPE_SPEC, 16, 16 + 4, type_id, 0, 0, 1) + struct.pack(
+            "<I", flags
+        )
         data = values.index(value) if kind == VALUE_STRING else value
         entry = struct.pack("<HHI", 8, 0, index) + struct.pack("<HBBI", 8, 0, kind, data)
         config = _config(density, sdk)
         header = 8 + 12 + len(config)
         body = struct.pack("<I", 0) + entry
-        chunks += (struct.pack("<HHIBBHII", TYPE_TYPE, header, header + len(body), type_id, 0, 0, 1, header + 4)
-                   + config + body)
+        chunks += (
+            struct.pack(
+                "<HHIBBHII", TYPE_TYPE, header, header + len(body), type_id, 0, 0, 1, header + 4
+            )
+            + config
+            + body
+        )
     type_pool, key_pool = pool(type_names), pool(key_names)
     name = package.encode("utf-16-le")[:254].ljust(256, b"\0")
     package_header = 288
-    package_chunk = (struct.pack("<HHII", TYPE_PACKAGE, package_header,
-                                 package_header + len(type_pool) + len(key_pool) + len(chunks), 0x7F)
-                     + name + struct.pack("<IIIII", package_header, len(type_names), package_header + len(type_pool),
-                                          len(key_names), 0)
-                     + type_pool + key_pool + bytes(chunks))
+    package_chunk = (
+        struct.pack(
+            "<HHII",
+            TYPE_PACKAGE,
+            package_header,
+            package_header + len(type_pool) + len(key_pool) + len(chunks),
+            0x7F,
+        )
+        + name
+        + struct.pack(
+            "<IIIII",
+            package_header,
+            len(type_names),
+            package_header + len(type_pool),
+            len(key_names),
+            0,
+        )
+        + type_pool
+        + key_pool
+        + bytes(chunks)
+    )
     global_pool = pool(values)
-    return (struct.pack("<HHII", TYPE_TABLE, 12, 12 + len(global_pool) + len(package_chunk), 1) + global_pool
-            + package_chunk)
+    return (
+        struct.pack("<HHII", TYPE_TABLE, 12, 12 + len(global_pool) + len(package_chunk), 1)
+        + global_pool
+        + package_chunk
+    )
 
 
 def decode_resource_table(data: bytes) -> dict[int, tuple[str, str, int, int, int, str | int]]:
@@ -254,7 +389,11 @@ def decode_resource_table(data: bytes) -> dict[int, tuple[str, str, int, int, in
         items = []
         for offset in offsets:
             (length,) = struct.unpack_from("<H", data, at + start + offset)
-            items.append(data[at + start + offset + 2:at + start + offset + 2 + 2 * length].decode("utf-16-le"))
+            items.append(
+                data[at + start + offset + 2 : at + start + offset + 2 + 2 * length].decode(
+                    "utf-16-le"
+                )
+            )
         return items, at + chunk_size
 
     values, at = read_pool(12)
@@ -281,12 +420,19 @@ def decode_resource_table(data: bytes) -> dict[int, tuple[str, str, int, int, in
                 if offset == 0xFFFFFFFF:
                     continue
                 entry_size, flags, key = struct.unpack_from("<HHI", data, at + entries + offset)
-                value_size, _, value_type, value = struct.unpack_from("<HBBI", data, at + entries + offset + 8)
+                value_size, _, value_type, value = struct.unpack_from(
+                    "<HBBI", data, at + entries + offset + 8
+                )
                 if entry_size != 8 or flags or value_size != 8:
                     raise ValueError("an entry that is not a plain value")
                 found[0x7F000000 | type_id << 16 | index] = (
-                    types[type_id - 1], keys[key], density, sdk, value_type,
-                    values[value] if value_type == VALUE_STRING else value)
+                    types[type_id - 1],
+                    keys[key],
+                    density,
+                    sdk,
+                    value_type,
+                    values[value] if value_type == VALUE_STRING else value,
+                )
         at += size
     return found
 
@@ -310,30 +456,55 @@ CALLER_RECEIVER = property_probe_dex.CLASS_NAME
 CALLER_RESULT = "files/result"
 RENDERER_AUTHORITY = "com.kernarium.icons"
 CALL_RENDERER = f"content call --uri content://{RENDERER_AUTHORITY} --method render"
-CALLER_SCRIPT = (f"d=/data/data/{CALLER_PACKAGE}/files; mkdir -p $d; "
-                 f"{{ {CALL_RENDERER} 2>&1; echo \"status=$?\"; }} > $d/result.tmp && mv $d/result.tmp $d/result")
+CALLER_SCRIPT = (
+    f"d=/data/data/{CALLER_PACKAGE}/files; mkdir -p $d; "
+    f'{{ {CALL_RENDERER} 2>&1; echo "status=$?"; }} > $d/result.tmp && mv $d/result.tmp $d/result'
+)
 
 
 def caller_manifest() -> binary_xml.Element:
-    return binary_xml.Element("manifest", (("package", CALLER_PACKAGE), ("versionCode", 1)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", binary_xml.MIN_SDK), ("targetSdkVersion", binary_xml.TARGET_SDK))),
-        # The receiver lists the network interfaces first (property_probe_dex.py), which an application without the
-        # permission cannot do.
-        binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),
-        binary_xml.Element("application", (("label", "Apps Probe Caller"), ("debuggable", True)), (
-            binary_xml.Element("receiver", (("name", CALLER_RECEIVER), ("exported", True))),
-        )),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", CALLER_PACKAGE), ("versionCode", 1)),
+        (
+            binary_xml.Element(
+                "uses-sdk",
+                (
+                    ("minSdkVersion", binary_xml.MIN_SDK),
+                    ("targetSdkVersion", binary_xml.TARGET_SDK),
+                ),
+            ),
+            # The receiver lists the network interfaces first (property_probe_dex.py), which an application without the
+            # permission cannot do.
+            binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),
+            binary_xml.Element(
+                "application",
+                (("label", "Apps Probe Caller"), ("debuggable", True)),
+                (binary_xml.Element("receiver", (("name", CALLER_RECEIVER), ("exported", True))),),
+            ),
+        ),
+    )
 
 
-def build_caller_apk(destination: pathlib.Path, keystore: pathlib.Path | None = None) -> pathlib.Path:
+def build_caller_apk(
+    destination: pathlib.Path, keystore: pathlib.Path | None = None
+) -> pathlib.Path:
     """The signed package of the caller."""
     dex = property_probe_dex.build_dex(CALLER_PACKAGE, "", "", shell_script=CALLER_SCRIPT)
-    return binary_xml.build_apk(destination, tree=caller_manifest(), keystore=keystore, files={"classes.dex": dex})
+    return binary_xml.build_apk(
+        destination, tree=caller_manifest(), keystore=keystore, files={"classes.dex": dex}
+    )
 
 
-def build_apk(destination: pathlib.Path, variant: str, keystore: pathlib.Path | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path, variant: str, keystore: pathlib.Path | None = None
+) -> pathlib.Path:
     """Writes the signed package of a variant. The variants of one package (``first`` and ``first-v2``) are signed with
     one key, so that the second installs over the first in place: name the same `keystore` for both."""
-    return binary_xml.build_apk(destination, tree=manifest_tree(variant), keystore=keystore,
-                                files=package_files(variant), attributes=ATTRIBUTES)
+    return binary_xml.build_apk(
+        destination,
+        tree=manifest_tree(variant),
+        keystore=keystore,
+        files=package_files(variant),
+        attributes=ATTRIBUTES,
+    )

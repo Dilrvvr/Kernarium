@@ -2618,7 +2618,7 @@ index 7915c1b421f91df67001dbcf97de9b87d2e06e47..a6d32d27031a4ecdc38d8f81873b7e10
 +}
 +#endif
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index 335dbab37bb2c88b5e020181fc2b37352a385bd7..95fabf70e1ee8b0c4f4f0db0cba663664a8cf851 100644
+index 9cfcb6be64e25d5f6389164d7627e414f40d89f3..e426227f327d49d16d618709f21d6943dc58f54e 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -9,6 +9,7 @@

@@ -6,6 +6,7 @@ line and reports no crash, and every real crash, unexpected SIGILL and unclean
 end still fails the boot."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -15,29 +16,31 @@ import io
 import pathlib
 import unittest
 
-RUNNER = (pathlib.Path(__file__).resolve().parents[2]
-          / "integration/aarch32/run_guest_a32_engine.py")
+RUNNER = pathlib.Path(__file__).resolve().parents[2] / "integration/aarch32/run_guest_a32_engine.py"
 _spec = importlib.util.spec_from_file_location("run_guest_a32_engine", RUNNER)
 runner = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(runner)
 
 SWP = '[    1.822599] "init" (130) uses obsolete SWP{B} instruction at 0x2bd64'
-SUMMARY = ("a32-engine-probe: 0 failure(s) in 3 check(s), "
-           "sigill expected 1 unexpected 0")
-CLEAN = "\n".join((
-    "[    0.309539] Run /init as init process",
-    "PASS swp/swp with condition 0xf: raises SIGILL",
-    "PASS swp/swp with condition 0xf: si_code is ILL_ILLOPC",
-    SWP,
-    "PASS swp/abi.swp accepts 1",
-    SUMMARY,
-    "[    9.026908] reboot: Power down",
-))
-HOST = "\n".join((
-    "UML: enabling 4 virtual CPUs",
-    "guest powered off",
-    "Darwin UML stopped: result=0 exitcode=0",
-))
+SUMMARY = "a32-engine-probe: 0 failure(s) in 3 check(s), sigill expected 1 unexpected 0"
+CLEAN = "\n".join(
+    (
+        "[    0.309539] Run /init as init process",
+        "PASS swp/swp with condition 0xf: raises SIGILL",
+        "PASS swp/swp with condition 0xf: si_code is ILL_ILLOPC",
+        SWP,
+        "PASS swp/abi.swp accepts 1",
+        SUMMARY,
+        "[    9.026908] reboot: Power down",
+    )
+)
+HOST = "\n".join(
+    (
+        "UML: enabling 4 virtual CPUs",
+        "guest powered off",
+        "Darwin UML stopped: result=0 exitcode=0",
+    )
+)
 
 
 def split(console: str, line: str, at: str, inserted: str) -> str:
@@ -76,8 +79,7 @@ class VerdictTests(unittest.TestCase):
         console = split(CLEAN, SUMMARY, "unexpected 0", SWP)
         self.assertEqual(judge(console), 0)
         unexpected = SUMMARY.replace("unexpected 0", "unexpected 2")
-        console = split(CLEAN.replace(SUMMARY, unexpected), unexpected,
-                        "unexpected 2", SWP)
+        console = split(CLEAN.replace(SUMMARY, unexpected), unexpected, "unexpected 2", SWP)
         self.assertEqual(judge(console), 2)
 
     def test_an_unexpected_sigill_fails(self) -> None:
@@ -101,11 +103,14 @@ class VerdictTests(unittest.TestCase):
             judge(console)
 
     def test_a_kernel_panic_inside_a_probe_line_fails(self) -> None:
-        panic = ("[    5.000000] Kernel panic - not syncing: Attempted to kill "
-                 "init! exitcode=0x00000004")
+        panic = (
+            "[    5.000000] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000004"
+        )
         line = "PASS swp/abi.swp accepts 1"
-        for console in (split(CLEAN, line, "accepts 1", panic),
-                        CLEAN.replace(line, f"{line}{panic}\n")):
+        for console in (
+            split(CLEAN, line, "accepts 1", panic),
+            CLEAN.replace(line, f"{line}{panic}\n"),
+        ):
             with self.subTest(console=console):
                 with self.assertRaisesRegex(RuntimeError, "crashed"):
                     judge(console)
@@ -132,8 +137,10 @@ class VerdictTests(unittest.TestCase):
             judge(console)
 
     def test_a_disabled_host_fast_path_fails(self) -> None:
-        host = (HOST + "\numl: the carrier's thread-specific data is not where "
-                "expected; reading the CPU number through pthread")
+        host = (
+            HOST + "\numl: the carrier's thread-specific data is not where "
+            "expected; reading the CPU number through pthread"
+        )
         with self.assertRaisesRegex(RuntimeError, "fast path"):
             judge(CLEAN, host)
 

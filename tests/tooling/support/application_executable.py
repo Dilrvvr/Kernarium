@@ -31,5 +31,14 @@ def executable(libraries: tuple[str, ...] = (CORE_BLUETOOTH,), subtype: int = 0)
     """A thin arm64 executable that loads `libraries`, in the two-level namespace."""
     commands = b"".join(library_command(name) for name in libraries)
     header = struct.pack(
-        "<IiiIIIII", MH_MAGIC_64, CPU_TYPE_ARM64, subtype, MH_EXECUTE, len(libraries), len(commands), MH_TWOLEVEL, 0)
+        "<IiiIIIII",
+        MH_MAGIC_64,
+        CPU_TYPE_ARM64,
+        subtype,
+        MH_EXECUTE,
+        len(libraries),
+        len(commands),
+        MH_TWOLEVEL,
+        0,
+    )
     return header + commands

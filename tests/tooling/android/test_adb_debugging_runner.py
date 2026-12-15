@@ -19,7 +19,6 @@ __import__("sys").dont_write_bytecode = True
 import importlib.util
 import json
 import os
-from pathlib import Path
 import signal
 import socket
 import subprocess
@@ -27,11 +26,13 @@ import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-
 SCRIPT = Path(__file__).resolve().parents[2] / "integration/android/run_android_adb_debugging.py"
-ADB_SERIES = Path(__file__).resolve().parents[3] / "android/lineage-24/patches/projects/p0011/series"
+ADB_SERIES = (
+    Path(__file__).resolve().parents[3] / "android/lineage-24/patches/projects/p0011/series"
+)
 SPEC = importlib.util.spec_from_file_location("run_android_adb_debugging", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 runner = importlib.util.module_from_spec(SPEC)
@@ -39,8 +40,13 @@ SPEC.loader.exec_module(runner)
 
 
 class FakeDevice:
-    def __init__(self, usb_config: str, adb_enabled: str = "0", developer: str = "null",
-                 adbd: str = "running") -> None:
+    def __init__(
+        self,
+        usb_config: str,
+        adb_enabled: str = "0",
+        developer: str = "null",
+        adbd: str = "running",
+    ) -> None:
         self.properties = {runner.USB_CONFIG: usb_config, "init.svc.adbd": adbd}
         self.settings = {"adb_enabled": adb_enabled, "development_settings_enabled": developer}
 
@@ -82,9 +88,11 @@ class FreshPartitionTests(unittest.TestCase):
             self.assertIn(value, str(raised.exception))
 
     def test_the_other_fresh_state_checks_still_fail(self) -> None:
-        for device in (FakeDevice("none", adb_enabled="1"),
-                       FakeDevice("none", developer="1"),
-                       FakeDevice("none", adbd="stopped")):
+        for device in (
+            FakeDevice("none", adb_enabled="1"),
+            FakeDevice("none", developer="1"),
+            FakeDevice("none", adbd="stopped"),
+        ):
             with self.assertRaises(runner.Failure):
                 runner.check_fresh(device)
 
@@ -94,10 +102,23 @@ class RootDevice:
 
     serial = "127.0.0.1:1"
 
-    def __init__(self, answer: str = "adbd cannot run as root in production builds", *,
-                 debuggable: str = "0", hang: bool = False, state: str = "device",
-                 uid: str = "2000", pids: tuple[str, str] = ("500", "500")) -> None:
-        self.answer, self.debuggable, self.hang, self.state, self.uid = answer, debuggable, hang, state, uid
+    def __init__(
+        self,
+        answer: str = "adbd cannot run as root in production builds",
+        *,
+        debuggable: str = "0",
+        hang: bool = False,
+        state: str = "device",
+        uid: str = "2000",
+        pids: tuple[str, str] = ("500", "500"),
+    ) -> None:
+        self.answer, self.debuggable, self.hang, self.state, self.uid = (
+            answer,
+            debuggable,
+            hang,
+            state,
+            uid,
+        )
         self.pids = list(pids)
 
     def getprop(self, name: str) -> str:
@@ -126,8 +147,11 @@ class RootRefusedTests(unittest.TestCase):
 
     def test_another_answer_fails_and_the_failure_names_it(self) -> None:
         # LineageOS's message for a switch that is off points at a Settings page a user build lacks.
-        for answer in ("ADB Root access is disabled by system setting - "
-                       "enable in Settings -> System -> Developer options", ""):
+        for answer in (
+            "ADB Root access is disabled by system setting - "
+            "enable in Settings -> System -> Developer options",
+            "",
+        ):
             with self.subTest(answer=answer), self.assertRaises(runner.Failure) as raised:
                 runner.check_root_refused(RootDevice(answer))
             self.assertIn(runner.ROOT_REFUSAL_LINE, str(raised.exception))
@@ -140,7 +164,11 @@ class RootRefusedTests(unittest.TestCase):
             self.assertIn("root", str(raised.exception))
 
     def test_a_lost_connection_or_a_changed_adbd_fails(self) -> None:
-        for device in (RootDevice(state="offline"), RootDevice(uid="0"), RootDevice(pids=("500", "501"))):
+        for device in (
+            RootDevice(state="offline"),
+            RootDevice(uid="0"),
+            RootDevice(pids=("500", "501")),
+        ):
             with self.assertRaises(runner.Failure):
                 runner.check_root_refused(device)
 
@@ -181,8 +209,10 @@ class PrivateServerTests(unittest.TestCase):
         self.assertEqual(runner.PrivateServer.running, [])
 
     def test_the_server_serves_no_usb_or_mdns_and_stop_names_its_port(self) -> None:
-        with mock.patch.dict(os.environ, self.environment(ADB_SERVER_SOCKET="tcp:5037",
-                                                          ANDROID_ADB_SERVER_PORT="5037")):
+        with mock.patch.dict(
+            os.environ,
+            self.environment(ADB_SERVER_SOCKET="tcp:5037", ANDROID_ADB_SERVER_PORT="5037"),
+        ):
             server = runner.PrivateServer(str(self.adb), 21050, self.root / "key")
             self.assertEqual(runner.PrivateServer.running, [server])
             server.stop()
@@ -237,8 +267,12 @@ class PrivateServerTests(unittest.TestCase):
         for number in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=number.name):
                 self.log.unlink(missing_ok=True)
-                child = subprocess.Popen([sys.executable, "-B", str(driver)], stdout=subprocess.PIPE,
-                                         env={**os.environ, **self.environment()}, text=True)
+                child = subprocess.Popen(
+                    [sys.executable, "-B", str(driver)],
+                    stdout=subprocess.PIPE,
+                    env={**os.environ, **self.environment()},
+                    text=True,
+                )
                 try:
                     self.assertEqual(child.stdout.readline().strip(), "ready")
                     child.send_signal(number)
@@ -265,9 +299,16 @@ class RootAnswerTopicTests(unittest.TestCase):
     SERVICE_LOOKUP = 'AServiceManager_getService("adbroot_service")'
 
     def topic_hunks(self) -> list[list[str]]:
-        listed = [line.split("\t")[1] for line in (ADB_SERIES / "series.tsv").read_text().splitlines()
-                  if line.startswith("patch\t")]
-        patches = [name for name in listed if "diff --git a/daemon/restart_service.cpp " in (ADB_SERIES / name).read_text()]
+        listed = [
+            line.split("\t")[1]
+            for line in (ADB_SERIES / "series.tsv").read_text().splitlines()
+            if line.startswith("patch\t")
+        ]
+        patches = [
+            name
+            for name in listed
+            if "diff --git a/daemon/restart_service.cpp " in (ADB_SERIES / name).read_text()
+        ]
         self.assertEqual(len(patches), 1, f"restart_service.cpp is changed by {patches}")
         hunks: list[list[str]] = []
         for line in (ADB_SERIES / patches[0]).read_text().splitlines():
@@ -278,7 +319,9 @@ class RootAnswerTopicTests(unittest.TestCase):
         return hunks
 
     def test_the_build_is_tested_before_adbroot_service_is_looked_up(self) -> None:
-        after = [line[1:] for hunk in self.topic_hunks() for line in hunk if not line.startswith("-")]
+        after = [
+            line[1:] for hunk in self.topic_hunks() for line in hunk if not line.startswith("-")
+        ]
         answers = [index for index, line in enumerate(after) if self.ANSWER in line]
         lookups = [index for index, line in enumerate(after) if self.SERVICE_LOOKUP in line]
         self.assertEqual(len(answers), 1, "the production build answer is given once")
@@ -286,8 +329,112 @@ class RootAnswerTopicTests(unittest.TestCase):
         self.assertLess(answers[0], lookups[0])
 
     def test_the_old_test_of_the_build_is_gone(self) -> None:
-        removed = [line for hunk in self.topic_hunks() for line in hunk if line.startswith("-") and self.ANSWER in line]
+        removed = [
+            line
+            for hunk in self.topic_hunks()
+            for line in hunk
+            if line.startswith("-") and self.ANSWER in line
+        ]
         self.assertEqual(len(removed), 1, "the answer moves, it is not duplicated")
+
+
+class OwnedLauncherDeadlineTests(unittest.TestCase):
+    def test_late_first_adb_stops_the_child_at_the_wrapper_deadline(self) -> None:
+        self.check_launch(replacement_boot=False)
+
+    def test_late_replacement_adb_samples_the_live_child_before_cleanup(self) -> None:
+        self.check_launch(replacement_boot=True)
+
+    def test_boot_just_inside_the_row_budget_passes(self) -> None:
+        self.check_launch(replacement_boot=False, boot_within_budget=True)
+
+    def check_launch(self, replacement_boot: bool, *, boot_within_budget: bool = False) -> None:
+        support = runner.android_test_launcher
+        boot = support.boot_android
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        def adb(command, **_):
+            state = "device" if boot_within_budget or now >= 400 else "offline"
+            return subprocess.CompletedProcess(command, 0, state)
+
+        def plan(*_):
+            if boot_within_budget:
+                sleep(0.6)
+            return mock.Mock(action="create")
+
+        def sample(process, report):
+            self.assertIsNone(process.poll())
+            self.assertEqual(report, log.with_suffix(".sample.txt"))
+            events.append("sample")
+
+        def stop(process):
+            self.assertIs(process, child)
+            events.append("stop")
+
+        clock = mock.Mock(monotonic=lambda: now, sleep=sleep)
+        child = mock.Mock()
+        child.poll.return_value = None
+        events = []
+        device = mock.Mock()
+        device.getprop.side_effect = lambda _: "1" if now >= 899 else ""
+        wait_booted = mock.Mock(
+            side_effect=(lambda seconds, process: runner.wait_booted(device, seconds, process))
+            if boot_within_budget
+            else None
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            instance = Path(scratch) / "instance"
+            log = Path(scratch) / "launcher.log"
+            with (
+                mock.patch.object(support, "time", clock),
+                mock.patch.object(boot, "time", clock),
+                mock.patch.object(runner, "time", clock),
+                mock.patch.object(boot, "release_path"),
+                mock.patch.object(boot.android_instance, "read_release"),
+                mock.patch.object(boot.android_instance, "apply"),
+                mock.patch.object(boot.android_instance, "booted") as booted,
+                mock.patch.object(boot, "resolve_executable", return_value=Path("fake")),
+                mock.patch.object(boot, "plan_start", side_effect=plan),
+                mock.patch.object(boot, "data_capacity"),
+                mock.patch.object(boot, "emulator_command", return_value=["fake"]),
+                mock.patch.object(boot, "ensure_loopback_port_available"),
+                mock.patch.object(
+                    boot, "disconnect_adb", side_effect=lambda *_: events.append("disconnect")
+                ),
+                mock.patch.object(boot, "stop_guest", side_effect=stop),
+                mock.patch.object(support, "sample_launcher", side_effect=sample),
+                mock.patch.object(boot.subprocess, "Popen", return_value=child),
+                mock.patch.object(boot.subprocess, "run", side_effect=adb),
+            ):
+                try:
+                    support.launch(
+                        ["--instance", str(instance)],
+                        log,
+                        wait_booted,
+                        replacement_boot=replacement_boot,
+                    )
+                except boot.LauncherError as error:
+                    if boot_within_budget:
+                        raise
+                    self.assertRegex(str(error), "ADB did not become ready within 300 seconds")
+                else:
+                    self.assertTrue(boot_within_budget, "expected first-ADB timeout")
+            self.assertIn(f"Instance {instance}: create.", log.read_text())
+        if boot_within_budget:
+            self.assertAlmostEqual(now, 899.6)
+            booted.assert_called_once()
+            self.assertEqual(events, ["disconnect"])
+            return
+        self.assertEqual(now, 300)
+        booted.assert_not_called()
+        wait_booted.assert_not_called()
+        self.assertEqual(
+            events, ["disconnect", *(["sample"] if replacement_boot else []), "stop", "disconnect"]
+        )
 
 
 if __name__ == "__main__":

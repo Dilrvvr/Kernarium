@@ -5,18 +5,25 @@
 # defines fail(), and usage() before it parses EROFS producer options. Every
 # helper variable is global, so internal ones carry a producer_ prefix.
 
-# producer_require_host MACHINE COMMAND...: require native Linux on MACHINE,
-# as uname -m names it, an ordinary user with passwordless sudo, and every
-# COMMAND.
+# producer_require_host [--unprivileged] MACHINE COMMAND...: require native
+# Linux on MACHINE, an ordinary user, and every COMMAND. Producers that
+# need to create root-owned files also require passwordless sudo.
 producer_require_host()
 {
+	producer_host_privileged=true
+	if [ "$1" = --unprivileged ]; then
+		producer_host_privileged=false
+		shift
+	fi
 	producer_machine=$1
 	shift
 	[ "$(uname -s)" = Linux ] || fail "the producer requires Linux"
 	[ "$(uname -m)" = "$producer_machine" ] || \
 		fail "the producer requires native $producer_machine"
 	[ "$(id -u)" -ne 0 ] || fail "run as an ordinary user; sudo is used narrowly"
-	sudo -n true 2>/dev/null || fail "passwordless sudo is required"
+	if "$producer_host_privileged"; then
+		sudo -n true 2>/dev/null || fail "passwordless sudo is required"
+	fi
 	for producer_command in "$@"; do
 		command -v "$producer_command" >/dev/null 2>&1 || \
 			fail "required command is unavailable: $producer_command"
@@ -118,15 +125,16 @@ producer_install_uml_va_driver()
 		fail "the Chromium configuration was not installed"
 }
 
-# producer_stage PARENT NAME: create $staging_dir, a directory this user owns
-# beside the output NAME in PARENT, so that the name a root-run tool writes
-# stays reserved and publication is a same-directory rename. Until
+# producer_stage PARENT NAME [--unprivileged]: create $staging_dir, a directory
+# this user owns beside the output NAME in PARENT, so that the name a root-run
+# tool writes stays reserved and publication is a same-directory rename. Until
 # producer_finish runs, any exit runs the command named by
 # $producer_exit_hook, when the caller set one, and removes the directory.
 # A producer may publish the directory itself, so it takes the mode mkdir
 # would give it rather than the owner-only mode of mktemp -d.
 producer_stage()
 {
+	producer_stage_mode=${3-}
 	staging_dir=$(mktemp -d "$1/.$2.partial.XXXXXX")
 	trap producer_cleanup EXIT
 	trap 'exit 1' HUP INT TERM
@@ -139,7 +147,11 @@ producer_cleanup()
 		"$producer_exit_hook" || true
 	fi
 	[ -n "$staging_dir" ] || return 0
-	sudo -n rm -rf -- "$staging_dir"
+	if [ "$producer_stage_mode" = --unprivileged ]; then
+		rm -rf -- "$staging_dir"
+	else
+		sudo -n rm -rf -- "$staging_dir"
+	fi
 }
 
 # producer_publish STAGED FINAL: rename STAGED to the absent name FINAL. GNU

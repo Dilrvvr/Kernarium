@@ -25,7 +25,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = importlib.util.spec_from_file_location("android_provision", ROOT / "tools/android_provision.py")
+SPEC = importlib.util.spec_from_file_location(
+    "android_provision", ROOT / "tools/android_provision.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 android_provision = importlib.util.module_from_spec(SPEC)
 sys.modules["android_provision"] = android_provision
@@ -57,14 +59,28 @@ LAUNCHER_HOME = (
 class FakeGuest:
     """The parts of a guest the helper reads and writes."""
 
-    def __init__(self, provisioned: str = "0", setup_complete: str = "0",
-                 disabled: tuple[str, ...] = (), ignores_disable: bool = False,
-                 adbd: list[str] | None = None, trade_in_log: list[str] | None = None,
-                 wizard_running: bool = True, restarts: int = 0, survives_force_stop: bool = False,
-                 locked_reads: int = 0, unbound_reads: int = 0, launcher_home: bool = False,
-                 kills_on_disable: bool = False, dump_unreadable_early: int = 0, home_unreadable: int = 0) -> None:
-        self.settings = {("global", "device_provisioned"): provisioned,
-                         ("secure", "user_setup_complete"): setup_complete}
+    def __init__(
+        self,
+        provisioned: str = "0",
+        setup_complete: str = "0",
+        disabled: tuple[str, ...] = (),
+        ignores_disable: bool = False,
+        adbd: list[str] | None = None,
+        trade_in_log: list[str] | None = None,
+        wizard_running: bool = True,
+        restarts: int = 0,
+        survives_force_stop: bool = False,
+        locked_reads: int = 0,
+        unbound_reads: int = 0,
+        launcher_home: bool = False,
+        kills_on_disable: bool = False,
+        dump_unreadable_early: int = 0,
+        home_unreadable: int = 0,
+    ) -> None:
+        self.settings = {
+            ("global", "device_provisioned"): provisioned,
+            ("secure", "user_setup_complete"): setup_complete,
+        }
         self.disabled = set(disabled)
         self.ignores_disable = ignores_disable
         self.commands: list[str] = []
@@ -97,8 +113,11 @@ class FakeGuest:
         self.raises = False
 
     def writes(self) -> list[str]:
-        return [command for command in self.commands
-                if command.startswith(("settings put", "pm ", "am force-stop"))]
+        return [
+            command
+            for command in self.commands
+            if command.startswith(("settings put", "pm ", "am force-stop"))
+        ]
 
     def home_is_wizard(self) -> bool:
         return not self.launcher_home and android_provision.SETUP_WIZARD not in self.disabled
@@ -187,10 +206,12 @@ class ProvisionTests(unittest.TestCase):
         # Only the settings and the wizard package's state for user 0 change.
         self.assertEqual(
             guest.writes(),
-            ["settings put global device_provisioned 1",
-             "settings put secure user_setup_complete 1",
-             f"pm disable-user --user 0 {android_provision.SETUP_WIZARD}",
-             f"am force-stop {android_provision.SETUP_WIZARD}"],
+            [
+                "settings put global device_provisioned 1",
+                "settings put secure user_setup_complete 1",
+                f"pm disable-user --user 0 {android_provision.SETUP_WIZARD}",
+                f"am force-stop {android_provision.SETUP_WIZARD}",
+            ],
         )
         # The guest's status bar is free of the wizard's lock when the helper returns.
         self.assertFalse(guest.wizard_running)
@@ -214,7 +235,9 @@ class ProvisionTests(unittest.TestCase):
 
     def test_a_guest_that_stays_unprovisioned_is_an_error(self) -> None:
         guest = FakeGuest(ignores_disable=True)
-        with self.assertRaisesRegex(android_provision.ProvisionError, "HOME='org.lineageos.setupwizard'"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError, "HOME='org.lineageos.setupwizard'"
+        ):
             android_provision.provision(guest)
 
     def test_unset_settings_read_as_not_provisioned(self) -> None:
@@ -222,8 +245,12 @@ class ProvisionTests(unittest.TestCase):
         self.assertFalse(android_provision.is_provisioned(guest))
 
     def test_home_package_reads_the_brief_form(self) -> None:
-        self.assertEqual(android_provision.home_package(lambda _: WIZARD_HOME), android_provision.SETUP_WIZARD)
-        self.assertEqual(android_provision.home_package(lambda _: LAUNCHER_HOME), "com.android.launcher3")
+        self.assertEqual(
+            android_provision.home_package(lambda _: WIZARD_HOME), android_provision.SETUP_WIZARD
+        )
+        self.assertEqual(
+            android_provision.home_package(lambda _: LAUNCHER_HOME), "com.android.launcher3"
+        )
         self.assertEqual(android_provision.home_package(lambda _: "No activity found\n"), "")
         self.assertEqual(android_provision.home_package(lambda _: ""), "")
 
@@ -262,8 +289,14 @@ class SettleTests(unittest.TestCase):
     def test_adbd_restarts_in_flight_are_waited_out(self) -> None:
         # Two restarts a few seconds apart, with adbd absent between them: the second pid has to stay.
         absent = ["", "", "", "", ""]
-        guest = FakeGuest(adbd=["500", "500", "1900", *absent, "2000"],
-                          trade_in_log=["", "Enabling trade-in mode.\n", "Enabling trade-in mode.\nStopping trade-in mode.\n"])
+        guest = FakeGuest(
+            adbd=["500", "500", "1900", *absent, "2000"],
+            trade_in_log=[
+                "",
+                "Enabling trade-in mode.\n",
+                "Enabling trade-in mode.\nStopping trade-in mode.\n",
+            ],
+        )
         clock = self.provision(guest)
         # The loop saw the last process come up (poll 9) and held it for the stable period.
         self.assertGreaterEqual(clock.now, 8 + android_provision.SETTLE_STABLE_SECONDS)
@@ -292,7 +325,10 @@ class SettleTests(unittest.TestCase):
         original = guest.__call__
 
         def shell(command: str) -> str:
-            if command == "pm disable-user --user 0 " + android_provision.SETUP_WIZARD and not guest.settings.get(("x", "dropped")):
+            if (
+                command == "pm disable-user --user 0 " + android_provision.SETUP_WIZARD
+                and not guest.settings.get(("x", "dropped"))
+            ):
                 guest.settings[("x", "dropped")] = "1"
                 guest.unreachable = 4
                 return "adb: device offline\n"
@@ -314,9 +350,17 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(android_provision.adbd_pid(lambda _: "534\n"), "534")
 
     def test_trade_in_pending_reads_the_last_of_the_two_lines(self) -> None:
-        enter, stop = "I TradeInModeService: Enabling trade-in mode.\n", "I TradeInModeService: Stopping trade-in mode.\n"
-        for log, expected in (("", False), (enter, True), (enter + stop, False), (enter + stop + enter, True),
-                              (stop + enter, True)):
+        enter, stop = (
+            "I TradeInModeService: Enabling trade-in mode.\n",
+            "I TradeInModeService: Stopping trade-in mode.\n",
+        )
+        for log, expected in (
+            ("", False),
+            (enter, True),
+            (enter + stop, False),
+            (enter + stop + enter, True),
+            (stop + enter, True),
+        ):
             with self.subTest(log=log):
                 self.assertEqual(android_provision.trade_in_pending(lambda _: log), expected)
 
@@ -328,7 +372,11 @@ class SettleTests(unittest.TestCase):
     def test_the_wizard_is_stopped_after_it_is_disabled_and_before_adbd_is_waited_for(self) -> None:
         guest = FakeGuest()
         self.provision(guest)
-        order = [command for command in guest.commands if command.startswith(("pm disable-user", "am force-stop", "pidof adbd"))]
+        order = [
+            command
+            for command in guest.commands
+            if command.startswith(("pm disable-user", "am force-stop", "pidof adbd"))
+        ]
         self.assertEqual(order[0], f"pm disable-user --user 0 {android_provision.SETUP_WIZARD}")
         self.assertEqual(order[1], f"am force-stop {android_provision.SETUP_WIZARD}")
         self.assertEqual(order[2], "pidof adbd")
@@ -349,14 +397,18 @@ class SettleTests(unittest.TestCase):
 
     def test_a_wizard_that_cannot_be_stopped_is_an_error(self) -> None:
         guest = FakeGuest(survives_force_stop=True)
-        with self.assertRaisesRegex(android_provision.ProvisionError,
-                                    "still holds the guest 30 s after it was disabled: process 1445, status bar record held"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError,
+            "still holds the guest 30 s after it was disabled: process 1445, status bar record held",
+        ):
             self.provision(guest)
 
     def test_a_dump_that_never_reads_is_an_error(self) -> None:
         guest = FakeGuest(kills_on_disable=True)
         guest.dump_unreadable = 10_000
-        with self.assertRaisesRegex(android_provision.ProvisionError, "process none, status bar record unreadable"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError, "process none, status bar record unreadable"
+        ):
             self.provision(guest)
 
     def test_the_wizard_is_not_stopped_on_a_guest_that_is_already_provisioned(self) -> None:
@@ -365,14 +417,25 @@ class SettleTests(unittest.TestCase):
         self.assertNotIn(f"am force-stop {android_provision.SETUP_WIZARD}", guest.commands)
 
     def test_wizard_processes_and_records_are_read_from_the_guest_output(self) -> None:
-        for answer, expected in (("", []), ("1445\n", ["1445"]), ("1445 1500\n", ["1445", "1500"]),
-                                 ("adb: device offline\n", None)):
+        for answer, expected in (
+            ("", []),
+            ("1445\n", ["1445"]),
+            ("1445 1500\n", ["1445", "1500"]),
+            ("adb: device offline\n", None),
+        ):
             with self.subTest(answer=answer):
                 self.assertEqual(android_provision.wizard_processes(lambda _: answer), expected)
-        for dump, expected in ((LOCKED_BAR, True), (FREE_BAR, False), ("", None), ("Can't find service: statusbar", None),
-                               ("  mDisableRecords.size=0\n", False)):
+        for dump, expected in (
+            (LOCKED_BAR, True),
+            (FREE_BAR, False),
+            ("", None),
+            ("Can't find service: statusbar", None),
+            ("  mDisableRecords.size=0\n", False),
+        ):
             with self.subTest(dump=dump):
-                self.assertEqual(android_provision.wizard_status_bar_record(lambda _: dump), expected)
+                self.assertEqual(
+                    android_provision.wizard_status_bar_record(lambda _: dump), expected
+                )
         # A package that only shares the wizard's prefix is not the wizard.
         other = "  mDisableRecords.size=1\n    [0] userId=0 what1=0x1 what2=0x0 pkg=org.lineageos.setupwizard.other token=x\n"
         self.assertIs(android_provision.wizard_status_bar_record(lambda _: other), False)
@@ -385,15 +448,13 @@ class SettleTests(unittest.TestCase):
     def test_the_adb_shell_passes_the_command_to_the_guest_and_returns_its_output(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-provision-") as scratch:
             fake = Path(scratch) / "adb"
-            fake.write_text(
-                "#!/bin/sh\n"
-                'printf "%s|" "$@"\n'
-                'printf "\\r\\n"\n'
-            )
+            fake.write_text('#!/bin/sh\nprintf "%s|" "$@"\nprintf "\\r\\n"\n')
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             shell = android_provision.adb_shell(str(fake), "127.0.0.1:5555")
-            self.assertEqual(shell("settings get global device_provisioned"),
-                             "-s|127.0.0.1:5555|shell|settings get global device_provisioned|\n")
+            self.assertEqual(
+                shell("settings get global device_provisioned"),
+                "-s|127.0.0.1:5555|shell|settings get global device_provisioned|\n",
+            )
 
 
 class WizardBoundTests(unittest.TestCase):
@@ -429,9 +490,17 @@ class WizardBoundTests(unittest.TestCase):
     def test_nothing_is_written_before_the_wait_ends(self) -> None:
         guest = FakeGuest(locked_reads=2, unbound_reads=2)
         self.provision(guest)
-        first_write = next(index for index, command in enumerate(guest.commands) if command.startswith("settings put"))
-        last_wait = max(index for index, command in enumerate(guest.commands)
-                        if command in ("am get-started-user-state 0", "dumpsys statusbar") and index < first_write)
+        first_write = next(
+            index
+            for index, command in enumerate(guest.commands)
+            if command.startswith("settings put")
+        )
+        last_wait = max(
+            index
+            for index, command in enumerate(guest.commands)
+            if command in ("am get-started-user-state 0", "dumpsys statusbar")
+            and index < first_write
+        )
         self.assertLess(last_wait, first_write)
         # The record that ends the wait is read after the last state read.
         self.assertEqual(guest.commands[first_write - 1], "dumpsys statusbar")
@@ -442,7 +511,10 @@ class WizardBoundTests(unittest.TestCase):
         clock = self.provision(guest)
         self.assertEqual(guest.unsafe_disables, 0)
         self.assertEqual(clock.now, 0)
-        self.assertNotIn("dumpsys statusbar", guest.commands[:guest.commands.index("settings put global device_provisioned 1")])
+        self.assertNotIn(
+            "dumpsys statusbar",
+            guest.commands[: guest.commands.index("settings put global device_provisioned 1")],
+        )
         self.assertEqual(guest.disabled, {android_provision.SETUP_WIZARD})
 
     def test_a_home_that_cannot_be_read_is_not_a_home_that_is_not_the_wizard(self) -> None:
@@ -469,24 +541,30 @@ class WizardBoundTests(unittest.TestCase):
 
     def test_a_user_that_never_unlocks_is_an_error_naming_its_state(self) -> None:
         guest = FakeGuest(locked_reads=10_000)
-        with self.assertRaisesRegex(android_provision.ProvisionError,
-                                    r"not bound within 120 s of the helper starting: user 0 RUNNING_(LOCKED|UNLOCKING)"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError,
+            r"not bound within 120 s of the helper starting: user 0 RUNNING_(LOCKED|UNLOCKING)",
+        ):
             self.provision(guest)
         self.assertEqual(guest.writes(), [])
         self.assertEqual(guest.unsafe_disables, 0)
 
     def test_a_wizard_that_never_holds_its_record_is_an_error_naming_what_was_seen(self) -> None:
         guest = FakeGuest(unbound_reads=10_000)
-        with self.assertRaisesRegex(android_provision.ProvisionError,
-                                    "not bound within 120 s of the helper starting: HOME org.lineageos.setupwizard, "
-                                    "status bar record absent"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError,
+            "not bound within 120 s of the helper starting: HOME org.lineageos.setupwizard, "
+            "status bar record absent",
+        ):
             self.provision(guest)
         self.assertEqual(guest.writes(), [])
         self.assertEqual(guest.settings[("global", "device_provisioned")], "0")
 
     def test_a_dump_that_never_reads_is_an_error_naming_it(self) -> None:
         guest = FakeGuest(dump_unreadable_early=10_000)
-        with self.assertRaisesRegex(android_provision.ProvisionError, "status bar record unreadable"):
+        with self.assertRaisesRegex(
+            android_provision.ProvisionError, "status bar record unreadable"
+        ):
             self.provision(guest)
         self.assertEqual(guest.writes(), [])
 
@@ -494,7 +572,9 @@ class WizardBoundTests(unittest.TestCase):
         clock = Clock()
         guest = FakeGuest(locked_reads=10_000)
         with self.assertRaises(android_provision.ProvisionError):
-            android_provision.await_wizard_bound(guest, limit_seconds=7, sleep=clock.sleep, clock=clock)
+            android_provision.await_wizard_bound(
+                guest, limit_seconds=7, sleep=clock.sleep, clock=clock
+            )
         self.assertGreaterEqual(clock.now, 7)
         self.assertLess(clock.now, 8)
         self.assertEqual(android_provision.WIZARD_BOUND_LIMIT_SECONDS, 120)
@@ -525,11 +605,19 @@ class WizardBoundTests(unittest.TestCase):
     def test_the_wait_runs_before_the_settings_and_the_disable_in_every_pass(self) -> None:
         guest = FakeGuest(locked_reads=2)
         self.provision(guest)
-        order = [command for command in guest.commands
-                 if command.startswith(("am get-started-user-state", "settings put", "pm disable-user"))]
-        self.assertEqual(order[-3:], ["settings put global device_provisioned 1",
-                                      "settings put secure user_setup_complete 1",
-                                      f"pm disable-user --user 0 {android_provision.SETUP_WIZARD}"])
+        order = [
+            command
+            for command in guest.commands
+            if command.startswith(("am get-started-user-state", "settings put", "pm disable-user"))
+        ]
+        self.assertEqual(
+            order[-3:],
+            [
+                "settings put global device_provisioned 1",
+                "settings put secure user_setup_complete 1",
+                f"pm disable-user --user 0 {android_provision.SETUP_WIZARD}",
+            ],
+        )
         self.assertTrue(all(command == "am get-started-user-state 0" for command in order[:-3]))
         self.assertEqual(len(order), 3 + 3)
 

@@ -14,39 +14,12 @@ struct TextBarKeyboardTests {
 
     // MARK: Which keyboards count as undocked
 
-    @Test func aDockedKeyboardIsTheSafeAreasAndReportsNoFrame() {
+    // The classification itself is `KeyboardFrame`'s, and its cases are in the
+    // shared library's tests; the bar reads it through `undockedFrame`.
+    @Test func theBarReadsTheSharedClassificationOfKeyboards() {
         #expect(TextBarKeyboard.undockedFrame(CGRect(x: 0, y: 870, width: 834, height: 340), screen: screen) == nil)
-        // The shortcut bar an iPad shows over a hardware keyboard is docked too.
-        #expect(TextBarKeyboard.undockedFrame(CGRect(x: 0, y: 1141, width: 834, height: 69), screen: screen) == nil)
-        // An iPhone's keyboard is always docked.
-        let phone = CGRect(x: 0, y: 0, width: 390, height: 844)
-        #expect(TextBarKeyboard.undockedFrame(CGRect(x: 0, y: 544, width: 390, height: 300), screen: phone) == nil)
-    }
-
-    @Test func aHiddenKeyboardReportsNoFrameHoweverTheSystemSaysIt() {
-        #expect(TextBarKeyboard.undockedFrame(CGRect(x: 0, y: 1210, width: 834, height: 0), screen: screen) == nil)
-        // A floating keyboard that goes reports an empty frame at the origin.
-        #expect(TextBarKeyboard.undockedFrame(.zero, screen: screen) == nil)
-    }
-
-    @Test func aFloatingKeyboardReportsItsFrame() {
         let floating = CGRect(x: 250, y: 711.5, width: 334, height: 335)
         #expect(TextBarKeyboard.undockedFrame(floating, screen: screen) == floating)
-        // Parked on the bottom edge it is still not docked: it does not span the screen.
-        let parked = CGRect(x: 40, y: 880, width: 334, height: 330)
-        #expect(TextBarKeyboard.undockedFrame(parked, screen: screen) == parked)
-    }
-
-    @Test func aKeyboardDetachedFromTheBottomOrSplitAndRaisedReportsItsFrame() {
-        let detached = CGRect(x: 0, y: 640, width: 834, height: 340)
-        #expect(TextBarKeyboard.undockedFrame(detached, screen: screen) == detached)
-    }
-
-    @Test func theScreenTurnedKeepsTheSameRules() {
-        let landscape = CGRect(x: 0, y: 0, width: 1210, height: 834)
-        #expect(TextBarKeyboard.undockedFrame(CGRect(x: 0, y: 494, width: 1210, height: 340), screen: landscape) == nil)
-        let floating = CGRect(x: 400, y: 300, width: 334, height: 335)
-        #expect(TextBarKeyboard.undockedFrame(floating, screen: landscape) == floating)
     }
 
     // MARK: How far the bar rises

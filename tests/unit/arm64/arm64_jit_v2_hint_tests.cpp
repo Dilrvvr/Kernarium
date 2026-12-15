@@ -13,7 +13,7 @@
  * them as a NOP in the forms the legacy backend does, and leaves the rest of
  * the class (the indexed forms, an invalid extend) to it.
  */
-#include "arm64_jit_v2_rows.hpp"
+#include "arm64_jit_gadget_reference.hpp"
 
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 
@@ -69,18 +69,17 @@ void every_hint_word_is_lowered_and_runs_inside_v2()
 		}
 		require(!v2::ends_unit(word));
 		/* The word first in the program, then in the middle of it. */
-		const auto first = both({word, add_x0_one, svc}, initial);
+		const auto first = compare_case({word, add_x0_one, svc}, initial);
 		require(first.v2.event == Event::system_call);
 		require_registers_untouched(first.v2.cpu, initial, 1);
-		require_v2_ran(first.v2, 2);
+		require_v2_ran(first.v2, 3);
 		require(first.v2.v2_counts.units == 1);
-		const auto middle = both({add_x0_one, word, add_x0_one, svc}, initial);
+		const auto middle = compare_case({add_x0_one, word, add_x0_one, svc}, initial);
 		require(middle.v2.event == Event::system_call);
 		require_registers_untouched(middle.v2.cpu, initial, 2);
-		require_v2_ran(middle.v2, 3);
+		require_v2_ran(middle.v2, 4);
 		require(middle.v2.v2_counts.units == 1);
-		/* Only the system call is the legacy backend's. */
-		require(middle.v2.v2_counts.zero_length == 1);
+		/* The system call is v2's own: nothing is handed over. */
 	}
 }
 
@@ -95,10 +94,10 @@ void a_run_of_hints_to_a_branch_is_one_unit()
 	words.push_back(0x1400'0001U);  // b .+4
 	words.push_back(add_x0_one);
 	words.push_back(svc);
-	const auto pair = both(words, initial);
+	const auto pair = compare_case(words, initial);
 	require(pair.v2.event == Event::system_call);
 	require_registers_untouched(pair.v2.cpu, initial, 1);
-	require_v2_ran(pair.v2, words.size() - 1U);
+	require_v2_ran(pair.v2, words.size());
 }
 
 /* PRFM and PRFUM in each form the legacy backend lowers: the literal, the
@@ -160,10 +159,10 @@ void a_prefetch_is_a_nop_in_the_unit()
 		const auto count = program.size();
 		program.push_back(add_x0_one);
 		program.push_back(svc);
-		const auto pair = both(program, initial);
+		const auto pair = compare_case(program, initial);
 		require(pair.v2.event == Event::system_call);
 		require_registers_untouched(pair.v2.cpu, initial, 1);
-		require_v2_ran(pair.v2, count + 1U);
+		require_v2_ran(pair.v2, count + 2U);
 		require(pair.v2.v2_counts.units == 1);
 		Machine fresh{next_generation++, program};
 		require(pair.v2.data == fresh.data());
@@ -174,7 +173,7 @@ void a_prefetch_is_a_nop_in_the_unit()
  * (unallocated) and a register offset with an invalid extend. v2 does not
  * lower them, and the legacy backend's illegal-instruction report is what
  * runs. */
-void the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends()
+void indexed_and_invalid_prefetch_forms_are_undefined()
 {
 	const auto initial = initial_state();
 	std::vector<std::uint32_t> words;
@@ -192,11 +191,12 @@ void the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends()
 	}
 	for (const auto word : words) {
 		require(!v2::lowers(word));
-		const auto pair = both({word, add_x0_one, svc}, initial);
-		require(pair.legacy.event == Event::illegal_instruction);
+		const auto pair = compare_case({word, add_x0_one, svc}, initial);
+		require(pair.reference.event == Event::illegal_instruction);
 		require(pair.v2.event == Event::illegal_instruction);
 		require_registers_untouched(pair.v2.cpu, initial, 0);
-		require(pair.v2.v2_counts.guest_instructions == 0);
+		require(pair.v2.executed == 0 && pair.v2.cpu.pc == code_base);
+		require(pair.v2.v2_counts.guest_instructions == 1);
 	}
 }
 
@@ -217,12 +217,11 @@ void a_function_with_pointer_authentication_hints_stays_inside_v2()
 		autiasp,        // 7
 		ret,            // 8
 	};
-	const auto pair = both(words, initial);
+	const auto pair = compare_case(words, initial);
 	require(pair.v2.event == Event::system_call);
 	require(pair.v2.cpu.registers[0] == initial.registers[0] + 1U);
-	/* The call, the function's six words and the add after it. */
-	require_v2_ran(pair.v2, 1U + 5U + 1U);
-	require(pair.v2.v2_counts.zero_length == 1);
+	/* The call, the function's five words, the add after it and the SVC. */
+	require_v2_ran(pair.v2, 1U + 5U + 1U + 1U);
 	std::uint64_t first = 0;
 	std::uint64_t second = 0;
 	std::memcpy(&first, pair.v2.data.data() + 0x100, sizeof(first));
@@ -245,10 +244,10 @@ void the_entry_and_return_shapes_run_again_from_the_cache()
 		autiasp,        // 6
 		ret,            // 7
 	};
-	const auto runs = twice(words, initial);
+	const auto runs = compare_twice(words, initial);
 	require(runs.v2_cold.event == Event::system_call);
 	require(runs.v2_warm.event == Event::system_call);
-	require_v2_ran_warm(runs, 1U + 4U + 1U);
+	require_v2_ran_warm(runs, 1U + 4U + 1U + 1U);
 }
 
 } // namespace
@@ -264,7 +263,7 @@ int main(int argc, char **argv)
 	ROW(every_hint_word_is_lowered_and_runs_inside_v2);
 	ROW(a_run_of_hints_to_a_branch_is_one_unit);
 	ROW(a_prefetch_is_a_nop_in_the_unit);
-	ROW(the_indexed_and_invalid_prefetch_forms_are_the_legacy_backends);
+	ROW(indexed_and_invalid_prefetch_forms_are_undefined);
 	ROW(a_function_with_pointer_authentication_hints_stays_inside_v2);
 	ROW(the_entry_and_return_shapes_run_again_from_the_cache);
 	if (rows_run == 0) {

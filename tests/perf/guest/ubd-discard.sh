@@ -13,8 +13,7 @@ disk=/dev/ubdb
 queue=/sys/block/ubdb/queue
 parameters=/etc/uml-discard.env
 
-fail()
-{
+fail() {
 	echo "UML_DISCARD_ERROR:$*"
 	exit 1
 }
@@ -23,11 +22,11 @@ mode=
 if [ -f "$parameters" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-		''|'#'*) ;;
+		'' | '#'*) ;;
 		UML_DISCARD_MODE=*) mode=${line#*=} ;;
 		*) fail "unknown $parameters line: $line" ;;
 		esac
-	done < "$parameters"
+	done <"$parameters"
 fi
 [ -b "$disk" ] || fail "the overlay block device is unavailable"
 [ -x /usr/sbin/blkdiscard ] || fail "blkdiscard is unavailable"
@@ -37,7 +36,7 @@ batched-128m)
 	;;
 fragmented-32k)
 	expected_max=32768
-	echo "$expected_max" > "$queue/discard_max_bytes" ||
+	echo "$expected_max" >"$queue/discard_max_bytes" ||
 		fail "discard limit update failed"
 	;;
 *)

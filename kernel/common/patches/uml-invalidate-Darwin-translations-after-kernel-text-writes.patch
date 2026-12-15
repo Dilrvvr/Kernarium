@@ -65,7 +65,7 @@ index 4c9858cd36ecb26b0da0fae25fac732ff4125717..b301339bed275270cf4c99b751eac7c5
  #include <asm-generic/cacheflush.h>
  #endif /* __UM_ASM_CACHEFLUSH_H */
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index 8ebb9e59271b2cca93efb75d62f25cf744a2fd7a..8914ece2ca2d81399169f75c2c1aa0ca5851c374 100644
+index 8cb052fcd5234fa82918bb590608c99dd6903235..ec93acee6d3411cda928baa21ebbd6888fa5b4a6 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -276,6 +276,9 @@ extern int darwin_uml_vm_walker_lock(unsigned long generation);

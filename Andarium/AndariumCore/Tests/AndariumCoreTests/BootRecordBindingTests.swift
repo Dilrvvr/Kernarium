@@ -28,8 +28,14 @@ struct BootRecordBindingTests {
 
     private let binding = BootRecordBinding(processID: pid)
 
+    private func output(_ binding: BootRecordBinding, _ record: SessionRecord?) -> String? {
+        let result = binding.current(record.map(SessionRecord.ReadResult.present) ?? .missing)
+        guard let output = result.record?.kernelOutput, !output.isEmpty else { return nil }
+        return output
+    }
+
     @Test func theRunningRecordOfTheBootUnderWayIsAccepted() {
-        #expect(binding.output(of: record()) == "init: starting service 'netd'\n")
+        #expect(output(binding, record()) == "init: starting service 'netd'\n")
     }
 
     /// The runtime stamps its record with the system clock as it reads it when the
@@ -38,23 +44,23 @@ struct BootRecordBindingTests {
     /// prepared): the boot's own record is accepted whatever second it says.
     @Test func aClockThatSteppedBackDoesNotMakeTheBootsOwnRecordStale() {
         for started in [Self.began - 1, Self.began - 600, Self.began - 86_400, 0, Self.began + 600] {
-            #expect(binding.output(of: record(started: started)) != nil, "started \(started)")
+            #expect(output(binding, record(started: started)) != nil, "started \(started)")
         }
         // Also when the file held an earlier run's leftover at the start.
         let leftover = BootRecordBinding(
             processID: Self.pid, recordAtStart: record(started: Self.began + 7_200, output: "init: leftover\n"))
-        #expect(leftover.output(of: record(started: Self.began - 3_600)) != nil)
+        #expect(output(leftover, record(started: Self.began - 3_600)) != nil)
     }
 
-    @Test func aRecordThatEndedIsNotTheBootUnderWays() {
+    @Test func anEndedRecordCanBelongToTheBootUnderWay() {
         for end in ["stopped", "restarted", "powered-off", "guest-panic", "failed"] {
-            #expect(binding.output(of: record(state: "ended", end: end)) == nil, "\(end)")
+            #expect(output(binding, record(state: "ended", end: end)) != nil, "\(end)")
         }
     }
 
     @Test func aRunningRecordOfAnotherProcessIsNot() {
-        #expect(binding.output(of: record(pid: Self.pid + 1)) == nil)
-        #expect(binding.output(of: record(pid: 1)) == nil)
+        #expect(output(binding, record(pid: Self.pid + 1)) == nil)
+        #expect(output(binding, record(pid: 1)) == nil)
     }
 
     /// A running record that the file held as the run began, of this process
@@ -64,60 +70,61 @@ struct BootRecordBindingTests {
         for leftoverStarted in [Self.began - 3_600, Self.began, Self.began + 3_600] {
             let leftover = record(started: leftoverStarted, output: "init: from the run before\n")
             let bound = BootRecordBinding(processID: Self.pid, recordAtStart: leftover)
-            #expect(bound.output(of: leftover) == nil, "leftover started \(leftoverStarted)")
+            #expect(output(bound, leftover) == nil, "leftover started \(leftoverStarted)")
             // The run's own record is another: it began after, and says so.
-            #expect(bound.output(of: record(started: leftoverStarted + 1, output: "init: this run\n")) != nil)
-            #expect(bound.output(of: record(started: leftoverStarted - 1, output: "init: this run\n")) != nil)
+            #expect(output(bound, record(started: leftoverStarted + 1, output: "init: this run\n")) != nil)
+            #expect(output(bound, record(started: leftoverStarted - 1, output: "init: this run\n")) != nil)
         }
         // A leftover of this boot's count only: a boot after a restart is not that record.
         var restarted = BootRecordBinding(processID: Self.pid, recordAtStart: record(restarts: 0))
         restarted.restarts = 1
-        #expect(restarted.output(of: record(restarts: 1, output: "init: next boot\n")) != nil)
+        #expect(output(restarted, record(restarts: 1, output: "init: next boot\n")) != nil)
+        let sameStart = BootRecordBinding(processID: Self.pid, recordAtStart: record())
+        #expect(output(sameStart, record(state: "ended", end: "failed")) == nil)
         // The leftover of another process is refused anyway, and not noted for another.
-        #expect(BootRecordBinding(processID: Self.pid, recordAtStart: record(pid: Self.pid + 1))
-            .output(of: record()) != nil)
+        #expect(output(BootRecordBinding(processID: Self.pid, recordAtStart: record(pid: Self.pid + 1)), record()) != nil)
     }
 
-    /// An ended record was refused for it already; noting it would refuse the
-    /// record of a run that began in the second the earlier one did.
-    @Test func anEndedRecordAtTheStartIsNotNotedAsALeftover() {
+    @Test func anEndedLeftoverCannotSupplyOutputButANewRunningRecordCan() {
         let ended = record(state: "ended", end: "stopped")
         let bound = BootRecordBinding(processID: Self.pid, recordAtStart: ended)
-        #expect(bound.output(of: ended) == nil)
-        #expect(bound.output(of: record()) != nil)
+        #expect(output(bound, ended) == nil)
+        #expect(output(bound, record(state: "ended", end: "failed")) == nil)
+        #expect(output(bound, record(state: "ended", end: "failed", started: Self.began + 1)) != nil)
+        #expect(output(bound, record()) != nil)
         // Neither is no record at all.
-        #expect(BootRecordBinding(processID: Self.pid, recordAtStart: nil).output(of: record()) != nil)
+        #expect(output(BootRecordBinding(processID: Self.pid), record()) != nil)
     }
 
     @Test func aRunningRecordOfAnEarlierBootOfThisProcessIsNot() {
         var restarted = binding
         restarted.restarts = 2
-        #expect(restarted.output(of: record(restarts: 1)) == nil)
-        #expect(restarted.output(of: record(restarts: 0)) == nil)
-        #expect(restarted.output(of: record(restarts: 2)) != nil)
+        #expect(output(restarted, record(restarts: 1)) == nil)
+        #expect(output(restarted, record(restarts: 0)) == nil)
+        #expect(output(restarted, record(restarts: 2)) != nil)
         // A record of a later boot is not this one's either: the application has not yet been told of it.
-        #expect(restarted.output(of: record(restarts: 3)) == nil)
+        #expect(output(restarted, record(restarts: 3)) == nil)
     }
 
     @Test func betweenARestartAndTheNextRecordTheFileHoldsTheBootBeforeAndNothingIsQuoted() {
         var restarted = binding
         restarted.restarts = 1
         // The runtime ended the boot before (`restarted`), and has not begun the next one's record.
-        #expect(restarted.output(of: record(state: "ended", end: "restarted", restarts: 0)) == nil)
+        #expect(output(restarted, record(state: "ended", end: "restarted", restarts: 0)) == nil)
         // Whatever the old record's end says, its count is the boot before's.
-        #expect(restarted.output(of: record(restarts: 0)) == nil)
+        #expect(output(restarted, record(restarts: 0)) == nil)
         // The next boot's record is its own.
-        #expect(restarted.output(of: record(restarts: 1, output: "init: next boot\n")) == "init: next boot\n")
+        #expect(output(restarted, record(restarts: 1, output: "init: next boot\n")) == "init: next boot\n")
     }
 
     @Test func aRecordWithoutARestartCountOrOutputOrAtAllGivesNothing() {
-        #expect(binding.output(of: record(restarts: nil)) == nil)
-        #expect(binding.output(of: record(output: "")) == nil)
-        #expect(binding.output(of: nil) == nil)
+        #expect(output(binding, record(restarts: nil)) == nil)
+        #expect(output(binding, record(output: "")) == nil)
+        #expect(output(binding, nil) == nil)
     }
 
     @Test func aRecordPaddedWithNewlinesGivesTheOutputWithoutThem() {
-        #expect(binding.output(of: record(output: "init: a\ninit: b\n" + String(repeating: "\n", count: 4000)))
+        #expect(output(binding, record(output: "init: a\ninit: b\n" + String(repeating: "\n", count: 4000)))
             == "init: a\ninit: b\n")
     }
 }

@@ -25,7 +25,8 @@ namespace x86_jit_sync_detail {
  * changes behind, none of which touches a translation, so each capacity
  * covers what the address space remembers of its kind. */
 constexpr std::size_t mapping_change_capacity = 4096;
-constexpr std::size_t code_change_capacity = 1024;
+constexpr std::size_t code_change_capacity =
+	DARWIN_UML_STATIC_X86_CODE_CHANGE_CAPACITY;
 
 /* The first `count` records of `records` as the engine's ranges, in
  * `ranges`. */

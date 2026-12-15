@@ -11,6 +11,7 @@
  * reader that retires only those ranges runs no stale code. */
 #if DARWIN_UML_X86_64_GUEST
 #include "frame_accounting.hpp"
+#include "frame_heap.hpp"
 #endif
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
@@ -33,6 +34,7 @@
 #include <span>
 #include <sys/mman.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -1100,14 +1102,13 @@ public:
 	/* What the record that `sequence` indexes holds. */
 	[[nodiscard]] std::uint64_t stamp(std::uint64_t sequence) const
 	{
-		return uml::memory::code_change_record(*ring_, sequence)
-			.sequence.load(std::memory_order_acquire);
+		const auto *record = ring_->record(uml::memory::code_change_index(sequence), false);
+		return record ? record->sequence.load(std::memory_order_acquire) : 0;
 	}
 
 	[[nodiscard]] Range record(std::uint64_t sequence) const
 	{
-		const auto &held = uml::memory::code_change_record(
-			*ring_, sequence);
+		const auto &held = *ring_->record(uml::memory::code_change_index(sequence), false);
 		return {held.address.load(std::memory_order_relaxed),
 			held.length.load(std::memory_order_relaxed)};
 	}
@@ -1138,7 +1139,8 @@ public:
 	{
 		const auto now = current();
 		std::vector<Range> told;
-		for (auto after = now > 1100 ? now - 1100 : 0; after <= now; ++after) {
+		constexpr auto sweep = ring_length + 76;
+		for (auto after = now > sweep ? now - sweep : 0; after <= now; ++after) {
 			const auto count = since(after, told);
 			if (after == now) {
 				require(count == 0, "a reader up to date was told a change");
@@ -1169,7 +1171,11 @@ public:
 		}
 	}
 
+#if DARWIN_UML_X86_64_GUEST
+	static constexpr std::uint64_t ring_length = 4096;
+#else
 	static constexpr std::uint64_t ring_length = 1024;
+#endif
 
 private:
 	std::atomic_uint64_t changes_{1};
@@ -1178,6 +1184,49 @@ private:
 };
 
 constexpr std::uint64_t ring_length = Ring::ring_length;
+
+#if DARWIN_UML_X86_64_GUEST
+void test_ring_residency()
+{
+	const auto host_page = static_cast<std::size_t>(getpagesize());
+	const auto resident_bytes = [&](const void *address, std::size_t bytes) {
+		const auto start = reinterpret_cast<std::uintptr_t>(address);
+		const auto base = start & ~(host_page - 1);
+		const auto pages = (start - base + bytes + host_page - 1) / host_page;
+		std::vector<char> residency(pages);
+		require(mincore(reinterpret_cast<const void *>(base),
+			pages * host_page, residency.data()) == 0, "mincore failed");
+		return static_cast<std::size_t>(std::count_if(residency.begin(),
+			residency.end(), [](char flags) { return (flags & MINCORE_INCORE) != 0; })) *
+			host_page;
+	};
+
+	uml::memory::DomainHeap heap;
+	using EagerRing = std::array<uml::memory::CodeChangeRecord, 4096>;
+	const auto before = uml::memory::testing::frame_metadata_bytes();
+	const auto eager = uml::memory::make_in_heap<EagerRing>(&heap);
+	const auto eager_resident = resident_bytes(eager.get(), sizeof(EagerRing));
+	const auto eager_billed = uml::memory::testing::frame_metadata_bytes() - before;
+	uml::memory::CodeChangeRing ring;
+	const auto range = ring.mapped_bytes_for_testing();
+	const auto cold = resident_bytes(range.data(), range.size());
+	require(cold == 0, "creating a generation dirtied its code history");
+	require(uml::memory::publish_reserved_code_change(ring, 2, {0x10000, page}),
+		"the first record was not published");
+	const auto first_write = resident_bytes(range.data(), range.size());
+	require(first_write == host_page, "one publication dirtied more than one page");
+	for (std::size_t index = 0; index < ring_length; ++index)
+		(void)uml::memory::publish_reserved_code_change(ring,
+			index + ring_length, {0x10000, page});
+	const auto full = resident_bytes(range.data(), range.size());
+	const auto new_billed = uml::memory::testing::frame_metadata_bytes() - before - eager_billed;
+	require(full == range.size() && new_billed == 0);
+	std::printf("Code history resident KiB: eager %zu, cold %zu, first write %zu, full %zu; "
+		"frame accounting KiB: eager %zu, lazy %zu\n",
+		eager_resident / 1024, cold / 1024, first_write / 1024, full / 1024,
+		eager_billed / 1024, new_billed / 1024);
+}
+#endif
 constexpr std::uint64_t poison = 0xdead'0000;
 
 /* A publisher that was reserved a lap before a newer one cannot overwrite the
@@ -1394,6 +1443,9 @@ void test_publishers_and_a_reader_lapping_the_ring_accept_only_sealed_pairs()
 
 int main()
 {
+#if DARWIN_UML_X86_64_GUEST
+	test_ring_residency();
+#endif
 	test_a_protection_change_that_keeps_execute_and_bytes_changes_no_code();
 	test_losing_execute_publishes_the_pages_that_lose_it();
 	test_remapping_an_executable_page_publishes_it();

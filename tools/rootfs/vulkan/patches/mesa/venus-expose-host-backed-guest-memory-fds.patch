@@ -1,21 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 12:17:23 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: expose host-backed guest memory fds
 
+Keep upstream's removal of the RGBA10x6 sample-count workaround while
+translating external-memory handles by image tiling.
 ---
  src/virtio/vulkan/vn_device.c          |  12 +++
  src/virtio/vulkan/vn_device_memory.c   |  24 +++++-
  src/virtio/vulkan/vn_image.c           |   3 +-
- src/virtio/vulkan/vn_physical_device.c | 103 ++++++++++++++++++-------
+ src/virtio/vulkan/vn_physical_device.c | 101 ++++++++++++++++++-------
  src/virtio/vulkan/vn_physical_device.h |  16 ++++
- 5 files changed, 125 insertions(+), 33 deletions(-)
+ 5 files changed, 124 insertions(+), 32 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_device.c b/src/virtio/vulkan/vn_device.c
-index f42b9f91d126687007f3671f6ea6bbd8add40be2..e938ebc1c88f5856f71b274bd746c07aab7e8565 100644
+index 516a14c9e3fde56f0d19a1ce78d8d84a27cf2f58..872a6efb182aebd37247881182afb726212a4b7d 100644
 --- a/src/virtio/vulkan/vn_device.c
 +++ b/src/virtio/vulkan/vn_device.c
-@@ -316,6 +316,18 @@ vn_device_fix_create_info(const struct vn_device *dev,
+@@ -320,6 +320,18 @@ vn_device_fix_create_info(const struct vn_device *dev,
              extra_exts[extra_count++] =
                 VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
           }
@@ -35,7 +37,7 @@ index f42b9f91d126687007f3671f6ea6bbd8add40be2..e938ebc1c88f5856f71b274bd746c07a
     }
  
 diff --git a/src/virtio/vulkan/vn_device_memory.c b/src/virtio/vulkan/vn_device_memory.c
-index 8e8b2641f39d722792000942b39d945e4c8fdef3..35ab14f51dc379bc9e9a21b343ebc5540f6a2bf0 100644
+index ee0adcab0a27bc7b80f1218dfbd49f802d5f0920..eaa2e97547355d04ec0a2a754e5030ccaa2dbc7a 100644
 --- a/src/virtio/vulkan/vn_device_memory.c
 +++ b/src/virtio/vulkan/vn_device_memory.c
 @@ -150,7 +150,16 @@ vn_device_memory_import_dma_buf(struct vn_device *dev,
@@ -78,10 +80,10 @@ index 8e8b2641f39d722792000942b39d945e4c8fdef3..35ab14f51dc379bc9e9a21b343ebc554
     if (mem_vk->export_handle_types &&
         mem_vk->export_handle_types != renderer_handle_type) {
 diff --git a/src/virtio/vulkan/vn_image.c b/src/virtio/vulkan/vn_image.c
-index 5d4f9168e47e54b071194c347c50b87a171f2cc1..931cf79e691c0727eb5e67a6dd082a7cfdd40707 100644
+index 43d4d8b2e5547f412ab74c57d0748dfa8de0a80d..8a685e08a04293be7aa65878ee680a542c372e94 100644
 --- a/src/virtio/vulkan/vn_image.c
 +++ b/src/virtio/vulkan/vn_image.c
-@@ -536,7 +536,8 @@ vn_CreateImage(VkDevice device,
+@@ -537,7 +537,8 @@ vn_CreateImage(VkDevice device,
     const VkAllocationCallbacks *alloc =
        pAllocator ? pAllocator : &dev->base.vk.alloc;
     const VkExternalMemoryHandleTypeFlagBits renderer_handle_type =
@@ -92,10 +94,10 @@ index 5d4f9168e47e54b071194c347c50b87a171f2cc1..931cf79e691c0727eb5e67a6dd082a7c
     VkResult result;
  
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989c537786b 100644
+index ba56fef0337e98dc92cc76a27f39f2933a6d2add..099d9c286cf0176d4be5227a4864c318a0599c72 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -1046,6 +1046,22 @@ vn_physical_device_init_external_memory(
+@@ -1094,6 +1094,22 @@ vn_physical_device_init_external_memory(
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
  #endif
@@ -118,7 +120,7 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
     }
  }
  
-@@ -1452,6 +1468,17 @@ vn_physical_device_init_renderer_extensions(
+@@ -1512,6 +1528,17 @@ vn_physical_device_init_renderer_extensions(
        return VK_ERROR_OUT_OF_HOST_MEMORY;
     }
  
@@ -136,7 +138,7 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
     for (uint32_t i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++) {
        const VkExtensionProperties *props = &vk_device_extensions[i];
        for (uint32_t j = 0; j < count; j++) {
-@@ -2583,6 +2610,43 @@ vn_image_store_format_in_cache(
+@@ -2657,6 +2684,43 @@ vn_image_store_format_in_cache(
     simple_mtx_unlock(&cache->mutex);
  }
  
@@ -180,20 +182,16 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
  static inline void
  vn_sanitize_image_format_properties(
     struct vn_physical_device *physical_dev,
-@@ -2591,10 +2655,8 @@ vn_sanitize_image_format_properties(
+@@ -2665,27 +2729,15 @@ vn_sanitize_image_format_properties(
     VkImageFormatProperties2 *props)
  {
     const VkExternalMemoryHandleTypeFlagBits renderer_handle_type =
 -      physical_dev->external_memory.renderer_handle_type;
 -   const VkExternalMemoryHandleTypeFlags supported_handle_types =
 -      physical_dev->external_memory.supported_handle_types;
--
-+      vn_physical_device_renderer_image_handle_type(
-+         physical_dev, info->tiling);
-    /* TODO drop this after supporting VK_EXT_rgba10x6_formats */
-    if (info->format == VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16) {
-       props->imageFormatProperties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;
-@@ -2604,19 +2666,9 @@ vn_sanitize_image_format_properties(
++      vn_physical_device_renderer_image_handle_type(physical_dev, info->tiling);
+ 
+    /* sanitize VkExternalMemoryProperties */
     VkExternalImageFormatProperties *external_props =
        vk_find_struct(props->pNext, EXTERNAL_IMAGE_FORMAT_PROPERTIES);
     if (external_props) {
@@ -216,7 +214,7 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
     }
  }
  
-@@ -2699,7 +2751,8 @@ vn_GetPhysicalDeviceImageFormatProperties2(
+@@ -2768,7 +2820,8 @@ vn_GetPhysicalDeviceImageFormatProperties2(
        vn_physical_device_from_handle(physicalDevice);
     struct vn_ring *ring = physical_dev->instance->ring.ring;
     const VkExternalMemoryHandleTypeFlagBits renderer_handle_type =
@@ -226,7 +224,7 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
     const VkExternalMemoryHandleTypeFlags supported_handle_types =
        physical_dev->external_memory.supported_handle_types;
  
-@@ -2868,18 +2921,8 @@ vn_GetPhysicalDeviceExternalBufferProperties(
+@@ -2937,18 +2990,8 @@ vn_GetPhysicalDeviceExternalBufferProperties(
     vn_call_vkGetPhysicalDeviceExternalBufferProperties(
        ring, physicalDevice, pExternalBufferInfo, pExternalBufferProperties);
  
@@ -248,10 +246,10 @@ index b6ee45ed4c9705a9ac57e3092d6621686f4e8f02..b00c56e456f8bfc49f74248bfe2a7989
  
  VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/virtio/vulkan/vn_physical_device.h b/src/virtio/vulkan/vn_physical_device.h
-index d812f4d54d50d6eb6523e2f11cf4a12ef026ce79..e6102d2355182166f556f7435f06bf38a7440a56 100644
+index e7bdc617d143f2882fc76895b47b091493a5479b..778ffaf912f036ff775231d121fd70551779a09e 100644
 --- a/src/virtio/vulkan/vn_physical_device.h
 +++ b/src/virtio/vulkan/vn_physical_device.h
-@@ -115,7 +115,10 @@ struct vn_physical_device {
+@@ -117,7 +117,10 @@ struct vn_physical_device {
  
     struct {
        VkExternalMemoryHandleTypeFlagBits renderer_handle_type;
@@ -262,7 +260,7 @@ index d812f4d54d50d6eb6523e2f11cf4a12ef026ce79..e6102d2355182166f556f7435f06bf38
     } external_memory;
  
     VkExternalFenceHandleTypeFlags external_fence_handles;
-@@ -140,6 +143,19 @@ VK_DEFINE_HANDLE_CASTS(vn_physical_device,
+@@ -142,6 +145,19 @@ VK_DEFINE_HANDLE_CASTS(vn_physical_device,
  void
  vn_physical_device_fini(struct vn_physical_device *physical_dev);
  

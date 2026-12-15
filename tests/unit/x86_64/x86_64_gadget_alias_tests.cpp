@@ -55,10 +55,12 @@
 #include "cpu/x86_64/software_tlb.hpp"
 #include "frame_accounting.hpp"
 #include "memory/static_guest_memory.hpp"
+#include "memory/static_guest_memory_testing.hpp"
 #include "require.hpp"
 #include "scratch_backing.hpp"
 #include "uml_darwin_guest.h"
 #include "uml_darwin_static_mmu.h"
+#include "x86_64_save_alias_cases.hpp"
 
 #include <array>
 #include <atomic>
@@ -67,6 +69,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <new>
@@ -141,8 +144,9 @@ struct Run final {
  * a block selected and executed. */
 class Space final {
 public:
-	explicit Space(unsigned long generation)
+	explicit Space(unsigned long generation, bool owner = true)
 		: generation_{generation},
+		  owner_{owner},
 		  context_{darwin_uml_static_vm_execution_context_create(generation)}
 	{
 		require(context_ != nullptr);
@@ -151,7 +155,8 @@ public:
 
 	~Space()
 	{
-		(void)darwin_uml_static_vm_destroy(generation_);
+		if (owner_)
+			(void)darwin_uml_static_vm_destroy(generation_);
 		darwin_uml_static_vm_execution_context_destroy(context_);
 	}
 
@@ -202,7 +207,8 @@ public:
 	/* One dispatch from `cpu`: the block at its RIP, run to its exit. The
 	 * block's stream goes to `stream` when it is given. */
 	[[nodiscard]] Run step(CpuState &cpu,
-		std::vector<std::uintptr_t> *stream = nullptr)
+		std::vector<std::uintptr_t> *stream = nullptr,
+		const std::function<void()> &after_prepare = {})
 	{
 		require(darwin_uml_static_vm_execution_context_begin(context_,
 			cpu.rip) == 0, "the execution context was not entered");
@@ -212,6 +218,8 @@ public:
 		executor_.prepare(memory_, generation_, sequences.mapping_changes,
 			sequences.code_changes, context_, cache_sequences,
 			cache_code_changes, cache_mapping_changes);
+		if (after_prepare)
+			after_prepare();
 		const auto selected = executor_.select_program(
 			memory_, cpu.rip, ExecutionMode::long64, 64);
 		require(selected.status == gadgets::BuildStatus::built &&
@@ -289,6 +297,7 @@ public:
 
 private:
 	unsigned long generation_;
+	bool owner_;
 	void *context_;
 	unsigned last_dispatches_{};
 	StaticGuestMemory memory_;
@@ -947,6 +956,8 @@ void test_a_removed_holder_is_registered_again_before_a_link_runs()
 	space.map(alias, frame_b, 0, rw, 0);
 	const auto backing = testing::mapped_backing(frame_b.descriptor());
 	require(backing != nullptr);
+	testing::generation_state(space.generation())
+		->filter_mapping_code_changes_for_testing = true;
 	for (unsigned round = 0; round < 4; ++round)
 		require(space.run_to_system_call(a).rax == 1);
 	require(held_at(holders_of(backing, 0), space.generation(), b));
@@ -1347,13 +1358,15 @@ void test_a_writer_without_a_registry()
 	x.map(executable, frame, 0, rx, 1);
 	failing_array_size.store(registry_page_counts);
 	/* W's first store: no holder of the frame exists yet. */
-	require(w.run(writer, 1, alias + 1).event == EngineEvent::system_call);
+	require(w.run(writer, 1, alias + 1).retired == 1);
 	require(failing_array_size.load() == 0 && w.registry() == nullptr,
 		"the writer's registry was made");
 	/* X translates, which registers its frame. */
 	require((x.run_to_system_call(executable).rax & 0xff) == 1);
 	/* W stores again through the entry it filled before X existed. */
-	require(w.run(writer, 2, alias + 1).event == EngineEvent::system_call);
+	failing_array_size.store(registry_page_counts);
+	require(w.run(writer, 2, alias + 1).retired == 1);
+	require(failing_array_size.load() == 0 && w.registry() == nullptr);
 	require((x.run_to_system_call(executable).rax & 0xff) == 2,
 		"a store of an executor with no registry did not reach a block "
 		"translated after its first store");
@@ -1379,6 +1392,50 @@ void test_a_failed_registry_is_made_again()
 	space.prepare_as(9451);
 	require(space.registry() != nullptr,
 		"the registry of a generation that failed once was not made again");
+}
+
+/* The sibling writes the same mapping after the decoder copied the old
+ * immediate, before the reader could publish a body. */
+void test_a_reader_without_a_registry()
+{
+	const Clean clean;
+	constexpr unsigned long generation = 9453;
+	constexpr unsigned long executable = 0x1e00'0000;
+	constexpr unsigned long writer_pc = executable + page;
+	ScratchBacking frame{"uml-x86-alias-same-XXXXXX", page};
+	ScratchBacking code{"uml-x86-alias-same-writer-XXXXXX", page};
+	load_return(frame, 1);
+	load_writer(code);
+	Space reader{generation};
+	Space writer{generation, false};
+	reader.map(executable, frame, 0, rw | PROT_EXEC, 1);
+	reader.map(writer_pc, code, 0, rx, 1);
+	static Space *pending_writer = nullptr;
+	uml::memory::testing::set_fetch_observer([](std::uint64_t address) noexcept {
+		if (address != executable || pending_writer == nullptr)
+			return;
+		auto *sibling = std::exchange(pending_writer, nullptr);
+		require(sibling->run_to_system_call(writer_pc, 2, executable + 1)
+			.event == EngineEvent::system_call);
+	});
+	const auto state = uml::memory::testing::generation_state(generation);
+	const auto before = state->code_changes.load();
+	failing_array_size.store(registry_page_counts);
+	CpuState cpu{};
+	cpu.rip = executable;
+	const auto first = reader.step(cpu, nullptr, [&] {
+		require(failing_array_size.load() == 0 && reader.registry() == nullptr);
+		require(writer.run_to_system_call(writer_pc, 1, executable + 1)
+			.event == EngineEvent::system_call);
+		require(writer.registry() != nullptr && !writer.write_tagged(executable));
+		pending_writer = &writer;
+	});
+	uml::memory::testing::set_fetch_observer(nullptr);
+	require(pending_writer == nullptr, "the sibling did not write after the source fetch");
+	require(state->code_changes.load() == before, "the same-location writer published");
+	require(reader.run_to_system_call(executable).rax == 2,
+		"the registryless reader kept the immediate that the sibling overwrote");
+	require(first.retired == 1, "the registryless reader ran a multi-instruction body");
 }
 
 /* The kernel stores into another process's page (ptrace, /proc/pid/mem,
@@ -1543,6 +1600,20 @@ int main(int argc, char **argv)
 	const auto selected = [&](const char *name) {
 		return only == nullptr || std::strcmp(only, name) == 0;
 	};
+	if (only != nullptr && (selected("save-alias") || selected("save-data"))) {
+		namespace saves = uml::test::x86_64_save_alias;
+		saves::check<Space>(selected("save-alias"),
+			[](Space &space, CpuState &cpu) {
+				const auto result = space.step(cpu);
+				return saves::Dispatch{result.event == EngineEvent::system_call,
+					result.event == EngineEvent::continued, result.retired};
+			},
+			[](const Space &space, const ScratchBacking &frame, std::uint64_t address) {
+				return held_at(holders_of(uml::memory::testing::mapped_backing(frame.descriptor()), 0),
+					space.generation(), address);
+			});
+		return EXIT_SUCCESS;
+	}
 	const auto start = FrameAccounting::diagnostics();
 	if (selected("store")) {
 		test_store();
@@ -1598,6 +1669,7 @@ int main(int argc, char **argv)
 	}
 	if (selected("registry")) {
 		test_a_failed_registry_is_made_again();
+		test_a_reader_without_a_registry();
 		std::puts("failed registry ok");
 	}
 	if (selected("memo")) {

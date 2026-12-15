@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:49:44 +0900
+Subject: [PATCH] Embedding: share the budget exit and the linker between units
+
+Every embedded unit keeps a cold exit for a budget that cannot cover its
+entry, and every unit with a jump thunk carries an 8-byte literal of the
+exit linker's address. Neither differs between units: the exit's RIP is
+the unit's own, which its tail records, and the thread's frame holds the
+linker.
+
+The exit at a unit's entry is now a branch to a routine in the buffer's
+shared stubs, which reads the RIP from the tail of the block that the
+frame names and writes no flags. Exits that carry fault data, unretired
+instructions or another RIP, and units that use no stubs, keep theirs
+inline. A thunk of an embedded unit loads the linker from the frame.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../Source/Interface/Core/JIT/BranchOps.cpp   |  3 +++
+ .../Interface/Core/JIT/EmbedderMemory.cpp     | 21 +++++++++++++++++++
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 17 +++++++++++----
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  4 +++-
+ 4 files changed, 40 insertions(+), 5 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 8211670bf3c2e81359726c5eb69610f10891e912..0e9c79b05af6b334e2dbda92b0b0b4abd63f9282 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -104,6 +104,9 @@ DEF_OP(ExitFunction) {
+       // This shadow stack is also cleared on block invalidation operations or codebuffer switches, to ensure all pointed-to
+       // host code is always valid.
+ 
++      // <Shared exit linker> is the linker's address: from the thread's frame when embedded, from a literal
++      // after the thunks otherwise.
++      //
+       // This code will be backpatched by Arm64JITCore_ExitFunctionLink, below is an enumeration of all the possible cases.
+       // Jump thunks are emitted in JIT.cpp after compilation of the entire multiblock.
+       //
+diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+index eb882eb17e1cd4495ed54907d11c1fb967561fa7..52fa85b5f1a11ff56855cf0aa95f0566eb161199 100644
+--- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
+@@ -244,6 +244,21 @@ void Arm64JITCore::InstallEmbedderStubs() {
+   br(TMP4);
+   LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubMissOffset + EmbedderStubMissBytes, "The miss trampoline grew");
+ 
++  // The exit of a unit whose entry the budget cannot cover: RIP is the unit's,
++  // which its tail names, and the unit's entry stored its header's address.
++  // No NZCV writes: guest flags are live.
++  ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.InlineJITBlockHeader));
++  static_assert(offsetof(JITCodeHeader, OffsetToBlockTail) == 0);
++  ldr(TMP2.W(), TMP1, 0);
++  add(ARMEmitter::Size::i64Bit, TMP1, TMP1, TMP2);
++  ldr(TMP1, TMP1, offsetof(JITCodeTail, RIP));
++  str(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
++  LoadConstant(ARMEmitter::Size::i32Bit, TMP1, Core::EMBEDDER_EXIT_BUDGET);
++  str(TMP1.W(), STATE, offsetof(FEXCore::Core::CpuStateFrame, Embedder.ExitReason));
++  ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.EmbedderExit));
++  br(TMP1);
++  LOGMAN_THROW_A_FMT(GetCursorOffset() == EmbedderStubBudgetOffset + EmbedderStubBudgetBytes, "The budget exit changed size");
++
+   SetCursorOffset(EmbedderStubTailOffset);
+   const JITCodeTail Tail {
+     .Size = EmbedderStubBytes,
+@@ -369,6 +384,12 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+     // A block too large for a short branch to reach its cold code is
+     // compiled again with far branches.
+     BindOrRestart(&Site->Entry);
++    if (EmbedderUseStubs && Site->ExitReason == Core::EMBEDDER_EXIT_BUDGET && !Site->FaultData && !Site->Unretired &&
++        !Site->RIPInState && Site->GuestRIP == Entry) {
++      // The buffer's routine reads the same RIP from this unit's tail.
++      EmitEmbedderStubBranch(EmbedderStubBudgetOffset);
++      continue;
++    }
+     EmitEmbedderUnretired(Site->Unretired);
+     if (!Site->RIPInState) {
+       LoadConstant(ARMEmitter::Size::i64Bit, TMP1, Site->GuestRIP);
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index dfff656c7a81f6aa249614fc8211e91f5fae96d0..dfc051924ee2d36708934f48d03b2830f4638f5a 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -1178,11 +1178,18 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     b_OrRestart(&l_DoLink);
+     br(TMP1);
+     BindOrRestart(&l_DoLink);
+-    ldr(TMP1, &l_ExitLink);
++    if (Embedded()) {
++      // Every thread's frame holds the linker, so no unit carries it.
++      ldr(TMP1, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.ExitFunctionLinker));
++    } else {
++      ldr(TMP1, &l_ExitLink);
++    }
+     blr(TMP1);
+ 
+     // This is a ExitFunctionLinkData struct
+-    BindOrRestart(&l_ExitLink);
++    if (!Embedded()) {
++      BindOrRestart(&l_ExitLink);
++    }
+     dc64(0); // HostCode
+     if (PendingJumpThunk.PatchSiteAddress) {
+       // GuestRIP with an extra step
+@@ -1194,8 +1201,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     dc64(PendingJumpThunk.CallerAddress - ThunkAddress); // CallerOffset
+   }
+ 
+-  BindOrRestart(&l_ExitLink);
+-  PlaceNamedSymbolLiteral(InsertNamedSymbolLiteral(RelocNamedSymbolLiteral::NamedSymbol::SYMBOL_LITERAL_EXITFUNCTION_LINKER));
++  if (!Embedded()) {
++    BindOrRestart(&l_ExitLink);
++    PlaceNamedSymbolLiteral(InsertNamedSymbolLiteral(RelocNamedSymbolLiteral::NamedSymbol::SYMBOL_LITERAL_EXITFUNCTION_LINKER));
++  }
+ 
+   // CodeSize not including the header or tail data.
+   const uint64_t CodeOnlySize = GetCursorAddress<uint8_t*>() - CodeBegin;
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 0121fb8f7155df58558d09ff05acef05231fa82f..197db1c5b691f1b99547c5833847b71374fd0857 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -270,7 +270,9 @@ private:
+   // one: a JITCodeHeader, the stubs, a JITCodeTail.
+   static constexpr uint32_t EmbedderStubMissOffset = sizeof(JITCodeHeader);
+   static constexpr uint32_t EmbedderStubMissBytes = 4 * 4;
+-  static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubMissOffset + EmbedderStubMissBytes + 7) & ~7U;
++  static constexpr uint32_t EmbedderStubBudgetOffset = EmbedderStubMissOffset + EmbedderStubMissBytes;
++  static constexpr uint32_t EmbedderStubBudgetBytes = 9 * 4;
++  static constexpr uint32_t EmbedderStubTailOffset = (EmbedderStubBudgetOffset + EmbedderStubBudgetBytes + 7) & ~7U;
+   static constexpr uint32_t EmbedderStubBytes = (EmbedderStubTailOffset + sizeof(JITCodeTail) + 15) & ~15U;
+ 
+   // A branch of the unit being compiled to a stub, written once the unit has

@@ -9,7 +9,9 @@ run, and the second boot, which sees the cameras with their Bayer stills, runs
 the whole probe. A blocked session boots once. The synthetic camera is never a
 real one.
 """
+
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import argparse
@@ -26,23 +28,33 @@ BUILD_TIMEOUT_SECONDS = 300
 CONSOLE_FAILURE = "WARNING:|Oops|BUG:|Call Trace:"
 
 
-def boot(arguments: argparse.Namespace, mode: str, probe_mode: str, calibration: str | None) -> None:
+def boot(
+    arguments: argparse.Namespace, mode: str, probe_mode: str, calibration: str | None
+) -> None:
     command = [
         sys.executable,
         "-B",
         str(RUNNER),
-        "--emulator", str(arguments.emulator),
-        "--rootfs", str(arguments.rootfs),
-        "--probe", str(PROBE),
+        "--emulator",
+        str(arguments.emulator),
+        "--rootfs",
+        str(arguments.rootfs),
+        "--probe",
+        str(PROBE),
         "--cxxflags=-Wall -Wextra -Werror",
         f"--guest-argument=--camera={mode}",
         "--guest-argument=--camera-profile=tablet",
         f"--probe-argument={probe_mode}",
-        "--console-failure", CONSOLE_FAILURE,
-        "--engine", arguments.engine,
-        "--ncpus", "2",
-        "--probe-timeout", str(PROBE_TIMEOUT_SECONDS),
-        "--build-timeout", str(arguments.build_timeout),
+        "--console-failure",
+        CONSOLE_FAILURE,
+        "--engine",
+        arguments.engine,
+        "--ncpus",
+        "2",
+        "--probe-timeout",
+        str(PROBE_TIMEOUT_SECONDS),
+        "--build-timeout",
+        str(arguments.build_timeout),
     ]
     if calibration is not None:
         command.append(f"--guest-argument=--camera-calibration-dir={calibration}")
@@ -56,8 +68,13 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--mode", required=True, choices=("synthetic", "blocked"))
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
-    parser.add_argument("--build-timeout", type=int, default=BUILD_TIMEOUT_SECONDS, metavar="SECONDS",
-                        help="how long the guest has to build the probe")
+    parser.add_argument(
+        "--build-timeout",
+        type=int,
+        default=BUILD_TIMEOUT_SECONDS,
+        metavar="SECONDS",
+        help="how long the guest has to build the probe",
+    )
     arguments = parser.parse_args()
     if arguments.mode == "blocked":
         boot(arguments, "blocked", "blocked", None)

@@ -241,7 +241,8 @@ void readbackTracksClientDemandAndReconnects()
             0,
             0,
             width,
-            scanoutHeight);
+            scanoutHeight,
+            {});
     };
     update(scanoutWidth - 1U);
     require(display.needsFullCpuFallback());

@@ -3,3 +3,4 @@
 user=system seinfo=platform name=android.kernarium.sms domain=kernarium_sms type=kernarium_sms_data_file
 # The display edges helper (overlay/edges) is the platform-signed privileged application of its package, in a domain of its own
 user=_app seinfo=platform isPrivApp=true name=android.kernarium.edges domain=kernarium_edges type=app_data_file levelFrom=all
+user=_app seinfo=platform isPrivApp=true name=android.kernarium.speech domain=kernarium_speech type=app_data_file levelFrom=all

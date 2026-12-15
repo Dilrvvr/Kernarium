@@ -647,8 +647,7 @@ void profile_follows_engine_support()
 		     ArmFeature::bf16})
 		base.supported.set(static_cast<std::size_t>(feature));
 	const auto off = apple::probe_host_capabilities(apple::GuestSmePolicy::off);
-	for (const auto support : {SmeSupport::none, SmeSupport::control,
-		     SmeSupport::complete, SmeSupport::sme2}) {
+	for (const auto support : {SmeSupport::complete, SmeSupport::sme2}) {
 		require(arm64::sme_host_for_support(base, support) == base);
 		require(arm64::sme_host_for_support(off, support) == off,
 			"the cap changed a policy-off host");

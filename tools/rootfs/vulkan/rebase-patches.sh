@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-fail()
-{
+fail() {
 	printf '%s\n' "error: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"usage: $0 --component NAME --source TOPIC_CHECKOUT [--head REF]" \
 		"" \
@@ -23,22 +21,22 @@ SOURCE=
 HEAD_REF=HEAD
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-		--component)
-			[ "$#" -ge 2 ] || usage
-			COMPONENT=$2
-			shift 2
-			;;
-		--source)
-			[ "$#" -ge 2 ] || usage
-			SOURCE=$2
-			shift 2
-			;;
-		--head)
-			[ "$#" -ge 2 ] || usage
-			HEAD_REF=$2
-			shift 2
-			;;
-		*) usage ;;
+	--component)
+		[ "$#" -ge 2 ] || usage
+		COMPONENT=$2
+		shift 2
+		;;
+	--source)
+		[ "$#" -ge 2 ] || usage
+		SOURCE=$2
+		shift 2
+		;;
+	--head)
+		[ "$#" -ge 2 ] || usage
+		HEAD_REF=$2
+		shift 2
+		;;
+	*) usage ;;
 	esac
 done
 [ -n "$COMPONENT" ] && [ -n "$SOURCE" ] || usage

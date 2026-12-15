@@ -47,9 +47,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="uml-json-policy-") as name:
         root = Path(name)
         top_level = root / "top-level.json"
-        top_level.write_text(
-            '{"preset": 1, "preset": 2}\n', encoding="utf-8"
-        )
+        top_level.write_text('{"preset": 1, "preset": 2}\n', encoding="utf-8")
         nested = root / "nested.json"
         nested.write_text(
             '{"outer": [{"option": true, "option": false}]}\n',
@@ -57,11 +55,11 @@ def main() -> int:
         )
         jsonc = root / "valid.jsonc"
         jsonc.write_text(
-            '{\n'
-            '  // Comments and trailing commas are valid JSONC.\n'
+            "{\n"
+            "  // Comments and trailing commas are valid JSONC.\n"
             '  "url": "https://example.invalid/a//b",\n'
             '  "nested": {"marker": "/* text */",},\n'
-            '}\n',
+            "}\n",
             encoding="utf-8",
         )
 
@@ -71,8 +69,7 @@ def main() -> int:
             f"top-level duplicate was accepted:\n{top_result.stdout}",
         )
         require(
-            f"{top_level.resolve()}: duplicate JSON member at $.preset"
-            in top_result.stdout,
+            f"{top_level.resolve()}: duplicate JSON member at $.preset" in top_result.stdout,
             f"top-level duplicate lacks file and key path:\n{top_result.stdout}",
         )
 

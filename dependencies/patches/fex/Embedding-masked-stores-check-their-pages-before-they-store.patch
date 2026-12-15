@@ -26,7 +26,7 @@ way.
  5 files changed, 87 insertions(+), 6 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index e35ee124dc8ee4e55c6003c69a944372b93da5ed..c6e0d7bde3ae5626e669931a377b93550beeb491 100644
+index 00e324d102706b9409ef4c3e6ba168040476858a..e1c48c5e1157cfe9c06d5de12e11bcbdc949e92a 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -122,10 +122,57 @@ DEF_OP(EmbedderProbe) {
@@ -90,10 +90,10 @@ index e35ee124dc8ee4e55c6003c69a944372b93da5ed..c6e0d7bde3ae5626e669931a377b9355
  
  DEF_OP(EmbedderRaiseGP) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 9f9fcd0a08feb17fac368a9783461ec7770835dd..ee8275ffd7036f3ad9f6fd8fcb2823b020e7f1f4 100644
+index 21aed0e900a67333bd5045280bb8573c64df5691..303249faab79f30762f0c1870a6c71b7c4b8f642 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1551,6 +1551,8 @@ private:
+@@ -1586,6 +1586,8 @@ private:
    void EmbedderCheckMXCSR(Ref MXCSR, Ref Selected = nullptr);
    // Embedded: faults as a read of the byte at Addr, as CLFLUSH, CLFLUSHOPT and CLWB do.
    void EmbedderCacheLineProbe(Ref Addr);
@@ -103,7 +103,7 @@ index 9f9fcd0a08feb17fac368a9783461ec7770835dd..ee8275ffd7036f3ad9f6fd8fcb2823b0
    // wait in the frame until the loop sets the flags.
    static constexpr auto EmbedderStringOperands = offsetof(FEXCore::Core::CpuStateFrame, Embedder.StringOperands);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
-index 91e85899dff863dff27fe7c03a9b93f5853d3570..d20a25bdeed16724cc2c3272493c6339851b9bba 100644
+index b75a0b4db68bd5a0494fe41851076b44be3b2443..bfc81cba6f0e6333a1637c4093e2d5f07345b168 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 @@ -1687,6 +1687,11 @@ void OpDispatchBuilder::AVX128_VMASKMOVImpl(OpcodeArgs, IR::OpSize ElementSize,
@@ -127,7 +127,7 @@ index 91e85899dff863dff27fe7c03a9b93f5853d3570..d20a25bdeed16724cc2c3272493c6339
    Ref XMMReg = _LoadMemFPR(Size, MemDest, OpSize::i8Bit);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index b6e974e3f48dab068174b40cf27c0425957545d8..d03f1c829524c824f179909a0bf85f425b042e45 100644
+index e3202fbc65115dc049f630af7134d9fb80419a5d..8cd99456437a35da3c3a074e949381ccfca34072 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -3041,6 +3041,19 @@ void OpDispatchBuilder::XMM_To_MMX_Vector_CVT_Float_To_Int(OpcodeArgs, IR::OpSiz
@@ -159,10 +159,10 @@ index b6e974e3f48dab068174b40cf27c0425957545d8..d03f1c829524c824f179909a0bf85f42
    Ref XMMReg = _LoadMemFPR(Size, MemDest, OpSize::i8Bit);
  
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 1b61f8c36c760cfc90c79a999b6372b0480835cc..7e8d3de42eafe63a42c7d8d1663cfef7221e7cb4 100644
+index d284e5aca5ceb6da56bcba0e6fa0e7d6f64aa672..5275d7f006fa6170c56b0342d03c70b59b7244d2 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -779,10 +779,22 @@
+@@ -785,10 +785,22 @@
          "HasSideEffects": true
        },
  

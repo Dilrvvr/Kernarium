@@ -16,20 +16,23 @@ public enum GuestSms {
     /// a surrogate pair: every part but the last takes at least 65 units, so
     /// 670 take at most 11. Message.MAXIMUM_PARTS is the service's own count.
     public static let maximumParts = 11
-    /// The longest name a sender can be, in characters, and the most digits of
-    /// a number (the service's `Message.NAME` and `Message.NUMBER`).
+    /// The address budget for a name, in septets, and the digit limit for a number.
     public static let maximumNameLength = 11
     public static let maximumNumberDigits = 20
     /// The sender a message carries when the person has kept none.
     public static let defaultSender = "Andarium"
 
+    /// Use the legacy rules until the running guest declares GSM 7-bit names.
+    public enum SenderRules: Equatable, Sendable {
+        case legacy, gsm7
+    }
+
     public enum Refusal: Equatable, Sendable {
         /// The sender is empty.
         case noSender
-        /// The sender is neither a number nor a name: it has a character that is not a digit, a plain letter
-        /// A to Z or a space.
+        /// The sender contains a character outside the guest's alphabet.
         case senderCharacters
-        /// A name of letters, digits and spaces that is longer than a name can be.
+        /// The name exceeds the address budget.
         case senderLongName
         /// A number with more digits than a number can have.
         case senderLongNumber
@@ -44,7 +47,8 @@ public enum GuestSms {
     /// refuse made plain: direction marks dropped, no-break and ideographic
     /// spaces made ordinary, hyphens of every width made "-", the full-width
     /// forms of ASCII (U+FF01 to U+FF5E: digits, plus, brackets, full stop,
-    /// letters) made ASCII, and the prolonged sound mark a Japanese keyboard
+    /// letters) made ASCII, full-width pound and yen signs made ordinary,
+    /// and the prolonged sound mark a Japanese keyboard
     /// types for a hyphen (U+30FC) made "-" between two digits.
     public static func cleaned(_ typed: String) -> String {
         var scalars: [Unicode.Scalar] = []
@@ -53,6 +57,8 @@ public enum GuestSms {
             case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: continue
             case 0x00A0, 0x2007, 0x202F, 0x3000: scalars.append(" ")
             case 0x2010...0x2013, 0x2212: scalars.append("-")
+            case 0xFFE1: scalars.append("£")
+            case 0xFFE5: scalars.append("¥")
             case 0xFF01...0xFF5E: scalars.append(Unicode.Scalar(scalar.value - 0xFEE0) ?? scalar)
             default: scalars.append(scalar)
             }
@@ -68,46 +74,87 @@ public enum GuestSms {
         return String(out)
     }
 
-    /// `text` is an optional "+" and then digits, at most `limit` of them when
-    /// there is a limit.
-    private static func isNumber(_ text: String, atMost limit: Int?) -> Bool {
+    /// `text` is an optional "+" and then one or more ASCII digits.
+    private static func isNumber(_ text: String) -> Bool {
         var digits = text.unicodeScalars[...]
         if digits.first == "+" { digits = digits.dropFirst() }
-        guard !digits.isEmpty, digits.allSatisfy({ ("0"..."9").contains($0) }) else { return false }
-        return limit.map { digits.count <= $0 } ?? true
+        return !digits.isEmpty && digits.allSatisfy { ("0"..."9").contains($0) }
     }
 
-    /// `text` is letters A to Z, digits and spaces, at most `limit` of them
-    /// when there is a limit.
-    private static func isName(_ text: String, atMost limit: Int?) -> Bool {
-        let scalars = text.unicodeScalars
-        guard !scalars.isEmpty, scalars.allSatisfy({
-            ("A"..."Z").contains($0) || ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == " "
-        }) else { return false }
-        return limit.map { scalars.count <= $0 } ?? true
+    // TS 23.038 §6.2.1 and §6.2.1.1. ESC is an introducer, with no
+    // standalone character. The address decoder uses only the default
+    // tables, so characters that need national language tables are excluded.
+    // Android derives the septet count from useful semi-octets, so padding
+    // cannot add or remove @. It preserves spaces, CR, LF and form feed.
+    private static let gsmBasic = Set((
+        "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ"
+        + " !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§"
+        + "¿abcdefghijklmnopqrstuvwxyzäöñüà"
+    ).unicodeScalars)
+    // Android decodes extension 0x40 as |, so the chart’s broken bar (¦) cannot round-trip.
+    private static let gsmExtension = Set("\u{000C}^{}\\[~]|€".unicodeScalars)
+
+    private static func nameLength(_ text: String, rules: SenderRules) -> Int? {
+        var length = 0
+        for scalar in text.unicodeScalars {
+            switch rules {
+            case .legacy:
+                guard ("A"..."Z").contains(scalar) || ("a"..."z").contains(scalar)
+                        || ("0"..."9").contains(scalar) || scalar == " " else { return nil }
+                length += 1
+            case .gsm7:
+                if gsmBasic.contains(scalar) {
+                    length += 1
+                } else if gsmExtension.contains(scalar) {
+                    length += 2
+                } else {
+                    return nil
+                }
+            }
+        }
+        return length
     }
 
-    /// The sender as the guest takes it, once it is cleaned: a phone number of
-    /// at most `maximumNumberDigits` digits, international with a leading +,
-    /// with the spaces, dashes and brackets people type left out; or a name of
-    /// at most `maximumNameLength` letters, digits and spaces, as a network
-    /// sends a service's. nil for anything else.
-    public static func sender(_ typed: String) -> String? {
-        let trimmed = cleaned(typed).trimmingCharacters(in: .whitespaces)
+    private static func checkedSender(_ typed: String, rules: SenderRules) -> (sender: String?, refusal: Refusal?) {
+        let clean = cleaned(typed)
+        let trimmed = clean.trimmingCharacters(in: .whitespaces)
+        // Digits and number separators alone are a number if at least one
+        // digit remains, with an optional leading +. Keep punctuation and
+        // edge spaces in GSM names, which Android decodes literally.
         let digits = trimmed.filter { !" -().".contains($0) }
-        if isNumber(digits, atMost: maximumNumberDigits) { return digits }
-        if isName(trimmed, atMost: maximumNameLength) { return trimmed }
-        return nil
+        if isNumber(digits) {
+            if digits.unicodeScalars.count - (digits.hasPrefix("+") ? 1 : 0) > maximumNumberDigits {
+                return (nil, .senderLongNumber)
+            }
+            return (digits, nil)
+        }
+        guard !clean.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return (nil, .noSender) }
+        let legacyLength = nameLength(trimmed, rules: .legacy)
+        // A capability reply can arrive between a send and its retry.
+        // Every legacy sender must keep the same wire bytes and draft key.
+        if let legacyLength, legacyLength <= maximumNameLength { return (trimmed, nil) }
+        guard rules == .gsm7 else { return (nil, legacyLength == nil ? .senderCharacters : .senderLongName) }
+        // Compose only under GSM 7-bit rules. If composition produces a
+        // legacy name, use its canonical bytes now so reopening the draft
+        // with the saved sender keeps the same retry key.
+        let name = clean.precomposedStringWithCanonicalMapping
+        let composedTrimmed = name.trimmingCharacters(in: .whitespaces)
+        if let length = nameLength(composedTrimmed, rules: .legacy), length <= maximumNameLength {
+            return (composedTrimmed, nil)
+        }
+        guard let length = nameLength(name, rules: .gsm7) else { return (nil, .senderCharacters) }
+        guard length <= maximumNameLength else { return (nil, .senderLongName) }
+        return (name, nil)
     }
 
-    /// Why the sender is refused, or nil when it is not.
-    public static func senderRefusal(_ typed: String) -> Refusal? {
-        let trimmed = cleaned(typed).trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty { return .noSender }
-        if sender(typed) != nil { return nil }
-        if isNumber(trimmed.filter({ !" -().".contains($0) }), atMost: nil) { return .senderLongNumber }
-        if isName(trimmed, atMost: nil) { return .senderLongName }
-        return .senderCharacters
+    /// The cleaned and validated sender in the form the guest takes.
+    public static func sender(_ typed: String, rules: SenderRules = .legacy) -> String? {
+        checkedSender(typed, rules: rules).sender
+    }
+
+    /// Why the sender is refused, or nil when it is accepted.
+    public static func senderRefusal(_ typed: String, rules: SenderRules = .legacy) -> Refusal? {
+        checkedSender(typed, rules: rules).refusal
     }
 
     /// Why the text is refused, or nil when it is not.
@@ -119,34 +166,43 @@ public enum GuestSms {
     }
 
     /// Why the message is refused, the sender first, or nil when it is not.
-    public static func refusal(sender typed: String, text: String) -> Refusal? {
-        senderRefusal(typed) ?? textRefusal(text)
+    public static func refusal(sender typed: String, text: String, rules: SenderRules = .legacy) -> Refusal? {
+        senderRefusal(typed, rules: rules) ?? textRefusal(text)
     }
 
     /// The sender the person last sent a message from, kept across launches
     /// and forgotten when the virtual machine is erased: it is a choice of
-    /// that virtual machine's.
+    /// that virtual machine's. The ordinary virtual machine keeps the value
+    /// earlier versions stored; another one has a value of its own, under its
+    /// identifier, which only its own erase or delete forgets.
     public struct SenderMemory {
         /// The stored value's key in the defaults database.
         public static let key = "andarium.textMessageSender"
 
         private let defaults: UserDefaults
+        private let storedKey: String
 
-        public init(defaults: UserDefaults = .standard) {
+        /// The key of the virtual machine `owner` names; nil is the ordinary one.
+        public static func key(owner: VirtualMachineID?) -> String {
+            owner.map { "\(key).\($0.rawValue)" } ?? key
+        }
+
+        public init(defaults: UserDefaults = .standard, owner: VirtualMachineID? = nil) {
             self.defaults = defaults
+            storedKey = Self.key(owner: owner)
         }
 
         /// The last sender kept; nil until one is, and after `forget`.
         public var sender: String? {
-            defaults.string(forKey: Self.key).flatMap { $0.isEmpty ? nil : $0 }
+            defaults.string(forKey: storedKey).flatMap { $0.isEmpty ? nil : $0 }
         }
 
         public func keep(_ sender: String) {
-            defaults.set(sender, forKey: Self.key)
+            defaults.set(sender, forKey: storedKey)
         }
 
         public func forget() {
-            defaults.removeObject(forKey: Self.key)
+            defaults.removeObject(forKey: storedKey)
         }
     }
 
@@ -299,8 +355,8 @@ public enum GuestSms {
             make = makeIdentifier
         }
 
-        private static func draft(_ sender: String, _ text: String) -> Draft {
-            Draft(sender: Array((GuestSms.sender(sender) ?? sender).utf8), text: Array(text.utf8))
+        private static func draft(_ sender: String, _ text: String, rules: SenderRules) -> Draft {
+            Draft(sender: Array((GuestSms.sender(sender, rules: rules) ?? sender).utf8), text: Array(text.utf8))
         }
 
         /// The identifiers still unresolved: sent without a final answer.
@@ -310,27 +366,27 @@ public enum GuestSms {
         public var isFull: Bool { unresolvedCount >= Self.capacity }
 
         /// This draft has an identifier already.
-        public func holds(sender: String, text: String) -> Bool {
-            held[Self.draft(sender, text)] != nil
+        public func holds(sender: String, text: String, rules: SenderRules = .legacy) -> Bool {
+            held[Self.draft(sender, text, rules: rules)] != nil
         }
 
         /// A new draft cannot be sent now: the identifiers are used up and
         /// this one holds none.
-        public func refuses(sender: String, text: String) -> Bool {
-            isFull && !holds(sender: sender, text: text)
+        public func refuses(sender: String, text: String, rules: SenderRules = .legacy) -> Bool {
+            isFull && !holds(sender: sender, text: text, rules: rules)
         }
 
         /// The identifier to send this draft with now, and the attempt: a
         /// first attempt with an identifier made now, or a retry with the one
         /// the draft holds. An identifier is never a first attempt twice.
-        public func next(sender: String, text: String) -> (identifier: String, attempt: Attempt) {
-            if let held = held[Self.draft(sender, text)] { return (held.identifier, .retry) }
+        public func next(sender: String, text: String, rules: SenderRules = .legacy) -> (identifier: String, attempt: Attempt) {
+            if let held = held[Self.draft(sender, text, rules: rules)] { return (held.identifier, .retry) }
             return (make(), .first)
         }
 
-        /// Records how the send with `identifier` ended.
+        /// Records the outcome under the sender bytes that actually went on the wire.
         public mutating func settle(sender: String, text: String, identifier: String, result: Result) {
-            held[Self.draft(sender, text)] = Held(identifier: identifier, final: result.isFinal)
+            held[Draft(sender: Array(sender.utf8), text: Array(text.utf8))] = Held(identifier: identifier, final: result.isFinal)
         }
 
         /// The final result of `identifier` has been shown: it is forgotten.
@@ -355,8 +411,11 @@ public struct GuestSmsRequest: Equatable, Sendable {
     public let attempt: GuestSms.Attempt
 
     /// nil when the sender or text is refused or the identifier is not one.
-    public init?(sender typed: String, text: String, identifier: String, attempt: GuestSms.Attempt) {
-        guard GuestSms.refusal(sender: typed, text: text) == nil, let sender = GuestSms.sender(typed),
+    public init?(
+        sender typed: String, text: String, identifier: String, attempt: GuestSms.Attempt,
+        rules: GuestSms.SenderRules = .legacy
+    ) {
+        guard GuestSms.textRefusal(text) == nil, let sender = GuestSms.sender(typed, rules: rules),
               GuestSms.isIdentifier(identifier) else { return nil }
         self.sender = sender
         self.text = text

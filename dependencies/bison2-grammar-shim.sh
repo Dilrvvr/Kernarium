@@ -15,11 +15,11 @@ defines=
 previous=
 for argument in "$@"; do
 	case $argument in
-	*.y|*.yy) grammar=$argument ;;
+	*.y | *.yy) grammar=$argument ;;
 	--defines=*) defines=${argument#--defines=} ;;
 	esac
 	case $previous in
-	-o|--output) output=$argument ;;
+	-o | --output) output=$argument ;;
 	esac
 	previous=$argument
 done
@@ -30,8 +30,8 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT HUP INT TERM
 translated="$work/$(basename -- "$grammar")"
 sed -e 's/^%define api\.pure$/%pure-parser/' \
-    -e 's/^%define parse\.error verbose$/%error-verbose/' \
-    -- "$grammar" > "$translated"
+	-e 's/^%define parse\.error verbose$/%error-verbose/' \
+	-- "$grammar" >"$translated"
 
 for argument in "$@"; do
 	if [ "$argument" = "$grammar" ]; then
@@ -45,6 +45,6 @@ done
 
 for generated in "$output" "$defines"; do
 	[ -n "$generated" ] && [ -f "$generated" ] || continue
-	sed -e "s|$translated|$grammar|g" -- "$generated" > "$work/rewritten"
-	cat -- "$work/rewritten" > "$generated"
+	sed -e "s|$translated|$grammar|g" -- "$generated" >"$work/rewritten"
+	cat -- "$work/rewritten" >"$generated"
 done

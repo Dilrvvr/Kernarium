@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 12 Nov 2026 02:04:53 +0900
+Date: Thu, 3 Dec 2026 21:17:54 +0900
 Subject: [PATCH] util/u_queue: make the fence's fast path an acquire/release
  pair
 
@@ -47,8 +47,6 @@ makes 32 million checks in about 15 seconds on Apple silicon. Ten of ten
 runs failed on the unfixed fence, at about 1.6 stale reads per million
 fast paths, most of them the count without the entry that the crash
 showed, and none of ten failed with the pair.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/util/meson.build                        |  13 ++
  src/util/tests/u_queue_fence_order_test.cpp | 246 ++++++++++++++++++++
@@ -58,10 +56,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/util/tests/u_queue_fence_order_test.cpp
 
 diff --git a/src/util/meson.build b/src/util/meson.build
-index 61578d372ae18998608510fabc3d6d9091c8efef..ce9dafefaa5591307d839f9d0261586ccc120476 100644
+index 82b6a9905a94b3d541b6e93a7daf6d6bfd919f4a..bd961b31937c9b58003341072a55f821de7d8fc6 100644
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
-@@ -531,6 +531,19 @@ if with_tests
+@@ -538,6 +538,19 @@ if with_tests
      endif
    endif
  
@@ -334,7 +332,7 @@ index 0000000000000000000000000000000000000000..71f59e148e72fa7121a93db55571ccad
 +      << stale << " of " << fast << " fast paths";
 +}
 diff --git a/src/util/u_queue.c b/src/util/u_queue.c
-index 1ebdfdbea9ca7583c8f8321850c27750500b1c77..082db931192ab0fa6d24411ed0103f9af5e3a1e5 100644
+index 90a62a9e850387204ad4877f90cfe5d73a6aec49..6d94e1fdd58952ba6359820d5a2605c6a01846e5 100644
 --- a/src/util/u_queue.c
 +++ b/src/util/u_queue.c
 @@ -164,7 +164,8 @@ void
@@ -360,10 +358,10 @@ index 1ebdfdbea9ca7583c8f8321850c27750500b1c77..082db931192ab0fa6d24411ed0103f9a
  
  void
 diff --git a/src/util/u_queue.h b/src/util/u_queue.h
-index c1797306d6cad8b8ebd5b6589f5ccfe1ed451d8e..5762d9cde123d92d3bd9d0eb52f1246a7da803a0 100644
+index de32baf3a005ab4de9e6fab6fd3a97dbf6e3aa1d..702c4aad0c3fef028b5cd3a8df688adda0e10ed9 100644
 --- a/src/util/u_queue.h
 +++ b/src/util/u_queue.h
-@@ -150,7 +150,11 @@ util_queue_fence_reset(struct util_queue_fence *fence)
+@@ -154,7 +154,11 @@ util_queue_fence_reset(struct util_queue_fence *fence)
  static inline bool
  util_queue_fence_is_signalled(struct util_queue_fence *fence)
  {

@@ -285,6 +285,15 @@ namespace stress {
  * them to free: what a space's last holder frees after it. A holder that lets
  * go of a space nobody will run again does not add to it. */
 [[nodiscard]] std::uint64_t limbo_pushes() noexcept;
+/* Shard acquisitions for slot releases on the calling thread. */
+[[nodiscard]] std::size_t release_locks() noexcept;
+struct RetirementScan final {
+	std::size_t slots{};
+	std::size_t locked_slots{};
+	unsigned shards{};
+};
+/* Slab slots visited and occupied shards found since the last read. */
+[[nodiscard]] RetirementScan take_retirement_scan() noexcept;
 /* Renew a shared address space on every Nth body stored in it, 0 for never;
  * the variant starts at every 64th. */
 void set_renewal_period(unsigned stores) noexcept;

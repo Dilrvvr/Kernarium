@@ -49,8 +49,7 @@ def pinned_llvm_mc_or_skip(oracle: ModuleType) -> Path:
     return tool
 
 
-def regenerate(generator: str, archive: Path, arguments: list[str],
-               timeout: int) -> None:
+def regenerate(generator: str, archive: Path, arguments: list[str], timeout: int) -> None:
     """Run a generator of this directory on the archive."""
     subprocess.run(
         [

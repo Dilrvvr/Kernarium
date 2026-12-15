@@ -50,12 +50,7 @@ struct FollowXRowTests {
         return condition()
     }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     private func labels(in root: UIView) -> [String] { nodes(in: root).compactMap(\.accessibilityLabel) }
 
@@ -181,6 +176,155 @@ struct FollowXRowTests {
         #expect(FollowXLogo.inlineImage(height: 0, scale: 3) == nil)
     }
 
+    // MARK: The drawing
+
+    /// Where a drawing has ink, and how much of its bounds the ink fills. The
+    /// logo, and the stand-in cross the tests draw in its place, are shapes; a
+    /// drawing that fills all its bounds is a plain rectangle, which is what
+    /// the row showed in place of the logo.
+    private struct Ink {
+        let columns: ClosedRange<Int>
+        let rows: ClosedRange<Int>
+        let filled: Int
+        /// How many different rows of ink the bounds hold: a rectangle has one.
+        let distinctRows: Int
+        var width: Int { columns.count }
+        var height: Int { rows.count }
+        var fill: Double { Double(filled) / Double(width * height) }
+
+        /// `nil` when nothing is ink. `isInk` is asked of every pixel of the
+        /// bitmap, by column and row, within `region`.
+        init?(width: Int, height: Int, region: ClosedRange<Int>? = nil, isInk: (Int, Int) -> Bool) {
+            let allowed = region ?? 0...max(0, width - 1)
+            var xs: [Int] = []
+            var ys: [Int] = []
+            var count = 0
+            for y in 0..<height {
+                for x in allowed where isInk(x, y) {
+                    xs.append(x)
+                    ys.append(y)
+                    count += 1
+                }
+            }
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return nil }
+            let spanX = minX...maxX
+            let spanY = minY...maxY
+            columns = spanX
+            rows = spanY
+            filled = count
+            distinctRows = Set(spanY.map { y in spanX.map { isInk($0, y) } }).count
+        }
+    }
+
+    /// The pixels of `image` as 8-bit RGBA, premultiplied, on a bitmap of the
+    /// image's own pixel size.
+    private func bitmap(of image: UIImage) throws -> (width: Int, height: Int, rgba: [UInt8]) {
+        let cgImage = try #require(image.cgImage)
+        let width = cgImage.width
+        let height = cgImage.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard
+                let context = CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        try #require(drawn, "no bitmap to read the drawing in")
+        return (width, height, rgba)
+    }
+
+    /// The ink of `image`: the pixels `isInk` accepts, given red, green, blue
+    /// and alpha as 0...255 (premultiplied).
+    private func inkIn(
+        _ image: UIImage, region: ClosedRange<Int>? = nil, _ isInk: (_ r: Int, _ g: Int, _ b: Int, _ a: Int) -> Bool
+    ) throws -> Ink? {
+        let (width, height, rgba) = try bitmap(of: image)
+        return Ink(width: width, height: height, region: region) { x, y in
+            let at = (y * width + x) * 4
+            return isInk(Int(rgba[at]), Int(rgba[at + 1]), Int(rgba[at + 2]), Int(rgba[at + 3]))
+        }
+    }
+
+    /// A shape, however thin its strokes: it leaves most of its bounds bare and
+    /// changes from row to row. A filled rectangle does neither.
+    private func expectAShape(_ ink: Ink?, _ what: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let ink = try #require(ink, "\(what) draws nothing", sourceLocation: sourceLocation)
+        #expect(ink.fill > 0.05, "\(what) is a speck: \(ink.fill)", sourceLocation: sourceLocation)
+        #expect(
+            ink.fill < 0.7, "\(what) fills its bounds like a rectangle: \(ink.fill)", sourceLocation: sourceLocation)
+        #expect(
+            ink.distinctRows >= 5, "\(what) has \(ink.distinctRows) different rows: a rectangle",
+            sourceLocation: sourceLocation)
+    }
+
+    @Test func aFilledRectangleIsWhatTheMeasureRefuses() throws {
+        let side = 48.0
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        let square = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 6, y: 6, width: side - 12, height: side - 12))
+        }
+        let ink = try #require(try inkIn(square) { _, _, _, a in a >= 128 })
+        #expect(ink.fill > 0.95 && ink.distinctRows == 1, "\(ink.fill) \(ink.distinctRows)")
+        #expect(ink.width == 108 && ink.height == 108, "\(ink.width) x \(ink.height)")
+    }
+
+    @Test func theLogoIsDrawnAsAShapeAtEverySize() throws {
+        for height in [12.0, 16.0, 30.0, 64.0] {
+            let image = try #require(FollowXLogo.inlineImage(height: height, scale: 3))
+            let ink = try inkIn(image) { _, _, _, a in a >= 128 }
+            try expectAShape(ink, "the logo at \(height) points")
+            // It fills the drawing's height and most of its width, so it is
+            // not a speck in a blank bitmap.
+            let drawn = try bitmap(of: image)
+            if let ink {
+                #expect(Double(ink.height) >= 0.75 * Double(drawn.height), "\(ink.height) of \(drawn.height)")
+                #expect(Double(ink.width) >= 0.75 * Double(drawn.width), "\(ink.width) of \(drawn.width)")
+            }
+        }
+    }
+
+    @Test func theTileShowsTheLogoWhiteAsAShapeOnTheAccent() throws {
+        let renderer = ImageRenderer(
+            content: IconTile(asset: FollowXLogo.assetName).environment(\.colorScheme, .light))
+        renderer.scale = 3
+        let tile = try #require(renderer.uiImage, "the tile was not drawn")
+        let (width, height, _) = try bitmap(of: tile)
+        #expect(width == 90 && height == 90, "\(width) x \(height)")
+        // White on the accent: a pixel of a tile is the accent's blue unless it is the logo's.
+        let ink = try inkIn(tile) { r, g, b, a in a >= 250 && min(r, g, b) >= 200 }
+        try expectAShape(ink, "the logo in the tile")
+        if let ink {
+            #expect(
+                ink.width >= 36 && ink.width <= 60 && ink.height >= 36 && ink.height <= 60,
+                "\(ink.width) x \(ink.height)")
+        }
+    }
+
+    @Test func theTitleShowsTheLogoAsAShapeInTheColourOfTheText() throws {
+        let renderer = ImageRenderer(
+            content: FollowXTitle()
+                .foregroundStyle(Color(red: 1, green: 0, blue: 0))
+                .environment(\.dynamicTypeSize, .large)
+                .environment(\.layoutDirection, .leftToRight)
+                .fixedSize())
+        renderer.scale = 3
+        let title = try #require(renderer.uiImage, "the title was not drawn")
+        let isRed: (Int, Int, Int, Int) -> Bool = { r, g, _, a in a >= 128 && r >= 128 && g < 64 }
+        let all = try #require(try inkIn(title, isRed), "the title draws nothing")
+        // The text ends in the logo, which is as wide as the title draws it.
+        let logo = try #require(FollowXLogo.inlineImage(height: 12, scale: 3))
+        let logoColumns = Int((logo.size.width * 3).rounded())
+        let region = max(all.columns.lowerBound, all.columns.upperBound - logoColumns + 1)...all.columns.upperBound
+        try expectAShape(try inkIn(title, region: region, isRed), "the logo in the title")
+        #expect(all.width > logoColumns * 3, "the title is the logo alone: \(all.width) columns")
+    }
+
     @Test(.disabled(if: ProcessInfo.processInfo.isiOSAppOnMac, "an iPad app on a Mac draws text at one size whatever the content size category"))
     func theLogoGrowsWithTheTextSize() async throws {
         let lease = try await HostWindow.take()
@@ -201,7 +345,7 @@ struct FollowXRowTests {
     }
 
     @Test func theTitleReadsWithTheLogoInsteadOfTheWordInEveryLanguage() throws {
-        let languages = ["en", "ja", "zh-Hans", "zh-Hant"]
+        let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
         var seen: Set<String> = []
         for language in languages {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
@@ -211,7 +355,7 @@ struct FollowXRowTests {
             #expect(value.contains("%@") && !value.contains("X"), "\(language): \(value)")
             seen.insert(value)
             // The language puts the logo where it puts the name, with no space between it and CJK text.
-            if language != "en" {
+            if ["ja", "zh-Hans", "zh-Hant"].contains(language) {
                 #expect(!value.contains(" "), "\(language): \(value)")
             }
         }

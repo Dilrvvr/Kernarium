@@ -42,15 +42,15 @@ void inline_tlb_and_cross_page_fallback()
 	backing.put32(16, 0xf86a'6805U); // ldr x5, [x0, x10]
 	backing.put32(20, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 3};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[0] = base + page;
 	registers.x[1] = value;
 	registers.x[4] = base + 2 * page - 4;
 	registers.x[10] = page - 4;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[2] == value);
 	require(registers.x[3] == value);
@@ -67,12 +67,12 @@ void write_fault_is_precise()
 	backing.put32(0, 0xf900'0021U); // str x1, [x1]
 	JitMapping mapping{
 		generation, base, backing, 2, PROT_READ | PROT_EXEC};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[1] = base + page;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_FAULT);
 	require(registers.pc == base);
 	require(registers.fault.address == base + page);
@@ -87,10 +87,10 @@ void guest_jit_code_invalidation()
 	backing.put32(0, 0xd280'0020U); // movz x0, #1
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 1);
 
@@ -102,7 +102,7 @@ void guest_jit_code_invalidation()
 	std::memcpy(code, &replacement, sizeof(replacement));
 	darwin_uml_static_vm_invalidate_code(base);
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 2);
 }
@@ -116,13 +116,13 @@ void coherent_data_cache_maintenance_retires()
 	backing.put32(4, 0x9100'0400U); // add x0, x0, #1
 	backing.put32(8, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[0] = 6;
 	registers.x[12] = 0x1234'5678;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 12);
 	require(registers.x[0] == 7);
@@ -146,12 +146,12 @@ void emulated_identification_registers_read_sanitized_values()
 	backing.put32(12, 0xd538'061fU); // mrs xzr, id_aa64isar0_el1
 	backing.put32(16, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[3] = untouched;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 20);
 	require(registers.x[1] == detail::emulated_midr_el1);
@@ -169,11 +169,11 @@ void unemulated_identification_register_is_illegal()
 	backing.put32(0, 0xd538'0104U); // mrs x4, id_pfr0_el1
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_ILLEGAL_INSTRUCTION);
 	require(registers.pc == base);
 	require(registers.x[4] == 0);
@@ -191,11 +191,11 @@ void guest_code_synchronization_instruction_invalidates_jit()
 	backing.put32(invalidator_offset + 4, 0x9100'0442U); // add x2, x2, #1
 	backing.put32(invalidator_offset + 8, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 1);
 
@@ -210,13 +210,13 @@ void guest_code_synchronization_instruction_invalidates_jit()
 	registers.pc = base + invalidator_offset;
 	registers.x[1] = base;
 	registers.x[2] = 0;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[2] == 1);
 	require(darwin_uml_static_vm_code_changes(generation) == before + 1);
 
 	registers.pc = base;
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == 2);
 }
@@ -240,8 +240,8 @@ void cross_vcpu_store_invalidates_jit_reservation()
 	backing.put64(page, observed);
 	JitMapping mapping{generation, base, backing, 2};
 
-	uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
-	uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor first{::uml::cpu::EngineConfiguration{}};
+	uml::cpu::arm64::JitExecutor second{::uml::cpu::EngineConfiguration{}};
 	uml::memory::StaticGuestMemory shared_memory;
 	uml::cpu::arm64::CpuState first_cpu{};
 	uml::cpu::arm64::CpuState second_cpu{};
@@ -306,8 +306,8 @@ void reservation_contention_keeps_native_store_block()
 	backing.put64(page + 64, 0);
 	JitMapping mapping{generation, base, backing, 2};
 
-	uml::cpu::arm64::JitExecutor first{legacy_jit_backend()};
-	uml::cpu::arm64::JitExecutor second{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor first{::uml::cpu::EngineConfiguration{}};
+	uml::cpu::arm64::JitExecutor second{::uml::cpu::EngineConfiguration{}};
 	uml::memory::StaticGuestMemory shared_memory;
 	uml::cpu::arm64::CpuState first_cpu{};
 	uml::cpu::arm64::CpuState second_cpu{};
@@ -359,14 +359,14 @@ void pair_cross_page_slow_path_resumes_native_translation()
 	backing.put32(4, pair(2, false, true, 2, 0, 2, 5, 6));
 	backing.put32(8, 0xd400'0001U);
 	JitMapping mapping{generation, base, backing, 3};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[2] = base + 2 * page - 8;
 	registers.x[3] = first;
 	registers.x[4] = second;
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[5] == first);
 	require(registers.x[6] == second);
@@ -382,12 +382,12 @@ void deferred_fp_source_is_materialized_and_refreshed()
 	backing.put32(0, 0x9e66'0000U); // fmov x0, d0
 	backing.put32(4, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
-	std::memcpy(fp.vectors[0], &first, sizeof(first));
+	std::memcpy(image.fp.vectors[0], &first, sizeof(first));
 
-	require(enter_jit(registers, fp, generation) ==
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == first);
 
@@ -396,8 +396,8 @@ void deferred_fp_source_is_materialized_and_refreshed()
 	 * loading a vector register.
 	 */
 	registers.pc = base;
-	std::memcpy(fp.vectors[0], &second, sizeof(second));
-	require(enter_jit(registers, fp, generation) ==
+	std::memcpy(image.fp.vectors[0], &second, sizeof(second));
+	require(enter_arm64_guest(image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == second);
 }
@@ -409,7 +409,7 @@ void direct_links_are_bounded_to_one_translation_window()
 	JitBacking backing{1};
 	backing.put32(0, 0x1400'0000U); // b .
 	JitMapping mapping{generation, base, backing, 1};
-	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -420,8 +420,11 @@ void direct_links_are_bounded_to_one_translation_window()
 		uml::cpu::arm64::jit::testing::link_chain_instruction_limit();
 	require(executor.run_block(cpu, memory, generation, executed) ==
 		::uml::cpu::EngineEvent::continued);
-	require(executed == chain_limit);
-	require(cpu.pc == base);
+	require(executed == 1 && cpu.pc == base);
+	/* The first dispatch trains the loop's link. */
+	require(executor.run_block(cpu, memory, generation, executed) ==
+		::uml::cpu::EngineEvent::continued);
+	require(executed == chain_limit && cpu.pc == base);
 	executor.end_execution();
 }
 
@@ -437,7 +440,7 @@ void published_links_can_chain_store_blocks()
 	backing.put32(8, 0x9100'0442U);  // add x2, x2, #1
 	backing.put32(12, 0x17ff'fffdU); // b -12
 	JitMapping mapping{generation, base, backing, 2};
-	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.pc = base;
@@ -511,7 +514,7 @@ void reservation_helpers_are_isolated_from_published_links()
 	backing.put32(20, 0xc85f'7c03U); // ldxr x3, [x0]
 	backing.put32(24, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 2};
-	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
+	uml::cpu::arm64::JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	uml::memory::StaticGuestMemory memory;
 	uml::cpu::arm64::CpuState cpu{};
 	cpu.registers[0] = base + page;
@@ -548,87 +551,6 @@ void reservation_helpers_are_isolated_from_published_links()
 	executor.end_execution();
 }
 
-void linked_successor_keeps_one_frame_through_tlb_helper_and_exits()
-{
-	constexpr unsigned long generation = 705;
-	constexpr std::uint64_t base = 0x84'0000;
-	constexpr auto page = DARWIN_UML_GUEST_PAGE_SIZE;
-	constexpr std::uint64_t first = 0x0123'4567'89ab'cdefULL;
-	constexpr std::uint64_t second = 0xfedc'ba98'7654'3210ULL;
-	JitBacking backing{3};
-	backing.put32(0, 0x1400'0002U);  // b +8
-	backing.put32(8, 0x9100'0463U);  // add x3, x3, #1
-	backing.put32(12, 0xf940'0002U); // ldr x2, [x0]
-	backing.put32(16, 0x9100'0464U); // add x4, x3, #1
-	backing.put32(20, 0xd400'0001U); // svc #0
-	backing.put64(page, first);
-	backing.put64(2 * page, second);
-	JitMapping mapping{generation, base, backing, 3};
-	uml::cpu::arm64::JitExecutor executor{legacy_jit_backend()};
-	uml::memory::StaticGuestMemory memory;
-	uml::cpu::arm64::CpuState cpu{};
-	std::size_t executed = 0;
-
-	/* Compile the predecessor before its successor so the first edge takes
-	 * the nullable fallback. */
-	cpu.pc = base;
-	require(executor.begin_execution(generation, cpu.pc));
-	require(executor.run_block(cpu, memory, generation, executed) ==
-		::uml::cpu::EngineEvent::continued);
-	require(executed == 1);
-	require(cpu.pc == base + 8);
-	executor.end_execution();
-
-	/* Compile and publish the successor while warming only its first data
-	 * page. */
-	cpu.registers[0] = base + page;
-	cpu.registers[3] = 1;
-	require(executor.begin_execution(generation, cpu.pc));
-	require(executor.run_block(cpu, memory, generation, executed) ==
-		::uml::cpu::EngineEvent::system_call);
-	require(executed == 4);
-	require(cpu.registers[2] == first);
-	require(cpu.registers[3] == 2);
-	require(cpu.registers[4] == 3);
-	executor.end_execution();
-
-	/* The linked successor enters after its external prologue. Its first
-	 * access to the second data page forces the preserving TLB helper, then a
-	 * syscall must unwind the predecessor-owned frame exactly once. */
-	cpu.pc = base;
-	cpu.registers[0] = base + 2 * page;
-	cpu.registers[2] = 0;
-	cpu.registers[3] = 10;
-	cpu.registers[4] = 0;
-	require(executor.begin_execution(generation, cpu.pc));
-	require(executor.run_block(cpu, memory, generation, executed) ==
-		::uml::cpu::EngineEvent::system_call);
-	require(executed == 5);
-	require(cpu.pc == base + 24);
-	require(cpu.registers[2] == second);
-	require(cpu.registers[3] == 11);
-	require(cpu.registers[4] == 12);
-	executor.end_execution();
-
-	/* A miss which resolves to no mapping takes the successor's cold fault
-	 * exit. The earlier add retires and is flushed, the later add does not,
-	 * and the same single owner frame is unwound. */
-	cpu.pc = base;
-	cpu.registers[0] = base + 3 * page;
-	cpu.registers[3] = 20;
-	cpu.registers[4] = 0x55;
-	require(executor.begin_execution(generation, cpu.pc));
-	require(executor.run_block(cpu, memory, generation, executed) ==
-		::uml::cpu::EngineEvent::memory_fault);
-	require(executed == 2);
-	require(cpu.pc == base + 12);
-	require(cpu.registers[3] == 21);
-	require(cpu.registers[4] == 0x55);
-	require(executor.fault_address() == base + 3 * page);
-	require(executor.fault_access() ==
-		uml::memory::Access::read);
-	executor.end_execution();
-}
 
 } // namespace
 
@@ -652,6 +574,5 @@ int main()
 	direct_links_are_bounded_to_one_translation_window();
 	published_links_can_chain_store_blocks();
 	reservation_helpers_are_isolated_from_published_links();
-	linked_successor_keeps_one_frame_through_tlb_helper_and_exits();
 	return 0;
 }

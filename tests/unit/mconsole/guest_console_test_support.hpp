@@ -57,6 +57,21 @@ struct ConsoleReply final {
 	return descriptor;
 }
 
+/* Darwin leaves ECONNRESET on a datagram socket when the socket its reply went
+ * to closes before that send has finished, as a request's socket does once it
+ * has its reply. The reset polls as input and fails the next receive or send;
+ * the guest's driver takes it as no request. True when this took one. */
+[[nodiscard]] inline bool takeLeftReset(int descriptor)
+{
+	int error = 0;
+	socklen_t length = sizeof(error);
+	require(::getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error,
+		&length) == 0);
+	require(error == 0 || error == ECONNRESET,
+		"the console socket failed: errno " + std::to_string(error));
+	return error == ECONNRESET;
+}
+
 /* Waits up to `milliseconds` for a request; false when none arrives. */
 [[nodiscard]] inline bool awaitRequest(int descriptor, int milliseconds)
 {
@@ -70,7 +85,11 @@ struct ConsoleReply final {
 	 * request. */
 	require((waiting.revents & POLLNVAL) == 0,
 		"the console socket was closed while it was polled");
-	return (waiting.revents & POLLIN) != 0;
+	if ((waiting.revents & POLLIN) == 0)
+		return false;
+	/* A reset is no request, and the wait starts again. */
+	return !takeLeftReset(descriptor) ||
+		awaitRequest(descriptor, milliseconds);
 }
 
 /* The command of the next request, and where to send its reply. */
@@ -107,9 +126,16 @@ inline std::string receiveRequest(int descriptor, sockaddr_un &client,
 	ConsoleReply reply {error, more,
 		static_cast<std::uint32_t>(text.size()), {}};
 	std::memcpy(reply.data.data(), text.data(), text.size());
-	return ::sendto(descriptor, &reply, sizeof(reply), 0,
-		reinterpret_cast<const sockaddr *>(&client), clientLength) ==
-		static_cast<ssize_t>(sizeof(reply));
+	const auto send = [&] {
+		return ::sendto(descriptor, &reply, sizeof(reply), 0,
+			reinterpret_cast<const sockaddr *>(&client), clientLength);
+	};
+	auto sent = send();
+	/* A reset an earlier reply left fails this send, which sends nothing
+	 * and takes the reset. */
+	if (sent < 0 && errno == ECONNRESET)
+		sent = send();
+	return sent == static_cast<ssize_t>(sizeof(reply));
 }
 
 /* A private directory that $TMPDIR names, for a test that makes console run

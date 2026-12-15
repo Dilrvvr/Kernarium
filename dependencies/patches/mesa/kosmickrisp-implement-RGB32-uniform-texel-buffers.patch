@@ -1,26 +1,32 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 02:19:23 +0900
+Date: Thu, 3 Dec 2026 21:17:30 +0900
 Subject: [PATCH] kosmickrisp: implement RGB32 uniform texel buffers
 
-Metal has no three-component 32-bit texture-buffer format, so a view of one
-is read through the GPU address the descriptor carries, with the bounds test
-the shader would otherwise get from Metal.
+Metal has no three-component 32-bit texture-buffer format, so a view of
+one is read through the GPU address the descriptor carries, with the
+bounds test the shader would otherwise get from Metal.
 
-That second path must not reach a shader that never uses it. A descriptor
+That second path must not reach a shader that never uses it. A
+    descriptor
 still names a Metal texture in every case -- a view Metal cannot express
-carries a texture in the single-component sibling format over its own memory
--- so the native fetch is issued unconditionally and only the raw read sits
-behind the format test. Splitting the common fetch across a format branch
-instead costs its loads and its read the memory-level parallelism a loop of
-fetches depends on: it doubles the GPU time of a descriptor-indexing loop on
+carries a texture in the single-component sibling format over its own
+    memory
+-- so the native fetch is issued unconditionally and only the raw read
+    sits
+behind the format test. Splitting the common fetch across a format
+    branch
+instead costs its loads and its read the memory-level parallelism a loop
+    of
+fetches depends on: it doubles the GPU time of a descriptor-indexing
+    loop on
 a device where no descriptor is ever raw.
 
-The sibling texture's own texels are never the answer, so it need only be a
-valid texture rather than cover every component, and a raw descriptor's
-offset word carries the format flag, which puts the unconditional read's
-coordinate far outside it. Metal's own robustness returns zero there and the
-format test discards it.
+The sibling texture's own texels are never the answer, so it need only
+be a valid texture rather than cover every component, and a raw
+descriptor's offset word carries the format flag, which puts the
+unconditional read's coordinate far outside it. Metal's own robustness
+returns zero there and the format test discards it.
 ---
  src/kosmickrisp/vulkan/kk_buffer_view.c       |  44 ++-
  src/kosmickrisp/vulkan/kk_buffer_view.h       |   3 +
@@ -35,7 +41,7 @@ format test discards it.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_rgb32_texel_lowering.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index 2a1694487bb8386b87234ddd68c4c406d051c0a6..a00bcebba203801ba4965be0200de10b70e2b392 100644
+index 09fabe519f4528c325ba3a820228bea2623daf95..44d87a98bb559c3f4f5c78eb20fd2a2b88d65909 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -8,6 +8,7 @@
@@ -102,7 +108,7 @@ index 2a1694487bb8386b87234ddd68c4c406d051c0a6..a00bcebba203801ba4965be0200de10b
 -   struct kk_buffer *buffer =
 -      container_of(view->vk.buffer, struct kk_buffer, vk);
     const uint64_t absolute_offset_B =
-       kk_buffer_absolute_offset(buffer, view->vk.offset);
+       kk_buffer_mtl_offset(buffer, view->vk.offset);
     const uint64_t aligned_offset_B = absolute_offset_B & ~(mtl_alignment_B - 1);
 @@ -117,7 +142,9 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
              .blue = supported_format->unswizzle.blue,
@@ -114,7 +120,7 @@ index 2a1694487bb8386b87234ddd68c4c406d051c0a6..a00bcebba203801ba4965be0200de10b
 +         tail_offset_B,
     };
     view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
-       buffer->mtl_handle, &layout, aligned_offset_B);
+       buffer->metal.handle, &layout, aligned_offset_B);
 @@ -128,6 +155,15 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
     view->texel_buffer_gpu_id =
        mtl_texture_get_gpu_resource_id(view->mtl_texel_buffer_handle);
@@ -132,7 +138,7 @@ index 2a1694487bb8386b87234ddd68c4c406d051c0a6..a00bcebba203801ba4965be0200de10b
      * the native texture view identity registered for its lifetime.
      */
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
-index b1ce0e0da847267910e24d6082a2e0060ee151a6..07cae2c9116e40d40f643b4f6f53705c511964f7 100644
+index 3b30b189c459239b7c1666a8e9b465973f2bb8b7..a8ddbcb8821a157983d20b3187694b3bbdec3693 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.h
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.h
 @@ -23,6 +23,9 @@ struct kk_buffer_view {
@@ -146,10 +152,10 @@ index b1ce0e0da847267910e24d6082a2e0060ee151a6..07cae2c9116e40d40f643b4f6f53705c
  };
  
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-index 50045f7f5d9c99e8c06abdcfc6ff0138185f4c1e..66505561a19c2f4e575528d86650c0b9593afd85 100644
+index f6ddde238d88f0d0e2cd0365e3a68e6a2580ea03..af8ac77c6aba2fda99c8847d86e10e7b2b2b3006 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-@@ -232,10 +232,11 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+@@ -237,10 +237,11 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
     if (bufferView != VK_NULL_HANDLE) {
        VK_FROM_HANDLE(kk_buffer_view, view, bufferView);
  
@@ -163,10 +169,10 @@ index 50045f7f5d9c99e8c06abdcfc6ff0138185f4c1e..66505561a19c2f4e575528d86650c0b9
        desc.element_count = view->vk.elements;
     }
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_types.h b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-index 1962ba6a1ccd8ed65d83593d1325dbba58800e28..b33c61bf1afd20684add23e18f76cb6e1c018928 100644
+index ddb552fd74abae1eb76ef0f74e3270dc490cd418..22c0375e459a9797b0b56cb842090c83fce58afc 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_types.h
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-@@ -77,13 +77,64 @@ struct kk_storage_image_descriptor {
+@@ -78,13 +78,64 @@ struct kk_storage_image_descriptor {
  static_assert(sizeof(struct kk_storage_image_descriptor) == 8,
                "kk_storage_image_descriptor has no holes");
  
@@ -233,7 +239,7 @@ index 1962ba6a1ccd8ed65d83593d1325dbba58800e28..b33c61bf1afd20684add23e18f76cb6e
  
  /* This has to match nir_address_format_64bit_bounded_global */
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
-index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc709d7035d3 100644
+index e20160e51b28bf47e563fd4ffc6cba812e0bf194..8ace46559ff9cd64bfa9bc694ba5785f828dbc15 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 @@ -31,6 +31,11 @@ struct lower_descriptors_ctx {
@@ -248,7 +254,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
  };
  
  enum non_seamless_cube_mode {
-@@ -557,6 +562,139 @@ lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
+@@ -526,6 +531,139 @@ lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
     return true;
  }
  
@@ -388,7 +394,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
  static bool
  try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
                   const struct lower_descriptors_ctx *ctx)
-@@ -603,7 +741,7 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
+@@ -598,7 +736,7 @@ try_lower_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
  
  static bool
  lower_tex(nir_builder *b, nir_tex_instr *tex,
@@ -397,7 +403,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
  {
     b->cursor = nir_before_instr(&tex->instr);
  
-@@ -629,6 +767,7 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -624,6 +762,7 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
                      : NON_SEAMLESS_CUBE_NATIVE;
     if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF) {
        assert(plane == 0);
@@ -405,7 +411,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
        if (tex->op == nir_texop_txs) {
           nir_def *element_count = load_resource_deref_desc(
              b, 1, 32, texture_deref,
-@@ -637,16 +776,8 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -632,16 +771,8 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
           return true;
        }
  
@@ -424,7 +430,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
     }
  
     /* LOD bias is passed in the descriptor set, rather than embedded into
-@@ -878,7 +1009,7 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -874,7 +1005,7 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
  static bool
  try_lower_descriptors_instr(nir_builder *b, nir_instr *instr, void *_data)
  {
@@ -433,7 +439,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
  
     switch (instr->type) {
     case nir_instr_type_tex:
-@@ -890,6 +1021,28 @@ try_lower_descriptors_instr(nir_builder *b, nir_instr *instr, void *_data)
+@@ -886,6 +1017,28 @@ try_lower_descriptors_instr(nir_builder *b, nir_instr *instr, void *_data)
     }
  }
  
@@ -462,7 +468,7 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
  static bool
  lower_ssbo_resource_index(nir_builder *b, nir_intrinsic_instr *intrin,
                            const struct lower_descriptors_ctx *ctx)
-@@ -1073,8 +1226,9 @@ kk_nir_lower_descriptors(nir_shader *nir,
+@@ -1069,8 +1222,9 @@ kk_nir_lower_descriptors(nir_shader *nir,
      * TODO: See if we can unify this, not sure if the fast path matters on
      * Apple. This is inherited from NVK.
      */
@@ -475,10 +481,10 @@ index b6a69512d544c0e52ecf00eb0f03496d85dbcf27..0a804efc7e5888b15fba7da8e9accc70
     bool pass_lower_ssbo = nir_shader_intrinsics_pass(
        nir, lower_ssbo_descriptor, nir_metadata_control_flow, &ctx);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 41263c24aacc40a8a0848260ca4785663fecf8db..100493cf8f178ca73da9e7e1a57bd4077bb17ad1 100644
+index cdb50c9f1ad3e63fdea60dd3e5cd8b8a7781fbce..5809434b82c87f21cd1203c3e6ab153d4a9591f1 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -285,6 +285,20 @@ if with_tests
+@@ -272,6 +272,20 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
@@ -499,7 +505,7 @@ index 41263c24aacc40a8a0848260ca4785663fecf8db..100493cf8f178ca73da9e7e1a57bd407
    test(
      'kosmickrisp_non_seamless_cube_lowering',
      executable(
-@@ -306,4 +320,25 @@ if with_tests
+@@ -293,4 +307,25 @@ if with_tests
      ),
      suite : ['kosmickrisp'],
    )

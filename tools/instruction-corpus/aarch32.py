@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The AArch32 instruction corpus: source tables to pack.
 
-tests/unit/arm64/aarch32_corpus/README.md owns the source format and the
-case model; this module owns the pack layout. It reads the source tables
-listed by an index (kind "aarch32"), checks every row, and writes the pack the
-unit runner reads. It runs no engine and no oracle: the tables hold the
-architectural inputs and what the oracle observed.
+tests/unit/arm64/aarch32_corpus/README.md owns the case model; this module
+owns the JSONL case keys (CASE_KEYS) and the pack layout. It reads the source
+tables listed by an index (kind "aarch32"), checks every row, and writes the
+pack the unit runner reads. It runs no engine and no oracle: the tables hold
+the architectural inputs and what the oracle observed.
 """
 
 from __future__ import annotations
@@ -56,7 +56,36 @@ FLAG_NAMES = {"t": FLAG_THUMB, "s": FLAG_STRAIGHT, "u": FLAG_MEMORY_UNCHECKED, "
 # Events are signal numbers; 0 is a program that reached an exit stub, and
 # SVC (a syscall event) is 255.
 EVENTS = {0: "none", 4: "SIGILL", 5: "SIGTRAP", 7: "SIGBUS", 8: "SIGFPE", 11: "SIGSEGV", 255: "svc"}
-CASE_KEYS = {"n", "f", "i", "p", "t", "s", "si", "d", "dp", "x", "e", "fi", "fa", "k", "m", "fl", "o"}
+# The keys of one JSONL case: n name; f the inventory encoding of the
+# instruction under test; i "A" or "T"; p the program in hexadecimal (words or
+# halfwords); t the ordinal of the instruction under test; o the program's byte
+# offset from the code base (default 0); s the starting-state recipe and si the
+# changes to it; d the data fill (default hash32) and dp the data patches
+# [offset, bytes]; x the registers that differ from the start when the program
+# ends or faults; e the event (a signal number, 255 for a system call), fi the
+# halfword index of the instruction it was raised at and fa the fault address;
+# k the instructions retired before the event or in all; m the data
+# bytes the program changed [offset, bytes]; fl flags (s straight-line, x ended
+# in Thumb state).
+CASE_KEYS = {
+    "n",
+    "f",
+    "i",
+    "p",
+    "t",
+    "s",
+    "si",
+    "d",
+    "dp",
+    "x",
+    "e",
+    "fi",
+    "fa",
+    "k",
+    "m",
+    "fl",
+    "o",
+}
 
 
 class CorpusError(ValueError):
@@ -161,7 +190,7 @@ def state_from_wire(data: bytes, offset: int = 0) -> dict[str, int]:
     words = struct.unpack_from("<20I", data, offset)
     vectors = struct.unpack_from("<32Q", data, offset + 80)
     state = {f"r{i}": words[i] for i in range(GPRS)}
-    state.update(zip(MISC_KEYS, words[GPRS:GPRS + 4]))
+    state.update(zip(MISC_KEYS, words[GPRS : GPRS + 4]))
     state.update({f"d{i}": vectors[i] for i in range(D_REGISTERS)})
     return state
 
@@ -208,12 +237,14 @@ def program_halfwords(row: dict) -> tuple[bool, list[int]]:
         require(len(text) % 8 == 0, f"{row['n']}: an A32 program is whole words")
         halves = []
         for position in range(0, len(text), 8):
-            word = number(text[position:position + 8], 32, f"{row['n']}.p")
+            word = number(text[position : position + 8], 32, f"{row['n']}.p")
             halves += [word & 0xFFFF, word >> 16]
         return False, halves
     require(len(text) % 4 == 0, f"{row['n']}: a Thumb program is whole halfwords")
-    return True, [number(text[position:position + 4], 16, f"{row['n']}.p")
-                  for position in range(0, len(text), 4)]
+    return True, [
+        number(text[position : position + 4], 16, f"{row['n']}.p")
+        for position in range(0, len(text), 4)
+    ]
 
 
 def parse_patches(value, what: str) -> list[tuple[int, bytes]]:
@@ -222,7 +253,9 @@ def parse_patches(value, what: str) -> list[tuple[int, bytes]]:
     for item in value or []:
         require(isinstance(item, list) and len(item) == 2, f"{what}: a patch is [offset, hex]")
         offset = item[0]
-        require(isinstance(offset, int) and offset >= end, f"{what}: patches are ordered and disjoint")
+        require(
+            isinstance(offset, int) and offset >= end, f"{what}: patches are ordered and disjoint"
+        )
         try:
             payload = bytes.fromhex(item[1])
         except ValueError:
@@ -233,8 +266,9 @@ def parse_patches(value, what: str) -> list[tuple[int, bytes]]:
     return result
 
 
-def case_wire(row: dict, recipes: dict[str, dict[str, int]], recipe_ids: dict[str, int],
-              defaults: dict) -> bytes:
+def case_wire(
+    row: dict, recipes: dict[str, dict[str, int]], recipe_ids: dict[str, int], defaults: dict
+) -> bytes:
     unknown = set(row) - CASE_KEYS
     require(not unknown, f"{row.get('n')}: unknown keys {sorted(unknown)}")
     row = {**defaults, **row}
@@ -249,21 +283,34 @@ def case_wire(row: dict, recipes: dict[str, dict[str, int]], recipe_ids: dict[st
     for letter in row.get("fl", ""):
         require(letter in FLAG_NAMES, f"{name}: unknown flag {letter!r}")
         flags |= FLAG_NAMES[letter]
-    require(bool(flags & FLAG_THUMB) == thumb or not flags & FLAG_THUMB, f"{name}: flag t disagrees with i")
+    require(
+        bool(flags & FLAG_THUMB) == thumb or not flags & FLAG_THUMB,
+        f"{name}: flag t disagrees with i",
+    )
     flags = (flags & ~FLAG_THUMB) | (FLAG_THUMB if thumb else 0)
     event = row.get("e", 0)
     require(event in EVENTS, f"{name}: unknown event {event}")
     target = row["t"]
     require(isinstance(target, int) and 0 <= target < len(halves), f"{name}: target out of range")
     origin = row.get("o", 0)
-    require(isinstance(origin, int) and origin % (2 if thumb else 4) == 0
-            and 0 <= origin and origin + 2 * len(halves) <= CODE_SIZE, f"{name}: program origin")
+    require(
+        isinstance(origin, int)
+        and origin % (2 if thumb else 4) == 0
+        and 0 <= origin
+        and origin + 2 * len(halves) <= CODE_SIZE,
+        f"{name}: program origin",
+    )
     if origin:  # the exit stubs, their trampolines and the launch are the harness's
         for low, high in RESERVED_CODE:
-            require(origin + 2 * len(halves) <= low or origin >= high, f"{name}: program overlaps {low:#x}")
+            require(
+                origin + 2 * len(halves) <= low or origin >= high,
+                f"{name}: program overlaps {low:#x}",
+            )
     fault_instruction = row.get("fi", 0)
-    require(isinstance(fault_instruction, int) and 0 <= fault_instruction < len(halves),
-            f"{name}: fault instruction out of range")
+    require(
+        isinstance(fault_instruction, int) and 0 <= fault_instruction < len(halves),
+        f"{name}: fault instruction out of range",
+    )
     retired = row.get("k")
     require(isinstance(retired, int) and 0 <= retired < 1 << 16, f"{name}: retired count")
     fault_address = number(row.get("fa", "0"), 32, f"{name}.fa")
@@ -272,7 +319,8 @@ def case_wire(row: dict, recipes: dict[str, dict[str, int]], recipe_ids: dict[st
     data = str16(name) + str16(row["f"]) + struct.pack("<BHH", flags, target, origin)
     data += struct.pack("<H", len(halves)) + b"".join(struct.pack("<H", half) for half in halves)
     data += struct.pack("<H", recipe_ids[recipe]) + delta_wire(
-        {key: value for key, value in initial.items() if value != recipes[recipe][key]})
+        {key: value for key, value in initial.items() if value != recipes[recipe][key]}
+    )
     data += struct.pack("<B", fill) + patches_wire(parse_patches(row.get("dp"), f"{name}.dp"))
     data += struct.pack("<BHHI", event, fault_instruction, retired, fault_address)
     data += delta_wire({key: value for key, value in final.items() if value != initial[key]})
@@ -294,8 +342,10 @@ def read_jsonl(path: pathlib.Path) -> list[dict]:
 
 def source_file(root: pathlib.Path, name: str) -> pathlib.Path:
     path = pathlib.PurePosixPath(name)
-    require(not path.is_absolute() and ".." not in path.parts,
-            "source index contains a path outside its directory")
+    require(
+        not path.is_absolute() and ".." not in path.parts,
+        "source index contains a path outside its directory",
+    )
     return root / path
 
 
@@ -316,19 +366,34 @@ def generate(root: pathlib.Path, index: dict) -> bytes:
             continue
         require(rows and "record" in rows[0], f"{name}: no record header")
         header = rows[0]
-        require(set(header) <= {"record", "oracle", "profiles", "defaults", "environment"}, f"{name}: header keys")
+        require(
+            set(header) <= {"record", "oracle", "profiles", "defaults", "environment"},
+            f"{name}: header keys",
+        )
         profiles = header.get("profiles", PROFILE_16K | PROFILE_4K)
         require(profiles in (1, 2, 3), f"{name}: profiles")
         defaults = header.get("defaults", {})
         cases = [case_wire(row, recipes, recipe_ids, defaults) for row in rows[1:]]
         records.append(
-            str16(header["record"]) + str16(header["oracle"]) + struct.pack("<BI", profiles, len(cases))
-            + b"".join(cases))
+            str16(header["record"])
+            + str16(header["oracle"])
+            + struct.pack("<BI", profiles, len(cases))
+            + b"".join(cases)
+        )
     names = [record_name for record_name in index["records"]]
-    meta = {"schema": 1, "records": names, "oracle_memory_map": {
-        "code": [CODE_BASE, CODE_SIZE], "arm_exit": ARM_EXIT, "thumb_exit": THUMB_EXIT,
-        "arm_epilogue": ARM_EPILOGUE, "thumb_epilogue": THUMB_EPILOGUE,
-        "data": [DATA_BASE, DATA_SIZE], "read_only": [READ_ONLY_BASE, READ_ONLY_SIZE]}}
+    meta = {
+        "schema": 1,
+        "records": names,
+        "oracle_memory_map": {
+            "code": [CODE_BASE, CODE_SIZE],
+            "arm_exit": ARM_EXIT,
+            "thumb_exit": THUMB_EXIT,
+            "arm_epilogue": ARM_EPILOGUE,
+            "thumb_epilogue": THUMB_EPILOGUE,
+            "data": [DATA_BASE, DATA_SIZE],
+            "read_only": [READ_ONLY_BASE, READ_ONLY_SIZE],
+        },
+    }
     body = str32(json.dumps(meta, sort_keys=True, separators=(",", ":")))
     body += struct.pack("<I", len(recipes))
     for name_, state in recipes.items():
@@ -347,7 +412,7 @@ class Reader:
 
     def take(self, size: int) -> bytes:
         require(self.offset + size <= len(self.data), "truncated pack")
-        chunk = self.data[self.offset:self.offset + size]
+        chunk = self.data[self.offset : self.offset + size]
         self.offset += size
         return chunk
 
@@ -412,8 +477,9 @@ def parse_pack(data: bytes) -> dict:
             case["initial"] = reader.delta()
             case["fill"] = reader.unpack("<B")
             case["data_patches"] = reader.patches()
-            case["event"], case["fault_instruction"], case["retired"], case["fault_address"] = \
+            case["event"], case["fault_instruction"], case["retired"], case["fault_address"] = (
                 reader.unpack("<BHHI")
+            )
             case["final"] = reader.delta()
             case["memory_patches"] = reader.patches()
             record["cases"].append(case)

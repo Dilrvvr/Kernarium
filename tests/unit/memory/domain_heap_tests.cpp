@@ -212,6 +212,7 @@ void release_returns_every_byte_to_the_region()
 #endif
 #endif
 
+#ifndef UML_HEAP_TEST_UNDER_SANITIZER
 /* The mapped size of this process: what RLIMIT_AS limits. */
 [[nodiscard]] rlim_t mapped_bytes()
 {
@@ -223,6 +224,7 @@ void release_returns_every_byte_to_the_region()
 		"could not read the size of the process's mappings");
 	return static_cast<rlim_t>(information.virtual_size);
 }
+#endif
 
 /* A host asks for the region before the first block: a process with no
  * address space for it is refused, leaves no region behind and no block, and is

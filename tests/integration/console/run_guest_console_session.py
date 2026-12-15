@@ -13,6 +13,7 @@ emulator. The contract is in kernel/common/README.md. macOS only.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 

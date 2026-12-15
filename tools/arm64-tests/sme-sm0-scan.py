@@ -72,11 +72,11 @@ def tool(name: str) -> str:
 
 def run(command: list[str], timeout: int = 3600) -> None:
     command = [tool(command[0])] + command[1:]
-    result = subprocess.run(command, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=timeout)
+    result = subprocess.run(
+        command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout
+    )
     if result.returncode != 0:
-        raise ScanError(f"{' '.join(command)} failed: "
-                        f"{result.stderr.strip()[-2000:]}")
+        raise ScanError(f"{' '.join(command)} failed: {result.stderr.strip()[-2000:]}")
 
 
 def detect(head: bytes) -> str | None:
@@ -95,11 +95,9 @@ def detect(head: bytes) -> str | None:
         return "cpio"
     if len(head) >= 520 and head[512:520] == b"EFI PART":
         return "gpt"
-    if len(head) >= 1028 and struct.unpack_from("<I", head, 1024)[0] == \
-            EROFS_MAGIC:
+    if len(head) >= 1028 and struct.unpack_from("<I", head, 1024)[0] == EROFS_MAGIC:
         return "erofs"
-    if len(head) >= 1082 and struct.unpack_from("<H", head, 1080)[0] == \
-            EXT_MAGIC:
+    if len(head) >= 1082 and struct.unpack_from("<H", head, 1080)[0] == EXT_MAGIC:
         return "ext4"
     return None
 
@@ -120,8 +118,7 @@ class Extractor:
         path.mkdir(parents=True)
         return path
 
-    def _extract_erofs(self, image: pathlib.Path, offset: int = 0
-                       ) -> pathlib.Path:
+    def _extract_erofs(self, image: pathlib.Path, offset: int = 0) -> pathlib.Path:
         dest = self._new_dir("erofs")
         command = ["fsck.erofs", f"--extract={dest}", "--no-preserve"]
         if offset:
@@ -129,15 +126,17 @@ class Extractor:
         run(command + [str(image)])
         return dest
 
-    def _extract_ext4(self, image: pathlib.Path, offset: int = 0
-                      ) -> pathlib.Path:
+    def _extract_ext4(self, image: pathlib.Path, offset: int = 0) -> pathlib.Path:
         dest = self._new_dir("ext4")
         spec = f"{image}?offset={offset}" if offset else str(image)
         # rdump warns that it cannot chown as an ordinary user; its exit
         # status says nothing either way, so check the tree instead.
-        subprocess.run([tool("debugfs"), "-R", f"rdump / {dest}", spec],
-                       stdin=subprocess.DEVNULL, capture_output=True,
-                       timeout=3600)
+        subprocess.run(
+            [tool("debugfs"), "-R", f"rdump / {dest}", spec],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=3600,
+        )
         if not any(dest.iterdir()):
             raise ScanError(f"debugfs extracted nothing from {spec}")
         return dest
@@ -153,8 +152,7 @@ class Extractor:
             manifest = path / "release-manifest.json"
             guest = path / "guest"
             if manifest.is_file() and guest.is_dir():
-                disks = sorted(guest.glob("*.img")) or sorted(
-                    guest.glob("*.img.zst"))
+                disks = sorted(guest.glob("*.img")) or sorted(guest.glob("*.img.zst"))
                 for disk in disks:
                     yield from self.items(image, disk)
                 return
@@ -184,7 +182,7 @@ class Extractor:
             handle.seek(entries_lba * 512)
             table = handle.read(count * size)
             for index in range(count):
-                entry = table[index * size:(index + 1) * size]
+                entry = table[index * size : (index + 1) * size]
                 if entry[:16] == bytes(16):
                     continue
                 first, last = struct.unpack_from("<QQ", entry, 32)
@@ -195,11 +193,9 @@ class Extractor:
                 kind = detect(head)
                 label = f"{image}:{name}"
                 if kind == "erofs":
-                    yield from self._tree(label, "", self._extract_erofs(
-                        disk, offset))
+                    yield from self._tree(label, "", self._extract_erofs(disk, offset))
                 elif kind == "ext4":
-                    yield from self._tree(label, "", self._extract_ext4(
-                        disk, offset))
+                    yield from self._tree(label, "", self._extract_ext4(disk, offset))
                 elif kind == "bootimg":
                     handle.seek(offset)
                     data = handle.read((last - first + 1) * 512)
@@ -215,7 +211,7 @@ class Extractor:
             raise ScanError(f"{image}: boot image header version {version}")
         page = 4096
         start = page + (kernel_size + page - 1) // page * page
-        ramdisk = data[start:start + ramdisk_size]
+        ramdisk = data[start : start + ramdisk_size]
         yield from self._blob(image, prefix + "ramdisk", ramdisk)
 
     def _blob(self, image: str, display: str, data: bytes):
@@ -235,15 +231,14 @@ class Extractor:
         dest = self._new_dir("cpio")
         pos = 0
         while pos + 110 <= len(data):
-            header = data[pos:pos + 110]
+            header = data[pos : pos + 110]
             if header[:6] not in (b"070701", b"070702"):
                 break
-            fields = [int(header[6 + 8 * i:14 + 8 * i], 16) for i in range(13)]
+            fields = [int(header[6 + 8 * i : 14 + 8 * i], 16) for i in range(13)]
             mode, size, name_size = fields[1], fields[6], fields[11]
-            name = data[pos + 110:pos + 110 + name_size - 1].decode(
-                "utf-8", "replace")
+            name = data[pos + 110 : pos + 110 + name_size - 1].decode("utf-8", "replace")
             pos = (pos + 110 + name_size + 3) & ~3
-            body = data[pos:pos + size]
+            body = data[pos : pos + size]
             pos = (pos + size + 3) & ~3
             if name == "TRAILER!!!":
                 break
@@ -273,8 +268,9 @@ class Extractor:
                 elif kind == "zip" and name.endswith(ZIP_SUFFIXES):
                     yield from self._zip_guarded(image, relative, path)
                 elif kind in ("erofs", "ext4"):
-                    nested = (self._extract_erofs(path) if kind == "erofs"
-                              else self._extract_ext4(path))
+                    nested = (
+                        self._extract_erofs(path) if kind == "erofs" else self._extract_ext4(path)
+                    )
                     yield from self._tree(image, relative + "!/", nested)
 
     def _zip_guarded(self, image: str, display: str, source):
@@ -283,10 +279,8 @@ class Extractor:
         try:
             archive = zipfile.ZipFile(source)
             found = list(self._zip(image, display, archive))
-        except (zipfile.BadZipFile, NotImplementedError, EOFError,
-                OSError, ValueError) as error:
-            self.skipped[f"unreadable archive {image}:{display} "
-                         f"({error})"] += 1
+        except (zipfile.BadZipFile, NotImplementedError, EOFError, OSError, ValueError) as error:
+            self.skipped[f"unreadable archive {image}:{display} ({error})"] += 1
             return
         yield from found
 
@@ -299,8 +293,7 @@ class Extractor:
             kind = detect(head)
             inner = f"{display}!/{info.filename}"
             if kind == "elf":
-                dest = self._new_dir("member") / pathlib.PurePath(
-                    info.filename).name
+                dest = self._new_dir("member") / pathlib.PurePath(info.filename).name
                 with archive.open(info) as member, dest.open("wb") as out:
                     shutil.copyfileobj(member, out)
                 yield image, inner, str(dest)
@@ -309,12 +302,10 @@ class Extractor:
                     nested = io.BytesIO(member.read())
                 yield from self._zip_guarded(image, inner, nested)
             elif kind in ("erofs", "ext4"):
-                dest = self._new_dir("member") / pathlib.PurePath(
-                    info.filename).name
+                dest = self._new_dir("member") / pathlib.PurePath(info.filename).name
                 with archive.open(info) as member, dest.open("wb") as out:
                     shutil.copyfileobj(member, out)
-                nested = (self._extract_erofs(dest) if kind == "erofs"
-                          else self._extract_ext4(dest))
+                nested = self._extract_erofs(dest) if kind == "erofs" else self._extract_ext4(dest)
                 yield from self._tree(image, inner + "!/", nested)
 
 
@@ -339,23 +330,32 @@ def analyse_file(path: str) -> dict:
         return result
     analyzer = sme_sm0.Analyzer(elf, _TABLE)
     functions = analyzer.functions()
-    result["data_like"] = sum(len(function.markers)
-                              for function in analyzer.data_like)
+    result["data_like"] = sum(len(function.markers) for function in analyzer.data_like)
     for function in functions:
-        result["functions"].append({
-            "name": function.name, "start": function.start,
-            "end": function.end, "bounds": function.bounds,
-            "kind": function.kind,
-            "markers": sorted({kind for _a, kind in function.markers}),
-            "reached": f"{function.reached_markers}/{len(function.markers)}",
-            "calls": [name for name in function.calls
-                      if name.startswith("__arm_")],
-            "unresolved_jump": function.unresolved_jump,
-            "sm0": [(item.address, item.word, item.classified.cls,
-                     item.classified.encoding, item.classified.note,
-                     sorted(item.states))
-                    for item in function.sm0],
-        })
+        result["functions"].append(
+            {
+                "name": function.name,
+                "start": function.start,
+                "end": function.end,
+                "bounds": function.bounds,
+                "kind": function.kind,
+                "markers": sorted({kind for _a, kind in function.markers}),
+                "reached": f"{function.reached_markers}/{len(function.markers)}",
+                "calls": [name for name in function.calls if name.startswith("__arm_")],
+                "unresolved_jump": function.unresolved_jump,
+                "sm0": [
+                    (
+                        item.address,
+                        item.word,
+                        item.classified.cls,
+                        item.classified.encoding,
+                        item.classified.note,
+                        sorted(item.states),
+                    )
+                    for item in function.sm0
+                ],
+            }
+        )
     return result
 
 
@@ -366,8 +366,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--report", type=pathlib.Path)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--llvm-mc")
-    parser.add_argument("--expect", action="append", default=[],
-                        metavar="BINARY=ENC[,ENC...]")
+    parser.add_argument("--expect", action="append", default=[], metavar="BINARY=ENC[,ENC...]")
     arguments = parser.parse_args(argv)
     expectations = {}
     for item in arguments.expect:
@@ -394,18 +393,15 @@ def main(argv: list[str]) -> int:
             items.extend(found)
         results: dict[str, dict] = {}
         sources = sorted({source for _i, _d, source in items})
-        with concurrent.futures.ProcessPoolExecutor(
-                max_workers=max(1, arguments.jobs)) as pool:
-            for source, result in zip(sources, pool.map(
-                    analyse_file, sources, chunksize=16)):
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, arguments.jobs)) as pool:
+            for source, result in zip(sources, pool.map(analyse_file, sources, chunksize=16)):
                 results[source] = result
     finally:
         if temporary is not None:
             temporary.cleanup()
 
     report = Report(items, results, extractor.skipped)
-    words = {entry[1] for _i, _d, _r, function in report.functions()
-             for entry in function["sm0"]}
+    words = {entry[1] for _i, _d, _r, function in report.functions() for entry in function["sm0"]}
     texts = sme_sm0.disassemble(words, llvm_mc)
     status = report.write(arguments.report, texts)
     status |= report.check(expectations)
@@ -424,8 +420,7 @@ class Report:
             for function in result["functions"]:
                 yield image, display, result, function
 
-    def write(self, prefix: pathlib.Path | None, texts: dict[int, str]
-              ) -> int:
+    def write(self, prefix: pathlib.Path | None, texts: dict[int, str]) -> int:
         machines = collections.Counter()
         unique = {}
         for image, display, source in self.items:
@@ -439,76 +434,101 @@ class Report:
         sme_binaries = set()
         for image, display, result, function in self.functions():
             sme_binaries.add((image, display))
-            counts = collections.Counter(entry[2] for entry in
-                                         function["sm0"])
-            function_rows.append([
-                image, display, function["name"], f"{function['start']:#x}",
-                f"{function['end']:#x}", function["bounds"],
-                function["kind"], ",".join(function["markers"]),
-                function["reached"],
-                ",".join(function["calls"]),
-                "yes" if function["unresolved_jump"] else "",
-                ",".join(f"{k}:{v}" for k, v in sorted(counts.items()))])
-            for address, word, cls, encoding, note, states in \
-                    function["sm0"]:
+            counts = collections.Counter(entry[2] for entry in function["sm0"])
+            function_rows.append(
+                [
+                    image,
+                    display,
+                    function["name"],
+                    f"{function['start']:#x}",
+                    f"{function['end']:#x}",
+                    function["bounds"],
+                    function["kind"],
+                    ",".join(function["markers"]),
+                    function["reached"],
+                    ",".join(function["calls"]),
+                    "yes" if function["unresolved_jump"] else "",
+                    ",".join(f"{k}:{v}" for k, v in sorted(counts.items())),
+                ]
+            )
+            for address, word, cls, encoding, note, states in function["sm0"]:
                 by_class[cls] += 1
                 by_encoding[(cls, encoding)] += 1
-                word_rows.append([
-                    image, display, function["name"], function["kind"],
-                    f"{address:#x}", f"{word:08x}", cls, encoding,
-                    texts.get(word, ""), note,
-                    "".join(str(state) for state in states)])
+                word_rows.append(
+                    [
+                        image,
+                        display,
+                        function["name"],
+                        function["kind"],
+                        f"{address:#x}",
+                        f"{word:08x}",
+                        cls,
+                        encoding,
+                        texts.get(word, ""),
+                        note,
+                        "".join(str(state) for state in states),
+                    ]
+                )
         if prefix is not None:
             prefix.parent.mkdir(parents=True, exist_ok=True)
             with open(f"{prefix}.functions.tsv", "w") as out:
-                out.write("image\tpath\tfunction\tstart\tend\tbounds\t"
-                          "entry\tmarkers\treached_markers\tsme_calls\t"
-                          "unresolved_jump\t"
-                          "sm0_words\n")
+                out.write(
+                    "image\tpath\tfunction\tstart\tend\tbounds\t"
+                    "entry\tmarkers\treached_markers\tsme_calls\t"
+                    "unresolved_jump\t"
+                    "sm0_words\n"
+                )
                 for row in function_rows:
                     out.write("\t".join(row) + "\n")
             with open(f"{prefix}.words.tsv", "w") as out:
-                out.write("image\tpath\tfunction\tentry\taddress\tword\t"
-                          "class\tencoding\ttext\tnote\tsm_states\n")
+                out.write(
+                    "image\tpath\tfunction\tentry\taddress\tword\t"
+                    "class\tencoding\ttext\tnote\tsm_states\n"
+                )
                 for row in word_rows:
                     out.write("\t".join(row) + "\n")
         images = sorted({image for image, _d, _s in self.items})
         print("SME code at PSTATE.SM = 0 in the scanned images")
         for image in images:
-            line = ", ".join(f"{machine}: {count}" for (name, machine), count
-                             in sorted(machines.items(),
-                                       key=lambda item: str(item[0]))
-                             if name == image)
+            line = ", ".join(
+                f"{machine}: {count}"
+                for (name, machine), count in sorted(
+                    machines.items(), key=lambda item: str(item[0])
+                )
+                if name == image
+            )
             print(f"  {image}: ELF files {line}")
         for reason, count in sorted(self.skipped.items()):
             print(f"  skipped {count}: {reason}")
-        print(f"  distinct ELF files: {len(unique)}; with SME code: "
-              f"{len(sme_binaries)} paths, {len(function_rows)} functions")
+        print(
+            f"  distinct ELF files: {len(unique)}; with SME code: "
+            f"{len(sme_binaries)} paths, {len(function_rows)} functions"
+        )
         for (cls, encoding), count in sorted(by_encoding.items()):
             print(f"  SM=0 {cls:15} {encoding:24} {count:6}")
-        data_like = sum(result.get("data_like", 0)
-                        for result in unique.values())
-        data_files = sum(1 for result in unique.values()
-                         if result.get("data_like"))
-        print(f"  SME-like words no function executes (data): {data_like} "
-              f"in {data_files} files")
-        errors = sorted({f"{image}:{display}: {self.results[source]['error']}"
-                         for image, display, source in self.items
-                         if "error" in self.results[source]})
+        data_like = sum(result.get("data_like", 0) for result in unique.values())
+        data_files = sum(1 for result in unique.values() if result.get("data_like"))
+        print(f"  SME-like words no function executes (data): {data_like} in {data_files} files")
+        errors = sorted(
+            {
+                f"{image}:{display}: {self.results[source]['error']}"
+                for image, display, source in self.items
+                if "error" in self.results[source]
+            }
+        )
         for error in errors:
             print(f"  unreadable ELF file {error}")
-        decisions = [row for row in word_rows
-                     if row[6] in sme_sm0.DECISION_CLASSES]
+        decisions = [row for row in word_rows if row[6] in sme_sm0.DECISION_CLASSES]
         review = [row for row in word_rows if row[6] == "unadvertised"]
-        print(f"  SM=0 words outside the family that the guest traps: "
-              f"{len(decisions)}")
+        print(f"  SM=0 words outside the family that the guest traps: {len(decisions)}")
         for row in decisions:
             print("    " + " | ".join(row[:5] + row[7:10]))
         if decisions:
-            print("  each is a decision: extend the family or withhold SME "
-                  "for that workload")
-        print(f"  SM=0 words of features the profile lacks, behind the "
-              f"code's own feature checks: {len(review)}")
+            print("  each is a decision: extend the family or withhold SME for that workload")
+        print(
+            f"  SM=0 words of features the profile lacks, behind the "
+            f"code's own feature checks: {len(review)}"
+        )
         for row in review:
             print("    " + " | ".join(row[:5] + row[7:10]))
         return 1 if decisions or errors else 0
@@ -523,20 +543,23 @@ class Report:
                     continue
                 seen = True
                 for function in self.results[source]["functions"]:
-                    found.update(entry[3] for entry in function["sm0"]
-                                 if entry[2] == "family" or
-                                 entry[2] in sme_sm0.DECISION_CLASSES)
+                    found.update(
+                        entry[3]
+                        for entry in function["sm0"]
+                        if entry[2] == "family" or entry[2] in sme_sm0.DECISION_CLASSES
+                    )
             if not seen:
                 print(f"expectation {binary}: no such ELF file was scanned")
                 status = 1
             elif found != expected:
-                print(f"expectation {binary}: SM=0 SVE words "
-                      f"{sorted(found) or 'none'}, expected "
-                      f"{sorted(expected)}")
+                print(
+                    f"expectation {binary}: SM=0 SVE words "
+                    f"{sorted(found) or 'none'}, expected "
+                    f"{sorted(expected)}"
+                )
                 status = 1
             else:
-                print(f"expectation {binary}: SM=0 SVE words "
-                      f"{sorted(found)} as expected")
+                print(f"expectation {binary}: SM=0 SVE words {sorted(found)} as expected")
         return status
 
 

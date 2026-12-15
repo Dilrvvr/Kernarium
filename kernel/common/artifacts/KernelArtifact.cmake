@@ -6,23 +6,19 @@ function(uml_read_artifact_env METADATA KEY OUT_VALUE)
     if(NOT IS_ABSOLUTE "${METADATA}" OR NOT EXISTS "${METADATA}")
         message(FATAL_ERROR "Artifact metadata is missing: ${METADATA}")
     endif()
-    file(STRINGS "${METADATA}" _uml_artifact_rows
-        REGEX "^${KEY}=(('[^']*')|([0-9]+))$")
+    file(STRINGS "${METADATA}" _uml_artifact_rows REGEX "^${KEY}=(('[^']*')|([0-9]+))$")
     list(LENGTH _uml_artifact_rows _uml_artifact_row_count)
     if(NOT _uml_artifact_row_count EQUAL 1)
-        message(FATAL_ERROR
-            "Artifact metadata does not contain exactly one ${KEY}: ${METADATA}")
+        message(FATAL_ERROR "Artifact metadata does not contain exactly one ${KEY}: ${METADATA}")
     endif()
     list(GET _uml_artifact_rows 0 _uml_artifact_row)
-    string(REGEX REPLACE "^[^=]+='?([^']*)'?$" "\\1"
-        _uml_artifact_value "${_uml_artifact_row}")
+    string(REGEX REPLACE "^[^=]+='?([^']*)'?$" "\\1" _uml_artifact_value "${_uml_artifact_row}")
     set(${OUT_VALUE} "${_uml_artifact_value}" PARENT_SCOPE)
 endfunction()
 
 function(uml_watch_artifact_inputs)
     foreach(_uml_artifact_input IN LISTS ARGN)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-            "${_uml_artifact_input}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_uml_artifact_input}")
     endforeach()
 endfunction()
 
@@ -37,8 +33,7 @@ function(uml_cache_accepted_artifact_path VARIABLE DEFAULT_VALUE DESCRIPTION)
     elseif(DEFINED ${_uml_follow_tracker})
         # A value that no longer equals the last generated default was set by
         # a caller and is pinned from then on.
-        if(${_uml_follow_tracker} AND
-           "${${VARIABLE}}" STREQUAL "${${_uml_default_tracker}}")
+        if(${_uml_follow_tracker} AND "${${VARIABLE}}" STREQUAL "${${_uml_default_tracker}}")
             set(_uml_follow_accepted ON)
         else()
             set(_uml_follow_accepted OFF)
@@ -55,12 +50,19 @@ function(uml_cache_accepted_artifact_path VARIABLE DEFAULT_VALUE DESCRIPTION)
         set(_uml_selected_artifact "${${VARIABLE}}")
     endif()
 
-    set(${VARIABLE} "${_uml_selected_artifact}"
-        CACHE PATH "${DESCRIPTION}" FORCE)
-    set(${_uml_default_tracker} "${DEFAULT_VALUE}" CACHE INTERNAL
-        "Last generated accepted-artifact default for ${VARIABLE}" FORCE)
-    set(${_uml_follow_tracker} "${_uml_follow_accepted}" CACHE INTERNAL
-        "Whether ${VARIABLE} follows the accepted-artifact default" FORCE)
+    set(${VARIABLE} "${_uml_selected_artifact}" CACHE PATH "${DESCRIPTION}" FORCE)
+    set(${_uml_default_tracker}
+        "${DEFAULT_VALUE}"
+        CACHE INTERNAL
+        "Last generated accepted-artifact default for ${VARIABLE}"
+        FORCE
+    )
+    set(${_uml_follow_tracker}
+        "${_uml_follow_accepted}"
+        CACHE INTERNAL
+        "Whether ${VARIABLE} follows the accepted-artifact default"
+        FORCE
+    )
     set(${VARIABLE} "${_uml_selected_artifact}" PARENT_SCOPE)
 endfunction()
 
@@ -69,15 +71,28 @@ endfunction()
 function(uml_import_kernel_artifact)
     set(options)
     set(oneValueArgs
-        TARGET ARTIFACT_ROOT COMMON_ROOT EXPECTED_FAMILY EXPECTED_SLICE
-        EXPECTED_RELEASE_SERIES DESCRIPTOR)
+        TARGET
+        ARTIFACT_ROOT
+        COMMON_ROOT
+        EXPECTED_FAMILY
+        EXPECTED_SLICE
+        EXPECTED_RELEASE_SERIES
+        DESCRIPTOR
+    )
     cmake_parse_arguments(ARTIFACT "${options}" "${oneValueArgs}" "" ${ARGN})
-    foreach(_uml_required IN ITEMS
-            TARGET ARTIFACT_ROOT COMMON_ROOT EXPECTED_FAMILY EXPECTED_SLICE
-            EXPECTED_RELEASE_SERIES)
+    foreach(
+        _uml_required
+        IN
+        ITEMS
+            TARGET
+            ARTIFACT_ROOT
+            COMMON_ROOT
+            EXPECTED_FAMILY
+            EXPECTED_SLICE
+            EXPECTED_RELEASE_SERIES
+    )
         if(NOT ARTIFACT_${_uml_required})
-            message(FATAL_ERROR
-                "uml_import_kernel_artifact requires ${_uml_required}")
+            message(FATAL_ERROR "uml_import_kernel_artifact requires ${_uml_required}")
         endif()
     endforeach()
     if(TARGET "${ARTIFACT_TARGET}")
@@ -89,40 +104,44 @@ function(uml_import_kernel_artifact)
 
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(_uml_abi_metadata "${ARTIFACT_COMMON_ROOT}/abi/identity.env")
-    set(_uml_verifier
-        "${ARTIFACT_COMMON_ROOT}/artifacts/verify-kernel-artifact.py")
+    set(_uml_verifier "${ARTIFACT_COMMON_ROOT}/artifacts/verify-kernel-artifact.py")
     set(_uml_descriptor_arguments)
     if(ARTIFACT_DESCRIPTOR)
         set(_uml_descriptor_arguments --descriptor "${ARTIFACT_DESCRIPTOR}")
     endif()
     execute_process(
-        COMMAND "${Python3_EXECUTABLE}" -B "${_uml_verifier}"
-            --artifact "${ARTIFACT_ARTIFACT_ROOT}"
-            --common-root "${ARTIFACT_COMMON_ROOT}"
-            --abi-metadata "${_uml_abi_metadata}"
-            --compatible
-            --expected-family "${ARTIFACT_EXPECTED_FAMILY}"
-            --expected-slice "${ARTIFACT_EXPECTED_SLICE}"
-            --expected-release-series "${ARTIFACT_EXPECTED_RELEASE_SERIES}"
-            ${_uml_descriptor_arguments}
+        COMMAND
+            "${Python3_EXECUTABLE}" -B "${_uml_verifier}" --artifact "${ARTIFACT_ARTIFACT_ROOT}"
+            --common-root "${ARTIFACT_COMMON_ROOT}" --abi-metadata "${_uml_abi_metadata}"
+            --compatible --expected-family "${ARTIFACT_EXPECTED_FAMILY}" --expected-slice
+            "${ARTIFACT_EXPECTED_SLICE}" --expected-release-series
+            "${ARTIFACT_EXPECTED_RELEASE_SERIES}" ${_uml_descriptor_arguments}
         RESULT_VARIABLE _uml_artifact_result
         OUTPUT_VARIABLE _uml_artifact_output
-        ERROR_VARIABLE _uml_artifact_error)
+        ERROR_VARIABLE _uml_artifact_error
+    )
     if(NOT _uml_artifact_result EQUAL 0)
-        message(FATAL_ERROR
+        message(
+            FATAL_ERROR
             "Cannot import the compatible kernel artifact:\n"
-            "${_uml_artifact_output}${_uml_artifact_error}")
+            "${_uml_artifact_output}${_uml_artifact_error}"
+        )
     endif()
 
     # The verifier admitted the bundle only with the expected identity.
     add_library("${ARTIFACT_TARGET}" INTERFACE)
-    set_property(TARGET "${ARTIFACT_TARGET}" PROPERTY
-        UML_ARTIFACT_FAMILY "${ARTIFACT_EXPECTED_FAMILY}")
-    set_property(TARGET "${ARTIFACT_TARGET}" PROPERTY
-        UML_KERNEL_IMAGE "${ARTIFACT_ARTIFACT_ROOT}/kernel/vmlinux")
-    set_property(TARGET "${ARTIFACT_TARGET}" PROPERTY
-        UML_KERNEL_MODULES_BUILTIN
-        "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin")
+    set_property(
+        TARGET "${ARTIFACT_TARGET}"
+        PROPERTY UML_ARTIFACT_FAMILY "${ARTIFACT_EXPECTED_FAMILY}"
+    )
+    set_property(
+        TARGET "${ARTIFACT_TARGET}"
+        PROPERTY UML_KERNEL_IMAGE "${ARTIFACT_ARTIFACT_ROOT}/kernel/vmlinux"
+    )
+    set_property(
+        TARGET "${ARTIFACT_TARGET}"
+        PROPERTY UML_KERNEL_MODULES_BUILTIN "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin"
+    )
 
     # The bridge import check reads the policy and every bridge header. A
     # header added with new declarations also changes identity.env, which
@@ -141,7 +160,8 @@ function(uml_import_kernel_artifact)
         "${ARTIFACT_ARTIFACT_ROOT}/kernel/config"
         "${ARTIFACT_ARTIFACT_ROOT}/kernel/kernel.release"
         "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin"
-        "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin.modinfo")
+        "${ARTIFACT_ARTIFACT_ROOT}/kernel/modules.builtin.modinfo"
+    )
 endfunction()
 
 # Import the bundle that an accepted-*.env descriptor names. CACHE_VARIABLE
@@ -153,22 +173,28 @@ endfunction()
 # another directory name is not the descriptor's, so it is not compared.
 function(uml_import_accepted_kernel_artifact)
     set(oneValueArgs
-        TARGET DESCRIPTOR CACHE_VARIABLE DESCRIPTION FAMILY SLICE)
+        TARGET
+        DESCRIPTOR
+        CACHE_VARIABLE
+        DESCRIPTION
+        FAMILY
+        SLICE
+    )
     cmake_parse_arguments(ACCEPTED "" "${oneValueArgs}" "" ${ARGN})
     uml_read_artifact_env(
         "${ACCEPTED_DESCRIPTOR}"
         UML_KERNEL_ARTIFACT_DIRECTORY_NAME
-        _uml_accepted_directory_name)
+        _uml_accepted_directory_name
+    )
     uml_watch_artifact_inputs("${ACCEPTED_DESCRIPTOR}")
     uml_cache_accepted_artifact_path(
         "${ACCEPTED_CACHE_VARIABLE}"
         "${PROJECT_SOURCE_DIR}/.build/kernel/artifacts/${_uml_accepted_directory_name}"
-        "${ACCEPTED_DESCRIPTION}")
+        "${ACCEPTED_DESCRIPTION}"
+    )
 
-    cmake_path(GET CMAKE_CURRENT_FUNCTION_LIST_DIR PARENT_PATH
-        _uml_accepted_common_root)
-    string(REGEX REPLACE "/+$" "" _uml_selected_root
-        "${${ACCEPTED_CACHE_VARIABLE}}")
+    cmake_path(GET CMAKE_CURRENT_FUNCTION_LIST_DIR PARENT_PATH _uml_accepted_common_root)
+    string(REGEX REPLACE "/+$" "" _uml_selected_root "${${ACCEPTED_CACHE_VARIABLE}}")
     cmake_path(GET _uml_selected_root FILENAME _uml_selected_name)
     set(_uml_descriptor_check)
     if(_uml_selected_name STREQUAL _uml_accepted_directory_name)
@@ -181,5 +207,6 @@ function(uml_import_accepted_kernel_artifact)
         EXPECTED_FAMILY "${ACCEPTED_FAMILY}"
         EXPECTED_SLICE "${ACCEPTED_SLICE}"
         EXPECTED_RELEASE_SERIES 6.18
-        ${_uml_descriptor_check})
+        ${_uml_descriptor_check}
+    )
 endfunction()

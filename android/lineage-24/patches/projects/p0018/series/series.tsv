@@ -28,3 +28,4 @@ patch	v4l2-take-the-device-s-smallest-picture-and-lowest-bitrate.patch
 patch	v4l2-size-the-decoder-s-input-blocks-from-the-device-s-coded-buffer-.patch
 patch	v4l2-refuse-a-picture-buffer-whose-rows-are-not-where-the-device-put.patch
 patch	v4l2-hold-fewer-capture-buffers-for-H.264-and-HEVC-streams.patch
+patch	Default-encoder-colour-aspects-from-the-picture-size.patch

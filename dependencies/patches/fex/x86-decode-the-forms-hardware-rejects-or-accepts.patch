@@ -14,23 +14,88 @@ Several encodings decoded differently from hardware:
 - SYSEXIT outside ring 0 raises #GP, not #UD.
 - BSF and BSR ignore an F2 prefix.
 ---
- .../Interface/Core/OpcodeDispatcher.cpp       | 82 ++++++++++++----
+ FEXCore/Source/Interface/Core/Frontend.cpp    | 21 ++++-
+ .../Interface/Core/OpcodeDispatcher.cpp       | 87 +++++++++++++----
  .../Source/Interface/Core/OpcodeDispatcher.h  |  4 +
  .../OpcodeDispatcher/SecondaryGroupTables.h   |  9 ++
- .../OpcodeDispatcher/SecondaryModRMTables.h   |  3 +-
+ .../OpcodeDispatcher/SecondaryModRMTables.h   |  2 +-
  .../Core/OpcodeDispatcher/SecondaryTables.h   | 13 ++-
  .../Core/X86Tables/PrimaryGroupTables.cpp     |  6 +-
  .../Core/X86Tables/SecondaryGroupTables.cpp   | 94 +++++++++----------
- .../Core/X86Tables/SecondaryModRMTables.cpp   |  2 +-
  .../Core/X86Tables/SecondaryTables.cpp        | 19 ++--
  .../Interface/Core/X86Tables/X87Tables.cpp    | 24 ++---
- 10 files changed, 166 insertions(+), 90 deletions(-)
+ 10 files changed, 186 insertions(+), 93 deletions(-)
 
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 6f054a181ee8535223d3837f7ed0d37ffd4288a3..962752889a6b81e781dc3becf1bfb77e374be2a9 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -855,6 +855,11 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
+     }
+ 
+     uint16_t VEXOp = ReadByte();
++    // The embedding host's guest model does not expose AVX-NE-CONVERT.
++    if (CTX->Embedded && map_select == 2 &&
++        (VEXOp == 0xB0 || (VEXOp == 0xB1 && (pp == 1 || pp == 2)) || (VEXOp == 0x72 && pp == 2))) {
++      return DecodedBlockStatus::INVALID_INST;
++    }
+ #define OPD(map_select, pp, opcode) (((map_select - 1) << 10) | (pp << 8) | (opcode))
+     Op = OPD(map_select, pp, VEXOp);
+ #undef OPD
+@@ -890,6 +895,7 @@ Decoder::DecodedBlockStatus Decoder::NormalOpHeader(const FEXCore::X86Tables::X8
+ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+   InstructionSize = 0;
+   LastEscapePrefix = 0;
++  uint8_t LastRepeatPrefix = 0;
+   Instruction.fill(0);
+ 
+   DecodeInst = &DecodedBuffer[DecodedSize];
+@@ -993,18 +999,23 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+           const bool NoOverlay66 = (FEXCore::X86Tables::SecondBaseOps[EscapeOp].Flags & InstFlags::FLAGS_NO_OVERLAY66) != 0;
+           const bool NoPrefixOrder = (FEXCore::X86Tables::SecondBaseOps[EscapeOp].Flags & InstFlags::FLAGS_NO_PREFIX_ORDER) != 0;
+ 
++          // For B8/BC/BD, 66 controls operand size independently of which
++          // repeat prefix selects the opcode. Repeated F2/F3 use the last one.
++          const uint8_t OverlayPrefix = NoPrefixOrder && LastRepeatPrefix ? LastRepeatPrefix : LastEscapePrefix;
++          const uint32_t RepeatPrefixes = NoPrefixOrder ? DecodeFlags::FLAG_REP_PREFIX | DecodeFlags::FLAG_REPNE_PREFIX : 0;
++
+           DecodeREXIfValid(-2);
+           if (NoOverlay) { // This section of the table ignores prefix extention
+             return NormalOpHeader(&FEXCore::X86Tables::SecondBaseOps[EscapeOp], EscapeOp);
+-          } else if (LastEscapePrefix == 0xF3 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_REP_PREFIX)) { // REP
++          } else if (OverlayPrefix == 0xF3) { // REP
+             // Remove prefix so it doesn't effect calculations.
+             // This is only an escape prefix rather tan modifier now
+-            DecodeInst->Flags &= ~DecodeFlags::FLAG_REP_PREFIX;
++            DecodeInst->Flags &= ~(RepeatPrefixes | DecodeFlags::FLAG_REP_PREFIX);
+             return NormalOpHeader(&FEXCore::X86Tables::RepModOps[EscapeOp], EscapeOp);
+-          } else if (LastEscapePrefix == 0xF2 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_REPNE_PREFIX)) { // REPNE
++          } else if (OverlayPrefix == 0xF2) { // REPNE
+             // Remove prefix so it doesn't effect calculations.
+             // This is only an escape prefix rather tan modifier now
+-            DecodeInst->Flags &= ~DecodeFlags::FLAG_REPNE_PREFIX;
++            DecodeInst->Flags &= ~(RepeatPrefixes | DecodeFlags::FLAG_REPNE_PREFIX);
+             return NormalOpHeader(&FEXCore::X86Tables::RepNEModOps[EscapeOp], EscapeOp);
+           } else if ((LastEscapePrefix == 0x66 || (NoPrefixOrder && DecodeInst->Flags & DecodeFlags::FLAG_OPERAND_SIZE)) && !NoOverlay66) { // Operand Size
+             // Remove prefix so it doesn't effect calculations.
+@@ -1053,10 +1064,12 @@ Decoder::DecodedBlockStatus Decoder::DecodeInstructionImpl(uint64_t PC) {
+       break;
+     case 0xF2: // REPNE prefix
+       DecodeInst->Flags |= DecodeFlags::FLAG_REPNE_PREFIX;
++      LastRepeatPrefix = Op;
+       LastEscapePrefix = Op;
+       break;
+     case 0xF3: // REP prefix
+       DecodeInst->Flags |= DecodeFlags::FLAG_REP_PREFIX;
++      LastRepeatPrefix = Op;
+       LastEscapePrefix = Op;
+       break;
+     case 0x64: // FS prefix
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738ac4c7841c 100644
+index 84264efca823e836447ac6e1dfbee48fd0354cfd..9589fabd42e38b3d35b72a75ef8d7cd4411cf8e2 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -1388,6 +1388,26 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+@@ -1389,6 +1389,26 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
    // The loads here also load the selector, NOT the base
  
    if (ToSeg) {
@@ -57,7 +122,7 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
      Ref Src = LoadSourceGPR_WithOpSize(Op, Op->Src[0], OpSize::i16Bit, Op->Flags);
  
      switch (Op->Dest.Data.GPR.GPR) {
-@@ -1401,16 +1421,6 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
+@@ -1402,16 +1422,6 @@ void OpDispatchBuilder::MOVSegOp(OpcodeArgs, bool ToSeg) {
        _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ds_idx));
        UpdatePrefixFromSegment(Src, FEXCore::X86Tables::DecodeFlags::FLAG_DS_PREFIX);
        break;
@@ -74,7 +139,7 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
      case FEXCore::X86State::REG_RDX: // SS
      case FEXCore::X86State::REG_R10: // SS
        _StoreContextGPR(OpSize::i16Bit, Src, offsetof(FEXCore::Core::CPUState, ss_idx));
-@@ -1548,6 +1558,12 @@ uint32_t OpDispatchBuilder::GetConstantShift(X86Tables::DecodedOp Op, bool Is1Bi
+@@ -1549,6 +1559,12 @@ uint32_t OpDispatchBuilder::GetConstantShift(X86Tables::DecodedOp Op, bool Is1Bi
  }
  
  void OpDispatchBuilder::XGetBVOp(OpcodeArgs) {
@@ -87,7 +152,7 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
    Ref Function = LoadGPRRegister(X86State::REG_RCX);
  
    auto RAX = _AllocateGPR(false);
-@@ -5292,9 +5308,9 @@ void OpDispatchBuilder::CLFLUSHOPT(OpcodeArgs) {
+@@ -5393,9 +5409,9 @@ void OpDispatchBuilder::CLFLUSHOPT(OpcodeArgs) {
    _CacheLineClear(DestMem, false);
  }
  
@@ -99,7 +164,7 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
      _Fence(FenceType::Load);
    } else {
      XRstorOpImpl(Op);
-@@ -5302,8 +5318,8 @@ void OpDispatchBuilder::LoadFenceOrXRSTOR(OpcodeArgs) {
+@@ -5403,8 +5419,8 @@ void OpDispatchBuilder::LoadFenceOrXRSTOR(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
@@ -110,7 +175,7 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
      _Fence(FenceType::LoadStore);
    } else {
      XSaveOp(Op);
-@@ -5311,8 +5327,8 @@ void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
+@@ -5412,8 +5428,8 @@ void OpDispatchBuilder::MemFenceOrXSAVEOPT(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
@@ -121,7 +186,19 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
      _Fence(FenceType::Store);
    } else {
      // This is a CLFlush
-@@ -5476,6 +5492,40 @@ void OpDispatchBuilder::UnimplementedOp(OpcodeArgs) {
+@@ -5423,6 +5439,11 @@ void OpDispatchBuilder::StoreFenceOrCLFlush(OpcodeArgs) {
+ }
+ 
+ void OpDispatchBuilder::SerializeOp(OpcodeArgs) {
++  // An embedding host owns the guest's CPUID and does not expose SERIALIZE.
++  if (CTX->Embedded) {
++    UnimplementedOp(Op);
++    return;
++  }
+   _Fence(FenceType::Inst);
+   _Fence(FenceType::Store);
+ }
+@@ -5600,6 +5621,40 @@ void OpDispatchBuilder::UnimplementedOp(OpcodeArgs) {
                });
  }
  
@@ -163,10 +240,10 @@ index 4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47..1949b300522c0e51b5698b7b3c9d738a
    BreakOp(Op, FEXCore::IR::BreakDefinition {
                  .ErrorRegister = 0,
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 1e4a22f1cbab383f80d3a644cea90a0a0717b15f..a8c8bf8a5e7f4d14766e4c324aa2f88f2cb22b4a 100644
+index 697839d4b5dd9a90956ccce467302975d220d2a7..a03c002ac4cad549e61a21b01363f4bdf9772b3e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -422,6 +422,10 @@ public:
+@@ -427,6 +427,10 @@ public:
    void CMOVOp(OpcodeArgs);
    void CPUIDOp(OpcodeArgs);
    void XGetBVOp(OpcodeArgs);
@@ -178,13 +255,13 @@ index 1e4a22f1cbab383f80d3a644cea90a0a0717b15f..a8c8bf8a5e7f4d14766e4c324aa2f88f
    void SHLOp(OpcodeArgs);
    void SHLImmediateOp(OpcodeArgs, bool SHL1Bit);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h
-index 2e8ad544ae5624c5ddd9177a5a3926cb7cb2c2d2..369b7f6c4a4604a5e60b04da5e347042ec95e0ca 100644
+index ac26b3af6ff2ff8fa4ca6160016d0c6e0f9bfe4f..4ac955402f995d54f526cc844b1b67c397bbfb4e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryGroupTables.h
-@@ -10,6 +10,10 @@ constexpr uint16_t PF_66 = 2;
- constexpr uint16_t PF_F2 = 3;
- constexpr DispatchTableEntry OpDispatch_SecondaryGroupTables[] = {
-   // GROUP 6
+@@ -15,6 +15,10 @@ constexpr DispatchTableEntry OpDispatch_SecondaryGroupTables[] = {
+   {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_66, 0), 1, &OpDispatchBuilder::SLDTOp},
+   {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_F2, 0), 1, &OpDispatchBuilder::SLDTOp},
+ 
 +  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_NONE, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
 +  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_F3, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
 +  {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_66, 2), 1, &OpDispatchBuilder::PermissionRestrictedOp},
@@ -192,7 +269,7 @@ index 2e8ad544ae5624c5ddd9177a5a3926cb7cb2c2d2..369b7f6c4a4604a5e60b04da5e347042
    {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_NONE, 3), 1, &OpDispatchBuilder::PermissionRestrictedOp},
    {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_F3, 3), 1, &OpDispatchBuilder::PermissionRestrictedOp},
    {OPD(FEXCore::X86Tables::TYPE_GROUP_6, PF_66, 3), 1, &OpDispatchBuilder::PermissionRestrictedOp},
-@@ -26,6 +30,11 @@ constexpr DispatchTableEntry OpDispatch_SecondaryGroupTables[] = {
+@@ -31,6 +35,11 @@ constexpr DispatchTableEntry OpDispatch_SecondaryGroupTables[] = {
    {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_66, 1), 1, &OpDispatchBuilder::SIDTOp},
    {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_F2, 1), 1, &OpDispatchBuilder::SIDTOp},
  
@@ -205,24 +282,18 @@ index 2e8ad544ae5624c5ddd9177a5a3926cb7cb2c2d2..369b7f6c4a4604a5e60b04da5e347042
    {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_F3, 3), 1, &OpDispatchBuilder::PermissionRestrictedOp},
    {OPD(FEXCore::X86Tables::TYPE_GROUP_7, PF_66, 3), 1, &OpDispatchBuilder::PermissionRestrictedOp},
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
-index 73868476913637c590413e02fbb77f7a2b330b9f..ac0a38f9f5a921236b4b514cb960e1bfe9c477f8 100644
+index 87146d746e3a7968dcdab6d1afe9a8208a437d92..3286c8b35f15cbffb9f752a939747e29f22e010e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryModRMTables.h
-@@ -10,12 +10,13 @@ constexpr DispatchTableEntry OpDispatch_SecondaryModRMTables[] = {
+@@ -10,7 +10,7 @@ constexpr DispatchTableEntry OpDispatch_SecondaryModRMTables[] = {
  
    // REG /2
    {((1 << 3) | 0), 1, &OpDispatchBuilder::XGetBVOp},
+-  {((1 << 3) | 1), 1, &OpDispatchBuilder::PermissionRestrictedOp},
 +  {((1 << 3) | 1), 1, &OpDispatchBuilder::XSetBVOp},
  
    // REG /3
    {((2 << 3) | 7), 1, &OpDispatchBuilder::PermissionRestrictedOp},
- 
-   // REG /7
--  {((3 << 3) | 0), 1, &OpDispatchBuilder::PermissionRestrictedOp},
-+  {((3 << 3) | 0), 1, &OpDispatchBuilder::SWAPGSOp},
-   {((3 << 3) | 1), 1, &OpDispatchBuilder::RDTSCPOp},
-   {((3 << 3) | 4), 1, &OpDispatchBuilder::CLZeroOp},
- };
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryTables.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryTables.h
 index c2affd4e159f7408b68618d0f1f3790558cd520a..f3ee6a18a43dbb223f914844221e0da1b181b09a 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/SecondaryTables.h
@@ -288,12 +359,12 @@ index cab98f95daebd80e4ff1c6a4f0f608b6ce1a75eb..e5ec4801f076f014860550869476638b
      // GROUP 2
      {OPD(TYPE_GROUP_2, OpToIndex(0xC0), 0), 1, X86InstInfo{"ROL",  TYPE_INST, GenFlagsSameSize(SIZE_8BIT) | FLAGS_MODRM | FLAGS_SF_MOD_DST,                                      1}},
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp
-index fdfaf50de704fabf6e270deb84d459ac9f115cb6..580fc5fb4eee7e2ee0f8b9aa9a60bf62062f7213 100644
+index 66096d5c832166dd8e8df248a5028dfa6e1b8829..5b59a6b66f8d2455c7abbbb7458f899280c7cc84 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryGroupTables.cpp
 @@ -63,7 +63,7 @@ constexpr std::array<X86InstInfo, MAX_INST_SECOND_GROUP_TABLE_SIZE> SecondInstGr
      // GROUP 6
-     {OPD(TYPE_GROUP_6, PF_NONE, 0), 1, X86InstInfo{"SLDT",  TYPE_UNDEC, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
+     {OPD(TYPE_GROUP_6, PF_NONE, 0), 1, X86InstInfo{"SLDT",  TYPE_INST, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
      {OPD(TYPE_GROUP_6, PF_NONE, 1), 1, X86InstInfo{"STR",   TYPE_PRIV, FLAGS_MODRM | FLAGS_SF_MOD_DST,  0}},
 -    {OPD(TYPE_GROUP_6, PF_NONE, 2), 1, X86InstInfo{"LLDT",  TYPE_PRIV, FLAGS_NONE,       0}},
 +    {OPD(TYPE_GROUP_6, PF_NONE, 2), 1, X86InstInfo{"LLDT",  TYPE_INST, FLAGS_NONE,       0}},
@@ -302,7 +373,7 @@ index fdfaf50de704fabf6e270deb84d459ac9f115cb6..580fc5fb4eee7e2ee0f8b9aa9a60bf62
      {OPD(TYPE_GROUP_6, PF_NONE, 5), 1, X86InstInfo{"VERW",  TYPE_UNDEC, FLAGS_MODRM, 0}},
 @@ -72,7 +72,7 @@ constexpr std::array<X86InstInfo, MAX_INST_SECOND_GROUP_TABLE_SIZE> SecondInstGr
  
-     {OPD(TYPE_GROUP_6, PF_F3, 0), 1, X86InstInfo{"SLDT",    TYPE_UNDEC, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
+     {OPD(TYPE_GROUP_6, PF_F3, 0), 1, X86InstInfo{"SLDT",    TYPE_INST, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
      {OPD(TYPE_GROUP_6, PF_F3, 1), 1, X86InstInfo{"STR",     TYPE_PRIV, FLAGS_MODRM | FLAGS_SF_MOD_DST,  0}},
 -    {OPD(TYPE_GROUP_6, PF_F3, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
 +    {OPD(TYPE_GROUP_6, PF_F3, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
@@ -311,7 +382,7 @@ index fdfaf50de704fabf6e270deb84d459ac9f115cb6..580fc5fb4eee7e2ee0f8b9aa9a60bf62
      {OPD(TYPE_GROUP_6, PF_F3, 5), 1, X86InstInfo{"VERW",    TYPE_UNDEC, FLAGS_MODRM, 0}},
 @@ -81,7 +81,7 @@ constexpr std::array<X86InstInfo, MAX_INST_SECOND_GROUP_TABLE_SIZE> SecondInstGr
  
-     {OPD(TYPE_GROUP_6, PF_66, 0), 1, X86InstInfo{"SLDT",    TYPE_UNDEC, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
+     {OPD(TYPE_GROUP_6, PF_66, 0), 1, X86InstInfo{"SLDT",    TYPE_INST, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
      {OPD(TYPE_GROUP_6, PF_66, 1), 1, X86InstInfo{"STR",     TYPE_PRIV, FLAGS_MODRM | FLAGS_SF_MOD_DST,  0}},
 -    {OPD(TYPE_GROUP_6, PF_66, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
 +    {OPD(TYPE_GROUP_6, PF_66, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
@@ -320,7 +391,7 @@ index fdfaf50de704fabf6e270deb84d459ac9f115cb6..580fc5fb4eee7e2ee0f8b9aa9a60bf62
      {OPD(TYPE_GROUP_6, PF_66, 5), 1, X86InstInfo{"VERW",    TYPE_UNDEC, FLAGS_MODRM, 0}},
 @@ -90,7 +90,7 @@ constexpr std::array<X86InstInfo, MAX_INST_SECOND_GROUP_TABLE_SIZE> SecondInstGr
  
-     {OPD(TYPE_GROUP_6, PF_F2, 0), 1, X86InstInfo{"SLDT",    TYPE_UNDEC, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
+     {OPD(TYPE_GROUP_6, PF_F2, 0), 1, X86InstInfo{"SLDT",    TYPE_INST, FLAGS_MODRM | FLAGS_SF_MOD_DST, 0}},
      {OPD(TYPE_GROUP_6, PF_F2, 1), 1, X86InstInfo{"STR",     TYPE_PRIV, FLAGS_MODRM | FLAGS_SF_MOD_DST,  0}},
 -    {OPD(TYPE_GROUP_6, PF_F2, 2), 1, X86InstInfo{"LLDT",    TYPE_PRIV, FLAGS_NONE,       0}},
 +    {OPD(TYPE_GROUP_6, PF_F2, 2), 1, X86InstInfo{"LLDT",    TYPE_INST, FLAGS_NONE,       0}},
@@ -464,21 +535,8 @@ index fdfaf50de704fabf6e270deb84d459ac9f115cb6..580fc5fb4eee7e2ee0f8b9aa9a60bf62
    };
  #undef OPD
  
-diff --git a/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
-index 48417f9ffbce31511c98ffdeaba981579d99c93f..0f20735f47022b4c8f9b3f9a1d62c0ef4750d910 100644
---- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
-+++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryModRMTables.cpp
-@@ -27,7 +27,7 @@ constexpr std::array<X86InstInfo, MAX_SECOND_MODRM_TABLE_SIZE> SecondModRMTableO
- 
-     // REG /2
-     {((1 << 3) | 0), 1, X86InstInfo{"XGETBV",   TYPE_INST,    FLAGS_NONE, 0}},
--    {((1 << 3) | 1), 1, X86InstInfo{"XSETBV",   TYPE_PRIV,    FLAGS_NONE, 0}},
-+    {((1 << 3) | 1), 1, X86InstInfo{"XSETBV",   TYPE_INST,    FLAGS_NONE, 0}},
-     {((1 << 3) | 2), 1, X86InstInfo{"",         TYPE_INVALID, FLAGS_NONE, 0}},
-     {((1 << 3) | 3), 1, X86InstInfo{"",         TYPE_INVALID, FLAGS_NONE, 0}},
-     {((1 << 3) | 4), 1, X86InstInfo{"",         TYPE_INVALID, FLAGS_NONE, 0}},
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp b/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
-index 96ad40743d104fab9ca06d8e8e7a0fc4df4d6890..76cb6065128258674a7595a3a16d63126293f22a 100644
+index a15d794391043f32d383618ea3571250f1b4b99e..7672c4265020a15fca7f22ab6c02fd2fa22092c7 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/SecondaryTables.cpp
 @@ -77,12 +77,12 @@ constexpr std::array<X86InstInfo, MAX_SECOND_TABLE_SIZE> SecondBaseOps = []() co
@@ -546,7 +604,7 @@ index 96ad40743d104fab9ca06d8e8e7a0fc4df4d6890..76cb6065128258674a7595a3a16d6312
      {0xD8, 8, X86InstInfo{"",          TYPE_INVALID, FLAGS_NONE,                                                         0}},
  
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
-index 5d2dff353eafe4f7cd0a4ab3ed820f07ded4a3f1..aa2ff7fefa476f40e047a3dd1731d9f68c9a481e 100644
+index 1f52c6ffae03072878a09a3525810c3c08c08468..712af1d8c44ef09d49f1829d0c5683701d2916dd 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 @@ -17,7 +17,7 @@ using namespace IR;
@@ -560,7 +618,7 @@ index 5d2dff353eafe4f7cd0a4ab3ed820f07ded4a3f1..aa2ff7fefa476f40e047a3dd1731d9f6
    {OPDReg(0xD8, 1) | 0x00, 8, &OpDispatchBuilder::Bind<&OpDispatchBuilder::FMULF64, OpSize::i32Bit, false, OpDispatchBuilder::OpResult::RES_ST0>},
 @@ -71,7 +71,7 @@ constexpr std::array<DispatchTableEntry, 140> X87F64OpTable = {{
    {OPD(0xD9, 0xC8), 8, &OpDispatchBuilder::FXCH},
-   {OPD(0xD9, 0xD0), 1, &OpDispatchBuilder::NOPOp}, // FNOP
+   {OPD(0xD9, 0xD0), 1, &OpDispatchBuilder::X87NOP}, // FNOP
    // D1 = Invalid
 -  // D8 = Invalid
 +  {OPD(0xD9, 0xD8), 8, &OpDispatchBuilder::Bind<&OpDispatchBuilder::FSTToStack>}, // FSTP's alias
@@ -591,7 +649,7 @@ index 5d2dff353eafe4f7cd0a4ab3ed820f07ded4a3f1..aa2ff7fefa476f40e047a3dd1731d9f6
    {OPDReg(0xD8, 1) | 0x00, 8, &OpDispatchBuilder::Bind<&OpDispatchBuilder::FMUL, OpSize::i32Bit, false, OpDispatchBuilder::OpResult::RES_ST0>},
 @@ -343,7 +343,7 @@ constexpr std::array<DispatchTableEntry, 140> X87F80OpTable = {{
    {OPD(0xD9, 0xC8), 8, &OpDispatchBuilder::FXCH},
-   {OPD(0xD9, 0xD0), 1, &OpDispatchBuilder::NOPOp}, // FNOP
+   {OPD(0xD9, 0xD0), 1, &OpDispatchBuilder::X87NOP}, // FNOP
    // D1 = Invalid
 -  // D8 = Invalid
 +  {OPD(0xD9, 0xD8), 8, &OpDispatchBuilder::Bind<&OpDispatchBuilder::FSTToStack>}, // FSTP's alias

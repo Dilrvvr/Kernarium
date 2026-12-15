@@ -7,6 +7,7 @@
 
 #include <TargetConditionals.h>
 #include <libkern/OSCacheControl.h>
+#include <mach/vm_param.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -28,6 +29,11 @@
 #ifndef UML_JIT_MEMORY_REGION_ROUTE
 #define UML_JIT_MEMORY_REGION_ROUTE 0
 #endif
+/* A phone measurement build, whose preparation also runs code in every page of
+ * the region (check_every_page). */
+#ifndef UML_JIT_MEASUREMENT
+#define UML_JIT_MEASUREMENT 0
+#endif
 #ifndef UML_JIT_MEMORY_REGION_TEST
 #define UML_JIT_MEMORY_REGION_TEST 0
 #endif
@@ -43,6 +49,7 @@
 #if UML_JIT_MEMORY_REGION_ROUTE
 #include <mach/mach.h>
 #include <mach/vm_map.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/proc.h>
@@ -81,8 +88,7 @@ namespace {
 #if UML_JIT_MEMORY_REGION_ROUTE
 /* The region's pages are written through their alias: no write window. */
 constexpr void jit_write_protect(int) {}
-#elif defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT) && \
-	!defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
+#elif !defined(__IPHONE_OS_VERSION_MAX_ALLOWED)
 void jit_write_protect(int enable)
 {
 	pthread_jit_write_protect_np(enable);
@@ -192,6 +198,8 @@ public:
 private:
 	/* The host page on every Apple arm64 product. */
 	static constexpr std::size_t granule = 16U * 1024U;
+	static_assert((std::size_t{1} << PAGE_MAX_SHIFT) <= granule,
+		"host page size exceeds executable window granule");
 	static constexpr std::size_t step_bytes = 64U * 1024U * 1024U;
 	static constexpr std::size_t max_bytes = 24U * step_bytes;
 	static constexpr std::uintptr_t prediction_block = std::uintptr_t{1} << 29U;
@@ -209,8 +217,6 @@ private:
 		if (claimed_)
 			return;
 		claimed_ = true;
-		if (static_cast<std::size_t>(getpagesize()) > granule)
-			return;
 		/* Any function of this image locates it. */
 		const auto image = reinterpret_cast<std::uintptr_t>(
 			&::uml::cpu::jit_memory::allocate);
@@ -287,8 +293,6 @@ constinit Window window;
  * thread; the bound on the request guards a debugger that stops one.
  */
 constexpr std::size_t region_granule = host_page_bytes;
-/* The most one region holds. The JIT's budget is a few hundred MiB. */
-constexpr std::size_t region_limit = 1024U * 1024U * 1024U;
 constexpr std::uintptr_t region_address_limit = std::uintptr_t{1} << 40U;
 constexpr std::uintptr_t region_prediction_block = std::uintptr_t{1} << 29U;
 constexpr auto debugger_bound = std::chrono::minutes{10};
@@ -301,6 +305,8 @@ constexpr std::uint32_t request_word = 0xd43e01a0U;
 std::atomic<bool> test_sends_requests{false};
 std::atomic<bool (*)() noexcept> test_traced_probe{nullptr};
 std::atomic<void (*)(void *, std::size_t) noexcept> test_blessing{nullptr};
+std::atomic<void (*)(void *, void *, std::size_t) noexcept> test_region_mapped{nullptr};
+std::atomic<void (*)(testing::CheckPoint) noexcept> test_check_probe{nullptr};
 std::atomic<bool> test_refuses_retirement{false};
 std::atomic<bool> test_unwires_on_retirement{false};
 std::atomic<unsigned> test_retirement_attempts{0};
@@ -446,6 +452,8 @@ struct Answer final {
 [[nodiscard]] Reply ask_debugger(std::uint64_t command, std::uint64_t address,
 	std::uint64_t length) noexcept
 {
+	if (!traced())
+		return Reply::no_debugger;
 #if UML_JIT_MEMORY_REGION_TEST
 	if (!test_sends_requests.load()) {
 		const auto bless = test_blessing.load();
@@ -454,8 +462,6 @@ struct Answer final {
 		return Reply::answered;
 	}
 #endif
-	if (!traced())
-		return Reply::no_debugger;
 	if (!arm_trap_guard())
 		return Reply::unanswered;
 	try {
@@ -494,35 +500,113 @@ struct Answer final {
 #endif
 }
 
+/* The check below (`runs`) and what it shares with its fault handler. The
+ * preparation lock serializes the check, so one set of these is enough. */
 sigjmp_buf fault_jump;
+/* The thread that is running the stub, and only while it runs: the one fault
+ * the check answers. A fault on that thread at any other time, and one on any
+ * other thread, is not the check's. */
+std::atomic<pthread_t> checking_thread{};
+/* The actions the check's handlers displaced, as they were read. They are set
+ * before the handlers go in and stay as they are until the check is over. */
+struct sigaction displaced_bus {};
+struct sigaction displaced_segv {};
+struct sigaction displaced_ill {};
 
-void on_fault(int, siginfo_t *, void *)
+/* A fault the check owns leaves the stub. Any other puts back, whole, the
+ * action its signal had and returns: the instruction runs again, and the
+ * kernel delivers the fault under that action, with its flags, mask and
+ * stack, as it would have without the check. That gives up two things on
+ * purpose: the check is unguarded for that signal from then on, and a signal
+ * sent by software that lands here is consumed, since no instruction runs
+ * again. */
+void on_fault(int signal_number, siginfo_t *, void *)
 {
-	siglongjmp(fault_jump, 1);
+	if (pthread_equal(pthread_self(),
+		    checking_thread.load(std::memory_order_relaxed)) != 0)
+		siglongjmp(fault_jump, 1);
+	const auto &displaced = signal_number == SIGBUS ? displaced_bus :
+		signal_number == SIGILL                 ? displaced_ill :
+							  displaced_segv;
+	(void)sigaction(signal_number, &displaced, nullptr);
 }
+
+/* The check's fault handlers, in for the whole check and put back once at its
+ * end, so that what they displaced never changes while one may read it. They
+ * are put back as they were read: no first-party code sets a SIGBUS, SIGSEGV
+ * or SIGILL action while a preparation runs, the guest kernel's own come
+ * after it. */
+class FaultGuard final {
+public:
+	FaultGuard() noexcept
+	{
+		(void)sigaction(SIGBUS, nullptr, &displaced_bus);
+		(void)sigaction(SIGSEGV, nullptr, &displaced_segv);
+		(void)sigaction(SIGILL, nullptr, &displaced_ill);
+		struct sigaction action {};
+		action.sa_sigaction = on_fault;
+		action.sa_flags = SA_SIGINFO | SA_NODEFER;
+		sigemptyset(&action.sa_mask);
+		(void)sigaction(SIGBUS, &action, nullptr);
+		(void)sigaction(SIGSEGV, &action, nullptr);
+		(void)sigaction(SIGILL, &action, nullptr);
+	}
+
+	~FaultGuard()
+	{
+		(void)sigaction(SIGBUS, &displaced_bus, nullptr);
+		(void)sigaction(SIGSEGV, &displaced_segv, nullptr);
+		(void)sigaction(SIGILL, &displaced_ill, nullptr);
+	}
+
+	FaultGuard(const FaultGuard &) = delete;
+	FaultGuard &operator=(const FaultGuard &) = delete;
+};
 
 /* Runs `stub` (a function of no arguments that returns a 32-bit value) and
  * reports whether it returned `expected`, answering a fault in it with false.
- * Callers hold the preparation lock, which is what makes the one jump buffer
- * safe. */
+ * The caller holds the preparation lock, which is what makes the one jump
+ * buffer safe, and a FaultGuard.
+ *
+ * The jump target is set before anything is armed, and the check answers a
+ * fault on this thread only from just before the stub to just after it.
+ *
+ * The jump saves no signal mask. Darwin's siglongjmp restores a saved one with
+ * sigprocmask(), which sets the mask of every thread in the process to the
+ * checker's: a thread of the work queue blocks TERM, INT, USR1 and more, and
+ * after one failed check the whole process ignores SIGTERM. The handler's
+ * SA_NODEFER and empty sa_mask leave the checker's own mask as it was, and the
+ * fault path sets it again for this thread alone, so that stays true if the
+ * handler's flags change. */
 [[nodiscard]] bool runs(void *stub, std::uint32_t expected) noexcept
 {
-	struct sigaction action {};
-	action.sa_sigaction = on_fault;
-	action.sa_flags = SA_SIGINFO | SA_NODEFER;
-	sigemptyset(&action.sa_mask);
-	struct sigaction previous_bus {};
-	struct sigaction previous_segv {};
-	struct sigaction previous_ill {};
-	(void)sigaction(SIGBUS, &action, &previous_bus);
-	(void)sigaction(SIGSEGV, &action, &previous_segv);
-	(void)sigaction(SIGILL, &action, &previous_ill);
+	sigset_t mask;
+	sigemptyset(&mask);
+	const bool have_mask =
+		pthread_sigmask(SIG_SETMASK, nullptr, &mask) == 0;
+#if UML_JIT_MEMORY_REGION_TEST
+	if (const auto probe = test_check_probe.load())
+		probe(testing::CheckPoint::guard_down);
+#endif
 	volatile bool ok = false;
-	if (sigsetjmp(fault_jump, 1) == 0)
-		ok = reinterpret_cast<std::uint32_t (*)()>(stub)() == expected;
-	(void)sigaction(SIGBUS, &previous_bus, nullptr);
-	(void)sigaction(SIGSEGV, &previous_segv, nullptr);
-	(void)sigaction(SIGILL, &previous_ill, nullptr);
+	if (sigsetjmp(fault_jump, 0) == 0) {
+		checking_thread.store(pthread_self(), std::memory_order_relaxed);
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+#if UML_JIT_MEMORY_REGION_TEST
+		if (const auto probe = test_check_probe.load())
+			probe(testing::CheckPoint::guard_up);
+#endif
+		const auto value =
+			reinterpret_cast<std::uint32_t (*)()>(stub)();
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+		checking_thread.store(pthread_t{}, std::memory_order_relaxed);
+		ok = value == expected;
+	} else {
+		std::atomic_signal_fence(std::memory_order_seq_cst);
+		checking_thread.store(pthread_t{}, std::memory_order_relaxed);
+		if (have_mask)
+			(void)pthread_sigmask(SIG_SETMASK, &mask, nullptr);
+	}
 	return ok;
 }
 
@@ -563,9 +647,9 @@ public:
 	[[nodiscard]] RegionStatus prepare(std::size_t wanted) noexcept
 	{
 		std::lock_guard lock{prepare_mutex_};
-		const auto granules = granules_for(wanted);
-		if (wanted == 0 || granules * region_granule > region_limit)
+		if (wanted == 0 || wanted > maximum_executable_region_bytes)
 			return RegionStatus::failed;
+		const auto granules = granules_for(wanted);
 		if (ready())
 			return granules <= granules_ ? RegionStatus::ready
 						      : RegionStatus::smaller;
@@ -590,8 +674,8 @@ public:
 			give_back(executable, writable, size);
 			return RegionStatus::no_debugger;
 		}
-		/* From a request the debugger is involved: whatever happens, this
-		 * process does not try again. */
+		/* A debugger is involved. Only a confirmed departure that leaves
+		 * the region unusable lets this process try again. */
 		spent_ = true;
 		if (prepared != Reply::answered) {
 			/* A debugger that answers late still writes into the
@@ -608,8 +692,8 @@ public:
 			note("the debugger did not detach");
 			return RegionStatus::failed;
 		}
-		if (mlock(writable, size) != 0) {
-			note("the region could not be wired", true);
+		const bool debugger_gone = detached == Reply::no_debugger;
+		if (!debugger_gone && !wire(writable, size)) {
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
@@ -618,9 +702,23 @@ public:
 			give_back(executable, writable, size);
 			return RegionStatus::failed;
 		}
-		if (!check(executable, writable, size)) {
-			note("the prepared pages did not run code");
+		/* A lost debugger may have advanced the breakpoint before
+		 * writing the pages. Check before faulting in the entire region,
+		 * and again once it is wired so the pages cannot be reclaimed. */
+		bool runnable = check(executable, writable, size);
+		if (debugger_gone && runnable)
+			runnable = wire(writable, size) && check(executable, writable, size);
+#if UML_JIT_MEASUREMENT
+		if (runnable)
+			runnable = check_every_page(executable, writable, size);
+#endif
+		if (!runnable) {
 			give_back(executable, writable, size);
+			/* Nothing can still write into a departed debugger's region. */
+			if (debugger_gone) {
+				spent_ = false;
+				return RegionStatus::no_debugger;
+			}
 			return RegionStatus::failed;
 		}
 		/* No thread holds an address of the alias before the region is ready,
@@ -672,6 +770,18 @@ public:
 		os_unfair_lock_unlock(&lock_);
 		return first == Set::none ? nullptr : base_ + first * region_granule;
 	}
+
+#if UML_JIT_MEMORY_REGION_TEST
+	[[nodiscard]] std::size_t used_bytes() noexcept
+	{
+		if (!ready())
+			return 0;
+		os_unfair_lock_lock(&lock_);
+		const auto used = used_.used(granules_);
+		os_unfair_lock_unlock(&lock_);
+		return used * region_granule;
+	}
+#endif
 
 	/* Whether mapping came from the region; if so its granules return to it.
 	 * The pages stay mapped, blessed and wired for the life of the process. */
@@ -740,7 +850,7 @@ public:
 	}
 
 private:
-	using Set = GranuleSet<region_limit / region_granule>;
+	using Set = GranuleSet<maximum_executable_region_bytes / region_granule>;
 
 	[[nodiscard]] static constexpr std::size_t granules_for(
 		std::size_t size) noexcept
@@ -804,28 +914,75 @@ private:
 		}
 		executable = reinterpret_cast<std::byte *>(address);
 		writable = reinterpret_cast<std::byte *>(alias_address);
+#if UML_JIT_MEMORY_REGION_TEST
+		if (const auto mapped = test_region_mapped.load())
+			mapped(executable, writable, size);
+#endif
 		return true;
 	}
 
-	/* Writes `mov w0, #value; ret` through the alias at the first and the last
-	 * granule and runs both through the executable mapping. */
+	[[nodiscard]] static bool wire(std::byte *writable, std::size_t size) noexcept
+	{
+		if (mlock(writable, size) == 0)
+			return true;
+		note("the region could not be wired", true);
+		return false;
+	}
+
+	/* Writes `mov w0, #value; ret` through the alias at `offset` and runs it
+	 * through the executable mapping. The caller holds a FaultGuard. */
+	[[nodiscard]] static bool stub_runs(std::byte *executable,
+		std::byte *writable, std::size_t offset,
+		std::uint32_t value) noexcept
+	{
+		auto *words = reinterpret_cast<std::uint32_t *>(writable + offset);
+		words[0] = 0x52800000U | (value << 5U);
+		words[1] = 0xd65f03c0U;
+		sys_icache_invalidate(executable + offset, 8);
+		return runs(executable + offset, value);
+	}
+
+	/* Runs a stub in the first and the last granule. */
 	[[nodiscard]] static bool check(std::byte *executable,
 		std::byte *writable, std::size_t size) noexcept
 	{
+		const FaultGuard guard;
 		const std::array<std::size_t, 2> offsets{0, size - region_granule};
 		std::uint32_t value = 0x5a5a;
 		for (const auto offset : offsets) {
-			auto *words = reinterpret_cast<std::uint32_t *>(
-				writable + offset);
-			words[0] = 0x52800000U | (value << 5U);
-			words[1] = 0xd65f03c0U;
-			sys_icache_invalidate(executable + offset, 8);
-			if (!runs(executable + offset, value))
+			if (!stub_runs(executable, writable, offset, value)) {
+				note("the prepared pages did not run code");
 				return false;
+			}
 			++value;
 		}
 		return true;
 	}
+
+#if UML_JIT_MEASUREMENT
+	/* A stub in every granule, so a debugger's write that skipped a page
+	 * fails the preparation here and not a guest later. The lines carry the
+	 * measurement build's tag, which the packaging checks refuse in a
+	 * product (scripts/check-no-aot-diagnostics.py). */
+	[[nodiscard]] static bool check_every_page(std::byte *executable,
+		std::byte *writable, std::size_t size) noexcept
+	{
+		const FaultGuard guard;
+		const auto pages = size / region_granule;
+		for (std::size_t page = 0; page < pages; ++page) {
+			if (!stub_runs(executable, writable, page * region_granule,
+				    static_cast<std::uint32_t>(page & 0xffffU))) {
+				std::fprintf(stderr,
+					"JITMEAS region page %zu of %zu did not run code\n",
+					page, pages);
+				return false;
+			}
+		}
+		std::fprintf(stderr,
+			"JITMEAS region ran code in every one of %zu pages\n", pages);
+		return true;
+	}
+#endif
 
 	static constexpr const char *kept_note =
 		"the kernel keeps the writable mapping's page-table entries, so the "
@@ -953,6 +1110,16 @@ void set_blessing(void (*bless)(void *, std::size_t) noexcept) noexcept
 	test_blessing.store(bless);
 }
 
+void set_region_mapped(void (*mapped)(void *, void *, std::size_t) noexcept) noexcept
+{
+	test_region_mapped.store(mapped);
+}
+
+void set_check_probe(void (*probe)(CheckPoint) noexcept) noexcept
+{
+	test_check_probe.store(probe);
+}
+
 void refuse_retirement(bool refuse) noexcept
 {
 	test_refuses_retirement.store(refuse);
@@ -966,6 +1133,11 @@ void unwire_on_retirement(bool unwire) noexcept
 unsigned retirement_attempts() noexcept
 {
 	return test_retirement_attempts.load();
+}
+
+std::size_t used_region_bytes() noexcept
+{
+	return region.used_bytes();
 }
 
 int request(std::uint64_t command) noexcept
@@ -987,7 +1159,6 @@ bool available() noexcept
 	return region.ready();
 #else
 	static const bool supported = [] {
-#if defined(__APPLE__) && defined(__aarch64__) && defined(MAP_JIT)
 		/* A successful MAP_JIT mapping is necessary but not sufficient:
 		 * without a W^X toggle the first store into it faults. Requiring
 		 * the publication route keeps this from promising an engine that
@@ -1003,9 +1174,6 @@ bool available() noexcept
 		(void)munmap(mapping, 16U * 1024U);
 		window.claim();
 		return true;
-#else
-		return false;
-#endif
 	}();
 	return supported;
 #endif

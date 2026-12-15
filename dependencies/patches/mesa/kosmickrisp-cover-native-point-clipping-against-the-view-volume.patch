@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 6 Sep 2026 03:21:00 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: cover native point clipping against the view
  volume
 
@@ -13,6 +13,9 @@ reported VK_POINT_CLIPPING_BEHAVIOR_USER_CLIP_PLANES_ONLY and the
 rasterized result with a test that draws the eight large points of
 dEQP-VK.clipping.clip_volume.clipped.large_points through the hardware
 vertex stage and through a point-emitting geometry stage.
+
+Register the native point clipping regression without the skipped raster
+and statistics registrations.
 ---
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../tests/point_clip_shaders/generate.sh      |   7 +
@@ -34,13 +37,13 @@ vertex stage and through a point-emitting geometry stage.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_point_clip_volume.cpp
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 17ec38a8ef02cb07196c9af717675b75e425637d..ed974a512a1eb9c26984dbabd30099063effd321 100644
+index a2de1a9f70d6f71759e499ee689763ebb3c0d434..2064efd8e26de9c7890d9bb5b3786da5cdda5a64 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -330,6 +330,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -216,6 +216,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_point_clip_volume',
 +      executable(
@@ -56,7 +59,7 @@ index 17ec38a8ef02cb07196c9af717675b75e425637d..ed974a512a1eb9c26984dbabd3009906
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_blend_pipeline_key',
+       'kosmickrisp_transform_feedback_builtins',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/point_clip_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/point_clip_shaders/generate.sh
 new file mode 100755

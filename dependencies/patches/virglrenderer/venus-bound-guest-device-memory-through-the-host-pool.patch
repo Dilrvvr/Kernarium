@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:07:46 +0900
+Subject: [PATCH] venus: bound guest device memory through the host pool
+
+Limit the device-memory share the guest sees and install the
+host's budget in the Vulkan driver that creates the heaps.
+The driver charges Vulkan and host GL heaps at allocation. The
+renderer reserves only the shared pages it creates itself for
+host-visible memory. Imports of existing resources add no
+reservation.
+---
+ src/venus/vkr_device_memory.c   | 41 ++++++++++++--
+ src/venus/vkr_physical_device.c | 37 +++++++++++--
+ src/venus/vkr_physical_device.h |  2 +
+ src/venus/vkr_renderer.c        | 94 +++++++++++++++++++++++++++++++++
+ src/venus/vkr_renderer.h        | 30 +++++++++++
+ src/virglrenderer.c             | 23 ++++++++
+ src/virglrenderer.h             | 37 +++++++++++++
+ 7 files changed, 256 insertions(+), 8 deletions(-)
+
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 8929547f4a7e319055ca87edd3b075b9298915eb..4984eda840af282140cc26e86a49a63cf1690322 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -239,10 +239,10 @@ vkr_gbm_get_fd_info_from_allocation_info(UNUSED struct vkr_physical_device *phys
+ #endif /* ENABLE_GBM_ALLOCATION */
+ 
+ static void
+-vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+-                              struct vn_command_vkAllocateMemory *args)
++vkr_device_memory_allocate(struct vn_dispatch_context *dispatch,
++                           struct vn_command_vkAllocateMemory *args,
++                           VkDeviceSize *reserved)
+ {
+-   TRACE_FUNC();
+    struct vkr_context *ctx = dispatch->data;
+    struct vkr_device *dev = vkr_device_from_handle(args->device);
+    struct vkr_physical_device *physical_dev = dev->physical_device;
+@@ -418,6 +418,17 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+          export_info = NULL;
+       }
+ 
++      /* The driver sees these pages as memory to import, which it does not
++       * charge, so the renderer charges them before it makes them: the pool
++       * counts them once the driver has made a Metal buffer over them.
++       */
++      const VkDeviceSize charge = align(alloc_info->allocationSize, getpagesize());
++      if (!vkr_renderer_device_memory_reserve(charge)) {
++         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         return;
++      }
++      *reserved = charge;
++
+       host_shm = virgl_host_shm_alloc(
+          alloc_info->allocationSize,
+          physical_dev->min_imported_host_pointer_alignment);
+@@ -561,6 +572,30 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    mem->memory_type_index = host_mem_type_index;
+ }
+ 
++/* A new allocation has to fit the device memory the host granted the guest.
++ * The driver charges every heap it makes to the host's pool, so the guest's
++ * allocations and the driver's own never pass the limit together, and a heap
++ * it cannot charge fails here with VK_ERROR_OUT_OF_DEVICE_MEMORY. What the
++ * driver cannot charge is host-visible memory the renderer shares with the
++ * guest: the pages are made first and the driver imports them, so the
++ * renderer reserves their size, and releases the reservation once the driver
++ * has made its buffer over them, when the pool's usage counts them, or has
++ * failed. An import of an existing resource names memory that exists already
++ * and is not charged.
++ */
++static void
++vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
++                              struct vn_command_vkAllocateMemory *args)
++{
++   TRACE_FUNC();
++   VkDeviceSize reserved = 0;
++
++   vkr_device_memory_allocate(dispatch, args, &reserved);
++
++   if (reserved)
++      vkr_renderer_device_memory_release(reserved);
++}
++
+ static void
+ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
+                           struct vn_command_vkFreeMemory *args)
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index f449011fc7037b8dcc12394128f7b5b8ddf5f19a..6e955e3075f42379d30538ed712cd7b3d1934fcc 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -256,6 +256,20 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+       }
+    }
+ 
++   /* The host grants the guest's GPU a share of memory rather than the whole
++    * device. A guest sizes its allocations from the heaps it is shown, so no
++    * heap may promise more than that share.
++    */
++   const uint64_t device_memory_limit = vkr_renderer_get_device_memory_limit();
++   if (device_memory_limit) {
++      VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
++      for (uint32_t i = 0; i < props->memoryHeapCount; i++) {
++         if (props->memoryHeaps[i].size > device_memory_limit)
++            props->memoryHeaps[i].size = device_memory_limit;
++      }
++      physical_dev->bounded_device_memory = true;
++   }
++
+    /* XXX When a VkMemoryType has VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, we
+     * assume any VkDeviceMemory with the memory type can be made external and
+     * be exportable.  That is incorrect but is what we have to live with with
+@@ -847,13 +861,16 @@ vkr_dispatch_vkGetPhysicalDeviceQueueFamilyProperties2(
+ 
+ /* A budget the host reported is indexed by its own heaps. Where the guest sees
+  * an extra heap that names the blob aperture, that heap's budget and usage are
+- * the host heap's, bounded by the aperture the guest was promised.
++ * the host heap's, bounded by the aperture the guest was promised. Where the
++ * host bounds the guest's device memory, a heap's budget is also no more than
++ * its usage plus what the bound has left.
+  */
+ static void
+ vkr_physical_device_map_memory_budget(
+    const struct vkr_physical_device *physical_dev, void *pnext)
+ {
+-   if (!physical_dev->bounded_host_visible_heap)
++   if (!physical_dev->bounded_host_visible_heap &&
++       !physical_dev->bounded_device_memory)
+       return;
+ 
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT *budget = vkr_find_struct(
+@@ -868,12 +885,22 @@ vkr_physical_device_map_memory_budget(
+    memcpy(heap_budget, budget->heapBudget, sizeof(heap_budget));
+    memcpy(heap_usage, budget->heapUsage, sizeof(heap_usage));
+ 
++   VkDeviceSize remaining = UINT64_MAX;
++   if (physical_dev->bounded_device_memory) {
++      const uint64_t limit = vkr_renderer_get_device_memory_limit();
++      const uint64_t usage = vkr_renderer_get_device_memory_usage();
++      remaining = usage < limit ? limit - usage : 0;
++   }
++
+    for (uint32_t i = 0; i < props->memoryHeapCount; i++) {
+       const uint32_t host_index = physical_dev->memory_heap_guest_to_host[i];
+       const VkDeviceSize size = props->memoryHeaps[i].size;
+-      budget->heapBudget[i] =
+-         MIN2(heap_budget[host_index], size);
+-      budget->heapUsage[i] = MIN2(heap_usage[host_index], size);
++      const VkDeviceSize usage = MIN2(heap_usage[host_index], size);
++      VkDeviceSize heap_budget_left = MIN2(heap_budget[host_index], size);
++      if (remaining != UINT64_MAX && usage + remaining < heap_budget_left)
++         heap_budget_left = usage + remaining;
++      budget->heapBudget[i] = heap_budget_left;
++      budget->heapUsage[i] = usage;
+    }
+    for (uint32_t i = props->memoryHeapCount; i < VK_MAX_MEMORY_HEAPS; i++) {
+       budget->heapBudget[i] = 0;
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index 0b101fb6fae1859e44108b9c8f3ccadfdd549160..a9c919d094a8c7f14b218a78222816dec10123ec 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -41,6 +41,8 @@ struct vkr_physical_device {
+    bool separate_external_host_memory;
+    /* set when the host-visible type was given its own aperture-sized heap */
+    bool bounded_host_visible_heap;
++   /* set when the host bounds the device memory the guest may allocate */
++   bool bounded_device_memory;
+    VkPhysicalDeviceIDProperties id_properties;
+    bool is_dma_buf_fd_export_supported;
+    bool is_opaque_fd_export_supported;
+diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+index 47ef6c053c8c70e1e1a04ed2f1e246e6ad48f48f..1b39488843090e9ea3be81d131390fe6003ae559 100644
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -11,6 +11,8 @@
+ 
+ #include "vkr_context.h"
+ 
++#include <kosmickrisp/kk_device_memory_pool.h>
++
+ struct vkr_renderer_state {
+    const struct vkr_renderer_callbacks *cbs;
+ 
+@@ -21,6 +23,11 @@ struct vkr_renderer_state {
+     * guest at once, or zero when it has no such bound
+     */
+    uint64_t host_visible_aperture_size;
++
++   /* the pool the host charges the guest's device memory to, whose limit is
++    * zero when it sets no bound
++    */
++   struct vkr_renderer_device_memory_pool device_memory_pool;
+ };
+ 
+ struct vkr_renderer_state vkr_state;
+@@ -40,6 +47,93 @@ vkr_renderer_get_host_visible_aperture_size(void)
+    return vkr_state.host_visible_aperture_size;
+ }
+ 
++static VkBool32 VKAPI_PTR
++vkr_device_memory_pool_reserve(UNUSED void *data, VkDeviceSize size)
++{
++   return vkr_renderer_device_memory_reserve(size);
++}
++
++static void VKAPI_PTR
++vkr_device_memory_pool_release(UNUSED void *data, VkDeviceSize size)
++{
++   vkr_renderer_device_memory_release(size);
++}
++
++static VkDeviceSize VKAPI_PTR
++vkr_device_memory_pool_headroom(UNUSED void *data)
++{
++   return vkr_renderer_get_device_memory_headroom();
++}
++
++/* Set before vkr_renderer_init, like the aperture: the share of memory the
++ * host grants the guest's GPU is a property of the host.
++ *
++ * The driver charges what it allocates to the same pool, for every device the
++ * process creates, the renderer's and those of the host's OpenGL driver
++ * alike, through the pool KosmicKrisp holds for the process. The driver's
++ * pool is cleared before the renderer's is changed: clearing it returns once
++ * no callback is running, so the callbacks never read a pool being rewritten.
++ */
++void
++vkr_renderer_set_device_memory_pool(
++   const struct vkr_renderer_device_memory_pool *pool)
++{
++   kk_set_device_memory_pool(NULL);
++
++   if (pool && pool->limit && pool->usage && pool->reserve && pool->release) {
++      vkr_state.device_memory_pool = *pool;
++      const VkDeviceMemoryPoolCreateInfoKK driver_pool = {
++         .sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_POOL_CREATE_INFO_KK,
++         .pfnReserve = vkr_device_memory_pool_reserve,
++         .pfnRelease = vkr_device_memory_pool_release,
++         .pfnHeadroom = vkr_device_memory_pool_headroom,
++      };
++      kk_set_device_memory_pool(&driver_pool);
++   } else {
++      memset(&vkr_state.device_memory_pool, 0,
++             sizeof(vkr_state.device_memory_pool));
++   }
++}
++
++uint64_t
++vkr_renderer_get_device_memory_limit(void)
++{
++   return vkr_state.device_memory_pool.limit;
++}
++
++uint64_t
++vkr_renderer_get_device_memory_usage(void)
++{
++   const struct vkr_renderer_device_memory_pool *pool =
++      &vkr_state.device_memory_pool;
++   return pool->limit ? pool->usage(pool->data) : 0;
++}
++
++uint64_t
++vkr_renderer_get_device_memory_headroom(void)
++{
++   const uint64_t limit = vkr_state.device_memory_pool.limit;
++   const uint64_t usage = vkr_renderer_get_device_memory_usage();
++   return usage < limit ? limit - usage : 0;
++}
++
++bool
++vkr_renderer_device_memory_reserve(uint64_t size)
++{
++   const struct vkr_renderer_device_memory_pool *pool =
++      &vkr_state.device_memory_pool;
++   return !pool->limit || pool->reserve(pool->data, size);
++}
++
++void
++vkr_renderer_device_memory_release(uint64_t size)
++{
++   const struct vkr_renderer_device_memory_pool *pool =
++      &vkr_state.device_memory_pool;
++   if (pool->limit)
++      pool->release(pool->data, size);
++}
++
+ size_t
+ vkr_get_capset(void *capset, uint32_t flags)
+ {
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index 71fa65494fef44c0d66e1f5d9116e6e4806de9ee..807757c3e7c81cb307a8bd0a3c030259ce4ec253 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -21,6 +21,17 @@ typedef void (*vkr_renderer_retire_fence_callback_type)(uint32_t ctx_id,
+                                                         uint32_t ring_idx,
+                                                         uint64_t fence_id);
+ 
++/* The host's pool of device memory for the guest; see
++ * virgl_renderer_set_device_memory_pool.
++ */
++struct vkr_renderer_device_memory_pool {
++   uint64_t limit;
++   void *data;
++   uint64_t (*usage)(void *data);
++   bool (*reserve)(void *data, uint64_t size);
++   void (*release)(void *data, uint64_t size);
++};
++
+ struct vkr_renderer_callbacks {
+    virgl_log_callback_type debug_logger;
+    vkr_renderer_retire_fence_callback_type retire_fence;
+@@ -35,6 +46,25 @@ vkr_renderer_set_host_visible_aperture_size(uint64_t size);
+ uint64_t
+ vkr_renderer_get_host_visible_aperture_size(void);
+ 
++void
++vkr_renderer_set_device_memory_pool(
++   const struct vkr_renderer_device_memory_pool *pool);
++
++uint64_t
++vkr_renderer_get_device_memory_limit(void);
++
++uint64_t
++vkr_renderer_get_device_memory_usage(void);
++
++uint64_t
++vkr_renderer_get_device_memory_headroom(void);
++
++bool
++vkr_renderer_device_memory_reserve(uint64_t size);
++
++void
++vkr_renderer_device_memory_release(uint64_t size);
++
+ bool
+ vkr_renderer_init(uint32_t flags, const struct vkr_renderer_callbacks *cbs);
+ 
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index ca3112d47446e92822fe248dac57e3741aac4a42..f6b570dbcccfaba5bc963e4b43c94aeaedae6e43 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1672,6 +1672,29 @@ virgl_renderer_set_host_visible_aperture_size(uint64_t size)
+ #endif
+ }
+ 
++void
++virgl_renderer_set_device_memory_pool(
++   const struct virgl_renderer_device_memory_pool *pool)
++{
++   TRACE_FUNC();
++#ifdef ENABLE_VENUS
++   if (!pool || !pool->limit) {
++      vkr_renderer_set_device_memory_pool(NULL);
++      return;
++   }
++   const struct vkr_renderer_device_memory_pool vkr_pool = {
++      .limit = pool->limit,
++      .data = pool->data,
++      .usage = pool->usage,
++      .reserve = pool->reserve,
++      .release = pool->release,
++   };
++   vkr_renderer_set_device_memory_pool(&vkr_pool);
++#else
++   (void)pool;
++#endif
++}
++
+ int
+ virgl_renderer_export_fence(uint64_t client_fence_id, int *fd)
+ {
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index 1b14cb00936cade3c1541248722de5c0a0356424..6efe02e378a2e0ed257cb13895279032c76f750c 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -580,6 +580,43 @@ virgl_renderer_release_handle_for_scanout(enum virgl_renderer_native_handle_type
+ VIRGL_EXPORT void
+ virgl_renderer_set_host_visible_aperture_size(uint64_t size);
+ 
++/*
++ * The host's account of the device memory a Venus guest may allocate: a limit
++ * in bytes and the callbacks of the pool every consumer of that memory
++ * charges. `usage` reports how many bytes are allocated or reserved now,
++ * across every consumer. `reserve` charges `size` bytes to the pool before
++ * they are allocated, or returns false and charges nothing when the pool
++ * cannot hold them, and `release` returns a reservation once its allocation
++ * exists, when `usage` counts it, or has failed. Consumers that reserve before
++ * they allocate never together take the host past the limit. The callbacks
++ * may be called from any thread, and must not call back into the renderer.
++ */
++struct virgl_renderer_device_memory_pool {
++   uint64_t limit;
++   void *data;
++   uint64_t (*usage)(void *data);
++   bool (*reserve)(void *data, uint64_t size);
++   void (*release)(void *data, uint64_t size);
++};
++
++/*
++ * Bound the device memory a Venus guest may allocate by `pool`, or pass NULL
++ * or a zero limit for no bound. Every memory heap the guest is shown is at
++ * most the limit, memory budgets leave the guest only what the pool has left,
++ * and a new allocation the pool cannot reserve fails with
++ * VK_ERROR_OUT_OF_DEVICE_MEMORY. An import names memory that already exists
++ * and is not charged. The host's Vulkan driver charges the heaps of every
++ * device it creates in the process to the same pool, the devices the renderer
++ * creates for a guest and the one the host's OpenGL driver renders on alike,
++ * so a refused heap fails an allocation of either path. The structure is
++ * copied, and `data` must outlive the renderer: a call with NULL, or with a
++ * pool of zero limit, returns once no callback is running. Call this before
++ * `virgl_renderer_init`.
++ */
++VIRGL_EXPORT void
++virgl_renderer_set_device_memory_pool(
++   const struct virgl_renderer_device_memory_pool *pool);
++
+ /* vtest semi-private APIs: */
+ VIRGL_EXPORT int virgl_renderer_attach_fence(int ctx_id, int fence_fd);
+ VIRGL_EXPORT int virgl_renderer_get_fence_fd(uint64_t fence_id);

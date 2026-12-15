@@ -1,50 +1,49 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 20:35:40 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: match initial render pass attachment samples
 
-Collect attachment sample counts before setting the Metal 4 render-pass default. Color-only multisample passes otherwise start with a raster sample count of one, leaving their source draw and subsequent resolves invalid.
+Collect attachment sample counts before setting the Metal 4 render-pass
+default. Color-only multisample passes otherwise start with a raster
+sample count of one, leaving their source draw and subsequent resolves
+invalid.
 
-Add a native GPU regression for single-sample controls, default and maintenance10 command resolves, and dynamic attachment resolves. Cover linear UNORM and sRGB with default, enabled and skipped transfer functions.
+Add a native GPU regression for single-sample controls, default and
+maintenance10 command resolves, and dynamic attachment resolves. Cover
+linear UNORM and sRGB with default, enabled and skipped transfer
+functions.
+
+Set the default sample count after initial color and depth/stencil
+attachment setup. Revisit masked restarts with topic 49.
 ---
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |   6 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |   3 +
  src/kosmickrisp/vulkan/meson.build            |  20 +
  .../vulkan/tests/test_maintenance10_resolve.c | 484 ++++++++++++++++++
- 3 files changed, 508 insertions(+), 2 deletions(-)
+ 3 files changed, 507 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_maintenance10_resolve.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fc056d21b795f73c3e35d26c5ce701878999effa..573e0b48ab0c17b4120def101a03ecbc0de18291 100644
+index 58d6703f706fa5c3c2ebba0d43a1cd06cef30565..3f0831efce332fe0d905d48c1c645d4f3f3b5d57 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -392,8 +392,6 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
-       pass_descriptor, framebuffer_extent.width);
-    mtl_render_pass_descriptor_set_render_target_height(
-       pass_descriptor, framebuffer_extent.height);
--   mtl_render_pass_descriptor_set_default_raster_sample_count(
--      pass_descriptor, 1u);
+@@ -433,6 +433,9 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+                render->stencil_att.resolve_mode));
+    }
  
-    /* Check if we are rendering to the whole framebuffer. Required to understand
-     * if we need to load to avoid clearing all attachment when loading.
-@@ -433,6 +431,10 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
-    kk_set_depth_stencil_attachments(
-       pass_descriptor, render, render->bound_attachments,
-       force_attachment_load);
-+   /* Metal 4 also uses this count for color-only passes. Set it after
-+    * collecting attachment samples, before starting the initial encoder. */
 +   mtl_render_pass_descriptor_set_default_raster_sample_count(
 +      pass_descriptor, MAX2(render->samples, 1u));
- 
-    /* Render targets are always arrays */
-    mtl_render_pass_descriptor_set_render_target_array_length(
++
+    /* Set global visibility buffer */
+    mtl_render_pass_descriptor_set_visibility_buffer(
+       pass_descriptor, dev->occlusion_queries.bo->map);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 087a94a0f25b16ee54b9d455dc8f4b0e820d01eb..5dc713322c33ed9f694eec2d1870c8933866df72 100644
+index 2efc27de1b6571f07b989823610421b0753ea13d..f7bdded8a2acedaaaef1fb4fd9a23c2504de7bef 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -348,6 +348,26 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -216,6 +216,26 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_maintenance10_resolve',
 +      executable(
@@ -66,7 +65,7 @@ index 087a94a0f25b16ee54b9d455dc8f4b0e820d01eb..5dc713322c33ed9f694eec2d1870c893
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_pipeline_statistics_gpu',
+       'kosmickrisp_geometry_setup_gpu',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_maintenance10_resolve.c b/src/kosmickrisp/vulkan/tests/test_maintenance10_resolve.c
 new file mode 100644

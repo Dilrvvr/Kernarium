@@ -110,10 +110,7 @@ def create_device(device):
         fcntl.ioctl(
             fd,
             UI_ABS_SETUP,
-            struct.pack(
-                "HxxiiiiII", axis["code"], 0, axis["minimum"], axis["maximum"],
-                0, 0, 0
-            ),
+            struct.pack("HxxiiiiII", axis["code"], 0, axis["minimum"], axis["maximum"], 0, 0, 0),
         )
     name = b"Kernarium Touchscreen Probe"
     fcntl.ioctl(
@@ -162,8 +159,15 @@ class LibInput:
 
     Interface._fields_ = [("open_restricted", OPEN), ("close_restricted", CLOSE)]
 
-    TYPES = {1: "ADDED", 2: "REMOVED", 500: "DOWN", 501: "UP", 502: "MOTION",
-             503: "CANCEL", 504: "FRAME"}
+    TYPES = {
+        1: "ADDED",
+        2: "REMOVED",
+        500: "DOWN",
+        501: "UP",
+        502: "MOTION",
+        503: "CANCEL",
+        504: "FRAME",
+    }
 
     def __init__(self, path):
         self.lib = ctypes.CDLL("libinput.so.10")
@@ -268,22 +272,32 @@ def main():
     ensure_mounts()
     print(f"kernel {os.uname().release}", flush=True)
     try:
-        version = subprocess.run(["dpkg-query", "-W", "-f=${Version}", "libinput10"],
-                                 capture_output=True, text=True, timeout=30)
+        version = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Version}", "libinput10"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
         print(f"libinput10 {version.stdout or version.stderr.strip()}", flush=True)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f"libinput10 version unknown: {error}", flush=True)
 
     tool = [axis for axis in model["absolute"] if axis["code"] == ABS_MT_TOOL_TYPE]
-    check(len(tool) == 1 and (tool[0]["minimum"], tool[0]["maximum"]) == (0, MT_TOOL_PALM),
-          "the touchscreen advertises ABS_MT_TOOL_TYPE from finger through palm")
+    check(
+        len(tool) == 1 and (tool[0]["minimum"], tool[0]["maximum"]) == (0, MT_TOOL_PALM),
+        "the touchscreen advertises ABS_MT_TOOL_TYPE from finger through palm",
+    )
 
     uinput, device_path = create_device(model)
     evdev = os.open(device_path, os.O_RDONLY | os.O_NONBLOCK)
     libinput = LibInput(device_path)
     check(libinput.device is not None, f"libinput opened {device_path}")
-    check(libinput.lib.libinput_device_has_capability(libinput.device, 2) == 1
-          if libinput.device else False, "libinput sees a touch device")
+    check(
+        libinput.lib.libinput_device_has_capability(libinput.device, 2) == 1
+        if libinput.device
+        else False,
+        "libinput sees a touch device",
+    )
     observe(f"setup {libinput.events()}")
 
     def play(name):
@@ -304,53 +318,77 @@ def main():
 
     # One finger: down, move, cancel.
     reports, frames, events = play("cancel-one-finger")
-    check(len(frames) == len(reports) == 4,
-          "cancel-one-finger: the kernel passes the four reports as sent")
+    check(
+        len(frames) == len(reports) == 4,
+        "cancel-one-finger: the kernel passes the four reports as sent",
+    )
     if len(frames) == 4:
-        check(index_of(frames[0], "TOOL") is None,
-              "cancel-one-finger: the kernel drops a FINGER the slot already has")
-        check(("TOOL", MT_TOOL_PALM) in frames[2] and index_of(frames[2], "TRKID") is None,
-              "cancel-one-finger: the palm report keeps the tracking ID")
+        check(
+            index_of(frames[0], "TOOL") is None,
+            "cancel-one-finger: the kernel drops a FINGER the slot already has",
+        )
+        check(
+            ("TOOL", MT_TOOL_PALM) in frames[2] and index_of(frames[2], "TRKID") is None,
+            "cancel-one-finger: the palm report keeps the tracking ID",
+        )
         # BTN_TOUCH is 1 already, so the kernel reports no change; what matters
         # is that it does not drop until the lift.
-        check(("BTN_TOUCH", 0) not in frames[2],
-              "cancel-one-finger: the palm report keeps BTN_TOUCH down")
-        check(("TRKID", -1) in frames[3] and ("BTN_TOUCH", 0) in frames[3]
-              and index_of(frames[3], "TOOL") is None,
-              "cancel-one-finger: the next report ends the contact")
-    check(events == [("DOWN", 0), ("MOTION", 0), ("CANCEL", 0)],
-          f"cancel-one-finger: DOWN, MOTION, CANCEL and no UP ({events})")
+        check(
+            ("BTN_TOUCH", 0) not in frames[2],
+            "cancel-one-finger: the palm report keeps BTN_TOUCH down",
+        )
+        check(
+            ("TRKID", -1) in frames[3]
+            and ("BTN_TOUCH", 0) in frames[3]
+            and index_of(frames[3], "TOOL") is None,
+            "cancel-one-finger: the next report ends the contact",
+        )
+    check(
+        events == [("DOWN", 0), ("MOTION", 0), ("CANCEL", 0)],
+        f"cancel-one-finger: DOWN, MOTION, CANCEL and no UP ({events})",
+    )
 
     # The slot that held a palm takes a finger again: FINGER, then the tracking ID.
     _, frames, events = play("touch-after-cancel")
     first = frames[0] if frames else []
     tool_at, tracking_at = index_of(first, "TOOL"), index_of(first, "TRKID")
-    check(len(frames) == 2 and ("TOOL", MT_TOOL_FINGER) in first
-          and tool_at is not None and tracking_at is not None
-          and tool_at < tracking_at,
-          "touch-after-cancel: the kernel passes the FINGER, before the tracking ID")
-    check(events == [("DOWN", 0), ("UP", 0)],
-          f"touch-after-cancel: a FINGER-first contact after a palm is a normal touch ({events})")
+    check(
+        len(frames) == 2
+        and ("TOOL", MT_TOOL_FINGER) in first
+        and tool_at is not None
+        and tracking_at is not None
+        and tool_at < tracking_at,
+        "touch-after-cancel: the kernel passes the FINGER, before the tracking ID",
+    )
+    check(
+        events == [("DOWN", 0), ("UP", 0)],
+        f"touch-after-cancel: a FINGER-first contact after a palm is a normal touch ({events})",
+    )
 
     # Two fingers, the first cancelled while the second moves on.
     _, _, events = play("cancel-one-of-two")
-    check(events == [("DOWN", 0), ("DOWN", 1), ("CANCEL", 0), ("MOTION", 1), ("UP", 1)],
-          f"cancel-one-of-two: only the cancelled finger is cancelled ({events})")
+    check(
+        events == [("DOWN", 0), ("DOWN", 1), ("CANCEL", 0), ("MOTION", 1), ("UP", 1)],
+        f"cancel-one-of-two: only the cancelled finger is cancelled ({events})",
+    )
 
     # The second finger cancelled, the first lifting normally after it.
     _, _, events = play("cancel-the-second-of-two")
-    check(events == [("DOWN", 0), ("DOWN", 1), ("CANCEL", 1), ("UP", 0)],
-          f"cancel-the-second-of-two: the first finger still lifts ({events})")
+    check(
+        events == [("DOWN", 0), ("DOWN", 1), ("CANCEL", 1), ("UP", 0)],
+        f"cancel-the-second-of-two: the first finger still lifts ({events})",
+    )
 
     # The cancelled slot is a finger again, and a tap in it is a tap.
     _, _, events = play("tap-in-the-cancelled-slot")
-    check(events == [("DOWN", 1), ("UP", 1)],
-          f"tap-in-the-cancelled-slot: DOWN, UP ({events})")
+    check(events == [("DOWN", 1), ("UP", 1)], f"tap-in-the-cancelled-slot: DOWN, UP ({events})")
 
     # A cancel of a slot with no contact reaches the guest as nothing at all.
     reports, frames, events = play("cancel-nothing")
-    check(reports == [] and frames == [] and events == [],
-          "cancel-nothing: nothing is sent and nothing is seen")
+    check(
+        reports == [] and frames == [] and events == [],
+        "cancel-nothing: nothing is sent and nothing is seen",
+    )
 
     fcntl.ioctl(uinput, UI_DEV_DESTROY)
     return failures

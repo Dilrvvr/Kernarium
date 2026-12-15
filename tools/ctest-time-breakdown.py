@@ -17,6 +17,7 @@ reported under `(unregistered)` so they stay visible in the totals.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -72,7 +73,7 @@ def owner_group(owner: str | None, root: str) -> str:
     if owner == root:
         return "(top-level)"
     prefix = root + "/"
-    rest = owner[len(prefix):] if owner.startswith(prefix) else owner
+    rest = owner[len(prefix) :] if owner.startswith(prefix) else owner
     head, separator, _ = rest.partition("/")
     if separator:
         return head
@@ -107,13 +108,8 @@ def read_junit(path: pathlib.Path, origin: str) -> list[Case]:
 
 def emit_table(title: str, groups: dict[str, list[float]], total: float) -> None:
     print(f"\n{title}")
-    print(
-        f"{'group':<24}{'tests':>7}{'seconds':>11}{'share':>9}"
-        f"{'mean':>9}{'median':>9}{'max':>9}"
-    )
-    for group, times in sorted(
-        groups.items(), key=lambda item: sum(item[1]), reverse=True
-    ):
+    print(f"{'group':<24}{'tests':>7}{'seconds':>11}{'share':>9}{'mean':>9}{'median':>9}{'max':>9}")
+    for group, times in sorted(groups.items(), key=lambda item: sum(item[1]), reverse=True):
         group_total = sum(times)
         share = (group_total / total * 100.0) if total else 0.0
         print(
@@ -135,9 +131,7 @@ def report(
 
     by_owner: dict[str, list[float]] = {}
     for name, seconds, _, _ in cases:
-        by_owner.setdefault(
-            owner_group(owners.get(name), arguments.owner_root), []
-        ).append(seconds)
+        by_owner.setdefault(owner_group(owners.get(name), arguments.owner_root), []).append(seconds)
     emit_table(f"{label} by owner directory", by_owner, total)
 
     dominant = max(by_owner, key=lambda group: sum(by_owner[group]), default=None)
@@ -149,9 +143,7 @@ def report(
         ]
         by_family: dict[str, list[float]] = {}
         for name, seconds in members:
-            by_family.setdefault(
-                name_family(name, arguments.family_depth), []
-            ).append(seconds)
+            by_family.setdefault(name_family(name, arguments.family_depth), []).append(seconds)
         emit_table(
             f"{label} {dominant} by name family (depth {arguments.family_depth})",
             by_family,
@@ -164,12 +156,9 @@ def report(
             for name, seconds in members:
                 if name_family(name, arguments.family_depth) != heaviest:
                     continue
-                by_sub.setdefault(
-                    name_family(name, arguments.family_depth + 1), []
-                ).append(seconds)
+                by_sub.setdefault(name_family(name, arguments.family_depth + 1), []).append(seconds)
             emit_table(
-                f"{label} {heaviest} by sub-family "
-                f"(depth {arguments.family_depth + 1})",
+                f"{label} {heaviest} by sub-family (depth {arguments.family_depth + 1})",
                 by_sub,
                 sum(sum(times) for times in by_sub.values()),
             )

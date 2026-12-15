@@ -22,6 +22,7 @@ usage: test_gadget_region_layout.py IMAGE...
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -57,27 +58,35 @@ class Slot:
 
 def table(region: Path) -> list[Slot]:
     """The slot table, in its order."""
-    slots = [Slot(name, *(int(value, 0) for value in values))
-             for name, *values in re.findall(
-                 r"^\s*gadget_slot (\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\s*$",
-                 region.read_text(), re.M)]
+    slots = [
+        Slot(name, *(int(value, 0) for value in values))
+        for name, *values in re.findall(
+            r"^\s*gadget_slot (\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\s*$",
+            region.read_text(),
+            re.M,
+        )
+    ]
     names = [slot.name for slot in slots]
-    if not slots or names[0] != "common" or ISLAND not in names or \
-            len(set(names)) != len(names):
+    if not slots or names[0] != "common" or ISLAND not in names or len(set(names)) != len(names):
         raise ValueError(f"{region}: cannot read the slot table")
     for slot in slots:
-        if max(slot.bank_phase, slot.cold_phase) >= LINE or \
-                slot.bank_slot % LINE or slot.cold_slot % LINE:
+        if (
+            max(slot.bank_phase, slot.cold_phase) >= LINE
+            or slot.bank_slot % LINE
+            or slot.cold_slot % LINE
+        ):
             raise ValueError(f"{region}: slot {slot.name} is off its lines")
     return slots
 
 
 def order_parts(order: Path) -> list[str]:
     """The order file's x86-64 entries, which must follow the others."""
-    names = [line.strip() for line in order.read_text().splitlines()
-             if line.strip() and not line.startswith("#")]
-    ours = [index for index, name in enumerate(names)
-            if name.startswith("_uml_x86_64_")]
+    names = [
+        line.strip()
+        for line in order.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    ours = [index for index, name in enumerate(names) if name.startswith("_uml_x86_64_")]
     if ours and ours != list(range(ours[0], len(names))):
         raise ValueError(f"{order}: the x86-64 parts are not the last entries")
     return [names[index][1:] for index in ours]
@@ -92,15 +101,13 @@ class Image(macho.MachO):
 
     def arm64_end(self) -> int | None:
         """Where the arm64 region ends, if the image carries it."""
-        ends = [value for name, value in self.symbols.items()
-                if ARM64_END.fullmatch(name)]
+        ends = [value for name, value in self.symbols.items() if ARM64_END.fullmatch(name)]
         return max(ends) if ends else None
 
 
 def unconditional(word: int) -> bool:
     """B, BR or RET: nothing falls through it."""
-    return word & 0xFC000000 == 0x14000000 or \
-        word & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000)
+    return word & 0xFC000000 == 0x14000000 or word & 0xFFFFFC1F in (0xD61F0000, 0xD65F0000)
 
 
 def page(address: int) -> int:
@@ -119,16 +126,22 @@ def check(image: Image, slots: list[Slot]) -> tuple[list[str], str]:
     arm64_end = image.arm64_end()
     expected = text.address if arm64_end is None else page(arm64_end)
     if bank != expected:
-        errors.append(f"the bank starts at 0x{bank:x}, not at 0x{expected:x}"
-                      + (" (__text's start)" if arm64_end is None else
-                         " (the first page after the arm64 region)"))
+        errors.append(
+            f"the bank starts at 0x{bank:x}, not at 0x{expected:x}"
+            + (
+                " (__text's start)"
+                if arm64_end is None
+                else " (the first page after the arm64 region)"
+            )
+        )
     if (bank - base) % HOST_PAGE:
-        errors.append(f"the bank is at image offset "
-                      f"0x{bank - base:x}, off a 16 KiB page")
+        errors.append(f"the bank is at image offset 0x{bank - base:x}, off a 16 KiB page")
     bank_end = bank + sum(slot.bank_slot for slot in slots)
     if cold != page(bank_end):
-        errors.append(f"the cold part starts at 0x{cold:x}, not on the first "
-                      f"page 0x{page(bank_end):x} after the bank's slots")
+        errors.append(
+            f"the cold part starts at 0x{cold:x}, not on the first "
+            f"page 0x{page(bank_end):x} after the bank's slots"
+        )
     cold_end = cold + sum(slot.cold_slot for slot in slots)
     if cold_end > text.address + text.size:
         errors.append(f"the cold part ends at 0x{cold_end:x}, outside __text")
@@ -140,8 +153,7 @@ def check(image: Image, slots: list[Slot]) -> tuple[list[str], str]:
     gap_bytes = cold - bank_end
     for begin, end, where in gaps:
         if any(image.words(text, begin, end)):
-            errors.append(f"a nonzero word lies {where}, in "
-                          f"0x{begin:x}..0x{end:x}")
+            errors.append(f"a nonzero word lies {where}, in 0x{begin:x}..0x{end:x}")
     for part, start in (("bank", bank), ("cold", cold)):
         for slot in slots:
             phase = getattr(slot, f"{part}_phase")
@@ -159,43 +171,42 @@ def check(image: Image, slots: list[Slot]) -> tuple[list[str], str]:
             first, last = 4 * used[0], 4 * used[-1]
             gap_bytes += size - (last + 4 - first)
             if first != phase:
-                errors.append(f"{where} begins its code at +{first}, not at "
-                              f"its phase {phase}")
+                errors.append(f"{where} begins its code at +{first}, not at its phase {phase}")
             if len(used) != (last - first) // 4 + 1:
-                inner = next(4 * index for index in range(used[0], used[-1])
-                             if not words[index])
-                errors.append(f"{where} holds a zero word at "
-                              f"0x{start + inner:x} inside its code")
+                inner = next(4 * index for index in range(used[0], used[-1]) if not words[index])
+                errors.append(f"{where} holds a zero word at 0x{start + inner:x} inside its code")
             if not unconditional(words[last // 4]):
-                errors.append(f"{where} ends its code at 0x{start + last:x} "
-                              f"with 0x{words[last // 4]:08x}, which falls "
-                              f"through into the gap")
+                errors.append(
+                    f"{where} ends its code at 0x{start + last:x} "
+                    f"with 0x{words[last // 4]:08x}, which falls "
+                    f"through into the gap"
+                )
             for index in used:
                 word, pc = words[index], start + 4 * index
                 if slot.name == ISLAND:
                     if word & 0xFC000000 != 0x14000000:
-                        errors.append(f"island word 0x{word:08x} at 0x{pc:x} "
-                                      f"is not a branch")
+                        errors.append(f"island word 0x{word:08x} at 0x{pc:x} is not a branch")
                     continue
                 destination = target(word, pc)
-                if destination is not None and \
-                        not region[0] <= destination < region[1]:
-                    errors.append(f"{slot.name} word 0x{word:08x} at "
-                                  f"0x{pc:x} refers to 0x{destination:x} "
-                                  f"outside the region")
+                if destination is not None and not region[0] <= destination < region[1]:
+                    errors.append(
+                        f"{slot.name} word 0x{word:08x} at "
+                        f"0x{pc:x} refers to 0x{destination:x} "
+                        f"outside the region"
+                    )
             start += size
-    summary = (f"x86-64 region at image offset 0x{bank - base:x}"
-               f", bank {bank_end - bank} and cold part {cold_end - cold} "
-               f"bytes in {len(slots)} groups, {gap_bytes} unreachable")
+    summary = (
+        f"x86-64 region at image offset 0x{bank - base:x}"
+        f", bank {bank_end - bank} and cold part {cold_end - cold} "
+        f"bytes in {len(slots)} groups, {gap_bytes} unreachable"
+    )
     return errors, summary
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--region", type=Path,
-                        default=CPU / "x86_64/gadgets/engine/region.inc")
-    parser.add_argument("--order", type=Path,
-                        default=CPU / "gadget_region.order")
+    parser.add_argument("--region", type=Path, default=CPU / "x86_64/gadgets/engine/region.inc")
+    parser.add_argument("--order", type=Path, default=CPU / "gadget_region.order")
     parser.add_argument("images", type=Path, nargs="+")
     arguments = parser.parse_args()
     failed = False
@@ -206,8 +217,10 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 1
     if order != [BANK, COLD]:
-        print(f"{arguments.order} names {order} for the x86-64 region, not "
-              f"{[BANK, COLD]}", file=sys.stderr)
+        print(
+            f"{arguments.order} names {order} for the x86-64 region, not {[BANK, COLD]}",
+            file=sys.stderr,
+        )
         failed = True
     for path in arguments.images:
         try:
@@ -219,8 +232,7 @@ def main() -> int:
         for error in errors[:SHOWN]:
             print(f"{path}: {error}", file=sys.stderr)
         if len(errors) > SHOWN:
-            print(f"{path}: {len(errors) - SHOWN} more errors",
-                  file=sys.stderr)
+            print(f"{path}: {len(errors) - SHOWN} more errors", file=sys.stderr)
         if errors:
             failed = True
             continue

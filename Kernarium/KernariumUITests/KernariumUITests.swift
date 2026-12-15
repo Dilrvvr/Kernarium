@@ -146,8 +146,7 @@ final class KernariumUITests: XCTestCase {
         }
         XCTAssertFalse(
             guest.frame.intersects(controls.frame),
-            "the guest view \(guest.frame) lies under the window controls " +
-                "\(controls.frame)"
+            "the guest view \(guest.frame) lies under the window controls " + "\(controls.frame)"
         )
         attachScreenshot(of: app, named: "guest-below-window-controls")
     }
@@ -182,8 +181,8 @@ final class KernariumUITests: XCTestCase {
         XCTAssertLessThanOrEqual(
             guest.frame.minY - window.frame.minY,
             40,
-            "the guest view \(guest.frame) keeps a margin below the top of " +
-                "the window \(window.frame) with no window controls"
+            "the guest view \(guest.frame) keeps a margin below the top of "
+                + "the window \(window.frame) with no window controls"
         )
         attachScreenshot(of: app, named: "guest-without-window-controls")
     }

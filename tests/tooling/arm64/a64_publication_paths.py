@@ -42,9 +42,7 @@ def require_no_symlink_components(path: Path, label: str) -> Path:
             if index + 2 == len(absolute.parts):
                 return current.resolve(strict=True)
             if not stat.S_ISDIR(status.st_mode):
-                raise ValueError(
-                    f"{label} has a nondirectory path component: {current}"
-                )
+                raise ValueError(f"{label} has a nondirectory path component: {current}")
             next_descriptor = os.open(part, flags, dir_fd=descriptor)
             os.close(descriptor)
             descriptor = next_descriptor
@@ -80,9 +78,7 @@ def filesystem_is_case_sensitive(path: Path) -> bool:
             if not character.isascii() or not character.isalpha():
                 continue
             replacement = character.swapcase()
-            variant = candidate.with_name(
-                name[:index] + replacement + name[index + 1 :]
-            )
+            variant = candidate.with_name(name[:index] + replacement + name[index + 1 :])
             try:
                 return not os.path.samefile(candidate, variant)
             except FileNotFoundError:
@@ -139,16 +135,14 @@ def validate_publication_topology(
 ) -> tuple[tuple[Path, ...], tuple[Path, ...], tuple[Path, ...]]:
     """Fail before staging when read/write path shapes cannot coexist."""
     files = tuple(
-        require_no_symlink_components(path, "publication target")
-        for path in file_targets
+        require_no_symlink_components(path, "publication target") for path in file_targets
     )
     directories = tuple(
         require_no_symlink_components(path, "publication directory target")
         for path in directory_targets
     )
     reads = tuple(
-        require_no_symlink_components(path, "publication read input")
-        for path in read_inputs
+        require_no_symlink_components(path, "publication read input") for path in read_inputs
     )
     writes = (*files, *directories)
     for index, left in enumerate(writes):
@@ -168,9 +162,7 @@ def validate_publication_topology(
             if paths_alias(write, read):
                 raise ValueError("publication target aliases a read input")
             if path_is_ancestor(write, read) or path_is_ancestor(read, write):
-                raise ValueError(
-                    "publication target has impossible read-input ancestry"
-                )
+                raise ValueError("publication target has impossible read-input ancestry")
     for path in writes:
         canonical_existing_directory(path.parent, "publication target parent")
     return files, directories, reads

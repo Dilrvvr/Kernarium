@@ -11,6 +11,7 @@ image. Skipped (status 77) where the host has no JDK.
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import pathlib
@@ -32,8 +33,15 @@ def jdk_tool(name: str) -> str | None:
     path = shutil.which(name)
     if path is None:
         return None
-    probe = subprocess.run([path, "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+    probe = subprocess.run(
+        [path, "-version"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     return path if probe.returncode == 0 else None
 
 
@@ -43,10 +51,18 @@ def main() -> int:
         print("SKIP: no JDK (javac and java) on PATH")
         return SKIP
     sources = sorted(path for path in SOURCES.rglob("*.java") if path.name not in ANDROID_GLUE)
-    expected = {"Candidate.java", "LockFile.java", "OldAppCommand.java", "OldAppEligibility.java", "PropertyListing.java"}
+    expected = {
+        "Candidate.java",
+        "LockFile.java",
+        "OldAppCommand.java",
+        "OldAppEligibility.java",
+        "PropertyListing.java",
+    }
     if {path.name for path in sources} != expected:
-        print(f"FAIL: the platform-free sources are {sorted(path.name for path in sources)}, not {sorted(expected)}",
-              file=sys.stderr)
+        print(
+            f"FAIL: the platform-free sources are {sorted(path.name for path in sources)}, not {sorted(expected)}",
+            file=sys.stderr,
+        )
         return 1
     for name in ANDROID_GLUE:
         if not (SOURCES / "com" / "kernarium" / "oldapp" / name).is_file():
@@ -56,16 +72,42 @@ def main() -> int:
         classes = pathlib.Path(scratch) / "classes"
         classes.mkdir()
         compiled = subprocess.run(
-            [javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(classes),
-             *(str(path) for path in sources), str(TEST)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240,
-            check=False)
+            [
+                javac,
+                "-Xlint:all",
+                "-Werror",
+                "-encoding",
+                "UTF-8",
+                "-d",
+                str(classes),
+                *(str(path) for path in sources),
+                str(TEST),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=240,
+            check=False,
+        )
         if compiled.returncode != 0:
             print(f"FAIL: javac:\n{compiled.stdout}", file=sys.stderr)
             return 1
-        ran = subprocess.run([java, "-Dfile.encoding=UTF-8", "-cp", str(classes), "com.kernarium.oldapp.OldAppCommandTest"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             timeout=120, check=False)
+        ran = subprocess.run(
+            [
+                java,
+                "-Dfile.encoding=UTF-8",
+                "-cp",
+                str(classes),
+                "com.kernarium.oldapp.OldAppCommandTest",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+            check=False,
+        )
         print(ran.stdout, end="")
         if ran.returncode != 0 or not ran.stdout.rstrip().endswith("PASS"):
             print("FAIL: the command's test", file=sys.stderr)

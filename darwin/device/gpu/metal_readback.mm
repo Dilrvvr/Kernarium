@@ -2,7 +2,6 @@
 
 #include "metal_readback.hpp"
 
-#include "display_activity_log.hpp"
 #include "metal_scanout_shader.hpp"
 
 #if UML_GPU_VNC_STARTUP_TESTING
@@ -13,7 +12,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -220,7 +218,6 @@ struct MetalReadbackState final :
         ReadbackTarget target) noexcept
     {
         const auto placement = target.placement;
-        auto& activity = displayActivityLog();
         if (scanout.texture == nullptr || scanout.sourceWidth == 0 ||
             scanout.sourceHeight == 0 || scanout.width == 0 ||
             scanout.height == 0 || scanout.damageWidth == 0 ||
@@ -238,24 +235,6 @@ struct MetalReadbackState final :
             !rangeFits(
                 scanout.damageY, scanout.damageHeight,
                 scanout.sourceY + scanout.height)) {
-            activity.record(
-                "readback reject=geometry texture=%p source=%ux%u "
-                "view=%ux%u+%u+%u damage=%ux%u+%u+%u placement=%ux%u+%u+%u",
-                scanout.texture,
-                scanout.sourceWidth,
-                scanout.sourceHeight,
-                scanout.width,
-                scanout.height,
-                scanout.sourceX,
-                scanout.sourceY,
-                scanout.damageWidth,
-                scanout.damageHeight,
-                scanout.damageX,
-                scanout.damageY,
-                placement.width,
-                placement.height,
-                placement.x,
-                placement.y);
             return std::nullopt;
         }
 
@@ -263,28 +242,10 @@ struct MetalReadbackState final :
         if (!scanoutPassSamples(texture) ||
             texture.width < scanout.sourceWidth ||
             texture.height < scanout.sourceHeight) {
-            activity.record(
-                "readback reject=texture handle=%p type=%lu layers=%lu "
-                "samples=%lu size=%lux%lu need=%ux%u",
-                scanout.texture,
-                static_cast<unsigned long>(texture.textureType),
-                static_cast<unsigned long>(texture.arrayLength),
-                static_cast<unsigned long>(texture.sampleCount),
-                static_cast<unsigned long>(texture.width),
-                static_cast<unsigned long>(texture.height),
-                scanout.sourceWidth,
-                scanout.sourceHeight);
             return std::nullopt;
         }
         const auto format = readbackFormat(texture.pixelFormat);
         if (!format) {
-            activity.record(
-                "readback reject=format handle=%p pixelFormat=%lu "
-                "storage=%lu usage=%lu",
-                scanout.texture,
-                static_cast<unsigned long>(texture.pixelFormat),
-                static_cast<unsigned long>(texture.storageMode),
-                static_cast<unsigned long>(texture.usage));
             return std::nullopt;
         }
 
@@ -294,38 +255,13 @@ struct MetalReadbackState final :
         if (scanout.flipped || placement.width != scanout.width ||
             placement.height != scanout.height) {
             if ((texture.usage & MTLTextureUsageShaderRead) == 0) {
-                activity.record(
-                    "readback reject=usage handle=%p usage=%lu",
-                    scanout.texture,
-                    static_cast<unsigned long>(texture.usage));
                 return std::nullopt;
             }
             sampling = scanoutPassSampling(texture, scanout);
             if (!sampling) {
-                activity.record(
-                    "readback reject=sampling handle=%p", scanout.texture);
                 return std::nullopt;
             }
         }
-        activity.record(
-            "readback accept handle=%p pixelFormat=%lu storage=%lu usage=%lu "
-            "size=%lux%lu damage=%ux%u+%u+%u placement=%ux%u+%u+%u "
-            "path=%s",
-            scanout.texture,
-            static_cast<unsigned long>(texture.pixelFormat),
-            static_cast<unsigned long>(texture.storageMode),
-            static_cast<unsigned long>(texture.usage),
-            static_cast<unsigned long>(texture.width),
-            static_cast<unsigned long>(texture.height),
-            scanout.damageWidth,
-            scanout.damageHeight,
-            scanout.damageX,
-            scanout.damageY,
-            placement.width,
-            placement.height,
-            placement.x,
-            placement.y,
-            sampling ? "draw" : "copy");
 
         return ReadbackRequest {
             .texture = texture,
@@ -573,10 +509,6 @@ struct MetalReadbackState final :
                     reportFailure();
                 }
             } else if (commands.status != MTLCommandBufferStatusCompleted) {
-                displayActivityLog().record(
-                    "readback incomplete status=%lu error=%ld",
-                    static_cast<unsigned long>(commands.status),
-                    static_cast<long>(commands.error.code));
                 reportFailure();
             }
 
@@ -631,14 +563,12 @@ struct MetalReadbackState final :
         next->source = source;
 
         std::lock_guard lock(mutex);
-        reportStatisticsLocked(false);
         if (!running)
             return PresentOutcome::unsupported;
         latest.reset();
         placeLocked(*next);
         if (!inFlight) {
             if (!scheduleLocked(std::move(*next))) {
-                displayActivityLog().record("readback reject=schedule");
                 /* Nothing reached the framebuffer, so the next request
                  * must not rely on this one's pixels. */
                 coverNext = true;
@@ -663,7 +593,7 @@ struct MetalReadbackState final :
                           : PresentOutcome::presented;
     }
 
-    bool remember(
+    void remember(
         const MetalScanout& scanout,
         ReadbackTarget target,
         ReadbackSource source) noexcept
@@ -675,29 +605,25 @@ struct MetalReadbackState final :
         latest.reset();
         if (running)
             latest = std::move(next);
-        return latest.has_value();
     }
 
-    bool refresh(std::uint32_t generation) noexcept
+    void refresh(std::uint32_t generation) noexcept
     {
         std::lock_guard lock(mutex);
         if (!running || !latest)
-            return false;
+            return;
         auto next = std::move(*latest);
         latest.reset();
         next.generation = generation;
         placeLocked(next);
         if (!inFlight) {
-            if (scheduleLocked(std::move(next)))
-                return true;
-            displayActivityLog().record("readback reject=schedule");
-            coverNext = true;
-            return false;
+            if (!scheduleLocked(std::move(next)))
+                coverNext = true;
+            return;
         }
         if (pending)
             absorb(next, *pending);
         pending = std::move(next);
-        return true;
     }
 
     void forget() noexcept
@@ -797,21 +723,6 @@ struct MetalReadbackState final :
         }
     }
 
-    /* The guest and host frame counters are the only evidence that separates
-     * a display which never received a scanout from one which received and
-     * discarded every frame. */
-    void reportStatisticsLocked(bool final) noexcept
-    {
-        auto& activity = displayActivityLog();
-        if (!activity.enabled())
-            return;
-        const auto now = std::chrono::steady_clock::now();
-        if (!final && now - reportedAt < std::chrono::seconds(1))
-            return;
-        reportedAt = now;
-        recordDisplayStatistics("vnc", final, snapshot());
-    }
-
     DisplayStatistics snapshot() const noexcept
     {
         return DisplayStatistics {
@@ -841,7 +752,6 @@ struct MetalReadbackState final :
         stateChanged.wait(lock, [this] {
             return !inFlight && !callbackActive;
         });
-        reportStatisticsLocked(true);
         publish = {};
     }
 
@@ -873,7 +783,6 @@ struct MetalReadbackState final :
     std::atomic_uint64_t presentedFrames {};
     std::atomic_uint64_t droppedFrames {};
     std::atomic_uint64_t cpuFallbackFrames {};
-    std::chrono::steady_clock::time_point reportedAt {};
 };
 
 MetalReadback::MetalReadback(PublishCallback publish)
@@ -895,17 +804,17 @@ PresentOutcome MetalReadback::present(
     return state_->present(scanout, target, generation, source);
 }
 
-bool MetalReadback::remember(
+void MetalReadback::remember(
     const MetalScanout& scanout,
     ReadbackTarget target,
     ReadbackSource source) noexcept
 {
-    return state_->remember(scanout, target, source);
+    state_->remember(scanout, target, source);
 }
 
-bool MetalReadback::refresh(std::uint32_t generation) noexcept
+void MetalReadback::refresh(std::uint32_t generation) noexcept
 {
-    return state_->refresh(generation);
+    state_->refresh(generation);
 }
 
 void MetalReadback::forget() noexcept

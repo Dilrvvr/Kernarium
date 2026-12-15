@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+type kernarium_speech, domain;
+typeattribute kernarium_speech coredomain;
+app_domain(kernarium_speech)
+
+# ActivityManager serves process attach, receiver registration and settings-provider lookup.
+allow kernarium_speech activity_service:service_manager find;
+# TtsEngines and the package-change receiver resolve the inner engine.
+allow kernarium_speech package_service:service_manager find;
+# TextToSpeech.SystemConnection opens its no-fallback engine session here.
+allow kernarium_speech texttospeech_service:service_manager find;
+# PlayerBase registers playback with AudioService. AudioTrack uses AudioFlinger.
+allow kernarium_speech audio_service:service_manager find;
+allow kernarium_speech audioserver_service:service_manager find;
+# The host session reports changes in AccessibilityManager's touch exploration state.
+allow kernarium_speech accessibility_service:service_manager find;
+# ActivityClient fetches the activity task manager when an activity starts.
+allow kernarium_speech activity_task_service:service_manager find;
+# ViewRootImpl reads UiModeManager's force-invert state for each window.
+allow kernarium_speech uimode_service:service_manager find;
+
+# GraphicsEnvironment probes for GPU reporting during process bind. Speech reports none.
+dontaudit kernarium_speech gpu_service:service_manager find;
+# ActivityThread initializes TrafficStats even for this network-free process.
+dontaudit kernarium_speech netstats_service:service_manager find;
+# ActivityThread's optional content capture callback returns when the service is absent.
+dontaudit kernarium_speech content_capture_service:service_manager find;
+# AudioTrack reports optional playback telemetry to MediaMetrics.
+dontaudit kernarium_speech mediametrics_service:service_manager find;
+# LoadedApk.removeContextRegistrations probes AppFunctionManager during service cleanup.
+dontaudit kernarium_speech app_function_service:service_manager find;
+# AutofillManager logs that the service is absent and stays off; the page has no input.
+dontaudit kernarium_speech autofill_service:service_manager find;
+# ProtoLog's configuration client logs the absence and returns without a service.
+dontaudit kernarium_speech protolog_configuration_service:service_manager find;
+# ViewRootImpl skips sensitive-content protection when absent; the page marks no view sensitive.
+dontaudit kernarium_speech sensitive_content_protection_service:service_manager find;
+# Activity reports its lifecycle to the voice assistant and returns when there is none.
+dontaudit kernarium_speech voiceinteraction_service:service_manager find;
+# RenderThread's graphics setup stats the DRM node; the page draws the same without it.
+dontaudit kernarium_speech graphics_device:chr_file getattr;
+
+neverallow kernarium_speech self:{ tcp_socket udp_socket vsock_socket } *;

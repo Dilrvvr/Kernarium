@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "jit_semantic_instructions.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 
 #include <cstdint>
 
@@ -35,9 +36,11 @@ Handler memory_handler(std::uint32_t instruction) noexcept {
     return load_literal;
   if (matches(instruction, 0x3b00'0000U, 0x3900'0000U))
     return load_store_unsigned;
+  if (detail::is_pauth_load(instruction))
+    return load_pauth;
   /* Unscaled, post-index, unprivileged, and pre-index forms, and the
    * register-offset form. The other register-offset cells hold atomics,
-   * LDAPR, and the undefined LS64 and LDRAA/LDRAB. */
+   * LDAPR, LDRAA/LDRAB and the undefined LS64. */
   if (matches(instruction, 0x3b00'0000U, 0x3800'0000U) &&
       ((instruction & 0x0020'0000U) == 0U ||
        ((instruction >> 10) & 3U) == 2U))

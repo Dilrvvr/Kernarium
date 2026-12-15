@@ -1,21 +1,30 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 19:28:45 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] vulkan: preserve trailing bytes when lowering whole-size
  fills
 
-vkCmdFillBuffer with VK_WHOLE_SIZE fills complete uint32 words and leaves any trailing one to three bytes untouched. Round only that resolved range with a 64-bit mask, and skip dispatch when it contains no full word. Explicit sizes and generic device address ranges retain their existing semantics.
+vkCmdFillBuffer with VK_WHOLE_SIZE fills complete uint32 words and
+leaves any trailing one to three bytes untouched. Round only that
+resolved range with a 64-bit mask, and skip dispatch when it contains no
+full word. Explicit sizes and generic device address ranges retain their
+existing semantics.
 
-Add a dispatch-level regression test linked to the production command-buffer object. Cover tail residues, offsets, sub-word no-ops, aligned explicit ranges, and logical ranges larger than 4 GiB.
+Add a dispatch-level regression test linked to the production
+command-buffer object. Cover tail residues, offsets, sub-word no-ops,
+aligned explicit ranges, and logical ranges larger than 4 GiB.
+
+Keep upstream word rounding and preserve the zero-length command guard
+and runtime test.
 ---
  src/vulkan/runtime/meson.build                |  16 +++
  .../runtime/tests/test_vk_cmd_fill_buffer.c   | 104 ++++++++++++++++++
- src/vulkan/runtime/vk_command_buffer.c        |   8 +-
- 3 files changed, 127 insertions(+), 1 deletion(-)
+ src/vulkan/runtime/vk_command_buffer.c        |   2 +
+ 3 files changed, 122 insertions(+)
  create mode 100644 src/vulkan/runtime/tests/test_vk_cmd_fill_buffer.c
 
 diff --git a/src/vulkan/runtime/meson.build b/src/vulkan/runtime/meson.build
-index e5d720d165e519fd851d4a96f903aa43539a76e0..ce7b910591d66c7ec377b57eec1b799eaaff4250 100644
+index 0ac4d4886ac6874996a21da0e46119a99d60b584..2588817c4399b87eea42481eb66367db3e8b8524 100644
 --- a/src/vulkan/runtime/meson.build
 +++ b/src/vulkan/runtime/meson.build
 @@ -332,3 +332,19 @@ idep_vulkan_runtime = declare_dependency(
@@ -149,22 +158,15 @@ index 0000000000000000000000000000000000000000..cd936e1dc57ceca840502fc5303f95b9
 +   return 0;
 +}
 diff --git a/src/vulkan/runtime/vk_command_buffer.c b/src/vulkan/runtime/vk_command_buffer.c
-index f23ad4b0211a5ec7b1d1076af568c68249861c7d..3ce8d414b2d045f9b0051ee3b5c3f397e346e2f2 100644
+index 387ced26a932752b35299d222d8eb3e3fb0a7d12..78310761c2026382c0382422fa75fe15bc373d0d 100644
 --- a/src/vulkan/runtime/vk_command_buffer.c
 +++ b/src/vulkan/runtime/vk_command_buffer.c
-@@ -935,8 +935,14 @@ vk_common_CmdFillBuffer(
+@@ -974,6 +974,8 @@ vk_common_CmdFillBuffer(
+     *    used."
+     */
+    addr_range.size &= ~3ull;
++   if (addr_range.size == 0)
++      return;
  
-    const struct vk_device_dispatch_table *disp =
-       &cmd_buffer->base.device->dispatch_table;
--   const VkDeviceAddressRangeKHR addr_range =
-+   VkDeviceAddressRangeKHR addr_range =
-       vk_device_address_range(buffer, dstOffset, size);
-+   if (size == VK_WHOLE_SIZE) {
-+      /* FillBuffer leaves any incomplete trailing word untouched. */
-+      addr_range.size &= ~UINT64_C(3);
-+      if (addr_range.size == 0)
-+         return;
-+   }
     disp->CmdFillMemoryKHR(commandBuffer, &addr_range,
                            buffer->address_flags, data);
- }

@@ -3,8 +3,8 @@
  * The JIT's register-only SVE and SME forms at run time.
  * They run natively in SM=1 translations, so every test needs a host whose
  * profile implements SME (an SME host, unless DARWIN_UML_GUEST_SME=0) and
- * is skipped elsewhere; arm64-jit-sme-codegen checks the translations on any
- * host. The tests check what the JIT adds around a guest word: general
+ * is skipped elsewhere. arm64-jit-sme-mode checks the translations. These
+ * tests check what the JIT adds around a guest word: general
  * register fields re-encoded (resident or not, SP, XZR), the ZA slice index
  * in W12, the guest's NZCV around flag-setting forms, the guest's FPCR in
  * the host's, the guest's FPSR accumulated in CpuState exactly, even when
@@ -16,7 +16,6 @@
 #include "jit_test_support.hpp"
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/fp_environment.hpp"
-#include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
 #include <bit>
@@ -443,8 +442,7 @@ void scalar_fp_flags_survive_kernel_entries() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
-  if (uml::cpu::arm64::jit::sme_support == uml::cpu::arm64::SmeSupport::none ||
-      !jit_available() ||
+  if (!jit_available() ||
       !uml::cpu::arm64::implements_sme(uml::cpu::host_capabilities())) {
     std::printf("skipped: SM=1 code needs a host profile with SME\n");
     return 0;

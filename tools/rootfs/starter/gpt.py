@@ -78,9 +78,7 @@ def _read_exact(image: BinaryIO, offset: int, length: int, label: str) -> bytes:
 
 
 def _read_header(image: BinaryIO, lba: int, disk_lbas: int) -> GPTHeader:
-    sector = _read_exact(
-        image, lba * SECTOR_SIZE, SECTOR_SIZE, f"GPT header at LBA {lba}"
-    )
+    sector = _read_exact(image, lba * SECTOR_SIZE, SECTOR_SIZE, f"GPT header at LBA {lba}")
     values = HEADER.unpack_from(sector)
     (
         signature,
@@ -138,8 +136,8 @@ def _read_entries(image: BinaryIO, header: GPTHeader) -> tuple[bytes, list[Parti
     partitions: list[Partition] = []
     for index in range(header.entry_count):
         offset = index * header.entry_size
-        type_bytes, unique_bytes, first, last, attributes, name_bytes = (
-            ENTRY.unpack_from(raw, offset)
+        type_bytes, unique_bytes, first, last, attributes, name_bytes = ENTRY.unpack_from(
+            raw, offset
         )
         if type_bytes == bytes(16):
             continue
@@ -161,9 +159,7 @@ def _read_entries(image: BinaryIO, header: GPTHeader) -> tuple[bytes, list[Parti
 
 
 def _read_ext4(image: BinaryIO, partition: Partition) -> dict[str, object]:
-    superblock = _read_exact(
-        image, partition.byte_offset + 1024, 1024, "ext4 superblock"
-    )
+    superblock = _read_exact(image, partition.byte_offset + 1024, 1024, "ext4 superblock")
     magic = struct.unpack_from("<H", superblock, 56)[0]
     if magic != EXT4_MAGIC:
         raise ImageError("the sole GPT partition is not ext4")
@@ -181,9 +177,7 @@ def _read_ext4(image: BinaryIO, partition: Partition) -> dict[str, object]:
     filesystem_bytes = blocks * block_size
     if blocks == 0 or filesystem_bytes > partition.byte_size:
         raise ImageError("ext4 filesystem exceeds its GPT partition")
-    volume_name = superblock[120:136].split(b"\0", 1)[0].decode(
-        "utf-8", errors="strict"
-    )
+    volume_name = superblock[120:136].split(b"\0", 1)[0].decode("utf-8", errors="strict")
     return {
         "block_size": block_size,
         "blocks": blocks,

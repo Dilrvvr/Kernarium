@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 12 Sep 2026 23:59:32 +0900
+Date: Thu, 3 Dec 2026 21:17:40 +0900
 Subject: [PATCH] kosmickrisp: keep the silicon workarounds on Apple7 and
  Apple8
 
@@ -9,20 +9,20 @@ seven, so an Apple7 or Apple8 GPU lost them as soon as the operating
 system was new enough. Two of them work around defects in the silicon,
 which no operating system release can retire there.
 
-KK_WORKAROUND_4 replaces simd_is_helper_thread() with a variable the shader
-updates at every demote, because the Metal query does not observe a
-discard_fragment() that ran before it. The workaround's own documentation
-records the defect as present in M1 and M2 chips. Without it the compiler
-folds the repeated queries of
+KK_WORKAROUND_4 replaces simd_is_helper_thread() with a variable the
+shader updates at every demote, because the Metal query does not observe
+a discard_fragment() that ran before it. The workaround's own
+documentation records the defect as present in M1 and M2 chips. Without
+it the compiler folds the repeated queries of
 dEQP-VK.draw.renderpass.shader_invocation.helper_invocation and its
 volatile variants into one: the read that precedes a demote reports the
 state that follows it, and the quad broadcasts the test builds from the
 helper value come out wrong.
 
 KK_WORKAROUND_3 routes every ballot and vote through simd_or, because
-Metal's simd_ballot, quad_any and quad_all answer for every thread the SIMD
-group entered the shader with rather than the threads active where the
-call sits. Its entry already names the test that then fails:
+Metal's simd_ballot, quad_any and quad_all answer for every thread the
+SIMD group entered the shader with rather than the threads active where
+the call sits. Its entry already names the test that then fails:
 dEQP-VK.subgroups.shader_quad_control.divergent_condition puts
 subgroupQuadAny and subgroupQuadAll inside a condition that only part of
 each 2x2 quad satisfies, and on an Apple7 GPU under macOS 27.0 (build
@@ -32,17 +32,18 @@ entry lists dEQP-VK.subgroups.ballot_other.*.subgroupballotfindlsb and
 dEQP-VK.subgroups.arithmetic.graphics.* for the simd_ballot form of the
 defect.
 
-Keep both workarounds on Apple family eight and below and retire the rest
-as before. The new kosmickrisp_helper_invocation_demote test renders the
-helper-invocation conformance shape - one fully covered quad whose
-invocations demote around an atomic - on an unclipped triangle scissored
-to that quad, so the expected colour is exact; it reads 1/4881/4881/8881
-without the workaround and 1/4321/4881/8881 with it.
+Keep both workarounds on Apple family eight and below and retire the
+rest as before. The new kosmickrisp_helper_invocation_demote test
+renders the helper-invocation conformance shape - one fully covered quad
+whose invocations demote around an atomic - on an unclipped triangle
+scissored to that quad, so the expected colour is exact; it reads
+1/4881/4881/8881 without the workaround and 1/4321/4881/8881 with it.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Apply the silicon exception in the upstream physical-device settings
+parser, retaining upstream retirements and explicit overrides.
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  17 +
- src/kosmickrisp/vulkan/kk_device.c            |  14 +-
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   8 +-
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../helper_invocation_shaders/generate.sh     |   7 +
  .../helper_invocation_shaders/helper.frag     |  57 ++
@@ -50,7 +51,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  .../helper_invocation_shaders/helper.vert     |  11 +
  .../helper_invocation_shaders/helper.vert.h   |  53 ++
  .../tests/test_helper_invocation_demote.cpp   | 549 ++++++++++++++++++
- 9 files changed, 866 insertions(+), 3 deletions(-)
+ 9 files changed, 861 insertions(+), 2 deletions(-)
  create mode 100755 src/kosmickrisp/vulkan/tests/helper_invocation_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/helper_invocation_shaders/helper.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/helper_invocation_shaders/helper.frag.h
@@ -59,10 +60,10 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_helper_invocation_demote.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 8137ea4564d99f43f80fc29a3a63ecd33039ea88..60dada78662945fefca66d07fff714a353ff0e7c 100644
+index dc3c6d8a6cd6ba783e7c11b0cec3f0cc8752f6c1..1bf93023bdb171873c141f059fe08ab004b20e69 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -451,9 +451,17 @@ as a non-helper thread, even after ``discard_fragment()`` is called. The
+@@ -387,9 +387,17 @@ as a non-helper thread, even after ``discard_fragment()`` is called. The
  workaround is to have a variable tracking this state and update it when the
  fragment is discarded. This issue is present in M1 and M2 chips.
  
@@ -80,7 +81,7 @@ index 8137ea4564d99f43f80fc29a3a63ecd33039ea88..60dada78662945fefca66d07fff714a3
  
  KK_WORKAROUND_3
  ---------------
-@@ -506,10 +514,19 @@ Alternatively, the conditional can be changed to include ``simd_ballot(true)``:
+@@ -442,10 +450,19 @@ Alternatively, the conditional can be changed to include ``simd_ballot(true)``:
        temp = 2u;
  
  
@@ -100,40 +101,33 @@ index 8137ea4564d99f43f80fc29a3a63ecd33039ea88..60dada78662945fefca66d07fff714a3
  
  KK_WORKAROUND_2
  ---------------
-diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 9fc9b511a30ed945122bb8c598ffe791db3071c7..954f3eb96626ab721bcf0af834f2e955df797655 100644
---- a/src/kosmickrisp/vulkan/kk_device.c
-+++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -245,10 +245,18 @@ kk_parse_device_environment_options(struct kk_device *dev)
-       dev->disabled_workarounds |= BITFIELD64_BIT(index);
-    }
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index 4b07371c615febc7a30c8dad896d9f15223bbe95..08b7d3f112287469cd8da78c6f5c7674381f1036 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1133,8 +1133,12 @@ kk_parse_environment_options(struct kk_physical_device *pdev)
  
--   /* Workarounds resolved on macOS 27 */
-+   /* Workarounds resolved on macOS 27.  KK_WORKAROUND_3 and KK_WORKAROUND_4
-+    * are not among them on every GPU: both compensate for Apple7 and Apple8
-+    * silicon, where simd_is_helper_thread() does not observe a
-+    * discard_fragment() that ran before it and a ballot or vote inside a
-+    * conditional block answers for every thread the SIMD group entered the
-+    * shader with.  Neither query becomes usable there whatever the operating
-+    * system reports. */
+    /* Workarounds resolved on macOS 27 */
     if (ns_is_os_version_at_least(27, 0, 0)) {
--      dev->disabled_workarounds |= BITFIELD64_MASK(7);
--      dev->disabled_workarounds |= BITFIELD64_BIT(12);
-+      uint64_t resolved = BITFIELD64_MASK(7) | BITFIELD64_BIT(12);
-+      if (kk_device_physical(dev)->info.gpu_apple_family <= 8u)
+-      /* 1-6 */
+-      settings->disabled_workarounds |= BITFIELD64_MASK(7);
++      /* Ballot and helper invocation still need their silicon workarounds
++       * on Apple7 and Apple8. Preserve explicit environment overrides. */
++      uint64_t resolved = BITFIELD64_MASK(7);
++      if (pdev->info.gpu_apple_family <= 8u)
 +         resolved &= ~(BITFIELD64_BIT(3) | BITFIELD64_BIT(4));
-+      dev->disabled_workarounds |= resolved;
-    }
- }
++      settings->disabled_workarounds |= resolved;
  
+       settings->disabled_workarounds |= BITFIELD64_BIT(8);
+       settings->disabled_workarounds |= BITFIELD64_BIT(11);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index baf2c30c08667e0bd109d0b0bfc08fd3d90e0953..b363852063b866c217eae4f6bc472997b968e35e 100644
+index 5e6f02f0d6b1bfa3bfeb2c00a93ed4bc8bfcf0db..ad385ee48b5ee29df36cc76b8166f3269cb20373 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -633,6 +633,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -220,6 +220,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_helper_invocation_demote',
 +      executable(
@@ -149,7 +143,7 @@ index baf2c30c08667e0bd109d0b0bfc08fd3d90e0953..b363852063b866c217eae4f6bc472997
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_max_varyings',
+       'kosmickrisp_alpha_to_coverage_no_attachment',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/helper_invocation_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/helper_invocation_shaders/generate.sh
 new file mode 100755

@@ -58,4 +58,5 @@ int main()
 {
 	encoding_examples();
 	production_is_a_direct_nop_gadget();
+	return 0;
 }

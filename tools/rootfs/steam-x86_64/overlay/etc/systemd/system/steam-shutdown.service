@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=Ask Steam to exit before the system powers off
+After=steam-gaming.service
+
+# Started after the session and stopped before it, and before the login scope
+# that holds the session's processes (session-.scope.d), so every power-off
+# asks the client to exit before anything of the session is signalled, and
+# systemd then goes on to power the machine off.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/libexec/steam-shutdown
+TimeoutStopSec=55
+
+[Install]
+WantedBy=graphical.target

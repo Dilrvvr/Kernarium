@@ -10,44 +10,69 @@ for the request gate.
 
 The runtime closes the gate (`darwin/device/vhost_user/request_gate.hpp`) while
 a guest keeps running with its screen off, and iOS lets no GPU work run. While
-it is closed the device calls nothing of the renderer or the display. It
-answers at once what needs none of them: the display, EDID and memory queries,
-a capability set it has fetched, and a cursor command; and it answers as a
-success, keeps in order and runs when the gate opens, the Virgl submissions
-that only change state, create, draw or copy on the host, and the creation and
-destruction of Virgl contexts, resources, their backing and their attachment,
-a transfer to the host of a resource that has its backing (the bytes it reads
-are copied when it arrives, to the spool's 4 MiB, and it runs on the copy,
-unless a waiting readback or a waiting request that names the resource is ahead
-of it, and then it waits too),
-with a fence answered when the command is kept and not run. What needs the
-host's GPU or its data waits, parked by the server in the order it came (no
-more than a ring's size from each ring, and at most 4 MiB counting each
-request, its chain and a fixed cost): transfers from the host
-and any that would pass the spool, the commands that return host data, a
-client's PIPE_RESOURCE_CREATE and the blob that names it, resource mapping, the
-scanout, every Venus command, anything that reads or writes the
-guest's pages when it runs (a buffer the renderer keeps in them: its creation,
-backing and end, and an inline write), and a command that would pass the
-spool's 4 MiB or 2,048 entries. The requests
-behind a waiting one are answered all the same, and everything runs in the order
-it came when the gate opens, except that a request with a fence waits behind a
-waiting one that has one, because the guest retires its fences in order. A fence
-the guest is owed when the gate closes is answered then, without the renderer,
-so none is owed while it is closed; the job in flight may then give the guest
-wrong readback or compute data through mapped memory, or lose a cached layer
-that stays missing until it is redrawn, and host memory stays safe.
-A ring the front end stops while it is closed ends the chains it parked and
-nothing else, and the base the front end is given counts them as taken; the
-device is not reset, so nothing reaches the renderer.
-While it is closed the gate names the guest processes that own a request it
-left waiting (`RequestGate::waiters`, read through the runtime's
-`read_gpu_waiters`), for the application to freeze until it opens.
-The device's own timers (the idle trim, the memory evaluation,
-the fence poll) wait for the gate too, also while it discards for a guest that
-is ending, which the device then answers without the renderer.
+it is closed the device calls nothing of the renderer or the display:
+
+- **Answered immediately:** display, EDID and memory queries, cached capability
+  sets, and cursor commands.
+- **Spooled for replay on open:** host-only Virgl state, draw, context,
+  resource and backing commands, answered as success (with any fence completed
+  immediately unless a fenced request waits ahead, because guest fences retire
+  in order).
+- **Parked in order until open:** requests needing the host GPU, host data,
+  guest-page access at execution, Venus commands, scanout changes, or anything
+  exceeding the spool limits (`held_spool_limits.hpp`). Requests behind a
+  parked one are still answered when allowed; stopping a ring while closed ends
+  only its parked chains without resetting the device.
+- **In-flight fences and timers:** fences owed when the gate closes are
+  answered immediately without the renderer so none remain owed while closed;
+  an in-flight job may then return wrong readback or compute data or lose a
+  cached layer until redrawn, while host memory stays safe. The device's own
+  timers wait for the gate (or for discard on guest shutdown).
+- **Waiters:** while closed, `RequestGate::waiters` (read via `read_gpu_waiters`)
+  names guest processes blocked on parked requests so the application can
+  freeze them until the gate opens.
+
+## Wait figures
+
+The service publishes what its thread is inside, the control queue, its oldest
+fences and the pool's reclaims (`darwin/platform/graphics_wait_figures.hpp`)
+for the runtime's graphics wait record. The device writes no record and calls
+nothing above it.
+
+## Colour description
+
+The device always offers `VIRTIO_GPU_F_UML_COLOR`
+([contract](../../../kernel/common/gpu/README.md#colour-description-virtio_gpu_f_uml_color));
+it offers `VIRTIO_GPU_F_UML_SCANOUT_10BIT` only in a test launcher.
+
+- **Description:** a driver that negotiated the feature sends one description
+  per scanout. It applies to the flushes that follow it on the control queue,
+  waits behind pending fences like any scanout change, and goes to the display
+  beside each presented frame (`FrameDescription` in `display.hpp`);
+  presentation, tagging and readback do not use it yet. The device hands the
+  display a frame's description in the call that publishes its pixels (a
+  readback that fails publishes neither), and the display keeps none between
+  frames, so a frame is never held under another's and a guest's first frame
+  does not inherit the last guest's description. No description, a device
+  reset and a new negotiation are sRGB SDR; a resume keeps the description,
+  which the requests kept across the suspend were made under. The log names
+  each change with the flush it applies from (after thirty-two, only every
+  power of two), and the first description after a connection, reset or
+  resume even when it changes nothing.
+- **EDID:** `edid_colour.cpp` builds the base block and the CTA-861 extension.
+  A capability of `{wide colour, extended range, headroom, transfer}` (all off
+  in the product) adds the P3 chromaticities, the colorimetry block, and for
+  extended range the HDR static metadata block; the result goes only to a
+  driver that negotiated the feature and is otherwise the sRGB EDID, byte for
+  byte. The headroom code is `floor(32 * log2(H * 203 / 50))` and HDR is
+  offered only from code 84.
+- **10-bit formats:** refused in resource creation and scanout setup unless
+  negotiated.
+
+Only a test launcher (`UML_APP_COLOUR_TEST`, never part of a product) sets a
+capability or offers the 10-bit feature (`colour_test_options.hpp`).
 
 ## Build and test
 
-`gpu-device-held-gate`, `gpu-device-held-spool` and `gpu-device-held-waiters`
-(`ctest -R gpu-device-held` in the `macos-unit-gpu` tree) hold the contract above.
+`ctest -R gpu-device-held` in the `macos-unit-gpu` tree holds the contract above.
+`ctest -R '^gpu-(edid-colour|scanout-description)$'` holds the colour contract.

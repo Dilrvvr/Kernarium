@@ -1,25 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 18:25:09 +0900
+Date: Thu, 3 Dec 2026 21:17:29 +0900
 Subject: [PATCH] kosmickrisp: export native Metal textures
 
-VK_EXT_metal_objects lets code that shares objects with Metal ask for the
-Metal object behind a Vulkan one; Zink's GL interop asks it for an image's
-texture. vkExportMetalObjectsEXT returns nothing, so a caller can only tell
-what it got from the outputs it passed in, and every export structure in the
-chain is answered. A device gives its MTLDevice, device memory its MTLBuffer,
-an image the texture of the plane asked for, an image view its sampled
-texture, a buffer view its texel-buffer texture and a timeline semaphore its
-MTLSharedEvent. The rest have no Metal object to give and come back NULL: the
-queue runs on an MTL4CommandQueue, which is not the MTLCommandQueue the
-structure names, no image is backed by an IOSurface, a VkEvent has no shared
-event, and a binary semaphore counts internal points on its event that a
-caller could not interpret.
+VK_EXT_metal_objects lets code that shares objects with Metal ask for
+the Metal object behind a Vulkan one; Zink's GL interop asks it for an
+image's texture. vkExportMetalObjectsEXT returns nothing, so a caller
+can only tell what it got from the outputs it passed in, and every
+export structure in the chain is answered. A device gives its MTLDevice,
+device memory its MTLBuffer, an image the texture of the plane asked
+for, an image view its sampled texture, a buffer view its texel-buffer
+texture and a timeline semaphore its MTLSharedEvent. The rest have no
+Metal object to give and come back NULL: the queue runs on an
+MTL4CommandQueue, which is not the MTLCommandQueue the structure names,
+no image is backed by an IOSurface, a VkEvent has no shared event, and a
+binary semaphore counts internal points on its event that a caller could
+not interpret.
 
-A test chains one of each export structure, every output holding a value the
-caller left there, and checks that none keeps it.
+A test chains one of each export structure, every output holding a value
+the caller left there, and checks that none keeps it.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Use the typed pNext iterator for Metal export structures.
+Keep the mutable output chain cast required by the typed iterator.
 ---
  src/kosmickrisp/vulkan/kk_image.c             | 111 ++++++
  src/kosmickrisp/vulkan/kk_physical_device.c   |   1 +
@@ -29,7 +31,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_metal_objects_export.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 5b4dd8f4ace41a608daece1a4d2f7cc564ae9867..28b4b063976cb6dda3f946326915bea04910c913 100644
+index 539af9f937412ef322242592464bee2b4eb68b68..e6b55acb9f5a35b9949c60e83d8db56dd4c0f8d1 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -7,11 +7,14 @@
@@ -59,7 +61,7 @@ index 5b4dd8f4ace41a608daece1a4d2f7cc564ae9867..28b4b063976cb6dda3f946326915bea0
  static VkFormatFeatureFlags2
  kk_get_image_plane_format_features(struct kk_physical_device *pdev,
                                     VkFormat vk_format, VkImageTiling tiling,
-@@ -982,6 +988,111 @@ kk_BindImageMemory2(VkDevice device, uint32_t bindInfoCount,
+@@ -984,6 +990,111 @@ kk_BindImageMemory2(VkDevice device, uint32_t bindInfoCount,
     return first_error_or_success;
  }
  
@@ -127,8 +129,8 @@ index 5b4dd8f4ace41a608daece1a4d2f7cc564ae9867..28b4b063976cb6dda3f946326915bea0
 +{
 +   VK_FROM_HANDLE(kk_device, dev, _device);
 +
-+   vk_foreach_struct(metal_object, (void *)pMetalObjectsInfo->pNext) {
-+      switch (metal_object->sType) {
++   vk_foreach_struct(sType, metal_object, (void *)pMetalObjectsInfo->pNext) {
++      switch (sType) {
 +      case VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT: {
 +         VkExportMetalDeviceInfoEXT *info = (void *)metal_object;
 +         info->mtlDevice = (MTLDevice_id)dev->mtl_handle;
@@ -172,22 +174,22 @@ index 5b4dd8f4ace41a608daece1a4d2f7cc564ae9867..28b4b063976cb6dda3f946326915bea0
  kk_GetImageOpaqueCaptureDescriptorDataEXT(
     VkDevice _device, const VkImageCaptureDescriptorDataInfoEXT *pInfo,
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 7e68db80f88b6530d6d7b56716baab10eb517220..89de07801dbc3b00614c023a1005ff2e8883ff71 100644
+index ee3d1c9ceab4d20c270badbb1de6dc291b44df3c..7f7f70769e4745a8579dd6d6bf998b3f1d12a858 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -170,6 +170,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+@@ -182,6 +182,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_extended_dynamic_state3 = true,
        .EXT_external_memory_metal = true,
        .EXT_external_memory_host = true,
 +      .EXT_metal_objects = true,
        .EXT_hdr_metadata = true,
        .EXT_image_2d_view_of_3d = true,
-       .EXT_load_store_op_none = true,
+       .EXT_image_view_min_lod = KK_EXPERIMENTAL(IMAGE_VIEW_MIN_LOD),
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index c13f5698af8d11e46cb1b8739344b333df829c44..aab37eeb4cf713018e942c533477c0eb81029eec 100644
+index 201ffee08d8bfacb859a98139be75d409ecdc5e3..82fb1ab7d0f6cab5e625cb487c4f6fa466577699 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -231,5 +231,18 @@ if with_tests
+@@ -232,5 +232,18 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )

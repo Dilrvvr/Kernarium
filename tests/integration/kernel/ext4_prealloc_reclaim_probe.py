@@ -96,8 +96,7 @@ def headroom_kb() -> int:
                 zone["free"] = int(fields[2])
             elif len(fields) == 2 and fields[0] in wanted:
                 zone.setdefault(fields[0], int(fields[1]))
-    pages = (zone["free"] + zone["nr_zone_active_file"]
-             + zone["nr_zone_inactive_file"] - zone["min"])
+    pages = zone["free"] + zone["nr_zone_active_file"] + zone["nr_zone_inactive_file"] - zone["min"]
     return pages * mmap.PAGESIZE // 1024
 
 
@@ -132,14 +131,11 @@ def trace_counts() -> tuple[int, int, int]:
         return any(frame in entry for entry in stack for frame in SHRINKER_FRAMES)
 
     releases = sum(
-        1 for name, stack in events
-        if name == "ext4_mb_release_inode_pa" and in_reclaim(stack)
+        1 for name, stack in events if name == "ext4_mb_release_inode_pa" and in_reclaim(stack)
     )
-    nofail = [stack for name, stack in events
-              if name == "mm_page_alloc" and in_reclaim(stack)]
+    nofail = [stack for name, stack in events if name == "mm_page_alloc" and in_reclaim(stack)]
     in_release = sum(
-        1 for stack in nofail
-        if any("ext4_discard_preallocations" in entry for entry in stack)
+        1 for stack in nofail if any("ext4_discard_preallocations" in entry for entry in stack)
     )
     return releases, len(nofail), in_release
 
@@ -179,9 +175,7 @@ def pressure() -> None:
 def main() -> int:
     device, block_size = sys.argv[1], int(sys.argv[2])
     run("umount /mnt 2>/dev/null")
-    status, output = run(
-        f"mkfs.ext4 -F -q -E nodiscard -O verity -b {block_size} {device}"
-    )
+    status, output = run(f"mkfs.ext4 -F -q -E nodiscard -O verity -b {block_size} {device}")
     if status:
         print(output)
         return 2
@@ -214,8 +208,7 @@ def main() -> int:
 
     pressure()
     releases, nofail, in_release = trace_counts()
-    print(f"EXT4_PA_RECLAIM releases={releases} nofail={nofail} "
-          f"nofail_in_release={in_release}")
+    print(f"EXT4_PA_RECLAIM releases={releases} nofail={nofail} nofail_in_release={in_release}")
 
     run("sync")
     after = os.statvfs("/mnt").f_bfree

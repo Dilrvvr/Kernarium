@@ -137,10 +137,10 @@ index d04763aba507ecd3a1e87c3a4a0f1ef585345820..b8c363b28c06674166e006b3830c20a4
  	msg->length = 0;
  
 diff --git a/sound/virtio/virtio_pcm_ops.c b/sound/virtio/virtio_pcm_ops.c
-index 9f5646c752dbbdfb7fd7fb08c91be5bb9a79526b..906af639f19c132a890c72fc345c405c25b1a090 100644
+index 3c22ce4e6aa44a14c8784736b59059834ce1286a..f162933da2a06c6228a2e22b31e3006dbd19fac4 100644
 --- a/sound/virtio/virtio_pcm_ops.c
 +++ b/sound/virtio/virtio_pcm_ops.c
-@@ -303,6 +303,7 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
+@@ -299,6 +299,7 @@ static int virtsnd_pcm_prepare(struct snd_pcm_substream *substream)
  	 * into the middle of the restarted buffer.
  	 */
  	vss->hw_ptr = 0;

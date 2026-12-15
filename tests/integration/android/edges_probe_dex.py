@@ -34,6 +34,7 @@ property_probe_dex.py; the runner's tooling test reads the layout back with an i
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import hashlib
@@ -67,8 +68,16 @@ def build_dex() -> bytes:
     parse_int = pools.method(INTEGER, "parseInt", "I", (STRING,))
     parser_init = pools.method(PARSER, "<init>", "V", ("F", "I", "I"))
     parse = pools.method(PARSER, "parse", SPEC, (STRING,))
-    getters = {name: pools.method(SPEC, name, RECT) for name in
-               ("getLeftBound", "getTopBound", "getRightBound", "getBottomBound", "getSafeInset")}
+    getters = {
+        name: pools.method(SPEC, name, RECT)
+        for name in (
+            "getLeftBound",
+            "getTopBound",
+            "getRightBound",
+            "getBottomBound",
+            "getSafeInset",
+        )
+    }
     builder_init = pools.method(STRING_BUILDER, "<init>", "V")
     append = pools.method(STRING_BUILDER, "append", STRING_BUILDER, (STRING,))
     append_object = pools.method(STRING_BUILDER, "append", STRING_BUILDER, (OBJECT,))
@@ -152,7 +161,8 @@ def build_dex() -> bytes:
             align(4)
             list_offsets[parameters] = data_off + len(data)
             data += struct.pack("<I", len(parameters)) + b"".join(
-                struct.pack("<H", pools.type_id(item)) for item in parameters)
+                struct.pack("<H", pools.type_id(item)) for item in parameters
+            )
     if list_offsets:
         sections.append((assembler.TYPE_TYPE_LIST, len(list_offsets), first))
 
@@ -170,19 +180,32 @@ def build_dex() -> bytes:
 
     # Class data: no fields, one direct method (the public static main) and no virtual method.
     class_data_offset = data_off + len(data)
-    data += assembler.uleb128(0) + assembler.uleb128(0) + assembler.uleb128(1) + assembler.uleb128(0)
-    data += assembler.uleb128(pools.method_id(main)) + assembler.uleb128(ACC_PUBLIC_STATIC) + assembler.uleb128(body_offset)
+    data += (
+        assembler.uleb128(0) + assembler.uleb128(0) + assembler.uleb128(1) + assembler.uleb128(0)
+    )
+    data += (
+        assembler.uleb128(pools.method_id(main))
+        + assembler.uleb128(ACC_PUBLIC_STATIC)
+        + assembler.uleb128(body_offset)
+    )
     sections.append((assembler.TYPE_CLASS_DATA, 1, class_data_offset))
 
     align(4)
     map_offset = data_off + len(data)
-    entries = [(assembler.TYPE_HEADER, 1, 0), (assembler.TYPE_STRING_ID, string_count, string_ids_off),
-               (assembler.TYPE_TYPE_ID, type_count, type_ids_off), (assembler.TYPE_PROTO_ID, proto_count, proto_ids_off),
-               (assembler.TYPE_METHOD_ID, method_count, method_ids_off), (assembler.TYPE_CLASS_DEF, 1, class_defs_off),
-               *sections, (assembler.TYPE_MAP_LIST, 1, map_offset)]
+    entries = [
+        (assembler.TYPE_HEADER, 1, 0),
+        (assembler.TYPE_STRING_ID, string_count, string_ids_off),
+        (assembler.TYPE_TYPE_ID, type_count, type_ids_off),
+        (assembler.TYPE_PROTO_ID, proto_count, proto_ids_off),
+        (assembler.TYPE_METHOD_ID, method_count, method_ids_off),
+        (assembler.TYPE_CLASS_DEF, 1, class_defs_off),
+        *sections,
+        (assembler.TYPE_MAP_LIST, 1, map_offset),
+    ]
     entries.sort(key=lambda entry: entry[2])
     data += struct.pack("<I", len(entries)) + b"".join(
-        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries)
+        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries
+    )
 
     tables = bytearray()
     for offset in string_offsets:
@@ -190,21 +213,43 @@ def build_dex() -> bytes:
     for item in pools.sorted_types:
         tables += struct.pack("<I", pools.string_id(item))
     for return_type, parameters in pools.sorted_protos:
-        tables += struct.pack("<III", pools.string_id(assembler.shorty(return_type, parameters)),
-                              pools.type_id(return_type), list_offsets.get(parameters, 0))
+        tables += struct.pack(
+            "<III",
+            pools.string_id(assembler.shorty(return_type, parameters)),
+            pools.type_id(return_type),
+            list_offsets.get(parameters, 0),
+        )
     for method in pools.sorted_methods:
-        tables += struct.pack("<HHI", pools.type_id(method.owner),
-                              pools.index["proto"][(method.return_type, method.parameters)],
-                              pools.string_id(method.name))
-    tables += struct.pack("<IIIIIIII", pools.type_id(owner), assembler.ACC_PUBLIC, pools.type_id(OBJECT), 0,
-                          assembler.NO_INDEX, 0, class_data_offset, 0)
+        tables += struct.pack(
+            "<HHI",
+            pools.type_id(method.owner),
+            pools.index["proto"][(method.return_type, method.parameters)],
+            pools.string_id(method.name),
+        )
+    tables += struct.pack(
+        "<IIIIIIII",
+        pools.type_id(owner),
+        assembler.ACC_PUBLIC,
+        pools.type_id(OBJECT),
+        0,
+        assembler.NO_INDEX,
+        0,
+        class_data_offset,
+        0,
+    )
 
     total = data_off + len(data)
     header = bytearray(b"dex\n035\0" + bytes(24))
     header += struct.pack("<IIIII", total, header_size, 0x12345678, 0, 0)
     header += struct.pack("<I", map_offset)
-    for count, offset in ((string_count, string_ids_off), (type_count, type_ids_off), (proto_count, proto_ids_off),
-                          (0, 0), (method_count, method_ids_off), (1, class_defs_off)):
+    for count, offset in (
+        (string_count, string_ids_off),
+        (type_count, type_ids_off),
+        (proto_count, proto_ids_off),
+        (0, 0),
+        (method_count, method_ids_off),
+        (1, class_defs_off),
+    ):
         header += struct.pack("<II", count, offset)
     header += struct.pack("<II", len(data), data_off)
     assert len(header) == header_size, len(header)

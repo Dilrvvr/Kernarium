@@ -98,8 +98,13 @@ def request(cases: list[Case], recipes: dict[str, dict[str, int]]) -> bytes:
         halves = case.halfwords()
         program = b"".join(struct.pack("<H", half) for half in halves)
         record = struct.pack(
-            "<BBHHH", 1 if case.isa == "T" else 0, case.fill, len(program),
-            len(case.data_patches), case.origin)
+            "<BBHHH",
+            1 if case.isa == "T" else 0,
+            case.fill,
+            len(program),
+            len(case.data_patches),
+            case.origin,
+        )
         record += corpus.state_wire(initial_state(case, recipes))
         record += program + bytes(-len(program) % 4)
         for offset, payload in case.data_patches:
@@ -124,7 +129,7 @@ def fnv32(data: bytes) -> int:
 def initial_data_digest(case: Case) -> int:
     data = bytearray(fill_bytes(case.fill))
     for offset, payload in case.data_patches:
-        data[offset:offset + len(payload)] = payload
+        data[offset : offset + len(payload)] = payload
     return fnv32(bytes(data))
 
 
@@ -135,14 +140,16 @@ def parse_response(data: bytes) -> tuple[dict[str, int], list[Observation]]:
     position = 24
     observations = []
     for _ in range(count):
-        size, signal, code, address, pc, kind, digest, runs = struct.unpack_from("<8I", data, position)
+        size, signal, code, address, pc, kind, digest, runs = struct.unpack_from(
+            "<8I", data, position
+        )
         state = corpus.state_from_wire(data, position + 32)
         state["apsr"] &= corpus.APSR_MASK
         cursor = position + 32 + corpus.STATE_SIZE
         changes = []
         for _ in range(runs):
             offset, length = struct.unpack_from("<II", data, cursor)
-            changes.append((offset, data[cursor + 8:cursor + 8 + length]))
+            changes.append((offset, data[cursor + 8 : cursor + 8 + length]))
             cursor += 8 + ((length + 3) & ~3)
         if cursor != position + size:
             raise corpus.CorpusError("oracle response record size")

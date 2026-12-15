@@ -20,10 +20,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 21 insertions(+)
 
 diff --git a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
-index f80484fcd0b37ceab33fe077564ecba3edb4ee6d..a6e1bef3aa0d1e9f34c3e7bba0890972668a205f 100644
+index 5da2a2523b04297417a9b1796a6c84ee45e94c14..1f29a8f2fce79718e2af8418d6f0e755ee685942 100644
 --- a/src/egl/drivers/dri2/platform_android.c
 +++ b/src/egl/drivers/dri2/platform_android.c
-@@ -865,6 +865,20 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
+@@ -868,6 +868,20 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
     }
  }
  
@@ -44,7 +44,7 @@ index f80484fcd0b37ceab33fe077564ecba3edb4ee6d..a6e1bef3aa0d1e9f34c3e7bba0890972
  static const struct dri2_egl_display_vtbl droid_display_vtbl = {
     .authenticate = NULL,
     .create_window_surface = droid_create_window_surface,
-@@ -1288,6 +1302,13 @@ dri2_initialize_android(_EGLDisplay *disp)
+@@ -1283,6 +1297,13 @@ dri2_initialize_android(_EGLDisplay *disp)
      */
     droid_add_configs_for_visuals(disp);
  

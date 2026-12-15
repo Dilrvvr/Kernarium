@@ -16,6 +16,14 @@ constexpr std::uint64_t virtioGpuFeatureResourceBlob = 1ULL << 3U;
 constexpr std::uint64_t virtioGpuFeatureContextInit = 1ULL << 4U;
 // The private memory report (kernel/common/gpu/virtio_gpu_uml.h owns the wire).
 constexpr std::uint64_t virtioGpuFeatureUmlMemoryReport = 1ULL << 23U;
+// The private colour extension: frame descriptions and the EDID's colour
+// blocks, and, valid only with it, the two 10-bit scanout formats.
+constexpr std::uint64_t virtioGpuFeatureUmlColor = 1ULL << 22U;
+constexpr std::uint64_t virtioGpuFeatureUmlScanout10Bit = 1ULL << 21U;
+// Whether the product offers the 10-bit scanout formats. The host does not
+// present them yet; a test launcher offers them through the display's colour
+// options.
+constexpr bool productOffersScanout10Bit = false;
 
 constexpr std::size_t gpuControlQueue = 0;
 constexpr std::size_t gpuCursorQueue = 1;
@@ -50,6 +58,7 @@ enum class GpuCommand : std::uint32_t {
     updateCursor = 0x0300,
     moveCursor = 0x0301,
     umlGetMemory = 0x0f00,
+    umlSetScanoutDescription = 0x0f01,
 };
 
 enum class GpuResponse : std::uint32_t {
@@ -79,6 +88,13 @@ enum class GpuFormat : std::uint32_t {
     a8b8g8r8Unorm = 121,
     r8g8b8x8Unorm = 134,
 };
+
+// The private 10-bit scanout formats (kernel/common/gpu/virtio_gpu_uml.h):
+// format codes a guest sends only when the 10-bit feature was negotiated. They
+// are not GpuFormat enumerators, so no switch over the formats the display
+// converts has to name them.
+constexpr std::uint32_t gpuFormatUmlR10G10B10X2 = 0x0f01;
+constexpr std::uint32_t gpuFormatUmlR10G10B10A2 = 0x0f02;
 
 constexpr std::uint32_t gpuFlagFence = 1U << 0U;
 constexpr std::uint32_t gpuFlagInfoRingIndex = 1U << 1U;
@@ -356,6 +372,37 @@ struct [[gnu::packed]] GpuUpdateCursor {
     std::uint32_t padding;
 };
 
+// SET_SCANOUT_DESCRIPTION (kernel/common/gpu/virtio_gpu_uml.h owns the wire).
+constexpr std::uint32_t scanoutDescriptionVersion = 1;
+constexpr std::uint32_t scanoutDescriptionMetadataPresent = 1U << 0U;
+// The DRM_MODE_COLORIMETRY_* values run from 0 (Default) to 15.
+constexpr std::uint32_t maximumColorimetry = 15;
+// hdr_metadata_infoframe's EOTF values 0 to 3, and the type-1 descriptor.
+constexpr std::uint8_t maximumHdrEotf = 3;
+constexpr std::uint32_t hdrMetadataStaticType1 = 0;
+
+struct [[gnu::packed]] GpuHdrMetadata {
+    std::uint32_t metadataType;
+    std::uint8_t eotf;
+    std::uint8_t staticMetadataType;
+    std::array<std::array<std::uint16_t, 2>, 3> displayPrimaries;
+    std::array<std::uint16_t, 2> whitePoint;
+    std::uint16_t maxDisplayMasteringLuminance;
+    std::uint16_t minDisplayMasteringLuminance;
+    std::uint16_t maxCll;
+    std::uint16_t maxFall;
+};
+
+struct [[gnu::packed]] GpuScanoutDescription {
+    GpuControlHeader header;
+    std::uint32_t version;
+    std::uint32_t scanoutId;
+    std::uint32_t colorimetry;
+    std::uint32_t flags;
+    GpuHdrMetadata metadata;
+    std::array<std::uint8_t, 26> reserved;
+};
+
 static_assert(sizeof(VhostHeader) == 12);
 static_assert(sizeof(VringAddress) == 40);
 static_assert(sizeof(MemoryTableHeader) == 8);
@@ -375,5 +422,7 @@ static_assert(sizeof(GpuResourceMapBlob) == 40);
 static_assert(sizeof(GpuResourceUnmapBlob) == 32);
 static_assert(sizeof(GpuMapInfo) == 32);
 static_assert(sizeof(GpuConfig) == 16);
+static_assert(sizeof(GpuHdrMetadata) == 30);
+static_assert(sizeof(GpuScanoutDescription) == 96);
 
 } // namespace uml::gpu::protocol

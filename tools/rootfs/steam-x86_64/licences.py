@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Inventory the installed Deckarium notices and verify the graphics notice inputs."""
+
+from __future__ import annotations
+
+__import__("sys").dont_write_bytecode = True
+
+import argparse
+from collections import deque
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tarfile
+
+import steam_inputs
+
+
+# (receipt section, source pin, display name, source directory, notice path, identifier)
+GRAPHICS = (
+    ("mesa", "mesa", "mesa", "mesa", "docs/license.rst", "MIT"),
+    ("vulkan_loader", "vulkan-loader", "vulkan-loader", "Vulkan-Loader", "LICENSE.txt", "Apache-2.0"),
+)
+RUNTIME = "usr/share/uml-vulkan/guest-runtime.json"
+IMAGE_NOTICE = "usr/share/doc/deckarium-image/copyright"
+RELAY_NOTICE = "usr/share/doc/kernarium-gamepad/copyright"
+LOCAL_NOTICE_SOURCES = {IMAGE_NOTICE: "LICENSE", RELAY_NOTICE: "LICENSES/Apache-2.0.txt"}
+# Program outputs also use this list in the image audit.
+LOCAL_COMPONENTS = {
+    "deckarium-image-files": (None, IMAGE_NOTICE, "GPL-2.0-or-later"),
+    "kernarium-screen": ("usr/local/libexec/kernarium-screen", IMAGE_NOTICE, "GPL-2.0-or-later"),
+    "uml-va-v4l2": ("usr/lib/x86_64-linux-gnu/dri/uml_drv_video.so", IMAGE_NOTICE, "GPL-2.0-or-later"),
+    "kernarium-gamepad": ("usr/local/libexec/kernarium-gamepad", RELAY_NOTICE, "Apache-2.0"),
+}
+DIRECT_COMPONENTS = {*LOCAL_COMPONENTS, *(name for _, _, name, *_ in GRAPHICS)}
+PACKAGE_HEADER = "package\tversion\tarchitecture"
+LICENCE_HEADER = PACKAGE_HEADER + "\tlicences\tnotice_sha256"
+COPYRIGHTS = "inventory/copyrights.tar.gz"
+CANDIDATE_MANIFEST = "common/candidate-manifest.json"
+INSTALLER_ROW = "steam-client-installer"
+DEP5 = re.compile(r"https?://(?:www\.)?debian\.org/doc/packaging-manuals/copyright-format/1\.0/?")
+LICENCE_REF = re.compile(r"LicenseRef-[A-Za-z0-9][A-Za-z0-9.-]*")
+# Keep the names emitted by the producer to reviewed, current SPDX identifiers.
+# Debian-local aliases and unfamiliar terms still have their original notice.
+CANONICAL_NAMES = frozenset("""
+0BSD AFL-2.0 AFL-2.1 Apache-1.1 Apache-2.0 Artistic-1.0 Artistic-2.0
+BSD-1-Clause BSD-2-Clause BSD-3-Clause BSD-3-Clause-Attribution
+BSD-3-Clause-Clear BSD-4-Clause BSL-1.0 CC-BY-3.0 CC-BY-4.0 CC-BY-SA-3.0
+CC-BY-SA-4.0 CC0-1.0 CDDL-1.0 curl FTL GFDL-1.1-only GFDL-1.1-or-later
+GFDL-1.2-only GFDL-1.2-or-later GFDL-1.3-only GFDL-1.3-or-later GPL-1.0-only
+GPL-1.0-or-later GPL-2.0-only GPL-2.0-or-later GPL-3.0-only GPL-3.0-or-later
+ISC LGPL-2.0-only LGPL-2.0-or-later LGPL-2.1-only LGPL-2.1-or-later LGPL-3.0-only
+LGPL-3.0-or-later MIT MIT-0 MIT-CMU MPL-1.1 MPL-2.0 OFL-1.1 OLDAP-2.8
+PSF-2.0 TCL Unicode-DFS-2016 Unicode-3.0 Unlicense X11 Zlib ZPL-2.1
+""".split())
+CANONICAL_EXCEPTIONS = frozenset("""
+Autoconf-exception-2.0 Autoconf-exception-3.0 Bison-exception-2.2 Classpath-exception-2.0
+LLVM-exception Linux-syscall-note
+""".split())
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def notice_record(data: bytes, identifier: str) -> dict[str, str]:
+    if not data.strip():
+        raise ValueError(f"empty {identifier} notice")
+    return {"identifier": identifier, "text": data.decode("utf-8"), "sha256": digest(data)}
+
+
+def add_graphics_notices(receipt: Path, sources: Path) -> None:
+    runtime = json.loads(receipt.read_text())
+    for key, _, name, directory, relative, identifier in GRAPHICS:
+        path = sources / directory / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{name}: missing source notice {relative}")
+        runtime[key]["licence"] = notice_record(path.read_bytes(), identifier)
+    staged = receipt.with_suffix(".new")
+    with staged.open("x", encoding="utf-8") as output:
+        json.dump(runtime, output, indent=2, sort_keys=True)
+        output.write("\n")
+    staged.chmod(0o444)
+    staged.replace(receipt)
+
+
+def graphics_rows(runtime: dict, pins: dict | None = None) -> list[tuple[str, str, str, str, bytes]]:
+    pins = steam_inputs.graphics_rows() if pins is None else pins
+    rows = []
+    for key, pin, name, _, _, identifier in GRAPHICS:
+        component = runtime.get(key, {})
+        version = pins[pin]["release_ref"]
+        if (not isinstance(component, dict) or component.get("release_ref") != version
+                or component.get("release") != version):
+            raise ValueError(f"{name}: version differs from the pinned release")
+        record = component.get("licence")
+        if not isinstance(record, dict) or not isinstance(record.get("text"), str):
+            raise ValueError(f"{name}: missing or invalid licence record")
+        data = record["text"].encode("utf-8")
+        if record != notice_record(data, identifier):
+            raise ValueError(f"{name}: missing or invalid licence record")
+        rows.append((name, version, "-", identifier, data))
+    return rows
+
+
+def verify_graphics_notices(receipt: Path, sources: Path) -> None:
+    runtime = json.loads(receipt.read_text())
+    pins = steam_inputs.graphics_rows()
+    rows = graphics_rows(runtime, pins)
+    for (_, pin, name, directory, relative, _), (_, _, _, _, notice) in zip(GRAPHICS, rows, strict=True):
+        repository = (sources / directory).resolve(strict=True)
+        # The prepared repository has already been checked against the lock.
+        # Read from its pinned Git object, independent of the supplied receipt
+        # and of the checkout. Deckarium's current series leaves these notices
+        # intact. A change to a notice requires updating this contract.
+        result = subprocess.run(
+            ["git", "--no-replace-objects", "-c", f"safe.directory={repository}", "-C", str(repository),
+             "show", f"{pins[pin]['base_commit']}:{relative}"],
+            check=True, stdout=subprocess.PIPE, timeout=20,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+        if result.stdout != notice:
+            raise ValueError(f"{name}: notice differs from the pinned source")
+
+
+def installed_packages(root: Path) -> set[tuple[str, str, str]]:
+    packages = set()
+    for paragraph in (root / "var/lib/dpkg/status").read_text(encoding="utf-8").split("\n\n"):
+        fields = dict(re.findall(r"^([A-Za-z-]+): (.*)$", paragraph, re.M))
+        if fields.get("Status", "").endswith(" installed"):
+            package = (fields["Package"], fields["Version"], fields["Architecture"])
+            if package in packages:
+                raise ValueError(f"duplicate installed package: {package}")
+            packages.add(package)
+    return packages
+
+
+def canonical_expression(value: str) -> str:
+    tokens = re.findall(r"[()]|[^\s()]+", value)
+    result = []
+    depth = 0
+    state = "term"
+    for token in tokens:
+        operator = token.upper()
+        if state == "term" and token == "(":
+            depth += 1
+        elif state == "term" and token in CANONICAL_NAMES:
+            state = "after-name"
+        elif state == "after-name" and operator == "WITH":
+            state, token = "exception", operator
+        elif state == "exception" and token in CANONICAL_EXCEPTIONS:
+            state = "after-term"
+        elif state in ("after-name", "after-term") and token == ")" and depth:
+            state, depth = "after-term", depth - 1
+        elif state in ("after-name", "after-term") and operator in ("AND", "OR"):
+            state, token = "term", operator
+        else:
+            return ""
+        result.append(token)
+    if depth or state not in ("after-name", "after-term"):
+        return ""
+    return " ".join(result).replace("( ", "(").replace(" )", ")")
+
+
+def licence_names(data: bytes) -> str:
+    """Read canonical short names from machine-readable Debian copyright fields."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    paragraphs = re.split(r"\n[ \t]*\n", text)
+    format_field = re.search(r"^Format:[ \t]*(\S+)[ \t]*$", paragraphs[0], re.M)
+    if not format_field or not DEP5.fullmatch(format_field[1]):
+        return ""
+    declared = re.findall(r"^License:[ \t]*([^\n]*)$", text, re.M)
+    names = {canonical_expression(value) for value in declared}
+    return "; ".join(sorted(names)) if "" not in names else ""
+
+
+def read_tsv(path: Path, header: str, width: int) -> list[tuple[str, ...]]:
+    first, *lines = path.read_text(encoding="utf-8").splitlines()
+    if first != header:
+        raise ValueError(f"wrong header in {path.name}")
+    rows = [tuple(line.split("\t")) for line in lines]
+    if any(len(row) != width or any(not cell for cell in row[:3]) for row in rows):
+        raise ValueError(f"malformed rows in {path.name}")
+    return rows
+
+
+def package_notice(root: Path, package: str) -> bytes:
+    # Resolve Debian's shared documentation links inside the image, including
+    # absolute links, without following them into the build host.
+    parts = deque(("usr", "share", "doc", package, "copyright"))
+    path = root
+    links = 0
+    while parts:
+        part = parts.popleft()
+        if part == "..":
+            if path == root:
+                raise ValueError(f"{package}: copyright link leaves the image")
+            path = path.parent
+        elif part not in (".", ""):
+            path = path / part
+            if path.is_symlink():
+                links += 1
+                if links > 40:
+                    raise ValueError(f"{package}: copyright link loop")
+                target = PurePosixPath(os.readlink(path))
+                path = root if target.is_absolute() else path.parent
+                parts.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+    if not path.is_file():
+        raise ValueError(f"{package}: no copyright file")
+    data = path.read_bytes()
+    if not data.strip():
+        raise ValueError(f"{package}: empty copyright file")
+    return data
+
+
+def local_rows(root: Path, *, tracked: bool = False) -> list[tuple[str, str, str, str, bytes]]:
+    rows = []
+    for name, (_, relative, identifier) in LOCAL_COMPONENTS.items():
+        path = root / (LOCAL_NOTICE_SOURCES[relative] if tracked else relative)
+        if path.is_symlink() or not path.is_file() or not (data := path.read_bytes()).strip():
+            raise ValueError(f"{name}: missing notice")
+        rows.append((name, "-", "-", identifier, data))
+    return rows
+
+
+def direct_rows(root: Path) -> list[tuple[str, str, str, str, bytes]]:
+    return graphics_rows(json.loads((root / RUNTIME).read_text())) + local_rows(root)
+
+
+def direct_records(rows: list[tuple[str, str, str, str, bytes]]) -> dict[str, dict[str, str]]:
+    return {name: {"version": version, "licences": terms, "notice_sha256": digest(data)}
+            for name, version, _, terms, data in rows}
+
+
+def inventory(root: Path, packages_path: Path) -> tuple[list[tuple[str, ...]], dict[str, bytes]]:
+    packages = read_tsv(packages_path, PACKAGE_HEADER, 3)
+    if len(set(packages)) != len(packages) or set(packages) != installed_packages(root):
+        raise ValueError("package inventory differs from the installed dpkg status")
+    rows = []
+    notices = {}
+
+    def append(name: str, version: str, architecture: str, terms: str, data: bytes) -> None:
+        checksum = digest(data)
+        notices[checksum] = data
+        rows.append((name, version, architecture, terms, checksum))
+
+    for package, version, architecture in packages:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", package):
+            raise ValueError(f"invalid dpkg package name: {package!r}")
+        data = package_notice(root, package)
+        append(package, version, architecture, licence_names(data), data)
+    for row in direct_rows(root):
+        append(*row)
+    return rows, notices
+
+
+def write_inventory(output: Path, archive: Path, rows: list[tuple[str, ...]], notices: dict[str, bytes]) -> None:
+    output.write_text(LICENCE_HEADER + "\n" + "".join("\t".join(row) + "\n" for row in rows),
+                      encoding="utf-8")
+    with tarfile.open(archive, "w:gz", compresslevel=9) as tar:
+        for checksum, data in sorted(notices.items()):
+            member = tarfile.TarInfo(checksum)
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+
+
+def verify_inventory(packages: Path, licences: Path, archive: Path,
+                     components: dict[str, dict[str, str]],
+                     *, legacy_installer_version: str | None = None) -> None:
+    expected = read_tsv(packages, PACKAGE_HEADER, 3)
+    rows = read_tsv(licences, LICENCE_HEADER, 5)
+    installed = [row[:3] for row in rows if row[2] != "-"]
+    if expected != installed or len(set(expected)) != len(expected):
+        raise ValueError("licence rows differ from the package inventory")
+    direct = {name for name, _, arch, _, _ in rows if arch == "-"}
+    if any(name == INSTALLER_ROW and (arch != "-" or legacy_installer_version is None)
+           for name, _, arch, _, _ in rows):
+        raise ValueError("licence inventory has a bundled installer")
+    expected_direct = set(components)
+    if legacy_installer_version is not None:
+        expected_direct.add(INSTALLER_ROW)
+    if direct != expected_direct or len(rows) != len(installed) + len(direct):
+        raise ValueError("licence inventory has missing or duplicate directly installed components")
+    needed = {}
+    for name, version, arch, terms, checksum in rows:
+        if name == INSTALLER_ROW and arch == "-":
+            if version != legacy_installer_version:
+                raise ValueError("Steam installer notice version differs from the pinned manifest")
+            if not LICENCE_REF.fullmatch(terms) and not canonical_expression(terms):
+                raise ValueError("Steam installer distribution notice needs a reviewed licence identifier")
+        elif arch == "-" and components[name] != {
+                "version": version, "licences": terms, "notice_sha256": checksum}:
+            raise ValueError(f"{name}: licence version, identifier or notice differs from the component record")
+        if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+            raise ValueError(f"{name}: invalid notice digest")
+        if arch != "-":
+            needed.setdefault(checksum, set()).add(terms)
+        else:
+            needed.setdefault(checksum, set())
+    with tarfile.open(archive, "r:gz") as tar:
+        for member in tar:
+            if not member.isfile() or member.name not in needed:
+                raise ValueError("copyright archive has an unexpected or duplicate member")
+            with tar.extractfile(member) as stream:
+                data = stream.read()
+            if not data.strip() or digest(data) != member.name:
+                raise ValueError("copyright archive has an invalid notice")
+            terms = needed.pop(member.name)
+            if terms and terms != {licence_names(data)}:
+                raise ValueError("package licence terms differ from the notice")
+    if needed:
+        raise ValueError("copyright archive is missing a notice")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    stages = parser.add_mutually_exclusive_group()
+    stages.add_argument("--measure-graphics", nargs=2, type=Path, metavar=("RECEIPT", "SOURCES"))
+    stages.add_argument("--verify-graphics", nargs=2, type=Path, metavar=("RECEIPT", "SOURCES"))
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--packages", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--copyrights", type=Path)
+    parser.add_argument("--candidate-manifest", type=Path)
+    options = parser.parse_args()
+    try:
+        if options.measure_graphics:
+            add_graphics_notices(*options.measure_graphics)
+        elif options.verify_graphics:
+            verify_graphics_notices(*options.verify_graphics)
+            print("Graphics notices match the pinned sources")
+        else:
+            if None in (options.root, options.packages, options.output, options.copyrights, options.candidate_manifest):
+                parser.error("--root, --packages, --output, --copyrights and --candidate-manifest are required")
+            rows, notices = inventory(options.root, options.packages)
+            write_inventory(options.output, options.copyrights, rows, notices)
+            verify_inventory(options.packages, options.output, options.copyrights,
+                             direct_records(direct_rows(options.root)))
+            options.candidate_manifest.write_text(json.dumps({"pending_licences": []}, indent=2) + "\n",
+                                                  encoding="utf-8")
+            package_rows = [row for row in rows if row[2] != "-"]
+            review = sum(not row[3] for row in package_rows)
+            print(f"Package licence names: {len(package_rows) - review}/{len(package_rows)} "
+                  f"({review} for catalogue review)")
+            print(f"Copyright archive: {options.copyrights.stat().st_size} bytes ({len(notices)} notices)")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
+        parser.exit(1, f"licences.py: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

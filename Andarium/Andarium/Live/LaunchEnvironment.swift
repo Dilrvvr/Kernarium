@@ -64,10 +64,10 @@ nonisolated enum HeatLimitLaunch {
     }
 }
 
-/// The state of Home's "120 Hz" a harness launch states for its run
-/// (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start of
-/// Android, where the screen can show it, and "0" does not, whatever the person
-/// chose; anything else is no setting. The stored choice stays as it is
+/// The state of the Display sheet's "120 Hz" a harness launch states for its
+/// run (`ANDARIUM_HIGH_REFRESH`): "1" asks for the 120 Hz display at the start
+/// of Android, where the screen can show it, and "0" does not, whatever the
+/// person chose; anything else is no setting. The stored choice stays as it is
 /// (`HighRefreshPreference.launch`).
 nonisolated enum HighRefreshLaunch {
     static let environmentName = "ANDARIUM_HIGH_REFRESH"
@@ -296,6 +296,20 @@ extension AppEntry {
             && environment["XCTestConfigurationFilePath"] == nil
     }
 
+    /// The settings, besides those `LaunchOverrides` reads, that a harness or a
+    /// developer's launch states: the JIT, the engine, the debugger that serves
+    /// it and the haptics. A person's launch states none of them.
+    #if !NO_JIT
+    private static let harnessSettings = [
+        JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
+        HapticsLaunch.environmentName,
+    ]
+    #else
+    private static let harnessSettings = [
+        JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, HapticsLaunch.environmentName,
+    ]
+    #endif
+
     /// Whether the launch removes the value earlier versions stored for the
     /// JIT switch (`RetiredJitSwitch`). Only a person's own launch does, and
     /// one that says nothing of the engine, the JIT, the debugger that serves
@@ -303,12 +317,20 @@ extension AppEntry {
     /// included, leaves the value, so that a version run after it finds the
     /// choice the person made.
     static func removesRetiredJitSwitch(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
-        let harnessSettings = [
-            JitLaunchPolicy.jitSetting, JitLaunchPolicy.engineSetting, JitDebugger.servesSetting,
-            HapticsLaunch.environmentName,
-        ]
-        return isPersonsLaunch(overrides: overrides, environment: environment)
+        isPersonsLaunch(overrides: overrides, environment: environment)
             && harnessSettings.allSatisfy { environment[$0] == nil }
+    }
+
+    /// Whether the launch reads the virtual machine the person chose for this
+    /// start and offers the switcher: a person's own launch that states no
+    /// launch setting at all (a malformed one included), the JIT's, the
+    /// engine's, the debugger's and the haptics' among them. Every other
+    /// launch, and an erase it asks for, acts on the ordinary virtual machine
+    /// and leaves the choice as it is.
+    static func readsSavedChoice(overrides: LaunchOverrides, environment: [String: String]) -> Bool {
+        isPersonsLaunch(overrides: overrides, environment: environment)
+            && harnessSettings.allSatisfy { environment[$0] == nil }
+            && LaunchOverrides.Setting.allCases.allSatisfy { environment[LaunchOverrides.environmentName($0)] == nil }
     }
 
     /// How the closed side keys begin for a launch: what the person kept for

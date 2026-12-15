@@ -137,10 +137,10 @@ index 3ff8ff05035ceccd5e16ef2c11d111c1c0460828..203f70d06319f3eeaffc20c6774adf9a
     vn_renderer_shmem_pool_fini(&renderer, &instance->reply_shmem_pool);
     vn_renderer_shmem_pool_fini(&renderer, &instance->cs_shmem_pool);
 diff --git a/src/virtio/vulkan/vn_cs.c b/src/virtio/vulkan/vn_cs.c
-index 7b0e87e1891958fd7413e79cb96ccf2fafe9f128..0b36eb7049068ce80f288c5c5a53d028874d532b 100644
+index f8bef5d7111aa23bbe354abff4205ac5d3776637..5d303eca4a5b7f20008a18d44f82e08b937c9e1c 100644
 --- a/src/virtio/vulkan/vn_cs.c
 +++ b/src/virtio/vulkan/vn_cs.c
-@@ -275,6 +275,19 @@ vn_cs_encoder_reserve_internal(struct vn_cs_encoder *enc, size_t size)
+@@ -278,6 +278,19 @@ vn_cs_encoder_reserve_internal(struct vn_cs_encoder *enc, size_t size)
           return false;
     }
  

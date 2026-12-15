@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 21:17:56 +0900
+Subject: [PATCH] lavapipe: link Darwin with only the loader entry points
+ exported
+
+Resolve optional entry points through the probe link. Restrict the
+export table so dyld cannot coalesce weak definitions from the separate
+LLVM copies in the OpenGL and Vulkan drivers.
+
+Keep upstream ICD export rules on other platforms and use the Darwin
+probe, explicit exports and loader entry alias without changing queue
+cleanup.
+---
+ src/gallium/frontends/lavapipe/lvp_device.c | 11 +++
+ src/gallium/targets/lavapipe/meson.build    | 83 ++++++++++++++++-----
+ 2 files changed, 76 insertions(+), 18 deletions(-)
+
+diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
+index d40223f94d716732be692e1fc9d38680b2f216d6..98b3c580ddf2d594149ca1ca9547ad60ccb13a4e 100644
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -1884,6 +1884,17 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(
+    return lvp_GetInstanceProcAddr(instance, pName);
+ }
+ 
++#ifdef __APPLE__
++/* A Darwin embedder links the driver directly rather than through the Vulkan
++ * loader, so the standard loader entry point is exported as an alias of the
++ * ICD entry point. */
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vkGetInstanceProcAddr(VkInstance instance, const char *pName)
++{
++   return vk_icdGetInstanceProcAddr(instance, pName);
++}
++#endif
++
+ static VkResult
+ lvp_queue_submit(struct vk_queue *vk_queue,
+                  struct vk_queue_submit *submit)
+diff --git a/src/gallium/targets/lavapipe/meson.build b/src/gallium/targets/lavapipe/meson.build
+index ce294bb05d6884dccd88e252c11af3f7b98104da..c632b43e6c8d06cdb9ba0961323af926b64835ba 100644
+--- a/src/gallium/targets/lavapipe/meson.build
++++ b/src/gallium/targets/lavapipe/meson.build
+@@ -1,23 +1,70 @@
++if host_machine.system() == 'darwin'
++  # The optional entrypoints lavapipe does not implement are defined as NULL by
++  # a file generated from a probe link, and the system frameworks the window
++  # system uses are linked by name, so the library needs no dynamic lookup.
++  lvp_dylib_frameworks = dependency(
++    'appleframeworks',
++    modules : ['CoreGraphics', 'Foundation', 'Metal', 'QuartzCore'],
++  )
+ 
++  libvulkan_lvp_probe = shared_library(
++    'vulkan_lvp_probe',
++    [ 'lavapipe_target.c' ],
++    include_directories : [ inc_src, inc_util, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_winsys, inc_gallium_drivers ],
++    link_whole : [ liblavapipe_st ],
++    link_with : [libpipe_loader_static, libgallium, libwsw, libswdri, libws_null, libswkmsdri ],
++    gnu_symbol_visibility : 'hidden',
++    link_args : [ld_args_gc_sections, '-Wl,-undefined,dynamic_lookup'],
++    dependencies : [driver_llvmpipe, idep_mesautil, lvp_dylib_frameworks],
++    build_by_default : false,
++    install : false,
++  )
+ 
+-libvulkan_lvp = shared_library(
+-  'vulkan_lvp',
+-  [ 'lavapipe_target.c' ],
+-  vs_module_defs : vulkan_api_def,
+-  include_directories : [ inc_src, inc_util, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_winsys, inc_gallium_drivers ],
+-  link_whole : [ liblavapipe_st ],
+-  link_with : [libpipe_loader_static, libgallium, libwsw, libswdri, libws_null, libswkmsdri ],
+-  gnu_symbol_visibility : 'hidden',
+-  link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections],
+-  link_depends : vulkan_icd_link_depends,
+-  # On Apple systems, "weak" is actually "weak_import", which is slightly different.
+-  # The linker still expects a definition for weak symbols at build time, just not at runtime.
+-  # We have to forcibly ignore undefined symbols, which unfortunately applies to all symbols.
+-  override_options : ['b_lundef=@0@'.format(host_machine.system() == 'darwin' ? 'false' : get_option('b_lundef').to_string())],
+-  dependencies : [driver_llvmpipe, idep_mesautil],
+-  name_prefix : host_machine.system() == 'windows' ? '' : [],
+-  install : true,
+-)
++  lvp_null_entrypoints = custom_target(
++    'lvp_null_entrypoints',
++    input : libvulkan_lvp_probe,
++    output : 'lvp_null_entrypoints.c',
++    command : [
++      prog_python, files('../../../util/kk_null_entrypoints_gen.py'),
++      '--nm', find_program('nm'), '--out', '@OUTPUT@',
++      '--prefix', 'lvp', '--prefix', 'wsi', '--prefix', 'vk_common',
++      '--prefix', 'vk_cmd_enqueue', '--prefix', 'vk_cmd_enqueue_unless_primary',
++      '@INPUT@',
++    ],
++  )
++
++  libvulkan_lvp = shared_library(
++    'vulkan_lvp',
++    [ 'lavapipe_target.c', lvp_null_entrypoints ],
++    include_directories : [ inc_src, inc_util, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_winsys, inc_gallium_drivers ],
++    link_whole : [ liblavapipe_st ],
++    link_with : [libpipe_loader_static, libgallium, libwsw, libswdri, libws_null, libswkmsdri ],
++    gnu_symbol_visibility : 'hidden',
++    # Export the loader entry points alone. The statically linked LLVM would
++    # otherwise export its weak C++ definitions, and dyld coalesces those with
++    # the ones of another LLVM copy in the process (llvmpipe's in MesaGallium).
++    link_args : [ld_args_gc_sections,
++                 '-Wl,-exported_symbol,_vkGetInstanceProcAddr',
++                 '-Wl,-exported_symbol,_vk_icd*'],
++    dependencies : [driver_llvmpipe, idep_mesautil, lvp_dylib_frameworks],
++    install : true,
++  )
++else
++  libvulkan_lvp = shared_library(
++    'vulkan_lvp',
++    [ 'lavapipe_target.c' ],
++    vs_module_defs : vulkan_api_def,
++    include_directories : [ inc_src, inc_util, inc_include, inc_gallium, inc_gallium_aux, inc_gallium_winsys, inc_gallium_drivers ],
++    link_whole : [ liblavapipe_st ],
++    link_with : [libpipe_loader_static, libgallium, libwsw, libswdri, libws_null, libswkmsdri ],
++    gnu_symbol_visibility : 'hidden',
++    link_args : [vulkan_icd_link_args, ld_args_bsymbolic, ld_args_gc_sections],
++    link_depends : vulkan_icd_link_depends,
++    dependencies : [driver_llvmpipe, idep_mesautil],
++    name_prefix : host_machine.system() == 'windows' ? '' : [],
++    install : true,
++  )
++endif
+ 
+ icd_file_name = libname_prefix + 'vulkan_lvp.' + libname_suffix
+ 

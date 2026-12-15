@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 9 Nov 2026 16:49:54 +0900
+Date: Thu, 3 Dec 2026 21:17:53 +0900
 Subject: [PATCH] zink: free the slabs a client has stopped using
 
 A slab of small buffers is freed only when the allocator reclaims its
@@ -18,15 +18,16 @@ takes them again each frame keeps its slabs. A host's request to
 release cached memory reclaims every entry that can be reused rather
 than the first few.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Preserve the upstream client-pointer slab owner. Only wake the reaper
+for the screen slabs it tracks.
 ---
  .../auxiliary/pipebuffer/pb_cache_reaper.c    |  49 ++-
  .../auxiliary/pipebuffer/pb_cache_reaper.h    |  17 +-
  .../pipebuffer/pb_cache_reaper_test.c         | 319 +++++++++++++++++-
- src/gallium/drivers/zink/zink_bo.c            |  25 +-
+ src/gallium/drivers/zink/zink_bo.c            |  26 +-
  src/util/pb_slab.c                            |  66 ++++
  src/util/pb_slab.h                            |  25 ++
- 6 files changed, 484 insertions(+), 17 deletions(-)
+ 6 files changed, 485 insertions(+), 17 deletions(-)
 
 diff --git a/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c b/src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c
 index 4ec9753fb7848c3fd0fd3a01c829bee42c83002a..01ac4e76712d093fc53e34885a0891d77be1721c 100644
@@ -514,17 +515,18 @@ index b6a3eebe72c5dec96e74f34af99cc7010d3e8368..f506b51443eb41006af7576a9f411c64
     return 0;
  }
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
-index fa06199bb212150b1cb64015907bc882929a6a04..42c394eee1363db75cb78e48ffc072d7f2bae17a 100644
+index 5b72585b386dc1fc5b0b15f67106b38b4c068047..6f6a89107ec4e3cb96a66ee04e067598f29641d6 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
 +++ b/src/gallium/drivers/zink/zink_bo.c
-@@ -181,12 +181,18 @@ bo_slab_destroy(struct zink_screen *screen, struct zink_bo *bo)
+@@ -195,12 +195,19 @@ bo_slab_destroy(struct zink_screen *screen, struct zink_bo *bo)
  
     bo_clear_vis_vram_full(screen, bo);
-    pb_slab_free(&screen->pb.bo_slabs, &bo->u.slab.entry);
+    pb_slab_free(slabs, &bo->u.slab.entry);
 +   /* The reaper frees the slab once all of its entries have been free for a
 +    * while, which an allocation of the entry's size would otherwise be the
 +    * only thing to do. */
-+   pb_cache_reaper_wake(screen->pb.bo_reaper);
++   if (!clientptr_heap)
++      pb_cache_reaper_wake(screen->pb.bo_reaper);
  }
  
  static unsigned
@@ -537,8 +539,8 @@ index fa06199bb212150b1cb64015907bc882929a6a04..42c394eee1363db75cb78e48ffc072d7
     num_reclaims += pb_cache_release_all_buffers(&screen->pb.bo_cache);
     return num_reclaims;
  }
-@@ -1379,6 +1385,12 @@ bo_slab_alloc_normal(void *priv, unsigned mem_type_idx, unsigned entry_size, uns
-    return bo_slab_alloc(priv, mem_type_idx, entry_size, group_index, false);
+@@ -1427,6 +1434,12 @@ bo_slab_alloc_normal(void *priv, unsigned mem_type_idx, unsigned entry_size, uns
+    return bo_slab_alloc(priv, mem_type_idx, entry_size, group_index, false, NULL);
  }
  
 +/* How long every entry of a slab must have been free before the reaper frees
@@ -550,7 +552,7 @@ index fa06199bb212150b1cb64015907bc882929a6a04..42c394eee1363db75cb78e48ffc072d7
  /* The most memory the cache keeps of buffers nobody uses.  A host driver that
   * reports its physical memory as one heap, as KosmicKrisp does, makes a
   * fraction of the heap a bound that follows the machine: 8 GiB on a Mac with
-@@ -1427,17 +1439,20 @@ zink_bo_init(struct zink_screen *screen)
+@@ -1475,18 +1488,21 @@ zink_bo_init(struct zink_screen *screen)
                          (void*)bo_slab_free)) {
        return false;
     }
@@ -575,6 +577,7 @@ index fa06199bb212150b1cb64015907bc882929a6a04..42c394eee1363db75cb78e48ffc072d7
 -   screen->pb.bo_reaper = NULL;
     pb_cache_deinit(&screen->pb.bo_cache);
  }
+ 
 diff --git a/src/util/pb_slab.c b/src/util/pb_slab.c
 index 24f4d3411377f1f97b7f66ebb0a692d9356d430f..de2bb66a9f17e716b238c56fe8eafd8064678d84 100644
 --- a/src/util/pb_slab.c

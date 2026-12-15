@@ -11,6 +11,8 @@ package android.kernarium.sms;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -48,6 +50,7 @@ public final class SmsServiceTest {
         int protocolIdentifier;
         int firstOctet;
         int addressType;
+        int addressLength;
         String sender;
         /** Year, month, day, hour, minute, second, and the zone in quarter hours. */
         int[] time = new int[7];
@@ -67,7 +70,7 @@ public final class SmsServiceTest {
         check((first & 0x03) == 0, "SMS-DELIVER");
         final Part part = new Part();
         part.firstOctet = first;
-        final int addressLength = pdu[i++] & 0xff;
+        final int addressLength = part.addressLength = pdu[i++] & 0xff;
         part.addressType = pdu[i++] & 0xff;
         final int addressOctets = (addressLength + 1) / 2;
         part.sender = address(part.addressType, addressLength, Arrays.copyOfRange(pdu, i, i + addressOctets));
@@ -103,14 +106,7 @@ public final class SmsServiceTest {
         final StringBuilder out = new StringBuilder();
         if ((type & 0x70) == 0x50) { // alphanumeric
             same(0xd0, type, "alphanumeric type of address");
-            final int septets = octets.length * 8 / 7;
-            for (int n = 0; n < septets && out.length() < length * 4 / 7; ++n) {
-                final int bit = n * 7;
-                int value = (octets[bit / 8] & 0xff) >> (bit % 8);
-                if (bit % 8 > 1) value |= (octets[bit / 8 + 1] & 0xff) << (8 - bit % 8);
-                out.append((char) (value & 0x7f));
-            }
-            return out.toString();
+            return gsmAddress(length, octets);
         }
         check(type == 0x91 || type == 0x81, "numeric type of address " + type);
         if (type == 0x91) out.append('+');
@@ -119,6 +115,58 @@ public final class SmsServiceTest {
             final int digit = n % 2 == 0 ? octet & 0x0f : octet >> 4;
             out.append((char) ('0' + digit));
         }
+        return out.toString();
+    }
+
+    // Transposed from the rows of TS 23.038 §6.2.1. The columns select
+    // the high three bits, the rows select the low four bits.
+    private static final String[] GSM_ROWS = {
+        "@Δ 0¡P¿p", "£_!1AQaq", "$Φ\"2BRbr", "¥Γ#3CScs",
+        "èΛ¤4DTdt", "éΩ%5EUeu", "ùΠ&6FVfv", "ìΨ'7GWgw",
+        "òΣ(8HXhx", "ÇΘ)9IYiy", "\nΞ*:JZjz", "Ø\u0000+;KÄkä",
+        "øÆ,<LÖlö", "\ræ-=MÑmñ", "Åß.>NÜnü", "åÉ/?O§oà",
+    };
+
+    /** Android takes the septet count from the useful semi-octets, not the number of bytes. */
+    private static String gsmAddress(int length, byte[] octets) {
+        final StringBuilder out = new StringBuilder();
+        int left = length * 4 / 7;
+        int cursor = 0;
+        int available = 0;
+        int bits = 0;
+        boolean escaped = false;
+        while (left-- > 0) {
+            if (available < 7) {
+                bits |= (octets[cursor++] & 0xff) << available;
+                available += 8;
+            }
+            final int value = bits & 0x7f;
+            bits >>>= 7;
+            available -= 7;
+            if (escaped) {
+                // TS 23.038 §6.2.1.1, with Android's vertical bar for 0x40.
+                out.append(switch (value) {
+                    case 0x0a -> '\f';
+                    case 0x14 -> '^';
+                    case 0x28 -> '{';
+                    case 0x29 -> '}';
+                    case 0x2f -> '\\';
+                    case 0x3c -> '[';
+                    case 0x3d -> '~';
+                    case 0x3e -> ']';
+                    case 0x40 -> '|';
+                    case 0x65 -> '€';
+                    default -> throw new IllegalArgumentException("undefined extension " + value);
+                });
+                escaped = false;
+            } else if (value == 0x1b) {
+                escaped = true;
+            } else {
+                out.append(GSM_ROWS[value & 15].charAt(value >> 4));
+            }
+        }
+        check(!escaped, "no dangling escape");
+        check(bits == 0 && cursor == octets.length, "zero pad bits and no excess octets");
         return out.toString();
     }
 
@@ -263,18 +311,59 @@ public final class SmsServiceTest {
         return parsed.kind == Message.Kind.REQUEST && parsed.message.broken() == null;
     }
 
-    /** What the rules accept of the sender and the text. */
+    private static void nameRoundTrip(String name, int septets) {
+        final String label = describe(name);
+        if (!accepts(name, "hello")) {
+            check(false, "accepted name " + label);
+            return;
+        }
+        final Part part = read(DeliverPdu.encode(name, "hello", NOW, ZONE, 0)[0]);
+        same(name, part.sender, "originating address " + label);
+        same("hello", part.text(), "text after address " + label);
+        if (septets > 0) {
+            same(0xd0, part.addressType, "alphanumeric " + label);
+            same((septets * 7 + 3) / 4, part.addressLength, "useful semi-octets " + label);
+        }
+    }
+
+    private static void senderVectors() throws Exception {
+        int alphabetCount = 0;
+        for (String line : Files.readAllLines(Path.of(System.getProperty("sms.senders")))) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            final String[] fields = line.split(" ");
+            final String hex = fields[fields[0].equals("alphabet") ? 2 : 1];
+            final String sender = hex.equals("-") ? "" : new String(Golden.bytes(hex), StandardCharsets.UTF_8);
+            switch (fields[0]) {
+                case "alphabet":
+                    ++alphabetCount;
+                    final int cost = Integer.parseInt(fields[1]);
+                    final int standalone = sender.matches("[0-9]") ? 0 : cost;
+                    nameRoundTrip(sender, standalone);
+                    // Try every place the character can land at every useful length.
+                    for (int length = cost + 1; length <= 11; ++length) {
+                        for (int before = 0; before <= length - cost; ++before) {
+                            nameRoundTrip("A".repeat(before) + sender + "a".repeat(length - cost - before), length);
+                        }
+                    }
+                    check(!accepts("A".repeat(12 - cost) + sender, "hello"), "over-budget " + describe(sender));
+                    break;
+                case "accept":
+                    nameRoundTrip(sender, 0);
+                    break;
+                case "refuse":
+                    check(!accepts(sender, "hello"), "refused sender " + describe(sender));
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown sender vector " + line);
+            }
+        }
+        same(137, alphabetCount, "the whole alphabet");
+    }
+
+    /** What the rules accept of the number and the text. */
     private static void parserRules() {
-        final String[] senders = {
-            "+15551234567", "12345", "1", "+1", "12345678901234567890", "+12345678901234567890", "Bank", "My Bank 24",
-            "ElevenChars", "A B", "12 34", " x",
-        };
-        for (String sender : senders) check(accepts(sender, "hi"), "accepted sender <" + sender + ">");
-        final String[] notSenders = {
-            "", " ", "           ", "+", "123456789012345678901", "+123456789012345678901", "TwelveChars!", "Twelve Chars",
-            "B\u00E4nk", "a-b", "+12 34", "a.b", "\u0661\u0662", "Bank\n",
-        };
-        for (String sender : notSenders) check(!accepts(sender, "hi"), "refused sender <" + sender + ">");
+        final String[] senders = {"+15551234567", "12345", "1", "+1", "12345678901234567890", "+12345678901234567890"};
+        for (String sender : senders) check(accepts(sender, "hi"), "accepted number <" + sender + ">");
         final String[] texts = {
             "h", "hello", "x".repeat(670), "\uD83D\uDE00".repeat(335), "line\nbreak\r\n", "\uFEFFmark", "tab\tnul\u0000",
             "\uFFFF", "\u0645\u0631\u062D\u0628\u0627",
@@ -480,6 +569,7 @@ public final class SmsServiceTest {
         partCount();
         random();
         parserRules();
+        senderVectors();
         goldenRequests();
         goldenAnswers();
         if (failures != 0) {

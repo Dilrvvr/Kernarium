@@ -596,7 +596,8 @@ Step execute(CpuState &cpu, std::uint32_t instruction)
 		cpu.pc += 4;
 		return Step::continued;
 	}
-	if ((instruction & 0xff00'0010U) == 0x5400'0000U) {
+	/* B.cond, and BC.cond (bit 4 set), whose hint changes nothing. */
+	if ((instruction & 0xff00'0000U) == 0x5400'0000U) {
 		const auto offset = sign_extend(field(instruction, 5, 19), 19) * 4;
 		cpu.pc += condition_holds(cpu.nzcv, field(instruction, 0, 4)) ?
 			static_cast<std::uint64_t>(offset) : 4U;

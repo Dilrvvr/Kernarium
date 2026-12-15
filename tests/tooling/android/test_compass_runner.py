@@ -81,41 +81,72 @@ def without(dump: str, *needles: str) -> str:
 ORIENTATION_DUMP = SENSOR_DUMP.replace(
     "Active sensors:\n",
     "0x00000003) Host Device Orientation   | Andarium        | ver: 1 | type: android.sensor.device_orientation(27) "
-    "| perm: n/a | flags: 0x00000000\n\ton-change | maxDelay=0us | no batching | non-wakeUp |\nActive sensors:\n")
+    "| perm: n/a | flags: 0x00000000\n\ton-change | maxDelay=0us | no batching | non-wakeUp |\nActive sensors:\n",
+)
 # An older image, or this one without the argument: no magnetometer, and so no sensor made from it.
 OLDER_DUMP = without(SENSOR_DUMP, "Host Magnetometer", "(11)", "(20)")
 HELD_DUMP = SENSOR_DUMP.replace(
-    "Active sensors:\n", "Active sensors:\nHost Magnetometer (handle=0x00000004, connections=1)\n")
+    "Active sensors:\n", "Active sensors:\nHost Magnetometer (handle=0x00000004, connections=1)\n"
+)
 FEATURES = "feature:android.hardware.touchscreen\nfeature:android.hardware.sensor.compass\nfeature:reqGlEsVersion=0x30002\n"
-LOG_LINE = ("11-13 09:00:01.000   439   439 I MotionSubHal: Andarium motion: ro.boot.kernarium.orientation=%d, "
-            "%d sensors, ro.boot.kernarium.compass=%d")
-PROBE_REPORT = ('{"mode":"compass","run_id":"1","valid":true,"accelerometer":{"count":100},'
-                '"gyroscope":{"count":100},"magnetometer":{"count":50,"latest":[0.0,25.0,-40.0],"accuracy":3,'
-                '"resolution":0.125,"max_range":4912.0,"accuracy_calls":[3],'
-                '"azimuth_deg":0.4},"rotation_vector":{"count":40,"latest":[0,0,0,1],"azimuth_deg":null}}')
+LOG_LINE = (
+    "11-13 09:00:01.000   439   439 I MotionSubHal: Andarium motion: ro.boot.kernarium.orientation=%d, "
+    "%d sensors, ro.boot.kernarium.compass=%d"
+)
+PROBE_REPORT = (
+    '{"mode":"compass","run_id":"1","valid":true,"accelerometer":{"count":100},'
+    '"gyroscope":{"count":100},"magnetometer":{"count":50,"latest":[0.0,25.0,-40.0],"accuracy":3,'
+    '"resolution":0.125,"max_range":4912.0,"accuracy_calls":[3],'
+    '"azimuth_deg":0.4},"rotation_vector":{"count":40,"latest":[0,0,0,1],"azimuth_deg":null}}'
+)
 
 
 class WireTests(unittest.TestCase):
     def test_the_records_are_the_golden_frames(self) -> None:
         frames = golden()
         for status in range(4):
-            self.assertEqual(runner.magnetic_record(0.0, 25.0, -40.0, status), frames[f"magnetic-status-{status}"])
-        self.assertEqual(runner.sensor_record(1, 0.0, 0.0, runner.GRAVITY), frames["accelerometer-gravity"])
+            self.assertEqual(
+                runner.magnetic_record(0.0, 25.0, -40.0, status),
+                frames[f"magnetic-status-{status}"],
+            )
+        self.assertEqual(
+            runner.sensor_record(1, 0.0, 0.0, runner.GRAVITY), frames["accelerometer-gravity"]
+        )
         self.assertEqual(runner.sensor_record(4, 1.0, -2.0, 0.5), frames["gyroscope-turn"])
         self.assertEqual(len(runner.magnetic_record(0, 0, 0)), 20)
 
     def test_the_records_the_guest_refuses_are_the_golden_frames(self) -> None:
         frames = golden()
-        self.assertEqual(runner.magnetic_record(0.0, 25.0, -40.0, 4), frames["reject-magnetic-status-high"])
-        self.assertEqual(runner.magnetic_record(0.0, 25.0, -40.0, 255), frames["reject-magnetic-status-byte"])
-        self.assertEqual(b"ANS1" + struct.pack("<HBB3f", 2, 0, 1, 0.0, 25.0, -40.0), frames["reject-magnetic-reserved"])
+        self.assertEqual(
+            runner.magnetic_record(0.0, 25.0, -40.0, 4), frames["reject-magnetic-status-high"]
+        )
+        self.assertEqual(
+            runner.magnetic_record(0.0, 25.0, -40.0, 255), frames["reject-magnetic-status-byte"]
+        )
+        self.assertEqual(
+            b"ANS1" + struct.pack("<HBB3f", 2, 0, 1, 0.0, 25.0, -40.0),
+            frames["reject-magnetic-reserved"],
+        )
         self.assertEqual(runner.magnetic_record(math.nan, 0.0, 0.0), frames["reject-magnetic-nan"])
-        self.assertEqual(runner.magnetic_record(0.0, math.inf, 0.0), frames["reject-magnetic-infinity"])
-        self.assertEqual(runner.magnetic_record(0.0, 0.0, -math.inf), frames["reject-magnetic-negative-infinity"])
-        self.assertEqual(runner.sensor_record(1, 0.0, 0.0, runner.GRAVITY, 1), frames["reject-accelerometer-status"])
-        self.assertEqual(runner.sensor_record(4, 1.0, -2.0, 0.5, 3), frames["reject-gyroscope-status"])
-        self.assertEqual(runner.sensor_record(3, 0.0, 0.0, 0.0), frames["reject-type-orientation-angles"])
-        self.assertEqual(runner.sensor_record(14, 0.0, 25.0, -40.0), frames["reject-type-uncalibrated-field"])
+        self.assertEqual(
+            runner.magnetic_record(0.0, math.inf, 0.0), frames["reject-magnetic-infinity"]
+        )
+        self.assertEqual(
+            runner.magnetic_record(0.0, 0.0, -math.inf), frames["reject-magnetic-negative-infinity"]
+        )
+        self.assertEqual(
+            runner.sensor_record(1, 0.0, 0.0, runner.GRAVITY, 1),
+            frames["reject-accelerometer-status"],
+        )
+        self.assertEqual(
+            runner.sensor_record(4, 1.0, -2.0, 0.5, 3), frames["reject-gyroscope-status"]
+        )
+        self.assertEqual(
+            runner.sensor_record(3, 0.0, 0.0, 0.0), frames["reject-type-orientation-angles"]
+        )
+        self.assertEqual(
+            runner.sensor_record(14, 0.0, 25.0, -40.0), frames["reject-type-uncalibrated-field"]
+        )
 
     def test_the_control_frames_are_read_as_the_fixture_says(self) -> None:
         frames = golden()
@@ -138,7 +169,9 @@ class WireTests(unittest.TestCase):
         self.assertTrue(runner.parse_frame(frames["control-v2-idle"]).orientation_listed)
         self.assertFalse(runner.parse_frame(frames["control-v1-idle"]).orientation_listed)
         self.assertFalse(runner.parse_frame(frames["control-v3-idle"]).orientation_listed)
-        self.assertTrue(runner.parse_frame(frames["control-v3-orientation-idle"]).orientation_listed)
+        self.assertTrue(
+            runner.parse_frame(frames["control-v3-orientation-idle"]).orientation_listed
+        )
         self.assertTrue(runner.parse_frame(frames["control-v3-all"]).orientation_active)
 
     def test_every_reject_control_frame_of_the_fixture_is_refused(self) -> None:
@@ -176,17 +209,30 @@ class OracleTests(unittest.TestCase):
         gravity = (0.0, 0.0, runner.GRAVITY)
         for mount, heading in runner.MOUNTS.items():
             field = runner.mounted(mount, 0.0, runner.HORIZONTAL, runner.VERTICAL)
-            self.assertLess(runner.angle_difference(runner.azimuth(gravity, field), heading), 1e-6, mount)
-        self.assertEqual(runner.MOUNTS, {"portrait": 0.0, "portraitUpsideDown": 180.0,
-                                         "landscapeLeft": -90.0, "landscapeRight": 90.0})
+            self.assertLess(
+                runner.angle_difference(runner.azimuth(gravity, field), heading), 1e-6, mount
+            )
+        self.assertEqual(
+            runner.MOUNTS,
+            {
+                "portrait": 0.0,
+                "portraitUpsideDown": 180.0,
+                "landscapeLeft": -90.0,
+                "landscapeRight": 90.0,
+            },
+        )
 
     def test_a_turn_through_the_compass_points_gives_those_azimuths(self) -> None:
         gravity = (0.0, 0.0, runner.GRAVITY)
         for heading in (0.0, 90.0, 180.0, 270.0, 45.0, 315.0):
             field = runner.field_at_heading(heading)
-            self.assertLess(runner.angle_difference(runner.azimuth(gravity, field), heading), 1e-6, heading)
+            self.assertLess(
+                runner.angle_difference(runner.azimuth(gravity, field), heading), 1e-6, heading
+            )
             # The field's strength does not depend on the heading.
-            self.assertAlmostEqual(math.sqrt(sum(v * v for v in field)), math.hypot(runner.HORIZONTAL, runner.VERTICAL))
+            self.assertAlmostEqual(
+                math.sqrt(sum(v * v for v in field)), math.hypot(runner.HORIZONTAL, runner.VERTICAL)
+            )
         self.assertAlmostEqual(runner.field_at_heading(0.0)[0], 0.0)
         # A field straight along gravity gives no azimuth.
         with self.assertRaises(ValueError):
@@ -219,12 +265,19 @@ class ParserTests(unittest.TestCase):
         report = runner.parse_probe_report(PROBE_REPORT)
         self.assertEqual(report["magnetometer"]["latest"], [0.0, 25.0, -40.0])
         self.assertEqual(report["magnetometer"]["accuracy"], 3)
-        for text in ("", "cat: files/compass.json: No such file or directory", "[1]", '{"mode":"events"}'):
+        for text in (
+            "",
+            "cat: files/compass.json: No such file or directory",
+            "[1]",
+            '{"mode":"events"}',
+        ):
             with self.assertRaises(ValueError, msg=text):
                 runner.parse_probe_report(text)
 
     def test_the_declared_range_and_resolution_pass_the_runners_check(self) -> None:
-        header = (TESTS.parent / "android/lineage-24/overlay/sensors/motion_protocol.hpp").read_text()
+        header = (
+            TESTS.parent / "android/lineage-24/overlay/sensors/motion_protocol.hpp"
+        ).read_text()
         declared = re.search(r"magnetometer_attributes\{\s*([\d.]+)f,\s*([\d.]+)f", header)
         self.assertIsNotNone(declared)
         maximum, resolution = float(declared[1]), float(declared[2])
@@ -255,22 +308,37 @@ class ParserTests(unittest.TestCase):
     def test_the_answer_of_has_feature_is_one_of_two_pairs(self) -> None:
         self.assertIs(runner.has_feature_answer(0, "true\n"), True)
         self.assertIs(runner.has_feature_answer(1, "false\n"), False)
-        for returncode, text in ((1, "true"), (0, "false"), (0, ""), (1, ""), (255, "Error: could not access the Package Manager"),
-                                 (0, "True"), (0, "true false")):
+        for returncode, text in (
+            (1, "true"),
+            (0, "false"),
+            (0, ""),
+            (1, ""),
+            (255, "Error: could not access the Package Manager"),
+            (0, "True"),
+            (0, "true false"),
+        ):
             with self.subTest((returncode, text)), self.assertRaisesRegex(runner.Failure, "exit"):
                 runner.has_feature_answer(returncode, text)
 
     def test_the_sensors_hal_is_found_by_its_service_name(self) -> None:
-        listing = ("  439 /vendor/bin/hw/android.hardware.sensors-service.multihal\n"
-                   "  612 /vendor/bin/hw/android.hardware.sensors.rc-something-else\n"
-                   " 1023 grep -F android.hardware.sensors-service.multihal\n")
+        listing = (
+            "  439 /vendor/bin/hw/android.hardware.sensors-service.multihal\n"
+            "  612 /vendor/bin/hw/android.hardware.sensors.rc-something-else\n"
+            " 1023 grep -F android.hardware.sensors-service.multihal\n"
+        )
         self.assertEqual(runner.parse_hal_pids(listing), [439, 1023])
         self.assertEqual(runner.parse_hal_pids("PID ARGS\n"), [])
         stat = "439 (android.hardwar) S 1 439 439 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 8 0 1234 99999 1 18446744073709551615"
         self.assertEqual(runner.parse_start_time(stat), 1234)
-        self.assertEqual(runner.parse_start_time("77 (a b) c) S 1 2 3 0 0 0 0 0 0 0 5 3 0 0 20 0 8 0 4321 9"), 4321)
+        self.assertEqual(
+            runner.parse_start_time("77 (a b) c) S 1 2 3 0 0 0 0 0 0 0 5 3 0 0 20 0 8 0 4321 9"),
+            4321,
+        )
         for text in ("", "439 no parentheses", "439 (x) S 1"):
-            with self.subTest(text), self.assertRaisesRegex(runner.Failure, "not a /proc stat line"):
+            with (
+                self.subTest(text),
+                self.assertRaisesRegex(runner.Failure, "not a /proc stat line"),
+            ):
                 runner.parse_start_time(text)
 
     def test_the_sensor_service_lists_the_magnetometer(self) -> None:
@@ -335,7 +403,7 @@ class FakeGuest:
             connection = self.connections[-1]
         step = -(-len(frame) // pieces)
         for start in range(0, len(frame), step):
-            connection.sendall(frame[start:start + step])
+            connection.sendall(frame[start : start + step])
             threading.Event().wait(0.05)
 
     def wait_records(self, predicate, seconds: float = 5.0) -> list[bytes]:
@@ -359,7 +427,9 @@ class FakeGuest:
 
 
 class HostTests(unittest.TestCase):
-    def test_the_host_reads_the_three_frames_and_notices_the_guest_ending_the_connection(self) -> None:
+    def test_the_host_reads_the_three_frames_and_notices_the_guest_ending_the_connection(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v3-idle"])
         host = runner.Host(guest.port)
@@ -367,7 +437,9 @@ class HostTests(unittest.TestCase):
             host.connect()
             self.assertEqual(host.wait_frame(5), runner.Frame(3, 0, 10_000, 10_000, 20_000))
             host.send(runner.magnetic_record(0.0, 25.0, -40.0, 3))
-            self.assertEqual(guest.wait_records(lambda record: record[4] == 2), [frames["magnetic-status-3"]])
+            self.assertEqual(
+                guest.wait_records(lambda record: record[4] == 2), [frames["magnetic-status-3"]]
+            )
             host.closure_expected = True
             host.send(runner.magnetic_record(0.0, 25.0, -40.0, 4))
             self.assertTrue(host.closed_by_guest(5))
@@ -390,8 +462,10 @@ class HostTests(unittest.TestCase):
             self.assertEqual(host.wait_frame(5), runner.Frame(1, 0, 10_000, 10_000))
             # The first 16 bytes of an "ANC3" frame are the start of one, not a frame of 16 bytes.
             guest.say(frames["control-v3-all"], pieces=5)
-            self.assertEqual(host.wait_frame(5, lambda frame: frame.version == 3),
-                             runner.Frame(3, 31, 20_000, 1_000_000, 40_000))
+            self.assertEqual(
+                host.wait_frame(5, lambda frame: frame.version == 3),
+                runner.Frame(3, 31, 20_000, 1_000_000, 40_000),
+            )
             guest.say(frames["control-v1-motion"] + frames["control-v3-magnetometer"])
             self.assertIsNotNone(host.wait_frame(5, lambda frame: frame.magnetometer_us == 50_000))
             self.assertEqual(host.bad, [])
@@ -414,7 +488,9 @@ class HostTests(unittest.TestCase):
             host.stop()
             guest.close()
 
-    def test_a_field_goes_out_only_while_the_latest_frame_says_the_magnetometer_is_in_use(self) -> None:
+    def test_a_field_goes_out_only_while_the_latest_frame_says_the_magnetometer_is_in_use(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v3-idle"])
         host = runner.Host(guest.port)
@@ -466,7 +542,11 @@ class PacingTests(unittest.TestCase):
 
     def simulate(self, frame: "runner.Frame", seconds: float) -> dict[int, int]:
         pacer = runner.Pacer()
-        sent = {runner.ACCELEROMETER_TYPE: 0, runner.GYROSCOPE_TYPE: 0, runner.MAGNETIC_FIELD_TYPE: 0}
+        sent = {
+            runner.ACCELEROMETER_TYPE: 0,
+            runner.GYROSCOPE_TYPE: 0,
+            runner.MAGNETIC_FIELD_TYPE: 0,
+        }
         for tick in range(int(seconds / runner.STREAM_TICK)):
             for kind in pacer.sensors_due(tick * runner.STREAM_TICK, frame):
                 sent[kind] += 1
@@ -483,11 +563,24 @@ class PacingTests(unittest.TestCase):
         frame = runner.Frame(3, 0b01111, 10_000, 40_000, 1_000_000)
         sent = self.simulate(frame, 10.0)
         # 100 Hz (the 10 ms floor), 50 Hz, and 2 Hz for the period of 1 s.
-        self.assertEqual(sent, {runner.ACCELEROMETER_TYPE: 1000, runner.GYROSCOPE_TYPE: 500,
-                                runner.MAGNETIC_FIELD_TYPE: 20})
+        self.assertEqual(
+            sent,
+            {
+                runner.ACCELEROMETER_TYPE: 1000,
+                runner.GYROSCOPE_TYPE: 500,
+                runner.MAGNETIC_FIELD_TYPE: 20,
+            },
+        )
         # The old fixed 50 Hz would have sent 500 of each, 25 times the magnetometer's.
         slow = self.simulate(runner.Frame(3, 0b01000, 10_000, 10_000, 200_000), 10.0)
-        self.assertEqual(slow, {runner.ACCELEROMETER_TYPE: 0, runner.GYROSCOPE_TYPE: 0, runner.MAGNETIC_FIELD_TYPE: 100})
+        self.assertEqual(
+            slow,
+            {
+                runner.ACCELEROMETER_TYPE: 0,
+                runner.GYROSCOPE_TYPE: 0,
+                runner.MAGNETIC_FIELD_TYPE: 100,
+            },
+        )
 
     def test_a_sensor_not_in_use_is_not_sent_and_starts_at_once_when_it_is(self) -> None:
         pacer = runner.Pacer()
@@ -497,8 +590,10 @@ class PacingTests(unittest.TestCase):
         self.assertEqual(pacer.sensors_due(0.0, accelerometer), [runner.ACCELEROMETER_TYPE])
         self.assertEqual(pacer.sensors_due(0.004, accelerometer), [])
         # An older frame has no magnetometer period, and no field is sent whatever its mask says.
-        self.assertEqual(pacer.sensors_due(5.0, runner.Frame(1, 0b11, 10_000, 10_000)),
-                         [runner.ACCELEROMETER_TYPE, runner.GYROSCOPE_TYPE])
+        self.assertEqual(
+            pacer.sensors_due(5.0, runner.Frame(1, 0b11, 10_000, 10_000)),
+            [runner.ACCELEROMETER_TYPE, runner.GYROSCOPE_TYPE],
+        )
         # Idle forgets the schedule: the sensor is due at the next look after it is in use again.
         self.assertEqual(pacer.sensors_due(5.001, idle), [])
         self.assertEqual(pacer.sensors_due(5.002, accelerometer), [runner.ACCELEROMETER_TYPE])
@@ -582,7 +677,9 @@ class FaultTests(unittest.TestCase):
             host.stop()
             guest.close()
 
-    def test_a_connection_the_guest_ends_unasked_fails_and_one_it_was_asked_to_does_not(self) -> None:
+    def test_a_connection_the_guest_ends_unasked_fails_and_one_it_was_asked_to_does_not(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v3-idle"])
         host = runner.Host(guest.port)
@@ -617,7 +714,9 @@ class FaultTests(unittest.TestCase):
             host.stop()
             guest.close()
 
-    def test_a_step_fails_on_a_fault_it_did_not_wait_for_and_says_so_when_it_fails_on_its_own(self) -> None:
+    def test_a_step_fails_on_a_fault_it_did_not_wait_for_and_says_so_when_it_fails_on_its_own(
+        self,
+    ) -> None:
         host = runner.Host(0)
         self.assertEqual(runner.checked(host, lambda: "fine"), "fine")
         host.faults.append("the guest ended the connection")
@@ -627,7 +726,9 @@ class FaultTests(unittest.TestCase):
         def times_out() -> str:
             raise runner.Failure("the listener has [0.0], not [1.0]")
 
-        with self.assertRaisesRegex(runner.Failure, r"the listener has .* and the connection went wrong: the guest ended"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"the listener has .* and the connection went wrong: the guest ended"
+        ):
             runner.checked(host, times_out)
         clean = runner.Host(0)
         with self.assertRaisesRegex(runner.Failure, "^the listener has") as caught:
@@ -638,12 +739,25 @@ class FaultTests(unittest.TestCase):
 class ScriptedGuest(runner.Guest):
     """A guest that answers the commands the launch check runs with the text a booted release prints."""
 
-    ANSWERS = {"true": (0, "true\n"), "false": (1, "false\n"), "error": (1, "Error: could not access the Package Manager\n"),
-               "empty": (0, ""), "true-exit-1": (1, "true\n"), "false-exit-0": (0, "false\n")}
+    ANSWERS = {
+        "true": (0, "true\n"),
+        "false": (1, "false\n"),
+        "error": (1, "Error: could not access the Package Manager\n"),
+        "empty": (0, ""),
+        "true-exit-1": (1, "true\n"),
+        "false-exit-0": (0, "false\n"),
+    }
 
-    def __init__(self, *, property_value: str, dump: str, features: str, has_feature: str, log: str) -> None:  # no adb
+    def __init__(
+        self, *, property_value: str, dump: str, features: str, has_feature: str, log: str
+    ) -> None:  # no adb
         self.property_value, self.dump, self.features, self.has_feature, self.log = (
-            property_value, dump, features, has_feature, log)
+            property_value,
+            dump,
+            features,
+            has_feature,
+            log,
+        )
         self.early_log = ""
         self.commands: list[str] = []
 
@@ -672,15 +786,24 @@ class ScriptedGuest(runner.Guest):
 
 class LaunchStateTests(unittest.TestCase):
     def sensor_guest(self, **changes: str) -> ScriptedGuest:
-        settings = dict(property_value="1", dump=SENSOR_DUMP, features=FEATURES, has_feature="true",
-                        log=LOG_LINE % (0, 3, 1))
+        settings = dict(
+            property_value="1",
+            dump=SENSOR_DUMP,
+            features=FEATURES,
+            has_feature="true",
+            log=LOG_LINE % (0, 3, 1),
+        )
         settings.update(changes)
         return ScriptedGuest(**settings)
 
     def older_guest(self, **changes: str) -> ScriptedGuest:
-        settings = dict(property_value="", dump=OLDER_DUMP,
-                        features=FEATURES.replace("feature:android.hardware.sensor.compass\n", ""),
-                        has_feature="false", log=LOG_LINE % (0, 2, 0))
+        settings = dict(
+            property_value="",
+            dump=OLDER_DUMP,
+            features=FEATURES.replace("feature:android.hardware.sensor.compass\n", ""),
+            has_feature="false",
+            log=LOG_LINE % (0, 2, 0),
+        )
         settings.update(changes)
         return ScriptedGuest(**settings)
 
@@ -695,18 +818,31 @@ class LaunchStateTests(unittest.TestCase):
         guest = self.sensor_guest(dump=ORIENTATION_DUMP, log=LOG_LINE % (1, 4, 1))
         self.assertIn("4 sensors", runner.launch_state(guest, True, True))
         # The log line counts four, but a launch without the orientation argument expects three and no entry for it.
-        with self.assertRaisesRegex(runner.Failure, "device orientation sensor .* for a launch without its argument"):
-            runner.launch_state(self.sensor_guest(dump=ORIENTATION_DUMP, log=LOG_LINE % (1, 4, 1)), True, False)
+        with self.assertRaisesRegex(
+            runner.Failure, "device orientation sensor .* for a launch without its argument"
+        ):
+            runner.launch_state(
+                self.sensor_guest(dump=ORIENTATION_DUMP, log=LOG_LINE % (1, 4, 1)), True, False
+            )
         # Whatever its name, a type-27 sensor is the orientation sensor: a launch without its argument lists none.
         renamed = ORIENTATION_DUMP.replace("Host Device Orientation  ", "Some Other Sensor Name   ")
-        with self.assertRaisesRegex(runner.Failure, r"by name or type 27\) for a launch without its argument"):
-            runner.launch_state(self.sensor_guest(dump=renamed, log=LOG_LINE % (0, 4, 1)), True, False)
+        with self.assertRaisesRegex(
+            runner.Failure, r"by name or type 27\) for a launch without its argument"
+        ):
+            runner.launch_state(
+                self.sensor_guest(dump=renamed, log=LOG_LINE % (0, 4, 1)), True, False
+            )
         # A launch that carried the argument needs the type-27 entry, whatever the log line says.
         with self.assertRaisesRegex(runner.Failure, r"not Host Device Orientation \(type 27\)"):
             runner.launch_state(self.sensor_guest(log=LOG_LINE % (1, 4, 1)), True, True)
         with self.assertRaisesRegex(runner.Failure, r"not Host Device Orientation \(type 27\)"):
-            runner.launch_state(self.sensor_guest(dump=ORIENTATION_DUMP.replace("(27)", "(3)"), log=LOG_LINE % (1, 4, 1)),
-                                True, True)
+            runner.launch_state(
+                self.sensor_guest(
+                    dump=ORIENTATION_DUMP.replace("(27)", "(3)"), log=LOG_LINE % (1, 4, 1)
+                ),
+                True,
+                True,
+            )
 
     def test_a_release_without_the_argument_lists_nothing_and_declares_nothing(self) -> None:
         note = runner.launch_state(self.older_guest(), False, False)
@@ -714,12 +850,16 @@ class LaunchStateTests(unittest.TestCase):
         self.assertIn("not declared", note)
         # An older image's own line has no compass part.
         older = "I MotionSubHal: Andarium motion: ro.boot.kernarium.orientation=0, 2 sensors"
-        self.assertIn("compass=not said", runner.launch_state(self.older_guest(log=older), False, False))
+        self.assertIn(
+            "compass=not said", runner.launch_state(self.older_guest(log=older), False, False)
+        )
 
     def test_an_older_release_given_the_argument_reads_it_and_lists_nothing(self) -> None:
         # The application passes the argument to every image; an older one has the property and no consumer of it.
-        guest = self.older_guest(property_value="1", log="I MotionSubHal: Andarium motion: "
-                                 "ro.boot.kernarium.orientation=0, 2 sensors")
+        guest = self.older_guest(
+            property_value="1",
+            log="I MotionSubHal: Andarium motion: ro.boot.kernarium.orientation=0, 2 sensors",
+        )
         self.assertIn("no magnetic field sensor", runner.launch_state(guest, False, False, True))
         with self.assertRaisesRegex(runner.Failure, "reads '1', expected nothing"):
             runner.launch_state(guest, False, False)
@@ -729,39 +869,134 @@ class LaunchStateTests(unittest.TestCase):
     def test_each_way_the_launch_state_can_be_wrong(self) -> None:
         cases = [
             ("the property is unset", self.sensor_guest(property_value=""), True, "reads ''"),
-            ("the sensor is not listed", self.sensor_guest(dump=OLDER_DUMP), True, "not Host Magnetometer"),
-            ("the sensor is not 1 Hz to 50 Hz",
-             self.sensor_guest(dump=SENSOR_DUMP.replace("maxRate=50.00Hz", "maxRate=100.00Hz")), True,
-             "not listed at 1 Hz to 50 Hz"),
-            ("no rotation vector with the magnetometer", self.sensor_guest(dump=without(SENSOR_DUMP, "(11)")), True,
-             "no rotation vector with the magnetometer"),
-            ("no geomagnetic rotation vector with the magnetometer",
-             self.sensor_guest(dump=without(SENSOR_DUMP, "(20)")), True, "no geomagnetic rotation vector"),
-            ("a rotation vector without the magnetometer",
-             self.older_guest(dump=without(SENSOR_DUMP, "Host Magnetometer")), False,
-             "need a magnetometer without one"),
-            ("the sensor is on-change", self.sensor_guest(dump=SENSOR_DUMP.replace(
-                "continuous | minRate=1.00Hz | maxRate=50.00Hz", "on-change | maxDelay=0us")), True,
-             "not continuous and non-wake-up"),
-            ("the feature is missing", self.sensor_guest(features="feature:android.hardware.touchscreen\n"), True,
-             "pm list features says False"),
-            ("the package manager disagrees", self.sensor_guest(has_feature="false"), True, "has-feature says False"),
-            ("the package manager errors", self.sensor_guest(has_feature="error"), True, "exit 1 and 'Error"),
-            ("the package manager says nothing", self.sensor_guest(has_feature="empty"), True, "exit 0 and ''"),
-            ("true with the exit status of false", self.sensor_guest(has_feature="true-exit-1"), True, "exit 1 and 'true'"),
-            ("false with the exit status of true", self.older_guest(has_feature="false-exit-0"), False, "exit 0 and 'false'"),
-            ("an error for an absent feature", self.older_guest(has_feature="error"), False, "exit 1 and 'Error"),
-            ("an empty answer for an absent feature", self.older_guest(has_feature="empty"), False, "exit 0 and ''"),
-            ("a denial", self.sensor_guest(log=LOG_LINE % (0, 3, 1) + "\navc:  denied  { read } for "
-                                           "property=ro.boot.kernarium.compass scontext=u:r:system_server:s0"),
-             True, "SELinux denials"),
-            ("the log says another count", self.sensor_guest(log=LOG_LINE % (0, 2, 1)), True, "expected 3 sensors"),
-            ("the log says the property is off", self.sensor_guest(log=LOG_LINE % (0, 3, 0)), True, "compass=0"),
+            (
+                "the sensor is not listed",
+                self.sensor_guest(dump=OLDER_DUMP),
+                True,
+                "not Host Magnetometer",
+            ),
+            (
+                "the sensor is not 1 Hz to 50 Hz",
+                self.sensor_guest(dump=SENSOR_DUMP.replace("maxRate=50.00Hz", "maxRate=100.00Hz")),
+                True,
+                "not listed at 1 Hz to 50 Hz",
+            ),
+            (
+                "no rotation vector with the magnetometer",
+                self.sensor_guest(dump=without(SENSOR_DUMP, "(11)")),
+                True,
+                "no rotation vector with the magnetometer",
+            ),
+            (
+                "no geomagnetic rotation vector with the magnetometer",
+                self.sensor_guest(dump=without(SENSOR_DUMP, "(20)")),
+                True,
+                "no geomagnetic rotation vector",
+            ),
+            (
+                "a rotation vector without the magnetometer",
+                self.older_guest(dump=without(SENSOR_DUMP, "Host Magnetometer")),
+                False,
+                "need a magnetometer without one",
+            ),
+            (
+                "the sensor is on-change",
+                self.sensor_guest(
+                    dump=SENSOR_DUMP.replace(
+                        "continuous | minRate=1.00Hz | maxRate=50.00Hz", "on-change | maxDelay=0us"
+                    )
+                ),
+                True,
+                "not continuous and non-wake-up",
+            ),
+            (
+                "the feature is missing",
+                self.sensor_guest(features="feature:android.hardware.touchscreen\n"),
+                True,
+                "pm list features says False",
+            ),
+            (
+                "the package manager disagrees",
+                self.sensor_guest(has_feature="false"),
+                True,
+                "has-feature says False",
+            ),
+            (
+                "the package manager errors",
+                self.sensor_guest(has_feature="error"),
+                True,
+                "exit 1 and 'Error",
+            ),
+            (
+                "the package manager says nothing",
+                self.sensor_guest(has_feature="empty"),
+                True,
+                "exit 0 and ''",
+            ),
+            (
+                "true with the exit status of false",
+                self.sensor_guest(has_feature="true-exit-1"),
+                True,
+                "exit 1 and 'true'",
+            ),
+            (
+                "false with the exit status of true",
+                self.older_guest(has_feature="false-exit-0"),
+                False,
+                "exit 0 and 'false'",
+            ),
+            (
+                "an error for an absent feature",
+                self.older_guest(has_feature="error"),
+                False,
+                "exit 1 and 'Error",
+            ),
+            (
+                "an empty answer for an absent feature",
+                self.older_guest(has_feature="empty"),
+                False,
+                "exit 0 and ''",
+            ),
+            (
+                "a denial",
+                self.sensor_guest(
+                    log=LOG_LINE % (0, 3, 1) + "\navc:  denied  { read } for "
+                    "property=ro.boot.kernarium.compass scontext=u:r:system_server:s0"
+                ),
+                True,
+                "SELinux denials",
+            ),
+            (
+                "the log says another count",
+                self.sensor_guest(log=LOG_LINE % (0, 2, 1)),
+                True,
+                "expected 3 sensors",
+            ),
+            (
+                "the log says the property is off",
+                self.sensor_guest(log=LOG_LINE % (0, 3, 0)),
+                True,
+                "compass=0",
+            ),
             ("held at boot", self.sensor_guest(dump=HELD_DUMP), True, "held at boot"),
-            ("listed without the argument", self.older_guest(dump=SENSOR_DUMP), False, "without the argument"),
-            ("a feature without the argument", self.older_guest(features=FEATURES, has_feature="true"), False,
-             "expected False"),
-            ("the property is set without the argument", self.older_guest(property_value="1"), False, "reads '1'"),
+            (
+                "listed without the argument",
+                self.older_guest(dump=SENSOR_DUMP),
+                False,
+                "without the argument",
+            ),
+            (
+                "a feature without the argument",
+                self.older_guest(features=FEATURES, has_feature="true"),
+                False,
+                "expected False",
+            ),
+            (
+                "the property is set without the argument",
+                self.older_guest(property_value="1"),
+                False,
+                "reads '1'",
+            ),
         ]
         for label, guest, compass, message in cases:
             with self.subTest(label), self.assertRaisesRegex(runner.Failure, message):
@@ -773,8 +1008,17 @@ class ReportGuest:
 
     serial = "127.0.0.1:5586"
 
-    def __init__(self, azimuths: list[float | None], count: int = 40, cycle: bool = False, *, advance: bool = True,
-                 valid: bool = True, report_run: str | None = None, probe_run_id: str | None = None) -> None:
+    def __init__(
+        self,
+        azimuths: list[float | None],
+        count: int = 40,
+        cycle: bool = False,
+        *,
+        advance: bool = True,
+        valid: bool = True,
+        report_run: str | None = None,
+        probe_run_id: str | None = None,
+    ) -> None:
         self.azimuths, self.count, self.looks, self.cycle = list(azimuths), count, 0, cycle
         self.advance, self.valid, self.report_run = advance, valid, report_run
         if probe_run_id is not None:
@@ -784,12 +1028,20 @@ class ReportGuest:
         pass
 
     def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
-        value = self.azimuths[self.looks % len(self.azimuths) if self.cycle else min(self.looks, len(self.azimuths) - 1)]
+        value = self.azimuths[
+            self.looks % len(self.azimuths)
+            if self.cycle
+            else min(self.looks, len(self.azimuths) - 1)
+        ]
         # The rotation vector's count grows with every look, as events do; ``advance=False`` freezes it.
         count = self.count + (self.looks if self.advance else 0) if value is not None else 0
         self.looks += 1
-        report = {"mode": "compass", "valid": self.valid, "magnetometer": {"count": 50},
-                  "rotation_vector": {"count": count, "azimuth_deg": value}}
+        report = {
+            "mode": "compass",
+            "valid": self.valid,
+            "magnetometer": {"count": 50},
+            "rotation_vector": {"count": count, "azimuth_deg": value},
+        }
         if self.report_run is not None:
             report["run_id"] = self.report_run
         return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(report))
@@ -807,15 +1059,23 @@ class StreamingHost:
 
 
 class RotationVectorTests(unittest.TestCase):
-    def run_step(self, azimuths: list[float | None], seconds: float = 90, cycle: bool = False, **report) -> str:
+    def run_step(
+        self, azimuths: list[float | None], seconds: float = 90, cycle: bool = False, **report
+    ) -> str:
         host = StreamingHost()
-        with mock.patch.object(runner.orient.time, "sleep"), mock.patch.object(runner, "ROTATION_SECONDS", seconds):
+        with (
+            mock.patch.object(runner.orient.time, "sleep"),
+            mock.patch.object(runner, "ROTATION_SECONDS", seconds),
+        ):
             note = runner.rotation_vector(ReportGuest(azimuths, cycle=cycle, **report), host)
         self.assertEqual(host.streams, [(runner.field_at_heading(0.0), 3)])
         return note
 
     def test_a_vector_that_settles_passes(self) -> None:
-        self.assertIn("azimuth settled at 1.5", self.run_step([None, 40.0, 20.0, 5.0, 2.0, 1.4, 1.6, 1.5, 1.5, 1.5, 1.5]))
+        self.assertIn(
+            "azimuth settled at 1.5",
+            self.run_step([None, 40.0, 20.0, 5.0, 2.0, 1.4, 1.6, 1.5, 1.5, 1.5, 1.5]),
+        )
 
     def test_a_settled_heading_far_from_the_field_is_noted_not_failed(self) -> None:
         self.assertIn("the fusion's heading is its own", self.run_step([120.0] * 6))
@@ -831,20 +1091,40 @@ class RotationVectorTests(unittest.TestCase):
 
     def test_a_stream_that_stops_after_one_event_never_settles(self) -> None:
         # The same report looked at again is not another sample: a frozen count passes no window.
-        with self.assertRaisesRegex(runner.Failure, r"1 samples of the azimuth so far, and the count is not advancing"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"1 samples of the azimuth so far, and the count is not advancing"
+        ):
             self.run_step([1.5], seconds=0.3, advance=False)
         # A stream that gave a few events and stopped before the window filled does not settle either.
         guest = ReportGuest([1.5], advance=True)
         original = guest.adb_run
-        guest.adb_run = lambda *arguments, timeout=0: original(*arguments) if guest.looks < 3 else (
-            subprocess.CompletedProcess(arguments, 0, stdout='{"mode":"compass","valid":true,"magnetometer":'
-                                        '{"count":50},"rotation_vector":{"count":42,"azimuth_deg":1.5}}'))
-        with mock.patch.object(runner.orient.time, "sleep"), mock.patch.object(runner, "ROTATION_SECONDS", 0.3):
-            with self.assertRaisesRegex(runner.Failure, "samples of the azimuth so far, and the count is not advancing"):
+        guest.adb_run = lambda *arguments, timeout=0: (
+            original(*arguments)
+            if guest.looks < 3
+            else (
+                subprocess.CompletedProcess(
+                    arguments,
+                    0,
+                    stdout='{"mode":"compass","valid":true,"magnetometer":'
+                    '{"count":50},"rotation_vector":{"count":42,"azimuth_deg":1.5}}',
+                )
+            )
+        )
+        with (
+            mock.patch.object(runner.orient.time, "sleep"),
+            mock.patch.object(runner, "ROTATION_SECONDS", 0.3),
+        ):
+            with self.assertRaisesRegex(
+                runner.Failure, "samples of the azimuth so far, and the count is not advancing"
+            ):
                 runner.rotation_vector(guest, StreamingHost())
 
-    def test_a_report_of_another_run_or_an_invalid_one_or_a_heading_that_is_no_number_never_passes(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "the report is of run '9', not the probe's '42'"):
+    def test_a_report_of_another_run_or_an_invalid_one_or_a_heading_that_is_no_number_never_passes(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            runner.Failure, "the report is of run '9', not the probe's '42'"
+        ):
             self.run_step([1.5] * 8, seconds=0.3, report_run="9", probe_run_id="42")
         self.assertIn("settled", self.run_step([1.5] * 8, report_run="42", probe_run_id="42"))
         with self.assertRaisesRegex(runner.Failure, "the probe says it is not valid"):
@@ -872,8 +1152,15 @@ class LiveGuest:
         self.system_server_start = {"before": 777, "after": 777}
         self.hal = {"before": (439, 1234), "after": (439, 1234)}
         self.magnetometer: dict = {
-            "count": 50, "last_ns": 1_000_000, "latest": list(runner.field_at_heading(0.0)), "accuracy": 3,
-            "resolution": 0.125, "max_range": 4912.0, "accuracy_calls": [3], "azimuth_deg": 0.0}
+            "count": 50,
+            "last_ns": 1_000_000,
+            "latest": list(runner.field_at_heading(0.0)),
+            "accuracy": 3,
+            "resolution": 0.125,
+            "max_range": 4912.0,
+            "accuracy_calls": [3],
+            "azimuth_deg": 0.0,
+        }
 
     def alive(self) -> None:
         pass
@@ -890,27 +1177,44 @@ class LiveGuest:
             pid = command.split("/")[2]
             if pid == self.system_server_pid[self.stage]:
                 return f"{pid} (system_server) S 1 1 1 0 -1 4194560 1 0 0 0 5 3 0 0 20 0 8 0 {self.system_server_start[self.stage]} 9 1\n"
-            return (f"{self.hal[self.stage][0]} (android.hardwar) S 1 439 439 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 8 0 "
-                    f"{self.hal[self.stage][1]} 99999 1\n")
+            return (
+                f"{self.hal[self.stage][0]} (android.hardwar) S 1 439 439 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 8 0 "
+                f"{self.hal[self.stage][1]} 99999 1\n"
+            )
         raise AssertionError(command)
 
     def adb_run(self, *arguments: str, timeout: float = 0) -> subprocess.CompletedProcess:
-        report = {"mode": "compass", "run_id": self.report_run, "valid": True, "magnetometer": dict(self.magnetometer),
-                  "rotation_vector": {"count": 5}}
+        report = {
+            "mode": "compass",
+            "run_id": self.report_run,
+            "valid": True,
+            "magnetometer": dict(self.magnetometer),
+            "rotation_vector": {"count": 5},
+        }
         return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(report))
 
-    def deliver(self, field: tuple[float, float, float], *, count: int | None = None, last_ns: int | None = None) -> None:
+    def deliver(
+        self,
+        field: tuple[float, float, float],
+        *,
+        count: int | None = None,
+        last_ns: int | None = None,
+    ) -> None:
         self.magnetometer["latest"] = list(field)
         self.magnetometer["count"] = self.magnetometer["count"] + 30 if count is None else count
-        self.magnetometer["last_ns"] = self.magnetometer["last_ns"] + 1_000_000_000 if last_ns is None else last_ns
+        self.magnetometer["last_ns"] = (
+            self.magnetometer["last_ns"] + 1_000_000_000 if last_ns is None else last_ns
+        )
 
 
 class WaitFieldTests(unittest.TestCase):
     EXPECTED = (0.0, 25.0, -40.0)
 
     def wait(self, guest: LiveGuest, **keywords) -> dict:
-        with mock.patch.object(runner.orient.time, "sleep"), mock.patch.dict(
-                runner.wait_field.__kwdefaults__, {"seconds": 0.2}):
+        with (
+            mock.patch.object(runner.orient.time, "sleep"),
+            mock.patch.dict(runner.wait_field.__kwdefaults__, {"seconds": 0.2}),
+        ):
             return runner.wait_field(guest, self.EXPECTED, "a field", **keywords)
 
     def failing(self, guest: LiveGuest, message: str, **keywords) -> None:
@@ -922,7 +1226,9 @@ class WaitFieldTests(unittest.TestCase):
         guest.magnetometer["latest"] = list(self.EXPECTED)
         self.assertEqual(self.wait(guest, status=3, callback=True, heading=0.0)["count"], 50)
 
-    def test_a_value_the_service_rounded_passes_within_half_its_quantum_and_not_beyond(self) -> None:
+    def test_a_value_the_service_rounded_passes_within_half_its_quantum_and_not_beyond(
+        self,
+    ) -> None:
         for resolution in (0.125, 4912 / 32768):
             quantum = resolution * runner.SERVICE_FACTOR
             guest = LiveGuest()
@@ -965,9 +1271,13 @@ class WaitFieldTests(unittest.TestCase):
         self.failing(guest, "accuracy 2, not 3", status=3)
         # SensorEvent.accuracy says 3 but onAccuracyChanged was last called with another value, or never.
         guest.magnetometer.update(accuracy=3, accuracy_calls=[3, 1])
-        self.failing(guest, "onAccuracyChanged was last called with 1, not 3", status=3, callback=True)
+        self.failing(
+            guest, "onAccuracyChanged was last called with 1, not 3", status=3, callback=True
+        )
         guest.magnetometer["accuracy_calls"] = []
-        self.failing(guest, "onAccuracyChanged was last called with None, not 3", status=3, callback=True)
+        self.failing(
+            guest, "onAccuracyChanged was last called with None, not 3", status=3, callback=True
+        )
 
     def test_a_report_of_another_run_is_never_taken(self) -> None:
         guest = LiveGuest()
@@ -978,8 +1288,11 @@ class WaitFieldTests(unittest.TestCase):
         self.wait(guest)
 
     def test_a_new_sample_must_advance_both_the_count_and_the_timestamp(self) -> None:
-        for label, count, last_ns in (("frozen", 50, 1_000_000), ("the count only", 80, 1_000_000),
-                                      ("the timestamp only", 50, 2_000_000)):
+        for label, count, last_ns in (
+            ("frozen", 50, 1_000_000),
+            ("the count only", 80, 1_000_000),
+            ("the timestamp only", 50, 2_000_000),
+        ):
             guest = LiveGuest()
             guest.magnetometer.update(latest=list(self.EXPECTED), count=count, last_ns=last_ns)
             with self.subTest(label):
@@ -993,8 +1306,15 @@ class RefusingHost:
     """The host's end for the steps that make the guest end a connection: what the runner does to it, and the answers
     a guest of each kind gives."""
 
-    def __init__(self, guest: LiveGuest, *, ends: bool = True, in_use: bool = True, recovers: bool = True,
-                 frames: list | None = None) -> None:
+    def __init__(
+        self,
+        guest: LiveGuest,
+        *,
+        ends: bool = True,
+        in_use: bool = True,
+        recovers: bool = True,
+        frames: list | None = None,
+    ) -> None:
         self.guest, self.ends, self.in_use, self.recovers = guest, ends, in_use, recovers
         self.frames = list(frames or [])
         #: What the next connection's first frame is, for a guest of an older wire.
@@ -1031,8 +1351,10 @@ class RefusingHost:
 
 class RefusedRecordTests(unittest.TestCase):
     def step(self, guest: LiveGuest, host: RefusingHost) -> str:
-        with mock.patch.object(runner.orient.time, "sleep"), mock.patch.dict(
-                runner.wait_field.__kwdefaults__, {"seconds": 0.2}):
+        with (
+            mock.patch.object(runner.orient.time, "sleep"),
+            mock.patch.dict(runner.wait_field.__kwdefaults__, {"seconds": 0.2}),
+        ):
             return runner.refused_record(guest, host)
 
     def test_a_guest_that_recovers_with_a_new_field_and_the_same_processes_passes(self) -> None:
@@ -1043,10 +1365,14 @@ class RefusedRecordTests(unittest.TestCase):
         self.assertIn("sensors HAL (pid 439)", note)
         # The record sent is the one the guest refuses, with the closure announced first; the field after it is
         # another heading's than the one before.
-        self.assertEqual(host.sent, [runner.magnetic_record(0.0, runner.HORIZONTAL, runner.VERTICAL, 4)])
+        self.assertEqual(
+            host.sent, [runner.magnetic_record(0.0, runner.HORIZONTAL, runner.VERTICAL, 4)]
+        )
         self.assertEqual(host.connects, 1)
         self.assertEqual(host.streams[-1], (runner.field_at_heading(runner.RECOVERY_HEADING), 3))
-        self.assertNotEqual(runner.field_at_heading(runner.RECOVERY_HEADING), runner.field_at_heading(0.0))
+        self.assertNotEqual(
+            runner.field_at_heading(runner.RECOVERY_HEADING), runner.field_at_heading(0.0)
+        )
 
     def test_a_report_that_never_moves_again_is_no_recovery(self) -> None:
         guest = LiveGuest()
@@ -1055,16 +1381,27 @@ class RefusedRecordTests(unittest.TestCase):
         # The old field with a new count and timestamp is not the field that was sent.
         guest = LiveGuest()
         host = RefusingHost(guest)
-        host.stream = lambda field, status=3, gravity=None: guest.deliver(tuple(guest.magnetometer["latest"])) if guest.stage == "after" else None  # type: ignore[method-assign]
+        host.stream = lambda field, status=3, gravity=None: (
+            guest.deliver(tuple(guest.magnetometer["latest"])) if guest.stage == "after" else None
+        )  # type: ignore[method-assign]
         with self.assertRaisesRegex(runner.Failure, "the listener has"):
             self.step(guest, host)
 
     def test_the_sensors_hal_or_system_server_restarting_fails_it(self) -> None:
         for label, change, message in (
-                ("a new pid", {"hal": {"after": (500, 1234)}}, "sensors HAL restarted"),
-                ("the same pid and a new start time", {"hal": {"after": (439, 9999)}}, "sensors HAL restarted"),
-                ("system_server", {"system_server_pid": {"after": "2000"}}, "system_server restarted"),
-                ("system_server's start time", {"system_server_start": {"after": 999}}, "system_server restarted")):
+            ("a new pid", {"hal": {"after": (500, 1234)}}, "sensors HAL restarted"),
+            (
+                "the same pid and a new start time",
+                {"hal": {"after": (439, 9999)}},
+                "sensors HAL restarted",
+            ),
+            ("system_server", {"system_server_pid": {"after": "2000"}}, "system_server restarted"),
+            (
+                "system_server's start time",
+                {"system_server_start": {"after": 999}},
+                "system_server restarted",
+            ),
+        ):
             guest = LiveGuest()
             for name, value in change.items():
                 getattr(guest, name).update(value)
@@ -1098,15 +1435,26 @@ class OlderWireTests(unittest.TestCase):
         note = self.step(guest, RefusingHost(guest, frames=[runner.Frame(1, 0, 10_000, 10_000)]))
         self.assertIn("sensors HAL, pid 439, did not restart", note)
         guest = LiveGuest()
-        self.assertIn("ANC2 only", self.step(
-            guest, RefusingHost(guest, frames=[runner.Frame(2, 0, 10_000, 10_000)]), with_orientation=True))
+        self.assertIn(
+            "ANC2 only",
+            self.step(
+                guest,
+                RefusingHost(guest, frames=[runner.Frame(2, 0, 10_000, 10_000)]),
+                with_orientation=True,
+            ),
+        )
 
     def test_the_hal_or_system_server_restarting_or_a_frame_of_the_new_wire_fails_it(self) -> None:
         for label, change, message in (
-                ("the HAL", {"hal": {"after": (500, 1234)}}, "sensors HAL restarted"),
-                ("the HAL's start time", {"hal": {"after": (439, 5)}}, "sensors HAL restarted"),
-                ("system_server", {"system_server_pid": {"after": "2000"}}, "system_server restarted"),
-                ("system_server's start time", {"system_server_start": {"after": 999}}, "system_server restarted")):
+            ("the HAL", {"hal": {"after": (500, 1234)}}, "sensors HAL restarted"),
+            ("the HAL's start time", {"hal": {"after": (439, 5)}}, "sensors HAL restarted"),
+            ("system_server", {"system_server_pid": {"after": "2000"}}, "system_server restarted"),
+            (
+                "system_server's start time",
+                {"system_server_start": {"after": 999}},
+                "system_server restarted",
+            ),
+        ):
             guest = LiveGuest()
             for name, value in change.items():
                 getattr(guest, name).update(value)
@@ -1114,10 +1462,14 @@ class OlderWireTests(unittest.TestCase):
                 self.step(guest, RefusingHost(guest, frames=[runner.Frame(1, 0, 10_000, 10_000)]))
         guest = LiveGuest()
         with self.assertRaisesRegex(runner.Failure, "frames of an image without the sensor"):
-            self.step(guest, RefusingHost(guest, frames=[runner.Frame(3, 0, 10_000, 10_000, 20_000)]))
+            self.step(
+                guest, RefusingHost(guest, frames=[runner.Frame(3, 0, 10_000, 10_000, 20_000)])
+            )
         guest = LiveGuest()
         with self.assertRaisesRegex(runner.Failure, "kept the connection"):
-            self.step(guest, RefusingHost(guest, ends=False, frames=[runner.Frame(1, 0, 10_000, 10_000)]))
+            self.step(
+                guest, RefusingHost(guest, ends=False, frames=[runner.Frame(1, 0, 10_000, 10_000)])
+            )
 
 
 class FeedTests(unittest.TestCase):
@@ -1125,8 +1477,10 @@ class FeedTests(unittest.TestCase):
         host = StreamingHost()
         host.connect = lambda: None
         host.wait_frame = lambda seconds: object()
-        with mock.patch.object(runner.time, "sleep"), mock.patch.object(
-                runner.time, "monotonic", side_effect=[0.0, 0.0, 1.0, 2.5, 3.5, 5.0]):
+        with (
+            mock.patch.object(runner.time, "sleep"),
+            mock.patch.object(runner.time, "monotonic", side_effect=[0.0, 0.0, 1.0, 2.5, 3.5, 5.0]),
+        ):
             note = runner.feed(ReportGuest([0.0]), host, 3)
         self.assertIn("fed 3 s on 127.0.0.1:5586", note)
         self.assertEqual(host.streams, [(runner.field_at_heading(0.0), 3)])

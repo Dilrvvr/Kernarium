@@ -17,7 +17,6 @@ import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import random
 import shutil
 import struct
@@ -27,10 +26,12 @@ import tempfile
 import unittest
 import zipfile
 import zlib
+from pathlib import Path
 from unittest import mock
 
-
-SCRIPT = Path(__file__).resolve().parents[2] / "integration/android/run_android_installation_identity.py"
+SCRIPT = (
+    Path(__file__).resolve().parents[2] / "integration/android/run_android_installation_identity.py"
+)
 SPEC = importlib.util.spec_from_file_location("run_android_installation_identity", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 runner = importlib.util.module_from_spec(SPEC)
@@ -45,8 +46,12 @@ BLUETOOTH_SALT = "00112233445566778899aabbccddeeffffeeddccbbaa998877665544332211
 
 def bluetooth_members(**changes: object) -> dict:
     """The four members of a Bluetooth file, with the changes a case makes."""
-    members = {"schema": 1, "serialno": SERIAL, "bluetooth_address": BLUETOOTH_ADDRESS,
-               "bluetooth_salt": BLUETOOTH_SALT}
+    members = {
+        "schema": 1,
+        "serialno": SERIAL,
+        "bluetooth_address": BLUETOOTH_ADDRESS,
+        "bluetooth_salt": BLUETOOTH_SALT,
+    }
     members.update(changes)
     return members
 
@@ -57,11 +62,14 @@ def listing(address: str) -> str:
         "9: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UNKNOWN group default qlen 1000\n"
         f"    link/ether {address.upper()} brd ff:ff:ff:ff:ff:ff\n"
         "    inet 10.0.2.15/24 brd 10.0.2.255 scope global eth0\n"
-        "       valid_lft forever preferred_lft forever\n")
+        "       valid_lft forever preferred_lft forever\n"
+    )
 
 
 class FakeDevice:
-    def __init__(self, serial: str = SERIAL, boot_serial: str = SERIAL, address: str = ETHERNET) -> None:
+    def __init__(
+        self, serial: str = SERIAL, boot_serial: str = SERIAL, address: str = ETHERNET
+    ) -> None:
         self.properties = {"ro.serialno": serial, "ro.boot.serialno": boot_serial}
         self.address = address
         self.command_line = f"quiet androidboot.serialno={boot_serial} console=ttyS0"
@@ -84,8 +92,11 @@ class InstanceDirectory:
         self.path = Path(self.scratch.name)
 
     def write(self, members: dict | None = None, mode: int = 0o600) -> Path:
-        members = members if members is not None else {
-            "schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}
+        members = (
+            members
+            if members is not None
+            else {"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}
+        )
         file = self.path / runner.IDENTITY_FILE
         file.write_text(json.dumps(members))
         os.chmod(file, mode)
@@ -124,7 +135,10 @@ class IdentityFileTests(unittest.TestCase):
             "readable by the group": (None, 0o640),
             "readable by everyone": (None, 0o644),
             "another schema": ({"schema": 2, "serialno": SERIAL, "ethernet_mac": ETHERNET}, 0o600),
-            "another member": ({"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET, "x": 1}, 0o600),
+            "another member": (
+                {"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET, "x": 1},
+                0o600,
+            ),
             "a missing member": ({"schema": 1, "serialno": SERIAL}, 0o600),
         }
         for name, case in refused.items():
@@ -149,8 +163,10 @@ class BluetoothFileTests(unittest.TestCase):
         directory = InstanceDirectory(self)
         directory.write_bluetooth()
         content, members = runner.read_bluetooth_file(directory.path, SERIAL)
-        self.assertEqual((members["bluetooth_address"], members["bluetooth_salt"]),
-                         (BLUETOOTH_ADDRESS, BLUETOOTH_SALT))
+        self.assertEqual(
+            (members["bluetooth_address"], members["bluetooth_salt"]),
+            (BLUETOOTH_ADDRESS, BLUETOOTH_SALT),
+        )
         self.assertEqual(json.loads(content), members)
 
     def test_what_the_runner_refuses(self) -> None:
@@ -163,28 +179,51 @@ class BluetoothFileTests(unittest.TestCase):
             "readable by everyone": (None, 0o644),
             "another schema": (bluetooth_members(schema=2), 0o600),
             "another member": (bluetooth_members(x=1), 0o600),
-            "the identity file's members": ({"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET}, 0o600),
+            "the identity file's members": (
+                {"schema": 1, "serialno": SERIAL, "ethernet_mac": ETHERNET},
+                0o600,
+            ),
             "no serial number": (without("serialno"), 0o600),
             "no address": (without("bluetooth_address"), 0o600),
             "no salt": (without("bluetooth_salt"), 0o600),
             "another serial number": (bluetooth_members(serialno="fedcba9876543210"), 0o600),
             "not an object": ([1, 2], 0o600),
-            "a multicast address": (bluetooth_members(bluetooth_address="07:11:22:33:44:55"), 0o600),
-            "a universal address": (bluetooth_members(bluetooth_address="04:11:22:33:44:55"), 0o600),
+            "a multicast address": (
+                bluetooth_members(bluetooth_address="07:11:22:33:44:55"),
+                0o600,
+            ),
+            "a universal address": (
+                bluetooth_members(bluetooth_address="04:11:22:33:44:55"),
+                0o600,
+            ),
             "a short address": (bluetooth_members(bluetooth_address="06:11:22:33:44"), 0o600),
             "an address that is a number": (bluetooth_members(bluetooth_address=6), 0o600),
-            "the address of no controller": (bluetooth_members(bluetooth_address="02:00:00:00:00:00"), 0o600),
+            "the address of no controller": (
+                bluetooth_members(bluetooth_address="02:00:00:00:00:00"),
+                0o600,
+            ),
             "a short salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT[2:]), 0o600),
             "a long salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT + "00"), 0o600),
             "a salt that is not digits": (bluetooth_members(bluetooth_salt="g" * 64), 0o600),
             "a salt of zeros": (bluetooth_members(bluetooth_salt="0" * 64), 0o600),
             "an upper case salt": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT.upper()), 0o600),
             # A pattern anchored with `$` takes a value that ends in a newline.
-            "the address of no controller and a newline":
-                (bluetooth_members(bluetooth_address="02:00:00:00:00:00\n"), 0o600),
-            "an address and a newline": (bluetooth_members(bluetooth_address=BLUETOOTH_ADDRESS + "\n"), 0o600),
-            "a salt of zeros and a newline": (bluetooth_members(bluetooth_salt="0" * 64 + "\n"), 0o600),
-            "a salt and a newline": (bluetooth_members(bluetooth_salt=BLUETOOTH_SALT + "\n"), 0o600),
+            "the address of no controller and a newline": (
+                bluetooth_members(bluetooth_address="02:00:00:00:00:00\n"),
+                0o600,
+            ),
+            "an address and a newline": (
+                bluetooth_members(bluetooth_address=BLUETOOTH_ADDRESS + "\n"),
+                0o600,
+            ),
+            "a salt of zeros and a newline": (
+                bluetooth_members(bluetooth_salt="0" * 64 + "\n"),
+                0o600,
+            ),
+            "a salt and a newline": (
+                bluetooth_members(bluetooth_salt=BLUETOOTH_SALT + "\n"),
+                0o600,
+            ),
         }
         for name, case in refused.items():
             with self.subTest(name):
@@ -212,17 +251,23 @@ class BluetoothFileTests(unittest.TestCase):
 
 
 class GuestMatchesFileTests(unittest.TestCase):
-    def check(self, device: FakeDevice, members: dict | None = None,
-              bluetooth: dict | None = None) -> runner.Identity:
+    def check(
+        self, device: FakeDevice, members: dict | None = None, bluetooth: dict | None = None
+    ) -> runner.Identity:
         directory = InstanceDirectory(self)
         directory.write(members)
-        directory.write_bluetooth(bluetooth if bluetooth is not None else bluetooth_members(
-            serialno=(members or {}).get("serialno", SERIAL)))
+        directory.write_bluetooth(
+            bluetooth
+            if bluetooth is not None
+            else bluetooth_members(serialno=(members or {}).get("serialno", SERIAL))
+        )
         return runner.check_guest_matches_file(device, directory.path)
 
     def test_a_guest_that_reports_the_files_values_passes(self) -> None:
         identity = self.check(FakeDevice())
-        self.assertEqual((identity.serial, identity.boot_serial, identity.ethernet), (SERIAL, SERIAL, ETHERNET))
+        self.assertEqual(
+            (identity.serial, identity.boot_serial, identity.ethernet), (SERIAL, SERIAL, ETHERNET)
+        )
 
     def test_every_difference_fails(self) -> None:
         cases = {
@@ -232,8 +277,7 @@ class GuestMatchesFileTests(unittest.TestCase):
         }
         for name, command_line in {
             "no serial number on the command line": "quiet console=ttyS0",
-            "the release's serial number beside the installation's":
-                f"androidboot.serialno={runner.LEGACY_SERIAL} androidboot.serialno={SERIAL}",
+            "the release's serial number beside the installation's": f"androidboot.serialno={runner.LEGACY_SERIAL} androidboot.serialno={SERIAL}",
             "another serial number on the command line": "androidboot.serialno=fedcba9876543210",
             "the serial number twice": f"androidboot.serialno={SERIAL} androidboot.serialno={SERIAL}",
         }.items():
@@ -246,10 +290,15 @@ class GuestMatchesFileTests(unittest.TestCase):
 
     def test_a_guest_that_is_given_a_bluetooth_value_fails(self) -> None:
         compact = BLUETOOTH_ADDRESS.replace(":", "")
-        for name, value in (("address", BLUETOOTH_ADDRESS), ("upper case address", BLUETOOTH_ADDRESS.upper()),
-                            ("address with dashes", BLUETOOTH_ADDRESS.replace(":", "-")),
-                            ("address without separators", compact), ("upper case compact address", compact.upper()),
-                            ("salt", BLUETOOTH_SALT), ("upper case salt", BLUETOOTH_SALT.upper())):
+        for name, value in (
+            ("address", BLUETOOTH_ADDRESS),
+            ("upper case address", BLUETOOTH_ADDRESS.upper()),
+            ("address with dashes", BLUETOOTH_ADDRESS.replace(":", "-")),
+            ("address without separators", compact),
+            ("upper case compact address", compact.upper()),
+            ("salt", BLUETOOTH_SALT),
+            ("upper case salt", BLUETOOTH_SALT.upper()),
+        ):
             device = FakeDevice()
             device.command_line += f" androidboot.kernarium.x={value}"
             with self.subTest(name), self.assertRaises(runner.Failure) as raised:
@@ -266,8 +315,15 @@ class GuestMatchesFileTests(unittest.TestCase):
     def test_the_releases_own_values_fail_even_when_the_file_holds_them(self) -> None:
         legacy_serial = {"schema": 1, "serialno": runner.LEGACY_SERIAL, "ethernet_mac": ETHERNET}
         with self.assertRaises(runner.Failure):
-            self.check(FakeDevice(serial=runner.LEGACY_SERIAL, boot_serial=runner.LEGACY_SERIAL), legacy_serial)
-        default_address = {"schema": 1, "serialno": SERIAL, "ethernet_mac": runner.DEFAULT_ETHERNET_MAC}
+            self.check(
+                FakeDevice(serial=runner.LEGACY_SERIAL, boot_serial=runner.LEGACY_SERIAL),
+                legacy_serial,
+            )
+        default_address = {
+            "schema": 1,
+            "serialno": SERIAL,
+            "ethernet_mac": runner.DEFAULT_ETHERNET_MAC,
+        }
         with self.assertRaises(runner.Failure):
             self.check(FakeDevice(address=runner.DEFAULT_ETHERNET_MAC), default_address)
 
@@ -286,12 +342,19 @@ class MaskTests(unittest.TestCase):
         self.addCleanup(runner.OBSERVED.clear)
 
     def test_serial_numbers_and_addresses_are_masked_wherever_they_stand(self) -> None:
-        text = ("Kernel command line: quiet androidboot.serialno=feedface12345678 console=ttyS0\n"
-                "[ro.serialno]: [feedface12345678]\n"
-                "    link/ether 02:AA:BB:CC:DD:EE brd ff:ff:ff:ff:ff:ff\n"
-                "mac 02-aa-bb-cc-dd-ef\n")
+        text = (
+            "Kernel command line: quiet androidboot.serialno=feedface12345678 console=ttyS0\n"
+            "[ro.serialno]: [feedface12345678]\n"
+            "    link/ether 02:AA:BB:CC:DD:EE brd ff:ff:ff:ff:ff:ff\n"
+            "mac 02-aa-bb-cc-dd-ef\n"
+        )
         masked = runner.mask(text)
-        for value in ("feedface12345678", "02:AA:BB:CC:DD:EE", "02-aa-bb-cc-dd-ef", "ff:ff:ff:ff:ff:ff"):
+        for value in (
+            "feedface12345678",
+            "02:AA:BB:CC:DD:EE",
+            "02-aa-bb-cc-dd-ef",
+            "ff:ff:ff:ff:ff:ff",
+        ):
             self.assertNotIn(value, masked)
         self.assertIn("quiet", masked)
         self.assertIn("console=ttyS0", masked)
@@ -307,13 +370,24 @@ class MaskTests(unittest.TestCase):
         known = runner.known_values([directory.path, directory.path / "absent"])
         self.assertEqual(set(known), {SERIAL, ETHERNET, ETHERNET.replace(":", "")})
 
-    def test_the_values_of_the_bluetooth_files_are_known_in_each_spelling_that_has_no_pattern(self) -> None:
+    def test_the_values_of_the_bluetooth_files_are_known_in_each_spelling_that_has_no_pattern(
+        self,
+    ) -> None:
         directory = InstanceDirectory(self)
         directory.write()
         directory.write_bluetooth()
         known = set(runner.known_values([directory.path]))
-        self.assertEqual(known, {SERIAL, ETHERNET, BLUETOOTH_ADDRESS, BLUETOOTH_SALT,
-                                 ETHERNET.replace(":", ""), BLUETOOTH_ADDRESS.replace(":", "")})
+        self.assertEqual(
+            known,
+            {
+                SERIAL,
+                ETHERNET,
+                BLUETOOTH_ADDRESS,
+                BLUETOOTH_SALT,
+                ETHERNET.replace(":", ""),
+                BLUETOOTH_ADDRESS.replace(":", ""),
+            },
+        )
 
     def test_a_value_the_runner_read_is_masked_after_its_file_is_gone(self) -> None:
         directory = InstanceDirectory(self)
@@ -323,12 +397,18 @@ class MaskTests(unittest.TestCase):
         runner.read_bluetooth_file(directory.path, SERIAL)
         sibling.unlink()
         known = set(runner.known_values([directory.path]))
-        self.assertTrue({BLUETOOTH_ADDRESS, BLUETOOTH_SALT, BLUETOOTH_ADDRESS.replace(":", "")} <= known)
-        self.assertNotIn(BLUETOOTH_SALT.upper(), runner.mask(f"salt {BLUETOOTH_SALT.upper()}", tuple(known)))
+        self.assertTrue(
+            {BLUETOOTH_ADDRESS, BLUETOOTH_SALT, BLUETOOTH_ADDRESS.replace(":", "")} <= known
+        )
+        self.assertNotIn(
+            BLUETOOTH_SALT.upper(), runner.mask(f"salt {BLUETOOTH_SALT.upper()}", tuple(known))
+        )
         # A file the run could not accept is read for its values as well.
         invalid = InstanceDirectory(self)
         invalid.write()
-        invalid.write_bluetooth(bluetooth_members(bluetooth_salt="0" * 64, bluetooth_address="02:00:00:00:00:00"))
+        invalid.write_bluetooth(
+            bluetooth_members(bluetooth_salt="0" * 64, bluetooth_address="02:00:00:00:00:00")
+        )
         with self.assertRaises(runner.Failure):
             runner.read_bluetooth_file(invalid.path, SERIAL)
         self.assertIn("02:00:00:00:00:00", runner.known_values([]))
@@ -336,9 +416,11 @@ class MaskTests(unittest.TestCase):
     def test_the_bluetooth_values_are_masked_in_either_case_and_without_separators(self) -> None:
         compact = BLUETOOTH_ADDRESS.replace(":", "")
         known = (SERIAL, ETHERNET, BLUETOOTH_ADDRESS, BLUETOOTH_SALT, compact)
-        text = (f"bluetooth: salt {BLUETOOTH_SALT.upper()} used\n"
-                f"salt={BLUETOOTH_SALT}\n"
-                f"controller {BLUETOOTH_ADDRESS.upper()} {compact} {compact.upper()}\n")
+        text = (
+            f"bluetooth: salt {BLUETOOTH_SALT.upper()} used\n"
+            f"salt={BLUETOOTH_SALT}\n"
+            f"controller {BLUETOOTH_ADDRESS.upper()} {compact} {compact.upper()}\n"
+        )
         for masked in (runner.mask(text, known), runner.mask(text)):
             self.assertNotIn(BLUETOOTH_SALT, masked.lower())
             self.assertNotIn(BLUETOOTH_ADDRESS, masked.lower())
@@ -352,6 +434,7 @@ class MaskTests(unittest.TestCase):
 
 class FakeProcess:
     def __init__(self) -> None:
+        self.pid = 123
         self.alive = True
         self.signals = 0
 
@@ -372,13 +455,26 @@ class FakeProcess:
 class RunnerLifecycleTests(unittest.TestCase):
     """main() with the guests replaced: what it prints on a failure and what it stops."""
 
+    def setUp(self) -> None:
+        self.enterContext(
+            mock.patch.object(
+                runner.boot_android,
+                "signal_guest",
+                side_effect=lambda process, signum: process.send_signal(signum),
+            )
+        )
+        self.enterContext(mock.patch.object(runner.boot_android, "remove_emulator_run_directories"))
+
     def run_main(self, guest_class) -> tuple[int | None, str, bool]:
         escaped = False
         output = io.StringIO()
         result = None
-        with mock.patch.object(runner, "Guest", guest_class), \
-                mock.patch.object(sys, "argv", [str(SCRIPT)]), \
-                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with (
+            mock.patch.object(runner, "Guest", guest_class),
+            mock.patch.object(sys, "argv", [str(SCRIPT)]),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
             try:
                 result = runner.main()
             except subprocess.TimeoutExpired:
@@ -392,17 +488,26 @@ class RunnerLifecycleTests(unittest.TestCase):
             def __init__(self, options, instance, log) -> None:
                 super().__init__(options, instance, log)
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.instance.mkdir(parents=True, exist_ok=True)
-                (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(
-                    {"schema": 1, "serialno": "abcd1234efgh5678", "ethernet_mac": "02:11:22:33:44:99"}))
-                (self.instance / runner.BLUETOOTH_FILE).write_text(json.dumps(
-                    bluetooth_members(serialno="abcd1234efgh5678")))
+                (self.instance / runner.IDENTITY_FILE).write_text(
+                    json.dumps(
+                        {
+                            "schema": 1,
+                            "serialno": "abcd1234efgh5678",
+                            "ethernet_mac": "02:11:22:33:44:99",
+                        }
+                    )
+                )
+                (self.instance / runner.BLUETOOTH_FILE).write_text(
+                    json.dumps(bluetooth_members(serialno="abcd1234efgh5678"))
+                )
                 self.log.write_text(
                     f"Kernel command line: androidboot.serialno={serial}\nlink/ether {address}\n"
                     "Build.SERIAL abcd1234efgh5678 on 02:11:22:33:44:99\n"
                     f"bluetooth salt {BLUETOOTH_SALT.upper()} and {BLUETOOTH_SALT}\n"
-                    f"controller {BLUETOOTH_ADDRESS.replace(':', '').upper()}\n")
+                    f"controller {BLUETOOTH_ADDRESS.replace(':', '').upper()}\n"
+                )
                 raise runner.Failure(f"ro.serialno {serial} is not the file's")
 
             def stop(self) -> None:
@@ -411,13 +516,22 @@ class RunnerLifecycleTests(unittest.TestCase):
         result, text, _ = self.run_main(Failing)
         self.assertEqual(result, 1)
         self.assertIn("FAIL:", text)
-        for value in (serial, address, "abcd1234efgh5678", "02:11:22:33:44:99", BLUETOOTH_SALT,
-                      BLUETOOTH_ADDRESS, BLUETOOTH_ADDRESS.replace(":", "")):
+        for value in (
+            serial,
+            address,
+            "abcd1234efgh5678",
+            "02:11:22:33:44:99",
+            BLUETOOTH_SALT,
+            BLUETOOTH_ADDRESS,
+            BLUETOOTH_ADDRESS.replace(":", ""),
+        ):
             self.assertNotIn(value.lower(), text.lower())
         self.assertIn("launcher log tail", text)
         self.assertIn("androidboot.serialno=", text)
 
-    def test_a_failure_after_the_runner_deleted_the_bluetooth_file_prints_none_of_its_values(self) -> None:
+    def test_a_failure_after_the_runner_deleted_the_bluetooth_file_prints_none_of_its_values(
+        self,
+    ) -> None:
         serial, address = "abcd1234efgh5678", "02:11:22:33:44:99"
         salt = os.urandom(32).hex()
         compact = BLUETOOTH_ADDRESS.replace(":", "")
@@ -428,7 +542,7 @@ class RunnerLifecycleTests(unittest.TestCase):
                 super().__init__(options, instance, log)
                 self.device = FakeDevice(serial=serial, boot_serial=serial, address=address)  # type: ignore[assignment]
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 starts.append(self.instance)
                 self.instance.mkdir(parents=True, exist_ok=True)
                 self.connected = False
@@ -436,14 +550,19 @@ class RunnerLifecycleTests(unittest.TestCase):
                 if len(starts) == 3:
                     # The launch of the installation the runner left without a Bluetooth file fails,
                     # and what it printed holds the values of the file that is no longer there.
-                    self.log.write_text(f"bluetooth: salt {salt.upper()} controller {compact.upper()}\n"
-                                        f"also {salt} and {BLUETOOTH_ADDRESS.upper()}\n")
+                    self.log.write_text(
+                        f"bluetooth: salt {salt.upper()} controller {compact.upper()}\n"
+                        f"also {salt} and {BLUETOOTH_ADDRESS.upper()}\n"
+                    )
                     raise runner.Failure("the relaunch failed")
                 if starts.count(self.instance) == 1:
-                    (self.instance / runner.IDENTITY_FILE).write_text(json.dumps(
-                        {"schema": 1, "serialno": serial, "ethernet_mac": address}))
+                    (self.instance / runner.IDENTITY_FILE).write_text(
+                        json.dumps({"schema": 1, "serialno": serial, "ethernet_mac": address})
+                    )
                     sibling = self.instance / runner.BLUETOOTH_FILE
-                    sibling.write_text(json.dumps(bluetooth_members(serialno=serial, bluetooth_salt=salt)))
+                    sibling.write_text(
+                        json.dumps(bluetooth_members(serialno=serial, bluetooth_salt=salt))
+                    )
                     os.chmod(sibling, 0o600)
                     os.chmod(self.instance / runner.IDENTITY_FILE, 0o600)
 
@@ -453,8 +572,10 @@ class RunnerLifecycleTests(unittest.TestCase):
             def stop(self) -> None:
                 self.process = None
 
-        with mock.patch.object(runner, "check_network", lambda _device: None), \
-                mock.patch.object(runner, "report_link_local", lambda _device: {}):
+        with (
+            mock.patch.object(runner, "check_network", lambda _device: None),
+            mock.patch.object(runner, "report_link_local", lambda _device: {}),
+        ):
             result, text, _ = self.run_main(Guest)
         self.assertEqual(result, 1, text)
         self.assertIn("FAIL:", text)
@@ -485,27 +606,40 @@ class RunnerLifecycleTests(unittest.TestCase):
                 self.device = Device(self.number)
                 made.append(self)
 
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.connected = True
                 self.process = self.child = FakeProcess()
                 # A start makes the Bluetooth file when the instance has none, as the launcher does.
                 self.instance.mkdir(parents=True, exist_ok=True)
                 sibling = self.instance / runner.BLUETOOTH_FILE
                 if not sibling.exists():
-                    sibling.write_text(json.dumps(bluetooth_members(
-                        serialno="first-serial" if self.number == 0 else "second-serial",
-                        bluetooth_salt=os.urandom(32).hex())))
+                    sibling.write_text(
+                        json.dumps(
+                            bluetooth_members(
+                                serialno="first-serial" if self.number == 0 else "second-serial",
+                                bluetooth_salt=os.urandom(32).hex(),
+                            )
+                        )
+                    )
                     os.chmod(sibling, 0o600)
 
             def reboot(self) -> None:
                 pass
 
-        with mock.patch.object(runner, "check_guest_matches_file", lambda device, _instance: runner.Identity(
-                    "first-serial" if device.number == 0 else "second-serial", "unused",
-                    "02:11:22:33:44:55" if device.number == 0 else "06:11:22:33:44:55")), \
-                mock.patch.object(runner, "check_network", lambda _device: None), \
-                mock.patch.object(runner, "report_link_local", lambda _device: {}), \
-                mock.patch.object(runner, "read_identity_file", lambda _instance: (b"unchanged", {})):
+        with (
+            mock.patch.object(
+                runner,
+                "check_guest_matches_file",
+                lambda device, _instance: runner.Identity(
+                    "first-serial" if device.number == 0 else "second-serial",
+                    "unused",
+                    "02:11:22:33:44:55" if device.number == 0 else "06:11:22:33:44:55",
+                ),
+            ),
+            mock.patch.object(runner, "check_network", lambda _device: None),
+            mock.patch.object(runner, "report_link_local", lambda _device: {}),
+            mock.patch.object(runner, "read_identity_file", lambda _instance: (b"unchanged", {})),
+        ):
             result, text, escaped = self.run_main(Guest)
         self.assertFalse(escaped, "a disconnect timeout escaped the cleanup")
         self.assertEqual(result, 0, text)
@@ -593,8 +727,14 @@ class WifiDerivationTests(unittest.TestCase):
                 self.assertEqual(runner.ethernet_from_wifi_mac(wifi), ethernet, wifi)
 
     def test_every_result_is_a_local_unicast_address_that_is_not_refused(self) -> None:
-        for ethernet in ["52:54:00:12:34:56", "00:00:00:00:00:00", ETHERNET, OTHER_ETHERNET,
-                         "02:15:b2:00:00:00", "52:55:0a:00:02:02"] + random_macs(2000, 1):
+        for ethernet in [
+            "52:54:00:12:34:56",
+            "00:00:00:00:00:00",
+            ETHERNET,
+            OTHER_ETHERNET,
+            "02:15:b2:00:00:00",
+            "52:55:0a:00:02:02",
+        ] + random_macs(2000, 1):
             wifi = runner.derive_wifi_mac(ethernet)
             self.assertEqual(int(wifi[:2], 16) & 0x03, 0x02, ethernet)
             self.assertNotEqual(wifi, ethernet)
@@ -602,16 +742,22 @@ class WifiDerivationTests(unittest.TestCase):
 
     def test_the_review_pair_gives_two_addresses(self) -> None:
         # A hash gave these two eth0 addresses one Wi-Fi address.
-        self.assertNotEqual(runner.derive_wifi_mac("0a:11:22:33:44:56"), runner.derive_wifi_mac("62:a7:34:c8:24:f6"))
+        self.assertNotEqual(
+            runner.derive_wifi_mac("0a:11:22:33:44:56"), runner.derive_wifi_mac("62:a7:34:c8:24:f6")
+        )
 
     def test_the_inverse_round_trips_and_the_permutation_is_one_to_one(self) -> None:
         for ethernet in random_macs(3000, 2):
-            self.assertEqual(runner.ethernet_from_wifi_mac(runner.derive_wifi_mac(ethernet)), ethernet)
+            self.assertEqual(
+                runner.ethernet_from_wifi_mac(runner.derive_wifi_mac(ethernet)), ethernet
+            )
         rng = random.Random(3)
         for _ in range(3000):
             bits = rng.getrandbits(runner.WIFI_BITS)
             self.assertEqual(runner.wifi_unpermute(runner.wifi_permute(bits)), bits)
-        self.assertEqual(len({runner.derive_wifi_mac(ethernet) for ethernet in random_macs(20000, 4)}), 20000)
+        self.assertEqual(
+            len({runner.derive_wifi_mac(ethernet) for ethernet in random_macs(20000, 4)}), 20000
+        )
 
     def test_a_reserved_address_is_walked_past_with_at_most_the_stated_bound(self) -> None:
         reserved = reserved_addresses()
@@ -620,45 +766,83 @@ class WifiDerivationTests(unittest.TestCase):
         for packed in reserved:
             # The eth0 address whose first step lands on the reserved one.
             position = runner.wifi_permute(runner.mac_bits(runner.format_mac(packed)))
-            ethernet = runner.format_mac(runner.mac_from_bits(
-                runner.wifi_unpermute((position - 1) % runner.WIFI_VALUES)))
+            ethernet = runner.format_mac(
+                runner.mac_from_bits(runner.wifi_unpermute((position - 1) % runner.WIFI_VALUES))
+            )
             wifi = int(runner.derive_wifi_mac(ethernet).replace(":", ""), 16)
             self.assertNotEqual(wifi, packed)
             self.assertNotIn(wifi, reserved)
-            expected = next(candidate for step in range(2, runner.WIFI_MAX_STEPS + 1)
-                            for candidate in [runner.mac_from_bits(
-                                runner.wifi_unpermute((position - 1 + step) % runner.WIFI_VALUES))]
-                            if candidate not in reserved)
+            expected = next(
+                candidate
+                for step in range(2, runner.WIFI_MAX_STEPS + 1)
+                for candidate in [
+                    runner.mac_from_bits(
+                        runner.wifi_unpermute((position - 1 + step) % runner.WIFI_VALUES)
+                    )
+                ]
+                if candidate not in reserved
+            )
             self.assertEqual(wifi, expected)
 
     def test_what_the_host_never_generates_has_the_documented_result(self) -> None:
         # The flag bits are ignored: the broadcast address gives the result of its local twin.
-        self.assertEqual(runner.derive_wifi_mac("ff:ff:ff:ff:ff:ff"), runner.derive_wifi_mac("fe:ff:ff:ff:ff:ff"))
-        self.assertEqual(runner.derive_wifi_mac("01:aa:bb:cc:dd:ee"), runner.derive_wifi_mac("02:aa:bb:cc:dd:ee"))
+        self.assertEqual(
+            runner.derive_wifi_mac("ff:ff:ff:ff:ff:ff"), runner.derive_wifi_mac("fe:ff:ff:ff:ff:ff")
+        )
+        self.assertEqual(
+            runner.derive_wifi_mac("01:aa:bb:cc:dd:ee"), runner.derive_wifi_mac("02:aa:bb:cc:dd:ee")
+        )
         # A reserved input gives the result of the unreserved address before it on the cycle.
         for packed in reserved_addresses()[:20]:
-            before = runner.wifi_unpermute((runner.wifi_permute(runner.mac_bits(runner.format_mac(packed))) - 1)
-                                           % runner.WIFI_VALUES)
+            before = runner.wifi_unpermute(
+                (runner.wifi_permute(runner.mac_bits(runner.format_mac(packed))) - 1)
+                % runner.WIFI_VALUES
+            )
             if runner.mac_from_bits(before) in reserved_addresses():
                 continue
-            self.assertEqual(runner.derive_wifi_mac(runner.format_mac(packed)),
-                             runner.derive_wifi_mac(runner.format_mac(runner.mac_from_bits(before))))
+            self.assertEqual(
+                runner.derive_wifi_mac(runner.format_mac(packed)),
+                runner.derive_wifi_mac(runner.format_mac(runner.mac_from_bits(before))),
+            )
 
     @unittest.skipUnless(shutil.which("c++"), "no C++ compiler")
     def test_a_differential_run_of_the_header_agrees_with_the_port(self) -> None:
         macs = random_macs(5000, 5) + [
-            "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "01:23:45:67:89:ab", "02:00:00:00:00:00",
-            "52:55:0a:00:02:02", "52:55:0a:00:02:ff", "02:15:b2:00:00:00", "0a:11:22:33:44:56"]
+            "00:00:00:00:00:00",
+            "ff:ff:ff:ff:ff:ff",
+            "01:23:45:67:89:ab",
+            "02:00:00:00:00:00",
+            "52:55:0a:00:02:02",
+            "52:55:0a:00:02:ff",
+            "02:15:b2:00:00:00",
+            "0a:11:22:33:44:56",
+        ]
         rng = random.Random(6)
         macs += [runner.format_mac(rng.getrandbits(48)) for _ in range(2000)]  # flag bits included
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "driver.cpp"
             binary = Path(directory) / "driver"
             source.write_text(DRIVER)
-            subprocess.run(["c++", "-std=c++20", "-O1", f"-I{HEADER_DIRECTORY}", str(source), "-o", str(binary)],
-                           check=True, capture_output=True)
-            output = subprocess.run([str(binary)], input="\n".join(macs) + "\n", text=True, check=True,
-                                    capture_output=True).stdout.splitlines()
+            subprocess.run(
+                [
+                    "c++",
+                    "-std=c++20",
+                    "-O1",
+                    f"-I{HEADER_DIRECTORY}",
+                    str(source),
+                    "-o",
+                    str(binary),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            output = subprocess.run(
+                [str(binary)],
+                input="\n".join(macs) + "\n",
+                text=True,
+                check=True,
+                capture_output=True,
+            ).stdout.splitlines()
         self.assertEqual(len(output), len(macs))
         for ethernet, line in zip(macs, output):
             wifi, back = line.split()
@@ -671,7 +855,8 @@ class WifiDerivationTests(unittest.TestCase):
 WLAN0 = (
     "10: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000\n"
     "    link/ether {address} brd ff:ff:ff:ff:ff:ff\n"
-    "{inet}")
+    "{inet}"
+)
 INET = "    inet 10.0.2.16/24 brd 10.0.2.255 scope global wlan0\n"
 LINK_LOCAL_LINE = "    inet6 fe80::1234:5678:9abc:def0/64 scope link\n"
 APP_CONTEXT = "u:r:untrusted_app_29:s0:c123,c256,c512,c768"
@@ -681,9 +866,11 @@ def full_listing(link_local: dict[str, bool]) -> str:
     """What `ip addr show` prints for the interfaces the runner looks at, with synthetic MACs."""
     lines = ["1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536\n    inet 127.0.0.1/8 scope host lo\n"]
     for number, name in enumerate(("eth0", "buried_eth0", "wlan0"), start=2):
-        lines.append(f"{number}: {name}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
-                     "    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff\n"
-                     + (LINK_LOCAL_LINE if link_local.get(name) else ""))
+        lines.append(
+            f"{number}: {name}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+            "    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff\n"
+            + (LINK_LOCAL_LINE if link_local.get(name) else "")
+        )
     return "".join(lines).strip()
 
 
@@ -691,11 +878,24 @@ class ImageDevice(FakeDevice):
     """A guest that carries the newer image: wlan0, the lower devices, the probe application and the
     kernel's command line."""
 
-    def __init__(self, probes, wifi: str | None = None, inet: bool = True, key_visible: bool = False,
-                 control_visible: bool = True, cmdline_has_key: bool = True, installed: bool = True,
-                 install_works: bool = True, context: str = APP_CONTEXT, su: str = "root",
-                 root_link_local: dict[str, bool] | None = None, app_links: dict[str, bool] | None = None,
-                 broadcast_works: bool = True, writes_result: bool = True, reboots: bool = False) -> None:
+    def __init__(
+        self,
+        probes,
+        wifi: str | None = None,
+        inet: bool = True,
+        key_visible: bool = False,
+        control_visible: bool = True,
+        cmdline_has_key: bool = True,
+        installed: bool = True,
+        install_works: bool = True,
+        context: str = APP_CONTEXT,
+        su: str = "root",
+        root_link_local: dict[str, bool] | None = None,
+        app_links: dict[str, bool] | None = None,
+        broadcast_works: bool = True,
+        writes_result: bool = True,
+        reboots: bool = False,
+    ) -> None:
         super().__init__()
         self.probes = probes
         self.wifi = wifi if wifi is not None else runner.derive_wifi_mac(ETHERNET)
@@ -708,8 +908,11 @@ class ImageDevice(FakeDevice):
         self.context = context
         self.su = su  # "root": root reads the key; "none": the image has no su; "dropped": root reads nothing
         self.root_link_local = root_link_local or {"wlan0": True}
-        self.app_links = app_links if app_links is not None else {
-            "dummy0": True, "eth0": False, "wlan0": True, "lo": False, "buried_eth0": False}
+        self.app_links = (
+            app_links
+            if app_links is not None
+            else {"dummy0": True, "eth0": False, "wlan0": True, "lo": False, "buried_eth0": False}
+        )
         self.broadcast_works = broadcast_works
         self.writes_result = writes_result
         self.reboots = reboots
@@ -718,11 +921,19 @@ class ImageDevice(FakeDevice):
         self.commands: list[str] = []
 
     def result_text(self) -> str:
-        links = " ".join(f"{name}={'yes' if found else 'no'}" for name, found in self.app_links.items()) + " "
-        return "\n".join([
-            f"context={self.context}", f"links={links}",
-            f"control={'readable' if self.control_visible else 'empty'}",
-            f"key={'readable' if self.key_visible else 'empty'}", "done"])
+        links = (
+            " ".join(f"{name}={'yes' if found else 'no'}" for name, found in self.app_links.items())
+            + " "
+        )
+        return "\n".join(
+            [
+                f"context={self.context}",
+                f"links={links}",
+                f"control={'readable' if self.control_visible else 'empty'}",
+                f"key={'readable' if self.key_visible else 'empty'}",
+                "done",
+            ]
+        )
 
     def shell(self, command: str, timeout: int = 30) -> str:
         self.commands.append(command)
@@ -735,7 +946,9 @@ class ImageDevice(FakeDevice):
         if command == "ip -4 addr show dev wlan0":
             return INET if self.inet else "10: wlan0: <UP>"
         if command == "cat /proc/cmdline":
-            key = f" androidboot.kernarium.adb_key={self.probes.key}" if self.cmdline_has_key else ""
+            key = (
+                f" androidboot.kernarium.adb_key={self.probes.key}" if self.cmdline_has_key else ""
+            )
             return "console=ttyS0" + key
         if command == "cat /proc/sys/kernel/random/boot_id":
             self.boots += 1
@@ -745,7 +958,11 @@ class ImageDevice(FakeDevice):
         if command == f"run-as {package} rm -f {result_file}":
             return ""
         if command == f"am broadcast -n {runner.property_probe_apk.COMPONENT}":
-            return "Broadcast completed: result=0" if self.broadcast_works else "Error: no such component"
+            return (
+                "Broadcast completed: result=0"
+                if self.broadcast_works
+                else "Error: no such component"
+            )
         if command == f"run-as {package} cat {result_file}":
             if not self.writes_result:
                 raise runner.Failure(f"'{command}' exited 1")
@@ -758,12 +975,31 @@ class ImageDevice(FakeDevice):
 
     def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
         self.commands.append(" ".join(arguments))
-        return subprocess.CompletedProcess(arguments, 0 if self.install_works else 1,
-                                           "Success\n" if self.install_works else "Failure\n")
+        return subprocess.CompletedProcess(
+            arguments,
+            0 if self.install_works else 1,
+            "Success\n" if self.install_works else "Failure\n",
+        )
 
 
-OPCODE_UNITS = {0x0E: 1, 0x12: 1, 0x0A: 1, 0x0C: 1, 0x1A: 2, 0x22: 2, 0x1F: 2, 0x20: 2, 0x23: 2, 0x38: 2, 0x29: 2,
-                0x4D: 2, 0x6E: 3, 0x70: 3, 0x71: 3, 0x72: 3}
+OPCODE_UNITS = {
+    0x0E: 1,
+    0x12: 1,
+    0x0A: 1,
+    0x0C: 1,
+    0x1A: 2,
+    0x22: 2,
+    0x1F: 2,
+    0x20: 2,
+    0x23: 2,
+    0x38: 2,
+    0x29: 2,
+    0x4D: 2,
+    0x6E: 3,
+    0x70: 3,
+    0x71: 3,
+    0x72: 3,
+}
 TYPE_INDEXED = {0x22, 0x1F}  # new-instance, check-cast (21c); 0x20 and 0x23 are 22c
 METHOD_INDEXED = {0x6E, 0x70, 0x71, 0x72}
 
@@ -785,9 +1021,26 @@ class DexReader:
 
     def __init__(self, data: bytes) -> None:
         self.data = data
-        (self.magic, self.checksum, self.signature, self.file_size, self.header_size, self.endian,
-         self.link_size, self.link_off, self.map_off) = struct.unpack_from("<8sI20sIIIIII", data, 0)
-        names = ("string_ids", "type_ids", "proto_ids", "field_ids", "method_ids", "class_defs", "data")
+        (
+            self.magic,
+            self.checksum,
+            self.signature,
+            self.file_size,
+            self.header_size,
+            self.endian,
+            self.link_size,
+            self.link_off,
+            self.map_off,
+        ) = struct.unpack_from("<8sI20sIIIIII", data, 0)
+        names = (
+            "string_ids",
+            "type_ids",
+            "proto_ids",
+            "field_ids",
+            "method_ids",
+            "class_defs",
+            "data",
+        )
         self.sections = {}
         for number, name in enumerate(names):
             self.sections[name] = struct.unpack_from("<II", data, 0x38 + 8 * number)
@@ -806,7 +1059,9 @@ class DexReader:
         count, offset = self.sections["method_ids"]
         self.methods = [struct.unpack_from("<HHI", data, offset + 8 * i) for i in range(count)]
         count, offset = self.sections["class_defs"]
-        self.class_defs = [struct.unpack_from("<IIIIIIII", data, offset + 32 * i) for i in range(count)]
+        self.class_defs = [
+            struct.unpack_from("<IIIIIIII", data, offset + 32 * i) for i in range(count)
+        ]
 
     def descriptor(self, type_index: int) -> str:
         return self.strings[self.types[type_index]].decode()
@@ -821,8 +1076,10 @@ class DexReader:
         class_index, proto_index, name_index = self.methods[index]
         _, return_type, parameters = self.protos[proto_index]
         arguments = "".join(self.descriptor(item) for item in self.type_list(parameters))
-        return (f"{self.descriptor(class_index)}.{self.strings[name_index].decode()}"
-                f"({arguments}){self.descriptor(return_type)}")
+        return (
+            f"{self.descriptor(class_index)}.{self.strings[name_index].decode()}"
+            f"({arguments}){self.descriptor(return_type)}"
+        )
 
     def code(self, offset: int) -> tuple[tuple[int, int, int], list[int]]:
         registers, ins, outs, tries, debug, size = struct.unpack_from("<HHHHII", self.data, offset)
@@ -852,14 +1109,19 @@ class PropertyProbeApplicationTests(unittest.TestCase):
     PACKAGE = runner.property_probe_apk.PACKAGE
 
     def dex(self) -> DexReader:
-        return DexReader(runner.property_probe_apk.property_probe_dex.build_dex(
-            self.PACKAGE, runner.CONTROL_PROPERTY, runner.KEY_PROPERTY))
+        return DexReader(
+            runner.property_probe_apk.property_probe_dex.build_dex(
+                self.PACKAGE, runner.CONTROL_PROPERTY, runner.KEY_PROPERTY
+            )
+        )
 
     def test_the_layout_follows_the_formats_rules(self) -> None:
         reader = self.dex()
         data = reader.data
         self.assertEqual(reader.magic, b"dex\n035\0")
-        self.assertEqual((reader.file_size, reader.header_size, reader.endian), (len(data), 0x70, 0x12345678))
+        self.assertEqual(
+            (reader.file_size, reader.header_size, reader.endian), (len(data), 0x70, 0x12345678)
+        )
         self.assertEqual(reader.checksum, zlib.adler32(data[12:]) & 0xFFFFFFFF)
         self.assertEqual(reader.signature, hashlib.sha1(data[32:]).digest())
         self.assertEqual(reader.strings, sorted(set(reader.strings)))
@@ -874,8 +1136,10 @@ class PropertyProbeApplicationTests(unittest.TestCase):
         self.assertEqual(reader.methods, sorted(reader.methods, key=lambda m: (m[0], m[2], m[1])))
         self.assertEqual(len(set(reader.methods)), len(reader.methods))
         for shorty, return_type, parameters in reader.protos:
-            expected = "".join("L" if reader.descriptor(i)[0] in "L[" else reader.descriptor(i)
-                               for i in [return_type, *reader.type_list(parameters)])
+            expected = "".join(
+                "L" if reader.descriptor(i)[0] in "L[" else reader.descriptor(i)
+                for i in [return_type, *reader.type_list(parameters)]
+            )
             self.assertEqual(reader.strings[shorty].decode(), expected)
         self.assertEqual(reader.sections["data"][1] % 4, 0)
         self.assertEqual(reader.sections["data"][0] % 4, 0)
@@ -884,9 +1148,14 @@ class PropertyProbeApplicationTests(unittest.TestCase):
     def test_the_map_lists_every_section_in_offset_order(self) -> None:
         reader = self.dex()
         (count,) = struct.unpack_from("<I", reader.data, reader.map_off)
-        entries = [struct.unpack_from("<HHII", reader.data, reader.map_off + 4 + 12 * i) for i in range(count)]
+        entries = [
+            struct.unpack_from("<HHII", reader.data, reader.map_off + 4 + 12 * i)
+            for i in range(count)
+        ]
         self.assertEqual(reader.map_off % 4, 0)
-        self.assertEqual([offset for _, _, _, offset in entries], sorted(offset for _, _, _, offset in entries))
+        self.assertEqual(
+            [offset for _, _, _, offset in entries], sorted(offset for _, _, _, offset in entries)
+        )
         kinds = {kind: (size, offset) for kind, _, size, offset in entries}
         self.assertEqual(kinds[0x0000], (1, 0))
         self.assertEqual(kinds[0x0001], (len(reader.strings), reader.sections["string_ids"][1]))
@@ -903,16 +1172,27 @@ class PropertyProbeApplicationTests(unittest.TestCase):
 
     def test_the_class_is_a_broadcast_receiver_with_a_constructor_and_onreceive(self) -> None:
         reader = self.dex()
-        _, flags, superclass, interfaces, source, annotations, class_data, static = reader.class_defs[0]
-        self.assertEqual(reader.descriptor(reader.class_defs[0][0]), "Lorg/example/andarium/propertyprobe/Probe;")
+        _, flags, superclass, interfaces, source, annotations, class_data, static = (
+            reader.class_defs[0]
+        )
+        self.assertEqual(
+            reader.descriptor(reader.class_defs[0][0]), "Lorg/example/andarium/propertyprobe/Probe;"
+        )
         self.assertEqual(reader.descriptor(superclass), "Landroid/content/BroadcastReceiver;")
         self.assertEqual((flags, interfaces, source, annotations, static), (1, 0, 0xFFFFFFFF, 0, 0))
         methods = reader.class_methods()
         prefix = "Lorg/example/andarium/propertyprobe/Probe;."
-        self.assertEqual(sorted(methods), [prefix + "<init>()V",
-                                           prefix + "onReceive(Landroid/content/Context;Landroid/content/Intent;)V"])
+        self.assertEqual(
+            sorted(methods),
+            [
+                prefix + "<init>()V",
+                prefix + "onReceive(Landroid/content/Context;Landroid/content/Intent;)V",
+            ],
+        )
         self.assertEqual(methods[prefix + "<init>()V"][0], 0x10001)
-        self.assertEqual(methods[prefix + "onReceive(Landroid/content/Context;Landroid/content/Intent;)V"][0], 1)
+        self.assertEqual(
+            methods[prefix + "onReceive(Landroid/content/Context;Landroid/content/Intent;)V"][0], 1
+        )
 
     def test_every_instruction_is_whole_and_every_index_and_branch_lands(self) -> None:
         reader = self.dex()
@@ -932,22 +1212,37 @@ class PropertyProbeApplicationTests(unittest.TestCase):
                 elif opcode in METHOD_INDEXED:
                     self.assertLess(units[position + 1], len(reader.methods))
                     count = units[position] >> 12
-                    self.assertLessEqual(count, outs if name.endswith("onReceive(Landroid/content/Context;Landroid/content/Intent;)V") else 1)
+                    self.assertLessEqual(
+                        count,
+                        outs
+                        if name.endswith(
+                            "onReceive(Landroid/content/Context;Landroid/content/Intent;)V"
+                        )
+                        else 1,
+                    )
                     for number in range(count):
                         # the registers of the call (4 bits each, C D E F then G)
                         packed = units[position + 2] | (units[position] >> 8 & 0xF) << 16
                         self.assertLess((packed >> 4 * number) & 0xF, registers)
                 elif opcode in (0x38, 0x29):
-                    offset_signed = units[position + 1] - 0x10000 if units[position + 1] & 0x8000 else units[position + 1]
+                    offset_signed = (
+                        units[position + 1] - 0x10000
+                        if units[position + 1] & 0x8000
+                        else units[position + 1]
+                    )
                     branches.append(position + offset_signed)
                 position += width
-            self.assertEqual(position, len(units), f"{name}: the instructions end inside an instruction")
+            self.assertEqual(
+                position, len(units), f"{name}: the instructions end inside an instruction"
+            )
             for target in branches:
                 self.assertIn(target, starts, f"{name}: a branch lands inside an instruction")
             self.assertEqual(units[-1] & 0xFF, 0x0E, f"{name} does not end with return-void")
 
     def test_the_script_runs_as_the_application_and_never_writes_the_key(self) -> None:
-        text = runner.property_probe_apk.property_probe_dex.script(self.PACKAGE, runner.CONTROL_PROPERTY, runner.KEY_PROPERTY)
+        text = runner.property_probe_apk.property_probe_dex.script(
+            self.PACKAGE, runner.CONTROL_PROPERTY, runner.KEY_PROPERTY
+        )
         self.assertIn(f"/data/data/{self.PACKAGE}/files", text)
         self.assertIn(f"getprop {runner.CONTROL_PROPERTY}", text)
         self.assertIn(f"getprop {runner.KEY_PROPERTY}", text)
@@ -957,9 +1252,14 @@ class PropertyProbeApplicationTests(unittest.TestCase):
         self.assertNotRegex(text, rf"echo[^;]*\$\(getprop {runner.KEY_PROPERTY}\)")
         self.assertIn(text.replace("\\", ""), self.dex().data.decode("latin-1"))
 
-    def test_the_manifest_declares_a_debuggable_application_with_the_internet_permission_and_one_receiver(self) -> None:
+    def test_the_manifest_declares_a_debuggable_application_with_the_internet_permission_and_one_receiver(
+        self,
+    ) -> None:
         import orientation_probe_apk as binary_xml
-        tree = binary_xml.decode_manifest(binary_xml.encode_manifest(runner.property_probe_apk.manifest_tree()))
+
+        tree = binary_xml.decode_manifest(
+            binary_xml.encode_manifest(runner.property_probe_apk.manifest_tree())
+        )
         self.assertEqual(tree.attributes["package"], self.PACKAGE)
         sdk, permission, application = tree.children
         self.assertEqual(sdk.attributes["targetSdkVersion"], binary_xml.TARGET_SDK)
@@ -968,22 +1268,33 @@ class PropertyProbeApplicationTests(unittest.TestCase):
         self.assertIs(application.attributes["debuggable"], True)
         self.assertNotIn("hasCode", application.attributes)
         (receiver,) = application.children
-        self.assertEqual((receiver.tag, receiver.attributes["name"], receiver.attributes["exported"]),
-                         ("receiver", runner.property_probe_apk.RECEIVER, True))
+        self.assertEqual(
+            (receiver.tag, receiver.attributes["name"], receiver.attributes["exported"]),
+            ("receiver", runner.property_probe_apk.RECEIVER, True),
+        )
         self.assertEqual(receiver.children, [])
-        self.assertEqual(runner.property_probe_apk.COMPONENT, f"{self.PACKAGE}/{runner.property_probe_apk.RECEIVER}")
+        self.assertEqual(
+            runner.property_probe_apk.COMPONENT,
+            f"{self.PACKAGE}/{runner.property_probe_apk.RECEIVER}",
+        )
 
     @unittest.skipUnless(shutil.which("keytool") and shutil.which("jarsigner"), "needs a JDK")
     def test_the_package_holds_the_manifest_and_the_code_and_is_signed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            apk = runner.property_probe_apk.build_apk(Path(directory) / "probe.apk", runner.CONTROL_PROPERTY,
-                                                      runner.KEY_PROPERTY, Path(directory))
+            apk = runner.property_probe_apk.build_apk(
+                Path(directory) / "probe.apk",
+                runner.CONTROL_PROPERTY,
+                runner.KEY_PROPERTY,
+                Path(directory),
+            )
             with zipfile.ZipFile(apk) as package:
                 names = package.namelist()
                 self.assertIn("AndroidManifest.xml", names)
                 self.assertIn("classes.dex", names)
                 self.assertEqual(package.read("classes.dex"), self.dex().data)
-            result = subprocess.run(["jarsigner", "-verify", str(apk)], capture_output=True, text=True, check=False)
+            result = subprocess.run(
+                ["jarsigner", "-verify", str(apk)], capture_output=True, text=True, check=False
+            )
             self.assertIn("jar verified", result.stdout)
 
 
@@ -994,7 +1305,10 @@ class ProbeResultTests(unittest.TestCase):
         self.assertEqual(result.domain, "u:r:untrusted_app_29:s0")
         self.assertTrue(result.control)
         self.assertFalse(result.key)
-        self.assertEqual(result.links, {"dummy0": True, "eth0": False, "wlan0": True, "lo": False, "buried_eth0": False})
+        self.assertEqual(
+            result.links,
+            {"dummy0": True, "eth0": False, "wlan0": True, "lo": False, "buried_eth0": False},
+        )
 
     def test_a_result_without_its_last_line_is_not_complete(self) -> None:
         text = ImageDevice(None).result_text().replace("\ndone", "")
@@ -1006,7 +1320,9 @@ class ImageInputTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
-        patcher = mock.patch.object(runner.property_probe_apk, "build_apk", side_effect=lambda path, *names: path)
+        patcher = mock.patch.object(
+            runner.property_probe_apk, "build_apk", side_effect=lambda path, *names: path
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         self.probes = runner.Probes(self.scratch, Path("/path with space/emulator"))
@@ -1051,7 +1367,13 @@ class ImageInputTests(unittest.TestCase):
         self.check(device)
         package = runner.property_probe_apk.PACKAGE
         self.assertIn(f"am broadcast -n {runner.property_probe_apk.COMPONENT}", device.commands)
-        self.assertFalse([command for command in device.commands if command.startswith(f"run-as {package} getprop")])
+        self.assertFalse(
+            [
+                command
+                for command in device.commands
+                if command.startswith(f"run-as {package} getprop")
+            ]
+        )
 
     def test_every_difference_fails(self) -> None:
         cases = {
@@ -1060,44 +1382,79 @@ class ImageInputTests(unittest.TestCase):
             "eth0's own address on wlan0": ImageDevice(self.probes, wifi=ETHERNET),
             "no lease": ImageDevice(self.probes, inet=False),
             "an application reads the key": ImageDevice(self.probes, key_visible=True),
-            "an application cannot read the control": ImageDevice(self.probes, control_visible=False),
+            "an application cannot read the control": ImageDevice(
+                self.probes, control_visible=False
+            ),
             "the kernel never had the key": ImageDevice(self.probes, cmdline_has_key=False),
             "root does not read the key": ImageDevice(self.probes, su="dropped"),
-            "the probe will not install": ImageDevice(self.probes, installed=False, install_works=False),
+            "the probe will not install": ImageDevice(
+                self.probes, installed=False, install_works=False
+            ),
             "the broadcast is not delivered": ImageDevice(self.probes, broadcast_works=False),
             "the probe writes no result": ImageDevice(self.probes, writes_result=False),
-            "the probe is run-as, not an application": ImageDevice(self.probes, context="u:r:runas_app:s0:c1"),
+            "the probe is run-as, not an application": ImageDevice(
+                self.probes, context="u:r:runas_app:s0:c1"
+            ),
             "the probe is shell": ImageDevice(self.probes, context="u:r:shell:s0"),
             "the boot changes while it runs": ImageDevice(self.probes, reboots=True),
-            "eth0 has a link-local address": ImageDevice(self.probes, root_link_local={"eth0": True}),
-            "buried_eth0 has a link-local address": ImageDevice(self.probes, root_link_local={"buried_eth0": True}),
-            "an application sees eth0's": ImageDevice(self.probes, app_links={"eth0": True, "buried_eth0": False}),
-            "an application sees buried_eth0's": ImageDevice(self.probes, app_links={"eth0": False, "buried_eth0": True}),
+            "eth0 has a link-local address": ImageDevice(
+                self.probes, root_link_local={"eth0": True}
+            ),
+            "buried_eth0 has a link-local address": ImageDevice(
+                self.probes, root_link_local={"buried_eth0": True}
+            ),
+            "an application sees eth0's": ImageDevice(
+                self.probes, app_links={"eth0": True, "buried_eth0": False}
+            ),
+            "an application sees buried_eth0's": ImageDevice(
+                self.probes, app_links={"eth0": False, "buried_eth0": True}
+            ),
             "an application's listing lacks eth0, which holds an address": ImageDevice(
-                self.probes, app_links={"wlan0": True, "buried_eth0": False}),
+                self.probes, app_links={"wlan0": True, "buried_eth0": False}
+            ),
         }
         for label, device in cases.items():
-            with self.subTest(label), mock.patch.object(runner, "LEASE_SECONDS", 1), \
-                    mock.patch.object(runner, "PROBE_SECONDS", 1), \
-                    mock.patch.object(runner.time, "sleep", lambda seconds: None):
+            with (
+                self.subTest(label),
+                mock.patch.object(runner, "LEASE_SECONDS", 1),
+                mock.patch.object(runner, "PROBE_SECONDS", 1),
+                mock.patch.object(runner.time, "sleep", lambda seconds: None),
+            ):
                 with self.assertRaises(runner.Failure):
                     self.check(device)
 
     def test_the_macvlan_without_an_address_is_not_in_the_applications_listing(self) -> None:
         # The listing names interfaces that hold an address: buried_eth0 holds none without IPv6.
-        self.check(ImageDevice(self.probes, app_links={"dummy0": True, "eth0": False, "wlan0": True, "lo": False}))
+        self.check(
+            ImageDevice(
+                self.probes, app_links={"dummy0": True, "eth0": False, "wlan0": True, "lo": False}
+            )
+        )
 
     def test_wlan0_may_hold_a_link_local_address(self) -> None:
-        self.check(ImageDevice(self.probes, root_link_local={"wlan0": True}, app_links={
-            "eth0": False, "buried_eth0": False, "wlan0": True}))
+        self.check(
+            ImageDevice(
+                self.probes,
+                root_link_local={"wlan0": True},
+                app_links={"eth0": False, "buried_eth0": False, "wlan0": True},
+            )
+        )
 
     def test_a_failure_names_no_address_and_no_key(self) -> None:
-        for device in (ImageDevice(self.probes, wifi="02:aa:bb:cc:dd:01"), ImageDevice(self.probes, key_visible=True)):
+        for device in (
+            ImageDevice(self.probes, wifi="02:aa:bb:cc:dd:01"),
+            ImageDevice(self.probes, key_visible=True),
+        ):
             with self.assertRaises(runner.Failure) as raised:
                 self.check(device)
             message = str(raised.exception)
-            for value in (ETHERNET, "02:aa:bb:cc:dd:01", runner.derive_wifi_mac(ETHERNET), self.probes.key,
-                          self.probes.control):
+            for value in (
+                ETHERNET,
+                "02:aa:bb:cc:dd:01",
+                runner.derive_wifi_mac(ETHERNET),
+                self.probes.key,
+                self.probes.control,
+            ):
                 self.assertNotIn(value, message)
 
     def test_the_default_run_reports_each_interface_with_no_address(self) -> None:
@@ -1106,10 +1463,14 @@ class ImageInputTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             found = runner.report_link_local(device)
         self.assertEqual(found, {"eth0": True, "buried_eth0": True, "wlan0": False})
-        self.assertEqual(output.getvalue().splitlines(), [
-            "eth0: IPv6 link-local address in the guest's listing: yes",
-            "buried_eth0: IPv6 link-local address in the guest's listing: yes",
-            "wlan0: IPv6 link-local address in the guest's listing: no"])
+        self.assertEqual(
+            output.getvalue().splitlines(),
+            [
+                "eth0: IPv6 link-local address in the guest's listing: yes",
+                "buried_eth0: IPv6 link-local address in the guest's listing: yes",
+                "wlan0: IPv6 link-local address in the guest's listing: no",
+            ],
+        )
         self.assertNotIn("fe80", output.getvalue())
 
 
@@ -1120,21 +1481,27 @@ class ImageFailureOutputTests(unittest.TestCase):
         key = "probe" + "aaaabbbbccccdddd"
 
         class Failing(runner.Guest):
-            def start(self) -> None:
+            def start(self, *, replacement_boot: bool = False) -> None:
                 self.log.write_text(
                     f"emulator args: androidboot.kernarium.adb_key={key} androidboot.kernarium.identity_probe=aaaabbbbccccdddd\n"
-                    f"[ro.boot.kernarium.adb_key]: [{key}]\nadb_key: {key}\nthe key {key} again\n")
+                    f"[ro.boot.kernarium.adb_key]: [{key}]\nadb_key: {key}\nthe key {key} again\n"
+                )
                 raise runner.Failure(f"an application can read ro.boot.kernarium.adb_key={key}")
 
             def stop(self) -> None:
                 pass
 
         output = io.StringIO()
-        with mock.patch.object(runner, "Guest", Failing), \
-                mock.patch.object(runner.property_probe_apk, "build_apk", side_effect=lambda path, *names: path), \
-                mock.patch.object(runner.secrets, "token_hex", return_value="aaaabbbbccccdddd"), \
-                mock.patch.object(sys, "argv", [str(SCRIPT), "--image-inputs"]), \
-                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+        with (
+            mock.patch.object(runner, "Guest", Failing),
+            mock.patch.object(
+                runner.property_probe_apk, "build_apk", side_effect=lambda path, *names: path
+            ),
+            mock.patch.object(runner.secrets, "token_hex", return_value="aaaabbbbccccdddd"),
+            mock.patch.object(sys, "argv", [str(SCRIPT), "--image-inputs"]),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(output),
+        ):
             result = runner.main()
         self.assertEqual(result, 1)
         text = output.getvalue()
@@ -1147,15 +1514,21 @@ class ImageFailureOutputTests(unittest.TestCase):
 
 class MaskKeyTests(unittest.TestCase):
     def test_key_assignments_are_masked_in_every_form_and_the_property_name_is_not(self) -> None:
-        text = ("androidboot.kernarium.adb_key=QUFBQUJC\n[ro.boot.kernarium.adb_key]: [QUFBQUJC]\n"
-                "adb_key: QUFBQUJC\nan application can read ro.boot.kernarium.adb_key, labelled kernarium_adb_key_prop\n")
+        text = (
+            "androidboot.kernarium.adb_key=QUFBQUJC\n[ro.boot.kernarium.adb_key]: [QUFBQUJC]\n"
+            "adb_key: QUFBQUJC\nan application can read ro.boot.kernarium.adb_key, labelled kernarium_adb_key_prop\n"
+        )
         masked = runner.mask(text)
         self.assertNotIn("QUFBQUJC", masked)
-        self.assertIn("an application can read ro.boot.kernarium.adb_key, labelled kernarium_adb_key_prop", masked)
+        self.assertIn(
+            "an application can read ro.boot.kernarium.adb_key, labelled kernarium_adb_key_prop",
+            masked,
+        )
 
     def test_the_run_knows_the_probe_values(self) -> None:
         class Holder:
             key, control = "probekey0123", "ctl4567"
+
         self.assertEqual(set(runner.known_values([], Holder())), {"probekey0123", "ctl4567"})
 
 

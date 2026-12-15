@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace uml::input::virtio {
 
@@ -25,6 +26,10 @@ enum class DeviceKind {
     hardwareKeyboard,
     mouse,
     pointer,
+    /* The stylus: a direct single-touch tablet with pressure, tilt and hover
+     * distance, from boot on hosts that have a pen. It is the last device a
+     * run appends, so no other device's index moves. */
+    stylus,
 };
 
 /* Whether the host plugs and unplugs a device of this kind. */
@@ -122,6 +127,16 @@ public:
     };
     void setSwitch(Switch state) noexcept;
     [[nodiscard]] std::optional<Switch> switchState() const noexcept;
+    /* A report a fixed device queues before anything else and again after
+     * every reset, so that the first thing its guest reads, and the first
+     * after the guest has reset the device or the host has restored it, is
+     * the state the host means to be idle (the stylus's neutral report): a
+     * contact or a key the guest still held when its device state was lost
+     * does not stay down. It is harmless to a guest that is idle already,
+     * whose input core drops a value that has not changed. `report` is whole
+     * reports, each ended by a SYN_REPORT; a second call replaces the first.
+     * It is queued after the switch, if the device has one. */
+    void setResetReport(std::span<const protocol::InputEvent> report) noexcept;
     /* Plugs or unplugs a pluggable device and raises a configuration change;
      * nothing happens, and false is returned, when it is in that state
      * already or is fixed. Unplugging drops what waits for a registration. */
@@ -164,6 +179,9 @@ private:
     void forgetGuestLocked() noexcept;
     void queueLocked(std::span<const protocol::InputEvent> events) noexcept;
     void queueSwitchLocked() noexcept;
+    /* What a fixed device starts with and after each reset: its switch and
+     * its reset report. */
+    void queueInitialLocked() noexcept;
     [[nodiscard]] bool holdLocked(
         std::span<const protocol::InputEvent> events) noexcept;
     bool setConnectedLocked(bool connected) noexcept;
@@ -186,6 +204,7 @@ private:
     bool registered_;
     bool heldLost_ {};
     std::optional<Switch> switch_;
+    std::vector<protocol::InputEvent> resetReport_;
     std::uint64_t configGeneration_ {};
     std::uint64_t configClaimed_ {};
     std::uint64_t configDelivered_ {};
@@ -213,6 +232,7 @@ public:
         std::span<const std::uint8_t> request,
         std::size_t responseCapacity) override;
     void reset() noexcept override;
+    void ringEnabledAgain(std::uint32_t queueIndex) noexcept override;
     [[nodiscard]] int eventDescriptor() const noexcept override;
     void drainEventSource() override;
     [[nodiscard]] bool configChangePending() const noexcept override;

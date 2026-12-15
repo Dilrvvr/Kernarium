@@ -37,7 +37,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, I386, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    I386,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("exception_probe.cpp")
@@ -66,15 +71,12 @@ def main() -> int:
     ) as guest:
         guest.boot_to_shell(arguments.timeout)
         result = guest.run_command(
-            f"{GUEST_DIRECTORY}/exception-probe "
-            f"{GUEST_DIRECTORY}/exception-probe32",
+            f"{GUEST_DIRECTORY}/exception-probe {GUEST_DIRECTORY}/exception-probe32",
             PROBE_TIMEOUT_SECONDS,
         )
         print(result.output.strip())
         complaints = [
-            line.strip()
-            for line in guest.output().splitlines()
-            if RELAY_COMPLAINT in line
+            line.strip() for line in guest.output().splitlines() if RELAY_COMPLAINT in line
         ]
     for line in complaints:
         print(f"FAIL kernel: {line}")

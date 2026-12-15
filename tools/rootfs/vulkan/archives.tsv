@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Build-only archive that the guest Mesa release's own subprojects/wayland-protocols.wrap pins; Debian 13 carries an older release.
+name	url	sha256
+wayland-protocols-1.49.tar.xz	https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/wayland-protocols-1.49.tar.xz	ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14

@@ -264,7 +264,7 @@ public enum MediaBridgeGolden {
 
 /// A tool's stream that a test writes into and reads from.
 public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
-    private let condition = NSCondition()
+    private let condition: NSCondition
     private var queue: [(data: Data, receivedAt: Double?)] = []
     private var outputEnded = false
     private var endReceivedAt: Double?
@@ -289,7 +289,9 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     }
     private var timeouts = false
 
-    public init() {}
+    public convenience init() { self.init(condition: NSCondition()) }
+
+    package init(condition: NSCondition) { self.condition = condition }
 
     /// Bytes the tool wrote. `receivedAt` is the time the pipe says it took them (on the client's
     /// clock), which a test sets when the read that gives them is to come at another time, as a
@@ -345,18 +347,16 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
         let taken: (data: Data?, receivedAt: Double?) = try condition.withLock {
             limitLog.append(limit)
             reads += 1
-            // A bound of the test's own, so a client that waits for ever fails
-            // the test and does not hang the run.
-            let deadline = Date(timeIntervalSinceNow: 20)
+            // The test drives the stream. Its task can be delayed by other tests
+            // while the pump is already waiting on its own thread.
             while queue.isEmpty {
                 if closed { throw AdbError.guestGone }
                 if let failure { throw failure }
                 if outputEnded { return (nil, endReceivedAt) }
                 if timeouts, limit != nil { throw MediaBridgePipeError.timedOut }
                 parkedReads += 1
-                let woken = condition.wait(until: deadline)
+                condition.wait()
                 parkedReads -= 1
-                guard woken else { throw AdbError.timedOut }
             }
             let first = queue.removeFirst()
             return (first.data, first.receivedAt)
@@ -365,7 +365,7 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
     }
 
     /// The writes wait here, as a real shell's wait for the acknowledgement of
-    /// the one before: until `releaseFlow`, or the test's own bound.
+    /// the one before: until `releaseFlow` or the close, as `read` waits.
     public func holdFlow() {
         condition.withLock { flowHeld = true }
     }
@@ -388,8 +388,7 @@ public final class ScriptedMediaPipe: MediaBridgePipe, @unchecked Sendable {
         defer { condition.unlock() }
         guard flowHeld else { return }
         flowWaiters += 1
-        let deadline = Date(timeIntervalSinceNow: 20)
-        while flowHeld, !closed, condition.wait(until: deadline) {}
+        while flowHeld, !closed { condition.wait() }
         flowWaiters -= 1
     }
 

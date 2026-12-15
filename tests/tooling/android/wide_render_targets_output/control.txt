@@ -1,0 +1,18 @@
+SHOWING egl-rgba8888-compose 720x1280 patches 200 100
+PASS egl-rgba8888-clear: config 1 (8/8/8/8 fixed), pbuffer R 0,0,64,128,255,255 A 0,85,170,255,255,0, hardware buffer R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-draw: config 1 (8/8/8/8 fixed), pbuffer R 0,0,64,128,255,255 A 0,85,170,255,255,0, hardware buffer R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-sample: config 1 (8/8/8/8 fixed), sampled R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS egl-rgba8888-compose: config 1 (8/8/8/8 fixed), window format 1, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba8888-compose 720x1280 patches 200 100
+PASS vulkan-rgba8888-clear: format 37, image R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-draw: format 37, image R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-sample: format 37, sampled R 0,0,64,128,255,255 A 0,85,170,255,255,0
+PASS vulkan-rgba8888-compose: format 37, 4 frames of 720x1280 presented
+READING egl-rgba8888-read
+UNLOCKPROBE 2084
+PASS egl-rgba8888-read: config 1 (8/8/8/8 fixed), window format 1, 16 frames of 720x400 presented, 16 frames drained in 16 listener calls (at most 1 queued at once), 16 with an acquire fence, the one read still pending, image format 1 720x400, 28 descriptors open before the plane call and 28 after, hardware buffer format 1 720x400 stride 720 pixels, NDK plane row stride 2880, pixel stride 4, length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 6 sync files open before the window and 0 after it closed
+READING vulkan-rgba8888-read
+UNLOCKPROBE 2084
+PASS vulkan-rgba8888-read: format 37, 16 frames of 720x400 presented, 16 frames drained in 16 listener calls (at most 1 queued at once), 16 with an acquire fence, the one read still pending, image format 1 720x400, 54 descriptors open before the plane call and 54 after, hardware buffer format 1 720x400 stride 720 pixels, NDK plane row stride 2880, pixel stride 4, length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 0 sync files open before the window and 0 after it closed
+PASS: 10 rows, 0 failed
+kernarium-exit=0

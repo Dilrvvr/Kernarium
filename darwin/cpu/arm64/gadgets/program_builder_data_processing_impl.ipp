@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "program_builder_decode.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "gadget_selection.hpp"
 
 namespace uml::cpu::arm64::gadgets::builder_detail {
@@ -103,14 +104,14 @@ DecodeResult decode_data_processing(DecodeContext &context)
 			(static_cast<std::uintptr_t>(source) << 8) |
 			(immediate << 16);
 		/* Guest CMP is SUBS with an XZR destination, and it is followed by
-		 * B.cond often enough to be worth one entry rather than two. Only
-		 * the plain B.cond form is fused: BC.cond shares the top byte but
-		 * carries a different hint, and Rn == 31 means SP here, so both fall
-		 * through to the unfused pair unchanged. A condition with no fused
-		 * entry - the always forms - selects nullptr and does the same. */
+		 * B.cond often enough to be worth one entry rather than two. BC.cond
+		 * fuses alike, its hint bit being no part of the entry, but Rn == 31
+		 * means SP here and falls through to the unfused pair unchanged, and
+		 * so does a condition with no fused entry - the always forms, which
+		 * select nullptr. */
 		if (set_flags && subtract && destination == 31U &&
 		    source != 31U && !context.following.empty() &&
-		    (context.following.front() & 0xff00'0010U) == 0x5400'0000U) {
+		    (context.following.front() & 0xff00'0000U) == 0x5400'0000U) {
 			const auto branch = context.following.front();
 			if (const auto fused = compare_immediate_branch_gadget(
 				    wide, branch & 15U, resolve_link != nullptr);
@@ -182,7 +183,7 @@ DecodeResult decode_data_processing(DecodeContext &context)
 		if (set_flags && (instruction & 0x4000'0000U) != 0 && !extended &&
 		    shift == 0U && destination == 31U && !left_zero &&
 		    !right_zero && !context.following.empty() &&
-		    (context.following.front() & 0xff00'0010U) == 0x5400'0000U) {
+		    (context.following.front() & 0xff00'0000U) == 0x5400'0000U) {
 			const auto branch = context.following.front();
 			if (const auto fused = compare_register_branch_gadget(
 				    is_64_bit, branch & 15U, resolve_link != nullptr);
@@ -274,10 +275,17 @@ DecodeResult decode_data_processing(DecodeContext &context)
 	} else if ((instruction & 0xffe0'0400U) == 0xba00'0400U ||
 		   (instruction & 0xffff'0800U) == 0x3a00'0800U) {
 		return illegal_instruction(context);
-	} else if ((instruction & 0xffe0'fc00U) == 0x9ac0'3000U) {
-		/* PACGA needs FEAT_PAuth, which the virtual CPU does not
-		 * implement. */
-		return illegal_instruction(context);
+	} else if (detail::is_pacga(instruction)) {
+		const unsigned destination = instruction & 31U;
+		if (destination == 31U) {
+			emit(words, uml_arm64_gadget_nop);
+		} else {
+			emit(words, uml_arm64_gadget_pacga);
+			emit(words, packed_u16_operands(
+				arithmetic_register_offset((instruction >> 5) & 31U),
+				base_register_offset((instruction >> 16) & 31U)) |
+				(static_cast<std::uintptr_t>(destination * 8U) << 32));
+		}
 	} else if ((instruction & 0x7fe0'f000U) == 0x1ac0'6000U) {
 		const unsigned destination = instruction & 31U;
 		if (destination == 31U) {
@@ -600,10 +608,20 @@ DecodeResult decode_data_processing(DecodeContext &context)
 					(arithmetic_register_offset(source) << 32));
 			}
 		}
+	} else if (detail::disabled_pauth_data(instruction)) {
+		emit(words, uml_arm64_gadget_nop);
+	} else if (detail::is_xpac(instruction)) {
+		const unsigned destination = instruction & 31U;
+		if (destination == 31U) {
+			emit(words, uml_arm64_gadget_nop);
+		} else {
+			emit(words, (instruction & 0x400U) != 0 ?
+				uml_arm64_gadget_xpac_data :
+				uml_arm64_gadget_xpac_instruction);
+			emit(words, arithmetic_register_offset(destination));
+		}
 	} else if ((instruction & 0xffff'c000U) == 0xdac1'0000U ||
 		   (instruction & 0xffff'f800U) == 0xdac1'4000U) {
-		/* PAC*, AUT*, XPACI and XPACD need FEAT_PAuth, which the virtual
-		 * CPU does not implement. */
 		return illegal_instruction(context);
 	} else if ((instruction & 0x7fff'8000U) == 0x5ac0'0000U) {
 		const bool is_64_bit = (instruction >> 31) != 0;

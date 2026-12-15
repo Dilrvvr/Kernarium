@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 18:52:26 +0900
+Date: Thu, 3 Dec 2026 19:53:11 +0900
 Subject: [PATCH] kosmickrisp: preserve fused fp32 semantics
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] kosmickrisp: preserve fused fp32 semantics
  1 file changed, 132 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 975c7237b61428dee0e47c80dc2ef2294674b6f1..dbeac584cb80354a0ff30d821bb9f17ba17f381f 100644
+index f17db3741f88cea1e773edc8ee04ea9b9a3aa6c8..d9795f2336932fa85cb932706f5351e66261eca2 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -32,6 +32,131 @@ get_entrypoint_name(nir_shader *shader)
@@ -143,7 +143,7 @@ index 975c7237b61428dee0e47c80dc2ef2294674b6f1..dbeac584cb80354a0ff30d821bb9f17b
  static const char *sysval_table[SYSTEM_VALUE_MAX] = {
     [SYSTEM_VALUE_SUBGROUP_SIZE] =
        "uint gl_SubGroupSize [[threads_per_simdgroup]]",
-@@ -456,7 +581,11 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+@@ -458,7 +583,11 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
        alu_funclike_precise(ctx, instr, "floor");
        break;
     case nir_op_ffma:
@@ -156,12 +156,12 @@ index 975c7237b61428dee0e47c80dc2ef2294674b6f1..dbeac584cb80354a0ff30d821bb9f17b
        break;
     case nir_op_ffract:
        /* Metal's fract returns values [0, 1] disregarding INFs and NANs */
-@@ -2465,6 +2594,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+@@ -2521,6 +2650,8 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
        P(&ctx, "#include <metal_compute>\n");
     P(&ctx, "#include <metal_stdlib>\n");
     P(&ctx, "using namespace metal;\n");
 +   if (msl_shader_has_fp32_ffma(shader))
 +      emit_fp32_fma_helpers(&ctx);
  
-    msl_emit_io_blocks(&ctx, shader);
-    if (shader->info.stage == MESA_SHADER_FRAGMENT &&
+    msl_emit_constant_data(&ctx, shader);
+ 

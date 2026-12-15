@@ -39,8 +39,7 @@ extension SerialConsoleTests {
         /// The views in the window that hold keyboard focus.
         var firstResponders: [UIView] {
             func walk(_ view: UIView) -> [UIView] {
-                (view.isFirstResponder ? [view] : []) +
-                    view.subviews.flatMap(walk)
+                (view.isFirstResponder ? [view] : []) + view.subviews.flatMap(walk)
             }
             return walk(window)
         }
@@ -104,8 +103,7 @@ extension SerialConsoleTests {
         try app.press("keyboardButton")
         #expect(
             try await eventually {
-                app.firstResponders.count == 1 &&
-                    app.firstResponders[0] is MTKView
+                app.firstResponders.count == 1 && app.firstResponders[0] is MTKView
             },
             "the framebuffer did not take the keyboard: \(app.firstResponders)"
         )

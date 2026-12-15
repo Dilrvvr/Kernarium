@@ -1,19 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 11:37:45 +0900
+Date: Thu, 3 Dec 2026 21:17:39 +0900
 Subject: [PATCH] kosmickrisp: cover emulated border colours in the Meson suite
 
 The custom border emulation reconstructs a Vulkan border colour from two
 Metal samples, and a depth-compare sample additionally reconstructs the
 comparison against that border.  Pin both shapes and the comparison
-contract they rely on: a sampler compare operation is a three-bit mask of
-the orderings that pass, and every non-constant operation has a reference
-value that the 0.0 and 1.0 Metal borders answer differently, which is what
-lets two probes recover the border's filter weight.
+contract they rely on: a sampler compare operation is a three-bit mask
+of the orderings that pass, and every non-constant operation has a
+reference value that the 0.0 and 1.0 Metal borders answer differently,
+which is what lets two probes recover the border's filter weight.
 
 The KosmicKrisp Meson suite only exists from "implement GPU geometry
-shaders and streams" onward, so the coverage lands here rather than in the
-border-colour topic itself.
+shaders and streams" onward, so the coverage lands here rather than in
+the border-colour topic itself.
 
 (cherry picked from commit 037fef4a0161344cb62a15bf9a44aaecb4cd9d64)
 (cherry picked from commit 9e2d7bb793a7c26af266ba749dad2513d8eb7054)
@@ -24,10 +24,10 @@ border-colour topic itself.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_custom_border_lowering.c
 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index fa6e01ecc604d2e57979beeed3a5b9836f947e0d..e2d044cbf252aea98d390df5ce30131a061f4a43 100644
+index 8935f3505854a21f9a1f258dbe4058107a6266f2..d0da81c51deea233bec554e9d23b419da77364ef 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -705,6 +705,28 @@ if with_tests
+@@ -437,6 +437,28 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

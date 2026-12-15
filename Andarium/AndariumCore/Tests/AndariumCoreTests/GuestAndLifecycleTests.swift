@@ -302,6 +302,10 @@ struct LifecycleTests {
         // Whose choice the end was does not change where it leads.
         #expect(RunEnd(result: -5, stoppedByUser: true).phase == .failed)
         #expect(RunEnd(result: 0, stoppedByUser: true).phase == .home)
+        // A start stopped before the runtime ran still ends at Home, and says so.
+        let before = RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true)
+        #expect(before.phase == .home && before.beforeRuntime)
+        #expect(!RunEnd(result: 0, stoppedByUser: true).beforeRuntime)
     }
 
     @Test func theFailureReportSaysTheStopWasTheirs() {

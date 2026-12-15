@@ -3,7 +3,6 @@
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 #include "cpu/arm64/jit/jit_semantic_memory.hpp"
-#include "cpu/arm64/jit/jit_test_api.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
 #include <array>
@@ -14,7 +13,6 @@ using namespace uml::emulator::tests;
 
 namespace {
 
-namespace jit_test = uml::cpu::arm64::jit::testing;
 using ::uml::cpu::EngineEvent;
 
 constexpr std::uint32_t allocated_tag_add = 0x9180'0020U;
@@ -23,26 +21,6 @@ constexpr std::uint32_t set_dit = 0xd503'415fU;
 constexpr std::uint32_t unknown_encoding = 0xffff'ffffU;
 constexpr std::uint32_t add_x5_one = 0x9100'04a5U;
 constexpr std::uint32_t terminal_system_call = 0xd400'0001U;
-
-void require_guest_illegal_compilation(std::uint64_t pc,
-                                       std::uint32_t instruction) {
-  const std::array code{instruction};
-  const auto compiled = jit_test::compile_block(pc, code);
-  require(compiled.guest_illegal);
-  require(compiled.guest_instructions == 1);
-  require(!compiled.words.empty());
-}
-
-/* An UNDEFINED encoding of an absent feature compiles to the same illegal
- * terminal as an unallocated word. */
-void require_undefined_compilation(std::uint64_t pc,
-                                   std::uint32_t instruction) {
-  const std::array code{instruction};
-  const std::array unknown{unknown_encoding};
-  const auto compiled = jit_test::compile_block(pc, code);
-  require(compiled.guest_instructions == 1);
-  require(compiled.words == jit_test::compile_block(pc, unknown).words);
-}
 
 void first_word_illegal(unsigned long generation, std::uint64_t base,
                         std::uint32_t instruction,
@@ -81,11 +59,6 @@ void first_word_illegal(unsigned long generation, std::uint64_t base,
 void valid_host_unavailable_is_guest_illegal() {
   // MSR DIT translates only when the host implements FEAT_DIT.
   constexpr std::uint64_t base = 0x4fa0'0000;
-  const std::array code{set_dit};
-  const auto compiled = jit_test::compile_block_with_feature_override(
-      base, code, ::uml::cpu::ArmFeature::dit, false);
-  require(compiled.guest_illegal);
-  require(compiled.guest_instructions == 1);
   uml::cpu::arm64::JitExecutorOptions options{};
   options.host_capabilities.supported.reset(
       static_cast<std::size_t>(::uml::cpu::ArmFeature::dit));
@@ -95,30 +68,13 @@ void valid_host_unavailable_is_guest_illegal() {
 void valid_contract_unavailable_is_guest_illegal() {
   // The virtual CPU omits FEAT_MTE and FEAT_GCS.
   constexpr std::uint64_t base = 0x4fb0'0000;
-  require_undefined_compilation(base, allocated_tag_add);
   first_word_illegal(852, base, allocated_tag_add);
   constexpr std::uint64_t guarded_base = 0x4fb1'0000;
-  require_undefined_compilation(guarded_base, guarded_pop);
   first_word_illegal(855, guarded_base, guarded_pop);
-  // Nor does it implement FEAT_SSBS, FEAT_HBC, FEAT_CMPBR, FEAT_XS, or
-  // FEAT_WFxT, or FEAT_SME without the host's SME profile.
-  if (!uml::cpu::arm64::implements_sme(uml::cpu::host_capabilities()))
-    require_undefined_compilation(guarded_base + 0x1000,
-                                  0xd503'477fU); // smstart
-  for (const std::uint32_t instruction : {
-           0xd503'413fU, // msr ssbs, #1
-           0x5400'0030U, // bc.eq .+4
-           0x7400'0022U, // cbgt w2, w0, .+4
-           0xd503'323fU, // dsb oshnxs
-           0xd503'1003U, // wfet x3
-           0xd503'103eU, // wfit x30
-       })
-    require_undefined_compilation(guarded_base + 0x1000, instruction);
 }
 
 void unknown_word_is_guest_illegal() {
   constexpr std::uint64_t base = 0x4fc0'0000;
-  require_guest_illegal_compilation(base, unknown_encoding);
   first_word_illegal(853, base, unknown_encoding);
 }
 
@@ -130,9 +86,6 @@ void supported_prefix_stops_before_illegal_word() {
       unknown_encoding,
       terminal_system_call,
   };
-  const auto compiled = jit_test::compile_block(base, code);
-  require(!compiled.guest_illegal);
-  require(compiled.guest_instructions == 1);
 
   JitBacking backing{1};
   for (std::size_t index = 0; index < code.size(); ++index)

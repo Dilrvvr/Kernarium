@@ -76,6 +76,7 @@ would have served.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -97,6 +98,7 @@ DORMANT_BUCKETS = ((0.0, 1.0), (1.0, 10.0), (10.0, 60.0), (60.0, math.inf))
 @dataclass
 class Block:
     """One cache's records for one snapshot."""
+
     snapshot: int | str
     tag: str
     fields: dict[str, object]
@@ -147,6 +149,7 @@ class Space:
 @dataclass
 class SharedSpace:
     """One address space's bodies and records, as one cache saw them."""
+
     tag: str
     generation: int
     fields: dict[str, object]
@@ -197,10 +200,15 @@ def scan(path: Path) -> list[Block]:
                     name, _, value = pair.partition("=")
                     fields[name] = parse_value(value)
                 snapshot = fields.get("snapshot", FINAL)
-                blocks.append(Block(
-                    snapshot=snapshot if isinstance(snapshot, int) else FINAL,
-                    tag=parts[1], fields=fields,
-                    start=offset + len(line), end=-1))
+                blocks.append(
+                    Block(
+                        snapshot=snapshot if isinstance(snapshot, int) else FINAL,
+                        tag=parts[1],
+                        fields=fields,
+                        start=offset + len(line),
+                        end=-1,
+                    )
+                )
             elif not blocks and line.strip():
                 raise SystemExit(f"{path}: a record precedes its executor")
             offset += len(line)
@@ -223,39 +231,52 @@ def load(path: Path, block: Block) -> Contents:
             numbers = [int(value, 0) for value in fields[1:12]]
             translation = Translation(*numbers[:6])
             if len(numbers) >= 10:
-                (translation.allocated, translation.header,
-                 translation.stream, translation.source) = numbers[6:10]
+                (
+                    translation.allocated,
+                    translation.header,
+                    translation.stream,
+                    translation.source,
+                ) = numbers[6:10]
             if len(numbers) >= 11:
                 translation.body = numbers[10]
             contents.translations.append(translation)
             previous = translation
         elif fields[0] == "G":
-            values = {name: parse_value(value) for name, _, value in
-                      (pair.partition("=") for pair in fields[2:])}
-            contents.spaces.append(Space(
-                generation=int(fields[1]),
-                current=values.get("current") == 1,
-                rank=int(values.get("rank", 0)),
-                idle_switches=int(values.get("idle_switches", 0)),
-                idle_seconds=float(values.get("idle_seconds", 0.0)),
-                links=int(values.get("links", 0)),
-                indirect=int(values.get("indirect", 0)),
-                targets=int(values.get("targets", 0)),
-                space=(str(values["space"]) if "space" in values
-                       else None),
-                alive=(int(values["alive"]) if "alive" in values else None),
-                held=int(values.get("held", 0))))
+            values = {
+                name: parse_value(value)
+                for name, _, value in (pair.partition("=") for pair in fields[2:])
+            }
+            contents.spaces.append(
+                Space(
+                    generation=int(fields[1]),
+                    current=values.get("current") == 1,
+                    rank=int(values.get("rank", 0)),
+                    idle_switches=int(values.get("idle_switches", 0)),
+                    idle_seconds=float(values.get("idle_seconds", 0.0)),
+                    links=int(values.get("links", 0)),
+                    indirect=int(values.get("indirect", 0)),
+                    targets=int(values.get("targets", 0)),
+                    space=(str(values["space"]) if "space" in values else None),
+                    alive=(int(values["alive"]) if "alive" in values else None),
+                    held=int(values.get("held", 0)),
+                )
+            )
         elif fields[0] == "S":
-            values = {name: parse_value(value) for name, _, value in
-                      (pair.partition("=") for pair in fields[2:])}
-            contents.shared.append(SharedSpace(
-                tag=fields[1], generation=int(values.get("generation", 0)),
-                fields=values))
+            values = {
+                name: parse_value(value)
+                for name, _, value in (pair.partition("=") for pair in fields[2:])
+            }
+            contents.shared.append(
+                SharedSpace(
+                    tag=fields[1], generation=int(values.get("generation", 0)), fields=values
+                )
+            )
         elif fields[0] == "W" and previous is not None:
             contents.words.append((previous, fields[2:]))
         elif fields[0] == "L":
-            contents.links.append((int(fields[1]), int(fields[2], 16),
-                                   fields[3] if len(fields) > 3 else None))
+            contents.links.append(
+                (int(fields[1]), int(fields[2], 16), fields[3] if len(fields) > 3 else None)
+            )
     return contents
 
 
@@ -314,8 +335,7 @@ def histories(blocks: list[Block]) -> Counter[str]:
     return total
 
 
-def shared_spaces(contents: list[Contents]) -> dict[tuple[str, int],
-                                                  SharedSpace]:
+def shared_spaces(contents: list[Contents]) -> dict[tuple[str, int], SharedSpace]:
     """Each shared space once. Caches write their snapshots one after
     another, so the latest record of a space stands for it."""
     spaces: dict[tuple[str, int], SharedSpace] = {}
@@ -334,17 +354,14 @@ def dead_spaces(contents: list[Contents]) -> tuple[int, int]:
     records. An engine whose caches keep their spaces to themselves (x86)
     says so on the `G` record, with the bytes of the translations held.
     Absent from captures written before the census said."""
-    dead = [space for space in shared_spaces(contents).values()
-            if space.fields.get("alive") == 0]
+    dead = [space for space in shared_spaces(contents).values() if space.fields.get("alive") == 0]
     count = len(dead)
-    total = sum(space.get(name) for space in dead
-                for name in SPACE_PARTS if name != "arena_empty")
+    total = sum(space.get(name) for space in dead for name in SPACE_PARTS if name != "arena_empty")
     for content in contents:
         for space in content.spaces:
             if space.space is None and space.alive == 0:
                 count += 1
-                total += (space.links + space.indirect + space.targets +
-                          space.held)
+                total += space.links + space.indirect + space.targets + space.held
     return count, total
 
 
@@ -358,8 +375,7 @@ def measured(blocks: list[Block], contents: list[Contents]) -> Counter[str]:
     for space in shared_spaces(contents).values():
         for name in SPACE_PARTS:
             parts[name] += space.get(name)
-        parts["total"] += sum(space.get(name) for name in SPACE_PARTS
-                              if name != "arena_empty")
+        parts["total"] += sum(space.get(name) for name in SPACE_PARTS if name != "arena_empty")
     return parts
 
 
@@ -384,8 +400,7 @@ class Dormancy:
     state: int = 0
 
 
-def dormancy(contents: list[Contents],
-             buckets: tuple[tuple[float, float], ...]) -> list[Dormancy]:
+def dormancy(contents: list[Contents], buckets: tuple[tuple[float, float], ...]) -> list[Dormancy]:
     """The address spaces resident but running nowhere, by how long the
     one that ran them last has been away, with their bodies and link state
     counted once."""
@@ -397,8 +412,11 @@ def dormancy(contents: list[Contents],
     space_of: dict[tuple[str, int], tuple[str, int]] = {}
     for content in contents:
         for space in content.spaces:
-            key = ((space.space, space.generation) if space.space
-                   else (content.block.tag, space.generation))
+            key = (
+                (space.space, space.generation)
+                if space.space
+                else (content.block.tag, space.generation)
+            )
             space_of[(content.block.tag, space.generation)] = key
             seconds = 0.0 if space.current else space.idle_seconds
             idle[key] = min(idle.get(key, math.inf), seconds)
@@ -545,8 +563,7 @@ def codec(contents: list[Contents]) -> Codec:
     gadgets: Counter[str] = Counter()
     for _, tokens in sample:
         gadgets.update(token for token in tokens if token[0] == "g")
-    rank = {name: index for index, (name, _) in
-            enumerate(gadgets.most_common())}
+    rank = {name: index for index, (name, _) in enumerate(gadgets.most_common())}
     for translation, tokens in sample:
         result.bodies += 1
         result.words += len(tokens)
@@ -565,8 +582,7 @@ def codec(contents: list[Contents]) -> Codec:
             elif kind in "li":
                 cost += varint(zigzag(value - translation.pc))
             else:
-                cost += 0.25 + min(varint(zigzag(value)),
-                                   varint(zigzag(value - translation.pc)))
+                cost += 0.25 + min(varint(zigzag(value)), varint(zigzag(value - translation.pc)))
         result.model += cost
         result.deflated += len(zlib.compress(bytes(raw), 9)) + 2 + source
     return result
@@ -582,8 +598,7 @@ def budget_of(blocks: list[Block]) -> dict[str, int]:
     every address space was charged, and how often the budget was passed.
     Each cache reports the whole process, so the latest view counts. Empty
     for captures written before the census said."""
-    fields = ("budget", "metered", "metered_shedding", "metered_peak",
-              "reliefs", "shed")
+    fields = ("budget", "metered", "metered_shedding", "metered_peak", "reliefs", "shed")
     seen = [b for b in blocks if "budget" in b.fields]
     if not seen:
         return {}
@@ -598,23 +613,28 @@ def report(path: Path, blocks: list[Block], arguments: argparse.Namespace) -> No
     seconds = max(float(b.fields.get("seconds", 0.0)) for b in blocks)
     resident = sum(len(c.translations) for c in contents)
     shared = shared_spaces(contents)
-    print(f"{engine} snapshot {snapshot} at {seconds:.1f} s: "
-          f"{len(blocks)} caches, {resident:,} resident translations")
+    print(
+        f"{engine} snapshot {snapshot} at {seconds:.1f} s: "
+        f"{len(blocks)} caches, {resident:,} resident translations"
+    )
     if shared:
         attached = sum(space.get("attached") for space in shared.values())
-        print(f"  {len(shared)} address-space records, held by "
-              f"{attached / len(shared):.2f} caches each")
+        print(
+            f"  {len(shared)} address-space records, held by "
+            f"{attached / len(shared):.2f} caches each"
+        )
     dead, dead_bytes = dead_spaces(contents)
     if dead:
-        print(f"  {dead} address spaces held for destroyed generations, "
-              f"{dead_bytes / MIB:.1f} MiB")
+        print(f"  {dead} address spaces held for destroyed generations, {dead_bytes / MIB:.1f} MiB")
     budget = budget_of(blocks)
     if budget:
-        print(f"  gadget-cache budget {budget['budget'] / MIB:.1f} MiB: "
-              f"{budget['metered'] / MIB:.1f} MiB charged, "
-              f"{budget['metered_shedding'] / MIB:.1f} MiB of it shedding; "
-              f"{budget['reliefs']:,} reliefs shed "
-              f"{budget['shed']:,} address spaces")
+        print(
+            f"  gadget-cache budget {budget['budget'] / MIB:.1f} MiB: "
+            f"{budget['metered'] / MIB:.1f} MiB charged, "
+            f"{budget['metered_shedding'] / MIB:.1f} MiB of it shedding; "
+            f"{budget['reliefs']:,} reliefs shed "
+            f"{budget['shed']:,} address spaces"
+        )
     if resident == 0:
         return
 
@@ -623,15 +643,16 @@ def report(path: Path, blocks: list[Block], arguments: argparse.Namespace) -> No
         block = content.block
         slots = block.get("slots", arguments.slots)
         lookups = block.get("lookups")
-        rate = ((block.get("hits") + block.get("revalidated")) / lookups
-                if lookups else float("nan"))
+        rate = (block.get("hits") + block.get("revalidated")) / lookups if lookups else float("nan")
         # A cache sharing its spaces owns only its slots and slot lists.
         label = "own" if content.shared else "cache"
-        print(f"  {block.tag}  spaces {block.get('generations'):>2}  "
-              f"resident {len(content.translations):>8,}  "
-              f"occupancy {100.0 * block.get('occupancy') / slots:5.1f}%  "
-              f"{label} {block.get('total') / MIB:7.1f} MiB  "
-              f"hit rate {100.0 * rate:5.1f}%")
+        print(
+            f"  {block.tag}  spaces {block.get('generations'):>2}  "
+            f"resident {len(content.translations):>8,}  "
+            f"occupancy {100.0 * block.get('occupancy') / slots:5.1f}%  "
+            f"{label} {block.get('total') / MIB:7.1f} MiB  "
+            f"hit rate {100.0 * rate:5.1f}%"
+        )
 
     parts = measured(blocks, contents)
     total = parts["total"]
@@ -652,30 +673,32 @@ def report(path: Path, blocks: list[Block], arguments: argparse.Namespace) -> No
         headers = sum(t.header or 0 for t in translations)
         streams = sum(t.stream or 0 for t in translations)
         sources = sum(t.source or 0 for t in translations)
-        rows += [("translation headers", headers),
-                 ("streams", streams),
-                 ("validation units", sources),
-                 ("allocation rounding",
-                  allocated - headers - streams - sources)]
+        rows += [
+            ("translation headers", headers),
+            ("streams", streams),
+            ("validation units", sources),
+            ("allocation rounding", allocated - headers - streams - sources),
+        ]
         if engine == "arm64":
             arena = parts["streams"]
             if any("arena_empty" in b.fields for b in blocks):
                 # Whole chunks with no live body, apart from the free
                 # space between the bodies of chunks that still hold one.
                 empty = parts["arena_empty"]
-                rows += [("arena chunks holding no body", empty),
-                         ("free space in chunks holding a body",
-                          arena - allocated - empty)]
+                rows += [
+                    ("arena chunks holding no body", empty),
+                    ("free space in chunks holding a body", arena - allocated - empty),
+                ]
             else:
-                rows.append(("arena chunks not holding a body",
-                             arena - allocated))
+                rows.append(("arena chunks not holding a body", arena - allocated))
     else:
         rows.append(("bodies and streams", parts["streams"]))
-    rows += [("replay decodes", parts["decoded"]),
-             ("link records" + (" and slot lists" if shared else ""),
-              parts["links"]),
-             ("indirect sites", parts["indirect"]),
-             ("target tables", parts["targets"])]
+    rows += [
+        ("replay decodes", parts["decoded"]),
+        ("link records" + (" and slot lists" if shared else ""), parts["links"]),
+        ("indirect sites", parts["indirect"]),
+        ("target tables", parts["targets"]),
+    ]
     for name, value in rows:
         if value:
             print(f"  {name:34s} {mib(value)}  {share(value, total)}")
@@ -683,87 +706,114 @@ def report(path: Path, blocks: list[Block], arguments: argparse.Namespace) -> No
     dup = duplication(contents)
     print("\nduplicate translations")
     if shared:
-        print(f"  bodies {len(translations):>10,}, held by "
-              f"{resident / max(len(translations), 1):.3f} slots each")
-    print(f"  distinct within an address space {dup.distinct_in_space:>10,}   "
-          f"factor {resident / max(dup.distinct_in_space, 1):.3f}x")
-    print(f"  distinct ignoring address space  {dup.distinct_code:>10,}   "
-          f"factor {resident / max(dup.distinct_code, 1):.3f}x")
+        print(
+            f"  bodies {len(translations):>10,}, held by "
+            f"{resident / max(len(translations), 1):.3f} slots each"
+        )
+    print(
+        f"  distinct within an address space {dup.distinct_in_space:>10,}   "
+        f"factor {resident / max(dup.distinct_in_space, 1):.3f}x"
+    )
+    print(
+        f"  distinct ignoring address space  {dup.distinct_code:>10,}   "
+        f"factor {resident / max(dup.distinct_code, 1):.3f}x"
+    )
     if have_parts:
-        print(f"  copies another cache of the same address space holds "
-              f"{dup.space_copies:>9,}  {mib(dup.space_bytes)}  "
-              f"{share(dup.space_bytes, total)} of the cache")
-        print(f"  copies another address space holds besides          "
-              f"{dup.family_copies:>9,}  {mib(dup.family_bytes)}  "
-              f"{share(dup.family_bytes, total)} of the cache")
+        print(
+            f"  copies another cache of the same address space holds "
+            f"{dup.space_copies:>9,}  {mib(dup.space_bytes)}  "
+            f"{share(dup.space_bytes, total)} of the cache"
+        )
+        print(
+            f"  copies another address space holds besides          "
+            f"{dup.family_copies:>9,}  {mib(dup.family_bytes)}  "
+            f"{share(dup.family_bytes, total)} of the cache"
+        )
     if dup.links_sampled:
         links = parts["links"]
         spare = links * (1 - dup.links_distinct / dup.links_sampled)
-        print(f"  link records another cache of the same space keeps, "
-              f"from {dup.links_sampled:,} sampled: "
-              f"{100.0 * (1 - dup.links_distinct / dup.links_sampled):.1f}%"
-              f"  {mib(spare)}  {share(spare, total)} of the cache")
+        print(
+            f"  link records another cache of the same space keeps, "
+            f"from {dup.links_sampled:,} sampled: "
+            f"{100.0 * (1 - dup.links_distinct / dup.links_sampled):.1f}%"
+            f"  {mib(spare)}  {share(spare, total)} of the cache"
+        )
 
     print("\naddress spaces resident but not running")
     dormant_total = 0
-    for (low, high), idle in zip(DORMANT_BUCKETS,
-                                 dormancy(contents, DORMANT_BUCKETS)):
+    for (low, high), idle in zip(DORMANT_BUCKETS, dormancy(contents, DORMANT_BUCKETS)):
         dormant_total += idle.bodies + idle.state
         label = f"idle {low:g}-{high:g} s" if high != math.inf else f"idle >{low:g} s"
-        print(f"  {label:16s} spaces {idle.spaces:>4}  "
-              f"translations {mib(idle.bodies)}  "
-              f"link state {mib(idle.state)}  "
-              f"{share(idle.bodies + idle.state, total)}")
-    print(f"  {'all':16s} {'':11s} {mib(dormant_total)} "
-          f"{share(dormant_total, total)} of the cache")
+        print(
+            f"  {label:16s} spaces {idle.spaces:>4}  "
+            f"translations {mib(idle.bodies)}  "
+            f"link state {mib(idle.state)}  "
+            f"{share(idle.bodies + idle.state, total)}"
+        )
+    print(f"  {'all':16s} {'':11s} {mib(dormant_total)} {share(dormant_total, total)} of the cache")
 
     history = histories(blocks)
     lookups = history["lookups"]
     if lookups:
         hits = history["hits"] + history["revalidated"]
         print("\nlookups since the run began")
-        print(f"  lookups {lookups:,}   hit rate {100.0 * hits / lookups:.2f}%"
-              f"   revalidated {100.0 * history['revalidated'] / lookups:.2f}%"
-              f"   misses {history['misses']:,}")
+        print(
+            f"  lookups {lookups:,}   hit rate {100.0 * hits / lookups:.2f}%"
+            f"   revalidated {100.0 * history['revalidated'] / lookups:.2f}%"
+            f"   misses {history['misses']:,}"
+        )
         if history["adopted"]:
             served = hits + history["adopted"]
-            print(f"  adopted from another cache of the space "
-                  f"{history['adopted']:,}   served without translating "
-                  f"{100.0 * served / lookups:.2f}%")
+            print(
+                f"  adopted from another cache of the space "
+                f"{history['adopted']:,}   served without translating "
+                f"{100.0 * served / lookups:.2f}%"
+            )
         stores = history["stores"]
         print(f"  stores {stores:,}")
-        for name, label in (("first", "first in this cache"),
-                            ("again_evicted", "again after way eviction"),
-                            ("again_retired", "again after address-space retirement"),
-                            ("again_discarded", "again after a discard"),
-                            ("changed", "again with different code"),
-                            ("restored", "beside a copy still resident")):
-            print(f"    {label:38s} {history[name]:>11,}  "
-                  f"{share(history[name], stores)}")
-        print(f"  translated first by another executor of the space "
-              f"{history['other_executor']:>11,}  "
-              f"{share(history['other_executor'], stores)}")
-        print(f"  translated first in another address space          "
-              f"{history['other_space']:>11,}  "
-              f"{share(history['other_space'], stores)}")
+        for name, label in (
+            ("first", "first in this cache"),
+            ("again_evicted", "again after way eviction"),
+            ("again_retired", "again after address-space retirement"),
+            ("again_discarded", "again after a discard"),
+            ("changed", "again with different code"),
+            ("restored", "beside a copy still resident"),
+        ):
+            print(f"    {label:38s} {history[name]:>11,}  {share(history[name], stores)}")
+        print(
+            f"  translated first by another executor of the space "
+            f"{history['other_executor']:>11,}  "
+            f"{share(history['other_executor'], stores)}"
+        )
+        print(
+            f"  translated first in another address space          "
+            f"{history['other_space']:>11,}  "
+            f"{share(history['other_space'], stores)}"
+        )
         if history["unrecorded"]:
-            print(f"  departures and stores the census had no memory to "
-                  f"record {history['unrecorded']:,}: the repeats above "
-                  f"are lower bounds")
+            print(
+                f"  departures and stores the census had no memory to "
+                f"record {history['unrecorded']:,}: the repeats above "
+                f"are lower bounds"
+            )
         evictions = history["evictions"]
         mean_evicted = history["evicted_bytes"] / evictions if evictions else 0.0
-        print(f"  departures: evicted {evictions:,} (mean {mean_evicted:.0f} B)"
-              f"  retired {history['retirements']:,}"
-              f"  discarded {history['discards']:,}")
+        print(
+            f"  departures: evicted {evictions:,} (mean {mean_evicted:.0f} B)"
+            f"  retired {history['retirements']:,}"
+            f"  discarded {history['discards']:,}"
+        )
         histogram = distances(blocks)
         if evictions:
             print("  an exclusive victim tier of V bodies would have served")
             for entries in VICTIM_SIZES:
                 served = victim_served(histogram, entries)
-                print(f"    V {entries:>9,}  {served:>11,} returns  "
-                      f"{share(served, history['misses'])} of misses  "
-                      f"hit rate {100.0 * (hits + served) / lookups:.2f}%  "
-                      f"holding {mib(entries * mean_evicted)} uncompressed per cache")
+                print(
+                    f"    V {entries:>9,}  {served:>11,} returns  "
+                    f"{share(served, history['misses'])} of misses  "
+                    f"hit rate {100.0 * (hits + served) / lookups:.2f}%  "
+                    f"holding {mib(entries * mean_evicted)} uncompressed per cache"
+                )
 
     if have_parts:
         print("\nwhat digest validation (C4) would free")
@@ -777,22 +827,28 @@ def report(path: Path, blocks: list[Block], arguments: argparse.Namespace) -> No
             else:
                 digest8 += round_up(t.source) - 8
                 digest16 += round_up(t.source) - 16
-        print(f"  validation units for an 8-byte digest   {mib(digest8)}  "
-              f"{share(digest8, total)}")
-        print(f"  validation units for a 16-byte digest   {mib(digest16)}  "
-              f"{share(digest16, total)}")
+        print(f"  validation units for an 8-byte digest   {mib(digest8)}  {share(digest8, total)}")
+        print(
+            f"  validation units for a 16-byte digest   {mib(digest16)}  {share(digest16, total)}"
+        )
 
     sampled = codec(contents)
     if sampled.bodies:
-        print(f"\nsampled streams: {sampled.bodies:,} bodies, "
-              f"{sampled.words:,} words "
-              + "  ".join(f"{kind} {100.0 * count / sampled.words:.1f}%"
-                          for kind, count in sorted(sampled.tokens.items())))
+        print(
+            f"\nsampled streams: {sampled.bodies:,} bodies, "
+            f"{sampled.words:,} words "
+            + "  ".join(
+                f"{kind} {100.0 * count / sampled.words:.1f}%"
+                for kind, count in sorted(sampled.tokens.items())
+            )
+        )
         if sampled.stored:
-            print(f"  stored {sampled.stored:,} B   victim codec "
-                  f"{sampled.model:,.0f} B ({sampled.stored / sampled.model:.2f}x)"
-                  f"   zlib -9 {sampled.deflated:,} B "
-                  f"({sampled.stored / sampled.deflated:.2f}x)")
+            print(
+                f"  stored {sampled.stored:,} B   victim codec "
+                f"{sampled.model:,.0f} B ({sampled.stored / sampled.model:.2f}x)"
+                f"   zlib -9 {sampled.deflated:,} B "
+                f"({sampled.stored / sampled.deflated:.2f}x)"
+            )
 
     lengths = Counter(t.words for t in translations)
     print("\nstream length, in words")
@@ -813,10 +869,12 @@ def series(path: Path, blocks: list[Block]) -> None:
     """One line per snapshot: what the caches held, and how the lookups
     since the previous snapshot went."""
     snapshots = sorted({b.snapshot for b in blocks}, key=snapshot_order)
-    print(f"{'snapshot':>8} {'s':>7} {'caches':>6} {'resident':>9} "
-          f"{'MiB':>7} {'bodies':>7} {'dup/space':>9} {'dup/code':>8} "
-          f"{'dormant':>7} {'dead MiB':>8} {'lookups':>11} {'hit rate':>8} "
-          f"{'stores':>9} {'evicted':>8}")
+    print(
+        f"{'snapshot':>8} {'s':>7} {'caches':>6} {'resident':>9} "
+        f"{'MiB':>7} {'bodies':>7} {'dup/space':>9} {'dup/code':>8} "
+        f"{'dormant':>7} {'dead MiB':>8} {'lookups':>11} {'hit rate':>8} "
+        f"{'stores':>9} {'evicted':>8}"
+    )
     previous: dict[str, Block] = {}
     for snapshot in snapshots:
         chosen = [b for b in blocks if b.snapshot == snapshot]
@@ -824,42 +882,54 @@ def series(path: Path, blocks: list[Block]) -> None:
         dup = duplication(contents)
         total = measured(chosen, contents)["total"]
         dead = dead_spaces(contents)[1]
-        dormant = sum(idle.bodies + idle.state for idle in
-                      dormancy(contents, ((0.0, math.inf),)))
+        dormant = sum(idle.bodies + idle.state for idle in dormancy(contents, ((0.0, math.inf),)))
         delta: Counter[str] = Counter()
         for block in chosen:
             before = previous.get(block.tag)
-            for name in ("lookups", "hits", "revalidated", "stores",
-                         "evictions"):
+            for name in ("lookups", "hits", "revalidated", "stores", "evictions"):
                 delta[name] += block.get(name) - (before.get(name) if before else 0)
             previous[block.tag] = block
-        rate = ((delta["hits"] + delta["revalidated"]) / delta["lookups"]
-                if delta["lookups"] else float("nan"))
+        rate = (
+            (delta["hits"] + delta["revalidated"]) / delta["lookups"]
+            if delta["lookups"]
+            else float("nan")
+        )
         seconds = max(float(b.fields.get("seconds", 0.0)) for b in chosen)
-        print(f"{snapshot!s:>8} {seconds:7.1f} {len(chosen):6d} {dup.resident:9,} "
-              f"{total / MIB:7.1f} {dup.bytes / MIB:7.1f} "
-              f"{share(dup.space_bytes, total):>9} {share(dup.family_bytes, total):>8} "
-              f"{share(dormant, total):>7} {dead / MIB:8.1f} "
-              f"{delta['lookups']:11,} {100.0 * rate:7.2f}% "
-              f"{delta['stores']:9,} {delta['evictions']:8,}")
+        print(
+            f"{snapshot!s:>8} {seconds:7.1f} {len(chosen):6d} {dup.resident:9,} "
+            f"{total / MIB:7.1f} {dup.bytes / MIB:7.1f} "
+            f"{share(dup.space_bytes, total):>9} {share(dup.family_bytes, total):>8} "
+            f"{share(dormant, total):>7} {dead / MIB:8.1f} "
+            f"{delta['lookups']:11,} {100.0 * rate:7.2f}% "
+            f"{delta['stores']:9,} {delta['evictions']:8,}"
+        )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("census", type=Path,
-                        help="file written by DARWIN_UML_GADGET_CACHE_CENSUS")
-    parser.add_argument("--snapshot", default=None,
-                        help="final (the default when the capture has one), "
-                             "last, or a periodic snapshot's number")
-    parser.add_argument("--series", action="store_true",
-                        help="one line per snapshot instead of one report")
-    parser.add_argument("--slots", type=int, default=65536,
-                        help="cache slots per executor, for a record that "
-                             "does not carry its own (%(default)s)")
-    parser.add_argument("--slot-bytes", type=int, default=40,
-                        help="bytes per cache slot, for a record that does "
-                             "not carry its own (%(default)s)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("census", type=Path, help="file written by DARWIN_UML_GADGET_CACHE_CENSUS")
+    parser.add_argument(
+        "--snapshot",
+        default=None,
+        help="final (the default when the capture has one), last, or a periodic snapshot's number",
+    )
+    parser.add_argument(
+        "--series", action="store_true", help="one line per snapshot instead of one report"
+    )
+    parser.add_argument(
+        "--slots",
+        type=int,
+        default=65536,
+        help="cache slots per executor, for a record that does not carry its own (%(default)s)",
+    )
+    parser.add_argument(
+        "--slot-bytes",
+        type=int,
+        default=40,
+        help="bytes per cache slot, for a record that does not carry its own (%(default)s)",
+    )
     arguments = parser.parse_args()
 
     blocks = scan(arguments.census)

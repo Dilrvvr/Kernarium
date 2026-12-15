@@ -57,6 +57,7 @@ usage: run_android_compass.py --emulator uml-darwin-android17 [--release DIR] --
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -81,7 +82,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "integration" / "support"))
 sys.path.insert(0, str(HERE))
 # The orientation runner owns the guest: its launcher, its adb, its parsers of `dumpsys sensorservice`.
-SPEC = importlib.util.spec_from_file_location("run_android_orientation", HERE / "run_android_orientation.py")
+SPEC = importlib.util.spec_from_file_location(
+    "run_android_orientation", HERE / "run_android_orientation.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 orient = importlib.util.module_from_spec(SPEC)
 # Dataclasses resolve their annotations through sys.modules.
@@ -141,11 +144,17 @@ GYROSCOPE_TYPE = 4
 FRAME_LENGTHS = {ord("1"): 16, ord("2"): 16, ord("3"): 20}
 # The azimuth (degrees from magnetic north to the device's y axis, clockwise, from -180 to 180) of each mount when
 # the phone's own y axis points north, which is what the rotation of the application's axes means for a guest.
-MOUNTS = {"portrait": 0.0, "portraitUpsideDown": 180.0, "landscapeLeft": -90.0, "landscapeRight": 90.0}
+MOUNTS = {
+    "portrait": 0.0,
+    "portraitUpsideDown": 180.0,
+    "landscapeLeft": -90.0,
+    "landscapeRight": 90.0,
+}
 STATUS_NAMES = {0: "unreliable", 1: "low", 2: "medium", 3: "high"}
 
 
 # ---- The wire (overlay/sensors/motion_protocol.hpp). The tooling test checks these against the golden frames.
+
 
 def sensor_record(sensor_type: int, x: float, y: float, z: float, status: int = 0) -> bytes:
     """A host-to-guest record: "ANS1", the type as a uint16, the status byte, a zero byte, three float32."""
@@ -159,6 +168,7 @@ def magnetic_record(x: float, y: float, z: float, status: int = 3) -> bytes:
 @dataclass(frozen=True)
 class Frame:
     """A guest-to-host control frame, "ANC1", "ANC2" or "ANC3"."""
+
     version: int
     mask: int
     accelerometer_us: int
@@ -253,7 +263,8 @@ def field_at_heading(heading: float) -> tuple[float, float, float]:
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
 
 HAL_LOG_LINE = re.compile(
-    r"Andarium motion: ro\.boot\.kernarium\.orientation=(\d+), (\d+) sensors(?:, ro\.boot\.kernarium\.compass=(\d+))?")
+    r"Andarium motion: ro\.boot\.kernarium\.orientation=(\d+), (\d+) sensors(?:, ro\.boot\.kernarium\.compass=(\d+))?"
+)
 
 
 def value_tolerance(resolution: float) -> float:
@@ -272,12 +283,16 @@ def check_figures(resolution: object, max_range: object) -> str:
             raise Failure(f"the probe reports the magnetometer's {name} as {value!r}")
     assert isinstance(resolution, (int, float)) and isinstance(max_range, (int, float))
     if resolution > MAXIMUM_RESOLUTION:
-        raise Failure(f"the magnetometer's resolution is {resolution} uT, finer than {MAXIMUM_RESOLUTION} is required")
+        raise Failure(
+            f"the magnetometer's resolution is {resolution} uT, finer than {MAXIMUM_RESOLUTION} is required"
+        )
     if max_range < MINIMUM_RANGE:
         raise Failure(f"the magnetometer's range is {max_range} uT, under {MINIMUM_RANGE:g}")
     steps = max_range / resolution
     if abs(steps - round(steps)) > RANGE_STEP_SLACK:
-        raise Failure(f"the magnetometer's range {max_range} uT is not a whole number of its resolution {resolution} uT")
+        raise Failure(
+            f"the magnetometer's range {max_range} uT is not a whole number of its resolution {resolution} uT"
+        )
     return f"resolution {resolution:g} uT, range {max_range:g} uT ({round(steps)} steps)"
 
 
@@ -289,8 +304,10 @@ def has_feature_answer(returncode: int, text: str) -> bool:
         return True
     if (returncode, answer) == (1, "false"):
         return False
-    raise Failure(f"cmd package has-feature {COMPASS_FEATURE}: exit {returncode} and {answer!r}, "
-                  "expected exit 0 and 'true' or exit 1 and 'false'")
+    raise Failure(
+        f"cmd package has-feature {COMPASS_FEATURE}: exit {returncode} and {answer!r}, "
+        "expected exit 0 and 'true' or exit 1 and 'false'"
+    )
 
 
 def parse_hal_pids(text: str) -> list[int]:
@@ -313,7 +330,11 @@ def parse_start_time(stat: str) -> int:
 
 def sensors_hal(guest: Guest) -> tuple[int, int]:
     """The sensors HAL's identity, its pid and start time: unchanged across a step means it did not restart."""
-    pids = parse_hal_pids(guest.shell(f"ps -A -o PID,ARGS 2>/dev/null | grep -F {SENSORS_HAL} | grep -v -F grep; true"))
+    pids = parse_hal_pids(
+        guest.shell(
+            f"ps -A -o PID,ARGS 2>/dev/null | grep -F {SENSORS_HAL} | grep -v -F grep; true"
+        )
+    )
     if len(pids) != 1:
         raise Failure(f"expected one {SENSORS_HAL} process, found {pids}")
     return pids[0], parse_start_time(guest.shell(f"cat /proc/{pids[0]}/stat"))
@@ -321,7 +342,11 @@ def sensors_hal(guest: Guest) -> tuple[int, int]:
 
 def parse_features(text: str) -> set[str]:
     """`pm list features`: the names after "feature:"."""
-    return {line[len("feature:"):].split("=")[0].strip() for line in text.splitlines() if line.startswith("feature:")}
+    return {
+        line[len("feature:") :].split("=")[0].strip()
+        for line in text.splitlines()
+        if line.startswith("feature:")
+    }
 
 
 def parse_probe_report(text: str) -> dict:
@@ -349,9 +374,11 @@ class Pacer:
         self.due: dict[int, float] = {}
 
     def sensors_due(self, now: float, frame: Frame) -> list[int]:
-        wanted = ((ACCELEROMETER_TYPE, frame.accelerometer_active, frame.accelerometer_us),
-                  (GYROSCOPE_TYPE, frame.gyroscope_active, frame.gyroscope_us),
-                  (MAGNETIC_FIELD_TYPE, frame.magnetometer_active, frame.magnetometer_us))
+        wanted = (
+            (ACCELEROMETER_TYPE, frame.accelerometer_active, frame.accelerometer_us),
+            (GYROSCOPE_TYPE, frame.gyroscope_active, frame.gyroscope_us),
+            (MAGNETIC_FIELD_TYPE, frame.magnetometer_active, frame.magnetometer_us),
+        )
         sending = []
         for kind, active, period_us in wanted:
             if not active or period_us is None:
@@ -361,15 +388,22 @@ class Pacer:
             earlier = self.due.get(kind)
             scheduled = 0.0 if earlier is None else min(earlier, now + interval)
             if now < scheduled:
-                self.due[kind] = scheduled  # a shorter period brings the deadline in, and it stays there
+                self.due[kind] = (
+                    scheduled  # a shorter period brings the deadline in, and it stays there
+                )
                 continue
             sending.append(kind)
             # Keep the rate while the looks are on time; start again from now after a late one.
-            self.due[kind] = scheduled + interval if scheduled > now - interval and earlier is not None else now + interval
+            self.due[kind] = (
+                scheduled + interval
+                if scheduled > now - interval and earlier is not None
+                else now + interval
+            )
         return sending
 
 
 # ---- The host's end of the connection.
+
 
 class Host:
     """The host application's end of the stream: one connection at a time, with a thread that reads the frames.
@@ -427,7 +461,9 @@ class Host:
                     if length is None:
                         with self.condition:
                             self.bad.append(buffer)
-                            self.faults.append(f"a frame with no known magic: {buffer[:8].hex(' ')}")
+                            self.faults.append(
+                                f"a frame with no known magic: {buffer[:8].hex(' ')}"
+                            )
                             self.condition.notify_all()
                         buffer = b""
                         break
@@ -465,15 +501,21 @@ class Host:
         with self.condition:
             return self.frames[-1] if self.frames else None
 
-    def wait_frame(self, seconds: float, predicate: Callable[[Frame], bool] = lambda frame: True,
-                   after: int = 0) -> Frame | None:
+    def wait_frame(
+        self,
+        seconds: float,
+        predicate: Callable[[Frame], bool] = lambda frame: True,
+        after: int = 0,
+    ) -> Frame | None:
         """The first frame that satisfies the predicate, or None. It looks among the frames received since
         connecting, from index ``after`` on (``len(host.frames)`` when a step began)."""
         deadline = time.monotonic() + seconds
         with self.condition:
             while True:
                 if self.faults:
-                    raise Failure("the connection to the guest went wrong: " + "; ".join(self.faults[:4]))
+                    raise Failure(
+                        "the connection to the guest went wrong: " + "; ".join(self.faults[:4])
+                    )
                 for frame in self.frames[after:]:
                     if predicate(frame):
                         return frame
@@ -489,8 +531,12 @@ class Host:
         with self.sending:
             connection.sendall(data)
 
-    def stream(self, field: tuple[float, float, float] | None, status: int = 3,
-               gravity: tuple[float, float, float] = (0.0, 0.0, GRAVITY)) -> None:
+    def stream(
+        self,
+        field: tuple[float, float, float] | None,
+        status: int = 3,
+        gravity: tuple[float, float, float] = (0.0, 0.0, GRAVITY),
+    ) -> None:
         """Streams the field (None for none) with its status, and the gravity the accelerometer reads."""
         self.field, self.status, self.gravity = field, status, gravity
         if self.streamer is None:
@@ -541,7 +587,10 @@ class Host:
 
 # ---- Checks. Each returns a line for the report, or raises Failure.
 
-def launch_state(guest: Guest, compass: bool, with_orientation: bool, argument: bool | None = None) -> str:
+
+def launch_state(
+    guest: Guest, compass: bool, with_orientation: bool, argument: bool | None = None
+) -> str:
     """What the launch's argument decided (``argument``: whether the launch carried it, which is ``compass``
     unless an older release is given it): the property, the sensors listed (the sub-HAL's own log line says how
     many), the magnetometer's description, the compass feature, and no SELinux denial about the property."""
@@ -549,7 +598,9 @@ def launch_state(guest: Guest, compass: bool, with_orientation: bool, argument: 
     argument = compass if argument is None else argument
     value = guest.shell(f"getprop {COMPASS_PROPERTY}").strip()
     if value != ("1" if argument else ""):
-        raise Failure(f"getprop {COMPASS_PROPERTY} reads {value!r}, expected {'1' if argument else 'nothing'}")
+        raise Failure(
+            f"getprop {COMPASS_PROPERTY} reads {value!r}, expected {'1' if argument else 'nothing'}"
+        )
     dump = guest.shell("dumpsys sensorservice")
     sensors = orient.parse_sensor_state(dump)
     for name, kind in (("Host Accelerometer", 1), ("Host Gyroscope", 4)):
@@ -557,11 +608,15 @@ def launch_state(guest: Guest, compass: bool, with_orientation: bool, argument: 
             raise Failure(f"the sensor service lists {sensors.listed}, not {name} (type {kind})")
     if with_orientation:
         if sensors.listed.get(orient.SENSOR_NAME) != orient.ORIENTATION_TYPE:
-            raise Failure(f"the sensor service lists {sensors.listed}, not {orient.SENSOR_NAME} "
-                          f"(type {orient.ORIENTATION_TYPE}) for a launch that carried its argument")
+            raise Failure(
+                f"the sensor service lists {sensors.listed}, not {orient.SENSOR_NAME} "
+                f"(type {orient.ORIENTATION_TYPE}) for a launch that carried its argument"
+            )
     elif orient.SENSOR_NAME in sensors.listed or orient.ORIENTATION_TYPE in sensors.listed.values():
-        raise Failure(f"the sensor service lists a device orientation sensor (by name or type {orient.ORIENTATION_TYPE}) "
-                      f"for a launch without its argument: {sensors.listed}")
+        raise Failure(
+            f"the sensor service lists a device orientation sensor (by name or type {orient.ORIENTATION_TYPE}) "
+            f"for a launch without its argument: {sensors.listed}"
+        )
     if compass:
         if sensors.listed.get(MAGNETOMETER) != MAGNETIC_FIELD_TYPE:
             raise Failure(f"the sensor service lists {sensors.listed}, not {MAGNETOMETER} (type 2)")
@@ -574,38 +629,61 @@ def launch_state(guest: Guest, compass: bool, with_orientation: bool, argument: 
             raise Failure(f"{MAGNETOMETER} is not listed at 1 Hz to 50 Hz: {description!r}")
         notes.append("listed (type 2), continuous, non-wakeUp, 1 Hz to 50 Hz")
         # The service adds these only when all three sensors are listed (the geomagnetic one with two).
-        missing = [name for name, kind in (("rotation vector", ROTATION_VECTOR_TYPE),
-                                           ("geomagnetic rotation vector", GEOMAGNETIC_ROTATION_VECTOR_TYPE))
-                   if kind not in sensors.listed.values()]
+        missing = [
+            name
+            for name, kind in (
+                ("rotation vector", ROTATION_VECTOR_TYPE),
+                ("geomagnetic rotation vector", GEOMAGNETIC_ROTATION_VECTOR_TYPE),
+            )
+            if kind not in sensors.listed.values()
+        ]
         if missing:
-            raise Failure(f"the sensor service lists no {' and no '.join(missing)} with the magnetometer: "
-                          f"{sensors.listed}")
+            raise Failure(
+                f"the sensor service lists no {' and no '.join(missing)} with the magnetometer: "
+                f"{sensors.listed}"
+            )
         notes.append("rotation vector and geomagnetic rotation vector listed")
     else:
         if MAGNETOMETER in sensors.listed or MAGNETIC_FIELD_TYPE in sensors.listed.values():
-            raise Failure(f"the sensor service lists a magnetic field sensor without the argument: {sensors.listed}")
-        fused = {name: kind for name, kind in sensors.listed.items()
-                 if kind in (ROTATION_VECTOR_TYPE, GEOMAGNETIC_ROTATION_VECTOR_TYPE)}
+            raise Failure(
+                f"the sensor service lists a magnetic field sensor without the argument: {sensors.listed}"
+            )
+        fused = {
+            name: kind
+            for name, kind in sensors.listed.items()
+            if kind in (ROTATION_VECTOR_TYPE, GEOMAGNETIC_ROTATION_VECTOR_TYPE)
+        }
         if fused:
-            raise Failure(f"the sensor service lists sensors that need a magnetometer without one: {fused}")
+            raise Failure(
+                f"the sensor service lists sensors that need a magnetometer without one: {fused}"
+            )
         notes.append("no magnetic field sensor, no rotation vector")
     features = parse_features(guest.shell("pm list features"))
     # The package manager's own answer: exit 0 and "true", or exit 1 and "false" for a feature the device lacks.
     asked = guest.adb_run("shell", f"cmd package has-feature {COMPASS_FEATURE}", timeout=60)
     answer = has_feature_answer(asked.returncode, asked.stdout)
     if (COMPASS_FEATURE in features) != compass or answer != compass:
-        raise Failure(f"{COMPASS_FEATURE}: pm list features says {COMPASS_FEATURE in features}, has-feature says "
-                      f"{answer!r}, expected {compass}")
+        raise Failure(
+            f"{COMPASS_FEATURE}: pm list features says {COMPASS_FEATURE in features}, has-feature says "
+            f"{answer!r}, expected {compass}"
+        )
     notes.append(f"{COMPASS_FEATURE} {'declared' if compass else 'not declared'}")
-    log = guest.early_log + "\n" + guest.shell(
-        "logcat -d -b all 2>/dev/null | grep -E 'Andarium motion: ro.boot|avc: +denied'; true")
+    log = (
+        guest.early_log
+        + "\n"
+        + guest.shell(
+            "logcat -d -b all 2>/dev/null | grep -E 'Andarium motion: ro.boot|avc: +denied'; true"
+        )
+    )
     said = HAL_LOG_LINE.findall(log)
     if said:
         orientation, count, said_compass = said[-1]
         expected = 2 + int(with_orientation) + int(compass)
         if int(count) != expected or (said_compass and said_compass != ("1" if compass else "0")):
-            raise Failure(f"the sub-HAL's log line says orientation={orientation}, {count} sensors, "
-                          f"compass={said_compass or '(not said)'}; expected {expected} sensors, compass={int(compass)}")
+            raise Failure(
+                f"the sub-HAL's log line says orientation={orientation}, {count} sensors, "
+                f"compass={said_compass or '(not said)'}; expected {expected} sensors, compass={int(compass)}"
+            )
         notes.append(f"log line {count} sensors, compass={said_compass or 'not said'}")
     else:
         notes.append("log line not found in the buffer")
@@ -628,7 +706,9 @@ def first_frame(host: Host, compass: bool, with_orientation: bool) -> str:
     if frame.version != expected:
         raise Failure(f"the first frame is version {frame.version}, expected {expected}")
     if compass and frame.orientation_listed != with_orientation:
-        raise Failure(f"the frame says the orientation sensor is {'listed' if frame.orientation_listed else 'absent'}")
+        raise Failure(
+            f"the frame says the orientation sensor is {'listed' if frame.orientation_listed else 'absent'}"
+        )
     if frame.magnetometer_active:
         raise Failure(f"the magnetometer is in use with nothing registered: {frame}")
     if compass and frame.magnetometer_us != 20_000:
@@ -654,7 +734,9 @@ def idle_demand(guest: Guest, host: Host) -> str:
     """No client of the magnetometer at the home screen, in Settings, in the camera application or when the
     screen goes off and on."""
     surfaces = []
-    guest.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true")
+    guest.shell(
+        "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true"
+    )
     nothing_holds_the_magnetometer(guest, host, "home screen")
     surfaces.append("home")
     guest.settings_app()
@@ -665,7 +747,9 @@ def idle_demand(guest: Guest, host: Host) -> str:
     if "Error" not in camera:
         nothing_holds_the_magnetometer(guest, host, "the camera application")
         surfaces.append("camera")
-    guest.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true")
+    guest.shell(
+        "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true"
+    )
     guest.shell("input keyevent KEYCODE_SLEEP; true")
     time.sleep(3)
     nothing_holds_the_magnetometer(guest, host, "the screen off")
@@ -687,7 +771,8 @@ def start_probe(guest: Guest, magnetometer_us: int = PROBE_REQUESTED_US) -> str:
     run_id = str(int(time.time()))
     output = guest.shell(
         f"am start -W -n {PROBE_COMPONENT} -e mode compass -e run_id {run_id} --ei seconds 240 "
-        f"--ei mag_us {magnetometer_us}")
+        f"--ei mag_us {magnetometer_us}"
+    )
     if "Error" in output:
         raise Failure(f"starting the probe: {output.strip()[-300:]}")
     guest.probe_run_id = run_id  # type: ignore[attr-defined]
@@ -704,9 +789,17 @@ def probe_report(guest: Guest) -> dict | None:
         return None
 
 
-def wait_field(guest: Guest, expected: tuple[float, float, float], label: str, *, heading: float | None = None,
-               status: int | None = None, callback: bool = False, newer: tuple[int, int] | None = None,
-               seconds: float = FIELD_SECONDS) -> dict:
+def wait_field(
+    guest: Guest,
+    expected: tuple[float, float, float],
+    label: str,
+    *,
+    heading: float | None = None,
+    status: int | None = None,
+    callback: bool = False,
+    newer: tuple[int, int] | None = None,
+    seconds: float = FIELD_SECONDS,
+) -> dict:
     """The listener's last field is what the host sent (to within half of the service's quantum for the
     resolution the probe reports), and the azimuth and the accuracy are what they should be. ``callback``: the last
     onAccuracyChanged call was with ``status``. ``newer``: the report holds a sample after this (count, timestamp)
@@ -725,9 +818,13 @@ def wait_field(guest: Guest, expected: tuple[float, float, float], label: str, *
         resolution = magnetometer.get("resolution")
         if not finite_number(resolution) or resolution <= 0:
             return f"the probe reports the resolution as {resolution!r}"
-        if newer is not None and not (magnetometer.get("count", 0) > newer[0] and magnetometer.get("last_ns", 0) > newer[1]):
-            return (f"no new sample: count {magnetometer.get('count')}, timestamp {magnetometer.get('last_ns')}, "
-                    f"after count {newer[0]}, timestamp {newer[1]}")
+        if newer is not None and not (
+            magnetometer.get("count", 0) > newer[0] and magnetometer.get("last_ns", 0) > newer[1]
+        ):
+            return (
+                f"no new sample: count {magnetometer.get('count')}, timestamp {magnetometer.get('last_ns')}, "
+                f"after count {newer[0]}, timestamp {newer[1]}"
+            )
         latest = magnetometer.get("latest", [])
         if len(latest) != 3 or not all(finite_number(value) for value in latest):
             return f"the listener has {latest}, not three numbers"
@@ -758,9 +855,13 @@ def listener_registers(guest: Guest, host: Host, probe: pathlib.Path) -> str:
     run_id = start_probe(guest)
     frame = host.wait_frame(FRAME_SECONDS, lambda found: found.magnetometer_active, after)
     if frame is None:
-        raise Failure("the guest never said the magnetometer is in use after the probe registered a listener")
+        raise Failure(
+            "the guest never said the magnetometer is in use after the probe registered a listener"
+        )
     if frame.magnetometer_us != PROBE_REQUESTED_US:
-        raise Failure(f"the magnetometer's period is {frame.magnetometer_us} us, the probe asked for {PROBE_REQUESTED_US}")
+        raise Failure(
+            f"the magnetometer's period is {frame.magnetometer_us} us, the probe asked for {PROBE_REQUESTED_US}"
+        )
     sensors = guest.sensors()
     if not sensors.active.get(MAGNETOMETER):
         raise Failure(f"the sensor service has no connection to {MAGNETOMETER}: {sensors.active}")
@@ -777,7 +878,9 @@ def listener_registers(guest: Guest, host: Host, probe: pathlib.Path) -> str:
         return None
 
     orient.wait_for("the probe's report of the magnetometer", 30, reported, guest)
-    return f"ANC3 mask {frame.mask:#04x}, magnetometer period {frame.magnetometer_us} us; {figures[0]}"
+    return (
+        f"ANC3 mask {frame.mask:#04x}, magnetometer period {frame.magnetometer_us} us; {figures[0]}"
+    )
 
 
 def rotation_vector(guest: Guest, host: Host) -> str:
@@ -822,7 +925,11 @@ def rotation_vector(guest: Guest, host: Host) -> str:
     orient.wait_for("the rotation vector", ROTATION_SECONDS, check, guest)
     vector = validated[0]["rotation_vector"]
     found = vector["azimuth_deg"]
-    note = "" if angle_difference(found, 0.0) <= 10.0 else " (the field points to 0; the fusion's heading is its own)"
+    note = (
+        ""
+        if angle_difference(found, 0.0) <= 10.0
+        else " (the field points to 0; the fusion's heading is its own)"
+    )
     return f"{vector['count']} events, azimuth settled at {found:.1f}{note}"
 
 
@@ -852,7 +959,9 @@ def four_mounts(guest: Guest, host: Host) -> str:
             raise Failure(f"the oracle disagrees with itself for {mount}")
         host.stream(field, 3, gravity)
         found = wait_field(guest, field, f"mount {mount}", heading=heading, status=3)
-        lines.append(f"{mount} {tuple(round(v, 1) for v in field)} azimuth {found.get('azimuth_deg'):.1f}")
+        lines.append(
+            f"{mount} {tuple(round(v, 1) for v in field)} azimuth {found.get('azimuth_deg'):.1f}"
+        )
     return "; ".join(lines)
 
 
@@ -900,10 +1009,14 @@ def system_server_identity(guest: Guest) -> tuple[int, int]:
 def unchanged(guest: Guest, server: tuple[int, int], hal: tuple[int, int], where: str) -> None:
     """Neither system_server nor the sensors HAL restarted: the same pid and start time of each."""
     if system_server_identity(guest) != server:
-        raise Failure(f"system_server restarted {where}: it was (pid, start time) {server}, it is "
-                      f"{system_server_identity(guest)}")
+        raise Failure(
+            f"system_server restarted {where}: it was (pid, start time) {server}, it is "
+            f"{system_server_identity(guest)}"
+        )
     if sensors_hal(guest) != hal:
-        raise Failure(f"the sensors HAL restarted {where}: it was (pid, start time) {hal}, it is {sensors_hal(guest)}")
+        raise Failure(
+            f"the sensors HAL restarted {where}: it was (pid, start time) {hal}, it is {sensors_hal(guest)}"
+        )
 
 
 def refused_record(guest: Guest, host: Host) -> str:
@@ -921,14 +1034,20 @@ def refused_record(guest: Guest, host: Host) -> str:
     host.connect()
     frame = host.wait_frame(FRAME_SECONDS)
     if frame is None or not frame.magnetometer_active:
-        raise Failure(f"the first frame of the next connection does not say the magnetometer is in use: {frame}")
+        raise Failure(
+            f"the first frame of the next connection does not say the magnetometer is in use: {frame}"
+        )
     field = field_at_heading(RECOVERY_HEADING)
     host.stream(field, 3)
-    found = wait_field(guest, field, "after the connection was ended", status=3, newer=(count, last_ns))
+    found = wait_field(
+        guest, field, "after the connection was ended", status=3, newer=(count, last_ns)
+    )
     unchanged(guest, server, hal, "after the record was refused")
-    return (f"ended by a status 4; the next connection says the magnetometer is in use and a new field reaches the "
-            f"listener (sample {found.get('count')} after {count}); system_server and the sensors HAL (pid {hal[0]}) "
-            "did not restart")
+    return (
+        f"ended by a status 4; the next connection says the magnetometer is in use and a new field reaches the "
+        f"listener (sample {found.get('count')} after {count}); system_server and the sensors HAL (pid {hal[0]}) "
+        "did not restart"
+    )
 
 
 def listener_leaves(guest: Guest, host: Host) -> str:
@@ -965,11 +1084,14 @@ def older_wire(guest: Guest, host: Host, with_orientation: bool) -> str:
     if again is None or again.version != expected:
         raise Failure(f"the next connection's first frame is {again}")
     unchanged(guest, server, hal, "after the record was refused")
-    return (f"ANC{expected} only; a magnetic field record ends the connection, the guest stays up (system_server and "
-            f"the sensors HAL, pid {hal[0]}, did not restart)")
+    return (
+        f"ANC{expected} only; a magnetic field record ends the connection, the guest stays up (system_server and "
+        f"the sensors HAL, pid {hal[0]}, did not restart)"
+    )
 
 
 # ---- The run.
+
 
 def passes_argument(options: argparse.Namespace) -> bool:
     """The launch carries the compass argument for a release that lists the sensor, and for an older one if asked."""
@@ -980,10 +1102,16 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     """The orientation runner's launch, with this runner's arguments: the orientation sensor's if asked for and the
     compass argument for ``--expect sensor``."""
     settings = argparse.Namespace(
-        release=options.release, emulator=options.emulator, instance=None, adb_port=options.adb_port,
-        cpus=options.cpus, memory=options.memory, boot_timeout=options.boot_timeout,
+        release=options.release,
+        emulator=options.emulator,
+        instance=None,
+        adb_port=options.adb_port,
+        cpus=options.cpus,
+        memory=options.memory,
+        boot_timeout=options.boot_timeout,
         no_argument=not options.with_orientation,
-        extra_arguments=[COMPASS_ARGUMENT] if passes_argument(options) else [])
+        extra_arguments=[COMPASS_ARGUMENT] if passes_argument(options) else [],
+    )
     return orient.start_guest(settings, adb, private, early=None, holder={}, provision=True)
 
 
@@ -994,7 +1122,9 @@ def checked(host: Host, function: Callable[[], str]) -> str:
         note = function()
     except Failure as problem:
         if host.faults:
-            raise Failure(f"{problem}; and the connection went wrong: {'; '.join(host.faults[:4])}") from problem
+            raise Failure(
+                f"{problem}; and the connection went wrong: {'; '.join(host.faults[:4])}"
+            ) from problem
         raise
     host.raise_faults()
     return note
@@ -1002,8 +1132,11 @@ def checked(host: Host, function: Callable[[], str]) -> str:
 
 def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
     compass = options.expect == "sensor"
-    print(f"expect {options.expect}: booting {'with' if passes_argument(options) else 'without'} {COMPASS_ARGUMENT}"
-          f"{' and the orientation argument' if options.with_orientation else ''}", flush=True)
+    print(
+        f"expect {options.expect}: booting {'with' if passes_argument(options) else 'without'} {COMPASS_ARGUMENT}"
+        f"{' and the orientation argument' if options.with_orientation else ''}",
+        flush=True,
+    )
     guest = start_guest(options, adb, private / "guest")
     host = Host(guest.forward_port)
 
@@ -1011,19 +1144,28 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
         return report.run(name, lambda: checked(host, function))
 
     try:
-        report.run("launch state", lambda: launch_state(
-            guest, compass, options.with_orientation, passes_argument(options)))
+        report.run(
+            "launch state",
+            lambda: launch_state(
+                guest, compass, options.with_orientation, passes_argument(options)
+            ),
+        )
         if options.launch_only:
             return
         if options.feed:
             step("feed", lambda: feed(guest, host, options.feed))
             return
         if not compass:
-            step("an image without the sensor", lambda: older_wire(guest, host, options.with_orientation))
+            step(
+                "an image without the sensor",
+                lambda: older_wire(guest, host, options.with_orientation),
+            )
             return
         if step("first frame", lambda: first_frame(host, True, options.with_orientation)):
             step("idle demand", lambda: idle_demand(guest, host))
-            if step("a listener registers", lambda: listener_registers(guest, host, options.probe_apk)):
+            if step(
+                "a listener registers", lambda: listener_registers(guest, host, options.probe_apk)
+            ):
                 step("the rotation vector", lambda: rotation_vector(guest, host))
                 step("the four mounts", lambda: four_mounts(guest, host))
                 step("north, east, south and west", lambda: compass_points(guest, host))
@@ -1037,35 +1179,69 @@ def run(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Re
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--expect", choices=("sensor", "none"), default="sensor",
-                        help="sensor: the release lists the magnetometer when asked; none: it does not")
-    parser.add_argument("--with-argument", action="store_true",
-                        help="with --expect none, pass androidboot.kernarium.compass=1 anyway: an older image "
-                        "given what a newer application always passes")
-    parser.add_argument("--with-orientation", action="store_true",
-                        help="also pass androidboot.kernarium.orientation=1, as a phone does")
-    parser.add_argument("--probe-apk", type=pathlib.Path,
-                        help="AndariumMotionProbe.apk (tests/integration/android/motion/build-apk.sh); "
-                        "required for --expect sensor unless --launch-only")
-    parser.add_argument("--launch-only", action="store_true",
-                        help="stop the guest once the launch's state is checked (the first thing to run on a new image)")
-    parser.add_argument("--feed", type=int, default=0, metavar="SECONDS",
-                        help="keep the guest up for this long as a host that sends a steady field, accelerometer and "
-                        "gyroscope while the frames ask, and print the adb serial, for a client from another shell; "
-                        "no probe needed")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--expect",
+        choices=("sensor", "none"),
+        default="sensor",
+        help="sensor: the release lists the magnetometer when asked; none: it does not",
+    )
+    parser.add_argument(
+        "--with-argument",
+        action="store_true",
+        help="with --expect none, pass androidboot.kernarium.compass=1 anyway: an older image "
+        "given what a newer application always passes",
+    )
+    parser.add_argument(
+        "--with-orientation",
+        action="store_true",
+        help="also pass androidboot.kernarium.orientation=1, as a phone does",
+    )
+    parser.add_argument(
+        "--probe-apk",
+        type=pathlib.Path,
+        help="AndariumMotionProbe.apk (tests/integration/android/motion/build-apk.sh); "
+        "required for --expect sensor unless --launch-only",
+    )
+    parser.add_argument(
+        "--launch-only",
+        action="store_true",
+        help="stop the guest once the launch's state is checked (the first thing to run on a new image)",
+    )
+    parser.add_argument(
+        "--feed",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="keep the guest up for this long as a host that sends a steady field, accelerometer and "
+        "gyroscope while the frames ask, and print the adb serial, for a client from another shell; "
+        "no probe needed",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int,
-                        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=orient.slot_ports.slot_port(orient.slot_ports.ADB_OFFSET, orient.DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {orient.DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -1077,9 +1253,16 @@ def main() -> int:
     if options.feed < 0:
         print("--feed takes a positive number of seconds", file=sys.stderr)
         return 2
-    if options.expect == "sensor" and not options.launch_only and not options.feed and (
-            options.probe_apk is None or not options.probe_apk.is_file()):
-        print("--expect sensor needs --probe-apk (tests/integration/android/motion/build-apk.sh)", file=sys.stderr)
+    if (
+        options.expect == "sensor"
+        and not options.launch_only
+        and not options.feed
+        and (options.probe_apk is None or not options.probe_apk.is_file())
+    ):
+        print(
+            "--expect sensor needs --probe-apk (tests/integration/android/motion/build-apk.sh)",
+            file=sys.stderr,
+        )
         return 2
     adb = orient.boot_android.resolve_executable(options.adb, sdk_fallback=True)
     # Short, so every socket path below it stays within sun_path.
@@ -1090,11 +1273,19 @@ def main() -> int:
         print("\n".join(f"{status:4} {name}: {detail}" for name, status, detail in report.rows))
         print("FAIL" if report.failed else "PASS")
         return 1 if report.failed else 0
-    except (Failure, orient.boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
+    except (
+        Failure,
+        orient.boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         for log in sorted(private.glob("*/emulator.log")):
-            print(f"{log.parent.name} launcher log tail:\n"
-                  + "\n".join(log.read_text(errors="replace").splitlines()[-30:]), file=sys.stderr)
+            print(
+                f"{log.parent.name} launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         shutil.rmtree(private, ignore_errors=True)

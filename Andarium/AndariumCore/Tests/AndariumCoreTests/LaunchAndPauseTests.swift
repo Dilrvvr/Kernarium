@@ -315,6 +315,91 @@ struct PauseControllerTests {
         #expect(awakeWhenTold == [true])
     }
 
+    /// The Pencil's terms across a return from a quiesce: the application is
+    /// active at the foreground edge, the guest's input only once its resume
+    /// has run, and a stroke or a hover change in between is not the guest's
+    /// (the resumed input ring discards what it was sent).
+    @Test func aStrokeBetweenTheForegroundEdgeAndTheEndOfTheResumeIsNotTheGuests() throws {
+        let (controller, effects, _) = try makeController()
+        var sent: [GuestStylusSample] = []
+        let stylus = GuestStylusState { sent.append($0) }
+        let owner = stylus.attach()
+        let pose = GuestStylusPose(x: 16000, y: 16000, force: 1, maximumForce: 4)
+        var applicationActive = true
+        func admit() {
+            stylus.isActive = GuestStylusAdmission(
+                runIsLive: true, applicationIsActive: applicationActive, guestIsAwake: controller.guestIsAwake,
+                heldElsewhere: false
+            ).isOpen
+        }
+        controller.onGuestAwake = { admit() }
+        controller.guestDidStart()
+        admit()
+        // A stroke is down as the application leaves, and ends there.
+        stylus.touchBegan(owner, touch: 1, pose: pose)
+        #expect(stylus.phase == .contact)
+        applicationActive = false
+        controller.willResignActive()
+        admit()
+        controller.didEnterBackground()
+        admit()
+        #expect(stylus.phase == .out)
+        let held = sent.count
+        // The return: the resume has begun and not finished, and the
+        // application becomes active.
+        controller.willEnterForeground()
+        applicationActive = true
+        controller.didBecomeActive()
+        admit()
+        #expect(!controller.guestIsAwake && !stylus.isActive)
+        stylus.hoverChanged(owner, pose: pose)
+        stylus.touchBegan(owner, touch: 2, pose: pose)
+        stylus.touchEnded(owner, touch: 2, pose: pose)
+        stylus.touchBegan(owner, touch: 3, pose: pose)
+        stylus.touchCancelled(owner, touch: 3)
+        #expect(sent.count == held && stylus.phase == .out, "a stroke before the resume reached the guest: \(sent.dropFirst(held))")
+        // The resume ends: the guest's input is on, and the next stroke is the guest's.
+        effects.pendingResume?()
+        #expect(controller.guestIsAwake && stylus.isActive)
+        stylus.touchBegan(owner, touch: 4, pose: pose)
+        #expect(stylus.phase == .contact && sent.last?.contact == true)
+        stylus.touchEnded(owner, touch: 4, pose: pose)
+        #expect(stylus.phase == .out && sent.last?.inRange == false)
+    }
+
+    /// A late hover change after the resign (UIKit may report one) does not
+    /// reach the guest until the application is active again.
+    @Test func aHoverChangeAfterTheResignIsNotTheGuestsUntilTheApplicationIsActiveAgain() throws {
+        let (controller, _, _) = try makeController()
+        var sent: [GuestStylusSample] = []
+        let stylus = GuestStylusState { sent.append($0) }
+        let owner = stylus.attach()
+        let pose = GuestStylusPose(x: 16000, y: 16000, distance: 0.3)
+        var applicationActive = true
+        func admit() {
+            stylus.isActive = GuestStylusAdmission(
+                runIsLive: true, applicationIsActive: applicationActive, guestIsAwake: controller.guestIsAwake,
+                heldElsewhere: false
+            ).isOpen
+        }
+        controller.guestDidStart()
+        admit()
+        stylus.hoverChanged(owner, pose: pose)
+        #expect(stylus.phase == .hover)
+        applicationActive = false
+        controller.willResignActive()
+        admit()
+        #expect(stylus.phase == .out)
+        let held = sent.count
+        stylus.hoverChanged(owner, pose: pose)
+        #expect(sent.count == held && stylus.phase == .out)
+        applicationActive = true
+        controller.didBecomeActive()
+        admit()
+        stylus.hoverChanged(owner, pose: pose)
+        #expect(stylus.phase == .hover)
+    }
+
     @Test func aResumeThatFinishesAfterTheApplicationLeftAgainSaysNothing() throws {
         let (controller, effects, _) = try makeController()
         var told = 0

@@ -42,9 +42,7 @@ def terminate(process: subprocess.Popen[bytes]) -> None:
     remove_emulator_run_directories(process.pid)
 
 
-def boot(
-    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, timeout: int
-) -> bytes:
+def boot(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, timeout: int) -> bytes:
     # The terminal end stays open until the console is read to its end, so
     # the emulator's exit is never its last close: Darwin discards a
     # terminal's unread output then, the success line among it.
@@ -81,13 +79,9 @@ def boot(
         while process.poll() is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(
-                    f"x86-64 smoke guest did not stop within {timeout} seconds"
-                )
+                raise TimeoutError(f"x86-64 smoke guest did not stop within {timeout} seconds")
             # The held terminal reports no end when the emulator exits.
-            readable, _, _ = select.select(
-                [master], [], [], min(remaining, 0.25)
-            )
+            readable, _, _ = select.select([master], [], [], min(remaining, 0.25))
             if not readable:
                 continue
             try:
@@ -108,9 +102,7 @@ def boot(
                 break
             transcript.extend(chunk)
         if process.returncode != 0:
-            raise RuntimeError(
-                f"x86-64 smoke guest exited with status {process.returncode}"
-            )
+            raise RuntimeError(f"x86-64 smoke guest exited with status {process.returncode}")
         return bytes(transcript)
     except BaseException:
         terminate(process)
@@ -128,9 +120,7 @@ def main() -> int:
     arguments = parse_arguments(__doc__, compiler_help=None)
 
     try:
-        transcript = boot(
-            arguments.emulator, arguments.rootfs, arguments.engine, arguments.timeout
-        )
+        transcript = boot(arguments.emulator, arguments.rootfs, arguments.engine, arguments.timeout)
         if SUCCESS not in transcript:
             raise RuntimeError("x86-64 smoke success marker is missing")
     except BaseException:
@@ -138,10 +128,7 @@ def main() -> int:
             print(transcript.decode(errors="replace"), file=sys.stderr)
         raise
 
-    print(
-        f"PASS engine={arguments.engine} userspace-slice=x86_64 "
-        "kernel-mode=arm64 page-size=4k"
-    )
+    print(f"PASS engine={arguments.engine} userspace-slice=x86_64 kernel-mode=arm64 page-size=4k")
     return 0
 
 

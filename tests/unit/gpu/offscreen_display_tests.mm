@@ -196,7 +196,8 @@ void checkCpuFrame(Display& display)
         0,
         0,
         width,
-        height);
+        height,
+        {});
     require(framesPresented(display, before + 1),
         "a CPU frame was not presented into the windowless layer");
 }
@@ -234,7 +235,7 @@ void checkOfferedFrames(id<MTLTexture> texture)
         display->update(
             image, width, height, static_cast<std::size_t>(width) * 4U,
             uml::gpu::protocol::GpuFormat::b8g8r8a8Unorm, 0, 0, 0, 0,
-            updatedWidth, height);
+            updatedWidth, height, {});
     };
     update(width);
     require(offered() == 2, "a 2-D update did not count once");

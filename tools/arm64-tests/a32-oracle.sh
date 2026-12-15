@@ -24,16 +24,26 @@ parent=
 runner=
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--prefix) prefix=$2; shift 2 ;;
-	--directory) parent=$2/; shift 2 ;;
-	--runner) runner=$2; shift 2 ;;
-	--) shift; break ;;
-	-*) echo "unknown option $1" >&2; exit 64 ;;
+	--prefix)
+		prefix=$2; shift 2
+		;;
+	--directory)
+		parent=$2/; shift 2
+		;;
+	--runner)
+		runner=$2; shift 2
+		;;
+	--)
+		shift; break
+		;;
+	-*)
+		echo "unknown option $1" >&2; exit 64
+		;;
 	*) break ;;
 	esac
 done
-if [[ $# -ne 3 || ! $prefix =~ ^[A-Za-z0-9._-]+$ || ! $parent =~ ^([A-Za-z0-9._-]+/)*$
-	|| $parent == *../* ]]; then
+if [[ $# -ne 3 || ! $prefix =~ ^[A-Za-z0-9._-]+$ || ! $parent =~ ^([A-Za-z0-9._-]+/)*$ ||
+	$parent == *../* ]]; then
 	echo "usage: $0 [--prefix NAME] [--directory DIRECTORY] [--runner COMMAND] HOST REQUEST OUTPUT" >&2
 	exit 64
 fi
@@ -42,7 +52,9 @@ request=$2
 output=$3
 here="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 llvm=${A32_ORACLE_LLVM:-/opt/homebrew/opt/llvm@22}
-[[ -f $request ]] || { echo "missing request" >&2; exit 66; }
+[[ -f $request ]] || {
+	echo "missing request" >&2; exit 66
+}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/a32-oracle-build.XXXXXX")
 directory=
@@ -72,7 +84,9 @@ remote() {
 	timeout "$1" ssh "${ssh_options[@]}" "$host" "${@:2}" </dev/null
 }
 directory=$(remote 60 "mktemp -d \"\$HOME/$parent$prefix.XXXXXX\"")
-[[ $directory == /* ]] || { echo "bad remote directory" >&2; exit 70; }
+[[ $directory == /* ]] || {
+	echo "bad remote directory" >&2; exit 70
+}
 timeout 600 scp -q "${ssh_options[@]}" "$work/a32_oracle" "$request" "$host:$directory/" </dev/null
 remote 3000 "CDPATH= cd -- '$directory' && chmod +x a32_oracle && $runner ./a32_oracle '$(basename "$request")' response"
 timeout 600 scp -q "${ssh_options[@]}" "$host:$directory/response" "$output" </dev/null

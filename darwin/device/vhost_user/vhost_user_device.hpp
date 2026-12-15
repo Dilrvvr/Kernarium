@@ -17,6 +17,10 @@
 #include <unordered_map>
 #include <vector>
 
+namespace uml::platform {
+class GraphicsWaitFigures;
+}
+
 namespace uml::virtio {
 
 enum class VhostUserQueueAction : std::uint8_t {
@@ -90,6 +94,14 @@ public:
     [[nodiscard]] virtual std::uint64_t features() const noexcept = 0;
     [[nodiscard]] virtual std::size_t queueCount() const noexcept = 0;
     [[nodiscard]] virtual std::vector<std::uint8_t> configuration() const = 0;
+    /* Where the transport records what it does on queue 0, for a device whose
+     * guest's waits the runtime watches (platform/graphics_wait_figures.hpp);
+     * null for every other. */
+    [[nodiscard]] virtual uml::platform::GraphicsWaitFigures*
+        waitFigures() noexcept
+    {
+        return nullptr;
+    }
     virtual void configurationRead(
         std::uint32_t,
         std::uint32_t) noexcept
@@ -244,6 +256,18 @@ public:
     }
     virtual void reset() noexcept = 0;
     virtual void prepareReset() noexcept {}
+    /* The guest enables a ring it had disabled, before any buffer on it is
+     * served: the resume of a suspend, or a driver that probes again, neither
+     * of which resets the device. What the device queued for a ring the guest
+     * was not reading is stale by then, and a guest that slept keeps the state
+     * it held. A device that must lead with a known state, as the stylus
+     * leads with its neutral report, restores it here. */
+    virtual void ringEnabledAgain(std::uint32_t /* queueIndex */) noexcept {}
+    /* The features the guest's driver negotiated with SET_FEATURES, which a
+     * device whose behaviour depends on them keeps until the next call; none
+     * (0) when the connection ends. It is not called by a reset of the device
+     * alone, which a guest that negotiates again follows. */
+    virtual void featuresNegotiated(std::uint64_t /* features */) noexcept {}
     /* Whether a request buffer on a disabled ring stays there until the ring
      * is enabled again, rather than being completed empty at once. A guest
      * suspends by disabling its rings and sends nothing after, so a device

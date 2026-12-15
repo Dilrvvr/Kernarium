@@ -19,7 +19,7 @@ Change-Id: Idaa4ffda50f5eafadf8e6df96a1318d8ffbcbc55
  1 file changed, 17 insertions(+), 6 deletions(-)
 
 diff --git a/recovery_ui/ui.cpp b/recovery_ui/ui.cpp
-index ead4c51c46e80adce467294617eaf91916a8edb4..5aecfcfb933249d5e36642ba1864e6c9d59ade2d 100644
+index 18c44982a4d50cf44d9233a09a07c136a88851fc..4745b9b8371b2a28ff0bb3f3f924ef27a582f0e7 100644
 --- a/recovery_ui/ui.cpp
 +++ b/recovery_ui/ui.cpp
 @@ -253,16 +253,22 @@ void RecoveryUI::CalibrateTouch(int fd) {
@@ -49,9 +49,9 @@ index ead4c51c46e80adce467294617eaf91916a8edb4..5aecfcfb933249d5e36642ba1864e6c9
 +  touch_min_.y(info.minimum);
 +  touch_max_.y(info.maximum);
  
-   calibrated = true;
- }
-@@ -421,6 +427,7 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
+   if (touch_max_.x() > 0 && touch_max_.y() > 0) {
+     calibrated = true;
+@@ -423,6 +429,7 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
      if (touch_slot_ > 0) return 0;
  
      switch (ev.code) {
@@ -59,7 +59,7 @@ index ead4c51c46e80adce467294617eaf91916a8edb4..5aecfcfb933249d5e36642ba1864e6c9
        case ABS_MT_POSITION_X:
          touch_finger_down_ = true;
          touch_saw_x_ = true;
-@@ -431,6 +438,7 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
+@@ -433,6 +440,7 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
          }
          break;
  
@@ -67,7 +67,7 @@ index ead4c51c46e80adce467294617eaf91916a8edb4..5aecfcfb933249d5e36642ba1864e6c9
        case ABS_MT_POSITION_Y:
          touch_finger_down_ = true;
          touch_saw_y_ = true;
-@@ -455,6 +463,9 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
+@@ -457,6 +465,9 @@ int RecoveryUI::OnInputEvent(int fd, uint32_t epevents) {
          // A BTN_TOUCH with value 1 indicates the start of contact (protocol A), with 0 means
          // lifting the contact.
          touch_finger_down_ = (ev.value == 1);

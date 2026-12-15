@@ -3,6 +3,8 @@
 
 #include "native_baked.hpp"
 #include "native_symbols.hpp"
+#include "cpu/x86_64/cpuid.hpp"
+#include "cpu/x86_64/timestamp.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/layout/assembly_offsets.h"
 
@@ -10,7 +12,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -4992,14 +4993,17 @@ struct FlagState final {
 	StreamWords &stream, const Gadget &gadget) noexcept
 {
 	const auto &instruction = gadget.instruction;
+	if (instruction.vector_group == 0 || instruction.vector_group == 4) {
+		stream.push_back(entry_address(native::uml_x86_64_gadget_extended_state_save));
+		stream.push_back(gadget.address);
+		return true;
+	}
 	const auto encoded = encode_memory(gadget, instruction.destination, 0);
 	if (!encoded)
 		return false;
 	NativeEntry entry{};
 	switch (instruction.vector_group) {
-	case 0: entry = native::uml_x86_64_gadget_extended_state_fxsave; break;
 	case 1: entry = native::uml_x86_64_gadget_extended_state_fxrstor; break;
-	case 4: entry = native::uml_x86_64_gadget_extended_state_xsave; break;
 	case 5: entry = native::uml_x86_64_gadget_extended_state_xrstor; break;
 	default: return false;
 	}
@@ -5315,15 +5319,6 @@ struct FlagState final {
  * one access word, described below. An indexed address is an address entry
  * with the access word, then the access entry, which finds the word in x23.
  */
-
-[[nodiscard]] bool baked_bank_enabled() noexcept
-{
-	static const bool enabled = []() noexcept {
-		const auto *value = std::getenv("UML_X86_64_GADGET_BAKED");
-		return value == nullptr || value[0] == '\0' || value[0] != '0';
-	}();
-	return enabled;
-}
 
 [[nodiscard]] std::optional<unsigned> baked_register_slot(
 	const Operand &operand) noexcept
@@ -6005,7 +6000,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	const FlagState &state, FlagState &produced, std::span<const Gadget> rest)
 {
 	produced = {};
-	if (!baked_bank_enabled() || mode != ExecutionMode::long64)
+	if (mode != ExecutionMode::long64)
 		return false;
 	const auto &instruction = gadget.instruction;
 	switch (instruction.operation) {
@@ -6082,7 +6077,7 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 	std::span<const Gadget> rest, FlagState &produced)
 {
 	const auto &instruction = gadget.instruction;
-	if (!baked_bank_enabled() || mode != ExecutionMode::long64 ||
+	if (mode != ExecutionMode::long64 ||
 		rest.size() < 2U || links.resolve == nullptr)
 		return false;
 	const bool compare = instruction.operation == Operation::compare;
@@ -6935,17 +6930,20 @@ UML_X86_BAKED_CARRY_TABLES(decrement)
 		return true;
 	case Operation::cpuid:
 		stream.push_back(entry_address(native::uml_x86_64_gadget_cpuid));
+		stream.push_back(reinterpret_cast<std::uintptr_t>(cpuid_table()));
 		stream.push_back(next_instruction_pointer(gadget, mode));
 		return true;
 	case Operation::read_extended_control:
 		stream.push_back(entry_address(native::uml_x86_64_gadget_xgetbv));
+		stream.push_back(stream.locator(gadget));
 		return true;
 	case Operation::read_timestamp:
 		stream.push_back(entry_address(
 			instruction.auxiliary.immediate != 0 ?
 				native::uml_x86_64_gadget_rdtscp :
 				native::uml_x86_64_gadget_rdtsc));
-		stream.push_back(stream.locator(gadget));
+		// LSLV reads the counter shift from the locator's low six bits.
+		stream.push_back(stream.locator(gadget) | timestamp_shift());
 		return true;
 	case Operation::read_processor_id: {
 		const auto destination = register_offset(instruction.destination);

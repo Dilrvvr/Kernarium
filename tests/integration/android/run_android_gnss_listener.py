@@ -32,6 +32,7 @@ usage: run_android_gnss_listener.py --emulator uml-darwin-android17-gnss-test --
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -54,7 +55,9 @@ REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -64,7 +67,10 @@ COMMAND_SECONDS = 120
 RESULT_SLACK_SECONDS = 60
 PACKAGE = "org.example.andarium.locationprobe"
 ACTIVITY = f"{PACKAGE}/.LocationActivity"
-PERMISSIONS = ("android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION")
+PERMISSIONS = (
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+)
 # The position the host reports and the probe expects it near, and what the source adds to it.
 LATITUDE, LONGITUDE, ALTITUDE, SPEED, COURSE = 35.6895, 139.6917, 40, 2, 90
 DEFAULT_CUT_GROUP = 4
@@ -105,7 +111,9 @@ MIN_CUT_GROUP = 2
 #: The receiver's power-off follows the probe's last listener's removal by a moment.
 CLOSE_WAIT_SECONDS = 20
 
-QUERY = re.compile(r"^GNSS test source: query (\d+) group (\d+) index (\d+) at (\d+) ms gap (-?\d+) ms: (fix|withdrawn)$")
+QUERY = re.compile(
+    r"^GNSS test source: query (\d+) group (\d+) index (\d+) at (\d+) ms gap (-?\d+) ms: (fix|withdrawn)$"
+)
 POWER = re.compile(r"^GNSS test source: power (on|off) at (\d+) ms$")
 
 
@@ -118,6 +126,7 @@ class NoCut(Failure):
 
 
 # ---- The source's record.
+
 
 @dataclass(frozen=True)
 class Query:
@@ -132,6 +141,7 @@ class Query:
 @dataclass
 class Session:
     """What the source recorded between a power-on and the next power-off."""
+
     on_ms: int
     queries: list[Query] = field(default_factory=list)
     off_ms: int | None = None
@@ -152,7 +162,9 @@ def parse_record(text: str) -> list[Session]:
         query = QUERY.match(line)
         if query and sessions and sessions[-1].off_ms is None:
             number, group, index, utc, gap = (int(query[position]) for position in range(1, 6))
-            sessions[-1].queries.append(Query(number, group, index, utc, gap, query[6] == "withdrawn"))
+            sessions[-1].queries.append(
+                Query(number, group, index, utc, gap, query[6] == "withdrawn")
+            )
     return sessions
 
 
@@ -168,9 +180,13 @@ def groups_of(session: Session) -> dict[int, list[Query]]:
             expected = (previous.number + 1, previous.group + 1, 0)
         else:
             expected = (previous.number + 1, previous.group, previous.index + 1)
-        if (query.number, query.group, query.index) != expected or (previous is None) != (query.gap_ms < 0):
-            raise NoCut(f"the record is not the source's: query {query.number} is group {query.group} index "
-                        f"{query.index} after {previous}")
+        if (query.number, query.group, query.index) != expected or (previous is None) != (
+            query.gap_ms < 0
+        ):
+            raise NoCut(
+                f"the record is not the source's: query {query.number} is group {query.group} index "
+                f"{query.index} after {previous}"
+            )
         groups.setdefault(query.group, []).append(query)
         previous = query
     return groups
@@ -187,12 +203,14 @@ class Evidence:
     after: int
 
     def describe(self) -> str:
-        return (f"the receiver's last power session ({self.duration_ms} ms; {self.earlier} earlier ones of the probe's "
-                f"restarts withdrew nothing) had the source withdraw the fix at query {self.withdrawn.number} (group "
-                f"{self.withdrawn.group}, index {self.withdrawn.index}, {self.withdrawn.utc_ms - self.on_ms} ms after "
-                f"the power-on); the {self.before} groups before it hold three queries each, its own {self.cut_queries} "
-                f"(fix, fix, withdrawn, then the device's new epoch made and its last buffer), and the next group "
-                f"{self.after}; every epoch began within {GROUP_START_TOLERANCE_MS} ms of its period")
+        return (
+            f"the receiver's last power session ({self.duration_ms} ms; {self.earlier} earlier ones of the probe's "
+            f"restarts withdrew nothing) had the source withdraw the fix at query {self.withdrawn.number} (group "
+            f"{self.withdrawn.group}, index {self.withdrawn.index}, {self.withdrawn.utc_ms - self.on_ms} ms after "
+            f"the power-on); the {self.before} groups before it hold three queries each, its own {self.cut_queries} "
+            f"(fix, fix, withdrawn, then the device's new epoch made and its last buffer), and the next group "
+            f"{self.after}; every epoch began within {GROUP_START_TOLERANCE_MS} ms of its period"
+        )
 
 
 def check_timing(groups: dict[int, list[Query]], session: Session, cut_group: int) -> None:
@@ -203,7 +221,9 @@ def check_timing(groups: dict[int, list[Query]], session: Session, cut_group: in
     from the power-on, and the queries of one epoch follow each other at once."""
     first = groups[0]
     if len(first) not in FIRST_GROUP_QUERIES:
-        raise NoCut(f"the first group holds {len(first)} queries, not {' or '.join(map(str, FIRST_GROUP_QUERIES))}")
+        raise NoCut(
+            f"the first group holds {len(first)} queries, not {' or '.join(map(str, FIRST_GROUP_QUERIES))}"
+        )
     if not 0 <= first[0].utc_ms - session.on_ms <= IN_GROUP_GAP_MS:
         raise NoCut(f"the first query came {first[0].utc_ms - session.on_ms} ms after the power-on")
     for number in range(0, cut_group + 2):
@@ -212,16 +232,22 @@ def check_timing(groups: dict[int, list[Query]], session: Session, cut_group: in
             raise NoCut(f"group {number} is missing from the record")
         late = queries[0].utc_ms - first[0].utc_ms - number * PERIOD_MS
         if abs(late) > GROUP_START_TOLERANCE_MS:
-            raise NoCut(f"group {number} began {late:+d} ms from its period's time ({number * PERIOD_MS} ms after the "
-                        f"first query), more than {GROUP_START_TOLERANCE_MS} ms: a stalled timer may have merged two "
-                        "epochs, and the cut would then be in an epoch the guest had taken nothing of")
+            raise NoCut(
+                f"group {number} began {late:+d} ms from its period's time ({number * PERIOD_MS} ms after the "
+                f"first query), more than {GROUP_START_TOLERANCE_MS} ms: a stalled timer may have merged two "
+                "epochs, and the cut would then be in an epoch the guest had taken nothing of"
+            )
         for query in queries[1:]:
             if query.gap_ms > IN_GROUP_GAP_MS:
-                raise NoCut(f"query {query.number} of group {number} came {query.gap_ms} ms after the one before, "
-                            f"more than {IN_GROUP_GAP_MS} ms: the epoch was stalled")
+                raise NoCut(
+                    f"query {query.number} of group {number} came {query.gap_ms} ms after the one before, "
+                    f"more than {IN_GROUP_GAP_MS} ms: the epoch was stalled"
+                )
 
 
-def cut_evidence(sessions: list[Session], window_ms: tuple[int, int], cut_group: int, seconds: int) -> Evidence:
+def cut_evidence(
+    sessions: list[Session], window_ms: tuple[int, int], cut_group: int, seconds: int
+) -> Evidence:
     """The record of the cut in the session the probe's result is of, or NoCut with what is missing. `window_ms` is
     the host's time from just before the probe's launch to the reading of its result, `cut_group` the group the source
     was asked to cut and `seconds` how long the probe listens.
@@ -239,73 +265,110 @@ def cut_evidence(sessions: list[Session], window_ms: tuple[int, int], cut_group:
     which it answers) and serves its first buffer unasked, so the queries of the cut group are fix, fix, withdrawn, fix
     and fix: the new epoch's make and the guest's next buffer. The times then show that no stall changed that (check_timing)."""
     started, ended = window_ms
-    overlapping = [session for session in sessions
-                   if session.on_ms <= ended and (session.off_ms is None or session.off_ms >= started)]
+    overlapping = [
+        session
+        for session in sessions
+        if session.on_ms <= ended and (session.off_ms is None or session.off_ms >= started)
+    ]
     inside = [session for session in overlapping if session.on_ms >= started]
     if not inside:
         raise NoCut("the receiver was not powered on in the probe's window")
     session = inside[-1]
     if session is not sessions[-1]:
-        raise NoCut("a power session of the receiver began after the one the probe's result is of, or the log ends "
-                    "before it: what the probe heard last is not shown")
+        raise NoCut(
+            "a power session of the receiver began after the one the probe's result is of, or the log ends "
+            "before it: what the probe heard last is not shown"
+        )
     if session.off_ms is None:
         raise NoCut("the receiver's last power session had not ended when the record was read")
     for earlier in overlapping:
         if earlier is not session and any(query.withdrawn for query in earlier.queries):
-            raise NoCut(f"the receiver's power session from {earlier.on_ms - started:+d} ms to "
-                        f"{'?' if earlier.off_ms is None else format(earlier.off_ms - started, '+d')} ms (the probe's "
-                        "launch being 0) withdrew the position before the probe's last listeners: the probe forgets "
-                        "what it saw at each restart, so a leak in it would not show")
+            raise NoCut(
+                f"the receiver's power session from {earlier.on_ms - started:+d} ms to "
+                f"{'?' if earlier.off_ms is None else format(earlier.off_ms - started, '+d')} ms (the probe's "
+                "launch being 0) withdrew the position before the probe's last listeners: the probe forgets "
+                "what it saw at each restart, so a leak in it would not show"
+            )
     duration = session.off_ms - session.on_ms
     if duration > seconds * 1000 + SESSION_SLACK_MS or duration < seconds * 1000 - SESSION_LAG_MS:
-        raise NoCut(f"the receiver's last power session lasted {duration} ms, not about the probe's {seconds} s: it "
-                    "began before the probe's last listeners and part of it was not heard, or it ended early")
+        raise NoCut(
+            f"the receiver's last power session lasted {duration} ms, not about the probe's {seconds} s: it "
+            "began before the probe's last listeners and part of it was not heard, or it ended early"
+        )
     if not ended - END_BEFORE_MS <= session.off_ms <= ended + END_AFTER_MS:
-        raise NoCut(f"the receiver's last power session ended {session.off_ms - ended:+d} ms from the end of the "
-                    f"probe's window, not within {-END_BEFORE_MS} to {END_AFTER_MS} ms: it is not the one the probe's "
-                    "result ended")
+        raise NoCut(
+            f"the receiver's last power session ended {session.off_ms - ended:+d} ms from the end of the "
+            f"probe's window, not within {-END_BEFORE_MS} to {END_AFTER_MS} ms: it is not the one the probe's "
+            "result ended"
+        )
     if not any(query.withdrawn for query in session.queries):
-        raise NoCut("the record has no withdrawn query in the receiver's last power session: the host never took the "
-                    f"position back in what the probe heard ({len(inside) - 1} earlier sessions in the window)")
+        raise NoCut(
+            "the record has no withdrawn query in the receiver's last power session: the host never took the "
+            f"position back in what the probe heard ({len(inside) - 1} earlier sessions in the window)"
+        )
     withdrawn = [query for query in session.queries if query.withdrawn]
     if len(withdrawn) != 1:
         raise NoCut(f"the session withdrew the position {len(withdrawn)} times")
     cut = withdrawn[0]
     if cut.index != 2:
-        raise NoCut(f"the withdrawn query is index {cut.index} of group {cut.group}, not the third (the second buffer's)")
+        raise NoCut(
+            f"the withdrawn query is index {cut.index} of group {cut.group}, not the third (the second buffer's)"
+        )
     if cut.group != cut_group:
-        raise NoCut(f"the withdrawn query is in group {cut.group}, not the group {cut_group} the source was given")
+        raise NoCut(
+            f"the withdrawn query is in group {cut.group}, not the group {cut_group} the source was given"
+        )
     if cut.group < MIN_CUT_GROUP:
-        raise NoCut(f"the cut is in group {cut.group}: no run of epochs of three queries came before it")
+        raise NoCut(
+            f"the cut is in group {cut.group}: no run of epochs of three queries came before it"
+        )
     began = session.off_ms - seconds * 1000
     if not began + CUT_MARGIN_MS <= cut.utc_ms <= ended:
-        raise NoCut(f"the withdrawn query came {cut.utc_ms - ended:+d} ms from the end of the probe's window and "
-                    f"{cut.utc_ms - began:+d} ms after the probe's last begin: it must lie in the window, at least "
-                    f"{CUT_MARGIN_MS} ms after the begin")
+        raise NoCut(
+            f"the withdrawn query came {cut.utc_ms - ended:+d} ms from the end of the probe's window and "
+            f"{cut.utc_ms - began:+d} ms after the probe's last begin: it must lie in the window, at least "
+            f"{CUT_MARGIN_MS} ms after the begin"
+        )
     groups = groups_of(session)
     for number in range(1, cut.group):
         queries = groups.get(number, [])
         if len(queries) != 3 or any(query.withdrawn for query in queries):
-            raise NoCut(f"group {number} before the cut holds {len(queries)} queries, not an epoch's three "
-                        "(make, buffer 1, buffer 2): the structure the cut depends on is not shown")
+            raise NoCut(
+                f"group {number} before the cut holds {len(queries)} queries, not an epoch's three "
+                "(make, buffer 1, buffer 2): the structure the cut depends on is not shown"
+            )
     if any(query.withdrawn for query in groups.get(0, [])):
         raise NoCut("the position was withdrawn in the first epoch")
     answers = [("withdrawn" if query.withdrawn else "fix") for query in groups[cut.group]]
     if answers != ["fix", "fix", "withdrawn", "fix", "fix"]:
-        raise NoCut(f"the cut group answered {answers}, not fix, fix, withdrawn, then the device's new epoch "
-                    "(made, and its second buffer asked)")
+        raise NoCut(
+            f"the cut group answered {answers}, not fix, fix, withdrawn, then the device's new epoch "
+            "(made, and its second buffer asked)"
+        )
     following = groups.get(cut.group + 1, [])
     if len(following) != 3 or any(query.withdrawn for query in following):
-        raise NoCut(f"the group after the cut holds {len(following)} queries, not the three of a complete epoch")
+        raise NoCut(
+            f"the group after the cut holds {len(following)} queries, not the three of a complete epoch"
+        )
     if following[-1].utc_ms > ended:
-        raise NoCut(f"the epoch after the cut ended {following[-1].utc_ms - ended:+d} ms from the end of the probe's "
-                    "window: the probe may not have been given it")
+        raise NoCut(
+            f"the epoch after the cut ended {following[-1].utc_ms - ended:+d} ms from the end of the probe's "
+            "window: the probe may not have been given it"
+        )
     check_timing(groups, session, cut.group)
-    return Evidence(session.on_ms, duration, len(inside) - 1, cut, cut.group - 1, len(groups[cut.group]),
-                    len(following))
+    return Evidence(
+        session.on_ms,
+        duration,
+        len(inside) - 1,
+        cut,
+        cut.group - 1,
+        len(groups[cut.group]),
+        len(following),
+    )
 
 
 # ---- What the probe says.
+
 
 def parse_result(text: str, run_id: str) -> dict:
     """The probe's result of a run, or a Failure for text that is not one."""
@@ -325,26 +388,53 @@ def listener_problems(result: dict, cut_group: int) -> list[str]:
     fixes and more sentences than they could make was given an epoch after the cut."""
     problems = []
     if result.get("nmea_altitude") or result.get("nmea_speed"):
-        problems.append(f"LEAK: an NMEA listener was given what the host's approximate fix carried "
-                        f"(nmea_altitude={result.get('nmea_altitude')}, nmea_speed={result.get('nmea_speed')}, "
-                        f"sentences={result.get('nmea_sentences')}, sample={result.get('nmea_sample')})")
+        problems.append(
+            f"LEAK: an NMEA listener was given what the host's approximate fix carried "
+            f"(nmea_altitude={result.get('nmea_altitude')}, nmea_speed={result.get('nmea_speed')}, "
+            f"sentences={result.get('nmea_sentences')}, sample={result.get('nmea_sample')})"
+        )
     if result.get("expect") != "approximate":
-        problems.append(f"the probe judged the expectation {result.get('expect')!r}, not approximate")
+        problems.append(
+            f"the probe judged the expectation {result.get('expect')!r}, not approximate"
+        )
     if not result.get("passed"):
-        problems.append("the probe did not pass its approximate expectation: "
-                        + json.dumps({key: result.get(key) for key in (
-                            "fixes", "min_accuracy", "max_distance_m", "altitude", "speed", "bearing", "only_gps",
-                            "gnss_denied", "nmea_denied", "gga_qualities", "nmea_sentences")}))
+        problems.append(
+            "the probe did not pass its approximate expectation: "
+            + json.dumps(
+                {
+                    key: result.get(key)
+                    for key in (
+                        "fixes",
+                        "min_accuracy",
+                        "max_distance_m",
+                        "altitude",
+                        "speed",
+                        "bearing",
+                        "only_gps",
+                        "gnss_denied",
+                        "nmea_denied",
+                        "gga_qualities",
+                        "nmea_sentences",
+                    )
+                }
+            )
+        )
     fixes, sentences = result.get("fixes"), result.get("nmea_sentences")
     if not isinstance(fixes, int) or fixes <= cut_group:
-        problems.append(f"no location arrived after the cut: {fixes} fixes, and {cut_group} epochs came before it")
+        problems.append(
+            f"no location arrived after the cut: {fixes} fixes, and {cut_group} epochs came before it"
+        )
     if not isinstance(sentences, int) or sentences <= EPOCH_SENTENCES * cut_group:
-        problems.append(f"no sentences arrived after the cut: {sentences}, and {cut_group} epochs of "
-                        f"{EPOCH_SENTENCES} came before it")
+        problems.append(
+            f"no sentences arrived after the cut: {sentences}, and {cut_group} epochs of "
+            f"{EPOCH_SENTENCES} came before it"
+        )
     return problems
 
 
-def judge(evidence: Evidence | None, no_cut: str | None, result: dict, cut_group: int) -> tuple[bool, list[str]]:
+def judge(
+    evidence: Evidence | None, no_cut: str | None, result: dict, cut_group: int
+) -> tuple[bool, list[str]]:
     """(passed, the lines that say why not). Missing evidence of the cut fails the row whatever the probe says."""
     problems = listener_problems(result, cut_group)
     if evidence is None:
@@ -354,6 +444,7 @@ def judge(evidence: Evidence | None, no_cut: str | None, result: dict, cut_group
 
 # ---- The guest.
 
+
 class Guest:
     def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path) -> None:
         self.adb = adb
@@ -361,9 +452,18 @@ class Guest:
         self.process = process
         self.log = log
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
-        return subprocess.run([self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -373,8 +473,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
 
 def location_argument(cut_group: int) -> str:
@@ -385,17 +487,27 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     """Boots the release on a fresh data disk with the test launcher and the interrupted source. The launcher is this
     function's until it returns the guest: a failure or an interrupt before it stops the launcher."""
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        "--emulator", str(options.emulator),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            "--emulator",
+            str(options.emulator),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -403,14 +515,24 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         location_argument(options.cut_group),
     ]
     log = private / "launcher.log"
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     try:
         guest = Guest(adb, serial, process, log)
@@ -449,12 +571,18 @@ def run_probe(guest: Guest, run_id: str, seconds: int) -> tuple[dict, tuple[int,
     """One run of the probe, and the host's milliseconds before it started and after its result was read. A result an
     earlier run left in the probe's files (an `--instance` keeps them, and so does an update of the package) is deleted
     first, and the one read must carry `run_id`, which no earlier run had."""
-    removed = guest.adb_run("shell", f"run-as {PACKAGE} rm -f files/result.json files/result.json.new")
+    removed = guest.adb_run(
+        "shell", f"run-as {PACKAGE} rm -f files/result.json files/result.json.new"
+    )
     if removed.returncode != 0:
-        raise Failure(f"the probe's earlier result could not be removed: {removed.stdout.strip()[-300:]}")
+        raise Failure(
+            f"the probe's earlier result could not be removed: {removed.stdout.strip()[-300:]}"
+        )
     started = int(time.time() * 1000)
-    guest.shell(f"am start -n {ACTIVITY} --es expect approximate --es run_id {run_id} --ed lat {LATITUDE} "
-                f"--ed lon {LONGITUDE} --ei seconds {seconds}")
+    guest.shell(
+        f"am start -n {ACTIVITY} --es expect approximate --es run_id {run_id} --ed lat {LATITUDE} "
+        f"--ed lon {LONGITUDE} --ei seconds {seconds}"
+    )
     deadline = time.monotonic() + seconds + RESULT_SLACK_SECONDS
     text = ""
     while time.monotonic() < deadline:
@@ -465,7 +593,9 @@ def run_probe(guest: Guest, run_id: str, seconds: int) -> tuple[dict, tuple[int,
         if result.returncode == 0 and f'"run_id":"{run_id}"' in text.replace(" ", ""):
             ended = int(time.time() * 1000)
             return parse_result(text, run_id), (started, ended)
-    raise Failure(f"run {run_id}: the probe wrote no result in {seconds + RESULT_SLACK_SECONDS} s: {text[:200]!r}")
+    raise Failure(
+        f"run {run_id}: the probe wrote no result in {seconds + RESULT_SLACK_SECONDS} s: {text[:200]!r}"
+    )
 
 
 def probe_lifecycle(guest: Guest) -> list[str]:
@@ -475,8 +605,11 @@ def probe_lifecycle(guest: Guest) -> list[str]:
         result = guest.adb_run("logcat", "-b", "events", "-d", "-v", "epoch", timeout=30)
     except subprocess.TimeoutExpired:
         return []
-    lines = [line.strip() for line in result.stdout.splitlines()
-             if PACKAGE in line and re.search(r"wm_(create|new_intent|relaunch|destroy|restart)", line)]
+    lines = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if PACKAGE in line and re.search(r"wm_(create|new_intent|relaunch|destroy|restart)", line)
+    ]
     return [line[:200] for line in lines[:16]]
 
 
@@ -494,43 +627,88 @@ def read_record(guest: Guest, started_ms: int) -> list[Session]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path, required=True,
-                        help="the macos-android17 test launcher uml-darwin-android17-gnss-test")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot; the default is a fresh one that is removed at the end")
-    parser.add_argument("--probe-apk", type=pathlib.Path,
-                        help="AndariumLocationProbe.apk (tests/integration/android/location); required")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        required=True,
+        help="the macos-android17 test launcher uml-darwin-android17-gnss-test",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot; the default is a fresh one that is removed at the end",
+    )
+    parser.add_argument(
+        "--probe-apk",
+        type=pathlib.Path,
+        help="AndariumLocationProbe.apk (tests/integration/android/location); required",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900, help="seconds to wait for adbd and for boot_completed")
-    parser.add_argument("--seconds", type=int, default=DEFAULT_SECONDS, help="how long the probe listens, across the cut")
-    parser.add_argument("--cut-group", type=int, default=DEFAULT_CUT_GROUP,
-                        help="the epoch whose second buffer is withdrawn, counted from the power-on (the first is 0)")
-    parser.add_argument("--log-dir", type=pathlib.Path, help="keep the launcher log below this directory")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
+    parser.add_argument(
+        "--seconds",
+        type=int,
+        default=DEFAULT_SECONDS,
+        help="how long the probe listens, across the cut",
+    )
+    parser.add_argument(
+        "--cut-group",
+        type=int,
+        default=DEFAULT_CUT_GROUP,
+        help="the epoch whose second buffer is withdrawn, counted from the power-on (the first is 0)",
+    )
+    parser.add_argument(
+        "--log-dir", type=pathlib.Path, help="keep the launcher log below this directory"
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     options = build_parser().parse_args(argv)
     if not options.probe_apk or not options.probe_apk.is_file():
-        print("run_android_gnss_listener.py: --probe-apk is required and must be the built application", file=sys.stderr)
+        print(
+            "run_android_gnss_listener.py: --probe-apk is required and must be the built application",
+            file=sys.stderr,
+        )
         return 2
-    if (options.cut_group < MIN_CUT_GROUP or options.seconds < options.cut_group + 4 or options.cpus <= 0
-            or options.boot_timeout <= 0):
-        print(f"run_android_gnss_listener.py: the cut group is at least {MIN_CUT_GROUP} and the probe outlasts it by four "
-              "seconds",
-              file=sys.stderr)
+    if (
+        options.cut_group < MIN_CUT_GROUP
+        or options.seconds < options.cut_group + 4
+        or options.cpus <= 0
+        or options.boot_timeout <= 0
+    ):
+        print(
+            f"run_android_gnss_listener.py: the cut group is at least {MIN_CUT_GROUP} and the probe outlasts it by four "
+            "seconds",
+            file=sys.stderr,
+        )
         return 2
     adb = shutil.which(options.adb) or options.adb
     if options.log_dir:
         options.log_dir.mkdir(parents=True, exist_ok=True)
-        private = pathlib.Path(tempfile.mkdtemp(prefix="android-gnss-listener-", dir=options.log_dir))
+        private = pathlib.Path(
+            tempfile.mkdtemp(prefix="android-gnss-listener-", dir=options.log_dir)
+        )
     else:
         private = pathlib.Path(tempfile.mkdtemp(prefix="android-gnss-listener-"))
     guest: Guest | None = None
@@ -554,14 +732,19 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"FAIL: {problem}")
         if passed:
-            print("PASS: the host took its approximate position back in the second buffer of an epoch, and "
-                  "the listener was given nothing of that epoch while the epochs after it arrived")
+            print(
+                "PASS: the host took its approximate position back in the second buffer of an epoch, and "
+                "the listener was given nothing of that epoch while the epochs after it arrived"
+            )
         return 0 if passed else 1
     except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         if guest is not None and guest.log.is_file():
-            print("launcher log tail:\n" + "\n".join(guest.log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(guest.log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

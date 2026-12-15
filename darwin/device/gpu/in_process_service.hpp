@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "platform/descriptor.hpp"
+
 #include "context_memory_ledger.hpp"
 #include "display.hpp"
 #include "shared_memory_regions.hpp"
@@ -52,6 +54,9 @@ struct InProcessGpuOptions {
     /* The most device memory a Venus guest may allocate, counted against
      * everything the host GPU holds for this process, or zero for no bound. */
     std::uint64_t deviceMemoryLimit {};
+    /* What the display tells its guest it can show (Display::setColourOptions):
+     * the sRGB display unless a test launcher states otherwise. */
+    DisplayColourOptions colour {};
 };
 
 /* The device memory budget and what the process holds against it. */
@@ -101,14 +106,16 @@ public:
      * The service retains only the opposite endpoint used by its worker, so
      * guest closure and numeric descriptor reuse cannot make service teardown
      * close an unrelated file. */
+    [[nodiscard]] uml::platform::UniqueDescriptor takeConnectionDescriptor();
+    [[nodiscard]] uml::platform::UniqueDescriptor takeInputConnectionDescriptor();
     [[nodiscard]] std::string takeConnectionName();
     [[nodiscard]] std::string takeInputConnectionName();
 
     /* The guest the connection served has gone. Ends that connection, which
      * resets the device and destroys the renderer with everything the old
      * guest created in it, including its share of the device memory pool, and
-     * opens a fresh one for the next guest; take*ConnectionName() then hand
-     * out the new endpoints. The display carries on, cleared until the next
+     * opens a fresh one for the next guest, whose endpoints can then be
+     * taken. The display carries on, cleared until the next
      * guest scans out, and so do the clients on it. Display input that
      * arrives while no connection exists is dropped.
      *
@@ -124,6 +131,8 @@ public:
      * have no connection, and a later call tries again. Throws
      * std::logic_error after stop(). */
     void startNextConnection();
+    /* Retires the current device and input channel while keeping the display. */
+    void stopConnection() noexcept;
 
     /* Ends the connection and the display. */
     void stop() noexcept;

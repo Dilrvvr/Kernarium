@@ -1,41 +1,43 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 26 Oct 2026 15:43:31 +0900
+Date: Thu, 3 Dec 2026 21:17:49 +0900
 Subject: [PATCH] kosmickrisp: take an importer's row pitch for a linear image
 
 An importer that laid its memory out itself says so through an explicit
-DRM-modifier layout, and the layout was accepted only when each plane's row
-pitch was the one this driver would pick: the width rounded up to Metal's
-alignment. A video frame does not always have that pitch. The Android YV12
-buffer a software decoder produces is shared as one R8 texture whose chroma
-rows sit at the pitch of the luma rows, so a half-width plane arrives wider
-than this driver would lay it out, and importing it failed with an invalid
-plane layout - the frame never reached the GPU.
+DRM-modifier layout, and the layout was accepted only when each plane's
+row pitch was the one this driver would pick: the width rounded up to
+Metal's alignment. A video frame does not always have that pitch. The
+Android YV12 buffer a software decoder produces is shared as one R8
+texture whose chroma rows sit at the pitch of the luma rows, so a
+half-width plane arrives wider than this driver would lay it out, and
+importing it failed with an invalid plane layout - the frame never
+reached the GPU.
 
-Metal reads a texture over a buffer at whatever row pitch it is given, as
-long as that pitch holds a row, keeps to the pixel format's alignment and is
-no wider than the widest texture the device makes. Take the pitch from the
-layout, move the plane's rows apart and size the plane for them, and refuse a
-pitch Metal cannot read as before. A size the importer gives still has to
-hold the rows at the pitch it asked for.
+Metal reads a texture over a buffer at whatever row pitch it is given,
+as long as that pitch holds a row, keeps to the pixel format's alignment
+and is no wider than the widest texture the device makes. Take the pitch
+from the layout, move the plane's rows apart and size the plane for
+them, and refuse a pitch Metal cannot read as before. A size the
+importer gives still has to hold the rows at the pitch it asked for.
 
-kosmickrisp_drm_plane_offset creates a three-plane frame at the pitch of its
-luma rows and at twice that, a single plane at a wider pitch, and the pitches
-that cannot be read.
+kosmickrisp_drm_plane_offset creates a three-plane frame at the pitch of
+its luma rows and at twice that, a single plane at a wider pitch, and
+the pitches that cannot be read.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Apply the explicit row-pitch layout helper while preserving the upstream
+physical device argument for image optimization.
 ---
  src/kosmickrisp/vulkan/kk_image.c             |  45 +++++--
- src/kosmickrisp/vulkan/kk_image_layout.c      |  40 ++++--
+ src/kosmickrisp/vulkan/kk_image_layout.c      |  37 +++++-
  src/kosmickrisp/vulkan/kk_image_layout.h      |  12 ++
  .../vulkan/tests/test_drm_plane_offset.c      | 122 +++++++++++++++++-
- 4 files changed, 193 insertions(+), 26 deletions(-)
+ 4 files changed, 193 insertions(+), 23 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index fc528f1c46a09eb46b9933603782e2f4ff5f1fd7..185793185b46f52f3eb921e6b3fd67f645d035c0 100644
+index 3e57ba18da20ff45854239c7eab0a4899c6c35db..fe70fe95d31579f903342a6f2ca64b20bfbcc500 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -754,10 +754,13 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -751,10 +751,13 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
  
     /* An explicit layout describes memory this driver did not lay out: an
      * importer names where each plane already is, which is how one dma-buf
@@ -53,7 +55,7 @@ index fc528f1c46a09eb46b9933603782e2f4ff5f1fd7..185793185b46f52f3eb921e6b3fd67f6
     if (mod_explicit != NULL) {
        if (mod_explicit->drmFormatModifierPlaneCount != image->plane_count) {
           vk_image_finish(&image->vk);
-@@ -768,29 +771,43 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -765,29 +768,43 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
        }
  
        for (uint8_t plane = 0; plane < image->plane_count; plane++) {
@@ -108,10 +110,10 @@ index fc528f1c46a09eb46b9933603782e2f4ff5f1fd7..185793185b46f52f3eb921e6b3fd67f6
            * larger than the device's largest buffer. A plane that ends past
            * that could only be bound through a memory requirement that
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
-index 18932806d63262425bbf82c4e4fbd0dc5e6def75..880b23c72df84448bb8b9e8efb3324cbc25ffc5f 100644
+index 67e1acfa331908897d958953676048caaac7da8f..5256156867e39f81994b50f4d771659bbd3e708c 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.c
-@@ -123,6 +123,36 @@ kk_image_layout_can_optimize(VkImageUsageFlags usage, VkImageTiling tiling,
+@@ -133,6 +133,36 @@ kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
     return true;
  }
  
@@ -148,7 +150,7 @@ index 18932806d63262425bbf82c4e4fbd0dc5e6def75..880b23c72df84448bb8b9e8efb3324cb
  static void
  kk_image_layout_calc_linear(const struct kk_device *dev,
                              struct kk_image_layout *layout)
-@@ -131,14 +161,8 @@ kk_image_layout_calc_linear(const struct kk_device *dev,
+@@ -141,11 +171,8 @@ kk_image_layout_calc_linear(const struct kk_device *dev,
  
     layout->align_B = mtl_minimum_linear_texture_alignment_for_pixel_format(
        dev->mtl_handle, layout->format.mtl);
@@ -157,19 +159,16 @@ index 18932806d63262425bbf82c4e4fbd0dc5e6def75..880b23c72df84448bb8b9e8efb3324cb
 -   layout->layer_stride_B = layout->linear_stride_B * layout->height_px;
 -   /* Metal only allows for 2D texture with no mipmapping. */
 -   layout->size_B = layout->layer_stride_B;
--   layout->level_offsets_B[0] = 0;
--   /* We add the end offset so we can easily recover the size of a level */
--   layout->level_offsets_B[1] = layout->layer_stride_B;
 +   kk_image_layout_set_linear_stride(
 +      layout, align(bytes_per_texel * layout->width_px, layout->align_B));
  }
  
  static void
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.h b/src/kosmickrisp/vulkan/kk_image_layout.h
-index ecfcfef12907a723f1499a4caf0e26dd3de5fec4..5c72cf30494860b2dd38b87a8f730fd93655f383 100644
+index 553983090f1bb4416895e4376534309b02970efe..79ad64c8340dcce07b87abf6da22873147f17fd7 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.h
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.h
-@@ -225,6 +225,18 @@ kk_get_level_size_B(const struct kk_image_layout *layout, unsigned level)
+@@ -226,6 +226,18 @@ kk_get_level_size_B(const struct kk_image_layout *layout, unsigned level)
     return layout->level_offsets_B[level + 1] - layout->level_offsets_B[level];
  }
  
@@ -185,9 +184,9 @@ index ecfcfef12907a723f1499a4caf0e26dd3de5fec4..5c72cf30494860b2dd38b87a8f730fd9
 +void kk_image_layout_set_linear_stride(struct kk_image_layout *layout,
 +                                       uint32_t stride_B);
 +
- bool kk_image_layout_can_optimize(VkImageUsageFlags usage, VkImageTiling tiling,
+ bool kk_image_layout_can_optimize(const struct kk_physical_device *pdev,
+                                   VkImageUsageFlags usage, VkImageTiling tiling,
                                    VkImageCreateFlags flags,
-                                   enum pipe_format format,
 diff --git a/src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c b/src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c
 index bc506b0119625898de780eef9cfa200dc955732e..928a9aeca82f7a624da212461189d6d53eff7935 100644
 --- a/src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c

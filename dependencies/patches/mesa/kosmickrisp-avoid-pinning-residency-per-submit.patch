@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 21:34:01 +0900
+Date: Thu, 3 Dec 2026 19:53:12 +0900
 Subject: [PATCH] kosmickrisp: avoid pinning residency per submit
 
 ---
@@ -62,7 +62,7 @@ index f86072702a1bd6234ba41a419239acb430854658..021635c0e77d10cec865951fa1a13baa
  mtl_residency_set_end_residency(mtl_residency_set *residency_set)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index 70ff32ca62a39e796cebf0bc9b978c7bf8c30f2e..7363e8ff87c51d48dd1ac1356c518d46adbae764 100644
+index 3a0aa03e8acff91f437465840154098bbcd2957e..b700da631dbd0af98d566ad28845f4f08af420d1 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -109,6 +109,11 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
@@ -77,7 +77,7 @@ index 70ff32ca62a39e796cebf0bc9b978c7bf8c30f2e..7363e8ff87c51d48dd1ac1356c518d46
     *pBufferView = kk_buffer_view_to_handle(view);
  
     return VK_SUCCESS;
-@@ -124,6 +129,10 @@ kk_DestroyBufferView(VkDevice _device, VkBufferView bufferView,
+@@ -124,7 +129,11 @@ kk_DestroyBufferView(VkDevice _device, VkBufferView bufferView,
     if (!view)
        return;
  
@@ -89,11 +89,12 @@ index 70ff32ca62a39e796cebf0bc9b978c7bf8c30f2e..7363e8ff87c51d48dd1ac1356c518d46
 +   }
     vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
  }
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 216faeda1df8e6bbe8514b11ae9b8457b88cb937..8361e4f53dc63a913b17923ce1c85b4e445c6953 100644
+index 9950b192cb8112ac8af08fab2a7419ec6e0f0ece..8483fb6fa60750faa9a54f494aa5b42a58dcb79b 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -463,11 +463,33 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+@@ -459,12 +459,34 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
     simple_mtx_unlock(&dev->residency_set.mutex);
  }
  
@@ -128,11 +129,12 @@ index 216faeda1df8e6bbe8514b11ae9b8457b88cb937..8361e4f53dc63a913b17923ce1c85b4e
 +    * applications such as CTS. */
     simple_mtx_unlock(&dev->residency_set.mutex);
  }
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index be4f3e7bbb9d140a162f4ad6d79749a38be508e1..cb6aa034525d6e73ca67adfb5751be8bdc6b04bd 100644
+index e3795ba54b827d889f342fcff3da617a0266a70c..4fa8177125c638c3d79cc682e9fa303082bb52e8 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -126,6 +126,10 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
+@@ -124,6 +124,10 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
                                             mtl_buffer *buffer);
  void kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
                                                  mtl_buffer *buffer);

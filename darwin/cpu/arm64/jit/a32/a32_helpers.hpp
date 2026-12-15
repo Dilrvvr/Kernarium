@@ -22,4 +22,11 @@ extern "C" std::uint64_t uml_arm64_jit_a32_execute(
     CpuState *cpu, ::uml::memory::Tlb *tlb, std::uint32_t word,
     std::uint64_t key, std::uint32_t itstate) noexcept;
 
+/* The same helper for the shared tail of a translation's slow paths, which
+ * pass the ITSTATE in the low byte of `packed` and above it the number of
+ * instructions the block retired before this one; the result carries them. */
+extern "C" std::uint64_t uml_arm64_jit_a32_execute_in_block(
+    CpuState *cpu, ::uml::memory::Tlb *tlb, std::uint32_t word,
+    std::uint64_t key, std::uint32_t packed) noexcept;
+
 } // namespace uml::cpu::arm64

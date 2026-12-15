@@ -35,6 +35,8 @@ struct FileBrowserModelTests {
         private(set) var received: [String] = []
         private(set) var cancelled: [String] = []
         private(set) var started: [String] = []
+        /// How many files had arrived each time the import's one write-back was asked for.
+        private(set) var writtenBack: [Int] = []
 
         func list(_ folder: String) async throws -> [GuestFile] {
             if let listingFailure { throw listingFailure }
@@ -71,6 +73,10 @@ struct FileBrowserModelTests {
             progress(pick.size / 2, pick.size)
             try await move(pick.name)
             sent.append(Sent(name: pick.name, path: path, replacing: replacing))
+        }
+
+        func finishImport() async {
+            writtenBack.append(sent.count)
         }
 
         func receive(
@@ -198,6 +204,102 @@ struct FileBrowserModelTests {
         second.received([pick("a.txt")])
         second.resolveConflict(.skip)
         #expect(second.transfer == nil && other.sent.isEmpty)
+    }
+
+    // MARK: Writing back
+
+    @Test func aBatchOfImportsAsksTheGuestToWriteBackOnceAtItsEnd() async throws {
+        let (browser, backend) = await makeBrowser()
+        browser.received([pick("one.txt"), pick("two.txt"), pick("three.txt")])
+        let transfer = try #require(browser.transfer)
+        try await settle(transfer)
+        #expect(transfer.stage == .finished)
+        // Once, after the last file was in place and not after each.
+        #expect(backend.writtenBack == [3])
+    }
+
+    @Test func aBatchThatBroughtNothingAsksNothingAndATryAgainThatBringsSomethingAsksOnce() async throws {
+        let backend = ScriptedBackend()
+        backend.failing = ["bad.bin": "Not enough space in the virtual machine.", "worse.bin": "No."]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("bad.bin"), pick("worse.bin")])
+        let transfer = try #require(browser.transfer)
+        try await settle(transfer)
+        #expect(transfer.stage == .failed)
+        #expect(backend.writtenBack.isEmpty)
+        // A run that again brings nothing asks nothing; the one that does asks once.
+        browser.retryFailed()
+        try await settle(transfer)
+        #expect(backend.writtenBack.isEmpty)
+        backend.failing = [:]
+        browser.retryFailed()
+        try await settle(transfer)
+        #expect(transfer.stage == .finished)
+        #expect(backend.writtenBack == [2])
+    }
+
+    @Test func aBatchWithOneFileThatFailedAsksOnceForTheRest() async throws {
+        let backend = ScriptedBackend()
+        backend.failing = ["bad.bin": "Not enough space in the virtual machine."]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("one.txt"), pick("bad.bin"), pick("two.txt")])
+        let transfer = try #require(browser.transfer)
+        try await settle(transfer)
+        #expect(transfer.stage == .failed)
+        #expect(backend.writtenBack == [2])
+    }
+
+    @Test func aBatchTheForegroundStoppedAsksNothingAndItsTryAgainAsksOnce() async throws {
+        let backend = ScriptedBackend()
+        backend.holding = ["held.bin"]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("done.txt"), pick("held.bin"), pick("later.txt")])
+        let transfer = try #require(browser.transfer)
+        try await waitUntil { backend.started.contains("held.bin") }
+        browser.leftForeground()
+        try await settle(transfer)
+        #expect(transfer.stage == .failed)
+        // The guest is gone with the foreground: there is nobody to ask.
+        #expect(backend.writtenBack.isEmpty)
+        backend.holding = []
+        browser.retryFailed()
+        try await settle(transfer)
+        #expect(backend.writtenBack == [3])
+    }
+
+    @Test func aBatchThePersonCancelsAfterAFileArrivedStillAsksOnce() async throws {
+        let backend = ScriptedBackend()
+        backend.holding = ["held.bin"]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("done.txt"), pick("held.bin")])
+        try await waitUntil { backend.started.contains("held.bin") }
+        browser.closeTransfer()
+        try await waitUntil { backend.cancelled == ["held.bin"] }
+        try await waitUntil { backend.writtenBack == [1] }
+    }
+
+    @Test func aBatchThatTheGuestsRestartCutShortAsksNothingOfTheGuestThatFollows() async throws {
+        let backend = ScriptedBackend()
+        backend.holding = ["held.bin"]
+        let (browser, _) = await makeBrowser(backend: backend)
+        browser.received([pick("done.txt"), pick("held.bin")])
+        let transfer = try #require(browser.transfer)
+        try await waitUntil { backend.started.contains("held.bin") }
+        // The first file is in place; the guest restarts while the second is sent.
+        browser.reset()
+        await transfer.task?.value
+        #expect(backend.cancelled == ["held.bin"])
+        #expect(backend.writtenBack.isEmpty)
+    }
+
+    @Test func aBatchThatWasOverBeforeTheGuestsRestartHasAskedAlreadyAndAsksNoMore() async throws {
+        let (browser, backend) = await makeBrowser()
+        browser.received([pick("one.txt"), pick("two.txt")])
+        let transfer = try #require(browser.transfer)
+        try await settle(transfer)
+        browser.reset()
+        await transfer.task?.value
+        #expect(backend.writtenBack == [2])
     }
 
     // MARK: Stopping

@@ -1,16 +1,28 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 function(uml_configure_gpu_component target)
+    cmake_parse_arguments(PARSE_ARGV 1 _gpu_component "" "SOFTWARE_RENDERER" "")
+    if(NOT DEFINED _gpu_component_SOFTWARE_RENDERER)
+        set(_gpu_component_SOFTWARE_RENDERER $<BOOL:${UML_GPU_SOFTWARE_RENDERER}>)
+    endif()
     uml_declare_architecture_target(${target} device)
-    target_include_directories(${target} PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
-        ${PROJECT_SOURCE_DIR}/kernel/common/gpu)
-    # Whether the host GL provider is a CPU rasterizer without Vulkan: the
-    # iOS Simulator's. The product's prefix decides it, so every component of
-    # one configuration, test variants included, agrees.
-    target_compile_definitions(${target} PRIVATE
-        UML_GPU_SOFTWARE_RENDERER=$<BOOL:${UML_GPU_SOFTWARE_RENDERER}>)
+    target_include_directories(
+        ${target}
+        PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${PROJECT_SOURCE_DIR}/darwin/device/vhost_user
+            ${PROJECT_SOURCE_DIR}/kernel/common/gpu
+    )
+    # Whether the host GL provider is a CPU rasterizer: the iOS Simulator's,
+    # whose Vulkan driver is lavapipe. The product's prefix decides it, so
+    # every component of one configuration agrees, except the one software
+    # test variant below.
+    target_compile_definitions(
+        ${target}
+        PRIVATE UML_GPU_SOFTWARE_RENDERER=${_gpu_component_SOFTWARE_RENDERER}
+    )
+    # The header-only figures the device publishes for the runtime to read.
+    target_link_libraries(${target} PRIVATE UML::PublishedFigures)
 endfunction()
 
 # Keep the renderer, display, protocol device, transport, and in-process
@@ -20,23 +32,20 @@ endfunction()
 add_library(uml_gpu_process_cache_location STATIC process_cache_location.cpp)
 add_library(UML::GpuProcessCacheLocation ALIAS uml_gpu_process_cache_location)
 uml_configure_gpu_component(uml_gpu_process_cache_location)
-target_link_libraries(uml_gpu_process_cache_location PRIVATE
-    "-framework CoreFoundation")
+target_link_libraries(uml_gpu_process_cache_location PRIVATE "-framework CoreFoundation")
 
 # Bounds the process's own Metal shader cache; see metal_shader_cache.hpp.
 add_library(uml_gpu_metal_shader_cache STATIC metal_shader_cache.cpp)
 add_library(UML::GpuMetalShaderCache ALIAS uml_gpu_metal_shader_cache)
 uml_configure_gpu_component(uml_gpu_metal_shader_cache)
-target_link_libraries(uml_gpu_metal_shader_cache PRIVATE
-    UML::GpuProcessCacheLocation)
+target_link_libraries(uml_gpu_metal_shader_cache PRIVATE UML::GpuProcessCacheLocation)
 
 # Places and bounds the process's own Mesa disk shader cache; see
 # mesa_shader_cache.hpp.
 add_library(uml_gpu_mesa_shader_cache STATIC mesa_shader_cache.cpp)
 add_library(UML::GpuMesaShaderCache ALIAS uml_gpu_mesa_shader_cache)
 uml_configure_gpu_component(uml_gpu_mesa_shader_cache)
-target_link_libraries(uml_gpu_mesa_shader_cache PRIVATE
-    UML::GpuProcessCacheLocation)
+target_link_libraries(uml_gpu_mesa_shader_cache PRIVATE UML::GpuProcessCacheLocation)
 
 add_library(uml_gpu_device_memory_pool STATIC device_memory_pool.cpp)
 add_library(UML::GpuDeviceMemoryPool ALIAS uml_gpu_device_memory_pool)
@@ -72,25 +81,61 @@ add_library(uml_gpu_context_idle_tracker STATIC context_idle_tracker.cpp)
 add_library(UML::GpuContextIdleTracker ALIAS uml_gpu_context_idle_tracker)
 uml_configure_gpu_component(uml_gpu_context_idle_tracker)
 
-add_library(uml_gpu_renderer STATIC
-    host_gl_provider.cpp
-    virgl_renderer.cpp)
+add_library(uml_gpu_renderer STATIC host_gl_provider.cpp virgl_renderer.cpp)
 uml_configure_gpu_component(uml_gpu_renderer)
-target_link_libraries(uml_gpu_renderer PUBLIC
-    UML::GpuContextIdleTracker)
-target_compile_definitions(uml_gpu_renderer PRIVATE
-    VIRGL_RENDERER_UNSTABLE_APIS)
-target_link_libraries(uml_gpu_renderer PRIVATE
-    UML::GpuDeviceMemoryPool
-    UML::GpuFreedMemoryWatch
-    UML::ThirdPartyVirglrenderer
-    UML::HostGpuMemory)
-target_link_libraries(uml_gpu_renderer PRIVATE
-    "-framework CoreFoundation"
-    "-framework Foundation"
-    "-framework Metal"
-    "-framework QuartzCore")
+target_link_libraries(uml_gpu_renderer PUBLIC UML::GpuContextIdleTracker)
+target_compile_definitions(uml_gpu_renderer PRIVATE VIRGL_RENDERER_UNSTABLE_APIS)
+target_link_libraries(
+    uml_gpu_renderer
+    PRIVATE
+        UML::GpuDeviceMemoryPool
+        UML::GpuFreedMemoryWatch
+        UML::ThirdPartyVirglrenderer
+        UML::HostGpuMemory
+)
+target_link_libraries(
+    uml_gpu_renderer
+    PRIVATE
+        "-framework CoreFoundation"
+        "-framework Foundation"
+        "-framework Metal"
+        "-framework QuartzCore"
+)
 add_dependencies(uml_gpu_renderer uml_dependency_prefix_verify)
+
+# Test support: the renderer of a host that cannot render to the 10-bit and
+# half-float formats, for the boot that checks a guest then offers neither.
+# virgl_renderer.cpp is compiled again with its capability query renamed to the
+# hook beside it; linked as objects, it takes the place of the archive's copy.
+# The product launchers link uml_gpu_renderer alone.
+if(
+    UML_TARGET_MACOS
+    AND (UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS OR UML_ANDROID_WIDE_RENDER_TARGETS_RELEASE)
+)
+    add_library(uml_gpu_withheld_render_caps_test OBJECT withheld_render_caps_test.cpp)
+    uml_configure_gpu_component(uml_gpu_withheld_render_caps_test)
+    target_link_libraries(uml_gpu_withheld_render_caps_test PUBLIC UML::ThirdPartyVirglrenderer)
+    add_dependencies(uml_gpu_withheld_render_caps_test uml_dependency_prefix_verify)
+
+    add_library(uml_gpu_renderer_withheld_caps_test OBJECT virgl_renderer.cpp)
+    uml_configure_gpu_component(uml_gpu_renderer_withheld_caps_test)
+    target_compile_definitions(
+        uml_gpu_renderer_withheld_caps_test
+        PRIVATE
+            VIRGL_RENDERER_UNSTABLE_APIS
+            virgl_renderer_fill_caps=uml_testing_virgl_renderer_fill_caps
+    )
+    target_link_libraries(uml_gpu_renderer_withheld_caps_test PUBLIC UML::GpuContextIdleTracker)
+    target_link_libraries(
+        uml_gpu_renderer_withheld_caps_test
+        PRIVATE
+            UML::GpuDeviceMemoryPool
+            UML::GpuFreedMemoryWatch
+            UML::ThirdPartyVirglrenderer
+            UML::HostGpuMemory
+    )
+    add_dependencies(uml_gpu_renderer_withheld_caps_test uml_dependency_prefix_verify)
+endif()
 
 set(_uml_gpu_display_sources
     display_geometry.cpp
@@ -101,164 +146,230 @@ set(_uml_gpu_display_sources
     metal_scanout_shader.mm
     native_display_common.cpp
     present_pacer.cpp
-    scanout_framebuffer.cpp)
+    scanout_framebuffer.cpp
+)
 if(UML_TARGET_MACOS)
-    list(APPEND _uml_gpu_display_sources
+    list(
+        APPEND _uml_gpu_display_sources
         metal_readback.mm
         native_display.mm
         offscreen_display.mm
-        vnc_display.cpp)
+        vnc_display.cpp
+    )
 else()
     list(APPEND _uml_gpu_display_sources native_display_ios.mm)
 endif()
 add_library(uml_gpu_display STATIC ${_uml_gpu_display_sources})
 uml_configure_gpu_component(uml_gpu_display)
-target_compile_definitions(uml_gpu_display PRIVATE
-    UML_GPU_HAS_OFFSCREEN=$<BOOL:${UML_TARGET_MACOS}>
-    UML_GPU_HAS_VNC=$<BOOL:${UML_TARGET_MACOS}>
-    UML_GPU_VNC_STARTUP_TESTING=0)
-target_include_directories(uml_gpu_display PRIVATE
-    ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc)
-target_link_libraries(uml_gpu_display PUBLIC
-    UML::Descriptor UML::VncInput UML::GpuContextMemoryLedger
-    UML::GpuReclaimWait)
+target_compile_definitions(
+    uml_gpu_display
+    PRIVATE
+        UML_GPU_HAS_OFFSCREEN=$<BOOL:${UML_TARGET_MACOS}>
+        UML_GPU_HAS_VNC=$<BOOL:${UML_TARGET_MACOS}>
+        UML_GPU_VNC_STARTUP_TESTING=0
+)
+target_include_directories(uml_gpu_display PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc)
+target_link_libraries(
+    uml_gpu_display
+    PUBLIC UML::Descriptor UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+)
 target_link_libraries(uml_gpu_display PRIVATE UML::GuestTimerMask)
 if(UML_TARGET_MACOS)
-    target_link_libraries(uml_gpu_display PRIVATE
-        UML::ThirdPartyVncServer
-        "-framework Accelerate"
-        "-framework AppKit"
-        "-framework CoreVideo"
-        "-framework Metal"
-        "-framework MetalKit"
-        "-framework QuartzCore")
+    target_link_libraries(
+        uml_gpu_display
+        PRIVATE
+            UML::ThirdPartyVncServer
+            "-framework Accelerate"
+            "-framework AppKit"
+            "-framework CoreVideo"
+            "-framework Metal"
+            "-framework MetalKit"
+            "-framework QuartzCore"
+    )
 else()
-    target_link_libraries(uml_gpu_display PRIVATE
-        "-framework Accelerate"
-        "-framework CoreVideo"
-        "-framework Metal"
-        "-framework MetalKit"
-        "-framework QuartzCore"
-        "-framework UIKit")
+    target_link_libraries(
+        uml_gpu_display
+        PRIVATE
+            "-framework Accelerate"
+            "-framework CoreVideo"
+            "-framework Metal"
+            "-framework MetalKit"
+            "-framework QuartzCore"
+            "-framework UIKit"
+    )
 endif()
 add_dependencies(uml_gpu_display uml_dependency_prefix_verify)
 
 if(UML_BUILD_UNIT_TESTS AND UML_TARGET_MACOS)
     # The VNC display with its testing accessors, for the VNC lifetime tests.
-    add_library(uml_gpu_display_test_variant STATIC
+    add_library(
+        uml_gpu_display_test_variant
+        STATIC
         display_geometry.cpp
         metal_readback.mm
         metal_scanout_shader.mm
         scanout_framebuffer.cpp
-        vnc_display.cpp)
+        vnc_display.cpp
+    )
     uml_configure_gpu_component(uml_gpu_display_test_variant)
-    target_compile_definitions(uml_gpu_display_test_variant PUBLIC
-        UML_GPU_VNC_STARTUP_TESTING=1)
-    target_include_directories(uml_gpu_display_test_variant PUBLIC
-        ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc)
-    target_link_libraries(uml_gpu_display_test_variant PUBLIC
-        UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait)
-    target_link_libraries(uml_gpu_display_test_variant PRIVATE
-        UML::ThirdPartyVncServer
-        "-framework Accelerate"
-        "-framework Foundation"
-        "-framework Metal")
-    add_dependencies(uml_gpu_display_test_variant
-        uml_dependency_prefix_verify)
+    target_compile_definitions(uml_gpu_display_test_variant PUBLIC UML_GPU_VNC_STARTUP_TESTING=1)
+    target_include_directories(
+        uml_gpu_display_test_variant
+        PUBLIC ${PROJECT_SOURCE_DIR}/darwin/device/input/vnc
+    )
+    target_link_libraries(
+        uml_gpu_display_test_variant
+        PUBLIC UML::VncInput UML::GpuContextMemoryLedger UML::GpuReclaimWait
+    )
+    target_link_libraries(
+        uml_gpu_display_test_variant
+        PRIVATE
+            UML::ThirdPartyVncServer
+            "-framework Accelerate"
+            "-framework Foundation"
+            "-framework Metal"
+    )
+    add_dependencies(uml_gpu_display_test_variant uml_dependency_prefix_verify)
 endif()
+
+# The colour blocks the display's EDID carries when it has a wide-colour or HDR
+# capability; see edid_colour.hpp.
+add_library(uml_gpu_edid_colour STATIC edid_colour.cpp)
+add_library(UML::GpuEdidColour ALIAS uml_gpu_edid_colour)
+uml_configure_gpu_component(uml_gpu_edid_colour)
+
+# What only the test launcher `uml-darwin-android17-colour-test` adds: the
+# display colour it states with `--display-colour=`. No product links it.
+add_library(uml_gpu_colour_test_options STATIC colour_test_options.cpp)
+add_library(UML::GpuColourTestOptions ALIAS uml_gpu_colour_test_options)
+uml_configure_gpu_component(uml_gpu_colour_test_options)
 
 add_library(uml_gpu_protocol_device STATIC virtio_gpu_device.cpp)
 uml_configure_gpu_component(uml_gpu_protocol_device)
-target_link_libraries(uml_gpu_protocol_device PUBLIC
-    uml_gpu_renderer
-    uml_gpu_display
-    UML::GpuMemoryPressure)
-target_link_libraries(uml_gpu_protocol_device PRIVATE UML::PublishedFigures)
+target_link_libraries(
+    uml_gpu_protocol_device
+    PUBLIC uml_gpu_renderer uml_gpu_display UML::GpuEdidColour UML::GpuMemoryPressure
+)
 
 # The Virtio-GPU device on the vhost-user transport, with its display.
-add_library(uml_gpu_vhost_user_device STATIC
-    deferred_fences.cpp
-    gpu_vhost_user_server.cpp)
+add_library(uml_gpu_vhost_user_device STATIC deferred_fences.cpp gpu_vhost_user_server.cpp)
 uml_configure_gpu_component(uml_gpu_vhost_user_device)
-target_link_libraries(uml_gpu_vhost_user_device PUBLIC
-    UML::VhostUserTransport
-    uml_gpu_protocol_device
-    UML::VncInput)
+target_link_libraries(
+    uml_gpu_vhost_user_device
+    PUBLIC UML::VhostUserTransport uml_gpu_protocol_device UML::VncInput
+)
 
 add_library(uml_gpu_service STATIC in_process_service.cpp)
 uml_configure_gpu_component(uml_gpu_service)
-target_compile_definitions(uml_gpu_service PRIVATE
-    UML_GPU_STARTUP_TESTING=0)
-target_link_libraries(uml_gpu_service PRIVATE
-    uml_gpu_vhost_user_device
-    UML::DeviceGuestEnd)
+target_compile_definitions(uml_gpu_service PRIVATE UML_GPU_STARTUP_TESTING=0)
+target_link_libraries(uml_gpu_service PRIVATE uml_gpu_vhost_user_device UML::DeviceGuestEnd)
 
 if(UML_BUILD_UNIT_TESTS)
     # Test variants for the GPU service and device tests. Each recompiles the
     # production sources under a test-only policy; the hooks those policies
     # call are implemented beside the tests.
-    add_library(uml_gpu_service_test_variant STATIC
+    add_library(
+        uml_gpu_service_test_variant
+        STATIC
         deferred_fences.cpp
         gpu_vhost_user_server.cpp
-        in_process_service.cpp)
+        in_process_service.cpp
+    )
     uml_configure_gpu_component(uml_gpu_service_test_variant)
-    target_compile_definitions(uml_gpu_service_test_variant PRIVATE
-        UML_GPU_STARTUP_TESTING=1)
-    target_link_libraries(uml_gpu_service_test_variant PUBLIC
-        uml_gpu_transport_startup_test_variant
-        uml_gpu_protocol_device
-        UML::DeviceGuestEnd
-        UML::VncInput)
+    target_compile_definitions(uml_gpu_service_test_variant PRIVATE UML_GPU_STARTUP_TESTING=1)
+    target_link_libraries(
+        uml_gpu_service_test_variant
+        PUBLIC
+            uml_gpu_transport_startup_test_variant
+            uml_gpu_protocol_device
+            UML::DeviceGuestEnd
+            UML::VncInput
+    )
 
-    add_library(uml_gpu_service_slow_stop_test_variant STATIC
-        in_process_service.cpp)
+    add_library(uml_gpu_service_slow_stop_test_variant STATIC in_process_service.cpp)
     uml_configure_gpu_component(uml_gpu_service_slow_stop_test_variant)
-    target_compile_definitions(uml_gpu_service_slow_stop_test_variant PRIVATE
-        UML_GPU_STARTUP_TESTING=0
-        UML_GPU_SERVICE_TRANSPORT_TESTING=1)
-    target_link_libraries(uml_gpu_service_slow_stop_test_variant PRIVATE
-        uml_gpu_transport_slow_stop_test_variant
-        uml_gpu_protocol_device
-        UML::DeviceGuestEnd)
+    target_compile_definitions(
+        uml_gpu_service_slow_stop_test_variant
+        PRIVATE UML_GPU_STARTUP_TESTING=0 UML_GPU_SERVICE_TRANSPORT_TESTING=1
+    )
+    target_link_libraries(
+        uml_gpu_service_slow_stop_test_variant
+        PRIVATE uml_gpu_transport_slow_stop_test_variant uml_gpu_protocol_device UML::DeviceGuestEnd
+    )
 
     # The device with its command-atomicity probes, and the fence queue it
     # completes into.
-    add_library(uml_gpu_protocol_device_test_variant STATIC
+    add_library(
+        uml_gpu_protocol_device_test_variant
+        STATIC
         deferred_fences.cpp
-        virtio_gpu_device.cpp)
+        virtio_gpu_device.cpp
+    )
     uml_configure_gpu_component(uml_gpu_protocol_device_test_variant)
-    target_compile_definitions(uml_gpu_protocol_device_test_variant PUBLIC
-        UML_GPU_DEVICE_TESTING=1)
-    target_link_libraries(uml_gpu_protocol_device_test_variant PUBLIC
-        UML::GpuContextMemoryLedger
-        UML::GpuMemoryPressure
-        UML::GpuReclaimWait)
-    target_link_libraries(uml_gpu_protocol_device_test_variant PRIVATE
-        UML::PublishedFigures)
+    target_compile_definitions(uml_gpu_protocol_device_test_variant PUBLIC UML_GPU_DEVICE_TESTING=1)
+    target_link_libraries(
+        uml_gpu_protocol_device_test_variant
+        PUBLIC
+            UML::GpuEdidColour
+            UML::GpuContextMemoryLedger
+            UML::GpuMemoryPressure
+            UML::GpuReclaimWait
+    )
+    target_link_libraries(uml_gpu_protocol_device_test_variant PRIVATE UML::PublishedFigures)
+
+    # The same device as the iOS Simulator compiles it, on a CPU renderer.
+    # Only uml_gpu_device_software_variant_tests links it.
+    add_library(
+        uml_gpu_protocol_device_software_test_variant
+        STATIC
+        deferred_fences.cpp
+        virtio_gpu_device.cpp
+    )
+    uml_configure_gpu_component(uml_gpu_protocol_device_software_test_variant SOFTWARE_RENDERER 1)
+    target_compile_definitions(
+        uml_gpu_protocol_device_software_test_variant
+        PUBLIC UML_GPU_DEVICE_TESTING=1
+    )
+    target_link_libraries(
+        uml_gpu_protocol_device_software_test_variant
+        PUBLIC
+            UML::GpuEdidColour
+            UML::GpuContextMemoryLedger
+            UML::GpuMemoryPressure
+            UML::GpuReclaimWait
+    )
+    target_link_libraries(
+        uml_gpu_protocol_device_software_test_variant
+        PRIVATE UML::PublishedFigures
+    )
 
     # The Virtio-GPU backend on the vhost-user transport with the device
     # running on a renderer the test provides, for the tests of what the
     # transport and the device do together while a command is on the host.
-    add_library(uml_gpu_server_device_test_variant STATIC
+    add_library(
+        uml_gpu_server_device_test_variant
+        STATIC
         deferred_fences.cpp
         gpu_vhost_user_server.cpp
-        virtio_gpu_device.cpp)
+        virtio_gpu_device.cpp
+    )
     uml_configure_gpu_component(uml_gpu_server_device_test_variant)
-    target_compile_definitions(uml_gpu_server_device_test_variant PUBLIC
-        UML_GPU_DEVICE_TESTING=1)
-    target_link_libraries(uml_gpu_server_device_test_variant PUBLIC
-        UML::GpuContextMemoryLedger
-        UML::GpuMemoryPressure
-        UML::GpuReclaimWait
-        UML::VhostUserTransport
-        UML::VncInput
-        uml_gpu_display)
-    target_link_libraries(uml_gpu_server_device_test_variant PRIVATE
-        UML::PublishedFigures)
+    target_compile_definitions(uml_gpu_server_device_test_variant PUBLIC UML_GPU_DEVICE_TESTING=1)
+    target_link_libraries(
+        uml_gpu_server_device_test_variant
+        PUBLIC
+            UML::GpuEdidColour
+            UML::GpuContextMemoryLedger
+            UML::GpuMemoryPressure
+            UML::GpuReclaimWait
+            UML::VhostUserTransport
+            UML::VncInput
+            uml_gpu_display
+    )
+    target_link_libraries(uml_gpu_server_device_test_variant PRIVATE UML::PublishedFigures)
 endif()
 
 add_library(uml_gpu_device INTERFACE)
 add_library(UML::GpuDevice ALIAS uml_gpu_device)
 uml_declare_architecture_target(uml_gpu_device device)
-target_link_libraries(uml_gpu_device INTERFACE
-    uml_gpu_service)
+target_link_libraries(uml_gpu_device INTERFACE uml_gpu_service)

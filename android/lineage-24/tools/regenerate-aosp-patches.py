@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pinned_source
+
 # pinned_source puts scripts/ on sys.path.
 import patch_series  # noqa: E402
 
@@ -104,9 +105,7 @@ def main() -> None:
             topic, base_commit, "HEAD", series_dir, license_id="Apache-2.0"
         )
         row[FINAL_TREE] = final_tree
-        projects_path.write_text(
-            "\n".join(prefix + ["\t".join(item) for item in rows]) + "\n"
-        )
+        projects_path.write_text("\n".join(prefix + ["\t".join(item) for item in rows]) + "\n")
         verifier = android_root / "tools/verify-aosp-patches.py"
         run(str(verifier), "--android-root", str(android_root))
         print(f"regenerated {args.route_id}: final tree {final_tree}")

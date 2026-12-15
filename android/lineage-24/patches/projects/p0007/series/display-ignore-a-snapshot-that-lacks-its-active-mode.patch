@@ -21,7 +21,7 @@ display is unchanged.
  2 files changed, 53 insertions(+), 1 deletion(-)
 
 diff --git a/services/core/java/com/android/server/display/LocalDisplayAdapter.java b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
-index ae8e0148407423aadf21ac1037f736ad7469ffc6..1bd9a31fde3e5aead7a34e217a3c2a065c3e4e10 100644
+index c400ea9dc9aa12917d588560468728c0af5ffa13..a6481819f2bcd143a3886f2d84f5674337be6e4c 100644
 --- a/services/core/java/com/android/server/display/LocalDisplayAdapter.java
 +++ b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
 @@ -345,8 +345,17 @@ final class LocalDisplayAdapter extends DisplayAdapter {

@@ -20,8 +20,7 @@
 parameters=/etc/uml-geekbench.env
 payload_root=/opt/geekbench-payload
 
-fail()
-{
+fail() {
 	echo "UML_GEEKBENCH_ERROR:$*"
 	exit 1
 }
@@ -31,14 +30,14 @@ payload=
 if [ -f "$parameters" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-		''|'#'*) ;;
+		'' | '#'*) ;;
 		UML_GEEKBENCH_WORKLOADS=*) workloads=${line#*=} ;;
 		UML_GEEKBENCH_PAYLOAD=/dev/*) payload=${line#*=} ;;
 		*) fail "unknown $parameters line: $line" ;;
 		esac
-	done < "$parameters"
+	done <"$parameters"
 	case "$workloads" in
-	*[!0-9,]*|,*|*,|*,,*) fail "malformed workload list: $workloads" ;;
+	*[!0-9,]* | ,* | *, | *,,*) fail "malformed workload list: $workloads" ;;
 	esac
 fi
 if [ -n "$payload" ]; then

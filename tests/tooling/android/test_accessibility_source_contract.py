@@ -33,9 +33,19 @@ SOURCES = {
 def export(scripts: Path, source: Path, base: str, directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     run(
-        sys.executable, "-B", str(scripts / "patch_series.py"), "export",
-        "--source", str(source), "--base", base, "--head", "HEAD",
-        "--series-dir", str(directory), "--tree",
+        sys.executable,
+        "-B",
+        str(scripts / "patch_series.py"),
+        "export",
+        "--source",
+        str(source),
+        "--base",
+        base,
+        "--head",
+        "HEAD",
+        "--series-dir",
+        str(directory),
+        "--tree",
     )
 
 
@@ -48,11 +58,19 @@ def topic(root: Path, scripts: Path, name: str, patches: int) -> dict[str, str]:
     base = run("git", "rev-parse", "HEAD", cwd=source)
     tree = run("git", "rev-parse", "HEAD^{tree}", cwd=source)
     for number in range(patches):
-        commit(source, f"port{number}.txt", f"{number}\n", f"Fixture patch {number}", 1700000010 + number)
+        commit(
+            source,
+            f"port{number}.txt",
+            f"{number}\n",
+            f"Fixture patch {number}",
+            1700000010 + number,
+        )
     if patches:
         export(scripts, source, base, root / "dependencies/patches" / name)
     return {
-        "source": str(source), "commit": base, "tree": tree,
+        "source": str(source),
+        "commit": base,
+        "tree": tree,
         "final": run("git", "rev-parse", "HEAD^{tree}", cwd=source),
         "head": run("git", "rev-parse", "HEAD", cwd=source),
     }
@@ -64,7 +82,9 @@ def write_fixture(root: Path, source_root: Path) -> dict[str, dict[str, str]]:
     shutil.copy2(source_root / "scripts/patch_series.py", scripts / "patch_series.py")
     artifacts = root / "kernel/common/artifacts"
     artifacts.mkdir(parents=True)
-    shutil.copy2(source_root / "kernel/common/artifacts/contract_checks.py", artifacts / "contract_checks.py")
+    shutil.copy2(
+        source_root / "kernel/common/artifacts/contract_checks.py", artifacts / "contract_checks.py"
+    )
     tools = root / "android/lineage-24/tools"
     tools.mkdir(parents=True)
     for name in ("verify-accessibility-source.py", "pinned_source.py"):
@@ -135,8 +155,11 @@ def main() -> None:
         pins = write_fixture(root, source_root)
         android_root = root / "android/lineage-24"
         verify = (
-            sys.executable, "-B", str(android_root / "tools/verify-accessibility-source.py"),
-            "--android-root", str(android_root),
+            sys.executable,
+            "-B",
+            str(android_root / "tools/verify-accessibility-source.py"),
+            "--android-root",
+            str(android_root),
         )
         run(*verify)
         aosp = root / "aosp"
@@ -153,12 +176,22 @@ def main() -> None:
 
         # The metadata and the manifest pin one commit per source.
         manifest_path.write_text(manifest.replace(pins["SONIC"]["commit"], "0" * 40))
-        refused(verify, "differs from dependencies/manifest.tsv", "a manifest that pins another commit")
+        refused(
+            verify, "differs from dependencies/manifest.tsv", "a manifest that pins another commit"
+        )
         manifest_path.write_text(manifest)
         metadata_path.write_text(metadata.replace(values["TALKBACK_UPSTREAM_COMMIT"], "f" * 40))
-        refused(verify, "differs from dependencies/manifest.tsv", "a metadata pin the manifest does not follow")
+        refused(
+            verify,
+            "differs from dependencies/manifest.tsv",
+            "a metadata pin the manifest does not follow",
+        )
         metadata_path.write_text(metadata.replace(values["SONIC_UPSTREAM_TREE"], "f" * 40))
-        refused((*with_checkouts, "--only", "sonic"), "libsonic tree differs", "a pinned tree the checkout lacks")
+        refused(
+            (*with_checkouts, "--only", "sonic"),
+            "libsonic tree differs",
+            "a pinned tree the checkout lacks",
+        )
         metadata_path.write_text(metadata.replace("'external/talkback'", "'external/elsewhere'"))
         refused(verify, "destination is not external/talkback", "a moved destination")
         metadata_path.write_text(metadata)
@@ -166,8 +199,16 @@ def main() -> None:
         # A series that moves under the materialized checkout is refused.
         series = root / "dependencies/patches/espeak-ng/series.tsv"
         original = series.read_bytes()
-        series.write_bytes(original.replace(pins["ESPEAK_NG"]["final"].encode(), pins["ESPEAK_NG"]["tree"].encode()))
-        refused(with_checkouts, "final tree differs from its series", "a series the checkout does not replay")
+        series.write_bytes(
+            original.replace(
+                pins["ESPEAK_NG"]["final"].encode(), pins["ESPEAK_NG"]["tree"].encode()
+            )
+        )
+        refused(
+            with_checkouts,
+            "final tree differs from its series",
+            "a series the checkout does not replay",
+        )
         series.write_bytes(original)
         stray = root / "dependencies/patches/talkback/stray.patch"
         stray.write_text("stray\n")
@@ -187,14 +228,20 @@ def main() -> None:
         refused(with_checkouts, "eSpeak NG checkout is dirty", "an untracked file beside libsonic")
         (espeak / "stray.txt").unlink()
         run("git", "reset", "-q", "--hard", "HEAD~1", cwd=talkback)
-        refused(with_checkouts, "final tree differs from its series", "a checkout behind its series")
+        refused(
+            with_checkouts, "final tree differs from its series", "a checkout behind its series"
+        )
         run("git", "reset", "-q", "--hard", pins["TALKBACK"]["head"], cwd=talkback)
         sonic = aosp / "external/espeak-ng/sonic"
         run("git", "switch", "-q", BRANCH, cwd=sonic)
-        refused(with_checkouts, "libsonic checkout must be detached at its pin", "libsonic on a branch")
+        refused(
+            with_checkouts, "libsonic checkout must be detached at its pin", "libsonic on a branch"
+        )
         run("git", "switch", "-q", "--detach", pins["SONIC"]["commit"], cwd=sonic)
         run("git", "remote", "set-url", "origin", "https://example.invalid/other.git", cwd=sonic)
-        refused(with_checkouts, "libsonic origin differs from metadata", "libsonic from another origin")
+        refused(
+            with_checkouts, "libsonic origin differs from metadata", "libsonic from another origin"
+        )
         run("git", "remote", "set-url", "origin", SOURCES["SONIC"][1], cwd=sonic)
         shutil.rmtree(sonic)
         refused(with_checkouts, "libsonic checkout is missing", "no libsonic checkout")

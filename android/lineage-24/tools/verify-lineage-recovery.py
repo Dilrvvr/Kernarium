@@ -95,7 +95,7 @@ def lz4_block(block: bytes, limit: int) -> bytes:
                         break
             if position + literals > length:
                 fail("LZ4 literal run exceeds its block")
-            output += block[position:position + literals]
+            output += block[position : position + literals]
             position += literals
             if position == length:
                 break
@@ -114,7 +114,7 @@ def lz4_block(block: bytes, limit: int) -> bytes:
             match += 4
             start = len(output) - offset
             if offset >= match:
-                output += output[start:start + match]
+                output += output[start : start + match]
             else:
                 pattern = bytes(output[start:])
                 output += (pattern * (match // offset + 1))[:match]
@@ -134,7 +134,7 @@ def decompress_lz4_legacy(payload: bytes) -> bytes:
     result = bytearray()
     position = 0
     while position < len(payload):
-        word = payload[position:position + 4]
+        word = payload[position : position + 4]
         if len(word) != 4:
             fail("LZ4 legacy frame has trailing bytes")
         position += 4
@@ -143,7 +143,7 @@ def decompress_lz4_legacy(payload: bytes) -> bytes:
         size = struct.unpack("<I", word)[0]
         if size == 0 or position + size > len(payload):
             fail("LZ4 legacy block exceeds the ramdisk")
-        result += lz4_block(payload[position:position + size], LZ4_LEGACY_BLOCK_LIMIT)
+        result += lz4_block(payload[position : position + size], LZ4_LEGACY_BLOCK_LIMIT)
         position += size
         if len(result) > MAX_RAMDISK_SIZE:
             fail("decompressed recovery ramdisk exceeds the size limit")
@@ -212,11 +212,13 @@ def verify_art(entries: dict[str, android_image.NewcEntry], art: dict[str, bytes
     frames = {
         PurePosixPath(name).name
         for name in entries
-        if name.startswith("res/images/") and ART_FRAME.fullmatch(name[len("res/images/"):])
+        if name.startswith("res/images/") and ART_FRAME.fullmatch(name[len("res/images/") :])
     }
     foreign = sorted(frames - art.keys())
     if foreign:
-        fail(f"recovery ramdisk carries progress animation frames the product does not supply: {foreign}")
+        fail(
+            f"recovery ramdisk carries progress animation frames the product does not supply: {foreign}"
+        )
 
 
 def check_recovery_script(script: bytes) -> None:
@@ -249,7 +251,10 @@ def check_recovery_policy(policy_bytes: bytes) -> None:
         policy = selinux_policy.SelinuxPolicy(policy_bytes)
     except selinux_policy.PolicyError as error:
         fail(f"recovery sepolicy is not a readable kernel policy: {error}")
-    for target_class, wanted in (("udp_socket", {"create", "ioctl"}), ("capability", {"net_admin"})):
+    for target_class, wanted in (
+        ("udp_socket", {"create", "ioctl"}),
+        ("capability", {"net_admin"}),
+    ):
         held = policy.permissions(RECOVERY_DOMAIN, RECOVERY_DOMAIN, target_class)
         if not wanted <= held:
             fail(
@@ -266,7 +271,9 @@ def check_recovery_policy(policy_bytes: bytes) -> None:
 
 
 def verify_entries(
-    entries: dict[str, android_image.NewcEntry], expected_fstab: bytes, expected_script: bytes,
+    entries: dict[str, android_image.NewcEntry],
+    expected_fstab: bytes,
+    expected_script: bytes,
     art: dict[str, bytes],
 ) -> int:
     missing = sorted((REQUIRED_PATHS | {RECOVERY_SCRIPT, RECOVERY_SCRIPT_IMPORT}) - entries.keys())
@@ -294,7 +301,9 @@ def verify_entries(
     # other minui format makes DRM declare a byte order nothing converts, and
     # the screen shows red and blue swapped.
     if b"ro.minui.pixel_format=BGRX_8888" not in properties:
-        fail("recovery properties omit ro.minui.pixel_format=BGRX_8888, the dumb buffer's byte order")
+        fail(
+            "recovery properties omit ro.minui.pixel_format=BGRX_8888, the dumb buffer's byte order"
+        )
     interface = entries["system/lib64/librecovery_ui_ext.so"].payload
     if b"eth1" in interface or any(
         token not in interface for token in (b"eth0\0", b"10.0.2.15\0", b"255.255.255.0\0")
@@ -320,10 +329,7 @@ def verify_entries(
     for name, needed in needed_by.items():
         missing_libraries = sorted(needed - available_libraries)
         if missing_libraries:
-            fail(
-                f"recovery ELF dependency closure is incomplete for {name}: "
-                f"{missing_libraries}"
-            )
+            fail(f"recovery ELF dependency closure is incomplete for {name}: {missing_libraries}")
     return elf_count
 
 
@@ -365,9 +371,7 @@ def main() -> None:
             )
         ramdisk = decompress_ramdisk(compressed)
         entries = android_image.parse_newc(
-            android_image.RangeReader(
-                io.BytesIO(ramdisk), 0, len(ramdisk), VerificationError
-            ),
+            android_image.RangeReader(io.BytesIO(ramdisk), 0, len(ramdisk), VerificationError),
             lambda name, mode: True,
             VerificationError,
         )

@@ -154,6 +154,29 @@ struct GuestSmsChannelTests {
         #expect(outcome == .notTaken)
     }
 
+    @Test func onlyTheExactCapabilityAnswerEnablesGsm7() async {
+        let cases: [(String?, GuestSms.SenderRules?)] = [
+            ("2.sender-names.gsm7", .gsm7),
+            ("", .legacy),
+            ("2.sender-names.gsm7.extra", nil),
+            ("3.sender-names.gsm7", nil),
+            ("2.refused-version", nil),
+            (nil, nil),
+        ]
+        for (answer, expected) in cases {
+            let seen = Seen()
+            let connector = PairConnector([Self.service { descriptor, frame in
+                seen.set(frame)
+                if let answer {
+                    Self.write(GuestSmsChannel.frame(answer: Data(answer.utf8))!, to: descriptor)
+                }
+            }])
+            let rules = await GuestSmsChannel(connector: connector).senderRules()
+            #expect(rules == expected)
+            #expect(seen.value == GuestSmsChannel.frame(request: Data("2.sender-names".utf8)))
+        }
+    }
+
     /// The same bytes decide the outcome whether the request was a first attempt or a retry: the attempt is the
     /// payload's, and the app's mapping is another row.
     @Test func theOutcomeIsTheSameForAFirstAttemptAndARetry() async {

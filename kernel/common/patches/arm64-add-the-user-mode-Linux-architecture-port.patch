@@ -3,7 +3,8 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 3 Aug 2026 17:24:10 +0900
 Subject: [PATCH] arm64: add the user-mode Linux architecture port
 
-Apply the reviewed final-state topic without intermediate churn.
+Wire the arm64 UML architecture and generate the arm64 kernel API
+headers it uses during the build.
 ---
  arch/arm64/Makefile.um                       |  64 +++++
  arch/arm64/um/Kconfig                        |  39 +++
@@ -52,7 +53,8 @@ Apply the reviewed final-state topic without intermediate churn.
  arch/arm64/um/sysrq.c                        |  18 ++
  arch/arm64/um/tls.c                          |  22 ++
  arch/arm64/um/user-offsets.c                 |  63 +++++
- 47 files changed, 1649 insertions(+)
+ arch/um/Makefile                             |   3 +
+ 48 files changed, 1652 insertions(+)
  create mode 100644 arch/arm64/Makefile.um
  create mode 100644 arch/arm64/um/Kconfig
  create mode 100644 arch/arm64/um/Makefile
@@ -2032,3 +2034,17 @@ index 0000000000000000000000000000000000000000..fad1abac06375c29246c39c7e0d22b71
 +	DEFINE(UM_PROT_GUEST_CODE, 8);
 +	DEFINE(UM_PROT_GUEST_WRITABLE, 16);
 +}
+diff --git a/arch/um/Makefile b/arch/um/Makefile
+index 5066ec876cf7a3321f0780b28ad64017e47e2b7a..93abe7c0c9d22fe412d24d8bfa2856e15d6aa594 100644
+--- a/arch/um/Makefile
++++ b/arch/um/Makefile
+@@ -118,6 +118,9 @@ archheaders:
+ 
+ archprepare:
+ 	$(Q)$(MAKE) $(build)=$(HOST_DIR)/um include/generated/user_constants.h
++ifeq ($(HEADER_ARCH),arm64)
++	$(Q)$(MAKE) $(build)=$(HOST_DIR)/tools kapi
++endif
+ 
+ LINK-$(CONFIG_LD_SCRIPT_STATIC) += -static
+ LINK-$(CONFIG_LD_SCRIPT_DYN) += -no-pie

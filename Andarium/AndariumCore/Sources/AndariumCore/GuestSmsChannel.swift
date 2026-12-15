@@ -151,6 +151,17 @@ public struct GuestSmsChannel: Sendable {
         return length <= maximumAnswer ? length : nil
     }
 
+    /// The running service's sender rules. An older v2 service answers this
+    /// read-only query with an empty frame. A failed or unfamiliar answer
+    /// leaves the rules unconfirmed.
+    public func senderRules() async -> GuestSms.SenderRules? {
+        switch await send(Data("2.sender-names".utf8)) {
+        case .answered(let bytes) where bytes == Data("2.sender-names.gsm7".utf8): return .gsm7
+        case .notTaken: return .legacy
+        default: return nil
+        }
+    }
+
     // MARK: The exchange
 
     /// Sends one request and waits for its answer. Cancelling the task ends

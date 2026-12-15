@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 9 Nov 2026 11:19:12 +0900
+Date: Thu, 3 Dec 2026 21:17:53 +0900
 Subject: [PATCH] gallivm: convert a NaN to the lower bound without SSE2
 
 lp_build_conv converts floats to unsigned normalized bytes with SSE2
@@ -18,8 +18,6 @@ RGBA32F pair.
 
 The lower clamp now returns its bound for a NaN, as the SSE2 path and
 the x86 max instruction already do.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  src/gallium/auxiliary/gallivm/lp_bld_conv.c | 8 +++++++-
  1 file changed, 7 insertions(+), 1 deletion(-)

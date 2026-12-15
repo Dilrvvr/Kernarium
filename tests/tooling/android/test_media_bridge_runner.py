@@ -15,6 +15,7 @@ decoder (media_bridge_wire.py). Here:
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
@@ -27,6 +28,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 INTEGRATION = HERE.parents[1] / "integration" / "android"
@@ -34,6 +36,7 @@ sys.path.insert(0, str(INTEGRATION))
 import media_bridge_tones as tones  # noqa: E402
 import media_bridge_wire as wire  # noqa: E402
 import run_android_media_bridge as runner  # noqa: E402
+from media_bridge_fixture_state import write_state  # noqa: E402
 
 GOLDEN = runner.GOLDEN
 Failure = runner.Failure
@@ -41,10 +44,13 @@ PLAYER = runner.PLAYER
 
 # A process that speaks the tool's protocol, as the tool's header describes it, with no session or (with `player`) one that
 # the test's guest changes through a state file. `flags` name the rules it breaks.
-FAKE_TOOL = r'''
+FAKE_TOOL = r"""
 import json, os, select, sys, time
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[4])
 import media_bridge_wire as wire
+from media_bridge_fixture_state import write_state
 flags = set(filter(None, sys.argv[2].split(",")))
 state_path = sys.argv[3] if len(sys.argv) > 3 else ""
 out = sys.stdout.buffer
@@ -98,8 +104,7 @@ def emit(force=False):
 
 def save(data):
     data["version"] += 1
-    with open(state_path, "w") as handle:
-        json.dump(data, handle)
+    write_state(Path(state_path), data)
 
 REQUIRED = {1: 4 | 512, 2: 2 | 512, 4: 32, 5: 16, 6: 256, 7: 64, 8: 8, 9: 1}
 
@@ -185,7 +190,7 @@ while True:
             del buffer[:8 + length]
             handle(kind, payload)
     emit()
-'''
+"""
 
 
 def fields_of(text: str) -> dict[str, str]:
@@ -220,13 +225,18 @@ class Golden(unittest.TestCase):
         for name, (text, data) in self.vectors.items():
             fields = fields_of(text)
             if name.startswith("hello"):
-                expected = wire.Hello(int(fields["version"]), int(fields["side"]), int(fields["flags"]))
+                expected = wire.Hello(
+                    int(fields["version"]), int(fields["side"]), int(fields["flags"])
+                )
             elif name.startswith("result"):
                 expected = wire.Result(int(fields["id"]), int(fields["status"]))
             elif name.startswith("artwork"):
                 value = self.only(data)
-                self.assertEqual((value.id, value.width, value.height), (int(fields["id"]), int(fields["width"]),
-                                                                          int(fields["height"])), name)
+                self.assertEqual(
+                    (value.id, value.width, value.height),
+                    (int(fields["id"]), int(fields["width"]), int(fields["height"])),
+                    name,
+                )
                 self.assertEqual(wire.encode(value), data, name)
                 seen += 1
                 continue
@@ -235,10 +245,22 @@ class Golden(unittest.TestCase):
                     expected = wire.Now(int(fields["serial"]), False)
                 else:
                     expected = wire.Now(
-                        int(fields["serial"]), True, fields["package"], int(fields["state"]), int(fields["position"]),
-                        float(fields["speed"]), int(fields["actions"]), int(fields["usage"]), int(fields["content"]),
-                        int(fields["type"]), text_of(fields["title"]), text_of(fields["artist"]), text_of(fields["album"]),
-                        int(fields["duration"]), int(fields["artwork"]))
+                        int(fields["serial"]),
+                        True,
+                        fields["package"],
+                        int(fields["state"]),
+                        int(fields["position"]),
+                        float(fields["speed"]),
+                        int(fields["actions"]),
+                        int(fields["usage"]),
+                        int(fields["content"]),
+                        int(fields["type"]),
+                        text_of(fields["title"]),
+                        text_of(fields["artist"]),
+                        text_of(fields["album"]),
+                        int(fields["duration"]),
+                        int(fields["artwork"]),
+                    )
             else:
                 continue
             self.assertEqual(self.only(data), expected, name)
@@ -249,8 +271,13 @@ class Golden(unittest.TestCase):
     def test_the_hosts_commands_encode_to_their_bytes(self) -> None:
         for name, (text, data) in self.of_kind("command-").items():
             fields = fields_of(text)
-            self.assertEqual(wire.command(int(fields["id"]), int(fields["op"]), int(fields["arg"]), fields["package"]), data,
-                             name)
+            self.assertEqual(
+                wire.command(
+                    int(fields["id"]), int(fields["op"]), int(fields["arg"]), fields["package"]
+                ),
+                data,
+                name,
+            )
 
     def test_every_frame_the_host_must_refuse_is_refused(self) -> None:
         for name, (_, data) in self.of_kind("refuse-host-").items():
@@ -258,7 +285,9 @@ class Golden(unittest.TestCase):
                 splitter = wire.Splitter()
                 for kind, payload in splitter.feed(data):
                     wire.decode(kind, payload)
-                if splitter.pending:  # a header that promises more than the file holds is refused when it is complete
+                if (
+                    splitter.pending
+                ):  # a header that promises more than the file holds is refused when it is complete
                     raise wire.FrameError("incomplete")
 
     def test_a_frame_of_an_unknown_type_is_returned_to_be_skipped(self) -> None:
@@ -270,19 +299,29 @@ class Golden(unittest.TestCase):
     def test_the_largest_frames_are_inside_the_bounds(self) -> None:
         data = self.vectors["now-longest"][1]
         self.assertLessEqual(len(data) - 8, wire.MAX_PAYLOAD)
-        self.assertEqual(wire.parse_header(bytes.fromhex(self.vectors["prefix-artwork-max"][1].hex())[:8]),
-                         (wire.ARTWORK, wire.MAX_ARTWORK_PAYLOAD))
+        self.assertEqual(
+            wire.parse_header(bytes.fromhex(self.vectors["prefix-artwork-max"][1].hex())[:8]),
+            (wire.ARTWORK, wire.MAX_ARTWORK_PAYLOAD),
+        )
 
     def test_the_bounds_are_the_headers(self) -> None:
         header = "\n".join(line for line in GOLDEN.read_text().splitlines() if line.startswith("#"))
-        for bound in (wire.MAX_PAYLOAD, wire.MAX_ARTWORK_PAYLOAD, wire.MAX_ARTWORK_SIDE, wire.MAX_STRING, wire.MAX_PACKAGE,
-                      wire.ARTWORK_BYTES_PER_MINUTE, wire.COMMANDS_PER_SECOND, wire.NOW_INTERVAL_MS,
-                      wire.ARTWORK_INTERVAL_MS):
+        for bound in (
+            wire.MAX_PAYLOAD,
+            wire.MAX_ARTWORK_PAYLOAD,
+            wire.MAX_ARTWORK_SIDE,
+            wire.MAX_STRING,
+            wire.MAX_PACKAGE,
+            wire.ARTWORK_BYTES_PER_MINUTE,
+            wire.COMMANDS_PER_SECOND,
+            wire.NOW_INTERVAL_MS,
+            wire.ARTWORK_INTERVAL_MS,
+        ):
             self.assertIn(str(bound), header)
         self.assertIn(f"0 to {wire.MAX_STATE}", header)
         self.assertIn(f"-{int(wire.MAX_SPEED)} to {int(wire.MAX_SPEED)}", header)
         self.assertIn("10^12", header)
-        self.assertEqual(wire.MAX_MS, 10 ** 12)
+        self.assertEqual(wire.MAX_MS, 10**12)
 
 
 class Judging(unittest.TestCase):
@@ -294,9 +333,15 @@ class Judging(unittest.TestCase):
 
     def test_a_stream_in_order_is_accepted(self) -> None:
         picture = wire.Picture(9, 1, 1, bytes(4))
-        self.feed(wire.Hello(1, 512, 0), wire.Now(0, False), wire.Picture(9, 1, 1, bytes(4)),
-                  wire.Now(1, True, "a.b", artwork=9), wire.Now(2, True, "a.b", artwork=9), wire.Result(5, 1),
-                  wire.Now(3, False)).check_rates()
+        self.feed(
+            wire.Hello(1, 512, 0),
+            wire.Now(0, False),
+            wire.Picture(9, 1, 1, bytes(4)),
+            wire.Now(1, True, "a.b", artwork=9),
+            wire.Now(2, True, "a.b", artwork=9),
+            wire.Result(5, 1),
+            wire.Now(3, False),
+        ).check_rates()
         self.assertEqual(picture.id, 9)
 
     def test_what_breaks_the_order_is_refused(self) -> None:
@@ -308,10 +353,17 @@ class Judging(unittest.TestCase):
             "a serial that does not count": (hello, wire.Now(1, False)),
             "a serial that repeats": (hello, wire.Now(0, False), wire.Now(0, False)),
             "a picture with no NOW": (hello, wire.Picture(1, 1, 1, bytes(4)), wire.Result(1, 0)),
-            "a NOW that names another picture": (hello, wire.Picture(1, 1, 1, bytes(4)),
-                                                 wire.Now(0, True, "a.b", artwork=2)),
+            "a NOW that names another picture": (
+                hello,
+                wire.Picture(1, 1, 1, bytes(4)),
+                wire.Now(0, True, "a.b", artwork=2),
+            ),
             "a NOW that names a picture never sent": (hello, wire.Now(0, True, "a.b", artwork=3)),
-            "a picture named with no session": (hello, wire.Picture(1, 1, 1, bytes(4)), wire.Now(0, False, artwork=1)),
+            "a picture named with no session": (
+                hello,
+                wire.Picture(1, 1, 1, bytes(4)),
+                wire.Now(0, False, artwork=1),
+            ),
             "an unknown type": (hello, wire.Unknown(0x7E, b"")),
         }
         for name, frames in cases.items():
@@ -323,10 +375,16 @@ class Judging(unittest.TestCase):
         hello = wire.Hello(1, 512, 0)
         flood = [wire.Now(number, False) for number in range(8)]
         with self.assertRaises(wire.FrameError):
-            self.feed(hello, *flood, at=[0.0] + [0.1 * number for number in range(1, 9)]).check_rates()
+            self.feed(
+                hello, *flood, at=[0.0] + [0.1 * number for number in range(1, 9)]
+            ).check_rates()
         self.feed(hello, *flood, at=[0.0] + [0.25 * number for number in range(1, 9)]).check_rates()
-        pictures = [wire.Picture(1, 1, 1, bytes(4)), wire.Now(0, True, "a.b", artwork=1),
-                    wire.Picture(2, 1, 1, bytes(4)), wire.Now(1, True, "a.b", artwork=2)]
+        pictures = [
+            wire.Picture(1, 1, 1, bytes(4)),
+            wire.Now(0, True, "a.b", artwork=1),
+            wire.Picture(2, 1, 1, bytes(4)),
+            wire.Now(1, True, "a.b", artwork=2),
+        ]
         with self.assertRaises(wire.FrameError):
             self.feed(hello, *pictures, at=[0, 1, 1.1, 1.2, 1.3]).check_rates()
         self.feed(hello, *pictures, at=[0, 1, 1.1, 2.5, 2.6]).check_rates()
@@ -334,7 +392,10 @@ class Judging(unittest.TestCase):
         bulk = [hello]
         times = [0.0]
         for number in range(5):
-            bulk += [wire.Picture(number + 1, 512, 512, big), wire.Now(number, True, "a.b", artwork=number + 1)]
+            bulk += [
+                wire.Picture(number + 1, 512, 512, big),
+                wire.Now(number, True, "a.b", artwork=number + 1),
+            ]
             times += [number * 2.0 + 1, number * 2.0 + 1.1]
         with self.assertRaises(wire.FrameError):
             self.feed(*bulk, at=times).check_rates()
@@ -352,10 +413,10 @@ def id3_frames(data: bytes) -> dict[str, bytes]:
     total = sum((data[6 + index] & 0x7F) << (21 - 7 * index) for index in range(4))
     frames, at = {}, 10
     while at < 10 + total:
-        name = data[at:at + 4].decode("ascii")
+        name = data[at : at + 4].decode("ascii")
         size = sum((data[at + 4 + index] & 0x7F) << (21 - 7 * index) for index in range(4))
-        assert data[at + 8:at + 10] == b"\0\0"
-        frames[name] = data[at + 10:at + 10 + size]
+        assert data[at + 8 : at + 10] == b"\0\0"
+        frames[name] = data[at + 10 : at + 10 + size]
         at += 10 + size
     assert at == 10 + total
     return frames
@@ -375,9 +436,9 @@ class Tones(unittest.TestCase):
         self.assertEqual(image[:8], b"\x89PNG\r\n\x1a\n")
         at, pixels, size = 8, b"", None
         while at < len(image):
-            (length,) = struct.unpack(">I", image[at:at + 4])
-            kind, body = image[at + 4:at + 8], image[at + 8:at + 8 + length]
-            (crc,) = struct.unpack(">I", image[at + 8 + length:at + 12 + length])
+            (length,) = struct.unpack(">I", image[at : at + 4])
+            kind, body = image[at + 4 : at + 8], image[at + 8 : at + 8 + length]
+            (crc,) = struct.unpack(">I", image[at + 8 + length : at + 12 + length])
             self.assertEqual(crc, zlib.crc32(kind + body) & 0xFFFFFFFF, kind)
             if kind == b"IHDR":
                 size = struct.unpack(">IIBBBBB", body)
@@ -395,8 +456,8 @@ class Tones(unittest.TestCase):
         body = data[tag:]
         self.assertEqual(len(body) % tones.FRAME_BYTES, 0)
         for at in range(0, len(body), tones.FRAME_BYTES):
-            self.assertEqual(body[at:at + 4], tones.FRAME_HEADER)
-            self.assertEqual(body[at + 4:at + tones.FRAME_BYTES], bytes(tones.FRAME_BYTES - 4))
+            self.assertEqual(body[at : at + 4], tones.FRAME_HEADER)
+            self.assertEqual(body[at + 4 : at + tones.FRAME_BYTES], bytes(tones.FRAME_BYTES - 4))
         # MPEG-1, layer III, no CRC; 128 kbit/s, 44.1 kHz, no padding; mono: the frame is 144 * 128000 // 44100 bytes.
         header = int.from_bytes(tones.FRAME_HEADER, "big")
         self.assertEqual(header >> 21, 0x7FF)
@@ -427,8 +488,10 @@ UI = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
   </node>
 </hierarchy>"""
 
-DENIED = ('11-15 17:00:01.000   591   591 I auditd  : type=1400 audit(0.0:1): avc:  denied  {{ call }} for  comm="{comm}" '
-          'scontext={context} tcontext=u:r:system_server:s0 tclass=binder permissive=0')
+DENIED = (
+    '11-15 17:00:01.000   591   591 I auditd  : type=1400 audit(0.0:1): avc:  denied  {{ call }} for  comm="{comm}" '
+    "scontext={context} tcontext=u:r:system_server:s0 tclass=binder permissive=0"
+)
 
 
 class Helpers(unittest.TestCase):
@@ -444,27 +507,63 @@ class Helpers(unittest.TestCase):
 
     def test_denials_are_the_tools_only_when_they_can_be(self) -> None:
         shell = "u:r:shell:s0"
-        lines = [DENIED.format(comm="app_process64", context=shell), DENIED.format(comm="kernarium_media", context=shell),
-                 DENIED.format(comm="dumpsys", context=shell), DENIED.format(comm="app_process64", context="u:r:system_app:s0"),
-                 DENIED.format(comm="Binder:1_2", context=shell)]
+        lines = [
+            DENIED.format(comm="app_process64", context=shell),
+            DENIED.format(comm="kernarium_media", context=shell),
+            DENIED.format(comm="dumpsys", context=shell),
+            DENIED.format(comm="app_process64", context="u:r:system_app:s0"),
+            DENIED.format(comm="Binder:1_2", context=shell),
+        ]
         blocking, other = runner.judge_denials(lines)
         self.assertEqual(blocking, [lines[0], lines[1], lines[4]])
         self.assertEqual(other, [lines[2], lines[3]])
 
     def test_the_playing_now_is_judged_field_by_field(self) -> None:
         tone = tones.TONES[0]
-        good = wire.Now(1, True, PLAYER, wire.STATE_PLAYING, 1000, 1.0, wire.ACTION_PAUSE | wire.ACTION_SEEK_TO, 1, 2, 1,
-                        tone.title, tone.artist, tone.album, 60000, 0)
+        good = wire.Now(
+            1,
+            True,
+            PLAYER,
+            wire.STATE_PLAYING,
+            1000,
+            1.0,
+            wire.ACTION_PAUSE | wire.ACTION_SEEK_TO,
+            1,
+            2,
+            1,
+            tone.title,
+            tone.artist,
+            tone.album,
+            60000,
+            0,
+        )
         self.assertEqual(runner.judge_player_now(good, tone, PLAYER), [])
-        for field, value in (("package", "org.example.x"), ("state", 2), ("speed", 0.0), ("usage", 14), ("content", 4),
-                             ("playback_type", 2), ("title", "x"), ("artist", ""), ("album", "Album"), ("duration", 5000),
-                             ("position", 70000), ("actions", wire.ACTION_SEEK_TO)):
+        for field, value in (
+            ("package", "org.example.x"),
+            ("state", 2),
+            ("speed", 0.0),
+            ("usage", 14),
+            ("content", 4),
+            ("playback_type", 2),
+            ("title", "x"),
+            ("artist", ""),
+            ("album", "Album"),
+            ("duration", 5000),
+            ("position", 70000),
+            ("actions", wire.ACTION_SEEK_TO),
+        ):
             bad = wire.Now(**{**good.__dict__, field: value})
             self.assertTrue(runner.judge_player_now(bad, tone, PLAYER), field)
         self.assertTrue(runner.judge_player_now(wire.Now(1, False), tone, PLAYER))
 
     def test_what_a_session_offers_decides_the_status(self) -> None:
-        now = wire.Now(1, True, PLAYER, wire.STATE_PLAYING, actions=wire.ACTION_PAUSE | wire.ACTION_SKIP_TO_NEXT)
+        now = wire.Now(
+            1,
+            True,
+            PLAYER,
+            wire.STATE_PLAYING,
+            actions=wire.ACTION_PAUSE | wire.ACTION_SKIP_TO_NEXT,
+        )
         self.assertEqual(runner.expected_status(wire.OP_PAUSE, now), wire.STATUS_SENT)
         self.assertEqual(runner.expected_status(wire.OP_TOGGLE, now), wire.STATUS_SENT)
         self.assertEqual(runner.expected_status(wire.OP_PLAY, now), wire.STATUS_NOT_SUPPORTED)
@@ -475,8 +574,10 @@ class Helpers(unittest.TestCase):
     def test_no_session_cases_cover_every_operation_and_every_refusal(self) -> None:
         cases = runner.no_session_cases()
         self.assertEqual({op for _, op, _, _, _ in cases} & set(range(1, 10)), set(range(1, 10)))
-        self.assertEqual({status for *_, status in cases},
-                         {wire.STATUS_NO_SESSION, wire.STATUS_NOT_SUPPORTED, wire.STATUS_FAILED})
+        self.assertEqual(
+            {status for *_, status in cases},
+            {wire.STATUS_NO_SESSION, wire.STATUS_NOT_SUPPORTED, wire.STATUS_FAILED},
+        )
 
 
 class StandIn:
@@ -496,16 +597,36 @@ class StandIn:
         self.memory: tuple[str, int, int, str] | None = None
         self.listed = False
         if player:
-            self.write_state({"package": PLAYER, "state": 3, "position": 5000, "stamp": time.time(), "version": 0,
-                              "title": tones.TONES[0].title, "artwork": 77, "gone": False,
-                              "actions": 2 | 4 | 8 | 16 | 32 | 64 | 256 | 512 | 1})
+            self.write_state(
+                {
+                    "package": PLAYER,
+                    "state": 3,
+                    "position": 5000,
+                    "stamp": time.time(),
+                    "version": 0,
+                    "title": tones.TONES[0].title,
+                    "artwork": 77,
+                    "gone": False,
+                    "actions": 2 | 4 | 8 | 16 | 32 | 64 | 256 | 512 | 1,
+                }
+            )
 
     def write_state(self, data: dict) -> None:
-        self.state.write_text(json.dumps(data))
+        write_state(self.state, data)
 
     def open_tool(self, arguments: str = "serve 1") -> runner.Tool:
-        tool = runner.Tool([sys.executable, "-I", str(self.script), str(INTEGRATION), self.flags,
-                            str(self.state) if self.player else ""])
+        tool = runner.Tool(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(self.script),
+                str(INTEGRATION),
+                self.flags,
+                str(self.state) if self.player else "",
+                str(HERE),
+            ]
+        )
         self.tools.append(tool)
         return tool
 
@@ -520,13 +641,25 @@ class StandIn:
         if self.memory is not None:
             wrapper, reserved, dirty, growth = self.memory
             if command.startswith("ps -A") and not self.listed:
-                self.listed = True  # the process is there for the first look, and gone when the stream ends
-                return runner.Row(0, "  PID ARGS\n  321 app_process /system_ext/bin com.kernarium.media.Main serve 1\n", "")
+                self.listed = (
+                    True  # the process is there for the first look, and gone when the stream ends
+                )
+                return runner.Row(
+                    0,
+                    "  PID ARGS\n  321 app_process /system_ext/bin com.kernarium.media.Main serve 1\n",
+                    "",
+                )
             if command == "cat /proc/321/smaps_rollup":
-                return runner.Row(0, f"Rss:              135000 kB\nPss:               45000 kB\nPrivate_Dirty:  {dirty} kB\n", "")
+                return runner.Row(
+                    0,
+                    f"Rss:              135000 kB\nPss:               45000 kB\nPrivate_Dirty:  {dirty} kB\n",
+                    "",
+                )
             if command.startswith("grep") and "/proc/321/smaps" in command:
-                end = 0x7a00000000 + (reserved << 20)
-                return runner.Row(0, f"7a00000000-{end:x} rw-p 00000000 00:00 0   [anon:dalvik-main space]\n", "")
+                end = 0x7A00000000 + (reserved << 20)
+                return runner.Row(
+                    0, f"7a00000000-{end:x} rw-p 00000000 00:00 0   [anon:dalvik-main space]\n", ""
+                )
             if command == f"cat {runner.WRAPPER_PATH}":
                 return runner.Row(0, wrapper, "")
             if command == "getprop dalvik.vm.heapgrowthlimit":
@@ -537,8 +670,10 @@ class StandIn:
 
     def shell(self, command: str, timeout: float = 60) -> str:
         if command.startswith("ls -lZ"):
-            return (f"{self.mode} 1 root shell u:object_r:system_file:s0 {runner.WRAPPER_PATH}\n"
-                    f"-rw-r--r-- 1 root shell u:object_r:system_file:s0 {runner.JAR_PATH}\n")
+            return (
+                f"{self.mode} 1 root shell u:object_r:system_file:s0 {runner.WRAPPER_PATH}\n"
+                f"-rw-r--r-- 1 root shell u:object_r:system_file:s0 {runner.JAR_PATH}\n"
+            )
         if command.startswith("command -v"):
             return runner.WRAPPER_PATH + "\n"
         if command.startswith("getprop"):
@@ -552,8 +687,10 @@ class StandIn:
             if data is None or data["gone"]:
                 return "Sessions Stack - have 0 sessions:\n"
             names = {1: "STOPPED", 2: "PAUSED", 3: "PLAYING"}
-            return (f"Sessions Stack - have 1 sessions:\n    state=PlaybackState {{state={names[data['state']]}"
-                    f"({data['state']}), position=0}}\n")
+            return (
+                f"Sessions Stack - have 1 sessions:\n    state=PlaybackState {{state={names[data['state']]}"
+                f"({data['state']}), position=0}}\n"
+            )
         return ""
 
     def close(self) -> None:
@@ -566,11 +703,31 @@ class Steps(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix="uml-mediabridge-test-")
         self.addCleanup(scratch.cleanup)
         self.directory = pathlib.Path(scratch.name)
-        self.saved = {name: getattr(runner, name) for name in ("EXIT_SECONDS", "IDLE_SECONDS", "START_SECONDS",
-                                                               "FRAME_SECONDS", "QUIET_SECONDS", "SETTLE_QUIET_SECONDS",
-                                                               "RESULT_SECONDS", "EFFECT_SECONDS")}
-        runner.EXIT_SECONDS, runner.IDLE_SECONDS, runner.START_SECONDS, runner.FRAME_SECONDS = 3, 0.6, 20, 10
-        runner.QUIET_SECONDS, runner.SETTLE_QUIET_SECONDS, runner.RESULT_SECONDS, runner.EFFECT_SECONDS = 1, 1, 5, 8
+        self.saved = {
+            name: getattr(runner, name)
+            for name in (
+                "EXIT_SECONDS",
+                "IDLE_SECONDS",
+                "START_SECONDS",
+                "FRAME_SECONDS",
+                "QUIET_SECONDS",
+                "SETTLE_QUIET_SECONDS",
+                "RESULT_SECONDS",
+                "EFFECT_SECONDS",
+            )
+        }
+        runner.EXIT_SECONDS, runner.IDLE_SECONDS, runner.START_SECONDS, runner.FRAME_SECONDS = (
+            3,
+            0.6,
+            20,
+            10,
+        )
+        (
+            runner.QUIET_SECONDS,
+            runner.SETTLE_QUIET_SECONDS,
+            runner.RESULT_SECONDS,
+            runner.EFFECT_SECONDS,
+        ) = 1, 1, 5, 8
         self.golden = wire.load_golden(GOLDEN)
         self.guests: list[StandIn] = []
 
@@ -592,15 +749,19 @@ class Steps(unittest.TestCase):
             self.assertIn(text, str(caught.exception))
 
     def test_the_tool_memory_is_read_from_the_process_files(self) -> None:
-        rollup = ("Rss:              135000 kB\nPss:               45000 kB\nPrivate_Clean:      1000 kB\n"
-                  "Private_Dirty:      36000 kB\n")
-        regions = ("7a00000000-7a04000000 rw-p 00000000 00:00 0   [anon:dalvik-main space (region space)]\n")
+        rollup = (
+            "Rss:              135000 kB\nPss:               45000 kB\nPrivate_Clean:      1000 kB\n"
+            "Private_Dirty:      36000 kB\n"
+        )
+        regions = "7a00000000-7a04000000 rw-p 00000000 00:00 0   [anon:dalvik-main space (region space)]\n"
         costs, heap = runner.tool_memory(rollup, regions)
         self.assertEqual({"Rss": 135000, "Pss": 45000, "Private_Dirty": 36000}, costs)
         self.assertEqual(64, heap)
         self.assertEqual(({}, None), runner.tool_memory("", ""))
 
-    def test_the_tool_memory_step_notes_what_it_cannot_measure_and_what_the_cap_does_not_hold(self) -> None:
+    def test_the_tool_memory_step_notes_what_it_cannot_measure_and_what_the_cap_does_not_hold(
+        self,
+    ) -> None:
         guest = self.guest()
         report = runner.Report()
         runner.MEMORY_SETTLE_SECONDS = 0
@@ -610,22 +771,47 @@ class Steps(unittest.TestCase):
 
     def test_the_tool_memory_is_held_to_the_cap_that_the_wrapper_claims(self) -> None:
         runner.MEMORY_SETTLE_SECONDS = 0
-        plain = "base=/system_ext\nexec app_process $base/bin com.kernarium.media.Main \"$@\"\n"
-        capped = "base=/system_ext\nexec app_process -Xmx64m $base/bin com.kernarium.media.Main \"$@\"\n"
+        plain = 'base=/system_ext\nexec app_process $base/bin com.kernarium.media.Main "$@"\n'
+        capped = (
+            'base=/system_ext\nexec app_process -Xmx64m $base/bin com.kernarium.media.Main "$@"\n'
+        )
         # (wrapper, reserved MiB, private dirty kB, growth limit) -> the row's status and a word of its detail
         cases = (
-            (capped, 512, 35_000, "192m", "FAIL", "not in force"),      # the runtime's own options win: the cap holds nothing
+            (
+                capped,
+                512,
+                35_000,
+                "192m",
+                "FAIL",
+                "not in force",
+            ),  # the runtime's own options win: the cap holds nothing
             (capped, 64, 35_000, "192m", "PASS", "under the wrapper's cap"),
-            (capped, 512, 35_000, "48m", "PASS", "under the wrapper's cap"),  # the platform's growth limit is the ceiling
+            (
+                capped,
+                512,
+                35_000,
+                "48m",
+                "PASS",
+                "under the wrapper's cap",
+            ),  # the platform's growth limit is the ceiling
             (plain, 512, 35_000, "192m", "PASS", "no cap of its own"),
-            (plain, 512, 400_000, "192m", "FAIL", "private dirty"),     # a start that costs far more than it did
+            (
+                plain,
+                512,
+                400_000,
+                "192m",
+                "FAIL",
+                "private dirty",
+            ),  # a start that costs far more than it did
         )
         for wrapper, reserved, dirty, growth, status, word in cases:
             guest = self.guest()
             guest.memory = (wrapper, reserved, dirty, growth)
             report = runner.Report()
             runner.check_tool_memory(guest, report)
-            self.assertEqual(status, report.rows[-1][1], (wrapper, reserved, dirty, growth, report.rows[-1]))
+            self.assertEqual(
+                status, report.rows[-1][1], (wrapper, reserved, dirty, growth, report.rows[-1])
+            )
             self.assertIn(word, report.rows[-1][2])
 
     def test_the_image_and_the_command_line(self) -> None:
@@ -665,12 +851,32 @@ class Steps(unittest.TestCase):
             ("noisy", lambda guest: runner.check_idle_stream(guest), "diagnostic"),
             ("lenient", lambda guest: runner.refuses(guest, *refused), "did not end"),
             ("late-write", lambda guest: runner.refuses(guest, *refused), "after the bytes"),
-            ("no-rate", lambda guest: runner.check_commands_without_session(guest), "rate is not kept"),
+            (
+                "no-rate",
+                lambda guest: runner.check_commands_without_session(guest),
+                "rate is not kept",
+            ),
         )
         for flag, step, text in cases:
             with self.subTest(flag):
                 guest = self.guest(flag)
                 self.fails(step, guest, text=text)
+
+    def test_read_during_state_write_sees_the_previous_session(self) -> None:
+        guest = self.guest(player=True)
+        ended = {**json.loads(guest.state.read_text()), "gone": True}
+
+        def read_mid_write(data, handle):
+            handle.write("{")
+            handle.flush()
+            self.assertIn(
+                "state=PlaybackState {state=PLAYING", guest.shell("dumpsys media_session")
+            )
+            handle.write(json.dumps(data)[1:])
+
+        with mock.patch("media_bridge_fixture_state.json.dump", side_effect=read_mid_write):
+            guest.write_state(ended)
+        self.assertIn("have 0 sessions", guest.shell("dumpsys media_session"))
 
     def test_the_player_steps_follow_a_session(self) -> None:
         guest = self.guest(player=True)
@@ -678,18 +884,39 @@ class Steps(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             player = runner.Player(guest, PLAYER, tones.TONES[0], report)
             try:
-                for name, step in (("first", player.first_now), ("settle", player.settle), ("picture", player.picture),
-                                   ("quiet", player.quiet), ("toggle", player.pause_play_toggle), ("seek", player.seek),
-                                   ("skip", player.skip), ("others", player.other_package),
-                                   ("stop", player.stop_command), ("ends", player.session_ends)):
+                for name, step in (
+                    ("first", player.first_now),
+                    ("settle", player.settle),
+                    ("picture", player.picture),
+                    ("quiet", player.quiet),
+                    ("toggle", player.pause_play_toggle),
+                    ("seek", player.seek),
+                    ("skip", player.skip),
+                    ("others", player.other_package),
+                    ("stop", player.stop_command),
+                    ("ends", player.session_ends),
+                ):
                     report.run(name, step)
             finally:
                 player.stop()
         failed = [(name, detail) for name, status, detail in report.rows if status == "FAIL"]
         self.assertEqual(failed, [])
-        self.assertEqual([name for name, status, _ in report.rows if status == "PASS"],
-                         ["first", "settle", "the session's picture", "picture", "quiet", "toggle", "seek", "skip",
-                          "others", "stop", "ends"])
+        self.assertEqual(
+            [name for name, status, _ in report.rows if status == "PASS"],
+            [
+                "first",
+                "settle",
+                "the session's picture",
+                "picture",
+                "quiet",
+                "toggle",
+                "seek",
+                "skip",
+                "others",
+                "stop",
+                "ends",
+            ],
+        )
 
     def test_the_player_steps_notice_a_session_that_differs(self) -> None:
         for field, value in (("state", 2), ("title", "Other"), ("package", "org.example.x")):

@@ -35,24 +35,22 @@ _ARTIFACTS = str(REPO_ROOT / "kernel/common/artifacts")
 if _ARTIFACTS not in sys.path:
     sys.path.insert(0, _ARTIFACTS)
 from contract_checks import accepted_directory_name  # noqa: E402
+
 _TOOLS = str(REPO_ROOT / "tools")
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 import android_instance  # noqa: E402
 import android_provision  # noqa: E402
+
 _GUEST_SUPPORT = str(REPO_ROOT / "tests/integration/support")
 if _GUEST_SUPPORT not in sys.path:
     sys.path.insert(0, _GUEST_SUPPORT)
 from guest import remove_emulator_run_directories  # noqa: E402
 
-ACCEPTED_RELEASE = (
-    REPO_ROOT / "android/lineage-24/metadata/accepted-release.env"
-)
+ACCEPTED_RELEASE = REPO_ROOT / "android/lineage-24/metadata/accepted-release.env"
 RELEASES_ROOT = REPO_ROOT / ".build/android/releases"
 INSTANCES_ROOT = REPO_ROOT / ".build/android/instances"
-DEFAULT_EMULATOR = (
-    REPO_ROOT / ".build/presets/macos-android17/bin/uml-darwin-android17"
-)
+DEFAULT_EMULATOR = REPO_ROOT / ".build/presets/macos-android17/bin/uml-darwin-android17"
 DEFAULT_ADB_PORT = 5555
 GUEST_ADB_PORT = 5555
 DEFAULT_DISPLAY_WIDTH = 720
@@ -130,9 +128,7 @@ def positive_integer(value: str) -> int:
 def serial_number(value: str) -> str:
     """A serial the guest can have: the platform's own form, and not "unknown"."""
     if re.fullmatch(r"[0-9A-Za-z]{6,20}", value) is None or value.lower() == "unknown":
-        raise argparse.ArgumentTypeError(
-            "must be 6 to 20 letters and digits, and not 'unknown'"
-        )
+        raise argparse.ArgumentTypeError("must be 6 to 20 letters and digits, and not 'unknown'")
     return value
 
 
@@ -228,17 +224,13 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--retry",
         action="store_true",
         help=(
-            "boot again a release whose update did not reach boot_completed, "
-            "keeping its snapshot"
+            "boot again a release whose update did not reach boot_completed, keeping its snapshot"
         ),
     )
     update.add_argument(
         "--restore-snapshot",
         action="store_true",
-        help=(
-            "put back the data an unfinished update started from, then start "
-            "the release afresh"
-        ),
+        help=("put back the data an unfinished update started from, then start the release afresh"),
     )
     update.add_argument(
         "--reset",
@@ -416,6 +408,17 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         ),
     )
     parser.add_argument(
+        "--launcher-argument",
+        action="append",
+        default=[],
+        metavar="ARGUMENT",
+        help=(
+            "append one argument to the launcher's command line (repeatable; "
+            "write --launcher-argument=--option), for a test launcher's "
+            "options that the product launcher refuses"
+        ),
+    )
+    parser.add_argument(
         "--build",
         action="store_true",
         help="incrementally rebuild the macos-android17 executable before boot",
@@ -430,17 +433,13 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         parser.error("--memory must be one kernel argument without whitespace")
     if (problem := guest_memory_problem(options.memory)) is not None:
         parser.error(f"--memory {options.memory} {problem}")
-    if options.display != "offscreen" and (
-        options.offscreen_size or options.offscreen_mirror
-    ):
+    if options.display != "offscreen" and (options.offscreen_size or options.offscreen_mirror):
         parser.error("--offscreen-* options require --display=offscreen")
     return options
 
 
 def accepted_directory(descriptor: Path = ACCEPTED_RELEASE) -> str:
-    return accepted_directory_name(
-        descriptor, "LINEAGE24_ACCEPTED_DIRECTORY_NAME", LauncherError
-    )
+    return accepted_directory_name(descriptor, "LINEAGE24_ACCEPTED_DIRECTORY_NAME", LauncherError)
 
 
 def release_path(
@@ -556,24 +555,24 @@ def emulator_command(
         f"--net-forward=tcp:127.0.0.1:{options.adb_port}-{GUEST_ADB_PORT}",
         "--gpu",
         f"--gpu-display={options.display}",
-        *([f"--gpu-vnc-port={options.vnc_port}"]
-          if options.display == "vnc" else []),
-        *([f"--gpu-offscreen-size={options.offscreen_size}"]
-          if options.offscreen_size else []),
-        *([f"--gpu-offscreen-mirror={options.offscreen_mirror}"]
-          if options.offscreen_mirror else []),
+        *([f"--gpu-vnc-port={options.vnc_port}"] if options.display == "vnc" else []),
+        *([f"--gpu-offscreen-size={options.offscreen_size}"] if options.offscreen_size else []),
+        *(
+            [f"--gpu-offscreen-mirror={options.offscreen_mirror}"]
+            if options.offscreen_mirror
+            else []
+        ),
         f"--gpu-width={options.width}",
         f"--gpu-height={options.height}",
         *([f"--gpu-dpi={options.dpi}"] if options.dpi else []),
         "--video",
         "--video-encoder",
-        *([f"--audio-output={options.audio_output}"]
-          if options.audio_output != "host" else []),
-        *([f"--audio-input={options.audio_input}"]
-          if options.audio_input != "silent" else []),
+        *([f"--audio-output={options.audio_output}"] if options.audio_output != "host" else []),
+        *([f"--audio-input={options.audio_input}"] if options.audio_input != "silent" else []),
         f"ncpus={options.cpus}",
         f"mem={options.memory}",
         f"--execution-engine={options.engine}",
+        *getattr(options, "launcher_argument", []),
     ]
 
 
@@ -605,7 +604,7 @@ def wait_for_adb(
     adb: Path,
     serial: str,
     guest: subprocess.Popen[bytes],
-    timeout: int,
+    timeout: float,
 ) -> None:
     deadline = time.monotonic() + timeout
     last_response = ""
@@ -719,9 +718,7 @@ def wait_for_boot_completed(
 def provision_guest(adb: Path, serial: str) -> None:
     """Provision the booted guest (--provision); a failure ends the start."""
     try:
-        changed = android_provision.provision(
-            android_provision.adb_shell(str(adb), serial)
-        )
+        changed = android_provision.provision(android_provision.adb_shell(str(adb), serial))
     except (
         android_provision.ProvisionError,
         subprocess.SubprocessError,
@@ -740,6 +737,11 @@ def plan_start(
     instance: Path,
 ) -> android_instance.Decision:
     """What the instance needs before this release starts on it."""
+    # A folder of a guest locked with the host's keys is refused before
+    # anything is decided, in a dry run too.
+    reason = android_instance.locked_folder(instance)
+    if reason is not None:
+        raise LauncherError(reason)
     data = instance / android_instance.DATA_DISK
     try:
         state = android_instance.read_state(instance)
@@ -775,9 +777,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         commands: list[list[str]] = []
         if options.build:
             commands = build_commands(resolve_executable("cmake"))
-        guest_command = emulator_command(
-            options, release, data_disk, options.emulator, capacity
-        )
+        guest_command = emulator_command(options, release, data_disk, options.emulator, capacity)
         serial = f"127.0.0.1:{options.adb_port}"
         if options.dry_run:
             print(f"instance {instance}: {decision.action} ({decision.reason})")
@@ -804,14 +804,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"Booting accepted Android release {release.name}.", file=sys.stderr)
         print(f"Instance {instance}: {decision.action}.", file=sys.stderr)
         if options.display == "vnc":
-            print(f"VNC display on 127.0.0.1:{options.vnc_port}; press Ctrl-C "
-                  "to stop the guest.", file=sys.stderr)
+            print(
+                f"VNC display on 127.0.0.1:{options.vnc_port}; press Ctrl-C to stop the guest.",
+                file=sys.stderr,
+            )
         elif options.display == "offscreen":
-            print("Windowless display; press Ctrl-C to stop the guest.",
-                  file=sys.stderr)
+            print("Windowless display; press Ctrl-C to stop the guest.", file=sys.stderr)
         else:
-            print("Native Metal display; press Ctrl-C to stop the guest.",
-                  file=sys.stderr)
+            print("Native Metal display; press Ctrl-C to stop the guest.", file=sys.stderr)
         guest = start_guest(guest_command)
         install_shutdown_handlers()
         booted = False
@@ -820,9 +820,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             print(f"ADB connected: {adb} -s {serial} shell", file=sys.stderr)
             # Recovery never publishes sys.boot_completed.
             if options.boot_mode != "recovery":
-                booted = wait_for_boot_completed(
-                    adb, serial, guest, options.boot_timeout
-                )
+                booted = wait_for_boot_completed(adb, serial, guest, options.boot_timeout)
                 if booted:
                     print("Android reached sys.boot_completed.", file=sys.stderr)
                     # A pending update counts as applied from this moment, so
@@ -832,8 +830,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                     if options.provision:
                         provision_guest(adb, serial)
                 else:
-                    print("Android did not reach sys.boot_completed.",
-                          file=sys.stderr)
+                    print("Android did not reach sys.boot_completed.", file=sys.stderr)
             # A guest that restarts itself (adb reboot, a power-menu restart,
             # a tradefed reboot) boots again inside this process, on the same
             # ADB serial, so one wait covers every boot until it powers off.

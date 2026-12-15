@@ -59,6 +59,8 @@ def read_receipt(path: Path, architecture: str | None) -> dict[str, Any]:
         fail(f"receipt describes {described}, not {architecture}")
     if receipt["mesa"]["portability_driver"]:
         fail("receipt describes a portability driver")
+    if not isinstance(receipt.get("vulkan_headers"), dict):
+        fail("receipt names no Vulkan headers")
     return receipt
 
 
@@ -105,6 +107,7 @@ def install(source: Path, receipt_path: Path, root: Path,
         "architecture": receipt["architecture"],
         "mesa": receipt["mesa"],
         "protocol": receipt["protocol"],
+        "vulkan_headers": receipt["vulkan_headers"],
         "vulkan_loader": receipt["vulkan_loader"],
         "installed_files": records,
         "symlinks": receipt["symlinks"],

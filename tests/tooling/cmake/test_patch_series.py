@@ -39,9 +39,7 @@ def git(repository: Path, *arguments: str, date: str | None = None) -> str:
         check=False,
     )
     if result.returncode != 0:
-        raise AssertionError(
-            f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}"
-        )
+        raise AssertionError(f"git {' '.join(arguments)}: {result.stderr.decode(errors='replace')}")
     return result.stdout.decode()
 
 
@@ -54,8 +52,16 @@ def commit(repository: Path, subject: str, files: dict[str, bytes | None], day: 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
     git(repository, "add", "-A")
-    git(repository, "commit", "-q", "-m", subject, "-m", f"Body of {subject}.",
-        date=f"2026-01-{day:02d}T12:00:00+0900")
+    git(
+        repository,
+        "commit",
+        "-q",
+        "-m",
+        subject,
+        "-m",
+        f"Body of {subject}.",
+        date=f"2026-01-{day:02d}T12:00:00+0900",
+    )
     return git(repository, "rev-parse", "HEAD").strip()
 
 
@@ -70,8 +76,9 @@ def expect_error(label: str, fragment: str, action) -> None:
 
 
 def snapshot(directory: Path) -> dict[str, bytes]:
-    return {entry.name: entry.read_bytes() for entry in sorted(directory.iterdir())
-            if entry.is_file()}
+    return {
+        entry.name: entry.read_bytes() for entry in sorted(directory.iterdir()) if entry.is_file()
+    }
 
 
 def export(source: Path, base: str, head: str, directory: Path, **options) -> str:
@@ -93,20 +100,30 @@ def run(scratch: Path) -> None:
     source = scratch / "source"
     source.mkdir()
     git(source, "init", "-q", "-b", "base")
-    base = commit(source, "base", {
-        "a.txt": b"alpha\n" * 20,
-        "b.txt": b"bravo\n" * 20,
-        "crlf.txt": b"one\r\ntwo\r\nthree\r\n",
-        "sub/c.txt": b"".join(b"charlie %d\n" % index for index in range(40)),
-    }, 1)
+    base = commit(
+        source,
+        "base",
+        {
+            "a.txt": b"alpha\n" * 20,
+            "b.txt": b"bravo\n" * 20,
+            "crlf.txt": b"one\r\ntwo\r\nthree\r\n",
+            "sub/c.txt": b"".join(b"charlie %d\n" % index for index in range(40)),
+        },
+        1,
+    )
     git(source, "checkout", "-q", "-b", "topic")
     commit(source, "fix: change a", {"a.txt": b"alpha\n" * 19 + b"ALPHA\n"}, 2)
     commit(source, "feat: add binary", {"bin.dat": bytes(range(256)) * 4}, 3)
     commit(source, "fix: keep carriage returns", {"crlf.txt": b"one\r\nTWO\r\nthree\r\n"}, 4)
-    commit(source, "refactor: move c", {
-        "sub/c.txt": None,
-        "sub/d.txt": b"".join(b"charlie %d\n" % index for index in range(40)) + b"delta\n",
-    }, 5)
+    commit(
+        source,
+        "refactor: move c",
+        {
+            "sub/c.txt": None,
+            "sub/d.txt": b"".join(b"charlie %d\n" % index for index in range(40)) + b"delta\n",
+        },
+        5,
+    )
     head_tree = git(source, "rev-parse", "topic^{tree}").strip()
 
     # Export: slug names in order, no ordinals or commit IDs, full index lines.
@@ -150,8 +167,9 @@ def run(scratch: Path) -> None:
     shutil.copytree(series, widened)
     export(source, base, "inserted", widened, record_tree=True)
     after = snapshot(widened)
-    changed = sorted(name for name in set(before) | set(after)
-                     if before.get(name) != after.get(name))
+    changed = sorted(
+        name for name in set(before) | set(after) if before.get(name) != after.get(name)
+    )
     assert changed == ["fix-change-b.patch", "series.tsv"], changed
     assert patch_series.read_series(widened).names[1] == "fix-change-b.patch"
 
@@ -176,14 +194,20 @@ def run(scratch: Path) -> None:
 
     # A series that does not apply names its first failing patch, and a failed
     # replay aborts git am and leaves the checkout where it found it.
-    expect_error("tree on a conflicting base", "fix-change-a.patch does not apply",
-                 lambda: patch_series.series_tree(source, "topic", [series]))
+    expect_error(
+        "tree on a conflicting base",
+        "fix-change-a.patch does not apply",
+        lambda: patch_series.series_tree(source, "topic", [series]),
+    )
     conflict = scratch / "conflict"
     git(scratch, "clone", "-q", "--no-hardlinks", str(source), str(conflict))
     git(conflict, "checkout", "-q", "-b", "conflict", base)
     before_replay = commit(conflict, "conflict", {"crlf.txt": b"one\r\nZWEI\r\nthree\r\n"}, 12)
-    expect_error("conflicting replay", "series does not apply",
-                 lambda: patch_series.apply_series(conflict, [series]))
+    expect_error(
+        "conflicting replay",
+        "series does not apply",
+        lambda: patch_series.apply_series(conflict, [series]),
+    )
     assert git(conflict, "rev-parse", "HEAD").strip() == before_replay
     assert not git(conflict, "status", "--porcelain", "--untracked-files=all").strip()
     assert not (conflict / ".git" / "rebase-apply").exists()
@@ -192,77 +216,147 @@ def run(scratch: Path) -> None:
     tampered = scratch / "tampered"
     shutil.copytree(series, tampered)
     (tampered / "stray.patch").write_bytes(patch_series.ZERO_FROM)
-    expect_error("unlisted patch", "unlisted=['stray.patch']",
-                 lambda: patch_series.read_series(tampered))
+    expect_error(
+        "unlisted patch", "unlisted=['stray.patch']", lambda: patch_series.read_series(tampered)
+    )
     (tampered / "stray.patch").unlink()
     edited = tampered / "fix-change-a.patch"
     edited.write_text(edited.read_text().replace("From 0000000000", "From 1111111111", 1))
-    expect_error("rewritten header", "was not exported",
-                 lambda: patch_series.read_series(tampered))
+    expect_error("rewritten header", "was not exported", lambda: patch_series.read_series(tampered))
     edited.write_text(first.replace("+ALPHA", "+OMEGA"))
-    expect_error("hand edit", "changed fix-change-a.patch",
-                 lambda: export(source, base, "topic", tampered, record_tree=True, check=True))
+    expect_error(
+        "hand edit",
+        "changed fix-change-a.patch",
+        lambda: export(source, base, "topic", tampered, record_tree=True, check=True),
+    )
     assert patch_series.series_tree(source, base, [tampered]) != head_tree
     (tampered / "refactor-move-c.patch").unlink()
-    expect_error("missing patch", "missing=['refactor-move-c.patch']",
-                 lambda: patch_series.read_series(tampered))
+    expect_error(
+        "missing patch",
+        "missing=['refactor-move-c.patch']",
+        lambda: patch_series.read_series(tampered),
+    )
 
     # Topic branches the series cannot represent are refused.
     git(source, "checkout", "-q", "topic")
     (source / "a.txt").write_text("dirty\n")
-    expect_error("dirty checkout", "not clean",
-                 lambda: export(source, base, "topic", scratch / "dirty"))
+    expect_error(
+        "dirty checkout", "not clean", lambda: export(source, base, "topic", scratch / "dirty")
+    )
     git(source, "checkout", "-q", "--", "a.txt")
-    expect_error("unrelated base", "is not based on",
-                 lambda: export(source, "inserted", "topic", scratch / "unrelated"))
+    expect_error(
+        "unrelated base",
+        "is not based on",
+        lambda: export(source, "inserted", "topic", scratch / "unrelated"),
+    )
     git(source, "checkout", "-q", "-b", "merged", base)
     commit(source, "side", {"e.txt": b"echo\n"}, 7)
     git(source, "merge", "-q", "--no-edit", "--no-ff", "topic", date="2026-01-08T12:00:00+0900")
-    expect_error("merge", "contains a merge",
-                 lambda: export(source, base, "merged", scratch / "merge"))
+    expect_error(
+        "merge", "contains a merge", lambda: export(source, base, "merged", scratch / "merge")
+    )
     git(source, "checkout", "-q", "-b", "empty", "topic")
-    git(source, "commit", "-q", "--allow-empty", "-m", "chore: nothing",
-        date="2026-01-09T12:00:00+0900")
-    expect_error("empty topic", "changes nothing",
-                 lambda: export(source, base, "empty", scratch / "empty"))
+    git(
+        source,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "chore: nothing",
+        date="2026-01-09T12:00:00+0900",
+    )
+    expect_error(
+        "empty topic", "changes nothing", lambda: export(source, base, "empty", scratch / "empty")
+    )
     git(source, "checkout", "-q", "-b", "twins", "topic")
     commit(source, "fix: change a", {"a.txt": b"ALPHA\n" * 20}, 10)
-    expect_error("colliding subjects", "two topics export to fix-change-a.patch",
-                 lambda: export(source, base, "twins", scratch / "twins"))
+    expect_error(
+        "colliding subjects",
+        "two topics export to fix-change-a.patch",
+        lambda: export(source, base, "twins", scratch / "twins"),
+    )
 
     # A topic's author is the only identity a series records, so export refuses
     # a placeholder or a host-derived default, names the commit, and leaves the
     # fix to an ordinary amend by the topic's owner.
-    for email in ("dev@users.noreply.github.com", "dev@kernel.org",
-                  "dev@example.community", "dev@localhost.dev", "dev@locality.org"):
+    for email in (
+        "dev@users.noreply.github.com",
+        "dev@kernel.org",
+        "dev@example.community",
+        "dev@localhost.dev",
+        "dev@locality.org",
+    ):
         assert not patch_series.placeholder_email(email), email
-    for email in ("dev@localhost", "dev@build.localhost", "dev@Mac.local",
-                  "dev@HOST.LOCAL", "dev@box.localdomain", "dev@example.invalid",
-                  "dev@host.(none)", "(none)", "dev@example.com",
-                  "dev@mail.example.org", "dev@example.net", "dev", "dev@"):
+    for email in (
+        "dev@localhost",
+        "dev@build.localhost",
+        "dev@Mac.local",
+        "dev@HOST.LOCAL",
+        "dev@box.localdomain",
+        "dev@example.invalid",
+        "dev@host.(none)",
+        "(none)",
+        "dev@example.com",
+        "dev@mail.example.org",
+        "dev@example.net",
+        "dev",
+        "dev@",
+    ):
         assert patch_series.placeholder_email(email), email
     git(source, "checkout", "-q", "-b", "placeholder", "topic")
     (source / "f.txt").write_bytes(b"foxtrot\n")
     git(source, "add", "f.txt")
-    git(source, "commit", "-q", "-m", "fix: add f",
-        "--author", "Placeholder <placeholder@example.invalid>",
-        date="2026-01-11T12:00:00+0900")
+    git(
+        source,
+        "commit",
+        "-q",
+        "-m",
+        "fix: add f",
+        "--author",
+        "Placeholder <placeholder@example.invalid>",
+        date="2026-01-11T12:00:00+0900",
+    )
     placeholder = scratch / "placeholder"
     shutil.copytree(series, placeholder)
     before = snapshot(placeholder)
     rejection = "(fix: add f) has the placeholder author Placeholder <placeholder@example.invalid>"
-    expect_error("placeholder author", rejection,
-                 lambda: export(source, base, "placeholder", placeholder, record_tree=True))
-    expect_error("placeholder author check", rejection,
-                 lambda: export(source, base, "placeholder", placeholder, check=True))
+    expect_error(
+        "placeholder author",
+        rejection,
+        lambda: export(source, base, "placeholder", placeholder, record_tree=True),
+    )
+    expect_error(
+        "placeholder author check",
+        rejection,
+        lambda: export(source, base, "placeholder", placeholder, check=True),
+    )
     assert snapshot(placeholder) == before
-    command = [sys.executable, "-B", str(TOOL), "export", "--source", str(source),
-               "--base", base, "--head", "placeholder", "--series-dir", str(placeholder)]
+    command = [
+        sys.executable,
+        "-B",
+        str(TOOL),
+        "export",
+        "--source",
+        str(source),
+        "--base",
+        base,
+        "--head",
+        "placeholder",
+        "--series-dir",
+        str(placeholder),
+    ]
     rejected = subprocess.run(command, capture_output=True, check=False)
     assert rejected.returncode == 1 and b"--reset-author" in rejected.stderr, rejected.stderr
     assert snapshot(placeholder) == before
-    git(source, "commit", "-q", "--amend", "--no-edit", "--reset-author",
-        date="2026-01-11T12:00:00+0900")
+    git(
+        source,
+        "commit",
+        "-q",
+        "--amend",
+        "--no-edit",
+        "--reset-author",
+        date="2026-01-11T12:00:00+0900",
+    )
     export(source, base, "placeholder", placeholder, record_tree=True)
     fixed = (placeholder / "fix-add-f.patch").read_text()
     assert "placeholder@example.invalid" not in fixed and "\nFrom: " in fixed, fixed
@@ -279,16 +373,37 @@ def run(scratch: Path) -> None:
     git(trailing, "checkout", "-q", "-b", "topic")
     (trailing / "a.txt").write_bytes(b"alpha\n" + link.encode() + b"\n")
     git(trailing, "add", "-A")
-    git(trailing, "commit", "-q", "-m", "fix: keep a diff line", "-m", "Body.", "-m",
+    git(
+        trailing,
+        "commit",
+        "-q",
+        "-m",
+        "fix: keep a diff line",
+        "-m",
+        "Body.",
+        "-m",
         "Co-Authored-By: Example <example@example.com>\n" + link,
-        date="2026-01-02T12:00:00+0900")
+        date="2026-01-02T12:00:00+0900",
+    )
     (trailing / "b.txt").write_bytes(b"bravo\n")
     git(trailing, "add", "-A")
-    git(trailing, "commit", "-q", "-m", "feat: link last", "-m", "Body.", "-m", link,
-        date="2026-01-03T12:00:00+0900")
+    git(
+        trailing,
+        "commit",
+        "-q",
+        "-m",
+        "feat: link last",
+        "-m",
+        "Body.",
+        "-m",
+        link,
+        date="2026-01-03T12:00:00+0900",
+    )
     trailing_tree = git(trailing, "rev-parse", "topic^{tree}").strip()
     trailer_series = scratch / "trailer-series"
-    assert export(trailing, trailing_base, "topic", trailer_series, record_tree=True) == trailing_tree
+    assert (
+        export(trailing, trailing_base, "topic", trailer_series, record_tree=True) == trailing_tree
+    )
     kept = (trailer_series / "fix-keep-a-diff-line.patch").read_text()
     assert "\n" + link not in kept and "\n+" + link + "\n" in kept, kept
     assert "\nBody.\n\nCo-Authored-By: Example <example@example.com>\n---\n" in kept, kept
@@ -300,33 +415,72 @@ def run(scratch: Path) -> None:
     shutil.copytree(trailer_series, stale)
     stale_patch = stale / "feat-link-last.patch"
     stale_patch.write_text(stale_patch.read_text().replace("\n---\n", "\n\n" + link + "\n---\n", 1))
-    expect_error("stale session link", "changed feat-link-last.patch",
-                 lambda: export(trailing, trailing_base, "topic", stale, record_tree=True, check=True))
+    expect_error(
+        "stale session link",
+        "changed feat-link-last.patch",
+        lambda: export(trailing, trailing_base, "topic", stale, record_tree=True, check=True),
+    )
     assert patch_series.series_tree(trailing, trailing_base, [stale]) == trailing_tree
 
     # The command line reports tree mismatches with a non-zero status.
-    verify = [sys.executable, "-B", str(TOOL), "verify", "--series-dir", str(series),
-              "--repo", str(source), "--base", base]
+    verify = [
+        sys.executable,
+        "-B",
+        str(TOOL),
+        "verify",
+        "--series-dir",
+        str(series),
+        "--repo",
+        str(source),
+        "--base",
+        base,
+    ]
     assert subprocess.run(verify, capture_output=True, check=False).returncode == 0
     wrong = subprocess.run(verify + ["--expect-tree", base], capture_output=True, check=False)
     assert wrong.returncode == 1 and b"expected" in wrong.stderr, wrong.stderr
 
     # Command-line paths are relative to the caller's directory, although Git
     # runs in the repository.
-    relative = [sys.executable, "-B", str(TOOL), "verify", "--series-dir", "series",
-                "--repo", "source", "--base", base]
+    relative = [
+        sys.executable,
+        "-B",
+        str(TOOL),
+        "verify",
+        "--series-dir",
+        "series",
+        "--repo",
+        "source",
+        "--base",
+        base,
+    ]
     checked = subprocess.run(relative, cwd=scratch, capture_output=True, check=False)
     assert checked.returncode == 0, checked.stderr
     git(scratch, "clone", "-q", "--no-hardlinks", str(source), str(scratch / "relative"))
     git(scratch / "relative", "checkout", "-q", "-b", "relative", base)
-    relative = [sys.executable, "-B", str(TOOL), "apply", "--series-dir", "series",
-                "--repo", "relative"]
+    relative = [
+        sys.executable,
+        "-B",
+        str(TOOL),
+        "apply",
+        "--series-dir",
+        "series",
+        "--repo",
+        "relative",
+    ]
     applied = subprocess.run(relative, cwd=scratch, capture_output=True, check=False)
     assert applied.returncode == 0 and applied.stdout.decode() == head_tree + "\n", applied
 
     # recorded-tree checks every layer and prints the last one's tree.
-    recorded = [sys.executable, "-B", str(TOOL), "recorded-tree",
-                "--series-dir", str(common), "--series-dir", str(overlay)]
+    recorded = [
+        sys.executable,
+        "-B",
+        str(TOOL),
+        "recorded-tree",
+        "--series-dir",
+        str(common),
+        "--series-dir",
+        str(overlay),
+    ]
     printed = subprocess.run(recorded, capture_output=True, check=False)
     assert printed.returncode == 0 and printed.stdout.decode() == head_tree + "\n", printed
     (common / "stray.patch").write_bytes(patch_series.ZERO_FROM)

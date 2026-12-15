@@ -46,7 +46,9 @@ sets yet.
 
 The x86_64-userspace slice never enables the code.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Darwin carriers block asynchronous signals during SME runs because
+XNU delivers them in streaming mode and can lose upper vector bits.
+Process-directed signals are handled by a thread outside the guest.
 ---
  arch/arm64/um/Kconfig                       |   5 +
  arch/arm64/um/Makefile                      |   1 +
@@ -63,10 +65,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  arch/um/kernel/exec.c                       |   4 +
  arch/um/kernel/process.c                    |   8 +
  arch/um/os-Darwin/skas/process.c            |  34 ++
+ arch/um/os-Darwin/smp.c                     |  42 +-
  arch/um/os-Darwin/uml_darwin_abi.h          |  59 +-
  arch/um/os-Darwin/uml_darwin_abi_identity.h |   4 +-
  arch/um/os-Darwin/uml_darwin_cpu.h          |   3 +
- 18 files changed, 1487 insertions(+), 23 deletions(-)
+ 19 files changed, 1527 insertions(+), 25 deletions(-)
  create mode 100644 arch/arm64/um/shared/sysdep/sme.h
  create mode 100644 arch/arm64/um/signal_frame.h
  create mode 100644 arch/arm64/um/sme.c
@@ -1779,6 +1782,80 @@ index 58cb0f1373b4f61397977c619aea300ff1724019..f1a16a424ce9a7efcd61e99c50dd9020
  		case DARWIN_UML_EVENT_FLOATING_POINT_TRAP:
  		{
  			siginfo_t signal_info = { 0 };
+diff --git a/arch/um/os-Darwin/smp.c b/arch/um/os-Darwin/smp.c
+index ccb63c8552d74dd9111197b20604b8035c5181d7..eeac8ec76eea0b72406a3a85cf4b08bf8c38ce9d 100644
+--- a/arch/um/os-Darwin/smp.c
++++ b/arch/um/os-Darwin/smp.c
+@@ -14,6 +14,7 @@
+ #include <os.h>
+ #include <skas.h>
+ #include <smp.h>
++#include "bridge.h"
+ #include "internal.h"
+ 
+ struct cpu_thread_data {
+@@ -490,6 +491,40 @@ int os_send_ipi(int cpu, int vector)
+ 	return pipe_error != 0 ? pipe_error : -error;
+ }
+ 
++/*
++ * XNU delivers a signal to a thread in streaming mode without leaving it, and
++ * the return loses the upper bits of the Z registers, so when the run
++ * implements SME no asynchronous signal may reach a carrier while it can run
++ * translated streaming code.  The IPI wake signal stays blocked on carriers
++ * except inside the idle pselect(), whose mask unblocks it; it is only a wake
++ * edge, and every other carrier wait polls the pending IPIs or does not rely
++ * on its EINTR.  The process-directed signals stay blocked on carriers from
++ * their creation, so the process takes them on a thread that runs no guest:
++ * the launcher, or a thread of the embedding host.
++ */
++static int carriers_block_async_signals(void)
++{
++#ifdef CONFIG_UML_ARM64_SME
++	return darwin_uml_guest_sme_vector_length() != 0;
++#else
++	return 0;
++#endif
++}
++
++static void add_carrier_blocked_signals(sigset_t *set)
++{
++	static const int process_signals[] = {
++		DARWIN_IPI_SIGNAL, SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGCHLD,
++	};
++	unsigned int index;
++
++	if (!carriers_block_async_signals())
++		return;
++	for (index = 0; index < sizeof(process_signals) /
++		     sizeof(process_signals[0]); index++)
++		sigaddset(set, process_signals[index]);
++}
++
+ static void *cpu_carrier(void *argument)
+ {
+ 	struct cpu_thread_data *data = argument;
+@@ -554,6 +589,7 @@ static int start_cpu_carrier(int cpu, int primary, void *stack,
+ 	}
+ 	sigemptyset(&block);
+ 	sigaddset(&block, SIGALRM);
++	add_carrier_blocked_signals(&block);
+ 	error = pthread_sigmask(SIG_BLOCK, &block, &previous);
+ 	if (error == 0) {
+ 		mask_set = 1;
+@@ -662,8 +698,10 @@ void os_init_smp(void)
+ 		panic("Darwin: unable to install IPI handler: %d", errno);
+ 	sigemptyset(&unblock);
+ 	sigaddset(&unblock, DARWIN_IPI_SIGNAL);
+-	if (pthread_sigmask(SIG_UNBLOCK, &unblock, NULL) != 0)
+-		panic("Darwin: unable to unblock IPI wake signal");
++	/* CPU0's carrier runs this; later carriers inherit its mask. */
++	if (pthread_sigmask(carriers_block_async_signals() ? SIG_BLOCK :
++			    SIG_UNBLOCK, &unblock, NULL) != 0)
++		panic("Darwin: unable to set the IPI wake signal mask");
+ 	darwin_set_current_cpu(0);
+ }
+ 
 diff --git a/arch/um/os-Darwin/uml_darwin_abi.h b/arch/um/os-Darwin/uml_darwin_abi.h
 index 38192336884c5922ef6db1ce80afa607cda3c431..56c60588026ee5326a037d9a7e55cca5a5f39c28 100644
 --- a/arch/um/os-Darwin/uml_darwin_abi.h

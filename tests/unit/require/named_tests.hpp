@@ -27,6 +27,7 @@ struct NamedTest final {
 		if (test.unsupported != nullptr) {
 			std::printf("unsupported: %s: %s\n", test.name,
 				test.unsupported);
+			std::fflush(stdout);
 			continue;
 		}
 		const auto started = std::chrono::steady_clock::now();
@@ -34,6 +35,7 @@ struct NamedTest final {
 			test.run();
 		} catch (const std::exception &error) {
 			std::printf("FAIL: %s: %s\n", test.name, error.what());
+			std::fflush(stdout);
 			++failures;
 			continue;
 		}
@@ -42,6 +44,7 @@ struct NamedTest final {
 			std::chrono::steady_clock::now() - started);
 		std::printf("ok: %s (%lld ms)\n", test.name,
 			static_cast<long long>(elapsed.count()));
+		std::fflush(stdout);
 	}
 	return failures == 0 ? 0 : 1;
 }

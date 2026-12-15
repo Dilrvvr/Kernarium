@@ -1,25 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 20:13:28 +0900
+Date: Thu, 3 Dec 2026 19:53:09 +0900
 Subject: [PATCH] mesa/st: test the teardown of a pixel-transfer specialization
 
-A specialized pixel-transfer conversion shader is prepared in two steps: a
-driver thread clones the conversion NIR and inlines the specialization
-constants into it, which sets `created`, and a later download of the same
-shape compiles that clone into a compute state. Teardown read `created` as if
-it also meant a compute state existed and handed `spec->cs` to
-pipe_context::delete_compute_state, so a specialization whose clone finished
-but which no later download picked up passed NULL to a hook that dereferences
-its argument at once in every driver.
+A specialized pixel-transfer conversion shader is prepared in two steps:
+a driver thread clones the conversion NIR and inlines the specialization
+constants into it, which sets `created`, and a later download of the
+same shape compiles that clone into a compute state. Teardown read
+`created` as if it also meant a compute state existed and handed
+`spec->cs` to pipe_context::delete_compute_state, so a specialization
+whose clone finished but which no later download picked up passed NULL
+to a hook that dereferences its argument at once in every driver.
 
-Mesa 26.2.6 carries the fix itself: teardown frees the clone when `created`
-and deletes the compute state only when `spec->cs` is set. This topic keeps
-what upstream lacks. The two structures move to a private header so
-st_pbo_compute_deinit can be driven directly by a test, which covers an
-uncompiled specialization, one still queued, and compiled shaders, which must
-still be released.
-
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Mesa 26.2.6 carries the fix itself: teardown frees the clone when
+`created` and deletes the compute state only when `spec->cs` is set.
+This topic keeps what upstream lacks. The two structures move to a
+private header so st_pbo_compute_deinit can be driven directly by a
+test, which covers an uncompiled specialization, one still queued, and
+compiled shaders, which must still be released.
 ---
  src/mesa/state_tracker/st_pbo_compute.c       |  21 +--
  src/mesa/state_tracker/st_pbo_compute.h       |  65 +++++++
@@ -30,7 +28,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  create mode 100644 src/mesa/state_tracker/tests/st_pbo_compute_deinit.cpp
 
 diff --git a/src/mesa/state_tracker/st_pbo_compute.c b/src/mesa/state_tracker/st_pbo_compute.c
-index cfd14f0c010eae4977c1153097d4c7b0f4bcdb0f..7c9ea0938b44940d331121a51fc222eb9f512ca6 100644
+index 44fd1c98531b219d3db4147aa47ab3d25c417035..c96f92a1bd1f1a25640d5b4303f7c75f994b7546 100644
 --- a/src/mesa/state_tracker/st_pbo_compute.c
 +++ b/src/mesa/state_tracker/st_pbo_compute.c
 @@ -32,6 +32,7 @@

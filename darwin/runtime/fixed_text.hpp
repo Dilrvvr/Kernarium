@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <string_view>
 
 namespace uml::runtime {
@@ -29,6 +30,20 @@ public:
 		const auto result =
 			std::to_chars(digits, digits + sizeof(digits), value);
 		return text({digits, static_cast<std::size_t>(result.ptr - digits)});
+	}
+
+	/* `unix_seconds` as UTC, in the form the stall report writes its
+	 * times. */
+	FixedText &utc(std::int64_t unix_seconds) noexcept
+	{
+		const auto at = static_cast<std::time_t>(unix_seconds);
+		std::tm parts{};
+		char stamp[32];
+		if (::gmtime_r(&at, &parts) == nullptr)
+			return text("an unknown time");
+		return text({stamp,
+			std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ",
+				&parts)});
 	}
 
 	/* What `printable` stores of `character`: a carriage return is dropped

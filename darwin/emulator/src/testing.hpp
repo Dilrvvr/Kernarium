@@ -88,6 +88,10 @@ void place_native_kernel_window_by_the_host(bool by_the_host) noexcept;
  * no process has stands for a host that maps no RAM where the kernel would. */
 void place_guest_ram_trial(std::uintptr_t start) noexcept;
 
+/* Substitute the end passed to the MMU after a successful RAM trial.
+ * Zero uses the reserved window's end. */
+void set_native_window_publish_end(std::uintptr_t end) noexcept;
+
 struct NativeKernelWindow final {
 	std::uintptr_t start{};
 	std::uintptr_t end{};

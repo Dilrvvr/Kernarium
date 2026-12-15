@@ -24,6 +24,7 @@
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/jit_reservation_life.hpp"
+#include "cpu/arm64/jit/jit_measurement.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/jit_semantic_reservation.hpp"
 #include "cpu/arm64/memory.hpp"
@@ -230,6 +231,9 @@ extern "C" std::uint64_t uml_arm64_jit_a32_execute(
     std::uint32_t itstate) noexcept {
   if (cpu == nullptr || tlb == nullptr || !aarch32::key_is_aarch32(key))
     return pack_jit_result(Event::fatal, 0);
+#if UML_JIT_MEASUREMENT
+  ++jit_measurement_a32_helper_calls;
+#endif
   const auto profile = a32::decode_profile();
   const auto inst =
       aarch32::key_is_thumb(key)
@@ -280,6 +284,14 @@ extern "C" std::uint64_t uml_arm64_jit_a32_execute(
     return run();
   }
   return run();
+}
+
+extern "C" std::uint64_t uml_arm64_jit_a32_execute_in_block(
+    CpuState *cpu, Tlb *tlb, std::uint32_t word, std::uint64_t key,
+    std::uint32_t packed) noexcept {
+  const auto result =
+      uml_arm64_jit_a32_execute(cpu, tlb, word, key, packed & 0xffU);
+  return result + (static_cast<std::uint64_t>(packed >> 8U) << 32U);
 }
 
 } // namespace uml::cpu::arm64

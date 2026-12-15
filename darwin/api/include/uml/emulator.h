@@ -348,8 +348,9 @@ int uml_emulator_quiesce(struct uml_emulator *emulator,
  * already hibernated stays so. Pair it with uml_emulator_resume. */
 int uml_emulator_quiesce_resident(struct uml_emulator *emulator,
 				  struct uml_emulator_settle *settle);
-/* Wakes a quiesced guest. Harmless on a guest that is already running. */
-void uml_emulator_resume(struct uml_emulator *emulator);
+/* Wakes a quiesced guest. Returns 0 if no suspension was owed or the guest
+ * accepted the wake. A negative error leaves the wake owed on the next call. */
+int uml_emulator_resume(struct uml_emulator *emulator);
 /* Does what a phone's power key does: ends a system suspend the guest entered
  * by itself, such as Android's once its display is off. A running guest is
  * left as it is, and a guest that uml_emulator_quiesce suspended stays

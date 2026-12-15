@@ -10,14 +10,12 @@ LINE_ROOT="$ROOT_DIR/kernel/mainline-6.18"
 KERNEL_SERIES="$ROOT_DIR/kernel/common/tooling/kernel_series.py"
 SLICE_SELECTOR="$LINE_ROOT/scripts/select-slice.sh"
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/check-next-version.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'USAGE'
 Usage: kernel/mainline-6.18/scripts/check-next-version.sh \
        --work-root PATH --ref REF [--slice arm64|x86_64] [--keep]
@@ -54,7 +52,7 @@ while [ "$#" -gt 0 ]; do
 		KEEP=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -76,16 +74,14 @@ mkdir -p -- "$WORK_ROOT"
 WORK_ROOT=$(CDPATH= cd -- "$WORK_ROOT" && pwd -P)
 CHECK_ROOT=$(mktemp -d "$WORK_ROOT/uml-linux-next.XXXXXX") ||
 	fail "cannot create temporary checkout"
-cleanup()
-{
+cleanup() {
 	if [ "$KEEP" -eq 0 ]; then
 		rm -rf -- "$CHECK_ROOT"
 	fi
 }
 trap cleanup 0 HUP INT TERM
 
-audit_git()
-{
+audit_git() {
 	GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git \
 		-c core.hooksPath=/dev/null "$@"
 }
@@ -113,7 +109,7 @@ audit_git -C "$LINUX" branch pinned HEAD
 audit_git -C "$LINUX" switch --quiet -c next pinned
 
 if ! audit_git -C "$LINUX" rebase --empty=drop --onto "$NEXT_BASE" \
-		"$UML_KERNEL_UPSTREAM_COMMIT" next >/dev/null 2>&1; then
+	"$UML_KERNEL_UPSTREAM_COMMIT" next >/dev/null 2>&1; then
 	printf '%s\n' "topic needs a port onto $UPSTREAM_REF:" >&2
 	audit_git -C "$LINUX" log -1 --format='  %s' REBASE_HEAD >&2 || true
 	audit_git -C "$LINUX" diff --name-only --diff-filter=U | sed 's/^/    /' >&2

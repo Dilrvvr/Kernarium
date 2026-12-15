@@ -209,15 +209,8 @@ struct SlowStartScreenTests {
 
     // MARK: The screen
 
-    private func button(labelled label: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if node.accessibilityLabel == label, node.accessibilityTraits.contains(.button) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = button(labelled: label, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+    private func button(labelled label: String, in node: NSObject) -> NSObject? {
+        ScreenTree.button(labelled: label, in: node)
     }
 
     /// The boot screen in the application's window. SwiftUI publishes its
@@ -379,15 +372,8 @@ struct SlowStartScreenTests {
         let controller = UIHostingController(rootView: BootView(kind: .normal).environment(fixture.model))
         lease.window.rootViewController = controller
         controller.view.layoutIfNeeded()
-        func label(containing part: String, in node: NSObject, depth: Int = 0) -> String? {
-            if let text = node.accessibilityLabel, text.contains(part) { return text }
-            guard depth < 64 else { return nil }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children {
-                if let found = label(containing: part, in: child, depth: depth + 1) { return found }
-            }
-            return nil
+        func label(containing part: String, in node: NSObject) -> String? {
+            ScreenTree.first(in: node) { $0.accessibilityLabel?.contains(part) == true }?.accessibilityLabel
         }
         func settle(_ part: String) async throws -> Bool {
             let deadline = ContinuousClock.now + .seconds(5)

@@ -44,11 +44,39 @@ class CodegenError(ValueError):
 
 
 CPP_KEYWORDS = {
-    "unsigned", "signed", "register", "default", "int", "long", "short",
-    "double", "float", "char", "bool", "auto", "case", "class", "const",
-    "delete", "export", "extern", "inline", "new", "not", "or", "and",
-    "private", "public", "template", "this", "typename", "union", "using",
-    "virtual", "volatile", "xor",
+    "unsigned",
+    "signed",
+    "register",
+    "default",
+    "int",
+    "long",
+    "short",
+    "double",
+    "float",
+    "char",
+    "bool",
+    "auto",
+    "case",
+    "class",
+    "const",
+    "delete",
+    "export",
+    "extern",
+    "inline",
+    "new",
+    "not",
+    "or",
+    "and",
+    "private",
+    "public",
+    "template",
+    "this",
+    "typename",
+    "union",
+    "using",
+    "virtual",
+    "volatile",
+    "xor",
 }
 ENUM_VALUES = {
     "SRType": ("SRType_LSL", "SRType_LSR", "SRType_ASR", "SRType_ROR", "SRType_RRX"),
@@ -58,8 +86,12 @@ ENUM_VALUES = {
     "VCGEType": ("VCGEType_signed", "VCGEType_unsigned", "VCGEType_fp"),
     "VCGTtype": ("VCGTtype_signed", "VCGTtype_unsigned", "VCGTtype_fp"),
     "FPRounding": (
-        "FPRounding_TIEEVEN", "FPRounding_POSINF", "FPRounding_NEGINF",
-        "FPRounding_ZERO", "FPRounding_TIEAWAY", "FPRounding_ODD",
+        "FPRounding_TIEEVEN",
+        "FPRounding_POSINF",
+        "FPRounding_NEGINF",
+        "FPRounding_ZERO",
+        "FPRounding_TIEAWAY",
+        "FPRounding_ODD",
     ),
     "Constraint": ("Constraint_UNDEF", "Constraint_NOP"),
 }
@@ -79,7 +111,9 @@ ENUM_OF = {value: name for name, values in ENUM_VALUES.items() for value in valu
 def enum_literal(value: str) -> str:
     """The C++ enumerator for an ASL enumeration constant."""
     name = ENUM_OF[value]
-    return f"{name}::{sanitize(value[len(name) + 1:])}"
+    return f"{name}::{sanitize(value[len(name) + 1 :])}"
+
+
 # The profile's feature set. Each XML feature maps to the aarch32::Feature
 # the caller's profile carries, or to a constant when the profile always or
 # never has it.
@@ -179,8 +213,10 @@ def member_cpp_type(types: set[Ty]) -> str:
             return "std::int64_t"
         if None in widths or any(width > 32 for width in widths):
             return "std::uint64_t"
-        return "std::uint8_t" if max(widths) <= 8 else (
-            "std::uint16_t" if max(widths) <= 16 else "std::uint32_t"
+        return (
+            "std::uint8_t"
+            if max(widths) <= 8
+            else ("std::uint16_t" if max(widths) <= 16 else "std::uint32_t")
         )
     raise CodegenError(f"cannot store kinds {sorted(kinds)}")
 
@@ -386,9 +422,7 @@ class Translator:
             const = None
             if operand.const is not None:
                 const = ~operand.const & ((1 << operand.ty.width) - 1)
-            return Value(
-                f"(~{operand.cpp} & {mask_cpp(operand.ty.width)})", operand.ty, const
-            )
+            return Value(f"(~{operand.cpp} & {mask_cpp(operand.ty.width)})", operand.ty, const)
         self.error(f"unsupported unary {op}")
 
     def binary(self, node, hint) -> Value:
@@ -439,9 +473,14 @@ class Translator:
             if left.const is not None and right.const is not None:
                 a, b = left.const, right.const
                 const = {
-                    "+": a + b, "-": a - b, "*": a * b,
-                    "DIV": a // b if b else None, "DIVRM": a // b if b else None,
-                    "MOD": a % b if b else None, "<<": a << b, ">>": a >> b,
+                    "+": a + b,
+                    "-": a - b,
+                    "*": a * b,
+                    "DIV": a // b if b else None,
+                    "DIVRM": a // b if b else None,
+                    "MOD": a % b if b else None,
+                    "<<": a << b,
+                    ">>": a >> b,
                     "^": 1 << b,
                 }.get(op)
             return Value(text, INT, const)
@@ -481,9 +520,7 @@ class Translator:
                 keep = ((1 << pattern_node[1]) - 1) & ~wild
                 text = f"(({other.cpp} & UINT64_C({keep})) == UINT64_C({value}))"
                 return Value(f"(!{text})" if negate else text, BOOL)
-        if left.ty.kind != right.ty.kind and not (
-            {left.ty.kind, right.ty.kind} <= {"int", "bits"}
-        ):
+        if left.ty.kind != right.ty.kind and not ({left.ty.kind, right.ty.kind} <= {"int", "bits"}):
             self.error(f"comparison of {left.ty.kind} with {right.ty.kind}")
         const = None
         if left.const is not None and right.const is not None:
@@ -498,8 +535,10 @@ class Translator:
         const = None
         if left.const is not None and right.const is not None:
             const = {
-                "<": left.const < right.const, "<=": left.const <= right.const,
-                ">": left.const > right.const, ">=": left.const >= right.const,
+                "<": left.const < right.const,
+                "<=": left.const <= right.const,
+                ">": left.const > right.const,
+                ">=": left.const >= right.const,
             }[op]
             return Value("true" if const else "false", BOOL, const)
         return Value(f"({a} {op} {b})", BOOL)
@@ -548,13 +587,9 @@ class Translator:
             const = None
             if base.const is not None:
                 const = (base.const >> lo.const) & ((1 << width) - 1)
-            return Value(
-                f"(({base.cpp} >> {lo.const}) & {mask_cpp(width)})", bits(width), const
-            )
+            return Value(f"(({base.cpp} >> {lo.const}) & {mask_cpp(width)})", bits(width), const)
         width = f"({hi.cpp} - {lo.cpp} + 1)"
-        return Value(
-            f"(({base.cpp} >> {lo.cpp}) & {mask_cpp(width)})", bits(width)
-        )
+        return Value(f"(({base.cpp} >> {lo.cpp}) & {mask_cpp(width)})", bits(width))
 
     # Calls ---------------------------------------------------------------
 
@@ -605,25 +640,19 @@ class Translator:
             return Value(f"static_cast<int64_t>(std::popcount({value.cpp}))", INT)
         if name == "HighestSetBitNZ":
             value = self.expr(args[0])
-            return Value(
-                f"static_cast<int64_t>(63 - std::countl_zero({value.cpp}))", INT
-            )
+            return Value(f"static_cast<int64_t>(63 - std::countl_zero({value.cpp}))", INT)
         if name == "LowestSetBit":
             value = self.expr(args[0])
             width = value.ty.width
             if width is None:
                 self.error("LowestSetBit of a value without a static width")
-            return Value(
-                f"detail::lowest_set_bit({value.cpp}, {width})", INT
-            )
+            return Value(f"detail::lowest_set_bit({value.cpp}, {width})", INT)
         if name == "InITBlock":
             return Value("ctx.it.active()", BOOL)
         if name == "LastInITBlock":
             return Value("ctx.it.last()", BOOL)
         if name == "CurrentInstrSet":
-            return Value(
-                "(ctx.thumb ? InstrSet::T32 : InstrSet::A32)", enum("InstrSet")
-            )
+            return Value("(ctx.thumb ? InstrSet::T32 : InstrSet::A32)", enum("InstrSet"))
         if name == "IsFeatureImplemented":
             feature = node[2][0][1]
             return self.feature(feature)
@@ -637,9 +666,7 @@ class Translator:
             )
         if name == "DecodeRegShift":
             (arg,) = args
-            return Value(
-                f"detail::decode_reg_shift({self.expr(arg).cpp})", enum("SRType")
-            )
+            return Value(f"detail::decode_reg_shift({self.expr(arg).cpp})", enum("SRType"))
         if name in ("A32ExpandImm", "T32ExpandImm"):
             (arg,) = args
             helper = "a32_expand_imm" if name[0] == "A" else "t32_expand_imm"
@@ -669,9 +696,7 @@ class Translator:
             return Value(f"detail::vfp_expand_imm({imm8.cpp}, {width})", bits(width))
         if name == "FPDecodeRM":
             (arg,) = args
-            return Value(
-                f"detail::fp_decode_rm({self.expr(arg).cpp})", enum("FPRounding")
-            )
+            return Value(f"detail::fp_decode_rm({self.expr(arg).cpp})", enum("FPRounding"))
         self.error(f"unsupported function {name!r}")
 
     def feature(self, feature: str) -> Value:
@@ -763,9 +788,7 @@ class Translator:
             return
         if ty.kind == "bits" and value.ty.kind == "bits":
             pass
-        elif ty.kind != value.ty.kind and not (
-            {ty.kind, value.ty.kind} <= {"int", "bits"}
-        ):
+        elif ty.kind != value.ty.kind and not ({ty.kind, value.ty.kind} <= {"int", "bits"}):
             self.error(f"assigning {value.ty.kind} to {ty.kind}")
         if ty.kind == "bool":
             self.emit(f"{target.cpp} = {cpp};")

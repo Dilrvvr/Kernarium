@@ -25,7 +25,8 @@ struct WhatsNewSheetTests {
         let model = AppModel(
             guest: Guest.fresh(on: Self.host), host: Self.host,
             system: SystemInfo(
-                version: "17", release: "test", kernel: "Linux", architecture: "arm64", appVersion: "1.2 (19)"),
+                version: "17", release: "test", kernel: "Linux", architecture: "arm64", speech: 1,
+                appVersion: "1.2 (19)"),
             capabilities: .device, createRequirementBytes: 1)
         model.whatsNew.launch(
             releases: WhatsNewCatalog.load(), record: WhatsNewRecord(seenBuild: 16), currentBuild: 19,
@@ -62,12 +63,7 @@ struct WhatsNewSheetTests {
 
     private nonisolated final class Heard: @unchecked Sendable { var count = 0 }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The identifiers of the entries drawn under `root` (`whats-new-<id>`).
     private func entryIDs(in root: NSObject) -> [String] {
@@ -88,6 +84,38 @@ struct WhatsNewSheetTests {
             try? await Task.sleep(for: .milliseconds(50))
         }
         return look()
+    }
+
+    /// Info's history page as it is mounted draws an entry for each feature the build has, and none for a
+    /// feature it lacks: the JIT's and the update notice's are left out of a build without them (the
+    /// AltStore configuration), which still draws the entries that a device decides, as written.
+    @Test func theHistoryPageDrawsNoEntryAboutAFeatureTheBuildLacks() async throws {
+        func drawn(lacking: Set<WhatsNewFeature>) async throws -> [String] {
+            let model = updatedModel()
+            let rule = model.whatsNew.showsFeature
+            model.whatsNew.showsFeature = { lacking.contains($0) ? false : rule($0) }
+            let lease = try await HostWindow.take()
+            defer { lease.give() }
+            let controller = UIHostingController(rootView: WhatsNewHistoryPage().environment(model))
+            lease.window.rootViewController = controller
+            controller.view.layoutIfNeeded()
+            let found = await eventually { () -> [String]? in
+                let ids = entryIDs(in: controller.view)
+                return ids.contains("build-19-fixes") ? ids : nil
+            }
+            return try #require(found, "the page is up: is application accessibility on in this Simulator?")
+        }
+        let full = try await drawn(lacking: [])
+        #expect(full.contains("jit") && full.contains("jit-status") && full.contains("update-notice"), "\(full)")
+        let without = try await drawn(lacking: [.jit, .updateNotice])
+        #expect(
+            !without.contains("jit") && !without.contains("jit-status") && !without.contains("update-notice"),
+            "\(without)")
+        #expect(
+            without == full.filter { $0 != "jit" && $0 != "jit-status" && $0 != "update-notice" }, "\(without)")
+        for id in ["send-feedback", "keep-media-playing", "add-to-home-screen", "build-16-fixes"] {
+            #expect(without.contains(id), Comment(rawValue: id))
+        }
     }
 
     /// The sheet as it is mounted, opened before the scene's first reading: it shows the rest of the release,

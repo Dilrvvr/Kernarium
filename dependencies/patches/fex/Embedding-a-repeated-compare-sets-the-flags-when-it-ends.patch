@@ -20,10 +20,10 @@ ends.
  3 files changed, 151 insertions(+), 47 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index dba99bf0aa7d1d3ce78759ed33cbb3553d2a1f3a..cf5bf6d1a295874f3678263dfab08d71291635cb 100644
+index 20a4d843cc37a9a46949afb33b9dd795bd531c9a..a26d966641be6ecdd71778b2537c658696496c3c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3580,6 +3580,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
+@@ -3668,6 +3668,16 @@ IR::OpSize OpDispatchBuilder::GetStringOpSize(X86Tables::DecodedOp Op) const {
    return !Is64BitMode || (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE) ? OpSize::i32Bit : OpSize::i64Bit;
  }
  
@@ -40,7 +40,7 @@ index dba99bf0aa7d1d3ce78759ed33cbb3553d2a1f3a..cf5bf6d1a295874f3678263dfab08d71
  void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
    if (!Is64BitMode && (Op->Flags & FEXCore::X86Tables::DecodeFlags::FLAG_ADDRESS_SIZE)) {
      LogMan::Msg::EFmt("CMPSOp: Address size override (0x67) not supported in 32-bit mode (OP: 0x{:04X}).", Op->OP);
-@@ -3619,73 +3629,89 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
+@@ -3707,73 +3717,89 @@ void OpDispatchBuilder::CMPSOp(OpcodeArgs) {
        StoreGPRRegister(X86State::REG_RSI, Dest_RSI, AddrSize);
      }
    } else if (CTX->Embedded) {
@@ -177,7 +177,7 @@ index dba99bf0aa7d1d3ce78759ed33cbb3553d2a1f3a..cf5bf6d1a295874f3678263dfab08d71
    } else {
      // Calculate flags early.
      CalculateDeferredFlags();
-@@ -3909,6 +3935,76 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
+@@ -3997,6 +4023,76 @@ void OpDispatchBuilder::SCASOp(OpcodeArgs) {
      } else {
        StoreGPRRegister(X86State::REG_RDI, TailDest_RDI, AddrSize);
      }
@@ -255,10 +255,10 @@ index dba99bf0aa7d1d3ce78759ed33cbb3553d2a1f3a..cf5bf6d1a295874f3678263dfab08d71
      // Calculate flags early. because end of block
      CalculateDeferredFlags();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index f671e645f184563f890ed7d28b89619e79e23abd..9f9fcd0a08feb17fac368a9783461ec7770835dd 100644
+index e0aeb91eb1e1a40ea988c41bfad2a59dd2613c8a..21aed0e900a67333bd5045280bb8573c64df5691 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1551,6 +1551,11 @@ private:
+@@ -1586,6 +1586,11 @@ private:
    void EmbedderCheckMXCSR(Ref MXCSR, Ref Selected = nullptr);
    // Embedded: faults as a read of the byte at Addr, as CLFLUSH, CLFLUSHOPT and CLWB do.
    void EmbedderCacheLineProbe(Ref Addr);
@@ -271,10 +271,10 @@ index f671e645f184563f890ed7d28b89619e79e23abd..9f9fcd0a08feb17fac368a9783461ec7
    bool EmbedderX87Checks() const;
    // With x87 checks, EmbedderX87Commit(Mask).
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 30f2d7a9e92247f75d766ff20d5108dcb9ac2029..c12f83da21c56932bbf3c2d688f1ac30ca0fa287 100644
+index 75c5ce3edc66345a982ec1ee330cf4e76f59613b..b5c2d8394f32ae914e66cd544b078082f83ca5e0 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -737,6 +737,9 @@ struct CpuStateFrame {
+@@ -777,6 +777,9 @@ struct CpuStateFrame {
      // replace (EmbedderSaveFPFlags).
      uint32_t FPSRBefore {};
      uint32_t FPSRPart {};

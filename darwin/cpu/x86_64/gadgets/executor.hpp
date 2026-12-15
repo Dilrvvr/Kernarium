@@ -16,6 +16,8 @@ class CodePageRegistry;
 
 namespace uml::cpu::x86_64::gadgets {
 
+struct NativeExecutionContext;
+
 struct ProgramSelection final {
 	BuildStatus status{BuildStatus::illegal_instruction};
 	const Program *program{};
@@ -118,8 +120,11 @@ public:
 	 * space, or null before the first prepare. */
 	[[nodiscard]] CodePageRegistry *code_page_registry() const noexcept;
 	/* Bracket every native run so a translating executor can wait for the
-	 * stores this one has already translated. */
-	void enter_engine() noexcept;
+	 * stores this one has already translated. The run's context and CPU
+	 * state are what the guest sampler reads while the run lasts
+	 * (guest_sampler.hpp); they live as long as the bracket. */
+	void enter_engine(const NativeExecutionContext *context = nullptr,
+		const CpuState *cpu = nullptr) noexcept;
 	void leave_engine() noexcept;
 	/* Bracket every run of translated code and the handling of its exit,
 	 * which may follow a link into a body that only the address space

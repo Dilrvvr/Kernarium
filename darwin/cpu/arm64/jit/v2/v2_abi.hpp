@@ -2,6 +2,7 @@
 #pragma once
 
 #include "cpu/arm64/cpu_state.hpp"
+#include "cpu/arm64/jit/jit_sme_transition.hpp"
 #include "cpu/arm64/jit/v2/v2_layout.h"
 #include "cpu/arm64/layout/assembly_offsets.h"
 #include "cpu/execution_types.hpp"
@@ -18,12 +19,21 @@ namespace uml::cpu::arm64::jit::v2 {
 
 using Event = ::uml::cpu::EngineEvent;
 
+/* Set the streaming flag only with a nonzero host mode. The exit uses the
+ * recorded mode to decide whether it must leave host streaming mode. */
+[[nodiscard]] constexpr std::uint64_t streaming_entry_flags(
+	std::uint8_t svcr, bool sme2) noexcept
+{
+	const auto mode = jit_sme_host_mode(svcr, sme2);
+	return mode == 0U ? 0U : UML_V2_FLAG_STREAMING |
+		(std::uint64_t{mode} << UML_V2_STREAMING_MODE_SHIFT);
+}
+
 /* Which helper of the semantic path the cold exit of a memory access runs
- * when the unit cannot go on inline: the cold action the legacy decoder
- * assigns to the opcode. `fatal` is no helper: the site a stub that no
- * record names is given. */
+ * when the unit cannot go on inline. `fatal` is the default for a stub
+ * without a site record. */
 enum class Helper : std::uint8_t {
-	/* The legacy backend's cold action for the word: an ordinary access
+	/* The cold action for the word: an ordinary access
 	 * (a misaligned SP base is the alignment fault), a pair, a structure,
 	 * an ordered load or store (LDAR, STLR), the semantic memory helper of
 	 * the forms that raise their own alignment fault (LDAPR, LDAPUR,
@@ -38,6 +48,17 @@ enum class Helper : std::uint8_t {
 	/* DC ZVA: nothing to run, the memory fault the translation recorded
 	 * is the instruction's. */
 	fault,
+	/* IC IVAU: the word is the unit's last, and the helper publishes the
+	 * code change of the address its register names. */
+	code_synchronize,
+	/* FEAT_MOPS: one stage the helper runs (a prologue or an epilogue), and
+	 * a prologue with the main stage and epilogue after it as one. */
+	mops,
+	mops_sequence,
+	mops_resumable,
+	sm0_spill,
+	sme_svcr,
+	sme_memory,
 	fatal,
 };
 
@@ -86,7 +107,8 @@ static_assert(offsetof(CpuState, vectors) == UML_GADGET_CPU_V0);
 static_assert(UML_GADGET_CPU_V0 + 31 * 16 <= 1008);
 static_assert(UML_V2_BRIDGE_Q + 32 * 16 == UML_V2_BRIDGE_BYTES);
 static_assert(UML_V2_BRIDGE_BYTES % 16 == 0);
-static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_Q);
+static_assert(UML_V2_BRIDGE_FPCR + 16 == UML_V2_BRIDGE_ACTIVE);
+static_assert(UML_V2_BRIDGE_ACTIVE + 16 == UML_V2_BRIDGE_Q);
 static_assert(UML_V2_BRIDGE_X30 + 16 == UML_V2_BRIDGE_FPCR);
 static_assert(UML_V2_BRIDGE_X30 == 18 * 8);
 static_assert(UML_V2_FRAME_BYTES % 16 == 0);
@@ -197,8 +219,7 @@ enum class ExitKind : std::uint8_t {
 	end,
 	/* SVC: the instruction after it. */
 	system_call,
-	/* BRK, and a word that is not an instruction: the word itself, counted
-	 * as the legacy backend counts them. */
+	/* BRK retires at its PC. An illegal instruction does not retire. */
 	breakpoint,
 	illegal,
 	/* A data or alignment fault: the faulting word, not retired. */
@@ -242,7 +263,8 @@ struct ExitRow final {
 	case ExitKind::breakpoint:
 		return {Event::breakpoint, Resume::instruction, true};
 	case ExitKind::illegal:
-		return {Event::illegal_instruction, Resume::instruction, true};
+		/* Report the illegal instruction at its PC with zero retirement. */
+		return {Event::illegal_instruction, Resume::instruction, false};
 	case ExitKind::fault:
 		return {Event::memory_fault, Resume::instruction, false};
 	case ExitKind::semantic:
@@ -297,14 +319,32 @@ struct ExitRow final {
 /* An entry of the table of indirect targets that an indirect branch probes:
  * its key is the guest target with the dispatch's tag (a nonzero value in the
  * bits above 47, which no guest address has), and the unit's host entry. The
- * probe indexes the table by the target's bits 13:2 and takes 16 bytes an
- * entry. */
+ * entries are 16 bytes each. */
 struct alignas(16) IndirectEntry final {
 	std::uint64_t key{};
 	std::uint64_t entry{};
 };
 inline constexpr std::size_t indirect_entry_count = 4096;
 static_assert(sizeof(IndirectEntry) == 16);
+
+/* The index of a target: its bits 13:2 xor-ed with its bits 25:14, so that
+ * targets a multiple of 16 KiB apart (the span of bits 13:2 alone) do not
+ * share an entry unless the bits above 13 cancel. The probe a unit holds and
+ * the trainer both take it from here. A probe's index only picks the entry:
+ * the comparison of the whole key decides a hit, so two targets that share an
+ * entry cost a miss, never a wrong jump. */
+inline constexpr unsigned indirect_index_shift = 2;
+inline constexpr unsigned indirect_index_bits = 12;
+inline constexpr unsigned indirect_fold_shift = 12;
+static_assert(indirect_entry_count == (std::size_t{1} << indirect_index_bits));
+
+[[nodiscard]] constexpr std::size_t indirect_index_of(
+	std::uint64_t target) noexcept
+{
+	return static_cast<std::size_t>(
+		((target ^ (target >> indirect_fold_shift)) >> indirect_index_shift) &
+		(indirect_entry_count - 1U));
+}
 
 /* A table that names no target, which a context that has no links probes. */
 [[nodiscard]] const IndirectEntry *empty_indirect_table() noexcept;
@@ -314,6 +354,7 @@ static_assert(sizeof(IndirectEntry) == 16);
  * link exit of a site whose patch word is in x27 (the executor links the
  * site when the PC's unit exists), and the exit of an indirect branch that
  * missed the table of targets. */
+[[nodiscard]] std::uint32_t thunk_mops_offset() noexcept;
 [[nodiscard]] std::uint32_t thunk_link_offset() noexcept;
 [[nodiscard]] std::uint32_t thunk_indirect_offset() noexcept;
 

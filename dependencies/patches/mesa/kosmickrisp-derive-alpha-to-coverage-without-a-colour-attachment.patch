@@ -1,36 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 8 Sep 2026 02:18:00 +0900
+Date: Thu, 3 Dec 2026 21:17:39 +0900
 Subject: [PATCH] kosmickrisp: derive alpha to coverage without a colour
  attachment
 
-Metal derives alpha to coverage from the alpha of colour attachment 0, so a
-pipeline whose fragment shader Location 0 output reaches no attachment leaves
-it nothing to read: a subpass with no colour attachment at all, or one whose
-first attachment is VK_ATTACHMENT_UNUSED, where the Location 0 store is
-dropped because Metal must not expose an output for an absent attachment.
-Metal then rasterizes those draws fully covered, and Vulkan's rule that the
-coverage follows the Location 0 alpha, gating the colour writes of the other
-attachments and the depth and stencil writes of the subpass, is lost.
+Metal derives alpha to coverage from the alpha of colour attachment 0,
+so a pipeline whose fragment shader Location 0 output reaches no
+attachment leaves it nothing to read: a subpass with no colour
+attachment at all, or one whose first attachment is
+VK_ATTACHMENT_UNUSED, where the Location 0 store is dropped because
+Metal must not expose an output for an absent attachment. Metal then
+rasterizes those draws fully covered, and Vulkan's rule that the
+coverage follows the Location 0 alpha, gating the colour writes of the
+other attachments and the depth and stencil writes of the subpass, is
+lost.
 
-Compute the coverage in the fragment shader for exactly those pipelines and
-turn Metal's own alpha to coverage off for them. The dither mask keeps the
-number of set bits proportional to the alpha and produces one mask per alpha,
-and its low 2, 4, 8 and 16 bits are each a valid mask, so a single value
-serves every sample count. It is folded into the shader's sample mask output,
-which Metal intersects with the rasterized coverage before the depth and
-stencil tests. The lowering runs before the undeclared outputs are dropped, so
-it still sees the alpha, and after sample shading lowering, so the coverage it
-masks is already the sample being shaded.
+Compute the coverage in the fragment shader for exactly those pipelines
+and turn Metal's own alpha to coverage off for them. The dither mask
+keeps the number of set bits proportional to the alpha and produces one
+mask per alpha, and its low 2, 4, 8 and 16 bits are each a valid mask,
+so a single value serves every sample count. It is folded into the
+shader's sample mask output, which Metal intersects with the rasterized
+coverage before the depth and stencil tests. The lowering runs before
+the undeclared outputs are dropped, so it still sees the alpha, and
+after sample shading lowering, so the coverage it masks is already the
+sample being shaded.
 
-Add a KosmicKrisp test that renders both shapes: a draw whose first colour
-attachment is unused, read back from the attachment that is used, and a draw
-with no colour attachment, read back through a second draw whose depth test
-only passes where the first left the cleared depth.
+Add a KosmicKrisp test that renders both shapes: a draw whose first
+colour attachment is unused, read back from the attachment that is used,
+and a draw with no colour attachment, read back through a second draw
+whose depth test only passes where the first left the cleared depth.
+
+Reuse kk_lower_fs and msl_nir_lower_multisample_alpha, which lower alpha
+coverage before fragment outputs are remapped. Retain regressions for
+missing color attachments.
 ---
- .../compiler/msl_nir_lower_common.c           |  88 +++
- src/kosmickrisp/compiler/nir_to_msl.h         |   1 +
- src/kosmickrisp/vulkan/kk_shader.c            |  52 +-
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../tests/alpha_to_coverage_shaders/a2c.vert  |  10 +
  .../alpha_to_coverage_shaders/a2c.vert.h      |  57 ++
@@ -40,7 +44,7 @@ only passes where the first left the cleared depth.
  .../alpha_to_coverage_shaders/a2c_red.frag.h  |  19 +
  .../alpha_to_coverage_shaders/generate.sh     |   7 +
  .../test_alpha_to_coverage_no_attachment.cpp  | 542 ++++++++++++++++++
- 12 files changed, 832 insertions(+), 9 deletions(-)
+ 9 files changed, 700 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/a2c.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/a2c.vert.h
  create mode 100644 src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/a2c_alpha.frag
@@ -50,209 +54,14 @@ only passes where the first left the cleared depth.
  create mode 100755 src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/test_alpha_to_coverage_no_attachment.cpp
 
-diff --git a/src/kosmickrisp/compiler/msl_nir_lower_common.c b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-index 2c837a01f80e43657c37bbd3fb2535bc8d9a674a..d3b0aaff248a874ebd48f71c5981b1b5d15bfa50 100644
---- a/src/kosmickrisp/compiler/msl_nir_lower_common.c
-+++ b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-@@ -189,6 +189,94 @@ msl_lower_static_sample_mask(nir_shader *nir, uint32_t sample_mask)
-    return true;
- }
- 
-+/* Coverage from an alpha value, with a number of set bits proportional to the
-+ * alpha and one mask per alpha.  The low 2, 4, 8 or 16 bits are each a valid
-+ * mask on their own, so the same value serves every sample count Metal
-+ * rasterizes with.
-+ */
-+static nir_def *
-+build_alpha_coverage_mask(nir_builder *b, nir_def *alpha)
-+{
-+   nir_def *m = nir_f2i32(b, nir_fmul_imm(b, nir_fsat(b, alpha), 16.0));
-+
-+   nir_def *part_a = nir_iand_imm(
-+      b, nir_ushr(b, nir_imm_int(b, 0xfea80), nir_iand_imm(b, m, ~3)), 0xf);
-+   nir_def *part_b = nir_iand_imm(b, m, 2);
-+   nir_def *part_c = nir_iand_imm(b, m, 1);
-+
-+   return nir_ior(b, nir_imul_imm(b, part_a, 0x1111),
-+                  nir_ior(b, nir_imul_imm(b, part_b, 0x0808),
-+                          nir_imul_imm(b, part_c, 0x0100)));
-+}
-+
-+bool
-+msl_lower_alpha_to_coverage(nir_shader *nir)
-+{
-+   assert(nir->info.stage == MESA_SHADER_FRAGMENT);
-+
-+   /* Fragment outputs have been sunk into the final block, so both stores are
-+    * unique and both operands dominate the end of the shader. */
-+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
-+   nir_intrinsic_instr *color_store = NULL;
-+   nir_intrinsic_instr *mask_store = NULL;
-+
-+   nir_foreach_block(block, impl) {
-+      nir_foreach_instr(instr, block) {
-+         if (instr->type != nir_instr_type_intrinsic)
-+            continue;
-+
-+         nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
-+         if (intrin->intrinsic != nir_intrinsic_store_output)
-+            continue;
-+
-+         const nir_io_semantics io = nir_intrinsic_io_semantics(intrin);
-+         if (io.location == FRAG_RESULT_SAMPLE_MASK) {
-+            mask_store = intrin;
-+         } else if (io.location == FRAG_RESULT_DATA0 ||
-+                    io.location == FRAG_RESULT_COLOR) {
-+            const unsigned written = nir_intrinsic_write_mask(intrin)
-+                                     << nir_intrinsic_component(intrin);
-+            if (written & BITFIELD_BIT(3))
-+               color_store = intrin;
-+         }
-+      }
-+   }
-+
-+   /* Without an alpha there is nothing to derive coverage from; Vulkan leaves
-+    * the fragment fully covered. */
-+   if (color_store == NULL)
-+      return false;
-+
-+   nir_builder b = nir_builder_at(nir_after_impl(impl));
-+
-+   const unsigned component = nir_intrinsic_component(color_store);
-+   assert(component <= 3u);
-+   nir_def *alpha = nir_channel(&b, color_store->src[0].ssa, 3u - component);
-+   nir_def *coverage = build_alpha_coverage_mask(&b, alpha);
-+
-+   nir_def *sample_mask;
-+   if (mask_store != NULL) {
-+      sample_mask = mask_store->src[0].ssa;
-+      nir_instr_remove(&mask_store->instr);
-+   } else {
-+      sample_mask = nir_load_sample_mask_in(&b);
-+      BITSET_SET(nir->info.system_values_read, SYSTEM_VALUE_SAMPLE_MASK_IN);
-+   }
-+
-+   struct nir_io_semantics io_semantics = {
-+      .location = FRAG_RESULT_SAMPLE_MASK,
-+      .num_slots = 1u,
-+   };
-+   nir_store_output(&b, nir_iand(&b, sample_mask, coverage), nir_imm_int(&b, 0u),
-+                    .base = 0u, .range = 1u, .write_mask = 0x1, .component = 0u,
-+                    .src_type = nir_type_uint32, .io_semantics = io_semantics);
-+   nir->info.outputs_written |= BITFIELD64_BIT(FRAG_RESULT_SAMPLE_MASK);
-+
-+   nir_progress(true, impl, nir_metadata_control_flow);
-+
-+   return true;
-+}
-+
- bool
- msl_ensure_depth_write(nir_shader *nir)
- {
-diff --git a/src/kosmickrisp/compiler/nir_to_msl.h b/src/kosmickrisp/compiler/nir_to_msl.h
-index 803ee64b6e6203315855cf4085832738b18553af..a983cade8d4598b19e33fcfd514040df93b4ceb6 100644
---- a/src/kosmickrisp/compiler/nir_to_msl.h
-+++ b/src/kosmickrisp/compiler/nir_to_msl.h
-@@ -70,6 +70,7 @@ bool msl_nir_fs_remove_depth_write(nir_builder *b, nir_intrinsic_instr *intrin,
- bool msl_lower_textures(nir_shader *s);
- 
- bool msl_lower_static_sample_mask(nir_shader *nir, uint32_t sample_mask);
-+bool msl_lower_alpha_to_coverage(nir_shader *nir);
- bool msl_ensure_depth_write(nir_shader *nir);
- bool msl_ensure_vertex_position_output(nir_shader *nir);
- bool msl_ensure_vertex_point_size_output(nir_shader *nir);
-diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index ff1f36fb770cde1d4508dceec05b49e05ce94b04..f04574b19f162d29a290723989b6feb4207e0f99 100644
---- a/src/kosmickrisp/vulkan/kk_shader.c
-+++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -546,6 +546,30 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
-    return (state->cal) ? state->cal->color_map[i] : i;
- }
- 
-+/* Metal derives alpha to coverage from the alpha of colour attachment 0, so it
-+ * has nothing to read when the fragment shader's Location 0 output reaches no
-+ * attachment: a subpass with no colour attachment at all, or one whose first
-+ * attachment is VK_ATTACHMENT_UNUSED.  Vulkan still requires the coverage to
-+ * follow that output's alpha, which then gates the depth and stencil writes,
-+ * so those pipelines compute the coverage in the shader instead.
-+ */
-+static bool
-+kk_alpha_to_coverage_is_emulated(const struct vk_graphics_pipeline_state *state)
-+{
-+   if (state == NULL || state->ms == NULL || state->rp == NULL ||
-+       !state->ms->alpha_to_coverage_enable)
-+      return false;
-+
-+   for (uint32_t i = 0; i < state->rp->color_attachment_count; ++i) {
-+      if (state->rp->color_attachment_formats[i] == VK_FORMAT_UNDEFINED)
-+         continue;
-+      if (kk_get_logical_color_att_index(state, i) == 0)
-+         return false;
-+   }
-+
-+   return true;
-+}
-+
- static bool
- kk_nir_remove_undeclared_fs_output(nir_builder *b,
-                                    nir_intrinsic_instr *intrin, void *data)
-@@ -724,14 +748,6 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
-             const struct vk_graphics_pipeline_state *state, bool writes_depth,
-             bool pipeline_statistics)
- {
--   /* Metal pipelines must not expose fragment outputs for attachments that
--    * were not declared by the Vulkan pipeline.  In particular, an extra
--    * attachment supplied by VkRenderingInfo must still get its render-pass
--    * load/store operations without becoming a shader output. */
--   NIR_PASS(_, nir, nir_shader_intrinsics_pass,
--            kk_nir_remove_undeclared_fs_output, nir_metadata_control_flow,
--            (void *)state);
--
-    nir->info.fs.uses_sample_shading |=
-       state->ms && state->ms->sample_shading_enable;
- 
-@@ -742,6 +758,20 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
-    if (nir->info.fs.uses_sample_shading)
-       NIR_PASS(_, nir, msl_nir_lower_sample_shading);
- 
-+   /* Emulated alpha to coverage consumes the Location 0 alpha, so it runs
-+    * before the output that carries it is dropped below.  Sample shading has
-+    * already narrowed the incoming coverage to the sample being shaded. */
-+   if (kk_alpha_to_coverage_is_emulated(state))
-+      NIR_PASS(_, nir, msl_lower_alpha_to_coverage);
-+
-+   /* Metal pipelines must not expose fragment outputs for attachments that
-+    * were not declared by the Vulkan pipeline.  In particular, an extra
-+    * attachment supplied by VkRenderingInfo must still get its render-pass
-+    * load/store operations without becoming a shader output. */
-+   NIR_PASS(_, nir, nir_shader_intrinsics_pass,
-+            kk_nir_remove_undeclared_fs_output, nir_metadata_control_flow,
-+            (void *)state);
-+
-    if (state->cb)
-       kk_lower_fs_blend(nir, state);
- 
-@@ -3610,7 +3640,11 @@ gather_graphics_pipeline_create_info(
-    if (info->vs.has_ms) {
-       const struct vk_multisample_state *ms = state->ms;
-       info->vs.sample_count = ms->rasterization_samples;
--      info->vs.has_alpha_to_coverage_enabled = ms->alpha_to_coverage_enable;
-+      /* Metal's own alpha to coverage would read an attachment that carries
-+       * neither the shader's Location 0 output nor a defined alpha, so the
-+       * emulated pipelines keep it off and mask the coverage in the shader. */
-+      info->vs.has_alpha_to_coverage_enabled =
-+         ms->alpha_to_coverage_enable && !kk_alpha_to_coverage_is_emulated(state);
-       info->vs.has_alpha_to_one_enabled = ms->alpha_to_one_enable;
-    }
- 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 23b1927bb64ddc56aae82f9dbad234296e23c477..487077991e5da860c0450e1085f107089eb75f30 100644
+index 718d40f7d304370a28ef2fba9f288c5a9008a0bd..ce75b2cce64ff36127986bef209323bdb3beb341 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -368,6 +368,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -220,6 +220,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_alpha_to_coverage_no_attachment',
 +      executable(
@@ -268,7 +77,7 @@ index 23b1927bb64ddc56aae82f9dbad234296e23c477..487077991e5da860c0450e1085f10708
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_point_clip_volume',
+       'kosmickrisp_integer_point_target',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/a2c.vert b/src/kosmickrisp/vulkan/tests/alpha_to_coverage_shaders/a2c.vert
 new file mode 100644

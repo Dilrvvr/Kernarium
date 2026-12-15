@@ -1,21 +1,29 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 23:10:24 +0900
+Date: Thu, 3 Dec 2026 21:17:29 +0900
 Subject: [PATCH] kosmickrisp: implement single-texel buffer alignment
 
-Metal needs a texture buffer to start at its own alignment, so a view that
-starts anywhere else is described as a texture that starts up to one
-alignment earlier, texel_offset texels in front of the view, and every
-buffer-image and texel-fetch coordinate is moved forward by that offset.
+Metal needs a texture buffer to start at its own alignment, so a view
+that starts anywhere else is described as a texture that starts up to
+one alignment earlier, texel_offset texels in front of the view, and
+every buffer-image and texel-fetch coordinate is moved forward by that
+offset.
 
-Metal then bounds-checks against that wider texture rather than the view,
-so a coordinate in [-texel_offset, -1] would read and write the texels in
-front of the view. Each coordinate is therefore checked against the view's
-element count first, unsigned so a negative one fails as well, and one
-outside the view becomes ~0, which lies outside any texture: the read
-returns zero and the write is dropped, as robustBufferAccess2 requires. A
-test reads, fetches and writes one texel in front of, one past and one
-inside a view that starts one texel into its buffer.
+Metal then bounds-checks against that wider texture rather than the
+view, so a coordinate in [-texel_offset, -1] would read and write the
+texels in front of the view. Each coordinate is therefore checked
+against the view's element count first, unsigned so a negative one fails
+as well, and one outside the view becomes ~0, which lies outside any
+texture: the read returns zero and the write is dropped, as
+robustBufferAccess2 requires. A test reads, fetches and writes one texel
+in front of, one past and one inside a view that starts one texel into
+its buffer.
+
+Align the offset relative to upstream's backing Metal buffer and
+construct the texture from its Metal handle.
+
+Align the offset relative to upstream's backing Metal buffer and
+construct the texture from its Metal handle.
 ---
  src/kosmickrisp/bridge/mtl_device.h           |   2 +
  src/kosmickrisp/bridge/mtl_device.m           |  10 +
@@ -40,10 +48,10 @@ inside a view that starts one texel into its buffer.
  create mode 100755 src/kosmickrisp/vulkan/tests/texel_buffer_bounds_shaders/generate.sh
 
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
-index 2aae76594af33a5a4e169304a81de26c70dcda58..ec90ac4c60e8aee938c607ef80844a31a38e0253 100644
+index 26365c14d7fad9e820e8e705c446ce9d56e2e0cc..84205fb1f5c475056ba6496f29c15df90e06c59c 100644
 --- a/src/kosmickrisp/bridge/mtl_device.h
 +++ b/src/kosmickrisp/bridge/mtl_device.h
-@@ -51,6 +51,8 @@ void mtl_heap_buffer_size_and_align_with_length(mtl_device *device,
+@@ -52,6 +52,8 @@ void mtl_heap_buffer_size_and_align_with_length(mtl_device *device,
                                                  uint64_t *align_B);
  uint64_t mtl_minimum_linear_texture_alignment_for_pixel_format(
     mtl_device *device, enum mtl_pixel_format format);
@@ -53,10 +61,10 @@ index 2aae76594af33a5a4e169304a81de26c70dcda58..ec90ac4c60e8aee938c607ef80844a31
     mtl_device *device, struct kk_image_layout *layout, uint64_t *size_B,
     uint64_t *align_B);
 diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
-index 4f7bc3e91f6d9a079228fa930a8e653fb45f6388..7ccf20bbd91e086443efbabfe385ee6f39deda30 100644
+index 753cda3615ec3e2bfd084455d7dfdd949e8c056f..0ba07cee1216fc655a410837008278d1a49b4bc8 100644
 --- a/src/kosmickrisp/bridge/mtl_device.m
 +++ b/src/kosmickrisp/bridge/mtl_device.m
-@@ -264,6 +264,16 @@
+@@ -273,6 +273,16 @@
     }
  }
  
@@ -74,10 +82,10 @@ index 4f7bc3e91f6d9a079228fa930a8e653fb45f6388..7ccf20bbd91e086443efbabfe385ee6f
  mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
                                                  struct kk_image_layout *layout,
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_device.c b/src/kosmickrisp/bridge/stubs/mtl_device.c
-index ba9614dc5cae7c4a30bdddd8e8d796eb8c8cc2fd..73f3f17481e87b813b98fbc7efe28b19684e7543 100644
+index 68faa46ff500021059784a748ce7aec81be5fa7d..e8b12bd3500d4c234f62b46eab26096fdad1d337 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_device.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_device.c
-@@ -116,6 +116,13 @@ mtl_minimum_linear_texture_alignment_for_pixel_format(
+@@ -122,6 +122,13 @@ mtl_minimum_linear_texture_alignment_for_pixel_format(
     return 0u;
  }
  
@@ -92,7 +100,7 @@ index ba9614dc5cae7c4a30bdddd8e8d796eb8c8cc2fd..73f3f17481e87b813b98fbc7efe28b19
  mtl_heap_texture_size_and_align_with_descriptor(mtl_device *device,
                                                  struct kk_image_layout *layout,
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index 7363e8ff87c51d48dd1ac1356c518d46adbae764..2a1694487bb8386b87234ddd68c4c406d051c0a6 100644
+index b700da631dbd0af98d566ad28845f4f08af420d1..09fabe519f4528c325ba3a820228bea2623daf95 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -16,6 +16,7 @@
@@ -118,7 +126,7 @@ index 7363e8ff87c51d48dd1ac1356c518d46adbae764..2a1694487bb8386b87234ddd68c4c406
 +   struct kk_buffer *buffer =
 +      container_of(view->vk.buffer, struct kk_buffer, vk);
 +   const uint64_t absolute_offset_B =
-+      kk_buffer_absolute_offset(buffer, view->vk.offset);
++      kk_buffer_mtl_offset(buffer, view->vk.offset);
 +   const uint64_t aligned_offset_B = absolute_offset_B & ~(mtl_alignment_B - 1);
 +   const uint64_t tail_offset_B = absolute_offset_B - aligned_offset_B;
 +   assert(tail_offset_B % element_size_B == 0);
@@ -144,14 +152,14 @@ index 7363e8ff87c51d48dd1ac1356c518d46adbae764..2a1694487bb8386b87234ddd68c4c406
 -   struct kk_buffer *buffer =
 -      container_of(view->vk.buffer, struct kk_buffer, vk);
     view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
--      buffer->mtl_handle, &layout,
--      kk_buffer_absolute_offset(buffer, view->vk.offset));
-+      buffer->mtl_handle, &layout, aligned_offset_B);
+-      buffer->metal.handle, &layout,
+-      kk_buffer_mtl_offset(buffer, view->vk.offset));
++      buffer->metal.handle, &layout, aligned_offset_B);
     if (!view->mtl_texel_buffer_handle) {
        vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
        return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
-index 8525e50b760be09074e5e70d56dad3edabd7d5c1..b1ce0e0da847267910e24d6082a2e0060ee151a6 100644
+index 8a995ea5f86e03372d18edfe3fd45d438832a9f6..3b30b189c459239b7c1666a8e9b465973f2bb8b7 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.h
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.h
 @@ -23,6 +23,7 @@ struct kk_buffer_view {
@@ -163,10 +171,10 @@ index 8525e50b760be09074e5e70d56dad3edabd7d5c1..b1ce0e0da847267910e24d6082a2e006
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_buffer_view, vk.base, VkBufferView,
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-index 62dd80260bfeef318a8ccd18d9832760d293cfb8..ae9d752ca1a911affc567f1b077b7b38719ac6b6 100644
+index 0282d87a984df52c3aef1b295a876fba1f0fc8b7..f460141d480361275427a2b85f19e315baf3d409 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-@@ -225,7 +225,7 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+@@ -230,7 +230,7 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
                         const VkBufferView bufferView, uint32_t binding,
                         uint32_t elem)
  {
@@ -175,7 +183,7 @@ index 62dd80260bfeef318a8ccd18d9832760d293cfb8..ae9d752ca1a911affc567f1b077b7b38
     if (bufferView != VK_NULL_HANDLE) {
        VK_FROM_HANDLE(kk_buffer_view, view, bufferView);
  
-@@ -233,6 +233,8 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
+@@ -238,6 +238,8 @@ write_buffer_view_desc(struct kk_descriptor_set *set,
        assert(view->texel_buffer_gpu_id);
  
        desc.image_gpu_resource_id = view->texel_buffer_gpu_id;
@@ -185,7 +193,7 @@ index 62dd80260bfeef318a8ccd18d9832760d293cfb8..ae9d752ca1a911affc567f1b077b7b38
     write_desc(set, binding, elem, &desc, sizeof(desc));
  }
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
-index 6e6db1a949cfd4ceb75eff44e3a98b2ed6fb1dd1..828830d07b8254d3a83de820b240b5c8d0cc662f 100644
+index 74f9d5edfa4ef9526b98db7276783541b20d30af..552b2d2314bb0bbf953b88d4c487527d3625e8dc 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set_layout.c
 @@ -44,6 +44,9 @@ kk_descriptor_stride_align_for_type(
@@ -199,10 +207,10 @@ index 6e6db1a949cfd4ceb75eff44e3a98b2ed6fb1dd1..828830d07b8254d3a83de820b240b5c8
        *stride = *alignment = sizeof(struct kk_storage_image_descriptor);
        break;
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_types.h b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-index 0dee65bc71a37905d5fb2baadf89380533066fe4..c0f74932a0392030c5e16a324068b7ebd7f31edf 100644
+index 34edc1575ed1f0e45b2eddb904c99d5d08ac5c80..9a4b87de084fb295ba1d4858a09f4d545252df3b 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_types.h
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-@@ -74,6 +74,15 @@ struct kk_storage_image_descriptor {
+@@ -75,6 +75,15 @@ struct kk_storage_image_descriptor {
  static_assert(sizeof(struct kk_storage_image_descriptor) == 8,
                "kk_storage_image_descriptor has no holes");
  
@@ -219,10 +227,10 @@ index 0dee65bc71a37905d5fb2baadf89380533066fe4..c0f74932a0392030c5e16a324068b7eb
  struct kk_buffer_address {
     uint64_t base_addr;
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
-index 50a1b08765392618508d048b2422de552a587176..9f9b33b8a44f687cde77f661b912af28dfbec4f8 100644
+index a3c8279f4bf4fb075416302682f3ce4340cd865a..02067881056142d33f58c787ba31e945002047ec 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
-@@ -384,6 +384,29 @@ load_resource_deref_desc(nir_builder *b, unsigned num_components,
+@@ -360,6 +360,29 @@ load_resource_deref_desc(nir_builder *b, unsigned num_components,
                            offset_B, ctx);
  }
  
@@ -252,7 +260,7 @@ index 50a1b08765392618508d048b2422de552a587176..9f9b33b8a44f687cde77f661b912af28
  static bool
  lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
                     const struct lower_descriptors_ctx *ctx)
-@@ -391,9 +414,40 @@ lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
+@@ -367,9 +390,40 @@ lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intr,
     b->cursor = nir_before_instr(&intr->instr);
     nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
  
@@ -295,7 +303,7 @@ index 50a1b08765392618508d048b2422de552a587176..9f9b33b8a44f687cde77f661b912af28
  
     nir_def *resource_addr = load_resource_addr(b, 1, 64, deref, offs, ctx);
  
-@@ -485,6 +539,30 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -487,6 +541,30 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
     const uint64_t plane_offset_B =
        plane * sizeof(struct kk_sampled_image_descriptor);
  
@@ -327,10 +335,10 @@ index 50a1b08765392618508d048b2422de552a587176..9f9b33b8a44f687cde77f661b912af28
      * the sampler descriptor. There's no spot in the hardware descriptor,
      * plus this saves on precious sampler heap spots.
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 89de07801dbc3b00614c023a1005ff2e8883ff71..0c11b757d1e2436617c73cd802f53a0da5b873bc 100644
+index 7f7f70769e4745a8579dd6d6bf998b3f1d12a858..3565b443d748e6963065c88b92b7b28bb0417abe 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -515,7 +515,8 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -571,7 +571,8 @@ kk_get_device_properties(
        .maxImageDimension3D = kk_image_max_dimension(pdev, VK_IMAGE_TYPE_3D),
        .maxImageDimensionCube = kk_image_max_dimension(pdev, VK_IMAGE_TYPE_2D),
        .maxImageArrayLayers = 2048,
@@ -340,7 +348,7 @@ index 89de07801dbc3b00614c023a1005ff2e8883ff71..0c11b757d1e2436617c73cd802f53a0d
        .maxUniformBufferRange = 65536,
        .maxStorageBufferRange = UINT32_MAX,
        .maxPushConstantsSize = KK_MAX_PUSH_SIZE,
-@@ -720,9 +721,9 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -778,9 +779,9 @@ kk_get_device_properties(
        .integerDotProduct4x8BitPackedSignedAccelerated = false,
        .integerDotProduct4x8BitPackedMixedSignednessAccelerated = false,
        .storageTexelBufferOffsetAlignmentBytes = KK_MIN_TEXEL_BUFFER_ALIGNMENT,
@@ -366,10 +374,10 @@ index b58bd219e208f92948ad0f4864a992681f4a5503..a31eadde4320459375e9f1e68bb5d39e
  #define KK_MAX_VIEWPORTS                 16
  #define KK_MAX_DESCRIPTOR_SIZE           64
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index aab37eeb4cf713018e942c533477c0eb81029eec..763133196c0b4a77042a2820253e60c485680f98 100644
+index 82fb1ab7d0f6cab5e625cb487c4f6fa466577699..c6b591fbd1cc25a30b5b85074da717d2877412b2 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -244,5 +244,18 @@ if with_tests
+@@ -245,5 +245,18 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 60,
      )

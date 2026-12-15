@@ -8,6 +8,7 @@ patterns it matches in the guest's logs are checked against fixed text.
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import json
@@ -51,8 +52,10 @@ class ReleaseTests(unittest.TestCase):
 
 class PatternTests(unittest.TestCase):
     def test_a_denial_of_the_property_is_seen_and_another_is_not(self) -> None:
-        denied = ('avc:  denied  { set } for property=ro.sys.safemode pid=1 uid=0 '
-                  'scontext=u:r:init:s0 tcontext=u:object_r:system_prop:s0')
+        denied = (
+            "avc:  denied  { set } for property=ro.sys.safemode pid=1 uid=0 "
+            "scontext=u:r:init:s0 tcontext=u:object_r:system_prop:s0"
+        )
         self.assertTrue(runner.SAFE_DENIAL.search(denied))
         self.assertFalse(runner.SAFE_DENIAL.search(denied.replace("ro.sys.safemode", "ro.other")))
         self.assertFalse(runner.SAFE_DENIAL.search("avc: granted { set } for ro.sys.safemode"))

@@ -32,6 +32,101 @@ void equal(const DrawResult &a, const DrawResult &b)
             "dynamic raster class changed pre-clipping transform feedback");
 }
 
+DrawConfig polygon_depth_config(unsigned stage, unsigned raster, VkFormat format,
+                                std::array<float, 2> range, bool clamp)
+{
+    DrawConfig config;
+    config.vertex_shader = stage == 4 ? std::span<const uint32_t>(polygon_capture_6)
+                                       : std::span<const uint32_t>(polygon_vertex_6);
+    config.fragment_shader = polygon_early_facing;
+    config.topology = stage == 2 || stage == 3 ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
+                                               : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    if (stage == 1 || stage == 3)
+        config.geometry_shader = polygon_geometry_6;
+    if (stage == 2 || stage == 3) {
+        config.tess_control_shader = polygon_control_6;
+        config.tess_eval_shader = polygon_evaluation_6;
+    }
+    config.transform_feedback_words = stage == 4 ? 16 : 0;
+    config.polygon_mode = raster == 0 ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_LINE;
+    const VkLineRasterizationModeKHR modes[] = {
+        VK_LINE_RASTERIZATION_MODE_DEFAULT_KHR, VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR,
+        VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR, VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_KHR};
+    config.line_mode = modes[raster];
+    config.provoking_vertex = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    config.depth = true;
+    config.depth_format = format;
+    config.depth_clamp = clamp;
+    config.min_depth = range[0];
+    config.max_depth = range[1];
+    return config;
+}
+
+// Bias moves the depth of the points and lines a source polygon expands into
+// past the viewport range, after the polygon was clipped. The expansion is not
+// clipped a second time against the original depth planes, so every fragment
+// the unbiased draw covered stays covered.
+void depth_bias_beyond_range_probe(DrawContext &context)
+{
+    unsigned cases = 0;
+    for (unsigned stage = 0; stage < 5; ++stage) {
+        for (unsigned raster = 0; raster < 4; ++raster) {
+            for (const auto &range : {std::array{0.0f, 1.0f}, std::array{0.2f, 0.8f}}) {
+                DrawConfig config =
+                    polygon_depth_config(stage, raster, VK_FORMAT_D32_SFLOAT, range, false);
+                const auto reference = context.draw(config);
+                for (const float constant : {0x1p25f, -0x1p25f}) {
+                    config.depth_bias = true;
+                    config.depth_bias_constant = constant;
+                    config.depth_bias_slope = 0;
+                    config.depth_bias_clamp = 0;
+                    equal(reference, context.draw(config));
+                    ++cases;
+                }
+            }
+        }
+    }
+    std::printf("Raster depth bias beyond the range: %u cases passed\n", cases);
+}
+
+// A strip with a restart index feeds the expansion of a source polygon into
+// points or lines. The restart belongs to the source primitive assembly and has
+// to be honoured before the expansion: two strips of the same triangle draw
+// what one triangle draws, and a restart that leaves no strip with three
+// vertices draws nothing. The shader folds a vertex index modulo three, so the
+// restart index itself reads as vertex zero and, unhonoured, completes the
+// triangle the second case must not draw.
+void polygon_restart_probe(DrawContext &context)
+{
+    const std::array<uint32_t, 3> single{0, 1, 2};
+    const std::array<uint32_t, 7> restarted{0, 1, 2, 0xffffffffu, 0, 1, 2};
+    unsigned cases = 0;
+    for (unsigned raster = 0; raster < 4; ++raster) {
+        DrawConfig config =
+            polygon_depth_config(0, raster, VK_FORMAT_D32_SFLOAT, {0.0f, 1.0f}, false);
+        config.indices = single;
+        config.vertex_count = single.size();
+        const auto reference = context.draw(config);
+        config.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        config.primitive_restart = true;
+        config.indices = restarted;
+        config.vertex_count = restarted.size();
+        equal(reference, context.draw(config));
+        ++cases;
+
+        const std::array<uint32_t, 2> pair{0, 1};
+        const std::array<uint32_t, 4> split{0, 1, 0xffffffffu, 2};
+        config.indices = pair;
+        config.vertex_count = pair.size();
+        const auto empty = context.draw(config);
+        config.indices = split;
+        config.vertex_count = split.size();
+        equal(empty, context.draw(config));
+        ++cases;
+    }
+    std::printf("Raster polygon restart: %u cases passed\n", cases);
+}
+
 void depth_bias_probe(DrawContext &context)
 {
     unsigned cases = 0;
@@ -42,30 +137,7 @@ void depth_bias_probe(DrawContext &context)
         for (unsigned raster = 0; raster < 4; ++raster) {
             for (const auto &range : ranges) {
                 for (bool clamp : {false, true}) {
-                    DrawConfig config;
-                    config.vertex_shader = stage == 4 ? std::span<const uint32_t>(polygon_capture_6)
-                                                       : std::span<const uint32_t>(polygon_vertex_6);
-                    config.fragment_shader = polygon_early_facing;
-                    config.topology = stage == 2 || stage == 3 ? VK_PRIMITIVE_TOPOLOGY_PATCH_LIST
-                                                               : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-                    if (stage == 1 || stage == 3)
-                        config.geometry_shader = polygon_geometry_6;
-                    if (stage == 2 || stage == 3) {
-                        config.tess_control_shader = polygon_control_6;
-                        config.tess_eval_shader = polygon_evaluation_6;
-                    }
-                    config.transform_feedback_words = stage == 4 ? 16 : 0;
-                    config.polygon_mode = raster == 0 ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_LINE;
-                    const VkLineRasterizationModeKHR modes[] = {
-                        VK_LINE_RASTERIZATION_MODE_DEFAULT_KHR, VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR,
-                        VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR, VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_KHR};
-                    config.line_mode = modes[raster];
-                    config.provoking_vertex = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
-                    config.depth = true;
-                    config.depth_format = format;
-                    config.depth_clamp = clamp;
-                    config.min_depth = range[0];
-                    config.max_depth = range[1];
+                    DrawConfig config = polygon_depth_config(stage, raster, format, range, clamp);
                     const auto reference = context.draw(config);
                     const float slope = std::abs(range[1] - range[0]) / 128.0f;
                     const float maximum = std::max(range[0] + (range[1] - range[0]) * 0.25f,
@@ -122,6 +194,12 @@ int main(int argc, char **argv)
         require_venus_when_asked(context);
         if (argc == 1 || std::string_view(argv[1]) == "depth") {
             depth_bias_probe(context);
+            depth_bias_beyond_range_probe(context);
+            if (argc == 2)
+                return 0;
+        }
+        if (argc == 1 || std::string_view(argv[1]) == "restart") {
+            polygon_restart_probe(context);
             if (argc == 2)
                 return 0;
         }

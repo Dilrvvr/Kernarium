@@ -18,6 +18,7 @@ namespace engine_tests = uml::emulator::tests;
 
 extern "C" {
 void uml_arm64_gadget_nop();
+void uml_arm64_gadget_xpac_instruction();
 void uml_arm64_gadget_yield();
 void uml_arm64_gadget_dgh();
 void uml_arm64_gadget_csdb();
@@ -41,6 +42,8 @@ using uml::emulator::tests::address;
 		return address(uml_arm64_gadget_yield);
 	case 6:
 		return address(uml_arm64_gadget_dgh);
+	case 7:
+		return address(uml_arm64_gadget_xpac_instruction);
 	case 20:
 		return address(uml_arm64_gadget_csdb);
 	case 22:
@@ -71,6 +74,7 @@ void primary_translation_and_dead_gadget_audit()
 	const std::set<std::uintptr_t> expected{
 		address(uml_arm64_gadget_nop),
 		address(uml_arm64_gadget_yield),
+		address(uml_arm64_gadget_xpac_instruction),
 		address(uml_arm64_gadget_dgh),
 		address(uml_arm64_gadget_csdb),
 		address(uml_arm64_gadget_clrbhb),
@@ -79,6 +83,8 @@ void primary_translation_and_dead_gadget_audit()
 		"HINT gadget bank contains an unselected or missing entry");
 
 	for (const auto entry : expected) {
+		if (entry == address(uml_arm64_gadget_xpac_instruction))
+			continue;
 		const auto shape = a64::body_shape(entry, {.window = 32U});
 		arm64_hint_test::require(shape.reached_dispatch,
 			"HINT gadget did not terminate in the inspection window");

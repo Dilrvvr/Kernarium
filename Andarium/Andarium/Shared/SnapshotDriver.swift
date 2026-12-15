@@ -110,7 +110,12 @@ extension AppModel {
     /// its used space, and what a start would now be (an older snapshot
     /// updates at the next start). No start begins meanwhile (`start`).
     func restoreSnapshot(_ id: SnapshotID) async -> SnapshotResult<Void> {
-        guard let snapshotDriver, let guest else { return .refused(.noData) }
+        guard let snapshotDriver, guest != nil else { return .refused(.noData) }
+        // The answer of a port forwarding request out of the last run is
+        // saved before the guest is taken: the restore keeps the choices it
+        // is handed, and a later answer would not reach them.
+        await settlePortForwardingRequest()
+        guard let guest else { return .refused(.noData) }
         // The choices on disk are the ones the restore settles; a change
         // made a moment ago is not lost.
         persistNow()

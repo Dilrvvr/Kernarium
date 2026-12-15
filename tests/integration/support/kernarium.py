@@ -12,6 +12,7 @@ which takes ``APPLICATION`` for Kernarium's bundle and console.
 """
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -31,8 +32,7 @@ import ios_device
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 BUNDLE_ID = "com.imxieyi.Kernarium"
 DEFAULT_INITRAMFS_TOOL = (
-    REPOSITORY / ".build" / "presets" / "macos-integration" / "bin"
-    / "uml-initramfs"
+    REPOSITORY / ".build" / "presets" / "macos-integration" / "bin" / "uml-initramfs"
 )
 # The runtime refuses a larger payload: the kernel copies the whole initrd
 # into boot memory before it unpacks it.
@@ -50,9 +50,7 @@ LINUX_RUNTIME_FRAMEWORKS = ("KRuntime_6_18_4K",)
 WORKLOAD_GUEST_PATH = "/usr/local/libexec/uml-workload"
 # What the device plumbing needs to know about Kernarium: a launch clears the
 # inherited KERNARIUM_ settings, and a run ends at the runtime-result line.
-APPLICATION = ios_device.Application(
-    BUNDLE_ID, ("KERNARIUM_",), RUNTIME_RESULT, "Kernarium"
-)
+APPLICATION = ios_device.Application(BUNDLE_ID, ("KERNARIUM_",), RUNTIME_RESULT, "Kernarium")
 
 
 class KernariumError(RuntimeError):
@@ -67,9 +65,7 @@ def root_type(image_name: str) -> str:
     raise KernariumError(f"not an .erofs or .ext4 image name: {image_name}")
 
 
-def boot_parameters(
-    image_type: str, *, upper: str = "ext4", entry: str = "/sbin/init"
-) -> str:
+def boot_parameters(image_type: str, *, upper: str = "ext4", entry: str = "/sbin/init") -> str:
     """A ``/boot.env`` for the runtime's disks.
 
     The runtime's own boots the image read-only on ubd0 beneath a fresh ext4
@@ -95,9 +91,7 @@ class Payload:
     def __init__(self) -> None:
         self._files: dict[str, guest.GuestFile] = {}
 
-    def add(
-        self, guest_path: str, contents: bytes | str, mode: int = 0o644
-    ) -> None:
+    def add(self, guest_path: str, contents: bytes | str, mode: int = 0o644) -> None:
         guest.validate_payload_path(guest_path)
         data = contents.encode() if isinstance(contents, str) else contents
         archive_path = f"/payload{guest_path}"
@@ -130,9 +124,7 @@ class Payload:
         with tempfile.TemporaryDirectory(prefix="kernarium-payload-") as name:
             directory = pathlib.Path(name)
             arguments = [str(tool), f"--output={output}"]
-            for index, (archive_path, file) in enumerate(
-                sorted(self._files.items())
-            ):
+            for index, (archive_path, file) in enumerate(sorted(self._files.items())):
                 host = directory / f"{index:04d}"
                 host.write_bytes(file.contents)
                 host.chmod(file.mode)
@@ -142,9 +134,7 @@ class Payload:
         with output.open("rb") as handle:
             magic = handle.read(len(NEWC_MAGIC))
         if magic != NEWC_MAGIC or size % 4 or size > PAYLOAD_LIMIT:
-            raise KernariumError(
-                f"{output} is not a padded newc segment of at most 64 MiB"
-            )
+            raise KernariumError(f"{output} is not a padded newc segment of at most 64 MiB")
         return output
 
 
@@ -174,17 +164,12 @@ def workload_payload(
     """
     payload = Payload()
     payload.set_boot_parameters(
-        boot_parameters(
-            image_type, upper=upper, entry=guest.SESSION_GUEST_PATH
-        )
+        boot_parameters(image_type, upper=upper, entry=guest.SESSION_GUEST_PATH)
     )
-    payload.add(
-        guest.SESSION_GUEST_PATH, guest.SESSION_SCRIPT.read_bytes(), 0o755
-    )
+    payload.add(guest.SESSION_GUEST_PATH, guest.SESSION_SCRIPT.read_bytes(), 0o755)
     payload.add(
         guest.SESSION_PARAMETERS_GUEST_PATH,
-        f"UML_SESSION_ENTRY={WORKLOAD_GUEST_PATH}\n"
-        "UML_SESSION_RUNTIME_MOUNTS=1\n",
+        f"UML_SESSION_ENTRY={WORKLOAD_GUEST_PATH}\nUML_SESSION_RUNTIME_MOUNTS=1\n",
     )
     payload.add(WORKLOAD_GUEST_PATH, workload, 0o755)
     for guest_path, file in sorted((files or {}).items()):
@@ -238,8 +223,7 @@ def report_payload_removal(transcript: str, name: str) -> None:
     """
     if PAYLOAD_REMOVED_LINE + name not in transcript:
         print(
-            f"warning: the runtime did not remove Documents/{name}; see "
-            "the console for why",
+            f"warning: the runtime did not remove Documents/{name}; see the console for why",
             file=sys.stderr,
             flush=True,
         )

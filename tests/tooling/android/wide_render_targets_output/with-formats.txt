@@ -1,0 +1,59 @@
+PASS config-first-rgb888: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-target: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-target: config 25 (8/8/8/0), visual 2
+PASS config-first-hwui: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-recordable: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-target: config 6 (8/8/8/8), visual 1
+PASS config-wide-rgba1010102: config 73 (10/10/10/2 fixed), visual 43
+PASS config-wide-rgba16f: config 97 (16/16/16/16 float), visual 22
+PASS config-attributes-eight-bit: 72 configs of visual 1 or 2 or 4, recordable and framebuffer target 1
+PASS config-attributes-rgba1010102: 24 configs of visual 43, recordable and framebuffer target 0
+PASS config-attributes-rgba16f: 24 configs of visual 22, recordable and framebuffer target 0
+SHOWING egl-rgba1010102-compose 720x1280 patches 200 100
+PASS egl-rgba1010102-clear: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-draw: config 73 (10/10/10/2 fixed), pbuffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0, hardware buffer R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-sample: config 73 (10/10/10/2 fixed), sampled R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS egl-rgba1010102-compose: config 73 (10/10/10/2 fixed), window format 43, 4 frames of 720x1280 presented
+SHOWING egl-rgba16f-compose 720x1280 patches 200 100
+PASS egl-rgba16f-clear: config 97 (16/16/16/16 float), pbuffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1, hardware buffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-draw: config 97 (16/16/16/16 float), pbuffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1, hardware buffer R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-sample: config 97 (16/16/16/16 float), sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS egl-rgba16f-compose: config 97 (16/16/16/16 float), window format 22, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba1010102-compose 720x1280 patches 200 100
+PASS vulkan-rgba1010102-clear: format 64, image R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-draw: format 64, image R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-sample: format 64, sampled R 0,0,256,512,1023,1023 A 0,1,2,3,3,0
+PASS vulkan-rgba1010102-compose: format 64, 4 frames of 720x1280 presented
+SHOWING vulkan-rgba16f-compose 720x1280 patches 200 100
+PASS vulkan-rgba16f-clear: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-draw: format 97, image R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-sample: format 97, sampled R -0.5,0.25,1.5,4 A 1,0.5,0.25,1
+PASS vulkan-rgba16f-compose: format 97, 4 frames of 720x1280 presented
+READING egl-rgba1010102-read
+UNLOCKPROBE 1985
+PASS egl-rgba1010102-read: config 73 (10/10/10/2 fixed), window format 43, 16 frames of 720x400 presented, 14 frames drained in 14 listener calls (at most 2 queued at once), 14 with an acquire fence, the one read still pending, image format 43 720x400, 28 descriptors open before the plane call and 28 after, hardware buffer format 43 720x400 stride 720 pixels, AImage_getPlaneData refused the plane (-10004) after the lock, no pixels read, 5 sync files open before the window and 0 after it closed
+READING egl-rgba16f-read
+UNLOCKPROBE 1985
+PASS egl-rgba16f-read: config 97 (16/16/16/16 float), window format 22, 16 frames of 720x400 presented, 15 frames drained in 15 listener calls (at most 2 queued at once), 15 with an acquire fence, the one read still pending, image format 22 720x400, 28 descriptors open before the plane call and 28 after, hardware buffer format 22 720x400 stride 720 pixels, NDK plane row stride 5760, pixel stride 8, length 2304000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 0 sync files open before the window and 0 after it closed
+READING vulkan-rgba1010102-read
+UNLOCKPROBE 1985
+PASS vulkan-rgba1010102-read: format 64, 16 frames of 720x400 presented, 16 frames drained in 16 listener calls (at most 1 queued at once), 16 with an acquire fence, the one read still pending, image format 43 720x400, 54 descriptors open before the plane call and 54 after, hardware buffer format 43 720x400 stride 720 pixels, AImage_getPlaneData refused the plane (-10004) after the lock, no pixels read, 0 sync files open before the window and 0 after it closed
+READING vulkan-rgba16f-read
+UNLOCKPROBE 1985
+PASS vulkan-rgba16f-read: format 97, 16 frames of 720x400 presented, 16 frames drained in 16 listener calls (at most 1 queued at once), 16 with an acquire fence, the one read still pending, image format 22 720x400, 54 descriptors open before the plane call and 54 after, hardware buffer format 22 720x400 stride 720 pixels, NDK plane row stride 5760, pixel stride 8, length 2304000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 0 sync files open before the window and 0 after it closed
+# The egl-rgba16f-padded-read lines are not captured: they are the egl-rgba16f-read ones with the sizes of
+# the padded window, to be replaced by the next image's.
+READING egl-rgba16f-padded-read
+UNLOCKPROBE 1985
+PASS egl-rgba16f-padded-read: config 97 (16/16/16/16 float), window format 22, 16 frames of 721x401 presented, 15 frames drained in 15 listener calls (at most 2 queued at once), 15 with an acquire fence, the one read still pending, image format 22 721x401, 28 descriptors open before the plane call and 28 after, hardware buffer format 22 721x401 stride 724 pixels, NDK plane row stride 5792, pixel stride 8, length 2322592, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), last pixel (0,255,0), 0 sync files open before the window and 0 after it closed
+READING egl-rgba8888-read
+UNLOCKPROBE 1985
+PASS egl-rgba8888-read: config 1 (8/8/8/8 fixed), window format 1, 16 frames of 720x400 presented, 14 frames drained in 14 listener calls (at most 2 queued at once), 14 with an acquire fence, the one read still pending, image format 1 720x400, 28 descriptors open before the plane call and 28 after, hardware buffer format 1 720x400 stride 720 pixels, NDK plane row stride 2880, pixel stride 4, length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 0 sync files open before the window and 0 after it closed
+READING yuv420-read
+UNLOCKPROBE 1985
+PASS yuv420-read: image format 842094169 720x400, planes 3, plane 0 pixel stride 1 row stride 736 length 294384, plane 1 pixel stride 1 row stride 368 length 73592, plane 2 pixel stride 1 row stride 368 length 73592, every sample as written
+PASS: 37 rows, 0 failed
+kernarium-exit=0

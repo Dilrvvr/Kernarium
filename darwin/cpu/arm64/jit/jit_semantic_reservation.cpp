@@ -19,7 +19,6 @@ namespace uml::cpu::arm64::jit::semantic {
 
 ExclusiveMemoryMutex exclusive_memory_mutex;
 
-constexpr std::uintptr_t reservation_granule = 16;
 constexpr std::size_t reservation_slot_count = 1U << 15;
 
 struct ReservationSlot final {

@@ -62,16 +62,28 @@ def ioc(direction, number, size):
 
 class PlanePix(C.Structure):
     _pack_ = 1
-    _fields_ = [("sizeimage", C.c_uint32), ("bytesperline", C.c_uint32), ("reserved", C.c_uint16 * 6)]
+    _fields_ = [
+        ("sizeimage", C.c_uint32),
+        ("bytesperline", C.c_uint32),
+        ("reserved", C.c_uint16 * 6),
+    ]
 
 
 class PixMp(C.Structure):
     _pack_ = 1
     _fields_ = [
-        ("width", C.c_uint32), ("height", C.c_uint32), ("pixelformat", C.c_uint32),
-        ("field", C.c_uint32), ("colorspace", C.c_uint32), ("plane_fmt", PlanePix * 8),
-        ("num_planes", C.c_uint8), ("flags", C.c_uint8), ("ycbcr_enc", C.c_uint8),
-        ("quantization", C.c_uint8), ("xfer_func", C.c_uint8), ("reserved", C.c_uint8 * 7),
+        ("width", C.c_uint32),
+        ("height", C.c_uint32),
+        ("pixelformat", C.c_uint32),
+        ("field", C.c_uint32),
+        ("colorspace", C.c_uint32),
+        ("plane_fmt", PlanePix * 8),
+        ("num_planes", C.c_uint8),
+        ("flags", C.c_uint8),
+        ("ycbcr_enc", C.c_uint8),
+        ("quantization", C.c_uint8),
+        ("xfer_func", C.c_uint8),
+        ("reserved", C.c_uint8 * 7),
     ]
 
 
@@ -85,16 +97,24 @@ class Format(C.Structure):
 
 class Capability(C.Structure):
     _fields_ = [
-        ("driver", C.c_char * 16), ("card", C.c_char * 32), ("bus_info", C.c_char * 32),
-        ("version", C.c_uint32), ("capabilities", C.c_uint32), ("device_caps", C.c_uint32),
+        ("driver", C.c_char * 16),
+        ("card", C.c_char * 32),
+        ("bus_info", C.c_char * 32),
+        ("version", C.c_uint32),
+        ("capabilities", C.c_uint32),
+        ("device_caps", C.c_uint32),
         ("reserved", C.c_uint32 * 3),
     ]
 
 
 class RequestBuffers(C.Structure):
     _fields_ = [
-        ("count", C.c_uint32), ("type", C.c_uint32), ("memory", C.c_uint32),
-        ("capabilities", C.c_uint32), ("flags", C.c_uint8), ("reserved", C.c_uint8 * 3),
+        ("count", C.c_uint32),
+        ("type", C.c_uint32),
+        ("memory", C.c_uint32),
+        ("capabilities", C.c_uint32),
+        ("flags", C.c_uint8),
+        ("reserved", C.c_uint8 * 3),
     ]
 
 
@@ -104,8 +124,13 @@ class Timeval(C.Structure):
 
 class Timecode(C.Structure):
     _fields_ = [
-        ("type", C.c_uint32), ("flags", C.c_uint32), ("frames", C.c_uint8), ("seconds", C.c_uint8),
-        ("minutes", C.c_uint8), ("hours", C.c_uint8), ("userbits", C.c_uint8 * 4),
+        ("type", C.c_uint32),
+        ("flags", C.c_uint32),
+        ("frames", C.c_uint8),
+        ("seconds", C.c_uint8),
+        ("minutes", C.c_uint8),
+        ("hours", C.c_uint8),
+        ("userbits", C.c_uint8 * 4),
     ]
 
 
@@ -115,20 +140,37 @@ class PlaneM(C.Union):
 
 class Plane(C.Structure):
     _fields_ = [
-        ("bytesused", C.c_uint32), ("length", C.c_uint32), ("m", PlaneM),
-        ("data_offset", C.c_uint32), ("reserved", C.c_uint32 * 11),
+        ("bytesused", C.c_uint32),
+        ("length", C.c_uint32),
+        ("m", PlaneM),
+        ("data_offset", C.c_uint32),
+        ("reserved", C.c_uint32 * 11),
     ]
 
 
 class BufM(C.Union):
-    _fields_ = [("offset", C.c_uint32), ("userptr", C.c_ulong), ("planes", C.c_void_p), ("fd", C.c_int32)]
+    _fields_ = [
+        ("offset", C.c_uint32),
+        ("userptr", C.c_ulong),
+        ("planes", C.c_void_p),
+        ("fd", C.c_int32),
+    ]
 
 
 class Buffer(C.Structure):
     _fields_ = [
-        ("index", C.c_uint32), ("type", C.c_uint32), ("bytesused", C.c_uint32), ("flags", C.c_uint32),
-        ("field", C.c_uint32), ("timestamp", Timeval), ("timecode", Timecode), ("sequence", C.c_uint32),
-        ("memory", C.c_uint32), ("m", BufM), ("length", C.c_uint32), ("reserved2", C.c_uint32),
+        ("index", C.c_uint32),
+        ("type", C.c_uint32),
+        ("bytesused", C.c_uint32),
+        ("flags", C.c_uint32),
+        ("field", C.c_uint32),
+        ("timestamp", Timeval),
+        ("timecode", Timecode),
+        ("sequence", C.c_uint32),
+        ("memory", C.c_uint32),
+        ("m", BufM),
+        ("length", C.c_uint32),
+        ("reserved2", C.c_uint32),
         ("request_fd", C.c_int32),
     ]
 
@@ -143,17 +185,35 @@ class Timespec(C.Structure):
 
 class Event(C.Structure):
     _fields_ = [
-        ("type", C.c_uint32), ("u", EventU), ("pending", C.c_uint32), ("sequence", C.c_uint32),
-        ("timestamp", Timespec), ("id", C.c_uint32), ("reserved", C.c_uint32 * 8),
+        ("type", C.c_uint32),
+        ("u", EventU),
+        ("pending", C.c_uint32),
+        ("sequence", C.c_uint32),
+        ("timestamp", Timespec),
+        ("id", C.c_uint32),
+        ("reserved", C.c_uint32 * 8),
     ]
 
 
 class Subscription(C.Structure):
-    _fields_ = [("type", C.c_uint32), ("id", C.c_uint32), ("flags", C.c_uint32), ("reserved", C.c_uint32 * 5)]
+    _fields_ = [
+        ("type", C.c_uint32),
+        ("id", C.c_uint32),
+        ("flags", C.c_uint32),
+        ("reserved", C.c_uint32 * 5),
+    ]
 
 
-for structure, size in ((PixMp, 192), (Format, 208), (Capability, 104), (RequestBuffers, 20),
-                        (Plane, 64), (Buffer, 88), (Event, 136), (Subscription, 32)):
+for structure, size in (
+    (PixMp, 192),
+    (Format, 208),
+    (Capability, 104),
+    (RequestBuffers, 20),
+    (Plane, 64),
+    (Buffer, 88),
+    (Event, 136),
+    (Subscription, 32),
+):
     assert C.sizeof(structure) == size, (structure.__name__, C.sizeof(structure))
 
 QUERYCAP = ioc(2, 0, 104)
@@ -228,11 +288,18 @@ class Queue:
             buffer = Buffer(index=index, type=queue, memory=MMAP, length=8)
             buffer.m.planes = C.addressof(planes)
             call(fd, QUERYBUF, buffer, "QUERYBUF")
-            self.maps.append([
-                mmap.mmap(fd, planes[i].length, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE,
-                          offset=planes[i].m.mem_offset)
-                for i in range(buffer.length)
-            ])
+            self.maps.append(
+                [
+                    mmap.mmap(
+                        fd,
+                        planes[i].length,
+                        mmap.MAP_SHARED,
+                        mmap.PROT_READ | mmap.PROT_WRITE,
+                        offset=planes[i].m.mem_offset,
+                    )
+                    for i in range(buffer.length)
+                ]
+            )
         say(f"queue {queue}: {len(self.maps)} buffers")
 
     def put(self, index, used=None, stamp=0):
@@ -378,8 +445,10 @@ def decode(packet_path, coded, flag, midstream=False):
         inputs.free = list(range(1, len(inputs.maps)))
         inputs.stamp = 8
         inputs.maps[0][0][: len(packet)] = packet
-        for name, request in (("STREAMON output", stream(fd, STREAMON, OUTPUT)),
-                              ("QBUF coded", inputs.put(0, [len(packet)], 7))):
+        for name, request in (
+            ("STREAMON output", stream(fd, STREAMON, OUTPUT)),
+            ("QBUF coded", inputs.put(0, [len(packet)], 7)),
+        ):
             if request:
                 raise Failure(f"{name}: {os.strerror(-request)}")
         deadline = time.monotonic() + WAIT
@@ -509,8 +578,12 @@ def main():
     kind = sys.argv[2]
     try:
         if kind in ("decode", "decode-stream"):
-            decode(sys.argv[3], fourcc(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else None,
-                   kind == "decode-stream")
+            decode(
+                sys.argv[3],
+                fourcc(sys.argv[4]),
+                sys.argv[5] if len(sys.argv) > 5 else None,
+                kind == "decode-stream",
+            )
         elif kind in ("encode", "encode-stream"):
             encode(sys.argv[3] if len(sys.argv) > 3 else None, kind == "encode-stream")
         else:

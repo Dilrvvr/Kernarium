@@ -76,6 +76,8 @@ CONFIG_VIRTIO_DMA_SHARED_BUFFER=y
 # Android implements no SysV IPC: its CTS and Bionic tests expect ENOSYS from
 # the msg, sem and shm calls and no /proc/sysvipc.
 # CONFIG_SYSVIPC is not set
+# NT synchronization belongs to the Linux product.
+# CONFIG_NTSYNC is not set
 # system_server moves apps between the cpu, cpuset and blkio groups of its
 # scheduling classes without running as root. Without this every move fails
 # with EACCES and apps never leave the groups their zygote child gave them.
@@ -261,26 +263,16 @@ CONFIG_HVC_DRIVER=y
 # orders. The desktop product keeps the two-format plane its compositors
 # choose from.
 CONFIG_DRM_VIRTIO_GPU_STANDARD_FORMATS=y
+# The Android product describes each committed frame's colour to the Darwin
+# host (Colorspace and HDR_OUTPUT_METADATA), which can then offer wide-colour
+# and HDR displays. The desktop product keeps the sRGB-only display.
+CONFIG_DRM_VIRTIO_GPU_UML_COLOR=y
 # Android and its recovery enter pointer mode for an input device that also
 # reports mouse buttons, so the Darwin display is presented as a pure direct
 # touchscreen. The desktop product keeps the tablet's buttons and wheel.
 CONFIG_UML_VNC_INPUT_TOUCHSCREEN=y
-# Android's Bluetooth stack and the CTS input tests create HID devices through
-# /dev/uhid, and hidraw gives apps and the HAL the raw reports. Both are in the
-# Android base configuration.
-CONFIG_HIDRAW=y
-CONFIG_UHID=y
-CONFIG_NEW_LEDS=y
-CONFIG_LEDS_CLASS=y
-CONFIG_LEDS_CLASS_MULTICOLOR=y
-CONFIG_HID_PLAYSTATION=y
+# PlayStation force feedback goes through the host game-controller relay.
 CONFIG_PLAYSTATION_FF=y
-# A game controller of the host reaches the guest as a uhid device, which the
-# kernel's own driver binds: hid-playstation for a DualSense or DualShock 4
-# above, hid-microsoft for an Xbox controller. The latter adds the force
-# feedback an Xbox controller's rumble needs and changes no input mapping.
-# Only this product has UHID and a relay to feed it.
-CONFIG_HID_MICROSOFT=y
 
 # --- Incremental install ----------------------------------------------------
 CONFIG_INCREMENTAL_FS=y

@@ -3,6 +3,7 @@
 """Run verified LTP cases in isolated Darwin UML guests."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -39,15 +40,9 @@ SUMMARY_VALUE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 RESULT_TAG = re.compile(r"^.*?:\d+: (TPASS|TFAIL|TBROK|TCONF|TWARN):", re.MULTILINE)
-LEGACY_RESULT_TAG = re.compile(
-    r"^\S+\s+\d+\s+(TPASS|TFAIL|TBROK|TCONF|TWARN)\s*:", re.MULTILINE
-)
-LEGACY_CHILD_RESULT_TAG = re.compile(
-    r"\bChild process returned (TPASS|TFAIL|TBROK|TCONF|TWARN)\b"
-)
-KERNEL_FATAL = re.compile(
-    r"^(BUG:|Oops:|Kernel panic|Unable to handle kernel)", re.MULTILINE
-)
+LEGACY_RESULT_TAG = re.compile(r"^\S+\s+\d+\s+(TPASS|TFAIL|TBROK|TCONF|TWARN)\s*:", re.MULTILINE)
+LEGACY_CHILD_RESULT_TAG = re.compile(r"\bChild process returned (TPASS|TFAIL|TBROK|TCONF|TWARN)\b")
+KERNEL_FATAL = re.compile(r"^(BUG:|Oops:|Kernel panic|Unable to handle kernel)", re.MULTILINE)
 VALID_EXPECTATIONS = {
     "exit-zero",
     "pass",
@@ -92,9 +87,7 @@ LTP_TIMEOUT_MUL = 4
 # gets its guest's factor on its bound and on LTP's own timers alike: the
 # measured ratio and at least a quarter more, rounded up.
 JIT_CASE_BOUND_FACTORS = {"arm64": 5, "x86_64": 4}
-MODULES_BUILTIN_ENTRY = re.compile(
-    r"^kernel/(?:[A-Za-z0-9._+-]+/)*[A-Za-z0-9._+-]+\.ko$"
-)
+MODULES_BUILTIN_ENTRY = re.compile(r"^kernel/(?:[A-Za-z0-9._+-]+/)*[A-Za-z0-9._+-]+\.ko$")
 KERNEL_RELEASE_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 # Keep every ordinary guest single-vCPU.  Workloads which intentionally
 # exercise more than one CPU are manifest-tagged host-pressure, retain the full
@@ -118,9 +111,7 @@ def validate_modules_builtin(data: bytes) -> tuple[str, ...]:
         or any(part in (".", "..") for part in entry.split("/"))
         for entry in entries
     ):
-        raise ValueError(
-            "modules.builtin entries must be canonical kernel/.../*.ko paths"
-        )
+        raise ValueError("modules.builtin entries must be canonical kernel/.../*.ko paths")
     if len(entries) != len(set(entries)):
         raise ValueError("modules.builtin contains duplicate entries")
     return entries
@@ -137,21 +128,14 @@ def load_modules_builtin(path: pathlib.Path) -> tuple[bytes, str]:
     try:
         release_text = release_path.read_text(encoding="utf-8")
     except OSError as error:
-        raise ValueError(
-            f"cannot read sibling kernel release: {release_path}: {error}"
-        ) from error
+        raise ValueError(f"cannot read sibling kernel release: {release_path}: {error}") from error
     release_lines = release_text.splitlines()
-    if (
-        len(release_lines) != 1
-        or not KERNEL_RELEASE_VALUE.fullmatch(release_lines[0])
-    ):
+    if len(release_lines) != 1 or not KERNEL_RELEASE_VALUE.fullmatch(release_lines[0]):
         raise ValueError(f"invalid sibling kernel release file: {release_path}")
     return data, release_lines[0]
 
 
-def static_kmod_config_check(
-    kernel_config: str, config_reader: tuple[str, ...]
-) -> tuple[str, ...]:
+def static_kmod_config_check(kernel_config: str, config_reader: tuple[str, ...]) -> tuple[str, ...]:
     """Shell lines that fail unless the kernel config says CONFIG_MODULES=n."""
     if not config_reader:
         raise ValueError("config reader command must be nonempty")
@@ -162,8 +146,7 @@ def static_kmod_config_check(
         "grep -cx '# CONFIG_MODULES is not set' || true)",
         "modules_set_count=$(printf '%s\\n' \"$kernel_config_text\" | "
         "grep -c '^CONFIG_MODULES=' || true)",
-        'if [ "$modules_unset_count" -ne 1 ] || '
-        '[ "$modules_set_count" -ne 0 ]; then',
+        'if [ "$modules_unset_count" -ne 1 ] || [ "$modules_set_count" -ne 0 ]; then',
         "printf '%s\\n' 'LTP static-kmod metadata requires CONFIG_MODULES=n' >&2",
         "exit 1",
         "fi",
@@ -182,41 +165,43 @@ def ltp_kmod_shim(
     Installed as kmod, modprobe and rmmod; only ``modprobe`` and ``kmod
     modprobe`` of built-in names succeed, and only while loadable modules are
     disabled. Unsupported operations and parameters fail."""
-    return "\n".join((
-        "#!/bin/sh",
-        "set -eu",
-        f"modules_root={shlex.quote(modules_root)}",
-        f"kernel_release={shlex.quote(kernel_release)}",
-        *static_kmod_config_check(kernel_config, config_reader),
-        'modules_builtin="$modules_root/$kernel_release/modules.builtin"',
-        '[ -r "$modules_builtin" ] || exit 1',
-        "tool=${0##*/}",
-        'if [ "$tool" = kmod ]; then',
-        '[ "${1-}" = modprobe ] || exit 1',
-        "shift",
-        "tool=modprobe",
-        "fi",
-        '[ "$tool" = modprobe ] || exit 1',
-        "load_all=0",
-        'case "${1-}" in',
-        "-a|--all) load_all=1; shift ;;",
-        "-r|--remove) exit 1 ;;",
-        "-*) exit 1 ;;",
-        "esac",
-        '[ "$#" -gt 0 ] || exit 1',
-        '[ "$load_all" -eq 1 ] || [ "$#" -eq 1 ] || exit 1',
-        "for driver do",
-        'case "$driver" in',
-        "''|-*|*[!A-Za-z0-9._+-]*) exit 1 ;;",
-        "esac",
-        'case "$driver" in',
-        *(f"{shlex.quote(name)}) ;;" for name in module_names),
-        "*) exit 1 ;;",
-        "esac",
-        "done",
-        "exit 0",
-        "",
-    ))
+    return "\n".join(
+        (
+            "#!/bin/sh",
+            "set -eu",
+            f"modules_root={shlex.quote(modules_root)}",
+            f"kernel_release={shlex.quote(kernel_release)}",
+            *static_kmod_config_check(kernel_config, config_reader),
+            'modules_builtin="$modules_root/$kernel_release/modules.builtin"',
+            '[ -r "$modules_builtin" ] || exit 1',
+            "tool=${0##*/}",
+            'if [ "$tool" = kmod ]; then',
+            '[ "${1-}" = modprobe ] || exit 1',
+            "shift",
+            "tool=modprobe",
+            "fi",
+            '[ "$tool" = modprobe ] || exit 1',
+            "load_all=0",
+            'case "${1-}" in',
+            "-a|--all) load_all=1; shift ;;",
+            "-r|--remove) exit 1 ;;",
+            "-*) exit 1 ;;",
+            "esac",
+            '[ "$#" -gt 0 ] || exit 1',
+            '[ "$load_all" -eq 1 ] || [ "$#" -eq 1 ] || exit 1',
+            "for driver do",
+            'case "$driver" in',
+            "''|-*|*[!A-Za-z0-9._+-]*) exit 1 ;;",
+            "esac",
+            'case "$driver" in',
+            *(f"{shlex.quote(name)}) ;;" for name in module_names),
+            "*) exit 1 ;;",
+            "esac",
+            "done",
+            "exit 0",
+            "",
+        )
+    )
 
 
 def ltp_metadata_check(
@@ -232,26 +217,28 @@ def ltp_metadata_check(
     loadable modules are disabled, and only where LTP looks for it."""
     if not release_reader:
         raise ValueError("release reader command must be nonempty")
-    return "\n".join((
-        "#!/bin/sh",
-        "set -eu",
-        f"expected_kernel_release={shlex.quote(kernel_release)}",
-        f"kernel_release=$({shlex.join(release_reader)})",
-        'if [ "$kernel_release" != "$expected_kernel_release" ]; then',
-        "printf '%s\\n' \"kernel release mismatch: expected "
-        '$expected_kernel_release, running $kernel_release" >&2',
-        "exit 1",
-        "fi",
-        *static_kmod_config_check(kernel_config, config_reader),
-        f"modules_dir={shlex.quote(modules_root)}/$kernel_release",
-        'for file in modules.builtin modules.dep; do',
-        'if [ ! -f "$modules_dir/$file" ]; then',
-        "printf '%s\\n' \"LTP cannot see $modules_dir/$file\" >&2",
-        "exit 1",
-        "fi",
-        "done",
-        "",
-    ))
+    return "\n".join(
+        (
+            "#!/bin/sh",
+            "set -eu",
+            f"expected_kernel_release={shlex.quote(kernel_release)}",
+            f"kernel_release=$({shlex.join(release_reader)})",
+            'if [ "$kernel_release" != "$expected_kernel_release" ]; then',
+            "printf '%s\\n' \"kernel release mismatch: expected "
+            '$expected_kernel_release, running $kernel_release" >&2',
+            "exit 1",
+            "fi",
+            *static_kmod_config_check(kernel_config, config_reader),
+            f"modules_dir={shlex.quote(modules_root)}/$kernel_release",
+            "for file in modules.builtin modules.dep; do",
+            'if [ ! -f "$modules_dir/$file" ]; then',
+            "printf '%s\\n' \"LTP cannot see $modules_dir/$file\" >&2",
+            "exit 1",
+            "fi",
+            "done",
+            "",
+        )
+    )
 
 
 def ltp_builtin_driver_payloads(
@@ -268,21 +255,15 @@ def ltp_builtin_driver_payloads(
     if not KERNEL_RELEASE_VALUE.fullmatch(expected_kernel_release):
         raise ValueError("expected kernel release is invalid")
     module_names = tuple(
-        dict.fromkeys(
-            entry.rsplit("/", 1)[-1].removesuffix(".ko") for entry in entries
-        )
+        dict.fromkeys(entry.rsplit("/", 1)[-1].removesuffix(".ko") for entry in entries)
     )
-    shim = GuestFile(
-        ltp_kmod_shim(module_names, expected_kernel_release).encode(), 0o755
-    )
+    shim = GuestFile(ltp_kmod_shim(module_names, expected_kernel_release).encode(), 0o755)
     modules = f"{LTP_MODULES_PAYLOAD_ROOT}/{expected_kernel_release}"
     return {
         f"{modules}/modules.builtin": GuestFile(modules_builtin_data),
         f"{modules}/modules.dep": GuestFile(b""),
         **{f"{LTP_TOOLS}/{tool}": shim for tool in ("kmod", "modprobe", "rmmod")},
-        LTP_METADATA_CHECK: GuestFile(
-            ltp_metadata_check(expected_kernel_release).encode(), 0o755
-        ),
+        LTP_METADATA_CHECK: GuestFile(ltp_metadata_check(expected_kernel_release).encode(), 0o755),
     }
 
 
@@ -338,9 +319,7 @@ class Result:
 
 
 def parse_result_counts(output: str) -> dict[str, int]:
-    summary = {
-        name.lower(): int(value) for name, value in SUMMARY_VALUE.findall(output)
-    }
+    summary = {name.lower(): int(value) for name, value in SUMMARY_VALUE.findall(output)}
     if summary:
         return summary
 
@@ -391,22 +370,16 @@ def ltp_guest_command(
 class Guest(GuestHarness):
     """Shared guest harness with LTP result and health interpretation."""
 
-    def boot_and_login(
-        self, timeout_seconds: float = BOOT_TIMEOUT_SECONDS
-    ) -> None:
+    def boot_and_login(self, timeout_seconds: float = BOOT_TIMEOUT_SECONDS) -> None:
         super().boot_and_login(timeout_seconds)
         result = self.run_command(LTP_METADATA_CHECK, timeout_seconds)
         if result.return_code != 0:
-            raise RuntimeError(
-                f"LTP built-in driver metadata check failed: {result.output}"
-            )
+            raise RuntimeError(f"LTP built-in driver metadata check failed: {result.output}")
 
     def run(self, case: Case) -> Result:
         try:
             result = self.run_command(
-                ltp_guest_command(
-                    case.command, timeout_mul=case.ltp_timeout_mul
-                ),
+                ltp_guest_command(case.command, timeout_mul=case.ltp_timeout_mul),
                 case.timeout_seconds,
             )
         except CommandTimeout as error:
@@ -449,8 +422,7 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
             fields = line.split("\t")
             if len(fields) < 6:
                 raise ValueError(
-                    f"{path}:{line_number}: expected at least six "
-                    "tab-separated fields"
+                    f"{path}:{line_number}: expected at least six tab-separated fields"
                 )
             scenario, test_id, command, expectation, timeout, reason = fields[:6]
             memory = None
@@ -467,15 +439,13 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                 elif extra == HOST_PRESSURE_OPTION:
                     if host_pressure:
                         raise ValueError(
-                            f"{path}:{line_number}: duplicate "
-                            f"{HOST_PRESSURE_OPTION!r} option"
+                            f"{path}:{line_number}: duplicate {HOST_PRESSURE_OPTION!r} option"
                         )
                     host_pressure = True
                 elif extra == SERIAL_OPTION:
                     if serial:
                         raise ValueError(
-                            f"{path}:{line_number}: duplicate "
-                            f"{SERIAL_OPTION!r} option"
+                            f"{path}:{line_number}: duplicate {SERIAL_OPTION!r} option"
                         )
                     serial = True
                 elif extra.startswith("swap=") and swap is None:
@@ -485,34 +455,27 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                     cgroup1 = extra.removeprefix("cgroup1=")
                     if CGROUP1_CONTROLLER.fullmatch(cgroup1) is None:
                         raise ValueError(
-                            f"{path}:{line_number}: invalid cgroup v1 "
-                            f"controller {cgroup1!r}"
+                            f"{path}:{line_number}: invalid cgroup v1 controller {cgroup1!r}"
                         )
                 elif extra == CGROUP2_NSDELEGATE_OPTION:
                     if cgroup2_nsdelegate:
                         raise ValueError(
-                            f"{path}:{line_number}: duplicate "
-                            f"{CGROUP2_NSDELEGATE_OPTION!r} option"
+                            f"{path}:{line_number}: duplicate {CGROUP2_NSDELEGATE_OPTION!r} option"
                         )
                     cgroup2_nsdelegate = True
                 elif extra.startswith(KERNEL_ARGUMENT_PREFIX):
                     kernel_argument = extra.removeprefix(KERNEL_ARGUMENT_PREFIX)
                     if not kernel_argument:
-                        raise ValueError(
-                            f"{path}:{line_number}: empty kernel argument"
-                        )
+                        raise ValueError(f"{path}:{line_number}: empty kernel argument")
                     if kernel_argument in kernel_arguments:
                         raise ValueError(
-                            f"{path}:{line_number}: duplicate kernel argument "
-                            f"{kernel_argument!r}"
+                            f"{path}:{line_number}: duplicate kernel argument {kernel_argument!r}"
                         )
                     kernel_arguments.append(kernel_argument)
                 elif extra and memory is None:
                     memory = extra
                 else:
-                    raise ValueError(
-                        f"{path}:{line_number}: invalid manifest option {extra!r}"
-                    )
+                    raise ValueError(f"{path}:{line_number}: invalid manifest option {extra!r}")
             if cgroup1 is not None and cgroup2_nsdelegate:
                 raise ValueError(
                     f"{path}:{line_number}: cgroup v1 and cgroup v2 "
@@ -524,9 +487,7 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
                     f"{SERIAL_OPTION!r} options are mutually exclusive"
                 )
             if expectation not in VALID_EXPECTATIONS:
-                raise ValueError(
-                    f"{path}:{line_number}: invalid expectation {expectation!r}"
-                )
+                raise ValueError(f"{path}:{line_number}: invalid expectation {expectation!r}")
             case = Case(
                 scenario=scenario,
                 test_id=test_id,
@@ -552,9 +513,7 @@ def load_manifest(path: pathlib.Path) -> list[Case]:
     return cases
 
 
-def load_expectation_overrides(
-    path: pathlib.Path, cases: list[Case]
-) -> list[Case]:
+def load_expectation_overrides(path: pathlib.Path, cases: list[Case]) -> list[Case]:
     """Apply one guest architecture's expectation overrides to the manifest."""
     by_key = {case.key: case for case in cases}
     overrides: dict[str, tuple[str, str]] = {}
@@ -566,8 +525,7 @@ def load_expectation_overrides(
             fields = line.split("\t")
             if len(fields) != 4 or not all(fields):
                 raise ValueError(
-                    f"{path}:{line_number}: expected four nonempty "
-                    "tab-separated fields"
+                    f"{path}:{line_number}: expected four nonempty tab-separated fields"
                 )
             scenario, test_id, expectation, reason = fields
             key = f"{scenario}/{test_id}"
@@ -576,13 +534,9 @@ def load_expectation_overrides(
             if key not in by_key:
                 raise ValueError(f"{path}:{line_number}: unknown case {key}")
             if expectation not in VALID_EXPECTATIONS:
-                raise ValueError(
-                    f"{path}:{line_number}: invalid expectation {expectation!r}"
-                )
+                raise ValueError(f"{path}:{line_number}: invalid expectation {expectation!r}")
             if expectation == by_key[key].expectation:
-                raise ValueError(
-                    f"{path}:{line_number}: {key} already expects {expectation}"
-                )
+                raise ValueError(f"{path}:{line_number}: {key} already expects {expectation}")
             overrides[key] = (expectation, reason)
     return [
         dataclasses.replace(
@@ -606,19 +560,13 @@ def load_disabled_manifest(path: pathlib.Path) -> dict[str, str]:
                 continue
             fields = line.split("\t")
             if len(fields) != 3:
-                raise ValueError(
-                    f"{path}:{line_number}: expected three tab-separated fields"
-                )
+                raise ValueError(f"{path}:{line_number}: expected three tab-separated fields")
             scenario, test_id, reason = fields
             key = f"{scenario}/{test_id}"
             if not scenario or not test_id or not reason:
-                raise ValueError(
-                    f"{path}:{line_number}: disabled case fields must be nonempty"
-                )
+                raise ValueError(f"{path}:{line_number}: disabled case fields must be nonempty")
             if key in disabled:
-                raise ValueError(
-                    f"{path}:{line_number}: duplicate disabled case {key}"
-                )
+                raise ValueError(f"{path}:{line_number}: duplicate disabled case {key}")
             disabled[key] = reason
     return disabled
 
@@ -634,11 +582,17 @@ def run_case(
     guest: Guest | None = None
     try:
         guest = Guest(
-            emulator, rootfs, memory, case.workspace,
+            emulator,
+            rootfs,
+            memory,
+            case.workspace,
             kernel_arguments=case.kernel_arguments,
-            swap_size=case.swap, cgroup1=case.cgroup1,
-            cgroup2_nsdelegate=case.cgroup2_nsdelegate, overlay_shell=True,
-            engine=case.engine, payloads=driver_metadata,
+            swap_size=case.swap,
+            cgroup1=case.cgroup1,
+            cgroup2_nsdelegate=case.cgroup2_nsdelegate,
+            overlay_shell=True,
+            engine=case.engine,
+            payloads=driver_metadata,
         )
         with _ACTIVE_GUESTS_LOCK:
             _ACTIVE_GUESTS.add(guest)
@@ -667,8 +621,7 @@ def terminate_active_guests() -> None:
 def limit_parallel_guest_cpus(case: Case, cpu_count: int) -> Case:
     """Give an ordinary guest exactly the requested single-CPU topology."""
     kernel_arguments = tuple(
-        argument for argument in case.kernel_arguments
-        if not argument.startswith("ncpus=")
+        argument for argument in case.kernel_arguments if not argument.startswith("ncpus=")
     )
     return dataclasses.replace(
         case,
@@ -703,9 +656,7 @@ def run_cases(
     worker,
     parallel_guest_cpus: int = DEFAULT_PARALLEL_GUEST_CPUS,
 ):
-    regular_cases = [
-        case for case in cases if not case.host_pressure and not case.serial
-    ]
+    regular_cases = [case for case in cases if not case.host_pressure and not case.serial]
     serial_cases = [case for case in cases if case.serial]
     pressure_cases = [case for case in cases if case.host_pressure]
     if jobs == 1:
@@ -719,7 +670,10 @@ def run_cases(
         try:
             futures = {
                 executor.submit(
-                    worker, emulator, rootfs, case.memory or memory,
+                    worker,
+                    emulator,
+                    rootfs,
+                    case.memory or memory,
                     limit_parallel_guest_cpus(case, parallel_guest_cpus),
                 ): index
                 for index, case in enumerate(regular_cases, 1)
@@ -755,16 +709,9 @@ def accepted(result: Result) -> bool:
     warnings = result.summary.get("warnings", 0)
     expectation = result.case.expectation
     # Outcomes more than one expectation accepts.
-    clean_pass = (
-        code == 0 and passed > 0 and failed == 0 and broken == 0 and skipped == 0
-    )
+    clean_pass = code == 0 and passed > 0 and failed == 0 and broken == 0 and skipped == 0
     warning_only = (
-        code == 4
-        and passed > 0
-        and failed == 0
-        and broken == 0
-        and skipped == 0
-        and warnings > 0
+        code == 4 and passed > 0 and failed == 0 and broken == 0 and skipped == 0 and warnings > 0
     )
     if expectation == "exit-zero":
         return code == 0 and failed == 0 and broken == 0 and skipped == 0
@@ -773,9 +720,7 @@ def accepted(result: Result) -> bool:
     if expectation in ("userspace-failure-exempt", "hardware-failure-exempt"):
         return code != 0 and failed > 0 and broken == 0
     if expectation == "userspace-legacy-matrix-exempt":
-        return (
-            code == 0 and passed > 0 and failed > 0 and broken == 0 and skipped == 0
-        )
+        return code == 0 and passed > 0 and failed > 0 and broken == 0 and skipped == 0
     if expectation == "userspace-variable-matrix-exempt":
         mixed_result = code != 0 and passed > 0 and (failed > 0 or broken > 0)
         return (clean_pass and warnings == 0) or warning_only or mixed_result
@@ -783,9 +728,7 @@ def accepted(result: Result) -> bool:
         partial_break = code != 0 and passed > 0 and failed == 0 and broken > 0
         return clean_pass or warning_only or partial_break
     if expectation == "userspace-broken-exempt":
-        return (
-            code == 2 and passed == 0 and failed == 0 and broken > 0 and skipped == 0
-        )
+        return code == 2 and passed == 0 and failed == 0 and broken > 0 and skipped == 0
     if expectation == "userspace-missing-exempt":
         return code == 127 and not result.summary
     if failed != 0 or broken != 0:
@@ -804,10 +747,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--modules-builtin",
         required=True,
         type=pathlib.Path,
-        help=(
-            "the booted kernel artifact's modules.builtin, with kernel.release "
-            "beside it"
-        ),
+        help=("the booted kernel artifact's modules.builtin, with kernel.release beside it"),
     )
     parser.add_argument(
         "--engine",
@@ -817,8 +757,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
             "userspace execution engine for every guest; the JIT multiplies "
             "every case bound and LTP_TIMEOUT_MUL by the guest's factor ("
             + ", ".join(
-                f"{guest_arch} {factor}"
-                for guest_arch, factor in JIT_CASE_BOUND_FACTORS.items()
+                f"{guest_arch} {factor}" for guest_arch, factor in JIT_CASE_BOUND_FACTORS.items()
             )
             + ") (default: jit)"
         ),
@@ -912,10 +851,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--candidate-timeout",
         type=int,
         default=300,
-        help=(
-            "the candidate's bound in seconds on the gadget engine "
-            "(default: 300)"
-        ),
+        help=("the candidate's bound in seconds on the gadget engine (default: 300)"),
     )
     parser.add_argument(
         "--candidate-memory",
@@ -944,10 +880,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--candidate-kernel-argument",
         action="append",
         default=[],
-        help=(
-            "append one kernel command-line argument for the candidate "
-            "(repeatable)"
-        ),
+        help=("append one kernel command-line argument for the candidate (repeatable)"),
     )
     return parser.parse_args(argv)
 
@@ -969,9 +902,7 @@ def main() -> int:
         modules_builtin_data, expected_kernel_release = load_modules_builtin(
             arguments.modules_builtin
         )
-        driver_metadata = ltp_builtin_driver_payloads(
-            modules_builtin_data, expected_kernel_release
-        )
+        driver_metadata = ltp_builtin_driver_payloads(modules_builtin_data, expected_kernel_release)
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 2
@@ -980,16 +911,10 @@ def main() -> int:
     if arguments.guest_arch != "arm64":
         architecture = MANIFEST_DIRECTORY / arguments.guest_arch
         try:
-            cases = load_expectation_overrides(
-                architecture / "expectations.tsv", cases
-            )
-            for key, reason in load_disabled_manifest(
-                architecture / "disabled-tests.tsv"
-            ).items():
+            cases = load_expectation_overrides(architecture / "expectations.tsv", cases)
+            for key, reason in load_disabled_manifest(architecture / "disabled-tests.tsv").items():
                 if key in disabled:
-                    raise ValueError(
-                        f"{arguments.guest_arch} disables {key} twice"
-                    )
+                    raise ValueError(f"{arguments.guest_arch} disables {key} twice")
                 disabled[key] = reason
         except (OSError, ValueError) as error:
             print(str(error), file=sys.stderr)
@@ -1000,30 +925,22 @@ def main() -> int:
     if arguments.parallel_guest_cpus < 1:
         print("--parallel-guest-cpus must be at least 1", file=sys.stderr)
         return 2
-    if sum(bool(value) for value in (
-        arguments.candidate, arguments.case, arguments.start_at
-    )) > 1:
+    if sum(bool(value) for value in (arguments.candidate, arguments.case, arguments.start_at)) > 1:
         print(
             "--candidate, --case, and --start-at are mutually exclusive",
             file=sys.stderr,
         )
         return 2
     if arguments.candidate:
-        if (
-            arguments.candidate_cgroup1
-            and arguments.candidate_cgroup2_nsdelegate
-        ):
+        if arguments.candidate_cgroup1 and arguments.candidate_cgroup2_nsdelegate:
             print(
-                "--candidate-cgroup1 and --candidate-cgroup2-nsdelegate "
-                "are mutually exclusive",
+                "--candidate-cgroup1 and --candidate-cgroup2-nsdelegate are mutually exclusive",
                 file=sys.stderr,
             )
             return 2
-        if (
-            any(not value for value in arguments.candidate_kernel_argument)
-            or len(set(arguments.candidate_kernel_argument))
-            != len(arguments.candidate_kernel_argument)
-        ):
+        if any(not value for value in arguments.candidate_kernel_argument) or len(
+            set(arguments.candidate_kernel_argument)
+        ) != len(arguments.candidate_kernel_argument):
             print(
                 "candidate kernel arguments must be nonempty and unique",
                 file=sys.stderr,
@@ -1057,9 +974,7 @@ def main() -> int:
         selected = set(arguments.case)
         disabled_selected = selected & disabled.keys()
         if disabled_selected:
-            details = ", ".join(
-                f"{key} ({disabled[key]})" for key in sorted(disabled_selected)
-            )
+            details = ", ".join(f"{key} ({disabled[key]})" for key in sorted(disabled_selected))
             print(f"disabled cases requested: {details}", file=sys.stderr)
             return 2
         cases = [case for case in cases if case.key in selected]
@@ -1082,13 +997,8 @@ def main() -> int:
                 print(str(error), file=sys.stderr)
                 return 2
 
-    cases, skipped_pressure_count = select_host_pressure_cases(
-        cases, arguments.run_host_pressure
-    )
-    cases = [
-        bound_for_engine(case, arguments.guest_arch, arguments.engine)
-        for case in cases
-    ]
+    cases, skipped_pressure_count = select_host_pressure_cases(cases, arguments.run_host_pressure)
+    cases = [bound_for_engine(case, arguments.guest_arch, arguments.engine) for case in cases]
     bound_factor = case_bound_factor(arguments.guest_arch, arguments.engine)
     if bound_factor != 1:
         print(
@@ -1107,18 +1017,14 @@ def main() -> int:
     failed_cases: list[Result] = []
     completed = 0
     run_started = time.monotonic()
-    results_directory = (
-        arguments.results_dir.resolve() if arguments.results_dir else None
-    )
+    results_directory = arguments.results_dir.resolve() if arguments.results_dir else None
     campaign_records: list[dict[str, object]] = []
     if results_directory is not None:
         results_directory.mkdir(parents=True, exist_ok=True)
     emulator = arguments.emulator.resolve()
     rootfs = arguments.rootfs.resolve()
     if arguments.jobs > 1 and cases:
-        regular_count = sum(
-            not case.host_pressure and not case.serial for case in cases
-        )
+        regular_count = sum(not case.host_pressure and not case.serial for case in cases)
         serial_count = sum(case.serial for case in cases)
         pressure_count = sum(case.host_pressure for case in cases)
         print(
@@ -1129,14 +1035,12 @@ def main() -> int:
         )
         if serial_count:
             print(
-                f"Running {serial_count} serial-only cases one at a time "
-                "after regular cases",
+                f"Running {serial_count} serial-only cases one at a time after regular cases",
                 flush=True,
             )
         if pressure_count:
             print(
-                f"Running {pressure_count} host-pressure cases serially "
-                "after regular cases",
+                f"Running {pressure_count} host-pressure cases serially after regular cases",
                 flush=True,
             )
     for index, result in run_cases(
@@ -1169,14 +1073,11 @@ def main() -> int:
         )
         if results_directory is not None:
             artifact_name = case.key.replace("/", "__") + ".log"
-            (results_directory / artifact_name).write_text(
-                result.output, encoding="utf-8"
-            )
+            (results_directory / artifact_name).write_text(result.output, encoding="utf-8")
         if outcome == "FAIL" and arguments.quiet and result.output:
             print(result.output)
         print(
-            f"{outcome} {case.key}: rc={result.return_code} "
-            f"summary={result.summary}",
+            f"{outcome} {case.key}: rc={result.return_code} summary={result.summary}",
             flush=True,
         )
         failures += outcome == "FAIL"
@@ -1187,14 +1088,11 @@ def main() -> int:
             break
     if failed_cases:
         print(
-            "Rejected cases: "
-            + ", ".join(result.case.key for result in failed_cases),
+            "Rejected cases: " + ", ".join(result.case.key for result in failed_cases),
             flush=True,
         )
         for result in failed_cases:
-            detail = (
-                f"rc={result.return_code} summary={result.summary}"
-            )
+            detail = f"rc={result.return_code} summary={result.summary}"
             if result.error:
                 detail += f" error={result.error}"
             print(

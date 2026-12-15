@@ -42,8 +42,9 @@ These keep the licence they came with, under their own notices:
   beside it.
 - The Khronos must-pass lists under `tests/integration/gpu/`, which state their
   own licence.
-- Third-party notices for the applications are the Acknowledgements of
-  Andarium (`Andarium/Andarium/Shared/Acknowledgements.json`).
+- Andarium and Deckarium bundle their own generated Acknowledgements. See
+  [Andarium](../Andarium/README.md#acknowledgements) and the README of the
+  Deckarium repository (checked out at `Deckarium/`).
 
 ## Checking
 

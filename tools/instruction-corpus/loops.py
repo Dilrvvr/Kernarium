@@ -12,8 +12,21 @@ import json
 import re
 
 MISSING = object()
-OPERATORS = frozenset({"$values", "$cycle", "$counter", "$hex", "$format", "$bits",
-                       "$pool", "$when", "$segments", "$literal", "$table"})
+OPERATORS = frozenset(
+    {
+        "$values",
+        "$cycle",
+        "$counter",
+        "$hex",
+        "$format",
+        "$bits",
+        "$pool",
+        "$when",
+        "$segments",
+        "$literal",
+        "$table",
+    }
+)
 
 
 def contains_expression(value):
@@ -57,8 +70,9 @@ def numbers(values: list[int], allow_bits: bool = True):
     if len(reduced) >= 2:
         length = period(reduced)
         step = reduced[1] - reduced[0]
-        if all(value == values[0] + step * ((i // divisor) % length)
-               for i, value in enumerate(values)):
+        if all(
+            value == values[0] + step * ((i // divisor) % length) for i, value in enumerate(values)
+        ):
             candidates.append({"$counter": [values[0], step, 0, divisor, length]})
     if allow_bits and min(values) >= 0 and max(values) < 1 << 64:
         varying = 0
@@ -85,8 +99,7 @@ def numbers(values: list[int], allow_bits: bool = True):
         # Adjacent A64 operands can make one continuous varying bit mask.
         # Split at architectural register-field boundaries, or at single
         # bits for masks and counters, and retain the shortest exact recipe.
-        for boundaries in ((0, 5, 10, 16, 20, 22, 24, 26, 28, 30, 32, 64),
-                           tuple(range(65))):
+        for boundaries in ((0, 5, 10, 16, 20, 22, 24, 26, 28, 30, 32, 64), tuple(range(65))):
             fields = []
             for left, right in zip(boundaries, boundaries[1:]):
                 if left >= max(values).bit_length():
@@ -94,8 +107,9 @@ def numbers(values: list[int], allow_bits: bool = True):
                 mask = (1 << (right - left)) - 1
                 column = [(value >> left) & mask for value in values]
                 if min(column) != max(column):
-                    fields.append([left, right - left, series(column, allow_bits=False,
-                                                             allow_segments=False)])
+                    fields.append(
+                        [left, right - left, series(column, allow_bits=False, allow_segments=False)]
+                    )
             if fields:
                 mask = sum(((1 << width) - 1) << shift for shift, width, _ in fields)
                 candidates.append({"$bits": [values[0] & ~mask, fields]})
@@ -105,11 +119,11 @@ def numbers(values: list[int], allow_bits: bool = True):
 def strings(values: list[str]):
     candidates = [{"$values": values}]
     if max(map(len, values)) <= 18 and all(
-            re.fullmatch(r"(?:0x)?[0-9a-f]+", value) for value in values):
+        re.fullmatch(r"(?:0x)?[0-9a-f]+", value) for value in values
+    ):
         prefix = "0x" if values[0].startswith("0x") else ""
         width = len(values[0]) - len(prefix)
-        if all(value.startswith(prefix) and len(value) == width + len(prefix)
-               for value in values):
+        if all(value.startswith(prefix) and len(value) == width + len(prefix) for value in values):
             integers = [int(value.removeprefix(prefix), 16) for value in values]
             expression = series(integers)
             if not isinstance(expression, dict) or "$values" not in expression:
@@ -120,8 +134,7 @@ def strings(values: list[str]):
         return min(candidates, key=lambda value: len(text(value)))
     tokens = [re.split(r"(\d+)", value) for value in values]
     if len(tokens[0]) > 1 and all(len(row) == len(tokens[0]) for row in tokens):
-        if all(all(row[i] == tokens[0][i] for row in tokens)
-               for i in range(0, len(tokens[0]), 2)):
+        if all(all(row[i] == tokens[0][i] for row in tokens) for i in range(0, len(tokens[0]), 2)):
             pieces = []
             for i in range(len(tokens[0])):
                 column = [row[i] for row in tokens]
@@ -156,12 +169,10 @@ def series(values: list, allow_bits: bool = True, allow_segments: bool = True):
             present = [key in value for value in values]
             column = [value[key] for value in values if key in value]
             expression = series(column)
-            body[key] = expression if all(present) else {
-                "$when": [series(present), expression]}
+            body[key] = expression if all(present) else {"$when": [series(present), expression]}
         candidates.append(body)
     elif all(isinstance(value, list) and len(value) == len(values[0]) for value in values):
-        candidates.append([series([value[i] for value in values])
-                           for i in range(len(values[0]))])
+        candidates.append([series([value[i] for value in values]) for i in range(len(values[0]))])
     elif all(isinstance(value, list) for value in values):
         # Keep allocation matrices together when their final program or
         # memory run is shorter than the preceding full-sized batches.
@@ -172,11 +183,22 @@ def series(values: list, allow_bits: bool = True, allow_segments: bool = True):
             groups[-1].append(value)
         if len(groups) < len(values) // 2:
             candidates.append({"$segments": [[len(group), series(group)] for group in groups]})
-    if allow_segments and len(values) > 512 and all(
-            isinstance(value, (int, str, bool)) for value in values):
-        candidates.append({"$segments": [[len(values[i:i + 256]),
-            series(values[i:i + 256], allow_bits, allow_segments=False)]
-            for i in range(0, len(values), 256)]})
+    if (
+        allow_segments
+        and len(values) > 512
+        and all(isinstance(value, (int, str, bool)) for value in values)
+    ):
+        candidates.append(
+            {
+                "$segments": [
+                    [
+                        len(values[i : i + 256]),
+                        series(values[i : i + 256], allow_bits, allow_segments=False),
+                    ]
+                    for i in range(0, len(values), 256)
+                ]
+            }
+        )
     if len(values) >= 4:
         # A shared operand pool is useful for irregular hardware inputs and
         # observations, whose values must not be guessed by a semantic model.
@@ -218,12 +240,14 @@ def compile_expression(expression, count: int):
             start, step, bits, divisor, modulus = fields
             if divisor < 0 or modulus < 0 or not 0 <= bits <= 256:
                 raise ValueError("invalid loop counter")
+
             def counter(i):
                 index = i // (divisor or 1)
                 if modulus:
                     index %= modulus
                 value = start + step * index
                 return value & ((1 << bits) - 1) if bits else value
+
             return counter
         if "$hex" in expression:
             prefix, width, column = expression["$hex"]
@@ -234,8 +258,10 @@ def compile_expression(expression, count: int):
             return lambda i: "".join(str(part(i)) for part in parts)
         if "$bits" in expression:
             base, fields = expression["$bits"]
-            parts = [(shift, width, compile_expression(column, count))
-                     for shift, width, column in fields]
+            parts = [
+                (shift, width, compile_expression(column, count)) for shift, width, column in fields
+            ]
+
             def bits(i):
                 value = base
                 for shift, width, part in parts:
@@ -244,6 +270,7 @@ def compile_expression(expression, count: int):
                         raise ValueError("loop value exceeds its bit field")
                     value |= field << shift
                 return value
+
             return bits
         if "$pool" in expression:
             pool, column = expression["$pool"]
@@ -262,6 +289,7 @@ def compile_expression(expression, count: int):
             values = compile_expression(column, rank)
             return lambda i: values(ranks[i]) if ranks[i] >= 0 else MISSING
         fields = {key: compile_expression(value, count) for key, value in expression.items()}
+
         def object_row(i):
             result = {}
             for key, value in fields.items():
@@ -269,6 +297,7 @@ def compile_expression(expression, count: int):
                 if item is not MISSING:
                     result[key] = item
             return result
+
         return object_row
     if isinstance(expression, list):
         items = [compile_expression(item, count) for item in expression]
@@ -303,14 +332,16 @@ def read(path):
 
 
 def category(row: dict) -> str:
-    return next((key for key in ("record", "sha256", "case", "step", "program")
-                 if key in row), "operand")
+    return next(
+        (key for key in ("record", "sha256", "case", "step", "program") if key in row), "operand"
+    )
 
 
 def write(path, rows):
     """Keep record boundaries visible; replace matrices with bounded loops."""
     group = []
     with path.open("w") as sink:
+
         def flush():
             if not group:
                 return
@@ -318,6 +349,7 @@ def write(path, rows):
             for row in [recipe] if recipe else group:
                 sink.write(text(row) + "\n")
             group.clear()
+
         for row in rows:
             if group and category(row) != category(group[0]):
                 flush()

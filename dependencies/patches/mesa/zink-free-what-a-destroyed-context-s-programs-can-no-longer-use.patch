@@ -1,21 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 27 Oct 2026 15:58:46 +0900
+Date: Thu, 3 Dec 2026 21:17:49 +0900
 Subject: [PATCH] zink: free what a destroyed context's programs can no longer
  use
 
 A gfx program is reachable only through the context that created it, but
-its shaders hold its references, and the screen's live shader cache shares
-one shader with every context that compiles the same source. Destroying a
-context marks its programs removed and leaves them to their shaders. A
-program with a shader another live context still uses then keeps every
-pipeline it built, its shader variants, its pipeline cache, its library
-set and the driver state behind them for as long as that shader lives,
-although nothing can ever bind it again.
+its shaders hold its references, and the screen's live shader cache
+shares one shader with every context that compiles the same source.
+Destroying a context marks its programs removed and leaves them to their
+shaders. A program with a shader another live context still uses then
+keeps every pipeline it built, its shader variants, its pipeline cache,
+its library set and the driver state behind them for as long as that
+shader lives, although nothing can ever bind it again.
 
 virglrenderer serves every guest GL client through one screen, and
-Android's UI toolkit compiles the same shaders in every app, so each app a
-guest started and closed left its pipelines behind for good: on
+Android's UI toolkit compiles the same shaders in every app, so each app
+a guest started and closed left its pipelines behind for good: on
 KosmicKrisp about 25-35 Metal render pipelines, their compute prologues
 and the generated MSL per launch, without bound.
 
@@ -32,7 +32,7 @@ itself still goes with its last shader.
  5 files changed, 163 insertions(+)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 1cf085015d81247e626341e2f10f30e606c3b7c5..ebd6b5414814b9babfa1274d1cec366afa2be5a8 100644
+index ff83bdb5239af100748235607589b02fa4c2d59f..b7277874e004556158e3e3006ce6d5e5b847d08f 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
 @@ -194,6 +194,7 @@ zink_context_destroy(struct pipe_context *pctx)
@@ -43,7 +43,7 @@ index 1cf085015d81247e626341e2f10f30e606c3b7c5..ebd6b5414814b9babfa1274d1cec366a
  
     if (ctx->blitter)
        util_blitter_destroy(ctx->blitter);
-@@ -6013,6 +6014,7 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+@@ -6072,6 +6073,7 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
        goto fail;
  
     ctx->flags = flags;
@@ -237,10 +237,10 @@ index 5d48b7eec5c4c33e031fd9b4fe14a942071df7ea..9d7bf91f3d62af662fff1ab00ec4ead4
  debug_describe_zink_compute_program(char* buf, const struct zink_compute_program *ptr);
  
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index 928c0a4c6c0f0a31513f1f60481839501741728e..c7d4283fd13a4fe387bf2d50796fcd9ded1056a4 100644
+index 2baffc381fbcd70126626402ca9007902bf23d52..b1ecdab192e3be91ab6abc7acf9c2ea3eb73b760 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -3844,6 +3844,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3915,6 +3915,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
  
     simple_mtx_init(&screen->free_batch_states_lock, mtx_plain);
     simple_mtx_init(&screen->submit_lock, mtx_plain);
@@ -249,10 +249,10 @@ index 928c0a4c6c0f0a31513f1f60481839501741728e..c7d4283fd13a4fe387bf2d50796fcd9d
     simple_mtx_init(&screen->dt_lock, mtx_plain);
  
 diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
-index 34549f339f0b8f28694987f965e219ef49094108..3bf10e877ee28a6150e0f4e9bd010de636d39948 100644
+index 68192397e65185f7e4dce1ed72460514a0718430..bd6fb00a1598466b6dae7005d0b24eedb8e1642a 100644
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
-@@ -1035,6 +1035,10 @@ struct zink_program {
+@@ -1092,6 +1092,10 @@ struct zink_program {
     unsigned num_dsl;
  
     bool removed;
@@ -263,7 +263,7 @@ index 34549f339f0b8f28694987f965e219ef49094108..3bf10e877ee28a6150e0f4e9bd010de6
  };
  
  #define STAGE_MASK_OPTIMAL (1<<16)
-@@ -1395,6 +1399,8 @@ struct zink_screen {
+@@ -1460,6 +1464,8 @@ struct zink_screen {
     struct zink_batch_state *last_free_batch_state; //for appending
     simple_mtx_t free_batch_states_lock;
     simple_mtx_t submit_lock;
@@ -272,7 +272,7 @@ index 34549f339f0b8f28694987f965e219ef49094108..3bf10e877ee28a6150e0f4e9bd010de6
  
     struct zink_batch_state *active_batch_states; //active batch states
     struct zink_batch_state *last_active_batch_state; //for appending
-@@ -1811,6 +1817,8 @@ struct zink_context {
+@@ -1882,6 +1888,8 @@ struct zink_context {
      */
     struct hash_table program_cache[8];
     simple_mtx_t program_lock[8];

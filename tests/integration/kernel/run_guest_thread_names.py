@@ -12,6 +12,7 @@ kernel/common/README.md. macOS only.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -56,14 +57,9 @@ def thread_names(process_id: int) -> list[str]:
     """The names of a process's threads, '' for an unnamed one."""
     libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
     handles = (ctypes.c_uint64 * 4096)()
-    size = libproc.proc_pidinfo(
-        process_id, PROC_PIDLISTTHREADS, 0, handles, ctypes.sizeof(handles)
-    )
+    size = libproc.proc_pidinfo(process_id, PROC_PIDLISTTHREADS, 0, handles, ctypes.sizeof(handles))
     if size <= 0:
-        raise RuntimeError(
-            f"cannot list the threads of {process_id}: errno "
-            f"{ctypes.get_errno()}"
-        )
+        raise RuntimeError(f"cannot list the threads of {process_id}: errno {ctypes.get_errno()}")
     names = []
     for handle in handles[: size // ctypes.sizeof(ctypes.c_uint64)]:
         if not handle:
@@ -100,9 +96,10 @@ def main() -> int:
         guest.boot_to_shell(180)
         names = thread_names(guest.process_id)
         counts = collections.Counter(names)
-        print(f"{len(names)} threads: " + ", ".join(
-            f"{name or '(unnamed)'} x{count}" for name, count in sorted(counts.items())
-        ))
+        print(
+            f"{len(names)} threads: "
+            + ", ".join(f"{name or '(unnamed)'} x{count}" for name, count in sorted(counts.items()))
+        )
         missing = [
             name
             for name in (

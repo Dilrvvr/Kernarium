@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="speech_about_description">この Apple デバイスの音声で読み上げます。対応していない言語には eSpeak NG を使用します。</string>
+    <string name="speech_about_other_user">このユーザーでは eSpeak NG を使用します。この Apple デバイスの音声は所有者のみ利用できます。</string>
+    <string name="speech_about_language" translatable="false">ja</string>
+</resources>

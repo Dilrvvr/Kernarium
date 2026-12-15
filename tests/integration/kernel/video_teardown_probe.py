@@ -60,8 +60,9 @@ def planes() -> array.array:
     return array.array("B", bytes(MAX_PLANES * PLANE_SIZE))
 
 
-def buffer(index: int, plane_array: array.array, count: int,
-           queue: int = OUTPUT_MPLANE) -> bytearray:
+def buffer(
+    index: int, plane_array: array.array, count: int, queue: int = OUTPUT_MPLANE
+) -> bytearray:
     """A struct v4l2_buffer for buffer ``index`` of a queue and its planes."""
     value = bytearray(BUFFER_SIZE)
     struct.pack_into("<II", value, 0, index, queue)
@@ -101,11 +102,11 @@ def map_queue(fd: int, queue: int, count: int, filler: bytes = b""):
         fcntl.ioctl(fd, VIDIOC_QUERYBUF, query)
         length, offset = struct.unpack_from("<II", plane_array, 4)
         mapping = mmap.mmap(
-            fd, length, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE,
-            offset=offset)
+            fd, length, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=offset
+        )
         if len(filler) > length:
             raise RuntimeError(f"buffer {index} holds {length} bytes")
-        mapping[:len(filler)] = filler
+        mapping[: len(filler)] = filler
         mappings.append(mapping)
         lengths.append(length)
     return mappings, lengths
@@ -204,8 +205,7 @@ def encoder(node: str, fifo: str) -> int:
         mapping.close()
     os.close(held)
     os.close(kept)
-    print(f"VIDEO_CLIENT_CLOSED dqbuf_errno={kept_errno} "
-          f"held_errno={held_errno}", flush=True)
+    print(f"VIDEO_CLIENT_CLOSED dqbuf_errno={kept_errno} held_errno={held_errno}", flush=True)
     return 0
 
 
@@ -224,6 +224,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as error:  # noqa: BLE001 - reported to the runner
-        print(f"VIDEO_CLIENT_ERROR {type(error).__name__}: {error}",
-              flush=True)
+        print(f"VIDEO_CLIENT_ERROR {type(error).__name__}: {error}", flush=True)
         raise SystemExit(1)

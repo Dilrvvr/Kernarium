@@ -791,12 +791,7 @@ struct SendFeedbackScreenTests {
         try? FileManager.default.removeItem(at: fixture.root)
     }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The sheet as a person meets it: presented over the screen by its own presenter, sent, and left alone
     /// for longer than the old timer (1.8 s). The notice stays over the sheet, which keeps what was sent; a

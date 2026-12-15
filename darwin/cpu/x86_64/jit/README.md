@@ -1,192 +1,148 @@
 # x86-64 JIT engine
 
-`fex_engine.cpp` runs x86-64 userspace, long64 and compat32, through FEXCore's
-x86 frontend, IR passes and arm64 backend, embedded so that guest memory stays
-behind the static MMU. It is a macOS product only;
-[architecture](../../../../docs/architecture.md#cpu-execution-and-scheduling)
-records how the build, the audit and the iOS packaging prove it. FEXCore comes
-from the pinned dependency and its maintained patch series
-(`dependencies/patches/fex/`). This file records the contracts that are not
-obvious from the code.
+`fex_engine.cpp` runs x86-64 userspace (long64 and compat32) through embedded
+FEXCore behind the static MMU. It is in two products, the macOS x86-64 product
+and the iOS device build of the `KRuntime_X86_64_*` Kernarium runtime, and in no
+other ([architecture](../../../../docs/architecture.md#cpu-execution-and-scheduling)
+records the audit). It comes from the pinned FEX dependency and patch series
+(`dependencies/patches/fex/`).
 
 ## Ownership
 
 | Path | Role |
 | --- | --- |
-| `fex_engine.cpp`, `fex_engine.hpp` | The engine: FEXCore contexts per address space, the software TLB miss path, exits and the embedder hooks. |
-| `../fp_model.*` | The SIMD floating-point model the engine's cold checks call (shared with the gadget engine). |
-| `darwin/runtime/x86_jit_runtime.cpp` | The runtime seam; the only code outside this directory that includes the engine. |
+| `fex_engine.cpp`, `fex_engine.hpp` | Per-vCPU FEXCore contexts, inline TLB miss path, exits and embedder hooks. |
+| `../fp_model.*` | Shared SIMD FP model for cold exactness checks. |
+| `darwin/runtime/x86_jit_runtime.cpp` | Sole runtime seam outside this directory that includes the engine. |
 
-The target is `uml_x86_64_jit` (`UML_BUILD_X86_64_JIT`). The guest CPU state,
-decoder, CPUID, software TLB entry, code-page registry, split-operand lock,
-segment model and SIMD floating-point model are `uml_x86_64_target` in the
-parent directory, shared with the [gadget engine](../gadgets/README.md). This
-target links that and the executable-memory owner, never the gadget engine.
-FEXCore allocates and publishes code only through the owner's hooks
-(`darwin/cpu/jit_memory/executable_memory.cpp`), and its call-return stack,
-which generated code addresses without a bounds check, sits in the owner's
-guarded data reservation. A dispatch starts at most 64 Ki instructions, which
-keeps unbalanced calls and returns inside that stack.
+The target is `uml_x86_64_jit` (`UML_BUILD_X86_64_JIT`). It links
+`uml_x86_64_target` (`../`, shared with the [gadget engine](../gadgets/README.md))
+and the executable-memory owner (`darwin/cpu/jit_memory/executable_memory.cpp`),
+never the gadget engine. FEXCore's code allocation and guarded call-return
+stack go exclusively through the executable-memory owner; dispatch budgets are
+capped (`fex_engine.cpp`) so unbalanced calls cannot leave the call-return stack.
 
 ## Selection
 
-On the x86-64 product, `--execution-engine jit` selects the engine and the
-default is the gadget engine, by name. Selecting the JIT fails where the build
-or host cannot run it (JIT memory with a write window, FEAT_LSE and FEAT_LSE2).
-The arm64 product's x86 test guest builds the engine for its unit tests only
-and runs x86 code on the gadget engine.
+On the macOS x86-64 product, `--execution-engine jit` selects the JIT (gadgets
+are default) and fails if the build or host lacks writable JIT memory,
+`FEAT_LSE` or `FEAT_LSE2`. On an iOS device the JIT memory is the
+debugger-prepared region, so the JIT is available only once a debugger has
+prepared it. The arm64 product builds the engine only for unit tests.
 
 ## Tiered execution
 
-`--jit-tier=N` starts each x86-64 address space on the gadget engine and gives
-it to the JIT once the gadgets have retired N instructions in it, so a process
-that exits first never pays the JIT's compile cost. Zero, the default, runs the
-JIT from the first instruction. The count is per address space and the JIT
-never hands a space back.
-
-Neither engine keeps state across a dispatch, so the engine can change between
-dispatches, provided no gadget dispatch is still running in the address space.
-The handover drains: once a space crosses its threshold no dispatch of it
-starts on the gadgets, each one running leaves, the last opens the JIT, and
-dispatches that begin meanwhile wait ([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)).
-Every exec'd process compiles its startup path from scratch on the JIT, so the
-LTP runner scales its case bounds ([testing](../../../../docs/testing.md#ltp)).
-
-`x86-64-tier-switch-corpus` and `x86-64-tier-switch-retirement` hold the
-handover to the engines' own results.
+`--jit-tier=N` starts each x86-64 address space on the gadget engine and hands
+it permanently to the JIT after `N` retired instructions (default 0 runs JIT
+from the first instruction). Because neither engine keeps cross-dispatch state,
+handover drains active gadget dispatches in the space before opening the JIT
+([`x86_tier.hpp`](../../../runtime/x86_tier.hpp)). Each exec starts with an empty
+executable lookup for its address space. The LTP runner scales its bounds
+([testing](../../../../docs/testing.md#ltp)).
 [`tier_switch_exclusions.tsv`](../../../../tests/unit/x86_64/tier_switch_exclusions.tsv)
-lists the one record a handover changes. The x86 guest runners take
-`UML_TEST_JIT_TIER=N` to run on the tiered JIT unchanged.
+lists the handover exclusion; x86 guest runners accept `UML_TEST_JIT_TIER=N`.
 
 ## Address spaces and memory
 
-- One engine belongs to one vCPU thread. It keeps a FEXCore context per
-  address-space generation, execution mode, store order and floating-point
-  mode, at most eight, because FEXCore's block caches are keyed by guest RIP
-  alone. The runtime tells the engine which generations still exist
-  (`FexEngineOptions::generation_live`; a generation is never reused). The
-  space of a gone one becomes the next address space's, or is released before
-  the least recently used when the engine is full.
-  `x86-64-jit-space-recycling` holds the process's mappings flat across engines
-  made and destroyed.
-- Segmentation belongs to the model both engines share
-  ([`segments.hpp`](../segments.hpp)). FEXCore ends the dispatch unretired
-  before an instruction that needs it, and the engine runs the instruction
-  through the model. A compat32 address wraps at 4 GiB, and SYSCALL and
-  SYSENTER raise `#UD` there; compat32 code makes system calls with INT 0x80.
-- FEXCore's generated code reaches guest memory through an inline software TLB.
-  A miss calls the engine, which fills the entry from the static MMU or ends
-  the dispatch with the guest's fault, and the miss path preserves every
-  register the access sequence holds. An access that crosses a guest page, or
-  an ordered access that crosses a 16-byte granule, completes through a bounce
-  buffer in the address space's own fault order; a locked operand that crosses
-  a granule runs under the process-wide split-operand lock, as in the gadget
-  engine.
-- The engine joins the code-page registry with a function that retires its own
-  TLB entry for a page, and counts a page in before the decoder reads its
-  bytes. Only a store to a page the registry holds publishes a code change,
-  and each such store publishes once it has landed. When a registration finds
-  a participant stuck inside the engine for longer than its bound, the engine
-  drops the code of the page at every hand-over until that participant has
-  moved or left. A publishing store into the code of the unit running it
-  stops that unit before it stores.
-- The engine registers the frame a page maps before the decoder reads the
-  page, at every query that names it (FEXCore asks again only after the
-  page's code is dropped), also when the address space has no registry, so a
-  store through another address of the frame publishes at this address
-  space. A store publishes when the frame has a holder at another
-  address, whether or not its own page is executable: the store is not
-  filled into the TLB, lands, and publishes at every holder, and a unit that
-  holds such an address stops before it stores. A registration that fails or
-  is refused answers the query with the fetch fault the kernel resolves, and
-  64 in a row end the space as a space that could not be made.
-- The engine learns of the address space's changes as two histories, mapping
-  and code
-  (see [`uml_darwin_static_mmu.h`](../../../include/uml_darwin_static_mmu.h)); a
-  reader further behind than the history reaches drops every translation of the
-  space.
-- The runtime hands an engine the histories at every entry, so a vCPU looks
-  for code changes only between runs. CPUID and IRET are x86's serializing
-  instructions in user code and each ends the run (`serialized`); the runtime
-  then hands over the histories before the next instruction. SERIALIZE is not
-  decoded and raises `#UD`, as on the gadget engine.
-- Embedded FEXCore has no guard-page signal handler, so the maintained series
-  bounds every write to a code buffer and restarts the compile with twice the
-  space on an overrun (`code_buffer_restarts()`;
-  `x86-64-jit-code-buffer-growth` makes every large unit grow). A space drops
-  its translations without allocating, and a buffer grows only when the
-  translations of one space fill it.
+- One engine belongs to one vCPU thread and keeps bounded FEXCore contexts
+  keyed by address-space generation, execution mode, store order and FP mode
+  (`fex_engine.hpp`), recycling dead generations first.
+- Segmentation uses [`segments.hpp`](../segments.hpp); compat32 wraps at
+  4 GiB, uses `INT 0x80` and raises `#UD` on `SYSCALL`/`SYSENTER`.
+- Inline software TLB misses call into the engine (preserving all live
+  registers); page/granule crossings use a bounce buffer, and cross-granule
+  locked operands use `../split_operand_lock.hpp`. A split locked operand
+  checks write access in operand order before it is copied, so it reports
+  every fault as a write, at the first page it cannot write; a locked bit
+  operation probes the whole operand that holds its bit before it changes a
+  byte.
+- The engine registers each frame and acquires a settled
+  [page-registry hold](../code_page_registry.hpp) before decoding. It
+  declines a fetch when a hold is unavailable. An unsettled page-registry
+  hold backs off briefly and stays retryable. The space fails after
+  `registration_failure_limit` consecutive registration failures.
+  Pending alias writers can also force invalidation at hand-over. Stores to
+  cached code or aliased frames publish, stopping the running unit on
+  self-modification.
+- Mapping and code-change histories sync on entry. A whole-page code change
+  can be skipped when the space's page index is complete and has no entry
+  for the page. `CPUID` and `IRET` end the run (`serialized`) to pick up
+  cross-vCPU code changes, while `SERIALIZE` raises `#UD`.
+- Without guard-page signal handlers, FEXCore code buffers check bounds and
+  restart compilation at twice the size on overrun.
+- FEXCore writes executable memory only through the owner's `writable_alias`,
+  so the engine runs on the owner's region route, where one blessed region
+  stays read-execute for good. The `-region` variant of every `x86-64-jit-*`
+  and `x86-64-tier-switch-*` test links the region test owner and prepares one
+  region before `main`.
+- `FexEngineOptions::code_buffer_bytes` fixes the size of every code buffer:
+  it never grows, a compile that finds it full drops the space's translations
+  and starts the buffer over in place, a unit too large for the empty buffer is
+  compiled again from fewer instructions, and only an instruction that does not
+  fit stops the process (`x86-64-jit-code-buffer-wrap`,
+  `x86-64-jit-code-buffer-split`, `x86-64-jit-large-unit`). A fixed buffer is
+  one thread's: a second thread on a context is refused. A buffer no longer
+  than a branch reaches starts with the stubs its units' cold paths share,
+  which take part of its size and stay when it starts over.
+
+## Translated code store
+
+The x86-64 JIT shares a bounded in-memory store of relocatable units across
+its spaces and vCPUs. Placement requires a held executable destination and
+a match for every byte the decoder observed. A placed unit participates in
+the ordinary mapping and code invalidation paths.
+
+Funding starts at 272 MiB and requires at least 70% of the class's
+executable capacity to remain. The iOS device charges the store and
+per-carrier scratch before sizing its prepared executable region. macOS
+funds the store beside FEXCore's existing native cache. Code-map recording
+compiles each destination directly so every page digest is represented.
 
 ## State at every exit
 
-A dispatch leaves the engine at a system call, a fault, a TLB miss the runtime
-must resolve, an exhausted budget or a pending interrupt, often in the middle
-of a block. At each exit the guest registers, RFLAGS, the vector registers and
-the x87 stack and TOP are precise. A fault leaves the state as its instruction
-found it, because the guest resolves the fault, a copy-on-write store among
-them, and runs the instruction again; register allocation therefore never
-commits a value to a guest register before a later access of the same
-instruction that can fault. The exceptions probe's fault-state mode holds both
-engines to that, except the flags after a read-modify-write whose store
-faults, which the JIT can report other than as the instruction found them, and
-the x87 status bits of a store of ST(0) and the MXCSR flags of VCVTPS2PH to
-memory, which the faulting instruction has already changed;
-`x86-64-jit-retirement` pins that gap. It pins one more: a split CMPXCHG
-whose compare fails writes its operand back from the copy it read, which
-loses a store another vCPU made since.
-
-A dispatch reports as retired only the instructions that completed, as the
-gadget engine does, and retires exactly one instruction, or one element of a
-repeated string instruction, when RFLAGS.TF is set on entry. The `--retirement`
-cases of the corpus runners hold both engines to the same counts. A signal
-handler without SA_RESTORER returns to `DARWIN_UML_SIGRETURN_TRAMPOLINE`, which
-no guest page backs on the x86-64 slice; the seam turns the fetch fault there
-into `rt_sigreturn`, as the gadget runtime does.
+GPRs, `RFLAGS`, vectors, x87 stack and `TOP` are precise at every exit, and
+faults leave state as the instruction found it — with two gaps pinned by
+`x86-64-jit-retirement`: a faulting read-modify-write store (and `ST(0)` store
+x87 status / `VCVTPS2PH` MXCSR) may report modified flags, and a failed split
+`CMPXCHG` writes back its read copy. Single-step (`RFLAGS.TF`) retires one
+instruction (or one string-repeat iteration). Fetch faults at
+`DARWIN_UML_SIGRETURN_TRAMPOLINE` become `rt_sigreturn` in the runtime seam.
 
 ## Guest-visible model
 
-- CPUID comes from `../cpuid.hpp`, with nothing withheld; AVX and AVX2 run as
-  pairs of 128-bit operations on hosts without 256-bit SVE. x87 is the full
-  80-bit format. RDRAND and RDSEED read the host CSPRNG through a helper and
-  always succeed.
-- An encoding the decoder or the dispatcher refuses raises `#UD`, never a host
-  failure, as do FEXCore's reserved escapes 0F 3E and 0F 3F and AMD's 3DNow!,
-  FEMMS, SSE4a and CLZERO, as on an Intel core. The system instructions follow
-  the gadget engine's
-  [model](../gadgets/README.md#guest-visible-model): the privileged ones raise
-  `#GP` before they touch memory.
-- SIMD floating point gives x86's results whatever the host's features. The
-  maintained series follows each x86 SIMD floating-point operation with an
-  `EmbedderFPCheck` op that tests the host's result in line, and a cold path
-  hands the cases where arm64 arithmetic can differ to `../fp_model.cpp`, which
-  computes x86's result in integers and SoftFloat. FEXCore's FEAT_AFP path
-  stays off ([optimization history](../../../../docs/optimization-history.md#floating-point-control-features)).
-- A translation assumes its context's floating-point mode: MXCSR.DAZ and FTZ,
-  which exceptions MXCSR unmasks, whether the x87 control word unmasks any, and
-  RFLAGS.AC. An instruction that changes the mode ends the dispatch after
-  itself, and the next one runs in the new mode's space.
-- MXCSR, the sticky exception flags, the three flags that stay inexact
-  (`x86-64-jit-masked-flags`), the exceptions a guest enables (`#XM`, `#MF`,
-  `#AC`), the x87 transcendentals and the known deviations are the gadget
-  engine's: see its [floating-point environment](../gadgets/README.md#floating-point-environment)
-  and [exceptions](../gadgets/README.md#exceptions-the-guest-enables). The JIT
-  checks `#AC` on every access of an instruction where the gadget engine checks
-  the first.
+- CPUID comes from `../cpuid.hpp`; AVX/AVX2 lower to 128-bit pairs without
+  256-bit SVE; x87 is 80-bit; `RDRAND`/`RDSEED` read host CSPRNG.
+- Refused encodings, FEXCore escapes `0F 3E`/`0F 3F` and AMD 3DNow!/FEMMS/SSE4a/CLZERO
+  raise `#UD`. System instructions follow the gadget engine's
+  [model](../gadgets/README.md#guest-visible-model).
+- SIMD FP follows each operation with `EmbedderFPCheck` and falls back to
+  `../fp_model.cpp` where arm64 differs; FEXCore's `FEAT_AFP` path stays off
+  ([optimization history](../../../../docs/optimization-history.md#floating-point-control-features)).
+- Contexts are keyed by FP/exception mode (`DAZ`/`FTZ`, unmasked `MXCSR`/x87,
+  `RFLAGS.AC`); mode-changing instructions end the dispatch. `MXCSR`, inexact
+  flags, enabled exceptions (`#XM`, `#MF`, `#AC`), x87 transcendentals and
+  deviations match the gadget engine's
+  [floating-point environment](../gadgets/README.md#floating-point-environment)
+  and [exceptions](../gadgets/README.md#exceptions-the-guest-enables), except
+  the JIT checks `#AC` on every access.
 
 ## Memory order
 
-x86 keeps every store after the stores before it and every load after the
-loads before it. The JIT keeps that order for an address space the kernel marks
-shared (`DARWIN_UML_DISPATCH_MM_SHARED`, set as the
-[common kernel README](../../../../kernel/common/README.md) states) and drops
-it elsewhere, where no other agent can tell. An ordered space is a FEXCore
-context with TSO on, and the engine fences each side of a REP MOVS or STOS; an
-unordered space uses plain loads and stores. MFENCE, locked instructions and
-XCHG stay full barriers in both. The mark alone decides; no setting overrides
-it. A dispatch the kernel marks shared that runs unordered code breaks the
-contract, and the runtime logs it. `UML_X86_MM_SHARED_LOG` logs each change of
-the mark. `x86-64-jit-store-order` runs message passing between two engines on
-two host threads and would notice the order going missing.
+The JIT enforces x86 TSO (and fences `REP MOVS`/`STOS`) when the kernel marks
+the address space shared (`DARWIN_UML_DISPATCH_MM_SHARED`,
+[common kernel README](../../../../kernel/common/README.md)) and drops TSO
+elsewhere; `MFENCE`, `LOCK` and `XCHG` stay full barriers in both. No switch
+overrides the mark; `UML_X86_MM_SHARED_LOG` logs mark transitions and
+`x86-64-jit-store-order` pins cross-thread ordering.
+
+## Code map
+
+`DARWIN_UML_X86_JIT_CODE_MAP` (or `FexEngineOptions::code_map_path`) names a
+file to which every context appends each compiled block as the content digest
+of its entry's page and the entry's offset
+([`code_page_digest.hpp`](../code_page_digest.hpp)).
+[`tests/perf/symbolize_x86_guest_samples.py`](../../../../tests/perf/symbolize_x86_guest_samples.py)
+places the entries in the files of an image by that digest.
 
 ## Build and test
 
@@ -194,14 +150,8 @@ two host threads and would notice the order going missing.
 cmake --workflow --preset check-unit
 ```
 
-On macOS the unit tree builds this engine. `ctest -R '^x86-64-(jit|tier)-'`
-runs its tests. `x86-64-jit-instruction-corpus` runs the x86-64 instruction
-corpus through the engine, and the pinned FEX i386 corpus and the compat32
-`--retirement` cases go through it too.
+Focused tests (macOS): `ctest -R '^x86-64-(jit|tier)-'`,
+`x86-64-jit-instruction-corpus` and `x86-64-jit-sse-exactness`.
 [`jit_corpus_exclusions.tsv`](../../../../tests/unit/x86_64/jit_corpus_exclusions.tsv)
-names each record the engine is known to fail with its class; the test fails
-when a listed record passes or a row names no record, so a fix removes its
-rows in the same change. `x86-64-jit-sse-exactness` runs the SIMD differential
-harness against the same x86 model as the gadget engine's
-`x86-64-sse-exactness`. The campaign is in
-[`docs/testing.md`](../../../../docs/testing.md#x86-instruction-conformance).
+tracks known failures and fails if a listed record passes (remove rows when
+fixing). See [`docs/testing.md`](../../../../docs/testing.md#x86-instruction-conformance).

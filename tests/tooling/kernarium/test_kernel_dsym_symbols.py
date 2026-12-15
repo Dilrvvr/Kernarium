@@ -64,8 +64,9 @@ def elf_with_functions(functions, objects=(), outside=()):
     section_offset = len(body)
 
     def section(name, kind, flags, addr, offset, size, link=0, info=0, entsize=0):
-        return struct.pack("<IIQQQQIIQQ", name, kind, flags, addr, offset, size,
-                           link, info, 8, entsize)
+        return struct.pack(
+            "<IIQQQQIIQQ", name, kind, flags, addr, offset, size, link, info, 8, entsize
+        )
 
     sections = (
         section(0, 0, 0, 0, 0, 0)
@@ -76,16 +77,38 @@ def elf_with_functions(functions, objects=(), outside=()):
     )
     body += sections
     program_headers = struct.pack(
-        "<IIQQQQQQ", 1, 5, 0, VADDR, VADDR, TEXT_OFFSET + len(text),
-        TEXT_OFFSET + len(text), 0x1000
+        "<IIQQQQQQ", 1, 5, 0, VADDR, VADDR, TEXT_OFFSET + len(text), TEXT_OFFSET + len(text), 0x1000
     ) + struct.pack(
-        "<IIQQQQQQ", 1, 4, rodata_offset, VADDR + rodata_offset,
-        VADDR + rodata_offset, len(rodata), len(rodata), 0x1000
+        "<IIQQQQQQ",
+        1,
+        4,
+        rodata_offset,
+        VADDR + rodata_offset,
+        VADDR + rodata_offset,
+        len(rodata),
+        len(rodata),
+        0x1000,
     )
     header = (
-        b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
-        + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, VADDR + TEXT_OFFSET, 64,
-                      section_offset, 0, 64, 56, 2, 64, 5, 4)
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + bytes(8)
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            3,
+            183,
+            1,
+            VADDR + TEXT_OFFSET,
+            64,
+            section_offset,
+            0,
+            64,
+            56,
+            2,
+            64,
+            5,
+            4,
+        )
     )
     image = bytearray(header + program_headers)
     image += bytes(TEXT_OFFSET - len(image))
@@ -95,11 +118,15 @@ def elf_with_functions(functions, objects=(), outside=()):
 
 def run(*command, check=True):
     result = subprocess.run(
-        [str(part) for part in command], stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=120, check=False)
+        [str(part) for part in command],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
     if check and result.returncode != 0:
-        raise AssertionError(
-            f"{command[0]} failed ({result.returncode}): {result.stderr}")
+        raise AssertionError(f"{command[0]} failed ({result.returncode}): {result.stderr}")
     return result
 
 
@@ -109,18 +136,35 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         cls.scratch = tempfile.TemporaryDirectory(prefix="kernel dsym symbols ")
         cls.addClassCleanup(cls.scratch.cleanup)
         cls.root = Path(cls.scratch.name)
-        cls.functions = [("alpha", 0x0), ("beta", 0x40), ("dup", 0x80),
-                         ("dup", 0xC0), ("_leading", 0x100), ("dup", 0x140)]
+        cls.functions = [
+            ("alpha", 0x0),
+            ("beta", 0x40),
+            ("dup", 0x80),
+            ("dup", 0xC0),
+            ("_leading", 0x100),
+            ("dup", 0x140),
+        ]
         cls.elf = cls.root / "kernel.elf"
-        cls.elf.write_bytes(elf_with_functions(
-            cls.functions, objects=[("not_a_function", 0x180)],
-            outside=[("in_rodata", 0x10)]))
+        cls.elf.write_bytes(
+            elf_with_functions(
+                cls.functions, objects=[("not_a_function", 0x180)], outside=[("in_rodata", 0x10)]
+            )
+        )
         source = cls.root / "host.c"
         source.write_text("int main(void) { return 0; }\n")
         cls.binary = cls.root / "host"
-        run("xcrun", "clang", "-arch", "arm64", "-g", "-o", cls.binary, source,
+        run(
+            "xcrun",
+            "clang",
+            "-arch",
+            "arm64",
+            "-g",
+            "-o",
+            cls.binary,
+            source,
             f"-Wl,-sectcreate,__TEXT,__uml_elf,{cls.elf}",
-            "-Wl,-sectalign,__TEXT,__uml_elf,0x4000")
+            "-Wl,-sectalign,__TEXT,__uml_elf,0x4000",
+        )
 
     def make_dsym(self, name="host"):
         dsym = self.root / f"{name}.dSYM"
@@ -132,7 +176,9 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         text = run("xcrun", "otool", "-l", path).stdout
         match = re.search(
             r"sectname __uml_elf\n\s+segname __TEXT\n\s+addr (0x[0-9a-f]+)\n"
-            r"\s+size (0x[0-9a-f]+)", text)
+            r"\s+size (0x[0-9a-f]+)",
+            text,
+        )
         self.assertIsNotNone(match)
         return int(match.group(1), 16), int(match.group(2), 16)
 
@@ -150,8 +196,9 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         return names
 
     def add_symbols(self, dwarf, elf=None, check=True):
-        return run(sys.executable, "-B", TOOL, "--dsym", dwarf,
-                   "--elf", elf or self.elf, check=check)
+        return run(
+            sys.executable, "-B", TOOL, "--dsym", dwarf, "--elf", elf or self.elf, check=check
+        )
 
     def test_functions_appear_at_the_sections_addresses(self):
         _, dwarf = self.make_dsym()
@@ -170,12 +217,15 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         self.assertEqual(after["___uml_kernel_symbols"], section)
         for name in ("_not_a_function", "_in_rodata", "_undefined_function"):
             self.assertNotIn(name, after, "only executable functions are named")
-        self.assertTrue(set(before.items()) <= set(after.items()),
-                        "the symbols the dSYM had are kept")
+        self.assertTrue(
+            set(before.items()) <= set(after.items()), "the symbols the dSYM had are kept"
+        )
         verify = run("xcrun", "dwarfdump", "--verify", dwarf)
         self.assertIn("No errors", verify.stdout + verify.stderr)
-        self.assertEqual(run("xcrun", "dwarfdump", "--uuid", dwarf).stdout.split()[1],
-                         run("xcrun", "dwarfdump", "--uuid", self.binary).stdout.split()[1])
+        self.assertEqual(
+            run("xcrun", "dwarfdump", "--uuid", dwarf).stdout.split()[1],
+            run("xcrun", "dwarfdump", "--uuid", self.binary).stdout.split()[1],
+        )
 
     def test_the_symbolicator_names_the_kernel_function(self):
         _, dwarf = self.make_dsym()
@@ -185,8 +235,9 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         base = section + TEXT_OFFSET
 
         def symbolicate(address):
-            return run("xcrun", "atos", "-o", dwarf, "-arch", "arm64",
-                       "-l", hex(load), hex(address)).stdout.strip()
+            return run(
+                "xcrun", "atos", "-o", dwarf, "-arch", "arm64", "-l", hex(load), hex(address)
+            ).stdout.strip()
 
         self.assertRegex(symbolicate(base + 0x44), r"^beta \(in host\) \+ 4$")
         self.assertRegex(symbolicate(base + 0xC8), r"^dup~2 \(in host\) \+ 8$")
@@ -223,8 +274,8 @@ class KernelDsymSymbolsTests(unittest.TestCase):
         run("xcrun", "clang", "-arch", "arm64", "-g", "-o", plain, source)
         run("xcrun", "dsymutil", plain, "-o", self.root / "plain.dSYM")
         result = self.add_symbols(
-            self.root / "plain.dSYM/Contents/Resources/DWARF/plain",
-            check=False)
+            self.root / "plain.dSYM/Contents/Resources/DWARF/plain", check=False
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no __TEXT,__uml_elf section", result.stderr)
 

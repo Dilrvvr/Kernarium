@@ -22,9 +22,7 @@ class BootImageError(ValueError):
     pass
 
 
-def compare_ramdisk(
-    source: BinaryIO, image: android_image.BootImage, expected_path: Path
-) -> None:
+def compare_ramdisk(source: BinaryIO, image: android_image.BootImage, expected_path: Path) -> None:
     if expected_path.is_symlink() or not expected_path.is_file():
         raise BootImageError(f"ramdisk must be a regular non-symlink file: {expected_path}")
     if expected_path.stat().st_size != image.ramdisk_size:

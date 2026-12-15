@@ -43,12 +43,20 @@ from test_oldapp_runner import Dex  # noqa: E402  (the independent DEX reader of
 
 ACC_STATIC, ACC_NATIVE, ACC_PUBLIC = 0x8, 0x100, 0x1
 OWNER = "Lorg/example/andarium/getdentsprobe/Probe;"
-PASSING = {"pointer_bytes": "4", "control_getdents64": "pass", "getdents": "pass", "getdents_entries": "3", "done": "1"}
+PASSING = {
+    "pointer_bytes": "4",
+    "control_getdents64": "pass",
+    "getdents": "pass",
+    "getdents_entries": "3",
+    "done": "1",
+}
 EXPECTED_KEYS = tuple(runner.EXPECTED)
 # What the platform logs for a process the policy killed at ARM 141 (the lines of a real run on the accepted release).
-KILL_LOG = ("11-24 02:49:08.959  2161  2161 F libc    : Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP), "
-            "syscall 141 in tid 2161 (m.getdentsprobe), pid 2161 (m.getdentsprobe)\n"
-            "11-24 02:49:09.542  2175  2175 F DEBUG   : Cause: seccomp prevented call to disallowed arm system call 141\n")
+KILL_LOG = (
+    "11-24 02:49:08.959  2161  2161 F libc    : Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP), "
+    "syscall 141 in tid 2161 (m.getdentsprobe), pid 2161 (m.getdentsprobe)\n"
+    "11-24 02:49:09.542  2175  2175 F DEBUG   : Cause: seccomp prevented call to disallowed arm system call 141\n"
+)
 
 
 class ProbePackageTests(unittest.TestCase):
@@ -68,7 +76,9 @@ class ProbePackageTests(unittest.TestCase):
         dex = Dex(probe.getdents_probe_dex.build_dex())
         methods = dex.class_methods()
         self.assertEqual(set(methods), {"<init>", "onReceive", "run"})
-        self.assertEqual(methods["run"], (ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0), "a native method has no code")
+        self.assertEqual(
+            methods["run"], (ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0), "a native method has no code"
+        )
         self.assertEqual(methods["onReceive"][0], ACC_PUBLIC)
         self.assertNotEqual(methods["onReceive"][1], 0)
         listed = {(klass, name, shorty, ret) for klass, name, shorty, ret in dex.methods}
@@ -77,8 +87,10 @@ class ProbePackageTests(unittest.TestCase):
         self.assertIn(("Landroid/content/BroadcastReceiver;", "setResultData", "VL", "V"), listed)
         # const-string, loadLibrary, run, move-result-object, setResultData, return-void
         opcodes = [unit & 0xFF for unit in dex.instructions(methods["onReceive"][1])]
-        self.assertEqual([opcode for opcode in opcodes if opcode in (0x1A, 0x71, 0x0C, 0x6E, 0x0E)],
-                         [0x1A, 0x71, 0x71, 0x0C, 0x6E, 0x0E])
+        self.assertEqual(
+            [opcode for opcode in opcodes if opcode in (0x1A, 0x71, 0x0C, 0x6E, 0x0E)],
+            [0x1A, 0x71, 0x71, 0x0C, 0x6E, 0x0E],
+        )
         self.assertIn(probe.PROBE_LIBRARY, dex.strings)
 
     def test_the_dex_class_and_the_library_name_match_the_native_source(self) -> None:
@@ -92,8 +104,11 @@ class ProbePackageTests(unittest.TestCase):
         self.assertRegex(source, r"kGetdents = 141;")
         self.assertRegex(source, r"kGetdents64 = 217;")
         self.assertIn("/proc/self/task", source)
-        self.assertNotIn("#include <", source.replace("#include <stddef.h>", "").replace("#include <stdint.h>", ""),
-                         "no Android or bionic header: the library is built freestanding")
+        self.assertNotIn(
+            "#include <",
+            source.replace("#include <stddef.h>", "").replace("#include <stdint.h>", ""),
+            "no Android or bionic header: the library is built freestanding",
+        )
 
     def test_the_manifest_is_a_32_bit_receiver_that_only_an_explicit_component_starts(self) -> None:
         manifest = binary_xml.decode_manifest(binary_xml.encode_manifest(probe.manifest_tree()))
@@ -119,22 +134,33 @@ class ProbePackageTests(unittest.TestCase):
             package = probe.build_apk(scratch / "probe.apk", library)
             with zipfile.ZipFile(package) as archive:
                 names = set(archive.namelist())
-                self.assertEqual(archive.read("lib/armeabi-v7a/libkgetdentsprobe.so"), b"\x7fELFprobe")
+                self.assertEqual(
+                    archive.read("lib/armeabi-v7a/libkgetdentsprobe.so"), b"\x7fELFprobe"
+                )
             self.assertIn("classes.dex", names)
-            self.assertEqual({name for name in names if name.startswith("lib/")}, {"lib/armeabi-v7a/libkgetdentsprobe.so"},
-                             "armeabi-v7a only: the 32-bit zygote starts it")
-            self.assertTrue(any(name.startswith("META-INF/") and name.endswith(".RSA") for name in names))
+            self.assertEqual(
+                {name for name in names if name.startswith("lib/")},
+                {"lib/armeabi-v7a/libkgetdentsprobe.so"},
+                "armeabi-v7a only: the 32-bit zygote starts it",
+            )
+            self.assertTrue(
+                any(name.startswith("META-INF/") and name.endswith(".RSA") for name in names)
+            )
 
     def test_the_native_source_builds_freestanding_for_armv7(self) -> None:
         clang, lld = shutil.which("clang++"), shutil.which("ld.lld")
         if clang is None or lld is None:
             self.skipTest("no clang++ or ld.lld on PATH")
         with tempfile.TemporaryDirectory(prefix="getdents-test-") as scratch_name:
-            path = probe.compile_library(Path(scratch_name) / "libkgetdentsprobe.so", clang=clang, lld=lld)
+            path = probe.compile_library(
+                Path(scratch_name) / "libkgetdentsprobe.so", clang=clang, lld=lld
+            )
             data = path.read_bytes()
             self.assertEqual(data[:4], b"\x7fELF")
             self.assertEqual(data[4], 1, "ELF32")
-            self.assertEqual(struct.unpack_from("<HH", data, 16), (3, 40), "a shared object for ARM")
+            self.assertEqual(
+                struct.unpack_from("<HH", data, 16), (3, 40), "a shared object for ARM"
+            )
             symbol = "Java_" + probe.getdents_probe_dex.CLASS_NAME.replace(".", "_") + "_run"
             self.assertIn(symbol.encode(), data)
             # bionic resolves an undefined symbol only in the libraries the object names.
@@ -147,7 +173,10 @@ class ProbePackageTests(unittest.TestCase):
 class VerdictTests(unittest.TestCase):
     def test_the_parsers_read_the_probes_entries_and_the_broadcasts_result_data(self) -> None:
         self.assertEqual(runner.parse_result("a=1;b=two;\nc=3"), {"a": "1", "b": "two", "c": "3"})
-        self.assertEqual(runner.broadcast_data('Broadcast completed: result=0, data="x=1;done=1"\n'), "x=1;done=1")
+        self.assertEqual(
+            runner.broadcast_data('Broadcast completed: result=0, data="x=1;done=1"\n'),
+            "x=1;done=1",
+        )
         self.assertEqual(runner.broadcast_data("Broadcast completed: result=0\n"), "")
 
     def test_a_probe_that_lists_the_directory_passes(self) -> None:
@@ -182,8 +211,12 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("ended before its last line", str(raised.exception))
 
     def test_every_difference_is_named(self) -> None:
-        for key, value in (("pointer_bytes", "8"), ("control_getdents64", "fail"), ("getdents", "fail"),
-                           ("getdents", "error")):
+        for key, value in (
+            ("pointer_bytes", "8"),
+            ("control_getdents64", "fail"),
+            ("getdents", "fail"),
+            ("getdents", "error"),
+        ):
             with self.assertRaises(runner.Failure, msg=f"{key}={value}") as raised:
                 runner.evaluate({**PASSING, key: value})
             self.assertIn(f"{key}={value} (expected", str(raised.exception))
@@ -196,11 +229,13 @@ class VerdictTests(unittest.TestCase):
             self.assertTrue(f"{key}=<missing>" in str(raised.exception) or key == "done", key)
 
     def test_the_log_evidence_is_the_lines_of_the_kill(self) -> None:
-        log = (KILL_LOG
-               + "11-24 02:49:09.624   583  2178 I am_crash: [583,0,org.example.andarium.getdentsprobe,1,Native crash]\n"
-               "11-24 10:00:00.2 0 0 W auditd: type=1326 audit(1.1): sig=31 arch=40000028 syscall=141 compat=0\n"
-               "11-24 10:00:00.3 200 200 I ActivityManager: Start proc something else\n"
-               "11-24 10:00:00.4 300 300 I adbd   : seccomp mentioned by adbd\n")
+        log = (
+            KILL_LOG
+            + "11-24 02:49:09.624   583  2178 I am_crash: [583,0,org.example.andarium.getdentsprobe,1,Native crash]\n"
+            "11-24 10:00:00.2 0 0 W auditd: type=1326 audit(1.1): sig=31 arch=40000028 syscall=141 compat=0\n"
+            "11-24 10:00:00.3 200 200 I ActivityManager: Start proc something else\n"
+            "11-24 10:00:00.4 300 300 I adbd   : seccomp mentioned by adbd\n"
+        )
         evidence = runner.evidence_lines(log)
         self.assertIn("SYS_SECCOMP", evidence)
         self.assertIn("type=1326", evidence)
@@ -228,12 +263,18 @@ class FakeGuest:
 
 
 def broadcast(data: str | None) -> str:
-    return "Broadcasting: Intent\nBroadcast completed: result=0" + (f', data="{data}"' if data is not None else "") + "\n"
+    return (
+        "Broadcasting: Intent\nBroadcast completed: result=0"
+        + (f', data="{data}"' if data is not None else "")
+        + "\n"
+    )
 
 
 class StepTests(unittest.TestCase):
     def test_a_32_bit_abi_list_is_required(self) -> None:
-        self.assertIn("armeabi-v7a", runner.thirty_two_bit(FakeGuest({"abilist32": "armeabi-v7a,armeabi\n"})))
+        self.assertIn(
+            "armeabi-v7a", runner.thirty_two_bit(FakeGuest({"abilist32": "armeabi-v7a,armeabi\n"}))
+        )
         with self.assertRaises(runner.Failure):
             runner.thirty_two_bit(FakeGuest({"abilist32": "\n"}))
 
@@ -243,17 +284,30 @@ class StepTests(unittest.TestCase):
         self.assertEqual(guest.commands[0], ("uninstall", probe.PACKAGE))
         self.assertEqual(guest.commands[1], ("install", "-r", "/tmp/probe.apk"))
         with self.assertRaises(runner.Failure):
-            runner.install(FakeGuest({"install -r": "Failure [INSTALL_FAILED_NO_MATCHING_ABIS]\n"}), Path("/tmp/probe.apk"))
+            runner.install(
+                FakeGuest({"install -r": "Failure [INSTALL_FAILED_NO_MATCHING_ABIS]\n"}),
+                Path("/tmp/probe.apk"),
+            )
 
     def test_a_passing_probe_is_started_by_its_component_after_a_fresh_log(self) -> None:
-        guest = FakeGuest({"am broadcast": broadcast("pointer_bytes=4;control_getdents64=pass;getdents=pass;"
-                                                      "getdents_entries=3;done=1")})
+        guest = FakeGuest(
+            {
+                "am broadcast": broadcast(
+                    "pointer_bytes=4;control_getdents64=pass;getdents=pass;"
+                    "getdents_entries=3;done=1"
+                )
+            }
+        )
         self.assertIn("getdents=pass", runner.run_probe(guest))
         shells = [command[1] for command in guest.commands if command[0] == "shell"]
-        self.assertEqual(shells, [f"am force-stop {probe.PACKAGE}", f"am broadcast -n {probe.component()}"])
+        self.assertEqual(
+            shells, [f"am force-stop {probe.PACKAGE}", f"am broadcast -n {probe.component()}"]
+        )
         self.assertEqual(guest.commands[0], ("logcat", "-c"), "the log starts empty")
-        self.assertFalse([command for command in guest.commands if command[0] == "logcat" and "-d" in command],
-                         "a pass reads no log")
+        self.assertFalse(
+            [command for command in guest.commands if command[0] == "logcat" and "-d" in command],
+            "a pass reads no log",
+        )
 
     def test_a_probe_the_policy_killed_fails_with_the_lines_of_the_log(self) -> None:
         guest = FakeGuest({"am broadcast": broadcast(None), "logcat -d": KILL_LOG})
@@ -264,8 +318,10 @@ class StepTests(unittest.TestCase):
         self.assertIn("Fatal signal 31 (SIGSYS), code 1 (SYS_SECCOMP), syscall 141", text)
 
     def test_a_probe_that_never_reported_fails_with_the_log_of_its_process(self) -> None:
-        log = (f"E AndroidRuntime: FATAL EXCEPTION in {probe.PACKAGE}\n"
-               f"E AndroidRuntime: java.lang.UnsatisfiedLinkError: dlopen failed {probe.PACKAGE}\n")
+        log = (
+            f"E AndroidRuntime: FATAL EXCEPTION in {probe.PACKAGE}\n"
+            f"E AndroidRuntime: java.lang.UnsatisfiedLinkError: dlopen failed {probe.PACKAGE}\n"
+        )
         guest = FakeGuest({"am broadcast": broadcast(None), "logcat -d": log})
         with self.assertRaises(runner.Failure) as raised:
             runner.run_probe(guest)
@@ -274,8 +330,14 @@ class StepTests(unittest.TestCase):
         self.assertIn("UnsatisfiedLinkError", text)
 
     def test_a_probe_that_reported_but_did_not_pass_names_the_difference(self) -> None:
-        guest = FakeGuest({"am broadcast": broadcast("pointer_bytes=4;control_getdents64=pass;getdents=fail;"
-                                                      "getdents_entries=-1;getdents_reason=entries;done=1")})
+        guest = FakeGuest(
+            {
+                "am broadcast": broadcast(
+                    "pointer_bytes=4;control_getdents64=pass;getdents=fail;"
+                    "getdents_entries=-1;getdents_reason=entries;done=1"
+                )
+            }
+        )
         with self.assertRaises(runner.Failure) as raised:
             runner.run_probe(guest)
         self.assertIn("getdents=fail (expected pass)", str(raised.exception))
@@ -292,8 +354,11 @@ class RouteTests(unittest.TestCase):
     LINE = "getdents(unsigned int fd, struct linux_dirent *dirp, unsigned int count) lp32,x86_64"
 
     def test_the_route_table_names_bionic(self) -> None:
-        rows = [line.split("\t") for line in (self.ROOT / "projects.tsv").read_text().splitlines()
-                if line and not line.startswith(("#", "order"))]
+        rows = [
+            line.split("\t")
+            for line in (self.ROOT / "projects.tsv").read_text().splitlines()
+            if line and not line.startswith(("#", "order"))
+        ]
         bionic = [row for row in rows if row[1] == "p0036"]
         self.assertEqual(len(bionic), 1)
         row = bionic[0]
@@ -306,15 +371,28 @@ class RouteTests(unittest.TestCase):
         patches = sorted(path for path in series.iterdir() if path.suffix == ".patch")
         self.assertEqual(len(patches), 1)
         text = patches[0].read_text()
-        diff = text[text.index("\ndiff --git "):]
-        self.assertEqual(re.findall(r"^diff --git a/(\S+) b/\S+$", diff, re.MULTILINE), ["libc/SECCOMP_ALLOWLIST_APP.TXT"])
-        added = [line for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
-        removed = [line for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")]
+        diff = text[text.index("\ndiff --git ") :]
+        self.assertEqual(
+            re.findall(r"^diff --git a/(\S+) b/\S+$", diff, re.MULTILINE),
+            ["libc/SECCOMP_ALLOWLIST_APP.TXT"],
+        )
+        added = [
+            line
+            for line in diff.splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        ]
+        removed = [
+            line
+            for line in diff.splitlines()
+            if line.startswith("-") and not line.startswith("---")
+        ]
         self.assertEqual(added, ["+" + self.LINE])
         self.assertEqual(removed, [])
         context = diff.splitlines()
         position = context.index("+" + self.LINE)
-        self.assertTrue(context[position - 1].startswith(" open(const char *path, int oflag, ... ) lp32,x86_64"))
+        self.assertTrue(
+            context[position - 1].startswith(" open(const char *path, int oflag, ... ) lp32,x86_64")
+        )
 
 
 class RegistrationTests(unittest.TestCase):

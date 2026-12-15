@@ -162,5 +162,7 @@ mPerIDForCurrentUser={0=ID: 0 SSID: "Cafe" PROVIDER-NAME: null BSSID: null FQDN:
 STATES["synthetic-decoy-in-block"] = STATES["unconnected-off"]
 _decoy = '2026-11-14T05:47:20.000000 - setNetworkSelectionStatus: configKey="Q ID: 7 SSID: "VirtWifi""NONE'
 DUMPS["synthetic-decoy-in-block"] = "\n".join(
-    line for original in DUMPS["unconnected-off"].split("\n")
-    for line in ([original, _decoy] if "ID: " in original and " SSID: " in original else [original]))
+    line
+    for original in DUMPS["unconnected-off"].split("\n")
+    for line in ([original, _decoy] if "ID: " in original and " SSID: " in original else [original])
+)

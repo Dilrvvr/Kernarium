@@ -28,7 +28,7 @@ name	version	products	repository	commit	source_paths	patch_series
 fixture	1.0	fixture	https://example.invalid/fixture.git	$BASE	.	patches/fixture/series.tsv
 EOF
 UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
+	UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
 	"$REGENERATOR" --dependency fixture --source "$SOURCE" >/dev/null
 
 SERIES="$METADATA/patches/fixture/series.tsv"
@@ -50,7 +50,7 @@ printf '%s\n' second >>"$SOURCE/payload.txt"
 git -C "$SOURCE" commit --quiet --amend -am 'fixture: amended maintained change'
 printf '%s\n' '# forbidden manual edit' >>"$METADATA/patches/fixture/$PATCH"
 UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
+	UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
 	"$REGENERATOR" --dependency fixture --source "$SOURCE" >/dev/null
 ! grep -R -q 'forbidden manual edit' "$METADATA/patches/fixture" ||
 	fail "regenerator retained manual patch-file editing"
@@ -62,7 +62,7 @@ grep -q 'fixture-amended-maintained-change.patch' "$SERIES" ||
 # A detached topic regenerates like a branch.
 git -C "$SOURCE" switch --quiet --detach
 UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
+	UML_DEPENDENCY_METADATA_ROOT="$METADATA" \
 	"$REGENERATOR" --dependency fixture --source "$SOURCE" >/dev/null
 [ "$(awk -F '\t' '$1 == "tree" { print $2 }' "$SERIES")" = \
 	"$(git -C "$SOURCE" rev-parse 'HEAD^{tree}')" ] ||
@@ -105,7 +105,7 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 	'rootfs-vulkan:patches/mesa/series.tsv+patches/mesa/series.tsv' \
 	>"$LAYERED/dependencies/manifest.tsv"
 UML_DEPENDENCY_MANIFEST="$LAYERED/dependencies/manifest.tsv" \
-UML_DEPENDENCY_METADATA_ROOT="$LAYERED/dependencies" \
+	UML_DEPENDENCY_METADATA_ROOT="$LAYERED/dependencies" \
 	"$REGENERATOR" --dependency mesa --source "$LSOURCE" >/dev/null
 [ "$(awk -F '\t' '$1 == "patch" { print $2 }' "$OWNED/series.tsv" | tr '\n' ' ')" = \
 	'fixture-host-change.patch fixture-second-host-change.patch ' ] ||

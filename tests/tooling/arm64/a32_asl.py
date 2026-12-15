@@ -60,12 +60,29 @@ TOKEN = re.compile(
     r"[-+*/<>!(){}\[\],.:;=^|&]))"
 )
 PRECEDENCE = {
-    "||": 1, "&&": 2,
-    "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "IN": 3,
-    "OR": 4, "EOR": 4, "XOR": 4, "AND": 4,
-    "+": 5, "-": 5, "::": 5,
-    "*": 6, "DIV": 6, "MOD": 6, "DIVRM": 6, "/": 6,
-    "<<": 7, ">>": 7,
+    "||": 1,
+    "&&": 2,
+    "==": 3,
+    "!=": 3,
+    "<": 3,
+    "<=": 3,
+    ">": 3,
+    ">=": 3,
+    "IN": 3,
+    "OR": 4,
+    "EOR": 4,
+    "XOR": 4,
+    "AND": 4,
+    "+": 5,
+    "-": 5,
+    "::": 5,
+    "*": 6,
+    "DIV": 6,
+    "MOD": 6,
+    "DIVRM": 6,
+    "/": 6,
+    "<<": 7,
+    ">>": 7,
     "^": 8,
 }
 TERMINATORS = ("elsif", "else", "end", "when", "otherwise", "until")
@@ -82,7 +99,7 @@ def tokenize(text: str) -> list[str]:
             return result
         match = TOKEN.match(text, position)
         if match is None or match.end() == position:
-            raise AslError(f"cannot tokenize ASL near {text[position:position + 40]!r}")
+            raise AslError(f"cannot tokenize ASL near {text[position : position + 40]!r}")
         result.append(match.group(match.lastgroup))
         position = match.end()
 
@@ -102,7 +119,7 @@ class Parser:
         if token is None or (expected is not None and token != expected):
             raise AslError(
                 f"expected {expected!r}, found {token!r} in "
-                f"{' '.join(self.tokens[max(0, self.index - 8):self.index + 8])!r}"
+                f"{' '.join(self.tokens[max(0, self.index - 8) : self.index + 8])!r}"
             )
         self.index += 1
         return token
@@ -259,9 +276,7 @@ class Parser:
                         self.take(",")
                 self.take("]")
                 node = ("slice", node, slices)
-            elif token == "." and re.fullmatch(
-                r"[A-Za-z_][A-Za-z0-9_]*", self.peek(1) or ""
-            ):
+            elif token == "." and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.peek(1) or ""):
                 self.take(".")
                 node = ("member", node, self.take())
             else:
@@ -287,7 +302,7 @@ class Parser:
                 depth -= 1
             elif token == ";" and depth == 0:
                 break
-        return ("opaque", " ".join(self.tokens[start:self.index]))
+        return ("opaque", " ".join(self.tokens[start : self.index]))
 
     def statement(self):
         start = self.index
@@ -346,7 +361,7 @@ class Parser:
             header_start = self.index
             while self.peek() not in (None, "do"):
                 self.take()
-            header = " ".join(self.tokens[header_start:self.index])
+            header = " ".join(self.tokens[header_start : self.index])
             self.take("do")
             body = self.statements(TERMINATORS)
             self.take("end")

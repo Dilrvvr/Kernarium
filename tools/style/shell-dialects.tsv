@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# path	dialect
+android/lineage-24/build/build-number-properties.sh	bash
+android/lineage-24/build/common.sh	sh
+dependencies/build-common.sh	sh
+dependencies/series-field.sh	sh
+kernel/common/tooling/config-fragments.sh	sh
+tests/tooling/support/expect.sh	sh
+tools/rootfs/producer.sh	sh

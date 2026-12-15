@@ -48,21 +48,34 @@ __all__ = [
 # (the table classifies them), so no row is hidden from the oracle.
 MATTR = ",".join(
     (
-        "+neon", "+fp-armv8", "+crypto", "+crc", "+dotprod", "+fullfp16",
-        "+fp16fml", "+bf16", "+i8mm", "+sb", "+ras", "+hwdiv", "+hwdiv-arm",
-        "+mp", "+virtualization", "+trustzone", "+dsp", "+aes", "+sha2",
-        "+d32", "+vfp4",
+        "+neon",
+        "+fp-armv8",
+        "+crypto",
+        "+crc",
+        "+dotprod",
+        "+fullfp16",
+        "+fp16fml",
+        "+bf16",
+        "+i8mm",
+        "+sb",
+        "+ras",
+        "+hwdiv",
+        "+hwdiv-arm",
+        "+mp",
+        "+virtualization",
+        "+trustzone",
+        "+dsp",
+        "+aes",
+        "+sha2",
+        "+d32",
+        "+vfp4",
     )
 )
 TRIPLES = {"A32": "armv8.6a", "T32": "thumbv8.6a"}
 MC_OPCODE = re.compile(r"@ <MCInst #[0-9]+ ([^\s>]+)")
-INVALID = re.compile(
-    r"<stdin>:(\d+):(\d+): warning: invalid instruction encoding"
-)
+INVALID = re.compile(r"<stdin>:(\d+):(\d+): warning: invalid instruction encoding")
 # LLVM decodes an encoding it considers UNPREDICTABLE and says so.
-SOFT_FAIL = re.compile(
-    r"<stdin>:(\d+):(\d+): warning: potentially undefined instruction encoding"
-)
+SOFT_FAIL = re.compile(r"<stdin>:(\d+):(\d+): warning: potentially undefined instruction encoding")
 UNEXPECTED = re.compile(r"warning:|error:")
 BATCH_LIMIT = 4096
 THUMB_CHUNK = 512
@@ -74,7 +87,7 @@ class OracleError(ValueError):
 
 
 def byte_line(word: int, length: int) -> str:
-    return " ".join(f"0x{(word >> (8 * i)) & 0xff:02x}" for i in range(length))
+    return " ".join(f"0x{(word >> (8 * i)) & 0xFF:02x}" for i in range(length))
 
 
 def thumb_bytes(word: int, length: int) -> str:
@@ -82,7 +95,7 @@ def thumb_bytes(word: int, length: int) -> str:
     hw1 = word >> 16
     if length == 2:
         return byte_line(hw1, 2)
-    return f"{byte_line(hw1, 2)} {byte_line(word & 0xffff, 2)}"
+    return f"{byte_line(hw1, 2)} {byte_line(word & 0xFFFF, 2)}"
 
 
 def run_mc(
@@ -108,9 +121,7 @@ def run_mc(
         timeout=TIMEOUT_SECONDS,
     )
     for line in completed.stderr.splitlines():
-        if UNEXPECTED.search(line) and not (
-            INVALID.fullmatch(line) or SOFT_FAIL.fullmatch(line)
-        ):
+        if UNEXPECTED.search(line) and not (INVALID.fullmatch(line) or SOFT_FAIL.fullmatch(line)):
             raise OracleError(f"llvm-mc emitted an unexpected diagnostic: {line}")
     return completed
 
@@ -146,18 +157,19 @@ def _decode_a32(tool, items, runner, mattr) -> list[tuple[str, bool] | None]:
     """A32 words are fixed four-byte units, so an invalid one cannot desync."""
     result: list[tuple[str, bool] | None] = []
     for start in range(0, len(items), BATCH_LIMIT):
-        chunk = items[start:start + BATCH_LIMIT]
+        chunk = items[start : start + BATCH_LIMIT]
         completed = run_mc(
-            tool, TRIPLES["A32"], [byte_line(word, 4) for word, _l in chunk],
-            runner, mattr,
+            tool,
+            TRIPLES["A32"],
+            [byte_line(word, 4) for word, _l in chunk],
+            runner,
+            mattr,
         )
         invalid = _lines(INVALID, completed.stderr)
         soft = _lines(SOFT_FAIL, completed.stderr)
         opcodes = iter(MC_OPCODE.findall(completed.stdout))
         for index in range(len(chunk)):
-            result.append(
-                None if index in invalid else (next(opcodes), index in soft)
-            )
+            result.append(None if index in invalid else (next(opcodes), index in soft))
         if next(opcodes, None) is not None:
             raise OracleError("llvm-mc produced extra instructions")
     return result
@@ -167,19 +179,20 @@ def _decode_thumb(tool, items, runner, mattr) -> list[tuple[str, bool] | None]:
     result: list[tuple[str, bool] | None] = []
     position = 0
     while position < len(items):
-        chunk = items[position:position + THUMB_CHUNK]
+        chunk = items[position : position + THUMB_CHUNK]
         completed = run_mc(
-            tool, TRIPLES["T32"],
+            tool,
+            TRIPLES["T32"],
             [thumb_bytes(word, length) for word, length in chunk],
-            runner, mattr,
+            runner,
+            mattr,
         )
         opcodes = MC_OPCODE.findall(completed.stdout)
         first = INVALID.search(completed.stderr)
         if first is None:
             if len(opcodes) != len(chunk):
                 raise OracleError(
-                    f"llvm-mc decoded {len(opcodes)} instructions from "
-                    f"{len(chunk)} words"
+                    f"llvm-mc decoded {len(opcodes)} instructions from {len(chunk)} words"
                 )
             soft = _lines(SOFT_FAIL, completed.stderr)
             result.extend((opcode, index in soft) for index, opcode in enumerate(opcodes))

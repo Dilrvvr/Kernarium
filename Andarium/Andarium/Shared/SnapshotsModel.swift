@@ -514,6 +514,15 @@ final class SnapshotsModel {
 
     // MARK: Outcomes
 
+    /// A delete in another profile's folder (`ProfilesModel`) that did not go ahead.
+    func tellDeleteFailure(_ error: any Error, of item: SnapshotSummary) {
+        if let refusal = error as? SnapshotRefusal {
+            tell(.delete, refusal: refusal, snapshot: item)
+        } else {
+            tell(.delete, failure: error)
+        }
+    }
+
     private func tell(_ operation: SnapshotOperation, refusal: SnapshotRefusal, snapshot: SnapshotSummary? = nil) {
         guard let app else { return }
         show(AppAlert(
@@ -532,7 +541,7 @@ final class SnapshotsModel {
     /// own alert, which does not wait for the sheet to open again.
     private func show(_ alert: AppAlert) {
         guard let app else { return }
-        if app.sheet == .snapshots {
+        if app.sheet == .snapshots || app.sheet == .profiles {
             problem = alert
         } else {
             app.alert = alert

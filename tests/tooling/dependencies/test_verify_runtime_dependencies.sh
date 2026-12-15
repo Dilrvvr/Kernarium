@@ -121,8 +121,7 @@ xcrun --sdk macosx clang -arch arm64 \
 	-o "$VULKAN_RUNTIME/apple-gpu-vulkan-client-missing-marker"
 expect_diagnostic 'unauthenticated Apple GPU dependency' "$VERIFIER" \
 	--binary "$VULKAN_RUNTIME/apple-gpu-vulkan-client"
-verify_vulkan_runtime()
-{
+verify_vulkan_runtime() {
 	"$VERIFIER" --binary "$VULKAN_RUNTIME/apple-gpu-vulkan-client" \
 		--apple-gpu-prefix "$PREFIX" \
 		--framework-directory "$VULKAN_RUNTIME/Frameworks"
@@ -141,9 +140,9 @@ done
 CDPATH_OUTPUT=$(
 	CDPATH= cd -- "$TEST_ROOT" &&
 		CDPATH="$CDPATH_DECOY" "$VERIFIER" \
-		--binary vulkan-runtime/apple-gpu-vulkan-client \
-		--apple-gpu-prefix prefix \
-		--framework-directory vulkan-runtime/Frameworks
+			--binary vulkan-runtime/apple-gpu-vulkan-client \
+			--apple-gpu-prefix prefix \
+			--framework-directory vulkan-runtime/Frameworks
 ) || fail "an exported CDPATH redirected a relative Apple GPU prefix"
 [ "$CDPATH_OUTPUT" = \
 	'verified production Apple GPU runtime closure: vulkan-runtime/apple-gpu-vulkan-client' ] ||

@@ -13,3 +13,6 @@ patch	emulate-P010-over-an-R8-resource.patch
 patch	leave-a-decoder-s-output-as-the-decoder-wrote-it.patch
 patch	strip-scanout-from-a-P010-buffer-the-host-cannot-scan-out.patch
 patch	leave-a-camera-s-output-as-the-camera-wrote-it.patch
+patch	back-a-GPU-only-24-bit-RGB-buffer-with-the-four-byte-X-format.patch
+patch	do-not-list-a-24-bit-RGB-buffer-the-host-cannot-create.patch
+patch	virtgpu-offer-10-bit-and-half-float-render-targets.patch

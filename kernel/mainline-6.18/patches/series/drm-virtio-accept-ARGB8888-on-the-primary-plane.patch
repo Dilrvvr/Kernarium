@@ -24,7 +24,7 @@ a Linux compositor picks.
  1 file changed, 1 insertion(+)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
-index 192327723bb9ad1e40c6742f5afa363498311fea..a3bab2b277934d74dc78672d11eb93f99d00c39a 100644
+index b1acdde536caa5994bbc665b0c3b6cb32490bdb5..3bd58ec2fbb6bd6e54c54a6a4ddb172c028ed028 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_plane.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
 @@ -35,6 +35,7 @@

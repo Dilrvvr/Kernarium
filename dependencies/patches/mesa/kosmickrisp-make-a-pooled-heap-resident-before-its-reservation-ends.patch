@@ -31,17 +31,17 @@ tests/test_device_memory_pool.c checks that the footprint has counted
 each heap by the time its reservation is released, before any work is
 submitted.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/bridge/mtl_heap.h             |  1 +
- src/kosmickrisp/bridge/mtl_heap.m             | 24 +++++++++++
- src/kosmickrisp/bridge/stubs/mtl_heap.c       |  5 +++
- src/kosmickrisp/vulkan/kk_bo.c                | 12 ++++++
- .../vulkan/tests/test_device_memory_pool.c    | 43 +++++++++++++++++--
- 5 files changed, 81 insertions(+), 4 deletions(-)
+ src/kosmickrisp/bridge/mtl_heap.m             | 24 ++++++++++
+ src/kosmickrisp/bridge/stubs/mtl_heap.c       |  5 ++
+ src/kosmickrisp/vulkan/kk_bo.c                | 12 +++++
+ .../vulkan/tests/test_device_memory_pool.c    | 47 +++++++++++++++++--
+ 5 files changed, 85 insertions(+), 4 deletions(-)
 
 diff --git a/src/kosmickrisp/bridge/mtl_heap.h b/src/kosmickrisp/bridge/mtl_heap.h
-index fd34ac4ac5b1153dfb0ce8f738087c82fb9e73f3..345d0514435dd516aafd7849f4fe6233897f17b5 100644
+index 1a2f31a4515e499b9742243a62abde00bdc13e84..c4c16e62ae1b05e869ebbd3ffd23ba7b60a1cb83 100644
 --- a/src/kosmickrisp/bridge/mtl_heap.h
 +++ b/src/kosmickrisp/bridge/mtl_heap.h
 @@ -20,6 +20,7 @@ mtl_heap *mtl_new_heap(mtl_device *device, uint64_t size,
@@ -53,7 +53,7 @@ index fd34ac4ac5b1153dfb0ce8f738087c82fb9e73f3..345d0514435dd516aafd7849f4fe6233
  /* Allocation from heap */
  mtl_buffer *mtl_new_buffer_with_length(mtl_heap *heap, uint64_t size_B,
 diff --git a/src/kosmickrisp/bridge/mtl_heap.m b/src/kosmickrisp/bridge/mtl_heap.m
-index c658c0253ec30f9667bbb6f3c668bdfddd442df3..a5212dacf2ff415388502d51b580b0db7bbc18d9 100644
+index dc1e66ca62b1df48f0c0b25372e05b11a298422f..e021695a1ce34193fff13f8769cd2189fa9a6bec 100644
 --- a/src/kosmickrisp/bridge/mtl_heap.m
 +++ b/src/kosmickrisp/bridge/mtl_heap.m
 @@ -11,6 +11,7 @@
@@ -95,7 +95,7 @@ index c658c0253ec30f9667bbb6f3c668bdfddd442df3..a5212dacf2ff415388502d51b580b0db
  mtl_new_texture_descriptor(const struct kk_image_layout *layout)
  {
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_heap.c b/src/kosmickrisp/bridge/stubs/mtl_heap.c
-index de916c4d76c11d24af9781f9922c0c7223dfa130..53cf2e58e0a529823d846a0a34d94848991571b0 100644
+index c43ae2ee82bc0a74ad12bc53d384b76410f0ecd2..8e8834e05a797c3422b02351880f84ef061319ee 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_heap.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_heap.c
 @@ -21,6 +21,11 @@ mtl_heap_get_size(mtl_heap *heap)
@@ -111,10 +111,10 @@ index de916c4d76c11d24af9781f9922c0c7223dfa130..53cf2e58e0a529823d846a0a34d94848
  mtl_buffer *
  mtl_new_buffer_with_length(mtl_heap *heap, uint64_t size_B, uint64_t offset_B)
 diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
-index 5cb334fbd59bc3d22fe00f809e0af53897d015b8..a62d01c717055e5766f0f332592d20c3f809e13d 100644
+index cb18a35a968343783f612ac83cab1dfb917d871e..36aab042c02b0eadcd9762ca83bc5c58546c7bb4 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.c
 +++ b/src/kosmickrisp/vulkan/kk_bo.c
-@@ -72,6 +72,18 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
+@@ -79,6 +79,18 @@ kk_alloc_bo_internal(struct kk_device *dev, struct vk_object_base *log_obj,
  
     kk_device_add_heap_to_residency_set(dev, handle);
  
@@ -134,7 +134,7 @@ index 5cb334fbd59bc3d22fe00f809e0af53897d015b8..a62d01c717055e5766f0f332592d20c3
     if (reserved)
        kk_device_pool_release(dev, size_B);
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
-index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a88099c950 100644
+index a76cc6160742a23dddfd15bf4f19364e3f3806b5..52d9df6bc9d3fa73b0fe595e5d834baed94dd0c9 100644
 --- a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 +++ b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 @@ -5,12 +5,14 @@
@@ -163,10 +163,10 @@ index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a8
  #include <pthread.h>
  #include <stdatomic.h>
  #include <stdio.h>
-@@ -38,8 +41,29 @@ struct pool {
-    /* When not UINT64_MAX, the headroom the pool reports, whatever it holds:
-     * the ledger a pool counts by can lag behind what was freed. */
+@@ -40,8 +43,29 @@ struct pool {
     _Atomic VkDeviceSize headroom_override_B;
+    /* How often the pool was asked for its headroom. */
+    _Atomic unsigned headroom_calls;
 +   /* While set, each release checks that the graphics footprint grew by the
 +    * reservation since it was admitted, and counts the releases where it
 +    * did not. */
@@ -193,7 +193,7 @@ index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a8
  static VkDeviceSize
  charge_B(VkDeviceSize size)
  {
-@@ -57,6 +81,8 @@ pool_reserve(void *data, VkDeviceSize size)
+@@ -59,6 +83,8 @@ pool_reserve(void *data, VkDeviceSize size)
        return VK_FALSE;
     }
     pool->reserved_B += charge_B(size);
@@ -202,7 +202,7 @@ index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a8
     return VK_TRUE;
  }
  
-@@ -65,6 +91,10 @@ pool_release(void *data, VkDeviceSize size)
+@@ -67,6 +93,10 @@ pool_release(void *data, VkDeviceSize size)
  {
     struct pool *pool = data;
     CHECK(pool->reserved_B >= charge_B(size));
@@ -213,7 +213,7 @@ index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a8
     pool->reserved_B -= charge_B(size);
     pool->releases++;
  }
-@@ -171,11 +201,16 @@ main(void)
+@@ -228,11 +258,16 @@ main(void)
        kk_test_memory_type(&t, ~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     const uint32_t host_type = kk_test_memory_type(&t, ~0u, KK_TEST_HOST_MEMORY);
  
@@ -231,3 +231,15 @@ index 2eb8fe7ac47d99507a639525c22a1e1139d0d49e..679e608c78d767ba4cb6d715e8d910a8
     CHECK(process.live_B == MIB(96));
     CHECK(process.reserved_B == 0u);
     CHECK(process.reserves >= 3u && process.reserves == process.releases);
+@@ -335,7 +370,11 @@ main(void)
+    kk_set_device_memory_pool(NULL);
+    const unsigned reserves = process.reserves;
+    VkDeviceMemory large = VK_NULL_HANDLE;
++   /* Without a pool the heap is made resident at the next submission, as it
++    * was before: the footprint has not counted it yet. */
++   const int64_t footprint = graphics_footprint_B();
+    CHECK(allocate(&t, device_type, MIB(128), &large, NULL) == VK_SUCCESS);
++   CHECK(footprint < 0 || graphics_footprint_B() - footprint < (int64_t)MIB(64));
+    release(&t, MIB(128), large, NULL);
+    VkDeviceMemoryPoolCreateInfoKK incomplete = pool_info(&process);
+    incomplete.pfnHeadroom = NULL;

@@ -3,6 +3,7 @@ package android.kernarium.sms;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.TimeZone;
 
@@ -27,6 +28,42 @@ final class DeliverPdu {
     private static final int PART_UNITS = 67;
     private static final char BYTE_ORDER_MARK = '\uFEFF';
     private static final char REVERSED_MARK = '\uFFFE';
+
+    // TS 23.038 §6.2.1, indexed by septet. The placeholder at 0x1b is
+    // ESC, which introduces an extension and has no character of its own.
+    // Android uses the default tables for addresses, with no national shifts.
+    private static final int ESCAPE = 0x1b;
+    private static final String BASIC =
+            "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\u001bÆæßÉ"
+            + " !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§"
+            + "¿abcdefghijklmnopqrstuvwxyzäöñüà";
+    // TS 23.038 §6.2.1.1. Android returns CR, LF, form feed and spaces unchanged.
+    // Android decodes 0x40 as |, so a broken bar (¦) cannot round-trip.
+    private static final String EXTENSION = "\f^{}\\[~]|€";
+    private static final byte[] EXTENSION_CODES = {0x0a, 0x14, 0x28, 0x29, 0x2f, 0x3c, 0x3d, 0x3e, 0x40, 0x65};
+    // TS 23.040 §9.1.2.5 allows 10 value octets, which hold at most 11 septets.
+    private static final int MAXIMUM_NAME_SEPTETS = 11;
+
+    /** The unpacked address, or null if it is empty, unrepresentable or too long. */
+    static byte[] nameSeptets(String name) {
+        if (name.isEmpty()) return null;
+        final byte[] septets = new byte[MAXIMUM_NAME_SEPTETS];
+        int used = 0;
+        for (int i = 0; i < name.length(); ++i) {
+            final char character = name.charAt(i);
+            final int basic = BASIC.indexOf(character);
+            if (basic == ESCAPE || used == septets.length) return null;
+            if (basic >= 0) {
+                septets[used++] = (byte) basic;
+            } else {
+                final int extension = EXTENSION.indexOf(character);
+                if (extension < 0 || used + 2 > septets.length) return null;
+                septets[used++] = ESCAPE;
+                septets[used++] = EXTENSION_CODES[extension];
+            }
+        }
+        return Arrays.copyOf(septets, used);
+    }
 
     private DeliverPdu() {}
 
@@ -108,19 +145,20 @@ final class DeliverPdu {
             }
             return;
         }
-        // Alphanumeric: letters, digits and space have the same code in the
-        // GSM default alphabet as in ASCII.
-        final byte[] packed = pack(sender);
-        out.write((sender.length() * 7 + 3) / 4); // useful semi-octets
+        final byte[] septets = nameSeptets(sender);
+        if (septets == null) throw new IllegalArgumentException("invalid sender name");
+        final byte[] packed = pack(septets);
+        // TS 23.040 counts useful semi-octets. Android recovers the exact
+        // septet count from this field, so zero padding cannot add a trailing @.
+        out.write((septets.length * 7 + 3) / 4);
         out.write(0xd0);
         out.write(packed, 0, packed.length);
     }
 
-    private static byte[] pack(String septets) {
-        final byte[] packed = new byte[(septets.length() * 7 + 7) / 8];
+    private static byte[] pack(byte[] septets) {
+        final byte[] packed = new byte[(septets.length * 7 + 7) / 8];
         int bit = 0;
-        for (int i = 0; i < septets.length(); ++i) {
-            final int value = septets.charAt(i) & 0x7f;
+        for (byte value : septets) {
             final int index = bit / 8;
             final int shift = bit % 8;
             packed[index] |= (byte) (value << shift);

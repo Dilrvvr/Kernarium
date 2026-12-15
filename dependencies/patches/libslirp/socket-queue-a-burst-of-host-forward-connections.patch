@@ -16,10 +16,10 @@ Listen with SOMAXCONN, the host's own limit for a listening queue
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/socket.c b/src/socket.c
-index fa48cdaa8f0803fc099a536ba85a486f3165f196..6b65be197eea31e8bcb4ce22b1c29327a11198de 100644
+index 27b8ecad75a86b4e5de07d0d59129284f91ca412..0b4e5e396d3dc8b969b39535f4abcba51665fa02 100644
 --- a/src/socket.c
 +++ b/src/socket.c
-@@ -876,7 +876,12 @@ struct socket *tcpx_listen(Slirp *slirp,
+@@ -878,7 +878,12 @@ struct socket *tcpx_listen(Slirp *slirp,
          (haddr->sa_family == AF_INET6 && slirp_socket_set_v6only(s, (flags & SS_HOSTFWD_V6ONLY) != 0) < 0) ||
          (slirp_socket_set_fast_reuse(s) < 0) ||
          (bind(s, haddr, haddrlen) < 0) ||

@@ -169,6 +169,29 @@ bool CodePageRegistry::holds_exactly(
 	return found != stripe.pages.end() && found->second.count != 0;
 }
 
+std::size_t CodePageRegistry::retained_entries() const noexcept
+{
+	std::size_t entries = 0;
+	for (const auto &stripe : stripes_) {
+		const std::shared_lock lock{stripe.mutex};
+		entries += stripe.pages.size();
+	}
+	return entries;
+}
+
+void CodePageRegistry::trim_idle(std::size_t keep) noexcept
+{
+	const auto keep_per_stripe = keep / stripe_count;
+	for (auto &stripe : stripes_) {
+		const std::lock_guard lock{stripe.mutex};
+		if (stripe.pages.size() <= keep_per_stripe)
+			continue;
+		std::erase_if(stripe.pages, [](const auto &entry) {
+			return entry.second.count == 0;
+		});
+	}
+}
+
 CodePageRegistry::Settlement CodePageRegistry::add(
 	std::uint64_t page, const Participant *self) noexcept
 {

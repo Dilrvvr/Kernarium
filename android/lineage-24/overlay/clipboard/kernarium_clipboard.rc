@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Section 3.6. Arguments: port, init socket, magic (none), version, header and maximum total bytes.
+service kernarium_clipboard /system_ext/bin/kernarium_stream_relay 5562 kernarium_clipboard - 1 44 393264
+    class main
+    user nobody
+    group nobody
+    disabled
+    socket kernarium_clipboard stream 0660 system system u:r:kernarium_stream_relay:s0
+
+on property:ro.boot.kernarium.clipboard=1
+    start kernarium_clipboard

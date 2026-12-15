@@ -1,30 +1,34 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 14:51:41 +0900
+Date: Thu, 3 Dec 2026 21:17:39 +0900
 Subject: [PATCH] kosmickrisp: declare MSL temporaries without a dead store
 
-MSL has no SSA form, so nir_to_msl declares every value at function scope
-and assigns it where its instruction sits.  The declaration also carried an
-initializer, so each temporary was written twice: once with a zero that no
-path can observe, and once with the value.  The shader leaves SSA form with
-phi webs only, so a temporary is always assigned by its own instruction
-before any use can read it, and widening its C scope to the whole function
-only matches the dominance the definition already has.  Registers are the
-exception - a phi web can be read on a path that has not written it - so
-those keep their zero.
+MSL has no SSA form, so nir_to_msl declares every value at function
+scope and assigns it where its instruction sits.  The declaration also
+carried an initializer, so each temporary was written twice: once with a
+zero that no path can observe, and once with the value.  The shader
+leaves SSA form with phi webs only, so a temporary is always assigned by
+its own instruction before any use can read it, and widening its C scope
+to the whole function only matches the dominance the definition already
+has.  Registers are the exception - a phi web can be read on a path that
+has not written it - so those keep their zero.
 
-The dead store is not merely wasted text.  Metal's out-of-process compiler
-degrades sharply in the number of entry-block stores: the compute shader
-that KHR-Single-GL46.arrays_of_arrays_gl.SubroutineFunctionCalls2 builds
-for dmat4 declares 79822 temporaries after the GL front end emulates fp64
-in software, and Metal answers the 8.4 MB source with
-XPC_ERROR_CONNECTION_INTERRUPTED after 938 s and several retries.  Dropping
-the 79822 dead stores - 9% of the source - compiles the same shader in
-28 s.  A library that fails to build leaves the draw with no pipeline, so
-the test read back zeroes and reported an invalid result.
+The dead store is not merely wasted text.  Metal's out-of-process
+compiler degrades sharply in the number of entry-block stores: the
+compute shader that
+KHR-Single-GL46.arrays_of_arrays_gl.SubroutineFunctionCalls2 builds for
+dmat4 declares 79822 temporaries after the GL front end emulates fp64 in
+software, and Metal answers the 8.4 MB source with
+XPC_ERROR_CONNECTION_INTERRUPTED after 938 s and several retries.
+Dropping the 79822 dead stores - 9% of the source - compiles the same
+shader in 28 s.  A library that fails to build leaves the draw with no
+pipeline, so the test read back zeroes and reported an invalid result.
 
 (cherry picked from commit 41d93b279ff8d8dd9f776f13b386f4add2755107)
 (cherry picked from commit df9f8eb5bd5e2f1fa1e086298577886fa1c4fc84)
+
+Register the MSL temporary-declaration test without the skipped
+statistics test.
 ---
  src/kosmickrisp/compiler/msl_private.h        |   1 -
  src/kosmickrisp/compiler/msl_type_inference.c |   6 -
@@ -35,7 +39,7 @@ the test read back zeroes and reported an invalid result.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_msl_temporaries.c
 
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
-index 6d57f2760f2dc66d246d44aa756759282d6cf323..00577811fdf4a55067d9a8effc891bb269da6650 100644
+index 75da653947a39dfba526d59741c6dc7fec7090ea..9143440c19cb9c4a72d74ba51accf128c6f9c32f 100644
 --- a/src/kosmickrisp/compiler/msl_private.h
 +++ b/src/kosmickrisp/compiler/msl_private.h
 @@ -81,7 +81,6 @@ uint32_t msl_output_num_components(struct nir_to_msl_ctx *ctx,
@@ -47,10 +51,10 @@ index 6d57f2760f2dc66d246d44aa756759282d6cf323..00577811fdf4a55067d9a8effc891bb2
  
  void msl_nir_lower_subgroups(nir_shader *nir);
 diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
-index a65587e0589e4f9509966fb50432ecd8110b4766..a419aff0c94ffc328010302bbf7c014189f7996a 100644
+index 1beb57c0255ed86c9f4c7375465da9ecc4e80da4..3e81e30eafc5b29d64fe5725e32965a5f232e071 100644
 --- a/src/kosmickrisp/compiler/msl_type_inference.c
 +++ b/src/kosmickrisp/compiler/msl_type_inference.c
-@@ -882,12 +882,6 @@ msl_src_is_float(struct nir_to_msl_ctx *ctx, nir_src *src)
+@@ -888,12 +888,6 @@ msl_src_is_float(struct nir_to_msl_ctx *ctx, nir_src *src)
     return get_type(ctx->types, src) == TYPE_FLOAT;
  }
  
@@ -64,10 +68,10 @@ index a65587e0589e4f9509966fb50432ecd8110b4766..a419aff0c94ffc328010302bbf7c0141
  msl_def_is_texture(struct nir_to_msl_ctx *ctx, nir_def *def)
  {
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index cd62fbda0a3c61f641210a44f9869917c468df83..76b3cc9740463a32d5b4dc1ebad096a7bc09fc05 100644
+index 904c56aa828e77bf09146d7d0493ef4f7d2568a1..2253bc5e7df59cbb1c1917ac7d20ab21a4f6fc15 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -2533,6 +2533,14 @@ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
+@@ -2567,6 +2567,14 @@ msl_gather_info(struct nir_to_msl_ctx *ctx, struct nir_to_msl_options *options)
     }
  }
  
@@ -82,7 +86,7 @@ index cd62fbda0a3c61f641210a44f9869917c468df83..76b3cc9740463a32d5b4dc1ebad096a7
  static void
  predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
  {
-@@ -2568,10 +2576,7 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+@@ -2602,10 +2610,7 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
              const char *type = msl_type_for_def(ctx->types, def);
              if (!type)
                 continue;
@@ -95,10 +99,10 @@ index cd62fbda0a3c61f641210a44f9869917c468df83..76b3cc9740463a32d5b4dc1ebad096a7
        }
     }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e2d044cbf252aea98d390df5ce30131a061f4a43..9461bb08818cd97cabe1974e48b4fde9b262e6a3 100644
+index d0da81c51deea233bec554e9d23b419da77364ef..44d09aa0eb7f66aaef5358d23db09741b1bef5d7 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -783,6 +783,20 @@ if with_tests
+@@ -493,4 +493,18 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  
@@ -116,9 +120,7 @@ index e2d044cbf252aea98d390df5ce30131a061f4a43..9461bb08818cd97cabe1974e48b4fde9
 +    suite : ['kosmickrisp'],
 +  )
 +
-   test(
-     'kosmickrisp_pipeline_statistics',
-     executable(
+ endif
 diff --git a/src/kosmickrisp/vulkan/tests/test_msl_temporaries.c b/src/kosmickrisp/vulkan/tests/test_msl_temporaries.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..0f65860e7d4baf25aa0379875e18fe7c902e71db

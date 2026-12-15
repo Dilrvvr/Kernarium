@@ -43,6 +43,7 @@ usage: run_android_sync.py --emulator uml-darwin-android17 [--release DIR]
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -59,7 +60,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 
 SPEC = importlib.util.spec_from_file_location(
-    "run_android_video_suspend", HERE / "run_android_video_suspend.py")
+    "run_android_video_suspend", HERE / "run_android_video_suspend.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 base = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = base
@@ -108,8 +110,12 @@ def background_edge(guest: "base.Guest") -> None:
         guest.console.request(command, 60)
     guest.console.suspend()
     guest.console.request("wake", 60)
-    base.wait_for("the guest after the wake", 90,
-                  lambda: None if guest.shell("echo alive", timeout=30).strip() == "alive" else "no answer", guest)
+    base.wait_for(
+        "the guest after the wake",
+        90,
+        lambda: None if guest.shell("echo alive", timeout=30).strip() == "alive" else "no answer",
+        guest,
+    )
     text = guest.console.request("sync", 60)
     if not SYNC_REPLY.fullmatch(text):
         raise Failure(f"sync after the wake replied {text!r}, not 'synced in N ms'")
@@ -138,13 +144,21 @@ def suspend_states_its_sync(guest: "base.Guest", image: pathlib.Path, statement:
     text = guest.console.suspend()
     held = image_payload(image, byte) - before_write
     guest.console.request("wake", 60)
-    base.wait_for("the guest after the wake", 90,
-                  lambda: None if guest.shell("echo alive", timeout=30).strip() == "alive" else "no answer", guest)
+    base.wait_for(
+        "the guest after the wake",
+        90,
+        lambda: None if guest.shell("echo alive", timeout=30).strip() == "alive" else "no answer",
+        guest,
+    )
     if statement == "none":
         if text != "suspended":
-            raise Failure(f"the suspend replied {text!r}; a kernel without the statement replies 'suspended'")
-        print(f"suspend replied {text!r}: no statement, as expected of a kernel without it "
-              f"(the image held {held} payload bytes right after it, of {PAYLOAD_BYTES})")
+            raise Failure(
+                f"the suspend replied {text!r}; a kernel without the statement replies 'suspended'"
+            )
+        print(
+            f"suspend replied {text!r}: no statement, as expected of a kernel without it "
+            f"(the image held {held} payload bytes right after it, of {PAYLOAD_BYTES})"
+        )
         return
     # The shell is no root and may not read it: then either statement stands.
     flag = guest.shell("cat /sys/power/sync_on_suspend 2>/dev/null; true").strip()
@@ -152,20 +166,28 @@ def suspend_states_its_sync(guest: "base.Guest", image: pathlib.Path, statement:
     if text not in ("suspended, synced", "suspended, not synced"):
         raise Failure(f"the suspend replied {text!r}, which states nothing of its sync")
     if expected is not None and text != expected:
-        raise Failure(f"the suspend replied {text!r} with sync_on_suspend {flag}: expected {expected!r}")
+        raise Failure(
+            f"the suspend replied {text!r} with sync_on_suspend {flag}: expected {expected!r}"
+        )
     if text == "suspended, synced" and held < PAYLOAD_BYTES - SLACK:
-        raise Failure(f"the suspend replied {text!r} and the image held {held} of the payload's "
-                      f"{PAYLOAD_BYTES} bytes right after it (the control held {control}): "
-                      "the statement was not true")
-    print(f"suspend replied {text!r} (sync_on_suspend {flag or 'unreadable'}); the image held {held} payload "
-          f"bytes right after it, of {PAYLOAD_BYTES}, the control {control}")
+        raise Failure(
+            f"the suspend replied {text!r} and the image held {held} of the payload's "
+            f"{PAYLOAD_BYTES} bytes right after it (the control held {control}): "
+            "the statement was not true"
+        )
+    print(
+        f"suspend replied {text!r} (sync_on_suspend {flag or 'unreadable'}); the image held {held} payload "
+        f"bytes right after it, of {PAYLOAD_BYTES}, the control {control}"
+    )
 
 
 def run_checks(guest: "base.Guest", image: pathlib.Path, request: str, statement: str) -> None:
     error, text = guest.console.exchange("sysrq s", 60)
     if not error or text != "sysrq s disabled":
-        raise Failure(f"'sysrq s' ended with {'an error' if error else 'a success'} {text!r}: the guest's "
-                      "SysRq is on, and the run proves nothing about a guest that needs no SysRq")
+        raise Failure(
+            f"'sysrq s' ended with {'an error' if error else 'a success'} {text!r}: the guest's "
+            "SysRq is on, and the run proves nothing about a guest that needs no SysRq"
+        )
     # The write-back cannot be held off, so a file that the guest's flusher
     # wrote before the control looked is written again, as another file.
     for byte in PAYLOAD_BYTES_BY_ATTEMPT:
@@ -176,42 +198,57 @@ def run_checks(guest: "base.Guest", image: pathlib.Path, request: str, statement
         if control - before_write < PAYLOAD_BYTES // 4:
             break
     else:
-        raise Failure(f"the image held the payload before any request in each of {ATTEMPTS} attempts: the "
-                      "data disk's file system does not hold the file back, and the check below proves nothing")
+        raise Failure(
+            f"the image held the payload before any request in each of {ATTEMPTS} attempts: the "
+            "data disk's file system does not hold the file back, and the check below proves nothing"
+        )
     dirty = re.search(r"Dirty:\s+(\d+) kB", guest.shell("grep ^Dirty /proc/meminfo"))
     if dirty is None or int(dirty[1]) < PAYLOAD_BYTES // 1024 // 4:
         raise Failure(f"the payload is not dirty in the guest: {dirty and dirty[0]!r}")
     error, text = guest.console.exchange(request, 60)
     after = image_payload(image, byte)
     if error:
-        raise Failure(f"{request!r} was refused with {text!r}; the image holds {after - before_write} of the "
-                      f"payload's {PAYLOAD_BYTES} bytes (the control held {control - before_write})")
+        raise Failure(
+            f"{request!r} was refused with {text!r}; the image holds {after - before_write} of the "
+            f"payload's {PAYLOAD_BYTES} bytes (the control held {control - before_write})"
+        )
     if request == "sync" and not SYNC_REPLY.fullmatch(text):
         raise Failure(f"sync replied {text!r}, not 'synced in N ms'")
     if after - before_write < PAYLOAD_BYTES - SLACK:
-        raise Failure(f"{request!r} replied {text!r} and the image holds {after - before_write} of the "
-                      f"payload's {PAYLOAD_BYTES} bytes (the control held {control - before_write})")
+        raise Failure(
+            f"{request!r} replied {text!r} and the image holds {after - before_write} of the "
+            f"payload's {PAYLOAD_BYTES} bytes (the control held {control - before_write})"
+        )
     background_edge(guest)
     suspend_states_its_sync(guest, image, statement)
     guest.process.kill()
     guest.process.wait(timeout=30)
     killed = image_payload(image, byte)
     if killed - before_write < PAYLOAD_BYTES - SLACK:
-        raise Failure(f"after a hard kill the image holds {killed - before_write} payload bytes of "
-                      f"{PAYLOAD_BYTES}")
-    print(f"{request!r} replied {text!r}; the image held {max(control - before_write, 0)} payload bytes before "
-          f"it, {after - before_write} after it and {killed - before_write} after a hard kill "
-          f"(of {PAYLOAD_BYTES})")
+        raise Failure(
+            f"after a hard kill the image holds {killed - before_write} payload bytes of "
+            f"{PAYLOAD_BYTES}"
+        )
+    print(
+        f"{request!r} replied {text!r}; the image held {max(control - before_write, 0)} payload bytes before "
+        f"it, {after - before_write} after it and {killed - before_write} after a hard kill "
+        f"(of {PAYLOAD_BYTES})"
+    )
 
 
 def main() -> int:
     parser = base.build_parser()
     parser.description = __doc__
-    parser.add_argument("--request", default="sync",
-                        help="the command that must reach the image (default sync)")
-    parser.add_argument("--suspend-statement", choices=("stated", "none"), default="stated",
-                        help="whether the kernel states in its suspend reply whether the suspend synced "
-                        "(default), or is one without the statement, which replies 'suspended'")
+    parser.add_argument(
+        "--request", default="sync", help="the command that must reach the image (default sync)"
+    )
+    parser.add_argument(
+        "--suspend-statement",
+        choices=("stated", "none"),
+        default="stated",
+        help="whether the kernel states in its suspend reply whether the suspend synced "
+        "(default), or is one without the statement, which replies 'suspended'",
+    )
     options = parser.parse_args()
     if options.cpus <= 0 or options.boot_timeout <= 0:
         print("counts and timeouts must be positive", file=sys.stderr)
@@ -223,16 +260,23 @@ def main() -> int:
     guest: "base.Guest | None" = None
     try:
         guest = base.start_guest(options, str(adb), private)
-        run_checks(guest, instance / boot_android.android_instance.DATA_DISK, options.request,
-                   options.suspend_statement)
+        run_checks(
+            guest,
+            instance / boot_android.android_instance.DATA_DISK,
+            options.request,
+            options.suspend_statement,
+        )
         print("PASS")
         return 0
     except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

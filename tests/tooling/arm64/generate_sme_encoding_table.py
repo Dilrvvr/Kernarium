@@ -182,8 +182,7 @@ class EncodingSource:
 
     def matches(self, word: int) -> bool:
         return self.variant.matches(word) and not any(
-            (word >> low) & ((1 << width) - 1) == value
-            for low, width, value in self.excluded
+            (word >> low) & ((1 << width) - 1) == value for low, width, value in self.excluded
         )
 
 
@@ -258,7 +257,7 @@ def check_prefix(execute: str, where: str) -> tuple[list, tuple[str, ...]]:
         kept = len(statements)
     statements = statements[:kept]
     parser.index = end
-    rest = " ".join(tokens[parser.index:])
+    rest = " ".join(tokens[parser.index :])
     late = [m.group(1) for m in ACCESS_CHECK.finditer(rest.replace(" (", "("))]
     if late:
         raise GenerationError(f"{where}: access check {late[0]} after the prologue")
@@ -304,9 +303,7 @@ class CheckRecorder(asl.Evaluator):
         super().execute(statement)
 
 
-def load_sources(
-    catalog: ArchitectureCatalog, sections: tuple[str, ...]
-) -> list[EncodingSource]:
+def load_sources(catalog: ArchitectureCatalog, sections: tuple[str, ...]) -> list[EncodingSource]:
     result: list[EncodingSource] = []
     for stable_id, (section, form, filename) in catalog.stable_forms.items():
         if section not in sections:
@@ -369,10 +366,14 @@ def _decision_names(statements: list) -> set[str]:
     for statement in statements:
         kind = statement[0]
         if kind == "if":
-            relevant = any(
-                asl._ends_in_undefined(body) or asl._assigns(body)
-                for _test, body in statement[1]
-            ) or asl._ends_in_undefined(statement[2]) or asl._assigns(statement[2])
+            relevant = (
+                any(
+                    asl._ends_in_undefined(body) or asl._assigns(body)
+                    for _test, body in statement[1]
+                )
+                or asl._ends_in_undefined(statement[2])
+                or asl._assigns(statement[2])
+            )
             for test, body in statement[1]:
                 if relevant:
                     result |= asl.names_in(test)
@@ -444,7 +445,10 @@ def _closed(subset: frozenset[str], universe: list[str]) -> bool:
 
 
 def _evaluate_once(
-    source: EncodingSource, word: int, fields: dict, features: frozenset[str],
+    source: EncodingSource,
+    word: int,
+    fields: dict,
+    features: frozenset[str],
     svl: int | None,
 ):
     """None when the word is UNDEFINED under these inputs, else the checks."""
@@ -517,13 +521,16 @@ def encoding_outcomes(source: EncodingSource) -> dict[int, Outcome]:
         raise GenerationError(
             f"{source.file} {variant.encoding}: {len(bit_positions)} deciding bits"
         )
-    text = source.decode_text + " " + " ".join(variant.feature_expressions) + " " + \
-        source.execute_text.split("\n")[0]
+    text = (
+        source.decode_text
+        + " "
+        + " ".join(variant.feature_expressions)
+        + " "
+        + source.execute_text.split("\n")[0]
+    )
     for statement in source.checks_prefix:
         text += " " + repr(statement)
-    symbolic = sorted(
-        name for name in _feature_names(text) if name in PROFILE_FEATURES
-    )
+    symbolic = sorted(name for name in _feature_names(text) if name in PROFILE_FEATURES)
     lengths = VECTOR_LENGTHS if "MaxImplemented" in source.decode_text else (None,)
     # In streaming mode the CPU has FEAT_SME, and the SVE features change
     # nothing; outside it, the combinations of the named features and the
@@ -566,18 +573,16 @@ def encoding_outcomes(source: EncodingSource) -> dict[int, Outcome]:
             for length in lengths:
                 table[(subset, length)] = evaluate(BASE_FEATURES | subset, length)
                 with_sme = BASE_FEATURES | subset | {"FEAT_SME"}
-                if _streaming_legal(evaluate(with_sme, length), where) != \
-                        _streaming_legal(evaluate(with_sme | every_sve, length), where):
+                if _streaming_legal(evaluate(with_sme, length), where) != _streaming_legal(
+                    evaluate(with_sme | every_sve, length), where
+                ):
                     raise GenerationError(
-                        f"{where} {word:08x}: the SVE profile changes what "
-                        "streaming mode executes"
+                        f"{where} {word:08x}: the SVE profile changes what streaming mode executes"
                     )
         for subset in outside_subsets:
             for length in lengths:
                 outside[(subset, length)] = evaluate(BASE_FEATURES | subset, length)
-        result[word] = _summarize(
-            source, word, table, subsets, lengths, outside, outside_subsets
-        )
+        result[word] = _summarize(source, word, table, subsets, lengths, outside, outside_subsets)
     return result
 
 
@@ -706,12 +711,8 @@ def _summarize(source, word, table, subsets, lengths, outside, outside_subsets) 
         variant = source.variant
         fields = {n: (lo, w) for n, lo, w in variant.fields}
         for expression in variant.feature_expressions:
-            resolved = resolve_feature_fields(
-                parse_feature_expression(expression), fields, word
-            )
-            if resolved is False or (
-                resolved is not True and not _holds(resolved, profile)
-            ):
+            resolved = resolve_feature_fields(parse_feature_expression(expression), fields, word)
+            if resolved is False or (resolved is not True and not _holds(resolved, profile)):
                 return Outcome("absent")
         return Outcome("reserved")
     if not legal and not outside_legal:
@@ -758,9 +759,7 @@ def _summarize(source, word, table, subsets, lengths, outside, outside_subsets) 
         raise GenerationError(f"{where}: an either-mode row's requirements differ")
     if (streaming or not legal) and any("sve" not in alt for alt in non_streaming):
         raise GenerationError(f"{where}: executes outside streaming mode without FEAT_SVE")
-    return Outcome(
-        "legal", tuple(requirement), min_svl, checks_called, tuple(non_streaming)
-    )
+    return Outcome("legal", tuple(requirement), min_svl, checks_called, tuple(non_streaming))
 
 
 @dataclass(frozen=True)
@@ -796,8 +795,7 @@ def encoding_rows(source: EncodingSource) -> list[Row]:
     outcomes = encoding_outcomes(source)
     variant = source.variant
     positions = sorted(
-        {bit for word in outcomes for bit in range(32)
-         if (word ^ variant.value) >> bit & 1}
+        {bit for word in outcomes for bit in range(32) if (word ^ variant.value) >> bit & 1}
         | set(_deciding_positions(outcomes, variant))
     )
     groups: dict[Outcome, set[int]] = {}
@@ -808,9 +806,7 @@ def encoding_rows(source: EncodingSource) -> list[Row]:
     rows = []
     for outcome, words in sorted(groups.items(), key=lambda item: min(item[1])):
         for mask, value in cubes(words, positions, variant.value):
-            rows.append(
-                Row(source, variant.mask | mask, variant.value | value, outcome)
-            )
+            rows.append(Row(source, variant.mask | mask, variant.value | value, outcome))
     return rows
 
 
@@ -830,7 +826,7 @@ def check_disjoint(rows: list[Row]) -> None:
         by_top.setdefault(row.value >> 24 if row.mask >> 24 == 0xFF else -1, []).append(row)
     ordered = sorted(rows, key=lambda r: (r.value & 0xFF000000, r.mask))
     for index, first in enumerate(ordered):
-        for second in ordered[index + 1:]:
+        for second in ordered[index + 1 :]:
             common = first.mask & second.mask
             if (first.value ^ second.value) & common == 0:
                 raise GenerationError(
@@ -853,9 +849,7 @@ REGISTER_ACCESSORS = {
     "ZAtile": "za_tile",
     "ZAslice": "za_tile",
 }
-ACCESSOR_CALL = re.compile(
-    r"\b(" + "|".join(REGISTER_ACCESSORS) + r")\{[^}]*\}\("
-)
+ACCESSOR_CALL = re.compile(r"\b(" + "|".join(REGISTER_ACCESSORS) + r")\{[^}]*\}\(")
 
 
 @dataclass(frozen=True)
@@ -880,8 +874,11 @@ class Operand:
     def number(self, word: int) -> int:
         result = 0
         for segment in self.segments:
-            part = segment.constant if segment.field is None else \
-                (word >> segment.low) & ((1 << segment.width) - 1)
+            part = (
+                segment.constant
+                if segment.field is None
+                else (word >> segment.low) & ((1 << segment.width) - 1)
+            )
             result = result << segment.width | part
         return result
 
@@ -893,9 +890,7 @@ class Operand:
         return result
 
 
-def register_segments(
-    node, fields: dict[str, tuple[int, int]]
-) -> tuple[Segment, ...] | None:
+def register_segments(node, fields: dict[str, tuple[int, int]]) -> tuple[Segment, ...] | None:
     """Segments of UInt(concatenation of fields, field slices and constants)."""
     if node[0] != "call" or node[1] != "UInt" or len(node[2]) != 1:
         return None
@@ -917,8 +912,12 @@ def register_segments(
         elif part[0] == "name" and part[1] in fields:
             low, width = fields[part[1]]
             result.append(Segment(part[1], low, width))
-        elif part[0] == "slice" and part[1][0] == "name" and part[1][1] in fields \
-                and len(part[2]) == 1:
+        elif (
+            part[0] == "slice"
+            and part[1][0] == "name"
+            and part[1][1] in fields
+            and len(part[2]) == 1
+        ):
             low, width = fields[part[1][1]]
             high_node, low_node = part[2][0]
             if high_node[0] != "num" or low_node[0] != "num":
@@ -987,12 +986,14 @@ def register_operands(source: EncodingSource) -> list[Operand]:
             continue
         if len(uses) != 1:
             raise GenerationError(
-                f"{source.file} {variant.encoding}: {name} is both "
-                + " and ".join(sorted(uses))
+                f"{source.file} {variant.encoding}: {name} is both " + " and ".join(sorted(uses))
             )
         kind = uses.pop()
-        if kind == "gpr" and re.search(rf"\b{re.escape(name)}\s*==\s*31\b", execute) \
-                and "SP{" in execute:
+        if (
+            kind == "gpr"
+            and re.search(rf"\b{re.escape(name)}\s*==\s*31\b", execute)
+            and "SP{" in execute
+        ):
             kind = "gpr_or_sp"
         result.append(Operand(name, kind, segments))
     return result
@@ -1043,9 +1044,7 @@ def llvm_register(value: str) -> tuple[str, int, int, int] | None:
     return ("za_tile", int(match.group("tn")), 1, 1)
 
 
-def _position(
-    operand: Operand, register: tuple[str, int, int, int], word: int
-) -> int | None:
+def _position(operand: Operand, register: tuple[str, int, int, int], word: int) -> int | None:
     """The operand's position in the LLVM register (0 for the register or the
     first of a tuple), or None if the register is not the operand's."""
     kind, first, count, stride = register
@@ -1080,10 +1079,7 @@ def _compatible(operand: Operand, register, word: int) -> bool:
 
 
 def _registers(decoded) -> list[tuple[str, int, int, int] | None]:
-    return [
-        llvm_register(value) if kind == "Reg" else None
-        for kind, value in decoded[1]
-    ]
+    return [llvm_register(value) if kind == "Reg" else None for kind, value in decoded[1]]
 
 
 def witness_candidates(row_mask: int, row_value: int) -> list[int]:
@@ -1101,8 +1097,9 @@ def witness_candidates(row_mask: int, row_value: int) -> list[int]:
     return result
 
 
-def cross_check(row_name: str, operands: list[Operand], witness: int, base,
-                flips: dict[int, object]) -> list[Operand]:
+def cross_check(
+    row_name: str, operands: list[Operand], witness: int, base, flips: dict[int, object]
+) -> list[Operand]:
     """Check the ASL operands against LLVM's decoding of the witness and its
     one-bit neighbours, and return them with LLVM's group sizes. An operand
     that names a later member of another operand's register group is
@@ -1128,7 +1125,8 @@ def cross_check(row_name: str, operands: list[Operand], witness: int, base,
                     indices.add(index)
         if not indices:
             indices = {
-                index for index, register in enumerate(base_registers)
+                index
+                for index, register in enumerate(base_registers)
                 if register is not None and _compatible(operand, register, witness)
             }
         if not indices:
@@ -1145,47 +1143,42 @@ def cross_check(row_name: str, operands: list[Operand], witness: int, base,
             continue
         # A ZA tile the form fixes, such as LD1B's only byte tile ZAB0.
         if register[0] == "za_tile" and all(
-                registers[index] == register for registers in usable.values()):
+            registers[index] == register for registers in usable.values()
+        ):
             continue
-        raise GenerationError(
-            f"{row_name}: LLVM register {base[1][index][1]} is no ASL operand"
-        )
+        raise GenerationError(f"{row_name}: LLVM register {base[1][index][1]} is no ASL operand")
     for bit, registers in usable.items():
         word = witness ^ (1 << bit)
         owners = [o for o in operands if o.bits() >> bit & 1]
         changed = [
-            index for index, (old, new) in enumerate(zip(base_registers, registers))
-            if old != new
+            index for index, (old, new) in enumerate(zip(base_registers, registers)) if old != new
         ]
         for index in changed:
             new = registers[index]
-            if new is not None and not any(
-                    _compatible(owner, new, word) for owner in owners):
+            if new is not None and not any(_compatible(owner, new, word) for owner in owners):
                 raise GenerationError(
-                    f"{row_name}: bit {bit} changes an LLVM register "
-                    "that no ASL operand predicts"
+                    f"{row_name}: bit {bit} changes an LLVM register that no ASL operand predicts"
                 )
         for owner in owners:
             if not any(
-                registers[index] is not None
-                and _compatible(owner, registers[index], word)
+                registers[index] is not None and _compatible(owner, registers[index], word)
                 for index in changed
             ):
                 raise GenerationError(
-                    f"{row_name}: bit {bit} of {owner.name} changes no LLVM "
-                    "register as predicted"
+                    f"{row_name}: bit {bit} of {owner.name} changes no LLVM register as predicted"
                 )
     result = []
     for operand in operands:
         shapes = {
-            (base_registers[i][2], base_registers[i][3],
-             _position(operand, base_registers[i], witness))
+            (
+                base_registers[i][2],
+                base_registers[i][3],
+                _position(operand, base_registers[i], witness),
+            )
             for i in owned[operand.name]
         }
         if len(shapes) != 1:
-            raise GenerationError(
-                f"{row_name}: {operand.name} has group shapes {sorted(shapes)}"
-            )
+            raise GenerationError(f"{row_name}: {operand.name} has group shapes {sorted(shapes)}")
         count, stride, position = shapes.pop()
         if position:
             continue
@@ -1325,9 +1318,9 @@ def memory_shape(source: EncodingSource, operands: list[Operand]) -> Memory | No
     lengths = [name for name in ("CurrentVL()", "CurrentSVL()") if name in execute]
     if len(lengths) > 1:
         raise GenerationError(f"{where}: sized by both VL and SVL")
-    vector_length = {"CurrentVL()": "current", "CurrentSVL()": "streaming"}[
-        lengths[0]
-    ] if lengths else "none"
+    vector_length = (
+        {"CurrentVL()": "current", "CurrentSVL()": "streaming"}[lengths[0]] if lengths else "none"
+    )
     decode = source.decode
     esize = _constant(decode, "esize")
     esize_field = None
@@ -1401,11 +1394,11 @@ def memory_shape(source: EncodingSource, operands: list[Operand]) -> Memory | No
     base = by_name.get("n")
     vector_base = family in GATHER_FAMILIES and stem.endswith(("_ai", "_ar"))
     if base is None or base.kind != ("z" if vector_base else "gpr_or_sp"):
-        raise GenerationError(f"{where}: base register is not "
-                              f"{'Zn' if vector_base else 'Xn|SP'}")
+        raise GenerationError(f"{where}: base register is not {'Zn' if vector_base else 'Xn|SP'}")
     index = ""
-    index_kind = {"register_element": "gpr", "register_byte": "gpr",
-                  "vector_index": "z"}.get(offset)
+    index_kind = {"register_element": "gpr", "register_byte": "gpr", "vector_index": "z"}.get(
+        offset
+    )
     if index_kind is not None:
         if "m" not in by_name or by_name["m"].kind != index_kind:
             raise GenerationError(f"{where}: index register is not {index_kind}")
@@ -1424,10 +1417,14 @@ def memory_shape(source: EncodingSource, operands: list[Operand]) -> Memory | No
         if signedness == ("bool", True):
             index_sign = None
         elif (
-            signedness is not None and signedness[0] == "binary"
-            and signedness[1] == "==" and signedness[2][0] == "name"
-            and signedness[3][0] == "bits" and signedness[3][1].width == 1
-            and signedness[3][1].value == 0 and signedness[2][1] in fields
+            signedness is not None
+            and signedness[0] == "binary"
+            and signedness[1] == "=="
+            and signedness[2][0] == "name"
+            and signedness[3][0] == "bits"
+            and signedness[3][1].width == 1
+            and signedness[3][1].value == 0
+            and signedness[2][1] in fields
         ):
             low, width = fields[signedness[2][1]]
             if width != 1:
@@ -1519,9 +1516,10 @@ def class_rows(source: EncodingSource) -> list[ClassRow]:
     positions = _free_bits(source, relevant)
     if len(positions) > 14:
         raise GenerationError(f"{where}: {len(positions)} deciding bits")
-    features = frozenset(
-        _feature_names(source.decode_text + prefix_text)
-    ) - CLASS_ABSENT_FEATURES | BASE_FEATURES
+    features = (
+        frozenset(_feature_names(source.decode_text + prefix_text)) - CLASS_ABSENT_FEATURES
+        | BASE_FEATURES
+    )
     groups: dict[bool, set[int]] = {}
     for assignment in range(1 << len(positions)):
         word = variant.value
@@ -1553,9 +1551,7 @@ def class_rows(source: EncodingSource) -> list[ClassRow]:
     rows = []
     for advsimd, words in sorted(groups.items(), key=lambda item: min(item[1])):
         for mask, value in cubes(words, positions, variant.value):
-            rows.append(
-                ClassRow(source, variant.mask | mask, variant.value | value, advsimd)
-            )
+            rows.append(ClassRow(source, variant.mask | mask, variant.value | value, advsimd))
     return rows
 
 
@@ -1604,7 +1600,8 @@ def read_partitions(path: Path) -> list[Partition]:
                     kind=row["partition_kind"],
                     name=row["partition_name"],
                     related=tuple(
-                        () if row["related_stable_ids"] == "none"
+                        ()
+                        if row["related_stable_ids"] == "none"
                         else row["related_stable_ids"].split("+")
                     ),
                     mask=int(row["architecture_mask"], 16),
@@ -1617,9 +1614,7 @@ def read_partitions(path: Path) -> list[Partition]:
     return result
 
 
-def check_partition(
-    partitions: list[Partition], source: EncodingSource, witness: int
-) -> None:
+def check_partition(partitions: list[Partition], source: EncodingSource, witness: int) -> None:
     """The witness must fall in the allocated partition of its own encoding
     and form, and in no unallocated partition."""
     where = f"{source.file} {source.variant.encoding} {witness:08x}"
@@ -1627,8 +1622,7 @@ def check_partition(
     if any(p.kind != "allocated" for p in matching):
         raise GenerationError(f"{where}: in an unallocated decode partition")
     if not any(
-        p.name == source.variant.encoding and source.stable_id in p.related
-        for p in matching
+        p.name == source.variant.encoding and source.stable_id in p.related for p in matching
     ):
         raise GenerationError(f"{where}: not in its encoding's decode partition")
 
@@ -1639,8 +1633,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPOSITORY / "darwin/cpu/arm64/detail/sme_encodings.hpp"
 DEFAULT_PARTITIONS = REPOSITORY / "tests/unit/arm64/a64_instruction_decode_partitions.tsv"
 FEATURE_BITS = {
-    token: f"sme_feature_{token}"
-    for token in {**PROFILE_FEATURES, **WITHHELD_FEATURES}.values()
+    token: f"sme_feature_{token}" for token in {**PROFILE_FEATURES, **WITHHELD_FEATURES}.values()
 }
 CHECK_BITS = {
     "CheckSVEEnabled": "sme_check_sve_enabled",
@@ -1692,33 +1685,25 @@ def choose_witnesses(tool: Path, runner, masks_values: list[tuple[int, int]], wh
                 found = (word, decoded[position])
             position += 1
         if found is None:
-            raise GenerationError(
-                f"{what} {mask:08x}/{value:08x}: LLVM MC decodes no witness"
-            )
+            raise GenerationError(f"{what} {mask:08x}/{value:08x}: LLVM MC decodes no witness")
         result.append(found)
     return result
 
 
-def build_table(
-    catalog: ArchitectureCatalog, tool: Path, runner, partitions: list[Partition]
-):
+def build_table(catalog: ArchitectureCatalog, tool: Path, runner, partitions: list[Partition]):
     sources = load_sources(catalog, ("SVE", "SME"))
     rows: list[Row] = []
     for source in sources:
         rows += sorted(encoding_rows(source), key=lambda r: (r.value, r.mask))
     for row in rows:
-        where = (
-            f"{row.source.file} {row.source.variant.encoding} "
-            f"{row.mask:08x}/{row.value:08x}"
-        )
+        where = f"{row.source.file} {row.source.variant.encoding} {row.mask:08x}/{row.value:08x}"
         if row.outcome.kind not in ("legal", "absent"):
             raise GenerationError(f"{where}: outcome {row.outcome.kind}")
         if row.outcome.kind == "legal" and (
             len(row.outcome.requirement) > 1 or len(row.outcome.non_streaming) > 1
         ):
             raise GenerationError(
-                f"{where}: requirements {row.outcome.requirement} and "
-                f"{row.outcome.non_streaming}"
+                f"{where}: requirements {row.outcome.requirement} and {row.outcome.non_streaming}"
             )
         if not in_sve_or_sme_space(row.mask, row.value):
             raise GenerationError(f"{where}: outside the SVE and SME spaces")
@@ -1745,14 +1730,9 @@ def build_table(
         operands: tuple[Operand, ...] = ()
         memory = None
         if row.outcome.kind == "legal":
-            name = (
-                f"{row.source.file} {row.source.variant.encoding} "
-                f"{word:08x} {decoded[0]}"
-            )
+            name = f"{row.source.file} {row.source.variant.encoding} {word:08x} {decoded[0]}"
             operands = tuple(
-                cross_check(
-                    name, register_operands(row.source), word, decoded, flips[index]
-                )
+                cross_check(name, register_operands(row.source), word, decoded, flips[index])
             )
             memory = memory_shape(row.source, list(operands))
         result.append(TableRow(row, word, operands, memory))
@@ -1857,7 +1837,7 @@ def _buckets(masks_values: list[tuple[int, int]]) -> tuple[list[int], list[int]]
 
 def _numbers(values: list[int], per_line: int, formatter=str) -> list[str]:
     return [
-        "\t" + " ".join(f"{formatter(v)}," for v in values[start:start + per_line])
+        "\t" + " ".join(f"{formatter(v)}," for v in values[start : start + per_line])
         for start in range(0, len(values), per_line)
     ]
 
@@ -1941,21 +1921,21 @@ def render(rows: list[TableRow], classes: list[tuple[ClassRow, int]], llvm: str)
         " * their side tables. See sme_encoding_types.hpp.",
         " */",
     ]
-    lines += _array("SmeOperand", "sme_encoding_operands",
-                    [f"\t{_operand(o)}," for o in operand_list])
+    lines += _array(
+        "SmeOperand", "sme_encoding_operands", [f"\t{_operand(o)}," for o in operand_list]
+    )
     lines += _array("SmeMemory", "sme_encoding_memory", [f"\t{m}," for m in memory_list])
     lines += _array("SmeEncoding", "sme_encodings", encoding_lines)
     lines.append("/* For each row, a word LLVM MC decodes to the row's encoding. */")
-    lines += _array("std::uint32_t", "sme_encoding_witnesses", _numbers(witnesses, 6, _hex),
-                    len(witnesses))
+    lines += _array(
+        "std::uint32_t", "sme_encoding_witnesses", _numbers(witnesses, 6, _hex), len(witnesses)
+    )
     lines += [
         f"/* The rows whose words can have each value of bits 31:{BUCKET_SHIFT}. */",
         f"inline constexpr unsigned sme_encoding_bucket_shift = {BUCKET_SHIFT};",
     ]
-    lines += _array("std::uint16_t", "sme_encoding_buckets", _numbers(starts, 12),
-                    len(starts))
-    lines += _array("std::uint16_t", "sme_encoding_bucket_rows", _numbers(flat, 12),
-                    len(flat))
+    lines += _array("std::uint16_t", "sme_encoding_buckets", _numbers(starts, 12), len(starts))
+    lines += _array("std::uint16_t", "sme_encoding_bucket_rows", _numbers(flat, 12), len(flat))
     lines += [
         "/*",
         f" * The {len(classes)} rows of the FP&SIMD encodings: AdvSIMD, which traps in",
@@ -1964,19 +1944,23 @@ def render(rows: list[TableRow], classes: list[tuple[ClassRow, int]], llvm: str)
         " */",
     ]
     lines += _array("FpSimdStreamingClass", "fp_simd_streaming_classes", class_lines)
-    lines += _array("std::uint32_t", "fp_simd_streaming_witnesses",
-                    _numbers([w for _r, w in classes], 6, _hex), len(classes))
-    lines += _array("std::uint16_t", "fp_simd_streaming_buckets",
-                    _numbers(class_starts, 12), len(class_starts))
-    lines += _array("std::uint16_t", "fp_simd_streaming_bucket_rows",
-                    _numbers(class_flat, 12), len(class_flat))
+    lines += _array(
+        "std::uint32_t",
+        "fp_simd_streaming_witnesses",
+        _numbers([w for _r, w in classes], 6, _hex),
+        len(classes),
+    )
+    lines += _array(
+        "std::uint16_t", "fp_simd_streaming_buckets", _numbers(class_starts, 12), len(class_starts)
+    )
+    lines += _array(
+        "std::uint16_t", "fp_simd_streaming_bucket_rows", _numbers(class_flat, 12), len(class_flat)
+    )
     lines += ["} // namespace uml::cpu::arm64::detail", ""]
     return "\n".join(lines)
 
 
-def _array(
-    element: str, name: str, items: list[str], count: int | None = None
-) -> list[str]:
+def _array(element: str, name: str, items: list[str], count: int | None = None) -> list[str]:
     size = len(items) if count is None else count
     return [
         f"inline constexpr std::array<{element}, {size}> {name}{{{{",
@@ -2018,9 +2002,7 @@ def main() -> int:
                 workspace,
             )
         )
-        rows, classes = build_table(
-            catalog, tool, runner.run, read_partitions(options.partitions)
-        )
+        rows, classes = build_table(catalog, tool, runner.run, read_partitions(options.partitions))
     payload = render(rows, classes, llvm).encode("utf-8")
 
     def validate(observed: bytes) -> None:
@@ -2057,13 +2039,14 @@ def sve_index_modes(rows: list[TableRow]) -> str:
     outside = [key for key, seen in modes.items() if seen == {(False, True)}]
     inside = [key for key, seen in modes.items() if seen == {(True, False)}]
     mixed = len(modes) - len(both) - len(outside) - len(inside)
-    split = sum(
-        "CheckNonStreamingSVEEnabled" in sources[key].check_names for key in both
-    )
+    split = sum("CheckNonStreamingSVEEnabled" in sources[key].check_names for key in both)
     with_sme = sum(
-        any("sme" in r.row.outcome.non_streaming[0] for r in rows
+        any(
+            "sme" in r.row.outcome.non_streaming[0]
+            for r in rows
             if (r.row.source.file, r.row.source.variant.encoding) == key
-            and r.row.outcome.non_streaming)
+            and r.row.outcome.non_streaming
+        )
         for key in both
     )
     return (

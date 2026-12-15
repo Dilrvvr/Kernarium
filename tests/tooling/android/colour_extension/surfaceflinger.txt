@@ -1,0 +1,12 @@
+Display identification data:
+Display 1 (HWC display 0): port=0 pnpId=UML screenPartStatus=UNSUPPORTED displayName="Synthetic"
+
+Wide-Color information:
+Device supports wide color: 0
+DisplayColorSetting: Managed
+Display 1 color modes:
+    ColorMode::NATIVE (0)
+    Current color mode: ColorMode::NATIVE (0)
+
+   HWC Support: wideColorGamut=false hdr10plus=false hdr10=false hlg=false dv=false metadata=0
+    activeMode={id=0, hwcId=2, resolution=720x1280, vsyncRate=60.00 Hz, dpi=320.00x320.00, group=1, vrrConfig=N/A, hdrOutputType=SDR}

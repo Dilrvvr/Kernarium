@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:07:31 +0900
+Subject: [PATCH] vulkan/runtime: validate pipeline binary requests
+
+Require the runtime's hash size for imported keys and reject an
+allocation whose header and binary data cannot fit in size_t.
+Return VK_ERROR_OUT_OF_HOST_MEMORY for an unrepresentable allocation
+and VK_ERROR_VALIDATION_FAILED for an invalid key or creation source.
+Leave a refused handle null, retain the first error and process the
+other entries.
+
+A creation request needs a pipeline, imported keys and data, or
+create info on a device with an internal cache. The creation and
+key queries both validate the chained pipeline create-info type.
+A null create info still queries the device's own key.
+---
+ src/vulkan/runtime/vk_pipeline.c | 67 ++++++++++++++++++++++++++++----
+ 1 file changed, 60 insertions(+), 7 deletions(-)
+
+diff --git a/src/vulkan/runtime/vk_pipeline.c b/src/vulkan/runtime/vk_pipeline.c
+index f181b49d44fb31ffc2d5ac7cefcbe91581a98c47..3c968aabc42622c49c4504df4003ebafb67b29c5 100644
+--- a/src/vulkan/runtime/vk_pipeline.c
++++ b/src/vulkan/runtime/vk_pipeline.c
+@@ -4124,14 +4124,37 @@ vk_create_pipeline_binary(struct vk_device *device,
+                           const VkAllocationCallbacks *alloc,
+                           VkPipelineBinaryKHR *out_binary_h)
+ {
++   /* Every key this runtime hands out is a blake3_hash, so a key of any other
++    * size names no binary it made.  An application chooses the size of the
++    * key it imports: the generated validation leaves keySize unchecked (the
++    * registry marks it noautovalidity), and a Venus guest encodes it as a
++    * plain field beside a key array that always holds
++    * VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR bytes.  Refuse it before anything is
++    * allocated or copied.  VK_ERROR_VALIDATION_FAILED is the result a command
++    * gives when the implementation detects invalid usage; it is one of the
++    * results this command defines, and unlike the out-of-memory results it
++    * does not tell the caller that retrying may help.
++    */
++   if (key_size != sizeof(blake3_hash)) {
++      return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                       "a pipeline binary key is %zu bytes, not %zu",
++                       key_size, sizeof(blake3_hash));
++   }
++
++   /* The data follows the binary in one allocation, and its size is the
++    * application's: a size near SIZE_MAX wraps the sum below to a small
++    * allocation that the copy then overruns.  A size the allocation cannot
++    * hold is one it cannot satisfy. */
++   if (data_size > SIZE_MAX - sizeof(struct vk_pipeline_binary))
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
+    struct vk_pipeline_binary *binary =
+       vk_object_alloc(device, alloc, sizeof(*binary) + data_size,
+                       VK_OBJECT_TYPE_PIPELINE_BINARY_KHR);
+    if (binary == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+-   assert(key_size == sizeof(binary->key));
+-   memcpy(binary->key, key, key_size);
++   memcpy(binary->key, key, sizeof(binary->key));
+ 
+    binary->size = data_size;
+    memcpy(binary->data, data, data_size);
+@@ -4274,6 +4297,13 @@ vk_common_CreatePipelineBinariesKHR(
+       struct vk_pipeline_cache *cache = device->mem_cache;
+       const VkBaseInStructure *next = pCreateInfo->pPipelineCreateInfo->pNext;
+ 
++      /* The pipeline create info names its pipeline in the structure that
++       * begins its chain (see vk_common_GetPipelineKeyKHR). */
++      if (next == NULL) {
++         return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                          "a pipeline create info has an empty chain");
++      }
++
+       switch (next->sType) {
+       case VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO: {
+          struct vk_graphics_pipeline_state state_tmp;
+@@ -4391,7 +4421,9 @@ vk_common_CreatePipelineBinariesKHR(
+       }
+ 
+       default:
+-         UNREACHABLE("Unsupported pNext");
++         return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                          "a pipeline create info begins with structure type "
++                          "%d, not a pipeline's", next->sType);
+       }
+    } else if (pipeline != NULL) {
+       switch (pipeline->bind_point) {
+@@ -4490,9 +4522,7 @@ vk_common_CreatePipelineBinariesKHR(
+       default:
+          UNREACHABLE("Unsupported pipeline");
+       }
+-   } else {
+-      assert(pCreateInfo->pKeysAndDataInfo != NULL);
+-
++   } else if (pCreateInfo->pKeysAndDataInfo != NULL) {
+       for (uint32_t i = 0; i < pCreateInfo->pKeysAndDataInfo->binaryCount; i++) {
+          vk_outarray_append_typed(VkPipelineBinaryKHR, &out, binary) {
+             VkResult result = vk_create_pipeline_binary(
+@@ -4509,6 +4539,14 @@ vk_common_CreatePipelineBinariesKHR(
+             }
+          }
+       }
++   } else {
++      /* A pipeline create info alone is a source only where an internal
++       * cache looks it up, so a request can reach here with no source at
++       * all.  VK_ERROR_VALIDATION_FAILED is the result a command gives when
++       * the implementation detects invalid usage, and this command defines
++       * it. */
++      return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                       "a pipeline binary request has no source for its binaries");
+    }
+ 
+    return success_or_first_fail != VK_SUCCESS ?
+@@ -4549,7 +4587,20 @@ vk_common_GetPipelineKeyKHR(
+       return VK_SUCCESS;
+    }
+ 
++   /* A pipeline create info names its pipeline in the structure that begins
++    * its chain: the graphics, compute or ray tracing pipeline create info
++    * read below.  The chain is the application's, and the generated
++    * validation does not require it, so a create info with no chain, or with
++    * another structure first, names no pipeline to key.  Reading that
++    * structure as a pipeline's would take its fields from another type's
++    * layout, so it is refused instead.  VK_ERROR_VALIDATION_FAILED is the
++    * result a command gives when the implementation detects invalid usage,
++    * and this command defines it. */
+    const VkBaseInStructure *next = pPipelineCreateInfo->pNext;
++   if (next == NULL) {
++      return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                       "a pipeline create info has an empty chain");
++   }
+ 
+    struct mesa_blake3 blake3_ctx;
+    _mesa_blake3_init(&blake3_ctx);
+@@ -4606,7 +4657,9 @@ vk_common_GetPipelineKeyKHR(
+    }
+ 
+    default:
+-      UNREACHABLE("Unsupported pNext");
++      return vk_errorf(device, VK_ERROR_VALIDATION_FAILED,
++                       "a pipeline create info begins with structure type %d, "
++                       "not a pipeline's", next->sType);
+    }
+ 
+    pPipelineKey->keySize = sizeof(blake3_hash);

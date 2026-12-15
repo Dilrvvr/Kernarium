@@ -23,7 +23,7 @@ import termios
 
 def record(index: int, size: int) -> bytes:
     body = f"Q{index:06d}:" + "abcdefghijklmnopqrstuvwxyz0123456789" * 4
-    return (body[:size - 1] + "\n").encode()
+    return (body[: size - 1] + "\n").encode()
 
 
 def main() -> int:
@@ -42,8 +42,7 @@ def main() -> int:
     else:
         print(f"CONSOLE_NOT_FULL bytes={taken}", flush=True)
         return 1
-    queued = struct.unpack(
-        "i", fcntl.ioctl(descriptor, termios.TIOCOUTQ, b"\0" * 4))[0]
+    queued = struct.unpack("i", fcntl.ioctl(descriptor, termios.TIOCOUTQ, b"\0" * 4))[0]
     print(f"CONSOLE_QUEUED bytes={taken} queued={queued}", flush=True)
     os.set_inheritable(descriptor, True)
     os.execvp("poweroff", ["poweroff", "-f"])

@@ -167,7 +167,7 @@ enum SnapshotWords {
             cannotBeUndone)
     }
 
-    static let takeAlertMessage = String(localized: "It takes no space at first and grows as the virtual machine changes.")
+    static let takeAlertMessage = String(localized: "It takes no space at first and grows as the profile changes.")
 
     // MARK: Home
 

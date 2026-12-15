@@ -13,6 +13,7 @@ contract is in kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -67,11 +68,8 @@ def main() -> int:
                     f"read late: no {', no '.join(map(repr, missing))}"
                 )
             if not guest.shutdown(60):
-                raise RuntimeError(
-                    f"boot {boot}: the guest did not power off within 60 s"
-                )
-        print(f"boot {boot}: the console kept the whole boot log after "
-              f"{UNREAD_SECONDS} s unread")
+                raise RuntimeError(f"boot {boot}: the guest did not power off within 60 s")
+        print(f"boot {boot}: the console kept the whole boot log after {UNREAD_SECONDS} s unread")
     return 0
 
 

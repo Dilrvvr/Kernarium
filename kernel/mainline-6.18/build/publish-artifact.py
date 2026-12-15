@@ -66,9 +66,7 @@ def main() -> None:
     if RELEASE_ID_RE.fullmatch(args.release_id) is None:
         fail("release ID has an unsafe format")
     objcopy = args.objcopy
-    if not objcopy.is_absolute() or not objcopy.is_file() or not os.access(
-        objcopy, os.X_OK
-    ):
+    if not objcopy.is_absolute() or not objcopy.is_file() or not os.access(objcopy, os.X_OK):
         fail("--objcopy must name an absolute executable")
     if args.product == "android" and args.slice != "arm64":
         fail("the android product supports only the arm64 slice")
@@ -105,9 +103,7 @@ def main() -> None:
         common_root=common_root,
         metadata_path=metadata_path,
         check_release=check_release,
-        verify_staged=(
-            verify_android_policy if args.product == "android" else None
-        ),
+        verify_staged=(verify_android_policy if args.product == "android" else None),
     )
     print(f"published {args.slice} {args.product} kernel artifact: {destination}")
 

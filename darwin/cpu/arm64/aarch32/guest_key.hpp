@@ -14,8 +14,11 @@ namespace uml::cpu::arm64::aarch32 {
  * any of them.
  *
  *   A64  pc | svcr_mode    a user PC lies below 2^48; the two low bits are
- *        | tbi << 61       the SME mode, and bit 61 is set for a translation
- *                          that strips the top byte of its data addresses
+ *        | tbi << 61       the SME mode, bit 61 is set for a translation
+ *        | tracked << 60   that strips the top byte of its data addresses,
+ *                          and bit 60 for a translation that records every
+ *                          store it makes (a unit that runs while its vCPU
+ *                          holds an exclusive reservation)
  *   A32  1<<63 | pc        pc is a 32-bit word-aligned address
  *   T32  1<<63 | 1<<62 | pc << 1
  *                          pc is a 32-bit halfword-aligned address; the
@@ -48,6 +51,9 @@ inline constexpr std::uint64_t thumb_key_bit = std::uint64_t{1} << 62;
 /* An A64 key's top-byte-ignore bit: the translation was compiled for a guest
  * whose data addresses ignore their top byte. */
 inline constexpr std::uint64_t a64_tbi_key_bit = std::uint64_t{1} << 61;
+/* An A64 key's tracked-store bit: the translation records the host range of
+ * each store it makes, for a vCPU that holds an exclusive reservation. */
+inline constexpr std::uint64_t a64_tracked_key_bit = std::uint64_t{1} << 60;
 
 /* `pc` is word aligned. */
 [[nodiscard]] constexpr std::uint64_t a32_key(std::uint32_t pc) noexcept
@@ -137,13 +143,14 @@ inline constexpr std::uint64_t a64_tbi_key_bit = std::uint64_t{1} << 61;
 }
 
 /* Where the guest bytes of a translation start. An A64 key may carry the
- * SVCR mode in its two low bits and the top-byte-ignore bit; the gadget
- * engine's keys carry neither. */
+ * SVCR mode in its two low bits, the top-byte-ignore bit and the tracked-store
+ * bit; the gadget engine's keys carry none of them. */
 [[nodiscard]] constexpr std::uint64_t key_fetch_address(
 	std::uint64_t key) noexcept
 {
 	return key_is_aarch32(key) ? key_pc(key) :
-		key & ~(std::uint64_t{svcr_mask} | a64_tbi_key_bit);
+		key & ~(std::uint64_t{svcr_mask} | a64_tbi_key_bit |
+			a64_tracked_key_bit);
 }
 
 static_assert(a32_key(0) == aarch32_key_bit);
@@ -176,6 +183,11 @@ static_assert(key_fetch_address(0x4000'1003U) == 0x4000'1000U);
 static_assert(key_fetch_address(a64_tbi_key_bit | 0x4000'1001U) ==
 	0x4000'1000U);
 static_assert(key_isa(a64_tbi_key_bit | 0x4000'1000U) == GuestIsa::a64);
+static_assert(key_fetch_address(a64_tracked_key_bit | a64_tbi_key_bit |
+	0x4000'1001U) == 0x4000'1000U);
+static_assert(key_isa(a64_tracked_key_bit | 0x4000'1000U) == GuestIsa::a64);
+static_assert((a64_tracked_key_bit & (aarch32_key_bit | thumb_key_bit |
+	a64_tbi_key_bit)) == 0U);
 static_assert(key_fetch_address(a32_key(0x4000'1000U)) == 0x4000'1000U);
 static_assert(key_fetch_address(t32_key(0x4000'1002U)) == 0x4000'1002U);
 

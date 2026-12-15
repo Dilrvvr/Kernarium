@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:26:37 +0900
+Subject: [PATCH] slirp: retire IPv4 forwards by their saved bind identity
+
+Remember the bound address and port before translating the socket.
+Retire the registered listener even if its descriptor was replaced.
+---
+ src/slirp.c  | 12 +++---------
+ src/socket.c |  7 ++++++-
+ src/socket.h |  3 +++
+ src/udp.c    |  7 ++++++-
+ 4 files changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/src/slirp.c b/src/slirp.c
+index d198ca8e9495387fffbc24c0822df8f394e3ff63..cac7c49fdb6cf49a92d1d2583b0ffa0401753eae 100644
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -1512,18 +1512,12 @@ int slirp_remove_hostfwd(Slirp *slirp, int is_udp, struct in_addr host_addr,
+ {
+     struct socket *so;
+     struct socket *head = (is_udp ? &slirp->udb : &slirp->tcb);
+-    struct sockaddr_in addr;
+     int port = htons(host_port);
+-    socklen_t addr_len;
+ 
+     for (so = head->so_next; so != head; so = so->so_next) {
+-        addr_len = sizeof(addr);
+-        if ((so->so_state & SS_HOSTFWD) &&
+-            getsockname(so->s, (struct sockaddr *)&addr, &addr_len) == 0 &&
+-            addr_len == sizeof(addr) &&
+-            addr.sin_family == AF_INET &&
+-            addr.sin_addr.s_addr == host_addr.s_addr &&
+-            addr.sin_port == port) {
++        if ((so->so_state & SS_HOSTFWD) && so->hostfwd_bind_port != 0 &&
++            so->hostfwd_bind_addr.s_addr == host_addr.s_addr &&
++            so->hostfwd_bind_port == port) {
+             slirp_unregister_poll_socket(so);
+             closesocket(so->s);
+             sofree(so);
+diff --git a/src/socket.c b/src/socket.c
+index 4c25b5a0ba647f9674f544f6c0a0862046ace817..f8c35476d9d9b53e7bf52b9194efc5d954c15ded 100644
+--- a/src/socket.c
++++ b/src/socket.c
+@@ -947,7 +947,12 @@ struct socket *tcpx_listen(Slirp *slirp,
+     slirp_socket_set_nodelay(s);
+ 
+     addrlen = sizeof(so->fhost);
+-    getsockname(s, &so->fhost.sa, &addrlen);
++    if (getsockname(s, &so->fhost.sa, &addrlen) == 0 &&
++        (flags & SS_HOSTFWD) && addrlen == sizeof(struct sockaddr_in) &&
++        so->so_ffamily == AF_INET) {
++        so->hostfwd_bind_addr = so->so_faddr;
++        so->hostfwd_bind_port = so->so_fport;
++    }
+     sotranslate_accept(so);
+ 
+     so->s = s;
+diff --git a/src/socket.h b/src/socket.h
+index 819638272cde92d20db89b7e23fc768f8e651d4a..2ebf54fe1711d2ddebee27f22d61b16ebde2d474 100644
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -69,6 +69,9 @@ struct socket {
+ #define so_lport6 lhost.sin6.sin6_port
+ #define so_lfamily lhost.ss.ss_family
+ 
++    struct in_addr hostfwd_bind_addr;
++    uint16_t hostfwd_bind_port; /* Actual IPv4 bind port, in network order. */
++
+     uint8_t so_iptos; /* Type of service */
+     uint8_t so_emu; /* Is the socket emulated? */
+ 
+diff --git a/src/udp.c b/src/udp.c
+index f2558c4608e66f8a9667ad939a0fccc3775a12a6..cb84f39c5e385f7fedd5fb41915070e6df2d7542 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -398,7 +398,12 @@ struct socket *udpx_listen(Slirp *slirp,
+     slirp_socket_set_fast_reuse(so->s);
+ 
+     addrlen = sizeof(so->fhost);
+-    getsockname(so->s, &so->fhost.sa, &addrlen);
++    if (getsockname(so->s, &so->fhost.sa, &addrlen) == 0 &&
++        (flags & SS_HOSTFWD) && addrlen == sizeof(struct sockaddr_in) &&
++        so->so_ffamily == AF_INET) {
++        so->hostfwd_bind_addr = so->so_faddr;
++        so->hostfwd_bind_port = so->so_fport;
++    }
+     sotranslate_accept(so);
+ 
+     sockaddr_copy(&so->lhost.sa, sizeof(so->lhost), laddr, laddrlen);

@@ -12,18 +12,18 @@ collection for ld64.
  2 files changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 71d8a738a5dfc0d06c95b136b3926475a49385cf..3c6b95d6c033abd697e27908b9676cd1a6949977 100644
+index 89765883ffc7a95309cd072e32fba6dedc81bf6c..0c0088e77b99b005560b4a4391918ed3e97f4edb 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -36,6 +36,7 @@ set_property(CACHE FEXCORE_PROFILER_BACKEND PROPERTY STRINGS gpuvis tracy)
- option(ENABLE_GLIBC_ALLOCATOR_HOOK_FAULT "Enables glibc memory allocation hooking with fault for CI testing")
+@@ -49,6 +49,7 @@ option(ENABLE_GLIBC_ALLOCATOR_HOOK_FAULT "Enables glibc memory allocation hookin
+ 
  option(USE_PDB_DEBUGINFO "Build debug info in PDB format" FALSE)
  option(BUILD_STEAM_SUPPORT "Enable Steam integration" FALSE)
 +option(FEXCORE_EMBEDDED "Build only the FEXCore library for an embedding host" FALSE)
  
- set(X86_32_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Data/CMake/toolchain_x86_32.cmake" CACHE FILEPATH "Toolchain file for the (cross-)compiler targeting i686")
- set(X86_64_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Data/CMake/toolchain_x86_64.cmake" CACHE FILEPATH "Toolchain file for the (cross-)compiler targeting x86_64")
-@@ -61,7 +62,7 @@ if (NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+ set(X86_32_TOOLCHAIN_FILE
+   "${CMAKE_CURRENT_SOURCE_DIR}/Data/CMake/toolchain_x86_32.cmake"
+@@ -90,7 +91,7 @@ if (NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
    message(FATAL_ERROR "Unsupported pointer size ${CMAKE_SIZEOF_VOID_P}."
      " FEX only supports 64-bit (8-byte pointer) systems."
      " If you believe this is in error, file an issue.")
@@ -32,7 +32,7 @@ index 71d8a738a5dfc0d06c95b136b3926475a49385cf..3c6b95d6c033abd697e27908b9676cd1
    message(FATAL_ERROR "Unsupported system type ${CMAKE_SYSTEM_NAME}."
      " FEX only supports Linux and Windows."
      " If you believe this is in error, file an issue.")
-@@ -445,6 +446,8 @@ else()
+@@ -485,6 +486,8 @@ else()
    endif()
  endif()
  
@@ -41,15 +41,15 @@ index 71d8a738a5dfc0d06c95b136b3926475a49385cf..3c6b95d6c033abd697e27908b9676cd1
  if (NOT BUILD_STEAM_SUPPORT)
    find_package(range-v3 QUIET)
  endif()
-@@ -453,6 +456,7 @@ if (NOT range-v3_FOUND)
-   add_subdirectory(External/range-v3/)
-   target_compile_definitions(range-v3 INTERFACE RANGES_DISABLE_DEPRECATED_WARNINGS)
+@@ -494,6 +497,7 @@ if (NOT range-v3_FOUND)
+   target_compile_definitions(range-v3 INTERFACE
+     RANGES_DISABLE_DEPRECATED_WARNINGS)
  endif()
 +endif()
  
  add_subdirectory(External/tiny-json/)
  
-@@ -631,6 +635,7 @@ add_subdirectory(FEXHeaderUtils/)
+@@ -698,6 +702,7 @@ add_subdirectory(FEXHeaderUtils/)
  add_subdirectory(CodeEmitter/)
  add_subdirectory(FEXCore/)
  
@@ -57,20 +57,20 @@ index 71d8a738a5dfc0d06c95b136b3926475a49385cf..3c6b95d6c033abd697e27908b9676cd1
  if (ARCHITECTURE_arm64 AND NOT MINGW AND NOT BUILD_STEAM_SUPPORT)
    # Binfmt_misc files must be installed prior to Source/ installs
    add_subdirectory(Data/binfmts/)
-@@ -641,6 +646,7 @@ add_subdirectory(Source/)
+@@ -708,6 +713,7 @@ add_subdirectory(Source/)
  if (NOT BUILD_STEAM_SUPPORT)
    add_subdirectory(Data/AppConfig/)
  endif()
 +endif()
  
- # Install the ThunksDB file
- file(GLOB CONFIG_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Data/*.json)
+ if (NOT MINGW)
+   # Install the ThunksDB file
 diff --git a/Data/CMake/LinkerGC.cmake b/Data/CMake/LinkerGC.cmake
-index d7b2fac5c8decfe42a2e6953a160f39fdcffd36d..b23187b8c0d519f29e3cf791337839f7d8cd6135 100644
+index ea70bbf786bc670a44450d129060cbf963f351f9..0f965a74395c762f940d1d5e9fc41e94533c956f 100644
 --- a/Data/CMake/LinkerGC.cmake
 +++ b/Data/CMake/LinkerGC.cmake
 @@ -6,7 +6,12 @@
- # --as-needed  : Only includes libraries that are actually needed in the final output.
+ # --as-needed  : Only includes libraries that are actually needed in the final output
  
  macro(LinkerGC target)
 -  if (CMAKE_BUILD_TYPE MATCHES "RELEASE")

@@ -74,6 +74,42 @@ std::filesystem::path bluetoothFile(const std::filesystem::path &identity);
  * put at that name, and the host never replaces them. */
 [[nodiscard]] bool bluetoothFileMayBeWritten(const std::filesystem::path &file);
 
+/* The names of the guest's own record beside its data disk, and of the key
+ * files of a guest locked with the host's keys (Andarium's key store): the
+ * index `keystore.json` and every name that starts with `keystore-`, in any
+ * letter case. */
+inline constexpr std::string_view stateFileName{"instance.json"};
+inline constexpr std::string_view keyStoreIndexFileName{"keystore.json"};
+inline constexpr std::string_view keyStoreFilePrefix{"keystore-"};
+
+/* What the folder of a data disk holds, as far as a launcher that is not
+ * Andarium's must know to leave a guest that is Andarium's alone. Facts only:
+ * which of them stops a start is the launcher's. Nothing is written, and no
+ * file's content is read but the record's, up to 64 KiB. A folder that is not
+ * there holds nothing; one that cannot be listed is std::system_error. */
+struct GuestFolder {
+	/* An entry named `keystore.json` or starting with `keystore-`, in any
+	 * letter case. */
+	bool keyStoreFile = false;
+
+	enum class Record {
+		/* There is no `instance.json`. */
+		absent,
+		/* A regular file whose top-level object has exactly one member
+		 * `schema`, written as the integer 1 or 2: a record of the tools'
+		 * own earlier schemas. */
+		tools,
+		/* Anything else: another schema or none, a number written another
+		 * way (3.0, 3e0), a member name written with an escape, a text that
+		 * is no object, a file past the bound, or one that is no regular
+		 * file or cannot be read. */
+		unrecognised,
+	} record = Record::absent;
+};
+
+[[nodiscard]] GuestFolder inspectGuestFolder(
+	const std::filesystem::path &dataDisk);
+
 /* Throws std::invalid_argument when the identity file `identity`, or its
  * Bluetooth file, is any of `images` (the disks and boot images a start gives
  * the guest) or the installation's lock file, or when the two are one file

@@ -21,6 +21,11 @@ struct FpCall {
 };
 static_assert(sizeof(FpCall) == 40);
 
+struct SpinDeliveries {
+	volatile u32 total, inner;
+};
+static_assert(__builtin_offsetof(SpinDeliveries, inner) == 4);
+
 } // namespace probe
 
 extern "C" {
@@ -31,7 +36,9 @@ void simd_store_thumb(probe::u64 *d);
 probe::u32 simd_get_fpscr();
 void simd_set_fpscr(probe::u32 value);
 void simd_clobber(probe::u32 fpscr);
-void simd_spin(probe::u32 n, probe::u32 *out);
+bool simd_spin(const probe::SpinDeliveries *deliveries, probe::u32 *out, probe::u32 target);
+extern const char simd_spin_begin[], simd_spin_end[];
+extern const char simd_spin_inner_begin[], simd_spin_inner_end[];
 void simd_alias(probe::u32 *out);
 void simd_pushpop(probe::u32 *out);
 void simd_bkpt();
@@ -193,9 +200,14 @@ void frame_handler(int, SigInfo *, UContext *context)
 
 u64 double_bits(u32 n)
 {
-	/* n in [2^20, 2^21): the bits of (double)n. */
-	return (0x413ULL << 52) | (static_cast<u64>(n - (1U << 20)) << 32);
+	if (n == 0)
+		return 0;
+	const u32 exponent = 31 - __builtin_clz(n);
+	const u64 fraction = static_cast<u64>(n - (1U << exponent)) << (52 - exponent);
+	return ((1023ULL + exponent) << 52) | fraction;
 }
+
+SpinDeliveries spin_deliveries;
 
 void alarm_handler(int, SigInfo *, UContext *context)
 {
@@ -204,6 +216,12 @@ void alarm_handler(int, SigInfo *, UContext *context)
 	VfpFrame *frame = frame_of(context);
 	if (frame->magic == vfp_magic && frame->size == sizeof(VfpFrame))
 		++r.magic_ok;
+	const word pc = context->mcontext.pc;
+	if (pc >= addr(simd_spin_begin) && pc < addr(simd_spin_end)) {
+		spin_deliveries.total = spin_deliveries.total + 1;
+		if (pc >= addr(simd_spin_inner_begin) && pc < addr(simd_spin_inner_end))
+			spin_deliveries.inner = spin_deliveries.inner + 1;
+	}
 	simd_clobber(0x03c00000);
 }
 
@@ -726,18 +744,23 @@ void group_simd()
 	{
 		/* Asynchronous signals in the middle of a VFP and NEON loop. */
 		handler_result = {};
+		spin_deliveries.total = 0;
+		spin_deliveries.inner = 0;
 		set_handler(sigalrm, alarm_handler);
+		constexpr u32 target = 8;
+		u32 out[13] = {};
+		simd_set_fpscr(0);
 		struct {
 			long interval_seconds, interval_microseconds, value_seconds, value_microseconds;
 		} timer{0, 1000, 0, 1000};
-		sys(nr_setitimer, 0, addr(&timer), 0);
-		constexpr u32 count = 1500000;
-		u32 out[12] = {};
-		simd_set_fpscr(0);
-		simd_spin(count, out);
+		const long armed = sys(nr_setitimer, 0, addr(&timer), 0);
+		const bool completed = simd_spin(&spin_deliveries, out, target);
 		timer = {0, 0, 0, 0};
-		sys(nr_setitimer, 0, addr(&timer), 0);
+		const long disarmed = sys(nr_setitimer, 0, addr(&timer), 0);
 		reset_handler(sigalrm);
+		check(armed == 0, "the interval timer was armed");
+		check(disarmed == 0, "the interval timer was disarmed");
+		const u32 count = out[12];
 		const u64 want = double_bits(count);
 		check_eq64(static_cast<u64>(out[0]) | (static_cast<u64>(out[1]) << 32), want,
 			   "a VFP loop interrupted by timer signals still adds exactly");
@@ -747,7 +770,7 @@ void group_simd()
 		      "and a register the loop never writes keeps its value");
 		check(out[10] == 0x56781234 && out[11] == 0x56781234,
 		      "and so does a D register from the middle of the bank");
-		check(handler_result.deliveries >= 3, "at least three timer signals arrived during the loop");
+		check(completed, "the SIMD spin saw enough timer signals, including one in its inner loop, before its iteration cap");
 		check_eq(handler_result.magic_ok, handler_result.deliveries, "each timer signal frame carries the VFP block");
 		check_eq(simd_get_fpscr() & 0xffc8009f, 0, "and FPSCR is as the loop had it");
 	}

@@ -36,9 +36,7 @@ from a64_architecture_oracle import (
 RELEASE = "2026-06"
 COMMIT_ID = "2026-06_rel"
 ARCHIVE_NAME = f"ISA_AArch32_xml_A_profile-{RELEASE}.tar.gz"
-ARCHIVE_SHA256 = (
-    "b389a93f41504376895b723ed6e9861ce369e2253c138e6f4c46e27e95375887"
-)
+ARCHIVE_SHA256 = "b389a93f41504376895b723ed6e9861ce369e2253c138e6f4c46e27e95375887"
 SOURCE_ORACLE = f"arm-aarch32-a-profile-{RELEASE}-xml-{COMMIT_ID}"
 # The archive carries the previous release's change markup beside the
 # release; its pages hold a different commit tag and are never read.
@@ -67,18 +65,14 @@ class CatalogError(ValueError):
 def archive_root(archive: Path, temporary: Path, workspace=None) -> Path:
     """Verify the pinned archive and extract the release's XML pages."""
     if archive.name != ARCHIVE_NAME:
-        raise ValueError(
-            f"architecture archive is {archive.name!r}, expected {ARCHIVE_NAME!r}"
-        )
+        raise ValueError(f"architecture archive is {archive.name!r}, expected {ARCHIVE_NAME!r}")
     digest_hash = hashlib.sha256()
     with archive.open("rb") as archive_input:
         for block in iter(lambda: archive_input.read(1024 * 1024), b""):
             digest_hash.update(block)
     digest = digest_hash.hexdigest()
     if digest != ARCHIVE_SHA256:
-        raise ValueError(
-            f"{archive}: SHA-256 is {digest}, expected pinned {ARCHIVE_SHA256}"
-        )
+        raise ValueError(f"{archive}: SHA-256 is {digest}, expected pinned {ARCHIVE_SHA256}")
     with tarfile.open(archive, "r:gz") as source:
         members = source.getmembers()
         wanted = []
@@ -87,9 +81,7 @@ def archive_root(archive: Path, temporary: Path, workspace=None) -> Path:
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError(f"{archive}: unsafe archive member {member.name!r}")
             if path.parts and path.parts[0] not in ARCHIVE_MEMBERS:
-                raise ValueError(
-                    f"{archive}: unexpected top-level member {member.name!r}"
-                )
+                raise ValueError(f"{archive}: unexpected top-level member {member.name!r}")
             if member.issym() or member.islnk():
                 raise ValueError(f"{archive}: link member is not accepted")
             if (
@@ -124,16 +116,14 @@ class JoinedConstraint:
         for _name, low, width in self.segments:
             actual += f"{(word >> low) & ((1 << width) - 1):0{width}b}"
         equal = all(
-            expected == "x" or expected == observed
-            for expected, observed in zip(pattern, actual)
+            expected == "x" or expected == observed for expected, observed in zip(pattern, actual)
         )
         return not equal
 
     def text(self) -> str:
-        return (
-            "+".join(f"{n}@{low}:{width}" for n, low, width in self.segments)
-            + self.expression.replace(" ", "")
-        )
+        return "+".join(
+            f"{n}@{low}:{width}" for n, low, width in self.segments
+        ) + self.expression.replace(" ", "")
 
 
 @dataclass(frozen=True)
@@ -368,9 +358,7 @@ class ArchitectureCatalog:
                 continue
             return "\n".join(
                 "".join(element.itertext())
-                for element in instruction_class.findall(
-                    ".//pstext[@section='Decode']"
-                )
+                for element in instruction_class.findall(".//pstext[@section='Decode']")
             )
         raise CatalogError(f"{filename}: no iclass with psname {psname!r}")
 
@@ -412,20 +400,19 @@ class ArchitectureCatalog:
                     encoding_fields,
                     encoding_constraints,
                     encoding_should,
-                ) = _boxes(
-                    encoding, shift, mask, value, fields, constraints, should
-                )
+                ) = _boxes(encoding, shift, mask, value, fields, constraints, should)
                 name = encoding.get("name", "")
                 if not name:
                     raise CatalogError(f"{filename}: encoding has no name")
                 if name in XML_NAME_ERRATA:
                     name = _corrected_name(
-                        filename, name, encoding_mask, encoding_value,
+                        filename,
+                        name,
+                        encoding_mask,
+                        encoding_value,
                         encoding_fields,
                     )
-                features = tuple(
-                    dict.fromkeys(class_features + _declared_features(encoding))
-                )
+                features = tuple(dict.fromkeys(class_features + _declared_features(encoding)))
                 result.append(
                     Encoding(
                         name=name,
@@ -435,17 +422,17 @@ class ArchitectureCatalog:
                         file=filename,
                         iclass=instruction_class.get("name", ""),
                         psname=diagram.get("psname", ""),
-                        isa="A32" if isa == "A32" else (
-                            "T16" if form == "16" else "T32"
-                        ),
+                        isa="A32" if isa == "A32" else ("T16" if form == "16" else "T32"),
                         alias=alias,
                         mask=encoding_mask,
                         value=encoding_value,
                         constraints=tuple(encoding_constraints),
                         fields=tuple(
                             sorted(
-                                (Field(n, low, width)
-                                 for n, (low, width) in encoding_fields.items()),
+                                (
+                                    Field(n, low, width)
+                                    for n, (low, width) in encoding_fields.items()
+                                ),
                                 key=lambda f: (-f.low, f.name),
                             )
                         ),
@@ -542,9 +529,7 @@ def _pattern_constraint(
     return mask, value, None
 
 
-def _table_segments(
-    iclass: str, name: str, fields: dict
-) -> list[tuple[str, int, int]]:
+def _table_segments(iclass: str, name: str, fields: dict) -> list[tuple[str, int, int]]:
     """Segments (name, low, width), high first, of a table column.
 
     A column may join fields that are not adjacent (R:imm4), its pattern
@@ -579,7 +564,7 @@ def _segment_cell(
     mask = value = 0
     position = 0
     for _name, low, width in segments:
-        piece = text[position:position + width]
+        piece = text[position : position + width]
         position += width
         for offset, setting in enumerate(reversed(piece)):
             if setting == "x":
@@ -628,15 +613,12 @@ class DecodeIndex:
                 raise CatalogError("decode box is out of range")
             cells = box.findall("c")
             text = "".join(
-                [(cell.text or "").strip() or "x" * int(cell.get("colspan", "1"))
-                 for cell in cells]
+                [(cell.text or "").strip() or "x" * int(cell.get("colspan", "1")) for cell in cells]
             )
             if len(cells) == 1 and (cells[0].text or "").strip().startswith("!="):
                 text = cells[0].text.strip()
             name = box.get("name") or f"bits_{high}_{low}"
-            cell_mask, cell_value, constraint = _pattern_constraint(
-                name, low, width, text
-            )
+            cell_mask, cell_value, constraint = _pattern_constraint(name, low, width, text)
             mask, value = _merge(mask, value, cell_mask, cell_value)
             if constraint is not None:
                 constraints.append(constraint)
@@ -669,9 +651,7 @@ class DecodeIndex:
                 leaf = "unpredictable"
             else:
                 leaf = "table"
-            result.setdefault(name, []).append(
-                (mask, value, tuple(constraints), leaf)
-            )
+            result.setdefault(name, []).append((mask, value, tuple(constraints), leaf))
 
         for node in hierarchy.findall("node"):
             visit(node, 0, 0, [], 0)
@@ -680,8 +660,7 @@ class DecodeIndex:
     def partitions(self, isa: str) -> list[Partition]:
         classes = self._class_predicates(isa)
         sections = {
-            section.get("id", ""): section
-            for section in self.roots[isa].findall("./iclass_sect")
+            section.get("id", ""): section for section in self.roots[isa].findall("./iclass_sect")
         }
         result: list[Partition] = []
         # Hierarchy leaves that are plain UNALLOCATED or UNPREDICTABLE classes
@@ -690,8 +669,7 @@ class DecodeIndex:
             for mask, value, constraints, leaf in predicates:
                 if leaf != "table":
                     result.append(
-                        Partition(isa, leaf, iclass, iclass, "none",
-                                  mask, value, constraints, ())
+                        Partition(isa, leaf, iclass, iclass, "none", mask, value, constraints, ())
                     )
                 elif iclass not in sections:
                     raise CatalogError(f"decode class {iclass} has no table")
@@ -703,12 +681,8 @@ class DecodeIndex:
             if diagram is None or table is None:
                 raise CatalogError(f"malformed encoding-index table {iclass}")
             shift = _layout_shift(diagram.get("form", ""))
-            sec_mask, sec_value, sec_fields, sec_constraints, _ = _boxes(
-                diagram, shift
-            )
-            headings = table.findall(
-                "./thead/tr[@id='heading2']/th[@class='bitfields']"
-            )
+            sec_mask, sec_value, sec_fields, sec_constraints, _ = _boxes(diagram, shift)
+            headings = table.findall("./thead/tr[@id='heading2']/th[@class='bitfields']")
             names = ["".join(item.itertext()).strip() for item in headings]
             for row in table.findall("./tbody/tr"):
                 cells = row.findall("td[@class='bitfield']")
@@ -721,21 +695,15 @@ class DecodeIndex:
                 for name, cell in zip(names, cells):
                     segments = _table_segments(iclass, name, sec_fields)
                     text = "".join(cell.itertext()).strip()
-                    cell_mask, cell_value, constraint = _segment_cell(
-                        segments, text
-                    )
-                    row_mask, row_value = _merge(
-                        row_mask, row_value, cell_mask, cell_value
-                    )
+                    cell_mask, cell_value, constraint = _segment_cell(segments, text)
+                    row_mask, row_value = _merge(row_mask, row_value, cell_mask, cell_value)
                     if constraint is not None and constraint not in row_constraints:
                         row_constraints.append(constraint)
                 encname = row.get("encname", "")
                 if not encname:
                     raise CatalogError(f"{iclass}: table row has no name")
                 if encname in XML_NAME_ERRATA and isa == "A32":
-                    encname = _corrected_row_name(
-                        iclass, encname, row.get("label", "")
-                    )
+                    encname = _corrected_row_name(iclass, encname, row.get("label", ""))
                 filename = row.get("iformfile", "")
                 if filename:
                     kind = "allocated"

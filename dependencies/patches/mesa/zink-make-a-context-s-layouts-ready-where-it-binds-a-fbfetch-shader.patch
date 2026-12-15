@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 12 Nov 2026 03:24:05 +0900
+Date: Thu, 3 Dec 2026 21:17:54 +0900
 Subject: [PATCH] zink: make a context's layouts ready where it binds a fbfetch
  shader
 
@@ -25,8 +25,6 @@ layout while a batch could be running on it. The call in the create
 callback goes, because nothing reads the layout between the create and
 the bind: the layout is read when a draw makes its program and writes
 its descriptors.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_program.c | 9 ++++++---
  1 file changed, 6 insertions(+), 3 deletions(-)

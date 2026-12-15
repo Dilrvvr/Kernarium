@@ -16,6 +16,7 @@ starts. The contract is docs/architecture.md (guest lifecycle).
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -61,9 +62,7 @@ class Residue:
         self.watched = [SHARED_TEMPORARY]
         if user is not None:
             self.watched.append(user)
-        self.before = {
-            directory: set(os.listdir(directory)) for directory in self.watched
-        }
+        self.before = {directory: set(os.listdir(directory)) for directory in self.watched}
 
     def new_entries(self, process_id: int) -> list[str]:
         """Entries created since the run began that are named for it."""
@@ -82,9 +81,7 @@ class Residue:
             details = os.lstat(directory)
             console = os.lstat(directory / "mconsole")
         except FileNotFoundError as error:
-            raise RuntimeError(
-                f"the guest's console is not in {directory}"
-            ) from error
+            raise RuntimeError(f"the guest's console is not in {directory}") from error
         if (
             not stat.S_ISDIR(details.st_mode)
             or stat.S_IMODE(details.st_mode) != 0o700
@@ -94,10 +91,7 @@ class Residue:
 
     def require_exited_cleanly(self, process_id: int, arm: str) -> None:
         """The emulator's own cleanup, checked before the harness's."""
-        left = [
-            str(self.private / name)
-            for name in sorted(named_for(self.private, process_id))
-        ]
+        left = [str(self.private / name) for name in sorted(named_for(self.private, process_id))]
         left += self.new_entries(process_id)
         if left:
             raise RuntimeError(f"{arm}: the guest left {left}")
@@ -164,15 +158,10 @@ def run_killed_arm(arguments: argparse.Namespace, residue: Residue) -> None:
         successor = start(arguments)
         try:
             if directory.exists():
-                raise RuntimeError(
-                    "SIGKILL: the next emulator kept the killed run's "
-                    "directory"
-                )
+                raise RuntimeError("SIGKILL: the next emulator kept the killed run's directory")
             residue.require_running_cleanly(successor)
             end(successor, "poweroff")
-            residue.require_exited_cleanly(
-                successor.process_id, "after SIGKILL"
-            )
+            residue.require_exited_cleanly(successor.process_id, "after SIGKILL")
         finally:
             successor.close()
         residue.require_exited_cleanly(killed.process_id, "SIGKILL")
@@ -202,9 +191,7 @@ def main() -> int:
             run_arm(arguments, residue, arm)
         run_killed_arm(arguments, residue)
     except BaseException:
-        subprocess.run(
-            ["ls", "-laR", str(private)], stdin=subprocess.DEVNULL, check=False
-        )
+        subprocess.run(["ls", "-laR", str(private)], stdin=subprocess.DEVNULL, check=False)
         raise
     finally:
         shutil.rmtree(private, ignore_errors=True)

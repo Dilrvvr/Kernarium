@@ -20,6 +20,7 @@ minute, and the runner checks, against the device's README (the hold):
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -66,8 +67,8 @@ REPORTED_ACCURACY = 8.0
 
 def run_hold(guest: Guest) -> None:
     guest.check_command(
-        f"python3 {READER} {READ_SECONDS} /run/hold.log",
-        COMMAND_SECONDS + READ_SECONDS)
+        f"python3 {READER} {READ_SECONDS} /run/hold.log", COMMAND_SECONDS + READ_SECONDS
+    )
     wait_for_events(guest, ["on", "off"], "hold")
     epochs, _, closed = read_log(guest, "/run/hold.log")
     if closed is None or len(epochs) < MINIMUM_EPOCHS:
@@ -78,25 +79,25 @@ def run_hold(guest: Guest) -> None:
     for epoch in epochs:
         if tuple(epoch.sentences) != EPOCH_SENTENCES:
             raise RuntimeError(f"an epoch holds {tuple(epoch.sentences)}")
-        gga, rmc, gsa = (epoch.sentences[name]
-                         for name in ("GNGGA", "GNRMC", "GNGSA"))
+        gga, rmc, gsa = (epoch.sentences[name] for name in ("GNGGA", "GNRMC", "GNGSA"))
         gst = epoch.sentences["GNGST"]
         kernarium = epoch.sentences["PKRNF"]
         # Every epoch is the host's position, however long ago it was
         # reported, and its sentences agree on when it is.
         if gga[2:6] != POSITION or rmc[3:7] != POSITION or gga[9] != ALTITUDE:
             raise RuntimeError(
-                f"an epoch is not the position the host was configured with: "
-                f"{gga} {rmc}")
+                f"an epoch is not the position the host was configured with: {gga} {rmc}"
+            )
         if rmc[1] != gga[1] or gst[1] != gga[1]:
             raise RuntimeError(
                 f"the sentences of an epoch carry different times: GGA "
-                f"{gga[1]}, RMC {rmc[1]}, GST {gst[1]}")
-        if gga[6] != "1" or rmc[2] != "A" or rmc[12] != "A" \
-                or gsa[2] != "3" or kernarium[1] != "P":
+                f"{gga[1]}, RMC {rmc[1]}, GST {gst[1]}"
+            )
+        if gga[6] != "1" or rmc[2] != "A" or rmc[12] != "A" or gsa[2] != "3" or kernarium[1] != "P":
             raise RuntimeError(
                 f"an epoch {epoch.fix_time() - origin:.0f} s after the host's "
-                f"report is not the precise fix: {gga} {rmc} {kernarium}")
+                f"report is not the precise fix: {gga} {rmc} {kernarium}"
+            )
         # The epoch's own time: later than the one before, and now.
         moment = epoch.fix_time()
         if previous is not None and moment <= previous:
@@ -104,23 +105,24 @@ def run_hold(guest: Guest) -> None:
         previous = moment
         if abs(moment - epoch.received) > CLOCK_TOLERANCE_SECONDS:
             raise RuntimeError(
-                f"an epoch's time is {moment - epoch.received:.1f} s from when "
-                "it was read")
+                f"an epoch's time is {moment - epoch.received:.1f} s from when it was read"
+            )
         age = moment - origin
-        expected = REPORTED_ACCURACY + GROWTH_PER_SECOND * max(
-            0.0, age - FRESH_SECONDS)
+        expected = REPORTED_ACCURACY + GROWTH_PER_SECOND * max(0.0, age - FRESH_SECONDS)
         accuracy = float(kernarium[2])
         if abs(accuracy - expected) > ACCURACY_TOLERANCE:
             raise RuntimeError(
-                f"the accuracy {age:.1f} s after the report is {accuracy}, "
-                f"not {expected:.1f}")
+                f"the accuracy {age:.1f} s after the report is {accuracy}, not {expected:.1f}"
+            )
         widest = max(widest, accuracy)
     span = epochs[-1].fix_time() - origin
     if span < READ_SECONDS - 6:
         raise RuntimeError(f"the epochs span only {span:.0f} s")
-    print(f"hold: {len(epochs)} precise epochs over {span:.0f} s from one host "
-          f"report, the time advancing with the clock, the accuracy widening "
-          f"from {REPORTED_ACCURACY:g} to {widest:g} m")
+    print(
+        f"hold: {len(epochs)} precise epochs over {span:.0f} s from one host "
+        f"report, the time advancing with the clock, the accuracy widening "
+        f"from {REPORTED_ACCURACY:g} to {widest:g} m"
+    )
 
 
 def main() -> int:
@@ -148,8 +150,7 @@ def main() -> int:
             run_hold(guest)
             require_clean(guest, "gnss", request)
             if receiver_events(guest) != ["on", "off"]:
-                raise RuntimeError(
-                    f"the host saw {receiver_events(guest)} of the receiver")
+                raise RuntimeError(f"the host saw {receiver_events(guest)} of the receiver")
             if not guest.shutdown(60):
                 raise RuntimeError("the guest did not power off")
             host = guest.host_output()

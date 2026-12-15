@@ -6,10 +6,14 @@
 #include "kernel_resources.hpp"
 #include "kernel_threads.hpp"
 #include "context.hpp"
+#include "platform/descriptor.hpp"
+#include "platform/run_routing.hpp"
 #include "testing.hpp"
+#include "start_descriptors.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cerrno>
@@ -25,8 +29,10 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -320,7 +326,8 @@ std::vector<std::byte> unaligned_program_header_image()
 
 using Emulator = std::unique_ptr<uml_emulator, decltype(&uml_emulator_destroy)>;
 
-Emulator make_emulator(const std::vector<std::byte> &image)
+Emulator make_emulator(const std::vector<std::byte> &image,
+	const uml_emulator_network_callbacks *network = nullptr)
 {
 	const uml_emulator_config config{
 		.abi_version = UML_EMULATOR_ABI_VERSION,
@@ -328,6 +335,7 @@ Emulator make_emulator(const std::vector<std::byte> &image)
 		.rootfs_path = "/tmp/embedded-kernel-serialization.img",
 		.kernel_image = image.data(),
 		.kernel_image_size = image.size(),
+		.network = network,
 	};
 	uml_emulator *created = nullptr;
 	require(uml_emulator_create(&config, &created) == UML_EMULATOR_OK,
@@ -697,9 +705,22 @@ void test_non_executable_final_entry_page_is_guest_failure()
 {
 	const auto image = writable_entry_image();
 	auto emulator = make_emulator(image);
-	const char *arguments[]{"embedded-loader-writable-entry"};
-	require(uml_emulator_run(emulator.get(), 1, arguments, nullptr) == 126,
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+		"could not open the device socketpair");
+	const uml::platform::UniqueDescriptor peer{sockets[0]};
+	uml::emulator::StartDescriptors descriptors;
+	std::vector<std::string> command{"embedded-loader-writable-entry"};
+	descriptors.append_virtio(command, uml::platform::UniqueDescriptor{sockets[1]}, 3);
+	const char *arguments[]{command[0].c_str(), command[1].c_str()};
+	require(uml::emulator::run_with_descriptors(emulator.get(), 2,
+			arguments, nullptr, std::move(descriptors)) == 126,
 		"unsafe embedded entry page reached host execution");
+	pollfd event{.fd = peer.get(), .events = POLLIN, .revents = 0};
+	char byte{};
+	require(poll(&event, 1, 1000) == 1 &&
+		recv(peer.get(), &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0,
+		"the late loader refusal retained its device socket");
 	require_runtime_window_available();
 }
 
@@ -739,6 +760,29 @@ void test_embedded_image_is_copied_at_creation()
 	const char *arguments[]{"embedded-loader-owned-image"};
 	require(uml_emulator_run(emulator.get(), 1, arguments, nullptr) == 23,
 		"embedded run retained the caller-owned kernel-image buffer");
+	require_runtime_window_available();
+}
+
+void test_loader_transfers_device_socket_at_entry()
+{
+	auto emulator = make_emulator(embedded_image(second_kernel));
+	int sockets[2]{};
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0,
+		"could not open the vhost-user socketpair");
+	uml::platform::UniqueDescriptor peer{sockets[0]};
+	uml::platform::UniqueDescriptor endpoint{sockets[1]};
+	const auto device =
+		"virtio_uml.device=fd=" + std::to_string(endpoint.get()) + ":3";
+	const char *arguments[]{"embedded-loader-device", device.c_str()};
+	const int fd = endpoint.get();
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.add(std::move(endpoint));
+	const int status = uml::emulator::run_with_descriptors(
+		emulator.get(), 2, arguments, nullptr, std::move(descriptors));
+	require(status == 23 && fcntl(fd, F_GETFD) >= 0,
+		"the loader did not leave the device socket to the entered kernel");
+	// The test kernel returns the endpoint to the fixture.
+	endpoint.reset(fd);
 	require_runtime_window_available();
 }
 
@@ -947,6 +991,113 @@ void test_embedded_handles_are_process_serialized()
 	require_runtime_window_available();
 }
 
+extern "C" int darwin_uml_net_open(unsigned char mac[6], unsigned int *mtu);
+
+struct LoaderRouteState final {
+	unsigned int mtu{1711};
+	bool bound_valid{};
+	bool unbound_valid{};
+};
+
+LoaderRouteState loader_route_state;
+
+int loader_net_open(void *opaque, unsigned char mac[6], unsigned int *mtu)
+{
+	const auto *state = static_cast<const LoaderRouteState *>(opaque);
+	std::memset(mac, 0x52, 6);
+	*mtu = state->mtu;
+	return 0;
+}
+
+int loader_net_irq_fd(void *) { return -1; }
+int loader_net_read(void *, void *, unsigned long) { return 0; }
+int loader_net_write(void *, const void *, unsigned long length)
+{
+	return static_cast<int>(length);
+}
+
+int route_checking_kernel(int, char *const[], char *const[])
+{
+	const auto bound = uml::routing::current_route();
+	unsigned char bound_mac[6]{};
+	unsigned int bound_mtu{};
+	loader_route_state.bound_valid = bound.runtime != nullptr &&
+		bound.network != nullptr &&
+		darwin_uml_net_open(bound_mac, &bound_mtu) == 0 &&
+		bound_mtu == loader_route_state.mtu;
+	bool unbound_ok = false;
+	std::thread sample{[&] {
+		const auto unbound = uml::routing::current_route();
+		unsigned char mac[6]{};
+		unsigned int mtu{};
+		unbound_ok = unbound.runtime != nullptr &&
+			unbound.network != nullptr &&
+			darwin_uml_net_open(mac, &mtu) == 0 &&
+			mtu == loader_route_state.mtu;
+	}};
+	sample.join();
+	loader_route_state.unbound_valid = unbound_ok;
+	return 47;
+}
+
+void test_failed_loader_never_publishes_route_and_entry_publishes_both()
+{
+	const uml_emulator_network_callbacks callbacks{
+		.struct_size = sizeof(uml_emulator_network_callbacks),
+		.context = &loader_route_state,
+		.open = loader_net_open,
+		.irq_fd = loader_net_irq_fd,
+		.read = loader_net_read,
+		.write = loader_net_write,
+	};
+	const std::vector<std::byte> truncated{
+		std::byte{0x7f}, std::byte{'E'}, std::byte{'L'}, std::byte{'F'}};
+	const std::vector<std::vector<std::byte>> failing_images{
+		truncated, malformed_dynamic_image(false), writable_entry_image()};
+	const char *arguments[]{
+		"embedded-loader-route-refusal", admission_engine_argument};
+
+	std::atomic_bool stop{false};
+	std::atomic_bool observed{false};
+	std::atomic_uint64_t polls{0};
+	std::thread observer{[&] {
+		while (!stop.load(std::memory_order_acquire)) {
+			const auto route = uml::routing::current_route();
+			if (route.runtime != nullptr || route.network != nullptr)
+				observed.store(true, std::memory_order_release);
+			polls.fetch_add(1, std::memory_order_relaxed);
+		}
+	}};
+	for (const auto &image : failing_images) {
+		auto emulator = make_emulator(image, &callbacks);
+		for (int attempt = 0; attempt < 8; ++attempt) {
+			require(uml_emulator_run(emulator.get(), 2, arguments, nullptr) ==
+					126,
+				"failing ELF image did not return status 126");
+		}
+	}
+	stop.store(true, std::memory_order_release);
+	observer.join();
+	require(polls.load(std::memory_order_relaxed) != 0,
+		"unbound route observer did not run during loader refusals");
+	require(!observed.load(std::memory_order_acquire),
+		"a failed ELF loader attempt published a route");
+
+	loader_route_state.bound_valid = false;
+	loader_route_state.unbound_valid = false;
+	const auto valid = embedded_image(route_checking_kernel);
+	auto emulator = make_emulator(valid, &callbacks);
+	require(uml_emulator_run(emulator.get(), 2, arguments, nullptr) == 47,
+		"valid ELF route-checking kernel did not complete");
+	require(loader_route_state.bound_valid &&
+		loader_route_state.unbound_valid,
+		"valid ELF kernel entry did not observe both route endpoints");
+	require(uml::routing::current_route().runtime == nullptr &&
+		uml::routing::current_route().network == nullptr,
+		"completed ELF kernel run did not retire its route");
+	require_runtime_window_available();
+}
+
 } // namespace
 
 int main()
@@ -963,8 +1114,10 @@ int main()
 		test_unaligned_loader_metadata_is_guest_failure();
 		test_non_aarch64_image_is_refused();
 		test_embedded_image_is_copied_at_creation();
+		test_loader_transfers_device_socket_at_entry();
 		test_embedded_runs_start_with_fresh_mmu_domain();
 		test_loader_binds_creating_imports_to_the_ledger();
+		test_failed_loader_never_publishes_route_and_entry_publishes_both();
 		test_same_handle_run_fails_before_global_admission();
 		test_queued_handle_stop_cancels_admission();
 		test_embedded_handles_are_process_serialized();

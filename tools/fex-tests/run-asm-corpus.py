@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run every materialized FEX ASM test through an x86 engine's runner.
 
-The report gives the raw pass rate over every applicable test, and the rate
-under the policy, which sets aside the tests whose expectations x86 hardware
-contradicts: upstream's Known_Failures_host and the project's own record,
-contradicted-expectations.tsv. Set-aside tests still run and keep their
-results in the report.
+The raw pass rate covers all applicable tests. The policy also reports a rate
+that sets aside native hardware contradictions and exact guest-contract
+outcomes. Every selected program runs and keeps its raw result.
 """
 
 from __future__ import annotations
@@ -35,6 +33,17 @@ CONTRADICTED_EXPECTATIONS = (
     pathlib.Path(__file__).resolve().parent / "contradicted-expectations.tsv"
 )
 CONTRADICTED_COLUMNS = ("mode", "test", "expectation", "evidence")
+GUEST_CONTRACT_EXPECTATIONS = CONTRADICTED_EXPECTATIONS.with_name("guest-contract-expectations.tsv")
+GUEST_CONTRACT_COLUMNS = (
+    "mode",
+    "test",
+    "status",
+    "retired",
+    "address",
+    "opcode",
+    "detail",
+    "reason",
+)
 
 
 def fail(message: str) -> "NoReturn":
@@ -73,14 +82,17 @@ def load_corpus(root: pathlib.Path) -> tuple[dict[str, Any], list[dict[str, Any]
             fail(f"binary hash mismatch: {record.get('test')}")
         if sha256_file(config) != record.get("config_sha256"):
             fail(f"configuration hash mismatch: {record.get('test')}")
+        host_features = record.get("host_features", [])
+        if not isinstance(host_features, list) or not all(
+            isinstance(feature, str) for feature in host_features
+        ):
+            fail(f"invalid host features: {record.get('test')}")
         if not isinstance(record.get("known_failure_host"), bool):
             fail(f"corpus predates its Known_Failures_host record: {record.get('test')}")
     return metadata, tests
 
 
-def load_contradicted(
-    path: pathlib.Path, mode: str, tests: list[dict[str, Any]]
-) -> dict[str, str]:
+def load_contradicted(path: pathlib.Path, mode: str, tests: list[dict[str, Any]]) -> dict[str, str]:
     """Return the reasons the project's record gives for MODE's tests.
 
     Every row must name a test of the corpus of its mode, once, that
@@ -111,6 +123,57 @@ def load_contradicted(
             fail(f"{path.name} names {test} twice or beside Known_Failures_host")
         reasons[test] = f"{expectation}; {evidence}"
     return reasons
+
+
+def load_guest_contract(
+    path: pathlib.Path,
+    mode: str,
+    tests: list[dict[str, Any]],
+    contradicted: dict[str, str],
+) -> dict[str, tuple[dict[str, object], str]]:
+    try:
+        lines = path.read_text().splitlines()
+    except OSError as error:
+        fail(f"cannot read the guest-contract record: {error}")
+    rows = [line for line in lines if line and not line.startswith("#")]
+    if not rows or tuple(rows[0].split("\t")) != GUEST_CONTRACT_COLUMNS:
+        fail(f"{path.name} lacks its header")
+    by_name = {str(record["test"]): record for record in tests}
+    expected: dict[str, tuple[dict[str, object], str]] = {}
+    for row in rows[1:]:
+        fields = row.split("\t")
+        if len(fields) != len(GUEST_CONTRACT_COLUMNS) or not all(fields):
+            fail(f"{path.name} has a malformed row: {row}")
+        row_mode, test, status, retired, address, opcode, detail, reason = fields
+        if row_mode not in ("x86-64", "i386"):
+            fail(f"{path.name} names an unknown mode: {row_mode}")
+        if row_mode != mode:
+            continue
+        record = by_name.get(test)
+        if record is None or record["disabled_upstream"]:
+            fail(f"{path.name} names no applicable {mode} test: {test}")
+        if test in expected or test in contradicted or record["known_failure_host"]:
+            fail(f"{path.name} repeats a policy entry for {test}")
+        if (
+            status not in ("illegal_instruction", "result_mismatch")
+            or not retired.isascii()
+            or not retired.isdecimal()
+            or not re.fullmatch(r"0x[0-9a-f]+", address)
+            or not re.fullmatch(r"(?:[0-9a-f]{2})+", opcode)
+            or (status == "result_mismatch" and detail == "-")
+        ):
+            fail(f"{path.name} has an invalid expected result for {test}")
+        signature: dict[str, object] = {
+            "status": status,
+            "retired": int(retired),
+            "address": address,
+            "opcode": opcode,
+            "runner_returncode": 1,
+        }
+        if detail != "-":
+            signature["detail"] = detail
+        expected[test] = signature, reason
+    return expected
 
 
 def full_precision_config(config: bytes) -> bytes | None:
@@ -199,9 +262,7 @@ def opcode_key(encoded: object) -> str:
         return ""
     offset = 0
     legacy = {0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3}
-    while offset < len(data) and (
-        data[offset] in legacy or 0x40 <= data[offset] <= 0x4F
-    ):
+    while offset < len(data) and (data[offset] in legacy or 0x40 <= data[offset] <= 0x4F):
         offset += 1
     if offset >= len(data):
         return data.hex()
@@ -218,6 +279,26 @@ def opcode_key(encoded: object) -> str:
     return data[offset : offset + length].hex()
 
 
+def contract_classification(config: bytes, host_features: list[str]) -> dict[str, str] | None:
+    """Describe expectations outside the embedded guest model."""
+    try:
+        _, environment = fex_config.read_environment(config)
+    except ValueError:
+        return None
+    if any(
+        key == b"FEX_JITFEATURES" and b"enablex87fip" in value.lower().split(b",")
+        for key, value in environment
+    ):
+        return {
+            "kind": "requested configuration not supported",
+            "reason": "FEX_JITFEATURES=enablex87fip",
+        }
+    for feature in ("SERIALIZE", "AVX_NE_CONVERT"):
+        if feature in host_features:
+            return {"kind": "feature-model mismatch", "reason": feature}
+    return None
+
+
 def run_one(
     runner: pathlib.Path,
     root: pathlib.Path,
@@ -229,7 +310,9 @@ def run_one(
     started = time.monotonic()
     binary = str(corpus_path(root, record["binary"]))
     config = corpus_path(root, record["config"])
-    rewritten = full_precision_config(config.read_bytes())
+    raw_config = config.read_bytes()
+    classification = contract_classification(raw_config, record.get("host_features", []))
+    rewritten = full_precision_config(raw_config)
     if rewritten is not None:
         config = scratch / f"{index}.config.bin"
         config.write_bytes(rewritten)
@@ -271,6 +354,8 @@ def run_one(
             "duration_ms": round((time.monotonic() - started) * 1000, 3),
         }
     )
+    if classification is not None:
+        result["classification"] = classification
     if result["status"] == "illegal_instruction":
         result["opcode_key"] = opcode_key(result["opcode"])
     return result
@@ -278,9 +363,7 @@ def run_one(
 
 def atomic_json(path: pathlib.Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", dir=path.parent
-    )
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary = pathlib.Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w") as output:
@@ -303,8 +386,12 @@ def main() -> int:
     parser.add_argument(
         "--contradicted",
         type=pathlib.Path,
-        default=CONTRADICTED_EXPECTATIONS,
-        help="the project's record of FEX expectations x86 hardware contradicts",
+        help="replace the default policy with a custom native-evidence record",
+    )
+    parser.add_argument(
+        "--guest-contract",
+        type=pathlib.Path,
+        help="use this guest-contract record with the selected policy",
     )
     arguments = parser.parse_args()
     runner = arguments.runner.resolve()
@@ -314,8 +401,16 @@ def main() -> int:
     if arguments.jobs < 1 or arguments.timeout <= 0:
         fail("jobs and timeout must be positive")
     metadata, tests = load_corpus(root)
-    contradicted = load_contradicted(
-        arguments.contradicted.resolve(), str(metadata["mode"]), tests
+    mode = str(metadata["mode"])
+    contradicted_path = arguments.contradicted or CONTRADICTED_EXPECTATIONS
+    contradicted = load_contradicted(contradicted_path.resolve(), mode, tests)
+    contract_path = arguments.guest_contract
+    if contract_path is None and arguments.contradicted is None:
+        contract_path = GUEST_CONTRACT_EXPECTATIONS
+    guest_contract = (
+        load_guest_contract(contract_path.resolve(), mode, tests, contradicted)
+        if contract_path is not None
+        else {}
     )
     if arguments.filter:
         try:
@@ -327,12 +422,19 @@ def main() -> int:
         fail("no tests selected")
 
     results_by_name: dict[str, dict[str, object]] = {}
-    with tempfile.TemporaryDirectory(prefix="fex-asm-configs-") as scratch, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=arguments.jobs) as pool:
+    with (
+        tempfile.TemporaryDirectory(prefix="fex-asm-configs-") as scratch,
+        concurrent.futures.ThreadPoolExecutor(max_workers=arguments.jobs) as pool,
+    ):
         futures = {
             pool.submit(
-                run_one, runner, root, record, arguments.timeout,
-                pathlib.Path(scratch), index,
+                run_one,
+                runner,
+                root,
+                record,
+                arguments.timeout,
+                pathlib.Path(scratch),
+                index,
             ): record
             for index, record in enumerate(tests)
         }
@@ -358,22 +460,21 @@ def main() -> int:
             reason = "upstream Known_Failures_host: fails on native x86"
         elif result["test"] in contradicted:
             reason = contradicted[str(result["test"])]
+        elif result["test"] in guest_contract:
+            signature, reason = guest_contract[str(result["test"])]
+            if any(result.get(key) != value for key, value in signature.items()):
+                continue
         else:
             continue
-        set_aside.append(
-            {"test": result["test"], "status": result["status"], "reason": reason}
-        )
+        set_aside.append({"test": result["test"], "status": result["status"], "reason": reason})
     set_aside_names = {entry["test"] for entry in set_aside}
-    policy_applicable = [
-        result for result in applicable if result["test"] not in set_aside_names
-    ]
-    policy_status_counts = Counter(
-        str(result["status"]) for result in policy_applicable
-    )
+    policy_applicable = [result for result in applicable if result["test"] not in set_aside_names]
+    policy_status_counts = Counter(str(result["status"]) for result in policy_applicable)
     policy_passed = policy_status_counts.get("passed", 0)
-    passing_set_aside = [
-        entry["test"] for entry in set_aside if entry["status"] == "passed"
-    ]
+    passing_set_aside = [entry["test"] for entry in set_aside if entry["status"] == "passed"]
+    classifications = Counter(
+        result["classification"]["kind"] for result in results if "classification" in result
+    )
     report = {
         "schema": 1,
         "source": metadata.get("source"),
@@ -390,9 +491,7 @@ def main() -> int:
         "passed_count": passed,
         "failed_count": len(applicable) - passed,
         "status_counts": dict(sorted(status_counts.items())),
-        "upstream_disabled_status_counts": dict(
-            sorted(disabled_status_counts.items())
-        ),
+        "upstream_disabled_status_counts": dict(sorted(disabled_status_counts.items())),
         "illegal_opcode_counts": dict(
             sorted(opcode_counts.items(), key=lambda item: (-item[1], item[0]))
         ),
@@ -404,6 +503,7 @@ def main() -> int:
             "set_aside": set_aside,
             "passing_set_aside_count": len(passing_set_aside),
         },
+        "classification_counts": dict(sorted(classifications.items())),
         "results": results,
     }
     atomic_json(arguments.output.resolve(), report)
@@ -415,22 +515,26 @@ def main() -> int:
     )
     print(
         f"under the policy: {policy_passed}/{len(policy_applicable)} passed; "
-        f"set aside {len(set_aside)} that x86 hardware contradicts"
-        + (": " + ", ".join(
-            f"{entry['test']}={entry['status']}" for entry in set_aside)
-           if set_aside else "")
+        f"set aside {len(set_aside)} with recorded expectations"
+        + (
+            ": " + ", ".join(f"{entry['test']}={entry['status']}" for entry in set_aside)
+            if set_aside
+            else ""
+        )
     )
     if passing_set_aside:
+        print("set-aside tests passing FEX's expectation: " + ", ".join(passing_set_aside))
+    print(
+        "statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items()))
+    )
+    if classifications:
         print(
-            "set-aside tests passing FEX's expectation rather than "
-            "hardware's: " + ", ".join(passing_set_aside)
+            "contract classifications: "
+            + ", ".join(f"{kind}={count}" for kind, count in sorted(classifications.items()))
         )
-    print("statuses: " + ", ".join(f"{key}={value}" for key, value in sorted(status_counts.items())))
     if opcode_counts:
-        top = ", ".join(
-            f"{key}={value}" for key, value in opcode_counts.most_common(12)
-        )
-        print(f"top illegal opcode maps: {top}")
+        top = ", ".join(f"{key}={value}" for key, value in opcode_counts.most_common(12))
+        print(f"top raw illegal opcode maps: {top}")
     return 0 if policy_passed == len(policy_applicable) else 1
 
 

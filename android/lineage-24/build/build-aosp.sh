@@ -57,9 +57,22 @@ removed, and a build that leaves one is refused.
 EOF
 }
 
+# The features of ART's compiler: dex2oat for the boot image and the preopted
+# code, the on-device compiler and the runtime's JIT. The virtual CPU runs LSE
+# atomics and the dot product natively. Every CPU variant of ART that has LSE
+# also has half-precision arithmetic, which the engines run natively only when
+# the host has it and the AOT rewriter steps out on, so the board names the
+# list (BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES, which the build/make
+# topic of route p0002 reads) and keeps variant cortex-a53. It reaches the
+# generated dexpreopt config and the vendor property
+# dalvik.vm.isa.arm64.features, which the compiler and the JIT read at run
+# time. A variable given to m would be an environment variable, which the make
+# files override, so the build is checked, not told.
+ART_FEATURES=lse,dotprod
+
 verify_dexpreopt_config()
 {
-	python3 -B - "$1" <<'PY'
+	python3 -B - "$1" "$ART_FEATURES" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -79,6 +92,17 @@ expected = {
 }
 for key, value in expected.items():
     if config.get(key) is not value:
+        raise SystemExit(
+            f"generated dexpreopt config has {key}={config.get(key)!r}, "
+            f"expected {value!r}"
+        )
+# What dex2oat is told for each instruction set: the 64-bit compiler targets
+# the explicit feature list, the 32-bit one is unchanged.
+for key, value in (
+    ("CpuVariant", {"arm64": "cortex-a53", "arm": "cortex-a53"}),
+    ("InstructionSetFeatures", {"arm64": sys.argv[2], "arm": "default"}),
+):
+    if config.get(key) != value:
         raise SystemExit(
             f"generated dexpreopt config has {key}={config.get(key)!r}, "
             f"expected {value!r}"
@@ -211,6 +235,17 @@ lunch "${LINEAGE24_PRODUCT}-${LINEAGE24_RELEASE_CONFIG}-${LINEAGE24_BUILD_VARIAN
 [[ "$(get_build_var TARGET_BUILD_VARIANT)" == "$LINEAGE24_BUILD_VARIANT" ]] ||
 	fail "lunch selected the wrong build variant"
 [[ "$(get_build_var TARGET_ARCH)" == arm64 ]] || fail "product is not arm64"
+# The 64-bit native code targets ARMv8.2-A with the dot product (LSE atomics)
+# and keeps the Cortex-A53 CPU variant: a variant that has LSE for ART also
+# has the half-precision arithmetic, and the native flags follow the variant.
+# The target also admits the LOR (LDLAR, STLLR) and DPB (DC CVAP) encodings,
+# which the guest does not implement or advertise; compilers do not emit them
+# on their own. ART's own features are ART_FEATURES, checked in the dexpreopt
+# config below.
+[[ "$(get_build_var TARGET_ARCH_VARIANT)" == armv8-2a-dotprod ]] ||
+	fail "architecture variant is not armv8-2a-dotprod"
+[[ "$(get_build_var TARGET_CPU_VARIANT)" == cortex-a53 ]] ||
+	fail "CPU variant is not cortex-a53"
 # The second architecture uses the softfp armeabi-v7a ABI and its armeabi
 # fallback. Both use the same arm runtime; IGNORE_PREFER32_ON_DEVICE keeps
 # native daemons 64-bit. Applications run from zygote64_32.
@@ -699,12 +734,17 @@ FIRST_BOOT_OAT=$OUT_DIR/first-boot-oat
 if [[ -f "$FIRST_BOOT_OAT/first-boot-oat.mk" ]]; then
 	export LINEAGE24_FIRST_BOOT_OAT_MK=$FIRST_BOOT_OAT/first-boot-oat.mk
 fi
+# An analysis alone shows, before anything compiles, that the build took the
+# ART features from the board: the generated dexpreopt config names them.
+DEXPREOPT_CONFIG="$OUT_DIR_ABSOLUTE/soong/dexpreopt-${LINEAGE24_PRODUCT}.config"
+m -j"$JOBS" nothing
+verify_dexpreopt_config "$DEXPREOPT_CONFIG"
 m -j"$JOBS" target-files-package check_target_files_vintf \
 	sign_target_files_apks otatools
 rm -rf -- "$FIRST_BOOT_OAT.new"
 python3 -B "$FIRST_BOOT_TOOL" build --aosp-source "$AOSP_SOURCE" --out-dir "$OUT_DIR" \
-	--product "$(basename -- "$PRODUCT_OUT")" --output "$AOSP_SOURCE/$FIRST_BOOT_OAT.new" \
-	--previous "$AOSP_SOURCE/$FIRST_BOOT_OAT" --jobs "$JOBS"
+	--product "$(basename -- "$PRODUCT_OUT")" --dexpreopt-config "$DEXPREOPT_CONFIG" \
+	--output "$AOSP_SOURCE/$FIRST_BOOT_OAT.new" --previous "$AOSP_SOURCE/$FIRST_BOOT_OAT" --jobs "$JOBS"
 if [[ -d "$FIRST_BOOT_OAT" ]] && diff -r -q -- "$FIRST_BOOT_OAT" "$FIRST_BOOT_OAT.new" >/dev/null; then
 	rm -rf -- "$FIRST_BOOT_OAT.new"
 else
@@ -716,7 +756,6 @@ fi
 if [[ -n "$BUILD_NUMBER_VALUE" ]]; then
 	verify_build_number_properties "$OUT_DIR_ABSOLUTE" "$PRODUCT_OUT_ABSOLUTE" "$BUILD_NUMBER_VALUE"
 fi
-DEXPREOPT_CONFIG="$OUT_DIR_ABSOLUTE/soong/dexpreopt-${LINEAGE24_PRODUCT}.config"
 verify_dexpreopt_config "$DEXPREOPT_CONFIG"
 TARGET_FILES="$PRODUCT_OUT/obj/PACKAGING/target_files_intermediates/${LINEAGE24_PRODUCT}-target_files.zip"
 [[ -f "$TARGET_FILES" ]] || fail "target-files archive is missing: $TARGET_FILES"

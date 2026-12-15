@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-fail()
-{
+fail() {
 	printf '%s\n' "tools/fex-tests/build-nasm.sh: $*" >&2
 	exit 1
 }
 
 [ "$#" -eq 2 ] || fail "usage: build-nasm.sh NASM_SOURCE OUTPUT_DIRECTORY"
 case "$1:$2" in
-/*:/*) source=$1; output=$2 ;;
+/*:/*)
+	source=$1
+	output=$2
+	;;
 *) fail "source and output paths must be absolute" ;;
 esac
 [ -d "$source/.git" ] || fail "source is not a prepared Git checkout"
@@ -37,8 +39,7 @@ parent=$(dirname -- "$output")
 mkdir -p -- "$parent"
 work=$(mktemp -d "$parent/.nasm-build.XXXXXX")
 stage=$(mktemp -d "$parent/.nasm-prefix.XXXXXX")
-cleanup()
-{
+cleanup() {
 	rm -rf -- "$work"
 	[ -z "$stage" ] || rm -rf -- "$stage"
 }
@@ -53,8 +54,7 @@ make -C "$build_source" \
 	-j"$(sysctl -n hw.logicalcpu 2>/dev/null || printf 4)" nasm
 mkdir -p "$stage/bin"
 install -m 0755 "$build_source/nasm" "$stage/bin/nasm"
-verify_nasm()
-{
+verify_nasm() {
 	"$1/bin/nasm" -v | grep -q '^NASM version 3\.02'
 }
 verify_nasm "$stage" || fail "built NASM has the wrong version"

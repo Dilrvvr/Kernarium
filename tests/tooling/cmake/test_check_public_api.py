@@ -23,7 +23,7 @@ from pathlib import Path
 TIMEOUT_SECONDS = 120
 
 # Every way a header can mention a name without declaring a function.
-FIXTURE_HEADER = r'''/* SPDX-License-Identifier: GPL-2.0-or-later */
+FIXTURE_HEADER = r"""/* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef FIXTURE_H
 #define FIXTURE_H
 #define FIXTURE_MACRO(value) \
@@ -63,9 +63,8 @@ size_t other_prefix_function(void);
 #endif
 
 #endif
-'''
-FIXTURE_FUNCTIONS = ["other_prefix_function", "uml_emulator_first",
-                     "uml_emulator_second"]
+"""
+FIXTURE_FUNCTIONS = ["other_prefix_function", "uml_emulator_first", "uml_emulator_second"]
 
 BAD_HEADERS = {
     "unbalanced": "void uml_emulator_open(void) {\n",
@@ -86,8 +85,7 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def listed(checker: Path, headers: Path) -> tuple[int, list[str]]:
-    result = run([sys.executable, "-B", str(checker),
-                  "--headers", str(headers), "--list"])
+    result = run([sys.executable, "-B", str(checker), "--headers", str(headers), "--list"])
     return result.returncode, result.stdout.split()
 
 
@@ -96,20 +94,33 @@ def compiler_functions(headers: Path) -> list[str]:
     include = headers.parent
     names: set[str] = set()
     for header in sorted(headers.rglob("*.h")):
-        dump = run(["xcrun", "clang", "-fsyntax-only", "-x", "c",
-                    "-I", str(include), "-Xclang", "-ast-dump", str(header)])
+        dump = run(
+            [
+                "xcrun",
+                "clang",
+                "-fsyntax-only",
+                "-x",
+                "c",
+                "-I",
+                str(include),
+                "-Xclang",
+                "-ast-dump",
+                str(header),
+            ]
+        )
         if dump.returncode != 0:
             raise SystemExit(f"clang rejected {header}:\n{dump.stdout}")
         in_header = False
         for line in dump.stdout.splitlines():
             location = re.search(r"<([^:>,\s]+):\d+:\d+", line)
             if location and location.group(1) not in ("line", "col"):
-                in_header = Path(location.group(1)).resolve().is_relative_to(
-                    headers)
+                in_header = Path(location.group(1)).resolve().is_relative_to(headers)
             declared = re.search(
                 r"FunctionDecl 0x[0-9a-f]+ (?:prev 0x[0-9a-f]+ )?<[^>]*> "
                 r"(?:line|col):\d+(?::\d+)? (?:implicit |used |referenced )*"
-                r"(\w+) '", line)
+                r"(\w+) '",
+                line,
+            )
             if declared and in_header:
                 names.add(declared.group(1))
     return sorted(names)
@@ -121,18 +132,16 @@ def build_archive(root: Path, members: list[list[str]]) -> Path:
     for index, functions in enumerate(members):
         source = root / f"member{index}.c"
         source.write_text(
-            "".join(f"void {name}(void) {{}}\n" for name in functions),
-            encoding="utf-8")
+            "".join(f"void {name}(void) {{}}\n" for name in functions), encoding="utf-8"
+        )
         object_path = root / f"member{index}.o"
-        built = run(["xcrun", "clang", "-c", str(source),
-                     "-o", str(object_path)])
+        built = run(["xcrun", "clang", "-c", str(source), "-o", str(object_path)])
         if built.returncode != 0:
             raise SystemExit(f"could not compile the fixture:\n{built.stdout}")
         objects.append(str(object_path))
     archive = root / "libapi.a"
     archive.unlink(missing_ok=True)
-    archived = run(["xcrun", "libtool", "-static", "-o", str(archive),
-                    *objects])
+    archived = run(["xcrun", "libtool", "-static", "-o", str(archive), *objects])
     if archived.returncode != 0:
         raise SystemExit(f"could not archive the fixture:\n{archived.stdout}")
     defined = run(["xcrun", "nm", "-gU", str(archive)])
@@ -163,8 +172,11 @@ def main() -> int:
         fixture.mkdir(parents=True)
         (fixture / "fixture.h").write_text(FIXTURE_HEADER, encoding="utf-8")
         status, names = listed(options.checker, fixture)
-        expect("fixture header", status == 0 and names == FIXTURE_FUNCTIONS,
-               f"status {status}, read {names}")
+        expect(
+            "fixture header",
+            status == 0 and names == FIXTURE_FUNCTIONS,
+            f"status {status}, read {names}",
+        )
 
         for label, text in BAD_HEADERS.items():
             bad = root / label.replace(" ", "-") / "uml"
@@ -176,37 +188,60 @@ def main() -> int:
         expect("missing header directory", status != 0, "was accepted")
 
         status, names = listed(options.checker, options.headers)
-        expect("public headers", status == 0 and bool(names),
-               f"status {status}")
+        expect("public headers", status == 0 and bool(names), f"status {status}")
         expected = compiler_functions(options.headers)
-        expect("public headers against the compiler", names == expected,
-               f"read {names}, the compiler declares {expected}")
+        expect(
+            "public headers against the compiler",
+            names == expected,
+            f"read {names}, the compiler declares {expected}",
+        )
 
-        def check(label: str, members: list[list[str]],
-                  expected_status: int, message: str) -> None:
+        def check(label: str, members: list[list[str]], expected_status: int, message: str) -> None:
             defined = build_archive(root, members)
-            checked = run([sys.executable, "-B", str(options.checker),
-                           "--headers", str(options.headers),
-                           "--defined", str(defined)])
-            if (checked.returncode != expected_status
-                    or message not in checked.stdout):
+            checked = run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(options.checker),
+                    "--headers",
+                    str(options.headers),
+                    "--defined",
+                    str(defined),
+                ]
+            )
+            if checked.returncode != expected_status or message not in checked.stdout:
                 failures.append(
                     f"{label}: status {checked.returncode}, expected "
-                    f"{expected_status} with {message!r}:\n{checked.stdout}")
+                    f"{expected_status} with {message!r}:\n{checked.stdout}"
+                )
 
         others = ["uml_internal_symbol", "main_helper"]
         check("exact API", [names, others], 0, "")
-        check("missing function", [names[1:], others], 1,
-              f"public API symbol _{names[0]} has 0 definitions")
-        check("undeclared function", [names, ["uml_emulator_not_declared"]],
-              1, "unexpected public API symbol: _uml_emulator_not_declared")
-        check("defined twice", [names, [names[0]]], 1,
-              f"public API symbol _{names[0]} has 2 definitions")
+        check(
+            "missing function",
+            [names[1:], others],
+            1,
+            f"public API symbol _{names[0]} has 0 definitions",
+        )
+        check(
+            "undeclared function",
+            [names, ["uml_emulator_not_declared"]],
+            1,
+            "unexpected public API symbol: _uml_emulator_not_declared",
+        )
+        check(
+            "defined twice",
+            [names, [names[0]]],
+            1,
+            f"public API symbol _{names[0]} has 2 definitions",
+        )
 
     if failures:
         raise SystemExit("\n".join(failures))
-    print("the public API check follows the headers and refuses archives "
-          "that define more, less or twice the API")
+    print(
+        "the public API check follows the headers and refuses archives "
+        "that define more, less or twice the API"
+    )
     return 0
 
 

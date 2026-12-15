@@ -176,23 +176,21 @@ struct MicrophoneSettingTests {
     @Test
     func theExplanationSaysEverythingForEachState() {
         #expect(
-            MicrophoneSetting.explanation(isOn: false, access: .granted) ==
-                "The guest records silence. This applies at once."
+            MicrophoneSetting.explanation(isOn: false, access: .granted)
+                == "The guest records silence. This applies at once."
         )
         #expect(
-            MicrophoneSetting.explanation(isOn: true, access: .granted) ==
-                "The guest can record, and iOS shows its recording " +
-                "indicator while it does. This applies at once."
+            MicrophoneSetting.explanation(isOn: true, access: .granted)
+                == "The guest can record, and iOS shows its recording "
+                + "indicator while it does. This applies at once."
         )
         #expect(
-            MicrophoneSetting.explanation(isOn: true, access: .notAsked) ==
-                "Waiting for your answer to iOS. Until then the guest " +
-                "records silence."
+            MicrophoneSetting.explanation(isOn: true, access: .notAsked)
+                == "Waiting for your answer to iOS. Until then the guest " + "records silence."
         )
         #expect(
-            MicrophoneSetting.explanation(isOn: true, access: .denied) ==
-                "iOS doesn\u{2019}t allow it, so the guest records " +
-                "silence. Allow it for Kernarium in Settings."
+            MicrophoneSetting.explanation(isOn: true, access: .denied)
+                == "iOS doesn\u{2019}t allow it, so the guest records " + "silence. Allow it for Kernarium in Settings."
         )
         // A setting that is off says so whatever the system's answer is.
         for access in [MicrophoneAccess.notAsked, .denied, .granted] {

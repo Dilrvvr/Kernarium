@@ -115,6 +115,9 @@ every case that ended in streaming mode, so this script reads none.
 A regeneration of the earlier steps that leaves this script's request
 unchanged needs no SME host: --carry PACK copies the native records of the
 current pack.
+
+--decode NAME works on a standalone decode record. It uses the same
+request and response format as the full profile corpus.
 """
 
 from __future__ import annotations
@@ -182,6 +185,9 @@ READ_ONLY = 0x01
 FLUSH_FPCR = 0x03C8_0000
 GROUPS = ("control", "classify", "fpsimd", "operands", "za", "memory",
           "fpsr")
+GPR_DECODE_GROUPS = ("gpr-rmw", "gpr-destinations")
+DECODE_GROUPS = ("advsimd", "compare-zero", *GPR_DECODE_GROUPS)
+DECODE_PRODUCERS = ("arm64-sme-native-decode", "arm64-sme-gpr")
 
 
 def fill_hash(index: int) -> int:
@@ -1445,6 +1451,10 @@ def strip_native(lines: list[str]) -> tuple[list[str], int | None]:
 def append(options: argparse.Namespace) -> int:
     header, lines = read_dump(options.input)
     lines, position = strip_native(lines)
+    receipts = header["meta"].get("sme_native", {}).get("decode", {})
+    supplements = records_from(lines, DECODE_PRODUCERS)
+    history = history_records(lines) if "compare-zero" in receipts else []
+    validate_decode_receipts(supplements, receipts, history)
     request = request_bytes()
     cases = [draft.wire() for draft in drafts()]
     responses = [path.read_bytes() for path in options.response]
@@ -1460,6 +1470,8 @@ def append(options: argparse.Namespace) -> int:
     host, results = read_response(responses[0], cases, SVL)
     records, blobs, counts = build_records(host, results)
     header["meta"]["sme_native"] = native_meta(request, host, counts)
+    if receipts:
+        header["meta"]["sme_native"]["decode"] = receipts
     write_dump(options.output, header, lines, blobs, records, position)
     print(f"appended {counts['cases']} native SME cases in {len(records)} "
           f"records: " + ", ".join(f"{name} {count}" for name, count in
@@ -1523,12 +1535,232 @@ def carry(options: argparse.Namespace) -> int:
         raise SystemExit("sme-native-corpus: the pack holds native cases "
                          "the request lacks")
     records = assemble(carried)
+    receipts = meta.get("decode", {})
+    supplements = list(corpus.dump_records(pack, DECODE_PRODUCERS))
+    source_history = list(corpus.dump_records(pack, ["arm64-simd-fcmp-allocation"]))
+    validate_decode_receipts(supplements, receipts, source_history)
+    target_history = history_records(lines) if "compare-zero" in receipts else []
+    validate_decode_receipts(supplements, receipts, target_history)
+    if target_history:
+        source = compare_zero_history(source_history)
+        target = compare_zero_history(target_history)
+        for (source_case, _), (target_case, _) in zip(source, target, strict=True):
+            for key in ("name", "event", "retired", "expected", "invalid_encoding", "native"):
+                target_case[key] = source_case[key]
+    replacements = {item["record"]: json.dumps(item, sort_keys=True)
+                    for item in target_history}
+    retained = []
+    for line in lines:
+        item = json.loads(line)
+        if item.get("producer") not in DECODE_PRODUCERS:
+            retained.append(replacements.get(item.get("record"), line))
     header["meta"]["sme_native"] = dict(meta, sha256=script_hash())
-    write_dump(options.output, header, lines,
-               {digest: blobs[digest] for digest in sorted(used)}, records,
+    write_dump(options.output, header, retained,
+               {digest: blobs[digest] for digest in sorted(used)},
+               records + supplements,
                position)
     print(f"carried {sum(len(item['cases']) for item in records)} native SME "
           f"cases in {len(records)} records")
+    return 0
+
+
+def gpr_destination_drafts() -> list[Draft]:
+    """Exercise the streaming data rows that can write a frame-backed GPR."""
+    rd = sme_table.Segment(low=0, width=5, constant=0, field=True)
+    drafts = []
+    for row in sme_table.load().rows:
+        if not row.in_profile or row.memory is not None:
+            continue
+        for operand in row.operands:
+            if operand.kind not in ("gpr", "gpr_or_sp") or operand.segments != (rd,):
+                continue
+            word = encode(row.witness, operand, 24)
+            if word is None or not row.matches(word):
+                raise Finding(f"X24 cannot be encoded in {row.encoding}")
+            predicates = (("empty predicate", b"\0"), ("full predicate", b"\xff")) \
+                if predicated(row) else (("unpredicated", b""),)
+            for label, pattern in predicates:
+                draft = base_draft("gpr-destinations", row, word,
+                                   f"frame-backed X24, {label}",
+                                   SM | mode_svcr(row), expect="legal")
+                draft.x[24] = 0x0234_5678
+                draft.p = set_predicates(row, word, pattern * (SVL // 8))
+                drafts.append(draft)
+    return drafts
+
+
+def decode_drafts(group: str) -> list[Draft]:
+    if group == "gpr-destinations":
+        return gpr_destination_drafts()
+    if group == "gpr-rmw":
+        drafts = []
+        for row in sme_table.load().rows:
+            if not row.streaming or not row.in_profile:
+                continue
+            encoding = row.encoding
+            count = encoding.startswith(("inc", "dec", "sqinc", "sqdec",
+                                         "uqinc", "uqdec")) and "_r_" in encoding
+            extract = encoding.startswith(("clasta_r_", "clastb_r_"))
+            length_add = encoding in ("addpl_r_ri_", "addvl_r_ri_")
+            if not (count or extract or length_add):
+                continue
+            word = row.witness | 24
+            if length_add:
+                word = (word & ~(31 << 16)) | 24 << 16 | 1 << 5
+            if count and "_rs_" in encoding:
+                word |= 31 << 5
+            predicate = "_r_p_" in encoding
+            for size in range(4 if predicate else 1):
+                actual = word | size << 22
+                if not row.matches(actual):
+                    raise Finding(f"{actual:08x} leaves {row.encoding}")
+                draft = base_draft(group, row, actual, "frame-backed X24",
+                                   SM, expect="legal")
+                draft.x[24] = 0x0234_5678
+                if predicate:
+                    draft.p[0] = (b"\0" if extract else b"\xff") * (SVL // 8)
+                drafts.append(draft)
+        return drafts
+    if group == "compare-zero":
+        return [
+            Draft(group, f"{word:08x} {svcr_name(mode)}", (word,), svcr=mode,
+                  expect="legal", native=("sme", "fp16") if kind == 3 else ("sme",))
+            for mode in (0, SM, SM | ZA)
+            for kind in (0, 1, 3)
+            for signal in (0, 1)
+            for unused in (0, 13, 31)
+            for word in (0x1E20_23E8 | kind << 22 | signal << 4 | unused << 16,)
+        ]
+    # ORR aliases can share a gadget with NOP when all three registers
+    # coincide. Include non-alias and FP controls in the same mode.
+    words = (0x4EBF1FFF, 0x4EA01C00, 0x0EBF1FFF, 0x4EA11C00,
+             0x1E604020)
+    return [
+        Draft(group, f"{word:08x} {svcr_name(mode)}", (word,), svcr=mode,
+              expect="illegal" if mode & SM and word != words[-1] else "legal")
+        for mode in (0, SM, SM | ZA)
+        for word in words
+    ]
+
+
+def compare_zero_history(records):
+    """Replay the original zero-compare allocation rows with nonzero Rm."""
+    for record in records:
+        if record.get("producer") != "arm64-simd-fcmp-allocation":
+            continue
+        for case in record["cases"]:
+            program = record["programs"][case["program"]]
+            word = int(program["words"][0][1], 16)
+            kind = word >> 22 & 3
+            if word & 0xFF20_FC0F != 0x1E20_2008 or kind == 2 or not (word >> 16 & 31):
+                continue
+            assert program == {"entry": 0, "words": [[0, f"{word:08x}"], [4, f"{SVC:08x}"]]}
+            start = case["initial"]
+            rn = word >> 5 & 31
+            key = f"v{rn}"
+            yield case, Draft(
+                "compare-zero", f"{word:08x} nonzero unused Rm", (word,),
+                expect="legal", native=("fp16",) if kind == 3 else (),
+                nzcv=int(start.get("nzcv", "0"), 16),
+                fpcr=int(start.get("fpcr", "0"), 16),
+                fpsr=int(start.get("fpsr", "0"), 16),
+                v={rn: bytes.fromhex(start[key])} if key in start else {},
+            )
+
+
+def decode_identity(group: str) -> tuple[str, str]:
+    if group in GPR_DECODE_GROUPS:
+        return f"{PRODUCER}/{group}", "arm64-sme-gpr"
+    producer = "arm64-sme-native-decode"
+    return f"{producer}/{group}", producer
+
+
+def records_from(lines, producers):
+    return [record for line in lines if not is_blob(line)
+            if (record := json.loads(line)).get("producer") in producers]
+
+
+def history_records(lines):
+    return records_from(lines, ("arm64-simd-fcmp-allocation",))
+
+
+def validate_decode_receipts(records, receipts, history):
+    identities = [decode_identity(group) for group in receipts
+                  if group in DECODE_GROUPS]
+    if len(identities) != len(receipts) or sorted(identities) != sorted(
+            (record["record"], record["producer"]) for record in records):
+        raise SystemExit("the native decode records and receipts disagree")
+    for group, receipt in receipts.items():
+        wire = [draft.wire() for draft in decode_drafts(group)]
+        if group == "compare-zero":
+            wire.extend(draft.wire() for _, draft in compare_zero_history(history))
+        digest = hashlib.sha256(write_request(wire, SVL)).hexdigest()
+        if receipt["request_sha256"] != digest:
+            raise SystemExit(f"{group}: native decode request changed")
+
+
+def decode_record(options: argparse.Namespace) -> int:
+    group = options.decode
+    drafts = decode_drafts(group)
+    allocations = []
+    history = []
+    if group == "compare-zero":
+        if options.input is None:
+            raise SystemExit("compare-zero requires the corpus dump as INPUT")
+        _, lines = read_dump(options.input)
+        allocations = history_records(lines)
+        history = list(compare_zero_history(allocations))
+        if not history:
+            raise SystemExit("the input has no zero-compare allocation cases")
+    cases = [draft.wire() for draft in drafts + [draft for _, draft in history]]
+    request = write_request(cases, SVL)
+    if options.request is not None:
+        options.request.write_bytes(request)
+        print(f"wrote {len(cases)} native decode cases for {group}")
+        return 0
+    if options.input is None or options.output is None or \
+            len(options.response) < 2 or options.carry is not None:
+        raise SystemExit("give INPUT OUTPUT and at least two --response files")
+    responses = [path.read_bytes() for path in options.response]
+    if any(response != responses[0] for response in responses[1:]):
+        raise SystemExit("the native decode responses differ")
+    host, results = read_response(responses[0], cases, SVL)
+    if host["svl"] != SVL or not {"FEAT_SME", "FEAT_SME2"} <= set(host["features"]):
+        raise SystemExit(f"the response requires SME2 and a {SVL}-byte SVL")
+    name, producer = decode_identity(group)
+    record = {"producer": producer, "record": name, "site": SITE,
+              "profiles": ["4k"], "options": [], "svl": SVL,
+              "programs": [], "cases": []}
+    counts = {"cases": len(cases), "events": {}}
+    for index, (draft, case, result) in enumerate(zip(drafts, cases, results)):
+        record["programs"].append({
+            "entry": case.entry,
+            "words": [[4 * i, f"{word:08x}"] for i, word in enumerate(case.words)],
+        })
+        record["cases"].append(record_case(draft, case, result, index))
+        counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
+    for (item, draft), case, result in zip(history, cases[len(drafts):],
+                                          results[len(drafts):], strict=True):
+        observed = record_case(draft, case, result, item["program"])
+        for key in ("event", "retired", "expected", "invalid_encoding", "native"):
+            item[key] = observed[key]
+        item["name"] = "FCMP/FCMPE ignores zero-compare Rm"
+        counts["events"][result.event] = counts["events"].get(result.event, 0) + 1
+    header, lines = read_dump(options.input)
+    history_by_name = {item["record"]: item for item in allocations}
+    retained = []
+    for line in lines:
+        item = json.loads(line)
+        key = item.get("record")
+        if key == name:
+            continue
+        retained.append(json.dumps(history_by_name[key], sort_keys=True)
+                        if key in history_by_name else line)
+    meta = header["meta"]["sme_native"]
+    meta["sha256"] = script_hash()
+    meta.setdefault("decode", {})[group] = native_meta(request, host, counts)
+    write_dump(options.output, header, retained, {}, [record])
+    print(f"recorded {len(cases)} native decode cases for {group}")
     return 0
 
 
@@ -1543,7 +1775,11 @@ def main() -> int:
                         "several must be identical")
     parser.add_argument("--carry", type=pathlib.Path,
                         help="copy the native records of this pack instead")
+    parser.add_argument("--decode", choices=DECODE_GROUPS,
+                        help="generate a standalone native decode record")
     options = parser.parse_args()
+    if options.decode is not None:
+        return decode_record(options)
     if options.request is not None:
         data = request_bytes()
         options.request.write_bytes(data)

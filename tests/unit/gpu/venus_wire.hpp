@@ -46,7 +46,8 @@ namespace uml::gpu::testing::venus {
 
 // The Venus command type numbers the tests use.
 enum Cmd : std::uint32_t {
-    createInstance = 0, enumeratePhysicalDevices = 2, createDevice = 11,
+    createInstance = 0, enumeratePhysicalDevices = 2, getPhysicalDeviceProperties = 6,
+    createDevice = 11, enumerateDeviceExtensionProperties = 14,
     allocateMemory = 21, bindBufferMemory = 28, bindImageMemory = 29,
     getBufferMemoryRequirements = 30, getImageMemoryRequirements = 31,
     createSemaphore = 40, createQueryPool = 47, createBuffer = 50, destroyBuffer = 51,
@@ -63,7 +64,9 @@ enum Cmd : std::uint32_t {
     cmdCopyBufferToImage = 115, cmdBeginRenderPass = 133,
     cmdEndRenderPass = 135, bindBufferMemory2 = 138, bindImageMemory2 = 139,
     getImageMemoryRequirements2 = 144, getBufferMemoryRequirements2 = 145,
-    cmdBeginRenderPass2 = 168,
+    enumerateInstanceVersion = 137, getPhysicalDeviceFeatures2 = 147, getDeviceQueue2 = 155,
+    cmdBeginRenderPass2 = 168, queueSubmit2 = 206, cmdSetDepthClampEnableEXT = 257,
+    getRenderingAreaGranularity = 280,
     setReplyCommandStream = 178, getImageDrmFormatModifierProperties = 187,
     importSemaphoreResource = 246, copyImageToImage = 295, transitionImageLayout = 296,
     copyImageToMemory = 297, copyMemoryToImage = 298,
@@ -126,7 +129,32 @@ struct DeviceExtras {
     // A VkDeviceGroupDeviceCreateInfo of one physical device, which is the null
     // handle.
     bool groupOfTheNullPhysicalDevice = false;
+    // A VkPhysicalDeviceVulkan13Features with synchronization2 on and every
+    // other feature off.
+    bool vulkan13Synchronization2 = false;
+    // A VkPhysicalDeviceVulkan14Features with maintenance5 on and every other
+    // feature off.
+    bool vulkan14Maintenance5 = false;
 };
+
+// What the fields of one chained structure of a device's create info encode.
+inline void encodeChainedFields(Stream& s, std::uint32_t type)
+{
+    if (type == VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO) {
+        s.u32(1); s.arraySize(1); s.u64(0);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) {
+        // robustImageAccess to maintenance4, in the order the structure has them.
+        for (const VkBool32 feature : {0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0})
+            s.u32(feature);
+    } else if (type == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) {
+        // globalPriorityQuery to pushDescriptor, in the order the structure has
+        // them; maintenance5 is the sixteenth.
+        for (std::uint32_t feature = 0; feature < 21; ++feature)
+            s.u32(feature == 15 ? VK_TRUE : VK_FALSE);
+    } else {
+        s.u32(VK_TRUE);
+    }
+}
 
 // vkCreateDevice of the physical device physDevId, a device with one queue and
 // the extensions and features `extras` names, under the guest's id deviceId.
@@ -142,6 +170,10 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
     std::vector<std::uint32_t> chain = extras.features;
     if (extras.pipelineBinaries)
         chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR);
+    if (extras.vulkan13Synchronization2)
+        chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+    if (extras.vulkan14Maintenance5)
+        chain.push_back(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
     if (extras.groupOfTheNullPhysicalDevice)
         chain.push_back(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO);
     for (const std::uint32_t type : chain) {
@@ -149,11 +181,8 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
         s.u32(type);
     }
     s.ptr(false);
-    if (extras.groupOfTheNullPhysicalDevice) {
-        s.u32(1); s.arraySize(1); s.u64(0);
-    }
-    for (std::size_t i = 0; i < chain.size() - (extras.groupOfTheNullPhysicalDevice ? 1 : 0); ++i)
-        s.u32(VK_TRUE);
+    for (std::size_t i = chain.size(); i-- > 0;)
+        encodeChainedFields(s, chain[i]);
     s.u32(0);                       // flags
     s.u32(1); s.arraySize(1);       // one queue family
     s.u32(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO); s.u64(0);
@@ -169,12 +198,10 @@ inline void encodeCreateDevice(Stream& s, std::uint64_t physDevId, std::uint64_t
     s.ptr(true); s.u64(deviceId);
 }
 
-// An instance of the given API version, its one physical device, and a device
-// with one queue and the extensions and features `extras` names (none by
-// default), under the ids the caller chooses.
-inline void encodeInstanceAndDevice(Stream& s, std::uint32_t apiVersion,
-    std::uint64_t instanceId, std::uint64_t physDevId, std::uint64_t deviceId,
-    const DeviceExtras& extras = {})
+// An instance of the given API version and its one physical device, under the
+// ids the caller chooses.
+inline void encodeInstance(Stream& s, std::uint32_t apiVersion,
+    std::uint64_t instanceId, std::uint64_t physDevId)
 {
     s.command(createInstance);
     s.ptr(true);
@@ -193,7 +220,16 @@ inline void encodeInstanceAndDevice(Stream& s, std::uint32_t apiVersion,
     s.u64(instanceId);
     s.ptr(true); s.u32(1);
     s.arraySize(1); s.u64(physDevId);
+}
 
+// An instance of the given API version, its one physical device, and a device
+// with one queue and the extensions and features `extras` names (none by
+// default), under the ids the caller chooses.
+inline void encodeInstanceAndDevice(Stream& s, std::uint32_t apiVersion,
+    std::uint64_t instanceId, std::uint64_t physDevId, std::uint64_t deviceId,
+    const DeviceExtras& extras = {})
+{
+    encodeInstance(s, apiVersion, instanceId, physDevId);
     encodeCreateDevice(s, physDevId, deviceId, extras);
 }
 

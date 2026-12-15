@@ -15,9 +15,7 @@ from typing import Callable
 
 PINNED_LLVM_VERSION = "22.1.8"
 MC_OPCODE = re.compile(r"<MCInst #[0-9]+ ([^\s>]+)")
-INVALID_LINE = re.compile(
-    r"<stdin>:(\d+):\d+: warning: invalid instruction encoding"
-)
+INVALID_LINE = re.compile(r"<stdin>:(\d+):\d+: warning: invalid instruction encoding")
 ALLOWED_WARNING = re.compile(
     r"<stdin>:\d+:\d+: warning: "
     r"(?:invalid|potentially undefined) instruction encoding"
@@ -51,9 +49,7 @@ def find_llvm_mc(
     if path_tool is not None:
         candidates.append(Path(path_tool))
     candidates.extend(
-        candidate
-        for candidate in homebrew_llvm_mc_candidates()
-        if candidate.is_file()
+        candidate for candidate in homebrew_llvm_mc_candidates() if candidate.is_file()
     )
     if not candidates:
         raise ValueError("LLVM llvm-mc was not found; pass --llvm-mc")
@@ -68,7 +64,7 @@ def find_llvm_mc(
 
 
 def byte_line(word: int) -> str:
-    return " ".join(f"0x{(word >> (byte * 8)) & 0xff:02x}" for byte in range(4))
+    return " ".join(f"0x{(word >> (byte * 8)) & 0xFF:02x}" for byte in range(4))
 
 
 def decoder_opcodes(
@@ -95,19 +91,14 @@ def decoder_opcodes(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    invalid = {
-        int(match.group(1)) - 1
-        for match in INVALID_LINE.finditer(completed.stderr)
-    }
+    invalid = {int(match.group(1)) - 1 for match in INVALID_LINE.finditer(completed.stderr)}
     unexpected = [
         line
         for line in completed.stderr.splitlines()
         if "warning:" in line and ALLOWED_WARNING.fullmatch(line) is None
     ]
     if unexpected:
-        raise ValueError(
-            "llvm-mc emitted unexpected warnings: " + "; ".join(unexpected)
-        )
+        raise ValueError("llvm-mc emitted unexpected warnings: " + "; ".join(unexpected))
 
     decoded = iter(MC_OPCODE.findall(completed.stdout))
     result: list[str | None] = []
@@ -132,9 +123,7 @@ def llvm_version(
         stderr=subprocess.PIPE,
     )
     first = completed.stdout.splitlines()[0]
-    match = re.search(
-        r"(?:LLVM|version)\s+(?:version\s+)?([0-9]+(?:\.[0-9]+)+)", first
-    )
+    match = re.search(r"(?:LLVM|version)\s+(?:version\s+)?([0-9]+(?:\.[0-9]+)+)", first)
     if match is None:
         raise ValueError(f"cannot parse LLVM version from {first!r}")
     return match.group(1)
@@ -147,15 +136,12 @@ def require_pinned_llvm(
     version = llvm_version(tool, runner)
     if version != PINNED_LLVM_VERSION:
         raise ValueError(
-            f"LLVM decoder version is {version}, expected pinned "
-            f"{PINNED_LLVM_VERSION}"
+            f"LLVM decoder version is {version}, expected pinned {PINNED_LLVM_VERSION}"
         )
     return f"llvm-mc-{version}"
 
 
-MC_INSTRUCTION = re.compile(
-    r"^\t(?P<text>[^\n]*?)\s*// <MCInst #[0-9]+ (?P<opcode>[^\s>]+)"
-)
+MC_INSTRUCTION = re.compile(r"^\t(?P<text>[^\n]*?)\s*// <MCInst #[0-9]+ (?P<opcode>[^\s>]+)")
 MC_OPERAND = re.compile(r"<MCOperand (?P<kind>[A-Za-z]+):(?P<value>[^>]*)>")
 
 
@@ -183,25 +169,20 @@ def decoder_instructions(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    invalid = {
-        int(match.group(1)) - 1
-        for match in INVALID_LINE.finditer(completed.stderr)
-    }
+    invalid = {int(match.group(1)) - 1 for match in INVALID_LINE.finditer(completed.stderr)}
     unexpected = [
         line
         for line in completed.stderr.splitlines()
         if "warning:" in line and ALLOWED_WARNING.fullmatch(line) is None
     ]
     if unexpected:
-        raise ValueError(
-            "llvm-mc emitted unexpected warnings: " + "; ".join(unexpected)
-        )
+        raise ValueError("llvm-mc emitted unexpected warnings: " + "; ".join(unexpected))
     blocks: list[tuple[str, list[tuple[str, str]], str]] = []
     for line in completed.stdout.splitlines():
         match = MC_INSTRUCTION.match(line)
         if match is not None:
             blocks.append((match.group("opcode"), [], match.group("text").strip()))
-            line = line[match.end():]
+            line = line[match.end() :]
         elif not blocks:
             continue
         for operand in MC_OPERAND.finditer(line):

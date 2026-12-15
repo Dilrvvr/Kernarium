@@ -20,10 +20,10 @@ register.
  3 files changed, 117 insertions(+), 13 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index 9d1ecbe81a6d8bd061e031dad410722fde62b274..7952bf8f8ca595acd55b3bdfa197718283f79fed 100644
+index 1fc273c79ca5c3ce09c8a798388797875604ae7a..69d4a1c9b2ec3956b0db8622d497b94ecb142992 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -869,7 +869,8 @@ void OpDispatchBuilder::X87FCMOV(OpcodeArgs) {
+@@ -907,7 +907,8 @@ void OpDispatchBuilder::X87FCMOV(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
@@ -33,7 +33,7 @@ index 9d1ecbe81a6d8bd061e031dad410722fde62b274..7952bf8f8ca595acd55b3bdfa1977182
    Ref Value = ReducedPrecisionMode ? _VExtractToGPR(OpSize::i64Bit, OpSize::i64Bit, a, 0) : _VExtractToGPR(OpSize::i128Bit, OpSize::i64Bit, a, 1);
  
    // Extract the sign bit, which goes in C1
-@@ -973,11 +974,26 @@ void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
+@@ -1012,11 +1013,26 @@ void OpDispatchBuilder::X87FXAM(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::X87FXTRACT(OpcodeArgs) {
@@ -62,12 +62,12 @@ index 9d1ecbe81a6d8bd061e031dad410722fde62b274..7952bf8f8ca595acd55b3bdfa1977182
 +  }
    _PushStack(Exp, Invalid(), OpSize::iInvalid);
    _PushStack(Sig, Invalid(), OpSize::iInvalid);
- }
+   StoreX87FIP(Op);
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index ccbb2fd36e0bd4cf31a93a40b076aed54c74959f..e6f3c6b01d473d73a16b3db1d44d271e9554b80c 100644
+index 0760e40ddfe7157c8e46d5290278157ccf85833f..aa2fb91e52d589027aeba8115078c8922a3f283c 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -3031,9 +3031,10 @@
+@@ -3060,9 +3060,10 @@
          "HasSideEffects": true,
          "X87": true
        },

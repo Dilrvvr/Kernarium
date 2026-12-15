@@ -170,12 +170,10 @@ enum class GuestWriteback {
  * four seconds beyond the deadline. A reply that arrived before the wake
  * decides: "suspended" is system. After the wake, a refusal is none (the guest
  * is known to run), and "suspended" or silence is unconfirmed. None also means
- * no request reached the console. Resuming is best effort and reports nothing,
- * wakes a system or unconfirmed guest, and sends nothing for none.
+ * no request reached the console.
  */
 [[nodiscard]] GuestSuspension suspend_guest(
 	GuestSuspendSync *sync = nullptr) noexcept;
-void resume_guest(GuestSuspension suspension) noexcept;
 
 /*
  * Sends the wake edge whatever the host last asked for, as a phone's power
@@ -201,6 +199,9 @@ enum class GuestRequest {
 	 * wait for it). */
 	busy,
 };
+
+/* Wakes a system or unconfirmed guest. With none, returns done immediately. */
+[[nodiscard]] GuestRequest resume_guest(GuestSuspension suspension) noexcept;
 
 /*
  * Turns the guest's periodic page-cache trimming on or off ("trim on",

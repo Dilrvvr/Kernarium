@@ -2,6 +2,7 @@
 
 #include "in_process_service.hpp"
 
+#include "stylus.hpp"
 #include "vhost_user_server.hpp"
 
 namespace uml::input::virtio {
@@ -21,6 +22,8 @@ const char* threadName(DeviceKind kind) noexcept
         return "uml-mouse";
     case DeviceKind::pointer:
         return "uml-pointer";
+    case DeviceKind::stylus:
+        return "uml-stylus";
     }
     return "uml-input";
 }
@@ -38,9 +41,18 @@ InProcessInputService::InProcessInputService(DeviceKind kind)
               return std::make_unique<VirtioInputDevice>(kind, events);
           }))
 {
+    /* The stylus's guest first reads the report that leaves it idle, as it
+     * does again after every reset. */
+    if (kind == DeviceKind::stylus)
+        events_->setResetReport(stylusNeutralReport());
 }
 
 InProcessInputService::~InProcessInputService() = default;
+
+uml::platform::UniqueDescriptor InProcessInputService::takeConnectionDescriptor()
+{
+    return service_->takeConnectionDescriptor();
+}
 
 std::string InProcessInputService::takeConnectionName()
 {

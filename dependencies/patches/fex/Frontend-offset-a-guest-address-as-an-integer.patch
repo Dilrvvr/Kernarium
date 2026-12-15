@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 04:20:46 +0900
+Subject: [PATCH] Frontend: offset a guest address as an integer
+
+An embedding host hands the decoder guest addresses as stream pointers.
+One can be null, or low enough that stepping the stream back to its
+entry and forward to the instruction passes through null, and pointer
+arithmetic on a null pointer, or one that produces it, is undefined.
+UBSan reports each such step in the decoder.
+
+Offset the stream through its address instead, which is the arithmetic
+the decoder meant: the same sums modulo the address space, with no
+pointer to leave its object.
+---
+ FEXCore/Source/Interface/Core/Frontend.cpp | 10 +++++-----
+ FEXCore/Source/Interface/Core/Frontend.h   | 18 ++++++++++++++----
+ 2 files changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 0726c69291fdc7bffb2f5f4cbd20b7e691b2c0f3..138006bb36067b7f01f6e6501ce01f6ca2774635 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -153,7 +153,7 @@ std::optional<uint8_t> Decoder::ReadHostedCodeByte(uint64_t Address) {
+ }
+ 
+ std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
+-  uint64_t ByteAddress = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize + Offset);
++  uint64_t ByteAddress = reinterpret_cast<uint64_t>(OffsetStream(InstStream.InstStream, InstructionSize + Offset));
+   if (CTX->Embedded) {
+     return ReadHostedCodeByte(ByteAddress);
+   }
+@@ -168,7 +168,7 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
+   LOGMAN_THROW_A_FMT(Size != 0 && Size <= sizeof(uint64_t), "Unknown data size to read");
+ 
+   uint64_t Res = 0;
+-  uint64_t Address = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize);
++  uint64_t Address = reinterpret_cast<uint64_t>(OffsetStream(InstStream.InstStream, InstructionSize));
+   LastFieldReadOffset = (uint8_t)InstructionSize;
+   LastFieldReadSize = Size;
+   int32_t ReadableSize;
+@@ -1446,14 +1446,14 @@ const Decoder::DecodeStream Decoder::AdjustAddrForSpecialRegion(const uint8_t* _
+     // Offset 0x800: vgetcpu
+     uint64_t Offset = RIP - VSyscall_Base;
+     return DecodeStream {
+-      .InstStream = _InstStream - EntryPoint + RIP,
++      .InstStream = OffsetStream(_InstStream, RIP - EntryPoint),
+       .AdjustedInstStream = VSyscallData + Offset,
+     };
+   }
+ 
+   return DecodeStream {
+-    .InstStream = _InstStream - EntryPoint + RIP,
+-    .AdjustedInstStream = _InstStream - EntryPoint + RIP,
++    .InstStream = OffsetStream(_InstStream, RIP - EntryPoint),
++    .AdjustedInstStream = OffsetStream(_InstStream, RIP - EntryPoint),
+   };
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/Frontend.h b/FEXCore/Source/Interface/Core/Frontend.h
+index de3c69129d60a94fd32b804dd5fc14b9ca842ac7..584df04c201e3430de3f7cb0e873ba6319a7e6ec 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.h
++++ b/FEXCore/Source/Interface/Core/Frontend.h
+@@ -21,6 +21,16 @@ class ContextImpl;
+ }
+ 
+ namespace FEXCore::Frontend {
++// An embedding host decodes guest code through stream pointers that are guest
++// addresses: one can be null, or low enough that a small offset leaves it
++// there, and pointer arithmetic on either is undefined. Offsetting a stream
++// is integer arithmetic on its address; a negative offset is its two's
++// complement.
++[[nodiscard]]
++static inline const uint8_t* OffsetStream(const uint8_t* Stream, uint64_t Offset) {
++  return reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(Stream) + Offset);
++}
++
+ class Decoder final {
+ public:
+   enum class DecodedBlockStatus {
+@@ -174,14 +184,14 @@ private:
+     const uint8_t* AdjustedInstStream;
+ 
+     DecodeStream& operator-=(size_t offset) noexcept {
+-      InstStream -= offset;
+-      AdjustedInstStream -= offset;
++      InstStream = OffsetStream(InstStream, -static_cast<uint64_t>(offset));
++      AdjustedInstStream = OffsetStream(AdjustedInstStream, -static_cast<uint64_t>(offset));
+       return *this;
+     }
+ 
+     DecodeStream& operator+=(size_t offset) noexcept {
+-      InstStream += offset;
+-      AdjustedInstStream += offset;
++      InstStream = OffsetStream(InstStream, offset);
++      AdjustedInstStream = OffsetStream(AdjustedInstStream, offset);
+       return *this;
+     }
+   };

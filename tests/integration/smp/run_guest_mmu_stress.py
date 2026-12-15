@@ -3,6 +3,7 @@
 """Exercise shared-mm data, permissions, fork COW, and mapping churn."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -48,8 +49,7 @@ def run_timed(guest: Guest, name: str, command: str) -> str:
     elapsed = time.monotonic() - before_wall
     consumed = cpu_time_seconds(guest.process_id) - before_cpu
     print(
-        f"{name}: {elapsed:.3f}s wall, {consumed:.3f}s host CPU "
-        f"({consumed / elapsed:.2f} cores)",
+        f"{name}: {elapsed:.3f}s wall, {consumed:.3f}s host CPU ({consumed / elapsed:.2f} cores)",
         flush=True,
     )
     return output
@@ -83,15 +83,12 @@ def main() -> int:
         raise ValueError("--cpus must be at least 1")
     if arguments.cpus > host_cpus:
         print(
-            f"guest-mmu-stress: SKIP: needs {arguments.cpus} host CPUs, "
-            f"host has {host_cpus}",
+            f"guest-mmu-stress: SKIP: needs {arguments.cpus} host CPUs, host has {host_cpus}",
             flush=True,
         )
         return SKIP
 
-    shared_mmap, shared_mmap_file = guest_executable(
-        arguments.shared_mmap_binary
-    )
+    shared_mmap, shared_mmap_file = guest_executable(arguments.shared_mmap_binary)
     fork_cow, fork_cow_file = guest_executable(arguments.fork_cow_binary)
     if shared_mmap == fork_cow:
         raise ValueError("the stress binaries need distinct names")
@@ -108,9 +105,7 @@ def main() -> int:
     try:
         guest.boot_and_login()
         output = run_timed(guest, "shared-mm-distant-mmap", shared_mmap)
-        require_marker(
-            "shared-mm workload", output, lambda line: line == "OK"
-        )
+        require_marker("shared-mm workload", output, lambda line: line == "OK")
         # Threads that store to and futex-wait on a page which a sibling's
         # forks keep write-protecting: a store or an unlock lost to the page
         # Linux replaced fails the payload, which reports what it counted.

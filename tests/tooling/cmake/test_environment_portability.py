@@ -276,8 +276,7 @@ def make_fixture(root: Path) -> None:
         "series/topic.patch",
         "\n".join(
             [
-                "From 0123456789012345678901234567890123456789 Mon Sep 17 "
-                "00:00:00 2001",
+                "From 0123456789012345678901234567890123456789 Mon Sep 17 00:00:00 2001",
                 "From: Alice <alice@build.example.com>",
                 "Date: Mon, 1 Jan 2026 00:00:00 +0000",
                 "Subject: [PATCH] topic",
@@ -406,10 +405,7 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     empty_allowlist.write_text("# no entries\n", encoding="utf-8")
     denylist = directory / "denylist"
     denylist.write_text(
-        "# fixture denylist\n"
-        "secrethost\tskip/*,other/*\n"
-        "(?<!com\\.)keep\n"
-        "\n",
+        "# fixture denylist\nsecrethost\tskip/*,other/*\n(?<!com\\.)keep\n\n",
         encoding="utf-8",
     )
     common = ("--source-root", str(root), "--allowlist", str(empty_allowlist))
@@ -428,9 +424,7 @@ def run_fixture(checker: Checker, directory: Path) -> None:
         f"excerpt format changed:\n{generic.stdout}",
     )
 
-    named = checker.run(
-        *common, "--denylist", str(denylist), "--no-denylist"
-    )
+    named = checker.run(*common, "--denylist", str(denylist), "--no-denylist")
     require(
         findings(named.stdout) == EXPECTED,
         "--no-denylist must win over --denylist",
@@ -453,9 +447,7 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     # The XDG location is read when nothing names a denylist.
     configuration = directory / "xdg" / "linux-um-darwin"
     configuration.mkdir(parents=True)
-    (configuration / "portability-denylist").write_text(
-        "secrethost\n", encoding="utf-8"
-    )
+    (configuration / "portability-denylist").write_text("secrethost\n", encoding="utf-8")
     discovered = checker.run(*common, environ={"XDG_CONFIG_HOME": str(directory / "xdg")})
     require(
         ("tokens.txt", 1, "R5") in findings(discovered.stdout),
@@ -472,9 +464,7 @@ def run_fixture(checker: Checker, directory: Path) -> None:
         "the default $HOME/.config denylist must be discovered",
     )
 
-    missing = checker.run(
-        *common, environ={"UML_PORTABILITY_DENYLIST": str(directory / "nope")}
-    )
+    missing = checker.run(*common, environ={"UML_PORTABILITY_DENYLIST": str(directory / "nope")})
     require(
         missing.returncode == 2 and "does not exist" in missing.stdout,
         f"a named denylist that is missing is an error:\n{missing.stdout}",
@@ -510,13 +500,10 @@ def run_fixture(checker: Checker, directory: Path) -> None:
         "an allowlist entry suppressed other findings",
     )
     allowlist.write_text(
-        "\n".join(entries + ["R1\tpaths.txt\tnever present\tguest-image path"])
-        + "\n",
+        "\n".join(entries + ["R1\tpaths.txt\tnever present\tguest-image path"]) + "\n",
         encoding="utf-8",
     )
-    stale = checker.run(
-        "--source-root", str(root), "--allowlist", str(allowlist), "--no-denylist"
-    )
+    stale = checker.run("--source-root", str(root), "--allowlist", str(allowlist), "--no-denylist")
     require(
         "stale allowlist entry" in stale.stdout and stale.returncode == 1,
         f"a stale allowlist entry must fail:\n{stale.stdout}",
@@ -529,13 +516,15 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     ):
         allowlist.write_text(bad + "\n", encoding="utf-8")
         result = checker.run(
-            "--source-root", str(root), "--allowlist", str(allowlist),
+            "--source-root",
+            str(root),
+            "--allowlist",
+            str(allowlist),
             "--no-denylist",
         )
         require(
             result.returncode == 2 and message in result.stdout,
-            f"allowlist line {bad!r} must be rejected with {message!r}:\n"
-            f"{result.stdout}",
+            f"allowlist line {bad!r} must be rejected with {message!r}:\n{result.stdout}",
         )
 
     # A tree without Git is walked, skipping the usual build directories.
@@ -544,7 +533,10 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     write(plain, ".build/b.txt", "/Users/someone/y\n")
     write(plain, "external/c.txt", "/Users/someone/z\n")
     result = checker.run(
-        "--source-root", str(plain), "--allowlist", str(empty_allowlist),
+        "--source-root",
+        str(plain),
+        "--allowlist",
+        str(empty_allowlist),
         "--no-denylist",
     )
     require(
@@ -555,7 +547,10 @@ def run_fixture(checker: Checker, directory: Path) -> None:
     clean = directory / "clean"
     write(clean, "ok.txt", "nothing site-specific here\n")
     result = checker.run(
-        "--source-root", str(clean), "--allowlist", str(empty_allowlist),
+        "--source-root",
+        str(clean),
+        "--allowlist",
+        str(empty_allowlist),
         "--no-denylist",
     )
     require(
@@ -583,30 +578,49 @@ def run_patch_addresses(checker: Checker, directory: Path) -> None:
     line, and nowhere else."""
     root = directory / "patch-repo"
     root.mkdir()
-    write(root, "dependencies/patches/own/Own.patch",
-          f"From: {IDENTITY}\n{PATCH_BODY}\n"
-          "Co-Authored-By: Claude <noreply@anthropic.com>\n")
-    write(root, "dependencies/patches/own/Context.patch",
-          f"From: {IDENTITY}\n{PATCH_BODY}diff --git a/f b/f\n"
-          " Copyright (C) 2009 Upstream Author <upstream@example.invalid>\n")
-    write(root, "dependencies/patches/outside/One.patch",
-          f"From: {OUTSIDE}\n{PATCH_BODY}")
-    write(root, "dependencies/patches/outside/Two.patch",
-          f"From: {OUTSIDE}\nSigned-off-by: {OUTSIDE}\n{PATCH_BODY}")
-    write(root, "dependencies/patches/outside/Message.patch",
-          f"From: {IDENTITY}\nSubject: [PATCH] A change\n\nReported by {OUTSIDE}.\n---\n")
-    write(root, "dependencies/patches/other/Three.patch",
-          f"From: {OUTSIDE}\n{PATCH_BODY}")
+    write(
+        root,
+        "dependencies/patches/own/Own.patch",
+        f"From: {IDENTITY}\n{PATCH_BODY}\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+    )
+    write(
+        root,
+        "dependencies/patches/own/Context.patch",
+        f"From: {IDENTITY}\n{PATCH_BODY}diff --git a/f b/f\n"
+        " Copyright (C) 2009 Upstream Author <upstream@example.invalid>\n",
+    )
+    write(root, "dependencies/patches/outside/One.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
+    write(
+        root,
+        "dependencies/patches/outside/Two.patch",
+        f"From: {OUTSIDE}\nSigned-off-by: {OUTSIDE}\n{PATCH_BODY}",
+    )
+    write(
+        root,
+        "dependencies/patches/outside/Message.patch",
+        f"From: {IDENTITY}\nSubject: [PATCH] A change\n\nReported by {OUTSIDE}.\n---\n",
+    )
+    write(root, "dependencies/patches/other/Three.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
     # The Android routes: one series is the outside contributor's own.
     listed = "android/lineage-24/patches/projects/p0034/series"
     unlisted = "android/lineage-24/patches/projects/p0035/series"
     write(root, f"{listed}/Listed.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
-    write(root, f"{listed}/Message.patch",
-          f"From: {IDENTITY}\nSubject: [PATCH] A change\n\nReported by {OUTSIDE}.\n---\n")
+    write(
+        root,
+        f"{listed}/Message.patch",
+        f"From: {IDENTITY}\nSubject: [PATCH] A change\n\nReported by {OUTSIDE}.\n---\n",
+    )
     write(root, f"{unlisted}/Unlisted.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
-    write(root, "android/lineage-24/patches/projects/p0001/series/Own.patch",
-          f"From: {IDENTITY}\n{PATCH_BODY}\nCo-Authored-By: Claude <noreply@anthropic.com>\n")
-    write(root, "android/lineage-24/third_party/mesa-venus/Upstream.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
+    write(
+        root,
+        "android/lineage-24/patches/projects/p0001/series/Own.patch",
+        f"From: {IDENTITY}\n{PATCH_BODY}\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
+    )
+    write(
+        root,
+        "android/lineage-24/third_party/mesa-venus/Upstream.patch",
+        f"From: {OUTSIDE}\n{PATCH_BODY}",
+    )
     write(root, "kernel/patches/Upstream.patch", f"From: {OUTSIDE}\n{PATCH_BODY}")
     write(root, "docs/notes.md", f"From: {OUTSIDE}\n")
     allowed = directory / "outside-allow.tsv"
@@ -614,32 +628,48 @@ def run_patch_addresses(checker: Checker, directory: Path) -> None:
         "R7\tdependencies/patches/outside/One.patch\t^From:\toutside contributor's own patch\n"
         "R7\tdependencies/patches/outside/Two.patch\t^From:\toutside contributor's own patch\n"
         f"R7\t{listed}/*.patch\t^From:\toutside contributor's own patch\n",
-        encoding="utf-8")
+        encoding="utf-8",
+    )
     result = checker.run("--source-root", str(root), "--allowlist", str(allowed), "--no-denylist")
     require(result.returncode == 1, f"R7 run must fail:\n{result.stdout}")
     expected = {
         ("dependencies/patches/outside/Two.patch", 2, "R7"),  # Signed-off-by is not the From: line
-        ("dependencies/patches/outside/Message.patch", 4, "R7"),  # the message is not the From: line
+        (
+            "dependencies/patches/outside/Message.patch",
+            4,
+            "R7",
+        ),  # the message is not the From: line
         ("dependencies/patches/other/Three.patch", 1, "R7"),  # no row names this series
         (f"{listed}/Message.patch", 4, "R7"),  # the row allows the From: line of its series only
         (f"{unlisted}/Unlisted.patch", 1, "R7"),  # an Android series no row names
     }
     require(findings(result.stdout) == expected, f"R7 findings differ:\n{result.stdout}")
-    require("0 stale allowlist entries" in result.stdout, f"an allow row went unused:\n{result.stdout}")
+    require(
+        "0 stale allowlist entries" in result.stdout, f"an allow row went unused:\n{result.stdout}"
+    )
     # The same rows without the exception: the From: lines fail too.
     bare = directory / "no-allow.tsv"
     bare.write_text("# no entries\n", encoding="utf-8")
-    without = findings(checker.run("--source-root", str(root), "--allowlist", str(bare), "--no-denylist").stdout)
+    without = findings(
+        checker.run("--source-root", str(root), "--allowlist", str(bare), "--no-denylist").stdout
+    )
     for path, line in (
         ("dependencies/patches/outside/One.patch", 1),
         ("dependencies/patches/outside/Two.patch", 1),
         (f"{listed}/Listed.patch", 1),
     ):
         require((path, line, "R7") in without, f"{path} must fail without its allow row")
-    require(not any(path.startswith(("kernel/", "docs/", "android/lineage-24/third_party/")) for path, _, _ in without),
-            "R7 reads only the patches under dependencies/patches and android/lineage-24/patches")
-    require(not any(path.endswith(("Own.patch", "Context.patch")) for path, _, _ in without),
-            "the configured identity, the agent and diff context are not findings")
+    require(
+        not any(
+            path.startswith(("kernel/", "docs/", "android/lineage-24/third_party/"))
+            for path, _, _ in without
+        ),
+        "R7 reads only the patches under dependencies/patches and android/lineage-24/patches",
+    )
+    require(
+        not any(path.endswith(("Own.patch", "Context.patch")) for path, _, _ in without),
+        "the configured identity, the agent and diff context are not findings",
+    )
 
 
 def run_tree(checker: Checker, root: Path) -> None:

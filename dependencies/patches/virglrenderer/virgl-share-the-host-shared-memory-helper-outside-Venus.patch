@@ -43,7 +43,7 @@ index cbde781ba79ab59c889e919d66e59486d021d13c..0cafd3bbb5a447764ac4931ad2a15a46
     'venus/vkr_image.c',
     'venus/vkr_instance.c',
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96fe448f417 100644
+index 20c832fce4a17fbd6dfff9c5af3aa3e1d16aba47..8929547f4a7e319055ca87edd3b075b9298915eb 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -11,7 +11,7 @@
@@ -55,7 +55,7 @@ index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96f
  #include "vkr_physical_device.h"
  
  static bool
-@@ -396,7 +396,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -395,7 +395,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     uint32_t valid_fd_types = 0;
     int udmabuf_fd = -1;
     void *gbm_bo = NULL;
@@ -64,7 +64,7 @@ index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96f
     VkExportMemoryAllocateInfo local_export_info;
     /* VK_EXT_external_memory_host is renderer-internal.  It gives a unified-memory
      * host a real Vulkan import of the same anonymous file that virtio-gpu maps into
-@@ -419,7 +419,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -418,7 +418,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
           export_info = NULL;
        }
  
@@ -73,7 +73,7 @@ index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96f
           alloc_info->allocationSize,
           physical_dev->min_imported_host_pointer_alignment);
        if (!host_shm) {
-@@ -437,7 +437,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -436,7 +436,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
            !(host_props.memoryTypeBits & (1u << host_mem_type_index))) {
           if (args->ret == VK_SUCCESS)
              args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -82,7 +82,7 @@ index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96f
           return;
        }
  
-@@ -542,7 +542,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -541,7 +541,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
           close(local_import_info.fd);
        if (gbm_bo)
           vkr_gbm_bo_destroy(gbm_bo);
@@ -91,7 +91,7 @@ index 530efdff06399c9f64f499faacf7967631e182b1..fcb391d8c3c893988923c1999cf4a96f
        vkr_shm_mapping_release(host_mapping);
        return;
     }
-@@ -697,7 +697,7 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+@@ -696,7 +696,7 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
     virgl_resource_native_release(mem->native_resource_id);
     if (mem->metal_heap_fd >= 0)
        close(mem->metal_heap_fd);

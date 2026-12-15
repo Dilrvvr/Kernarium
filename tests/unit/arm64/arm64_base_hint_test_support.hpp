@@ -27,13 +27,10 @@ using uml::testing::require;
 		(transfer & 31U);
 }
 
-/*
- * The virtual CPU implements neither FEAT_PAuth nor FEAT_PAuth_LR, so their
- * hint-space forms (XPACLRI, PAC*1716, AUT*1716, PAC*Z, PAC*SP, AUT*Z,
- * AUT*SP, and PACM) are NOPs.
- */
+/* Address-key hints are NOPs with the keys disabled. PACM is a NOP
+ * because FEAT_PAuth_LR is absent. XPACLRI strips the instruction PAC. */
 inline constexpr unsigned pointer_auth_hints[] = {
-	7U, 8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U, 39U,
+	8U, 10U, 12U, 14U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U, 39U,
 };
 
 [[nodiscard]] constexpr bool is_owned_primary_hint(unsigned immediate)

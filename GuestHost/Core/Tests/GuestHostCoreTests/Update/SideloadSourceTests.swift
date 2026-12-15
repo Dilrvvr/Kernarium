@@ -27,20 +27,19 @@ struct SideloadSourceTests {
         let build: String
         let deploymentTarget: String
 
-        /// The application target's settings in `Andarium.xcodeproj`, a JSON
-        /// file with trailing commas (the format Xcode 27 reads).
-        static func read() throws -> Project {
-            let data = try Data(contentsOf: SideloadSourceTests.repositoryFile("Andarium/Andarium.xcodeproj/project.xcproj"))
-            let root = try #require(try JSONSerialization.jsonObject(with: data, options: [.json5Allowed]) as? [String: Any])
-            let targets = try #require(root["targets"] as? [[String: Any]])
-            let app = try #require(targets.first { $0["name"] as? String == "Andarium" })
-            let settings = try #require(app["build-settings"] as? [String: Any])
-            let project = try #require(root["build-settings"] as? [String: Any])
-            let identifier = try #require(settings["PRODUCT_BUNDLE_IDENTIFIER"] as? String)
-            let version = try #require(settings["MARKETING_VERSION"] as? String)
-            let build = try #require(settings["CURRENT_PROJECT_VERSION"] as? String)
-            let target = try #require(project["IPHONEOS_DEPLOYMENT_TARGET"] as? String)
-            return Project(identifier: identifier, version: version, build: build, deploymentTarget: target)
+        /// The application target's settings for the Release configuration, which is the build the file
+        /// describes: the identifier is the one Release resolves to, read from the project and the
+        /// configuration files it names as the build resolves it, so that the suffix of a distribution
+        /// (AltStore's) is not part of it. A setting the reading cannot resolve fails the test.
+        /// `releaseAppending` adds lines to `Release.xcconfig` for a test that asks what a changed file would be.
+        static func read(releaseAppending lines: String? = nil) throws -> Project {
+            let settings = try ProjectBuildSettings.read(
+                configuration: "Release", appending: lines.map { ("Release.xcconfig", $0) })
+            return Project(
+                identifier: try settings.value(of: "PRODUCT_BUNDLE_IDENTIFIER"),
+                version: try settings.value(of: "MARKETING_VERSION"),
+                build: try settings.value(of: "CURRENT_PROJECT_VERSION"),
+                deploymentTarget: try settings.value(of: "IPHONEOS_DEPLOYMENT_TARGET"))
         }
     }
 
@@ -213,6 +212,19 @@ struct SideloadSourceTests {
     @Test func theFileIsAsTheContractSaysForTheBuiltVersion() throws {
         let project = try Project.read()
         #expect(Self.problems(in: try Self.fileObject(), project: project) == [])
+    }
+
+    /// The file describes the application Release builds. A Release that came to carry a suffix on its
+    /// identifier (a distribution's `BUNDLE_IDENTIFIER_SUFFIX`) builds another application, which the file
+    /// does not name, so the test refuses it; a reference to a setting that is not defined fails the reading.
+    @Test func aReleaseWhoseIdentifierCarriesASuffixIsNotTheApplicationTheFileDescribes() throws {
+        let suffixed = try Project.read(releaseAppending: "BUNDLE_IDENTIFIER_SUFFIX = .pal")
+        #expect(suffixed.identifier == (try Project.read().identifier) + ".pal")
+        let found = Self.problems(in: try Self.fileObject(), project: suffixed)
+        #expect(found == ["the file has no list of versions for the application"], "\(found)")
+        #expect(throws: ProjectBuildSettings.Failure.undefined("NOT_A_SETTING")) {
+            try Project.read(releaseAppending: "BUNDLE_IDENTIFIER_SUFFIX = $(NOT_A_SETTING)")
+        }
     }
 
     /// The two states around a release are both a good file: before it is published the file trails the build,

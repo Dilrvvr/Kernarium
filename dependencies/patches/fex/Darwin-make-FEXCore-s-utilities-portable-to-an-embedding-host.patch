@@ -4,10 +4,14 @@ Date: Sun, 4 Oct 2026 01:55:26 +0900
 Subject: [PATCH] Darwin: make FEXCore's utilities portable to an embedding
  host
 
+The iOS SDK has no <sys/user.h>. Allocator.cpp already leaves it out
+on Apple; 64BitAllocator.cpp and IntrusiveArenaAllocator.h now do too.
 ---
  FEXCore/Source/Interface/Core/CodeCache.cpp   |  5 ++
  .../Core/Interpreter/Fallbacks/F80Fallbacks.h |  2 +
  FEXCore/Source/Interface/Core/JIT/MiscOps.cpp |  7 +-
+ .../Source/Utils/Allocator/64BitAllocator.cpp |  2 +
+ .../Utils/Allocator/IntrusiveArenaAllocator.h |  2 +
  FEXCore/Source/Utils/AllocatorHooks.cpp       | 20 +++++
  FEXCore/Source/Utils/FileUtils.cpp            | 76 +++++++++++++++++++
  FEXCore/Source/Utils/Profiler.cpp             |  2 +-
@@ -19,7 +23,7 @@ Subject: [PATCH] Darwin: make FEXCore's utilities portable to an embedding
  .../FEXCore/Utils/WritePriorityMutex.h        | 22 +++++-
  FEXHeaderUtils/FEXHeaderUtils/Filesystem.h    | 21 ++++-
  FEXHeaderUtils/FEXHeaderUtils/Syscalls.h      | 54 ++++++++++++-
- 14 files changed, 298 insertions(+), 10 deletions(-)
+ 16 files changed, 302 insertions(+), 10 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/CodeCache.cpp b/FEXCore/Source/Interface/Core/CodeCache.cpp
 index 87a110c845921e3d5bd7dd5f22b0f97d95aa9ba6..f7a0172a8b30e036834d5133d9b6e33e0366ee08 100644
@@ -52,7 +56,7 @@ index 5c0e656c42a7d9b9e3d193a3de5e25f3d68e21a1..e7159d6e20e974850d0715377125fbdf
      sincos(src, &sin, &cos);
  #endif
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index 6e8df955385749794e9907316424a1d8da5093d8..7d71c91799cab051698f6f8767a122b8c1f01436 100644
+index 137c99c6015ddce119e1dd69e3f984b46e4d28fa..05da0fc742c7b47d61a200ebba9ae88b17accc60 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 @@ -5,7 +5,7 @@ tags: backend|arm64
@@ -64,7 +68,7 @@ index 6e8df955385749794e9907316424a1d8da5093d8..7d71c91799cab051698f6f8767a122b8
  #include <syscall.h>
  #endif
  
-@@ -234,7 +234,10 @@ DEF_OP(ProcessorID) {
+@@ -245,7 +245,10 @@ DEF_OP(ProcessorID) {
      mrs(GetReg(Node), ARMEmitter::SystemRegister::TPIDRRO_EL0);
      return;
    }
@@ -76,8 +80,36 @@ index 6e8df955385749794e9907316424a1d8da5093d8..7d71c91799cab051698f6f8767a122b8
    else {
      // If on Windows and TPIDRRO isn't supported (like in wine), then this is a programming error.
      ERROR_AND_DIE_FMT("Unsupported");
+diff --git a/FEXCore/Source/Utils/Allocator/64BitAllocator.cpp b/FEXCore/Source/Utils/Allocator/64BitAllocator.cpp
+index b136ec50dbb6e4b3570fafa26cc0aec9fdeb02c8..aa9c4831a934856d5abb89849c0b22545899707e 100644
+--- a/FEXCore/Source/Utils/Allocator/64BitAllocator.cpp
++++ b/FEXCore/Source/Utils/Allocator/64BitAllocator.cpp
+@@ -24,7 +24,9 @@
+ #include <new>
+ #include <sys/mman.h>
+ #include <sys/utsname.h>
++#ifndef __APPLE__
+ #include <sys/user.h>
++#endif
+ #include <type_traits>
+ #include <utility>
+ 
+diff --git a/FEXCore/Source/Utils/Allocator/IntrusiveArenaAllocator.h b/FEXCore/Source/Utils/Allocator/IntrusiveArenaAllocator.h
+index e29595a583ec37f786e6aa232301d5929960bf50..b53a523ad44d77bf5d98ca1fc2d7faf9a290223c 100644
+--- a/FEXCore/Source/Utils/Allocator/IntrusiveArenaAllocator.h
++++ b/FEXCore/Source/Utils/Allocator/IntrusiveArenaAllocator.h
+@@ -11,7 +11,9 @@
+ #include <cstddef>
+ #include <memory_resource>
+ namespace fex_pmr = std::pmr;
++#ifndef __APPLE__
+ #include <sys/user.h>
++#endif
+ 
+ #include <mutex>
+ 
 diff --git a/FEXCore/Source/Utils/AllocatorHooks.cpp b/FEXCore/Source/Utils/AllocatorHooks.cpp
-index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc159747c52368b 100644
+index 63f84a824c25858ec175b0bad99823cb85628225..88e5bf48734db720eb6786377470f197501822d3 100644
 --- a/FEXCore/Source/Utils/AllocatorHooks.cpp
 +++ b/FEXCore/Source/Utils/AllocatorHooks.cpp
 @@ -13,7 +13,11 @@
@@ -92,7 +124,7 @@ index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc15974
  #include <stdlib.h>
  #include <stdio.h>
  #include <string.h>
-@@ -211,7 +215,12 @@ void* calloc(size_t n, size_t size) {
+@@ -227,7 +231,12 @@ void* calloc(size_t n, size_t size) {
    return ::calloc(n, size);
  }
  void* memalign(size_t align, size_t s) {
@@ -105,7 +137,7 @@ index e85f09a0916e4cdf75b61f9f258c30b04e05d65a..d99dccc7d95efa9490a283c5ebc15974
  }
  void* valloc(size_t size) {
    return ::valloc(size);
-@@ -226,10 +235,21 @@ void free(void* ptr) {
+@@ -242,10 +251,21 @@ void free(void* ptr) {
    return ::free(ptr);
  }
  size_t malloc_usable_size(void* ptr) {
@@ -343,7 +375,7 @@ index d81c376c0aac10d6bbf1df94f0ee97396e954396..5fccd81f9de1506f553509a7f1c396b9
  public:
    bool Wait(struct timespec* Timeout = nullptr) {
 diff --git a/FEXCore/include/FEXCore/Utils/PrctlUtils.h b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
-index f0211fc4c6756afcb4969928e6108e803ab2c12b..5e8f0ad0b82f92b6354dea9a0f940710dc8805bb 100644
+index a819e1aded820de256190b96e1c295317df862e8..cfc87218dc45c542e2b951f59b4d8a2ab2b4068f 100644
 --- a/FEXCore/include/FEXCore/Utils/PrctlUtils.h
 +++ b/FEXCore/include/FEXCore/Utils/PrctlUtils.h
 @@ -3,7 +3,16 @@

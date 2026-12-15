@@ -12,10 +12,10 @@ only moved TOP, so the registers stayed full.
  3 files changed, 9 insertions(+), 6 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 2ef0c51eb90b6c798d79ab4575b02aa0f77976b1..9d4bb1ee1643a1d1d4bc9ef768286543dec79dfd 100644
+index 75963b3810df677dc987e4c7b48af5f624e9f087..b4970a26e568bb00b04f65d00db4ed7d75e38107 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -755,6 +755,7 @@ public:
+@@ -761,6 +761,7 @@ public:
    void X87EMMS(OpcodeArgs);
    void X87FCMOV(OpcodeArgs);
    void X87FFREE(OpcodeArgs);
@@ -24,11 +24,11 @@ index 2ef0c51eb90b6c798d79ab4575b02aa0f77976b1..9d4bb1ee1643a1d1d4bc9ef768286543
    void X87FNSAVE(OpcodeArgs);
    void X87FNSTENV(OpcodeArgs);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index a68446d68e2d0d6c8515d09f30b54d5d6fc32076..9d1ecbe81a6d8bd061e031dad410722fde62b274 100644
+index d576713798932f48aba3457b8884102848bb5a74..1fc273c79ca5c3ce09c8a798388797875604ae7a 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -819,6 +819,12 @@ void OpDispatchBuilder::X87FFREE(OpcodeArgs) {
-   _InvalidateStack(Op->OP & 7);
+@@ -855,6 +855,12 @@ void OpDispatchBuilder::X87FFREE(OpcodeArgs) {
+   StoreX87FIP(Op);
  }
  
 +// FFREEP frees ST(i) and pops, which leaves ST(0) empty too.
@@ -41,7 +41,7 @@ index a68446d68e2d0d6c8515d09f30b54d5d6fc32076..9d1ecbe81a6d8bd061e031dad410722f
    // Tags all get set to 0b11
    _InvalidateStack(0xff);
 diff --git a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
-index aa2ff7fefa476f40e047a3dd1731d9f68c9a481e..3f45b4bb170c9effc1de842c1fd9f63661cdb68c 100644
+index 712af1d8c44ef09d49f1829d0c5683701d2916dd..ca84dd1034f77e6ca4ddd257c816a887efe2d65c 100644
 --- a/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 +++ b/FEXCore/Source/Interface/Core/X86Tables/X87Tables.cpp
 @@ -277,9 +277,7 @@ constexpr std::array<DispatchTableEntry, 143> X87F64OpTable = {{

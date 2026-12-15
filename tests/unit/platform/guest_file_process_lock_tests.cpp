@@ -266,6 +266,25 @@ void aMetadataChangeWhileAwayResumes()
 	(void)uml::platform::forget_guest_files();
 }
 
+void aGuestCannotOpenADiskBeingPublished()
+{
+	(void)uml::platform::forget_guest_files();
+	const auto path = scratchPath("preparing.img");
+	const int writer = openScratch("preparing.img", O_RDWR);
+	const int guest = ::open(path.c_str(), O_RDWR);
+	require(guest >= 0);
+	struct flock exclusive {};
+	exclusive.l_type = F_WRLCK;
+	exclusive.l_whence = SEEK_SET;
+	require(::fcntl(writer, F_OFD_SETLK, &exclusive) == 0);
+	require(lockDisk(guest, F_WRLCK) == -1 && errno == EAGAIN);
+	require(::unlink(path.c_str()) == 0);
+	require(::close(writer) == 0);
+	require(lockDisk(guest, F_WRLCK) == -1 && errno == ESTALE);
+	require(::close(guest) == 0);
+	(void)uml::platform::forget_guest_files();
+}
+
 /* Only the non-blocking whole-file lock is a lock request, under either
  * policy. */
 void onlyTheNonBlockingWholeFileLockIsAccepted()
@@ -297,6 +316,7 @@ int main()
 	suspensionKeepsTheBookkeepingAndNoHostLock();
 	theRestoreStillChecksTheDisks();
 	aMetadataChangeWhileAwayResumes();
+	aGuestCannotOpenADiskBeingPublished();
 	onlyTheNonBlockingWholeFileLockIsAccepted();
 	std::puts("guest file process lock tests passed");
 	return 0;

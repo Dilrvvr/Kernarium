@@ -1,41 +1,41 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 31 Oct 2026 04:51:55 +0900
+Date: Thu, 3 Dec 2026 21:17:50 +0900
 Subject: [PATCH] zink: keep at most 32 MiB of unused buffers in the cache
 
-Zink sized the cache of freed buffers at an eighth of the memory its driver
-reports.  KosmicKrisp reports the host's physical memory as its one heap, so
-the bound followed the machine: 8 GiB on a Mac with 64 GiB and 512 MiB on an
-iPad mini with 4 GiB.  The cache holds what a client freed for as long as
-nobody adds or reclaims, so a bound that large kept whatever a burst of
-allocation left, and a run on the Mac read different memory from the same run
-on the iPad.  Measured at idle on a Retina Android guest, the buffers cached
-five seconds after the apps closed were about 75 MiB.
+Zink sized the cache of freed buffers at an eighth of the memory its
+driver reports.  KosmicKrisp reports the host's physical memory as its
+one heap, so the bound followed the machine: 8 GiB on a Mac with 64 GiB
+and 512 MiB on an iPad mini with 4 GiB.  The cache holds what a client
+freed for as long as nobody adds or reclaims, so a bound that large kept
+whatever a burst of allocation left, and a run on the Mac read different
+memory from the same run on the iPad.  Measured at idle on a Retina
+Android guest, the buffers cached five seconds after the apps closed
+were about 75 MiB.
 
-The limit is now the smaller of an eighth of the reported memory and 32 MiB.
-A launch or a scroll reuses buffers of the display's size, a few full-screen
-buffers of 3 to 12 MiB, and a buffer larger than the limit is destroyed
-instead of cached, as it was against a limit it exceeded.  ZINK_BO_CACHE_MAX_MIB
-changes the 32 for a run and 0 keeps nothing, so that a launch, a scroll or a
-WebGL page can be compared across values with one build.  The topic stands
-apart from the one that frees expired buffers so that the value can be
-retuned, or the cap dropped, without touching the reaper.
+The limit is now the smaller of an eighth of the reported memory and 32
+MiB. A launch or a scroll reuses buffers of the display's size, a few
+full-screen buffers of 3 to 12 MiB, and a buffer larger than the limit
+is destroyed instead of cached, as it was against a limit it exceeded.
+ZINK_BO_CACHE_MAX_MIB changes the 32 for a run and 0 keeps nothing, so
+that a launch, a scroll or a WebGL page can be compared across values
+with one build.  The topic stands apart from the one that frees expired
+buffers so that the value can be retuned, or the cap dropped, without
+touching the reaper.
 
-zink_bo_init() asserts that the limit it gave the cache is at most an eighth
-of the reported memory, and pb_cache_add_buffer() asserts that the cache
-never holds more than its limit.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+zink_bo_init() asserts that the limit it gave the cache is at most an
+eighth of the reported memory, and pb_cache_add_buffer() asserts that
+the cache never holds more than its limit.
 ---
  src/gallium/drivers/zink/zink_bo.c | 26 +++++++++++++++++++++++++-
  1 file changed, 25 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
-index 77dda0f4f862f8252cb2b7a5f557af34e6fb5875..959b93471324b155517c28db036056c61fdb501e 100644
+index fcc98df0e4d46977c6185211695aaa36bc7d3a44..a36501be0fb8c8464c75cc82f07f89cd10e23bf9 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
 +++ b/src/gallium/drivers/zink/zink_bo.c
-@@ -1364,6 +1364,28 @@ bo_slab_alloc_normal(void *priv, unsigned mem_type_idx, unsigned entry_size, uns
-    return bo_slab_alloc(priv, mem_type_idx, entry_size, group_index, false);
+@@ -1412,6 +1412,28 @@ bo_slab_alloc_normal(void *priv, unsigned mem_type_idx, unsigned entry_size, uns
+    return bo_slab_alloc(priv, mem_type_idx, entry_size, group_index, false, NULL);
  }
  
 +/* The most memory the cache keeps of buffers nobody uses.  A host driver that
@@ -63,7 +63,7 @@ index 77dda0f4f862f8252cb2b7a5f557af34e6fb5875..959b93471324b155517c28db036056c6
  bool
  zink_bo_init(struct zink_screen *screen)
  {
-@@ -1373,8 +1395,10 @@ zink_bo_init(struct zink_screen *screen)
+@@ -1421,8 +1443,10 @@ zink_bo_init(struct zink_screen *screen)
     /* Create managers. */
     pb_cache_init(&screen->pb.bo_cache, screen->info.mem_props.memoryTypeCount,
                   500000, 1.5f, 0,

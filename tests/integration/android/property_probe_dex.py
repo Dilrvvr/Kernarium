@@ -66,7 +66,13 @@ ACC_PUBLIC = 0x1
 ACC_CONSTRUCTOR = 0x10000
 TYPE_HEADER, TYPE_STRING_ID, TYPE_TYPE_ID, TYPE_PROTO_ID = 0x0000, 0x0001, 0x0002, 0x0003
 TYPE_METHOD_ID, TYPE_CLASS_DEF = 0x0005, 0x0006
-TYPE_MAP_LIST, TYPE_TYPE_LIST, TYPE_CLASS_DATA, TYPE_CODE, TYPE_STRING_DATA = 0x1000, 0x1001, 0x2000, 0x2001, 0x2002
+TYPE_MAP_LIST, TYPE_TYPE_LIST, TYPE_CLASS_DATA, TYPE_CODE, TYPE_STRING_DATA = (
+    0x1000,
+    0x1001,
+    0x2000,
+    0x2001,
+    0x2002,
+)
 
 
 def uleb128(value: int) -> bytes:
@@ -94,8 +100,15 @@ def shorty(return_type: str, parameters: tuple[str, ...]) -> str:
 
 
 class Method:
-    def __init__(self, owner: str, name: str, return_type: str, parameters: tuple[str, ...] = ()) -> None:
-        self.owner, self.name, self.return_type, self.parameters = owner, name, return_type, parameters
+    def __init__(
+        self, owner: str, name: str, return_type: str, parameters: tuple[str, ...] = ()
+    ) -> None:
+        self.owner, self.name, self.return_type, self.parameters = (
+            owner,
+            name,
+            return_type,
+            parameters,
+        )
 
     def key(self) -> tuple:
         return (self.owner, self.name, self.return_type, self.parameters)
@@ -120,7 +133,9 @@ class Pools:
         self.strings.add(name)
         return name
 
-    def method(self, owner: str, name: str, return_type: str, parameters: tuple[str, ...] = ()) -> Method:
+    def method(
+        self, owner: str, name: str, return_type: str, parameters: tuple[str, ...] = ()
+    ) -> Method:
         method = Method(owner, name, return_type, parameters)
         self.methods[method.key()] = method
         self.type(owner)
@@ -136,14 +151,32 @@ class Pools:
         string_index = {text: number for number, text in enumerate(strings)}
         types = sorted(self.types, key=lambda name: string_index[name])
         type_index = {name: number for number, name in enumerate(types)}
-        protos = sorted(self.protos, key=lambda item: (type_index[item[0]], [type_index[name] for name in item[1]]))
+        protos = sorted(
+            self.protos,
+            key=lambda item: (type_index[item[0]], [type_index[name] for name in item[1]]),
+        )
         proto_index = {item: number for number, item in enumerate(protos)}
         methods = sorted(
             self.methods.values(),
-            key=lambda m: (type_index[m.owner], string_index[m.name], proto_index[(m.return_type, m.parameters)]))
+            key=lambda m: (
+                type_index[m.owner],
+                string_index[m.name],
+                proto_index[(m.return_type, m.parameters)],
+            ),
+        )
         method_index = {m.key(): number for number, m in enumerate(methods)}
-        self.index = {"string": string_index, "type": type_index, "proto": proto_index, "method": method_index}
-        self.sorted_strings, self.sorted_types, self.sorted_protos, self.sorted_methods = strings, types, protos, methods
+        self.index = {
+            "string": string_index,
+            "type": type_index,
+            "proto": proto_index,
+            "method": method_index,
+        }
+        self.sorted_strings, self.sorted_types, self.sorted_protos, self.sorted_methods = (
+            strings,
+            types,
+            protos,
+            methods,
+        )
 
     def string_id(self, text: str) -> int:
         return self.index["string"][text]
@@ -199,8 +232,21 @@ OPCODES = {
     "invoke-static": (0x71, "35c"),
     "invoke-interface": (0x72, "35c"),
 }
-SIZES = {"10x": 1, "11n": 1, "11x": 1, "12x": 1, "21c-string": 2, "21c-type": 2, "22c-type": 2, "21t": 2, "22t": 2,
-         "22b": 2, "20t": 2, "23x": 2, "35c": 3}
+SIZES = {
+    "10x": 1,
+    "11n": 1,
+    "11x": 1,
+    "12x": 1,
+    "21c-string": 2,
+    "21c-type": 2,
+    "22c-type": 2,
+    "21t": 2,
+    "22t": 2,
+    "22b": 2,
+    "20t": 2,
+    "23x": 2,
+    "35c": 3,
+}
 
 
 def assemble(code: Code, pools: Pools) -> bytes:
@@ -237,7 +283,10 @@ def assemble(code: Code, pools: Pools) -> bytes:
         elif form == "21t":
             units += [operands[0] << 8 | opcode, (positions[operands[1]] - offset) & 0xFFFF]
         elif form == "22t":
-            units += [operands[1] << 12 | operands[0] << 8 | opcode, (positions[operands[2]] - offset) & 0xFFFF]
+            units += [
+                operands[1] << 12 | operands[0] << 8 | opcode,
+                (positions[operands[2]] - offset) & 0xFFFF,
+            ]
         elif form == "22b":
             units += [operands[0] << 8 | opcode, (operands[2] & 0xFF) << 8 | operands[1]]
         elif form == "20t":
@@ -247,8 +296,11 @@ def assemble(code: Code, pools: Pools) -> bytes:
         elif form == "35c":
             method, registers = operands[0], list(operands[1:])
             padded = registers + [0] * (5 - len(registers))
-            units += [len(registers) << 12 | padded[4] << 8 | opcode, pools.method_id(method),
-                      padded[3] << 12 | padded[2] << 8 | padded[1] << 4 | padded[0]]
+            units += [
+                len(registers) << 12 | padded[4] << 8 | opcode,
+                pools.method_id(method),
+                padded[3] << 12 | padded[2] << 8 | padded[1] << 4 | padded[0],
+            ]
         else:
             raise ValueError(form)
         offset += SIZES[form]
@@ -269,7 +321,8 @@ def script(package: str, control: str, key: str) -> str:
         f'[ -n "$(getprop {control})" ] && echo control=readable || echo control=empty; '
         f'[ -n "$(getprop {key})" ] && echo key=readable || echo key=empty; '
         "echo done; "
-        "} > $d/result.tmp && mv $d/result.tmp $d/result")
+        "} > $d/result.tmp && mv $d/result.tmp $d/result"
+    )
 
 
 def build_dex(package: str, control: str, key: str, shell_script: str | None = None) -> bytes:
@@ -391,7 +444,9 @@ def build_dex(package: str, control: str, key: str, shell_script: str | None = N
         if parameters and parameters not in list_offsets:
             align(4)
             list_offsets[parameters] = data_off + len(data)
-            data += struct.pack("<I", len(parameters)) + b"".join(struct.pack("<H", pools.type_id(item)) for item in parameters)
+            data += struct.pack("<I", len(parameters)) + b"".join(
+                struct.pack("<H", pools.type_id(item)) for item in parameters
+            )
     if list_offsets:
         sections.append((TYPE_TYPE_LIST, len(list_offsets), first))
 
@@ -422,11 +477,20 @@ def build_dex(package: str, control: str, key: str, shell_script: str | None = N
 
     align(4)
     map_offset = data_off + len(data)
-    entries = [(TYPE_HEADER, 1, 0), (TYPE_STRING_ID, string_count, string_ids_off), (TYPE_TYPE_ID, type_count, type_ids_off),
-               (TYPE_PROTO_ID, proto_count, proto_ids_off), (TYPE_METHOD_ID, method_count, method_ids_off),
-               (TYPE_CLASS_DEF, 1, class_defs_off), *sections, (TYPE_MAP_LIST, 1, map_offset)]
+    entries = [
+        (TYPE_HEADER, 1, 0),
+        (TYPE_STRING_ID, string_count, string_ids_off),
+        (TYPE_TYPE_ID, type_count, type_ids_off),
+        (TYPE_PROTO_ID, proto_count, proto_ids_off),
+        (TYPE_METHOD_ID, method_count, method_ids_off),
+        (TYPE_CLASS_DEF, 1, class_defs_off),
+        *sections,
+        (TYPE_MAP_LIST, 1, map_offset),
+    ]
     entries.sort(key=lambda entry: entry[2])
-    data += struct.pack("<I", len(entries)) + b"".join(struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries)
+    data += struct.pack("<I", len(entries)) + b"".join(
+        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries
+    )
 
     tables = bytearray()
     for offset in string_offsets:
@@ -434,20 +498,43 @@ def build_dex(package: str, control: str, key: str, shell_script: str | None = N
     for item in pools.sorted_types:
         tables += struct.pack("<I", pools.string_id(item))
     for return_type, parameters in pools.sorted_protos:
-        tables += struct.pack("<III", pools.string_id(shorty(return_type, parameters)), pools.type_id(return_type),
-                              list_offsets.get(parameters, 0))
+        tables += struct.pack(
+            "<III",
+            pools.string_id(shorty(return_type, parameters)),
+            pools.type_id(return_type),
+            list_offsets.get(parameters, 0),
+        )
     for method in pools.sorted_methods:
-        tables += struct.pack("<HHI", pools.type_id(method.owner), pools.index["proto"][(method.return_type, method.parameters)],
-                              pools.string_id(method.name))
-    tables += struct.pack("<IIIIIIII", pools.type_id(owner), ACC_PUBLIC, pools.type_id(RECEIVER), 0, NO_INDEX, 0,
-                          class_data_offset, 0)
+        tables += struct.pack(
+            "<HHI",
+            pools.type_id(method.owner),
+            pools.index["proto"][(method.return_type, method.parameters)],
+            pools.string_id(method.name),
+        )
+    tables += struct.pack(
+        "<IIIIIIII",
+        pools.type_id(owner),
+        ACC_PUBLIC,
+        pools.type_id(RECEIVER),
+        0,
+        NO_INDEX,
+        0,
+        class_data_offset,
+        0,
+    )
 
     total = data_off + len(data)
     header = bytearray(b"dex\n035\0" + bytes(24))
     header += struct.pack("<IIIII", total, header_size, 0x12345678, 0, 0)
     header += struct.pack("<I", map_offset)
-    for count, offset in ((string_count, string_ids_off), (type_count, type_ids_off), (proto_count, proto_ids_off),
-                          (0, 0), (method_count, method_ids_off), (1, class_defs_off)):
+    for count, offset in (
+        (string_count, string_ids_off),
+        (type_count, type_ids_off),
+        (proto_count, proto_ids_off),
+        (0, 0),
+        (method_count, method_ids_off),
+        (1, class_defs_off),
+    ):
         header += struct.pack("<II", count, offset)
     header += struct.pack("<II", len(data), data_off)
     assert len(header) == header_size, len(header)

@@ -46,9 +46,7 @@ def current_epoch_receipt(source: Path) -> dict[str, Any]:
     receipt = receipt_contract.load_json(source)
     locks = {
         row["component"]: row
-        for row in receipt_contract.read_tsv(
-            receipt_contract.METADATA_ROOT / "sources.tsv"
-        )
+        for row in receipt_contract.read_tsv(receipt_contract.METADATA_ROOT / "sources.tsv")
     }
     for field, component in SOURCE_FIELDS:
         lock = locks[component]
@@ -81,9 +79,7 @@ def current_epoch_receipt_file(test: unittest.TestCase, source: Path) -> Path:
 
 def vulkan_receipt(test: unittest.TestCase) -> dict[str, Any]:
     """The validated current-epoch copy of the accepted Vulkan receipt."""
-    return receipt_contract.validate_receipt(
-        current_epoch_receipt_file(test, VULKAN_RECEIPT)
-    )
+    return receipt_contract.validate_receipt(current_epoch_receipt_file(test, VULKAN_RECEIPT))
 
 
 def bind_vulkan_receipt(runner: Any) -> Path:

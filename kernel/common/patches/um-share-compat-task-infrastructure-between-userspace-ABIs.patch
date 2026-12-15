@@ -287,7 +287,7 @@ index a56b44522766fec85a945ad8788b2b3019b4673b..b1bda9aa701f912895b8d4eb8bfefa29
  			break;
  		}
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index 99205d38d4299263f2f77288fd1ed12495cbd1c5..99cad951786d0aba68089f899382af1aa9434975 100644
+index 8067b9dbe53f49e5ef354244a2e3f91fd0e6a003..f6e3d7280fd6476bd4f9c4f6c97652ca8b058fad 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -14,6 +14,30 @@
@@ -330,13 +330,13 @@ index 99205d38d4299263f2f77288fd1ed12495cbd1c5..99cad951786d0aba68089f899382af1a
  	if (UPT_SYSCALL_PRESET_ENOSYS(r))
  		PT_REGS_SET_SYSCALL_RETURN(regs, -ENOSYS);
  
-@@ -63,18 +87,22 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -64,18 +88,22 @@ void handle_syscall(struct uml_pt_regs *r)
  	 */
  	if ((time_travel_mode == TT_MODE_INFCPU ||
  	     time_travel_mode == TT_MODE_EXTERNAL) &&
 -	    syscall == __NR_sched_yield)
 +	    syscall == UML_SYSCALL_SCHED_YIELD(r))
- 		tt_extra_sched_jiffies += 1;
+ 		time_travel_ndelay(1000);
  
 -	if (syscall >= 0 && syscall < __NR_syscalls) {
 +	if (syscall >= UML_SYSCALL_COUNT(r)) {

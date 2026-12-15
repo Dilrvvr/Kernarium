@@ -75,7 +75,7 @@ inline constexpr std::uint64_t silenceFrames = 60ULL * 48000ULL;
  *
  * Everything the application and the runtime tell the output is a level, one
  * word each, that the output reads on its own thread at every turn: the mode
- * (the latest call wins, and how many calls were made), whether the kept media
+ * (with its set count and the media playback hold), whether the kept media
  * session is paused, and the hold (the generation of the host's latest hold
  * and whether it is on). The output
  * answers a hold with an acknowledgment of its generation, and `busy` says
@@ -88,11 +88,11 @@ class AudioBackground final {
 public:
     using Observer = std::function<void(ActivityEvent event, int detail)>;
 
-    /* The mode in force and how many times the application has set it: a
-     * count that moved says the application asked again, which for the media
-     * mode asks for the session. Front and no calls until the first. */
+    /* One observation of the mode, playback hold and mode set count. A new
+     * count in media mode asks for the session. */
     struct ModeWord final {
         BackgroundMode mode {BackgroundMode::front};
+        bool playbackHeld {};
         std::uint64_t sets {};
     };
 
@@ -136,7 +136,8 @@ public:
     {
         auto word = mode_.load(std::memory_order_acquire);
         while (!mode_.compare_exchange_weak(word,
-            (((word >> 8U) + 1U) << 8U) | static_cast<std::uint64_t>(mode),
+            (((word >> 8U) + 1U) << 8U) | (word & playbackHeldBit) |
+                static_cast<std::uint64_t>(mode),
             std::memory_order_acq_rel)) {
         }
         wake();
@@ -145,7 +146,8 @@ public:
     [[nodiscard]] ModeWord modeWord() const noexcept
     {
         const auto word = mode_.load(std::memory_order_acquire);
-        return {static_cast<BackgroundMode>(word & 0xffU), word >> 8U};
+        return {static_cast<BackgroundMode>(word & (playbackHeldBit - 1U)),
+            (word & playbackHeldBit) != 0, word >> 8U};
     }
 
     [[nodiscard]] BackgroundMode mode() const noexcept
@@ -193,16 +195,15 @@ public:
     /* Whether the host itself holds the guest's media (the person paused it
      * from Now Playing): a level. The output pauses its player and keeps the
      * sound it has queued, and the cushion does not grow, until it is
-     * released. */
+     * released. Published with the mode so one observation can decide whether
+     * the hold belongs to a background mode. */
     void setPlaybackHeld(bool held) noexcept
     {
-        if (playbackHeld_.exchange(held, std::memory_order_acq_rel) != held)
+        const auto previous = held
+            ? mode_.fetch_or(playbackHeldBit, std::memory_order_acq_rel)
+            : mode_.fetch_and(~playbackHeldBit, std::memory_order_acq_rel);
+        if (((previous & playbackHeldBit) != 0) != held)
             wake();
-    }
-
-    [[nodiscard]] bool playbackHeld() const noexcept
-    {
-        return playbackHeld_.load(std::memory_order_acquire);
     }
 
     /* Drops the cushion (a seek, a skip, a track change): one more generation,
@@ -386,14 +387,14 @@ private:
 
     std::atomic<std::uint64_t> activity_ {
         pack({ActivityEvent::released, ActivityEvent::sound})};
-    // The mode in the low 8 bits, how many times it was set above.
+    static constexpr std::uint64_t playbackHeldBit = 0x80U;
+    // Mode and playback hold in the low byte, mode set count above.
     std::atomic<std::uint64_t> mode_ {};
     // The hold's generation shifted left once, with whether it is on.
     std::atomic<std::uint64_t> hold_ {};
     std::atomic<std::uint64_t> holdAck_ {};
     std::atomic<bool> mediaPaused_ {};
     std::atomic<std::uint32_t> cushion_ {};
-    std::atomic<bool> playbackHeld_ {};
     std::atomic<std::uint64_t> flushes_ {};
     std::atomic<int> busy_ {};
     std::atomic<bool> attached_ {};

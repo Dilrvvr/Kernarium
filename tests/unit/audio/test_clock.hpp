@@ -4,7 +4,9 @@
 #include "period_clock.hpp"
 
 #include <chrono>
+#include <functional>
 #include <optional>
+#include <utility>
 
 namespace uml::audio_testing {
 
@@ -21,7 +23,12 @@ public:
     }
     void cancel() noexcept override { armed.reset(); }
     int descriptor() const noexcept override { return -1; }
-    void drain() noexcept override { ++drainCount; }
+    void drain() noexcept override
+    {
+        ++drainCount;
+        if (auto action = std::exchange(onDrain, {}))
+            action();
+    }
 
     /* What the operating system does as time passes: a deadline that has
      * come fires once and is gone. */
@@ -35,6 +42,7 @@ public:
     std::optional<uml::audio::ClockTime> armed;
     mutable unsigned notifyCount {};
     unsigned drainCount {};
+    std::function<void()> onDrain;
 };
 
 } // namespace uml::audio_testing

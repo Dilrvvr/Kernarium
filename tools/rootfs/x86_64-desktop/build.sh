@@ -9,14 +9,12 @@ export PATH
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DEBIAN_SUITE=trixie
 
-fail()
-{
+fail() {
 	printf '%s\n' "tools/rootfs/x86_64-desktop/build.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: tools/rootfs/x86_64-desktop/build.sh --work PATH --output PATH.erofs
 
@@ -30,8 +28,7 @@ EOF
 producer_parse_erofs_options "$@"
 producer_require_host x86_64 chroot debootstrap mkfs.erofs python3 sha256sum \
 	sort sudo
-unmount_root_proc()
-{
+unmount_root_proc() {
 	if mountpoint -q "$root/proc"; then
 		sudo umount "$root/proc"
 	fi
@@ -173,7 +170,7 @@ package_audit=$(sudo chroot "$root" dpkg --audit)
 $package_audit"
 
 sudo chroot "$root" dpkg-query -W -f='${binary:Package}\t${Version}\n' |
-	sort > "$staging.packages.tsv"
+	sort >"$staging.packages.tsv"
 
 printf '%s\n' '==> Verifying that every ELF payload is x86-family'
 sudo python3 "$SCRIPT_DIR/verify-elf.py" \

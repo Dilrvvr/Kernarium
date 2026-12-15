@@ -165,7 +165,7 @@ class _Scanner:
                 if found is not None or self.text[begin] != "{":
                     repeated = True
                 else:
-                    found = self.text[begin:self.position]
+                    found = self.text[begin : self.position]
             elif "\\" in name and _escaped_spelling_of(name, key):
                 repeated = True
             self._skip_space()
@@ -205,7 +205,7 @@ class _Scanner:
         while self.position < len(self.text):
             character = self.text[self.position]
             if character == '"':
-                value = self.text[begin:self.position]
+                value = self.text[begin : self.position]
                 self.position += 1
                 return value
             if ord(character) < 0x20:
@@ -267,7 +267,7 @@ def _escaped_spelling_of(name: str, key: str) -> bool:
         if escape in '"\\/':
             decoded.append(escape)
         elif escape == "u":
-            digits = name[index + 1:index + 5]
+            digits = name[index + 1 : index + 5]
             if len(digits) != 4 or any(digit not in "0123456789abcdefABCDEF" for digit in digits):
                 return False
             value = int(digits, 16)
@@ -354,7 +354,7 @@ class _LayoutParser:
             return self.string()
         if "0" <= first <= "9":
             return self.integer()
-        if self.text[self.position:self.position + 4] == "null":
+        if self.text[self.position : self.position + 4] == "null":
             self.position += 4
             return None
         raise IdentityError("partition layout: unexpected character in the document")
@@ -385,7 +385,9 @@ class _LayoutParser:
             if character == '"':
                 return "".join(result)
             if ord(character) < 0x20 or ord(character) >= 0x7F:
-                raise IdentityError("partition layout: a string has a control or non-ASCII character")
+                raise IdentityError(
+                    "partition layout: a string has a control or non-ASCII character"
+                )
             if character != "\\":
                 result.append(character)
                 continue
@@ -393,7 +395,16 @@ class _LayoutParser:
                 raise IdentityError("partition layout: a string is not terminated")
             escape = self.text[self.position]
             self.position += 1
-            decoded = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+            decoded = {
+                '"': '"',
+                "\\": "\\",
+                "/": "/",
+                "b": "\b",
+                "f": "\f",
+                "n": "\n",
+                "r": "\r",
+                "t": "\t",
+            }
             if escape not in decoded:
                 raise IdentityError("partition layout: a string has an unsupported escape")
             result.append(decoded[escape])
@@ -466,8 +477,19 @@ def _entry_count_of(obj: dict) -> int:
 
 
 def _check_data_disk(data, system_names: set) -> None:
-    _require_keys(data, ("layout_version", "alignment_bytes", "partition_entry_count", "disk_guid",
-                         "trailing_free_bytes", "capacity_gib", "partitions"), "data disk")
+    _require_keys(
+        data,
+        (
+            "layout_version",
+            "alignment_bytes",
+            "partition_entry_count",
+            "disk_guid",
+            "trailing_free_bytes",
+            "capacity_gib",
+            "partitions",
+        ),
+        "data disk",
+    )
     if _integer_of(data, "layout_version", 1) > 0xFFFFFFFF:
         raise IdentityError("partition layout: layout_version is too large")
     alignment = _integer_of(data, "alignment_bytes", 4096)
@@ -488,18 +510,26 @@ def _check_data_disk(data, system_names: set) -> None:
     partitions = _member(data, "partitions")
     expected = ("misc", "metadata", "userdata")
     if not isinstance(partitions, list) or len(partitions) != len(expected):
-        raise IdentityError("partition layout: data disk partitions must be misc, metadata and userdata")
+        raise IdentityError(
+            "partition layout: data disk partitions must be misc, metadata and userdata"
+        )
     previous_end = 0
     uniques: set = set()
     offset = 0
     for index, wanted in enumerate(expected):
         item = partitions[index]
-        _require_keys(item, ("name", "start_bytes", "size_bytes", "type_guid", "unique_guid"), "data partition")
+        _require_keys(
+            item,
+            ("name", "start_bytes", "size_bytes", "type_guid", "unique_guid"),
+            "data partition",
+        )
         name = _name_of(item)
         if name != wanted:
             raise IdentityError(f"partition layout: data partition {index} must be {wanted}")
         if name in system_names:
-            raise IdentityError(f"partition layout: data partition {name} repeats a system disk name")
+            raise IdentityError(
+                f"partition layout: data partition {name} repeats a system disk name"
+            )
         offset = _integer_of(item, "start_bytes", alignment)
         size = 0
         size_value = _member(item, "size_bytes")
@@ -511,7 +541,9 @@ def _check_data_disk(data, system_names: set) -> None:
             if size % alignment != 0:
                 raise IdentityError(f"partition layout: data partition {name} is not aligned")
         if offset % alignment != 0 or offset < previous_end:
-            raise IdentityError(f"partition layout: data partition {name} is misaligned or out of order")
+            raise IdentityError(
+                f"partition layout: data partition {name} is misaligned or out of order"
+            )
         previous_end = _u64(offset + size)
         _guid_of(item, "type_guid")
         unique = _guid_of(item, "unique_guid")
@@ -543,13 +575,25 @@ def read_layout(path: Path) -> dict:
     if _integer_of(document, "sector_size") != SECTOR:
         raise IdentityError("partition layout: the sector size must be 512 bytes")
     system = _member(document, "system_disk")
-    _require_keys(system, ("size_bytes", "sha256", "alignment_bytes", "partition_entry_count", "disk_guid",
-                           "partitions"), "system disk")
+    _require_keys(
+        system,
+        (
+            "size_bytes",
+            "sha256",
+            "alignment_bytes",
+            "partition_entry_count",
+            "disk_guid",
+            "partitions",
+        ),
+        "system disk",
+    )
     disk_bytes = _integer_of(system, "size_bytes", SECTOR)
     alignment = _integer_of(system, "alignment_bytes", 4096)
     entry_count = _entry_count_of(system)
     if disk_bytes % alignment != 0 or alignment % 4096 != 0:
-        raise IdentityError("partition layout: the system disk size and alignment must be multiples of 4 KiB")
+        raise IdentityError(
+            "partition layout: the system disk size and alignment must be multiples of 4 KiB"
+        )
     disk_digest = _digest_of(system)
     _guid_of(system, "disk_guid")
     partitions = _member(system, "partitions")
@@ -560,8 +604,19 @@ def read_layout(path: Path) -> dict:
     digests: dict = {}
     uniques: set = set()
     for item in partitions:
-        _require_keys(item, ("name", "start_bytes", "size_bytes", "image_bytes", "sha256", "type_guid",
-                             "unique_guid"), "system partition")
+        _require_keys(
+            item,
+            (
+                "name",
+                "start_bytes",
+                "size_bytes",
+                "image_bytes",
+                "sha256",
+                "type_guid",
+                "unique_guid",
+            ),
+            "system partition",
+        )
         name = _name_of(item)
         offset = _integer_of(item, "start_bytes")
         size = _integer_of(item, "size_bytes", alignment)
@@ -572,11 +627,15 @@ def read_layout(path: Path) -> dict:
         if image > size or size - image >= alignment:
             raise IdentityError(f"partition layout: partition {name} is not exact fit")
         if offset != cursor:
-            raise IdentityError(f"partition layout: partition {name} is not packed against its predecessor")
+            raise IdentityError(
+                f"partition layout: partition {name} is not packed against its predecessor"
+            )
         _guid_of(item, "type_guid")
         unique = _guid_of(item, "unique_guid")
         if name in digests or unique in uniques:
-            raise IdentityError(f"partition layout: partition {name} duplicates a name or unique GUID")
+            raise IdentityError(
+                f"partition layout: partition {name} duplicates a name or unique GUID"
+            )
         digests[name] = digest
         uniques.add(unique)
         cursor = _u64(offset + size)
@@ -599,19 +658,29 @@ def _staged_as_built(text: str, release_id: str, layout_disk: str) -> str | None
     digest (the producer's or staging's) that the layout's contradicts: the
     directory was refreshed with another disk after staging, so the proof
     has no identity, neither the alternate digest nor its own bytes."""
-    if _Scanner(text).member("acceptance") != UNSIGNED_PROOF or not release_id.startswith(PROOF_ID_PREFIX):
+    if _Scanner(text).member("acceptance") != UNSIGNED_PROOF or not release_id.startswith(
+        PROOF_ID_PREFIX
+    ):
         return None
     staging = _Scanner(text).object("proof_staging")
     if staging is None:
         return None
     producer = _Scanner(text).object("producer")
     staged_disk = _Scanner(staging).member(STAGED_DISK_MEMBER)
-    producer_disk = _Scanner(producer).member(PRODUCER_DISK_MEMBER) if producer is not None else None
+    producer_disk = (
+        _Scanner(producer).member(PRODUCER_DISK_MEMBER) if producer is not None else None
+    )
     for recorded in (staged_disk, producer_disk):
         if recorded is not None and recorded != layout_disk:
             raise IdentityError(
-                "the proof records a whole-disk digest that the partition layout contradicts")
-    if producer is None or staged_disk is None or staged_disk != producer_disk or staged_disk != layout_disk:
+                "the proof records a whole-disk digest that the partition layout contradicts"
+            )
+    if (
+        producer is None
+        or staged_disk is None
+        or staged_disk != producer_disk
+        or staged_disk != layout_disk
+    ):
         return None
     stated = _Scanner(staging).member(AS_BUILT_MEMBER)
     if stated is None:
@@ -629,8 +698,11 @@ def read_identity(release: Path) -> dict:
     manifest_path = release / "release-manifest.json"
     layout_path = release / "guest/partition-layout.json"
     try:
-        if manifest_path.is_symlink() or not manifest_path.is_file() or \
-                not 0 < manifest_path.stat().st_size <= MAX_MANIFEST:
+        if (
+            manifest_path.is_symlink()
+            or not manifest_path.is_file()
+            or not 0 < manifest_path.stat().st_size <= MAX_MANIFEST
+        ):
             raise IdentityError(f"{manifest_path}: not a regular file of 1 byte to 4 MiB")
         manifest_bytes = manifest_path.read_bytes()
     except OSError as error:
@@ -666,7 +738,11 @@ def differing(booted: dict, blob: dict) -> list[str]:
     the booted release's: the blob's manifest digest is one the release has
     when it is either of the digests `manifest_digests` names."""
     return [
-        key for key in RELEASE_KEYS
-        if (blob[key] not in manifest_digests(booted) if key == "release_manifest_sha256"
-            else booted[key] != blob[key])
+        key
+        for key in RELEASE_KEYS
+        if (
+            blob[key] not in manifest_digests(booted)
+            if key == "release_manifest_sha256"
+            else booted[key] != blob[key]
+        )
     ]

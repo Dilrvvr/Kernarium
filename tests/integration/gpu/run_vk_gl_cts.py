@@ -53,21 +53,11 @@ import run_gpu_guest as gpu_guest  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 IDENTITY_PATH = Path(__file__).with_name("vk_gl_cts_identity.json")
-APPLE_CAMPAIGNS_PATH = Path(__file__).with_name(
-    "vk_gl_cts_apple_campaigns.json"
-)
-APPLE_MATRIX_PATH = Path(__file__).with_name(
-    "vk_gl_cts_apple_matrix.json"
-)
-GLES_MUSTPASS_PATH = Path(__file__).with_name(
-    "vk_gl_cts_gles_mustpass.xml"
-)
-GLES32_MATRIX_PATH = Path(__file__).with_name(
-    "vk_gl_cts_gles32_matrix.json"
-)
-RUNNER_ORACLE_PATH = Path(__file__).with_name(
-    "vk_gl_cts_runner_oracle.json"
-)
+APPLE_CAMPAIGNS_PATH = Path(__file__).with_name("vk_gl_cts_apple_campaigns.json")
+APPLE_MATRIX_PATH = Path(__file__).with_name("vk_gl_cts_apple_matrix.json")
+GLES_MUSTPASS_PATH = Path(__file__).with_name("vk_gl_cts_gles_mustpass.xml")
+GLES32_MATRIX_PATH = Path(__file__).with_name("vk_gl_cts_gles32_matrix.json")
+RUNNER_ORACLE_PATH = Path(__file__).with_name("vk_gl_cts_runner_oracle.json")
 WAIVERS_PATH = Path(__file__).with_name("vk_gl_cts_waivers.json")
 GUEST_WAIVER_PATH = "/usr/local/share/uml-vk-gl-cts/waivers.xml"
 GUEST_LAUNCHER_PATH = "/usr/local/libexec/uml-vk-gl-cts"
@@ -75,8 +65,7 @@ GUEST_SERVICE_NAME = "uml-vk-gl-cts.service"
 GUEST_SERVICE_PATH = f"/etc/systemd/system/{GUEST_SERVICE_NAME}"
 WAIVED_STATUS = "Waiver"
 WAIVER_KEYS = frozenset(
-    {"id", "granted", "granted_by", "scope", "vendor", "renderers", "url",
-     "description", "cases"}
+    {"id", "granted", "granted_by", "scope", "vendor", "renderers", "url", "description", "cases"}
 )
 WAIVER_SCOPE_KEYS = frozenset({"api", "configuration_name", "draw_surface_type"})
 WAIVER_SURFACE_TYPES = frozenset({"fbo", "window", "pbuffer", "pixmap"})
@@ -86,19 +75,13 @@ DEFAULT_ARTIFACT_ROOT = REPO_ROOT / ".build/vk-gl-cts"
 
 MAX_COMPRESSED_ARTIFACT = 64 * 1024 * 1024
 MAX_UNCOMPRESSED_ARTIFACT = 512 * 1024 * 1024
-SHARD_ARTIFACTS = frozenset(
-    {"renderer.txt", "results.qpa", "selected.txt", "summary.txt"}
-)
+SHARD_ARTIFACTS = frozenset({"renderer.txt", "results.qpa", "selected.txt", "summary.txt"})
 ENUMERATED_SHARD_ARTIFACTS = SHARD_ARTIFACTS | {"expected.txt"}
 # A campaign that cannot hold every enumerated case on its device transports
 # exactly which ones it left out, so the same cases stay selectable elsewhere.
 EXCLUDED_SHARD_ARTIFACTS = ENUMERATED_SHARD_ARTIFACTS | {"skipped.txt"}
-INVENTORY_ARTIFACTS = frozenset(
-    {"inventory.txt", "renderer.txt", "results.qpa", "summary.txt"}
-)
-CONFIG_INVENTORY_ARTIFACTS = frozenset(
-    {"renderer.txt", "results.qpa", "summary.txt"}
-)
+INVENTORY_ARTIFACTS = frozenset({"inventory.txt", "renderer.txt", "results.qpa", "summary.txt"})
+CONFIG_INVENTORY_ARTIFACTS = frozenset({"renderer.txt", "results.qpa", "summary.txt"})
 ALLOWED_ARTIFACTS = (
     SHARD_ARTIFACTS
     | ENUMERATED_SHARD_ARTIFACTS
@@ -140,9 +123,7 @@ XML_MATRIX_APIS = ("gl46", "gles32")
 CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*\Z")
 APPLE_CAMPAIGN_ID = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
-UUID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
-)
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 SOFTWARE_RENDERERS = re.compile(
     r"(?:llvmpipe|softpipe|swrast|software rasterizer|xvfb)",
     re.IGNORECASE,
@@ -150,15 +131,9 @@ SOFTWARE_RENDERERS = re.compile(
 BEGIN_ARTIFACT = re.compile(
     r"UML_CTS_ARTIFACT_BEGIN\|([^|]+)\|gzip\+base64\|([0-9]+)\|([0-9a-f]{64})\Z"
 )
-CHUNK_ARTIFACT = re.compile(
-    r"UML_CTS_ARTIFACT_CHUNK\|([^|]+)\|([0-9]+)\|([A-Za-z0-9+/=]+)\Z"
-)
-END_ARTIFACT = re.compile(
-    r"UML_CTS_ARTIFACT_END\|([^|]+)\|([0-9]+)\Z"
-)
-ACK_ARTIFACT = re.compile(
-    r"UML_CTS_ARTIFACT_ACK\|([^|]+)\|(begin|end|[0-9]+)\Z"
-)
+CHUNK_ARTIFACT = re.compile(r"UML_CTS_ARTIFACT_CHUNK\|([^|]+)\|([0-9]+)\|([A-Za-z0-9+/=]+)\Z")
+END_ARTIFACT = re.compile(r"UML_CTS_ARTIFACT_END\|([^|]+)\|([0-9]+)\Z")
+ACK_ARTIFACT = re.compile(r"UML_CTS_ARTIFACT_ACK\|([^|]+)\|(begin|end|[0-9]+)\Z")
 HOST_CONTEXT = re.compile(
     r"UML_GPU_HOST_CONTEXT\|requested=([0-9]+)\.([0-9]+)\|"
     r"created=([01])\|egl_error=([0-9]+)\|actual=([0-9]+)\.([0-9]+)\|"
@@ -178,9 +153,7 @@ CAPSET_CHUNK = re.compile(
     r"UML_GPU_CAPSET_CHUNK\|id=([0-9]+)\|index=([0-9]+)\|"
     r"hex=([0-9a-f]+)\Z"
 )
-CAPSET_END = re.compile(
-    r"UML_GPU_CAPSET_END\|id=([0-9]+)\|chunks=([0-9]+)\Z"
-)
+CAPSET_END = re.compile(r"UML_GPU_CAPSET_END\|id=([0-9]+)\|chunks=([0-9]+)\Z")
 # The host reports this capset alongside the two Virgl ones. It carries the Venus protocol identity, not a Virgl capability record.
 VENUS_CAPSET_ID = 4
 NATIVE_DISPLAY_FINAL = re.compile(
@@ -202,9 +175,7 @@ DIRTY_DRM_SHUTDOWN = "Memory manager not clean during takedown."
 MAX_ARTIFACT_TRANSPORT_LINE = 64 * 1024
 ARTIFACT_SERVICE_INTERVAL = 0.05
 VIRTIO_SERIAL_PORT_NAME = "org.uml.host-serial.0"
-VIRTIO_SERIAL_GUEST_DEVICE = (
-    f"/dev/virtio-ports/{VIRTIO_SERIAL_PORT_NAME}"
-)
+VIRTIO_SERIAL_GUEST_DEVICE = f"/dev/virtio-ports/{VIRTIO_SERIAL_PORT_NAME}"
 ARTIFACT_TRANSPORT_LOG = "artifact-serial.log"
 QPA_ARTIFACT = "results.qpa"
 SUMMARY_ARTIFACT = "summary.txt"
@@ -281,8 +252,7 @@ def report_campaign_leaf_exit(code: int) -> int:
         record = json.loads(setting)
         path = Path(record["path"])
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(
-            {"token": record["token"], "return_code": int(code)}))
+        temporary.write_text(json.dumps({"token": record["token"], "return_code": int(code)}))
         temporary.replace(path)
     return code
 
@@ -355,15 +325,12 @@ class SessionEvidence:
             "console": self.console,
             "console_sha256": sha256_file(directory / self.console),
             "artifact_transport": self.artifact_transport,
-            "artifact_transport_sha256": sha256_file(
-                directory / self.artifact_transport
-            ),
+            "artifact_transport_sha256": sha256_file(directory / self.artifact_transport),
             "artifacts_directory": self.artifacts_directory,
             "ownership_journal": self.ownership_journal,
             "shutdown_stall": self.shutdown_stall,
             "artifact_sha256": {
-                path.name: sha256_file(path)
-                for path in sorted(artifacts.iterdir())
+                path.name: sha256_file(path) for path in sorted(artifacts.iterdir())
             },
         }
 
@@ -433,9 +400,7 @@ class EglConfig:
         for surface_type in ("window", "pbuffer", "pixmap"):
             if surface_type in self.surface_types:
                 return surface_type
-        raise CampaignError(
-            f"EGL config {self.identifier} has no supported surface type"
-        )
+        raise CampaignError(f"EGL config {self.identifier} has no supported surface type")
 
 
 @dataclass(frozen=True)
@@ -554,13 +519,8 @@ class AcknowledgedArtifactSocket:
         except FileNotFoundError:
             return
         if stat.S_ISLNK(details.st_mode) or not stat.S_ISSOCK(details.st_mode):
-            raise CampaignError(
-                f"artifact transport path is not a Unix socket: {self.path}"
-            )
-        if (
-            stat.S_IMODE(details.st_mode) != 0o600
-            or details.st_uid != os.getuid()
-        ):
+            raise CampaignError(f"artifact transport path is not a Unix socket: {self.path}")
+        if stat.S_IMODE(details.st_mode) != 0o600 or details.st_uid != os.getuid():
             raise CampaignError("artifact transport socket ownership changed")
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(0.1)
@@ -596,17 +556,13 @@ class AcknowledgedArtifactSocket:
             except BlockingIOError:
                 payload = None
             except OSError as error:
-                raise CampaignError(
-                    f"artifact transport receive failed: {error}"
-                ) from error
+                raise CampaignError(f"artifact transport receive failed: {error}") from error
             if payload == b"":
                 self.connection.close()
                 self.connection = None
                 self.closed = True
                 if self.input or self.output:
-                    raise CampaignError(
-                        "artifact transport closed with an incomplete frame"
-                    )
+                    raise CampaignError("artifact transport closed with an incomplete frame")
             elif payload:
                 self.input.extend(payload)
                 self._parse_input()
@@ -637,9 +593,7 @@ class AcknowledgedArtifactSocket:
             try:
                 line = raw_line.decode("ascii", errors="strict")
             except UnicodeDecodeError as error:
-                raise CampaignError(
-                    "artifact transport emitted a non-ASCII line"
-                ) from error
+                raise CampaignError("artifact transport emitted a non-ASCII line") from error
             acknowledgement = artifact_acknowledgement(line)
             self.lines.append(line + "\n")
             self.output.extend((acknowledgement + "\n").encode("ascii"))
@@ -688,11 +642,7 @@ def cts_binary_identity(identity: dict[str, Any], path: str) -> dict[str, Any]:
         raise CampaignError("CTS identity has no binary inventory") from error
     if not isinstance(rows, list):
         raise CampaignError("CTS binary inventory is not a list")
-    matches = [
-        row
-        for row in rows
-        if isinstance(row, dict) and row.get("path") == path
-    ]
+    matches = [row for row in rows if isinstance(row, dict) and row.get("path") == path]
     if len(matches) != 1:
         raise CampaignError(f"CTS identity does not uniquely identify {path}")
     row = matches[0]
@@ -724,9 +674,7 @@ def load_derivative_receipt(
             object_pairs_hook=reject_duplicate_keys,
         )
     except (OSError, json.JSONDecodeError) as error:
-        raise CampaignError(
-            f"cannot read derivative rootfs receipt {path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read derivative rootfs receipt {path}: {error}") from error
     if (
         isinstance(receipt, dict)
         and receipt.get("schema_version") == 4
@@ -743,10 +691,7 @@ def load_derivative_receipt(
         "cts",
     }:
         raise CampaignError("invalid derivative rootfs receipt")
-    if (
-        receipt["schema_version"] != 1
-        or receipt["artifact"] != "uml-gl-gles-rootfs"
-    ):
+    if receipt["schema_version"] != 1 or receipt["artifact"] != "uml-gl-gles-rootfs":
         raise CampaignError("unsupported derivative rootfs receipt")
 
     image = receipt["image"]
@@ -788,9 +733,7 @@ def load_derivative_receipt(
         not isinstance(excluded, list)
         or not excluded
         or any(
-            not isinstance(item, str)
-            or not item.startswith("/")
-            or item.endswith("/")
+            not isinstance(item, str) or not item.startswith("/") or item.endswith("/")
             for item in excluded
         )
         or excluded != sorted(set(excluded))
@@ -805,8 +748,7 @@ def load_derivative_receipt(
     ):
         raise CampaignError("invalid in-guest build receipt identity")
     if (
-        set(cts)
-        != {"glcts_path", "glcts_size", "glcts_sha256", "glcts_build_id"}
+        set(cts) != {"glcts_path", "glcts_size", "glcts_sha256", "glcts_build_id"}
         or cts["glcts_path"] != "/opt/vk-gl-cts/openglcts/glcts"
         or type(cts["glcts_size"]) is not int
         or cts["glcts_size"] < 1
@@ -866,9 +808,11 @@ def load_zink_gl_derivative_receipt(
         "base_packages",
         "guest_receipt",
     }
-    if (set(receipt) != expected_keys
-            or receipt["schema_version"] != 4
-            or receipt["artifact"] != "uml-vulkan-zink-gl-rootfs"):
+    if (
+        set(receipt) != expected_keys
+        or receipt["schema_version"] != 4
+        or receipt["artifact"] != "uml-vulkan-zink-gl-rootfs"
+    ):
         raise CampaignError("invalid Zink/OpenGL derivative receipt")
     try:
         vulkan_cts_receipt.verify_source_epoch(receipt)
@@ -929,9 +873,7 @@ def load_zink_gl_derivative_receipt(
         "mustpass",
     }:
         raise CampaignError("invalid OpenGL CTS receipt")
-    executable = checked_file_identity(
-        glcts.get("executable"), "OpenGL CTS executable"
-    )
+    executable = checked_file_identity(glcts.get("executable"), "OpenGL CTS executable")
     if (
         glcts.get("release") != "vulkan-cts-1.4.6.2"
         or glcts.get("install_prefix") != "/opt/vk-gl-cts/openglcts"
@@ -949,9 +891,10 @@ def load_zink_gl_derivative_receipt(
         "/opt/vk-gl-cts/openglcts/gles3",
         "/opt/vk-gl-cts/openglcts/gles31",
     }
-    if not isinstance(resources, list) or {
-        row.get("path") for row in resources if isinstance(row, dict)
-    } != expected_resources:
+    if (
+        not isinstance(resources, list)
+        or {row.get("path") for row in resources if isinstance(row, dict)} != expected_resources
+    ):
         raise CampaignError("invalid OpenGL CTS resource closure")
     for index, resource in enumerate(resources):
         if not isinstance(resource, dict) or set(resource) != {
@@ -974,9 +917,7 @@ def load_zink_gl_derivative_receipt(
         opengl_cts_plan.validate_manifest(glcts.get("mustpass"))
     except opengl_cts_plan.PlanError as error:
         raise CampaignError(f"invalid OpenGL runner scope: {error}") from error
-    guest_receipt = checked_file_identity(
-        receipt["guest_receipt"], "in-guest build receipt"
-    )
+    guest_receipt = checked_file_identity(receipt["guest_receipt"], "in-guest build receipt")
     if guest_receipt["path"] != "/usr/share/uml-vulkan/rootfs-build-receipt.json":
         raise CampaignError("invalid in-guest build receipt path")
     oracle = receipt["runner_oracle"]
@@ -985,7 +926,8 @@ def load_zink_gl_derivative_receipt(
     if (
         not isinstance(oracle, dict)
         or set(oracle) != {"file", "successful", "always_failure", "qualification_authority"}
-        or oracle["file"] != {
+        or oracle["file"]
+        != {
             "path": "/usr/share/uml-vulkan/status-oracle.json",
             "size": oracle_path.stat().st_size,
             "sha256": sha256_file(oracle_path),
@@ -1014,9 +956,7 @@ def select_rootfs_contract(
     if filesystem_type == "erofs":
         if receipt_path is not None:
             raise CampaignError("a derivative receipt requires an ext4 rootfs")
-        glcts = cts_binary_identity(
-            identity, "/opt/vk-gl-cts/openglcts/glcts"
-        )
+        glcts = cts_binary_identity(identity, "/opt/vk-gl-cts/openglcts/glcts")
         return None, RootfsContract(
             filesystem_type="erofs",
             size=identity["rootfs"]["size"],
@@ -1045,18 +985,22 @@ def verify_staged_kosmickrisp(emulator: Path) -> str:
         raise CampaignError(f"staged KosmicKrisp provider is missing: {staged}")
     staged_sha256 = sha256_file(staged)
     cache = next(
-        (parent / "CMakeCache.txt" for parent in emulator.parents
-         if (parent / "CMakeCache.txt").is_file()),
+        (
+            parent / "CMakeCache.txt"
+            for parent in emulator.parents
+            if (parent / "CMakeCache.txt").is_file()
+        ),
         None,
     )
     if cache is None:
         return staged_sha256
     try:
         configured = next(
-            (line.partition("=")[2]
-             for line in cache.read_text(encoding="utf-8").splitlines()
-             if line.startswith("UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK:")
-             and "=" in line),
+            (
+                line.partition("=")[2]
+                for line in cache.read_text(encoding="utf-8").splitlines()
+                if line.startswith("UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK:") and "=" in line
+            ),
             None,
         )
     except OSError as error:
@@ -1075,9 +1019,7 @@ def verify_staged_kosmickrisp(emulator: Path) -> str:
 
 
 def artifact_socket_path(artifact_directory: Path) -> Path:
-    identity = hashlib.sha256(
-        os.fsencode(artifact_directory.resolve())
-    ).hexdigest()[:20]
+    identity = hashlib.sha256(os.fsencode(artifact_directory.resolve())).hexdigest()[:20]
     path = Path("/private/tmp") / f"uml-cts-artifact-{identity}.sock"
     if len(os.fsencode(path)) >= 104:
         raise CampaignError("CTS artifact socket path is too long")
@@ -1145,9 +1087,7 @@ def parse_mustpass_command(arguments: tuple[str, ...]) -> dict[str, Any]:
     for argument in arguments:
         match = re.fullmatch(r"--([a-z0-9-]+)=([^\s]+)", argument)
         if match is None or match.group(1) not in allowed:
-            raise CampaignError(
-                f"unsupported GLES must-pass argument: {argument!r}"
-            )
+            raise CampaignError(f"unsupported GLES must-pass argument: {argument!r}")
         key, value = match.groups()
         if key in values:
             raise CampaignError(f"duplicate GLES must-pass argument: {key}")
@@ -1187,8 +1127,7 @@ def parse_mustpass_command(arguments: tuple[str, ...]) -> dict[str, Any]:
     if (gl_config is None) != (surface_type is None):
         raise CampaignError("GLES must-pass FBO configuration is incomplete")
     if gl_config is not None and (
-        re.fullmatch(r"[a-z0-9]+", gl_config) is None
-        or surface_type != "fbo"
+        re.fullmatch(r"[a-z0-9]+", gl_config) is None or surface_type != "fbo"
     ):
         raise CampaignError("unsupported GLES must-pass FBO configuration")
     return {
@@ -1238,9 +1177,7 @@ def load_gles_mustpass(
     if len(packages) != 1:
         raise CampaignError("GLES must-pass document has an unexpected package set")
     package = packages[0]
-    if package.tag != "TestPackage" or package.attrib != {
-        "name": "Khronos Mustpass ES"
-    }:
+    if package.tag != "TestPackage" or package.attrib != {"name": "Khronos Mustpass ES"}:
         raise CampaignError("unsupported GLES must-pass package")
 
     leaves = leaf_identities(identity)
@@ -1266,12 +1203,11 @@ def load_gles_mustpass(
             raise CampaignError("unsafe GLES must-pass caselist path")
         leaf = leaves_by_name.get(case_list_file)
         if leaf is None:
-            raise CampaignError(
-                f"unidentified GLES must-pass caselist: {case_list_file}"
-            )
-        if element.attrib["os"] != "any" or re.fullmatch(
-            r"[a-z0-9-]+", element.attrib["name"]
-        ) is None:
+            raise CampaignError(f"unidentified GLES must-pass caselist: {case_list_file}")
+        if (
+            element.attrib["os"] != "any"
+            or re.fullmatch(r"[a-z0-9-]+", element.attrib["name"]) is None
+        ):
             raise CampaignError("unsupported GLES must-pass configuration scope")
         first_text = element.attrib["useForFirstEGLConfig"]
         if first_text not in {"True", "False"}:
@@ -1297,9 +1233,7 @@ def load_gles_mustpass(
         if len(configurations) != 2 or {
             item.use_for_first_egl_config for item in configurations
         } != {True, False}:
-            raise CampaignError(
-                f"GLES must-pass XML does not define the exact {api} split"
-            )
+            raise CampaignError(f"GLES must-pass XML does not define the exact {api} split")
     return result
 
 
@@ -1309,9 +1243,7 @@ def baseline_mustpass_configuration(
     first: bool,
 ) -> MustpassConfiguration:
     matches = [
-        item
-        for item in configurations.get(api, ())
-        if item.use_for_first_egl_config is first
+        item for item in configurations.get(api, ()) if item.use_for_first_egl_config is first
     ]
     if len(matches) != 1:
         raise CampaignError(f"ambiguous {api} must-pass configuration split")
@@ -1338,9 +1270,7 @@ def matrix_runner_arguments(
         # configuration id.
         arguments.append(f"--deqp-gl-config-name={configuration.aosp_config}")
         if configuration.aosp_surface_type is not None:
-            arguments.append(
-                f"--deqp-surface-type={configuration.aosp_surface_type}"
-            )
+            arguments.append(f"--deqp-surface-type={configuration.aosp_surface_type}")
         if waiver_path is not None:
             arguments.append(f"--deqp-waiver-file={waiver_path}")
         return arguments
@@ -1353,9 +1283,7 @@ def matrix_runner_arguments(
             )
         )
     else:
-        arguments.append(
-            f"--deqp-surface-type={matrix.egl_config.selected_surface_type}"
-        )
+        arguments.append(f"--deqp-surface-type={matrix.egl_config.selected_surface_type}")
     arguments.extend(
         (
             f"--deqp-gl-config-id={matrix.egl_config.identifier}",
@@ -1394,8 +1322,13 @@ def load_waivers(path: Path = WAIVERS_PATH) -> tuple[Waiver, ...]:
         if not isinstance(scope, dict) or set(scope) != WAIVER_SCOPE_KEYS:
             raise CampaignError("invalid CTS waiver scope")
         texts = [
-            row["id"], row["granted"], row["granted_by"], row["vendor"],
-            row["url"], row["description"], *scope.values(),
+            row["id"],
+            row["granted"],
+            row["granted_by"],
+            row["vendor"],
+            row["url"],
+            row["description"],
+            *scope.values(),
         ]
         if any(not isinstance(text, str) or not text.strip() for text in texts):
             raise CampaignError("CTS waiver fields must be non-empty strings")
@@ -1412,10 +1345,7 @@ def load_waivers(path: Path = WAIVERS_PATH) -> tuple[Waiver, ...]:
         if (
             not isinstance(cases, list)
             or not cases
-            or any(
-                not isinstance(case, str) or CASE_NAME.fullmatch(case) is None
-                for case in cases
-            )
+            or any(not isinstance(case, str) or CASE_NAME.fullmatch(case) is None for case in cases)
             or cases != sorted(set(cases))
         ):
             raise CampaignError("CTS waiver cases must be sorted unique case names")
@@ -1449,9 +1379,7 @@ def matrix_draw_surface_type(matrix: MatrixRun) -> str:
     return matrix.egl_config.selected_surface_type
 
 
-def applicable_waivers(
-    matrix: MatrixRun, waivers: Sequence[Waiver]
-) -> tuple[Waiver, ...]:
+def applicable_waivers(matrix: MatrixRun, waivers: Sequence[Waiver]) -> tuple[Waiver, ...]:
     """Return the waivers whose scope names exactly this matrix run.
 
     GL matrices carry ``gl46`` as their configuration API while their leaf is
@@ -1478,12 +1406,9 @@ def waiver_xml(waivers: Sequence[Waiver]) -> str:
     lines = ['<?xml version="1.0" encoding="utf-8"?>', "<waiver_list>"]
     for waiver in waivers:
         lines.append(
-            f"\t<waiver vendor={xml_quoteattr(waiver.vendor)} "
-            f"url={xml_quoteattr(waiver.url)}>"
+            f"\t<waiver vendor={xml_quoteattr(waiver.vendor)} url={xml_quoteattr(waiver.url)}>"
         )
-        lines.append(
-            f"\t\t<description>{xml_escape(waiver.description)}</description>"
-        )
+        lines.append(f"\t\t<description>{xml_escape(waiver.description)}</description>")
         lines.append("\t\t<renderer_list>")
         for renderer in waiver.renderers:
             lines.append(f"\t\t\t<r>{xml_escape(renderer)}</r>")
@@ -1506,7 +1431,7 @@ def validate_waiver_session(qpa_text: str, waivers: Sequence[Waiver]) -> None:
     recorded: set[str] = set()
     for line in qpa_text.splitlines():
         if line.startswith("#sessionInfo waiverUrls "):
-            urls = line[len("#sessionInfo waiverUrls "):].strip()
+            urls = line[len("#sessionInfo waiverUrls ") :].strip()
             if len(urls) < 2 or urls[0] != '"' or urls[-1] != '"':
                 raise CampaignError("official CTS runner recorded a malformed waiver line")
             recorded.update(urls[1:-1].split())
@@ -1520,9 +1445,7 @@ def validate_waiver_session(qpa_text: str, waivers: Sequence[Waiver]) -> None:
 
 def load_runner_oracle(
     identity: dict[str, Any] | None = None,
-    configurations: dict[
-        str, tuple[MustpassConfiguration, ...]
-    ] | None = None,
+    configurations: dict[str, tuple[MustpassConfiguration, ...]] | None = None,
     path: Path = RUNNER_ORACLE_PATH,
 ) -> RunnerOracle:
     if identity is None:
@@ -1536,9 +1459,7 @@ def load_runner_oracle(
             object_pairs_hook=reject_duplicate_keys,
         )
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise CampaignError(
-            f"cannot read CTS runner oracle {path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read CTS runner oracle {path}: {error}") from error
     if not isinstance(value, dict) or set(value) != {
         "schema_version",
         "cts_release",
@@ -1552,8 +1473,7 @@ def load_runner_oracle(
     if (
         value["schema_version"] != 1
         or value["cts_release"] != identity["cts"]["release_label"]
-        or value["mustpass_xml_sha256"]
-        != identity["mustpass"]["gles_xml"]["sha256"]
+        or value["mustpass_xml_sha256"] != identity["mustpass"]["gles_xml"]["sha256"]
     ):
         raise CampaignError("CTS runner oracle names another release")
     successful_case_statuses = value["unwaived_successful_case_statuses"]
@@ -1590,19 +1510,13 @@ def load_runner_oracle(
         build["platform"] != "macos-arm64"
         or build["build_type"] != "Release"
         or build["target"] != "cts-runner"
-        or build["fixture_scope"]
-        != "replace-platform-config-enumeration-only"
-        or any(
-            not isinstance(item, str) or SHA256.fullmatch(item) is None
-            for item in digests
-        )
+        or build["fixture_scope"] != "replace-platform-config-enumeration-only"
+        or any(not isinstance(item, str) or SHA256.fullmatch(item) is None for item in digests)
         or digests[0] == digests[1]
         or not isinstance(omitted, list)
         or omitted != sorted(set(omitted))
         or any(
-            not isinstance(item, str)
-            or item.startswith("/")
-            or ".." in Path(item).parts
+            not isinstance(item, str) or item.startswith("/") or ".." in Path(item).parts
             for item in omitted
         )
     ):
@@ -1612,9 +1526,7 @@ def load_runner_oracle(
     if len(fixture_configs) < 3:
         raise CampaignError("CTS runner oracle has too few EGL fixtures")
     summaries = value["summaries"]
-    if not isinstance(summaries, dict) or set(summaries) != set(
-        BASELINE_GLES_APIS
-    ):
+    if not isinstance(summaries, dict) or set(summaries) != set(BASELINE_GLES_APIS):
         raise CampaignError("CTS runner oracle has an invalid API set")
     for api in BASELINE_GLES_APIS:
         summary = summaries[api]
@@ -1642,20 +1554,14 @@ def load_runner_oracle(
             "gl_cts/data/mustpass/gles/khronos_mustpass/main/"
             f"{Path(leaf_identities(identity)[api].path).name}"
         )
-        for index, (config, arguments) in enumerate(
-            zip(fixture_configs, rows, strict=True)
-        ):
+        for index, (config, arguments) in enumerate(zip(fixture_configs, rows, strict=True)):
             if (
                 not isinstance(arguments, list)
                 or not arguments
                 or any(not isinstance(argument, str) for argument in arguments)
             ):
-                raise CampaignError(
-                    f"invalid CTS runner oracle arguments for {api}"
-                )
-            configuration = baseline_mustpass_configuration(
-                configurations, api, index == 0
-            )
+                raise CampaignError(f"invalid CTS runner oracle arguments for {api}")
+            configuration = baseline_mustpass_configuration(configurations, api, index == 0)
             matrix = MatrixRun(
                 configuration=configuration,
                 egl_config=config,
@@ -1664,15 +1570,12 @@ def load_runner_oracle(
                 selection=Selection(configuration.leaf, (), 0, 1),
                 mustpass_xml_path=identity["mustpass"]["gles_xml"]["path"],
                 mustpass_xml_size=identity["mustpass"]["gles_xml"]["size"],
-                mustpass_xml_sha256=identity["mustpass"]["gles_xml"][
-                    "sha256"
-                ],
+                mustpass_xml_sha256=identity["mustpass"]["gles_xml"]["sha256"],
             )
             expected = matrix_runner_arguments(matrix, relative_caselist)
             if arguments != expected:
                 raise CampaignError(
-                    f"CTS runner oracle expansion changed for {api} "
-                    f"config index {index}"
+                    f"CTS runner oracle expansion changed for {api} config index {index}"
                 )
     resolved_path = path.resolve()
     try:
@@ -1701,17 +1604,13 @@ def load_apple_campaigns(
             object_pairs_hook=reject_duplicate_keys,
         )
     except (OSError, json.JSONDecodeError) as error:
-        raise CampaignError(
-            f"cannot read Apple CTS campaigns {path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read Apple CTS campaigns {path}: {error}") from error
     if not isinstance(value, dict) or set(value) != {
         "schema_version",
         "campaigns",
     }:
         raise CampaignError("invalid Apple CTS campaign document")
-    if value["schema_version"] != 2 or not isinstance(
-        value["campaigns"], list
-    ):
+    if value["schema_version"] != 2 or not isinstance(value["campaigns"], list):
         raise CampaignError("unsupported Apple CTS campaign schema")
 
     result: dict[str, AppleCampaign] = {}
@@ -1739,10 +1638,7 @@ def load_apple_campaigns(
             or not isinstance(leaf_identifier, str)
             or not isinstance(cases, list)
             or not 1 <= len(cases) <= 64
-            or any(
-                not isinstance(case, str) or not CASE_NAME.fullmatch(case)
-                for case in cases
-            )
+            or any(not isinstance(case, str) or not CASE_NAME.fullmatch(case) for case in cases)
             or len(set(cases)) != len(cases)
             or type(seed) is not int
             or seed < 0
@@ -1764,9 +1660,7 @@ def load_apple_campaigns(
             shard_timeout=shard_timeout,
         )
         if campaign.identifier in result:
-            raise CampaignError(
-                f"duplicate Apple CTS campaign: {campaign.identifier}"
-            )
+            raise CampaignError(f"duplicate Apple CTS campaign: {campaign.identifier}")
         result[campaign.identifier] = campaign
     if not result:
         raise CampaignError("Apple CTS campaign allow-list is empty")
@@ -1793,9 +1687,7 @@ def load_apple_matrix_shards(
             object_pairs_hook=reject_duplicate_keys,
         )
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise CampaignError(
-            f"cannot read Apple CTS matrix {path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read Apple CTS matrix {path}: {error}") from error
     if not isinstance(value, dict) or set(value) != {
         "schema_version",
         "config_inventory",
@@ -1823,39 +1715,26 @@ def load_apple_matrix_shards(
         or SHA256.fullmatch(digest) is None
         or not isinstance(identifiers, list)
         or not identifiers
-        or any(
-            type(identifier) is not int or identifier < 1
-            for identifier in identifiers
-        )
+        or any(type(identifier) is not int or identifier < 1 for identifier in identifiers)
         or len(set(identifiers)) != len(identifiers)
         or not isinstance(surface_types, list)
         or not surface_types
         or any(
-            surface_type not in {"window", "pixmap", "pbuffer"}
-            for surface_type in surface_types
+            surface_type not in {"window", "pixmap", "pbuffer"} for surface_type in surface_types
         )
         or len(set(surface_types)) != len(surface_types)
         or selected_surface_type not in {"window", "pixmap", "pbuffer"}
     ):
         raise CampaignError("invalid Apple CTS matrix config geometry")
-    configs = tuple(
-        EglConfig(identifier, tuple(surface_types))
-        for identifier in identifiers
-    )
+    configs = tuple(EglConfig(identifier, tuple(surface_types)) for identifier in identifiers)
     if (
-        any(
-            config.selected_surface_type != selected_surface_type
-            for config in configs
-        )
+        any(config.selected_surface_type != selected_surface_type for config in configs)
         or egl_config_digest(configs) != digest
     ):
         raise CampaignError("Apple CTS matrix config digest changed")
 
     api_rows = value["apis"]
-    if (
-        not isinstance(api_rows, dict)
-        or set(api_rows) != set(BASELINE_GLES_APIS)
-    ):
+    if not isinstance(api_rows, dict) or set(api_rows) != set(BASELINE_GLES_APIS):
         raise CampaignError("Apple CTS matrix API set changed")
     mustpass = load_gles_mustpass(identity)
     oracle = load_runner_oracle(identity, mustpass)
@@ -1882,17 +1761,14 @@ def load_apple_matrix_shards(
             or not isinstance(selected_sha256, list)
             or len(selected_sha256) != fraction_count
             or any(
-                not isinstance(digest, str)
-                or SHA256.fullmatch(digest) is None
+                not isinstance(digest, str) or SHA256.fullmatch(digest) is None
                 for digest in selected_sha256
             )
             or type(shard_timeout) is not int
             or shard_timeout < 1
             or shard_timeout > 7200
         ):
-            raise CampaignError(
-                f"invalid Apple CTS matrix bounds for {api}"
-            )
+            raise CampaignError(f"invalid Apple CTS matrix bounds for {api}")
         for config_index, config in enumerate(configs):
             for fraction_index in range(fraction_count):
                 identifier = (
@@ -1900,15 +1776,9 @@ def load_apple_matrix_shards(
                     f"{fraction_index:03d}of{fraction_count:03d}-v1"
                 )
                 if APPLE_CAMPAIGN_ID.fullmatch(identifier) is None:
-                    raise CampaignError(
-                        f"invalid Apple CTS matrix identifier: {identifier}"
-                    )
-                selection = Selection(
-                    leaf, (), fraction_index, fraction_count
-                )
-                configuration = baseline_mustpass_configuration(
-                    mustpass, api, config_index == 0
-                )
+                    raise CampaignError(f"invalid Apple CTS matrix identifier: {identifier}")
+                selection = Selection(leaf, (), fraction_index, fraction_count)
+                configuration = baseline_mustpass_configuration(mustpass, api, config_index == 0)
                 matrix = MatrixRun(
                     configuration=configuration,
                     egl_config=config,
@@ -1928,9 +1798,7 @@ def load_apple_matrix_shards(
                     manifest_sha256=manifest_sha256,
                     selected_sha256=selected_sha256[fraction_index],
                 )
-    expected_shards = len(configs) * sum(
-        row["fraction_count"] for row in api_rows.values()
-    )
+    expected_shards = len(configs) * sum(row["fraction_count"] for row in api_rows.values())
     expected_shards += append_apple_opengl_matrix_shards(
         result, value["opengl"], configs, digest, manifest_sha256, receipt
     )
@@ -1992,12 +1860,19 @@ def append_apple_opengl_matrix_shards(
     if receipt is None:
         return 0
     matrix = opengl_matrix_run(
-        receipt, configs, digest, config_index, configuration_index,
+        receipt,
+        configs,
+        digest,
+        config_index,
+        configuration_index,
         (fraction_index, fraction_count),
     )
     source = receipt["opengl_cts"]["mustpass"]["runner_source"]
     oracle = RunnerOracle(
-        source["path"], source["size"], source["sha256"], (),
+        source["path"],
+        source["size"],
+        source["sha256"],
+        (),
         tuple(receipt["runner_oracle"]["successful"]),
     )
     for backend in backends:
@@ -2007,9 +1882,7 @@ def append_apple_opengl_matrix_shards(
             f"{fraction_index:03d}of{fraction_count:03d}-{backend}-v1"
         )
         if APPLE_CAMPAIGN_ID.fullmatch(identifier) is None:
-            raise CampaignError(
-                f"invalid Apple CTS matrix identifier: {identifier}"
-            )
+            raise CampaignError(f"invalid Apple CTS matrix identifier: {identifier}")
         result[identifier] = AppleMatrixShard(
             identifier=identifier,
             api="gl46",
@@ -2210,9 +2083,7 @@ def scan_qpa(text: str) -> QpaPrefix:
             payload = "".join(body)
             statuses = RESULT_STATUS.findall(payload)
             if len(statuses) != 1:
-                raise CampaignError(
-                    f"QPA case {current_case} has {len(statuses)} result statuses"
-                )
+                raise CampaignError(f"QPA case {current_case} has {len(statuses)} result statuses")
             case_paths = RESULT_CASE.findall(payload)
             if case_paths and (len(case_paths) != 1 or case_paths[0] != current_case):
                 raise CampaignError(f"QPA case-path mismatch for {current_case}")
@@ -2265,18 +2136,14 @@ def qpa_session_split(text: str) -> tuple[str, str]:
         if line == "#beginSession":
             if start is not None:
                 parts.append("".join(lines[start:end]))
-                parts.append(
-                    f"{QPA_BOUNDARY}CTS session continues at index {kept}\n"
-                )
+                parts.append(f"{QPA_BOUNDARY}CTS session continues at index {kept}\n")
             if prologue is None:
                 prologue = index + 1
             start = end = index + 1
             continue
         if start is None:
             continue
-        if line == "#endTestCaseResult" or line.startswith(
-            "#terminateTestCaseResult "
-        ):
+        if line == "#endTestCaseResult" or line.startswith("#terminateTestCaseResult "):
             end = index + 1
             kept += 1
     if prologue is None or start is None:
@@ -2303,11 +2170,7 @@ def merge_qpa_sessions(sessions: Sequence["SessionEvidence"]) -> str:
     # A guest can be aborted before it checkpoints anything, so the release
     # header comes from the earliest session that transported a QPA at all.
     prologue = next(
-        (
-            qpa_session_split(session.qpa_text)[0]
-            for session in sessions
-            if session.qpa_text
-        ),
+        (qpa_session_split(session.qpa_text)[0] for session in sessions if session.qpa_text),
         None,
     )
     if prologue is None:
@@ -2316,8 +2179,7 @@ def merge_qpa_sessions(sessions: Sequence["SessionEvidence"]) -> str:
     for session in sessions:
         if session.index:
             parts.append(
-                f"{QPA_BOUNDARY}session {session.index} "
-                f"resumes at index {session.resume_after}\n"
+                f"{QPA_BOUNDARY}session {session.index} resumes at index {session.resume_after}\n"
             )
         if session.qpa_text:
             parts.append(qpa_session_split(session.qpa_text)[1])
@@ -2389,9 +2251,7 @@ def egl_config_digest(configs: Sequence[EglConfig]) -> str:
 
 
 def egl_attribute_digest(attributes: Sequence[dict[str, Any]]) -> str:
-    payload = json.dumps(
-        list(attributes), sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    payload = json.dumps(list(attributes), sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -2405,13 +2265,23 @@ def parse_egl_config_attributes(qpa: str) -> list[dict[str, Any]]:
     it.
     """
     root = qpa_case_xml(qpa, EGL_ATTRIBUTE_CASE)
-    sets = [element for element in root.findall("EglConfigSet")
-            if element.attrib.get("Name") == "EGL-configs"]
+    sets = [
+        element
+        for element in root.findall("EglConfigSet")
+        if element.attrib.get("Name") == "EGL-configs"
+    ]
     if len(sets) != 1:
         raise CampaignError("EGL attribute QPA has no unique config set")
-    integers = {"id": "ConfigID", "red": "RedSize", "green": "GreenSize",
-                "blue": "BlueSize", "alpha": "AlphaSize", "depth": "DepthSize",
-                "stencil": "StencilSize", "samples": "Samples"}
+    integers = {
+        "id": "ConfigID",
+        "red": "RedSize",
+        "green": "GreenSize",
+        "blue": "BlueSize",
+        "alpha": "AlphaSize",
+        "depth": "DepthSize",
+        "stencil": "StencilSize",
+        "samples": "Samples",
+    }
     attributes: list[dict[str, Any]] = []
     seen: set[int] = set()
     for element in sets[0]:
@@ -2421,36 +2291,25 @@ def parse_egl_config_attributes(qpa: str) -> list[dict[str, Any]]:
         for key, name in integers.items():
             value = element.attrib.get(name)
             if value is None or re.fullmatch(r"(0|[1-9][0-9]{0,6})", value) is None:
-                raise CampaignError(
-                    f"EGL attribute QPA has an invalid {name} attribute"
-                )
+                raise CampaignError(f"EGL attribute QPA has an invalid {name} attribute")
             row[key] = int(value)
         if row["id"] < 1 or row["id"] in seen:
             raise CampaignError("EGL attribute QPA has a duplicate config ID")
         seen.add(row["id"])
-        for key, name in (("renderable", "RenderableType"),
-                          ("conformant", "Conformant")):
+        for key, name in (("renderable", "RenderableType"), ("conformant", "Conformant")):
             value = element.attrib.get(name)
             if value is None or any(
-                re.fullmatch(r"[A-Z0-9_]+", bit) is None
-                for bit in value.split("|")
+                re.fullmatch(r"[A-Z0-9_]+", bit) is None for bit in value.split("|")
             ):
-                raise CampaignError(
-                    f"EGL attribute QPA has an invalid {name} attribute"
-                )
+                raise CampaignError(f"EGL attribute QPA has an invalid {name} attribute")
             row[key] = value.split("|")
         surfaces = element.attrib.get("SurfaceTypes")
         if surfaces is None or any(
-            re.fullmatch(r"[A-Z0-9_]+", bit) is None
-            for bit in surfaces.split("|")
+            re.fullmatch(r"[A-Z0-9_]+", bit) is None for bit in surfaces.split("|")
         ):
-            raise CampaignError(
-                "EGL attribute QPA has an invalid SurfaceTypes attribute"
-            )
+            raise CampaignError("EGL attribute QPA has an invalid SurfaceTypes attribute")
         bits = set(surfaces.split("|"))
-        row["surface_types"] = [
-            name for bit, name in gles_cts_plan.SURFACE_BITS if bit in bits
-        ]
+        row["surface_types"] = [name for bit, name in gles_cts_plan.SURFACE_BITS if bit in bits]
         if set(row) != gles_cts_plan.ATTRIBUTE_KEYS:
             raise CampaignError("EGL attribute QPA row is incomplete")
         attributes.append(row)
@@ -2469,9 +2328,7 @@ def parse_egl_config_qpa(qpa: str, api: str) -> tuple[EglConfig, ...]:
     validate_required_passes(results)
     root = qpa_case_xml(qpa, case)
     sections = [
-        element
-        for element in root.findall("Section")
-        if element.attrib.get("Name") == "Configs"
+        element for element in root.findall("Section") if element.attrib.get("Name") == "Configs"
     ]
     if len(sections) != 1:
         raise CampaignError("CTS config QPA has no unique Configs section")
@@ -2485,15 +2342,10 @@ def parse_egl_config_qpa(qpa: str, api: str) -> tuple[EglConfig, ...]:
             raise CampaignError("CTS config QPA has an invalid config row")
         match = EGL_CONFIG_MESSAGE.fullmatch(element.text)
         if match is None:
-            raise CampaignError(
-                f"CTS config QPA has an unsupported row: {element.text!r}"
-            )
+            raise CampaignError(f"CTS config QPA has an unsupported row: {element.text!r}")
         identifier = int(match.group(1))
         surface_types = tuple(match.group(2).split(", "))
-        if (
-            identifier in seen
-            or len(surface_types) != len(set(surface_types))
-        ):
+        if identifier in seen or len(surface_types) != len(set(surface_types)):
             raise CampaignError("CTS config QPA has a duplicate config entry")
         seen.add(identifier)
         config = EglConfig(identifier, surface_types)
@@ -2512,15 +2364,10 @@ def status_totals(results: dict[str, str]) -> dict[str, int]:
 
 
 def validate_required_passes(results: dict[str, str]) -> None:
-    non_pass = {
-        case: status for case, status in results.items() if status != "Pass"
-    }
+    non_pass = {case: status for case, status in results.items() if status != "Pass"}
     if non_pass:
         first_case = sorted(non_pass)[0]
-        raise CampaignError(
-            "required CTS case did not pass: "
-            f"{first_case}={non_pass[first_case]}"
-        )
+        raise CampaignError(f"required CTS case did not pass: {first_case}={non_pass[first_case]}")
 
 
 def validate_official_runner_results(
@@ -2536,21 +2383,25 @@ def validate_official_runner_results(
     nonconformant = {
         case: status
         for case, status in results.items()
-        if status not in accepted
-        and not (status == WAIVED_STATUS and case in waived_set)
+        if status not in accepted and not (status == WAIVED_STATUS and case in waived_set)
     }
     if nonconformant:
         first_case = sorted(nonconformant)[0]
         raise CampaignError(
-            "official CTS runner rejects case result: "
-            f"{first_case}={nonconformant[first_case]}"
+            f"official CTS runner rejects case result: {first_case}={nonconformant[first_case]}"
         )
 
 
 NATIVE_X11_MARKERS = (
-    "x11_server=xorg", "x11_dri3=1", "x11_present=1", "x11_glamor=1",
-    "x11_connected=1", "x11_drm_fd=1", "x11_blanking=off",
-    "device=/dev/dri/card0", "device=/dev/dri/renderD128",
+    "x11_server=xorg",
+    "x11_dri3=1",
+    "x11_present=1",
+    "x11_glamor=1",
+    "x11_connected=1",
+    "x11_drm_fd=1",
+    "x11_blanking=off",
+    "device=/dev/dri/card0",
+    "device=/dev/dri/renderD128",
 )
 
 
@@ -2575,8 +2426,7 @@ def validate_renderer_probe(
     if forbidden is not None:
         raise CampaignError(f"software or forbidden renderer: {forbidden.group(0)}")
     client_renderers = "\n".join(
-        line for line in lower.splitlines()
-        if line.startswith("opengl renderer string:")
+        line for line in lower.splitlines() if line.startswith("opengl renderer string:")
     )
     if renderer_backend == "virgl":
         if "virgl" not in client_renderers:
@@ -2586,20 +2436,15 @@ def validate_renderer_probe(
         if host_provider == "zink-kosmickrisp" and (
             "zink" not in client_renderers or "kosmickrisp" not in client_renderers
         ):
-            raise CampaignError(
-                "renderer probe did not report Virgl over Zink/KosmicKrisp"
-            )
+            raise CampaignError("renderer probe did not report Virgl over Zink/KosmicKrisp")
     elif renderer_backend == "zink":
         if "zink" not in client_renderers or "virtio-gpu venus" not in client_renderers:
-            raise CampaignError(
-                "renderer probe did not report Zink over Virtio-GPU Venus"
-            )
+            raise CampaignError("renderer probe did not report Zink over Virtio-GPU Venus")
     else:
         raise CampaignError(f"unsupported renderer backend: {renderer_backend}")
     if f"guest_page_size={gpu_guest.GUEST_PAGE_SIZE}" not in text:
         raise CampaignError(
-            f"renderer probe did not prove {gpu_guest.GUEST_PAGE_SIZE}-byte "
-            "guest pages"
+            f"renderer probe did not prove {gpu_guest.GUEST_PAGE_SIZE}-byte guest pages"
         )
 
 
@@ -2629,9 +2474,7 @@ def decode_report_text(value: str, field: str) -> str:
     try:
         decoded = bytes.fromhex(value).decode("utf-8", errors="strict")
     except (ValueError, UnicodeDecodeError) as error:
-        raise CampaignError(
-            f"host capability {field} is not valid UTF-8 hex"
-        ) from error
+        raise CampaignError(f"host capability {field} is not valid UTF-8 hex") from error
     if "\x00" in decoded or "\n" in decoded or "\r" in decoded:
         raise CampaignError(f"host capability {field} contains control data")
     return decoded
@@ -2671,9 +2514,7 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
             ) = match.groups()
             requested = (int(major_text), int(minor_text))
             if requested in contexts:
-                raise CampaignError(
-                    f"duplicate host-context probe: {requested[0]}.{requested[1]}"
-                )
+                raise CampaignError(f"duplicate host-context probe: {requested[0]}.{requested[1]}")
             contexts[requested] = {
                 "requested": list(requested),
                 "created": created_text == "1",
@@ -2695,9 +2536,7 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
             requested = (int(major_text), int(minor_text))
             if requested not in contexts:
                 raise CampaignError("host extension preceded its context probe")
-            context_extensions[requested].append(
-                decode_report_text(extension_hex, "extension")
-            )
+            context_extensions[requested].append(decode_report_text(extension_hex, "extension"))
             continue
         match = CAPSET_BEGIN.fullmatch(marker)
         if match is not None:
@@ -2726,9 +2565,7 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
             index = int(index_text)
             chunks = capsets[identifier]["chunks"]
             if index in chunks:
-                raise CampaignError(
-                    f"duplicate Virgl capset chunk: {identifier}[{index}]"
-                )
+                raise CampaignError(f"duplicate Virgl capset chunk: {identifier}[{index}]")
             if len(payload) % 2 != 0:
                 raise CampaignError("Virgl capset chunk has odd-length hex")
             try:
@@ -2749,9 +2586,7 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
         raise CampaignError(f"malformed GPU capability marker: {marker[:120]}")
 
     if set(contexts) != {(4, 6)}:
-        raise CampaignError(
-            "host capability report omitted the desktop GL 4.6 core request"
-        )
+        raise CampaignError("host capability report omitted the desktop GL 4.6 core request")
     serialized_contexts: list[dict[str, Any]] = []
     for requested in sorted(contexts):
         context = contexts[requested]
@@ -2773,14 +2608,8 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
                 "shading_language_version",
             ):
                 if not context[field]:
-                    raise CampaignError(
-                        f"successful host context omitted its {field}"
-                    )
-        elif (
-            context["egl_error"] == 0x3000
-            or context["actual"] != [0, 0]
-            or extensions
-        ):
+                    raise CampaignError(f"successful host context omitted its {field}")
+        elif context["egl_error"] == 0x3000 or context["actual"] != [0, 0] or extensions:
             raise CampaignError("failed host context has contradictory evidence")
         serialized_contexts.append(context)
 
@@ -2791,13 +2620,9 @@ def parse_gpu_capability_report(transcript: str) -> dict[str, Any]:
     for identifier in sorted(capsets):
         capset = capsets[identifier]
         expected_chunks = capset["expected_chunks"]
-        if not capset["ended"] or set(capset["chunks"]) != set(
-            range(expected_chunks)
-        ):
+        if not capset["ended"] or set(capset["chunks"]) != set(range(expected_chunks)):
             raise CampaignError(f"Virgl capset {identifier} is incomplete")
-        payload = b"".join(
-            capset["chunks"][index] for index in range(expected_chunks)
-        )
+        payload = b"".join(capset["chunks"][index] for index in range(expected_chunks))
         if len(payload) != capset["size"]:
             raise CampaignError(f"Virgl capset {identifier} size changed")
         row: dict[str, Any] = {
@@ -2830,9 +2655,7 @@ def parse_native_display_final(transcript: str) -> dict[str, int]:
     matches = NATIVE_DISPLAY_FINAL.findall(transcript)
     if len(matches) != 1:
         raise CampaignError("native display did not emit one final frame report")
-    guest, presented, dropped, cpu_fallback = (
-        int(value) for value in matches[0]
-    )
+    guest, presented, dropped, cpu_fallback = (int(value) for value in matches[0])
     if guest < 1 or presented < 1:
         raise CampaignError("native display final frame totals are empty")
     if cpu_fallback != 0:
@@ -2847,9 +2670,7 @@ def parse_native_display_final(transcript: str) -> dict[str, int]:
 
 def validate_drm_shutdown(transcript: str) -> None:
     if DIRTY_DRM_SHUTDOWN in transcript:
-        raise CampaignError(
-            "Virtio-GPU memory manager was not clean during guest shutdown"
-        )
+        raise CampaignError("Virtio-GPU memory manager was not clean during guest shutdown")
 
 
 def validate_guest_shutdown(transcript: str) -> None:
@@ -2893,9 +2714,7 @@ def assemble_qpa_segments(decoded: dict[str, bytes]) -> dict[str, bytes]:
     if not segments:
         return decoded
     if QPA_ARTIFACT in decoded:
-        raise CampaignError(
-            "QPA checkpoint segments cannot accompany a whole-file QPA"
-        )
+        raise CampaignError("QPA checkpoint segments cannot accompany a whole-file QPA")
     if len(segments) > MAX_QPA_SEGMENTS:
         raise CampaignError("QPA checkpoint segment count exceeds its bound")
     indices = [int(QPA_SEGMENT.fullmatch(name).group(1)) for name in segments]
@@ -2904,9 +2723,7 @@ def assemble_qpa_segments(decoded: dict[str, bytes]) -> dict[str, bytes]:
     payload = b"".join(decoded[name] for name in segments)
     if len(payload) > MAX_UNCOMPRESSED_ARTIFACT:
         raise CampaignError("assembled QPA exceeds the output bound")
-    assembled = {
-        name: value for name, value in decoded.items() if name not in set(segments)
-    }
+    assembled = {name: value for name, value in decoded.items() if name not in set(segments)}
     assembled[QPA_ARTIFACT] = payload
     return assembled
 
@@ -2945,9 +2762,7 @@ def decode_artifacts(
             size = int(size_text)
             if size < 1 or size > MAX_COMPRESSED_ARTIFACT:
                 if not partial:
-                    raise CampaignError(
-                        f"artifact {name} has invalid compressed size"
-                    )
+                    raise CampaignError(f"artifact {name} has invalid compressed size")
                 dropped.append(name)
                 continue
             encoded[name] = EncodedArtifact(size, digest)
@@ -2987,9 +2802,7 @@ def decode_artifacts(
         # An interrupted guest can leave its last frame group unfinished. The
         # partial lane keeps every acknowledged, complete artifact and drops
         # only that trailer; ordinary runs still fail closed.
-        if partial and (
-            count is None or count < 1 or set(artifact.chunks) != set(range(count))
-        ):
+        if partial and (count is None or count < 1 or set(artifact.chunks) != set(range(count))):
             if rejected is not None:
                 rejected.append(name)
             continue
@@ -3002,8 +2815,7 @@ def decode_artifacts(
             raise CampaignError(f"artifact {name} exceeds the encoded-data bound")
         try:
             compressed = b"".join(
-                base64.b64decode(artifact.chunks[index], validate=True)
-                for index in range(count)
+                base64.b64decode(artifact.chunks[index], validate=True) for index in range(count)
             )
         except (ValueError, binascii.Error) as error:
             raise CampaignError(f"artifact {name} has invalid base64") from error
@@ -3071,15 +2883,15 @@ def artifact_transport_program(
     """
 
     console_open = (
-        '    [ "$artifact_transport" = virtio-serial ] || return 0\n'
-        if console_transport else ""
+        '    [ "$artifact_transport" = virtio-serial ] || return 0\n' if console_transport else ""
     )
     console_frame = (
         '    if [ "$artifact_transport" = console ]; then\n'
         "        printf '%s\\n' \"$frame\"\n"
         "        return 0\n"
         "    fi\n"
-        if console_transport else ""
+        if console_transport
+        else ""
     )
     return f"""prepare_channel()
 {{
@@ -3225,7 +3037,7 @@ def qpa_checkpoint_program() -> str:
 
 def native_x11_setup(*, wayland: bool = False) -> str:
     """Start authenticated, DRM-backed Xorg, optionally with nested Wayland."""
-    setup = r'''xorg_pid=
+    setup = r"""xorg_pid=
 xorg_stamp=
 xorg_launcher_pid=
 xorg_launcher_stamp=
@@ -3480,7 +3292,7 @@ if grep -Eiq 'llvmpipe|softpipe|swrast|software rasterizer' "$native_display/glx
     native_display_failure
 fi
 printf 'x11_display_renderer=virgl\n' >> "$renderer"
-'''
+"""
     if wayland:
         # The compositor's own idle locker has the same effect on Wayland that
         # screen blanking has on X11: the lock screen occludes every client, a
@@ -3489,7 +3301,7 @@ printf 'x11_display_renderer=virgl\n' >> "$renderer"
         # guest never produces the input that would postpone the lock, so
         # refuse lock screen support outright and settle the autolock
         # configuration the compositor would otherwise inherit.
-        setup += r'''install -d -m 0755 -o uml -g uml /home/uml/.config
+        setup += r"""install -d -m 0755 -o uml -g uml /home/uml/.config
 cat > /home/uml/.config/kscreenlockerrc <<'KSCREENLOCKER_CONFIG'
 [Daemon]
 Autolock=false
@@ -3530,11 +3342,11 @@ kwin_stamp=${kwin_stamp#*:}
 dbus_address=$(cat "$runtime/dbus-address")
 printf 'wayland_server=kwin-x11\nwayland_lockscreen=off\nwayland_pid=%s\n' \
     "$kwin_pid" >> "$renderer"
-'''
-    setup += r'''if pgrep -x Xwayland >/dev/null || pgrep -x Xvfb >/dev/null; then
+"""
+    setup += r"""if pgrep -x Xwayland >/dev/null || pgrep -x Xvfb >/dev/null; then
     native_display_failure
 fi
-'''
+"""
     return setup
 
 
@@ -3557,20 +3369,40 @@ def native_wsi_harness_command(
         raise CampaignError("unsupported native WSI display or root filesystem")
     guest_files.add(CTS_TARGET_PATH, cts_target(service))
     command = [
-        sys.executable, str(Path(__file__).with_name("run_gpu_guest.py")),
-        "--emulator", str(options.emulator), "--rootfs", str(options.rootfs),
-        "--rootfs-type", rootfs_type, "--root-device", "/dev/ubda",
-        "--memory", options.memory, "--unit", CTS_TARGET_UNIT,
-        "--timeout", "0", "--no-auto-poweroff",
-        "--artifact-root", str(artifact_directory / "guest"),
+        sys.executable,
+        str(Path(__file__).with_name("run_gpu_guest.py")),
+        "--emulator",
+        str(options.emulator),
+        "--rootfs",
+        str(options.rootfs),
+        "--rootfs-type",
+        rootfs_type,
+        "--root-device",
+        "/dev/ubda",
+        "--memory",
+        options.memory,
+        "--unit",
+        CTS_TARGET_UNIT,
+        "--timeout",
+        "0",
+        "--no-auto-poweroff",
+        "--artifact-root",
+        str(artifact_directory / "guest"),
         f"--virtio-serial-socket={artifact_socket_path(artifact_directory)}",
         *guest_files.arguments,
     ]
-    command.extend((
-        "--", f"ncpus={options.cpus}", f"--execution-engine={options.engine}",
-        "ip=off", "--gpu", f"--gpu-display={display}",
-        f"--gpu-width={width}", f"--gpu-height={height}",
-    ))
+    command.extend(
+        (
+            "--",
+            f"ncpus={options.cpus}",
+            f"--execution-engine={options.engine}",
+            "ip=off",
+            "--gpu",
+            f"--gpu-display={display}",
+            f"--gpu-width={width}",
+            f"--gpu-height={height}",
+        )
+    )
     if display == "vnc":
         command.extend(("--gpu-vnc-bind=127.0.0.1", "--gpu-vnc-port=0"))
     return command
@@ -3610,14 +3442,10 @@ def build_guest_launcher(
     ):
         raise CampaignError("a waiver list needs an official matrix run and its digest")
     if config_inventory_api is not None and config_inventory_api not in CONFIG_CASES:
-        raise CampaignError(
-            f"unsupported EGL config inventory API: {config_inventory_api}"
-        )
+        raise CampaignError(f"unsupported EGL config inventory API: {config_inventory_api}")
     if config_inventory_api is not None and selection is not None:
         raise CampaignError("config inventory cannot carry a must-pass selection")
-    if matrix is not None and (
-        selection is None or selection != matrix.selection
-    ):
+    if matrix is not None and (selection is None or selection != matrix.selection):
         raise CampaignError("matrix run does not match its selected shard")
     if matrix is not None and config_inventory_api is not None:
         raise CampaignError("matrix and config inventory modes are exclusive")
@@ -3632,9 +3460,7 @@ def build_guest_launcher(
     if progress_busy_timeout < 0 or (
         progress_busy_timeout and progress_busy_timeout < progress_timeout
     ):
-        raise CampaignError(
-            "the busy stall bound must be zero or at least the stall timeout"
-        )
+        raise CampaignError("the busy stall bound must be zero or at least the stall timeout")
     if progress_interval < 1:
         raise CampaignError("shard progress interval must be positive")
     checkpoint = 1 if (selection is not None and checkpoint_bytes > 0) else 0
@@ -3689,8 +3515,11 @@ actual_receipt_sha=$(sha256sum \
         inventory_cases = CONFIG_INVENTORY_SCOPES[config_inventory_api]
         command = [
             glcts,
-            (f"--deqp-case={inventory_cases[0]}" if len(inventory_cases) == 1
-             else f"--deqp-caselist-file={config_caselist}"),
+            (
+                f"--deqp-case={inventory_cases[0]}"
+                if len(inventory_cases) == 1
+                else f"--deqp-caselist-file={config_caselist}"
+            ),
             "--deqp-gl-context-type=egl",
             f"--deqp-archive-dir={archive}",
             "--deqp-log-flush=enable",
@@ -3821,10 +3650,7 @@ chown uml:uml "$inventory_report" "$renderer"
         # A scope wider than one case needs a caselist: --deqp-case selects a
         # single filter, and both cases must share one session so one QPA
         # carries the conformant list and the attribute table together.
-        payload = "".join(
-            f"{case}\n"
-            for case in CONFIG_INVENTORY_SCOPES[config_inventory_api]
-        )
+        payload = "".join(f"{case}\n" for case in CONFIG_INVENTORY_SCOPES[config_inventory_api])
         prepare_command = f"""
 printf '%s' {shlex.quote(payload)} > {shlex.quote(config_caselist)}
 chown uml:uml {shlex.quote(config_caselist)}
@@ -3840,21 +3666,23 @@ chown uml:uml {shlex.quote(config_caselist)}
         # proves every case belongs to this shard, that none repeats, and that
         # the request is in the shard's order.
         request = "".join(f"{case}\n" for case in selection.exact_cases)
-        selection_command = "\n".join([
-            shard_selection_command('"$selected.shard"', selection),
-            f'printf \'%s\' {shlex.quote(request)} > "$selected.request"',
-            'grep -Fx -f "$selected.request" "$selected.shard" > "$selected" || true',
-            'if ! cmp -s "$selected" "$selected.request"; then',
-            "    echo 'UML_CTS_ERROR: exact cases are not an ordered subset "
-            "of the selected matrix shard'",
-            "    exit 1",
-            "fi",
-            'rm -f -- "$selected.shard" "$selected.request"',
-        ])
+        selection_command = "\n".join(
+            [
+                shard_selection_command('"$selected.shard"', selection),
+                f"printf '%s' {shlex.quote(request)} > \"$selected.request\"",
+                'grep -Fx -f "$selected.request" "$selected.shard" > "$selected" || true',
+                'if ! cmp -s "$selected" "$selected.request"; then',
+                "    echo 'UML_CTS_ERROR: exact cases are not an ordered subset "
+                "of the selected matrix shard'",
+                "    exit 1",
+                "fi",
+                'rm -f -- "$selected.shard" "$selected.request"',
+            ]
+        )
     else:
         selection_lines = [': > "$selected"']
         selection_lines.extend(
-            f"if ! grep -Fx -- {shlex.quote(case)} \"$leaf\" >> "
+            f'if ! grep -Fx -- {shlex.quote(case)} "$leaf" >> '
             '"$selected"; then '
             "echo 'UML_CTS_ERROR: exact case is absent from selected "
             "must-pass leaf'; exit 1; fi"
@@ -4233,9 +4061,7 @@ def plan_harness_command(
     their digests are in the command, so it records exactly what ran."""
     applied_waivers = getattr(options, "applied_waivers", ())
     waiver_text = waiver_xml(applied_waivers) if applied_waivers else None
-    guest_files = gpu_guest.StagedGuestFiles(
-        artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY
-    )
+    guest_files = gpu_guest.StagedGuestFiles(artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY)
     if waiver_text is not None:
         guest_files.add(GUEST_WAIVER_PATH, waiver_text)
     guest_files.add(
@@ -4263,14 +4089,16 @@ def plan_harness_command(
     )
     guest_files.add(GUEST_SERVICE_PATH, CTS_SERVICE)
     command = native_wsi_harness_command(
-        options, artifact_directory, GUEST_SERVICE_NAME,
+        options,
+        artifact_directory,
+        GUEST_SERVICE_NAME,
         guest_files=guest_files,
-        width=options.width, height=options.height,
-        display=options.display, rootfs_type=options.rootfs_type,
+        width=options.width,
+        height=options.height,
+        display=options.display,
+        rootfs_type=options.rootfs_type,
     )
-    launch_environment = [
-        f"{name}=1" for name in gl_scope_launch_environment(options)
-    ]
+    launch_environment = [f"{name}=1" for name in gl_scope_launch_environment(options)]
     if options.display == "native":
         launch_environment.append("UML_GPU_FRAME_STATS=1")
     return ["env", *launch_environment, *command], guest_files
@@ -4284,9 +4112,9 @@ def build_harness_command(
     resume_after: int = 0,
 ) -> list[str]:
     """The recorded guest harness command; building it writes nothing."""
-    return plan_harness_command(
-        options, selection, artifact_directory, resume_after=resume_after
-    )[0]
+    return plan_harness_command(options, selection, artifact_directory, resume_after=resume_after)[
+        0
+    ]
 
 
 def prepare_harness_command(
@@ -4331,9 +4159,7 @@ def console_progressed(log_path: Path, start: int, end: int) -> tuple[int, bool]
     consumed = start + boundary + 1
     for line in chunk[:boundary].decode("utf-8", errors="replace").splitlines():
         body = KERNEL_CONSOLE_TIMESTAMP.sub("", line, count=1).strip()
-        if body and not any(
-            pattern.match(body) for pattern in KERNEL_STALL_DIAGNOSTICS
-        ):
+        if body and not any(pattern.match(body) for pattern in KERNEL_STALL_DIAGNOSTICS):
             return consumed, True
     return consumed, False
 
@@ -4364,9 +4190,7 @@ def wait_for_guest(
             str(error),
             reason=reason,
             transcript=(
-                log_path.read_text(encoding="utf-8", errors="replace")
-                if log_path.exists()
-                else ""
+                log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
             ),
             artifact_transcript="".join(transport.lines),
             delivered=delivered is not None,
@@ -4385,11 +4209,7 @@ def wait_for_guest(
                 ):
                     delivered = now
                 scanned_frames = len(transport.lines)
-            if (
-                delivered is not None
-                and shutdown_grace > 0
-                and now - delivered >= shutdown_grace
-            ):
+            if delivered is not None and shutdown_grace > 0 and now - delivered >= shutdown_grace:
                 raise interrupted(
                     TimeoutError(
                         "VK-GL-CTS guest delivered its complete evidence but "
@@ -4411,10 +4231,7 @@ def wait_for_guest(
                     )
                 else:
                     console_progress = False
-                if (
-                    console_progress
-                    or artifact_frames != last_artifact_frames
-                ):
+                if console_progress or artifact_frames != last_artifact_frames:
                     last_artifact_frames = artifact_frames
                     last_progress = now
                 elif (
@@ -4584,7 +4401,12 @@ def run_guest_session(
     if failure:
         raise CampaignError(f"emulator failure: {failure}: {detail}")
     return RawSession(
-        transcript, artifact_transcript, return_code, outcome, detail, artifacts,
+        transcript,
+        artifact_transcript,
+        return_code,
+        outcome,
+        detail,
+        artifacts,
         shutdown_stall,
     )
 
@@ -4645,9 +4467,7 @@ def run_shard_sessions(
     resume_after = 0
     while True:
         index = len(sessions)
-        guest, console_path, transport_path, artifact_path = session_paths(
-            directory, index
-        )
+        guest, console_path, transport_path, artifact_path = session_paths(directory, index)
         guest.mkdir(parents=True, exist_ok=True)
         environment = session_environment(index, guest)
         raw = run_guest_session(
@@ -4660,9 +4480,7 @@ def run_shard_sessions(
             environment=environment,
         )
         if raw.outcome != "completed" and DIRTY_DRM_SHUTDOWN in raw.transcript:
-            raise CampaignError(
-                "Virtio-GPU memory manager was not clean during guest shutdown"
-            )
+            raise CampaignError("Virtio-GPU memory manager was not clean during guest shutdown")
         qpa_text = decode_qpa(raw.artifacts.get(QPA_ARTIFACT, b""))
         if raw.outcome == "completed" and not qpa_text:
             # Never invent a terminated case for a guest that stopped cleanly:
@@ -4678,16 +4496,13 @@ def run_shard_sessions(
         window = expected[resume_after : resume_after + len(completed)]
         if completed != window:
             raise CampaignError(
-                "guest results left the expected traversal order at "
-                f"session {index}"
+                f"guest results left the expected traversal order at session {index}"
             )
         # A shutdown stall arrives with the guest's complete acknowledged
         # evidence, so its session ends the shard exactly like a clean stop.
         # The stall itself stays recorded beside that session.
         shutdown_stall = raw.shutdown_stall and prefix.ended_session
-        finished = prefix.ended_session and (
-            raw.outcome == "completed" or shutdown_stall
-        )
+        finished = prefix.ended_session and (raw.outcome == "completed" or shutdown_stall)
         outcome = "completed" if finished else raw.outcome
         if raw.outcome == "completed" and not prefix.ended_session:
             # The guest stopped cleanly but its CTS process did not finish the
@@ -4696,9 +4511,7 @@ def run_shard_sessions(
         position = resume_after + len(completed)
         pending = expected[position] if position < len(expected) else None
         if not finished and prefix.in_flight_case not in (None, pending):
-            raise CampaignError(
-                "guest QPA trailer names a case outside the traversal order"
-            )
+            raise CampaignError("guest QPA trailer names a case outside the traversal order")
         console_case = None if finished else last_console_case(raw.transcript)
         write_artifacts(raw.artifacts, artifact_path)
         sessions.append(
@@ -4717,9 +4530,7 @@ def run_shard_sessions(
                 ownership_journal=(
                     None
                     if environment is None
-                    else relative_session_path(
-                        directory, guest / guest_process.JOURNAL_NAME
-                    )
+                    else relative_session_path(directory, guest / guest_process.JOURNAL_NAME)
                 ),
             )
         )
@@ -4753,8 +4564,7 @@ def run_shard_sessions(
         # shard still leaves a truthful catalogue of its guest sessions.
         if len(sessions) > max_resumptions:
             raise CampaignError(
-                f"shard session aborted {len(sessions)} times at "
-                f"{console_case or pending}"
+                f"shard session aborted {len(sessions)} times at {console_case or pending}"
             )
     return tuple(sessions), expected, merged
 
@@ -4802,22 +4612,14 @@ def merged_shard_artifacts(
         (
             candidate
             for session in reversed(sessions)
-            if (
-                candidate := directory
-                / session.artifacts_directory
-                / SUMMARY_ARTIFACT
-            ).is_file()
+            if (candidate := directory / session.artifacts_directory / SUMMARY_ARTIFACT).is_file()
         ),
         None,
     )
     if final is None:
         raise CampaignError("no shard session transported a summary")
-    artifacts[QPA_ARTIFACT] = merge_qpa_sessions(sessions).encode(
-        "utf-8", errors="surrogateescape"
-    )
-    artifacts[SUMMARY_ARTIFACT] = merged_summary(
-        sessions, final.read_bytes(), expected_count
-    )
+    artifacts[QPA_ARTIFACT] = merge_qpa_sessions(sessions).encode("utf-8", errors="surrogateescape")
+    artifacts[SUMMARY_ARTIFACT] = merged_summary(sessions, final.read_bytes(), expected_count)
     return artifacts
 
 
@@ -4856,9 +4658,7 @@ def merged_summary(
     return "".join(f"{row}\n" for row in rows).encode("utf-8")
 
 
-def session_records(
-    sessions: Sequence[SessionEvidence], directory: Path
-) -> list[dict[str, Any]]:
+def session_records(sessions: Sequence[SessionEvidence], directory: Path) -> list[dict[str, Any]]:
     return [session.record(directory) for session in sessions]
 
 
@@ -4922,25 +4722,20 @@ def validate_session_provenance(
         if record["outcome"] != "completed" and DIRTY_DRM_SHUTDOWN in (
             console.read_text(encoding="utf-8", errors="replace")
         ):
-            raise CampaignError(
-                "Virtio-GPU memory manager was not clean during guest shutdown"
-            )
-        stored = {
-            path.name: path.read_bytes()
-            for path in sorted(session_artifacts.iterdir())
-        }
+            raise CampaignError("Virtio-GPU memory manager was not clean during guest shutdown")
+        stored = {path.name: path.read_bytes() for path in sorted(session_artifacts.iterdir())}
         if {
-            name: hashlib.sha256(payload).hexdigest()
-            for name, payload in stored.items()
+            name: hashlib.sha256(payload).hexdigest() for name, payload in stored.items()
         } != record.get("artifact_sha256"):
             raise CampaignError("shard session artifact digests changed")
-        if decode_artifacts(
-            transport.read_text(encoding="ascii"),
-            partial=record["outcome"] != "completed",
-        ) != stored:
-            raise CampaignError(
-                "shard session transport differs from its decoded artifacts"
+        if (
+            decode_artifacts(
+                transport.read_text(encoding="ascii"),
+                partial=record["outcome"] != "completed",
             )
+            != stored
+        ):
+            raise CampaignError("shard session transport differs from its decoded artifacts")
         rebuilt.append(
             SessionEvidence(
                 index=index,
@@ -4959,9 +4754,7 @@ def validate_session_provenance(
     # An aborted session is never a result, so a shard can only end on a guest
     # that finished its caselist: anything else was retried or gave up.
     if rebuilt[-1].outcome != "completed":
-        raise CampaignError(
-            "a shard must end on a session that completed its caselist"
-        )
+        raise CampaignError("a shard must end on a session that completed its caselist")
     if provenance != shard_provenance(rebuilt):
         raise CampaignError("shard artifact provenance contradicts its sessions")
     if provenance == "single-session-guest":
@@ -5013,18 +4806,13 @@ def egl_configs_from_json(value: Any) -> tuple[EglConfig, ...]:
             or identifier in seen
             or not isinstance(surfaces, list)
             or not surfaces
-            or any(
-                surface not in {"window", "pbuffer", "pixmap"}
-                for surface in surfaces
-            )
+            or any(surface not in {"window", "pbuffer", "pixmap"} for surface in surfaces)
             or len(surfaces) != len(set(surfaces))
         ):
             raise CampaignError("config-inventory evidence has an invalid row")
         config = EglConfig(identifier, tuple(surfaces))
         if row["selected_surface_type"] != config.selected_surface_type:
-            raise CampaignError(
-                "config-inventory evidence changed its selected surface type"
-            )
+            raise CampaignError("config-inventory evidence changed its selected surface type")
         seen.add(identifier)
         configs.append(config)
     return tuple(configs)
@@ -5046,9 +4834,7 @@ def load_config_inventory_evidence(
             object_pairs_hook=reject_duplicate_keys,
         )
     except (OSError, json.JSONDecodeError) as error:
-        raise CampaignError(
-            f"cannot read config-inventory evidence {path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read config-inventory evidence {path}: {error}") from error
     if not isinstance(metadata, dict) or metadata.get("schema_version") != 1:
         raise CampaignError("unsupported config-inventory evidence")
     expected = {
@@ -5070,17 +4856,14 @@ def load_config_inventory_evidence(
         expected["config_cases"] = list(CONFIG_INVENTORY_SCOPES[api])
     if api in XML_MATRIX_APIS:
         if runtime_identity is None or set(runtime_identity) != {
-            "emulator_sha256", "kosmickrisp_sha256",
+            "emulator_sha256",
+            "kosmickrisp_sha256",
         }:
             raise CampaignError("GL config inventory requires the exact runtime identity")
-        expected.update(
-            {"renderer": renderer, "surface": list(surface), **runtime_identity}
-        )
+        expected.update({"renderer": renderer, "surface": list(surface), **runtime_identity})
     for key, value in expected.items():
         if metadata.get(key) != value:
-            raise CampaignError(
-                f"config-inventory evidence does not match {key}"
-            )
+            raise CampaignError(f"config-inventory evidence does not match {key}")
     configs = egl_configs_from_json(metadata.get("egl_configs"))
     digest = metadata.get("egl_config_sha256")
     if (
@@ -5096,9 +4879,7 @@ def load_config_inventory_evidence(
     try:
         qpa_payload = qpa_path.read_bytes()
     except OSError as error:
-        raise CampaignError(
-            f"cannot read config-inventory QPA {qpa_path}: {error}"
-        ) from error
+        raise CampaignError(f"cannot read config-inventory QPA {qpa_path}: {error}") from error
     if hashlib.sha256(qpa_payload).hexdigest() != qpa_digest:
         raise CampaignError("config-inventory QPA identity changed")
     qpa_text = decode_qpa(qpa_payload)
@@ -5109,9 +4890,7 @@ def load_config_inventory_evidence(
     if EGL_ATTRIBUTE_CASE in CONFIG_INVENTORY_SCOPES[api]:
         attributes = parse_egl_config_attributes(qpa_text)
         if metadata.get("egl_config_attributes") != attributes:
-            raise CampaignError(
-                "config-inventory EGL attributes and QPA disagree"
-            )
+            raise CampaignError("config-inventory EGL attributes and QPA disagree")
         attribute_digest = metadata.get("egl_config_attributes_sha256")
         if (
             not isinstance(attribute_digest, str)
@@ -5131,8 +4910,10 @@ def load_config_inventory_evidence(
         artifacts = decode_artifacts(serial.read_text(encoding="ascii"))
         if set(artifacts) != CONFIG_INVENTORY_ARTIFACTS:
             raise CampaignError("config-inventory artifact set changed")
-        if any((directory / "artifacts" / name).read_bytes() != payload
-               for name, payload in artifacts.items()):
+        if any(
+            (directory / "artifacts" / name).read_bytes() != payload
+            for name, payload in artifacts.items()
+        ):
             raise CampaignError("config-inventory transport and artifacts disagree")
         if artifacts["summary.txt"].decode("utf-8").strip() != "cts_rc=0":
             raise CampaignError("config-inventory CTS process failed")
@@ -5145,43 +4926,63 @@ def load_config_inventory_evidence(
 
 
 def opengl_matrix_run(
-    receipt: dict[str, Any], configs: tuple[EglConfig, ...], digest: str,
-    config_index: int, configuration_index: int, fraction: tuple[int, int],
+    receipt: dict[str, Any],
+    configs: tuple[EglConfig, ...],
+    digest: str,
+    config_index: int,
+    configuration_index: int,
+    fraction: tuple[int, int],
     exact_cases: tuple[str, ...] = (),
 ) -> MatrixRun:
     if receipt.get("schema_version") != 4:
         raise CampaignError("GL matrix requires the XML-scoped schema-4 receipt")
     manifest = receipt["opengl_cts"]["mustpass"]
     try:
-        runs = opengl_cts_plan.expand_runs(manifest, [
-            {"id": config.identifier, "surface_types": list(config.surface_types)}
-            for config in configs
-        ])
+        runs = opengl_cts_plan.expand_runs(
+            manifest,
+            [
+                {"id": config.identifier, "surface_types": list(config.surface_types)}
+                for config in configs
+            ],
+        )
     except opengl_cts_plan.PlanError as error:
         raise CampaignError(str(error)) from error
-    matching = [run for run in runs if run["egl_config_index"] == config_index
-                and run["configuration_index"] == configuration_index]
+    matching = [
+        run
+        for run in runs
+        if run["egl_config_index"] == config_index
+        and run["configuration_index"] == configuration_index
+    ]
     if len(matching) != 1:
         raise CampaignError("GL XML configuration does not apply to this EGL config")
     row = manifest["configurations"][configuration_index]
     identity = next(leaf for leaf in manifest["leaves"] if leaf["id"] == row["leaf_id"])
-    leaf = LeafIdentity(identity["id"], identity["path"],
-                        identity["case_count"], identity["sha256"])
-    document = next(item for item in manifest["documents"]
-                    if item["collection"] == row["collection"])
+    leaf = LeafIdentity(
+        identity["id"], identity["path"], identity["case_count"], identity["sha256"]
+    )
+    document = next(
+        item for item in manifest["documents"] if item["collection"] == row["collection"]
+    )
     return MatrixRun(
         configuration=MustpassConfiguration(
-            api="gl46", leaf=leaf, name=row["name"],
+            api="gl46",
+            leaf=leaf,
+            name=row["name"],
             use_for_first_egl_config=row["use_for_first_egl_config"],
-            screen_rotation="unspecified", surface_width=row["surface_width"],
-            surface_height=row["surface_height"], base_seed=row["base_seed"],
-            watchdog="disable", fbo_config=row["fbo_config"],
+            screen_rotation="unspecified",
+            surface_width=row["surface_width"],
+            surface_height=row["surface_height"],
+            base_seed=row["base_seed"],
+            watchdog="disable",
+            fbo_config=row["fbo_config"],
             xml_arguments=tuple(row["xml_arguments"]),
         ),
-        egl_config=configs[config_index], egl_config_index=config_index,
+        egl_config=configs[config_index],
+        egl_config_index=config_index,
         config_inventory_sha256=digest,
         selection=Selection(leaf, exact_cases, *fraction),
-        mustpass_xml_path=document["path"], mustpass_xml_size=document["size"],
+        mustpass_xml_path=document["path"],
+        mustpass_xml_size=document["size"],
         mustpass_xml_sha256=document["sha256"],
         opengl_configuration_index=configuration_index,
     )
@@ -5208,8 +5009,13 @@ def load_gles32_matrix(
         raise CampaignError(f"cannot read ES 3.2 matrix {path}: {error}") from error
     if (
         not isinstance(value, dict)
-        or set(value) != {
-            "schema_version", "api", "captured_from_rootfs", "documents", "leaves",
+        or set(value)
+        != {
+            "schema_version",
+            "api",
+            "captured_from_rootfs",
+            "documents",
+            "leaves",
         }
         or value["schema_version"] != 1
         or value["api"] != gles_cts_plan.API
@@ -5259,12 +5065,9 @@ def load_gles32_matrix(
             raise CampaignError("invalid ES 3.2 matrix leaf identity")
         shared = by_path.get(leaf["path"])
         if shared is not None and (
-            shared.case_count != leaf["case_count"]
-            or shared.sha256 != leaf["sha256"]
+            shared.case_count != leaf["case_count"] or shared.sha256 != leaf["sha256"]
         ):
-            raise CampaignError(
-                f"ES 3.2 matrix leaf disagrees with the CTS identity: {leaf['id']}"
-            )
+            raise CampaignError(f"ES 3.2 matrix leaf disagrees with the CTS identity: {leaf['id']}")
         leaves[leaf["path"]] = leaf
     xml_identity = identity["mustpass"]["gles_xml"]
     main = documents["main"]
@@ -5274,44 +5077,58 @@ def load_gles32_matrix(
     ):
         raise CampaignError("ES 3.2 main must-pass XML differs from the CTS identity")
     try:
-        manifest = gles_cts_plan.build_manifest(
-            documents.__getitem__, leaves.__getitem__
-        )
+        manifest = gles_cts_plan.build_manifest(documents.__getitem__, leaves.__getitem__)
     except (KeyError, gles_cts_plan.PlanError) as error:
         raise CampaignError(f"invalid ES 3.2 must-pass scope: {error}") from error
-    if next(row["path"] for row in manifest["documents"]
-            if row["collection"] == "main") != xml_identity["path"]:
+    if (
+        next(row["path"] for row in manifest["documents"] if row["collection"] == "main")
+        != xml_identity["path"]
+    ):
         raise CampaignError("ES 3.2 main must-pass XML path changed")
     return manifest
 
 
 def gles32_matrix_run(
-    manifest: dict[str, Any], receipt: dict[str, Any],
-    configs: tuple[EglConfig, ...], digest: str, config_index: int,
-    configuration_index: int, fraction: tuple[int, int],
+    manifest: dict[str, Any],
+    receipt: dict[str, Any],
+    configs: tuple[EglConfig, ...],
+    digest: str,
+    config_index: int,
+    configuration_index: int,
+    fraction: tuple[int, int],
     exact_cases: tuple[str, ...] = (),
     attributes: list[dict[str, Any]] | None = None,
 ) -> MatrixRun:
     if receipt.get("schema_version") != 4:
         raise CampaignError("ES 3.2 matrix requires the XML-scoped schema-4 receipt")
     try:
-        runs = gles_cts_plan.expand_runs(manifest, [
-            {"id": config.identifier, "surface_types": list(config.surface_types)}
-            for config in configs
-        ], attributes)
+        runs = gles_cts_plan.expand_runs(
+            manifest,
+            [
+                {"id": config.identifier, "surface_types": list(config.surface_types)}
+                for config in configs
+            ],
+            attributes,
+        )
     except gles_cts_plan.PlanError as error:
         raise CampaignError(str(error)) from error
-    matching = [run for run in runs if run["egl_config_index"] == config_index
-                and run["configuration_index"] == configuration_index]
+    matching = [
+        run
+        for run in runs
+        if run["egl_config_index"] == config_index
+        and run["configuration_index"] == configuration_index
+    ]
     if len(matching) != 1:
         raise CampaignError("ES 3.2 XML configuration does not apply to this EGL config")
     run = matching[0]
     row = manifest["configurations"][configuration_index]
     identity = next(leaf for leaf in manifest["leaves"] if leaf["id"] == row["leaf_id"])
-    leaf = LeafIdentity(identity["id"], identity["path"],
-                        identity["case_count"], identity["sha256"])
-    document = next(item for item in manifest["documents"]
-                    if item["collection"] == row["collection"])
+    leaf = LeafIdentity(
+        identity["id"], identity["path"], identity["case_count"], identity["sha256"]
+    )
+    document = next(
+        item for item in manifest["documents"] if item["collection"] == row["collection"]
+    )
     egl_config = configs[config_index]
     if run["config_scope"] == "aosp":
         # An AOSP record resolves its own configuration out of aospConfigs,
@@ -5321,20 +5138,26 @@ def gles32_matrix_run(
         egl_config = EglConfig(entry["id"], tuple(entry["surface_types"]))
     return MatrixRun(
         configuration=MustpassConfiguration(
-            api=gles_cts_plan.API, leaf=leaf, name=row["name"],
+            api=gles_cts_plan.API,
+            leaf=leaf,
+            name=row["name"],
             use_for_first_egl_config=row["use_for_first_egl_config"],
-            screen_rotation="unspecified", surface_width=row["surface_width"],
-            surface_height=row["surface_height"], base_seed=row["base_seed"],
-            watchdog="disable", fbo_config=row["fbo_config"],
+            screen_rotation="unspecified",
+            surface_width=row["surface_width"],
+            surface_height=row["surface_height"],
+            base_seed=row["base_seed"],
+            watchdog="disable",
+            fbo_config=row["fbo_config"],
             xml_arguments=tuple(row["xml_arguments"]),
             aosp_config=row["aosp_config"],
-            aosp_surface_type=(None if run["surface_type"] == "none"
-                               else run["surface_type"]),
+            aosp_surface_type=(None if run["surface_type"] == "none" else run["surface_type"]),
         ),
-        egl_config=egl_config, egl_config_index=config_index,
+        egl_config=egl_config,
+        egl_config_index=config_index,
         config_inventory_sha256=digest,
         selection=Selection(leaf, exact_cases, *fraction),
-        mustpass_xml_path=document["path"], mustpass_xml_size=document["size"],
+        mustpass_xml_path=document["path"],
+        mustpass_xml_size=document["size"],
         mustpass_xml_sha256=document["sha256"],
         opengl_configuration_index=configuration_index,
     )
@@ -5359,11 +5182,14 @@ def matrix_metadata(options: argparse.Namespace) -> dict[str, Any]:
         ],
         "waiver_list_sha256": (
             hashlib.sha256(waiver_xml(options.applied_waivers).encode("utf-8")).hexdigest()
-            if options.applied_waivers else None
+            if options.applied_waivers
+            else None
         ),
         "runner_arguments": matrix_runner_arguments(
-            matrix, "/run/uml-cts/selected.txt",
-            GUEST_WAIVER_PATH if options.applied_waivers else None),
+            matrix,
+            "/run/uml-cts/selected.txt",
+            GUEST_WAIVER_PATH if options.applied_waivers else None,
+        ),
         "egl_config_index": matrix.egl_config_index,
         "egl_config_id": matrix.egl_config.identifier,
         "egl_surface_types": list(matrix.egl_config.surface_types),
@@ -5372,13 +5198,21 @@ def matrix_metadata(options: argparse.Namespace) -> dict[str, Any]:
             if matrix.configuration.aosp_config is not None
             else matrix.egl_config.selected_surface_type
         ),
-        **({"aosp_gl_config": matrix.configuration.aosp_config}
-           if matrix.configuration.aosp_config is not None else {}),
+        **(
+            {"aosp_gl_config": matrix.configuration.aosp_config}
+            if matrix.configuration.aosp_config is not None
+            else {}
+        ),
         "config_inventory_sha256": matrix.config_inventory_sha256,
         "config_inventory_run": str(options.config_inventory_run.resolve()),
-        **({"opengl_configuration_index": matrix.opengl_configuration_index,
-            "draw_surface_type": matrix_draw_surface_type(matrix)}
-           if matrix.opengl_configuration_index is not None else {}),
+        **(
+            {
+                "opengl_configuration_index": matrix.opengl_configuration_index,
+                "draw_surface_type": matrix_draw_surface_type(matrix),
+            }
+            if matrix.opengl_configuration_index is not None
+            else {}
+        ),
     }
 
 
@@ -5451,9 +5285,7 @@ fails, naming it.
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     identity_parser = argparse.ArgumentParser(add_help=False)
-    identity_parser.add_argument(
-        "--cts-identity", type=Path, default=IDENTITY_PATH
-    )
+    identity_parser.add_argument("--cts-identity", type=Path, default=IDENTITY_PATH)
     identity_options, _ = identity_parser.parse_known_args(arguments)
     identity = load_identity(identity_options.cts_identity.resolve())
     leaves = leaf_identities(identity)
@@ -5464,9 +5296,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         epilog=HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "--cts-identity", type=Path, default=IDENTITY_PATH
-    )
+    parser.add_argument("--cts-identity", type=Path, default=IDENTITY_PATH)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--inventory",
@@ -5504,8 +5334,11 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     parser.add_argument("--seed", type=int)
     parser.add_argument("--config-inventory-run", type=Path)
     parser.add_argument("--egl-config-index", type=nonnegative_integer)
-    parser.add_argument("--mustpass-config-index", type=nonnegative_integer,
-                        help="authenticated must-pass XML configuration index")
+    parser.add_argument(
+        "--mustpass-config-index",
+        type=nonnegative_integer,
+        help="authenticated must-pass XML configuration index",
+    )
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
     parser.add_argument("--display", choices=("vnc", "native"), default="vnc")
     parser.add_argument(
@@ -5531,7 +5364,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         type=int,
         default=0,
         help="bound in seconds for a case that produces no QPA output but keeps "
-             "the guest CTS process busy (0 cuts it at the stall timeout)",
+        "the guest CTS process busy (0 cuts it at the stall timeout)",
     )
     parser.add_argument(
         "--max-resumptions",
@@ -5570,8 +5403,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         and options.console_stall_busy_timeout < options.console_stall_timeout
     ):
         parser.error(
-            "--console-stall-busy-timeout must be zero or at least "
-            "--console-stall-timeout"
+            "--console-stall-busy-timeout must be zero or at least --console-stall-timeout"
         )
     if options.max_resumptions < 0:
         parser.error("--max-resumptions must not be negative")
@@ -5581,11 +5413,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         or options.mustpass_config_index is not None
     )
     if options.inventory:
-        if (
-            options.campaign is not None
-            or options.leaf is not None
-            or options.api is not None
-        ):
+        if options.campaign is not None or options.leaf is not None or options.api is not None:
             parser.error("--inventory does not accept a campaign, leaf, or API")
         if options.case is not None or options.fraction is not None:
             parser.error("--inventory does not accept a case or fraction")
@@ -5599,13 +5427,9 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         if options.case is not None or options.fraction is not None:
             parser.error("--config-inventory does not accept a case or fraction")
         if matrix_only_arguments or options.seed is not None:
-            parser.error(
-                "--config-inventory does not accept matrix or seed options"
-            )
+            parser.error("--config-inventory does not accept matrix or seed options")
         if options.qualification:
-            parser.error(
-                "config discovery is an input to, not itself, qualification"
-            )
+            parser.error("config discovery is an input to, not itself, qualification")
     elif options.matrix is not None:
         if options.leaf is not None or options.api is not None:
             parser.error("--matrix owns its exact leaf and API")
@@ -5614,17 +5438,12 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         if options.seed is not None:
             parser.error("--matrix uses the seed from mustpass.xml")
         if options.config_inventory_run is None or options.egl_config_index is None:
-            parser.error(
-                "--matrix requires --config-inventory-run and "
-                "--egl-config-index"
-            )
+            parser.error("--matrix requires --config-inventory-run and --egl-config-index")
         if not options.qualification:
             parser.error("--matrix requires --qualification")
         if options.display != "vnc":
             parser.error("a macOS qualification matrix requires --display vnc")
-        if (options.matrix in XML_MATRIX_APIS) != (
-            options.mustpass_config_index is not None
-        ):
+        if (options.matrix in XML_MATRIX_APIS) != (options.mustpass_config_index is not None):
             parser.error(
                 "only an XML-scoped matrix requires --mustpass-config-index: "
                 + ", ".join(XML_MATRIX_APIS)
@@ -5636,9 +5455,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             or options.case is not None
             or options.fraction is not None
         ):
-            parser.error(
-                "--campaign does not accept a leaf, API, case, or fraction"
-            )
+            parser.error("--campaign does not accept a leaf, API, case, or fraction")
         if options.seed is not None or options.shard_timeout is not None:
             parser.error("--campaign owns its seed and shard timeout")
         if matrix_only_arguments:
@@ -5650,9 +5467,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         if options.leaf is None or options.api is None:
             parser.error("a developer shard requires --leaf and --api")
         if api_for_leaf(options.leaf) != options.api:
-            parser.error(
-                f"--leaf {options.leaf} does not belong to --api {options.api}"
-            )
+            parser.error(f"--leaf {options.leaf} does not belong to --api {options.api}")
         if matrix_only_arguments:
             parser.error("a developer shard does not accept matrix options")
         if options.case is not None and options.fraction is not None:
@@ -5703,10 +5518,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         or receipt is None
         or receipt.get("artifact") != "uml-vulkan-zink-gl-rootfs"
     ):
-        parser.error(
-            "the GL46 scope requires the authenticated combined "
-            "Vulkan/OpenGL ext4 rootfs"
-        )
+        parser.error("the GL46 scope requires the authenticated combined Vulkan/OpenGL ext4 rootfs")
     if options.gl46_scope:
         if options.renderer == "zink" and (
             options.inventory
@@ -5717,24 +5529,21 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             parser.error("Zink accepts only the receipt-bound GL46 scope")
         receipt_leaves = receipt["opengl_cts"]["mustpass"]["leaves"]
         leaves = {
-            row["id"]: LeafIdentity(
-                row["id"], row["path"], row["case_count"], row["sha256"]
-            )
+            row["id"]: LeafIdentity(row["id"], row["path"], row["case_count"], row["sha256"])
             for row in receipt_leaves
         }
-        if (options.renderer == "zink" and options.matrix is None
-                and options.config_inventory is None
-                and options.leaf != "gl46"):
-            parser.error(
-                "Zink developer shards require the active gl46 core leaf"
-            )
+        if (
+            options.renderer == "zink"
+            and options.matrix is None
+            and options.config_inventory is None
+            and options.leaf != "gl46"
+        ):
+            parser.error("Zink developer shards require the active gl46 core leaf")
     options.matrix_run = None
     options.runner_oracle = None
     if options.matrix is not None:
         if contract.filesystem_type != "ext4" or receipt is None:
-            parser.error(
-                "an official matrix requires the authenticated derivative ext4 rootfs"
-            )
+            parser.error("an official matrix requires the authenticated derivative ext4 rootfs")
         try:
             configs, config_digest, config_attributes = load_config_inventory_evidence(
                 options.config_inventory_run.resolve(),
@@ -5742,37 +5551,48 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
                 "4k",
                 options.display,
                 contract,
-                ({"emulator_sha256": sha256_file(options.emulator.resolve()),
-                  "kosmickrisp_sha256": verify_staged_kosmickrisp(options.emulator.resolve())}
-                 if options.matrix in XML_MATRIX_APIS else None),
+                (
+                    {
+                        "emulator_sha256": sha256_file(options.emulator.resolve()),
+                        "kosmickrisp_sha256": verify_staged_kosmickrisp(options.emulator.resolve()),
+                    }
+                    if options.matrix in XML_MATRIX_APIS
+                    else None
+                ),
                 (options.width, options.height),
                 options.renderer,
             )
             if options.matrix in XML_MATRIX_APIS:
                 if options.matrix == "gl46":
                     options.matrix_run = opengl_matrix_run(
-                        receipt, configs, config_digest, options.egl_config_index,
-                        options.mustpass_config_index, options.fraction,
+                        receipt,
+                        configs,
+                        config_digest,
+                        options.egl_config_index,
+                        options.mustpass_config_index,
+                        options.fraction,
                         tuple(options.case) if options.case else (),
                     )
                 else:
                     options.matrix_run = gles32_matrix_run(
-                        load_gles32_matrix(identity), receipt, configs,
-                        config_digest, options.egl_config_index,
-                        options.mustpass_config_index, options.fraction,
+                        load_gles32_matrix(identity),
+                        receipt,
+                        configs,
+                        config_digest,
+                        options.egl_config_index,
+                        options.mustpass_config_index,
+                        options.fraction,
                         tuple(options.case) if options.case else (),
                         config_attributes,
                     )
                 source = receipt["opengl_cts"]["mustpass"]["runner_source"]
-                if (
-                    options.matrix == gles_cts_plan.API
-                    and source != gles_cts_plan.RUNNER_SOURCE
-                ):
-                    parser.error(
-                        "the ES 3.2 run table and the sealed runner source disagree"
-                    )
+                if options.matrix == gles_cts_plan.API and source != gles_cts_plan.RUNNER_SOURCE:
+                    parser.error("the ES 3.2 run table and the sealed runner source disagree")
                 options.runner_oracle = RunnerOracle(
-                    source["path"], source["size"], source["sha256"], (),
+                    source["path"],
+                    source["size"],
+                    source["sha256"],
+                    (),
                     tuple(receipt["runner_oracle"]["successful"]),
                 )
             else:
@@ -5780,15 +5600,15 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         except (CampaignError, UnicodeDecodeError) as error:
             parser.error(str(error))
         if options.egl_config_index >= len(configs):
-            parser.error(
-                f"--egl-config-index exceeds the {len(configs)} discovered configs"
-            )
+            parser.error(f"--egl-config-index exceeds the {len(configs)} discovered configs")
         if options.matrix_run is None:
             fraction_index, fraction_count = options.fraction
             leaf = leaves[options.matrix]
             selected = Selection(
-                leaf, tuple(options.case) if options.case else (),
-                fraction_index, fraction_count,
+                leaf,
+                tuple(options.case) if options.case else (),
+                fraction_index,
+                fraction_count,
             )
             xml_identity = identity["mustpass"]["gles_xml"]
             options.matrix_run = MatrixRun(
@@ -5810,9 +5630,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
             options.waivers = load_waivers()
         except CampaignError as error:
             parser.error(str(error))
-        options.applied_waivers = applicable_waivers(
-            options.matrix_run, options.waivers
-        )
+        options.applied_waivers = applicable_waivers(options.matrix_run, options.waivers)
     options.identity = identity
     options.leaves = leaves
     options.campaigns = campaigns
@@ -5835,10 +5653,15 @@ def main(arguments: Sequence[str] | None = None) -> int:
         selection = matrix.selection
         api_identifier = matrix.configuration.api
         leaf_identifier = leaf.identifier
-        row = (f"xml{matrix.opengl_configuration_index:02d}-"
-               if matrix.opengl_configuration_index is not None else "")
-        suffix = (f"matrix-{api_identifier}-cfg{matrix.egl_config_index:02d}-"
-                  f"{row}{fraction_index:03d}of{fraction_count:03d}")
+        row = (
+            f"xml{matrix.opengl_configuration_index:02d}-"
+            if matrix.opengl_configuration_index is not None
+            else ""
+        )
+        suffix = (
+            f"matrix-{api_identifier}-cfg{matrix.egl_config_index:02d}-"
+            f"{row}{fraction_index:03d}of{fraction_count:03d}"
+        )
         if selection.exact_cases:
             # A subset of a shard is not that shard, and its directory says so
             # before anything reads its metadata.
@@ -5853,9 +5676,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     elif not options.inventory:
         leaf = options.leaves[options.leaf]
         exact_cases = tuple(options.case) if options.case is not None else ()
-        selection = Selection(
-            leaf, exact_cases, fraction_index, fraction_count
-        )
+        selection = Selection(leaf, exact_cases, fraction_index, fraction_count)
         api_identifier = options.api
         leaf_identifier = options.leaf
         suffix = options.leaf
@@ -5877,19 +5698,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if not emulator.is_file() or not os.access(emulator, os.X_OK):
         raise CampaignError(f"emulator is not executable: {emulator}")
     emulator_bytes = emulator.read_bytes()
-    provider_sha256 = (
-        verify_staged_kosmickrisp(emulator) if options.gl46_scope else None
-    )
+    provider_sha256 = verify_staged_kosmickrisp(emulator) if options.gl46_scope else None
     if options.renderer == "virgl":
         for marker in RETIRED_BACKEND_MARKERS:
             if marker.encode() in emulator_bytes:
-                raise CampaignError(
-                    f"emulator contains a retired host GL provider: {marker}"
-                )
+                raise CampaignError(f"emulator contains a retired host GL provider: {marker}")
         if HOST_BACKEND_MARKER.encode() not in emulator_bytes:
-            raise CampaignError(
-                "emulator does not contain the Zink/KosmicKrisp provider marker"
-            )
+            raise CampaignError("emulator does not contain the Zink/KosmicKrisp provider marker")
     rootfs_contract = options.rootfs_contract
     if rootfs_contract.filesystem_type == "erofs":
         if not rootfs.is_file() or rootfs.stat().st_size != rootfs_contract.size:
@@ -5947,11 +5762,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         },
         "launch_environment": {
             **{name: "1" for name in gl_scope_launch_environment(options)},
-            **(
-                {"UML_GPU_FRAME_STATS": "1"}
-                if options.display == "native"
-                else {}
-            ),
+            **({"UML_GPU_FRAME_STATS": "1"} if options.display == "native" else {}),
         },
         "command": command,
     }
@@ -5963,7 +5774,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         metadata["rootfs_receipt_sha256"] = sha256_file(options.rootfs_receipt.resolve())
         metadata["successful_case_statuses"] = (
             options.derivative_receipt["runner_oracle"]["successful"]
-            if options.qualification else ["Pass"]
+            if options.qualification
+            else ["Pass"]
         )
     if options.inventory:
         metadata["expected_artifacts"] = [
@@ -6033,15 +5845,16 @@ def main(arguments: Sequence[str] | None = None) -> int:
             raise CampaignError(f"campaign omitted artifacts: {sorted(required)!r}")
         unexpected = names - required_artifacts
         if unexpected:
-            raise CampaignError(
-                f"campaign emitted unexpected artifacts: {sorted(unexpected)!r}"
-            )
+            raise CampaignError(f"campaign emitted unexpected artifacts: {sorted(unexpected)!r}")
 
     if selection is None:
         command = prepare_harness_command(options, selection, artifact_directory)
         with log_path.open("wb") as log:
             with guest_process.managed_child(
-                command, stop=stop_guest, stdout=log, stderr=subprocess.STDOUT,
+                command,
+                stop=stop_guest,
+                stdout=log,
+                stderr=subprocess.STDOUT,
             ) as process:
                 transcript, artifact_transcript = wait_for_guest(
                     process,
@@ -6050,9 +5863,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                     artifact_socket,
                 )
         if process.returncode != 0:
-            raise CampaignError(
-                f"guest harness exited with status {process.returncode}"
-            )
+            raise CampaignError(f"guest harness exited with status {process.returncode}")
         if os.path.lexists(artifact_socket):
             raise CampaignError("emulator did not remove the artifact socket")
         artifact_log_path.write_text(artifact_transcript, encoding="ascii")
@@ -6063,6 +5874,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         sessions = ()
         emulator_return_code = process.returncode
     else:
+
         def record_sessions(rows: tuple[SessionEvidence, ...]) -> None:
             metadata.update(
                 {
@@ -6083,9 +5895,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 options, selection, guest, resume_after=resume
             ),
             resolve_expected=lambda first: tuple(
-                parse_case_list(
-                    first["selected.txt"].decode("utf-8", errors="strict")
-                )
+                parse_case_list(first["selected.txt"].decode("utf-8", errors="strict"))
                 if "selected.txt" in first
                 else ()
             ),
@@ -6101,20 +5911,16 @@ def main(arguments: Sequence[str] | None = None) -> int:
         transcript = (artifact_directory / final.console).read_text(
             encoding="utf-8", errors="replace"
         )
-        artifact_transcript = (
-            artifact_directory / final.artifact_transport
-        ).read_text(encoding="ascii")
+        artifact_transcript = (artifact_directory / final.artifact_transport).read_text(
+            encoding="ascii"
+        )
         if shard_provenance(sessions) == "single-session-guest":
             artifacts = {
                 path.name: path.read_bytes()
-                for path in sorted(
-                    (artifact_directory / final.artifacts_directory).iterdir()
-                )
+                for path in sorted((artifact_directory / final.artifacts_directory).iterdir())
             }
         else:
-            artifacts = merged_shard_artifacts(
-                sessions, artifact_directory, len(expected_cases)
-            )
+            artifacts = merged_shard_artifacts(sessions, artifact_directory, len(expected_cases))
             write_artifacts(artifacts, artifact_directory / "artifacts")
         missing_artifacts(set(artifacts), transcript)
         if list(merged_results) != list(expected_cases):
@@ -6140,9 +5946,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if options.display == "native":
         metadata["native_display_final"] = parse_native_display_final(transcript)
     write_json(artifact_directory / "run.json", metadata)
-    metadata["renderer_sha256"] = hashlib.sha256(
-        artifacts["renderer.txt"]
-    ).hexdigest()
+    metadata["renderer_sha256"] = hashlib.sha256(artifacts["renderer.txt"]).hexdigest()
     renderer_text = artifacts["renderer.txt"].decode("utf-8", errors="strict")
     summary_text = artifacts["summary.txt"].decode("utf-8", errors="strict")
     validate_renderer_probe(
@@ -6154,9 +5958,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         # A host-merged shard always carries at least one recorded terminated
         # case; the precise per-case rejection comes from the status policy
         # below, after run.json records the complete totals.
-        if "provenance=host-merged" not in summary_text or (
-            "cts_rc=1" not in summary_text
-        ):
+        if "provenance=host-merged" not in summary_text or ("cts_rc=1" not in summary_text):
             raise CampaignError("host-merged shard summary is not truthful")
     elif summary_text.strip() != "cts_rc=0":
         raise CampaignError(f"CTS process failed: {summary_text.strip()}")
@@ -6174,10 +5976,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             }
         )
         write_json(artifact_directory / "run.json", metadata)
-        print(
-            f"VK-GL-CTS inventory captured {case_count} cases "
-            f"from {len(modules)} modules"
-        )
+        print(f"VK-GL-CTS inventory captured {case_count} cases from {len(modules)} modules")
         print(f"Artifacts: {artifact_directory}")
         return 0
 

@@ -7,8 +7,7 @@ APPLE_GPU_PREFIX=
 FRAMEWORK_DIRECTORY=
 LOCAL_FRAMEWORK=
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/verify-runtime-dependencies.sh: $*" >&2
 	exit 1
 }
@@ -73,10 +72,9 @@ OTOOL=$(xcrun --find otool)
 STRINGS=$(xcrun --find strings)
 [ -x "$STRINGS" ] || fail "xcrun returned an invalid strings tool"
 
-forbidden_dependency()
-{
+forbidden_dependency() {
 	case "$1" in
-	*OpenGL*|*OpenGLES*|*Vulkan*) return 0 ;;
+	*OpenGL* | *OpenGLES* | *Vulkan*) return 0 ;;
 	esac
 	return 1
 }
@@ -85,28 +83,28 @@ binary_dependencies=$(
 	"$OTOOL" -L "$BINARY" | awk 'NR > 1 { print $1 }'
 )
 printf '%s\n' "$binary_dependencies" |
-while IFS= read -r dependency; do
-	[ -n "$dependency" ] || continue
-	forbidden_dependency "$dependency" &&
-		fail "production executable has a forbidden graphics dependency: $dependency"
-	case "$dependency" in
-	/System/Library/*|/usr/lib/*) ;;
-	@rpath/MesaEGL.framework/MesaEGL|\
-	@rpath/MesaGallium.framework/MesaGallium|\
-	@rpath/KosmicKrisp.framework/KosmicKrisp)
-		[ -n "$APPLE_GPU_PREFIX" ] ||
-			fail "production executable has an unauthenticated Apple GPU dependency: $dependency"
-		;;
-	*)
-		if [ -n "$LOCAL_FRAMEWORK_NAME" ] &&
-		   [ "$dependency" = "@rpath/$LOCAL_FRAMEWORK_NAME.framework/$LOCAL_FRAMEWORK_NAME" ]; then
-			:
-		else
-			fail "production executable has a non-system dynamic dependency: $dependency"
-		fi
-		;;
-	esac
-done
+	while IFS= read -r dependency; do
+		[ -n "$dependency" ] || continue
+		forbidden_dependency "$dependency" &&
+			fail "production executable has a forbidden graphics dependency: $dependency"
+		case "$dependency" in
+		/System/Library/* | /usr/lib/*) ;;
+		@rpath/MesaEGL.framework/MesaEGL | \
+			@rpath/MesaGallium.framework/MesaGallium | \
+			@rpath/KosmicKrisp.framework/KosmicKrisp)
+			[ -n "$APPLE_GPU_PREFIX" ] ||
+				fail "production executable has an unauthenticated Apple GPU dependency: $dependency"
+			;;
+		*)
+			if [ -n "$LOCAL_FRAMEWORK_NAME" ] &&
+				[ "$dependency" = "@rpath/$LOCAL_FRAMEWORK_NAME.framework/$LOCAL_FRAMEWORK_NAME" ]; then
+				:
+			else
+				fail "production executable has a non-system dynamic dependency: $dependency"
+			fi
+			;;
+		esac
+	done
 
 [ -n "$APPLE_GPU_PREFIX" ] || {
 	printf '%s\n' "verified production runtime dependency closure: $BINARY"
@@ -176,11 +174,11 @@ for framework in $all_frameworks; do
 	[ "$source_payload" = "$embedded_payload" ] ||
 		fail "$framework.framework payload is not exact: $embedded_payload"
 	printf '%s\n' "$source_payload" |
-	while IFS= read -r relative; do
-		[ -f "$source/$relative" ] || continue
-		cmp -s "$source/$relative" "$embedded/$relative" ||
-			fail "embedded $framework.framework does not match the authenticated prefix"
-	done
+		while IFS= read -r relative; do
+			[ -f "$source/$relative" ] || continue
+			cmp -s "$source/$relative" "$embedded/$relative" ||
+				fail "embedded $framework.framework does not match the authenticated prefix"
+		done
 
 	install_name=$("$OTOOL" -D "$embedded/$framework" |
 		awk 'NR > 1 { print $1; exit }')
@@ -190,29 +188,29 @@ for framework in $all_frameworks; do
 		"$OTOOL" -L "$embedded/$framework" | awk 'NR > 1 { print $1 }'
 	)
 	printf '%s\n' "$framework_dependencies" |
-	while IFS= read -r dependency; do
-		[ -n "$dependency" ] || continue
-		forbidden_dependency "$dependency" &&
-			fail "$framework.framework has a forbidden graphics dependency: $dependency"
-		case "$dependency" in
-		@rpath/$framework.framework/$framework|\
-		@rpath/MesaGallium.framework/MesaGallium|\
-		@rpath/KosmicKrisp.framework/KosmicKrisp|\
-		/usr/lib/libc++.1.dylib|/usr/lib/libSystem.B.dylib|\
-		/usr/lib/libobjc.A.dylib|/usr/lib/libz.1.dylib|\
-		/usr/lib/libcompression.dylib|\
-		/usr/lib/libexpat.1.dylib|\
-		/System/Library/Frameworks/AppKit.framework/*|\
-		/System/Library/Frameworks/CoreFoundation.framework/*|\
-		/System/Library/Frameworks/CoreGraphics.framework/*|\
-		/System/Library/Frameworks/Foundation.framework/*|\
-		/System/Library/Frameworks/IOKit.framework/*|\
-		/System/Library/Frameworks/IOSurface.framework/*|\
-		/System/Library/Frameworks/Metal.framework/*|\
-		/System/Library/Frameworks/QuartzCore.framework/*) ;;
-		*) fail "$framework.framework has an unexpected dependency: $dependency" ;;
-		esac
-	done
+		while IFS= read -r dependency; do
+			[ -n "$dependency" ] || continue
+			forbidden_dependency "$dependency" &&
+				fail "$framework.framework has a forbidden graphics dependency: $dependency"
+			case "$dependency" in
+			@rpath/$framework.framework/$framework | \
+				@rpath/MesaGallium.framework/MesaGallium | \
+				@rpath/KosmicKrisp.framework/KosmicKrisp | \
+				/usr/lib/libc++.1.dylib | /usr/lib/libSystem.B.dylib | \
+				/usr/lib/libobjc.A.dylib | /usr/lib/libz.1.dylib | \
+				/usr/lib/libcompression.dylib | \
+				/usr/lib/libexpat.1.dylib | \
+				/System/Library/Frameworks/AppKit.framework/* | \
+				/System/Library/Frameworks/CoreFoundation.framework/* | \
+				/System/Library/Frameworks/CoreGraphics.framework/* | \
+				/System/Library/Frameworks/Foundation.framework/* | \
+				/System/Library/Frameworks/IOKit.framework/* | \
+				/System/Library/Frameworks/IOSurface.framework/* | \
+				/System/Library/Frameworks/Metal.framework/* | \
+				/System/Library/Frameworks/QuartzCore.framework/*) ;;
+			*) fail "$framework.framework has an unexpected dependency: $dependency" ;;
+			esac
+		done
 
 	copy_count=$(find "$BINARY_DIRECTORY" -type d \
 		-name "$framework.framework" -print | awk 'END { print NR + 0 }')

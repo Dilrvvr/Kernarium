@@ -40,6 +40,7 @@ kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -57,6 +58,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+
 # The directory of this script is first on sys.path.
 from run_guest_suspend_holds import ManagementConsole, drain  # noqa: E402
 
@@ -85,8 +87,7 @@ CASE_LINE = re.compile(r"^VSND .*?$", re.M)
 
 
 def guest_for(arguments, vcpus: int) -> Guest:
-    probe = (REPOSITORY / "tests/integration/kernel"
-             / "virtio_sound_suspend_probe.py").read_bytes()
+    probe = (REPOSITORY / "tests/integration/kernel" / "virtio_sound_suspend_probe.py").read_bytes()
     return Guest(
         arguments.emulator,
         arguments.rootfs,
@@ -107,9 +108,7 @@ def show_cases(text: str) -> None:
 
 def show_driver_log(guest: Guest) -> None:
     """What the kernel logged about the sound device, for a failed run."""
-    log = guest.run_command(
-        "dmesg | grep -i -E 'virtio|snd|vhost|sound' | tail -n 60", 30
-    )
+    log = guest.run_command("dmesg | grep -i -E 'virtio|snd|vhost|sound' | tail -n 60", 30)
     print("driver log:\n" + log.output)
 
 
@@ -135,22 +134,16 @@ def run_cases(arguments) -> list[str]:
         result = guest.run_command(command, PROBE_SECONDS)
         tail = guest.output()[request:]
         show_cases(result.output)
-        problems = [
-            f"{case}: {reason}"
-            for case, reason in CASE_FAILURE.findall(result.output)
-        ]
+        problems = [f"{case}: {reason}" for case, reason in CASE_FAILURE.findall(result.output)]
         if result.return_code != 0 and not problems:
             problems.append(f"the probe exited with status {result.return_code}")
         problems += complaints_of(tail)
         if problems:
             show_driver_log(guest)
-        expected = len(
-            set(SUSPENDING_CASES) & set(arguments.case or SUSPENDING_CASES)
-        )
+        expected = len(set(SUSPENDING_CASES) & set(arguments.case or SUSPENDING_CASES))
         if not problems and tail.count(SUSPEND_EXIT) < expected:
             problems.append(
-                f"the guest suspended {tail.count(SUSPEND_EXIT)} times, "
-                f"expected {expected}"
+                f"the guest suspended {tail.count(SUSPEND_EXIT)} times, expected {expected}"
             )
         if not problems:
             guest.check_command("echo alive", 20)
@@ -160,9 +153,7 @@ def run_cases(arguments) -> list[str]:
 
 
 def result_of(guest: Guest, case: str, request: int) -> re.Match[str] | None:
-    return re.search(
-        rf"^VSND {case} (ok|FAIL: .*?)\r?$", guest.output()[request:], re.M
-    )
+    return re.search(rf"^VSND {case} (ok|FAIL: .*?)\r?$", guest.output()[request:], re.M)
 
 
 def run_stall(arguments, private: pathlib.Path, case: str) -> list[str]:
@@ -208,9 +199,9 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
     parser.add_argument(
-        "--case", action="append",
-        help="a probe case to run (default: all); the stall cases run in "
-        "a guest of their own",
+        "--case",
+        action="append",
+        help="a probe case to run (default: all); the stall cases run in a guest of their own",
     )
     arguments = parser.parse_args()
     arguments.emulator = arguments.emulator.resolve()

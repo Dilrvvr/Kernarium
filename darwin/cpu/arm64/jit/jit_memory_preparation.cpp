@@ -3,8 +3,6 @@
 
 #include "cpu/jit_memory/executable_memory.hpp"
 
-#include <limits>
-
 namespace uml::cpu::arm64 {
 
 namespace {
@@ -38,12 +36,16 @@ bool JitPreparedSnapshot::serves(std::size_t total_bytes, unsigned executors,
 std::size_t jit_memory_region_bytes(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept
 {
-	const auto geometry = derive_jit_cache_geometry(
-		total_bytes, executors, per_executor_bytes);
+	/* The geometry an executor allocates from: JitExecutor takes its lease's
+	 * and tiers it, and each of its three arenas is a granule allocation. */
+	const auto geometry = tiered_jit_cache_geometry_for_v2(
+		derive_jit_cache_geometry(
+			total_bytes, executors, per_executor_bytes));
 	if (!geometry.valid())
 		return 0;
 	const auto each = geometry.executable_bytes();
-	if (each > std::numeric_limits<std::size_t>::max() / executors)
+	/* Refuse a budget whose arenas cannot all fit the prepared region. */
+	if (each > jit_memory::maximum_executable_region_bytes / executors)
 		return 0;
 	return each * executors;
 }

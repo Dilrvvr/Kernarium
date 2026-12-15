@@ -20,8 +20,6 @@ final class Message {
     static final int VERSION = 2;
     /** A number of at most 20 digits, international when it starts with +. */
     static final Pattern NUMBER = Pattern.compile("\\+?[0-9]{1,20}");
-    /** A name of at most 11 letters, digits and spaces, as a network sends one. */
-    static final Pattern NAME = Pattern.compile("[A-Za-z0-9 ]{1,11}");
     /** The longest text, in UTF-16 units. */
     static final int MAXIMUM_UNITS = 670;
     /**
@@ -103,7 +101,7 @@ final class Message {
      * text has 1 to {@link #MAXIMUM_UNITS} UTF-16 units and no U+FFFE.
      */
     String broken() {
-        if (!NUMBER.matcher(sender).matches() && !NAME.matcher(sender).matches() || sender.trim().isEmpty()) {
+        if (!NUMBER.matcher(sender).matches() && DeliverPdu.nameSeptets(sender) == null) {
             return "not a phone number or a sender name";
         }
         if (body.isEmpty() || body.length() > MAXIMUM_UNITS) {

@@ -64,8 +64,11 @@ void A32Compiler::vmem_granule(bool load, unsigned log2_size, unsigned index,
   const unsigned per_q = 16U >> log2_size;
   const unsigned q = index / per_q;
   const unsigned lane = index % per_q;
+  /* The granule is in the low half of the Q register, or in its high half,
+   * which a shadow may hold the current value of. */
+  const bool low_half = (lane << log2_size) < 8U;
   if (load) {
-    const auto dest = q_def(q, true, 2);
+    const auto dest = write_q(q, true, 2, low_half);
     if (offset == 0U) {
       emit(enc::vec::structure_lane(true, 1, log2_size, lane, dest.host,
                                     address_register));
@@ -77,7 +80,7 @@ void A32Compiler::vmem_granule(bool load, unsigned log2_size, unsigned index,
     q_done(dest, q);
     return;
   }
-  const unsigned host = q_use(q, s_view);
+  const unsigned host = read_q(q, s_view, low_half).host;
   if (offset == 0U) {
     emit(enc::vec::structure_lane(false, 1, log2_size, lane, host,
                                   address_register));
@@ -206,7 +209,7 @@ A32Compiler::Flow A32Compiler::emit_vector_register_transfer(bool store) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
   if (n == 15U) {
     const std::uint32_t base = pc_align_read();
@@ -229,13 +232,25 @@ A32Compiler::Flow A32Compiler::emit_vector_register_transfer(bool store) {
   const unsigned log2_size = bytes == 4U ? word_size : double_size;
   if (store) {
     track_direct_store(address_register, bytes);
-    vmem_granule(false, log2_size, reg, 0);
+    if (const int shadow = bytes == 8U ? d_shadow_host(reg) : -1; shadow >= 0)
+      emit(enc::vec::stur_simd(double_size, static_cast<unsigned>(shadow),
+                               address_register, 0));
+    else
+      vmem_granule(false, log2_size, reg, 0);
+  } else if (d_shadowing_ && bytes == 8U && (reg & 1U) != 0U &&
+             take_d_shadow(reg) >= 0) {
+    /* VLDR of an odd D register: the doubleword goes to a shadow, which Q n
+     * takes where something reads it. */
+    const int shadow = d_shadow_host(reg);
+    emit(enc::vec::ldur_simd(double_size, static_cast<unsigned>(shadow),
+                             address_register, 0));
+    d_write(reg, static_cast<unsigned>(shadow));
   } else if (s_shadowing_ && bytes == 4U) {
     /* VLDR of one S register (begin_s_shadows): the word goes to a shadow,
      * after the translation's cold paths, and from there to its lane. */
     const unsigned shadow = take_s_shadow(reg);
     emit(enc::vec::ldur_simd(word_size, shadow, address_register, 0));
-    const auto dest = q_def(reg >> 2, true, s_view);
+    const auto dest = write_q(reg >> 2, true, s_view, (reg & 2U) == 0U);
     emit(enc::vec::ins_element(word_size, dest.host, reg & 3U, shadow, 0));
     q_done(dest, reg >> 2);
   } else {
@@ -261,7 +276,7 @@ A32Compiler::Flow A32Compiler::emit_vector_block_transfer(bool store) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const auto offset = static_cast<std::uint32_t>(o.imm32);
   const unsigned bytes = (single ? 4U : 8U) * regs;
   const unsigned base = use(n, fallback_n);
@@ -352,7 +367,7 @@ A32Compiler::Flow A32Compiler::emit_vector_structure(const VInfo &v) {
   if (store)
     mark_direct_memory_write();
   const auto slow = cold_exit(ColdPath::Kind::slow);
-  const auto fault = cold_exit(ColdPath::Kind::memory_fault);
+  const auto fault = slow;
   const unsigned base = use(n, fallback_n);
   if (base != address_register)
     emit(enc::mov(address_register, base));

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The runtime plugs Android's absolute mouse ("Kernarium Pointer") together with its relative
+# mouse. Its hover is a touch with a contact, which Gamescope reads as a left click, so libinput
+# never opens it; the relative "Kernarium Mouse" is Gamescope's mouse.
+ACTION=="add|change", SUBSYSTEM=="input", ATTRS{name}=="Kernarium Pointer", ENV{LIBINPUT_IGNORE_DEVICE}="1"

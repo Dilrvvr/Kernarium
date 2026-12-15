@@ -21,6 +21,9 @@ constexpr std::size_t headerSize = sizeof(protocol::Header);
  * its own packets grow without bound. */
 constexpr std::size_t maximumRefusals = 256;
 
+/* Give readers time for the tail within the motion client's one-second retry interval. */
+constexpr std::chrono::milliseconds drainGrace {250};
+
 [[nodiscard]] bool wouldBlock() noexcept
 {
     return errno == EAGAIN || errno == EWOULDBLOCK;
@@ -28,8 +31,10 @@ constexpr std::size_t maximumRefusals = 256;
 
 } // namespace
 
-VirtioVsockDevice::VirtioVsockDevice(std::shared_ptr<Gateway> gateway)
+VirtioVsockDevice::VirtioVsockDevice(
+    std::shared_ptr<Gateway> gateway, Clock::time_point (*now)())
     : gateway_(std::move(gateway))
+    , now_(now)
     , table_(Gateway::maximumConnections)
 {
     if (!gateway_)
@@ -131,9 +136,10 @@ void VirtioVsockDevice::reset() noexcept
             request.opening->fail(ECONNRESET);
     } catch (...) {
     }
-    table_.forEach([](Connection& connection) {
+    table_.forEach([this](Connection& connection) {
         if (connection.opening)
             connection.opening->fail(ECONNRESET);
+        closeStream(connection);
     });
     /* Closing the host ends is what the applications see as the stream
      * ending. */
@@ -151,6 +157,7 @@ void VirtioVsockDevice::drainEventSource()
     wakeQueued_ = false;
     std::vector<HostEvents::Event> events;
     gateway_->events().collect(events);
+    table_.forEach([this](Connection& connection) { expireDrain(connection); });
     for (const auto& event : events) {
         if (event.kind == HostEvents::Kind::wake)
             continue;
@@ -283,6 +290,7 @@ std::optional<std::vector<std::uint8_t>> VirtioVsockDevice::nextData(
     const std::size_t maximumPayload = capacity - headerSize;
     std::optional<std::vector<std::uint8_t>> packet;
     table_.forEachFrom(dataCursor_, [&](Connection& connection) {
+        expireDrain(connection);
         if (!connection.canSend())
             return false;
         const std::size_t room = std::min<std::size_t>(
@@ -308,9 +316,15 @@ std::optional<std::vector<std::uint8_t>> VirtioVsockDevice::nextData(
             connection.credit.advertised = connection.credit.forwarded;
             std::memcpy(bytes.data(), &header, headerSize);
             dataCursor_ = connection.id;
+            if (connection.drainDeadline)
+                resetIfDrained(connection);
             refresh(connection);
             packet = std::move(bytes);
             return true;
+        }
+        if (connection.drainDeadline) {
+            scheduleReset(connection, false);
+            return false;
         }
         if (count == 0) {
             connection.readable = false;
@@ -382,6 +396,7 @@ void VirtioVsockDevice::handleKnown(
     const protocol::Header& header,
     std::span<const std::uint8_t> payload)
 {
+    expireDrain(connection);
     if (connection.wantReset) {
         /* The connection is only waiting to tell the guest it is over. */
         if (header.op == protocol::opReset)
@@ -450,6 +465,14 @@ void VirtioVsockDevice::receiveStream(
         return;
     }
     connection.credit.received += length;
+    if (connection.drainDeadline) {
+        connection.credit.forwarded += length;
+        if (connection.credit.peerFree() == 0)
+            scheduleReset(connection, false);
+        else
+            afterWrite(connection);
+        return;
+    }
     std::size_t written = 0;
     if (connection.pending.empty()) {
         while (written < payload.size()) {
@@ -459,17 +482,17 @@ void VirtioVsockDevice::receiveStream(
                 payload.size() - written);
             if (count > 0) {
                 written += static_cast<std::size_t>(count);
+                connection.credit.forwarded += static_cast<std::uint32_t>(count);
                 continue;
             }
             if (count < 0 && errno == EINTR)
                 continue;
             if (count < 0 && wouldBlock())
                 break;
-            scheduleReset(connection, false);
+            failWrite(connection, count < 0 ? errno : 0);
             return;
         }
     }
-    connection.credit.forwarded += static_cast<std::uint32_t>(written);
     if (written < payload.size()) {
         connection.pending.emplace_back(
             payload.begin() + static_cast<std::ptrdiff_t>(written),
@@ -499,10 +522,50 @@ void VirtioVsockDevice::flushPending(Connection& connection)
             continue;
         if (count < 0 && wouldBlock())
             break;
-        scheduleReset(connection, false);
+        failWrite(connection, count < 0 ? errno : 0);
         return;
     }
     afterWrite(connection);
+}
+
+void VirtioVsockDevice::failWrite(Connection& connection, int error)
+{
+    if ((error != EPIPE && error != ECONNRESET) ||
+        connection.hostEof || connection.guestShutReceive) {
+        scheduleReset(connection, false);
+        return;
+    }
+    /* Return credit for the failed write and the abandoned queue. */
+    connection.credit.forwarded = connection.credit.received;
+    connection.pending.clear();
+    connection.pendingOffset = 0;
+    connection.hostWriteShut = true;
+    connection.wantCreditUpdate = true;
+    queueControl(connection);
+    connection.drainDeadline = now_() + drainGrace;
+    gateway_->events().startDrainTimer(connection.id, drainGrace);
+    resetIfDrained(connection);
+    refresh(connection);
+}
+
+void VirtioVsockDevice::resetIfDrained(Connection& connection)
+{
+    /* Discover the end even if the guest has no receive credit left. */
+    std::uint8_t byte;
+    ssize_t count;
+    do {
+        count = ::recv(connection.stream.get(), &byte, sizeof(byte), MSG_PEEK);
+    } while (count < 0 && errno == EINTR);
+    if (count > 0)
+        connection.readable = true;
+    else
+        scheduleReset(connection, false);
+}
+
+void VirtioVsockDevice::expireDrain(Connection& connection)
+{
+    if (connection.drainDeadline && now_() >= *connection.drainDeadline)
+        scheduleReset(connection, false);
 }
 
 void VirtioVsockDevice::afterWrite(Connection& connection)
@@ -528,9 +591,12 @@ void VirtioVsockDevice::finishIfDone(Connection& connection)
         connection.phase != Connection::Phase::established) {
         return;
     }
-    /* The guest will send nothing more and everything it sent has reached
-     * the host, and it either closed (no receive either) or has been told
-     * the host sends nothing more: both directions are over. */
+    if (connection.drainDeadline && connection.guestShutReceive) {
+        scheduleReset(connection, false);
+        return;
+    }
+    /* The guest will send nothing more and either closed or has been told
+     * the host sends nothing more. */
     if (connection.guestShutSend && connection.pending.empty() &&
         (connection.guestShutReceive || connection.hostEof)) {
         scheduleReset(connection, true);
@@ -556,11 +622,16 @@ void VirtioVsockDevice::terminate(Connection& connection, int openError)
 {
     if (connection.opening)
         connection.opening->fail(openError != 0 ? openError : ECONNRESET);
+    closeStream(connection);
     table_.erase(connection.id);
 }
 
 void VirtioVsockDevice::closeStream(Connection& connection) noexcept
 {
+    if (connection.drainDeadline) {
+        gateway_->events().cancelDrainTimer(connection.id);
+        connection.drainDeadline.reset();
+    }
     connection.stream.reset();
     connection.readEnabled = false;
     connection.writeEnabled = false;

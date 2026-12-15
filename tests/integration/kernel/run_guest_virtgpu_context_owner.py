@@ -15,6 +15,7 @@ no process the imitation names. macOS only.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -48,13 +49,9 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--ncpus", required=True, type=int)
-    parser.add_argument(
-        "--probe-timeout", required=True, type=int, metavar="SECONDS"
-    )
+    parser.add_argument("--probe-timeout", required=True, type=int, metavar="SECONDS")
     parser.add_argument("--cxxflags", default="")
-    parser.add_argument(
-        "--guest-argument", action="append", default=[], metavar="ARGUMENT"
-    )
+    parser.add_argument("--guest-argument", action="append", default=[], metavar="ARGUMENT")
     arguments = parser.parse_args()
 
     guest_probe = f"{GUEST_DIRECTORY}/probe.cpp"
@@ -86,15 +83,13 @@ def main() -> int:
     if result.return_code != 0:
         problems.append(f"the probe reported {result.return_code} failure(s)")
     owners = {
-        kind: (int(pid), comm, int(size))
-        for kind, pid, comm, size in OWNER.findall(result.output)
+        kind: (int(pid), comm, int(size)) for kind, pid, comm, size in OWNER.findall(result.output)
     }
     for kind in ("gl", "vk", "spoof"):
         if kind not in owners:
             problems.append(f"the {kind} process did not report")
     holders = [
-        (int(pid), comm, int(mebibytes))
-        for pid, comm, mebibytes, _ in HOLDER.findall(console)
+        (int(pid), comm, int(mebibytes)) for pid, comm, mebibytes, _ in HOLDER.findall(console)
     ]
     for kind, (pid, comm, size) in owners.items():
         expected = comm.translate(KERNEL_REPLACES)
@@ -106,21 +101,16 @@ def main() -> int:
             default=None,
         )
         if best is None:
-            problems.append(
-                f"no holder {pid}:{expected} for the {kind} process"
-            )
+            problems.append(f"no holder {pid}:{expected} for the {kind} process")
         elif best < wanted:
             problems.append(
-                f"{kind} {pid}:{expected} was credited {best} MiB of "
-                f"the {wanted} MiB it holds"
+                f"{kind} {pid}:{expected} was credited {best} MiB of the {wanted} MiB it holds"
             )
         else:
             print(f"PASS {kind} {pid}:{expected} credited {best} MiB")
     for pid, comm, _ in holders:
         if pid == 1 or (comm == "z" and pid != 0):
-            problems.append(
-                f"the imitation moved memory to process {pid}:{comm}"
-            )
+            problems.append(f"the imitation moved memory to process {pid}:{comm}")
     if problems:
         raise RuntimeError("; ".join(problems))
     return 0

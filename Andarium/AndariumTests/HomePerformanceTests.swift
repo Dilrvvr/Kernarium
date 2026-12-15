@@ -2,16 +2,17 @@
 
 import AndariumCore
 import AndariumCoreTestSupport
+import GuestHostCore
 import SwiftUI
 import Testing
 import UIKit
 @testable import Andarium
 
 /// Home's Performance section as the application draws it and VoiceOver reads
-/// it: "120 Hz" where the screen can show it, JIT's status, last and with its
-/// note, where a build can have it, and the section when at least one of them
-/// is. AOT has no group, whether the build carries the translated libraries or
-/// not. SwiftUI publishes its
+/// it: JIT's status with its note, where a build can have it, and the section
+/// when at least one row is there, whatever the screen shows ("120 Hz" is in
+/// the Display sheet, `DisplaySheetTests`). AOT has no row, whether the build
+/// carries the translated libraries or not. SwiftUI publishes its
 /// accessibility elements only while application accessibility is on (the
 /// Simulator preference `ApplicationAccessibilityEnabled`, as `Kernarium/
 /// scripts/run-ios-simulator-tests.sh` sets it).
@@ -27,9 +28,9 @@ struct HomePerformanceTests {
     private var jitOffLabel: String { JitStatus.State.off.look.spoken }
 
     /// A model with the rows' conditions stated: a screen that shows 120
-    /// frames a second or 60, a build that has the JIT row or not, and one
-    /// that carries the translated libraries (AOT) or not, which changes
-    /// nothing in the section.
+    /// frames a second or 60, which changes nothing in the section, a build
+    /// that has the JIT row or not, and one that carries the translated
+    /// libraries (AOT) or not, which changes nothing either.
     private func model(highRefresh: Bool, jit: Bool, guest: Bool = true, aot: Bool = false) -> AppModel {
         let model = AppModel(
             guest: guest ? Guest.fresh(on: host) : nil, host: host,
@@ -48,12 +49,7 @@ struct HomePerformanceTests {
     }
 
     /// Every accessibility node under `node`.
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The labels of `section` once it has laid out: they are read after the
     /// label `expected` is there, or after the layout has had its time when
@@ -78,11 +74,12 @@ struct HomePerformanceTests {
         return found
     }
 
-    /// The row of 120 Hz reads as its footnote and then the control's label.
+    /// What the Display sheet's row of 120 Hz reads as, which no row of this
+    /// section does.
     private var refreshLabel: String { "\(footnote), 120 Hz" }
 
     /// The sentence under JIT's status, as the owner worded it.
-    private let jitNote = "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT."
+    private let jitNote = "JIT is experimental: faster at heavy work, but apps may start more slowly."
     /// Whether a label belongs to a group the translated libraries once had.
     private func isAot(_ label: String) -> Bool {
         label.hasPrefix("AOT") || label.contains("Translated system libraries")
@@ -113,27 +110,25 @@ struct HomePerformanceTests {
         return nodes(in: view).first { $0.accessibilityLabel == label }
     }
 
-    /// One section under one heading, its groups in the order 120 Hz, JIT
-    /// (every row and note below the one before it), and JIT's note last; a
-    /// build that carries the translated libraries has no group of theirs.
-    @Test func theGroupsAreOneSectionWithJitsStatusAndItsNoteLast() async throws {
+    /// One section under one heading, JIT's status and then its note beneath
+    /// it, on a screen that shows 120 Hz as on one that does not; a build that
+    /// carries the translated libraries has no row of theirs.
+    @Test func theSectionIsOneHeadingWithJitsStatusAndItsNoteLast() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true, aot: true)
         let controller = try await hosted(model, expecting: [jitNote], in: lease)
         let all = nodes(in: controller.view).compactMap(\.accessibilityLabel)
         let header = try #require(all.firstIndex(of: "Performance"), "\(all)")
-        let refresh = try #require(all.firstIndex(of: refreshLabel), "\(all)")
         let jit = try #require(all.firstIndex(of: jitOffLabel), "\(all)")
         let note = try #require(all.firstIndex(of: jitNote), "\(all)")
-        #expect(
-            header < refresh && refresh < jit && jit < note,
-            "the order is not Performance, 120 Hz, JIT, its note: \(all)")
+        #expect(header < jit && jit < note, "the order is not Performance, JIT, its note: \(all)")
         #expect(all.filter { $0 == "Performance" }.count == 1, "one section: \(all)")
         #expect(all.filter { $0 == jitNote }.count == 1, "one note: \(all)")
-        #expect(!all.contains(where: isAot), "a group of the translated libraries: \(all)")
+        #expect(!all.contains(where: isAot), "a row of the translated libraries: \(all)")
+        #expect(!all.contains { $0.contains("120 Hz") }, "the 120 Hz row is back: \(all)")
         // On the screen as well: each row ends above the next one begins.
-        let frames = try [refreshLabel, jitOffLabel, jitNote].map { label in
+        let frames = try [jitOffLabel, jitNote].map { label in
             try #require(nodeLabelled(label, in: controller.view), "no \(label)").accessibilityFrame
         }
         for (above, below) in zip(frames, frames.dropFirst()) {
@@ -155,7 +150,7 @@ struct HomePerformanceTests {
                 expecting: jitNote, in: lease)
             #expect(without == carrying, "120 Hz \(highRefresh): \(without) against \(carrying)")
             #expect(!carrying.contains(where: isAot), "\(carrying)")
-            #expect(carrying.contains(refreshLabel) == highRefresh, "\(carrying)")
+            #expect(!carrying.contains(refreshLabel), "\(carrying)")
         }
     }
 
@@ -214,34 +209,43 @@ struct HomePerformanceTests {
         }
     }
 
-    @Test func onAScreenThatShowsSixtyTheSectionHoldsJitAlone() async throws {
+    @Test func theSectionHoldsJitAloneOnAScreenThatShowsSixtyAndOnOneThatShowsMore() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
-        let model = model(highRefresh: false, jit: true, aot: true)
-        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: jitOffLabel, in: lease)
-        #expect(all.contains("Performance") && all.contains(jitOffLabel), "\(all)")
-        #expect(!all.contains { $0.contains("120 Hz") }, "a 60 Hz screen was offered 120 Hz: \(all)")
+        for highRefresh in [false, true] {
+            let model = model(highRefresh: highRefresh, jit: true, aot: true)
+            let all = try await labels(of: HomePerformanceSection(), model: model, expecting: jitOffLabel, in: lease)
+            #expect(all.contains("Performance") && all.contains(jitOffLabel), "\(all)")
+            #expect(!all.contains { $0.contains("120 Hz") }, "120 Hz \(highRefresh): \(all)")
+        }
     }
 
-    @Test func withNoJitTheSectionHoldsTheHundredAndTwentyHertzRowAlone() async throws {
-        let lease = try await HostWindow.take()
-        defer { lease.give() }
-        let model = model(highRefresh: true, jit: false, aot: true)
-        let all = try await labels(of: HomePerformanceSection(), model: model, expecting: refreshLabel, in: lease)
-        #expect(all.contains("Performance"), "\(all)")
-        #expect(!all.contains { $0.hasPrefix("JIT") }, "a build with no JIT has the row: \(all)")
-    }
-
-    @Test func withNeitherRowThereIsNoSection() async throws {
+    /// The rows the section draws are what decides whether it is drawn: no
+    /// row leaves no section, heading included, on a screen that shows 120 Hz
+    /// as on one that does not (the 120 Hz row is the Display sheet's).
+    @Test func withNoRowThereIsNoSection() async throws {
+        #expect(HomePerformanceSection.rows(jitAvailable: true, offersJit: true) == [.jit])
+        #expect(HomePerformanceSection.rows(jitAvailable: false, offersJit: true).isEmpty)
+        // A build without the JIT (the AltStore configuration's `NO_JIT`) has no JIT row, whatever the runtime
+        // offers, and no 120 Hz row either: on a screen that shows 120 Hz it has no Performance section at all.
+        #expect(HomePerformanceSection.rows(jitAvailable: true, offersJit: false).isEmpty)
+        #expect(HomePerformanceSection.rows(jitAvailable: false, offersJit: false).isEmpty)
+        #if NO_JIT
+        #expect(!model(highRefresh: true, jit: true, aot: true).offersJit, "the build has no JIT")
+        #else
+        #expect(model(highRefresh: true, jit: true, aot: true).offersJit, "the build has the JIT")
+        #endif
         let lease = try await HostWindow.take()
         defer { lease.give() }
         // The translated libraries are no row: a build that carries them and has
-        // neither of the others draws nothing either.
-        let all = try await labels(
-            of: HomePerformanceSection(), model: model(highRefresh: false, jit: false, aot: true), expecting: nil,
-            in: lease)
-        #expect(!all.contains("Performance"), "an empty section: \(all)")
-        #expect(all.isEmpty, "\(all)")
+        // no JIT draws nothing either.
+        for highRefresh in [false, true] {
+            let all = try await labels(
+                of: HomePerformanceSection(), model: model(highRefresh: highRefresh, jit: false, aot: true),
+                expecting: nil, in: lease)
+            #expect(!all.contains("Performance"), "an empty section, 120 Hz \(highRefresh): \(all)")
+            #expect(all.isEmpty, "120 Hz \(highRefresh): \(all)")
+        }
     }
 
     @Test func withNoGuestThereIsNoSection() async throws {
@@ -257,11 +261,11 @@ struct HomePerformanceTests {
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true)
         let all = try await labels(of: SystemSection(), model: model, expecting: "Edit system", in: lease)
-        #expect(all.contains { $0.hasPrefix("Resolution") }, "\(all)")
+        #expect(all.contains { $0.hasPrefix("Display") }, "\(all)")
         #expect(!all.contains { $0.contains("120 Hz") }, "Virtual machine still has the row: \(all)")
     }
 
-    @Test func theHundredAndTwentyHertzSwitchKeepsItsStateAndJitHasNoSwitch() async throws {
+    @Test func jitHasNoSwitchAndTheSectionHasNoSwitchOfAnyOtherRow() async throws {
         let lease = try await HostWindow.take()
         defer { lease.give() }
         let model = model(highRefresh: true, jit: true)
@@ -278,13 +282,11 @@ struct HomePerformanceTests {
             } while found == nil && ContinuousClock.now < deadline
             return try #require(found, "no \(label): \(nodes(in: controller.view).compactMap(\.accessibilityLabel))")
         }
-        #expect(try await node(refreshLabel).accessibilityValue == "0")
+        // JIT's status is no control: no value, and no switch at all, with 120 Hz on as well.
         model.setHighRefresh(true)
-        #expect(try await node(refreshLabel).accessibilityValue == "1")
-        // JIT's status is no control: no value, and no switch of its own.
         let jit = try await node(jitOffLabel)
         #expect(jit.accessibilityValue == nil)
-        #expect(!nodes(in: controller.view).contains { $0 is UISwitch && ($0.accessibilityLabel ?? "").hasPrefix("JIT") })
+        #expect(!nodes(in: controller.view).contains { $0 is UISwitch }, "a switch in the section")
     }
 
     /// A row with a step opens the project's wiki page, and VoiceOver reads it

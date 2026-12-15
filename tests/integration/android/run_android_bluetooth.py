@@ -52,6 +52,7 @@ usage: run_android_bluetooth.py --emulator uml-darwin-android17 --release DIR --
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -80,7 +81,9 @@ REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -118,7 +121,10 @@ PROBE_ACTIVITY = f"{PROBE_PACKAGE}/.BluetoothActivity"
 PROBE_FOCUS = f"{PROBE_PACKAGE}/{PROBE_PACKAGE}.BluetoothActivity"
 PROBE_ACTION = f"{PROBE_PACKAGE}.COMMAND"
 PROBE_PERMISSIONS = (
-    "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.ACCESS_FINE_LOCATION")
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.BLUETOOTH_CONNECT",
+    "android.permission.ACCESS_FINE_LOCATION",
+)
 SETTINGS_PACKAGE = "com.android.settings"
 #: The title of the pairing row of Settings' Bluetooth page (the string `bluetooth_pairing_pref_title`) and of its
 #: Connected devices page, in English. The runner has no way to read a string of the Settings package by its name from a
@@ -128,8 +134,14 @@ PAIRING_ENTRY = "Pair new device"
 #: and the two components of the pages the boot with Bluetooth enables (the activities' names are the patch's).
 SETTINGS_PAGES = (
     ("the Bluetooth settings intent", "-a android.settings.BLUETOOTH_SETTINGS"),
-    ("Connected devices", f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$ConnectedDeviceDashboardActivity'"),
-    ("Bluetooth", f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$BluetoothDashboardActivity'"),
+    (
+        "Connected devices",
+        f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$ConnectedDeviceDashboardActivity'",
+    ),
+    (
+        "Bluetooth",
+        f"-n '{SETTINGS_PACKAGE}/{SETTINGS_PACKAGE}.Settings$BluetoothDashboardActivity'",
+    ),
 )
 UI_DUMP_PATH = "/data/local/tmp/bluetooth-surfaces.xml"
 #: A dump is taken twice at most: the platform answers that it has no idle state while a page still animates.
@@ -163,10 +175,11 @@ class PageAbsent(Failure):
 
 def long_uuid(short: str) -> str:
     """The text of a UUID given as four hexadecimal digits or in full."""
-    return (f"0000{short.lower()}{BASE_UUID_SUFFIX}" if len(short) == 4 else short.lower())
+    return f"0000{short.lower()}{BASE_UUID_SUFFIX}" if len(short) == 4 else short.lower()
 
 
 # ---- The peripherals of the run: what the probe is told to serve, and what a guest must see of each.
+
 
 @dataclass(frozen=True)
 class Characteristic:
@@ -207,8 +220,14 @@ BOX_CHARACTERISTICS = (
     Characteristic(box_uuid(6), 0x0A, bytes([5])),
 )
 PERIPHERALS = (
-    Peripheral("heart-rate", "Heart", True, 0x06, HEART_RATE,
-               (Characteristic(HEART_RATE_MEASUREMENT, 0x10, bytes([0, 60]), (CCCD,)),)),
+    Peripheral(
+        "heart-rate",
+        "Heart",
+        True,
+        0x06,
+        HEART_RATE,
+        (Characteristic(HEART_RATE_MEASUREMENT, 0x10, bytes([0, 60]), (CCCD,)),),
+    ),
     Peripheral("box", "Box", True, 0x06, BOX_SERVICE, BOX_CHARACTERISTICS),
     # The same box with a radio that writes 20 bytes at most: the guest's MTU is 23 and a 300-byte value is read in blobs.
     Peripheral("box", "Small", True, 0x06, BOX_SERVICE, BOX_CHARACTERISTICS, max_write=20),
@@ -272,7 +291,9 @@ def scan_record_problems(item: Peripheral, peer: dict) -> list[str]:
         if peer.get("txPower") != BEACON_TX_POWER:
             problems.append(f"transmit power {peer.get('txPower')}, not {BEACON_TX_POWER}")
     elif peer.get("serviceData") or peer.get("manufacturer"):
-        problems.append(f"service or manufacturer data {peer.get('serviceData')} {peer.get('manufacturer')}")
+        problems.append(
+            f"service or manufacturer data {peer.get('serviceData')} {peer.get('manufacturer')}"
+        )
     raw = bytes.fromhex(peer.get("raw", "")).rstrip(b"\0")
     if raw != expected_scan_record(item):
         problems.append(f"record {raw.hex()}, not {expected_scan_record(item).hex()}")
@@ -281,19 +302,25 @@ def scan_record_problems(item: Peripheral, peer: dict) -> list[str]:
 
 # ---- The attribute table the bridge builds (design B9), as the guest's stack sees it.
 
+
 @dataclass
 class ExpectedService:
     uuid: str
     start: int
-    characteristics: list[tuple[str, int, int, int, list[str]]]  # uuid, properties, declaration, value, descriptors
+    characteristics: list[
+        tuple[str, int, int, int, list[str]]
+    ]  # uuid, properties, declaration, value, descriptors
 
 
 def expected_tree(item: Peripheral) -> list[ExpectedService]:
     """The services of a peripheral with their handles: the two synthetic services first, then the peripheral's from
     0x0a; a characteristic that notifies or indicates has a Client Characteristic Configuration, listed or added."""
     services = [
-        ExpectedService(long_uuid("1800"), 0x01, [
-            (long_uuid("2a00"), 0x02, 0x02, 0x03, []), (long_uuid("2a01"), 0x02, 0x04, 0x05, [])]),
+        ExpectedService(
+            long_uuid("1800"),
+            0x01,
+            [(long_uuid("2a00"), 0x02, 0x02, 0x03, []), (long_uuid("2a01"), 0x02, 0x04, 0x05, [])],
+        ),
         ExpectedService(long_uuid("1801"), 0x06, [(long_uuid("2a05"), 0x20, 0x07, 0x08, [CCCD])]),
     ]
     if item.service:
@@ -304,7 +331,9 @@ def expected_tree(item: Peripheral) -> list[ExpectedService]:
             descriptors = list(characteristic.descriptors)
             if characteristic.properties & 0x30 and CCCD not in descriptors:
                 descriptors.append(CCCD)
-            service.characteristics.append((characteristic.uuid, characteristic.properties, handle, handle + 1, descriptors))
+            service.characteristics.append(
+                (characteristic.uuid, characteristic.properties, handle, handle + 1, descriptors)
+            )
             handle += 2 + len(descriptors)
         services.append(service)
     return services
@@ -317,15 +346,23 @@ def tree_problems(item: Peripheral, tree: list[dict]) -> list[str]:
     problems = []
     wanted = expected_tree(item)
     if [service["uuid"].lower() for service in tree] != [service.uuid for service in wanted]:
-        return [f"services {[service['uuid'] for service in tree]}, not {[service.uuid for service in wanted]}"]
+        return [
+            f"services {[service['uuid'] for service in tree]}, not {[service.uuid for service in wanted]}"
+        ]
     conventions = {"declaration": True, "value": True}
     for have, want in zip(tree, wanted):
         if have["instance"] != want.start:
             problems.append(f"service {want.uuid} starts at {have['instance']}, not {want.start}")
-        if [entry["uuid"].lower() for entry in have["characteristics"]] != [entry[0] for entry in want.characteristics]:
-            problems.append(f"service {want.uuid} has characteristics {[e['uuid'] for e in have['characteristics']]}")
+        if [entry["uuid"].lower() for entry in have["characteristics"]] != [
+            entry[0] for entry in want.characteristics
+        ]:
+            problems.append(
+                f"service {want.uuid} has characteristics {[e['uuid'] for e in have['characteristics']]}"
+            )
             continue
-        for entry, (uuid, properties, declaration, value, descriptors) in zip(have["characteristics"], want.characteristics):
+        for entry, (uuid, properties, declaration, value, descriptors) in zip(
+            have["characteristics"], want.characteristics
+        ):
             if entry["properties"] != properties:
                 problems.append(f"{uuid} properties {entry['properties']:#x}, not {properties:#x}")
             if [d.lower() for d in entry["descriptors"]] != descriptors:
@@ -333,11 +370,14 @@ def tree_problems(item: Peripheral, tree: list[dict]) -> list[str]:
             conventions["declaration"] &= entry["instance"] == declaration
             conventions["value"] &= entry["instance"] == value
     if not any(conventions.values()):
-        problems.append("the characteristics' instance numbers follow neither the declaration handles nor the value handles of the model")
+        problems.append(
+            "the characteristics' instance numbers follow neither the declaration handles nor the value handles of the model"
+        )
     return problems
 
 
 # ---- Readers of what the guest and the probe print. The tooling test feeds them text in the same layout.
+
 
 @dataclass
 class ProbeStatus:
@@ -356,9 +396,17 @@ class ProbeStatus:
 
 
 STATUS_FIELDS = {
-    "commands": "commands", "violations": "violations", "unknown-opcodes": "unknown_opcodes",
-    "advertisements": "advertisements", "att-requests": "att_requests", "notifications": "notifications",
-    "indications": "indications", "pairing-refused": "pairing_refused", "links": "links", "stream-opens": "stream_opens"}
+    "commands": "commands",
+    "violations": "violations",
+    "unknown-opcodes": "unknown_opcodes",
+    "advertisements": "advertisements",
+    "att-requests": "att_requests",
+    "notifications": "notifications",
+    "indications": "indications",
+    "pairing-refused": "pairing_refused",
+    "links": "links",
+    "stream-opens": "stream_opens",
+}
 
 
 def parse_probe_status(lines: list[str], start: int = 0) -> ProbeStatus | None:
@@ -413,15 +461,23 @@ def parse_radio_writes(lines: list[str], peer: str | None = None) -> list[RadioW
     """`radio write <peer> response|command <length> <hex of the first 16 bytes>` lines, in order."""
     writes = []
     for line in lines:
-        match = re.fullmatch(r"radio write (\S+) (response|command) (\d+) ([0-9a-f]*)(?:\.\.\.)?", line.strip())
+        match = re.fullmatch(
+            r"radio write (\S+) (response|command) (\d+) ([0-9a-f]*)(?:\.\.\.)?", line.strip()
+        )
         if match and (peer is None or match[1] == peer):
-            writes.append(RadioWrite(match[1], match[2] == "response", int(match[3]), bytes.fromhex(match[4])))
+            writes.append(
+                RadioWrite(match[1], match[2] == "response", int(match[3]), bytes.fromhex(match[4]))
+            )
     return writes
 
 
 def radio_calls(lines: list[str], kind: str, peer: str | None = None) -> int:
     """How many `radio <kind> <peer>` lines (connect, discover, read, notify on, ...) the probe printed."""
-    return sum(1 for line in lines if line.startswith(f"radio {kind}") and (peer is None or line.split()[2] == peer))
+    return sum(
+        1
+        for line in lines
+        if line.startswith(f"radio {kind}") and (peer is None or line.split()[2] == peer)
+    )
 
 
 def guest_controls(lines: list[str]) -> dict[str, int]:
@@ -438,11 +494,23 @@ def parse_probe_state(text: str) -> dict:
     """The probe app's files/state.json."""
     try:
         root = json.loads(text)
-        for key in ("nonce", "now", "adapter", "scan", "peers", "discovery", "gatt", "burst", "events"):
+        for key in (
+            "nonce",
+            "now",
+            "adapter",
+            "scan",
+            "peers",
+            "discovery",
+            "gatt",
+            "burst",
+            "events",
+        ):
             root[key]
         return root
     except (ValueError, KeyError, TypeError) as problem:
-        raise Failure(f"the probe's state file does not parse: {problem}: {text[:200]!r}") from problem
+        raise Failure(
+            f"the probe's state file does not parse: {problem}: {text[:200]!r}"
+        ) from problem
 
 
 def events_of(state: dict, kind: str, since: int = 0) -> list[dict]:
@@ -468,7 +536,9 @@ def parse_meminfo_rss(text: str) -> int | None:
 
 def parse_proc_meminfo(text: str) -> dict[str, int]:
     """/proc/meminfo: the kB fields by name."""
-    return {match[1]: int(match[2]) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)}
+    return {
+        match[1]: int(match[2]) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)
+    }
 
 
 def service_registered(text: str) -> bool | None:
@@ -499,12 +569,14 @@ def bluetooth_fatals(log: str) -> list[str]:
             continue
         process = THREADTIME.match(line)
         same = [line]
-        for follower in lines[index + 1:index + 9]:
+        for follower in lines[index + 1 : index + 9]:
             match = THREADTIME.match(follower)
             if process and (not match or match[1] != process[1]):
                 break
             same.append(follower)
-        if re.search(r"bluetooth|Bluetooth|com\.android\.settings|systemui|andarium", " ".join(same)):
+        if re.search(
+            r"bluetooth|Bluetooth|com\.android\.settings|systemui|andarium", " ".join(same)
+        ):
             found.append(line.strip()[:200])
     return found
 
@@ -516,7 +588,9 @@ def require_log_buffers(log: str) -> str:
     """`logcat -d` prints a `--------- beginning of ...` line for each buffer it dumps, so a log without one was not read
     (an adb error, an unready logd): its having no fatal line says nothing."""
     if not LOG_BUFFER_HEADER.search(log):
-        raise Failure(f"logcat printed no buffer header, so the log was not read: {log.strip()[-300:] or 'no output'}")
+        raise Failure(
+            f"logcat printed no buffer header, so the log was not read: {log.strip()[-300:] or 'no output'}"
+        )
     return log
 
 
@@ -528,6 +602,7 @@ def parse_focus(text: str) -> str | None:
 @dataclass(frozen=True)
 class UiNode:
     """What one node of a `uiautomator dump` says: its window's package, its text and its description."""
+
     package: str
     text: str
     description: str
@@ -540,19 +615,23 @@ def parse_ui_dump(output: str) -> list[UiNode]:
     if start < 0:
         start = output.find("<hierarchy")
     if start < 0:
-        raise Failure(f"uiautomator printed no interface dump: {output.strip()[-200:] or 'no output'}")
+        raise Failure(
+            f"uiautomator printed no interface dump: {output.strip()[-200:] or 'no output'}"
+        )
     document = output[start:]
     end = document.rfind("</hierarchy>")
     if end >= 0:
-        document = document[:end + len("</hierarchy>")]
+        document = document[: end + len("</hierarchy>")]
     try:
         root = xml_tree.fromstring(document)
     except xml_tree.ParseError as error:
         raise Failure(f"the interface dump is not XML: {error}") from error
     if root.tag != "hierarchy":
         raise Failure(f"the interface dump is a <{root.tag}>, not a hierarchy")
-    return [UiNode(node.get("package", ""), node.get("text", ""), node.get("content-desc", ""))
-            for node in root.iter("node")]
+    return [
+        UiNode(node.get("package", ""), node.get("text", ""), node.get("content-desc", ""))
+        for node in root.iter("node")
+    ]
 
 
 def normalized(text: str) -> str:
@@ -562,7 +641,9 @@ def normalized(text: str) -> str:
 def pairing_entries(nodes: list[UiNode]) -> list[UiNode]:
     """The nodes whose whole text or description is the pairing row's title (the English one)."""
     wanted = normalized(PAIRING_ENTRY)
-    return [node for node in nodes if wanted in (normalized(node.text), normalized(node.description))]
+    return [
+        node for node in nodes if wanted in (normalized(node.text), normalized(node.description))
+    ]
 
 
 def render_problem(nodes: list[UiNode]) -> str | None:
@@ -574,15 +655,27 @@ def render_problem(nodes: list[UiNode]) -> str | None:
     if not settings:
         shown = sorted({node.package for node in nodes if node.package})
         return f"no Settings window in the dump (it shows {', '.join(shown)[:120] or 'no package'})"
-    texts = {normalized(value) for node in settings for value in (node.text, node.description) if value.strip()}
+    texts = {
+        normalized(value)
+        for node in settings
+        for value in (node.text, node.description)
+        if value.strip()
+    }
     if len(texts) < PAGE_TEXTS:
         return f"the Settings window shows {len(texts)} text(s), fewer than {PAGE_TEXTS}"
     return None
 
 
 def page_texts(nodes: list[UiNode]) -> int:
-    return len({normalized(value) for node in nodes if node.package == SETTINGS_PACKAGE
-                for value in (node.text, node.description) if value.strip()})
+    return len(
+        {
+            normalized(value)
+            for node in nodes
+            if node.package == SETTINGS_PACKAGE
+            for value in (node.text, node.description)
+            if value.strip()
+        }
+    )
 
 
 def start_refusal(output: str) -> str | None:
@@ -593,8 +686,12 @@ def start_refusal(output: str) -> str | None:
 
 
 def selinux_denials(text: str, domain: str = "hal_bluetooth_default") -> list[str]:
-    return [line.strip()[:240] for line in text.splitlines()
-            if "avc: denied" in line and (f"scontext=u:r:{domain}:" in line or f"tcontext=u:r:{domain}:" in line)]
+    return [
+        line.strip()[:240]
+        for line in text.splitlines()
+        if "avc: denied" in line
+        and (f"scontext=u:r:{domain}:" in line or f"tcontext=u:r:{domain}:" in line)
+    ]
 
 
 def parse_manager_state(text: str) -> str | None:
@@ -607,7 +704,11 @@ def parse_ps_pid(text: str, name: str) -> int | None:
     """`ps -A -o PID,ARGS`: the pid of the process whose command is `name`."""
     for line in text.splitlines():
         words = line.split()
-        if len(words) >= 2 and words[0].isdecimal() and pathlib.PurePosixPath(words[1]).name == name:
+        if (
+            len(words) >= 2
+            and words[0].isdecimal()
+            and pathlib.PurePosixPath(words[1]).name == name
+        ):
             return int(words[0])
     return None
 
@@ -659,25 +760,44 @@ def indication_problems(sent: list[str], values: list[str], connections: list[di
 def discovery_problems(discovery: dict) -> list[str]:
     """Classic discovery as the app timed it: a start, a finish after it, and no more than DISCOVERY_SECONDS between."""
     started, finished = discovery.get("startedMs"), discovery.get("finishedMs")
-    if not isinstance(started, int) or not isinstance(finished, int) or started <= 0 or finished < started:
-        return [f"the app timed no discovery from its start to its finish (started {started}, finished {finished})"]
+    if (
+        not isinstance(started, int)
+        or not isinstance(finished, int)
+        or started <= 0
+        or finished < started
+    ):
+        return [
+            f"the app timed no discovery from its start to its finish (started {started}, finished {finished})"
+        ]
     took = (finished - started) / 1000
-    return [f"discovery took {took:.1f} s, over {DISCOVERY_SECONDS} s"] if took > DISCOVERY_SECONDS else []
+    return (
+        [f"discovery took {took:.1f} s, over {DISCOVERY_SECONDS} s"]
+        if took > DISCOVERY_SECONDS
+        else []
+    )
 
 
 def connect_failure_problem(outcome: str) -> str | None:
     """A BR/EDR connect to a device that is not there ends in the IOException the API documents for a failed connect."""
     if outcome == "connected":
         return "a BR/EDR connect succeeded"
-    return None if outcome == "IOException" else f"the BR/EDR connect ended with {outcome}, not an IOException"
+    return (
+        None
+        if outcome == "IOException"
+        else f"the BR/EDR connect ended with {outcome}, not an IOException"
+    )
 
 
 def stream_cycle_problem(lines: list[str]) -> str | None:
     """What the probe saw of one cycle of Bluetooth off and on: the guest's CLOSED and, after it, its OPEN."""
-    events = [match[1] for line in lines if (match := re.fullmatch(r"guest control (open|closed)", line.strip()))]
+    events = [
+        match[1]
+        for line in lines
+        if (match := re.fullmatch(r"guest control (open|closed)", line.strip()))
+    ]
     if "closed" not in events:
         return f"no CLOSED (saw {events})"
-    if "open" not in events[events.index("closed"):]:
+    if "open" not in events[events.index("closed") :]:
         return f"no OPEN after its CLOSED (saw {events})"
     return None
 
@@ -692,13 +812,16 @@ def pid_problem(what: str, before: int | None, after: int | None) -> str | None:
 @dataclass
 class SuspendView:
     """What the guest says of its power: its wakefulness, the suspends the kernel counted, and its uptime."""
+
     wakefulness: str | None
     suspends: int | None
     uptime: str | None
 
     def describe(self) -> str:
-        return (f"wakefulness {self.wakefulness or '?'}, suspends {self.suspends if self.suspends is not None else 'n/a'}, "
-                f"uptime {self.uptime or '?'}")
+        return (
+            f"wakefulness {self.wakefulness or '?'}, suspends {self.suspends if self.suspends is not None else 'n/a'}, "
+            f"uptime {self.uptime or '?'}"
+        )
 
 
 def parse_suspend_view(power: str, stats: str, uptime: str) -> SuspendView:
@@ -706,12 +829,17 @@ def parse_suspend_view(power: str, stats: str, uptime: str) -> SuspendView:
     wakefulness = re.search(r"mWakefulness=(\w+)", power)
     count = stats.strip()
     words = uptime.split()
-    return SuspendView(wakefulness[1] if wakefulness else None, int(count) if count.isdecimal() else None,
-                       words[0] if words else None)
+    return SuspendView(
+        wakefulness[1] if wakefulness else None,
+        int(count) if count.isdecimal() else None,
+        words[0] if words else None,
+    )
 
 
-NO_AUTOSUSPEND = ("the guest cannot autosuspend while an adb host is attached (init holds a wakelock while "
-                  "sys.kernarium.adb.host_connected=1), and this run reaches the guest through adb")
+NO_AUTOSUSPEND = (
+    "the guest cannot autosuspend while an adb host is attached (init holds a wakelock while "
+    "sys.kernarium.adb.host_connected=1), and this run reaches the guest through adb"
+)
 
 
 def suspend_unmet(awake: SuspendView, asleep: SuspendView) -> str | None:
@@ -729,12 +857,20 @@ def suspend_unmet(awake: SuspendView, asleep: SuspendView) -> str | None:
 def burst_problems(writes: list[RadioWrite], count: int, size: int) -> list[str]:
     """The writes without response of the app's burst as the radio received them: each carries its number in its first
     four bytes, big endian, and all `count` must arrive once, in order."""
-    numbers = [int.from_bytes(item.prefix[:4], "big") for item in writes if not item.with_response and item.length == size]
+    numbers = [
+        int.from_bytes(item.prefix[:4], "big")
+        for item in writes
+        if not item.with_response and item.length == size
+    ]
     if numbers == list(range(count)):
         return []
-    wrong = next((index for index, (have, want) in enumerate(zip(numbers, range(count))) if have != want),
-                 min(len(numbers), count))
-    return [f"{len(numbers)} of {count} writes without response reached the peripheral, in order up to number {wrong}"]
+    wrong = next(
+        (index for index, (have, want) in enumerate(zip(numbers, range(count))) if have != want),
+        min(len(numbers), count),
+    )
+    return [
+        f"{len(numbers)} of {count} writes without response reached the peripheral, in order up to number {wrong}"
+    ]
 
 
 def new_fatals(before: list[str], after: list[str]) -> list[str]:
@@ -756,9 +892,17 @@ def mean(values: list[float]) -> float:
 
 # ---- The guest and the probe on the host.
 
+
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 forward_port: int, bluetooth: bool) -> None:
+    def __init__(
+        self,
+        adb: str,
+        serial: str,
+        process: subprocess.Popen,
+        log: pathlib.Path,
+        forward_port: int,
+        bluetooth: bool,
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
@@ -769,10 +913,18 @@ class Guest:
         self.launched_at = time.monotonic()
         self.booted_at = 0.0
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -792,8 +944,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def pid_of(self, name: str) -> int | None:
         result = self.adb_run("shell", f"pidof {shlex.quote(name)}")
@@ -833,9 +987,13 @@ class Guest:
                 self.broadcast("dump", nonce=nonce)
                 asked = time.monotonic()
             time.sleep(0.3)
-        raise Failure(f"the probe wrote no state with its nonce in {PROBE_SECONDS} s: {text[:200]!r}")
+        raise Failure(
+            f"the probe wrote no state with its nonce in {PROBE_SECONDS} s: {text[:200]!r}"
+        )
 
-    def wait_state(self, description: str, seconds: float, check: Callable[[dict], str | None]) -> dict:
+    def wait_state(
+        self, description: str, seconds: float, check: Callable[[dict], str | None]
+    ) -> dict:
         """The app's state once `check` of it returns None; its last message is the failure."""
         deadline = time.monotonic() + seconds
         message: str | None = "not checked"
@@ -850,8 +1008,13 @@ class Guest:
             time.sleep(0.5)
 
 
-def wait_until(description: str, seconds: float, check: Callable[[], str | None],
-               guest: Guest | None = None, interval: float = 1.0) -> None:
+def wait_until(
+    description: str,
+    seconds: float,
+    check: Callable[[], str | None],
+    guest: Guest | None = None,
+    interval: float = 1.0,
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -870,8 +1033,10 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise Failure(f"the guest exited with status {process.returncode}:\n"
-                          + log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {process.returncode}:\n"
+                + log.read_text(errors="replace")[-3000:]
+            )
         for _, port, found in FORWARD.findall(log.read_text(errors="replace")):
             if int(found) == guest_port:
                 return int(port)
@@ -887,8 +1052,15 @@ class PeerHost:
     does not (the HAL starts listening some way into the boot): a probe that ends before the guest has spoken is started
     again, for `supervise_seconds`. Each start has its own random salt and so its own addresses; the live one is read."""
 
-    def __init__(self, binary: pathlib.Path, port: int, private: pathlib.Path, seconds: int, name: str = "peers",
-                 supervise_seconds: float = 0.0) -> None:
+    def __init__(
+        self,
+        binary: pathlib.Path,
+        port: int,
+        private: pathlib.Path,
+        seconds: int,
+        name: str = "peers",
+        supervise_seconds: float = 0.0,
+    ) -> None:
         self.binary = binary
         self.port = port
         self.private = private
@@ -914,9 +1086,21 @@ class PeerHost:
         self.log = self.private / f"{self.name}-{self.generation}.log"
         self.stream = self.log.open("wb")
         self.process = subprocess.Popen(
-            [str(self.binary), "--port", str(self.port), "--seconds", str(self.seconds), "--peers", str(self.peers_file),
-             "--commands"],
-            stdin=subprocess.PIPE, stdout=self.stream, stderr=subprocess.STDOUT, start_new_session=True)
+            [
+                str(self.binary),
+                "--port",
+                str(self.port),
+                "--seconds",
+                str(self.seconds),
+                "--peers",
+                str(self.peers_file),
+                "--commands",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=self.stream,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
 
     def release(self) -> None:
         """Lets go of the files of a probe that has ended."""
@@ -952,14 +1136,18 @@ class PeerHost:
 
     def send(self, command: str) -> None:
         if not self.alive() or self.process.stdin is None:
-            raise Failure(f"the probe exited (status {self.process.poll()}): " + "; ".join(self.lines()[-5:]))
+            raise Failure(
+                f"the probe exited (status {self.process.poll()}): " + "; ".join(self.lines()[-5:])
+            )
         try:
             self.process.stdin.write((command + "\n").encode())
             self.process.stdin.flush()
         except OSError as problem:
             raise Failure(f"the probe's commands are closed: {problem}") from problem
 
-    def wait_line(self, description: str, seconds: float, accept: Callable[[str], bool], since: int = 0) -> int:
+    def wait_line(
+        self, description: str, seconds: float, accept: Callable[[str], bool], since: int = 0
+    ) -> int:
         """The index of the first output line at or after `since` that `accept` takes."""
         deadline = time.monotonic() + seconds
         while True:
@@ -968,10 +1156,14 @@ class PeerHost:
                 if accept(lines[index]):
                     return index
             if time.monotonic() > deadline:
-                raise Failure(f"{description}: no such line from the probe in {seconds:.0f} s "
-                              f"(last: {lines[-3:]})")
+                raise Failure(
+                    f"{description}: no such line from the probe in {seconds:.0f} s "
+                    f"(last: {lines[-3:]})"
+                )
             if not self.alive() and len(self.lines()) == len(lines) and self.thread is None:
-                raise Failure(f"{description}: the probe exited (status {self.process.poll()}): {lines[-3:]}")
+                raise Failure(
+                    f"{description}: the probe exited (status {self.process.poll()}): {lines[-3:]}"
+                )
             time.sleep(0.2)
 
     def wait_addresses(self, seconds: float = EVENT_SECONDS) -> dict[str, str]:
@@ -985,14 +1177,18 @@ class PeerHost:
                     self.addresses = found
                     return found
             time.sleep(0.2)
-        raise Failure(f"no probe stayed connected with the peripherals' addresses in {seconds:.0f} s "
-                      f"(last: {self.lines()[-3:]})")
+        raise Failure(
+            f"no probe stayed connected with the peripherals' addresses in {seconds:.0f} s "
+            f"(last: {self.lines()[-3:]})"
+        )
 
     def status(self) -> ProbeStatus:
         """The counters of the probe now: asks for them and reads the block that follows."""
         before = len(self.lines())
         self.send("status")
-        self.wait_line("the probe's status", EVENT_SECONDS, lambda line: line == "status end", before)
+        self.wait_line(
+            "the probe's status", EVENT_SECONDS, lambda line: line == "status end", before
+        )
         status = parse_probe_status(self.lines(), before)
         if status is None:
             raise Failure("the probe's status block does not parse")
@@ -1016,25 +1212,40 @@ class PeerHost:
         self.release()
 
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, bluetooth: bool,
-                instance: pathlib.Path | None = None, name: str = "guest",
-                on_forward: Callable[[int], None] | None = None) -> Guest:
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    bluetooth: bool,
+    instance: pathlib.Path | None = None,
+    name: str = "guest",
+    on_forward: Callable[[int], None] | None = None,
+) -> Guest:
     """Boots the release (with the Bluetooth argument for `bluetooth`) and returns it once boot has completed.
     `on_forward` is called with the host port of the HAL's stream as soon as the launcher reports it: the peripherals'
     host starts there, so that the HAL finds it while the guest boots.
     The launcher is this function's until it returns the guest: a failure or an interrupt before it stops the launcher."""
     instance = instance or options.instance or private / f"instance-{name}"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -1042,18 +1253,30 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, bl
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         f"--vsock-forward=127.0.0.1:0-{HAL_PORT}",
         *([BLUETOOTH_ARGUMENT] if bluetooth else []),
     ]
     log = private / f"{name}-launcher.log"
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     try:
-        guest = Guest(adb, serial, process, log, vsock_forward_port(log, process, HAL_PORT), bluetooth)
+        guest = Guest(
+            adb, serial, process, log, vsock_forward_port(log, process, HAL_PORT), bluetooth
+        )
         if on_forward is not None:
             on_forward(guest.forward_port)
         boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
@@ -1102,35 +1325,70 @@ def install_and_start_probe(guest: Guest, apk: pathlib.Path) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot; the default is a fresh one that is removed at the end")
-    parser.add_argument("--probe-apk", type=pathlib.Path,
-                        help="AndariumBluetoothProbe.apk (tests/integration/android/bluetooth/build-apk.sh); required")
-    parser.add_argument("--probe-binary", type=pathlib.Path,
-                        help="andarium-bluetooth-probe (default: built with swift build in Andarium/AndariumCore)")
-    parser.add_argument("--mode", choices=("on", "absent", "memory"), default="on",
-                        help="on: boot with Bluetooth and judge B2-B13; absent: boot without and judge B1; "
-                        "memory: B12, the guest's cost with and without")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot; the default is a fresh one that is removed at the end",
+    )
+    parser.add_argument(
+        "--probe-apk",
+        type=pathlib.Path,
+        help="AndariumBluetoothProbe.apk (tests/integration/android/bluetooth/build-apk.sh); required",
+    )
+    parser.add_argument(
+        "--probe-binary",
+        type=pathlib.Path,
+        help="andarium-bluetooth-probe (default: built with swift build in Andarium/AndariumCore)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("on", "absent", "memory"),
+        default="on",
+        help="on: boot with Bluetooth and judge B2-B13; absent: boot without and judge B1; "
+        "memory: B12, the guest's cost with and without",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
-    parser.add_argument("--boots", type=int, default=3, help="boots of each kind of the memory mode")
-    parser.add_argument("--rows", help="only these rows, for example B2,B4 (the default is every row of the mode)")
-    parser.add_argument("--log-dir", type=pathlib.Path,
-                        help="keep the launcher, the probe host and the guest log below this directory")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
+    parser.add_argument(
+        "--boots", type=int, default=3, help="boots of each kind of the memory mode"
+    )
+    parser.add_argument(
+        "--rows", help="only these rows, for example B2,B4 (the default is every row of the mode)"
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=pathlib.Path,
+        help="keep the launcher, the probe host and the guest log below this directory",
+    )
     return parser
 
 
 # ---- The rows.
+
 
 class NotRun(Exception):
     """A row that was not run, with the reason."""
@@ -1146,7 +1404,13 @@ class Row:
 class Session:
     """What the rows share: the guest, the peripherals' host and the app."""
 
-    def __init__(self, options: argparse.Namespace, adb: str, private: pathlib.Path, binary: pathlib.Path | None) -> None:
+    def __init__(
+        self,
+        options: argparse.Namespace,
+        adb: str,
+        private: pathlib.Path,
+        binary: pathlib.Path | None,
+    ) -> None:
         self.options = options
         self.adb = adb
         self.private = private
@@ -1176,13 +1440,24 @@ class Session:
         assert self.binary is not None
         self.peer_runs += 1
         seconds = int(self.options.boot_timeout + 3600)
-        peers = PeerHost(self.binary, port, self.private, seconds, name=f"peers{self.peer_runs}",
-                         supervise_seconds=float(self.options.boot_timeout + 120))
+        peers = PeerHost(
+            self.binary,
+            port,
+            self.private,
+            seconds,
+            name=f"peers{self.peer_runs}",
+            supervise_seconds=float(self.options.boot_timeout + 120),
+        )
         self.peers = peers
         return peers
 
-    def wait_event(self, description: str, seconds: float, kind: str,
-                   where: Callable[[dict], bool] = lambda event: True) -> tuple[dict, dict]:
+    def wait_event(
+        self,
+        description: str,
+        seconds: float,
+        kind: str,
+        where: Callable[[dict], bool] = lambda event: True,
+    ) -> tuple[dict, dict]:
         """The first event of a kind the app has recorded (that `where` takes), with the state it was read from."""
         found: dict = {}
 
@@ -1196,7 +1471,9 @@ class Session:
         state = self.g.wait_state(description, seconds, check)
         return found, state
 
-    def count_events(self, state: dict, kind: str, where: Callable[[dict], bool] = lambda event: True) -> int:
+    def count_events(
+        self, state: dict, kind: str, where: Callable[[dict], bool] = lambda event: True
+    ) -> int:
         return sum(1 for event in events_of(state, kind) if where(event))
 
     def act(self, cmd: str, **extras: object) -> None:
@@ -1208,7 +1485,9 @@ class Session:
     def start_scan(self, mode: str = "low-latency") -> None:
         """The app's scan, after the wait that Android's own limit on scan starts asks for."""
         now = time.monotonic()
-        self.scan_starts = [moment for moment in self.scan_starts if now - moment < SCAN_WINDOW_SECONDS + 1]
+        self.scan_starts = [
+            moment for moment in self.scan_starts if now - moment < SCAN_WINDOW_SECONDS + 1
+        ]
         if len(self.scan_starts) >= SCAN_STARTS:
             time.sleep(self.scan_starts[0] + SCAN_WINDOW_SECONDS + 1 - now)
         self.scan_starts.append(time.monotonic())
@@ -1221,8 +1500,15 @@ class Session:
         self.g.broadcast("reset")
         self.start_scan()
         try:
-            self.g.wait_state(f"the scan hearing {name}", SCAN_SECONDS * 2,
-                              lambda state: None if any(peer["address"] == address for peer in state["peers"]) else "not heard yet")
+            self.g.wait_state(
+                f"the scan hearing {name}",
+                SCAN_SECONDS * 2,
+                lambda state: (
+                    None
+                    if any(peer["address"] == address for peer in state["peers"])
+                    else "not heard yet"
+                ),
+            )
         finally:
             self.g.broadcast("stopscan")
 
@@ -1234,14 +1520,22 @@ class Session:
             self.see(name)
         self.g.broadcast("reset")
         self.g.broadcast("connect", address=self.address(name), auto=auto)
-        self.wait_event(f"connecting to {name}", EVENT_SECONDS, "connection",
-                        lambda event: event["state"] == STATE_CONNECTED and event["status"] == GATT_SUCCESS)
+        self.wait_event(
+            f"connecting to {name}",
+            EVENT_SECONDS,
+            "connection",
+            lambda event: event["state"] == STATE_CONNECTED and event["status"] == GATT_SUCCESS,
+        )
 
     def discover(self, name: str) -> dict:
         """discoverServices of the connection and the app's list of services, checked against the model."""
         self.act("discover")
-        _, state = self.wait_event(f"discovering the services of {name}", EVENT_SECONDS, "services",
-                                   lambda event: event["status"] == GATT_SUCCESS)
+        _, state = self.wait_event(
+            f"discovering the services of {name}",
+            EVENT_SECONDS,
+            "services",
+            lambda event: event["status"] == GATT_SUCCESS,
+        )
         problems = tree_problems(peripheral_named(name), state["gatt"]["services"])
         if problems:
             raise Failure(f"the services of {name}: " + "; ".join(problems))
@@ -1249,12 +1543,18 @@ class Session:
 
     def read(self, service: str, uuid: str, seconds: float = EVENT_SECONDS) -> str:
         self.act("read", svc=service, chr=uuid)
-        event, _ = self.wait_event(f"reading {uuid}", seconds, "read",
-                                   lambda item: item["chr"].lower() == uuid and item["status"] == GATT_SUCCESS)
+        event, _ = self.wait_event(
+            f"reading {uuid}",
+            seconds,
+            "read",
+            lambda item: item["chr"].lower() == uuid and item["status"] == GATT_SUCCESS,
+        )
         return event["value"]
 
     def hal_pid(self) -> int | None:
-        return self.g.pid_of(HAL_NAME) or parse_ps_pid(self.g.try_shell("ps -A -o PID,ARGS"), HAL_NAME)
+        return self.g.pid_of(HAL_NAME) or parse_ps_pid(
+            self.g.try_shell("ps -A -o PID,ARGS"), HAL_NAME
+        )
 
     def adapter_state(self) -> str | None:
         return parse_manager_state(self.g.try_shell("dumpsys bluetooth_manager | head -8"))
@@ -1286,8 +1586,17 @@ def step(name: str, function: Callable[[], object]) -> object:
 def wait_adapter_state(session: Session, wanted: str, seconds: float, description: str) -> float:
     """Seconds until `dumpsys bluetooth_manager` says the adapter is in a state."""
     started = time.monotonic()
-    wait_until(description, seconds, lambda: None if session.adapter_state() == wanted
-               else f"the adapter is {session.adapter_state()}", session.g, interval=1.0)
+    wait_until(
+        description,
+        seconds,
+        lambda: (
+            None
+            if session.adapter_state() == wanted
+            else f"the adapter is {session.adapter_state()}"
+        ),
+        session.g,
+        interval=1.0,
+    )
     return time.monotonic() - started
 
 
@@ -1314,9 +1623,15 @@ def row_b1(session: Session) -> str:
         raise Failure("the bluetooth_manager service exists")
     state = guest.state()
     adapter = state["adapter"]
-    unsaid = [key for key in ("present", "featureBluetooth", "featureBluetoothLe") if adapter.get(key) is not False]
+    unsaid = [
+        key
+        for key in ("present", "featureBluetooth", "featureBluetoothLe")
+        if adapter.get(key) is not False
+    ]
     if unsaid:
-        raise Failure(f"the app does not say it finds no adapter or Bluetooth feature ({unsaid}): {adapter}")
+        raise Failure(
+            f"the app does not say it finds no adapter or Bluetooth feature ({unsaid}): {adapter}"
+        )
     return "no Bluetooth feature, no HAL process, no bluetooth_manager, no adapter"
 
 
@@ -1324,7 +1639,9 @@ def row_b2(session: Session) -> str:
     """The adapter is on within a minute of boot completed, and nothing fatal."""
     seconds = session.adapter_on_seconds
     if seconds is None:
-        raise Failure(f"the adapter was not STATE_ON within {ADAPTER_ON_SECONDS} s of boot completed")
+        raise Failure(
+            f"the adapter was not STATE_ON within {ADAPTER_ON_SECONDS} s of boot completed"
+        )
     state = session.g.state()
     adapter = state["adapter"]
     if adapter.get("state") != STATE_ON or not adapter.get("scanner"):
@@ -1337,12 +1654,16 @@ def row_b2(session: Session) -> str:
     if status.commands == 0:
         raise Failure("the controller saw no command from the stack")
     if status.unknown_opcodes or status.unknown_list or status.violations:
-        raise Failure(f"the controller saw {status.unknown_opcodes} unknown opcodes {status.unknown_list} "
-                      f"and {status.violations} violations")
-    return (f"adapter ON {seconds:.0f} s after boot completed, scanner {bool(adapter.get('scanner'))}, "
-            f"advertiser {bool(adapter.get('advertiser'))}, isMultipleAdvertisementSupported "
-            f"{adapter.get('multipleAdvertisement')}, offloaded filtering {adapter.get('offloadedFiltering')}; "
-            f"{status.commands} commands, {len(status.opcodes)} distinct opcodes, zero unknown")
+        raise Failure(
+            f"the controller saw {status.unknown_opcodes} unknown opcodes {status.unknown_list} "
+            f"and {status.violations} violations"
+        )
+    return (
+        f"adapter ON {seconds:.0f} s after boot completed, scanner {bool(adapter.get('scanner'))}, "
+        f"advertiser {bool(adapter.get('advertiser'))}, isMultipleAdvertisementSupported "
+        f"{adapter.get('multipleAdvertisement')}, offloaded filtering {adapter.get('offloadedFiltering')}; "
+        f"{status.commands} commands, {len(status.opcodes)} distinct opcodes, zero unknown"
+    )
 
 
 def scan_once(session: Session) -> dict[str, dict]:
@@ -1387,7 +1708,9 @@ def b4_connect(session: Session, notes: list[str]) -> None:
     """connectGatt to Box, the MTU the guest asks for and the tree the bridge shows."""
     step("connect", lambda: session.connect("Box"))
     session.act("mtu", size=517)
-    event, _ = session.wait_event("the MTU", EVENT_SECONDS, "mtu", lambda item: item["status"] == GATT_SUCCESS)
+    event, _ = session.wait_event(
+        "the MTU", EVENT_SECONDS, "mtu", lambda item: item["status"] == GATT_SUCCESS
+    )
     if event["mtu"] != 515:
         raise Failure(f"the MTU is {event['mtu']}, not 515")
     notes.append(f"MTU {event['mtu']}")
@@ -1399,7 +1722,9 @@ def b4_reads(session: Session, notes: list[str]) -> None:
     value = step("short read", lambda: session.read(BOX_SERVICE, box_uuid(5)))
     if value != "07":
         raise Failure(f"short read: {value}")
-    long_value = step("a 300-byte read in one response", lambda: session.read(BOX_SERVICE, box_uuid(1)))
+    long_value = step(
+        "a 300-byte read in one response", lambda: session.read(BOX_SERVICE, box_uuid(1))
+    )
     if long_value != bytes(i & 0xFF for i in range(300)).hex():
         raise Failure("the 300-byte value differs")
     notes.append("short and 300-byte reads")
@@ -1408,8 +1733,12 @@ def b4_reads(session: Session, notes: list[str]) -> None:
 def b4_write(session: Session, notes: list[str]) -> None:
     def write_and_read() -> None:
         session.act("write", svc=BOX_SERVICE, chr=box_uuid(2), hex="0a0b0c", type="response")
-        session.wait_event("the write", EVENT_SECONDS, "write",
-                           lambda item: item["chr"].lower() == box_uuid(2) and item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the write",
+            EVENT_SECONDS,
+            "write",
+            lambda item: item["chr"].lower() == box_uuid(2) and item["status"] == GATT_SUCCESS,
+        )
         if session.read(BOX_SERVICE, box_uuid(2)) != "0a0b0c":
             raise Failure("the value read back is not the one written")
 
@@ -1421,16 +1750,26 @@ def b4_burst(session: Session, notes: list[str]) -> None:
     def burst() -> None:
         before = len(session.p.lines())
         session.act("burst", svc=BOX_SERVICE, chr=box_uuid(3), count=BURST_COUNT, size=20)
-        state = session.g.wait_state("the burst of writes without response", BURST_SECONDS,
-                                     lambda item: None if item["burst"]["completed"] >= BURST_COUNT
-                                     else f"{item['burst']['completed']} of {BURST_COUNT} completed")
+        state = session.g.wait_state(
+            "the burst of writes without response",
+            BURST_SECONDS,
+            lambda item: (
+                None
+                if item["burst"]["completed"] >= BURST_COUNT
+                else f"{item['burst']['completed']} of {BURST_COUNT} completed"
+            ),
+        )
         if state["burst"]["failed"]:
             raise Failure(f"{state['burst']['failed']} writes failed")
         time.sleep(1.0)
-        problems = burst_problems(parse_radio_writes(session.p.lines()[before:], "Box"), BURST_COUNT, 20)
+        problems = burst_problems(
+            parse_radio_writes(session.p.lines()[before:], "Box"), BURST_COUNT, 20
+        )
         if problems:
             raise Failure("; ".join(problems))
-        notes.append(f"{BURST_COUNT} writes without response in order ({state['burst']['busy']} busy retries)")
+        notes.append(
+            f"{BURST_COUNT} writes without response in order ({state['burst']['busy']} busy retries)"
+        )
 
     step("200 writes without response", burst)
 
@@ -1438,7 +1777,12 @@ def b4_burst(session: Session, notes: list[str]) -> None:
 def b4_reliable(session: Session, notes: list[str]) -> None:
     def reliable() -> None:
         session.act("rwrite", svc=BOX_SERVICE, chr=box_uuid(2), hex="0102")
-        session.wait_event("the reliable write", EVENT_SECONDS, "reliable", lambda item: item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the reliable write",
+            EVENT_SECONDS,
+            "reliable",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         if session.read(BOX_SERVICE, box_uuid(2)) != "0102":
             raise Failure("the value read back is not the one written")
 
@@ -1449,14 +1793,28 @@ def b4_reliable(session: Session, notes: list[str]) -> None:
 def b4_descriptors(session: Session, notes: list[str]) -> None:
     def descriptors() -> None:
         session.act("readdesc", svc=BOX_SERVICE, chr=box_uuid(5), desc="2901")
-        event, _ = session.wait_event("the descriptor read", EVENT_SECONDS, "descRead", lambda item: item["status"] == GATT_SUCCESS)
+        event, _ = session.wait_event(
+            "the descriptor read",
+            EVENT_SECONDS,
+            "descRead",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         if event["value"] != b"Label".hex():
             raise Failure(f"the user description reads {event['value']}")
         session.act("writedesc", svc=BOX_SERVICE, chr=box_uuid(5), desc="2901", hex=b"New".hex())
-        session.wait_event("the descriptor write", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the descriptor write",
+            EVENT_SECONDS,
+            "descWrite",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         session.act("readdesc", svc=BOX_SERVICE, chr=box_uuid(5), desc="2901")
-        session.wait_event("the descriptor read back", EVENT_SECONDS, "descRead",
-                           lambda item: item["status"] == GATT_SUCCESS and item["value"] == b"New".hex())
+        session.wait_event(
+            "the descriptor read back",
+            EVENT_SECONDS,
+            "descRead",
+            lambda item: item["status"] == GATT_SUCCESS and item["value"] == b"New".hex(),
+        )
 
     step("descriptors", descriptors)
     notes.append("descriptor read, write and read back")
@@ -1465,12 +1823,23 @@ def b4_descriptors(session: Session, notes: list[str]) -> None:
 def b4_indications(session: Session, notes: list[str]) -> None:
     def indications() -> None:
         session.act("notify", svc=BOX_SERVICE, chr=box_uuid(4), mode="indicate")
-        session.wait_event("the indication subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the indication subscription",
+            EVENT_SECONDS,
+            "descWrite",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         values = ("aabbcc", "dd", "ee")
         for text in values:
             session.p.send(f"push Box 0 3 {text}")
-            session.wait_event(f"the indication {text}", EVENT_SECONDS, "changed",
-                               lambda item, text=text: item["chr"].lower() == box_uuid(4) and item["value"] == text)
+            session.wait_event(
+                f"the indication {text}",
+                EVENT_SECONDS,
+                "changed",
+                lambda item, text=text: (
+                    item["chr"].lower() == box_uuid(4) and item["value"] == text
+                ),
+            )
         # The bridge sends an indication only once the guest confirmed the one before, so the second and third arriving
         # say the first and second were confirmed. The third is confirmed when the link still stands after the time the
         # bridge gives the guest to confirm it: a confirmation that never came ends the link.
@@ -1480,14 +1849,20 @@ def b4_indications(session: Session, notes: list[str]) -> None:
             session.g.alive()
             time.sleep(1.0)
         state = session.g.state()
-        shown = [event["value"] for event in events_of(state, "changed") if event["chr"].lower() == box_uuid(4)]
+        shown = [
+            event["value"]
+            for event in events_of(state, "changed")
+            if event["chr"].lower() == box_uuid(4)
+        ]
         problems = indication_problems(list(values), shown, events_of(state, "connection"))
         if problems:
             raise Failure("; ".join(problems))
         sent = session.p.status().indications
         if sent < len(values):
             raise Failure(f"the bridge counted {sent} indications taken by the guest")
-        notes.append(f"{len(values)} indications delivered, the last confirmed (the link stood {wait} s after it; {sent} counted)")
+        notes.append(
+            f"{len(values)} indications delivered, the last confirmed (the link stood {wait} s after it; {sent} counted)"
+        )
 
     step("indications", indications)
 
@@ -1496,12 +1871,20 @@ def b4_service_changed(session: Session, notes: list[str]) -> None:
     def service_changed() -> None:
         # Android's stack enables Service Changed itself only for a bonded device: the application does it here.
         session.act("readdesc", svc=GATT_SERVICE, chr=SERVICE_CHANGED, desc="2902")
-        event, _ = session.wait_event("the Service Changed configuration", EVENT_SECONDS, "descRead",
-                                      lambda item: item["status"] == GATT_SUCCESS)
+        event, _ = session.wait_event(
+            "the Service Changed configuration",
+            EVENT_SECONDS,
+            "descRead",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         notes.append(f"the stack left Service Changed at {event['value']} for an unbonded peer")
         session.act("notify", svc=GATT_SERVICE, chr=SERVICE_CHANGED, mode="indicate")
-        session.wait_event("the Service Changed subscription", EVENT_SECONDS, "descWrite",
-                           lambda item: item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the Service Changed subscription",
+            EVENT_SECONDS,
+            "descWrite",
+            lambda item: item["status"] == GATT_SUCCESS,
+        )
         for round_number, has_extra in enumerate((True, False), start=1):
             session.g.broadcast("reset")
             session.p.send("change Box")
@@ -1509,10 +1892,20 @@ def b4_service_changed(session: Session, notes: list[str]) -> None:
 
             def tree_is_changed(item: dict, extra: bool = has_extra) -> str | None:
                 have = service_characteristics(item["gatt"]["services"], BOX_SERVICE)
-                return None if (long_uuid("2a99") in have) == extra and box_uuid(1) in have else "the tree is not the changed one yet"
+                return (
+                    None
+                    if (long_uuid("2a99") in have) == extra and box_uuid(1) in have
+                    else "the tree is not the changed one yet"
+                )
 
-            state = session.g.wait_state(f"the services after change {round_number}", EVENT_SECONDS, tree_is_changed)
-            problems = [] if has_extra else tree_problems(peripheral_named("Box"), state["gatt"]["services"])
+            state = session.g.wait_state(
+                f"the services after change {round_number}", EVENT_SECONDS, tree_is_changed
+            )
+            problems = (
+                []
+                if has_extra
+                else tree_problems(peripheral_named("Box"), state["gatt"]["services"])
+            )
             if problems:
                 raise Failure("; ".join(problems))
         notes.append("service changed twice, rediscovered each time")
@@ -1523,7 +1916,9 @@ def b4_service_changed(session: Session, notes: list[str]) -> None:
 def b4_rssi(session: Session, notes: list[str]) -> None:
     def rssi() -> None:
         session.act("rssi")
-        session.wait_event("the remote RSSI", EVENT_SECONDS, "rssi", lambda item: item["status"] == GATT_SUCCESS)
+        session.wait_event(
+            "the remote RSSI", EVENT_SECONDS, "rssi", lambda item: item["status"] == GATT_SUCCESS
+        )
 
     step("remote RSSI", rssi)
     notes.append("remote RSSI read")
@@ -1531,7 +1926,17 @@ def b4_rssi(session: Session, notes: list[str]) -> None:
 
 def b4_box(session: Session) -> list[str]:
     notes: list[str] = []
-    for part in (b4_connect, b4_reads, b4_write, b4_burst, b4_reliable, b4_descriptors, b4_indications, b4_service_changed, b4_rssi):
+    for part in (
+        b4_connect,
+        b4_reads,
+        b4_write,
+        b4_burst,
+        b4_reliable,
+        b4_descriptors,
+        b4_indications,
+        b4_service_changed,
+        b4_rssi,
+    ):
         part(session, notes)
     return notes
 
@@ -1542,13 +1947,25 @@ def b4_heart(session: Session) -> list[str]:
     step("discovery of Heart", lambda: session.discover("Heart"))
     guest.broadcast("reset")
     session.act("notify", svc=HEART_RATE, chr=HEART_RATE_MEASUREMENT, mode="notify")
-    session.wait_event("the notification subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
+    session.wait_event(
+        "the notification subscription",
+        EVENT_SECONDS,
+        "descWrite",
+        lambda item: item["status"] == GATT_SUCCESS,
+    )
 
     def values(state: dict) -> list[str]:
-        return [event["value"] for event in events_of(state, "changed") if event["chr"].lower() == HEART_RATE_MEASUREMENT]
+        return [
+            event["value"]
+            for event in events_of(state, "changed")
+            if event["chr"].lower() == HEART_RATE_MEASUREMENT
+        ]
 
-    state = guest.wait_state("fifty notifications", NOTIFY_SECONDS,
-                             lambda item: None if len(values(item)) >= NOTIFICATIONS else f"{len(values(item))} so far")
+    state = guest.wait_state(
+        "fifty notifications",
+        NOTIFY_SECONDS,
+        lambda item: None if len(values(item)) >= NOTIFICATIONS else f"{len(values(item))} so far",
+    )
     problems = counter_problems(values(state), NOTIFICATIONS)
     if problems:
         raise Failure("notifications: " + "; ".join(problems))
@@ -1563,7 +1980,10 @@ def b4_small(session: Session) -> list[str]:
     if state["gatt"]["mtu"] != 23:
         raise Failure(f"the MTU is {state['gatt']['mtu']}, not 23")
     before = len(session.p.lines())
-    value = step("a 300-byte read in blobs", lambda: session.read(BOX_SERVICE, box_uuid(1), seconds=EVENT_SECONDS * 2))
+    value = step(
+        "a 300-byte read in blobs",
+        lambda: session.read(BOX_SERVICE, box_uuid(1), seconds=EVENT_SECONDS * 2),
+    )
     if value != bytes(i & 0xFF for i in range(300)).hex():
         raise Failure("the long value differs")
     reads = radio_calls(session.p.lines()[before:], "read", "Small")
@@ -1587,11 +2007,22 @@ def row_b5(session: Session) -> str:
     box = session.address("Box").upper()
     guest.broadcast("bond", address=box)
     # The app records the device each bond change is for: another peripheral's change is not Box's.
-    session.wait_event("bonding", EVENT_SECONDS, "bond",
-                       lambda item: item["address"].upper() == box and item["state"] == BOND_BONDING)
-    session.wait_event("the bond failing", EVENT_SECONDS * 2, "bond",
-                       lambda item: item["address"].upper() == box and item["state"] == BOND_NONE
-                       and item["previous"] == BOND_BONDING)
+    session.wait_event(
+        "bonding",
+        EVENT_SECONDS,
+        "bond",
+        lambda item: item["address"].upper() == box and item["state"] == BOND_BONDING,
+    )
+    session.wait_event(
+        "the bond failing",
+        EVENT_SECONDS * 2,
+        "bond",
+        lambda item: (
+            item["address"].upper() == box
+            and item["state"] == BOND_NONE
+            and item["previous"] == BOND_BONDING
+        ),
+    )
     refused = session.p.status().pairing_refused - before
     if refused < 1:
         raise Failure("the bridge refused no pairing")
@@ -1606,10 +2037,17 @@ def row_b6(session: Session) -> str:
     session.connect("Box", auto=True)
     guest.broadcast("reset")
     session.p.send("lose Box")
-    event, _ = session.wait_event("the link ending", EVENT_SECONDS, "connection", lambda item: item["state"] == 0)
+    event, _ = session.wait_event(
+        "the link ending", EVENT_SECONDS, "connection", lambda item: item["state"] == 0
+    )
     guest.broadcast("reset")
     session.p.send("appear Box")
-    session.wait_event("the reconnect", RECONNECT_SECONDS, "connection", lambda item: item["state"] == STATE_CONNECTED)
+    session.wait_event(
+        "the reconnect",
+        RECONNECT_SECONDS,
+        "connection",
+        lambda item: item["state"] == STATE_CONNECTED,
+    )
     guest.broadcast("close")
     return f"link ended (status {event['status']}), connected again after the peripheral reappeared"
 
@@ -1619,8 +2057,11 @@ def row_b7(session: Session) -> str:
     guest = session.g
     guest.broadcast("reset")
     guest.broadcast("discovery")
-    state = guest.wait_state("discovery finishing", DISCOVERY_SECONDS,
-                             lambda item: None if item["discovery"]["finished"] >= 1 else "still running")
+    state = guest.wait_state(
+        "discovery finishing",
+        DISCOVERY_SECONDS,
+        lambda item: None if item["discovery"]["finished"] >= 1 else "still running",
+    )
     # The app's own clock says how long it took: a state read can itself take a while.
     problems = discovery_problems(state["discovery"])
     if problems:
@@ -1629,7 +2070,9 @@ def row_b7(session: Session) -> str:
     listed = {entry["address"] for entry in state["discovery"]["found"]}
     wanted = {session.address(item.name) for item in PERIPHERALS if item.connectable}
     if not wanted <= listed:
-        raise Failure(f"discovery listed {len(wanted & listed)} of the {len(wanted)} connectable peripherals")
+        raise Failure(
+            f"discovery listed {len(wanted & listed)} of the {len(wanted)} connectable peripherals"
+        )
     bluetooth_pid, hal_pid = guest.pid_of(BLUETOOTH_PROCESS), session.hal_pid()
     guest.broadcast("reset")
     guest.broadcast("rfcomm", address=CLASSIC_ADDRESS)
@@ -1638,8 +2081,10 @@ def row_b7(session: Session) -> str:
     if problem:
         raise Failure(problem)
     # Cleanly: the stack and the HAL stay as they were, nothing fatal is logged and the adapter is on.
-    for what, before, after in (("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
-                                ("the HAL", hal_pid, session.hal_pid())):
+    for what, before, after in (
+        ("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
+        ("the HAL", hal_pid, session.hal_pid()),
+    ):
         problem = pid_problem(what, before, after)
         if problem:
             raise Failure(f"after the BR/EDR connect {problem}")
@@ -1648,8 +2093,10 @@ def row_b7(session: Session) -> str:
         raise Failure("the log has fatal lines: " + " | ".join(fatals[:3]))
     if session.adapter_state() != "ON":
         raise Failure(f"the adapter is {session.adapter_state()} after the BR/EDR connect")
-    return (f"discovery finished in {took:.1f} s with {len(listed)} devices; "
-            f"the BR/EDR connect failed with {event['outcome']}")
+    return (
+        f"discovery finished in {took:.1f} s with {len(listed)} devices; "
+        f"the BR/EDR connect failed with {event['outcome']}"
+    )
 
 
 def set_bluetooth(guest: Guest, on: bool) -> None:
@@ -1658,7 +2105,9 @@ def set_bluetooth(guest: Guest, on: bool) -> None:
     if result.returncode != 0 or "xception" in result.stdout or "nknown" in result.stdout:
         result = guest.adb_run("shell", f"svc bluetooth {word}")
         if result.returncode != 0 or "xception" in result.stdout:
-            raise Failure(f"Bluetooth could not be turned {'on' if on else 'off'}: {result.stdout.strip()[-200:]}")
+            raise Failure(
+                f"Bluetooth could not be turned {'on' if on else 'off'}: {result.stdout.strip()[-200:]}"
+            )
 
 
 def row_b8(session: Session) -> str:
@@ -1695,11 +2144,19 @@ def row_b9(session: Session) -> str:
         raise Failure("no HAL process to kill")
     opened = guest_controls(session.p.lines())["open"]
     session.g.shell(f"su 0 kill -9 {pid}")
-    wait_until("a new HAL process", STATE_SECONDS, lambda: None if session.hal_pid() not in (None, pid) else "not yet",
-               session.g)
+    wait_until(
+        "a new HAL process",
+        STATE_SECONDS,
+        lambda: None if session.hal_pid() not in (None, pid) else "not yet",
+        session.g,
+    )
     # The new HAL is seen opening the stream: a manager that still says ON, or a pid that changed, is not that.
-    wait_until("the new HAL opening the stream", STATE_SECONDS * 2,
-               lambda: None if guest_controls(session.p.lines())["open"] > opened else "no OPEN yet", session.g)
+    wait_until(
+        "the new HAL opening the stream",
+        STATE_SECONDS * 2,
+        lambda: None if guest_controls(session.p.lines())["open"] > opened else "no OPEN yet",
+        session.g,
+    )
     seconds = wait_adapter_state(session, "ON", STATE_SECONDS * 2, "Bluetooth coming back")
     return f"HAL {pid} killed, new HAL {session.hal_pid()}, adapter ON again after {seconds:.0f} s"
 
@@ -1723,9 +2180,16 @@ def settings_page(guest: Guest, page: str, start: str) -> str:
     refusal = start_refusal(opened.stdout)
     if opened.returncode != 0 or refusal:
         raise PageAbsent(refusal or f"am start exited {opened.returncode}")
-    wait_until(f"{page} opening", PROBE_SECONDS,
-               lambda: None if (parse_focus(guest.shell("dumpsys window")) or "").startswith(f"{SETTINGS_PACKAGE}/")
-               else f"the focus is {parse_focus(guest.shell('dumpsys window'))}", guest)
+    wait_until(
+        f"{page} opening",
+        PROBE_SECONDS,
+        lambda: (
+            None
+            if (parse_focus(guest.shell("dumpsys window")) or "").startswith(f"{SETTINGS_PACKAGE}/")
+            else f"the focus is {parse_focus(guest.shell('dumpsys window'))}"
+        ),
+        guest,
+    )
     focus = parse_focus(guest.shell("dumpsys window"))
     time.sleep(PAGE_SETTLE_SECONDS)
     problem: str | None = "no dump taken"
@@ -1734,14 +2198,20 @@ def settings_page(guest: Guest, page: str, start: str) -> str:
         if attempt:
             time.sleep(UI_DUMP_GAP_SECONDS)
         try:
-            nodes = parse_ui_dump(guest.try_shell(
-                f"rm -f {UI_DUMP_PATH}; uiautomator dump {UI_DUMP_PATH} 2>&1; cat {UI_DUMP_PATH} 2>/dev/null; "
-                f"rm -f {UI_DUMP_PATH}", timeout=UI_DUMP_SECONDS))
+            nodes = parse_ui_dump(
+                guest.try_shell(
+                    f"rm -f {UI_DUMP_PATH}; uiautomator dump {UI_DUMP_PATH} 2>&1; cat {UI_DUMP_PATH} 2>/dev/null; "
+                    f"rm -f {UI_DUMP_PATH}",
+                    timeout=UI_DUMP_SECONDS,
+                )
+            )
         except Failure as failure:
             nodes, problem = [], str(failure)
             continue
         if pairing_entries(nodes):
-            raise Failure(f"{page} offers the row '{PAIRING_ENTRY}' ({page_texts(nodes)} texts, focus {focus})")
+            raise Failure(
+                f"{page} offers the row '{PAIRING_ENTRY}' ({page_texts(nodes)} texts, focus {focus})"
+            )
         problem = render_problem(nodes)
         if problem is None:
             break
@@ -1763,8 +2233,10 @@ def surfaces(session: Session) -> str:
     if guest.bluetooth:
         locale = guest_locale(guest)
         if not locale.lower().startswith("en"):
-            raise Failure(f"the row judges the English title '{PAIRING_ENTRY}', and the guest's language is "
-                          f"{locale or 'unreadable'}")
+            raise Failure(
+                f"the row judges the English title '{PAIRING_ENTRY}', and the guest's language is "
+                f"{locale or 'unreadable'}"
+            )
         judged.append(f"English guest ({locale})")
     for index, (page, start) in enumerate(SETTINGS_PAGES):
         if index and not guest.bluetooth:
@@ -1806,8 +2278,13 @@ def row_b10(session: Session) -> str:
     """The probe drops the stream and starts again: Bluetooth is back on after the reconnect."""
     guest = session.g
     session.p.stop()
-    wait_until("the adapter leaving ON", STATE_SECONDS * 2, lambda: adapter_left_on(session.adapter_state()), guest,
-               interval=1.0)
+    wait_until(
+        "the adapter leaving ON",
+        STATE_SECONDS * 2,
+        lambda: adapter_left_on(session.adapter_state()),
+        guest,
+        interval=1.0,
+    )
     peers = session.start_peers(guest.forward_port)
     peers.wait_addresses(EVENT_SECONDS * 4)
     seconds = wait_adapter_state(session, "ON", STATE_SECONDS * 2, "Bluetooth after the reconnect")
@@ -1830,14 +2307,20 @@ def screen_on(guest: Guest) -> None:
 
 
 def suspend_view(guest: Guest) -> SuspendView:
-    return parse_suspend_view(guest.try_shell("dumpsys power"),
-                              guest.try_shell("cat /sys/power/suspend_stats/success 2>/dev/null"),
-                              guest.try_shell("cat /proc/uptime"))
+    return parse_suspend_view(
+        guest.try_shell("dumpsys power"),
+        guest.try_shell("cat /sys/power/suspend_stats/success 2>/dev/null"),
+        guest.try_shell("cat /proc/uptime"),
+    )
 
 
 def heart_values(state: dict, since: int = 0) -> list[str]:
     """The heart-rate notifications among the app's events after the first `since` of them."""
-    return [event["value"] for event in events_of(state, "changed", since) if event["chr"].lower() == HEART_RATE_MEASUREMENT]
+    return [
+        event["value"]
+        for event in events_of(state, "changed", since)
+        if event["chr"].lower() == HEART_RATE_MEASUREMENT
+    ]
 
 
 def row_b13(session: Session) -> str:
@@ -1849,8 +2332,14 @@ def row_b13(session: Session) -> str:
     step("connect to Heart", lambda: session.connect("Heart"))
     step("discovery of Heart", lambda: session.discover("Heart"))
     guest.broadcast("notify", svc=HEART_RATE, chr=HEART_RATE_MEASUREMENT, mode="notify")
-    session.wait_event("the subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
-    guest.wait_state("notifications flowing", NOTIFY_SECONDS, lambda item: None if len(heart_values(item)) >= 20 else "not yet")
+    session.wait_event(
+        "the subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS
+    )
+    guest.wait_state(
+        "notifications flowing",
+        NOTIFY_SECONDS,
+        lambda item: None if len(heart_values(item)) >= 20 else "not yet",
+    )
     bluetooth_pid = guest.pid_of(BLUETOOTH_PROCESS)
     hal_pid = session.hal_pid()
     states_before = len(events_of(guest.state(), "adapterState"))
@@ -1865,14 +2354,19 @@ def row_b13(session: Session) -> str:
     # What counts as arriving after the resume is what the app records after this mark: values it took while the
     # screen was off are not.
     mark = len(guest.state()["events"])
-    state = guest.wait_state("notifications after the screen came back", NOTIFY_SECONDS,
-                             lambda item: None if len(heart_values(item, mark)) >= 20 else "not yet")
+    state = guest.wait_state(
+        "notifications after the screen came back",
+        NOTIFY_SECONDS,
+        lambda item: None if len(heart_values(item, mark)) >= 20 else "not yet",
+    )
     values = heart_values(state)
     resumed = heart_values(state, mark)
     gaps = counter_gaps(values)
     restarted = events_of(state, "adapterState")
-    for what, before, after in (("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
-                                ("the HAL", hal_pid, session.hal_pid())):
+    for what, before, after in (
+        ("the Bluetooth process", bluetooth_pid, guest.pid_of(BLUETOOTH_PROCESS)),
+        ("the HAL", hal_pid, session.hal_pid()),
+    ):
         problem = pid_problem(what, before, after)
         if problem:
             raise Failure(f"Bluetooth: {problem}, adapter events {restarted}")
@@ -1881,25 +2375,38 @@ def row_b13(session: Session) -> str:
     after_link = events_of(state, "connection")
     if any(event["state"] != STATE_CONNECTED for event in after_link):
         raise Failure(f"the link ended: {after_link}")
-    notes.append(f"{len(resumed)} notifications after the screen came back ({len(values)} since it went off), "
-                 f"{gaps} missing in the run, link kept, no Bluetooth restart ({states_before} adapter events before)")
+    notes.append(
+        f"{len(resumed)} notifications after the screen came back ({len(values)} since it went off), "
+        f"{gaps} missing in the run, link kept, no Bluetooth restart ({states_before} adapter events before)"
+    )
     # An indication the guest cannot confirm while it is away: reported, not judged.
     session.connect("Box")
     session.discover("Box")
     guest.broadcast("notify", svc=BOX_SERVICE, chr=box_uuid(4), mode="indicate")
-    session.wait_event("the indication subscription", EVENT_SECONDS, "descWrite", lambda item: item["status"] == GATT_SUCCESS)
+    session.wait_event(
+        "the indication subscription",
+        EVENT_SECONDS,
+        "descWrite",
+        lambda item: item["status"] == GATT_SUCCESS,
+    )
     guest.broadcast("reset")
     screen_off(guest)
     session.p.send("push Box 0 3 e1")
     time.sleep(SUSPEND_SECONDS)
-    notes.append("indication pushed as the screen went off, 45 s later: " + suspend_view(guest).describe())
+    notes.append(
+        "indication pushed as the screen went off, 45 s later: " + suspend_view(guest).describe()
+    )
     screen_on(guest)
     time.sleep(5)
     state = guest.state()
-    delivered = [event for event in events_of(state, "changed") if event["chr"].lower() == box_uuid(4)]
+    delivered = [
+        event for event in events_of(state, "changed") if event["chr"].lower() == box_uuid(4)
+    ]
     links = [(event["state"], event["status"]) for event in events_of(state, "connection")]
-    notes.append(f"indication delivered {len(delivered)} times; connection events {links}; "
-                 f"unconfirmed-indication counters indications={session.p.status().indications}")
+    notes.append(
+        f"indication delivered {len(delivered)} times; connection events {links}; "
+        f"unconfirmed-indication counters indications={session.p.status().indications}"
+    )
     guest.broadcast("close")
     unmet = suspend_unmet(awake, asleep)
     if unmet:
@@ -1907,8 +2414,19 @@ def row_b13(session: Session) -> str:
     return "; ".join(notes)
 
 
-ON_ROWS = (("B2", row_b2), ("B3", row_b3), ("B4", row_b4), ("B5", row_b5), ("B6", row_b6), ("B7", row_b7),
-           ("B8", row_b8), ("B11", row_b11), ("B13", row_b13), ("B10", row_b10), ("B9", row_b9))
+ON_ROWS = (
+    ("B2", row_b2),
+    ("B3", row_b3),
+    ("B4", row_b4),
+    ("B5", row_b5),
+    ("B6", row_b6),
+    ("B7", row_b7),
+    ("B8", row_b8),
+    ("B11", row_b11),
+    ("B13", row_b13),
+    ("B10", row_b10),
+    ("B9", row_b9),
+)
 ABSENT_ROWS = (("B1", row_b1), ("B11", row_b11))
 
 
@@ -1946,6 +2464,7 @@ def missing_rows(rows: tuple, selected: set[str] | None, results: list[Row]) -> 
 
 # ---- The memory row (D9).
 
+
 @dataclass
 class Measure:
     boot_seconds: float
@@ -1959,10 +2478,18 @@ class Measure:
 def measure_problems(measure_: Measure, bluetooth: bool) -> list[str]:
     """The readings a boot of this kind has to give: a reading that is missing is not a zero. A guest without Bluetooth
     has no Bluetooth process or HAL to read."""
-    wanted = {"system_server PSS": measure_.system_server_pss, "MemAvailable": measure_.mem_available}
+    wanted = {
+        "system_server PSS": measure_.system_server_pss,
+        "MemAvailable": measure_.mem_available,
+    }
     if bluetooth:
-        wanted.update({"com.android.bluetooth PSS": measure_.bluetooth_pss, "HAL PSS": measure_.hal_pss,
-                       "HAL RSS": measure_.hal_rss})
+        wanted.update(
+            {
+                "com.android.bluetooth PSS": measure_.bluetooth_pss,
+                "HAL PSS": measure_.hal_pss,
+                "HAL RSS": measure_.hal_rss,
+            }
+        )
     return [f"no {name} reading" for name, value in wanted.items() if not value]
 
 
@@ -1973,9 +2500,14 @@ def measure(session: Session) -> Measure:
     hal = session.hal_pid() if guest.bluetooth else None
     hal_text = guest.try_shell(f"dumpsys meminfo {hal}") if hal else ""
     meminfo = parse_proc_meminfo(guest.shell("cat /proc/meminfo"))
-    taken = Measure(guest.booted_at - guest.launched_at, guest.pss_kb(bluetooth) if bluetooth else None,
-                    parse_meminfo_pss(hal_text), parse_meminfo_rss(hal_text), guest.pss_kb(server) if server else None,
-                    meminfo.get("MemAvailable", 0))
+    taken = Measure(
+        guest.booted_at - guest.launched_at,
+        guest.pss_kb(bluetooth) if bluetooth else None,
+        parse_meminfo_pss(hal_text),
+        parse_meminfo_rss(hal_text),
+        guest.pss_kb(server) if server else None,
+        meminfo.get("MemAvailable", 0),
+    )
     problems = measure_problems(taken, guest.bluetooth)
     if problems:
         raise Failure("the memory readings are incomplete: " + "; ".join(problems))
@@ -1995,9 +2527,11 @@ def scan_problems(scan: dict) -> list[str]:
 
 
 def format_measure(measure_: Measure) -> str:
-    return (f"boot {measure_.boot_seconds:.0f} s, com.android.bluetooth PSS {measure_.bluetooth_pss} kB, HAL PSS "
-            f"{measure_.hal_pss} kB RSS {measure_.hal_rss} kB, system_server PSS {measure_.system_server_pss} kB, "
-            f"MemAvailable {measure_.mem_available} kB")
+    return (
+        f"boot {measure_.boot_seconds:.0f} s, com.android.bluetooth PSS {measure_.bluetooth_pss} kB, HAL PSS "
+        f"{measure_.hal_pss} kB RSS {measure_.hal_rss} kB, system_server PSS {measure_.system_server_pss} kB, "
+        f"MemAvailable {measure_.mem_available} kB"
+    )
 
 
 def memory_summary(runs: dict[str, list[tuple[Measure, Measure | None]]]) -> list[str]:
@@ -2005,30 +2539,58 @@ def memory_summary(runs: dict[str, list[tuple[Measure, Measure | None]]]) -> lis
     lines = []
     means: dict[str, dict[str, float]] = {}
     for kind, items in runs.items():
-        for stage, picks in (("idle", [item[0] for item in items]), ("scan", [item[1] for item in items if item[1]])):
+        for stage, picks in (
+            ("idle", [item[0] for item in items]),
+            ("scan", [item[1] for item in items if item[1]]),
+        ):
             if not picks:
                 continue
-            means.setdefault(kind, {})[f"{stage} MemAvailable kB"] = mean([float(item.mem_available) for item in picks])
-            means[kind][f"{stage} system_server PSS kB"] = mean([float(item.system_server_pss or 0) for item in picks])
-            means[kind][f"{stage} com.android.bluetooth PSS kB"] = mean([float(item.bluetooth_pss or 0) for item in picks])
+            means.setdefault(kind, {})[f"{stage} MemAvailable kB"] = mean(
+                [float(item.mem_available) for item in picks]
+            )
+            means[kind][f"{stage} system_server PSS kB"] = mean(
+                [float(item.system_server_pss or 0) for item in picks]
+            )
+            means[kind][f"{stage} com.android.bluetooth PSS kB"] = mean(
+                [float(item.bluetooth_pss or 0) for item in picks]
+            )
             means[kind][f"{stage} HAL PSS kB"] = mean([float(item.hal_pss or 0) for item in picks])
         means.setdefault(kind, {})["boot seconds"] = mean([item[0].boot_seconds for item in items])
     for kind, values in means.items():
-        lines.append(f"mean {kind} ({len(runs[kind])} boots): " + ", ".join(f"{name} {value:.0f}" for name, value in values.items()))
+        lines.append(
+            f"mean {kind} ({len(runs[kind])} boots): "
+            + ", ".join(f"{name} {value:.0f}" for name, value in values.items())
+        )
     if "absent" in means and "present" in means:
-        lines.append("present - absent: " + ", ".join(
-            f"{name} {means['present'][name] - means['absent'].get(name, 0.0):+.0f}" for name in means["present"]))
+        lines.append(
+            "present - absent: "
+            + ", ".join(
+                f"{name} {means['present'][name] - means['absent'].get(name, 0.0):+.0f}"
+                for name in means["present"]
+            )
+        )
     return lines
 
 
 # ---- Running.
 
+
 def default_probe_binary() -> pathlib.Path:
     package = REPOSITORY / "Andarium" / "AndariumCore"
-    subprocess.run(["swift", "build", "--product", "andarium-bluetooth-probe", "--package-path", str(package)],
-                   stdin=subprocess.DEVNULL, check=True, timeout=1500)
-    shown = subprocess.run(["swift", "build", "--show-bin-path", "--package-path", str(package)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, text=True, check=True, timeout=120).stdout.strip()
+    subprocess.run(
+        ["swift", "build", "--product", "andarium-bluetooth-probe", "--package-path", str(package)],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        timeout=1500,
+    )
+    shown = subprocess.run(
+        ["swift", "build", "--show-bin-path", "--package-path", str(package)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+        timeout=120,
+    ).stdout.strip()
     return pathlib.Path(shown) / "andarium-bluetooth-probe"
 
 
@@ -2043,12 +2605,16 @@ def boot_for_rows(session: Session, bluetooth: bool, name: str = "guest") -> Non
         if bluetooth:
             session.start_peers(port)
 
-    session.guest = start_guest(options, session.adb, session.private, bluetooth, name=name, on_forward=forward)
+    session.guest = start_guest(
+        options, session.adb, session.private, bluetooth, name=name, on_forward=forward
+    )
     guest = session.g
     if bluetooth:
         session.p.wait_addresses(EVENT_SECONDS * 4)
         try:
-            session.adapter_on_seconds = wait_adapter_state(session, "ON", ADAPTER_ON_SECONDS, "the adapter after boot")
+            session.adapter_on_seconds = wait_adapter_state(
+                session, "ON", ADAPTER_ON_SECONDS, "the adapter after boot"
+            )
         except Failure as failure:
             print(f"the adapter: {failure}", flush=True)
             session.adapter_on_seconds = None
@@ -2069,7 +2635,10 @@ def memory_mode(session: Session) -> int:
     options = session.options
     runs: dict[str, list[tuple[Measure, Measure | None]]] = {"absent": [], "present": []}
     if options.boots < 1:
-        print("run_android_bluetooth.py: --boots must be at least 1: a memory run with no boot measures nothing", file=sys.stderr)
+        print(
+            "run_android_bluetooth.py: --boots must be at least 1: a memory run with no boot measures nothing",
+            file=sys.stderr,
+        )
         return 2
     for number in range(1, options.boots + 1):
         for kind in ("absent", "present"):
@@ -2077,7 +2646,9 @@ def memory_mode(session: Session) -> int:
             try:
                 boot_for_rows(session, bluetooth, name=f"{kind}{number}")
                 if bluetooth and session.adapter_on_seconds is None:
-                    raise Failure(f"the adapter was not STATE_ON within {ADAPTER_ON_SECONDS} s of boot completed")
+                    raise Failure(
+                        f"the adapter was not STATE_ON within {ADAPTER_ON_SECONDS} s of boot completed"
+                    )
                 time.sleep(IDLE_SECONDS)
                 idle = measure(session)
                 print(f"memory {kind} boot {number} idle: {format_measure(idle)}", flush=True)
@@ -2102,7 +2673,10 @@ def memory_mode(session: Session) -> int:
 def main(argv: list[str] | None = None) -> int:
     options = build_parser().parse_args(argv)
     if not options.probe_apk or not options.probe_apk.is_file():
-        print("run_android_bluetooth.py: --probe-apk is required and must be the built application", file=sys.stderr)
+        print(
+            "run_android_bluetooth.py: --probe-apk is required and must be the built application",
+            file=sys.stderr,
+        )
         return 2
     adb = shutil.which(options.adb) or options.adb
     selected = {name.strip().upper() for name in options.rows.split(",")} if options.rows else None
@@ -2136,8 +2710,11 @@ def main(argv: list[str] | None = None) -> int:
             shutil.rmtree(private, ignore_errors=True)
     failed = [row.name for row in rows if row.status == "failed"]
     skipped = [row.name for row in rows if row.status == "not run"]
-    print(f"rows: {sum(1 for row in rows if row.status == 'passed')} passed, {len(failed)} failed {failed}, "
-          f"{len(skipped)} not run {skipped}", flush=True)
+    print(
+        f"rows: {sum(1 for row in rows if row.status == 'passed')} passed, {len(failed)} failed {failed}, "
+        f"{len(skipped)} not run {skipped}",
+        flush=True,
+    )
     if lacking:
         print(f"rows with no result: {lacking}", flush=True)
     return 1 if failed or lacking else 0

@@ -688,6 +688,10 @@
       "file": "fex-FEX_bugs.jsonl"
     },
     {
+      "name": "fex/FEX_bugs/two_byte_0xbx.asm",
+      "file": "fex-FEX_bugs.jsonl"
+    },
+    {
       "name": "fex/FEX_bugs/vcvtdq2ps_incorrect_size.asm",
       "file": "fex-FEX_bugs.jsonl"
     },
@@ -2676,6 +2680,14 @@
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
+      "name": "fex/PrimaryGroup/2_C0_07_3.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_C0_07_4.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
       "name": "fex/PrimaryGroup/2_C1_00.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
@@ -2697,6 +2709,10 @@
     },
     {
       "name": "fex/PrimaryGroup/2_C1_07.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_C1_07_2.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
@@ -2733,6 +2749,10 @@
     },
     {
       "name": "fex/PrimaryGroup/2_D0_07.asm",
+      "file": "fex-PrimaryGroup.jsonl"
+    },
+    {
+      "name": "fex/PrimaryGroup/2_D0_07_2.asm",
       "file": "fex-PrimaryGroup.jsonl"
     },
     {
@@ -4268,6 +4288,10 @@
       "file": "fex-..jsonl"
     },
     {
+      "name": "fex/Secondary/06_XX_00.asm",
+      "file": "fex-Secondary.jsonl"
+    },
+    {
       "name": "fex/Secondary/07_XX_00.asm",
       "file": "fex-Secondary.jsonl"
     },
@@ -5672,7 +5696,15 @@
       "file": "fex-VEX.jsonl"
     },
     {
+      "name": "fex/VEX/vaesdec256.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
       "name": "fex/VEX/vaesdeclast.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
+      "name": "fex/VEX/vaesdeclast256.asm",
       "file": "fex-VEX.jsonl"
     },
     {
@@ -5680,7 +5712,15 @@
       "file": "fex-VEX.jsonl"
     },
     {
+      "name": "fex/VEX/vaesenc256.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
       "name": "fex/VEX/vaesenclast.asm",
+      "file": "fex-VEX.jsonl"
+    },
+    {
+      "name": "fex/VEX/vaesenclast256.asm",
       "file": "fex-VEX.jsonl"
     },
     {
@@ -9644,6 +9684,10 @@
       "file": "repository-cases.jsonl"
     },
     {
+      "name": "repository/lahf-sahf-long-mode.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
       "name": "repository/legacy-encodings-and-system-reads-hardware-gives.s",
       "file": "repository-cases.jsonl"
     },
@@ -9665,6 +9709,10 @@
     },
     {
       "name": "repository/rdpid-rdtscp-and-lsl-name-one-processor.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/rdtscp-bracketed-by-rdtsc.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9717,6 +9765,14 @@
     },
     {
       "name": "repository/sse-reciprocal-estimates-special-inputs.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vaes-vex-lanes-and-operands.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/vpclmulqdq-vex-lanes-and-operands.s",
       "file": "repository-cases.jsonl"
     },
     {
@@ -9825,6 +9881,10 @@
     },
     {
       "name": "repository/xsave-moves-mxcsr-with-the-sse-and-avx-components.s",
+      "file": "repository-cases.jsonl"
+    },
+    {
+      "name": "repository/xsaveopt-at-layout-boundary.s",
       "file": "repository-cases.jsonl"
     }
   ]

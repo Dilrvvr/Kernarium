@@ -69,7 +69,7 @@ struct HomeMenuTests {
     }
 
     /// The words of the menu are in every language the application ships: Info and Send feedback.
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
     func theMenuSaysItsItemsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
@@ -239,12 +239,7 @@ struct HomeMenuTests {
 
     // MARK: Info
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// Info keeps its other rows and no longer holds Send feedback, though the receiver is configured.
     @Test func infoHoldsNoSendFeedbackSection() async throws {

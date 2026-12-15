@@ -11,6 +11,7 @@ the run slower and never wrong. The one clock is the run's bound,
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -59,8 +60,8 @@ def wait_for_vnc_port(server: subprocess.Popen[bytes], deadline: float) -> int:
         left = deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError(
-                "VNC server did not announce a dynamically bound port:\n" +
-                output_text(output))
+                "VNC server did not announce a dynamically bound port:\n" + output_text(output)
+            )
         readable, _, _ = select.select([descriptor], [], [], left)
         if not readable:
             continue
@@ -70,9 +71,7 @@ def wait_for_vnc_port(server: subprocess.Popen[bytes], deadline: float) -> int:
                 status = f"status {server.wait(timeout=KILL_BOUND)}"
             except subprocess.TimeoutExpired:
                 status = "still running"
-            raise RuntimeError(
-                f"VNC server exited early ({status}):\n" +
-                output_text(output))
+            raise RuntimeError(f"VNC server exited early ({status}):\n" + output_text(output))
         output.extend(chunk)
         pending.extend(chunk)
         while b"\n" in pending:
@@ -96,13 +95,12 @@ def run_client(
 
     try:
         return subprocess.run(
-            [str(client), *arguments],
-            timeout=time_left(deadline, what),
-            **run_options)
+            [str(client), *arguments], timeout=time_left(deadline, what), **run_options
+        )
     except subprocess.TimeoutExpired:
         raise TimeoutError(
-            f"{what}: the client did not exit before the run's wedge "
-            "bound") from None
+            f"{what}: the client did not exit before the run's wedge bound"
+        ) from None
 
 
 def stop_server(server: subprocess.Popen[bytes]) -> None:
@@ -120,10 +118,13 @@ def main() -> int:
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--client", type=Path, required=True)
     parser.add_argument(
-        "--wedge-timeout", type=float, default=60,
+        "--wedge-timeout",
+        type=float,
+        default=60,
         help="seconds the whole run may take before it counts as wedged; "
         "reaching it means a process never answered, not that the host "
-        "was slow")
+        "was slow",
+    )
     options = parser.parse_args()
     if options.wedge_timeout <= 0:
         parser.error("--wedge-timeout must be positive")

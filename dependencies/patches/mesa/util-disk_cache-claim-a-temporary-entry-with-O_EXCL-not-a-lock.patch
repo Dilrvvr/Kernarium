@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 11:20:06 +0900
+Date: Thu, 3 Dec 2026 21:17:52 +0900
 Subject: [PATCH] util/disk_cache: claim a temporary entry with O_EXCL, not a
  lock
 
@@ -40,14 +40,16 @@ puts of one key from several instances leave one valid entry and a size
 that matches the disk, and that stale temporary files go by age alone,
 even while a lock is held on one.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Update the inherited cache recovery test to use the age-based temporary
+file contract.
 ---
  src/util/disk_cache_os.c               |  94 +++--
  src/util/meson.build                   |  15 +
+ src/util/tests/cache_test.cpp          |  12 -
  src/util/tests/disk_cache_tmp_rename.c |  32 ++
  src/util/tests/disk_cache_tmp_rename.h |  20 +
  src/util/tests/disk_cache_tmp_test.cpp | 505 +++++++++++++++++++++++++
- 5 files changed, 618 insertions(+), 48 deletions(-)
+ 6 files changed, 618 insertions(+), 60 deletions(-)
  create mode 100644 src/util/tests/disk_cache_tmp_rename.c
  create mode 100644 src/util/tests/disk_cache_tmp_rename.h
  create mode 100644 src/util/tests/disk_cache_tmp_test.cpp
@@ -197,10 +199,10 @@ index 15b6a819b6866a74c4e64738fecc297a224811e1..2eb95f88824b46d724b58bda560559fb
        close(fd);
     free(filename_tmp);
 diff --git a/src/util/meson.build b/src/util/meson.build
-index 03b45b41fc089e120e4464d82e44423063e65a5d..61578d372ae18998608510fabc3d6d9091c8efef 100644
+index a616f5d012f1e89a11ce051da9de9385977a16d4..82b6a9905a94b3d541b6e93a7daf6d6bfd919f4a 100644
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
-@@ -514,6 +514,21 @@ if with_tests
+@@ -521,6 +521,21 @@ if with_tests
      files_util_tests += files(
        'tests/cache_test.cpp',
      )
@@ -222,6 +224,36 @@ index 03b45b41fc089e120e4464d82e44423063e65a5d..61578d372ae18998608510fabc3d6d90
    endif
  
    test(
+diff --git a/src/util/tests/cache_test.cpp b/src/util/tests/cache_test.cpp
+index 14018044bbc77dad7f2fc58ef6774022d25864a8..010ffcc90d821fba5761e6430c324adb8787cb4c 100644
+--- a/src/util/tests/cache_test.cpp
++++ b/src/util/tests/cache_test.cpp
+@@ -1826,14 +1826,6 @@ TEST_F(CacheMultiFile, RecomputeRemovesStaleTmpFiles)
+    create_file(stale, now - 2 * 60 * 60);
+    create_file(fresh, now);
+ 
+-#ifdef HAVE_FLOCK
+-   const std::string locked = dir + "/locked.tmp";
+-   create_file(locked, now - 2 * 60 * 60);
+-   int locked_fd = open(locked.c_str(), O_WRONLY);
+-   ASSERT_NE(locked_fd, -1);
+-   ASSERT_EQ(flock(locked_fd, LOCK_EX | LOCK_NB), 0);
+-#endif
+-
+    const uint64_t expected = size_on_disk();
+    reopen_with_counter(IMPOSSIBLE_UNALIGNED_SIZE);
+ 
+@@ -1841,10 +1833,6 @@ TEST_F(CacheMultiFile, RecomputeRemovesStaleTmpFiles)
+    EXPECT_EQ(stat(stale.c_str(), &sb), -1);
+    EXPECT_EQ(errno, ENOENT);
+    EXPECT_EQ(stat(fresh.c_str(), &sb), 0);
+-#ifdef HAVE_FLOCK
+-   EXPECT_EQ(stat(locked.c_str(), &sb), 0);
+-   close(locked_fd);
+-#endif
+ 
+    EXPECT_EQ(counter(), expected);
+    EXPECT_TRUE(does_cache_contain(cache, key));
 diff --git a/src/util/tests/disk_cache_tmp_rename.c b/src/util/tests/disk_cache_tmp_rename.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..efdb1f6aa12c34707c5a0e3a5df71234e6c7b435

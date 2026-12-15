@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 if(NOT UML_INTEGRATION_ROOTFS)
-    message(FATAL_ERROR
-        "UML_BUILD_INTEGRATION_TESTS requires UML_INTEGRATION_ROOTFS")
+    message(FATAL_ERROR "UML_BUILD_INTEGRATION_TESTS requires UML_INTEGRATION_ROOTFS")
 endif()
 if(NOT EXISTS "${UML_INTEGRATION_ROOTFS}")
-    message(FATAL_ERROR
-        "UML_INTEGRATION_ROOTFS does not exist: ${UML_INTEGRATION_ROOTFS}")
+    message(FATAL_ERROR "UML_INTEGRATION_ROOTFS does not exist: ${UML_INTEGRATION_ROOTFS}")
 endif()
+# The rows are written against the pinned image, not a derived one.
+include(UmlIntegrationRootfs)
+uml_check_integration_rootfs(
+    "${UML_INTEGRATION_ROOTFS}"
+    "${PROJECT_SOURCE_DIR}/tools/rootfs/manifest.json"
+)
 
 # Build a freestanding static arm64 guest payload into
 # ${CMAKE_CURRENT_BINARY_DIR}/<NAME>, set OUTPUT_VARIABLE to its path, and
@@ -15,28 +19,22 @@ endif()
 # COMPILE_OPTIONS precede the common static-link flags; LINK_OPTIONS follow
 # the entry-point flag.
 function(uml_add_guest_payload OUTPUT_VARIABLE NAME SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 3 _payload ""
-        "COMMENT" "COMPILE_OPTIONS;LINK_OPTIONS")
+    cmake_parse_arguments(PARSE_ARGV 3 _payload "" "COMMENT" "COMPILE_OPTIONS;LINK_OPTIONS")
     set(_output "${CMAKE_CURRENT_BINARY_DIR}/${NAME}")
     set(_source "${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE}")
     add_custom_command(
         OUTPUT "${_output}"
-        COMMAND "${CMAKE_CXX_COMPILER}"
-            --target=aarch64-unknown-linux-gnu
-            ${_payload_COMPILE_OPTIONS}
-            -nostdlib
-            -static
-            -fuse-ld=lld
-            -Wl,-e,_start
-            ${_payload_LINK_OPTIONS}
-            "${_source}"
-            -o "${_output}"
-        COMMAND ${CMAKE_COMMAND}
-            -DOUTPUT=${_output}
-            -P ${PROJECT_SOURCE_DIR}/cmake/VerifyGeneratedFile.cmake
+        COMMAND
+            "${CMAKE_CXX_COMPILER}" --target=aarch64-unknown-linux-gnu ${_payload_COMPILE_OPTIONS}
+            -nostdlib -static -fuse-ld=lld -Wl,-e,_start ${_payload_LINK_OPTIONS} "${_source}" -o
+            "${_output}"
+        COMMAND
+            ${CMAKE_COMMAND} -DOUTPUT=${_output} -P
+            ${PROJECT_SOURCE_DIR}/cmake/VerifyGeneratedFile.cmake
         DEPENDS "${_source}"
         COMMENT "${_payload_COMMENT}"
-        VERBATIM)
+        VERBATIM
+    )
     add_custom_target(uml-${NAME} DEPENDS "${_output}")
     add_dependencies(integration-test-binaries uml-${NAME})
     set(${OUTPUT_VARIABLE} "${_output}" PARENT_SCOPE)
@@ -49,13 +47,15 @@ endfunction()
 # without exceptions, RTTI, a stack protector or unwind tables, and stripped.
 # ARCH_OPTIONS carries the -march group the probe needs.
 function(uml_add_freestanding_cxx_payload OUTPUT_VARIABLE NAME SOURCE)
-    cmake_parse_arguments(PARSE_ARGV 3 _cxx "NO_PIC" "COMMENT"
-        "ARCH_OPTIONS")
+    cmake_parse_arguments(PARSE_ARGV 3 _cxx "NO_PIC" "COMMENT" "ARCH_OPTIONS")
     set(_no_pic)
     if(_cxx_NO_PIC)
         set(_no_pic -fno-pic)
     endif()
-    uml_add_guest_payload(${OUTPUT_VARIABLE} ${NAME} ${SOURCE}
+    uml_add_guest_payload(
+        ${OUTPUT_VARIABLE}
+        ${NAME}
+        ${SOURCE}
         COMMENT "${_cxx_COMMENT}"
         COMPILE_OPTIONS
             -std=c++20
@@ -70,7 +70,8 @@ function(uml_add_freestanding_cxx_payload OUTPUT_VARIABLE NAME SOURCE)
             -fno-stack-protector
             -fno-asynchronous-unwind-tables
             ${_no_pic}
-        LINK_OPTIONS -Wl,-s)
+        LINK_OPTIONS -Wl,-s
+    )
     set(${OUTPUT_VARIABLE} "${${OUTPUT_VARIABLE}}" PARENT_SCOPE)
 endfunction()
 
@@ -88,14 +89,12 @@ endif()
 # integration rootfs and then ARGS. It reserves CPUS processors, and GPUS GPUs,
 # from the resource spec.
 function(uml_add_guest_integration_test)
-    cmake_parse_arguments(_guest "" "NAME;SCRIPT;CPUS;GPUS;TIMEOUT;EMULATOR"
-        "ARGS;LABELS" ${ARGN})
+    cmake_parse_arguments(_guest "" "NAME;SCRIPT;CPUS;GPUS;TIMEOUT;EMULATOR" "ARGS;LABELS" ${ARGN})
     if(NOT _guest_EMULATOR)
         set(_guest_EMULATOR uml-darwin)
     endif()
     if(NOT _guest_SCRIPT OR NOT _guest_CPUS)
-        message(FATAL_ERROR
-            "${_guest_NAME}: guest integration tests require SCRIPT and CPUS")
+        message(FATAL_ERROR "${_guest_NAME}: guest integration tests require SCRIPT and CPUS")
     endif()
     set(_resources "cpus:${_guest_CPUS}")
     if(_guest_GPUS)
@@ -111,11 +110,15 @@ function(uml_add_guest_integration_test)
         LABELS ${_guest_LABELS}
         TIMEOUT "${_guest_TIMEOUT}"
         PROCESSORS "${_guest_CPUS}"
-        RESOURCE_GROUPS "${_resources}")
+        RESOURCE_GROUPS "${_resources}"
+    )
 endfunction()
 
-set(UML_V4L2_PROBE_BINARY "" CACHE FILEPATH
-    "Static guest V4L2 regression executable built from tests/integration/video/v4l2_decode_probe.cpp")
+set(UML_V4L2_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Static guest V4L2 regression executable built from tests/integration/video/v4l2_decode_probe.cpp"
+)
 if(UML_V4L2_PROBE_BINARY)
     if(NOT EXISTS "${UML_V4L2_PROBE_BINARY}")
         message(FATAL_ERROR "V4L2 qualification requires its guest probe")
@@ -124,26 +127,34 @@ if(UML_V4L2_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-v4l2-decode
         SCRIPT video/run_v4l2_decode.py
-        ARGS --probe "${UML_V4L2_PROBE_BINARY}"
-            --log "${CMAKE_CURRENT_BINARY_DIR}/v4l2-guest.log"
+        ARGS --probe "${UML_V4L2_PROBE_BINARY}" --log "${CMAKE_CURRENT_BINARY_DIR}/v4l2-guest.log"
         LABELS guest;video
         TIMEOUT 600
-        CPUS 2)
+        CPUS 2
+    )
     # The same probe with the GPU: capture buffers are then host-visible blobs,
     # and a dma-buf a client imports takes the driver's other path.
     uml_add_guest_integration_test(
         NAME guest-v4l2-decode-gpu
         SCRIPT video/run_v4l2_decode.py
-        ARGS --probe "${UML_V4L2_PROBE_BINARY}" --gpu
-            --log "${CMAKE_CURRENT_BINARY_DIR}/v4l2-gpu-guest.log"
+        ARGS
+            --probe
+            "${UML_V4L2_PROBE_BINARY}"
+            --gpu
+            --log
+            "${CMAKE_CURRENT_BINARY_DIR}/v4l2-gpu-guest.log"
         LABELS guest;video;gpu
         TIMEOUT 600
         CPUS 2
-        GPUS 1)
+        GPUS 1
+    )
 endif()
 
-set(UML_V4L2_ENCODE_PROBE_BINARY "" CACHE FILEPATH
-    "Static guest V4L2 encoder executable built from tests/integration/video/v4l2_encode_probe.cpp")
+set(UML_V4L2_ENCODE_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Static guest V4L2 encoder executable built from tests/integration/video/v4l2_encode_probe.cpp"
+)
 if(UML_V4L2_ENCODE_PROBE_BINARY)
     if(NOT EXISTS "${UML_V4L2_ENCODE_PROBE_BINARY}")
         message(FATAL_ERROR "V4L2 encoder qualification requires its guest probe")
@@ -152,15 +163,22 @@ if(UML_V4L2_ENCODE_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-v4l2-encode
         SCRIPT video/run_v4l2_encode.py
-        ARGS --probe "${UML_V4L2_ENCODE_PROBE_BINARY}"
-            --log "${CMAKE_CURRENT_BINARY_DIR}/v4l2-encode-guest.log"
+        ARGS
+            --probe
+            "${UML_V4L2_ENCODE_PROBE_BINARY}"
+            --log
+            "${CMAKE_CURRENT_BINARY_DIR}/v4l2-encode-guest.log"
         LABELS guest;video
         TIMEOUT 720
-        CPUS 2)
+        CPUS 2
+    )
 endif()
 
-set(UML_V4L2_MMAP_CAPTURE_PROBE_BINARY "" CACHE FILEPATH
-    "Static guest executable built from tests/integration/video/v4l2_mmap_capture_probe.cpp")
+set(UML_V4L2_MMAP_CAPTURE_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Static guest executable built from tests/integration/video/v4l2_mmap_capture_probe.cpp"
+)
 if(UML_V4L2_MMAP_CAPTURE_PROBE_BINARY)
     if(NOT EXISTS "${UML_V4L2_MMAP_CAPTURE_PROBE_BINARY}")
         message(FATAL_ERROR "V4L2 MMAP capture qualification requires its guest probe")
@@ -170,12 +188,16 @@ if(UML_V4L2_MMAP_CAPTURE_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-v4l2-mmap-capture
         SCRIPT video/run_v4l2_mmap_capture.py
-        ARGS --probe "${UML_V4L2_MMAP_CAPTURE_PROBE_BINARY}"
-            --log "${CMAKE_CURRENT_BINARY_DIR}/v4l2-mmap-capture-guest.log"
+        ARGS
+            --probe
+            "${UML_V4L2_MMAP_CAPTURE_PROBE_BINARY}"
+            --log
+            "${CMAKE_CURRENT_BINARY_DIR}/v4l2-mmap-capture-guest.log"
         LABELS guest;video;gpu;smoke
         TIMEOUT 300
         CPUS 2
-        GPUS 1)
+        GPUS 1
+    )
 endif()
 
 # The Virtio camera's capture and metadata nodes, on the synthetic camera's
@@ -197,7 +219,8 @@ foreach(_camera IN ITEMS synthetic blocked)
         ARGS --mode ${_camera}
         LABELS guest;video
         TIMEOUT ${_camera_timeout}
-        CPUS 2)
+        CPUS 2
+    )
 endforeach()
 
 # A camera stream carries on across the guest's system suspend, by the host's
@@ -208,7 +231,8 @@ uml_add_guest_integration_test(
     SCRIPT video/run_camera_suspend.py
     LABELS guest;video
     TIMEOUT 900
-    CPUS 2)
+    CPUS 2
+)
 
 # The Virtio camera driver against a device that is reset during a suspend
 # (the stream carries on, the zoom is written again, the sequences keep
@@ -220,26 +244,38 @@ uml_add_guest_integration_test(
 # any of these, so the device is the production one behind the delayed-answer
 # shim, which resets it or holds its requests.
 if(TARGET UML::CameraSource)
-    uml_add_freestanding_cxx_payload(UML_GUEST_CAMERA_RESET_INIT
+    uml_add_freestanding_cxx_payload(
+        UML_GUEST_CAMERA_RESET_INIT
         guest-video-camera-reset-init
         video/camera_reset_init.cpp
         COMMENT "Building the freestanding arm64 init of the camera reset tests"
-        ARCH_OPTIONS -march=armv8-a)
+        ARCH_OPTIONS -march=armv8-a
+    )
     add_executable(uml_camera_reset_tests video/camera_reset_tests.cpp)
-    target_link_libraries(uml_camera_reset_tests PRIVATE
-        UML::BootInitramfs
-        UML::CameraDevice
-        UML::CameraSource
-        UML::DelayedAnswerDevice
-        UML::Emulator)
-    target_link_options(uml_camera_reset_tests PRIVATE
-        "LINKER:-export_dynamic"
-        "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
-    add_dependencies(uml_camera_reset_tests
-        "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+    target_include_directories(
+        uml_camera_reset_tests
+        PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+    )
+    target_link_libraries(
+        uml_camera_reset_tests
+        PRIVATE
+            UML::BootInitramfs
+            UML::CameraDevice
+            UML::CameraSource
+            UML::DelayedAnswerDevice
+            UML::Emulator
+    )
+    target_link_options(
+        uml_camera_reset_tests
+        PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+    )
+    add_dependencies(uml_camera_reset_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
     add_dependencies(integration-test-binaries uml_camera_reset_tests)
-    get_target_property(_uml_camera_reset_kernel
-        "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
+    get_target_property(
+        _uml_camera_reset_kernel
+        "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+        UML_KERNEL_IMAGE
+    )
     foreach(_case IN ITEMS reset slow-clear slow-stop)
         uml_add_integration_test(
             NAME guest-video-camera-${_case}
@@ -251,12 +287,16 @@ if(TARGET UML::CameraSource)
             LABELS guest;kernel;video
             TIMEOUT 600
             PROCESSORS 2
-            RESOURCE_GROUPS cpus:2)
+            RESOURCE_GROUPS cpus:2
+        )
     endforeach()
 endif()
 
-set(UML_FUTEX_PROBE_BINARY "" CACHE FILEPATH
-    "Static guest executable built from tests/integration/futex/futex_atomic_probe.cpp")
+set(UML_FUTEX_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Static guest executable built from tests/integration/futex/futex_atomic_probe.cpp"
+)
 if(UML_FUTEX_PROBE_BINARY)
     if(NOT EXISTS "${UML_FUTEX_PROBE_BINARY}")
         message(FATAL_ERROR "Futex qualification requires its compiled guest probe")
@@ -265,15 +305,18 @@ if(UML_FUTEX_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-futex-atomic
         SCRIPT futex/run_futex_atomic.py
-        ARGS --probe "${UML_FUTEX_PROBE_BINARY}"
-            --log "${CMAKE_CURRENT_BINARY_DIR}/futex-guest.log"
+        ARGS --probe "${UML_FUTEX_PROBE_BINARY}" --log "${CMAKE_CURRENT_BINARY_DIR}/futex-guest.log"
         LABELS guest;futex
         TIMEOUT 320
-        CPUS 4)
+        CPUS 4
+    )
 endif()
 
-set(UML_GBM_DMABUF_PROBE_BINARY "" CACHE FILEPATH
-    "Guest executable built from tests/integration/gpu/gbm_dmabuf_probe.cpp")
+set(UML_GBM_DMABUF_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Guest executable built from tests/integration/gpu/gbm_dmabuf_probe.cpp"
+)
 if(UML_GBM_DMABUF_PROBE_BINARY)
     if(NOT EXISTS "${UML_GBM_DMABUF_PROBE_BINARY}")
         message(FATAL_ERROR "The dma-buf visibility test requires its compiled guest probe")
@@ -282,26 +325,39 @@ if(UML_GBM_DMABUF_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-gbm-dmabuf
         SCRIPT gpu/run_gpu_guest.py
-        ARGS --timeout 300
-            --memory 4G
+        ARGS
+            --timeout
+            300
+            --memory
+            4G
             --guest-file
             /usr/local/libexec/gbm-dmabuf-probe=${UML_GBM_DMABUF_PROBE_BINARY}
-            --command "timeout 60 sh -c 'until test -e /dev/dri/renderD128
+            --command
+            "timeout 60 sh -c 'until test -e /dev/dri/renderD128
 do
     sleep 1
 done'"
-            --command "timeout 120 /usr/local/libexec/gbm-dmabuf-probe /dev/dri/renderD128"
+            --command
+            "timeout 120 /usr/local/libexec/gbm-dmabuf-probe /dev/dri/renderD128"
             --
-            ncpus=4 --execution-engine=jit --gpu --gpu-display=vnc
-            --gpu-vnc-bind=127.0.0.1 --gpu-vnc-port=0
+            ncpus=4
+            --execution-engine=jit
+            --gpu
+            --gpu-display=vnc
+            --gpu-vnc-bind=127.0.0.1
+            --gpu-vnc-port=0
         LABELS guest;gpu
         TIMEOUT 420
         CPUS 4
-        GPUS 1)
+        GPUS 1
+    )
 endif()
 
-set(UML_DRM_FLIP_PROBE_BINARY "" CACHE FILEPATH
-    "Guest executable built from tests/integration/gpu/drm_flip_probe.cpp")
+set(UML_DRM_FLIP_PROBE_BINARY
+    ""
+    CACHE FILEPATH
+    "Guest executable built from tests/integration/gpu/drm_flip_probe.cpp"
+)
 if(UML_DRM_FLIP_PROBE_BINARY)
     if(NOT EXISTS "${UML_DRM_FLIP_PROBE_BINARY}")
         message(FATAL_ERROR "The vblank pacing test requires its compiled guest probe")
@@ -312,40 +368,50 @@ if(UML_DRM_FLIP_PROBE_BINARY)
     uml_add_guest_integration_test(
         NAME guest-drm-vblank
         SCRIPT gpu/run_gpu_guest.py
-        ARGS --timeout 300
-            --memory 4G
+        ARGS
+            --timeout
+            300
+            --memory
+            4G
             --guest-file
             /usr/local/libexec/drm-flip-probe=${UML_DRM_FLIP_PROBE_BINARY}
-            --command "timeout 60 sh -c 'until test -e /dev/dri/card0
+            --command
+            "timeout 60 sh -c 'until test -e /dev/dri/card0
 do
     sleep 1
 done'"
-            --command "timeout 150 /usr/local/libexec/drm-flip-probe"
+            --command
+            "timeout 150 /usr/local/libexec/drm-flip-probe"
             --
-            ncpus=4 --execution-engine=jit --gpu --gpu-display=vnc
-            --gpu-vnc-bind=127.0.0.1 --gpu-vnc-port=0
+            ncpus=4
+            --execution-engine=jit
+            --gpu
+            --gpu-display=vnc
+            --gpu-vnc-bind=127.0.0.1
+            --gpu-vnc-port=0
         LABELS guest;gpu
         TIMEOUT 420
         CPUS 4
-        GPUS 1)
+        GPUS 1
+    )
 endif()
 
-if(NOT UML_ACTIVE_KERNEL_ARTIFACT_TARGET OR
-   NOT TARGET "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+if(NOT UML_ACTIVE_KERNEL_ARTIFACT_TARGET OR NOT TARGET "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
     message(FATAL_ERROR "Integration tests require a selected kernel artifact")
 endif()
-get_target_property(_uml_integration_modules_builtin
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_MODULES_BUILTIN)
+get_target_property(
+    _uml_integration_modules_builtin
+    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+    UML_KERNEL_MODULES_BUILTIN
+)
 if(NOT _uml_integration_modules_builtin)
     message(FATAL_ERROR "Selected kernel artifact lacks modules.builtin evidence")
 endif()
 
 # The default is sized to the host: half its physical cores and 4 GiB of its
 # memory per worker, between 1 and 16. A larger host sets UML_LTP_JOBS.
-cmake_host_system_information(RESULT _uml_ltp_cores
-    QUERY NUMBER_OF_PHYSICAL_CORES)
-cmake_host_system_information(RESULT _uml_ltp_memory_mib
-    QUERY TOTAL_PHYSICAL_MEMORY)
+cmake_host_system_information(RESULT _uml_ltp_cores QUERY NUMBER_OF_PHYSICAL_CORES)
+cmake_host_system_information(RESULT _uml_ltp_memory_mib QUERY TOTAL_PHYSICAL_MEMORY)
 math(EXPR _uml_ltp_jobs_default "${_uml_ltp_cores} / 2")
 math(EXPR _uml_ltp_jobs_by_memory "${_uml_ltp_memory_mib} / 4096")
 if(_uml_ltp_jobs_by_memory LESS _uml_ltp_jobs_default)
@@ -356,42 +422,44 @@ if(_uml_ltp_jobs_default GREATER 16)
 elseif(_uml_ltp_jobs_default LESS 1)
     set(_uml_ltp_jobs_default 1)
 endif()
-set(UML_LTP_JOBS ${_uml_ltp_jobs_default} CACHE STRING
-    "Concurrent isolated guest workers for each LTP engine campaign")
+set(UML_LTP_JOBS
+    ${_uml_ltp_jobs_default}
+    CACHE STRING
+    "Concurrent isolated guest workers for each LTP engine campaign"
+)
 if(NOT UML_LTP_JOBS MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "UML_LTP_JOBS must be a positive integer")
 endif()
 
 # These are explicit guest campaigns, deliberately outside ordinary CTest.
-add_custom_target(guest-smp-parallel
-    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
-        ${Python3_EXECUTABLE}
-        ${PROJECT_SOURCE_DIR}/tests/integration/smp/run_guest_smp.py
-        --emulator $<TARGET_FILE:uml-darwin>
-        --rootfs ${UML_INTEGRATION_ROOTFS}
+add_custom_target(
+    guest-smp-parallel
+    COMMAND
+        ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/integration/smp/run_guest_smp.py --emulator
+        $<TARGET_FILE:uml-darwin> --rootfs ${UML_INTEGRATION_ROOTFS}
     DEPENDS uml-darwin
     COMMENT "Running standalone guest SMP integration suite"
     USES_TERMINAL
-    VERBATIM)
+    VERBATIM
+)
 
 function(uml_add_ltp_engine_campaign ENGINE)
-    set(_results
-        "${PROJECT_BINARY_DIR}/results/refactor/ltp/${ENGINE}")
-    add_custom_target(guest-ltp-${ENGINE}
-        COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
-            ${Python3_EXECUTABLE}
-            ${PROJECT_SOURCE_DIR}/tests/integration/ltp/run_guest_ltp.py
-            --emulator $<TARGET_FILE:uml-darwin>
-            --rootfs ${UML_INTEGRATION_ROOTFS}
-            --manifest ${PROJECT_SOURCE_DIR}/tests/integration/ltp/verified-tests.tsv
-            --modules-builtin ${_uml_integration_modules_builtin}
-            --engine ${ENGINE}
-            --results-dir ${_results}
-            --jobs ${UML_LTP_JOBS}
+    set(_results "${PROJECT_BINARY_DIR}/results/refactor/ltp/${ENGINE}")
+    add_custom_target(
+        guest-ltp-${ENGINE}
+        COMMAND
+            ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/integration/ltp/run_guest_ltp.py --emulator
+            $<TARGET_FILE:uml-darwin> --rootfs ${UML_INTEGRATION_ROOTFS} --manifest
+            ${PROJECT_SOURCE_DIR}/tests/integration/ltp/verified-tests.tsv --modules-builtin
+            ${_uml_integration_modules_builtin} --engine ${ENGINE} --results-dir ${_results} --jobs
+            ${UML_LTP_JOBS}
         DEPENDS uml-darwin
         COMMENT "Running standalone ${ENGINE} guest LTP integration suite"
         USES_TERMINAL
-        VERBATIM)
+        VERBATIM
+    )
 endfunction()
 
 uml_add_ltp_engine_campaign(gadgets)
@@ -399,13 +467,19 @@ uml_add_ltp_engine_campaign(jit)
 add_custom_target(guest-ltp-verified)
 add_dependencies(guest-ltp-verified guest-ltp-gadgets guest-ltp-jit)
 
-uml_add_guest_payload(UML_DOCKER_HELLO_WORLD docker-hello-world
+uml_add_guest_payload(
+    UML_DOCKER_HELLO_WORLD
+    docker-hello-world
     docker/hello_world.S
-    COMMENT "Building the offline arm64 Docker hello-world payload")
+    COMMENT "Building the offline arm64 Docker hello-world payload"
+)
 
-uml_add_guest_payload(UML_GUEST_HWCAP_SANITY guest-hwcap-sanity
+uml_add_guest_payload(
+    UML_GUEST_HWCAP_SANITY
+    guest-hwcap-sanity
     features/guest_hwcap_sanity.S
-    COMMENT "Building the arm64 guest HWCAP sanity payload")
+    COMMENT "Building the arm64 guest HWCAP sanity payload"
+)
 
 # Guest campaigns share the EROFS image directly. The filesystem supplies the
 # read-only contract; writable guest state lives in disposable overlays. The
@@ -413,56 +487,98 @@ uml_add_guest_payload(UML_GUEST_HWCAP_SANITY guest-hwcap-sanity
 uml_add_guest_integration_test(
     NAME guest-overlay-systemd-smoke
     SCRIPT gpu/run_gpu_guest.py
-    ARGS --timeout 240
-        --docker-hello-world-binary ${UML_DOCKER_HELLO_WORLD}
-        --command "test -d /run/systemd/system && grep -qx systemd /proc/1/comm"
-        --command "getent passwd uml >/dev/null"
-        --command "test \"$(id -u uml)\" -ne 0"
-        --command "test \"$(getent passwd uml | cut -d: -f6)\" = /home/uml"
-        --command "runuser -u uml -- sudo -n true"
-        --command "systemctl is-enabled --quiet getty@tty0.service"
-        --command "timeout 30 sh -c 'until systemctl is-active --quiet getty@tty0.service
+    ARGS
+        --timeout
+        240
+        --docker-hello-world-binary
+        ${UML_DOCKER_HELLO_WORLD}
+        --command
+        "test -d /run/systemd/system && grep -qx systemd /proc/1/comm"
+        --command
+        "getent passwd uml >/dev/null"
+        --command
+        "test \"$(id -u uml)\" -ne 0"
+        --command
+        "test \"$(getent passwd uml | cut -d: -f6)\" = /home/uml"
+        --command
+        "runuser -u uml -- sudo -n true"
+        --command
+        "systemctl is-enabled --quiet getty@tty0.service"
+        --command
+        "timeout 30 sh -c 'until systemctl is-active --quiet getty@tty0.service
 do
     sleep 1
 done'"
-        --command "timeout 60 sh -c 'until systemctl is-active --quiet docker.service
+        --command
+        "timeout 60 sh -c 'until systemctl is-active --quiet docker.service
 do
     sleep 1
 done'"
-        --command "docker info --format '{{.Driver}}' | grep -Eq '^overlay(fs|2)$'"
-        --command "docker info --format '{{.DockerRootDir}}' | grep -qx /var/lib/docker"
-        --command "test \"$(findmnt -n -o FSTYPE -T /var/lib/containerd)\" = tmpfs"
-        --command "test -x /usr/bin/docker"
-        --command "test -x /opt/ltp/testcases/bin/getpid01"
-        --command "test -x /opt/node/bin/node"
-        --command "set -- /opt/geekbench/*/geekbench6 && \"$1\" --no-upload --version >/dev/null"
-        --command "test -x /usr/sbin/mkfs.ext2"
-        --command "test -x /usr/sbin/mke2fs"
-        --command "test -x /usr/sbin/mkfs.ext3"
-        --command "test -x /usr/sbin/mkfs.ext4"
-        --command "test -x /usr/sbin/debugfs"
-        --command "test -x /usr/sbin/ip"
-        --command "/usr/sbin/ip -Version 2>&1 | grep -q '^ip utility, iproute2-'"
-        --command "test -x /usr/bin/bc"
-        --command "test -x /usr/bin/quota"
-        --command "test -x /usr/sbin/quotacheck"
-        --command "test -x /usr/sbin/e4crypt"
-        -- ncpus=10
+        --command
+        "docker info --format '{{.Driver}}' | grep -Eq '^overlay(fs|2)$'"
+        --command
+        "docker info --format '{{.DockerRootDir}}' | grep -qx /var/lib/docker"
+        --command
+        "test \"$(findmnt -n -o FSTYPE -T /var/lib/containerd)\" = tmpfs"
+        --command
+        "test -x /usr/bin/docker"
+        --command
+        "test -x /opt/ltp/testcases/bin/getpid01"
+        --command
+        "test -x /opt/node/bin/node"
+        --command
+        "set -- /opt/geekbench/*/geekbench6 && \"$1\" --no-upload --version >/dev/null"
+        --command
+        "test -x /usr/sbin/mkfs.ext2"
+        --command
+        "test -x /usr/sbin/mke2fs"
+        --command
+        "test -x /usr/sbin/mkfs.ext3"
+        --command
+        "test -x /usr/sbin/mkfs.ext4"
+        --command
+        "test -x /usr/sbin/debugfs"
+        --command
+        "test -x /usr/sbin/ip"
+        --command
+        "/usr/sbin/ip -Version 2>&1 | grep -q '^ip utility, iproute2-'"
+        --command
+        "test -x /usr/bin/bc"
+        --command
+        "test -x /usr/bin/quota"
+        --command
+        "test -x /usr/sbin/quotacheck"
+        --command
+        "test -x /usr/sbin/e4crypt"
+        --
+        ncpus=10
     LABELS guest;overlay;systemd;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 function(uml_add_guest_engine_smoke ENGINE)
-    set(_labels guest cpu ${ENGINE} dynamic-code smoke)
+    set(_labels
+        guest
+        cpu
+        ${ENGINE}
+        dynamic-code
+        smoke
+    )
     uml_add_guest_integration_test(
         NAME guest-${ENGINE}-smoke
         SCRIPT jit/run_guest_jit_smoke.py
-        ARGS --engine ${ENGINE}
-            --hwcap-sanity-binary ${UML_GUEST_HWCAP_SANITY}
-            --engine-support-tool $<TARGET_FILE:uml-sme-engine-support>
+        ARGS
+            --engine
+            ${ENGINE}
+            --hwcap-sanity-binary
+            ${UML_GUEST_HWCAP_SANITY}
+            --engine-support-tool
+            $<TARGET_FILE:uml-sme-engine-support>
         LABELS ${_labels}
         TIMEOUT 420
-        CPUS 2)
+        CPUS 2
+    )
 endfunction()
 
 uml_add_guest_engine_smoke(gadgets)
@@ -473,7 +589,8 @@ uml_add_guest_integration_test(
     SCRIPT network/run_guest_network_smoke.py
     LABELS guest;network;slirp;smoke
     TIMEOUT 240
-    CPUS 2)
+    CPUS 2
+)
 
 # The guest cannot reach the host's loopback through the gateway, so the
 # host half of the transfer test listens on a Unix socket behind a guest
@@ -485,11 +602,14 @@ if(TARGET uml-darwin-network-test)
         EMULATOR uml-darwin-network-test
         LABELS guest;network;slirp
         TIMEOUT 300
-        CPUS 2)
+        CPUS 2
+    )
 else()
-    message(FATAL_ERROR
+    message(
+        FATAL_ERROR
         "guest-slirp-network-transfer needs the test launcher, which links "
-        "the provider's test build (UML_BUILD_TOOLING_TESTS)")
+        "the provider's test build (UML_BUILD_TOOLING_TESTS)"
+    )
 endif()
 
 # What a guest process reaches of the host through the user network: nothing,
@@ -501,7 +621,8 @@ uml_add_guest_integration_test(
     SCRIPT network/run_guest_host_isolation.py
     LABELS guest;network;slirp
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # The Virtio vsock device carries 64 MiB each way, concurrent streams, a stalled
 # reader at either end, half-closes, a refused port, a suspend in the middle of
@@ -512,7 +633,8 @@ uml_add_guest_integration_test(
     SCRIPT vsock/run_guest_vsock_stream.py
     LABELS guest;vsock;network
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # The Virtio GNSS receiver: /dev/gnss0 reads whole NMEA epochs of the launcher's
 # synthetic position about once a second, the host sees the power go on at the
@@ -524,7 +646,8 @@ uml_add_guest_integration_test(
     SCRIPT gnss/run_guest_gnss_receiver.py
     LABELS guest;gnss;kernel
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # A host that reported one position and has nothing new since (`silent:`, which
 # only the GNSS test launcher takes) keeps its position reported: more than a
@@ -537,17 +660,21 @@ if(TARGET uml-darwin-gnss-test)
         EMULATOR uml-darwin-gnss-test
         LABELS guest;gnss;kernel
         TIMEOUT 600
-        CPUS 2)
+        CPUS 2
+    )
 else()
-    message(FATAL_ERROR
+    message(
+        FATAL_ERROR
         "guest-gnss-holds-fix needs the GNSS test launcher "
-        "(uml-darwin-gnss-test, UML_BUILD_CLI)")
+        "(uml-darwin-gnss-test, UML_BUILD_CLI)"
+    )
 endif()
 
 add_subdirectory(aarch32)
 add_subdirectory(android)
 add_subdirectory(aot)
 add_subdirectory(exclusive)
+add_subdirectory(jit)
 add_subdirectory(memory_pressure)
 add_subdirectory(no_sve)
 add_subdirectory(restart)
@@ -559,7 +686,8 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_burst.py
     LABELS guest;console;smoke
     TIMEOUT 180
-    CPUS 1)
+    CPUS 1
+)
 
 # Four-vCPU guest: two CPUs draining one serial line must not split its input.
 uml_add_guest_integration_test(
@@ -567,7 +695,8 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_concurrent_input.py
     LABELS guest;console;smoke
     TIMEOUT 420
-    CPUS 4)
+    CPUS 4
+)
 
 # A terminal console leaves the emulator in its launcher's session and
 # process group, so a signal to that group reaches the guest.
@@ -576,7 +705,8 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_session.py
     LABELS guest;console;smoke
     TIMEOUT 180
-    CPUS 1)
+    CPUS 1
+)
 
 # Two-vCPU guest: a Virtio console or UML line write allocates nothing, and
 # a full line ring holds its writer back instead of losing output.
@@ -585,7 +715,8 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_write_memory.py
     LABELS guest;console;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Two-vCPU guest: a serial line opens, and the kernel's boot log reaches the
 # host, however late the host starts reading the console.
@@ -594,7 +725,8 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_late_reader.py
     LABELS guest;console;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Two-vCPU guest: output a serial line still queues when the guest powers off
 # reaches the host.
@@ -603,32 +735,38 @@ uml_add_guest_integration_test(
     SCRIPT console/run_guest_console_queued_output.py
     LABELS guest;console;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # The interpreter runs BPF callbacks through its fixed entry-point pool.
 uml_add_guest_integration_test(
     NAME guest-bpf-callbacks
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/bpf/bpf_callbacks_probe.py
-        --ncpus 4 --probe-timeout 420
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/bpf/bpf_callbacks_probe.py
+        --ncpus
+        4
+        --probe-timeout
+        420
     LABELS guest;bpf;smoke
     TIMEOUT 600
-    CPUS 4)
+    CPUS 4
+)
 
 # The base archive and a per-run initramfs boot the EROFS image, and every
 # broken initramfs stops the guest with a named reason.
 if(NOT UML_BOOT_BASE_ARCHIVE OR NOT TARGET uml-initramfs)
-    message(FATAL_ERROR
-        "guest-boot-initramfs requires the accepted boot base and uml-initramfs")
+    message(FATAL_ERROR "guest-boot-initramfs requires the accepted boot base and uml-initramfs")
 endif()
 uml_add_guest_integration_test(
     NAME guest-boot-initramfs
     SCRIPT boot/run_guest_boot_initramfs.py
-    ARGS --base ${UML_BOOT_BASE_ARCHIVE}
-        --initramfs-tool $<TARGET_FILE:uml-initramfs>
+    ARGS --base ${UML_BOOT_BASE_ARCHIVE} --initramfs-tool $<TARGET_FILE:uml-initramfs>
     LABELS guest;boot;smoke
     TIMEOUT 600
-    CPUS 1)
+    CPUS 1
+)
 
 # A guest run leaves nothing in the shared /tmp or its $TMPDIR, however it
 # ends: poweroff, SIGTERM, SIGHUP, a guest panic, or SIGKILL followed by the
@@ -638,7 +776,8 @@ uml_add_guest_integration_test(
     SCRIPT boot/run_guest_host_residue.py
     LABELS guest;boot;smoke
     TIMEOUT 600
-    CPUS 1)
+    CPUS 1
+)
 
 # A host device option the launcher cannot honour stops it with a named reason
 # before any guest boots.
@@ -648,7 +787,8 @@ uml_add_integration_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/boot/run_launcher_refusals.py"
         --emulator "$<TARGET_FILE:uml-darwin>"
     LABELS launcher;boot
-    TIMEOUT 180)
+    TIMEOUT 180
+)
 
 # The `silent:` form of `--location` is the GNSS test launcher's alone: it takes
 # it and names a bad one, and the launcher above refuses it.
@@ -660,7 +800,8 @@ if(TARGET uml-darwin-gnss-test)
             --emulator "$<TARGET_FILE:uml-darwin-gnss-test>"
             --gnss-test-launcher
         LABELS launcher;boot;gnss
-        TIMEOUT 120)
+        TIMEOUT 120
+    )
 endif()
 
 # A faulting nofault kernel read resumes at its recovery point.
@@ -669,7 +810,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_kernel_nofault.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A forced power-off with direct reads in flight on every vCPU stops the UBD
 # queues before their workqueue goes, so it ends with no warning or panic.
@@ -678,7 +820,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_ubd_poweroff.py
     LABELS guest;kernel;smoke
     TIMEOUT 600
-    CPUS 4)
+    CPUS 4
+)
 
 # A session record says how the guest ended: a kernel panic with its message,
 # a power-off, the kernel's exit on SIGTERM, and "running" after a SIGKILL.
@@ -687,7 +830,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_session_record.py
     LABELS guest;kernel
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # Every kind of UBD request, traced allocation by allocation, reaches the disk
 # and reads back intact while the driver allocates no memory to submit or run
@@ -697,7 +841,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_ubd_request_memory.py
     LABELS guest;kernel;smoke
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # Evicting cached ext4 inodes that hold block preallocations, under memory
 # pressure, releases the preallocations without a single __GFP_NOFAIL page
@@ -707,7 +852,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_ext4_prealloc_reclaim.py
     LABELS guest;kernel
     TIMEOUT 900
-    CPUS 4)
+    CPUS 4
+)
 
 # Page-cache trimming is off until the host asks. The management console turns
 # it on and off and runs one pass that leaves the cache at its floor and,
@@ -719,15 +865,17 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_page_cache_trim.py
     LABELS guest;kernel;smoke
     TIMEOUT 900
-    CPUS 2)
+    CPUS 2
+)
 
 # Test support only: a library the runner inserts into the launcher
 # (DYLD_INSERT_LIBRARIES), which delays every commit of guest RAM to the host
 # and counts the pages written before their commit returned.
 add_library(uml_guest_ram_probe SHARED kernel/guest_ram_probe.cpp)
-set_target_properties(uml_guest_ram_probe PROPERTIES
-    PREFIX ""
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(
+    uml_guest_ram_probe
+    PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
 target_compile_options(uml_guest_ram_probe PRIVATE -Wall -Wextra -Werror)
 target_compile_features(uml_guest_ram_probe PRIVATE cxx_std_20)
 add_dependencies(integration-test-binaries uml_guest_ram_probe)
@@ -742,7 +890,8 @@ uml_add_guest_integration_test(
     ARGS --probe-library $<TARGET_FILE:uml_guest_ram_probe>
     LABELS guest;kernel;memory;smp
     TIMEOUT 600
-    CPUS 4)
+    CPUS 4
+)
 
 # A management-console command that sends what the kernel prints to its client,
 # "sysrq s" as the host asks for it before a suspend, ends with its final reply
@@ -762,7 +911,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_mconsole_console_clients.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 4)
+    CPUS 4
+)
 
 # Removing the Virtio video decoder and encoder by unbind, management-console
 # halt or forced power-off, while files are open and buffers queued, resets
@@ -773,7 +923,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_video_teardown.py
     LABELS guest;kernel;video;smoke
     TIMEOUT 600
-    CPUS 4)
+    CPUS 4
+)
 
 # A host suspend and the guest's own suspend, with the Virtio video decoder and
 # encoder idle or with a stream in progress, leave both devices as they were: a
@@ -785,7 +936,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_video_suspend.py
     LABELS guest;kernel;video
     TIMEOUT 900
-    CPUS 2)
+    CPUS 2
+)
 
 # Files of an LZ4 EROFS image with 4 KiB clusters, which EROFS decompresses
 # through vm_map_ram() aliases of page-cache folios, read back exactly, again
@@ -795,7 +947,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_erofs_lz4.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A vhost-user backend lost while its device is bound retires the device
 # with no warning: removing a lost backend's virtqueues sends it nothing.
@@ -804,7 +957,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_vhost_user_backend_gone.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A backend that goes while the guest powers off, inside the removal of its
 # device, must not have the device unregistered twice.
@@ -813,13 +967,13 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_vhost_user_power_off.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Test support only: an external vhost-user backend that raises a config
 # change every few milliseconds.
 add_executable(uml-vhost-user-churn-server kernel/vhost_user_churn_server.cpp)
-target_link_libraries(uml-vhost-user-churn-server PRIVATE
-    UML::VhostUserTransport)
+target_link_libraries(uml-vhost-user-churn-server PRIVATE UML::VhostUserTransport)
 add_dependencies(integration-test-binaries uml-vhost-user-churn-server)
 
 # On one vCPU, a device's config changes and the config reads they make the
@@ -832,7 +986,8 @@ uml_add_guest_integration_test(
     ARGS --server $<TARGET_FILE:uml-vhost-user-churn-server>
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 1)
+    CPUS 1
+)
 
 # A system suspend holds through network, console and vhost-user traffic
 # until a wake request, and a wake sent while it is still being entered
@@ -849,15 +1004,17 @@ uml_add_guest_integration_test(
     ARGS --server $<TARGET_FILE:uml-vhost-user-churn-server>
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Test support only: a library the runner inserts into the launcher
 # (DYLD_INSERT_LIBRARIES), which suspends one vCPU's carrier thread for a while
 # again and again, as a loaded host does.
 add_library(uml_cpu_hold SHARED kernel/cpu_hold.cpp)
-set_target_properties(uml_cpu_hold PROPERTIES
-    PREFIX ""
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(
+    uml_cpu_hold
+    PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
 target_compile_options(uml_cpu_hold PRIVATE -Wall -Wextra -Werror)
 target_compile_features(uml_cpu_hold PRIVATE cxx_std_20)
 add_dependencies(integration-test-binaries uml_cpu_hold)
@@ -872,7 +1029,8 @@ uml_add_guest_integration_test(
     ARGS --hold-library $<TARGET_FILE:uml_cpu_hold>
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A Virtio sound stream starts afresh after a system suspend the guest enters
 # by itself: the position of a stream suspended while playing, a prepare after
@@ -883,7 +1041,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_virtio_sound_suspend.py
     LABELS guest;kernel;audio
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # The delay a playing Virtio sound stream reports, which a player keeps its
 # pictures in step with, says when the frame written last is heard: the
@@ -891,26 +1050,41 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-virtio-sound-delay
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_delay_probe.py
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_delay_probe.py
         --guest-argument=--audio-output=null
-        --console-failure "WARNING:|Oops|BUG:|Call Trace:"
-        --ncpus 2 --probe-timeout 60
+        --console-failure
+        "WARNING:|Oops|BUG:|Call Trace:"
+        --ncpus
+        2
+        --probe-timeout
+        60
     LABELS guest;audio
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 if(UML_TEST_APPLE_AUDIO)
     # The same on the host's output, which adds its own latency: the same
     # for every period, and under half a second.
     uml_add_guest_integration_test(
         NAME guest-virtio-sound-delay-host
         SCRIPT support/run_guest_probe.py
-        ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_delay_probe.py
-            --guest-argument=--audio-output=host --probe-argument=500
-            --console-failure "WARNING:|Oops|BUG:|Call Trace:"
-            --ncpus 2 --probe-timeout 60
+        ARGS
+            --probe
+            ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_delay_probe.py
+            --guest-argument=--audio-output=host
+            --probe-argument=500
+            --console-failure
+            "WARNING:|Oops|BUG:|Call Trace:"
+            --ncpus
+            2
+            --probe-timeout
+            60
         LABELS guest;audio
         TIMEOUT 300
-        CPUS 2)
+        CPUS 2
+    )
 endif()
 
 # PCM device 0 has two playback substreams and the capture one: a second open
@@ -920,23 +1094,36 @@ endif()
 uml_add_guest_integration_test(
     NAME guest-virtio-sound-two-streams
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_two_streams_probe.py
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/audio/virtio_sound_two_streams_probe.py
         --guest-argument=--audio-output=null
-        --console-failure "WARNING:|Oops|BUG:|Call Trace:"
-        --ncpus 2 --probe-timeout 90
+        --console-failure
+        "WARNING:|Oops|BUG:|Call Trace:"
+        --ncpus
+        2
+        --probe-timeout
+        90
     LABELS guest;audio
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Path and name strings copied from user memory keep their contract.
 uml_add_guest_integration_test(
     NAME guest-user-strings
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/user_strings_probe.py
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/user_strings_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Test support only: the Virtio touchscreen's capabilities and the reports its
 # Touchscreen model sends for a few contact sequences, as JSON.
@@ -952,12 +1139,19 @@ add_dependencies(integration-test-binaries uml-touchscreen-reports)
 uml_add_guest_integration_test(
     NAME guest-touch-cancel
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/input/touch_cancel_probe.py
-        --probe-input $<TARGET_FILE:uml-touchscreen-reports>
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/input/touch_cancel_probe.py
+        --probe-input
+        $<TARGET_FILE:uml-touchscreen-reports>
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;input;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # The launcher's --hardware-input offers the guest a keyboard, a mouse and a
 # pointer that the host plugs and unplugs while it runs, and the guest's
@@ -973,18 +1167,25 @@ uml_add_guest_integration_test(
     LABELS guest;input;gpu
     TIMEOUT 600
     CPUS 2
-    GPUS 1)
+    GPUS 1
+)
 
 # The kernel describes the virtual machine in SMBIOS tables that userspace
 # reads from sysfs, and provides no /dev/mem.
 uml_add_guest_integration_test(
     NAME guest-kernel-dmi
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/dmi_probe.py
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/dmi_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # The host threads the guest kernel creates carry their names.
 uml_add_guest_integration_test(
@@ -992,7 +1193,8 @@ uml_add_guest_integration_test(
     SCRIPT kernel/run_guest_thread_names.py
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # What a macOS launcher prints with --stats: the vCPU load against libproc and
 # the guest's /proc/stat, the frames of an offscreen display, and the guest's
@@ -1004,28 +1206,41 @@ uml_add_guest_integration_test(
     LABELS guest;kernel;gpu
     TIMEOUT 300
     CPUS 2
-    GPUS 1)
+    GPUS 1
+)
 
 # Unmapping user pages beside the native window leaves the kernel's own
 # mappings in it alone.
 uml_add_guest_integration_test(
     NAME guest-native-window-unmap
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/native_window_unmap_probe.py
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/native_window_unmap_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A tracer's PSTATE writes are filtered as native arm64 filters them.
 uml_add_guest_integration_test(
     NAME guest-ptrace-pstate
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/ptrace_pstate_probe.py
-        --ncpus 2 --probe-timeout 60
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/ptrace_pstate_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        60
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # A tracer follows the system calls of an A64 task and, on arm64, an AArch32
 # one as on native Linux: the entry stop shows the first argument in its
@@ -1037,12 +1252,20 @@ foreach(_engine IN ITEMS gadgets jit)
     uml_add_guest_integration_test(
         NAME guest-ptrace-syscall-args-${_engine}
         SCRIPT support/run_guest_probe.py
-        ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/ptrace_syscall_args_probe.cpp
+        ARGS
+            --probe
+            ${PROJECT_SOURCE_DIR}/tests/integration/kernel/ptrace_syscall_args_probe.cpp
             "--cxxflags=-Wall -Wextra -Werror"
-            --engine ${_engine} --ncpus 2 --probe-timeout 240
+            --engine
+            ${_engine}
+            --ncpus
+            2
+            --probe-timeout
+            240
         LABELS guest;kernel;${_engine}
         TIMEOUT 480
-        CPUS 2)
+        CPUS 2
+    )
 endforeach()
 
 # The AArch64 tagged-address ABI (Documentation/arch/arm64/tagged-address-abi.rst)
@@ -1058,47 +1281,74 @@ foreach(_engine IN ITEMS gadgets jit)
     uml_add_guest_integration_test(
         NAME guest-tagged-addr-${_engine}
         SCRIPT support/run_guest_probe.py
-        ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tagged_addr_probe.cpp
+        ARGS
+            --probe
+            ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tagged_addr_probe.cpp
             "--cxxflags=-Wall -Wextra -Werror -pthread"
-            --engine ${_engine} --ncpus 2 --probe-timeout 240
+            --engine
+            ${_engine}
+            --ncpus
+            2
+            --probe-timeout
+            240
             --probe-argument=--tbi=on
         LABELS guest;kernel;${_engine}
         TIMEOUT 600
-        CPUS 2)
+        CPUS 2
+    )
 endforeach()
 uml_add_guest_integration_test(
     NAME guest-tagged-addr-no-tbi
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tagged_addr_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tagged_addr_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror -pthread"
-        --ncpus 2 --probe-timeout 240
-        --guest-argument=--guest-no-top-byte-ignore --probe-argument=--tbi=off
+        --ncpus
+        2
+        --probe-timeout
+        240
+        --guest-argument=--guest-no-top-byte-ignore
+        --probe-argument=--tbi=off
     LABELS guest;kernel;smoke
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # A signal taken between two instructions leaves x0 alone even when it holds
 # an -ERESTART* code: only a system call's own return is restarted.
 uml_add_guest_integration_test(
     NAME guest-signal-restart
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/signal_restart_probe.py
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/signal_restart_probe.py
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
 # Unwinders cross an arm64 signal frame as on native Linux: backtrace() in a
 # handler and cancellation of a thread blocked in a system call.
 uml_add_guest_integration_test(
     NAME guest-signal-unwind
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/signal_unwind_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/signal_unwind_probe.cpp
         "--cxxflags=-g -fno-omit-frame-pointer -rdynamic -pthread"
-        --ncpus 2 --probe-timeout 150
+        --ncpus
+        2
+        --probe-timeout
+        150
     LABELS guest;kernel;smoke
     TIMEOUT 420
-    CPUS 2)
+    CPUS 2
+)
 
 # An arm64 task has the guest's vDSO (kernel/common/README.md): AT_SYSINFO_EHDR
 # names an ELF shared object that /proc/self/maps shows as [vdso], its three
@@ -1117,22 +1367,38 @@ foreach(_engine IN ITEMS gadgets jit)
     uml_add_guest_integration_test(
         NAME guest-vdso-${_engine}
         SCRIPT support/run_guest_probe.py
-        ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/vdso_probe.cpp
+        ARGS
+            --probe
+            ${PROJECT_SOURCE_DIR}/tests/integration/kernel/vdso_probe.cpp
             "--cxxflags=-Wall -Wextra -Werror -ffreestanding -nostdlib -static -no-pie -fno-stack-protector -fno-exceptions -fno-rtti"
             --probe-argument=--seal=open
-            --engine ${_engine} --ncpus 2 --probe-timeout 150
+            --engine
+            ${_engine}
+            --ncpus
+            2
+            --probe-timeout
+            150
         LABELS guest;kernel;${_engine}
         TIMEOUT 420
-        CPUS 2)
+        CPUS 2
+    )
     uml_add_guest_integration_test(
         NAME guest-vdso-libc-${_engine}
         SCRIPT support/run_guest_probe.py
-        ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/vdso_libc_probe.cpp
+        ARGS
+            --probe
+            ${PROJECT_SOURCE_DIR}/tests/integration/kernel/vdso_libc_probe.cpp
             "--cxxflags=-Wall -Wextra -Werror -fno-exceptions -fno-rtti"
-            --engine ${_engine} --ncpus 2 --probe-timeout 150
+            --engine
+            ${_engine}
+            --ncpus
+            2
+            --probe-timeout
+            150
         LABELS guest;kernel;${_engine}
         TIMEOUT 420
-        CPUS 2)
+        CPUS 2
+    )
 endforeach()
 
 # A TLB replay that sends neighbouring user PTEs as one host call maps each
@@ -1141,12 +1407,18 @@ endforeach()
 uml_add_guest_integration_test(
     NAME guest-tlb-replay-runs
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tlb_runs_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/tlb_runs_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror -pthread"
-        --ncpus 2 --probe-timeout 300
+        --ncpus
+        2
+        --probe-timeout
+        300
     LABELS guest;kernel;memory
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)
 
 # A kernel copy into a private page that a sibling's fork() keeps
 # write-protecting succeeds: uaccess retries its copy-on-write fault until the
@@ -1154,24 +1426,36 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-uaccess-fork-cow
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_fork_cow_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_fork_cow_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror -pthread"
-        --ncpus 4 --probe-timeout 120
+        --ncpus
+        4
+        --probe-timeout
+        120
     LABELS guest;kernel;memory
     TIMEOUT 420
-    CPUS 4)
+    CPUS 4
+)
 
 # A parent's kernel write into its private page after fork() never reaches the
 # child: a uaccess write pins its page, so fork() copies it for the child.
 uml_add_guest_integration_test(
     NAME guest-uaccess-fork-isolation
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_fork_isolation_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_fork_isolation_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror -pthread"
-        --ncpus 4 --probe-timeout 120
+        --ncpus
+        4
+        --probe-timeout
+        120
     LABELS guest;kernel;memory
     TIMEOUT 420
-    CPUS 4)
+    CPUS 4
+)
 
 # The kernel's own access to a user range reaches userfaultfd as native Linux
 # delivers it: a UFFD_USER_MODE_ONLY descriptor never sees it and the system
@@ -1180,12 +1464,18 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-uaccess-userfaultfd
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_userfaultfd_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/uaccess_userfaultfd_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror -pthread"
-        --ncpus 2 --probe-timeout 120
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;memory
     TIMEOUT 420
-    CPUS 2)
+    CPUS 2
+)
 
 # A mapping that permits writes permits reads, as native arm64 and x86 allow
 # it, for a task and for the kernel's own access: the first load from a
@@ -1195,12 +1485,18 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-write-only-mapping
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/write_only_mapping_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/write_only_mapping_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --ncpus 2 --probe-timeout 120
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;memory
     TIMEOUT 420
-    CPUS 2)
+    CPUS 2
+)
 
 # A blob the host refuses never becomes a handle: the ioctl that creates a
 # blob waits for the host's answer and fails with EINVAL or ENOMEM, in the
@@ -1212,15 +1508,23 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-virtgpu-blob-refusal
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_blob_refusal_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_blob_refusal_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --guest-argument=--gpu --guest-argument=--gpu-display=vnc
-        --guest-argument=--gpu-vnc-bind=127.0.0.1 --guest-argument=--gpu-vnc-port=0
-        --ncpus 4 --probe-timeout 240
+        --guest-argument=--gpu
+        --guest-argument=--gpu-display=vnc
+        --guest-argument=--gpu-vnc-bind=127.0.0.1
+        --guest-argument=--gpu-vnc-port=0
+        --ncpus
+        4
+        --probe-timeout
+        240
     LABELS guest;kernel;gpu
     TIMEOUT 600
     CPUS 4
-    GPUS 1)
+    GPUS 1
+)
 
 # A system call that copies from or into a mapped host-visible Virtio-GPU blob,
 # whose frames lie in the vhost-user shared-memory aperture outside guest RAM,
@@ -1229,15 +1533,23 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-virtgpu-blob-uaccess
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_blob_uaccess_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_blob_uaccess_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --guest-argument=--gpu --guest-argument=--gpu-display=vnc
-        --guest-argument=--gpu-vnc-bind=127.0.0.1 --guest-argument=--gpu-vnc-port=0
-        --ncpus 2 --probe-timeout 240
+        --guest-argument=--gpu
+        --guest-argument=--gpu-display=vnc
+        --guest-argument=--gpu-vnc-bind=127.0.0.1
+        --guest-argument=--gpu-vnc-port=0
+        --ncpus
+        2
+        --probe-timeout
+        240
     LABELS guest;kernel;gpu
     TIMEOUT 600
     CPUS 2
-    GPUS 1)
+    GPUS 1
+)
 
 # A Virtio-GPU context names the process that created it: the kernel appends
 # "|pid=<tgid>|comm=<comm>" to the debug name, and the host credits the memory
@@ -1248,16 +1560,24 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-virtgpu-context-owner
     SCRIPT kernel/run_guest_virtgpu_context_owner.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_context_owner_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_context_owner_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --guest-argument=--gpu --guest-argument=--gpu-display=vnc
-        --guest-argument=--gpu-vnc-bind=127.0.0.1 --guest-argument=--gpu-vnc-port=0
+        --guest-argument=--gpu
+        --guest-argument=--gpu-display=vnc
+        --guest-argument=--gpu-vnc-bind=127.0.0.1
+        --guest-argument=--gpu-vnc-port=0
         --guest-argument=--stats=500
-        --ncpus 4 --probe-timeout 300
+        --ncpus
+        4
+        --probe-timeout
+        300
     LABELS guest;kernel;gpu
     TIMEOUT 900
     CPUS 4
-    GPUS 1)
+    GPUS 1
+)
 
 # The host tells the guest how near its graphics memory budget is and which
 # guest processes hold it, in the root-only file gpu_memory_report on the DRM
@@ -1269,16 +1589,24 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-virtgpu-memory-report
     SCRIPT kernel/run_guest_virtgpu_memory_report.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_memory_report_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/virtgpu_memory_report_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --guest-argument=--gpu --guest-argument=--gpu-display=vnc
-        --guest-argument=--gpu-vnc-bind=127.0.0.1 --guest-argument=--gpu-vnc-port=0
+        --guest-argument=--gpu
+        --guest-argument=--gpu-display=vnc
+        --guest-argument=--gpu-vnc-bind=127.0.0.1
+        --guest-argument=--gpu-vnc-port=0
         --guest-argument=--stats=500
-        --ncpus 4 --probe-timeout 420
+        --ncpus
+        4
+        --probe-timeout
+        420
     LABELS guest;kernel;gpu
     TIMEOUT 1000
     CPUS 4
-    GPUS 1)
+    GPUS 1
+)
 
 # The settings the Android CTS and the desktop disagree on: a Linux guest has
 # SysV IPC, the NFS client and SCTP, no RDS and no wakelock interface, and
@@ -1300,12 +1628,18 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-kernel-config
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/kernel_config_probe.cpp
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/kernel_config_probe.cpp
         "--cxxflags=-Wall -Wextra -Werror"
-        --ncpus 2 --probe-timeout 120
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 420
-    CPUS 2)
+    CPUS 2
+)
 
 # A system call or a fault taken with a bad stack pointer, again and again
 # on one vCPU, gets native arm64's result and never kills the task, and the
@@ -1313,45 +1647,54 @@ uml_add_guest_integration_test(
 uml_add_guest_integration_test(
     NAME guest-stack-pointer
     SCRIPT support/run_guest_probe.py
-    ARGS --probe ${PROJECT_SOURCE_DIR}/tests/integration/kernel/stack_pointer_probe.cpp
-        --console-failure "Darwin: .*failed"
-        --ncpus 2 --probe-timeout 120
+    ARGS
+        --probe
+        ${PROJECT_SOURCE_DIR}/tests/integration/kernel/stack_pointer_probe.cpp
+        --console-failure
+        "Darwin: .*failed"
+        --ncpus
+        2
+        --probe-timeout
+        120
     LABELS guest;kernel;smoke
     TIMEOUT 420
-    CPUS 2)
+    CPUS 2
+)
 
 # Memory the kernel shares with user space, through a vmalloc or vmap alias
 # (BPF arrays and ring buffers, perf, PACKET_MMAP, io_uring), reads the same
 # from both sides. An alias that is not whole groups of four pages is a
 # private copy of its frames, and a ring in the application's scattered pages
 # cannot be shared and is refused.
-uml_add_freestanding_cxx_payload(UML_GUEST_SHARED_MEMORY_PROBE
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_SHARED_MEMORY_PROBE
     guest-shared-memory-probe
     kernel/shared_memory_probe.cpp
     COMMENT "Building the freestanding arm64 kernel/user shared-memory probe"
-    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics)
+    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics
+)
 
 uml_add_guest_integration_test(
     NAME guest-kernel-user-shared-memory
     SCRIPT kernel/run_guest_shared_memory.py
-    ARGS --probe ${UML_GUEST_SHARED_MEMORY_PROBE}
-        --cpus 4
+    ARGS --probe ${UML_GUEST_SHARED_MEMORY_PROBE} --cpus 4
     LABELS guest;kernel;memory
     TIMEOUT 900
-    CPUS 4)
+    CPUS 4
+)
 
 # A stopped embedded guest returns to its host only after every kernel
 # thread has left the image the loader then unmaps.
 add_executable(uml_run_end_stop_tests kernel/run_end_stop_tests.cpp)
 target_link_libraries(uml_run_end_stop_tests PRIVATE UML::Emulator)
 # The embedded ELF resolves the host ABI with dlsym(), as in uml-darwin.
-target_link_options(uml_run_end_stop_tests PRIVATE
-    "LINKER:-export_dynamic"
-    "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
+target_link_options(
+    uml_run_end_stop_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
 add_dependencies(uml_run_end_stop_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_run_end_stop_tests)
-get_target_property(_uml_run_end_kernel
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
+get_target_property(_uml_run_end_kernel "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
 uml_add_integration_test(
     NAME guest-run-end-stop
     COMMAND uml_run_end_stop_tests
@@ -1361,31 +1704,40 @@ uml_add_integration_test(
     LABELS guest;kernel
     TIMEOUT 600
     PROCESSORS 4
-    RESOURCE_GROUPS cpus:4)
+    RESOURCE_GROUPS cpus:4
+)
 
 # A Virtio video command that its device answers after the driver gave up on
 # it reaches only memory the driver kept for it, and an open that fails after
 # the device made its stream destroys that stream. The device is the
 # production one behind a test-only shim that answers late.
-uml_add_freestanding_cxx_payload(UML_GUEST_VIDEO_LATE_ANSWER_INIT
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VIDEO_LATE_ANSWER_INIT
     guest-video-late-answer-init
     video/video_late_answer_init.cpp
     COMMENT "Building the freestanding arm64 init of the late video answer test"
-    ARCH_OPTIONS -march=armv8-a)
+    ARCH_OPTIONS -march=armv8-a
+)
 add_executable(uml_video_late_answer_tests video/video_late_answer_tests.cpp)
-target_link_libraries(uml_video_late_answer_tests PRIVATE
-    UML::BootInitramfs
-    UML::DelayedAnswerDevice
-    UML::Emulator
-    UML::VideoDevice)
-target_link_options(uml_video_late_answer_tests PRIVATE
-    "LINKER:-export_dynamic"
-    "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
-add_dependencies(uml_video_late_answer_tests
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+target_include_directories(
+    uml_video_late_answer_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_video_late_answer_tests
+    PRIVATE UML::BootInitramfs UML::DelayedAnswerDevice UML::Emulator UML::VideoDevice
+)
+target_link_options(
+    uml_video_late_answer_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_video_late_answer_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_video_late_answer_tests)
-get_target_property(_uml_video_late_answer_kernel
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
+get_target_property(
+    _uml_video_late_answer_kernel
+    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+    UML_KERNEL_IMAGE
+)
 uml_add_integration_test(
     NAME guest-video-late-answer
     COMMAND uml_video_late_answer_tests
@@ -1395,31 +1747,40 @@ uml_add_integration_test(
     LABELS guest;kernel;video
     TIMEOUT 300
     PROCESSORS 2
-    RESOURCE_GROUPS cpus:2)
+    RESOURCE_GROUPS cpus:2
+)
 
 # A capture buffer a Virtio video device answers as failed reaches the client
 # flagged as an error, empty, and with the timestamp of the answer. A host
 # drops a picture only when its codec does, so the device is the production one
 # behind a test-only shim that answers the guest's capture buffer as failed.
-uml_add_freestanding_cxx_payload(UML_GUEST_VIDEO_ERROR_ANSWER_INIT
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VIDEO_ERROR_ANSWER_INIT
     guest-video-error-answer-init
     video/video_error_answer_init.cpp
     COMMENT "Building the freestanding arm64 init of the failed video buffer test"
-    ARCH_OPTIONS -march=armv8-a)
+    ARCH_OPTIONS -march=armv8-a
+)
 add_executable(uml_video_error_answer_tests video/video_error_answer_tests.cpp)
-target_link_libraries(uml_video_error_answer_tests PRIVATE
-    UML::BootInitramfs
-    UML::DelayedAnswerDevice
-    UML::Emulator
-    UML::VideoDevice)
-target_link_options(uml_video_error_answer_tests PRIVATE
-    "LINKER:-export_dynamic"
-    "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
-add_dependencies(uml_video_error_answer_tests
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+target_include_directories(
+    uml_video_error_answer_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_video_error_answer_tests
+    PRIVATE UML::BootInitramfs UML::DelayedAnswerDevice UML::Emulator UML::VideoDevice
+)
+target_link_options(
+    uml_video_error_answer_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_video_error_answer_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_video_error_answer_tests)
-get_target_property(_uml_video_error_answer_kernel
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
+get_target_property(
+    _uml_video_error_answer_kernel
+    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+    UML_KERNEL_IMAGE
+)
 uml_add_integration_test(
     NAME guest-video-error-answer
     COMMAND uml_video_error_answer_tests
@@ -1429,30 +1790,39 @@ uml_add_integration_test(
     LABELS guest;kernel;video
     TIMEOUT 300
     PROCESSORS 2
-    RESOURCE_GROUPS cpus:2)
+    RESOURCE_GROUPS cpus:2
+)
 
 # Configuration reads and in-band kicks that several vCPUs start at once on
 # one vhost-user socket each keep their own reply: a console that keeps
 # resizing, and answers late, stays bound while every vCPU writes to it.
-uml_add_freestanding_cxx_payload(UML_GUEST_VHOST_USER_ROUND_TRIPS_INIT
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VHOST_USER_ROUND_TRIPS_INIT
     guest-vhost-user-round-trips-init
     kernel/vhost_user_round_trips_init.cpp
     COMMENT "Building the freestanding arm64 init of the vhost-user round-trip test"
-    ARCH_OPTIONS -march=armv8-a)
-add_executable(uml_vhost_user_round_trips_tests
-    kernel/vhost_user_round_trips_tests.cpp)
-target_link_libraries(uml_vhost_user_round_trips_tests PRIVATE
-    UML::BootInitramfs
-    UML::Emulator
-    UML::VhostUserTransport)
-target_link_options(uml_vhost_user_round_trips_tests PRIVATE
-    "LINKER:-export_dynamic"
-    "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
-add_dependencies(uml_vhost_user_round_trips_tests
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_vhost_user_round_trips_tests kernel/vhost_user_round_trips_tests.cpp)
+target_include_directories(
+    uml_vhost_user_round_trips_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_vhost_user_round_trips_tests
+    PRIVATE UML::BootInitramfs UML::Emulator UML::VhostUserTransport
+)
+target_link_options(
+    uml_vhost_user_round_trips_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_vhost_user_round_trips_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_vhost_user_round_trips_tests)
-get_target_property(_uml_vhost_user_round_trips_kernel
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}" UML_KERNEL_IMAGE)
+get_target_property(
+    _uml_vhost_user_round_trips_kernel
+    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}"
+    UML_KERNEL_IMAGE
+)
 uml_add_integration_test(
     NAME guest-vhost-user-round-trips
     COMMAND uml_vhost_user_round_trips_tests
@@ -1462,28 +1832,80 @@ uml_add_integration_test(
     LABELS guest;kernel
     TIMEOUT 300
     PROCESSORS 4
-    RESOURCE_GROUPS cpus:4)
+    RESOURCE_GROUPS cpus:4
+)
+
+# Faults of the Virtio-GPU's host, on an in-process device: a backend lost
+# while resources are being created fails every creation at once with no
+# handle and no reference kept, and a vCPU held back while it runs a CRTC's
+# vblank timer leaves a restart from another vCPU on the current vblank.
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VIRTGPU_HOST_FAULT_INIT
+    guest-virtgpu-host-fault-init
+    kernel/virtgpu_host_fault_init.cpp
+    COMMENT "Building the freestanding arm64 init of the virtio-gpu host-fault tests"
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_virtgpu_host_fault_tests kernel/virtgpu_host_fault_tests.cpp)
+target_include_directories(
+    uml_virtgpu_host_fault_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_virtgpu_host_fault_tests
+    PRIVATE UML::BootInitramfs UML::Emulator UML::VhostUserTransport
+)
+target_link_options(
+    uml_virtgpu_host_fault_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_virtgpu_host_fault_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+add_dependencies(integration-test-binaries uml_virtgpu_host_fault_tests)
+foreach(_uml_case IN ITEMS backend-loss vblank-restart)
+    if(_uml_case STREQUAL "backend-loss")
+        set(_uml_case_argument loss)
+    else()
+        set(_uml_case_argument vblank)
+    endif()
+    uml_add_integration_test(
+        NAME guest-virtgpu-${_uml_case}
+        COMMAND uml_virtgpu_host_fault_tests
+            ${_uml_case_argument}
+            ${_uml_vhost_user_round_trips_kernel}
+            ${UML_GUEST_VIRTGPU_HOST_FAULT_INIT}
+            ${CMAKE_CURRENT_BINARY_DIR}/virtgpu-host-fault
+        LABELS guest;kernel
+        TIMEOUT 300
+        PROCESSORS 4
+        RESOURCE_GROUPS cpus:4
+    )
+endforeach()
 
 # A suspend that takes a vhost-user backend request inside a ring disable's
 # reply wait still ends at its RTC alarm: the irq_work that delivers the
 # request runs inside the suspend and must find the request socket still
 # nonblocking.
-uml_add_freestanding_cxx_payload(UML_GUEST_VHOST_USER_SUSPEND_DRAIN_INIT
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_VHOST_USER_SUSPEND_DRAIN_INIT
     guest-vhost-user-suspend-drain-init
     kernel/vhost_user_suspend_drain_init.cpp
     COMMENT "Building the freestanding arm64 init of the vhost-user suspend-drain test"
-    ARCH_OPTIONS -march=armv8-a)
-add_executable(uml_vhost_user_suspend_drain_tests
-    kernel/vhost_user_suspend_drain_tests.cpp)
-target_link_libraries(uml_vhost_user_suspend_drain_tests PRIVATE
-    UML::BootInitramfs
-    UML::Emulator
-    UML::VhostUserTransport)
-target_link_options(uml_vhost_user_suspend_drain_tests PRIVATE
-    "LINKER:-export_dynamic"
-    "LINKER:-force_load,$<TARGET_FILE:uml_emulator>")
-add_dependencies(uml_vhost_user_suspend_drain_tests
-    "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
+    ARCH_OPTIONS -march=armv8-a
+)
+add_executable(uml_vhost_user_suspend_drain_tests kernel/vhost_user_suspend_drain_tests.cpp)
+target_include_directories(
+    uml_vhost_user_suspend_drain_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/darwin/emulator/src
+)
+target_link_libraries(
+    uml_vhost_user_suspend_drain_tests
+    PRIVATE UML::BootInitramfs UML::Emulator UML::VhostUserTransport
+)
+target_link_options(
+    uml_vhost_user_suspend_drain_tests
+    PRIVATE "LINKER:-export_dynamic" "LINKER:-force_load,$<TARGET_FILE:uml_emulator>"
+)
+add_dependencies(uml_vhost_user_suspend_drain_tests "${UML_ACTIVE_KERNEL_ARTIFACT_TARGET}")
 add_dependencies(integration-test-binaries uml_vhost_user_suspend_drain_tests)
 uml_add_integration_test(
     NAME guest-vhost-user-suspend-drain
@@ -1494,11 +1916,15 @@ uml_add_integration_test(
     LABELS guest;kernel
     TIMEOUT 300
     PROCESSORS 2
-    RESOURCE_GROUPS cpus:2)
+    RESOURCE_GROUPS cpus:2
+)
 
-uml_add_guest_payload(UML_GUEST_SAMPLER_WORKLOAD guest-sampler-workload
+uml_add_guest_payload(
+    UML_GUEST_SAMPLER_WORKLOAD
+    guest-sampler-workload
     profiling/guest_sampler_workload.S
-    COMMENT "Building the freestanding arm64 guest sampler workload")
+    COMMENT "Building the freestanding arm64 guest sampler workload"
+)
 
 uml_add_guest_integration_test(
     NAME guest-code-sampler
@@ -1506,22 +1932,31 @@ uml_add_guest_integration_test(
     ARGS --workload ${UML_GUEST_SAMPLER_WORKLOAD}
     LABELS guest;profiling
     TIMEOUT 300
-    CPUS 2)
+    CPUS 2
+)
 
-uml_add_guest_payload(UML_GUEST_SHARED_MMAP_STRESS guest-shared-mmap-stress
+uml_add_guest_payload(
+    UML_GUEST_SHARED_MMAP_STRESS
+    guest-shared-mmap-stress
     smp/guest_shared_mmap_stress.S
-    COMMENT "Building the freestanding arm64 shared-MM guest stress binary")
+    COMMENT "Building the freestanding arm64 shared-MM guest stress binary"
+)
 
-uml_add_freestanding_cxx_payload(UML_GUEST_FORK_COW_COHERENCE
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_FORK_COW_COHERENCE
     guest-fork-cow-coherence
     smp/guest_fork_cow_coherence.cpp
     COMMENT "Building the freestanding arm64 fork copy-on-write guest stress binary"
-    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics)
+    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics
+)
 
-uml_add_freestanding_cxx_payload(UML_GUEST_CODE_CHANGE guest-code-change
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_CODE_CHANGE
+    guest-code-change
     smp/guest_code_change.cpp
     COMMENT "Building the freestanding arm64 guest code-change probe"
-    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics)
+    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics
+)
 
 # Code changed by stores, protection, fork, remapping and the address space's
 # other vCPUs, on each engine.
@@ -1529,17 +1964,20 @@ foreach(_code_change_engine IN ITEMS gadgets jit)
     uml_add_guest_integration_test(
         NAME guest-code-change-${_code_change_engine}
         SCRIPT smp/run_guest_code_change.py
-        ARGS --probe ${UML_GUEST_CODE_CHANGE} --cpus 4
-            --engine ${_code_change_engine}
+        ARGS --probe ${UML_GUEST_CODE_CHANGE} --cpus 4 --engine ${_code_change_engine}
         LABELS guest;smp;dynamic-code;${_code_change_engine}
         TIMEOUT 600
-        CPUS 4)
+        CPUS 4
+    )
 endforeach()
 
-uml_add_freestanding_cxx_payload(UML_GUEST_FORK_FLUSH guest-fork-flush
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_FORK_FLUSH
+    guest-fork-flush
     smp/guest_fork_flush.cpp
     COMMENT "Building the freestanding arm64 fork-flush guest probe"
-    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics)
+    ARCH_OPTIONS -march=armv8.1-a -mno-outline-atomics
+)
 
 # What a fork leaves of the parent's address space: the kernel invalidates on
 # the host only the writable private mappings fork write-protects, so each side
@@ -1549,22 +1987,27 @@ foreach(_fork_flush_engine IN ITEMS gadgets jit)
     uml_add_guest_integration_test(
         NAME guest-fork-flush-${_fork_flush_engine}
         SCRIPT smp/run_guest_fork_flush.py
-        ARGS --probe ${UML_GUEST_FORK_FLUSH} --cpus 4
-            --engine ${_fork_flush_engine}
+        ARGS --probe ${UML_GUEST_FORK_FLUSH} --cpus 4 --engine ${_fork_flush_engine}
         LABELS guest;smp;memory;mmu;${_fork_flush_engine}
         TIMEOUT 600
-        CPUS 4)
+        CPUS 4
+    )
 endforeach()
 
 uml_add_guest_integration_test(
     NAME guest-mmu-stress
     SCRIPT smp/run_guest_mmu_stress.py
-    ARGS --shared-mmap-binary ${UML_GUEST_SHARED_MMAP_STRESS}
-        --fork-cow-binary ${UML_GUEST_FORK_COW_COHERENCE}
-        --cpus 10
+    ARGS
+        --shared-mmap-binary
+        ${UML_GUEST_SHARED_MMAP_STRESS}
+        --fork-cow-binary
+        ${UML_GUEST_FORK_COW_COHERENCE}
+        --cpus
+        10
     LABELS guest;memory;mmu;full;pressure
     TIMEOUT 600
-    CPUS 10)
+    CPUS 10
+)
 # The runner skips on a host with fewer than the ten CPUs it asks for.
 set_tests_properties(guest-mmu-stress PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -1572,30 +2015,32 @@ set_tests_properties(guest-mmu-stress PROPERTIES SKIP_RETURN_CODE 77)
 # teardown flushes once per page table that holds a dirty shared page, and a
 # flush that walked every VMA made the exit quadratic: tens of seconds at
 # 20000 VMAs against a few tens of milliseconds.
-uml_add_freestanding_cxx_payload(UML_GUEST_EXIT_SHARED_VMAS
+uml_add_freestanding_cxx_payload(
+    UML_GUEST_EXIT_SHARED_VMAS
     guest-exit-shared-vmas
     smp/guest_exit_shared_vmas.cpp
     COMMENT "Building the freestanding arm64 shared-VMA exit probe"
-    ARCH_OPTIONS -march=armv8-a)
+    ARCH_OPTIONS -march=armv8-a
+)
 
 uml_add_guest_integration_test(
     NAME guest-exit-shared-vmas
     SCRIPT smp/run_guest_exit_shared_vmas.py
-    ARGS --probe ${UML_GUEST_EXIT_SHARED_VMAS}
-        --cpus 4
+    ARGS --probe ${UML_GUEST_EXIT_SHARED_VMAS} --cpus 4
     LABELS guest;memory;mmu
     TIMEOUT 600
-    CPUS 4)
+    CPUS 4
+)
 
 if(UML_ENABLE_EXTERNAL_NETWORK_TESTS)
     uml_add_guest_integration_test(
         NAME guest-external-network
         SCRIPT network/run_guest_network_smoke.py
-        ARGS --external
-            --external-host ${UML_EXTERNAL_NETWORK_TEST_HOST}
+        ARGS --external --external-host ${UML_EXTERNAL_NETWORK_TEST_HOST}
         LABELS guest;network;external;full
         TIMEOUT 300
-        CPUS 2)
+        CPUS 2
+    )
 
     # guest-overlay-systemd-smoke proves Docker runs a locally imported image
     # with no network at all.  This proves the rest of the path a real user
@@ -1608,17 +2053,24 @@ if(UML_ENABLE_EXTERNAL_NETWORK_TESTS)
     uml_add_guest_integration_test(
         NAME guest-docker-hello-world
         SCRIPT gpu/run_gpu_guest.py
-        ARGS --timeout 600
-            --command "timeout 180 sh -c 'until systemctl is-active --quiet docker.service
+        ARGS
+            --timeout
+            600
+            --command
+            "timeout 180 sh -c 'until systemctl is-active --quiet docker.service
 do
     sleep 1
 done'"
-            --command "docker run --rm hello-world | grep -Fxq 'Hello from Docker!'"
-            --command "docker image rm -f hello-world >/dev/null"
-            -- ncpus=10
+            --command
+            "docker run --rm hello-world | grep -Fxq 'Hello from Docker!'"
+            --command
+            "docker image rm -f hello-world >/dev/null"
+            --
+            ncpus=10
         LABELS guest;docker;network;external;full
         TIMEOUT 900
-        CPUS 4)
+        CPUS 4
+    )
 
     uml_add_guest_integration_test(
         NAME guest-kde-vnc-webgl-aquarium
@@ -1627,7 +2079,8 @@ done'"
         LABELS guest;gpu;vnc;webgl;external;full
         TIMEOUT 720
         CPUS 10
-        GPUS 1)
+        GPUS 1
+    )
 
     uml_add_guest_integration_test(
         NAME guest-webgl-rendered-workflows
@@ -1636,7 +2089,8 @@ done'"
         LABELS guest;gpu;webgl;external;full;pressure
         TIMEOUT 1800
         CPUS 10
-        GPUS 1)
+        GPUS 1
+    )
 endif()
 
 # The iOS slice renders through Mesa Zink on KosmicKrisp, which requires Metal
@@ -1647,13 +2101,14 @@ endif()
 # checkout provides, so the lane is opt-in: name the image and it registers.
 if(APPLE AND UML_IOS_MAC_CTS_ROOTFS)
     if(NOT EXISTS "${UML_IOS_MAC_CTS_ROOTFS}")
-        message(FATAL_ERROR
-            "UML_IOS_MAC_CTS_ROOTFS does not exist: ${UML_IOS_MAC_CTS_ROOTFS}")
+        message(FATAL_ERROR "UML_IOS_MAC_CTS_ROOTFS does not exist: ${UML_IOS_MAC_CTS_ROOTFS}")
     endif()
     if(NOT UML_IOS_MAC_CTS_ROOTFS_RECEIPT)
-        message(FATAL_ERROR
+        message(
+            FATAL_ERROR
             "The iOS-on-Mac CTS lane needs the image's identity receipt in "
-            "UML_IOS_MAC_CTS_ROOTFS_RECEIPT")
+            "UML_IOS_MAC_CTS_ROOTFS_RECEIPT"
+        )
     endif()
     if(NOT UML_IOS_MAC_CTS_CAMPAIGN)
         set(UML_IOS_MAC_CTS_CAMPAIGN "gles3-identity-sentinel-v1")
@@ -1670,7 +2125,8 @@ if(APPLE AND UML_IOS_MAC_CTS_ROOTFS)
         LABELS gpu;apple;ios;external;full
         TIMEOUT 5400
         PROCESSORS 8
-        RESOURCE_GROUPS cpus:8,gpus:1)
+        RESOURCE_GROUPS cpus:8,gpus:1
+    )
 endif()
 
 # The device counterpart drives a connected iOS device through devicectl. The
@@ -1692,5 +2148,6 @@ if(APPLE AND UML_IOS_DEVICE_VK_CTS_DEVICE)
             --artifact-root ${CMAKE_CURRENT_BINARY_DIR}/ios-device-vk-cts
         LABELS gpu;apple;ios;external;full
         TIMEOUT 5400
-        PROCESSORS 1)
+        PROCESSORS 1
+    )
 endif()

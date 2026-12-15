@@ -27,14 +27,12 @@ DERIVED_DATA="$ROOT_DIR/.build/kernarium-simulator-derived"
 JOBS=4
 ONLY_TESTING=
 
-fail()
-{
+fail() {
 	printf '%s\n' "Kernarium/scripts/run-ios-simulator-tests.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: Kernarium/scripts/run-ios-simulator-tests.sh [options]" \
 		"" \
@@ -103,14 +101,13 @@ if ! xcrun simctl list devices | grep "$UDID" | grep -q Booted; then
 	xcrun simctl boot "$UDID"
 	BOOTED_HERE=1
 fi
-cleanup()
-{
+cleanup() {
 	if [ "$BOOTED_HERE" -eq 1 ]; then
 		xcrun simctl shutdown "$UDID" || true
 	fi
 }
 trap cleanup EXIT HUP INT TERM
-xcrun simctl bootstatus "$UDID" -b > /dev/null
+xcrun simctl bootstatus "$UDID" -b >/dev/null
 xcrun simctl spawn "$UDID" defaults write com.apple.Accessibility \
 	ApplicationAccessibilityEnabled -bool true
 

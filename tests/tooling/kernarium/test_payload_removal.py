@@ -53,10 +53,13 @@ def fake_payload_write(
     self: kernarium.Payload, output: pathlib.Path, tool: pathlib.Path = ...
 ) -> pathlib.Path:
     """Stand in for uml-initramfs: the files' bytes behind a newc magic."""
-    output.write_bytes(kernarium.NEWC_MAGIC + b"".join(
-        archive_path.encode() + b"\n" + file.contents + b"\n"
-        for archive_path, file in sorted(self.files.items())
-    ))
+    output.write_bytes(
+        kernarium.NEWC_MAGIC
+        + b"".join(
+            archive_path.encode() + b"\n" + file.contents + b"\n"
+            for archive_path, file in sorted(self.files.items())
+        )
+    )
     return output
 
 
@@ -67,19 +70,26 @@ class FakeDevice:
     copying files, installing, and launching. Each command is recorded.
     """
 
-    def __init__(self, *, honours_removal: bool = True, status: int = 0,
-                 hangs: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        honours_removal: bool = True,
+        status: int = 0,
+        hangs: bool = False,
+        display_name: str = "Fake iOS device",
+    ) -> None:
         self.documents: dict[str, bytes] = {
-            IMAGE: b"the image", **LEFTOVERS,
+            IMAGE: b"the image",
+            **LEFTOVERS,
         }
         self.honours_removal = honours_removal
         self.status = status
         self.hangs = hangs
+        self.display_name = display_name
         self.commands: list[list[str]] = []
         self.launches: list[dict[str, str]] = []
 
-    def run(self, command: list[str], **_keywords: object
-            ) -> subprocess.CompletedProcess[bytes]:
+    def run(self, command: list[str], **_keywords: object) -> subprocess.CompletedProcess[bytes]:
         self.commands.append(list(command))
         if command[:2] == ["xcrun", "devicectl"]:
             arguments = command[2:]
@@ -87,25 +97,36 @@ class FakeDevice:
                 target = arguments[arguments.index("--json-output") + 1]
                 # The diagnostic reports the runners count first: none held.
                 held = {} if "systemCrashLogs" in arguments else self.documents
-                text = json.dumps({"result": {"files": [
-                    {"relativePath": name,
-                     "metadata": {"size": len(contents)},
-                     "resources": {"isDirectory": False}}
-                    for name, contents in held.items()
-                ]}})
-                if target == "-":
-                    return subprocess.CompletedProcess(
-                        command, 0, stdout=text.encode(), stderr=b"")
-                pathlib.Path(target).write_text(text)
-            elif arguments[:3] == ["device", "copy", "to"]:
-                source = pathlib.Path(
-                    arguments[arguments.index("--source") + 1]
+                text = json.dumps(
+                    {
+                        "result": {
+                            "files": [
+                                {
+                                    "relativePath": name,
+                                    "metadata": {"size": len(contents)},
+                                    "resources": {"isDirectory": False},
+                                }
+                                for name, contents in held.items()
+                            ]
+                        }
+                    }
                 )
+                if target == "-":
+                    return subprocess.CompletedProcess(command, 0, stdout=text.encode(), stderr=b"")
+                pathlib.Path(target).write_text(text)
+            elif arguments[:3] == ["device", "info", "details"]:
+                return subprocess.CompletedProcess(
+                    command,
+                    0,
+                    stdout=json.dumps(
+                        {"result": {"deviceProperties": {"name": self.display_name}}}
+                    ).encode(),
+                )
+            elif arguments[:3] == ["device", "copy", "to"]:
+                source = pathlib.Path(arguments[arguments.index("--source") + 1])
                 destination = arguments[arguments.index("--destination") + 1]
                 assert destination.startswith("Documents/"), destination
-                self.documents[destination[len("Documents/"):]] = (
-                    source.read_bytes()
-                )
+                self.documents[destination[len("Documents/") :]] = source.read_bytes()
             elif arguments[:3] != ["device", "install", "app"]:
                 raise AssertionError(f"unexpected devicectl: {arguments}")
         return subprocess.CompletedProcess(command, 0)
@@ -113,12 +134,11 @@ class FakeDevice:
     def guest_output(self, payload: bytes) -> str:
         return CONSOLE_END.format(status=self.status)
 
-    def popen(self, command: list[str], *, stdout, env, **_keywords: object
-              ) -> "FakeDevice.Console":
+    def popen(
+        self, command: list[str], *, stdout, env, **_keywords: object
+    ) -> "FakeDevice.Console":
         self.commands.append(list(command))
-        assert command[:5] == [
-            "xcrun", "devicectl", "device", "process", "launch"
-        ], command
+        assert command[:5] == ["xcrun", "devicectl", "device", "process", "launch"], command
         self.launches.append(dict(env))
         name = env.get(PAYLOAD_SETTING)
         text = ""
@@ -133,12 +153,12 @@ class FakeDevice:
                 text += kernarium.PAYLOAD_REMOVED_LINE + name + "\n"
             if not self.hangs:
                 text += self.guest_output(data)
-        stdout.write(text.encode())
-        stdout.flush()
-        return self.Console(self.hangs)
+        assert stdout == subprocess.PIPE
+        return self.Console(self.hangs, text.encode())
 
     class Console:
-        def __init__(self, hangs: bool) -> None:
+        def __init__(self, hangs: bool, text: bytes) -> None:
+            self.stdout = io.BytesIO(text)
             self.returncode = None if hangs else 0
 
         def poll(self) -> int | None:
@@ -155,8 +175,7 @@ class FakeDevice:
             return 0
 
     def payloads(self) -> set[str]:
-        return {name for name in self.documents
-                if name.startswith("kernarium-payload-")}
+        return {name for name in self.documents if name.startswith("kernarium-payload-")}
 
 
 class DiscardDevice(FakeDevice):
@@ -169,11 +188,10 @@ class DiscardDevice(FakeDevice):
         requests = discard_bench.EXPECTED_REQUESTS[name]
         nanoseconds = 100_000_000 if name == "batched-128m" else 900_000_000
         samples = "".join(
-            f"UML_DISCARD_SAMPLE:{name}:{run}:{nanoseconds}:{requests}:"
-            f"1048576:7\n" for run in range(1, 8)
+            f"UML_DISCARD_SAMPLE:{name}:{run}:{nanoseconds}:{requests}:1048576:7\n"
+            for run in range(1, 8)
         )
-        return (f"{samples}UML_DISCARD_READY:{name}:7\n"
-                + CONSOLE_END.format(status=0))
+        return f"{samples}UML_DISCARD_READY:{name}:7\n" + CONSOLE_END.format(status=0)
 
 
 class FakeClock:
@@ -200,23 +218,19 @@ def automation_app(directory: pathlib.Path) -> pathlib.Path:
 def attached(device: FakeDevice, clock: FakeClock | None = None):
     """Route every subprocess the runners start to the fake device."""
     with contextlib.ExitStack() as stack:
-        stack.enter_context(
-            mock.patch.object(kernarium.subprocess, "run", device.run))
-        stack.enter_context(
-            mock.patch.object(kernarium.subprocess, "Popen", device.popen))
-        stack.enter_context(
-            mock.patch.object(kernarium.Payload, "write", fake_payload_write))
+        stack.enter_context(mock.patch.object(kernarium.subprocess, "run", device.run))
+        stack.enter_context(mock.patch.object(kernarium.subprocess, "Popen", device.popen))
+        stack.enter_context(mock.patch.object(kernarium.Payload, "write", fake_payload_write))
         if clock is not None:
-            stack.enter_context(
-                mock.patch.object(ios_device.time, "monotonic", clock.monotonic))
-            stack.enter_context(
-                mock.patch.object(ios_device.time, "sleep", clock.sleep))
+            stack.enter_context(mock.patch.object(ios_device.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(ios_device.time, "sleep", clock.sleep))
         yield
 
 
 class PayloadRemovalTests(unittest.TestCase):
-    def run_workload(self, device: FakeDevice, *, clock: FakeClock | None = None,
-                     timeout: int = 3600) -> tuple[int | None, str]:
+    def run_workload(
+        self, device: FakeDevice, *, clock: FakeClock | None = None, timeout: int = 3600
+    ) -> tuple[int | None, str]:
         """Run the workload runner; returns its status (None if it raised)
         and its standard error."""
         errors = io.StringIO()
@@ -224,25 +238,40 @@ class PayloadRemovalTests(unittest.TestCase):
             root = pathlib.Path(name)
             script = root / "probe.sh"
             script.write_text("#!/bin/sh\necho hello\n")
-            argv = ["--device", "fake", "--script", str(script),
-                    "--artifact-root", str(root / "artifacts"),
-                    "--timeout", str(timeout),
-                    "--stall-timeout", str(timeout + 1)]
+            argv = [
+                "--device",
+                "fake",
+                "--script",
+                str(script),
+                "--artifact-root",
+                str(root / "artifacts"),
+                "--timeout",
+                str(timeout),
+                "--stall-timeout",
+                str(timeout + 1),
+            ]
             status = None
-            with attached(device, clock), contextlib.redirect_stdout(
-                io.StringIO()
-            ), contextlib.redirect_stderr(errors):
+            with (
+                attached(device, clock),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(errors),
+            ):
                 try:
                     status = workload.main(argv)
                 except ios_device.DeviceError:
                     pass
+            if status is not None:
+                (summary,) = (root / "artifacts").glob("*/summary.json")
+                self.assertNotIn("device", json.loads(summary.read_text()))
+                console = (summary.parent / "console.log").read_text()
+                self.assertNotIn(device.display_name, console)
+                if device.display_name == "Kernarium":
+                    self.assertIn("<device>: runtime returned 0", console)
         return status, errors.getvalue()
 
     def assert_container_untouched(self, device: FakeDevice) -> None:
         """Only this run's payload came and went; nothing else was touched."""
-        self.assertEqual(
-            device.documents, {IMAGE: b"the image", **LEFTOVERS}
-        )
+        self.assertEqual(device.documents, {IMAGE: b"the image", **LEFTOVERS})
         for command in device.commands:
             self.assertNotIn("--remove-existing-content", command)
             if command[0] == "codesign":
@@ -250,27 +279,69 @@ class PayloadRemovalTests(unittest.TestCase):
             self.assertEqual(command[:2], ["xcrun", "devicectl"])
             self.assertIn(
                 command[2:5],
-                (["device", "info", "files"], ["device", "copy", "to"],
-                 ["device", "install", "app"],
-                 ["device", "process", "launch"]),
+                (
+                    ["device", "info", "files"],
+                    ["device", "info", "details"],
+                    ["device", "copy", "to"],
+                    ["device", "install", "app"],
+                    ["device", "process", "launch"],
+                ),
             )
 
-    def test_the_workload_runner_asks_for_removal_and_leaves_nothing(self
-                                                                      ) -> None:
-        device = FakeDevice()
+    def test_the_workload_runner_asks_for_removal_and_leaves_nothing(self) -> None:
+        device = FakeDevice(display_name="Kernarium")
         status, errors = self.run_workload(device)
         self.assertEqual(status, 0)
         self.assertEqual(errors, "")
         (launch,) = device.launches
         self.assertEqual(launch[KNOB], "1")
         self.assert_container_untouched(device)
-        copies = [c for c in device.commands if c[2:5] == [
-            "device", "copy", "to"]]
+        copies = [c for c in device.commands if c[2:5] == ["device", "copy", "to"]]
         self.assertEqual(len(copies), 1)
         self.assertEqual(
             copies[0][copies[0].index("--destination") + 1],
             "Documents/" + launch[PAYLOAD_SETTING],
         )
+
+    def test_identity_failure_precedes_all_device_mutations(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            script = root / "probe.sh"
+            script.write_text("#!/bin/sh\necho hello\n")
+            app = automation_app(root)
+            commands = {
+                "workload": (workload.main, ["--script", str(script)]),
+                "discard": (lambda argv: discard_bench.main(), []),
+                "cts": (
+                    device_cts.main,
+                    [
+                        "--rootfs",
+                        str(root / IMAGE),
+                        "--campaign",
+                        device_cts.vulkan.apple_campaigns()[0],
+                    ],
+                ),
+            }
+            for name, (main, extra) in commands.items():
+                with self.subTest(runner=name):
+                    device = FakeDevice(display_name="")
+                    argv = [
+                        "--device",
+                        "fake",
+                        "--app",
+                        str(app),
+                        "--artifact-root",
+                        str(root / name),
+                        *extra,
+                    ]
+                    with attached(device), mock.patch.object(sys, "argv", ["runner", *argv]):
+                        with self.assertRaisesRegex(ios_device.DeviceError, "display name"):
+                            main(argv)
+                    self.assertEqual(
+                        [command[2:5] for command in device.commands],
+                        [["device", "info", "details"]],
+                    )
+                    self.assert_container_untouched(device)
 
     def test_a_failed_workload_leaves_nothing(self) -> None:
         device = FakeDevice(status=3)
@@ -299,15 +370,29 @@ class PayloadRemovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = pathlib.Path(name)
             app = automation_app(root)
-            argv = ["run_ios_device_discard_bench.py", "--device", "fake",
-                    "--app", str(app), "--artifact-root", str(root / "out")]
-            with attached(device), mock.patch.object(
-                sys, "argv", argv
-            ), contextlib.redirect_stdout(io.StringIO()), \
-                    contextlib.redirect_stderr(errors):
+            argv = [
+                "run_ios_device_discard_bench.py",
+                "--device",
+                "fake",
+                "--app",
+                str(app),
+                "--artifact-root",
+                str(root / "out"),
+            ]
+            with (
+                attached(device),
+                mock.patch.object(sys, "argv", argv),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(errors),
+            ):
                 self.assertEqual(discard_bench.main(), 0)
+            (summary,) = (root / "out").glob("*/summary.json")
+            self.assertNotIn("device", json.loads(summary.read_text()))
         self.assertEqual(errors.getvalue(), "")
         self.assertEqual(len(device.launches), 2)
+        self.assertEqual(
+            sum(command[2:5] == ["device", "info", "details"] for command in device.commands), 1
+        )
         names = {launch[PAYLOAD_SETTING] for launch in device.launches}
         self.assertEqual(len(names), 2)
         self.assertTrue(all(l[KNOB] == "1" for l in device.launches))
@@ -317,7 +402,9 @@ class PayloadRemovalTests(unittest.TestCase):
         options = argparse.Namespace(
             rootfs_filename="rootfs-vulkan-venus.ext4",
             payload="kernarium-payload-" + "c" * 24 + ".cpio",
-            systemd_unit="uml-cts.target", cpus=4, memory_mib=4096,
+            systemd_unit="uml-cts.target",
+            cpus=4,
+            memory_mib=4096,
             engine="gadgets",
         )
         environment = device_cts.launch_environment(options)
@@ -328,24 +415,40 @@ class PayloadRemovalTests(unittest.TestCase):
         """The setting is opt-in: a launch that reuses one copied payload, and
         the Mac lane, whose host unlinks the payload itself, do not set it."""
         plain = kernarium.settings_for(
-            rootfs=IMAGE, payload="p.cpio", cpus=1, memory_mib=512,
+            rootfs=IMAGE,
+            payload="p.cpio",
+            cpus=1,
+            memory_mib=512,
             engine="gadgets",
         )
         self.assertNotIn("KERNARIUM_PAYLOAD_REMOVE", plain)
         asking = kernarium.settings_for(
-            rootfs=IMAGE, payload="p.cpio", cpus=1, memory_mib=512,
-            engine="gadgets", remove_payload=True,
+            rootfs=IMAGE,
+            payload="p.cpio",
+            cpus=1,
+            memory_mib=512,
+            engine="gadgets",
+            remove_payload=True,
         )
         self.assertEqual(asking["KERNARIUM_PAYLOAD_REMOVE"], "1")
         with self.assertRaises(kernarium.KernariumError):
             kernarium.settings_for(
-                rootfs=IMAGE, payload=None, cpus=1, memory_mib=512,
-                engine="gadgets", remove_payload=True,
+                rootfs=IMAGE,
+                payload=None,
+                cpus=1,
+                memory_mib=512,
+                engine="gadgets",
+                remove_payload=True,
             )
         mac = argparse.Namespace(
-            campaign="vulkan-info-development-v1", shard=None,
-            systemd_unit="uml-cts.target", timeout=60, cpus=1,
-            memory_mib=512, engine="gadgets", host_env=[],
+            campaign="vulkan-info-development-v1",
+            shard=None,
+            systemd_unit="uml-cts.target",
+            timeout=60,
+            cpus=1,
+            memory_mib=512,
+            engine="gadgets",
+            host_env=[],
         )
         self.assertNotIn(
             "TEST_RUNNER_KERNARIUM_PAYLOAD_REMOVE",
@@ -362,11 +465,14 @@ class PayloadRemovalTests(unittest.TestCase):
             and path != pathlib.Path(__file__).resolve()
             and path != pathlib.Path(kernarium.__file__).resolve()
         )
-        self.assertEqual(asking, [
-            "tests/integration/gpu/run_ios_device_vk_cts.py",
-            "tests/perf/run_ios_device_discard_bench.py",
-            "tests/perf/run_ios_device_workload.py",
-        ])
+        self.assertEqual(
+            asking,
+            [
+                "tests/integration/gpu/run_ios_device_vk_cts.py",
+                "tests/perf/run_ios_device_discard_bench.py",
+                "tests/perf/run_ios_device_workload.py",
+            ],
+        )
 
 
 if __name__ == "__main__":

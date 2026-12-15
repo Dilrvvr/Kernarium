@@ -605,7 +605,7 @@ struct SessionRecordTests {
 
     @Test func otherTextIsNoRecord() {
         #expect(SessionRecord(text: "") == nil)
-        #expect(SessionRecord(text: "uml-session 9\nstate ended\nend powered-off\n") == nil)
+        #expect(SessionRecord(text: "uml-session 10\nstate ended\nend powered-off\n") == nil)
         #expect(SessionRecord(text: "uml-session 2\nstatus 0\n") == nil)
         #expect(SessionRecord.read(at: URL(fileURLWithPath: "/nonexistent/session.txt")) == nil)
     }
@@ -649,15 +649,18 @@ struct RunRecordTests {
         let file = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
         let kept = diagnostics.appendingPathComponent(BugReportAttachments.earlierRunRecord)
         let run = RunRecord(in: diagnostics)
+        var binding = BootRecordBinding(processID: 7)
         // None yet.
         #expect(run.read() == nil && !run.retiredAnEarlierRun)
+        binding.retired(run.retire())
+        #expect(binding.read(at: file) == .missing)
         // A run of this process ended a moment ago: its record says it was the Magisk ramdisk's, and it
         // began in the same whole second as the next run's begin, or after the clock stepped back.
         let second = Int(Date().timeIntervalSince1970)
         try state("root", ended: true, started: second + 5).write(to: file)
         #expect(run.read()?.ramdisk == .root)
         // The next run is asked for: nothing of the earlier one stays at the place.
-        run.retire()
+        binding.retired(run.retire())
         #expect(run.retiredAnEarlierRun, "a record this process moved aside is its own")
         #expect(run.read() == nil, "the record of the run before was taken for the next run's")
         #expect(SessionRecord.read(at: kept)?.ramdisk == .root)
@@ -665,6 +668,7 @@ struct RunRecordTests {
         try state("stock", ended: false, started: second).write(to: file)
         let current = try #require(run.read())
         #expect(current.running && current.ramdisk == .stock)
+        #expect(binding.read(at: file).record == current)
         // And at the next run it goes the same way.
         run.retire()
         #expect(run.read() == nil)
@@ -714,10 +718,13 @@ struct RunRecordTests {
         defer { try? FileManager.default.removeItem(at: diagnostics) }
         let file = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
         let run = RunRecord(in: diagnostics)
+        var binding = BootRecordBinding(processID: 7)
         try state("root", ended: true, started: 100).write(to: file)
         try withoutWriteAccess(to: diagnostics) {
             // Nothing in the directory can be moved: the record can only be emptied where it is.
-            #expect(run.retire() == .emptied)
+            let retirement = run.retire()
+            #expect(retirement == .emptied)
+            binding.retired(retirement)
         }
         #expect(!run.retiredAnEarlierRun)
         #expect(run.read() == nil, "the record of the run before was taken for the next run's")
@@ -727,6 +734,7 @@ struct RunRecordTests {
         try handle.close()
         let current = try #require(run.read())
         #expect(current.running && current.ramdisk == .stock)
+        #expect(binding.read(at: file) == .unknown)
     }
 
     @Test(.enabled(if: geteuid() != 0))
@@ -736,15 +744,19 @@ struct RunRecordTests {
         let file = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
         let kept = diagnostics.appendingPathComponent(BugReportAttachments.earlierRunRecord)
         let run = RunRecord(in: diagnostics)
+        var binding = BootRecordBinding(processID: 7)
         try state("root", ended: true, started: 100).write(to: file)
         try withoutWriteAccess(to: diagnostics, file: file) {
-            #expect(run.retire() == .stays)
+            let retirement = run.retire()
+            #expect(retirement == .stays)
+            binding.retired(retirement)
             #expect(!run.retiredAnEarlierRun)
             // The file is still a record, and it is not the run's.
             #expect(SessionRecord.read(at: file)?.ramdisk == .root)
             #expect(run.read() == nil, "a record that stays in place was taken for the next run's")
             // And it stays unread at every look, whatever else changes.
             #expect(run.read() == nil)
+            #expect(binding.read(at: file) == .unknown)
         }
         // Once it can be moved, the next run is asked for and its record is its own.
         #expect(run.retire() == .moved)
@@ -753,6 +765,40 @@ struct RunRecordTests {
         #expect(SessionRecord.read(at: kept)?.ramdisk == .root)
         try state("stock", ended: false, started: 200).write(to: file)
         #expect(run.read()?.ramdisk == .stock)
+    }
+
+    @Test(.enabled(if: geteuid() != 0))
+    func anInaccessibleFolderCannotProveHandoverEvenAfterAccessReturns() throws {
+        let diagnostics = try directory()
+        let manager = FileManager.default
+        defer {
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: diagnostics.path)
+            try? manager.removeItem(at: diagnostics)
+        }
+        let file = diagnostics.appendingPathComponent(BugReportAttachments.sessionRecord)
+        let run = RunRecord(in: diagnostics)
+        try state("root", ended: true, started: 100).write(to: file)
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        #expect(SessionRecord.readResult(at: file) == .unknown)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: diagnostics.path)
+        #expect(SessionRecord.readResult(at: file) == .unknown)
+        var binding = BootRecordBinding(processID: 7, recordAtStart: SessionRecord.read(at: file))
+        let retirement = run.retire()
+        #expect(retirement == .unknown(errno: EACCES))
+        binding.retired(retirement)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: diagnostics.path)
+        #expect(SessionRecord.readResult(at: file).record?.ramdisk == .root)
+        #expect(binding.read(at: file) == .unknown && run.read() == nil)
+
+        var nextStart = BootRecordBinding(processID: 7, recordAtStart: SessionRecord.read(at: file))
+        let recovered = run.retire()
+        #expect(recovered == .moved)
+        nextStart.retired(recovered)
+        #expect(nextStart.read(at: file) == .missing)
+        // The new start can have the same second and restart count.
+        try state("stock", ended: true, started: 100).write(to: file)
+        #expect(nextStart.read(at: file).record?.ramdisk == .stock)
     }
 }
 

@@ -20,8 +20,8 @@
 //    the textures the guest holds keep their pixels; and
 //  - once the guest releases them, the room is whole again.
 
+#include "host_gl_budget_support.hpp"
 #include "host_gl_stream_support.hpp"
-#include "host_gpu_memory.hpp"
 
 #include <sys/uio.h>
 
@@ -39,9 +39,12 @@
 namespace {
 
 using namespace uml::gpu::testing::stream;
+using uml::gpu::testing::budget::mebibyte;
+using uml::gpu::testing::budget::used;
+using uml::gpu::testing::budget::warmedUsage;
+using uml::gpu::testing::budget::warmRenderer;
 using uml::gpu::testing::skipWithoutRenderer;
 
-constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint32_t textureSize = 1024;
 constexpr std::uint32_t bytesPerPixel = 4;
 constexpr std::uint64_t textureBytes =
@@ -67,14 +70,6 @@ constexpr std::uint32_t firstConsumerResource = 1;
 [[nodiscard]] bool isOutOfMemory(int result) noexcept
 {
     return result == ENOMEM || result == -ENOMEM;
-}
-
-// What the process holds by the larger of Metal's allocation and the graphics
-// footprint, since nothing here is imported; the pool counts at least this.
-[[nodiscard]] std::uint64_t used() noexcept
-{
-    return std::max(uml::platform::hostGpuAllocatedBytes(),
-        uml::platform::hostGraphicsFootprintBytes());
 }
 
 [[nodiscard]] double mib(std::uint64_t bytes) noexcept
@@ -250,18 +245,22 @@ private:
 int main()
 {
     // The pool takes its limit when the renderer starts, and counts everything
-    // the process holds, so the limit is what is held now plus the room, and
-    // the reserve the pool keeps inside its limit.
-    const std::uint64_t before = used();
-    const std::uint64_t limit = before + roomBytes +
-        uml::gpu::VirglRenderer::deviceMemoryReserveBytes;
-    uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
+    // the process holds, so the limit is what is held once the host driver has
+    // been used plus the room, and the reserve the pool keeps inside its
+    // limit.
+    std::uint64_t before = 0;
+    std::uint64_t limit = 0;
     std::unique_ptr<uml::gpu::VirglRenderer> renderer;
     try {
+        before = warmedUsage();
+        limit = before + roomBytes +
+            uml::gpu::VirglRenderer::deviceMemoryReserveBytes;
+        uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
         renderer = std::make_unique<uml::gpu::VirglRenderer>();
     } catch (const std::exception& error) {
         return skipWithoutRenderer(error);
     }
+    warmRenderer(*renderer);
 
     Producer producer(*renderer);
     std::uint32_t nextResourceId = firstConsumerResource;
@@ -275,6 +274,13 @@ int main()
         const std::uint64_t painted = used();
         producer.release();
         const std::uint64_t held = used();
+        // What the driver kept plus what the consumer asks for must pass the
+        // room, or the round proves nothing about a reclaim.
+        require((held > before ? held - before : 0) +
+                    consumerTextures * textureBytes >
+                roomBytes,
+            "the driver gave the producer's memory back by itself, so the "
+            "round needed no reclaim");
         std::vector<std::unique_ptr<Texture>> consumer;
         for (std::uint32_t index = 0; index < consumerTextures; ++index) {
             consumer.push_back(

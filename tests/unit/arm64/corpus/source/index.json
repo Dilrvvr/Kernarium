@@ -124,7 +124,7 @@
   ],
   "meta": {
     "absent_features": {
-      "added_cases": 3421,
+      "added_cases": 3345,
       "afp": {
         "added_requirement": 419,
         "controls": 2661,
@@ -170,7 +170,6 @@
         "mte",
         "gcs",
         "cpa",
-        "pauth",
         "ebf16",
         "lse128",
         "the",
@@ -189,7 +188,6 @@
         "sm4",
         "fprcvt",
         "cmpbr",
-        "hbc",
         "ssbs",
         "sme",
         "xs",
@@ -202,13 +200,19 @@
       },
       "input_sha256": "7b74bdb27b8faf17488472186b017c45da9b09f1aa67bf260f3a358c89dc1b60",
       "script": "tools/arm64-tests/absent-feature-corpus.py",
-      "sha256": "1b26b80dc7207e10c0fa3b4024b2dbc118e3ef119cc4b48dd18ade8a5d5c7e3a",
+      "sha256": "25547746f8265cb63f4a979bfee547d7281c50ca9e2f2c774a9517627907fcec",
       "sme_table": {
         "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
         "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
       },
       "stripped_cases": 109494,
       "tbi_replacement_cases": 4284
+    },
+    "bc_cond": {
+      "cases": 1832,
+      "script": "tools/arm64-tests/bc-cond-corpus.py",
+      "sha256": "fa7cca111090f7ef6468998bae9c67109592af5d065496e24e90d401dfc862b1",
+      "taken_cases": 970
     },
     "control_target": {
       "alignment_cases": 15,
@@ -280,6 +284,22 @@
       "file": "tests/unit/arm64/corpus/forced-cases.tsv",
       "sha256": "218c08a25f6fa3001f64a275e84eb5583c263a83747aa7f96fdd43ba7b2a78ef"
     },
+    "fp_environment": {
+      "afp": {
+        "cases": 414,
+        "events": {
+          "system-call": 414
+        },
+        "request_sha256": "ec9e8480009877c4cdc4c769d21c05659bee32efb3d66553e4e0bce46cac1b89"
+      },
+      "cases": 838,
+      "events": {
+        "system-call": 838
+      },
+      "request_sha256": "375fbd71b189b3bf62eaff279821c20795057daa37ceb01bad5898dc65459a8a",
+      "script": "tools/arm64-tests/fp-environment-corpus.py",
+      "sha256": "6481ffa0abd10ea5b78f35a3c19a0f42a3204a8a81830f4485fbb425d97205f7"
+    },
     "indirect_polymorphic": {
       "cases": 6,
       "script": "tools/arm64-tests/indirect-polymorphic-corpus.py",
@@ -289,10 +309,10 @@
     "invalid_encoding": {
       "classifier": {
         "file": "tools/arm64-tests/invalid_encoding.py",
-        "sha256": "d21bdb72a5a5241e0690caed8b8698087eea6b19bd4c8872c89b29af90798332"
+        "sha256": "538b6f695d32590448f6a2b5d99e704884ff4443e46e3bac59d7ce413673328c"
       },
-      "decided_cases": 22517,
-      "illegal_cases": 31116,
+      "decided_cases": 22284,
+      "illegal_cases": 30827,
       "script": "tools/arm64-tests/invalid-encoding-corpus.py",
       "sha256": "97de0ee0af7ccf96143e32a5144b593fd20073a0151f54757672113b3b223d1a",
       "tables": [
@@ -310,17 +330,32 @@
         }
       ]
     },
+    "lowered_words": {
+      "cases": 59,
+      "faulting_cases": 6,
+      "script": "tools/arm64-tests/lowered-words-corpus.py",
+      "sha256": "36b021e6a103ec2a2d6e4aacab8224bcb0eb533436c06141c4f2a3b141c3b7ab"
+    },
     "lse2_alignment": {
       "added_cases": 53,
       "removed_cases": 78,
       "script": "tools/arm64-tests/lse2-alignment-corpus.py",
       "sha256": "6e18fe890e0c5a36b06fe731f7db78d53e6ae114cdb011bee87ce9e0228bc631"
     },
+    "mops_resume": {
+      "cases": 25,
+      "script": "tools/arm64-tests/mops-resume-corpus.py",
+      "sha256": "b41e3b6dbfd4ecbc4108f78d6d78c0b75f2ef0fa6ae52b49e0c52c43ab66e4e1"
+    },
     "ordered_inline": {
       "cases": 79,
       "fault_cases": 32,
       "script": "tools/arm64-tests/ordered-inline-corpus.py",
       "sha256": "482e1acd1c35cbe9f519144abb59fc96237883cc6d1095aaef1d6f71e9a73e5d"
+    },
+    "pauth_disabled": {
+      "script": "tools/arm64-tests/pauth-disabled-corpus.py",
+      "sha256": "56a7d87cded81eaf499bf6fc390ffb2d555b14c1accd854ec3c0466efc00159a"
     },
     "producer_commit": "121d0e3191264927d6d480915d86db74cc8f1eed",
     "retired_16k": {
@@ -347,6 +382,93 @@
     },
     "sme_native": {
       "cases": 28134,
+      "decode": {
+        "advsimd": {
+          "cases": 15,
+          "events": {
+            "illegal-instruction": 8,
+            "system-call": 7
+          },
+          "host_features": [
+            "FEAT_SME",
+            "FEAT_SME2",
+            "FEAT_SME_F64F64",
+            "FEAT_SME_I16I64",
+            "FEAT_SME2p1"
+          ],
+          "request_sha256": "e2e9697dd71e1d5d1fb79de03bb34e46652c479ad29ee2f7925c2429f0de8aff",
+          "script": "tools/arm64-tests/sme-native-corpus.py",
+          "sha256": "7edcc6a34d54eae97be4470aa7166bed644ca18d4e85f466a9e600429fb14d38",
+          "svl": 64,
+          "table": {
+            "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
+            "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+          }
+        },
+        "compare-zero": {
+          "cases": 121,
+          "events": {
+            "system-call": 121
+          },
+          "host_features": [
+            "FEAT_SME",
+            "FEAT_SME2",
+            "FEAT_SME_F64F64",
+            "FEAT_SME_I16I64",
+            "FEAT_SME2p1"
+          ],
+          "request_sha256": "700023a4321ffa2c5cfe7127dcc7c381df8ac8767d4acfb42fecff29c6f76a54",
+          "script": "tools/arm64-tests/sme-native-corpus.py",
+          "sha256": "dcf9e8438a318906ceeec87703c1e49a5c419dbb690c7ce948384a93e1b27c8c",
+          "svl": 64,
+          "table": {
+            "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
+            "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+          }
+        },
+        "gpr-destinations": {
+          "cases": 82,
+          "events": {
+            "system-call": 82
+          },
+          "host_features": [
+            "FEAT_SME",
+            "FEAT_SME2",
+            "FEAT_SME_F64F64",
+            "FEAT_SME_I16I64",
+            "FEAT_SME2p1"
+          ],
+          "request_sha256": "4c13d5df9793de0e45ea5bc4f70373fa87247f044fa2b684ceecbec336b548cb",
+          "script": "tools/arm64-tests/sme-native-corpus.py",
+          "sha256": "552b19561d9afaa84e6345b90772b85ff4a5a7c3a4f1b0895f62d185326ba3be",
+          "svl": 64,
+          "table": {
+            "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
+            "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+          }
+        },
+        "gpr-rmw": {
+          "cases": 90,
+          "events": {
+            "system-call": 90
+          },
+          "host_features": [
+            "FEAT_SME",
+            "FEAT_SME2",
+            "FEAT_SME_F64F64",
+            "FEAT_SME_I16I64",
+            "FEAT_SME2p1"
+          ],
+          "request_sha256": "95601f20df907e1de01e4d09352329840e4a0fd69313aa69ae96d8d5e76589d2",
+          "script": "tools/arm64-tests/sme-native-corpus.py",
+          "sha256": "cc087816407f2aa24414519d96687856d3ec74cad20a45a28d584a8ef8c9b67b",
+          "svl": 64,
+          "table": {
+            "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
+            "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
+          }
+        }
+      },
       "events": {
         "illegal-instruction": 6126,
         "memory-fault": 1219,
@@ -360,12 +482,17 @@
       ],
       "request_sha256": "51b09afd774c8f9f43a9384a75c3d13027796a79e046ccc90d220adc1d8f16dc",
       "script": "tools/arm64-tests/sme-native-corpus.py",
-      "sha256": "f192401eac3f743e610570fa1affd122d476f6cb9c6cb50aab40185e6e34e5eb",
+      "sha256": "d392bf38f809ad3cdb2a9932675d99d8185dd1b52ca729ec4cf0913a6c1654cd",
       "svl": 64,
       "table": {
         "file": "darwin/cpu/arm64/detail/sme_encodings.hpp",
         "sha256": "7f19856956b71484c327580b99547b0d5bba30c87f4b8d5097dd009e818509c8"
       }
+    },
+    "sp_fault_address": {
+      "cases": 84,
+      "script": "tools/arm64-tests/sp-fault-address-corpus.py",
+      "sha256": "24e9503aa03516cf5ffc28daeff01e2dea8c45fcf30c8e543ed1a986f5d8d005"
     },
     "tbi_memory": {
       "cases": 1388,
@@ -503,14 +630,8 @@
     "arm64-base-ordered-behavior.jsonl",
     "arm64-base-ordered-fault.jsonl",
     "arm64-base-ordered-pair-allocation.jsonl",
-    "arm64-base-pauth-branch.jsonl",
-    "arm64-base-pauth-code.jsonl",
-    "arm64-base-pauth-load.jsonl",
     "arm64-base-pauth-lr-data.jsonl",
     "arm64-base-pauth-lr-return.jsonl",
-    "arm64-base-pauth-profile.jsonl",
-    "arm64-base-pauth-return.jsonl",
-    "arm64-base-pauth-strip.jsonl",
     "arm64-base-permanently-undefined.jsonl",
     "arm64-base-prediction_restriction.jsonl",
     "arm64-base-prefetch.jsonl",
@@ -772,7 +893,6 @@
     "arm64-absent-mte.jsonl",
     "arm64-absent-gcs.jsonl",
     "arm64-absent-cpa.jsonl",
-    "arm64-absent-pauth.jsonl",
     "arm64-absent-lse128.jsonl",
     "arm64-absent-the.jsonl",
     "arm64-absent-lrcpc3.jsonl",
@@ -790,7 +910,6 @@
     "arm64-absent-sm4.jsonl",
     "arm64-absent-fprcvt.jsonl",
     "arm64-absent-cmpbr.jsonl",
-    "arm64-absent-hbc.jsonl",
     "arm64-absent-ssbs.jsonl",
     "arm64-absent-sme.jsonl",
     "arm64-absent-xs.jsonl",
@@ -807,7 +926,20 @@
     "arm64-exclusive-mismatch.jsonl",
     "arm64-exclusive-lifetime.jsonl",
     "arm64-ordered-inline.jsonl",
-    "arm64-indirect-polymorphic.jsonl"
+    "arm64-indirect-polymorphic.jsonl",
+    "arm64-lowered-words.jsonl",
+    "arm64-fp-environment.jsonl",
+    "arm64-bc-cond.jsonl",
+    "arm64-sme-native-decode.jsonl",
+    "arm64-sme-gpr.jsonl",
+    "arm64-mops-resume.jsonl",
+    "arm64-sp-fault-address.jsonl",
+    "arm64-pauth-disabled-data.jsonl",
+    "arm64-pauth-disabled-generic.jsonl",
+    "arm64-pauth-disabled-strip.jsonl",
+    "arm64-pauth-disabled-branch.jsonl",
+    "arm64-pauth-disabled-return.jsonl",
+    "arm64-pauth-disabled-load.jsonl"
   ],
   "records": [
     {
@@ -1875,18 +2007,6 @@
       "file": "arm64-base-ordered-pair-allocation.jsonl"
     },
     {
-      "name": "arm64-base-pauth-branch/arm64_base_pauth_branch_tests.cpp:276",
-      "file": "arm64-base-pauth-branch.jsonl"
-    },
-    {
-      "name": "arm64-base-pauth-code/arm64_base_pauth_code_tests.cpp:126",
-      "file": "arm64-base-pauth-code.jsonl"
-    },
-    {
-      "name": "arm64-base-pauth-load/arm64_base_pauth_load_tests.cpp:351",
-      "file": "arm64-base-pauth-load.jsonl"
-    },
-    {
       "name": "arm64-base-pauth-lr-data/arm64_base_pauth_lr_data_tests.cpp:114",
       "file": "arm64-base-pauth-lr-data.jsonl"
     },
@@ -1913,18 +2033,6 @@
     {
       "name": "arm64-base-pauth-lr-return/arm64_pauth_test_support.hpp:320",
       "file": "arm64-base-pauth-lr-return.jsonl"
-    },
-    {
-      "name": "arm64-base-pauth-profile/arm64_base_pauth_profile_tests.cpp:48/options=0",
-      "file": "arm64-base-pauth-profile.jsonl"
-    },
-    {
-      "name": "arm64-base-pauth-return/arm64_base_pauth_return_tests.cpp:84",
-      "file": "arm64-base-pauth-return.jsonl"
-    },
-    {
-      "name": "arm64-base-pauth-strip/arm64_base_pauth_strip_tests.cpp:90",
-      "file": "arm64-base-pauth-strip.jsonl"
     },
     {
       "name": "arm64-base-permanently-undefined/arm64_base_exception_test_support.hpp:77",
@@ -4351,10 +4459,6 @@
       "file": "arm64-absent-cpa.jsonl"
     },
     {
-      "name": "arm64-absent-pauth",
-      "file": "arm64-absent-pauth.jsonl"
-    },
-    {
       "name": "arm64-absent-lse128",
       "file": "arm64-absent-lse128.jsonl"
     },
@@ -4421,10 +4525,6 @@
     {
       "name": "arm64-absent-cmpbr",
       "file": "arm64-absent-cmpbr.jsonl"
-    },
-    {
-      "name": "arm64-absent-hbc",
-      "file": "arm64-absent-hbc.jsonl"
     },
     {
       "name": "arm64-absent-ssbs",
@@ -4553,6 +4653,74 @@
     {
       "name": "arm64-indirect-polymorphic/4k",
       "file": "arm64-indirect-polymorphic.jsonl"
+    },
+    {
+      "name": "arm64-lowered-words/4k",
+      "file": "arm64-lowered-words.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/users",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/free",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-fp-environment/afp",
+      "file": "arm64-fp-environment.jsonl"
+    },
+    {
+      "name": "arm64-bc-cond/4k",
+      "file": "arm64-bc-cond.jsonl"
+    },
+    {
+      "name": "arm64-sme-native-decode/advsimd",
+      "file": "arm64-sme-native-decode.jsonl"
+    },
+    {
+      "name": "arm64-sme-native-decode/compare-zero",
+      "file": "arm64-sme-native-decode.jsonl"
+    },
+    {
+      "name": "arm64-sme-native/gpr-rmw",
+      "file": "arm64-sme-gpr.jsonl"
+    },
+    {
+      "name": "arm64-sme-native/gpr-destinations",
+      "file": "arm64-sme-gpr.jsonl"
+    },
+    {
+      "name": "arm64-mops-resume/4k",
+      "file": "arm64-mops-resume.jsonl"
+    },
+    {
+      "name": "arm64-sp-fault-address/4k",
+      "file": "arm64-sp-fault-address.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-data",
+      "file": "arm64-pauth-disabled-data.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-generic",
+      "file": "arm64-pauth-disabled-generic.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-strip",
+      "file": "arm64-pauth-disabled-strip.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-branch",
+      "file": "arm64-pauth-disabled-branch.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-return",
+      "file": "arm64-pauth-disabled-return.jsonl"
+    },
+    {
+      "name": "arm64-pauth-disabled-load",
+      "file": "arm64-pauth-disabled-load.jsonl"
     }
   ]
 }

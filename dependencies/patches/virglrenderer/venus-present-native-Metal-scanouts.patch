@@ -124,7 +124,7 @@ index fcf875c2c3fcc242342034a04ad1ab1bd0e81673..980b6877f18409fe5cc5e4e99d1febc3
  VKR_DEFINE_OBJECT_CAST(device, VK_OBJECT_TYPE_DEVICE, VkDevice)
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b764e0c0d 100644
+index 4ef2db723a7c8b459c47887562948520c9bf2b05..2123bfcb0e3672d1444cb6ca2a2ecc2c71a261da 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -269,6 +269,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
@@ -135,7 +135,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
     void *prev_of_res_info = vkr_find_prev_struct(
        alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
     if (prev_of_res_info) {
-@@ -312,6 +313,12 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -311,6 +312,12 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
           local_metal_import.handle = res->native_handle;
           vkr_pnext_set_next(prev_of_res_info, &local_metal_import);
           alloc_info->allocationSize = res->size;
@@ -148,7 +148,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
        } else if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
           if (!physical_dev->EXT_external_memory_host || !res->u.data ||
               alloc_info->allocationSize > res->size ||
-@@ -530,6 +537,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -529,6 +536,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
  
     struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
     if (!mem) {
@@ -156,7 +156,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
        if (local_import_info.fd >= 0)
           close(local_import_info.fd);
        if (gbm_bo)
-@@ -548,6 +556,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -547,6 +555,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     mem->host_shm = host_shm;
     mem->host_mapping = host_mapping;
     mem->metal_heap_exportable = export_metal_heap;
@@ -165,7 +165,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
     mem->allocation_size = alloc_info->allocationSize;
     mem->memory_type_index = host_mem_type_index;
  }
-@@ -685,6 +695,8 @@ void
+@@ -684,6 +694,8 @@ void
  vkr_device_memory_release(struct vkr_device_memory *mem)
  {
     virgl_resource_native_release(mem->native_resource_id);
@@ -174,7 +174,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
     vkr_host_shm_free(mem->host_shm);
     vkr_shm_mapping_release(mem->host_mapping);
     if (mem->gbm_bo)
-@@ -693,6 +705,56 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
+@@ -692,6 +704,56 @@ vkr_device_memory_release(struct vkr_device_memory *mem)
        close(mem->udmabuf_fd);
  }
  
@@ -231,7 +231,7 @@ index f6acce4536cc5c8955610cc1db69ccb09cbba012..b78b59b734981d64f066d7383d782c0b
  bool
  vkr_device_memory_export_blob(struct vkr_device_memory *mem,
                                uint64_t blob_size,
-@@ -749,35 +811,19 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+@@ -748,35 +810,19 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
     }
  
     if (mem->metal_heap_exportable) {

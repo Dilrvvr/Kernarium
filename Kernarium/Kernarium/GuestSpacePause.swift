@@ -158,8 +158,7 @@ final class GuestSpacePause: ObservableObject {
         guard run.isActive else { return }
         pauser.begin()
         print(
-            "Kernarium: the guest is pausing: " +
-                "\(Formats.size(bytes: freeBytes)) of the device's space is free"
+            "Kernarium: the guest is pausing: " + "\(Formats.size(bytes: freeBytes)) of the device's space is free"
         )
         controller()?.spacePauseBegan()
         pause = SpacePause(
@@ -190,7 +189,8 @@ final class GuestSpacePause: ObservableObject {
     /// and otherwise says what is free now.
     func resume() {
         guard var current = pause, current.stage == .paused,
-              current.working == nil else { return }
+            current.working == nil
+        else { return }
         current.working = .resuming
         pause = current
         Task { await resumeAfterReading() }
@@ -204,9 +204,8 @@ final class GuestSpacePause: ObservableObject {
         // meanwhile leaves it paused.
         guard enough, controller()?.isForeground ?? true else {
             print(
-                "Kernarium: Resume waits: \(Formats.size(bytes: free)) of " +
-                    "the device's space is free" +
-                    (enough ? ", in the background" : "")
+                "Kernarium: Resume waits: \(Formats.size(bytes: free)) of " + "the device's space is free"
+                    + (enough ? ", in the background" : "")
             )
             pause?.freeBytes = free
             pause?.stillShort = !enough
@@ -216,8 +215,7 @@ final class GuestSpacePause: ObservableObject {
         await wake()
         guard pause?.working == .resuming else { return }
         print(
-            "Kernarium: the guest resumes: " +
-                "\(Formats.size(bytes: free)) of the device's space is free"
+            "Kernarium: the guest resumes: " + "\(Formats.size(bytes: free)) of the device's space is free"
         )
         controller()?.spacePauseEnded(guestSuspended: true)
         pause = nil
@@ -240,7 +238,8 @@ final class GuestSpacePause: ObservableObject {
     /// and the run ending takes it away.
     func shutDown() {
         guard var current = pause, current.stage != .pausing,
-              current.working == nil else { return }
+            current.working == nil
+        else { return }
         current.working = .shuttingDown
         pause = current
         run.stop()
@@ -256,7 +255,8 @@ final class GuestSpacePause: ObservableObject {
     /// paused once more.
     func checkAgain() {
         guard var current = pause, current.stage == .notPaused,
-              current.working == nil else { return }
+            current.working == nil
+        else { return }
         current.stage = .pausing
         pause = current
         Task { await checkAfterReading() }
@@ -283,7 +283,8 @@ final class GuestSpacePause: ObservableObject {
         while !Task.isCancelled {
             try? await Task.sleep(for: answerInterval)
             guard let current = pause, current.working == nil,
-                  let answer = harness.answer() else { continue }
+                let answer = harness.answer()
+            else { continue }
             switch (answer, current.stage) {
             case (.resume, .paused): resume()
             case (.shutdown, .paused), (.shutdown, .notPaused): shutDown()

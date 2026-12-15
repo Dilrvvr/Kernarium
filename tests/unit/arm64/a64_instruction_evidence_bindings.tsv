@@ -25,20 +25,20 @@ BASE-0019	Base	ASR (immediate)	arm64-base-bitfield-behavior	BASE-0360 SBFM	13007
 BASE-0020	Base	ASR (register)	arm64-base-arithmetic-variable-shift	BASE-0021 ASRV base-variable-shift-rd width=32 op=2 rd=0	1ac52860	base-asr-asrv	baseline
 BASE-0021	Base	ASRV	arm64-base-arithmetic-variable-shift	BASE-0021 ASRV base-variable-shift-rd width=32 op=2 rd=0	1ac52860	base-asr-asrv	baseline
 BASE-0022	Base	AT	arm64-base-at	at-s1e1r-t0	d5087800	-	baseline
-BASE-0023	Base	AUTDA, AUTDZA	-	-	dac11800	-	pauth
-BASE-0024	Base	AUTDB, AUTDZB	-	-	dac11c00	-	pauth
-BASE-0025	Base	AUTIA, AUTIA1716, AUTIASP, AUTIAZ, AUTIZA	-	-	dac11000	-	pauth
+BASE-0023	Base	AUTDA, AUTDZA	arm64-pauth-disabled-data	AUTDA X0 X0	dac11800	-	pauth
+BASE-0024	Base	AUTDB, AUTDZB	arm64-pauth-disabled-data	AUTDB X0 X0	dac11c00	-	pauth
+BASE-0025	Base	AUTIA, AUTIA1716, AUTIASP, AUTIAZ, AUTIZA	arm64-pauth-disabled-data	AUTIA X0 X0	dac11000	-	pauth
 BASE-0026	Base	AUTIA171615	arm64-base-pauth-lr-data	pauth-lr-fixed-2-s0	dac1bbfe	-	pauth_lr
 BASE-0027	Base	AUTIASPPC	arm64-base-pauth-lr-data	autiappc-i0	f380001f	-	pauth_lr
 BASE-0028	Base	AUTIASPPCR	arm64-base-pauth-lr-data	autiaspppcr-n0	dac1901e	-	pauth_lr
-BASE-0029	Base	AUTIB, AUTIB1716, AUTIBSP, AUTIBZ, AUTIZB	-	-	dac11400	-	pauth
+BASE-0029	Base	AUTIB, AUTIB1716, AUTIBSP, AUTIBZ, AUTIZB	arm64-pauth-disabled-data	AUTIB X0 X0	dac11400	-	pauth
 BASE-0030	Base	AUTIB171615	arm64-base-pauth-lr-data	pauth-lr-fixed-3-s0	dac1bffe	-	pauth_lr
 BASE-0031	Base	AUTIBSPPC	arm64-base-pauth-lr-data	autibppc-i0	f3a0001f	-	pauth_lr
 BASE-0032	Base	AUTIBSPPCR	arm64-base-pauth-lr-data	autibspppcr-n0	dac1941e	-	pauth_lr
 BASE-0033	Base	AXFLAG	arm64-base-flag-fixed	BASE-0033 AXFLAG nzcv=0	d500405f	-	flag_m2
 BASE-0034	Base	B	arm64-base-control-direct-branch	B displacement=0	14000000	-	baseline
 BASE-0035	Base	B.cond	arm64-base-control-conditional-branch	BASE-0035 B.cond condition=0 nzcv=0 displacement=0	54000000	-	baseline
-BASE-0036	Base	BC.cond	-	-	54000010	-	hbc
+BASE-0036	Base	BC.cond	arm64-bc-cond	bc.eq .+0 not taken	54000010	-	hbc
 BASE-0037	Base	BFC	arm64-base-bitfield-behavior	BASE-0037 BFC	b37e03e7	-	asmv8p2
 BASE-0038	Base	BFI	arm64-base-bitfield-behavior	BASE-0039 BFM	b3600027	-	baseline
 BASE-0039	Base	BFM	arm64-base-bitfield-behavior	BASE-0039 BFM	33000027	base-bfm-bfxil	baseline
@@ -47,9 +47,9 @@ BASE-0041	Base	BIC (shifted register)	arm64-base-logical-shifted	logical shifted
 BASE-0042	Base	BICS (shifted register)	arm64-base-logical-shifted	logical shifted width=32 op=3 N=1 type=0 amount=0 ordinary	6a220027	-	baseline
 BASE-0043	Base	BL	arm64-base-control-direct-branch	BL displacement=0	94000000	-	baseline
 BASE-0044	Base	BLR	arm64-base-control-register-branch	BLR x0	d63f0000	-	baseline
-BASE-0045	Base	BLRAA, BLRAAZ, BLRAB, BLRABZ	-	-	d73f0be7	-	pauth
+BASE-0045	Base	BLRAA, BLRAAZ, BLRAB, BLRABZ	arm64-pauth-disabled-branch	BLRAA XZR	d73f0be7	-	pauth
 BASE-0046	Base	BR	arm64-base-control-register-branch	BR x0	d61f0000	-	baseline
-BASE-0047	Base	BRAA, BRAAZ, BRAB, BRABZ	-	-	d71f0be7	-	pauth
+BASE-0047	Base	BRAA, BRAAZ, BRAB, BRABZ	arm64-pauth-disabled-branch	BRAA XZR	d71f0be7	-	pauth
 BASE-0048	Base	BRB	arm64-base-privileged_feature_alias	BASE-0048 brb-iall-t31	d509729f	-	brbe
 BASE-0049	Base	BRK	arm64-base-breakpoints	base-breakpoint	d4200000	-	baseline
 BASE-0050	Base	BTI	arm64-base-hint-behavior	BASE-0050 BTI full-state pattern=0	d503241f	-	bti
@@ -160,7 +160,7 @@ BASE-0154	Base	EON (shifted register)	arm64-base-logical-shifted	logical shifted
 BASE-0155	Base	EOR (immediate)	arm64-base-logical-immediate	EOR immediate width=32 N=0 immr=0 imms=7 rn=21 rd=21	52001eb5	-	baseline
 BASE-0156	Base	EOR (shifted register)	arm64-base-logical-shifted	logical shifted width=32 op=2 N=0 type=0 amount=0 ordinary	4a020027	-	baseline
 BASE-0157	Base	ERET	arm64-base-el0-undefined-exceptions	base-el0-undefined-return	d69f03e0	-	baseline
-BASE-0158	Base	ERETAA, ERETAB	arm64-base-pauth-return	eretab-el0-s0	d69f0fff	-	pauth
+BASE-0158	Base	ERETAA, ERETAB	arm64-pauth-disabled-return	ERETAB	d69f0fff	-	pauth
 BASE-0159	Base	ESB	arm64-base-hint-behavior	BASE-0159 ESB full-state pattern=0	d503221f	-	ras
 BASE-0160	Base	EXTR	arm64-base-extract-allocation	base-extract-shift	13820027	-	baseline
 BASE-0161	Base	GCSB	arm64-absent-gcs	GCSB DSYNC is a NOP	d503227f	-	gcs
@@ -226,7 +226,7 @@ BASE-0220	Base	LDPSW	arm64-base-load-store-pair	load-signed-32 mode=1 imm7=1	68c
 BASE-0221	Base	LDR (immediate)	arm64-base-immediate-memory-offset	ldr-x unsigned offsets 0..28	f94003c0	-	baseline
 BASE-0222	Base	LDR (literal)	arm64-literal-load-behavior	ldr-w reads code page	18000017	-	baseline
 BASE-0223	Base	LDR (register)	arm64-base-load-store-register	ldr-x option=2 scaled=0 rm=0	f8604b5b	-	baseline
-BASE-0224	Base	LDRAA, LDRAB	-	-	f8201467	-	pauth
+BASE-0224	Base	LDRAA, LDRAB	arm64-pauth-disabled-load	LDRAA X7 X3 tbi=0 mapped=1	f8201467	-	pauth
 BASE-0225	Base	LDRB (immediate)	arm64-base-immediate-memory-offset	ldrb unsigned offsets 0..28	394003c0	-	baseline
 BASE-0226	Base	LDRB (register)	arm64-base-load-store-register	ldrb option=2 scaled=0 rm=0	38604b5b	-	baseline
 BASE-0227	Base	LDRH (immediate)	arm64-base-immediate-memory-offset	ldrh unsigned offsets 0..28	794003c0	-	baseline
@@ -310,13 +310,13 @@ BASE-0304	Base	NOP	arm64-base-hint-allocation	BASE-0175 HINT primary immediate=0
 BASE-0305	Base	ORN (shifted register)	arm64-base-logical-shifted	logical shifted width=32 op=1 N=1 type=0 amount=0 ordinary	2a220027	-	baseline
 BASE-0306	Base	ORR (immediate)	arm64-base-logical-immediate	ORR immediate register matrix width=32 rn=12 rd=12	320b158c	-	baseline
 BASE-0307	Base	ORR (shifted register)	arm64-base-logical-shifted	logical shifted width=32 op=1 N=0 type=0 amount=0 ordinary	2a020027	-	baseline
-BASE-0308	Base	PACDA, PACDZA	-	-	dac12bfc	-	pauth
-BASE-0309	Base	PACDB, PACDZB	-	-	dac12ffc	-	pauth
-BASE-0310	Base	PACGA	-	-	9ac03000	-	pauth
-BASE-0311	Base	PACIA, PACIA1716, PACIASP, PACIAZ, PACIZA	-	-	dac10000	-	pauth
+BASE-0308	Base	PACDA, PACDZA	arm64-pauth-disabled-data	PACDZA X28	dac12bfc	-	pauth
+BASE-0309	Base	PACDB, PACDZB	arm64-pauth-disabled-data	PACDZB X28	dac12ffc	-	pauth
+BASE-0310	Base	PACGA	arm64-pauth-disabled-generic	PACGA same operands key 0	9ac03000	-	pauth
+BASE-0311	Base	PACIA, PACIA1716, PACIASP, PACIAZ, PACIZA	arm64-pauth-disabled-data	PACIA X0 X0	dac10000	-	pauth
 BASE-0312	Base	PACIA171615	arm64-base-pauth-lr-data	pauth-lr-fixed-0-s0	dac18bfe	-	pauth_lr
 BASE-0313	Base	PACIASPPC	arm64-base-pauth-lr-data	pauth-lr-fixed-4-s0	dac1a3fe	-	pauth_lr
-BASE-0314	Base	PACIB, PACIB1716, PACIBSP, PACIBZ, PACIZB	-	-	dac10400	-	pauth
+BASE-0314	Base	PACIB, PACIB1716, PACIBSP, PACIBZ, PACIZB	arm64-pauth-disabled-data	PACIB X0 X0	dac10400	-	pauth
 BASE-0315	Base	PACIB171615	arm64-base-pauth-lr-data	pauth-lr-fixed-1-s0	dac18ffe	-	pauth_lr
 BASE-0316	Base	PACIBSPPC	arm64-base-pauth-lr-data	pauth-lr-fixed-5-s0	dac1a7fe	-	pauth_lr
 BASE-0317	Base	PACM	arm64-base-pauth-lr-data	pacm-nop-s0	d50324ff	-	pauth_lr
@@ -346,7 +346,7 @@ BASE-0340	Base	RCWSSWPP, RCWSSWPPA, RCWSSWPPAL, RCWSSWPPL	-	-	59a4a3e3	-	d128+th
 BASE-0341	Base	RCWSWP, RCWSWPA, RCWSWPAL, RCWSWPL	-	-	3823a044	-	the
 BASE-0342	Base	RCWSWPP, RCWSWPPA, RCWSWPPAL, RCWSWPPL	-	-	1924a3e3	-	d128+the
 BASE-0343	Base	RET	arm64-base-control-register-branch	RET x0	d65f0000	-	baseline
-BASE-0344	Base	RETAA, RETAB	arm64-absent-pauth	RETAA is undefined	d65f0bff	-	pauth
+BASE-0344	Base	RETAA, RETAB	arm64-pauth-disabled-return	RETAA	d65f0bff	-	pauth
 BASE-0345	Base	RETAASPPC, RETABSPPC	arm64-base-pauth-lr-return	retabppc-i0	5520001f	-	pauth_lr
 BASE-0346	Base	RETAASPPCR, RETABSPPCR	arm64-base-pauth-lr-return	retabppcr-m0	d65f0fe0	-	pauth_lr
 BASE-0347	Base	REV	arm64-base-rev64-alias	BASE-0350 REV64 rn=0 rd=0 case=0	dac00c00	base-rev-rev64	baseline
@@ -517,7 +517,7 @@ BASE-0511	Base	WFET	arm64-absent-wfxt	WFET is undefined	d5031000	-	wfxt
 BASE-0512	Base	WFI	arm64-base-hint-behavior	BASE-0512 WFI full-state pattern=0	d503207f	-	baseline
 BASE-0513	Base	WFIT	-	-	d5031020	-	wfxt
 BASE-0514	Base	XAFLAG	arm64-base-flag-fixed	BASE-0514 XAFLAG nzcv=0	d500403f	-	flag_m2
-BASE-0515	Base	XPACD, XPACI, XPACLRI	-	-	dac147e3	-	pauth
+BASE-0515	Base	XPACD, XPACI, XPACLRI	arm64-pauth-disabled-strip	XPACD X3 tbi=1 high=0	dac147e3	-	pauth
 BASE-0516	Base	YIELD	arm64-base-hint-behavior	BASE-0516 YIELD full-state pattern=0	d503203f	-	baseline
 FPSIMD-0001	FP&SIMD	ABS	arm64-simd-two-register-ordinary	simd-two-register-ordinary scalar=0 q=0 u=0 size=0 opcode=11 rd=0	0e20b960	-	advanced_simd
 FPSIMD-0002	FP&SIMD	ADD (vector)	arm64-simd-three-same-arithmetic	simd-three-same-behavior	0e228420	-	advanced_simd

@@ -46,14 +46,14 @@ struct GuestBundle: Equatable {
         fileManager: FileManager = .default
     ) -> GuestBundle? {
         guard url.pathExtension.lowercased() == pathExtension,
-              isDirectory(url, fileManager: fileManager)
+            isDirectory(url, fileManager: fileManager)
         else {
             return nil
         }
         let bundle = GuestBundle(url: url, flavor: .android)
         guard isRegularFile(bundle.systemDisk, fileManager: fileManager),
-              isRegularFile(bundle.layout, fileManager: fileManager),
-              isRegularFile(bundle.commandLine, fileManager: fileManager)
+            isRegularFile(bundle.layout, fileManager: fileManager),
+            isRegularFile(bundle.commandLine, fileManager: fileManager)
         else {
             return nil
         }
@@ -88,11 +88,13 @@ struct GuestBundle: Equatable {
         in directory: URL,
         fileManager: FileManager = .default
     ) -> [String] {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let entries = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return []
         }
         return entries.compactMap { entry in

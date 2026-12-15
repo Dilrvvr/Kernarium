@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:44:51 +0900
+Subject: [PATCH] egl/android: offer 10-bit and half-float window configs
+
+The Android visuals were all eight-bit or smaller, so no app could
+create a 10-bit or half-float window or pbuffer surface, although the
+driver renders both.
+
+Add RGBA_1010102 and RGBA_FP16 to the visuals, after every eight-bit
+entry so that the eight-bit configs keep their ids, and answer
+DRI_LOADER_CAP_FP16: the DRI screen produces no float config for a
+loader that does not ask for them. With a float config present the
+display advertises EGL_EXT_pixel_format_float again.
+
+eglChooseConfig() prefers the config with more of the requested colour
+bits before it compares ids, so a request for eight bits a channel with
+no alpha, or for 5/6/5, would return the 10-bit config first. Put the
+two new visuals into config select group 1, which the sort compares
+before everything else.
+
+Report them neither recordable nor as a framebuffer target. A video
+encoder takes RGBA_1010102 only in a 10-bit profile and none takes
+half-float, while a recorder that asks for a recordable config commonly
+drives an 8-bit one; no display plane takes either format.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/egl/drivers/dri2/platform_android.c | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/src/egl/drivers/dri2/platform_android.c b/src/egl/drivers/dri2/platform_android.c
+index 1f29a8f2fce79718e2af8418d6f0e755ee685942..8d5b147f97269877af0f8b10b385a5613482fa1c 100644
+--- a/src/egl/drivers/dri2/platform_android.c
++++ b/src/egl/drivers/dri2/platform_android.c
+@@ -40,6 +40,7 @@
+ #include <sys/types.h>
+ 
+ #include "util/compiler.h"
++#include "util/format/u_format.h"
+ #include "util/libsync.h"
+ #include "util/os_file.h"
+ 
+@@ -764,6 +765,7 @@ droid_get_capability(void *loaderPrivate, enum dri_loader_cap cap)
+    /* Note: loaderPrivate is _EGLDisplay* */
+    switch (cap) {
+    case DRI_LOADER_CAP_RGBA_ORDERING:
++   case DRI_LOADER_CAP_FP16:
+       return 1;
+    default:
+       return 0;
+@@ -796,6 +798,11 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
+        * visual if it turns out RGBA visual is not available.
+        */
+       {HAL_PIXEL_FORMAT_BGRA_8888, PIPE_FORMAT_BGRA8888_UNORM},
++      /* The deeper formats follow every eight-bit entry, so that the
++       * eight-bit configs keep their ids.
++       */
++      {HAL_PIXEL_FORMAT_RGBA_1010102, PIPE_FORMAT_R10G10B10A2_UNORM},
++      {HAL_PIXEL_FORMAT_RGBA_FP16, PIPE_FORMAT_R16G16B16A16_FLOAT},
+    };
+ 
+    unsigned int format_count[ARRAY_SIZE(visuals)] = {0};
+@@ -837,16 +844,29 @@ droid_add_configs_for_visuals(_EGLDisplay *disp)
+          if (linear_format != visuals[i].pipe_format)
+             continue;
+ 
++         /* A config deeper than eight bits is for a program that asks for
++          * that depth. eglChooseConfig() prefers more colour bits, so these
++          * go into the lower priority group 1: a request an eight-bit config
++          * satisfies must not return one of them first. Few video encoders
++          * and no display plane take their buffers, so they are neither
++          * recordable nor a framebuffer target.
++          */
++         const bool deep = util_format_get_component_bits(
++                              visuals[i].pipe_format,
++                              UTIL_FORMAT_COLORSPACE_RGB, 0) > 8;
++
+          const EGLint surface_type = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
+          const EGLint config_attrs[] = {
+             EGL_NATIVE_VISUAL_ID,
+             visuals[i].hal_format,
+             EGL_NATIVE_VISUAL_TYPE,
+             visuals[i].hal_format,
++            EGL_CONFIG_SELECT_GROUP_EXT,
++            deep ? 1 : 0,
+             EGL_FRAMEBUFFER_TARGET_ANDROID,
+-            EGL_TRUE,
++            deep ? EGL_FALSE : EGL_TRUE,
+             EGL_RECORDABLE_ANDROID,
+-            EGL_TRUE,
++            deep ? EGL_FALSE : EGL_TRUE,
+             EGL_NONE,
+          };
+ 

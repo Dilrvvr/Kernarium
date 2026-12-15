@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# What the two readers of a guest folder are tested against, so that they
+# agree on every input that matters: the macOS launcher's inspection
+# (darwin/device/block/android_identity.cpp, tested by
+# tests/unit/block/android_identity_tests.cpp, and through the launcher by
+# tests/tooling/android/test_android17_launcher_arguments.py) and the tools'
+# (tools/android_instance.py locked_folder, tested by
+# tests/tooling/android/test_android_instance.py). The tools' reader refuses a
+# record of schema 3 and leaves anything it cannot read to the record's own
+# parser; the launcher refuses everything that is not a record of schema 1 or 2.
+#
+# A line is
+#
+#   name FILE LOCKED          a file of the folder: LOCKED is 'yes' when both
+#                             readers take it for a key store file, else 'no'
+#   record CASE TOOLS LAUNCHER TEXT
+#                             the folder's instance.json: TOOLS is 'locked' or
+#                             'free' for the tools' reader, LAUNCHER 'tools' or
+#                             'unrecognised' for the launcher's (its record
+#                             kind); TEXT is the rest of the line, or 'hex:'
+#                             and the bytes in hexadecimal
+#   link CASE TOOLS LAUNCHER TARGET [TEXT]
+#                             the folder's instance.json is a link to TARGET,
+#                             a name beside it; TARGET holds TEXT when the line
+#                             has it and is not there when it does not (a link
+#                             to nothing)
+
+# The names of a folder's files.
+name keystore.json yes
+name KeyStore.JSON yes
+name keystore-tries.json yes
+name KEYSTORE-journal.json yes
+name keystore- yes
+name keystore-0123456789abcdef-g1.recovery yes
+name keystore-0123456789abcdef-g1-0123456789abcdef0123456789abcdef-01234567.sealed yes
+name my-keystore.json no
+name keystore.jsonx no
+name keystore no
+name data.img no
+name identity.json no
+name snapshot-1.img no
+
+# The record `instance.json`.
+record schema-1 free tools {"schema": 1}
+record schema-2 free tools {"schema": 2}
+record schema-2-compact free tools {"schema":2,"build":7}
+record schema-1-spaced free tools hex:7b20226275696c64223a20372c0a202022736368656d6122203a0931207d0a
+record schema-2-with-a-pending-3 free tools {"schema": 2, "pending": {"schema": 3}, "build": 7}
+record a-nested-3-before-schema-1 free tools {"x": {"schema": 3}, "schema": 1}
+record a-string-that-looks-like-a-member free tools {"note": "\"schema\": 3", "schema": 1}
+record an-escape-in-a-nested-name free tools {"a": {"b\u0041": 1}, "schema": 1}
+record schema-3 locked unrecognised {"schema": 3}
+record schema-3-compact locked unrecognised {"schema":3}
+record schema-3-spaced locked unrecognised hex:7b20226275696c64223a207b22736368656d61223a20317d2c0a2022736368656d6122203a0933207d
+record schema-3-after-nested-values locked unrecognised {"a": ["x", {"schema": 1}], "schema": 3, "key_store": {"store": "x"}}
+record schema-3-after-an-escaped-quote locked unrecognised {"note": "a \" quote", "schema": 3}
+record schema-3-as-a-float locked unrecognised {"schema": 3.0}
+record schema-3-with-an-exponent locked unrecognised {"schema": 3e0}
+record schema-3-under-an-escaped-name locked unrecognised {"sch\u0065ma": 3}
+record schema-1-then-3 locked unrecognised {"schema": 1, "schema": 3}
+record schema-3-then-1 free unrecognised {"schema": 3, "schema": 1}
+record schema-3-after-1-under-an-escaped-name locked unrecognised {"schema": 1, "sch\u0065ma": 3}
+record an-escape-in-another-top-level-name free unrecognised {"schema": 1, "a\u0062": 7}
+record an-array-with-a-member free unrecognised ["schema": 1 ]
+record schema-1-twice free unrecognised {"schema": 1, "schema": 1}
+record schema-1-as-a-float free unrecognised {"schema": 1.0}
+record schema-30 free unrecognised {"schema": 30}
+record schema-3.5 free unrecognised {"schema": 3.5}
+record schema-as-the-string-3 free unrecognised {"schema": "3"}
+record schema-as-the-string-1 free unrecognised {"schema": "1"}
+record schema-4 free unrecognised {"schema": 4}
+record schema-0 free unrecognised {"schema": 0}
+record schema-1-under-an-escaped-name free unrecognised {"sch\u0065ma": 1}
+record no-schema free unrecognised {"build": 7}
+record a-3-only-in-a-nested-value free unrecognised {"x": [{"schema": 3}]}
+record an-array free unrecognised ["schema", 3]
+record text-that-is-no-json free unrecognised not json
+record an-empty-file free unrecognised hex:
+record a-name-cut-off free unrecognised {"schema
+record a-value-cut-off free unrecognised {"schema": 1
+record text-after-the-object free unrecognised {"schema": 1} x
+
+# The record as a link, as the tools follow it.
+link a-link-to-a-record free tools real.json {"schema": 2}
+link a-link-to-a-locked-record locked unrecognised real.json {"schema": 3}
+link a-link-to-an-unrecognised-record free unrecognised real.json {"build": 7}
+link a-link-to-nothing free unrecognised nowhere.json

@@ -179,9 +179,23 @@ public:
 		return leaves_inside_engine_.load(std::memory_order_relaxed);
 	}
 
+	/* The fixed storage every registry holds however few pages it counts:
+	 * the membership bits and the per-bit counts. */
+	static constexpr std::size_t fixed_bytes =
+		(std::size_t{1} << 18U) / 8U + (std::size_t{1} << 18U);
+
+	/* The entries the page counts keep, with and without a holder. */
+	[[nodiscard]] std::size_t retained_entries() const noexcept;
+	/* Forgets the entries no executor holds (a count of zero) once more than
+	 * `keep` remain, which an executor does at a point where it has just
+	 * given its pages back. A page that gains a holder again starts as a new
+	 * one, and nothing waits on an entry that has no holder. */
+	void trim_idle(std::size_t keep) noexcept;
+
 private:
 	static constexpr unsigned bit_count_log2 = 18;
 	static constexpr std::size_t bit_count = std::size_t{1} << bit_count_log2;
+	static_assert(fixed_bytes == bit_count / 8U + bit_count);
 
 	[[nodiscard]] static std::size_t bit_index(std::uint64_t address) noexcept
 	{

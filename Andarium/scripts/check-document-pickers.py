@@ -33,7 +33,11 @@ import sys
 from pathlib import Path
 
 # Paths below the application's source directory (Andarium/Andarium).
-CALL_SITES = ("Shared/Settings.swift", "Shared/FileBrowserBar.swift", "Shared/Feedback/SendFeedbackSheet.swift")
+CALL_SITES = (
+    "Shared/Settings.swift",
+    "Shared/FileBrowserBar.swift",
+    "Shared/Feedback/SendFeedbackSheet.swift",
+)
 PRESENTER = "Shared/CopyDocumentPicker.swift"
 
 IN_PLACE_IMPORTER = re.compile(r"\bfileImporter\s*\(")
@@ -76,7 +80,7 @@ def code_of(text: str) -> str:
             end = text.find('"""', i + 3)
             end = n if end < 0 else end + 3
             if end - i >= 6:
-                out.append('"""' + blank(text[i + 3:end - 3]) + '"""')
+                out.append('"""' + blank(text[i + 3 : end - 3]) + '"""')
             else:
                 out.append(blank(text[i:end]))
             i = end
@@ -85,7 +89,7 @@ def code_of(text: str) -> str:
             while j < n and text[j] not in '"\n':
                 j += 2 if text[j] == "\\" else 1
             j = min(j, n - 1)
-            out.append('"' + blank(text[i + 1:j]) + '"')
+            out.append('"' + blank(text[i + 1 : j]) + '"')
             i = j + 1
         else:
             out.append(text[i])
@@ -103,8 +107,8 @@ def call_arguments(text: str, start: int) -> str:
         elif text[index] == ")":
             depth -= 1
             if depth == 0:
-                return text[start + 1:index]
-    return text[start + 1:]
+                return text[start + 1 : index]
+    return text[start + 1 :]
 
 
 def line_of(text: str, offset: int) -> int:

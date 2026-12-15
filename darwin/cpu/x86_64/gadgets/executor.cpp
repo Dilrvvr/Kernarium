@@ -10,6 +10,7 @@
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/registration_memo.hpp"
 
+#include "guest_sampler.hpp"
 #include "native_entry.hpp"
 #include "native_symbols.hpp"
 #include "program_cache_index.hpp"
@@ -402,9 +403,9 @@ public:
 		if (registries != nullptr && registries->current) {
 			registry_ = registries->current.get();
 			for (std::size_t index = 0; index < count_; ++index)
-				if (!registry_->add(pages_[index], &registries->participant)
-					    .settled)
-					settled_ = false;
+				page_settled_[index] =
+					registry_->add(pages_[index], &registries->participant)
+						.settled;
 		}
 		/* The frame of each page, registered whether or not the cache can
 		 * hold the translation, so that a store through any alias of it
@@ -443,17 +444,19 @@ public:
 	{
 		return frames_[index];
 	}
-	/* Whether the page was registered without being held: refused or failed,
-	 * so a program that covers it has no holder there. */
+	/* Without both holds, a same-location store or a store through an alias
+	 * can land without publishing. Run one instruction and keep no body. */
 	[[nodiscard]] bool unheld(std::size_t index) const noexcept
 	{
-		return frames_[index] == FrameRegistration::refused ||
+		return !page_settled_[index] ||
+			frames_[index] == FrameRegistration::refused ||
 			frames_[index] == FrameRegistration::failed;
 	}
 
 private:
 	std::array<std::uint64_t, 2> pages_{};
 	std::array<FrameRegistration, 2> frames_{};
+	std::array<bool, 2> page_settled_{};
 	std::size_t count_{};
 	CodePageRegistry *registry_{};
 	bool settled_{true};
@@ -2296,6 +2299,8 @@ struct Executor::Storage final {
 		/* The cache let go of its address spaces before the executor
 		 * stops being one a reclaimer waits for. */
 		release_announcement(announcement);
+		if (sampling != nullptr)
+			diagnostics::guest_sampling_unregister(*sampling);
 	}
 	Storage(const Storage &) = delete;
 	Storage &operator=(const Storage &) = delete;
@@ -2324,10 +2329,17 @@ struct Executor::Storage final {
 	bool cache_ready{};
 	unsigned checked{};
 	std::vector<std::uintptr_t> checked_stream;
+	/* Null unless DARWIN_UML_X86_GUEST_SAMPLES is set (guest_sampler.hpp).
+	 * The runs it publishes, innermost last, live here for the length of
+	 * their native-run brackets. */
+	diagnostics::GuestSamplingSlot *sampling{};
+	std::array<diagnostics::SampledRun, 4> sampled_runs{};
+	std::size_t sampled_depth{};
 };
 
 Executor::Executor() : storage_{std::make_unique<Storage>()}
 {
+	storage_->sampling = diagnostics::guest_sampling_register();
 	storage_->programs.set_write_translations(storage_->entries.data());
 	storage_->registries.participant.write_translations =
 		storage_->entries.data();
@@ -2421,13 +2433,12 @@ void Executor::prepare(::uml::memory::GuestAddressSpace &memory,
 	}
 	if (memory_changed)
 		storage_->programs.invalidate();
-	if (memory_changed || !storage_->prepared ||
+	if (memory_changed || !storage_->prepared || !storage_->registries.current ||
 	    storage_->generation != generation) {
 		try {
 			storage_->registries.bind(generation);
 		} catch (...) {
-			/* Without a registry every executable store publishes, which
-			 * is the conservative contract this replaces. */
+			/* Without a registry use transient instructions and tag stores. */
 			storage_->registries.unbind();
 		}
 	}
@@ -2440,6 +2451,12 @@ void Executor::prepare(::uml::memory::GuestAddressSpace &memory,
 	storage_->programs.set_code_change_reader(
 		code_change_reader, execution_context);
 	storage_->prepared = true;
+	if (!storage_->registries.current) {
+		if (storage_->cache_ready)
+			storage_->programs.invalidate();
+		storage_->cache_ready = false;
+		return;
+	}
 	if (!cache_binding_changed && storage_->cache_ready) {
 		/* Every run prepares at its first block: this is its entry. */
 		storage_->programs.note_run(gadget_cache::epoch());
@@ -2501,16 +2518,35 @@ CodePageRegistry *Executor::code_page_registry() const noexcept
 	return storage_->registries.current.get();
 }
 
-void Executor::enter_engine() noexcept
+void Executor::enter_engine(const NativeExecutionContext *context,
+	const CpuState *cpu) noexcept
 {
 	storage_->registries.participant.engine_epoch.fetch_add(
 		1, std::memory_order_seq_cst);
+	if (storage_->sampling != nullptr) [[unlikely]] {
+		auto &storage = *storage_;
+		if (storage.sampled_depth < storage.sampled_runs.size()) {
+			auto &run = storage.sampled_runs[storage.sampled_depth];
+			run = {context, cpu, storage.generation};
+			diagnostics::guest_sampling_enter(*storage.sampling, run);
+		}
+		++storage.sampled_depth;
+	}
 }
 
 void Executor::leave_engine() noexcept
 {
 	storage_->registries.participant.engine_epoch.fetch_add(
 		1, std::memory_order_release);
+	if (storage_->sampling != nullptr) [[unlikely]] {
+		auto &storage = *storage_;
+		if (storage.sampled_depth != 0)
+			--storage.sampled_depth;
+		const auto held = std::min(
+			storage.sampled_depth, storage.sampled_runs.size());
+		diagnostics::guest_sampling_leave(*storage.sampling,
+			held != 0 ? &storage.sampled_runs[held - 1] : nullptr);
+	}
 }
 
 void Executor::check_exceptions(unsigned checked) noexcept
@@ -2652,9 +2688,19 @@ ProgramSelection Executor::select_program(
 		};
 	}
 
+	/* What the guest sampler learns of each translation: its pages' content
+	 * and the bytes the translation covers. */
+	const auto note_translation = [&](const Program &program) noexcept {
+		if (storage_->sampling != nullptr) [[unlikely]]
+			diagnostics::guest_sampling_translated(
+				{storage_->generation, program.address(),
+					program.byte_count()},
+				memory, storage_->execution_context);
+	};
 	const auto use_transient = [&]() noexcept {
 		storage_->programs.cancel_selection();
 		storage_->transient_program.emplace(std::move(built.program));
+		note_translation(*storage_->transient_program);
 		return ProgramSelection{
 			.status = BuildStatus::built,
 			.program = &*storage_->transient_program,
@@ -2710,6 +2756,7 @@ ProgramSelection Executor::select_program(
 			return use_transient();
 		if (!hold.settled())
 			++storage_->diagnostics.unheld_runnable;
+		note_translation(*stored);
 		return {
 			.status = BuildStatus::built,
 			.program = stored,

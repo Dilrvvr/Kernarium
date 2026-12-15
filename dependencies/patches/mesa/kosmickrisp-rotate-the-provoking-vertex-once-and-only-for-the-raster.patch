@@ -1,0 +1,1152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:58:35 +0900
+Subject: [PATCH] kosmickrisp: rotate the provoking vertex once, and only for
+ the rasterizer
+
+Metal's provoking vertex is the first; a draw whose provoking vertex is last
+is unrolled with each primitive rotated, which puts the last vertex first
+and keeps the winding. Upstream's output-slot permutation,
+poly_output_vertex_id_for_topology() selected by emulate_flatshade_last, is
+that rotation, and now the only one: the unroll kernel takes the flag as an
+argument instead of always applying it, and the host passes it only for a
+draw whose consumer is the rasterizer. A geometry shader's input and a
+transform feedback capture see the API order, so they are unrolled without it,
+and a draw that reaches the rasterizer through a geometry or tessellation
+stage is rotated once, when its output is unrolled for the rasterizer, with
+flatshade_first set only when the rotation was applied, so no later stage
+rotates it again. Transform feedback therefore preserves the provoking vertex,
+which the physical device now reports.
+
+The draw's emulations are computed once, as one struct that requires_unroll
+takes: tessellation, polygon-as-points, transform feedback, geometry shader
+and a last provoking vertex. A triangle-reduced draw needs the flatshade
+unroll when its provoking vertex is last, no geometry, tessellation,
+transform feedback or polygon points stage already produced the order, and a
+flat varying makes the vertex observable (kk_provoking_vertex_observable).
+Lines and points keep upstream's condition and its 1 - v rotation until the
+lines move to the generated stage with line rasterization. A draw with
+adjacency that nothing consumes is unrolled with its adjacency discarded: the
+kernel takes the odd or even vertices of each adjacency primitive, and
+reserves the reduced primitive's indices. The draw descriptor's stride is an
+argument, and a strip can be unrolled with its restart-delimited runs written
+after the indices in the same reservation; its descriptor then carries the
+pointer to them, and a refused reservation zeroes those words with the rest.
+The host does not ask for runs yet. Unrolled indices can be sequential
+positions for a consumer that addresses compact output records.
+
+KK_DEBUG=unroll reports, for every draw, whether the driver unrolled it and
+rewrote its vertex order for the provoking vertex.
+
+Tests: kosmickrisp_unroll_rotation checks, on the host, that the slot
+permutation is the identity whenever the flag is clear, and that for every
+topology a rotated draw can reach it gives the cyclic shift that a rotation of
+the source vertices would. kosmickrisp_heap_overflow_gpu runs the unroll with
+the wider descriptor, the strip with runs that fits, that does not, and whose
+indices alone would fit, a triangle adjacency list that fits only once its
+adjacency is discarded, and the indices it writes for triangles and for
+discarded adjacency, in the API's order and rotated, and for an indexed draw
+the indices it read and the positions it read them from.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/libkk/kk_draws.cl             |  15 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 314 ++++++++++++++++--
+ src/kosmickrisp/vulkan/kk_debug.c             |   1 +
+ src/kosmickrisp/vulkan/kk_debug.h             |   4 +
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   1 +
+ src/kosmickrisp/vulkan/meson.build            |  10 +
+ .../vulkan/tests/test_heap_overflow_gpu.c     | 167 +++++++++-
+ .../vulkan/tests/test_unroll_rotation.c       | 137 ++++++++
+ src/poly/cl/restart.h                         |  88 ++++-
+ src/poly/geometry.h                           |   7 +
+ 10 files changed, 678 insertions(+), 66 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_unroll_rotation.c
+
+diff --git a/src/kosmickrisp/libkk/kk_draws.cl b/src/kosmickrisp/libkk/kk_draws.cl
+index e641fa3826ec7b36cb27baa49ba3d72795f7ddec..3433ddaa91e312f1839a997af3f9015258e67504 100644
+--- a/src/kosmickrisp/libkk/kk_draws.cl
++++ b/src/kosmickrisp/libkk/kk_draws.cl
+@@ -87,16 +87,23 @@ KERNEL(1024)
+ libkk_unroll_geometry(
+    uint64_t index_buffer, global struct poly_heap *heap,
+    constant uint32_t *in_draw, global uint32_t *out_draw,
+-   uint32_t in_draw_stride_el, uint32_t restart_index,
++   uint32_t in_draw_stride_el, uint32_t out_draw_stride_el,
++   uint32_t restart_index,
+    uint32_t index_buffer_size_el, uint32_t in_el_size_B,
+-   uint32_t out_el_size_B, uint32_t flatshade_first, uint32_t mode)
++   uint32_t out_el_size_B, uint32_t flatshade_first,
++   uint32_t emulate_flatshade_last, uint32_t discard_adjacency,
++   uint32_t emit_line_runs, uint32_t output_sequential_indices,
++   uint32_t mode)
+ {
+    uint gid = cl_group_id.x;
+    in_draw += gid * in_draw_stride_el;
+-   out_draw += gid * 5;
++   out_draw += gid * out_draw_stride_el;
+ 
+    POLY_DECL_UNROLL_RESTART_SCRATCH(scratch, 1024);
+    poly_unroll_geometry(out_draw, heap, in_draw, index_buffer,
+                         index_buffer_size_el, in_el_size_B, out_el_size_B,
+-                        restart_index, flatshade_first, true, mode, scratch);
++                        restart_index, flatshade_first,
++                        emulate_flatshade_last, discard_adjacency,
++                        emit_line_runs, output_sequential_indices, mode,
++                        scratch);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 7531c6dd97396e0c0a2b1d0360299a9fc0c10c92..4e6ef6dfd04baae02875da402c77ee46158891ef 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -11,6 +11,7 @@
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
++#include "kk_debug.h"
+ #include "kk_depth_clip.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
+@@ -1930,9 +1931,13 @@ kk_predicate_draws(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+ }
+ 
+ /* Unrolling will always be done through indirect rendering, so if this is
+- * called from non-indirect calls, we will fake it. */
++ * called from non-indirect calls, we will fake it. rotate puts the draw's last
++ * vertex first in every primitive, which is the provoking vertex Vulkan asked
++ * for in the first slot Metal takes it from. discard_adjacency decomposes an
++ * adjacency topology to its reduced primitive. */
+ static bool
+-kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
++kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
++                   bool rotate, bool discard_adjacency)
+ {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
+@@ -1953,6 +1958,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+       .in_draw = data->indirect_command.addr,
+       .out_draw = out_draws.gpu,
+       .in_draw_stride_el = data->indirect_command.stride / sizeof(uint32_t),
++      .out_draw_stride_el =
++         sizeof(VkDrawIndexedIndirectCommand) / sizeof(uint32_t),
+       /* Handle primitive restart disable by forcing index to UINT32_MAX */
+       .restart_index = !data->restart ? UINT32_MAX : data->restart_index,
+       .index_buffer_size_el =
+@@ -1961,13 +1968,18 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+       .in_el_size_B = data->index_buffer_el_size_B,
+       .out_el_size_B = 4u,
+       .flatshade_first = data->flatshade_first,
++      .emulate_flatshade_last = rotate,
++      .discard_adjacency = discard_adjacency,
++      .emit_line_runs = false,
++      .output_sequential_indices = false,
+       .mode = data->prim,
+    };
+ 
+    libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024 * data->draw_count), true,
+                                 info);
+ 
+-   data->prim = u_decomposed_prim(data->prim);
++   data->prim = discard_adjacency ? u_reduced_prim(data->prim)
++                                  : u_decomposed_prim(data->prim);
+    /* TODO_KOSMICKRISP Self-contained until we have rodata at the device. */
+    data->index_buffer.addr = dev->heap->gpu + sizeof(struct poly_heap);
+    data->index_buffer.range = dev->heap->size_B - sizeof(struct poly_heap);
+@@ -1976,13 +1988,134 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    data->indirect = true;
+    data->indexed = true;
+    data->restart = false;
+-   data->flatshade_first = true;
++   /* Only a draw that was rotated now has its provoking vertex first. */
++   if (rotate)
++      data->flatshade_first = true;
+    data->indirect_command.addr = out_draws.gpu;
+    data->indirect_command.stride = sizeof(VkDrawIndexedIndirectCommand);
+ 
+    return true;
+ }
+ 
++static enum mtl_primitive_type
++mesa_prim_to_mtl_primitive_type(enum mesa_prim prim);
++
++/* The element count a draw's index buffer binding holds, or zero for a
++ * non-indexed draw. */
++static uint64_t
++kk_draw_index_range_el(const struct kk_draw_data *draw)
++{
++   return draw->index.el_size_B
++             ? draw->index.gpu.range / draw->index.el_size_B
++             : 0;
++}
++
++/* Decompose an already-generated raster draw on the GPU and rotate each
++ * primitive so Metal's first provoking vertex matches Vulkan's requested last
++ * vertex.  This runs after tessellation/geometry/XFB production, keeping
++ * shader input ordering and transform-feedback capture untouched. */
++static struct kk_draw_data
++kk_unroll_raster_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data draw,
++                      enum mesa_prim prim, bool emulate_flatshade_last)
++{
++   if (u_reduced_prim(prim) == MESA_PRIM_POINTS &&
++       !emulate_flatshade_last)
++      return draw;
++
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++   uint64_t in_draw;
++   uint32_t in_draw_stride_el;
++
++   if (kk_grid_is_indirect(draw.grid)) {
++      in_draw = draw.grid.addr;
++      in_draw_stride_el = draw.index.el_size_B
++                             ? sizeof(VkDrawIndexedIndirectCommand) /
++                                  sizeof(uint32_t)
++                             : sizeof(VkDrawIndirectCommand) /
++                                  sizeof(uint32_t);
++   } else if (draw.index.el_size_B) {
++      const VkDrawIndexedIndirectCommand indirect = {
++         .indexCount = draw.grid.size.x,
++         .instanceCount = draw.grid.size.y,
++         .firstIndex = 0,
++         .vertexOffset = draw.vertex_offset,
++         .firstInstance = draw.grid.size.z,
++      };
++      struct kk_ptr upload =
++         kk_pool_upload(cmd, &indirect, sizeof(indirect), 4);
++      if (unlikely(!upload.gpu))
++         return (struct kk_draw_data){.grid = kk_grid_1d(0)};
++      in_draw = upload.gpu;
++      in_draw_stride_el = sizeof(indirect) / sizeof(uint32_t);
++   } else {
++      const VkDrawIndirectCommand indirect = {
++         .vertexCount = draw.grid.size.x,
++         .instanceCount = draw.grid.size.y,
++         .firstVertex = draw.vertex_offset,
++         .firstInstance = draw.grid.size.z,
++      };
++      struct kk_ptr upload =
++         kk_pool_upload(cmd, &indirect, sizeof(indirect), 4);
++      if (unlikely(!upload.gpu))
++         return (struct kk_draw_data){.grid = kk_grid_1d(0)};
++      in_draw = upload.gpu;
++      in_draw_stride_el = sizeof(indirect) / sizeof(uint32_t);
++   }
++
++   const uint32_t out_draw_size = sizeof(VkDrawIndexedIndirectCommand);
++   struct kk_ptr out_draw = kk_pool_alloc(cmd, out_draw_size, 4);
++   if (unlikely(!out_draw.gpu))
++      return (struct kk_draw_data){.grid = kk_grid_1d(0)};
++
++   const uint32_t restart_index =
++      draw.index.el_size_B == 1 ? UINT8_MAX
++      : draw.index.el_size_B == 2 ? UINT16_MAX
++                                : UINT32_MAX;
++   const struct libkk_unroll_geometry_args args = {
++      .index_buffer = draw.index.gpu.addr,
++      .heap = kk_heap(cmd),
++      .in_draw = in_draw,
++      .out_draw = out_draw.gpu,
++      .in_draw_stride_el = in_draw_stride_el,
++      .out_draw_stride_el =
++         out_draw_size / sizeof(uint32_t),
++      .restart_index = restart_index,
++      .index_buffer_size_el = kk_draw_index_range_el(&draw),
++      .in_el_size_B = draw.index.el_size_B,
++      .out_el_size_B = sizeof(uint32_t),
++      .flatshade_first = false,
++      .emulate_flatshade_last = emulate_flatshade_last,
++      .discard_adjacency = false,
++      .emit_line_runs = false,
++      .output_sequential_indices = false,
++      .mode = prim,
++   };
++   libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024), true, args);
++
++   draw.grid = kk_grid_indirect(out_draw.gpu);
++   draw.index.gpu = (struct kk_addr_range){
++      .addr = dev->heap->gpu + sizeof(struct poly_heap),
++      .range = dev->heap->size_B - sizeof(struct poly_heap),
++   };
++   draw.index.el_size_B = sizeof(uint32_t);
++   draw.vertex_offset = 0;
++   /* GPU unroll emits an ordinary point, line, or triangle list even when
++    * the source topology carried adjacency vertices. */
++   draw.primitive_type =
++      mesa_prim_to_mtl_primitive_type(u_reduced_prim(prim));
++   return draw;
++}
++
++static struct kk_draw_data
++kk_rewrite_raster_provoking(struct kk_cmd_buffer *cmd,
++                            struct kk_draw_data draw, enum mesa_prim prim)
++{
++   if (u_reduced_prim(prim) == MESA_PRIM_POINTS)
++      return draw;
++
++   return kk_unroll_raster_draw(cmd, draw, prim, true);
++}
++
+ static enum mtl_primitive_type
+ mesa_prim_to_mtl_primitive_type(enum mesa_prim prim)
+ {
+@@ -2105,6 +2238,51 @@ kk_dispatch_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data data)
+    }
+ }
+ 
++/* Whether the provoking vertex of a draw that a vertex shader alone feeds to
++ * the rasterizer can show in what the draw renders.
++ *
++ * Metal takes the provoking vertex of a primitive to be its first, and Vulkan
++ * asked for its last, so the rewrite in kk_unroll_geometry() rotates every
++ * primitive to put the requested vertex first. That costs an unroll: the
++ * device heap, a compute dispatch to decompose the draw and an indirect draw
++ * in place of the direct one. It buys nothing unless a result takes a value
++ * from one vertex of a primitive where the other vertices of it would give
++ * another:
++ *
++ *  - a fragment input that is not interpolated (fs.flat_inputs: every flat
++ *    input, and every input the compiler could not classify as interpolated);
++ *  - the layer and the viewport index, which a primitive takes from its
++ *    provoking vertex.
++ *
++ * Nothing else a draw of this kind computes depends on which vertex of a
++ * primitive comes first. Coverage is a function of the primitive's vertex
++ * positions and a cyclic rotation keeps its winding; interpolated inputs are
++ * affine in the barycentric coordinates of the vertex they weigh, not of the
++ * order the vertices are listed in; derivatives, the primitive ID and the
++ * front-facing bit are properties of the primitive. A pipeline that writes
++ * transform feedback, runs a geometry or tessellation stage or draws
++ * polygons as points runs its own raster stage and never reaches this rewrite.
++ *
++ * Fragment barycentrics would make the order observable, as they number the
++ * vertices as listed, if VK_KHR_fragment_shader_barycentric is ever
++ * advertised (it is not).
++ *
++ * Without the rewrite the draw is the draw of a first-vertex pipeline, the
++ * path every Vulkan application takes by default. */
++static bool
++kk_provoking_vertex_observable(const struct kk_cmd_buffer *cmd,
++                               const struct kk_shader *vs)
++{
++   const struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
++
++   if (fs != NULL && fs->info.fs.flat_inputs != 0u)
++      return true;
++
++   const uint64_t selects = VARYING_BIT_LAYER | VARYING_BIT_VIEWPORT |
++                            VARYING_BIT_VIEWPORT_MASK;
++   return (vs->info.vs.outputs_written & selects) != 0u;
++}
++
+ static bool
+ requires_unroll_index_promotion(const struct kk_draw_command *data)
+ {
+@@ -2218,44 +2396,103 @@ requires_unroll_restart(struct kk_cmd_buffer *cmd,
+    return data->restart_index != default_idx;
+ }
+ 
++/* The emulations a draw takes, computed once per draw: every decision that
++ * follows reads the same answers. Tessellation and the generated stages are
++ * mutually exclusive consumers of the draw's vertices. */
++struct kk_draw_emulation {
++   bool tess;
++   bool polygon_as_points;
++   bool polygon_points;
++   bool transform_feedback;
++   bool geometry;
++   bool provoking_last;
++};
++
++static struct kk_draw_emulation
++kk_get_draw_emulation(const struct kk_cmd_buffer *cmd)
++{
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++   const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   const bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL] != NULL;
++   const bool polygon_as_points = dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT;
++
++   return (struct kk_draw_emulation){
++      .tess = tess,
++      .polygon_as_points = polygon_as_points,
++      .polygon_points =
++         !tess && polygon_as_points && vs->info.vs.polygon_point_emulation,
++      .transform_feedback = vs->info.vs.transform_feedback_emulation,
++      .geometry = vs->info.vs.geometry_shader_emulation,
++      .provoking_last = dyn->rs.provoking_vertex ==
++                        VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT,
++   };
++}
++
++/* Whether the draw, which a vertex shader alone feeds to the rasterizer, needs
++ * its primitives rotated to put the requested provoking vertex first. Geometry
++ * shader input and transform feedback capture keep API order, so only a draw
++ * whose consumer is the rasterizer is rotated. */
+ static bool
+ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
+-                          struct kk_draw_command *data)
++                          const struct kk_draw_command *data,
++                          const struct kk_draw_emulation *emu)
+ {
+-   struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
++   if (!emu->provoking_last || emu->tess || emu->geometry ||
++       emu->transform_feedback || emu->polygon_points)
++      return false;
++
++   switch (u_reduced_prim(data->prim)) {
++   case MESA_PRIM_POINTS:
++      /* A point is its own provoking vertex. */
++      return false;
++   case MESA_PRIM_TRIANGLES:
++      return kk_provoking_vertex_observable(
++         cmd, cmd->state.shaders[MESA_SHADER_VERTEX]);
++   default: {
++      /* If the last vertex is provoking and the fragment shader uses flat
++       * inputs, we need to unroll to correct the vertex order. */
++      const struct kk_shader *fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
++      return fs && fs->info.fs.uses_flat_varyings;
++   }
++   }
++}
+ 
+-   /* If the last vertex is provoking and the fragment shader uses flat inputs,
+-    * we need to unroll to correct the vertex order */
+-   return !data->flatshade_first && fs && fs->info.fs.uses_flat_varyings;
++/* Metal has no adjacency primitives. Where no later stage consumes the
++ * adjacency vertices, the unroll discards them. */
++static bool
++requires_unroll_adjacency(const struct kk_draw_command *data,
++                          const struct kk_draw_emulation *emu)
++{
++   return !emu->geometry && !emu->transform_feedback &&
++          !emu->polygon_points && mesa_prim_has_adjacency(data->prim);
+ }
+ 
+ static bool
+ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+-                bool polygon_as_points, bool emulate_polygon_points,
+-                bool emulate_transform_feedback, bool emulate_geometry)
++                const struct kk_draw_emulation *emu)
+ {
+    /* No need to unroll for tessellation. Robustness is handled by tessellator,
+     * restart is not supported for patch lists, and flat-shading does not have a
+     * well-defined vertex used when tessellating. */
+-   bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+-   if (tess)
++   if (emu->tess)
+       return false;
+ 
+    /* Metal does not support triangle fans */
+-   if (!emulate_geometry && !emulate_polygon_points &&
+-       (data->prim == MESA_PRIM_TRIANGLE_FAN ||
+-        (polygon_as_points && is_polygon_primitive(data->prim) &&
+-         data->prim != MESA_PRIM_TRIANGLES)))
++   if ((!emu->geometry && !emu->transform_feedback && !emu->polygon_points &&
++        data->prim == MESA_PRIM_TRIANGLE_FAN) ||
++       (!emu->geometry && !emu->polygon_points && emu->polygon_as_points &&
++        is_polygon_primitive(data->prim) && data->prim != MESA_PRIM_TRIANGLES))
+       return true;
+ 
+    /* Check for remaining unroll conditions */
+-   return ((emulate_transform_feedback || emulate_geometry) && data->indexed &&
++   return ((emu->transform_feedback || emu->geometry) && data->indexed &&
+            data->restart) ||
+           requires_unroll_index_promotion(data) ||
+           requires_unroll_robustness(cmd, data) ||
+           requires_unroll_restart(cmd, data) ||
+-          (!emulate_polygon_points && !emulate_geometry &&
+-           requires_unroll_flatshade(cmd, data));
++          requires_unroll_flatshade(cmd, data, emu) ||
++          requires_unroll_adjacency(data, emu);
+ }
+ 
+ static uint64_t
+@@ -2911,22 +3148,30 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+    if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
+       return;
+ 
+-   bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+-   const bool polygon_as_points =
+-      cmd->vk.dynamic_graphics_state.rs.polygon_mode == VK_POLYGON_MODE_POINT;
++   const struct kk_draw_emulation emulation = kk_get_draw_emulation(cmd);
++   const bool tess = emulation.tess;
++   const bool polygon_as_points = emulation.polygon_as_points;
++   const bool emulate_polygon_points = emulation.polygon_points;
++   const bool emulate_transform_feedback = emulation.transform_feedback;
++   const bool emulate_geometry = emulation.geometry;
++   const bool provoking_last = emulation.provoking_last;
+    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+-   const bool emulate_polygon_points =
+-      !tess && polygon_as_points && vs->info.vs.polygon_point_emulation;
+    const bool emulate_rectangular_lines =
+       !tess && vs->info.vs.rectangular_line_emulation;
+-   const bool emulate_transform_feedback =
+-      !tess && vs->info.vs.transform_feedback_emulation;
+-   const bool emulate_geometry = vs->info.vs.geometry_shader_emulation;
+ 
+    /* Unroll geometry. Skip draw if we fail. */
+-   if (requires_unroll(cmd, data, polygon_as_points, emulate_polygon_points,
+-                       emulate_transform_feedback, emulate_geometry) &&
+-       !kk_unroll_geometry(cmd, data))
++   const bool rewrite_direct_provoking =
++      requires_unroll_flatshade(cmd, data, &emulation);
++   const bool discard_adjacency =
++      requires_unroll_adjacency(data, &emulation);
++   const bool unroll = requires_unroll(cmd, data, &emulation);
++   if (KK_DEBUG(UNROLL))
++      fprintf(stderr,
++              "KK_UNROLL unrolled=%u provoking_rewrite=%u provoking_last=%u\n",
++              unroll, unroll && rewrite_direct_provoking,
++              emulation.provoking_last);
++   if (unroll && !kk_unroll_geometry(cmd, data, rewrite_direct_provoking,
++                                     discard_adjacency))
+       return;
+ 
+    for (uint32_t i = 0; i < data->draw_count; i++) {
+@@ -2957,6 +3202,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+          : tess ? cmd->state.gfx.tess.prim
+          : emulate_transform_feedback ? vs->info.vs.transform_feedback.mode
+                                       : data->prim;
++      /* The geometry and tessellation outputs are generated in API order, and
++       * a last provoking vertex is rotated to the front only now, on the
++       * draw the rasterizer reads. */
++      if (provoking_last && (emulate_geometry || tess))
++         draw_data =
++            kk_rewrite_raster_provoking(cmd, draw_data, raster_prim);
++
+       if (!emulate_transform_feedback && polygon_as_points &&
+           is_polygon_primitive(raster_prim))
+          draw_data.primitive_type = MTL_PRIMITIVE_TYPE_POINT;
+diff --git a/src/kosmickrisp/vulkan/kk_debug.c b/src/kosmickrisp/vulkan/kk_debug.c
+index 4058ec4c43fd850afdbeb7fc2dda896278a7116b..9b42608f73c87d752dfb4762a4a618f6fbb56691 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.c
++++ b/src/kosmickrisp/vulkan/kk_debug.c
+@@ -13,6 +13,7 @@ const struct debug_named_value debug_flags[] = {
+    {"force_robustness", KK_DEBUG_FORCE_ROBUSTNESS},
+    {"submit_timing", KK_DEBUG_SUBMIT_TIMING},
+    {"no_metal_blend", KK_DEBUG_NO_METAL_BLEND},
++   {"unroll", KK_DEBUG_UNROLL},
+    {NULL, 0},
+ };
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_debug.h b/src/kosmickrisp/vulkan/kk_debug.h
+index 5cf989da07f9376277eeda4362c44ffd512bb31b..62d17d98bd6d02ed8a340b319c28ce080f4bfff9 100644
+--- a/src/kosmickrisp/vulkan/kk_debug.h
++++ b/src/kosmickrisp/vulkan/kk_debug.h
+@@ -19,6 +19,10 @@ enum kk_debug {
+     * suspected fixed-function blend defect can be bisected without a
+     * rebuild. */
+    KK_DEBUG_NO_METAL_BLEND = 1ull << 4,
++   /* Report, for every draw, whether the driver unrolled it and whether it
++    * rewrote the draw's vertex order for the provoking vertex, so a workload's
++    * unrolls can be counted. */
++   KK_DEBUG_UNROLL = 1ull << 5,
+ };
+ 
+ extern enum kk_debug kk_mesa_debug_flags;
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index 84cc71accb4c5c78cf25b2408149c1222b362382..20c84c0767373dbf6810339c40007efea46d99af 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -570,6 +570,7 @@ kk_get_device_features(
+ 
+       /* VK_EXT_provoking_vertex */
+       .provokingVertexLast = true,
++      .transformFeedbackPreservesProvokingVertex = true,
+ 
+       /* VK_EXT_shader_replicated_composites */
+       .shaderReplicatedComposites = true,
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index bb0d3d810e4cfe096e55f21d9de198d605e9ecde..89a09fa9485fd883eddb6aab5d41b12910f1c055 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -1303,6 +1303,16 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_unroll_rotation',
++    executable(
++      'test_kosmickrisp_unroll_rotation',
++      files('tests/test_unroll_rotation.c'),
++      include_directories : [inc_include, inc_src],
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_gpl_state',
+     executable(
+diff --git a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
+index 2e2b74cc46f638b4f273450996c562f82b9f5689..a978cabaa64054885a31b2b6d0a82d0cb9e15a76 100644
+--- a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
++++ b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
+@@ -68,6 +68,9 @@ submit(struct context *ctx)
+    VK_CHECK(ctx->api->QueueWaitIdle(ctx->queue));
+ }
+ 
++/* The CPU side of the storage the last heap header was made over. */
++static void *heap_storage;
++
+ /* A heap header over HEAP_SIZE bytes of pool memory that claims `size` bytes,
+  * the first `bottom` of them in use. */
+ static struct kk_ptr
+@@ -75,6 +78,9 @@ heap_claiming(struct kk_cmd_buffer *cmd, uint32_t bottom, uint32_t size)
+ {
+    struct kk_ptr storage = kk_pool_alloc(cmd, HEAP_SIZE, 16);
+    CHECK(storage.gpu);
++   /* Words the kernels never write stay recognizable. */
++   memset(storage.cpu, 0xa5, HEAP_SIZE);
++   heap_storage = storage.cpu;
+    const struct poly_heap data = {
+       .base = storage.gpu,
+       .bottom = bottom,
+@@ -114,25 +120,48 @@ all_zero(const uint32_t *words, uint32_t count)
+ struct unroll_case {
+    const char *name;
+    enum mesa_prim mode;
++   bool line_runs, discard_adjacency, emulate_last;
++   /* An indexed draw over the indices below, whose output holds either the
++    * indices it read or the positions they were read from. */
++   bool indexed, sequential;
++   /* A restart index in the indices, which splits the strips into runs. */
++   uint32_t restart;
+    uint32_t vertices[2];
+    uint32_t draws, unrolled;
++   /* The indices of the first draw, when the case says them: for the draw
++    * unrolled in API order, or rotated to move the last vertex first. */
++   uint32_t indices;
++   uint32_t expect[12];
++   /* The run start of each line of the first draw, for a draw with runs: the
++    * first line of the restart-delimited strip the line belongs to. */
++   uint32_t run_count;
++   uint32_t runs[6];
+ };
+ 
+-/* Unroll non-indexed fans. Each draw's words and a guard after the last must
++/* Unroll non-indexed fans, strips with line runs, or adjacency primitives with
++ * their adjacency discarded. Each draw's words and a guard after the last must
+  * show whether it was unrolled whole or emptied. */
+ static void
+ check_unroll(struct context *ctx, const struct unroll_case *test)
+ {
+    struct kk_cmd_buffer *cmd = begin(ctx);
+    struct kk_ptr heap_ptr = heap(cmd);
+-   const uint32_t out_stride = 5;
+-   uint32_t in_words[2][4];
++   const uint32_t out_stride = test->line_runs ? 8 : 5;
++   /* An indexed draw's fields are the count, the instances, the first index,
++    * the index bias and the base instance; a draw without indices has no
++    * first index or bias, only a first vertex in the third. */
++   const uint32_t in_stride = 5;
++   uint32_t in_words[2][5] = {{0}};
+    for (uint32_t i = 0; i < test->draws; i++) {
+       in_words[i][0] = test->vertices[i];
+       in_words[i][1] = 2 + i;
+-      in_words[i][2] = 7 + i;
+-      in_words[i][3] = 3 + i;
++      in_words[i][test->indexed ? 3 : 2] = 7 + i;
++      in_words[i][test->indexed ? 4 : 3] = 3 + i;
+    }
++   static const uint32_t index_values[6] = {7, 5, 9, 1, 3, 8};
++   struct kk_ptr indices_ptr =
++      kk_pool_upload(cmd, index_values, sizeof(index_values), 4);
++   CHECK(indices_ptr.cpu);
+    struct kk_ptr in_draw = kk_pool_upload(cmd, in_words, sizeof(in_words), 4);
+    struct kk_ptr out_draw = canaries(cmd, test->draws * out_stride + 1);
+    CHECK(in_draw.cpu);
+@@ -140,35 +169,79 @@ check_unroll(struct context *ctx, const struct unroll_case *test)
+       .heap = heap_ptr.gpu,
+       .in_draw = in_draw.gpu,
+       .out_draw = out_draw.gpu,
+-      .in_draw_stride_el = 4,
+-      .restart_index = UINT32_MAX,
++      .in_draw_stride_el = in_stride,
++      .out_draw_stride_el = out_stride,
++      .restart_index = test->restart ? test->restart : UINT32_MAX,
+       .out_el_size_B = 4,
++      .index_buffer = test->indexed ? indices_ptr.gpu : 0,
++      .index_buffer_size_el = test->indexed ? ARRAY_SIZE(index_values) : 0,
++      .in_el_size_B = test->indexed ? 4 : 0,
++      .emulate_flatshade_last = test->emulate_last,
++      .output_sequential_indices = test->sequential,
++      .discard_adjacency = test->discard_adjacency,
++      .emit_line_runs = test->line_runs,
+       .mode = test->mode,
+    };
+    libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024 * test->draws), true,
+                                 args);
+    submit(ctx);
+ 
+-   const uint32_t per_prim = mesa_vertices_per_prim(u_decomposed_prim(test->mode));
++   const enum mesa_prim out_mode = test->discard_adjacency
++      ? u_reduced_prim(test->mode) : u_decomposed_prim(test->mode);
++   const uint32_t per_prim = mesa_vertices_per_prim(out_mode);
+    const uint32_t *out = out_draw.cpu;
+    const struct poly_heap *actual_heap = heap_ptr.cpu;
+    uint32_t unrolled = 0;
+    for (uint32_t i = 0; i < test->draws; i++) {
+       const uint32_t *words = out + i * out_stride;
++      /* The reservation is sized for a draw without restarts. */
+       const uint32_t indices =
+          u_decomposed_prims_for_vertices(test->mode, test->vertices[i]) *
+          per_prim;
+-      const uint32_t size_B = indices * 4;
++      const uint32_t size_B = indices * 4 + (test->line_runs
++         ? u_decomposed_prims_for_vertices(test->mode, test->vertices[i]) * 4
++         : 0);
+       /* Reservations may land in either order, so a draw that fits on its
+        * own is either whole or emptied; the count below says which. */
+       if (!all_zero(words, out_stride)) {
+          CHECK(size_B < HEAP_SIZE - HEAP_BOTTOM);
+-         CHECK(words[0] == indices && words[1] == 2 + i &&
++         const uint32_t emitted =
++            i == 0 && test->indices ? test->indices : indices;
++         CHECK(words[0] == emitted && words[1] == 2 + i &&
+                words[3] == 7 + i && words[4] == 3 + i);
+          const uint32_t offset_B = words[2] * 4;
+          CHECK(offset_B >= HEAP_BOTTOM &&
+                offset_B + size_B <= actual_heap->bottom &&
+                offset_B + size_B <= HEAP_SIZE);
++         if (i == 0 && test->indices) {
++            const uint32_t *got = (const uint32_t *)
++               ((const char *)heap_storage + offset_B);
++            for (uint32_t k = 0; k < test->indices; k++) {
++               if (got[k] != test->expect[k]) {
++                  fprintf(stderr, "%s: index %u is %u, expected %u\n",
++                          test->name, k, got[k], test->expect[k]);
++                  CHECK(got[k] == test->expect[k]);
++               }
++            }
++         }
++         if (test->line_runs) {
++            /* The run starts follow the indices; word 5 is the stride-8
++             * descriptor's first extra word, which the unroll leaves zero. */
++            const uint64_t runs = *(const uint64_t *)&words[6];
++            CHECK(words[5] == 0 &&
++                  runs == actual_heap->base + offset_B + indices * 4);
++            if (i == 0) {
++               const uint32_t *starts = (const uint32_t *)
++                  ((const char *)heap_storage + offset_B + indices * 4);
++               for (uint32_t k = 0; k < test->run_count; k++) {
++                  if (starts[k] != test->runs[k]) {
++                     fprintf(stderr, "%s: run start %u is %u, expected %u\n",
++                             test->name, k, starts[k], test->runs[k]);
++                     CHECK(starts[k] == test->runs[k]);
++                  }
++               }
++            }
++         }
+          unrolled++;
+       }
+    }
+@@ -344,14 +417,76 @@ main(void)
+    VK_CHECK(ctx.api->AllocateCommandBuffers(ctx.device, &allocation,
+                                             &ctx.command));
+ 
+-   /* A fan of n vertices unrolls to 3(n - 2) indices. The heap holds 4080
+-    * bytes. */
++   /* A fan of n vertices unrolls to 3(n - 2) indices; a strip with runs to
++    * 2(n - 1) indices and n - 1 run starts; a list of triangle adjacency
++    * primitives to 3 indices per 6 vertices once its adjacency is discarded,
++    * and to 6 otherwise. The heap holds 4080 bytes. */
+    const struct unroll_case unrolls[] = {
+-      {"fan-fits", MESA_PRIM_TRIANGLE_FAN, {5}, 1, 1},
+-      {"fan-overflows", MESA_PRIM_TRIANGLE_FAN, {3000}, 1, 0},
+-      {"second-fan-overflows", MESA_PRIM_TRIANGLE_FAN, {5, 3000}, 2, 1},
++      {.name = "fan-fits", .mode = MESA_PRIM_TRIANGLE_FAN, .vertices = {5},
++       .draws = 1, .unrolled = 1},
++      {.name = "strip-runs-fit", .mode = MESA_PRIM_LINE_STRIP,
++       .line_runs = true, .vertices = {5}, .draws = 1, .unrolled = 1,
++       .run_count = 4, .runs = {0, 0, 0, 0}},
++      /* A restart splits six indices into a strip of one line and a strip of
++       * two, so the second strip's lines start at the second line. The run
++       * starts still sit after the ten indices five lines could have taken. */
++      {.name = "strip-runs-restart", .mode = MESA_PRIM_LINE_STRIP,
++       .line_runs = true, .indexed = true, .restart = 9, .vertices = {6},
++       .draws = 1, .unrolled = 1, .indices = 6, .expect = {7, 5, 1, 3, 3, 8},
++       .run_count = 3, .runs = {0, 1, 1}},
++      {.name = "fan-overflows", .mode = MESA_PRIM_TRIANGLE_FAN,
++       .vertices = {3000}, .draws = 1},
++      {.name = "strip-runs-overflow", .mode = MESA_PRIM_LINE_STRIP,
++       .line_runs = true, .vertices = {1000}, .draws = 1},
++      /* The indices alone fit, 3592 bytes of the 4080, but not with the run
++       * starts that follow them. */
++      {.name = "strip-runs-need-their-bytes", .mode = MESA_PRIM_LINE_STRIP,
++       .line_runs = true, .vertices = {450}, .draws = 1},
++      {.name = "second-fan-overflows", .mode = MESA_PRIM_TRIANGLE_FAN,
++       .vertices = {5, 3000}, .draws = 2, .unrolled = 1},
+       /* Each fits alone; whichever reserves second is refused. */
+-      {"fans-overflow-together", MESA_PRIM_TRIANGLE_FAN, {200, 250}, 2, 1},
++      {.name = "fans-overflow-together", .mode = MESA_PRIM_TRIANGLE_FAN,
++       .vertices = {200, 250}, .draws = 2, .unrolled = 1},
++      /* 250 primitives: 3000 bytes reduced, 6000 with the adjacency. */
++      {.name = "adjacency-discarded-fits", .mode = MESA_PRIM_TRIANGLES_ADJACENCY,
++       .discard_adjacency = true, .vertices = {1500}, .draws = 1,
++       .unrolled = 1},
++      {.name = "adjacency-kept-overflows", .mode = MESA_PRIM_TRIANGLES_ADJACENCY,
++       .vertices = {1500}, .draws = 1},
++      /* Two triangles, in the API's order and rotated to put the last vertex
++       * first. With the adjacency discarded the vertices are the even ones. */
++      {.name = "triangles-api-order", .mode = MESA_PRIM_TRIANGLES,
++       .vertices = {6}, .draws = 1, .unrolled = 1, .indices = 6,
++       .expect = {0, 1, 2, 3, 4, 5}},
++      {.name = "triangles-rotated", .mode = MESA_PRIM_TRIANGLES,
++       .emulate_last = true, .vertices = {6}, .draws = 1, .unrolled = 1,
++       .indices = 6, .expect = {2, 0, 1, 5, 3, 4}},
++      {.name = "adjacency-discarded-api-order",
++       .mode = MESA_PRIM_TRIANGLES_ADJACENCY, .discard_adjacency = true,
++       .vertices = {12}, .draws = 1, .unrolled = 1, .indices = 6,
++       .expect = {0, 2, 4, 6, 8, 10}},
++      /* The same two triangles read from an index buffer, rotated: the
++       * output names the indices read, or the positions they were read from. */
++      {.name = "indexed-semantic-indices", .mode = MESA_PRIM_TRIANGLES,
++       .indexed = true, .emulate_last = true, .vertices = {6}, .draws = 1,
++       .unrolled = 1, .indices = 6, .expect = {9, 7, 5, 8, 1, 3}},
++      {.name = "indexed-sequential-indices", .mode = MESA_PRIM_TRIANGLES,
++       .indexed = true, .sequential = true, .emulate_last = true,
++       .vertices = {6}, .draws = 1, .unrolled = 1, .indices = 6,
++       .expect = {2, 0, 1, 5, 3, 4}},
++      {.name = "adjacency-discarded-rotated",
++       .mode = MESA_PRIM_TRIANGLES_ADJACENCY, .discard_adjacency = true,
++       .emulate_last = true, .vertices = {12}, .draws = 1, .unrolled = 1,
++       .indices = 6, .expect = {4, 0, 2, 10, 6, 8}},
++      /* Line adjacency discarded keeps the two middle vertices of each four. */
++      {.name = "line-adjacency-discarded-api-order",
++       .mode = MESA_PRIM_LINES_ADJACENCY, .discard_adjacency = true,
++       .vertices = {8}, .draws = 1, .unrolled = 1, .indices = 4,
++       .expect = {1, 2, 5, 6}},
++      {.name = "line-adjacency-discarded-rotated",
++       .mode = MESA_PRIM_LINES_ADJACENCY, .discard_adjacency = true,
++       .emulate_last = true, .vertices = {8}, .draws = 1, .unrolled = 1,
++       .indices = 4, .expect = {2, 1, 6, 5}},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(unrolls); i++)
+       check_unroll(&ctx, &unrolls[i]);
+diff --git a/src/kosmickrisp/vulkan/tests/test_unroll_rotation.c b/src/kosmickrisp/vulkan/tests/test_unroll_rotation.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c2424ab5b8c69e349fb3735053bd7485e71d3cb
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_unroll_rotation.c
+@@ -0,0 +1,137 @@
++/* SPDX-License-Identifier: MIT */
++/* The unroll rotates a primitive's vertices only through upstream's output
++ * slot permutation, poly_output_vertex_id_for_topology(), and only when the
++ * kernel is told to emulate a last provoking vertex. The host passes the
++ * kernel that flag for a draw whose consumer is the rasterizer, and clears it
++ * for geometry shader input and transform feedback capture, so those see the
++ * API order: with the flag clear the permutation is the identity, whatever the
++ * topology and the provoking vertex.
++ *
++ * For the topologies a rotated draw can reach, lines and triangles in lists,
++ * strips and fans, and the adjacency topologies with their adjacency
++ * discarded, the primitives it writes must be the ones a rotation of the
++ * source vertices would give: a cyclic shift that puts the last vertex first
++ * and keeps the winding. A rotation of the source and a permutation of the
++ * output slots would be applied twice if both were on, so this checks that the
++ * slot permutation alone is that shift. An adjacency primitive whose adjacency
++ * is kept is never rotated, and its permutation is not checked.
++ */
++
++#include "poly/geometry.h"
++#include "poly/prim.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++
++static unsigned checked;
++
++static void
++fail(const char *what, enum mesa_prim mode, unsigned prim, unsigned slot)
++{
++   fprintf(stderr, "%s: mode %d, primitive %u, slot %u\n", what, (int)mode,
++           prim, slot);
++   exit(1);
++}
++
++/* The identity for every topology when the kernel does not emulate. */
++static void
++check_identity(void)
++{
++   for (int mode = MESA_PRIM_POINTS; mode <= MESA_PRIM_POLYGON; mode++) {
++      for (unsigned vtx = 0; vtx < 6; vtx++) {
++         for (unsigned first = 0; first < 2; first++) {
++            for (unsigned emulate = 0; emulate < 2; emulate++) {
++               if (!first && emulate)
++                  continue;
++               checked++;
++               if (poly_output_vertex_id_for_topology(
++                      (enum mesa_prim)mode, first, emulate, vtx) != vtx)
++                  fail("slot permutation is not the identity",
++                       (enum mesa_prim)mode, 0, vtx);
++            }
++         }
++      }
++   }
++}
++
++/* The vertex of the primitive that slot vtx of the unrolled primitive names,
++ * with the adjacency vertices skipped as the kernel skips them: the odd
++ * vertices of a line's adjacency primitive, the even ones of a triangle's. */
++static unsigned
++semantic_vertex(enum mesa_prim out_mode, bool discard_adjacency, unsigned vtx)
++{
++   if (!discard_adjacency)
++      return vtx;
++   return out_mode == MESA_PRIM_LINES ? vtx + 1 : vtx * 2;
++}
++
++/* The unroll of one decomposed primitive in the kernel, source vertices as
++ * positions in the draw, written to the output slots. A rotation of the
++ * source vertices, which a source-side rotation would apply, and upstream's
++ * output slot permutation, which the kernel applies, must give the same
++ * primitive. */
++static void
++check_topology(enum mesa_prim mode, uint32_t vertices, bool discard_adjacency)
++{
++   const enum mesa_prim out_mode =
++      discard_adjacency ? u_reduced_prim(mode) : mode;
++   const unsigned per_prim = mesa_vertices_per_prim(out_mode);
++   const unsigned prims = poly_decomposed_prims_for_vertices_u32(mode, vertices);
++
++   for (unsigned prim = 0; prim < prims; prim++) {
++      unsigned by_slot[3] = {0}, by_source[3] = {0};
++
++      for (unsigned vtx = 0; vtx < per_prim; vtx++) {
++         const unsigned semantic =
++            semantic_vertex(out_mode, discard_adjacency, vtx);
++         const unsigned id =
++            poly_vertex_id_for_topology(mode, false, prim, semantic, prims);
++         const unsigned slot =
++            poly_output_vertex_id_for_topology(out_mode, false, true, vtx);
++         by_slot[slot] = id;
++
++         /* A source-side rotation: slot vtx takes the vertex before it. */
++         const unsigned rotated = (vtx + per_prim - 1) % per_prim;
++         const unsigned rotated_semantic =
++            semantic_vertex(out_mode, discard_adjacency, rotated);
++         by_source[vtx] =
++            poly_vertex_id_for_topology(mode, false, prim, rotated_semantic,
++                                        prims);
++      }
++
++      for (unsigned slot = 0; slot < per_prim; slot++) {
++         checked++;
++         if (by_slot[slot] != by_source[slot])
++            fail("slot permutation differs from the source rotation", mode,
++                 prim, slot);
++      }
++
++      /* The last vertex of the unrotated primitive is now first. */
++      const unsigned last_semantic =
++         semantic_vertex(out_mode, discard_adjacency, per_prim - 1);
++      checked++;
++      if (by_slot[0] !=
++          poly_vertex_id_for_topology(mode, false, prim, last_semantic, prims))
++         fail("the last vertex is not first", mode, prim, 0);
++   }
++}
++
++int
++main(void)
++{
++   check_identity();
++
++   check_topology(MESA_PRIM_TRIANGLES, 12, false);
++   check_topology(MESA_PRIM_TRIANGLE_STRIP, 9, false);
++   check_topology(MESA_PRIM_TRIANGLE_FAN, 9, false);
++   check_topology(MESA_PRIM_TRIANGLES_ADJACENCY, 18, true);
++   check_topology(MESA_PRIM_TRIANGLE_STRIP_ADJACENCY, 14, true);
++   check_topology(MESA_PRIM_LINES, 8, false);
++   check_topology(MESA_PRIM_LINE_STRIP, 6, false);
++   check_topology(MESA_PRIM_LINE_LOOP, 5, false);
++   check_topology(MESA_PRIM_LINES_ADJACENCY, 12, true);
++   check_topology(MESA_PRIM_LINE_STRIP_ADJACENCY, 8, true);
++
++   printf("unroll rotation: %u slot checks agree\n", checked);
++   return 0;
++}
+diff --git a/src/poly/cl/restart.h b/src/poly/cl/restart.h
+index 2afc68a84f79e2613d04df5676071d9dbf2de10e..35b6981f5772a848bbc0a9da289b02006fb5baf3 100644
+--- a/src/poly/cl/restart.h
++++ b/src/poly/cl/restart.h
+@@ -135,7 +135,8 @@ static inline global void *
+ poly_setup_unroll_for_draw(global struct poly_heap *heap,
+                            constant uint *in_draw, global uint *out_draw,
+                            enum mesa_prim mode, uint in_index_size_B,
+-                           uint out_index_size_B)
++                           uint out_index_size_B, bool discard_adjacency,
++                           bool emit_line_runs)
+ {
+    /* Determine an upper bound on the memory required for the index buffer.
+     * Restarts only decrease the unrolled index buffer size, so the maximum size
+@@ -143,7 +144,10 @@ poly_setup_unroll_for_draw(global struct poly_heap *heap,
+     */
+    uint max_prims =
+       poly_decomposed_prims_for_vertices_u32(mode, in_draw[0]);
+-   uint max_verts, alloc_size;
++   uint per_prim = discard_adjacency
++                      ? mesa_vertices_per_prim(u_reduced_prim(mode))
++                      : mesa_vertices_per_prim(mode);
++   uint max_verts, index_size, run_size, alloc_size;
+ 
+    /* The heap ABI and indirect count are 32-bit.  Reject an indirect draw
+     * whose conservative unroll bound cannot be represented instead of
+@@ -152,15 +156,22 @@ poly_setup_unroll_for_draw(global struct poly_heap *heap,
+     * emptied and the caller publishes the null buffer to every thread, which
+     * would otherwise go on with a pointer this thread never wrote. */
+    uint old_heap_bottom_B;
+-   if (!poly_u32_checked_mul(max_prims, mesa_vertices_per_prim(mode),
+-                             &max_verts) ||
+-       !poly_u32_checked_mul(max_verts, out_index_size_B, &alloc_size) ||
++   if (!poly_u32_checked_mul(max_prims, per_prim, &max_verts) ||
++       !poly_u32_checked_mul(max_verts, out_index_size_B, &index_size) ||
++       (emit_line_runs &&
++        !poly_u32_checked_mul(max_prims, sizeof(uint32_t), &run_size)) ||
++       !poly_u32_checked_add(index_size, emit_line_runs ? run_size : 0,
++                             &alloc_size) ||
+        !poly_heap_try_alloc_offs(heap, alloc_size, &old_heap_bottom_B)) {
+       out_draw[0] = 0;
+       out_draw[1] = 0;
+       out_draw[2] = 0;
+       out_draw[3] = 0;
+       out_draw[4] = 0;
++      if (emit_line_runs) {
++         out_draw[5] = 0;
++         *(global uint64_t *)&out_draw[6] = 0;
++      }
+       return NULL;
+    }
+ 
+@@ -171,6 +182,16 @@ poly_setup_unroll_for_draw(global struct poly_heap *heap,
+    out_draw[3] = in_draw[vertex_offset_idx];           /* index bias */
+    out_draw[4] = in_draw[vertex_offset_idx + 1];       /* base instance */
+ 
++   /* The extended KosmicKrisp descriptor is 8-byte aligned and reserves
++    * words 6-7 for this GPU-written pointer.  Each entry names the first
++    * primitive in the current restart-delimited strip run. */
++   if (emit_line_runs) {
++      out_draw[5] = 0;
++      *(global uint64_t *)&out_draw[6] =
++         (uintptr_t)((global uchar *)heap->base + old_heap_bottom_B +
++                     index_size);
++   }
++
+    /* Return the index buffer we allocated */
+    return (global uchar *)heap->base + old_heap_bottom_B;
+ }
+@@ -186,6 +207,9 @@ poly_unroll_geometry(global uint32_t *out_draw,
+                      uint32_t restart_index,
+                      uint32_t flatshade_first,
+                      uint32_t emulate_flatshade_last,
++                     uint32_t discard_adjacency,
++                     uint32_t emit_line_runs,
++                     uint32_t output_sequential_indices,
+                      enum mesa_prim mode,
+                      local void *scratch)
+ {
+@@ -196,7 +220,9 @@ poly_unroll_geometry(global uint32_t *out_draw,
+    if (tid == 0) {
+       out_ptr = (uintptr_t)poly_setup_unroll_for_draw(heap, in_draw, out_draw,
+                                                       mode, in_index_size_B,
+-                                                      out_index_size_B);
++                                                      out_index_size_B,
++                                                      discard_adjacency,
++                                                      emit_line_runs);
+       if (get_num_sub_groups() > 1)
+          *(uintptr_t *)scratch = out_ptr;
+    }
+@@ -215,10 +241,19 @@ poly_unroll_geometry(global uint32_t *out_draw,
+       index_buffer, index_buffer_range_el, in_draw[2], in_index_size_B));
+    uint in_range_el = poly_index_buffer_range_el(
+       index_buffer_range_el, in_draw[2]);
++   uint max_prims =
++      poly_decomposed_prims_for_vertices_u32(mode, count);
++   uint max_verts =
++      max_prims * (discard_adjacency ? mesa_vertices_per_prim(u_reduced_prim(mode))
++                                     : mesa_vertices_per_prim(mode));
++   global uint32_t *line_run_starts =
++      (global uint32_t *)(out_ptr + max_verts * out_index_size_B);
+ 
+    uint out_prims = 0;
+    uint needle = 0;
+-   uint per_prim = mesa_vertices_per_prim(mode);
++   uint per_prim = discard_adjacency
++                      ? mesa_vertices_per_prim(u_reduced_prim(mode))
++                      : mesa_vertices_per_prim(mode);
+    while (needle < count) {
+       /* Search for next restart or the end. Lanes load in parallel. */
+       uint next_restart = needle;
+@@ -241,16 +276,35 @@ poly_unroll_geometry(global uint32_t *out_draw,
+          poly_decomposed_prims_for_vertices_u32(mode, subcount);
+       uint out_prims_base = out_prims;
+       for (uint i = tid; i < subprims; i += cl_local_size.x) {
++         if (emit_line_runs)
++            line_run_starts[out_prims_base + i] = out_prims_base;
++
+          for (uint vtx = 0; vtx < per_prim; ++vtx) {
+-            uint id = poly_vertex_id_for_topology(mode, flatshade_first, i,
+-                                                  vtx, subprims);
++            /* Source vertex of the primitive whose slot is vtx before the
++             * output rotation below. With adjacency discarded the draw is
++             * the reduced primitive, so its vertices are the odd (lines) or
++             * even (triangles) vertices of the adjacency primitive. */
++            uint semantic_vtx =
++               discard_adjacency
++                  ? (u_reduced_prim(mode) == MESA_PRIM_LINES ? vtx + 1
++                                                             : vtx * 2)
++                  : vtx;
++            uint id = poly_vertex_id_for_topology(
++               mode, flatshade_first, i, semantic_vtx, subprims);
+             uint offset = needle + id;
+ 
+-            uint vtx_out = poly_output_vertex_id_for_topology(
+-               mode, flatshade_first, emulate_flatshade_last, vtx);
+-            uint x = ((out_prims_base + i) * per_prim) + vtx_out;
+-            uint y = poly_load_index(in_ptr, in_range_el, offset,
+-                                     in_index_size_B);
++            uint x_vtx = poly_output_vertex_id_for_topology(
++               discard_adjacency ? u_reduced_prim(mode) : mode, flatshade_first,
++               emulate_flatshade_last, vtx);
++            uint x = ((out_prims_base + i) * per_prim) + x_vtx;
++            /* A compute materializer stores one compact output record per
++             * source draw invocation.  Its consumer therefore addresses the
++             * unrolled draw-element position, not the potentially sparse or
++             * repeated semantic index loaded by that invocation. */
++            uint semantic_index = poly_load_index(
++               in_ptr, in_range_el, offset, in_index_size_B);
++            uint y = poly_unroll_output_index(
++               offset, semantic_index, output_sequential_indices);
+ 
+             poly_store_index(out_ptr, out_index_size_B, x, y);
+          }
+@@ -278,7 +332,11 @@ poly_unroll_restart(global uint32_t *out_draw,
+ {
+    poly_unroll_geometry(out_draw, heap, in_draw, index_buffer,
+                         index_buffer_range_el, index_size_B, index_size_B,
+-                        restart_index, flatshade_first, false, mode, scratch);
++                        restart_index, flatshade_first,
++                        false /* emulate_flatshade_last */,
++                        false /* discard_adjacency */,
++                        false /* emit_line_runs */,
++                        false /* output_sequential_indices */, mode, scratch);
+ }
+ 
+ static inline uint32_t
+diff --git a/src/poly/geometry.h b/src/poly/geometry.h
+index 40fdaf731e54c2c0b13d7b5697fea785409a9b61..13b1d15337f115f64f174a7bd7236d3e5c252c02 100644
+--- a/src/poly/geometry.h
++++ b/src/poly/geometry.h
+@@ -159,6 +159,13 @@ poly_heap_refusal_units(uint32_t size_B, uint32_t align_B)
+           (align_B > 16u ? (align_B - 16u) >> 4 : 0u);
+ }
+ 
++static inline uint32_t
++poly_unroll_output_index(uint32_t position, uint32_t semantic_index,
++                         bool output_sequential_indices)
++{
++   return output_sequential_indices ? position : semantic_index;
++}
++
+ enum poly_gs_shape {
+    /* Indexed, where indices are encoded as:
+     *

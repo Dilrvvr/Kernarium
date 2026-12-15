@@ -17,6 +17,7 @@ removal. macOS only.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -58,13 +59,9 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=pathlib.Path)
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--ncpus", required=True, type=int)
-    parser.add_argument(
-        "--probe-timeout", required=True, type=int, metavar="SECONDS"
-    )
+    parser.add_argument("--probe-timeout", required=True, type=int, metavar="SECONDS")
     parser.add_argument("--cxxflags", default="")
-    parser.add_argument(
-        "--guest-argument", action="append", default=[], metavar="ARGUMENT"
-    )
+    parser.add_argument("--guest-argument", action="append", default=[], metavar="ARGUMENT")
     arguments = parser.parse_args()
 
     guest_probe = f"{GUEST_DIRECTORY}/probe.cpp"
@@ -92,7 +89,7 @@ def main() -> int:
         print(result.output.strip())
         console = guest.output()
         powered_off = guest.shutdown(POWEROFF_SECONDS)
-        poweroff_output = guest.output()[len(console):]
+        poweroff_output = guest.output()[len(console) :]
 
     problems = []
     checks = CHECK.findall(result.output)
@@ -100,15 +97,11 @@ def main() -> int:
         if verdict == "FAIL":
             problems.append(what)
     if len(checks) < MINIMUM_CHECKS:
-        problems.append(
-            f"the probe made {len(checks)} of at least {MINIMUM_CHECKS} checks"
-        )
+        problems.append(f"the probe made {len(checks)} of at least {MINIMUM_CHECKS} checks")
     if result.return_code != 0 and not problems:
         problems.append(f"the probe reported {result.return_code} failure(s)")
     if RECLAIMING.search(console) is None:
-        problems.append(
-            "the launcher's --stats line never said guest-reclaim=on"
-        )
+        problems.append("the launcher's --stats line never said guest-reclaim=on")
     if not powered_off:
         problems.append(f"the guest did not power off in {POWEROFF_SECONDS} s")
     for line in POWEROFF_FAILURE.findall(poweroff_output):

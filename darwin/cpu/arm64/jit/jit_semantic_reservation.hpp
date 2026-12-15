@@ -132,6 +132,8 @@ void reservation_store(CpuState &writer, std::uintptr_t key) noexcept;
 	std::size_t transfer_size, std::size_t element_size,
 	MemoryAccess access, std::uint64_t &address, std::uint64_t &fault_address);
 
+inline constexpr std::uintptr_t reservation_granule = 16;
+
 /* Invalidates every reservation granule that a tracked native store block of
  * `writer`'s recorded. Each range names the translated host backing address,
  * so guest aliases of one location share its reservation identity. */

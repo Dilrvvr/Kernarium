@@ -1,31 +1,30 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 28 Sep 2026 19:20:50 +0900
+Date: Thu, 3 Dec 2026 21:17:48 +0900
 Subject: [PATCH] util: make the last thread out the emulated barrier's serial
  thread
 
 util_queue_finish queues one barrier job per worker, and the worker that
-util_barrier_wait reports as the serial thread destroys the barrier. Apple
-and Haiku have no pthread barriers, and Mesa's replacement reported every
-thread as the serial one, so every worker destroyed the barrier's mutex and
-condition variable while the others were still waking from it.
+util_barrier_wait reports as the serial thread destroys the barrier.
+Apple and Haiku have no pthread barriers, and Mesa's replacement
+reported every thread as the serial one, so every worker destroyed the
+barrier's mutex and condition variable while the others were still
+waking from it.
 
 On Darwin a destroyed mutex can still be re-locked from inside
-pthread_cond_wait, but pthread_mutex_unlock then fails and leaves it held,
-so the next worker to wake sleeps forever; a condition variable destroyed
-and initialised again under a sleeper loses its wake-up. Either way that
-worker never signals its fence and util_queue_finish never returns. Zink's
-screen teardown finishes the disk cache's queue, which grows to four
-threads under shader-cache traffic, and the emulator hung in it on exit
-after guest GL activity.
+pthread_cond_wait, but pthread_mutex_unlock then fails and leaves it
+held, so the next worker to wake sleeps forever; a condition variable
+destroyed and initialised again under a sleeper loses its wake-up.
+Either way that worker never signals its fence and util_queue_finish
+never returns. Zink's screen teardown finishes the disk cache's queue,
+which grows to four threads under shader-cache traffic, and the emulator
+hung in it on exit after guest GL activity.
 
 Reporting the thread that completes the barrier would not be enough: it
-leaves while the threads it woke still need the mutex. Count the released
-waiters and report the last one to leave, so that exactly one thread per
-release is told it may destroy the barrier, and only once it is the last
-thread using it.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+leaves while the threads it woke still need the mutex. Count the
+released waiters and report the last one to leave, so that exactly one
+thread per release is told it may destroy the barrier, and only once it
+is the last thread using it.
 ---
  src/util/meson.build              |   1 +
  src/util/tests/u_barrier_test.cpp | 119 ++++++++++++++++++++++++++++++
@@ -35,12 +34,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/util/tests/u_barrier_test.cpp
 
 diff --git a/src/util/meson.build b/src/util/meson.build
-index b11f0c4cc1c764afd06148996480919623ad3cdf..03b45b41fc089e120e4464d82e44423063e65a5d 100644
+index 72d866026a79f6cd345125c38d6c0a43eeec7674..a616f5d012f1e89a11ce051da9de9385977a16d4 100644
 --- a/src/util/meson.build
 +++ b/src/util/meson.build
-@@ -490,6 +490,7 @@ if with_tests
-     'tests/string_buffer_test.cpp',
+@@ -497,6 +497,7 @@ if with_tests
      'tests/timespec_test.cpp',
+     'tests/u_dynarray_test.cpp',
      'tests/u_atomic_test.cpp',
 +    'tests/u_barrier_test.cpp',
      'tests/u_shader_variant_cache_test.cpp',

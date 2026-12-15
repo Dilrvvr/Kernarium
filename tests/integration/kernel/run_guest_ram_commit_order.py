@@ -28,6 +28,7 @@ on a query of the pages' state that failed or came back incomplete.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -47,7 +48,10 @@ sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
 
 from guest import Guest, GuestFile  # noqa: E402
 from run_guest_page_cache_trim import (  # noqa: E402
-    ManagementConsole, number, pass_amounts)
+    ManagementConsole,
+    number,
+    pass_amounts,
+)
 
 
 # 256 MiB and one 16 KiB host page: whole host pages, and not a whole number of
@@ -83,7 +87,7 @@ FAILURE = re.compile(
 )
 LOCKDEP_STARTED = "Lock dependency validator:"
 
-GUEST_LOAD = r'''
+GUEST_LOAD = r"""
 import os, sys, time
 
 cpu, hold_mib, seconds, directory = (
@@ -106,7 +110,7 @@ while time.monotonic() < end:
 os.close(descriptor)
 os.unlink(path)
 print(f"cpu{cpu}: held {hold_mib} MiB, {forks} forks")
-'''
+"""
 
 
 class Probe:
@@ -127,8 +131,16 @@ class Probe:
         failed, violating pages, and the first violating address. The library
         rewrites them every 50 ms."""
         path = self._directory / "counts"
-        names = ("releases", "commits", "delayed", "sampled", "pages", "failed",
-                 "violations", "first")
+        names = (
+            "releases",
+            "commits",
+            "delayed",
+            "sampled",
+            "pages",
+            "failed",
+            "violations",
+            "first",
+        )
         for _ in range(100):
             try:
                 fields = path.read_text().split()
@@ -145,15 +157,15 @@ class Probe:
         return self.counts()
 
 
-def one_round(guest: Guest, console: ManagementConsole, probe: Probe,
-              number_of_round: int, hold_mib: int) -> str:
+def one_round(
+    guest: Guest, console: ManagementConsole, probe: Probe, number_of_round: int, hold_mib: int
+) -> str:
     """Release the free memory, then have every vCPU allocate it again while
     every commit is slow."""
     # Memory the guest releases is memory it has used: fill most of it, free
     # it, and let one pass hand it to the host.
     guest.check_command(
-        f"dd if=/dev/zero of={FILL}/fill bs=1M count={4 * hold_mib} "
-        f"2>/dev/null; rm {FILL}/fill",
+        f"dd if=/dev/zero of={FILL}/fill bs=1M count={4 * hold_mib} 2>/dev/null; rm {FILL}/fill",
         120,
     )
     reply = console.accepted("trim once")
@@ -184,8 +196,13 @@ def one_round(guest: Guest, console: ManagementConsole, probe: Probe,
     )
 
 
-def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
-        library: pathlib.Path, private: pathlib.Path) -> list[str]:
+def run(
+    emulator: pathlib.Path,
+    rootfs: pathlib.Path,
+    engine: str,
+    library: pathlib.Path,
+    private: pathlib.Path,
+) -> list[str]:
     environment = dict(os.environ)
     environment["DYLD_INSERT_LIBRARIES"] = str(library.resolve())
     environment["UML_GUEST_RAM_PROBE_DIRECTORY"] = str(private)
@@ -205,9 +222,12 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
         guest.boot_to_shell(BOOT_SECONDS)
         console = ManagementConsole(guest, private)
         guest.check_command(f"mkdir -p {FILL} && mount -t tmpfs tmpfs {FILL}", 30)
-        available = number(guest.check_command(
-            "echo AVAILABLE=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)",
-            30), "AVAILABLE")
+        available = number(
+            guest.check_command(
+                "echo AVAILABLE=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)", 30
+            ),
+            "AVAILABLE",
+        )
         hold_mib = int(available // 1024 * HOLD_SHARE) // VCPUS
         rounds = []
         for index in range(1, ROUNDS + 1):
@@ -223,14 +243,12 @@ def run(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str,
         if failure is not None:
             failures.append(
                 f"the guest printed {failure[0]!r}:\n"
-                + transcript[max(0, failure.start() - 2000):][:6000]
+                + transcript[max(0, failure.start() - 2000) :][:6000]
             )
-        refused = re.search(rf"^.*{COMMIT_REFUSED}.*$", transcript,
-                            re.MULTILINE)
+        refused = re.search(rf"^.*{COMMIT_REFUSED}.*$", transcript, re.MULTILINE)
         if refused is not None:
             failures.append(
-                "the guest asked the host to commit memory it has not got: "
-                + refused[0].strip()
+                "the guest asked the host to commit memory it has not got: " + refused[0].strip()
             )
         if counts["violations"]:
             failures.append(
@@ -286,15 +304,22 @@ def main() -> int:
     os.environ["TMPDIR"] = str(private)
     tempfile.tempdir = str(private)
     try:
-        failures = run(arguments.emulator.resolve(), arguments.rootfs.resolve(),
-                       arguments.engine, arguments.probe_library, private)
+        failures = run(
+            arguments.emulator.resolve(),
+            arguments.rootfs.resolve(),
+            arguments.engine,
+            arguments.probe_library,
+            private,
+        )
     finally:
         shutil.rmtree(private, ignore_errors=True)
     if failures:
         print("FAILED:\n" + "\n".join(failures), file=sys.stderr)
         return 1
-    print("no page of a chunk was written before the host held it again, and "
-          "no commit passed the end of RAM")
+    print(
+        "no page of a chunk was written before the host held it again, and "
+        "no commit passed the end of RAM"
+    )
     return 0
 
 

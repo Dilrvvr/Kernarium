@@ -31,7 +31,8 @@ struct ContentView: View {
 
                 GuestDisplayView(
                     keyboardVisible: $framebufferKeyboardVisible,
-                    scale: EmulatorLauncher.shared.displayScale
+                    scale: EmulatorLauncher.shared.displayScale,
+                    stylus: EmulatorLauncher.shared.stylus
                 ) { view, geometry in
                     EmulatorLauncher.shared.start(view: view, geometry: geometry)
                 }
@@ -44,9 +45,9 @@ struct ContentView: View {
                     controller: serialConsole,
                     isVisible: guestViewMode == .serialConsole
                 )
-                    .opacity(guestViewMode == .serialConsole ? 1 : 0)
-                    .allowsHitTesting(guestViewMode == .serialConsole)
-                    .accessibilityHidden(guestViewMode != .serialConsole)
+                .opacity(guestViewMode == .serialConsole ? 1 : 0)
+                .allowsHitTesting(guestViewMode == .serialConsole)
+                .accessibilityHidden(guestViewMode != .serialConsole)
 
                 if let refusal = launcher.memoryRefusal {
                     MemoryRefusalNotice(
@@ -68,7 +69,7 @@ struct ContentView: View {
                             memoryMiB: launcher.runMemoryMiB
                         )
                     )
-                        .padding()
+                    .padding()
                 } else if let warning = launcher.gpuBudgetWarning {
                     GPUBudgetWarningNotice(warning: warning) {
                         launcher.dismissGPUBudgetWarning()
@@ -123,11 +124,12 @@ struct ContentView: View {
         }
         .onAppear {
             serialConsole.startObserving()
+            launcher.displayCoveredChanged(guestViewMode != .framebuffer)
             let window = GuestPictureInPicture.shared
             window.wanted = {
                 // A guest paused for space is not shown in a window.
-                !GuestSpacePause.shared.holdsGuest &&
-                    EmulatorLauncher.shared.runningGuestName.map {
+                !GuestSpacePause.shared.holdsGuest
+                    && EmulatorLauncher.shared.runningGuestName.map {
                         BackgroundSettings().mode(forGuest: $0)
                     } == .pictureInPicture
             }
@@ -161,10 +163,17 @@ struct ContentView: View {
         .onChange(of: spacePause.pause != nil) { _, paused in
             // The screen over the guest says why it is paused, and a sheet
             // or a keyboard would cover it.
+            launcher.spacePauseChanged(paused)
             guard paused else { return }
             settingsPresented = false
             framebufferKeyboardVisible = false
             serialConsole.resignFirstResponder()
+        }
+        .onChange(of: guestViewMode) { _, mode in
+            // The serial console covers the display: nothing the Pencil held
+            // on it goes on, UIKit may not say that it ended, and a late
+            // hover callback behind the console reaches nothing.
+            launcher.displayCoveredChanged(mode != .framebuffer)
         }
         .onChange(of: launcher.phase) { _, phase in
             GuestPictureInPicture.shared.guestRunningChanged(phase == .running)
@@ -373,16 +382,13 @@ struct GuestRunEnd: Equatable {
     var message: String {
         let relaunch = "Relaunch Kernarium to start it again."
         if hostRefusedMemory {
-            let cause = "This device couldn\u{2019}t give it the memory it " +
-                "asked for. "
+            let cause = "This device couldn\u{2019}t give it the memory it " + "asked for. "
             return canLowerMemory
-                ? cause + "Choose a smaller size in Emulator settings, then " +
-                    "relaunch Kernarium."
+                ? cause + "Choose a smaller size in Emulator settings, then " + "relaunch Kernarium."
                 : cause + relaunch
         }
         if restartedInALoop {
-            return "Kernarium stopped booting it. Relaunch Kernarium to try " +
-                "again."
+            return "Kernarium stopped booting it. Relaunch Kernarium to try " + "again."
         }
         return shutDown
             ? relaunch
@@ -442,8 +448,7 @@ private struct MemoryRefusalNotice: View {
 enum MemoryRefusalText {
     static func message(reason: String, sizesOffered: Bool) -> String {
         sizesOffered
-            ? reason + ". Choose another size in Emulator settings and " +
-                "relaunch Kernarium."
+            ? reason + ". Choose another size in Emulator settings and " + "relaunch Kernarium."
             : reason + "."
     }
 }
@@ -517,11 +522,10 @@ struct GPUBudgetWarning: Equatable {
     var title: String { "Memory may run short" }
 
     var message: String {
-        "iOS lets Kernarium use \(limitMiB) MiB. After the guest\u{2019}s " +
-            "\(guestMemoryMiB) MiB and the emulator, only \(availableMiB) " +
-            "MiB is left for graphics, which take at least \(floorMiB) MiB, " +
-            "so iOS may end Kernarium. Give the guest less memory in " +
-            "Emulator settings."
+        "iOS lets Kernarium use \(limitMiB) MiB. After the guest\u{2019}s "
+            + "\(guestMemoryMiB) MiB and the emulator, only \(availableMiB) "
+            + "MiB is left for graphics, which take at least \(floorMiB) MiB, "
+            + "so iOS may end Kernarium. Give the guest less memory in " + "Emulator settings."
     }
 
     var systemName: String { "exclamationmark.triangle" }
@@ -611,13 +615,24 @@ enum FloatingControlMetrics {
     static let spacing: CGFloat = 8
 }
 
-enum GuestSpecialKey: UInt16, CaseIterable, Identifiable {
-    case power = 116
-    case volumeUp = 115
-    case volumeDown = 114
-    case escape = 1
-    case tab = 15
-    case home = 102
+enum GuestSpecialKey: RawRepresentable, CaseIterable, Identifiable {
+    case power, volumeUp, volumeDown, escape, tab, home
+
+    init?(rawValue: UInt16) {
+        guard let key = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = key
+    }
+
+    var rawValue: UInt16 {
+        switch self {
+        case .power: LinuxKeyCode.power
+        case .volumeUp: LinuxKeyCode.volumeUp
+        case .volumeDown: LinuxKeyCode.volumeDown
+        case .escape: 1
+        case .tab: 15
+        case .home: 102
+        }
+    }
 
     var id: Self { self }
     var code: UInt16 { rawValue }
@@ -729,8 +744,7 @@ enum ThermalStateReport {
             locale: Locale(identifier: "en_US_POSIX"),
             uptime
         )
-        return "Kernarium thermal state: phase=\(phase.rawValue) " +
-            "state=\(name(for: state)) uptime=\(uptimeText)"
+        return "Kernarium thermal state: phase=\(phase.rawValue) " + "state=\(name(for: state)) uptime=\(uptimeText)"
     }
 }
 
@@ -809,7 +823,8 @@ private func runGuest(
     guestMemoryMiB: UInt32,
     vCPUCount: UInt32,
     autoResizeGuest: Bool,
-    gpuBudget: GPUBudgetParameters
+    gpuBudget: GPUBudgetParameters,
+    stylus: Bool
 ) -> Int32 {
     boot.withCPaths { paths in
         var request = kernarium_runtime_boot()
@@ -821,6 +836,8 @@ private func runGuest(
         request.guest_processor_count = vCPUCount
         request.android_boot_mode = boot.androidBootMode.rawValue
         request.auto_resize_guest = autoResizeGuest ? 1 : 0
+        // The guest's stylus, on an iPad, which can have an Apple Pencil.
+        request.stylus = stylus ? 1 : 0
         request.gpu_budget_application_mib = gpuBudget.applicationMiB
         request.gpu_budget_engine_mib = gpuBudget.engineMiB
         request.gpu_budget_headroom_mib = gpuBudget.headroomMiB
@@ -894,6 +911,18 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     /// What pauses the guest when the device runs short of space while it
     /// runs; the unit tests' launchers have none.
     private let space: (() -> GuestSpacePause)?
+    /// The guest's stylus, on an iPad: the display's Apple Pencil reaches it
+    /// from boot, and nothing else does.
+    let stylus: GuestStylusState?
+    /// The guest is paused for space, so no Pencil reaches it.
+    private var stylusPausedForSpace = false
+    /// The serial console is in front of the display, which takes no Pencil.
+    private var displayCovered = false
+    /// The application is the active one: from its resigning to its next
+    /// activation no Pencil begins, whatever UIKit still says of a hover.
+    private var applicationActive: Bool
+    private let session: BackgroundSession
+    private var stylusObservers: [NSObjectProtocol] = []
 
     /// Kernarium's one switch: native, or one guest pixel to a point.
     var displayScale: GuestDisplayScale { configuration.retinaMode ? .native : .points }
@@ -906,14 +935,43 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         },
         space: (() -> GuestSpacePause)? = nil,
         deliverStop: (@MainActor (RunStop) -> Void)? = nil,
-        stopRuntime: GuestStopDelivery.Runtime = .loader
+        stopRuntime: GuestStopDelivery.Runtime = .loader,
+        hasStylusDevice: Bool? = nil,
+        applicationActive: Bool? = nil,
+        session: BackgroundSession? = nil
     ) {
         self.configuration = configuration
+        // An iPad's own Apple Pencil, and not the iPad app on a Mac or on a
+        // Vision Pro (`GuestApplicationHost.hasStylusDevice`).
+        stylus =
+            (hasStylusDevice ?? GuestApplicationHost.systemHasStylusDevice)
+            ? GuestStylusState.forRuntime() : nil
+        self.applicationActive = applicationActive ?? (UIApplication.shared.applicationState == .active)
+        self.session = session ?? .shared
+        // Nothing reaches the guest's stylus before a run is in front.
+        stylus?.isActive = false
         self.freeSpace = freeSpace
         self.space = space
-        self.deliverStop = deliverStop ?? {
-            GuestPersistence.shared.deliverStop($0, runtime: stopRuntime)
+        self.deliverStop =
+            deliverStop ?? {
+                GuestPersistence.shared.deliverStop($0, runtime: stopRuntime)
+            }
+        observeStylusConditions()
+    }
+
+    /// What the Pencil's terms follow: the application's activation and the
+    /// resume of a quiesced guest.
+    private func observeStylusConditions() {
+        guard stylus != nil else { return }
+        stylusObservers = [
+            (UIApplication.willResignActiveNotification, false),
+            (UIApplication.didBecomeActiveNotification, true),
+        ].map { name, active in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applicationActiveChanged(active) }
+            }
         }
+        session.resumeDidChange = { [weak self] in self?.updateStylus() }
     }
 
     // MARK: SpaceRun
@@ -927,9 +985,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         geometry: GuestDisplayGeometry
     ) {
         guard phase == .idle else { return }
-        guard let rootfsFilename = RootfsImage.selectedFilename(
-            configuredFilename: configuration.rootfsFilename
-        ) else {
+        guard
+            let rootfsFilename = RootfsImage.selectedFilename(
+                configuredFilename: configuration.rootfsFilename
+            )
+        else {
             print("Kernarium: invalid rootfs filename")
             return
         }
@@ -939,9 +999,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         }
         // The runtime refuses a size this host does not admit; the settings
         // never offer one, so this says why rather than end on its bare result.
-        guard kernarium_runtime_loader_guest_memory_admitted(
-            UInt32(clamping: configuration.guestMemoryMiB)
-        ) != 0 else {
+        guard
+            kernarium_runtime_loader_guest_memory_admitted(
+                UInt32(clamping: configuration.guestMemoryMiB)
+            ) != 0
+        else {
             // Every layout of the guest view asks to start while the run is
             // idle, so a refusal is said, and published, once.
             if memoryRefusal == nil {
@@ -961,8 +1023,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
             // idle, so a refusal is said, and published, once.
             if startShortage == nil {
                 print(
-                    "Kernarium: not enough free space to start: " +
-                        "\(shortage.message(device: Self.deviceName))"
+                    "Kernarium: not enough free space to start: " + "\(shortage.message(device: Self.deviceName))"
                 )
             }
             refusedStart = (view, geometry)
@@ -973,9 +1034,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         if startShortage != nil { startShortage = nil }
         runningGuestName = rootfsFilename
         runningGuestIsAndroid = selection.flavor == .android
-        guard kernarium_runtime_loader_select(
-            selection.flavor.rawValue
-        ) == 0 else {
+        guard
+            kernarium_runtime_loader_select(
+                selection.flavor.rawValue
+            ) == 0
+        else {
             print("Kernarium: cannot load the runtime")
             return
         }
@@ -985,9 +1048,11 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         // The loader delivers each event on the main queue.
         kernarium_runtime_loader_set_restart_handler {
             @Sendable event, restartCount in
-            guard let restart = GuestRestartEvent(
-                event: event, restartCount: restartCount
-            ) else { return }
+            guard
+                let restart = GuestRestartEvent(
+                    event: event, restartCount: restartCount
+                )
+            else { return }
             MainActor.assumeIsolated {
                 EmulatorLauncher.shared.guestRestarted(restart)
             }
@@ -1035,6 +1100,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         let vCPUCount = UInt32(configuration.vCPUCount)
         let dotsPerInch = geometry.dotsPerInch
         let autoResizeGuest = configuration.autoResizeGuest
+        let stylusRequested = stylus != nil
         // The run occupies its thread for the guest's whole life and the GPU
         // service reaches the main queue while it starts, so it must not be the
         // main thread. Own the thread outright rather than depending on where a
@@ -1052,7 +1118,8 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
                     guestMemoryMiB: guestMemoryMiB,
                     vCPUCount: vCPUCount,
                     autoResizeGuest: autoResizeGuest,
-                    gpuBudget: gpuBudget
+                    gpuBudget: gpuBudget,
+                    stylus: stylusRequested
                 )
             }
             Task { @MainActor in
@@ -1068,6 +1135,8 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
     /// stop that the thread keeps (`runThread`).
     func runBegan() -> RunStop {
         phase = .running
+        stylus?.runBegan()
+        updateStylus()
         let stop = RunStop()
         runStop = stop
         space?().runStarted()
@@ -1110,8 +1179,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
             return PreparedBoot(rootfs: rootfs, overlay: overlay)
         } catch {
             print(
-                "Kernarium: cannot create " +
-                "\(configuration.overlaySizeGiB) GiB overlay disk: \(error)"
+                "Kernarium: cannot create " + "\(configuration.overlaySizeGiB) GiB overlay disk: \(error)"
             )
             return nil
         }
@@ -1136,6 +1204,7 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         guard phase == .running else { return }
         restartIndicator.apply(event)
         restarting = restartIndicator.restarting
+        updateStylus()
         print("Kernarium: \(event)")
         if case .booted = event {
             // What the policy applied to the old kernel belongs to a kernel.
@@ -1150,8 +1219,39 @@ final class EmulatorLauncher: ObservableObject, SpaceRun {
         restartIndicator.runEnded()
         restarting = false
         phase = .ended(result: result)
+        updateStylus()
         UIApplication.shared.isIdleTimerDisabled = false
         print("Kernarium: runtime returned \(result)")
+    }
+
+    /// The Pencil reaches the guest while it runs, the application is active
+    /// and the guest is awake, and it is neither between two boots, paused
+    /// for space nor behind the serial console; going without lets go of what
+    /// it held. A guest being resumed has its input ring off until the resume
+    /// has run: a stroke begun meanwhile would be discarded with it.
+    private func updateStylus() {
+        stylus?.isActive =
+            GuestStylusAdmission(
+                runIsLive: phase == .running && !restarting, applicationIsActive: applicationActive,
+                guestIsAwake: !session.isResumingGuest,
+                heldElsewhere: stylusPausedForSpace || displayCovered
+            ).isOpen
+    }
+
+    func applicationActiveChanged(_ active: Bool) {
+        applicationActive = active
+        updateStylus()
+    }
+
+    func spacePauseChanged(_ paused: Bool) {
+        stylusPausedForSpace = paused
+        updateStylus()
+    }
+
+    /// The serial console comes in front of the display, or goes away again.
+    func displayCoveredChanged(_ covered: Bool) {
+        displayCovered = covered
+        updateStylus()
     }
 
     /// The application ends the run, as the screen closing does and Shut down

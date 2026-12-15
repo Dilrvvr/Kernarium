@@ -10,7 +10,8 @@ script on it. The staged and the packaged system disk are tied to the accepted
 release as installed below .build/android/releases, not to a digest their own
 layout names, and a repeated JSON key is refused. An unsigned proof image, which a developer build may embed, is
 refused in the staged and the packaged system, and the Xcode build phase that
-runs the check does so for an archive of the Release configuration only.
+runs the check does so for an archive of the Release or AltStore configuration
+only.
 """
 
 from __future__ import annotations
@@ -40,9 +41,11 @@ import release_inputs  # noqa: E402
 
 sys.path.insert(0, str(REPOSITORY / "tools/aot"))
 import release_artifact  # noqa: E402
+
 sys.path.insert(0, str(REPOSITORY / "tests/tooling/support"))
 from aot_blob import layout_blob  # noqa: E402
 import application_executable  # noqa: E402
+
 sys.path.insert(0, str(REPOSITORY / "Andarium/scripts"))
 import acknowledgements as generator  # noqa: E402
 
@@ -61,7 +64,9 @@ LIST = release_inputs.LIST_RELATIVE
 DESCRIPTOR = "android/lineage-24/metadata/accepted-release.env"
 KERNEL_DESCRIPTOR = "kernel/mainline-6.18/artifacts/accepted-android-4k.env"
 METADATA = "kernel/mainline-6.18/patches/metadata.env"
-CONFIG = "CONFIG_UML=y\nCONFIG_MODULES=n\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\nCONFIG_HZ=100\n"
+CONFIG = (
+    "CONFIG_UML=y\nCONFIG_MODULES=n\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\nCONFIG_HZ=100\n"
+)
 
 INPUTS = (
     "input\tandroid/lineage-24/overlay\tthe product tree\n"
@@ -78,16 +83,25 @@ ROOT_APK = b"official apk"
 ROOT_PATCHED = b"patched init_boot"
 
 
-def root_record(apk: bytes = ROOT_APK, patched: bytes = ROOT_PATCHED, version: str = "v31.1") -> dict:
+def root_record(
+    apk: bytes = ROOT_APK, patched: bytes = ROOT_PATCHED, version: str = "v31.1"
+) -> dict:
     """The root record of a manifest, and the two files it names, as install-release.py leaves them."""
     import hashlib
 
     return {
         "magisk": {"name": "Magisk", "version_name": version, "version_code": 31100},
-        "apk": {"path": f"root/Magisk-{version}.apk", "sha256": hashlib.sha256(apk).hexdigest(), "size": len(apk)},
+        "apk": {
+            "path": f"root/Magisk-{version}.apk",
+            "sha256": hashlib.sha256(apk).hexdigest(),
+            "size": len(apk),
+        },
         "boot_image": {
-            "path": "root/init_boot-magisk.img", "sha256": hashlib.sha256(patched).hexdigest(),
-            "size": len(patched), "stock_init_boot_sha256": "e" * 64, "stock_init_boot_sha1": "f" * 40,
+            "path": "root/init_boot-magisk.img",
+            "sha256": hashlib.sha256(patched).hexdigest(),
+            "size": len(patched),
+            "stock_init_boot_sha256": "e" * 64,
+            "stock_init_boot_sha1": "f" * 40,
         },
     }
 
@@ -95,7 +109,10 @@ def root_record(apk: bytes = ROOT_APK, patched: bytes = ROOT_PATCHED, version: s
 def git(repo: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), *arguments],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -111,6 +128,7 @@ def commit(repo: Path, message: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+LC_ID_DYLIB = 0x0D
 LC_LOAD_DYLIB = 0x0C
 LC_LOAD_WEAK_DYLIB = 0x80000018
 
@@ -124,26 +142,42 @@ def dylib_command(command: int, name: str) -> bytes:
 
 def macho(sections: dict, dylibs: tuple = ()) -> bytes:
     """A thin arm64 Mach-O whose __TEXT segment holds the given sections and
-    that requires the given dependencies, as (load command, install name)."""
+    that requires the given dependencies, as (load command, install name). It
+    names itself, which `nm` needs of a dynamic library to read it."""
     names = list(sections)
     command_size = 72 + 80 * len(names)
-    required = b"".join(dylib_command(command, name) for command, name in dylibs)
+    required = dylib_command(LC_ID_DYLIB, "@rpath/fixture") + b"".join(
+        dylib_command(command, name) for command, name in dylibs
+    )
     offset = 32 + command_size + len(required)
     entries = b""
     payload = b""
     for name in names:
         data = sections[name]
         entries += (
-            name.encode().ljust(16, b"\0") + b"__TEXT".ljust(16, b"\0")
+            name.encode().ljust(16, b"\0")
+            + b"__TEXT".ljust(16, b"\0")
             + struct.pack("<QQIIIIIIII", 0, len(data), offset + len(payload), 0, 0, 0, 0, 0, 0, 0)
         )
         payload += data
     segment = (
-        struct.pack("<II", 0x19, command_size) + b"__TEXT".ljust(16, b"\0")
-        + struct.pack("<QQQQIIII", 0, offset + len(payload), 0, offset + len(payload), 7, 5, len(names), 0)
+        struct.pack("<II", 0x19, command_size)
+        + b"__TEXT".ljust(16, b"\0")
+        + struct.pack(
+            "<QQQQIIII", 0, offset + len(payload), 0, offset + len(payload), 7, 5, len(names), 0
+        )
     )
     header = struct.pack(
-        "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, 1 + len(dylibs), command_size + len(required), 0, 0)
+        "<IiiIIIII",
+        0xFEEDFACF,
+        0x0100000C,
+        0,
+        6,
+        2 + len(dylibs),
+        command_size + len(required),
+        0x80,
+        0,
+    )
     return header + segment + entries + required + payload
 
 
@@ -151,15 +185,23 @@ NEUTRAL_BUILDER = "kernarium@kernarium"
 
 
 def kernel_image(
-    release: str = KERNEL_RELEASE, config: str = CONFIG,
-    builder: str = NEUTRAL_BUILDER, proc_builder: str = NEUTRAL_BUILDER,
+    release: str = KERNEL_RELEASE,
+    config: str = CONFIG,
+    builder: str = NEUTRAL_BUILDER,
+    proc_builder: str = NEUTRAL_BUILDER,
 ) -> bytes:
     """A kernel image with the banner and the /proc/version format, which both name the builder."""
     return (
-        b"\x7fELF" + b"\0" * 64
+        b"\x7fELF"
+        + b"\0" * 64
         + f"Linux version {release} ({builder}) (clang) #1 SMP\n".encode()
-        + b"\0" * 8 + f"%s version %s ({proc_builder}) (clang) %s\n".encode()
-        + b"\0" * 32 + b"IKCFG_ST" + gzip.compress(config.encode()) + b"IKCFG_ED" + b"\0" * 16
+        + b"\0" * 8
+        + f"%s version %s ({proc_builder}) (clang) %s\n".encode()
+        + b"\0" * 32
+        + b"IKCFG_ST"
+        + gzip.compress(config.encode())
+        + b"IKCFG_ED"
+        + b"\0" * 16
     )
 
 
@@ -179,20 +221,48 @@ class Fixture:
         write(self.repo, "kernel/common/patches/0001-one.patch", "one\n")
         write(self.repo, "kernel/mainline-6.18/patches/series/0001-two.patch", "two\n")
         write(self.repo, METADATA, f"UML_KERNEL_FINAL_TREE='{TREE}'\n")
-        write(self.repo, "kernel/common/config/darwin-uml.fragment", "CONFIG_UML=y\nCONFIG_MODULES=n\n")
-        write(self.repo, "kernel/mainline-6.18/config/android.fragment", "# android\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\n")
-        write(self.repo, "kernel/mainline-6.18/config/android-required-builtins.txt", "CONFIG_BINDER\n")
-        write(self.repo, "kernel/mainline-6.18/config/android-forbidden-options.txt", "CONFIG_NFS_FS\n")
-        write(self.repo, "android/lineage-24/third_party/accessibility/metadata.env", f"TALKBACK_UPSTREAM_COMMIT='{'1' * 40}'\n")
-        write(self.repo, "dependencies/patches/talkback/series.tsv", f"# series\ntree\t{'4' * 40}\n")
+        write(
+            self.repo,
+            "kernel/common/config/darwin-uml.fragment",
+            "CONFIG_UML=y\nCONFIG_MODULES=n\n",
+        )
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android.fragment",
+            "# android\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\n",
+        )
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android-required-builtins.txt",
+            "CONFIG_BINDER\n",
+        )
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android-forbidden-options.txt",
+            "CONFIG_NFS_FS\n",
+        )
+        write(
+            self.repo,
+            "android/lineage-24/third_party/accessibility/metadata.env",
+            f"TALKBACK_UPSTREAM_COMMIT='{'1' * 40}'\n",
+        )
+        write(
+            self.repo, "dependencies/patches/talkback/series.tsv", f"# series\ntree\t{'4' * 40}\n"
+        )
         self.first = commit(self.repo, "base")
-        self.trees = release_inputs.object_ids(self.repo, release_inputs.input_paths(self.repo / LIST))
+        self.trees = release_inputs.object_ids(
+            self.repo, release_inputs.input_paths(self.repo / LIST)
+        )
         self.set_descriptors()
         self.stage()
         self.app = self.package()
 
     def set_descriptors(
-        self, trees=None, schema: int = 7, kernel_tree: str = TREE, release_id: str = RELEASE_ID,
+        self,
+        trees=None,
+        schema: int = 7,
+        kernel_tree: str = TREE,
+        release_id: str = RELEASE_ID,
         root: str | None = None,
     ) -> None:
         """The accepted descriptors, committed. `root` is the root record digest a schema 8
@@ -209,18 +279,24 @@ class Fixture:
             lines.append(f"LINEAGE24_ACCEPTED_ROOT_RECORD_SHA256='{root}'")
         write(self.repo, DESCRIPTOR, "\n".join(lines) + "\n")
         write(
-            self.repo, KERNEL_DESCRIPTOR,
+            self.repo,
+            KERNEL_DESCRIPTOR,
             f"UML_KERNEL_ARTIFACT_RELEASE_ID='{KERNEL_ID}'\n"
             f"UML_KERNEL_ARTIFACT_RELEASE='{KERNEL_RELEASE}'\n"
-            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n")
+            f"UML_KERNEL_ARTIFACT_FINAL_TREE='{kernel_tree}'\n",
+        )
         git(self.repo, "add", "-A")
         if git(self.repo, "status", "--porcelain"):
             commit(self.repo, "accept the artifacts")
         self.install(release_id)
 
-    def install(self, release_id: str = RELEASE_ID, disk: bytes = DISK, root: dict | None = None) -> Path:
+    def install(
+        self, release_id: str = RELEASE_ID, disk: bytes = DISK, root: dict | None = None
+    ) -> Path:
         """The accepted release as install-release.py leaves it below .build/android/releases."""
-        installed = self.repo / ".build/android/releases" / f"lineage24-mainline6.18-4k-{release_id}"
+        installed = (
+            self.repo / ".build/android/releases" / f"lineage24-mainline6.18-4k-{release_id}"
+        )
         shutil.rmtree(installed, ignore_errors=True)
         write(installed, "release-manifest.json", json.dumps(self.manifest(release_id, root=root)))
         write(installed, "guest/partition-layout.json", json.dumps(self.layout(disk)))
@@ -235,29 +311,59 @@ class Fixture:
         # and the system partition's matter to these tests; the size is the layout's own.
         file_type = "0fc63daf-8483-4772-8e79-3d69d8477de4"
         partitions = [
-            {"name": name, "start_bytes": 20480 + 4096 * index, "size_bytes": 4096, "image_bytes": 4096,
-             "sha256": digest, "type_guid": file_type, "unique_guid": f"00000000-0000-4000-8000-00000000000{index}"}
+            {
+                "name": name,
+                "start_bytes": 20480 + 4096 * index,
+                "size_bytes": 4096,
+                "image_bytes": 4096,
+                "sha256": digest,
+                "type_guid": file_type,
+                "unique_guid": f"00000000-0000-4000-8000-00000000000{index}",
+            }
             for index, (name, digest) in enumerate(
-                (("init_boot", "11" * 32), ("recovery", "22" * 32), ("system", AOT_SYSTEM_SHA256)))
+                (("init_boot", "11" * 32), ("recovery", "22" * 32), ("system", AOT_SYSTEM_SHA256))
+            )
         ]
         return {
-            "schema_version": 2, "sector_size": 512,
+            "schema_version": 2,
+            "sector_size": 512,
             "system_disk": {
-                "size_bytes": 53248, "sha256": hashlib.sha256(disk).hexdigest(), "alignment_bytes": 4096,
-                "partition_entry_count": 128, "disk_guid": "00000000-0000-4000-8000-0000000000ff",
+                "size_bytes": 53248,
+                "sha256": hashlib.sha256(disk).hexdigest(),
+                "alignment_bytes": 4096,
+                "partition_entry_count": 128,
+                "disk_guid": "00000000-0000-4000-8000-0000000000ff",
                 "partitions": partitions,
             },
             "data_disk": {
-                "layout_version": 1, "alignment_bytes": 1048576, "partition_entry_count": 128,
-                "disk_guid": "00000000-0000-4000-8000-0000000000fe", "trailing_free_bytes": 1048576,
+                "layout_version": 1,
+                "alignment_bytes": 1048576,
+                "partition_entry_count": 128,
+                "disk_guid": "00000000-0000-4000-8000-0000000000fe",
+                "trailing_free_bytes": 1048576,
                 "capacity_gib": {"minimum": 4, "default": 8, "maximum": 128},
                 "partitions": [
-                    {"name": "misc", "start_bytes": 1048576, "size_bytes": 1048576, "type_guid": file_type,
-                     "unique_guid": "00000000-0000-4000-8000-0000000000a0"},
-                    {"name": "metadata", "start_bytes": 2097152, "size_bytes": 16777216, "type_guid": file_type,
-                     "unique_guid": "00000000-0000-4000-8000-0000000000a1"},
-                    {"name": "userdata", "start_bytes": 67108864, "size_bytes": None, "type_guid": file_type,
-                     "unique_guid": "00000000-0000-4000-8000-0000000000a2"},
+                    {
+                        "name": "misc",
+                        "start_bytes": 1048576,
+                        "size_bytes": 1048576,
+                        "type_guid": file_type,
+                        "unique_guid": "00000000-0000-4000-8000-0000000000a0",
+                    },
+                    {
+                        "name": "metadata",
+                        "start_bytes": 2097152,
+                        "size_bytes": 16777216,
+                        "type_guid": file_type,
+                        "unique_guid": "00000000-0000-4000-8000-0000000000a1",
+                    },
+                    {
+                        "name": "userdata",
+                        "start_bytes": 67108864,
+                        "size_bytes": None,
+                        "type_guid": file_type,
+                        "unique_guid": "00000000-0000-4000-8000-0000000000a2",
+                    },
                 ],
             },
         }
@@ -265,7 +371,8 @@ class Fixture:
     def manifest(self, release_id: str = RELEASE_ID, trees=None, root: dict | None = None) -> dict:
         trees = self.trees if trees is None else trees
         manifest = {
-            "acceptance": "accepted", "release_id": release_id,
+            "acceptance": "accepted",
+            "release_id": release_id,
             "outer": {"revision": "c" * 40, "dirty": False, "input_trees": trees},
         }
         if root is not None:
@@ -275,13 +382,18 @@ class Fixture:
     def proof_manifest(self, release_id: str = "unsigned-proof-ff1") -> dict:
         """What Andarium/scripts/stage-system-image.py --unsigned-proof stages."""
         return {
-            "acceptance": "unsigned-proof", "release_id": release_id,
+            "acceptance": "unsigned-proof",
+            "release_id": release_id,
             "android": {"build_number": 29, "signed": False},
             "outer": {"revision": "c" * 40, "dirty": False},
         }
 
     def stage(
-        self, release_id: str = RELEASE_ID, trees=None, disk: bytes = DISK, root: dict | None = None,
+        self,
+        release_id: str = RELEASE_ID,
+        trees=None,
+        disk: bytes = DISK,
+        root: dict | None = None,
         root_files: dict[str, bytes] | None = None,
     ) -> Path:
         """The staged system. `root` is the manifest's root record, whose two files are written
@@ -295,8 +407,11 @@ class Fixture:
         write(staged, "boot/kernel-command-line.txt", "init=/init\n")
         write(staged, "release-manifest.json", json.dumps(self.manifest(release_id, trees, root)))
         if root is not None:
-            files = root_files if root_files is not None else {
-                root["apk"]["path"]: ROOT_APK, root["boot_image"]["path"]: ROOT_PATCHED}
+            files = (
+                root_files
+                if root_files is not None
+                else {root["apk"]["path"]: ROOT_APK, root["boot_image"]["path"]: ROOT_PATCHED}
+            )
             for relative, payload in files.items():
                 path = staged / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -309,7 +424,10 @@ class Fixture:
         shutil.copytree(self.repo / ".build/andarium-system", app / "andarium-system")
         framework = app / "Frameworks" / f"{FRAMEWORK}.framework"
         framework.mkdir(parents=True)
-        (framework / FRAMEWORK).write_bytes(macho({"__uml_elf": kernel_image(release, config, **builders)}))
+        (framework / FRAMEWORK).write_bytes(
+            macho({"__uml_elf": kernel_image(release, config, **builders)})
+        )
+        (framework / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": FRAMEWORK}))
         self.write_info(app)
         return app
 
@@ -320,22 +438,51 @@ class Fixture:
         executable writes it, and the Info.plist then names it."""
         with (app / "Info.plist").open("wb") as handle:
             plistlib.dump(
-                {"CFBundleName": "Andarium", "CFBundleExecutable": "Andarium",
-                 "NSBluetoothAlwaysUsageDescription": "Fixture text.", **info}, handle)
+                {
+                    "CFBundleName": "Andarium",
+                    "CFBundleExecutable": "Andarium",
+                    "NSBluetoothAlwaysUsageDescription": "Fixture text.",
+                    **info,
+                },
+                handle,
+            )
         executable = app / "Andarium"
         if not executable.exists():
             executable.write_bytes(application_executable.executable())
 
-    def run(self, *arguments: str, decision: str | None = None, app: bool = True, python: str = sys.executable):
-        environment = {key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"}
+    def run(
+        self,
+        *arguments: str,
+        decision: str | None = None,
+        app: bool = True,
+        python: str = sys.executable,
+    ):
+        environment = {
+            key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"
+        }
         if decision is not None:
             environment["PENDING_INPUTS_DECISION"] = decision
-        command = [python, "-B", str(SCRIPT), "--repository", str(self.repo), "--android-release", "--kernel", "android"]
+        command = [
+            python,
+            "-B",
+            str(SCRIPT),
+            "--repository",
+            str(self.repo),
+            "--android-release",
+            "--kernel",
+            "android",
+        ]
         if app:
             command += ["--app", str(self.app)]
         return subprocess.run(
-            command + list(arguments), env=environment, check=False, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=120)
+            command + list(arguments),
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
 
 class CheckTests(unittest.TestCase):
@@ -371,18 +518,29 @@ class CheckTests(unittest.TestCase):
         commit(self.repo, "overlay: add more")
         result = self.fixture.run()
         self.fails(
-            result, RELEASE_ID, "android/lineage-24/overlay changed",
-            "overlay: change the product", "overlay: add more", "PENDING_INPUTS_DECISION=" + RELEASE_ID)
+            result,
+            RELEASE_ID,
+            "android/lineage-24/overlay changed",
+            "overlay: change the product",
+            "overlay: add more",
+            "PENDING_INPUTS_DECISION=" + RELEASE_ID,
+        )
         self.assertNotIn("publish-release.py changed", result.stderr)
 
     def test_a_source_the_image_builds_is_an_input_of_the_release(self) -> None:
         # TalkBack and eSpeak NG are built by the image build, so their pins and
         # series decide the release as any other input does.
         for path, text, name in (
-            ("android/lineage-24/third_party/accessibility/metadata.env",
-             f"TALKBACK_UPSTREAM_COMMIT='{'9' * 40}'\n", "android/lineage-24/third_party"),
-            ("dependencies/patches/talkback/series.tsv",
-             f"# series\ntree\t{'6' * 40}\n", "dependencies/patches/talkback"),
+            (
+                "android/lineage-24/third_party/accessibility/metadata.env",
+                f"TALKBACK_UPSTREAM_COMMIT='{'9' * 40}'\n",
+                "android/lineage-24/third_party",
+            ),
+            (
+                "dependencies/patches/talkback/series.tsv",
+                f"# series\ntree\t{'6' * 40}\n",
+                "dependencies/patches/talkback",
+            ),
         ):
             with self.subTest(path):
                 original = (self.repo / path).read_text()
@@ -401,7 +559,11 @@ class CheckTests(unittest.TestCase):
     def test_a_dirty_input_fails_and_no_decision_covers_it(self) -> None:
         write(self.repo, "android/lineage-24/overlay/product.mk", "PRODUCT=dirty\n")
         for decision in (None, RELEASE_ID):
-            self.fails(self.fixture.run(decision=decision), "uncommitted", "android/lineage-24/overlay/product.mk")
+            self.fails(
+                self.fixture.run(decision=decision),
+                "uncommitted",
+                "android/lineage-24/overlay/product.mk",
+            )
         git(self.repo, "checkout", "-q", "--", "android/lineage-24/overlay/product.mk")
         write(self.repo, "android/lineage-24/overlay/untracked.mk", "NEW=1\n")
         self.fails(self.fixture.run(decision=RELEASE_ID), "untracked.mk")
@@ -432,8 +594,12 @@ class CheckTests(unittest.TestCase):
                         if app:
                             self.fixture.app = self.fixture.package()
                         result = self.fixture.run(app=app, decision=decision)
-                        self.fails(result, "the staged system", "an unsigned proof image",
-                                   "without --unsigned-proof")
+                        self.fails(
+                            result,
+                            "the staged system",
+                            "an unsigned proof image",
+                            "without --unsigned-proof",
+                        )
         # Staging the accepted release again passes.
         self.fixture.stage()
         self.fixture.app = self.fixture.package()
@@ -441,7 +607,8 @@ class CheckTests(unittest.TestCase):
 
     def test_a_packaged_unsigned_proof_fails_though_the_staged_system_is_accepted(self) -> None:
         (self.fixture.app / "andarium-system/release-manifest.json").write_text(
-            json.dumps(self.fixture.proof_manifest()))
+            json.dumps(self.fixture.proof_manifest())
+        )
         result = self.fixture.run(decision=RELEASE_ID)
         self.fails(result, "the packaged system", "an unsigned proof image")
         self.assertNotIn("the staged system", result.stderr)
@@ -469,17 +636,25 @@ class CheckTests(unittest.TestCase):
 
     def test_a_staged_system_without_the_root_files_of_the_accepted_release_fails(self) -> None:
         self.with_root(root=None)
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID),
-                   "the staged system", "lacks the Magisk root files of the accepted release")
-        self.fails(self.fixture.run(decision=RELEASE_ID), "the packaged system",
-                   "lacks the Magisk root files of the accepted release")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "the staged system",
+            "lacks the Magisk root files of the accepted release",
+        )
+        self.fails(
+            self.fixture.run(decision=RELEASE_ID),
+            "the packaged system",
+            "lacks the Magisk root files of the accepted release",
+        )
 
     def test_a_staged_system_with_root_files_the_accepted_release_lacks_fails(self) -> None:
         self.fixture.install()
         self.fixture.stage(root=root_record())
         self.fixture.app = self.fixture.package()
-        self.fails(self.fixture.run(decision=RELEASE_ID),
-                   "carries Magisk root files the accepted release does not")
+        self.fails(
+            self.fixture.run(decision=RELEASE_ID),
+            "carries Magisk root files the accepted release does not",
+        )
 
     def test_a_root_record_that_differs_from_the_accepted_releases_fails(self) -> None:
         for label, record in (
@@ -488,25 +663,44 @@ class CheckTests(unittest.TestCase):
             ("another version", root_record(version="v31.2")),
         ):
             with self.subTest(label):
-                self.with_root(root=record,
-                               root_files={record["apk"]["path"]: ROOT_APK, record["boot_image"]["path"]: ROOT_PATCHED})
-                self.fails(self.fixture.run(decision=RELEASE_ID),
-                           "records root files that differ from the Magisk root files of the accepted release")
+                self.with_root(
+                    root=record,
+                    root_files={
+                        record["apk"]["path"]: ROOT_APK,
+                        record["boot_image"]["path"]: ROOT_PATCHED,
+                    },
+                )
+                self.fails(
+                    self.fixture.run(decision=RELEASE_ID),
+                    "records root files that differ from the Magisk root files of the accepted release",
+                )
 
     def test_a_root_file_that_is_not_the_recorded_one_fails_staged_and_packaged(self) -> None:
         record = root_record()
         self.with_root()
         (self.repo / ".build/andarium-system" / record["apk"]["path"]).write_bytes(b"changed")
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID),
-                   "the staged system", "has a root file that is not the accepted release's: root/Magisk-v31.1.apk")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "the staged system",
+            "has a root file that is not the accepted release's: root/Magisk-v31.1.apk",
+        )
         self.with_root()
-        (self.fixture.app / "andarium-system" / record["boot_image"]["path"]).write_bytes(b"changed")
+        (self.fixture.app / "andarium-system" / record["boot_image"]["path"]).write_bytes(
+            b"changed"
+        )
         result = self.fixture.run(decision=RELEASE_ID)
-        self.fails(result, "the packaged system", "root file that is not the accepted release's: root/init_boot-magisk.img")
+        self.fails(
+            result,
+            "the packaged system",
+            "root file that is not the accepted release's: root/init_boot-magisk.img",
+        )
         self.assertNotIn("the staged system", result.stderr)
         self.with_root()
         (self.repo / ".build/andarium-system" / record["apk"]["path"]).unlink()
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID), "root file that is not the accepted release's")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "root file that is not the accepted release's",
+        )
 
     def test_root_files_must_be_real_files_and_the_only_ones_staged_and_packaged(self) -> None:
         # Not only a regular extra file: a directory, a pipe and a link are as much
@@ -519,21 +713,40 @@ class CheckTests(unittest.TestCase):
             root.symlink_to("root.real")
 
         for label, change, message in (
-            ("an empty directory", lambda root: (root / "empty").mkdir(), "holds root files the accepted release does not"),
-            ("a pipe", lambda root: os.mkfifo(root / "pipe"), "holds root files the accepted release does not"),
-            ("a link", lambda root: (root / "link").symlink_to("init_boot-magisk.img"),
-             "holds root files the accepted release does not"),
+            (
+                "an empty directory",
+                lambda root: (root / "empty").mkdir(),
+                "holds root files the accepted release does not",
+            ),
+            (
+                "a pipe",
+                lambda root: os.mkfifo(root / "pipe"),
+                "holds root files the accepted release does not",
+            ),
+            (
+                "a link",
+                lambda root: (root / "link").symlink_to("init_boot-magisk.img"),
+                "holds root files the accepted release does not",
+            ),
             ("root/ as a link", link_root, "root/ that is not a real directory"),
         ):
             for packaged in (False, True):
                 with self.subTest(label, packaged=packaged):
                     self.with_root()
-                    held = (self.fixture.app / "andarium-system" / "root") if packaged else (
-                        self.repo / ".build/andarium-system/root")
+                    held = (
+                        (self.fixture.app / "andarium-system" / "root")
+                        if packaged
+                        else (self.repo / ".build/andarium-system/root")
+                    )
                     change(held)
-                    result = self.fixture.run(decision=RELEASE_ID) if packaged else self.fixture.run(
-                        app=False, decision=RELEASE_ID)
-                    self.fails(result, "the packaged system" if packaged else "the staged system", message)
+                    result = (
+                        self.fixture.run(decision=RELEASE_ID)
+                        if packaged
+                        else self.fixture.run(app=False, decision=RELEASE_ID)
+                    )
+                    self.fails(
+                        result, "the packaged system" if packaged else "the staged system", message
+                    )
 
     def test_an_installed_reference_whose_guest_is_a_link_is_not_read(self) -> None:
         # The installed accepted release is the reference of every digest the checks
@@ -541,8 +754,10 @@ class CheckTests(unittest.TestCase):
         installed = self.fixture.install()
         (installed / "guest").rename(installed / "guest.real")
         (installed / "guest").symlink_to("guest.real")
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID),
-                   "the installed accepted release has a guest/ that is not a real directory")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "the installed accepted release has a guest/ that is not a real directory",
+        )
 
     def test_a_system_directory_that_is_a_link_is_refused_staged_and_packaged(self) -> None:
         # A package is moved, and what a link points to stays behind: the system
@@ -558,19 +773,34 @@ class CheckTests(unittest.TestCase):
         for label, find, message in (
             ("the packaged system", packaged, "is not a real directory"),
             ("the staged system", lambda: staged, "is not a real directory"),
-            ("the packaged system", lambda: packaged() / "guest", "has a guest/ that is not a real directory"),
-            ("the staged system", lambda: staged / "boot", "has a boot/ that is not a real directory"),
+            (
+                "the packaged system",
+                lambda: packaged() / "guest",
+                "has a guest/ that is not a real directory",
+            ),
+            (
+                "the staged system",
+                lambda: staged / "boot",
+                "has a boot/ that is not a real directory",
+            ),
         ):
             with self.subTest(label=label, message=message):
-                for leftover in (staged, staged.with_name("andarium-system.real"), self.fixture.app):
+                for leftover in (
+                    staged,
+                    staged.with_name("andarium-system.real"),
+                    self.fixture.app,
+                ):
                     if leftover.is_symlink():
                         leftover.unlink()
                     elif leftover.exists():
                         shutil.rmtree(leftover)
                 self.with_root()
                 link(find())
-                result = self.fixture.run(decision=RELEASE_ID) if label == "the packaged system" else self.fixture.run(
-                    app=False, decision=RELEASE_ID)
+                result = (
+                    self.fixture.run(decision=RELEASE_ID)
+                    if label == "the packaged system"
+                    else self.fixture.run(app=False, decision=RELEASE_ID)
+                )
                 self.fails(result, label, message)
 
     def test_the_installed_root_record_is_the_one_the_descriptor_binds(self) -> None:
@@ -603,8 +833,11 @@ class CheckTests(unittest.TestCase):
                 self.fixture.install(root=record)
                 self.fixture.stage(root=record)
                 self.fixture.app = self.fixture.package()
-                self.fails(self.fixture.run(decision=RELEASE_ID), f"descriptor is schema {schema}",
-                           "admits no root files")
+                self.fails(
+                    self.fixture.run(decision=RELEASE_ID),
+                    f"descriptor is schema {schema}",
+                    "admits no root files",
+                )
         # A release without them still passes under a schema 7 descriptor.
         self.fixture.set_descriptors(schema=7)
         self.fixture.stage()
@@ -613,7 +846,10 @@ class CheckTests(unittest.TestCase):
 
     def test_a_schema_8_descriptor_must_bind_the_root_record_or_its_absence(self) -> None:
         record = root_record()
-        for label, installed in (("a release with root files", record), ("a release without", None)):
+        for label, installed in (
+            ("a release with root files", record),
+            ("a release without", None),
+        ):
             with self.subTest(label):
                 self.fixture.set_descriptors(schema=8)
                 self.fixture.install(root=installed)
@@ -624,13 +860,19 @@ class CheckTests(unittest.TestCase):
     def test_a_root_file_no_record_declares_fails(self) -> None:
         self.with_root()
         (self.repo / ".build/andarium-system/root/extra.bin").write_bytes(b"x")
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID), "holds root files the accepted release does not")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "holds root files the accepted release does not",
+        )
         # A root/ directory in a system whose release has no root files.
         self.fixture.set_descriptors()
         self.fixture.stage()
         (self.repo / ".build/andarium-system/root").mkdir()
         (self.repo / ".build/andarium-system/root/init_boot-magisk.img").write_bytes(ROOT_PATCHED)
-        self.fails(self.fixture.run(app=False, decision=RELEASE_ID), "holds a root/ its manifest records no root files for")
+        self.fails(
+            self.fixture.run(app=False, decision=RELEASE_ID),
+            "holds a root/ its manifest records no root files for",
+        )
 
     def test_a_proof_is_reported_as_a_proof_and_not_for_its_root_files(self) -> None:
         self.with_root()
@@ -650,9 +892,14 @@ class CheckTests(unittest.TestCase):
                     del manifest["acceptance"]
                 else:
                     manifest["acceptance"] = acceptance
-                (self.repo / ".build/andarium-system/release-manifest.json").write_text(json.dumps(manifest))
-                self.fails(self.fixture.run(app=False, decision=RELEASE_ID),
-                           "not an accepted release", f"acceptance {acceptance!r}")
+                (self.repo / ".build/andarium-system/release-manifest.json").write_text(
+                    json.dumps(manifest)
+                )
+                self.fails(
+                    self.fixture.run(app=False, decision=RELEASE_ID),
+                    "not an accepted release",
+                    f"acceptance {acceptance!r}",
+                )
 
     def test_an_accepted_manifest_over_another_disk_fails_staged_and_packaged(self) -> None:
         # A mixed staging directory: the accepted release's manifest and input
@@ -669,8 +916,12 @@ class CheckTests(unittest.TestCase):
         self.fixture.app = self.fixture.package()
         (self.fixture.app / "andarium-system/guest/system.img").write_bytes(proof_disk)
         (self.fixture.app / "andarium-system/guest/partition-layout.json").write_text(
-            json.dumps(self.fixture.layout(proof_disk)))
-        self.fails(self.fixture.run(decision=RELEASE_ID), "guest/partition-layout.json is not the staged one")
+            json.dumps(self.fixture.layout(proof_disk))
+        )
+        self.fails(
+            self.fixture.run(decision=RELEASE_ID),
+            "guest/partition-layout.json is not the staged one",
+        )
         # Both, with a layout that agrees with its disk, as a repackaging would leave them.
         self.fixture.stage(disk=proof_disk)
         self.fixture.app = self.fixture.package()
@@ -686,7 +937,11 @@ class CheckTests(unittest.TestCase):
             self.fails(result, "is not installed here", "install-release.py")
         # What is installed under the accepted directory name must be the accepted release.
         installed = self.fixture.install()
-        write(installed, "release-manifest.json", json.dumps(self.fixture.manifest("20260101-los24-r1")))
+        write(
+            installed,
+            "release-manifest.json",
+            json.dumps(self.fixture.manifest("20260101-los24-r1")),
+        )
         self.fails(self.fixture.run(app=False), "is not the accepted " + RELEASE_ID)
         manifest = self.fixture.manifest()
         manifest["acceptance"] = "unsigned-proof"
@@ -695,7 +950,9 @@ class CheckTests(unittest.TestCase):
         self.fixture.install()
         self.passes(self.fixture.run())
 
-    def test_an_installed_layout_without_a_usable_digest_is_an_error_not_a_skipped_check(self) -> None:
+    def test_an_installed_layout_without_a_usable_digest_is_an_error_not_a_skipped_check(
+        self,
+    ) -> None:
         installed = self.fixture.install()
         layout = installed / "guest/partition-layout.json"
         digest = json.loads(layout.read_text())["system_disk"]["sha256"]
@@ -725,7 +982,11 @@ class CheckTests(unittest.TestCase):
 
     def test_a_descriptor_without_a_directory_name_fails(self) -> None:
         text = (self.repo / DESCRIPTOR).read_text()
-        write(self.repo, DESCRIPTOR, "".join(line for line in text.splitlines(True) if "DIRECTORY_NAME" not in line))
+        write(
+            self.repo,
+            DESCRIPTOR,
+            "".join(line for line in text.splitlines(True) if "DIRECTORY_NAME" not in line),
+        )
         commit(self.repo, "drop the directory name")
         self.fails(self.fixture.run(app=False), "names no release directory")
 
@@ -733,14 +994,28 @@ class CheckTests(unittest.TestCase):
         staged = self.repo / ".build/andarium-system"
         manifest = (staged / "release-manifest.json").read_text()
         layout = (staged / "guest/partition-layout.json").read_text()
-        installed = self.repo / ".build/android/releases" / f"lineage24-mainline6.18-4k-{RELEASE_ID}"
+        installed = (
+            self.repo / ".build/android/releases" / f"lineage24-mainline6.18-4k-{RELEASE_ID}"
+        )
         cases = (
-            (staged / "release-manifest.json", manifest, manifest[:-1] + ', "acceptance": "unsigned-proof"}',
-             "repeats the key acceptance"),
-            (staged / "guest/partition-layout.json", layout, layout[:-1] + ', "schema_version": 1}',
-             "repeats the key schema_version"),
-            (installed / "release-manifest.json", manifest, manifest[:-1] + ', "release_id": "x"}',
-             "repeats the key release_id"),
+            (
+                staged / "release-manifest.json",
+                manifest,
+                manifest[:-1] + ', "acceptance": "unsigned-proof"}',
+                "repeats the key acceptance",
+            ),
+            (
+                staged / "guest/partition-layout.json",
+                layout,
+                layout[:-1] + ', "schema_version": 1}',
+                "repeats the key schema_version",
+            ),
+            (
+                installed / "release-manifest.json",
+                manifest,
+                manifest[:-1] + ', "release_id": "x"}',
+                "repeats the key release_id",
+            ),
         )
         for path, original, doubled, message in cases:
             with self.subTest(path.name):
@@ -765,7 +1040,8 @@ class CheckTests(unittest.TestCase):
 
     def test_a_packaged_release_that_is_not_the_staged_one_fails(self) -> None:
         (self.fixture.app / "andarium-system/release-manifest.json").write_text(
-            json.dumps(self.fixture.manifest("20260101-los24-r1")))
+            json.dumps(self.fixture.manifest("20260101-los24-r1"))
+        )
         self.fails(self.fixture.run(decision=RELEASE_ID), "packaged system", "20260101-los24-r1")
 
     def test_a_packaged_system_disk_that_differs_from_its_layout_fails(self) -> None:
@@ -778,7 +1054,9 @@ class CheckTests(unittest.TestCase):
         self.fixture.app = self.fixture.package()
         self.fails(self.fixture.run(), "records no input trees", "cannot be checked")
         wrong = self.fixture.run(decision="20260101-los24-r1")
-        self.fails(wrong, "records no input trees", "names 20260101-los24-r1, which has no pending change")
+        self.fails(
+            wrong, "records no input trees", "names 20260101-los24-r1, which has no pending change"
+        )
         right = self.fixture.run(decision=RELEASE_ID)
         self.passes(right)
         self.assertIn("warning:", right.stderr)
@@ -808,15 +1086,29 @@ class CheckTests(unittest.TestCase):
         self.fixture.stage(later)
         self.fixture.app = self.fixture.package()
         result = self.fixture.run(decision=RELEASE_ID)
-        self.fails(result, later, "overlay changed", f"names {RELEASE_ID}, which has no pending change")
+        self.fails(
+            result, later, "overlay changed", f"names {RELEASE_ID}, which has no pending change"
+        )
         self.passes(self.fixture.run(decision=later))
 
     def test_the_list_changing_is_reported(self) -> None:
-        write(self.repo, LIST, "# list\n" + INPUTS.replace(
-            "excluded\tandroid/lineage-24/README.md\tdocumentation", "input\tandroid/lineage-24/README.md\tnow an input"))
+        write(
+            self.repo,
+            LIST,
+            "# list\n"
+            + INPUTS.replace(
+                "excluded\tandroid/lineage-24/README.md\tdocumentation",
+                "input\tandroid/lineage-24/README.md\tnow an input",
+            ),
+        )
         commit(self.repo, "list: README becomes an input")
         self.fails(self.fixture.run(), "android/lineage-24/README.md is an input now")
-        write(self.repo, LIST, "# list\n" + INPUTS.replace("input\tandroid/lineage-24/overlay\tthe product tree\n", ""))
+        write(
+            self.repo,
+            LIST,
+            "# list\n"
+            + INPUTS.replace("input\tandroid/lineage-24/overlay\tthe product tree\n", ""),
+        )
         commit(self.repo, "list: overlay is no longer an input")
         self.fails(self.fixture.run(), "android/lineage-24/overlay is no longer an input")
 
@@ -826,7 +1118,9 @@ class CheckTests(unittest.TestCase):
         self.fails(self.fixture.run(), "android/lineage-24/overlay was removed")
 
     def test_a_recorded_tree_that_is_in_no_history_is_said_so(self) -> None:
-        self.fixture.set_descriptors(trees={**self.fixture.trees, "android/lineage-24/overlay": "e" * 40})
+        self.fixture.set_descriptors(
+            trees={**self.fixture.trees, "android/lineage-24/overlay": "e" * 40}
+        )
         self.fixture.stage(trees={**self.fixture.trees, "android/lineage-24/overlay": "e" * 40})
         self.fixture.app = self.fixture.package()
         self.fails(self.fixture.run(), "android/lineage-24/overlay changed", "is not in the last")
@@ -836,7 +1130,12 @@ class CheckTests(unittest.TestCase):
         plain.mkdir()
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--repository", str(plain), "--android-release"],
-            capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
         self.fails(result, "not a Git work tree")
 
     def test_a_kernel_behind_its_series_names_the_changed_paths(self) -> None:
@@ -845,8 +1144,13 @@ class CheckTests(unittest.TestCase):
         commit(self.repo, "kernel: add a shared topic")
         result = self.fixture.run()
         self.fails(
-            result, KERNEL_ID, "behind its patch series", METADATA, "0002-three.patch",
-            "kernel: add a shared topic")
+            result,
+            KERNEL_ID,
+            "behind its patch series",
+            METADATA,
+            "0002-three.patch",
+            "kernel: add a shared topic",
+        )
         self.assertEqual(self.fixture.run(decision=RELEASE_ID).returncode, 1)
         self.passes(self.fixture.run(decision=KERNEL_ID))
         self.assertIn("kernel: add a shared topic", self.fixture.run(decision=KERNEL_ID).stderr)
@@ -855,13 +1159,20 @@ class CheckTests(unittest.TestCase):
         self.fixture.set_descriptors(kernel_tree="f" * 40)
         self.fails(self.fixture.run(app=False), "behind its patch series", "is not in the last")
 
-    def test_a_packaged_kernel_that_is_not_the_accepted_one_fails_whatever_the_decision(self) -> None:
+    def test_a_packaged_kernel_that_is_not_the_accepted_one_fails_whatever_the_decision(
+        self,
+    ) -> None:
         self.fixture.app = self.fixture.package(release="6.18.98-gdeadbeef0000")
         self.fails(
             self.fixture.run(decision=f"{RELEASE_ID} {KERNEL_ID}"),
-            "6.18.98-gdeadbeef0000", KERNEL_RELEASE, "package the frameworks")
+            "6.18.98-gdeadbeef0000",
+            KERNEL_RELEASE,
+            "package the frameworks",
+        )
 
-    def test_a_packaged_kernel_built_as_another_user_or_host_fails_whatever_the_decision(self) -> None:
+    def test_a_packaged_kernel_built_as_another_user_or_host_fails_whatever_the_decision(
+        self,
+    ) -> None:
         # The build user and host are personal values: the verdict says that
         # the pair is wrong and never repeats it.
         cases = {
@@ -884,40 +1195,68 @@ class CheckTests(unittest.TestCase):
     def test_a_packaged_kernel_configuration_behind_its_fragments_is_pending(self) -> None:
         stale = CONFIG.replace("CONFIG_BINDER=y", "# CONFIG_BINDER is not set")
         self.fixture.app = self.fixture.package(config=stale)
-        write(self.repo, "kernel/mainline-6.18/config/android.fragment", "CONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\nCONFIG_HZ=250\n")
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android.fragment",
+            "CONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\nCONFIG_HZ=250\n",
+        )
         commit(self.repo, "config: tick at 250 Hz")
         result = self.fixture.run()
         self.fails(
-            result, "configuration is behind its fragments", "CONFIG_BINDER", "CONFIG_HZ: ",
-            "requests 250", "config: tick at 250 Hz")
+            result,
+            "configuration is behind its fragments",
+            "CONFIG_BINDER",
+            "CONFIG_HZ: ",
+            "requests 250",
+            "config: tick at 250 Hz",
+        )
         self.passes(self.fixture.run(decision=KERNEL_ID))
 
     def test_a_required_or_forbidden_symbol_of_the_product_is_checked(self) -> None:
-        write(self.repo, "kernel/mainline-6.18/config/android-required-builtins.txt", "CONFIG_BINDER\nCONFIG_NEWLY_REQUIRED\n")
-        write(self.repo, "kernel/mainline-6.18/config/android-forbidden-options.txt", "CONFIG_NFS_FS\nCONFIG_UML\n")
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android-required-builtins.txt",
+            "CONFIG_BINDER\nCONFIG_NEWLY_REQUIRED\n",
+        )
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android-forbidden-options.txt",
+            "CONFIG_NFS_FS\nCONFIG_UML\n",
+        )
         commit(self.repo, "policy: a new required builtin")
         self.fails(self.fixture.run(), "CONFIG_NEWLY_REQUIRED", "CONFIG_UML")
 
     def test_the_last_fragment_that_names_a_symbol_owns_it(self) -> None:
-        write(self.repo, "kernel/mainline-6.18/config/android.fragment", "CONFIG_MODULES=y\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\n")
+        write(
+            self.repo,
+            "kernel/mainline-6.18/config/android.fragment",
+            "CONFIG_MODULES=y\nCONFIG_BINDER=y\n# CONFIG_NFS_FS is not set\n",
+        )
         commit(self.repo, "config: product overrides the shared policy")
         self.fails(self.fixture.run(), "CONFIG_MODULES", "android.fragment requests y")
 
     def test_a_kernel_without_a_configuration_fails(self) -> None:
         image = b"\x7fELF" + f"Linux version {KERNEL_RELEASE} ({NEUTRAL_BUILDER}) #1\n".encode()
         (self.fixture.app / "Frameworks" / f"{FRAMEWORK}.framework" / FRAMEWORK).write_bytes(
-            macho({"__uml_elf": image}))
+            macho({"__uml_elf": image})
+        )
         self.fails(self.fixture.run(decision=KERNEL_ID), "carries no configuration")
 
     def test_a_runtime_without_a_kernel_image_fails(self) -> None:
         (self.fixture.app / "Frameworks" / f"{FRAMEWORK}.framework" / FRAMEWORK).write_bytes(
-            macho({"__other": b"x"}))
+            macho({"__other": b"x"})
+        )
         self.fails(self.fixture.run(decision=KERNEL_ID), "carries no __uml_elf")
 
     def test_naming_no_artifact_is_refused(self) -> None:
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo)],
-            capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+        )
         self.assertEqual(result.returncode, 2)
 
 
@@ -931,23 +1270,38 @@ NOTICE = "Copyright (c) 2020 The Authors\n\nPermission is granted to anyone to u
 
 def licences_of(notice: str) -> dict:
     """The licences.json of an artifact whose one library states `notice`."""
-    return {"release_id": RELEASE_ID, "libraries": [
-        {"path": "/system/lib64/libz.so", "labels": [], "notices": [{"id": "n1", "text": notice}]}]}
+    return {
+        "release_id": RELEASE_ID,
+        "libraries": [
+            {
+                "path": "/system/lib64/libz.so",
+                "labels": [],
+                "notices": [{"id": "n1", "text": notice}],
+            }
+        ],
+    }
 
 
 def aot_blob(
-    manifest_sha256: str, release_id: str = RELEASE_ID, filler: int = 1,
+    manifest_sha256: str,
+    release_id: str = RELEASE_ID,
+    filler: int = 1,
     system_sha256: str = AOT_SYSTEM_SHA256,
 ) -> bytes:
     """A blob of the layout rewrite.py gives one (verify reads its libraries
     and tables), with the release it names; `filler` makes two differ."""
     blob = layout_blob(filler)
-    blob[release_artifact.BLOB_RELEASE_ID_OFFSET:
-         release_artifact.BLOB_RELEASE_ID_OFFSET + len(release_id)] = release_id.encode()
-    blob[release_artifact.BLOB_MANIFEST_SHA256_OFFSET:
-         release_artifact.BLOB_MANIFEST_SHA256_OFFSET + 32] = bytes.fromhex(manifest_sha256)
-    blob[release_artifact.BLOB_SYSTEM_SHA256_OFFSET:
-         release_artifact.BLOB_SYSTEM_SHA256_OFFSET + 32] = bytes.fromhex(system_sha256)
+    blob[
+        release_artifact.BLOB_RELEASE_ID_OFFSET : release_artifact.BLOB_RELEASE_ID_OFFSET
+        + len(release_id)
+    ] = release_id.encode()
+    blob[
+        release_artifact.BLOB_MANIFEST_SHA256_OFFSET : release_artifact.BLOB_MANIFEST_SHA256_OFFSET
+        + 32
+    ] = bytes.fromhex(manifest_sha256)
+    blob[
+        release_artifact.BLOB_SYSTEM_SHA256_OFFSET : release_artifact.BLOB_SYSTEM_SHA256_OFFSET + 32
+    ] = bytes.fromhex(system_sha256)
     return bytes(blob)
 
 
@@ -960,27 +1314,39 @@ class AotTests(unittest.TestCase):
         self.repo = self.fixture.repo
         for index, relative in enumerate(release_artifact.GENERATOR_INPUTS):
             write(self.repo, relative, f"generator input {index}\n")
-        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
-        write(self.repo, "tools/aot/libraries.txt",
-              "library /system/lib64/libz.so\nboot /system/framework/arm64/boot*.oat\n")
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
+        write(
+            self.repo,
+            "tools/aot/libraries.txt",
+            "library /system/lib64/libz.so\nboot /system/framework/arm64/boot*.oat\n",
+        )
         commit(self.repo, "the AOT tools")
         # What the runtime reads from the packaged system, as the blob of the release binds it.
         self.identity = release_artifact.release_identity(self.fixture.app / "andarium-system")
         self.bound = {key: self.identity[key] for key in release_artifact.RELEASE_KEYS}
         self.blob = aot_blob(self.identity["release_manifest_sha256"])
 
-    def accept(self, archives: str = "no", release_id: str = RELEASE_ID, install: bool = True) -> dict:
+    def accept(
+        self, archives: str = "no", release_id: str = RELEASE_ID, install: bool = True
+    ) -> dict:
         """An artifact of the fixture's tools, installed beside the release, and the descriptor that accepts it."""
         directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
         (directory / "blob.bin").write_bytes(self.blob)
-        write(directory, "manifest.json", json.dumps({"release_id": RELEASE_ID, "blob_bytes": len(self.blob)}))
+        write(
+            directory,
+            "manifest.json",
+            json.dumps({"release_id": RELEASE_ID, "blob_bytes": len(self.blob)}),
+        )
         write(directory, "licences.json", json.dumps(licences_of(NOTICE)))
         libraries, boot = release_artifact.library_list(self.repo)
-        description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
+        description = release_artifact.write_description(
+            directory, self.bound, libraries, boot, self.repo
+        )
         text = release_artifact.render_accepted(
-            description, release_artifact.sha256_file(directory / "artifact.json"), archives)
+            description, release_artifact.sha256_file(directory / "artifact.json"), archives
+        )
         write(self.repo, AOT_DESCRIPTOR, text.replace(f"'{RELEASE_ID}'", f"'{release_id}'"))
         commit(self.repo, "accept the AOT artifact")
         if not install:
@@ -990,9 +1356,13 @@ class AotTests(unittest.TestCase):
     def package_aot(self, blob: bytes | None = None) -> None:
         framework = self.fixture.app / "Frameworks" / f"{AOT_FRAMEWORK}.framework"
         framework.mkdir(parents=True, exist_ok=True)
-        (framework / AOT_FRAMEWORK).write_bytes(macho({"__text": self.blob if blob is None else blob}))
+        (framework / AOT_FRAMEWORK).write_bytes(
+            macho({"__text": self.blob if blob is None else blob})
+        )
 
-    def link_runtime(self, command: int = LC_LOAD_DYLIB, name: str = "@rpath/UmlArm64Aot.framework/UmlArm64Aot") -> None:
+    def link_runtime(
+        self, command: int = LC_LOAD_DYLIB, name: str = "@rpath/UmlArm64Aot.framework/UmlArm64Aot"
+    ) -> None:
         """The packaged Android runtime with a load command that names the AOT framework."""
         runtime = self.fixture.app / "Frameworks" / f"{FRAMEWORK}.framework" / FRAMEWORK
         runtime.write_bytes(macho({"__uml_elf": kernel_image()}, ((command, name),)))
@@ -1011,7 +1381,9 @@ class AotTests(unittest.TestCase):
     def test_no_accepted_artifact_and_no_framework_passes(self) -> None:
         result = self.run_check()
         self.passes(result)
-        self.assertIn("no AOT artifact is accepted, and the application carries none", result.stdout)
+        self.assertIn(
+            "no AOT artifact is accepted, and the application carries none", result.stdout
+        )
 
     def test_a_framework_without_an_accepted_artifact_fails(self) -> None:
         self.package_aot()
@@ -1028,32 +1400,34 @@ class AotTests(unittest.TestCase):
         self.accept("no")
         self.passes(self.run_check())
 
-    def test_the_accepted_blob_in_an_archive_passes_when_the_switch_is_yes(self) -> None:
-        self.accept("yes")
-        self.package_aot()
-        result = self.run_check()
-        self.passes(result)
-        self.assertIn("is the blob of the AOT artifact of", result.stdout)
-        self.assertIn("generator inputs are the ones on this commit", result.stdout)
-
     def test_a_runtime_that_links_the_framework_fails_an_application_without_it(self) -> None:
         # With no accepted artifact, with the switch at no and with it at yes:
         # dyld refuses the launch whatever the descriptor says.
         self.link_runtime()
-        self.fails(self.run_check(), f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework",
-                   "dyld refuses to launch")
+        self.fails(
+            self.run_check(),
+            f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework",
+            "dyld refuses to launch",
+        )
         self.accept("no")
-        self.fails(self.run_check(), f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework")
+        self.fails(
+            self.run_check(), f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework"
+        )
         self.accept("yes")
-        self.fails(self.run_check(), f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework",
-                   "carries no AOT framework")
+        self.fails(
+            self.run_check(),
+            f"the packaged runtime {FRAMEWORK} links UmlArm64Aot.framework",
+            "carries no AOT framework",
+        )
         # The framework present is the passing direction.
         self.package_aot()
         self.passes(self.run_check())
 
     def test_a_runtime_that_is_cut_short_ends_in_the_checks_own_error(self) -> None:
         def thin(commands: bytes, count: int) -> bytes:
-            header = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, count, len(commands), 0, 0)
+            header = struct.pack(
+                "<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 6, count, len(commands), 0, 0
+            )
             return header + commands
 
         runtime = self.fixture.app / "Frameworks" / f"{FRAMEWORK}.framework" / FRAMEWORK
@@ -1062,16 +1436,24 @@ class AotTests(unittest.TestCase):
             ("a header that counts commands there are none of", thin(b"", 2)),
             ("a command shorter than its header", thin(struct.pack("<II", LC_LOAD_DYLIB, 4), 1)),
             ("a dylib command with no name", thin(struct.pack("<II", LC_LOAD_DYLIB, 8), 1)),
-            ("a command that runs past the end", thin(struct.pack("<II", LC_LOAD_DYLIB, 4096) + b"\0" * 8, 1)),
-            ("a dylib name outside its command",
-             thin(struct.pack("<IIIIII", LC_LOAD_DYLIB, 24, 4096, 2, 0x10000, 0x10000), 1)),
+            (
+                "a command that runs past the end",
+                thin(struct.pack("<II", LC_LOAD_DYLIB, 4096) + b"\0" * 8, 1),
+            ),
+            (
+                "a dylib name outside its command",
+                thin(struct.pack("<IIIIII", LC_LOAD_DYLIB, 24, 4096, 2, 0x10000, 0x10000), 1),
+            ),
         ):
             with self.subTest(name):
                 runtime.write_bytes(content)
                 result = self.run_check()
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
-                self.assertIn(f"the packaged framework {FRAMEWORK} cannot be read as a Mach-O file", result.stderr)
+                self.assertIn(
+                    f"the packaged framework {FRAMEWORK} cannot be read as a Mach-O file",
+                    result.stderr,
+                )
         # A file that is not a Mach-O at all names nothing: nothing to refuse.
         runtime.write_bytes(macho({"__uml_elf": kernel_image()}))
         other = self.fixture.app / "Frameworks/Other.framework"
@@ -1096,25 +1478,32 @@ class AotTests(unittest.TestCase):
     def test_another_blob_fails_and_no_decision_covers_it(self) -> None:
         self.accept("yes")
         self.package_aot(aot_blob(self.identity["release_manifest_sha256"], filler=2))
-        self.fails(self.run_check(decision=f"aot-{RELEASE_ID}"), "is not the blob of the AOT artifact")
+        self.fails(
+            self.run_check(decision=f"aot-{RELEASE_ID}"), "is not the blob of the AOT artifact"
+        )
 
     def test_a_blob_made_from_another_system_than_the_packaged_one_fails(self) -> None:
         # The descriptor names this blob, but the packaged system is not the
         # release it was made from: the runtime would run without it.
         # (The release ID is the descriptor's: another one fails before this.)
-        for field, other in (("manifest", {"manifest_sha256": "cc" * 32}),
-                             ("system partition", {"system_sha256": "dd" * 32})):
+        for field, other in (
+            ("manifest", {"manifest_sha256": "cc" * 32}),
+            ("system partition", {"system_sha256": "dd" * 32}),
+        ):
             with self.subTest(field=field):
                 arguments = {"manifest_sha256": self.identity["release_manifest_sha256"], **other}
                 self.blob = aot_blob(**arguments)
                 # The artifact binds the same release as its blob: only the packaged system differs.
-                self.bound = {"release_id": RELEASE_ID,
-                              "release_manifest_sha256": arguments["manifest_sha256"],
-                              "system_partition_sha256": arguments.get("system_sha256", AOT_SYSTEM_SHA256)}
+                self.bound = {
+                    "release_id": RELEASE_ID,
+                    "release_manifest_sha256": arguments["manifest_sha256"],
+                    "system_partition_sha256": arguments.get("system_sha256", AOT_SYSTEM_SHA256),
+                }
                 self.accept("yes")
                 self.package_aot()
-                self.fails(self.run_check(), "was not made from the packaged system",
-                           "run without it")
+                self.fails(
+                    self.run_check(), "was not made from the packaged system", "run without it"
+                )
         # The same blob with the packaged system's own values passes, and says so.
         self.blob = aot_blob(self.identity["release_manifest_sha256"])
         self.bound = {key: self.identity[key] for key in release_artifact.RELEASE_KEYS}
@@ -1136,8 +1525,12 @@ class AotTests(unittest.TestCase):
         disk = hashlib.sha256(DISK).hexdigest()
         manifest = self.fixture.proof_manifest()
         manifest["producer"] = {"system_disk_sha256": disk}
-        manifest["proof_staging"] = {"derived": [], "from": [], "staged_disk_sha256": disk,
-                                     "original_manifest_sha256": "ab" * 32}
+        manifest["proof_staging"] = {
+            "derived": [],
+            "from": [],
+            "staged_disk_sha256": disk,
+            "original_manifest_sha256": "ab" * 32,
+        }
         text = json.dumps(manifest)
         own = hashlib.sha256(text.encode("utf-8")).hexdigest()
         legacy = json.loads(text)
@@ -1145,27 +1538,44 @@ class AotTests(unittest.TestCase):
         broken = json.loads(text)
         broken["proof_staging"]["staged_disk_sha256"] = "dd" * 32
         broken["producer"]["system_disk_sha256"] = "dd" * 32
-        for index, (label, digest, named, content) in enumerate((
+        for index, (label, digest, named, content) in enumerate(
+            (
                 ("as built", "ab" * 32, ["release_id"], text),
                 ("staged file", own, ["release_id"], text),
                 ("another manifest", "cc" * 32, ["release_id", "release_manifest_sha256"], text),
-                ("as built by the earlier stager", "ab" * 32, ["release_id", "release_manifest_sha256"],
-                 json.dumps(legacy)))):
+                (
+                    "as built by the earlier stager",
+                    "ab" * 32,
+                    ["release_id", "release_manifest_sha256"],
+                    json.dumps(legacy),
+                ),
+            )
+        ):
             with self.subTest(label):
                 self.blob = aot_blob(digest, filler=index + 1)
-                self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": digest,
-                              "system_partition_sha256": AOT_SYSTEM_SHA256}
+                self.bound = {
+                    "release_id": RELEASE_ID,
+                    "release_manifest_sha256": digest,
+                    "system_partition_sha256": AOT_SYSTEM_SHA256,
+                }
                 self.accept("yes")
                 self.package_aot()
                 write(self.fixture.app / "andarium-system", "release-manifest.json", content)
                 result = self.run_check()
-                self.fails(result, "was not made from the packaged system",
-                           f"{', '.join(named)} differ", "an unsigned proof image")
+                self.fails(
+                    result,
+                    "was not made from the packaged system",
+                    f"{', '.join(named)} differ",
+                    "an unsigned proof image",
+                )
         # A staged disk that is not the layout's contradicts it: the proof has no identity at all
         # (neither digest names it), so the packaged blob cannot be compared with it.
         self.blob = aot_blob("ab" * 32, filler=9)
-        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
-                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.bound = {
+            "release_id": RELEASE_ID,
+            "release_manifest_sha256": "ab" * 32,
+            "system_partition_sha256": AOT_SYSTEM_SHA256,
+        }
         self.accept("yes")
         self.package_aot()
         write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(broken))
@@ -1173,8 +1583,11 @@ class AotTests(unittest.TestCase):
         # The same manifest that does not state it is named by its own bytes alone.
         del manifest["proof_staging"]
         self.blob = aot_blob("ab" * 32)
-        self.bound = {"release_id": RELEASE_ID, "release_manifest_sha256": "ab" * 32,
-                      "system_partition_sha256": AOT_SYSTEM_SHA256}
+        self.bound = {
+            "release_id": RELEASE_ID,
+            "release_manifest_sha256": "ab" * 32,
+            "system_partition_sha256": AOT_SYSTEM_SHA256,
+        }
         self.accept("yes")
         self.package_aot()
         write(self.fixture.app / "andarium-system", "release-manifest.json", json.dumps(manifest))
@@ -1195,7 +1608,9 @@ class AotTests(unittest.TestCase):
     def test_a_packaged_system_that_states_no_release_cannot_be_compared(self) -> None:
         self.accept("yes")
         self.package_aot()
-        (self.fixture.app / "andarium-system/guest/partition-layout.json").write_text("{}", encoding="utf-8")
+        (self.fixture.app / "andarium-system/guest/partition-layout.json").write_text(
+            "{}", encoding="utf-8"
+        )
         self.fails(self.run_check(), "cannot be compared with the packaged system")
 
     def test_a_framework_without_a_text_section_fails(self) -> None:
@@ -1216,11 +1631,42 @@ class AotTests(unittest.TestCase):
         write(self.repo, "tools/aot/asm.py", "changed\n")
         commit(self.repo, "aot: change the assembler")
         result = self.run_check()
-        self.fails(result, "is behind this commit", "tools/aot/asm.py", "aot: change the assembler",
-                   f"PENDING_INPUTS_DECISION=aot-{RELEASE_ID}")
+        self.fails(
+            result,
+            "is behind this commit",
+            "tools/aot/asm.py",
+            "aot: change the assembler",
+            f"PENDING_INPUTS_DECISION=aot-{RELEASE_ID}",
+        )
         decided = self.run_check(decision=f"aot-{RELEASE_ID}")
         self.passes(decided)
         self.assertIn("the archive will not carry it", decided.stderr)
+
+    def test_a_pinned_legacy_artifact_is_pending_on_the_rewriter(self) -> None:
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 3\n")
+        blob = bytearray(self.blob)
+        struct.pack_into(
+            "<8sI",
+            blob,
+            0,
+            release_artifact.LEGACY_BLOB_MAGIC,
+            release_artifact.LEGACY_BLOB_VERSION,
+        )
+        self.blob = bytes(blob)
+        self.accept("yes")
+        self.package_aot()
+        current = self.run_check()
+        self.passes(current)
+        self.assertIn("is the blob of the AOT artifact of", current.stdout)
+        self.assertIn("generator inputs are the ones on this commit", current.stdout)
+        write(self.repo, "tools/aot/rewrite.py", "BLOB_VERSION = 4\n")
+        commit(self.repo, "aot: the v4 rewriter")
+        self.fails(
+            self.run_check(),
+            "is behind this commit",
+            "tools/aot/rewrite.py",
+            f"PENDING_INPUTS_DECISION=aot-{RELEASE_ID}",
+        )
 
     def test_a_decision_for_another_artifact_covers_nothing(self) -> None:
         self.accept("yes")
@@ -1234,12 +1680,32 @@ class AotTests(unittest.TestCase):
         self.package_aot()
         self.fails(self.run_check(), "is not installed", ".build/android/aot/")
 
-    def test_an_installed_artifact_that_is_not_the_accepted_one_fails(self) -> None:
-        self.accept("yes")
-        directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
-        (directory / "blob.bin").write_bytes(aot_blob(self.identity["release_manifest_sha256"], filler=3))
-        self.package_aot()
-        self.fails(self.run_check(), "the installed AOT artifact is not the accepted one")
+    def test_the_archive_refuses_an_invalid_installed_blob(self) -> None:
+        with self.subTest("the installed digest differs"):
+            self.accept("yes")
+            directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
+            (directory / "blob.bin").write_bytes(
+                aot_blob(self.identity["release_manifest_sha256"], filler=3)
+            )
+            self.package_aot()
+            self.fails(
+                self.run_check(),
+                "the installed AOT artifact is not the accepted one",
+                "differs from the artifact's digest",
+            )
+
+        with self.subTest("both digests match but the blob version is incompatible"):
+            blob = bytearray(self.blob)
+            struct.pack_into("<8sI", blob, 0, release_artifact.BLOB_MAGIC, 3)
+            self.blob = bytes(blob)
+            self.accept("yes")
+            self.package_aot()
+            self.fails(
+                self.run_check(),
+                "the installed AOT artifact is not the accepted one",
+                "the packaged AOT blob cannot be compared",
+                "layout mark UMLAOT20 requires at least version 4, found 3",
+            )
 
     def test_a_dirty_generator_input_fails(self) -> None:
         self.accept("yes")
@@ -1250,18 +1716,26 @@ class AotTests(unittest.TestCase):
     def test_naming_only_aot_is_enough(self) -> None:
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--repository", str(self.repo), "--aot"],
-            check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
         self.passes(result)
-
 
     # --acknowledgements: the list the application shows was generated from
     # the notices of the accepted AOT artifact.
 
     def run_acknowledgements(self, *arguments: str, decision: str | None = None, app: bool = True):
-        return self.fixture.run("--aot", "--acknowledgements", *arguments, decision=decision, app=app)
+        return self.fixture.run(
+            "--aot", "--acknowledgements", *arguments, decision=decision, app=app
+        )
 
     def installed_digest(self) -> str:
-        return release_artifact.sha256_file(self.repo / ".build/android/aot" / AOT_DIRECTORY / "licences.json")
+        return release_artifact.sha256_file(
+            self.repo / ".build/android/aot" / AOT_DIRECTORY / "licences.json"
+        )
 
     def listing(self, digest: str | None = None) -> dict:
         """The list the generator writes for the installed artifact (its
@@ -1270,12 +1744,21 @@ class AotTests(unittest.TestCase):
         directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
         licences = json.loads((directory / "licences.json").read_text(encoding="utf-8"))
         return {
-            "schema": 1, "generated_from": {"aot_licences_sha256": digest or self.installed_digest()},
-            "groups": [], "licenses": {},
-            "projects": [generator.translated_project(generator.notices_of(licences))]}
+            "schema": 1,
+            "generated_from": {"aot_licences_sha256": digest or self.installed_digest()},
+            "groups": [],
+            "licenses": {},
+            "projects": [generator.translated_project(generator.notices_of(licences))],
+        }
 
-    def acknowledge(self, digest: str | None = None, *, tree: bool = True, bundle: bool = True,
-                    document: dict | None = None) -> str:
+    def acknowledge(
+        self,
+        digest: str | None = None,
+        *,
+        tree: bool = True,
+        bundle: bool = True,
+        document: dict | None = None,
+    ) -> str:
         """The list generated from the notices of the installed artifact, or of
         one whose licences.json has `digest`, in the work tree (committed) and
         in the application."""
@@ -1297,7 +1780,9 @@ class AotTests(unittest.TestCase):
         self.passes(result)
         self.assertIn("the Acknowledgements list the notices of the AOT artifact of", result.stdout)
 
-    def test_a_list_generated_from_other_notices_fails_naming_the_generator_and_no_decision_covers_it(self) -> None:
+    def test_a_list_generated_from_other_notices_fails_naming_the_generator_and_no_decision_covers_it(
+        self,
+    ) -> None:
         self.accept("yes")
         self.package_aot()
         stale = self.acknowledge("ab" * 32)
@@ -1305,9 +1790,13 @@ class AotTests(unittest.TestCase):
             with self.subTest(decision=decision):
                 result = self.run_acknowledgements(decision=decision)
                 self.fails(
-                    result, "the Acknowledgements list the notices of another AOT artifact",
-                    f"generated from licences.json {stale[:10]}", f"the accepted artifact's is {self.installed_digest()[:10]}",
-                    f"regenerate the list with {GENERATOR}", "then commit it")
+                    result,
+                    "the Acknowledgements list the notices of another AOT artifact",
+                    f"generated from licences.json {stale[:10]}",
+                    f"the accepted artifact's is {self.installed_digest()[:10]}",
+                    f"regenerate the list with {GENERATOR}",
+                    "then commit it",
+                )
 
     def test_a_new_accepted_artifact_with_other_notices_makes_the_list_stale(self) -> None:
         self.accept("yes")
@@ -1318,11 +1807,21 @@ class AotTests(unittest.TestCase):
         directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
         write(directory, "licences.json", json.dumps(licences_of("a notice that was not there\n")))
         libraries, boot = release_artifact.library_list(self.repo)
-        description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
-        write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
-            description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+        description = release_artifact.write_description(
+            directory, self.bound, libraries, boot, self.repo
+        )
+        write(
+            self.repo,
+            AOT_DESCRIPTOR,
+            release_artifact.render_accepted(
+                description, release_artifact.sha256_file(directory / "artifact.json"), "yes"
+            ),
+        )
         commit(self.repo, "accept the next AOT artifact")
-        self.fails(self.run_acknowledgements(), "the Acknowledgements list the notices of another AOT artifact")
+        self.fails(
+            self.run_acknowledgements(),
+            "the Acknowledgements list the notices of another AOT artifact",
+        )
         self.acknowledge()
         self.passes(self.run_acknowledgements())
 
@@ -1340,28 +1839,37 @@ class AotTests(unittest.TestCase):
     def test_a_list_that_records_no_digest_fails(self) -> None:
         self.accept("yes")
         self.package_aot()
-        for document in ({"schema": 1}, {"schema": 1, "generated_from": []},
-                         {"schema": 1, "generated_from": {"aot_licences_sha256": 7}}):
+        for document in (
+            {"schema": 1},
+            {"schema": 1, "generated_from": []},
+            {"schema": 1, "generated_from": {"aot_licences_sha256": 7}},
+        ):
             with self.subTest(document=document):
                 self.acknowledge(document=document)
-                self.fails(self.run_acknowledgements(), "record no digest of the AOT notices",
-                           "generated_from.aot_licences_sha256", f"regenerate the list with {GENERATOR}")
+                self.fails(
+                    self.run_acknowledgements(),
+                    "record no digest of the AOT notices",
+                    "generated_from.aot_licences_sha256",
+                    f"regenerate the list with {GENERATOR}",
+                )
 
     def test_an_application_without_a_list_fails(self) -> None:
         self.accept("yes")
         self.package_aot()
         self.acknowledge(bundle=False)
-        self.fails(self.run_acknowledgements(), "cannot be compared", "Acknowledgements.json is unreadable")
+        self.fails(
+            self.run_acknowledgements(), "cannot be compared", "Acknowledgements.json is unreadable"
+        )
 
     def test_without_the_option_the_list_is_not_read(self) -> None:
         self.accept("yes")
         self.package_aot()
         self.passes(self.run_check())
 
-    def test_the_option_needs_the_aot_artifact_named(self) -> None:
+    def test_the_option_needs_an_artifact_named(self) -> None:
         result = self.fixture.run("--acknowledgements")
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("name --aot too", result.stderr)
+        self.assertIn("name --aot or --deckarium-image too", result.stderr)
 
     def test_an_application_that_may_not_carry_the_component_is_not_compared(self) -> None:
         # The notices page is shown only where the framework is: with the
@@ -1382,14 +1890,25 @@ class AotTests(unittest.TestCase):
             return document
 
         cases = {
-            "a notice text": (lambda project, _: project["texts"][0].update(
-                text=project["texts"][0]["text"] + "\nAn added condition.\n"), "texts"),
-            "a notice title": (lambda project, _: project["texts"][0].update(title="Another"), "texts"),
+            "a notice text": (
+                lambda project, _: project["texts"][0].update(
+                    text=project["texts"][0]["text"] + "\nAn added condition.\n"
+                ),
+                "texts",
+            ),
+            "a notice title": (
+                lambda project, _: project["texts"][0].update(title="Another"),
+                "texts",
+            ),
             "a notice dropped": (lambda project, _: project.update(texts=[]), "texts"),
-            "the framework it needs": (lambda project, _: project.update(requires_framework="Other"),
-                                       "requires_framework"),
-            "the framework it needs removed": (lambda project, _: project.pop("requires_framework"),
-                                               "requires_framework"),
+            "the framework it needs": (
+                lambda project, _: project.update(requires_framework="Other"),
+                "requires_framework",
+            ),
+            "the framework it needs removed": (
+                lambda project, _: project.pop("requires_framework"),
+                "requires_framework",
+            ),
             "its parent": (lambda project, _: project.update(parent="linux"), "parent"),
             "its group": (lambda project, _: project.update(group="libraries"), "group"),
         }
@@ -1398,12 +1917,16 @@ class AotTests(unittest.TestCase):
                 self.acknowledge(document=edited(change))
                 self.fails(
                     self.run_acknowledgements(),
-                    "entry is not the one the notices of the AOT artifact of", f"in: {field}",
-                    f"regenerate the list with {GENERATOR}")
+                    "entry is not the one the notices of the AOT artifact of",
+                    f"in: {field}",
+                    f"regenerate the list with {GENERATOR}",
+                )
         # No decision covers it.
         self.acknowledge(document=edited(cases["a notice text"][0]))
-        self.fails(self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
-                   "entry is not the one the notices of the AOT artifact of")
+        self.fails(
+            self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
+            "entry is not the one the notices of the AOT artifact of",
+        )
         # The list as generated passes again.
         self.acknowledge()
         self.passes(self.run_acknowledgements())
@@ -1427,32 +1950,59 @@ class AotTests(unittest.TestCase):
     def test_notices_that_cannot_be_listed_fail(self) -> None:
         self.accept("yes")
         directory = self.repo / ".build/android/aot" / AOT_DIRECTORY
-        for licences in ({"release_id": RELEASE_ID, "libraries": []},
-                         {"release_id": RELEASE_ID, "libraries": [{"path": "/p"}]}):
+        for licences in (
+            {"release_id": RELEASE_ID, "libraries": []},
+            {"release_id": RELEASE_ID, "libraries": [{"path": "/p"}]},
+        ):
             with self.subTest(licences=licences):
                 write(directory, "licences.json", json.dumps(licences))
                 libraries, boot = release_artifact.library_list(self.repo)
-                description = release_artifact.write_description(directory, self.bound, libraries, boot, self.repo)
-                write(self.repo, AOT_DESCRIPTOR, release_artifact.render_accepted(
-                    description, release_artifact.sha256_file(directory / "artifact.json"), "yes"))
+                description = release_artifact.write_description(
+                    directory, self.bound, libraries, boot, self.repo
+                )
+                write(
+                    self.repo,
+                    AOT_DESCRIPTOR,
+                    release_artifact.render_accepted(
+                        description,
+                        release_artifact.sha256_file(directory / "artifact.json"),
+                        "yes",
+                    ),
+                )
                 commit(self.repo, "accept an artifact without notices")
                 self.package_aot()
-                self.acknowledge(self.installed_digest(), document={
-                    "schema": 1, "generated_from": {"aot_licences_sha256": self.installed_digest()},
-                    "projects": []})
+                self.acknowledge(
+                    self.installed_digest(),
+                    document={
+                        "schema": 1,
+                        "generated_from": {"aot_licences_sha256": self.installed_digest()},
+                        "projects": [],
+                    },
+                )
                 self.fails(self.run_acknowledgements(), "cannot be listed in the Acknowledgements")
 
-    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_fails_whatever_is_decided(self) -> None:
+    def test_an_artifact_that_is_not_installed_cannot_be_compared_and_fails_whatever_is_decided(
+        self,
+    ) -> None:
         self.accept("yes", install=False)
         self.package_aot()
-        self.acknowledge("ab" * 32, document={
-            "schema": 1, "generated_from": {"aot_licences_sha256": "ab" * 32}, "projects": []})
+        self.acknowledge(
+            "ab" * 32,
+            document={
+                "schema": 1,
+                "generated_from": {"aot_licences_sha256": "ab" * 32},
+                "projects": [],
+            },
+        )
         for decision in (None, f"aot-{RELEASE_ID}"):
             with self.subTest(decision=decision):
                 result = self.run_acknowledgements(decision=decision)
                 self.fails(
-                    result, "the Acknowledgements cannot be compared with the notices of the AOT artifact of",
-                    "is not installed", "install-release.py --aot-artifact")
+                    result,
+                    "the Acknowledgements cannot be compared with the notices of the AOT artifact of",
+                    "is not installed",
+                    "install-release.py --aot-artifact",
+                )
                 if decision is not None:
                     # The decision covers the tools that cannot be compared, not the list.
                     self.assertIn("the archive will not carry it", result.stderr)
@@ -1462,7 +2012,8 @@ class AotTests(unittest.TestCase):
         self.package_aot()
         self.fails(
             self.run_acknowledgements(decision=f"aot-{RELEASE_ID}"),
-            "the Acknowledgements cannot be compared with the notices of the AOT artifact of")
+            "the Acknowledgements cannot be compared with the notices of the AOT artifact of",
+        )
 
     def test_an_artifact_that_is_not_installed_is_only_pending_without_the_list_check(self) -> None:
         # The option asks for the list; without it the tools finding alone stays
@@ -1484,15 +2035,26 @@ class ConfigParityTests(unittest.TestCase):
     """The symbol check agrees with the kernel build's own (config-fragments.sh)."""
 
     CASES = (
-        ("all symbols match", ["CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_N=4096\nCONFIG_S=\"x\"\n"],
-         "CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_N=4096\nCONFIG_S=\"x\"\n"),
+        (
+            "all symbols match",
+            ['CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_N=4096\nCONFIG_S="x"\n'],
+            'CONFIG_A=y\n# CONFIG_B is not set\nCONFIG_N=4096\nCONFIG_S="x"\n',
+        ),
         ("a requested symbol is absent", ["CONFIG_A=y\n"], "CONFIG_Z=y\n"),
         ("a disabled symbol is absent", ["# CONFIG_B is not set\n"], "CONFIG_Z=y\n"),
         ("a disabled symbol is enabled", ["# CONFIG_B is not set\n"], "CONFIG_B=y\n"),
-        ("the last fragment owns a symbol", ["CONFIG_A=y\n", "# CONFIG_A is not set\n"], "# CONFIG_A is not set\n"),
-        ("the last fragment loses to the build", ["# CONFIG_A is not set\n", "CONFIG_A=y\n"], "# CONFIG_A is not set\n"),
+        (
+            "the last fragment owns a symbol",
+            ["CONFIG_A=y\n", "# CONFIG_A is not set\n"],
+            "# CONFIG_A is not set\n",
+        ),
+        (
+            "the last fragment loses to the build",
+            ["# CONFIG_A is not set\n", "CONFIG_A=y\n"],
+            "# CONFIG_A is not set\n",
+        ),
         ("a value differs", ["CONFIG_N=4096\n"], "CONFIG_N=1024\n"),
-        ("a string differs", ["CONFIG_S=\"x\"\n"], "CONFIG_S=\"y\"\n"),
+        ("a string differs", ['CONFIG_S="x"\n'], 'CONFIG_S="y"\n'),
         ("comments and blanks are ignored", ["# a comment\n\nCONFIG_A=y\n"], "CONFIG_A=y\n"),
     )
 
@@ -1510,19 +2072,30 @@ class ConfigParityTests(unittest.TestCase):
                     names.append(f"f{index}.fragment")
                 write(root, "config", config)
                 shell = subprocess.run(
-                    ["sh", "-c", f". {helper}; uml_kernel_config_verify \"$@\"", "sh", str(root / "config"),
-                     *[str(root / name) for name in names]],
-                    capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+                    [
+                        "sh",
+                        "-c",
+                        f'. {helper}; uml_kernel_config_verify "$@"',
+                        "sh",
+                        str(root / "config"),
+                        *[str(root / name) for name in names],
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                )
                 problems = checker.config_mismatches(root, {"fragments": names}, config)
                 self.assertEqual(shell.returncode == 0, not problems, (shell.stderr, problems))
 
 
 PROJECT = REPOSITORY / "Andarium/Andarium.xcodeproj/project.xcproj"
+DECKARIUM_PROJECT = REPOSITORY / "Deckarium/Deckarium.xcodeproj/project.xcproj"
 
 
-def build_phase(name: str) -> dict:
-    """The named script phase of the Andarium project (the format is JSON with trailing commas)."""
-    project = json.loads(re.sub(r",(\s*[}\]])", r"\1", PROJECT.read_text(encoding="utf-8")))
+def build_phase(name: str, project_file: Path = PROJECT) -> dict:
+    """The named script phase of an application's project (the format is JSON with trailing commas)."""
+    project = json.loads(re.sub(r",(\s*[}\]])", r"\1", project_file.read_text(encoding="utf-8")))
     found = []
 
     def walk(value) -> None:
@@ -1542,11 +2115,18 @@ def build_phase(name: str) -> dict:
 
 
 class BuildPhaseTests(unittest.TestCase):
-    """An archive of Release runs the check; no other build does."""
+    """An archive of Release or AltStore runs the check; no other build does."""
 
     # Each configuration and action (an archive is the install action).
-    BUILDS = (("Debug", "build"), ("Debug", "install"), ("Release", "build"), ("Release", "install"))
-    CHECKED = ("Release", "install")
+    BUILDS = (
+        ("Debug", "build"),
+        ("Debug", "install"),
+        ("Release", "build"),
+        ("Release", "install"),
+        ("AltStore", "build"),
+        ("AltStore", "install"),
+    )
+    CHECKED = (("Release", "install"), ("AltStore", "install"))
 
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1558,16 +2138,26 @@ class BuildPhaseTests(unittest.TestCase):
         # repository the fixture's, as an archive's work tree is.
         command = self.script.replace(
             '"$SRCROOT/../scripts/check-embedded-artifacts.py"',
-            f'"{SCRIPT}" --repository "{fixture.repo}"')
+            f'"{SCRIPT}" --repository "{fixture.repo}"',
+        )
         self.assertIn(str(SCRIPT), command)
         environment = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "CONFIGURATION": configuration, "ACTION": action,
-            "SRCROOT": str(REPOSITORY / "Andarium"), "TARGET_BUILD_DIR": str(fixture.app.parent),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "CONFIGURATION": configuration,
+            "ACTION": action,
+            "SRCROOT": str(REPOSITORY / "Andarium"),
+            "TARGET_BUILD_DIR": str(fixture.app.parent),
             "WRAPPER_NAME": fixture.app.name,
         }
         return subprocess.run(
-            ["/bin/sh", "-c", command], env=environment, check=False, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=120)
+            ["/bin/sh", "-c", command],
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
 
     def test_the_phase_checks_the_app_for_the_accepted_release_and_kernel(self) -> None:
         self.assertIn("--app", self.script)
@@ -1595,8 +2185,13 @@ class BuildPhaseTests(unittest.TestCase):
         proof = staging.make_proof(self.root / "proofs")
         checkout = staging.make_checkout(self.root / "checkout")
         result = staging.run_script(
-            checkout.script, "--release", str(proof), "--unsigned-proof",
-            "--output", str(fixture.repo / ".build/andarium-system"))
+            checkout.script,
+            "--release",
+            str(proof),
+            "--unsigned-proof",
+            "--output",
+            str(fixture.repo / ".build/andarium-system"),
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         fixture.app = fixture.package()
         self.assert_only_a_release_archive_refuses(fixture)
@@ -1605,7 +2200,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("an unsigned proof image", result.stderr)
                 else:
@@ -1622,7 +2217,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("no AOT artifact is accepted", result.stderr)
                 else:
@@ -1630,9 +2225,12 @@ class BuildPhaseTests(unittest.TestCase):
 
     def test_the_phase_also_runs_the_release_archive_check(self) -> None:
         self.assertIn('"$SRCROOT/scripts/check-release-archive.py"', self.script)
+        # And that the archive carries neither FEXCore nor the x86-64 engine.
+        self.assertIn("check-no-fexcore.py", self.script)
+        self.assertIn("check-no-x86-engine.py", self.script)
         # Joined to the checks before it: a refusal of any one stops the archive.
         lines = [line for line in self.script.splitlines() if "check-" in line]
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 5, lines)
         for line in lines[:-1]:
             self.assertTrue(line.rstrip().endswith("&&"), line)
 
@@ -1644,7 +2242,7 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("example handle", result.stderr)
                 else:
@@ -1659,30 +2257,33 @@ class BuildPhaseTests(unittest.TestCase):
         for build in self.BUILDS:
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
-                if build == self.CHECKED:
+                if build in self.CHECKED:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("names a path under a home directory", result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_an_explicit_release_install_is_checked_like_an_archive(self) -> None:
-        # Xcode gives an archive and an explicit `xcodebuild install` of Release the
+        # Xcode gives an archive and an explicit `xcodebuild install` of Release or AltStore the
         # same action, and both produce what is handed out: the phase checks both,
         # so an explicit install refuses the example handle too (no archive
         # variable is set here, as for an explicit install).
         fixture = Fixture(self.root)
         fixture.write_info(fixture.app, AndariumFollowXHandle="example_handle")
-        result = self.run_phase("Release", "install", fixture)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("example handle", result.stderr)
+        for configuration in ("Release", "AltStore"):
+            with self.subTest(configuration):
+                result = self.run_phase(configuration, "install", fixture)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("example handle", result.stderr)
 
     def test_an_archive_with_no_follow_handle_or_the_developers_own_passes(self) -> None:
         fixture = Fixture(self.root)
         for info in ({}, {"AndariumFollowXHandle": ""}, {"AndariumFollowXHandle": "a_developer"}):
             fixture.write_info(fixture.app, **info)
-            with self.subTest(info):
-                result = self.run_phase(*self.CHECKED, fixture)
-                self.assertEqual(result.returncode, 0, result.stderr)
+            for build in self.CHECKED:
+                with self.subTest(info=info, build=build):
+                    result = self.run_phase(*build, fixture)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_accepted_release_passes_the_phase_in_every_build(self) -> None:
         fixture = Fixture(self.root)
@@ -1690,6 +2291,285 @@ class BuildPhaseTests(unittest.TestCase):
             with self.subTest(build):
                 result = self.run_phase(*build, fixture)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+
+X86_FRAMEWORK = "KRuntime_X86_64_6_18_4K"
+X86_DESCRIPTOR = "kernel/mainline-6.18/slices/x86_64/artifacts/accepted-4k.env"
+X86_METADATA = "kernel/mainline-6.18/slices/x86_64/patches/metadata.env"
+X86_CONFIG = "CONFIG_UML=y\nCONFIG_MODULES=n\nCONFIG_HZ=100\nCONFIG_BINFMT_MISC=y\n"
+
+
+sys.path.insert(0, str(REPOSITORY / "tests/tooling/kernel"))
+from test_kernel_artifact_contract import kernel_elf, manifest as kernel_manifest  # noqa: E402
+
+sys.path.insert(0, str(REPOSITORY / "kernel/common/artifacts"))
+import kernel_artifact  # noqa: E402
+
+
+class X86KernelFixture:
+    """A repository whose accepted x86_64 kernel bundle is current, and an application
+    that embeds the runtime framework that packages it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", ".")
+        write(self.repo, ".gitignore", "/.build/\n")
+        write(self.repo, "kernel/common/patches/0001-one.patch", "one\n")
+        write(self.repo, "kernel/mainline-6.18/patches/series/0001-two.patch", "two\n")
+        write(
+            self.repo,
+            "kernel/mainline-6.18/slices/x86_64/patches/series/0001-three.patch",
+            "three\n",
+        )
+        write(self.repo, X86_METADATA, f"UML_KERNEL_FINAL_TREE='{TREE}'\n")
+        write(
+            self.repo,
+            "kernel/common/config/darwin-uml.fragment",
+            "CONFIG_UML=y\nCONFIG_MODULES=n\n",
+        )
+        write(self.repo, "kernel/mainline-6.18/config/mainline.fragment", "CONFIG_HZ=100\n")
+        write(
+            self.repo,
+            "kernel/mainline-6.18/slices/x86_64/config/userspace.fragment",
+            "CONFIG_BINFMT_MISC=y\n",
+        )
+        self.install_kernel()
+        commit(self.repo, "accept the x86_64 kernel")
+        self.app = root / "Deckarium.app"
+
+    @staticmethod
+    def image(release: str = KERNEL_RELEASE) -> bytes:
+        return bytes(kernel_elf(["darwin_uml_fixture"], with_btf=True)) + kernel_image(
+            release, X86_CONFIG
+        )
+
+    def install_kernel(self) -> None:
+        manifest = kernel_manifest(kernel_artifact, "mainline-6.18", "x86_64", 4096)
+        manifest.update(
+            release_id=KERNEL_ID,
+            release=KERNEL_RELEASE,
+            directory_name=f"mainline-6.18-x86_64-4k-{KERNEL_ID}",
+        )
+        manifest["source"]["final_tree"] = TREE
+        common = "kernel/common/abi"
+        write(
+            self.repo,
+            f"{common}/identity.env",
+            "DARWIN_UML_ABI_VERSION=1\nDARWIN_UML_ABI_FINGERPRINT='0x0000000000000001'\n",
+        )
+        write(self.repo, f"{common}/darwin_uml_fixture.h", "int darwin_uml_fixture(void);\n")
+        write(self.repo, f"{common}/import-policy.tsv", "symbol\tavailability\trationale\n")
+        self.bundle = self.repo / ".build/kernel/artifacts" / manifest["directory_name"]
+        (self.bundle / "kernel").mkdir(parents=True)
+        config = (
+            X86_CONFIG
+            + "\n"
+            + "\n".join(
+                f"CONFIG_{key}={value}"
+                for key, value in {
+                    "64BIT": "y",
+                    "ARM64": "y",
+                    "PAGE_SHIFT": "12",
+                    "PAGE_SIZE_4KB": "y",
+                    "UML_X86_64_USERSPACE_ONLY": "y",
+                    "BPF": "y",
+                    "BPF_SYSCALL": "y",
+                    "CGROUP_BPF": "y",
+                    "DEBUG_INFO_BTF": "y",
+                }.items()
+            )
+        )
+        payload = {
+            "kernel/vmlinux": self.image(),
+            "kernel/config": config.encode(),
+            "kernel/kernel.release": KERNEL_RELEASE.encode(),
+        }
+        for entry in manifest["inventory"]:
+            data = payload.get(entry["path"], b"fixture\n")
+            (self.bundle / entry["path"]).write_bytes(data)
+            entry["size"] = len(data)
+        (self.bundle / "kernel-artifact.json").write_text(json.dumps(manifest))
+        identity = {
+            "SCHEMA": manifest["schema_version"],
+            "RELEASE_ID": KERNEL_ID,
+            "DIRECTORY_NAME": manifest["directory_name"],
+            "FAMILY": manifest["family"],
+            "SLICE": "x86_64",
+            "RELEASE": KERNEL_RELEASE,
+            "PAGE_SIZE": 4096,
+            "FINAL_TREE": TREE,
+            "ABI_VERSION": 1,
+            "ABI_FINGERPRINT": manifest["abi"]["fingerprint"],
+        }
+        write(
+            self.repo,
+            X86_DESCRIPTOR,
+            "".join(f"UML_KERNEL_ARTIFACT_{key}='{value}'\n" for key, value in identity.items()),
+        )
+
+    def package(self, framework: str | None = X86_FRAMEWORK, release: str = KERNEL_RELEASE) -> Path:
+        """The application, with the framework named FRAMEWORK holding a kernel of RELEASE, or none."""
+        shutil.rmtree(self.app, ignore_errors=True)
+        self.app.mkdir()
+        if framework is not None:
+            directory = self.app / "Frameworks" / f"{framework}.framework"
+            directory.mkdir(parents=True)
+            (directory / framework).write_bytes(macho({"__uml_elf": self.image(release)}))
+            (directory / "Info.plist").write_bytes(
+                plistlib.dumps({"CFBundleExecutable": framework})
+            )
+        return self.app
+
+    def run(self, *arguments: str):
+        environment = {
+            key: value for key, value in os.environ.items() if key != "PENDING_INPUTS_DECISION"
+        }
+        return subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPT),
+                "--repository",
+                str(self.repo),
+                "--kernel",
+                "x86_64",
+                *arguments,
+            ],
+            env=environment,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+
+class X86KernelTests(unittest.TestCase):
+    """The x86_64 kernel is bound to the application that embeds its runtime, as the Android one is."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fixture = X86KernelFixture(self.root)
+
+    def test_an_application_with_the_accepted_kernel_in_its_runtime_passes(self) -> None:
+        app = self.fixture.package()
+        result = self.fixture.run("--app", str(app))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "the packaged kernel holds every configuration symbol requested", result.stdout
+        )
+
+    def test_a_kernel_with_matching_identity_but_changed_bytes_fails(self) -> None:
+        app = self.fixture.package()
+        executable = app / "Frameworks" / f"{X86_FRAMEWORK}.framework" / X86_FRAMEWORK
+        executable.write_bytes(macho({"__uml_elf": self.fixture.image() + b"changed"}))
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("differs from the verified accepted kernel image", result.stderr)
+
+    def test_a_matching_kernel_requires_a_verified_bundle(self) -> None:
+        app = self.fixture.package()
+        (self.fixture.bundle / "kernel/kernel.release").write_text("invalid-release")
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("cannot verify the installed accepted kernel bundle", result.stderr)
+
+    def test_an_application_without_the_runtime_framework_fails(self) -> None:
+        app = self.fixture.package(framework=None)
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+
+    def test_an_application_whose_runtime_carries_another_kernel_fails(self) -> None:
+        app = self.fixture.package(release="6.18.98-g0badc0de0000")
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("is not the one", result.stderr)
+
+    def test_the_kernel_is_read_from_the_file_the_runtime_declares_as_its_executable(self) -> None:
+        for declared_release, namesake_release, passes in (
+            (KERNEL_RELEASE, "6.18.98-g0badc0de0000", True),
+            ("6.18.98-g0badc0de0000", KERNEL_RELEASE, False),
+        ):
+            app = self.fixture.package(release=namesake_release)
+            directory = app / "Frameworks" / f"{X86_FRAMEWORK}.framework"
+            (directory / "Declared").write_bytes(
+                macho({"__uml_elf": self.fixture.image(declared_release)})
+            )
+            (directory / "Info.plist").write_bytes(
+                plistlib.dumps({"CFBundleExecutable": "Declared"})
+            )
+            result = self.fixture.run("--app", str(app))
+            with self.subTest(declared=declared_release):
+                if passes:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("is not the one", result.stderr)
+
+    def test_a_runtime_whose_info_plist_declares_no_executable_fails(self) -> None:
+        app = self.fixture.package()
+        (app / "Frameworks" / f"{X86_FRAMEWORK}.framework" / "Info.plist").write_bytes(
+            plistlib.dumps({})
+        )
+        result = self.fixture.run("--app", str(app))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+
+    def test_the_deckarium_archive_phase_requires_the_packaged_kernel_and_image(self) -> None:
+        script = build_phase("Check embedded artifacts", DECKARIUM_PROJECT)["script"]
+        script = script if isinstance(script, str) else "\n".join(script)
+        self.assertIn(
+            '--deckarium-image --acknowledgements --configuration "$CONFIGURATION" &&', script
+        )
+        command = script.replace(
+            '"$SRCROOT/../scripts/check-embedded-artifacts.py"',
+            f'"{SCRIPT}" --repository "{self.fixture.repo}"',
+        )
+        app = self.fixture.package(framework=None)
+        for configuration, action in (
+            ("Debug", "build"),
+            ("Release", "build"),
+            ("Debug", "install"),
+            ("Release", "install"),
+        ):
+            result = subprocess.run(
+                ["/bin/sh", "-c", command],
+                check=False,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                env={
+                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                    "CONFIGURATION": configuration,
+                    "ACTION": action,
+                    "SRCROOT": str(REPOSITORY / "Deckarium"),
+                    "TARGET_BUILD_DIR": str(app.parent),
+                    "WRAPPER_NAME": app.name,
+                },
+            )
+            with self.subTest((configuration, action)):
+                if action == "install":
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(f"the application embeds no {X86_FRAMEWORK}", result.stderr)
+                    self.assertIn(
+                        "the Deckarium image descriptor or its input list is unreadable",
+                        result.stderr,
+                    )
+                    if configuration == "Release":
+                        self.assertIn(
+                            "the accepted x86-64 boot ramdisk has no licence inventory",
+                            result.stderr,
+                        )
+                    else:
+                        self.assertIn(
+                            "pending for Release: the accepted x86-64 boot ramdisk", result.stdout
+                        )
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

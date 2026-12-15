@@ -67,8 +67,7 @@ def check(executable: Path, identifier: str, name: str) -> list[str]:
             )
         if properties.get("CFBundleName") != name:
             problems.append(
-                f"{executable}: CFBundleName is "
-                f"{properties.get('CFBundleName')!r}, not {name!r}"
+                f"{executable}: CFBundleName is {properties.get('CFBundleName')!r}, not {name!r}"
             )
     return problems
 

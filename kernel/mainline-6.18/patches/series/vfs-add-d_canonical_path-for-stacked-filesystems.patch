@@ -105,7 +105,7 @@ index c83e02b9438940e2cf5c94a0a9aba8d401ee0b77..b691a517606bf070b24d4c698b3baeeb
  
  /*
 diff --git a/include/linux/fsnotify.h b/include/linux/fsnotify.h
-index 28a9cb13fbfa383d75f511a2de9ceeb87bab4720..4920100506361a7abfa46b97f961cc8f5a60ba04 100644
+index c4461411dc55ea12ab665a904442732c451ec92b..736bd2e58f4eeee93cf9dd924b526e68f40edee3 100644
 --- a/include/linux/fsnotify.h
 +++ b/include/linux/fsnotify.h
 @@ -124,6 +124,29 @@ static inline int fsnotify_file(struct file *file, __u32 mask)

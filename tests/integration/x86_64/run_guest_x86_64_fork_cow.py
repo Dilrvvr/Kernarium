@@ -29,7 +29,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, I386, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    I386,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("fork_cow_probe.cpp")
@@ -66,8 +71,12 @@ def main() -> int:
             output = result.output.strip()
             print(output, flush=True)
             match = RESULT.search(output)
-            if result.return_code != 0 or match is None or match.group(1) != abi \
-                    or match.group(7) != "ok":
+            if (
+                result.return_code != 0
+                or match is None
+                or match.group(1) != abi
+                or match.group(7) != "ok"
+            ):
                 failures.append(f"{abi}: exit status {result.return_code}")
     for failure in failures:
         print(f"FAIL {failure}")

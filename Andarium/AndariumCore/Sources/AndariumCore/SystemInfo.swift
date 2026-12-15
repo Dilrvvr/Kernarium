@@ -4,7 +4,8 @@ import Foundation
 
 /// The system Andarium carries, as the Info screen and the boot screens name
 /// it. The live app reads it from the release manifest the packaging step
-/// stages beside the system image.
+/// stages beside the system image, and the kernel from the one its runtime
+/// carries (`PackagedKernel`).
 public struct SystemInfo: Equatable, Sendable {
     /// The system's version number as the screens say it ("17").
     public var version: String
@@ -17,6 +18,7 @@ public struct SystemInfo: Equatable, Sendable {
     /// The security patch level as the Info screen words it ("1 October
     /// 2026"); shown only where the manifest has one.
     public var securityPatch: String?
+    /// The kernel the application runs, as the screens say it ("Linux 6.18.67").
     public var kernel: String
     public var architecture: String
     /// The application binary interfaces the image enables ("arm64-v8a",
@@ -33,12 +35,15 @@ public struct SystemInfo: Equatable, Sendable {
     /// host passes Android's media through only where it is present
     /// (`MediaPassthrough`).
     public var mediaBridge: Int?
+    /// The version of the host speech protocol offered by the Android release.
+    public var speech: Int?
+    public var supportsHostSpeech: Bool { speech == 1 }
     public var appVersion: String
 
     public init(
         version: String, release: String, buildID: String? = nil,
         securityPatch: String? = nil, kernel: String, architecture: String,
-        abis: [String] = [], displayEdges: Int = 0, mediaBridge: Int? = nil, appVersion: String
+        abis: [String] = [], displayEdges: Int = 0, mediaBridge: Int? = nil, speech: Int? = nil, appVersion: String
     ) {
         self.version = version
         self.release = release
@@ -49,6 +54,7 @@ public struct SystemInfo: Equatable, Sendable {
         self.abis = abis
         self.displayEdges = displayEdges
         self.mediaBridge = mediaBridge
+        self.speech = speech
         self.appVersion = appVersion
     }
 
@@ -91,8 +97,11 @@ public struct SystemInfo: Equatable, Sendable {
         case missing(String)
     }
 
-    /// Reads a `release-manifest.json`.
-    public init(manifest: Data, appVersion: String, locale: Locale = .current) throws {
+    /// Reads a `release-manifest.json`. `packagedKernel` is the release of the
+    /// kernel the application carries, which it names; the manifest's is the
+    /// kernel the image was qualified with, named only where the application's
+    /// own is not known.
+    public init(manifest: Data, appVersion: String, packagedKernel: String? = nil, locale: Locale = .current) throws {
         guard let root = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any] else {
             throw ManifestError.malformed
         }
@@ -115,19 +124,24 @@ public struct SystemInfo: Equatable, Sendable {
         guard parts.count >= 2, parts[0] == "lineage", Int(parts[1]) != nil else {
             throw ManifestError.missing("product_family")
         }
-        // "6.18.54-g4bcc3653b86a" is Linux 6.18.54.
-        let version = kernelRelease.split(separator: "-", maxSplits: 1).first.map(String.init) ?? kernelRelease
-
         self.init(
             version: String(major), release: release,
             buildID: android?["build_id"] as? String,
             securityPatch: (android?["security_patch"] as? String).flatMap { Self.patchLevel($0, locale: locale) },
-            kernel: "Linux \(version)", architecture: Self.architecture(pageKiB: pageSize / 1024),
+            kernel: Self.kernelName(release: packagedKernel ?? kernelRelease),
+            architecture: Self.architecture(pageKiB: pageSize / 1024),
             abis: (android?["abi_list"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? [],
             displayEdges: Self.displayEdgesVersion(android?["display_edges"]),
             mediaBridge: Self.protocolVersion(android?["media_bridge"]),
+            speech: Self.protocolVersion(android?["speech"]),
             appVersion: appVersion
         )
+    }
+
+    /// A kernel release as the screens say it: "6.18.54-g4bcc3653b86a" is
+    /// "Linux 6.18.54".
+    public static func kernelName(release: String) -> String {
+        "Linux \(release.split(separator: "-", maxSplits: 1).first.map(String.init) ?? release)"
     }
 
     /// The helper's version from the manifest's JSON value: an integer from 1 to

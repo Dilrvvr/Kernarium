@@ -22,9 +22,7 @@ DESKTOP = pathlib.Path(__file__).resolve().parents[3] / "tools/rootfs/desktop"
 
 
 def load_derive():
-    specification = importlib.util.spec_from_file_location(
-        "desktop_derive", DESKTOP / "derive.py"
-    )
+    specification = importlib.util.spec_from_file_location("desktop_derive", DESKTOP / "derive.py")
     assert specification is not None and specification.loader is not None
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
@@ -33,13 +31,9 @@ def load_derive():
 
 class DesktopImageTests(unittest.TestCase):
     def test_accepted_images_name_the_setup_that_produced_them(self) -> None:
-        descriptor = json.loads(
-            (DESKTOP / "images.json").read_text(encoding="utf-8")
-        )
+        descriptor = json.loads((DESKTOP / "images.json").read_text(encoding="utf-8"))
         self.assertEqual(descriptor["schema_version"], 1)
-        self.assertEqual(
-            set(descriptor["images"]), {"kde", "phrog", "postmarketos"}
-        )
+        self.assertEqual(set(descriptor["images"]), {"kde", "phrog", "postmarketos"})
         for name, entry in descriptor["images"].items():
             with self.subTest(image=name):
                 setup = DESKTOP / entry["setup"]
@@ -51,36 +45,22 @@ class DesktopImageTests(unittest.TestCase):
                 self.assertTrue(setup.stat().st_mode & 0o111)
                 subprocess.run(["sh", "-n", str(setup)], check=True)
                 self.assertRegex(entry["source"]["sha256"], r"^[0-9a-f]{64}$")
-                self.assertRegex(
-                    entry["accepted"]["sha256"], r"^[0-9a-f]{64}$"
-                )
+                self.assertRegex(entry["accepted"]["sha256"], r"^[0-9a-f]{64}$")
                 # A kernel command line names the image, so the name is plain.
-                self.assertRegex(
-                    entry["accepted"]["file"], r"^[A-Za-z0-9._-]+\.erofs$"
-                )
-                self.assertRegex(
-                    entry["accepted"]["release"], r"^desktop-\d{8}-r\d+$"
-                )
-                self.assertIsNotNone(
-                    re.fullmatch(r"(zstd,level=\d+|lz4hc)", entry["compression"])
-                )
+                self.assertRegex(entry["accepted"]["file"], r"^[A-Za-z0-9._-]+\.erofs$")
+                self.assertRegex(entry["accepted"]["release"], r"^desktop-\d{8}-r\d+$")
+                self.assertIsNotNone(re.fullmatch(r"(zstd,level=\d+|lz4hc)", entry["compression"]))
 
     def test_kernarium_defaults_to_the_accepted_kde_image(self) -> None:
-        descriptor = json.loads(
-            (DESKTOP / "images.json").read_text(encoding="utf-8")
-        )
+        descriptor = json.loads((DESKTOP / "images.json").read_text(encoding="utf-8"))
         accepted = descriptor["images"]["kde"]["accepted"]["file"]
         kernarium = DESKTOP.parents[2] / "Kernarium"
-        source = (kernarium / "Kernarium/EmulatorConfiguration.swift").read_text(
-            encoding="utf-8"
-        )
+        source = (kernarium / "Kernarium/EmulatorConfiguration.swift").read_text(encoding="utf-8")
         self.assertEqual(
             re.findall(r'static let defaultFilename = "([^"]*)"', source),
             [accepted],
         )
-        tests = (kernarium / "KernariumTests/KernariumTests.swift").read_text(
-            encoding="utf-8"
-        )
+        tests = (kernarium / "KernariumTests/KernariumTests.swift").read_text(encoding="utf-8")
         self.assertEqual(
             set(re.findall(r'rootfsFilename == "(kde-[^"]*)"', tests)),
             {accepted},
@@ -97,13 +77,9 @@ class DesktopImageTests(unittest.TestCase):
             source = directory / "rootfs.erofs"
             source.write_bytes(b"not the pinned image")
             with self.assertRaisesRegex(derive.DerivationError, "size"):
-                derive.derive(
-                    "kde", source, directory / "out.erofs", directory
-                )
+                derive.derive("kde", source, directory / "out.erofs", directory)
             with self.assertRaisesRegex(derive.DerivationError, "no image"):
-                derive.derive(
-                    "gnome", source, directory / "out.erofs", directory
-                )
+                derive.derive("gnome", source, directory / "out.erofs", directory)
             self.assertEqual(sorted(directory.iterdir()), [source])
 
     @staticmethod
@@ -130,9 +106,7 @@ class DesktopImageTests(unittest.TestCase):
             # systemd fills an empty file; D-Bus's copy follows it.
             root = self.make_root(directory, systemd=True)
             (root / "var/lib/dbus").mkdir(parents=True)
-            (root / "var/lib/dbus/machine-id").write_text(
-                "0982c3c086124c19948eea126de9f9f6\n"
-            )
+            (root / "var/lib/dbus/machine-id").write_text("0982c3c086124c19948eea126de9f9f6\n")
             derive.reset_machine_id(root)
             machine_id = root / "etc/machine-id"
             self.assertFalse(machine_id.is_symlink())
@@ -149,9 +123,7 @@ class DesktopImageTests(unittest.TestCase):
             (root / "var/lib/dbus").mkdir(parents=True)
             derive.reset_machine_id(root)
             self.assertFalse(os.path.lexists(root / "etc/machine-id"))
-            self.assertEqual(
-                os.readlink(root / "var/lib/dbus/machine-id"), "/etc/machine-id"
-            )
+            self.assertEqual(os.readlink(root / "var/lib/dbus/machine-id"), "/etc/machine-id")
 
             # An image without D-Bus state gains none.
             (root / "etc/machine-id").write_text("96662f44ec16583a845a46f66a803704\n")
@@ -206,9 +178,7 @@ class DesktopImageTests(unittest.TestCase):
                 with self.subTest(label):
                     bad = directory / "bad.so"
                     bad.write_bytes(content)
-                    with self.assertRaisesRegex(
-                        derive.DerivationError, "shared object"
-                    ):
+                    with self.assertRaisesRegex(derive.DerivationError, "shared object"):
                         derive.check_driver(bad, "aarch64")
             with self.assertRaisesRegex(derive.DerivationError, "shared object"):
                 derive.check_driver(directory / "missing.so", "aarch64")
@@ -217,9 +187,7 @@ class DesktopImageTests(unittest.TestCase):
         self,
     ) -> None:
         derive = load_derive()
-        descriptor = json.loads(
-            (DESKTOP / "images.json").read_text(encoding="utf-8")
-        )
+        descriptor = json.loads((DESKTOP / "images.json").read_text(encoding="utf-8"))
         entry = descriptor["images"]["kde"]
         self.assertEqual(
             {name for name, image in descriptor["images"].items() if "driver" in image},
@@ -235,7 +203,10 @@ class DesktopImageTests(unittest.TestCase):
         self.assertNotIn("--disable-gpu-memory-buffer-video-frames", text)
         self.assertIn("export UML_VA_V4L2_EXPORT=argb\n", text)
         self.assertNotIn("KERNARIUM_CHROMIUM_VIDEO_ENCODE", text)
-        self.assertNotIn('CHROMIUM_FLAGS="$CHROMIUM_FLAGS --render-node-override=/dev/dri/renderD128 --enable-features', text)
+        self.assertNotIn(
+            'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --render-node-override=/dev/dri/renderD128 --enable-features',
+            text,
+        )
         subprocess.run(["sh", "-n", str(configuration)], check=True)
         with tempfile.TemporaryDirectory() as name:
             directory = pathlib.Path(name)
@@ -265,9 +236,7 @@ class DesktopImageTests(unittest.TestCase):
             )
             chromium = root / entry["driver"]["configuration"]["destination"]
             self.assertEqual(chromium.read_text(encoding="utf-8"), text)
-            self.assertEqual(
-                installed["sha256"], hashlib.sha256(driver.read_bytes()).hexdigest()
-            )
+            self.assertEqual(installed["sha256"], hashlib.sha256(driver.read_bytes()).hexdigest())
             # Neither file replaces one the image already has.
             with self.assertRaisesRegex(derive.DerivationError, "already has"):
                 derive.install_driver(root, entry, driver, module)

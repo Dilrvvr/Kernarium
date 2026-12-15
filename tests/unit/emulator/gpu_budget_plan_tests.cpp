@@ -9,6 +9,7 @@
 #include "options.hpp"
 #include "platform/host_environment.hpp"
 #include "require.hpp"
+#include "runtime/guest_memory_budget.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -349,6 +350,78 @@ void noLimitLeavesTheGuest()
 		"a small guest on a stated limit gets the remainder");
 }
 
+/* The x86-64 JIT runtime's launch takes the JIT's step once: by the flag a
+ * composition root whose allowance is the baseline sets, or in the allowance
+ * its caller took from the loader, never both, and not at all where the
+ * launch states its own allowance. */
+void aLaunchOfTheX86JitRuntimeCountsItsStepOnce()
+{
+	namespace budget = uml::runtime::guest_memory;
+	const LimitScope scope;
+	struct Launch {
+		std::uint32_t limit_mib;
+		unsigned vcpus;
+		std::uint32_t guest_mib;
+	};
+	for (const Launch launch : {Launch{2867, 6, 1536}, Launch{4096, 6, 2560},
+		     Launch{5632, 6, 3584}, Launch{6144, 8, 4096},
+		     Launch{8192, 6, 4096}, Launch{12288, 8, 4096}}) {
+		const std::uint64_t limit = std::uint64_t{launch.limit_mib} * mib;
+		const std::vector<std::string> arguments{"uml-darwin",
+			"mem=" + std::to_string(launch.guest_mib) + "M",
+			"--memory-limit=" + std::to_string(launch.limit_mib) + "M",
+			"ncpus=" + std::to_string(launch.vcpus)};
+		const std::string what = std::to_string(launch.limit_mib) + " MiB";
+		const auto step = budget::x86_jit_cache_extra(limit);
+		const auto set = budget::x86_launch_memory_set(limit);
+		const auto baseline = emulator::plan_gpu_budget(arguments, {});
+		const auto flagged = emulator::plan_gpu_budget(
+			arguments, {.x86_64_jit_step = true});
+		require(flagged.engine == baseline.engine + step,
+			what + ": the step is added to the engine's memory");
+		require(flagged.budget.bytes ==
+				budget::gpu_budget(limit, launch.guest_mib, launch.vcpus, set)
+					.bytes,
+			what + ": the plan is the formula with the x86-64 set");
+		/* The allowance a caller took from the loader already holds the step,
+		 * and the plan adds none of its own for it. */
+		const auto carried = emulator::plan_gpu_budget(arguments,
+			{.application = set.application, .engine_rest = set.engine_rest,
+				.headroom = set.headroom});
+		require(carried.engine == flagged.engine &&
+				carried.budget.bytes == flagged.budget.bytes,
+			what + ": one step, whichever way it arrives");
+		/* An allowance the launch states is its own, step or none. */
+		const auto stated = emulator::plan_gpu_budget(arguments,
+			{.engine_rest = 100 * mib, .x86_64_jit_step = true,
+				.engine_rest_stated = true});
+		const auto stated_plain = emulator::plan_gpu_budget(arguments,
+			{.engine_rest = 100 * mib});
+		require(stated.engine == stated_plain.engine &&
+				stated.budget.bytes == stated_plain.budget.bytes,
+			what + ": a stated allowance is kept as given");
+		if (step == 0)
+			require(flagged.budget.bytes == baseline.budget.bytes,
+				what + ": a limit under the table's thresholds has no step");
+	}
+	/* A launcher takes the default guest memory of the runtime it runs: at
+	 * 6016 MiB and 8 vCPUs the step takes the default down a notch. */
+	const std::vector<std::string> arguments{
+		"uml-darwin", "--memory-limit=6016M", "ncpus=8"};
+	const std::uint64_t limit = 6016 * mib;
+	const auto x86_default = budget::default_guest_memory_mib(
+		limit, 8, budget::x86_launch_memory_set(limit));
+	const auto other_default = budget::default_guest_memory_mib(limit, 8);
+	require(x86_default < other_default,
+		"the step does not move this default");
+	require(emulator::default_guest_memory_argument(arguments, "mem=8G",
+			true) == "mem=" + std::to_string(x86_default) + "M",
+		"the x86-64 JIT runtime's default guest memory");
+	require(emulator::default_guest_memory_argument(arguments, "mem=8G",
+			false) == "mem=" + std::to_string(other_default) + "M",
+		"every other runtime's");
+}
+
 } // namespace
 
 int main()
@@ -376,6 +449,8 @@ int main()
 		{"the-launch-parameters-are-subtracted",
 			theLaunchParametersAreSubtracted},
 		{"no-limit-leaves-the-guest", noLimitLeavesTheGuest},
+		{"a-launch-of-the-x86-jit-runtime-counts-its-step-once",
+			aLaunchOfTheX86JitRuntimeCountsItsStepOnce},
 	};
 	return uml::testing::runNamedTests(tests);
 }

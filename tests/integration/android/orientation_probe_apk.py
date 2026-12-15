@@ -76,6 +76,7 @@ NONE = 0xFFFFFFFF
 @dataclass(frozen=True)
 class Reference:
     """An attribute value that names a resource (``@string/label``): its id."""
+
     id: int
 
 
@@ -91,20 +92,36 @@ class Element:
 def manifest_tree() -> Element:
     """The package's manifest: one launcher activity for each orientation request."""
     activities = tuple(
-        Element("activity", (
-            ("name", ACTIVITY_CLASSES[request]),
-            ("exported", True),
-            ("screenOrientation", ORIENTATIONS[request]),
-        ), (Element("intent-filter", (), (
-            Element("action", (("name", "android.intent.action.MAIN"),)),
-            Element("category", (("name", "android.intent.category.LAUNCHER"),)),
-        )),))
+        Element(
+            "activity",
+            (
+                ("name", ACTIVITY_CLASSES[request]),
+                ("exported", True),
+                ("screenOrientation", ORIENTATIONS[request]),
+            ),
+            (
+                Element(
+                    "intent-filter",
+                    (),
+                    (
+                        Element("action", (("name", "android.intent.action.MAIN"),)),
+                        Element("category", (("name", "android.intent.category.LAUNCHER"),)),
+                    ),
+                ),
+            ),
+        )
         for request in ORIENTATIONS
     )
-    return Element("manifest", (("package", PACKAGE), ("versionCode", 1)), (
-        Element("uses-sdk", (("minSdkVersion", MIN_SDK), ("targetSdkVersion", TARGET_SDK))),
-        Element("application", (("label", "Orientation Probe"), ("hasCode", False)), activities),
-    ))
+    return Element(
+        "manifest",
+        (("package", PACKAGE), ("versionCode", 1)),
+        (
+            Element("uses-sdk", (("minSdkVersion", MIN_SDK), ("targetSdkVersion", TARGET_SDK))),
+            Element(
+                "application", (("label", "Orientation Probe"), ("hasCode", False)), activities
+            ),
+        ),
+    )
 
 
 class _Strings:
@@ -149,7 +166,9 @@ def encode_manifest(tree: Element | None = None, attributes: dict[str, int] | No
         attributes = bytearray()
         # Android reads the attributes in the order of their resource ids, the plain ones after them.
         for name, value in sorted(
-                element.attributes, key=lambda item: (item[0] in element.plain, known.get(item[0], 0), item[0])):
+            element.attributes,
+            key=lambda item: (item[0] in element.plain, known.get(item[0], 0), item[0]),
+        ):
             plain = name in element.plain
             raw = NONE
             if isinstance(value, Reference):
@@ -162,29 +181,39 @@ def encode_manifest(tree: Element | None = None, attributes: dict[str, int] | No
                 raw = strings.index(value)
                 kind, data = VALUE_STRING, raw
             attributes += struct.pack(
-                "<IIIHBBI", NONE if plain else namespace, strings.index(name), raw, 8, 0, kind, data)
+                "<IIIHBBI", NONE if plain else namespace, strings.index(name), raw, 8, 0, kind, data
+            )
         count = len(element.attributes)
-        body.extend(struct.pack(
-            "<HHIII", TYPE_START_ELEMENT, 16, 36 + 20 * count, line, NONE)
+        body.extend(
+            struct.pack("<HHIII", TYPE_START_ELEMENT, 16, 36 + 20 * count, line, NONE)
             + struct.pack("<IIHHHHHH", NONE, strings.index(element.tag), 20, 20, count, 0, 0, 0)
-            + bytes(attributes))
+            + bytes(attributes)
+        )
         line += 1
         for child in element.children:
             walk(child)
-        body.extend(struct.pack("<HHIII", TYPE_END_ELEMENT, 16, 24, line, NONE)
-                    + struct.pack("<II", NONE, strings.index(element.tag)))
+        body.extend(
+            struct.pack("<HHIII", TYPE_END_ELEMENT, 16, 24, line, NONE)
+            + struct.pack("<II", NONE, strings.index(element.tag))
+        )
         line += 1
 
     walk(root)
-    start = struct.pack("<HHIII", TYPE_START_NAMESPACE, 16, 24, 1, NONE) + struct.pack("<II", android, namespace)
-    end = struct.pack("<HHIII", TYPE_END_NAMESPACE, 16, 24, line, NONE) + struct.pack("<II", android, namespace)
+    start = struct.pack("<HHIII", TYPE_START_NAMESPACE, 16, 24, 1, NONE) + struct.pack(
+        "<II", android, namespace
+    )
+    end = struct.pack("<HHIII", TYPE_END_NAMESPACE, 16, 24, line, NONE) + struct.pack(
+        "<II", android, namespace
+    )
     resource_map = struct.pack("<HHI", TYPE_RESOURCE_MAP, 8, 8 + 4 * len(known)) + struct.pack(
-        f"<{len(known)}I", *known.values())
+        f"<{len(known)}I", *known.values()
+    )
     document = _pool(strings.items) + resource_map + start + bytes(body) + end
     return struct.pack("<HHI", TYPE_XML, 8, 8 + len(document)) + document
 
 
 # ---- Reading it back (the tooling test checks the writer with this reader).
+
 
 @dataclass
 class Node:
@@ -214,13 +243,14 @@ def decode_manifest(data: bytes) -> Node:
             for item in offsets:
                 at = offset + start + item
                 (length,) = struct.unpack_from("<H", data, at)
-                strings.append(data[at + 2:at + 2 + 2 * length].decode("utf-16-le"))
+                strings.append(data[at + 2 : at + 2 + 2 * length].decode("utf-16-le"))
         elif kind == TYPE_START_ELEMENT:
             name, attribute_start, _, count = struct.unpack_from("<4xiHHH", data, offset + 16)
             attributes: dict[str, str | int | bool | Reference] = {}
             for index in range(count):
                 _, attribute, raw, _, _, value_kind, value = struct.unpack_from(
-                    "<IIIHBBI", data, offset + 16 + attribute_start + 20 * index)
+                    "<IIIHBBI", data, offset + 16 + attribute_start + 20 * index
+                )
                 if value_kind == VALUE_STRING:
                     attributes[strings[attribute]] = strings[raw]
                 elif value_kind == VALUE_REFERENCE:
@@ -243,9 +273,14 @@ def decode_manifest(data: bytes) -> Node:
     return root
 
 
-def build_apk(destination: pathlib.Path, workdir: pathlib.Path | None = None,
-              tree: Element | None = None, files: dict[str, bytes] | None = None,
-              keystore: pathlib.Path | None = None, attributes: dict[str, int] | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path,
+    workdir: pathlib.Path | None = None,
+    tree: Element | None = None,
+    files: dict[str, bytes] | None = None,
+    keystore: pathlib.Path | None = None,
+    attributes: dict[str, int] | None = None,
+) -> pathlib.Path:
     """Writes the signed package to `destination`: a throwaway key signs it, so the result belongs to no one.
     The package is this module's orientation probe, or the application of another manifest `tree` with the
     other entries `files` names, such as classes.dex (property_probe_apk.py). `keystore` names a throwaway
@@ -261,14 +296,50 @@ def build_apk(destination: pathlib.Path, workdir: pathlib.Path | None = None,
                 package.writestr(name, content)
         keystore = keystore or scratch / "throwaway.p12"
         run = lambda *command: subprocess.run(  # noqa: E731
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=120, check=True)
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+            check=True,
+        )
         if not keystore.exists():
-            run("keytool", "-genkeypair", "-keystore", str(keystore), "-storetype", "PKCS12", "-storepass",
-                "orientation", "-keypass", "orientation", "-alias", "probe", "-keyalg", "RSA", "-keysize", "2048",
-                "-validity", "30", "-dname", "CN=Orientation Probe")
-        run("jarsigner", "-keystore", str(keystore), "-storepass", "orientation", "-sigalg", "SHA256withRSA",
-            "-digestalg", "SHA-256", str(unsigned), "probe")
+            run(
+                "keytool",
+                "-genkeypair",
+                "-keystore",
+                str(keystore),
+                "-storetype",
+                "PKCS12",
+                "-storepass",
+                "orientation",
+                "-keypass",
+                "orientation",
+                "-alias",
+                "probe",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "30",
+                "-dname",
+                "CN=Orientation Probe",
+            )
+        run(
+            "jarsigner",
+            "-keystore",
+            str(keystore),
+            "-storepass",
+            "orientation",
+            "-sigalg",
+            "SHA256withRSA",
+            "-digestalg",
+            "SHA-256",
+            str(unsigned),
+            "probe",
+        )
         destination.write_bytes(unsigned.read_bytes())
         return destination
     finally:

@@ -1,14 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 17:09:33 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: forward device address and maintenance commands
 
-Expose device address commands and maintenance8/10 only through renderer-supported features and properties. Forward native addresses through typed protocol commands, preserving rendering teardown and query feedback bookkeeping. Keep acceleration-structure creation in the Venus typed object domain.
+Expose device address commands and maintenance8/10 only through
+renderer-supported features and properties. Forward native addresses
+through typed protocol commands, preserving rendering teardown and query
+feedback bookkeeping. Keep acceleration-structure creation in the Venus
+typed object domain.
+
+Reuse upstream maintenance10 feature enumeration and retain maintenance9
+and maintenance11 alongside the downstream command forwarding.
 ---
  src/virtio/vulkan/vn_acceleration_structure.c |  51 ++++-
- src/virtio/vulkan/vn_command_buffer.c         | 189 ++++++++++++++++++
- src/virtio/vulkan/vn_physical_device.c        |  12 ++
- 3 files changed, 244 insertions(+), 8 deletions(-)
+ src/virtio/vulkan/vn_command_buffer.c         | 180 ++++++++++++++++++
+ src/virtio/vulkan/vn_physical_device.c        |   3 +
+ 3 files changed, 226 insertions(+), 8 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_acceleration_structure.c b/src/virtio/vulkan/vn_acceleration_structure.c
 index fc8b3d147796e94af56035e8a70bf52ce158f91e..0f16a04e4554590a3ac1145d6bf73b5a3469c468 100644
@@ -92,10 +99,10 @@ index fc8b3d147796e94af56035e8a70bf52ce158f91e..0f16a04e4554590a3ac1145d6bf73b5a
  vn_DestroyAccelerationStructureKHR(
     VkDevice device,
 diff --git a/src/virtio/vulkan/vn_command_buffer.c b/src/virtio/vulkan/vn_command_buffer.c
-index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90e7b65bb4 100644
+index 059879a7d5213873f6794acbb56cdcffb4e373c0..96358e6458055c3c7a2ca5b0f259e128f73f9dd2 100644
 --- a/src/virtio/vulkan/vn_command_buffer.c
 +++ b/src/virtio/vulkan/vn_command_buffer.c
-@@ -1279,6 +1279,13 @@ vn_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
+@@ -1272,6 +1272,13 @@ vn_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
                    indexType);
  }
  
@@ -109,23 +116,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdBindVertexBuffers(VkCommandBuffer commandBuffer,
                          uint32_t firstBinding,
-@@ -1319,6 +1326,15 @@ vn_CmdEndRendering(VkCommandBuffer commandBuffer)
-    vn_cmd_end_rendering(vn_command_buffer_from_handle(commandBuffer));
- }
- 
-+VKAPI_ATTR void VKAPI_CALL
-+vn_CmdEndRendering2KHR(VkCommandBuffer commandBuffer,
-+                       const VkRenderingEndInfoKHR *pRenderingEndInfo)
-+{
-+   VN_CMD_ENQUEUE(vkCmdEndRendering2KHR, commandBuffer, pRenderingEndInfo);
-+
-+   vn_cmd_end_rendering(vn_command_buffer_from_handle(commandBuffer));
-+}
-+
- VKAPI_ATTR void VKAPI_CALL
- vn_CmdDrawIndexed(VkCommandBuffer commandBuffer,
-                   uint32_t indexCount,
-@@ -1353,6 +1369,20 @@ vn_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+@@ -1355,6 +1362,20 @@ vn_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
                    drawCount, stride);
  }
  
@@ -146,7 +137,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
                          VkBuffer buffer,
-@@ -1380,6 +1410,20 @@ vn_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
+@@ -1382,6 +1403,20 @@ vn_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
                    stride);
  }
  
@@ -167,7 +158,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdDispatch(VkCommandBuffer commandBuffer,
                 uint32_t groupCountX,
-@@ -1398,6 +1442,13 @@ vn_CmdDispatchIndirect(VkCommandBuffer commandBuffer,
+@@ -1400,6 +1435,13 @@ vn_CmdDispatchIndirect(VkCommandBuffer commandBuffer,
     VN_CMD_ENQUEUE(vkCmdDispatchIndirect, commandBuffer, buffer, offset);
  }
  
@@ -181,7 +172,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdCopyBuffer(VkCommandBuffer commandBuffer,
                   VkBuffer srcBuffer,
-@@ -1416,6 +1467,13 @@ vn_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+@@ -1418,6 +1460,13 @@ vn_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
     VN_CMD_ENQUEUE(vkCmdCopyBuffer2, commandBuffer, pCopyBufferInfo);
  }
  
@@ -195,7 +186,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdCopyImage(VkCommandBuffer commandBuffer,
                  VkImage srcImage,
-@@ -1511,6 +1569,22 @@ vn_CmdCopyImageToBuffer2(
+@@ -1513,6 +1562,22 @@ vn_CmdCopyImageToBuffer2(
                    pCopyImageToBufferInfo);
  }
  
@@ -218,7 +209,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
                     VkBuffer dstBuffer,
-@@ -1533,6 +1607,26 @@ vn_CmdFillBuffer(VkCommandBuffer commandBuffer,
+@@ -1535,6 +1600,26 @@ vn_CmdFillBuffer(VkCommandBuffer commandBuffer,
                    data);
  }
  
@@ -245,7 +236,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdClearColorImage(VkCommandBuffer commandBuffer,
                        VkImage image,
-@@ -1847,6 +1941,21 @@ vn_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
+@@ -1849,6 +1934,21 @@ vn_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
                    flags);
  }
  
@@ -267,7 +258,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdPushConstants(VkCommandBuffer commandBuffer,
                      VkPipelineLayout layout,
-@@ -2055,6 +2164,52 @@ vn_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
+@@ -2057,6 +2157,52 @@ vn_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
                    counterOffset, vertexStride);
  }
  
@@ -320,7 +311,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
                           uint32_t firstBinding,
-@@ -2068,6 +2223,17 @@ vn_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+@@ -2070,6 +2216,17 @@ vn_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
                    bindingCount, pBuffers, pOffsets, pSizes, pStrides);
  }
  
@@ -338,7 +329,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdSetCullMode(VkCommandBuffer commandBuffer, VkCullModeFlags cullMode)
  {
-@@ -2210,6 +2376,15 @@ vn_CmdBeginConditionalRenderingEXT(
+@@ -2212,6 +2369,15 @@ vn_CmdBeginConditionalRenderingEXT(
                    pConditionalRenderingBegin);
  }
  
@@ -354,7 +345,7 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  VKAPI_ATTR void VKAPI_CALL
  vn_CmdEndConditionalRenderingEXT(VkCommandBuffer commandBuffer)
  {
-@@ -2820,6 +2995,20 @@ vn_CmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer commandBuffer,
+@@ -2830,6 +2996,20 @@ vn_CmdDrawMeshTasksIndirectCountEXT(VkCommandBuffer commandBuffer,
                    stride);
  }
  
@@ -376,10 +367,10 @@ index ad769143dcf237cf0cdb341651d53c1069fbc975..67ed99e83ceca84477a1832df27b1c90
  vn_CmdBindResourceHeapEXT(VkCommandBuffer commandBuffer,
                            const VkBindHeapInfoEXT *pBindInfo)
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 8af4d28caaf8c1ac6bd033a132b666cab5f0f164..50cbba3e4400aba78f9e9b7d557bc2f250544c23 100644
+index 191f23608ab4326a3912784b144786b9d562c1b8..72733add0432ffc1161dbf2cc367e685d1e0d1a7 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -180,10 +180,13 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
+@@ -172,6 +172,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
           compute_shader_derivatives;
        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix;
        VkPhysicalDeviceDepthClampZeroOneFeaturesKHR depth_clamp_zero_one;
@@ -387,13 +378,7 @@ index 8af4d28caaf8c1ac6bd033a132b666cab5f0f164..50cbba3e4400aba78f9e9b7d557bc2f2
        VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR
           fragment_shader_barycentric;
        VkPhysicalDeviceFragmentShadingRateFeaturesKHR fragment_shading_rate;
-       VkPhysicalDeviceMaintenance7FeaturesKHR maintenance_7;
-+      VkPhysicalDeviceMaintenance8FeaturesKHR maintenance_8;
-+      VkPhysicalDeviceMaintenance10FeaturesKHR maintenance_10;
-       VkPhysicalDeviceRayQueryFeaturesKHR ray_query;
-       VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR
-          ray_tracing_maintenance_1;
-@@ -356,9 +359,12 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
+@@ -362,6 +363,7 @@ vn_physical_device_init_features(struct vn_physical_device *physical_dev)
     VN_ADD_PNEXT_EXT(feats2, COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, local_feats.compute_shader_derivatives, exts->KHR_compute_shader_derivatives || exts->NV_compute_shader_derivatives);
     VN_ADD_PNEXT_EXT(feats2, COOPERATIVE_MATRIX_FEATURES_KHR, local_feats.cooperative_matrix, exts->KHR_cooperative_matrix);
     VN_ADD_PNEXT_EXT(feats2, DEPTH_CLAMP_ZERO_ONE_FEATURES_KHR, local_feats.depth_clamp_zero_one, exts->KHR_depth_clamp_zero_one || exts->EXT_depth_clamp_zero_one);
@@ -401,36 +386,7 @@ index 8af4d28caaf8c1ac6bd033a132b666cab5f0f164..50cbba3e4400aba78f9e9b7d557bc2f2
     VN_ADD_PNEXT_EXT(feats2, FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR, local_feats.fragment_shader_barycentric, exts->KHR_fragment_shader_barycentric);
     VN_ADD_PNEXT_EXT(feats2, FRAGMENT_SHADING_RATE_FEATURES_KHR, local_feats.fragment_shading_rate, exts->KHR_fragment_shading_rate);
     VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_7_FEATURES_KHR, local_feats.maintenance_7, exts->KHR_maintenance7);
-+   VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_8_FEATURES_KHR, local_feats.maintenance_8, exts->KHR_maintenance8);
-+   VN_ADD_PNEXT_EXT(feats2, MAINTENANCE_10_FEATURES_KHR, local_feats.maintenance_10, exts->KHR_maintenance10);
-    VN_ADD_PNEXT_EXT(feats2, RAY_QUERY_FEATURES_KHR, local_feats.ray_query, exts->KHR_ray_query);
-    VN_ADD_PNEXT_EXT(feats2, RAY_TRACING_MAINTENANCE_1_FEATURES_KHR, local_feats.ray_tracing_maintenance_1, exts->KHR_ray_tracing_maintenance1);
-    VN_ADD_PNEXT_EXT(feats2, RAY_TRACING_PIPELINE_FEATURES_KHR, local_feats.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
-@@ -635,6 +641,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
-          fragment_shader_barycentric;
-       VkPhysicalDeviceFragmentShadingRatePropertiesKHR fragment_shading_rate;
-       VkPhysicalDeviceMaintenance7PropertiesKHR maintenance_7;
-+      VkPhysicalDeviceMaintenance10PropertiesKHR maintenance_10;
-       VkPhysicalDeviceRayTracingPipelinePropertiesKHR ray_tracing_pipeline;
-       VkPhysicalDeviceRobustness2PropertiesKHR robustness_2;
- 
-@@ -732,6 +739,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
-    VN_ADD_PNEXT_EXT(props2, FRAGMENT_SHADER_BARYCENTRIC_PROPERTIES_KHR, local_props.fragment_shader_barycentric, exts->KHR_fragment_shader_barycentric);
-    VN_ADD_PNEXT_EXT(props2, FRAGMENT_SHADING_RATE_PROPERTIES_KHR, local_props.fragment_shading_rate, exts->KHR_fragment_shading_rate);
-    VN_ADD_PNEXT_EXT(props2, MAINTENANCE_7_PROPERTIES_KHR, local_props.maintenance_7, exts->KHR_maintenance7);
-+   VN_ADD_PNEXT_EXT(props2, MAINTENANCE_10_PROPERTIES_KHR, local_props.maintenance_10, exts->KHR_maintenance10);
-    VN_ADD_PNEXT_EXT(props2, RAY_TRACING_PIPELINE_PROPERTIES_KHR, local_props.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
-    VN_ADD_PNEXT_EXT(props2, ROBUSTNESS_2_PROPERTIES_KHR, local_props.robustness_2, exts->KHR_robustness2 || exts->EXT_robustness2);
- 
-@@ -816,6 +824,7 @@ vn_physical_device_init_properties(struct vn_physical_device *physical_dev)
-    VN_SET_VK_PROPS_EXT(props, &local_props.fragment_shader_barycentric, exts->KHR_fragment_shader_barycentric);
-    VN_SET_VK_PROPS_EXT(props, &local_props.fragment_shading_rate, exts->KHR_fragment_shading_rate);
-    VN_SET_VK_PROPS_EXT(props, &local_props.maintenance_7, exts->KHR_maintenance7);
-+   VN_SET_VK_PROPS_EXT(props, &local_props.maintenance_10, exts->KHR_maintenance10);
-    VN_SET_VK_PROPS_EXT(props, &local_props.ray_tracing_pipeline, exts->KHR_ray_tracing_pipeline);
-    VN_SET_VK_PROPS_EXT(props, &local_props.robustness_2, exts->KHR_robustness2 || exts->EXT_robustness2);
- 
-@@ -1295,11 +1304,14 @@ vn_physical_device_get_passthrough_extensions(
+@@ -1343,6 +1345,7 @@ vn_physical_device_get_passthrough_extensions(
        .KHR_compute_shader_derivatives = true,
        .KHR_cooperative_matrix = true,
        .KHR_depth_clamp_zero_one = true,
@@ -438,10 +394,3 @@ index 8af4d28caaf8c1ac6bd033a132b666cab5f0f164..50cbba3e4400aba78f9e9b7d557bc2f2
        .KHR_fragment_shader_barycentric = true,
        .KHR_fragment_shading_rate = true,
        .KHR_maintenance7 =
-          physical_dev->renderer_version >= VK_API_VERSION_1_2 ||
-          physical_dev->renderer_extensions.KHR_driver_properties,
-+      .KHR_maintenance8 = true,
-+      .KHR_maintenance10 = true,
-       .KHR_pipeline_library = true,
-       .KHR_ray_query = physical_dev->ray_tracing,
-       .KHR_ray_tracing_maintenance1 = physical_dev->ray_tracing,

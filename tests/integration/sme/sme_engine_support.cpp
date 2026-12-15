@@ -13,10 +13,6 @@ namespace {
 const char *level(uml::cpu::arm64::SmeSupport support)
 {
 	switch (support) {
-	case uml::cpu::arm64::SmeSupport::none:
-		return "none";
-	case uml::cpu::arm64::SmeSupport::control:
-		return "control";
 	case uml::cpu::arm64::SmeSupport::complete:
 		return "complete";
 	case uml::cpu::arm64::SmeSupport::sme2:

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 31 Aug 2026 21:04:50 -0400
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: stop advertising DRM display acquisition
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] venus: stop advertising DRM display acquisition
  1 file changed, 1 deletion(-)
 
 diff --git a/src/virtio/vulkan/vn_instance.c b/src/virtio/vulkan/vn_instance.c
-index 948c59b270986239a3e7dafe5283ff551509b1e7..21b1a5835d0136e5005fe16f6a11f530487e5542 100644
+index 3af056169da9486624e6ba9803b43b20b99b9040..393e97d51e4c02ed88b2896994936847269db571 100644
 --- a/src/virtio/vulkan/vn_instance.c
 +++ b/src/virtio/vulkan/vn_instance.c
 @@ -64,7 +64,6 @@ static const struct vk_instance_extension_table

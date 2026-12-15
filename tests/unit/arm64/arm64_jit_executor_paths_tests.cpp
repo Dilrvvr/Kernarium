@@ -228,7 +228,7 @@ void tracked_variant_runs_the_block(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -286,7 +286,7 @@ void tracked_variant_that_no_longer_matches_runs_one_instruction(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -378,7 +378,7 @@ void tracked_variant_is_not_built_from_other_words(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -459,7 +459,7 @@ void block_without_a_copy_runs_current_code_with_its_fp_state(Isa isa,
 {
 	Region region{generation, code_base};
 	write_fp_program(region, isa, false);
-	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}, copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -497,7 +497,7 @@ void block_without_a_copy_keeps_no_tracked_variant(Isa isa,
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend(), copyless_blocks()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}, copyless_blocks()};
 	StaticGuestMemory memory;
 	const auto address = code_base;
 	{
@@ -532,7 +532,7 @@ void single_step_stores(Isa isa, unsigned long generation)
 {
 	Region region{generation, code_base};
 	write_tracking_program(region, isa);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	executor.set_single_step(true);
 	StaticGuestMemory memory;
 	for (const bool tracked : {false, true}) {
@@ -629,8 +629,8 @@ void a_stepped_store_ends_another_vcpus_reservation(Isa isa, bool intervening,
 		}
 		return cpu;
 	};
-	JitExecutor first{legacy_jit_backend()};
-	JitExecutor second{legacy_jit_backend()};
+	JitExecutor first{::uml::cpu::EngineConfiguration{}};
+	JitExecutor second{::uml::cpu::EngineConfiguration{}};
 	first.set_single_step(true);
 	second.set_single_step(true);
 	StaticGuestMemory first_memory;
@@ -685,7 +685,7 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 	region.put16(0, t32_str);
 	region.put16(2, t32_svc);
 	region.changed(0, 4);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(Isa::t32, code_base, code_base);
 	cpu.a32_itstate = 0xe8U;
@@ -696,6 +696,8 @@ void it_block_entry_stores(bool tracked, unsigned long generation)
 		require(outcome.executed == 1);
 		require(cpu.a32_itstate == 0);
 		require(data_word(region) == stored_value);
+		require(cpu.pc == arm64::aarch32::t32_key(code_base + 2U),
+			"IT store did not resume at its Thumb successor");
 	};
 	if (tracked) {
 		ForeignReservation foreign;
@@ -733,7 +735,7 @@ void rewritten_aarch32_code_is_found(Isa isa, bool even_units,
 	}
 	region.changed(0, 16);
 	StaticGuestMemory memory;
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	const std::size_t instructions = isa == Isa::a32 || even_units ? 3 : 2;
 	{
 		auto cpu = task(isa, base, base);
@@ -793,7 +795,7 @@ void a_fetch_fault_is_reported(Isa isa, bool single_step,
 	if (isa == Isa::t32)
 		region.put16(offset, t32_str_w[0]);
 	region.changed(0, page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{uml::cpu::EngineConfiguration{}};
 	executor.set_single_step(single_step);
 	StaticGuestMemory memory;
 	for (const bool unmapped_entry : {true, false}) {
@@ -831,7 +833,7 @@ void a_block_ends_at_the_end_of_the_mapping(Isa isa, unsigned long generation)
 		region.put32(offset + 4, isa == Isa::a32 ? a32_svc : a64_svc);
 	}
 	region.changed(0, page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, code_base + static_cast<std::uint32_t>(offset),
 		code_base);
@@ -865,7 +867,7 @@ void a_block_stops_at_the_end_of_the_address_space(Isa isa,
 		region.put32(page + 4U, a32_svc);
 	}
 	region.changed(0, 2U * page);
-	JitExecutor executor{legacy_jit_backend()};
+	JitExecutor executor{::uml::cpu::EngineConfiguration{}};
 	StaticGuestMemory memory;
 	auto cpu = task(isa, last_page + static_cast<std::uint32_t>(page - 8U),
 		last_page);
@@ -886,7 +888,7 @@ int main()
 	/* Three executors at their 256 MiB cap. */
 	require(arm64::set_jit_cache_budget(3U * 256U * mib, 3));
 	unsigned long generation = 0x30a3'2000UL;
-	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32}) {
+	for (const auto isa : {Isa::a32, Isa::t32}) {
 		tracked_variant_runs_the_block(isa, generation++);
 		for (const auto rewrite : {Rewrite::shorter, Rewrite::no_store})
 			tracked_variant_that_no_longer_matches_runs_one_instruction(
@@ -903,7 +905,7 @@ int main()
 	     {Rewrite::fewer_units, Rewrite::more_instructions})
 		tracked_variant_that_no_longer_matches_runs_one_instruction(
 			Isa::t32, generation++, rewrite);
-	for (const auto isa : {Isa::a64, Isa::a32, Isa::t32})
+	for (const auto isa : {Isa::a32, Isa::t32})
 		for (const bool intervening : {false, true})
 			a_stepped_store_ends_another_vcpus_reservation(
 				isa, intervening, generation++);
@@ -918,8 +920,10 @@ int main()
 		rewritten_aarch32_code_is_found(Isa::t32, false, rewrite_last,
 			generation++, base += 0x10000U);
 	}
-	for (const auto isa : {Isa::a32, Isa::t32})
-		for (const bool single_step : {false, true})
+	for (const auto isa : {Isa::a32, Isa::t32}) {
+		for (const bool single_step : {false, true}) {
 			a_fetch_fault_is_reported(isa, single_step, generation++);
+		}
+	}
 	return 0;
 }

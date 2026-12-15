@@ -224,13 +224,10 @@ def decode_video_cap(decoder: Decoder) -> dict[str, Any]:
 
 def decode_capset(identifier: int, payload: bytes) -> dict[str, Any]:
     if identifier == 1 and len(payload) != CAPSET_V1_SIZE:
-        raise ValueError(
-            f"Virgl capset 1 has size {len(payload)}, expected {CAPSET_V1_SIZE}"
-        )
+        raise ValueError(f"Virgl capset 1 has size {len(payload)}, expected {CAPSET_V1_SIZE}")
     if identifier == 2 and len(payload) < CAPSET_V2_SIZE:
         raise ValueError(
-            f"Virgl capset 2 has size {len(payload)}, expected at least "
-            f"{CAPSET_V2_SIZE}"
+            f"Virgl capset 2 has size {len(payload)}, expected at least {CAPSET_V2_SIZE}"
         )
     if identifier not in (1, 2):
         raise ValueError(f"unsupported Virgl capset identifier: {identifier}")
@@ -332,5 +329,3 @@ def decode_capset(identifier: int, payload: bytes) -> dict[str, Any]:
     result["known_size"] = CAPSET_V2_SIZE
     result["trailing_hex"] = payload[CAPSET_V2_SIZE:].hex()
     return result
-
-

@@ -39,7 +39,8 @@ service ends 30 s after the last message. The runner has four modes, each one bo
   build, where the shell cannot stat it; with su the file is read too); H6 adbd's reverse forward on vsock as the stock image has it;
   H9 the kernel's vsock configuration. G2e (a reverse forward onto vsock, and onto ``acceptfd:``, with the
   service running and with it disabled and stopped) needs the adbd topic of the AOSP patches, and G7 (the
-  development launch) is not a gate: each is opt-in.
+  development launch) is not a gate: each is opt-in. C1 (with ``--clipboard``) boots with the clipboard bridge
+  enabled and receives the monitor's first frame over a host vsock forward.
 - ``record`` (a release image): the record's rows over this channel. I1 a process ended between sends, I2 a
   clean power-off and a start on the same data image (the holder starts, nothing runs at idle, the service reads
   its record directory's label and is denied no directory, a retry and a new message are answered), I4 fifty rounds, each of which ends a process with ``am force-stop`` at a varying
@@ -63,6 +64,7 @@ usage: run_android_sms.py --emulator uml-darwin-android17 --mode channel --probe
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -91,8 +93,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -100,6 +105,7 @@ SPEC.loader.exec_module(boot_android)
 GOLDEN = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "sms-golden-frames.txt"
 DEFAULT_ADB_PORT = 5578
 SMS_PORT = 5560
+CLIPBOARD_PORT = 5562
 PACKAGE = "android.kernarium.sms"
 PROBE_PACKAGE = "org.example.andarium.smsprobe"
 TAG = "AndariumSms"
@@ -269,7 +275,9 @@ def golden_request(vectors: dict[str, str], name: str) -> GoldenRequest:
     """``request-*``: ``<attempt> <identifier> <sender-hex> <text-hex> => <payload-hex>``."""
     fields, _, payload = vectors[name].partition(" => ")
     attempt, identifier, sender, text = fields.split(" ")
-    return GoldenRequest(attempt, identifier, bytes.fromhex(sender), bytes.fromhex(text), bytes.fromhex(payload))
+    return GoldenRequest(
+        attempt, identifier, bytes.fromhex(sender), bytes.fromhex(text), bytes.fromhex(payload)
+    )
 
 
 def golden_payload(vectors: dict[str, str], name: str) -> bytes:
@@ -279,19 +287,23 @@ def golden_payload(vectors: dict[str, str], name: str) -> bytes:
 
 # ---- The record's file, as the host helper of the proof rows writes it (RecordStore, DeliveryRecord).
 
+
 def digest(sender: str, text: str) -> str:
     """SHA-256 of ``kernarium-sms-digest 1\\0`` and each of the sender and the text as a 32-bit big-endian length and
     its UTF-8 bytes."""
     s = sender.encode("utf-8")
     t = text.encode("utf-8")
     return hashlib.sha256(
-        b"kernarium-sms-digest 1\0" + struct.pack(">I", len(s)) + s + struct.pack(">I", len(t)) + t).hexdigest()
+        b"kernarium-sms-digest 1\0" + struct.pack(">I", len(s)) + s + struct.pack(">I", len(t)) + t
+    ).hexdigest()
 
 
 def make_record(entries: list[tuple[str, str, str, int]]) -> bytes:
     """The record file: the header, a line ``<p|h|u> <identifier> <digest> <parts>`` for each entry and the CRC-32
     of every byte before the trailer."""
-    body = (RECORD_HEADER + "\n" + "".join(f"{s} {i} {d} {p}\n" for s, i, d, p in entries)).encode("ascii")
+    body = (RECORD_HEADER + "\n" + "".join(f"{s} {i} {d} {p}\n" for s, i, d, p in entries)).encode(
+        "ascii"
+    )
     return body + f"end {zlib.crc32(body):08x}\n".encode("ascii")
 
 
@@ -323,26 +335,40 @@ def parse_record(data: bytes) -> list[tuple[str, str, str, int]]:
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
 
 STEP_LINE = re.compile(r"\bI AndariumSms\s*: step (\d+) of ([0-9a-f]{8})\s*$", re.MULTILINE)
-EPOCH_LINE = re.compile(r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[A-Z]\s+(\S+?)\s*:\s*(.*?)\s*$", re.MULTILINE)
+EPOCH_LINE = re.compile(
+    r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[A-Z]\s+(\S+?)\s*:\s*(.*?)\s*$", re.MULTILINE
+)
 
 
 def step_lines(logcat: str, identifier: str, number: int = 1) -> int:
     """How many lines say that step ``number`` of the message has been taken: the service logs one before each
     side effect, so a line is a hand-over that was begun."""
-    return sum(1 for n, found in STEP_LINE.findall(logcat) if found == identifier[:8] and int(n) == number)
+    return sum(
+        1 for n, found in STEP_LINE.findall(logcat) if found == identifier[:8] and int(n) == number
+    )
 
 
 def epoch_lines(logcat: str, tag: str) -> list[tuple[float, str]]:
     """The lines of ``logcat -v epoch`` with a tag: the time and the message."""
-    return [(float(when), message) for when, found, message in EPOCH_LINE.findall(logcat) if found == tag]
+    return [
+        (float(when), message)
+        for when, found, message in EPOCH_LINE.findall(logcat)
+        if found == tag
+    ]
 
 
 # What init writes to the launcher's console when it starts the holder (the kernel's uptime in seconds in front): the
 # one evidence of the holder's start that stays, where the holder's own log line ages out of the 256 KiB log ring
 # within about two minutes and the holder says nothing more of the port.
-INIT_HOLDER_STARTING = re.compile(rf"\[\s*(\d+\.\d+)\]\[[^\]]*\]\s+init: starting service '{re.escape(HOLDER)}'")
-INIT_HOLDER_STARTED = re.compile(rf"init: \.\.\. started service '{re.escape(HOLDER)}' has pid (\d+)")
-INIT_HANDOFF_SOCKET = re.compile(r"init: Created socket '/dev/socket/kernarium_sms', mode 660, user 1000, group 1000")
+INIT_HOLDER_STARTING = re.compile(
+    rf"\[\s*(\d+\.\d+)\]\[[^\]]*\]\s+init: starting service '{re.escape(HOLDER)}'"
+)
+INIT_HOLDER_STARTED = re.compile(
+    rf"init: \.\.\. started service '{re.escape(HOLDER)}' has pid (\d+)"
+)
+INIT_HANDOFF_SOCKET = re.compile(
+    r"init: Created socket '/dev/socket/kernarium_sms', mode 660, user 1000, group 1000"
+)
 NOBODY_ID = 9999
 
 
@@ -355,9 +381,11 @@ class HolderStarts:
 
 def holder_starts(console: str) -> HolderStarts:
     """What the launcher's console says of the holder's starts: init's lines, from boot."""
-    return HolderStarts(tuple(float(found) for found in INIT_HOLDER_STARTING.findall(console)),
-                        tuple(int(found) for found in INIT_HOLDER_STARTED.findall(console)),
-                        INIT_HANDOFF_SOCKET.search(console) is not None)
+    return HolderStarts(
+        tuple(float(found) for found in INIT_HOLDER_STARTING.findall(console)),
+        tuple(int(found) for found in INIT_HOLDER_STARTED.findall(console)),
+        INIT_HANDOFF_SOCKET.search(console) is not None,
+    )
 
 
 def holder_boot_problems(console: str, holder_pid: int | None) -> list[str]:
@@ -369,13 +397,17 @@ def holder_boot_problems(console: str, holder_pid: int | None) -> list[str]:
     if not starts.pids:
         problems.append("the launcher's console has no init line that started the holder")
     elif len(starts.pids) > 1:
-        problems.append(f"init started the holder {len(starts.pids)} times (pids {list(starts.pids)}): it ended and "
-                        "was started again")
+        problems.append(
+            f"init started the holder {len(starts.pids)} times (pids {list(starts.pids)}): it ended and "
+            "was started again"
+        )
     elif holder_pid is not None and starts.pids[0] != holder_pid:
         problems.append(f"the holder is pid {holder_pid}, init started pid {starts.pids[0]}")
     if not starts.socket_created:
-        problems.append("the launcher's console has no init line that made the handoff socket with mode 660 for the "
-                        "system user")
+        problems.append(
+            "the launcher's console has no init line that made the handoff socket with mode 660 for the "
+            "system user"
+        )
     return problems
 
 
@@ -385,8 +417,11 @@ def check_boot_order(console: str, events: str) -> str | None:
     and the console's start line carries the uptime, so the two compare without the log ring. The service starts
     with the first message."""
     starts = holder_starts(console).seconds
-    enabled = [int(found.group(1)) / 1000 for _, message in epoch_lines(events, "boot_progress_enable_screen")
-               if (found := re.match(r"(\d+)", message))]
+    enabled = [
+        int(found.group(1)) / 1000
+        for _, message in epoch_lines(events, "boot_progress_enable_screen")
+        if (found := re.match(r"(\d+)", message))
+    ]
     if not starts:
         return "the launcher's console has no init line that started the holder"
     if not enabled:
@@ -460,7 +495,11 @@ def denial_problems(full_log: str) -> list[str]:
             problems.append(f"SELinux denied {domain} {object_class}")
         elif domain == "kernarium_sms" and object_class == "vsock_socket":
             problems.append("SELinux denied the service a vsock socket")
-        elif domain == "kernarium_sms" and object_class in ("sock_file", "unix_stream_socket", "fd"):
+        elif domain == "kernarium_sms" and object_class in (
+            "sock_file",
+            "unix_stream_socket",
+            "fd",
+        ):
             problems.append(f"SELinux denied the service the handoff ({object_class})")
     return list(dict.fromkeys(problems))
 
@@ -474,8 +513,10 @@ def storage_denial_problems(full_log: str) -> list[str]:
     for line in full_log.splitlines():
         found = AVC_DENIAL.search(line)
         if found is not None and found.group(1) == "kernarium_sms" and found.group(2) == "dir":
-            problems.append("SELinux denied the service a directory of the user's storage (the service must be "
-                            "trusted against the categories of the user's directories)")
+            problems.append(
+                "SELinux denied the service a directory of the user's storage (the service must be "
+                "trusted against the categories of the user's directories)"
+            )
     return list(dict.fromkeys(problems))
 
 
@@ -491,14 +532,17 @@ def service_log_problems(service_log: str, full_log: str, pids: str | set[str]) 
     if "serving the host's requests" not in service_log:
         problems.append("the service never logged that it serves the host's requests")
     for line in service_log.splitlines():
-        if any(failure in line for failure in SERVICE_FAILURE_LINES) \
-                and not any(normal in line for normal in SERVICE_NORMAL_LINES):
+        if any(failure in line for failure in SERVICE_FAILURE_LINES) and not any(
+            normal in line for normal in SERVICE_NORMAL_LINES
+        ):
             problems.append(f"the service logged {line.split(f'{TAG}: ', 1)[-1].strip()!r}")
     problems += denial_problems(full_log)
     for line in full_log.splitlines():
         fields = line.split()
         if len(fields) > 2 and fields[2] in wanted and HIDDEN_API.search(line):
-            problems.append(f"the platform warned of hidden-API access by the service: {line[line.find('Accessing'):]}")
+            problems.append(
+                f"the platform warned of hidden-API access by the service: {line[line.find('Accessing') :]}"
+            )
     return problems
 
 
@@ -508,7 +552,9 @@ def holder_error_problems(holder_log: str) -> list[str]:
     problems = []
     for line in holder_log.splitlines():
         if re.search(rf"\sE {re.escape(HOLDER_TAG)}\s*:", line):
-            problems.append(f"the holder logged an error: {line.split(f'{HOLDER_TAG}: ', 1)[-1].strip()!r}")
+            problems.append(
+                f"the holder logged an error: {line.split(f'{HOLDER_TAG}: ', 1)[-1].strip()!r}"
+            )
     return problems
 
 
@@ -535,8 +581,12 @@ def option_problem(options: argparse.Namespace) -> str | None:
     if options.proof_image and (options.release is None or options.instance is not None):
         return "--proof-image names its image with --release and boots a fresh instance (no --instance)"
     if options.mode == "delivery" and options.variant == "no-provider":
-        return ("--mode delivery checks that each message is stored: it needs the SMS provider, "
-                "so not --variant no-provider")
+        return (
+            "--mode delivery checks that each message is stored: it needs the SMS provider, "
+            "so not --variant no-provider"
+        )
+    if options.clipboard and options.mode != "channel":
+        return "--clipboard requires --mode channel"
     return None
 
 
@@ -554,36 +604,81 @@ def parse_ps(text: str) -> list[Process]:
 # of the text message port in place of the service, which only accepts from the holder's socket), and the ones of
 # them that a running image has: adbd and its compatibility types, the tracing daemon, the four host-only daemons
 # (the gamepad relay and the vibrator, thermal and sensors HALs), the camera HAL, the composer, and the holder.
-VSOCK_TYPES = frozenset({
-    "adbd", "adbd_202604", "adbd_tradeinmode", "aisealhostservice", "aisealhostservice_virtualizationmanager",
-    "compos_fd_server", "compos_verify_virtualizationmanager", "composd_virtualizationmanager",
-    "early_virtmgr_vendor", "hal_camera_default", "hal_graphics_composer_default", "hal_light_cuttlefish",
-    "hal_sensors_default", "hal_thermal_default", "hal_vibrator_default", "kernarium_gamepad", "libcuttlefish_rild",
-    "platform_app_all_virtualizationmanager", "priv_app_all_virtualizationmanager", "shell_virtualizationmanager",
-    "socket_vsock_proxy", "storageproxyd_system", "tombstone_transmit", "traced",
-    "trusty_security_vm_launcher_early_virtmgr", "untrusted_app_all_virtualizationmanager",
-    "virtualizationmanager_vendor", "virtualizationservice", "virtualizationservice_virtualizationmanager",
-    "vmlauncher_app", "kernarium_sms_listener"})
-RUNNING_VSOCK_TYPES = frozenset({
-    "adbd", "traced", "kernarium_gamepad", "hal_vibrator_default", "hal_thermal_default", "hal_sensors_default",
-    "hal_camera_default", "hal_graphics_composer_default", "kernarium_sms_listener"})
+SPEECH_RELAY = "kernarium_speech_relay"
+SPEECH_PORT = 5564
+VSOCK_TYPES = frozenset(
+    {
+        "adbd",
+        "adbd_202604",
+        "adbd_tradeinmode",
+        "aisealhostservice",
+        "aisealhostservice_virtualizationmanager",
+        "compos_fd_server",
+        "compos_verify_virtualizationmanager",
+        "composd_virtualizationmanager",
+        "early_virtmgr_vendor",
+        "hal_camera_default",
+        "hal_graphics_composer_default",
+        "hal_light_cuttlefish",
+        "hal_sensors_default",
+        "hal_thermal_default",
+        "hal_vibrator_default",
+        "kernarium_gamepad",
+        "libcuttlefish_rild",
+        "platform_app_all_virtualizationmanager",
+        "priv_app_all_virtualizationmanager",
+        "shell_virtualizationmanager",
+        "socket_vsock_proxy",
+        "storageproxyd_system",
+        "tombstone_transmit",
+        "traced",
+        "trusty_security_vm_launcher_early_virtmgr",
+        "untrusted_app_all_virtualizationmanager",
+        "virtualizationmanager_vendor",
+        "virtualizationservice",
+        "virtualizationservice_virtualizationmanager",
+        "vmlauncher_app",
+        "kernarium_sms_listener",
+        "kernarium_stream_relay",
+        SPEECH_RELAY,
+    }
+)
+RUNNING_VSOCK_TYPES = frozenset(
+    {
+        "adbd",
+        "traced",
+        "kernarium_gamepad",
+        "hal_vibrator_default",
+        "hal_thermal_default",
+        "hal_sensors_default",
+        "hal_camera_default",
+        "hal_graphics_composer_default",
+        "kernarium_sms_listener",
+        "kernarium_stream_relay",
+    }
+)
 # The vsock ports that answer from inside the guest: adbd's, and the host-only daemons' and the service's.
 EXPECTED_PORTS = frozenset(range(5555, 5561))
+VSOCK_PORTS = range(1, 65536)
 
 
-def inventory_problems(ps_text: str) -> list[str]:
+def inventory_problems(ps_text: str, speech_profile: bool = False) -> list[str]:
     """G6 (1): a process in a domain that may use vsock and is not one of the expected ones, a missing holder
     (the service has a process only while a session runs, so it is allowed and not required), and any crosvm."""
     problems = []
     processes = parse_ps(ps_text)
     domains = {process.domain for process in processes}
+    expected = RUNNING_VSOCK_TYPES | ({SPEECH_RELAY} if speech_profile else set())
     for process in processes:
-        if process.domain in VSOCK_TYPES and process.domain not in RUNNING_VSOCK_TYPES:
-            problems.append(f"{process.name} (pid {process.pid}) runs in {process.domain}, which may use vsock")
+        if process.domain in VSOCK_TYPES and process.domain not in expected:
+            problems.append(
+                f"{process.name} (pid {process.pid}) runs in {process.domain}, which may use vsock"
+            )
         if process.name.endswith("crosvm") or process.name.startswith("crosvm"):
             problems.append(f"a crosvm process runs (pid {process.pid})")
-    if HOLDER not in domains:
-        problems.append(f"no process runs in {HOLDER}")
+    for required in (HOLDER, SPEECH_RELAY) if speech_profile else (HOLDER,):
+        if required not in domains:
+            problems.append(f"no process runs in {required}")
     return problems
 
 
@@ -626,14 +721,18 @@ def service_process_problem(ps_text: str) -> str | None:
     if not mine:
         return f"no process of {PACKAGE} while a session runs"
     if mine[0].label != "u:r:kernarium_sms:s0" or mine[0].user != "system":
-        return f"the service runs as {(mine[0].label, mine[0].user)}, not u:r:kernarium_sms:s0, system"
+        return (
+            f"the service runs as {(mine[0].label, mine[0].user)}, not u:r:kernarium_sms:s0, system"
+        )
     return None
 
 
 def persistent_problem(processes: str, package: str) -> str | None:
     """G4: the service is a started process, not a persistent one (``dumpsys activity processes`` marks a persistent
     process ``*PERS*``; ``dumpsys package`` lists PERSISTENT among its flags)."""
-    if re.search(r"\*PERS\*|persistent=true", processes) or re.search(r"flags=\[[^\]]*\bPERSISTENT\b", package):
+    if re.search(r"\*PERS\*|persistent=true", processes) or re.search(
+        r"flags=\[[^\]]*\bPERSISTENT\b", package
+    ):
         return "the activity manager lists the service as persistent: it must cost nothing at idle"
     return None
 
@@ -642,7 +741,9 @@ def idle_timing_problem(seconds: float) -> str | None:
     """N3: the process is gone about one idle window after the last request: not sooner (a burst of messages
     would meet a process that ends under it), and not much later (it would be resident)."""
     if seconds < IDLE_SECONDS - IDLE_EARLY_SECONDS:
-        return f"the process ended after only {seconds:.1f} s, sooner than the {IDLE_SECONDS} s window"
+        return (
+            f"the process ended after only {seconds:.1f} s, sooner than the {IDLE_SECONDS} s window"
+        )
     if seconds > IDLE_SECONDS + IDLE_LATE_SECONDS:
         return f"the process was still there {seconds:.1f} s after the last request"
     return None
@@ -650,9 +751,16 @@ def idle_timing_problem(seconds: float) -> str | None:
 
 def socket_listing_problem(listing: str) -> str | None:
     """N5: ``ls -lZ`` of the handoff socket: a socket of mode 0660 owned by system, with the holder's socket label."""
-    line = next((entry for entry in listing.splitlines() if entry.rstrip().endswith(HANDOFF_SOCKET)), None)
+    line = next(
+        (entry for entry in listing.splitlines() if entry.rstrip().endswith(HANDOFF_SOCKET)), None
+    )
     fields = line.split() if line else []
-    if len(fields) < 4 or fields[0] != "srw-rw----" or fields[2:4] != ["system", "system"] or HANDOFF_LABEL not in fields:
+    if (
+        len(fields) < 4
+        or fields[0] != "srw-rw----"
+        or fields[2:4] != ["system", "system"]
+        or HANDOFF_LABEL not in fields
+    ):
         return f"the handoff socket is {line!r}, not srw-rw---- system system {HANDOFF_LABEL}"
     return None
 
@@ -676,10 +784,20 @@ def wakelock_problems(power: str, pids: set[int]) -> list[str]:
     return problems
 
 
-def port_problems(answering: set[int]) -> list[str]:
-    """G6 (2): the ports that answered are exactly the expected ones."""
-    problems = [f"vsock port {port} did not answer" for port in sorted(EXPECTED_PORTS - answering)]
-    problems += [f"vsock port {port} answered and is not one of the guest's" for port in sorted(answering - EXPECTED_PORTS)]
+def port_problems(
+    answering: set[int], clipboard_boot: bool, speech_profile: bool = False
+) -> list[str]:
+    """G6 (2): require the listeners for the boot's enabled profiles."""
+    expected = (
+        EXPECTED_PORTS
+        | ({5562} if clipboard_boot else set())
+        | ({SPEECH_PORT} if speech_profile else set())
+    )
+    problems = [f"vsock port {port} did not answer" for port in sorted(expected - answering)]
+    problems += [
+        f"vsock port {port} answered and is not one of the guest's"
+        for port in sorted(answering - expected)
+    ]
     return problems
 
 
@@ -695,13 +813,15 @@ def parse_smart_reply(data: bytes) -> tuple[str, str]:
         return "OKAY", ""
     if data[:4] == b"FAIL":
         length = int(data[4:8], 16) if re.fullmatch(rb"[0-9a-fA-F]{4}", data[4:8]) else 0
-        return "FAIL", data[8:8 + length].decode("utf-8", errors="replace")
+        return "FAIL", data[8 : 8 + length].decode("utf-8", errors="replace")
     return "SHORT", ""
 
 
 def parse_total_pss(text: str) -> int | None:
     """``dumpsys meminfo <package>``: the total proportional set size in kB."""
-    match = re.search(r"TOTAL PSS:\s+(\d+)", text) or re.search(r"^\s*TOTAL\s+(\d+)\b", text, re.MULTILINE)
+    match = re.search(r"TOTAL PSS:\s+(\d+)", text) or re.search(
+        r"^\s*TOTAL\s+(\d+)\b", text, re.MULTILINE
+    )
     return int(match[1]) if match else None
 
 
@@ -721,7 +841,12 @@ def parse_received(text: str) -> list[tuple[str, str]]:
     for line in text.splitlines():
         fields = line.split(" ")
         if len(fields) == 2:
-            found.append((base64.b64decode(fields[0]).decode("utf-8"), base64.b64decode(fields[1]).decode("utf-8")))
+            found.append(
+                (
+                    base64.b64decode(fields[0]).decode("utf-8"),
+                    base64.b64decode(fields[1]).decode("utf-8"),
+                )
+            )
     return found
 
 
@@ -733,18 +858,22 @@ def cap_eff_bit(status: str, bit: int) -> bool | None:
 
 def kernel_config_problems(config_gz_text: str, accepted: str) -> list[str]:
     """H9: each ``CONFIG_*VSOCK*``-family line of the accepted bundle's kernel/config is the running kernel's."""
-    pattern = re.compile(r"^(?:# )?CONFIG_(?:VSOCKETS|VIRTIO_VSOCKETS|VHOST_VSOCK|VMWARE_VMCI|HYPERV)\S*( is not set|=.*)?$",
-                         re.MULTILINE)
+    pattern = re.compile(
+        r"^(?:# )?CONFIG_(?:VSOCKETS|VIRTIO_VSOCKETS|VHOST_VSOCK|VMWARE_VMCI|HYPERV)\S*( is not set|=.*)?$",
+        re.MULTILINE,
+    )
 
     def lines(text: str) -> set[str]:
         return {match[0] for match in pattern.finditer(text)}
 
     running, wanted = lines(config_gz_text), lines(accepted)
-    return ([f"the kernel lacks '{line}'" for line in sorted(wanted - running)]
-            + [f"the kernel has '{line}', which its bundle does not" for line in sorted(running - wanted)])
+    return [f"the kernel lacks '{line}'" for line in sorted(wanted - running)] + [
+        f"the kernel has '{line}', which its bundle does not" for line in sorted(running - wanted)
+    ]
 
 
 # ---- What the rows ask of the answers.
+
 
 def retry_problem(first: Answer | None, retry: Answer | None, steps: int) -> str | None:
     """I4: what one first attempt, a crash at a varying time and a retry may and may not show. ``first`` is None
@@ -796,24 +925,42 @@ def strace_problem(trace: str, identifier: str) -> str | None:
     the log line that says step 1 of the message (written before the side effect), then the first binder call."""
     marker = f"step 1 of {identifier[:8]}"
     lines = trace.splitlines()
-    rename = next((i for i, line in enumerate(lines)
-                   if re.search(r'rename(?:at2?)?\(.*sms-delivery-record\.new.*sms-delivery-record"', line)), None)
+    rename = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if re.search(r'rename(?:at2?)?\(.*sms-delivery-record\.new.*sms-delivery-record"', line)
+        ),
+        None,
+    )
     if rename is None:
         return "the trace shows no rename of the record"
-    fsync = next((i for i in range(rename + 1, len(lines)) if re.search(r"\bf(?:data)?sync\(", lines[i])), None)
+    fsync = next(
+        (i for i in range(rename + 1, len(lines)) if re.search(r"\bf(?:data)?sync\(", lines[i])),
+        None,
+    )
     if fsync is None:
         return "the trace shows no fsync after the rename"
-    logged = next((i for i in range(fsync + 1, len(lines))
-                   if marker in lines[i] and re.search(r"\b(?:writev|sendmsg|write)\(", lines[i])), None)
+    logged = next(
+        (
+            i
+            for i in range(fsync + 1, len(lines))
+            if marker in lines[i] and re.search(r"\b(?:writev|sendmsg|write)\(", lines[i])
+        ),
+        None,
+    )
     if logged is None:
         return f"the trace shows no write of '{marker}' after the fsync"
-    binder = next((i for i in range(logged + 1, len(lines)) if "BINDER_WRITE_READ" in lines[i]), None)
+    binder = next(
+        (i for i in range(logged + 1, len(lines)) if "BINDER_WRITE_READ" in lines[i]), None
+    )
     if binder is None:
         return "the trace shows no binder call after the log line"
     return None
 
 
 # ---- The checks' catalogue: every row of the designs that is a runner's row, and why one may not run.
+
 
 @dataclass(frozen=True)
 class Row:
@@ -827,76 +974,170 @@ class Row:
 
 NEEDS = {
     "adbd-topic": "needs an image with the adbd topic of the AOSP patches, which refuses a reverse forward onto "
-                  "vsock: run it with --adbd-topic",
+    "vsock: run it with --adbd-topic",
     "stock-adbd": "describes the stock adbd, which the adbd topic changes: run it without --adbd-topic",
     "kernel-config": "needs --kernel-config, the accepted kernel bundle's kernel/config",
     "g7": "records a residual and restarts adbd on a TCP port: run it with --g7",
+    "clipboard": "needs a clipboard-enabled boot: run it with --clipboard",
     "no-provider": "needs the image variant with no SMS provider: run it with --variant no-provider",
     "proof": "needs su: run it with --mode proof on a userdebug proof build",
     "vsock-forward": "NOT SHOWN on a guest whose adbd forwards to vsock only to its own port 5555 (both images do; "
-                     "the shell and an application cannot make a vsock socket either, G8): no process of the guest "
-                     "can be made to connect to port 5560. The refusal of a peer that is not CID 2 is shown by the JVM "
-                     "rows of android17-sms-service, and the device's reset of a guest-initiated connection by "
-                     "tests/unit/vsock. Run it with --adbd-vsock-forward where adbd forwards to any port",
+    "the shell and an application cannot make a vsock socket either, G8): no process of the guest "
+    "can be made to connect to port 5560. The refusal of a peer that is not CID 2 is shown by the JVM "
+    "rows of android17-sms-service, and the device's reset of a guest-initiated connection by "
+    "tests/unit/vsock. Run it with --adbd-vsock-forward where adbd forwards to any port",
 }
 # The needs that no run of this guest can meet: a row that needs one is reported as not shown.
 NOT_SHOWN_NEEDS = frozenset({"vsock-forward"})
 
 ROWS = (
-    Row("N1", "delivery", "at idle, with nothing sent, the service has no process and the holder runs",
-        also_in=("channel",)),
+    Row(
+        "N1",
+        "delivery",
+        "at idle, with nothing sent, the service has no process and the holder runs",
+        also_in=("channel",),
+    ),
     Row("D1", "delivery", "a plain message is handed over, answered and stored"),
-    Row("D2", "delivery", "a message with a one-time code is too, and com.android.phone keeps its pid"),
-    Row("D3", "delivery", "the service and the holder log that the port is held and served and refuse nothing, "
-        "with no hidden-API warning or SELinux denial of the path"),
-    Row("N2", "delivery", "a first message at idle is handed over within 30 s as one inbox row; the latency is noted"),
-    Row("N3", "delivery", "the process ends after the idle window and the next request starts another"),
-    Row("N4", "delivery", "requests from one second before to one second after the window's end are each "
-        "handed over once"),
-    Row("N6", "delivery", "a message sent while the screen is off is handed over, and no wake lock is held"),
+    Row(
+        "D2",
+        "delivery",
+        "a message with a one-time code is too, and com.android.phone keeps its pid",
+    ),
+    Row(
+        "D3",
+        "delivery",
+        "the service and the holder log that the port is held and served and refuse nothing, "
+        "with no hidden-API warning or SELinux denial of the path",
+    ),
+    Row(
+        "N2",
+        "delivery",
+        "a first message at idle is handed over within 30 s as one inbox row; the latency is noted",
+    ),
+    Row(
+        "N3",
+        "delivery",
+        "the process ends after the idle window and the next request starts another",
+    ),
+    Row(
+        "N4",
+        "delivery",
+        "requests from one second before to one second after the window's end are each "
+        "handed over once",
+    ),
+    Row(
+        "N6",
+        "delivery",
+        "a message sent while the screen is off is handed over, and no wake lock is held",
+    ),
     Row("G1", "channel", "a host's request is taken, handed over and answered", ("H2",)),
     Row("G2a", "channel", "the provider is gone", ("H4",)),
-    Row("G2b", "channel", "a peer in the guest with CID 3 cannot reach port 5560: the service refuses it unread (an adb "
-        "forward to vsock:3)", ("H3",), "vsock-forward"),
-    Row("G2c", "channel", "a peer with CID 1 is refused unread the same way (an adb forward to vsock:1)", ("H3",),
-        "vsock-forward"),
-    Row("G2d", "channel", "a connection the guest makes to the host's port 5560 ends at once (an adb forward to "
-        "vsock:2)", ("H3",), "vsock-forward"),
-    Row("G2e", "channel", "adbd refuses a reverse forward onto vsock and onto acceptfd", (), "adbd-topic"),
+    Row(
+        "G2b",
+        "channel",
+        "a peer in the guest with CID 3 cannot reach port 5560: the service refuses it unread (an adb "
+        "forward to vsock:3)",
+        ("H3",),
+        "vsock-forward",
+    ),
+    Row(
+        "G2c",
+        "channel",
+        "a peer with CID 1 is refused unread the same way (an adb forward to vsock:1)",
+        ("H3",),
+        "vsock-forward",
+    ),
+    Row(
+        "G2d",
+        "channel",
+        "a connection the guest makes to the host's port 5560 ends at once (an adb forward to "
+        "vsock:2)",
+        ("H3",),
+        "vsock-forward",
+    ),
+    Row(
+        "G2e",
+        "channel",
+        "adbd refuses a reverse forward onto vsock and onto acceptfd",
+        (),
+        "adbd-topic",
+    ),
     Row("G3", "channel", "the service restarts after a crash and no answer is wrong", ("H5",)),
-    Row("G4", "channel", "holder and service domains, no persistence, denials, boot order and record place",
-        ("H1", "H7", "H8", "H11")),
+    Row(
+        "G4",
+        "channel",
+        "holder and service domains, no persistence, denials, boot order and record place",
+        ("H1", "H7", "H8", "H11"),
+    ),
     Row("G5", "channel", "the session's and the holder's memory cost are reported"),
-    Row("G6", "channel", "no process of an unreviewed vsock domain and no virtual machine; the port sweep through "
-        "adbd only with --adbd-vsock-forward", ("H10", "H13")),
+    Row(
+        "G6",
+        "channel",
+        "no process of an unreviewed vsock domain and no virtual machine; the port sweep through "
+        "adbd only with --adbd-vsock-forward",
+        ("H10", "H13"),
+    ),
+    Row(
+        "C1",
+        "channel",
+        "the clipboard monitor sends HELLO_G through the relay within 2 s",
+        (),
+        "clipboard",
+    ),
     Row("G7", "channel", "the development launch's residual, recorded", (), "g7"),
     Row("G8", "channel", "the shell and an application cannot create a vsock socket"),
     Row("G9", "channel", "the shell cannot move adbd's listener"),
-    Row("N5", "channel", "the shell cannot connect to the handoff socket, and nothing is handed over"),
-    Row("H6", "channel", "adbd's reverse forward onto vsock, as the stock image has it", (), "stock-adbd"),
+    Row(
+        "N5",
+        "channel",
+        "the shell cannot connect to the handoff socket, and nothing is handed over",
+    ),
+    Row(
+        "H6",
+        "channel",
+        "adbd's reverse forward onto vsock, as the stock image has it",
+        (),
+        "stock-adbd",
+    ),
     Row("H9", "channel", "the kernel's vsock configuration", (), "kernel-config"),
     Row("I1", "record", "a process ended between sends"),
-    Row("I2", "record", "a clean power-off and a start on the same data image between sends: the holder starts, "
+    Row(
+        "I2",
+        "record",
+        "a clean power-off and a start on the same data image between sends: the holder starts, "
         "nothing runs at idle, the service reads its record directory's label and is denied no directory, a retry "
-        "and a new message are answered, and the process ends after the window"),
+        "and a new message are answered, and the process ends after the window",
+    ),
     Row("I4", "record", "never twice under kills"),
     Row("I5", "record", "the answers' bytes"),
     Row("I7", "record", "an image with no SMS provider", (), "no-provider"),
     Row("I8", "record", "payloads that are not version 2"),
     Row("I3", "proof", "a pending record left by an ended process", (), "proof"),
     Row("I6", "proof", "the record's storage and the order of its writes", (), "proof"),
-    Row("I9", "proof", "the holder ended with no session attached is started again by init and the port answers "
-        "again", (), "proof"),
+    Row(
+        "I9",
+        "proof",
+        "the holder ended with no session attached is started again by init and the port answers "
+        "again",
+        (),
+        "proof",
+    ),
 )
 
 # What no run of this runner covers, and where it is covered.
 ELSEWHERE = (
     ("R1-R24, U1-U5", "the JVM rows of tests/tooling/android (android17-sms-service)"),
-    ("U6", "the target-files verifier and its fixtures (lineage24-target-files-fixtures): who may create, bind or "
-           "listen on vsock, who may set the control keys of the holder and the waker, what they hold in effect, and "
-           "that the service alone is trusted against the categories of the user's directories"),
+    (
+        "U6",
+        "the target-files verifier and its fixtures (lineage24-target-files-fixtures): who may create, bind or "
+        "listen on vsock, who may set the control keys of the holder and the waker, what they hold in effect, and "
+        "that the service alone is trusted against the categories of the user's directories",
+    ),
     ("B1", "the unsigned image build of the change, on each variant built"),
-    ("H12", "the commit message of the adbd topic (route p0011) names the function and the listen forms; G2e tries each"),
+    (
+        "H12",
+        "the commit message of the adbd topic (route p0011) names the function and the listen forms; G2e tries each",
+    ),
 )
 
 
@@ -914,6 +1155,7 @@ def plan_rows(mode: str, available: set[str]) -> tuple[list[Row], list[tuple[Row
 
 
 # ---- The guest, the host's end of the channel and the adb server.
+
 
 @dataclass
 class Exchange:
@@ -1003,8 +1245,9 @@ def raw_stream(port: int, data: bytes, seconds: float) -> tuple[bytes, bool, flo
         return received, False, time.monotonic() - started
 
 
-def open_vsock_through_adbd(serial: str, port: int, seconds: float = SWEEP_PORT_SECONDS,
-                            server_port: int = ADB_SERVER_PORT) -> str:
+def open_vsock_through_adbd(
+    serial: str, port: int, seconds: float = SWEEP_PORT_SECONDS, server_port: int = ADB_SERVER_PORT
+) -> str:
     """Asks adbd, through the adb server's own protocol, to connect to ``vsock:3:<port>``: ``OKAY`` once adbd has
     connected, ``FAIL`` when it is refused, ``TIMEOUT`` when neither comes."""
     deadline = time.monotonic() + seconds
@@ -1017,7 +1260,9 @@ def open_vsock_through_adbd(serial: str, port: int, seconds: float = SWEEP_PORT_
                     return "TIMEOUT"
                 if reply == b"FAIL":
                     reply += recv_exactly(connection, 4, deadline)
-                    reply += recv_exactly(connection, int(reply[4:8], 16) if len(reply) == 8 else 0, deadline)
+                    reply += recv_exactly(
+                        connection, int(reply[4:8], 16) if len(reply) == 8 else 0, deadline
+                    )
                 kind, _ = parse_smart_reply(reply)
                 if kind != "OKAY":
                     return kind
@@ -1029,8 +1274,16 @@ def open_vsock_through_adbd(serial: str, port: int, seconds: float = SWEEP_PORT_
 
 
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path, forward_port: int,
-                 private: pathlib.Path, instance: pathlib.Path | None = None) -> None:
+    def __init__(
+        self,
+        adb: str,
+        serial: str,
+        process: subprocess.Popen,
+        log: pathlib.Path,
+        forward_port: int,
+        private: pathlib.Path,
+        instance: pathlib.Path | None = None,
+    ) -> None:
         self.instance = instance
         self.adb = adb
         self.serial = serial
@@ -1039,10 +1292,18 @@ class Guest:
         self.forward_port = forward_port
         self.private = private
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS, check: bool = True) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -1055,8 +1316,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def pid(self) -> int | None:
         result = self.adb_run("shell", f"pidof {PACKAGE}", timeout=30)
@@ -1078,12 +1341,18 @@ class Guest:
         if result.returncode == 0 and text and all(word.isdigit() for word in text.split()):
             return int(text.split()[0])
         if text:
-            raise Failure(f"pidof {PACKAGE} printed {text[:200]!r} (exit {result.returncode}): not an answer")
+            raise Failure(
+                f"pidof {PACKAGE} printed {text[:200]!r} (exit {result.returncode}): not an answer"
+            )
         return None
 
     def holder_pid(self) -> int | None:
         """The pid of the process in the holder's domain, or None."""
-        found = [process.pid for process in parse_ps(self.shell("ps -A -Z", check=False)) if process.domain == HOLDER]
+        found = [
+            process.pid
+            for process in parse_ps(self.shell("ps -A -Z", check=False))
+            if process.domain == HOLDER
+        ]
         return found[0] if found else None
 
     def logcat(self, *arguments: str) -> str:
@@ -1109,21 +1378,29 @@ class Guest:
         text = ""
         while time.monotonic() < deadline:
             self.alive()
-            text = self.adb_run("exec-out", f"run-as {PROBE_PACKAGE} cat files/{name}", timeout=30).stdout
+            text = self.adb_run(
+                "exec-out", f"run-as {PROBE_PACKAGE} cat files/{name}", timeout=30
+            ).stdout
             lines = text.splitlines()
             if lines and lines[0] == nonce:
                 return "\n".join(lines[1:])
             time.sleep(0.5)
-        raise Failure(f"the probe wrote no files/{name} for nonce {nonce} in {seconds:.0f} s: {text[:200]!r}")
+        raise Failure(
+            f"the probe wrote no files/{name} for nonce {nonce} in {seconds:.0f} s: {text[:200]!r}"
+        )
 
     def probe_call(self, call: str, seconds: float = PROBE_SECONDS) -> str:
         nonce = os.urandom(6).hex()
-        self.shell(f"am broadcast -f 32 -n {PROBE_PACKAGE}/.CommandReceiver --es do {call} --es nonce {nonce}",
-                   timeout=60)
+        self.shell(
+            f"am broadcast -f 32 -n {PROBE_PACKAGE}/.CommandReceiver --es do {call} --es nonce {nonce}",
+            timeout=60,
+        )
         return self.probe_result({"vsock": "vsock.txt", "vm": "vm.txt"}[call], nonce, seconds)
 
     def inbox(self) -> str:
-        return self.shell("content query --uri content://sms/inbox --projection address:body", check=False)
+        return self.shell(
+            "content query --uri content://sms/inbox --projection address:body", check=False
+        )
 
     def inbox_ids(self, sender: str, text: str) -> set[int]:
         return parse_inbox_ids(self.shell(inbox_ids_command(sender, text), check=False))
@@ -1145,8 +1422,13 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def wait_until(description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None,
-               interval: float = 1.0) -> None:
+def wait_until(
+    description: str,
+    seconds: float,
+    check: Callable[[], str | None],
+    guest: Guest | None = None,
+    interval: float = 1.0,
+) -> None:
     """Calls ``check`` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -1160,21 +1442,28 @@ def wait_until(description: str, seconds: float, check: Callable[[], str | None]
     raise Failure(f"{description}: {message} (after {seconds:.0f} s)")
 
 
-def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port: int) -> int:
+def vsock_forward_port(
+    log: pathlib.Path, process: subprocess.Popen, guest_port: int, *, replacement_boot: bool = False
+) -> int:
     """The host port the launcher chose for the forward to a guest vsock port."""
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise Failure(f"the guest exited with status {process.returncode}:\n"
-                          + log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {process.returncode}:\n"
+                + log.read_text(errors="replace")[-3000:]
+            )
         for _, port, found in FORWARD.findall(log.read_text(errors="replace")):
             if int(found) == guest_port:
                 return int(port)
         time.sleep(0.2)
+    if replacement_boot:
+        sample_launcher(process, log.with_suffix(".sample.txt"))
     raise Failure(f"the launcher reported no vsock forward to guest port {guest_port}")
 
 
 # ---- The run: the options, the guest, the host, and the helpers that the rows share.
+
 
 class Run:
     def __init__(self, options: argparse.Namespace, guest: Guest, vectors: dict[str, str]) -> None:
@@ -1191,13 +1480,17 @@ class Run:
     def ping(self) -> bool:
         """Whether the service answers: a version-3 request is refused with its version, and nothing is touched."""
         exchange = self.host.exchange(b"3.ping", seconds=5)
-        return exchange.outcome == "answered" and parse_answer(exchange.payload).kind == "refused-version"
+        return (
+            exchange.outcome == "answered"
+            and parse_answer(exchange.payload).kind == "refused-version"
+        )
 
     def wait_serving(self, previous: int | None, seconds: float = RESTART_SECONDS) -> None:
         """Until the service answers from a process other than ``previous``, and ``previous`` is gone from the whole
         set of pids (a successor that is listed beside the process that was ended has not seen it die). The service
         has a process only while a session runs, so a request is what starts the next one, and the answer comes
         first."""
+
         def check() -> str | None:
             if not self.ping():
                 return "the service does not answer"
@@ -1205,29 +1498,42 @@ class Run:
             if not pids:
                 return f"the service has no process, {previous} ran before"
             if previous in pids:
-                return f"the process {previous} that ran before is still listed (pids {sorted(pids)})"
+                return (
+                    f"the process {previous} that ran before is still listed (pids {sorted(pids)})"
+                )
             return None
+
         wait_until("the service restarting", seconds, check, self.guest)
 
     def wait_gone(self, seconds: float = GONE_SECONDS) -> float:
         """Until the service has no process, which is one idle window after its last message; the seconds it took."""
         started = time.monotonic()
-        wait_until("the service ending", seconds,
-                   lambda: None if self.guest.strict_pid() is None else "it still runs", self.guest)
+        wait_until(
+            "the service ending",
+            seconds,
+            lambda: None if self.guest.strict_pid() is None else "it still runs",
+            self.guest,
+        )
         return time.monotonic() - started
 
     def sender_and_text(self, tag: str) -> tuple[str, str]:
         return "+15550100", f"sms-check {tag} {os.urandom(3).hex()}"
 
-    def first(self, identifier: str, sender: str, text: str, seconds: float = ANSWER_SECONDS) -> Answer:
+    def first(
+        self, identifier: str, sender: str, text: str, seconds: float = ANSWER_SECONDS
+    ) -> Answer:
         return self.host.answer(request("first", identifier, sender, text), seconds)
 
-    def retry(self, identifier: str, sender: str, text: str, seconds: float = ANSWER_SECONDS) -> Answer:
+    def retry(
+        self, identifier: str, sender: str, text: str, seconds: float = ANSWER_SECONDS
+    ) -> Answer:
         return self.host.answer(request("retry", identifier, sender, text), seconds)
 
     def expect(self, answer: Answer, kind: str, identifier: str, detail: str) -> None:
         if answer != Answer(kind, identifier, detail):
-            raise Failure(f"the answer is {answer.payload()!r}, expected {Answer(kind, identifier, detail).payload()!r}")
+            raise Failure(
+                f"the answer is {answer.payload()!r}, expected {Answer(kind, identifier, detail).payload()!r}"
+            )
 
     def inbox_rows_within(self, sender: str, text: str, seconds: float = INBOX_SECONDS) -> int:
         deadline = time.monotonic() + seconds
@@ -1271,11 +1577,14 @@ def refused(run: Run, port: int, label: str) -> None:
     request_bytes = frame(request("first", new_identifier(), "+15550100", "must not be delivered"))
     received, closed, elapsed = raw_stream(port, request_bytes, REFUSAL_SECONDS)
     if received or not closed:
-        raise Failure(f"{label}: expected the end of the stream with no byte within {REFUSAL_SECONDS} s, got "
-                      f"{len(received)} byte(s), closed={closed}, after {elapsed:.1f} s")
+        raise Failure(
+            f"{label}: expected the end of the stream with no byte within {REFUSAL_SECONDS} s, got "
+            f"{len(received)} byte(s), closed={closed}, after {elapsed:.1f} s"
+        )
 
 
 # ---- The delivery rows.
+
 
 def row_d1(run: Run) -> None:
     sender, text = run.sender_and_text("plain")
@@ -1293,10 +1602,14 @@ def row_d2(run: Run) -> None:
     def running() -> str | None:
         pid = run.guest.shell(f"pidof {PHONE}", check=False).strip()
         return None if pid.isdigit() else f"pidof says {pid!r}"
+
     wait_until(f"{PHONE} running", PHONE_WAIT_SECONDS, running, run.guest)
     before = phone_state(run)
     sender = "+15550100"
-    for form in ("Your verification code is {}", "{} is your login code. Never share it with anyone."):
+    for form in (
+        "Your verification code is {}",
+        "{} is your login code. Never share it with anyone.",
+    ):
         text = form.format(int.from_bytes(os.urandom(3), "big") % 900000 + 100000)
         run.send_and_expect_one_stored_row(sender, text, "a message with a one-time code")
     time.sleep(PHONE_SETTLE_SECONDS)
@@ -1309,21 +1622,27 @@ def row_d2(run: Run) -> None:
 
 def service_pids(service_log_threadtime: str) -> set[str]:
     """The pids that logged under the service's tag: one for each session the log has."""
-    return {fields[2] for fields in (line.split() for line in service_log_threadtime.splitlines())
-            if len(fields) > 5 and fields[5] == f"{TAG}:"}
+    return {
+        fields[2]
+        for fields in (line.split() for line in service_log_threadtime.splitlines())
+        if len(fields) > 5 and fields[5] == f"{TAG}:"
+    }
 
 
 def row_d3(run: Run) -> None:
     # The service ends at idle, so there may be no process now: its sessions are in its log.
     full = run.guest.logcat("-b", "all", "-v", "threadtime")
     problems = service_log_problems(run.guest.service_log(), full, service_pids(full))
-    problems += holder_boot_problems(run.guest.log.read_text(errors="replace"), run.guest.holder_pid())
+    problems += holder_boot_problems(
+        run.guest.log.read_text(errors="replace"), run.guest.holder_pid()
+    )
     problems += holder_error_problems(run.guest.logcat("-s", f"{HOLDER_TAG}:I"))
     if problems:
         raise Failure("; ".join(problems))
 
 
 # ---- The idle rows: the service has a process only while messages are in flight.
+
 
 def row_n1(run: Run) -> None:
     """After the settle, with nothing sent, the service has no process: the holder alone keeps the port, with one
@@ -1339,14 +1658,18 @@ def row_n1(run: Run) -> None:
     time.sleep(HOLDER_STABLE_SECONDS)
     again = guest.holder_pid()
     if again != holder:
-        raise Failure(f"the holder is pid {again} after {HOLDER_STABLE_SECONDS} s, was {holder}: it ends and init "
-                      "starts it again")
+        raise Failure(
+            f"the holder is pid {again} after {HOLDER_STABLE_SECONDS} s, was {holder}: it ends and init "
+            "starts it again"
+        )
     problems = holder_boot_problems(guest.log.read_text(errors="replace"), holder)
     problems += holder_error_problems(guest.logcat("-s", f"{HOLDER_TAG}:I"))
     if problems:
         raise Failure("; ".join(problems))
-    run.note(f"no {PACKAGE} process at idle; the holder is pid {holder}, the one init started once at boot (the "
-             f"launcher's console), stable for {HOLDER_STABLE_SECONDS} s, and logs no error")
+    run.note(
+        f"no {PACKAGE} process at idle; the holder is pid {holder}, the one init started once at boot (the "
+        f"launcher's console), stable for {HOLDER_STABLE_SECONDS} s, and logs no error"
+    )
 
 
 def row_n2(run: Run) -> None:
@@ -1373,11 +1696,15 @@ def row_n3(run: Run) -> None:
     problem = idle_timing_problem(seconds)
     if problem:
         raise Failure(problem)
-    run.note(f"the process ended {seconds:.1f} s after the last request (the window is {IDLE_SECONDS} s)")
+    run.note(
+        f"the process ended {seconds:.1f} s after the last request (the window is {IDLE_SECONDS} s)"
+    )
     run.wait_serving(first)
     after = guest.holder_pid()
     if after != holder:
-        raise Failure(f"the holder was pid {holder} and is pid {after}: it must outlive every session")
+        raise Failure(
+            f"the holder was pid {holder} and is pid {after}: it must outlive every session"
+        )
 
 
 def row_n4(run: Run) -> None:
@@ -1394,7 +1721,9 @@ def row_n4(run: Run) -> None:
         started = time.monotonic()
         answer = run.first(identifier, sender, text)
         if answer != Answer("handed-over", identifier, "1"):
-            raise Failure(f"the request {label} got the answer {answer.payload()!r}, expected handed-over")
+            raise Failure(
+                f"the request {label} got the answer {answer.payload()!r}, expected handed-over"
+            )
         sent.append((identifier, text))
         return time.monotonic() - started
 
@@ -1404,8 +1733,10 @@ def row_n4(run: Run) -> None:
         time.sleep(max(0.0, IDLE_SECONDS + offset - (time.monotonic() - answered)))
         started = guest.strict_pid()
         seconds = send(f"{offset:+.1f}")
-        run.note(f"request at offset {offset:+.1f} s: answered in {seconds:.2f} s, the process before it was "
-                 f"{'there' if started else 'gone'}")
+        run.note(
+            f"request at offset {offset:+.1f} s: answered in {seconds:.2f} s, the process before it was "
+            f"{'there' if started else 'gone'}"
+        )
     time.sleep(INBOX_SETTLE_SECONDS)
     for identifier, text in sent:
         steps = step_lines(guest.service_log(), identifier)
@@ -1424,23 +1755,35 @@ def row_n6(run: Run) -> None:
     run.wait_gone()
     guest.shell("input keyevent KEYCODE_SLEEP")
     try:
-        wait_until("the screen turning off", SCREEN_SECONDS,
-                   lambda: None if wakefulness(guest.shell("dumpsys power", check=False)) in ("Asleep", "Dozing")
-                   else "it is awake", guest)
+        wait_until(
+            "the screen turning off",
+            SCREEN_SECONDS,
+            lambda: (
+                None
+                if wakefulness(guest.shell("dumpsys power", check=False)) in ("Asleep", "Dozing")
+                else "it is awake"
+            ),
+            guest,
+        )
         sender, text = run.sender_and_text("n6")
-        seconds = run.send_and_expect_one_stored_row(sender, text, "a message while the screen is off")
+        seconds = run.send_and_expect_one_stored_row(
+            sender, text, "a message while the screen is off"
+        )
         time.sleep(2)
         pids = {pid for pid in (guest.strict_pid(), guest.holder_pid()) if pid is not None}
         problems = wakelock_problems(guest.shell("dumpsys power", check=False), pids)
         if problems:
             raise Failure("; ".join(problems))
-        run.note(f"a message with the screen off was answered in {seconds:.2f} s; no wake lock of the holder or the "
-                 "service")
+        run.note(
+            f"a message with the screen off was answered in {seconds:.2f} s; no wake lock of the holder or the "
+            "service"
+        )
     finally:
         guest.shell("input keyevent KEYCODE_WAKEUP", check=False)
 
 
 # ---- The channel rows.
+
 
 def row_g1(run: Run) -> None:
     golden = golden_request(run.vectors, "request-first-number")
@@ -1449,14 +1792,24 @@ def row_g1(run: Run) -> None:
     sender, text = golden.sender.decode(), golden.text.decode()
     # The probe application holds RECEIVE_SMS and records what it is handed.
     run.guest.shell(f"pm grant {PROBE_PACKAGE} android.permission.RECEIVE_SMS")
-    run.guest.shell(f"am broadcast -f 32 -n {PROBE_PACKAGE}/.CommandReceiver --es do reset", timeout=60)
+    run.guest.shell(
+        f"am broadcast -f 32 -n {PROBE_PACKAGE}/.CommandReceiver --es do reset", timeout=60
+    )
     answer = run.host.answer(golden.payload)
     run.expect(answer, "handed-over", golden.identifier, "1")
     if step_lines(run.guest.service_log(), golden.identifier) != 1:
         raise Failure("the service log does not show exactly one step 1 for the golden request")
+
     def received() -> str | None:
-        text_found = run.guest.adb_run("exec-out", f"run-as {PROBE_PACKAGE} cat files/received.txt", timeout=30).stdout
-        return None if (sender, text) in parse_received(text_found) else "the probe has not received it"
+        text_found = run.guest.adb_run(
+            "exec-out", f"run-as {PROBE_PACKAGE} cat files/received.txt", timeout=30
+        ).stdout
+        return (
+            None
+            if (sender, text) in parse_received(text_found)
+            else "the probe has not received it"
+        )
+
     wait_until("SMS_RECEIVED reaching the probe", PROBE_SECONDS, received, run.guest)
     if run.has_inbox:
         rows = run.inbox_rows_within(sender, text)
@@ -1467,11 +1820,16 @@ def row_g1(run: Run) -> None:
 
 def row_g2a(run: Run) -> None:
     steps = len(STEP_LINE.findall(run.guest.service_log()))
-    output = run.guest.shell("content call --uri content://android.kernarium.sms --method deliver --arg x",
-                             check=False)
-    if not re.search(r"(?i)(not found|no content provider|unable to find|unknown ur[il]|error while accessing)",
-                     output):
-        raise Failure(f"the provider's call did not say the provider is missing: {output.strip()[:300]!r}")
+    output = run.guest.shell(
+        "content call --uri content://android.kernarium.sms --method deliver --arg x", check=False
+    )
+    if not re.search(
+        r"(?i)(not found|no content provider|unable to find|unknown ur[il]|error while accessing)",
+        output,
+    ):
+        raise Failure(
+            f"the provider's call did not say the provider is missing: {output.strip()[:300]!r}"
+        )
     if len(STEP_LINE.findall(run.guest.service_log())) != steps:
         raise Failure("a hand-over began")
 
@@ -1522,7 +1880,9 @@ def row_g2e(run: Run) -> None:
         result = guest.adb_run("reverse", spec, f"tcp:{free_port()}", timeout=60)
         listed = guest.adb_run("reverse", "--list", timeout=60).stdout
         if result.returncode == 0 or spec in listed:
-            raise Failure(f"'adb reverse {spec}' was not refused: {result.stdout.strip()[:200]!r}, list {listed!r}")
+            raise Failure(
+                f"'adb reverse {spec}' was not refused: {result.stdout.strip()[:200]!r}, list {listed!r}"
+            )
         adbd_works()
 
     def pass_once() -> None:
@@ -1532,23 +1892,33 @@ def row_g2e(run: Run) -> None:
         for spec, target in ((f"tcp:{first}", f"tcp:{second}"), (f"tcp:{first}", f"tcp:{third}")):
             result = guest.adb_run("reverse", spec, target, timeout=60)
             if result.returncode != 0:
-                raise Failure(f"'adb reverse {spec} {target}' failed: {result.stdout.strip()[:200]!r}")
+                raise Failure(
+                    f"'adb reverse {spec} {target}' failed: {result.stdout.strip()[:200]!r}"
+                )
         guest.adb_run("reverse", "--remove", f"tcp:{first}", timeout=60)
         adbd_works()
 
     pass_once()
     guest.shell(f"pm disable-user {PACKAGE}")
     try:
-        wait_until("the service stopped", RESTART_SECONDS,
-                   lambda: None if guest.strict_pid() is None else "it still runs", guest)
+        wait_until(
+            "the service stopped",
+            RESTART_SECONDS,
+            lambda: None if guest.strict_pid() is None else "it still runs",
+            guest,
+        )
         pass_once()
         pid = guest.strict_pid()
         if pid is not None:
             raise Failure(f"the second pass did not run with the service stopped: it has pid {pid}")
     finally:
         guest.shell(f"pm enable {PACKAGE}", check=False)
-        wait_until("the service enabled again", RESTART_SECONDS, lambda: None if run.ping() else "no answer",
-                   guest)
+        wait_until(
+            "the service enabled again",
+            RESTART_SECONDS,
+            lambda: None if run.ping() else "no answer",
+            guest,
+        )
 
 
 def row_h6(run: Run) -> None:
@@ -1556,8 +1926,13 @@ def row_h6(run: Run) -> None:
     guest = run.guest
     result = guest.adb_run("reverse", "vsock:5599", f"tcp:{free_port()}", timeout=60)
     try:
-        if result.returncode != 0 or "vsock:5599" not in guest.adb_run("reverse", "--list", timeout=60).stdout:
-            raise Failure(f"the stock adbd refused 'adb reverse vsock:5599': {result.stdout.strip()[:200]!r}")
+        if (
+            result.returncode != 0
+            or "vsock:5599" not in guest.adb_run("reverse", "--list", timeout=60).stdout
+        ):
+            raise Failure(
+                f"the stock adbd refused 'adb reverse vsock:5599': {result.stdout.strip()[:200]!r}"
+            )
     finally:
         guest.adb_run("reverse", "--remove", "vsock:5599", timeout=60)
     adbd = guest.shell("pidof adbd").split()[0]
@@ -1604,8 +1979,9 @@ def row_g4(run: Run) -> None:
     console = guest.log.read_text(errors="replace")
     problems += holder_boot_problems(console, holder)
     problems += holder_error_problems(guest.logcat("-s", f"{HOLDER_TAG}:I"))
-    problem = check_boot_order(console, guest.logcat("-b", "events", "-v", "epoch", "-s",
-                                                      "boot_progress_enable_screen"))
+    problem = check_boot_order(
+        console, guest.logcat("-b", "events", "-v", "epoch", "-s", "boot_progress_enable_screen")
+    )
     if problem:
         problems.append(problem)
     # The service, while a session runs: a ping starts one. It is a started process, never a persistent one.
@@ -1613,8 +1989,10 @@ def row_g4(run: Run) -> None:
         problem = service_process_problem(guest.shell("ps -A -Z | grep " + PACKAGE, check=False))
         if problem:
             problems.append(problem)
-        problem = persistent_problem(guest.shell(f"dumpsys activity processes | grep -A6 {PACKAGE}", check=False),
-                                     guest.shell(f"dumpsys package {PACKAGE} | grep flags=", check=False))
+        problem = persistent_problem(
+            guest.shell(f"dumpsys activity processes | grep -A6 {PACKAGE}", check=False),
+            guest.shell(f"dumpsys package {PACKAGE} | grep flags=", check=False),
+        )
         if problem:
             problems.append(problem)
     else:
@@ -1623,12 +2001,18 @@ def row_g4(run: Run) -> None:
     if problem:
         problems.append(problem)
     problems += denial_problems(guest.logcat("-b", "all"))
-    if not step_lines(guest.service_log(), golden_request(run.vectors, "request-first-number").identifier):
-        problems.append("no delivery was observed before the denial check, so its silence proves nothing: run G1 first")
+    if not step_lines(
+        guest.service_log(), golden_request(run.vectors, "request-first-number").identifier
+    ):
+        problems.append(
+            "no delivery was observed before the denial check, so its silence proves nothing: run G1 first"
+        )
     if problems:
         raise Failure("; ".join(problems))
-    run.note(f"the holder: pid {holder}, started once by init at {holder_starts(console).seconds[0]:.1f} s of uptime, "
-             "as nobody in group nobody; the service is not persistent")
+    run.note(
+        f"the holder: pid {holder}, started once by init at {holder_starts(console).seconds[0]:.1f} s of uptime, "
+        "as nobody in group nobody; the service is not persistent"
+    )
 
 
 def row_g5(run: Run) -> None:
@@ -1638,7 +2022,9 @@ def row_g5(run: Run) -> None:
     pss = parse_total_pss(guest.shell(f"dumpsys meminfo {PACKAGE}"))
     if pss is None:
         raise Failure("dumpsys meminfo shows no total")
-    run.note(f"total PSS of {PACKAGE} while a session runs: {pss} kB (to the owner before acceptance)")
+    run.note(
+        f"total PSS of {PACKAGE} while a session runs: {pss} kB (to the owner before acceptance)"
+    )
     holder = guest.holder_pid()
     held = None if holder is None else parse_total_pss(guest.shell(f"dumpsys meminfo {holder}"))
     if held is None:
@@ -1650,15 +2036,24 @@ def row_g5(run: Run) -> None:
 def row_g6(run: Run) -> None:
     guest = run.guest
     problems = []
-    if guest.shell("test -x /apex/com.android.virt/bin/vm && echo yes", check=False).strip() == "yes":
-        started = guest.adb_run("shell", "/apex/com.android.virt/bin/vm run-microdroid", timeout=VM_SECONDS)
+    if (
+        guest.shell("test -x /apex/com.android.virt/bin/vm && echo yes", check=False).strip()
+        == "yes"
+    ):
+        started = guest.adb_run(
+            "shell", "/apex/com.android.virt/bin/vm run-microdroid", timeout=VM_SECONDS
+        )
         run.note(f"vm run-microdroid exited {started.returncode}: {started.stdout.strip()[:120]!r}")
         if started.returncode == 0:
             problems.append("'vm run-microdroid' started a virtual machine")
     else:
         run.note("the image has no vm tool")
-    grant = guest.adb_run("shell", f"pm grant {PROBE_PACKAGE} android.permission.MANAGE_VIRTUAL_MACHINE", timeout=60)
-    run.note(f"granting MANAGE_VIRTUAL_MACHINE: exit {grant.returncode} {grant.stdout.strip()[:120]!r}")
+    grant = guest.adb_run(
+        "shell", f"pm grant {PROBE_PACKAGE} android.permission.MANAGE_VIRTUAL_MACHINE", timeout=60
+    )
+    run.note(
+        f"granting MANAGE_VIRTUAL_MACHINE: exit {grant.returncode} {grant.stdout.strip()[:120]!r}"
+    )
     vm = guest.probe_call("vm", seconds=VM_SECONDS)
     run.note(vm.strip())
     if "vm: started" in vm:
@@ -1666,27 +2061,74 @@ def row_g6(run: Run) -> None:
     terminal = guest.shell("pm list packages | grep -i terminal", check=False).strip()
     if terminal:
         package = terminal.splitlines()[0].split(":", 1)[1]
-        guest.shell(f"monkey -p {package} -c android.intent.category.LAUNCHER 1", timeout=60, check=False)
+        guest.shell(
+            f"monkey -p {package} -c android.intent.category.LAUNCHER 1", timeout=60, check=False
+        )
         time.sleep(5)
     if guest.shell("pidof crosvm", check=False).strip():
         problems.append("a crosvm process runs")
-    problems += inventory_problems(guest.shell("ps -A -Z"))
+    speech = guest.shell("getprop ro.kernarium.speech").strip()
+    if speech not in ("", "1"):
+        problems.append("the speech relay property must be absent or 1")
+    problems += inventory_problems(guest.shell("ps -A -Z"), speech == "1")
     if getattr(run.options, "adbd_vsock_forward", False):
+        clipboard_boot = guest.shell("getprop ro.boot.kernarium.clipboard").strip() == "1"
         answering: set[int] = set()
         started = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(SWEEP_WIDTH) as pool:
-            futures = {pool.submit(open_vsock_through_adbd, guest.serial, port): port for port in range(1, 65536)}
+            futures = {
+                pool.submit(open_vsock_through_adbd, guest.serial, port): port
+                for port in VSOCK_PORTS
+            }
             for future in concurrent.futures.as_completed(futures, timeout=SWEEP_SECONDS):
                 if future.result() == "OKAY":
                     answering.add(futures[future])
                 if time.monotonic() - started > SWEEP_SECONDS:
                     raise Failure("the port sweep passed its deadline")
-        problems += port_problems(answering)
+        problems += port_problems(answering, clipboard_boot, speech == "1")
     else:
-        run.note("the port sweep is not shown: adbd's forward reaches only its own port 5555 here, so it can show no "
-                 "listener; the verifier's creator and listener sets (U6) hold who may listen")
+        run.note(
+            "the port sweep is not shown: adbd's forward reaches only its own port 5555 here, so it can show no "
+            "listener; the verifier's creator and listener sets (U6) hold who may listen"
+        )
     if problems:
         raise Failure("; ".join(problems))
+
+
+def read_clipboard_hello(connection: socket.socket, deadline: float) -> bool:
+    header = recv_exactly(connection, 8, deadline)
+    if not header:
+        return False
+    # clipboard-golden-frames.txt: HELLO_G has no body or flags.
+    if len(header) < 8:
+        raise Failure("the clipboard relay sent a short HELLO_G header")
+    if header != struct.pack("<IBBH", 40, 1, 17, 0):
+        raise Failure("the clipboard relay sent a malformed HELLO_G header")
+    fields = recv_exactly(connection, 36, deadline)
+    if len(fields) != 36:
+        raise Failure("the clipboard relay sent a short HELLO_G")
+    epoch, session, _, _, eligibility, clip, reason, reserved = struct.unpack("<QQQQBBBB", fields)
+    if not epoch or not session or eligibility > 4 or clip > 2 or reason or reserved:
+        raise Failure("the clipboard relay sent malformed HELLO_G fields")
+    return True
+
+
+def row_c1(run: Run) -> None:
+    guest = run.guest
+    if guest.shell("getprop ro.boot.kernarium.clipboard").strip() != "1":
+        raise Failure("Android did not boot with the clipboard bridge enabled")
+    port = vsock_forward_port(guest.log, guest.process, CLIPBOARD_PORT)
+    deadline = time.monotonic() + 2
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=remaining) as connection:
+                if read_clipboard_hello(connection, deadline):
+                    return
+        except ConnectionRefusedError:
+            pass
+        # A host reaching the relay during the monitor's reconnect gap may see an empty close.
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise Failure("the clipboard relay did not send HELLO_G within 2 s")
 
 
 def row_g7(run: Run) -> None:
@@ -1694,17 +2136,24 @@ def row_g7(run: Run) -> None:
     guest = run.guest
     guest.adb_run("tcpip", str(SMS_PORT), timeout=60)
     time.sleep(5)
-    lines = [message for _, message in epoch_lines(guest.logcat("-b", "all", "-v", "epoch"), "adbd")
-             if f"vsock:{SMS_PORT}" in message]
+    lines = [
+        message
+        for _, message in epoch_lines(guest.logcat("-b", "all", "-v", "epoch"), "adbd")
+        if f"vsock:{SMS_PORT}" in message
+    ]
     run.note("adbd's lines about the port: " + (" | ".join(lines[:3]) or "none"))
 
 
 def row_g8(run: Run) -> None:
     guest = run.guest
-    pushed = guest.adb_run("push", str(run.options.vsockprobe_dex), "/data/local/tmp/vsockprobe.dex", timeout=60)
+    pushed = guest.adb_run(
+        "push", str(run.options.vsockprobe_dex), "/data/local/tmp/vsockprobe.dex", timeout=60
+    )
     if pushed.returncode != 0:
         raise Failure(f"pushing the probe failed: {pushed.stdout.strip()[:200]}")
-    shell = guest.shell("CLASSPATH=/data/local/tmp/vsockprobe.dex app_process /system/bin VsockProbe", timeout=60)
+    shell = guest.shell(
+        "CLASSPATH=/data/local/tmp/vsockprobe.dex app_process /system/bin VsockProbe", timeout=60
+    )
     app = guest.probe_call("vsock").strip()
     for who, text in (("the shell", shell.strip()), ("an application", app)):
         if text != "socket: errno=13 EACCES":
@@ -1727,30 +2176,46 @@ def row_n5(run: Run) -> None:
     alone gives: nothing but the service's domain may connect by policy either, which the verifier holds). The
     connect does not wait for the file. Nothing is started or handed over by the attempt."""
     guest = run.guest
-    pushed = guest.adb_run("push", str(run.options.vsockprobe_dex), "/data/local/tmp/vsockprobe.dex", timeout=60)
+    pushed = guest.adb_run(
+        "push", str(run.options.vsockprobe_dex), "/data/local/tmp/vsockprobe.dex", timeout=60
+    )
     if pushed.returncode != 0:
         raise Failure(f"pushing the probe failed: {pushed.stdout.strip()[:200]}")
     if guest.has_su():
         problem = socket_listing_problem(guest.su(f"ls -lZ {HANDOFF_SOCKET}", check=False))
     else:
-        problem = None if holder_starts(guest.log.read_text(errors="replace")).socket_created else (
-            "the launcher's console has no init line that made the handoff socket with mode 660 for the system user")
-        run.note("no su: the shell cannot stat /dev/socket, so the socket's mode and owner are read from init's console "
-                 "line, and its label stays with the verifier")
+        problem = (
+            None
+            if holder_starts(guest.log.read_text(errors="replace")).socket_created
+            else (
+                "the launcher's console has no init line that made the handoff socket with mode 660 for the system user"
+            )
+        )
+        run.note(
+            "no su: the shell cannot stat /dev/socket, so the socket's mode and owner are read from init's console "
+            "line, and its label stays with the verifier"
+        )
     problems = [problem] if problem else []
     before = guest.strict_pid()
     steps = len(STEP_LINE.findall(guest.service_log()))
-    output = guest.shell(f"CLASSPATH=/data/local/tmp/vsockprobe.dex app_process /system/bin VsockProbe unix "
-                         f"{HANDOFF_SOCKET}", timeout=60).strip()
+    output = guest.shell(
+        f"CLASSPATH=/data/local/tmp/vsockprobe.dex app_process /system/bin VsockProbe unix "
+        f"{HANDOFF_SOCKET}",
+        timeout=60,
+    ).strip()
     if output.startswith("socket:"):
-        raise Failure(f"'{output}' is the answer of an older vsockprobe.dex: build it again with build-apk.sh")
+        raise Failure(
+            f"'{output}' is the answer of an older vsockprobe.dex: build it again with build-apk.sh"
+        )
     if output == "connect: ok":
         problems.append("the shell connected to the handoff socket")
     elif output != "connect: errno=13 EACCES":
         problems.append(f"the shell got '{output}', expected 'connect: errno=13 EACCES'")
     time.sleep(2)
     if guest.strict_pid() != before:
-        problems.append(f"the attempt changed the service's process from {before} to {guest.strict_pid()}")
+        problems.append(
+            f"the attempt changed the service's process from {before} to {guest.strict_pid()}"
+        )
     if len(STEP_LINE.findall(guest.service_log())) != steps:
         problems.append("a hand-over began")
     if problems:
@@ -1766,6 +2231,7 @@ def row_h9(run: Run) -> None:
 
 
 # ---- The record rows.
+
 
 def row_i1(run: Run) -> None:
     guest = run.guest
@@ -1798,13 +2264,15 @@ def restart_instance(run: Run) -> None:
     try:
         status = guest.process.wait(timeout=POWER_OFF_SECONDS)
     except subprocess.TimeoutExpired:
-        raise Failure(f"the launcher did not exit within {POWER_OFF_SECONDS} s of 'reboot -p'") from None
+        raise Failure(
+            f"the launcher did not exit within {POWER_OFF_SECONDS} s of 'reboot -p'"
+        ) from None
     if status != 0:
         raise Failure(f"the launcher exited with status {status} after 'reboot -p', not a clean 0")
     boot_android.disconnect_adb(guest.adb, guest.serial)
     boot_android.stop_guest(guest.process)
     again = argparse.Namespace(**{**vars(run.options), "instance": guest.instance})
-    run.guest = start_guest(again, guest.adb, guest.private)
+    run.guest = start_guest(again, guest.adb, guest.private, replacement_boot=True)
     run.host = Host(run.guest.forward_port)
 
 
@@ -1827,15 +2295,21 @@ def row_i2(run: Run) -> None:
         problems.append(f"{PACKAGE} runs at idle after the restart")
     retry = run.retry(identifier, sender, text)
     if retry != Answer("handed-over-earlier", identifier, "1"):
-        problems.append(f"the retry after the restart was answered {retry.payload()!r}, not handed-over-earlier")
+        problems.append(
+            f"the retry after the restart was answered {retry.payload()!r}, not handed-over-earlier"
+        )
     fresh = new_identifier()
     again = run.first(fresh, sender, f"{text} again")
     if again != Answer("handed-over", fresh, "1"):
-        problems.append(f"a new message after the restart was answered {again.payload()!r}, not handed-over")
+        problems.append(
+            f"a new message after the restart was answered {again.payload()!r}, not handed-over"
+        )
     log = guest.service_log()
     steps += step_lines(log, identifier)
     if steps != 1:
-        problems.append(f"{steps} step-1 lines for the first message across the restart, expected 1")
+        problems.append(
+            f"{steps} step-1 lines for the first message across the restart, expected 1"
+        )
     steps = step_lines(log, fresh)
     if steps != 1:
         problems.append(f"{steps} step-1 lines for the new message after the restart, expected 1")
@@ -1868,7 +2342,9 @@ def row_i4(run: Run) -> None:
             raise Failure(f"round {i}: the service does not answer before the kill")
         before = guest.pid()
         if before is None:
-            raise Failure(f"round {i}: no process of {PACKAGE} after the service answered: no process to end")
+            raise Failure(
+                f"round {i}: no process of {PACKAGE} after the service answered: no process to end"
+            )
         identifier = new_identifier(4000 + i)
         text = f"sms-check i4 {i} {os.urandom(3).hex()}"
         delay = CRASH_DELAYS_MS[i % len(CRASH_DELAYS_MS)] / 1000
@@ -1879,14 +2355,20 @@ def row_i4(run: Run) -> None:
         kill.join()
         first = parse_answer(exchange.payload) if exchange.outcome == "answered" else None
         if killed != [True]:
-            raise Failure(f"round {i}: 'am force-stop {PACKAGE}' did not succeed, so no process was ended")
-        run.wait_serving(before)  # answered by a pid other than the one that ran before the kill: it died
+            raise Failure(
+                f"round {i}: 'am force-stop {PACKAGE}' did not succeed, so no process was ended"
+            )
+        run.wait_serving(
+            before
+        )  # answered by a pid other than the one that ran before the kill: it died
         retry = run.host.exchange(request("retry", identifier, sender, text))
         answer = parse_answer(retry.payload) if retry.outcome == "answered" else None
         problem = retry_problem(first, answer, step_lines(guest.service_log(), identifier))
         if problem:
-            raise Failure(f"round {i} (pid {before} ended {delay * 1000:.0f} ms after the request, first "
-                          f"{exchange.outcome}, retry {answer.kind if answer else retry.outcome}): {problem}")
+            raise Failure(
+                f"round {i} (pid {before} ended {delay * 1000:.0f} ms after the request, first "
+                f"{exchange.outcome}, retry {answer.kind if answer else retry.outcome}): {problem}"
+            )
     run.note(f"{KILL_ROUNDS} rounds, each of which ended a process that ran before it: never twice")
 
 
@@ -1894,57 +2376,92 @@ def row_i5(run: Run) -> None:
     sender, text = run.sender_and_text("i5")
     first, fresh, conflict = new_identifier(), new_identifier(), new_identifier()
     expected = [
-        ("first attempt", request("first", first, sender, text), answer_bytes("handed-over", first, "1")),
-        ("retry of a fresh identifier", request("retry", fresh, sender, text),
-         answer_bytes("uncertain", fresh, "unknown")),
-        ("other content under a known identifier", request("first", first, sender, text + " other"),
-         answer_bytes("uncertain", first, "conflict")),
-        ("a 671-unit text", request("first", conflict, sender, "x" * (MAXIMUM_UNITS + 1)),
-         answer_bytes("not-handed-over", conflict, "invalid")),
-        ("a version 3 payload", b"3.first." + first.encode() + b".x.y", answer_bytes("refused-version")),
+        (
+            "first attempt",
+            request("first", first, sender, text),
+            answer_bytes("handed-over", first, "1"),
+        ),
+        (
+            "retry of a fresh identifier",
+            request("retry", fresh, sender, text),
+            answer_bytes("uncertain", fresh, "unknown"),
+        ),
+        (
+            "other content under a known identifier",
+            request("first", first, sender, text + " other"),
+            answer_bytes("uncertain", first, "conflict"),
+        ),
+        (
+            "a 671-unit text",
+            request("first", conflict, sender, "x" * (MAXIMUM_UNITS + 1)),
+            answer_bytes("not-handed-over", conflict, "invalid"),
+        ),
+        (
+            "a version 3 payload",
+            b"3.first." + first.encode() + b".x.y",
+            answer_bytes("refused-version"),
+        ),
     ]
     for label, payload, wanted in expected:
         exchange = run.host.exchange(payload)
         if exchange.outcome != "answered" or exchange.payload != wanted:
-            raise Failure(f"{label}: got {exchange.outcome} {exchange.payload!r}, expected {wanted!r}")
+            raise Failure(
+                f"{label}: got {exchange.outcome} {exchange.payload!r}, expected {wanted!r}"
+            )
     if len(expected[3][2]) != 58:
         raise Failure("the not-handed-over (invalid) form is not 58 bytes")
     exchange = run.host.exchange(golden_payload(run.vectors, "refuse-missing-padding"))
     if exchange.outcome != "not-taken":
-        raise Failure(f"a payload that is not version 2: got {exchange.outcome}, expected the empty answer")
+        raise Failure(
+            f"a payload that is not version 2: got {exchange.outcome}, expected the empty answer"
+        )
 
 
 def row_i7(run: Run) -> None:
     sender = "+15550100"
-    pairs = [(new_identifier(7000 + i), f"sms-check i7 {i} {os.urandom(3).hex()}") for i in range(20)]
+    pairs = [
+        (new_identifier(7000 + i), f"sms-check i7 {i} {os.urandom(3).hex()}") for i in range(20)
+    ]
     for identifier, text in pairs:
         answer = run.first(identifier, sender, text)
         if answer.kind != "handed-over":
-            raise Failure(f"a first attempt was answered {answer.kind}.{answer.detail}, expected handed-over "
-                          "(the receivers-only plan, G.4 a)")
+            raise Failure(
+                f"a first attempt was answered {answer.kind}.{answer.detail}, expected handed-over "
+                "(the receivers-only plan, G.4 a)"
+            )
     for identifier, text in pairs:
         answer = run.retry(identifier, sender, text)
         if answer.kind != "handed-over-earlier":
-            raise Failure(f"a retry was answered {answer.kind}.{answer.detail}, expected handed-over-earlier")
+            raise Failure(
+                f"a retry was answered {answer.kind}.{answer.detail}, expected handed-over-earlier"
+            )
 
 
 def row_i8(run: Run) -> None:
     """The design's four payloads, then every golden payload that is not a version 2 request: the empty answer, and
     for a request of another version its own, and no step line for any of them."""
-    for label, name in (("the version 1 three-field argument", "refuse-v1-three-fields"),
-                        ("a trailing line feed", "refuse-trailing-byte"),
-                        ("non-canonical base64", "refuse-pad-bits")):
+    for label, name in (
+        ("the version 1 three-field argument", "refuse-v1-three-fields"),
+        ("a trailing line feed", "refuse-trailing-byte"),
+        ("non-canonical base64", "refuse-pad-bits"),
+    ):
         exchange = run.host.exchange(golden_payload(run.vectors, name))
         if exchange.outcome != "not-taken":
-            raise Failure(f"{label}: got {exchange.outcome} {exchange.payload!r}, expected the empty answer")
+            raise Failure(
+                f"{label}: got {exchange.outcome} {exchange.payload!r}, expected the empty answer"
+            )
     for name in (n for n in run.vectors if n.startswith("refuse-")):
         exchange = run.host.exchange(golden_payload(run.vectors, name))
         if exchange.outcome != "not-taken":
-            raise Failure(f"{name}: got {exchange.outcome} {exchange.payload!r}, expected the empty answer")
+            raise Failure(
+                f"{name}: got {exchange.outcome} {exchange.payload!r}, expected the empty answer"
+            )
     for name in (n for n in run.vectors if n.startswith("version-")):
         exchange = run.host.exchange(golden_payload(run.vectors, name))
         if exchange.outcome != "answered" or exchange.payload != answer_bytes("refused-version"):
-            raise Failure(f"{name}: got {exchange.outcome} {exchange.payload!r}, expected 2.refused-version")
+            raise Failure(
+                f"{name}: got {exchange.outcome} {exchange.payload!r}, expected 2.refused-version"
+            )
     identifier = golden_request(run.vectors, "request-first-number").identifier
     if any(step_lines(run.guest.service_log(), identifier, n) for n in (1, 2)):
         raise Failure("a step line was written for a payload that is not version 2")
@@ -1952,12 +2469,15 @@ def row_i8(run: Run) -> None:
 
 # ---- The proof rows (they need su).
 
+
 def record_path() -> str:
     return f"{RECORD_DIRECTORY}/sms-delivery-record"
 
 
 def read_record(run: Run) -> list[tuple[str, str, str, int]]:
-    run.guest.su(f"cp {record_path()} /data/local/tmp/record.copy && chmod 644 /data/local/tmp/record.copy")
+    run.guest.su(
+        f"cp {record_path()} /data/local/tmp/record.copy && chmod 644 /data/local/tmp/record.copy"
+    )
     local = run.guest.private / "record.copy"
     pulled = run.guest.adb_run("pull", "/data/local/tmp/record.copy", str(local), timeout=60)
     if pulled.returncode != 0:
@@ -1977,14 +2497,18 @@ def row_i3(run: Run) -> None:
     pushed = guest.adb_run("push", str(record), "/data/local/tmp/record.pending", timeout=60)
     if pushed.returncode != 0:
         raise Failure(f"pushing the record failed: {pushed.stdout.strip()[:200]}")
-    guest.su(f"cp /data/local/tmp/record.pending {record_path()} && chown system:system {record_path()} "
-             f"&& restorecon {record_path()}")
+    guest.su(
+        f"cp /data/local/tmp/record.pending {record_path()} && chown system:system {record_path()} "
+        f"&& restorecon {record_path()}"
+    )
     run.expect(run.retry(pending, sender, text), "uncertain", pending, "interrupted")
     run.expect(run.first(pending, sender, text), "uncertain", pending, "interrupted")
     if step_lines(guest.service_log(), pending):
         raise Failure("a hand-over began for the pending identifier")
     if [entry for entry in read_record(run) if entry[1] == pending][0][0] != "p":
-        raise Failure("the lookups rewrote the record: it no longer holds p for the pending identifier")
+        raise Failure(
+            "the lookups rewrote the record: it no longer holds p for the pending identifier"
+        )
     run.expect(run.first(other, sender, text + " next"), "handed-over", other, "1")
     if [entry for entry in read_record(run) if entry[1] == pending][0][0] != "u":
         raise Failure("the next pending write did not turn p into u")
@@ -1994,15 +2518,21 @@ def row_i6(run: Run) -> None:
     guest = run.guest
     listing = guest.su(f"ls -lZ {RECORD_DIRECTORY}")
     for name in ("sms-delivery-record", "sms-delivery-record.lock"):
-        line = next((entry for entry in listing.splitlines() if entry.rstrip().endswith(name)), None)
+        line = next(
+            (entry for entry in listing.splitlines() if entry.rstrip().endswith(name)), None
+        )
         if line is None or "system" not in line or "kernarium_sms_data_file" not in line:
-            raise Failure(f"{name} is not owned by system and labelled kernarium_sms_data_file: {line!r}")
+            raise Failure(
+                f"{name} is not owned by system and labelled kernarium_sms_data_file: {line!r}"
+            )
     sender = "+15550100"
     for i in range(300):
         run.first(new_identifier(1000 + i), sender, f"sms-check i6 {i}")
     size = int(guest.su(f"stat -c %s {record_path()}").strip())
     if size > MAXIMUM_RECORD_BYTES:
-        raise Failure(f"the record has {size} bytes after 300 sends, more than {MAXIMUM_RECORD_BYTES}")
+        raise Failure(
+            f"the record has {size} bytes after 300 sends, more than {MAXIMUM_RECORD_BYTES}"
+        )
     entries = read_record(run)
     if len(entries) > RECORD_CAPACITY:
         raise Failure(f"the record holds {len(entries)} entries")
@@ -2010,8 +2540,11 @@ def row_i6(run: Run) -> None:
         pid = guest.pid()
         identifier = new_identifier(2000)
         trace = "/data/local/tmp/sms.strace"
-        guest.su(f"(timeout 20 strace -f -s 128 -e trace=fsync,fdatasync,renameat,renameat2,writev,sendmsg,ioctl "
-                 f"-p {pid} -o {trace} &) ; sleep 2", check=False)
+        guest.su(
+            f"(timeout 20 strace -f -s 128 -e trace=fsync,fdatasync,renameat,renameat2,writev,sendmsg,ioctl "
+            f"-p {pid} -o {trace} &) ; sleep 2",
+            check=False,
+        )
         run.first(identifier, sender, "sms-check i6 traced")
         time.sleep(3)
         problem = strace_problem(guest.su(f"cat {trace}", check=False), identifier)
@@ -2030,28 +2563,64 @@ def row_i9(run: Run) -> None:
     if holder is None:
         raise Failure(f"{HOLDER} does not run")
     guest.su(f"kill -9 {holder}")
-    wait_until("the holder started again", RESTART_SECONDS,
-               lambda: None if guest.holder_pid() not in (None, holder) else "it has no new process", guest)
+    wait_until(
+        "the holder started again",
+        RESTART_SECONDS,
+        lambda: None if guest.holder_pid() not in (None, holder) else "it has no new process",
+        guest,
+    )
     now = guest.holder_pid()
     starts = holder_starts(guest.log.read_text(errors="replace")).pids
     if starts[-1:] != (now,) or len(starts) != 2:
-        raise Failure(f"init's console lines show the holder's pids {list(starts)}, expected the old one and {now}")
+        raise Failure(
+            f"init's console lines show the holder's pids {list(starts)}, expected the old one and {now}"
+        )
     sender, text = run.sender_and_text("i9")
     if run.has_inbox:
         run.send_and_expect_one_stored_row(sender, text, "the message after the holder's restart")
     else:
         identifier = new_identifier()
         run.expect(run.first(identifier, sender, text), "handed-over", identifier, "1")
-    run.note(f"the holder pid {holder} was ended with no session attached: init started pid {now}, and the next "
-             "message was handed over")
+    run.note(
+        f"the holder pid {holder} was ended with no session attached: init started pid {now}, and the next "
+        "message was handed over"
+    )
 
 
 ROW_FUNCTIONS: dict[str, Callable[[Run], None]] = {
-    "N1": row_n1, "N2": row_n2, "N3": row_n3, "N4": row_n4, "N5": row_n5, "N6": row_n6,
-    "D1": row_d1, "D2": row_d2, "D3": row_d3,
-    "G1": row_g1, "G2a": row_g2a, "G2b": row_g2b, "G2c": row_g2c, "G2d": row_g2d, "G2e": row_g2e, "G3": row_g3,
-    "G4": row_g4, "G5": row_g5, "G6": row_g6, "G7": row_g7, "G8": row_g8, "G9": row_g9, "H6": row_h6, "H9": row_h9,
-    "I1": row_i1, "I2": row_i2, "I3": row_i3, "I4": row_i4, "I5": row_i5, "I6": row_i6, "I7": row_i7, "I8": row_i8,
+    "N1": row_n1,
+    "N2": row_n2,
+    "N3": row_n3,
+    "N4": row_n4,
+    "N5": row_n5,
+    "N6": row_n6,
+    "D1": row_d1,
+    "D2": row_d2,
+    "D3": row_d3,
+    "G1": row_g1,
+    "G2a": row_g2a,
+    "G2b": row_g2b,
+    "G2c": row_g2c,
+    "G2d": row_g2d,
+    "G2e": row_g2e,
+    "G3": row_g3,
+    "G4": row_g4,
+    "G5": row_g5,
+    "G6": row_g6,
+    "C1": row_c1,
+    "G7": row_g7,
+    "G8": row_g8,
+    "G9": row_g9,
+    "H6": row_h6,
+    "H9": row_h9,
+    "I1": row_i1,
+    "I2": row_i2,
+    "I3": row_i3,
+    "I4": row_i4,
+    "I5": row_i5,
+    "I6": row_i6,
+    "I7": row_i7,
+    "I8": row_i8,
     "I9": row_i9,
 }
 
@@ -2064,7 +2633,12 @@ def run_rows(run: Run, rows: list[Row]) -> dict[str, str]:
         try:
             ROW_FUNCTIONS[row.name](run)
             verdicts[row.name] = "PASS"
-        except (Failure, subprocess.TimeoutExpired, OSError, concurrent.futures.TimeoutError) as problem:
+        except (
+            Failure,
+            subprocess.TimeoutExpired,
+            OSError,
+            concurrent.futures.TimeoutError,
+        ) as problem:
             verdicts[row.name] = f"FAIL: {problem}"
         run.guest.alive()
         print(f"  {verdicts[row.name]}")
@@ -2073,19 +2647,31 @@ def run_rows(run: Run, rows: list[Row]) -> dict[str, str]:
 
 # ---- Starting and stopping the guest.
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
+
+def start_guest(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, *, replacement_boot: bool = False
+) -> Guest:
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = None
@@ -2099,22 +2685,52 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
         boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            None if identity is None else boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            None if identity is None else boot_android.data_capacity(boot_options, identity),
+        ),
         f"--vsock-forward=127.0.0.1:0-{SMS_PORT}",
     ]
+    if options.clipboard:
+        command += [
+            "androidboot.kernarium.clipboard=1",
+            f"--vsock-forward=127.0.0.1:0-{CLIPBOARD_PORT}",
+        ]
     log = private / "emulator.log"
     stream = log.open("wb")
     environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                               start_new_session=True, env=environment)
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=stream,
+        stderr=stream,
+        start_new_session=True,
+        env=environment,
+    )
     stream.close()
     serial = f"127.0.0.1:{options.adb_port}"
     # main's cleanup owns the emulator only once this returns, so a failure from here on stops it here.
     try:
-        guest = Guest(adb, serial, process, log, vsock_forward_port(log, process, SMS_PORT), private, instance)
-        boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        guest = Guest(
+            adb,
+            serial,
+            process,
+            log,
+            vsock_forward_port(log, process, SMS_PORT, replacement_boot=replacement_boot),
+            private,
+            instance,
+        )
+        try:
+            boot_android.wait_for_adb(adb, serial, process, options.boot_timeout)
+        except boot_android.LauncherError:
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
+            raise
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
+            if replacement_boot:
+                sample_launcher(process, log.with_suffix(".sample.txt"))
             raise Failure("Android did not reach sys.boot_completed")
         if identity is not None:
             boot_android.android_instance.booted(instance, identity)
@@ -2145,6 +2761,8 @@ def available_needs(options: argparse.Namespace) -> set[str]:
         needs.add("kernel-config")
     if options.g7:
         needs.add("g7")
+    if options.clipboard:
+        needs.add("clipboard")
     if options.adbd_vsock_forward:
         needs.add("vsock-forward")
     if options.variant == "no-provider":
@@ -2156,35 +2774,76 @@ def available_needs(options: argparse.Namespace) -> set[str]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=("delivery", "channel", "record", "proof"), default="channel")
-    parser.add_argument("--variant", choices=("messaging", "no-messaging", "no-provider"), default="messaging",
-                        help="what the image has: Messaging and the SMS provider; the provider alone; neither")
-    parser.add_argument("--list-rows", action="store_true", help="print the rows and what each needs, and stop")
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--proof-image", action="store_true",
-                        help="--release is an unsigned proof image (manifest schema 0), which no installed-release "
-                        "reader takes: it boots on a fresh instance the emulator makes, with nothing recorded")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot; the default is a fresh one that is removed at the end")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--mode", choices=("delivery", "channel", "record", "proof"), default="channel"
+    )
+    parser.add_argument(
+        "--variant",
+        choices=("messaging", "no-messaging", "no-provider"),
+        default="messaging",
+        help="what the image has: Messaging and the SMS provider; the provider alone; neither",
+    )
+    parser.add_argument(
+        "--list-rows", action="store_true", help="print the rows and what each needs, and stop"
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--proof-image",
+        action="store_true",
+        help="--release is an unsigned proof image (manifest schema 0), which no installed-release "
+        "reader takes: it boots on a fresh instance the emulator makes, with nothing recorded",
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot; the default is a fresh one that is removed at the end",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
-    parser.add_argument("--probe-apk", type=pathlib.Path, help="AndariumSmsProbe.apk (channel mode)")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
+    parser.add_argument(
+        "--probe-apk", type=pathlib.Path, help="AndariumSmsProbe.apk (channel mode)"
+    )
     parser.add_argument("--vsockprobe-dex", type=pathlib.Path, help="vsockprobe.dex (channel mode)")
-    parser.add_argument("--kernel-config", type=pathlib.Path, help="the accepted kernel bundle's kernel/config (H9)")
-    parser.add_argument("--adbd-topic", action="store_true",
-                        help="the image has the adbd topic of the AOSP patches (G2e instead of H6)")
+    parser.add_argument(
+        "--kernel-config", type=pathlib.Path, help="the accepted kernel bundle's kernel/config (H9)"
+    )
+    parser.add_argument(
+        "--adbd-topic",
+        action="store_true",
+        help="the image has the adbd topic of the AOSP patches (G2e instead of H6)",
+    )
     parser.add_argument("--g7", action="store_true", help="also record the development launch (G7)")
-    parser.add_argument("--adbd-vsock-forward", action="store_true",
-                        help="adbd forwards to vsock ports other than its own (G2b, G2c, G2d and G6's port sweep)")
+    parser.add_argument(
+        "--clipboard", action="store_true", help="enable and check the clipboard relay (C1)"
+    )
+    parser.add_argument(
+        "--adbd-vsock-forward",
+        action="store_true",
+        help="adbd forwards to vsock ports other than its own (G2b, G2c, G2d and G6's port sweep)",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -2213,8 +2872,11 @@ def main() -> int:
         print(problem, file=sys.stderr)
         return 2
     if options.mode == "channel" and not all(
-            path is not None and path.is_file() for path in (options.probe_apk, options.vsockprobe_dex)):
-        print("--probe-apk and --vsockprobe-dex must name files in the channel mode", file=sys.stderr)
+        path is not None and path.is_file() for path in (options.probe_apk, options.vsockprobe_dex)
+    ):
+        print(
+            "--probe-apk and --vsockprobe-dex must name files in the channel mode", file=sys.stderr
+        )
         return 2
     if options.kernel_config is not None and not options.kernel_config.is_file():
         print(f"--kernel-config names no file: {options.kernel_config}", file=sys.stderr)
@@ -2248,8 +2910,11 @@ def main() -> int:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         # A row may have restarted the guest on its instance (I2): the run holds the one that is running.

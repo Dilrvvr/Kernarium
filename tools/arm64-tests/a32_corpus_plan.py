@@ -52,8 +52,18 @@ ISA_LETTER = {"A32": "A", "T16": "T", "T32": "T"}
 # Flag values the cases start in: none, each of N Z C V, a mixed pair, all,
 # Q, GE patterns, and everything.
 FLAGS = (
-    0x00000000, 0x80000000, 0x40000000, 0x20000000, 0x10000000, 0x60000000,
-    0xA0000000, 0xF0000000, 0x08000000, 0x000F0000, 0x00050000, 0xF80F0000,
+    0x00000000,
+    0x80000000,
+    0x40000000,
+    0x20000000,
+    0x10000000,
+    0x60000000,
+    0xA0000000,
+    0xF0000000,
+    0x08000000,
+    0x000F0000,
+    0x00050000,
+    0xF80F0000,
 )
 
 
@@ -77,29 +87,96 @@ def pattern(seed: int, bits: int = 32) -> int:
 
 
 FP_EDGES = (
-    0x0000000000000000, 0x8000000000000000, 0x3FF0000000000000, 0xBFF0000000000000,
-    0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0x7FF0000000000001,
-    0x0000000000000001, 0x000FFFFFFFFFFFFF, 0x0010000000000000, 0x7FEFFFFFFFFFFFFF,
-    0x3F8000003F800000, 0x7F8000007F800000, 0x7FC000007FC00000, 0x0000000100000001,
-    0x00800000007FFFFF, 0x4000000040400000, 0xBF800000C0000000, 0x7F7FFFFF00800000,
+    0x0000000000000000,
+    0x8000000000000000,
+    0x3FF0000000000000,
+    0xBFF0000000000000,
+    0x7FF0000000000000,
+    0xFFF0000000000000,
+    0x7FF8000000000000,
+    0x7FF0000000000001,
+    0x0000000000000001,
+    0x000FFFFFFFFFFFFF,
+    0x0010000000000000,
+    0x7FEFFFFFFFFFFFFF,
+    0x3F8000003F800000,
+    0x7F8000007F800000,
+    0x7FC000007FC00000,
+    0x0000000100000001,
+    0x00800000007FFFFF,
+    0x4000000040400000,
+    0xBF800000C0000000,
+    0x7F7FFFFF00800000,
 )
 
 
-EDGES = (0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFF0000, 0x0000FFFF, 0x55555555,
-         0xAAAAAAAA, 31, 32, 33, 0x80000001)
+EDGES = (
+    0,
+    1,
+    0x7FFFFFFF,
+    0x80000000,
+    0xFFFFFFFF,
+    0xFFFF0000,
+    0x0000FFFF,
+    0x55555555,
+    0xAAAAAAAA,
+    31,
+    32,
+    33,
+    0x80000001,
+)
 # Lane values of the integer SIMD states: zero, one, the signed and unsigned
 # limits and their neighbours, and the alternating bit patterns.
 LANE_EDGES = {
     8: (0x00, 0x01, 0x7F, 0x80, 0xFF, 0x55, 0xAA, 0xFE, 0x81, 0x7E, 0x0F, 0xF0, 0x02),
-    16: (0x0000, 0x0001, 0x7FFF, 0x8000, 0xFFFF, 0x00FF, 0xFF00, 0x8001, 0x7FFE, 0x5555, 0xAAAA, 0x0100,
-         0x00FE),
-    32: (0x00000000, 0x00000001, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x0000FFFF, 0xFFFF0000, 0x80000001,
-         0x7FFFFFFE, 0x55555555, 0xAAAAAAAA, 0x00010000, 0xFFFFFFFE),
+    16: (
+        0x0000,
+        0x0001,
+        0x7FFF,
+        0x8000,
+        0xFFFF,
+        0x00FF,
+        0xFF00,
+        0x8001,
+        0x7FFE,
+        0x5555,
+        0xAAAA,
+        0x0100,
+        0x00FE,
+    ),
+    32: (
+        0x00000000,
+        0x00000001,
+        0x7FFFFFFF,
+        0x80000000,
+        0xFFFFFFFF,
+        0x0000FFFF,
+        0xFFFF0000,
+        0x80000001,
+        0x7FFFFFFE,
+        0x55555555,
+        0xAAAAAAAA,
+        0x00010000,
+        0xFFFFFFFE,
+    ),
 }
 # Half-precision lanes: zeros, one, minus one, infinities, quiet and signalling
 # NaNs, the smallest denormal, the largest denormal and normal, and the largest.
-HALF_EDGES = (0x0000, 0x8000, 0x3C00, 0xBC00, 0x7C00, 0xFC00, 0x7E00, 0x7C01, 0x0001, 0x03FF, 0x0400, 0x7BFF,
-              0xFBFF)
+HALF_EDGES = (
+    0x0000,
+    0x8000,
+    0x3C00,
+    0xBC00,
+    0x7C00,
+    0xFC00,
+    0x7E00,
+    0x7C01,
+    0x0001,
+    0x03FF,
+    0x0400,
+    0x7BFF,
+    0xFBFF,
+)
 ROTATIONS = (0, 3, 5, 8)
 ALU_VARIANTS = ("edges", "edges3", "edges5", "edges8", "pattern", "pattern1")
 
@@ -128,13 +205,16 @@ def make_recipes() -> dict[str, dict[str, int]]:
         for width, lanes in LANE_EDGES.items():
             state = dict(recipes[f"edges-{suffix}"])
             for index in range(corpus.D_REGISTERS):
-                state[f"d{index}"] = sum(lanes[(index + 5 * lane) % len(lanes)] << width * lane
-                                         for lane in range(64 // width))
+                state[f"d{index}"] = sum(
+                    lanes[(index + 5 * lane) % len(lanes)] << width * lane
+                    for lane in range(64 // width)
+                )
             recipes[f"int{width}-{suffix}"] = state
         state = dict(recipes[f"edges-{suffix}"])
         for index in range(corpus.D_REGISTERS):
-            state[f"d{index}"] = sum(HALF_EDGES[(index + 5 * lane) % len(HALF_EDGES)] << 16 * lane
-                                     for lane in range(4))
+            state[f"d{index}"] = sum(
+                HALF_EDGES[(index + 5 * lane) % len(HALF_EDGES)] << 16 * lane for lane in range(4)
+            )
         recipes[f"half-{suffix}"] = state
         for variant in (0, 1):
             state = dict(base)
@@ -197,15 +277,19 @@ def get_field(word: int, low: int, width: int) -> int:
 def condition_passes(condition: int, flags: int) -> bool:
     """The ARM condition code against the N, Z, C and V bits of an APSR."""
     n, z, c, v = (flags >> 31 & 1, flags >> 30 & 1, flags >> 29 & 1, flags >> 28 & 1)
-    result = (z == 1, c == 1, n == 1, v == 1, c == 1 and z == 0, n == v, n == v and z == 0,
-              True)[condition >> 1]
+    result = (z == 1, c == 1, n == 1, v == 1, c == 1 and z == 0, n == v, n == v and z == 0, True)[
+        condition >> 1
+    ]
     return not result if condition & 1 and condition != 15 else result
 
 
 def rows_of(context: Context, form: tm.FormModel):
     isa = form.encoding.isa
-    return [row for row in context.model.rows[isa]
-            if context.model.forms[row.form] is form and row.kind == "instruction"]
+    return [
+        row
+        for row in context.model.rows[isa]
+        if context.model.forms[row.form] is form and row.kind == "instruction"
+    ]
 
 
 def candidate_words(context: Context, form: tm.FormModel, count: int) -> list[int]:
@@ -220,7 +304,9 @@ def candidate_words(context: Context, form: tm.FormModel, count: int) -> list[in
             if word is not None:
                 words.append(word)
     fields = fields_of(form)
-    registers = [name for name in fields if data.REGISTER_FIELDS.match(name) and fields[name][1] == 4]
+    registers = [
+        name for name in fields if data.REGISTER_FIELDS.match(name) and fields[name][1] == 4
+    ]
     for word in list(words[:6]):
         if len(registers) >= 2:
             low = fields[registers[0]][0]
@@ -235,11 +321,21 @@ def candidate_words(context: Context, form: tm.FormModel, count: int) -> list[in
     for word in words:
         if word not in seen:
             seen.append(word)
-    return seen[:count * 4]
+    return seen[: count * 4]
 
 
 def always(form: tm.FormModel) -> bool:
     return form.cond_low == 28 and form.conditional
+
+
+def beyond_the_xml(form: tm.FormModel, operands: dict) -> bool:
+    """An encoding the XML calls UNPREDICTABLE that executes (decode.cpp says why). No draw takes
+    one, so that each suite's cases stay as drawn; the suites add theirs by name."""
+    if form.name == "CMP_r_T2":
+        return operands["n"] < 8 and operands["m"] < 8
+    if form.name in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
+        return bin(operands["registers"]).count("1") == 1
+    return False
 
 
 def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool = False):
@@ -250,6 +346,8 @@ def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool
     result, operands = decode(context, isa, word)
     if result.status == "undefined" or result.form != form.name:
         return None
+    if beyond_the_xml(form, operands):
+        return None
     if not allow_pc_write and writes_pc(operands, form):
         return None
     return word, operands
@@ -257,8 +355,11 @@ def usable(context: Context, form: tm.FormModel, word: int, allow_pc_write: bool
 
 def writes_pc(operands: dict, form: tm.FormModel) -> bool:
     for name in ("d", "dHi", "dLo", "t", "t2"):
-        if operands.get(name) == 15 and name != "t" or (name == "t" and operands.get(name) == 15
-                                                          and "loads" in form.traits):
+        if (
+            operands.get(name) == 15
+            and name != "t"
+            or (name == "t" and operands.get(name) == 15 and "loads" in form.traits)
+        ):
             return True
     registers = operands.get("registers")
     if isinstance(registers, int) and registers & 0x8000 and "loads" in form.traits:
@@ -269,15 +370,32 @@ def writes_pc(operands: dict, form: tm.FormModel) -> bool:
 # The alu suite ---------------------------------------------------------------------------
 
 ALU_EXCLUDED = {"IT_T1"}  # an IT block needs its instructions (conditions suite)
-NOT_ALU = {"loads", "stores", "prefetch", "exclusive", "branch", "interwork", "exception",
-           "barrier", "hint", "load_pc"}
+NOT_ALU = {
+    "loads",
+    "stores",
+    "prefetch",
+    "exclusive",
+    "branch",
+    "interwork",
+    "exception",
+    "barrier",
+    "hint",
+    "load_pc",
+}
 
 
 def alu_forms(context: Context):
     for form in context.model.forms:
-        if (form.encoding is None or form.level != "base" or form.availability != "implemented"
-                or form.name in policy.NEVER_EXECUTED or form.name in ALU_EXCLUDED
-                or form.traits & NOT_ALU or form.check or form.nop):
+        if (
+            form.encoding is None
+            or form.level != "base"
+            or form.availability != "implemented"
+            or form.name in policy.NEVER_EXECUTED
+            or form.name in ALU_EXCLUDED
+            or form.traits & NOT_ALU
+            or form.check
+            or form.nop
+        ):
             continue
         yield form
 
@@ -296,13 +414,57 @@ def suite_alu(context: Context) -> list[Case]:
         for index, (word, _operands) in enumerate(chosen):
             for variant in range(2):
                 number = len(cases)
-                recipe = f"{ALU_VARIANTS[(index + 2 * variant + pattern(len(cases)) % 3) % 6]}-" \
+                recipe = (
+                    f"{ALU_VARIANTS[(index + 2 * variant + pattern(len(cases)) % 3) % 6]}-"
                     f"{'a' if isa == 'A32' else 't'}"
+                )
                 flags = FLAGS[(pattern(number) >> 8) % len(FLAGS)]
-                cases.append(Case(
-                    "alu", f"{form.name}/{index}.{variant}", form.name, ISA_LETTER[isa],
-                    word_of(isa, word), 0, recipe, {"apsr": flags}))
-    return cases + move_pairs(context)
+                cases.append(
+                    Case(
+                        "alu",
+                        f"{form.name}/{index}.{variant}",
+                        form.name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        recipe,
+                        {"apsr": flags},
+                    )
+                )
+    return cases + move_pairs(context) + low_compares()
+
+
+# The compares of two low registers, listed after every other case so that the draw
+# above keeps to what the XML defines and its cases keep their numbers: of r0 and r1
+# across the outcomes, of a register with itself, and in an IT block.
+def low_compares() -> list[Case]:
+    stale = 0xF80F0000  # every flag, Q and GE: the compare sets NZCV alone
+    zero_set, zero_clear = 0x40000000, 0x00000000
+    rows = (
+        # name, program, registers, flags
+        ("equal", (0x4508,), {"r0": 40, "r1": 40}, stale),
+        ("above", (0x4508,), {"r0": 99, "r1": 40}, stale),
+        ("below", (0x4508,), {"r0": 7, "r1": 40}, stale),
+        ("overflow", (0x4508,), {"r0": 0x80000000, "r1": 1}, stale),
+        ("overflow-negative", (0x4508,), {"r0": 0x7FFFFFFF, "r1": 0xFFFFFFFF}, stale),
+        ("self-r0", (0x4500,), {"r0": 0x80000000}, stale),
+        ("self-r7", (0x453F,), {"r7": 0x80000000}, stale),
+        ("it-taken", (0xBF08, 0x4508), {"r0": 99, "r1": 40}, zero_set),
+        ("it-skipped", (0xBF08, 0x4508), {"r0": 99, "r1": 40}, zero_clear),
+    )
+    return [
+        Case(
+            "alu",
+            f"CMP_r_T2/low.{name}",
+            "CMP_r_T2",
+            "T",
+            program,
+            len(program) - 1,
+            "pattern-t",
+            {**registers, "apsr": flags},
+        )
+        for name, program, registers, flags in rows
+    ]
 
 
 # MOVW then MOVT: of one register and of two, apart, twice, under a condition and in
@@ -310,7 +472,10 @@ def suite_alu(context: Context) -> list[Case]:
 def movw(rd: int, value: int, thumb: bool, cond: int = 14) -> tuple[int, ...]:
     if not thumb:
         return (cond << 28 | 0x03000000 | value >> 12 << 16 | rd << 12 | value & 0xFFF,)
-    return (0xF240 | (value >> 11 & 1) << 10 | value >> 12, (value >> 8 & 7) << 12 | rd << 8 | value & 0xFF)
+    return (
+        0xF240 | (value >> 11 & 1) << 10 | value >> 12,
+        (value >> 8 & 7) << 12 | rd << 8 | value & 0xFF,
+    )
 
 
 def movt(rd: int, value: int, thumb: bool, cond: int = 14) -> tuple[int, ...]:
@@ -329,7 +494,8 @@ def move_pairs(context: Context) -> list[Case]:
             "two": [movw(1, 0x5678, thumb), movt(2, 0x9ABC, thumb)],
             "apart": [movw(3, 0x0FFF, thumb), add, movt(3, 0x7001, thumb)],
             "twice": [movw(5, 0x8001, thumb), movt(5, 0x0101, thumb), movt(5, 0xFEDC, thumb)],
-            "limit": [nop] * (58 if thumb else 63) + [movw(6, 0x4321, thumb), movt(6, 0x8765, thumb)],
+            "limit": [nop] * (58 if thumb else 63)
+            + [movw(6, 0x4321, thumb), movt(6, 0x8765, thumb)],
         }
         if thumb:
             programs["itt"] = [(0xBF04,), movw(7, 0x1111, True), movt(7, 0x2222, True)]
@@ -339,10 +505,20 @@ def move_pairs(context: Context) -> list[Case]:
         for name, parts in programs.items():
             target = len(parts) - 1
             form = "MOVT_T1" if thumb else "MOVT_A1"
-            for flags in ((0, 0x40000000) if name in ("eq", "itt", "ite") else (0x60000000,)):
+            for flags in (0, 0x40000000) if name in ("eq", "itt", "ite") else (0x60000000,):
                 program = tuple(unit for part in parts for unit in part)
-                cases.append(Case("alu", f"{form}/pair-{name}.{flags >> 28:x}", form, state,
-                                  program, target, f"pattern-{state.lower()}", {"apsr": flags}))
+                cases.append(
+                    Case(
+                        "alu",
+                        f"{form}/pair-{name}.{flags >> 28:x}",
+                        form,
+                        state,
+                        program,
+                        target,
+                        f"pattern-{state.lower()}",
+                        {"apsr": flags},
+                    )
+                )
     return cases
 
 

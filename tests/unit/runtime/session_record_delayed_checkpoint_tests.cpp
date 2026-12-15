@@ -43,6 +43,8 @@ thread_local bool hold_state_write = false;
 std::atomic<int> hold_ms{0};
 std::atomic<bool> state_write_held{false};
 std::atomic<bool> state_write_landed{false};
+std::string handover_path;
+std::string handover_snapshot;
 
 /* Counted since the last reset: the writes to the state's offset, those of
  * a size other than the area's, and the truncations of any file. */
@@ -194,6 +196,48 @@ void the_next_session_begins_clean()
 		"the next session's checkpoint wrote the end before it: " + state);
 	uml::runtime::end_session_record(SessionEnd::stopped, 0);
 	require(has(read_file(path), "state ended\nend stopped\n"));
+	uml::runtime::reset_session_record();
+}
+
+void a_delayed_state_write_stays_with_the_retired_file()
+{
+	const Console console;
+	const uml::testing::ScratchSubdirectory directory{
+		"uml-session-handover.XXXXXX"};
+	const std::string path = (directory.path() / "session").string();
+	const std::string retired = (directory.path() / "retired").string();
+	uml::runtime::reset_session_record();
+	uml::runtime::set_session_boot_facts(true, 0);
+	require(uml::runtime::begin_session_record(path, console.arguments()));
+	console.write("init: previous start\n");
+	handover_path = path;
+	std::thread checkpoint = checkpoint_held_for(500, console);
+	uml::runtime::end_session_record(SessionEnd::powered_off, 0);
+	const bool renamed = rename(path.c_str(), retired.c_str()) == 0;
+
+	/* A second app start in the same process has the same restart count. */
+	bool began = false;
+	std::thread next{[&] {
+		began = uml::runtime::begin_session_record(path, console.arguments());
+	}};
+	for (int wait = 0; wait < 500 && access(path.c_str(), F_OK) != 0; ++wait)
+		std::this_thread::sleep_for(1ms);
+	const bool handover_seen = access(path.c_str(), F_OK) == 0 &&
+		!state_write_landed.load();
+	const std::string during = read_file_once(path);
+	checkpoint.join();
+	next.join();
+	handover_path.clear();
+
+	require(renamed && handover_seen && began, "the reader missed the handover");
+	require(during.empty() && handover_snapshot.empty(),
+		"the new file received bytes before the old writer finished");
+	require(has(read_file(retired), "init: previous start"),
+		"the retired file lost its end's quote");
+	const auto current = read_file_once(path);
+	require(has(current, "state running\n") && !has(current, "init: previous start"),
+		"the new file did not begin with its own state");
+	uml::runtime::end_session_record(SessionEnd::stopped, 0);
 	uml::runtime::reset_session_record();
 }
 
@@ -385,6 +429,10 @@ extern "C" ssize_t pwrite(int descriptor, const void *bytes, size_t size,
 	state_write_held.store(true);
 	std::this_thread::sleep_for(std::chrono::milliseconds{hold_ms.load()});
 	const ssize_t written = real(descriptor, bytes, size, offset);
+	/* While the checkpoint still owns the writer flag the new initial
+	 * state cannot have overwritten a late write in the new file. */
+	if (!handover_path.empty())
+		handover_snapshot = read_file_once(handover_path);
 	state_write_landed.store(true);
 	return written;
 }
@@ -395,6 +443,7 @@ int main()
 		an_end_outlasts_a_delayed_checkpoint(false);
 		an_end_outlasts_a_delayed_checkpoint(true);
 		the_next_session_begins_clean();
+		a_delayed_state_write_stays_with_the_retired_file();
 		every_state_is_written_whole();
 		a_reader_never_sees_two_states();
 	} catch (const std::exception &error) {

@@ -31,6 +31,7 @@ constexpr std::uint64_t maximum_limit_mib = 1024ULL * 1024ULL;
 
 /* The launch option's value; zero until one is given. */
 std::atomic<std::uint64_t> option_limit_bytes{0};
+std::atomic<std::uint64_t> planning_limit_bytes{0};
 
 } // namespace
 
@@ -115,6 +116,20 @@ std::uint64_t process_memory_limit_bytes() noexcept
 {
 	return resolve_process_memory_limit(os_memory_limit_bytes(),
 		configured_process_memory_limit_bytes());
+}
+
+void set_memory_planning_limit_bytes(std::uint64_t bytes) noexcept
+{
+	planning_limit_bytes.store(bytes, std::memory_order_relaxed);
+}
+
+std::uint64_t memory_planning_limit_bytes(bool quiet) noexcept
+{
+	const auto stated = planning_limit_bytes.load(std::memory_order_relaxed);
+	if (stated != 0)
+		return stated;
+	return quiet ? quiet_process_memory_limit_bytes() :
+		process_memory_limit_bytes();
 }
 
 } // namespace uml::platform

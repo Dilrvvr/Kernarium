@@ -18,6 +18,7 @@ the changes still reach the driver and that the two crossed.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -85,11 +86,16 @@ def main() -> int:
     server = subprocess.Popen(
         [
             str(arguments.server.resolve()),
-            "--fd", str(backend_end.fileno()),
-            "--period-ms", str(PERIOD_MILLISECONDS),
-            "--queues", str(CONSOLE_QUEUES),
-            "--config-bytes", str(CONSOLE_CONFIG_BYTES),
-            "--features", str(CONSOLE_F_SIZE),
+            "--fd",
+            str(backend_end.fileno()),
+            "--period-ms",
+            str(PERIOD_MILLISECONDS),
+            "--queues",
+            str(CONSOLE_QUEUES),
+            "--config-bytes",
+            str(CONSOLE_CONFIG_BYTES),
+            "--features",
+            str(CONSOLE_F_SIZE),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -106,8 +112,7 @@ def main() -> int:
                 "tmpfs",
                 (
                     "ncpus=1",
-                    f"virtio_uml.device=fd={guest_end.fileno()}:"
-                    f"{CONSOLE_DEVICE_ID}",
+                    f"virtio_uml.device=fd={guest_end.fileno()}:{CONSOLE_DEVICE_ID}",
                 ),
                 init_shell=True,
                 pass_fds=(guest_end.fileno(),),
@@ -119,9 +124,7 @@ def main() -> int:
         try:
             output, _ = server.communicate(timeout=SERVER_EXIT_SECONDS)
         except subprocess.TimeoutExpired as error:
-            raise RuntimeError(
-                "the churn backend did not exit with the guest"
-            ) from error
+            raise RuntimeError("the churn backend did not exit with the guest") from error
         summary = SUMMARY.search(output)
         if server.returncode != 0 or summary is None:
             raise RuntimeError("the churn backend failed")

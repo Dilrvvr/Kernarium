@@ -76,7 +76,8 @@ def metadata_problems(actions_data: dict) -> list[str]:
         if found:
             problems.append(f"action {ACTION} {found}")
     shortcuts = [
-        entry for entry in actions_data.get("autoShortcuts", [])
+        entry
+        for entry in actions_data.get("autoShortcuts", [])
         if entry.get("actionIdentifier") == ACTION
     ]
     if not shortcuts:
@@ -102,7 +103,11 @@ def source_problems(text: str) -> list[str]:
     lines = text.splitlines()
     for declaration in DECLARATIONS:
         index = next(
-            (i for i, line in enumerate(lines) if re.match(rf"(?:nonisolated )?{declaration}\b", line)),
+            (
+                i
+                for i, line in enumerate(lines)
+                if re.match(rf"(?:nonisolated )?{declaration}\b", line)
+            ),
             None,
         )
         if index is None:
@@ -177,7 +182,10 @@ class Fixtures(unittest.TestCase):
 
     def test_27_written_other_ways_is_still_27_0(self) -> None:
         for written in ("27", "27.0", "27.0.0"):
-            annotations = {IOS: {"introducedVersion": written}, WILDCARD: {"introducedVersion": "*"}}
+            annotations = {
+                IOS: {"introducedVersion": written},
+                WILDCARD: {"introducedVersion": "*"},
+            }
             self.assertEqual(metadata_problems(extraction(annotations)), [], written)
 
     def test_an_annotation_in_a_comment_gates_nothing(self) -> None:
@@ -187,7 +195,11 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(len(source_problems(doc_only)), 4)
 
     def test_other_versions_and_platforms_do_not_gate_it(self) -> None:
-        for annotation in ("@available(iOS 26.0, *)", "@available(macOS 27.0, *)", "@available(iOS 27.1, *)"):
+        for annotation in (
+            "@available(iOS 26.0, *)",
+            "@available(macOS 27.0, *)",
+            "@available(iOS 27.1, *)",
+        ):
             self.assertEqual(len(source_problems(declarations(annotation + "\n"))), 4, annotation)
 
     def test_the_declarations_are_checked_in_the_source(self) -> None:
@@ -216,8 +228,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument(
-        "--bundle", type=Path,
-        help="a built Andarium.app: its extracted App Intents metadata is checked too")
+        "--bundle",
+        type=Path,
+        help="a built Andarium.app: its extracted App Intents metadata is checked too",
+    )
     args, rest = parser.parse_known_args()
     checked = []
     checked += source_problems((args.root / SOURCE).read_text(encoding="utf-8"))

@@ -79,6 +79,9 @@ public:
   [[nodiscard]] Label make_label();
   void bind(Label label);
   void emit(std::uint32_t instruction);
+  /* emit() in the caller's translation unit, for one that appends a word at
+   * every turn. */
+  void append_word(std::uint32_t word) { words_.push_back(word); }
   void attach_exit_flush(void *context, ExitFlush flush) noexcept;
   void attach_flag_clobber(void *context, FlagClobber clobber) noexcept;
   [[nodiscard]] std::size_t size() const noexcept;
@@ -87,6 +90,8 @@ public:
   [[nodiscard]] std::uint32_t word(std::size_t index) const noexcept;
   [[nodiscard]] bool patched(std::size_t begin, std::size_t end) const noexcept;
   void branch(Label label);
+  /* BL: calls the code at `label`, which returns through x30. */
+  void branch_link(Label label);
   void branch_condition(Label label, unsigned condition);
   void compare_zero(Label label, unsigned reg, bool is_64_bit, bool nonzero);
   void test_zero(Label label, unsigned reg, unsigned bit, bool nonzero);
@@ -126,6 +131,9 @@ public:
    * helper whose return reaches the epilogue. */
   void call(const void *function);
   void call_preserving_flags(const void *function);
+  /* The same for a shared stub that is entered with BL and leaves to the
+   * function, which returns to the stub's caller. */
+  void jump_preserving_flags(const void *function);
   void branch_register(unsigned reg);
   /* The CpuState::sme_host_mode the translation runs in
    * (jit::jit_sme_host_mode()). A nonzero mode puts the enter sequence at
@@ -139,8 +147,20 @@ public:
   void set_extended_frame(bool extended) noexcept {
     extended_frame_ = extended;
   }
+  /* The frame's words are the shared routines of jit_a32_frame.S: the
+   * prologue is three words that jump to them, the epilogue a jump to the
+   * leave routine. Only an extended frame has them; `kept` loads the core
+   * registers into the hosts of a translation that keeps them. */
+  enum class SharedFrame : std::uint8_t { none, plain, kept };
+  void set_shared_frame(SharedFrame frame) noexcept { shared_frame_ = frame; }
   void prologue();
   void epilogue();
+  [[nodiscard]] bool has_epilogue() const noexcept {
+    return epilogue_label_ != unbound;
+  }
+  [[nodiscard]] unsigned pool_padding_words() const noexcept {
+    return pool_padding_words_;
+  }
   void return_constant(Event event, std::size_t instructions);
   void return_dynamic(std::size_t instructions);
   [[nodiscard]] std::span<const std::uint32_t> finish();
@@ -177,6 +197,7 @@ private:
   std::size_t executable_words_{};
   std::size_t literal_range_words_{};
   bool valid_{true};
+  std::uint8_t pool_padding_words_{};
   void *exit_context_{};
   ExitFlush exit_flush_{};
   void *flag_context_{};
@@ -185,6 +206,7 @@ private:
   bool extended_frame_{};
   /* The one copy of the epilogue, once an exit has emitted it. */
   Label epilogue_label_{unbound};
+  SharedFrame shared_frame_{SharedFrame::none};
 };
 
 [[nodiscard]] constexpr std::size_t

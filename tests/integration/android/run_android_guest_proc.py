@@ -29,6 +29,7 @@ always named with `-s`.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -45,7 +46,9 @@ import time
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
-SOURCE = (REPOSITORY / "Andarium" / "AndariumCore" / "Sources" / "AndariumCore" / "GuestProcFiles.swift")
+SOURCE = (
+    REPOSITORY / "Andarium" / "AndariumCore" / "Sources" / "AndariumCore" / "GuestProcFiles.swift"
+)
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
 
@@ -58,7 +61,13 @@ REQUIRED = ("/proc/interrupts", "/proc/stat")
 READ_AS_SHELL = "(read as the shell user)"
 READ_AS_ROOT = "(read as root through su)"
 NOT_READABLE = "(not readable: "
-SHELL_ERRORS = ("syntax error", "not found", "unexpected", "bad substitution", "inaccessible or not found")
+SHELL_ERRORS = (
+    "syntax error",
+    "not found",
+    "unexpected",
+    "bad substitution",
+    "inaccessible or not found",
+)
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -73,7 +82,7 @@ def command_from_source(source: pathlib.Path = SOURCE) -> str:
     end = next(index for index, line in enumerate(lines) if "// END guest-proc-command" in line)
     if '#"""' not in lines[begin + 1] or lines[end - 1] != '"""#':
         raise Failure("GuestProcFiles.swift: the command literal is not between its markers")
-    return "\n".join(lines[begin + 2:end - 1])
+    return "\n".join(lines[begin + 2 : end - 1])
 
 
 def sources_of(command: str) -> list[tuple[str, int]]:
@@ -82,7 +91,10 @@ def sources_of(command: str) -> list[tuple[str, int]]:
     match = re.search(r"for entry in (.*?); do", first)
     if not match:
         raise Failure("the command's first line does not list its files")
-    return [(path, int(limit)) for path, limit in (word.rsplit(":", 1) for word in match.group(1).split())]
+    return [
+        (path, int(limit))
+        for path, limit in (word.rsplit(":", 1) for word in match.group(1).split())
+    ]
 
 
 def parse_sections(output: str, sources: list[tuple[str, int]]) -> dict[str, tuple[str, str]]:
@@ -108,8 +120,14 @@ class Device:
 
     def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, *arguments], text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, timeout=timeout, check=False)
+            [self.adb, *arguments],
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
 
     def connect(self) -> bool:
         try:
@@ -128,7 +146,9 @@ def wait_booted(device: Device, seconds: int, guest: subprocess.Popen | None) ->
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if guest is not None and guest.poll() is not None:
-            raise Failure(f"the guest's launcher exited ({guest.returncode}) before the guest booted")
+            raise Failure(
+                f"the guest's launcher exited ({guest.returncode}) before the guest booted"
+            )
         try:
             if device.connect() and device.shell("getprop sys.boot_completed") == "1":
                 return
@@ -140,22 +160,30 @@ def wait_booted(device: Device, seconds: int, guest: subprocess.Popen | None) ->
 
 def check(device: Device, command: str) -> None:
     sources = sources_of(command)
-    print(f"guest: {device.shell('getprop ro.build.fingerprint')}, uid {device.shell('id -u')}, "
-          f"shell {device.shell('echo $0')}")
+    print(
+        f"guest: {device.shell('getprop ro.build.fingerprint')}, uid {device.shell('id -u')}, "
+        f"shell {device.shell('echo $0')}"
+    )
     # What a reader needs to know about the guest's shell: the alias that made the first version fail.
-    print(f"aliases named r in the guest's shell: {device.run('-s', device.serial, 'shell', 'alias r').stdout.strip()!r}")
+    print(
+        f"aliases named r in the guest's shell: {device.run('-s', device.serial, 'shell', 'alias r').stdout.strip()!r}"
+    )
     has_pressure = device.shell("[ -d /proc/pressure ] && echo yes || echo no") == "yes"
     print(f"/proc/pressure exists: {has_pressure}")
 
     started = time.monotonic()
     result = device.run("-s", device.serial, "shell", command, timeout=60)
     elapsed = time.monotonic() - started
-    print(f"command: exit {result.returncode} in {elapsed:.2f} s, {len(result.stdout)} bytes on stdout, "
-          f"{len(result.stderr)} on stderr")
+    print(
+        f"command: exit {result.returncode} in {elapsed:.2f} s, {len(result.stdout)} bytes on stdout, "
+        f"{len(result.stderr)} on stderr"
+    )
     if result.returncode != 0:
         raise Failure(f"the command exited {result.returncode}: {result.stderr.strip()[:300]}")
     if elapsed > COMMAND_SECONDS:
-        raise Failure(f"the command took {elapsed:.1f} s, more than the {COMMAND_SECONDS} s the bug report allows")
+        raise Failure(
+            f"the command took {elapsed:.1f} s, more than the {COMMAND_SECONDS} s the bug report allows"
+        )
     for line in result.stderr.splitlines():
         if any(word in line for word in SHELL_ERRORS):
             raise Failure(f"the shell printed an error: {line}")
@@ -169,17 +197,27 @@ def check(device: Device, command: str) -> None:
         content, outcome = sections[path]
         if len(content.encode("utf-8", "replace")) > limit:
             problems.append(f"{path}: {len(content)} bytes, over its limit of {limit}")
-        how = {READ_AS_SHELL: "read as the shell user", READ_AS_ROOT: "read as root through su"}.get(
-            outcome, outcome)
+        how = {
+            READ_AS_SHELL: "read as the shell user",
+            READ_AS_ROOT: "read as root through su",
+        }.get(outcome, outcome)
         print(f"{path}: {how}, {len(content)} bytes of content")
         if outcome.startswith(NOT_READABLE):
             if path in REQUIRED:
                 problems.append(f"{path}: {outcome}")
-            reasons = outcome[len(NOT_READABLE):].rstrip(")").split("; through su: ")
+            reasons = outcome[len(NOT_READABLE) :].rstrip(")").split("; through su: ")
             if len(reasons) != 2 or not all(reason.strip() for reason in reasons):
-                problems.append(f"{path}: the entry does not say why for both ways of reading: {outcome!r}")
-            if path.startswith("/proc/pressure/") and not has_pressure and "No such file" not in outcome:
-                problems.append(f"{path}: the guest has no /proc/pressure, but the entry says {outcome!r}")
+                problems.append(
+                    f"{path}: the entry does not say why for both ways of reading: {outcome!r}"
+                )
+            if (
+                path.startswith("/proc/pressure/")
+                and not has_pressure
+                and "No such file" not in outcome
+            ):
+                problems.append(
+                    f"{path}: the guest has no /proc/pressure, but the entry says {outcome!r}"
+                )
         elif not content.strip():
             problems.append(f"{path}: read, but empty")
     if problems:
@@ -204,12 +242,22 @@ def terminate_on_signal(signum: int, _frame: object) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
+    )
     parser.add_argument("--serial", help="a running guest (host:port); no guest is launched")
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--emulator", type=pathlib.Path, help="the Android macOS executable (the launcher's default)")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)")
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the Android macOS executable (the launcher's default)",
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port)",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
     parser.add_argument("--print-command", action="store_true", help="print the command and exit")
@@ -233,16 +281,34 @@ def main() -> int:
         log_path = scratch / "launcher.log"
         try:
             if not options.serial:
-                launch = [sys.executable, str(LAUNCHER), "--instance", str(scratch / "instance"),
-                          "--adb", adb, "--adb-port", str(options.adb_port), "--display", "offscreen",
-                          "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout)]
+                launch = [
+                    sys.executable,
+                    str(LAUNCHER),
+                    "--instance",
+                    str(scratch / "instance"),
+                    "--adb",
+                    adb,
+                    "--adb-port",
+                    str(options.adb_port),
+                    "--display",
+                    "offscreen",
+                    "--cpus",
+                    str(options.cpus),
+                    "--boot-timeout",
+                    str(options.boot_timeout),
+                ]
                 if options.release:
                     launch += ["--release", str(options.release)]
                 if options.emulator:
                     launch += ["--emulator", str(options.emulator)]
                 with open(log_path, "wb") as log:
-                    guest = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                    guest = subprocess.Popen(
+                        launch,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    )
             device = Device(adb, serial)
             wait_booted(device, options.boot_timeout, guest)
             check(device, command)
@@ -251,16 +317,25 @@ def main() -> int:
         except (Failure, subprocess.TimeoutExpired, OSError, StopIteration) as problem:
             print(f"FAIL: {problem!r}", file=sys.stderr)
             if log_path.is_file():
-                print("launcher log tail:\n" + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
-                      file=sys.stderr)
+                print(
+                    "launcher log tail:\n"
+                    + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
+                    file=sys.stderr,
+                )
             return 1
         finally:
             for name in TERMINATION_SIGNALS:
                 signal.signal(name, signal.SIG_IGN)
             if guest is not None:
                 stop_launcher(guest)
-                subprocess.run([adb, "disconnect", serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=30, check=False)
+                subprocess.run(
+                    [adb, "disconnect", serial],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                    check=False,
+                )
 
 
 if __name__ == "__main__":

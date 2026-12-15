@@ -13,7 +13,7 @@ namespace uml::cpu::arm64 {
 using ::uml::cpu::JitMemoryStatus;
 
 /* Prepares the region the whole-process budget `total_bytes` over `executors`
- * needs (the arenas of every executor derive_jit_cache_geometry gives it) and
+ * needs (exactly the arenas its `executors` executors allocate) and
  * publishes the budget as the process's, so a run that sets the same pair
  * finds both ready. Blocks for the seconds the debugger takes: call it from a
  * worker thread, before any executor exists.

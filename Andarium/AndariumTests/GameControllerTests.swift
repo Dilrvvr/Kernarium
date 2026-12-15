@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import AndariumCore
-import AndariumCoreTestSupport
 import CoreHaptics
 import Darwin
 @preconcurrency import GameController
+import GuestHostCoreTestSupport
 import Testing
 import UIKit
 @testable import Andarium
@@ -292,10 +292,24 @@ struct GameControllersTests {
             retryDelay: .milliseconds(10), wake: {})
     }
 
+    @Test func andariumTakesTheSystemGestureButtonsAndGivesThemBack() throws {
+        let software = GCController.withExtendedGamepad()
+        let menu = try #require(software.extendedGamepad?.buttonMenu)
+        menu.preferredSystemGestureState = .enabled
+        let controllers = make(Relay(), center: NotificationCenter(), controllers: { [software] in [software] })
+        controllers.update(running: true, booted: false, foreground: false)
+        defer { controllers.update(running: false, booted: false, foreground: false) }
+
+        #expect(menu.preferredSystemGestureState == .disabled)
+        controllers.detach(software)
+        #expect(menu.preferredSystemGestureState == .enabled)
+    }
+
     @Test func aControllerThatIsAlreadyConnectedIsMadeWhenTheRelayAnswers() async throws {
         let relay = Relay()
         let software = GCController.withExtendedGamepad()
         let controllers = make(relay, center: NotificationCenter(), controllers: { [software] in [software] })
+        #expect(ObjectIdentifier(type(of: controllers.session)) == ObjectIdentifier(GamepadSession.self))
         controllers.update(running: true, booted: false, foreground: true)
         #expect(await eventually { relay.connections == 1 })
         relay.send(.hello(version: 1, slotCount: 8))

@@ -39,8 +39,7 @@ GENERATOR = REPOSITORY / "tools" / "arm64-tests" / "tbi-memory-corpus.py"
 
 
 def load_generator():
-    spec = importlib.util.spec_from_file_location("tbi_memory_corpus",
-                                                  GENERATOR)
+    spec = importlib.util.spec_from_file_location("tbi_memory_corpus", GENERATOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -51,24 +50,31 @@ def check_helpers(gen) -> None:
     """The script's decoding against words written out here."""
     forms = (
         # (word, kind, base register, stores)
-        (0xF940_0444, "unsigned", 2, False),     # ldr x4, [x2, #8]
-        (0xF800_0044, "immediate", 2, True),     # stur x4, [x2]
-        (0xF800_0444, "immediate", 2, True),     # str x4, [x2], #0
-        (0xF865_7844, "register", 2, False),     # ldr x4, [x2, x5, lsl #3]
-        (0xA9BF_0C44, "pair", 2, True),          # stp x4, x3, [x2, #-16]!
-        (0x4C40_7040, "structure", 2, False),    # ld1 {v0.16b}, [x2]
-        (0x4C9F_7040, "structure", 2, True),     # st1 {v0.16b}, [x2], #16
-        (0xD50B_7424, "zva", 4, True),           # dc zva, x4
+        (0xF940_0444, "unsigned", 2, False),  # ldr x4, [x2, #8]
+        (0xF800_0044, "immediate", 2, True),  # stur x4, [x2]
+        (0xF800_0444, "immediate", 2, True),  # str x4, [x2], #0
+        (0xF865_7844, "register", 2, False),  # ldr x4, [x2, x5, lsl #3]
+        (0xA9BF_0C44, "pair", 2, True),  # stp x4, x3, [x2, #-16]!
+        (0x4C40_7040, "structure", 2, False),  # ld1 {v0.16b}, [x2]
+        (0x4C9F_7040, "structure", 2, True),  # st1 {v0.16b}, [x2], #16
+        (0xD50B_7424, "zva", 4, True),  # dc zva, x4
     )
     for word, kind, base, stores in forms:
         form = gen.base_form(word)
-        if form is None or form.kind != kind or form.base != base or \
-                form.stores != stores:
+        if form is None or form.kind != kind or form.base != base or form.stores != stores:
             raise SystemExit(f"{word:08x}: not the {kind} form on x{base}")
     # Words that are not ours: LDADD, LDAR, LDXR, CASAL, LDR (literal), PRFM
     # (immediate), LDAPUR and STGP.
-    for word in (0xF823_0044, 0xC8DF_FC44, 0xC85F_7C44, 0xC8E3_FC44,
-                 0x5800_0044, 0xF980_0440, 0xD940_0044, 0x6900_0C44):
+    for word in (
+        0xF823_0044,
+        0xC8DF_FC44,
+        0xC85F_7C44,
+        0xC8E3_FC44,
+        0x5800_0044,
+        0xF980_0440,
+        0xD940_0044,
+        0x6900_0C44,
+    ):
         if gen.base_form(word) is not None:
             raise SystemExit(f"{word:08x}: is not a source form")
     # Distances: LDR X4,[X2,#8]; LDUR X4,[X2,#-3]; LDP X4,X3,[X2,#-16]!;
@@ -77,13 +83,14 @@ def check_helpers(gen) -> None:
     fill = {"x5": "0x0000000000000005"}
     negative = {"x5": "0x00000000fffffffe"}
     for word, initial, reach in (
-            (0xF940_0444, {}, 8),
-            (0xF81F_D044, {}, -3),
-            (0xA9FF_0C44, {}, -16),
-            (0xA8C1_0C44, {}, 0),
-            (0x4C40_7040, {}, 0),
-            (0xF865_7844, fill, 40),
-            (0xB865_C844, negative, -2)):
+        (0xF940_0444, {}, 8),
+        (0xF81F_D044, {}, -3),
+        (0xA9FF_0C44, {}, -16),
+        (0xA8C1_0C44, {}, 0),
+        (0x4C40_7040, {}, 0),
+        (0xF865_7844, fill, 40),
+        (0xB865_C844, negative, -2),
+    ):
         form = gen.base_form(word)
         if form is None or gen.displacement(word, form, initial) != reach:
             raise SystemExit(f"{word:08x}: the distance is not {reach}")
@@ -100,8 +107,7 @@ def check_helpers(gen) -> None:
 
 
 def without_invalid_bit(case: dict) -> dict:
-    return {key: value for key, value in case.items()
-            if key != "invalid_encoding"}
+    return {key: value for key, value in case.items() if key != "invalid_encoding"}
 
 
 def program_of(record: dict, case: dict) -> list:
@@ -118,14 +124,15 @@ def main() -> int:
     if not ours:
         raise SystemExit("no arm64-tbi-equivalence record")
     meta = corpus.meta.get("tbi_memory", {})
-    if meta.get("script") != gen.SITE or meta.get("sha256") != \
-            hashlib.sha256(GENERATOR.read_bytes()).hexdigest():
+    if (
+        meta.get("script") != gen.SITE
+        or meta.get("sha256") != hashlib.sha256(GENERATOR.read_bytes()).hexdigest()
+    ):
         raise SystemExit("provenance.json describes another script")
     # The sources, by name.
     sources: dict[str, list] = collections.defaultdict(list)
     for record in records:
-        if record["producer"] == gen.EQUIVALENCE or \
-                "4k" not in record["profiles"]:
+        if record["producer"] == gen.EQUIVALENCE or "4k" not in record["profiles"]:
             continue
         for case in record["cases"]:
             source = gen.as_source(record, case)
@@ -134,8 +141,7 @@ def main() -> int:
     total = collections.Counter()
     for record in ours:
         if record["profiles"] != ["4k"] or record["site"] != gen.SITE:
-            raise SystemExit(f"{record['record']}: not a 4 KiB record of the "
-                             "script")
+            raise SystemExit(f"{record['record']}: not a 4 KiB record of the script")
         names = set()
         for case in record["cases"]:
             if case["name"] in names:
@@ -150,8 +156,9 @@ def main() -> int:
                 raise SystemExit(f"{case['name']}: unknown variant")
             found = False
             for source in sources[match.group("source")]:
-                if source.record["options"] != record["options"] or \
-                        source.record.get("svl", 0) != record.get("svl", 0):
+                if source.record["options"] != record["options"] or source.record.get(
+                    "svl", 0
+                ) != record.get("svl", 0):
                     continue
                 for other in gen.TAGS:
                     derived = gen.derive(source, variant, tag, other)
@@ -159,8 +166,7 @@ def main() -> int:
                         continue
                     words, want = derived
                     want["program"] = case["program"]
-                    if [int(word, 16) for _offset, word in
-                            program_of(record, case)] != words:
+                    if [int(word, 16) for _offset, word in program_of(record, case)] != words:
                         continue
                     stem = gen.NAME.match(want["name"]).group("source")
                     got = without_invalid_bit(case)
@@ -172,37 +178,37 @@ def main() -> int:
                 if found:
                     break
             if not found:
-                raise SystemExit(f"{case['name']}: not the script's "
-                                 "derivation of a source in the pack")
+                raise SystemExit(
+                    f"{case['name']}: not the script's derivation of a source in the pack"
+                )
             initial = case["initial"]
             if variant == "control" or variant == "sp control":
-                if "tbi_enabled" in initial or case["event"] != \
-                        "memory-fault":
-                    raise SystemExit(f"{case['name']}: a control must fault "
-                                     "with top-byte ignore off")
+                if "tbi_enabled" in initial or case["event"] != "memory-fault":
+                    raise SystemExit(
+                        f"{case['name']}: a control must fault with top-byte ignore off"
+                    )
                 address = int(case["fault"]["address"], 16)
                 if address >> 56 != tag:
-                    raise SystemExit(f"{case['name']}: a control must fault "
-                                     "at the tagged pointer")
+                    raise SystemExit(f"{case['name']}: a control must fault at the tagged pointer")
             else:
                 if int(initial.get("tbi_enabled", "0x0"), 16) != 1:
-                    raise SystemExit(f"{case['name']}: top-byte ignore is "
-                                     "not on")
-                if case["event"] == "memory-fault" and int(
-                        case["fault"]["address"], 16) >> 56:
-                    raise SystemExit(f"{case['name']}: a fault at a tagged "
-                                     "address with top-byte ignore on")
+                    raise SystemExit(f"{case['name']}: top-byte ignore is not on")
+                if case["event"] == "memory-fault" and int(case["fault"]["address"], 16) >> 56:
+                    raise SystemExit(
+                        f"{case['name']}: a fault at a tagged address with top-byte ignore on"
+                    )
             total[variant] += 1
             total["cases"] += 1
     summary = meta.get("equivalence", {})
-    if summary.get("cases") != total["cases"] or \
-            summary.get("base_cases") != total["base"] or \
-            summary.get("tbi_off_cases") != total["control"] or \
-            summary.get("sp_cases") != total["sp"] + total["sp control"] or \
-            summary.get("index_cases") != total["index"] + total["carry"]:
+    if (
+        summary.get("cases") != total["cases"]
+        or summary.get("base_cases") != total["base"]
+        or summary.get("tbi_off_cases") != total["control"]
+        or summary.get("sp_cases") != total["sp"] + total["sp control"]
+        or summary.get("index_cases") != total["index"] + total["carry"]
+    ):
         raise SystemExit("provenance.json counts another set of cases")
-    missing = [variant for variant in ("base",) + gen.VARIANTS
-               if not total[variant]]
+    missing = [variant for variant in ("base",) + gen.VARIANTS if not total[variant]]
     if missing:
         raise SystemExit("no case for " + ", ".join(missing))
     print(f"top-byte-ignore equivalence records: {total['cases']} cases")

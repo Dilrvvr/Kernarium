@@ -28,7 +28,7 @@ Bridge ABI 9.
  7 files changed, 34 insertions(+), 7 deletions(-)
 
 diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
-index adfebfa05c59914c8d4622bceea47d9e42c8840c..2dde638d10d910fcc9a9110793c36f5c29495e66 100644
+index c73a5101f1ed6f3854d90c5d8d85642aa06f5abe..a16addbe5156b969bf5f24601e856d66862b0d64 100644
 --- a/arch/um/include/shared/os.h
 +++ b/arch/um/include/shared/os.h
 @@ -190,6 +190,9 @@ extern void check_host_supports_tls(int *supports_tls, int *tls_min);
@@ -42,7 +42,7 @@ index adfebfa05c59914c8d4622bceea47d9e42c8840c..2dde638d10d910fcc9a9110793c36f5c
  #ifdef UML_HOST_DARWIN
  /* drivers/rtc_user.c */
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index 36769f617d453dc7480e7847303bb3c83cc3cacb..8fc2974ed990740df90e8dfdc5ecebc60cb19526 100644
+index 876bb983e0c9a1e2f1c56b8bc5a098f73c734bd3..804c43563aa79d1f605d193dc683fa4707b3cc1d 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -69,6 +69,21 @@ EXPORT_SYMBOL(boot_cpu_data);

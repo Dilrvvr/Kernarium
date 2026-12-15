@@ -63,3 +63,7 @@ CMakeUserPresets.json
 # developer-owned migration input and must not be deleted or committed.
 /kernel/source-location.conf
 /kernel/mainline-6.18/source-location.conf
+
+# Deckarium is its own repository, checked out here when present. It is nested
+# at its old place, so one checkout of this repository serves every app.
+/Deckarium/

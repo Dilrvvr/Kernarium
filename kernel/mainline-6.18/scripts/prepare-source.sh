@@ -13,14 +13,12 @@ KERNEL_SERIES="$COMMON_ROOT/tooling/kernel_series.py"
 SOURCE_LOCATION="$LINE_ROOT/scripts/source-location.sh"
 SLICE_SELECTOR="$LINE_ROOT/scripts/select-slice.sh"
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/prepare-source.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: kernel/mainline-6.18/scripts/prepare-source.sh [options]
 
@@ -69,7 +67,7 @@ while [ "$#" -gt 0 ]; do
 		FETCH=0
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -105,8 +103,7 @@ command -v git >/dev/null 2>&1 || fail "git is required"
 "$COMMON_ROOT/abi/sync.sh" --verify ||
 	fail "host ABI copies are stale; run kernel/common/abi/sync.sh"
 
-kernel_series()
-{
+kernel_series() {
 	python3 -B "$KERNEL_SERIES" "$@" --metadata "$METADATA_PATH"
 }
 kernel_series check || fail "the $UML_KERNEL_SLICE series files are invalid"
@@ -118,8 +115,7 @@ if [ ! -d "$SOURCE_DIR/.git" ]; then
 	"$MATERIALIZER" "$@"
 fi
 
-require_source_config()
-{
+require_source_config() {
 	key=$1
 	expected=$2
 	actual=$(git -C "$SOURCE_DIR" config --local --get "$key" 2>/dev/null || true)
@@ -127,8 +123,7 @@ require_source_config()
 		fail "source provenance $key is '$actual', expected '$expected'"
 }
 
-verify_upstream_identity()
-{
+verify_upstream_identity() {
 	git -C "$SOURCE_DIR" show-ref --verify --quiet "$UML_KERNEL_BASE_REF" ||
 		fail "pinned upstream base ref is missing: $UML_KERNEL_BASE_REF"
 	BASE_COMMIT=$(git -C "$SOURCE_DIR" rev-parse "$UML_KERNEL_BASE_REF^{commit}")
@@ -148,15 +143,13 @@ verify_upstream_identity()
 BASE_COMMIT=''
 verify_upstream_identity
 
-require_clean_checkout()
-{
+require_clean_checkout() {
 	if [ -n "$(git -C "$SOURCE_DIR" status --porcelain --untracked-files=all)" ]; then
 		fail "managed Linux checkout is dirty: $SOURCE_DIR"
 	fi
 }
 
-verify_managed_branch()
-{
+verify_managed_branch() {
 	managed_branch=${1:-$UML_KERNEL_PATCH_BRANCH}
 	actual_head=$(git -C "$SOURCE_DIR" rev-parse HEAD)
 	# The branch must be the checked-in series replayed on the pinned base:
@@ -173,8 +166,7 @@ verify_managed_branch()
 }
 
 UPSTREAM_BASE_COMMIT=$BASE_COMMIT
-verify_common_parent()
-{
+verify_common_parent() {
 	git -C "$SOURCE_DIR" show-ref --verify --quiet \
 		"refs/heads/$UML_KERNEL_PARENT_BRANCH" ||
 		fail "arm64 kernel branch is missing: $UML_KERNEL_PARENT_BRANCH"
@@ -250,13 +242,12 @@ if [ "$branch_exists" -eq 1 ]; then
 		"refs/heads/$REPLACEMENT_BRANCH" &&
 		fail "temporary recreate branch already exists: $REPLACEMENT_BRANCH"
 	TARGET_PATCH_BRANCH=$UML_KERNEL_PATCH_BRANCH
-	cleanup_replacement()
-	{
+	cleanup_replacement() {
 		status=$?
 		trap - 0 1 2 15
 		git -C "$SOURCE_DIR" am --abort >/dev/null 2>&1 || true
 		if git -C "$SOURCE_DIR" show-ref --verify --quiet \
-				"refs/heads/$TARGET_PATCH_BRANCH"; then
+			"refs/heads/$TARGET_PATCH_BRANCH"; then
 			git -C "$SOURCE_DIR" switch "$TARGET_PATCH_BRANCH" \
 				>/dev/null 2>&1 || true
 		else

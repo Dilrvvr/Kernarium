@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/jit/jit_semantic_instructions.hpp"
+#include "cpu/host_capabilities.hpp"
 #include "require.hpp"
 
 #include <array>
@@ -191,9 +192,56 @@ void outside_write_fails_the_store(const Form &form, bool second_element) {
   require(memory.get64(8) == expected_high, form.name);
 }
 
+/* CASP X2, X3, X4, X5, [X1] and its 32-bit form are FEAT_LSE: where the
+ * guest is not told of the extension the handler reports the illegal
+ * instruction before it reads or writes anything. */
+void casp_is_illegal_where_the_guest_has_no_lse() {
+  for (const std::uint32_t word : {0x4822'7c24U, 0x0822'7c24U}) {
+    auto masked = uml::cpu::host_capabilities();
+    masked.supported.reset(
+        static_cast<std::size_t>(uml::cpu::ArmFeature::lse));
+    for (const bool lse : {false, true}) {
+      if (lse && !uml::cpu::host_capabilities().has(uml::cpu::ArmFeature::lse))
+        continue;
+      InterferingMemory memory;
+      memory.put64(0, old_low);
+      memory.put64(8, old_high);
+      CpuState cpu{};
+      cpu.pc = 0x1000;
+      cpu.registers[1] = InterferingMemory::base;
+      const bool wide = (word & 0x4000'0000U) != 0U;
+      /* The pair that the memory holds, so that the swap is made. */
+      cpu.registers[2] = wide ? old_low : (old_low & 0xffff'ffffU);
+      cpu.registers[3] = wide ? old_high : (old_low >> 32);
+      cpu.registers[4] = outside_low;
+      cpu.registers[5] = outside_high;
+      const auto before = cpu.registers;
+      sem::RunResult result;
+      if (lse) {
+        result = sem::load_store_compare_swap_pair(cpu, memory, word);
+      } else {
+        const uml::cpu::HostCapabilitiesScope scope{masked};
+        result = sem::load_store_compare_swap_pair(cpu, memory, word);
+      }
+      if (!lse) {
+        require(result.reason == sem::StopReason::illegal_instruction,
+                "masked");
+        require(cpu.pc == 0x1000U, "masked");
+        require(cpu.registers == before, "masked");
+        require(memory.get64(0) == old_low && memory.get64(8) == old_high,
+                "masked");
+      } else {
+        require(result.reason == sem::StopReason::continued, "present");
+        require(memory.get64(0) != old_low, "present");
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main() {
+  casp_is_illegal_where_the_guest_has_no_lse();
   for (const auto &form : forms) {
     store_sticks_without_interference(form);
     outside_write_fails_the_store(form, false);

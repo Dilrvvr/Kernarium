@@ -20,6 +20,7 @@ usage: symbolize_guest_samples.py SAMPLES ELF_OR_DIR... [--top N] [--min-words N
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -62,8 +63,7 @@ def read_profile(path: pathlib.Path) -> Profile:
         if fields[0] == "guest" and len(fields) >= 5:
             words = tuple(int(word, 16) for word in fields[4].split(",") if word)
             thread = int(fields[5], 16) if len(fields) >= 6 else 0
-            blocks.append(Block(int(fields[1]), int(fields[2], 16),
-                                int(fields[3]), words, thread))
+            blocks.append(Block(int(fields[1]), int(fields[2], 16), int(fields[3]), words, thread))
         elif fields[0] == "host" and len(fields) >= 3:
             host.append((int(fields[1]), fields[2]))
     return Profile(header, blocks, host)
@@ -82,8 +82,11 @@ def subtract(profile: Profile, baseline: Profile) -> Profile:
     earlier_host = collections.Counter()
     for count, name in baseline.host:
         earlier_host[name] += count
-    host = [(count - earlier_host[name], name) for count, name in profile.host
-            if count > earlier_host[name]]
+    host = [
+        (count - earlier_host[name], name)
+        for count, name in profile.host
+        if count > earlier_host[name]
+    ]
     host.sort(key=lambda item: -item[0])
     blocks.sort(key=lambda block: -block.count)
     return Profile(profile.header, blocks, host)
@@ -98,47 +101,49 @@ class Elf:
 
 
 def is_elf64(data: bytes) -> bool:
-    return (len(data) >= 64 and data[:4] == b"\x7fELF" and data[4] == 2 and
-            data[5] == 1)
+    return len(data) >= 64 and data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1
 
 
 def elf_sections(data: bytes) -> list[tuple]:
-    shoff, = struct.unpack_from("<Q", data, 0x28)
+    (shoff,) = struct.unpack_from("<Q", data, 0x28)
     shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
-    return [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize)
-            for i in range(shnum)] if shoff else []
+    return (
+        [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+        if shoff
+        else []
+    )
 
 
 def elf_section(data: bytes, wanted: str) -> bytes | None:
     sections = elf_sections(data)
-    shstrndx, = struct.unpack_from("<H", data, 0x3E)
+    (shstrndx,) = struct.unpack_from("<H", data, 0x3E)
     if shstrndx >= len(sections):
         return None
     names = sections[shstrndx][4]
     for section in sections:
         start = names + section[0]
-        if data[start:data.find(b"\0", start)].decode(errors="replace") == wanted:
-            return data[section[4]:section[4] + section[5]]
+        if data[start : data.find(b"\0", start)].decode(errors="replace") == wanted:
+            return data[section[4] : section[4] + section[5]]
     return None
 
 
 def elf_symbols(data: bytes) -> list[tuple[int, int, str]]:
     symbols = []
     sections = elf_sections(data)
-    for kind, link, entsize, offset, size in (
-            (s[1], s[6], s[9], s[4], s[5]) for s in sections):
+    for kind, link, entsize, offset, size in ((s[1], s[6], s[9], s[4], s[5]) for s in sections):
         if kind not in (2, 11) or entsize == 0:  # SHT_SYMTAB, SHT_DYNSYM
             continue
         strings = sections[link]
         base, limit = strings[4], strings[4] + strings[5]
         for at in range(offset, offset + size, entsize):
-            name_offset, info, _, section, value, symbol_size = \
-                struct.unpack_from("<IBBHQQ", data, at)
+            name_offset, info, _, section, value, symbol_size = struct.unpack_from(
+                "<IBBHQQ", data, at
+            )
             # STT_NOTYPE or STT_FUNC, defined in a section (not SHN_ABS).
             if info & 0xF not in (0, 2) or section in (0, 0xFFF1):
                 continue
             end = data.find(b"\0", base + name_offset, limit)
-            name = data[base + name_offset:end].decode(errors="replace")
+            name = data[base + name_offset : end].decode(errors="replace")
             if name and not name.startswith("$"):  # not a mapping symbol
                 symbols.append((value, symbol_size, name))
     return symbols
@@ -148,15 +153,16 @@ def read_elf(path: pathlib.Path) -> Elf | None:
     data = path.read_bytes()
     if not is_elf64(data):
         return None
-    phoff, = struct.unpack_from("<Q", data, 0x20)
+    (phoff,) = struct.unpack_from("<Q", data, 0x20)
     phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
     segments = []
     for index in range(phnum):
         kind, flags, offset, vaddr, _, filesz = struct.unpack_from(
-            "<IIQQQQ", data, phoff + index * phentsize)
+            "<IIQQQQ", data, phoff + index * phentsize
+        )
         if kind == 1 and flags & 1 and filesz >= 4:  # PT_LOAD, PF_X
             words = array.array("I")
-            words.frombytes(data[offset:offset + filesz - filesz % 4])
+            words.frombytes(data[offset : offset + filesz - filesz % 4])
             segments.append((vaddr, words))
     symbols = elf_symbols(data)
     # Android strips its libraries but keeps the local function symbols in an
@@ -195,8 +201,7 @@ def symbol_for(elf: Elf, address: int) -> str:
     return f"{address:#x}"
 
 
-def locate(blocks: list[Block], elves: list[Elf], minimum: int
-           ) -> dict[int, tuple[Elf, int]]:
+def locate(blocks: list[Block], elves: list[Elf], minimum: int) -> dict[int, tuple[Elf, int]]:
     """Map block index to (ELF, virtual address) where its words occur."""
     wanted = collections.defaultdict(list)
     for index, block in enumerate(blocks):
@@ -213,7 +218,7 @@ def locate(blocks: list[Block], elves: list[Elf], minimum: int
                     if index in located:
                         continue
                     prefix = blocks[index].words
-                    if tuple(words[position:position + len(prefix)]) == prefix:
+                    if tuple(words[position : position + len(prefix)]) == prefix:
                         located[index] = (elf, vaddr + 4 * position)
     return located
 
@@ -224,10 +229,12 @@ def main() -> int:
     parser.add_argument("elves", type=pathlib.Path, nargs="+")
     parser.add_argument("--top", type=int, default=30)
     parser.add_argument("--min-words", type=int, default=4)
-    parser.add_argument("--thread", type=lambda value: int(value, 16),
-                        help="only blocks run under this TPIDR_EL0")
-    parser.add_argument("--baseline", type=pathlib.Path,
-                        help="an earlier dump of the same run to subtract")
+    parser.add_argument(
+        "--thread", type=lambda value: int(value, 16), help="only blocks run under this TPIDR_EL0"
+    )
+    parser.add_argument(
+        "--baseline", type=pathlib.Path, help="an earlier dump of the same run to subtract"
+    )
     arguments = parser.parse_args()
 
     profile = read_profile(arguments.samples)
@@ -238,8 +245,7 @@ def main() -> int:
         by_thread[block.thread] += block.count
     all_threads = sum(by_thread.values()) or 1
     if arguments.thread is not None:
-        profile.blocks = [block for block in profile.blocks
-                          if block.thread == arguments.thread]
+        profile.blocks = [block for block in profile.blocks if block.thread == arguments.thread]
     elves = [elf for elf in map(read_elf, elf_files(arguments.elves)) if elf]
     located = locate(profile.blocks, elves, arguments.min_words)
     total = sum(block.count for block in profile.blocks) or 1
@@ -256,8 +262,10 @@ def main() -> int:
             by_library["[unmatched]"] += block.count
 
     print(f"{profile.header}")
-    print(f"guest samples {total}, located in {len(elves)} ELF files: "
-          f"{100 * (total - by_library['[unmatched]']) / total:.1f}%")
+    print(
+        f"guest samples {total}, located in {len(elves)} ELF files: "
+        f"{100 * (total - by_library['[unmatched]']) / total:.1f}%"
+    )
     print("\nby guest thread (TPIDR_EL0):")
     for thread, count in by_thread.most_common(arguments.top):
         print(f"  {100 * count / all_threads:6.2f}%  {thread:#x}")
@@ -269,7 +277,7 @@ def main() -> int:
         print(f"  {100 * count / total:6.2f}%  {name}  [{library}]")
     host_total = sum(count for count, _ in profile.host) or 1
     print(f"\nhost samples {host_total}:")
-    for count, name in profile.host[:arguments.top]:
+    for count, name in profile.host[: arguments.top]:
         print(f"  {100 * count / host_total:6.2f}%  {name}")
     return 0
 

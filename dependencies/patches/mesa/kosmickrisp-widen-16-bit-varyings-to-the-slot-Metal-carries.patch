@@ -1,53 +1,54 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 11:45:56 +0900
+Date: Thu, 3 Dec 2026 21:17:43 +0900
 Subject: [PATCH] kosmickrisp: widen 16-bit varyings to the slot Metal carries
 
 storageInputOutput16 was withheld with a note that
-dEQP-VK.spirv_assembly.instruction.graphics.16bit_storage.* failed on a vertex
-to fragment interface mismatch.
+dEQP-VK.spirv_assembly.instruction.graphics.16bit_storage.* failed on a
+vertex to fragment interface mismatch.
 
-Varying compaction gives every varying a float type of its own size, to help
-it vectorize the interface, so a 16-bit integer varying reaches the backend
-typed float16 and is transported as the bits of a half. Metal's raster
-interface does not carry every half bit pattern: the 16-bit integer cases fail
-on the values whose bits are a half denormal or a NaN payload, while the 16-bit
-float cases, which only ever carry numbers, pass. The declared width was the
-second half of the problem, because the two stages are translated separately
-and a slot's Metal type came from whichever access the gather saw last, so a
-vertex shader writing four components and a fragment shader reading two
-disagreed.
+Varying compaction gives every varying a float type of its own size, to
+help it vectorize the interface, so a 16-bit integer varying reaches the
+backend typed float16 and is transported as the bits of a half. Metal's
+raster interface does not carry every half bit pattern: the 16-bit
+integer cases fail on the values whose bits are a half denormal or a NaN
+payload, while the 16-bit float cases, which only ever carry numbers,
+pass. The declared width was the second half of the problem, because the
+two stages are translated separately and a slot's Metal type came from
+whichever access the gather saw last, so a vertex shader writing four
+components and a fragment shader reading two disagreed.
 
-Widen a varying narrower than 32 bits to 32 bits before the chain is linked,
-while the intrinsics still say whether the varying holds an integer or a float.
-A 16-bit varying already occupies a whole 32-bit slot here, because this driver
-does not let compaction pack two of them into one, so the widening costs no
-varying space and puts 16-bit input and output on the path the 32-bit varyings
-have always used - including the bit-exact transport an integer varying needs.
-Widening a float converts rather than reinterprets, which is exact in both
-directions and leaves interpolation to run at the higher precision Vulkan
-allows.
+Widen a varying narrower than 32 bits to 32 bits before the chain is
+linked, while the intrinsics still say whether the varying holds an
+integer or a float. A 16-bit varying already occupies a whole 32-bit
+slot here, because this driver does not let compaction pack two of them
+into one, so the widening costs no varying space and puts 16-bit input
+and output on the path the 32-bit varyings have always used - including
+the bit-exact transport an integer varying needs. Widening a float
+converts rather than reinterprets, which is exact in both directions and
+leaves interpolation to run at the higher precision Vulkan allows.
 
-The two interfaces Metal describes in their own widths are left alone: vertex
-attributes, which Metal fetches in the vertex format's width, and fragment
-outputs, which are render targets.
+The two interfaces Metal describes in their own widths are left alone:
+vertex attributes, which Metal fetches in the vertex format's width, and
+fragment outputs, which are render targets.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Widen the varying types before the current two linking passes. Revisit
+placement before generated and fast-link groups in topics 63 and 88.
 ---
  .../compiler/msl_nir_lower_common.c           | 103 ++++++
  src/kosmickrisp/compiler/nir_to_msl.h         |   1 +
- src/kosmickrisp/vulkan/kk_physical_device.c   |   9 +-
- src/kosmickrisp/vulkan/kk_shader.c            |   9 +
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   3 +
+ src/kosmickrisp/vulkan/kk_shader.c            |   4 +
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../vulkan/tests/test_16bit_varying_io.c      | 304 ++++++++++++++++++
- 6 files changed, 435 insertions(+), 5 deletions(-)
+ 6 files changed, 429 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_16bit_varying_io.c
 
 diff --git a/src/kosmickrisp/compiler/msl_nir_lower_common.c b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-index d6186ee758bfd2c54b9689814f323e57da39dcc6..2659f06ebd01008a8617e709120d5308c911daf6 100644
+index 22bca0b262637688e63acd9d8dcce12c6c4ae850..a7e66fbe584e992739e7a4e96ff4a3a68bcd860c 100644
 --- a/src/kosmickrisp/compiler/msl_nir_lower_common.c
 +++ b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-@@ -620,6 +620,109 @@ msl_nir_lower_cull_distance_fs(nir_shader *s, unsigned nr_distances)
+@@ -704,6 +704,109 @@ msl_nir_lower_cull_distance_fs(nir_shader *s, unsigned nr_distances)
     return nir_progress(true, b->impl, nir_metadata_control_flow);
  }
  
@@ -158,62 +159,51 @@ index d6186ee758bfd2c54b9689814f323e57da39dcc6..2659f06ebd01008a8617e709120d5308
  static bool
  scalarize_clip_cull_distance_filter(const nir_intrinsic_instr *intrin,
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.h b/src/kosmickrisp/compiler/nir_to_msl.h
-index a983cade8d4598b19e33fcfd514040df93b4ceb6..5c7792db8611a74fde73af5f7ad03ac78bea9466 100644
+index 423df8ab87c46743961fac47bb5d43d60ead1aa4..88ff827f9c1cf4d997b9c9fe1e54b60516b9dfb5 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.h
 +++ b/src/kosmickrisp/compiler/nir_to_msl.h
-@@ -80,6 +80,7 @@ bool msl_nir_fake_guard_for_discards(struct nir_shader *nir);
+@@ -90,6 +90,7 @@ bool msl_nir_fake_guard_for_discards(struct nir_shader *nir);
  bool msl_nir_lower_sample_shading(nir_shader *nir);
  void msl_nir_lower_clip_cull_distance(nir_shader *nir,
                                        unsigned num_cull_distances);
 +void msl_nir_lower_narrow_varyings(nir_shader *nir);
  bool msl_nir_lower_instance_id(nir_shader *nir);
- 
- bool msl_gather_uses_per_draw_data(nir_shader *nir);
+ bool msl_nir_lower_vs_disabled_depth_clamp_clip(nir_shader *nir);
+ bool msl_nir_lower_fs_combined_depth_clamp_clip(nir_shader *nir);
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 42716090f5c48b55a0081ec11684e307622b7498..2710b0b940ccdd3d2c59cb43ff11edaeb6e0350f 100644
+index 1ef6e36cf6ee625316e113e5e2b9bb1da4b1cec0..b14bcd90da499244b192f9a52b9d477c81c4f600 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -269,11 +269,10 @@ kk_get_device_features(
+@@ -281,6 +281,9 @@ kk_get_device_features(
        .samplerYcbcrConversion = true,
        .shaderDrawParameters = true,
        .storageBuffer16BitAccess = true,
--      /* TODO KOSMICKRISP
--       * Disabled due to failing tests (vertex fragment interface mismatch):
--       * dEQP-VK.spirv_assembly.instruction.graphics.16bit_storage.*
--       */
--      .storageInputOutput16 = false,
 +      /* A 16-bit varying is widened to a 32-bit one before the chain is
 +       * linked, because the raster interface does not carry every half bit
 +       * pattern; see msl_nir_lower_narrow_varyings(). */
-+      .storageInputOutput16 = true,
+       .storageInputOutput16 = true,
        .storagePushConstant16 = true,
        .uniformAndStorageBuffer16BitAccess = true,
-       .variablePointers = true,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 0f701d680fcf5568dac65a84132da2f656ed028a..ec257e243bb6952916866aed58acbc95615386e4 100644
+index 120dd4f5c9ebbe37a731242f14ad67453465daa4..2b98c15408ce6ab980e0b5cfb6c002d381b9d9c8 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -5249,6 +5249,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
-       nir_shader_gather_info(fs, nir_shader_get_entrypoint(fs));
+@@ -2477,6 +2477,10 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+       total_shaders += 1u;
     }
  
-+   /* A varying narrower than 32 bits is widened before the chain is linked,
-+    * while the intrinsics still say whether it holds an integer or a float.
-+    * Varying compaction gives every varying a float type of its own size
-+    * afterwards, which leaves a 16-bit integer varying travelling as the bits
-+    * of a half, and the raster interface does not carry every half bit
-+    * pattern. */
-+   for (uint32_t i = 0u; i < total_shaders; ++i)
++   /* Preserve narrow integer and float varyings before interface compaction. */
++   for (uint32_t i = 0; i < total_shaders; ++i)
 +      msl_nir_lower_narrow_varyings(nir_shaders[i]);
 +
-    /* The final line stage is generated after GS/XFB decomposition.  For this
-     * path, link only the application pre-raster chain now; linking an
-     * unmatched internal line input to the old final stage would discard it. */
+    nir_opt_varyings_bulk(nir_shaders, total_shaders, true, UINT32_MAX,
+                          UINT32_MAX, nir_opts, NULL);
+    /* Second pass is required because some dEQP-VK.glsl.matrix.sub.dynamic.*
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index ee1b25169211bd930fe09046a6f12eb6994a2d88..940d1dd7e0db9ead6ef3ce27a703095a41247ac4 100644
+index 354f8e7c33b3600ea08f8d386597e254471ee8a9..ce6a6bb702c4d8adc88cf27ccb3a9844fc55514e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1159,6 +1159,20 @@ if with_tests
+@@ -611,6 +611,20 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

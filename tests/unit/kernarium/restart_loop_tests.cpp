@@ -5,12 +5,14 @@
  * stop flag, the hold on the next boot, the loop guard (the early window and
  * the boots that never finished) and the runtime's restart events.
  */
+#include "KernariumPortForwardGate.hpp"
 #include "KernariumRestartLoop.hpp"
 #include "named_tests.hpp"
 #include "require.hpp"
 #include "watchdog.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -80,6 +82,7 @@ public:
     bool runWaitsForBooted {};
     /* Runs after the call is recorded; a test uses it to act at a moment. */
     std::function<void(FakeMachine&, const std::string&)> onCall;
+    std::function<void(bool)> onRunAttempt;
 
     [[nodiscard]] std::vector<std::string> calls() const
     {
@@ -112,12 +115,18 @@ public:
 
     [[nodiscard]] unsigned polls() const { return polls_.load(); }
 
-    bool startBoot(unsigned restarts) override
+    bool startBoot(unsigned restarts, bool) override
     {
         record("start " + std::to_string(restarts));
         restarts_ = restarts;
         entered_.store(false);
         return static_cast<int>(restarts) != failStart;
+    }
+
+    void setRunAttemptActive(bool active) override
+    {
+        if (onRunAttempt)
+            onRunAttempt(active);
     }
 
     int enter() override
@@ -174,6 +183,12 @@ public:
     {
         std::lock_guard lock(mutex_);
         return clock_;
+    }
+
+    void advanceClock(Clock::duration elapsed)
+    {
+        std::lock_guard lock(mutex_);
+        clock_ += elapsed;
     }
 
     void say(const std::string& message) noexcept override
@@ -331,6 +346,76 @@ void aRefusedHandBackIsRetriedThreeTimesFiveHundredMillisecondsApart()
     require(contains(hopeless.said(),
                 "unable to boot the restarted guest: -4"),
             "the refusal was not reported");
+}
+
+void aHandBackRetryReassertsForwardEligibility()
+{
+    enum class Restart { normal, recovery, paused };
+    for (const auto restarted : {Restart::normal, Restart::recovery, Restart::paused}) {
+        FakeMachine machine;
+        machine.script = {restarts(restarted == Restart::recovery ? "recovery" : ""),
+                          powersOff()};
+        machine.refusals = 1;
+        kernarium::PortForwardGate gate;
+        bool recovery = false;
+        bool listening = false;
+        const auto publish = [&](bool open, bool) {
+            listening = open;
+            return 0;
+        };
+        machine.onRunAttempt = [&](bool active) {
+            (void)gate.setBootEligible(active && !recovery, publish);
+        };
+        std::vector<bool> listeningOnEntry;
+        machine.onCall = [&](FakeMachine& self, const std::string& call) {
+            if (call == "start 1")
+                recovery = restarted == Restart::recovery;
+            if (call == "pause 500") {
+                require(!listening, "forwards stayed open between run attempts");
+                if (restarted == Restart::paused) {
+                    (void)gate.pause(publish);
+                    self.held.store(true);
+                }
+            }
+            if (call == "wait-held")
+                self.held.store(false);
+            if (call == "enter") {
+                require(!self.held.load(), "the retry entered during a hold");
+                listeningOnEntry.push_back(listening);
+            }
+        };
+        require(kernarium::restart::run(machine, quickly) == 0,
+                "a hand-back refusal followed by a successful retry failed");
+        require(machine.count("start 1") == 2U && machine.count("pause 500") == 1U,
+                "the retry did not prepare a fresh boot");
+        require(machine.called("wait-held") == (restarted == Restart::paused),
+                "the retry did not recheck the lifecycle hold");
+        require((listeningOnEntry == std::vector<bool>{
+                    true, restarted != Restart::recovery, restarted == Restart::normal}),
+                "the hand-back retry did not restore the correct forward gate");
+        require(!listening, "forwards stayed open after the successful retry ended");
+    }
+}
+
+void anUnconfirmedWakeStillReleasesTheLifecycle()
+{
+    Lifecycle lifecycle;
+    lifecycle.quiesce();
+    kernarium::PortForwardGate gate;
+    const auto publish = [](bool, bool) { return 0; };
+    (void)gate.setBootEligible(true, publish);
+    (void)gate.pause(publish);
+
+    int confirmed = 0;
+    kernarium::restart::resumeAfterWake(lifecycle, -ETIMEDOUT, [&](int result) {
+        confirmed = result;
+        gate.resume(result, publish);
+    });
+    require(confirmed == -ETIMEDOUT, "forward confirmation missed the wake failure");
+    require(!gate.open() && gate.waitingForResume(),
+            "an unconfirmed wake allowed forwarding");
+    require(!lifecycle.quiesced() && !lifecycle.held(),
+            "an unconfirmed wake left the application lifecycle held");
 }
 
 void theFirstBootIsNeverRetried()
@@ -769,6 +854,44 @@ void theBootedEventIsSentWithoutAnAnswerAfterTheBound()
             "a console that never answers was not reported after the bound");
 }
 
+void aHeldRetryStartsItsOwnWatcherAndBootClock()
+{
+    using uml::emulator::early_restart_limit;
+    using uml::emulator::early_restart_window;
+    const Timing timing {.consolePoll = 1ms, .consoleBound = 30ms, .heldPoll = 1ms};
+    FakeMachine machine;
+    for (unsigned boot = 0; boot < early_restart_limit; ++boot)
+        machine.script.push_back(restarts("", 1s));
+    machine.script.push_back(powersOff());
+    machine.refusals = 1;
+    machine.answerFromPoll = 0;
+    machine.onCall = [&](FakeMachine& self, const std::string& call) {
+        if (call == "start 1")
+            self.runWaitsForBooted = self.count("start 1") == 2;
+        else if (call == "start 2")
+            self.runWaitsForBooted = false;
+        else if (call == "pause 500")
+            self.held.store(true);
+        else if (call == "wait-held") {
+            std::this_thread::sleep_for(timing.consoleBound * 4);
+            self.advanceClock(early_restart_window);
+            require(self.count("start 1") == 1 && self.count("booted") == 0,
+                "a refused attempt announced a boot during the hold");
+            self.held.store(false);
+        }
+    };
+
+    uml::testing::Watchdog watchdog{"the held restart retry", 30s};
+    require(kernarium::restart::run(machine, timing) ==
+                KERNARIUM_RUNTIME_RESULT_RESTART_LOOP,
+            "the hold counted toward the replacement's early-restart window");
+    require(machine.count("enter") == early_restart_limit + 1U,
+            "the restart guard let an extra guest enter");
+    require(machine.count("booted 1") == 1U &&
+                machine.called("booted 1 unanswered"),
+            "the replacement did not get exactly one booted event");
+}
+
 void noBootedEventIsSentWhenTheGuestEndsFirst()
 {
     FakeMachine machine;
@@ -914,6 +1037,10 @@ const uml::testing::NamedTest tests[] {
         theRestartCommandIsLoggedSanitized},
     {"a-refused-hand-back-is-retried",
         aRefusedHandBackIsRetriedThreeTimesFiveHundredMillisecondsApart},
+    {"a-hand-back-retry-reasserts-forward-eligibility",
+        aHandBackRetryReassertsForwardEligibility},
+    {"an-unconfirmed-wake-still-releases-the-lifecycle",
+        anUnconfirmedWakeStillReleasesTheLifecycle},
     {"the-first-boot-is-never-retried", theFirstBootIsNeverRetried},
     {"a-stop-at-any-step-of-a-restart",
         aStopThatArrivesAtAnyStepOfARestartEndsTheLaunchCleanly},
@@ -955,6 +1082,8 @@ const uml::testing::NamedTest tests[] {
         theFirstBootAsksNothingOfTheConsole},
     {"the-booted-event-after-the-bound",
         theBootedEventIsSentWithoutAnAnswerAfterTheBound},
+    {"a-held-retry-starts-its-own-watcher-and-boot-clock",
+        aHeldRetryStartsItsOwnWatcherAndBootClock},
     {"no-booted-event-when-the-guest-ends-first",
         noBootedEventIsSentWhenTheGuestEndsFirst},
     {"the-lifecycle-holds-the-next-boot",

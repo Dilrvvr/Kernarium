@@ -76,9 +76,13 @@
 	vmsr	fpscr, r0
 	bx	lr
 
-@ ---- void simd_spin(u32 n, u32 out[12]): d0 += 1.0 and q8 += 1, n times ----
-@ out: d0 (2 words), q8 (4 words), q10 (4 words, never changed), d12 (2 words).
+@ ---- bool simd_spin(const SpinDeliveries *deliveries, u32 out[13], u32 target) ----
+@ Return true after observing target signals and at least one in the inner loop.
+@ out: d0 (2 words), q8 (4 words), q10 (4 words, never changed), d12 (2 words),
+@ and the number of additions.
 	func_arm simd_spin
+	push	{r4, lr}
+	mov	r4, #0
 	veor	d0, d0, d0
 	vmov.f64 d1, #1.0
 	veor	q8, q8, q8
@@ -87,10 +91,34 @@
 	movw	r3, #0x1234
 	movt	r3, #0x5678
 	vmov	d12, r3, r3
-1:	vadd.f64 d0, d0, d1
+	@ Count only signals whose saved PC is in this range, after all state
+	@ is live and before any results are stored.
+	.global	simd_spin_begin, simd_spin_end
+	.global	simd_spin_inner_begin, simd_spin_inner_end
+simd_spin_begin:
+1:	mov	r12, #1024
+simd_spin_inner_begin:
+2:	vadd.f64 d0, d0, d1
 	vadd.i32 q8, q8, q9
-	subs	r0, r0, #1
-	bne	1b
+	subs	r12, r12, #1
+	bne	2b
+simd_spin_inner_end:
+	add	r4, r4, #1024
+	ldr	r3, [r0]
+	cmp	r3, r2
+	blo	3f
+	ldr	r3, [r0, #4]
+	cmp	r3, #0
+	bne	4f
+3:	@ Bound executed work so time spent descheduled does not expire the spin.
+	cmp	r4, #0x40000000
+	blo	1b
+	mov	r3, #0
+	b	5f
+4:	mov	r3, #1
+5:
+simd_spin_end:
+	str	r4, [r1, #48]
 	vstr	d0, [r1]
 	add	r1, r1, #8
 	vst1.32	{d16, d17}, [r1]
@@ -98,7 +126,8 @@
 	vst1.32	{d20, d21}, [r1]
 	add	r1, r1, #16
 	vstr	d12, [r1]
-	bx	lr
+	mov	r0, r3
+	pop	{r4, pc}
 
 @ ---- arithmetic: void fp_<op>(FpCall *call) ----
 @ FpCall: a at 0, b at 8, c at 16, result at 24, fpscr_in at 32, fpscr_out at 36.

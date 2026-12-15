@@ -61,36 +61,71 @@ def golden_frames() -> dict[str, bytes]:
 class WireTests(unittest.TestCase):
     def test_the_constants_are_the_cpp_headers(self) -> None:
         text = HEADER.read_text()
-        values = {name: int(value) for name, value in re.findall(r"constexpr (?:std::size_t|uint32_t|uint16_t) (\w+) = (\d+);", text)}
+        values = {
+            name: int(value)
+            for name, value in re.findall(
+                r"constexpr (?:std::size_t|uint32_t|uint16_t) (\w+) = (\d+);", text
+            )
+        }
         pairs = {
-            "port": wire.PORT, "header_size": wire.HEADER_SIZE, "maximum_payload": wire.MAXIMUM_PAYLOAD,
-            "slot_count": wire.SLOT_COUNT, "maximum_descriptor": wire.MAXIMUM_DESCRIPTOR,
-            "maximum_report": wire.MAXIMUM_REPORT, "name_size": wire.NAME_SIZE, "uniq_size": wire.UNIQ_SIZE,
+            "port": wire.PORT,
+            "header_size": wire.HEADER_SIZE,
+            "maximum_payload": wire.MAXIMUM_PAYLOAD,
+            "slot_count": wire.SLOT_COUNT,
+            "maximum_descriptor": wire.MAXIMUM_DESCRIPTOR,
+            "maximum_report": wire.MAXIMUM_REPORT,
+            "name_size": wire.NAME_SIZE,
+            "uniq_size": wire.UNIQ_SIZE,
             "protocol_version": wire.PROTOCOL_VERSION,
         }
         for name, expected in pairs.items():
             with self.subTest(constant=name):
                 self.assertEqual(values[name], expected)
-        types = {name: int(value) for name, value in re.findall(r"^\s+(\w+) = (\d+),$", text, re.MULTILINE)}
-        for name, expected in {"create": wire.CREATE, "destroy": wire.DESTROY, "input": wire.INPUT,
-                               "get_report_reply": wire.GET_REPORT_REPLY, "set_report_reply": wire.SET_REPORT_REPLY,
-                               "hello": wire.HELLO, "created": wire.CREATED, "event": wire.EVENT,
-                               "output": wire.OUTPUT, "get_report": wire.GET_REPORT,
-                               "set_report": wire.SET_REPORT}.items():
+        types = {
+            name: int(value)
+            for name, value in re.findall(r"^\s+(\w+) = (\d+),$", text, re.MULTILINE)
+        }
+        for name, expected in {
+            "create": wire.CREATE,
+            "destroy": wire.DESTROY,
+            "input": wire.INPUT,
+            "get_report_reply": wire.GET_REPORT_REPLY,
+            "set_report_reply": wire.SET_REPORT_REPLY,
+            "hello": wire.HELLO,
+            "created": wire.CREATED,
+            "event": wire.EVENT,
+            "output": wire.OUTPUT,
+            "get_report": wire.GET_REPORT,
+            "set_report": wire.SET_REPORT,
+        }.items():
             with self.subTest(frame=name):
                 self.assertEqual(types[name], expected)
 
     def test_the_fixed_parts_are_the_headers(self) -> None:
-        values = {name: int(value) for name, value in re.findall(
-            r"constexpr std::size_t (\w+_(?:fixed_size|payload_size)) = (\d+);", HEADER.read_text())}
+        values = {
+            name: int(value)
+            for name, value in re.findall(
+                r"constexpr std::size_t (\w+_(?:fixed_size|payload_size)) = (\d+);",
+                HEADER.read_text(),
+            )
+        }
         descriptor = bytes([0x05, 0x01])
-        self.assertEqual(len(wire.create(0, 3, 1, 2, 3, 0, "n", "u", descriptor)),
-                         wire.HEADER_SIZE + values["create_fixed_size"] + len(descriptor))
+        self.assertEqual(
+            len(wire.create(0, 3, 1, 2, 3, 0, "n", "u", descriptor)),
+            wire.HEADER_SIZE + values["create_fixed_size"] + len(descriptor),
+        )
         self.assertEqual(len(wire.destroy(0)), wire.HEADER_SIZE + values["destroy_payload_size"])
-        self.assertEqual(len(wire.input_report(0, b"\1")), wire.HEADER_SIZE + values["input_fixed_size"] + 1)
-        self.assertEqual(len(wire.get_report_reply(0, 1, b"\1")),
-                         wire.HEADER_SIZE + values["get_report_reply_fixed_size"] + 1)
-        self.assertEqual(len(wire.set_report_reply(0, 1)), wire.HEADER_SIZE + values["set_report_reply_payload_size"])
+        self.assertEqual(
+            len(wire.input_report(0, b"\1")), wire.HEADER_SIZE + values["input_fixed_size"] + 1
+        )
+        self.assertEqual(
+            len(wire.get_report_reply(0, 1, b"\1")),
+            wire.HEADER_SIZE + values["get_report_reply_fixed_size"] + 1,
+        )
+        self.assertEqual(
+            len(wire.set_report_reply(0, 1)),
+            wire.HEADER_SIZE + values["set_report_reply_payload_size"],
+        )
 
     def test_the_encoders_reproduce_the_golden_frames(self) -> None:
         golden = golden_frames()
@@ -104,7 +139,7 @@ class WireTests(unittest.TestCase):
                 reader = wire.GuestReader()
                 found = []
                 for start in range(0, len(frame), size):
-                    found += reader.feed(frame[start:start + size])
+                    found += reader.feed(frame[start : start + size])
                 self.assertEqual(found, [wire.Hello(wire.PROTOCOL_VERSION, wire.SLOT_COUNT)])
 
     def test_the_reader_refuses_the_golden_rejects(self) -> None:
@@ -115,11 +150,15 @@ class WireTests(unittest.TestCase):
 
     def test_create_lays_out_its_fields(self) -> None:
         descriptor = bytes(range(1, 21))
-        frame = wire.create(3, wire.BUS_USB, 0x054C, 0x0CE6, 0x0100, 7, "name", "uniq", descriptor, flags=2)
-        payload = frame[wire.HEADER_SIZE:]
+        frame = wire.create(
+            3, wire.BUS_USB, 0x054C, 0x0CE6, 0x0100, 7, "name", "uniq", descriptor, flags=2
+        )
+        payload = frame[wire.HEADER_SIZE :]
         self.assertEqual(frame[:4], b"AGP1")
         self.assertEqual(struct.unpack("<HH", frame[4:8]), (wire.CREATE, len(payload)))
-        self.assertEqual(struct.unpack("<BBHIIII", payload[:20]), (3, 2, wire.BUS_USB, 0x054C, 0x0CE6, 0x0100, 7))
+        self.assertEqual(
+            struct.unpack("<BBHIIII", payload[:20]), (3, 2, wire.BUS_USB, 0x054C, 0x0CE6, 0x0100, 7)
+        )
         self.assertEqual(payload[20:148], b"name" + bytes(124))
         self.assertEqual(payload[148:212], b"uniq" + bytes(60))
         self.assertEqual(struct.unpack("<H", payload[212:214])[0], len(descriptor))
@@ -140,27 +179,44 @@ class WireTests(unittest.TestCase):
 
     def test_replies(self) -> None:
         reply = wire.get_report_reply(2, 0x01020304, b"\xaa\xbb", error=5)
-        self.assertEqual(reply[wire.HEADER_SIZE:], struct.pack("<BxHIH", 2, 5, 0x01020304, 2) + b"\xaa\xbb")
+        self.assertEqual(
+            reply[wire.HEADER_SIZE :], struct.pack("<BxHIH", 2, 5, 0x01020304, 2) + b"\xaa\xbb"
+        )
         reply = wire.set_report_reply(1, 9)
-        self.assertEqual(reply[wire.HEADER_SIZE:], struct.pack("<BxHI", 1, 0, 9))
+        self.assertEqual(reply[wire.HEADER_SIZE :], struct.pack("<BxHI", 1, 0, 9))
 
     def test_the_guests_frames_decode(self) -> None:
         reader = wire.GuestReader()
-        stream = b"".join([
-            wire.frame(wire.CREATED, struct.pack("<BxxxI", 2, (-19) & 0xFFFFFFFF)),
-            wire.frame(wire.EVENT, struct.pack("<BBxx", 1, 2)),
-            wire.frame(wire.OUTPUT, struct.pack("<BBH", 3, wire.OUTPUT_REPORT, 3) + b"\2\3\4"),
-            wire.frame(wire.GET_REPORT, struct.pack("<BBBxI", 0, wire.FEATURE_REPORT, 5, 77)),
-            wire.frame(wire.SET_REPORT, struct.pack("<BBBxIH", 4, wire.FEATURE_REPORT, 9, 78, 2) + b"\x07\x08"),
-        ])
-        self.assertEqual(reader.feed(stream), [
-            wire.Created(2, -19), wire.Event(1, "open"), wire.Output(3, wire.OUTPUT_REPORT, b"\2\3\4"),
-            wire.GetReport(0, wire.FEATURE_REPORT, 5, 77),
-            wire.SetReport(4, wire.FEATURE_REPORT, 9, 78, b"\x07\x08")])
+        stream = b"".join(
+            [
+                wire.frame(wire.CREATED, struct.pack("<BxxxI", 2, (-19) & 0xFFFFFFFF)),
+                wire.frame(wire.EVENT, struct.pack("<BBxx", 1, 2)),
+                wire.frame(wire.OUTPUT, struct.pack("<BBH", 3, wire.OUTPUT_REPORT, 3) + b"\2\3\4"),
+                wire.frame(wire.GET_REPORT, struct.pack("<BBBxI", 0, wire.FEATURE_REPORT, 5, 77)),
+                wire.frame(
+                    wire.SET_REPORT,
+                    struct.pack("<BBBxIH", 4, wire.FEATURE_REPORT, 9, 78, 2) + b"\x07\x08",
+                ),
+            ]
+        )
+        self.assertEqual(
+            reader.feed(stream),
+            [
+                wire.Created(2, -19),
+                wire.Event(1, "open"),
+                wire.Output(3, wire.OUTPUT_REPORT, b"\2\3\4"),
+                wire.GetReport(0, wire.FEATURE_REPORT, 5, 77),
+                wire.SetReport(4, wire.FEATURE_REPORT, 9, 78, b"\x07\x08"),
+            ],
+        )
 
     def test_a_frame_the_relay_never_sends_is_refused(self) -> None:
-        for frame_type, payload in ((wire.CREATE, bytes(214)), (wire.HELLO, b"\1"), (wire.EVENT, struct.pack("<BBxx", 0, 9)),
-                                    (wire.OUTPUT, struct.pack("<BBH", 0, 1, 5) + b"\0")):
+        for frame_type, payload in (
+            (wire.CREATE, bytes(214)),
+            (wire.HELLO, b"\1"),
+            (wire.EVENT, struct.pack("<BBxx", 0, 9)),
+            (wire.OUTPUT, struct.pack("<BBH", 0, 1, 5) + b"\0"),
+        ):
             with self.subTest(frame_type=frame_type):
                 with self.assertRaises(wire.WireError):
                     wire.GuestReader().feed(wire.frame(frame_type, payload))
@@ -174,10 +230,19 @@ DS_OUTPUT = struct.Struct("<B10B27BBB2BBBB3B15B")
 
 class FamilyTests(unittest.TestCase):
     def test_descriptors_parse_to_the_sizes_the_drivers_need(self) -> None:
-        self.assertEqual(families.report_sizes(families.dualsense_descriptor()),
-                         {("input", 1): 63, ("output", 2): 62, ("feature", 5): 40, ("feature", 9): 19,
-                          ("feature", 0x20): 63})
-        self.assertEqual(families.report_sizes(families.xbox_descriptor()), {("input", 1): 15, ("output", 3): 8})
+        self.assertEqual(
+            families.report_sizes(families.dualsense_descriptor()),
+            {
+                ("input", 1): 63,
+                ("output", 2): 62,
+                ("feature", 5): 40,
+                ("feature", 9): 19,
+                ("feature", 0x20): 63,
+            },
+        )
+        self.assertEqual(
+            families.report_sizes(families.xbox_descriptor()), {("input", 1): 15, ("output", 3): 8}
+        )
         self.assertEqual(families.report_sizes(families.generic_descriptor()), {("input", 1): 9})
         self.assertEqual(DS_INPUT.size, 63)
         self.assertEqual(DS_OUTPUT.size, 63)
@@ -188,8 +253,12 @@ class FamilyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             families.report_sizes(families.generic_descriptor() + families.end_collection())
         with self.assertRaises(ValueError):  # a report of a whole number of bits but not of bytes
-            families.report_sizes(families.report_id(1) + families.report_size(3) + families.report_count(1)
-                                  + families.input_item(2))
+            families.report_sizes(
+                families.report_id(1)
+                + families.report_size(3)
+                + families.report_count(1)
+                + families.input_item(2)
+            )
 
     def test_the_reports_have_the_sizes_the_descriptors_declare(self) -> None:
         for key, family in families.families().items():
@@ -209,8 +278,14 @@ class FamilyTests(unittest.TestCase):
 
     def test_the_dualsense_report_is_read_as_the_drivers_structure(self) -> None:
         family = families.DualSenseFamily()
-        state = families.State(buttons=frozenset({"a", "l1", "mode", "thumbr"}), left=(1, 2), right=(3, 4),
-                               left_trigger=5, right_trigger=6, hat=3)
+        state = families.State(
+            buttons=frozenset({"a", "l1", "mode", "thumbr"}),
+            left=(1, 2),
+            right=(3, 4),
+            left_trigger=5,
+            right_trigger=6,
+            hat=3,
+        )
         report = family.report(state, sequence=9)
         self.assertEqual(report[0], 1)
         fields = DS_INPUT.unpack(report[1:])
@@ -224,7 +299,9 @@ class FamilyTests(unittest.TestCase):
         # The structure's fields after the buttons: reserved (4), gyro (3), accel (3), timestamp, reserved, two touch
         # points of 4 bytes, reserved (12), status (3), reserved (8).
         self.assertEqual((fields[23], fields[27]), (0x80, 0x80))  # touch point contacts: inactive
-        self.assertEqual(fields[43] & 0x0F, families.DS_BATTERY_UNITS)  # status[0]: battery capacity
+        self.assertEqual(
+            fields[43] & 0x0F, families.DS_BATTERY_UNITS
+        )  # status[0]: battery capacity
         self.assertEqual(fields[43] >> 4, 0)  # not charging
 
     def test_the_dualsense_neutral_has_the_hat_centred_and_the_sticks_in_the_middle(self) -> None:
@@ -237,7 +314,9 @@ class FamilyTests(unittest.TestCase):
         calibration = family.feature_reply(0, 0x05)
         self.assertEqual((len(calibration), calibration[0]), (41, 5))
         (pitch_bias, yaw_bias, roll_bias) = struct.unpack_from("<3h", calibration, 1)
-        pitch_plus, pitch_minus, yaw_plus, yaw_minus, roll_plus, roll_minus = struct.unpack_from("<6h", calibration, 7)
+        pitch_plus, pitch_minus, yaw_plus, yaw_minus, roll_plus, roll_minus = struct.unpack_from(
+            "<6h", calibration, 7
+        )
         speed_plus, speed_minus = struct.unpack_from("<2h", calibration, 19)
         # The driver divides by these.
         self.assertGreater(abs(pitch_plus - pitch_bias) + abs(pitch_minus - pitch_bias), 0)
@@ -250,7 +329,9 @@ class FamilyTests(unittest.TestCase):
         firmware = family.feature_reply(0, 0x20)
         self.assertEqual((len(firmware), firmware[0]), (64, 0x20))
         update_version = struct.unpack_from("<H", firmware, 44)[0]
-        self.assertGreaterEqual(update_version, (2 << 8) | 21)  # the firmware that has the new vibration
+        self.assertGreaterEqual(
+            update_version, (2 << 8) | 21
+        )  # the firmware that has the new vibration
         pairing = family.feature_reply(3, 0x09)
         self.assertEqual((len(pairing), pairing[0]), (20, 9))
         self.assertIsNone(family.feature_reply(0, 0x99))
@@ -261,17 +342,39 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(len(addresses), wire.SLOT_COUNT)
         self.assertEqual(family.feature_reply(2, 0x09), family.feature_reply(2, 0x09))
         for address in addresses:
-            self.assertEqual(address[5] & 0x03, 0x02)  # locally administered, unicast (the driver prints it reversed)
+            self.assertEqual(
+                address[5] & 0x03, 0x02
+            )  # locally administered, unicast (the driver prints it reversed)
 
     def test_the_dualsense_output_is_read_as_the_drivers_structure(self) -> None:
         family = families.DualSenseFamily()
-        values = [2,
-                  families.DS_VALID_FLAG0_HAPTICS_SELECT, families.DS_VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE
-                  | families.DS_VALID_FLAG1_PLAYER_INDICATOR_CONTROL_ENABLE,
-                  40, 200,  # motor right, then left
-                  0, 0, 0, 0, 0, 0]
+        values = [
+            2,
+            families.DS_VALID_FLAG0_HAPTICS_SELECT,
+            families.DS_VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE
+            | families.DS_VALID_FLAG1_PLAYER_INDICATOR_CONTROL_ENABLE,
+            40,
+            200,  # motor right, then left
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
         values += [0] * 27
-        values += [0, families.DS_VALID_FLAG2_COMPATIBLE_VIBRATION2, 0, 0, 0, 0, 0b10101, 0x10, 0x20, 0x30]
+        values += [
+            0,
+            families.DS_VALID_FLAG2_COMPATIBLE_VIBRATION2,
+            0,
+            0,
+            0,
+            0,
+            0b10101,
+            0x10,
+            0x20,
+            0x30,
+        ]
         values += [0] * 15
         report = DS_OUTPUT.pack(*values)
         self.assertEqual(len(report), 63)
@@ -302,8 +405,16 @@ class FamilyTests(unittest.TestCase):
 
     def test_the_generic_report(self) -> None:
         family = families.GenericFamily()
-        report = family.report(families.State(buttons=frozenset({"a", "x", "mode", "thumbr"}), left=(9, 8),
-                                              right=(7, 6), left_trigger=5, right_trigger=4, hat=7))
+        report = family.report(
+            families.State(
+                buttons=frozenset({"a", "x", "mode", "thumbr"}),
+                left=(9, 8),
+                right=(7, 6),
+                left_trigger=5,
+                right_trigger=4,
+                hat=7,
+            )
+        )
         self.assertEqual(report[:9], bytes([1, 9, 8, 7, 6, 5, 4, 7]) + report[8:9])
         mask = struct.unpack("<H", report[8:10])[0]
         self.assertEqual(mask, (1 << 0) | (1 << 3) | (1 << 12) | (1 << 14))
@@ -311,8 +422,16 @@ class FamilyTests(unittest.TestCase):
 
     def test_the_xbox_report(self) -> None:
         family = families.XboxFamily()
-        report = family.report(families.State(left=(255, 0), right=(128, 128), left_trigger=255, right_trigger=0,
-                                              hat=0, buttons=frozenset({"b", "y", "select"})))
+        report = family.report(
+            families.State(
+                left=(255, 0),
+                right=(128, 128),
+                left_trigger=255,
+                right_trigger=0,
+                hat=0,
+                buttons=frozenset({"b", "y", "select"}),
+            )
+        )
         self.assertEqual(len(report), 16)
         fields = struct.unpack("<BHHHHHHBH", report)
         self.assertEqual(fields[1:5], (65535, 0, 32896, 32896))
@@ -322,8 +441,11 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(struct.unpack("<BHHHHHHBH", family.report(families.NEUTRAL))[7], 0)
 
     def test_the_expected_axes(self) -> None:
-        axes = families.expected_state_axes(families.State(left=(0, 255), right=(128, 128), left_trigger=255,
-                                                           right_trigger=0, hat=3))
+        axes = families.expected_state_axes(
+            families.State(
+                left=(0, 255), right=(128, 128), left_trigger=255, right_trigger=0, hat=3
+            )
+        )
         self.assertAlmostEqual(axes["x"], -1.0)
         self.assertAlmostEqual(axes["y"], 1.0)
         self.assertAlmostEqual(axes["z"], 128 / 255 * 2 - 1)
@@ -334,7 +456,10 @@ class FamilyTests(unittest.TestCase):
 
     def test_every_step_changes_the_state_so_that_it_yields_a_sample(self) -> None:
         for key, family in families.families().items():
-            for name, steps in (("buttons", runner.button_steps(family)), ("axes", runner.axis_steps(family))):
+            for name, steps in (
+                ("buttons", runner.button_steps(family)),
+                ("axes", runner.axis_steps(family)),
+            ):
                 with self.subTest(family=key, steps=name):
                     states = [families.NEUTRAL] + [state for _, state in steps]
                     for before, after in zip(states, states[1:]):
@@ -344,31 +469,87 @@ class FamilyTests(unittest.TestCase):
         for key, family in families.families().items():
             with self.subTest(family=key):
                 frame = family.create_frame(2)
-                payload = frame[wire.HEADER_SIZE:]
+                payload = frame[wire.HEADER_SIZE :]
                 slot, _, bus, vendor, product, version, _ = struct.unpack("<BBHIIII", payload[:20])
                 identity = family.identity
-                self.assertEqual((slot, bus, vendor, product, version),
-                                 (2, identity.bus, identity.vendor, identity.product, identity.version))
+                self.assertEqual(
+                    (slot, bus, vendor, product, version),
+                    (2, identity.bus, identity.vendor, identity.product, identity.version),
+                )
                 self.assertTrue(payload[20:148].startswith(identity.name.encode()))
                 self.assertEqual(payload[214:], family.descriptor)
 
 
 PROBE_JSON = {
-    "nonce": "abc", "failure": "", "uptimeMs": 5, "wallMs": 1700000000000, "keyCount": 2, "motionSampleCount": 3,
+    "nonce": "abc",
+    "failure": "",
+    "uptimeMs": 5,
+    "wallMs": 1700000000000,
+    "keyCount": 2,
+    "motionSampleCount": 3,
     "recording": True,
-    "devices": [{
-        "id": 7, "name": "DualSense Wireless Controller", "vendor": 0x054C, "product": 0x0CE6,
-        "sources": runner.SOURCE_GAMEPAD | runner.SOURCE_JOYSTICK, "controllerNumber": 1, "descriptor": "d",
-        "external": True, "keys": [96, 97, 99, 100, 102, 103, 104, 105, 106, 107, 108, 109, 110],
-        "ranges": [{"axis": axis, "source": 0, "min": 0.0, "max": 1.0, "flat": 0.0, "fuzz": 0.0}
-                   for axis in runner.AXIS_NAMES],
-        "vibrators": 2, "battery": {"present": True, "capacity": 0.85, "status": 3},
-        "lights": [{"id": 1, "name": "lightbar", "ordinal": 0, "type": 10001, "rgb": True, "brightness": True},
-                   {"id": 2, "name": "player", "ordinal": 0, "type": 10002, "rgb": False, "brightness": False}]}],
+    "devices": [
+        {
+            "id": 7,
+            "name": "DualSense Wireless Controller",
+            "vendor": 0x054C,
+            "product": 0x0CE6,
+            "sources": runner.SOURCE_GAMEPAD | runner.SOURCE_JOYSTICK,
+            "controllerNumber": 1,
+            "descriptor": "d",
+            "external": True,
+            "keys": [96, 97, 99, 100, 102, 103, 104, 105, 106, 107, 108, 109, 110],
+            "ranges": [
+                {"axis": axis, "source": 0, "min": 0.0, "max": 1.0, "flat": 0.0, "fuzz": 0.0}
+                for axis in runner.AXIS_NAMES
+            ],
+            "vibrators": 2,
+            "battery": {"present": True, "capacity": 0.85, "status": 3},
+            "lights": [
+                {
+                    "id": 1,
+                    "name": "lightbar",
+                    "ordinal": 0,
+                    "type": 10001,
+                    "rgb": True,
+                    "brightness": True,
+                },
+                {
+                    "id": 2,
+                    "name": "player",
+                    "ordinal": 0,
+                    "type": 10002,
+                    "rgb": False,
+                    "brightness": False,
+                },
+            ],
+        }
+    ],
     "events": [
-        {"kind": "key", "device": 7, "code": 96, "action": "down", "repeat": 0, "kernelMs": 100, "receivedMs": 104},
-        {"kind": "motion", "device": 7, "x": -1.0, "y": 0.0, "z": 0.0, "rz": 0.0, "ltrigger": 0.0, "rtrigger": 0.0,
-         "hat_x": 0.0, "hat_y": 0.0, "kernelMs": 110, "receivedMs": 113}],
+        {
+            "kind": "key",
+            "device": 7,
+            "code": 96,
+            "action": "down",
+            "repeat": 0,
+            "kernelMs": 100,
+            "receivedMs": 104,
+        },
+        {
+            "kind": "motion",
+            "device": 7,
+            "x": -1.0,
+            "y": 0.0,
+            "z": 0.0,
+            "rz": 0.0,
+            "ltrigger": 0.0,
+            "rtrigger": 0.0,
+            "hat_x": 0.0,
+            "hat_y": 0.0,
+            "kernelMs": 110,
+            "receivedMs": 113,
+        },
+    ],
     "listener": [{"kind": "added", "id": 7, "ms": 99}],
 }
 
@@ -441,8 +622,10 @@ Input Reader State:
         devices = runner.parse_input_dump(self.INPUT_DUMP)
         self.assertEqual([device.id for device in devices], [-1, 5, 6, 7])
         dualsense = devices[1]
-        self.assertEqual((dualsense.name, dualsense.vendor, dualsense.product, dualsense.version, dualsense.bus),
-                         ("DualSense Wireless Controller", 0x054C, 0x0CE6, 0x8100, 3))
+        self.assertEqual(
+            (dualsense.name, dualsense.vendor, dualsense.product, dualsense.version, dualsense.bus),
+            ("DualSense Wireless Controller", 0x054C, 0x0CE6, 0x8100, 3),
+        )
         self.assertTrue(dualsense.key_layout.endswith("/Vendor_054c_Product_0ce6.kl"))
         self.assertEqual(dualsense.path, "/dev/input/event3")
         self.assertIsNone(devices[2].key_layout)
@@ -475,9 +658,15 @@ Event Hub State:
 
     def test_the_input_dump_of_android_17_names_the_classes(self) -> None:
         devices = runner.parse_input_dump(self.ANDROID_17_DUMP)
-        self.assertEqual([(device.id, device.name) for device in devices],
-                         [(-1, "Virtual"), (3, "DualSense Wireless Controller"),
-                          (4, "DualSense Wireless Controller Motion Sensors"), (7, "Xbox Wireless Controller")])
+        self.assertEqual(
+            [(device.id, device.name) for device in devices],
+            [
+                (-1, "Virtual"),
+                (3, "DualSense Wireless Controller"),
+                (4, "DualSense Wireless Controller Motion Sensors"),
+                (7, "Xbox Wireless Controller"),
+            ],
+        )
         self.assertTrue(devices[1].key_layout.endswith("/Vendor_054c_Product_0ce6.kl"))
         self.assertEqual((devices[3].vendor, devices[3].product), (0x045E, 0x0B13))
         self.assertIsNone(devices[2].key_layout)
@@ -489,7 +678,10 @@ u:r:untrusted_app_34:s0:c122,c256,c512,c768 u0_a122 2182 419 17367492 165132 0  
 """
 
     def test_the_process_listing_gives_the_user_and_the_label(self) -> None:
-        self.assertEqual(runner.parse_ps_label(self.PS, "kernarium_gamepad"), ("nobody", "u:r:kernarium_gamepad:s0"))
+        self.assertEqual(
+            runner.parse_ps_label(self.PS, "kernarium_gamepad"),
+            ("nobody", "u:r:kernarium_gamepad:s0"),
+        )
         self.assertIsNone(runner.parse_ps_label(self.PS, "absent"))
         self.assertIsNone(runner.parse_ps_label("", "kernarium_gamepad"))
         # a name that only ends with the wanted one is another process
@@ -513,11 +705,15 @@ u:r:untrusted_app_34:s0:c122,c256,c512,c768 u0_a122 2182 419 17367492 165132 0  
 
     def test_smaps_rollup(self) -> None:
         text = "00400000-7fffffff ---p 00000000 00:00 0   [rollup]\nRss:                1900 kB\nPss:                1100 kB\nPss_Anon:            600 kB\n"
-        self.assertEqual(runner.parse_smaps_rollup(text), {"Rss": 1900, "Pss": 1100, "Pss_Anon": 600})
+        self.assertEqual(
+            runner.parse_smaps_rollup(text), {"Rss": 1900, "Pss": 1100, "Pss_Anon": 600}
+        )
 
-    CPU = ("cpu  100 5 50 800 10 2 3 0 0 0\n"
-           "1234 (kernarium_gamepad) S 1 1234 1234 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 5000 1000 200 "
-           "18446744073709551615\n")
+    CPU = (
+        "cpu  100 5 50 800 10 2 3 0 0 0\n"
+        "1234 (kernarium_gamepad) S 1 1234 1234 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 5000 1000 200 "
+        "18446744073709551615\n"
+    )
 
     def test_the_cpu_sample(self) -> None:
         sample = runner.parse_cpu_sample(self.CPU)
@@ -539,38 +735,53 @@ u:r:untrusted_app_34:s0:c122,c256,c512,c768 u0_a122 2182 419 17367492 165132 0  
 
         # Idle: 10 ticks in 10 s. Loaded: 70 ticks in 10 s, of which the relay 12; 3000 reports.
         guest, relay = runner.per_report_microseconds(
-            (sample(0, 0), sample(10, 0)), (sample(100, 5), sample(170, 17)), 10.0, 10.0, 3000)
+            (sample(0, 0), sample(10, 0)), (sample(100, 5), sample(170, 17)), 10.0, 10.0, 3000
+        )
         self.assertAlmostEqual(guest, (70 - 10) * 0.01 * 1e6 / 3000)
         self.assertAlmostEqual(relay, 12 * 0.01 * 1e6 / 3000)
 
     def test_the_relays_disconnect_line(self) -> None:
-        text = ("11-11 09:00:00.000   120   120 I kernarium.gamepad: host disconnected: 3012 frames, 1 devices created "
-                "(0 refused), 3010 input reports written (0 dropped, 0 failed), 4 output reports, 3 requests, "
-                "3 replies\n"
-                "11-11 09:00:05.000   120   120 I kernarium.gamepad: host disconnected: 5 frames, 2 devices created "
-                "(1 refused), 3 input reports written (1 dropped, 2 failed), 0 output reports, 0 requests, "
-                "0 replies\n")
+        text = (
+            "11-11 09:00:00.000   120   120 I kernarium.gamepad: host disconnected: 3012 frames, 1 devices created "
+            "(0 refused), 3010 input reports written (0 dropped, 0 failed), 4 output reports, 3 requests, "
+            "3 replies\n"
+            "11-11 09:00:05.000   120   120 I kernarium.gamepad: host disconnected: 5 frames, 2 devices created "
+            "(1 refused), 3 input reports written (1 dropped, 2 failed), 0 output reports, 0 requests, "
+            "0 replies\n"
+        )
         counters = runner.parse_relay_disconnects(text)
         self.assertEqual(len(counters), 2)
         self.assertEqual(counters[0], runner.RelayCounters(3012, 1, 0, 3010, 0, 0, 4, 3, 3))
-        self.assertEqual((counters[1].refused, counters[1].input_dropped, counters[1].input_failed), (1, 1, 2))
+        self.assertEqual(
+            (counters[1].refused, counters[1].input_dropped, counters[1].input_failed), (1, 1, 2)
+        )
         self.assertEqual(runner.parse_relay_disconnects("nothing"), [])
 
     def test_the_relays_log_line_is_the_one_the_source_prints(self) -> None:
         source = (REPOSITORY / "android/lineage-24/overlay/gamepad/Relay.cpp").read_text()
-        for phrase in ("host disconnected: %u frames, %u devices created (%u refused), %u input reports written (%u dropped, ",
-                       "%u failed), %u output reports, %u requests, %u replies"):
+        for phrase in (
+            "host disconnected: %u frames, %u devices created (%u refused), %u input reports written (%u dropped, ",
+            "%u failed), %u output reports, %u requests, %u replies",
+        ):
             self.assertIn(phrase, source.replace('"\n              "', ""))
         self.assertIn(f'#define LOG_TAG "{runner.RELAY_LOG_TAG}"', source)
 
     def test_denials_of_the_relays_domain(self) -> None:
-        mine = ("11-11 09:00:00.000 I auditd: avc:  denied  { write } for comm=\"kernarium_gamepad\" name=\"uhid\" "
-                "scontext=u:r:kernarium_gamepad:s0 tcontext=u:object_r:uhid_device:s0 tclass=chr_file permissive=0")
-        onto = mine.replace("scontext=u:r:kernarium_gamepad:s0 tcontext=u:object_r:uhid_device:s0",
-                            "scontext=u:r:shell:s0 tcontext=u:r:kernarium_gamepad:s0")
-        other = ("avc:  denied  { read } for comm=\"x\" scontext=u:r:shell:s0 tcontext=u:object_r:proc:s0 "
-                 "tclass=file permissive=0")
-        self.assertEqual(runner.selinux_denials("\n".join([other, mine, "allowed", onto])), [mine, onto])
+        mine = (
+            '11-11 09:00:00.000 I auditd: avc:  denied  { write } for comm="kernarium_gamepad" name="uhid" '
+            "scontext=u:r:kernarium_gamepad:s0 tcontext=u:object_r:uhid_device:s0 tclass=chr_file permissive=0"
+        )
+        onto = mine.replace(
+            "scontext=u:r:kernarium_gamepad:s0 tcontext=u:object_r:uhid_device:s0",
+            "scontext=u:r:shell:s0 tcontext=u:r:kernarium_gamepad:s0",
+        )
+        other = (
+            'avc:  denied  { read } for comm="x" scontext=u:r:shell:s0 tcontext=u:object_r:proc:s0 '
+            "tclass=file permissive=0"
+        )
+        self.assertEqual(
+            runner.selinux_denials("\n".join([other, mine, "allowed", onto])), [mine, onto]
+        )
         self.assertEqual(runner.selinux_denials(other), [])
 
     def test_percentiles_and_latency(self) -> None:
@@ -578,19 +789,31 @@ u:r:untrusted_app_34:s0:c122,c256,c512,c768 u0_a122 2182 419 17367492 165132 0  
         self.assertEqual(runner.percentile(values, 0.5), 51.0)
         self.assertEqual(runner.percentile(values, 0.95), 96.0)
         self.assertEqual(runner.percentile([4.0], 0.99), 4.0)
-        events = [runner.ProbeEvent("motion", 1, kernel_ms=1005, received_ms=1009),
-                  runner.ProbeEvent("motion", 1, kernel_ms=1030, received_ms=1031)]
+        events = [
+            runner.ProbeEvent("motion", 1, kernel_ms=1005, received_ms=1009),
+            runner.ProbeEvent("motion", 1, kernel_ms=1030, received_ms=1031),
+        ]
         samples = runner.latency_samples([1000.0, 1020.0], events)
-        self.assertEqual([(s.host_to_kernel_ms, s.kernel_to_app_ms, s.total_ms) for s in samples],
-                         [(5.0, 4, 9.0), (10.0, 1, 11.0)])
+        self.assertEqual(
+            [(s.host_to_kernel_ms, s.kernel_to_app_ms, s.total_ms) for s in samples],
+            [(5.0, 4, 9.0), (10.0, 1, 11.0)],
+        )
 
     def test_a_guest_clock_ahead_of_the_host_is_removed(self) -> None:
         # The guest's clock runs 322 ms ahead: its events are stamped that much later than the host's sends.
-        events = [runner.ProbeEvent("motion", 1, kernel_ms=1005 + 322, received_ms=1009 + 322),
-                  runner.ProbeEvent("motion", 1, kernel_ms=1030 + 322, received_ms=1031 + 322)]
+        events = [
+            runner.ProbeEvent("motion", 1, kernel_ms=1005 + 322, received_ms=1009 + 322),
+            runner.ProbeEvent("motion", 1, kernel_ms=1030 + 322, received_ms=1031 + 322),
+        ]
         samples = runner.latency_samples([1000.0, 1020.0], events, 322.0)
-        self.assertEqual([(s.host_to_kernel_ms, s.kernel_to_app_ms) for s in samples], [(5.0, 4), (10.0, 1)])
-        behind = runner.latency_samples([1000.0], [runner.ProbeEvent("motion", 1, kernel_ms=1005 - 300, received_ms=1009 - 300)], -300.0)
+        self.assertEqual(
+            [(s.host_to_kernel_ms, s.kernel_to_app_ms) for s in samples], [(5.0, 4), (10.0, 1)]
+        )
+        behind = runner.latency_samples(
+            [1000.0],
+            [runner.ProbeEvent("motion", 1, kernel_ms=1005 - 300, received_ms=1009 - 300)],
+            -300.0,
+        )
         self.assertEqual(behind[0].host_to_kernel_ms, 5.0)
 
     def test_the_clock_offset_comes_from_the_shortest_round_trip(self) -> None:
@@ -609,10 +832,16 @@ u:r:untrusted_app_34:s0:c122,c256,c512,c768 u0_a122 2182 419 17367492 165132 0  
                 return self.answers.pop(0)
 
         guest = Shell(["1700000000123456789\n"] * runner.CLOCK_READINGS)
-        with mock.patch.object(runner.time, "time", side_effect=[1700000000.100 + 0.001 * i for i in range(2 * runner.CLOCK_READINGS)]):
+        with mock.patch.object(
+            runner.time,
+            "time",
+            side_effect=[1700000000.100 + 0.001 * i for i in range(2 * runner.CLOCK_READINGS)],
+        ):
             offset = runner.Guest.clock_offset_ms(guest)  # type: ignore[arg-type]
         self.assertEqual(set(guest.commands), {"date +%s%N"})
-        self.assertAlmostEqual(offset, 1700000000123.456789 - (1700000000100.0 + 1700000000101.0) / 2, delta=1.0)
+        self.assertAlmostEqual(
+            offset, 1700000000123.456789 - (1700000000100.0 + 1700000000101.0) / 2, delta=1.0
+        )
         with self.assertRaisesRegex(runner.Failure, "printed"):
             runner.Guest.clock_offset_ms(Shell(["date: bad"]))  # type: ignore[arg-type]
 
@@ -631,8 +860,11 @@ class CostConnectionTests(unittest.TestCase):
             raise Stop
 
         session = types.SimpleNamespace(
-            guest=object(), families={"dualsense": families.DualSenseFamily()},
-            connect=lambda: calls.append("connect"), create_all=create_all)
+            guest=object(),
+            families={"dualsense": families.DualSenseFamily()},
+            connect=lambda: calls.append("connect"),
+            create_all=create_all,
+        )
         with self.assertRaises(Stop):
             runner.measure_cost(session, types.SimpleNamespace(report_interval_ms=4.0, reports=10))
         self.assertEqual(calls, ["connect", "create_all"])
@@ -665,13 +897,22 @@ class LateArrivalTests(unittest.TestCase):
 
     def session(self, states: list):
         family = families.DualSenseFamily()
-        return types.SimpleNamespace(families={"dualsense": family}, guest=self.Guest(states), link=self.Link()), family
+        return types.SimpleNamespace(
+            families={"dualsense": family}, guest=self.Guest(states), link=self.Link()
+        ), family
 
     def key_state(self, family, names, device_id=7):
-        events = [runner.ProbeEvent("key", device_id, code=families.KEYCODES[name], action=action, repeat=0)
-                  for name in names for action in ("down", "up")]
+        events = [
+            runner.ProbeEvent(
+                "key", device_id, code=families.KEYCODES[name], action=action, repeat=0
+            )
+            for name in names
+            for action in ("down", "up")
+        ]
         base = probe_state()
-        return dataclasses.replace(base, events=events, devices=[dataclasses.replace(base.devices[0], id=device_id)])
+        return dataclasses.replace(
+            base, events=events, devices=[dataclasses.replace(base.devices[0], id=device_id)]
+        )
 
     def test_the_identity_is_read_again_until_it_is_right(self) -> None:
         session, family = self.session([probe_state(), probe_state()])
@@ -682,12 +923,19 @@ class LateArrivalTests(unittest.TestCase):
         self.assertEqual(session.guest.reads, 1)
 
     def test_an_identity_that_stays_wrong_fails_with_the_last_problem(self) -> None:
-        session, family = self.session([dataclasses.replace(probe_state(), devices=[device(battery_capacity=1.0)])])
+        session, family = self.session(
+            [dataclasses.replace(probe_state(), devices=[device(battery_capacity=1.0)])]
+        )
         stale = dataclasses.replace(probe_state(), devices=[device(battery_capacity=1.0)])
         clock = iter(range(0, 1000))
-        with mock.patch.object(runner.time, "sleep", lambda seconds: None), \
-                mock.patch.object(runner.time, "monotonic", lambda: float(next(clock))), \
-                self.assertRaisesRegex(runner.Failure, r"the controllers' identities: dualsense: battery capacity 1.0, not about 0.85"):
+        with (
+            mock.patch.object(runner.time, "sleep", lambda seconds: None),
+            mock.patch.object(runner.time, "monotonic", lambda: float(next(clock))),
+            self.assertRaisesRegex(
+                runner.Failure,
+                r"the controllers' identities: dualsense: battery capacity 1.0, not about 0.85",
+            ),
+        ):
             runner.check_identities(session, stale)
 
     def test_a_right_identity_is_not_read_again(self) -> None:
@@ -703,8 +951,10 @@ class LateArrivalTests(unittest.TestCase):
         # The device lookup reads once, the first read after the drive is partial, the next ones whole.
         reads = [whole, partial, whole]
         session.guest.probe_state = lambda: reads.pop(0) if len(reads) > 1 else reads[0]
-        with mock.patch.object(runner.time, "sleep", lambda seconds: None), \
-                mock.patch.object(runner, "axis_steps", lambda family: []):
+        with (
+            mock.patch.object(runner.time, "sleep", lambda seconds: None),
+            mock.patch.object(runner, "axis_steps", lambda family: []),
+        ):
             runner.check_events(session, "dualsense", 0)
         self.assertEqual(reads, [whole])
 
@@ -713,19 +963,26 @@ class LateArrivalTests(unittest.TestCase):
         partial = self.key_state(family, list(family.buttons)[:2])
         session, _ = self.session([partial])
         clock = iter(range(0, 1000))
-        with mock.patch.object(runner.time, "sleep", lambda seconds: None), \
-                mock.patch.object(runner.time, "monotonic", lambda: float(next(clock))), \
-                mock.patch.object(runner, "axis_steps", lambda family: []), \
-                self.assertRaisesRegex(runner.Failure, r"buttons: buttons: only \d+ of \d+ key events arrived"):
+        with (
+            mock.patch.object(runner.time, "sleep", lambda seconds: None),
+            mock.patch.object(runner.time, "monotonic", lambda: float(next(clock))),
+            mock.patch.object(runner, "axis_steps", lambda family: []),
+            self.assertRaisesRegex(
+                runner.Failure, r"buttons: buttons: only \d+ of \d+ key events arrived"
+            ),
+        ):
             runner.check_events(session, "dualsense", 0)
 
 
 def device(**changes) -> "runner.ProbeDevice":
-    return probe_state().devices[0] if not changes else _replaced(probe_state().devices[0], **changes)
+    return (
+        probe_state().devices[0] if not changes else _replaced(probe_state().devices[0], **changes)
+    )
 
 
 def _replaced(item, **changes):
     import dataclasses
+
     return dataclasses.replace(item, **changes)
 
 
@@ -752,21 +1009,43 @@ class CheckTests(unittest.TestCase):
 
     def test_a_family_without_lights_or_battery_has_none(self) -> None:
         generic = families.GenericFamily()
-        base = device(name="Game Controller", vendor=0, product=0, vibrators=0, battery_present=False,
-                      battery_capacity=None, lights=[], keys={families.KEYCODES[b] for b in generic.buttons})
+        base = device(
+            name="Game Controller",
+            vendor=0,
+            product=0,
+            vibrators=0,
+            battery_present=False,
+            battery_capacity=None,
+            lights=[],
+            keys={families.KEYCODES[b] for b in generic.buttons},
+        )
         self.assertEqual(runner.identity_problems(base, generic), [])
         self.assertTrue(runner.identity_problems(_replaced(base, vibrators=2), generic))
-        self.assertTrue(runner.identity_problems(_replaced(base, battery_present=True, battery_capacity=1.0), generic))
-        self.assertTrue(runner.identity_problems(_replaced(base, lights=PROBE_JSON["devices"][0]["lights"]), generic))
+        self.assertTrue(
+            runner.identity_problems(
+                _replaced(base, battery_present=True, battery_capacity=1.0), generic
+            )
+        )
+        self.assertTrue(
+            runner.identity_problems(
+                _replaced(base, lights=PROBE_JSON["devices"][0]["lights"]), generic
+            )
+        )
 
     def test_the_xbox_has_no_digital_triggers(self) -> None:
         self.assertNotIn("l2", families.XboxFamily().buttons)
         self.assertIn("l2", families.GenericFamily().buttons)
 
     @staticmethod
-    def keys(*pairs: tuple[str, str], device_id: int = 7, repeat: int = 0) -> list["runner.ProbeEvent"]:
-        return [runner.ProbeEvent("key", device_id, code=families.KEYCODES[name], action=action, repeat=repeat)
-                for name, action in pairs]
+    def keys(
+        *pairs: tuple[str, str], device_id: int = 7, repeat: int = 0
+    ) -> list["runner.ProbeEvent"]:
+        return [
+            runner.ProbeEvent(
+                "key", device_id, code=families.KEYCODES[name], action=action, repeat=repeat
+            )
+            for name, action in pairs
+        ]
 
     def test_the_key_sequence(self) -> None:
         events = self.keys(("a", "down"), ("a", "up"), ("b", "down"), ("b", "up"))
@@ -777,33 +1056,63 @@ class CheckTests(unittest.TestCase):
         self.assertIsNotNone(runner.key_sequence_problem(self.keys(("a", "down")), 7, ["a"]))
 
     def test_other_devices_and_repeats_do_not_count(self) -> None:
-        events = (self.keys(("x", "down"), device_id=8) + self.keys(("a", "down"), ("a", "up"))
-                  + self.keys(("a", "down"), repeat=2))
+        events = (
+            self.keys(("x", "down"), device_id=8)
+            + self.keys(("a", "down"), ("a", "up"))
+            + self.keys(("a", "down"), repeat=2)
+        )
         self.assertIsNone(runner.key_sequence_problem(events, 7, ["a"]))
 
     def test_the_gamepad_home_may_be_consumed(self) -> None:
         events = self.keys(("a", "down"), ("a", "up"), ("b", "down"), ("b", "up"))
         self.assertIsNone(runner.key_sequence_problem(events, 7, ["a", "mode", "b"]))
-        with_mode = self.keys(("a", "down"), ("a", "up"), ("mode", "down"), ("mode", "up"), ("b", "down"), ("b", "up"))
+        with_mode = self.keys(
+            ("a", "down"), ("a", "up"), ("mode", "down"), ("mode", "up"), ("b", "down"), ("b", "up")
+        )
         self.assertIsNone(runner.key_sequence_problem(with_mode, 7, ["a", "mode", "b"]))
         # Only the Home itself is optional: any other key in its place is a problem.
-        self.assertIsNotNone(runner.key_sequence_problem(
-            self.keys(("a", "down"), ("a", "up"), ("x", "down"), ("x", "up"), ("b", "down"), ("b", "up")), 7,
-            ["a", "mode", "b"]))
+        self.assertIsNotNone(
+            runner.key_sequence_problem(
+                self.keys(
+                    ("a", "down"),
+                    ("a", "up"),
+                    ("x", "down"),
+                    ("x", "up"),
+                    ("b", "down"),
+                    ("b", "up"),
+                ),
+                7,
+                ["a", "mode", "b"],
+            )
+        )
 
     @staticmethod
     def motion(**axes: float) -> "runner.ProbeEvent":
-        return runner.ProbeEvent("motion", 7, axes={name: axes.get(name, 0.0) for name in (
-            "x", "y", "z", "rz", "ltrigger", "rtrigger", "hat_x", "hat_y")})
+        return runner.ProbeEvent(
+            "motion",
+            7,
+            axes={
+                name: axes.get(name, 0.0)
+                for name in ("x", "y", "z", "rz", "ltrigger", "rtrigger", "hat_x", "hat_y")
+            },
+        )
 
     def test_the_axes_in_order(self) -> None:
-        expected = [("left", {"x": -1.0, "y": 0.0}), ("neutral", {"x": 0.0, "y": 0.0}), ("hat", {"hat_x": 1.0})]
+        expected = [
+            ("left", {"x": -1.0, "y": 0.0}),
+            ("neutral", {"x": 0.0, "y": 0.0}),
+            ("hat", {"hat_x": 1.0}),
+        ]
         events = [self.motion(x=-1.0), self.motion(x=0.004), self.motion(hat_x=1.0)]
         self.assertIsNone(runner.axes_subsequence_problem(events, 7, expected))
-        self.assertIsNone(runner.axes_subsequence_problem([self.motion(y=0.3)] + events, 7, expected))
+        self.assertIsNone(
+            runner.axes_subsequence_problem([self.motion(y=0.3)] + events, 7, expected)
+        )
         self.assertIn("hat", runner.axes_subsequence_problem(events[:2], 7, expected))
         self.assertIn("left", runner.axes_subsequence_problem([self.motion(x=-0.9)], 7, expected))
-        self.assertIsNotNone(runner.axes_subsequence_problem([events[2], events[1], events[0]], 7, expected))
+        self.assertIsNotNone(
+            runner.axes_subsequence_problem([events[2], events[1], events[0]], 7, expected)
+        )
 
     def test_the_expected_vectors_of_every_step_are_in_the_probes_axes(self) -> None:
         names = {"x", "y", "z", "rz", "ltrigger", "rtrigger", "hat_x", "hat_y"}
@@ -811,15 +1120,41 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(set(families.expected_state_axes(state)), names)
 
     def test_the_probe_sources_name_what_the_runner_reads(self) -> None:
-        java = (INTEGRATION / "gamepad/app/src/org/example/andarium/gamepadprobe/GamepadActivity.java").read_text()
+        java = (
+            INTEGRATION / "gamepad/app/src/org/example/andarium/gamepadprobe/GamepadActivity.java"
+        ).read_text()
         for axis in ("x", "y", "z", "rz", "ltrigger", "rtrigger", "hat_x", "hat_y"):
             self.assertIn(f'"{axis}"', java)
-        for key in ("nonce", "failure", "wallMs", "keyCount", "motionSampleCount", "devices", "events", "listener",
-                    "controllerNumber", "vibrators", "battery", "capacity", "present", "lights", "rgb", "kernelMs",
-                    "receivedMs", "repeat", "ranges", "keys"):
+        for key in (
+            "nonce",
+            "failure",
+            "wallMs",
+            "keyCount",
+            "motionSampleCount",
+            "devices",
+            "events",
+            "listener",
+            "controllerNumber",
+            "vibrators",
+            "battery",
+            "capacity",
+            "present",
+            "lights",
+            "rgb",
+            "kernelMs",
+            "receivedMs",
+            "repeat",
+            "ranges",
+            "keys",
+        ):
             self.assertIn(f'"{key}"', java)
-        self.assertIn(f'"{runner.PROBE_ACTION}"', java.replace(
-            'static final String ACTION = "org.example.andarium.gamepadprobe.COMMAND"', f'"{runner.PROBE_ACTION}"'))
+        self.assertIn(
+            f'"{runner.PROBE_ACTION}"',
+            java.replace(
+                'static final String ACTION = "org.example.andarium.gamepadprobe.COMMAND"',
+                f'"{runner.PROBE_ACTION}"',
+            ),
+        )
         for command in ("reset", "record", "dump", "vibrate", "cancel", "light", "release"):
             self.assertIn(f'case "{command}"', java)
         manifest = (INTEGRATION / "gamepad/app/AndroidManifest.xml").read_text()
@@ -855,22 +1190,38 @@ class FakeRelay:
                 return
             buffer += data
             while len(buffer) >= wire.HEADER_SIZE:
-                _, frame_type, length = struct.unpack("<4sHH", buffer[:wire.HEADER_SIZE])
+                _, frame_type, length = struct.unpack("<4sHH", buffer[: wire.HEADER_SIZE])
                 if len(buffer) < wire.HEADER_SIZE + length:
                     break
-                payload, buffer = buffer[wire.HEADER_SIZE:wire.HEADER_SIZE + length], buffer[wire.HEADER_SIZE + length:]
+                payload, buffer = (
+                    buffer[wire.HEADER_SIZE : wire.HEADER_SIZE + length],
+                    buffer[wire.HEADER_SIZE + length :],
+                )
                 self.received.append((frame_type, payload))
                 if frame_type == wire.CREATE:
                     slot = payload[0]
-                    self.connection.sendall(wire.frame(wire.CREATED, struct.pack("<BxxxI", slot, 0)))
+                    self.connection.sendall(
+                        wire.frame(wire.CREATED, struct.pack("<BxxxI", slot, 0))
+                    )
                     if struct.unpack("<II", payload[4:12]) == (0x054C, 0x0CE6):
-                        self.connection.sendall(wire.frame(
-                            wire.GET_REPORT, struct.pack("<BBBxI", slot, wire.FEATURE_REPORT, 0x20, 41)))
-                        self.connection.sendall(wire.frame(
-                            wire.GET_REPORT, struct.pack("<BBBxI", slot, wire.FEATURE_REPORT, 0x99, 42)))
+                        self.connection.sendall(
+                            wire.frame(
+                                wire.GET_REPORT,
+                                struct.pack("<BBBxI", slot, wire.FEATURE_REPORT, 0x20, 41),
+                            )
+                        )
+                        self.connection.sendall(
+                            wire.frame(
+                                wire.GET_REPORT,
+                                struct.pack("<BBBxI", slot, wire.FEATURE_REPORT, 0x99, 42),
+                            )
+                        )
                 if frame_type == wire.GET_REPORT_REPLY:
-                    ids = [struct.unpack("<BxHIH", item[:10])[2] for kind, item in self.received
-                           if kind == wire.GET_REPORT_REPLY]
+                    ids = [
+                        struct.unpack("<BxHIH", item[:10])[2]
+                        for kind, item in self.received
+                        if kind == wire.GET_REPORT_REPLY
+                    ]
                     if len(ids) == 2:
                         self.replied.set()
 
@@ -893,11 +1244,16 @@ class HostLinkTests(unittest.TestCase):
             for kind, payload in relay.received:
                 if kind == wire.GET_REPORT_REPLY:
                     slot, error, request_id, length = struct.unpack("<BxHIH", payload[:10])
-                    replies[request_id] = (error, payload[10:10 + length])
+                    replies[request_id] = (error, payload[10 : 10 + length])
             self.assertEqual(replies[41][0], 0)
             self.assertEqual(replies[41][1], families.DualSenseFamily().feature_reply(0, 0x20))
             self.assertEqual(replies[42], (5, b""))  # a report the device lacks: EIO
-            link.drive(0, families.DualSenseFamily(), [("a", families.State(buttons=frozenset({"a"})))], step=0.0)
+            link.drive(
+                0,
+                families.DualSenseFamily(),
+                [("a", families.State(buttons=frozenset({"a"})))],
+                step=0.0,
+            )
             deadline = threading.Event()
             for _ in range(200):
                 if any(kind == wire.INPUT for kind, _ in relay.received):
@@ -905,7 +1261,10 @@ class HostLinkTests(unittest.TestCase):
                 deadline.wait(0.05)
             inputs = [payload for kind, payload in relay.received if kind == wire.INPUT]
             self.assertEqual(len(inputs), 1)
-            self.assertEqual(inputs[0][4:], families.DualSenseFamily().report(families.State(buttons=frozenset({"a"}))))
+            self.assertEqual(
+                inputs[0][4:],
+                families.DualSenseFamily().report(families.State(buttons=frozenset({"a"}))),
+            )
         finally:
             link.close()
             relay.close()

@@ -87,23 +87,27 @@ public struct SessionRecord: Equatable, Sendable {
     /// on; nil in an earlier layout, when the slot is blank (no camera presented
     /// and no failure) or when it is of a version this reader does not know.
     public var camera: CameraRecord?
+    /// Where the host's graphics side kept the guest waiting, from layout 9
+    /// on; nil in an earlier layout.
+    public var graphics: GraphicsWaitRecord?
 
     /// The layouts this reader knows: 1 to 3 keep the session's state right
     /// after the memory slot, 4 puts the stall slot between them, 5 the
     /// network slot after the stall slot, 6 the figures of the run in each
     /// history row of an 8 KiB memory slot, 7 the storage slot after the
-    /// network slot and 8 the camera slot after the storage slot. The rows are
-    /// for the person reading the bug report; this reader takes none of them.
+    /// network slot, 8 the camera slot after the storage slot and 9 the
+    /// graphics slot after the camera slot. The rows are for the person reading
+    /// the bug report; this reader takes none of them.
     static let layouts = [
         "uml-session 1", "uml-session 2", "uml-session 3", "uml-session 4", "uml-session 5", "uml-session 6",
-        "uml-session 7", "uml-session 8",
+        "uml-session 7", "uml-session 8", "uml-session 9",
     ]
 
-    /// The read cap, 20 KiB: the runtime writes at most 19200 bytes
+    /// The read cap, 40 KiB: the runtime writes at most 35584 bytes
     /// (`session_record_max_bytes`), so a file longer than the cap is not one
     /// it wrote, and is neither read nor copied beyond it. The gap is slack for
     /// a later layout, not a limit the runtime reaches.
-    public static let maximumBytes = 20 << 10
+    public static let maximumBytes = 40 << 10
 
     /// The output's own text: the runtime pads the state's area with newlines to
     /// its full size, so the output ends with one newline, as the guest's
@@ -117,9 +121,10 @@ public struct SessionRecord: Equatable, Sendable {
 
     /// Reads a record's text; nil when it is not one.
     public init?(text: String) {
-        let parts = text.components(separatedBy: "\nkernel-output\n")
+        let marker = text.range(of: "\nkernel-output\n")
+        let header = text[..<(marker?.lowerBound ?? text.endIndex)]
         var fields: [String: String] = [:]
-        let lines = parts[0].split(separator: "\n", omittingEmptySubsequences: true)
+        let lines = header.split(separator: "\n", omittingEmptySubsequences: true)
             .filter { !$0.allSatisfy { $0 == " " } }
         guard let format = lines.first, Self.layouts.contains(String(format))
         else { return nil }
@@ -127,7 +132,9 @@ public struct SessionRecord: Equatable, Sendable {
             guard let space = line.firstIndex(of: " ") else { continue }
             fields[String(line[..<space])] = String(line[line.index(after: space)...])
         }
-        guard let state = fields["state"], let end = fields["end"] else { return nil }
+        guard let state = fields["state"], state == "running" || state == "ended",
+            let end = fields["end"]
+        else { return nil }
         running = state == "running"
         self.end = end
         status = fields["status"].flatMap { Int($0) } ?? 0
@@ -135,7 +142,7 @@ public struct SessionRecord: Equatable, Sendable {
         started = fields["started"].flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }
         ended = fields["ended"].flatMap { TimeInterval($0) }.map { Date(timeIntervalSince1970: $0) }
         message = fields["message"]
-        kernelOutput = parts.count > 1 ? Self.withoutPadding(parts[1]) : nil
+        kernelOutput = marker.map { Self.withoutPadding(String(text[$0.upperBound...])) }
         memory = fields["memory"].flatMap(Self.memory(from:))
         bootFinished = fields["boot"].flatMap { ["completed": true, "unfinished": false][$0] }
         bootProgress = fields["boot"].flatMap(BootProgress.init(rawValue:))
@@ -143,15 +150,14 @@ public struct SessionRecord: Equatable, Sendable {
         restarts = fields["restarts"].flatMap { Int($0) }
         terms = fields["terms"]
         peakTerms = fields["peak-terms"]
-        let hasStalls = ["uml-session 4", "uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
-            .contains(String(format))
-        stalls = hasStalls ? StallRecord(text: parts[0]) : nil
-        let hasNetwork = ["uml-session 5", "uml-session 6", "uml-session 7", "uml-session 8"]
-            .contains(String(format))
-        network = hasNetwork ? NetworkRecord(text: parts[0]) : nil
-        storage = ["uml-session 7", "uml-session 8"].contains(String(format))
-            ? StorageRecord(text: parts[0]) : nil
-        camera = format == "uml-session 8" ? CameraRecord(text: parts[0]) : nil
+        // Each slot is in every layout from the one that brought it on.
+        let layout = Self.layouts.firstIndex(of: String(format)).map { $0 + 1 } ?? 0
+        let slots = String(header)
+        stalls = layout >= 4 ? StallRecord(text: slots) : nil
+        network = layout >= 5 ? NetworkRecord(text: slots) : nil
+        storage = layout >= 7 ? StorageRecord(text: slots) : nil
+        camera = layout >= 8 ? CameraRecord(text: slots) : nil
+        graphics = layout >= 9 ? GraphicsWaitRecord(text: slots) : nil
     }
 
     /// "at T footprint F peak P [available A]".
@@ -173,10 +179,39 @@ public struct SessionRecord: Equatable, Sendable {
     /// The record at `url`, or nil when there is none, it is longer than
     /// `maximumBytes` or it is not a record.
     public static func read(at url: URL) -> SessionRecord? {
-        guard let data = BoundedFile.read(url, limit: maximumBytes), data.count <= maximumBytes,
-            let text = String(data: data, encoding: .utf8)
-        else { return nil }
-        return SessionRecord(text: text)
+        readResult(at: url).record
+    }
+
+    public enum ReadResult: Equatable, Sendable {
+        case missing
+        case unknown
+        case unparseable
+        case present(SessionRecord)
+
+        public var record: SessionRecord? {
+            if case let .present(record) = self { return record }
+            return nil
+        }
+    }
+
+    public static func readResult(at url: URL) -> ReadResult {
+        let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let error = errno
+            return error == ENOENT ? .missing : .unknown
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        let data: Data
+        do {
+            data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+        } catch {
+            return .unknown
+        }
+        guard data.count <= maximumBytes, let text = String(data: data, encoding: .utf8),
+            let record = SessionRecord(text: text)
+        else { return .unparseable }
+        return .present(record)
     }
 
     /// Whether the session ended on its own terms: Android's power-off or
@@ -483,6 +518,8 @@ public final class RunRecord: @unchecked Sendable {
         /// The record could be neither moved nor emptied; it is not read, and
         /// a run that begins with it in place takes no root decision from a record.
         case stays
+        /// The lookup failed before the presence of a record could be established.
+        case unknown(errno: Int32)
     }
 
     private let directory: URL
@@ -509,8 +546,10 @@ public final class RunRecord: @unchecked Sendable {
         let current = directory.appendingPathComponent(BugReportAttachments.sessionRecord)
         let kept = directory.appendingPathComponent(BugReportAttachments.earlierRunRecord)
         let outcome: Retirement
-        if !manager.fileExists(atPath: current.path) {
-            outcome = .nothing
+        var details = stat()
+        if lstat(current.path, &details) != 0 {
+            let error = errno
+            outcome = error == ENOENT ? .nothing : .unknown(errno: error)
         } else {
             try? manager.removeItem(at: kept)
             if (try? manager.moveItem(at: current, to: kept)) != nil {
@@ -522,8 +561,13 @@ public final class RunRecord: @unchecked Sendable {
             }
         }
         lock.withLock {
-            staysInPlace = outcome == .stays
-            if outcome == .moved { movedOne = true }
+            switch outcome {
+            case .stays, .unknown: staysInPlace = true
+            case .nothing, .emptied: staysInPlace = false
+            case .moved:
+                staysInPlace = false
+                movedOne = true
+            }
         }
         return outcome
     }

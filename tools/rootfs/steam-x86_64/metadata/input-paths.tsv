@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The tracked paths that decide a Deckarium image release: the bytes of its
+# image or the fields of its manifest. publish-release.py records the Git
+# object ID of every `input` row (a tree for a directory, a blob for a file) in
+# the release manifest, and the accepted descriptor repeats them. The release
+# build of an application compares them with the commit it archives
+# (scripts/check-embedded-artifacts.py --deckarium-image), so a change to an
+# input that the accepted release does not carry stops the build.
+#
+# A row covers its path and everything below it, and the longest row wins. An
+# `excluded` row says why a path decides nothing, so no `input` row's directory
+# holds one: a directory's object ID covers every file below it. A tracked file
+# that no row covers fails tests/tooling/rootfs/test_steam_x86_64_release.py, so
+# a new file is classified when it lands. The kernel is a separate artifact
+# (kernel/*/artifacts); the release records its identity as provenance only.
+#
+# kind	path	why
+input	LICENSE	the notice of the producer's own image files
+input	LICENSES/Apache-2.0.txt	the notice carried with the controller relay
+input	android/lineage-24/overlay/gamepad/Relay.cpp	the shared controller relay
+input	android/lineage-24/overlay/gamepad/Relay.h	the shared controller relay interface
+input	android/lineage-24/overlay/gamepad/gamepad_protocol.hpp	the shared controller relay protocol
+input	android/lineage-24/overlay/gamepad/main.cpp	the shared controller relay entry point
+input	tools/rootfs/producer.sh	the helpers every rootfs producer shares
+input	tools/rootfs/steam-x86_64/build-graphics.sh	builds the guest graphics runtime
+input	tools/rootfs/steam-x86_64/build.sh	assembles the system root and its images
+input	tools/rootfs/steam-x86_64/enabled-units.txt	the units the image enables
+input	tools/rootfs/steam-x86_64/image_release.py	derives the manifest's tracked fields and its constants
+input	tools/rootfs/steam-x86_64/licences.py	writes the licence inventory the release carries
+input	tools/rootfs/steam-x86_64/metadata/disk-policy.json	the data disk's layout version and capacity, shipped in the release as it is
+input	tools/rootfs/steam-x86_64/overlay	the files the image carries
+input	tools/rootfs/steam-x86_64/packages	the Debian package lists of the image and its builder
+input	tools/rootfs/steam-x86_64/prepare-base.sh	builds the Debian roots from the pinned snapshot
+input	tools/rootfs/steam-x86_64/prepare-inputs.py	fetches and verifies the build's inputs
+input	tools/rootfs/steam-x86_64/provenance.py	writes the provenance the release carries
+input	tools/rootfs/steam-x86_64/publish-release.py	writes the manifest fields and assembles the release
+input	tools/rootfs/steam-x86_64/relay	builds the controller relay with its Linux compatibility headers
+input	tools/rootfs/steam-x86_64/run-in-root.sh	runs a command in a Debian root
+input	tools/rootfs/steam-x86_64/sources.json	the lock: the Debian snapshot and the graphics source list
+input	tools/rootfs/steam-x86_64/splash	the splash renderer the image builds
+input	tools/rootfs/steam-x86_64/steam_inputs.py	the lock's parsers and package lists
+input	tools/rootfs/steam-x86_64/verify-image.py	the audit of the tree and of the sealed image, which decides what the image may carry
+excluded	tools/rootfs/steam-x86_64/README.md	documentation
+excluded	tools/rootfs/steam-x86_64/accept-release.py	prints the acceptance text and installs a release
+excluded	tools/rootfs/steam-x86_64/boot.py	the launcher of a built image
+excluded	tools/rootfs/steam-x86_64/metadata/accepted-release.env	records which release was accepted, after the release exists
+excluded	tools/rootfs/steam-x86_64/metadata/input-paths.tsv	this list
+excluded	tools/rootfs/steam-x86_64/metadata/release-manifest.schema.json	describes the manifest and decides none of it
+excluded	tools/rootfs/steam-x86_64/resolve-pins.py	proposes a lock; the lock itself is the input
+excluded	tools/rootfs/steam-x86_64/stage-system-image.py	stages the accepted release for an application
+excluded	tools/rootfs/steam-x86_64/verify-release.py	verifies a release
+input	tools/rootfs/vulkan/archives.tsv	pins the build-only Wayland protocols release
+input	tools/rootfs/vulkan/build_archives.py	reads the build-only archive pin
+input	tools/rootfs/vulkan/build-runtime.py	builds the runtime from the pinned sources
+input	tools/rootfs/vulkan/install-runtime.py	imports the runtime into the image root
+input	tools/rootfs/vulkan/seal-in-vm.py	the sealer whose profile and verifiers the build uses
+input	tools/rootfs/vulkan/sources.tsv	pins the guest graphics sources
+input	tools/rootfs/vulkan/stage-runtime.py	stages and receipts the runtime
+input	tools/rootfs/vulkan/verify-inputs.py	verifies the pinned sources and series
+input	tools/rootfs/vulkan/patches/mesa	the Mesa series
+input	tools/rootfs/vulkan/patches/venus-protocol	the Venus protocol series
+excluded	tools/rootfs/vulkan/README.md	documentation
+excluded	tools/rootfs/vulkan/exclusions.txt	the CTS image's removal set
+excluded	tools/rootfs/vulkan/patches/vk-gl-cts	the CTS series, which never enters the image
+excluded	tools/rootfs/vulkan/rebase-patches.sh	regenerates a series, which is itself the input
+excluded	tools/rootfs/vulkan/status-oracle.json	read by the CTS image only
+excluded	tools/rootfs/vulkan/verify-receipt.py	verifier of the CTS image's receipt
+input	scripts/patch_series.py	replays the graphics series the build applies
+input	tests/integration/gpu/opengl_cts_plan.py	the plan the graphics sealer's verifiers read
+input	dependencies/patches/mesa	the Mesa series the guest series derives from
+input	dependencies/patches/virglrenderer	the virglrenderer series the guest series derives from
+input	tools/video/va-v4l2/CMakeLists.txt	the VA-API backend the image builds in
+input	tools/video/va-v4l2/CMakePresets.json	the VA-API backend's source
+excluded	tools/video/va-v4l2/README.md	documentation
+input	tools/video/va-v4l2/chromium.d	the VA-API backend's source
+input	tools/video/va-v4l2/convert.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/convert.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/driver.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/driver.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/driver.map	the VA-API backend's source
+input	tools/video/va-v4l2/driver_encode.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/encode.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/encode.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/encode_map.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/encode_map.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/entry.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/gbm	the VA-API backend's source
+input	tools/video/va-v4l2/storage.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/storage.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/tests	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_decoder.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_decoder.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_encoder.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_encoder.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_io.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_io.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_pool.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_pool.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/v4l2_time.hpp	the VA-API backend's source
+input	tools/video/va-v4l2/vp9.cpp	the VA-API backend's source
+input	tools/video/va-v4l2/vp9.hpp	the VA-API backend's source

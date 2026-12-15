@@ -69,10 +69,10 @@ index b9b97d8181f27a27a5923f1d38da85aaa649f511..c7f19b031a125fd7d8ab4d022559350f
  extern int mconsole_get_request(int fd, struct mc_request *req);
  extern int mconsole_notify(char *sock_name, int type, const void *data,
 diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
-index 740d58096d1ac94813e5ccbb0a1cb390256e2288..5abd0dfd66c7f1da714c1895760ada28ac1b2a74 100644
+index 786862f821944639aec13f250fb5aa772f4e5a27..5a0c3b28f9cfef9e38a5014c87efde6f510b7cc8 100644
 --- a/arch/um/drivers/mconsole_kern.c
 +++ b/arch/um/drivers/mconsole_kern.c
-@@ -195,6 +195,8 @@ void mconsole_proc(struct mc_request *req)
+@@ -196,6 +196,8 @@ void mconsole_proc(struct mc_request *req)
      log <string> - make UML enter <string> into the kernel log\n\
      proc <file> - returns the contents of the UML's /proc/<file>\n\
      stack <pid> - returns the stack of the specified pid\n\
@@ -81,7 +81,7 @@ index 740d58096d1ac94813e5ccbb0a1cb390256e2288..5abd0dfd66c7f1da714c1895760ada28
  "
  
  void mconsole_help(struct mc_request *req)
-@@ -738,6 +740,27 @@ void mconsole_stack(struct mc_request *req)
+@@ -789,6 +791,27 @@ void mconsole_stack(struct mc_request *req)
  	with_console(req, stack_proc, to);
  }
  
@@ -122,7 +122,7 @@ index 19b89ceb4d6260b25d5806795d9fc4a1a796adee..27c38f2f26f4ba841d48b565ba754744
  
  /* Initialized in mconsole_init, which is an initcall */
 diff --git a/arch/um/include/shared/kern_util.h b/arch/um/include/shared/kern_util.h
-index 5a09df19640fde539603624516fa61d37268d333..57420503f97bf7e44596591f6fad1f4e21c1766b 100644
+index 2a9c14b30df067dc1b544dfdcc6cc43adc1ce84e..738bb8a006bef0a46796d020c7b8a62635461dca 100644
 --- a/arch/um/include/shared/kern_util.h
 +++ b/arch/um/include/shared/kern_util.h
 @@ -44,6 +44,17 @@ void darwin_timer_kernel_checkpoint(void);
@@ -521,10 +521,10 @@ index 7bb638df5db933880077c139fb4f7ab486a9d304..005f18c932a3df4b06d2b53eece605f9
  			/*
  			 * Defer proactive compaction if the fragmentation
 diff --git a/mm/internal.h b/mm/internal.h
-index ef42eee87c7bed06a7250469fb90ab86d773a18d..cd940a968c36c4f892a9e4273a8a1843d7ab4098 100644
+index 998057064acc8dcdcfe0445fb93f7e03e7b0ea59..a6ef9dcbb54e68a06379172f75d7b5160955230d 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
-@@ -901,6 +901,7 @@ struct compact_control {
+@@ -952,6 +952,7 @@ struct compact_control {
  					 * ensure forward progress.
  					 */
  	bool alloc_contig;		/* alloc_contig_range allocation */

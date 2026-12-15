@@ -95,11 +95,17 @@ import run_vk_cts as vk  # noqa: E402
 # Every first-party module loaded by the imports above: this campaign, both
 # leaf runners and whatever they import. Taken once, so the inputs a launch
 # records and those it rechecks later are the same set.
-IMPORTED_SOURCES = tuple(sorted(
-    path for path in {Path(module.__file__).resolve()
-                      for module in tuple(sys.modules.values())
-                      if getattr(module, "__file__", None)}
-    if path.is_relative_to(common.REPO_ROOT)))
+IMPORTED_SOURCES = tuple(
+    sorted(
+        path
+        for path in {
+            Path(module.__file__).resolve()
+            for module in tuple(sys.modules.values())
+            if getattr(module, "__file__", None)
+        }
+        if path.is_relative_to(common.REPO_ROOT)
+    )
+)
 
 FRACTIONS = 8
 MAX_JOBS = 8
@@ -158,8 +164,7 @@ def shards(spec: dict[str, Any]) -> tuple[Shard, ...]:
             if suite == "vulkan":
                 result.append(Shard(suite, index))
             else:
-                leaves = {leaf["id"]: leaf
-                          for leaf in suite_manifest(spec, suite)["leaves"]}
+                leaves = {leaf["id"]: leaf for leaf in suite_manifest(spec, suite)["leaves"]}
                 for run in spec[GL_SUITES[suite]]["runs"]:
                     # Preserve eight mathematical fractions, but never launch an
                     # empty one (some official no-context leaves have one case).
@@ -170,20 +175,21 @@ def shards(spec: dict[str, Any]) -> tuple[Shard, ...]:
 
 def validate_opengl_run_plan(spec: dict[str, Any], suite: str) -> None:
     item = spec[GL_SUITES[suite]]
-    plan = (common.opengl_cts_plan if suite == "gl46" else common.gles_cts_plan)
+    plan = common.opengl_cts_plan if suite == "gl46" else common.gles_cts_plan
     try:
         expected = (
             plan.expand_runs(suite_manifest(spec, suite), item["egl_configs"])
             if suite == "gl46"
-            else plan.expand_runs(suite_manifest(spec, suite),
-                                  item["egl_configs"],
-                                  item["egl_config_attributes"])
+            else plan.expand_runs(
+                suite_manifest(spec, suite), item["egl_configs"], item["egl_config_attributes"]
+            )
         )
     except plan.PlanError as error:
         raise common.CampaignError(str(error)) from error
     if item["runs"] != expected:
         raise common.CampaignError(
-            f"{suite} run plan differs from its XML and ordered EGL inventory")
+            f"{suite} run plan differs from its XML and ordered EGL inventory"
+        )
 
 
 def utc_now() -> str:
@@ -197,8 +203,9 @@ def regular_file(path: Path) -> None:
 
 def load_json(path: Path) -> dict[str, Any]:
     regular_file(path)
-    value = json.loads(path.read_text(encoding="utf-8"),
-                       object_pairs_hook=common.reject_duplicate_keys)
+    value = json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=common.reject_duplicate_keys
+    )
     if not isinstance(value, dict):
         raise common.CampaignError(f"not a JSON object: {path}")
     return value
@@ -233,9 +240,10 @@ def source_identity() -> dict[str, Any]:
         root / "dependencies/patches/mesa/series.tsv",
         root / "dependencies/patches/virglrenderer/series.tsv",
     )
-    return {"git": common.git_state(), "files": {
-        str(path.relative_to(root)): common.sha256_file(path) for path in inputs
-    }}
+    return {
+        "git": common.git_state(),
+        "files": {str(path.relative_to(root)): common.sha256_file(path) for path in inputs},
+    }
 
 
 def build_spec(options: argparse.Namespace) -> dict[str, Any]:
@@ -245,8 +253,11 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
         raise common.CampaignError("emulator is not executable")
     suites = list(SUITE_SELECTIONS[options.suite])
     spec = {
-        "suites": suites, "fraction_count": FRACTIONS,
-        "cpus": CPUS, "memory": MEMORY, "engine": "jit",
+        "suites": suites,
+        "fraction_count": FRACTIONS,
+        "cpus": CPUS,
+        "memory": MEMORY,
+        "engine": "jit",
         "page_profile": "4k",
         "shard_timeout": options.shard_timeout,
         "guest_timeout": options.guest_timeout,
@@ -266,7 +277,8 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
         rootfs = options.vulkan_rootfs.resolve()
         vk.receipt_contract.verify_image(rootfs, receipt)
         spec["vulkan"] = {
-            "rootfs": str(rootfs), "receipt": receipt,
+            "rootfs": str(rootfs),
+            "receipt": receipt,
             "receipt_path": str(vk.RECEIPT_PATH),
             "receipt_sha256": common.sha256_file(vk.RECEIPT_PATH),
         }
@@ -274,8 +286,10 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
         identity = common.load_identity()
         receipt_path = options.opengl_receipt.resolve()
         receipt, contract = common.load_derivative_receipt(receipt_path, identity)
-        if (receipt.get("artifact") != "uml-vulkan-zink-gl-rootfs"
-                or receipt.get("schema_version") != 4):
+        if (
+            receipt.get("artifact") != "uml-vulkan-zink-gl-rootfs"
+            or receipt.get("schema_version") != 4
+        ):
             raise common.CampaignError("OpenGL requires the XML-scoped schema-4 Zink receipt")
         rootfs = options.opengl_rootfs.resolve()
         common.validate_rootfs_file(rootfs, contract)
@@ -283,60 +297,82 @@ def build_spec(options: argparse.Namespace) -> dict[str, Any]:
         for suite in GL_SUITES:
             if suite not in suites:
                 continue
-            inventory = (options.opengl_config_inventory_run if suite == "gl46"
-                         else options.gles32_config_inventory_run).resolve()
+            # --opengl-renderer selects the desktop GL stack; ES 3.2 runs on Virgl alone.
+            renderer = options.opengl_renderer if suite == "gl46" else "virgl"
+            inventory = (
+                options.opengl_config_inventory_run
+                if suite == "gl46"
+                else options.gles32_config_inventory_run
+            ).resolve()
             configs, digest, attributes = common.load_config_inventory_evidence(
-                inventory, suite, "4k", "vnc", contract,
+                inventory,
+                suite,
+                "4k",
+                "vnc",
+                contract,
                 {key: spec[key] for key in ("emulator_sha256", "kosmickrisp_sha256")},
+                renderer=renderer,
             )
-            config_rows = [{"id": config.identifier,
-                            "surface_types": list(config.surface_types)}
-                           for config in configs]
+            config_rows = [
+                {"id": config.identifier, "surface_types": list(config.surface_types)}
+                for config in configs
+            ]
             if suite == "gl46":
                 runs = common.opengl_cts_plan.expand_runs(
-                    receipt["opengl_cts"]["mustpass"], config_rows)
+                    receipt["opengl_cts"]["mustpass"], config_rows
+                )
             else:
                 manifest = common.load_gles32_matrix(identity)
                 if receipt["opengl_cts"]["mustpass"]["runner_source"] != (
                     common.gles_cts_plan.RUNNER_SOURCE
                 ):
                     raise common.CampaignError(
-                        "the ES 3.2 run table and the sealed runner source disagree")
-                runs = common.gles_cts_plan.expand_runs(
-                    manifest, config_rows, attributes)
-            inventory_files = [inventory, inventory.parent / "console.log",
-                               inventory.parent / common.ARTIFACT_TRANSPORT_LOG,
-                               *(inventory.parent / "artifacts" / name
-                                 for name in sorted(common.CONFIG_INVENTORY_ARTIFACTS))]
+                        "the ES 3.2 run table and the sealed runner source disagree"
+                    )
+                runs = common.gles_cts_plan.expand_runs(manifest, config_rows, attributes)
+            inventory_files = [
+                inventory,
+                inventory.parent / "console.log",
+                inventory.parent / common.ARTIFACT_TRANSPORT_LOG,
+                *(
+                    inventory.parent / "artifacts" / name
+                    for name in sorted(common.CONFIG_INVENTORY_ARTIFACTS)
+                ),
+            ]
             for path in inventory_files:
                 regular_file(path)
             item = {
-                "renderer": options.opengl_renderer,
-                "rootfs": str(rootfs), "receipt": receipt,
+                "renderer": renderer,
+                "rootfs": str(rootfs),
+                "receipt": receipt,
                 "receipt_path": str(receipt_path),
                 "receipt_sha256": common.sha256_file(receipt_path),
-                "config_inventory_run": str(inventory), "egl_configs": config_rows,
-                "egl_config_sha256": digest, "runs": runs,
-                "inventory_files": {str(path): common.sha256_file(path)
-                                    for path in inventory_files},
+                "config_inventory_run": str(inventory),
+                "egl_configs": config_rows,
+                "egl_config_sha256": digest,
+                "runs": runs,
+                "inventory_files": {
+                    str(path): common.sha256_file(path) for path in inventory_files
+                },
             }
             if manifest is not None and suite == "gles32":
                 item["manifest"] = manifest
                 item["egl_config_attributes"] = attributes
-                item["egl_config_attributes_sha256"] = (
-                    common.egl_attribute_digest(attributes))
+                item["egl_config_attributes_sha256"] = common.egl_attribute_digest(attributes)
             spec[GL_SUITES[suite]] = item
     return spec
 
 
 def check_current_inputs(spec: dict[str, Any]) -> None:
     emulator = Path(spec["emulator"])
-    require({
-        "emulator_sha256": common.sha256_file(emulator),
-        "kosmickrisp_sha256": common.verify_staged_kosmickrisp(emulator),
-        "source": source_identity(),
-    }, {key: spec[key] for key in
-        ("emulator_sha256", "kosmickrisp_sha256", "source")})
+    require(
+        {
+            "emulator_sha256": common.sha256_file(emulator),
+            "kosmickrisp_sha256": common.verify_staged_kosmickrisp(emulator),
+            "source": source_identity(),
+        },
+        {key: spec[key] for key in ("emulator_sha256", "kosmickrisp_sha256", "source")},
+    )
     for name in ("vulkan", *GL_SUITES.values()):
         if name in spec:
             item = spec[name]
@@ -350,7 +386,8 @@ def check_current_inputs(spec: dict[str, Any]) -> None:
             regular_file(path)
             if common.sha256_file(path) != digest:
                 raise common.CampaignError(
-                    f"{name} configuration inventory changed during campaign")
+                    f"{name} configuration inventory changed during campaign"
+                )
 
 
 def spec_runner(spec: dict[str, Any], suite: str) -> str:
@@ -366,19 +403,40 @@ def spec_runner(spec: dict[str, Any], suite: str) -> str:
 
 
 def child_command(spec: dict[str, Any], shard: Shard, output: Path) -> list[str]:
-    command = [str(spec["interpreter"]),
-               "-B", spec_runner(spec, shard.suite),
-               "--qualification", "--fraction", f"{shard.index},{FRACTIONS}",
-               "--engine", "jit",
-               "--cpus", str(CPUS), "--memory", MEMORY,
-               "--shard-timeout", str(spec["shard_timeout"]),
-               "--guest-timeout", str(spec["guest_timeout"]),
-               "--console-stall-timeout", str(spec["console_stall_timeout"]),
-               "--max-resumptions", str(spec["max_resumptions"]),
-               "--emulator", spec["emulator"], "--artifact-root", str(output)]
+    command = [
+        str(spec["interpreter"]),
+        "-B",
+        spec_runner(spec, shard.suite),
+        "--qualification",
+        "--fraction",
+        f"{shard.index},{FRACTIONS}",
+        "--engine",
+        "jit",
+        "--cpus",
+        str(CPUS),
+        "--memory",
+        MEMORY,
+        "--shard-timeout",
+        str(spec["shard_timeout"]),
+        "--guest-timeout",
+        str(spec["guest_timeout"]),
+        "--console-stall-timeout",
+        str(spec["console_stall_timeout"]),
+        "--max-resumptions",
+        str(spec["max_resumptions"]),
+        "--emulator",
+        spec["emulator"],
+        "--artifact-root",
+        str(output),
+    ]
     if shard.suite == "vulkan":
-        command += ["--experimental-venus", "--mode", "current-must-pass",
-                    "--rootfs", spec["vulkan"]["rootfs"]]
+        command += [
+            "--experimental-venus",
+            "--mode",
+            "current-must-pass",
+            "--rootfs",
+            spec["vulkan"]["rootfs"],
+        ]
         # Only when this generation asked for it: the flag changes the guest
         # script, which every earlier attempt's recorded command embeds.
         if spec.get("relax_diagnostics"):
@@ -387,14 +445,26 @@ def child_command(spec: dict[str, Any], shard: Shard, output: Path) -> list[str]
         command += ["--console-stall-busy-timeout", str(spec["console_stall_busy_timeout"])]
         item = spec[GL_SUITES[shard.suite]]
         run = item["runs"][shard.run_index]
-        command += ["--renderer", item["renderer"],
-                    "--display", "vnc", "--matrix", shard.suite,
-                    "--egl-config-index", str(run["egl_config_index"]),
-                    "--mustpass-config-index", str(run["configuration_index"]),
-                    "--config-inventory-run", item["config_inventory_run"],
-                    "--rootfs-type", "ext4",
-                    "--rootfs", item["rootfs"],
-                    "--rootfs-receipt", item["receipt_path"]]
+        command += [
+            "--renderer",
+            item["renderer"],
+            "--display",
+            "vnc",
+            "--matrix",
+            shard.suite,
+            "--egl-config-index",
+            str(run["egl_config_index"]),
+            "--mustpass-config-index",
+            str(run["configuration_index"]),
+            "--config-inventory-run",
+            item["config_inventory_run"],
+            "--rootfs-type",
+            "ext4",
+            "--rootfs",
+            item["rootfs"],
+            "--rootfs-receipt",
+            item["receipt_path"],
+        ]
     return command
 
 
@@ -412,17 +482,21 @@ def plan_identity(spec: dict[str, Any]) -> dict[str, Any]:
     """
     plan: dict[str, Any] = {key: spec[key] for key in PLAN_KEYS}
     if "vulkan" in spec["suites"]:
-        plan["vulkan"] = {"rootfs": spec["vulkan"]["rootfs"],
-                          "receipt_sha256": spec["vulkan"]["receipt_sha256"]}
+        plan["vulkan"] = {
+            "rootfs": spec["vulkan"]["rootfs"],
+            "receipt_sha256": spec["vulkan"]["receipt_sha256"],
+        }
     for suite, section in GL_SUITES.items():
         if suite not in spec["suites"]:
             continue
         item = spec[section]
-        plan[section] = {"rootfs": item["rootfs"],
-                         "renderer": item["renderer"],
-                         "receipt_sha256": item["receipt_sha256"],
-                         "egl_config_sha256": item["egl_config_sha256"],
-                         "runs": item["runs"]}
+        plan[section] = {
+            "rootfs": item["rootfs"],
+            "renderer": item["renderer"],
+            "receipt_sha256": item["receipt_sha256"],
+            "egl_config_sha256": item["egl_config_sha256"],
+            "runs": item["runs"],
+        }
     return plan
 
 
@@ -442,8 +516,7 @@ def extend_plan(stored: Any, plan: dict[str, Any]) -> dict[str, Any]:
         raise common.CampaignError("campaign evidence changed plan")
     sections = {GL_SUITES[suite] for suite in added if suite in GL_SUITES}
     sections.update(suite for suite in added if suite not in GL_SUITES)
-    if {**stored, "suites": plan["suites"],
-            **{key: plan[key] for key in sections}} != plan:
+    if {**stored, "suites": plan["suites"], **{key: plan[key] for key in sections}} != plan:
         raise common.CampaignError("campaign evidence changed plan")
     return plan
 
@@ -466,8 +539,7 @@ def attempt_path(campaign: Path, shard: Shard) -> Path:
     return attempt_directory(campaign, shard, 1)
 
 
-def next_attempt_directory(campaign: Path, shard: Shard,
-                           attempts: int) -> Path:
+def next_attempt_directory(campaign: Path, shard: Shard, attempts: int) -> Path:
     """The first attempt directory this shard does not already own.
 
     A pool that died between creating a directory and recording it leaves an
@@ -487,8 +559,12 @@ def attempt_is_live(attempt: Path) -> bool:
     except (common.CampaignError, OSError, ValueError):
         return False
     pgid = record.get("pgid")
-    return (record.get("state") == "started" and isinstance(pgid, int)
-            and pgid > 1 and group_exists(pgid))
+    return (
+        record.get("state") == "started"
+        and isinstance(pgid, int)
+        and pgid > 1
+        and group_exists(pgid)
+    )
 
 
 def group_exists(pgid: int) -> bool:
@@ -511,10 +587,14 @@ def check_guest_ownership(path: Path, token: str, *, required: bool = False) -> 
         raise common.CampaignError(str(error)) from error
 
 
-def stop_owned_group(process: subprocess.Popen[bytes],
-                     grace: float = common.guest_process.LEAF_CLEANUP_GRACE,
-                     term_grace: float = 20, kill_grace: float = 5,
-                     *, ownership: tuple[Path, str] | None = None) -> None:
+def stop_owned_group(
+    process: subprocess.Popen[bytes],
+    grace: float = common.guest_process.LEAF_CLEANUP_GRACE,
+    term_grace: float = 20,
+    kill_grace: float = 5,
+    *,
+    ownership: tuple[Path, str] | None = None,
+) -> None:
     """Only signal the new session created for this exact owned child.
 
     Let the leaf's finally block reap its guest first. TERM/KILL also cover a
@@ -528,8 +608,7 @@ def stop_owned_group(process: subprocess.Popen[bytes],
             process.send_signal(signal.SIGINT)
         except ProcessLookupError:
             pass
-    for sig, timeout in ((None, grace), (signal.SIGTERM, term_grace),
-                         (signal.SIGKILL, kill_grace)):
+    for sig, timeout in ((None, grace), (signal.SIGTERM, term_grace), (signal.SIGKILL, kill_grace)):
         if not group_exists(process.pid):
             process.wait(timeout=1)
             if ownership is not None:
@@ -556,9 +635,14 @@ class CampaignDetached(common.CampaignError):
     """The pool released a still-running shard instead of stopping it."""
 
 
-def run_shard(campaign: Path, spec: dict[str, Any], shard: Shard,
-              cancelled: threading.Event, attempt: Path | None = None,
-              detaching: threading.Event | None = None) -> dict[str, Any]:
+def run_shard(
+    campaign: Path,
+    spec: dict[str, Any],
+    shard: Shard,
+    cancelled: threading.Event,
+    attempt: Path | None = None,
+    detaching: threading.Event | None = None,
+) -> dict[str, Any]:
     if attempt is None:
         attempt = attempt_path(campaign, shard)
     if detaching is None:
@@ -580,15 +664,20 @@ def run_shard(campaign: Path, spec: dict[str, Any], shard: Shard,
             return
         failure = json.loads(failure_path.read_text())
         if failure.get("token") != ownership[1] or failure.get("reason") not in {
-            "stalled", "dirty-shutdown",
+            "stalled",
+            "dirty-shutdown",
         }:
             raise common.CampaignError("invalid emulator failure notification")
         cancelled.set()
         raise common.CampaignError(f"emulator failure: {failure['reason']}")
 
-    record = {"shard": shard.name(), "command": command,
-              "started_at": utc_now(), "state": "started",
-              "guest_ownership_token": ownership[1]}
+    record = {
+        "shard": shard.name(),
+        "command": command,
+        "started_at": utc_now(),
+        "state": "started",
+        "guest_ownership_token": ownership[1],
+    }
     write_json(attempt / "attempt.json", record)
     process = None
     error = None
@@ -596,17 +685,25 @@ def run_shard(campaign: Path, spec: dict[str, Any], shard: Shard,
         with (attempt / "runner.log").open("xb") as log:
             if cancelled.is_set():
                 raise common.CampaignError("campaign cancelled before child creation")
-            process = subprocess.Popen(command, cwd=common.REPO_ROOT, stdout=log,
-                                       stderr=subprocess.STDOUT, start_new_session=True,
-                                       env={**os.environ, common.guest_process.OWNERSHIP_ENV:
-                                            json.dumps({"path": str(ownership[0]),
-                                                        "token": ownership[1]}),
-                                            common.CAMPAIGN_FAILURE_ENV: json.dumps({
-                                                "path": str(failure_path),
-                                                "token": ownership[1]}),
-                                            common.CAMPAIGN_EXIT_ENV: json.dumps({
-                                                "path": str(attempt / LEAF_EXIT_NAME),
-                                                "token": ownership[1]})})
+            process = subprocess.Popen(
+                command,
+                cwd=common.REPO_ROOT,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env={
+                    **os.environ,
+                    common.guest_process.OWNERSHIP_ENV: json.dumps(
+                        {"path": str(ownership[0]), "token": ownership[1]}
+                    ),
+                    common.CAMPAIGN_FAILURE_ENV: json.dumps(
+                        {"path": str(failure_path), "token": ownership[1]}
+                    ),
+                    common.CAMPAIGN_EXIT_ENV: json.dumps(
+                        {"path": str(attempt / LEAF_EXIT_NAME), "token": ownership[1]}
+                    ),
+                },
+            )
             record.update({"pid": process.pid, "pgid": process.pid})
             write_json(attempt / "attempt.json", record)
             # Each resumption is a fresh guest with its own guest timeout.
@@ -619,8 +716,7 @@ def run_shard(campaign: Path, spec: dict[str, Any], shard: Shard,
                     cancelled.set()
                     raise common.CampaignError("leaf exceeded host deadline")
                 if detaching.is_set():
-                    raise CampaignDetached(
-                        "campaign detached with the shard still running")
+                    raise CampaignDetached("campaign detached with the shard still running")
                 if cancelled.is_set():
                     raise common.CampaignError("campaign cancelled")
                 time.sleep(0.1)
@@ -647,24 +743,36 @@ def run_shard(campaign: Path, spec: dict[str, Any], shard: Shard,
         # and its emulator are handed to whichever pool opens this campaign
         # next, which is the point of detaching rather than cancelling.
         raise error
-    record.update({
-        "finished_at": utc_now(), "state": "failed" if error else "finished",
-        "return_code": process.returncode if process is not None else None,
-        "runner_log_sha256": (common.sha256_file(attempt / "runner.log")
-                              if (attempt / "runner.log").is_file() else None),
-        "error": str(error) if error else None,
-        "guest_ownership_sha256": (common.sha256_file(ownership[0])
-                                   if ownership[0].is_file() else None),
-    })
+    record.update(
+        {
+            "finished_at": utc_now(),
+            "state": "failed" if error else "finished",
+            "return_code": process.returncode if process is not None else None,
+            "runner_log_sha256": (
+                common.sha256_file(attempt / "runner.log")
+                if (attempt / "runner.log").is_file()
+                else None
+            ),
+            "error": str(error) if error else None,
+            "guest_ownership_sha256": (
+                common.sha256_file(ownership[0]) if ownership[0].is_file() else None
+            ),
+        }
+    )
     write_json(attempt / "attempt.json", record)
     if error:
         raise error
     return validate_attempt(campaign, spec, shard, attempt)
 
 
-def adopt_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
-                  attempt: Path, cancelled: threading.Event,
-                  detaching: threading.Event) -> dict[str, Any]:
+def adopt_attempt(
+    campaign: Path,
+    spec: dict[str, Any],
+    shard: Shard,
+    attempt: Path,
+    cancelled: threading.Event,
+    detaching: threading.Event,
+) -> dict[str, Any]:
     """Wait for a leaf an earlier pool started, then finish its bookkeeping.
 
     The leaf is not this process's child, so its status cannot come from
@@ -676,8 +784,7 @@ def adopt_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
     if not isinstance(pgid, int) or pgid <= 1:
         raise common.CampaignError("adopted attempt names no owned process group")
     token = record.get("guest_ownership_token")
-    deadline = time.monotonic() + (
-        (spec["max_resumptions"] + 1) * spec["guest_timeout"] + 120)
+    deadline = time.monotonic() + ((spec["max_resumptions"] + 1) * spec["guest_timeout"] + 120)
     while group_exists(pgid):
         if detaching.is_set():
             raise CampaignDetached("campaign detached with the shard still running")
@@ -697,13 +804,19 @@ def adopt_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
             raise common.CampaignError(f"adopted leaf exited {return_code}")
     log = attempt / "runner.log"
     ownership = attempt / common.guest_process.JOURNAL_NAME
-    record.update({
-        "finished_at": utc_now(), "state": "finished", "adopted": True,
-        "return_code": return_code, "error": None,
-        "runner_log_sha256": (common.sha256_file(log) if log.is_file() else None),
-        "guest_ownership_sha256": (common.sha256_file(ownership)
-                                   if ownership.is_file() else None),
-    })
+    record.update(
+        {
+            "finished_at": utc_now(),
+            "state": "finished",
+            "adopted": True,
+            "return_code": return_code,
+            "error": None,
+            "runner_log_sha256": (common.sha256_file(log) if log.is_file() else None),
+            "guest_ownership_sha256": (
+                common.sha256_file(ownership) if ownership.is_file() else None
+            ),
+        }
+    )
     write_json(attempt / "attempt.json", record)
     return validate_attempt(campaign, spec, shard, attempt)
 
@@ -735,8 +848,9 @@ def read_artifacts(run: Path, names: set[str], merged: bool = False) -> dict[str
     return artifacts
 
 
-def check_session_ownership(run: Path, metadata: dict[str, Any],
-                            token: Any) -> tuple[Path, bool, bool]:
+def check_session_ownership(
+    run: Path, metadata: dict[str, Any], token: Any
+) -> tuple[Path, bool, bool]:
     """Prove every continuation guest was reaped.
 
     Returns the last session's console, whether that guest still owes a clean
@@ -757,9 +871,14 @@ def check_session_ownership(run: Path, metadata: dict[str, Any],
     return (run / str(sessions[-1]["console"]), not stalled, stalled)
 
 
-def validate_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
-                     attempt: Path | None = None,
-                     *, include_results: bool = False) -> dict[str, Any]:
+def validate_attempt(
+    campaign: Path,
+    spec: dict[str, Any],
+    shard: Shard,
+    attempt: Path | None = None,
+    *,
+    include_results: bool = False,
+) -> dict[str, Any]:
     """Validate one attempt against the generation specification it ran under.
 
     An attempt records the exact command it was launched with, including the
@@ -777,9 +896,16 @@ def validate_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
     output = attempt / "driver-output"
     if output.is_symlink() or not output.is_dir():
         raise common.CampaignError("invalid driver output directory")
-    require(record, {"shard": shard.name(), "state": "finished",
-                     "error": None, "command": child_command(spec, shard, output),
-                     "runner_log_sha256": common.sha256_file(log)})
+    require(
+        record,
+        {
+            "shard": shard.name(),
+            "state": "finished",
+            "error": None,
+            "command": child_command(spec, shard, output),
+            "runner_log_sha256": common.sha256_file(log),
+        },
+    )
     if record.get("adopted"):
         # A pool that did not fork the leaf has no wait() status for it. The
         # leaf writes its own, and an older leaf that predates that file is
@@ -798,35 +924,54 @@ def validate_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
     metadata = load_json(run / "run.json")
     console = run / "console.log"
     regular_file(console)
-    require(metadata, {
-        "qualification": True, "formal_conformance": False,
-        "engine": "jit", "memory": MEMORY, "cpus": CPUS,
-        "page_profile": spec["page_profile"],
-        "emulator_sha256": spec["emulator_sha256"],
-        "kosmickrisp_sha256": spec["kosmickrisp_sha256"],
-        "git": spec["source"]["git"],
-        "console_sha256": common.sha256_file(console),
-    })
+    require(
+        metadata,
+        {
+            "qualification": True,
+            "formal_conformance": False,
+            "engine": "jit",
+            "memory": MEMORY,
+            "cpus": CPUS,
+            "page_profile": spec["page_profile"],
+            "emulator_sha256": spec["emulator_sha256"],
+            "kosmickrisp_sha256": spec["kosmickrisp_sha256"],
+            "git": spec["source"]["git"],
+            "console_sha256": common.sha256_file(console),
+        },
+    )
     args = record["command"][3:]
     merged = metadata.get("artifacts_provenance") == "host-merged"
     final_console, clean_stop, shutdown_stall = check_session_ownership(
-        run, metadata, record.get("guest_ownership_token"))
+        run, metadata, record.get("guest_ownership_token")
+    )
     require(metadata, {"max_resumptions": spec["max_resumptions"]})
     if shard.suite == "vulkan":
         receipt = spec["vulkan"]["receipt"]
         options = vk.parse_arguments(args)
-        selection = vk.resolve_receipt_selection("current-must-pass", [], None,
-                                                 vk.Fraction(shard.index, FRACTIONS))
-        require(metadata, {
-            "schema_version": 3, "state": "verified", "experimental_venus": True,
-            "receipt_sha256": spec["vulkan"]["receipt_sha256"],
-            "shard_timeout": spec["shard_timeout"], "guest_timeout": spec["guest_timeout"],
-            "console_stall_timeout": spec["console_stall_timeout"],
-            "cts_sha256": receipt["cts"]["executable"]["sha256"],
-            "selection": {"mode": "current-must-pass", "exact_cases": [], "family": None,
-                          "fraction": [shard.index, FRACTIONS], "expected_cases": []},
-            "command": vk.build_receipt_harness_command(options, receipt, selection, run),
-        })
+        selection = vk.resolve_receipt_selection(
+            "current-must-pass", [], None, vk.Fraction(shard.index, FRACTIONS)
+        )
+        require(
+            metadata,
+            {
+                "schema_version": 3,
+                "state": "verified",
+                "experimental_venus": True,
+                "receipt_sha256": spec["vulkan"]["receipt_sha256"],
+                "shard_timeout": spec["shard_timeout"],
+                "guest_timeout": spec["guest_timeout"],
+                "console_stall_timeout": spec["console_stall_timeout"],
+                "cts_sha256": receipt["cts"]["executable"]["sha256"],
+                "selection": {
+                    "mode": "current-must-pass",
+                    "exact_cases": [],
+                    "family": None,
+                    "fraction": [shard.index, FRACTIONS],
+                    "expected_cases": [],
+                },
+                "command": vk.build_receipt_harness_command(options, receipt, selection, run),
+            },
+        )
         artifacts = read_artifacts(run, set(common.ENUMERATED_SHARD_ARTIFACTS), merged)
         vk.verify_receipt_only(run, metadata, receipt)
         selected = common.parse_case_list(artifacts["expected.txt"].decode("utf-8"))
@@ -838,46 +983,53 @@ def validate_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
         selection = options.matrix_run.selection
         leaf = selection.leaf
         waived = common.waived_cases(options.applied_waivers)
-        require(metadata, {
-            "console_stall_timeout": spec["console_stall_timeout"],
-            "console_stall_busy_timeout": spec["console_stall_busy_timeout"],
-            "schema_version": 1, "adapter": "macos",
-            "backend": ("venus-kosmickrisp" if item["renderer"] == "zink"
-                        else "zink-kosmickrisp"),
-            "renderer": item["renderer"], "display": "vnc", "context": "egl",
-            "mode": "mustpass-matrix-shard",
-            "surface": [1280, 720], "rootfs_type": "ext4",
-            "rootfs_receipt": receipt, "rootfs_receipt_sha256": item["receipt_sha256"],
-            "rootfs_sha256": receipt["derivative"]["sha256"],
-            "glcts_sha256": receipt["opengl_cts"]["executable"]["sha256"],
-            "successful_case_statuses": receipt["runner_oracle"]["successful"],
-            "api": shard.suite, "leaf": leaf.identifier, "leaf_sha256": leaf.sha256,
-            "fraction": [shard.index, FRACTIONS], "exact_cases": [],
-            "seed": options.matrix_run.configuration.base_seed,
-            "matrix": common.matrix_metadata(options),
-            "expected_cases": selection.expected_count,
-            "command": common.build_harness_command(options, selection, run),
-        })
+        require(
+            metadata,
+            {
+                "console_stall_timeout": spec["console_stall_timeout"],
+                "console_stall_busy_timeout": spec["console_stall_busy_timeout"],
+                "schema_version": 1,
+                "adapter": "macos",
+                "backend": (
+                    "venus-kosmickrisp" if item["renderer"] == "zink" else "zink-kosmickrisp"
+                ),
+                "renderer": item["renderer"],
+                "display": "vnc",
+                "context": "egl",
+                "mode": "mustpass-matrix-shard",
+                "surface": [1280, 720],
+                "rootfs_type": "ext4",
+                "rootfs_receipt": receipt,
+                "rootfs_receipt_sha256": item["receipt_sha256"],
+                "rootfs_sha256": receipt["derivative"]["sha256"],
+                "glcts_sha256": receipt["opengl_cts"]["executable"]["sha256"],
+                "successful_case_statuses": receipt["runner_oracle"]["successful"],
+                "api": shard.suite,
+                "leaf": leaf.identifier,
+                "leaf_sha256": leaf.sha256,
+                "fraction": [shard.index, FRACTIONS],
+                "exact_cases": [],
+                "seed": options.matrix_run.configuration.base_seed,
+                "matrix": common.matrix_metadata(options),
+                "expected_cases": selection.expected_count,
+                "command": common.build_harness_command(options, selection, run),
+            },
+        )
         if shutdown_stall:
             # The host reaped a guest that missed its shutdown grace, so a zero
             # status would contradict the stall recorded beside it.
             if metadata.get("emulator_return_code") == 0:
-                raise common.CampaignError(
-                    "stalled shard reports a clean emulator exit"
-                )
+                raise common.CampaignError("stalled shard reports a clean emulator exit")
         else:
             require(metadata, {"emulator_return_code": 0})
         artifacts = read_artifacts(run, set(common.SHARD_ARTIFACTS), merged)
         summary = artifacts["summary.txt"].decode("utf-8")
         if merged:
-            common.validate_session_provenance(
-                run, metadata, artifacts, selection.expected_count
-            )
+            common.validate_session_provenance(run, metadata, artifacts, selection.expected_count)
             # A resumed shard re-ran what its dead guests never transported,
             # so its merged summary declares the merge and still reports the
             # ordinary status of a complete run.
-            if ("provenance=host-merged" not in summary
-                    or "cts_rc=0" not in summary):
+            if "provenance=host-merged" not in summary or "cts_rc=0" not in summary:
                 raise common.CampaignError("OpenGL host-merged summary is not truthful")
         elif summary.strip() != "cts_rc=0":
             raise common.CampaignError("OpenGL CTS process failed")
@@ -901,36 +1053,50 @@ def validate_attempt(campaign: Path, spec: dict[str, Any], shard: Shard,
         qpa_text = common.decode_qpa(artifacts["results.qpa"])
         results = common.validate_qpa_union(qpa_text, selected)
         common.validate_waiver_session(qpa_text, options.applied_waivers)
-        require(metadata, {
-            "completed_cases": len(results), "status_totals": common.status_totals(results),
-            "waived_results": {case: status for case, status in results.items() if case in waived},
-            "selected_caselist_sha256": hashlib.sha256(artifacts["selected.txt"]).hexdigest(),
-            "qpa_sha256": hashlib.sha256(artifacts["results.qpa"]).hexdigest(),
-            "renderer_sha256": hashlib.sha256(artifacts["renderer.txt"]).hexdigest(),
-            "artifact_transport_sha256": common.sha256_file(run / common.ARTIFACT_TRANSPORT_LOG),
-        })
+        require(
+            metadata,
+            {
+                "completed_cases": len(results),
+                "status_totals": common.status_totals(results),
+                "waived_results": {
+                    case: status for case, status in results.items() if case in waived
+                },
+                "selected_caselist_sha256": hashlib.sha256(artifacts["selected.txt"]).hexdigest(),
+                "qpa_sha256": hashlib.sha256(artifacts["results.qpa"]).hexdigest(),
+                "renderer_sha256": hashlib.sha256(artifacts["renderer.txt"]).hexdigest(),
+                "artifact_transport_sha256": common.sha256_file(
+                    run / common.ARTIFACT_TRANSPORT_LOG
+                ),
+            },
+        )
     common.validate_official_runner_results(
-        results, receipt["runner_oracle"]["successful"],
-        waived if shard.suite in GL_SUITES else ())
+        results, receipt["runner_oracle"]["successful"], waived if shard.suite in GL_SUITES else ()
+    )
     value = {"status_totals": common.status_totals(results), "cases": len(results)}
     if include_results:
         value["results"] = results
     return value
 
 
-def passing_attempt(campaign: Path, passed: dict[str, dict[str, Any]],
-                    shard: Shard, *, include_results: bool = False
-                    ) -> dict[str, Any]:
+def passing_attempt(
+    campaign: Path,
+    passed: dict[str, dict[str, Any]],
+    shard: Shard,
+    *,
+    include_results: bool = False,
+) -> dict[str, Any]:
     """Reparse the attempt that passed, against the generation that ran it."""
     entry = passed.get(shard.name())
     if entry is None:
         raise common.CampaignError(f"{shard.name()} has no passing attempt")
-    return validate_attempt(campaign, entry["spec"], shard, entry["path"],
-                            include_results=include_results)
+    return validate_attempt(
+        campaign, entry["spec"], shard, entry["path"], include_results=include_results
+    )
 
 
-def aggregate(campaign: Path, spec: dict[str, Any],
-              passed: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def aggregate(
+    campaign: Path, spec: dict[str, Any], passed: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
     suites = {}
     for suite in spec["suites"]:
         if suite in GL_SUITES:
@@ -940,8 +1106,7 @@ def aggregate(campaign: Path, spec: dict[str, Any],
         totals: Counter[str] = Counter()
         first_status: dict[str, str] = {}
         for index in range(FRACTIONS):
-            result = passing_attempt(campaign, passed, Shard(suite, index),
-                                     include_results=True)
+            result = passing_attempt(campaign, passed, Shard(suite, index), include_results=True)
             rows = result["results"]
             totals.update(result["status_totals"])
             counts.update(rows.keys())
@@ -950,30 +1115,38 @@ def aggregate(campaign: Path, spec: dict[str, Any],
                     raise common.CampaignError("repeated mandatory case changed status")
                 first_status[case] = status
         mandatory = set(vk.receipt_mandatory_cases())
-        if (len(counts) != spec["vulkan"]["receipt"]["mustpass"]["unique_case_count"]
-                or not mandatory.issubset(counts)
-                or any(count != (FRACTIONS if case in mandatory else 1)
-                       for case, count in counts.items())):
-            raise common.CampaignError("Vulkan union omitted/repeated cases outside its mandatory list")
+        if (
+            len(counts) != spec["vulkan"]["receipt"]["mustpass"]["unique_case_count"]
+            or not mandatory.issubset(counts)
+            or any(
+                count != (FRACTIONS if case in mandatory else 1) for case, count in counts.items()
+            )
+        ):
+            raise common.CampaignError(
+                "Vulkan union omitted/repeated cases outside its mandatory list"
+            )
         suites[suite] = {
-            "fractions": FRACTIONS, "unique_case_count": len(counts),
+            "fractions": FRACTIONS,
+            "unique_case_count": len(counts),
             "case_execution_count": sum(totals.values()),
             "status_totals": dict(sorted(totals.items())),
             "unique_status_totals": dict(sorted(Counter(first_status.values()).items())),
             "all_pass": set(totals) == {"Pass"},
             "waived_cases": sorted(
-                case for case, status in first_status.items()
-                if status == common.WAIVED_STATUS),
+                case for case, status in first_status.items() if status == common.WAIVED_STATUS
+            ),
         }
-    return {"complete": True, "formal_conformance": False,
-            "unwaived_runner_success": not any(
-                suite["waived_cases"] for suite in suites.values()),
-            "suites": suites}
+    return {
+        "complete": True,
+        "formal_conformance": False,
+        "unwaived_runner_success": not any(suite["waived_cases"] for suite in suites.values()),
+        "suites": suites,
+    }
 
 
-def aggregate_opengl(campaign: Path, spec: dict[str, Any],
-                     passed: dict[str, dict[str, Any]],
-                     suite: str = "gl46") -> dict[str, Any]:
+def aggregate_opengl(
+    campaign: Path, spec: dict[str, Any], passed: dict[str, dict[str, Any]], suite: str = "gl46"
+) -> dict[str, Any]:
     item = spec[GL_SUITES[suite]]
     validate_opengl_run_plan(spec, suite)
     manifest = suite_manifest(spec, suite)
@@ -990,7 +1163,9 @@ def aggregate_opengl(campaign: Path, spec: dict[str, Any],
         run_waived: set[str] = set()
         for index in range(min(FRACTIONS, leaf["case_count"])):
             result = passing_attempt(
-                campaign, passed, Shard(suite, index, run["index"]),
+                campaign,
+                passed,
+                Shard(suite, index, run["index"]),
                 include_results=True,
             )
             rows = result["results"]
@@ -1001,32 +1176,43 @@ def aggregate_opengl(campaign: Path, spec: dict[str, Any],
             counts.update(rows.keys())
             run_totals.update(result["status_totals"])
             run_waived.update(
-                case for case, status in rows.items() if status == common.WAIVED_STATUS)
-        ordered = [fractions[index % FRACTIONS][index // FRACTIONS]
-                   for index in range(leaf["case_count"])]
+                case for case, status in rows.items() if status == common.WAIVED_STATUS
+            )
+        ordered = [
+            fractions[index % FRACTIONS][index // FRACTIONS] for index in range(leaf["case_count"])
+        ]
         payload = "".join(f"{case}\n" for case in ordered).encode("utf-8")
-        if (len(counts) != leaf["case_count"] or any(count != 1 for count in counts.values())
-                or len(payload) != leaf["size"]
-                or hashlib.sha256(payload).hexdigest() != leaf["sha256"]):
-            raise common.CampaignError(
-                f"{suite} fraction union changed the XML-referenced leaf")
+        if (
+            len(counts) != leaf["case_count"]
+            or any(count != 1 for count in counts.values())
+            or len(payload) != leaf["size"]
+            or hashlib.sha256(payload).hexdigest() != leaf["sha256"]
+        ):
+            raise common.CampaignError(f"{suite} fraction union changed the XML-referenced leaf")
         unique.update(counts)
         totals.update(run_totals)
         waived_cases.update(run_waived)
-        observations.append({
-            **run, "fraction_count": FRACTIONS,
-            "nonempty_fraction_count": min(FRACTIONS, leaf["case_count"]),
-            "unique_case_count": len(counts), "case_execution_count": sum(run_totals.values()),
-            "status_totals": dict(sorted(run_totals.items())),
-            "all_pass": set(run_totals) == {"Pass"},
-            "waived_cases": sorted(run_waived),
-        })
+        observations.append(
+            {
+                **run,
+                "fraction_count": FRACTIONS,
+                "nonempty_fraction_count": min(FRACTIONS, leaf["case_count"]),
+                "unique_case_count": len(counts),
+                "case_execution_count": sum(run_totals.values()),
+                "status_totals": dict(sorted(run_totals.items())),
+                "all_pass": set(run_totals) == {"Pass"},
+                "waived_cases": sorted(run_waived),
+            }
+        )
     if "unique_case_count" in manifest and len(unique) != manifest["unique_case_count"]:
         raise common.CampaignError(f"{suite} XML scope unique union changed")
     return {
-        "fraction_count": FRACTIONS, "run_count": len(observations),
-        "unique_case_count": len(unique), "case_execution_count": sum(totals.values()),
-        "status_totals": dict(sorted(totals.items())), "all_pass": set(totals) == {"Pass"},
+        "fraction_count": FRACTIONS,
+        "run_count": len(observations),
+        "unique_case_count": len(unique),
+        "case_execution_count": sum(totals.values()),
+        "status_totals": dict(sorted(totals.items())),
+        "all_pass": set(totals) == {"Pass"},
         "waived_cases": sorted(waived_cases),
         "runs": observations,
     }
@@ -1048,14 +1234,21 @@ def current_jobs(jobs_file: Path | None, floor: int) -> int:
     return max(floor, min(value, MAX_JOBS))
 
 
-def run_pending(campaign: Path, spec: dict[str, Any], pending: list[Shard],
-                jobs: int, keep_going: bool, cancelled: threading.Event,
-                completed: dict[str, Any], failures: dict[str, str],
-                on_start: Callable[[Shard], Path] | None = None,
-                adoptions: Sequence[tuple[Shard, Path, dict[str, Any]]] = (),
-                detaching: threading.Event | None = None,
-                passed: dict[str, dict[str, Any]] | None = None,
-                jobs_file: Path | None = None) -> None:
+def run_pending(
+    campaign: Path,
+    spec: dict[str, Any],
+    pending: list[Shard],
+    jobs: int,
+    keep_going: bool,
+    cancelled: threading.Event,
+    completed: dict[str, Any],
+    failures: dict[str, str],
+    on_start: Callable[[Shard], Path] | None = None,
+    adoptions: Sequence[tuple[Shard, Path, dict[str, Any]]] = (),
+    detaching: threading.Event | None = None,
+    passed: dict[str, dict[str, Any]] | None = None,
+    jobs_file: Path | None = None,
+) -> None:
     """Finish the shards already running, then launch the ones still pending.
 
     An adopted shard occupies a slot exactly like one this pool started: its
@@ -1069,11 +1262,9 @@ def run_pending(campaign: Path, spec: dict[str, Any], pending: list[Shard],
     if detaching is None:
         detaching = threading.Event()
     queue: list[tuple[Shard, Path, dict[str, Any] | None]] = [
-        (shard, attempt, generation_spec)
-        for shard, attempt, generation_spec in adoptions
+        (shard, attempt, generation_spec) for shard, attempt, generation_spec in adoptions
     ]
-    queue += [(shard, attempt_directory(campaign, shard, 1), None)
-              for shard in pending]
+    queue += [(shard, attempt_directory(campaign, shard, 1), None) for shard in pending]
     total = len(queue)
     running: dict[Any, Shard] = {}
     next_heartbeat = time.monotonic() + 30
@@ -1089,15 +1280,21 @@ def run_pending(campaign: Path, spec: dict[str, Any], pending: list[Shard],
                     shard, attempt, generation_spec = queue.pop(0)
                     if generation_spec is not None:
                         future = executor.submit(
-                            adopt_attempt, campaign, generation_spec, shard,
-                            attempt, cancelled, detaching)
+                            adopt_attempt,
+                            campaign,
+                            generation_spec,
+                            shard,
+                            attempt,
+                            cancelled,
+                            detaching,
+                        )
                         print(f"Adopting {shard.name()}", flush=True)
                     else:
                         if on_start is not None:
                             attempt = on_start(shard)
                         future = executor.submit(
-                            run_shard, campaign, spec, shard, cancelled,
-                            attempt, detaching)
+                            run_shard, campaign, spec, shard, cancelled, attempt, detaching
+                        )
                         print(f"Starting {shard.name()}", flush=True)
                     running[future] = shard
                 if not running:
@@ -1113,17 +1310,19 @@ def run_pending(campaign: Path, spec: dict[str, Any], pending: list[Shard],
                             passed.setdefault(shard.name(), {})["result"] = result
                         print(f"Verified {shard.name()}: {result}", flush=True)
                     except CampaignDetached:
-                        print(f"Detached {shard.name()}: still running",
-                              flush=True)
+                        print(f"Detached {shard.name()}: still running", flush=True)
                     except Exception as error:
                         failures[shard.name()] = str(error)
                         print(f"Failed {shard.name()}: {error}", file=sys.stderr, flush=True)
                         if not keep_going:
                             cancelled.set()
                 if time.monotonic() >= next_heartbeat:
-                    print(f"Graphics CTS: {len(completed)} verified, {len(failures)} failed, "
-                          f"{len(running)} active, {len(queue)} pending "
-                          f"({total} this run)", flush=True)
+                    print(
+                        f"Graphics CTS: {len(completed)} verified, {len(failures)} failed, "
+                        f"{len(running)} active, {len(queue)} pending "
+                        f"({total} this run)",
+                        flush=True,
+                    )
                     next_heartbeat = time.monotonic() + 30
         finally:
             if not detaching.is_set():
@@ -1132,58 +1331,106 @@ def run_pending(campaign: Path, spec: dict[str, Any], pending: list[Shard],
 
 def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--suite",
         choices=tuple(SUITE_SELECTIONS),
         required=True,
         help="vulkan, opengl (GL46), gles32 (ES 3.2), both (vulkan+opengl), "
-             "gl (opengl+gles32) or all three",
+        "gl (opengl+gles32) or all three",
     )
     parser.add_argument("--campaign-dir", type=Path, required=True)
     parser.add_argument("--emulator", type=Path, required=True)
     parser.add_argument("--vulkan-rootfs", type=Path)
     parser.add_argument("--opengl-rootfs", type=Path)
     parser.add_argument("--opengl-receipt", type=Path)
-    parser.add_argument("--opengl-renderer", choices=("zink", "virgl"),
-                        default="virgl",
-                        help="guest OpenGL stack: guest Zink over Venus, or "
-                             "the guest Virgl driver over host Zink")
-    parser.add_argument("--opengl-config-inventory-run", type=Path,
-                        help="verified run.json from Zink CTS-Configs.gl46 on these exact inputs")
-    parser.add_argument("--gles32-config-inventory-run", type=Path,
-                        help="verified run.json from CTS-Configs.es32 on these exact inputs")
-    parser.add_argument("--jobs", type=common.positive_integer, default=MAX_JOBS,
-                        help=f"concurrent owned guests, 1 through {MAX_JOBS} (default: {MAX_JOBS}); each is 4 CPU/4 GiB; "
-                             "the floor when --jobs-file is given")
-    parser.add_argument("--jobs-file", type=Path,
-                        help=f"re-read before every launch: an integer above --jobs raises the owned guests up to "
-                             f"{MAX_JOBS}; a missing or invalid file means --jobs")
+    parser.add_argument(
+        "--opengl-renderer",
+        choices=("zink", "virgl"),
+        default="virgl",
+        help="guest OpenGL stack: guest Zink over Venus, or the guest Virgl driver over host Zink",
+    )
+    parser.add_argument(
+        "--opengl-config-inventory-run",
+        type=Path,
+        help="verified run.json from Zink CTS-Configs.gl46 on these exact inputs",
+    )
+    parser.add_argument(
+        "--gles32-config-inventory-run",
+        type=Path,
+        help="verified run.json from CTS-Configs.es32 on these exact inputs",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=common.positive_integer,
+        default=MAX_JOBS,
+        help=f"concurrent owned guests, 1 through {MAX_JOBS} (default: {MAX_JOBS}); each is 4 CPU/4 GiB; "
+        "the floor when --jobs-file is given",
+    )
+    parser.add_argument(
+        "--jobs-file",
+        type=Path,
+        help=f"re-read before every launch: an integer above --jobs raises the owned guests up to "
+        f"{MAX_JOBS}; a missing or invalid file means --jobs",
+    )
     parser.add_argument("--shard-timeout", type=common.positive_integer, default=21600)
     parser.add_argument("--guest-timeout", type=common.positive_integer, default=22200)
-    parser.add_argument("--console-stall-busy-timeout", type=common.positive_integer, default=3600,
-                        help="bound for an OpenGL case that emits no QPA output but keeps the "
-                             "guest CTS process busy (must be at least the stall timeout)")
-    parser.add_argument("--console-stall-timeout", type=common.positive_integer, default=600,
-                        help="guest console/transport progress bound in seconds (default: 600)")
-    parser.add_argument("--max-resumptions", type=int, default=common.DEFAULT_MAX_RESUMPTIONS,
-                        help="fresh guests a stalled or aborted shard may continue in "
-                             f"(default: {common.DEFAULT_MAX_RESUMPTIONS}; 0 keeps one session)")
-    parser.add_argument("--keep-going", action="store_true",
-                        help="finish other fractions after CTS failures; emulator stalls "
-                             "or dirty shutdown always stop the pool")
-    parser.add_argument("--max-attempts", type=int, default=0,
-                        help="attempts a single shard may take across restarts "
-                             "(default: 0, unlimited)")
-    parser.add_argument("--relax-diagnostics", action="store_true",
-                        help="ask Vulkan shards to report Venus stuck-wait lines "
-                             "while stalled; starts a new generation because it "
-                             "changes the guest script")
-    parser.add_argument("--detach-on-signal", action="store_true",
-                        help="on SIGINT/SIGTERM leave running shards alive for "
-                             "the next pool to adopt instead of stopping them")
-    parser.add_argument("--verify-only", action="store_true", help="reparse every immutable attempt without launching guests")
-    parser.add_argument("--dry-run", action="store_true", help="verify inputs and print commands without writing or launching")
+    parser.add_argument(
+        "--console-stall-busy-timeout",
+        type=common.positive_integer,
+        default=3600,
+        help="bound for an OpenGL case that emits no QPA output but keeps the "
+        "guest CTS process busy (must be at least the stall timeout)",
+    )
+    parser.add_argument(
+        "--console-stall-timeout",
+        type=common.positive_integer,
+        default=600,
+        help="guest console/transport progress bound in seconds (default: 600)",
+    )
+    parser.add_argument(
+        "--max-resumptions",
+        type=int,
+        default=common.DEFAULT_MAX_RESUMPTIONS,
+        help="fresh guests a stalled or aborted shard may continue in "
+        f"(default: {common.DEFAULT_MAX_RESUMPTIONS}; 0 keeps one session)",
+    )
+    parser.add_argument(
+        "--keep-going",
+        action="store_true",
+        help="finish other fractions after CTS failures; emulator stalls "
+        "or dirty shutdown always stop the pool",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=0,
+        help="attempts a single shard may take across restarts (default: 0, unlimited)",
+    )
+    parser.add_argument(
+        "--relax-diagnostics",
+        action="store_true",
+        help="ask Vulkan shards to report Venus stuck-wait lines "
+        "while stalled; starts a new generation because it "
+        "changes the guest script",
+    )
+    parser.add_argument(
+        "--detach-on-signal",
+        action="store_true",
+        help="on SIGINT/SIGTERM leave running shards alive for "
+        "the next pool to adopt instead of stopping them",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="reparse every immutable attempt without launching guests",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="verify inputs and print commands without writing or launching",
+    )
     options = parser.parse_args(arguments)
     if options.jobs > MAX_JOBS:
         parser.error(f"--jobs may not exceed {MAX_JOBS}")
@@ -1213,11 +1460,11 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     return options
 
 
-def classify_attempts(campaign: Path, spec: dict[str, Any],
-                      record: dict[str, Any]
-                      ) -> tuple[dict[str, dict[str, Any]],
-                                 list[tuple[Shard, Path, dict[str, Any]]],
-                                 dict[str, str], list[Shard]]:
+def classify_attempts(
+    campaign: Path, spec: dict[str, Any], record: dict[str, Any]
+) -> tuple[
+    dict[str, dict[str, Any]], list[tuple[Shard, Path, dict[str, Any]]], dict[str, str], list[Shard]
+]:
     """Sort every catalogued attempt into passed, still running, or to retry.
 
     A shard is finished the moment one of its attempts validates, whichever
@@ -1241,8 +1488,7 @@ def classify_attempts(campaign: Path, spec: dict[str, Any],
                 # Retrying a failed attempt is ordinary; a catalogued attempt
                 # whose evidence has been removed is not, and no later run can
                 # restore what it proved.
-                raise common.CampaignError(
-                    "attempt directory and launch catalog disagree")
+                raise common.CampaignError("attempt directory and launch catalog disagree")
             if attempt_is_live(attempt):
                 live = (attempt, generation)
                 continue
@@ -1251,8 +1497,12 @@ def classify_attempts(campaign: Path, spec: dict[str, Any],
             except (common.CampaignError, OSError, ValueError) as error:
                 reason = str(error)
                 continue
-            passed[shard.name()] = {"path": attempt, "spec": generation,
-                                    "result": result, "entry": entry}
+            passed[shard.name()] = {
+                "path": attempt,
+                "spec": generation,
+                "result": result,
+                "entry": entry,
+            }
             break
         if shard.name() in passed:
             continue
@@ -1273,8 +1523,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
         raise common.CampaignError("campaign requires its own non-symlink directory")
     if options.dry_run:
         for shard in shards(spec):
-            print(json.dumps(child_command(
-                spec, shard, attempt_directory(campaign, shard, 1) / "driver-output")))
+            print(
+                json.dumps(
+                    child_command(
+                        spec, shard, attempt_directory(campaign, shard, 1) / "driver-output"
+                    )
+                )
+            )
         return 0
     if options.verify_only and not campaign.is_dir():
         raise common.CampaignError("campaign does not exist")
@@ -1303,23 +1558,34 @@ def main(arguments: Sequence[str] | None = None) -> int:
         else:
             if options.verify_only:
                 raise common.CampaignError("campaign specification is missing")
-            record = {"schema_version": SCHEMA_VERSION, "kind": KIND,
-                      "plan": plan_identity(spec), "generations": [],
-                      "attempts": {}, "created_at": utc_now(),
-                      "state": "pending"}
+            record = {
+                "schema_version": SCHEMA_VERSION,
+                "kind": KIND,
+                "plan": plan_identity(spec),
+                "generations": [],
+                "attempts": {},
+                "created_at": utc_now(),
+                "state": "pending",
+            }
         generations = record["generations"]
         catalog = record["attempts"]
         expected_names = {shard.name() for shard in shards(spec)}
         if not isinstance(catalog, dict) or not set(catalog).issubset(expected_names):
             raise common.CampaignError("invalid attempt catalog")
         for entries in catalog.values():
-            if (not isinstance(entries, list) or not entries
-                    or any(not isinstance(entry, dict)
-                           or not isinstance(entry.get("path"), str)
-                           or entry["path"].startswith("/") or ".." in entry["path"]
-                           or not isinstance(entry.get("generation"), int)
-                           or not 0 <= entry["generation"] < len(generations)
-                           for entry in entries)):
+            if (
+                not isinstance(entries, list)
+                or not entries
+                or any(
+                    not isinstance(entry, dict)
+                    or not isinstance(entry.get("path"), str)
+                    or entry["path"].startswith("/")
+                    or ".." in entry["path"]
+                    or not isinstance(entry.get("generation"), int)
+                    or not 0 <= entry["generation"] < len(generations)
+                    for entry in entries
+                )
+            ):
                 raise common.CampaignError("invalid attempt catalog")
         for name in attempt_roots:
             root = campaign / name
@@ -1339,8 +1605,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
         generation = len(generations) - 1
         passed, adoptions, failures, pending = classify_attempts(campaign, spec, record)
         if options.max_attempts:
-            blocked = [shard for shard in pending
-                       if len(catalog.get(shard.name(), [])) >= options.max_attempts]
+            blocked = [
+                shard
+                for shard in pending
+                if len(catalog.get(shard.name(), [])) >= options.max_attempts
+            ]
             pending = [shard for shard in pending if shard not in blocked]
             for shard in blocked:
                 failures.setdefault(shard.name(), "attempt limit reached")
@@ -1352,9 +1621,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
             print(json.dumps(result, sort_keys=True))
             return 0
         completed = {name: item["result"] for name, item in passed.items()}
-        print(f"Graphics CTS: {len(completed)} already passed, "
-              f"{len(adoptions)} running to adopt, {len(pending)} to run",
-              flush=True)
+        print(
+            f"Graphics CTS: {len(completed)} already passed, "
+            f"{len(adoptions)} running to adopt, {len(pending)} to run",
+            flush=True,
+        )
         cancelled = threading.Event()
         detaching = threading.Event()
         received_signal = []
@@ -1368,7 +1639,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 detaching.set()
             cancelled.set()
 
-        handlers = {number: signal.signal(number, cancel) for number in (signal.SIGINT, signal.SIGTERM)}
+        handlers = {
+            number: signal.signal(number, cancel) for number in (signal.SIGINT, signal.SIGTERM)
+        }
 
         def mark_started(shard: Shard) -> Path:
             # Create the directory, then record it, then create the worker. A
@@ -1378,35 +1651,54 @@ def main(arguments: Sequence[str] | None = None) -> int:
             entries = catalog.setdefault(shard.name(), [])
             attempt = next_attempt_directory(campaign, shard, len(entries))
             attempt.mkdir(parents=True, exist_ok=False)
-            entries.append({"path": str(attempt.relative_to(campaign)),
-                            "generation": generation})
+            entries.append({"path": str(attempt.relative_to(campaign)), "generation": generation})
             record.update({"state": "running", "updated_at": utc_now()})
             write_json(path, record)
             return attempt
 
         try:
-            run_pending(campaign, spec, pending, options.jobs, options.keep_going,
-                        cancelled, completed, failures, mark_started,
-                        adoptions=adoptions, detaching=detaching, passed=passed,
-                        jobs_file=options.jobs_file)
+            run_pending(
+                campaign,
+                spec,
+                pending,
+                options.jobs,
+                options.keep_going,
+                cancelled,
+                completed,
+                failures,
+                mark_started,
+                adoptions=adoptions,
+                detaching=detaching,
+                passed=passed,
+                jobs_file=options.jobs_file,
+            )
         finally:
             for number, handler in handlers.items():
                 signal.signal(number, handler)
         outstanding = sorted(expected_names - set(completed))
-        state = ("detached" if detaching.is_set()
-                 else "complete" if not outstanding
-                 else "failed")
-        record.update({"updated_at": utc_now(), "completed": completed,
-                       "failures": failures, "outstanding": outstanding,
-                       "state": state})
+        state = "detached" if detaching.is_set() else "complete" if not outstanding else "failed"
+        record.update(
+            {
+                "updated_at": utc_now(),
+                "completed": completed,
+                "failures": failures,
+                "outstanding": outstanding,
+                "state": state,
+            }
+        )
         if state == "complete":
             check_current_inputs(spec)
             passed, _, _, _ = classify_attempts(campaign, spec, record)
             record["aggregate"] = aggregate(campaign, spec, passed)
         write_json(path, record)
-        print(json.dumps(record.get("aggregate", {
-            "state": state, "failures": failures, "outstanding": outstanding}),
-            sort_keys=True))
+        print(
+            json.dumps(
+                record.get(
+                    "aggregate", {"state": state, "failures": failures, "outstanding": outstanding}
+                ),
+                sort_keys=True,
+            )
+        )
         if received_signal and not detaching.is_set():
             return 128 + received_signal[0]
         return int(state != "complete")

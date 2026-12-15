@@ -26,13 +26,11 @@ nonisolated enum SendFeedbackStartLog {
         }
     }
 
-    /// The file's text. `output` is what the virtual machine printed in this
-    /// boot, as the runtime's record last quoted it (nil where it has none yet);
-    /// `containers` are the application's own folders, which the output may
-    /// name, and `identifiers` the values of this installation that are taken
-    /// out wherever they stand.
+    /// The record and console tail have already been bound to this boot.
     static func text(
-        step: String, seconds: Int, kind: BootKind, restarts: Int, output: String?, containers: [String] = [],
+        step: String, seconds: Int, kind: BootKind, restarts: Int,
+        stages: [StartTimeline.Stage: Int] = [:], record: SessionRecord.ReadResult = .missing,
+        now: Date = .now, console: @autoclosure () -> String? = nil, containers: [String] = [],
         identifiers: GuestIdentifiers = .none
     ) -> String {
         var lines = [
@@ -42,25 +40,64 @@ nonisolated enum SendFeedbackStartLog {
             "Start: \(kindName(kind))",
         ]
         if restarts > 0 { lines.append("Restarts in this start: \(restarts)") }
+        let times = StartTimeline.Stage.allCases.map { stage in
+            "\(stage.rawValue)=\(stages[stage].map(String.init) ?? "-")"
+        }
+        lines.append("Stages (s): " + times.joined(separator: " "))
+        lines.append(recordLine(record, now: now))
         lines.append("")
-        lines.append("Printed while starting, this boot only (the last \(outputLimit) bytes at most):")
-        let printed = (output.map { masked(limited($0), containers: containers, identifiers: identifiers) } ?? "")
-            .trimmingCharacters(in: .newlines)
+        func quote(_ output: String?) -> String {
+            guard let output else { return "" }
+            let text = masked(limited(output), containers: containers, identifiers: identifiers)
+                .trimmingCharacters(in: .newlines)
+            return limited(text + "\n").trimmingCharacters(in: .newlines)
+        }
+        let recordOutput = quote(record.record?.kernelOutput)
+        let printed = recordOutput.isEmpty ? quote(console()) : recordOutput
+        let source: String
+        if printed.isEmpty {
+            source = ""
+        } else if recordOutput.isEmpty {
+            source = " — app console"
+        } else {
+            source = record.record?.running == true ? " — session record" : " — ended session record"
+        }
+        lines.append("Printed while starting, this boot only (the last \(outputLimit) bytes at most)\(source):")
         lines.append(printed.isEmpty ? "(nothing yet)" : printed)
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// `output` cut from its start to at most `outputLimit` bytes, at a line.
-    /// The cut falls between two characters: a character it would split is
-    /// left out whole, not replaced by U+FFFD, which is longer than the bytes
-    /// it stands for.
+    private static func recordLine(_ result: SessionRecord.ReadResult, now: Date) -> String {
+        switch result {
+        case .missing: return "Record: missing"
+        case .unknown: return "Record: unknown"
+        case .unparseable: return "Record: unparseable"
+        case let .present(record):
+            let ends = [
+                "running", "powered-off", "restarted", "stopped", "failed", "guest-panic", "kernel-abort",
+                "kernel-exit", "hibernation-restore-failed", "process-exit", "host-fault",
+            ]
+            let end = ends.contains(record.end) ? record.end : "unknown"
+            let state = record.running ? "running" : "ended"
+            let boot = record.bootProgress?.rawValue ?? "-"
+            let restarts = record.restarts.map(String.init) ?? "-"
+            let age = record.memory.flatMap { memory -> Int? in
+                let seconds = now.timeIntervalSince(memory.at)
+                return seconds >= 0 ? Int(exactly: seconds.rounded(.down)) : nil
+            }
+            let bytes = record.kernelOutput?.utf8.count ?? 0
+            return "Record: present state=\(state) end=\(end) boot=\(boot) restarts=\(restarts)"
+                + " memory_age_s=\(age.map(String.init) ?? "-") output_bytes=\(bytes)"
+        }
+    }
+
+    /// Up to `outputLimit` bytes, without a partial line at the cut.
     static func limited(_ output: String) -> String {
         guard output.utf8.count > outputLimit else { return output }
-        var bytes = Array(output.utf8.suffix(outputLimit))
-        while let first = bytes.first, first & 0xC0 == 0x80 { bytes.removeFirst() }
-        var tail = String(decoding: bytes, as: UTF8.self)
-        if let newline = tail.firstIndex(of: "\n") { tail = String(tail[tail.index(after: newline)...]) }
-        return tail
+        // Include the preceding byte so that a line already aligned with
+        // the limit can be kept in full.
+        let bytes = output.utf8.suffix(outputLimit + 1)
+        return String(decoding: bytes.drop(while: { $0 != 0x0a }).dropFirst(), as: UTF8.self)
     }
 
     /// The kernel arguments whose value is taken out, and what stands in its

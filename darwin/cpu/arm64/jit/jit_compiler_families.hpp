@@ -16,6 +16,22 @@ namespace a32 {
 class A32Compiler;
 }
 
+/* What the linked exits of one translation emitted, for a compiler that
+ * counts them (count_link_exits): the direct and the indirect exits apart,
+ * each with the link record it names or without one, the direct exits whose
+ * first fall-through leaves a fallback to return (first_fallbacks), and the
+ * words of the link counter's increments. Narrow, as the A32 compiler holds
+ * them in every build. */
+struct LinkExitCounts final {
+  using Count = std::uint16_t;
+  Count direct_with_record{};
+  Count direct_without_record{};
+  Count indirect_with_record{};
+  Count indirect_without_record{};
+  Count first_fallbacks{};
+  Count traffic_words{};
+};
+
 namespace arm64 = ::uml::cpu::arm64;
 using ::uml::cpu::ArmFeature;
 using ::uml::cpu::ArmFeatureSet;
@@ -35,8 +51,6 @@ class JitCompilerFamilies {
 protected:
   using Event = ::uml::cpu::EngineEvent;
   using Label = std::size_t;
-  using LinkResolver = const void *(*)(void *, std::uint64_t);
-  using IndirectLinkResolver = const void *(*)(void *, std::uint64_t);
 
   JitCompilerFamilies() = default;
 
@@ -68,6 +82,20 @@ protected:
   [[nodiscard]] bool gprs_kept_across_links() const noexcept {
     return resident_across_links_;
   }
+  /* The write-back of all fifteen core registers that a translation with
+   * kept registers makes at each of its exits is one shared subroutine of
+   * the translation, called with BL, instead of a copy at every exit. The
+   * owner emits its body where bulk_flush_label_ asks for it. */
+  void share_gpr_write_back() noexcept { bulk_gpr_flush_ = true; }
+  /* Every link the translation takes adds one to the chain's count
+   * (JitChainState::link_transitions): three words at the link, for the
+   * measurement build's executor to ask for. */
+  void count_link_transitions(bool count) noexcept {
+    count_link_transitions_ = count;
+  }
+  /* The exits and link-counter words each linked exit adds to `sink`, which
+   * the caller zeroes; null counts nothing, as the A64 compiler does. */
+  void count_link_exits(LinkExitCounts *sink) noexcept { link_exit_counts_ = sink; }
   void begin_link_observation() noexcept;
   [[nodiscard]] std::size_t direct_link_refusals() const noexcept;
   [[nodiscard]] std::size_t indirect_link_refusals() const noexcept;
@@ -144,6 +172,28 @@ protected:
                                            unsigned fallback);
   void commit_native_gpr(NativeGpr value, unsigned guest,
                          bool stack_pointer);
+
+  /* The host register of `guest` when it is bound and loaded in the slot of
+   * its own number, as every core register of an AArch32 translation that
+   * keeps them across links is: what read_native_gpr() answers there, without
+   * the search. write_own_slot() marks the binding written, as
+   * write_native_gpr() does. */
+  [[nodiscard]] std::optional<unsigned>
+  read_own_slot(unsigned guest) const noexcept {
+    if (!gpr_cache_enabled_ || guest >= gpr_slots_.size())
+      return std::nullopt;
+    const auto &slot = gpr_slots_[guest];
+    if (slot.guest != guest || slot.stack_pointer || !slot.loaded)
+      return std::nullopt;
+    return gpr_host(guest);
+  }
+  [[nodiscard]] std::optional<unsigned>
+  write_own_slot(unsigned guest) noexcept {
+    const auto host = read_own_slot(guest);
+    if (host)
+      gpr_slots_[guest].dirty = true;
+    return host;
+  }
 
   struct NativeVector final {
     unsigned host{};
@@ -241,94 +291,6 @@ protected:
       unsigned target_host, bool writes_link, std::uint64_t source_pc,
       std::size_t count, IndirectTargetTable table = IndirectTargetTable::none);
 
-  void emit_native_binary(std::uint32_t instruction, bool stack_pointer,
-                          bool sets_flags);
-  void emit_native_unary(std::uint32_t instruction);
-  void emit_conditional_compare(std::uint32_t instruction);
-  void emit_bitfield(std::uint32_t instruction);
-  void emit_direct_branch(std::uint64_t target, std::size_t count);
-  void emit_conditional_pc(unsigned condition, std::uint64_t taken,
-                           std::uint64_t fallthrough, std::size_t count);
-  void emit_compare_branch(std::uint32_t instruction, std::uint64_t pc,
-                           std::size_t count);
-  void emit_test_branch(std::uint32_t instruction, std::uint64_t pc,
-                        std::size_t count);
-  void emit_register_branch(std::uint32_t instruction, std::uint64_t pc,
-                            std::size_t count);
-  void emit_pc_relative(std::uint32_t instruction, std::uint64_t pc);
-  void emit_move_wide(std::uint32_t instruction);
-  void emit_add_sub_immediate(std::uint32_t instruction);
-  void emit_add_sub_extended(std::uint32_t instruction);
-  void emit_logical_immediate(std::uint32_t instruction);
-  void emit_logical_shifted(std::uint32_t instruction);
-  void emit_add_sub_carry(std::uint32_t instruction);
-  void emit_conditional_select(std::uint32_t instruction);
-  void emit_integer_min_max(std::uint32_t instruction, bool immediate);
-  void emit_bit_reverse_count(std::uint32_t instruction);
-  /* CNT without FEAT_CSSC or AdvSIMD, for streaming translations. */
-  void emit_gpr_population_count(bool wide, unsigned source,
-                                 unsigned result);
-  void emit_multiply_add(std::uint32_t instruction);
-  [[nodiscard]] bool emit_flag_manipulation(std::uint32_t instruction);
-  [[nodiscard]] static bool valid_move_wide(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool valid_shifted_register(std::uint32_t instruction,
-                                                   bool add_sub) noexcept;
-  [[nodiscard]] static bool
-  valid_extended_register(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_logical_immediate(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool valid_bitfield(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_multiply_add(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_bit_reverse_count(std::uint32_t instruction) noexcept;
-
-  [[nodiscard]] bool emit_basic_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_fused_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_integer_to_floating(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_to_integer(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_floating_javascript_convert(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_precision_convert(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_round(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_unary(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_horizontal(std::uint32_t instruction);
-  [[nodiscard]] bool emit_floating_reciprocal(std::uint32_t instruction);
-  [[nodiscard]] bool
-  host_supports_floating_type(std::uint32_t instruction) const;
-  void emit_floating_compare(std::uint32_t instruction, bool conditional);
-  void emit_floating_select(std::uint32_t instruction);
-  void emit_floating_move(std::uint32_t instruction, bool immediate);
-
-  [[nodiscard]] static bool
-  valid_simd_three_same_integer(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_bitwise_register(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_three_same_integer(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_arithmetic_narrow(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_widening(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_narrow_move(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_two_register_integer(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_unsigned_estimate(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_fmulx(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_fmulx(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_fmulx(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_dot(std::uint32_t instruction);
-  [[nodiscard]] bool emit_half_fused_long(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_multiply_long(std::uint32_t instruction);
-  [[nodiscard]] bool emit_bfloat_matrix(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_dot(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_dot(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_dot(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_matrix(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_matrix(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_matrix(std::uint32_t instruction);
   [[nodiscard]] static bool
   recognized_simd_floating_indexed(std::uint32_t instruction) noexcept;
   [[nodiscard]] static bool
@@ -337,27 +299,6 @@ protected:
   recognized_simd_integer_indexed(std::uint32_t instruction) noexcept;
   [[nodiscard]] static bool
   valid_simd_integer_indexed(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_integer_indexed(std::uint32_t instruction);
-  [[nodiscard]] static bool
-  recognized_simd_rdm(std::uint32_t instruction) noexcept;
-  [[nodiscard]] static bool
-  valid_simd_rdm(std::uint32_t instruction) noexcept;
-  [[nodiscard]] bool emit_simd_rdm(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_floating_compare(std::uint32_t instruction);
-  [[nodiscard]] bool
-  emit_simd_floating_complex(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_floating_indexed(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_extract(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_table_lookup(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_permute(std::uint32_t instruction);
-
-  [[nodiscard]] bool emit_crc32(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_aes(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_pmull(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha1_sha2(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha512(std::uint32_t instruction);
-  [[nodiscard]] bool emit_simd_sha3(std::uint32_t instruction);
 
 private:
   static constexpr unsigned unbound_guest = 32U;
@@ -417,6 +358,15 @@ private:
   allocate_vector_slot(unsigned guest);
   void flush_gprs(std::uint16_t mask);
   void flush_vectors(std::uint32_t mask);
+  /* Called with the mask before the stores of flush_vectors, for a
+   * translation whose vector registers hold a value that has not reached
+   * the register that is stored (the A32 translation's D shadows). */
+  using VectorFlushPrelude = void (*)(void *, std::uint32_t);
+  void attach_vector_flush_prelude(void *context,
+                                   VectorFlushPrelude prelude) noexcept {
+    vector_flush_context_ = context;
+    vector_flush_prelude_ = prelude;
+  }
 
   const ::uml::cpu::HostCapabilities &host_{::uml::cpu::host_capabilities()};
   std::array<GprSlot, resident_gpr_hosts.size()> gpr_slots_{};
@@ -426,6 +376,10 @@ private:
   std::size_t window_saved_limit_{};
   std::uint16_t exit_gpr_mask_{};
   bool resident_across_links_{};
+  bool bulk_gpr_flush_{};
+  std::optional<std::size_t> bulk_flush_label_;
+  bool count_link_transitions_{};
+  LinkExitCounts *link_exit_counts_{};
   unsigned link_pointer_{12U};
   unsigned link_scratch_{13U};
   std::uint32_t exit_vector_mask_{};
@@ -433,6 +387,8 @@ private:
   bool exit_gpr_mask_set_{};
   bool exit_vector_mask_set_{};
   bool gpr_cache_enabled_{};
+  void *vector_flush_context_{};
+  VectorFlushPrelude vector_flush_prelude_{};
   void *family_emitter_{};
   bool *family_native_fp_{};
   void *link_context_{};

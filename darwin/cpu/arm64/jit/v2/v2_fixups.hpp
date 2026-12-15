@@ -50,6 +50,12 @@ class FixupTable final {
 public:
 	[[nodiscard]] bool add(Fixup fixup) noexcept;
 	void clear() noexcept { count_ = 0; }
+	/* Drops the fixups after the first `count`. */
+	void truncate(std::size_t count) noexcept
+	{
+		if (count < count_)
+			count_ = count;
+	}
 	/* Sets the target of the fixup at `index`, a word of the unit. */
 	void retarget(std::size_t index, std::uint32_t target) noexcept
 	{

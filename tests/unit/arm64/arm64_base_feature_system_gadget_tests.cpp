@@ -45,4 +45,5 @@ int main()
 {
 	unavailable_aliases_fold_to_one_terminal();
 	std::puts("arm64-base-feature-system-gadget: specialization passed");
+	return 0;
 }

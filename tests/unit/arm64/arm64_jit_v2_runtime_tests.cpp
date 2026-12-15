@@ -7,6 +7,7 @@
  */
 #include "jit_exclusive_run_support.hpp"
 #include "jit_test_support.hpp"
+#include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_runtime_contract.hpp"
 #include "cpu/arm64/jit/v2/v2_compiler.hpp"
 #include "cpu/arm64/jit/v2/v2_indirect.hpp"
@@ -15,6 +16,7 @@
 #include "cpu/arm64/jit/v2/v2_runtime.hpp"
 #include "cpu/arm64/jit/v2/v2_unit.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <csignal>
@@ -23,7 +25,9 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <execinfo.h>
+#include <limits>
 #include <memory>
+#include <new>
 #include <pthread.h>
 #include <set>
 #include <thread>
@@ -123,6 +127,7 @@ public:
 			v2::use_slabs(arena);
 		else
 			arena.enable_slabs(v2::thunk_words(), slab_bytes);
+		context.sites.set_base(arena.base());
 	}
 
 	/* Installs the unit and returns its code. */
@@ -130,7 +135,8 @@ public:
 	{
 		unit.finish();
 		require(unit.ok());
-		const auto installed = v2::install(arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(
+			arena, unit, static_cast<std::uint32_t>(context.sites.size()));
 		require(installed.status == v2::InstallStatus::installed);
 		return installed.code;
 	}
@@ -188,8 +194,9 @@ void the_exit_table_gives_each_exit_its_resume_and_refund()
 			pc);
 		require(v2::exit_row(ExitKind::illegal).event ==
 			Event::illegal_instruction);
+		/* Nothing retires at an illegal instruction. */
 		require(v2::exit_refund(ExitKind::illegal, length, index) ==
-			length - 1 - index);
+			length - index);
 		require(v2::exit_resume_pc(ExitKind::illegal, unit_pc, index, 0) == pc);
 		require(v2::exit_row(ExitKind::semantic).event == Event::continued);
 		require(v2::exit_row(ExitKind::code_changed).event ==
@@ -314,7 +321,7 @@ void each_exit_reports_what_its_row_says()
 		    Resumes::the_next_word, true},
 		Row{ExitKind::breakpoint, Event::breakpoint, Resumes::the_word, true},
 		Row{ExitKind::illegal, Event::illegal_instruction,
-		    Resumes::the_word, true},
+		    Resumes::the_word, false},
 		Row{ExitKind::fault, Event::memory_fault, Resumes::the_word, false},
 		/* A semantic operation that completed, and an ISB that found the
 		 * code changed: the next word, the dispatcher decides. */
@@ -452,7 +459,9 @@ void a_step_enters_past_the_charge_and_retires_its_instructions()
 [[nodiscard]] const void *install_lowered(Fixture &fixture, UnitBuilder &unit)
 {
 	require(unit.ok());
-	const auto installed = v2::install(fixture.arena, unit.words(), unit.fixups());
+	const auto installed = v2::install(
+		fixture.arena, unit,
+		static_cast<std::uint32_t>(fixture.context.sites.size()));
 	require(installed.status == v2::InstallStatus::installed);
 	return installed.code;
 }
@@ -890,8 +899,7 @@ void a_unit_in_a_later_slab_exits_through_its_own_thunk()
 		const auto place = fixture.arena.placement(unit.words().size_bytes());
 		if (!place)
 			break;
-		const auto installed =
-			v2::install(fixture.arena, unit.words(), unit.fixups());
+		const auto installed = v2::install(fixture.arena, unit, 0);
 		require(installed.status == v2::InstallStatus::installed &&
 			installed.code == place.code);
 		thunks.insert(place.thunk);
@@ -942,8 +950,7 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing()
 	unit.emit(nop);
 	unit.exit(ExitKind::end, 0, 0);
 	unit.finish();
-	const auto refused =
-		v2::install(bare, unit.words(), unit.fixups());
+	const auto refused = v2::install(bare, unit, 0);
 	require(refused.status == v2::InstallStatus::out_of_reach);
 }
 
@@ -952,25 +959,25 @@ void a_unit_that_does_not_reach_is_refused_and_stores_nothing()
  * by. Units here are hand-built with the entries of the context replaced, so
  * that what the bridge restores is the bridge's. */
 
-/* One site per access, recorded as the executor records it. */
-void record_sites(v2::RuntimeContext &context, const UnitBuilder &unit,
+/* The number a stub of `unit` carries, from its words. */
+[[nodiscard]] std::uint32_t stub_number(UnitBuilder &unit, std::size_t site)
+{
+	const auto word = unit.sites()[site].stub_word;
+	const auto low = (unit.words()[word] >> 5U) & 0xffffU;
+	const auto high = (unit.words()[word + 1U] >> 5U) & 0xffffU;
+	return low | (high << 16U);
+}
+
+/* One site per access, recorded as the executor records it: after the unit
+ * was installed from the size the table has now. */
+void record_sites(v2::RuntimeContext &context, UnitBuilder &unit,
 		  const void *code)
 {
 	require(context.sites.reserve_more(unit.sites().size()));
-	const auto base = reinterpret_cast<std::uint64_t>(code);
-	for (const auto &record : unit.sites()) {
-		v2::MemSite site;
-		site.pc = unit.pc() + 4U * record.index;
-		site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-		site.instruction = record.instruction;
-		site.stub = base + 4U * record.stub_word;
-		site.resume = base + 4U * record.resume_word;
-		site.helper = record.helper;
-		site.write = record.write;
-		site.span = record.span;
-		site.sp_base = record.sp_base;
-		context.sites.add(site);
-	}
+	const auto base = static_cast<std::uint32_t>(context.sites.size());
+	for (std::size_t site = 0; site < unit.sites().size(); ++site)
+		require(stub_number(unit, site) == base + site);
+	require(v2::register_sites(context.sites, unit, code, base));
 }
 
 /* Lowers the guest word `access` as instruction `index` of `unit`. */
@@ -1007,7 +1014,7 @@ std::uintptr_t refill_host_page = 0;
 	const auto *site = context->sites.find(stub);
 	require(site != nullptr);
 	/* The host's address of the access, as a delta from the guest's. */
-	return {site->resume,
+	return {reinterpret_cast<std::uint64_t>(context->sites.base()) + site->resume,
 		refill_host_page + (address & 0xfffU) - address};
 }
 
@@ -1017,7 +1024,8 @@ std::uintptr_t refill_host_page = 0;
 v2::RefillResult clobbering_refill(v2::RuntimeContext *context,
 				   uml::memory::Tlb *, std::uint64_t stub,
 				   std::uint64_t address,
-				   std::uint64_t guest_sp) noexcept
+				   std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	const auto result = serve(context, stub, address, guest_sp);
 	asm volatile(
@@ -1085,9 +1093,122 @@ v2::RefillResult clobbering_refill(v2::RuntimeContext *context,
 v2::RefillResult plain_refill(v2::RuntimeContext *context,
 			      uml::memory::Tlb *, std::uint64_t stub,
 			      std::uint64_t address,
-			      std::uint64_t guest_sp) noexcept
+			      std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	return serve(context, stub, address, guest_sp);
+}
+
+bool streaming_terminal;
+bool streaming_refill_saw_host_mode;
+
+v2::RefillResult streaming_proof_refill(v2::RuntimeContext *context,
+				       uml::memory::Tlb *tlb,
+				       std::uint64_t stub, std::uint64_t address,
+				       std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
+{
+	streaming_refill_saw_host_mode =
+		arm64::host_streaming_state_clear(uml::cpu::host_capabilities());
+	if (!streaming_refill_saw_host_mode)
+		return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
+	const auto result = clobbering_refill(context, tlb, stub, address, guest_sp,
+					      nullptr, nullptr, 0);
+	asm volatile("msr fpcr, %0" :: "r"(refill_seen.fpcr));
+	/* The ABI does not preserve FPSR across a C++ call. The terminal
+	 * path still has to return its caller's flags. */
+	return streaming_terminal
+		       ? v2::RefillResult{0, reinterpret_cast<std::uint64_t>(
+					      context->sites.find(stub))}
+		       : result;
+}
+
+void streaming_pair_refill_restores_the_bridge_and_caller()
+{
+	const auto &host = uml::cpu::host_capabilities();
+	if (!arm64::implements_sme(host)) {
+		std::puts("streaming pair refill skipped: SME profile unavailable");
+		return;
+	}
+	constexpr std::uint32_t ldp_q0_q1_x2 = 0xad40'0440U;
+	constexpr std::uint32_t add_x17_x17_one = 0x9100'0631U;
+	constexpr std::uint32_t svc = 0xd400'0001U;
+	const std::array words{ldp_q0_q1_x2, add_x17_x17_one, svc};
+	constexpr std::array<std::uint64_t, 8> sentinels{
+		0x5eed'0008'0000'0008ULL, 0x5eed'0009'0000'0009ULL,
+		0x5eed'000a'0000'000aULL, 0x5eed'000b'0000'000bULL,
+		0x5eed'000c'0000'000cULL, 0x5eed'000d'0000'000dULL,
+		0x5eed'000e'0000'000eULL, 0x5eed'000f'0000'000fULL};
+	for (const auto terminal : {false, true}) {
+		Fixture fixture;
+		fixture.context.flags = v2::streaming_entry_flags(arm64::svcr_sm, false);
+		fixture.context.entries.refill = &streaming_proof_refill;
+		streaming_terminal = terminal;
+		streaming_refill_saw_host_mode = false;
+		refill_seen = {};
+
+		UnitBuilder unit{unit_pc, words.size()};
+		require(v2::unit_length(words, false, arm64::svcr_sm) == words.size());
+		v2::lower_unit(unit, words, arm64::svcr_sm);
+		require(unit.ok());
+		const auto installed = v2::install(fixture.arena, unit, 0);
+		require(installed.status == v2::InstallStatus::installed);
+		record_sites(fixture.context, unit, installed.code);
+
+		alignas(16) std::array<std::byte, 32> data{};
+		data.fill(std::byte{0x73});
+		refill_host_page = reinterpret_cast<std::uintptr_t>(data.data());
+		auto cpu = distinct_state();
+		auto file = arm64::SmeRegisterFile::for_host(host);
+		cpu.bind_sme_registers(file);
+		cpu.pc = unit_pc;
+		cpu.registers[2] = 0x6300'0000U;
+		cpu.nzcv = 0xa000'0000U;
+		cpu.svcr = arm64::svcr_sm;
+		const auto svl = file.svl();
+		std::memset(file.data(), 0, arm64::sme_storage_size(svl));
+		for (unsigned z = 0; z < 32; ++z)
+			std::memset(file.data() + arm64::sme_z_offset(svl, z), z + 1U, svl);
+		const auto before = cpu.registers;
+		const auto sp = cpu.sp;
+		std::array<std::uint64_t, 8> seen{};
+		std::uint64_t host_fpsr = 0;
+		std::uint64_t after = 0;
+		constexpr std::uint64_t fpsr = 0x10;
+		asm volatile("mrs %0, fpsr" : "=r"(host_fpsr));
+		asm volatile("msr fpsr, %0" :: "r"(fpsr));
+		const auto result = unpack(uml_v2_test_enter_between_d8_to_d15(
+			&cpu, fixture.tlb.get(), installed.code, v2::dispatch_budget,
+			v2::dispatch_budget, &fixture.context, sentinels.data(), seen.data()));
+		asm volatile("mrs %0, fpsr" : "=r"(after));
+		asm volatile("msr fpsr, %0" :: "r"(host_fpsr));
+		require(streaming_refill_saw_host_mode);
+		if (seen != sentinels || after != fpsr || refill_seen.fpsr != fpsr)
+			std::fprintf(stderr,
+				"streaming terminal=%d d8-d15=%s fpsr=%#llx refill=%#llx\n",
+				terminal, seen == sentinels ? "equal" : "changed",
+				static_cast<unsigned long long>(after),
+				static_cast<unsigned long long>(refill_seen.fpsr));
+		require(seen == sentinels && after == fpsr && refill_seen.fpsr == fpsr);
+		require(refill_seen.calls == 1 && refill_seen.address == before[2]);
+		require(result.event == (terminal ? Event::memory_fault : Event::system_call));
+		require(result.retired == (terminal ? 0U : words.size()));
+		require(cpu.pc == unit_pc + (terminal ? 0U : words.size() * 4U));
+		require(cpu.nzcv == 0xa000'0000U && cpu.sp == sp);
+		for (unsigned gpr = 0; gpr < before.size(); ++gpr)
+			require(cpu.registers[gpr] == before[gpr] + (!terminal && gpr == 17));
+		for (unsigned z = 0; z < 32; ++z) {
+			const auto *value = file.data() + arm64::sme_z_offset(svl, z);
+			for (unsigned offset = 0; offset < svl; ++offset) {
+				const auto expected = !terminal && z < 2
+					? (offset < 16 ? 0x73U : 0U) : z + 1U;
+				require(value[offset] == static_cast<std::byte>(expected));
+			}
+		}
+		require(arm64::host_streaming_state_clear(host));
+		std::printf("native streaming LDP Q: %s, SVL %u bytes\n",
+			    terminal ? "faulting terminal" : "inline resume", svl);
+	}
 }
 
 [[nodiscard]] constexpr std::uint32_t dup_2d(unsigned rd, unsigned rn)
@@ -1101,9 +1222,6 @@ v2::RefillResult plain_refill(v2::RuntimeContext *context,
 	return 0xad00'0000U | (((offset / 16U) & 0x7fU) << 15U) | (rt2 << 10U) |
 	       (rn << 5U) | rt;
 }
-
-constexpr std::uint32_t msr_fpcr_x26 = 0xd51b'441aU;
-constexpr std::uint32_t msr_fpsr_x26 = 0xd51b'443aU;
 
 [[nodiscard]] constexpr std::uint32_t mrs_fpcr(unsigned rt)
 {
@@ -1185,87 +1303,334 @@ void a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15()
 	}
 }
 
+/* The environment pairs of the bridge rows: the guest's (FZ, and the
+ * cumulative flags with QC), the host's that CpuState keeps for it, and what
+ * the clobbering refill writes over whatever it finds. */
+constexpr std::uint64_t bridge_guest_fpcr = 0x0100'0000U;
+constexpr std::uint64_t bridge_guest_fpsr = 0x0800'0013U;
+constexpr std::uint64_t bridge_host_fpcr = 0x00c0'0000U;
+constexpr std::uint64_t clobbered_fpcr = 0x0300'0000U;
+constexpr std::uint64_t clobbered_fpsr_bits = 0x9fU;
+
+/* How a run of the bridge is set up. */
+struct BridgeCase final {
+	/* The dispatch's flags (UML_V2_FLAG_*). */
+	std::uint64_t flags{};
+	/* Whether the guest's FP environment is live in the host's registers
+	 * (CpuState::gadget_fp_active), whatever the flags say. */
+	bool active{};
+	/* The FPSR of the host pair CpuState keeps for an active environment. */
+	std::uint64_t host_fpsr{0x10};
+	/* The guest's FPSR while it is active. */
+	std::uint64_t guest_fpsr{bridge_guest_fpsr};
+	decltype(v2::ContextEntries::refill) refill{&clobbering_refill};
+	/* Null leaves the context's own terminal function. */
+	decltype(v2::ContextEntries::terminal) terminal{};
+};
+
+/* What a run of the bridge left. */
+struct BridgeRun final {
+	Outcome outcome{};
+	CpuState before{};
+	CpuState cpu{};
+	/* q0-q31 as the unit saw them after the refill (words 0-63), then its
+	 * FPCR, its FPSR and the x16 and x17 the refill left. */
+	std::array<std::uint64_t, 68> dump{};
+	/* The host's FPCR and FPSR once the unit left, before the process's own
+	 * are back. */
+	std::uint64_t hardware_fpcr{};
+	std::uint64_t hardware_fpsr{};
+};
+
+/* Runs the unit with `fpcr` and `fpsr` in the host's registers and returns
+ * the pair the unit left there. The process's own pair is back afterwards. */
+[[gnu::noinline]] Outcome run_under_environment(Fixture &fixture,
+						const void *code, CpuState &cpu,
+						std::uint64_t fpcr,
+						std::uint64_t fpsr,
+						std::uint64_t &final_fpcr,
+						std::uint64_t &final_fpsr)
+{
+	std::uint64_t saved_fpcr = 0;
+	std::uint64_t saved_fpsr = 0;
+	asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(saved_fpsr));
+	asm volatile("msr fpcr, %0" ::"r"(fpcr));
+	asm volatile("msr fpsr, %0" ::"r"(fpsr));
+	const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
+	asm volatile("mrs %0, fpcr" : "=r"(final_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(final_fpsr));
+	asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
+	asm volatile("msr fpsr, %0" ::"r"(saved_fpsr));
+	return outcome;
+}
+
+alignas(4096) std::array<std::uint64_t, 512> bridge_host_page{};
+alignas(16) std::array<std::uint64_t, 68> bridge_dump{};
+
+/* The unit: instruction 0 fills the vector file, instruction 1 is a load
+ * that misses, and what follows it dumps what the refill left to the unit. */
+[[nodiscard]] BridgeRun run_bridge_case(const BridgeCase &setup)
+{
+	Fixture fixture;
+	bridge_host_page = {};
+	bridge_host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
+	bridge_dump = {};
+	refill_host_page = reinterpret_cast<std::uintptr_t>(bridge_host_page.data());
+	refill_seen = {};
+	fixture.context.entries.refill = setup.refill;
+	if (setup.terminal != nullptr)
+		fixture.context.entries.terminal = setup.terminal;
+	fixture.context.flags = setup.flags;
+
+	UnitBuilder unit{unit_pc, 2};
+	for (unsigned index = 0; index < 32; ++index) {
+		unit.load_constant(v2::scratch0, q_pattern(index));
+		unit.emit(dup_2d(index, v2::scratch0));
+	}
+	lower_access(unit, 0xf940'0020U, 1);
+	for (unsigned pair = 0; pair < 16; ++pair)
+		unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
+	/* x16 and x17 as the refill left them to the unit, before the reads of
+	 * the FP environment reuse them. */
+	unit.emit(0xf900'0000U | (66U << 10U) | (2U << 5U) | 16U);
+	unit.emit(0xf900'0000U | (67U << 10U) | (2U << 5U) | 17U);
+	unit.emit(mrs_fpcr(16));
+	unit.emit(mrs_fpsr(17));
+	unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
+	unit.emit(0xf900'0000U | (65U << 10U) | (2U << 5U) | 17U);
+	unit.exit(ExitKind::end, 1, unit_pc + 8);
+	const auto *code = fixture.install(unit);
+	record_sites(fixture.context, unit, code);
+
+	BridgeRun run;
+	run.cpu = distinct_state();
+	run.cpu.registers[1] = 0x6000'0000'0000ULL + 8;
+	run.cpu.registers[2] = reinterpret_cast<std::uintptr_t>(bridge_dump.data());
+	run.cpu.nzcv = 0x6000'0000U;
+	run.cpu.sp = 0x7fff'0000'1230ULL;
+	run.before = run.cpu;
+	std::uint64_t fpcr = bridge_host_fpcr;
+	std::uint64_t fpsr = setup.host_fpsr;
+	if (setup.active) {
+		run.cpu.gadget_fp_active = true;
+		run.cpu.gadget_host_fpcr = bridge_host_fpcr;
+		run.cpu.gadget_host_fpsr = setup.host_fpsr;
+		fpcr = bridge_guest_fpcr;
+		fpsr = setup.guest_fpsr;
+	}
+	run.outcome = run_under_environment(fixture, code, run.cpu, fpcr, fpsr,
+					    run.hardware_fpcr, run.hardware_fpsr);
+	run.dump = bridge_dump;
+	return run;
+}
+
+/* What every run of the bridge keeps, whatever the unit holds: the unit's
+ * registers and flags, and the access's result. */
+void require_bridge_kept_the_guest_registers(const BridgeRun &run)
+{
+	require(run.outcome.event == Event::continued);
+	/* Both instructions retired, the access through the refill. */
+	require(run.outcome.retired == 2);
+	require(refill_seen.calls == 1);
+	require(refill_seen.address == run.before.registers[1]);
+	require(refill_seen.guest_sp == run.before.sp);
+	require(run.cpu.registers[0] == bridge_host_page[1]);
+	for (unsigned index = 3; index < 16; ++index)
+		require(run.cpu.registers[index] == run.before.registers[index]);
+	/* The refill clobbered x16 and x17: the unit has its own back. */
+	require(run.dump[66] == run.before.registers[16]);
+	require(run.dump[67] == run.before.registers[17]);
+	require(run.cpu.registers[30] == run.before.registers[30]);
+	require(run.cpu.nzcv == run.before.nzcv);
+}
+
 /* The refill may use every caller-saved register, every vector register and
- * the flags and the FP environment, and the unit goes on with its own. */
+ * the flags and the FP environment, and the unit goes on with its own: the
+ * vector file when its dispatch says it holds it, and the guest's FP pair
+ * when that is live in the host's registers (whether the dispatch's flags
+ * ask for the environment or not). */
 void the_bridge_keeps_what_the_refill_may_not_change()
 {
-	for (const bool host_pair : {false, true}) {
-		Fixture fixture;
-		alignas(4096) static std::array<std::uint64_t, 512> host_page{};
-		alignas(16) static std::array<std::uint64_t, 68> dump{};
-		host_page = {};
-		host_page[1] = 0x0f0f'1e1e'2d2d'3c3cULL;
-		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
-		refill_seen = {};
-		fixture.context.entries.refill = &clobbering_refill;
-
-		constexpr std::uint64_t guest_fpcr = 0x0100'0000U;
-		constexpr std::uint64_t guest_fpsr = 0x0000'0003U;
-		UnitBuilder unit{unit_pc, 2};
-		/* Instruction 0 sets the vector registers and the FP environment. */
-		for (unsigned index = 0; index < 32; ++index) {
-			unit.load_constant(v2::scratch0, q_pattern(index));
-			unit.emit(dup_2d(index, v2::scratch0));
+	for (const bool active : {false, true}) {
+		for (const std::uint64_t flags :
+		     {std::uint64_t{UML_V2_FLAG_VECTORS},
+		      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+			const auto run =
+				run_bridge_case({.flags = flags, .active = active});
+			require_bridge_kept_the_guest_registers(run);
+			/* All 32 registers in full survive. */
+			for (unsigned index = 0; index < 32; ++index)
+				require(run.dump[2 * index] == q_pattern(index) &&
+					run.dump[2 * index + 1] == q_pattern(index));
+			if (active) {
+				/* The refill saw the host pair, and the unit has the
+				 * guest's own back. */
+				require(refill_seen.fpcr == bridge_host_fpcr);
+				require(refill_seen.fpsr == 0x10U);
+				require(run.dump[64] == bridge_guest_fpcr);
+				require(run.dump[65] == bridge_guest_fpsr);
+				require(run.cpu.registers[17] == bridge_guest_fpsr);
+				require(run.cpu.gadget_fp_active);
+				require(run.hardware_fpcr == bridge_guest_fpcr);
+				require(run.hardware_fpsr == bridge_guest_fpsr);
+			} else {
+				/* Nothing of the guest's is in the host's registers:
+				 * the refill saw the pair the host had, and the bridge
+				 * puts no pair back, so what it left is the unit's
+				 * (the switches are serializing, and the bridge makes
+				 * none that no guest state asks for). */
+				require(refill_seen.fpcr == bridge_host_fpcr);
+				require(refill_seen.fpsr == 0x10U);
+				require(run.dump[64] == clobbered_fpcr);
+				require((run.dump[65] & clobbered_fpsr_bits) ==
+					clobbered_fpsr_bits);
+				require(!run.cpu.gadget_fp_active);
+			}
 		}
-		unit.load_constant(v2::scratch0, guest_fpcr);
-		unit.emit(msr_fpcr_x26);
-		unit.load_constant(v2::scratch0, guest_fpsr);
-		unit.emit(msr_fpsr_x26);
-		/* Instruction 1: ldr x0, [x1], which misses. */
-		lower_access(unit, 0xf940'0020U, 1);
-		for (unsigned pair = 0; pair < 16; ++pair)
-			unit.emit(stp_q(2 * pair, 2 * pair + 1, 2, 32 * pair));
-		/* x16 and x17 as the refill left them to the unit, before the
-		 * reads of the FP environment reuse them. */
-		unit.emit(0xf900'0000U | (66U << 10U) | (2U << 5U) | 16U);
-		unit.emit(0xf900'0000U | (67U << 10U) | (2U << 5U) | 17U);
-		unit.emit(mrs_fpcr(16));
-		unit.emit(mrs_fpsr(17));
-		unit.emit(0xf900'0000U | (64U << 10U) | (2U << 5U) | 16U);
-		unit.emit(0xf900'0000U | (65U << 10U) | (2U << 5U) | 17U);
-		unit.exit(ExitKind::end, 1, unit_pc + 8);
-		const auto *code = fixture.install(unit);
-		record_sites(fixture.context, unit, code);
+	}
+}
 
+/* A unit whose dispatch holds no vectors has none in q0-q31 (the guest's are
+ * in CpuState), so the bridge spills and reloads none: what the refill did
+ * to the caller-saved vector registers stays. The guest's FP environment may
+ * still be live then (an AOT step, a legacy block or a dispatch that needed
+ * none left it), and is the bridge's to protect all the same. */
+void the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them()
+{
+	for (const bool active : {false, true}) {
+		const auto run = run_bridge_case({.flags = 0, .active = active});
+		require_bridge_kept_the_guest_registers(run);
+		/* The clobbered registers that no calling convention preserves
+		 * were not restored (v8-v15's low halves are the callee's to
+		 * keep, and the refill's compiler does). */
+		for (unsigned index = 0; index < 32; ++index) {
+			if (index >= 8 && index < 16)
+				continue;
+			require(run.dump[2 * index] == ~std::uint64_t{0} &&
+				run.dump[2 * index + 1] == ~std::uint64_t{0});
+		}
+		require(refill_seen.fpcr == bridge_host_fpcr);
+		require(refill_seen.fpsr == 0x10U);
+		if (active) {
+			require(run.dump[64] == bridge_guest_fpcr);
+			require(run.dump[65] == bridge_guest_fpsr);
+			require(run.cpu.gadget_fp_active);
+		} else {
+			require(run.dump[64] == clobbered_fpcr);
+			require(!run.cpu.gadget_fp_active);
+		}
+	}
+}
+
+/* A refill that names the number it was handed and has the unit take the
+ * terminal exit of a site that no record numbers. */
+v2::RefillResult numbering_refill(v2::RuntimeContext *, uml::memory::Tlb *,
+				  std::uint64_t stub, std::uint64_t address,
+				  std::uint64_t guest_sp,
+				   std::byte *, std::byte *, std::int64_t) noexcept
+{
+	static const v2::MemSite fatal{.helper = v2::Helper::fatal};
+	++refill_seen.calls;
+	refill_seen.stub = stub;
+	refill_seen.address = address;
+	refill_seen.guest_sp = guest_sp;
+	return {0, reinterpret_cast<std::uint64_t>(&fatal)};
+}
+
+/* A unit is numbered from the base it is installed with: each stub carries the
+ * index of its site in the order of the unit's sites, a stub that was not
+ * numbered carries the number no record has, and placing the unit again
+ * numbers it from the new base. */
+void install_numbers_the_stubs_from_the_base_it_is_given()
+{
+	Fixture fixture;
+	UnitBuilder unit{unit_pc, 3};
+	lower_access(unit, 0xf9400025, 0);  // ldr x5, [x1]
+	lower_access(unit, 0xf9000023, 1);  // str x3, [x1]
+	lower_access(unit, 0xf9400426, 2);  // ldr x6, [x1, #8]
+	unit.exit(ExitKind::end, 2);
+	unit.finish();
+	require(unit.ok() && unit.sites().size() == 3);
+	for (std::size_t site = 0; site < 3; ++site)
+		require(stub_number(unit, site) == v2::unnumbered_site);
+	for (const std::uint32_t base : {7U, 0U, 100000U}) {
+		const auto installed = v2::install(fixture.arena, unit, base);
+		require(installed.status == v2::InstallStatus::installed);
+		for (std::size_t site = 0; site < 3; ++site)
+			require(stub_number(unit, site) == base + site);
+		/* The installed code carries the number, not the builder's words
+		 * alone: the first access misses, and the refill is handed the
+		 * first stub's number, whose upper half is in its own word. */
+		fixture.context.entries.refill = &numbering_refill;
+		refill_seen = {};
 		CpuState cpu = distinct_state();
-		cpu.registers[1] = 0x6000'0000'0000ULL + 8;
-		cpu.registers[2] = reinterpret_cast<std::uintptr_t>(dump.data());
-		cpu.nzcv = 0x6000'0000U;
-		cpu.sp = 0x7fff'0000'1230ULL;
-		const auto before = cpu;
-		/* The host pair the bridge installs when the guest's environment is
-		 * live in the host (CpuState::gadget_fp_active). */
-		cpu.gadget_fp_active = host_pair;
-		cpu.gadget_host_fpcr = 0x00c0'0000U;
-		cpu.gadget_host_fpsr = 0x0000'0010U;
-		std::uint64_t saved_fpcr = 0;
-		asm volatile("mrs %0, fpcr" : "=r"(saved_fpcr));
-		const auto outcome = run_keeping_d8_to_d15(fixture, code, cpu);
-		asm volatile("msr fpcr, %0" ::"r"(saved_fpcr));
-		require(outcome.event == Event::continued);
-		/* Both instructions retired, the access through the refill. */
-		require(outcome.retired == 2);
-		require(refill_seen.calls == 1);
-		require(refill_seen.address == before.registers[1]);
-		require(refill_seen.guest_sp == before.sp);
-		require(cpu.registers[0] == host_page[1]);
-		for (unsigned index = 3; index < 16; ++index)
-			require(cpu.registers[index] == before.registers[index]);
-		require(cpu.registers[17] == guest_fpsr);
-		/* The refill clobbered x16 and x17: the unit has its own back. */
-		require(dump[66] == before.registers[16]);
-		require(dump[67] == before.registers[17]);
-		require(cpu.registers[30] == before.registers[30]);
-		require(cpu.nzcv == before.nzcv);
-		for (unsigned index = 0; index < 32; ++index)
-			require(dump[2 * index] == q_pattern(index) &&
-				dump[2 * index + 1] == q_pattern(index));
-		/* The guest's own environment is what the unit sees after. */
-		require(dump[64] == guest_fpcr && dump[65] == guest_fpsr);
-		/* The refill saw the host pair when it was installed, and the
-		 * guest's own environment when it was not. */
-		require(refill_seen.fpcr == (host_pair ? 0x00c0'0000U : guest_fpcr));
-		require(refill_seen.fpsr == (host_pair ? 0x10U : guest_fpsr));
+		cpu.registers[1] = 0x6000'0000'1000ULL;
+		cpu.pc = unit_pc;
+		require(fixture.run(installed.code, cpu).event == Event::fatal);
+		require(refill_seen.calls == 1 && refill_seen.stub == base);
+	}
+	/* Numbers that would reach the placeholder are refused with the arena
+	 * as it was. */
+	const auto before = fixture.arena.placement(16);
+	const auto refused = v2::install(fixture.arena, unit, v2::unnumbered_site - 2U);
+	require(refused.status == v2::InstallStatus::out_of_reach);
+	require(fixture.arena.placement(16).code == before.code);
+	require(v2::install(fixture.arena, unit, v2::unnumbered_site - 3U).status ==
+		v2::InstallStatus::installed);
+}
+
+/* A stub whose number no record has takes the fatal exit: it never resumes at
+ * another unit's label, whether the table holds fewer records than the number
+ * (a unit numbered from a table that was not the one it was registered in) or
+ * the stub was never numbered.  The displaced read is no way around it: the
+ * stubs run with one that covers their address, beside a record that the
+ * cleared table left past its end. */
+void a_stub_that_no_record_numbers_takes_the_fatal_exit()
+{
+	Fixture fixture;
+	const auto cold_unit = [&](std::uint32_t word) {
+		UnitBuilder unit{unit_pc, 2};
+		lower_access(unit, word, 0);
+		unit.exit(ExitKind::end, 1);
+		return unit;
+	};
+	/* Two sites that a miss would resume. */
+	auto first = cold_unit(0xf9400025);  // ldr x5, [x1]
+	auto second = cold_unit(0xf9400026); // ldr x6, [x1]
+	const auto *first_code = fixture.install(first);
+	record_sites(fixture.context, first, first_code);
+	const auto *second_code = fixture.install(second);
+	record_sites(fixture.context, second, second_code);
+	require(fixture.context.sites.size() == 2);
+	require(fixture.context.sites.find(0) != nullptr &&
+		fixture.context.sites.find(1) != nullptr);
+	require(fixture.context.sites.find(2) == nullptr &&
+		fixture.context.sites.find(v2::unnumbered_site) == nullptr);
+	/* A unit numbered past the table, and one that was never numbered. */
+	auto past = cold_unit(0xf9400027);   // ldr x7, [x1]
+	const auto *past_code = fixture.install(past);
+	auto unnumbered = cold_unit(0xf9400028);  // ldr x8, [x1]
+	unnumbered.finish();
+	require(unnumbered.ok());
+	const auto raw = v2::install(fixture.arena, unnumbered.words(), unnumbered.fixups());
+	require(raw.status == v2::InstallStatus::installed);
+	require(stub_number(unnumbered, 0) == v2::unnumbered_site);
+	/* The second site's record stays in memory, past the table's end. */
+	fixture.context.sites.clear();
+	record_sites(fixture.context, first, first_code);
+	require(fixture.context.sites.find(1) == nullptr);
+	static constexpr std::array<std::byte, 4096> displaced{};
+	constexpr std::uint64_t address = 0x6000'0000'1000ULL;
+	fixture.tlb->victim_page = address >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	fixture.tlb->victim_delta =
+		reinterpret_cast<std::uintptr_t>(displaced.data()) - address;
+	for (const void *code : {second_code, past_code, raw.code}) {
+		CpuState cpu = distinct_state();
+		cpu.registers[1] = address;
+		cpu.pc = unit_pc;
+		const auto outcome = fixture.run(code, cpu);
+		require(outcome.event == Event::fatal);
 	}
 }
 
@@ -1278,7 +1643,7 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(table.reserve_more(3));
 	for (std::uint64_t index = 0; index < 3; ++index) {
 		v2::MemSite site;
-		site.stub = 0x1000 + 16 * index;
+		site.pc = 0x1000 + 16 * index;
 		table.add(site);
 	}
 	require(table.size() == 3);
@@ -1289,10 +1654,22 @@ void a_site_table_refuses_what_would_pass_its_capacity()
 	require(table.size() == 0);
 	require(table.reserve_more(4));
 	require(!table.reserve_more(5));
-	/* An arena's capacity is one record to 48 bytes, and a unit's worth at
+	/* An arena's capacity is one record to 64 bytes, and a unit's worth at
 	 * the least. */
-	require(v2::site_capacity(16 * 1024) == 341);
-	require(v2::site_capacity(1024) == v2::maximum_unit_instructions);
+	require(v2::site_capacity(16 * 1024) == 256);
+	require(v2::site_capacity(1024) == v2::UnitBuilder::maximum_sites);
+}
+
+/* The thunk reads a site's helper and flags as one halfword, which is zero
+ * for a plain read whatever the memory the record was made in held. */
+void a_plain_sites_kind_has_no_padding()
+{
+	alignas(v2::MemSite) std::array<std::byte, sizeof(v2::MemSite)> storage;
+	storage.fill(std::byte{0xff});
+	const auto *site = ::new (storage.data()) v2::MemSite;
+	std::uint16_t kind = 0xffff;
+	std::memcpy(&kind, storage.data() + UML_V2_SITE_KIND, sizeof(kind));
+	require(site->helper == v2::Helper::memory && kind == 0);
 }
 
 /* A hit never calls the refill; a miss calls it once and the unit goes on at
@@ -1366,14 +1743,15 @@ std::size_t terminal_retired = 0;
 
 v2::RefillResult refusing_refill(v2::RuntimeContext *context,
 				 uml::memory::Tlb *, std::uint64_t stub,
-				 std::uint64_t, std::uint64_t) noexcept
+				 std::uint64_t, std::uint64_t,
+				   std::byte *, std::byte *, std::int64_t) noexcept
 {
 	return {0, reinterpret_cast<std::uint64_t>(context->sites.find(stub))};
 }
 
 std::uint64_t recording_terminal(CpuState *cpu, uml::memory::Tlb *,
 				 const v2::MemSite *site,
-				 v2::RuntimeContext *) noexcept
+				 v2::RuntimeContext *, v2::MopsAdmission) noexcept
 {
 	++terminal_seen.calls;
 	terminal_seen.pc = cpu->pc;
@@ -1436,6 +1814,284 @@ void the_terminal_exit_reports_the_instruction_and_its_count()
 			require(cpu.pc == unit_pc + 4U * index +
 						  (row.event == Event::continued ? 4U : 0U));
 		}
+	}
+}
+
+/* The records of a table are for the whole arena, whatever its slabs: a unit
+ * in the first slab, with a unit in a later one placed after it, still resumes
+ * where its own stub's record says after a refill, and leaves with its own
+ * instruction, pc and refund through the terminal exit. */
+void a_site_of_the_first_slab_works_after_a_later_slab_is_filled()
+{
+	constexpr std::size_t slab = 16 * 1024;
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	for (const bool terminal : {false, true}) {
+		Fixture fixture{4 * slab, slab};
+		host_page = {};
+		host_page[3] = 0x1234'5678'9abc'def0ULL;
+		refill_host_page = reinterpret_cast<std::uintptr_t>(host_page.data());
+		refill_seen = {};
+		terminal_seen = {};
+		terminal_event = Event::memory_fault;
+		terminal_retired = 0;
+		fixture.context.entries.refill = terminal ? &refusing_refill : &plain_refill;
+		fixture.context.entries.terminal = &recording_terminal;
+		/* The adds before the load; ldr x0, [x1, #24]; add; add. The units
+		 * differ in the adds before the load, so that a unit that resumed at
+		 * the other's resume offset would not run as its own. */
+		const auto make = [&](std::uint64_t pc, unsigned leading) {
+			UnitBuilder unit{pc, 3 + leading};
+			for (unsigned index = 0; index < leading; ++index)
+				unit.emit(add_x0_one);
+			lower_access(unit, 0xf940'0c20U, leading);
+			unit.emit(add_x0_one);
+			unit.emit(add_x0_one);
+			unit.exit(ExitKind::end, 2 + leading, pc + 12 + 4 * leading);
+			return unit;
+		};
+		auto first = make(unit_pc, 1);
+		const auto *first_code = fixture.install(first);
+		record_sites(fixture.context, first, first_code);
+		const auto first_thunk =
+			fixture.arena.placement(16).thunk;
+		/* Units with no access fill the first slab, to where the second
+		 * unit does not fit in it. */
+		auto probe = make(unit_pc + 0x1000, 3);
+		probe.finish();
+		require(probe.ok());
+		const auto second_bytes = probe.words().size_bytes();
+		for (;;) {
+			const auto place = fixture.arena.placement(second_bytes);
+			require(static_cast<bool>(place));
+			if (place.thunk != first_thunk)
+				break;
+			UnitBuilder filler{unit_pc, 8};
+			for (unsigned index = 0; index < 7; ++index)
+				filler.emit(add_x0_one);
+			filler.exit(ExitKind::system_call, 7);
+			filler.finish();
+			require(filler.ok());
+			const auto installed = v2::install(
+				fixture.arena, filler,
+				static_cast<std::uint32_t>(fixture.context.sites.size()));
+			require(installed.status == v2::InstallStatus::installed);
+		}
+		auto second = make(unit_pc + 0x1000, 3);
+		const auto *second_code = fixture.install(second);
+		record_sites(fixture.context, second, second_code);
+		require(fixture.arena.placement(16).thunk != first_thunk);
+		const auto offset = reinterpret_cast<std::uintptr_t>(second_code) -
+				    reinterpret_cast<std::uintptr_t>(fixture.arena.base());
+		require(offset >= slab);
+		struct Unit final {
+			const void *code;
+			std::uint64_t pc;
+			std::uint64_t stub;
+			unsigned leading;
+		};
+		for (const auto &unit : {Unit{first_code, unit_pc, 0, 1},
+					 Unit{second_code, unit_pc + 0x1000, 1, 3}}) {
+			refill_seen = {};
+			terminal_seen = {};
+			CpuState cpu = distinct_state();
+			cpu.registers[0] = 0;
+			cpu.registers[1] = 0x6000'0000'1000ULL;
+			const auto outcome = fixture.run(unit.code, cpu);
+			require(refill_seen.calls == 1 || terminal);
+			if (!terminal) {
+				require(outcome.event == Event::continued &&
+					outcome.retired == 3 + unit.leading);
+				require(refill_seen.stub == unit.stub);
+				/* The load ran, between the adds: x0 holds the page's word
+				 * plus the two adds after it. */
+				require(cpu.registers[0] == host_page[3] + 2);
+			} else {
+				require(terminal_seen.calls == 1);
+				require(outcome.event == Event::memory_fault &&
+					outcome.retired == unit.leading);
+				require(terminal_seen.pc == unit.pc + 4U * unit.leading);
+				require(terminal_seen.instruction == 0xf940'0c20U);
+				require(terminal_seen.refund == 3);
+			}
+		}
+	}
+}
+
+/* A terminal helper that does what the executor's materializer does before
+ * the semantic path may look at CpuState: it ends the guest's environment,
+ * which commits the status the hardware holds. */
+std::uint64_t materializing_terminal(CpuState *cpu, uml::memory::Tlb *,
+				     const v2::MemSite *,
+				     v2::RuntimeContext *, v2::MopsAdmission) noexcept
+{
+	arm64::restore_native_fp_environment(*cpu);
+	cpu->access_fp_state();
+	return arm64::pack_jit_result(Event::memory_fault, 0);
+}
+
+/* The host pair is what the hardware holds once a terminal exit has run, and
+ * the guest's FPSR (its cumulative flags and QC among them) is CpuState's,
+ * whatever the dispatch's flags were. */
+void require_the_environment_ended_with_the_guests_status(
+	const BridgeRun &run, const BridgeCase &setup)
+{
+	require(run.hardware_fpcr == bridge_host_fpcr);
+	require(run.hardware_fpsr == setup.host_fpsr);
+	require(!run.cpu.gadget_fp_active);
+	require(run.cpu.fpsr == (setup.guest_fpsr & arm64::fpsr_writable_mask));
+}
+
+/* A refill that refuses takes the terminal exit, whose helper runs on
+ * CpuState. The guest's pair is in the host's registers while the unit runs,
+ * and the helper's materializer samples that register: the bridge has to give
+ * it the guest's status (the host's pair is what it must find installed, and
+ * the status committed, before the helper starts). With the guest's QC set
+ * and the host's FPSR zero, losing the guest's pair loses QC. */
+void a_terminal_refill_keeps_the_guests_fpsr_for_the_materializer()
+{
+	for (const std::uint64_t flags :
+	     {std::uint64_t{0}, std::uint64_t{UML_V2_FLAG_VECTORS},
+	      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+		for (const std::uint64_t guest_fpsr :
+		     {std::uint64_t{0x0800'0000U}, bridge_guest_fpsr}) {
+			const BridgeCase setup{.flags = flags,
+					       .active = true,
+					       .host_fpsr = 0,
+					       .guest_fpsr = guest_fpsr,
+					       .refill = &refusing_refill,
+					       .terminal = &materializing_terminal};
+			const auto run = run_bridge_case(setup);
+			require(run.outcome.event == Event::memory_fault);
+			require(run.outcome.retired == 1);
+			/* The helper ran with CpuState holding the guest's FPSR. */
+			require_the_environment_ended_with_the_guests_status(run,
+									     setup);
+			require((run.cpu.fpsr & 0x0800'0000U) != 0);
+		}
+	}
+}
+
+/* The exits that leave the materializing to a later boundary (a fault, and
+ * an atomic left to the dispatcher) end the same way: the guest's status is
+ * CpuState's, and the boundary that restores the environment finds nothing
+ * live to sample. */
+void a_fault_or_deferred_exit_leaves_the_guests_fpsr_to_the_later_boundary()
+{
+	for (const auto helper : {v2::Helper::fault, v2::Helper::exclusive}) {
+		for (const std::uint64_t flags :
+		     {std::uint64_t{0},
+		      std::uint64_t{UML_V2_FLAG_VECTORS | UML_V2_FLAG_NATIVE_FP}}) {
+			Fixture fixture;
+			fixture.context.flags = flags;
+			constexpr std::uint32_t load_word = 0xf940'0020U;
+			UnitBuilder unit{unit_pc, 1};
+			lower_access(unit, load_word, 0);
+			unit.exit(ExitKind::end, 0, unit_pc + 4);
+			const auto *code = fixture.install(unit);
+			/* The site's record names the helper the executor's
+			 * own terminal function runs, with no resume; the stub
+			 * carries the number of the record's place. */
+			require(fixture.context.sites.reserve_more(1));
+			require(stub_number(unit, 0) == fixture.context.sites.size());
+			v2::MemSite site;
+			site.pc = unit_pc;
+			site.refund = 1;
+			site.instruction = load_word;
+			site.helper = helper;
+			site.span = 8;
+			fixture.context.sites.add(site);
+
+			CpuState cpu = distinct_state();
+			cpu.registers[1] = 0x6000'0000'0000ULL;
+			cpu.gadget_fp_active = true;
+			cpu.gadget_host_fpcr = bridge_host_fpcr;
+			cpu.gadget_host_fpsr = 0;
+			std::uint64_t final_fpcr = 0;
+			std::uint64_t final_fpsr = 0;
+			const auto outcome = run_under_environment(
+				fixture, code, cpu, bridge_guest_fpcr,
+				bridge_guest_fpsr, final_fpcr, final_fpsr);
+			require(outcome.event == (helper == v2::Helper::fault
+							  ? Event::memory_fault
+							  : Event::continued));
+			require(outcome.retired == 0);
+			require(fixture.context.deferred_exclusive ==
+				(helper == v2::Helper::exclusive ? load_word : 0U));
+			/* What the executor does at the boundary that follows. */
+			arm64::restore_native_fp_environment(cpu);
+			require(cpu.fpsr == bridge_guest_fpsr);
+			require(!cpu.gadget_fp_active);
+			require(final_fpcr == bridge_host_fpcr);
+			require(final_fpsr == 0);
+		}
+	}
+}
+
+/* A record names where its unit resumes by 32 bits from the arena's base: a
+ * table with no base, a unit below it (by however few bytes) and a unit whose
+ * emitted words reach past 32 bits from it are refused with nothing added
+ * (the executor recycles the cache), and the arena's own base and the last
+ * place the whole unit still fits take the unit. The bound is the emitted
+ * host extent, which is longer than the guest length. */
+void a_unit_the_records_cannot_name_is_not_registered()
+{
+	Fixture fixture;
+	UnitBuilder unit{unit_pc, 3};
+	unit.emit(add_x0_one);
+	lower_access(unit, 0xf940'0c20U, 1);
+	unit.emit(add_x0_one);
+	unit.exit(ExitKind::end, 2, unit_pc + 12);
+	const auto *code = fixture.install(unit);
+	/* A long unit, whose own length is a good part of the wrap below. */
+	UnitBuilder wide{unit_pc, 64};
+	for (std::uint32_t index = 0; index < 31; ++index)
+		wide.emit(add_x0_one);
+	lower_access(wide, 0xf940'0c20U, 31);
+	for (std::uint32_t index = 32; index < 64; ++index)
+		wide.emit(add_x0_one);
+	wide.exit(ExitKind::end, 63, unit_pc + 256);
+	const auto *wide_code = fixture.install(wide);
+	require(unit.here() > unit.length() && wide.here() > wide.length());
+
+	const auto place = [&](const UnitBuilder &built, const void *at,
+			       const void *base) {
+		v2::SiteTable table{16};
+		require(table.reserve_more(built.sites().size()));
+		if (base != nullptr)
+			table.set_base(base);
+		const auto taken = v2::register_sites(table, built, at, 0);
+		require(table.size() == (taken ? built.sites().size() : 0));
+		return taken;
+	};
+	const auto beside = [](const void *at, std::int64_t offset) {
+		return reinterpret_cast<const void *>(
+			reinterpret_cast<std::uintptr_t>(at) +
+			static_cast<std::uintptr_t>(offset));
+	};
+	const auto address = reinterpret_cast<std::uintptr_t>(code);
+	require(!place(unit, code, nullptr));
+	require(!place(unit, code, reinterpret_cast<const void *>(address + 4096)));
+	require(!place(unit, code, reinterpret_cast<const void *>(address - (std::uintptr_t{5} << 30))));
+	require(place(unit, code, fixture.arena.base()));
+
+	/* Below the base by less than the unit's guest length in bytes: the
+	 * difference wraps back into the 32 bits. */
+	for (const std::int64_t below : {4, 8, 12})
+		require(!place(unit, code, beside(code, below)));
+	for (const std::int64_t below : {4, 64, 252, 256})
+		require(!place(wide, wide_code, beside(wide_code, below)));
+
+	/* Above the base by up to 32 bits less the unit's words, which an
+	 * offset past that cannot name; the guest length alone undercounts
+	 * them. */
+	constexpr std::int64_t most = std::numeric_limits<std::uint32_t>::max();
+	for (const auto *built : {&unit, &wide}) {
+		const auto *at = built == &unit ? code : wide_code;
+		const auto words = static_cast<std::int64_t>(built->here());
+		const auto guest = static_cast<std::int64_t>(built->length());
+		require(place(*built, at, beside(at, -(most - 4 * words))));
+		require(!place(*built, at, beside(at, -(most - 4 * words + 1))));
+		require(!place(*built, at, beside(at, -(most - 4 * guest))));
 	}
 }
 
@@ -1604,6 +2260,347 @@ void a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached()
 	}
 }
 
+/* A step places the one instruction it runs in an arena of its own, numbered
+ * from single_site_number: the context's own refill finds that stub's record in
+ * the context, whatever the table holds, and resumes the unit at its label in
+ * the arena the unit is in; a unit of more stubs than the one is refused. */
+void a_one_instruction_unit_in_another_arena_refills_from_its_own_record()
+{
+	alignas(4096) static std::array<std::uint64_t, 512> host_page{};
+	host_page = {};
+	host_page[2] = 0x1122'3344'5566'7788ULL;
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	Fixture fixture;
+	auto &entry = fixture.tlb->entries[(guest_page >> 12) &
+					   (uml::memory::tlb_entry_count - 1)];
+	entry.read_page = guest_page >> 12;
+	entry.read_data_minus_address =
+		reinterpret_cast<std::uintptr_t>(host_page.data()) - guest_page;
+	/* A table that holds a site of its own, which the stub must not reach. */
+	{
+		UnitBuilder other{unit_pc, 1};
+		lower_access(other, 0xf940'0020U, 0);  // ldr x0, [x1]
+		other.exit(ExitKind::end, 0, unit_pc + 4);
+		const auto *code = fixture.install(other);
+		record_sites(fixture.context, other, code);
+	}
+	require(fixture.context.sites.size() == 1);
+
+	ExecutableArena single{16 * 1024};
+	require(single.valid());
+	v2::use_slabs(single);
+	UnitBuilder unit{unit_pc + 0x100, 1};
+	lower_access(unit, 0xf940'0820U, 0);  // ldr x0, [x1, #16]
+	unit.exit(ExitKind::end, 0, unit_pc + 0x104);
+	unit.finish();
+	require(unit.ok() && unit.sites().size() == 1);
+	const auto installed = v2::install(single, unit, v2::single_site_number);
+	require(installed.status == v2::InstallStatus::installed);
+	require(stub_number(unit, 0) == v2::single_site_number);
+	/* No table of this context's holds the unit's arena: the record is the
+	 * context's. */
+	require(v2::register_single_site(fixture.context, unit, installed.code,
+					 single.base()));
+	require(fixture.context.sites.size() == 1);
+	const auto &site = fixture.context.single_site;
+	require(site.pc == unit_pc + 0x100 && site.instruction == 0xf940'0820U);
+	require(site.resume != 0 && !site.write && site.span == 8);
+
+	const auto resumed = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), v2::single_site_number,
+		guest_page + 16, 0, nullptr, nullptr, 0);
+	require(resumed.resume ==
+		reinterpret_cast<std::uint64_t>(single.base()) + site.resume);
+	require(resumed.resume >=
+			reinterpret_cast<std::uint64_t>(installed.code) &&
+		resumed.resume < reinterpret_cast<std::uint64_t>(installed.code) +
+					 unit.words().size_bytes());
+	require(resumed.value ==
+		reinterpret_cast<std::uint64_t>(host_page.data()) - guest_page);
+	/* The table's own number reaches the table's site, in its own arena. */
+	const auto table = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), 0, guest_page, 0, nullptr, nullptr, 0);
+	require(table.resume ==
+		reinterpret_cast<std::uint64_t>(fixture.arena.base()) +
+			fixture.context.sites.find(0)->resume);
+	/* An access that crosses the page is the site's terminal exit. */
+	const auto missed = fixture.context.entries.refill(
+		&fixture.context, fixture.tlb.get(), v2::single_site_number,
+		guest_page + 4092, 0, nullptr, nullptr, 0);
+	require(missed.resume == 0 &&
+		missed.value ==
+			reinterpret_cast<std::uint64_t>(&fixture.context.single_site));
+
+	/* The unit runs from its own arena, and its stub leaves the way the site
+	 * says. */
+	fixture.context.entries.terminal = &recording_terminal;
+	terminal_seen = {};
+	terminal_event = Event::memory_fault;
+	terminal_retired = 0;
+	CpuState cpu{};
+	cpu.registers[1] = guest_page + 4092 - 16;
+	const auto outcome = unpack(
+		v2::enter(cpu, *fixture.tlb, fixture.context, installed.code, 1, true));
+	require(outcome.event == Event::memory_fault && outcome.retired == 0);
+	require(terminal_seen.calls == 1 &&
+		terminal_seen.instruction == 0xf940'0820U);
+
+	/* More than the one stub is no unit of a step. */
+	UnitBuilder two{unit_pc + 0x200, 2};
+	lower_access(two, 0xf940'0820U, 0);
+	lower_access(two, 0xf940'0c22U, 1);  // ldr x2, [x1, #24]
+	two.exit(ExitKind::end, 1, unit_pc + 0x208);
+	two.finish();
+	require(two.ok() && two.sites().size() == 2);
+	ExecutableArena bare{16 * 1024};
+	v2::use_slabs(bare);
+	require(v2::install(bare, two, v2::single_site_number).status ==
+		v2::InstallStatus::out_of_reach);
+	require(!v2::register_single_site(fixture.context, two, installed.code,
+					  single.base()));
+	/* And a unit below the base the offsets are from is refused. */
+	require(!v2::register_single_site(
+		fixture.context, unit, installed.code,
+		static_cast<const std::byte *>(installed.code) + 64));
+	/* And an arena with no base has no offsets to give, whatever the code
+	 * address (here one the offsets would reach). */
+	require(!v2::register_single_site(
+		fixture.context, unit,
+		reinterpret_cast<const void *>(std::uintptr_t{0x1000}), nullptr));
+}
+
+struct MopsRefillObservation final {
+	decltype(v2::ContextEntries::refill) original{};
+	std::uint64_t host_fpcr{};
+	std::uint64_t host_fpsr{};
+	v2::RefillResult result{};
+	unsigned calls{};
+};
+
+MopsRefillObservation mops_refill;
+
+v2::RefillResult observe_mops_refill(v2::RuntimeContext *context,
+	uml::memory::Tlb *tlb, std::uint64_t stub, std::uint64_t source,
+	std::uint64_t guest_sp, std::byte *frame, std::byte *saved,
+	std::int64_t budget) noexcept
+{
+	++mops_refill.calls;
+	asm volatile("mrs %0, fpcr" : "=r"(mops_refill.host_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(mops_refill.host_fpsr));
+	mops_refill.result = mops_refill.original(
+		context, tlb, stub, source, guest_sp, frame, saved, budget);
+	return mops_refill.result;
+}
+
+struct MopsTerminalObservation final {
+	decltype(v2::ContextEntries::terminal) original{};
+	std::array<std::uint64_t, 31> registers{};
+	std::uint64_t pc{};
+	std::uint64_t sp{};
+	std::uint64_t fault_address{};
+	std::uint64_t host_fpcr{};
+	std::uint64_t host_fpsr{};
+	std::uint32_t guest_fpsr{};
+	v2::MopsAdmission reason{};
+	unsigned calls{};
+};
+
+MopsTerminalObservation mops_terminal;
+
+std::uint64_t observe_mops_terminal(CpuState *cpu, uml::memory::Tlb *tlb,
+	const v2::MemSite *site, v2::RuntimeContext *context,
+	v2::MopsAdmission reason) noexcept
+{
+	++mops_terminal.calls;
+	mops_terminal.registers = cpu->registers;
+	mops_terminal.pc = cpu->pc;
+	mops_terminal.sp = cpu->sp;
+	mops_terminal.fault_address = tlb->fault_address;
+	mops_terminal.guest_fpsr = cpu->fpsr;
+	asm volatile("mrs %0, fpcr" : "=r"(mops_terminal.host_fpcr));
+	asm volatile("mrs %0, fpsr" : "=r"(mops_terminal.host_fpsr));
+	mops_terminal.reason = reason;
+	return mops_terminal.original(cpu, tlb, site, context, reason);
+}
+
+/* The simulated AOT entry bypasses the charge even in a linked unit.
+ * A normal entry executes its trained successor only if it can pay. */
+void a_mops_bridge_restores_fp_and_respects_the_link_budget()
+{
+	constexpr std::uint64_t guest_page = 0x6000'0000'1000ULL;
+	constexpr std::uint64_t next_pc = unit_pc + 12;
+	constexpr auto prologue = 0x1900'0400U | (19U << 16) | (30U << 5) | 18U;
+	constexpr std::array words{prologue, prologue | (1U << 22),
+				   prologue | (2U << 22)};
+	/* The bridge resumes only under a direct store publication, which a
+	 * dispatch of an executor holds; no executor publishes for a fixture. */
+	const std::atomic<arm64::JitStoreState> publication{
+		arm64::JitStoreState::direct};
+	Fixture fixture;
+	fixture.context.store_state = &publication;
+	alignas(4096) std::array<std::byte, 4096> data{};
+	const auto key = guest_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	auto &entry = fixture.tlb->entries[key & (uml::memory::tlb_entry_count - 1)];
+	const auto delta = reinterpret_cast<std::uintptr_t>(data.data()) - guest_page;
+	entry = {key, delta, key, delta};
+	UnitBuilder source{unit_pc, words.size()};
+	v2::lower_unit(source, words);
+	const auto sites = patch_sites(source.words());
+	require(sites.size() == 1);
+	const auto linked = install_unit(fixture, source);
+	record_sites(fixture.context, source, linked.code);
+	UnitBuilder successor{next_pc, 3};
+	successor.emit(mrs_fpcr(4));
+	successor.emit(mrs_fpsr(5));
+	successor.exit(ExitKind::system_call, 2);
+	successor.finish();
+	const auto target = install_unit(fixture, successor);
+	link_site(fixture, linked, sites[0], target);
+	mops_refill.original = fixture.context.entries.refill;
+	fixture.context.entries.refill = &observe_mops_refill;
+	mops_terminal.original = fixture.context.entries.terminal;
+	fixture.context.entries.terminal = &observe_mops_terminal;
+	mops_terminal.calls = 0;
+	mops_refill.calls = 0;
+	auto initial = distinct_state();
+	initial.pc = unit_pc;
+	initial.registers[18] = guest_page + 32;
+	initial.registers[19] = guest_page;
+	initial.registers[30] = 16;
+	initial.nzcv = 0x9000'0000U;
+
+	for (const auto budget : {3, 6}) {
+		data.fill(std::byte{0x5a});
+		std::fill(data.begin() + 32, data.begin() + 48, std::byte{0});
+		auto cpu = initial;
+		const auto outcome = fixture.run(linked.code, cpu, budget);
+		require(mops_refill.result.resume ==
+			reinterpret_cast<std::uint64_t>(fixture.arena.base()) +
+			fixture.context.sites.find(0)->resume);
+		require(outcome.retired == static_cast<std::size_t>(budget));
+		require(outcome.event == (budget == 3 ? Event::continued : Event::system_call));
+		require(cpu.pc == (budget == 3 ? next_pc : next_pc + 12));
+		require(cpu.registers[18] == guest_page + 48 && cpu.registers[30] == 0);
+		require(cpu.registers[19] == guest_page + 16 && cpu.nzcv == 0x2000'0000U);
+		require(std::equal(data.begin(), data.begin() + 16, data.begin() + 32));
+	}
+
+	auto cpu = initial;
+	const auto step = unpack(v2::enter(
+		cpu, *fixture.tlb, fixture.context, linked.code, words.size(), true));
+	require(step.event == Event::continued && step.retired == words.size());
+	require(cpu.pc == next_pc && cpu.registers[30] == 0);
+	require(mops_terminal.calls == 1 && mops_refill.calls == 2);
+	require(mops_terminal.reason == v2::MopsAdmission::mode);
+	require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+
+	/* An integer unit can inherit a live guest environment. The observer
+	 * sees the host pair and the linked unit reads the restored guest pair. */
+	cpu = initial;
+	cpu.gadget_fp_active = true;
+	cpu.gadget_host_fpcr = bridge_host_fpcr;
+	cpu.gadget_host_fpsr = 0x10;
+	std::uint64_t final_fpcr{}, final_fpsr{};
+	const auto outcome = run_under_environment(
+		fixture, linked.code, cpu, bridge_guest_fpcr, bridge_guest_fpsr,
+		final_fpcr, final_fpsr);
+	require(outcome.event == Event::system_call && outcome.retired == 6);
+	require(mops_refill.host_fpcr == bridge_host_fpcr && mops_refill.host_fpsr == 0x10);
+	require(cpu.registers[4] == bridge_guest_fpcr && cpu.registers[5] == bridge_guest_fpsr);
+
+	/* Each permission miss reaches P with the original state and leaves
+	 * the fault record alone until the terminal helper resolves it. */
+	for (const bool write : {true, false}) {
+		entry = {key, delta, key, delta};
+		(write ? entry.write_page : entry.read_page) = uml::memory::tlb_empty_key;
+		fixture.tlb->fault_address = 0;
+		mops_terminal.calls = 0;
+		cpu = initial;
+		const auto fault = fixture.run(linked.code, cpu);
+		require(fault.event == Event::memory_fault && fault.retired == 2);
+		require(mops_terminal.calls == 1 && mops_refill.calls == 3);
+		require(mops_terminal.reason == (write ? v2::MopsAdmission::destination_miss
+						       : v2::MopsAdmission::source_miss));
+		require(mops_terminal.pc == unit_pc && mops_terminal.fault_address == 0);
+		require(mops_terminal.registers == initial.registers && mops_terminal.sp == initial.sp);
+		require(cpu.pc == unit_pc + 8);
+		require(cpu.registers == initial.registers && cpu.nzcv == 0x2000'0000U);
+		require(fixture.tlb->fault_address == guest_page + (write ? 32U : 0U));
+	}
+	/* Every operand-only refusal enters that same terminal helper before
+	 * the refill, including a crossing of either operand. */
+	struct Row final {
+		unsigned operand;
+		std::uint64_t value;
+		v2::MopsAdmission reason;
+		unsigned source_offset{};
+	};
+	for (const auto row : {
+		Row{30, 8192, v2::MopsAdmission::oversize, 16},
+		Row{30, 4097, v2::MopsAdmission::oversize},
+		Row{30, 8193, v2::MopsAdmission::oversize},
+		Row{18, guest_page + 4090, v2::MopsAdmission::crossing},
+		Row{19, guest_page + 4090, v2::MopsAdmission::crossing},
+		Row{18, guest_page | 0xab00'0000'0000'0000ULL, v2::MopsAdmission::tagged},
+		Row{19, guest_page | 0xab00'0000'0000'0000ULL, v2::MopsAdmission::tagged},
+	}) {
+		entry = {key, delta, key, delta};
+		fixture.tlb->fault_address = 0;
+		mops_terminal.calls = 0;
+		cpu = initial;
+		cpu.registers[row.operand] = row.value;
+		cpu.registers[19] += row.source_offset;
+		const auto expected = cpu.registers;
+		if (row.operand == 30) {
+			cpu.gadget_fp_active = true;
+			cpu.gadget_host_fpcr = bridge_host_fpcr;
+			cpu.gadget_host_fpsr = 0x10;
+			(void)run_under_environment(
+				fixture, linked.code, cpu, bridge_guest_fpcr,
+				bridge_guest_fpsr, final_fpcr, final_fpsr);
+			require(mops_terminal.host_fpcr == bridge_host_fpcr);
+			require(mops_terminal.host_fpsr == 0x10);
+			require(mops_terminal.guest_fpsr == bridge_guest_fpsr);
+		} else {
+			(void)fixture.run(linked.code, cpu);
+		}
+		const bool declined = mops_terminal.calls == 1 && mops_refill.calls == 3 &&
+			mops_terminal.reason == row.reason && mops_terminal.pc == unit_pc;
+		if (!declined)
+			std::fprintf(stderr, "MOPS x%u=%llu did not decline with reason %u\n",
+				     row.operand, static_cast<unsigned long long>(row.value),
+				     static_cast<unsigned>(row.reason));
+		require(declined);
+		require(mops_terminal.registers == expected && mops_terminal.sp == initial.sp);
+		require(mops_terminal.fault_address == 0);
+	}
+
+	/* Distinct guest pages can name overlapping host bytes. The shared
+	 * forward copy retains its sequential 64-byte block behavior. */
+	const auto alias_page = guest_page + 4096;
+	const auto alias_key = alias_page >> DARWIN_UML_GUEST_PAGE_SHIFT;
+	auto &alias = fixture.tlb->entries[alias_key & (uml::memory::tlb_entry_count - 1)];
+	alias.read_page = alias_key;
+	alias.read_data_minus_address =
+		reinterpret_cast<std::uintptr_t>(data.data()) - alias_page;
+	entry = {key, delta, key, delta};
+	for (unsigned i = 0; i < data.size(); ++i)
+		data[i] = static_cast<std::byte>(i);
+	auto expected = data;
+	std::memmove(expected.data() + 1, expected.data(), 64);
+	std::memmove(expected.data() + 65, expected.data() + 64, 10);
+	cpu = initial;
+	cpu.registers[18] = guest_page + 1;
+	cpu.registers[19] = alias_page;
+	cpu.registers[30] = 74;
+	mops_terminal.calls = 0;
+	const auto alias_result = fixture.run(linked.code, cpu, 3);
+	require(alias_result.event == Event::continued && alias_result.retired == 3);
+	require(mops_terminal.calls == 0 && mops_refill.calls == 4);
+	require(data == expected);
+
+}
+
 /* An exclusive run resolves its write and its read translation before it
  * takes the monitor, and the two must be one host address: a page whose
  * halves of the TLB entry name different host pages (a write alias that is not
@@ -1639,24 +2636,10 @@ void an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit()
 		v2::lower_unit(unit, words);
 		require(unit.ok());
 		const auto *code = fixture.install(unit);
-		require(fixture.context.sites.reserve_more(unit.sites().size()));
-		const auto base = reinterpret_cast<std::uint64_t>(code);
+		record_sites(fixture.context, unit, code);
 		std::size_t terminal_only_sites = 0;
-		for (const auto &record : unit.sites()) {
-			v2::MemSite site;
-			site.pc = unit.pc() + 4U * record.index;
-			site.refund = static_cast<std::uint32_t>(unit.length()) - record.index;
-			site.instruction = record.instruction;
-			site.stub = base + 4U * record.stub_word;
-			site.resume = record.terminal_only ? 0U : base + 4U * record.resume_word;
-			site.helper = record.helper;
-			site.write = record.write;
-			site.span = record.span;
-			site.align = record.align;
-			site.sp_base = record.sp_base;
+		for (const auto &record : unit.sites())
 			terminal_only_sites += record.terminal_only;
-			fixture.context.sites.add(site);
-		}
 		/* The mismatch exit has a terminal-only record: no refill resumes it. */
 		require(terminal_only_sites >= 1);
 		auto &entry = fixture.tlb->entries[(guest_page >> 12) &
@@ -1748,16 +2731,27 @@ int main(int argc, char **argv)
 	ROW(a_host_unwinder_walks_through_a_unit_by_its_frame_record);
 	ROW(a_signal_inside_a_unit_sees_the_frame_record);
 	ROW(a_unit_in_a_later_slab_exits_through_its_own_thunk);
+	ROW(a_site_of_the_first_slab_works_after_a_later_slab_is_filled);
+	ROW(a_unit_the_records_cannot_name_is_not_registered);
 	ROW(a_unit_that_does_not_reach_is_refused_and_stores_nothing);
 	ROW(a_unit_holding_the_guest_vectors_returns_the_callers_d8_to_d15);
 	ROW(the_bridge_keeps_what_the_refill_may_not_change);
+	ROW(streaming_pair_refill_restores_the_bridge_and_caller);
+	ROW(the_bridge_spills_the_vectors_only_for_a_unit_that_holds_them);
+	ROW(install_numbers_the_stubs_from_the_base_it_is_given);
+	ROW(a_stub_that_no_record_numbers_takes_the_fatal_exit);
 	ROW(a_site_table_refuses_what_would_pass_its_capacity);
+	ROW(a_plain_sites_kind_has_no_padding);
 	ROW(a_hit_skips_the_refill_and_a_miss_calls_it_once);
 	ROW(the_terminal_exit_reports_the_instruction_and_its_count);
+	ROW(a_terminal_refill_keeps_the_guests_fpsr_for_the_materializer);
+	ROW(a_fault_or_deferred_exit_leaves_the_guests_fpsr_to_the_later_boundary);
 	ROW(top_byte_ignore_probes_the_untagged_address);
 	ROW(a_misaligned_sp_leaves_through_the_check_when_the_page_is_cached);
 	ROW(a_step_through_a_memory_unit_retires_what_it_runs);
+	ROW(a_mops_bridge_restores_fp_and_respects_the_link_budget);
 	ROW(an_exclusive_run_whose_tlb_halves_differ_leaves_by_its_mismatch_exit);
+	ROW(a_one_instruction_unit_in_another_arena_refills_from_its_own_record);
 	if (rows_run == 0) {
 		std::fprintf(stderr, "no row matches \"%s\"\n", only_row);
 		return 1;

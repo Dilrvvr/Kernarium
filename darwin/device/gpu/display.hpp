@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "colour_capability.hpp"
 #include "context_memory_ledger.hpp"
 #include "protocol.hpp"
 #include "reclaim_wait.hpp"
 #include "../input/vnc/vnc_input.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -50,6 +52,46 @@ struct OffscreenDisplayOptions {
         default;
 };
 
+/* What a guest's scanout says its frames hold, from the colour extension's
+ * SET_SCANOUT_DESCRIPTION (kernel/common/gpu/virtio_gpu_uml.h): the DRM
+ * colorimetry its connector committed and the HDR_OUTPUT_METADATA it
+ * committed with it, if any. A guest without the extension, and one that has
+ * not described a frame since its device was reset or its features were
+ * negotiated again, has the default value, which is sRGB SDR; one that
+ * resumed from a suspend keeps the description it had. The device keeps one
+ * per scanout and hands the one in force at a frame's flush, not at the next
+ * description command, to the display with that frame, in the call that
+ * publishes its pixels (update, or MetalScanout::description). The display
+ * keeps no description of its own between frames: whatever a guest before
+ * this one left, this one's first frame carries its own. A display tags,
+ * converts or shows nothing differently for it yet. */
+struct FrameDescription {
+    /* A DRM_MODE_COLORIMETRY_* value; 0 is Default, which is sRGB. */
+    std::uint32_t colorimetry {};
+    /* The guest committed an HDR_OUTPUT_METADATA blob with the frame. */
+    bool hasMetadata {};
+    /* hdr_metadata_infoframe's EOTF: 0 traditional gamma SDR, 1 traditional
+     * gamma HDR, 2 SMPTE ST 2084 (PQ), 3 hybrid log-gamma. */
+    std::uint8_t eotf {};
+    /* The primaries' x and y, then the white point's, in units of 0.00002. */
+    std::array<std::array<std::uint16_t, 2>, 3> displayPrimaries {};
+    std::array<std::uint16_t, 2> whitePoint {};
+    /* In cd/m2, the minimum in 0.0001 cd/m2. */
+    std::uint16_t maxDisplayMasteringLuminance {};
+    std::uint16_t minDisplayMasteringLuminance {};
+    std::uint16_t maxCll {};
+    std::uint16_t maxFall {};
+
+    [[nodiscard]] bool operator==(const FrameDescription&) const = default;
+
+    /* Metadata with the SDR EOTF describes an SDR frame, as no metadata
+     * does. */
+    [[nodiscard]] constexpr bool hdr() const noexcept
+    {
+        return hasMetadata && eotf != 0;
+    }
+};
+
 struct MetalScanout {
     void* texture {};
     std::uint32_t sourceWidth {};
@@ -64,6 +106,8 @@ struct MetalScanout {
     std::uint32_t damageHeight {};
     /* The texture stores the image bottom row first. */
     bool flipped {};
+    /* What the guest said this frame holds. */
+    FrameDescription description {};
 };
 
 /* A direct presentation either cannot be expressed by this display at all, or
@@ -134,6 +178,17 @@ public:
      * the largest clock for a size beyond it), so that a display that paces by
      * the mode follows it across a resize. */
     virtual void noteModeRefreshRate(std::uint32_t) noexcept {}
+    /* What the display tells its guest it can show (colour_capability.hpp).
+     * The sRGB display the guest has always seen unless the run states
+     * otherwise, before the guest starts; read from any thread. */
+    void setColourOptions(const DisplayColourOptions& options) noexcept
+    {
+        colourOptions_.store(packColour(options), std::memory_order_release);
+    }
+    [[nodiscard]] DisplayColourOptions colourOptions() const noexcept
+    {
+        return unpackColour(colourOptions_.load(std::memory_order_acquire));
+    }
     /* Native AppKit/UIKit surfaces publish resize readiness from the UI
      * thread. The transport drains and applies it on its GPU owner thread. */
     [[nodiscard]] virtual int resizeEventDescriptor() const noexcept
@@ -220,6 +275,11 @@ public:
         std::lock_guard lock(observerMutex_);
         clientObserver_ = std::move(observer);
     }
+    /* Publishes the pixels of one flush. The description is the one of the
+     * frame they belong to; a display that shows frames differently for it
+     * keeps it with the pixels it holds, so that it never holds the pixels of
+     * one frame with the description of another. A call that does not publish
+     * (a readback that failed never reaches it) changes neither. */
     virtual void update(
         std::span<const std::uint8_t> source,
         std::uint32_t sourceWidth,
@@ -231,7 +291,8 @@ public:
         std::uint32_t destinationX,
         std::uint32_t destinationY,
         std::uint32_t width,
-        std::uint32_t height) = 0;
+        std::uint32_t height,
+        const FrameDescription& description) = 0;
     virtual void fillSelfTestPattern() = 0;
     /* Apple renderer backends expose a scanout as the native MTLTexture they
      * already render into. The opaque pointer keeps AppKit, UIKit, and
@@ -344,6 +405,37 @@ protected:
     }
 
 private:
+    /* The colour options in one word: bit 0 W, 1 E, 2 offers the 10-bit
+     * formats, 3 passes low headroom, 4-5 the transfer, 8-15 CV. */
+    static constexpr std::uint32_t packColour(
+        const DisplayColourOptions& options) noexcept
+    {
+        const auto& capability = options.capability;
+        return (capability.wide ? 1U : 0U) | (capability.hdr ? 2U : 0U) |
+            (options.test.offerScanout10Bit ? 4U : 0U) |
+            (options.test.allowLowHeadroom ? 8U : 0U) |
+            (static_cast<std::uint32_t>(capability.transfer) << 4U) |
+            (static_cast<std::uint32_t>(capability.luminanceCode) << 8U);
+    }
+    static constexpr DisplayColourOptions unpackColour(
+        std::uint32_t word) noexcept
+    {
+        return {
+            .capability = {
+                .wide = (word & 1U) != 0,
+                .hdr = (word & 2U) != 0,
+                .luminanceCode = static_cast<std::uint8_t>(word >> 8U),
+                .transfer = static_cast<HdrTransfer>((word >> 4U) & 3U),
+            },
+            .test = {
+                .offerScanout10Bit = (word & 4U) != 0,
+                .allowLowHeadroom = (word & 8U) != 0,
+            },
+        };
+    }
+
+    std::atomic<std::uint32_t> colourOptions_ {
+        packColour(DisplayColourOptions {})};
     std::atomic_bool guestScanoutActive_ {};
     /* Width in the high word and height in the low one; zero when none. */
     std::atomic<std::uint64_t> guestScanoutMode_ {};

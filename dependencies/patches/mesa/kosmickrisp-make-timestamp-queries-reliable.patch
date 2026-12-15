@@ -1,29 +1,75 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 19:23:31 +0900
+Date: Thu, 3 Dec 2026 23:30:19 +0900
 Subject: [PATCH] kosmickrisp: make timestamp queries reliable
 
-A pending timestamp resolve and a shared render-stage sample hold their
-own references to the query pool's counter heap and availability buffer
-until their lane is closed. An application may destroy the pool while a
-command buffer that wrote to it is still recording and then reset, begin
-or free that buffer, and closing its encoders still names both objects.
+Upstream marks an unavailable timestamp with an all-ones sentinel in its
+report and resolves a sample with nothing ordering the resolve after the
+sample, or later encoders after the resolve. A resolve that overtakes its
+sample writes a wrong time over the sentinel and the query reads as
+available, and a reset can race a pending resolve that then republishes
+the reset query.
+
+Give every query pool a per-query availability flag and drop the
+sentinel. An encoder with samples updates a fence after its stages, each
+counter resolve waits on one fence and updates the other, and a small
+compute encoder waits on the last fence, sets each flag and puts a
+producer barrier ahead of every later encoder. A host poll never sees a
+query available before its value, and a reset or copy recorded after the
+resolve finds the published values. An availability-only entry, with no
+heap, publishes its flag and resolves nothing.
+
+A render stage takes one sample per encoder, shared by every pool, into
+the next adjacent slot of its heap, as Metal may return zero for a
+sparse slot. A write shares a sample only while no draw was recorded
+since it, because Metal guarantees only that the draws recorded before
+a render-stage sample are complete. A stage with no render stage
+(bottom of pipe, transform feedback, copies) and every later write of
+that encoder sample in a compute encoder after the pass, in recording
+order. The recording owns that list, so a pass restart or an abandoned
+recording drops each retain exactly once. A compute sample takes the
+next adjacent slot of its heap as well.
+
+A multiview write resolves one sample into the first view's query and
+publishes the flags of all views together; the other views keep the zero
+their reset wrote.
+
+Each pending resolve retains the counter heap and the availability
+buffer, so an application may destroy a pool a recording still holds.
+Timestamps are sampled at Precise granularity.
+
+A compute encoder Metal refuses fails the recording with
+VK_ERROR_OUT_OF_DEVICE_MEMORY instead of ending it successfully: the flag
+of a timestamp is published by the encoder that resolves its sample, so a
+recording without one left the query unavailable for good. The pass
+flush takes an entry out of the recording only once it has a live
+encoder to sample it, so a flush without one leaves each entry and its
+retains with the recording's release.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/bridge/mtl_command_buffer.h   |  4 +-
- src/kosmickrisp/bridge/mtl_command_buffer.m   |  8 +-
- src/kosmickrisp/bridge/mtl_encoder.m          |  4 +-
- .../bridge/stubs/mtl_command_buffer.c         |  4 +-
- src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 73 +++++++++++++++++--
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        | 22 +++++-
- src/kosmickrisp/vulkan/kk_query_pool.c        | 68 +++++++++--------
- src/kosmickrisp/vulkan/kk_query_pool.h        |  8 --
- 8 files changed, 138 insertions(+), 53 deletions(-)
+ src/kosmickrisp/bridge/mtl_command_buffer.h   |   4 +-
+ src/kosmickrisp/bridge/mtl_command_buffer.m   |   8 +-
+ src/kosmickrisp/bridge/mtl_encoder.m          |   4 +-
+ .../bridge/stubs/mtl_command_buffer.c         |   4 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 195 +++++++++++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |  37 ++-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |   4 +
+ src/kosmickrisp/vulkan/kk_query_pool.c        | 187 +++++++-----
+ src/kosmickrisp/vulkan/meson.build            |  53 ++++
+ .../vulkan/tests/test_query_pool_lifetime.c   | 154 ++++++++++
+ .../tests/test_timestamp_encoder_failure.m    | 277 ++++++++++++++++++
+ .../vulkan/tests/test_timestamp_publish.c     | 193 ++++++++++++
+ 12 files changed, 1026 insertions(+), 94 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_query_pool_lifetime.c
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_timestamp_encoder_failure.m
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_timestamp_publish.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.h b/src/kosmickrisp/bridge/mtl_command_buffer.h
-index 0d7dab681da22fbfde19268004059308bf22d78e..fbb71c63f66ae1125e4a8fe7ce13941127bfbc38 100644
+index 2763b0e9e83de28a6a293c9242d64f988f1dce86..abd902047fce637f43a3d507fa103067a08f614c 100644
 --- a/src/kosmickrisp/bridge/mtl_command_buffer.h
 +++ b/src/kosmickrisp/bridge/mtl_command_buffer.h
-@@ -20,6 +20,8 @@ void mtl_end_command_buffer(mtl_command_buffer *command_buffer);
+@@ -20,7 +20,9 @@ void mtl_end_command_buffer(mtl_command_buffer *command_buffer);
  void mtl_command_resolve_counter_heap(mtl_command_buffer *command_buffer,
                                        mtl_counter_heap *heap,
                                        uint32_t first_index, uint32_t count,
@@ -32,9 +78,10 @@ index 0d7dab681da22fbfde19268004059308bf22d78e..fbb71c63f66ae1125e4a8fe7ce139411
 +                                      mtl_fence *wait_fence,
 +                                      mtl_fence *update_fence);
  
- #endif /* MTL_COMMAND_BUFFER_H */
+ void mtl_command_buffer_set_label(mtl_command_buffer *cb, const char *label);
+ 
 diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.m b/src/kosmickrisp/bridge/mtl_command_buffer.m
-index 9f0edc5d9c8ee06791f9a5caf4f33b25d178110f..334c218016d7b4a68836f27d417f2410666b84ff 100644
+index 2b342a0ff33bf639711cfdfbcdbb6549657a9294..eda8b1ad90a90292e27c4a54d1aa10ba97c317d3 100644
 --- a/src/kosmickrisp/bridge/mtl_command_buffer.m
 +++ b/src/kosmickrisp/bridge/mtl_command_buffer.m
 @@ -43,7 +43,9 @@
@@ -48,7 +95,7 @@ index 9f0edc5d9c8ee06791f9a5caf4f33b25d178110f..334c218016d7b4a68836f27d417f2410
  {
     @autoreleasepool {
        id<MTL4CommandBuffer> cmd_buf = (id<MTL4CommandBuffer>)command_buffer;
-@@ -55,7 +57,7 @@
+@@ -55,8 +57,8 @@
        [cmd_buf resolveCounterHeap:h
                          withRange:NSMakeRange(first_index, count)
                         intoBuffer:range
@@ -58,11 +105,12 @@ index 9f0edc5d9c8ee06791f9a5caf4f33b25d178110f..334c218016d7b4a68836f27d417f2410
 +                      updateFence:(id<MTLFence>)update_fence];
     }
  }
+ 
 diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
-index 433cced84277902b9b899f564fd3b842382b8a97..a1942ff809fcb1002237236ede4e17aec91f5238 100644
+index 53f53be2f21856489b862c804228f9164dbb9414..6dad59ae98c90895ffedc730e3506c7b44176e79 100644
 --- a/src/kosmickrisp/bridge/mtl_encoder.m
 +++ b/src/kosmickrisp/bridge/mtl_encoder.m
-@@ -449,7 +449,7 @@
+@@ -535,7 +535,7 @@
        id<MTL4ComputeCommandEncoder> enc =
           (id<MTL4ComputeCommandEncoder>)encoder;
        id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
@@ -71,7 +119,7 @@ index 433cced84277902b9b899f564fd3b842382b8a97..a1942ff809fcb1002237236ede4e17ae
                                  intoHeap:h
                                   atIndex:index];
     }
-@@ -463,7 +463,7 @@
+@@ -549,7 +549,7 @@
     @autoreleasepool {
        id<MTL4RenderCommandEncoder> enc = (id<MTL4RenderCommandEncoder>)encoder;
        id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
@@ -81,10 +129,10 @@ index 433cced84277902b9b899f564fd3b842382b8a97..a1942ff809fcb1002237236ede4e17ae
                                  intoHeap:h
                                   atIndex:index];
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
-index 72278149c266bb223aea926a98cd3926141f7f13..d87a8dc077cdb06eab7902968a3aec805e9bb356 100644
+index 2fe1e3b767da532ae6f902c2b80836d9ffd69dde..0b8eb6175dff87c80e0faf91cec06fc8e45e23c2 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
-@@ -25,6 +25,8 @@ mtl_end_command_buffer(mtl_command_buffer *command_buffer)
+@@ -25,7 +25,9 @@ mtl_end_command_buffer(mtl_command_buffer *command_buffer)
  void
  mtl_command_resolve_counter_heap(mtl_command_buffer *command_buffer,
                                   mtl_counter_heap *heap, uint32_t first_index,
@@ -94,107 +142,204 @@ index 72278149c266bb223aea926a98cd3926141f7f13..d87a8dc077cdb06eab7902968a3aec80
 +                                 mtl_fence *update_fence)
  {
  }
+ 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 5360ef0d896591d26240bd1a999c9651a1b283fd..a626735fb73a470bab751333b79b6c870fe90046 100644
+index 18bd74eb6bc25b5139f2d7fa32d268893956e2fd..d623ee63b026d7ba2eed6d0208314bff39112d04 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -56,6 +56,20 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
-    util_dynarray_clear(&cmd->large_bos);
+@@ -38,6 +38,32 @@ kk_descriptor_state_fini(struct kk_cmd_buffer *cmd,
+    }
  }
  
-+/* Drops a lane's pending timestamp work and the query-pool objects it holds. */
 +static void
-+kk_encoder_state_clear_timestamps(struct kk_encoder_state *es)
++release_timestamp_resolve(struct kk_ts_resolve *r)
 +{
-+   util_dynarray_foreach(&es->ts_resolves, struct kk_ts_resolve, r) {
++   if (r->heap)
 +      mtl_release(r->heap);
-+      mtl_release(r->availability);
-+   }
-+   util_dynarray_foreach(&es->ts_samples, struct kk_ts_sample, s)
-+      mtl_release(s->heap);
-+   util_dynarray_clear(&es->ts_resolves);
-+   util_dynarray_clear(&es->ts_samples);
++   mtl_release(r->availability);
++}
++
++/* Drops the retains of the pending resolves of the current encoder. */
++static void
++clear_timestamp_resolves(struct kk_cmd_buffer *cmd)
++{
++   util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r)
++      release_timestamp_resolve(r);
++   util_dynarray_clear(&cmd->ts_resolves);
++}
++
++/* Drops the retains of timestamp writes that were never sampled. */
++static void
++clear_post_render_timestamps(struct kk_cmd_buffer *cmd)
++{
++   util_dynarray_foreach(&cmd->post_render_timestamps, struct kk_ts_resolve, r)
++      release_timestamp_resolve(r);
++   util_dynarray_clear(&cmd->post_render_timestamps);
 +}
 +
  static void
- kk_destroy_encoder_state(struct kk_encoder_state *es)
+ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
  {
-@@ -64,8 +78,12 @@ kk_destroy_encoder_state(struct kk_encoder_state *es)
- 
-    mtl_release(es->allocator);
-    es->allocator = NULL;
-+   for (unsigned i = 0; i < ARRAY_SIZE(es->ts_fences); ++i)
-+      mtl_release(es->ts_fences[i]);
- 
-+   kk_encoder_state_clear_timestamps(es);
-    util_dynarray_fini(&es->ts_resolves);
-+   util_dynarray_fini(&es->ts_samples);
+@@ -55,8 +81,11 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    }
+    util_dynarray_clear(&cmd->large_bos);
+    util_dynarray_clear(&cmd->post_render_writes);
+-   util_dynarray_clear(&cmd->ts_resolves);
++   clear_post_render_timestamps(cmd);
++   clear_timestamp_resolves(cmd);
+    util_dynarray_clear(&cmd->ts_stage_map);
++   cmd->render_draws = 0;
++   cmd->post_render_timestamps_latched = false;
  }
  
- static void
-@@ -95,6 +113,7 @@ kk_init_encoder_state(struct kk_encoder_state *es, mtl_device *handle)
- {
-    es->allocator = mtl_new_command_allocator(handle);
-    es->ts_resolves = UTIL_DYNARRAY_INIT;
-+   es->ts_samples = UTIL_DYNARRAY_INIT;
-    return es->allocator != NULL;
- }
+ /* Ends Metal command buffer recording and returns allocator to pool for reuse */
+@@ -96,6 +125,11 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    kk_cmd_release_resources(dev, cmd);
+    util_dynarray_fini(&cmd->large_bos);
+    util_dynarray_fini(&cmd->post_render_writes);
++   util_dynarray_fini(&cmd->post_render_timestamps);
++   for (unsigned i = 0; i < ARRAY_SIZE(cmd->ts_fences); ++i) {
++      if (cmd->ts_fences[i])
++         mtl_release(cmd->ts_fences[i]);
++   }
+    util_dynarray_fini(&cmd->ts_resolves);
+    util_dynarray_fini(&cmd->ts_stage_map);
  
-@@ -337,19 +356,63 @@ cs_get_compute(struct kk_cmd_buffer *cmd, bool pre_gfx)
- static void
- kk_stop_encoder(struct kk_cmd_buffer *cmd, struct kk_encoder_state *es)
- {
-+   const bool timestamps = util_dynarray_num_elements(
-+      &es->ts_resolves, struct kk_ts_resolve) > 0;
-+   bool can_resolve = timestamps;
-+   if (timestamps) {
-+      struct kk_device *dev = kk_cmd_buffer_device(cmd);
-+      for (unsigned i = 0; i < ARRAY_SIZE(es->ts_fences); ++i) {
-+         if (!es->ts_fences[i])
-+            es->ts_fences[i] = mtl_new_fence(dev->mtl_handle);
-+         can_resolve &= es->ts_fences[i] != NULL;
-+      }
-+      if (!can_resolve) {
+@@ -130,6 +164,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+    cmd->ts_resolves = UTIL_DYNARRAY_INIT;
+    cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
+    cmd->post_render_writes = UTIL_DYNARRAY_INIT;
++   cmd->post_render_timestamps = UTIL_DYNARRAY_INIT;
+ 
+    {
+       mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
+@@ -270,6 +305,8 @@ cs_start_render(struct kk_cmd_buffer *cmd)
+ 
+    cmd->metal.render = mtl_new_render_command_encoder_with_descriptor(
+       cmd->metal.cmd_buf, state->render_pass_descriptor);
++   cmd->render_draws = 0;
++   cmd->post_render_timestamps_latched = false;
+ 
+    kk_encoder_update_debug(cmd, cmd->metal.render);
+    /* Starting a new render pass means we already flushed and no barrier is
+@@ -323,7 +360,17 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+    }
+ 
+    if (cmd->metal.compute == NULL) {
+-      cmd->metal.compute = mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
++      mtl_compute_encoder *compute =
++         mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
++      if (compute == NULL) {
++         /* Metal may refuse an encoder, and work recorded without one is
++          * lost: the recording fails, which is also what keeps a timestamp
++          * whose flag only that encoder would publish from ending the
++          * recording successfully and never becoming available. */
 +         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         return NULL;
++      }
++      cmd->metal.compute = compute;
+       mtl_compute_set_argument_table(cmd->metal.compute, cmd->argument_table);
+       kk_encoder_update_debug(cmd, cmd->metal.compute);
+    }
+@@ -331,21 +378,107 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+    return cmd->metal.compute;
+ }
+ 
++/* The sample slot of a timestamp that a compute encoder takes into `heap`.
++ * Compute samples are never shared, so each takes the next adjacent slot of
++ * its heap: Metal may return zero for a sparse slot. `ts_resolves` belongs to
++ * the open compute encoder here (end_encoder clears it), so the entries with
++ * this heap are the slots it has used. Each sample is a distinct query of the
++ * pool and a query is written again only after a reset, which ends the
++ * encoder while resolves are pending, so the count stays below the heap's
++ * size. If it ever would not, the encoder ends first rather than the sample
++ * silently landing in a wrong slot. */
++uint32_t
++kk_cmd_timestamp_compute_slot(struct kk_cmd_buffer *cmd,
++                              mtl_counter_heap *heap, uint32_t heap_size)
++{
++   assert(cmd->metal.render == NULL);
++
++   uint32_t slot = 0;
++   util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
++      if (r->heap == heap)
++         ++slot;
++   }
++
++   assert(slot < heap_size);
++   if (slot >= heap_size) {
++      cs_end(cmd);
++      slot = 0;
++   }
++
++   return slot;
++}
++
+ static void
+ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ {
++   /* The samples of this encoder are resolved into their query pools after it
++    * ends, and each flag is published only after the resolves landed. Metal
++    * does not order a resolve after the samples of its own encoder or the
++    * encoders after the resolve, so a chain of fences does:
++    *
++    *    the ending encoder updates fence 0 after its stages;
++    *    each resolve waits on fence k and updates fence k^1;
++    *    a small compute encoder waits on the last fence, sets the flags and
++    *    puts a producer barrier ahead of every later encoder, so resets and
++    *    copies recorded after this one find the published values. */
++   bool resolve =
++      util_dynarray_num_elements(&cmd->ts_resolves, struct kk_ts_resolve) > 0;
++   if (resolve) {
++      struct kk_device *dev = kk_cmd_buffer_device(cmd);
++      for (unsigned i = 0; i < ARRAY_SIZE(cmd->ts_fences); ++i) {
++         if (!cmd->ts_fences[i])
++            cmd->ts_fences[i] = mtl_new_fence(dev->mtl_handle);
++         resolve &= cmd->ts_fences[i] != NULL;
++      }
++      if (resolve) {
++         const enum mtl_stages stages =
++            encoder == cmd->metal.render
++               ? MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT | MTL_STAGE_TILE |
++                    MTL_STAGE_OBJECTS | MTL_STAGE_MESH
++               : MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
++         mtl_update_fence(encoder, cmd->ts_fences[0], stages);
 +      } else {
-+         const enum mtl_stages stages = es == &cmd->gfx
-+            ? MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT | MTL_STAGE_TILE |
-+                 MTL_STAGE_OBJECTS | MTL_STAGE_MESH
-+            : MTL_STAGE_DISPATCH | MTL_STAGE_BLIT;
-+         mtl_update_fence(es->encoder, es->ts_fences[0], stages);
++         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +      }
 +   }
 +
     /* TODO_KOSMICKRISP This is probably overkill */
-    mtl_barrier_after_stages(es->encoder, MTL_STAGE_ALL, MTL_STAGE_ALL);
-    mtl_end_encoding(es->encoder);
-    mtl_release(es->encoder);
-    es->encoder = NULL;
+    mtl_barrier_after_stages(encoder, MTL_STAGE_ALL, MTL_STAGE_ALL);
+    mtl_end_encoding(encoder);
+    mtl_release(encoder);
  
 -   /* Fold the pending timestamp counter-heap resolves into `cmd_buf` */
--   util_dynarray_foreach(&es->ts_resolves, struct kk_ts_resolve, r) {
--      mtl_command_resolve_counter_heap(es->cmd_buf, r->heap, r->index, 1u,
--                                       r->dst_addr);
-+   if (can_resolve) {
-+      /* Order the entire batch, not just the last resolve. The final marker
-+       * must never become visible to a host WAIT before its result. */
+-   util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
+-      mtl_command_resolve_counter_heap(cmd->metal.cmd_buf, r->heap, r->index,
+-                                       1u, r->dst_addr);
++   if (resolve) {
++      /* The index flips once per counter resolve. An availability-only entry
++       * resolves nothing and leaves it alone, so the last fence updated is
++       * always one a wait follows. */
 +      unsigned fence = 0;
-+      util_dynarray_foreach(&es->ts_resolves, struct kk_ts_resolve, r) {
++      util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
++         if (!r->heap)
++            continue;
++
 +         mtl_command_resolve_counter_heap(
-+            es->cmd_buf, r->heap, r->index, 1u, r->dst_addr,
-+            es->ts_fences[fence], es->ts_fences[fence ^ 1]);
++            cmd->metal.cmd_buf, r->heap, r->index, 1u, r->dst_addr,
++            cmd->ts_fences[fence], cmd->ts_fences[fence ^ 1]);
 +         fence ^= 1;
 +      }
 +
 +      mtl_compute_encoder *publish =
-+         mtl_new_compute_command_encoder(es->cmd_buf);
-+      if (publish == NULL) {
++         mtl_new_compute_command_encoder(cmd->metal.cmd_buf);
++      if (!publish) {
 +         vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +      } else {
-+         mtl_wait_for_fence(publish, es->ts_fences[fence], MTL_STAGE_BLIT);
-+         util_dynarray_foreach(&es->ts_resolves, struct kk_ts_resolve, r) {
-+            /* Availability is a nonzero flag; both Vulkan result paths
-+             * normalize it to 1. A blit avoids new shader or uploader work. */
++         mtl_wait_for_fence(publish, cmd->ts_fences[fence], MTL_STAGE_BLIT);
++         util_dynarray_foreach(&cmd->ts_resolves, struct kk_ts_resolve, r) {
 +            mtl_fill_buffer(publish, r->availability, r->availability_offset,
 +                            r->availability_count * sizeof(uint32_t), 1);
 +         }
@@ -204,188 +349,1156 @@ index 5360ef0d896591d26240bd1a999c9651a1b283fd..a626735fb73a470bab751333b79b6c87
 +      }
     }
  
--   util_dynarray_clear(&es->ts_resolves);
-+   kk_encoder_state_clear_timestamps(es);
+-   util_dynarray_clear(&cmd->ts_resolves);
++   clear_timestamp_resolves(cmd);
+ }
  
-    mtl_end_command_buffer(es->cmd_buf);
+ static void
+@@ -364,6 +497,53 @@ flush_post_render_writes(struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->post_render_writes);
+ }
  
++/* Takes the timestamps the render encoder could not sample in a compute
++ * encoder that runs after it. The entries leave the recording's list and take
++ * their retains into the encoder's pending resolves, which end_encoder
++ * resolves, publishes and releases.
++ *
++ * An entry stays in the list until it has moved, so that a flush that gets no
++ * compute encoder (the recording has failed) leaves each entry, and its
++ * retains, with the one owner that releases it: whatever remains is released
++ * when the recording is reset or destroyed. */
++static void
++flush_post_render_timestamps(struct kk_cmd_buffer *cmd)
++{
++   assert(cmd->metal.render == NULL);
++
++   const unsigned count = util_dynarray_num_elements(
++      &cmd->post_render_timestamps, struct kk_ts_resolve);
++   if (!count)
++      return;
++
++   struct kk_ts_resolve *entries =
++      util_dynarray_begin(&cmd->post_render_timestamps);
++   unsigned moved_count = 0;
++   for (; moved_count < count; ++moved_count) {
++      struct kk_ts_resolve *r = &entries[moved_count];
++      assert(r->heap);
++      uint32_t slot = kk_cmd_timestamp_compute_slot(cmd, r->heap, r->heap_size);
++
++      /* The write is compute work for the encoder, and it keeps the query
++       * unavailable until the resolve lands. */
++      libkk_write_u32(cmd, kk_grid_1d(1), true,
++                      r->availability_addr, false);
++      if (!cmd->metal.compute)
++         break;
++      mtl_compute_write_timestamp(cmd->metal.compute, r->heap, slot);
++
++      struct kk_ts_resolve moved = *r;
++      moved.index = slot;
++      util_dynarray_append(&cmd->ts_resolves, moved);
++   }
++
++   /* Keep what did not move, in order. */
++   const unsigned kept = count - moved_count;
++   if (kept)
++      memmove(entries, entries + moved_count, kept * sizeof(*entries));
++   cmd->post_render_timestamps.size = kept * sizeof(*entries);
++}
++
+ void
+ cs_end(struct kk_cmd_buffer *cmd)
+ {
+@@ -377,6 +557,7 @@ cs_end(struct kk_cmd_buffer *cmd)
+       /* The stage map is only valid for the current render encoder */
+       util_dynarray_clear(&cmd->ts_stage_map);
+       flush_post_render_writes(cmd);
++      flush_post_render_timestamps(cmd);
+    }
+ 
+    if (cmd->metal.compute) {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 19928d1aa18a0dff02d1624e20ca796d09d94e16..2c059079934afc2a03092392216bcf2f5d45f50e 100644
+index 04c000ac240d0cc2337630dc4bf2f62229b03ad4..7370a56ecf6af9e1a00748261f826e55b109d2f6 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -198,11 +198,26 @@ struct kk_uploader {
+@@ -255,17 +255,33 @@ struct kk_uploader {
  };
  
  /* A pending resolve of one timestamp counter-heap entry into a query pool BO.
 - * Recorded by vkCmdWriteTimestamp2 and flushed on the GPU timeline at cs_end. */
 + * Recorded by vkCmdWriteTimestamp2 and flushed on the GPU timeline at cs_end.
-+ * It holds its own references to the heap and the availability buffer, as a
-+ * sample holds one to its heap: the application may destroy the query pool
-+ * and then reset or free the recording, which still closes its encoders. */
++ *
++ * The entry owns one retain of the heap and one of the availability buffer, so
++ * the application may destroy the pool while this recording still holds the
++ * entry (the recording is then only reset, begun again or freed). A NULL heap
++ * is an availability-only entry: it publishes its flags and resolves nothing.
++ * The flags published are `availability_count` consecutive u32 flags starting
++ * at `availability_offset` (GPU address `availability_addr`), which a
++ * multiview write sets together.
++ * `heap_size` is the pool's query count, the capacity of the heap. */
  struct kk_ts_resolve {
     mtl_counter_heap *heap;
     uint32_t index;
++   uint32_t heap_size;
     uint64_t dst_addr;
 +   mtl_buffer *availability;
 +   uint64_t availability_offset;
++   uint64_t availability_addr;
 +   uint32_t availability_count;
-+};
-+
-+/* Metal permits only one timestamp sample for a render stage in an encoder.
-+ * Share that sample across every Vulkan query pool used by the encoder, then
-+ * resolve it into each query's own result slot when the encoder is closed. */
-+struct kk_ts_sample {
-+   enum mtl_render_stages stage;
-+   mtl_counter_heap *heap;
-+   uint32_t index;
  };
  
- struct kk_encoder_state {
-@@ -212,6 +227,11 @@ struct kk_encoder_state {
-    mtl_command_buffer *cmd_buf;
-    /* Pending timestamp resolves (struct kk_ts_resolve), flushed at cs_end. */
-    struct util_dynarray ts_resolves;
-+   /* Lazily allocated only for timestamp producers. Alternate fences order
-+    * the producer, every resolve, and the final availability publication. */
-+   mtl_fence *ts_fences[2];
-+   /* Render-stage timestamp samples (struct kk_ts_sample). */
-+   struct util_dynarray ts_samples;
+ struct kk_ts_stage_entry {
+    mtl_counter_heap *heap;
+    enum mtl_render_stages stage;
+    uint32_t index;
++   /* Draws the render encoder had recorded when this sample was taken. */
++   uint32_t draws;
  };
  
  struct kk_cmd_buffer {
+@@ -277,11 +293,25 @@ struct kk_cmd_buffer {
+       mtl_render_encoder *render;
+       mtl_compute_encoder *compute;
+    } metal;
+-   /* Pending timestamp resolves (struct kk_ts_resolve), flushed at cs_end. */
++   /* Pending timestamp resolves (struct kk_ts_resolve) of the current
++    * encoder, resolved and published when it ends. */
+    struct util_dynarray ts_resolves;
++   /* Alternate fences order an encoder's samples, its counter resolves and
++    * the publication of their availability flags. */
++   mtl_fence *ts_fences[2];
+    /* Timestamps already sampled by the current render encoder. (struct
+     * kk_ts_stage_entry). */
+    struct util_dynarray ts_stage_map;
++   /* Draws recorded in the current render encoder. */
++   uint32_t render_draws;
++   /* Timestamp writes of the current render encoder that sample after the
++    * pass (struct kk_ts_resolve, retained). The list belongs to the recording,
++    * not to an encoder: it outlives the render encoder until
++    * flush_post_render_writes moves each entry into the compute encoder it
++    * samples in. Once one write of an encoder went to it, every later write
++    * of that encoder does too, so the values keep recording order. */
++   struct util_dynarray post_render_timestamps;
++   bool post_render_timestamps_latched;
+    /* Deferred writes due to being mid render encoder */
+    struct util_dynarray post_render_writes;
+ 
+@@ -350,6 +380,9 @@ void cs_start_render(struct kk_cmd_buffer *cmd);
+ mtl_render_encoder *cs_get_render(struct kk_cmd_buffer *cmd);
+ mtl_compute_encoder *cs_get_compute(struct kk_cmd_buffer *cmd);
+ void cs_end(struct kk_cmd_buffer *cmd);
++uint32_t kk_cmd_timestamp_compute_slot(struct kk_cmd_buffer *cmd,
++                                       mtl_counter_heap *heap,
++                                       uint32_t heap_size);
+ void kk_cmd_bind_root_to_argument_table(struct kk_cmd_buffer *cmd,
+                                         uint64_t addr);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index c28cbef4ffcf1e597e2c948db92d20f7569fd7b7..b89ec5345daeb1df07b8bd75225f91adda0ebf0c 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1938,6 +1938,10 @@ kk_dispatch_draw(struct kk_cmd_buffer *cmd, struct kk_draw_data data)
+ {
+    mtl_render_encoder *enc = cs_get_render(cmd);
+ 
++   /* A timestamp's shared render sample must not predate a draw it covers
++    * (see kk_CmdWriteTimestamp2). */
++   cmd->render_draws++;
++
+    if (kk_grid_is_indirect(data.grid)) {
+       if (data.index.el_size_B) {
+          struct kk_addr_range index_range =
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 3e7dd25bda26ed68a78217c75b6c7642c253aeaa..c5988777b6f32a9b6be45e391b733386bd613397 100644
+index e241a911bd8f179c730681043413a1b31534d861..77694262432c6fe757b398dee256cfff9a622c4f 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
-@@ -186,8 +186,6 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
-          kk_DestroyQueryPool(device, kk_query_pool_to_handle(pool), pAllocator);
-          return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-       }
--      pool->ts.stage_map = UTIL_DYNARRAY_INIT;
+@@ -9,8 +9,6 @@
+ 
+ #include "kk_query_pool.h"
+ 
+-#include "kosmickrisp/libkk/kk_query.h"
 -
-       /* set up default mapping for unique queries */
-       for (unsigned i = 0; i < pool->vk.query_count; ++i) {
-          remap_index[i] = i;
-@@ -220,7 +218,6 @@ kk_DestroyQueryPool(VkDevice device, VkQueryPool queryPool,
-    } else if (kk_pool_is_ts(pool)) {
-       if (pool->ts.heap)
-          mtl_release(pool->ts.heap);
--      util_dynarray_fini(&pool->ts.stage_map);
+ #include "kk_bo.h"
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
+@@ -120,19 +118,11 @@ host_zero_queries(struct kk_device *dev, struct kk_query_pool *pool,
+       struct kk_query_report *reports =
+          kk_query_report_map(dev, pool, first_index + i);
+ 
+-      /* Timestamp pools have no availability word: an unavailable query is
+-       * the sentinel sitting in the report, which the resolve overwrites. */
+-      uint64_t value = 0;
+-      if (kk_pool_is_ts(pool)) {
+-         value = set_available ? 0 : LIBKK_QUERY_UNAVAILABLE;
+-      } else {
+-         uint32_t *available = kk_query_available_map(pool, first_index + i);
+-         *available = set_available;
+-      }
++      for (unsigned j = 0; j < kk_reports_per_query(pool); ++j)
++         reports[j].value = 0;
+ 
+-      for (unsigned j = 0; j < kk_reports_per_query(pool); ++j) {
+-         reports[j].value = value;
+-      }
++      p_atomic_set(kk_query_available_map(pool, first_index + i),
++                   set_available);
+    }
+ }
+ 
+@@ -154,9 +144,10 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
+     * than 0 */
+    assert(pool->vk.query_count > 0);
+ 
+-   /* Timestamps carry availability in the result word. */
+-   uint32_t availability_size =
+-      kk_pool_is_ts(pool) ? 0u : pool->vk.query_count * sizeof(uint32_t);
++   /* Every pool carries an availability flag per query. A timestamp's flag is
++    * set only after its resolve landed, so a reader never sees the query
++    * available before its value. */
++   uint32_t availability_size = pool->vk.query_count * sizeof(uint32_t);
+    uint32_t index_size =
+       kk_pool_is_oq(pool) ? sizeof(uint16_t) * pool->vk.query_count : 0u;
+ 
+@@ -264,7 +255,7 @@ emit_zero_queries(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
+       kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+ 
+    struct libkk_reset_query_args info = {
+-      .availability = kk_pool_is_ts(pool) ? 0u : pool->bo->gpu,
++      .availability = pool->bo->gpu,
+       .results = results_bo->gpu + pool->query_start,
+       .oq_index = kk_pool_is_oq(pool) ? pool->bo->gpu + pool->index_start : 0u,
+ 
+@@ -310,8 +301,7 @@ typedef struct {
+ static const StageMapping stage_lut[] = {
+    {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
+-       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT |
+-       VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+     MTL_RENDER_STAGE_TILE},
+ 
+    {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+@@ -336,6 +326,10 @@ static const StageMapping stage_lut[] = {
+     MTL_RENDER_STAGE_VERTEX},
+ };
+ 
++/* The render stage Metal samples a timestamp at, or 0 for a stage mask with
++ * none (BOTTOM_OF_PIPE, TRANSFORM_FEEDBACK, copies and the like). Inside a
++ * render encoder such a timestamp samples after the pass instead, so it reads
++ * a time later than the draws it covers. */
+ static enum mtl_render_stages
+ kk_pipeline_stages_to_mtl_render_stage(VkPipelineStageFlags2 vk_flags)
+ {
+@@ -350,9 +344,7 @@ kk_pipeline_stages_to_mtl_render_stage(VkPipelineStageFlags2 vk_flags)
+       }
     }
  
-    kk_destroy_bo(dev, pool->bo);
-@@ -351,36 +348,44 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
-     * paths can read it. Flushed on the GPU timeline at cs_end. */
-    struct kk_ts_resolve resolve = {
-       .heap = pool->ts.heap,
--      .index = query,
-+      .index = 0,
-       .dst_addr = kk_query_report_addr(dev, pool, query),
-+      .availability = pool->bo->map,
+-   /* There are currently no restrictions on non-renderpass stages being passed
+-    * to vkCmdWriteTimestamp*() in a renderpass, map them to the last stage */
+-   return MTL_RENDER_STAGE_TILE;
++   return 0;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -365,58 +357,107 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+    assert(kk_pool_is_ts(pool) && pool->ts.heap);
+ 
+-   uint32_t count = kk_mv_query_count(cmd);
+-   enum mtl_render_stages mtl_stage =
++   /* A multiview write resolves one sample into the first view's query and
++    * makes the flags of all views available together. The other views keep
++    * the zero their reset wrote. */
++   const uint32_t count = kk_mv_query_count(cmd);
++   const enum mtl_render_stages mtl_stage =
+       kk_pipeline_stages_to_mtl_render_stage(stage);
+ 
+-   uint32_t heap_index = query;
++   /* The pending resolve owns one retain of the heap and one of the
++    * availability buffer, so the pool may be destroyed before the recording
++    * is reset or freed. */
++   struct kk_ts_resolve resolve = {
++      .heap = mtl_retain(pool->ts.heap),
++      .heap_size = pool->vk.query_count,
++      .dst_addr = kk_query_report_addr(dev, pool, query),
++      .availability = mtl_retain(pool->bo->map),
 +      .availability_offset = (uint64_t)query * sizeof(uint32_t),
++      .availability_addr = kk_query_available_addr(pool, query),
 +      .availability_count = count,
-    };
++   };
  
-    /* non-gfx or not found*/
-    if (cmd->gfx.encoder && mtl_stage) {
--      uint64_t addr = kk_query_available_addr(pool, query);
--      for (uint32_t i = 0; i < count; i++) {
--         libkk_write_u32(cmd, kk_grid_1d(1), false, addr, true);
--         addr += sizeof(uint32_t);
-+      /* Metal permits a single timestamp sample for each render stage in an
-+       * encoder.  The restriction spans counter heaps, so share the first
-+       * sample across all Vulkan query pools and resolve it into every logical
-+       * query result.  Always use heap slot 0: sparse higher slots can resolve
-+       * to zero on otherwise valid encoders. */
-+      struct kk_ts_sample *sample = NULL;
-+      util_dynarray_foreach(&cmd->gfx.ts_samples, struct kk_ts_sample, entry) {
-+         if (entry->stage == mtl_stage) {
-+            sample = entry;
-+            break;
-+         }
-       }
- 
+    if (cmd->metal.render) {
 -      /* If we've already issued a timestamp write for a render stage, reuse it
 -       * because reissuing might return a 0 timestamp
 -       */
--      util_dynarray_foreach(&pool->ts.stage_map, struct kk_ts_stage_entry,
+-      bool reused = false;
+-      util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
 -                            entry) {
--         if (entry->stage == mtl_stage && entry->pass == cmd->gfx.encoder) {
--            uint16_t *remap_index = kk_pool_index_ptr(pool);
--            remap_index[query] = entry->index;
--            return;
--         }
-+      if (sample == NULL) {
-+         struct kk_ts_sample entry = {
+-         if (entry->stage == mtl_stage && entry->heap == pool->ts.heap) {
+-            heap_index = entry->index;
+-            reused = true;
+-            break;
++      /* A render stage takes one sample per encoder, shared by every pool, and
++       * the slot is the next adjacent one of the pool's heap: Metal may return
++       * zero for a sparse slot, and reissuing a stage's sample may return a 0
++       * timestamp. Metal guarantees only that the draws recorded before a
++       * render-stage sample are complete, so a sample is shared only while no
++       * draw was recorded since it was taken. */
++      struct kk_ts_stage_entry *sample = NULL;
++      bool after_pass = mtl_stage == 0 || cmd->post_render_timestamps_latched;
++
++      if (!after_pass) {
++         util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
++                               entry) {
++            if (entry->stage == mtl_stage) {
++               sample = entry;
++               break;
++            }
+          }
++
++         after_pass = sample && sample->draws != cmd->render_draws;
+       }
+ 
+-      if (!reused) {
+-         struct kk_ts_stage_entry entry = {.heap = pool->ts.heap,
+-                                           .stage = mtl_stage,
+-                                           .index = query};
+-         util_dynarray_append(&cmd->ts_stage_map, entry);
++      if (after_pass) {
++         /* No render stage can sample this write after its draws, or a
++          * shared sample predates them. Sample it in a compute encoder after
++          * the pass, and every later write of this encoder with it, which
++          * keeps their values in recording order. */
++         util_dynarray_append(&cmd->post_render_timestamps, resolve);
++         cmd->post_render_timestamps_latched = true;
++         return;
++      }
+ 
+-         mtl_render_write_timestamp(cmd->metal.render, mtl_stage, pool->ts.heap,
+-                                    query);
++      if (sample) {
++         /* The shared sample covers the draws this write must cover: its
++          * own resolve takes the shared slot. The retained heap is the
++          * sample's, which may belong to another pool. */
++         mtl_release(resolve.heap);
++         resolve.heap = mtl_retain(sample->heap);
++         resolve.index = sample->index;
++      } else {
++         uint32_t slot = 0;
++         util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
++                               entry) {
++            if (entry->heap == pool->ts.heap)
++               ++slot;
++         }
++         assert(slot < pool->vk.query_count);
++
++         struct kk_ts_stage_entry entry = {
++            .heap = pool->ts.heap,
 +            .stage = mtl_stage,
-+            .heap = mtl_retain(pool->ts.heap),
-+            .index = 0,
++            .index = slot,
++            .draws = cmd->render_draws,
 +         };
-+         util_dynarray_append(&cmd->gfx.ts_samples, entry);
-+         sample = util_dynarray_top_ptr(&cmd->gfx.ts_samples,
-+                                        struct kk_ts_sample);
-+         mtl_render_write_timestamp(cmd->gfx.encoder, mtl_stage, sample->heap,
-+                                    sample->index);
++         util_dynarray_append(&cmd->ts_stage_map, entry);
++         mtl_render_write_timestamp(cmd->metal.render, mtl_stage,
++                                    pool->ts.heap, slot);
++         resolve.index = slot;
        }
--      struct kk_ts_stage_entry entry = {.stage = mtl_stage,
--                                        .pass = cmd->gfx.encoder,
--                                        .index = query};
--      util_dynarray_append(&pool->ts.stage_map, entry);
- 
--      mtl_render_write_timestamp(cmd->gfx.encoder, mtl_stage, pool->ts.heap,
--                                 query);
-+      resolve.heap = mtl_retain(sample->heap);
-+      resolve.index = sample->index;
-+      mtl_retain(resolve.availability);
-       util_dynarray_append(&cmd->gfx.ts_resolves, resolve);
     } else {
-       bool top = true;
-@@ -393,15 +398,14 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
-       }
-       es = top ? cmd->pre_gfx : cmd->post_gfx;
- 
--      /* write the availability markers. For compute, this must happen before the
--       * timestamp write to ensure that there is compute work to trigger it. */
--      uint64_t addr = kk_query_available_addr(pool, query);
--      for (uint32_t i = 0; i < count; i++) {
--         libkk_write_u32(cmd, kk_grid_1d(1), top, addr, true);
--         addr += sizeof(uint32_t);
--      }
-+      /* Keep compute work to trigger sampling even for timestamp-only
-+       * command buffers, without prematurely publishing availability. */
-+      libkk_write_u32(cmd, kk_grid_1d(1), top,
-+                      kk_query_available_addr(pool, query), false);
- 
--      mtl_compute_write_timestamp(es->encoder, pool->ts.heap, query);
-+      mtl_compute_write_timestamp(es->encoder, pool->ts.heap, 0);
-+      mtl_retain(resolve.heap);
-+      mtl_retain(resolve.availability);
-       util_dynarray_append(&es->ts_resolves, resolve);
-    }
- }
-diff --git a/src/kosmickrisp/vulkan/kk_query_pool.h b/src/kosmickrisp/vulkan/kk_query_pool.h
-index 2fe4c76ca89b521321d4d714a9a0d634d0fc9345..0670fd594cd6196485e44f3b76a19a21ed67da81 100644
---- a/src/kosmickrisp/vulkan/kk_query_pool.h
-+++ b/src/kosmickrisp/vulkan/kk_query_pool.h
-@@ -10,21 +10,13 @@
- 
- #include "kk_private.h"
- 
--#include "util/u_dynarray.h"
- #include "vulkan/runtime/vk_query_pool.h"
- 
--struct kk_ts_stage_entry {
--   mtl_render_encoder *pass;
--   enum mtl_render_stages stage;
--   uint16_t index;
--};
+-      /* compute encoder active or nothing active. If the latter, the write will
+-       * create a new compute encoder.  The timestamp write needs compute work
+-       * in the encoder to trigger it.  Rewrite the low half of the sentinel the
+-       * report already holds, which leaves the query unavailable until the
+-       * resolve lands. */
+-      libkk_write_u32(cmd, kk_grid_1d(1), true,
+-                      kk_query_report_addr(dev, pool, query),
+-                      (uint32_t)LIBKK_QUERY_UNAVAILABLE);
 -
- struct kk_ts_state {
-    /* Metal 4 counter heap backing VK_QUERY_TYPE_TIMESTAMP pools. Timestamps are
-     * sampled into this heap and later resolved into `bo` (see kk_query_pool.c).
-     * NULL for non-timestamp pools. */
-    mtl_counter_heap *heap;
--   struct util_dynarray stage_map;
- };
+-      mtl_compute_write_timestamp(cmd->metal.compute, pool->ts.heap, query);
++      /* A compute encoder is active, or none is and the write creates one.
++       * The sample needs compute work in the encoder to trigger it: write the
++       * flag false, which also keeps the query unavailable until the resolve
++       * lands. */
++      resolve.index = kk_cmd_timestamp_compute_slot(cmd, pool->ts.heap,
++                                                    pool->vk.query_count);
++      libkk_write_u32(cmd, kk_grid_1d(1), true, resolve.availability_addr,
++                      false);
++      if (!cmd->metal.compute) {
++         /* Metal gave the write no encoder, and the recording has failed
++          * (cs_get_compute). Nothing will sample or publish this entry, so
++          * the pending resolve is released here, once, with its retains. */
++         mtl_release(resolve.heap);
++         mtl_release(resolve.availability);
++         return;
++      }
++      mtl_compute_write_timestamp(cmd->metal.compute, pool->ts.heap,
++                                  resolve.index);
+    }
  
- struct kk_oq_state {
+-   /* Resolve the Metal timestamp value to all multiview query indices so that
+-    * they all become available. */
+-   for (uint32_t i = 0; i < count; i++) {
+-      struct kk_ts_resolve resolve = {
+-         .heap = pool->ts.heap,
+-         .index = heap_index,
+-         .dst_addr = kk_query_report_addr(dev, pool, query + i),
+-      };
+-      util_dynarray_append(&cmd->ts_resolves, resolve);
+-   }
++   util_dynarray_append(&cmd->ts_resolves, resolve);
+ }
+ 
+ static void
+@@ -503,19 +544,9 @@ kk_CmdEndQuery(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+ }
+ 
+ static bool
+-kk_query_is_available(struct kk_device *dev, struct kk_query_pool *pool,
+-                      uint32_t query)
++kk_query_is_available(struct kk_query_pool *pool, uint32_t query)
+ {
+-   if (kk_pool_is_ts(pool)) {
+-      /* The resolve of the sampled value is what makes the query available. */
+-      const struct kk_query_report *report =
+-         kk_query_report_map(dev, pool, query);
+-      return p_atomic_read((const uint64_t *)&report->value) !=
+-             LIBKK_QUERY_UNAVAILABLE;
+-   }
+-
+-   uint32_t *available = kk_query_available_map(pool, query);
+-   return p_atomic_read(available) != 0;
++   return p_atomic_read(kk_query_available_map(pool, query)) != 0;
+ }
+ 
+ #define KK_QUERY_TIMEOUT 2000000000ull
+@@ -527,7 +558,7 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+    uint64_t abs_timeout_ns = os_time_get_absolute_timeout(KK_QUERY_TIMEOUT);
+ 
+    while (os_time_get_nano() < abs_timeout_ns) {
+-      if (kk_query_is_available(dev, pool, query))
++      if (kk_query_is_available(pool, query))
+          return VK_SUCCESS;
+ 
+       VkResult status = vk_device_check_status(&dev->vk);
+@@ -567,7 +598,7 @@ kk_GetQueryPoolResults(VkDevice device, VkQueryPool queryPool,
+    for (uint32_t i = 0; i < queryCount; i++) {
+       const uint32_t query = firstQuery + i;
+ 
+-      bool available = kk_query_is_available(dev, pool, query);
++      bool available = kk_query_is_available(pool, query);
+ 
+       if (!available && (flags & VK_QUERY_RESULT_WAIT_BIT)) {
+          status = kk_query_wait_for_available(dev, pool, query);
+@@ -626,7 +657,7 @@ kk_cmd_copy_query_pool_results(
+       kk_pool_is_oq(pool) ? dev->occlusion_queries.bo : pool->bo;
+ 
+    struct libkk_copy_queries_args args = {
+-      .availability = kk_pool_is_ts(pool) ? 0u : pool->bo->gpu,
++      .availability = pool->bo->gpu,
+       .results = results_bo->gpu + pool->query_start,
+       .oq_index = kk_pool_is_oq(pool) ? pool->bo->gpu + pool->index_start : 0u,
+       .dst_addr = dstRange->address,
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 7e87f48d0b7d1ff86f2c4356eca580e42afecda6..480dcdb60c79734ee2434fa05c2eab531c298722 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -463,6 +463,59 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    # A recording outlives the timestamp query pools it wrote to.
++    test(
++      'kosmickrisp_query_pool_lifetime',
++      executable(
++        'test_kosmickrisp_query_pool_lifetime',
++        files('tests/test_query_pool_lifetime.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true', 'NSZombieEnabled=YES'],
++      timeout : 60,
++    )
++
++    # A timestamp is available only with its value, in recording order.
++    test(
++      'kosmickrisp_timestamp_publish',
++      executable(
++        'test_kosmickrisp_timestamp_publish',
++        files('tests/test_timestamp_publish.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 120,
++    )
++
++    # A timestamp that gets no compute encoder fails the recording.
++    test(
++      'kosmickrisp_timestamp_encoder_failure',
++      executable(
++        'test_kosmickrisp_timestamp_encoder_failure',
++        files('tests/test_timestamp_encoder_failure.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_mtl_bridge,
++          idep_nir,
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 120,
++    )
++
+     test(
+       'kosmickrisp_undescribed_format',
+       executable(
+diff --git a/src/kosmickrisp/vulkan/tests/test_query_pool_lifetime.c b/src/kosmickrisp/vulkan/tests/test_query_pool_lifetime.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2c981095fa6155abf08e3dfe4b1af2a1bc9fe73
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_query_pool_lifetime.c
+@@ -0,0 +1,154 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A command buffer may still be recording when the application destroys a
++ * timestamp query pool it wrote to: the buffer becomes invalid, and resetting,
++ * beginning or freeing it is what is left to do with it.  The recording holds
++ * the pool's pending resolves in three places: its open encoder, the list of
++ * writes a render pass samples after it, and, once the pass ended, the compute
++ * encoder that took them.  Closing or abandoning each names the pool's counter
++ * heap and availability buffer, which must still be alive then, and drops each
++ * retain exactly once.  Meson runs this with NSZombieEnabled, so a message to
++ * a released Metal object aborts instead of reading freed memory silently. */
++
++#define VK_NO_PROTOTYPES
++#include <vulkan/vulkan_core.h>
++
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include "kk_test.h"
++
++int
++main(void)
++{
++   struct kk_test_device t;
++   kk_test_create_instance(&t, NULL);
++   CHECK(t.queue_family_properties.timestampValidBits > 0);
++   VkPhysicalDeviceVulkan13Features features13 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++      .dynamicRendering = VK_TRUE,
++      .synchronization2 = VK_TRUE,
++   };
++   kk_test_create_device(&t, &features13, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkCreateQueryPool);
++   LOAD_D(vkDestroyQueryPool);
++   LOAD_D(vkFreeCommandBuffers);
++   LOAD_D(vkResetCommandBuffer);
++   LOAD_D(vkCmdWriteTimestamp2);
++
++   /* A render pass, so a timestamp can also take the render-stage path. */
++   VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = VK_FORMAT_R8G8B8A8_UNORM,
++      .extent = {8, 8, 1},
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++   };
++   VkImage image = VK_NULL_HANDLE;
++   CHECK(vkCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
++   VkDeviceMemory memory = kk_test_image_memory(&t, image, 0);
++   VkImageView view =
++      kk_test_image_view(&t, image, VK_IMAGE_VIEW_TYPE_2D, image_info.format,
++                         VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++   VkRenderingAttachmentInfo attachment = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++      .imageView = view,
++      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++   };
++   VkRenderingInfo rendering = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++      .renderArea = {{0, 0}, {8, 8}},
++      .layerCount = 1,
++      .colorAttachmentCount = 1,
++      .pColorAttachments = &attachment,
++   };
++
++   VkQueryPoolCreateInfo query_info = {
++      .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++      .queryType = VK_QUERY_TYPE_TIMESTAMP,
++      .queryCount = 4,
++   };
++   VkCommandPoolCreateInfo pool_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++      .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++      .queueFamilyIndex = t.queue_family,
++   };
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++   };
++
++   /* How the recording is thrown away after its query pool is gone: reset,
++    * begun again, freed, or freed with its command pool; each with the pool
++    * destroyed inside the render pass, where the writes still wait in the
++    * recording's list, and after the pass, where the compute encoder that took
++    * them is still open. */
++   for (unsigned variant = 0; variant < 8; variant++) {
++      const unsigned way = variant % 4;
++      const bool after_pass = variant >= 4;
++      VkCommandPool pool = VK_NULL_HANDLE;
++      CHECK(vkCreateCommandPool(device, &pool_info, NULL, &pool) == VK_SUCCESS);
++      VkCommandBufferAllocateInfo allocate = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      VkCommandBuffer command = VK_NULL_HANDLE;
++      CHECK(vkAllocateCommandBuffers(device, &allocate, &command) ==
++            VK_SUCCESS);
++      VkQueryPool queries = VK_NULL_HANDLE;
++      CHECK(vkCreateQueryPool(device, &query_info, NULL, &queries) ==
++            VK_SUCCESS);
++
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      /* Outside a render pass: a compute-lane sample. */
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
++                           queries, 0);
++      /* Inside one: a render-stage sample and a bottom-of-pipe one. */
++      vkCmdBeginRendering(command, &rendering);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
++                           queries, 1);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++                           queries, 2);
++      if (after_pass) {
++         /* The pass ends and the writes move into a compute encoder, left
++          * open: the recording is abandoned inside it. */
++         vkCmdEndRendering(command);
++      }
++      /* Otherwise left open: the recording is abandoned inside its render
++       * pass. */
++
++      vkDestroyQueryPool(device, queries, NULL);
++
++      switch (way) {
++      case 0:
++         CHECK(vkResetCommandBuffer(command, 0) == VK_SUCCESS);
++         break;
++      case 1:
++         CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++         CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++         break;
++      case 2:
++         vkFreeCommandBuffers(device, pool, 1, &command);
++         break;
++      default:
++         break;
++      }
++      vkDestroyCommandPool(device, pool, NULL);
++   }
++
++   vkDestroyImageView(device, view, NULL);
++   vkDestroyImage(device, image, NULL);
++   vkFreeMemory(device, memory, NULL);
++   kk_test_destroy(&t);
++   printf("recordings outlive the timestamp query pools they wrote to\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_timestamp_encoder_failure.m b/src/kosmickrisp/vulkan/tests/test_timestamp_encoder_failure.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..61625c349084ba06f281a1257f17103dec85f866
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_timestamp_encoder_failure.m
+@@ -0,0 +1,277 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A timestamp the driver cannot sample, because Metal gave the recording no
++ * compute encoder, must fail the recording. The query's availability flag is
++ * published by the encoder that resolves its sample, so a recording that
++ * ended successfully without one would hand the application a query that never
++ * becomes available, and a wait for it would not end.
++ *
++ * Two recordings reach that point: a timestamp that is the only compute work,
++ * which asks for the encoder at the write, and a timestamp no render stage can
++ * sample, which waits for the compute encoder that follows its render pass.
++ * The test refuses the next compute encoder before each one, by replacing the
++ * Metal command buffer's computeCommandEncoder, and expects the recording to
++ * end with VK_ERROR_OUT_OF_DEVICE_MEMORY. The same recordings with the encoder
++ * available must succeed and publish both queries, so a pass is not a
++ * recording that was broken to begin with. After the failed recordings are
++ * reset and the pool is destroyed, the heap and the availability buffer the
++ * pending samples retained must be gone, which is each retain released once.
++ */
++
++#define VK_NO_PROTOTYPES
++#include "kosmickrisp/vulkan/kk_device.h"
++#include "kosmickrisp/vulkan/kk_query_pool.h"
++
++#import <Foundation/Foundation.h>
++#include <Metal/Metal.h>
++#include <objc/runtime.h>
++
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++#include "kk_test.h"
++
++#define QUERIES 2
++
++typedef id (*compute_encoder_fn)(id, SEL);
++static compute_encoder_fn original_compute_encoder;
++static atomic_bool refuse;
++static atomic_uint refused;
++
++static id
++maybe_refused_compute_encoder(id buffer, SEL selector)
++{
++   if (atomic_load(&refuse)) {
++      atomic_fetch_add(&refused, 1u);
++      return nil;
++   }
++   return original_compute_encoder(buffer, selector);
++}
++
++static void
++interpose_compute_encoder(void)
++{
++   @autoreleasepool {
++      id<MTLDevice> mtl = MTLCreateSystemDefaultDevice();
++      CHECK(mtl);
++      id<MTL4CommandBuffer> probe = [mtl newCommandBuffer];
++      CHECK(probe);
++      Method method = class_getInstanceMethod(object_getClass(probe),
++                                              @selector(computeCommandEncoder));
++      CHECK(method);
++      original_compute_encoder =
++         (compute_encoder_fn)method_getImplementation(method);
++      method_setImplementation(method, (IMP)maybe_refused_compute_encoder);
++      [probe release];
++      [mtl release];
++   }
++}
++
++static size_t
++live_objects(NSPointerArray *objects)
++{
++   @autoreleasepool {
++      size_t live = 0;
++      for (NSUInteger i = 0; i < objects.count; i++)
++         live += [objects pointerAtIndex:i] != NULL;
++      return live;
++   }
++}
++
++static void
++wait_released(NSPointerArray *objects, const char *what)
++{
++   for (unsigned i = 0; i < 5000 && live_objects(objects); i++)
++      usleep(1000);
++   if (live_objects(objects))
++      fprintf(stderr, "%s: %zu of %lu still live\n", what,
++              live_objects(objects), (unsigned long)objects.count);
++   CHECK(live_objects(objects) == 0);
++}
++
++int
++main(void)
++{
++   setvbuf(stdout, NULL, _IONBF, 0);
++   interpose_compute_encoder();
++
++   @autoreleasepool {
++      struct kk_test_device t;
++      kk_test_create_instance(&t, NULL);
++      CHECK(t.queue_family_properties.timestampValidBits > 0);
++      VkPhysicalDeviceVulkan13Features features13 = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++         .dynamicRendering = VK_TRUE,
++         .synchronization2 = VK_TRUE,
++      };
++      kk_test_create_device(&t, &features13, NULL, 0, NULL);
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      LOAD_D(vkCreateQueryPool);
++      LOAD_D(vkDestroyQueryPool);
++      LOAD_D(vkCmdResetQueryPool);
++      LOAD_D(vkCmdWriteTimestamp2);
++      LOAD_D(vkGetQueryPoolResults);
++      LOAD_D(vkResetFences);
++      LOAD_D(vkResetCommandBuffer);
++
++      VkImageCreateInfo image_info = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++         .imageType = VK_IMAGE_TYPE_2D,
++         .format = VK_FORMAT_R8G8B8A8_UNORM,
++         .extent = {64, 64, 1},
++         .mipLevels = 1,
++         .arrayLayers = 1,
++         .samples = VK_SAMPLE_COUNT_1_BIT,
++         .tiling = VK_IMAGE_TILING_OPTIMAL,
++         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++      };
++      VkImage image = VK_NULL_HANDLE;
++      CHECK(vkCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
++      VkDeviceMemory memory = kk_test_image_memory(&t, image, 0);
++      VkImageView view = kk_test_image_view(&t, image, VK_IMAGE_VIEW_TYPE_2D,
++                                            image_info.format,
++                                            VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++      VkRenderingAttachmentInfo attachment = {
++         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++         .imageView = view,
++         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++      };
++      VkRenderingInfo rendering = {
++         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++         .renderArea = {{0, 0}, {64, 64}},
++         .layerCount = 1,
++         .colorAttachmentCount = 1,
++         .pColorAttachments = &attachment,
++      };
++
++      VkQueryPoolCreateInfo query_info = {
++         .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++         .queryType = VK_QUERY_TYPE_TIMESTAMP,
++         .queryCount = QUERIES,
++      };
++      VkQueryPool queries = VK_NULL_HANDLE;
++      CHECK(vkCreateQueryPool(device, &query_info, NULL, &queries) ==
++            VK_SUCCESS);
++
++      /* What the pending samples retain, watched until the pool is gone. */
++      NSPointerArray *retained =
++         [[NSPointerArray weakObjectsPointerArray] retain];
++      {
++         struct kk_query_pool *pool = kk_query_pool_from_handle(queries);
++         [retained addPointer:(id)pool->ts.heap];
++         [retained addPointer:(id)pool->bo->map];
++      }
++
++      VkCommandPool command_pool;
++      VkCommandBuffer command;
++      kk_test_command_buffer(
++         &t, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, &command_pool,
++         &command);
++      VkFenceCreateInfo fence_info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++      VkFence fence = VK_NULL_HANDLE;
++      CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++      VkCommandBufferBeginInfo begin = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      };
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &command,
++      };
++
++      /* The reset is compute work of its own, so it is submitted apart: a
++       * recording that resets and then writes a timestamp opens its compute
++       * encoder at the reset. */
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdResetQueryPool(command, queries, 0, QUERIES);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++      CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      CHECK(vkResetFences(device, 1, &fence) == VK_SUCCESS);
++      CHECK(vkResetCommandBuffer(command, 0) == VK_SUCCESS);
++
++      struct {
++         uint64_t value;
++         uint64_t available;
++      } seen[QUERIES];
++      const VkQueryResultFlags flags =
++         VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
++
++      /* Row 1: a timestamp that is the only compute work. */
++      atomic_store(&refused, 0u);
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      atomic_store(&refuse, true);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++                           queries, 0);
++      atomic_store(&refuse, false);
++      CHECK(atomic_load(&refused) > 0u);
++      CHECK(vkEndCommandBuffer(command) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      CHECK(vkResetCommandBuffer(command, 0) == VK_SUCCESS);
++
++      /* Control: the same recording with an encoder. */
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++                           queries, 0);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++      CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      CHECK(vkResetFences(device, 1, &fence) == VK_SUCCESS);
++      CHECK(vkGetQueryPoolResults(device, queries, 0, 1, sizeof(seen[0]), seen,
++                                  sizeof(seen[0]), flags) == VK_SUCCESS);
++      CHECK(seen[0].available && seen[0].value != 0);
++      CHECK(vkResetCommandBuffer(command, 0) == VK_SUCCESS);
++
++      /* Row 2: a timestamp no render stage can sample, which the encoder
++       * after its pass takes. */
++      atomic_store(&refused, 0u);
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdBeginRendering(command, &rendering);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++                           queries, 1);
++      atomic_store(&refuse, true);
++      vkCmdEndRendering(command);
++      atomic_store(&refuse, false);
++      CHECK(atomic_load(&refused) > 0u);
++      CHECK(vkEndCommandBuffer(command) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
++      CHECK(vkResetCommandBuffer(command, 0) == VK_SUCCESS);
++
++      /* Control. */
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdBeginRendering(command, &rendering);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++                           queries, 1);
++      vkCmdEndRendering(command);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++      CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      CHECK(vkGetQueryPoolResults(device, queries, 1, 1, sizeof(seen[1]),
++                                  &seen[1], sizeof(seen[1]),
++                                  flags) == VK_SUCCESS);
++      CHECK(seen[1].available && seen[1].value != 0);
++
++      vkDestroyFence(device, fence, NULL);
++      vkDestroyCommandPool(device, command_pool, NULL);
++      vkDestroyQueryPool(device, queries, NULL);
++      vkDestroyImageView(device, view, NULL);
++      vkDestroyImage(device, image, NULL);
++      vkFreeMemory(device, memory, NULL);
++      kk_test_destroy(&t);
++
++      /* A pending sample's retains survived neither the reset of the failed
++       * recording nor the pool: a leak keeps the heap or the buffer alive. */
++      wait_released(retained, "query pool objects");
++      [retained release];
++   }
++
++   printf("a timestamp with no compute encoder fails the recording and "
++          "releases what it retained\n");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/test_timestamp_publish.c b/src/kosmickrisp/vulkan/tests/test_timestamp_publish.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7ad0ad0bd4ccabaf2ae1bd880080f34fe2f7c68
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_timestamp_publish.c
+@@ -0,0 +1,193 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A timestamp query is available only together with its value, and the values
++ * come in recording order.
++ *
++ * Each trial records one command buffer: a timestamp outside any pass, a
++ * render pass with a vertex-stage timestamp and two writes no render stage
++ * can sample (bottom of pipe and a copy stage, which sample after the pass),
++ * and two writes after the pass.  While the GPU runs, a host poll must never
++ * see a query available with a zero value: the flag is published after the
++ * resolve landed.  After the fence, every query is available, nonzero and no
++ * earlier than the one recorded before it. */
++
++#define VK_NO_PROTOTYPES
++#include <vulkan/vulkan_core.h>
++
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
++#include "kk_test.h"
++
++#define QUERIES 6
++
++struct result {
++   uint64_t value;
++   uint64_t available;
++};
++
++int
++main(void)
++{
++   struct kk_test_device t;
++   kk_test_create_instance(&t, NULL);
++   CHECK(t.queue_family_properties.timestampValidBits > 0);
++   VkPhysicalDeviceVulkan13Features features13 = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
++      .dynamicRendering = VK_TRUE,
++      .synchronization2 = VK_TRUE,
++   };
++   kk_test_create_device(&t, &features13, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkCreateQueryPool);
++   LOAD_D(vkDestroyQueryPool);
++   LOAD_D(vkCmdResetQueryPool);
++   LOAD_D(vkCmdWriteTimestamp2);
++   LOAD_D(vkGetQueryPoolResults);
++   LOAD_D(vkResetFences);
++   LOAD_D(vkGetFenceStatus);
++
++   VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = VK_FORMAT_R8G8B8A8_UNORM,
++      .extent = {64, 64, 1},
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
++   };
++   VkImage image = VK_NULL_HANDLE;
++   CHECK(vkCreateImage(device, &image_info, NULL, &image) == VK_SUCCESS);
++   VkDeviceMemory memory = kk_test_image_memory(&t, image, 0);
++   VkImageView view =
++      kk_test_image_view(&t, image, VK_IMAGE_VIEW_TYPE_2D, image_info.format,
++                         VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++   VkRenderingAttachmentInfo attachment = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
++      .imageView = view,
++      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
++      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
++   };
++   VkRenderingInfo rendering = {
++      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
++      .renderArea = {{0, 0}, {64, 64}},
++      .layerCount = 1,
++      .colorAttachmentCount = 1,
++      .pColorAttachments = &attachment,
++   };
++
++   VkQueryPoolCreateInfo query_info = {
++      .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++      .queryType = VK_QUERY_TYPE_TIMESTAMP,
++      .queryCount = QUERIES,
++   };
++   VkQueryPool queries = VK_NULL_HANDLE;
++   CHECK(vkCreateQueryPool(device, &query_info, NULL, &queries) == VK_SUCCESS);
++
++   VkCommandPool pool;
++   VkCommandBuffer command;
++   kk_test_command_buffer(&t, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++                          &pool, &command);
++   VkFenceCreateInfo fence_info = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++   VkFence fence = VK_NULL_HANDLE;
++   CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++   };
++   VkSubmitInfo submit = {
++      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++      .commandBufferCount = 1,
++      .pCommandBuffers = &command,
++   };
++
++   for (unsigned trial = 0; trial < 64; trial++) {
++      CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++      vkCmdResetQueryPool(command, queries, 0, QUERIES);
++      /* Outside a pass: sampled by a compute encoder. */
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
++                           queries, 0);
++      vkCmdBeginRendering(command, &rendering);
++      /* A render stage: one sample in the pass. */
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
++                           queries, 1);
++      /* No render stage can sample these: they sample after the pass, in
++       * recording order. */
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++                           queries, 2);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_COPY_BIT, queries, 3);
++      vkCmdEndRendering(command);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
++                           queries, 4);
++      vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++                           queries, 5);
++      CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++
++      CHECK(vkQueueSubmit(t.queue, 1, &submit, fence) == VK_SUCCESS);
++
++      /* Poll while the GPU may still be resolving: available means valued. */
++      struct result seen[QUERIES];
++      for (;;) {
++         VkResult polled = vkGetQueryPoolResults(
++            device, queries, 0, QUERIES, sizeof(seen), seen, sizeof(seen[0]),
++            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT |
++               VK_QUERY_RESULT_PARTIAL_BIT);
++         CHECK(polled == VK_SUCCESS || polled == VK_NOT_READY);
++         unsigned available = 0;
++         for (unsigned i = 0; i < QUERIES; i++) {
++            if (seen[i].available) {
++               available++;
++               if (seen[i].value == 0) {
++                  fprintf(stderr, "trial %u: query %u available with no value\n",
++                          trial, i);
++                  abort();
++               }
++            }
++         }
++         if (available == QUERIES)
++            break;
++         VkResult done = vkGetFenceStatus(device, fence);
++         if (done == VK_SUCCESS) {
++            /* The submission ended: every flag is set by now. */
++            break;
++         }
++      }
++      CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 10000000000ull) ==
++            VK_SUCCESS);
++      CHECK(vkResetFences(device, 1, &fence) == VK_SUCCESS);
++
++      struct result final[QUERIES];
++      CHECK(vkGetQueryPoolResults(device, queries, 0, QUERIES, sizeof(final),
++                                  final, sizeof(final[0]),
++                                  VK_QUERY_RESULT_64_BIT |
++                                     VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < QUERIES; i++) {
++         if (!final[i].available || final[i].value == 0 ||
++             (i && final[i].value < final[i - 1].value)) {
++            fprintf(stderr, "trial %u: query %u available %llu value %llu\n",
++                    trial, i, (unsigned long long)final[i].available,
++                    (unsigned long long)final[i].value);
++            for (unsigned j = 0; j < QUERIES; j++)
++               fprintf(stderr, "   query %u: %llu\n", j,
++                       (unsigned long long)final[j].value);
++            abort();
++         }
++      }
++   }
++
++   vkDestroyFence(device, fence, NULL);
++   vkDestroyCommandPool(device, pool, NULL);
++   vkDestroyQueryPool(device, queries, NULL);
++   vkDestroyImageView(device, view, NULL);
++   vkDestroyImage(device, image, NULL);
++   vkFreeMemory(device, memory, NULL);
++   kk_test_destroy(&t);
++   printf("timestamps publish with their values, in recording order\n");
++   return 0;
++}

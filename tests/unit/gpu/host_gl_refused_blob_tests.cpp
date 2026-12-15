@@ -15,8 +15,8 @@
 //    answered as a request the guest got wrong; and
 //  - once the guest has released memory, a resource and its blob are made.
 
+#include "host_gl_budget_support.hpp"
 #include "host_gl_stream_support.hpp"
-#include "host_gpu_memory.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -30,9 +30,11 @@
 namespace {
 
 using namespace uml::gpu::testing::stream;
+using uml::gpu::testing::budget::mebibyte;
+using uml::gpu::testing::budget::warmedUsage;
+using uml::gpu::testing::budget::warmRenderer;
 using uml::gpu::testing::skipWithoutRenderer;
 
-constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint64_t roomBytes = 96 * mebibyte;
 constexpr std::uint32_t fillSize = 1024;
 constexpr std::uint32_t refusedSize = 2048;
@@ -45,14 +47,6 @@ constexpr std::uint32_t firstResource = 1;
 [[nodiscard]] bool isOutOfMemory(int result) noexcept
 {
     return result == ENOMEM || result == -ENOMEM;
-}
-
-// What the pool counts: the larger of Metal's allocation and the graphics
-// footprint, since nothing here is imported.
-[[nodiscard]] std::uint64_t used() noexcept
-{
-    return std::max(uml::platform::hostGpuAllocatedBytes(),
-        uml::platform::hostGraphicsFootprintBytes());
 }
 
 // The guest's PIPE_RESOURCE_CREATE: a 2D render target that a blob names.
@@ -85,14 +79,17 @@ constexpr std::uint32_t firstResource = 1;
 int main()
 {
     // The pool takes its limit when the renderer starts, and counts everything
-    // the process holds, so the limit is what is held now plus the room.
-    uml::gpu::VirglRenderer::setDeviceMemoryLimit(used() + roomBytes);
+    // the process holds, so the limit is what is held once the host driver has
+    // been used plus the room.
     std::unique_ptr<uml::gpu::VirglRenderer> renderer;
     try {
+        uml::gpu::VirglRenderer::setDeviceMemoryLimit(
+            warmedUsage() + roomBytes);
         renderer = std::make_unique<uml::gpu::VirglRenderer>();
     } catch (const std::exception& error) {
         return skipWithoutRenderer(error);
     }
+    warmRenderer(*renderer);
     require(renderer->createContext(contextId, virgl2CapsetId, "blob") == 0,
         "the context could not be created");
 
@@ -140,16 +137,17 @@ int main()
     require(unknown != 0 && !isOutOfMemory(unknown),
         "an id the host never saw was answered out of memory");
 
-    // Released, the room is whole again, and a blob is made.
+    // Released, the room is whole again: a resource of the size the full
+    // budget refused is made, and a blob names it.
     for (const std::uint32_t resourceId : held) {
         renderer->unrefResource(resourceId);
     }
     held.clear();
     constexpr std::uint32_t goodBlobId = 42;
-    require(createInBuffer(*renderer, goodBlobId, smallSize) == 0,
+    require(createInBuffer(*renderer, goodBlobId, fillSize) == 0,
         "a resource that fits was not made");
     const std::uint32_t blobResource = nextResource++;
-    require(createBlob(*renderer, blobResource, goodBlobId, smallSize) == 0,
+    require(createBlob(*renderer, blobResource, goodBlobId, fillSize) == 0,
         "the blob of a resource that was made was refused");
     renderer->unrefResource(blobResource);
 

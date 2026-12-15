@@ -18,6 +18,7 @@ OverlayFS upper layer.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -36,9 +37,7 @@ def parse_arguments() -> argparse.Namespace:
         description="run shell commands in a guest without systemd",
     )
     parser.add_argument("--emulator", required=True, type=pathlib.Path)
-    parser.add_argument(
-        "--rootfs", type=pathlib.Path, default=pathlib.Path("rootfs.erofs")
-    )
+    parser.add_argument("--rootfs", type=pathlib.Path, default=pathlib.Path("rootfs.erofs"))
     parser.add_argument(
         "-c",
         "--command",
@@ -54,9 +53,7 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="attach the macOS Virtio Sound playback provider",
     )
-    parser.add_argument(
-        "--engine", choices=("jit", "gadgets"), default="gadgets"
-    )
+    parser.add_argument("--engine", choices=("jit", "gadgets"), default="gadgets")
     parser.add_argument("--core-class", choices=CORE_CLASSES, default="performance")
     parser.add_argument("--boot-timeout", type=int, default=300)
     parser.add_argument(
@@ -119,8 +116,7 @@ def main() -> int:
             emulator_status = guest.return_code
             if emulator_status != 0:
                 print(
-                    f"emulator exited with status {emulator_status} "
-                    "during shutdown",
+                    f"emulator exited with status {emulator_status} during shutdown",
                     file=sys.stderr,
                     flush=True,
                 )

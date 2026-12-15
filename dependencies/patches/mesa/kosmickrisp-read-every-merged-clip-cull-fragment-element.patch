@@ -1,18 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 6 Sep 2026 22:58:59 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: read every merged clip/cull fragment element
 
-A fragment shader reads gl_ClipDistance and gl_CullDistance through the one
-compact array that nir_merge_clip_cull_distance_vars leaves in CLIP_DIST0/1,
-and varying optimization vectorizes those element reads into one vector load
-per slot. nir_separate_merged_clip_cull_io requires scalar accesses, and the
-Metal backend names one varying per element, so a surviving vector load
-silently broadcast the slot's first distance into every component.
+A fragment shader reads gl_ClipDistance and gl_CullDistance through the
+one compact array that nir_merge_clip_cull_distance_vars leaves in
+CLIP_DIST0/1, and varying optimization vectorizes those element reads
+into one vector load per slot. nir_separate_merged_clip_cull_io requires
+scalar accesses, and the Metal backend names one varying per element, so
+a surviving vector load silently broadcast the slot's first distance
+into every component.
 
-Scalarize fragment clip/cull inputs alongside the final vertex stage's stores.
-Add a regression covering the separated scalar reads and the per-element Metal
-varying names for every split of the eight combined distances.
+Scalarize fragment clip/cull inputs alongside the final vertex stage's
+stores. Add a regression covering the separated scalar reads and the
+per-element Metal varying names for every split of the eight combined
+distances.
+
+Carry the merged clip/cull element fix and register its test beside the
+remaining native tests.
 ---
  .../compiler/msl_nir_lower_common.c           |  23 +-
  src/kosmickrisp/vulkan/meson.build            |  14 ++
@@ -21,10 +26,10 @@ varying names for every split of the eight combined distances.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_clip_cull_distance_io.c
 
 diff --git a/src/kosmickrisp/compiler/msl_nir_lower_common.c b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-index 8699eadad62942d034287e60713e850a2768f92f..2c837a01f80e43657c37bbd3fb2535bc8d9a674a 100644
+index 3ccb7704d494f30f927a5c22c4a5a8bc7ad549e8..766986e8d097c7c325517f2142a1a6855cbbf7bb 100644
 --- a/src/kosmickrisp/compiler/msl_nir_lower_common.c
 +++ b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-@@ -552,13 +552,19 @@ msl_nir_lower_cull_distance_fs(nir_shader *s, unsigned nr_distances)
+@@ -724,13 +724,19 @@ msl_nir_lower_cull_distance_fs(nir_shader *s, unsigned nr_distances)
     return nir_progress(true, b->impl, nir_metadata_control_flow);
  }
  
@@ -46,7 +51,7 @@ index 8699eadad62942d034287e60713e850a2768f92f..2c837a01f80e43657c37bbd3fb2535bc
     nir_io_semantics semantics = nir_intrinsic_io_semantics(intrin);
     return semantics.location == VARYING_SLOT_CLIP_DIST0 ||
            semantics.location == VARYING_SLOT_CLIP_DIST1 ||
-@@ -569,7 +575,18 @@ scalarize_clip_cull_distance_filter(const nir_intrinsic_instr *intrin,
+@@ -741,7 +747,18 @@ scalarize_clip_cull_distance_filter(const nir_intrinsic_instr *intrin,
  void
  msl_nir_lower_clip_cull_distance(nir_shader *nir, unsigned num_cull_distances)
  {
@@ -67,13 +72,13 @@ index 8699eadad62942d034287e60713e850a2768f92f..2c837a01f80e43657c37bbd3fb2535bc
     NIR_PASS(_, nir, nir_separate_merged_clip_cull_io);
     if (nir->info.stage == MESA_SHADER_FRAGMENT)
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 0cdebbf5690213b2adde248c9fb169947cc0fb73..c508305f4c3716f1e684f39edec42fd7552a9823 100644
+index 2064efd8e26de9c7890d9bb5b3786da5cdda5a64..873ca3e93a1ff92eb9c82f1febf20fc6a971e165 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -707,6 +707,20 @@ if with_tests
+@@ -417,4 +417,18 @@ if with_tests
+     ),
      suite : ['kosmickrisp'],
    )
- 
 +  test(
 +    'kosmickrisp_clip_cull_distance_io',
 +    executable(
@@ -88,9 +93,7 @@ index 0cdebbf5690213b2adde248c9fb169947cc0fb73..c508305f4c3716f1e684f39edec42fd7
 +    suite : ['kosmickrisp'],
 +  )
 +
-   test(
-     'kosmickrisp_pipeline_statistics',
-     executable(
+ endif
 diff --git a/src/kosmickrisp/vulkan/tests/test_clip_cull_distance_io.c b/src/kosmickrisp/vulkan/tests/test_clip_cull_distance_io.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..f2444c3ce471c2ccd646602deb9e4bad7189bd5f

@@ -724,7 +724,8 @@ void jit_local_monitor_survives_stores() {
              store.size_code, store.operation, 1, 31, 13));
   backing.put32(8, system_call);
   engine::JitMapping mapping{generation, base, backing, 2};
-  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor executor{
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -737,7 +738,8 @@ void jit_local_monitor_survives_stores() {
   engine::require(run.event == ::uml::cpu::EngineEvent::system_call);
   engine::require(run.executed == 3);
   // A store of the guest's own leaves the monitor standing.
-  engine::require(cpu.exclusive_size == 16);
+  engine::require(cpu.exclusive_size == 16,
+                  "ordinary vector stores cleared the local monitor");
 }
 
 void remapped_page_uses_new_backing() {
@@ -762,7 +764,8 @@ void remapped_page_uses_new_backing() {
   original.put(page_size, old_values);
   replacement.put(0, new_values);
   engine::JitMapping mapping{generation, base, original, 2};
-  uml::cpu::arm64::JitExecutor executor{::uml::emulator::tests::legacy_jit_backend()};
+  uml::cpu::arm64::JitExecutor executor{
+      uml::cpu::EngineConfiguration{}};
   uml::memory::StaticGuestMemory guest_memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -787,10 +790,10 @@ void remapped_page_uses_new_backing() {
   engine::require(run.executed == 3);
   engine::require(std::equal(
       new_values.begin(), new_values.begin() + 16,
-      cpu.vectors[1].bytes.begin()));
+      cpu.vectors[1].bytes.begin()), "remap did not refresh the first vector");
   engine::require(std::equal(
       new_values.begin() + 16, new_values.end(),
-      cpu.vectors[2].bytes.begin()));
+      cpu.vectors[2].bytes.begin()), "remap did not refresh the second vector");
 }
 
 enum class ReservationTarget : unsigned {
@@ -801,7 +804,7 @@ enum class ReservationTarget : unsigned {
 
 void tracked_store_reservation_case(
     const memory::SingleVariant &variant, unsigned variant_index,
-    ReservationTarget target) {
+    ReservationTarget target, bool warm_writer) {
   const auto case_index =
       variant_index * 3U + static_cast<unsigned>(target);
   const auto generation = static_cast<unsigned long>(9700U + case_index);
@@ -846,8 +849,9 @@ void tracked_store_reservation_case(
   backing.put(page_size + nonoverlap_offset, zeros);
   engine::JitMapping mapping{generation, base, backing, 2};
 
-  uml::cpu::arm64::JitExecutor first{::uml::emulator::tests::legacy_jit_backend()};
-  uml::cpu::arm64::JitExecutor second{::uml::emulator::tests::legacy_jit_backend()};
+  const uml::cpu::EngineConfiguration configuration{};
+  uml::cpu::arm64::JitExecutor first{configuration};
+  uml::cpu::arm64::JitExecutor second{configuration};
   uml::memory::StaticGuestMemory shared_memory;
   arm64::CpuState first_cpu{};
   arm64::CpuState second_cpu{};
@@ -859,6 +863,13 @@ void tracked_store_reservation_case(
   second_cpu.sp = base + page_size;
   second_cpu.vectors[2].bytes = first_value;
   second_cpu.vectors[3].bytes = second_value;
+
+  if (warm_writer) {
+    const auto warm = run_once(second, shared_memory, generation, second_cpu);
+    engine::require(warm.event == ::uml::cpu::EngineEvent::system_call &&
+                    warm.executed == 3);
+    second_cpu.pc = base + 8U;
+  }
 
   engine::require(first.begin_execution(generation, first_cpu.pc));
   std::size_t executed = 0;
@@ -893,7 +904,8 @@ void tracked_store_reservation_case(
                   ::uml::cpu::EngineEvent::continued);
   engine::require(executed == 1);
   const bool overlaps = target != ReservationTarget::nonoverlap;
-  engine::require(first_cpu.registers[6] == (overlaps ? 1U : 0U));
+  engine::require(first_cpu.registers[6] == (overlaps ? 1U : 0U),
+                  "tracked SIMD run published the wrong ranges");
   engine::require(first_cpu.exclusive_size == 0);
   if (!overlaps) {
     std::array<std::byte, 16> nonoverlap{};
@@ -912,8 +924,10 @@ void tracked_store_runs_track_every_range() {
              ReservationTarget::first,
              ReservationTarget::second,
              ReservationTarget::nonoverlap,
-         })
-      tracked_store_reservation_case(variant, index, target);
+         }) {
+      tracked_store_reservation_case(variant, index, target, false);
+      tracked_store_reservation_case(variant, index, target, true);
+    }
   }
 }
 
@@ -957,7 +971,8 @@ void straddling_runs_run_natively() {
                             : "jit-simd-run-straddle-gpr-q-load",
         .generation = 9721U + index,
         .guest = guest(index),
-        .run = code};
+        .run = code,
+        .v2_short_gpr_span = base != 31U};
     straddle::check(test_case, with_base(test_case, base, end - 16U),
                     [&](const arm64::CpuState &cpu, auto) {
                       engine::require(holds(cpu, 1, end - 16U, 16) &&
@@ -969,7 +984,8 @@ void straddling_runs_run_natively() {
     const straddle::Case test_case{.name = "jit-simd-run-straddle-d-load",
                                    .generation = 9723,
                                    .guest = guest(2),
-                                   .run = code};
+                                   .run = code,
+                                   .v2_short_gpr_span = true};
     straddle::check(test_case, with_base(test_case, 22, end - 8U),
                     [&](const arm64::CpuState &cpu, auto) {
                       engine::require(holds(cpu, 1, end, 8) &&

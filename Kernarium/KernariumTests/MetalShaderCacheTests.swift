@@ -51,10 +51,11 @@ struct MetalShaderCacheTests {
     func userCacheDirectoryExists() throws {
         let root = try #require(MetalShaderCache.userCacheDirectory)
         var isDirectory: ObjCBool = false
-        #expect(FileManager.default.fileExists(
-            atPath: root.path,
-            isDirectory: &isDirectory
-        ))
+        #expect(
+            FileManager.default.fileExists(
+                atPath: root.path,
+                isDirectory: &isDirectory
+            ))
         #expect(isDirectory.boolValue)
     }
 
@@ -70,8 +71,7 @@ struct MetalShaderCacheTests {
         try Self.write(4000, to: cache.appendingPathComponent("32024/libraries.data"))
         try Self.write(24, to: cache.appendingPathComponent("archiveUsage.db"))
 
-        #expect(MetalShaderCache.size(at: cache) ==
-            MetalShaderCache.Size(index: 1000, data: 13024))
+        #expect(MetalShaderCache.size(at: cache) == MetalShaderCache.Size(index: 1000, data: 13024))
     }
 
     @Test
@@ -81,8 +81,9 @@ struct MetalShaderCacheTests {
         let cache = Self.cache(in: root)
         try Self.writeCache(at: cache, functionsIndex: 600, librariesIndex: 399)
 
-        #expect(try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit) ==
-            .kept(MetalShaderCache.Size(index: 999, data: 8000)))
+        #expect(
+            try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit)
+                == .kept(MetalShaderCache.Size(index: 999, data: 8000)))
         #expect(FileManager.default.fileExists(atPath: cache.path))
     }
 
@@ -93,8 +94,9 @@ struct MetalShaderCacheTests {
         let cache = Self.cache(in: root)
         try Self.writeCache(at: cache, functionsIndex: 600, librariesIndex: 400)
 
-        #expect(try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit) ==
-            .kept(MetalShaderCache.Size(index: 1000, data: 8000)))
+        #expect(
+            try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit)
+                == .kept(MetalShaderCache.Size(index: 1000, data: 8000)))
         #expect(FileManager.default.fileExists(atPath: cache.path))
     }
 
@@ -109,8 +111,9 @@ struct MetalShaderCacheTests {
         )
         try Self.write(10, to: sibling)
 
-        #expect(try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit) ==
-            .removed(MetalShaderCache.Size(index: 1001, data: 8000)))
+        #expect(
+            try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit)
+                == .removed(MetalShaderCache.Size(index: 1001, data: 8000)))
         #expect(!FileManager.default.fileExists(atPath: cache.path))
         #expect(FileManager.default.fileExists(atPath: sibling.path))
     }
@@ -127,12 +130,13 @@ struct MetalShaderCacheTests {
             functionsIndex: Int(limit) - libraries,
             librariesIndex: libraries
         )
-        #expect(try MetalShaderCache.removeIfBloated(at: cache) ==
-            .kept(MetalShaderCache.Size(index: limit, data: 8000)))
+        #expect(
+            try MetalShaderCache.removeIfBloated(at: cache) == .kept(MetalShaderCache.Size(index: limit, data: 8000)))
 
         try Self.write(libraries + 1, to: cache.appendingPathComponent("32024/libraries.list"))
-        #expect(try MetalShaderCache.removeIfBloated(at: cache) ==
-            .removed(MetalShaderCache.Size(index: limit + 1, data: 8000)))
+        #expect(
+            try MetalShaderCache.removeIfBloated(at: cache)
+                == .removed(MetalShaderCache.Size(index: limit + 1, data: 8000)))
         #expect(!FileManager.default.fileExists(atPath: cache.path))
     }
 
@@ -142,7 +146,6 @@ struct MetalShaderCacheTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = Self.cache(in: root)
         #expect(MetalShaderCache.size(at: cache) == nil)
-        #expect(try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit) ==
-            .absent)
+        #expect(try MetalShaderCache.removeIfBloated(at: cache, indexLimit: Self.limit) == .absent)
     }
 }

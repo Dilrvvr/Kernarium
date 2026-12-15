@@ -42,23 +42,38 @@ def component() -> str:
 
 def manifest_tree() -> binary_xml.Element:
     """An application with one exported receiver that has no intent filter."""
-    return binary_xml.Element("manifest", (("package", PACKAGE), ("versionCode", 1)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", MIN_SDK), ("targetSdkVersion", TARGET_SDK))),
-        binary_xml.Element("application", (("label", "Getdents Probe"),), (
-            binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),
-        )),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", PACKAGE), ("versionCode", 1)),
+        (
+            binary_xml.Element(
+                "uses-sdk", (("minSdkVersion", MIN_SDK), ("targetSdkVersion", TARGET_SDK))
+            ),
+            binary_xml.Element(
+                "application",
+                (("label", "Getdents Probe"),),
+                (binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),),
+            ),
+        ),
+    )
 
 
 def compile_library(destination: pathlib.Path, *, clang: str, lld: str) -> pathlib.Path:
     """The probe's library for armeabi-v7a, built with the host's tools."""
     return oldapp_probe_apk.compile_library(
-        (PROBE_SOURCE,), destination, f"lib{PROBE_LIBRARY}.so", clang=clang, lld=lld, needed=PROBE_NEEDED,
-        include=PROBE_SOURCE.parent)
+        (PROBE_SOURCE,),
+        destination,
+        f"lib{PROBE_LIBRARY}.so",
+        clang=clang,
+        lld=lld,
+        needed=PROBE_NEEDED,
+        include=PROBE_SOURCE.parent,
+    )
 
 
-def build_apk(destination: pathlib.Path, probe_library: pathlib.Path,
-              workdir: pathlib.Path | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path, probe_library: pathlib.Path, workdir: pathlib.Path | None = None
+) -> pathlib.Path:
     """The signed package at `destination`."""
     files = {
         "classes.dex": getdents_probe_dex.build_dex(),

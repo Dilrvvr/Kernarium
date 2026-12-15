@@ -34,6 +34,10 @@ public:
 		std::uint64_t address, std::span<std::byte> destination) override;
 	[[nodiscard]] bool write(
 		std::uint64_t address, std::span<const std::byte> source) override;
+#if DARWIN_UML_X86_64_GUEST
+	[[nodiscard]] bool write_image(
+		std::span<const GuestWriteFragment> fragments) override;
+#endif
 	[[nodiscard]] bool validate_access(
 		std::uint64_t address, std::size_t size,
 		::uml::memory::MemoryAccess access) override;

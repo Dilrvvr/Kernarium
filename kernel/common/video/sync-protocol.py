@@ -7,12 +7,15 @@ as numbers. Every run, with or without --verify, also checks that each value in
 virtio_video_v4l2_ids.h is the one the tree's own UAPI headers define for the
 V4L2 symbol it names.
 """
-__import__("sys").dont_write_bytecode = True
 
-import argparse
 import operator
 import re
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling"))
+from protocol_sync import parse_args, strip_comments, sync_header
 
 TABLE = "virtio_video_v4l2_ids.h"
 UAPI_HEADERS = ("v4l2-controls.h", "videodev2.h")
@@ -28,11 +31,6 @@ BINARY = (
     {"+": operator.add, "-": operator.sub},
     {"*": operator.mul},
 )
-
-
-def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
 
 
 class Symbols:
@@ -93,7 +91,9 @@ class Expression:
             if not match:
                 raise ValueError(f"cannot evaluate '{self.text}'")
             number, name, punctuation = match.groups()
-            self.tokens.append(("number", number) if number else ("name", name) if name else ("op", punctuation))
+            self.tokens.append(
+                ("number", number) if number else ("name", name) if name else ("op", punctuation)
+            )
             position = match.end()
         self.index = 0
 
@@ -170,22 +170,20 @@ def check_v4l2_ids(table, kernel_source):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel-source", type=Path, required=True)
-    parser.add_argument("--verify", action="store_true")
-    args = parser.parse_args()
+    parser, args = parse_args(__doc__)
     source = Path(__file__).with_name("virtio_video.h")
-    destination = args.kernel_source / "include/uapi/linux/virtio_video.h"
-    if not (args.kernel_source / "Makefile").is_file() or not destination.parent.is_dir():
-        parser.error("--kernel-source must name a prepared Linux source tree")
-    if args.verify:
-        if not destination.is_file() or source.read_bytes() != destination.read_bytes():
-            parser.error("Virtio video protocol copy is stale")
-    else:
-        destination.write_bytes(source.read_bytes())
+    sync_header(
+        parser,
+        args,
+        source,
+        "include/uapi/linux/virtio_video.h",
+        "Virtio video protocol copy is stale",
+    )
     problems = check_v4l2_ids(Path(__file__).with_name(TABLE), args.kernel_source)
     if problems:
-        parser.error("Virtio video V4L2 values disagree with the kernel:\n  " + "\n  ".join(problems))
+        parser.error(
+            "Virtio video V4L2 values disagree with the kernel:\n  " + "\n  ".join(problems)
+        )
 
 
 if __name__ == "__main__":

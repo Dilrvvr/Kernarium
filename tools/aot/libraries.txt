@@ -91,4 +91,14 @@ library /system/lib64/libcodec2_aidl_client.so
 library /system/bin/sh
 library /system/priv-app/SettingsProvider/oat/arm64/SettingsProvider.odex
 
+# Small native libraries that the guest runs in every boot and app start, each
+# the copy its processes load (zstd's is the vendor one, which the GPU drivers
+# link; the system copy of JPEG is the platform's, the vendor one serves the
+# camera HAL).
+library /system/lib64/libfs_mgr_binder.so
+library /vendor/lib64/libminigbm_gralloc.so
+library /system/lib64/libjpeg.so
+library /vendor/lib64/libzstd.so
+library /system/lib64/liburingutils.so
+
 boot /system/framework/arm64/boot*.oat

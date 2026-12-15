@@ -7,7 +7,8 @@ import UIKit
 
 /// The logo as a template image: the asset of the build's logo catalog
 /// (`XLogoLocal.xcassets`, linked to the ignored `Config/Local/x-logo.svg`, or
-/// `XLogoGlyph.xcassets`, the glyph the tests draw), which no other build has.
+/// `XLogoGlyph.xcassets`, the stand-in cross the tests draw), which no other
+/// build has.
 enum FollowXLogo {
     static let assetName = "XLogo"
 

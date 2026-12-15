@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Allocate V4L2 MMAP capture buffers on an idle guest that has a GPU."""
+
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path

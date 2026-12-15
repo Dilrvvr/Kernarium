@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 21:17:57 +0900
+Subject: [PATCH] lavapipe: validate linear DRM modifier layouts on Darwin
+
+Check explicit pitches, plane offsets and raster padding before a
+guest allocation can back an image. Advertise the same linear modifier
+and shape limits in format queries.
+
+Expose linear modifier properties on Darwin with the upstream typed
+pNext iteration and preserve the explicit layout validation.
+---
+ src/gallium/frontends/lavapipe/lvp_device.c  |  16 ++
+ src/gallium/frontends/lavapipe/lvp_formats.c |  36 +++-
+ src/gallium/frontends/lavapipe/lvp_image.c   | 178 ++++++++++++++++++-
+ src/gallium/frontends/lavapipe/lvp_private.h |   8 +
+ 4 files changed, 230 insertions(+), 8 deletions(-)
+
+diff --git a/src/gallium/frontends/lavapipe/lvp_device.c b/src/gallium/frontends/lavapipe/lvp_device.c
+index 58dbe1efa21aa1623de482e4c1acb595a994e2e0..6ea0bce9c8f5eccee1df82969b79c588a52a1699 100644
+--- a/src/gallium/frontends/lavapipe/lvp_device.c
++++ b/src/gallium/frontends/lavapipe/lvp_device.c
+@@ -40,6 +40,7 @@
+ #include "lp_screen.h"
+ 
+ #include "util/u_inlines.h"
++#include "util/log.h"
+ #include "util/os_file.h"
+ #include "util/os_memory.h"
+ #include "util/os_time.h"
+@@ -1563,6 +1564,11 @@ lvp_physical_device_init(struct lvp_physical_device *device,
+    if (supported_dmabuf_bits & DRM_PRIME_CAP_IMPORT)
+       device->vk.supported_extensions.ANDROID_external_memory_android_hardware_buffer = true;
+ #endif
++#if DETECT_OS_APPLE
++   /* Linear images with an explicit layout over imported host memory: the
++    * layout a Venus guest gives for its window-system buffers. */
++   device->vk.supported_extensions.EXT_image_drm_format_modifier = true;
++#endif
+ 
+    lvp_get_features(device, &device->vk.supported_features);
+    lvp_get_properties(device, &device->vk.properties);
+@@ -2612,6 +2618,16 @@ lvp_image_plane_bind(struct lvp_device *device,
+                      struct lvp_device_memory *mem,
+                      VkDeviceSize memory_offset)
+ {
++#if DETECT_OS_APPLE
++   uint64_t start, end;
++   const bool overflow = __builtin_add_overflow(memory_offset, plane->offset, &start) ||
++                         __builtin_add_overflow(start, plane->size, &end);
++   if (overflow || end > mem->vk.size) {
++      mesa_loge("lavapipe image bind refused: plane end %" PRIu64
++                ", allocation size %" PRIu64, overflow ? UINT64_MAX : end, mem->vk.size);
++      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   }
++#endif
+    if (!device->pscreen->resource_bind_backing(device->pscreen,
+                                                plane->bo,
+                                                mem->pmem,
+diff --git a/src/gallium/frontends/lavapipe/lvp_formats.c b/src/gallium/frontends/lavapipe/lvp_formats.c
+index 61173e323fc1720cad888a3acbba5ed115d3f34a..f8ef23323d3af926982860a3b6c25cac2f61e1b6 100644
+--- a/src/gallium/frontends/lavapipe/lvp_formats.c
++++ b/src/gallium/frontends/lavapipe/lvp_formats.c
+@@ -229,6 +229,19 @@ lvp_physical_device_get_format_properties(struct lvp_physical_device *physical_d
+ }
+ 
+ 
++#if DETECT_OS_APPLE
++/* What an image with the linear DRM format modifier can do: the features of
++ * optimal tiling, as the modifier lists below report. Image creation and the
++ * image format query both ask here, so they cannot disagree. */
++VkFormatFeatureFlags2
++lvp_linear_modifier_features(struct lvp_physical_device *device, VkFormat format)
++{
++   VkFormatProperties3 props;
++   lvp_physical_device_get_format_properties(device, format, &props);
++   return props.optimalTilingFeatures;
++}
++#endif
++
+ VKAPI_ATTR void VKAPI_CALL lvp_GetPhysicalDeviceFormatProperties2(
+         VkPhysicalDevice                            physicalDevice,
+         VkFormat                                    format,
+@@ -253,7 +266,7 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetPhysicalDeviceFormatProperties2(
+    if (perf)
+       perf->optimal = VK_FALSE;
+ 
+-#if DETECT_OS_LINUX
++#if DETECT_OS_LINUX || DETECT_OS_APPLE
+    vk_foreach_struct(sType, ext, pFormatProperties->pNext) {
+       switch ((unsigned)sType) {
+       case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: {
+@@ -295,7 +308,7 @@ VKAPI_ATTR VkResult VKAPI_CALL
+ lvp_GetImageDrmFormatModifierPropertiesEXT(VkDevice _device, VkImage _image,
+                                            VkImageDrmFormatModifierPropertiesEXT *pProperties)
+ {
+-#if DETECT_OS_LINUX
++#if DETECT_OS_LINUX || DETECT_OS_APPLE
+    pProperties->drmFormatModifier = DRM_FORMAT_MOD_LINEAR;
+    return VK_SUCCESS;
+ #else
+@@ -316,6 +329,18 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
+    enum pipe_format pformat = lvp_vk_format_to_pipe_format(info->format);
+    lvp_physical_device_get_format_properties(physical_device, info->format,
+                                              &format_props);
++#if DETECT_OS_APPLE
++   const bool modifier_tiling = info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++   if (modifier_tiling) {
++      const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *modifier =
++         vk_find_struct_const(info->pNext, PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
++      if (!modifier || modifier->drmFormatModifier != DRM_FORMAT_MOD_LINEAR ||
++          info->type != VK_IMAGE_TYPE_2D || (info->flags & VK_IMAGE_CREATE_DISJOINT_BIT))
++         goto unsupported;
++
++      format_feature_flags = lvp_linear_modifier_features(physical_device, info->format);
++   } else
++#endif
+    if (info->tiling == VK_IMAGE_TILING_LINEAR) {
+       format_feature_flags = format_props.linearTilingFeatures;
+    } else if (info->tiling == VK_IMAGE_TILING_OPTIMAL ||
+@@ -364,6 +389,13 @@ static VkResult lvp_get_image_format_properties(struct lvp_physical_device *phys
+       break;
+    }
+ 
++#if DETECT_OS_APPLE
++   if (modifier_tiling) {
++      maxMipLevels = 1;
++      maxArraySize = 1;
++   }
++#endif
++
+    if (info->flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT)
+       goto skip_checks;
+ 
+diff --git a/src/gallium/frontends/lavapipe/lvp_image.c b/src/gallium/frontends/lavapipe/lvp_image.c
+index 6347c7190272874b4c313cb7e684c470d3c32ac0..1d48ac0bbc5b4ad14442b849b5aa767e3770fcc8 100644
+--- a/src/gallium/frontends/lavapipe/lvp_image.c
++++ b/src/gallium/frontends/lavapipe/lvp_image.c
+@@ -31,22 +31,131 @@
+ #include "frontend/winsys_handle.h"
+ #include "vk_android.h"
+ 
++#if DETECT_OS_APPLE
++#include "lp_limits.h"
++#include "lp_rast.h"
++
++/* The block of a plane format in texels and bytes; false for a format whose
++ * rows cannot be measured in whole bytes. */
++static bool
++lvp_linear_plane_block(VkFormat format, uint64_t *bw, uint64_t *bh, uint64_t *bs)
++{
++   const struct util_format_description *desc =
++      util_format_description(lvp_vk_format_to_pipe_format(format));
++   if (!desc || !desc->block.width || !desc->block.height ||
++       !desc->block.bits || desc->block.bits % 8)
++      return false;
++
++   *bw = desc->block.width;
++   *bh = desc->block.height;
++   *bs = desc->block.bits / 8;
++   return true;
++}
++
++/* Every image with a DRM format modifier passes here before any plane is
++ * laid out: the layout is the guest's, so nothing in it is trusted. */
++static VkResult
++lvp_validate_linear_modifier(struct lvp_device *device,
++                             const VkImageCreateInfo *info)
++{
++   struct lvp_physical_device *physical_device =
++      container_of(device->vk.physical, struct lvp_physical_device, vk);
++   const VkImageDrmFormatModifierExplicitCreateInfoEXT *layout_info =
++      vk_find_struct_const(info->pNext, IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);
++   const VkImageDrmFormatModifierListCreateInfoEXT *list =
++      vk_find_struct_const(info->pNext, IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
++   const uint64_t limit = device->pscreen->caps.max_texture_2d_size;
++
++   if (info->imageType != VK_IMAGE_TYPE_2D || info->extent.depth != 1 ||
++       !info->extent.width || info->extent.width > limit ||
++       !info->extent.height || info->extent.height > limit ||
++       info->mipLevels != 1 || info->arrayLayers != 1 ||
++       info->samples != VK_SAMPLE_COUNT_1_BIT ||
++       (info->flags & VK_IMAGE_CREATE_DISJOINT_BIT) ||
++       !lvp_linear_modifier_features(physical_device, info->format) ||
++       ((layout_info != NULL) == (list != NULL)))
++      return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
++
++   const unsigned planes = vk_format_get_plane_count(info->format);
++   const struct vk_format_ycbcr_info *ycbcr_info =
++      vk_format_get_ycbcr_info(info->format);
++   if (planes > LVP_MAX_PLANE_COUNT)
++      return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
++   for (unsigned p = 0; p < planes; p++) {
++      uint64_t bw, bh, bs;
++      if (!lvp_linear_plane_block(ycbcr_info ? ycbcr_info->planes[p].format : info->format,
++                                  &bw, &bh, &bs))
++         return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
++   }
++
++   if (layout_info) {
++      if (layout_info->drmFormatModifier == DRM_FORMAT_MOD_LINEAR &&
++          layout_info->drmFormatModifierPlaneCount == planes)
++         return VK_SUCCESS;
++   } else {
++      for (uint32_t i = 0; i < list->drmFormatModifierCount; i++) {
++         if (list->pDrmFormatModifiers[i] == DRM_FORMAT_MOD_LINEAR)
++            return VK_SUCCESS;
++      }
++   }
++
++   return VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT;
++}
++
++/* The bytes one plane of w x h texels occupies under the guest's layout, up
++ * to the end llvmpipe's 4x4 raster blocks reach. The width and height are
++ * within the 2D limit and the block fields are small, so the row and block
++ * counts cannot wrap in 64 bits; the pitches are the guest's and every
++ * product and sum that takes one is checked. Nothing here is narrowed. */
++static bool
++lvp_linear_plane_extent(VkFormat format, uint64_t w, uint64_t h,
++                        const VkSubresourceLayout *layout,
++                        uint64_t *extent)
++{
++   uint64_t bw, bh, bs;
++   if (!lvp_linear_plane_block(format, &bw, &bh, &bs) || !w || !h)
++      return false;
++
++   const uint64_t min_row = DIV_ROUND_UP(w, bw) * bs;
++   const uint64_t padded_row =
++      DIV_ROUND_UP(align64(w, LP_RASTER_BLOCK_SIZE), bw) * bs;
++   const uint64_t rows = DIV_ROUND_UP(align64(h, LP_RASTER_BLOCK_SIZE), bh);
++
++   if (layout->rowPitch < min_row || layout->rowPitch > LP_MAX_TEXTURE_SIZE ||
++       layout->rowPitch % bs || layout->offset % bs)
++      return false;
++
++   uint64_t row_offset;
++   if (__builtin_mul_overflow(layout->rowPitch, rows - 1, &row_offset) ||
++       __builtin_add_overflow(row_offset, MAX2(layout->rowPitch, padded_row), extent) ||
++       *extent > LP_MAX_TEXTURE_SIZE)
++      return false;
++
++   return (!layout->depthPitch ||
++           (layout->depthPitch >= *extent && layout->depthPitch <= LP_MAX_TEXTURE_SIZE)) &&
++          (!layout->arrayPitch ||
++           (layout->arrayPitch >= *extent && layout->arrayPitch <= LP_MAX_TEXTURE_SIZE));
++}
++#endif
++
+ VkResult
+ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+                const VkImageCreateInfo *pCreateInfo)
+ {
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || DETECT_OS_APPLE
+    bool android_surface = false;
+    const VkSubresourceLayout *layouts = NULL;
+    uint64_t modifier;
+ 
+-   enum pipe_format pipe_format = lvp_vk_format_to_pipe_format(pCreateInfo->format);
+    const VkImageDrmFormatModifierExplicitCreateInfoEXT *modinfo = (void*)vk_find_struct_const(pCreateInfo->pNext,
+                                                                   IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);
+ 
+    if (modinfo && pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++#if !DETECT_OS_APPLE
+       assert(modinfo->drmFormatModifier == DRM_FORMAT_MOD_LINEAR);
+-      assert(modinfo->drmFormatModifierPlaneCount == util_format_get_num_planes(pipe_format));
++      assert(modinfo->drmFormatModifierPlaneCount ==
++             util_format_get_num_planes(lvp_vk_format_to_pipe_format(pCreateInfo->format)));
++#endif
+       layouts = modinfo->pPlaneLayouts;
+    }
+ 
+@@ -61,7 +170,7 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+    image->disjoint = image->plane_count > 1 &&
+                      (pCreateInfo->flags & VK_IMAGE_CREATE_DISJOINT_BIT);
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || DETECT_OS_APPLE
+    /* This section is removed by the optimizer for non-ANDROID builds */
+    VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+    VkSubresourceLayout a_plane_layouts[LVP_MAX_PLANE_COUNT];
+@@ -77,6 +186,10 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+    }
+ #endif
+ 
++#if DETECT_OS_APPLE
++   const bool explicit_layout = layouts &&
++      pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++#endif
+    const struct vk_format_ycbcr_info *ycbcr_info =
+       vk_format_get_ycbcr_info(pCreateInfo->format);
+    for (unsigned p = 0; p < image->plane_count; p++) {
+@@ -144,8 +257,17 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+       template.nr_samples = pCreateInfo->samples;
+       template.nr_storage_samples = pCreateInfo->samples;
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || DETECT_OS_APPLE
+       if (android_surface || (modinfo && pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)) {
++#if DETECT_OS_APPLE
++         uint64_t extent = 0;
++         if (explicit_layout &&
++             !lvp_linear_plane_extent(format,
++                                      (uint64_t)pCreateInfo->extent.width / width_scale,
++                                      (uint64_t)pCreateInfo->extent.height / height_scale,
++                                      &layouts[p], &extent))
++            return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
++#endif
+          struct winsys_handle whandle = {
+             .type = WINSYS_HANDLE_TYPE_UNBACKED,
+             .plane = p,
+@@ -166,6 +288,19 @@ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+             .offset = layouts[p].offset,
+             .size = whandle.size,
+          };
++#if DETECT_OS_APPLE
++         if (explicit_layout) {
++            uint64_t end, rounded_end;
++            struct lvp_image_plane *plane = &image->planes[p];
++            plane->size = MAX2(plane->size, extent);
++            if (__builtin_add_overflow(plane->offset, plane->size, &end) ||
++                __builtin_add_overflow(end, image->alignment - 1, &rounded_end))
++               return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
++
++            image->size = MAX2(image->size, rounded_end & ~(image->alignment - UINT64_C(1)));
++            continue;
++         }
++#endif
+       } else
+ #endif
+       {
+@@ -199,6 +334,14 @@ lvp_image_create(VkDevice _device,
+    VkResult result = VK_SUCCESS;
+    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO);
+ 
++#if DETECT_OS_APPLE
++   if (pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++      result = lvp_validate_linear_modifier(device, pCreateInfo);
++      if (result != VK_SUCCESS)
++         return vk_error(device, result);
++   }
++#endif
++
+    image = vk_image_create(&device->vk, pCreateInfo, alloc, sizeof(*image));
+    if (image == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+@@ -230,6 +373,10 @@ out_success:
+ 
+    return VK_SUCCESS;
+ fail:
++#if DETECT_OS_APPLE
++   for (unsigned p = 0; p < image->plane_count; p++)
++      pipe_resource_reference(&image->planes[p].bo, NULL);
++#endif
+    vk_image_destroy(&device->vk, alloc, &image->vk);
+    return result;
+ }
+@@ -479,7 +626,26 @@ VKAPI_ATTR void VKAPI_CALL lvp_GetImageSubresourceLayout(
+    VK_FROM_HANDLE(lvp_image, image, _image);
+    uint64_t value;
+ 
+-   const uint8_t p = lvp_image_aspects_to_plane(image, pSubresource->aspectMask);
++   uint8_t p = UINT8_MAX;
++#if DETECT_OS_APPLE
++   if (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++      /* A query of an image with a DRM format modifier names a memory plane,
++       * and the memory plane of a linear image is its image plane of the same
++       * index. The helper below knows only the image's own aspects. A plane
++       * the image lacks reads the first. */
++      switch (pSubresource->aspectMask) {
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT: p = 0; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT: p = 1; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT: p = 2; break;
++      case VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT: p = 3; break;
++      default: break;
++      }
++      if (p != UINT8_MAX && p >= image->plane_count)
++         p = 0;
++   }
++#endif
++   if (p == UINT8_MAX)
++      p = lvp_image_aspects_to_plane(image, pSubresource->aspectMask);
+    const struct lvp_image_plane *plane = &image->planes[p];
+ 
+    device->pscreen->resource_get_param(device->pscreen,
+diff --git a/src/gallium/frontends/lavapipe/lvp_private.h b/src/gallium/frontends/lavapipe/lvp_private.h
+index 2eb279dad1a2ffccce2b764767f02501b08221bf..dcf77017591d58fad263850d1e5a773790481288 100644
+--- a/src/gallium/frontends/lavapipe/lvp_private.h
++++ b/src/gallium/frontends/lavapipe/lvp_private.h
+@@ -46,9 +46,12 @@
+ #include "nir.h"
+ #include "nir/nir_lower_blend.h"
+ 
++#include "util/detect_os.h"
+ #ifdef HAVE_LIBDRM
+ #include <drm-uapi/drm.h>
+ #include "drm-uapi/drm_fourcc.h"
++#elif DETECT_OS_APPLE
++#include "drm-uapi/drm_fourcc.h"
+ #endif
+ 
+ /* Pre-declarations needed for WSI entrypoints */
+@@ -832,6 +835,11 @@ lvp_shader_compile(struct lvp_device *device, struct lvp_shader *shader, nir_sha
+ enum vk_cmd_type
+ lvp_nv_dgc_token_to_cmd_type(const VkIndirectCommandsLayoutTokenNV *token);
+ 
++#if DETECT_OS_APPLE
++VkFormatFeatureFlags2
++lvp_linear_modifier_features(struct lvp_physical_device *device, VkFormat format);
++#endif
++
+ VkResult
+ lvp_image_init(struct lvp_device *device, struct lvp_image *image,
+                const VkImageCreateInfo *pCreateInfo);

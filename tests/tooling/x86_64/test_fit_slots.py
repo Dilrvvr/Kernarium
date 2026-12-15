@@ -11,6 +11,7 @@ usage: test_fit_slots.py --tool fit_slots.py --region region.inc
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -26,9 +27,20 @@ COMMON = re.compile(r"^(\s*gadget_slot common,\s*\w+,\s*)(\w+)(,.*)$", re.M)
 
 def run(arguments: argparse.Namespace, region: Path) -> tuple[int, str]:
     result = subprocess.run(
-        [sys.executable, "-B", str(arguments.tool), "--build-dir",
-         str(arguments.build_dir), "--ninja", arguments.ninja, "--region",
-         str(region)], capture_output=True, text=True)
+        [
+            sys.executable,
+            "-B",
+            str(arguments.tool),
+            "--build-dir",
+            str(arguments.build_dir),
+            "--ninja",
+            arguments.ninja,
+            "--region",
+            str(region),
+        ],
+        capture_output=True,
+        text=True,
+    )
     return result.returncode, result.stdout + result.stderr
 
 
@@ -47,18 +59,28 @@ def main() -> int:
         region = Path(temporary) / "region.inc"
         region.write_text(COMMON.sub(r"\g<1>0x1000\g<3>", text))
         status, output = run(arguments, region)
-        row = next((line.split() for line in output.splitlines()
-                    if line.startswith("common ") and "bank" in line), None)
+        row = next(
+            (
+                line.split()
+                for line in output.splitlines()
+                if line.startswith("common ") and "bank" in line
+            ),
+            None,
+        )
         if status != 1 or row is None or int(row[5]) >= 0:
-            print("a page-sized common bank slot was not reported too small:\n"
-                  + output, file=sys.stderr)
+            print(
+                "a page-sized common bank slot was not reported too small:\n" + output,
+                file=sys.stderr,
+            )
             return 1
         need = int(row[6])
         region.write_text(COMMON.sub(rf"\g<1>{need}\g<3>", text))
         status, output = run(arguments, region)
         if status != 0 or "every group fits" not in output:
-            print(f"the slot {need} the tool asked for common does not fit:\n"
-                  + output, file=sys.stderr)
+            print(
+                f"the slot {need} the tool asked for common does not fit:\n" + output,
+                file=sys.stderr,
+            )
             return 1
     print(f"common's bank slot needs {need} bytes; with it every group fits")
     return 0

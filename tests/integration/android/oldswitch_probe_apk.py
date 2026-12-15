@@ -119,12 +119,39 @@ def stand_in_library() -> bytes:
     dynamic_offset = header_size + count * program_header_size
     dynamic = struct.pack("<II", 0, 0)
     size = dynamic_offset + len(dynamic)
-    header = (b"\x7fELF" + bytes([1, 1, 1, 0]) + bytes(8)
-              + struct.pack("<HHIIIIIHHHHHH", 3, 40, 1, 0, header_size, 0, 0x05000200, header_size,
-                            program_header_size, count, 40, 0, 0))
+    header = (
+        b"\x7fELF"
+        + bytes([1, 1, 1, 0])
+        + bytes(8)
+        + struct.pack(
+            "<HHIIIIIHHHHHH",
+            3,
+            40,
+            1,
+            0,
+            header_size,
+            0,
+            0x05000200,
+            header_size,
+            program_header_size,
+            count,
+            40,
+            0,
+            0,
+        )
+    )
     load = struct.pack("<IIIIIIII", 1, 0, 0, 0, size, size, 4, alignment)
-    dynamic_header = struct.pack("<IIIIIIII", 2, dynamic_offset, dynamic_offset, dynamic_offset, len(dynamic),
-                                 len(dynamic), 6, 4)
+    dynamic_header = struct.pack(
+        "<IIIIIIII",
+        2,
+        dynamic_offset,
+        dynamic_offset,
+        dynamic_offset,
+        len(dynamic),
+        len(dynamic),
+        6,
+        4,
+    )
     image = header + load + dynamic_header + dynamic
     assert len(image) == size, (len(image), size)
     return image
@@ -142,7 +169,8 @@ def probe_script(package: str, watched_property: str) -> str:
         f"if setprop {watched_property} 7 2>/dev/null; then echo set=allowed; else echo set=denied; fi; "
         f'echo "after=$(getprop {watched_property})"; '
         "echo done; "
-        "} > $d/result.tmp && mv $d/result.tmp $d/result")
+        "} > $d/result.tmp && mv $d/result.tmp $d/result"
+    )
 
 
 def running_script(package: str, own_property: str) -> str:
@@ -163,15 +191,21 @@ def running_script(package: str, own_property: str) -> str:
         'echo "setpid=$p"; '
         f'echo "after=$(getprop {own_property})"; '
         "echo done; "
-        "} > $d/result.tmp && mv $d/result.tmp $d/result")
+        "} > $d/result.tmp && mv $d/result.tmp $d/result"
+    )
 
 
 def manifest_tree(variant: str) -> binary_xml.Element:
     package, minimum, target, _, shared, probe = SPECS[variant]
-    attributes: tuple[tuple[str, str | int | bool], ...] = (("package", package), ("versionCode", 1))
+    attributes: tuple[tuple[str, str | int | bool], ...] = (
+        ("package", package),
+        ("versionCode", 1),
+    )
     if shared is not None:
         attributes += (("sharedUserId", shared),)
-    application = [("label", LABEL if variant in ("old", "raised", "oldshared") else f"Switch Probe {variant}")]
+    application = [
+        ("label", LABEL if variant in ("old", "raised", "oldshared") else f"Switch Probe {variant}")
+    ]
     if variant in NATIVE_ONLY:
         application.append(("hasCode", False))
     children: tuple[binary_xml.Element, ...] = ()
@@ -179,16 +213,28 @@ def manifest_tree(variant: str) -> binary_xml.Element:
     if probe:
         application.append(("debuggable", True))
         children = (binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),)
-        permissions = (binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),)
-    return binary_xml.Element("manifest", attributes, (
-        *permissions,
-        binary_xml.Element("uses-sdk", (("minSdkVersion", minimum), ("targetSdkVersion", target))),
-        binary_xml.Element("application", tuple(application), children),
-    ))
+        permissions = (
+            binary_xml.Element("uses-permission", (("name", "android.permission.INTERNET"),)),
+        )
+    return binary_xml.Element(
+        "manifest",
+        attributes,
+        (
+            *permissions,
+            binary_xml.Element(
+                "uses-sdk", (("minSdkVersion", minimum), ("targetSdkVersion", target))
+            ),
+            binary_xml.Element("application", tuple(application), children),
+        ),
+    )
 
 
-def build_apk(destination: pathlib.Path, variant: str, workdir: pathlib.Path | None = None,
-              keystore: pathlib.Path | None = None) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path,
+    variant: str,
+    workdir: pathlib.Path | None = None,
+    keystore: pathlib.Path | None = None,
+) -> pathlib.Path:
     """The signed package of a variant at `destination`. The variants of SAME_KEY are signed with `keystore`
     (a key made at that path on first use) when it is given."""
     _, _, _, native, _, probe = SPECS[variant]
@@ -196,12 +242,23 @@ def build_apk(destination: pathlib.Path, variant: str, workdir: pathlib.Path | N
     if native:
         files[LIBRARY] = stand_in_library()
     if probe:
-        script = (running_script(package_of(variant), property_of(variant)) if variant in RUNNING
-                  else probe_script(package_of(variant), property_of("old")))
+        script = (
+            running_script(package_of(variant), property_of(variant))
+            if variant in RUNNING
+            else probe_script(package_of(variant), property_of("old"))
+        )
         watched = property_of(variant if variant in RUNNING else "old")
         files["classes.dex"] = property_probe_dex.build_dex(
-            package_of(variant), watched, watched, shell_script=script)
+            package_of(variant), watched, watched, shell_script=script
+        )
     elif variant in JAVA_ONLY:
-        files["classes.dex"] = property_probe_dex.build_dex(package_of(variant), "", "", shell_script="true")
-    return binary_xml.build_apk(destination, workdir, manifest_tree(variant), files,
-                                keystore if variant in SAME_KEY else None)
+        files["classes.dex"] = property_probe_dex.build_dex(
+            package_of(variant), "", "", shell_script="true"
+        )
+    return binary_xml.build_apk(
+        destination,
+        workdir,
+        manifest_tree(variant),
+        files,
+        keystore if variant in SAME_KEY else None,
+    )

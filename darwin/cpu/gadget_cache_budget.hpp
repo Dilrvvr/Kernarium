@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -32,7 +31,8 @@ namespace uml::cpu::gadget_cache {
  * line) while a running account between the two is spared. An executor that
  * enters translated code in an address space, or switches to it, tells its
  * account (Account::ran()), which keeps one bit for each of the last 64 epochs
- * (about 2.7 ms each, 175 ms in all) in which that happened: its activity.
+ * (about 2.73 ms each, 175 ms in all on any arm64 host) in which that
+ * happened: its activity.
  * Relief asks first any account that holds more than the line by itself, which
  * leaves the others less than a sixteenth of the budget to run in and which no
  * other account's shedding could spare, and any idle one that holds more than
@@ -83,7 +83,7 @@ namespace uml::cpu::gadget_cache {
  * (runtime/guest_memory_budget.hpp, x(v)); a guest that keeps every vCPU
  * translating its own large address space exceeds the budget by more.
  *
- * Telling the account costs an entry a read of the host's counter and a load,
+ * Telling the account costs an entry a clock read and an activity load,
  * and a store only when the epoch has moved on, once per epoch however many
  * executors run the address space; no lock, no read-modify-write, nothing per
  * block. The record is approximate by design: executors entering in the same
@@ -141,22 +141,71 @@ inline constexpr std::size_t guest_memory_divisor = 4;
 inline constexpr std::size_t target_divisor = 8;
 inline constexpr std::size_t reserve_divisor = 16;
 
-/* The clock accounts are told their runs by: the host's counter (CNTVCT_EL0,
- * 24 MHz on Apple silicon) with its low bits dropped, so an epoch is about
- * 2.7 ms. Reading it is a register read, not a call. */
 inline constexpr unsigned epoch_shift = 16;
 
+namespace detail {
+
+inline constexpr std::uint32_t reference_frequency = 24'000'000;
+inline constexpr std::uint64_t reference_ticks = std::uint64_t{1} << epoch_shift;
+/* Below this frequency the counter can cross more than one epoch per tick.
+ * Store the frequency itself in that case. Even at UINT32_MAX Hz the
+ * fixed-point factor is larger than any such frequency. */
+inline constexpr std::uint32_t minimum_scaled_frequency =
+	(reference_frequency + reference_ticks - 1) / reference_ticks;
+
+[[nodiscard]] constexpr std::uint64_t epoch_scale(
+	std::uint32_t frequency) noexcept
+{
+	if (frequency == 0)
+		frequency = reference_frequency;
+	if (frequency < minimum_scaled_frequency)
+		return frequency;
+
+	/* Round the Q64 factor up so exact epoch boundaries are not delayed.
+	 * The error at any 64-bit tick count is less than one epoch before
+	 * truncation. At 24 MHz this is exactly 2^48. */
+	const auto numerator =
+		static_cast<unsigned __int128>(reference_frequency) << (64 - epoch_shift);
+	return static_cast<std::uint64_t>((numerator + frequency - 1) / frequency);
+}
+
+[[nodiscard, gnu::cold, gnu::noinline]] constexpr std::uint64_t
+epoch_from_slow_counter(std::uint64_t ticks, std::uint64_t frequency) noexcept
+{
+	/* Keep the low 64 bits if the epoch count itself wraps. */
+	return static_cast<std::uint64_t>(
+		(static_cast<unsigned __int128>(ticks) * reference_frequency) /
+		(frequency * reference_ticks));
+}
+
+[[nodiscard]] constexpr std::uint64_t epoch_from_ticks(
+	std::uint64_t ticks, std::uint64_t scale) noexcept
+{
+	if (scale < minimum_scaled_frequency) [[unlikely]]
+		return epoch_from_slow_counter(ticks, scale);
+	return static_cast<std::uint64_t>(
+		(static_cast<unsigned __int128>(ticks) * scale) >> 64);
+}
+
+[[nodiscard, gnu::cold, gnu::noinline]] inline std::uint64_t
+host_epoch_scale() noexcept
+{
+	std::uint64_t frequency;
+	asm volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+	return epoch_scale(static_cast<std::uint32_t>(frequency));
+}
+
+} // namespace detail
+
+/* The arm64 clock uses the host's counter in epochs of about 2.73 ms
+ * (65,536 ticks at 24 MHz). Read CNTFRQ_EL0 once to calibrate it, using
+ * 24 MHz if the host reports zero. */
 [[nodiscard]] inline std::uint64_t epoch() noexcept
 {
-#if defined(__aarch64__)
+	static const auto scale = detail::host_epoch_scale();
 	std::uint64_t ticks;
 	asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
-	return ticks >> epoch_shift;
-#else
-	return static_cast<std::uint64_t>(
-		std::chrono::steady_clock::now().time_since_epoch().count()) >>
-		(epoch_shift + 5);
-#endif
+	return detail::epoch_from_ticks(ticks, scale);
 }
 
 /* The epochs an account remembers entries for: the width of its history. */

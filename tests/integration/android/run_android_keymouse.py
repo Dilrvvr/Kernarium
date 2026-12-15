@@ -40,6 +40,7 @@ usage: run_android_keymouse.py --emulator uml-darwin-android17 --probe-apk APK [
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -63,8 +64,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -150,6 +154,7 @@ class Failure(RuntimeError):
 
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
 
+
 @dataclass
 class HubDevice:
     id: int
@@ -181,7 +186,9 @@ class InputDump:
 
 HUB_DEVICE = re.compile(r"(-?\d+): (.+?)(?: \(aka device 0 - built-in keyboard\))?")
 READER_DEVICE = re.compile(r"Device (-?\d+): (.+)")
-IDENTIFIER = re.compile(r"Identifier: bus=0x[0-9a-fA-F]+, vendor=0x([0-9a-fA-F]+), product=0x([0-9a-fA-F]+)")
+IDENTIFIER = re.compile(
+    r"Identifier: bus=0x[0-9a-fA-F]+, vendor=0x([0-9a-fA-F]+), product=0x([0-9a-fA-F]+)"
+)
 
 
 def parse_input_dump(text: str) -> InputDump:
@@ -203,7 +210,11 @@ def parse_input_dump(text: str) -> InputDump:
             if line.startswith("Unattached video devices:"):
                 state = ""
                 continue
-            match = HUB_DEVICE.fullmatch(line) if raw.startswith("    ") and not raw.startswith("     ") else None
+            match = (
+                HUB_DEVICE.fullmatch(line)
+                if raw.startswith("    ") and not raw.startswith("     ")
+                else None
+            )
             if match:
                 hub = HubDevice(int(match[1]), match[2])
                 dump.hub[hub.name] = hub
@@ -212,20 +223,24 @@ def parse_input_dump(text: str) -> InputDump:
                 if identifier:
                     hub.vendor, hub.product = int(identifier[1], 16), int(identifier[2], 16)
                 elif line.startswith("Classes: "):
-                    hub.classes = line[len("Classes: "):]
+                    hub.classes = line[len("Classes: ") :]
                 elif line.startswith("Path: "):
-                    hub.path = line[len("Path: "):]
+                    hub.path = line[len("Path: ") :]
                 elif line.startswith("KeyLayoutFile: "):
-                    hub.key_layout = line[len("KeyLayoutFile: "):]
+                    hub.key_layout = line[len("KeyLayoutFile: ") :]
                 elif line.startswith("KeyCharacterMapFile: "):
-                    hub.key_character_map = line[len("KeyCharacterMapFile: "):]
+                    hub.key_character_map = line[len("KeyCharacterMapFile: ") :]
                 elif line.startswith("ConfigurationFile: "):
-                    hub.configuration = line[len("ConfigurationFile: "):]
+                    hub.configuration = line[len("ConfigurationFile: ") :]
         elif state == "reader":
             if line.startswith("NextTimeout:"):
                 state = ""
                 continue
-            match = READER_DEVICE.fullmatch(line) if raw.startswith("  ") and not raw.startswith("   ") else None
+            match = (
+                READER_DEVICE.fullmatch(line)
+                if raw.startswith("  ") and not raw.startswith("   ")
+                else None
+            )
             if match:
                 reader = ReaderDevice(int(match[1]), match[2])
                 dump.reader[reader.name] = reader
@@ -233,11 +248,11 @@ def parse_input_dump(text: str) -> InputDump:
                 if line.startswith("IsExternal: "):
                     reader.external = line.endswith("true")
                 elif line.startswith("Sources: "):
-                    reader.sources = line[len("Sources: "):]
+                    reader.sources = line[len("Sources: ") :]
                 elif line.startswith("KeyboardType: "):
-                    reader.keyboard_type = int(line[len("KeyboardType: "):])
+                    reader.keyboard_type = int(line[len("KeyboardType: ") :])
                 elif line.startswith("PointerCaptureLed: "):
-                    reader.pointer_capture_led = line[len("PointerCaptureLed: "):]
+                    reader.pointer_capture_led = line[len("PointerCaptureLed: ") :]
     return dump
 
 
@@ -264,7 +279,10 @@ def parse_probe_log(text: str) -> list[Event]:
         head = line.split(" ", 2)
         if len(head) < 2 or not head[0].isdigit():
             continue
-        fields = {name: value.strip('"') for name, value in FIELD.findall(head[2] if len(head) > 2 else "")}
+        fields = {
+            name: value.strip('"')
+            for name, value in FIELD.findall(head[2] if len(head) > 2 else "")
+        }
         events.append(Event(int(head[0]), head[1], fields))
     return events
 
@@ -294,28 +312,49 @@ def devices_removed(events: list[Event]) -> set[int]:
 
 
 def key_events(events: list[Event], name: str, action: str, scan: int | None = None) -> list[Event]:
-    return [event for event in events if event.kind == "key" and event.fields.get("code") == name
-            and event.fields.get("action") == action and (scan is None or event.integer("scan") == scan)]
+    return [
+        event
+        for event in events
+        if event.kind == "key"
+        and event.fields.get("code") == name
+        and event.fields.get("action") == action
+        and (scan is None or event.integer("scan") == scan)
+    ]
 
 
 def pointer_events(events: list[Event], kind: str, **wanted: str) -> list[Event]:
-    return [event for event in events if event.kind == kind
-            and all(event.fields.get(name) == value for name, value in wanted.items())]
+    return [
+        event
+        for event in events
+        if event.kind == kind
+        and all(event.fields.get(name) == value for name, value in wanted.items())
+    ]
 
 
 def near(event: Event, x: float, y: float, tolerance: float = POSITION_TOLERANCE) -> bool:
     return abs(event.number("x") - x) <= tolerance and abs(event.number("y") - y) <= tolerance
 
 
-def relative_motion(event: Event, dx: float, dy: float, tolerance: float = RELATIVE_TOLERANCE) -> bool:
+def relative_motion(
+    event: Event, dx: float, dy: float, tolerance: float = RELATIVE_TOLERANCE
+) -> bool:
     """A captured event's motion, from its relative axes or, for a mouse source, from its x and y."""
-    for x, y in ((event.fields.get("rel_x"), event.fields.get("rel_y")), (event.fields["x"], event.fields["y"])):
-        if x is not None and y is not None and abs(float(x) - dx) <= tolerance and abs(float(y) - dy) <= tolerance:
+    for x, y in (
+        (event.fields.get("rel_x"), event.fields.get("rel_y")),
+        (event.fields["x"], event.fields["y"]),
+    ):
+        if (
+            x is not None
+            and y is not None
+            and abs(float(x) - dx) <= tolerance
+            and abs(float(y) - dy) <= tolerance
+        ):
             return True
     return False
 
 
 # ---- The RFB (VNC) client: the display's user.
+
 
 def key_event(down: bool, keysym: int) -> bytes:
     """RFC 6143 KeyEvent."""
@@ -398,7 +437,8 @@ class VncClient:
                 continue
             try:
                 self.width, self.height, self.name = handshake(
-                    lambda count: read_exactly(connection, count), connection.sendall)
+                    lambda count: read_exactly(connection, count), connection.sendall
+                )
             except (RfbError, OSError) as error:
                 connection.close()
                 problem = error
@@ -408,7 +448,9 @@ class VncClient:
             self.socket = connection
             threading.Thread(target=self.drain, args=(connection,), daemon=True).start()
             return
-        raise Failure(f"no VNC handshake on 127.0.0.1:{self.port} within {CONNECT_SECONDS} s: {problem}")
+        raise Failure(
+            f"no VNC handshake on 127.0.0.1:{self.port} within {CONNECT_SECONDS} s: {problem}"
+        )
 
     @staticmethod
     def drain(connection: socket.socket) -> None:
@@ -462,19 +504,29 @@ def read_exactly(connection: socket.socket, count: int) -> bytes:
 
 # ---- The guest.
 
+
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 vnc_port: int) -> None:
+    def __init__(
+        self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path, vnc_port: int
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
         self.log = log
         self.vnc_port = vnc_port
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -484,8 +536,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def host_lines(self) -> list[str]:
         return host_lines(self.log.read_text(errors="replace"))
@@ -503,8 +557,9 @@ class Guest:
         self.shell(f"am start -n {PROBE_ACTIVITY} {' '.join(extras)}")
 
 
-def wait_for(description: str, seconds: float, check: Callable[[], str | None],
-             guest: Guest | None = None) -> None:
+def wait_for(
+    description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -523,12 +578,21 @@ def wait_for(description: str, seconds: float, check: Callable[[], str | None],
 
 def wait_for_host(guest: Guest, line: str, since: int, seconds: float = PLUG_SECONDS) -> None:
     """The launcher printed `line` after its first `since` hardware lines."""
-    wait_for(f"the launcher to say {line!r}", seconds,
-             lambda: None if line in guest.host_lines()[since:] else "not said yet", guest)
+    wait_for(
+        f"the launcher to say {line!r}",
+        seconds,
+        lambda: None if line in guest.host_lines()[since:] else "not said yet",
+        guest,
+    )
 
 
-def wait_for_events(guest: Guest, description: str, since: int,
-                    check: Callable[[list[Event]], str | None], seconds: float = EVENT_SECONDS) -> list[Event]:
+def wait_for_events(
+    guest: Guest,
+    description: str,
+    since: int,
+    check: Callable[[list[Event]], str | None],
+    seconds: float = EVENT_SECONDS,
+) -> list[Event]:
     """The probe's events after the first `since`, once `check` accepts them."""
     found: list[Event] = []
 
@@ -539,19 +603,31 @@ def wait_for_events(guest: Guest, description: str, since: int,
     try:
         wait_for(description, seconds, settled, guest)
     except Failure as problem:
-        seen = ", ".join(f"{event.kind}:{event.fields.get('name') or event.fields.get('key') or ''}" for event in found[-12:])
+        seen = ", ".join(
+            f"{event.kind}:{event.fields.get('name') or event.fields.get('key') or ''}"
+            for event in found[-12:]
+        )
         try:
-            focus = " | ".join(line.strip() for line in guest.shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'").splitlines())
+            focus = " | ".join(
+                line.strip()
+                for line in guest.shell(
+                    "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'"
+                ).splitlines()
+            )
         except (Failure, subprocess.TimeoutExpired) as unreadable:
             focus = f"unreadable ({unreadable})"
-        raise Failure(f"{problem}; the probe's last events: [{seen}]; window focus: {focus}") from None
+        raise Failure(
+            f"{problem}; the probe's last events: [{seen}]; window focus: {focus}"
+        ) from None
     return list(found)
 
 
 # ---- What the dump must show.
 
-def device_problem(dump: InputDump, name: str, external: bool, keyboard_type: int | None,
-                   layout_is_vendor: bool) -> str | None:
+
+def device_problem(
+    dump: InputDump, name: str, external: bool, keyboard_type: int | None, layout_is_vendor: bool
+) -> str | None:
     """None when Android lists the device as the product configures it, else what differs."""
     hub = dump.hub.get(name)
     reader = dump.reader.get(name)
@@ -566,7 +642,10 @@ def device_problem(dump: InputDump, name: str, external: bool, keyboard_type: in
         return f"{name!r} has keyboard type {reader.keyboard_type}, not {keyboard_type}"
     configuration = pathlib.PurePosixPath(hub.configuration)
     if name != SIDE_KEYS:
-        if not hub.configuration.startswith("/vendor/usr/idc/") or configuration.name != f"Vendor_1af4_Product_{product:04x}.idc":
+        if (
+            not hub.configuration.startswith("/vendor/usr/idc/")
+            or configuration.name != f"Vendor_1af4_Product_{product:04x}.idc"
+        ):
             return f"{name!r} has the device configuration {hub.configuration!r}"
     layout = pathlib.PurePosixPath(hub.key_layout).name
     if layout_is_vendor != (layout == f"Vendor_1af4_Product_{product:04x}.kl"):
@@ -594,7 +673,9 @@ def mouse_problem(dump: InputDump) -> str | None:
         return problem
     if "MOUSE" not in dump.reader[MOUSE].sources.upper():
         return f"{MOUSE!r} has the sources {dump.reader[MOUSE].sources!r}"
-    problem = device_problem(dump, POINTER, external=False, keyboard_type=None, layout_is_vendor=False)
+    problem = device_problem(
+        dump, POINTER, external=False, keyboard_type=None, layout_is_vendor=False
+    )
     if problem:
         return problem
     if "MOUSE" not in dump.reader[POINTER].sources.upper():
@@ -621,6 +702,7 @@ def capture_led_problem(dump: InputDump, state: str) -> str | None:
 
 # ---- The checks.
 
+
 def check_before_any_client(guest: Guest) -> None:
     dump = guest.input_dump()
     problem = unplugged_problem(dump) or side_keys_problem(dump)
@@ -628,7 +710,9 @@ def check_before_any_client(guest: Guest) -> None:
         raise Failure(f"before any client: {problem}")
     if plug_lines(guest.host_lines()):
         raise Failure(f"the launcher plugged a device before any client: {guest.host_lines()}")
-    print("before any client: the side keys' keyboard is non-alphabetic; none of the host's devices")
+    print(
+        "before any client: the side keys' keyboard is non-alphabetic; none of the host's devices"
+    )
 
 
 def install_probe(guest: Guest, apk: pathlib.Path) -> None:
@@ -656,22 +740,45 @@ def check_keyboard(guest: Guest, vnc: VncClient) -> None:
     vnc.tap(KEYS[0][0])
     wait_for_host(guest, HOST_KEYBOARD_PLUGGED, host_before)
     wait_for_host(guest, HOST_KEYBOARD_REGISTERED, host_before)
-    wait_for("Android's device configuration of the keyboard", PLUG_SECONDS,
-             lambda: keyboard_problem(guest.input_dump()), guest)
+    wait_for(
+        "Android's device configuration of the keyboard",
+        PLUG_SECONDS,
+        lambda: keyboard_problem(guest.input_dump()),
+        guest,
+    )
     events = wait_for_events(
-        guest, "the probe to be told of the keyboard", probe_before,
-        lambda found: None if any(event.kind == "device-added" and event.fields["name"] == KEYBOARD
-                                  for event in found) else "no device-added line for the keyboard")
-    added = [event for event in events if event.kind == "device-added" and event.fields["name"] == KEYBOARD]
+        guest,
+        "the probe to be told of the keyboard",
+        probe_before,
+        lambda found: (
+            None
+            if any(
+                event.kind == "device-added" and event.fields["name"] == KEYBOARD for event in found
+            )
+            else "no device-added line for the keyboard"
+        ),
+    )
+    added = [
+        event
+        for event in events
+        if event.kind == "device-added" and event.fields["name"] == KEYBOARD
+    ]
     if not added or added[0].integer("keyboard_type") != 2:
         raise Failure(f"the probe was not told of an alphabetic {KEYBOARD!r}: {added}")
     time.sleep(1)
     probe_before = len(guest.probe_events())
     vnc.tap(KEYS[0][0])
     wait_for_events(
-        guest, "the first key sent again at the probe", probe_before,
-        lambda found: None if key_events(found, KEYS[0][2], "down", KEYS[0][1])
-        and key_events(found, KEYS[0][2], "up", KEYS[0][1]) else "the key did not arrive")
+        guest,
+        "the first key sent again at the probe",
+        probe_before,
+        lambda found: (
+            None
+            if key_events(found, KEYS[0][2], "down", KEYS[0][1])
+            and key_events(found, KEYS[0][2], "up", KEYS[0][1])
+            else "the key did not arrive"
+        ),
+    )
     print("keyboard: plugged by the first key, external and alphabetic, the key sent again arrived")
 
     probe_before = len(guest.probe_events())
@@ -685,8 +792,11 @@ def check_keyboard(guest: Guest, vnc: VncClient) -> None:
         for keysym, scan, name in KEYS[1:]:
             if not key_events(found, name, "down", scan) or not key_events(found, name, "up", scan):
                 return f"{name} (scan {scan}) did not arrive"
-        shifted = [event for event in key_events(found, KEYS[1][2], "down", KEYS[1][1])
-                   if event.integer("meta") & META_SHIFT_ON]
+        shifted = [
+            event
+            for event in key_events(found, KEYS[1][2], "down", KEYS[1][1])
+            if event.integer("meta") & META_SHIFT_ON
+        ]
         if not shifted:
             return "Shift then A did not arrive with the shift meta state"
         return None
@@ -711,10 +821,14 @@ def check_keyboard_default(guest: Guest, expectation: str) -> None:
         raise Failure(f"{KEYBOARD_SETTING} is {value!r} with a hardware keyboard, not 0")
     logged = guest.shell(f"logcat -d -s {KEYBOARD_DEFAULT_TAG}:I")
     if KEYBOARD_DEFAULT_LOGS[expectation] not in logged:
-        raise Failure(f"the on-screen keyboard script did not log {KEYBOARD_DEFAULT_LOGS[expectation]!r} "
-                      f"(expected for a {expectation} data disk): {logged.strip()[-400:]!r}")
-    print(f"on-screen keyboard: {KEYBOARD_SETTING} is 0 and the one-time change logged "
-          f"{KEYBOARD_DEFAULT_LOGS[expectation]!r}")
+        raise Failure(
+            f"the on-screen keyboard script did not log {KEYBOARD_DEFAULT_LOGS[expectation]!r} "
+            f"(expected for a {expectation} data disk): {logged.strip()[-400:]!r}"
+        )
+    print(
+        f"on-screen keyboard: {KEYBOARD_SETTING} is 0 and the one-time change logged "
+        f"{KEYBOARD_DEFAULT_LOGS[expectation]!r}"
+    )
 
 
 def check_pointer(guest: Guest, vnc: VncClient) -> None:
@@ -727,38 +841,70 @@ def check_pointer(guest: Guest, vnc: VncClient) -> None:
     wait_for_host(guest, HOST_MOUSE_PLUGGED, host_before)
     wait_for_host(guest, HOST_MOUSE_REGISTERED, host_before)
     wait_for_host(guest, HOST_POINTER_REGISTERED, host_before)
-    wait_for("Android's configuration of the mouse and the pointer", PLUG_SECONDS,
-             lambda: mouse_problem(guest.input_dump()), guest)
+    wait_for(
+        "Android's configuration of the mouse and the pointer",
+        PLUG_SECONDS,
+        lambda: mouse_problem(guest.input_dump()),
+        guest,
+    )
     # The event that plugs the devices can be lost (the first event after a hot-plug has been seen not to
     # arrive), and an absolute pointer sent to the position it already has makes no event: each position below
     # differs from the one before.
     vnc.pointer(0, *second)
     wait_for_events(
-        guest, "a hover at the second position", probe_before,
-        lambda found: None if any(near(event, *second) for event in pointer_events(found, "hover"))
-        else f"no hover near {second}: {[(e.fields['x'], e.fields['y']) for e in pointer_events(found, 'hover')]}")
+        guest,
+        "a hover at the second position",
+        probe_before,
+        lambda found: (
+            None
+            if any(near(event, *second) for event in pointer_events(found, "hover"))
+            else f"no hover near {second}: {[(e.fields['x'], e.fields['y']) for e in pointer_events(found, 'hover')]}"
+        ),
+    )
     vnc.pointer(0, *first)
     wait_for_events(
-        guest, "a hover at the first position", probe_before,
-        lambda found: None if any(near(event, *first) for event in pointer_events(found, "hover"))
-        else "the cursor did not follow the pointer")
-    print(f"pointer: plugged by a pointer event, the cursor lands within {POSITION_TOLERANCE:.0f} px of "
-          f"the VNC pointer at {second} and {first}")
+        guest,
+        "a hover at the first position",
+        probe_before,
+        lambda found: (
+            None
+            if any(near(event, *first) for event in pointer_events(found, "hover"))
+            else "the cursor did not follow the pointer"
+        ),
+    )
+    print(
+        f"pointer: plugged by a pointer event, the cursor lands within {POSITION_TOLERANCE:.0f} px of "
+        f"the VNC pointer at {second} and {first}"
+    )
 
-    for label, mask, state in (("primary", MASK_LEFT, BUTTON_PRIMARY), ("secondary", MASK_RIGHT, BUTTON_SECONDARY),
-                               ("tertiary", MASK_MIDDLE, BUTTON_TERTIARY)):
+    for label, mask, state in (
+        ("primary", MASK_LEFT, BUTTON_PRIMARY),
+        ("secondary", MASK_RIGHT, BUTTON_SECONDARY),
+        ("tertiary", MASK_MIDDLE, BUTTON_TERTIARY),
+    ):
         probe_before = len(guest.probe_events())
         vnc.click(mask, *second)
         wait_for_events(
-            guest, f"a {label} click at the probe", probe_before,
-            lambda found, state=state: None if any(
-                event.integer("buttons") == state and event.integer("tool") == TOOL_TYPE_MOUSE
-                for event in pointer_events(found, "touch", action="down"))
-            else f"no mouse touch down with buttons {state:#x}")
+            guest,
+            f"a {label} click at the probe",
+            probe_before,
+            lambda found, state=state: (
+                None
+                if any(
+                    event.integer("buttons") == state and event.integer("tool") == TOOL_TYPE_MOUSE
+                    for event in pointer_events(found, "touch", action="down")
+                )
+                else f"no mouse touch down with buttons {state:#x}"
+            ),
+        )
     print("buttons: left, right and middle arrive as the primary, secondary and tertiary buttons")
 
-    for label, mask, sign, axis in (("up", MASK_WHEEL_UP, 1, "vscroll"), ("down", MASK_WHEEL_DOWN, -1, "vscroll"),
-                                    ("left", MASK_WHEEL_LEFT, 0, "hscroll"), ("right", MASK_WHEEL_RIGHT, 0, "hscroll")):
+    for label, mask, sign, axis in (
+        ("up", MASK_WHEEL_UP, 1, "vscroll"),
+        ("down", MASK_WHEEL_DOWN, -1, "vscroll"),
+        ("left", MASK_WHEEL_LEFT, 0, "hscroll"),
+        ("right", MASK_WHEEL_RIGHT, 0, "hscroll"),
+    ):
         probe_before = len(guest.probe_events())
         vnc.click(mask, *second)
 
@@ -789,8 +935,10 @@ def can_inject_relative(guest: Guest, node: str) -> bool:
 
 def inject_relative(guest: Guest, node: str, dx: int, dy: int) -> None:
     """One relative frame written to the mouse's event node, as `sendevent` does."""
-    guest.shell(f"sendevent {node} {EV_REL} {REL_X} {dx}; sendevent {node} {EV_REL} {REL_Y} {dy}; "
-                f"sendevent {node} {EV_SYN} 0 0")
+    guest.shell(
+        f"sendevent {node} {EV_REL} {REL_X} {dx}; sendevent {node} {EV_REL} {REL_Y} {dy}; "
+        f"sendevent {node} {EV_SYN} 0 0"
+    )
 
 
 def check_capture(guest: Guest, vnc: VncClient) -> None:
@@ -798,10 +946,21 @@ def check_capture(guest: Guest, vnc: VncClient) -> None:
     host_before = len(guest.host_lines())
     probe_before = len(guest.probe_events())
     guest.start_probe("--ez capture true")
-    wait_for_events(guest, "pointer capture granted to the probe", probe_before,
-                    lambda found: None if pointer_events(found, "capture", state="on") else "no capture on line")
+    wait_for_events(
+        guest,
+        "pointer capture granted to the probe",
+        probe_before,
+        lambda found: (
+            None if pointer_events(found, "capture", state="on") else "no capture on line"
+        ),
+    )
     wait_for_host(guest, HOST_CAPTURE_ON, host_before)
-    wait_for("the cursor mapper's LED on", PLUG_SECONDS, lambda: capture_led_problem(guest.input_dump(), "true"), guest)
+    wait_for(
+        "the cursor mapper's LED on",
+        PLUG_SECONDS,
+        lambda: capture_led_problem(guest.input_dump(), "true"),
+        guest,
+    )
     print("capture on: the probe holds it, LED_MISC is lit and the host heard it")
 
     # The absolute pointer is disabled while Android holds the capture. A hover that was in progress ends
@@ -811,44 +970,87 @@ def check_capture(guest: Guest, vnc: VncClient) -> None:
     vnc.pointer(0, vnc.width // 3, vnc.height // 3)
     vnc.pointer(0, vnc.width // 2, vnc.height // 2)
     time.sleep(QUIET_SECONDS)
-    moved = [event for event in guest.probe_events()[probe_before:] if event.kind in ("hover", "touch")]
+    moved = [
+        event for event in guest.probe_events()[probe_before:] if event.kind in ("hover", "touch")
+    ]
     if moved:
-        raise Failure(f"the absolute pointer reached the probe while it held the capture: {moved[:3]}")
+        raise Failure(
+            f"the absolute pointer reached the probe while it held the capture: {moved[:3]}"
+        )
 
     relative = can_inject_relative(guest, node)
     if relative:
         inject_relative(guest, node, *RELATIVE_MOTION)
         wait_for_events(
-            guest, "relative motion captured at the probe", probe_before,
-            lambda found: None if any(
-                relative_motion(event, *RELATIVE_MOTION) for event in pointer_events(found, "captured", action="move"))
-            else "no captured move of the injected motion (unscaled, as capture requires)")
+            guest,
+            "relative motion captured at the probe",
+            probe_before,
+            lambda found: (
+                None
+                if any(
+                    relative_motion(event, *RELATIVE_MOTION)
+                    for event in pointer_events(found, "captured", action="move")
+                )
+                else "no captured move of the injected motion (unscaled, as capture requires)"
+            ),
+        )
     else:
-        print(f"skip: relative motion under the capture; the shell may not write {node} on this image (a user "
-              "build) and a VNC client has no relative motion")
+        print(
+            f"skip: relative motion under the capture; the shell may not write {node} on this image (a user "
+            "build) and a VNC client has no relative motion"
+        )
     probe_before = len(guest.probe_events())
     vnc.click(MASK_WHEEL_UP, vnc.width // 2, vnc.height // 2)
     wait_for_events(
-        guest, "the wheel captured at the probe", probe_before,
-        lambda found: None if any(event.number("vscroll") > 0 for event in pointer_events(found, "captured", action="scroll"))
-        else "no captured scroll")
-    print("capture: the pointer is silent, " + ("relative motion and the wheel arrive" if relative
-                                                  else "the wheel arrives") + " as captured events")
+        guest,
+        "the wheel captured at the probe",
+        probe_before,
+        lambda found: (
+            None
+            if any(
+                event.number("vscroll") > 0
+                for event in pointer_events(found, "captured", action="scroll")
+            )
+            else "no captured scroll"
+        ),
+    )
+    print(
+        "capture: the pointer is silent, "
+        + ("relative motion and the wheel arrive" if relative else "the wheel arrives")
+        + " as captured events"
+    )
 
     host_before = len(guest.host_lines())
     probe_before = len(guest.probe_events())
     guest.start_probe("--ez capture false")
-    wait_for_events(guest, "pointer capture released", probe_before,
-                    lambda found: None if pointer_events(found, "capture", state="off") else "no capture off line")
+    wait_for_events(
+        guest,
+        "pointer capture released",
+        probe_before,
+        lambda found: (
+            None if pointer_events(found, "capture", state="off") else "no capture off line"
+        ),
+    )
     wait_for_host(guest, HOST_CAPTURE_OFF, host_before)
-    wait_for("the cursor mapper's LED off", PLUG_SECONDS, lambda: capture_led_problem(guest.input_dump(), "false"), guest)
+    wait_for(
+        "the cursor mapper's LED off",
+        PLUG_SECONDS,
+        lambda: capture_led_problem(guest.input_dump(), "false"),
+        guest,
+    )
     probe_before = len(guest.probe_events())
     target = (vnc.width // 4, vnc.height // 4)
     vnc.pointer(0, *target)
     wait_for_events(
-        guest, "the cursor back under the absolute pointer", probe_before,
-        lambda found: None if any(near(event, *target) for event in pointer_events(found, "hover"))
-        else "the absolute pointer did not return")
+        guest,
+        "the cursor back under the absolute pointer",
+        probe_before,
+        lambda found: (
+            None
+            if any(near(event, *target) for event in pointer_events(found, "hover"))
+            else "the absolute pointer did not return"
+        ),
+    )
     print("capture off: LED_MISC is out, the host heard it, and the absolute pointer is back")
 
 
@@ -860,19 +1062,33 @@ def check_unplug(guest: Guest, vnc: VncClient) -> None:
         raise Failure(f"the probe saw only {sorted(ids)} of the host's devices")
     host_before = len(guest.host_lines())
     vnc.close()
-    for line in (HOST_KEYBOARD_UNPLUGGED, HOST_MOUSE_UNPLUGGED, HOST_KEYBOARD_UNREGISTERED,
-                 HOST_MOUSE_UNREGISTERED, HOST_POINTER_UNREGISTERED):
+    for line in (
+        HOST_KEYBOARD_UNPLUGGED,
+        HOST_MOUSE_UNPLUGGED,
+        HOST_KEYBOARD_UNREGISTERED,
+        HOST_MOUSE_UNREGISTERED,
+        HOST_POINTER_UNREGISTERED,
+    ):
         wait_for_host(guest, line, host_before)
-    wait_for("Android to remove the three devices", PLUG_SECONDS,
-             lambda: unplugged_problem(guest.input_dump()), guest)
+    wait_for(
+        "Android to remove the three devices",
+        PLUG_SECONDS,
+        lambda: unplugged_problem(guest.input_dump()),
+        guest,
+    )
     wait_for_events(
-        guest, "the probe to be told of the removals", 0,
-        lambda found: None if set(ids.values()) <= devices_removed(found) else "not all removed")
+        guest,
+        "the probe to be told of the removals",
+        0,
+        lambda found: None if set(ids.values()) <= devices_removed(found) else "not all removed",
+    )
     side = guest.input_dump()
     problem = side_keys_problem(side)
     if problem:
         raise Failure(f"after the unplug: {problem}")
-    print("unplug: the disconnect removed the keyboard, the mouse and the pointer; the side keys stay")
+    print(
+        "unplug: the disconnect removed the keyboard, the mouse and the pointer; the side keys stay"
+    )
 
 
 def check_choice_survives_a_boot(guest: Guest, reboot_guest: Callable[[], None]) -> None:
@@ -886,11 +1102,15 @@ def check_choice_survives_a_boot(guest: Guest, reboot_guest: Callable[[], None])
     logged = guest.shell(f"logcat -d -s {KEYBOARD_DEFAULT_TAG}:I").strip()
     guest.shell(f"cmd settings put secure {KEYBOARD_SETTING} 0")
     if value != "1":
-        raise Failure(f"a reboot changed a person's choice of the on-screen keyboard to {value!r}; "
-                      f"the one-time script's log after the reboot: {logged[-300:]!r}")
+        raise Failure(
+            f"a reboot changed a person's choice of the on-screen keyboard to {value!r}; "
+            f"the one-time script's log after the reboot: {logged[-300:]!r}"
+        )
     if "now hides" in logged or "already the product" in logged:
         raise Failure(f"the one-time script ran again after a reboot: {logged[-300:]!r}")
-    print("on-screen keyboard: a later choice of 1 survives a reboot; the one-time change does not run again")
+    print(
+        "on-screen keyboard: a later choice of 1 survives a reboot; the one-time change does not run again"
+    )
 
 
 def run_checks(guest: Guest, options: argparse.Namespace) -> None:
@@ -934,8 +1154,18 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
     deadline = time.monotonic() + REBOOT_SECONDS
     while time.monotonic() < deadline:
         guest.alive()
-        subprocess.run([guest.adb, "connect", guest.serial], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=30, check=False)
+        try:
+            subprocess.run(
+                [guest.adb, "connect", guest.serial],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
+            raise
         try:
             if booted() is None:
                 break
@@ -943,26 +1173,38 @@ def reboot(guest: Guest, options: argparse.Namespace) -> None:
             pass
         time.sleep(2)
     else:
+        sample_launcher(guest.process, guest.log.with_suffix(".sample.txt"))
         raise Failure(f"the guest did not boot again within {REBOOT_SECONDS} s")
     time.sleep(SETTLE_SECONDS)
 
 
 # ---- Starting and stopping the guest.
 
+
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "vnc",
-        "--vnc-port", str(options.vnc_port),
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "vnc",
+            "--vnc-port",
+            str(options.vnc_port),
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -970,15 +1212,25 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         HARDWARE_INPUT_OPTION,
     ]
     log = private / "emulator.log"
     environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env=environment)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env=environment,
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     # The emulator is this function's until it returns the guest: the caller's cleanup knows a guest only
     # from that return, so a failure or an interrupt (a timeout, Ctrl-C) before it stops the emulator here.
@@ -1002,30 +1254,57 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot (for example the previous release's data disk, "
-                        "with --keyboard-default updated); the default is a fresh one that is removed at the end")
-    parser.add_argument("--probe-apk", type=pathlib.Path,
-                        help="the AndariumKeyMouseProbe APK (tests/integration/android/keymouse); required")
-    parser.add_argument("--keyboard-default", choices=sorted(KEYBOARD_DEFAULT_LOGS),
-                        help="what the one-time on-screen keyboard change finds: fresh (a new data disk, "
-                        "already the default) or updated (a disk that held the previous release's default 1); "
-                        "default: fresh, or updated with --instance")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot (for example the previous release's data disk, "
+        "with --keyboard-default updated); the default is a fresh one that is removed at the end",
+    )
+    parser.add_argument(
+        "--probe-apk",
+        type=pathlib.Path,
+        help="the AndariumKeyMouseProbe APK (tests/integration/android/keymouse); required",
+    )
+    parser.add_argument(
+        "--keyboard-default",
+        choices=sorted(KEYBOARD_DEFAULT_LOGS),
+        help="what the one-time on-screen keyboard change finds: fresh (a new data disk, "
+        "already the default) or updated (a disk that held the previous release's default 1); "
+        "default: fresh, or updated with --instance",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
-    parser.add_argument("--vnc-port", type=int, default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
-                        help="loopback port of the guest's VNC display (default: the guest slot's second port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_VNC_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
+    parser.add_argument(
+        "--vnc-port",
+        type=int,
+        default=slot_ports.slot_port(VNC_OFFSET, DEFAULT_VNC_PORT),
+        help="loopback port of the guest's VNC display (default: the guest slot's second port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_VNC_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -1048,12 +1327,21 @@ def main() -> int:
         run_checks(guest, options)
         print("PASS")
         return 0
-    except (Failure, RfbError, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
+    except (
+        Failure,
+        RfbError,
+        boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

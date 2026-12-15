@@ -41,4 +41,5 @@ int main()
 {
 	feature_absent_translation_is_the_common_nop();
 	std::puts("arm64-base-chkfeat-gadget: specialization passed");
+	return 0;
 }

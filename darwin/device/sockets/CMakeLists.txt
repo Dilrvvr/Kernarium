@@ -8,5 +8,4 @@
 add_library(uml_device_socket_paths STATIC socket_paths.cpp)
 add_library(UML::DeviceSocketPaths ALIAS uml_device_socket_paths)
 uml_declare_architecture_target(uml_device_socket_paths device)
-target_include_directories(uml_device_socket_paths PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_device_socket_paths PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

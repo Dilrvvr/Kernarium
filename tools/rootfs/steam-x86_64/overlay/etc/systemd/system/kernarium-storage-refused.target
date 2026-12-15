@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Wants=basic.target systemd-logind.service
+After=basic.target systemd-logind.service

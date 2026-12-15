@@ -63,6 +63,7 @@ The contract is the suspend paragraph of kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -223,8 +224,7 @@ SUSPEND_FAILED = "Suspend failed: "
 RTC_ALARM = "/sys/class/rtc/rtc0/wakealarm"
 # The RTC's interrupts on every CPU, summed: each is an alarm that fired.
 RTC_INTERRUPTS = (
-    "awk '$NF == \"rtc\" { n = 0; for (i = 2; i < NF - 1; i++) n += $i; "
-    "print n }' /proc/interrupts"
+    "awk '$NF == \"rtc\" { n = 0; for (i = 2; i < NF - 1; i++) n += $i; print n }' /proc/interrupts"
 )
 VNC_HANDSHAKE_SECONDS = 30
 XF86_POWER_OFF = 0x1008FF2A
@@ -255,7 +255,7 @@ NETWORK_WAKE_SECONDS = 5.0
 # How many frames the network interface's wakeup source has reported.
 NETWORK_WAKEUPS = (
     "for d in /sys/class/wakeup/wakeup*; do "
-    "[ \"$(cat $d/name)\" = darwin-net-rx ] && cat $d/event_count; done; true"
+    '[ "$(cat $d/name)" = darwin-net-rx ] && cat $d/event_count; done; true'
 )
 ECHO = "/opt/uml-test/suspend_echo.py"
 ECHO_SERVER = f"""\
@@ -315,7 +315,7 @@ class Request:
         except BlockingIOError:
             return None
         error, _, length = struct.unpack_from("<III", data)
-        return error, data[12:12 + length].decode(errors="replace").rstrip("\0")
+        return error, data[12 : 12 + length].decode(errors="replace").rstrip("\0")
 
     def close(self) -> None:
         self._endpoint.close()
@@ -339,9 +339,7 @@ class ManagementConsole:
         deadline = time.monotonic() + REQUEST_SECONDS
         while (answer := request.answer()) is None:
             if time.monotonic() > deadline:
-                raise RuntimeError(
-                    f"mconsole {request.command}: no reply in {REQUEST_SECONDS:g} s"
-                )
+                raise RuntimeError(f"mconsole {request.command}: no reply in {REQUEST_SECONDS:g} s")
             drain(self._guest, 0.05)
         return answer
 
@@ -359,8 +357,7 @@ class ManagementConsole:
 def drain(guest: Guest, seconds: float) -> None:
     if guest.wait_for_exit(seconds):
         raise RuntimeError(
-            f"the guest exited with status {guest.return_code}:\n"
-            + guest.output()[-4000:]
+            f"the guest exited with status {guest.return_code}:\n" + guest.output()[-4000:]
         )
 
 
@@ -407,7 +404,7 @@ def require_clean(guest: Guest, arm: str, request: int) -> None:
     if failure is not None:
         raise RuntimeError(
             f"{arm}: the guest printed {failure[0]!r}:\n"
-            + tail[max(0, failure.start() - 2000):][:6000]
+            + tail[max(0, failure.start() - 2000) :][:6000]
         )
 
 
@@ -425,9 +422,7 @@ def wait_for_exit_line(guest: Guest, exits: int, what: str) -> float:
     started = time.monotonic()
     while guest.output().count(SUSPEND_EXIT) == exits:
         if time.monotonic() - started > RESUME_SECONDS:
-            raise RuntimeError(
-                f"{what}:\n" + guest.output()[-4000:]
-            )
+            raise RuntimeError(f"{what}:\n" + guest.output()[-4000:])
         drain(guest, 0.05)
     return time.monotonic() - started
 
@@ -452,9 +447,7 @@ class VncKeyboard:
         deadline = time.monotonic() + VNC_HANDSHAKE_SECONDS
         while True:
             try:
-                self._socket = socket.create_connection(
-                    ("127.0.0.1", port), timeout=10
-                )
+                self._socket = socket.create_connection(("127.0.0.1", port), timeout=10)
                 break
             except OSError:
                 if time.monotonic() > deadline:
@@ -557,9 +550,7 @@ def run_network(arguments, private: pathlib.Path) -> None:
         guest.boot_to_shell(180)
         console = ManagementConsole(guest, private)
         request = len(guest.output())
-        guest.check_command(
-            f"(python3 {ECHO} >/run/suspend-echo.log 2>&1 </dev/null &)", 30
-        )
+        guest.check_command(f"(python3 {ECHO} >/run/suspend-echo.log 2>&1 </dev/null &)", 30)
         connection = connect_echo(guest, port)
         sent = 0
 
@@ -583,9 +574,7 @@ def network_wakeups(guest: Guest, required: bool = True) -> int:
     output = guest.check_command(NETWORK_WAKEUPS, 30).strip().splitlines()
     if not output or not output[-1].strip().isdigit():
         if required:
-            raise RuntimeError(
-                f"network-wake: no darwin-net-rx wakeup source in {output!r}"
-            )
+            raise RuntimeError(f"network-wake: no darwin-net-rx wakeup source in {output!r}")
         return 0
     return int(output[-1])
 
@@ -607,9 +596,7 @@ def run_network_wake(arguments, private: pathlib.Path) -> None:
         guest.boot_to_shell(180)
         console = ManagementConsole(guest, private)
         request = len(guest.output())
-        guest.check_command(
-            f"(python3 {ECHO} >/run/suspend-echo.log 2>&1 </dev/null &)", 30
-        )
+        guest.check_command(f"(python3 {ECHO} >/run/suspend-echo.log 2>&1 </dev/null &)", 30)
         connection = connect_echo(guest, port)
         wakeups = network_wakeups(guest, required=False)
 
@@ -623,9 +610,9 @@ def run_network_wake(arguments, private: pathlib.Path) -> None:
         sent = time.monotonic()
         connection.sendall(b"x")
         woke = wait_for_exit_line(
-            guest, exits,
-            "network-wake: the guest stayed in its own suspend after a frame "
-            "arrived",
+            guest,
+            exits,
+            "network-wake: the guest stayed in its own suspend after a frame arrived",
         )
         read_echo(guest, connection, 1)
         echoed = time.monotonic() - sent
@@ -698,8 +685,7 @@ def run_console(arguments, private: pathlib.Path) -> None:
         output = guest.check_command("echo console-after-resume", 60)
         if CONSOLE_OUTPUT not in guest.output()[request:]:
             raise RuntimeError(
-                "console: the line typed during the suspend did not run after "
-                f"it:\n{output}"
+                f"console: the line typed during the suspend did not run after it:\n{output}"
             )
         print(f"console: the {lines} lines typed during the suspend ran after it")
         require_clean(guest, "console", request)
@@ -712,8 +698,10 @@ def run_vhost_user(arguments, private: pathlib.Path) -> None:
     server = subprocess.Popen(
         [
             str(arguments.server.resolve()),
-            "--fd", str(backend_end.fileno()),
-            "--period-ms", str(CHURN_PERIOD_MS),
+            "--fd",
+            str(backend_end.fileno()),
+            "--period-ms",
+            str(CHURN_PERIOD_MS),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -857,7 +845,8 @@ def run_self_wake(arguments, private: pathlib.Path) -> None:
         if "running" not in answer:
             raise RuntimeError(f"self-wake: wake replied {answer!r}")
         held = wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "self-wake: the guest stayed in its own suspend after a wake",
         )
 
@@ -871,7 +860,8 @@ def run_self_wake(arguments, private: pathlib.Path) -> None:
         if "running" not in answer:
             raise RuntimeError(f"self-wake: early wake replied {answer!r}")
         early = wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "self-wake: the guest stayed suspended after a wake sent while it "
             "was entering its own suspend",
         )
@@ -944,12 +934,12 @@ def run_sync_wake(arguments, private: pathlib.Path) -> None:
         if guest.output().count(SYNC_DONE) != syncs:
             raise RuntimeError(
                 "sync-wake: the file system sync ended before the wake "
-                "arrived, so the arm tested nothing:\n"
-                + guest.output()[request:][-4000:]
+                "arrived, so the arm tested nothing:\n" + guest.output()[request:][-4000:]
             )
         guest.check_command(f"fsfreeze -u {SYNC_HELD}", 30)
         early = wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "sync-wake: the guest stayed suspended after a wake sent while "
             "its own suspend synced file systems",
         )
@@ -962,8 +952,7 @@ def run_sync_wake(arguments, private: pathlib.Path) -> None:
         if guest.output().count(SUSPEND_FREEZING) != freezing:
             raise RuntimeError(
                 "sync-wake: the suspend went on to freeze tasks after a wake "
-                "sent while it synced file systems:\n"
-                + guest.output()[request:][-4000:]
+                "sent while it synced file systems:\n" + guest.output()[request:][-4000:]
             )
 
         # The wake ended that suspend only: the guest's next one holds.
@@ -976,7 +965,8 @@ def run_sync_wake(arguments, private: pathlib.Path) -> None:
         if "running" not in answer:
             raise RuntimeError(f"sync-wake: wake replied {answer!r}")
         wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "sync-wake: the guest stayed in its next suspend after a wake",
         )
         guest.check_command("echo sync-wake-running", 60)
@@ -1016,8 +1006,7 @@ def run_sync_alarm(arguments, private: pathlib.Path) -> None:
             if guest.output().count(SYNC_DONE) != syncs:
                 raise RuntimeError(
                     "sync-alarm: the file system sync ended before the alarm "
-                    "fired, so the arm tested nothing:\n"
-                    + guest.output()[request:][-4000:]
+                    "fired, so the arm tested nothing:\n" + guest.output()[request:][-4000:]
                 )
             # Not a command that waits for its status: the suspend entered
             # again freezes the shell soon after the sync it releases.
@@ -1028,8 +1017,7 @@ def run_sync_alarm(arguments, private: pathlib.Path) -> None:
         if error or "suspended" not in answer:
             raise RuntimeError(
                 f"sync-alarm: the host's suspend replied {answer!r} after an "
-                "RTC alarm fired while it synced file systems:\n"
-                + guest.output()[request:][-4000:]
+                "RTC alarm fired while it synced file systems:\n" + guest.output()[request:][-4000:]
             )
         # The attempt the alarm ended prints its exit line before the guest
         # enters the suspend again.
@@ -1038,8 +1026,7 @@ def run_sync_alarm(arguments, private: pathlib.Path) -> None:
             if time.monotonic() > deadline:
                 raise RuntimeError(
                     "sync-alarm: the alarm did not end the first attempt, so "
-                    "the arm tested nothing:\n"
-                    + guest.output()[request:][-4000:]
+                    "the arm tested nothing:\n" + guest.output()[request:][-4000:]
                 )
             drain(guest, 0.05)
         exits = guest.output().count(SUSPEND_EXIT)
@@ -1048,7 +1035,8 @@ def run_sync_alarm(arguments, private: pathlib.Path) -> None:
         if "running" not in answer:
             raise RuntimeError(f"sync-alarm: wake replied {answer!r}")
         resumed = wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "sync-alarm: the guest stayed suspended after the host's wake",
         )
         guest.check_command("echo sync-alarm-running", 60)
@@ -1091,8 +1079,7 @@ def run_sync_host_wake(arguments, private: pathlib.Path) -> None:
             if guest.output().count(SYNC_DONE) != syncs:
                 raise RuntimeError(
                     "sync-host-wake: the file system sync ended before the "
-                    "wake arrived, so the arm tested nothing:\n"
-                    + guest.output()[request:][-4000:]
+                    "wake arrived, so the arm tested nothing:\n" + guest.output()[request:][-4000:]
                 )
             guest.check_command(f"fsfreeze -u {SYNC_HELD}", 30)
             error, answer = console.collect(suspend)
@@ -1105,7 +1092,8 @@ def run_sync_host_wake(arguments, private: pathlib.Path) -> None:
                 + guest.output()[request:][-4000:]
             )
         wait_for_exit_line(
-            guest, exits,
+            guest,
+            exits,
             "sync-host-wake: the guest stayed suspended after the host's wake",
         )
         guest.check_command("echo sync-host-wake-running", 60)
@@ -1155,9 +1143,7 @@ def run_power(arguments, private: pathlib.Path) -> None:
             30,
         )
         deadline = time.monotonic() + REQUEST_SECONDS
-        while "ready" not in guest.check_command(
-            f"cat {KEY_LOG} 2>/dev/null; true", 30
-        ):
+        while "ready" not in guest.check_command(f"cat {KEY_LOG} 2>/dev/null; true", 30):
             if time.monotonic() > deadline:
                 raise RuntimeError(
                     "power: the key reader did not start:\n"
@@ -1173,7 +1159,8 @@ def run_power(arguments, private: pathlib.Path) -> None:
             hold_quietly(guest, exits, 2.0, "power")
             keyboard.type_key(XF86_POWER_OFF)
             woke = wait_for_exit_line(
-                guest, exits,
+                guest,
+                exits,
                 "power: the guest stayed in its own suspend after a power key",
             )
         finally:
@@ -1182,9 +1169,7 @@ def run_power(arguments, private: pathlib.Path) -> None:
         # on the console it shares with the guest, and that report can land
         # in this command's output. One printf writes the events as one line,
         # which reaches the console in one piece, and only that line is read.
-        listed = guest.check_command(
-            f"printf 'keys:%s:end\\n' \"$(tr '\\n' ' ' < {KEY_LOG})\"", 30
-        )
+        listed = guest.check_command(f"printf 'keys:%s:end\\n' \"$(tr '\\n' ' ' < {KEY_LOG})\"", 30)
         found = re.search(r"keys:([^:\r\n]*):end", listed)
         if found is None:
             raise RuntimeError(f"power: no key events in {listed!r}")
@@ -1194,18 +1179,13 @@ def run_power(arguments, private: pathlib.Path) -> None:
                 f"power: the guest received power key events {keys[1:]}, not "
                 "one press and one release"
             )
-        print(
-            f"power: a power key woke the guest's own suspend in {woke:.2f} s "
-            "and arrived once"
-        )
+        print(f"power: a power key woke the guest's own suspend in {woke:.2f} s and arrived once")
         require_clean(guest, "power", request)
         if not guest.shutdown(60):
             raise RuntimeError("power: the guest did not power off")
 
 
-def wait_for_answer(
-    guest: Guest, request: Request, seconds: float
-) -> tuple[int, str] | None:
+def wait_for_answer(guest: Guest, request: Request, seconds: float) -> tuple[int, str] | None:
     """The request's reply if one arrives within ``seconds``, draining the
     guest's console meanwhile; None when none does."""
     deadline = time.monotonic() + seconds
@@ -1228,22 +1208,17 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
         (f"ncpus={VCPUS}",),
         overlay_shell=True,
         engine=arguments.engine,
-        payloads={
-            FREEZER_HOLDER: GuestFile(FREEZER_HOLDER_SOURCE.encode(), 0o755)
-        },
+        payloads={FREEZER_HOLDER: GuestFile(FREEZER_HOLDER_SOURCE.encode(), 0o755)},
     ) as guest:
         guest.boot_to_shell(180)
         console = ManagementConsole(guest, private)
         request = len(guest.output())
         guest.check_command(
-            f"(python3 -B {FREEZER_HOLDER} </dev/null >{FREEZER_HOLDER_LOG} "
-            "2>&1 &)",
+            f"(python3 -B {FREEZER_HOLDER} </dev/null >{FREEZER_HOLDER_LOG} 2>&1 &)",
             30,
         )
         deadline = time.monotonic() + 30
-        while "freeze-hold: held" not in guest.check_command(
-            f"cat {FREEZER_HOLDER_LOG}", 30
-        ):
+        while "freeze-hold: held" not in guest.check_command(f"cat {FREEZER_HOLDER_LOG}", 30):
             if time.monotonic() > deadline:
                 raise RuntimeError(
                     "freezer-hold: the holder never held a request:\n"
@@ -1259,8 +1234,7 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
                 raise RuntimeError(
                     f"freezer-hold: the suspend replied {early!r} within "
                     f"{FREEZER_SILENCE_SECONDS:g} s, so the freezer was not "
-                    "held and the arm tested nothing:\n"
-                    + guest.output()[request:][-4000:]
+                    "held and the arm tested nothing:\n" + guest.output()[request:][-4000:]
                 )
 
             # The wake is answered although the suspend request still blocks
@@ -1272,9 +1246,7 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
             finally:
                 wake.close()
             if error or "running" not in text:
-                raise RuntimeError(
-                    f"freezer-hold: wake replied {(error, text)!r}"
-                )
+                raise RuntimeError(f"freezer-hold: wake replied {(error, text)!r}")
             answered = time.monotonic() - woken
 
             # The aborted suspend reports its own end on its own socket.
@@ -1282,14 +1254,11 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
             if final is None:
                 raise RuntimeError(
                     "freezer-hold: the suspend gave no final reply within "
-                    f"{FREEZER_FINAL_SECONDS:g} s of the wake:\n"
-                    + guest.output()[request:][-4000:]
+                    f"{FREEZER_FINAL_SECONDS:g} s of the wake:\n" + guest.output()[request:][-4000:]
                 )
             final_error, final_text = final
             reported = time.monotonic() - woken
-            if not final_error or not final_text.startswith(
-                SUSPEND_FAILED + "-16"
-            ):
+            if not final_error or not final_text.startswith(SUSPEND_FAILED + "-16"):
                 raise RuntimeError(
                     f"freezer-hold: the aborted suspend replied {final!r}, "
                     f"not '{SUSPEND_FAILED}-16'"
@@ -1314,8 +1283,7 @@ def run_freezer_hold(arguments, private: pathlib.Path) -> None:
         # Ending the holder closes /dev/fuse, which aborts the connection and
         # lets the stat child, stuck in an uninterruptible wait, finish.
         guest.check_command(
-            f"pkill -9 -f {FREEZER_HOLDER}; sleep 1; "
-            "umount -l /run/freeze-hold; true",
+            f"pkill -9 -f {FREEZER_HOLDER}; sleep 1; umount -l /run/freeze-hold; true",
             60,
         )
         hold(guest, console, "freezer-hold", lambda: None)

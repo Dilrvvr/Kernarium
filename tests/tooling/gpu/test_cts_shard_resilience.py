@@ -47,7 +47,7 @@ def qpa_result(case: str, status: str = "Pass") -> str:
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<TestCaseResult Version="0.3.4" CasePath="{case}" '
         'CaseType="SelfValidate">\n'
-        ' <Text>virtio-gpu venus</Text>\n'
+        " <Text>virtio-gpu venus</Text>\n"
         f' <Result StatusCode="{status}">result</Result>\n'
         "</TestCaseResult>\n"
         "#endTestCaseResult\n"
@@ -116,11 +116,7 @@ class Step:
         )
         wire: dict[str, bytes] = {}
         if not no_qpa:
-            wire.update(
-                segmented(
-                    qpa_session(cases, ended=ended, in_flight=in_flight).encode(), 2
-                )
-            )
+            wire.update(segmented(qpa_session(cases, ended=ended, in_flight=in_flight).encode(), 2))
         wire["renderer.txt"] = (
             b"device=/dev/dri/card0\ndevice=/dev/dri/renderD128\n"
             b"x11_server=xwayland\nguest_page_size=4096\n"
@@ -158,9 +154,7 @@ class ScriptedGuests:
         console_path.parent.mkdir(parents=True, exist_ok=True)
         console_path.write_text(step.console)
         transport_path.write_text(step.frames)
-        artifacts = gl.decode_artifacts(
-            step.frames, partial=step.outcome != "completed"
-        )
+        artifacts = gl.decode_artifacts(step.frames, partial=step.outcome != "completed")
         return gl.RawSession(
             step.console,
             step.frames,
@@ -205,18 +199,14 @@ def provenance_metadata(sessions, root: Path) -> dict:
 class QpaTransportTests(unittest.TestCase):
     def test_checkpoint_segments_assemble_into_one_artifact(self) -> None:
         payload = qpa_session(CASES).encode()
-        transcript = "".join(
-            framed(name, chunk) for name, chunk in segmented(payload, 3).items()
-        )
+        transcript = "".join(framed(name, chunk) for name, chunk in segmented(payload, 3).items())
         self.assertEqual(gl.decode_artifacts(transcript), {"results.qpa": payload})
 
     def test_segment_gaps_duplicates_and_mixtures_fail_closed(self) -> None:
         payload = qpa_session(CASES).encode()
         parts = segmented(payload, 3)
         names = sorted(parts)
-        gap = "".join(
-            framed(name, parts[name]) for name in names if name != names[1]
-        )
+        gap = "".join(framed(name, parts[name]) for name in names if name != names[1])
         with self.assertRaisesRegex(gl.CampaignError, "gapless prefix"):
             gl.decode_artifacts(gap)
         mixed = framed(names[0], parts[names[0]]) + framed("results.qpa", payload)
@@ -291,9 +281,7 @@ class ConsoleDiagnosticTests(unittest.TestCase):
 
     def test_a_console_that_named_no_case_yields_nothing(self) -> None:
         self.assertIsNone(gl.last_console_case(""))
-        self.assertIsNone(
-            gl.last_console_case("Darwin UML host signal 11 at pc=0x0\n")
-        )
+        self.assertIsNone(gl.last_console_case("Darwin UML host signal 11 at pc=0x0\n"))
         # A name the traversal order could never contain is not a case.
         self.assertIsNone(gl.last_console_case("Test case 'not a case'..\n"))
 
@@ -319,11 +307,19 @@ class QpaMergeTests(unittest.TestCase):
 
     def test_a_merge_carries_only_what_guests_transported(self) -> None:
         first = self.evidence(
-            0, CASES[:3], ended=False, outcome="stalled", resume=0,
+            0,
+            CASES[:3],
+            ended=False,
+            outcome="stalled",
+            resume=0,
             console_case=CASES[3],
         )
         second = self.evidence(
-            1, CASES[3:], ended=True, outcome="completed", resume=3,
+            1,
+            CASES[3:],
+            ended=True,
+            outcome="completed",
+            resume=3,
         )
         merged = gl.merge_qpa_sessions([first, second])
         results = gl.parse_qpa(merged)
@@ -381,9 +377,7 @@ class ShardResumptionTests(unittest.TestCase):
             self.assertIsNone(sessions[1].console_case)
             # The fresh guest restarts at the same index the dead one reached.
             self.assertEqual(guests.calls[1]["command"][1], "3")
-            self.assertEqual(
-                sessions[0].artifacts_directory, "sessions/00/artifacts"
-            )
+            self.assertEqual(sessions[0].artifacts_directory, "sessions/00/artifacts")
             self.assertTrue((root / "sessions/01/console.log").is_file())
             self.assertTrue((root / "console.log").is_file())
 
@@ -396,9 +390,7 @@ class ShardResumptionTests(unittest.TestCase):
                     ended=False,
                     selected=CASES,
                     return_code=134,
-                    console=console_log(
-                        CASES[:3], tail="Darwin UML host signal 6 at pc=0x0\n"
-                    ),
+                    console=console_log(CASES[:3], tail="Darwin UML host signal 6 at pc=0x0\n"),
                 ),
                 Step(
                     outcome="completed",
@@ -418,17 +410,29 @@ class ShardResumptionTests(unittest.TestCase):
     def test_resumptions_are_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             steps = [
-                Step(outcome="stalled", cases=CASES[:1], ended=False, selected=CASES,
-                     console=console_log(CASES[:2], tail="quiet\n")),
-                Step(outcome="stalled", cases=CASES[1:2], ended=False,
-                     selected=CASES[1:],
-                     console=console_log(CASES[1:3], tail="quiet\n")),
-                Step(outcome="completed", cases=CASES[2:], ended=True,
-                     selected=CASES[2:], summary=self.summary()),
+                Step(
+                    outcome="stalled",
+                    cases=CASES[:1],
+                    ended=False,
+                    selected=CASES,
+                    console=console_log(CASES[:2], tail="quiet\n"),
+                ),
+                Step(
+                    outcome="stalled",
+                    cases=CASES[1:2],
+                    ended=False,
+                    selected=CASES[1:],
+                    console=console_log(CASES[1:3], tail="quiet\n"),
+                ),
+                Step(
+                    outcome="completed",
+                    cases=CASES[2:],
+                    ended=True,
+                    selected=CASES[2:],
+                    summary=self.summary(),
+                ),
             ]
-            with self.assertRaisesRegex(
-                gl.CampaignError, f"session aborted 2 times at {CASES[2]}"
-            ):
+            with self.assertRaisesRegex(gl.CampaignError, f"session aborted 2 times at {CASES[2]}"):
                 drive(Path(temporary), steps, max_resumptions=1)
 
     def test_zero_bound_keeps_the_historical_single_session_shard(self) -> None:
@@ -439,17 +443,20 @@ class ShardResumptionTests(unittest.TestCase):
             ]
             # No console name at all: the shard still says where it stopped,
             # from the traversal order rather than from an invented result.
-            with self.assertRaisesRegex(
-                gl.CampaignError, f"session aborted 1 times at {CASES[1]}"
-            ):
+            with self.assertRaisesRegex(gl.CampaignError, f"session aborted 1 times at {CASES[1]}"):
                 drive(root, steps, max_resumptions=0)
 
     def test_a_clean_single_session_shard_keeps_its_layout(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             steps = [
-                Step(outcome="completed", cases=CASES, ended=True,
-                     selected=CASES, summary=self.summary()),
+                Step(
+                    outcome="completed",
+                    cases=CASES,
+                    ended=True,
+                    selected=CASES,
+                    summary=self.summary(),
+                ),
             ]
             _, sessions, _, merged = drive(root, steps)
             self.assertEqual(len(sessions), 1)
@@ -461,11 +468,22 @@ class ShardResumptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             steps = [
-                Step(outcome="stalled", cases=CASES[:-1], ended=False,
-                     in_flight=CASES[-1], selected=CASES, summary=b"cts_rc=124\n",
-                     console=console_log(CASES, tail="guest went quiet\n")),
-                Step(outcome="completed", cases=CASES[-1:], ended=True,
-                     selected=CASES[-1:], summary=b"cts_rc=0\n"),
+                Step(
+                    outcome="stalled",
+                    cases=CASES[:-1],
+                    ended=False,
+                    in_flight=CASES[-1],
+                    selected=CASES,
+                    summary=b"cts_rc=124\n",
+                    console=console_log(CASES, tail="guest went quiet\n"),
+                ),
+                Step(
+                    outcome="completed",
+                    cases=CASES[-1:],
+                    ended=True,
+                    selected=CASES[-1:],
+                    summary=b"cts_rc=0\n",
+                ),
             ]
             guests, sessions, expected, merged = drive(root, steps)
             # Even the last case is re-run rather than recorded as a failure.
@@ -481,16 +499,19 @@ class ShardResumptionTests(unittest.TestCase):
             gl.validate_session_provenance(
                 root, provenance_metadata(sessions, root), artifacts, len(expected)
             )
-            self.assertEqual(
-                gl.parse_qpa(artifacts["results.qpa"].decode())[CASES[-1]], "Pass"
-            )
+            self.assertEqual(gl.parse_qpa(artifacts["results.qpa"].decode())[CASES[-1]], "Pass")
 
     def test_a_dirty_stop_with_every_result_in_hand_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             steps = [
-                Step(outcome="stalled", cases=CASES, ended=False,
-                     selected=CASES, summary=b"cts_rc=0\n"),
+                Step(
+                    outcome="stalled",
+                    cases=CASES,
+                    ended=False,
+                    selected=CASES,
+                    summary=b"cts_rc=0\n",
+                ),
             ]
             _, sessions, expected, _ = drive(root, steps)
             # There is nothing left to re-run, but the guest never closed its
@@ -498,12 +519,9 @@ class ShardResumptionTests(unittest.TestCase):
             self.assertEqual(sessions[0].outcome, "stalled")
             self.assertEqual(gl.shard_provenance(sessions), "single-session-guest")
             artifacts = {
-                path.name: path.read_bytes()
-                for path in sorted((root / "artifacts").iterdir())
+                path.name: path.read_bytes() for path in sorted((root / "artifacts").iterdir())
             }
-            with self.assertRaisesRegex(
-                gl.CampaignError, "must end on a session that completed"
-            ):
+            with self.assertRaisesRegex(gl.CampaignError, "must end on a session that completed"):
                 gl.validate_session_provenance(
                     root, provenance_metadata(sessions, root), artifacts, len(expected)
                 )
@@ -512,11 +530,22 @@ class ShardResumptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             steps = [
-                Step(outcome="aborted", cases=(), ended=False, selected=CASES,
-                     no_qpa=True, return_code=134,
-                     console="Darwin UML host signal 6 at pc=0x0\n"),
-                Step(outcome="completed", cases=CASES, ended=True,
-                     selected=CASES, summary=b"cts_rc=0\n"),
+                Step(
+                    outcome="aborted",
+                    cases=(),
+                    ended=False,
+                    selected=CASES,
+                    no_qpa=True,
+                    return_code=134,
+                    console="Darwin UML host signal 6 at pc=0x0\n",
+                ),
+                Step(
+                    outcome="completed",
+                    cases=CASES,
+                    ended=True,
+                    selected=CASES,
+                    summary=b"cts_rc=0\n",
+                ),
             ]
             guests, sessions, expected, merged = drive(root, steps)
             # The first guest delivered its enumeration and no results, so the
@@ -531,16 +560,19 @@ class ShardResumptionTests(unittest.TestCase):
             gl.validate_session_provenance(
                 root, provenance_metadata(sessions, root), artifacts, len(expected)
             )
-            self.assertEqual(
-                list(gl.parse_qpa(artifacts["results.qpa"].decode())), list(CASES)
-            )
+            self.assertEqual(list(gl.parse_qpa(artifacts["results.qpa"].decode())), list(CASES))
 
     def test_out_of_order_guest_results_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             steps = [
                 Step(outcome="stalled", cases=CASES[:2], ended=False, selected=CASES),
-                Step(outcome="completed", cases=CASES[5:], ended=True,
-                     selected=CASES[5:], summary=self.summary()),
+                Step(
+                    outcome="completed",
+                    cases=CASES[5:],
+                    ended=True,
+                    selected=CASES[5:],
+                    summary=self.summary(),
+                ),
             ]
             with self.assertRaisesRegex(gl.CampaignError, "traversal order"):
                 drive(Path(temporary), steps)
@@ -557,9 +589,7 @@ class ShardResumptionTests(unittest.TestCase):
             finally:
                 del os.environ[gl.guest_process.OWNERSHIP_ENV]
             self.assertIsNone(guests.calls[0]["environment"])
-            setting = json.loads(
-                guests.calls[1]["environment"][gl.guest_process.OWNERSHIP_ENV]
-            )
+            setting = json.loads(guests.calls[1]["environment"][gl.guest_process.OWNERSHIP_ENV])
             self.assertEqual(setting["token"], token)
             self.assertEqual(
                 Path(setting["path"]),
@@ -575,11 +605,21 @@ class ShardResumptionTests(unittest.TestCase):
 class MergedProvenanceTests(unittest.TestCase):
     def build(self, root: Path):
         steps = [
-            Step(outcome="stalled", cases=CASES[:3], ended=False,
-                 in_flight=CASES[3], selected=CASES,
-                 console=console_log(CASES[:4], tail="guest went quiet\n")),
-            Step(outcome="completed", cases=CASES[3:], ended=True,
-                 selected=CASES[3:], summary=b"cts_rc=0\n"),
+            Step(
+                outcome="stalled",
+                cases=CASES[:3],
+                ended=False,
+                in_flight=CASES[3],
+                selected=CASES,
+                console=console_log(CASES[:4], tail="guest went quiet\n"),
+            ),
+            Step(
+                outcome="completed",
+                cases=CASES[3:],
+                ended=True,
+                selected=CASES[3:],
+                summary=b"cts_rc=0\n",
+            ),
         ]
         _, sessions, expected, merged = drive(root, steps)
         artifacts = gl.merged_shard_artifacts(sessions, root, len(expected))
@@ -678,8 +718,12 @@ class ShutdownBoundTests(unittest.TestCase):
             console.write_text("[  900.0] rcu: kthread starved\n")
             with mock.patch.object(gl, "AcknowledgedArtifactSocket", Transport):
                 gl.wait_for_guest(
-                    Process(), console, timeout, root / "socket",
-                    console_stall_timeout=0, shutdown_grace=grace,
+                    Process(),
+                    console,
+                    timeout,
+                    root / "socket",
+                    console_stall_timeout=0,
+                    shutdown_grace=grace,
                 )
 
     def test_a_delivered_guest_that_never_stops_is_bounded(self) -> None:
@@ -704,18 +748,21 @@ class ShutdownBoundTests(unittest.TestCase):
     def test_a_delivered_stall_completes_its_shard_and_stays_recorded(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            guests, sessions, expected, merged = drive(root, [
-                Step(
-                    outcome="stalled",
-                    cases=CASES,
-                    ended=True,
-                    selected=CASES,
-                    summary=b"cts_rc=0\n",
-                    console="guest delivered its evidence and never stopped\n",
-                    return_code=-15,
-                    shutdown_stall=True,
-                ),
-            ])
+            guests, sessions, expected, merged = drive(
+                root,
+                [
+                    Step(
+                        outcome="stalled",
+                        cases=CASES,
+                        ended=True,
+                        selected=CASES,
+                        summary=b"cts_rc=0\n",
+                        console="guest delivered its evidence and never stopped\n",
+                        return_code=-15,
+                        shutdown_stall=True,
+                    ),
+                ],
+            )
             # One guest, no resumption, and every selected case kept.
             self.assertEqual(len(guests.calls), 1)
             self.assertEqual(expected, CASES)
@@ -729,15 +776,16 @@ class ShutdownBoundTests(unittest.TestCase):
 class VulkanResumptionTests(unittest.TestCase):
     def test_resumed_launcher_skips_only_the_accounted_prefix(self) -> None:
         receipt = vk.receipt_contract.validate_receipt(vk.RECEIPT_PATH)
-        selection = vk.resolve_receipt_selection(
-            "current-must-pass", [], None, vk.Fraction(0, 8)
-        )
+        selection = vk.resolve_receipt_selection("current-must-pass", [], None, vk.Fraction(0, 8))
         first = vk.build_receipt_guest_launcher(
             receipt, selection, timeout=900, progress_timeout=600
         )
         resumed = vk.build_receipt_guest_launcher(
-            receipt, selection, timeout=900,
-            progress_timeout=600, resume_after=1234,
+            receipt,
+            selection,
+            timeout=900,
+            progress_timeout=600,
+            resume_after=1234,
         )
         self.assertIn("--deqp-fraction=0,8", first)
         self.assertIn("--deqp-fraction-mandatory-caselist-file=", first)
@@ -758,9 +806,7 @@ class VulkanResumptionTests(unittest.TestCase):
         # the ordinary artifact contract, not a host-recorded-case guard.
         for session_count in (1, 2):
             with self.assertRaisesRegex(vk.CampaignError, "artifact set is incomplete"):
-                vk.validate_receipt_attempt(
-                    receipt, selection, "", {}, session_count=session_count
-                )
+                vk.validate_receipt_attempt(receipt, selection, "", {}, session_count=session_count)
         with self.assertRaisesRegex(vk.CampaignError, "at least one guest session"):
             vk.validate_receipt_attempt(receipt, selection, "", {}, session_count=0)
 
@@ -777,9 +823,7 @@ class GuestCheckpointProgramTests(unittest.TestCase):
         """The launcher the baked device campaigns run, exclusions and all."""
 
         receipt = vk.receipt_contract.validate_receipt(vk.RECEIPT_PATH)
-        selection = vk.resolve_receipt_selection(
-            "current-must-pass", [], None, vk.Fraction(0, 16)
-        )
+        selection = vk.resolve_receipt_selection("current-must-pass", [], None, vk.Fraction(0, 16))
         return vk.build_receipt_guest_launcher(
             receipt,
             selection,
@@ -843,33 +887,42 @@ class GuestCheckpointProgramTests(unittest.TestCase):
         shell = shutil.which("sh")
         self.assertIsNotNone(shell)
         identity = vk.load_identity()
-        development = vk.resolve_selection(
-            identity, "smoke", (), None, vk.Fraction(0, 1)
-        )
+        development = vk.resolve_selection(identity, "smoke", (), None, vk.Fraction(0, 1))
         leaf = gl.leaf_identities(gl.load_identity())["gles3"]
         launchers = (
-            ("UML_VK_CTS_ERROR:", vk.build_guest_launcher(
-                identity, development, timeout=900,
-                case_list=vk.GUEST_CASE_LIST_PATH,
-            )),
+            (
+                "UML_VK_CTS_ERROR:",
+                vk.build_guest_launcher(
+                    identity,
+                    development,
+                    timeout=900,
+                    case_list=vk.GUEST_CASE_LIST_PATH,
+                ),
+            ),
             ("UML_VK_CTS_ERROR:", self.device_launcher()),
-            ("UML_CTS_ERROR:", gl.build_guest_launcher(
-                gl.Selection(leaf, (), 1, 8), 7, 300,
-                gl_fixtures.erofs_contract(), artifact_transport="virtio-serial",
-            )),
+            (
+                "UML_CTS_ERROR:",
+                gl.build_guest_launcher(
+                    gl.Selection(leaf, (), 1, 8),
+                    7,
+                    300,
+                    gl_fixtures.erofs_contract(),
+                    artifact_transport="virtio-serial",
+                ),
+            ),
         )
         frame = "UML_CTS_ARTIFACT_END|results.qpa|1"
         expected = "UML_CTS_ARTIFACT_ACK|results.qpa|end"
         for index, (prefix, launcher) in enumerate(launchers):
             for reply in (expected, "UML_CTS_ARTIFACT_ACK|results.qpa|0"):
-                with self.subTest(launcher=index, reply=reply), \
-                        tempfile.TemporaryDirectory() as temporary:
+                with (
+                    self.subTest(launcher=index, reply=reply),
+                    tempfile.TemporaryDirectory() as temporary,
+                ):
                     root = Path(temporary)
                     binaries = root / "bin"
                     binaries.mkdir()
-                    (binaries / "timeout").write_text(
-                        '#!/bin/sh\nshift 2\nexec "$@"\n'
-                    )
+                    (binaries / "timeout").write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
                     (binaries / "timeout").chmod(0o755)
                     channel = root / "channel"
                     channel.write_text(f"{frame}\n{reply}\n")
@@ -883,14 +936,17 @@ emit_frame '{frame}' '{expected}'
                     environment = dict(os.environ)
                     environment["PATH"] = f"{binaries}:{environment['PATH']}"
                     finished = subprocess.run(
-                        [shell, "-c", harness], capture_output=True, text=True,
-                        env=environment, timeout=30, check=False,
+                        [shell, "-c", harness],
+                        capture_output=True,
+                        text=True,
+                        env=environment,
+                        timeout=30,
+                        check=False,
                     )
                     self.assertEqual(finished.returncode, int(reply != expected))
                     self.assertEqual(
                         finished.stdout,
-                        "" if reply == expected
-                        else f"{prefix} artifact acknowledgement changed\n",
+                        "" if reply == expected else f"{prefix} artifact acknowledgement changed\n",
                     )
                     self.assertEqual(channel.read_text(), f"{frame}\n{reply}\n")
 
@@ -968,12 +1024,8 @@ printf 'final %s %s %s\\n' "$qpa_offset" "$qpa_segments" "$artifact_framed" \\
             # No empty frame group exists, and what did arrive is the whole
             # file: the refused range went out with the next checkpoint.
             self.assertNotIn("|gzip+base64|0|", transcript)
-            self.assertEqual(
-                gl.decode_artifacts(transcript), {"results.qpa": payload}
-            )
-            self.assertEqual(
-                sorted(item.name for item in root.glob("*.gz*")), []
-            )
+            self.assertEqual(gl.decode_artifacts(transcript), {"results.qpa": payload})
+            self.assertEqual(sorted(item.name for item in root.glob("*.gz*")), [])
 
     def shell_region(self, launcher: str, first: str, last: str) -> str:
         """The top-level statements from ``first`` up to (not into) ``last``."""
@@ -997,9 +1049,7 @@ printf 'final %s %s %s\\n' "$qpa_offset" "$qpa_segments" "$artifact_framed" \\
         shell = shutil.which("sh")
         self.assertIsNotNone(shell)
         launcher = self.device_launcher()
-        region = self.shell_region(
-            launcher, "run_list=", "printf 'UML_VK_CTS_STATUS"
-        )
+        region = self.shell_region(launcher, "run_list=", "printf 'UML_VK_CTS_STATUS")
         self.assertIn("--deqp-caselist-file=/run/uml-vk-cts/continue.txt", region)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1007,12 +1057,8 @@ printf 'final %s %s %s\\n' "$qpa_offset" "$qpa_segments" "$artifact_framed" \\
             binaries.mkdir()
             # dEQP is reached through runuser and timeout, which this host has
             # neither of: both shims drop their own arguments and run the rest.
-            (binaries / "runuser").write_text(
-                '#!/bin/sh\nshift 3\nexec "$@"\n'
-            )
-            (binaries / "timeout").write_text(
-                '#!/bin/sh\nshift 3\nexec "$@"\n'
-            )
+            (binaries / "runuser").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            (binaries / "timeout").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
             # The stub answers the first caselist with a session that stops at
             # its third case, exactly as a resource error ends one.
             (binaries / "deqp-vk").write_text(
@@ -1048,9 +1094,7 @@ printf 'final %s %s %s\\n' "$qpa_offset" "$qpa_segments" "$artifact_framed" \\
             for name in ("runuser", "timeout", "deqp-vk"):
                 (binaries / name).chmod(0o755)
             for name in ("expected.txt", "selected.txt"):
-                (root / name).write_text(
-                    "".join(f"{case}\n" for case in CASES)
-                )
+                (root / name).write_text("".join(f"{case}\n" for case in CASES))
             (root / "results.qpa").write_text("")
             harness = f"""set -eu
 output={root}
@@ -1091,11 +1135,9 @@ printf 'sessions=%s cases=%s status=%s\n' \
     "$cts_sessions" "$cts_cases" "$status" > "$output/verdict"
 """
             (root / "harness.sh").write_text(
-                harness.replace(
-                    "/opt/vk-gl-cts/vulkan/deqp-vk", str(binaries / "deqp-vk")
-                ).replace("/opt/vk-gl-cts/vulkan", str(root)).replace(
-                    "/run/uml-vk-cts", str(root)
-                )
+                harness.replace("/opt/vk-gl-cts/vulkan/deqp-vk", str(binaries / "deqp-vk"))
+                .replace("/opt/vk-gl-cts/vulkan", str(root))
+                .replace("/run/uml-vk-cts", str(root))
             )
             environment = dict(os.environ)
             environment["PATH"] = f"{binaries}:{environment['PATH']}"
@@ -1105,24 +1147,16 @@ printf 'sessions=%s cases=%s status=%s\n' \
                 env=environment,
                 capture_output=True,
             )
-            verdict = dict(
-                field.split("=", 1)
-                for field in (root / "verdict").read_text().split()
-            )
-            self.assertEqual(
-                verdict, {"sessions": "2", "cases": "7", "status": "1"}
-            )
+            verdict = dict(field.split("=", 1) for field in (root / "verdict").read_text().split())
+            self.assertEqual(verdict, {"sessions": "2", "cases": "7", "status": "1"})
             # The continuation runs the traversal's remainder and nothing else.
-            self.assertEqual(
-                (root / "continue.txt").read_text().split(), list(CASES[3:])
-            )
+            self.assertEqual((root / "continue.txt").read_text().split(), list(CASES[3:]))
             results = gl.scan_qpa((root / "transported").read_text())
             self.assertTrue(results.ended_session)
             self.assertEqual(list(results.results), list(CASES))
             self.assertEqual(results.results[CASES[2]], "ResourceError")
             self.assertEqual(
-                [status for case, status in results.results.items()
-                 if case != CASES[2]],
+                [status for case, status in results.results.items() if case != CASES[2]],
                 ["Pass"] * (len(CASES) - 1),
             )
 
@@ -1145,9 +1179,7 @@ printf 'sessions=%s cases=%s status=%s\n' \
         for framed, flushes in ((0, ["flush", "flush"]), (1, ["flush"])):
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                (root / "selected.txt").write_text(
-                    "".join(f"{case}\n" for case in CASES)
-                )
+                (root / "selected.txt").write_text("".join(f"{case}\n" for case in CASES))
                 (root / "skipped.txt").write_text("guest-memory\tdEQP-VK.x\n")
                 (root / "results.qpa").write_bytes(b"x" * 4096)
                 harness = f"""set -eu
@@ -1207,9 +1239,7 @@ finish
                 )
                 summary = dict(
                     line.split("=", 1)
-                    for line in (
-                        root / "sent-summary.txt"
-                    ).read_text().splitlines()
+                    for line in (root / "sent-summary.txt").read_text().splitlines()
                 )
                 self.assertEqual(summary["qpa_transfer"], "failed")
                 self.assertEqual(summary["qpa_missing_bytes"], str(4096 - 1024))
@@ -1220,9 +1250,7 @@ finish
         shell = shutil.which("sh")
         self.assertIsNotNone(shell)
         receipt = vk.receipt_contract.validate_receipt(vk.RECEIPT_PATH)
-        selection = vk.resolve_receipt_selection(
-            "current-must-pass", [], None, vk.Fraction(0, 8)
-        )
+        selection = vk.resolve_receipt_selection("current-must-pass", [], None, vk.Fraction(0, 8))
         launcher = vk.build_receipt_guest_launcher(
             receipt, selection, timeout=900, progress_timeout=600
         )
@@ -1257,28 +1285,22 @@ printf '%s %s\\n' "$qpa_offset" "$qpa_segments" > "$output/state"
             subprocess.run([shell, str(root / "harness.sh")], check=True)
             order = (root / "order").read_text().split()
             self.assertEqual(order, ["results.qpa.0000", "results.qpa.0001"])
-            joined = b"".join(
-                (root / f"sent-{name}").read_bytes() for name in order
-            )
+            joined = b"".join((root / f"sent-{name}").read_bytes() for name in order)
             self.assertEqual(joined, payload)
-            self.assertEqual(
-                (root / "state").read_text().split(), [str(len(payload)), "2"]
-            )
+            self.assertEqual((root / "state").read_text().split(), [str(len(payload)), "2"])
             transcript = "".join(
                 framed(name, (root / f"sent-{name}").read_bytes()) for name in order
             )
-            self.assertEqual(
-                gl.decode_artifacts(transcript), {"results.qpa": payload}
-            )
+            self.assertEqual(gl.decode_artifacts(transcript), {"results.qpa": payload})
 
     def test_empty_guest_qpa_still_transports_one_segment(self) -> None:
         shell = shutil.which("sh")
         receipt = vk.receipt_contract.validate_receipt(vk.RECEIPT_PATH)
-        selection = vk.resolve_receipt_selection(
-            "smoke", [], None, vk.Fraction(0, 1)
-        )
+        selection = vk.resolve_receipt_selection("smoke", [], None, vk.Fraction(0, 1))
         launcher = vk.build_receipt_guest_launcher(
-            receipt, selection, timeout=900,
+            receipt,
+            selection,
+            timeout=900,
             case_list=vk.GUEST_CASE_LIST_PATH,
         )
         flush = self.shell_function(launcher, "flush_qpa")
@@ -1304,9 +1326,7 @@ flush_qpa 1
 """
             (root / "harness.sh").write_text(harness)
             subprocess.run([shell, str(root / "harness.sh")], check=True)
-            self.assertEqual(
-                (root / "order").read_text().split(), ["results.qpa.0000"]
-            )
+            self.assertEqual((root / "order").read_text().split(), ["results.qpa.0000"])
             self.assertEqual((root / "sent-results.qpa.0000").read_bytes(), b"")
 
 

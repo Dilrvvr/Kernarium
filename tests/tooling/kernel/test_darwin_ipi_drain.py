@@ -11,6 +11,7 @@ before, during or after the wait must be handled without a lost wake and with
 at most one spurious cycle. A wait whose dispatch before it ran the handlers
 of an edge must not sleep, for a handler may have made a task runnable here.
 """
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
@@ -32,8 +33,14 @@ FILES = (
 )
 # Kernel headers the two files include and the fixture's os.h stands in for.
 KERNEL_HEADERS = (
-    "as-layout.h", "irq_user.h", "kern_util.h", "longjmp.h", "skas.h", "smp.h",
-    "bridge.h", "sysdep/archsetjmp.h",
+    "as-layout.h",
+    "irq_user.h",
+    "kern_util.h",
+    "longjmp.h",
+    "skas.h",
+    "smp.h",
+    "bridge.h",
+    "sysdep/archsetjmp.h",
 )
 LINES = (
     ROOT / "kernel/mainline-6.18/patches/metadata.env",
@@ -71,10 +78,32 @@ def main():
             objects = []
             for name in ("time", "smp"):
                 objects.append(str(work / f"{name}.o"))
-                run("cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", f"-I{fixtures}", f"-I{include}",
-                    f"-I{sources}", "-c", str(sources / f"{name}.c"), "-o", objects[-1])
-            run("c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", f"-I{sources}", str(fixtures / "driver.cpp"), *objects,
-                "-o", str(work / "check"))
+                run(
+                    "cc",
+                    "-std=gnu11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f"-I{fixtures}",
+                    f"-I{include}",
+                    f"-I{sources}",
+                    "-c",
+                    str(sources / f"{name}.c"),
+                    "-o",
+                    objects[-1],
+                )
+            run(
+                "c++",
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{sources}",
+                str(fixtures / "driver.cpp"),
+                *objects,
+                "-o",
+                str(work / "check"),
+            )
             run(str(work / "check"))
 
 

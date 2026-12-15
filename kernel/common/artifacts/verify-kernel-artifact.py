@@ -47,8 +47,7 @@ def main() -> None:
     else:
         if args.kernel_metadata is None or args.descriptor is not None:
             parser.error(
-                "tracked verification requires --kernel-metadata and takes "
-                "no --descriptor"
+                "tracked verification requires --kernel-metadata and takes no --descriptor"
             )
         manifest = verify_artifact(
             args.artifact,

@@ -97,6 +97,14 @@ public:
                 data_.descriptor(), page * guest_page, guest_page,
                 PROT_READ | PROT_WRITE, 1, 1) == 0);
   }
+  /* Page `page` of the data again at `address`, writable and not readable,
+   * so that the write's translation succeeds and the read's does not. */
+  void map_write_only_alias(std::uint32_t address, std::size_t page) {
+    require(darwin_uml_static_vm_map_generation(
+                generation_, reinterpret_cast<void *>(std::uintptr_t{address}),
+                data_.descriptor(), page * guest_page, guest_page, PROT_WRITE, 1,
+                1) == 0);
+  }
   void code_byte(std::size_t offset, std::byte value) {
     code_.put(offset, std::span{&value, 1});
     code_written(offset, 1);

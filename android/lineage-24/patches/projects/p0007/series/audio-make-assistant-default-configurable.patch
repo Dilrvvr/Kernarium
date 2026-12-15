@@ -8,7 +8,7 @@ Subject: [PATCH] audio: make assistant default configurable
  1 file changed, 11 insertions(+)
 
 diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
-index 7f9555c7713cf23cfe9bf21a1ed0d0985b9bde2b..b8ed9206a81c23266170c49996278fc21767b0d2 100644
+index 6a5b5c12d5dbf19d48ea49fc81ebd64d54df9599..3797c506ce4523c71f574ec98e32bf442cf181cc 100644
 --- a/services/core/java/com/android/server/audio/AudioService.java
 +++ b/services/core/java/com/android/server/audio/AudioService.java
 @@ -1713,6 +1713,17 @@ public class AudioService extends IAudioService.Stub

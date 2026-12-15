@@ -61,8 +61,13 @@ LOGCAT_TIME = "-v monotonic"
 TIME = r"^\s*\[?\s*(\d+\.\d+)\]?\s"
 RESUMED = re.compile(TIME + r".*?\bwm_set_resumed_activity\b[^\[]*\[(\d+),([^,\]]+)")
 CONFIGURATION = re.compile(TIME + r".*?\bconfiguration_changed:\s*(-?\d+)\s*$")
-HOOK = re.compile(TIME + r".*?\bKernariumEdges\s*:\s+Andarium: (?:Android is told the screen's shape at boot \((\w+)\)|the screen's shape at boot: (\S+))")
-CRASH_EVENTS = re.compile(r"\b(?:am_crash|am_anr)\b|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in ")
+HOOK = re.compile(
+    TIME
+    + r".*?\bKernariumEdges\s*:\s+Andarium: (?:Android is told the screen's shape at boot \((\w+)\)|the screen's shape at boot: (\S+))"
+)
+CRASH_EVENTS = re.compile(
+    r"\b(?:am_crash|am_anr)\b|Fatal signal|SIGILL|Illegal instruction|FATAL EXCEPTION|ANR in "
+)
 # ActivityInfo.CONFIG_*: the orientation, the screen layout, the screen size, the smallest screen size and the density.
 DISPLAY_BITS = 0x80 | 0x100 | 0x400 | 0x800 | 0x1000
 # CONFIG_ASSETS_PATHS (the sign bit): the launcher's own window, which may straddle t_L.
@@ -98,6 +103,7 @@ def boot_form(body: str, width: int, height: int) -> str:
 
 # ---- the events log
 
+
 def first_launcher_resume(events: str) -> float | None:
     for line in events.splitlines():
         found = RESUMED.match(line)
@@ -117,26 +123,35 @@ def event_time(events: str, name: str) -> float | None:
 
 def configuration_values(events: str) -> list[tuple[float, int]]:
     """Every `configuration_changed` of the events log, as (time, mask)."""
-    return [(float(found.group(1)), int(found.group(2))) for found in map(CONFIGURATION.match, events.splitlines()) if found]
+    return [
+        (float(found.group(1)), int(found.group(2)))
+        for found in map(CONFIGURATION.match, events.splitlines())
+        if found
+    ]
 
 
 def has_display_bit(mask: int) -> bool:
     return bool(mask & DISPLAY_BITS)
 
 
-def configuration_problems(valued: list[tuple[float, int]], control: list[tuple[float, int]] | None,
-                           t_l: float | None) -> list[str]:
+def configuration_problems(
+    valued: list[tuple[float, int]], control: list[tuple[float, int]] | None, t_l: float | None
+) -> list[str]:
     """The boot with the value changes its configuration as the boot with none does, and none of it after t_L is the display's."""
     problems = []
     if control is not None:
         have = [mask for _, mask in valued if mask != ASSETS_PATHS]
         want = [mask for _, mask in control if mask != ASSETS_PATHS]
         if have != want:
-            problems.append(f"the configuration_changed values are {have}, not {want} as in the boot with no value")
+            problems.append(
+                f"the configuration_changed values are {have}, not {want} as in the boot with no value"
+            )
     if t_l is not None:
         late = [(moment, mask) for moment, mask in valued if moment > t_l and has_display_bit(mask)]
         if late:
-            problems.append(f"{len(late)} configuration_changed after t_L carry a display or screen-layout bit: {late[:6]}")
+            problems.append(
+                f"{len(late)} configuration_changed after t_L carry a display or screen-layout bit: {late[:6]}"
+            )
     return problems
 
 
@@ -153,7 +168,11 @@ OWN_COMMAND = re.compile(r"\badbd\s*:\s*adbd service requested\b")
 
 def crash_lines(text: str) -> list[str]:
     """The lines of a log that are a crash, an ANR, a fatal signal or an illegal instruction."""
-    return [line.strip()[:200] for line in text.splitlines() if CRASH_EVENTS.search(line) and not OWN_COMMAND.search(line)]
+    return [
+        line.strip()[:200]
+        for line in text.splitlines()
+        if CRASH_EVENTS.search(line) and not OWN_COMMAND.search(line)
+    ]
 
 
 # ---- the dumps
@@ -173,43 +192,55 @@ def navigation_mode(overlays: str) -> str:
     threebutton, the framework's default, when none is enabled."""
     mode = "threebutton"
     for line in overlays.splitlines():
-        found = re.match(r"\s*\[x\]\s+com\.android\.internal\.systemui\.navbar\.(gestural|threebutton|twobutton)\b", line)
+        found = re.match(
+            r"\s*\[x\]\s+com\.android\.internal\.systemui\.navbar\.(gestural|threebutton|twobutton)\b",
+            line,
+        )
         if found:
             mode = found.group(1)
     return mode
 
 
-def live_off_problems(label: str, control: tuple[str, str], after: list[tuple[str, str]]) -> list[str]:
+def live_off_problems(
+    label: str, control: tuple[str, str], after: list[tuple[str, str]]
+) -> list[str]:
     """A shape taken away while the taskbar is up (Whole screen to Safe area): the taskbar's window height and the navigationBars
     frame, each as (height, frame), equal the control's (the boot that was told nothing) at every measurement after it, and
     were measured at all."""
     problems = []
     if NOT_MEASURED in control:
-        problems.append(f"{label}: the control's taskbar window height or navigationBars frame was not measured: {control}")
+        problems.append(
+            f"{label}: the control's taskbar window height or navigationBars frame was not measured: {control}"
+        )
     if not after:
         problems.append(f"{label}: nothing was measured after the shape was taken away")
     for index, measured in enumerate(after):
         if NOT_MEASURED in measured:
-            problems.append(f"{label}: the taskbar window height or navigationBars frame was not measured after it (measurement {index + 1}): {measured}")
+            problems.append(
+                f"{label}: the taskbar window height or navigationBars frame was not measured after it (measurement {index + 1}): {measured}"
+            )
         elif measured != control:
-            problems.append(f"{label}: after the shape was taken away (measurement {index + 1}) the taskbar window height and navigationBars frame "
-                            f"are {measured}, not the control's {control}")
+            problems.append(
+                f"{label}: after the shape was taken away (measurement {index + 1}) the taskbar window height and navigationBars frame "
+                f"are {measured}, not the control's {control}"
+            )
     return problems
 
 
 # ---- one poll of the guest
 
+
 @dataclasses.dataclass
 class Poll:
-    at: float                      # the host's monotonic clock when the answer arrived
-    before: float                  # the guest's uptime before the display was read
-    after: float                   # and after: the shape was in force by then
+    at: float  # the host's monotonic clock when the answer arrived
+    before: float  # the guest's uptime before the display was read
+    after: float  # and after: the shape was in force by then
     size: str
     state: str
     completed: str
-    padding: str                   # `cmd overlay lookup` of the padding, as the poll read it
-    devices: list[str]             # the DisplayDeviceInfo lines
-    layers: str = ""               # SurfaceFlinger's layers of SystemUI and the boot animation, '|' separated
+    padding: str  # `cmd overlay lookup` of the padding, as the poll read it
+    devices: list[str]  # the DisplayDeviceInfo lines
+    layers: str = ""  # SurfaceFlinger's layers of SystemUI and the boot animation, '|' separated
 
 
 def parse_poll(text: str, at: float) -> Poll | None:
@@ -234,8 +265,17 @@ def parse_poll(text: str, at: float) -> Poll | None:
     before, after = number("U0"), number("U1")
     if before is None or after is None:
         return None
-    return Poll(at, before, after, fields.get("SIZE", ""), fields.get("STATE", ""), fields.get("BC", ""),
-                fields.get("PAD", "").replace("|", "\n"), devices, fields.get("SF", ""))
+    return Poll(
+        at,
+        before,
+        after,
+        fields.get("SIZE", ""),
+        fields.get("STATE", ""),
+        fields.get("BC", ""),
+        fields.get("PAD", "").replace("|", "\n"),
+        devices,
+        fields.get("SF", ""),
+    )
 
 
 class EarlyWatch:
@@ -270,20 +310,26 @@ class EarlyWatch:
 
 # ---- the facts of one boot, and their judgement
 
+
 @dataclasses.dataclass
 class Facts:
     """What the runner read of one boot, reduced to what is judged. `reads` is each poll's read of the display as
     (guest uptime before, after, whether it equals the geometry the boot is to show: the shape for a value, the geometry of
     a display that was told nothing for none)."""
+
     label: str
     value: str | None
-    digest: str | None                                  # of the shape the value states
+    digest: str | None  # of the shape the value states
     width: int
     height: int
-    sizes: list[str]                                    # the `wm size` answers
-    states: list[tuple[float | None, str]]              # (uptime after the poll's display read, sys.kernarium.edges.boot)
+    sizes: list[str]  # the `wm size` answers
+    states: list[
+        tuple[float | None, str]
+    ]  # (uptime after the poll's display read, sys.kernarium.edges.boot)
     reads: list[tuple[float, float, bool]]
-    final_shows: bool | None                            # the display after the observation equals the expected geometry; None when it could not be read
+    final_shows: (
+        bool | None
+    )  # the display after the observation equals the expected geometry; None when it could not be read
     final_note: str = ""
     t_l: float | None = None
     marks: dict[str, float | None] = dataclasses.field(default_factory=dict)
@@ -324,9 +370,15 @@ def state_problems(facts: Facts) -> list[str]:
     if odd:
         problems.append(f"{STATE_PROPERTY} changed: {odd}")
     if facts.hooks:
-        empty = [when for when, state in facts.states if not state and when is not None and when > facts.hooks[0][0] + HOOK_SLACK]
+        empty = [
+            when
+            for when, state in facts.states
+            if not state and when is not None and when > facts.hooks[0][0] + HOOK_SLACK
+        ]
         if empty:
-            problems.append(f"{STATE_PROPERTY} is empty at guest uptime {empty[:3]}, after the framework's boot line at {facts.hooks[0][0]}")
+            problems.append(
+                f"{STATE_PROPERTY} is empty at guest uptime {empty[:3]}, after the framework's boot line at {facts.hooks[0][0]}"
+            )
     return problems
 
 
@@ -337,8 +389,10 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
     problems: list[str] = []
     lines: list[str] = []
     label = facts.label
-    lines.append(f"{label}: value {facts.value or '(none)'}; t_L {facts.t_l}; navigation {facts.mode}; "
-                 f"marks {facts.marks}")
+    lines.append(
+        f"{label}: value {facts.value or '(none)'}; t_L {facts.t_l}; navigation {facts.mode}; "
+        f"marks {facts.marks}"
+    )
     problem = cmdline_problem(facts.cmdline, facts.value)
     if problem:
         problems.append(problem)
@@ -354,7 +408,9 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
     if not facts.hooks:
         problems.append("no `KernariumEdges` boot line of the framework in the log")
     elif facts.t_l is not None and facts.hooks[0][0] >= facts.t_l:
-        problems.append(f"the framework's boot line ({facts.hooks[0][0]}) is not before t_L ({facts.t_l})")
+        problems.append(
+            f"the framework's boot line ({facts.hooks[0][0]}) is not before t_L ({facts.t_l})"
+        )
     elif facts.hooks[0][1] != want_hook:
         problems.append(f"the framework's boot line names {facts.hooks[0][1]!r}, not {want_hook!r}")
     if facts.t_l is not None and not any(after < facts.t_l for _, after, _ in facts.reads):
@@ -364,47 +420,83 @@ def judge_boot(facts: Facts, control: Facts | None) -> tuple[list[str], list[str
         # a padding that is left is a difference, whether or not the rest of the previous shape is there.
         differing = [before for before, _, equals in facts.reads if not equals]
         if differing:
-            problems.append(f"{len(differing)} display read(s) differ from the geometry of a display that was told nothing "
-                            f"(guest uptime {differing[:4]})")
+            problems.append(
+                f"{len(differing)} display read(s) differ from the geometry of a display that was told nothing "
+                f"(guest uptime {differing[:4]})"
+            )
         if facts.final_shows is None:
-            problems.append(f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}")
+            problems.append(
+                f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}"
+            )
         elif not facts.final_shows:
-            problems.append("the display after the observation differs from the geometry of a display that was told nothing"
-                            f"{': ' + facts.final_note if facts.final_note else ''}")
-        for name, have in (("taskbar window height", facts.window_height), ("navigationBars frame", facts.frame)):
+            problems.append(
+                "the display after the observation differs from the geometry of a display that was told nothing"
+                f"{': ' + facts.final_note if facts.final_note else ''}"
+            )
+        for name, have in (
+            ("taskbar window height", facts.window_height),
+            ("navigationBars frame", facts.frame),
+        ):
             if have == NOT_MEASURED:
                 problems.append(f"the {name} was not measured")
         if control is not None:
-            for name, have, want in (("taskbar window height", facts.window_height, control.window_height),
-                                     ("navigationBars frame", facts.frame, control.frame)):
+            for name, have, want in (
+                ("taskbar window height", facts.window_height, control.window_height),
+                ("navigationBars frame", facts.frame, control.frame),
+            ):
                 if want == NOT_MEASURED:
-                    problems.append(f"the control's {name} was not measured: nothing to compare with")
+                    problems.append(
+                        f"the control's {name} was not measured: nothing to compare with"
+                    )
                 elif have != want:
-                    problems.append(f"{name} {have} is not the control's {want}: the cutout of the boot before is still laid out")
-            lines.append(f"{label}: taskbar {facts.window_height}, {facts.frame}; the control's {control.window_height}, {control.frame}")
+                    problems.append(
+                        f"{name} {have} is not the control's {want}: the cutout of the boot before is still laid out"
+                    )
+            lines.append(
+                f"{label}: taskbar {facts.window_height}, {facts.frame}; the control's {control.window_height}, {control.frame}"
+            )
     else:
-        first = next(((before, after, index) for index, (before, after, shows) in enumerate(facts.reads) if shows), None)
+        first = next(
+            (
+                (before, after, index)
+                for index, (before, after, shows) in enumerate(facts.reads)
+                if shows
+            ),
+            None,
+        )
         if first is None:
             problems.append("no display read shows the shape")
         else:
-            lost = [before for before, _, shows in facts.reads[first[2]:] if not shows]
-            lines.append(f"{label}: the display shows the shape from the read at guest uptime {first[0]} to {first[1]}; "
-                         f"{len(facts.reads)} reads, {len(lost)} after it that lose it")
+            lost = [before for before, _, shows in facts.reads[first[2] :] if not shows]
+            lines.append(
+                f"{label}: the display shows the shape from the read at guest uptime {first[0]} to {first[1]}; "
+                f"{len(facts.reads)} reads, {len(lost)} after it that lose it"
+            )
             if lost:
                 problems.append(f"the display loses the shape again at {lost[:5]}")
             if facts.t_l is not None and first[1] >= facts.t_l:
                 problems.append(f"the shape is not in force before t_L ({first[1]} >= {facts.t_l})")
             done = facts.marks.get("wm_boot_animation_done")
             if done is not None and first[1] >= done:
-                problems.append(f"the shape is not in force before the boot animation is done ({first[1]} >= {done})")
+                problems.append(
+                    f"the shape is not in force before the boot animation is done ({first[1]} >= {done})"
+                )
         if facts.final_shows is None:
-            problems.append(f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}")
+            problems.append(
+                f"the display after the observation was not read{': ' + facts.final_note if facts.final_note else ''}"
+            )
         elif not facts.final_shows:
-            problems.append(f"the display after the observation does not show the shape{': ' + facts.final_note if facts.final_note else ''}")
-        problems += configuration_problems(facts.configuration, control.configuration if control else None, facts.t_l)
+            problems.append(
+                f"the display after the observation does not show the shape{': ' + facts.final_note if facts.final_note else ''}"
+            )
+        problems += configuration_problems(
+            facts.configuration, control.configuration if control else None, facts.t_l
+        )
         lines.append(f"{label}: configuration_changed {[mask for _, mask in facts.configuration]}")
     if facts.t_l is None:
         problems.append("no wm_set_resumed_activity of the launcher in the events log")
     if facts.crashes:
-        problems.append(f"{len(facts.crashes)} crash, ANR, fatal signal or illegal instruction line(s): {facts.crashes[:4]}")
+        problems.append(
+            f"{len(facts.crashes)} crash, ANR, fatal signal or illegal instruction line(s): {facts.crashes[:4]}"
+        )
     return problems, lines

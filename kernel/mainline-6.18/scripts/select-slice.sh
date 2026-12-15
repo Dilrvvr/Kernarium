@@ -4,8 +4,7 @@
 # Shared selector for the normal arm64 kernel series and the 4 KiB x86_64
 # userspace compatibility overlay. This file is sourced by producer scripts.
 
-uml_kernel_select_slice()
-{
+uml_kernel_select_slice() {
 	uml_select_line_root=$1
 	uml_select_requested=$2
 	uml_select_common_metadata="$uml_select_line_root/patches/metadata.env"

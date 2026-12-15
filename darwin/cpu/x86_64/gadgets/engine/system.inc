@@ -42,135 +42,42 @@ gadget icebp
 	mov w0, #UML_X86_64_EVENT_DEBUG_TRAP
 	b uml_x86_64_gadget_leave
 
+#include "cpu/x86_64/cpuid_layout.h"
+
+	.if UML_X86_CPUID_END != 0xffffffff
+	.error "CPUID end sentinel must match cmn #1"
+	.endif
+	.if UML_X86_CPUID_ANY_SUBLEAF != 0xffffffff
+	.error "CPUID wildcard sentinel must match cmn #1"
+	.endif
+
 gadget cpuid
 	ldr w5, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	ldr w10, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	/* The immutable table enters through the stream like other data. */
+	ldr x11, [_stream], #8
+Lx86_cpuid_lookup:
+	ldp w12, w13, [x11]
+	cmn w12, #1 // End of table.
+	b.eq Lx86_cpuid_missing
+	cmp w12, w5
+	b.ne Lx86_cpuid_next
+	cmn w13, #1 // Leaf ignores its subleaf.
+	b.eq Lx86_cpuid_found
+	cmp w13, w10
+	b.eq Lx86_cpuid_found
+Lx86_cpuid_next:
+	add x11, x11, #UML_X86_CPUID_LEAF_SIZE
+	b Lx86_cpuid_lookup
+Lx86_cpuid_missing:
 	mov w6, wzr
 	mov w7, wzr
 	mov w8, wzr
 	mov w9, wzr
-	cbz w5, Lx86_cpuid_zero
-	cmp w5, #1
-	b.eq Lx86_cpuid_one
-	cmp w5, #7
-	b.eq Lx86_cpuid_seven
-	cmp w5, #13
-	b.eq Lx86_cpuid_extended_state
-	mov w11, #0x8000
-	lsl w11, w11, #16
-	cmp w5, w11
-	b.eq Lx86_cpuid_extended_zero
-	add w12, w11, #1
-	cmp w5, w12
-	b.eq Lx86_cpuid_extended_one
-	add w12, w11, #2
-	cmp w5, w12
-	b.eq Lx86_cpuid_brand_two
-	add w12, w11, #3
-	cmp w5, w12
-	b.eq Lx86_cpuid_brand_three
 	b Lx86_cpuid_done
-Lx86_cpuid_zero:
-	mov w6, #13
-	mov w7, #0x6547
-	movk w7, #0x756e, lsl #16
-	mov w9, #0x6e69
-	movk w9, #0x4965, lsl #16
-	mov w8, #0x746e
-	movk w8, #0x6c65, lsl #16
-	b Lx86_cpuid_done
-Lx86_cpuid_one:
-	mov w6, #0x06c3
-	movk w6, #0x0003, lsl #16
-	mov w7, #0x0800
-	/* SSE3, PCLMUL, SSSE3, FMA, CMPXCHG16B, SSE4.1/4.2, MOVBE,
-	 * POPCNT, AES, XSAVE/OSXSAVE, AVX, F16C, and RDRAND.
-	 */
-	mov w8, #0x3203
-	movk w8, #0x7ed8, lsl #16
-	mov w9, #0x8111
-	/* x87, TSC, CMPXCHG8B, CMOV, CLFLUSH, MMX, FXSR, SSE, SSE2. */
-	movk w9, #0x0788, lsl #16
-	b Lx86_cpuid_done
-Lx86_cpuid_seven:
-	cbz w10, Lx86_cpuid_seven_zero
-	cmp w10, #1
-	b.ne Lx86_cpuid_done
-	/* Subleaf 1: AVX-VNNI, the VEX VPDPBUSD, VPDPBUSDS, VPDPWSSD and
-	 * VPDPWSSDS. */
-	mov w6, #0x0010
-	b Lx86_cpuid_done
-Lx86_cpuid_seven_zero:
-	/* The highest subleaf, 1 for AVX-VNNI's. */
-	mov w6, #1
-	/* FSGSBASE, BMI1, AVX2, BMI2, ERMS, RDSEED, ADX, CLFLUSHOPT,
-	 * CLWB, and SHA. RTM/HLE and MPX remain deliberately absent.
-	 * ERMS claims REP MOVSB is the fastest way to copy, which holds here:
-	 * a repeated string operation runs page-bounded block moves, and no
-	 * vector routine a resolver would pick instead comes close.
-	 */
-	mov w7, #0x0329
-	movk w7, #0x218c, lsl #16
-	/* RDPID. */
-	mov w8, wzr
-	movk w8, #0x0040, lsl #16
-	/* FSRM. ERMS says REP MOVSB is the fastest copy; FSRM says so at the
-	 * short sizes where per-instruction setup dominates, and a guest probe
-	 * moving 256 MB in 256-byte calls has REP MOVSB ahead of both the AVX2
-	 * and SSE2 routines a resolver would pick instead.
-	 */
-	mov w9, #0x0010
-	b Lx86_cpuid_done
-Lx86_cpuid_extended_state:
-	cbz w10, Lx86_cpuid_extended_state_zero
-	cmp w10, #2
-	b.ne Lx86_cpuid_done
-	/* AVX contributes 256 bytes of YMM_Hi128 state at offset 576. */
-	mov w6, #256
-	mov w7, #576
-	b Lx86_cpuid_done
-Lx86_cpuid_extended_state_zero:
-	/* XCR0 enables x87, SSE, and AVX.  The standard XSAVE image is 832
-	 * bytes for both the enabled and complete supported feature sets.
-	 */
-	mov w6, #7
-	mov w7, #832
-	mov w8, #832
-	b Lx86_cpuid_done
-Lx86_cpuid_extended_zero:
-	mov w6, #0x8000
-	lsl w6, w6, #16
-	add w6, w6, #8
-	b Lx86_cpuid_done
-Lx86_cpuid_extended_one:
-	mov w8, #0x20
-	mov w9, #0x0800
-	movk w9, #0x2010, lsl #16
-	b Lx86_cpuid_done
-Lx86_cpuid_brand_two:
-	/* The brand string is plain little-endian bytes, so the first
-	 * word is 'K','e','r','n' from the low byte up. Registers
-	 * were zeroed at entry, so a word that is entirely brand
-	 * padding is simply left alone. */
-	/* "Kern" */
-	mov w6, #0x654b
-	movk w6, #0x6e72, lsl #16
-	/* "ariu" */
-	mov w7, #0x7261
-	movk w7, #0x7569, lsl #16
-	/* "m Vi" */
-	mov w8, #0x206d
-	movk w8, #0x6956, lsl #16
-	/* "rtua" */
-	mov w9, #0x7472
-	movk w9, #0x6175, lsl #16
-	b Lx86_cpuid_done
-Lx86_cpuid_brand_three:
-	/* "l CP" */
-	mov w6, #0x206c
-	movk w6, #0x5043, lsl #16
-	/* "U\0\0\0" */
-	mov w7, #0x0055
+Lx86_cpuid_found:
+	ldp w6, w7, [x11, #UML_X86_CPUID_WORDS_OFFSET]
+	ldp w8, w9, [x11, #(UML_X86_CPUID_WORDS_OFFSET + 8)]
 Lx86_cpuid_done:
 	str x6, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	str x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
@@ -188,10 +95,10 @@ Lx86_cpuid_done:
 	b uml_x86_64_gadget_leave
 
 gadget xgetbv
-	ldr x8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
-	cmp x8, #0
-	mov w9, #7
-	csel w8, w9, wzr, eq
+	ldr x23, [_stream], #8
+	ldr w8, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 1 * 8)]
+	cbnz w8, Lx86_general_protection
+	mov w8, #7
 	str x8, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	str xzr, [_vcpu, #(UML_X86_64_CPU_REGISTERS + 2 * 8)]
 	retire_and_next
@@ -203,6 +110,7 @@ gadget \rdtscp
 	cbnz w8, Lx86_general_protection
 	isb
 	mrs x8, cntvct_el0
+	lsl x8, x8, x23
 	mov w9, w8
 	str x9, [_vcpu, #UML_X86_64_CPU_REGISTERS]
 	lsr x8, x8, #32

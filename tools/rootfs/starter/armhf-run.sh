@@ -16,14 +16,12 @@ INTERPRETER=/usr/libexec/qemu-binfmt/arm-binfmt-P
 MAGIC='\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00'
 MASK='\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
 
-fail()
-{
+fail() {
 	printf '%s\n' "tools/rootfs/starter/armhf-run.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: tools/rootfs/starter/armhf-run.sh ROOT COMMAND [ARGUMENT...]
        tools/rootfs/starter/armhf-run.sh --check
@@ -43,7 +41,7 @@ EOF
 
 mode=run
 case "${1-}" in
--h|--help)
+-h | --help)
 	usage
 	exit 0
 	;;
@@ -89,6 +87,6 @@ unshare --user --map-users=all --map-groups=all --mount --pid --net --fork \
 	exec chroot "$root" "$@"
 ' armhf-run "$mode" "$mountpoint" "$root" "$INTERPRETER" "$MAGIC" "$MASK" \
 	"$@" || status=$?
-[ "$status" -eq 0 ] || [ "$mode" != check ] || \
+[ "$status" -eq 0 ] || [ "$mode" != check ] ||
 	printf '%s\n' "tools/rootfs/starter/armhf-run.sh: the host cannot run a private qemu-arm format (needs unshare --map-users and Linux 6.7 or newer)" >&2
 exit "$status"

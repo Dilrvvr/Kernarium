@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:57:19 +0900
+Subject: [PATCH] render_server: keep a sent context socket open until the next
+ request
+
+The server makes a socket pair for each new context, sends one end to
+the client in the reply and closed its own copy of that end at once.
+On Darwin the socket garbage collector can run while the descriptor is
+still in flight, held only by the control message, and shut down its
+receive half. The client then gets a socket that sends but reads end of
+file: the context is created, and the first blob resource it asks for
+fails. A guest sees vkCreateInstance return an out of host memory error.
+
+On Apple hosts the server now keeps its copy until the client's next
+request, or until the client goes away. The client is synchronous about
+a context's creation, so that request shows the reply, and the
+descriptor with it, was received. It needs no message the protocol does
+not already have, and the worker still sees end of file, because the
+copy is closed before the request that destroys its context is handled.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ server/render_client.c | 30 ++++++++++++++++++++++++++++++
+ server/render_client.h |  5 +++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/server/render_client.c b/server/render_client.c
+index dbb6e0f7164e7c42d21afc0f6fc160073a889505..501d99eeae985ae2876e336c4acd12e0efdd3e21 100644
+--- a/server/render_client.c
++++ b/server/render_client.c
+@@ -170,6 +170,22 @@ render_client_create_context(struct render_client *client,
+    return true;
+ }
+ 
++/* Darwin's socket garbage collector can shut down the receive half of a socket
++ * whose only reference is in flight in a control message.  Our copy of a sent
++ * context socket is therefore kept until the client's next request, which it
++ * sends only after it has received the reply that carried the socket.
++ */
++static void
++render_client_close_sent_fd(UNUSED struct render_client *client)
++{
++#ifdef __APPLE__
++   if (client->sent_fd >= 0) {
++      close(client->sent_fd);
++      client->sent_fd = -1;
++   }
++#endif
++}
++
+ static bool
+ render_client_dispatch_destroy_context(struct render_client *client,
+                                        const union render_client_op_request *req)
+@@ -206,6 +222,12 @@ render_client_dispatch_create_context(struct render_client *client,
+ 
+    ok = render_socket_send_reply_with_fds(&client->socket, &reply, sizeof(reply),
+                                           &remote_fd, 1);
++#ifdef __APPLE__
++   if (ok) {
++      client->sent_fd = remote_fd;
++      return true;
++   }
++#endif
+    close(remote_fd);
+ 
+    return ok;
+@@ -263,6 +285,9 @@ render_client_dispatch(struct render_client *client)
+    if (!render_socket_receive_request(&client->socket, &req, sizeof(req), &req_size))
+       return false;
+ 
++   /* before a context is destroyed: its worker waits for every copy to close */
++   render_client_close_sent_fd(client);
++
+    if (req.header.op >= RENDER_CLIENT_OP_COUNT) {
+       render_log("invalid client op %d", req.header.op);
+       return false;
+@@ -286,6 +311,8 @@ render_client_destroy(struct render_client *client)
+ {
+    struct render_server *srv = client->server;
+ 
++   render_client_close_sent_fd(client);
++
+    if (srv->state == RENDER_SERVER_STATE_SUBPROCESS) {
+       assert(list_is_empty(&client->context_records));
+    } else {
+@@ -306,6 +333,9 @@ render_client_create(struct render_server *srv, int client_fd)
+ 
+    client->server = srv;
+    render_socket_init(&client->socket, client_fd);
++#ifdef __APPLE__
++   client->sent_fd = -1;
++#endif
+ 
+    list_inithead(&client->context_records);
+ 
+diff --git a/server/render_client.h b/server/render_client.h
+index 214ba20e1906d03cdad048b1bc43d673006275ad..62a181b30f444bb00784035d30611f67e915fc79 100644
+--- a/server/render_client.h
++++ b/server/render_client.h
+@@ -15,6 +15,11 @@ struct render_client {
+    uint32_t init_flags;
+ 
+    struct list_head context_records;
++
++#ifdef __APPLE__
++   /* our copy of the context socket sent to the client, or -1 */
++   int sent_fd;
++#endif
+ };
+ 
+ struct render_client *

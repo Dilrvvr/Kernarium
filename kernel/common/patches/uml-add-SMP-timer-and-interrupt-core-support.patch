@@ -3,15 +3,31 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 3 Aug 2026 17:24:05 +0900
 Subject: [PATCH] uml: add SMP timer and interrupt core support
 
-Keep CPU bring-up, per-CPU timing, interrupt dispatch, and the normal-mode
-nanosecond scheduler clock together as one reviewable final-state topic.
+Keep CPU bring-up, per-CPU timing, interrupt dispatch, and the
+nanosecond scheduler clock together. Darwin carriers get their signal
+stacks from the host.
 ---
- arch/um/kernel/irq.c  |  52 +++++-
- arch/um/kernel/smp.c  | 371 ++++++++++++++++++++++++++++++++++++++++++
- arch/um/kernel/time.c | 109 ++++++++++---
- 3 files changed, 505 insertions(+), 27 deletions(-)
+ arch/um/include/linux/smp-internal.h |   2 +
+ arch/um/kernel/irq.c                 |  52 +++-
+ arch/um/kernel/skas/process.c        |   4 +-
+ arch/um/kernel/smp.c                 | 377 +++++++++++++++++++++++++++
+ arch/um/kernel/time.c                | 109 ++++++--
+ 5 files changed, 516 insertions(+), 28 deletions(-)
  create mode 100644 arch/um/kernel/smp.c
 
+diff --git a/arch/um/include/linux/smp-internal.h b/arch/um/include/linux/smp-internal.h
+index 1dbcbc23f9c90c30a22219a35e8031da3dd5a3fb..b6d2f943fce02c68d42f53984dfba722858de832 100644
+--- a/arch/um/include/linux/smp-internal.h
++++ b/arch/um/include/linux/smp-internal.h
+@@ -12,6 +12,8 @@ static inline void prefill_possible_map(void) { }
+ 
+ #endif /* CONFIG_SMP */
+ 
++#ifndef UML_HOST_DARWIN
+ extern char cpu_irqstacks[NR_CPUS][THREAD_SIZE] __aligned(THREAD_SIZE);
++#endif
+ 
+ #endif /* __UM_SMP_INTERNAL_H */
 diff --git a/arch/um/kernel/irq.c b/arch/um/kernel/irq.c
 index d69d137a0334aca25762ecb5219cf87f5e525db4..5f0f5df8be3588413636b27a81c957f55d2c18b2 100644
 --- a/arch/um/kernel/irq.c
@@ -103,12 +119,32 @@ index d69d137a0334aca25762ecb5219cf87f5e525db4..5f0f5df8be3588413636b27a81c957f5
 +
 +	return 0;
 +}
+diff --git a/arch/um/kernel/skas/process.c b/arch/um/kernel/skas/process.c
+index 5e153236cbc104c5ac60297c9de16773e1a325dd..5619fb7bb0d1f3bbae910764c4251eb295ec460a 100644
+--- a/arch/um/kernel/skas/process.c
++++ b/arch/um/kernel/skas/process.c
+@@ -29,12 +29,14 @@ static int __init start_kernel_proc(void *unused)
+ 	return 0;
+ }
+ 
++#ifndef UML_HOST_DARWIN
+ char cpu_irqstacks[NR_CPUS][THREAD_SIZE] __aligned(THREAD_SIZE);
++#endif
+ 
+ int __init start_uml(void)
+ {
+-	stack_protections((unsigned long) &cpu_irqstacks[0]);
+ #ifndef UML_HOST_DARWIN
++	stack_protections((unsigned long) &cpu_irqstacks[0]);
+ 	set_sigstack(cpu_irqstacks[0], THREAD_SIZE);
+ #endif
+ 
 diff --git a/arch/um/kernel/smp.c b/arch/um/kernel/smp.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..cc0c6c58a384ebdf37713d4fa7e09deef3b505a5
+index 0000000000000000000000000000000000000000..8ca5a519aca56071e5ae2b32caa3c4ad190f7126
 --- /dev/null
 +++ b/arch/um/kernel/smp.c
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,377 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (C) 2025 Ant Group
@@ -361,8 +397,14 @@ index 0000000000000000000000000000000000000000..cc0c6c58a384ebdf37713d4fa7e09dee
 +	struct mm_struct *mm = &init_mm;
 +	struct task_struct *idle;
 +
++#ifdef UML_HOST_DARWIN
++	/* The carrier takes its signal stack from the host, not from the
++	 * kernel image. */
++	set_sigstack(NULL, 0);
++#else
 +	stack_protections((unsigned long) &cpu_irqstacks[cpu]);
 +	set_sigstack(&cpu_irqstacks[cpu], THREAD_SIZE);
++#endif
 +
 +	set_cpu_present(cpu, true);
 +	os_futex_wait(&cpu_states[cpu], UML_CPU_PAUSED);

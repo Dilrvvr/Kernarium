@@ -20,6 +20,7 @@
 // counted and never refused, so a renderer that had not yet submitted would
 // pass the budget by it at the refusal, whose reclaim submits.
 
+#include "host_gl_budget_support.hpp"
 #include "host_gl_test_support.hpp"
 #include "host_gpu_memory.hpp"
 #include "require.hpp"
@@ -42,6 +43,9 @@
 
 namespace {
 
+using uml::gpu::testing::budget::mebibyte;
+using uml::gpu::testing::budget::used;
+using uml::gpu::testing::budget::warmedUsage;
 using uml::gpu::testing::pipeTexture2d;
 using uml::gpu::testing::skip;
 using uml::gpu::testing::skipWithoutRenderer;
@@ -50,7 +54,6 @@ using uml::gpu::testing::virglBindSamplerView;
 using uml::gpu::testing::virglFormatR8g8b8a8Unorm;
 using uml::testing::require;
 
-constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint32_t textureSize = 1024;
 constexpr std::uint32_t bytesPerPixel = 4;
 constexpr std::uint64_t textureBytes =
@@ -64,13 +67,6 @@ constexpr std::uint32_t attempts = 64;
 // What the budget does not bound: the driver's own small allocations and
 // the command storage a submission records.
 constexpr std::uint64_t slackBytes = 8 * mebibyte;
-
-// What the pool counts, the test importing no host memory.
-std::uint64_t used() noexcept
-{
-    return std::max(uml::platform::hostGpuAllocatedBytes(),
-        uml::platform::hostGraphicsFootprintBytes());
-}
 
 std::uint64_t ledgerLead() noexcept
 {
@@ -192,11 +188,13 @@ int main()
             return skip("the host would not hold command storage past "
                         "Metal's counter");
 
-        const std::uint64_t before = used();
-        const std::uint64_t limit = before + roomBytes;
-        uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
+        std::uint64_t before = 0;
+        std::uint64_t limit = 0;
         std::unique_ptr<uml::gpu::VirglRenderer> renderer;
         try {
+            before = warmedUsage();
+            limit = before + roomBytes;
+            uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
             renderer = std::make_unique<uml::gpu::VirglRenderer>();
         } catch (const std::exception& error) {
             return skipWithoutRenderer(error);
@@ -241,9 +239,9 @@ int main()
         }
         std::fprintf(stderr,
             "lead %.1f MiB; %u textures of %.0f MiB made in a burst against a "
-            "limit of %.1f MiB (%.1f MiB before the renderer, %.1f MiB after "
-            "its first submission); %.1f MiB held after the burst, %.1f MiB "
-            "at most once work was submitted\n",
+            "limit of %.1f MiB (%.1f MiB held by a warmed process, %.1f MiB "
+            "after its own first submission); %.1f MiB held after the burst, "
+            "%.1f MiB at most once work was submitted\n",
             static_cast<double>(heldLead) / mebibyte, made,
             static_cast<double>(textureBytes) / mebibyte,
             static_cast<double>(limit) / mebibyte,

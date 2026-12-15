@@ -41,7 +41,7 @@ update page does, and is disabled for later runs.
  app/src/main/res/values-eu/strings.xml        |  1 -
  app/src/main/res/values-fa/strings.xml        |  6 ---
  app/src/main/res/values-fi/strings.xml        |  1 -
- app/src/main/res/values-fr/strings.xml        |  4 --
+ app/src/main/res/values-fr/strings.xml        |  6 ---
  app/src/main/res/values-fur-rIT/strings.xml   |  4 --
  app/src/main/res/values-fy-rNL/strings.xml    |  1 -
  app/src/main/res/values-ga-rIE/strings.xml    |  6 ---
@@ -51,7 +51,7 @@ update page does, and is disabled for later runs.
  app/src/main/res/values-hu/strings.xml        |  6 ---
  app/src/main/res/values-in/strings.xml        |  4 --
  app/src/main/res/values-is/strings.xml        |  5 --
- app/src/main/res/values-it/strings.xml        |  4 --
+ app/src/main/res/values-it/strings.xml        |  6 ---
  app/src/main/res/values-iw/strings.xml        |  6 ---
  app/src/main/res/values-ja/strings.xml        |  6 ---
  app/src/main/res/values-ka/strings.xml        |  4 --
@@ -60,7 +60,7 @@ update page does, and is disabled for later runs.
  app/src/main/res/values-ko/strings.xml        |  4 --
  app/src/main/res/values-my/strings.xml        |  4 --
  app/src/main/res/values-nl/strings.xml        |  4 --
- app/src/main/res/values-nn-rNO/strings.xml    |  4 --
+ app/src/main/res/values-nn-rNO/strings.xml    |  6 ---
  app/src/main/res/values-pl/strings.xml        |  6 ---
  app/src/main/res/values-pt-rBR/strings.xml    |  6 ---
  app/src/main/res/values-pt-rPT/strings.xml    |  6 ---
@@ -81,14 +81,14 @@ update page does, and is disabled for later runs.
  app/src/main/res/values-zh-rTW/strings.xml    |  4 --
  app/src/main/res/values/strings.xml           |  7 ---
  .../main/res/xml/lineage_settings_items.xml   |  5 --
- 67 files changed, 13 insertions(+), 302 deletions(-)
+ 67 files changed, 13 insertions(+), 308 deletions(-)
 
 diff --git a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
-index 08c0d143841a3c9725b0adcbb3de643d2a8ac423..474698557e9aa3c7f66e1283f1227de3cc88aabb 100644
+index 95056e194fdd49a5b25990ccfffaa6bc82b62ff0..b1dcb652822cd3f01e01f91e8a28697f4d6fb204 100644
 --- a/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
 +++ b/app/src/main/java/org/lineageos/setupwizard/SetupWizardApp.kt
-@@ -32,7 +32,6 @@ const val EXTRA_PREFS_SHOW_SKIP_TV = "extra_show_skip_network"
- const val EXTRA_PREFS_SET_BACK_TEXT = "extra_prefs_set_back_text"
+@@ -33,7 +33,6 @@ const val EXTRA_PREFS_SET_BACK_TEXT = "extra_prefs_set_back_text"
+ const val EXTRA_USE_EXPRESSIVE_STYLE = "use_expressive_style"
  const val EXTRA_ENABLE_NEXT_ON_CONNECT = "wifi_enable_next_on_connect"
  
 -const val KEY_SEND_METRICS = "send_metrics"
@@ -259,7 +259,7 @@ index 86c0dbd7aef32959c1796ce3e2bf78f12affd8a1..09ed8670a301923b2dd0c91b221e3309
      <string name="navigation_summary">Escueyi\'l métodu de navegación preferíu</string>
      <string name="gesture_navigation">Navegación xestual</string>
 diff --git a/app/src/main/res/values-az/strings.xml b/app/src/main/res/values-az/strings.xml
-index 220ddda7677085ea326f2b3a718eee50f85bb79d..ccc832da9b0fe110e424bc05858f6e4f8e44cc7e 100644
+index 538ee7e037ea131ef107da34e9c5b14012ac07bc..0587803a48154b7b50414296aa15340757e28933 100644
 --- a/app/src/main/res/values-az/strings.xml
 +++ b/app/src/main/res/values-az/strings.xml
 @@ -57,13 +57,7 @@
@@ -269,7 +269,7 @@ index 220ddda7677085ea326f2b3a718eee50f85bb79d..ccc832da9b0fe110e424bc05858f6e4f
 -    <string name="services_pp_explanation">Bu xidmətlər cihazınızın imkanlarını artırır. Verilər, <xliff:g id="name" example="LineageOS">%1$s</xliff:g>un məxfilik siyasətinə uyğun olaraq istifadə ediləcək.</string>
 -    <string name="services_find_privacy_policy">Məxfilik siyasətini başqa bir cihazda oxumaq üçün ziyarət edin:</string>
 -    <string name="services_help_improve_cm"><xliff:g id="name" example="LineageOS">%s</xliff:g>u təkmilləşdirməyə kömək edin</string>
--    <string name="services_metrics_label"><xliff:g id="name" example="LineageOS">%2$s</xliff:g>-a diaqnostikanı və istifadə verilərini avtomatik göndərərək <xliff:g id="name" example="Help improve LineageOS">%1$s</xliff:g>. Bu məlumatlar, kimliyinizi müəyyənləşdirmək üçün istifadə edilmir və batareya ömrü, tətbiq performansı və yeni <xliff:g id="name" example="LineageOS">%3$s</xliff:g> xüsusiyyətləri kimi işlərlə məşğul olan komandalara kömək edir.</string>
+-    <string name="services_metrics_label"><xliff:g id="name" example="LineageOS">%1$s</xliff:g> diaqnostika və istifadə verilərini avtomatik olaraq bura göndərir: <xliff:g id="name" example="Help improve LineageOS">%2$s</xliff:g>. Bu bilgilər, kimliyinizi müəyyənləşdirmək üçün istifadə edilmir və batareya ömrü, tətbiq performansı və yeni <xliff:g id="name" example="LineageOS">%3$s</xliff:g> özəllikləri kimi işlərlə məşğul olan komandalara kömək edir.</string>
 -    <string name="services_metrics_title">Diaqnostika verilərinə töhfə ver</string>
      <string name="services_os_nav_keys_label">Donanım düymələri əvəzinə <b>ekran üzərindəki naviqasiya düymələrini istifadə edin.</b></string>
 -    <string name="services_full_description"><xliff:g id="pp_explanation">%1$s</xliff:g>\n<xliff:g id="pp_find">%2$s</xliff:g></string>
@@ -522,7 +522,7 @@ index 3d8705d7568c26ddc56dad3564480cb228f57863..f47a5483112842522e8c26174e265440
      <string name="services_os_nav_keys_label"><b>Usar las teclas de navegación en pantalla</b> en vez de las teclas físicas.</string>
  </resources>
 diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
-index 0d7fb79e16ec570634a5e0e1dc467d00981e9bb8..bfe489dde206f60939b4d132d18501edd0469a76 100644
+index c220164d9f82c192cc802582d4ae09ccb18ed445..9c3a3710e611eca669316fc60c2a5ac4b5896845 100644
 --- a/app/src/main/res/values-es/strings.xml
 +++ b/app/src/main/res/values-es/strings.xml
 @@ -57,13 +57,7 @@
@@ -591,16 +591,18 @@ index 93ff14ba2b3bd2e789bb801f58732c3222aaac1f..7ce0ca7daee05ebd37a9f56d6f51732f
      <string name="services_os_nav_keys_label"><b>Käytä näytön navigointipalkkia</b> fyysisten näppäinten sijaan.</string>
  </resources>
 diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
-index 04f9af903f0b07e48b301a538e1f77ac3de6ad92..278062323c4cd7387a064164eca6b7bbc0d27e20 100644
+index c2837d1fd3f544fc4c241c4589f3bbd26cf460bb..2c518de136edcf4a442c8d4280ad5300fd2fe9e0 100644
 --- a/app/src/main/res/values-fr/strings.xml
 +++ b/app/src/main/res/values-fr/strings.xml
-@@ -49,11 +49,7 @@
+@@ -57,13 +57,7 @@
      <string name="update_recovery_setting">Mettre à jour Lineage Recovery en même temps que le système d\'exploitation</string>
      <string name="update_recovery_full_description"><xliff:g id="recovery_update_description">%1$s</xliff:g>\n<xliff:g id="recovery_update_warning">%2$s</xliff:g></string>
      <string name="setup_services">Fonctionnalités de LineageOS</string>
 -    <string name="services_pp_explanation">Ces services fonctionnent pour étendre les fonctionnalités de votre appareil. Les données seront utilisées conformément à la politique de confidentialité de <xliff:g id="name" example="LineageOS">%1$s</xliff:g>.</string>
+-    <string name="services_find_privacy_policy">Vous pouvez lire la politique de confidentialité sur un autre appareil en visitant :</string>
 -    <string name="services_help_improve_cm">Contribuer à l\'amélioration de <xliff:g id="name" example="LineageOS">%s</xliff:g></string>
 -    <string name="services_metrics_label"><xliff:g id="name" example="Help improve LineageOS">%1$s</xliff:g> en envoyant automatiquement des données de diagnostic et d\'utilisation à <xliff:g id="name" example="LineageOS">%2$s</xliff:g>. Cette information ne peut pas être utilisée pour vous identifier et est d\'une grande aide aux équipes travaillant sur des sujets tels que la durée de vie de la batterie, les performances des applications, et de nouvelles fonctionnalités de <xliff:g id="name" example="LineageOS">%3$s</xliff:g>.</string>
+-    <string name="services_metrics_title">Contribuer aux données de diagnostic</string>
      <string name="services_os_nav_keys_label"><b>Utilisation des touches de navigation de l\'écran</b> au lieu des touches physiques.</string>
 -    <string name="services_full_description"><xliff:g id="pp_explanation">%1$s</xliff:g>\n<xliff:g id="pp_find">%2$s</xliff:g></string>
      <string name="setup_navigation">Navigation</string>
@@ -740,16 +742,18 @@ index dfbe42c00abd523b8efa8a9b73c78defe2a08cd6..d8443c80e67f96030dd4cc7c478e492b
      <string name="navigation_summary">Veldu þá aðferð við flakk sem þú vilt nota</string>
      <string name="gesture_navigation">Bendingastjórnun</string>
 diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
-index d516af67e770c72fb1019ed15001a3fbf6fbd813..320aeba33126c11bf0b3e3f8ee100a6392c1c250 100644
+index de123976b52971ea89d2d48f84ea13f5f516e261..59293fec2426f47aff538add01b2f2e9affbe821 100644
 --- a/app/src/main/res/values-it/strings.xml
 +++ b/app/src/main/res/values-it/strings.xml
-@@ -37,11 +37,7 @@
+@@ -57,13 +57,7 @@
      <string name="update_recovery_setting">Aggiorna la recovery Lineage insieme al sistema operativo</string>
      <string name="update_recovery_full_description"><xliff:g id="recovery_update_description">%1$s</xliff:g>\n<xliff:g id="recovery_update_warning">%2$s</xliff:g></string>
      <string name="setup_services">Funzioni LineageOS</string>
 -    <string name="services_pp_explanation">Questi servizi funzionano per estendere le funzionalità del tuo dispositivo. I dati saranno utilizzati in conformità con l\'informativa sulla privacy di <xliff:g id="name" example="LineageOS">%1$s</xliff:g>.</string>
+-    <string name="services_find_privacy_policy">Puoi leggere l\'informativa sulla privacy su un altro dispositivo visitando:</string>
 -    <string name="services_help_improve_cm">Contribuisci a migliorare <xliff:g id="name" example="LineageOS">%s</xliff:g></string>
 -    <string name="services_metrics_label"><xliff:g id="name" example="Help improve LineageOS">%1$s</xliff:g> inviando automaticamente dati diagnostici e di consumo agli svilupatori di <xliff:g id="name" example="LineageOS">%2$s</xliff:g>. Queste informazioni non possono essere utilizzate per identificare te ma danno una mano ai team che lavorano su cose come la durata della batteria, performance delle app e nuove funzioni di <xliff:g id="name" example="LineageOS">%3$s</xliff:g>.</string>
+-    <string name="services_metrics_title">Fornisci dati diagnostici</string>
      <string name="services_os_nav_keys_label"><b>Usa i pulsanti virtuali a schermo</b> invece di quelli fisici.</string>
 -    <string name="services_full_description"><xliff:g id="pp_explanation">%1$s</xliff:g>\n<xliff:g id="pp_find">%2$s</xliff:g></string>
      <string name="setup_navigation">Navigazione</string>
@@ -876,16 +880,18 @@ index 4747705b85e852ca921fdcb06361de5c96ee1166..40ff0f7c1e7c20436377cbe96a763cd7
      <string name="navigation_summary">Kies de voorkeurs navigatie methode</string>
      <string name="gesture_navigation">Navigatie met gebaren</string>
 diff --git a/app/src/main/res/values-nn-rNO/strings.xml b/app/src/main/res/values-nn-rNO/strings.xml
-index fd30e3ff7dfdb7d22aadd615d3bffe2b359742a9..2ac6fcccfee781f04a86083bf3c5f2cc5e4e8965 100644
+index c884145eb1e2b2ca6a5f887050a70ff23e162971..9d1d3aa277bb2f881a8fb20e2ccaa8056ae5474a 100644
 --- a/app/src/main/res/values-nn-rNO/strings.xml
 +++ b/app/src/main/res/values-nn-rNO/strings.xml
-@@ -37,11 +37,7 @@
+@@ -57,13 +57,7 @@
      <string name="update_recovery_setting">Oppdater Lineage Recovery saman med operativsystemet</string>
      <string name="update_recovery_full_description"><xliff:g id="recovery_update_description">%1$s</xliff:g>\n<xliff:g id="recovery_update_warning">%2$s</xliff:g></string>
      <string name="setup_services">LineageOS-funksjonar</string>
 -    <string name="services_pp_explanation">Desse tenestene utvidar kva eininga di kan gjera. Data vert brukt i samsvar med personvernreglane til <xliff:g id="name" example="LineageOS">%1$s</xliff:g>.</string>
+-    <string name="services_find_privacy_policy">Du kan lesa retningslinjene for personvern på ei anna eining ved å gå til:</string>
 -    <string name="services_help_improve_cm">Hjelp til med å gjera <xliff:g id="name" example="LineageOS">%s</xliff:g> betre</string>
 -    <string name="services_metrics_label"><xliff:g id="name" example="Help improve LineageOS">%1$s</xliff:g> ved å senda diagnose- og brukdata til <xliff:g id="name" example="LineageOS">%2$s</xliff:g> automatisk. Informasjonen kan ikkje brukast til å identifisera deg, men hjelper utviklarane med ting som batteritid, app-yting og nye <xliff:g id="name" example="LineageOS">%3$s</xliff:g>-funksjonar.</string>
+-    <string name="services_metrics_title">Bidra med diagnostikkdata</string>
      <string name="services_os_nav_keys_label"><b>Bruk navigasjonsknappar på skjermen</b> i staden for fysiske knappar.</string>
 -    <string name="services_full_description"><xliff:g id="pp_explanation">%1$s</xliff:g>\n<xliff:g id="pp_find">%2$s</xliff:g></string>
      <string name="setup_navigation">Navigasjon</string>
@@ -1027,10 +1033,10 @@ index 149febb581d87f51beeb25996249e123128a6231..ed50e0294bad5fd42d1ba7e0b6ba5b76
      <string name="navigation_summary">Izberite željeni način krmarjenja</string>
      <string name="gesture_navigation">Krmarjenje s potezami</string>
 diff --git a/app/src/main/res/values-sq/strings.xml b/app/src/main/res/values-sq/strings.xml
-index 25420d620b391ea47401502a8d0ac31514e18ea3..681e7ba0fb852d70149b1398d4db6db08d34b37a 100644
+index 22c1832c1d079cb9f7ccb99f42f3e547e6cd13e9..1ffe0708dd214f7266e9f468c2f4d5159f9b74d1 100644
 --- a/app/src/main/res/values-sq/strings.xml
 +++ b/app/src/main/res/values-sq/strings.xml
-@@ -37,11 +37,7 @@
+@@ -52,11 +52,7 @@
      <string name="update_recovery_setting">Përditësoni rikuperimin Lineage krahas OS</string>
      <string name="update_recovery_full_description"><xliff:g id="recovery_update_description">%1$s</xliff:g>\n<xliff:g id="recovery_update_warning">%2$s</xliff:g></string>
      <string name="setup_services">Funksionet e LineageOS</string>

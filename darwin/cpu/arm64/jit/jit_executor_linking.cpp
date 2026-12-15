@@ -10,10 +10,14 @@ namespace uml::cpu::arm64 {
 [[nodiscard]] void *JitExecutor::Implementation::execution_context(unsigned long generation) {
   if (execution_context_ != nullptr && execution_generation_ == generation)
     return execution_context_;
+  /* The TLB fills a miss through the context while it is entered, so it
+   * lets go of one that is replaced before it is destroyed. */
+  tlb_.execution_context = nullptr;
   darwin_uml_static_vm_execution_context_destroy(execution_context_);
   execution_context_ =
       darwin_uml_static_vm_execution_context_create(generation);
   execution_generation_ = execution_context_ != nullptr ? generation : 0;
+  tlb_.execution_context = execution_context_;
   const auto *sequence =
       execution_context_ != nullptr
           ? darwin_uml_static_vm_execution_context_code_sequence(

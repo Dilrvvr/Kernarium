@@ -33,8 +33,18 @@ MAX_SEGMENTS = 3
 
 # Static traits of a form, scanned from its Execute pseudocode.
 TRAIT_NAMES = (
-    "loads", "stores", "exclusive", "branch", "interwork", "alu_pc",
-    "load_pc", "exception", "barrier", "hint", "prefetch", "fp_state",
+    "loads",
+    "stores",
+    "exclusive",
+    "branch",
+    "interwork",
+    "alu_pc",
+    "load_pc",
+    "exception",
+    "barrier",
+    "hint",
+    "prefetch",
+    "fp_state",
 )
 # A form that reads or writes the S, D, Q or V registers or FPSCR (VFP,
 # Advanced SIMD and the crypto instructions, which share the vector file), or
@@ -53,19 +63,29 @@ PC_WRITERS = {
     "LoadWritePC": "load_pc",
 }
 EXCEPTIONS = (
-    "AArch32_CallSupervisor", "AArch32_SoftwareBreakpoint",
-    "AArch32_CallHypervisor", "AArch32_TakeSMCException",
+    "AArch32_CallSupervisor",
+    "AArch32_SoftwareBreakpoint",
+    "AArch32_CallHypervisor",
+    "AArch32_TakeSMCException",
 )
 BARRIERS = (
-    "DataMemoryBarrier", "DataSynchronizationBarrier",
-    "InstructionSynchronizationBarrier", "SpeculationBarrier",
-    "SpeculativeStoreBypassBarrierToPA", "SpeculativeStoreBypassBarrierToVA",
-    "ConsumptionOfSpeculativeDataBarrier", "ClearExclusiveLocal",
+    "DataMemoryBarrier",
+    "DataSynchronizationBarrier",
+    "InstructionSynchronizationBarrier",
+    "SpeculationBarrier",
+    "SpeculativeStoreBypassBarrierToPA",
+    "SpeculativeStoreBypassBarrierToVA",
+    "ConsumptionOfSpeculativeDataBarrier",
+    "ClearExclusiveLocal",
     "TraceSynchronizationBarrier",
 )
 HINTS = (
-    "Hint_Yield", "WaitForEvent", "WaitForInterrupt", "SendEvent",
-    "SendEventLocal", "Hint_CLRBHB",
+    "Hint_Yield",
+    "WaitForEvent",
+    "WaitForInterrupt",
+    "SendEvent",
+    "SendEventLocal",
+    "Hint_CLRBHB",
 )
 PREFETCHES = ("Hint_PreloadData", "Hint_PreloadDataForWrite", "Hint_PreloadInstr")
 EXCLUSIVES = ("AArch32_ExclusiveMonitorsPass", "AArch32_SetExclusiveMonitors")
@@ -201,7 +221,7 @@ def scan_traits(text: str) -> set[str]:
         if text[position] != "(":
             raise ModelError("memory access without an address")
         end = _matching(text, position, "(", ")")
-        tail = text[end + 1:].lstrip()
+        tail = text[end + 1 :].lstrip()
         if tail.startswith("=") and not tail.startswith("=="):
             traits.add("stores")
         else:
@@ -252,8 +272,10 @@ def _check_policy_names(encodings: list[oracle.Encoding]) -> None:
     pages = {encoding.form_id for encoding in encodings}
     names = {encoding.name for encoding in encodings}
     for page in (
-        set(policy.UNDEFINED_AT_EL0) | set(policy.CHECKED_PAGES)
-        | policy.NOP_AT_EL0 | policy.ARMV8_PAGES
+        set(policy.UNDEFINED_AT_EL0)
+        | set(policy.CHECKED_PAGES)
+        | policy.NOP_AT_EL0
+        | policy.ARMV8_PAGES
     ):
         if page not in pages:
             raise ModelError(f"profile policy names unknown page {page}")
@@ -304,11 +326,7 @@ def classify_thumb(partition) -> str:
     """
     mask, value = partition.mask >> 27, partition.value >> 27
     long_starts = {0b11101, 0b11110, 0b11111}
-    sides = {
-        top in long_starts
-        for top in range(32)
-        if top & mask == value & mask
-    }
+    sides = {top in long_starts for top in range(32) if top & mask == value & mask}
     if len(sides) != 1:
         raise ModelError(f"{partition.name} straddles the Thumb length rule")
     if sides == {True}:
@@ -329,29 +347,29 @@ def build_rows(
             if partition.kind == "unallocated":
                 continue
             isa = "A32" if index_isa == "A32" else classify_thumb(partition)
-            constraints = tuple(
-                normalize_constraint(c) for c in partition.constraints
-            )
+            constraints = tuple(normalize_constraint(c) for c in partition.constraints)
             if partition.kind == "nop-hint":
                 kind, form = "reserved_hint", forms["ReservedHint"]
             else:
                 form = forms.get(partition.name)
                 if form is None:
                     if partition.kind != "unpredictable":
-                        raise ModelError(
-                            f"partition {partition.name} has no encoding"
-                        )
+                        raise ModelError(f"partition {partition.name} has no encoding")
                     form = forms["Undefined"]
                 kind = "unpredictable" if partition.kind == "unpredictable" else "instruction"
                 if form.encoding is not None and form.encoding.isa != isa:
                     raise ModelError(
-                        f"partition {partition.name} is {isa}, encoding is "
-                        f"{form.encoding.isa}"
+                        f"partition {partition.name} is {isa}, encoding is {form.encoding.isa}"
                     )
             rows[isa].append(
                 RowModel(
-                    isa, kind, partition.mask, partition.value, constraints,
-                    form.index, partition.name,
+                    isa,
+                    kind,
+                    partition.mask,
+                    partition.value,
+                    constraints,
+                    form.index,
+                    partition.name,
                 )
             )
     return rows, partitions
@@ -393,9 +411,7 @@ def build_programs(
         index = rendered.get(key)
         if index is None:
             index = rendered[key] = len(programs)
-            programs.append(
-                ProgramModel(index, fields, translation, forms_using[0].name)
-            )
+            programs.append(ProgramModel(index, fields, translation, forms_using[0].name))
         for form in forms_using:
             form.program = index
     unique = {id(m): m for m in resolved.values()}
@@ -403,9 +419,7 @@ def build_programs(
     return programs, resolved, member_list
 
 
-def build_model(
-    catalog: oracle.ArchitectureCatalog, index: oracle.DecodeIndex
-) -> Model:
+def build_model(catalog: oracle.ArchitectureCatalog, index: oracle.DecodeIndex) -> Model:
     forms, by_name = build_forms(catalog)
     rows, partitions = build_rows(index, by_name)
     programs, members, member_list = build_programs(catalog, forms)

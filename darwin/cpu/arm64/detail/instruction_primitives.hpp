@@ -13,6 +13,19 @@
 
 namespace uml::cpu::arm64::detail {
 
+[[nodiscard]] constexpr bool
+floating_or_vector_primary_class(std::uint32_t instruction) noexcept {
+  const auto op0 = (instruction >> 25U) & 15U;
+  return op0 == 7U || op0 == 15U;
+}
+
+static_assert(floating_or_vector_primary_class(0x6f40'0000U));
+static_assert(floating_or_vector_primary_class(0x4f00'1000U));
+static_assert(!floating_or_vector_primary_class(0x8b02'0020U));
+static_assert(!floating_or_vector_primary_class(0xf940'0000U));
+static_assert(!floating_or_vector_primary_class(0x5400'0000U));
+static_assert(!floating_or_vector_primary_class(0xd400'0001U));
+
 constexpr std::uint64_t width_mask(bool is_64_bit)
 {
 	return is_64_bit ? std::numeric_limits<std::uint64_t>::max() :

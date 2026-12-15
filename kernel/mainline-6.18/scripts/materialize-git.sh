@@ -16,14 +16,12 @@ FETCH=1
 WORK_ROOT=
 TEMPORARY_CACHE=
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/materialize-git.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: kernel/mainline-6.18/scripts/materialize-git.sh [options]
 
@@ -51,7 +49,7 @@ while [ "$#" -gt 0 ]; do
 		FETCH=0
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -81,11 +79,10 @@ case "$UML_KERNEL_UPSTREAM_REPOSITORY" in
 https://*.git) ;;
 *) fail "upstream repository must be an HTTPS Git URL ending in .git" ;;
 esac
-validate_git_oid()
-{
+validate_git_oid() {
 	label=$1
 	oid=$2
-	case "$oid" in *[!0-9a-f]*|'') fail "$label is not lowercase hexadecimal" ;; esac
+	case "$oid" in *[!0-9a-f]* | '') fail "$label is not lowercase hexadecimal" ;; esac
 	[ "${#oid}" -eq 40 ] || fail "$label is not a full Git object ID"
 }
 validate_git_oid "upstream commit" "$UML_KERNEL_UPSTREAM_COMMIT"
@@ -105,8 +102,7 @@ SOURCE_DIR="$PARENT_DIR/$SOURCE_NAME"
 	fail "destination already exists: $SOURCE_DIR"
 CACHE_REPOSITORY="$CACHE_ROOT/git"
 
-cleanup()
-{
+cleanup() {
 	if [ -n "${TEMPORARY_CACHE:-}" ] && [ -d "$TEMPORARY_CACHE" ]; then
 		rm -rf -- "$TEMPORARY_CACHE"
 	fi

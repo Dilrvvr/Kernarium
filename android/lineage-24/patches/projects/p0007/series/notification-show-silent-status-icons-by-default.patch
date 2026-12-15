@@ -8,7 +8,7 @@ Subject: [PATCH] notification: show silent status icons by default
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/services/core/java/com/android/server/notification/PreferencesHelper.java b/services/core/java/com/android/server/notification/PreferencesHelper.java
-index 645dbe248cac7a70a1066d8cc002a501114c5085..1c6e5cc657cf36beae6ab93de33422e128fea927 100644
+index bfd448e72671ffdb1a2f0af50056eb4843d822a3..728be75c96ad66127d98fb46d1b16080e6d98ba2 100644
 --- a/services/core/java/com/android/server/notification/PreferencesHelper.java
 +++ b/services/core/java/com/android/server/notification/PreferencesHelper.java
 @@ -174,7 +174,7 @@ public class PreferencesHelper implements RankingConfig {

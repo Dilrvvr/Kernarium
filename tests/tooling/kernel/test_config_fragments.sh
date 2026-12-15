@@ -142,8 +142,7 @@ uml_kernel_config_verify "$TEST_ROOT/resolved.config" \
 	"$TEST_ROOT/requested-overlay.fragment" ||
 	fail "a configuration matching its fragments was rejected"
 
-check_mismatch()
-{
+check_mismatch() {
 	request=$1
 	diagnostic=$2
 	printf '%s\n' "$request" >"$TEST_ROOT/mismatch.fragment"

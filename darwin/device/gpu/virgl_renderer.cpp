@@ -332,9 +332,13 @@ VirglRenderer::VirglRenderer()
          * fence delivery asynchronous too.
          */
 #if UML_GPU_SOFTWARE_RENDERER
-        // The Simulator renderer serves Virgl only: it has no Vulkan driver,
-        // so there is no Venus, no render server and no device-memory pool.
-        const int rendererFlags = 0;
+        // The Simulator's Vulkan driver is lavapipe, which has no
+        // device-memory pool.
+        const int rendererFlags =
+            VIRGL_RENDERER_VENUS |
+            VIRGL_RENDERER_RENDER_SERVER;
+        virgl_renderer_set_host_visible_aperture_size(
+            protocol::hostVisibleSharedMemoryRegionSize);
         deviceMemoryPool.reset();
         virgl_renderer_set_device_memory_pool(nullptr);
 #else
@@ -471,9 +475,7 @@ VirglRenderer::VirglRenderer()
             reportContextProbe(provider_->probeContext(4, 6));
             reportCapset(virglCapsetId, capset(virglCapsetId));
             reportCapset(virgl2CapsetId, capset(virgl2CapsetId));
-#if !UML_GPU_SOFTWARE_RENDERER
             reportCapset(venusCapsetId, capset(venusCapsetId));
-#endif
         }
     } catch (...) {
         {

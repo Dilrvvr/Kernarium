@@ -200,6 +200,213 @@ void require_unmapped(unsigned long generation, unsigned long address)
 	require(translated == nullptr);
 }
 
+/* What a reader that fell behind `sequence` is told: the ranges it must
+ * retire, or -1 for everything. */
+struct HistoryRead {
+	int count;
+	std::uint64_t current;
+	std::array<darwin_uml_static_mapping_change, 8> changes;
+};
+
+[[nodiscard]] HistoryRead history_since(
+	unsigned long generation, std::uint64_t sequence)
+{
+	HistoryRead read{};
+	read.count = darwin_uml_static_vm_mapping_changes(generation, sequence,
+		read.changes.data(), read.changes.size(), &read.current);
+	return read;
+}
+
+[[nodiscard]] bool history_names(
+	const HistoryRead &read, unsigned long address)
+{
+	for (int index = 0; index < read.count; ++index) {
+		const auto &change = read.changes[static_cast<std::size_t>(index)];
+		if (change.address <= address &&
+		    address < change.address + change.length)
+			return true;
+	}
+	return false;
+}
+
+/* Pages that appear where none was replace and remove nothing a translation
+ * can hold, so a batch of them moves neither sequence and leaves no record:
+ * the vCPUs beside the faulting one keep their translations, and still find
+ * the new pages, which a vCPU that faulted on them asks for again. */
+void test_first_touch_batch_leaves_the_sequences_alone()
+{
+	constexpr unsigned long generation = 231;
+	constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr unsigned long base = 0x6'0000;
+	ScratchBacking backing{backing_name, 6 * page};
+	const auto map = [&](unsigned long address, unsigned long offset,
+			     unsigned long length, int protection, int code) {
+		require(darwin_uml_static_vm_map_generation(generation,
+				reinterpret_cast<void *>(address), backing.descriptor(),
+				offset, length, protection, code, 1) == 0);
+	};
+	const auto require_mapped = [&](unsigned long address) {
+		void *translated = nullptr;
+		require(darwin_uml_static_vm_translate(generation, address,
+				DARWIN_UML_STATIC_READ, &translated) ==
+			DARWIN_UML_STATIC_TRANSLATED);
+		require(translated != nullptr);
+	};
+
+	map(base, 0, page, PROT_READ | PROT_WRITE, 0);
+	const auto before = darwin_uml_static_vm_sequences(generation);
+	{
+		HeldExecution sibling{generation, base};
+		/* A page, a run of pages and a guest-code page appear, a page the
+		 * generation holds is stated again as it is, and a page that comes
+		 * and goes within the batch never appears. */
+		require(darwin_uml_static_vm_batch_begin(generation) == 0);
+		map(base + page, page, page, PROT_READ | PROT_WRITE, 0);
+		map(base + 2 * page, 2 * page, 2 * page,
+			PROT_READ | PROT_EXEC, 1);
+		map(base, 0, page, PROT_READ | PROT_WRITE, 0);
+		map(base + 4 * page, 4 * page, page, PROT_READ | PROT_WRITE, 0);
+		require(darwin_uml_static_vm_unmap_generation(generation,
+				reinterpret_cast<void *>(base + 4 * page), page) == 0);
+		require(darwin_uml_static_vm_batch_end() == 0);
+
+		const auto after = darwin_uml_static_vm_sequences(generation);
+		require(after.mapping_changes == before.mapping_changes &&
+			after.code_changes == before.code_changes);
+		const auto seen =
+			darwin_uml_static_vm_execution_context_sequences(
+				sibling.context());
+		require(seen.mapping_changes == before.mapping_changes &&
+			seen.code_changes == before.code_changes);
+		const auto history = history_since(generation, before.mapping_changes);
+		require(history.count == 0 &&
+			history.current == before.mapping_changes);
+		void *found = nullptr;
+		require(darwin_uml_static_vm_execution_context_translate(
+				sibling.context(), generation, base + page,
+				DARWIN_UML_STATIC_WRITE, &found) ==
+			DARWIN_UML_STATIC_TRANSLATED);
+		require(found != nullptr);
+	}
+	for (const auto address :
+		{base, base + page, base + 2 * page, base + 3 * page})
+		require_mapped(address);
+	require_unmapped(generation, base + 4 * page);
+	require(darwin_uml_static_vm_destroy(generation) == 0);
+}
+
+/* The other half: a batch that replaces, re-protects or removes a page the
+ * generation held still moves the sequence, by a step for each range it
+ * changed, and names what to retire, whatever else it adds beside it. */
+void test_batch_that_changes_a_present_page_still_moves_the_sequence()
+{
+	constexpr unsigned long generation = 232;
+	constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
+	constexpr unsigned long base = 0x7'0000;
+	constexpr unsigned long a = base;
+	constexpr unsigned long b = base + page;
+	constexpr unsigned long c = base + 2 * page;
+	constexpr unsigned long d = base + 3 * page;
+	constexpr unsigned long e = base + 4 * page;
+	ScratchBacking backing{backing_name, 8 * page};
+	const auto map = [&](unsigned long address, unsigned long offset,
+			     int protection, int code) {
+		require(darwin_uml_static_vm_map_generation(generation,
+				reinterpret_cast<void *>(address), backing.descriptor(),
+				offset, page, protection, code, 1) == 0);
+	};
+	const auto unmap = [&](unsigned long address) {
+		require(darwin_uml_static_vm_unmap_generation(generation,
+				reinterpret_cast<void *>(address), page) == 0);
+	};
+	const auto host = [&](unsigned long address,
+			      enum darwin_uml_static_access access) {
+		void *translated = nullptr;
+		(void)darwin_uml_static_vm_translate(
+			generation, address, access, &translated);
+		return translated;
+	};
+	/* Runs `operations` as one batch and returns the sequences it left. */
+	const auto batch = [&](auto &&operations) {
+		require(darwin_uml_static_vm_batch_begin(generation) == 0);
+		operations();
+		require(darwin_uml_static_vm_batch_end() == 0);
+		return darwin_uml_static_vm_sequences(generation);
+	};
+
+	map(a, 0, PROT_READ | PROT_WRITE, 0);
+	map(b, page, PROT_READ | PROT_WRITE, 0);
+	map(c, 2 * page, PROT_READ | PROT_WRITE, 0);
+
+	/* A page replaced by another frame. */
+	auto before = darwin_uml_static_vm_sequences(generation);
+	void *const original = host(a, DARWIN_UML_STATIC_READ);
+	require(original != nullptr);
+	auto after = batch([&] { map(a, 3 * page, PROT_READ | PROT_WRITE, 0); });
+	require(after.mapping_changes == before.mapping_changes + 1);
+	auto history = history_since(generation, before.mapping_changes);
+	require(history.count == 1 && history.current == after.mapping_changes &&
+		history_names(history, a));
+	require(host(a, DARWIN_UML_STATIC_READ) != original);
+
+	/* The same frame, protected differently. */
+	before = after;
+	after = batch([&] { map(a, 3 * page, PROT_READ, 0); });
+	require(after.mapping_changes == before.mapping_changes + 1);
+	history = history_since(generation, before.mapping_changes);
+	require(history.count == 1 && history_names(history, a));
+	require(host(a, DARWIN_UML_STATIC_WRITE) == nullptr);
+
+	/* A page removed. */
+	before = after;
+	after = batch([&] { unmap(b); });
+	require(after.mapping_changes == before.mapping_changes + 1);
+	history = history_since(generation, before.mapping_changes);
+	require(history.count == 1 && history_names(history, b));
+	require_unmapped(generation, b);
+
+	/* A page replaced beside one that appears: the batch names the page
+	 * that was there, with the one beside it. */
+	before = after;
+	after = batch([&] {
+		map(d, 4 * page, PROT_READ | PROT_WRITE, 0);
+		map(c, 5 * page, PROT_READ | PROT_WRITE, 0);
+	});
+	require(after.mapping_changes == before.mapping_changes + 2);
+	history = history_since(generation, before.mapping_changes);
+	require(history.count == 2 && history.current == after.mapping_changes &&
+		history_names(history, c));
+	require(host(d, DARWIN_UML_STATIC_READ) != nullptr);
+
+	/* A guest-code page taken out and put back as it was: the pages end as
+	 * they began, but the code the page held went in between, so the batch
+	 * is on record as before, a step for each of its two ranges. */
+	map(e, 6 * page, PROT_READ | PROT_EXEC, 1);
+	before = darwin_uml_static_vm_sequences(generation);
+	after = batch([&] {
+		unmap(e);
+		map(e, 6 * page, PROT_READ | PROT_EXEC, 1);
+	});
+	require(after.mapping_changes == before.mapping_changes + 2 &&
+		after.code_changes == before.code_changes + 1);
+
+	/* A reader that fell behind before a page was removed still learns of
+	 * it after the page comes back: the second batch adds nothing the
+	 * reader could hold, and the first is on record. */
+	const auto behind = darwin_uml_static_vm_sequences(generation);
+	after = batch([&] { unmap(c); });
+	require(after.mapping_changes == behind.mapping_changes + 1);
+	const auto returned = batch([&] {
+		map(c, 7 * page, PROT_READ | PROT_WRITE, 0);
+	});
+	require(returned.mapping_changes == after.mapping_changes);
+	history = history_since(generation, behind.mapping_changes);
+	require(history.count == 1 && history.current == returned.mapping_changes &&
+		history_names(history, c));
+	require(host(c, DARWIN_UML_STATIC_READ) != nullptr);
+	require(darwin_uml_static_vm_destroy(generation) == 0);
+}
+
 void test_unaligned_unmap_covers_the_complete_range()
 {
 	constexpr unsigned long generation = 204;
@@ -229,49 +436,88 @@ void test_unaligned_unmap_covers_the_complete_range()
 void test_ranges_cannot_cross_generation_boundary_or_wrap()
 {
 	constexpr unsigned long generation = 205;
+	constexpr unsigned long page = DARWIN_UML_GUEST_PAGE_SIZE;
 	constexpr unsigned long address_limit = DARWIN_UML_GUEST_ADDRESS_LIMIT;
-	constexpr unsigned long low_page =
-		address_limit - DARWIN_UML_GUEST_PAGE_SIZE;
-	ScratchBacking backing{backing_name, 2 * DARWIN_UML_GUEST_PAGE_SIZE};
+	constexpr unsigned long low_page = address_limit - page;
+	constexpr unsigned long high_page = address_limit + page;
+	constexpr unsigned long top_page = ~0UL - (page - 1);
+	ScratchBacking backing{backing_name, 2 * page};
 
 	require(darwin_uml_static_vm_map_generation(generation,
 		reinterpret_cast<void *>(low_page), backing.descriptor(), 0,
-		2 * DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE, 0, 1) == -1);
+		2 * page, PROT_READ | PROT_WRITE, 0, 1) == -1);
 	require_unmapped(generation, low_page);
 	require_unmapped(generation, address_limit);
 
 	require(darwin_uml_static_vm_map_generation(generation,
 		reinterpret_cast<void *>(low_page), backing.descriptor(), 0,
-		DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE, 0, 1) == 0);
+		page, PROT_READ | PROT_WRITE, 0, 1) == 0);
+	/* Direct static maps at or above the guest limit are refused; lookups
+	 * across every high boundary still miss safely. */
+	for (const unsigned long unsupported :
+	     {address_limit, high_page, top_page}) {
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(unsupported), backing.descriptor(),
+			page, page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+		require_unmapped(generation, unsupported);
+	}
 	require(darwin_uml_static_vm_map_generation(generation,
-		reinterpret_cast<void *>(address_limit), backing.descriptor(),
-		DARWIN_UML_GUEST_PAGE_SIZE, DARWIN_UML_GUEST_PAGE_SIZE,
-		PROT_READ | PROT_WRITE, 0, 1) == 0);
+		reinterpret_cast<void *>(top_page), backing.descriptor(), 0,
+		2 * page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	for (const unsigned long unsupported :
+	     {address_limit, high_page, top_page}) {
+		require(darwin_uml_static_vm_map_generation(generation,
+			reinterpret_cast<void *>(unsupported), backing.descriptor(),
+			page, page, PROT_READ | PROT_WRITE, 0, 1) == -1);
+	}
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require_unmapped(generation, address_limit);
+	require_unmapped(generation, high_page);
+	require_unmapped(generation, top_page);
+
 	require(darwin_uml_static_vm_protect(
-		reinterpret_cast<void *>(low_page),
-		2 * DARWIN_UML_GUEST_PAGE_SIZE, PROT_READ) == -1);
+		reinterpret_cast<void *>(low_page), 2 * page, PROT_READ) == -1);
 	require(darwin_uml_static_vm_unmap_generation(generation,
 		reinterpret_cast<void *>(address_limit - 1), 2) == -1);
 
 	void *low = nullptr;
-	void *high = nullptr;
 	require(darwin_uml_static_vm_translate(generation, low_page,
 		DARWIN_UML_STATIC_WRITE, &low) == DARWIN_UML_STATIC_TRANSLATED);
-	require(darwin_uml_static_vm_translate(generation, address_limit,
-		DARWIN_UML_STATIC_WRITE, &high) == DARWIN_UML_STATIC_TRANSLATED);
-	require(low != nullptr && high != nullptr);
+	require(low != nullptr);
+
+	void *context = darwin_uml_static_vm_execution_context_create(generation);
+	require(context != nullptr);
+	require(darwin_uml_static_vm_execution_context_begin(
+		context, low_page) == 0);
+	for (const unsigned long probe :
+	     {address_limit, high_page, top_page, ~0UL}) {
+		void *found = &backing;
+		require(darwin_uml_static_vm_translate(generation, probe,
+			DARWIN_UML_STATIC_READ, &found) == DARWIN_UML_STATIC_UNMAPPED);
+		require(found == nullptr);
+		found = &backing;
+		require(darwin_uml_static_vm_execution_context_translate(context,
+			generation, probe, DARWIN_UML_STATIC_READ, &found) ==
+			DARWIN_UML_STATIC_UNMAPPED);
+		require(found == nullptr);
+	}
+	darwin_uml_static_vm_execution_context_end(context);
+	darwin_uml_static_vm_execution_context_destroy(context);
 
 	constexpr unsigned long ordinary_page = 0xc'0000;
 	const unsigned long overflowing_length = 0UL - ordinary_page;
+	require(darwin_uml_static_vm_map_generation(generation,
+		reinterpret_cast<void *>(ordinary_page), backing.descriptor(), 0,
+		overflowing_length, PROT_READ | PROT_WRITE, 0, 1) == -1);
 	require(darwin_uml_static_vm_protect(
 		reinterpret_cast<void *>(ordinary_page), overflowing_length,
 		PROT_READ) == -1);
 
 	require(darwin_uml_static_vm_unmap_generation(generation,
-		reinterpret_cast<void *>(low_page), DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+		reinterpret_cast<void *>(low_page), page) == 0);
 	require(darwin_uml_static_vm_unmap_generation(generation,
-		reinterpret_cast<void *>(address_limit),
-		DARWIN_UML_GUEST_PAGE_SIZE) == 0);
+		reinterpret_cast<void *>(address_limit), page) == 0);
 	require(darwin_uml_static_vm_destroy(generation) == 0);
 }
 
@@ -1230,6 +1476,8 @@ int main()
 {
 	test_additive_batch_does_not_stop_execution();
 	test_replacing_batch_still_quiesces_execution();
+	test_first_touch_batch_leaves_the_sequences_alone();
+	test_batch_that_changes_a_present_page_still_moves_the_sequence();
 	test_cross_thread_destroy_recreate_replaces_stale_activation();
 	test_unaligned_unmap_covers_the_complete_range();
 	test_ranges_cannot_cross_generation_boundary_or_wrap();

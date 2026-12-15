@@ -25,8 +25,6 @@ bool execution_reader_begin(GenerationState &state, std::uint64_t generation,
 			if (state.retired.load(std::memory_order_acquire))
 				return false;
 		}
-		if ((value & execution_reader_mask) == execution_reader_mask)
-			return false;
 		if (state.execution_gate.compare_exchange_weak(
 				value, value + 1, std::memory_order_acquire,
 				std::memory_order_relaxed)) {

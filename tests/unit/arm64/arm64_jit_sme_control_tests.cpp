@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * The JIT's SME control core at run time, from SmeSupport::control on.
+ * The JIT's SME control core at run time.
  * On a host whose profile implements SME, an SME host
  * unless DARWIN_UML_GUEST_SME=0, every test runs in every mode. Elsewhere the SM=0
  * tests run on an injected SME2 profile at SVL 64: SM=0 translations hold
- * no SVE or SME instruction (arm64-jit-sme-codegen), so they run on any
- * host, and only SM=1 code needs the hardware.
+ * no native SVE or SME instruction, so only SM=1 execution needs the
+ * hardware. arm64-jit-sme-mode checks the translations.
  */
 #include "arm64_jit_sme_test_support.hpp"
 #include "arm64_kernel_stops.hpp"
@@ -14,7 +14,6 @@
 #include "runtime_test_route.hpp"
 #include "cpu/arm64/fp_environment.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
-#include "cpu/arm64/jit/jit_sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
 #include <algorithm>
@@ -572,8 +571,7 @@ void run_tests(bool hardware) {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
-  if (arm64::jit::sme_support == arm64::SmeSupport::none ||
-      !jit_available()) {
+  if (!jit_available()) {
     std::printf("skipped: the JIT does not run here\n");
     return 0;
   }

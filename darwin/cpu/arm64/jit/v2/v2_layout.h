@@ -46,17 +46,57 @@
 #define UML_V2_CTX_TAG 32
 #define UML_V2_CTX_SITE 40
 #define UML_V2_CTX_INDIRECT 48
+/* A word, in what would be padding, that the units of a measurement build
+ * count the hits of their indirect probes in (the low half through a host
+ * register, the high half through a frame register or BLR x30; the budget
+ * of a dispatch is 4096 instructions, so a half cannot overflow); the
+ * executor reads and clears it at each dispatch. Unused by any other build. */
+#define UML_V2_CTX_PROBE_HITS 60
+/* The array of JitStoreRange (jit_runtime_contract.hpp) that a unit compiled
+ * to record its stores writes the host range of each one to, at its
+ * instruction's index; the executor zeroes it before such a unit runs. */
+#define UML_V2_CTX_STORES 64
+/* The streaming transitions are called from the copied, PIC thunk. */
+#define UML_V2_CTX_SME_ENTER 72
+#define UML_V2_CTX_SME_LEAVE 80
 /* The context's flags: the unit holds the guest's vector file in q0-q31, and
  * (only with the vectors) the guest's FP environment is live in the host's
  * FPCR. A unit that holds SIMD&FP words tests them at its entry. */
 #define UML_V2_FLAG_VECTORS 1
 #define UML_V2_FLAG_NATIVE_FP 2
+#define UML_V2_FLAG_STREAMING 4
+#define UML_V2_STREAMING_BIT 2
+#define UML_V2_STREAMING_MODE_SHIFT 8
 #define UML_V2_SITE_PC 0
 #define UML_V2_SITE_REFUND 8
+#define UML_V2_SITE_INSTRUCTION 12
+#define UML_V2_SITE_RESUME 16
+/* The span, then the halfword of the helper and the flags: all zero for a
+ * plain read through a register other than SP (v2_runtime.hpp). */
+#define UML_V2_SITE_SPAN 20
+#define UML_V2_SITE_KIND 22
+/* The arena's table of sites: the base that resume offsets are from, then the
+ * first record and the end of the records. */
+#define UML_V2_CTX_SITE_BASE 88
+#define UML_V2_CTX_SITE_BEGIN 104
+#define UML_V2_CTX_SITE_NEXT 112
+
+/* The shared MOPS guard tells the terminal diagnostics why it declined. */
+#define UML_V2_MOPS_MODE 1
+#define UML_V2_MOPS_TAGGED 2
+#define UML_V2_MOPS_CROSSING 3
+#define UML_V2_MOPS_READ_MISS 4
+#define UML_V2_MOPS_WRITE_MISS 5
+#define UML_V2_MOPS_OVERSIZE 6
+#define UML_V2_MOPS_SITE_BIT 63
+#define UML_V2_MOPS_TLB_INDEX_BITS 14
 
 /* The register-save area of the refill bridge: x0-x17, then x30 and NZCV,
- * the live FPCR and FPSR, and q0-q31 (the whole 128 bits of each). */
+ * the guest's FPCR and FPSR and whether they were live in the host's
+ * registers (CpuState::gadget_fp_active), and q0-q31 (the whole 128 bits of
+ * each) when the unit holds the vectors. */
 #define UML_V2_BRIDGE_X30 144
 #define UML_V2_BRIDGE_FPCR 160
-#define UML_V2_BRIDGE_Q 176
-#define UML_V2_BRIDGE_BYTES 688
+#define UML_V2_BRIDGE_ACTIVE 176
+#define UML_V2_BRIDGE_Q 192
+#define UML_V2_BRIDGE_BYTES 704

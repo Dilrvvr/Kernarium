@@ -51,6 +51,15 @@
       }
     },
     {
+      "name": "macos-style",
+      "displayName": "macOS repository style checks",
+      "inherits": "macos-tooling",
+      "cacheVariables": {
+        "UML_BUILD_TOOLING_TESTS": false,
+        "UML_BUILD_STYLE_TESTS": true
+      }
+    },
+    {
       "name": "macos-integration",
       "displayName": "macOS guest integration tests",
       "inherits": "macos-unit",
@@ -203,6 +212,34 @@
       }
     },
     {
+      "name": "kernarium-ios-device-x86_64",
+      "displayName": "Kernarium iOS device x86_64 runtime (4 KiB, gadgets and the x86-64 JIT)",
+      "inherits": "kernarium-ios-device",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k",
+      "cacheVariables": {
+        "UML_MAINLINE_KERNEL_SLICE": "x86_64",
+        "UML_BUILD_X86_64_JIT": true,
+        "UML_IOS_X86_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-device-arm64/x86"
+      }
+    },
+    {
+      "name": "kernarium-ios-device-x86_64-automation",
+      "displayName": "Kernarium iOS device x86_64 automation runtime (4 KiB, gadgets and the x86-64 JIT)",
+      "inherits": "kernarium-ios-device-x86_64",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k-automation",
+      "cacheVariables": {
+        "UML_KERNARIUM_AUTOMATION_HARNESS": true
+      }
+    },
+    {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "inherits": "kernarium-ios-device-x86_64-automation",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-device-x86_64-4k-measurement",
+      "cacheVariables": {
+        "UML_X86_TRANSLATED_CODE_MEASUREMENT": true
+      }
+    },
+    {
       "name": "kernarium-ios-simulator",
       "displayName": "Kernarium iOS Simulator runtime (software GPU)",
       "inherits": "ios-simulator",
@@ -239,6 +276,26 @@
       "displayName": "Kernarium iOS Simulator Android automation runtime (4 KiB, software GPU)",
       "inherits": "kernarium-ios-simulator-android",
       "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-simulator-android-4k-automation",
+      "cacheVariables": {
+        "UML_KERNARIUM_AUTOMATION_HARNESS": true
+      }
+    },
+    {
+      "name": "kernarium-ios-simulator-x86_64",
+      "displayName": "Kernarium iOS Simulator x86_64 runtime (4 KiB, gadgets, software GPU)",
+      "inherits": "kernarium-ios-simulator",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-simulator-x86_64-4k",
+      "cacheVariables": {
+        "UML_MAINLINE_KERNEL_SLICE": "x86_64",
+        "UML_BUILD_X86_64_JIT": false,
+        "UML_IOS_X86_DEPENDENCY_PREFIX": "${sourceDir}/.build/dependencies/ios-simulator-arm64/x86"
+      }
+    },
+    {
+      "name": "kernarium-ios-simulator-x86_64-automation",
+      "displayName": "Kernarium iOS Simulator x86_64 automation runtime (4 KiB, gadgets, software GPU)",
+      "inherits": "kernarium-ios-simulator-x86_64",
+      "binaryDir": "${sourceDir}/.build/kernarium-runtime-ios-simulator-x86_64-4k-automation",
       "cacheVariables": {
         "UML_KERNARIUM_AUTOMATION_HARNESS": true
       }
@@ -336,6 +393,21 @@
       "targets": ["KernariumRuntime", "architecture-audit"]
     },
     {
+      "name": "kernarium-ios-device-x86_64",
+      "configurePreset": "kernarium-ios-device-x86_64",
+      "targets": ["KernariumRuntime", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-device-x86_64-automation",
+      "configurePreset": "kernarium-ios-device-x86_64-automation",
+      "targets": ["KernariumRuntime", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-device-x86_64-measurement",
+      "configurePreset": "kernarium-ios-device-x86_64-measurement",
+      "targets": ["KernariumRuntimeMeasurements"]
+    },
+    {
       "name": "kernarium-ios-simulator",
       "configurePreset": "kernarium-ios-simulator",
       "targets": ["KernariumRuntime", "architecture-audit"]
@@ -353,6 +425,16 @@
     {
       "name": "kernarium-ios-simulator-android-automation",
       "configurePreset": "kernarium-ios-simulator-android-automation",
+      "targets": ["KernariumRuntime", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-simulator-x86_64",
+      "configurePreset": "kernarium-ios-simulator-x86_64",
+      "targets": ["KernariumRuntime", "architecture-audit"]
+    },
+    {
+      "name": "kernarium-ios-simulator-x86_64-automation",
+      "configurePreset": "kernarium-ios-simulator-x86_64-automation",
       "targets": ["KernariumRuntime", "architecture-audit"]
     }
   ],
@@ -462,6 +544,20 @@
       }
     },
     {
+      "name": "style",
+      "inherits": "test-defaults",
+      "configurePreset": "macos-style",
+      "filter": {
+        "include": {
+          "name": "^style-"
+        }
+      },
+      "execution": {
+        "jobs": 8,
+        "noTestsAction": "error"
+      }
+    },
+    {
       "name": "tooling-unit",
       "inherits": "tooling",
       "configurePreset": "macos-unit"
@@ -563,6 +659,13 @@
         {"type": "build", "name": "unit-test-binaries"},
         {"type": "test", "name": "unit"},
         {"type": "test", "name": "tooling-unit"}
+      ]
+    },
+    {
+      "name": "check-style",
+      "steps": [
+        {"type": "configure", "name": "macos-style"},
+        {"type": "test", "name": "style"}
       ]
     },
     {

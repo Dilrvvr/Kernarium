@@ -102,10 +102,10 @@ cannot drop its network access; nothing is left that can post.
  delete mode 100644 src/org/lineageos/lineageparts/lineagestats/Utilities.java
 
 diff --git a/AndroidManifest.xml b/AndroidManifest.xml
-index 67dd1f9a22bfb1be1f55a850a16856b720d5b717..33c6c25cffe2be1322f40075284efe7fabac9607 100644
+index 9931ddc143aa17309598adbe4bec47b4da22b4d1..fb613531a5e4d228f1d9502be325d82e62440511 100644
 --- a/AndroidManifest.xml
 +++ b/AndroidManifest.xml
-@@ -325,28 +325,6 @@
+@@ -326,28 +326,6 @@
                  android:resource="@string/summary_empty" />
          </activity-alias>
  
@@ -219,7 +219,7 @@ index 2ff5115b5dae9e579715ef3d26b4980f74867917..ce53563ed5effc33659b044e0b349855
      <string name="display_rotation_0_title">0 graos</string>
      <string name="display_rotation_90_title">90 graos</string>
 diff --git a/res/values-az/strings.xml b/res/values-az/strings.xml
-index 35094fbda0dfc1bd2e9e82f8e1cbf06013d82cf7..7f999d1fcf239aa2c268d3d2eb15abeb7bdf5b20 100644
+index 302601137f0ae4bf9592889dfbd4e55f48fe5719..5ba8398909c19dc74469a5138a44a8d52087721e 100644
 --- a/res/values-az/strings.xml
 +++ b/res/values-az/strings.xml
 @@ -427,23 +427,6 @@
@@ -230,7 +230,7 @@ index 35094fbda0dfc1bd2e9e82f8e1cbf06013d82cf7..7f999d1fcf239aa2c268d3d2eb15abeb
 -    <string name="anonymous_statistics_summary">Anonim statistika göndərməni tərcih edərək, LineageOS-u təkmilləşdirməyimizə kömək edin</string>
 -    <string name="anonymous_statistics_warning_title">Haqqında</string>
 -    <string name="anonymous_statistics_warning">LineageOS Statistikalarına daxil olmaqla, cihazlar arasındakı unikal quraşdırmaların
--        izlənilməsi üçün LineageOS-un gəlişdiricilərinə fərdi olmayan verilərin göndərilməsinə icazə veriləcək. Göndərilən məlumatlar, məxfiliyiniz və ya fərdi veriləriniz
+-        izlənilməsi üçün LineageOS-un gəlişdiricilərinə fərdi olmayan verilərin göndərilməsinə icazə veriləcək. Göndərilən bilgilər, məxfiliyiniz və ya fərdi veriləriniz
 -        üçün təhlükəli olmayan unikal bir identifikator ehtiva edir. Verilər, hər açlış zamanı göndərilir.\n\nGöndərilən verilərə nümunə olaraq \"Veriləri önizlə\"yə toxunun.</string>
 -    <string name="enable_reporting_title">Hesabat göndərməni fəallaşdır</string>
 -    <string name="preview_data_title">Veriləri önizlə</string>
@@ -316,10 +316,10 @@ index 68d8490f2a75752ed24a07ab6aaad6d1a19038bd..939c7c9bf985fe8b92691838f94e916f
      <string name="display_rotation_title">Configuració de rotació</string>
      <string name="display_rotation_enabled">L\'auto-rotació està habilitada</string>
 diff --git a/res/values-ckb/strings.xml b/res/values-ckb/strings.xml
-index 6168c4f02ac3a8bfa552b410168cd80c212589a5..46f642c62bb13a18591c5da892645113750d0dfd 100644
+index 3194eeda5321a1fe8d961cac6f5e6088e1be8914..4b6e0a91befa8c305b8ec995cd99333221bf4538 100644
 --- a/res/values-ckb/strings.xml
 +++ b/res/values-ckb/strings.xml
-@@ -430,21 +430,6 @@
+@@ -431,21 +431,6 @@
      <string name="contributor_info_msg"><![CDATA[ <b>ناو:</b> <xliff:g id="name">%1$s</xliff:g><br/><br/> <b>ناسناو:</b> <xliff:g id="nick">%2$s</xliff:g><br/><br/> <b>بەشدارییەکان:</b> <xliff:g id="commits">%3$s</xliff:g> ]]></string>
      <string name="contributions_info_menu">زانیاری گشتی بەشدارییەکان</string>
      <string name="contributions_info_msg"><![CDATA[ <b>کۆی هاوبەشەکان:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/> <b>کۆی بەشدارییەکان:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/> <b>دواین نوێکاری:</b> <xliff:g id="date">%3$s</xliff:g> ]]></string>
@@ -616,10 +616,10 @@ index bc4d10c410476b53cb892fa8290b095eaa71c683..8a442dff8a8403411899328b9dddca73
      <string name="display_rotation_title">Ajustes de rotación</string>
      <string name="display_rotation_enabled">Rotación automática activada</string>
 diff --git a/res/values-es/strings.xml b/res/values-es/strings.xml
-index 8cb5da01e51ca3bc3229f8cac6475f39ccda0364..e7a21a85cf0b9b0d191d11e756193a74b41026f3 100644
+index b1fbe01ad49d78947926b6c2a9519f6d25437cfd..317ac6e640fa7f80a04bf9b613fce7100df2f90b 100644
 --- a/res/values-es/strings.xml
 +++ b/res/values-es/strings.xml
-@@ -427,21 +427,6 @@
+@@ -428,21 +428,6 @@
  <b>Contribuyentes totales:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Contribuciones totales:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Última actualización:</b> <xliff:g id="date">%3$s</xliff:g>>]]></string>
@@ -752,10 +752,10 @@ index 4c03c7c22b7685a1e629845490843c82d9c2a620..e01bab6ea8dfdf3d158f2e5990eb7be1
      <string name="display_rotation_title">Asennon asetukset</string>
      <string name="display_rotation_enabled">Automaattinen kierto on käytössä</string>
 diff --git a/res/values-fr/strings.xml b/res/values-fr/strings.xml
-index e00a5595fbbec61d1a7d36d89256c660131d02ae..751b203b087ff77cc31bfe43fc772e21f2ac828a 100644
+index bf807343976afc0f4fcfea1a0e4a5307a5afb958..0b3ecf74494584b5448350d353ef7e5a0ac204d8 100644
 --- a/res/values-fr/strings.xml
 +++ b/res/values-fr/strings.xml
-@@ -426,21 +426,6 @@
+@@ -427,21 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Nombre de contributeurs :</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Nombre de contributions :</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Dernière mise à jour :</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -966,10 +966,10 @@ index e4964c4906a477e0baa160364094a153280e5dcd..0df353f3c2415b80c24187a8e7cd63d9
      <string name="display_rotation_title">Forgatási beállítások</string>
      <string name="display_rotation_enabled">Automatikus forgatás engedélyezve</string>
 diff --git a/res/values-in/strings.xml b/res/values-in/strings.xml
-index 470d1de8cb860cb491720063ba619624c470e8c3..34125b0656240de5ea0995c03f258d3f15356775 100644
+index 7b3767c49882f58d6e274db102d20bec0e009dfd..f7ab897e06e4b39adb539971a525bfeead2182f5 100644
 --- a/res/values-in/strings.xml
 +++ b/res/values-in/strings.xml
-@@ -411,21 +411,6 @@
+@@ -418,21 +418,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Total kontributor:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Total commit:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Diperbarui:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1019,10 +1019,10 @@ index f5f82e0a86bdee544a71909dd19b7264461144a1..90ccba59169416e872b4df409f3b5028
      <string name="display_rotation_title">Stillingar á snúningi</string>
      <string name="display_rotation_enabled">Sjálfvirkur snúningur er virkur</string>
 diff --git a/res/values-it/strings.xml b/res/values-it/strings.xml
-index 72dff2fc08aff7b06e97cf3da67feedf3d68bb1f..e8ad591477e9b3e3ff147e615b1adbebdf82583c 100644
+index 6d583bc21e886fa6572c42e0a24e481faf7f61e7..92fb10c8982da075a6b48e77cef7dedb75d9d6f7 100644
 --- a/res/values-it/strings.xml
 +++ b/res/values-it/strings.xml
-@@ -426,21 +426,6 @@
+@@ -427,21 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Totale collaboratori:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Totale commit:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Ultimo aggiornamento:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1275,10 +1275,10 @@ index 70bc7773db905b633b92cad0abe97ac1e777ea92..a0c17ac6a914ebec6efe25a34347e0aa
      <string name="display_rotation_title">Rotatie-instellingen</string>
      <string name="display_rotation_enabled">Auto-rotatie is ingeschakeld</string>
 diff --git a/res/values-nn-rNO/strings.xml b/res/values-nn-rNO/strings.xml
-index 41c4e5ee8821d629efa58f41d0f9d42d6fbd2c37..07901dfb14573e91636481cb312e124a50872e31 100644
+index d63c05d6c0672158645ce24cc2922e3f983e77b9..c3e441ace98e11a74361c02ae75f094d3dcbdbb5 100644
 --- a/res/values-nn-rNO/strings.xml
 +++ b/res/values-nn-rNO/strings.xml
-@@ -426,21 +426,6 @@
+@@ -427,21 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Bidragsytarar totalt:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Bidrag totalt:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Siste oppdatering:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1409,10 +1409,10 @@ index dda2d31f67a41ab211aaaf5224b8aefe4a81a401..6b173d65b9577177f14b7eb7d74eada4
      <string name="display_rotation_title">Setări de rotaţie</string>
      <string name="display_rotation_enabled">Auto-rotaţia este activată</string>
 diff --git a/res/values-ru/strings.xml b/res/values-ru/strings.xml
-index b1d66384440fdf3fe2f58852ad309bb65d82bd33..6f898b9f9338cacfbb05b0ae122228a06e8221f3 100644
+index 45df1cce8b2051f29ea9ffc116438dd7a8dbc6a4..6b54ef6c470c3dda2a51279ccad48463b1e619b6 100644
 --- a/res/values-ru/strings.xml
 +++ b/res/values-ru/strings.xml
-@@ -426,21 +426,6 @@
+@@ -427,21 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Всего участников:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Всего коммитов:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Последнее обновление:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>
@@ -1716,10 +1716,10 @@ index 09876cba8bc554cd1fa75ca31edf685a8de6a240..7f306ebe817e7572223c4a6ff38a2429
      <string name="display_rotation_title">Параметри обертання</string>
      <string name="display_rotation_enabled">Автоповорот увімкнуто</string>
 diff --git a/res/values-vi/strings.xml b/res/values-vi/strings.xml
-index ec067eafeed37982f2bdf6e22ad832b3c5dc9537..12dd54530aa323603863abc4553d52b9161e7309 100644
+index ea2e3f21505d37f35eb4bbf8b46ad78a0c5fa0e6..6a172870d74adb174694586a4bf037fb2407b06e 100644
 --- a/res/values-vi/strings.xml
 +++ b/res/values-vi/strings.xml
-@@ -426,21 +426,6 @@
+@@ -427,21 +427,6 @@
      <string name="contributions_info_msg"><![CDATA[<b>Tổng những người đóng góp:</b> <xliff:g id="total_contributors">%1$s</xliff:g><br/><br/>
                   <b>Tổng đóng góp:</b> <xliff:g id="total_commits">%2$s</xliff:g><br/><br/>
                   <b>Cập nhật mới nhất:</b> <xliff:g id="date">%3$s</xliff:g>]]></string>

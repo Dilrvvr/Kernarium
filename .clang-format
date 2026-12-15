@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+BasedOnStyle: LLVM
+UseTab: Never
+TabWidth: 4
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ConstructorInitializerIndentWidth: 4
+AccessModifierOffset: -4
+PointerAlignment: Left
+ColumnLimit: 100
+BreakBeforeBraces: Attach
+NamespaceIndentation: None
+IndentCaseLabels: false
+SortIncludes: Never
+ReflowComments: Never
+BreakStringLiterals: false
+AlignEscapedNewlines: DontAlign
+FixNamespaceComments: false
+DerivePointerAlignment: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortLambdasOnASingleLine: All
+AllowShortEnumsOnASingleLine: true
+AlignAfterOpenBracket: false
+AlignOperands: DontAlign
+AlignTrailingComments:
+  Kind: Leave
+BinPackArguments: true
+BinPackParameters: BinPack
+BreakBeforeBinaryOperators: None

@@ -26,6 +26,7 @@ struct RootSection: View {
                         button: SystemRowButton(
                             title: RootWords.reinstall, identifier: "home-root-reinstall",
                             accessibilityName: RootWords.reinstallName, accessibilityHint: RootWords.reinstallHint,
+                            isEnabled: !model.jitCoordinator.startWaitsForStikDebug,
                             action: { model.reinstallMagiskApp() }))
                 }
             } footer: {
@@ -114,7 +115,7 @@ struct RootNoticeCard: View {
     private var safeStart: NoticeAction {
         NoticeAction(
             label: RootWords.safeStart, identifier: "root-notice-safe-start",
-            perform: { model.askSafeStart() })
+            disabled: model.jitCoordinator.startWaitsForStikDebug, perform: { model.askSafeStart() })
     }
 
     var body: some View {
@@ -123,6 +124,7 @@ struct RootNoticeCard: View {
             case .failedStart:
                 let tryAgain = NoticeAction(
                     label: RootWords.tryAgain, identifier: "root-notice-try-again",
+                    disabled: model.jitCoordinator.startWaitsForStikDebug,
                     perform: { withAnimation { model.tryRootAgain() } })
                 let turnOff = NoticeAction(
                     label: RootWords.turnOff, identifier: "root-notice-turn-off",
@@ -152,6 +154,7 @@ struct RootNoticeCard: View {
             case .stoppedStart:
                 let without = NoticeAction(
                     label: RootWords.startWithoutRoot, identifier: "root-notice-start-without",
+                    disabled: model.jitCoordinator.startWaitsForStikDebug,
                     perform: { model.start(.normal, withoutRoot: true) })
                 if model.rootSafeStartOffered {
                     NoticeCard(

@@ -124,6 +124,11 @@ protocol GuestFilesBackend: AnyObject {
         progress: @escaping @Sendable (_ moved: UInt64, _ total: UInt64) -> Void
     ) async throws
 
+    /// The import that sent its files is over, with at least one of them in
+    /// place: the guest is asked once to write them back, not after each
+    /// file. It does not throw; what it asks for is a safeguard.
+    func finishImport() async
+
     /// Copies `file` into the local `directory`, a folder with its whole tree,
     /// and returns what it made. On cancellation or failure nothing is left in
     /// `directory`.
@@ -158,4 +163,9 @@ nonisolated enum GuestFileStaging {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+}
+
+extension GuestFilesBackend {
+    /// A backend with nothing to write back (the preview's mock files).
+    func finishImport() async {}
 }

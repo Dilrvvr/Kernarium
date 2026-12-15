@@ -11,31 +11,27 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-prepare.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-sha256_file()
-{
+sha256_file() {
 	shasum -a 256 "$1" | awk '{print $1}'
 }
 
-prepare()
-{
+prepare() {
 	prepared_root=$1
 	shift
 	UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-	UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
+		UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
 		"$PREPARE" --product fixture --root "$prepared_root" --cache "$CACHE" \
 		--no-fetch "$@"
 }
 
-export_series()
-{
+export_series() {
 	python3 -B "$PATCH_SERIES" export --source "$UPSTREAM" --base "$BASE" \
 		--head HEAD --series-dir "$SERIES_DIR" --tree >/dev/null
 }
 
-verify()
-{
+verify() {
 	UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-	UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
+		UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
 		"$PREPARE" --product fixture --root "$1" --cache "$CACHE" --verify
 }
 
@@ -62,7 +58,7 @@ printf 'name\turl\tsha256\nfixture.deb\thttps://fixture.invalid/fixture.deb\t%s\
 env PATH="$TEST_ROOT/archive-tools:$PATH" \
 	UML_FIXTURE_ARCHIVE="$TEST_ROOT/archive-payload" \
 	"$PREPARE" --archive-manifest "$ARCHIVE_MANIFEST" \
-		--cache "$TEST_ROOT/archive-cache" >/dev/null
+	--cache "$TEST_ROOT/archive-cache" >/dev/null
 "$PREPARE" --archive-manifest "$ARCHIVE_MANIFEST" \
 	--cache "$TEST_ROOT/archive-cache" --no-fetch >/dev/null
 cmp "$TEST_ROOT/archive-payload" \
@@ -86,9 +82,9 @@ sed "s/$ARCHIVE_SHA/000000000000000000000000000000000000000000000000000000000000
 	"$ARCHIVE_MANIFEST" >"$TEST_ROOT/wrong-hash-archives.tsv"
 expect_failure 'archive download hash mismatch' \
 	env PATH="$TEST_ROOT/archive-tools:$PATH" \
-		UML_FIXTURE_ARCHIVE="$TEST_ROOT/archive-payload" "$PREPARE" \
-		--archive-manifest "$TEST_ROOT/wrong-hash-archives.tsv" \
-		--cache "$TEST_ROOT/rejected-archive-cache"
+	UML_FIXTURE_ARCHIVE="$TEST_ROOT/archive-payload" "$PREPARE" \
+	--archive-manifest "$TEST_ROOT/wrong-hash-archives.tsv" \
+	--cache "$TEST_ROOT/rejected-archive-cache"
 [ -z "$(find "$TEST_ROOT/rejected-archive-cache/archives" -type f -print)" ] ||
 	fail "rejected archive left a published or temporary payload"
 
@@ -115,8 +111,7 @@ BASE=$(git -C "$UPSTREAM" rev-parse HEAD)
 # endpoint to the local fixture without changing user Git configuration.
 git -C "$UPSTREAM" tag fixture-lightweight "$BASE"
 git -C "$UPSTREAM" tag -a fixture-annotated "$BASE" -m 'fixture tag'
-resolve_ref()
-{
+resolve_ref() {
 	env GIT_CONFIG_COUNT=1 \
 		GIT_CONFIG_KEY_0="url.file://$UPSTREAM.insteadOf" \
 		GIT_CONFIG_VALUE_0=https://fixture.invalid/upstream.git \
@@ -136,8 +131,7 @@ expect_failure 'non-HTTPS ref resolution' \
 TAG_DESTINATION="$TEST_ROOT/tag-destination"
 git clone --quiet --no-tags "$UPSTREAM" "$TAG_DESTINATION"
 TAG_OBJECT=$(git -C "$UPSTREAM" rev-parse refs/tags/fixture-annotated)
-materialize_tag()
-{
+materialize_tag() {
 	env GIT_CONFIG_COUNT=1 \
 		GIT_CONFIG_KEY_0="url.file://$UPSTREAM.insteadOf" \
 		GIT_CONFIG_VALUE_0=https://fixture.invalid/upstream.git \
@@ -203,8 +197,8 @@ cp "$(find "$SERIES_DIR" -name '*.patch' -print -quit)" \
 	"$METADATA/patches/unlisted.patch"
 expect_failure "unlisted dependency patch" \
 	env UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-		UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
-		"$PREPARE" --validate-manifest-only
+	UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
+	"$PREPARE" --validate-manifest-only
 rm "$METADATA/patches/unlisted.patch"
 
 # An exported CDPATH neither redirects a relative metadata root to a decoy
@@ -215,8 +209,8 @@ printf 'decoy\n' >"$CDPATH_DECOY/metadata/patches/decoy/series.tsv"
 CDPATH_OUTPUT=$(
 	CDPATH= cd -- "$TEST_ROOT" &&
 		CDPATH="$CDPATH_DECOY" UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-		UML_DEPENDENCY_PATCH_ROOT=metadata \
-		"$PREPARE" --validate-manifest-only
+			UML_DEPENDENCY_PATCH_ROOT=metadata \
+			"$PREPARE" --validate-manifest-only
 ) || fail "an exported CDPATH redirected a relative metadata root"
 [ "$CDPATH_OUTPUT" = "validated dependency manifest: $MANIFEST" ] ||
 	fail "an exported CDPATH changed the preparer's output: $CDPATH_OUTPUT"
@@ -268,9 +262,9 @@ verify "$PREPARED" >/dev/null
 for fetching in --no-fetch ''; do
 	expect_diagnostic "full source is incomplete in the Git cache" \
 		env GIT_ALLOW_PROTOCOL=file UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-			UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
-			"$PREPARE" --product filtered-fixture \
-			--root "$TEST_ROOT/filtered-prepared" --cache "$CACHE" $fetching
+		UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
+		"$PREPARE" --product filtered-fixture \
+		--root "$TEST_ROOT/filtered-prepared" --cache "$CACHE" $fetching
 done
 [ ! -e "$TEST_ROOT/filtered-prepared/filtered" ] ||
 	fail "a refused filtered cache published a source"
@@ -360,12 +354,11 @@ printf 'name\tversion\tproducts\trepository\tcommit\tsource_paths\tpatch_series\
 	>"$CASE_MANIFEST"
 printf 'collide\t1.0\tcase-fixture\thttps://example.invalid/collide.git\t%s\t.\t-\n' \
 	"$CASE_COMMIT" >>"$CASE_MANIFEST"
-prepare_case()
-{
+prepare_case() {
 	prepared_root=$1
 	shift
 	UML_DEPENDENCY_MANIFEST="$CASE_MANIFEST" \
-	UML_DEPENDENCY_PATCH_ROOT="$CASE_METADATA" \
+		UML_DEPENDENCY_PATCH_ROOT="$CASE_METADATA" \
 		"$PREPARE" --product case-fixture --root "$prepared_root" \
 		--cache "$CACHE" --no-fetch "$@"
 }
@@ -422,8 +415,7 @@ venus-protocol	https://example.invalid/venus-protocol.git	$BASE	-	-	-	patches/ve
 EOF
 cp "$MANIFEST" "$TEST_ROOT/paired-manifest.tsv"
 cp "$ROOTFS_METADATA/sources.tsv" "$TEST_ROOT/paired-sources.tsv"
-paired_prepare()
-{
+paired_prepare() {
 	UML_DEPENDENCY_MANIFEST="$MANIFEST" UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
 		"$PREPARE" --product apple-gpu-vulkan-experiment \
 		--root "$TEST_ROOT/paired-prepared" --cache "$CACHE" --no-fetch
@@ -488,8 +480,7 @@ printf 'mesa\thttps://example.invalid/mesa.git\t%s\t-\t-\t-\tpatches/mesa/series
 	"$BASE" >>"$ROOTFS_METADATA/sources.tsv"
 cp "$MANIFEST" "$TEST_ROOT/layered-manifest.tsv"
 cp "$ROOTFS_METADATA/sources.tsv" "$TEST_ROOT/layered-sources.tsv"
-layered_prepare()
-{
+layered_prepare() {
 	UML_DEPENDENCY_MANIFEST="$MANIFEST" UML_DEPENDENCY_PATCH_ROOT="$METADATA" \
 		"$PREPARE" --product apple-gpu-vulkan-experiment --root "$1" \
 		--cache "$CACHE" --no-fetch

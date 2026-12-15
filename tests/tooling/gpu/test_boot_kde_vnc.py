@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -44,9 +45,7 @@ def run_samples_launcher(
 ) -> subprocess.CompletedProcess[str]:
     """Run the samples launcher on this host against stub guest commands."""
 
-    launcher = run_webgl_samples.build_launcher(
-        "/aquarium/aquarium.html", [], deadlines
-    )
+    launcher = run_webgl_samples.build_launcher("/aquarium/aquarium.html", [], deadlines)
     stubs = {
         "id": "echo 1001",
         "sleep": ":",
@@ -59,10 +58,7 @@ def run_samples_launcher(
         "glxinfo": "echo stub-glxinfo",
         # Plasma has finished starting: its shell runs and its splash is gone.
         "pgrep": '[ "$2" = ksplashqml ] && exit 1\necho 4242',
-        "curl": (
-            'while [ "$1" != --output ]; do shift; done\n'
-            'echo "<html>" > "$2"'
-        ),
+        "curl": ('while [ "$1" != --output ]; do shift; done\necho "<html>" > "$2"'),
         "chromium": chromium,
     }
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
@@ -121,23 +117,21 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertEqual(options.root_device, "/dev/ubda1")
 
     def test_default_starter_disk_contract_is_forwarded(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         separator = kde_session.guest_argument_separator(command)
         harness_arguments = command[:separator]
         self.assertIn(str(kde_session.DEFAULT_ROOTFS), harness_arguments)
         self.assertEqual(
             harness_arguments[
-                harness_arguments.index("--rootfs-type") :
-                harness_arguments.index("--rootfs-type") + 2
+                harness_arguments.index("--rootfs-type") : harness_arguments.index("--rootfs-type")
+                + 2
             ],
             ["--rootfs-type", "ext4"],
         )
         self.assertEqual(
             harness_arguments[
-                harness_arguments.index("--root-device") :
-                harness_arguments.index("--root-device") + 2
+                harness_arguments.index("--root-device") : harness_arguments.index("--root-device")
+                + 2
             ],
             ["--root-device", "/dev/ubda1"],
         )
@@ -149,26 +143,20 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertNotIn("ip=off", command[separator + 1 :])
 
     def test_execution_settings_are_forwarded(self) -> None:
-        options = kde_session.parse_arguments(
-            ["--cpus", "6", "--engine", "gadgets"]
-        )
+        options = kde_session.parse_arguments(["--cpus", "6", "--engine", "gadgets"])
         command = kde_session.build_harness_command(options)
         separator = kde_session.guest_argument_separator(command)
         self.assertIn("ncpus=6", command[separator + 1 :])
         self.assertIn("--execution-engine=gadgets", command[separator + 1 :])
 
     def test_standard_launch_attaches_host_audio(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         separator = kde_session.guest_argument_separator(command)
         self.assertEqual(command.count("--audio"), 1)
         self.assertIn("--audio", command[separator + 1 :])
 
     def test_serial_socket_is_forwarded_to_the_guest_harness(self) -> None:
-        options = kde_session.parse_arguments(
-            ["--serial-socket", "/tmp/uml-serial.sock"]
-        )
+        options = kde_session.parse_arguments(["--serial-socket", "/tmp/uml-serial.sock"])
         command = kde_session.build_harness_command(options)
         separator = kde_session.guest_argument_separator(command)
         self.assertEqual(
@@ -181,9 +169,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         )
 
     def test_virtio_console_socket_attaches_hvc0_getty(self) -> None:
-        options = kde_session.parse_arguments(
-            ["--virtio-console-socket", "/tmp/uml-hvc0.sock"]
-        )
+        options = kde_session.parse_arguments(["--virtio-console-socket", "/tmp/uml-hvc0.sock"])
         command = kde_session.build_harness_command(options)
         separator = kde_session.guest_argument_separator(command)
         self.assertEqual(
@@ -191,12 +177,8 @@ class KdeVncLauncherTests(unittest.TestCase):
             ["--virtio-console-socket", "/tmp/uml-hvc0.sock"],
         )
         kernel_arguments = command[separator + 1 :]
-        self.assertIn(
-            "systemd.wants=serial-getty@hvc0.service", kernel_arguments
-        )
-        self.assertNotIn(
-            "systemd.mask=serial-getty@hvc0.service", kernel_arguments
-        )
+        self.assertIn("systemd.wants=serial-getty@hvc0.service", kernel_arguments)
+        self.assertNotIn("systemd.mask=serial-getty@hvc0.service", kernel_arguments)
 
     def test_console_socket_paths_must_be_distinct(self) -> None:
         with self.assertRaises(SystemExit):
@@ -228,19 +210,13 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertNotIn("--command", command[:separator])
 
     def test_no_iso_disk_or_mount_is_added_by_default(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         self.assertNotIn(kde_session.ISO_MOUNT_ARGUMENT, command)
         self.assertFalse(any(argument.startswith("ubd1") for argument in command))
 
     def test_optional_display_density_is_forwarded_to_the_host_gpu(self) -> None:
-        default_command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
-        self.assertFalse(
-            any(item.startswith("--gpu-dpi=") for item in default_command)
-        )
+        default_command = kde_session.build_harness_command(kde_session.parse_arguments([]))
+        self.assertFalse(any(item.startswith("--gpu-dpi=") for item in default_command))
         density_command = kde_session.build_harness_command(
             kde_session.parse_arguments(["--dpi", "288"])
         )
@@ -250,14 +226,10 @@ class KdeVncLauncherTests(unittest.TestCase):
         options = kde_session.parse_arguments([])
         command = kde_session.build_harness_command(options)
         guest_separator = kde_session.guest_argument_separator(command)
-        self.assertGreater(
-            guest_separator, command.index(str(kde_session.GUEST_HARNESS))
-        )
+        self.assertGreater(guest_separator, command.index(str(kde_session.GUEST_HARNESS)))
         for runner_name in ("run_chromium_webgl.py", "run_webgl_samples.py"):
             runner = (GPU_INTEGRATION / runner_name).read_text(encoding="utf-8")
-            self.assertIn(
-                "kde_session.guest_argument_separator(command)", runner
-            )
+            self.assertIn("kde_session.guest_argument_separator(command)", runner)
 
     def test_launcher_is_a_command_line_over_the_session(self) -> None:
         result = subprocess.run(
@@ -280,9 +252,7 @@ class KdeVncLauncherTests(unittest.TestCase):
             self.assertRegex(runner, r'"--image-profile",\s*"legacy",')
 
     def test_webgl_samples_pin_gles_and_bound_first_navigation(self) -> None:
-        runner = (
-            GPU_INTEGRATION / "run_webgl_samples.py"
-        ).read_text(encoding="utf-8")
+        runner = (GPU_INTEGRATION / "run_webgl_samples.py").read_text(encoding="utf-8")
         launcher = run_webgl_samples.build_launcher(
             "/aquarium/aquarium.html",
             [],
@@ -297,7 +267,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertIn("first page fetch failed", runner)
         self.assertIn('"run_at": "document_end"', runner)
         self.assertNotIn('"run_at": "document_idle"', runner)
-        self.assertIn('default=360', runner)
+        self.assertIn("default=360", runner)
         self.assertIn("first WebGL sample did not render within", runner)
         self.assertIn('"state": "failed"', runner)
         self.assertIn('"state": "interrupted"', runner)
@@ -308,16 +278,12 @@ class KdeVncLauncherTests(unittest.TestCase):
             deadlines,
             {"session_deadline": 75, "fetch_deadline": 105, "deadline": 855},
         )
-        launcher = run_webgl_samples.build_launcher(
-            "/aquarium/aquarium.html", [], deadlines
-        )
+        launcher = run_webgl_samples.build_launcher("/aquarium/aquarium.html", [], deadlines)
         self.assertIsNone(re.search(r"@[A-Z_]+@", launcher))
         self.assertIn("session_deadline=75\n", launcher)
         self.assertIn('--max-time "$fetch_seconds"', launcher)
         self.assertIn("timeout 30 glxinfo -B", launcher)
-        self.assertIn(
-            'run_chromium "$((deadline - $(uptime_seconds)))"', launcher
-        )
+        self.assertIn('run_chromium "$((deadline - $(uptime_seconds)))"', launcher)
         self.assertIn('timeout -k 10 "$chromium_bound"', launcher)
         self.assertIn("Chromium exited with status", launcher)
         self.assertIn("Xauthority cookie was not found", launcher)
@@ -328,15 +294,14 @@ class KdeVncLauncherTests(unittest.TestCase):
     def test_webgl_samples_launcher_names_how_chromium_stopped(self) -> None:
         deadlines = run_webgl_samples.launcher_deadlines(300, 900)
         for status, expected in (
-            ("3", "Chromium exited with status 3 before WebGL samples "
-             "reported"),
+            ("3", "Chromium exited with status 3 before WebGL samples reported"),
             ("124", "WebGL samples did not report by guest uptime 855s"),
         ):
             with self.subTest(status=status):
                 self.assertEqual(
-                    run_samples_launcher(
-                        deadlines, f"echo started\nexit {status}"
-                    ).stdout.strip().splitlines()[-1],
+                    run_samples_launcher(deadlines, f"echo started\nexit {status}")
+                    .stdout.strip()
+                    .splitlines()[-1],
                     "UML_WEBGL_RUNNER_ERROR: " + expected,
                 )
 
@@ -356,12 +321,8 @@ class KdeVncLauncherTests(unittest.TestCase):
                 encoding="utf-8",
             )
             client.chmod(0o755)
-            with self.assertRaisesRegex(
-                RuntimeError, "VNC framebuffer remained blank"
-            ):
-                run_webgl_samples.capture_sample(
-                    client, "webgl", 5900, root / "sample.ppm"
-                )
+            with self.assertRaisesRegex(RuntimeError, "VNC framebuffer remained blank"):
+                run_webgl_samples.capture_sample(client, "webgl", 5900, root / "sample.ppm")
             self.assertEqual(runs.read_text().splitlines(), ["run"])
 
     def test_webgl_samples_reject_poisoned_virgl_contexts(self) -> None:
@@ -391,29 +352,25 @@ class KdeVncLauncherTests(unittest.TestCase):
             command = [sys.executable, "-c", harness, str(record), "--"]
             arguments = [
                 "run_webgl_samples.py",
-                "--artifact-root", str(root / "artifacts"),
-                "--end-at", "1",
+                "--artifact-root",
+                str(root / "artifacts"),
+                "--end-at",
+                "1",
             ]
             samples_launcher = run_webgl_samples.kde_session
             with (
                 mock.patch.object(sys, "argv", arguments),
-                mock.patch.object(
-                    run_webgl_samples.kernarium_common, "validate_rootfs"
-                ),
+                mock.patch.object(run_webgl_samples.kernarium_common, "validate_rootfs"),
                 mock.patch.object(samples_launcher, "parse_arguments"),
                 mock.patch.object(
                     samples_launcher,
                     "build_harness_command",
                     return_value=command,
                 ),
-                mock.patch.object(
-                    run_webgl_samples.cts, "git_state", return_value={}
-                ),
+                mock.patch.object(run_webgl_samples.cts, "git_state", return_value={}),
             ):
                 try:
-                    with self.assertRaisesRegex(
-                        RuntimeError, "stand-in guest failed"
-                    ):
+                    with self.assertRaisesRegex(RuntimeError, "stand-in guest failed"):
                         run_webgl_samples.main()
                 finally:
                     pid, group, session = map(int, record.read_text().split())
@@ -430,8 +387,10 @@ class KdeVncLauncherTests(unittest.TestCase):
     def test_guest_harness_runs_directly(self) -> None:
         options = kde_session.parse_arguments(
             [
-                "--rootfs", "/tmp/rootfs.erofs",
-                "--rootfs-type", "erofs",
+                "--rootfs",
+                "/tmp/rootfs.erofs",
+                "--rootfs-type",
+                "erofs",
             ]
         )
         command = kde_session.build_harness_command(options)
@@ -455,8 +414,7 @@ class KdeVncLauncherTests(unittest.TestCase):
             command[seed : seed + 4],
             [
                 "--guest-file",
-                f"{kde_session.LEGACY_KDE_SEED_GUEST_PATH}="
-                f"{kde_session.LEGACY_KDE_SEED}",
+                f"{kde_session.LEGACY_KDE_SEED_GUEST_PATH}={kde_session.LEGACY_KDE_SEED}",
                 "--command",
                 kde_session.LEGACY_KDE_SEED_GUEST_PATH,
             ],
@@ -493,9 +451,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         # user then cannot write, so each parent must be named before its
         # children.
         install = next(
-            command
-            for command in seed_commands()
-            if command.startswith("install -d -m 0755 -o ")
+            command for command in seed_commands() if command.startswith("install -d -m 0755 -o ")
         )
         directories = install.split()[8:]
         home = directories[0].rsplit("/", 1)[0]
@@ -519,9 +475,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertIn("set -eu", seed_commands())
 
     def test_starter_image_owns_account_and_login_policy(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         separator = kde_session.guest_argument_separator(command)
         harness_arguments = "\n".join(command[:separator])
         self.assertNotIn(str(kde_session.LEGACY_KDE_SEED), harness_arguments)
@@ -540,9 +494,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertNotIn("chpasswd", commands)
 
     def test_default_kernel_arguments_control_getties(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         separator = kde_session.guest_argument_separator(command)
         kernel_arguments = command[separator + 1 :]
         self.assertIn("systemd.mask=serial-getty@hvc0.service", kernel_arguments)
@@ -566,9 +518,12 @@ class KdeVncLauncherTests(unittest.TestCase):
     ) -> None:
         options = kde_session.parse_arguments(
             [
-                "--rootfs", "/tmp/rootfs-vulkan-venus.ext4",
-                "--rootfs-type", "ext4",
-                "--image-profile", "legacy",
+                "--rootfs",
+                "/tmp/rootfs-vulkan-venus.ext4",
+                "--rootfs-type",
+                "ext4",
+                "--image-profile",
+                "legacy",
             ]
         )
         self.assertEqual(options.root_device, "/dev/ubda")
@@ -589,9 +544,7 @@ class KdeVncLauncherTests(unittest.TestCase):
 
     def test_starter_profile_requires_an_ext4_disk(self) -> None:
         with self.assertRaises(SystemExit):
-            kde_session.parse_arguments(
-                ["--rootfs-type", "erofs", "--image-profile", "starter"]
-            )
+            kde_session.parse_arguments(["--rootfs-type", "erofs", "--image-profile", "starter"])
 
     def test_legacy_erofs_override_retains_uml_compatibility(self) -> None:
         options = kde_session.parse_arguments(["--rootfs-type", "erofs"])
@@ -617,9 +570,7 @@ class KdeVncLauncherTests(unittest.TestCase):
         self.assertIn("--gpu-vnc-password=secret", command)
 
     def test_native_default_has_no_vnc_host_options(self) -> None:
-        command = kde_session.build_harness_command(
-            kde_session.parse_arguments([])
-        )
+        command = kde_session.build_harness_command(kde_session.parse_arguments([]))
         self.assertIn("--gpu-display=native", command)
         self.assertFalse(any(item.startswith("--gpu-vnc-") for item in command))
 

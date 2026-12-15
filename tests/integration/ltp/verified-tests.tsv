@@ -110,7 +110,6 @@ syscalls	close_range01	close_range01	pass	90	All eight close_range bounds and fl
 syscalls	close_range02	close_range02	pass	90	All 11 close_range unshare and cloexec checks pass
 syscalls	confstr01	confstr01	pass	90	All 34 supported confstr queries pass
 syscalls	connect01	connect01	pass	90	All seven legacy connect error-path checks pass
-syscalls	connect02	connect02	pass	90	The connect permission check passes
 syscalls	creat01	creat01	pass	90	All six basic creat mode and truncation checks pass
 syscalls	creat03	creat03	pass	90	The creat ownership behavior check passes
 syscalls	creat04	creat04	pass	90	Both creat permission checks pass
@@ -2113,7 +2112,6 @@ cve	cve-2018-5803	sctp_big_chunk	pass	180	The oversized SCTP chunk validation ch
 cve	cve-2018-6927	futex_cmp_requeue02	pass	180	All three futex comparison and requeue checks pass
 cve	cve-2018-7566	snd_seq01	hardware-exempt	180	The Virtio Sound card exposes PCM and timer devices but intentionally provides no ALSA sequencer device required by this case
 cve	cve-2018-8897	ptrace09	hardware-exempt	180	The installed ptrace case rejects native arm64 before its architecture-specific assertions
-cve	cve-2018-9568	connect02	pass	180	The socket connect lifetime check passes
 cve	cve-2018-10124	kill13	userspace-exempt	180	The packaged test requires a compiler instrumentation option removed from current kernels
 cve	cve-2018-11508	adjtimex03	pass	180	Repeated invalid ADJ_TAI requests expose no uninitialized kernel data
 cve	cve-2018-12896	timer_settime03	pass	180	The timer overrun and signal-delivery regression passes

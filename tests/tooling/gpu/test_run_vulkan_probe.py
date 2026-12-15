@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path
@@ -66,12 +67,20 @@ class VulkanProbeTests(unittest.TestCase):
         subprocess.run(["/bin/sh", "-n"], input=script, text=True, check=True)
 
     def test_result_requires_clean_shutdown_and_verified_device(self):
-        transcript = (probe.DEVICE_MARKER + "\r\n" + probe.RESULT_MARKER + "\r\n" +
-                      probe.cts.common.DARWIN_CLEAN_STOP + "\r\n")
+        transcript = (
+            probe.DEVICE_MARKER
+            + "\r\n"
+            + probe.RESULT_MARKER
+            + "\r\n"
+            + probe.cts.common.DARWIN_CLEAN_STOP
+            + "\r\n"
+        )
         probe.validate_result(0, True, False, transcript)
         for code, passed, failed, text in (
-            (1, True, False, transcript), (0, False, False, transcript),
-            (0, True, True, transcript), (0, True, False, probe.RESULT_MARKER),
+            (1, True, False, transcript),
+            (0, False, False, transcript),
+            (0, True, True, transcript),
+            (0, True, False, probe.RESULT_MARKER),
             (0, True, False, probe.DEVICE_MARKER),
             (0, True, False, "echo '" + probe.DEVICE_MARKER + "'\n" + probe.RESULT_MARKER),
             (0, True, False, transcript.replace(probe.cts.common.DARWIN_CLEAN_STOP, "")),
@@ -85,8 +94,18 @@ class VulkanProbeTests(unittest.TestCase):
         for timeout in ("0", "-1", "nan", "7201"):
             with self.subTest(timeout=timeout):
                 with self.assertRaises(probe.guest.SafetyError):
-                    probe.main(["--emulator", "/missing", "--rootfs", "/missing",
-                                "--probe", "/missing", "--timeout", timeout])
+                    probe.main(
+                        [
+                            "--emulator",
+                            "/missing",
+                            "--rootfs",
+                            "/missing",
+                            "--probe",
+                            "/missing",
+                            "--timeout",
+                            timeout,
+                        ]
+                    )
 
 
 if __name__ == "__main__":

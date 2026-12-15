@@ -31,10 +31,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 31 insertions(+), 4 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-index 7f719b367702cabfe4652f7f16df3a2f8059543f..e495f8726de9b40724cd7493bfae831af45251cd 100644
+index 1a229767f26cff1e980174eb27dc279b812c7388..c79ccd76fdd4495a1371789e5bd721f7aeeaa01d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/X87.cpp
-@@ -151,11 +151,13 @@ void OpDispatchBuilder::FST(OpcodeArgs, IR::OpSize Width) {
+@@ -158,11 +158,13 @@ void OpDispatchBuilder::FST(OpcodeArgs, IR::OpSize Width) {
  void OpDispatchBuilder::FSTToStack(OpcodeArgs) {
    SetRFLAG<FEXCore::X86State::X87FLAG_C1_LOC>(Constant(0));
    const uint8_t Offset = Op->OP & 7;

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "jit_arena.hpp"
+#include "jit_measurement.hpp"
 
 #include "cpu/jit_memory/executable_memory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstring>
@@ -19,6 +21,18 @@ namespace {
  * write, and a chunk spreads it over many stores. */
 constexpr std::size_t retire_chunk = 256U * 1024U;
 static_assert(retire_chunk % jit_memory::host_page_bytes == 0);
+
+/* The records a block can need that the table does not hold yet: its own,
+ * the target of the exit that each of its instructions can make (a block of
+ * conditional branches takes the maximum), and the fall-through after the
+ * last one, whose address no instruction names. */
+constexpr std::size_t own_record = 1;
+constexpr std::size_t fall_through_record = 1;
+constexpr std::size_t maximum_missing_keys =
+	own_record + maximum_block_instructions + fall_through_record;
+static_assert(maximum_missing_keys == maximum_block_instructions + 2U,
+	"a block of the most instructions, each leaving by a branch to a target "
+	"of its own, and its fall-through must fit");
 
 } // namespace
 
@@ -123,14 +137,15 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	std::span<const std::uintptr_t> values,
 	JitBlockLinkTable &links,
 	JitBlockLink &empty_link,
-	unsigned long generation) noexcept
+	unsigned long generation,
+	bool allow_unlinked,
+	[[maybe_unused]] bool measure_phases) noexcept
 {
 	if (!values.empty() && relocations.size() != values.size())
 		return {};
 	const auto bytes = words.size_bytes();
 	const auto aligned = place(bytes);
-	std::array<std::uint64_t, maximum_block_instructions + 1U>
-		missing_keys{};
+	std::array<std::uint64_t, maximum_missing_keys> missing_keys{};
 	std::size_t missing_count = 0;
 	const auto add_missing = [&](std::uint64_t wanted) noexcept {
 		if (links.find(wanted, generation) != nullptr)
@@ -162,16 +177,23 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 	if (mapping_ == nullptr || bytes == 0 || aligned > size_ ||
 	    bytes > size_ - aligned)
 		return {};
-	if (links.size() != 0 &&
+	if (!allow_unlinked && links.size() != 0 &&
 	    missing_count > links.capacity() - links.size())
 		return {.links_exhausted = true};
+	const auto padding = (16U - used_ % 16U) % 16U;
 	const auto code_end = aligned + bytes;
 	for (std::size_t index = 0; index < missing_count; ++index)
 		(void)links.find_or_create(missing_keys[index], generation);
 	auto *destination = static_cast<std::byte *>(mapping_) + aligned;
 	jit_memory::set_writable(true);
 	const auto thunk = write_thunk(aligned);
+#if UML_JIT_MEASUREMENT
+	const auto copy_start = measure_phases ? jit_measurement_ticks() : 0;
+#endif
 	std::memcpy(writable_ + aligned, words.data(), bytes);
+#if UML_JIT_MEASUREMENT
+	const auto copy_ticks = measure_phases ? jit_measurement_ticks() - copy_start : 0;
+#endif
 	auto *stored = reinterpret_cast<std::uint32_t *>(writable_ + aligned);
 	auto *target_link = links.find(key, generation);
 	std::size_t direct_refusals = 0;
@@ -196,16 +218,28 @@ ExecutableArena::StoredBlock ExecutableArena::store_block(
 			static_cast<std::uint32_t>(value >> 32U);
 	}
 	jit_memory::set_writable(false);
+#if UML_JIT_MEASUREMENT
+	const auto invalidate_start = measure_phases ? jit_measurement_ticks() : 0;
+#endif
 	if (thunk.bytes != 0)
 		jit_memory::invalidate_instruction_cache(
 			static_cast<std::byte *>(mapping_) + thunk.offset, thunk.bytes);
 	jit_memory::invalidate_instruction_cache(destination, bytes);
+#if UML_JIT_MEASUREMENT
+	const auto invalidate_ticks =
+		measure_phases ? jit_measurement_ticks() - invalidate_start : 0;
+#endif
 	used_ = code_end;
 	retire_completed();
 	return {
 		.code = destination,
 		.target_link = target_link,
 		.direct_link_refusals = direct_refusals,
+		.placement_padding_bytes = padding,
+#if UML_JIT_MEASUREMENT
+		.copy_ticks = copy_ticks,
+		.invalidate_ticks = invalidate_ticks,
+#endif
 	};
 }
 
@@ -262,11 +296,27 @@ bool ExecutableArena::patch_word(void *address, std::uint32_t word,
 
 void ExecutableArena::give_back_patched(PatchedPageSet &patched) noexcept
 {
-	for (std::size_t index = 0; index < patched.size(); ++index)
+	/* The pages in order, and the ones that follow each other in one call:
+	 * the call is a protection change of the range, and costs about the
+	 * same for one page as for sixteen. Only pages that are in the set join,
+	 * so a gap of a page ends a range: a page that was not patched has no
+	 * entry to give back, and is not this call's. */
+	std::array<std::uint32_t, PatchedPageSet::batch> pages{};
+	const auto count = patched.size();
+	for (std::size_t index = 0; index < count; ++index)
+		pages[index] = patched.page(index);
+	std::sort(pages.begin(), pages.begin() + static_cast<std::ptrdiff_t>(count));
+	for (std::size_t first = 0; first < count;) {
+		auto last = first;
+		while (last + 1 < count && pages[last + 1] - pages[last] <= 1U)
+			++last;
 		jit_memory::retire_written_pages(
 			static_cast<std::byte *>(mapping_) +
-				std::size_t{patched.page(index)} * jit_memory::host_page_bytes,
-			jit_memory::host_page_bytes);
+				std::size_t{pages[first]} * jit_memory::host_page_bytes,
+			std::size_t{pages[last] - pages[first] + 1U} *
+				jit_memory::host_page_bytes);
+		first = last + 1;
+	}
 	patched.clear();
 }
 

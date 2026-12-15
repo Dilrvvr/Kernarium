@@ -13,14 +13,12 @@ SOURCE_LOCATION="$LINE_ROOT/scripts/source-location.sh"
 SLICE_SELECTOR="$LINE_ROOT/scripts/select-slice.sh"
 SLICE=arm64
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/rebase-patches.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'USAGE'
 Usage: kernel/mainline-6.18/scripts/rebase-patches.sh \
        [--slice arm64|x86_64]
@@ -38,7 +36,7 @@ while [ "$#" -gt 0 ]; do
 		SLICE=$2
 		shift 2
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -57,8 +55,7 @@ SOURCE=$("$SOURCE_LOCATION" --require-source) ||
 	fail "kernel source configuration is invalid"
 [ -d "$SOURCE/.git" ] || fail "source is not a Git working tree: $SOURCE"
 
-kernel_series()
-{
+kernel_series() {
 	python3 -B "$KERNEL_SERIES" "$@" --metadata "$UML_KERNEL_METADATA_PATH" \
 		--source "$SOURCE"
 }

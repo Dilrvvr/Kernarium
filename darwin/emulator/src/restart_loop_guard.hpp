@@ -5,7 +5,12 @@
 #include <string>
 #include <string_view>
 
+struct uml_emulator;
+
 namespace uml::emulator {
+
+/* Whether the console has reported boot completion in this handle's live run. */
+[[nodiscard]] bool guest_boot_completed(const uml_emulator *emulator) noexcept;
 
 /*
  * The loop guard of an application that boots a guest again after the guest

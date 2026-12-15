@@ -59,10 +59,10 @@ inline protocol::Header guestHeader(
 /* The guest's driver, played against a device through its queues alone. */
 class Guest final {
 public:
-    Guest()
+    explicit Guest(VirtioVsockDevice::Clock::time_point (*now)() = VirtioVsockDevice::Clock::now)
         : gateway_(std::make_shared<Gateway>())
         , endpoint_(gateway_)
-        , device_(gateway_)
+        , device_(gateway_, now)
     {
     }
 

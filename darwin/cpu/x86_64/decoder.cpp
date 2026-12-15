@@ -1998,8 +1998,8 @@ private:
 			return true;
 		}
 		if (opcode >= 0xdb && opcode <= 0xdf) {
-			if (prefix != 1 || (opcode == 0xdb &&
-				prefixes_.vex && prefixes_.vex_long))
+			if (prefix != 1 || (opcode == 0xdb && prefixes_.vex &&
+				(prefixes_.vex_long || prefixes_.vex_vvvv != 0)))
 				return false;
 			const auto width = prefixes_.vex && prefixes_.vex_long ?
 				OperandWidth::ymm : OperandWidth::xmm;
@@ -2257,7 +2257,7 @@ private:
 				instruction.auxiliary))
 				return false;
 		} else if (opcode == 0xdf) {
-			if (prefixes_.vex && prefixes_.vex_long)
+			if (prefixes_.vex && (prefixes_.vex_long || prefixes_.vex_vvvv != 0))
 				return false;
 			instruction.destination = vector_reg_field(modrm, OperandWidth::xmm);
 			if (!vector_rm_operand(modrm, OperandWidth::xmm,

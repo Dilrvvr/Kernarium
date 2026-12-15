@@ -2,32 +2,30 @@
 
 # The ahead-of-time component against a running Android guest: workloads of
 # the covered library families and the guest probe, with the component off
-# and on (run_aot_guest.py). It needs a framework generated from the image
-# (UML_AOT_IMAGE), whose libraries it builds its probe against, and boots
-# Android twice with the macOS launcher, so it exists only where both are.
-if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
-   TARGET uml-darwin-android17)
-    get_property(_uml_aot_root GLOBAL PROPERTY UML_AOT_IMAGE_ROOT)
-    set(_uml_aot_probe_args)
+# and on (run_aot_guest.py). It builds probes against the release it boots
+# and uses either a generated framework or one wrapping an artifact.
+get_property(_uml_aot_release GLOBAL PROPERTY UML_AOT_GUEST_RELEASE_DIR)
+if(_uml_aot_release AND TARGET uml_arm64_aot_framework AND TARGET uml-darwin-android17)
+    get_property(_uml_aot_root GLOBAL PROPERTY UML_AOT_GUEST_ROOT)
+    cmake_path(GET _uml_aot_root PARENT_PATH _uml_aot_guest_image)
+    set(_uml_aot_image_inputs uml_aot_guest_image "${_uml_aot_guest_image}/identity.json")
 
     # The probe is built for Android arm64 against the image's own libc.so and
     # libz.so, with no headers and no runtime of its own.
     set(_uml_aot_probe ${CMAKE_CURRENT_BINARY_DIR}/libaotprobe.so)
     add_custom_command(
         OUTPUT ${_uml_aot_probe}
-        COMMAND ${CMAKE_CXX_COMPILER}
-            --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
-            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib
-            -nostdinc++ -fuse-ld=lld -shared -Wall -Wextra -Werror
-            -Wl,-soname,libaotprobe.so -Wl,--no-undefined
-            -Wl,-z,max-page-size=16384
-            ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp
-            -L${_uml_aot_root}/system/lib64/bootstrap
-            -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
+        COMMAND
+            ${CMAKE_CXX_COMPILER} --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib -nostdinc++ -fuse-ld=lld
+            -shared -Wall -Wextra -Werror -Wl,-soname,libaotprobe.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384 ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_probe}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_probe.cpp ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest probe"
-        VERBATIM)
+        VERBATIM
+    )
     add_custom_target(uml-aot-guest-probe DEPENDS ${_uml_aot_probe})
     add_dependencies(integration-test-binaries uml-aot-guest-probe)
 
@@ -35,20 +33,20 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
     set(_uml_aot_debug ${CMAKE_CURRENT_BINARY_DIR}/libaotdebug.so)
     add_custom_command(
         OUTPUT ${_uml_aot_debug}
-        COMMAND ${CMAKE_CXX_COMPILER}
-            --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
-            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib
-            -nostdinc++ -fuse-ld=lld -shared -Wall -Wextra -Werror
-            -Wl,-soname,libaotdebug.so -Wl,--no-undefined
-            -Wl,-z,max-page-size=16384
-            ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_debug.cpp
-            -L${_uml_aot_root}/system/lib64/bootstrap
-            -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
+        COMMAND
+            ${CMAKE_CXX_COMPILER} --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib -nostdinc++ -fuse-ld=lld
+            -shared -Wall -Wextra -Werror -Wl,-soname,libaotdebug.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384 ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_debug.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_debug}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_debug.cpp
+        DEPENDS
+            ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_debug.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/guest_records.hpp
+            ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest debug program"
-        VERBATIM)
+        VERBATIM
+    )
     add_custom_target(uml-aot-guest-debug DEPENDS ${_uml_aot_debug})
     add_dependencies(integration-test-binaries uml-aot-guest-debug)
 
@@ -56,21 +54,42 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
     set(_uml_aot_share ${CMAKE_CURRENT_BINARY_DIR}/libaotshare.so)
     add_custom_command(
         OUTPUT ${_uml_aot_share}
-        COMMAND ${CMAKE_CXX_COMPILER}
-            --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
-            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib
-            -nostdinc++ -fuse-ld=lld -shared -Wall -Wextra -Werror
-            -Wl,-soname,libaotshare.so -Wl,--no-undefined
-            -Wl,-z,max-page-size=16384
-            ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp
-            -L${_uml_aot_root}/system/lib64/bootstrap
-            -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
+        COMMAND
+            ${CMAKE_CXX_COMPILER} --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib -nostdinc++ -fuse-ld=lld
+            -shared -Wall -Wextra -Werror -Wl,-soname,libaotshare.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384 ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap -L${_uml_aot_root}/system/lib64 -lc -ldl -lz
             -o ${_uml_aot_share}
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_share.cpp ${_uml_aot_image_inputs}
         COMMENT "Building the AOT guest share program"
-        VERBATIM)
+        VERBATIM
+    )
     add_custom_target(uml-aot-guest-share DEPENDS ${_uml_aot_share})
     add_dependencies(integration-test-binaries uml-aot-guest-share)
+
+    set(_uml_aot_media ${CMAKE_CURRENT_BINARY_DIR}/libaotmedia.so)
+    add_custom_command(
+        OUTPUT ${_uml_aot_media}
+        COMMAND
+            ${CMAKE_CXX_COMPILER} --target=aarch64-linux-android30 -std=c++20 -O1 -fPIC
+            -ffreestanding -fno-exceptions -fno-rtti -fno-builtin -nostdlib -nostdinc++ -fuse-ld=lld
+            -shared -Wall -Wextra -Werror -Wl,-soname,libaotmedia.so -Wl,--no-undefined
+            -Wl,-z,max-page-size=16384 ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_media.cpp
+            -L${_uml_aot_root}/system/lib64/bootstrap -L${_uml_aot_root}/system/lib64 -lc -ldl
+            -lmediandk -lbinder_ndk -o ${_uml_aot_media}
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/aot_guest_media.cpp ${_uml_aot_image_inputs}
+        COMMENT "Building the AOT guest media program"
+        VERBATIM
+    )
+    add_custom_target(uml-aot-guest-media DEPENDS ${_uml_aot_media})
+    add_dependencies(integration-test-binaries uml-aot-guest-media)
+    set(_uml_aot_media_args
+        --media-program
+        "${_uml_aot_media}"
+        --media-clips
+        "${CMAKE_CURRENT_SOURCE_DIR}/media"
+    )
 
     set(_uml_aot_diagnostics_args)
     if(UML_AOT_DIAGNOSTICS)
@@ -84,29 +103,54 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
         # enters them only as they load) and the libraries these workloads
         # never reach (dex2oat64, the virtio Vulkan driver, both liblzma).
         set(_uml_aot_expect_entered
-            bionic/libc.so,bootstrap/libc.so,com.android.runtime/bin/linker64,bootstrap/linker64,libart.so,libhwui.so,venus_gallium_dri.so,surfaceflinger,system/lib64/libcrypto.so,com.android.conscrypt/lib64/libcrypto.so,com.android.conscrypt/lib64/libssl.so,com.android.conscrypt/lib64/libjavacrypto.so,com.android.art/lib64/liblz4.so,libpcre2.so,libbinder.so,libz.so)
+            bionic/libc.so,bootstrap/libc.so,com.android.runtime/bin/linker64,bootstrap/linker64,libart.so,libhwui.so,venus_gallium_dri.so,surfaceflinger,system/lib64/libcrypto.so,com.android.conscrypt/lib64/libcrypto.so,com.android.conscrypt/lib64/libssl.so,com.android.conscrypt/lib64/libjavacrypto.so,com.android.art/lib64/liblz4.so,libpcre2.so,libbinder.so,libz.so
+        )
         if(_uml_aot_boot_code)
-            string(APPEND _uml_aot_expect_entered
-                ,boot.oat,boot-framework.oat,boot-core-libart.oat,boot-core-icu4j.oat)
+            string(
+                APPEND _uml_aot_expect_entered
+                ,boot.oat,boot-framework.oat,boot-core-libart.oat,boot-core-icu4j.oat
+            )
         endif()
-        set(_uml_aot_diagnostics_args --diagnostics
-            --manifest ${_uml_aot_manifest}
-            --expect-entered ${_uml_aot_expect_entered})
+        set(_uml_aot_diagnostics_args
+            --diagnostics
+            --manifest
+            ${_uml_aot_manifest}
+            --media-counterparts
+            "${CMAKE_CURRENT_SOURCE_DIR}/media/counterparts.tsv"
+            --expect-entered
+            ${_uml_aot_expect_entered}
+        )
+    endif()
+    get_property(_uml_aot_artifact GLOBAL PROPERTY UML_AOT_ARTIFACT_DIR)
+    set(_uml_aot_framework_args
+        --framework
+        "$<TARGET_FILE_DIR:uml-darwin-android17>/Frameworks/UmlArm64Aot.framework/UmlArm64Aot"
+    )
+    if(_uml_aot_artifact)
+        list(APPEND _uml_aot_framework_args --candidate-artifact "${_uml_aot_artifact}")
+        # The installed default also needs artifact residency checks. Only
+        # an explicit candidate and release constitute a qualification.
+        if(UML_AOT_ARTIFACT AND UML_AOT_GUEST_RELEASE)
+            list(APPEND _uml_aot_framework_args --qualify)
+        endif()
     endif()
     uml_add_integration_test(
         NAME aot-guest-workloads
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_guest.py
-            --release ${UML_AOT_IMAGE}
+            --release "${_uml_aot_release}"
             --emulator $<TARGET_FILE:uml-darwin-android17>
             --probe ${_uml_aot_probe}
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
+            ${_uml_aot_media_args}
+            ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot
         TIMEOUT 3600
         PROCESSORS 4
-        RESOURCE_GROUPS cpus:4)
+        RESOURCE_GROUPS cpus:4
+    )
     # The same three boots on the JIT engine: the component entered from the
     # JIT's dispatch must leave the same digests, the same libraries entered
     # and the same stack budget.
@@ -114,15 +158,18 @@ if(UML_AOT_IMAGE AND TARGET uml_arm64_aot_framework AND
         NAME aot-guest-workloads-jit
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/run_aot_guest.py
-            --release ${UML_AOT_IMAGE}
+            --release "${_uml_aot_release}"
             --emulator $<TARGET_FILE:uml-darwin-android17>
             --probe ${_uml_aot_probe}
             --debug-program ${_uml_aot_debug}
             --share-program ${_uml_aot_share}
             --engine jit
+            ${_uml_aot_media_args}
+            ${_uml_aot_framework_args}
             ${_uml_aot_diagnostics_args}
         LABELS guest;boot;android;aot
         TIMEOUT 3600
         PROCESSORS 4
-        RESOURCE_GROUPS cpus:4)
+        RESOURCE_GROUPS cpus:4
+    )
 endif()

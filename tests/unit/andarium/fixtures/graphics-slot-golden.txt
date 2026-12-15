@@ -1,0 +1,45 @@
+graphics waits of this session, which began at 2023-11-14T22:13:20Z, last written at 2023-11-14T22:15:00Z
+Seconds below are counted from the guest's start and, like the durations, leave out time the device slept.
+stalls: 1, service calls of 1 s or longer: 2
+
+stall 1, 3 s snapshot: 2023-11-14T22:13:24Z, at 4.500 s, the guest had waited 3.000 s
+ control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)
+ since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
+ service thread: command TRANSFER_TO_HOST_2D (0x105) of context 3, for 3.000 s
+ fences the device holds: 0
+ fences that left since the wait began: 0 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
+ host: memory pressure critical; app pausing graphics: no (changed 2 times, last 4.500 s before this)
+ GPU memory reclaims: 0, last took 0.000 s, longest since the app started 0.000 s
+ errors: 0 error replies to the guest (last none), 0 renderer errors (last code 0)
+ where the service thread was (waiting), innermost first:
+  libsystem_kernel.dylib [image+0x1a2b]
+  Metal [image+0xfeed]
+
+stall 1, 15 s snapshot: 2023-11-14T22:13:37Z, at 17.520 s, the guest had waited 16.020 s
+ control queue: guest posted 1, device returned 0, device took up to 1 (ring positions, they wrap at 65536)
+ since the session began: kicks 1, answers 0, interrupts sent 0, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
+ service thread: idle, waiting for work
+ fences the device holds: 1, the oldest held for 13.000 s (context 3 ring 0, SUBMIT_3D (0x207), checked 40 times)
+ fences that left since the wait began: 0 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
+ host: memory pressure critical; app pausing graphics: no (changed 2 times, last 17.520 s before this)
+ GPU memory reclaims: 1, last took 0.020 s, longest since the app started 0.020 s
+ errors: 1 error replies to the guest (last invalid parameter), 0 renderer errors (last code 0)
+ where the service thread was (waiting): in the same frames as last listed above
+
+stall 1, recovered: 2023-11-14T22:13:38Z, at 18.020 s, the guest had waited 16.520 s
+ control queue: guest posted 1, device returned 1, device took up to 1 (ring positions, they wrap at 65536)
+ since the session began: kicks 1, answers 1, interrupts sent 1, skipped because the guest had them off 0, delayed 0; a kick or message from the guest unread now: no
+ service thread: idle, waiting for work
+ fences the device holds: 0
+ fences that left since the wait began: 1 signalled by the GPU, 0 unblocked at 15 s, 0 forced without the GPU, 0 dropped with their context, 0 answered for a pause
+ host: memory pressure critical; app pausing graphics: no (changed 2 times, last 18.020 s before this)
+ GPU memory reclaims: 1, last took 0.020 s, longest since the app started 0.020 s
+ errors: 1 error replies to the guest (last invalid parameter), 0 renderer errors (last code 0)
+
+slow call: ended 2023-11-14T22:13:24Z; began at 1.500 s, took 3.000 s: command TRANSFER_TO_HOST_2D (0x105) of context 3
+ of that, creating and waiting for fences 0.000 s, reclaiming GPU memory 0.000 s
+ where the service thread was (waiting): in the same frames as last listed above
+
+slow call: ended 2023-11-14T22:13:21Z; began at 0.000 s, took 1.500 s: command SUBMIT_3D (0x207) of context 3
+ of that, creating and waiting for fences 1.500 s, reclaiming GPU memory 0.000 s
+ where the service thread was (waiting): in the same frames as last listed above

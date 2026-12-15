@@ -118,18 +118,18 @@ index 2aecce6eb3a8893eb84cabf125e48e4ce5c586a5..396a5202e9d59a736ff34a0c3e52c0d2
  # kernel's names with host definitions (size_t, pid_t, sigset_t, struct
  # sigaction, ...). pahole would encode that DWARF into the kernel's BTF, so
 diff --git a/arch/um/kernel/skas/process.c b/arch/um/kernel/skas/process.c
-index 8cb774915731e131352e9f9e3249ac8422faa293..e7a6d0e0fb9c2a6d3632579052ac6e69a98b9475 100644
+index c090bae9909bd7bb23cb5761506da3e6e9bea783..705b9ca9d065199f8c0e288e93eccbccf50dd8d2 100644
 --- a/arch/um/kernel/skas/process.c
 +++ b/arch/um/kernel/skas/process.c
-@@ -31,7 +31,7 @@ static int __init start_kernel_proc(void *unused)
- 
+@@ -33,7 +33,7 @@ static int __init start_kernel_proc(void *unused)
  char cpu_irqstacks[NR_CPUS][THREAD_SIZE] __aligned(THREAD_SIZE);
+ #endif
  
 -int __init start_uml(void)
 +int __init __no_stack_protector start_uml(void)
  {
- 	stack_protections((unsigned long) &cpu_irqstacks[0]);
  #ifndef UML_HOST_DARWIN
+ 	stack_protections((unsigned long) &cpu_irqstacks[0]);
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
 index e426227f327d49d16d618709f21d6943dc58f54e..a350b79721d49850c56f2e1f4868323504cf54c7 100644
 --- a/arch/um/kernel/um_arch.c

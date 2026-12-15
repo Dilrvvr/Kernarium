@@ -31,26 +31,32 @@ set(_required
     "${PREFIX}/include/ffi.h"
     "${PREFIX}/include/glib-2.0/glib.h"
     "${PREFIX}/lib/glib-2.0/include/glibconfig.h"
-    "${PREFIX}/include/slirp/libslirp.h")
+    "${PREFIX}/include/slirp/libslirp.h"
+)
 uml_require_prefix_files(LABEL "iOS network" FILES ${_required})
 
 uml_verify_dependency_manifest_product(
     SOURCE "${SOURCE_ROOT}/dependencies/manifest.tsv"
     INSTALLED "${PREFIX}/share/uml-dependencies/manifest.tsv"
     PRODUCT ios-network
-    LABEL "iOS network")
+    LABEL "iOS network"
+)
 uml_verify_source_trees(
     INSTALLED "${PREFIX}/share/uml-dependencies/source-trees.tsv"
     LABEL "iOS network"
     SOURCE_ROOT "${SOURCE_ROOT}"
-    PRODUCT ios-network)
+    PRODUCT ios-network
+)
 uml_verify_provenance_copy(
     LABEL "iOS network"
     SOURCE "${SOURCE_ROOT}/dependencies/platforms/${_platform_receipt}"
-    INSTALLED "${PREFIX}/share/uml-dependencies/${_platform_receipt}")
+    INSTALLED "${PREFIX}/share/uml-dependencies/${_platform_receipt}"
+)
 
-foreach(_archive IN ITEMS
-        libpcre2-8.a libffi.a libintl.a libglib-2.0.a libslirp.a)
-    uml_verify_apple_binary(PATH "${PREFIX}/lib/${_archive}"
-        PLATFORM ${_mach_platform} MINOS 26.0)
+foreach(
+    _archive
+    IN
+    ITEMS libpcre2-8.a libffi.a libintl.a libglib-2.0.a libslirp.a
+)
+    uml_verify_apple_binary(PATH "${PREFIX}/lib/${_archive}" PLATFORM ${_mach_platform} MINOS 26.0)
 endforeach()

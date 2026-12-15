@@ -255,7 +255,8 @@ int main()
 
 	/* A call pushes the return ring, whose record answers a baked RET whose
 	 * site has not seen the target. */
-	{
+	for (const auto return_word :
+	     {return_register(30), 0xd65f'0bffU, 0xd65f'0fffU}) {
 		const std::uint64_t callee_pc = 0x7000;
 		LinkTarget callee{callee_pc};
 		LinkTarget resume{source_pc + 4};
@@ -263,7 +264,7 @@ int main()
 		resume.resolve(resume_program);
 		gadgets::IndirectLink return_site{};
 		initialize(return_site, empty);
-		const std::array return_code{return_register(30)};
+		const std::array return_code{return_word};
 		auto callee_program = gadgets::Builder{}.build(
 			callee_pc, return_code, {},
 			std::pmr::get_default_resource(),

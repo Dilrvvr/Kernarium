@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 25 Sep 2026 02:04:06 +0900
+Date: Thu, 3 Dec 2026 21:17:47 +0900
 Subject: [PATCH] zink: hand a GL texture's Metal texture to a GL interop
  caller
 
@@ -30,8 +30,6 @@ The struct is installed as GL/zink_interop_public.h, and
 GL/mesa_glinterop.h, which upstream leaves uninstalled, is installed
 with EGL or GLX, so a caller compiles the export against both headers
 instead of copying their layouts.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  include/meson.build                           |  6 ++
  src/gallium/drivers/zink/meson.build          |  3 +
@@ -42,10 +40,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/gallium/drivers/zink/zink_interop_public.h
 
 diff --git a/include/meson.build b/include/meson.build
-index 397d4b424d9d6e4a100576981ce232928acee51f..6af163b44d2e2ba6912c6bfa500c324235fc879d 100644
+index 9a8d6834f5932a8e8f8541feaa59945cec5b7db6..145342260465d7629db066b17b2493afc1596d03 100644
 --- a/include/meson.build
 +++ b/include/meson.build
-@@ -82,6 +82,12 @@ if with_dri
+@@ -81,6 +81,12 @@ if with_dri
    install_headers('GL/internal/dri_interface.h', subdir : 'GL/internal')
  endif
  
@@ -73,7 +71,7 @@ index e42275e80c979ea2c2d60959fdd0f790b16d8df6..11fd8efd2f144fbcf6bd0df7b60ad6bc
    'zink',
    [files_libzink, zink_device_info, zink_instance, zink_nir_algebraic_c, vk_dispatch_table, spirv_info_h],
 diff --git a/src/gallium/drivers/zink/zink_device_info.py b/src/gallium/drivers/zink/zink_device_info.py
-index 4a6a1c416dc496fc94fab3ab9e86a7c3e7022bdd..8ac654a0d68d8948321e7c32a42dfeeece49e0b3 100644
+index e639b1ea5566f29e147fdee3ddcab7f6ef4c29d9..d4cf71073b9050811d203217c5d7a1aa919983b0 100644
 --- a/src/gallium/drivers/zink/zink_device_info.py
 +++ b/src/gallium/drivers/zink/zink_device_info.py
 @@ -109,6 +109,7 @@ EXTENSIONS = [
@@ -84,7 +82,7 @@ index 4a6a1c416dc496fc94fab3ab9e86a7c3e7022bdd..8ac654a0d68d8948321e7c32a42dfeee
      Extension("VK_EXT_queue_family_foreign"),
      Extension("VK_KHR_swapchain_mutable_format"),
      Extension("VK_KHR_incremental_present"),
-@@ -420,6 +421,10 @@ header_code = """
+@@ -424,6 +425,10 @@ header_code = """
  #include <vulkan/vulkan_win32.h>
  #endif
  
@@ -140,7 +138,7 @@ index 0000000000000000000000000000000000000000..6eb378dd54a748d0a773b193641072ec
 +
 +#endif
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index f15ab731833411f38069fd55cdb73831f8bf5e3e..ff498778379705fda0032a475ef0c24fe8889e09 100644
+index 49d9eb6b5f43ac38f8c71e52ac7b54a899efd2ff..479986747343ebe1596f90d5e6706a5585e4bcda 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -32,6 +32,7 @@
@@ -151,7 +149,7 @@ index f15ab731833411f38069fd55cdb73831f8bf5e3e..ff498778379705fda0032a475ef0c24f
  
  #ifdef VK_USE_PLATFORM_METAL_EXT
  #include "QuartzCore/CAMetalLayer.h"
-@@ -1761,6 +1762,19 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
+@@ -1798,6 +1799,19 @@ create_image(struct zink_screen *screen, struct zink_resource_object *obj,
        obj->plane_strides[alloc_info->whandle->plane] = alloc_info->whandle->stride;
     }
  
@@ -171,7 +169,7 @@ index f15ab731833411f38069fd55cdb73831f8bf5e3e..ff498778379705fda0032a475ef0c24f
     VkResult result = VKSCR(CreateImage)(screen->dev, &ici, NULL, &obj->image);
     if (result != VK_SUCCESS) {
        mesa_loge("ZINK: vkCreateImage failed (%s)", vk_Result_to_str(result));
-@@ -3679,6 +3693,53 @@ static const struct u_transfer_vtbl transfer_vtbl = {
+@@ -3962,6 +3976,53 @@ static const struct u_transfer_vtbl transfer_vtbl = {
     .get_stencil           = zink_resource_get_separate_stencil,
  };
  
@@ -225,7 +223,7 @@ index f15ab731833411f38069fd55cdb73831f8bf5e3e..ff498778379705fda0032a475ef0c24f
  bool
  zink_screen_resource_init(struct pipe_screen *pscreen)
  {
-@@ -3700,6 +3761,10 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
+@@ -3983,6 +4044,10 @@ zink_screen_resource_init(struct pipe_screen *pscreen)
     if (screen->info.have_EXT_external_memory_host) {
        pscreen->resource_from_user_memory = zink_resource_from_user_memory;
     }

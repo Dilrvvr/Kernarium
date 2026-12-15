@@ -31,13 +31,13 @@ import receipt_fixtures  # noqa: E402
 
 # The guest refuses any page size but 4 KiB and records the one it saw.
 PAGE_SIZE_CHECK = (
-    'actual_page_size=$(getconf PAGESIZE)\n'
+    "actual_page_size=$(getconf PAGESIZE)\n"
     '[ "$actual_page_size" -eq 4096 ] || {\n'
     '    echo "UML_VK_CTS_ERROR: guest page size $actual_page_size does not '
     'match 4096"\n'
-    '    exit 1\n'
-    '}\n'
-    "printf 'guest_page_size=%s\n' \"$actual_page_size\" > \"$renderer\"\n"
+    "    exit 1\n"
+    "}\n"
+    'printf \'guest_page_size=%s\n\' "$actual_page_size" > "$renderer"\n'
 )
 
 
@@ -57,22 +57,23 @@ def qpa_result(case: str, status: str = "Pass", identity: str = "") -> str:
 
 
 def qpa(*results: str) -> str:
-    return "#sessionInfo releaseName 1.4.5.5\n#beginSession\n" + "".join(
-        results
-    ) + "#endSession\n"
+    return "#sessionInfo releaseName 1.4.5.5\n#beginSession\n" + "".join(results) + "#endSession\n"
 
 
 def framed(name: str, payload: bytes) -> str:
     compressed = gzip.compress(payload, mtime=0)
     digest = hashlib.sha256(compressed).hexdigest()
     encoded = base64.b64encode(compressed).decode("ascii")
-    return "\n".join(
-        (
-            f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|{digest}",
-            f"UML_CTS_ARTIFACT_CHUNK|{name}|0|{encoded}",
-            f"UML_CTS_ARTIFACT_END|{name}|1",
+    return (
+        "\n".join(
+            (
+                f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|{digest}",
+                f"UML_CTS_ARTIFACT_CHUNK|{name}|0|{encoded}",
+                f"UML_CTS_ARTIFACT_END|{name}|1",
+            )
         )
-    ) + "\n"
+        + "\n"
+    )
 
 
 def baseline_artifacts(
@@ -83,12 +84,9 @@ def baseline_artifacts(
 ) -> dict[str, bytes]:
     baseline = identity["development_no_device_baseline"]
     icd = identity["virtio_icd"]
-    required = cts.no_device_required_transcript(
-        identity, experimental_venus=experimental_venus
-    )
+    required = cts.no_device_required_transcript(identity, experimental_venus=experimental_venus)
     required_rows = "".join(
-        f"required_transcript_{index}={row}\n"
-        for index, row in enumerate(required)
+        f"required_transcript_{index}={row}\n" for index, row in enumerate(required)
     )
     summary = (
         f"cts_rc={baseline['process_return_code']}\n"
@@ -165,8 +163,7 @@ def write_run(
         },
         "console_sha256": hashlib.sha256(transcript.encode()).hexdigest(),
         "artifact_sha256": {
-            name: hashlib.sha256(payload).hexdigest()
-            for name, payload in artifacts.items()
+            name: hashlib.sha256(payload).hexdigest() for name, payload in artifacts.items()
         },
         "result": result,
     }
@@ -178,9 +175,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.identity = cts.load_identity()
         self.receipt = cts.receipt_contract.validate_receipt(cts.RECEIPT_PATH)
-        self.selection = cts.resolve_selection(
-            self.identity, "smoke", (), None, cts.Fraction(0, 1)
-        )
+        self.selection = cts.resolve_selection(self.identity, "smoke", (), None, cts.Fraction(0, 1))
 
     def _device_fraction_artifacts(
         self, status: str = "Fail", *, fraction: int = 0
@@ -196,19 +191,11 @@ class VulkanCtsToolingTests(unittest.TestCase):
         receipt_digest = cts.common.sha256_file(cts.RECEIPT_PATH)
         artifacts = {
             "renderer.txt": receipt_renderer(self.receipt),
-            "selected.txt": "".join(
-                f"{case}\n" for case in selected
-            ).encode(),
-            "expected.txt": "".join(
-                f"{case}\n" for case in cases
-            ).encode(),
-            "skipped.txt": (
-                f"guest-memory\t{cases[1]}\n"
-            ).encode(),
+            "selected.txt": "".join(f"{case}\n" for case in selected).encode(),
+            "expected.txt": "".join(f"{case}\n" for case in cases).encode(),
+            "skipped.txt": (f"guest-memory\t{cases[1]}\n").encode(),
             "results.qpa": qpa(
-                qpa_result(
-                    selected[0], identity="deviceName = Virtio GPU Venus"
-                ),
+                qpa_result(selected[0], identity="deviceName = Virtio GPU Venus"),
                 qpa_result(selected[1], status=status),
                 qpa_result(selected[2], status="NotSupported"),
             ).encode(),
@@ -285,21 +272,13 @@ class VulkanCtsToolingTests(unittest.TestCase):
         ):
             with self.subTest(mode=mode):
                 with self.assertRaisesRegex(cts.CampaignError, "dormant"):
-                    cts.resolve_selection(
-                        self.identity, mode, (), None, cts.Fraction(0, 1)
-                    )
+                    cts.resolve_selection(self.identity, mode, (), None, cts.Fraction(0, 1))
 
     def test_receipt_backed_selection_is_exact_and_staged(self) -> None:
-        selection = cts.resolve_receipt_selection(
-            "smoke", (), None, cts.Fraction(0, 1)
-        )
+        selection = cts.resolve_receipt_selection("smoke", (), None, cts.Fraction(0, 1))
         self.assertEqual(len(selection.expected_cases), 21)
-        self.assertEqual(
-            selection.expected_cases[0], "dEQP-VK.info.build"
-        )
-        self.assertEqual(
-            selection.source_cases[-1], "dEQP-VK.info.platform"
-        )
+        self.assertEqual(selection.expected_cases[0], "dEQP-VK.info.build")
+        self.assertEqual(selection.source_cases[-1], "dEQP-VK.info.platform")
         self.assertEqual(
             selection.expected_cases[-1],
             "dEQP-VK.info.device_group_peer_memory_features",
@@ -327,16 +306,12 @@ class VulkanCtsToolingTests(unittest.TestCase):
             ).expected_cases,
             change_local,
         )
-        broad = cts.resolve_receipt_selection(
-            "current-must-pass", (), None, cts.Fraction(3, 16)
-        )
+        broad = cts.resolve_receipt_selection("current-must-pass", (), None, cts.Fraction(3, 16))
         self.assertTrue(broad.generated_expected)
         self.assertEqual(broad.fraction, cts.Fraction(3, 16))
         self.assertEqual(broad.source_cases, ())
         self.assertEqual(broad.expected_cases, ())
-        broad_arguments = cts.receipt_deqp_arguments(
-            self.receipt, broad, "/run/uml-vk-cts"
-        )
+        broad_arguments = cts.receipt_deqp_arguments(self.receipt, broad, "/run/uml-vk-cts")
         self.assertIn("--deqp-fraction=3,16", broad_arguments)
         self.assertIn(
             "--deqp-fraction-mandatory-caselist-file="
@@ -344,24 +319,20 @@ class VulkanCtsToolingTests(unittest.TestCase):
             broad_arguments,
         )
         with self.assertRaisesRegex(cts.CampaignError, "at most 16"):
-            cts.resolve_receipt_selection(
-                "current-must-pass", (), None, cts.Fraction(0, 17)
-            )
+            cts.resolve_receipt_selection("current-must-pass", (), None, cts.Fraction(0, 17))
         with self.assertRaisesRegex(cts.CampaignError, "complete native"):
-            cts.resolve_receipt_selection(
-                "smoke", (), None, cts.Fraction(0, 2)
-            )
+            cts.resolve_receipt_selection("smoke", (), None, cts.Fraction(0, 2))
 
     def test_deqp_argv_forces_icd_and_disables_unsafe_handlers(self) -> None:
-        arguments = cts.deqp_arguments(
-            self.identity, self.selection, "/run/uml-vk-cts"
-        )
+        arguments = cts.deqp_arguments(self.identity, self.selection, "/run/uml-vk-cts")
         self.assertEqual(arguments[0], "/opt/vk-gl-cts/vulkan/deqp-vk")
         self.assertIn("--deqp-watchdog=disable", arguments)
         self.assertIn("--deqp-crashhandler=disable", arguments)
         self.assertIn("--deqp-test-oom=disable", arguments)
         launcher = cts.build_guest_launcher(
-            self.identity, self.selection, timeout=900,
+            self.identity,
+            self.selection,
+            timeout=900,
             case_list=cts.GUEST_CASE_LIST_PATH,
         )
         self.assertIn(PAGE_SIZE_CHECK, launcher)
@@ -383,26 +354,20 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         results = cts.common.validate_qpa_union(payload, cases)
         cts.validate_virtio_qpa_identity(payload)
-        cts.validate_released_results(
-            results, self.identity["released_status_oracle"]
-        )
+        cts.validate_released_results(results, self.identity["released_status_oracle"])
         with self.assertRaisesRegex(cts.CampaignError, "software ICD"):
             cts.validate_virtio_qpa_identity(payload.replace("Virtio GPU Venus", "llvmpipe (LLVM)"))
         waiver = dict(results)
         waiver[cases[0]] = "Waiver"
         with self.assertRaisesRegex(cts.CampaignError, "Waiver"):
-            cts.validate_released_results(
-                waiver, self.identity["released_status_oracle"]
-            )
+            cts.validate_released_results(waiver, self.identity["released_status_oracle"])
 
     def test_qpa_parser_rejects_truncation_duplicate_and_reordering(self) -> None:
         cases = self.identity["mandatory_cases"][:2]
         ordered = qpa(qpa_result(cases[0]), qpa_result(cases[1]))
         cts.common.validate_qpa_union(ordered, cases)
         with self.assertRaisesRegex(cts.CampaignError, "order"):
-            cts.common.validate_qpa_union(
-                qpa(qpa_result(cases[1]), qpa_result(cases[0])), cases
-            )
+            cts.common.validate_qpa_union(qpa(qpa_result(cases[1]), qpa_result(cases[0])), cases)
         with self.assertRaisesRegex(cts.CampaignError, "duplicate"):
             cts.common.parse_qpa(qpa(qpa_result(cases[0]), qpa_result(cases[0])))
         with self.assertRaisesRegex(cts.CampaignError, "no complete session"):
@@ -420,9 +385,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
     def test_acknowledged_artifacts_reject_truncation_and_digest_drift(self) -> None:
         transcript = "".join(
             framed(name, payload)
-            for name, payload in baseline_artifacts(
-                self.identity, self.selection
-            ).items()
+            for name, payload in baseline_artifacts(self.identity, self.selection).items()
         )
         decoded = cts.common.decode_artifacts(transcript)
         self.assertEqual(decoded["results.qpa"], b"")
@@ -434,13 +397,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
     def test_expected_no_device_is_not_a_cts_pass(self) -> None:
         artifacts = baseline_artifacts(self.identity, self.selection)
-        transcript = (
-            "target implementation = 'Default'\n"
-            "VK_ERROR_INITIALIZATION_FAILED\n"
-        )
-        result = cts.validate_attempt(
-            self.identity, self.selection, transcript, artifacts
-        )
+        transcript = "target implementation = 'Default'\nVK_ERROR_INITIALIZATION_FAILED\n"
+        result = cts.validate_attempt(self.identity, self.selection, transcript, artifacts)
         self.assertEqual(result["outcome"], "expected-no-device")
         self.assertFalse(result["qualification"])
         bad = dict(artifacts)
@@ -454,9 +412,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             cts.validate_attempt(self.identity, self.selection, transcript, bad)
 
     def test_receipt_backed_qpa_is_project_qualification_not_conformance(self) -> None:
-        selection = cts.resolve_receipt_selection(
-            "smoke", (), None, cts.Fraction(0, 1)
-        )
+        selection = cts.resolve_receipt_selection("smoke", (), None, cts.Fraction(0, 1))
         results = []
         for index, case in enumerate(selection.expected_cases):
             results.append(
@@ -477,9 +433,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 f"{self.receipt['vulkan_loader']['runtime']['sha256']}\n"
                 '"library_path": "libvulkan_virtio.so"\n'
             ).encode(),
-            "selected.txt": "".join(
-                f"{case}\n" for case in selection.source_cases
-            ).encode(),
+            "selected.txt": "".join(f"{case}\n" for case in selection.source_cases).encode(),
             "results.qpa": qpa_payload,
             "summary.txt": (
                 "cts_rc=0\n"
@@ -497,19 +451,14 @@ class VulkanCtsToolingTests(unittest.TestCase):
             "verify_file ... || { echo 'UML_VK_CTS_ERROR: not emitted'; }\n"
             "target implementation = 'Default'\n"
         )
-        result = cts.validate_receipt_attempt(
-            self.receipt, selection, transcript, artifacts
-        )
+        result = cts.validate_receipt_attempt(self.receipt, selection, transcript, artifacts)
         self.assertTrue(result["qualification"])
         self.assertFalse(result["formal_conformance"])
-        with self.assertRaisesRegex(
-            cts.CampaignError, "transcript contains UML_VK_CTS_ERROR"
-        ):
+        with self.assertRaisesRegex(cts.CampaignError, "transcript contains UML_VK_CTS_ERROR"):
             cts.validate_receipt_attempt(
                 self.receipt,
                 selection,
-                "[ 1.250000] uml-vulkan-cts-run[42]: "
-                "UML_VK_CTS_ERROR: receipt identity changed\n",
+                "[ 1.250000] uml-vulkan-cts-run[42]: UML_VK_CTS_ERROR: receipt identity changed\n",
                 artifacts,
             )
 
@@ -520,17 +469,13 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         selected_payload = b"vk-default.txt\n"
         receipt["mustpass"]["top_level"]["size"] = len(selected_payload)
-        receipt["mustpass"]["top_level"]["sha256"] = hashlib.sha256(
-            selected_payload
-        ).hexdigest()
+        receipt["mustpass"]["top_level"]["sha256"] = hashlib.sha256(selected_payload).hexdigest()
         cases = (
             "dEQP-VK.info.build",
             "dEQP-VK.api.version_check.entry_points",
         )
         qpa_payload = qpa(
-            qpa_result(
-                cases[0], identity="deviceName = Virtio GPU Venus"
-            ),
+            qpa_result(cases[0], identity="deviceName = Virtio GPU Venus"),
             qpa_result(cases[1], status="Fail"),
         ).encode()
         receipt_digest = cts.common.sha256_file(cts.RECEIPT_PATH)
@@ -568,9 +513,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         self.assertEqual(transported, artifacts)
 
-        artifacts["summary.txt"] = artifacts["summary.txt"].replace(
-            b"cts_rc=1", b"cts_rc=0"
-        )
+        artifacts["summary.txt"] = artifacts["summary.txt"].replace(b"cts_rc=1", b"cts_rc=0")
         with self.assertRaisesRegex(cts.CampaignError, "exit status disagrees"):
             cts.validate_receipt_attempt(receipt, selection, "", artifacts)
 
@@ -579,13 +522,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         experimental_artifacts = baseline_artifacts(
             self.identity, self.selection, experimental_venus=True
         )
-        accepted_transcript = (
-            "target implementation = 'Default'\n"
-            "VK_ERROR_INITIALIZATION_FAILED\n"
-        )
+        accepted_transcript = "target implementation = 'Default'\nVK_ERROR_INITIALIZATION_FAILED\n"
         experimental_transcript = (
-            "target implementation = 'Default'\n"
-            "VK_ERROR_INCOMPATIBLE_DRIVER\n"
+            "target implementation = 'Default'\nVK_ERROR_INCOMPATIBLE_DRIVER\n"
         )
         cts.validate_attempt(
             self.identity,
@@ -612,13 +551,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
     def test_verify_only_reparses_every_artifact_and_rejects_tamper(self) -> None:
         artifacts = baseline_artifacts(self.identity, self.selection)
-        transcript = (
-            "target implementation = 'Default'\n"
-            "VK_ERROR_INITIALIZATION_FAILED\n"
-        )
-        result = cts.validate_attempt(
-            self.identity, self.selection, transcript, artifacts
-        )
+        transcript = "target implementation = 'Default'\nVK_ERROR_INITIALIZATION_FAILED\n"
+        result = cts.validate_attempt(self.identity, self.selection, transcript, artifacts)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             write_run(root, self.selection, artifacts, transcript, result)
@@ -628,13 +562,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 cts.verify_only(root, self.identity)
 
     def test_provider_identity_schema_preserves_legacy_runs(self) -> None:
-        artifacts = baseline_artifacts(
-            self.identity, self.selection, experimental_venus=True
-        )
-        transcript = (
-            "target implementation = 'Default'\n"
-            "VK_ERROR_INCOMPATIBLE_DRIVER\n"
-        )
+        artifacts = baseline_artifacts(self.identity, self.selection, experimental_venus=True)
+        transcript = "target implementation = 'Default'\nVK_ERROR_INCOMPATIBLE_DRIVER\n"
         result = cts.validate_attempt(
             self.identity,
             self.selection,
@@ -644,8 +573,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            metadata = write_run(root, self.selection, artifacts, transcript,
-                                 result, experimental_venus=True)
+            metadata = write_run(
+                root, self.selection, artifacts, transcript, result, experimental_venus=True
+            )
             self.assertEqual(cts.verify_only(root, self.identity), result)
 
             metadata["schema_version"] = 3
@@ -678,9 +608,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         self.assertFalse(schema["additionalProperties"])
         self.assertEqual(
-            schema["properties"]["cts"]["allOf"][1]["properties"][
-                "reported_cpu"
-            ]["const"],
+            schema["properties"]["cts"]["allOf"][1]["properties"]["reported_cpu"]["const"],
             "DE_CPU_ARM_64",
         )
 
@@ -689,12 +617,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         # (E2BIG) before the guest booted, because the list travelled inside
         # the launcher on the command line.
         cases = tuple(
-            f"dEQP-VK.api.info.format_properties.synthetic_{index:05d}"
-            for index in range(8000)
+            f"dEQP-VK.api.info.format_properties.synthetic_{index:05d}" for index in range(8000)
         )
-        selection = cts.ReceiptSelection(
-            "exact-family", cases, cases, cts.Fraction(0, 1), False
-        )
+        selection = cts.ReceiptSelection("exact-family", cases, cases, cts.Fraction(0, 1), False)
         options = cts.parse_arguments(("--qualification", "--dry-run"))
         with tempfile.TemporaryDirectory() as directory:
             artifacts = Path(directory) / "run"
@@ -703,9 +628,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             )
             self.assertEqual(
                 command,
-                cts.build_receipt_harness_command(
-                    options, self.receipt, selection, artifacts
-                ),
+                cts.build_receipt_harness_command(options, self.receipt, selection, artifacts),
             )
             self.assertLess(sum(len(argument) + 1 for argument in command), 8192)
             self.assertFalse(artifacts.exists(), "building the command wrote files")
@@ -714,13 +637,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 for argument in command
                 if argument.startswith("--guest-file=")
             }
+            self.assertEqual(set(staged), {cts.GUEST_CASE_LIST_PATH, cts.CTS_SERVICE_PATH})
             self.assertEqual(
-                set(staged), {cts.GUEST_CASE_LIST_PATH, cts.CTS_SERVICE_PATH}
-            )
-            self.assertEqual(
-                cts.prepare_receipt_harness_command(
-                    options, self.receipt, selection, artifacts
-                ),
+                cts.prepare_receipt_harness_command(options, self.receipt, selection, artifacts),
                 command,
             )
             payload = "".join(f"{case}\n" for case in cases).encode()
@@ -730,9 +649,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             launcher = staged[cts.CTS_SERVICE_PATH]
             self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
             text = launcher.read_text()
-            self.assertIn(
-                f"install -m 0644 -o uml -g uml {cts.GUEST_CASE_LIST_PATH}", text
-            )
+            self.assertIn(f"install -m 0644 -o uml -g uml {cts.GUEST_CASE_LIST_PATH}", text)
             self.assertIn(hashlib.sha256(payload).hexdigest(), text)
             self.assertNotIn(cases[0], text)
             self.assertNotIn("base64 -d", text)
@@ -742,39 +659,60 @@ class VulkanCtsToolingTests(unittest.TestCase):
         artifacts = Path("/artifacts/run")
         run = hashlib.sha256(os.fsencode(artifacts.resolve())).hexdigest()[:20]
         arguments = (
-            "--dry-run", "--engine", "gadgets", "--cpus", "6", "--memory",
-            "6G", "--guest-timeout", "1300",
+            "--dry-run",
+            "--engine",
+            "gadgets",
+            "--cpus",
+            "6",
+            "--memory",
+            "6G",
+            "--guest-timeout",
+            "1300",
         )
         development = cts.parse_arguments(arguments)
         qualification = cts.parse_arguments(("--qualification", *arguments))
 
         def harness(options, rootfs_type, staged, command_line):
             return [
-                "env", "UML_GPU_CAPABILITY_REPORT=1", sys.executable,
+                "env",
+                "UML_GPU_CAPABILITY_REPORT=1",
+                sys.executable,
                 str(INTEGRATION_GPU / "run_gpu_guest.py"),
-                "--emulator", str(options.emulator),
-                "--rootfs", str(options.rootfs),
-                "--rootfs-type", rootfs_type,
-                "--memory", "6G",
-                "--unit", "multi-user.target",
-                "--timeout", "1300",
-                "--artifact-root", str(artifacts / "guest"),
+                "--emulator",
+                str(options.emulator),
+                "--rootfs",
+                str(options.rootfs),
+                "--rootfs-type",
+                rootfs_type,
+                "--memory",
+                "6G",
+                "--unit",
+                "multi-user.target",
+                "--timeout",
+                "1300",
+                "--artifact-root",
+                str(artifacts / "guest"),
                 "--serial-socket",
                 f"/private/tmp/uml-vk-cts-console-{run}.sock",
                 f"--virtio-serial-socket=/private/tmp/uml-cts-artifact-{run}.sock",
                 *staged.arguments,
-                "--command", command_line,
+                "--command",
+                command_line,
                 "--",
-                f"umid=vkcts-{run}", "sysrq_always_enabled", "ncpus=6",
-                "--execution-engine=gadgets", "--gpu", "--gpu-display=vnc",
-                "--gpu-vnc-bind=127.0.0.1", "--gpu-vnc-port=0",
-                "--gpu-width=1280", "--gpu-height=720",
+                f"umid=vkcts-{run}",
+                "sysrq_always_enabled",
+                "ncpus=6",
+                "--execution-engine=gadgets",
+                "--gpu",
+                "--gpu-display=vnc",
+                "--gpu-vnc-bind=127.0.0.1",
+                "--gpu-vnc-port=0",
+                "--gpu-width=1280",
+                "--gpu-height=720",
             ]
 
         def staged_guest_paths(staged):
-            return [
-                argument.split("=", 2)[1] for argument in staged.arguments
-            ]
+            return [argument.split("=", 2)[1] for argument in staged.arguments]
 
         # The development lane checks the CTS status against the no-device
         # baseline, on the frozen EROFS image.
@@ -785,7 +723,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertEqual(
             command,
             harness(
-                development, "erofs", staged,
+                development,
+                "erofs",
+                staged,
                 "set +e; /usr/local/libexec/uml-vulkan-cts; cts_status=$?; "
                 f'set -e; [ "$cts_status" -eq {baseline["process_return_code"]} ]',
             ),
@@ -796,22 +736,20 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         self.assertEqual(
             command,
-            cts.build_harness_command(
-                development, self.identity, self.selection, artifacts
-            ),
+            cts.build_harness_command(development, self.identity, self.selection, artifacts),
         )
         # The receipt lane always succeeds, so the validator sees the result.
         case = ("dEQP-VK.api.info.a",)
-        selection = cts.ReceiptSelection(
-            "exact-family", case, case, cts.Fraction(0, 1), False
-        )
+        selection = cts.ReceiptSelection("exact-family", case, case, cts.Fraction(0, 1), False)
         command, staged = cts.plan_receipt_harness_command(
             qualification, self.receipt, selection, artifacts
         )
         self.assertEqual(
             command,
             harness(
-                qualification, "ext4", staged,
+                qualification,
+                "ext4",
+                staged,
                 "set +e; /usr/local/libexec/uml-vulkan-cts; set -e; :",
             ),
         )
@@ -822,43 +760,65 @@ class VulkanCtsToolingTests(unittest.TestCase):
         # A WSI selection boots the campaign target instead, which starts the
         # staged service.
         case = ("dEQP-VK.wsi.a",)
-        selection = cts.ReceiptSelection(
-            "exact-family", case, case, cts.Fraction(0, 1), False
-        )
+        selection = cts.ReceiptSelection("exact-family", case, case, cts.Fraction(0, 1), False)
         command, staged = cts.plan_receipt_harness_command(
             qualification, self.receipt, selection, artifacts
         )
         self.assertEqual(
             command,
             [
-                "env", "UML_GPU_CAPABILITY_REPORT=1", sys.executable,
+                "env",
+                "UML_GPU_CAPABILITY_REPORT=1",
+                sys.executable,
                 str(INTEGRATION_GPU / "run_gpu_guest.py"),
-                "--emulator", str(qualification.emulator),
-                "--rootfs", str(qualification.rootfs),
-                "--rootfs-type", "ext4", "--root-device", "/dev/ubda",
-                "--memory", "6G", "--unit", "uml-cts.target",
-                "--timeout", "0", "--no-auto-poweroff",
-                "--artifact-root", str(artifacts / "guest"),
+                "--emulator",
+                str(qualification.emulator),
+                "--rootfs",
+                str(qualification.rootfs),
+                "--rootfs-type",
+                "ext4",
+                "--root-device",
+                "/dev/ubda",
+                "--memory",
+                "6G",
+                "--unit",
+                "uml-cts.target",
+                "--timeout",
+                "0",
+                "--no-auto-poweroff",
+                "--artifact-root",
+                str(artifacts / "guest"),
                 f"--virtio-serial-socket=/private/tmp/uml-cts-artifact-{run}.sock",
                 *staged.arguments,
-                "--", "ncpus=6", "--execution-engine=gadgets", "ip=off",
-                "--gpu", "--gpu-display=vnc", "--gpu-width=1280",
-                "--gpu-height=720", "--gpu-vnc-bind=127.0.0.1",
+                "--",
+                "ncpus=6",
+                "--execution-engine=gadgets",
+                "ip=off",
+                "--gpu",
+                "--gpu-display=vnc",
+                "--gpu-width=1280",
+                "--gpu-height=720",
+                "--gpu-vnc-bind=127.0.0.1",
                 "--gpu-vnc-port=0",
             ],
         )
         self.assertEqual(
             staged_guest_paths(staged),
             [
-                cts.GUEST_CASE_LIST_PATH, cts.CTS_SERVICE_PATH,
-                cts.CTS_WSI_SERVICE_PATH, cts.common.CTS_TARGET_PATH,
+                cts.GUEST_CASE_LIST_PATH,
+                cts.CTS_SERVICE_PATH,
+                cts.CTS_WSI_SERVICE_PATH,
+                cts.common.CTS_TARGET_PATH,
             ],
         )
         self.assertFalse(artifacts.exists(), "planning a command wrote files")
 
     def test_an_installed_case_list_must_match_its_digest(self) -> None:
         selection = cts.ReceiptSelection(
-            "exact-family", ("dEQP-VK.a",), ("dEQP-VK.a",), cts.Fraction(0, 1),
+            "exact-family",
+            ("dEQP-VK.a",),
+            ("dEQP-VK.a",),
+            cts.Fraction(0, 1),
             False,
         )
         setup = cts.selected_list_setup(selection, "/installed/list")
@@ -874,7 +834,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             for content, status in ((b"dEQP-VK.a\n", 0), (b"dEQP-VK.b\n", 1)):
                 (root / "list").write_bytes(content)
                 result = subprocess.run(
-                    ["sh", "-eu", "-c", f'selected={root}/selected\n{script}'],
+                    ["sh", "-eu", "-c", f"selected={root}/selected\n{script}"],
                     env={"PATH": f"{root}/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
                     capture_output=True,
                     text=True,
@@ -890,9 +850,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
         options = cts.parse_arguments(("--qualification", "--dry-run"))
         self.assertEqual(options.rootfs, cts.DEFAULT_RECEIPT_ROOTFS)
         self.assertTrue(options.qualification)
-        selection = cts.resolve_receipt_selection(
-            "smoke", (), None, cts.Fraction(0, 1)
-        )
+        selection = cts.resolve_receipt_selection("smoke", (), None, cts.Fraction(0, 1))
         command = cts.build_receipt_harness_command(
             options,
             self.receipt,
@@ -906,9 +864,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertIn("sysrq_always_enabled", command)
         self.assertEqual(command[:2], ["env", "UML_GPU_CAPABILITY_REPORT=1"])
         self.assertNotIn("UML_GPU_VENUS_METAL_ARGUMENT_BUFFERS", command)
-        self.assertIn(
-            "set +e; /usr/local/libexec/uml-vulkan-cts; set -e; :", joined
-        )
+        self.assertIn("set +e; /usr/local/libexec/uml-vulkan-cts; set -e; :", joined)
         launcher = cts.build_receipt_guest_launcher(
             self.receipt,
             selection,
@@ -922,7 +878,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             f'base64 -w {cts.ARTIFACT_BASE64_LINE_LENGTH} "$compressed"',
             launcher,
         )
-        self.assertIn('runuser -u uml -- env', launcher)
+        self.assertIn("runuser -u uml -- env", launcher)
         self.assertIn('> "$cts_output" 2>&1 &', launcher)
         self.assertIn(
             "UML_VK_CTS_PROGRESS|qpa_bytes=%s|stalled_seconds=%s"
@@ -955,36 +911,27 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertIn('tail -c 1048576 "$qpa"', launcher)
         self.assertIn('[ "$stalled_seconds" -ge "$progress_timeout" ]', launcher)
         self.assertIn("progress_timeout=600", launcher)
-        self.assertIn('status=124', launcher)
+        self.assertIn("status=124", launcher)
         # The guest never signals a wedged case: a Venus hang can leave it
         # unkillable, so the host owns recovery from the checkpointed prefix.
         self.assertNotIn("kill -TERM", launcher)
         self.assertNotIn("kill -KILL", launcher)
         self.assertIn(self.receipt["vulkan_loader"]["runtime"]["path"], launcher)
-        self.assertIn(
-            self.receipt["vulkan_loader"]["runtime"]["sha256"], launcher
-        )
+        self.assertIn(self.receipt["vulkan_loader"]["runtime"]["sha256"], launcher)
 
     def test_staged_kosmickrisp_matches_the_configured_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             emulator = root / "build/bin/uml-darwin"
-            staged = (
-                emulator.parent
-                / "Frameworks/KosmicKrisp.framework/KosmicKrisp"
-            )
-            source = (
-                root
-                / "prefix/Frameworks/KosmicKrisp.framework/KosmicKrisp"
-            )
+            staged = emulator.parent / "Frameworks/KosmicKrisp.framework/KosmicKrisp"
+            source = root / "prefix/Frameworks/KosmicKrisp.framework/KosmicKrisp"
             staged.parent.mkdir(parents=True)
             source.parent.mkdir(parents=True)
             emulator.write_bytes(b"emulator")
             source.write_bytes(b"provider")
             staged.write_bytes(source.read_bytes())
             (root / "build/CMakeCache.txt").write_text(
-                "UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK:INTERNAL="
-                f"{source.parent}\n",
+                f"UML_APPLE_GPU_KOSMICKRISP_FRAMEWORK:INTERNAL={source.parent}\n",
                 encoding="utf-8",
             )
 
@@ -1025,16 +972,24 @@ class VulkanCtsToolingTests(unittest.TestCase):
                         + self.receipt["mustpass"]["mandatory"]["path"],
                         arguments,
                     )
-                options = cts.parse_arguments((
-                    "--qualification", "--dry-run", "--mode", "current-must-pass",
-                    "--fraction", f"{index},8", "--cpus", "4", "--memory", "4G",
-                ))
+                options = cts.parse_arguments(
+                    (
+                        "--qualification",
+                        "--dry-run",
+                        "--mode",
+                        "current-must-pass",
+                        "--fraction",
+                        f"{index},8",
+                        "--cpus",
+                        "4",
+                        "--memory",
+                        "4G",
+                    )
+                )
                 command = cts.build_receipt_harness_command(
                     options, self.receipt, selection, Path("/tmp/receipt-full-wsi-test")
                 )
-                self.assertEqual(
-                    command[command.index("--unit") + 1], "uml-cts.target"
-                )
+                self.assertEqual(command[command.index("--unit") + 1], "uml-cts.target")
                 self.assertNotIn("graphical.target", command)
                 self.assertIn("--no-auto-poweroff", command)
                 self.assertNotIn("--command", command)
@@ -1046,23 +1001,18 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 cts.validate_wsi_operation(selection, {}, renderer)
                 for evidence in renderer.splitlines(keepends=True):
                     with self.assertRaisesRegex(cts.CampaignError, "WSI evidence"):
-                        cts.validate_wsi_operation(
-                            selection, {}, renderer.replace(evidence, "")
-                        )
+                        cts.validate_wsi_operation(selection, {}, renderer.replace(evidence, ""))
 
         smoke = cts.resolve_receipt_selection("smoke", (), None, cts.Fraction(0, 1))
         self.assertFalse(cts.receipt_selection_uses_wsi(smoke))
 
     def test_wsi_exact_family_uses_the_canonical_native_xorg_session(self) -> None:
         cases = (
-            "dEQP-VK.wsi.xcb.incremental_present.scale_none.fifo.identity."
-            "inherit.reference",
+            "dEQP-VK.wsi.xcb.incremental_present.scale_none.fifo.identity.inherit.reference",
             "dEQP-VK.wsi.xcb.incremental_present.scale_none.fifo.identity."
             "inherit.incremental_present",
         )
-        selection = cts.resolve_receipt_selection(
-            "exact-family", cases, None, cts.Fraction(0, 1)
-        )
+        selection = cts.resolve_receipt_selection("exact-family", cases, None, cts.Fraction(0, 1))
         self.assertTrue(cts.receipt_selection_uses_wsi(selection))
         launcher = cts.build_receipt_guest_launcher(
             self.receipt,
@@ -1077,8 +1027,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertNotIn("WAYLAND_DISPLAY=", launcher)
         self.assertIn('DISPLAY="$xdisplay"', launcher)
         self.assertIn('XAUTHORITY="$xauthority"', launcher)
-        self.assertIn('pgrep -x Xvfb', launcher)
-        self.assertIn('systemctl poweroff --no-wall --no-block', launcher)
+        self.assertIn("pgrep -x Xvfb", launcher)
+        self.assertIn("systemctl poweroff --no-wall --no-block", launcher)
         syntax = subprocess.run(
             ["sh", "-n"],
             input=launcher,
@@ -1102,7 +1052,8 @@ class VulkanCtsToolingTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(cts.CampaignError, "forbidden"):
             cts.validate_wsi_operation(
-                selection, {case: "Pass" for case in cases},
+                selection,
+                {case: "Pass" for case in cases},
                 renderer + "x11_server=xwayland\n",
             )
 
@@ -1122,9 +1073,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             selection,
             Path("/tmp/receipt-wsi-test"),
         )
-        self.assertEqual(
-            command[command.index("--unit") + 1], "uml-cts.target"
-        )
+        self.assertEqual(command[command.index("--unit") + 1], "uml-cts.target")
         self.assertNotIn("graphical.target", command)
         self.assertIn("--no-auto-poweroff", command)
         self.assertNotIn("--command", command)
@@ -1139,21 +1088,15 @@ class VulkanCtsToolingTests(unittest.TestCase):
         native Xorg session and nested Wayland server the dEQP-VK.wsi group
         does. Without one every case reports NotSupported for want of a
         display and the run proves nothing."""
-        wayland = (
-            "dEQP-VK.api.image_compression_control.swapchain.wayland.disabled"
-        )
+        wayland = "dEQP-VK.api.image_compression_control.swapchain.wayland.disabled"
         xcb = "dEQP-VK.api.image_compression_control.swapchain.xcb.disabled"
 
         self.assertTrue(cts.case_needs_wsi(wayland))
         self.assertTrue(cts.case_needs_wayland(wayland))
         self.assertTrue(cts.case_needs_wsi(xcb))
         self.assertFalse(cts.case_needs_wayland(xcb))
-        self.assertFalse(
-            cts.case_needs_wsi("dEQP-VK.api.info.device_properties")
-        )
-        self.assertFalse(
-            cts.case_needs_wayland("dEQP-VK.api.info.device_properties")
-        )
+        self.assertFalse(cts.case_needs_wsi("dEQP-VK.api.info.device_properties"))
+        self.assertFalse(cts.case_needs_wayland("dEQP-VK.api.info.device_properties"))
 
         selection = cts.resolve_receipt_selection(
             "exact-family", (xcb, wayland), None, cts.Fraction(0, 1)
@@ -1199,10 +1142,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             *cts.DEVICE_EXCLUSIONS,
             cts.DeviceExclusion(
                 "aborts-deqp",
-                (
-                    "dEQP-VK.pipeline.monolithic.pipeline_binary.dedicated."
-                    "not_enough_space",
-                ),
+                ("dEQP-VK.pipeline.monolithic.pipeline_binary.dedicated.not_enough_space",),
             ),
         )
         selected, skipped = cts.device_exclusion_partition(cases, exclusions)
@@ -1216,12 +1156,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertEqual(
             skipped,
             {
-                "guest-memory": (
-                    "dEQP-VK.reconvergence.maximal.compute.nesting4.0.1",
-                ),
+                "guest-memory": ("dEQP-VK.reconvergence.maximal.compute.nesting4.0.1",),
                 "aborts-deqp": (
-                    "dEQP-VK.pipeline.monolithic.pipeline_binary.dedicated."
-                    "not_enough_space",
+                    "dEQP-VK.pipeline.monolithic.pipeline_binary.dedicated.not_enough_space",
                 ),
             },
         )
@@ -1237,9 +1174,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 with self.assertRaises(cts.CampaignError):
                     cts.validate_device_exclusions((rejected,))
         with self.assertRaisesRegex(cts.CampaignError, "repeats"):
-            cts.validate_device_exclusions(
-                (*cts.DEVICE_EXCLUSIONS, *cts.DEVICE_EXCLUSIONS)
-            )
+            cts.validate_device_exclusions((*cts.DEVICE_EXCLUSIONS, *cts.DEVICE_EXCLUSIONS))
         with self.assertRaisesRegex(cts.CampaignError, "mandatory case"):
             cts.validate_device_exclusions(
                 (cts.DeviceExclusion("guest-memory", ("dEQP-VK.info.",)),)
@@ -1255,9 +1190,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             "timeout": cts.APPLE_MUSTPASS_TIMEOUT,
             "progress_timeout": cts.APPLE_MUSTPASS_PROGRESS_TIMEOUT,
         }
-        plain = cts.build_receipt_guest_launcher(
-            self.receipt, selection, **arguments
-        )
+        plain = cts.build_receipt_guest_launcher(self.receipt, selection, **arguments)
         excluded = cts.build_receipt_guest_launcher(
             self.receipt,
             selection,
@@ -1274,28 +1207,21 @@ class VulkanCtsToolingTests(unittest.TestCase):
         # The device campaign enumerates the fraction and then runs an explicit
         # subset of it, so the filter must not run a second time over that.
         self.assertEqual(excluded.count("--deqp-fraction=0,16"), 1)
-        self.assertEqual(
-            excluded.count("--deqp-fraction-mandatory-caselist-file"), 1
-        )
+        self.assertEqual(excluded.count("--deqp-fraction-mandatory-caselist-file"), 1)
         execution = cts.receipt_deqp_arguments(
             self.receipt, selection, "/run/uml-vk-cts", preselected=True
         )
         self.assertNotIn("--deqp-fraction=0,16", execution)
-        self.assertIn(
-            "--deqp-caselist-file=/run/uml-vk-cts/selected.txt", execution
-        )
+        self.assertIn("--deqp-caselist-file=/run/uml-vk-cts/selected.txt", execution)
         every = " ".join(
             "-e '" + cts._exclusion_expression(pattern) + "'"
             for exclusion in cts.DEVICE_EXCLUSIONS
             for pattern in exclusion.patterns
         )
-        self.assertIn(
-            f'grep -v {every} "$expected" > "$selected"', excluded
-        )
+        self.assertIn(f'grep -v {every} "$expected" > "$selected"', excluded)
         for exclusion in cts.DEVICE_EXCLUSIONS:
             patterns = " ".join(
-                "-e '" + cts._exclusion_expression(pattern) + "'"
-                for pattern in exclusion.patterns
+                "-e '" + cts._exclusion_expression(pattern) + "'" for pattern in exclusion.patterns
             )
             # Every skipped case carries its own cause, so the list says why.
             self.assertIn(
@@ -1306,8 +1232,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             )
             self.assertIn(f"device_excluded_{exclusion.row}=%s", excluded)
             self.assertIn(
-                f"device_exclusion_{exclusion.row}=%s\\n' "
-                + " ".join(exclusion.patterns),
+                f"device_exclusion_{exclusion.row}=%s\\n' " + " ".join(exclusion.patterns),
                 excluded,
             )
         self.assertIn("renderer.txt selected.txt expected.txt skipped.txt", excluded)
@@ -1319,12 +1244,15 @@ class VulkanCtsToolingTests(unittest.TestCase):
         # The reported case count is what the guest will actually run, taken
         # once before any continuation rewrites the remaining selection.
         self.assertIn("expected_case_count=%s", excluded)
-        self.assertIn("' \"${selected_count:-0}\" >> \"$summary\"", excluded)
-        self.assertIn('selected_count=$(wc -l < "$run_list" | tr -d \' \')', excluded)
+        self.assertIn('\' "${selected_count:-0}" >> "$summary"', excluded)
+        self.assertIn("selected_count=$(wc -l < \"$run_list\" | tr -d ' ')", excluded)
         self.assertIn("skipped.txt", cts.common.ALLOWED_ARTIFACTS)
         for script in (plain, excluded):
             syntax = subprocess.run(
-                ["sh", "-n"], input=script, text=True, capture_output=True,
+                ["sh", "-n"],
+                input=script,
+                text=True,
+                capture_output=True,
                 check=False,
             )
             self.assertEqual(syntax.returncode, 0, syntax.stderr)
@@ -1352,9 +1280,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
     def test_device_completion_is_independent_of_case_failures(self) -> None:
         campaign = cts.apple_mustpass_campaign(0)
         _, artifacts = self._device_fraction_artifacts()
-        result = device.validate_device_mustpass_attempt(
-            campaign, "", artifacts
-        )
+        result = device.validate_device_mustpass_attempt(campaign, "", artifacts)
         self.assertTrue(result["traversal_complete"])
         self.assertFalse(result["accepted_statuses"])
         self.assertEqual(result["rejected_status_count"], 1)
@@ -1378,50 +1304,39 @@ class VulkanCtsToolingTests(unittest.TestCase):
     ) -> None:
         campaign = cts.apple_mustpass_campaign(0)
         for platform in ("xlib", "wayland", "xcb", "headless", "direct"):
-            for leaf in (
-                "query_devgroup_present_capabilities", "destroy_null_handle"
-            ):
+            for leaf in ("query_devgroup_present_capabilities", "destroy_null_handle"):
                 for status in ("Pass", "Fail"):
                     case = f"dEQP-VK.wsi.{platform}.surface.{leaf}"
                     with self.subTest(case=case, status=status):
-                        selected, artifacts = self._device_fraction_artifacts(
-                            status
-                        )
+                        selected, artifacts = self._device_fraction_artifacts(status)
                         artifacts = {
-                            name: payload.replace(
-                                selected[-1].encode(), case.encode()
-                            )
+                            name: payload.replace(selected[-1].encode(), case.encode())
                             for name, payload in artifacts.items()
                         }
-                        artifacts["results.qpa"] = artifacts[
-                            "results.qpa"
-                        ].replace(
+                        artifacts["results.qpa"] = artifacts["results.qpa"].replace(
                             b'StatusCode="NotSupported"',
                             f'StatusCode="{status}"'.encode(),
                         )
-                        result = device.validate_device_mustpass_attempt(
-                            campaign, "", artifacts
-                        )
+                        result = device.validate_device_mustpass_attempt(campaign, "", artifacts)
                         self.assertTrue(result["traversal_complete"])
                         self.assertEqual(
                             result["rejected_status_count"],
                             2 if status == "Fail" else 0,
                         )
-                        self.assertEqual(
-                            result["accepted_statuses"], status == "Pass"
-                        )
+                        self.assertEqual(result["accepted_statuses"], status == "Pass")
 
         for leaf in (
-            "query_capabilities", "query_formats", "create",
+            "query_capabilities",
+            "query_formats",
+            "create",
             "query_devgroup_present_capabilities_extra",
             "destroy_null_handle_extra",
         ):
-            with self.subTest(rejected_leaf=leaf), self.assertRaisesRegex(
-                cts.CampaignError, "headless Vulkan WSI"
+            with (
+                self.subTest(rejected_leaf=leaf),
+                self.assertRaisesRegex(cts.CampaignError, "headless Vulkan WSI"),
             ):
-                cts.validate_headless_wsi_results(
-                    {f"dEQP-VK.wsi.headless.surface.{leaf}": "Pass"}
-                )
+                cts.validate_headless_wsi_results({f"dEQP-VK.wsi.headless.surface.{leaf}": "Pass"})
 
     def test_device_completion_rejects_missing_duplicate_or_lost_results(
         self,
@@ -1431,18 +1346,14 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
         missing = dict(artifacts)
         missing["results.qpa"] = qpa(
-            qpa_result(
-                selected[0], identity="deviceName = Virtio GPU Venus"
-            )
+            qpa_result(selected[0], identity="deviceName = Virtio GPU Venus")
         ).encode()
         with self.assertRaisesRegex(cts.CampaignError, "missing"):
             device.validate_device_mustpass_attempt(campaign, "", missing)
 
         duplicate = dict(artifacts)
         duplicate["results.qpa"] = qpa(
-            qpa_result(
-                selected[0], identity="deviceName = Virtio GPU Venus"
-            ),
+            qpa_result(selected[0], identity="deviceName = Virtio GPU Venus"),
             qpa_result(selected[0], status="Fail"),
         ).encode()
         with self.assertRaisesRegex(cts.CampaignError, "duplicate QPA case"):
@@ -1450,9 +1361,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
         reordered = dict(artifacts)
         reordered["results.qpa"] = qpa(
-            qpa_result(
-                selected[0], identity="deviceName = Virtio GPU Venus"
-            ),
+            qpa_result(selected[0], identity="deviceName = Virtio GPU Venus"),
             qpa_result(selected[2], status="NotSupported"),
             qpa_result(selected[1], status="Fail"),
         ).encode()
@@ -1479,9 +1388,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             b"qpa_transfer=complete\n",
             b"qpa_transfer=recovered\nqpa_missing_bytes=0\n",
         )
-        result = device.validate_device_mustpass_attempt(
-            campaign, "", recovered
-        )
+        result = device.validate_device_mustpass_attempt(campaign, "", recovered)
         self.assertTrue(result["traversal_complete"])
 
         still_missing = dict(recovered)
@@ -1489,9 +1396,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             b"qpa_missing_bytes=0", b"qpa_missing_bytes=1"
         )
         with self.assertRaisesRegex(cts.CampaignError, "still misses bytes"):
-            device.validate_device_mustpass_attempt(
-                campaign, "", still_missing
-            )
+            device.validate_device_mustpass_attempt(campaign, "", still_missing)
 
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
@@ -1533,21 +1438,14 @@ class VulkanCtsToolingTests(unittest.TestCase):
         status, _ = reported(historical)
         self.assertEqual(status, 0)
 
-        malformed = {
-            "summary.txt": b"cts_rc=1\ncts_rc=0\nmode=smoke\n"
-        }
+        malformed = {"summary.txt": b"cts_rc=1\ncts_rc=0\nmode=smoke\n"}
         status, text = reported(malformed)
         self.assertEqual(status, 1)
         self.assertIn("Vulkan CTS summary is malformed", text)
 
-        qpa_payload = qpa(
-            qpa_result("dEQP-VK.info.build")
-        ).encode()
+        qpa_payload = qpa(qpa_result("dEQP-VK.info.build")).encode()
         recovered = {
-            "summary.txt": (
-                b"cts_rc=0\nmode=smoke\n"
-                b"qpa_transfer=recovered\nqpa_missing_bytes=0\n"
-            ),
+            "summary.txt": (b"cts_rc=0\nmode=smoke\nqpa_transfer=recovered\nqpa_missing_bytes=0\n"),
             "results.qpa": qpa_payload,
         }
         status, _ = reported(recovered)
@@ -1563,44 +1461,29 @@ class VulkanCtsToolingTests(unittest.TestCase):
             with self.subTest(transfer=transfer):
                 status, text = reported(
                     {
-                        "summary.txt": (
-                            b"cts_rc=0\nmode=smoke\n" + transfer
-                        ),
+                        "summary.txt": (b"cts_rc=0\nmode=smoke\n" + transfer),
                         "results.qpa": qpa_payload,
                     }
                 )
                 self.assertEqual(status, 1)
                 self.assertIn("campaign_evidence_error=", text)
 
-        killed = (
-            "Out of memory: Killed process 1604 (deqp-vk) "
-            "total-vm:2793424kB"
-        )
+        killed = "Out of memory: Killed process 1604 (deqp-vk) total-vm:2793424kB"
         status, text = reported(historical, oom_report=killed)
         self.assertEqual(status, 1)
         self.assertIn("guest_out_of_memory=", text)
 
         nonaccepted = {
-            "summary.txt": (
-                b"cts_rc=0\nmode=smoke\nqpa_transfer=complete\n"
-            ),
-            "results.qpa": qpa(
-                qpa_result("dEQP-VK.info.build", status="Fail")
-            ).encode(),
+            "summary.txt": (b"cts_rc=0\nmode=smoke\nqpa_transfer=complete\n"),
+            "results.qpa": qpa(qpa_result("dEQP-VK.info.build", status="Fail")).encode(),
         }
         status, text = reported(nonaccepted)
         self.assertEqual(status, 1)
-        self.assertIn(
-            "CTS exit status disagrees with its delivered QPA", text
-        )
+        self.assertIn("CTS exit status disagrees with its delivered QPA", text)
 
         unknown_status = {
-            "summary.txt": (
-                b"cts_rc=0\nmode=smoke\nqpa_transfer=complete\n"
-            ),
-            "results.qpa": qpa(
-                qpa_result("dEQP-VK.info.build", status="UnknownResult")
-            ).encode(),
+            "summary.txt": (b"cts_rc=0\nmode=smoke\nqpa_transfer=complete\n"),
+            "results.qpa": qpa(qpa_result("dEQP-VK.info.build", status="UnknownResult")).encode(),
         }
         status, text = reported(unknown_status)
         self.assertEqual(status, 1)
@@ -1628,23 +1511,17 @@ class VulkanCtsToolingTests(unittest.TestCase):
             launcher,
         )
         self.assertIn(
-            'selected_count=$(wc -l < "$selected" | tr -d \' \')',
+            "selected_count=$(wc -l < \"$selected\" | tr -d ' ')",
             launcher,
         )
-        self.assertIn(
-            '[ "$cts_cases" -eq "$planned_prefix_count" ]', launcher
-        )
-        self.assertIn(
-            'tail -n +$((planned_prefix_count + 1)) "$selected"', launcher
-        )
-        self.assertEqual(
-            launcher.count("pause_limit=$((pause_start + 20))"), 1
-        )
+        self.assertIn('[ "$cts_cases" -eq "$planned_prefix_count" ]', launcher)
+        self.assertIn('tail -n +$((planned_prefix_count + 1)) "$selected"', launcher)
+        self.assertEqual(launcher.count("pause_limit=$((pause_start + 20))"), 1)
         self.assertIn('[ "$cts_sessions" -lt 8 ] || break', launcher)
         self.assertIn(
             'if [ "$cts_sessions" -eq 1 ] || [ "$status" -eq 0 ]; then\n'
-            '        status=$session_status\n'
-            '    fi',
+            "        status=$session_status\n"
+            "    fi",
             launcher,
         )
         # Syntax checking does not execute the generated retirement delay.
@@ -1672,9 +1549,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 profile.restart_before,
                 "dEQP-VK.fixture.last",
             )
-            selected.write_text(
-                "".join(f"{case}\n" for case in cases), encoding="utf-8"
-            )
+            selected.write_text("".join(f"{case}\n" for case in cases), encoding="utf-8")
             setup_start = launcher.index("restart_matches=$(grep")
             setup_end = launcher.index(': > "$cts_output"', setup_start)
             setup = launcher[setup_start:setup_end]
@@ -1684,8 +1559,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                     "set -eu\n"
                     "chown() { :; }\n"
                     f"selected={shlex.quote(str(selected))}\n"
-                    f"continuation={shlex.quote(str(continuation))}\n"
-                    + setup
+                    f"continuation={shlex.quote(str(continuation))}\n" + setup
                 ),
                 text=True,
                 capture_output=True,
@@ -1698,9 +1572,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
             )
 
             transition_start = launcher.index("    planned_restart=0\n")
-            transition_end = launcher.index(
-                '    [ -s "$run_list" ]', transition_start
-            )
+            transition_end = launcher.index('    [ -s "$run_list" ]', transition_start)
             transition = launcher[transition_start:transition_end]
 
             def run_transition(cts_cases: int) -> tuple[int, int]:
@@ -1715,15 +1587,16 @@ class VulkanCtsToolingTests(unittest.TestCase):
                     f"cts_cases={cts_cases}\n"
                     "planned_prefix_count=2\n"
                     "planned_restart_pending=1\n"
-                    "while :; do\n"
-                    + transition
-                    + 'printf \'%s %s\\n\' "$planned_restart_pending" '
+                    "while :; do\n" + transition + "printf '%s %s\\n' \"$planned_restart_pending\" "
                     '"$planned_restart" > "$state"\n'
                     "break\n"
                     "done\n"
                 )
                 result = subprocess.run(
-                    ["sh"], input=command, text=True, capture_output=True,
+                    ["sh"],
+                    input=command,
+                    text=True,
+                    capture_output=True,
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -1742,9 +1615,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
         ordinary = cts.build_receipt_guest_launcher(
             self.receipt,
-            cts.resolve_receipt_selection(
-                "current-must-pass", (), None, cts.Fraction(2, 16)
-            ),
+            cts.resolve_receipt_selection("current-must-pass", (), None, cts.Fraction(2, 16)),
             timeout=cts.APPLE_MUSTPASS_TIMEOUT,
             progress_timeout=cts.APPLE_MUSTPASS_PROGRESS_TIMEOUT,
             device_exclusions=cts.DEVICE_EXCLUSIONS,
@@ -1757,9 +1628,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
     ) -> None:
         launcher = cts.build_receipt_guest_launcher(
             self.receipt,
-            cts.resolve_receipt_selection(
-                "current-must-pass", (), None, cts.Fraction(3, 16)
-            ),
+            cts.resolve_receipt_selection("current-must-pass", (), None, cts.Fraction(3, 16)),
             timeout=cts.APPLE_MUSTPASS_TIMEOUT,
             progress_timeout=cts.APPLE_MUSTPASS_PROGRESS_TIMEOUT,
             device_exclusions=cts.DEVICE_EXCLUSIONS,
@@ -1785,10 +1654,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 bin_directory.mkdir()
                 stubs = {
                     "date": 'cat "$FAKE_CLOCK"',
-                    "sleep": (
-                        'now=$(($(cat "$FAKE_CLOCK") + 1))\n'
-                        'echo "$now" > "$FAKE_CLOCK"'
-                    ),
+                    "sleep": ('now=$(($(cat "$FAKE_CLOCK") + 1))\necho "$now" > "$FAKE_CLOCK"'),
                 }
                 for name, body in stubs.items():
                     stub = bin_directory / name
@@ -1827,38 +1693,36 @@ class VulkanCtsToolingTests(unittest.TestCase):
 
     def test_device_cli_enforces_the_baked_memory_before_launch(self) -> None:
         fraction03 = cts.apple_mustpass_profile(3)
-        options = argparse.Namespace(
-            campaign=fraction03.identifier, memory_mib=None
-        )
+        options = argparse.Namespace(campaign=fraction03.identifier, memory_mib=None)
         self.assertEqual(device.apply_campaign_profile(options), fraction03)
         self.assertEqual(options.memory_mib, 1280)
 
-        wrong = argparse.Namespace(
-            campaign=fraction03.identifier, memory_mib=1536
-        )
+        wrong = argparse.Namespace(campaign=fraction03.identifier, memory_mib=1536)
         with self.assertRaisesRegex(cts.CampaignError, "baked for 1280 MiB"):
             device.apply_campaign_profile(wrong)
 
         ordinary = cts.apple_mustpass_profile(2)
-        options = argparse.Namespace(
-            campaign=ordinary.identifier, memory_mib=None
-        )
+        options = argparse.Namespace(campaign=ordinary.identifier, memory_mib=None)
         self.assertEqual(device.apply_campaign_profile(options), ordinary)
         self.assertEqual(options.memory_mib, 1536)
 
         with tempfile.TemporaryDirectory() as temporary:
             artifact_root = Path(temporary) / "must-not-exist"
             arguments = (
-                "--device", "fixture",
-                "--campaign", fraction03.identifier,
-                "--memory-mib", "1536",
-                "--artifact-root", str(artifact_root),
+                "--device",
+                "fixture",
+                "--campaign",
+                fraction03.identifier,
+                "--memory-mib",
+                "1536",
+                "--artifact-root",
+                str(artifact_root),
             )
-            with mock.patch.object(device.sys, "platform", "darwin"), \
-                 mock.patch.object(device, "run_campaign") as run, \
-                 self.assertRaisesRegex(
-                     cts.CampaignError, "baked for 1280 MiB"
-                 ):
+            with (
+                mock.patch.object(device.sys, "platform", "darwin"),
+                mock.patch.object(device, "run_campaign") as run,
+                self.assertRaisesRegex(cts.CampaignError, "baked for 1280 MiB"),
+            ):
                 device.main(list(arguments))
             run.assert_not_called()
             self.assertFalse(artifact_root.exists())
@@ -1866,9 +1730,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
     def test_device_summary_must_match_the_baked_memory_profile(self) -> None:
         profile = cts.apple_mustpass_profile(3)
         _, artifacts = self._device_fraction_artifacts("Pass", fraction=3)
-        result = device.validate_device_mustpass_attempt(
-            profile.identifier, "", artifacts
-        )
+        result = device.validate_device_mustpass_attempt(profile.identifier, "", artifacts)
         self.assertTrue(result["traversal_complete"])
         self.assertTrue(result["accepted_statuses"])
 
@@ -1881,13 +1743,9 @@ class VulkanCtsToolingTests(unittest.TestCase):
         ):
             with self.subTest(mutation=new):
                 changed = dict(artifacts)
-                changed["summary.txt"] = artifacts["summary.txt"].replace(
-                    old, new
-                )
+                changed["summary.txt"] = artifacts["summary.txt"].replace(old, new)
                 with self.assertRaisesRegex(cts.CampaignError, error):
-                    device.validate_device_mustpass_attempt(
-                        profile.identifier, "", changed
-                    )
+                    device.validate_device_mustpass_attempt(profile.identifier, "", changed)
 
     def test_a_guest_memory_kill_ends_the_device_wait_and_still_reports(
         self,
@@ -1914,10 +1772,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 qpa_result("dEQP-VK.api.smoke.create_sampler"),
                 qpa_result("dEQP-VK.api.smoke.create_shader", "Fail"),
             ).encode(),
-            "skipped.txt": (
-                b"guest-memory\tdEQP-VK.reconvergence.maximal.compute"
-                b".nesting4.0.1\n"
-            ),
+            "skipped.txt": (b"guest-memory\tdEQP-VK.reconvergence.maximal.compute.nesting4.0.1\n"),
         }
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
@@ -1933,18 +1788,114 @@ class VulkanCtsToolingTests(unittest.TestCase):
         self.assertNotIn("vulkan_campaign_complete=", text)
         self.assertNotIn("vulkan_statuses_accepted=", text)
 
+    def test_device_transport_failure_is_redacted_in_both_reports(self) -> None:
+        name = "Fixture Display"
+        diagnostic = f"{name}: vhost-user connection failed: disconnected"
+        raw = diagnostic + "\n"
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw.encode()))
+            return mock.Mock(**{"poll.side_effect": [None, 0, 0]})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        printed = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            mock.patch.object(device, "launch_environment"),
+            mock.patch.object(device.ios_device.DeviceLog, "start", start),
+            mock.patch.object(device.time, "sleep"),
+            contextlib.redirect_stdout(printed),
+        ):
+            log = Path(scratch) / "console.log"
+            transcript, oom_report, transport_report = device.run_campaign(
+                options, log, device.ios_device.device_pattern(name)
+            )
+            self.assertEqual(transcript, raw)
+            self.assertNotIn(name, log.read_text())
+            status = device.report({}, transcript, oom_report, transport_report=transport_report)
+        self.assertEqual(status, 1)
+        text = printed.getvalue()
+        filtered = "<device>: vhost-user connection failed: disconnected"
+        self.assertIn(f"to transport what it has: {filtered}", text)
+        self.assertIn(f"lost_vhost_user_transport={filtered}", text)
+        self.assertNotIn(name, text)
+
+    def test_device_console_redacts_malformed_artifact_lines(self) -> None:
+        name = b"Fixture Display"
+        raw = (
+            b"invalid UML_CTS_ARTIFACT_END| sequence from Fixture Display\r\n"
+            b"device: UML_CTS_ARTIFACT_END|summary.txt|1 from Fixture Display\n"
+            b"device: UML_CTS_ARTIFACT_END|Fixture Display|1\n"
+            b"device: UML_CTS_ARTIFACT_CHUNK|summary.txt|0|RG=\n"
+            b"diagnostic RG contains UML_CTS_ARTIFACT_CHUNK|summary.txt|0|+RG/\n"
+        )
+        output = io.BytesIO()
+        capture = device.ios_device.DeviceLog(
+            output,
+            device.ios_device.device_pattern(name.decode(), "RG"),
+            retain=True,
+            keep=device.artifact_frame_offset,
+        )
+        capture.copy(io.BytesIO(raw))
+        self.assertEqual(capture.transcript(), raw.decode())
+        self.assertEqual(
+            output.getvalue(), raw.replace(name, b"<device>").replace(b"RG", b"<device>")
+        )
+
+    def test_device_console_keeps_frames_decodable(self) -> None:
+        # The gzip payload contains the synthetic device name between base64
+        # delimiters, where ordinary diagnostic text would mask it.
+        encoded = (
+            "H4sIAAAAAAAA/wFAAL//9bFlIkpYt5HfavHYMD5hzcS7hsPRxCcQPDRMQYnrLx"
+            "571dR+RG/OwqPYEXNhEOV4G8zOppZ2LmEWxunJLZm/NTsVwb1AAAAA"
+        )
+        compressed = base64.b64decode(encoded)
+        name = "summary.txt"
+        frames = [
+            f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|"
+            f"{hashlib.sha256(compressed).hexdigest()}",
+            f"UML_CTS_ARTIFACT_CHUNK|{name}|0|{encoded}",
+            f"UML_CTS_ARTIFACT_ACK|{name}|0",
+            f"UML_CTS_ARTIFACT_END|{name}|1",
+        ]
+        raw = "".join(f"RG: {frame}\r\n" for frame in frames).encode()
+
+        def start(capture, _command, **_kwargs):
+            capture.copy(io.BytesIO(raw))
+            return mock.Mock(**{"poll.return_value": 0})
+
+        options = argparse.Namespace(device="fixture", timeout=10, stall_timeout=5)
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            mock.patch.object(device, "launch_environment"),
+            mock.patch.object(device.ios_device.DeviceLog, "start", start),
+        ):
+            log = Path(scratch) / "console.log"
+            transcript, _, _ = device.run_campaign(
+                options, log, device.ios_device.device_pattern("RG")
+            )
+            self.assertEqual(transcript, raw.decode())
+            kept = log.read_bytes()
+            self.assertEqual(kept, raw.replace(b"RG: ", b"<device>: "))
+            delivered = kept.replace(f"<device>: {frames[2]}\r\n".encode(), b"")
+            self.assertEqual(
+                device.cts.decode_artifacts(delivered.decode()), {name: gzip.decompress(compressed)}
+            )
+
     def _device_wait(self, killed: str) -> tuple[float, str | None]:
         """Drive the device console wait over a scripted transcript."""
 
         clock = {"now": 0.0}
 
         class Console:
-            def __init__(self, *_arguments, stdout=None, **_keywords) -> None:
+            def __init__(self) -> None:
                 self.returncode = None
-                stdout.write(b"Kernarium Vulkan CTS mustpass campaign enabled\n")
-                if killed:
-                    stdout.write(killed.encode())
-                stdout.flush()
+
+            @staticmethod
+            def start(capture, _command, **_keywords):
+                text = "Kernarium Vulkan CTS mustpass campaign enabled\n" + killed
+                capture.copy(io.BytesIO(text.encode()))
+                return Console()
 
             def poll(self) -> None:
                 return None
@@ -1972,25 +1923,23 @@ class VulkanCtsToolingTests(unittest.TestCase):
             log = Path(temporary) / "console.log"
             with contextlib.ExitStack() as stack:
                 stack.enter_context(
-                    mock.patch.object(device.subprocess, "Popen", Console)
+                    mock.patch.object(device.ios_device.DeviceLog, "start", Console.start)
                 )
                 stack.enter_context(
-                    mock.patch.object(
-                        device.time, "monotonic", lambda: clock["now"]
-                    )
+                    mock.patch.object(device.time, "monotonic", lambda: clock["now"])
                 )
                 stack.enter_context(
                     mock.patch.object(
                         device.time,
                         "sleep",
-                        lambda seconds: clock.__setitem__(
-                            "now", clock["now"] + seconds
-                        ),
+                        lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
                     )
                 )
                 stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
                 try:
-                    _, report, _ = device.run_campaign(options, log)
+                    _, report, _ = device.run_campaign(
+                        options, log, device.ios_device.device_pattern(options.device)
+                    )
                 except cts.common.CampaignError as error:
                     self.assertIn("stopped growing", str(error))
                     report = None
@@ -2005,11 +1954,7 @@ class VulkanCtsToolingTests(unittest.TestCase):
                 cts.apple_mustpass_campaign(index),
                 f"vulkan-mustpass-{index:02d}of16-v{version}",
             )
-        self.assertIsNone(
-            cts.apple_mustpass_profile_for_campaign(
-                "vulkan-mustpass-03of16-v3"
-            )
-        )
+        self.assertIsNone(cts.apple_mustpass_profile_for_campaign("vulkan-mustpass-03of16-v3"))
         with self.assertRaises(cts.CampaignError):
             cts.apple_mustpass_campaign(cts.APPLE_MUSTPASS_FRACTIONS)
 

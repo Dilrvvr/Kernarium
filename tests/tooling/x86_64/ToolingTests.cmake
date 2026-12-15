@@ -8,7 +8,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_fex_pinned_source.py
         --pinned-source ${PROJECT_SOURCE_DIR}/tools/fex-tests/pinned_source.py
     LABELS x86-64
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # The FEX campaign parses the gadget runner's result line, so its contract is
 # checked against the runner itself. The runner exists only in unit trees that
@@ -21,7 +22,8 @@ if(TARGET uml_x86_64_fex_asm_runner)
             --runner $<TARGET_FILE:uml_x86_64_fex_asm_runner>
             --campaign ${PROJECT_SOURCE_DIR}/tools/fex-tests/run-asm-corpus.py
         LABELS cpu;x86-64
-        TIMEOUT 120)
+        TIMEOUT 120
+    )
     # Repository corpus cases reach the runner through the producer's
     # configuration encoder and are accepted only on a matching native run.
     uml_add_tooling_test(
@@ -31,7 +33,8 @@ if(TARGET uml_x86_64_fex_asm_runner)
             --runner $<TARGET_FILE:uml_x86_64_fex_asm_runner>
             --producer ${PROJECT_SOURCE_DIR}/tools/x86-tests/build-unit-corpus.py
         LABELS cpu;x86-64
-        TIMEOUT 120)
+        TIMEOUT 120
+    )
 endif()
 
 # The pinned x86-64 gadget region (darwin/cpu/x86_64/gadgets/engine/region.inc)
@@ -40,13 +43,16 @@ endif()
 # the arm64 region.
 set(_uml_x86_64_gadget_region_images)
 if(TARGET uml_x86_64_gadgets)
-    foreach(_uml_x86_64_gadget_region_image IN ITEMS
-            uml-darwin
-            uml_x86_64_fex_asm_runner
-            uml_emulator_api_tests)
+    foreach(
+        _uml_x86_64_gadget_region_image
+        IN
+        ITEMS uml-darwin uml_x86_64_fex_asm_runner uml_emulator_api_tests
+    )
         if(TARGET ${_uml_x86_64_gadget_region_image})
-            list(APPEND _uml_x86_64_gadget_region_images
-                $<TARGET_FILE:${_uml_x86_64_gadget_region_image}>)
+            list(
+                APPEND _uml_x86_64_gadget_region_images
+                $<TARGET_FILE:${_uml_x86_64_gadget_region_image}>
+            )
         endif()
     endforeach()
 endif()
@@ -57,7 +63,8 @@ if(_uml_x86_64_gadget_region_images AND APPLE)
             ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_gadget_region_layout.py
             ${_uml_x86_64_gadget_region_images}
         LABELS cpu;x86-64
-        TIMEOUT 120)
+        TIMEOUT 120
+    )
 endif()
 
 # fit_slots.py reports the slot each group of the engine needs from an assembly
@@ -72,7 +79,8 @@ if(_uml_x86_64_gadget_region_images AND APPLE AND CMAKE_GENERATOR MATCHES "Ninja
             --build-dir ${CMAKE_BINARY_DIR}
             --ninja ${CMAKE_MAKE_PROGRAM}
         LABELS cpu;x86-64
-        TIMEOUT 600)
+        TIMEOUT 600
+    )
 endif()
 
 # The manual x86-64 guest runners: their options, their refusals and the
@@ -84,7 +92,32 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_guest_runners.py
         --runners ${PROJECT_SOURCE_DIR}/tests/integration/x86_64
     LABELS x86-64
-    TIMEOUT 120)
+    TIMEOUT 120
+)
+
+# Test-only hooks stay out of production targets: the product object of the
+# guest sampler defines the executor's five hooks and nothing of the sampler,
+# and, where the unit tree builds it, the test variant of the same source
+# defines the controls that the product lacks.
+if(TARGET uml_x86_64_gadgets AND CMAKE_NM)
+    set(_uml_sampler_variant_object)
+    if(TARGET uml_x86_64_guest_sampler_test_variant)
+        set(_uml_sampler_variant_object
+            --variant
+            "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_guest_sampler_test_variant>,INCLUDE,/guest_sampler[.]cpp[.]o$>"
+        )
+    endif()
+    uml_add_tooling_test(
+        NAME x86-64-guest-sampler-exports
+        COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_guest_sampler_exports.py
+            --nm ${CMAKE_NM} --product
+            "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_gadgets>,INCLUDE,/guest_sampler[.]cpp[.]o$>"
+            ${_uml_sampler_variant_object}
+        LABELS cpu;x86-64
+        TIMEOUT 120
+    )
+endif()
 
 # x22 holds the run's software-TLB base (`_tlb` in
 # darwin/cpu/x86_64/gadgets/engine/common.inc), so no other source of the
@@ -93,9 +126,13 @@ uml_add_tooling_test(
 # the host frame's save and restore.
 set(_uml_x86_64_tlb_register_object)
 if(TARGET uml_x86_64_gadgets AND CMAKE_OBJDUMP)
-    set(_uml_x86_64_tlb_register_object --objdump ${CMAKE_OBJDUMP} --object
+    set(_uml_x86_64_tlb_register_object
+        --objdump
+        ${CMAKE_OBJDUMP}
+        --object
         uml_x86_64_gadgets
-        "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_gadgets>,INCLUDE,/engine[.]S[.]o$>")
+        "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_gadgets>,INCLUDE,/engine[.]S[.]o$>"
+    )
 endif()
 uml_add_tooling_test(
     NAME x86-64-gadget-tlb-register
@@ -103,7 +140,8 @@ uml_add_tooling_test(
         ${PROJECT_SOURCE_DIR}/tests/tooling/x86_64/test_gadget_tlb_register.py
         ${PROJECT_SOURCE_DIR} ${_uml_x86_64_tlb_register_object}
     LABELS cpu;x86-64
-    TIMEOUT 60)
+    TIMEOUT 60
+)
 
 # A helper call may clobber x0 to x17, so no gadget reads one of x2 to x17 on
 # any path after a call before writing it again. The check reads the engine
@@ -116,5 +154,6 @@ if(TARGET uml_x86_64_gadgets AND CMAKE_OBJDUMP)
             --objdump ${CMAKE_OBJDUMP} --object uml_x86_64_gadgets
             "$<FILTER:$<TARGET_OBJECTS:uml_x86_64_gadgets>,INCLUDE,/engine[.]S[.]o$>"
         LABELS cpu;x86-64
-        TIMEOUT 300)
+        TIMEOUT 300
+    )
 endif()

@@ -20,43 +20,35 @@ def fail(message: str) -> None:
     raise SystemExit(f"release signing fixture: {message}")
 
 
-APEXKEYS = "\n".join([
-    'name="com.android.adbd.apex" public_key="packages/modules/adb/apex/com.android.adbd.avbpubkey" '
-    'private_key="packages/modules/adb/apex/com.android.adbd.pem" '
-    'container_certificate="packages/modules/adb/apex/com.android.adbd.x509.pem" '
-    'container_private_key="packages/modules/adb/apex/com.android.adbd.pk8" partition="system"',
-    'name="com.android.tethering.apex" public_key="x" private_key="packages/modules/Connectivity/apex/com.android.tethering.pem" '
-    'container_certificate="build/make/target/product/security/testkey.x509.pem" '
-    'container_private_key="build/make/target/product/security/testkey.pk8" partition="system"',
-    'name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED" '
-    'container_certificate="PRESIGNED" container_private_key="PRESIGNED" partition="system"',
-    "",
-])
-APKCERTS = "\n".join([
-    'name="Settings.apk" certificate="build/make/target/product/security/platform.x509.pem" '
-    'private_key="build/make/target/product/security/platform.pk8" partition="system_ext"',
-    'name="WifiDialog.apk" certificate="packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog.x509.pem" '
-    'private_key="packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog.pk8" partition="system"',
-    'name="Presigned.apk" certificate="PRESIGNED" private_key="" partition="product"',
-    'name="CtsHelper.apk" certificate="cts/certs/cts-testkey1.x509.pem" private_key="cts/certs/cts-testkey1.pk8" partition="data"',
-    "",
-])
-PLATFORM_CERT = (
-    "-----BEGIN CERTIFICATE-----\n"
-    "AAECAwQFBgcICQ==\n"
-    "-----END CERTIFICATE-----\n"
+APEXKEYS = "\n".join(
+    [
+        'name="com.android.adbd.apex" public_key="packages/modules/adb/apex/com.android.adbd.avbpubkey" '
+        'private_key="packages/modules/adb/apex/com.android.adbd.pem" '
+        'container_certificate="packages/modules/adb/apex/com.android.adbd.x509.pem" '
+        'container_private_key="packages/modules/adb/apex/com.android.adbd.pk8" partition="system"',
+        'name="com.android.tethering.apex" public_key="x" private_key="packages/modules/Connectivity/apex/com.android.tethering.pem" '
+        'container_certificate="build/make/target/product/security/testkey.x509.pem" '
+        'container_private_key="build/make/target/product/security/testkey.pk8" partition="system"',
+        'name="com.android.apex.cts.shim.apex" public_key="PRESIGNED" private_key="PRESIGNED" '
+        'container_certificate="PRESIGNED" container_private_key="PRESIGNED" partition="system"',
+        "",
+    ]
 )
+APKCERTS = "\n".join(
+    [
+        'name="Settings.apk" certificate="build/make/target/product/security/platform.x509.pem" '
+        'private_key="build/make/target/product/security/platform.pk8" partition="system_ext"',
+        'name="WifiDialog.apk" certificate="packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog.x509.pem" '
+        'private_key="packages/modules/Wifi/WifiDialog/certs/com.android.wifi.dialog.pk8" partition="system"',
+        'name="Presigned.apk" certificate="PRESIGNED" private_key="" partition="product"',
+        'name="CtsHelper.apk" certificate="cts/certs/cts-testkey1.x509.pem" private_key="cts/certs/cts-testkey1.pk8" partition="data"',
+        "",
+    ]
+)
+PLATFORM_CERT = "-----BEGIN CERTIFICATE-----\nAAECAwQFBgcICQ==\n-----END CERTIFICATE-----\n"
 # The AOSP public test certificate and the LineageOS release certificate.
-AOSP_CERT = (
-    "-----BEGIN CERTIFICATE-----\n"
-    "CgsMDQ4PEBESEw==\n"
-    "-----END CERTIFICATE-----\n"
-)
-LINEAGE_CERT = (
-    "-----BEGIN CERTIFICATE-----\n"
-    "FBUWFxgZGhscHQ==\n"
-    "-----END CERTIFICATE-----\n"
-)
+AOSP_CERT = "-----BEGIN CERTIFICATE-----\nCgsMDQ4PEBESEw==\n-----END CERTIFICATE-----\n"
+LINEAGE_CERT = "-----BEGIN CERTIFICATE-----\nFBUWFxgZGhscHQ==\n-----END CERTIFICATE-----\n"
 
 
 def otacerts(*certificates: str) -> bytes:
@@ -66,7 +58,8 @@ def otacerts(*certificates: str) -> bytes:
             archive.writestr(f"cert{index}.x509.pem", certificate)
     return buffer.getvalue()
 
-FAKE_SIGNER = r'''#!/usr/bin/env python3
+
+FAKE_SIGNER = r"""#!/usr/bin/env python3
 import io, os, sys, zipfile
 args = sys.argv[1:]
 open(RECORD, "w").write("\n".join(args) + "\n")
@@ -111,7 +104,7 @@ print("           : com.android.adbd.apex                                       
 if mode == "leak":
     print("    signing: com.android.tethering.apex                                              container (build/make/target/product/security/testkey)")
 print("NOT signing: Presigned.apk (skipped due to special cert string)")
-'''
+"""
 
 
 def build_target_files(path: Path, ota: str) -> None:
@@ -128,9 +121,7 @@ def build_target_files(path: Path, ota: str) -> None:
         archive.writestr("META/apkcerts.txt", APKCERTS)
         archive.writestr("IMAGES/userdata.img", b"seed")
         archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts(*system))
-        archive.writestr(
-            "RECOVERY/RAMDISK/system/etc/security/otacerts.zip", otacerts(*recovery)
-        )
+        archive.writestr("RECOVERY/RAMDISK/system/etc/security/otacerts.zip", otacerts(*recovery))
 
 
 def build_keys(path: Path, *, skip: str | None = None, loose: bool = False) -> None:
@@ -167,8 +158,17 @@ def entries(path: Path) -> list[str]:
 
 
 def run_case(
-    sign_release, work: Path, name: str, mode: str, *, skip: str | None = None, loose: bool = False,
-    key_mode: int = 0o700, ota: str = "ok", collide: bool = False, build_variant: str = "user",
+    sign_release,
+    work: Path,
+    name: str,
+    mode: str,
+    *,
+    skip: str | None = None,
+    loose: bool = False,
+    key_mode: int = 0o700,
+    ota: str = "ok",
+    collide: bool = False,
+    build_variant: str = "user",
 ):
     case = work / name
     case.mkdir()
@@ -189,9 +189,7 @@ def run_case(
     host_bin.mkdir()
     record = case / "record.txt"
     signer = host_bin / "sign_target_files_apks"
-    signer.write_text(
-        FAKE_SIGNER.replace("RECORD", repr(str(record))).replace("MODE", repr(mode))
-    )
+    signer.write_text(FAKE_SIGNER.replace("RECORD", repr(str(record))).replace("MODE", repr(mode)))
     os.chmod(signer, 0o755)
     scratch = case / "scratch"
     scratch.mkdir()
@@ -244,9 +242,14 @@ def main() -> None:
         signer_cwd = Path(Path(ok["record"]).with_name("record.txt.cwd").read_text())
         if arguments[arguments.index("-d") + 1] != "keys":
             fail("the default key directory is not the relative name of the key link")
-        if signer_cwd.parent.resolve() != ok["scratch"].resolve() or str(ok["keys"]) in " ".join(arguments):
+        if signer_cwd.parent.resolve() != ok["scratch"].resolve() or str(ok["keys"]) in " ".join(
+            arguments
+        ):
             fail("signing did not run in a private work directory")
-        if Path(Path(ok["record"]).with_name("record.txt.keys").read_text()) != ok["keys"].resolve():
+        if (
+            Path(Path(ok["record"]).with_name("record.txt.keys").read_text())
+            != ok["keys"].resolve()
+        ):
             fail("keys/ does not link the key directory")
         copy = f"{ok['scratch']}/{signer_cwd.name}/keys"
         expected = {
@@ -290,35 +293,49 @@ def main() -> None:
             ("collide", {"mode": "ok", "collide": True}, "the name of the key link"),
             ("fail", {"mode": "fail"}, "sign_target_files_apks failed"),
             (
-                "ota-aosp", {"mode": "ok", "ota": "ota-aosp"},
+                "ota-aosp",
+                {"mode": "ok", "ota": "ota-aosp"},
                 "RECOVERY/RAMDISK/system/etc/security/otacerts.zip still trusts a public",
             ),
             (
-                "ota-lineage", {"mode": "ok", "ota": "ota-lineage"},
+                "ota-lineage",
+                {"mode": "ok", "ota": "ota-lineage"},
                 "RECOVERY/RAMDISK/system/etc/security/otacerts.zip still trusts a public",
             ),
             (
-                "ota-system-aosp", {"mode": "ok", "ota": "ota-system-aosp"},
+                "ota-system-aosp",
+                {"mode": "ok", "ota": "ota-system-aosp"},
                 "SYSTEM/etc/security/otacerts.zip still trusts a public",
             ),
             (
-                "ota-missing", {"mode": "ok", "ota": "ota-missing"},
+                "ota-missing",
+                {"mode": "ok", "ota": "ota-missing"},
                 "RECOVERY/RAMDISK/system/etc/security/otacerts.zip omits the release",
             ),
             (
-                "userdebug", {"mode": "ok", "build_variant": "userdebug"},
+                "userdebug",
+                {"mode": "ok", "build_variant": "userdebug"},
                 "a userdebug build is not signed with the release keys",
             ),
-            ("missing", {"mode": "ok", "skip": "com.android.adbd.pem"}, "lacks: com.android.adbd.pem"),
+            (
+                "missing",
+                {"mode": "ok", "skip": "com.android.adbd.pem"},
+                "lacks: com.android.adbd.pem",
+            ),
             ("loose", {"mode": "ok", "loose": True}, "accessible to group or others"),
             ("open-dir", {"mode": "ok", "key_mode": 0o755}, "must not be accessible"),
         ):
             outcome = run_case(sign_release, work, label, **case_args)
             if text not in str(outcome.get("error", "")):
-                fail(f"{label}: expected a refusal containing {text!r}, got {outcome.get('error')!r}")
+                fail(
+                    f"{label}: expected a refusal containing {text!r}, got {outcome.get('error')!r}"
+                )
             if entries(outcome["scratch"]):
                 fail(f"{label}: a private work directory survived the refusal")
-            if label in ("loose", "open-dir", "missing", "collide", "userdebug") and Path(outcome["record"]).exists():
+            if (
+                label in ("loose", "open-dir", "missing", "collide", "userdebug")
+                and Path(outcome["record"]).exists()
+            ):
                 fail(f"{label}: the signer ran despite the refusal")
         mode = stat.S_IMODE(os.stat(work / "ok" / "source-keys").st_mode)
         if mode != 0o700 or entries(work / "ok" / "source-keys") != entries(ok["keys"]):

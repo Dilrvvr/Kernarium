@@ -55,7 +55,9 @@ NV21 = 17
 # the chart as the camera drew it needs this turn, and an application turns it by the stated orientation
 # (the front camera's, 270, plus the half turn the host already made).
 FRAME_TURN = {FRONT: 180, BACK: 0}
-INFO_PATTERN = re.compile(r"^orientation=(\d+) facing=(\d+) preview=(\d+)x(\d+) format=(\d+) camera=(\d+)$")
+INFO_PATTERN = re.compile(
+    r"^orientation=(\d+) facing=(\d+) preview=(\d+)x(\d+) format=(\d+) camera=(\d+)$"
+)
 FRAME_SECONDS = 60
 SETTLE_SECONDS = 4
 COMMAND_SECONDS = 120
@@ -68,7 +70,15 @@ class Failure(Exception):
 class Info:
     """What the probe wrote of a camera: ``orientation=270 facing=1 preview=640x480 format=17 camera=1``."""
 
-    def __init__(self, orientation: int, facing: int, width: int, height: int, preview_format: int, camera: int) -> None:
+    def __init__(
+        self,
+        orientation: int,
+        facing: int,
+        width: int,
+        height: int,
+        preview_format: int,
+        camera: int,
+    ) -> None:
         self.orientation, self.facing, self.width, self.height = orientation, facing, width, height
         self.preview_format, self.camera = preview_format, camera
 
@@ -106,12 +116,16 @@ def check_camera(camera: int, info: Info, frame: bytes) -> list[str]:
     if info.camera != camera:
         problems.append(f"the probe opened camera {info.camera}, not {camera}")
     if info.orientation != orientation:
-        problems.append(f"camera {camera} states an orientation of {info.orientation}, not {orientation}")
+        problems.append(
+            f"camera {camera} states an orientation of {info.orientation}, not {orientation}"
+        )
     if info.facing != facing:
         problems.append(f"camera {camera} states facing {info.facing}, not {facing}")
     if info.preview_format != NV21:
         # The frame is read as NV21 only if that is what the framework says it is.
-        return problems + [f"camera {camera}: the preview format is {info.preview_format}, not NV21 ({NV21})"]
+        return problems + [
+            f"camera {camera}: the preview format is {info.preview_format}, not NV21 ({NV21})"
+        ]
     try:
         luma = chart.luma_of_nv21(frame, info.width, info.height)
     except ValueError as problem:
@@ -119,17 +133,29 @@ def check_camera(camera: int, info: Info, frame: bytes) -> list[str]:
     views = chart.upright_views(luma, info.width, info.height, CHART_TAG[camera])
     if views != [(FRAME_TURN[camera], False)]:
         others = chart.upright_views(luma, info.width, info.height)
-        other = f" (it is another camera's chart: upright after {others})" if not views and others else ""
-        problems.append(f"camera {camera}: the chart of tag {CHART_TAG[camera]:#06x} is upright after the turns {views} of the frame, "
-                        f"not after {[(FRAME_TURN[camera], False)]}{other}")
+        other = (
+            f" (it is another camera's chart: upright after {others})"
+            if not views and others
+            else ""
+        )
+        problems.append(
+            f"camera {camera}: the chart of tag {CHART_TAG[camera]:#06x} is upright after the turns {views} of the frame, "
+            f"not after {[(FRAME_TURN[camera], False)]}{other}"
+        )
     return problems
 
 
-def read_camera(guest: rac.Guest, adb: str, camera: int, output: pathlib.Path) -> tuple[Info, bytes]:
+def read_camera(
+    guest: rac.Guest, adb: str, camera: int, output: pathlib.Path
+) -> tuple[Info, bytes]:
     package = probe.PACKAGE
     guest.adb_run("shell", f"am force-stop {package}")
-    guest.adb_run("shell", f"run-as {package} rm -f files/frame.nv21 files/frame.tmp files/info.txt")
-    started = guest.adb_run("shell", f"am start -W -n {probe.COMPONENT} --ei camera {camera}", timeout=COMMAND_SECONDS)
+    guest.adb_run(
+        "shell", f"run-as {package} rm -f files/frame.nv21 files/frame.tmp files/info.txt"
+    )
+    started = guest.adb_run(
+        "shell", f"am start -W -n {probe.COMPONENT} --ei camera {camera}", timeout=COMMAND_SECONDS
+    )
     print(f"camera {camera} start: {started.stdout.strip()!r}")
     deadline = time.monotonic() + FRAME_SECONDS
     while time.monotonic() < deadline:
@@ -137,12 +163,19 @@ def read_camera(guest: rac.Guest, adb: str, camera: int, output: pathlib.Path) -
             break
         time.sleep(1)
     else:
-        raise Failure(f"camera {camera}: no preview frame reached the probe within {FRAME_SECONDS} s")
+        raise Failure(
+            f"camera {camera}: no preview frame reached the probe within {FRAME_SECONDS} s"
+        )
     time.sleep(SETTLE_SECONDS)  # later frames: the exposure has settled
     info = parse_info(guest.adb_run("shell", f"run-as {package} cat files/info.txt").stdout)
-    frame = subprocess.run([adb, "-s", guest.serial, "exec-out", "run-as", package, "cat", "files/frame.nv21"],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=COMMAND_SECONDS, check=False).stdout
+    frame = subprocess.run(
+        [adb, "-s", guest.serial, "exec-out", "run-as", package, "cat", "files/frame.nv21"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=COMMAND_SECONDS,
+        check=False,
+    ).stdout
     (output / f"frame-{camera}.nv21").write_bytes(frame)
     guest.adb_run("shell", f"am force-stop {package}")
     return info, frame
@@ -161,7 +194,9 @@ def main() -> int:
         print(f"the runner is for the {PROFILE} profile in the live mode", file=sys.stderr)
         return 2
     options.hardware_input = False
-    plan = rac.make_plan(rac.DEFAULT_LAYOUTS[PROFILE], PROFILE, "live", options.switch_rounds, options.leave_trials)
+    plan = rac.make_plan(
+        rac.DEFAULT_LAYOUTS[PROFILE], PROFILE, "live", options.switch_rounds, options.leave_trials
+    )
     adb = rac.boot_android.resolve_executable(options.adb, sdk_fallback=True)
     private = pathlib.Path(tempfile.mkdtemp(prefix="uml-front-"))
     guest = None
@@ -170,7 +205,9 @@ def main() -> int:
         guest = rac.start_guest(options, plan, adb, private)
         output = options.output_dir or private
         output.mkdir(parents=True, exist_ok=True)
-        installed = guest.adb_run("install", "-r", "-g", str(apk), timeout=COMMAND_SECONDS).stdout.strip()
+        installed = guest.adb_run(
+            "install", "-r", "-g", str(apk), timeout=COMMAND_SECONDS
+        ).stdout.strip()
         if "Success" not in installed:
             raise Failure(f"the probe was not installed: {installed!r}")
         guest.adb_run("shell", f"pm grant {probe.PACKAGE} android.permission.CAMERA")
@@ -181,19 +218,29 @@ def main() -> int:
         problems = []
         for camera in (FRONT, BACK):
             info, frame = read_camera(guest, adb, camera, output)
-            print(f"camera {camera}: orientation {info.orientation} facing {info.facing} preview "
-                  f"{info.width}x{info.height} format {info.preview_format}, {len(frame)} bytes")
+            print(
+                f"camera {camera}: orientation {info.orientation} facing {info.facing} preview "
+                f"{info.width}x{info.height} format {info.preview_format}, {len(frame)} bytes"
+            )
             problems += check_camera(camera, info, frame)
             if stated.get(str(camera)) not in (None, info.orientation):
-                problems.append(f"camera {camera}: the camera service states {stated[str(camera)]}, API 1 says "
-                                f"{info.orientation}")
+                problems.append(
+                    f"camera {camera}: the camera service states {stated[str(camera)]}, API 1 says "
+                    f"{info.orientation}"
+                )
         if stated.get(str(FRONT)) is None:
             problems.append("the camera service's dump states no orientation for camera 1")
         if problems:
             raise Failure("; ".join(problems))
         print("PASS")
         return 0
-    except (Failure, rac.boot_android.LauncherError, subprocess.TimeoutExpired, OSError, ValueError) as problem:
+    except (
+        Failure,
+        rac.boot_android.LauncherError,
+        subprocess.TimeoutExpired,
+        OSError,
+        ValueError,
+    ) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         if guest is not None and not isinstance(problem, rac.boot_android.LauncherError):
             rac.print_camera_log(guest)

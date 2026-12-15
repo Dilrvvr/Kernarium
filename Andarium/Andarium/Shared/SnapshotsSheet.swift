@@ -137,40 +137,12 @@ struct SnapshotList: View {
     @ViewBuilder
     private func row(_ item: SnapshotSummary) -> some View {
         let store = model.snapshots
-        let restoreRefusal = store.restoreRefusal(of: item)
         link(.snapshot(item.id)) {
             SnapshotRow(item: item, frees: store.frees(item))
         }
         .listRowBackground(store.fresh == item.id ? Color.accentColor.opacity(0.16) : nil)
         .animation(.default, value: store.fresh)
-        .swipeActions(edge: .trailing) {
-            Button {
-                store.deleteTarget = item.id
-            } label: {
-                Label("Delete", systemImage: "trash")
-            }
-            .tint(.red)
-            .disabled(store.deleteRefusal(of: item) != nil)
-        }
-        .contextMenu {
-            Button {
-                store.restoreTarget = item.id
-            } label: {
-                Label("Restore\u{2026}", systemImage: "clock.arrow.circlepath")
-            }
-            .disabled(restoreRefusal != nil)
-            Button {
-                store.requestRename(item.id)
-            } label: {
-                Label("Rename\u{2026}", systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                store.deleteTarget = item.id
-            } label: {
-                Label("Delete\u{2026}", systemImage: "trash")
-            }
-            .disabled(store.deleteRefusal(of: item) != nil)
-        }
+        .modifier(SnapshotRowActions(item: item))
         .accessibilityIdentifier("snapshot-row")
     }
 
@@ -214,18 +186,61 @@ private struct Facts: View {
     }
 }
 
+/// What a snapshot's row in a list offers: swipe to delete, and a long press
+/// for Restore, Rename and Delete.
+struct SnapshotRowActions: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let item: SnapshotSummary
+
+    func body(content: Content) -> some View {
+        let store = model.snapshots
+        let restoreRefusal = store.restoreRefusal(of: item)
+        content
+            .swipeActions(edge: .trailing) {
+                Button {
+                    store.deleteTarget = item.id
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .tint(.red)
+                .disabled(store.deleteRefusal(of: item) != nil)
+            }
+            .contextMenu {
+                Button {
+                    store.restoreTarget = item.id
+                } label: {
+                    Label("Restore\u{2026}", systemImage: "clock.arrow.circlepath")
+                }
+                .disabled(restoreRefusal != nil)
+                Button {
+                    store.requestRename(item.id)
+                } label: {
+                    Label("Rename\u{2026}", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    store.deleteTarget = item.id
+                } label: {
+                    Label("Delete\u{2026}", systemImage: "trash")
+                }
+                .disabled(store.deleteRefusal(of: item) != nil)
+            }
+    }
+}
+
 /// One snapshot in the list: its name (or when it was taken), when and from
 /// which system image, and what deleting it frees.
 struct SnapshotRow: View {
     let item: SnapshotSummary
     /// What deleting it frees; nil while it is not measured.
     let frees: SnapshotFigure?
+    /// False for a snapshot nothing measures: the row has no figure at all.
+    var showsSize = true
 
     var body: some View {
         HStack(spacing: 12) {
             words
             Spacer(minLength: 8)
-            size
+            if showsSize { size }
         }
         .padding(.vertical, 2)
     }

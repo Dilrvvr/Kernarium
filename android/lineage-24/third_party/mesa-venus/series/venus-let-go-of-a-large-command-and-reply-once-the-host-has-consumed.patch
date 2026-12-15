@@ -32,10 +32,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/virtio/vulkan/tests/vn_ring_release_test.c
 
 diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
-index 903a20edee5ab1c7846a9a01991b8ca96eb076cc..f43617f56da7fe489b803996aeb52f8cf46da989 100644
+index f615308bc3788812e580eebe3bbe2594ab561af1..4c364a2f582c8f908fa4fec6c64aeb9b3876d8ce 100644
 --- a/src/virtio/vulkan/meson.build
 +++ b/src/virtio/vulkan/meson.build
-@@ -210,4 +210,18 @@ if with_tests
+@@ -212,4 +212,18 @@ if with_tests
                 include_directories : inc_include),
      suite : ['venus'],
    )
@@ -341,10 +341,10 @@ index 0000000000000000000000000000000000000000..3ff8ff05035ceccd5e16ef2c11d111c1
 +   return 0;
 +}
 diff --git a/src/virtio/vulkan/vn_cs.c b/src/virtio/vulkan/vn_cs.c
-index 16d55962de2c715170dc9f6928e4effe913dd863..7b0e87e1891958fd7413e79cb96ccf2fafe9f128 100644
+index 7405147897d7db490184020819801830c08c4dff..f8bef5d7111aa23bbe354abff4205ac5d3776637 100644
 --- a/src/virtio/vulkan/vn_cs.c
 +++ b/src/virtio/vulkan/vn_cs.c
-@@ -181,6 +181,23 @@ vn_cs_encoder_reset(struct vn_cs_encoder *enc)
+@@ -184,6 +184,23 @@ vn_cs_encoder_reset(struct vn_cs_encoder *enc)
        vn_cs_encoder_gc_buffers(enc);
  }
  
@@ -369,7 +369,7 @@ index 16d55962de2c715170dc9f6928e4effe913dd863..7b0e87e1891958fd7413e79cb96ccf2f
  next_array_size(uint32_t cur_size, uint32_t min_size)
  {
 diff --git a/src/virtio/vulkan/vn_cs.h b/src/virtio/vulkan/vn_cs.h
-index a78523b1080764c661039ba1d2b4b2fbe628defb..b58ecc3a764e4d7c261aeab8853d1c7c855dbd2a 100644
+index 156d83c7800e6df802e292e5471c7b7e4635d6b6..71eb223a2c71ebeb87e5564066854e6948eacd03 100644
 --- a/src/virtio/vulkan/vn_cs.h
 +++ b/src/virtio/vulkan/vn_cs.h
 @@ -120,6 +120,13 @@ vn_cs_encoder_fini(struct vn_cs_encoder *enc);
@@ -387,7 +387,7 @@ index a78523b1080764c661039ba1d2b4b2fbe628defb..b58ecc3a764e4d7c261aeab8853d1c7c
  vn_cs_encoder_set_fatal(const struct vn_cs_encoder *enc)
  {
 diff --git a/src/virtio/vulkan/vn_ring.c b/src/virtio/vulkan/vn_ring.c
-index 733bc2885aa20799aa58aa15aa410d89e498b5b2..f841055e0510f8fb09e95967b837734ba0ced715 100644
+index 5de9fa011cd2978083f14a5bc0420ad22ebce0ba..df198104095d1cb545f18787f0b59780c64965ce 100644
 --- a/src/virtio/vulkan/vn_ring.c
 +++ b/src/virtio/vulkan/vn_ring.c
 @@ -661,6 +661,14 @@ vn_ring_submit_locked(struct vn_ring *ring,
@@ -425,7 +425,7 @@ index 733bc2885aa20799aa58aa15aa410d89e498b5b2..f841055e0510f8fb09e95967b837734b
  void
  vn_ring_submit_command(struct vn_ring *ring,
                         struct vn_ring_submit_command *submit)
-@@ -750,6 +771,15 @@ vn_ring_submit_command(struct vn_ring *ring,
+@@ -751,6 +772,15 @@ vn_ring_submit_command(struct vn_ring *ring,
           submit->reply =
              VN_CS_DECODER_INITIALIZER(reply_ptr, submit->reply_size);
           vn_ring_wait_seqno(ring, submit->ring_seqno);

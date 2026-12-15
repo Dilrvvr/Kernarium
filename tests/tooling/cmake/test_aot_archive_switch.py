@@ -28,16 +28,21 @@ from pathlib import Path
 ARGUMENTS: argparse.Namespace
 
 
-def cmake(script: str, module: str | None = None, **definitions: str) -> subprocess.CompletedProcess:
+def cmake(
+    script: str, module: str | None = None, **definitions: str
+) -> subprocess.CompletedProcess:
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "probe.cmake"
-        path.write_text(
-            f'include("{module or ARGUMENTS.module}")\n{script}\n', encoding="utf-8")
+        path.write_text(f'include("{module or ARGUMENTS.module}")\n{script}\n', encoding="utf-8")
         options = [f"-D{name}={value}" for name, value in definitions.items()]
         return subprocess.run(
             [ARGUMENTS.cmake, *options, "-P", str(path)],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=60, check=False)
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
 
 
 class ArchiveSwitchTests(unittest.TestCase):
@@ -52,8 +57,10 @@ class ArchiveSwitchTests(unittest.TestCase):
         return path
 
     def state(self, descriptor: Path) -> subprocess.CompletedProcess:
-        return cmake('uml_aot_archives_state(state "${DESCRIPTOR}")\n'
-                     'message("state=${state}")', DESCRIPTOR=str(descriptor))
+        return cmake(
+            'uml_aot_archives_state(state "${DESCRIPTOR}")\nmessage("state=${state}")',
+            DESCRIPTOR=str(descriptor),
+        )
 
     def test_the_state_is_what_the_descriptor_says(self) -> None:
         for text, expected in (
@@ -67,8 +74,11 @@ class ArchiveSwitchTests(unittest.TestCase):
                 self.assertIn(f"state={expected}", result.stderr)
 
     def test_a_descriptor_that_states_no_switch_is_refused(self) -> None:
-        for text in ("A='1'\n", "LINEAGE24_ACCEPTED_AOT_ARCHIVES='maybe'\n",
-                     "LINEAGE24_ACCEPTED_AOT_ARCHIVES=yes\n"):
+        for text in (
+            "A='1'\n",
+            "LINEAGE24_ACCEPTED_AOT_ARCHIVES='maybe'\n",
+            "LINEAGE24_ACCEPTED_AOT_ARCHIVES=yes\n",
+        ):
             with self.subTest(text=text):
                 result = self.state(self.descriptor(text))
                 self.assertNotEqual(result.returncode, 0)
@@ -79,18 +89,23 @@ RELEASE = "rel-1"
 PLATFORMS = ("ios", "macos", "ios-simulator")
 
 
-def source_tree(root: Path, archives: str, installed: bool = True,
-                accepted_id: str = RELEASE) -> Path:
+def source_tree(
+    root: Path, archives: str, installed: bool = True, accepted_id: str = RELEASE
+) -> Path:
     """A source tree with the accepted descriptor, the accepted release and,
     when `installed`, the artifact below .build/android/aot."""
     metadata = root / "android" / "lineage-24" / "metadata"
     metadata.mkdir(parents=True)
     (metadata / "accepted-aot.env").write_text(
         f"LINEAGE24_ACCEPTED_AOT_RELEASE_ID='{accepted_id}'\n"
-        f"LINEAGE24_ACCEPTED_AOT_ARCHIVES='{archives}'\n", encoding="utf-8")
+        f"LINEAGE24_ACCEPTED_AOT_ARCHIVES='{archives}'\n",
+        encoding="utf-8",
+    )
     (metadata / "accepted-release.env").write_text(
         f"LINEAGE24_ACCEPTED_RELEASE_ID='{RELEASE}'\n"
-        "LINEAGE24_ACCEPTED_DIRECTORY_NAME='release-dir'\n", encoding="utf-8")
+        "LINEAGE24_ACCEPTED_DIRECTORY_NAME='release-dir'\n",
+        encoding="utf-8",
+    )
     if installed:
         artifact = root / ".build" / "android" / "aot" / "release-dir"
         artifact.mkdir(parents=True)
@@ -103,12 +118,15 @@ def selection(module: str, root: Path, platform: str, mode: str = "AUTO"):
     run, and the variables it set (empty when it left them alone)."""
     result = cmake(
         'uml_aot_accepted_artifact("${ROOT}" "${PLATFORM}" "${MODE}" '
-        'taken_source taken_directory taken_descriptor)\n'
+        "taken_source taken_directory taken_descriptor)\n"
         'message("selected=[${taken_source}] directory=[${taken_directory}] '
         'descriptor=[${taken_descriptor}]")',
-        module=module, ROOT=str(root), PLATFORM=platform, MODE=mode)
-    found = re.search(r"selected=\[(.*)\] directory=\[(.*)\] descriptor=\[(.*)\]",
-                      result.stderr)
+        module=module,
+        ROOT=str(root),
+        PLATFORM=platform,
+        MODE=mode,
+    )
+    found = re.search(r"selected=\[(.*)\] directory=\[(.*)\] descriptor=\[(.*)\]", result.stderr)
     return result, (found.groups() if found else None)
 
 
@@ -128,9 +146,14 @@ def selection_failures(module: str) -> list[str]:
                     continue
                 source, artifact, descriptor = groups
                 expected = (
-                    ("artifact", str(root / ".build/android/aot/release-dir"),
-                     str(root / "android/lineage-24/metadata/accepted-aot.env"))
-                    if taken else ("", "", ""))
+                    (
+                        "artifact",
+                        str(root / ".build/android/aot/release-dir"),
+                        str(root / "android/lineage-24/metadata/accepted-aot.env"),
+                    )
+                    if taken
+                    else ("", "", "")
+                )
                 if (source, artifact, descriptor) != expected:
                     failures.append(f"{label}: selected {groups}, expected {expected}")
     return failures
@@ -174,17 +197,20 @@ class SelectionTests(unittest.TestCase):
 
     def test_a_module_that_turns_the_switch_round_fails_the_rows(self) -> None:
         text = Path(self.module).read_text(encoding="utf-8")
-        turned = text.replace('if(archive_product AND NOT archives STREQUAL "yes")',
-                              'if(archive_product AND archives STREQUAL "yes")')
-        self.assertNotEqual(turned, text, "the module no longer holds the predicate this row turns round")
+        turned = text.replace(
+            'if(archive_product AND NOT archives STREQUAL "yes")',
+            'if(archive_product AND archives STREQUAL "yes")',
+        )
+        self.assertNotEqual(
+            turned, text, "the module no longer holds the predicate this row turns round"
+        )
         mutant = self.root / "UmlAotArchivesTurned.cmake"
         mutant.write_text(turned, encoding="utf-8")
         self.assertNotEqual(selection_failures(str(mutant)), [])
 
     def test_a_module_that_ignores_the_switch_fails_the_rows(self) -> None:
         text = Path(self.module).read_text(encoding="utf-8")
-        ignored = text.replace('if(archive_product AND NOT archives STREQUAL "yes")',
-                               'if(FALSE)')
+        ignored = text.replace('if(archive_product AND NOT archives STREQUAL "yes")', "if(FALSE)")
         self.assertNotEqual(ignored, text)
         mutant = self.root / "UmlAotArchivesIgnored.cmake"
         mutant.write_text(ignored, encoding="utf-8")
@@ -199,16 +225,28 @@ class WiringTests(unittest.TestCase):
 
     def test_the_accepted_artifact_is_selected_by_the_module(self) -> None:
         call = re.search(r"uml_aot_accepted_artifact\(([^)]*)\)", self.text)
-        self.assertIsNotNone(call, "darwin/cpu/CMakeLists.txt does not select the accepted artifact")
+        self.assertIsNotNone(
+            call, "darwin/cpu/CMakeLists.txt does not select the accepted artifact"
+        )
         arguments = call.group(1).split()
         self.assertEqual(
             arguments,
-            ['"${PROJECT_SOURCE_DIR}"', '"${UML_APPLE_PLATFORM}"', '"${UML_AOT_MODE}"',
-             "UML_AOT_SOURCE", "UML_AOT_ARTIFACT_DIR", "UML_AOT_ARTIFACT_ACCEPTED"])
+            [
+                '"${PROJECT_SOURCE_DIR}"',
+                '"${UML_APPLE_PLATFORM}"',
+                '"${UML_AOT_MODE}"',
+                "UML_AOT_SOURCE",
+                "UML_AOT_ARTIFACT_DIR",
+                "UML_AOT_ARTIFACT_ACCEPTED",
+            ],
+        )
 
     def test_the_switch_is_decided_in_the_module_alone(self) -> None:
         self.assertNotIn("uml_aot_archives_state", self.text)
-        self.assertNotIn("LINEAGE24_ACCEPTED_AOT_ARCHIVES", self.text.replace("(LINEAGE24_ACCEPTED_AOT_ARCHIVES)", ""))
+        self.assertNotIn(
+            "LINEAGE24_ACCEPTED_AOT_ARCHIVES",
+            self.text.replace("(LINEAGE24_ACCEPTED_AOT_ARCHIVES)", ""),
+        )
 
     def test_an_image_blob_is_not_an_archive_input(self) -> None:
         # UML_AOT_IMAGE qualifies a release on macOS and cannot be an iOS product.

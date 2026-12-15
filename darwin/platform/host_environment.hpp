@@ -60,6 +60,11 @@ void set_configured_process_memory_limit(std::uint64_t bytes) noexcept;
  * prepared for a guest. */
 [[nodiscard]] std::uint64_t quiet_process_memory_limit_bytes() noexcept;
 
+/* A runtime can freeze a limit for launch budgets while the OS continues to
+ * enforce and report its own live limit. Zero restores ordinary planning. */
+void set_memory_planning_limit_bytes(std::uint64_t bytes) noexcept;
+[[nodiscard]] std::uint64_t memory_planning_limit_bytes(bool quiet = false) noexcept;
+
 /* The figure process_memory_limit_bytes() gives while a run states `option`
  * (zero for none) as its launch option, which the run publishes only once it
  * owns the process: the host's own limit, else `option`, else the variable. It

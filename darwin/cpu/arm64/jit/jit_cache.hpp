@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "jit_compiler.hpp"
 #include "jit_linking.hpp"
 #include "jit_runtime_contract.hpp"
 

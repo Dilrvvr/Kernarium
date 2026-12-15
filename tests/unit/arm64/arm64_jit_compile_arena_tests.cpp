@@ -9,7 +9,6 @@
 #include "cpu/arm64/jit/a32/a32_compiler.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_compile_arena.hpp"
-#include "cpu/arm64/jit/jit_compiler.hpp"
 #include "allocation_failure.hpp"
 #include "require.hpp"
 
@@ -46,7 +45,7 @@ struct Words final {
 	bool operator==(const Words &) const = default;
 };
 
-Words capture(const arm64::JitCompiler::Result &result)
+Words capture(const arm64::JitTranslation &result)
 {
 	Words captured;
 	captured.words.assign(result.words.begin(), result.words.end());
@@ -67,14 +66,6 @@ Words capture(const arm64::JitCompiler::Result &result)
 	return captured;
 }
 
-Words compile_a64(std::span<const std::uint32_t> block, bool tracked,
-	jit::CompileArena *arena)
-{
-	arm64::JitCompiler compiler{
-		nullptr, &direct_record, tracked, &indirect_record, arena};
-	return capture(compiler.compile(0x400000, block));
-}
-
 Words compile_aarch32(std::uint64_t key, std::span<const std::byte> bytes,
 	bool tracked, jit::CompileArena *arena)
 {
@@ -82,25 +73,6 @@ Words compile_aarch32(std::uint64_t key, std::span<const std::byte> bytes,
 		nullptr, &direct_record, tracked, &indirect_record, arena};
 	return capture(compiler.compile({.key = key, .bytes = bytes}).translation);
 }
-
-/* Blocks that exercise the emitter's lists: translation and cold paths, a
- * literal pool, a fused exclusive run, runs of memory words. */
-const std::array<std::vector<std::uint32_t>, 4> a64_blocks{{
-	{0xd2800020U,  /* movz x0, #1 */
-	 0x91000400U,  /* add x0, x0, #1 */
-	 0xf9400001U,  /* ldr x1, [x0] */
-	 0xf9000401U,  /* str x1, [x0, #8] */
-	 0xa9400c02U,  /* ldp x2, x3, [x0] */
-	 0xb5000041U}, /* cbnz x1, +8 */
-	{0xc85f7c20U,  /* ldxr x0, [x1] */
-	 0x91000400U,  /* add x0, x0, #1 */
-	 0xc8027c20U,  /* stxr w2, x0, [x1] */
-	 0x35ffffa2U}, /* cbnz w2, -12 */
-	{0xf9400000U, 0xf9400401U, 0xf9400802U, 0xf9400c03U, 0xf9401004U,
-	 0xf9401405U, 0xf9401806U, 0xf9401c07U, 0xf9000008U, 0xf9000409U,
-	 0xf9000c0aU, 0x14000010U},
-	{0x91000400U, 0x91000421U, 0x91000442U, 0xd65f03c0U /* ret */},
-}};
 
 /* A32: a counted loop with memory in it, and a straight block; T32 likewise. */
 const std::array<std::vector<std::uint32_t>, 3> a32_blocks{{
@@ -173,22 +145,10 @@ void a_container_outgrowing_the_arena_takes_the_heap_for_the_rest()
 	require(!(jit::ArenaAllocator<int>{&arena} == jit::ArenaAllocator<int>{}));
 }
 
-void a_compilation_in_the_arena_emits_the_heap_compilations_words()
+void emits_the_heap_compilations_words_in_an_arena_of(std::size_t capacity)
 {
-	jit::CompileArena arena{arm64::compile_arena_bytes};
+	jit::CompileArena arena{capacity};
 	for (const bool tracked : {false, true}) {
-		for (const auto &block : a64_blocks) {
-			const auto heap = compile_a64(block, tracked, nullptr);
-			require(!heap.words.empty());
-			/* The arena is used again without a reset between the blocks
-			 * only when the caller says so: reset, as the executor does. */
-			arena.reset();
-			require(compile_a64(block, tracked, &arena) == heap,
-				"an A64 block differs in the arena");
-			arena.reset();
-			require(compile_a64(block, tracked, &arena) == heap,
-				"an A64 block differs on the arena's second use");
-		}
 		for (const auto &block : a32_blocks) {
 			const auto bytes = bytes_of(block);
 			const auto key = arm64::aarch32::a32_key(0x10000);
@@ -210,20 +170,20 @@ void a_compilation_in_the_arena_emits_the_heap_compilations_words()
 	}
 }
 
+/* In the legacy executor's arena and in the v2 executor's, which is smaller
+ * by what the v2 context has grown. */
+void a_compilation_in_the_arena_emits_the_heap_compilations_words()
+{
+	emits_the_heap_compilations_words_in_an_arena_of(arm64::compile_arena_bytes);
+	emits_the_heap_compilations_words_in_an_arena_of(
+		arm64::jit_v2_compile_arena_bytes());
+}
+
 void a_compilation_that_fits_the_arena_allocates_nothing()
 {
-	jit::CompileArena arena{arm64::compile_arena_bytes};
-	for (const auto &block : a64_blocks) {
-		arena.reset();
-		arm64::JitCompiler compiler{
-			nullptr, &direct_record, false, &indirect_record, &arena};
-		uml::testing::begin_allocation_count();
-		const auto result = compiler.compile(0x400000, block);
-		const auto allocations = uml::testing::end_allocation_count();
-		require(!result.words.empty());
-		require(allocations == 0,
-			"an A64 compilation in the arena allocated from the heap");
-	}
+	/* The v2 executor's arena, the smaller of the two: what fits it fits the
+	 * legacy executor's. */
+	jit::CompileArena arena{arm64::jit_v2_compile_arena_bytes()};
 	const auto check_aarch32 = [&](std::uint64_t key,
 		const std::vector<std::byte> &bytes) {
 		arena.reset();
@@ -242,15 +202,30 @@ void a_compilation_that_fits_the_arena_allocates_nothing()
 		check_aarch32(arm64::aarch32::t32_key(0x10000), bytes_of(block));
 }
 
-void an_arena_that_is_too_small_still_compiles_the_same_block()
+/* An arena of no capacity takes no heap storage itself and serves nothing:
+ * every container of a compilation is the heap's, as with no arena. */
+void an_arena_of_no_capacity_allocates_nothing_and_serves_nothing()
 {
-	jit::CompileArena small{512};
-	for (const auto &block : a64_blocks) {
-		const auto heap = compile_a64(block, false, nullptr);
-		small.reset();
-		require(compile_a64(block, false, &small) == heap,
-			"a compilation that outgrew its arena differs");
+	uml::testing::begin_allocation_count();
+	{
+		jit::CompileArena none{0};
+		const auto made = uml::testing::end_allocation_count();
+		require(made == 0, "an arena of no capacity allocated storage");
+		require(none.capacity() == 0 && none.used() == 0);
+		require(none.allocate(1, 1) == nullptr,
+			"an arena of no capacity served a request");
+		require(none.allocate(0, 1) == nullptr);
+		jit::ArenaVector<std::uint32_t> values{
+			jit::ArenaAllocator<std::uint32_t>{&none}};
+		for (std::uint32_t index = 0; index < 10; ++index)
+			values.push_back(index);
+		require(!none.owns(values.data()) && none.used() == 0,
+			"a container took storage from an arena of no capacity");
+		for (std::uint32_t index = 0; index < 10; ++index)
+			require(values[index] == index);
+		none.reset();
 	}
+
 }
 
 void the_compile_arena_is_charged_to_every_executor()
@@ -262,6 +237,11 @@ void the_compile_arena_is_charged_to_every_executor()
 		const auto geometry = arm64::derive_jit_cache_geometry(budget, 1);
 		require(geometry.valid() && geometry.total_bytes() <= budget);
 		require(geometry.total_bytes() >= arm64::compile_arena_bytes);
+		/* The v2 executor's arena is smaller by what its context has
+		 * grown, and is charged at that size, never more than the legacy
+		 * executor's. */
+		require(arm64::jit_v2_compile_arena_bytes() <=
+			arm64::compile_arena_bytes);
 	}
 }
 
@@ -273,7 +253,7 @@ int main()
 	a_container_outgrowing_the_arena_takes_the_heap_for_the_rest();
 	a_compilation_in_the_arena_emits_the_heap_compilations_words();
 	a_compilation_that_fits_the_arena_allocates_nothing();
-	an_arena_that_is_too_small_still_compiles_the_same_block();
+	an_arena_of_no_capacity_allocates_nothing_and_serves_nothing();
 	the_compile_arena_is_charged_to_every_executor();
 	return 0;
 }

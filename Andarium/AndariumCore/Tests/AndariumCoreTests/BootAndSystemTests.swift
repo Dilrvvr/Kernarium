@@ -281,10 +281,10 @@ struct ConsoleScannerTests {
         #expect(scanner.feed("init: init first stage started\n").isEmpty)
     }
 
-    @Test func anOverlongLineIsDroppedWithoutLosingTheNext() {
+    @Test func anOverlongLineIsDroppedWithoutLosingTheNextChunk() {
         var scanner = ConsoleScanner()
-        let long = String(repeating: "x", count: ConsoleScanner.maximumLine * 3)
-        #expect(scanner.feed(long + "\n").isEmpty)
+        let padding = String(repeating: "x", count: ConsoleScanner.maximumLine)
+        #expect(scanner.feed("init: init first stage started! \(padding)\n").isEmpty)
         #expect(scanner.feed("Linux version 6.18\n") == [.kernelRunning])
     }
 
@@ -357,6 +357,38 @@ struct SystemInfoTests {
         #expect(info.appVersion == "1.0 (1)")
         // A release published before the ABI list was recorded has none.
         #expect(info.abis.isEmpty)
+    }
+
+    /// The manifest records the kernel the image was qualified with; the
+    /// application can carry a newer one, which is the one it runs.
+    @Test func theKernelNamedIsTheOneTheApplicationCarries() throws {
+        let info = try SystemInfo(
+            manifest: Data(manifest.utf8), appVersion: "1.0 (1)", packagedKernel: "6.18.99-gfeedface0000",
+            locale: britishEnglish)
+        #expect(info.kernel == "Linux 6.18.99")
+        // Every other field is the manifest's.
+        var expected = try SystemInfo(manifest: Data(manifest.utf8), appVersion: "1.0 (1)", locale: britishEnglish)
+        expected.kernel = "Linux 6.18.99"
+        #expect(info == expected)
+        let report = RunEnd(result: 0).report(appVersion: "1", system: info, guest: nil, uptimeSeconds: nil)
+        #expect(report.contains("Linux 6.18.99 \u{b7} "), "\(report)")
+        #expect(!report.contains("6.18.54"), "\(report)")
+    }
+
+    @Test func hostSpeechNeedsAVersionOneOffer() throws {
+        let missing = try SystemInfo(manifest: Data(manifest.utf8), appVersion: "1")
+        #expect(!missing.supportsHostSpeech)
+        let offers: [(String, Int?)] = [
+            ("1", 1), ("2", 2), ("9", 9), ("0", nil), ("10", nil),
+            ("true", nil), ("1.5", nil), ("\"1\"", nil), ("null", nil),
+        ]
+        for (value, parsed) in offers {
+            let withSpeech = manifest.replacingOccurrences(
+                of: "\"major\": 17", with: "\"major\": 17, \"speech\": \(value)")
+            let info = try SystemInfo(manifest: Data(withSpeech.utf8), appVersion: "1")
+            #expect(info.speech == parsed)
+            #expect(info.supportsHostSpeech == (parsed == 1))
+        }
     }
 
     @Test func theAbiListComesFromTheManifestInTheImagesOrder() throws {

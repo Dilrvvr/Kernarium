@@ -8,10 +8,12 @@
 namespace {
 
 thread_local bool fail_next;
+thread_local bool fail_every;
 thread_local std::size_t successful_allocations_before_failure;
 thread_local bool count_allocations;
 thread_local std::size_t allocation_count;
 thread_local uml::testing::AllocationFailure last_failure;
+thread_local void (*allocation_observer)() noexcept;
 
 [[nodiscard]] bool consume_failure(std::size_t size,
 	uml::testing::AllocationForm form,
@@ -23,7 +25,8 @@ thread_local uml::testing::AllocationFailure last_failure;
 		--successful_allocations_before_failure;
 		return false;
 	}
-	fail_next = false;
+	if (!fail_every)
+		fail_next = false;
 	last_failure = {size, alignment, form, true};
 	return true;
 }
@@ -31,6 +34,8 @@ thread_local uml::testing::AllocationFailure last_failure;
 [[nodiscard]] void *allocate(
 	std::size_t size, uml::testing::AllocationForm form)
 {
+	if (allocation_observer != nullptr)
+		allocation_observer();
 	if (consume_failure(size, form))
 		throw std::bad_alloc{};
 	if (count_allocations)
@@ -46,6 +51,8 @@ thread_local uml::testing::AllocationFailure last_failure;
 	std::size_t size, std::size_t alignment,
 	uml::testing::AllocationForm form)
 {
+	if (allocation_observer != nullptr)
+		allocation_observer();
 	if (consume_failure(size, form, alignment))
 		throw std::bad_alloc{};
 	if (count_allocations)
@@ -71,13 +78,21 @@ void fail_after_allocations(std::size_t successful_allocations) noexcept
 {
 	last_failure = {};
 	successful_allocations_before_failure = successful_allocations;
+	fail_every = false;
 	fail_next = true;
+}
+
+void fail_every_allocation_after(std::size_t successful_allocations) noexcept
+{
+	fail_after_allocations(successful_allocations);
+	fail_every = true;
 }
 
 bool cancel_pending_allocation_failure() noexcept
 {
 	const bool pending = fail_next;
 	fail_next = false;
+	fail_every = false;
 	successful_allocations_before_failure = 0;
 	return pending;
 }
@@ -97,6 +112,11 @@ std::size_t end_allocation_count() noexcept
 {
 	count_allocations = false;
 	return allocation_count;
+}
+
+void set_allocation_observer(void (*observer)() noexcept) noexcept
+{
+	allocation_observer = observer;
 }
 
 } // namespace uml::testing

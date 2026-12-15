@@ -16,6 +16,7 @@ guest powered off, and the emulator must exit with status 0.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -49,7 +50,7 @@ QUEUED = re.compile(r"^CONSOLE_QUEUED bytes=(\d+) queued=(\d+)$", re.MULTILINE)
 
 def record(index: int) -> bytes:
     body = f"Q{index:06d}:" + "abcdefghijklmnopqrstuvwxyz0123456789" * 4
-    return (body[:RECORD - 1] + "\n").encode()
+    return (body[: RECORD - 1] + "\n").encode()
 
 
 class PipeReader(threading.Thread):
@@ -80,9 +81,7 @@ class PipeReader(threading.Thread):
 
 
 def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str) -> None:
-    probe = (
-        REPOSITORY / "tests/integration/console/console_queued_output_probe.py"
-    ).read_bytes()
+    probe = (REPOSITORY / "tests/integration/console/console_queued_output_probe.py").read_bytes()
     line_read, line_write = os.pipe()
     reader = PipeReader(line_read)
     reader.start()
@@ -123,23 +122,16 @@ def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str) -> None:
             output = re.sub(KERNEL_LINE.decode(), "", guest.output() + "\n")
             if POWER_OFF not in guest.host_output():
                 raise RuntimeError(
-                    "the emulator did not report the power-off:\n"
-                    + guest.host_output()[-4000:]
+                    "the emulator did not report the power-off:\n" + guest.host_output()[-4000:]
                 )
             if guest.return_code != 0:
-                raise RuntimeError(
-                    f"the emulator exited with status {guest.return_code}"
-                )
+                raise RuntimeError(f"the emulator exited with status {guest.return_code}")
         queued = QUEUED.search(output)
         if queued is None:
-            raise RuntimeError(
-                "the probe did not fill the line:\n" + output[-4000:]
-            )
+            raise RuntimeError("the probe did not fill the line:\n" + output[-4000:])
         taken, held = int(queued[1]), int(queued[2])
         if held == 0:
-            raise RuntimeError(
-                "the line held nothing back when the guest powered off"
-            )
+            raise RuntimeError("the line held nothing back when the guest powered off")
         stream = b"".join(record(index) for index in range(RECORDS))
         expected = stream[:taken].replace(b"\n", b"\r\n")
         got = bytes(reader.data)

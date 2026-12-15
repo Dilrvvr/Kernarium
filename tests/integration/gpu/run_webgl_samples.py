@@ -3,6 +3,7 @@
 """Run every rendering demo linked by webglsamples.org in one GPU guest."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -360,17 +361,11 @@ fail "$(chromium_exit_reason "$chromium_status" "WebGL samples")"
 """
 
 
-def launcher_deadlines(
-    first_sample_timeout: float, timeout: float
-) -> dict[str, int]:
+def launcher_deadlines(first_sample_timeout: float, timeout: float) -> dict[str, int]:
     """Derive the launcher's guest-uptime deadlines from the runner's."""
     deadline = webgl_launcher.guest_deadline(timeout)
     first_sample = webgl_launcher.guest_deadline(first_sample_timeout)
-    fetch_deadline = (
-        min(first_sample, deadline)
-        - FIRST_CONTEXT_SECONDS
-        - CHROMIUM_START_SECONDS
-    )
+    fetch_deadline = min(first_sample, deadline) - FIRST_CONTEXT_SECONDS - CHROMIUM_START_SECONDS
     session_deadline = fetch_deadline - FETCH_MINIMUM_SECONDS
     webgl_launcher.require_session_budget(
         session_deadline,
@@ -447,7 +442,7 @@ def slug(name: str) -> str:
 
 def capture_has_demo_pixels(path: Path) -> bool:
     data = path.read_bytes()
-    header = re.match(br"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
     if not header:
         raise RuntimeError(f"invalid VNC PPM capture: {path}")
     width, height = (int(value) for value in header.groups())
@@ -536,54 +531,54 @@ def main() -> int:
     if not 1 <= options.start_at <= len(SAMPLES):
         parser.error(f"--start-at must be between 1 and {len(SAMPLES)}")
     if not options.start_at <= options.end_at <= len(SAMPLES):
-        parser.error(
-            f"--end-at must be between --start-at and {len(SAMPLES)}"
-        )
+        parser.error(f"--end-at must be between --start-at and {len(SAMPLES)}")
     if options.cpus < 1:
         parser.error("--cpus must be positive")
     if options.first_sample_timeout <= 0:
         parser.error("--first-sample-timeout must be positive")
     try:
-        deadlines = launcher_deadlines(
-            options.first_sample_timeout, options.timeout
-        )
+        deadlines = launcher_deadlines(options.first_sample_timeout, options.timeout)
     except ValueError as error:
         parser.error(f"--first-sample-timeout: {error}")
     rootfs = options.rootfs.resolve()
-    kernarium_common.validate_rootfs(
-        rootfs, identity, options.rootfs_contract
-    )
+    kernarium_common.validate_rootfs(rootfs, identity, options.rootfs_contract)
     samples = SAMPLES[options.start_at - 1 : options.end_at]
     sample_json = json.dumps(samples, separators=(",", ":"))
     verifier = VERIFY_TEMPLATE.replace("@SAMPLES@", sample_json)
-    launcher = build_launcher(
-        samples[0][1], options.chromium_flag, deadlines
-    )
+    launcher = build_launcher(samples[0][1], options.chromium_flag, deadlines)
 
     port = 0
     password = "webgl"
     launcher_options = kde_session.parse_arguments(
         [
-            "--display", "vnc",
-            "--port", str(port),
-            "--password", password,
-            "--emulator", str(options.emulator),
-            "--rootfs", str(rootfs),
-            "--rootfs-type", options.rootfs_contract.filesystem_type,
+            "--display",
+            "vnc",
+            "--port",
+            str(port),
+            "--password",
+            password,
+            "--emulator",
+            str(options.emulator),
+            "--rootfs",
+            str(rootfs),
+            "--rootfs-type",
+            options.rootfs_contract.filesystem_type,
             # Every image this runner accepts is the unified KDE image or an
             # ext4 derivative sealed from it, never a starter disk.
-            "--image-profile", "legacy",
-            "--memory", options.memory,
-            "--cpus", str(options.cpus),
-            "--engine", options.engine,
+            "--image-profile",
+            "legacy",
+            "--memory",
+            options.memory,
+            "--cpus",
+            str(options.cpus),
+            "--engine",
+            options.engine,
         ]
     )
     command = kde_session.build_harness_command(launcher_options)
     separator = kde_session.guest_argument_separator(command)
     artifact = options.artifact_root.resolve() / time.strftime("%Y%m%d-%H%M%S")
-    guest_files = gpu_guest.StagedGuestFiles(
-        artifact / gpu_guest.GUEST_FILE_DIRECTORY
-    )
+    guest_files = gpu_guest.StagedGuestFiles(artifact / gpu_guest.GUEST_FILE_DIRECTORY)
     extension = "/var/tmp/uml-webgl-samples-extension"
     for name, content in (
         ("manifest.json", MANIFEST),
@@ -625,13 +620,9 @@ def main() -> int:
         "git": cts.git_state(),
         "rootfs": str(rootfs),
         "rootfs_receipt": (
-            str(options.rootfs_receipt.resolve())
-            if options.rootfs_receipt is not None
-            else None
+            str(options.rootfs_receipt.resolve()) if options.rootfs_receipt is not None else None
         ),
-        "rootfs_contract": rootfs_contract_metadata(
-            options.rootfs_contract
-        ),
+        "rootfs_contract": rootfs_contract_metadata(options.rootfs_contract),
         "engine": options.engine,
         "cpus": options.cpus,
         "memory": options.memory,
@@ -657,18 +648,13 @@ def main() -> int:
             while time.monotonic() < deadline:
                 text = log_path.read_text(encoding="utf-8", errors="replace")
                 if any(marker in text for marker in FAILURE_MARKERS):
-                    raise RuntimeError(
-                        webgl_launcher.guest_failure(text, FAILURE_MARKERS)
-                    )
+                    raise RuntimeError(webgl_launcher.guest_failure(text, FAILURE_MARKERS))
                 failure = graphics_failure(text)
                 if failure is not None:
-                    raise RuntimeError(
-                        "Virgl rejected a WebGL command: " + failure
-                    )
+                    raise RuntimeError("Virgl rejected a WebGL command: " + failure)
                 if process.poll() is not None:
                     raise RuntimeError(
-                        "emulator exited during WebGL samples run "
-                        f"(status {process.returncode})"
+                        f"emulator exited during WebGL samples run (status {process.returncode})"
                     )
 
                 for match in OK_PATTERN.finditer(text):
@@ -683,18 +669,13 @@ def main() -> int:
                         "virgl" not in renderer.lower() and not uses_offscreen
                     ):
                         raise RuntimeError(
-                            f"{name} did not use the expected Virgl renderer: "
-                            f"{renderer}"
+                            f"{name} did not use the expected Virgl renderer: {renderer}"
                         )
                     if uses_offscreen and "Device: virgl" not in text:
                         raise RuntimeError(
-                            f"{name} used OffscreenCanvas without a verified "
-                            "Virgl display device"
+                            f"{name} used OffscreenCanvas without a verified Virgl display device"
                         )
-                    capture = (
-                        capture_directory
-                        / f"{index:02d}-{slug(name)}.ppm"
-                    )
+                    capture = capture_directory / f"{index:02d}-{slug(name)}.ppm"
                     capture_sample(
                         options.client,
                         password,
@@ -712,33 +693,28 @@ def main() -> int:
 
                 if "UML_WEBGL_ALL_OK|" in text:
                     if len(seen) != len(samples):
-                        raise RuntimeError(
-                            f"captured {len(seen)} of {len(samples)} demos"
-                        )
-                    print(
-                        f"All {len(samples)} WebGL demos passed; "
-                        f"artifacts: {artifact}"
+                        raise RuntimeError(f"captured {len(seen)} of {len(samples)} demos")
+                    print(f"All {len(samples)} WebGL demos passed; artifacts: {artifact}")
+                    run_metadata.update(
+                        {
+                            "state": "complete",
+                            "passed_samples": len(seen),
+                        }
                     )
-                    run_metadata.update({
-                        "state": "complete",
-                        "passed_samples": len(seen),
-                    })
                     run_path.write_text(
-                        json.dumps(
-                            run_metadata, indent=2, sort_keys=True
-                        ) + "\n",
+                        json.dumps(run_metadata, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8",
                     )
                     return 0
                 time.sleep(0.25)
-            raise TimeoutError(
-                f"WebGL samples run timed out after {options.timeout:g} seconds"
-            )
+            raise TimeoutError(f"WebGL samples run timed out after {options.timeout:g} seconds")
         except KeyboardInterrupt:
-            run_metadata.update({
-                "state": "interrupted",
-                "passed_samples": len(seen),
-            })
+            run_metadata.update(
+                {
+                    "state": "interrupted",
+                    "passed_samples": len(seen),
+                }
+            )
             run_path.write_text(
                 json.dumps(run_metadata, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
@@ -750,11 +726,13 @@ def main() -> int:
             TimeoutError,
             subprocess.SubprocessError,
         ) as error:
-            run_metadata.update({
-                "state": "failed",
-                "passed_samples": len(seen),
-                "error": str(error),
-            })
+            run_metadata.update(
+                {
+                    "state": "failed",
+                    "passed_samples": len(seen),
+                    "error": str(error),
+                }
+            )
             run_path.write_text(
                 json.dumps(run_metadata, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",

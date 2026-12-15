@@ -7,7 +7,9 @@ forms make progress when the page they store to shares the target's TLB set,
 and when a copy-on-write break lands between the pair. Both engines also run
 the loops with a store between the pair.
 """
+
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 from pathlib import Path

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Check a built Andarium application that is about to be archived.
 
-An archive of the Release configuration (Andarium/README.md#configurations) is
-the build that is handed out. The build phase "Check embedded artifacts" runs
+An archive of the Release or AltStore configuration
+(Andarium/README.md#configurations) is the build that is handed out. The build phase "Check embedded artifacts" runs
 this script beside scripts/check-embedded-artifacts.py when the action is an
 archive, and no other build is checked. The application must:
 
@@ -80,9 +80,11 @@ header, and one whose load commands do not fit in it (a command smaller than
 its own header or past the end of its commands, or more commands than their
 size holds).
 
-An archive and an explicit install of Release both run the build phase (Xcode
-gives both the action install), and both produce what is handed out, so both
-are checked.
+An archive and an explicit install of Release or AltStore both run the build
+phase (Xcode gives both the action install), and both produce what is handed
+out, so both are checked. AltStore has no update notice and no JIT of its own,
+so it carries no UpdateSourceHost (no notice is no key) and no stikdebug scheme;
+the rules above hold for it unchanged.
 """
 
 from __future__ import annotations
@@ -132,7 +134,8 @@ FOLLOW_X_EXAMPLE = "example_handle"
 FEEDBACK_KEY = "AndariumFeedbackAddress"
 FEEDBACK_ADDRESS = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9])?@"
-    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}"
+)
 
 
 # The Info.plist keys the build writes the update notice's address to
@@ -175,24 +178,34 @@ _PLACEHOLDER = rb"(?:user|username|account|name|volume|disk|home|id|uuid|path|di
 NOT_A_NAME = (
     rb"%(?:[0-9]+\$)?[0-9.*lhzjtqL-]*[A-Za-z@]"
     rb"|\[\^[^\]\x00]{1,64}\]"
-    rb"|\[[^\]\x00]{1,64}\]" + _QUANTIFIER +
-    rb"|\((?:\?:)?[^)\x00]{0,64}(?:\\[wWsSdD]|\.[*+]|\[\^)[^)\x00]{0,64}\)"
-    rb"|\\[wWsSdD]" + _QUANTIFIER +
-    rb"|\.[*+?]"
-    rb"|(?i:<" + _PLACEHOLDER + rb">|\{" + _PLACEHOLDER + rb"\}|\$\{?" + _PLACEHOLDER + rb"\}?)(?=/)"
+    rb"|\[[^\]\x00]{1,64}\]"
+    + _QUANTIFIER
+    + rb"|\((?:\?:)?[^)\x00]{0,64}(?:\\[wWsSdD]|\.[*+]|\[\^)[^)\x00]{0,64}\)"
+    rb"|\\[wWsSdD]" + _QUANTIFIER + rb"|\.[*+?]"
+    rb"|(?i:<"
+    + _PLACEHOLDER
+    + rb">|\{"
+    + _PLACEHOLDER
+    + rb"\}|\$\{?"
+    + _PLACEHOLDER
+    + rb"\}?)(?=/)"
 )
 NAME = rb"(?!" + NOT_A_NAME + rb")[^\x00-\x1f\x7f/ ][^\x00-\x1f\x7f/]{0,254}"
 HOST_PATHS = (
-    ("a path under a home directory",
-     re.compile(rb"/Users/" + NAME + rb"/[\x21-\x7e\x80-\xff]*")),
-    ("a path on a mounted volume",
-     re.compile(rb"/Volumes/" + NAME + rb"/[\x21-\x7e\x80-\xff]*")),
-    ("a path in a temporary build directory",
-     re.compile(rb"/(?:private/)?var/folders/[\x21-\x7e]+")),
+    ("a path under a home directory", re.compile(rb"/Users/" + NAME + rb"/[\x21-\x7e\x80-\xff]*")),
+    ("a path on a mounted volume", re.compile(rb"/Volumes/" + NAME + rb"/[\x21-\x7e\x80-\xff]*")),
+    (
+        "a path in a temporary build directory",
+        re.compile(rb"/(?:private/)?var/folders/[\x21-\x7e]+"),
+    ),
 )
 # Sections that hold the guest, not the host: the Linux kernel image a runtime
 # carries, and the boot files of a Linux runtime.
-GUEST_SECTIONS = {("__TEXT", "__uml_elf"), ("__TEXT", "__uml_boot_base"), ("__TEXT", "__uml_boot_init")}
+GUEST_SECTIONS = {
+    ("__TEXT", "__uml_elf"),
+    ("__TEXT", "__uml_boot_base"),
+    ("__TEXT", "__uml_boot_init"),
+}
 
 # What runs tests: a test bundle, and the frameworks and libraries that load it
 # (XCTest, XCUIAutomation and the rest, Swift Testing), and a library of test
@@ -203,14 +216,14 @@ TEST_SUPPORT = re.compile(
     # The other frameworks of the SDK's developer directory, which holds no
     # library an application ships.
     r"|(?:AppIntentsTesting|Evaluations|StoreKitTest)\.framework"
-    r"|[A-Za-z0-9_]*TestSupport[A-Za-z0-9_]*\.framework|lib[A-Za-z0-9_]*TestSupport[A-Za-z0-9_]*\.dylib)$")
+    r"|[A-Za-z0-9_]*TestSupport[A-Za-z0-9_]*\.framework|lib[A-Za-z0-9_]*TestSupport[A-Za-z0-9_]*\.dylib)$"
+)
 # Where a platform keeps its developer libraries: no application loads one from
 # there, whatever its name.
 DEVELOPER_LIBRARIES = re.compile(r"/Developer/(?:Library/(?:Private)?Frameworks|usr/lib)/")
-# The test-support library that only tests and the probe tool link
-# (Andarium/AndariumCore/Package.swift), by its name as it appears in a linked
-# binary: the module name, in Swift's mangled names and in plain text.
-TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport",)
+# Test-support modules used only by tests and probes, as named in linked
+# code: in Swift's mangled names and in plain text.
+TEST_SUPPORT_LIBRARIES = (b"AndariumCoreTestSupport", b"GuestHostCoreTestSupport")
 # The names of the settings that the iOS Simulator's runtimes read and no device
 # runtime does (Kernarium/README.md): the silent audio output.
 SIMULATOR_ONLY_SETTINGS = (b"KERNARIUM_AUDIO_OUTPUT",)
@@ -283,8 +296,12 @@ def follow_x_problems(info: dict) -> list[str]:
 
 
 def is_feedback_address(address: object) -> bool:
-    return (isinstance(address, str) and len(address.encode("utf-8")) <= 254
-            and FEEDBACK_ADDRESS.fullmatch(address) is not None and ".." not in address.split("@")[0])
+    return (
+        isinstance(address, str)
+        and len(address.encode("utf-8")) <= 254
+        and FEEDBACK_ADDRESS.fullmatch(address) is not None
+        and ".." not in address.split("@")[0]
+    )
 
 
 def feedback_problems(info: dict) -> list[str]:
@@ -314,9 +331,12 @@ def is_host_name(name: str) -> bool:
     if not 1 <= len(name) <= 253:
         return False
     return all(
-        1 <= len(label) <= 63 and not label.startswith("-") and not label.endswith("-")
+        1 <= len(label) <= 63
+        and not label.startswith("-")
+        and not label.endswith("-")
         and re.fullmatch(r"[0-9a-z-]+", label) is not None
-        for label in name.split("."))
+        for label in name.split(".")
+    )
 
 
 def is_example_domain(name: str) -> bool:
@@ -333,39 +353,53 @@ def update_problems(info: dict) -> list[str]:
     if not isinstance(host, str) or "." not in host or not is_host_name(host):
         problems.append(
             f"Info.plist: {UPDATE_HOST_KEY} is {repr(host)[:40]}, not a host name the update notice reads "
-            "(lowercase letters, digits and hyphens in dot-separated labels, no port)")
+            "(lowercase letters, digits and hyphens in dot-separated labels, no port)"
+        )
     elif is_example_domain(host):
         problems.append(
             f"Info.plist: {UPDATE_HOST_KEY} is the example address of "
-            "Update.local.xcconfig.example; name the maker's own host, or none")
+            "Update.local.xcconfig.example; name the maker's own host, or none"
+        )
     path = info.get(UPDATE_PATH_KEY)
-    if (not isinstance(path, str) or not path.startswith("/") or len(path) > 512
-            or any(ord(c) <= 0x20 or ord(c) >= 0x7F or c in "?#" for c in path)):
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or len(path) > 512
+        or any(ord(c) <= 0x20 or ord(c) >= 0x7F or c in "?#" for c in path)
+    ):
         problems.append(
             f"Info.plist: {UPDATE_PATH_KEY} is {repr(path)[:40]}, not a path the update notice reads "
-            "(it starts with / and holds no space, query or fragment)")
+            "(it starts with / and holds no space, query or fragment)"
+        )
     hosts = info.get(UPDATE_LINK_HOSTS_KEY, "")
     if not isinstance(hosts, str):
-        problems.append(f"Info.plist: {UPDATE_LINK_HOSTS_KEY} is {repr(hosts)[:40]}, not a list of host names")
+        problems.append(
+            f"Info.plist: {UPDATE_LINK_HOSTS_KEY} is {repr(hosts)[:40]}, not a list of host names"
+        )
     else:
         for entry in hosts.split():
             name = entry.lower().removeprefix("*.")
             if not is_host_name(name):
-                problems.append(f"Info.plist: {UPDATE_LINK_HOSTS_KEY} names {entry[:40]!r}, no host name or *. pattern")
+                problems.append(
+                    f"Info.plist: {UPDATE_LINK_HOSTS_KEY} names {entry[:40]!r}, no host name or *. pattern"
+                )
             elif is_example_domain(name):
                 problems.append(
                     f"Info.plist: {UPDATE_LINK_HOSTS_KEY} names the example domain {entry[:40]!r} of "
-                    "Update.local.xcconfig.example")
+                    "Update.local.xcconfig.example"
+                )
     identifier = info.get(UPDATE_IDENTIFIER_KEY)
     if not isinstance(identifier, str) or identifier != info.get("CFBundleIdentifier"):
         problems.append(
             f"Info.plist: {UPDATE_IDENTIFIER_KEY} is {repr(identifier)[:60]}, not the bundle's own identifier "
-            "(the build copies PRODUCT_BUNDLE_IDENTIFIER)")
+            "(the build copies PRODUCT_BUNDLE_IDENTIFIER)"
+        )
     schemes = info.get(UPDATE_SCHEMES_KEY)
     if not isinstance(schemes, list) or not all(scheme in schemes for scheme in UPDATE_SCHEMES):
         problems.append(
             f"Info.plist: {UPDATE_SCHEMES_KEY} must list {' and '.join(UPDATE_SCHEMES)}, "
-            "or the notice never learns which sideloading app is installed")
+            "or the notice never learns which sideloading app is installed"
+        )
     return problems
 
 
@@ -381,20 +415,28 @@ def bluetooth_problems(info: dict) -> list[str]:
     if not isinstance(text, str) or not text.strip():
         problems.append(
             f"has no {BLUETOOTH_USAGE_KEY} text, which iOS needs when the person turns Bluetooth LE on "
-            "(INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription of the application target)")
+            "(INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription of the application target)"
+        )
     problems.extend(
-        f"has {key}, but Bluetooth LE here is central only" for key in BLUETOOTH_UNUSED_KEYS if key in info)
+        f"has {key}, but Bluetooth LE here is central only"
+        for key in BLUETOOTH_UNUSED_KEYS
+        if key in info
+    )
     modes = info.get("UIBackgroundModes")
     problems.extend(
         f"UIBackgroundModes names {mode}, but Bluetooth LE here has no background use"
-        for mode in (modes if isinstance(modes, list) else []) if isinstance(mode, str) and "bluetooth" in mode.lower())
+        for mode in (modes if isinstance(modes, list) else [])
+        if isinstance(mode, str) and "bluetooth" in mode.lower()
+    )
     capabilities = info.get("UIRequiredDeviceCapabilities")
     # An array lists the capabilities the device must have; a dictionary names each with whether the device must
     # have it (true) or must not (false). Either way a Bluetooth name is a requirement on the hardware.
     named = list(capabilities) if isinstance(capabilities, (list, dict)) else []
     problems.extend(
         f"UIRequiredDeviceCapabilities names {name}, but no device may be required to have Bluetooth or to lack it"
-        for name in named if isinstance(name, str) and "bluetooth" in name.lower())
+        for name in named
+        if isinstance(name, str) and "bluetooth" in name.lower()
+    )
     return problems
 
 
@@ -432,13 +474,19 @@ def mach_o_slices(data: bytes) -> tuple[int, list[tuple[int, int]]] | None:
     code = None
     for index in range(count):
         if wide:
-            cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(">IIQQII", data, 8 + entry * index)
+            cpu, _sub, offset, size, _align, _reserved = struct.unpack_from(
+                ">IIQQII", data, 8 + entry * index
+            )
         else:
             cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, 8 + entry * index)
         if size < HEADER_SIZE or offset + size > len(data):
-            raise UnsupportedContainer(f"a universal binary whose architecture {index} lies outside the file")
+            raise UnsupportedContainer(
+                f"a universal binary whose architecture {index} lies outside the file"
+            )
         if struct.unpack_from("<I", data, offset)[0] != MACHO_64:
-            raise UnsupportedContainer(f"a universal binary whose architecture {index} is not a 64-bit Mach-O")
+            raise UnsupportedContainer(
+                f"a universal binary whose architecture {index} is not a 64-bit Mach-O"
+            )
         slices.append((offset, offset + size))
         if code is None and cpu == CPU_TYPE_ARM64:
             code = offset
@@ -458,17 +506,22 @@ def load_commands(data: bytes, base: int, end: int | None = None) -> Iterator[tu
     count, total = struct.unpack_from("<II", data, base + 16)
     commands_end = base + HEADER_SIZE + total
     if commands_end > end:
-        raise UnsupportedContainer(f"a Mach-O whose {total} bytes of load commands run past its slice")
+        raise UnsupportedContainer(
+            f"a Mach-O whose {total} bytes of load commands run past its slice"
+        )
     if count * LOAD_COMMAND_HEADER > total:
         raise UnsupportedContainer(f"a Mach-O that claims {count} load commands in {total} bytes")
     position = base + HEADER_SIZE
     for index in range(count):
         if position + LOAD_COMMAND_HEADER > commands_end:
-            raise UnsupportedContainer(f"a Mach-O whose load command {index} lies past its load commands")
+            raise UnsupportedContainer(
+                f"a Mach-O whose load command {index} lies past its load commands"
+            )
         command, size = struct.unpack_from("<II", data, position)
         if size < LOAD_COMMAND_HEADER or position + size > commands_end:
             raise UnsupportedContainer(
-                f"a Mach-O whose load command {index} has size {size}, outside its load commands")
+                f"a Mach-O whose load command {index} has size {size}, outside its load commands"
+            )
         yield command, position, size
         position += size
 
@@ -481,11 +534,13 @@ def guest_ranges(data: bytes, base: int, end: int | None = None) -> list[tuple[i
             continue
         sections = struct.unpack_from("<I", data, position + 64)[0]
         if 72 + 80 * sections > size:
-            raise UnsupportedContainer(f"a Mach-O with a segment of {sections} sections that its command cannot hold")
+            raise UnsupportedContainer(
+                f"a Mach-O with a segment of {sections} sections that its command cannot hold"
+            )
         entry = position + 72
         for _ in range(sections):
-            name = data[entry:entry + 16].rstrip(b"\0").decode()
-            segment = data[entry + 16:entry + 32].rstrip(b"\0").decode()
+            name = data[entry : entry + 16].rstrip(b"\0").decode()
+            segment = data[entry + 16 : entry + 32].rstrip(b"\0").decode()
             length, offset = struct.unpack_from("<QI", data, entry + 40)
             if (segment, name) in GUEST_SECTIONS:
                 found.append((base + offset, base + offset + length))
@@ -508,7 +563,9 @@ def host_code(path: Path) -> tuple[bytes, int] | None:
         try:
             ranges = guest_ranges(data, offset, end)
         except (struct.error, UnicodeDecodeError) as error:
-            raise UnsupportedContainer(f"a Mach-O whose load commands at {offset} cannot be read ({error})") from error
+            raise UnsupportedContainer(
+                f"a Mach-O whose load commands at {offset} cannot be read ({error})"
+            ) from error
         for start, end in ranges:
             buffer[start:end] = bytes(end - start)
     return bytes(buffer), base
@@ -532,7 +589,7 @@ def debug_stabs(data: bytes, base: int) -> tuple[int, int]:
         return 0, 0
     offset, symbols, _strings, _size = table
     # struct nlist_64 is 16 bytes and n_type is its fifth.
-    kinds = data[offset + 4:offset + 16 * symbols:16]
+    kinds = data[offset + 4 : offset + 16 * symbols : 16]
     return sum(1 for kind in kinds if kind & N_STAB), kinds.count(N_OSO)
 
 
@@ -553,7 +610,7 @@ def without_debug_map(data: bytes, base: int, keep: frozenset[int] = frozenset()
         if kind & N_STAB and kind not in keep and 0 < string < size:
             end = data.find(b"\0", strings + string, strings + size)
             if end > 0:
-                buffer[strings + string:end] = bytes(end - strings - string)
+                buffer[strings + string : end] = bytes(end - strings - string)
     return bytes(buffer)
 
 
@@ -572,15 +629,18 @@ def build_host_traces(path: Path, debug_map: bool) -> list[str]:
     if stabs:
         found.append(
             f"carries the linker's debug map ({stabs} stabs, {objects} N_OSO "
-            "object paths); strip -S it after dsymutil")
+            "object paths); strip -S it after dsymutil"
+        )
     data = without_debug_map(data, base)
     for label, pattern in HOST_PATHS:
         # A path of the build host may not be UTF-8: it is named with escapes, never a traceback.
-        paths = sorted({match.decode("utf-8", "backslashreplace") for match in pattern.findall(data)})
+        paths = sorted(
+            {match.decode("utf-8", "backslashreplace") for match in pattern.findall(data)}
+        )
         if paths:
             found.append(
-                f"names {label} ({len(paths)}): "
-                f"{paths[0][:80]}{' ...' if len(paths) > 1 else ''}")
+                f"names {label} ({len(paths)}): {paths[0][:80]}{' ...' if len(paths) > 1 else ''}"
+            )
     return found
 
 
@@ -591,12 +651,16 @@ def loaded_libraries(data: bytes, base: int) -> list[str]:
     for command, position, size in load_commands(data, base):
         if command in LOAD_DYLIB_COMMANDS:
             if size < 24:
-                raise UnsupportedContainer("a Mach-O with a library load command too small to name a library")
+                raise UnsupportedContainer(
+                    "a Mach-O with a library load command too small to name a library"
+                )
             offset = struct.unpack_from("<I", data, position + 8)[0]
             if not 24 <= offset < size:
-                raise UnsupportedContainer("a Mach-O with a load command that names a library outside itself")
+                raise UnsupportedContainer(
+                    "a Mach-O with a load command that names a library outside itself"
+                )
             end = data.find(b"\0", position + offset, position + size)
-            raw = data[position + offset:end if end > 0 else position + size]
+            raw = data[position + offset : end if end > 0 else position + size]
             names.append(raw.decode("utf-8", "replace"))
     return names
 
@@ -615,7 +679,9 @@ def flat_namespace_binds(path: Path) -> list[str]:
         return []
     data, base = code
     if not struct.unpack_from("<I", data, base + 24)[0] & MH_TWOLEVEL:
-        return ["is linked in the flat namespace (no MH_TWOLEVEL), so dyld searches every loaded image for each import"]
+        return [
+            "is linked in the flat namespace (no MH_TWOLEVEL), so dyld searches every loaded image for each import"
+        ]
     table = symbol_table(data, base)
     if table is None:
         return []
@@ -629,17 +695,24 @@ def flat_namespace_binds(path: Path) -> list[str]:
         count += 1
         if first is None:
             end = data.find(b"\0", strings + string, strings + size) if 0 <= string < size else -1
-            first = data[strings + string:end].decode("utf-8", "replace") if end > 0 else f"<string {string}>"
+            first = (
+                data[strings + string : end].decode("utf-8", "replace")
+                if end > 0
+                else f"<string {string}>"
+            )
     if not count:
         return []
-    return [f"binds {count} imports by dynamic lookup, first: {first}, so dyld searches every loaded image for each"]
+    return [
+        f"binds {count} imports by dynamic lookup, first: {first}, so dyld searches every loaded image for each"
+    ]
 
 
 def is_test_library(install_name: str) -> bool:
     """Whether a library is one that only tests load: by a component of its
     install name, or by the developer directory it is loaded from."""
     return bool(DEVELOPER_LIBRARIES.search(install_name)) or any(
-        TEST_SUPPORT.match(part) for part in install_name.split("/"))
+        TEST_SUPPORT.match(part) for part in install_name.split("/")
+    )
 
 
 def test_support_links(path: Path) -> list[str]:
@@ -651,9 +724,17 @@ def test_support_links(path: Path) -> list[str]:
     if code is None:
         return []
     data, base = code
-    found = [f"loads {name}, which only tests load" for name in loaded_libraries(data, base) if is_test_library(name)]
+    found = [
+        f"loads {name}, which only tests load"
+        for name in loaded_libraries(data, base)
+        if is_test_library(name)
+    ]
     data = without_debug_map(data, base, keep=SYMBOL_STABS)
-    found.extend(f"links {name.decode()}, which only tests link" for name in TEST_SUPPORT_LIBRARIES if name in data)
+    found.extend(
+        f"links {name.decode()}, which only tests link"
+        for name in TEST_SUPPORT_LIBRARIES
+        if name in data
+    )
     return found
 
 
@@ -665,11 +746,17 @@ def slice_name(data: bytes, base: int) -> str:
     return "x86_64" if cpu == CPU_TYPE_X86_64 else f"cpu {cpu:#x}"
 
 
-def slices_without_core_bluetooth(data: bytes, slices: list[tuple[int, int]]) -> list[tuple[int, list[str]]]:
+def slices_without_core_bluetooth(
+    data: bytes, slices: list[tuple[int, int]]
+) -> list[tuple[int, list[str]]]:
     """The slices of a Mach-O (the offset of each, and the libraries it loads) that have no load command for
     the system's CoreBluetooth, strong or weak, by its install name."""
     loaded = [(base, loaded_libraries(data, base)) for base, _end in slices]
-    return [(base, names) for base, names in loaded if not any(name in CORE_BLUETOOTH_INSTALL_NAMES for name in names)]
+    return [
+        (base, names)
+        for base, names in loaded
+        if not any(name in CORE_BLUETOOTH_INSTALL_NAMES for name in names)
+    ]
 
 
 def where(data: bytes, base: int, slices: list[tuple[int, int]]) -> str:
@@ -685,7 +772,9 @@ def application_problems(app: Path, info: dict) -> list[str]:
     container this check cannot read is reported by the other checks."""
     name = info.get("CFBundleExecutable")
     if not isinstance(name, str) or not name or "/" in name:
-        return ["has no CFBundleExecutable in its Info.plist, so there is no application code to carry Bluetooth LE"]
+        return [
+            "has no CFBundleExecutable in its Info.plist, so there is no application code to carry Bluetooth LE"
+        ]
     binary = app / name
     if not binary.is_file():
         return [f"{name}: the executable that CFBundleExecutable names is not in the bundle"]
@@ -702,17 +791,21 @@ def application_problems(app: Path, info: dict) -> list[str]:
         problems = [
             f"{name}: loads no {CORE_BLUETOOTH}{where(data, base, found[1])}, so this build has none of Bluetooth LE "
             "(the ANDARIUM_BLUETOOTH condition of Andarium/Config/Andarium.xcconfig is not defined for it)"
-            for base, _names in direct]
+            for base, _names in direct
+        ]
         if through:
             dylib = (app / debug).read_bytes() if (app / debug).is_file() else None
             slices = None if dylib is None else mach_o_slices(dylib)
             if slices is None:
-                problems.append(f"{debug}: {name} loads its code from it, and it is no Mach-O in the bundle")
+                problems.append(
+                    f"{debug}: {name} loads its code from it, and it is no Mach-O in the bundle"
+                )
             else:
                 problems.extend(
                     f"{debug}: loads no {CORE_BLUETOOTH}{where(dylib, base, slices[1])}, so this build has none of "
                     f"Bluetooth LE ({name} loads its code from it)"
-                    for base, _names in slices_without_core_bluetooth(dylib, slices[1]))
+                    for base, _names in slices_without_core_bluetooth(dylib, slices[1])
+                )
         return problems
     except (OSError, struct.error, UnsupportedContainer):
         return []
@@ -736,7 +829,8 @@ def simulator_only_settings(path: Path) -> list[str]:
     Mach-O file carries."""
     return [
         f"carries {name.decode()}, which only a Simulator runtime reads"
-        for name in names_in_host_code(path, SIMULATOR_ONLY_SETTINGS) or []]
+        for name in names_in_host_code(path, SIMULATOR_ONLY_SETTINGS) or []
+    ]
 
 
 def executables_of(bundle: Path) -> list[Path]:
@@ -769,7 +863,9 @@ def test_support(app: Path) -> list[str]:
                 directories.remove(name)
         found.extend(
             str((Path(directory) / name).relative_to(app))
-            for name in files if TEST_SUPPORT.match(name))
+            for name in files
+            if TEST_SUPPORT.match(name)
+        )
     return sorted(found)
 
 
@@ -791,13 +887,19 @@ def main() -> int:
 
     problems = [
         f"{app.name}: {problem}"
-        for problem in follow_x_problems(info) + feedback_problems(info) + update_problems(info) + bluetooth_problems(info)]
+        for problem in follow_x_problems(info)
+        + feedback_problems(info)
+        + update_problems(info)
+        + bluetooth_problems(info)
+    ]
     for binary in executables(app):
         name = binary.relative_to(app)
         try:
             # The application's own executable is stripped when Xcode archives it.
             problems.extend(
-                f"{name}: {trace}" for trace in build_host_traces(binary, debug_map=binary.parent != app))
+                f"{name}: {trace}"
+                for trace in build_host_traces(binary, debug_map=binary.parent != app)
+            )
             problems.extend(f"{name}: {link}" for link in test_support_links(binary))
             problems.extend(f"{name}: {setting}" for setting in simulator_only_settings(binary))
             problems.extend(f"{name}: {bind}" for bind in flat_namespace_binds(binary))
@@ -811,10 +913,13 @@ def main() -> int:
         try:
             problems.extend(f"{binary.name}: {bind}" for bind in flat_namespace_binds(binary))
         except (OSError, struct.error, UnsupportedContainer) as error:
-            problems.append(f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})")
+            problems.append(
+                f"{binary.name}: cannot be read ({getattr(error, 'strerror', None) or error})"
+            )
     problems.extend(
         f"{path}: a test bundle or test framework; archive the application without its tests"
-        for path in test_support(app))
+        for path in test_support(app)
+    )
     for problem in problems:
         emit(problem, error=True)
     if problems:

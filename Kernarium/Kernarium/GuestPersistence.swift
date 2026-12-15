@@ -63,40 +63,55 @@ final class GuestPersistence {
         background = controller
         pictureInPicture?.events = controller
         let edges: [(Notification.Name, @MainActor () -> Void)] = [
-            (UIApplication.willResignActiveNotification, {
-                // A write-back is a console request, which ends the
-                // suspension of a guest paused for space.
-                guard self.background?.spaceHeld != true else { return }
-                self.flush(
-                    reason: "inactive",
-                    departure: .flush,
-                    waitingUntil: nil
-                )
-            }),
-            (UIApplication.didEnterBackgroundNotification, {
-                BackgroundSession.shared.didEnterBackground()
-                self.background?.didEnterBackground()
-            }),
-            (UIApplication.didBecomeActiveNotification, {
-                self.background?.didBecomeActive()
-            }),
-            (UIApplication.willTerminateNotification, {
-                BackgroundSession.shared.willTerminate()
-                // A guest paused for space has written everything back, and
-                // a quiesce would write its RAM to a device short of space.
-                guard self.background?.spaceHeld != true else { return }
-                self.flush(
-                    reason: "terminating",
-                    departure: .quiesce,
-                    waitingUntil: .now() + Self.terminationBudget
-                )
-            }),
-            (UIApplication.willEnterForegroundNotification, {
-                // The policy resumes a quiesced guest, which the session
-                // must know has begun before it may drop its marker.
-                self.background?.willEnterForeground()
-                BackgroundSession.shared.willEnterForeground()
-            }),
+            (
+                UIApplication.willResignActiveNotification,
+                {
+                    // A write-back is a console request, which ends the
+                    // suspension of a guest paused for space.
+                    guard self.background?.spaceHeld != true else { return }
+                    self.flush(
+                        reason: "inactive",
+                        departure: .flush,
+                        waitingUntil: nil
+                    )
+                }
+            ),
+            (
+                UIApplication.didEnterBackgroundNotification,
+                {
+                    BackgroundSession.shared.didEnterBackground()
+                    self.background?.didEnterBackground()
+                }
+            ),
+            (
+                UIApplication.didBecomeActiveNotification,
+                {
+                    self.background?.didBecomeActive()
+                }
+            ),
+            (
+                UIApplication.willTerminateNotification,
+                {
+                    BackgroundSession.shared.willTerminate()
+                    // A guest paused for space has written everything back, and
+                    // a quiesce would write its RAM to a device short of space.
+                    guard self.background?.spaceHeld != true else { return }
+                    self.flush(
+                        reason: "terminating",
+                        departure: .quiesce,
+                        waitingUntil: .now() + Self.terminationBudget
+                    )
+                }
+            ),
+            (
+                UIApplication.willEnterForegroundNotification,
+                {
+                    // The policy resumes a quiesced guest, which the session
+                    // must know has begun before it may drop its marker.
+                    self.background?.willEnterForeground()
+                    BackgroundSession.shared.willEnterForeground()
+                }
+            ),
         ]
         observers = edges.map { name, edge in
             NotificationCenter.default.addObserver(
@@ -167,8 +182,7 @@ final class GuestPersistence {
         queue.async {
             let result = set(enabled ? 1 : 0)
             print(
-                "Kernarium: guest page-cache trimming " +
-                    "\(enabled ? "on" : "off") (\(result))"
+                "Kernarium: guest page-cache trimming " + "\(enabled ? "on" : "off") (\(result))"
             )
         }
     }
@@ -220,10 +234,11 @@ final class GuestPersistence {
         let assertion = BackgroundTaskAssertion(named: "guest-sync")
         let finished = DispatchSemaphore(value: 0)
         queue.async {
-            let settle = switch departure {
-            case .flush: GuestSettle.sync()
-            case .quiesce: GuestSettle.quiesce()
-            }
+            let settle =
+                switch departure {
+                case .flush: GuestSettle.sync()
+                case .quiesce: GuestSettle.quiesce()
+                }
             finished.signal()
             Task { @MainActor in
                 print("Kernarium: " + settle.logLine(reason: reason))
@@ -399,8 +414,7 @@ final class SystemBackgroundEffects: BackgroundEffects {
             enabled ? 1 : 0
         )
         print(
-            "Kernarium: guest vCPUs \(enabled ? "throttled" : "restored") " +
-                "(\(changed) thread(s))"
+            "Kernarium: guest vCPUs \(enabled ? "throttled" : "restored") " + "(\(changed) thread(s))"
         )
     }
 

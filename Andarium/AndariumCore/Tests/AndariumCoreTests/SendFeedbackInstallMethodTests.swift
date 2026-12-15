@@ -18,9 +18,12 @@ struct SendFeedbackInstallMethodTests {
         (.sideloadly, "Sideloadly"), (.xcode, "Xcode"), (.other, "Other"),
     ]
 
-    private func information(_ method: SendFeedbackInstallMethod? = nil) -> SendFeedbackInformation {
+    private func information(
+        _ method: SendFeedbackInstallMethod? = nil, channel: String? = nil, configuration: String = "Release"
+    ) -> SendFeedbackInformation {
         SendFeedbackInformation(
-            appVersion: "1.0", build: "9", configuration: "Release", installMethod: method, deviceModel: "iPhone18,1",
+            appVersion: "1.0", build: "9", configuration: configuration, installMethod: method,
+            installChannel: channel, deviceModel: "iPhone18,1",
             systemVersion: "27.2", language: "en-US", virtualMachine: nil, androidRelease: "r20",
             runningSeconds: nil, freeSpaceBytes: 44_700_000_000, thermalState: "nominal")
     }
@@ -91,6 +94,35 @@ struct SendFeedbackInstallMethodTests {
             #expect(line == "Installed with: \(name)")
             #expect(SendFeedbackStartLog.masked(line) == line)
         }
+    }
+
+    // MARK: A build that states its install source
+
+    @Test func theAltStoreSourceIsTheExactEnglishNameAndOneLineSaysItInPlaceOfAnyChoice() {
+        #expect(SendFeedbackInstallChannel.altStorePAL == "AltStore PAL")
+        #expect(SendFeedbackInstallChannel.altStorePAL.allSatisfy { $0.isASCII })
+        // Whatever another build kept, and nothing at all, say the same.
+        for chosen in [nil] + SendFeedbackInstallMethod.allCases.map(Optional.some) {
+            let info = information(chosen, channel: SendFeedbackInstallChannel.altStorePAL, configuration: "AltStore")
+            #expect(info.lines[0] == "App: Andarium 1.0 (9), AltStore")
+            #expect(info.lines[1] == "Installed with: AltStore PAL")
+            #expect(info.lines.filter { $0.hasPrefix("Installed with:") }.count == 1)
+            #expect(!info.text.contains("not stated"))
+        }
+    }
+
+    @Test func aBuildThatStatesNoSourceSaysTheChoiceAsBefore() {
+        #expect(SendFeedbackInstallMethod.line(for: .sideStore, channel: nil) == "Installed with: SideStore")
+        #expect(SendFeedbackInstallMethod.line(for: nil, channel: nil) == "Installed with: not stated")
+        #expect(information(.sideStore, channel: nil).lines[1] == "Installed with: SideStore")
+    }
+
+    @Test func theStatedSourceIsInTheMailBody() {
+        let body = SendFeedbackMail.body(
+            details: "It stops.",
+            information: information(.feather, channel: SendFeedbackInstallChannel.altStorePAL, configuration: "AltStore"))
+        #expect(body.hasPrefix("It stops.\n\n--\nApp: Andarium 1.0 (9), AltStore\nInstalled with: AltStore PAL\nDevice:"))
+        #expect(!body.contains("Feather"))
     }
 
     // MARK: Remembered on the device

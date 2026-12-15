@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The iPad apps that are also offered on a Mac carry the Mac's own minimum.
 
-Andarium and Kernarium are enabled for "Mac (Designed for iPad)". For such an
-app the App Store takes the Mac's minimum from the processed Info.plist's
-LSMinimumSystemVersion when it has one, and otherwise maps MinimumOSVersion to
-the Mac's version of the same number, which is 26.0 now that iOS builds at its
-own floor. The toolchain's macOS floor is the Mac's minimum, so each plist,
+Andarium, Deckarium and Kernarium are enabled for "Mac (Designed for iPad)".
+For such an app the App Store takes the Mac's minimum from the processed
+Info.plist's LSMinimumSystemVersion when it has one, and otherwise maps
+MinimumOSVersion to the Mac's version of the same number, which is 26.0 now
+that iOS builds at its own floor. The toolchain's macOS floor is the Mac's minimum, so each plist,
 processed as Xcode processes it, must name that floor.
 """
 
@@ -23,9 +23,10 @@ from pathlib import Path
 
 # The applications Apple offers on a Mac, with their Info.plist and whether
 # the build runs it through the C preprocessor first (Andarium's does, for
-# its optional features' keys).
+# its optional features' keys, and Deckarium's for the update notice's).
 APPLICATIONS = {
     "Andarium": ("Andarium/Config/Info.plist", True),
+    "Deckarium": ("Deckarium/Config/Info.plist", True),
     "Kernarium": ("Kernarium/Info.plist", False),
 }
 MACOS_FLOOR = re.compile(
@@ -39,9 +40,7 @@ def fail(message: str) -> None:
 
 
 def macos_floor(root: Path) -> str:
-    match = MACOS_FLOOR.search(
-        (root / "cmake/toolchains/Apple.cmake").read_text(encoding="utf-8")
-    )
+    match = MACOS_FLOOR.search((root / "cmake/toolchains/Apple.cmake").read_text(encoding="utf-8"))
     if match is None:
         fail("cmake/toolchains/Apple.cmake names no macOS deployment floor")
     return match.group(1)
@@ -53,13 +52,19 @@ def processed(root: Path, relative: str, preprocess: bool) -> dict:
     path = root / relative
     if not preprocess:
         return plistlib.loads(path.read_bytes())
-    definitions = sorted(
-        set(re.findall(r"^#ifdef (\w+)$", path.read_text(encoding="utf-8"), re.M))
-    )
+    definitions = sorted(set(re.findall(r"^#ifdef (\w+)$", path.read_text(encoding="utf-8"), re.M)))
     result = subprocess.run(
         [
-            "xcrun", "clang", "-E", "-P", "-x", "c", "-traditional", "-undef",
-            *(f"-D{name}" for name in definitions), str(path),
+            "xcrun",
+            "clang",
+            "-E",
+            "-P",
+            "-x",
+            "c",
+            "-traditional",
+            "-undef",
+            *(f"-D{name}" for name in definitions),
+            str(path),
         ],
         check=False,
         stdout=subprocess.PIPE,
@@ -98,6 +103,8 @@ def main() -> int:
             fail(f"the check judges a plist with {label} wrongly")
 
     for name, (relative, preprocess) in APPLICATIONS.items():
+        if not (root / relative).exists():
+            continue  # Deckarium is its own repository, checked out at Deckarium/
         problem = mac_minimum_problem(processed(root, relative, preprocess), floor)
         if problem is not None:
             fail(f"{name}'s {relative} {problem}")

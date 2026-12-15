@@ -22,6 +22,7 @@ runtime at the deployment target.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -81,14 +82,10 @@ def simctl(*arguments: str, timeout: int = 60) -> subprocess.CompletedProcess:
         output = expired.stdout or b""
         if isinstance(output, bytes):
             output = output.decode(errors="replace")
-        return subprocess.CompletedProcess(
-            expired.cmd, 124, output, f"timed out after {timeout} s"
-        )
+        return subprocess.CompletedProcess(expired.cmd, 124, output, f"timed out after {timeout} s")
 
 
-def pick_runtime(
-    floor: tuple[int, int], major: int | None = None
-) -> tuple[str, str] | None:
+def pick_runtime(floor: tuple[int, int], major: int | None = None) -> tuple[str, str] | None:
     """The newest available iOS runtime at or above |floor| (of |major| when it
     is given), and an iPhone device type it supports."""
     listing = json.loads(simctl("list", "runtimes", "available", "--json").stdout or "{}")
@@ -213,9 +210,7 @@ def main() -> int:
         chosen = pick_runtime(floor, arguments.runtime_major)
         if chosen is None:
             kind = (
-                f"of iOS {arguments.runtime_major} "
-                if arguments.runtime_major is not None
-                else ""
+                f"of iOS {arguments.runtime_major} " if arguments.runtime_major is not None else ""
             )
             print(
                 f"SKIP: no iOS Simulator runtime {kind}at iOS "
@@ -274,17 +269,36 @@ def main() -> int:
             for name, sources in tests.items():
                 binary = pathlib.Path(scratch) / name
                 compile_command = [
-                    "xcrun", "--sdk", "iphonesimulator", "clang++",
-                    "-target", f"arm64-apple-ios{arguments.deployment_target}-simulator",
-                    "-x", "objective-c++", "-std=c++20", "-fobjc-arc", "-O1",
-                    "-Wall", "-Wextra", "-Werror",
-                    *(["-DUML_AUDIO_LEGACY_SESSION=1"]
-                      if arguments.legacy_session_notifications else []),
-                    f"-I{here}", f"-I{sink}", f"-I{arguments.include_directory}",
+                    "xcrun",
+                    "--sdk",
+                    "iphonesimulator",
+                    "clang++",
+                    "-target",
+                    f"arm64-apple-ios{arguments.deployment_target}-simulator",
+                    "-x",
+                    "objective-c++",
+                    "-std=c++20",
+                    "-fobjc-arc",
+                    "-O1",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    *(
+                        ["-DUML_AUDIO_LEGACY_SESSION=1"]
+                        if arguments.legacy_session_notifications
+                        else []
+                    ),
+                    f"-I{here}",
+                    f"-I{sink}",
+                    f"-I{arguments.include_directory}",
                     f"-I{arguments.include_directory / 'device' / 'vhost_user'}",
                     *(str(source) for source in sources + shared),
-                    "-framework", "AVFAudio", "-framework", "Foundation",
-                    "-o", str(binary),
+                    "-framework",
+                    "AVFAudio",
+                    "-framework",
+                    "Foundation",
+                    "-o",
+                    str(binary),
                 ]
                 try:
                     built = subprocess.run(
@@ -333,6 +347,7 @@ def main() -> int:
                     print(f"FAIL: deleting simulator {label}: {deleted.stderr.strip()}")
                     status = 1
         return status
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

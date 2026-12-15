@@ -50,20 +50,20 @@ away - so every check in the file becomes KK_TEST_CHECK.  A timeout is now
 fatal too, because falling through one would leave Metal holding the same
 dangling block.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/libkk/kk_geometry.cl          |   59 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   10 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          |  267 ++-
- src/kosmickrisp/vulkan/kk_cmd_meta.c          |   12 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  293 ++-
+ src/kosmickrisp/vulkan/kk_cmd_meta.c          |    9 +
+ src/kosmickrisp/vulkan/kk_draw_emulation.h    |    1 +
  src/kosmickrisp/vulkan/kk_line_raster.h       |   35 +-
  src/kosmickrisp/vulkan/kk_physical_device.c   |    4 +-
  src/kosmickrisp/vulkan/kk_raster_edge.h       |   29 +
  src/kosmickrisp/vulkan/kk_raster_variant.h    |  112 +
  src/kosmickrisp/vulkan/kk_shader.c            | 1990 +++++++++++------
  src/kosmickrisp/vulkan/kk_shader.h            |   14 +-
- src/kosmickrisp/vulkan/meson.build            |   35 +
+ src/kosmickrisp/vulkan/meson.build            |   34 +
  .../vulkan/tests/line_raster_cache_state.h    |    1 +
  .../vulkan/tests/line_raster_cache_state.m    |  203 +-
  .../tests/raster_discard_shaders/discard.frag |   13 +
@@ -75,11 +75,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../tests/raster_discard_shaders/generate.sh  |    7 +
  .../vulkan/tests/raster_discard_state.c       |   16 +
  .../vulkan/tests/raster_discard_state.h       |   11 +
- .../vulkan/tests/test_line_raster.c           |   23 +-
+ .../vulkan/tests/test_heap_overflow_gpu.c     |   96 +-
+ .../vulkan/tests/test_line_raster.c           |   45 +-
  .../vulkan/tests/test_line_raster_cache.cpp   |    2 +
  .../vulkan/tests/test_raster_discard.cpp      |  500 +++++
  .../vulkan/tests/test_raster_variant.c        |   80 +
- 26 files changed, 2765 insertions(+), 863 deletions(-)
+ 28 files changed, 2856 insertions(+), 913 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_raster_edge.h
  create mode 100644 src/kosmickrisp/vulkan/kk_raster_variant.h
  create mode 100644 src/kosmickrisp/vulkan/tests/raster_discard_shaders/discard.frag
@@ -95,7 +96,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_raster_variant.c
 
 diff --git a/src/kosmickrisp/libkk/kk_geometry.cl b/src/kosmickrisp/libkk/kk_geometry.cl
-index c826b4d605aa995a863119add325fc3cf667f47b..6f45578ceafd3bf93883e25a4f74530735b7c5bd 100644
+index 51a396d637676f90147281bcb874529a6c5d19d1..59023804982bb1c5b19360e7ac9dafef0d6ef448 100644
 --- a/src/kosmickrisp/libkk/kk_geometry.cl
 +++ b/src/kosmickrisp/libkk/kk_geometry.cl
 @@ -144,7 +144,7 @@ static inline bool
@@ -135,7 +136,7 @@ index c826b4d605aa995a863119add325fc3cf667f47b..6f45578ceafd3bf93883e25a4f745307
 -   uint32_t output_size =
 -      poly_tcs_in_size(count * instance_count, vertex_outputs);
 -
--   vp->output_buffer = (uintptr_t)poly_heap_alloc(heap, output_size);
+-   vp->output_buffer = (uintptr_t)poly_heap_alloc(heap, output_size, 16);
 -   vp->outputs = vertex_outputs;
 -   vp->verts_per_instance = count;
 -
@@ -223,10 +224,10 @@ index c826b4d605aa995a863119add325fc3cf667f47b..6f45578ceafd3bf93883e25a4f745307
     vp->line_stipple_grid[2] = 1;
     vp->line_stipple_grid[3] = 1;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index c6b40071ac840c703110f47e5664d1fa1de6e63b..a83e9a6d575aa57da52255b11d0307dc1bfd04d2 100644
+index 97aeee73a65a185fe3b98119fa787ae1141ff2d1..ffd373b91734692c7a8e7d4c3a0c8294fe1269e0 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -122,6 +122,11 @@ struct kk_per_draw_data {
+@@ -124,6 +124,11 @@ struct kk_per_draw_data {
     uint32_t polygon_point_front_face;
     uint32_t polygon_point_topology;
     uint32_t polygon_point_provoking_last;
@@ -238,7 +239,7 @@ index c6b40071ac840c703110f47e5664d1fa1de6e63b..a83e9a6d575aa57da52255b11d0307dc
  
     /* Dynamic state consumed by GPU line rasterization. */
     uint32_t line_raster_topology;
-@@ -132,11 +137,16 @@ struct kk_per_draw_data {
+@@ -134,11 +139,16 @@ struct kk_per_draw_data {
     uint32_t line_stipple_pattern;
     /* Address of the GPU-written pointer to per-primitive strip run starts. */
     uint64_t line_raster_run_starts_addr;
@@ -256,7 +257,7 @@ index c6b40071ac840c703110f47e5664d1fa1de6e63b..a83e9a6d575aa57da52255b11d0307dc
  };
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733be9ed57d 100644
+index fe32503aa043e701a99d85108f91fa6765cd4a80..315dd9742fb58d8dba910527d3f35a438713b6be 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -16,6 +16,7 @@
@@ -265,9 +266,9 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  #include "kk_line_raster.h"
 +#include "kk_raster_edge.h"
  #include "kk_logic_op.h"
- #include "kk_query_pool.h"
- 
-@@ -710,12 +711,21 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
+ #include "kk_physical_device.h"
+ #include "kk_logic_op.h"
+@@ -852,12 +853,25 @@ kk_CmdBindVertexBuffers3KHR(VkCommandBuffer commandBuffer,
     }
  }
  
@@ -284,13 +285,25 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  {
     const struct vk_dynamic_graphics_state *dyn =
        &cmd->vk.dynamic_graphics_state;
--   const bool remap_depth = kk_depth_clip_requires_viewport_remap(&dyn->rs);
+ 
++   /* Generated polygon stages apply the viewport depth transform themselves
++    * unless the depth range is clamped by the hardware. */
 +   const bool remap_depth = kk_depth_clip_requires_viewport_remap(&dyn->rs) ||
 +      (kk_generated_polygon(cmd) && !dyn->rs.depth_clamp_enable);
- 
++
     /* We always need at least 1 viewport for the hardware. With rasterizer
      * discard the app may not supply any, but we can just program garbage.
-@@ -1151,6 +1161,16 @@ struct kk_draw_data {
+     */
+@@ -908,7 +922,7 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
+       viewports[i].width = vp->width;
+       viewports[i].height = -vp->height;
+ 
+-      if (!kk_depth_clip_requires_viewport_remap(&dyn->rs)) {
++      if (!remap_depth) {
+          viewports[i].znear = vp->minDepth;
+          viewports[i].zfar = vp->maxDepth;
+       } else {
+@@ -1326,6 +1340,16 @@ struct kk_draw_data {
     bool line_raster_continuous;
  };
  
@@ -307,7 +320,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  static bool
  kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
                          const struct kk_draw_data *data, enum mesa_prim prim,
-@@ -1178,7 +1198,8 @@ kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
+@@ -1353,7 +1377,8 @@ kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
     params.outputs = vs->info.vs.outputs_written;
     const uint32_t view_count =
@@ -317,7 +330,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           ? kk_line_view_count(vs->info.vs.view_mask)
           : 1;
     params.grid[2] = view_count;
-@@ -1207,15 +1228,20 @@ kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
+@@ -1382,15 +1407,20 @@ kk_upload_vertex_params(struct kk_cmd_buffer *cmd,
           return false;
  
        if (!vs->info.vs.line_raster_materialize &&
@@ -342,15 +355,23 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
              vk_command_buffer_set_error(&cmd->vk,
                                          VK_ERROR_OUT_OF_DEVICE_MEMORY);
              return false;
-@@ -1524,13 +1550,16 @@ kk_rast_discard(struct kk_cmd_buffer *cmd)
- {
-    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+@@ -1695,17 +1725,21 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+ }
  
+ static bool
+-kk_rast_discard(struct kk_cmd_buffer *cmd)
++kk_rast_discard(const struct kk_cmd_buffer *cmd)
+ {
+-   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
++   const struct vk_dynamic_graphics_state *dyn =
++      &cmd->vk.dynamic_graphics_state;
++
 +   if (dyn->rs.rasterizer_discard_enable)
 +      return true;
-+
+ 
     if (dyn->rs.rasterization_stream != 0) {
-       struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+-      struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++      const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
        return !vs || !vs->info.vs.geometry_shader_emulation ||
               !vs->info.vs.geometry.multistream;
     }
@@ -360,7 +381,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  }
  
  static void
-@@ -1563,7 +1592,8 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1741,7 +1775,8 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
  
     if (IS_DIRTY(RS_CULL_MODE) || IS_DIRTY(IA_PRIMITIVE_TOPOLOGY) ||
         IS_SHADER_DIRTY(VERTEX)) {
@@ -370,7 +391,17 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           /* Vulkan cull mode does not apply to line primitives.  The generated
            * raster primitive is a triangle only as an implementation detail. */
           gfx->is_cull_front_and_back = false;
-@@ -1630,9 +1660,14 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1775,7 +1810,8 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+    if (!(kk_rast_discard(cmd) || gfx->is_cull_front_and_back) &&
+        (IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
+         IS_DIRTY(VP_SCISSOR_COUNT) || IS_DIRTY(VP_SCISSORS) ||
+-        IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE)))
++        IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE) ||
++        IS_SHADER_DIRTY(VERTEX)))
+       kk_flush_vp_state(cmd);
+ 
+    if (IS_DIRTY(VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE)) {
+@@ -1785,9 +1821,14 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
     }
  
     if (IS_DIRTY(RS_FRONT_FACE) || IS_DIRTY(TS_DOMAIN_ORIGIN) ||
@@ -387,7 +418,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           front_face_ccw ^= gfx->tess.info.ccw;
           front_face_ccw ^=
              dyn->ts.domain_origin == VK_TESSELLATION_DOMAIN_ORIGIN_LOWER_LEFT;
-@@ -1642,8 +1677,9 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1797,8 +1838,9 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
                                           : MTL_WINDING_CLOCKWISE);
     }
  
@@ -399,25 +430,78 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           mtl_set_depth_bias(enc, dyn->rs.depth_bias.constant_factor,
                              dyn->rs.depth_bias.slope_factor,
                              dyn->rs.depth_bias.clamp);
-@@ -1651,8 +1687,15 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
-          mtl_set_depth_bias(enc, 0.0f, 0.0f, 0.0f);
+@@ -1807,7 +1849,8 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
     }
  
--   if (IS_DIRTY(RS_DEPTH_CLIP_ENABLE) || IS_DIRTY(RS_DEPTH_CLAMP_ENABLE))
--      mtl_set_depth_clip_mode(enc, kk_mtl_depth_clip_mode(&dyn->rs));
-+   if (IS_DIRTY(RS_DEPTH_CLIP_ENABLE) || IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) ||
+    if (IS_DIRTY(RS_DEPTH_CLAMP_ENABLE) || IS_DIRTY(RS_DEPTH_CLIP_ENABLE) ||
+-       IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS)) {
++       IS_DIRTY(VP_VIEWPORT_COUNT) || IS_DIRTY(VP_VIEWPORTS) ||
 +       IS_SHADER_DIRTY(VERTEX)) {
-+      /* Source polygons are already clipped before expansion. Bias is applied
+       /* Mapping of Vulkan clamp/clip combinations to Metal:
+        * - Clamp Off, Clip Off:
+        *     Use Metal's clamp mode with the viewport depth range set to [0, 1],
+@@ -1819,8 +1862,14 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+        *     Exact match to Metal's clamp mode.
+        * - Clamp On, Clip On:
+        *     Use Metal's clip mode, and emulate clamp in the fragment shader.
++       *
++       * Source polygons are already clipped before expansion. Bias is applied
 +       * after that clipping, so generated geometry must not be clipped again
-+       * against the original depth planes. */
++       * against the original depth planes.
+        */
+-      mtl_set_depth_clip_mode(enc, kk_mtl_depth_clip_mode(&dyn->rs));
 +      mtl_set_depth_clip_mode(enc, kk_generated_polygon(cmd)
 +                                     ? MTL_DEPTH_CLIP_MODE_CLAMP
 +                                     : kk_mtl_depth_clip_mode(&dyn->rs));
-+   }
  
-    if (IS_DIRTY(DS_STENCIL_REFERENCE))
-       mtl_set_stencil_references(
-@@ -2453,7 +2496,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+       desc->root.draw.emulate_depth_clamp =
+          kk_manual_depth_clamp_enable(&dyn->rs);
+@@ -2626,13 +2675,18 @@ kk_get_draw_emulation(const struct kk_cmd_buffer *cmd)
+       &cmd->vk.dynamic_graphics_state;
+    const struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+    const bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL] != NULL;
+-   const bool polygon_as_points = dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT;
++   const bool rasterize = !kk_rast_discard(cmd);
++   /* Without rasterization no primitive reaches a polygon mode. */
++   const bool polygon_as_points =
++      rasterize && dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT;
+ 
+    return (struct kk_draw_emulation){
++      .rasterize = rasterize,
+       .tess = tess,
+       .polygon_as_points = polygon_as_points,
+-      .polygon_points =
+-         !tess && polygon_as_points && vs->info.vs.polygon_point_emulation,
++      /* The POINT raster class is bound only for a draw that draws polygons
++       * as points (kk_raster_variant_select), with or without tessellation. */
++      .polygon_points = vs->info.vs.polygon_point_emulation,
+       .line_raster = vs->info.vs.line_raster_emulation,
+       .line_materialize = vs->info.vs.line_raster_materialize,
+       .transform_feedback = vs->info.vs.transform_feedback_emulation,
+@@ -2652,8 +2706,9 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
+                           const struct kk_draw_command *data,
+                           const struct kk_draw_emulation *emu)
+ {
+-   if (!emu->provoking_last || emu->tess || emu->geometry ||
+-       emu->transform_feedback || emu->polygon_points || emu->line_raster)
++   if (!emu->rasterize || !emu->provoking_last || emu->tess ||
++       emu->geometry || emu->transform_feedback || emu->polygon_points ||
++       emu->line_raster)
+       return false;
+ 
+    switch (u_reduced_prim(data->prim)) {
+@@ -2703,8 +2758,8 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    /* Check for remaining unroll conditions */
+    return ((emu->transform_feedback || emu->geometry) && data->indexed &&
+            data->restart) ||
+-          (emu->line_raster && !emu->line_materialize && data->indexed &&
+-           data->restart) ||
++          ((emu->line_raster || emu->polygon_points) &&
++           !emu->line_materialize && data->indexed && data->restart) ||
+           requires_unroll_index_promotion(data) ||
+           requires_unroll_robustness(cmd, data) ||
+           requires_unroll_restart(cmd, data) ||
+@@ -2776,7 +2831,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
                                     &gfx->per_draw_data.vertex_params))
           return false;
  
@@ -426,7 +510,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           const uint32_t wg_size[3] = {64, 1, 1};
           struct poly_vertex_params line_params;
           poly_vertex_params_init(&line_params,
-@@ -2505,8 +2548,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2828,8 +2883,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
        kk_upload_tess_params(cmd, tess_args.cpu, draw);
     }
  
@@ -436,7 +520,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        const struct vk_dynamic_graphics_state *dyn =
           &cmd->vk.dynamic_graphics_state;
        gfx->per_draw_data.polygon_point_cull_mode = dyn->rs.cull_mode;
-@@ -2515,9 +2557,27 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2838,9 +2892,27 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
        gfx->per_draw_data.polygon_point_provoking_last =
           dyn->rs.provoking_vertex ==
           VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
@@ -467,7 +551,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        const struct vk_dynamic_graphics_state *dyn =
           &cmd->vk.dynamic_graphics_state;
        gfx->per_draw_data.line_raster_topology =
-@@ -2536,6 +2596,18 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2859,6 +2931,18 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
           dyn->rs.line.stipple.pattern;
        gfx->per_draw_data.line_raster_run_starts_addr =
           draw->line_raster_run_starts_addr;
@@ -486,7 +570,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  
        for (uint32_t i = 0; i < KK_MAX_VIEWPORTS; ++i) {
           const VkViewport *viewport =
-@@ -2550,6 +2622,17 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2873,6 +2957,17 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
              half_width != 0.0f ? 1.0f / half_width : 0.0f;
           gfx->per_draw_data.line_raster_viewports[i].inv_half_height =
              half_height != 0.0f ? 1.0f / half_height : 0.0f;
@@ -504,7 +588,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        }
     }
  
-@@ -2684,69 +2767,36 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -3009,71 +3104,36 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
     return draw;
  }
  
@@ -539,7 +623,9 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
 -      draw.grid = kk_grid_indirect(out_draw.gpu);
 -   }
 -
--   mtl_compute_encoder *enc = cs_get_compute(cmd, true);
+-   mtl_compute_encoder *enc = cs_get_compute(cmd);
+-   if (!enc)
+-      return draw;
 -   mtl_compute_pipeline_state *pipeline = vs->pipeline.gfx.pre_render[0];
 -   struct mtl_size local_size = {64, 1, 1};
 -
@@ -599,7 +685,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  }
  
  /* A continuous stipple pattern crosses line boundaries, so each line's
-@@ -2792,31 +2842,31 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
+@@ -3119,31 +3179,31 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
     const uint32_t view_count = kk_line_view_count(vs->info.vs.view_mask);
     uint32_t raster_vertex_count = 0;
     const bool line_stipple_continuous =
@@ -637,7 +723,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           .index_buffer = draw.index.gpu.addr,
           .index_buffer_range_el = kk_draw_index_range_el(&draw),
           .index_size_B = draw.index.el_size_B,
-@@ -2824,14 +2874,14 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
+@@ -3151,14 +3211,14 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
           .mode = prim,
           .vertices_per_line = kk_line_vertices_per_line(vs),
           .lines_per_primitive =
@@ -654,8 +740,8 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
 +      draw.grid = kk_grid_indirect(out_draw);
     }
  
-    mtl_compute_encoder *enc = cs_get_compute(cmd, true);
-@@ -2861,6 +2911,9 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
+@@ -3190,6 +3250,9 @@ kk_launch_line_raster(struct kk_cmd_buffer *cmd,
                                        indirect ? NULL : &prefix_grid);
     }
  
@@ -665,7 +751,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
     kk_draw_line_raster_output(&draw, vs);
     return draw;
  }
-@@ -2943,12 +2996,12 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
+@@ -3274,12 +3337,12 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
        lines.line_raster_run_starts_addr = source.line_raster_run_starts_addr;
     enum mesa_prim line_prim = u_decomposed_prim(source_prim);
  
@@ -681,7 +767,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        kk_line_stipple_prefix_required(
           vs->info.vs.line_raster_stipple,
           gfx->per_draw_data.line_stipple_enable,
-@@ -2958,15 +3011,15 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
+@@ -3289,15 +3352,15 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
        .heap = kk_heap(cmd),
        .vp = line_vp,
        .in_draw = lines.grid.addr,
@@ -700,7 +786,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        .line_run_starts_addr = lines.line_raster_run_starts_addr,
     };
     libkk_line_raster_setup_indirect_struct(cmd, kk_grid_1d(1), true, setup);
-@@ -2976,7 +3029,7 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
+@@ -3307,7 +3370,7 @@ kk_launch_materialized_line_raster(struct kk_cmd_buffer *cmd,
        kk_dispatch_line_stipple_prefix(enc, vs, line_vp, NULL);
     }
  
@@ -709,7 +795,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
     kk_draw_line_raster_output(&lines, vs);
     return lines;
  }
-@@ -3231,7 +3284,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3566,7 +3629,8 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
     bool geometry = vs && vs->info.vs.geometry_shader_emulation;
@@ -719,7 +805,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
     struct kk_draw_data draw = {
        .index.gpu = data->index_buffer,
        .index.el_size_B = data->index_buffer_el_size_B,
-@@ -3257,7 +3311,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -3592,7 +3656,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        draw.vertex_offset = draw_cmd.vertexOffset;
  
        uint64_t index_offset =
@@ -728,41 +814,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
        draw.index.gpu.addr += index_offset;
        draw.index.gpu.range = index_offset < draw.index.gpu.range
                                  ? draw.index.gpu.range - index_offset
-@@ -3299,11 +3353,12 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
-       return;
- 
-    bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
-+   const bool rasterize = !kk_rast_discard(cmd);
-    const bool polygon_as_points =
-+      rasterize &&
-       cmd->vk.dynamic_graphics_state.rs.polygon_mode == VK_POLYGON_MODE_POINT;
-    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
--   const bool emulate_polygon_points =
--      !tess && polygon_as_points && vs->info.vs.polygon_point_emulation;
-+   const bool emulate_polygon_points = vs->info.vs.polygon_point_emulation;
-    const bool emulate_line_raster = vs->info.vs.line_raster_emulation;
-    const bool materialize_line_raster =
-       vs->info.vs.line_raster_materialize;
-@@ -3314,7 +3369,7 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
-       cmd->vk.dynamic_graphics_state.rs.provoking_vertex ==
-       VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
-    const bool rewrite_direct_provoking =
--      provoking_last && !tess && !emulate_geometry &&
-+      rasterize && provoking_last && !tess && !emulate_geometry &&
-       !emulate_transform_feedback && !emulate_polygon_points &&
-       !emulate_line_raster &&
-       u_reduced_prim(data->prim) != MESA_PRIM_POINTS &&
-@@ -3332,7 +3387,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
-         data->prim == MESA_PRIM_TRIANGLE_FAN) ||
-        (emulate_transform_feedback && data->indexed && data->restart) ||
-        (emulate_geometry && data->indexed && data->restart) ||
--       (emulate_line_raster && !materialize_line_raster && data->indexed &&
-+       ((emulate_line_raster || emulate_polygon_points) &&
-+        !materialize_line_raster && data->indexed &&
-         data->restart) ||
-        (!emulate_geometry && !emulate_polygon_points && polygon_as_points &&
-         is_polygon_primitive(data->prim) &&
-@@ -3372,8 +3428,6 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3675,8 +3739,6 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        } else if (emulate_transform_feedback)
           draw_data =
              kk_launch_transform_feedback(cmd, draw_data, data->prim);
@@ -771,7 +823,7 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
  
        const enum mesa_prim source_raster_prim =
           emulate_geometry ? vs->info.vs.geometry.mode
-@@ -3383,7 +3437,7 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3686,7 +3748,7 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        if (materialize_line_raster) {
           draw_data = kk_launch_materialized_line_raster(
              cmd, draw_data, source_raster_prim);
@@ -780,13 +832,13 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           draw_data =
              kk_launch_line_raster(cmd, draw_data, data->prim);
        }
-@@ -3396,12 +3450,13 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3699,12 +3761,13 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        /* The XFB pass-through raster shader sources flat outputs from the
         * requested provoking vertex itself.  Keep its non-indexed vertex IDs
         * intact: they also address the generated XFB records. */
 -      if (provoking_last && !emulate_line_raster &&
 -          (emulate_geometry || tess))
-+      if (rasterize && provoking_last && !emulate_line_raster &&
++      if (emulation->rasterize && provoking_last && !emulate_line_raster &&
 +          !emulate_polygon_points && (emulate_geometry || tess))
           draw_data =
              kk_rewrite_raster_provoking(cmd, draw_data, raster_prim);
@@ -798,19 +850,18 @@ index 573e0b48ab0c17b4120def101a03ecbc0de18291..17d22754b16d26f9b1f2cabca9bb3733
           draw_data.primitive_type = MTL_PRIMITIVE_TYPE_POINT;
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_meta.c b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-index c1c5bd4c75048ee0fc4fc698ee768f3e7e214a2d..30c4e4a82998744ef4c1ec52e9cc08c044ab2ecc 100644
+index 70ad5f20e42f5b07619fc43c2a19744613f6eaa3..2467c91e6fadae6498b7f6f1a59b569a89c1d3ba 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_meta.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_meta.c
-@@ -69,6 +69,8 @@ struct kk_meta_save {
-    struct vk_sample_locations_state _dynamic_sl;
+@@ -71,6 +71,7 @@ struct kk_meta_save {
     struct vk_dynamic_graphics_state dynamic;
     struct kk_shader *shaders[MESA_SHADER_STAGES];
-+   struct kk_shader *bound_shaders[MESA_SHADER_STAGES];
+    struct kk_shader *bound_shaders[MESA_SHADER_STAGES];
 +   struct kk_linked_graphics_pipeline *dynamic_vertex_input_pipeline;
     struct {
        union {
           struct {
-@@ -76,6 +78,7 @@ struct kk_meta_save {
+@@ -78,6 +79,7 @@ struct kk_meta_save {
              mtl_depth_stencil_state *ds;
              enum mtl_visibility_result_mode occlusion;
              bool is_ds_dynamic;
@@ -818,11 +869,9 @@ index c1c5bd4c75048ee0fc4fc698ee768f3e7e214a2d..30c4e4a82998744ef4c1ec52e9cc08c0
           } gfx;
        };
     } pipeline;
-@@ -109,12 +112,17 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
- 
-       for (uint32_t stage = 0u; stage < MESA_SHADER_COMPUTE; ++stage) {
+@@ -113,11 +115,15 @@ kk_meta_begin(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
           save->shaders[stage] = cmd->state.shaders[stage];
-+         save->bound_shaders[stage] = cmd->state.gfx.bound_shaders[stage];
+          save->bound_shaders[stage] = cmd->state.gfx.bound_shaders[stage];
        }
 +      save->dynamic_vertex_input_pipeline =
 +         cmd->state.dynamic_vertex_input_pipeline;
@@ -836,18 +885,16 @@ index c1c5bd4c75048ee0fc4fc698ee768f3e7e214a2d..30c4e4a82998744ef4c1ec52e9cc08c0
  
        cmd->state.gfx.is_depth_stencil_dynamic = false;
        cmd->state.gfx.depth_stencil_state = NULL;
-@@ -172,7 +180,10 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
- 
-       for (uint32_t stage = 0u; stage < MESA_SHADER_COMPUTE; ++stage) {
+@@ -191,6 +197,8 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
           cmd->state.shaders[stage] = save->shaders[stage];
-+         cmd->state.gfx.bound_shaders[stage] = save->bound_shaders[stage];
+          cmd->state.gfx.bound_shaders[stage] = save->bound_shaders[stage];
        }
 +      cmd->state.dynamic_vertex_input_pipeline =
 +         save->dynamic_vertex_input_pipeline;
        cmd->state.dirty_shaders |= BITFIELD_MASK(MESA_SHADER_COMPUTE);
  
        if (cmd->state.gfx.is_depth_stencil_dynamic)
-@@ -180,6 +191,7 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
+@@ -198,6 +206,7 @@ kk_meta_end(struct kk_cmd_buffer *cmd, struct kk_meta_save *save,
        cmd->state.gfx.depth_stencil_state = save->pipeline.gfx.ds;
        cmd->state.gfx.is_depth_stencil_dynamic =
           save->pipeline.gfx.is_ds_dynamic;
@@ -855,6 +902,18 @@ index c1c5bd4c75048ee0fc4fc698ee768f3e7e214a2d..30c4e4a82998744ef4c1ec52e9cc08c0
  
        cmd->state.gfx.vb.addr_range[0] = save->vb0;
        cmd->state.gfx.dirty |= KK_DIRTY_VB;
+diff --git a/src/kosmickrisp/vulkan/kk_draw_emulation.h b/src/kosmickrisp/vulkan/kk_draw_emulation.h
+index 84c4eadc9979cd4fea56c8902ecae0f22e68bbdc..69087003dc44dafacd196afc5101f18084c3308c 100644
+--- a/src/kosmickrisp/vulkan/kk_draw_emulation.h
++++ b/src/kosmickrisp/vulkan/kk_draw_emulation.h
+@@ -12,6 +12,7 @@
+  * follows reads the same answers. Tessellation and the generated stages are
+  * mutually exclusive consumers of the draw's vertices. */
+ struct kk_draw_emulation {
++   bool rasterize;
+    bool tess;
+    bool polygon_as_points;
+    bool polygon_points;
 diff --git a/src/kosmickrisp/vulkan/kk_line_raster.h b/src/kosmickrisp/vulkan/kk_line_raster.h
 index 22bdb459cea26b8c6915e88545da1a3343b6e0fb..a59b23258d33ac8271816d0d68eaf7e6b8b4f40b 100644
 --- a/src/kosmickrisp/vulkan/kk_line_raster.h
@@ -921,10 +980,10 @@ index 22bdb459cea26b8c6915e88545da1a3343b6e0fb..a59b23258d33ac8271816d0d68eaf7e6
  kk_line_raster_select_generated(enum mesa_prim raster_primitive,
                                  const struct vk_rasterization_state *rs)
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 2691fb8aa60db4120d280846050f0aefe4ea9773..b83269f2bd0a2159cdffcb9518c3472d92f5f281 100644
+index b1ec638d251846f2825a68aeeb761d910918f285..99c1c3de264f8c8b5b1bc3c7fc0105de0210ff57 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -469,8 +469,8 @@ kk_get_device_features(
+@@ -526,8 +526,8 @@ kk_get_device_features(
        .extendedDynamicState3DepthClipEnable = true,
        .extendedDynamicState3DepthClipNegativeOneToOne = true,
        .extendedDynamicState3ProvokingVertexMode = true,
@@ -1089,18 +1148,18 @@ index 0000000000000000000000000000000000000000..9b21bfd9fdc6a6a11859d163b4e37e8a
 +   return mask;
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c82d5295c 100644
+index e3a0d8f1b2bbd5a333962df6c7812f8d1c1b7209..13b372cebf72ebcc53cc48906eb46a19b37beb46 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -15,6 +15,7 @@
- #include "kk_gpl.h"
+@@ -17,6 +17,7 @@
+ #include "kk_linked_graphics_pipeline.h"
  #include "kk_logic_op.h"
  #include "kk_line_raster.h"
 +#include "kk_raster_edge.h"
  #include "kk_nir_lower_vbo.h"
  #include "kk_physical_device.h"
  #include "kk_sampler.h"
-@@ -123,12 +124,8 @@ static bool
+@@ -119,12 +120,8 @@ static bool
  kk_needs_polygon_point_emulation(
     const struct vk_graphics_pipeline_state *state)
  {
@@ -1115,7 +1174,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
  }
  
  static void
-@@ -146,6 +143,7 @@ kk_populate_vs_key(struct kk_vs_key *key,
+@@ -142,6 +139,7 @@ kk_populate_vs_key(struct kk_vs_key *key,
     rs.provoking_vertex = key->raster.provoking_vertex;
     rs.line.mode = key->raster.line_mode;
     rs.line.stipple.enable = key->raster.stipple_enable;
@@ -1123,7 +1182,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     struct vk_input_assembly_state ia = *state->ia;
     if (key->raster.dynamic_topology)
        ia.primitive_topology = kk_vk_topology_class(ia.primitive_topology);
-@@ -982,10 +980,13 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -1112,10 +1110,13 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
        mtl_release(pipe->cs);
        pipe->cs = NULL;
     } else if (shader->info.stage == MESA_SHADER_VERTEX) {
@@ -1141,7 +1200,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        }
  
        /* Pre-render compute pipelines. */
-@@ -1456,172 +1457,581 @@ kk_load_polygon_point_output(nir_builder *b, nir_def *vertex_params,
+@@ -1632,172 +1633,581 @@ kk_load_polygon_point_output(nir_builder *b, nir_def *vertex_params,
                            .align_mul = sizeof(uint32_t), .align_offset = 0);
  }
  
@@ -1834,7 +1893,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     return nir;
  }
  
-@@ -1746,6 +2156,13 @@ kk_lower_line_fs(nir_shader *fs, bool smooth, bool stipple,
+@@ -1922,6 +2332,13 @@ kk_lower_line_fs(nir_shader *fs, bool smooth, bool stipple,
           &b, nir_fsub(&b,
                        nir_fadd_imm(&b, nir_channel(&b, line, 1), 0.5f),
                        nir_fabs(&b, nir_channel(&b, line, 0))));
@@ -1848,7 +1907,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        struct kk_smooth_line_store_state state = {.coverage = coverage};
        nir_shader_intrinsics_pass(fs, kk_lower_smooth_line_store,
                                   nir_metadata_control_flow, &state);
-@@ -1838,27 +2255,6 @@ kk_line_raster_viewport_for_vertex(nir_builder *b, nir_def *vertex_params,
+@@ -2014,27 +2431,6 @@ kk_line_raster_viewport_for_vertex(nir_builder *b, nir_def *vertex_params,
     return nir_umin_imm(b, viewport, KK_MAX_VIEWPORTS - 1);
  }
  
@@ -1876,7 +1935,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
  
  static nir_def *
  kk_line_primitive_count(nir_builder *b, nir_def *topology, nir_def *vertices)
-@@ -1912,16 +2308,6 @@ kk_triangle_primitive_count(nir_builder *b, nir_def *topology,
+@@ -2088,16 +2484,6 @@ kk_triangle_primitive_count(nir_builder *b, nir_def *topology,
        strip_adj, count);
  }
  
@@ -1893,7 +1952,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
  static nir_def *
  kk_load_line_vertex_params(nir_builder *b)
  {
-@@ -2029,8 +2415,13 @@ static nir_shader *
+@@ -2205,8 +2591,13 @@ static nir_shader *
  kk_create_line_materialize_shader(const nir_shader *source)
  {
     nir_shader *nir = nir_shader_clone(NULL, source);
@@ -1909,7 +1968,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
  
     NIR_PASS(_, nir, nir_shader_intrinsics_pass,
              kk_lower_line_materialize_instr, nir_metadata_control_flow, nir);
-@@ -2046,373 +2437,636 @@ kk_create_line_materialize_shader(const nir_shader *source)
+@@ -2222,373 +2613,636 @@ kk_create_line_materialize_shader(const nir_shader *source)
     return nir;
  }
  
@@ -2052,12 +2111,8 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +   nir_def *floor = nir_ffloor(b, coordinate);
 +   /* The diamond-exit endpoint perturbation is negative in both axes. */
 +   return nir_isub(b, nir_f2i32(b, floor), nir_b2i32(b, nir_feq(b, coordinate, floor)));
- }
- 
--/* Build one linear GPU scan per strip instance.  The final raster vertex
-- * shader then performs an O(1) phase lookup for every emitted line vertex,
-- * avoiding the quadratic prefix rescan that is especially costly on long
-- * CAD-style line strips. */
++}
++
 +/* Return the unique candidate in a major-axis column/row. At an exact minor
 + * boundary, apply the symbolic (-epsilon, -epsilon^2) perturbation rather
 + * than choosing an epsilon which loses precision for large viewports. */
@@ -2074,8 +2129,12 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +   nir_def *floor = nir_ffloor(b, minor);
 +   nir_def *negative_perturbation = nir_ior(b, y_major, nir_fge(b, nir_imm_float(b, 0), slope));
 +   return nir_fsub(b, floor, nir_b2f32(b, nir_iand(b, negative_perturbation, nir_feq(b, minor, floor))));
-+}
-+
+ }
+ 
+-/* Build one linear GPU scan per strip instance.  The final raster vertex
+- * shader then performs an O(1) phase lookup for every emitted line vertex,
+- * avoiding the quadratic prefix rescan that is especially costly on long
+- * CAD-style line strips. */
 +static nir_def *
 +kk_symbolic_less(nir_builder *b, nir_def *a, nir_def *z)
 +{
@@ -2868,7 +2927,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     return nir;
  }
  
-@@ -2934,13 +3588,13 @@ gather_graphics_pipeline_create_info(
+@@ -3177,13 +3831,13 @@ gather_graphics_pipeline_create_info(
            MTL_PRIMITIVE_TOPOLOGY_CLASS_TRIANGLE)
        topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
  
@@ -2884,7 +2943,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
         (info->vs.geometry_shader_emulation ||
          info->vs.transform_feedback_emulation)) {
        const struct poly_gs_info *gsi = info->vs.geometry_shader_emulation
-@@ -3130,7 +3784,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -3386,7 +4040,7 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
           return VK_ERROR_INVALID_SHADER_NV;
     }
  
@@ -2893,7 +2952,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        result = kk_compile_compute_pipeline(
           device, &vs->line_stipple_prefix_msl, 1,
           &pipe->gfx.line_stipple_prefix);
-@@ -3408,33 +4062,36 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3712,33 +4366,36 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     const bool geometry_shader_emulation = geometry_shader != UINT32_MAX;
     transform_feedback_emulation &= !tess && !geometry_shader_emulation;
  
@@ -2939,7 +2998,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        line_raster_emulation && kk_line_raster_uses_triangles(state);
     const bool line_raster_smooth =
        line_raster_emulation &&
-@@ -3471,7 +4128,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3775,7 +4432,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
         * that shader, not Metal's rasterizer-generated primitive ID.  Expose it
         * as a flat varying before the original GS->FS link so the varying
         * optimizer relocates both sides to a matching user slot. */
@@ -2948,7 +3007,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
            nir->info.stage == MESA_SHADER_FRAGMENT) {
           const nir_lower_sysvals_to_varyings_options sysvals = {
              .primitive_id = true,
-@@ -3485,10 +4142,12 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3789,10 +4446,12 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
         * it is linked exactly once to the final generated raster stage below. */
        if (line_raster_emulation &&
            nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -2961,10 +3020,10 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +      if (polygon_point_emulation && nir->info.stage == MESA_SHADER_FRAGMENT)
 +         kk_lower_polygon_point_fs(nir, line_raster_multisample);
  
-       msl_preprocess_nir_workarounds(nir, dev->disabled_workarounds);
-       kk_lower_nir(dev, nir, emulated_stage, pipeline_statistics, info->robustness,
-@@ -3517,17 +4176,28 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
-          get_empty_nir(dev, MESA_SHADER_FRAGMENT, state);
+       msl_preprocess_nir_workarounds(nir, pdev->settings.disabled_workarounds);
+       kk_lower_nir(dev, nir, emulated_stage, pipeline_statistics,
+@@ -3822,9 +4481,12 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+          get_empty_nir(dev, MESA_SHADER_FRAGMENT, state, features);
        if (line_raster_emulation) {
           kk_lower_line_fs(nir_shaders[shader_count], line_raster_smooth,
 -                          line_raster_stipple, line_raster_polygon_edges,
@@ -2976,6 +3035,10 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +                                    line_raster_multisample);
        total_shaders += 1u;
     }
+ 
+@@ -3832,11 +4494,19 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+    for (uint32_t i = 0; i < total_shaders; ++i)
+       msl_nir_lower_narrow_varyings(nir_shaders[i]);
  
 +   if (generated_raster) {
 +      /* This FS is deliberately excluded from the initial varying link.
@@ -2994,7 +3057,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     nir_opt_varyings_bulk(nir_shaders, initial_link_count, true, UINT32_MAX,
                           UINT32_MAX, nir_opts, NULL);
     /* Second pass is required because some dEQP-VK.glsl.matrix.sub.dynamic.*
-@@ -3536,7 +4206,6 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3845,7 +4515,6 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     nir_opt_varyings_bulk(nir_shaders, initial_link_count, true, UINT32_MAX,
                           UINT32_MAX, nir_opts, NULL);
  
@@ -3002,7 +3065,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     uint32_t line_raster_shader = UINT32_MAX;
     uint32_t line_raster_materialize_shader = UINT32_MAX;
     uint32_t line_stipple_prefix_shader = UINT32_MAX;
-@@ -3550,6 +4219,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3859,6 +4528,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     nir_shader *line_source = nir_shaders[0];
     nir_shader *line_source_clone = NULL;
     uint64_t line_raster_outputs = 0;
@@ -3011,10 +3074,10 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     const struct vk_shader_compile_info *line_source_compile = &infos[0];
     if (geometry_shader_emulation) {
        const struct vk_shader_compile_info *gs_compile =
-@@ -3663,16 +4334,6 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3972,16 +4643,6 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        transform_feedback_raster_shader = kk_append_generated_stage(
           dev, nir_shaders, &total_shaders, raster, false, pipeline_statistics,
-          &infos[0], state);
+          &infos[0], state, features);
 -   } else if (polygon_point_emulation) {
 -      assert(nir_shaders[0]->info.stage == MESA_SHADER_VERTEX);
 -      assert(nir_shaders[total_shaders - 1]->info.stage ==
@@ -3024,12 +3087,12 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 -         nir_shaders[0], nir_shaders[total_shaders - 1]);
 -      polygon_point_shader = kk_append_generated_stage(
 -         dev, nir_shaders, &total_shaders, point, false, pipeline_statistics,
--         &infos[0], state);
+-         &infos[0], state, features);
     }
  
     if (line_raster_materialize && tess && !geometry_shader_emulation) {
-@@ -3683,7 +4344,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
-          NULL, NULL);
+@@ -3992,7 +4653,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+          NULL, NULL, features);
     }
  
 -   if (line_raster_emulation) {
@@ -3037,7 +3100,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        assert(nir_shaders[0]->info.stage == MESA_SHADER_VERTEX);
  
        nir_shader *fs = nir_shaders[shader_count - 1u];
-@@ -3691,23 +4352,35 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4000,23 +4661,35 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
           fs = nir_shaders[shader_count];
        assert(fs->info.stage == MESA_SHADER_FRAGMENT);
  
@@ -3083,8 +3146,8 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +      }
        line_raster_shader = kk_append_generated_stage(
           dev, nir_shaders, &total_shaders, line, false, pipeline_statistics,
-          line_source_compile, &line_state);
-@@ -3721,23 +4394,26 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+          line_source_compile, &line_state, features);
+@@ -4030,23 +4703,26 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
        nir_opt_varyings_bulk(line_stages, ARRAY_SIZE(line_stages), true,
                              UINT32_MAX, UINT32_MAX, nir_opts, NULL);
  
@@ -3101,7 +3164,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
 +         msl_preprocess_nir(prefix);
           line_stipple_prefix_shader = kk_append_generated_stage(
              dev, nir_shaders, &total_shaders, prefix, false,
-             pipeline_statistics, line_source_compile, state);
+             pipeline_statistics, line_source_compile, state, features);
        }
  
        line_raster_outputs = line_source->info.outputs_written;
@@ -3117,7 +3180,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
            i == line_raster_materialize_shader ||
            i == line_stipple_prefix_shader ||
            i == transform_feedback_raster_shader)
-@@ -3753,7 +4429,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4062,7 +4738,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
                       nir_shaders[i]->info.stage == MESA_SHADER_TESS_EVAL;
  
        mesa_shader_stage logical_stage = nir_shaders[i]->info.stage;
@@ -3126,7 +3189,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
            i == line_raster_shader ||
            i == transform_feedback_raster_shader)
           logical_stage = MESA_SHADER_GEOMETRY;
-@@ -3764,7 +4440,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4073,7 +4749,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
           dev, nir_shaders[i], logical_stage, prev_stage, vertex_robustness,
           state, force_sw_vs,
           i == geometry_shader || i == transform_feedback_raster_shader,
@@ -3135,7 +3198,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           byte_strides, pipeline_statistics, pAllocator, &shaders[i]);
  
        if (result != VK_SUCCESS) {
-@@ -3784,14 +4460,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4093,14 +4769,15 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
  
        if (i == 0 && polygon_point_emulation)
           shaders[i]->info.vs.polygon_point_emulation = true;
@@ -3156,7 +3219,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           shaders[i]->info.vs.line_raster_stipple = line_raster_stipple;
           shaders[i]->info.vs.line_raster_materialize =
              line_raster_materialize;
-@@ -3802,6 +4479,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4111,6 +4788,8 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
                                       : line_raster_prim)
                 : line_raster_prim;
           shaders[i]->info.vs.line_raster_outputs = line_raster_outputs;
@@ -3165,7 +3228,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        }
  
        if (i == 0 && transform_feedback_emulation) {
-@@ -3946,11 +4625,10 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -4257,11 +4936,10 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
                          const VkAllocationCallbacks *pAllocator,
                          struct vk_shader **shaders_out, bool byte_strides)
  {
@@ -3181,7 +3244,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     if (!state || !kk_graphics_state_is_complete(state) || shader_count == 0 ||
         infos[0].stage != MESA_SHADER_VERTEX)
        return kk_compile_shaders_single(device, shader_count, infos, state,
-@@ -3976,83 +4654,101 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -4287,83 +4965,101 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
                           infos[i].stage == MESA_SHADER_GEOMETRY;
     const enum mesa_prim primitive =
        kk_graphics_raster_primitive(shader_count, infos, state);
@@ -3350,7 +3413,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
  }
  
  static VkResult
-@@ -4455,10 +5151,15 @@ kk_variant_drop_msl(struct kk_linked_graphics_pipeline *variant,
+@@ -4729,10 +5425,15 @@ kk_variant_drop_msl(struct kk_linked_graphics_pipeline *variant,
        if (shader == NULL)
           continue;
        if (stage == MESA_SHADER_VERTEX) {
@@ -3370,7 +3433,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           }
        }
        kk_shader_drop_msl(shader, variant);
-@@ -4466,16 +5167,18 @@ kk_variant_drop_msl(struct kk_linked_graphics_pipeline *variant,
+@@ -4740,16 +5441,18 @@ kk_variant_drop_msl(struct kk_linked_graphics_pipeline *variant,
  }
  
  /* The twin of `vs` in a variant compiled again from the same parent and
@@ -3393,7 +3456,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     return twin;
  }
  
-@@ -4493,7 +5196,7 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
+@@ -4767,7 +5470,7 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
     if (result != VK_SUCCESS)
        return result;
  
@@ -3402,7 +3465,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     result = twin != NULL
        ? kk_new_render_pipeline_state(dev, twin, color_mask, state_out)
        : VK_ERROR_INVALID_SHADER_NV;
-@@ -4822,7 +5525,7 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+@@ -5110,7 +5813,7 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
        if (shader->info.vs.line_raster_materialize)
           kk_msl_data_serialize(&shader->line_raster_materialize_msl, blob);
  
@@ -3411,7 +3474,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           kk_msl_data_serialize(&shader->line_stipple_prefix_msl, blob);
  
        if (shader->info.vs.geometry_shader_emulation) {
-@@ -4833,11 +5536,14 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+@@ -5121,11 +5824,14 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
           kk_msl_data_serialize(&shader->geometry_pre_gs_msl, blob);
        }
  
@@ -3431,7 +3494,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
        }
     }
  
-@@ -4887,11 +5593,14 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -5184,11 +5890,14 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
     if (blob->overrun || (unsigned)info.stage >= MESA_SHADER_STAGES)
        return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
  
@@ -3449,7 +3512,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
     }
  
-@@ -4954,7 +5663,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -5251,7 +5960,7 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
              goto fail;
        }
  
@@ -3458,7 +3521,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           result = kk_msl_data_deserialize(blob,
                                            &shader->line_stipple_prefix_msl);
           if (result != VK_SUCCESS)
-@@ -4979,19 +5688,22 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -5276,19 +5985,22 @@ kk_deserialize_shader_impl(struct vk_device *vk_dev, struct blob_reader *blob,
              goto fail;
        }
  
@@ -3494,7 +3557,7 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
           }
        }
     }
-@@ -5185,10 +5897,14 @@ kk_cmd_select_line_raster_variant(struct kk_cmd_buffer *cmd)
+@@ -5485,10 +6197,14 @@ kk_cmd_select_line_raster_variant(struct kk_cmd_buffer *cmd)
     const enum mesa_prim primitive = fixed_primitive
                                        ? owner->info.vs.raster_primitive
                                        : vk_topology_to_mesa(dyn->ia.primitive_topology);
@@ -3514,18 +3577,18 @@ index 0377cb8f26162bdd3841689fa367b5ed9b2e14fb..1751488594bea2cd426353b07e24ab4c
     for (uint32_t stage = 0; stage <= MESA_SHADER_FRAGMENT; stage++) {
        struct kk_shader *shader = selected[stage];
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 26e4f95ee17367dbed20e539d40fa7c07066332c..a57bbe651f864cc13836ab7f5849baf3c60f6e89 100644
+index 2923cddf84fb7adea714b8061452d4999b404a18..12cf5786430cf0f6b2d9ca059d98567601050fec 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -10,6 +10,7 @@
- 
+@@ -11,6 +11,7 @@
  #include "kk_device_memory.h"
+ #include "kk_msl_pack.h"
  #include "kk_private.h"
 +#include "kk_raster_variant.h"
  
  #include "kosmickrisp/bridge/mtl_format.h"
  
-@@ -71,8 +72,11 @@ struct kk_shader_info {
+@@ -72,8 +73,11 @@ struct kk_shader_info {
           /* Required to know which extra states does the pipeline contain for
            * serialization. */
           uint32_t additional_stages_bits;
@@ -3539,7 +3602,7 @@ index 26e4f95ee17367dbed20e539d40fa7c07066332c..a57bbe651f864cc13836ab7f5849baf3
  
           uint32_t tess_local_thread_size;
  
-@@ -83,11 +87,14 @@ struct kk_shader_info {
+@@ -84,11 +88,14 @@ struct kk_shader_info {
           /* Final application primitive, before polygon/line expansion. */
           enum mesa_prim raster_primitive;
           bool polygon_point_emulation;
@@ -3554,7 +3617,7 @@ index 26e4f95ee17367dbed20e539d40fa7c07066332c..a57bbe651f864cc13836ab7f5849baf3
           enum mesa_prim line_raster_prim;
           uint64_t line_raster_outputs;
           bool transform_feedback_emulation;
-@@ -182,7 +189,8 @@ struct kk_shader {
+@@ -196,7 +203,8 @@ struct kk_shader {
     /* struct kk_attachment_variant, owned by this shader. */
     struct util_dynarray attachment_variants;
     struct kk_shader_info info;
@@ -3565,19 +3628,19 @@ index 26e4f95ee17367dbed20e539d40fa7c07066332c..a57bbe651f864cc13836ab7f5849baf3
     struct blob deferred_nir;
     struct msl_compile_data msl_data[MESA_SHADER_STAGES];
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index f5a6f93284d94ea73b15c153db1310103cbcda28..17ec38a8ef02cb07196c9af717675b75e425637d 100644
+index 067dcf3b2b0b2a9ab5b40e08fe871f05909fb290..12a278ba46c01c2bd9a9800e55dc0b6b94f7d8d4 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -91,6 +91,8 @@ kk_files = files(
-   'kk_image.h',
+@@ -95,6 +95,8 @@ kk_files = files(
    'kk_image.c',
    'kk_line_raster.h',
+   'kk_linked_graphics_pipeline.h',
 +  'kk_raster_variant.h',
 +  'kk_raster_edge.h',
    'kk_instance.h',
    'kk_instance.c',
    'kk_nir_lower_custom_border.c',
-@@ -368,6 +370,27 @@ if with_tests
+@@ -1275,6 +1277,27 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -3603,9 +3666,9 @@ index f5a6f93284d94ea73b15c153db1310103cbcda28..17ec38a8ef02cb07196c9af717675b75
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_transform_feedback_builtins',
+       'kosmickrisp_pipeline_statistics_gpu',
        executable(
-@@ -438,6 +461,7 @@ if with_tests
+@@ -1331,6 +1354,7 @@ if with_tests
                'tests/line_raster_cache_state.m'),
          include_directories : kk_test_include_directories,
          dependencies : [
@@ -3613,10 +3676,10 @@ index f5a6f93284d94ea73b15c153db1310103cbcda28..17ec38a8ef02cb07196c9af717675b75
            idep_nir,
            idep_vulkan_runtime_headers,
            idep_vulkan_util_headers,
-@@ -518,6 +542,17 @@ if with_tests
+@@ -1467,6 +1491,16 @@ if with_tests
+     ),
      suite : ['kosmickrisp'],
    )
- 
 +  test(
 +    'kosmickrisp_raster_variant',
 +    executable(
@@ -3627,10 +3690,9 @@ index f5a6f93284d94ea73b15c153db1310103cbcda28..17ec38a8ef02cb07196c9af717675b75
 +    ),
 +    suite : ['kosmickrisp'],
 +  )
-+
+ 
    test(
      'kosmickrisp_gpl_state',
-     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/line_raster_cache_state.h b/src/kosmickrisp/vulkan/tests/line_raster_cache_state.h
 index 71d3909f2fd3e668772a826af5604c8c784e6649..8fb4338b4a002a77da35c52eed093a8f6f374ca9 100644
 --- a/src/kosmickrisp/vulkan/tests/line_raster_cache_state.h
@@ -4223,15 +4285,233 @@ index 0000000000000000000000000000000000000000..cc7a02a6d7a95e578b0578061fb4851d
 +#ifdef __cplusplus
 +}
 +#endif
+diff --git a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
+index 5a81c5174b8ec6f0f91e33c6a07c674965981fc9..f39decb0ee510860ae2165a41f87be2675a37698 100644
+--- a/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
++++ b/src/kosmickrisp/vulkan/tests/test_heap_overflow_gpu.c
+@@ -10,6 +10,7 @@
+ #include "kosmickrisp/vulkan/kk_cmd_buffer.h"
+ #include "kosmickrisp/vulkan/kk_device.h"
+ #include "kosmickrisp/vulkan/kk_entrypoints.h"
++#include "kosmickrisp/vulkan/kk_raster_edge.h"
+ 
+ #include <stdlib.h>
+ #include <string.h>
+@@ -322,13 +323,23 @@ check_gs(struct context *ctx, const struct gs_case *test)
+ 
+ enum line_kernel { LINE_RECTANGULAR, LINE_MATERIALIZE, LINE_RASTER };
+ 
++#define PHASE_BYTES sizeof(float)
++#define EDGE_BYTES sizeof(struct kk_raster_edge)
++/* An indexed line draw's index buffer: 4-byte indices from a base address
++ * that keeps base + first_index * 4 distinct from its 32-bit wrap. */
++#define INDEX_BASE 0x300000ull
++#define INDEX_BYTES 4u
++
+ struct line_case {
+    const char *name;
+    enum line_kernel kernel;
+    /* One instance, one view and one vertex output unless the case says
+     * otherwise: zero instances and views stand for one, and no_outputs for
+     * the empty output mask, which a zero mask cannot say. */
+-   uint32_t vertices, instances, views, outputs, stipple_continuous;
++   uint32_t vertices, instances, views, outputs;
++   /* The bytes the setup reserves beside each line: a continuing stipple
++    * pattern's phase, or the procedural stage's edge record. */
++   uint32_t aux_stride;
+    bool no_outputs;
+    bool fits;
+    /* A refusal by the heap, which counts it, rather than by the sizes alone,
+@@ -338,6 +349,9 @@ struct line_case {
+    bool no_producer;
+    /* The size the heap claims, or HEAP_SIZE. */
+    uint32_t claim;
++   /* An indexed draw's first index, which the setup scales by the element size
++    * into the address the draw reads from: zero is a draw without indices. */
++   uint32_t first_index;
+ };
+ 
+ 
+@@ -373,7 +387,11 @@ check_line(struct context *ctx, const struct line_case *given)
+       vertex.verts_per_instance = vertex.line_source_verts_per_instance = 9;
+    }
+    struct kk_ptr vp = kk_pool_upload(cmd, &vertex, sizeof(vertex), 8);
+-   const uint32_t draw_words[5] = {test->vertices, test->instances, 0, 0, 0};
++   const uint32_t draw_words[5] = {test->vertices, test->instances,
++                                   test->first_index, 0, 0};
++   const uint64_t index_buffer = test->first_index ? INDEX_BASE : 0;
++   const uint32_t index_size_B = test->first_index ? INDEX_BYTES : 0;
++   const uint32_t index_range_el = test->first_index ? UINT32_MAX : 0;
+    struct kk_ptr draw = kk_pool_upload(cmd, draw_words, sizeof(draw_words), 4);
+    struct kk_ptr out_draw = canaries(cmd, 4);
+    struct kk_ptr heap_ptr =
+@@ -386,11 +404,14 @@ check_line(struct context *ctx, const struct line_case *given)
+          .vp = vp.gpu,
+          .in_draw = draw.gpu,
+          .out_draw = out_draw.gpu,
++         .index_buffer = index_buffer,
++         .index_buffer_range_el = index_range_el,
++         .index_size_B = index_size_B,
+          .vertex_outputs = test->outputs,
+          .mode = MESA_PRIM_LINES,
+          .vertices_per_line = 6,
+          .lines_per_primitive = 1,
+-         .line_stipple_continuous = test->stipple_continuous,
++         .line_aux_stride = test->aux_stride,
+       };
+       libkk_rectangular_line_setup_indirect_struct(cmd, kk_grid_1d(1), true,
+                                                    args);
+@@ -401,6 +422,9 @@ check_line(struct context *ctx, const struct line_case *given)
+          .heap = heap_ptr.gpu,
+          .vp = vp.gpu,
+          .in_draw = draw.gpu,
++         .index_buffer = index_buffer,
++         .index_buffer_range_el = index_range_el,
++         .index_size_B = index_size_B,
+          .vertex_outputs = test->outputs,
+       };
+       libkk_line_materialize_setup_indirect_struct(cmd, kk_grid_1d(1), true,
+@@ -413,10 +437,13 @@ check_line(struct context *ctx, const struct line_case *given)
+          .vp = vp.gpu,
+          .in_draw = draw.gpu,
+          .out_draw = out_draw.gpu,
++         .index_buffer = index_buffer,
++         .index_buffer_range_el = index_range_el,
++         .index_size_B = index_size_B,
+          .mode = MESA_PRIM_LINES,
+          .vertices_per_line = 6,
+          .lines_per_primitive = 1,
+-         .line_stipple_continuous = test->stipple_continuous,
++         .line_aux_stride = test->aux_stride,
+       };
+       libkk_line_raster_setup_indirect_struct(cmd, kk_grid_1d(1), true,
+                                               args);
+@@ -430,14 +457,14 @@ check_line(struct context *ctx, const struct line_case *given)
+    const struct poly_heap *after = heap_ptr.cpu;
+    const bool writes_draw = test->kernel != LINE_MATERIALIZE;
+    if (test->fits) {
+-      /* The phases exist exactly when the stipple continues across lines. */
++      /* The phases exist exactly when each line has a record beside it. */
+       if (test->kernel != LINE_MATERIALIZE)
+          CHECK((actual->line_stipple_phases != 0) ==
+-               (test->stipple_continuous != 0));
++               (test->aux_stride != 0));
+       if (test->kernel == LINE_RASTER) {
+          CHECK(actual->output_buffer == producer_output);
+          CHECK(actual->line_stipple_grid[0] ==
+-               (test->stipple_continuous ? test->instances : 0));
++               (test->aux_stride ? test->instances : 0));
+       } else {
+          CHECK(actual->output_buffer && actual->grid[0] == test->vertices &&
+                actual->grid[1] == test->instances &&
+@@ -451,6 +478,10 @@ check_line(struct context *ctx, const struct line_case *given)
+       if (writes_draw)
+          CHECK(out[0] == test->vertices / 2 * 6 &&
+                out[1] == test->instances);
++      /* The address of the first index is computed in 64 bits. */
++      if (test->first_index)
++         CHECK(actual->index_buffer ==
++               INDEX_BASE + (uint64_t)test->first_index * INDEX_BYTES);
+       CHECK(after->refusals == 0);
+    } else {
+       CHECK(all_zero(actual->grid, 6) &&
+@@ -727,25 +758,25 @@ main(void)
+     * the stipple continues across lines. */
+    const struct line_case lines[] = {
+       {.name = "rectangular-fits", .kernel = LINE_RECTANGULAR,
+-           .vertices = 10, .stipple_continuous = 1, .fits = true},
++           .vertices = 10, .aux_stride = PHASE_BYTES, .fits = true},
+       {.name = "rectangular-views-and-instances-fit",
+            .kernel = LINE_RECTANGULAR, .vertices = 10, .instances = 2,
+-           .views = 3, .stipple_continuous = 1, .fits = true},
++           .views = 3, .aux_stride = PHASE_BYTES, .fits = true},
+       {.name = "rectangular-overflows", .kernel = LINE_RECTANGULAR,
+-           .vertices = 300, .stipple_continuous = 1, .heap_refusal = true},
++           .vertices = 300, .aux_stride = PHASE_BYTES, .heap_refusal = true},
+       {.name = "materialize-fits", .kernel = LINE_MATERIALIZE,
+            .vertices = 10, .instances = 2, .fits = true},
+       {.name = "materialize-overflows", .kernel = LINE_MATERIALIZE,
+            .vertices = 300, .heap_refusal = true},
+       {.name = "raster-fits", .kernel = LINE_RASTER, .vertices = 10,
+-           .stipple_continuous = 1, .fits = true},
++           .aux_stride = PHASE_BYTES, .fits = true},
+       {.name = "raster-instances-fit", .kernel = LINE_RASTER,
+-           .vertices = 10, .instances = 3, .stipple_continuous = 1,
++           .vertices = 10, .instances = 3, .aux_stride = PHASE_BYTES,
+            .fits = true},
+       {.name = "raster-instances-without-phases", .kernel = LINE_RASTER,
+            .vertices = 10, .instances = 3, .fits = true},
+       {.name = "raster-phases-overflow", .kernel = LINE_RASTER,
+-           .vertices = 4000, .stipple_continuous = 1, .heap_refusal = true},
++           .vertices = 4000, .aux_stride = PHASE_BYTES, .heap_refusal = true},
+       /* A raster setup after a producer that was refused has no records to
+        * rasterize. */
+       {.name = "raster-producer-refused", .kernel = LINE_RASTER,
+@@ -770,22 +801,51 @@ main(void)
+       /* The phases of the lines: 2^28 lines in 4 instances, 4 bytes each. */
+       {.name = "rectangular-phase-bytes-wrap", .kernel = LINE_RECTANGULAR,
+            .vertices = 1u << 29, .instances = 4, .no_outputs = true,
+-           .stipple_continuous = 1},
++           .aux_stride = PHASE_BYTES},
+       {.name = "raster-phase-bytes-wrap", .kernel = LINE_RASTER,
+-           .vertices = 1u << 29, .instances = 4, .stipple_continuous = 1},
++           .vertices = 1u << 29, .instances = 4, .aux_stride = PHASE_BYTES},
+       /* Outputs and phases that fit alone but not together: 0xfffffff0 and
+        * 0x1ffffffc bytes, which come to 0x1ffffffec modulo 2^32 and would fit
+        * in the heap this row claims. */
+       {.name = "rectangular-allocation-sum-wraps",
+            .kernel = LINE_RECTANGULAR, .vertices = 0x0fffffffu,
+-           .stipple_continuous = 1, .claim = 0xf0000000u},
++           .aux_stride = PHASE_BYTES, .claim = 0xf0000000u},
+       /* A reservation no heap can round up to 16 bytes is refused before it is
+        * asked for: 0xfffffffc bytes of outputs and phases. */
+       {.name = "rectangular-allocation-cannot-align",
+            .kernel = LINE_RECTANGULAR, .vertices = 2,
+-           .instances = 0x71c71c7u, .stipple_continuous = 1},
++           .instances = 0x71c71c7u, .aux_stride = PHASE_BYTES},
+       {.name = "raster-phases-cannot-align", .kernel = LINE_RASTER,
+-           .vertices = 2, .instances = 0x3fffffffu, .stipple_continuous = 1},
++           .vertices = 2, .instances = 0x3fffffffu, .aux_stride = PHASE_BYTES},
++      /* The procedural stage reserves a 64-byte edge record per line instead
++       * of a phase: the stride, not the 4 bytes of a phase, sizes it. */
++      {.name = "rectangular-edges-fit", .kernel = LINE_RECTANGULAR,
++           .vertices = 4, .instances = 2, .views = 3,
++           .aux_stride = EDGE_BYTES, .fits = true},
++      {.name = "raster-edges-fit", .kernel = LINE_RASTER, .vertices = 10,
++           .instances = 3, .aux_stride = EDGE_BYTES, .fits = true},
++      {.name = "raster-edges-overflow", .kernel = LINE_RASTER,
++           .vertices = 1000, .aux_stride = EDGE_BYTES, .heap_refusal = true},
++      /* The rectangular stage's edge records alone overrun the heap: 100 lines
++       * of 64 bytes against 4080 free bytes. */
++      {.name = "rectangular-edges-overflow", .kernel = LINE_RECTANGULAR,
++           .vertices = 200, .no_outputs = true, .aux_stride = EDGE_BYTES,
++           .heap_refusal = true},
++      /* A first index whose byte offset does not fit 32 bits: 0x40000001
++       * indices of 4 bytes are 0x100000004 bytes into the buffer. */
++      {.name = "rectangular-wide-first-index", .kernel = LINE_RECTANGULAR,
++           .vertices = 4, .first_index = 0x40000001u, .fits = true},
++      {.name = "materialize-wide-first-index", .kernel = LINE_MATERIALIZE,
++           .vertices = 4, .first_index = 0x40000001u, .fits = true},
++      {.name = "raster-wide-first-index", .kernel = LINE_RASTER,
++           .vertices = 4, .first_index = 0x40000001u, .fits = true},
++      /* 2^27 lines of 64 bytes come to 2^33 bytes: a wrap at the edge stride
++       * that the 4-byte phase stride does not reach. */
++      {.name = "rectangular-edge-bytes-wrap", .kernel = LINE_RECTANGULAR,
++           .vertices = 1u << 26, .instances = 4, .no_outputs = true,
++           .aux_stride = EDGE_BYTES},
++      {.name = "raster-edge-bytes-wrap", .kernel = LINE_RASTER,
++           .vertices = 1u << 26, .instances = 4, .aux_stride = EDGE_BYTES},
+    };
+    for (unsigned i = 0; i < ARRAY_SIZE(lines); i++)
+       check_line(&ctx, &lines[i]);
 diff --git a/src/kosmickrisp/vulkan/tests/test_line_raster.c b/src/kosmickrisp/vulkan/tests/test_line_raster.c
-index d6623ec16599645d82d95e0bb6b0f1311952c342..57d098b6bd4e859d2fc1a751c55dff7a8061be44 100644
+index d81ca67a487e5e2c00170be1194fee392f3178dc..1309b41d7d973def42f0be60d51376d046db1bf8 100644
 --- a/src/kosmickrisp/vulkan/tests/test_line_raster.c
 +++ b/src/kosmickrisp/vulkan/tests/test_line_raster.c
-@@ -85,6 +85,18 @@ main(void)
-       rs.line.stipple.enable = true;
+@@ -86,6 +86,17 @@ main(void)
        const struct kk_line_raster_key ignored = kk_line_raster_key(&state);
        assert(memcmp(&dynamic, &ignored, sizeof(dynamic)) == 0);
-+
+ 
 +      const struct kk_line_raster_key rasterized = kk_line_raster_key(&state);
 +      rs.rasterizer_discard_enable = true;
 +      const struct kk_line_raster_key discarded = kk_line_raster_key(&state);
@@ -4243,10 +4523,10 @@ index d6623ec16599645d82d95e0bb6b0f1311952c342..57d098b6bd4e859d2fc1a751c55dff7a
 +      assert(memcmp(&dynamic_discard, &ignored_discard, sizeof(dynamic_discard)) == 0);
 +      assert(memcmp(&rasterized, &dynamic_discard, sizeof(dynamic_discard)) != 0);
 +
-    }
- 
-    /* Final GS/TES/XFB line output and polygon edges share the center-sample
-@@ -218,15 +230,11 @@ main(void)
+       /* Dynamic polygon and line modes ignore their create-time values too,
+        * and a dynamic topology is part of the identity. */
+       BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_POLYGON_MODE);
+@@ -238,15 +249,11 @@ main(void)
     BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX);
     assert(kk_needs_line_raster_emulation(&state));
     assert(!kk_line_raster_uses_triangles(&state));
@@ -4262,7 +4542,7 @@ index d6623ec16599645d82d95e0bb6b0f1311952c342..57d098b6bd4e859d2fc1a751c55dff7a
  
     /* Rectangular and smooth coverage uses the generated triangle stage. */
     check(VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_POLYGON_MODE_FILL,
-@@ -271,16 +279,9 @@ main(void)
+@@ -291,16 +298,9 @@ main(void)
     BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_LINE_STIPPLE_ENABLE);
     assert(kk_needs_line_raster_emulation(&state));
     assert(!kk_line_raster_uses_triangles(&state));
@@ -4279,6 +4559,35 @@ index d6623ec16599645d82d95e0bb6b0f1311952c342..57d098b6bd4e859d2fc1a751c55dff7a
     assert(!kk_line_stipple_prefix_required(true, false,
                                             MESA_PRIM_LINE_STRIP, 0));
     assert(kk_line_stipple_prefix_required(true, true,
+@@ -373,28 +373,5 @@ main(void)
+          VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR, true, false, true,
+          false);
+ 
+-   /* Metal's native line rasterization has an execution state only for a
+-    * dynamic provoking vertex, a dynamic stipple enable or a dynamic
+-    * topology, and only when the static remainder is native too. */
+-   state = make_state(&ia, &rs, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+-                      VK_POLYGON_MODE_FILL,
+-                      VK_LINE_RASTERIZATION_MODE_DEFAULT_KHR, false);
+-   assert(!kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES, false));
+-   BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX);
+-   assert(kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES, false));
+-   rs.line.stipple.enable = true;
+-   assert(!kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES, false));
+-   rs.line.stipple.enable = false;
+-   assert(!kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES_ADJACENCY,
+-                                             false));
+-   BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY);
+-   assert(kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES_ADJACENCY,
+-                                            false));
+-   assert(!kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES_ADJACENCY,
+-                                             true));
+-   BITSET_CLEAR(state.dynamic, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX);
+-   assert(kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES, false));
+-   assert(!kk_line_raster_has_native_variant(&state, MESA_PRIM_LINES, true));
+-
+    return 0;
+ }
 diff --git a/src/kosmickrisp/vulkan/tests/test_line_raster_cache.cpp b/src/kosmickrisp/vulkan/tests/test_line_raster_cache.cpp
 index f998501a8ca49b2c739b4fa452783558e0d8d57d..07f5d05bf4689c2a1d107d89c0ad78f229738ade 100644
 --- a/src/kosmickrisp/vulkan/tests/test_line_raster_cache.cpp

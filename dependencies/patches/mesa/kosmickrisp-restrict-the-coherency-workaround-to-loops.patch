@@ -19,15 +19,17 @@ kernels re-issue their loads.
 
 Restrict KK_WORKAROUND_6 to accesses inside a loop, which is the only place the
 memory coherency issue it works around can be observed, and record the new
-issue as KK_WORKAROUND_15 so the previous unconditional marking can still be
+issue as KK_WORKAROUND_24 so the previous unconditional marking can still be
 selected.
 
 Add a KosmicKrisp test that draws isolines through a tessellation evaluation
 shader indexing a sampler array with a uniform value, which line rasterization
 materializes as a compute kernel.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- docs/drivers/kosmickrisp/workarounds.rst      |  31 +
- src/kosmickrisp/compiler/nir_to_msl.c         |  34 +-
+ docs/drivers/kosmickrisp/workarounds.rst      |  35 +-
+ src/kosmickrisp/compiler/nir_to_msl.c         |  39 +-
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../tests/tes_sampler_shaders/generate.sh     |   7 +
  .../tests/tes_sampler_shaders/sampler.frag    |   4 +
@@ -38,8 +40,9 @@ materializes as a compute kernel.
  .../tests/tes_sampler_shaders/sampler.tese.h  | 147 ++++
  .../tests/tes_sampler_shaders/sampler.vert    |   6 +
  .../tests/tes_sampler_shaders/sampler.vert.h  |  42 ++
+ .../vulkan/tests/test_msl_coherent_access.c   |  75 +-
  .../tests/test_tes_sampler_indexing.cpp       | 669 ++++++++++++++++++
- 13 files changed, 1065 insertions(+), 4 deletions(-)
+ 14 files changed, 1139 insertions(+), 14 deletions(-)
  create mode 100755 src/kosmickrisp/vulkan/tests/tes_sampler_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/tes_sampler_shaders/sampler.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/tes_sampler_shaders/sampler.frag.h
@@ -52,14 +55,14 @@ materializes as a compute kernel.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_tes_sampler_indexing.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index bb69632610518a9419bf7a4aee2d455a124ca18c..0f2057716dadb7792a1940fb3b5a777a77784855 100644
+index 428a48c58635f88594547904d308b3b59331e704..84cd2e15f347aa55632ccfde3245a7c8869a4d63 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
 @@ -49,6 +49,36 @@ info on what was updated.
  Workarounds
  ===========
  
-+KK_WORKAROUND_15
++KK_WORKAROUND_24
 +----------------
 +| macOS version: 26.x
 +| Metal ticket: Not reported
@@ -89,26 +92,37 @@ index bb69632610518a9419bf7a4aee2d455a124ca18c..0f2057716dadb7792a1940fb3b5a777a
 +| Log:
 +| 2026-09-07: Workaround implemented
 +
- KK_WORKAROUND_14
+ KK_WORKAROUND_23
  ----------------
- | macOS version: 26.5, 27.0 beta 1
-@@ -250,6 +280,7 @@ Hopefully this does not affect performance much.
+ | macOS version: 27.0
+@@ -62,8 +92,8 @@ inside a loop miscompiles: the first such load in an iteration returns the
+ right value and every later one returns zero. Two coherent loads are enough
+ and one is not, and any unrelated edit - storing a value as soon as it is
+ produced, or changing the loop bounds - moves the failure to a different
+-kernel rather than removing it, without eliminating it. ``coherent(device)`` and ``volatile coherent`` reproduce it
+-too.
++kernel rather than removing it. KK_WORKAROUND_24 is the same shape in large
++kernels. ``coherent(device)`` and ``volatile coherent`` reproduce it too.
+ 
+ An application reaches this without asking for coherency, because glslang
+ decorates a ``volatile`` buffer member ``Coherent`` as well as ``Volatile``.
+@@ -520,6 +550,7 @@ Hopefully this does not affect performance much.
  | Log:
  | 2025-12-08: Workaround implemented and reported to Apple
  | 2026-06-22: Fixed in macOS 27 Beta (Build 26A5353q)
-+| 2026-09-07: Restricted to accesses inside a loop, see KK_WORKAROUND_15
++| 2026-09-07: Restricted to accesses inside a loop, see KK_WORKAROUND_24
  
  KK_WORKAROUND_5
  ---------------
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 76b3cc9740463a32d5b4dc1ebad096a7bc09fc05..318a0cbd32a608cab739ff7ebc066b1b1c052af3 100644
+index abea4f72ef8c9d0d210541ea5677f7e970d533a5..0b96df9bcd249b7b3d7799d99e3e7b9004fe0730 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -246,6 +246,32 @@ output_type(nir_shader *shader)
-    }
+@@ -414,6 +414,32 @@ emit_coherent_access_helpers(struct nir_to_msl_ctx *ctx)
+      "\n");
  }
  
-+/* KK_WORKAROUND_6, KK_WORKAROUND_15 */
++/* KK_WORKAROUND_6, KK_WORKAROUND_24 */
 +static bool
 +msl_instr_in_loop(const nir_instr *instr)
 +{
@@ -127,8 +141,8 @@ index 76b3cc9740463a32d5b4dc1ebad096a7bc09fc05..318a0cbd32a608cab739ff7ebc066b1b
 +   if (ctx->disabled_workarounds & BITFIELD64_BIT(6))
 +      return false;
 +
-+   /* KK_WORKAROUND_15 */
-+   if (ctx->disabled_workarounds & BITFIELD64_BIT(15))
++   /* KK_WORKAROUND_24 */
++   if (ctx->disabled_workarounds & BITFIELD64_BIT(24))
 +      return true;
 +
 +   return msl_instr_in_loop(instr);
@@ -137,33 +151,46 @@ index 76b3cc9740463a32d5b4dc1ebad096a7bc09fc05..318a0cbd32a608cab739ff7ebc066b1b
  static void
  emit_local_vars(struct nir_to_msl_ctx *ctx, nir_shader *shader)
  {
-@@ -1456,8 +1482,8 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1527,9 +1553,12 @@ msl_emit_texture_type(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+ 
+ static const char *
+ global_access_qualifier(struct nir_to_msl_ctx *ctx,
+-                        enum gl_access_qualifier access)
++                        enum gl_access_qualifier access,
++                        const nir_instr *instr)
+ {
+-   if (!(ctx->disabled_workarounds & BITFIELD64_BIT(6)))
++   /* KK_WORKAROUND_6: only an access inside a loop is marked coherent unless
++    * KK_WORKAROUND_24 is disabled. */
++   if (msl_coherent_workaround(ctx, instr))
+       return "coherent device";
+    if (access & ACCESS_VOLATILE) {
+       /* KK_WORKAROUND_15 */
+@@ -1802,7 +1831,8 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
     case nir_intrinsic_load_global: {
        enum gl_access_qualifier access = nir_intrinsic_access(instr);
        const char *type = msl_type_for_def(ctx->types, &instr->def);
--      const bool apply_workaround =
--         !(ctx->disabled_workarounds & BITFIELD64_BIT(6));
-+      /* KK_WORKAROUND_6 */
-+      const bool apply_workaround = msl_coherent_workaround(ctx, &instr->instr);
-       const char *addressing = apply_workaround || (access & ACCESS_COHERENT)
-                                   ? "coherent device"
-                                   : "device";
-@@ -1529,8 +1555,8 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+-      const char *qualifier = global_access_qualifier(ctx, access);
++      const char *qualifier =
++         global_access_qualifier(ctx, access, &instr->instr);
+       if (access & ACCESS_ATOMIC) {
+          assert(instr->num_components == 1u &&
+                 "We can only do single component with atomics");
+@@ -1890,7 +1920,8 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
     case nir_intrinsic_store_global: {
        enum gl_access_qualifier access = nir_intrinsic_access(instr);
        const char *type = msl_type_for_src(ctx->types, &instr->src[0]);
--      const bool apply_workaround =
--         !(ctx->disabled_workarounds & BITFIELD64_BIT(6));
-+      /* KK_WORKAROUND_6 */
-+      const bool apply_workaround = msl_coherent_workaround(ctx, &instr->instr);
-       const char *addressing = apply_workaround || (access & ACCESS_COHERENT)
-                                   ? "coherent device"
-                                   : "device";
+-      const char *qualifier = global_access_qualifier(ctx, access);
++      const char *qualifier =
++         global_access_qualifier(ctx, access, &instr->instr);
+       if (access & ACCESS_ATOMIC) {
+          assert(instr->num_components == 1u &&
+                 "We can only do single component with atomics");
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 95c65b1ca17f1e8d03011f2c70f87306e5ecafbd..23b1927bb64ddc56aae82f9dbad234296e23c477 100644
+index 2cc21bf62541a2d975ef636da4ba5c78833fc5a8..06702f9ded76f03bcd86893ceac068dcc773d196 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -497,6 +497,20 @@ if with_tests
+@@ -1332,6 +1332,20 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -559,6 +586,159 @@ index 0000000000000000000000000000000000000000..618d315e026037cd2e58e238b5f376ca
 +0x00050041,0x0000001c,0x0000001d,0x0000000d,
 +0x0000000f,0x0003003e,0x0000001d,0x0000001b,
 +0x000100fd,0x00010038}
+diff --git a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
+index 1076ca545b77eadd7a78120c11a357bc0ac186bc..68f02f60fd5d06243108ea3cef17788b0d23e29a 100644
+--- a/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
++++ b/src/kosmickrisp/vulkan/tests/test_msl_coherent_access.c
+@@ -23,11 +23,19 @@
+ 
+ #include "kk_test.h"
+ 
++/* Where the kernel's access sits. */
++enum placement {
++   STRAIGHT_LINE,
++   IN_LOOP,
++   IN_LOOP_BRANCH,
++};
++
+ /* A kernel that copies four 32-bit components through global memory inside a
+  * loop, which is the shape the robustness lowering produces for a vec4 read of
+- * a storage buffer. */
++ * a storage buffer; inside a branch of the loop, which has to count as inside
++ * it; or, outside any loop, one 32-bit component. */
+ static nir_shader *
+-build_copy_cs(enum gl_access_qualifier access)
++build_copy_cs(enum gl_access_qualifier access, enum placement placement)
+ {
+    nir_builder b = nir_builder_init_simple_shader(
+       MESA_SHADER_COMPUTE, &kk_nir_options, "msl coherent access");
+@@ -43,6 +51,15 @@ build_copy_cs(enum gl_access_qualifier access)
+    nir_def *source = nir_load_global_invocation_id(&b, 64);
+    nir_def *base = nir_channel(&b, source, 0);
+ 
++   if (placement == STRAIGHT_LINE) {
++      nir_def *value =
++         nir_load_global(&b, 1, 32, base, .align_mul = 4, .access = access);
++      nir_store_global(&b, value, nir_iadd_imm(&b, base, 4096),
++                       .write_mask = 0x1, .align_mul = 4, .access = access);
++      nir_validate_shader(nir, "msl coherent access");
++      return nir;
++   }
++
+    nir_push_loop(&b);
+    {
+       nir_def *i = nir_load_var(&b, index);
+@@ -52,6 +69,9 @@ build_copy_cs(enum gl_access_qualifier access)
+       }
+       nir_pop_if(&b, NULL);
+ 
++      if (placement == IN_LOOP_BRANCH)
++         nir_push_if(&b, nir_ult_imm(&b, i, 2));
++
+       nir_def *offset = nir_u2u64(&b, nir_imul_imm(&b, i, 16));
+       nir_def *from = nir_iadd(&b, base, offset);
+       nir_def *value = nir_load_global(&b, 4, 32, from, .align_mul = 4,
+@@ -60,6 +80,9 @@ build_copy_cs(enum gl_access_qualifier access)
+       nir_store_global(&b, value, to, .write_mask = 0xf, .align_mul = 4,
+                        .access = access);
+ 
++      if (placement == IN_LOOP_BRANCH)
++         nir_pop_if(&b, NULL);
++
+       nir_store_var(&b, index, nir_iadd_imm(&b, i, 1), 0x1);
+    }
+    nir_pop_loop(&b, NULL);
+@@ -69,9 +92,10 @@ build_copy_cs(enum gl_access_qualifier access)
+ }
+ 
+ static char *
+-translate(enum gl_access_qualifier access, uint64_t disabled_workarounds)
++translate(enum gl_access_qualifier access, uint64_t disabled_workarounds,
++          enum placement placement)
+ {
+-   nir_shader *nir = build_copy_cs(access);
++   nir_shader *nir = build_copy_cs(access, placement);
+    msl_optimize_nir(nir);
+    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+ 
+@@ -101,7 +125,7 @@ main(void)
+ 
+    /* A coherent access becomes one relaxed atomic per component and the
+     * kernel keeps no coherent pointer at all. */
+-   char *coherent = translate(ACCESS_COHERENT, 0);
++   char *coherent = translate(ACCESS_COHERENT, 0, IN_LOOP);
+    CHECK(count(coherent, "coherent device") == 0);
+    CHECK(count(coherent, "kk_coherent_load_32(") == 5);
+    CHECK(count(coherent, "kk_coherent_store_32(") == 5);
+@@ -111,30 +135,65 @@ main(void)
+    /* An access the shader did not ask to be coherent is translated as before:
+     * KK_WORKAROUND_6 still marks it through the pointer because it is inside a
+     * loop, and the helpers are not even declared. */
+-   char *workaround_6 = translate(0, 0);
++   char *workaround_6 = translate(0, 0, IN_LOOP);
+    CHECK(count(workaround_6, "kk_coherent_load_32") == 0);
+    CHECK(count(workaround_6, "kk_coherent_store_32") == 0);
+    CHECK(count(workaround_6, "coherent device") == 2);
+ 
+    /* Without that marking the same shader keeps plain device accesses. */
+-   char *plain = translate(0, BITFIELD64_BIT(6));
++   char *plain = translate(0, BITFIELD64_BIT(6), IN_LOOP);
+    CHECK(count(plain, "kk_coherent_load_32") == 0);
+    CHECK(count(plain, "kk_coherent_store_32") == 0);
+    CHECK(count(plain, "coherent device") == 0);
+    CHECK(count(plain, "*(device packed_uint4*)") > 0);
+ 
+    /* Disabling this workaround restores the pointer qualifier. */
+-   char *disabled = translate(ACCESS_COHERENT, BITFIELD64_BIT(23));
++   char *disabled = translate(ACCESS_COHERENT, BITFIELD64_BIT(23), IN_LOOP);
+    CHECK(count(disabled, "kk_coherent_load_32") == 0);
+    CHECK(count(disabled, "kk_coherent_store_32") == 0);
+    CHECK(count(disabled, "coherent device") == 2);
+ 
++   /* KK_WORKAROUND_24: KK_WORKAROUND_6 marks an access coherent only inside
++    * a loop, so the same access in straight-line code stays a plain device
++    * access. */
++   char *straight = translate(0, 0, STRAIGHT_LINE);
++   CHECK(count(straight, "kk_coherent_load_32") == 0);
++   CHECK(count(straight, "coherent device") == 0);
++   CHECK(count(straight, "device") > 0);
++
++   /* Disabling KK_WORKAROUND_24 restores the unconditional marking. */
++   char *everywhere = translate(0, BITFIELD64_BIT(24), STRAIGHT_LINE);
++   CHECK(count(everywhere, "coherent device") == 2);
++   char *everywhere_in_loop = translate(0, BITFIELD64_BIT(24), IN_LOOP);
++   CHECK(count(everywhere_in_loop, "coherent device") == 2);
++
++   /* Disabling KK_WORKAROUND_6 wins over restoring the marking. */
++   char *none =
++      translate(0, BITFIELD64_BIT(6) | BITFIELD64_BIT(24), STRAIGHT_LINE);
++   CHECK(count(none, "coherent device") == 0);
++   char *none_in_loop =
++      translate(0, BITFIELD64_BIT(6) | BITFIELD64_BIT(24), IN_LOOP);
++   CHECK(count(none_in_loop, "coherent device") == 0);
++
++   /* An access in a branch of a loop is inside the loop, at any depth. */
++   char *branch = translate(0, 0, IN_LOOP_BRANCH);
++   CHECK(count(branch, "coherent device") == 2);
++   char *branch_plain = translate(0, BITFIELD64_BIT(6), IN_LOOP_BRANCH);
++   CHECK(count(branch_plain, "coherent device") == 0);
++
+    printf("msl coherent access PASS\n");
+ 
+    ralloc_free(coherent);
+    ralloc_free(workaround_6);
+    ralloc_free(plain);
+    ralloc_free(disabled);
++   ralloc_free(straight);
++   ralloc_free(everywhere);
++   ralloc_free(everywhere_in_loop);
++   ralloc_free(none);
++   ralloc_free(none_in_loop);
++   ralloc_free(branch);
++   ralloc_free(branch_plain);
+    glsl_type_singleton_decref();
+    return 0;
+ }
 diff --git a/src/kosmickrisp/vulkan/tests/test_tes_sampler_indexing.cpp b/src/kosmickrisp/vulkan/tests/test_tes_sampler_indexing.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..f353d01a52a9254428b04c69eda4f0147b4185b3

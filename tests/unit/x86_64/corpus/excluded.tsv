@@ -66,6 +66,8 @@ fex	SSELanePreservation/sha1nexte.asm	post-AVX2 SHA extension
 fex	SSELanePreservation/sha1rnds4.asm	post-AVX2 SHA extension
 fex	SSELanePreservation/sha256msgx.asm	post-AVX2 SHA extension
 fex	SSELanePreservation/sha256rnds2.asm	post-AVX2 SHA extension
+fex	Secondary/06_XX_00_2.asm	upstream marks this source unsupported
+fex	Secondary/07_XX_05.asm	SERIALIZE extension outside the guest profile
 fex	Secondary/08_XX_04.asm	exact duplicate normalized case
 fex	Secondary/08_XX_04_2.asm	exact duplicate normalized case
 fex	Secondary/09_F3_07.asm	post-AVX2 processor-identification extension
@@ -78,11 +80,19 @@ fex	SecondaryModRM/Reg_7_4_2.asm	AMD-only cache-zero extension
 fex	TwoByte/0F_0E.asm	obsolete AMD-only 3DNow extension
 fex	TwoByte/0F_5A_1.asm	exact duplicate normalized case
 fex	TwoByte/0F_F6.asm	privileged interrupt-control instruction
-fex	VEX/vaesdec256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesdeclast256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesenc256.asm	post-AVX2 vector AES extension
-fex	VEX/vaesenclast256.asm	post-AVX2 vector AES extension
+fex	VEX/avx_vnni_int16.asm	AVX-VNNI-INT16 extension outside the guest profile
+fex	VEX/avx_vnni_int8.asm	AVX-VNNI-INT8 extension outside the guest profile
+fex	VEX/sha512.asm	SHA-512 extension outside the guest profile
+fex	VEX/vbcstnebf162ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vbcstnesh2ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vcvtneebf162ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vcvtneeph2ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vcvtneobf162ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vcvtneoph2ps.asm	AVX-NE-CONVERT extension outside the guest profile
+fex	VEX/vcvtneps2bf16.asm	AVX-NE-CONVERT extension outside the guest profile
 fex	VEX/vldmxcsr.asm	expects FEX's MXCSR, which drops the exception flags LDMXCSR loads and x86 keeps; upstream disables it on native hosts
+fex	VEX/vpmadd52huq.asm	AVX-IFMA extension outside the guest profile
+fex	VEX/vpmadd52luq.asm	AVX-IFMA extension outside the guest profile
 fex	X87/D9_F2.asm	upstream marks this source unsupported
 fex	X87/D9_F8.asm	upstream marks this source unsupported
 fex	X87/D9_F9.asm	upstream marks this source unsupported

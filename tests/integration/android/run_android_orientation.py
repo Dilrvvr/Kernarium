@@ -54,6 +54,7 @@ usage: run_android_orientation.py --emulator uml-darwin-android17 [--release DIR
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -81,7 +82,9 @@ sys.path.insert(0, str(HERE))
 import slot_ports  # noqa: E402
 import orientation_probe_apk  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -125,6 +128,7 @@ class Failure(RuntimeError):
 
 # ---- The wire (overlay/sensors/motion_protocol.hpp). The tooling test checks these against the golden frames.
 
+
 def orientation_record(value: int | float) -> bytes:
     """A host-to-guest record of the device-orientation sensor: "ANS1", type 27, the value, two zeros."""
     return b"ANS1" + struct.pack("<I3f", ORIENTATION_TYPE, float(value), 0.0, 0.0)
@@ -138,6 +142,7 @@ def accelerometer_record(x: float, y: float, z: float) -> bytes:
 class Control:
     """A guest-to-host control frame: "ANC1", "ANC2" or the 20-byte "ANC3" (mask bit 2: the orientation sensor is
     in use; bit 3: the magnetometer is; bit 4: the orientation sensor is listed)."""
+
     version: int
     mask: int
     accelerometer_us: int
@@ -189,6 +194,7 @@ POSTURES = {
 
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
 
+
 @dataclass
 class RotationState:
     rotation: int | None
@@ -214,7 +220,7 @@ def parse_rotation_state(text: str) -> RotationState:
     start = next((i for i, line in enumerate(lines) if line.strip() == "DisplayRotation"), None)
     if start is None:
         raise ValueError("no DisplayRotation section in the window dump")
-    block = "\n".join(lines[start:start + 70])
+    block = "\n".join(lines[start : start + 70])
 
     def find(pattern: str) -> re.Match | None:
         return re.search(pattern, block, re.MULTILINE)
@@ -261,9 +267,11 @@ def parse_sensor_state(text: str) -> SensorState:
     marker = text.find("Active sensors:")
     if marker >= 0:
         end = text.find("\n\n", marker)
-        for match in ACTIVE_LINE.finditer(text[marker:end if end > 0 else len(text)]):
+        for match in ACTIVE_LINE.finditer(text[marker : end if end > 0 else len(text)]):
             active[match[1].strip()] = int(match[2])
-    line = next((line for line in text.splitlines() if SENSOR_NAME in line and "type:" in line), None)
+    line = next(
+        (line for line in text.splitlines() if SENSOR_NAME in line and "type:" in line), None
+    )
     return SensorState(listed, active, line)
 
 
@@ -293,13 +301,21 @@ HAL_LOG_LINE = re.compile(r"Andarium motion: ro\.boot\.kernarium\.orientation=(\
 
 def hal_log_lines(log: str) -> str:
     """The lines of a log that launch_state reads: the sub-HAL's own line and every SELinux denial."""
-    return "\n".join(line for line in log.splitlines() if "Andarium motion: ro.boot" in line or AVC_DENIAL.search(line))
+    return "\n".join(
+        line
+        for line in log.splitlines()
+        if "Andarium motion: ro.boot" in line or AVC_DENIAL.search(line)
+    )
 
 
 def sensors_hal_denials(log: str) -> list[str]:
     """The SELinux denials in a log that concern the orientation property or the sensors HAL's own domain."""
-    return [line.strip() for line in log.splitlines() if AVC_DENIAL.search(line)
-            and ("kernarium" in line or "hal_sensors" in line or "ro.boot." in line)]
+    return [
+        line.strip()
+        for line in log.splitlines()
+        if AVC_DENIAL.search(line)
+        and ("kernarium" in line or "hal_sensors" in line or "ro.boot." in line)
+    ]
 
 
 @dataclass(frozen=True)
@@ -330,9 +346,15 @@ def parse_hierarchy(text: str) -> tuple[int | None, list[Node]]:
         bounds = BOUNDS.fullmatch(element.get("bounds", ""))
         if not bounds:
             continue
-        nodes.append(Node(element.get("text", ""), element.get("content-desc", ""),
-                          element.get("resource-id", ""), element.get("package", ""),
-                          (int(bounds[1]), int(bounds[2]), int(bounds[3]), int(bounds[4]))))
+        nodes.append(
+            Node(
+                element.get("text", ""),
+                element.get("content-desc", ""),
+                element.get("resource-id", ""),
+                element.get("package", ""),
+                (int(bounds[1]), int(bounds[2]), int(bounds[3]), int(bounds[4])),
+            )
+        )
     return (int(rotation) if rotation is not None else None), nodes
 
 
@@ -341,8 +363,9 @@ def suggestion_button(nodes: list[Node]) -> Node | None:
     and so does the launcher's taskbar on a large screen (this image's 720x1280 at 213 dpi is one)."""
     for node in nodes:
         if node.package in ("com.android.systemui", "com.android.launcher3") and (
-                node.resource.endswith(":id/rotate_suggestion")
-                or re.search(r"rotate screen", node.description, re.IGNORECASE)):
+            node.resource.endswith(":id/rotate_suggestion")
+            or re.search(r"rotate screen", node.description, re.IGNORECASE)
+        ):
             return node
     return None
 
@@ -351,14 +374,30 @@ def suggestion_button(nodes: list[Node]) -> Node | None:
 # services/core/java/com/android/server/wm/DisplayRotation.java). `value` is the sensor's newest value, or None
 # before the host said one; `last` is the rotation the display has.
 
-def expected_rotation(request: str, value: int | None, last: int, *, locked: bool = False, user_rotation: int = 0,
-                      allow_all: bool = False, landscape: int = COUNTER_CLOCKWISE,
-                      seascape: int = CLOCKWISE) -> int:
+
+def expected_rotation(
+    request: str,
+    value: int | None,
+    last: int,
+    *,
+    locked: bool = False,
+    user_rotation: int = 0,
+    allow_all: bool = False,
+    landscape: int = COUNTER_CLOCKWISE,
+    seascape: int = CLOCKWISE,
+) -> int:
     sensor = last if value is None else value
-    follows = request in ("unspecified", "sensor", "fullSensor", "sensorLandscape", "sensorPortrait") and (
-        not locked or request != "unspecified")
+    follows = request in (
+        "unspecified",
+        "sensor",
+        "fullSensor",
+        "sensorLandscape",
+        "sensorPortrait",
+    ) and (not locked or request != "unspecified")
     if follows:
-        preferred = sensor if (sensor != UPSIDE_DOWN or allow_all or request == "fullSensor") else last
+        preferred = (
+            sensor if (sensor != UPSIDE_DOWN or allow_all or request == "fullSensor") else last
+        )
     elif locked and request not in ("landscape", "portrait"):
         preferred = user_rotation
     else:
@@ -377,6 +416,7 @@ def expected_rotation(request: str, value: int | None, last: int, *, locked: boo
 
 
 # ---- The host's end of the connection.
+
 
 class Host:
     """The host application's end of the stream: one connection at a time, with a thread that reads the frames.
@@ -454,8 +494,15 @@ class Host:
                         if self.connection is not connection:
                             continue
                         self.frames.append(control)
-                        say = (control.orientation_listed and self.replay and self.current is not None
-                               and (not self._seen_anc2 or (control.orientation_active and not self._active)))
+                        say = (
+                            control.orientation_listed
+                            and self.replay
+                            and self.current is not None
+                            and (
+                                not self._seen_anc2
+                                or (control.orientation_active and not self._active)
+                            )
+                        )
                         if control.orientation_listed:
                             self._seen_anc2 = True
                             self._active = control.orientation_active
@@ -470,8 +517,12 @@ class Host:
                 self.closed = True
             self.condition.notify_all()
 
-    def wait_frame(self, seconds: float, predicate: Callable[[Control], bool] = lambda frame: True,
-                   after: int = 0) -> Control | None:
+    def wait_frame(
+        self,
+        seconds: float,
+        predicate: Callable[[Control], bool] = lambda frame: True,
+        after: int = 0,
+    ) -> Control | None:
         """The first frame that satisfies the predicate, or None. It looks among the frames received since
         connecting, from index ``after`` on (``len(host.frames)`` when a step began)."""
         deadline = time.monotonic() + seconds
@@ -591,9 +642,11 @@ class EarlyHost:
 
 # ---- The guest.
 
+
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 forward_port: int) -> None:
+    def __init__(
+        self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path, forward_port: int
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
@@ -605,10 +658,18 @@ class Guest:
         #: the buffer has rolled over it by the time a step looks.
         self.early_log = ""
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -618,8 +679,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def rotation_state(self) -> RotationState:
         return parse_rotation_state(self.shell("dumpsys window displays"))
@@ -644,7 +707,9 @@ class Guest:
 
     def hierarchy(self) -> tuple[int | None, list[Node]]:
         # --windows: the navigation bar and the taskbar are windows of their own, outside the active one.
-        self.shell("uiautomator dump --windows /data/local/tmp/orientation.xml >/dev/null 2>&1", timeout=60)
+        self.shell(
+            "uiautomator dump --windows /data/local/tmp/orientation.xml >/dev/null 2>&1", timeout=60
+        )
         return parse_hierarchy(self.shell("cat /data/local/tmp/orientation.xml"))
 
     def start(self, component: str) -> None:
@@ -658,7 +723,9 @@ class Guest:
             raise Failure(f"starting Settings: {output.strip()[-300:]}")
 
 
-def wait_for(description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None) -> None:
+def wait_for(
+    description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -677,8 +744,10 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise Failure(f"the guest exited with status {process.returncode}:\n"
-                          + log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {process.returncode}:\n"
+                + log.read_text(errors="replace")[-3000:]
+            )
         for _, port, found in FORWARD.findall(log.read_text(errors="replace")):
             if int(found) == guest_port:
                 return int(port)
@@ -688,7 +757,10 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
 
 # ---- Checks. Each returns a line for the report, or raises Failure.
 
-def wait_rotation(guest: Guest, expected: int, label: str, seconds: float = ROTATION_SECONDS) -> None:
+
+def wait_rotation(
+    guest: Guest, expected: int, label: str, seconds: float = ROTATION_SECONDS
+) -> None:
     def settled() -> str | None:
         found = guest.rotation()
         return None if found == expected else f"rotation {found}, not {expected}"
@@ -703,7 +775,9 @@ def hold_rotation(guest: Guest, expected: int, label: str, seconds: float = HOLD
         guest.alive()
         found = guest.rotation()
         if found != expected:
-            raise Failure(f"{label}: the display turned to {found} (expected it to stay at {expected})")
+            raise Failure(
+                f"{label}: the display turned to {found} (expected it to stay at {expected})"
+            )
         time.sleep(1.0)
 
 
@@ -714,7 +788,9 @@ def check_sensor_listed(guest: Guest, expect_sensor: bool) -> str:
         if sensors.listed.get(SENSOR_NAME) != 27:
             raise Failure(f"the sensor service lists {sensors.listed}, not {SENSOR_NAME} (type 27)")
         if state.judge != "OrientationSensorJudge":
-            raise Failure(f"the window manager judges with {state.judge}, not OrientationSensorJudge")
+            raise Failure(
+                f"the window manager judges with {state.judge}, not OrientationSensorJudge"
+            )
         if not state.sensor or SENSOR_NAME not in state.sensor:
             raise Failure(f"the window manager's sensor is {state.sensor}")
         return f"listed (type 27), judge {state.judge}"
@@ -737,21 +813,33 @@ def launch_state(guest: Guest, expect_sensor: bool, argument: bool, compass: boo
     argument, which lists the magnetometer as a fourth sensor."""
     value = guest.shell(f"getprop {ORIENTATION_PROPERTY}").strip()
     if value != ("1" if argument else ""):
-        raise Failure(f"getprop {ORIENTATION_PROPERTY} reads {value!r}, expected {'1' if argument else 'nothing'}")
+        raise Failure(
+            f"getprop {ORIENTATION_PROPERTY} reads {value!r}, expected {'1' if argument else 'nothing'}"
+        )
     dump = guest.shell("dumpsys sensorservice")
     sensors = parse_sensor_state(dump)
     for name, kind in ((ACCELEROMETER_NAME, 1), ("Host Gyroscope", 4)):
         if sensors.listed.get(name) != kind:
             raise Failure(f"the sensor service lists {sensors.listed}, not {name} (type {kind})")
     notes = []
-    log = guest.early_log + "\n" + guest.shell("logcat -d -b all 2>/dev/null | grep -E 'Andarium motion: ro.boot|avc: +denied'; true")
+    log = (
+        guest.early_log
+        + "\n"
+        + guest.shell(
+            "logcat -d -b all 2>/dev/null | grep -E 'Andarium motion: ro.boot|avc: +denied'; true"
+        )
+    )
     said = HAL_LOG_LINE.findall(log)
     wanted = ("1", str(3 + int(compass))) if expect_sensor else ("0", "2")
     if not expect_sensor and argument:
         wanted = None  # an older sub-HAL says nothing; a newer one given the argument would list the sensor
     if said and wanted is not None and said[-1] != wanted:
-        raise Failure("the sub-HAL's log line says =%s, %s sensors; expected =%s, %s" % (*said[-1], *wanted))
-    notes.append("log line =%s, %s sensors" % said[-1] if said else "log line not found in the buffer")
+        raise Failure(
+            "the sub-HAL's log line says =%s, %s sensors; expected =%s, %s" % (*said[-1], *wanted)
+        )
+    notes.append(
+        "log line =%s, %s sensors" % said[-1] if said else "log line not found in the buffer"
+    )
     denials = sensors_hal_denials(log)
     if denials:
         raise Failure(f"SELinux denials about the property or the sensors HAL: {denials[:3]}")
@@ -770,7 +858,11 @@ def launch_state(guest: Guest, expect_sensor: bool, argument: bool, compass: boo
             raise Failure(f"the accelerometer is held ({sensors.active}), by {judges}")
         if judges != ["OrientationSensorJudge"] or state.judge != "OrientationSensorJudge":
             raise Failure(f"the window manager's connections are {judges}, judge {state.judge}")
-        notes += ["on-change, non-wakeUp", "held by OrientationSensorJudge", "the accelerometer idle"]
+        notes += [
+            "on-change, non-wakeUp",
+            "held by OrientationSensorJudge",
+            "the accelerometer idle",
+        ]
     else:
         if SENSOR_NAME in sensors.listed:
             raise Failure(f"the sensor service lists {SENSOR_NAME} without the argument")
@@ -785,13 +877,18 @@ def launch_state(guest: Guest, expect_sensor: bool, argument: bool, compass: boo
 
 def settle_accelerometer_use(guest: Guest) -> None:
     def check() -> str | None:
-        return None if guest.sensors().active.get(ACCELEROMETER_NAME, 0) >= 1 else "the accelerometer is not held"
+        return (
+            None
+            if guest.sensors().active.get(ACCELEROMETER_NAME, 0) >= 1
+            else "the accelerometer is not held"
+        )
 
     wait_for("the accelerometer's use", ROTATION_SECONDS, check, guest)
 
 
 def settle_sensor_use(guest: Guest, active: bool) -> None:
     """The window manager has the sensor registered (or not) once its use has settled."""
+
     def check() -> str | None:
         connections = guest.sensors().active.get(SENSOR_NAME, 0)
         if active and connections < 1:
@@ -803,16 +900,28 @@ def settle_sensor_use(guest: Guest, active: bool) -> None:
     wait_for("the sensor's use", ROTATION_SECONDS, check, guest)
 
 
-def turn_sequence(guest: Guest, push: Callable[[int], None], values: list[int], request: str, label: str,
-                  start: int) -> int:
+def turn_sequence(
+    guest: Guest,
+    push: Callable[[int], None],
+    values: list[int],
+    request: str,
+    label: str,
+    start: int,
+) -> int:
     """Sends each value and checks the display ends where DisplayRotation puts it. Returns the last rotation."""
     last = start
     for value in values:
         state = guest.rotation_state()
         expected = expected_rotation(
-            request, value, last, locked=state.user_mode == "USER_ROTATION_LOCKED",
-            user_rotation=state.user_rotation or 0, allow_all=bool(state.allow_all),
-            landscape=state.landscape, seascape=state.seascape)
+            request,
+            value,
+            last,
+            locked=state.user_mode == "USER_ROTATION_LOCKED",
+            user_rotation=state.user_rotation or 0,
+            allow_all=bool(state.allow_all),
+            landscape=state.landscape,
+            seascape=state.seascape,
+        )
         push(value)
         wait_rotation(guest, expected, f"{label}: value {value}")
         hold_rotation(guest, expected, f"{label}: value {value}", 4)
@@ -847,16 +956,26 @@ class Report:
 
 # ---- Phases.
 
+
 def with_compass(options: argparse.Namespace) -> bool:
     """Whether the launch carries the compass argument: this runner's option, or an argument another runner built
     on this one passes."""
-    return bool(getattr(options, "with_compass", False)) or COMPASS_ARGUMENT in getattr(options, "extra_arguments", ())
+    return bool(getattr(options, "with_compass", False)) or COMPASS_ARGUMENT in getattr(
+        options, "extra_arguments", ()
+    )
 
 
-def early_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
-    print("phase early: a fresh disk, a host that sends a value before the window manager has the sensor", flush=True)
+def early_phase(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report
+) -> None:
+    print(
+        "phase early: a fresh disk, a host that sends a value before the window manager has the sensor",
+        flush=True,
+    )
     host_holder: dict[str, Host] = {}
-    guest = start_guest(options, adb, private / "early", early=3, holder=host_holder, provision=False)
+    guest = start_guest(
+        options, adb, private / "early", early=3, holder=host_holder, provision=False
+    )
     host = host_holder["host"]
     early: EarlyHost = host_holder["early"]  # type: ignore[assignment]
     try:
@@ -864,16 +983,19 @@ def early_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, re
         report.run("early host", lambda: describe_early(guest, early))
         report.run("fresh disk default", lambda: fresh_default(guest))
         report.run("sensor listed", lambda: check_sensor_listed(guest, True))
-        report.run("setup wizard turns to the value sent before the sensor was registered",
-                   lambda: wizard_rotation(guest, host))
+        report.run(
+            "setup wizard turns to the value sent before the sensor was registered",
+            lambda: wizard_rotation(guest, host),
+        )
         boot_android.provision_guest(adb, guest.serial)
         time.sleep(10)
         guest.settings_app()
-        report.run("Settings follows each value", lambda: settings_values(
-            guest, host.push))
+        report.run("Settings follows each value", lambda: settings_values(guest, host.push))
         report.run("auto-rotate off: suggestion button", lambda: auto_rotate_off(guest, host))
-        report.run("applications that ask for an orientation", lambda: probe_requests(
-            guest, host.push, private))
+        report.run(
+            "applications that ask for an orientation",
+            lambda: probe_requests(guest, host.push, private),
+        )
     finally:
         host.stop()
         stop_guest(adb, guest)
@@ -884,24 +1006,32 @@ def describe_early(guest: Guest, early: EarlyHost) -> str:
     if early.first is None:
         raise Failure("the early host never received a frame from the guest")
     if not early.first.orientation_listed:
-        raise Failure(f"the first frame was ANC{early.first.version} without the orientation sensor listed")
+        raise Failure(
+            f"the first frame was ANC{early.first.version} without the orientation sensor listed"
+        )
     if early.first.orientation_active:
-        raise Failure(f"the first frame already says the sensor is in use (mask {early.first.mask:#x}): the window "
-                      "manager had registered it, so the value was not sent ahead of the registration")
+        raise Failure(
+            f"the first frame already says the sensor is in use (mask {early.first.mask:#x}): the window "
+            "manager had registered it, so the value was not sent ahead of the registration"
+        )
     if early.sent_at is None:
         raise Failure("the early host sent no value")
     if guest.boot_completed_at is None or early.sent_at >= guest.boot_completed_at:
         raise Failure("the early value was not sent before sys.boot_completed")
     ahead = guest.boot_completed_at - early.sent_at
-    return (f"first frame ANC{early.first.version} mask {early.first.mask:#x}; value 3 sent {ahead:.0f} s before "
-            "sys.boot_completed, ahead of the window manager's registration")
+    return (
+        f"first frame ANC{early.first.version} mask {early.first.mask:#x}; value 3 sent {ahead:.0f} s before "
+        "sys.boot_completed, ahead of the window manager's registration"
+    )
 
 
 def fresh_default(guest: Guest) -> str:
     value = guest.setting("accelerometer_rotation")
     mode = guest.shell("wm user-rotation").strip()
     if value != "1":
-        raise Failure(f"accelerometer_rotation is {value!r} on a fresh disk, not 1 (auto-rotate on)")
+        raise Failure(
+            f"accelerometer_rotation is {value!r} on a fresh disk, not 1 (auto-rotate on)"
+        )
     if "free" not in mode:
         raise Failure(f"'wm user-rotation' says {mode!r} on a fresh disk")
     return f"accelerometer_rotation={value}, wm user-rotation={mode}: Android turns without anyone touching auto-rotate"
@@ -911,10 +1041,14 @@ def wizard_rotation(guest: Guest, host: Host) -> str:
     state = guest.rotation_state()
     top = guest.shell("dumpsys activity activities | grep -m1 topResumedActivity").strip()
     request = state.app_orientation or "?"
-    follows = request.endswith("UNSPECIFIED") or request.endswith("SENSOR") or request.endswith("USER")
+    follows = (
+        request.endswith("UNSPECIFIED") or request.endswith("SENSOR") or request.endswith("USER")
+    )
     if not follows:
-        raise Failure(f"the setup wizard asks for {request} (rotation {state.rotation}), not an orientation that "
-                      "follows the sensor")
+        raise Failure(
+            f"the setup wizard asks for {request} (rotation {state.rotation}), not an orientation that "
+            "follows the sensor"
+        )
     wait_rotation(guest, CLOCKWISE, "setup wizard")
     host.push(UPRIGHT)
     wait_rotation(guest, UPRIGHT, "setup wizard, back to upright")
@@ -926,21 +1060,33 @@ def settings_values(guest: Guest, push: Callable[[int], None]) -> str:
     state = guest.rotation_state()
     request = (state.app_orientation or "").replace("SCREEN_ORIENTATION_", "").lower()
     if request not in ("unspecified", "user", "sensor"):
-        raise Failure(f"Settings asks for {state.app_orientation}, not an orientation that follows the sensor")
+        raise Failure(
+            f"Settings asks for {state.app_orientation}, not an orientation that follows the sensor"
+        )
     push(UPRIGHT)
     wait_rotation(guest, UPRIGHT, "Settings, upright")
     sequence = [COUNTER_CLOCKWISE, CLOCKWISE, UPRIGHT, UPSIDE_DOWN, COUNTER_CLOCKWISE, UPRIGHT]
     turn_sequence(guest, push, sequence, "unspecified", "Settings", UPRIGHT)
-    return (f"values {sequence} (allow all rotations {state.allow_all}, so a 180 degree turn is "
-            f"{'taken' if state.allow_all else 'refused'}); each held")
+    return (
+        f"values {sequence} (allow all rotations {state.allow_all}, so a 180 degree turn is "
+        f"{'taken' if state.allow_all else 'refused'}); each held"
+    )
 
 
 def auto_rotate_off(guest: Guest, host: Host) -> str:
     host.push(UPRIGHT)
     wait_rotation(guest, UPRIGHT, "before locking")
     guest.auto_rotate(False)
-    wait_for("the lock", 20, lambda: None if guest.rotation_state().user_mode == "USER_ROTATION_LOCKED"
-             else "the user rotation mode is not locked", guest)
+    wait_for(
+        "the lock",
+        20,
+        lambda: (
+            None
+            if guest.rotation_state().user_mode == "USER_ROTATION_LOCKED"
+            else "the user rotation mode is not locked"
+        ),
+        guest,
+    )
     found: list[Node] = []
     attempts = 0
 
@@ -956,7 +1102,9 @@ def auto_rotate_off(guest: Guest, host: Host) -> str:
         _, nodes = guest.hierarchy()
         shown = guest.rotation()
         if shown != UPRIGHT:
-            raise Failure(f"auto-rotate off: the display turned to {shown} before the button was used")
+            raise Failure(
+                f"auto-rotate off: the display turned to {shown} before the button was used"
+            )
         button = suggestion_button(nodes)
         if button is None:
             return "no rotation suggestion button in the windows' hierarchy"
@@ -969,9 +1117,14 @@ def auto_rotate_off(guest: Guest, host: Host) -> str:
         if "no rotation suggestion button" not in str(problem):
             raise
         _, nodes = guest.hierarchy()
-        sample = [(node.package, node.description or node.text or node.resource) for node in nodes
-                  if node.description][:12]
-        raise Failure(f"no rotation suggestion button after {attempts} proposals; nodes with a description: {sample}")
+        sample = [
+            (node.package, node.description or node.text or node.resource)
+            for node in nodes
+            if node.description
+        ][:12]
+        raise Failure(
+            f"no rotation suggestion button after {attempts} proposals; nodes with a description: {sample}"
+        )
     x, y = found[-1].centre
     # The button hides a few seconds after the proposal and a dump takes about four, so the tap follows a fresh
     # proposal (the value 0 takes the button away, the value 1 brings it back) once its animation has begun.
@@ -983,13 +1136,17 @@ def auto_rotate_off(guest: Guest, host: Host) -> str:
     wait_rotation(guest, COUNTER_CLOCKWISE, "after the suggestion button")
     state = guest.rotation_state()
     if state.user_mode != "USER_ROTATION_LOCKED" or state.user_rotation != COUNTER_CLOCKWISE:
-        raise Failure(f"after the button the user rotation is {state.user_mode} {state.user_rotation}")
+        raise Failure(
+            f"after the button the user rotation is {state.user_mode} {state.user_rotation}"
+        )
     host.push(UPRIGHT)
     hold_rotation(guest, COUNTER_CLOCKWISE, "auto-rotate off, value 0", 4)
     guest.auto_rotate(True)
     wait_rotation(guest, UPRIGHT, "auto-rotate on again follows the newest value")
-    return (f"value 1 left the display at 0 and offered the button ({found[-1].package}) at {x},{y}, which turned it to 1 "
-            f"with the user rotation locked at 1 (proposals: {attempts}); auto-rotate on again: 0")
+    return (
+        f"value 1 left the display at 0 and offered the button ({found[-1].package}) at {x},{y}, which turned it to 1 "
+        f"with the user rotation locked at 1 (proposals: {attempts}); auto-rotate on again: 0"
+    )
 
 
 def probe_requests(guest: Guest, push: Callable[[int], None], private: pathlib.Path) -> str:
@@ -1000,29 +1157,44 @@ def probe_requests(guest: Guest, push: Callable[[int], None], private: pathlib.P
         raise Failure(f"installing the probe: {result.stdout.strip()[-400:]}")
     lines = []
     try:
-        for request, sequence in (("landscape", [CLOCKWISE, UPRIGHT]),
-                                  ("sensorLandscape", [CLOCKWISE, COUNTER_CLOCKWISE, UPRIGHT]),
-                                  ("portrait", [COUNTER_CLOCKWISE, UPRIGHT]),
-                                  ("fullSensor", [UPSIDE_DOWN, CLOCKWISE, UPRIGHT])):
+        for request, sequence in (
+            ("landscape", [CLOCKWISE, UPRIGHT]),
+            ("sensorLandscape", [CLOCKWISE, COUNTER_CLOCKWISE, UPRIGHT]),
+            ("portrait", [COUNTER_CLOCKWISE, UPRIGHT]),
+            ("fullSensor", [UPSIDE_DOWN, CLOCKWISE, UPRIGHT]),
+        ):
             push(UPRIGHT)
             guest.settings_app()
             wait_rotation(guest, UPRIGHT, f"{request}: before")
             guest.start(orientation_probe_apk.component(request))
-            wait_for(f"{request}: the request", 30,
-                     lambda: None if guest.rotation_state().app_orientation == REQUEST_CONSTANTS[request]
-                     else f"asks for {guest.rotation_state().app_orientation}", guest)
+            wait_for(
+                f"{request}: the request",
+                30,
+                lambda: (
+                    None
+                    if guest.rotation_state().app_orientation == REQUEST_CONSTANTS[request]
+                    else f"asks for {guest.rotation_state().app_orientation}"
+                ),
+                guest,
+            )
             state = guest.rotation_state()
-            start = expected_rotation(request, UPRIGHT, UPRIGHT, landscape=state.landscape, seascape=state.seascape)
+            start = expected_rotation(
+                request, UPRIGHT, UPRIGHT, landscape=state.landscape, seascape=state.seascape
+            )
             wait_rotation(guest, start, f"{request}: opening")
             end = turn_sequence(guest, push, sequence, request, request, start)
             lines.append(f"{request}: open at {start}, values {sequence} end at {end}")
     finally:
         guest.shell("pm uninstall " + orientation_probe_apk.PACKAGE + " >/dev/null 2>&1; true")
-        guest.shell("am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true")
+        guest.shell(
+            "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; true"
+        )
     return "; ".join(lines)
 
 
-def late_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
+def late_phase(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report
+) -> None:
     print("phase late: no host for a minute, then a host that connects late", flush=True)
     holder: dict[str, Host] = {}
     guest = start_guest(options, adb, private / "late", early=None, holder=holder, provision=True)
@@ -1032,14 +1204,20 @@ def late_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, rep
         guest.settings_app()
         report.run("launch state", lambda: launch_state(guest, True, True, with_compass(options)))
         report.run("sensor listed", lambda: check_sensor_listed(guest, True))
-        report.run("no host: the window manager registered the sensor, the display stays", lambda: no_host(guest))
+        report.run(
+            "no host: the window manager registered the sensor, the display stays",
+            lambda: no_host(guest),
+        )
         if options.launch_only:
             return
         report.run("host connects late", lambda: late_host(guest, host))
         report.run("lock screen", lambda: lock_screen(guest, host.push))
         report.run("a value said again", lambda: duplicates(guest, host.push))
         report.run("a touch held during a turn", lambda: touch_held(guest, host.push))
-        report.run("a value sent while the screen is off", lambda: screen_off_on(guest, host, host.push, True))
+        report.run(
+            "a value sent while the screen is off",
+            lambda: screen_off_on(guest, host, host.push, True),
+        )
         report.run("reconnect and refused records", lambda: reconnect(guest, host))
         report.run("system_server stayed up", lambda: stayed_up(guest, server))
     finally:
@@ -1059,8 +1237,10 @@ def late_host(guest: Guest, host: Host) -> str:
     if first is None:
         raise Failure("the guest sent no frame to the late host")
     if not first.orientation_listed or not first.orientation_active:
-        raise Failure(f"the late host's first frame is ANC{first.version} with mask {first.mask:#x}; the sensor "
-                      "is in use and the frame must say so (ANC2 or ANC3, bit 2)")
+        raise Failure(
+            f"the late host's first frame is ANC{first.version} with mask {first.mask:#x}; the sensor "
+            "is in use and the frame must say so (ANC2 or ANC3, bit 2)"
+        )
     hold_rotation(guest, UPRIGHT, "connected, no value", 5)
     host.push(COUNTER_CLOCKWISE)
     wait_rotation(guest, COUNTER_CLOCKWISE, "the first value")
@@ -1094,11 +1274,26 @@ def lock_screen(guest: Guest, push: Callable[[int], None]) -> str:
         push(COUNTER_CLOCKWISE)
         wait_rotation(guest, COUNTER_CLOCKWISE, "before the lock screen")
         guest.shell("input keyevent KEYCODE_SLEEP")
-        wait_for("the screen going off", 20, lambda: None if wakefulness(guest) == "Asleep" else "awake", guest)
+        wait_for(
+            "the screen going off",
+            20,
+            lambda: None if wakefulness(guest) == "Asleep" else "awake",
+            guest,
+        )
         time.sleep(1)
         guest.shell("input keyevent KEYCODE_WAKEUP")
-        wait_for("the screen coming on", 20, lambda: None if wakefulness(guest) == "Awake" else "asleep", guest)
-        wait_for("the lock screen", 20, lambda: None if keyguard_state(guest) else "the keyguard is not showing", guest)
+        wait_for(
+            "the screen coming on",
+            20,
+            lambda: None if wakefulness(guest) == "Awake" else "asleep",
+            guest,
+        )
+        wait_for(
+            "the lock screen",
+            20,
+            lambda: None if keyguard_state(guest) else "the keyguard is not showing",
+            guest,
+        )
         request = guest.rotation_state().app_orientation
         if request != "SCREEN_ORIENTATION_NOSENSOR":
             raise Failure(f"the lock screen asks for {request}, not SCREEN_ORIENTATION_NOSENSOR")
@@ -1106,7 +1301,12 @@ def lock_screen(guest: Guest, push: Callable[[int], None]) -> str:
         hold_rotation(guest, UPRIGHT, "the lock screen with the value 3", 5)
         guest.shell("wm dismiss-keyguard")
         guest.shell("input keyevent KEYCODE_MENU")
-        wait_for("the lock screen to go", 20, lambda: "the keyguard is showing" if keyguard_state(guest) else None, guest)
+        wait_for(
+            "the lock screen to go",
+            20,
+            lambda: "the keyguard is showing" if keyguard_state(guest) else None,
+            guest,
+        )
         wait_rotation(guest, CLOCKWISE, "after unlocking")
         push(UPRIGHT)
         wait_rotation(guest, UPRIGHT, "after unlocking, a new value")
@@ -1122,8 +1322,10 @@ def lock_screen(guest: Guest, push: Callable[[int], None]) -> str:
         except Failure:
             pass
         guest.shell(f"cmd lock_settings set-disabled {before}")
-    return ("the lock screen showed (request NOSENSOR) upright with the value 3 sent there; after unlocking the display "
-            "turned to 3, and the next value (0) turned it back")
+    return (
+        "the lock screen showed (request NOSENSOR) upright with the value 3 sent there; after unlocking the display "
+        "turned to 3, and the next value (0) turned it back"
+    )
 
 
 def reconnect(guest: Guest, host: Host) -> str:
@@ -1134,7 +1336,9 @@ def reconnect(guest: Guest, host: Host) -> str:
     host.push(COUNTER_CLOCKWISE)
     wait_rotation(guest, COUNTER_CLOCKWISE, "after reconnecting")
     refused = {
-        "high": orientation_record(4), "negative": orientation_record(-1), "fraction": orientation_record(1.5),
+        "high": orientation_record(4),
+        "negative": orientation_record(-1),
+        "fraction": orientation_record(1.5),
         "second": b"ANS1" + struct.pack("<I3f", ORIENTATION_TYPE, 1.0, 1.0, 0.0),
         "nan": b"ANS1" + struct.pack("<I3f", ORIENTATION_TYPE, float("nan"), 0.0, 0.0),
     }
@@ -1211,8 +1415,10 @@ def touch_held(guest: Guest, push: Callable[[int], None]) -> str:
         raise Failure(f"the display turned {turned:.1f} s into the touch, before the finger lifted")
     held_for = time.monotonic() - start
     wait_rotation(guest, COUNTER_CLOCKWISE, "after the touch ended")
-    return (f"the value 1 sent with a finger down left the display at 0 for {held_for:.0f} s and turned it to 1 when "
-            "the finger lifted, with no further event from the host")
+    return (
+        f"the value 1 sent with a finger down left the display at 0 for {held_for:.0f} s and turned it to 1 when "
+        "the finger lifted, with no further event from the host"
+    )
 
 
 def wakefulness(guest: Guest) -> str:
@@ -1225,10 +1431,15 @@ def screen_off_on(guest: Guest, host: Host, push: Callable[[int], None], sensor:
     while the screen is off and in use again after (for a release without the orientation sensor, the
     accelerometer). First with what the sensor keeps for itself, then with the application's own rule (the host
     says its value again at activation)."""
-    in_use = (lambda frame: frame.orientation_active) if sensor else (lambda frame: bool(frame.mask & 1))
+    in_use = (
+        (lambda frame: frame.orientation_active) if sensor else (lambda frame: bool(frame.mask & 1))
+    )
     what = "the orientation sensor" if sensor else "the accelerometer"
     notes = []
-    for replay, first, second in ((False, UPRIGHT, CLOCKWISE), (True, CLOCKWISE, COUNTER_CLOCKWISE)):
+    for replay, first, second in (
+        (False, UPRIGHT, CLOCKWISE),
+        (True, CLOCKWISE, COUNTER_CLOCKWISE),
+    ):
         host.replay = replay
         try:
             guest.settings_app()
@@ -1236,7 +1447,12 @@ def screen_off_on(guest: Guest, host: Host, push: Callable[[int], None], sensor:
             wait_rotation(guest, first, "before the screen goes off")
             seen = len(host.frames)
             guest.shell("input keyevent KEYCODE_SLEEP")
-            wait_for("the screen going off", 20, lambda: None if wakefulness(guest) == "Asleep" else "awake", guest)
+            wait_for(
+                "the screen going off",
+                20,
+                lambda: None if wakefulness(guest) == "Asleep" else "awake",
+                guest,
+            )
             if host.wait_frame(FRAME_SECONDS, lambda frame: not in_use(frame), after=seen) is None:
                 raise Failure(f"the guest never said {what} idle while the screen was off")
             time.sleep(1)
@@ -1244,21 +1460,30 @@ def screen_off_on(guest: Guest, host: Host, push: Callable[[int], None], sensor:
             time.sleep(2)
             mark = len(host.frames)
             guest.shell("input keyevent KEYCODE_WAKEUP")
-            wait_for("the screen coming on", 20, lambda: None if wakefulness(guest) == "Awake" else "asleep", guest)
+            wait_for(
+                "the screen coming on",
+                20,
+                lambda: None if wakefulness(guest) == "Awake" else "asleep",
+                guest,
+            )
             if host.wait_frame(FRAME_SECONDS, in_use, after=mark) is None:
                 raise Failure(f"the guest never said {what} in use again after the screen came on")
             time.sleep(2)
             guest.shell("wm dismiss-keyguard")
             guest.shell("input keyevent KEYCODE_MENU")
             wait_rotation(guest, second, "after the screen is on")
-            notes.append(f"{'with' if replay else 'without'} the host saying it again: {first} -> {second}, "
-                         f"{what} idle while off and in use again on waking")
+            notes.append(
+                f"{'with' if replay else 'without'} the host saying it again: {first} -> {second}, "
+                f"{what} idle while off and in use again on waking"
+            )
         finally:
             host.replay = False
     return "; ".join(notes)
 
 
-def legacy_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report) -> None:
+def legacy_phase(
+    options: argparse.Namespace, adb: str, private: pathlib.Path, report: Report
+) -> None:
     print("phase legacy: a release that does not list the sensor", flush=True)
     holder: dict[str, Host] = {}
     guest = start_guest(options, adb, private / "legacy", early=None, holder=holder, provision=True)
@@ -1271,12 +1496,16 @@ def legacy_phase(options: argparse.Namespace, adb: str, private: pathlib.Path, r
         report.run("accelerometer postures turn the display", lambda: legacy_postures(guest, host))
         if options.launch_only:
             return
-        report.run("Settings follows each posture", lambda: settings_values(
-            guest, lambda value: host.hold_posture(value, 3.0)))
+        report.run(
+            "Settings follows each posture",
+            lambda: settings_values(guest, lambda value: host.hold_posture(value, 3.0)),
+        )
         # The same applications, turned by the accelerometer judge instead: the rules the sensor's
         # values are checked against are DisplayRotation's, whichever sensor proposes the rotation.
-        report.run("applications that ask for an orientation", lambda: probe_requests(
-            guest, lambda value: host.hold_posture(value, 3.0), private))
+        report.run(
+            "applications that ask for an orientation",
+            lambda: probe_requests(guest, lambda value: host.hold_posture(value, 3.0), private),
+        )
         # From here the posture is streamed until the next one, as the accelerometer's own samples would be.
         report.run("a posture said again", lambda: duplicates(guest, host.sustain))
         report.run("a touch held during a turn", lambda: touch_held(guest, host.sustain))
@@ -1312,27 +1541,46 @@ def legacy_postures(guest: Guest, host: Host) -> str:
         else:
             raise Failure(f"posture {posture} left the display at {guest.rotation()}")
         seen.append(posture)
-    return (f"gravity along +x turned the display to 1, along -x to 3, upright to 0 ({seen}): "
-            "the rotation each orientation value means")
+    return (
+        f"gravity along +x turned the display to 1, along -x to 3, upright to 0 ({seen}): "
+        "the rotation each orientation value means"
+    )
 
 
 # ---- Starting and stopping the guest.
 
-def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *, early: int | None,
-                holder: dict, provision: bool) -> Guest:
+
+def start_guest(
+    options: argparse.Namespace,
+    adb: str,
+    private: pathlib.Path,
+    *,
+    early: int | None,
+    holder: dict,
+    provision: bool,
+) -> Guest:
     private.mkdir(parents=True, exist_ok=True)
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -1340,8 +1588,12 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *,
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         f"--vsock-forward=127.0.0.1:0-{MOTION_PORT}",
         *([] if options.no_argument else [ORIENTATION_ARGUMENT]),
         *([COMPASS_ARGUMENT] if getattr(options, "with_compass", False) else []),
@@ -1350,8 +1602,14 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *,
     ]
     log = private / "emulator.log"
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     # The emulator is this function's until it returns the guest: the caller's cleanup knows a guest only
     # from that return, so a failure or an interrupt (a timeout, Ctrl-C) before it stops the emulator here.
@@ -1366,7 +1624,9 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path, *,
         if not boot_android.wait_for_boot_completed(adb, serial, process, options.boot_timeout):
             raise Failure("Android did not reach sys.boot_completed")
         guest.boot_completed_at = time.monotonic()
-        guest.early_log = hal_log_lines(guest.adb_run("logcat", "-d", "-b", "all", timeout=90).stdout)
+        guest.early_log = hal_log_lines(
+            guest.adb_run("logcat", "-d", "-b", "all", timeout=90).stdout
+        )
         boot_android.android_instance.booted(instance, identity)
         if provision and not options.instance:
             boot_android.provision_guest(adb, serial)
@@ -1392,33 +1652,66 @@ def stop_guest(adb: str, guest: Guest) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot; the default is a fresh one for each phase")
-    parser.add_argument("--expect", choices=("sensor", "none"), default="sensor",
-                        help="sensor: the release lists the orientation sensor when asked; none: it does not")
-    parser.add_argument("--no-argument", action="store_true",
-                        help="do not pass androidboot.kernarium.orientation=1 (an older application)")
-    parser.add_argument("--with-compass", action="store_true",
-                        help="with --expect sensor, also pass androidboot.kernarium.compass=1, as a phone with a "
-                        "magnetometer boots: the guest sends ANC3 frames and lists the magnetometer too (refused "
-                        "with --expect none)")
-    parser.add_argument("--phases", default="early,late",
-                        help="with --expect sensor, the phases to run (early, late); default both")
-    parser.add_argument("--launch-only", action="store_true",
-                        help="stop each guest once the launch's state is checked: the property, the sensors listed, "
-                        "the judge and who holds which sensor (the first thing to run on a new image)")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot; the default is a fresh one for each phase",
+    )
+    parser.add_argument(
+        "--expect",
+        choices=("sensor", "none"),
+        default="sensor",
+        help="sensor: the release lists the orientation sensor when asked; none: it does not",
+    )
+    parser.add_argument(
+        "--no-argument",
+        action="store_true",
+        help="do not pass androidboot.kernarium.orientation=1 (an older application)",
+    )
+    parser.add_argument(
+        "--with-compass",
+        action="store_true",
+        help="with --expect sensor, also pass androidboot.kernarium.compass=1, as a phone with a "
+        "magnetometer boots: the guest sends ANC3 frames and lists the magnetometer too (refused "
+        "with --expect none)",
+    )
+    parser.add_argument(
+        "--phases",
+        default="early,late",
+        help="with --expect sensor, the phases to run (early, late); default both",
+    )
+    parser.add_argument(
+        "--launch-only",
+        action="store_true",
+        help="stop each guest once the launch's state is checked: the property, the sensors listed, "
+        "the judge and who holds which sensor (the first thing to run on a new image)",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -1426,9 +1719,11 @@ def unsupported_combination(options: argparse.Namespace) -> str | None:
     """Why this run could only fail a valid guest, or None: the legacy phase checks for ANC1 frames and no
     magnetometer, which a guest booted with the compass argument does not give."""
     if options.expect == "none" and options.with_compass:
-        return ("--with-compass needs --expect sensor: the legacy phase (--expect none) expects ANC1 frames and no "
-                "magnetometer; an older release given the compass argument is run_android_compass.py --expect none "
-                "--with-argument")
+        return (
+            "--with-compass needs --expect sensor: the legacy phase (--expect none) expects ANC1 frames and no "
+            "magnetometer; an older release given the compass argument is run_android_compass.py --expect none "
+            "--with-argument"
+        )
     return None
 
 
@@ -1463,8 +1758,11 @@ def main() -> int:
     except (Failure, boot_android.LauncherError, subprocess.TimeoutExpired, OSError) as problem:
         print(f"FAIL: {problem}", file=sys.stderr)
         for log in sorted(private.glob("*/emulator.log")):
-            print(f"{log.parent.name} launcher log tail:\n"
-                  + "\n".join(log.read_text(errors="replace").splitlines()[-30:]), file=sys.stderr)
+            print(
+                f"{log.parent.name} launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         shutil.rmtree(private, ignore_errors=True)

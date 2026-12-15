@@ -40,12 +40,18 @@ import orientation_probe_apk as binary_xml
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 OVERLAY = REPOSITORY / "android" / "lineage-24" / "overlay" / "oldapp"
 PROBE_SOURCE = pathlib.Path(__file__).resolve().parent / "oldapp" / "oldapp_probe.cpp"
-SHIM_SOURCES = (OVERLAY / "oldapp_android.cpp", OVERLAY / "jni_shim.cpp", OVERLAY / "oldapp_thunks.S")
+SHIM_SOURCES = (
+    OVERLAY / "oldapp_android.cpp",
+    OVERLAY / "jni_shim.cpp",
+    OVERLAY / "oldapp_thunks.S",
+)
 #: The libraries each one's undefined symbols resolve in (compile_library).
 PROBE_NEEDED = ("libc.so", "libdl.so")
 SHIM_NEEDED = ("libc.so", "libdl.so", "liblog.so")
 PROBE_LIBRARY = "koldprobe"
-PROBE_LIBRARY_COPY = "koldprobe2"  # the same bytes under another name: a second file for the row bind_swap
+PROBE_LIBRARY_COPY = (
+    "koldprobe2"  # the same bytes under another name: a second file for the row bind_swap
+)
 SHIM_LIBRARY = "kernarium_oldapp"
 #: The path on an image, where the framework loads the layer from.
 SHIM_IMAGE_PATH = "/system/lib/libkernarium_oldapp.so"
@@ -79,18 +85,36 @@ def component_of(variant: str) -> str:
 def manifest_tree(variant: str, debuggable: bool = False) -> binary_xml.Element:
     """An application with one exported receiver that has no intent filter. A debuggable one runs with CheckJNI."""
     package, minimum, target = VARIANTS[variant]
-    return binary_xml.Element("manifest", (("package", package), ("versionCode", 1)), (
-        binary_xml.Element("uses-sdk", (("minSdkVersion", minimum), ("targetSdkVersion", target))),
-        binary_xml.Element("application", (("label", "Old App Probe"), *((("debuggable", True),) if debuggable else ()),
-                                           *((("process", PROCESS_NAMES[variant]),) if variant in PROCESS_NAMES else ())), (
-            binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),
-        )),
-    ))
+    return binary_xml.Element(
+        "manifest",
+        (("package", package), ("versionCode", 1)),
+        (
+            binary_xml.Element(
+                "uses-sdk", (("minSdkVersion", minimum), ("targetSdkVersion", target))
+            ),
+            binary_xml.Element(
+                "application",
+                (
+                    ("label", "Old App Probe"),
+                    *((("debuggable", True),) if debuggable else ()),
+                    *((("process", PROCESS_NAMES[variant]),) if variant in PROCESS_NAMES else ()),
+                ),
+                (binary_xml.Element("receiver", (("name", RECEIVER), ("exported", True))),),
+            ),
+        ),
+    )
 
 
-def compile_library(sources: tuple[pathlib.Path, ...], destination: pathlib.Path, soname: str, *,
-                    clang: str, lld: str, needed: tuple[str, ...] = ("libc.so",),
-                    include: pathlib.Path = OVERLAY) -> pathlib.Path:
+def compile_library(
+    sources: tuple[pathlib.Path, ...],
+    destination: pathlib.Path,
+    soname: str,
+    *,
+    clang: str,
+    lld: str,
+    needed: tuple[str, ...] = ("libc.so",),
+    include: pathlib.Path = OVERLAY,
+) -> pathlib.Path:
     """Builds a freestanding armv7 (Thumb) shared library from C++ sources that include no platform header (and the
     assembly files next to them).
     The library names `needed` become its DT_NEEDED entries: bionic resolves a library's undefined symbols
@@ -101,45 +125,124 @@ def compile_library(sources: tuple[pathlib.Path, ...], destination: pathlib.Path
         empty = scratch / "empty.cpp"
         empty.write_text("")
         empty_object = scratch / "empty.o"
-        subprocess.run([clang, "--target=armv7-linux-androideabi", "-march=armv7-a", "-c", str(empty), "-o",
-                        str(empty_object)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, text=True, timeout=120, check=True)
+        subprocess.run(
+            [
+                clang,
+                "--target=armv7-linux-androideabi",
+                "-march=armv7-a",
+                "-c",
+                str(empty),
+                "-o",
+                str(empty_object),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+            check=True,
+        )
         stand_ins = []
         for name in needed:
             stand_in = scratch / name
-            subprocess.run([lld, "-shared", "-soname", name, "-o", str(stand_in), str(empty_object)],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                           timeout=120, check=True)
+            subprocess.run(
+                [lld, "-shared", "-soname", name, "-o", str(stand_in), str(empty_object)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=120,
+                check=True,
+            )
             stand_ins.append(str(stand_in))
         objects = []
         for source in sources:
             obj = scratch / (source.stem + ".o")
             if source.suffix == ".S":
-                command = [clang, "--target=armv7-linux-androideabi", "-march=armv7-a", "-Werror", f"-I{include}", "-c",
-                           str(source), "-o", str(obj)]
+                command = [
+                    clang,
+                    "--target=armv7-linux-androideabi",
+                    "-march=armv7-a",
+                    "-Werror",
+                    f"-I{include}",
+                    "-c",
+                    str(source),
+                    "-o",
+                    str(obj),
+                ]
             else:
-                command = [clang, "--target=armv7-linux-androideabi", "-march=armv7-a", "-mthumb", "-mfloat-abi=softfp",
-                           "-std=c++20", "-ffreestanding", "-fPIC", "-fvisibility=hidden", "-fno-exceptions", "-fno-rtti",
-                           "-fno-threadsafe-statics", "-O2", "-Wall", "-Wextra", "-Werror", "-nostdinc++", f"-I{include}",
-                           "-c", str(source), "-o", str(obj)]
+                command = [
+                    clang,
+                    "--target=armv7-linux-androideabi",
+                    "-march=armv7-a",
+                    "-mthumb",
+                    "-mfloat-abi=softfp",
+                    "-std=c++20",
+                    "-ffreestanding",
+                    "-fPIC",
+                    "-fvisibility=hidden",
+                    "-fno-exceptions",
+                    "-fno-rtti",
+                    "-fno-threadsafe-statics",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-nostdinc++",
+                    f"-I{include}",
+                    "-c",
+                    str(source),
+                    "-o",
+                    str(obj),
+                ]
             subprocess.run(
                 command,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                timeout=300, check=True)
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=300,
+                check=True,
+            )
             objects.append(str(obj))
         subprocess.run(
-            [lld, "-shared", "-soname", soname, "--hash-style=gnu", "-z", "noexecstack", "-z", "relro", "-z", "now",
-             "-o", str(destination), *objects, *stand_ins],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300,
-            check=True)
+            [
+                lld,
+                "-shared",
+                "-soname",
+                soname,
+                "--hash-style=gnu",
+                "-z",
+                "noexecstack",
+                "-z",
+                "relro",
+                "-z",
+                "now",
+                "-o",
+                str(destination),
+                *objects,
+                *stand_ins,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=300,
+            check=True,
+        )
         return destination
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def build_apk(destination: pathlib.Path, variant: str, probe_library: pathlib.Path,
-              shim_library: pathlib.Path | None = None, workdir: pathlib.Path | None = None,
-              debuggable: bool = False) -> pathlib.Path:
+def build_apk(
+    destination: pathlib.Path,
+    variant: str,
+    probe_library: pathlib.Path,
+    shim_library: pathlib.Path | None = None,
+    workdir: pathlib.Path | None = None,
+    debuggable: bool = False,
+) -> pathlib.Path:
     """The signed package of a variant at `destination`. `shim_library` bundles the layer into the package, for a
     run on an image that does not carry it (the receiver loads it when its intent says ``--es shim
     kernarium_oldapp``)."""

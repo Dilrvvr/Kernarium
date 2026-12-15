@@ -39,10 +39,10 @@ selector in the error code, as on x86 Linux.
  create mode 100644 arch/arm64/um/ldt.c
 
 diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
-index 6d9c1245ee1ca713ceb2bd08499565278074fab2..007165879769300e2c4bf3d916795ab168fa1bbd 100644
+index 89176bf972fd567496f592b236b613f19b48a2c5..db6224964bba452b102bc7635f4d6eb04ffaf13c 100644
 --- a/arch/arm64/um/Makefile
 +++ b/arch/arm64/um/Makefile
-@@ -9,7 +9,7 @@ obj-$(CONFIG_UML_ARM64_VDSO) += vdso/
+@@ -12,7 +12,7 @@ obj-$(CONFIG_UML_ARM64_VDSO) += vdso/
  obj-$(CONFIG_UML_ARM64_AARCH32) += aarch32.o aarch32_pages.o \
  	armv8_deprecated.o ptrace32.o signal32.o sys32.o sys_compat.o
  obj-$(CONFIG_COMPAT) += x86_32_syscalls.o
@@ -388,10 +388,10 @@ index 30fbcd330fc60626cce2fa5b890b8845707222a3..bfd1cf9ab9c517a41f0d29144d4cf580
 +#endif
  }
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index ca94dbbe0ed5f88c222772ee30e8bb33c2d95da6..f31b06676616fb6bc2dc33a79b979fe8b508736c 100644
+index 92a5858d4fd1ccefcbb8b9f7810ecbfcda18c4c7..a1914bfa92311503f9375218a1cce9141029fafa 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -96,6 +96,7 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
+@@ -99,6 +99,7 @@ _Static_assert(UML_ARM64_SME_P_OFFSET(64, 3) ==
  /* Linux's ILL_ILLOPN, which Darwin's signal.h numbers 4, for x86 #UD. */
  #define DARWIN_GUEST_ILL_ILLOPN 2
  #define DARWIN_GUEST_X86_TRAP_UD 6
@@ -399,7 +399,7 @@ index ca94dbbe0ed5f88c222772ee30e8bb33c2d95da6..f31b06676616fb6bc2dc33a79b979fe8
  #define DARWIN_GUEST_X86_TRAP_SS 12
  #define DARWIN_GUEST_X86_TRAP_MF 16
  #define DARWIN_GUEST_X86_TRAP_XM 19
-@@ -504,6 +505,8 @@ void userspace(struct uml_pt_regs *registers)
+@@ -507,6 +508,8 @@ void userspace(struct uml_pt_regs *registers)
  #ifdef CONFIG_UML_X86_64_USERSPACE_ONLY
  		upt_x86_32_set_task_mode(registers,
  					 current_is_x86_32_userspace());
@@ -408,7 +408,7 @@ index ca94dbbe0ed5f88c222772ee30e8bb33c2d95da6..f31b06676616fb6bc2dc33a79b979fe8
  #endif
  		guest_tls = current_tls();
  		/* Snapshot before polling so an IPI racing with the poll remains
-@@ -808,17 +811,23 @@ void userspace(struct uml_pt_regs *registers)
+@@ -811,17 +814,23 @@ void userspace(struct uml_pt_regs *registers)
  			} else if (registers->faultinfo.trap_no == 4 ||
  				   registers->faultinfo.trap_no == 5 ||
  				   registers->faultinfo.trap_no ==

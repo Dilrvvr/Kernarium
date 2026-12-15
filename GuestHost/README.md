@@ -1,194 +1,182 @@
 # GuestHost
 
-GuestHost is the iOS source that [Kernarium](../Kernarium/README.md) and
-[Andarium](../Andarium/README.md) share: what it takes to host one guest on a
-Kernarium runtime framework and show it. Each application compiles
-`GuestHost/Sources/` into its own module as a synchronized folder, so the types
-are `internal` and `@testable import Kernarium` reaches them. It is not a
-Swift package: the packages it would need are prebuilt XCFrameworks under
-`.build/` and the runtime header outside any package root. What needs neither
-(logic both applications decide the same way) is the exception: `Core/` is a
-package with no UIKit, SwiftUI or runtime dependency, tested with `swift test`
-(`guest-host-core`), and each application's own package or module imports it.
+GuestHost is the iOS source shared by [Kernarium](../Kernarium/README.md),
+[Andarium](../Andarium/README.md) and Deckarium (its own repository, checked
+out at the ignored `Deckarium/`): hosting a guest on a Kernarium runtime framework, presenting its display,
+routing input, managing shader caches, the JIT's executable-memory request, and
+handling shared lifecycle and storage rules.
 
-## Contents
+`Sources/` and `UI/` compile directly into each application module as
+synchronized folders (so types stay `internal` and `@testable import` reaches
+them) rather than a Swift package, because the loader is Objective-C++ over the
+runtime header. `Sources/` is what needs the runtime or a live host service:
+the loader, the display and its input, shader caches and system adapters.
+Kernarium, Andarium and Deckarium compile it; the Simulator preview targets
+(`AndariumPreview`, `DeckariumPreview`) do not. `UI/` is the runtime-free
+SwiftUI and UIKit views and window helpers that those three applications and
+both previews compile, so a screen shared by an application and its preview
+lives there. A file there names no runtime, loader, shader cache or live
+adapter, and compiles in the applications' Swift 5 mode and the previews'
+Swift 6 mode. Pure platform-independent logic lives in the
+`Core/` Swift package (`GuestHostCore`, tested with `swift test` /
+`guest-host-core`), which includes the JIT request (`Jit/`: the request,
+answer and status, the call to StikDebug (`StikDebugLive.swift`) with its
+bounded wait, the debugger gate, and the coordinator that prepares the memory
+off the main thread and decides what a start does). Each application supplies
+its console prefix and engine name. Each application owns its JIT display text.
+A build that defines `NO_JIT` (Andarium's AltStore configuration) leaves out the
+call to StikDebug and the display frame wait; the package's `Jit/` sources stay.
+The coordinator also owns the start's question and the remembered choice.
+Andarium and Deckarium wait for a frame of the presenting window before launch
+preparation and again after publishing the preparing state. Each wait has a
+short deadline for an unavailable or inactive display.
+In a hosted run, the StikDebug request uses the host application's bundle
+identifier as the return destination and skips the scheme query, which
+depends on the host's Info.plist.
 
-```text
-Core/                                  GuestHostCore, a Swift package both
-                                       applications import: sizes and their text,
-                                       the space a write can use on the device
-                                       (HostStorage), the free-space thresholds
-                                       (RunSpace), the start check's text
-                                       (StartSpace), and the pause for space
-                                       (SpacePauser, SuspensionCheck,
-                                       SpacePause), and the hardware keyboard and
-                                       pointer (the keys held down, Caps Lock, the
-                                       pointer's position, buttons and scroll), and
-                                       the display's scale: guest pixels to a point,
-                                       or native, with the pixels and density it
-                                       gives a view, the host's stop of a run
-                                       (RunStop: kept until the run ends;
-                                       StopSettle: the guest's write-back before
-                                       it, bounded), and a monotonic clock that is
-                                       not a required-reason API (MonotonicClock), and
-                                       whether the installation was signed with Increased
-                                       Memory Limit and, optionally, Extended Virtual
-                                       Addressing, as the loader reads it
-                                       (MemoryEntitlements), and
-                                       the update notice of a sideloaded application
-                                       (Update/: the version file's reading and rules,
-                                       the daily read, the record and its model, the
-                                       words, and a String Catalog for them: see
-                                       Update notice below)
-Sources/KernariumRuntimeLoader.h/.mm   loads the embedded runtime framework and
-                                       wraps its C API (Runtime/KernariumRuntime.h)
-Sources/GuestDisplay.swift             the Metal view that shows the guest's display,
-                                       its view controller, and the SwiftUI wrapper;
-                                       the application gives it a scale
-                                       (GuestDisplayScale)
-Sources/GuestInput.swift               touch and pointer mapping onto the guest's
-                                       touchscreen range, display viewport geometry
-Sources/GuestHardwareInput.swift       what the display does with hardware keys and
-                                       the system pointer, between UIKit's events and
-                                       the application's sink
-Sources/GuestResizeHold.swift          when the guest keeps its display mode while the
-                                       host view changes size
-Sources/SceneCoverage.swift            whether a window scene fills its screen
-Sources/GuestRestartEvent.swift        a restart the guest asked for, as the runtime
-                                       reports it
-Sources/GuestStopDelivery.swift        how an application delivers a run's host stop
-                                       (RunStop): off the main actor, on the queue of
-                                       its runtime calls, again until the run ends, the
-                                       guest's write-back first
-Sources/LinuxKeyboard.swift            characters to Linux key codes
-Sources/MicrophonePermission.swift     the system microphone permission, read and requested
-Sources/MetalShaderCache.swift         the bound on Metal's per-application shader cache
-Sources/MesaShaderCache.swift          the place and size limit of Mesa's disk shader cache
-Sources/GuestProcessorLimit.swift      the vCPU count the applications default to and offer
-                                       at most, as the loader answers it
-Config/Signing.xcconfig                the signing settings Kernarium's Xcode project
-                                       uses as its base configuration and Andarium's
-                                       `Config/Andarium.xcconfig` includes
-Config/Update.xcconfig                 where a sideloaded application looks for its
-                                       updates (the ignored `Update.local.xcconfig`,
-                                       from its `.example`), which the same
-                                       `Config/Andarium.xcconfig` includes
-```
+Applications configure Mesa's disk shader cache at launch, before loading a
+runtime or creating views. The cache lives below the application's cache
+directory and Mesa bounds it. Metal's cache has a separate index limit.
+
+The core package also owns the shared Linux key codes, pointer capture and
+session gesture policy, and the gamepad relay and haptics model.
+`GuestHostCoreTestSupport` supplies JIT fakes and gamepad relay and haptics
+fixtures to package and hosted tests. In a hosted run the test-support
+framework uses the application's `GuestHostCore` framework. Shared xcconfigs
+live in `Config/` (`Signing.xcconfig`, `Update.xcconfig`).
+
+## Home and start
+
+GuestHostCore owns display choices, capacity stops, ruler thinning, console
+line framing, slow-start timing, run report layout, memory entitlement
+notices and the acknowledgements resource model. Each app provides its boot
+markers, storage policy, report reasons and localized words.
+`Sources/GuestHostDeviceProbe.swift` reads the loader's memory entitlements
+and checks the graphics requirement. `UI/` provides the ruler, storage
+panel, usage bar and acknowledgement pages.
+
+## Console output
+
+The loader's legacy handler delivers each chunk on the main queue without
+loss. The opt-in relay can tap the full stream on the runtime's console
+thread and coalesce main-queue delivery with a byte limit and a loss count.
+Registration changes and explicit boundaries discard pending bounded data.
+An in-place restart keeps the previous boot's pending batch and its loss count
+ahead of the next boot's batch. If several restarts outpace delivery, the relay
+keeps the oldest waiting restart batch and discards intervening tails.
+Both opt-in callbacks carry the console epoch, which also changes at an
+in-place runtime restart, so scanners need not infer boot boundaries from
+main-queue notification order.
+
+## Session readings
+
+GuestHostCore owns the guest statistics and HUD placement rules, the graphics
+refusal notice policy, and the edge controls' idle fade and preference.
+`Sources/GuestReadings.swift` reads statistics, guest memory and graphics
+memory on one serial queue and provides the refusal polling loop. Each app
+decides when it wants readings and supplies its own preference keys and
+display text. The capsule, sparkline and bars live in `UI/`.
 
 ## Update notice
 
-A sideloaded application learns of a newer version from one version file its
-maker hosts: an AltStore-format source (what AltStore and SideStore read) with
-one block of our own, `kernariumUpdates`, that adds a format number and a
-release page per build. `Core/Sources/GuestHostCore/Update/` holds what both
-applications decide the same way: the file's reading (`UpdateFile`), the link
-rules (`UpdateLinkPolicy`), the one request (`UpdateReader`), the record and the
-daily schedule (`UpdateStore`), the build's configuration
-(`UpdateConfiguration`), the words (`UpdateWords`, in the package's own catalog)
-and the model the screens read (`UpdateNotice`). An application supplies its
-original bundle identifier (the `UpdateAppIdentifier` key of its `Info.plist`,
-copied from `PRODUCT_BUNDLE_IDENTIFIER`: a sideloading tool re-signs the
-installed application under another one), its name, the moment it reads and
-the views; a build with no address has no configuration and no notice.
+Sideloaded Release builds check a maker-hosted AltStore-format JSON source
+(extended with a `kernariumUpdates` block carrying format version and per-build
+release pages). Shared logic lives in `Core/Sources/GuestHostCore/Update/` and
+shared views in `UI/UpdateNoticeViews.swift`; each application supplies
+its original `UpdateAppIdentifier` (`Info.plist`, preserved across re-signing
+by sideloading tools), name, check timing and Home card. The words follow
+the application bundle's selected localization.
 
-- The file is untrusted. Only a version, a build, a day, a size and links that
-  pass the rules are shown or opened; every sentence is the application's own.
-  A file that is not plain JSON in UTF-8 (the owner publishes plain JSON: no
-  comments, no JSON5), over 1 MiB, or of another `format` is no answer; an
-  entry that breaks a rule skips only itself; unknown fields and other
-  applications' entries are ignored. The offer is the highest build above
-  the installed one whose iOS range fits the device, never a lower build.
-- A link is `https` on the file's own host or a host the build names
-  (`UpdateLinkHosts`: exact names and `*.` patterns), with no user name, no port
-  but the default and at most 2 KiB. A sideloading app's link is built from a
-  fixed template, never taken from the file.
-- The read is one GET, at most once in 24 hours, a few seconds after Home shows
-  and only at the application's moment; it uses an ephemeral session with no
-  cookies, cache or conditional header, a fixed `User-Agent` and
-  `Accept-Language`, `https` only (redirects included), a 1 MiB and 15 s limit,
-  and never runs under Low Data Mode or after a cancelled task. Any answer,
-  a refused login included, uses up the day, and it does so before the body is
-  decoded, off the main actor. A kept record is held to the rules again when
-  it is loaded.
-- The address is the maker's, in the ignored `Config/Update.local.xcconfig`
-  (from `Update.local.xcconfig.example`: a host and a path, never a whole
-  address, and the hosts the file's links may name besides its own). Only a
-  Release build carries it; any other build, a fork's included, has no address,
-  no read and no notice. `Config/Update.xcconfig` is the shared mapping an
-  application's own xcconfig includes.
-- `Sources/UpdateNoticeViews.swift` is the detail and Info's Updates section,
-  drawn with a mark and the accent the application supplies. The application
-  adds the card, which sits among its own notices.
+- **Untrusted input and link policy.** Plain UTF-8 JSON only (`UpdateFile`);
+  invalid entries are skipped individually, and only a higher build matching
+  the device's iOS range is offered. Every shown sentence is the application's
+  own. Links must be `https` on the source host or an allowlisted host in
+  `UpdateLinkHosts` (`UpdateLinkPolicy`); sideloading app links use fixed
+  templates, never URLs from the file.
+- **Privacy-preserving fetch.** At most one `GET` per 24 hours via an ephemeral
+  session (no cookies, cache, credentials or conditional headers; fixed
+  `User-Agent` and `Accept-Language`; `https`-only including redirects),
+  skipped under Low Data Mode (`UpdateReader`, `UpdateStore`). Any response
+  consumes the day before decoding, and stored records are re-validated on load.
+- **Configuration.** Host, path and allowed link hosts come from the ignored
+  `Config/Update.local.xcconfig` (copied from its `.example`, mapped by
+  `Config/Update.xcconfig`) in Release builds only. Non-Release builds and
+  forks without it make no request and show no notice.
 
 ## Signing
 
-Both projects take their signing from `Config/Signing.xcconfig` (Kernarium as its
-base configuration, Andarium through its own `Config/Andarium.xcconfig`, which
-includes it), and it names no team. The signer's own Apple Developer team goes in
-`Config/Signing.local.xcconfig`, which that file includes when it exists and Git
-ignores:
+Both projects include `Config/Signing.xcconfig`, which names no team. Put your
+Apple Developer team in the ignored `Config/Signing.local.xcconfig`:
 
 ```sh
 cp GuestHost/Config/Signing.local.xcconfig.example GuestHost/Config/Signing.local.xcconfig
 # then set DEVELOPMENT_TEAM in it
 ```
 
-Without that file a build for the iOS Simulator works unsigned and a build for
-a device stops with Xcode's "requires a development team" error. Name the team
-in that file, not in Xcode's Signing & Capabilities editor, which would write it
-into the tracked project. A worktree is a separate checkout and needs its own
-copy to build for a device.
-`Kernarium/scripts/audio-interrupter.py` reads the same file (or
-`UML_DEVELOPMENT_TEAM`). The team is never tracked: the
-`repository-environment-portability` test fails on a literal one.
+Without it, Simulator builds succeed unsigned and device builds fail with
+Xcode's missing-team error. Never set the team in Xcode's Signing &
+Capabilities editor (which modifies the tracked project). Each worktree needs
+its own copy. `Kernarium/scripts/audio-interrupter.py` reads the same file (or
+`UML_DEVELOPMENT_TEAM`). `repository-environment-portability` rejects tracked
+team IDs.
 
 ## Rules
 
-The display forwards up to ten simultaneous UIKit contacts through the runtime
-API, each with an independent path and slot. Clipping a path to the visible
-guest rectangle releases only that contact. A contact the host takes away
-(`touchesCancelled`, a display mode change, the view leaving its window) is
-cancelled in the guest instead of released (`GuestTouchPath.cancel()` and
-`GuestTouchContacts.cancelAll()`, which call the runtime's `cancel_touch`), so
-no tap or click follows; the guest-side contract is in
-[`Kernarium/README.md`](../Kernarium/README.md#devices-and-display). An
-application that draws controls over the display passes `touchDidBegin`, which
-the display calls after it has sent the contacts of each touch that begins on
-it; Kernarium passes none. An application that passes `accessibility`
-(`GuestDisplayAccessibility`, in its own words) makes the display one VoiceOver
-element with the application's `value`; activating it sends the guest no touch.
-With `directTouch` the display is instead a container of one child element that
-covers it and carries the words, the trait `allowsDirectInteraction` and
-`silentOnTouch`, so touches reach the guest as they do with VoiceOver off and
-VoiceOver says nothing of them; `takesFocus` moves VoiceOver's focus onto that
-child each time it turns true (as the child appears, and when nothing covers
-the display any more), and only the child does it (the trait and option on the
-view itself do not pass touches). Without `accessibility` the display is no
-element.
-Kernarium passes none.
-
-- The display takes hardware keys and the system pointer only for an
-  application that gives it a `hardwareInput` (Andarium); Kernarium gives none
-  and keeps UIKit's behaviour and its on-screen text path (`keyboardVisible`).
-  A key is its position, the usage on the HID Keyboard/Keypad page, and the
-  pointer's position is on the touchscreen's range, so Android's cursor is
-  where a finger would be. The application decides whether the pointer is the
-  guest's mouse (`routesPointer`, set once the guest has registered it) or only
-  watched (`watchesPointer`: its use is reported, its touches stay the
-  touchscreen's). A touch of the pointer is the mouse's or a finger's from its
-  beginning to its end, and the system pointer is hidden over the display
-  alone. Leaving the front, a sheet taking the keys, the window losing key and
-  the pointer leaving lift every key and button the guest was told is down.
-- A file here depends only on the system frameworks and the runtime header. It
-  names neither application's views, settings or product text; an application
-  supplies those.
-- The applications build with the same Swift settings (Swift 5 language mode,
-  main-actor default isolation, approachable concurrency), because these
-  sources rely on them.
-- The Picture in Picture window (`GuestPictureInPicture`) is here; each
-  application gives it its log prefix, whether its audio session mixes, and the
-  policy it reports to. The window hears a controller's callbacks only for the
-  run and the controller they were made for, and closes a window its policy does
-  not take. The background policy and the console are Kernarium's, and stay in
-  `Kernarium/Kernarium/`.
-- A change here is a change to both applications: build and test both.
+- **Touch and accessibility.** The display follows its window's scene for
+  interactive resizing. It forwards up to ten simultaneous
+  contacts (`GuestInput.swift`). Cancelled contacts (`touchesCancelled`, mode
+  change, view leaving window) call `cancel_touch` rather than lifting so no
+  tap or click fires
+  ([`Kernarium/README.md`](../Kernarium/README.md#devices-and-display)).
+  Applications may supply `touchDidBegin` and `GuestDisplayAccessibility`
+  (single VoiceOver element, or a direct-touch child element with
+  `allowsDirectInteraction` and `silentOnTouch` so gestures reach a guest
+  screen reader); Kernarium passes neither.
+- **Game controllers.** `GuestGameControllers` connects iOS controllers to the
+  guest HID relay. `GuestHapticsPlayer.swift` turns the core's haptic shapes
+  into Core Haptics patterns for playback. The application supplies the run
+  and foreground state and chooses whether to take system gestures.
+- **Hosting controller.** `GuestHostingController` backs the guest display in
+  black and applies the application's pointer lock and edge deferral to its
+  scene. The application owns orientation and when those preferences apply.
+- **Hardware input.** `GuestHardwareInputRuntime.swift` connects the system's
+  keyboard and mouse to the runtime. Keyboard (HID Keyboard/Keypad usages) and
+  system pointer routing (`GuestHardwareInput.swift`) are active only when an
+  application supplies `hardwareInput`. The on-screen text path can be used
+  alongside hardware input without giving up hardware focus when the keyboard
+  hides. Pointer touches remain mouse or finger for their lifetime, the system
+  pointer hides only over the display, and focus/scene loss releases all held
+  keys and buttons.
+- **Apple Pencil.** An application that supplies a `GuestStylusState`
+  (`GuestStylusRuntime.swift`; both applications, on an iPad only and not on
+  the iPad app running on a Mac or a Vision Pro: `GuestApplicationHost`) routes
+  the Pencil's touch, hover, double tap and squeeze to the guest's stylus
+  (`send_stylus`,
+  [`darwin/device/input/README.md`](../darwin/device/input/README.md#stylus));
+  fingers stay touches. One view owns the Pencil at a time, and a lost owner,
+  pause, resign, display change or change of how the view maps onto the display
+  ends what it held with the neutral report; the Pencil reaches the guest again
+  only when the application is active, the guest's input is running and
+  nothing covers the display (`GuestStylusAdmission`; Kernarium's serial
+  console does).
+  An in-display hover ends on exit, scene deactivation, a display transition,
+  or when Pencil hover callbacks go silent, including after a lift into hover.
+  A lift sends the touch's own last point as a contact sample first only when
+  the previous send returned at least `GuestStylusState.liftSampleSpacing`
+  before: UIKit often ends a touch in the turn of its last move, and the
+  guest, which stamps each report as it arrives, would read the pair as a fling
+  from a pen at rest. In that turn the lift is where the last report was.
+  The state machine is `Core/Sources/GuestHostCore/GuestStylus.swift`. Debug
+  builds can feed it from a timed script (`KERNARIUM_STYLUS_SCRIPT`,
+  `GuestStylusScriptSource.swift`) for Simulator and device checks; Release
+  builds contain none of it.
+- **Boundaries and build settings.** Files here depend only on system
+  frameworks and the runtime header, never on application views, settings or
+  product text. Every application must keep matching Swift settings (Swift 5
+  language mode, main-actor default isolation, approachable concurrency).
+  `GuestPictureInPicture` lives here while background policy stays in each
+  application.
+- **Validation.** Any change here affects every application that compiles
+  it; build and test each. `guesthost-ui-folder` holds that each application
+  and preview target takes `UI/` as a whole folder and no preview takes
+  anything of `Sources/`.

@@ -1,44 +1,46 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 21 Sep 2026 23:05:13 +0900
+Date: Thu, 3 Dec 2026 21:17:47 +0900
 Subject: [PATCH] kosmickrisp: lay a multi-plane image out for sharing
 
 A video frame crosses this driver as a multi-plane image under
 DRM_FORMAT_MOD_LINEAR: its planes sit in one allocation, each at its own
-offset, and an importer is told where they are through the image's memory
-planes. This driver already lays such an image out that way and binds it that
-way, but could describe only the first of them, so a two-plane frame could not
-be shared at all.
+offset, and an importer is told where they are through the image's
+memory planes. This driver already lays such an image out that way and
+binds it that way, but could describe only the first of them, so a
+two-plane frame could not be shared at all.
 
-A memory plane is a plane of the modifier's layout. DRM_FORMAT_MOD_LINEAR is
-the only modifier offered here and lays a format's planes out in their own
-order, so memory plane n is format plane n. Say that, instead of refusing
-every plane past the first.
+A memory plane is a plane of the modifier's layout.
+DRM_FORMAT_MOD_LINEAR is the only modifier offered here and lays a
+format's planes out in their own order, so memory plane n is format
+plane n. Say that, instead of refusing every plane past the first.
 
 Where a plane sits was recomputed at each use, and the two computations
-disagreed: the reported layout raised every earlier plane to its alignment but
-not the plane being asked about, so it could name an offset below where the
-bind had put it. Decide it once, when the image is created, and read it back
-everywhere else.
+disagreed: the reported layout raised every earlier plane to its
+alignment but not the plane being asked about, so it could name an
+offset below where the bind had put it. Decide it once, when the image
+is created, and read it back everywhere else.
 
-Deciding it once also lets an importer decide it instead. A frame that arrives
-as one dma-buf carries both planes in one allocation at offsets the producer
-chose, and an explicit layout is how it says so - yet the layout was accepted
-only when every plane repeated the offset this driver would have picked, which
-for the first plane means zero and for a single-plane image means the whole
-import has to start the allocation. Keep the checks that describe what Metal
-can do, the row pitch it fixes and the alignment a texture may start at, and
-take the offset from the layout.
+Deciding it once also lets an importer decide it instead. A frame that
+arrives as one dma-buf carries both planes in one allocation at offsets
+the producer chose, and an explicit layout is how it says so - yet the
+layout was accepted only when every plane repeated the offset this
+driver would have picked, which for the first plane means zero and for a
+single-plane image means the whole import has to start the allocation.
+Keep the checks that describe what Metal can do, the row pitch it fixes
+and the alignment a texture may start at, and take the offset from the
+layout.
 
-Nothing in Vulkan bounds that offset, and the memory requirement is the end
-of the last plane, so an offset near 2^64 wrapped the requirement below the
-plane's own size and let a small allocation bind a plane far outside it. A
-plane that ends past the device's largest buffer, which no allocation can
-reach, is refused as an invalid plane layout.
+Nothing in Vulkan bounds that offset, and the memory requirement is the
+end of the last plane, so an offset near 2^64 wrapped the requirement
+below the plane's own size and let a small allocation bind a plane far
+outside it. A plane that ends past the device's largest buffer, which no
+allocation can reach, is refused as an invalid plane layout.
 kosmickrisp_drm_plane_offset creates such layouts on both sides of that
 bound.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Preserve upstream image labels while using per-plane offsets and
+register the DRM layout test independently.
 ---
  src/kosmickrisp/vulkan/kk_image.c             | 147 ++++++++--------
  src/kosmickrisp/vulkan/kk_image.h             |  23 ++-
@@ -48,10 +50,10 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9bc1fbdbe 100644
+index fec61709bc086fa58ec617ed56be2a03afe406cf..4a4885867759cf2e0b87ff3399a701d0ce791a6c 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -634,6 +634,25 @@ kk_GetPhysicalDeviceSparseImageFormatProperties2(
+@@ -631,6 +631,25 @@ kk_GetPhysicalDeviceSparseImageFormatProperties2(
     return;
  }
  
@@ -77,7 +79,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
  static VkResult
  kk_image_init(struct kk_device *dev, struct kk_image *image,
                const VkImageCreateInfo *pCreateInfo)
-@@ -734,11 +753,12 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -731,11 +750,12 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
        }
     }
  
@@ -95,7 +97,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     if (mod_explicit != NULL) {
        if (mod_explicit->drmFormatModifierPlaneCount != image->plane_count) {
           vk_image_finish(&image->vk);
-@@ -752,21 +772,52 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
+@@ -749,21 +769,52 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
           const struct kk_image_layout *layout = &image->planes[plane].layout;
           const VkSubresourceLayout *given = &mod_explicit->pPlaneLayouts[plane];
  
@@ -153,7 +155,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     return VK_SUCCESS;
  }
  
-@@ -783,15 +834,6 @@ kk_GetImageDrmFormatModifierPropertiesEXT(
+@@ -780,15 +831,6 @@ kk_GetImageDrmFormatModifierPropertiesEXT(
     return VK_SUCCESS;
  }
  
@@ -169,7 +171,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
  static void
  kk_image_plane_finish(struct kk_device *dev, struct kk_image_plane *plane,
                        VkImageCreateFlags create_flags,
-@@ -861,21 +903,6 @@ kk_DestroyImage(VkDevice device, VkImage _image,
+@@ -858,21 +900,6 @@ kk_DestroyImage(VkDevice device, VkImage _image,
     vk_free2(&dev->vk.alloc, pAllocator, image);
  }
  
@@ -191,7 +193,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
  static void
  kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
                                   VkImageAspectFlags aspects,
-@@ -897,17 +924,18 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
+@@ -894,17 +921,18 @@ kk_get_image_memory_requirements(struct kk_device *dev, struct kk_image *image,
  
     // TODO hope for the best?
  
@@ -219,7 +221,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     }
  
     pMemoryRequirements->memoryRequirements.memoryTypeBits = memory_types;
-@@ -998,14 +1026,7 @@ kk_get_image_subresource_layout(struct kk_device *dev, struct kk_image *image,
+@@ -995,14 +1023,7 @@ kk_get_image_subresource_layout(struct kk_device *dev, struct kk_image *image,
     const uint8_t p = kk_image_memory_aspects_to_plane(image, isr->aspectMask);
     const struct kk_image_plane *plane = &image->planes[p];
  
@@ -235,7 +237,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
  
     pLayout->subresourceLayout = (VkSubresourceLayout){
        .offset = offset_B,
-@@ -1090,13 +1111,8 @@ kk_image_plane_report_address_binding(struct kk_device *dev,
+@@ -1087,13 +1108,8 @@ kk_image_plane_report_address_binding(struct kk_device *dev,
  static VkResult
  kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
                      struct kk_image_plane *plane, struct kk_device_memory *mem,
@@ -250,7 +252,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     if (!plane->layout.linear && !mem->bo->mtl_handle) {
        return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
                         "optimal image memory has no Metal heap");
-@@ -1104,7 +1120,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -1101,7 +1117,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
  
     /* Linear textures in Metal need to be allocated through a buffer... */
     plane->mem = mem;
@@ -259,16 +261,16 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     plane->mtl_handle = kk_image_plane_create_texture(plane, &plane->layout, 0u);
     if (!plane->mtl_handle) {
        plane->mem = NULL;
-@@ -1112,7 +1128,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
-       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                        "Metal refused the image texture");
+@@ -1111,7 +1127,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
     }
+    if (image->vk.base.object_name)
+       mtl_resource_set_label(plane->mtl_handle, image->vk.base.object_name);
 -   plane->addr = mem->bo->gpu + *offset_B;
 +   plane->addr = mem->bo->gpu + offset_B;
  
     /* Create auxiliary 2D array texture for 3D images so we can use 2D views of
      * it */
-@@ -1126,7 +1142,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -1125,7 +1141,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
        array_layout.depth_px = 1u;
        array_layout.levels = kk_image_layout_array_alias_levels(&plane->layout);
        plane->mtl_handle_array = mtl_new_texture_with_descriptor(
@@ -277,8 +279,8 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
        if (!plane->mtl_handle_array) {
           mtl_release(plane->mtl_handle);
           plane->mtl_handle = NULL;
-@@ -1138,8 +1154,6 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
-       }
+@@ -1140,8 +1156,6 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+                                 image->vk.base.object_name);
     }
  
 -   *offset_B += plane_size_B;
@@ -286,7 +288,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
     kk_image_plane_report_address_binding(dev, image, plane,
                                           VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
     return VK_SUCCESS;
-@@ -1197,20 +1211,21 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
+@@ -1199,20 +1213,21 @@ kk_bind_image_memory(struct kk_device *dev, const VkBindImageMemoryInfo *info)
     }
  #endif
  
@@ -313,7 +315,7 @@ index af698e9d6772579bf46f056b89fea6dd390ac296..72b1f4c24d3a54cddfdc590480a53cc9
              return result;
        }
 diff --git a/src/kosmickrisp/vulkan/kk_image.h b/src/kosmickrisp/vulkan/kk_image.h
-index b96eeec993ce569cd356babceec691048608d933..f5a849c8120e591bcfda885f31a8e24b2f82954b 100644
+index 7b6ae9c8f12ab540e726c236be1adceee9881288..2c4853804c39d248fa43d8feb7ebacef4d126a1a 100644
 --- a/src/kosmickrisp/vulkan/kk_image.h
 +++ b/src/kosmickrisp/vulkan/kk_image.h
 @@ -32,6 +32,11 @@ uint32_t kk_image_max_dimension(const struct kk_physical_device *pdev,
@@ -328,7 +330,7 @@ index b96eeec993ce569cd356babceec691048608d933..f5a849c8120e591bcfda885f31a8e24b
     uint64_t mem_offset_B;
     // TODO_KOSMICKRISP Only have one handle since we will only create 2D arrays
     // anyway
-@@ -145,11 +150,21 @@ kk_image_memory_aspects_to_plane(ASSERTED const struct kk_image *image,
+@@ -148,11 +153,21 @@ kk_image_memory_aspects_to_plane(ASSERTED const struct kk_image *image,
                       VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT |
                       VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT |
                       VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT)) {
@@ -355,13 +357,13 @@ index b96eeec993ce569cd356babceec691048608d933..f5a849c8120e591bcfda885f31a8e24b
        return kk_image_aspects_to_plane(image, aspectMask);
     }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 11f5c59c2a9ce71e876afd5e7c69fed5775765f1..bc714200ed446003cddb39a1c02c2ac9e17c94f8 100644
+index 2cb653e38c7de7a8afa02522b1c58ff94440118d..05eeef73d72c813b585d37bb4c5eaabdfc4aadf2 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1029,6 +1029,19 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,19 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_drm_plane_offset',
 +      executable(
@@ -376,7 +378,7 @@ index 11f5c59c2a9ce71e876afd5e7c69fed5775765f1..bc714200ed446003cddb39a1c02c2ac9
 +      timeout : 60,
 +    )
      test(
-       'kosmickrisp_line_raster_cache',
+       'kosmickrisp_geometry_primitive_id_link',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c b/src/kosmickrisp/vulkan/tests/test_drm_plane_offset.c
 new file mode 100644

@@ -13,10 +13,10 @@ Embedded, each now checks its address first and breaks with that fault.
  2 files changed, 33 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 74fee37ab14bd968dc77d2cccab6d54c9266d6d7..cc8a59391e2531bf46bcce53ba9d3bef1fb0997d 100644
+index 327116a1ca3676be43836fe551e676654e6cc6d8..fc72dca630bc1873199a8e62762bfe71d89a662c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1519,6 +1519,10 @@ private:
+@@ -1554,6 +1554,10 @@ private:
                              uint32_t Imm = 0, uint32_t Flags = 0);
    // Embedded, while RFLAGS.AC is set: an EmbedderAlignmentCheck op.
    void EmbedderAlignmentCheck(Ref Addr, uint32_t Alignment, bool Exempt);
@@ -28,7 +28,7 @@ index 74fee37ab14bd968dc77d2cccab6d54c9266d6d7..cc8a59391e2531bf46bcce53ba9d3bef
    bool EmbedderX87Checks() const;
    // With x87 checks, EmbedderX87Commit(Mask).
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 023010280b29c70b089579a9f1f12ff888f0de9c..bb8e1a2083764756e7ddeae72f09c3d920355a40 100644
+index 7622856d355a9f6593898b44ca3909bf03a0028f..577175cbbf2dc185ff62623ba2a88adcbbe339e8 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -782,6 +782,30 @@ void OpDispatchBuilder::EmbedderAlignmentCheck(Ref Addr, uint32_t Alignment, boo
@@ -79,7 +79,7 @@ index 023010280b29c70b089579a9f1f12ff888f0de9c..bb8e1a2083764756e7ddeae72f09c3d9
    EmbedderAlignmentCheck(XSaveBase(Op), 1, true);
  
    const auto StoreIfFlagSet = [this, OpSize](uint32_t BitIndex, auto fn, uint32_t FieldSize = 1) {
-@@ -3361,6 +3388,7 @@ Ref OpDispatchBuilder::GetMXCSR() {
+@@ -3367,6 +3394,7 @@ Ref OpDispatchBuilder::GetMXCSR() {
  }
  
  void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
@@ -87,7 +87,7 @@ index 023010280b29c70b089579a9f1f12ff888f0de9c..bb8e1a2083764756e7ddeae72f09c3d9
    Ref Mem = MakeSegmentAddress(Op, Op->Src[0]);
    EmbedderAlignmentCheck(Mem, 1, true);
    if (CTX->Embedded) {
-@@ -3378,6 +3406,7 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
+@@ -3384,6 +3412,7 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
  
  void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
    const auto OpSize = GetGPROpSize();

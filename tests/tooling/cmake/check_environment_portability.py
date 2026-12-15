@@ -92,9 +92,7 @@ PATCH_TRAILER = re.compile(
 )
 # R7: the patches this project exports and replays, whose headers publish an
 # identity; their addresses are the configured Git identity's or the agent's.
-PATCH_ADDRESS_FILES = re.compile(
-    r"^(?:dependencies/patches|android/lineage-24/patches)/.*\.patch$"
-)
+PATCH_ADDRESS_FILES = re.compile(r"^(?:dependencies/patches|android/lineage-24/patches)/.*\.patch$")
 ADDRESS = re.compile(
     r"(?<![\w.%+-])[\w.%+-]+@(?P<domain>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b"
 )
@@ -104,20 +102,14 @@ SESSION_TRAILER = re.compile(r"^Claude-Session:", re.MULTILINE)
 
 PATH_SEGMENT = r"[^\s/\"'`<>()\[\]{},;:|\\*?$%@!&=+]+"
 HOST_PATH = re.compile(
-    r"/(?:Users|Volumes|home|private/var/folders)/(?P<segment>"
-    + PATH_SEGMENT
-    + ")?"
+    r"/(?:Users|Volumes|home|private/var/folders)/(?P<segment>" + PATH_SEGMENT + ")?"
 )
 IPV4 = re.compile(r"\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}")
-IPV6_ULA = re.compile(
-    r"fd[0-9a-f]{2}(?::[0-9a-f]{0,4}){2,7}(?![0-9A-Fa-f])", re.IGNORECASE
-)
+IPV6_ULA = re.compile(r"fd[0-9a-f]{2}(?::[0-9a-f]{0,4}){2,7}(?![0-9A-Fa-f])", re.IGNORECASE)
 MDNS_SUFFIX = re.compile(r"\.local\b(?![\w.(\[-])(?![ \t]*[=(\[])")
 SSH_OPTION = re.compile(r"\bControl(?:Path|Master|Persist)\b")
 REMOTE_COMMAND = re.compile(r"\b(?:scp|rsync|sftp|ssh)\b")
-REMOTE_SPEC = re.compile(
-    r"(?<![\w.%+-])(?P<user>[\w.-]+)@(?P<host>[\w.-]+)(?::[~/\w.-]|\b)"
-)
+REMOTE_SPEC = re.compile(r"(?<![\w.%+-])(?P<user>[\w.-]+)@(?P<host>[\w.-]+)(?::[~/\w.-]|\b)")
 REMOTE_PLACEHOLDERS = frozenset(
     {"user", "host", "hostname", "username", "remote", "server", "example"}
 )
@@ -128,12 +120,8 @@ JSON_PROJECT_FILE = re.compile(r"\.xcproj$")
 PLIST_FILE = re.compile(r"\.(?:plist|plist\.in|entitlements)$")
 CMAKE_FILE = re.compile(r"(?:^|/)CMakeLists\.txt$|\.cmake$")
 DEVELOPMENT_TEAM = re.compile(r"\bDEVELOPMENT_TEAM[ \t]*=[ \t]*(?P<value>[^;\n]*)")
-BUNDLE_SETTING = re.compile(
-    r"\bPRODUCT_BUNDLE_IDENTIFIER\s*=\s*(?P<value>\"[^\"\n]*\"|[^;\n]*)"
-)
-PLIST_IDENTIFIER = re.compile(
-    r"<key>CFBundleIdentifier</key>\s*<string>(?P<value>[^<]*)</string>"
-)
+BUNDLE_SETTING = re.compile(r"\bPRODUCT_BUNDLE_IDENTIFIER\s*=\s*(?P<value>\"[^\"\n]*\"|[^;\n]*)")
+PLIST_IDENTIFIER = re.compile(r"<key>CFBundleIdentifier</key>\s*<string>(?P<value>[^<]*)</string>")
 CMAKE_IDENTIFIER = re.compile(
     r"\b(?:MACOSX_FRAMEWORK_IDENTIFIER|MACOSX_BUNDLE_GUI_IDENTIFIER)\s+"
     r"(?P<value>\"[^\"\n]*\"|[^\s)]+)"
@@ -212,9 +200,7 @@ def walked_files(root: Path) -> list[str]:
         relative = Path(directory).relative_to(root)
         if relative == Path("."):
             subdirectories[:] = [
-                name
-                for name in subdirectories
-                if name not in EXCLUDED_ROOT_DIRECTORIES
+                name for name in subdirectories if name not in EXCLUDED_ROOT_DIRECTORIES
             ]
         subdirectories[:] = [name for name in subdirectories if name != ".git"]
         names.extend(str(relative / name) for name in files)
@@ -228,24 +214,18 @@ def source_files(root: Path) -> list[str]:
 
 def load_allowlist(path: Path) -> list[AllowEntry]:
     entries: list[AllowEntry] = []
-    for number, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(), 1
-    ):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         fields = line.split("\t")
         where = f"{path}:{number}"
         if len(fields) != 4 or not all(field.strip() for field in fields):
-            raise ValueError(
-                f"{where}: expected rule, path glob, regex and reason"
-            )
+            raise ValueError(f"{where}: expected rule, path glob, regex and reason")
         rule, glob, pattern, reason = fields
         if rule not in ALLOWLIST_RULES:
             raise ValueError(f"{where}: rule must be one of {ALLOWLIST_RULES}")
         if reason not in ALLOWLIST_REASONS:
-            raise ValueError(
-                f"{where}: reason must be one of {list(ALLOWLIST_REASONS)}"
-            )
+            raise ValueError(f"{where}: reason must be one of {list(ALLOWLIST_REASONS)}")
         try:
             compiled = re.compile(pattern)
         except re.error as error:
@@ -290,22 +270,14 @@ def load_denylist(paths: Iterable[Path], explicit: bool) -> list[DenyEntry]:
             try:
                 compiled = re.compile(pattern, re.IGNORECASE)
             except re.error as error:
-                raise ValueError(
-                    f"{path}:{number}: bad denylist regex: {error}"
-                ) from error
-            exempt = tuple(
-                glob.strip() for glob in globs.split(",") if glob.strip()
-            )
+                raise ValueError(f"{path}:{number}: bad denylist regex: {error}") from error
+            exempt = tuple(glob.strip() for glob in globs.split(",") if glob.strip())
             entries.append(DenyEntry(compiled, exempt, f"{path}:{number}"))
     return entries
 
 
 def is_placeholder_segment(segment: str) -> bool:
-    return (
-        segment.isupper()
-        or segment == "Shared"
-        or not segment.strip(".")
-    )
+    return segment.isupper() or segment == "Shared" or not segment.strip(".")
 
 
 def excerpt_of(line: str) -> str:
@@ -324,9 +296,7 @@ class FileScan:
 
     def line_of(self, offset: int) -> tuple[int, str]:
         if self._starts is None:
-            self._starts = [0] + [
-                match.end() for match in re.finditer("\n", self.text)
-            ]
+            self._starts = [0] + [match.end() for match in re.finditer("\n", self.text)]
         index = bisect.bisect_right(self._starts, offset) - 1
         start = self._starts[index]
         end = self.text.find("\n", start)
@@ -335,9 +305,7 @@ class FileScan:
 
     def add(self, rule: str, offset: int) -> None:
         number, line = self.line_of(offset)
-        self.findings.append(
-            Finding(rule, self.path, number, excerpt_of(line), line)
-        )
+        self.findings.append(Finding(rule, self.path, number, excerpt_of(line), line))
 
 
 def scan_host_paths(scan: FileScan) -> None:
@@ -427,9 +395,7 @@ def accepted_bundle_identifier(value: str) -> bool:
     """A bundle identifier is site-neutral when it starts with a placeholder
     or inside a project namespace."""
     literal = PLACEHOLDER.split(value, maxsplit=1)[0].strip()
-    return not literal or any(
-        literal.startswith(prefix) for prefix in PROJECT_NAMESPACES
-    )
+    return not literal or any(literal.startswith(prefix) for prefix in PROJECT_NAMESPACES)
 
 
 def accepted_team(value: str) -> bool:
@@ -512,7 +478,10 @@ def scan_patch_addresses(path: str, text: str) -> list[Finding]:
     for number, line in patch_header_lines(text):
         for match in ADDRESS.finditer(line):
             domain = match.group("domain").lower()
-            if not any(domain == allowed or domain.endswith("." + allowed) for allowed in PATCH_ADDRESS_DOMAINS):
+            if not any(
+                domain == allowed or domain.endswith("." + allowed)
+                for allowed in PATCH_ADDRESS_DOMAINS
+            ):
                 found.append(Finding("R7", path, number, excerpt_of(line), line))
                 break
     return found
@@ -539,9 +508,7 @@ def scan_denylist(scan: FileScan, denylist: list[DenyEntry]) -> None:
             scan.add("R5", match.start())
 
 
-def scan_file(
-    root: Path, path: str, denylist: list[DenyEntry]
-) -> list[Finding]:
+def scan_file(root: Path, path: str, denylist: list[DenyEntry]) -> list[Finding]:
     location = root / path
     try:
         if location.is_symlink() or not location.is_file():
@@ -567,8 +534,7 @@ def scan_file(
     if numbers is None:
         return scan.findings + addresses
     return addresses + [
-        finding._replace(line=numbers[finding.line - 1])
-        for finding in scan.findings
+        finding._replace(line=numbers[finding.line - 1]) for finding in scan.findings
     ]
 
 
@@ -605,9 +571,7 @@ def _scan_in_worker(path: str) -> list[Finding]:
     return scan_file(_WORKER[0], path, _WORKER[1])
 
 
-def scan_all(
-    root: Path, names: list[str], denylist: list[DenyEntry]
-) -> list[Finding]:
+def scan_all(root: Path, names: list[str], denylist: list[DenyEntry]) -> list[Finding]:
     """Scan the files, in parallel when the host has cores to spare."""
 
     def size(name: str) -> int:
@@ -629,9 +593,7 @@ def scan_all(
             return [finding for batch in results for finding in batch]
         except (OSError, BrokenProcessPool):
             pass
-    return [
-        finding for name in ordered for finding in scan_file(root, name, denylist)
-    ]
+    return [finding for name in ordered for finding in scan_file(root, name, denylist)]
 
 
 def check(
@@ -681,8 +643,7 @@ def main(argv: list[str] | None = None) -> int:
         print(DENYLIST_HELP, end="")
         return 0
     if options.source_root is None:
-        print("check_environment_portability: --source-root is required",
-              file=sys.stderr)
+        print("check_environment_portability: --source-root is required", file=sys.stderr)
         return 2
     root = options.source_root.resolve()
     allowlist_path = options.allowlist or (
@@ -700,8 +661,7 @@ def main(argv: list[str] | None = None) -> int:
         key = (finding.rule, finding.path, finding.line)
         if key not in shown:
             shown.add(key)
-            print(f"{finding.path}:{finding.line}: {finding.rule}: "
-                  f"{finding.excerpt}")
+            print(f"{finding.path}:{finding.line}: {finding.rule}: {finding.excerpt}")
     for entry in stale:
         print(
             f"{allowlist_path}:{entry.number}: stale allowlist entry "

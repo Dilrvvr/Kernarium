@@ -2,7 +2,11 @@
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/jit_linking.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/jit_memory/executable_memory_testing.hpp"
 #include "require.hpp"
+
+#include <mach/mach.h>
+#include <sys/mman.h>
 
 #include <array>
 #include <cstddef>
@@ -27,6 +31,42 @@ constexpr std::size_t kib = 1024U;
 constexpr std::size_t granule = 16U * kib;
 constexpr std::uintptr_t tib = std::uintptr_t{1} << 40U;
 
+bool traced = true;
+int protection_result = -1;
+vm_address_t failed_executable = 0;
+vm_address_t failed_writable = 0;
+vm_size_t failed_size = 0;
+
+struct Mapping {
+	vm_address_t address;
+	kern_return_t result;
+	unsigned user_wires;
+};
+
+[[nodiscard]] Mapping mapping_at_or_after(vm_address_t address)
+{
+	natural_t depth = 0;
+	for (;;) {
+		vm_size_t length = 0;
+		vm_region_submap_info_data_64_t info{};
+		mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+		const auto result = vm_region_recurse_64(mach_task_self(), &address,
+			&length, &depth, reinterpret_cast<vm_region_recurse_info_t>(&info),
+			&count);
+		if (result != KERN_SUCCESS || !info.is_submap)
+			return {address, result, info.user_wired_count};
+		++depth;
+	}
+}
+
+void require_unmapped(vm_address_t start)
+{
+	const auto map = mapping_at_or_after(start);
+	require(map.result == KERN_INVALID_ADDRESS ||
+			(map.result == KERN_SUCCESS && map.address >= start + failed_size),
+		"a failed preparation left a mapping in the process");
+}
+
 [[nodiscard]] std::uint32_t call(const void *code)
 {
 	return reinterpret_cast<std::uint32_t (*)()>(const_cast<void *>(code))();
@@ -50,14 +90,77 @@ void nothing_is_available_before_a_region_is_prepared()
 	require(jit_memory::debugger_route(), "the variant has no route");
 }
 
-void a_region_is_prepared_once_and_only_grows_by_a_new_process()
+void invalid_region_sizes_are_refused()
 {
 	require(jit_memory::prepare_debugger_region(0) ==
 			jit_memory::RegionStatus::failed,
 		"an empty region was prepared");
+	/* Test size validation before a debugger or a mapping is needed. */
+	jit_memory::testing::set_traced_probe([]() noexcept { return false; });
+	require(jit_memory::prepare_debugger_region(
+			jit_memory::maximum_executable_region_bytes) ==
+			jit_memory::RegionStatus::no_debugger,
+		"the size check refused a region exactly at the ceiling");
+	require(jit_memory::prepare_debugger_region(
+			jit_memory::maximum_executable_region_bytes + 1) ==
+			jit_memory::RegionStatus::failed,
+		"the size check accepted a region one byte over the ceiling");
+	require(jit_memory::prepared_region_bytes() == 0,
+		"a request with no debugger retained a region");
+	jit_memory::testing::set_traced_probe(nullptr);
+}
+
+void a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced()
+{
+	jit_memory::testing::set_traced_probe([]() noexcept { return traced; });
+	jit_memory::testing::set_region_mapped([](void *executable, void *writable,
+						   std::size_t size) noexcept {
+		failed_executable = reinterpret_cast<vm_address_t>(executable);
+		failed_writable = reinterpret_cast<vm_address_t>(writable);
+		failed_size = size;
+	});
+	jit_memory::testing::set_blessing([](void *executable, std::size_t size) noexcept {
+		/* The debugger appeared to answer but the last page cannot run. */
+		protection_result = mprotect(
+			static_cast<std::byte *>(executable) + size - granule,
+			granule, PROT_READ);
+		traced = false;
+	});
+	jit_memory::testing::set_check_probe([](jit_memory::testing::CheckPoint point) noexcept {
+		if (point != jit_memory::testing::CheckPoint::guard_up)
+			return;
+		const auto map = mapping_at_or_after(failed_writable);
+		require(map.result == KERN_SUCCESS && map.address <= failed_writable,
+			"the alias was missing before the execution check");
+		require(map.user_wires == 0, "the alias was wired before checking the lost debugger's pages");
+	});
+	const auto answer = jit_memory::prepare_debugger_region(100 * kib);
+	jit_memory::testing::set_check_probe(nullptr);
+	jit_memory::testing::set_region_mapped(nullptr);
+	require(protection_result == 0, "the last page was still executable");
+	require(answer == jit_memory::RegionStatus::no_debugger,
+		"a lost debugger with unusable pages spent preparation");
+	require(!jit_memory::available() && jit_memory::prepared_region_bytes() == 0,
+		"the failed region was published");
+	require(failed_executable != 0 && failed_writable != 0 && failed_size == 112 * kib,
+		"the failed mapping addresses were not captured");
+	require_unmapped(failed_executable);
+	require_unmapped(failed_writable);
+
+	/* The next debugger leaves too, after preparing usable pages. */
+	traced = true;
+	jit_memory::testing::set_blessing([](void *, std::size_t) noexcept {
+		traced = false;
+	});
 	require(jit_memory::prepare_debugger_region(100 * kib) ==
 			jit_memory::RegionStatus::ready,
-		"the region was not prepared");
+		"a later debugger did not prepare the region");
+	jit_memory::testing::set_blessing(nullptr);
+	jit_memory::testing::set_traced_probe(nullptr);
+}
+
+void a_prepared_region_only_grows_by_a_new_process()
+{
 	require(jit_memory::available(), "JIT memory after the region");
 	require(jit_memory::prepared_region_bytes() == 112 * kib,
 		"the region is not whole granules");
@@ -177,7 +280,9 @@ int main()
 {
 	try {
 		nothing_is_available_before_a_region_is_prepared();
-		a_region_is_prepared_once_and_only_grows_by_a_new_process();
+		invalid_region_sizes_are_refused();
+		a_debugger_that_advanced_the_breakpoint_and_left_can_be_replaced();
+		a_prepared_region_only_grows_by_a_new_process();
 		allocation_serves_whole_granules_lowest_first();
 		code_written_through_the_alias_runs_from_the_executable_mapping();
 		the_arena_writes_through_the_alias();

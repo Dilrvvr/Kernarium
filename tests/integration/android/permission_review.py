@@ -51,8 +51,10 @@ def runtime_permission_blocks(dump: str) -> list[list[str]]:
         if header is None:
             continue
         block = []
-        for following in lines[index + 1:]:
-            if following.strip() and len(following) - len(following.lstrip()) <= len(header.group(1)):
+        for following in lines[index + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= len(
+                header.group(1)
+            ):
                 break
             block.append(following)
         blocks.append(block)
@@ -70,8 +72,11 @@ def complete_review(guest, package: str, failure: type[Exception] = RuntimeError
     """Presses Continue on the review of `package` if one is pending; raises `failure` when it stays pending."""
     if not review_pending(guest, package):
         return "no review pending"
-    guest.shell(f"am start -W -a android.intent.action.REVIEW_PERMISSIONS "
-                f"--es android.intent.extra.PACKAGE_NAME {package}", timeout=60)
+    guest.shell(
+        f"am start -W -a android.intent.action.REVIEW_PERMISSIONS "
+        f"--es android.intent.extra.PACKAGE_NAME {package}",
+        timeout=60,
+    )
     deadline = time.monotonic() + REVIEW_SECONDS
     while time.monotonic() < deadline:
         guest.adb_run("shell", f"uiautomator dump {UI_DUMP}", timeout=60)

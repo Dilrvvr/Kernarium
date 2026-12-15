@@ -31,13 +31,15 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 def run(command, **kwargs):
     if "input" not in kwargs:
         kwargs["stdin"] = subprocess.DEVNULL
-    return subprocess.run(command, capture_output=True, text=True, timeout=60,
-                          check=False, **kwargs)
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=60, check=False, **kwargs
+    )
 
 
 def compile_binary(output: Path, source: str, *flags: str):
-    result = run(["/usr/bin/xcrun", "clang", "-x", "c", "-", "-o", str(output), *flags],
-                 input=source)
+    result = run(
+        ["/usr/bin/xcrun", "clang", "-x", "c", "-", "-o", str(output), *flags], input=source
+    )
     if result.returncode != 0:
         raise RuntimeError(result.stderr)
 
@@ -48,7 +50,9 @@ def snapshot(tree: Path):
     for path in sorted(tree.rglob("*")):
         status = path.lstat()
         state[str(path.relative_to(tree))] = (
-            status.st_ino, status.st_mtime_ns, status.st_ctime_ns,
+            status.st_ino,
+            status.st_mtime_ns,
+            status.st_ctime_ns,
             hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "",
         )
     return state
@@ -61,17 +65,39 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         cls.addClassCleanup(cls.scratch.cleanup)
         cls.library = Path(cls.scratch.name) / "libraries"
         cls.library.mkdir()
-        compile_binary(cls.library / "Driver", "int driver(void){return 7;}",
-                       "-dynamiclib", "-install_name", "@rpath/Driver.framework/Driver")
-        compile_binary(cls.library / "Driver.changed", "int driver(void){return 8;}",
-                       "-dynamiclib", "-install_name", "@rpath/Driver.framework/Driver")
+        compile_binary(
+            cls.library / "Driver",
+            "int driver(void){return 7;}",
+            "-dynamiclib",
+            "-install_name",
+            "@rpath/Driver.framework/Driver",
+        )
+        compile_binary(
+            cls.library / "Driver.changed",
+            "int driver(void){return 8;}",
+            "-dynamiclib",
+            "-install_name",
+            "@rpath/Driver.framework/Driver",
+        )
         compile_binary(cls.library / "Fixture", "int main(void){return 0;}")
         # An embedded runtime that links Driver, and one that does not.
-        compile_binary(cls.library / "Runtime", "extern int driver(void); int runtime(void){return driver();}",
-                       "-dynamiclib", "-install_name", "@rpath/Runtime.framework/Runtime",
-                       "-x", "none", str(cls.library / "Driver"))
-        compile_binary(cls.library / "Runtime.alone", "int runtime(void){return 1;}",
-                       "-dynamiclib", "-install_name", "@rpath/Runtime.framework/Runtime")
+        compile_binary(
+            cls.library / "Runtime",
+            "extern int driver(void); int runtime(void){return driver();}",
+            "-dynamiclib",
+            "-install_name",
+            "@rpath/Runtime.framework/Runtime",
+            "-x",
+            "none",
+            str(cls.library / "Driver"),
+        )
+        compile_binary(
+            cls.library / "Runtime.alone",
+            "int runtime(void){return 1;}",
+            "-dynamiclib",
+            "-install_name",
+            "@rpath/Runtime.framework/Runtime",
+        )
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="framework embed ")
@@ -81,18 +107,19 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         self.source = self.framework / "ios-arm64/Driver.framework"
         self.source.mkdir(parents=True)
         self.install_driver("Driver")
-        (self.source / "Info.plist").write_text(
-            INFO_PLIST % {"name": "Driver", "type": "FMWK"})
+        (self.source / "Info.plist").write_text(INFO_PLIST % {"name": "Driver", "type": "FMWK"})
         self.app = self.root / "build/Fixture.app"
         self.app.mkdir(parents=True)
         (self.app / "Fixture").write_bytes((self.library / "Fixture").read_bytes())
         (self.app / "Fixture").chmod(0o755)
-        (self.app / "Info.plist").write_text(
-            INFO_PLIST % {"name": "Fixture", "type": "APPL"})
+        (self.app / "Info.plist").write_text(INFO_PLIST % {"name": "Fixture", "type": "APPL"})
         self.embedded = self.app / "Frameworks/Driver.framework"
         self.environment = {
-            **os.environ, "ACTION": "build", "PLATFORM_NAME": "iphoneos",
-            "CODE_SIGNING_ALLOWED": "YES", "EXPANDED_CODE_SIGN_IDENTITY": "-",
+            **os.environ,
+            "ACTION": "build",
+            "PLATFORM_NAME": "iphoneos",
+            "CODE_SIGNING_ALLOWED": "YES",
+            "EXPANDED_CODE_SIGN_IDENTITY": "-",
             "TARGET_BUILD_DIR": str(self.root / "build"),
             "TARGET_TEMP_DIR": str(self.root / "intermediates"),
             "FRAMEWORKS_FOLDER_PATH": "Fixture.app/Frameworks",
@@ -102,14 +129,14 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         (self.source / "Driver").write_bytes((self.library / library).read_bytes())
 
     def embed(self, **overrides):
-        result = run([str(EMBED), str(self.framework)],
-                     env={**self.environment, **overrides})
+        result = run([str(EMBED), str(self.framework)], env={**self.environment, **overrides})
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
     def embed_optional(self, framework, **overrides):
-        result = run([str(EMBED), "--optional", str(framework)],
-                     env={**self.environment, **overrides})
+        result = run(
+            [str(EMBED), "--optional", str(framework)], env={**self.environment, **overrides}
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -122,10 +149,8 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
     def add_simulator_slice(self):
         simulator = self.framework / "ios-arm64-simulator/Driver.framework"
         simulator.mkdir(parents=True)
-        (simulator / "Driver").write_bytes(
-            (self.library / "Driver.changed").read_bytes())
-        (simulator / "Info.plist").write_text(
-            INFO_PLIST % {"name": "Driver", "type": "FMWK"})
+        (simulator / "Driver").write_bytes((self.library / "Driver.changed").read_bytes())
+        (simulator / "Info.plist").write_text(INFO_PLIST % {"name": "Driver", "type": "FMWK"})
         return simulator
 
     def test_a_device_only_framework_is_not_embedded_for_the_simulator(self):
@@ -138,18 +163,27 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         simulator = self.add_simulator_slice()
         # Unsigned, so the embedded bytes are the slice's.
         unsigned = {"CODE_SIGNING_ALLOWED": "NO"}
-        self.assertIn("embedded Driver for iphoneos",
-                      self.embed_optional(self.framework, **unsigned))
-        self.assertEqual((self.embedded / "Driver").read_bytes(),
-                         (self.source / "Driver").read_bytes())
-        self.assertIn("embedded Driver for iphonesimulator", self.embed_optional(
-            self.framework, PLATFORM_NAME="iphonesimulator", **unsigned))
-        self.assertEqual((self.embedded / "Driver").read_bytes(),
-                         (simulator / "Driver").read_bytes())
-        self.assertIn("already embedded for iphonesimulator", self.embed_optional(
-            self.framework, PLATFORM_NAME="iphonesimulator", **unsigned))
+        self.assertIn(
+            "embedded Driver for iphoneos", self.embed_optional(self.framework, **unsigned)
+        )
+        self.assertEqual(
+            (self.embedded / "Driver").read_bytes(), (self.source / "Driver").read_bytes()
+        )
+        self.assertIn(
+            "embedded Driver for iphonesimulator",
+            self.embed_optional(self.framework, PLATFORM_NAME="iphonesimulator", **unsigned),
+        )
+        self.assertEqual(
+            (self.embedded / "Driver").read_bytes(), (simulator / "Driver").read_bytes()
+        )
+        self.assertIn(
+            "already embedded for iphonesimulator",
+            self.embed_optional(self.framework, PLATFORM_NAME="iphonesimulator", **unsigned),
+        )
 
-    def test_an_optional_framework_that_is_not_packaged_embeds_nothing_and_clears_a_stale_copy(self):
+    def test_an_optional_framework_that_is_not_packaged_embeds_nothing_and_clears_a_stale_copy(
+        self,
+    ):
         self.embed()
         self.assertTrue(self.embedded.exists())
         missing = self.root / "Missing.xcframework"
@@ -172,8 +206,10 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
         self.embed_runtime("Runtime")
         self.assertIn("embedded Driver for iphoneos", self.embed_optional(self.framework))
         for environment in ({}, {"PLATFORM_NAME": "iphonesimulator"}):
-            result = run([str(EMBED), "--optional", str(self.framework)],
-                         env={**self.environment, **environment})
+            result = run(
+                [str(EMBED), "--optional", str(self.framework)],
+                env={**self.environment, **environment},
+            )
             if environment:
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Runtime links Driver", result.stderr)
@@ -231,11 +267,15 @@ class DeviceFrameworkEmbedTests(unittest.TestCase):
     def test_changed_signing_signs_the_framework_again(self):
         self.embed()
         before = snapshot(self.embedded)
-        self.assertIn("embedded Driver", self.embed(OTHER_CODE_SIGN_FLAGS="--identifier=test.signed"))
+        self.assertIn(
+            "embedded Driver", self.embed(OTHER_CODE_SIGN_FLAGS="--identifier=test.signed")
+        )
         self.assertNotEqual(snapshot(self.embedded), before)
         self.assert_valid(self.embedded)
         signed = snapshot(self.embedded)
-        self.assertIn("already embedded", self.embed(OTHER_CODE_SIGN_FLAGS="--identifier=test.signed"))
+        self.assertIn(
+            "already embedded", self.embed(OTHER_CODE_SIGN_FLAGS="--identifier=test.signed")
+        )
         self.assertEqual(snapshot(self.embedded), signed)
 
     def test_a_modified_embedded_framework_is_replaced(self):

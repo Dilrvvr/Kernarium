@@ -21,6 +21,7 @@ usage: test_gadget_region_layout.py IMAGE...
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -70,17 +71,22 @@ class Part:
 def engine_parts(engine: Path) -> list[Part]:
     """The parts in emission order, with their alignment and phase."""
     text = engine.read_text()
-    defines = {name: int(value) for name, value in re.findall(
-        r"^#define (GADGET_PHASE_\w+) (\d+)$", text, re.M)}
+    defines = {
+        name: int(value)
+        for name, value in re.findall(r"^#define (GADGET_PHASE_\w+) (\d+)$", text, re.M)
+    }
     body = text.split(".macro gadget_bank_bounds", 1)[1].split(".endm", 1)[0]
     parts = []
-    for name, alignment, phase in re.findall(
-            r"gadget_region_start (\w+), (\d+), (\w+)", body):
-        parts.append(Part(name, int(alignment),
-                          int(phase) if phase.isdigit() else defines[phase]))
+    for name, alignment, phase in re.findall(r"gadget_region_start (\w+), (\d+), (\w+)", body):
+        parts.append(Part(name, int(alignment), int(phase) if phase.isdigit() else defines[phase]))
     names = [part.name for part in parts]
-    if not parts or names[0] != "bank" or ISLAND not in names or \
-            STREAMING not in names or set(names) != set(BOUNDS):
+    if (
+        not parts
+        or names[0] != "bank"
+        or ISLAND not in names
+        or STREAMING not in names
+        or set(names) != set(BOUNDS)
+    ):
         raise ValueError(f"{engine}: cannot read the region parts")
     return parts
 
@@ -97,7 +103,7 @@ def order_parts(order: Path) -> list[str]:
         prefix = "_uml_arm64_gadget_region_"
         if not line.startswith(prefix):
             raise ValueError(f"{order}: unexpected entry {line}")
-        names.append(line[len(prefix):])
+        names.append(line[len(prefix) :])
     return names
 
 
@@ -125,13 +131,16 @@ def check(image: Image, parts: list[Part]) -> list[str]:
     if text is None or base is None:
         return [f"{image.name}: no __TEXT,__text"]
     if text.alignment < 14 or (text.address - base) % HOST_PAGE:
-        errors.append(f"__text is at image offset "
-                      f"0x{text.address - base:x} with "
-                      f"alignment 2^{text.alignment}, not on a 16 KiB page")
+        errors.append(
+            f"__text is at image offset "
+            f"0x{text.address - base:x} with "
+            f"alignment 2^{text.alignment}, not on a 16 KiB page"
+        )
     region = image.symbol("uml_arm64_gadget_region_bank")
     if region != text.address:
-        errors.append(f"the region starts at 0x{region:x}, not at the start "
-                      f"of __text 0x{text.address:x}")
+        errors.append(
+            f"the region starts at 0x{region:x}, not at the start of __text 0x{text.address:x}"
+        )
     previous_end = region
     spans = []
     for part in parts:
@@ -140,14 +149,17 @@ def check(image: Image, parts: list[Part]) -> list[str]:
         end = image.symbol(f"{BOUNDS[part.name]}_end")
         boundary = 1 << part.alignment
         if start % boundary:
-            errors.append(f"{part.name} starts at 0x{start:x}, off its "
-                          f"2^{part.alignment} boundary")
+            errors.append(f"{part.name} starts at 0x{start:x}, off its 2^{part.alignment} boundary")
         if not previous_end <= start < previous_end + boundary:
-            errors.append(f"{part.name} starts at 0x{start:x}, not directly "
-                          f"after the previous part's end 0x{previous_end:x}")
+            errors.append(
+                f"{part.name} starts at 0x{start:x}, not directly "
+                f"after the previous part's end 0x{previous_end:x}"
+            )
         if begin != start + part.phase:
-            errors.append(f"{part.name} entries begin at 0x{begin:x}, not at "
-                          f"its start 0x{start:x} plus phase {part.phase}")
+            errors.append(
+                f"{part.name} entries begin at 0x{begin:x}, not at "
+                f"its start 0x{start:x} plus phase {part.phase}"
+            )
         if end < begin or end > text.address + text.size:
             errors.append(f"{part.name} ends at 0x{end:x}, outside __text")
             return errors
@@ -156,43 +168,45 @@ def check(image: Image, parts: list[Part]) -> list[str]:
     region_end = previous_end
     for part, begin, end in spans:
         words = image.words(text, begin, end)
-        zeros = [begin + 4 * index for index, word in enumerate(words)
-                 if word == 0]
+        zeros = [begin + 4 * index for index, word in enumerate(words) if word == 0]
         if zeros:
-            errors.append(f"{part.name} holds {len(zeros)} zero words, the "
-                          f"first at 0x{zeros[0]:x}")
+            errors.append(f"{part.name} holds {len(zeros)} zero words, the first at 0x{zeros[0]:x}")
         for index, word in enumerate(words):
             pc = begin + 4 * index
             if part.name in ISLANDS:
                 if word & 0xFC000000 != 0x14000000:
-                    errors.append(f"island word 0x{word:08x} at 0x{pc:x} is "
-                                  f"not a branch")
+                    errors.append(f"island word 0x{word:08x} at 0x{pc:x} is not a branch")
                 continue
             if part.name != STREAMING and sve_or_sme(word):
-                errors.append(f"{part.name} word 0x{word:08x} at 0x{pc:x} is "
-                              f"an SVE or SME instruction outside the "
-                              f"{STREAMING} part")
+                errors.append(
+                    f"{part.name} word 0x{word:08x} at 0x{pc:x} is "
+                    f"an SVE or SME instruction outside the "
+                    f"{STREAMING} part"
+                )
             destination = target(word, pc)
             if destination is not None and not region <= destination < region_end:
-                errors.append(f"{part.name} word 0x{word:08x} at 0x{pc:x} "
-                              f"refers to 0x{destination:x} outside the "
-                              f"region")
+                errors.append(
+                    f"{part.name} word 0x{word:08x} at 0x{pc:x} "
+                    f"refers to 0x{destination:x} outside the "
+                    f"region"
+                )
     return errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--engine", type=Path, default=GADGETS / "engine.S")
-    parser.add_argument("--order", type=Path,
-                        default=CPU / "gadget_region.order")
+    parser.add_argument("--order", type=Path, default=CPU / "gadget_region.order")
     parser.add_argument("images", type=Path, nargs="+")
     arguments = parser.parse_args()
     parts = engine_parts(arguments.engine)
     order = order_parts(arguments.order)
     failed = False
     if order != [part.name for part in parts]:
-        print(f"{arguments.order} names {order}, but engine.S emits "
-              f"{[part.name for part in parts]}", file=sys.stderr)
+        print(
+            f"{arguments.order} names {order}, but engine.S emits {[part.name for part in parts]}",
+            file=sys.stderr,
+        )
         failed = True
     for path in arguments.images:
         try:
@@ -212,9 +226,11 @@ def main() -> int:
         region = image.symbol("uml_arm64_gadget_region_bank")
         end = image.symbol(f"{BOUNDS[parts[-1].name]}_end")
         offset = region - image.segments["__TEXT"]
-        print(f"{path}: region at image offset 0x{offset:x}, "
-              f"{end - region} bytes, "
-              f"phases {[part.phase for part in parts]}")
+        print(
+            f"{path}: region at image offset 0x{offset:x}, "
+            f"{end - region} bytes, "
+            f"phases {[part.phase for part in parts]}"
+        )
     return 1 if failed else 0
 
 

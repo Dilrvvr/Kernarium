@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 05:45:55 +0900
+Subject: [PATCH] SystemUI: end the back gesture above the display's bottom
+ safe inset
+
+Launcher3 raises its swipe up region by the bottom safe inset, while
+the back gesture excluded only the bottom gesture height, so both
+claimed the side edges between the two. Exclude the same inset of the
+display's maximum window metrics, read on configuration and display
+changes, since a cutout can change without a configuration change or
+after the one it causes.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../gestural/EdgeBackGestureHandler.java      | 37 ++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/navigationbar/gestural/EdgeBackGestureHandler.java b/packages/SystemUI/src/com/android/systemui/navigationbar/gestural/EdgeBackGestureHandler.java
+index 8a083c19ad3a1254111dc50e3b65085a85d55fcc..f707a072bae26b05c7f2005df5f6159beab63114 100644
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/gestural/EdgeBackGestureHandler.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/gestural/EdgeBackGestureHandler.java
+@@ -63,6 +63,7 @@ import android.util.DisplayMetrics;
+ import android.util.Log;
+ import android.util.TypedValue;
+ import android.view.Display;
++import android.view.DisplayCutout;
+ import android.view.ISystemGestureExclusionListener;
+ import android.view.IWindowManager;
+ import android.view.InputDevice;
+@@ -247,6 +248,8 @@ public class EdgeBackGestureHandler {
+     private int mEdgeWidthRight;
+     // The bottom gesture area height
+     private float mBottomGestureHeight;
++    // The display's bottom safe inset, which the bottom gesture area lies above
++    private int mBottomSafeInset;
+     // The slop to distinguish between horizontal and vertical motion
+     private float mTouchSlop;
+     // The threshold for back swipe full progress.
+@@ -384,6 +387,23 @@ public class EdgeBackGestureHandler {
+                 }
+             };
+ 
++    private final DisplayManager.DisplayListener mDisplayListener =
++            new DisplayManager.DisplayListener() {
++        @Override
++        public void onDisplayAdded(int displayId) { }
++
++        @Override
++        public void onDisplayChanged(int displayId) {
++            // A cutout can change without a configuration change, or after the one it causes.
++            if (displayId == mMainDisplayId) {
++                updateBottomSafeInset();
++            }
++        }
++
++        @Override
++        public void onDisplayRemoved(int displayId) { }
++    };
++
+     private final Consumer<Boolean> mOnIsInPipStateChangedListener =
+             (isInPip) -> mIsInPip = isInPip;
+ 
+@@ -807,6 +827,7 @@ public class EdgeBackGestureHandler {
+ 
+             if (!mIsEnabled) {
+                 mBackgroundExecutor.execute(mGestureNavigationSettingsObserver::unregister);
++                mDisplayManager.unregisterDisplayListener(mDisplayListener);
+                 if (DEBUG_MISSING_GESTURE) {
+                     Log.d(DEBUG_MISSING_GESTURE_TAG, "Unregister display listener");
+                 }
+@@ -830,6 +851,8 @@ public class EdgeBackGestureHandler {
+                 mBlockedActivities.clear();
+             } else {
+                 mBackgroundExecutor.execute(mGestureNavigationSettingsObserver::register);
++                mDisplayManager.registerDisplayListener(mDisplayListener,
++                        mUiThreadContext.getHandler());
+                 updateDisplaySize();
+                 if (DEBUG_MISSING_GESTURE) {
+                     Log.d(DEBUG_MISSING_GESTURE_TAG, "Register display listener");
+@@ -1023,8 +1046,8 @@ public class EdgeBackGestureHandler {
+     }
+ 
+     private boolean isWithinInsets(int x, int y) {
+-        // Disallow if we are in the bottom gesture area
+-        if (y >= (mDisplaySize.y - mBottomGestureHeight)) {
++        // Disallow if we are in the bottom gesture area or the safe inset below it
++        if (y >= (mDisplaySize.y - mBottomSafeInset - mBottomGestureHeight)) {
+             return false;
+         }
+         // If the point is way too far (twice the margin), it is
+@@ -1352,10 +1375,19 @@ public class EdgeBackGestureHandler {
+             Log.d(DEBUG_MISSING_GESTURE_TAG, "Update display size: mDisplaySize=" + mDisplaySize);
+         }
+ 
++        updateBottomSafeInset();
+         updateBackAnimationThresholds();
+         updateLongSwipeWidth();
+     }
+ 
++    // Launcher3 extends its swipe up region by the same inset of the same metrics, so that the
++    // back gesture ends where that region starts.
++    private void updateBottomSafeInset() {
++        final DisplayCutout cutout = mDefaultWindowManager.getMaximumWindowMetrics()
++                .getWindowInsets().getDisplayCutout();
++        mBottomSafeInset = cutout == null ? 0 : cutout.getSafeInsetBottom();
++    }
++
+     private void updateBackAnimationThresholds() {
+         if (mBackAnimation == null) {
+             return;
+@@ -1419,6 +1451,7 @@ public class EdgeBackGestureHandler {
+         pw.println("  mMLModelThreshold=" + mMLModelThreshold);
+         pw.println("  mTouchSlop=" + mTouchSlop);
+         pw.println("  mBottomGestureHeight=" + mBottomGestureHeight);
++        pw.println("  mBottomSafeInset=" + mBottomSafeInset);
+         pw.println("  mPredictionLog=" + String.join("\n", mPredictionLog));
+         pw.println("  mGestureLogInsideInsets=" + String.join("\n", mGestureLogInsideInsets));
+         pw.println("  mGestureLogOutsideInsets=" + String.join("\n", mGestureLogOutsideInsets));

@@ -11,8 +11,7 @@ export PATH
 
 # Exiting PID 1 panics the kernel, which ends the run with this reason on the
 # console rather than leaving a rescue shell nobody is waiting for.
-fail()
-{
+fail() {
 	echo "UML_BOOT_ERROR:$*"
 	exit 1
 }
@@ -24,12 +23,11 @@ upper_device=
 grow=0
 entry=/sbin/init
 
-read_parameters()
-{
+read_parameters() {
 	[ -f /boot.env ] || return 0
 	while IFS= read -r line || [ -n "$line" ]; do
 		case "$line" in
-		''|'#'*) continue ;;
+		'' | '#'*) continue ;;
 		*=*) ;;
 		*) fail "malformed /boot.env line: $line" ;;
 		esac
@@ -43,23 +41,22 @@ read_parameters()
 		UML_BOOT_ENTRY) entry=$value ;;
 		*) fail "unknown /boot.env parameter: ${line%%=*}" ;;
 		esac
-	done < /boot.env
-	case "$root_type" in erofs|ext4) ;; *) fail "unsupported root type: $root_type" ;; esac
-	case "$upper" in tmpfs|ext4|none) ;; *) fail "unsupported upper layer: $upper" ;; esac
+	done </boot.env
+	case "$root_type" in erofs | ext4) ;; *) fail "unsupported root type: $root_type" ;; esac
+	case "$upper" in tmpfs | ext4 | none) ;; *) fail "unsupported upper layer: $upper" ;; esac
 	case "$upper:$upper_device" in
-	ext4:/dev/*|tmpfs:|none:) ;;
+	ext4:/dev/* | tmpfs: | none:) ;;
 	ext4:*) fail "UML_BOOT_UPPER=ext4 needs UML_BOOT_UPPER_DEVICE=/dev/..." ;;
 	*) fail "UML_BOOT_UPPER_DEVICE needs UML_BOOT_UPPER=ext4" ;;
 	esac
-	case "$grow" in 0|1) ;; *) fail "UML_BOOT_GROW must be 0 or 1" ;; esac
+	case "$grow" in 0 | 1) ;; *) fail "UML_BOOT_GROW must be 0 or 1" ;; esac
 	case "$entry" in /*) ;; *) fail "UML_BOOT_ENTRY must be absolute: $entry" ;; esac
 	if [ "$grow" = 1 ] && [ "$upper" != none ]; then
 		fail "UML_BOOT_GROW needs UML_BOOT_UPPER=none"
 	fi
 }
 
-wait_for_device()
-{
+wait_for_device() {
 	attempt=0
 	while [ ! -b "$1" ]; do
 		attempt=$((attempt + 1))
@@ -71,8 +68,7 @@ wait_for_device()
 # Grow a sole ext4 partition to the size a host tool already gave it, while it
 # is unmounted. Every problem here is only a warning: the root still mounts at
 # its old size.
-grow_ext4()
-{
+grow_ext4() {
 	device=$1
 	name=${device##*/}
 	disk=${name%%[0-9]*}
@@ -101,21 +97,36 @@ grow_ext4()
 	superblock=$(dumpe2fs -h "$device" 2>/dev/null) || superblock=
 	while IFS=: read -r key value; do
 		case "$key" in
-		"Block count") set -- $value; block_count=${1-} ;;
-		"Block size") set -- $value; block_size=${1-} ;;
-		"Blocks per group") set -- $value; blocks_per_group=${1-} ;;
-		"Inode blocks per group") set -- $value; inode_blocks=${1-} ;;
-		"Reserved GDT blocks") set -- $value; reserved_gdt=${1-} ;;
+		"Block count")
+			set -- $value
+			block_count=${1-}
+			;;
+		"Block size")
+			set -- $value
+			block_size=${1-}
+			;;
+		"Blocks per group")
+			set -- $value
+			blocks_per_group=${1-}
+			;;
+		"Inode blocks per group")
+			set -- $value
+			inode_blocks=${1-}
+			;;
+		"Reserved GDT blocks")
+			set -- $value
+			reserved_gdt=${1-}
+			;;
 		esac
 	done <<-EOF
-	$superblock
+		$superblock
 	EOF
 	partition_sectors=
-	read -r partition_sectors < "/sys/class/block/$name/size" || :
+	read -r partition_sectors <"/sys/class/block/$name/size" || :
 	for number in "$block_count" "$block_size" "$blocks_per_group" \
 		"$inode_blocks" "$reserved_gdt" "$partition_sectors"; do
 		case "$number" in
-		''|*[!0-9]*)
+		'' | *[!0-9]*)
 			echo "UML_BOOT_GROW_WARN:geometry-unreadable:$device"
 			return
 			;;
@@ -131,9 +142,9 @@ grow_ext4()
 	# metadata plus 50 blocks. Treat only a larger gap as growth, so an already
 	# grown disk is neither checked nor resized again.
 	partition_blocks=$((partition_sectors * 512 / block_size))
-	descriptor_blocks=$(((partition_blocks / blocks_per_group + 1) * 64 / \
+	descriptor_blocks=$(((partition_blocks / blocks_per_group + 1) * 64 /
 		block_size + 1))
-	slack_limit=$((inode_blocks + reserved_gdt + descriptor_blocks + 3 + 50 + \
+	slack_limit=$((inode_blocks + reserved_gdt + descriptor_blocks + 3 + 50 +
 		65536 / block_size))
 	if [ $((partition_blocks - block_count)) -le "$slack_limit" ]; then
 		echo "UML_BOOT_GROW_SKIP:no-growth:$device"
@@ -160,10 +171,9 @@ grow_ext4()
 
 # The image mounted read-write as the new root: the guest's own persistent
 # disk, as the starter images and one-image machines use it.
-mount_direct_root()
-{
+mount_direct_root() {
 	[ "$grow" = 0 ] || grow_ext4 "$root"
-	mount -t "$root_type" -o rw,noatime "$root" /newroot || \
+	mount -t "$root_type" -o rw,noatime "$root" /newroot ||
 		fail "cannot mount $root"
 }
 
@@ -174,13 +184,12 @@ mount_direct_root()
 # device. Docker's overlay2 and containerd's overlay snapshotter refuse an
 # overlayfs backing, so on ext4 their state directories are bound from the
 # same filesystem beside the overlay rather than kept in its upper layer.
-mount_overlay_root()
-{
+mount_overlay_root() {
 	mkdir -p /lower /state || fail "cannot create the overlay mount points"
 	mount -t "$root_type" -o ro "$root" /lower || fail "cannot mount $root"
 	case "$upper" in
 	tmpfs)
-		mount -t tmpfs -o mode=0755 tmpfs /state || \
+		mount -t tmpfs -o mode=0755 tmpfs /state ||
 			fail "cannot mount the writable layer"
 		;;
 	ext4)
@@ -188,20 +197,20 @@ mount_overlay_root()
 		mkfs.ext4 -F -q -m 0 \
 			-E nodiscard,lazy_itable_init=1,lazy_journal_init=1 \
 			"$upper_device" || fail "cannot format $upper_device"
-		mount -t ext4 -o noatime,nosuid,nodev "$upper_device" /state || \
+		mount -t ext4 -o noatime,nosuid,nodev "$upper_device" /state ||
 			fail "cannot mount $upper_device"
 		;;
 	esac
-	mkdir -p /state/upper /state/work || \
+	mkdir -p /state/upper /state/work ||
 		fail "cannot create the writable layer"
 	mount -t overlay \
 		-o lowerdir=/lower,upperdir=/state/upper,workdir=/state/work \
 		overlay /newroot || fail "cannot mount the overlay"
 	[ "$upper" = ext4 ] || return 0
 	for name in docker containerd; do
-		mkdir -m 0711 "/state/$name" && \
-			mkdir -p "/newroot/var/lib/$name" && \
-			mount -o bind "/state/$name" "/newroot/var/lib/$name" || \
+		mkdir -m 0711 "/state/$name" &&
+			mkdir -p "/newroot/var/lib/$name" &&
+			mount -o bind "/state/$name" "/newroot/var/lib/$name" ||
 			fail "cannot bind the $name state"
 	done
 }
@@ -211,8 +220,7 @@ mount_overlay_root()
 # it the payload's, turning /var/tmp into a 0755 directory. A missing one is
 # created 0755. Each file keeps its payload mode, and -f replaces a file whose
 # open fails, such as a dangling symlink.
-install_payload()
-{
+install_payload() {
 	local source=$1 target=$2 entry name
 	for entry in "$source"/* "$source"/.[!.]* "$source"/..?*; do
 		[ -e "$entry" ] || continue
@@ -220,11 +228,11 @@ install_payload()
 		if [ -d "$entry" ]; then
 			[ ! -L "$target/$name" ] || fail \
 				"a payload directory passes through a symlink: ${target#/newroot}/$name"
-			[ -d "$target/$name" ] || mkdir -m 0755 "$target/$name" || \
+			[ -d "$target/$name" ] || mkdir -m 0755 "$target/$name" ||
 				fail "cannot create ${target#/newroot}/$name"
 			install_payload "$entry" "$target/$name"
 		else
-			cp -af "$entry" "$target/$name" || \
+			cp -af "$entry" "$target/$name" ||
 				fail "cannot install ${target#/newroot}/$name"
 		fi
 	done
@@ -246,13 +254,13 @@ if [ -d /payload ]; then
 fi
 if [ "$upper" != none ]; then
 	for layer in lower state; do
-		mkdir -p "/newroot/.uml-$layer" && \
-			mount -o move "/$layer" "/newroot/.uml-$layer" || \
+		mkdir -p "/newroot/.uml-$layer" &&
+			mount -o move "/$layer" "/newroot/.uml-$layer" ||
 			fail "cannot move /$layer into the new root"
 	done
 fi
 for filesystem in dev proc sys; do
-	mount -o move "/$filesystem" "/newroot/$filesystem" || \
+	mount -o move "/$filesystem" "/newroot/$filesystem" ||
 		fail "cannot move /$filesystem into the new root"
 done
 echo "UML_BOOT_SWITCH_ROOT:$entry"

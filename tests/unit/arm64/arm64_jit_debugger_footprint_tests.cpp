@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
@@ -23,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <random>
+#include <utility>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,7 +37,7 @@
  * kernel keeps (TASK_VM_INFO), the wired bytes the way the application counts
  * them, and the protections of both mappings.
  *
- * The program runs one of four scenarios, each in a process of its own because
+ * The program runs one of its scenarios, each in a process of its own because
  * a process prepares one region:
  *   retired        the default: the region costs its size once, at preparation
  *                  and while eight executors fill and reset their arenas;
@@ -48,7 +50,10 @@
  *   patched        a filled arena whose pages were all given back has one
  *                  word of each page rewritten (the link patches of the v2
  *                  backend): the pages those writes map are given back in
- *                  batches, so the footprint grows by at most 512 KiB. */
+ *                  batches, so the footprint grows by at most 512 KiB;
+ *   patched-shapes batches of pages in other shapes (apart, in runs, in any
+ *                  order, patched twice), given back in a call for each run
+ *                  of pages that follow each other. */
 namespace {
 
 namespace jit_memory = ::uml::cpu::jit_memory;
@@ -371,9 +376,125 @@ struct Released {
 	return count;
 }
 
+/* Batches of sixteen pages in the shapes that tell a call for each run of
+ * pages that follow each other from a call for each page: the owner asks the
+ * kernel once for a run, whatever the order the patches came in, and a page
+ * that no patch wrote is in no call. Each page is patched through the first
+ * block of the page, or through its second as well (a page that is in the set
+ * already is not in it twice). */
+int run_patched_shapes(jit::ExecutableArena &arena,
+	const std::vector<std::byte *> &blocks,
+	const uml::cpu::arm64::jit::v2::WordWriter &writer,
+	std::uint64_t before)
+{
+	constexpr std::uint32_t branch_over_the_ret = 0x1400'0002U;
+	const auto base = static_cast<const std::byte *>(arena.base());
+	std::vector<std::vector<std::byte *>> of_page(4U * mib / granule);
+	for (auto *block : blocks)
+		of_page[static_cast<std::size_t>(block - base) / granule].push_back(
+			block);
+	struct Shape final {
+		const char *name;
+		std::vector<std::size_t> pages;
+		unsigned runs;
+		unsigned writes_per_page;
+	};
+	const auto range = [](std::size_t first, std::size_t last) {
+		std::vector<std::size_t> pages;
+		for (auto page = first; page <= last; ++page)
+			pages.push_back(page);
+		return pages;
+	};
+	const auto append = [&](std::vector<std::size_t> &to, std::size_t first,
+				std::size_t last) {
+		const auto more = range(first, last);
+		to.insert(to.end(), more.begin(), more.end());
+	};
+	std::mt19937 order{7};
+	std::vector<Shape> shapes;
+	auto in_a_row = range(10, 25);
+	std::shuffle(in_a_row.begin(), in_a_row.end(), order);
+	shapes.push_back({"sixteen pages in a row, in any order", in_a_row, 1, 1});
+	std::vector<std::size_t> every_other;
+	for (std::size_t page = 30; page <= 60; page += 2)
+		every_other.push_back(page);
+	shapes.push_back({"every other page: none joins its neighbour", every_other,
+		16, 1});
+	std::vector<std::size_t> mixed;
+	for (const auto [first, last] : {std::pair<std::size_t, std::size_t>{70, 72},
+		     {74, 74}, {76, 77}, {79, 83}, {85, 85}, {87, 88}, {90, 91}})
+		append(mixed, first, last);
+	require(mixed.size() == jit::PatchedPageSet::batch, "a shape of the wrong size");
+	std::shuffle(mixed.begin(), mixed.end(), order);
+	shapes.push_back({"runs of 3, 1, 2, 5, 1, 2 and 2 pages", mixed, 7, 1});
+	shapes.push_back({"sixteen pages in a row, each but the last patched twice", range(100, 115),
+		1, 2});
+	auto descending = range(130, 145);
+	std::reverse(descending.begin(), descending.end());
+	shapes.push_back({"sixteen pages in a row, last first", descending, 1, 1});
+	std::size_t pages_patched = 0;
+	for (const auto &shape : shapes) {
+		require(shape.pages.size() == jit::PatchedPageSet::batch, shape.name);
+		const auto asked = hooks::retirement_attempts();
+		for (std::size_t index = 0; index < shape.pages.size(); ++index) {
+			/* The last page of the batch is written once: its first
+			 * write gives the batch back, and a second would map the
+			 * page again and begin the next. */
+			const auto writes = index + 1 == shape.pages.size()
+						    ? 1U
+						    : shape.writes_per_page;
+			for (unsigned write = 0; write < writes; ++write) {
+				auto *block = of_page[shape.pages[index]][write];
+				require(writer.write(writer.self, block + 4,
+						branch_over_the_ret),
+					"a word of the arena was not patched");
+			}
+			require(index + 1 == shape.pages.size() ||
+					hooks::retirement_attempts() == asked,
+				"a batch was given back before it was full");
+		}
+		require(hooks::retirement_attempts() - asked == shape.runs, shape.name);
+		for (std::size_t index = 0; index < shape.pages.size(); ++index)
+			for (unsigned write = 0;
+			     write < (index + 1 == shape.pages.size()
+					      ? 1U
+					      : shape.writes_per_page);
+			     ++write)
+				require(call(of_page[shape.pages[index]][write]) == 9,
+					"a patch was lost when its page was given back");
+		pages_patched += shape.pages.size();
+	}
+	/* A set the arena's own patches never make, with a page twice (the
+	 * set's callers keep one of each): one call for the pages 10 to 12 and
+	 * one for 20, and not one for each of the five. */
+	{
+		jit::PatchedPageSet set;
+		for (const std::uint32_t page : {12U, 10U, 11U, 20U, 11U})
+			(void)set.add(page);
+		const auto asked = hooks::retirement_attempts();
+		arena.give_back_patched(set);
+		require(hooks::retirement_attempts() - asked == 2 && set.size() == 0,
+			"a page that is in a set twice was given back apart");
+	}
+	/* What the calls leave is what a call for each page left: the writable
+	 * mapping is readable and writable in full, in a few entries, and the
+	 * pages are not held. */
+	require(require_protection(jit_memory::writable_alias(const_cast<void *>(arena.base())),
+			4U * mib, VM_PROT_READ | VM_PROT_WRITE,
+			"the writable mapping changed") <= 4U,
+		"the writable mapping is fragmented");
+	require(footprint() - before <= 512U * kib,
+		"the pages the patches wrote were not given back");
+	std::printf("%zu pages patched in %zu shapes\n", pages_patched,
+		shapes.size());
+	return EXIT_SUCCESS;
+}
+
 /* Rewrites one word in each page of a filled arena, as links patch the
- * exits of units a long while after they were stored. */
-int run_patched()
+ * exits of units a long while after they were stored. With `shapes` it
+ * patches batches of pages in the shapes that tell a call for each run of
+ * pages that follow each other from a call for each page. */
+int run_patched(bool shapes)
 {
 	struct sigaction fault {};
 	fault.sa_sigaction = on_fault;
@@ -410,6 +531,8 @@ int run_patched()
 	const auto writer = links.writer();
 	const auto before = footprint();
 	const auto asked_before = hooks::retirement_attempts();
+	if (shapes)
+		return run_patched_shapes(arena, blocks, writer, before);
 	/* One word of the first block of each of 235 pages: the arena gave back
 	 * the pages below its last chunk (about 240 of the 256), and each write
 	 * maps its page again. */
@@ -438,9 +561,11 @@ int run_patched()
 		require(call(block) == 9,
 			"a patch was lost when its writable page was given back");
 	const auto grown = footprint() - before;
-	/* Fourteen batches of sixteen pages are given back, and eleven wait. */
-	require(hooks::retirement_attempts() - asked_before == 224,
-		"the patched pages were not given back in batches of sixteen");
+	/* Fourteen batches of sixteen pages in a row are given back, a call for
+	 * each (one per page before the pages that follow each other went
+	 * together: 224), and eleven wait. */
+	require(hooks::retirement_attempts() - asked_before == 14,
+		"the patched pages were not given back in a call for each batch");
 	/* Without the batches every page would hold its entry: patched * 16 KiB. */
 	require(grown <= 512U * kib,
 		"the pages the patches wrote were not given back");
@@ -448,8 +573,9 @@ int run_patched()
 	 * resets. */
 	links.reset();
 	arena.reset();
-	/* The eleven that waited, and the chunk the fill had not given back. */
-	require(hooks::retirement_attempts() - asked_before == 224 + 11 + 1,
+	/* The eleven that waited (one call: they follow each other), and the
+	 * chunk the fill had not given back. */
+	require(hooks::retirement_attempts() - asked_before == 14 + 1 + 1,
 		"a reset did not give back the pages that waited");
 	/* The footprint may fall below where it was: the reset also gives back
 	 * the last chunk the fill had not. */
@@ -671,8 +797,10 @@ int main(int argc, char **argv)
 			scenario = Scenario::refused_later;
 		else if (argc > 1 && std::strcmp(argv[1], "unwired") == 0)
 			scenario = Scenario::unwired;
-		else if (argc > 1 && std::strcmp(argv[1], "patched") == 0) {
-			const auto status = run_patched();
+		else if (argc > 1 && (std::strcmp(argv[1], "patched") == 0 ||
+				      std::strcmp(argv[1], "patched-shapes") == 0)) {
+			const auto status =
+				run_patched(std::strcmp(argv[1], "patched-shapes") == 0);
 			std::puts("JIT debugger footprint tests passed");
 			return status;
 		}

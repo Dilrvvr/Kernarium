@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "cpu/arm64/fp_environment.hpp"
+#include "cpu/host_capabilities.hpp"
+#include "jit_emitter.hpp"
+#include "jit_runtime_contract.hpp"
 #include "jit_arena.hpp"
 #include "jit_cache.hpp"
 #include "jit_publication.hpp"
+#include "jit_semantic_memory.hpp"
 #include "jit_semantic_reservation.hpp"
 #include "jit_test_api.hpp"
 #include "a32/a32_compiler.hpp"
+#include "v2/v2_compiler.hpp"
+#include "v2/v2_runtime.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,7 +31,7 @@ namespace jit::testing {
 
 namespace {
 
-[[nodiscard]] CompiledCode copied_code(const JitCompiler::Result &compiled) {
+[[nodiscard]] CompiledCode copied_code(const JitTranslation &compiled) {
   CompiledCode result{
       .words = std::vector<std::uint32_t>{compiled.words.begin(),
                                          compiled.words.end()},
@@ -649,17 +656,10 @@ bool publication_participant_lifetime_is_idempotent_for_testing() {
   return exactly_once && visible_while_registered && fully_removed;
 }
 
-CompiledCode compile_block(
-    std::uint64_t pc,
-    std::span<const std::uint32_t> instructions) {
-  JitCompiler compiler{};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
 namespace {
 
 [[nodiscard]] ::uml::cpu::EngineEvent
-run_translation_on_tlb(const JitCompiler::Result &compiled, CpuState &cpu,
+run_translation_on_tlb(const JitTranslation &compiled, CpuState &cpu,
                        ::uml::memory::Tlb &tlb) {
   if (compiled.words.empty() || !compiled.relocations.empty())
     return ::uml::cpu::EngineEvent::fatal;
@@ -676,13 +676,54 @@ run_translation_on_tlb(const JitCompiler::Result &compiled, CpuState &cpu,
 } // namespace
 
 ::uml::cpu::EngineEvent
-run_block_on_tlb_for_testing(std::uint64_t pc,
-                             std::span<const std::uint32_t> instructions,
-                             CpuState &cpu, ::uml::memory::Tlb &tlb,
-                             std::uint8_t mode) {
-  JitCompiler compiler{};
-  compiler.set_translation_mode(mode);
-  return run_translation_on_tlb(compiler.compile(pc, instructions), cpu, tlb);
+run_a64_units_on_tlb_for_testing(std::span<const std::uint32_t> instructions,
+                                CpuState &cpu, ::uml::memory::Tlb &tlb) {
+  using Event = ::uml::cpu::EngineEvent;
+  detail::ExecutableArena arena{256U * 1024U};
+  v2::use_slabs(arena);
+  while (!instructions.empty()) {
+    const auto mode = cpu.svcr;
+    const auto pc = cpu.pc;
+    v2::UnitPlan plan;
+    const auto length = v2::scan_unit(instructions, false, mode, plan).length;
+    v2::UnitBuilder unit;
+    unit.reset(pc, length, cpu.tbi_enabled, v2::UnitMode::unlinked);
+    v2::lower_unit(unit, instructions.first(length), plan);
+    if (!unit.ok())
+      return Event::fatal;
+    const auto installed = v2::install(arena, unit, 0U);
+    if (installed.code == nullptr)
+      return Event::fatal;
+    v2::RuntimeContext context{unit.sites().size()};
+    context.sites.set_base(arena.base());
+    if (!context.sites.reserve_more(unit.sites().size()) ||
+        !v2::register_sites(context.sites, unit, installed.code, 0U))
+      return Event::fatal;
+
+    const auto &host = ::uml::cpu::host_capabilities();
+    if ((mode & svcr_sm) != 0U) {
+      cpu.access_fp_state();
+      context.flags =
+          v2::streaming_entry_flags(mode, sme_profile(host) == SmeProfile::sme2);
+    } else if (unit.uses_vectors()) {
+      cpu.access_fp_state();
+      context.flags = UML_V2_FLAG_VECTORS;
+      if (unit.uses_fp_environment()) {
+        activate_native_fp_environment(cpu);
+        context.flags |= UML_V2_FLAG_NATIVE_FP;
+      }
+    }
+    const auto [event, retired] = unpack_jit_result(
+        v2::enter(cpu, tlb, context, installed.code, length, false));
+    restore_native_fp_environment(cpu);
+    if (event != Event::continued)
+      return event;
+    if (retired == 0U || retired > length ||
+        cpu.pc != pc + retired * sizeof(std::uint32_t))
+      return Event::fatal;
+    instructions = instructions.subspan(retired);
+  }
+  return Event::continued;
 }
 
 ::uml::cpu::EngineEvent
@@ -737,179 +778,10 @@ A32Compilation compile_a32_tracked_block(std::uint64_t key,
           .guest_units = compiled.guest_units};
 }
 
-ModeCompilation compile_block_in_mode(
-    std::uint64_t pc, std::span<const std::uint32_t> instructions,
-    std::uint8_t mode, LinkShape shape) {
-  struct Context final {
-    JitBlockLink empty{.guest_pc = 1};
-    JitBlockLink direct{};
-    JitIndirectLink site{};
-    ModeCompilation result;
-  } context;
-  for (auto &entry : context.site.entries) {
-    entry.guest_pc = 1;
-    entry.link = &context.empty;
-  }
-  const auto direct = +[](void *opaque, std::uint64_t key) -> const void * {
-    auto &resolved = *static_cast<Context *>(opaque);
-    resolved.result.direct_keys.push_back(key);
-    resolved.direct.guest_pc = key;
-    return &resolved.direct;
-  };
-  const auto indirect =
-      +[](void *opaque, std::uint64_t key) -> const void * {
-    auto &resolved = *static_cast<Context *>(opaque);
-    resolved.result.indirect_keys.push_back(key);
-    resolved.site.source_pc = key;
-    return &resolved.site;
-  };
-  JitCompiler compiler{
-      shape == LinkShape::tracked ? nullptr : &context,
-      shape == LinkShape::direct ? direct : nullptr,
-      shape == LinkShape::tracked,
-      shape == LinkShape::indirect ? indirect : nullptr};
-  compiler.set_translation_mode(mode);
-  const auto compiled = compiler.compile(pc, instructions);
-  context.result.code = copied_code(compiled);
-  for (const auto &relocation : compiled.relocations)
-    context.result.relocation_keys.push_back(relocation.key);
-  return std::move(context.result);
-}
-
-CompiledCode compile_block_without_table_list_planning(
-    std::uint64_t pc,
-    std::span<const std::uint32_t> instructions) {
-  JitCompiler compiler{};
-  compiler.set_table_list_planning_enabled(false);
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-CompiledCode compile_block_with_feature_override(
-    std::uint64_t pc, std::span<const std::uint32_t> instructions,
-    ArmFeature feature, bool available) {
-  auto features = host_capabilities().supported;
-  features.set(static_cast<std::size_t>(feature), available);
-  JitCompiler compiler{features};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-namespace {
-
-class PopulationCountProbe final : private JitCompilerFamilies {
-public:
-  [[nodiscard]] std::vector<std::uint32_t> build(bool wide) {
-    Arm64Emitter emitter;
-    bool native_fp = false;
-    attach_family_emitter(&emitter, &native_fp, false);
-    emit_gpr_population_count(wide, 0, 0);
-    emitter.emit(0xd65f'03c0U); // ret
-    const auto words = emitter.finish();
-    return {words.begin(), words.end()};
-  }
-};
-
-} // namespace
-
-std::uint64_t gpr_population_count_for_testing(bool wide,
-                                               std::uint64_t value) {
-  static detail::ExecutableArena arena{16U * 1024U};
-  static void *const code[2] = {
-      arena.store(PopulationCountProbe{}.build(false)),
-      arena.store(PopulationCountProbe{}.build(true)),
-  };
-  using Function = std::uint64_t (*)(std::uint64_t);
-  return sign_jit_function<Function>(code[wide ? 1 : 0])(value);
-}
-
 std::vector<std::uint32_t>
 lower_memory_barrier_for_testing(std::uint32_t instruction, bool native_sb) {
   const auto lowered = lower_memory_barrier(instruction, native_sb);
   return {lowered.words.begin(), lowered.words.begin() + lowered.count};
-}
-
-CompiledCode compile_tracked_block(
-    std::uint64_t pc,
-    std::span<const std::uint32_t> instructions) {
-  JitCompiler compiler{/*link_context=*/nullptr,
-                       /*link_resolver=*/nullptr,
-                       /*track_direct_stores=*/true};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-CompiledCode compile_linked_block(
-    std::uint64_t pc,
-    std::span<const std::uint32_t> instructions) {
-  JitBlockLink link{};
-  const auto resolver = +[](void *context, std::uint64_t target) -> const void * {
-    auto &resolved = *static_cast<JitBlockLink *>(context);
-    resolved.guest_pc = target;
-    return &resolved;
-  };
-  JitCompiler compiler{&link, resolver};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-CompiledCode compile_linked_block_with_capacity(
-    std::uint64_t pc, std::span<const std::uint32_t> instructions,
-    std::size_t capacity) {
-  /* Resolves each distinct target to its own record until the table is
-   * full, after which the compiler must fall back to an unlinked exit. */
-  struct Links final {
-    std::vector<JitBlockLink> records;
-    std::size_t capacity{};
-  } links;
-  links.records.reserve(capacity);
-  links.capacity = capacity;
-  const auto resolver = +[](void *context,
-                            std::uint64_t target) -> const void * {
-    auto &table = *static_cast<Links *>(context);
-    for (auto &record : table.records)
-      if (record.guest_pc == target)
-        return &record;
-    if (table.records.size() >= table.capacity)
-      return nullptr;
-    auto &record = table.records.emplace_back();
-    record.guest_pc = target;
-    return &record;
-  };
-  JitCompiler compiler{&links, resolver};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-CompiledCode compile_indirect_linked_block(
-    std::uint64_t pc,
-    std::span<const std::uint32_t> instructions) {
-  struct Context final {
-    JitBlockLink empty{.guest_pc = 1};
-    JitIndirectLink site{};
-  } context;
-  context.site.source_pc = pc;
-  for (auto &entry : context.site.entries) {
-    entry.guest_pc = 1;
-    entry.link = &context.empty;
-  }
-  const auto resolver =
-      +[](void *opaque, std::uint64_t) -> const void * {
-    return &static_cast<Context *>(opaque)->site;
-  };
-  JitCompiler compiler{&context, nullptr, false, resolver};
-  return copied_code(compiler.compile(pc, instructions));
-}
-
-CompiledCode compile_indirect_linked_block_with_capacity(
-    std::uint64_t pc, std::span<const std::uint32_t> instructions,
-    std::size_t capacity) {
-  JitBlockLink empty{.guest_pc = 1};
-  JitIndirectLinkTable links{capacity, &empty};
-  const auto resolver = +[](void *context,
-                            std::uint64_t source_pc) -> const void * {
-    return static_cast<JitIndirectLinkTable *>(context)->find_or_create(
-        source_pc);
-  };
-  JitCompiler compiler{&links,
-                       /*link_resolver=*/nullptr,
-                       /*track_direct_stores=*/false, resolver};
-  return copied_code(compiler.compile(pc, instructions));
 }
 
 std::vector<std::uint32_t>

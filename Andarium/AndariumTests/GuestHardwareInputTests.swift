@@ -6,6 +6,7 @@ import GuestHostCore
 import SwiftUI
 import Testing
 import UIKit
+import XCTest
 @testable import Andarium
 
 /// A sink that keeps what the guest's input hands it.
@@ -471,12 +472,124 @@ struct GuestHardwareInputTests {
         #expect(!bare.isFirstResponder)
     }
 
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !condition(), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(50))
+    @Test func hidingTheSoftwareKeyboardKeepsTheSameDisplaysHardwareFocus() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let sink = RecordingSink()
+        let input = makeInput(sink)
+        var laidOut: GuestMetalView?
+        func display(software: Bool, hardware: Bool) -> GuestDisplayView {
+            GuestDisplayView(
+                keyboardVisible: .constant(software), scale: .points,
+                hardwareInput: input, hardwareFocus: hardware
+            ) { view, _ in laidOut = view }
         }
-        return condition()
+
+        let host = UIHostingController(rootView: display(software: false, hardware: true))
+        lease.window.rootViewController = host
+        #expect(await eventually { laidOut != nil })
+        let view = try #require(laidOut as? TextGuestMetalView)
+        #expect(view.isFirstResponder, "a closed software keyboard must not take hardware focus")
+        #expect(view.inputView != nil)
+        input.keyDown(usage: 0x04, alphaShift: false)
+
+        host.rootView = display(software: true, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView == nil })
+
+        host.rootView = display(software: false, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView != nil })
+        #expect(sink.events.last == .key(0x04, true), "changing the software keyboard must not lift a held key")
+
+        // These are the display's inputs when a sheet needs the focus and when it gives it back.
+        host.rootView = display(software: false, hardware: false)
+        #expect(await eventually { laidOut === view && !view.isFirstResponder })
+        #expect(sink.events.last == .key(0x04, false))
+        host.rootView = display(software: false, hardware: true)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView != nil })
+
+        host.rootView = display(software: true, hardware: false)
+        #expect(await eventually { laidOut === view && view.isFirstResponder && view.inputView == nil },
+                "software input alone still takes focus")
+    }
+
+    @Test func aSoftwareOnlyDisplayClaimsFocusAsItEntersTheWindow() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let host = UIViewController()
+        lease.window.rootViewController = host
+        let view = TextGuestMetalView(frame: host.view.bounds, device: nil)
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        #expect(!view.isFirstResponder)
+        host.view.addSubview(view)
+        #expect(await eventually { view.isFirstResponder })
+    }
+
+    @Test func aClosedKeyboardIgnoresTextAndHidesItsAssistantGroups() throws {
+        var keys: [UInt16] = []
+        let view = TextGuestMetalView(frame: .zero, device: nil) { code, _ in keys.append(code) }
+        #expect(!view.hasText)
+        #expect(view.inputAssistantItem.leadingBarButtonGroups.isEmpty)
+        #expect(view.inputAssistantItem.trailingBarButtonGroups.isEmpty)
+        view.insertText("a")
+        view.deleteBackward()
+        #expect(keys.isEmpty)
+
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        #expect(view.hasText)
+        view.insertText("a")
+        view.deleteBackward()
+        let a = try #require(LinuxKeyboard.stroke(for: "a")).code
+        #expect(keys == [a, a, LinuxKeyboard.backspace, LinuxKeyboard.backspace])
+
+        func group() -> UIBarButtonItemGroup {
+            let item = UIBarButtonItem(barButtonSystemItem: .done, target: nil, action: nil)
+            return UIBarButtonItemGroup(barButtonItems: [item], representativeItem: nil)
+        }
+        let leading = group()
+        let trailing = group()
+        view.inputAssistantItem.leadingBarButtonGroups = [leading]
+        view.inputAssistantItem.trailingBarButtonGroups = [trailing]
+        view.setKeyboardFocus(softwareVisible: false, hardwareFocus: false)
+        #expect(view.inputAssistantItem.leadingBarButtonGroups.isEmpty)
+        #expect(view.inputAssistantItem.trailingBarButtonGroups.isEmpty)
+        view.setKeyboardFocus(softwareVisible: true, hardwareFocus: false)
+        #expect(view.inputAssistantItem.leadingBarButtonGroups.first === leading)
+        #expect(view.inputAssistantItem.trailingBarButtonGroups.first === trailing)
+    }
+
+    @Test(arguments: [false, true])
+    func anUnrequestedResignClosesTheBinding(hardware: Bool) async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let sink = RecordingSink()
+        let input = makeInput(sink)
+        var software = true
+        var laidOut: TextGuestMetalView?
+        func display(scale: GuestDisplayScale) -> GuestDisplayView {
+            GuestDisplayView(
+                keyboardVisible: Binding(get: { software }, set: { software = $0 }), scale: scale,
+                hardwareInput: input, hardwareFocus: hardware
+            ) { view, _ in laidOut = view as? TextGuestMetalView }
+        }
+        let host = UIHostingController(rootView: display(scale: .points))
+        lease.window.rootViewController = host
+        #expect(await eventually { laidOut?.isFirstResponder == true })
+        let view = try #require(laidOut)
+        #expect(view.inputView == nil)
+        if hardware { input.keyDown(usage: 0x04, alphaShift: false) }
+
+        #expect(view.resignFirstResponder())
+        #expect(await eventually { !software && view.isFirstResponder == hardware })
+        #expect(view.inputView != nil)
+        host.rootView = display(scale: .native)
+        #expect(await eventually { view.scale == .native })
+        view.touchesBegan([UITouch()], with: nil)
+        #expect(laidOut === view && view.isFirstResponder == hardware && view.inputView != nil)
+        if hardware {
+            #expect(sink.events.last == .key(0x04, true))
+            input.keyUp(usage: 0x04)
+            #expect(sink.events.last == .key(0x04, false))
+        }
     }
 
     // MARK: Positions
@@ -614,5 +727,42 @@ struct GuestHardwareInputTests {
         #expect(!AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: unregistered))
         #expect(!AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: environment))
         #expect(AppEntry.isPersonsLaunch(overrides: LaunchOverrides(), environment: [:]))
+    }
+}
+
+@MainActor
+private func eventually(timeout: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return condition()
+}
+
+final class GuestDisplayKeyboardGeometryTests: XCTestCase {
+    @MainActor
+    func testHidingADockedSoftwareKeyboardRestoresTheSafeArea() async throws {
+        let lease = try await HostWindow.take()
+        defer { lease.give() }
+        let input = GuestHardwareInput()
+        var laidOut: GuestMetalView?
+        func display(software: Bool) -> GuestDisplayView {
+            GuestDisplayView(
+                keyboardVisible: .constant(software), scale: .points,
+                hardwareInput: input, hardwareFocus: true
+            ) { view, _ in laidOut = view }
+        }
+        let host = UIHostingController(rootView: display(software: true))
+        lease.window.rootViewController = host
+        let focused = await eventually { laidOut?.isFirstResponder == true }
+        XCTAssertTrue(focused)
+        guard focused else { return }
+        let guide = host.view.keyboardLayoutGuide
+        let docked = await eventually(timeout: .seconds(4)) { guide.layoutFrame.height > 60 }
+        try XCTSkipUnless(docked, "Requires a docked on-screen keyboard; the layout guide does not track a floating or absent keyboard.")
+
+        host.rootView = display(software: false)
+        let hidden = await eventually { guide.layoutFrame.height <= host.view.safeAreaInsets.bottom }
+        XCTAssertTrue(hidden, "Hiding the keyboard should return the guide to the safe area.")
     }
 }

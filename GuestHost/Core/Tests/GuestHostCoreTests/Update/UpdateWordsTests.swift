@@ -3,16 +3,20 @@
 import Foundation
 import Testing
 
+#if os(macOS)
+import Darwin
+import Dispatch
+#endif
+
 @testable import GuestHostCore
 
 private final class Anchor {}
 
-/// The notice's words in each language of the applications. Each lookup names
-/// its language, so the result does not depend on the machine's, and reads the
-/// resource bundle the package ships: a language whose catalog did not make it
-/// into the package fails here.
+/// The notice's words read the resource bundle the package ships. Tests
+/// either name a language or launch with controlled language preferences,
+/// so the results do not depend on the machine's language.
 struct UpdateWordsTests {
-    private static let languages = ["ja", "zh-Hans", "zh-Hant"]
+    private static let languages = ["ja", "zh-Hans", "zh-Hant", "es"]
 
     private static let resources: URL = Bundle(for: Anchor.self).bundleURL
         .deletingLastPathComponent().appendingPathComponent("GuestHostCore_GuestHostCore.bundle")
@@ -76,14 +80,97 @@ struct UpdateWordsTests {
         }
     }
 
-    /// With no language named, the words are the ones the bundle negotiates for
-    /// the process: one of the four the application ships.
-    @Test func theMachinesOwnLanguageIsOneOfTheFour() {
-        let shipped = ["en", "ja", "zh-Hans", "zh-Hant"].map { language in
+    @Test func theCardTitleIsDistinctInEveryLanguage() {
+        let titles = (["en"] + Self.languages).map { language in
             UpdateWords.$language.withValue(Locale(identifier: language)) { UpdateWords.cardTitle }
         }
-        #expect(Set(shipped).count == 4)
-        #expect(shipped.contains(UpdateWords.cardTitle), "\(UpdateWords.cardTitle)")
+        #expect(Set(titles).count == 5)
+    }
+
+    #if os(macOS)
+    @Test func unoverriddenUpdateWordsFollowTheApplicationLanguage() throws {
+        let probeKey = "GUESTHOST_UPDATE_WORDS_PROBE"
+        var environment = ProcessInfo.processInfo.environment
+        if let result = environment[probeKey] {
+            let resourceURL = Bundle.main.bundleURL.appendingPathComponent(Self.resources.lastPathComponent)
+            let words = try #require(Bundle(url: resourceURL))
+            try #require(Bundle.main.preferredLocalizations.first == "ja")
+            try #require(words.preferredLocalizations.first == "es")
+            try UpdateWords.cardTitle.write(to: URL(fileURLWithPath: result), atomically: true, encoding: .utf8)
+            return
+        }
+
+        // Bundle.main and the language preferences are process-wide. Relaunch
+        // just this test as a Japanese/English app, allowing the package to
+        // pick Spanish for itself so the two lookups cannot agree by accident.
+        let files = FileManager.default
+        let scratch = Self.resources.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: scratch) }
+        let app = scratch.appendingPathComponent("UpdateWordsProbe.app")
+        let contents = app.appendingPathComponent("Contents")
+        let executable = contents.appendingPathComponent("MacOS/UpdateWordsProbe")
+        try files.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleExecutable": executable.lastPathComponent,
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleLocalizations": ["ja"],
+            "CFBundleAllowMixedLocalizations": true,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Info.plist"))
+        try files.copyItem(at: try #require(Bundle.main.executableURL), to: executable)
+        // The bundle-root candidate works with both SwiftPM resource accessors.
+        try files.copyItem(at: Self.resources, to: app.appendingPathComponent(Self.resources.lastPathComponent))
+        environment.removeValue(forKey: "PACKAGE_RESOURCE_BUNDLE_PATH")
+        environment.removeValue(forKey: "PACKAGE_RESOURCE_BUNDLE_URL")
+
+        let result = scratch.appendingPathComponent("title.txt")
+        let probe = Process()
+        probe.executableURL = executable
+        var arguments: [String] = []
+        // With a separate test bundle, the SwiftPM runner needs its executable path.
+        if CommandLine.arguments.contains("--test-bundle-path") {
+            let testBundle = try #require(Bundle(for: Anchor.self).executableURL)
+            arguments += ["--test-bundle-path", testBundle.path]
+        }
+        probe.arguments = arguments + [
+            "--testing-library", "swift-testing", "--filter",
+            "^GuestHostCoreTests\\.UpdateWordsTests/unoverriddenUpdateWordsFollowTheApplicationLanguage",
+            "-AppleLanguages", "(es, ja, en)",
+        ]
+        environment[probeKey] = result.path
+        probe.environment = environment
+        let finished = DispatchSemaphore(value: 0)
+        probe.terminationHandler = { _ in finished.signal() }
+        try probe.run()
+        let completed = finished.wait(timeout: .now() + 30) == .success
+        if !completed && probe.isRunning {
+            kill(probe.processIdentifier, SIGKILL)
+            _ = finished.wait(timeout: .now() + 5)
+        }
+        try #require(completed, "The update-language probe timed out")
+        try #require(probe.terminationStatus == 0, "The update-language probe could not establish its fixture")
+        let title = try String(contentsOf: result, encoding: .utf8)
+        #expect(title == text("Update available", in: "ja"))
+    }
+    #endif
+
+    @Test func spanishUpdateWordsRequireAnApplicationThatOffersSpanish() {
+        let preferences = ["es", "en"]
+        let deckarium = Bundle.preferredLocalizations(from: ["en", "ja", "zh-Hans", "zh-Hant"], forPreferences: preferences)
+        let andarium = Bundle.preferredLocalizations(from: deckarium + ["es"], forPreferences: preferences)
+        let deckariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(deckarium)) {
+            UpdateWords.cardTitle
+        }
+        let andariumTitle = UpdateWords.$language.withValue(UpdateWords.applicationLocale(andarium)) {
+            UpdateWords.cardTitle
+        }
+        #expect(deckariumTitle == "Update available")
+        #expect(andariumTitle == text("Update available", in: "es"))
+        #expect(andariumTitle != deckariumTitle)
+        #expect(UpdateWords.applicationLocale([]).identifier == "en")
+        #expect(UpdateWords.applicationLocale(["Base"]).identifier == "en")
     }
 
     @Test(arguments: UpdateWordsTests.languages)
@@ -125,6 +212,7 @@ struct UpdateWordsTests {
         #expect(line("ja") == "Andarium 1.1 (16)が公開されました。現在のバージョンは1.0 (15)です。")
         #expect(line("zh-Hans") == "Andarium 1.1 (16)已推出。你当前的版本为1.0 (15)。")
         #expect(line("zh-Hant") == "Andarium 1.1 (16)已推出。你目前的版本為1.0 (15)。")
+        #expect(line("es") == "Ya está disponible Andarium 1.1 (16). Tienes la versión 1.0 (15).")
     }
 
     @Test(arguments: UpdateWordsTests.languages)

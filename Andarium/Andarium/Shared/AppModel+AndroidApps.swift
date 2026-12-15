@@ -251,7 +251,7 @@ extension AppModel {
         AppOpenSituation(
             phase: phase, plan: plan, verdict: lifecycle.startVerdict(.normal, host: host, plan: plan),
             holdsGuestFiles: snapshotActivity.holdsGuestFiles, spacePaused: spacePause != nil, guestBusy: guestIsBusy,
-            restoring: androidApps.restoring)
+            restoring: androidApps.restoring, waitsForStikDebug: jitCoordinator.startWaitsForStikDebug)
     }
 
     /// The guest is being erased (or another task works on its files behind
@@ -493,6 +493,24 @@ extension AppModel {
             listTheChangeOwed()
             startOwedFirstListing()
         }
+    }
+
+    /// Home's call to StikDebug stopped waiting for a debugger. A request that
+    /// waited for it goes on when the wait ended because a preparation began
+    /// or the memory was prepared already: its start then waits for that
+    /// preparation, as any start does. Any other end (the time ran out,
+    /// StikDebug did not open, Home was left) drops it, so that nothing starts
+    /// by itself after a wait that got no JIT.
+    func androidAppsStikDebugWaitEnded() {
+        guard androidApps.open.pending != nil else { return }
+        let preparing: Bool
+        switch jit.region {
+        case .preparing, .prepared: preparing = true
+        case .unprepared, .failed: preparing = false
+        }
+        let effect = androidApps.open.stikDebugWaitEnded(
+            preparing: preparing, in: androidAppOpenSituation, now: Date())
+        performAndroidAppEffect(effect)
     }
 
     /// "Don't open": the request is dropped, and Android keeps starting.

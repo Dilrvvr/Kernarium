@@ -535,7 +535,7 @@ template<bool WatchFloating, bool Checked = false>
 	cpu.rflags &= ~rflags_resume;
 	cpu.exception_checks =
 		Checked ? checked_run_checks(cpu) : gadget_checks(cpu);
-	executor.enter_engine();
+	executor.enter_engine(&context, &cpu);
 	clear_host_floating_exceptions();
 	auto result = uml_x86_64_gadget_enter(
 		native_stream.data(), &cpu, &context);

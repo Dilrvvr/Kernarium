@@ -19,7 +19,9 @@ import share_rows as rows  # noqa: E402
 
 
 def record(mode: str, children: int, sums: dict[int, int] | None = None, tail: str = "") -> str:
-    lines = [f"sequential child {i} sum={(sums or {}).get(i, 0x1000 + i):#x}" for i in range(children)]
+    lines = [
+        f"sequential child {i} sum={(sums or {}).get(i, 0x1000 + i):#x}" for i in range(children)
+    ]
     lines.append(f"done mode={mode}")
     return "\n".join(lines) + tail + "\nrc=0\n"
 
@@ -49,7 +51,9 @@ class RunTest(unittest.TestCase):
 
     def test_a_row_that_answers_no_fails(self):
         with self.assertRaises(rows.ShareFailure):
-            rows.run_mode(shell_of(record("fork", 16, tail="\nround 0: the pressure took effect: NO")), "fork")
+            rows.run_mode(
+                shell_of(record("fork", 16, tail="\nround 0: the pressure took effect: NO")), "fork"
+            )
 
     def test_no_closing_record_fails(self):
         with self.assertRaises(rows.ShareFailure):
@@ -132,8 +136,10 @@ class CountsTest(unittest.TestCase):
                 rows.check_counts("pressure", bad, 176)
 
 
-EVICT = ["# control: 256 of 256 pages cached before, 0 after",
-         "# libz.so: 0 faults read pages back before the eviction, 0 after"]
+EVICT = [
+    "# control: 256 of 256 pages cached before, 0 after",
+    "# libz.so: 0 faults read pages back before the eviction, 0 after",
+]
 
 
 class EvictTest(unittest.TestCase):
@@ -147,8 +153,10 @@ class EvictTest(unittest.TestCase):
         self.assertIn("3 faults read libz.so's pages back", text)
 
     def test_a_control_that_kept_its_pages_cannot_observe_eviction(self):
-        for control in ("# control: 256 of 256 pages cached before, 3 after",
-                        "# control: 20 of 256 pages cached before, 0 after"):
+        for control in (
+            "# control: 256 of 256 pages cached before, 3 after",
+            "# control: 20 of 256 pages cached before, 0 after",
+        ):
             with self.assertRaises(rows.ShareFailure):
                 rows.check_counts("evict", {"shared": 30}, 176, [control, EVICT[1]])
 
@@ -167,12 +175,19 @@ class EvictTest(unittest.TestCase):
 
 
 def pressure_round(number: int, faults: int) -> str:
-    return f"# round {number}: {faults} faults read libz.so's pages back; the pressure child exited 0"
+    return (
+        f"# round {number}: {faults} faults read libz.so's pages back; the pressure child exited 0"
+    )
 
 
 def stock_records(pressure: list[int], evicted: int) -> dict[str, list[str]]:
-    return {"pressure": [pressure_round(n, f) for n, f in enumerate(pressure)],
-            "evict": [EVICT[0], f"# libz.so: 0 faults read pages back before the eviction, {evicted} after"]}
+    return {
+        "pressure": [pressure_round(n, f) for n, f in enumerate(pressure)],
+        "evict": [
+            EVICT[0],
+            f"# libz.so: 0 faults read pages back before the eviction, {evicted} after",
+        ],
+    }
 
 
 class StockReadbackTest(unittest.TestCase):
@@ -183,17 +198,24 @@ class StockReadbackTest(unittest.TestCase):
     rows hold the mechanism, and the rows must still have printed it."""
 
     def test_the_count_is_printed_whatever_it_is(self):
-        for pressure, evicted in (([0, 2, 0, 1], 0), ([0, 0, 0, 0], 1), ([1, 3, 2, 0], 2),
-                                  ([0, 0, 0, 0], 0)):
+        for pressure, evicted in (
+            ([0, 2, 0, 1], 0),
+            ([0, 0, 0, 0], 1),
+            ([1, 3, 2, 0], 2),
+            ([0, 0, 0, 0], 0),
+        ):
             text = rows.check_readbacks(stock_records(pressure, evicted))
             self.assertIn(f"{sum(pressure) + evicted} faults", text)
             self.assertIn("informational", text)
 
     def test_a_row_without_its_counts_fails(self):
         records = stock_records([1, 1, 1, 1], 1)
-        for broken in ({"pressure": [], "evict": records["evict"]},
-                       {"pressure": records["pressure"], "evict": []},
-                       {"evict": records["evict"]}, {"pressure": records["pressure"]}):
+        for broken in (
+            {"pressure": [], "evict": records["evict"]},
+            {"pressure": records["pressure"], "evict": []},
+            {"evict": records["evict"]},
+            {"pressure": records["pressure"]},
+        ):
             with self.assertRaises(rows.ShareFailure):
                 rows.check_readbacks(broken)
 
@@ -208,10 +230,14 @@ RECLAIM = [reclaim_round(), reclaim_round(after=9), reclaim_round(after=8, fault
 GOOD_ROUNDS = [{"rehash": 2}, {"rehash": 14}, {"rehash": 9}]
 
 
-def reclaim_counts(delta: dict[str, int], record: list[str] = RECLAIM,
-                   per_round: list[dict[str, int]] | None = None) -> str:
-    return rows.check_counts("reclaim", delta, 176, record,
-                             GOOD_ROUNDS if per_round is None else per_round)
+def reclaim_counts(
+    delta: dict[str, int],
+    record: list[str] = RECLAIM,
+    per_round: list[dict[str, int]] | None = None,
+) -> str:
+    return rows.check_counts(
+        "reclaim", delta, 176, record, GOOD_ROUNDS if per_round is None else per_round
+    )
 
 
 class ReclaimTest(unittest.TestCase):
@@ -236,8 +262,11 @@ class ReclaimTest(unittest.TestCase):
         # The pages a round gives back to the frames of two rounds before are
         # answered by the verdicts of those frames: the first round hashes, the
         # others do not.
-        for delta in ({"shared": 100, "verified": 0}, {"shared": 100, "verified": 15},
-                      {"shared": 100, "verified": 36}):
+        for delta in (
+            {"shared": 100, "verified": 0},
+            {"shared": 100, "verified": 15},
+            {"shared": 100, "verified": 36},
+        ):
             with self.assertRaises(rows.ShareFailure):
                 reclaim_counts(delta)
 
@@ -270,15 +299,18 @@ class ReclaimTest(unittest.TestCase):
         # The row observes the reuse itself: a round after the first in which
         # the framework hashed no page because an epoch had moved did not
         # exercise the epoch, whatever the allocator did.
-        for bad in ([{"rehash": 2}, {"rehash": 0}, {"rehash": 9}],
-                    [{"rehash": 2}, {"rehash": 14}, {"rehash": 0}],
-                    [{"rehash": 0}, {"rehash": 0}, {"rehash": 0}]):
+        for bad in (
+            [{"rehash": 2}, {"rehash": 0}, {"rehash": 9}],
+            [{"rehash": 2}, {"rehash": 14}, {"rehash": 0}],
+            [{"rehash": 0}, {"rehash": 0}, {"rehash": 0}],
+        ):
             with self.assertRaises(rows.ShareFailure) as caught:
                 reclaim_counts({"shared": 8, "verified": 90}, per_round=bad)
             self.assertIn("cannot observe the reuse", str(caught.exception))
         # The first round has no earlier epoch of a frame to be given back to.
-        reclaim_counts({"shared": 8, "verified": 90},
-                       per_round=[{"rehash": 0}, {"rehash": 1}, {"rehash": 1}])
+        reclaim_counts(
+            {"shared": 8, "verified": 90}, per_round=[{"rehash": 0}, {"rehash": 1}, {"rehash": 1}]
+        )
 
     def test_a_run_without_the_count_of_each_round_fails(self):
         for missing in (None, [], GOOD_ROUNDS[:2], [{"shared": 1}] * 3):
@@ -302,8 +334,9 @@ class RoundsTest(unittest.TestCase):
     def test_a_round_reports_its_own_children(self):
         # The first round also runs the children that precede the eviction.
         for number, children in enumerate((6, 3, 3)):
-            lines = rows.run_mode(shell_of(record("reclaim", children, tail="\n" + RECLAIM[0])),
-                                  "reclaim", number)
+            lines = rows.run_mode(
+                shell_of(record("reclaim", children, tail="\n" + RECLAIM[0])), "reclaim", number
+            )
             self.assertEqual(len(lines), children + 2)
         for number, children in ((0, 3), (1, 6), (2, 12)):
             with self.assertRaises(rows.ShareFailure):

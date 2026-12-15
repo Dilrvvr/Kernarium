@@ -35,10 +35,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(__APPLE__) && defined(__aarch64__)
 #include <mach/arm/thread_status.h>
 #include <sys/ucontext.h>
-#endif
 
 #include "jni_abi.hpp"
 #include "jni_shim.hpp"
@@ -4982,18 +4980,16 @@ void check_stale_and_interior_readers_during_churn_see_no_block_or_a_published_l
 // the row pauses the load itself: the record is the platform's memory, supplied by the fake map_record, and its first page is
 // protected; the first acquire load of that page faults, the handler answers the load with the zero word that was there, and
 // holds the thread while another thread publishes a block at exactly the queried address, then lets the load's thread go on.
-// It exists in the test target only, on an arm64 macOS host (the handler reads the AArch64 instruction and the Mach thread
-// state), and not under a sanitizer (whose runtime makes the load). The handler accepts only a 32-bit LDAR or LDAPR and stops
-// the process with a message at any other fault; the hold is bounded; and the page, the handlers and the record are restored
-// on every way out of the row.
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
-#if defined(__has_feature)
+// It exists in the test target only (the handler reads the AArch64 instruction and the Mach thread state), and not under a
+// sanitizer (whose runtime makes the load). The handler accepts only a 32-bit LDAR or LDAPR and stops the process with a
+// message at any other fault; the hold is bounded; and the page, the handlers and the record are restored on every way out of
+// the row.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#define UML_OLDAPP_NO_LOAD_PAUSE 1
+#elif defined(__has_feature)
 #if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
 #define UML_OLDAPP_NO_LOAD_PAUSE 1
 #endif
-#endif
-#else
-#define UML_OLDAPP_NO_LOAD_PAUSE 1
 #endif
 
 #ifndef UML_OLDAPP_NO_LOAD_PAUSE
@@ -5098,7 +5094,7 @@ private:
 void check_get_object_ref_type_looks_at_the_record_once() {
     constexpr const char* kCase = "check_get_object_ref_type_looks_at_the_record_once";
 #ifdef UML_OLDAPP_NO_LOAD_PAUSE
-    std::printf("%s: skipped: it intercepts an AArch64 acquire load in the signal context, so it needs an arm64 macOS host and no sanitizer\n",
+    std::printf("%s: skipped: it intercepts an AArch64 acquire load in the signal context, so it cannot run under a sanitizer\n",
                 kCase);
 #else
     ProtectedRecord record(shadow_record_bytes(sizeof(g_shadow_region)));

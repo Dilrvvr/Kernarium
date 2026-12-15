@@ -57,6 +57,7 @@ namespace uml::cpu::arm64::aarch32::detail::fp {
 /* Floating point to a 32-bit integer, rounding as the instruction names:
  * toward zero (z), to nearest even (n), toward plus infinity (p), toward
  * minus infinity (m); signed (s) or unsigned (u). */
+// clang-format off
 #define UML_A32_FP_TO_INT(name, insn)                                                        \
 	[[nodiscard]] inline std::uint32_t name(std::uint16_t a) noexcept                    \
 	{                                                                                    \
@@ -76,6 +77,7 @@ namespace uml::cpu::arm64::aarch32::detail::fp {
 		__asm__ volatile("fmov d1, %1\n\t" insn " %w0, d1" : "=r"(r) : "r"(a) : "v1"); \
 		return r;                                                                    \
 	}
+// clang-format on
 
 UML_A32_FP_TO_INT(to_int_zs, "fcvtzs")
 UML_A32_FP_TO_INT(to_int_zu, "fcvtzu")

@@ -31,9 +31,7 @@ import sys
 from pathlib import Path
 
 RULES = {
-    "server-variable": re.compile(
-        r"ANDROID_ADB_SERVER_(?:PORT|ADDRESS)|ADB_SERVER_SOCKET"
-    ),
+    "server-variable": re.compile(r"ANDROID_ADB_SERVER_(?:PORT|ADDRESS)|ADB_SERVER_SOCKET"),
     "port-flag": re.compile(r"(?i:\badb).*(?<![\w-])-P(?![\w-])"),
     "kill-server": re.compile(r"(?<![\w-])kill-server(?![\w-])"),
 }
@@ -65,13 +63,9 @@ def candidate_paths(root: Path) -> list[str]:
         paths = []
         for directory, names, files in os.walk(root):
             names[:] = [n for n in names if n not in EXCLUDED_ROOT_DIRECTORIES]
-            paths += [
-                os.path.relpath(os.path.join(directory, name), root) for name in files
-            ]
+            paths += [os.path.relpath(os.path.join(directory, name), root) for name in files]
     return sorted(
-        path
-        for path in set(paths)
-        if path.split("/", 1)[0] not in EXCLUDED_ROOT_DIRECTORIES
+        path for path in set(paths) if path.split("/", 1)[0] not in EXCLUDED_ROOT_DIRECTORIES
     )
 
 

@@ -12,8 +12,11 @@ A request that fits once everything is released can therefore be
 refused again a few milliseconds after the release.
 
 kk_freed_memory_bytes(), exported by the driver library, is the sum of
-the heaps the process's devices have made and destroyed; imports are
-not counted. It is raised after the heap is released.
+the heaps the process's devices have made and destroyed. An import is
+not counted, whether it is host memory or a Metal heap the holder lends
+through VK_EXT_external_memory_metal: freeing its memory only releases the
+device's reference, and the holder keeps the heap. It is raised after
+the heap is released.
 
 kk_wait_for_pool_headroom(timeout_ms), also exported, polls the
 process pool's headroom until it holds the request the calling thread
@@ -24,37 +27,59 @@ waits for nothing.
 test_device_memory_pool checks that the wait runs out against a full
 pool, ends when the pool reports the room, forgets the refusal and
 leaves a thread with none alone, and that a freed heap is counted.
+test_imported_host_memory checks that freeing a host-pointer import,
+or the memory made from a lent Metal heap, counts nothing and leaves the
+heap alive.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_bo.c                |  4 +-
- src/kosmickrisp/vulkan/kk_device.h            |  2 +
- .../vulkan/kk_device_memory_pool.c            | 72 ++++++++++++++---
- .../vulkan/kk_device_memory_pool.h            | 17 ++++
- .../vulkan/tests/test_device_memory_pool.c    | 78 +++++++++++++++++++
- 5 files changed, 162 insertions(+), 11 deletions(-)
+ src/kosmickrisp/vulkan/kk_bo.c                |   6 +-
+ src/kosmickrisp/vulkan/kk_bo.h                |   3 +
+ src/kosmickrisp/vulkan/kk_device.h            |   2 +
+ src/kosmickrisp/vulkan/kk_device_memory.c     |   1 +
+ .../vulkan/kk_device_memory_pool.c            |  73 ++++++++++--
+ .../vulkan/kk_device_memory_pool.h            |  26 +++++
+ .../vulkan/tests/test_device_memory_pool.c    | 106 +++++++++++++++++-
+ .../vulkan/tests/test_imported_host_memory.m  |  59 +++++++++-
+ 8 files changed, 260 insertions(+), 16 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_bo.c b/src/kosmickrisp/vulkan/kk_bo.c
-index b02c2cbbb4b1a1518c986f752dafe64d77a15a05..5cb334fbd59bc3d22fe00f809e0af53897d015b8 100644
+index 512bfc094421c834d5c5adcb5e8b045a3452eb19..cb18a35a968343783f612ac83cab1dfb917d871e 100644
 --- a/src/kosmickrisp/vulkan/kk_bo.c
 +++ b/src/kosmickrisp/vulkan/kk_bo.c
-@@ -113,8 +113,10 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
+@@ -120,8 +120,12 @@ kk_destroy_bo(struct kk_device *dev, struct kk_bo *bo)
  
     mtl_release(bo->map);
  
 -   if (bo->mtl_handle)
 +   if (bo->mtl_handle) {
        mtl_release(bo->mtl_handle);
-+      kk_freed_memory_add(bo->size_B);
++      /* An import is released, not freed: the holder keeps the heap. */
++      if (!bo->imported)
++         kk_freed_memory_add(bo->size_B);
 +   }
  
     FREE(bo);
  }
+diff --git a/src/kosmickrisp/vulkan/kk_bo.h b/src/kosmickrisp/vulkan/kk_bo.h
+index e359a9df02be81f950fac61de581963a0ac274ce..9e7ba8042f1b47b1b6d0d630c3861850531e2795 100644
+--- a/src/kosmickrisp/vulkan/kk_bo.h
++++ b/src/kosmickrisp/vulkan/kk_bo.h
+@@ -23,6 +23,9 @@ struct kk_bo {
+    uint64_t size_B;
+    uint64_t gpu; // GPU address
+    void *cpu;    // CPU address
++   /* The heap is the holder's (VK_EXT_external_memory_metal): the device keeps
++    * a reference to it and made none of its bytes. */
++   bool imported;
+ };
+ 
+ struct kk_ptr {
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 2c08ef87c40a6c4d5c6204a058ebe861bd3c58fe..4995b6b8eb30ba8e4aeec6025e378be073930c26 100644
+index 4d35dfb458f3e98c19f84f5c3db8e46d8c4cd7c7..6268f4d67ac5f434a310e7be9ceb27572bef6f00 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -250,6 +250,8 @@ VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
+@@ -227,6 +227,8 @@ VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
   * the count does not. */
  void kk_imported_host_memory_add(uint64_t bytes);
  void kk_imported_host_memory_sub(uint64_t bytes);
@@ -63,8 +88,20 @@ index 2c08ef87c40a6c4d5c6204a058ebe861bd3c58fe..4995b6b8eb30ba8e4aeec6025e378be0
  
  static inline struct kk_physical_device *
  kk_device_physical(const struct kk_device *dev)
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+index 8c53d68337dfbcb45ee90f7d90fe74d50dac486e..f928d036f8ea1d345bf1c984d33b588a109a455e 100644
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -127,6 +127,7 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
+          /* We only support heaps since that's the backing for all our memory
+           * and simplifies implementation */
+          mem->bo->mtl_handle = mtl_retain(metal_info->handle);
++         mem->bo->imported = true;
+          mem->bo->map =
+             mtl_new_buffer_with_length(mem->bo->mtl_handle, mem->vk.size, 0u);
+          mem->bo->size_B = mtl_heap_get_size(mem->bo->mtl_handle);
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.c b/src/kosmickrisp/vulkan/kk_device_memory_pool.c
-index 3d0a9095d622cdc67ef400923e15ad256984bcb7..cbaf99b46a8b2b65852dc8c9c2d837a0b3121849 100644
+index 3d0a9095d622cdc67ef400923e15ad256984bcb7..6c66f2f8f690f6a31381150dde53b1feb99a3c42 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.c
 @@ -8,6 +8,7 @@
@@ -114,14 +151,15 @@ index 3d0a9095d622cdc67ef400923e15ad256984bcb7..cbaf99b46a8b2b65852dc8c9c2d837a0
     return admitted;
  }
  
-@@ -122,3 +132,45 @@ kk_imported_host_memory_bytes(void)
+@@ -122,3 +132,46 @@ kk_imported_host_memory_bytes(void)
  {
     return p_atomic_read(&kk_imported_host_memory_B);
  }
 +
-+/* Device memory the process's devices have freed. Counted after the heap is
-+ * released, so a reader that sees the bytes can rely on Metal having dropped
-+ * them. */
++/* Device memory the process's devices have freed. Counted after the device
++ * releases the heap, which returns the memory only if nothing else holds the
++ * heap: a VkBuffer still bound to the memory, or an exported handle, keeps it,
++ * so a reader may find less room than the count says. */
 +static uint64_t kk_freed_memory_B;
 +
 +void
@@ -161,42 +199,51 @@ index 3d0a9095d622cdc67ef400923e15ad256984bcb7..cbaf99b46a8b2b65852dc8c9c2d837a0
 +   }
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-index d2f90139e898f7e8645462889f6c760ed91ab6be..5536479de76e63079f455f294f330af95783d07e 100644
+index a6b8d4ffcaa741db4c0931a2b50ba82f3f266882..bfe1e97ed37c3679f314384894937153b88ea40f 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,9 @@
  
  #pragma once
  
 +#include <stdbool.h>
- #include <stdint.h>
- 
++#include <stdint.h>
++
  #include <vulkan/vulkan_core.h>
-@@ -97,6 +98,22 @@ uint64_t kk_release_cached_memory(void);
+ 
+ #ifdef __cplusplus
+@@ -85,6 +88,29 @@ void kk_set_device_memory_pool(const VkDeviceMemoryPoolCreateInfoKK *pPool);
   * library. */
  uint64_t kk_imported_host_memory_bytes(void);
  
 +/* The bytes of device memory the process's devices have freed since they
 + * started: the heaps they made and destroyed, never an import. A host that
 + * releases memory on a refused thread's behalf reads it before and after, to
-+ * learn whether the release freed anything. Exported by the driver library. */
++ * learn whether the release freed anything. A heap that something else still
++ * holds, a VkBuffer bound to its memory or an exported handle, counts when the
++ * device lets go of it, not when Metal does. Exported by the driver library. */
 +uint64_t kk_freed_memory_bytes(void);
 +
-+/* Waits until the pool has the room for the request it last refused the
-+ * calling thread, or for timeout_ms; the refusal is forgotten either way. Memory a device frees counts in Metal's
-+ * allocation at once but in the graphics ledger a short while later, and the
-+ * pool counts the larger of the two, so a request that fits once everything
-+ * is released can still be refused for a few milliseconds. Returns true when
-+ * the room is there, or when this thread has been refused nothing. Exported
-+ * by the driver library; the calling thread may hold no lock of a device or
-+ * of the pool. */
++/* Waits until the process pool has the room for the request it last refused
++ * the calling thread, or for timeout_ms; the refusal is forgotten either way.
++ * Only the process pool is polled: a pool a device was given of its own is not
++ * waited on, and with no process pool the room is always there. The request
++ * is the thread's last refusal even when its caller never saw it (an essential
++ * heap is made although the pool refused it), so a wait after another failure
++ * can wait for that older request until the timeout.
++ * Memory a device frees counts in Metal's allocation at once but in the
++ * graphics ledger a short while later, and the pool counts the larger of the
++ * two, so a request that fits once everything is released can still be
++ * refused for a few milliseconds. Returns true when the room is there, or
++ * when this thread has been refused nothing. Exported by the driver library;
++ * the calling thread may hold no lock of a device or of the pool. */
 +bool kk_wait_for_pool_headroom(uint32_t timeout_ms);
 +
  #ifdef __cplusplus
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
-index e3e9b1349d4309cb1a106bfcb34d580335f7cb6c..2eb8fe7ac47d99507a639525c22a1e1139d0d49e 100644
+index 253491aa7827930887a606900e297fe16a01dac6..a76cc6160742a23dddfd15bf4f19364e3f3806b5 100644
 --- a/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 +++ b/src/kosmickrisp/vulkan/tests/test_device_memory_pool.c
 @@ -18,8 +18,11 @@
@@ -211,28 +258,33 @@ index e3e9b1349d4309cb1a106bfcb34d580335f7cb6c..2eb8fe7ac47d99507a639525c22a1e11
  
  #include "kosmickrisp/vulkan/kk_device_memory_pool.h"
  #include "kk_test.h"
-@@ -32,6 +35,9 @@ struct pool {
+@@ -32,6 +35,11 @@ struct pool {
      * way. */
     VkDeviceSize live_B, reserved_B;
     unsigned reserves, refusals, releases;
 +   /* When not UINT64_MAX, the headroom the pool reports, whatever it holds:
 +    * the ledger a pool counts by can lag behind what was freed. */
 +   _Atomic VkDeviceSize headroom_override_B;
++   /* How often the pool was asked for its headroom. */
++   _Atomic unsigned headroom_calls;
  };
  
  static VkDeviceSize
-@@ -67,6 +73,9 @@ static VkDeviceSize VKAPI_PTR
+@@ -66,7 +74,11 @@ pool_release(void *data, VkDeviceSize size)
+ static VkDeviceSize VKAPI_PTR
  pool_headroom(void *data)
  {
-    const struct pool *pool = data;
+-   const struct pool *pool = data;
++   struct pool *pool = data;
++   atomic_fetch_add(&pool->headroom_calls, 1u);
 +   const VkDeviceSize override_B = atomic_load(&pool->headroom_override_B);
 +   if (override_B != UINT64_MAX)
 +      return override_B;
     const VkDeviceSize used_B = pool->live_B + pool->reserved_B;
     return used_B < pool->limit_B ? pool->limit_B - used_B : 0u;
  }
-@@ -112,12 +121,46 @@ release(const struct kk_test_device *t, VkDeviceSize size, VkDeviceMemory memory
-       pool->live_B -= charge_B(size);
+@@ -166,12 +178,46 @@ make_other_storage(const struct kk_test_device *t)
+    destroy_event(t->device, event, NULL);
  }
  
 +static double
@@ -278,7 +330,7 @@ index e3e9b1349d4309cb1a106bfcb34d580335f7cb6c..2eb8fe7ac47d99507a639525c22a1e11
     VkDeviceMemoryPoolCreateInfoKK info = pool_info(&process);
     kk_set_device_memory_pool(&info);
  
-@@ -152,9 +195,43 @@ main(void)
+@@ -206,17 +252,72 @@ main(void)
     CHECK(allocate(&t, host_type, 16384u, &extra, &process) ==
           VK_ERROR_OUT_OF_DEVICE_MEMORY);
  
@@ -291,38 +343,68 @@ index e3e9b1349d4309cb1a106bfcb34d580335f7cb6c..2eb8fe7ac47d99507a639525c22a1e11
 +   CHECK(now_ms() - start >= 50.0);
 +   CHECK(kk_wait_for_pool_headroom(60));
 +
-+   /* A refusal of 32 MiB waits until the pool reports that room, which is
-+    * when a lagging ledger catches up with what was freed, and not longer. */
++   /* A refusal of 32 MiB is not satisfied by room for less. */
++   CHECK(allocate(&t, device_type, MIB(32), &extra, &process) ==
++         VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   atomic_store(&process.headroom_override_B, MIB(32) - 1u);
++   CHECK(!kk_wait_for_pool_headroom(40));
++   atomic_store(&process.headroom_override_B, UINT64_MAX);
++
++   /* It waits until the pool reports that room, which is when a lagging
++    * ledger catches up with what was freed, and not longer. */
 +   CHECK(allocate(&t, device_type, MIB(32), &extra, &process) ==
 +         VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +   struct relief relief = {&process, 80, MIB(32)};
 +   pthread_t relieved;
 +   CHECK(pthread_create(&relieved, NULL, relieve, &relief) == 0);
 +   start = now_ms();
++   const unsigned asked = atomic_load(&process.headroom_calls);
 +   CHECK(kk_wait_for_pool_headroom(5000));
 +   const double waited = now_ms() - start;
++   const unsigned polls = atomic_load(&process.headroom_calls) - asked;
 +   CHECK(pthread_join(relieved, NULL) == 0);
 +   CHECK(waited >= 60.0 && waited < 2500.0);
++   /* It polls, rather than spins: a few times per 80 ms, not thousands. */
++   CHECK(polls >= 2u && polls < 200u);
 +   atomic_store(&process.headroom_override_B, UINT64_MAX);
 +
-+   /* A thread the pool has refused nothing waits for nothing. */
++   /* A thread the pool has refused nothing waits for nothing, even while
++    * another thread's refusal of a full pool stands. */
++   CHECK(allocate(&t, device_type, MIB(32), &extra, &process) ==
++         VK_ERROR_OUT_OF_DEVICE_MEMORY);
 +   bool unrefused = false;
 +   pthread_t other;
 +   CHECK(pthread_create(&other, NULL, wait_without_refusal, &unrefused) == 0);
 +   CHECK(pthread_join(other, NULL) == 0);
 +   CHECK(unrefused);
++   CHECK(!kk_wait_for_pool_headroom(20));
 +
+    /* The storage the device keeps for itself is counted once Metal does and
+     * never refused, so a full pool charges none of it. */
+    const unsigned charged = process.reserves;
+    make_other_storage(&t);
+    CHECK(process.reserves == charged);
+ 
 +   /* A heap the device frees is counted, once it has gone. */
 +   const uint64_t freed = kk_freed_memory_bytes();
 +
     /* A refusal leaves the device as it was: what is freed can be allocated
-     * again, in pieces as well. */
+-    * again, in pieces as well. */
++    * again, in pieces as well. A request the thread is admitted afterwards
++    * does not take the refusal back: the room that fits it is not the room
++    * the refused one needs. */
++   CHECK(allocate(&t, device_type, MIB(32), &extra, &process) ==
++         VK_ERROR_OUT_OF_DEVICE_MEMORY);
     release(&t, MIB(32), memory[0], &process);
-+   CHECK(kk_freed_memory_bytes() - freed >= MIB(32));
++   CHECK(kk_freed_memory_bytes() - freed >= MIB(32) &&
++         kk_freed_memory_bytes() - freed < MIB(64));
     CHECK(allocate(&t, device_type, MIB(16), &memory[0], &process) ==
           VK_SUCCESS);
++   CHECK(!kk_wait_for_pool_headroom(20));
     VkDeviceMemory visible = VK_NULL_HANDLE;
-@@ -196,6 +273,7 @@ main(void)
+    CHECK(allocate(&t, host_type, MIB(16), &visible, &process) == VK_SUCCESS);
+    CHECK(process.live_B == MIB(96));
+@@ -256,6 +357,7 @@ main(void)
     /* A device that names a pool itself charges that one, and the process's
      * is left alone. */
     struct pool own = {.limit_B = MIB(64)};
@@ -330,3 +412,108 @@ index e3e9b1349d4309cb1a106bfcb34d580335f7cb6c..2eb8fe7ac47d99507a639525c22a1e11
     VkDeviceMemoryPoolCreateInfoKK own_info = pool_info(&own);
     process.limit_B = 0u;
     const unsigned process_reserves = process.reserves;
+diff --git a/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m b/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
+index edcb6025eeb271e454bda910af1bcebe5be3894c..8e1850cbdb23859a6e471709c2137c97ed484c2c 100644
+--- a/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
++++ b/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
+@@ -7,7 +7,11 @@
+  * its imports: kk_imported_host_memory_bytes() rises by the size of each
+  * import once the buffer exists, falls when the memory is freed, and never
+  * exceeds what Metal holds. An allocation the device makes itself leaves it
+- * alone. */
++ * alone, and it is the allocation, not the import, that kk_freed_memory_bytes()
++ * counts once it is freed. A Metal heap the holder lends through
++ * VK_EXT_external_memory_metal is no allocation of the device's either:
++ * freeing its memory releases the device's reference, and the holder keeps
++ * the heap. */
+ 
+ #define VK_NO_PROTOTYPES
+ #include <Metal/Metal.h>
+@@ -20,6 +24,8 @@
+ #include "kosmickrisp/vulkan/kk_device_memory_pool.h"
+ #include "kk_test.h"
+ 
++#include <vulkan/vulkan_metal.h>
++
+ #define MIB(n) ((VkDeviceSize)(n) << 20)
+ 
+ static VkResult
+@@ -52,6 +58,27 @@
+    return allocate_memory(t->device, &info, NULL, memory);
+ }
+ 
++static VkResult
++import_heap(const struct kk_test_device *t, id<MTLHeap> heap,
++            VkDeviceSize size, VkDeviceMemory *memory)
++{
++   VkImportMemoryMetalHandleInfoEXT metal = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_METAL_HANDLE_INFO_EXT,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT,
++      .handle = (void *)heap,
++   };
++   VkMemoryAllocateInfo info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &metal,
++      .allocationSize = size,
++      .memoryTypeIndex =
++         kk_test_memory_type(t, ~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
++   };
++   PFN_vkAllocateMemory allocate_memory =
++      (PFN_vkAllocateMemory)kk_test_device_proc(t, "vkAllocateMemory");
++   return allocate_memory(t->device, &info, NULL, memory);
++}
++
+ static void
+ release(const struct kk_test_device *t, VkDeviceMemory memory)
+ {
+@@ -79,11 +106,13 @@
+       struct kk_test_device t;
+       kk_test_create_instance(&t, NULL);
+       const char *extensions[] = {
+-         VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
+-      kk_test_create_device(&t, NULL, NULL, 1, extensions);
++         VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME,
++         VK_EXT_EXTERNAL_MEMORY_METAL_EXTENSION_NAME};
++      kk_test_create_device(&t, NULL, NULL, 2, extensions);
+ 
+       const uint64_t counted = kk_imported_host_memory_bytes();
+       const uint64_t held = metal.currentAllocatedSize;
++      const uint64_t freed = kk_freed_memory_bytes();
+ 
+       void *first_pages = lend(MIB(8));
+       void *second_pages = lend(MIB(2));
+@@ -115,10 +144,34 @@
+ 
+       release(&t, own);
+       CHECK(kk_imported_host_memory_bytes() == counted + MIB(10));
++      CHECK(kk_freed_memory_bytes() - freed >= MIB(4) &&
++            kk_freed_memory_bytes() - freed < MIB(8));
++      const uint64_t freed_own = kk_freed_memory_bytes();
+       release(&t, first);
+       CHECK(kk_imported_host_memory_bytes() == counted + MIB(2));
+       release(&t, second);
+       CHECK(kk_imported_host_memory_bytes() == counted);
++      /* Freeing an import frees nothing of the device's. */
++      CHECK(kk_freed_memory_bytes() == freed_own);
++
++      /* A heap the holder lends is not host memory, and the device frees
++       * none of it: the holder's heap outlives the memory made from it. */
++      MTLHeapDescriptor *descriptor = [[MTLHeapDescriptor new] autorelease];
++      descriptor.type = MTLHeapTypePlacement;
++      descriptor.resourceOptions = MTLResourceStorageModeShared |
++                                   MTLResourceCPUCacheModeDefaultCache |
++                                   MTLResourceHazardTrackingModeUntracked;
++      descriptor.size = MIB(4);
++      id<MTLHeap> lent_heap = [metal newHeapWithDescriptor:descriptor];
++      CHECK(lent_heap != nil);
++      VkDeviceMemory lent = VK_NULL_HANDLE;
++      CHECK(import_heap(&t, lent_heap, MIB(4), &lent) == VK_SUCCESS);
++      CHECK(kk_imported_host_memory_bytes() == counted);
++      release(&t, lent);
++      CHECK(kk_imported_host_memory_bytes() == counted);
++      CHECK(kk_freed_memory_bytes() == freed_own);
++      CHECK(lent_heap.size == MIB(4));
++      [lent_heap release];
+ 
+       munmap(first_pages, MIB(8));
+       munmap(second_pages, MIB(2));

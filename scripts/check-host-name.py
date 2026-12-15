@@ -52,7 +52,9 @@ def main() -> int:
         try:
             found = checker.names_in_host_code(path, (name,))
         except (OSError, checker.UnsupportedContainer, struct.error) as error:
-            failures.append(f"{path}: cannot be read as host code: {getattr(error, 'strerror', None) or error}")
+            failures.append(
+                f"{path}: cannot be read as host code: {getattr(error, 'strerror', None) or error}"
+            )
             continue
         if found is None:
             failures.append(f"{path}: is no Mach-O file")

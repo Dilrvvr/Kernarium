@@ -13,19 +13,17 @@
 SERIES_FIELD_ROOTFS_VULKAN=tools/rootfs/vulkan
 
 # Succeed when dependency NAME may name the rootfs-vulkan series PATH.
-series_field_rootfs_vulkan_allowed()
-{
+series_field_rootfs_vulkan_allowed() {
 	case "$1:$2" in
-	venus-protocol:patches/venus-protocol/series.tsv|\
-	mesa:patches/mesa/series.tsv) return 0 ;;
+	venus-protocol:patches/venus-protocol/series.tsv | \
+		mesa:patches/mesa/series.tsv) return 0 ;;
 	esac
 	return 1
 }
 
 # Split FIELD into SERIES_FIELD_OWNED, its last layer, and
 # SERIES_FIELD_LOWER, the layers below it joined by "+" (empty for one).
-series_field_split()
-{
+series_field_split() {
 	SERIES_FIELD_OWNED=${1##*+}
 	SERIES_FIELD_LOWER=
 	[ "$SERIES_FIELD_OWNED" = "$1" ] || SERIES_FIELD_LOWER=${1%+*}

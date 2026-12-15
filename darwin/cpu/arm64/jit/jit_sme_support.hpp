@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "cpu/arm64/detail/floating_compare.hpp"
 #include "cpu/arm64/detail/instruction_primitives.hpp"
 #include "cpu/arm64/detail/sme_decode.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <optional>
@@ -203,8 +206,7 @@ inline constexpr std::uint16_t dupm = form_of(0x05c0'0000U);
 /* Whether an SVE row's words can raise a floating-point exception: the SVE
  * floating-point groups (bits 31:25 = 0110010). The other SVE words named
  * for floating point (FABS, FNEG, FCPY, FDUP) raise none, and ZA's
- * floating-point forms raise none either (arm64-jit-sme-codegen checks
- * this against the evidence table's form names). */
+ * floating-point forms raise none either. */
 [[nodiscard]] constexpr bool sve_raises_fp_exceptions(
     std::uint32_t word) noexcept {
   return (word & 0xfe00'0000U) == 0x6400'0000U;
@@ -366,5 +368,258 @@ static_assert(sme_word_reserved(*detail::find_sme_encoding(0x0500'07e0U),
                                 0x0500'07e0U));
 static_assert(sme_word_reserved(*detail::find_sme_encoding(0x05c0'07e0U),
                                 0x05c0'07e0U));
+
+/* An FP&SIMD data-processing word, or a load or store of SIMD&FP
+ * registers (load/store class with V set). */
+[[nodiscard]] constexpr bool fp_simd_word(std::uint32_t instruction) noexcept {
+  return detail::floating_or_vector_primary_class(instruction) ||
+         (instruction & 0x0e00'0000U) == 0x0c00'0000U;
+}
+
+static_assert(fp_simd_word(0x4ea1'1c20U));  // mov v0.16b, v1.16b
+static_assert(fp_simd_word(0x1e60'4020U));  // fmov d0, d1
+static_assert(fp_simd_word(0x3dc0'0020U));  // ldr q0, [x1]
+static_assert(fp_simd_word(0xad40'0440U));  // ldp q0, q1, [x2]
+static_assert(fp_simd_word(0x4c40'7020U));  // ld1 {v0.16b}, [x1]
+static_assert(!fp_simd_word(0xf940'0020U)); // ldr x0, [x1]
+static_assert(!fp_simd_word(0xd53b'4400U)); // mrs x0, fpcr
+
+[[nodiscard]] constexpr bool sme_operand_single_field(const detail::SmeOperand &operand,
+                                       unsigned width) noexcept {
+  return operand.segment_count == 1U && operand.segments[0].field &&
+         operand.segments[0].width == width;
+}
+
+/* A register-only word an SM=1 translation runs natively: the
+ * guest word with its general-register fields re-encoded to host
+ * registers, and the entry and lowering requirements. */
+struct StreamingWord final {
+  struct Gpr final {
+    std::uint8_t low;
+    std::uint8_t guest;
+    bool stack_pointer;
+    bool destination;
+  };
+  enum class Saved : std::uint8_t { none, z, p };
+  std::uint32_t word{};
+  std::array<Gpr, 3> gprs{};
+  std::uint8_t gpr_count{};
+  /* A ZA slice index Wv, one of W12-W15, which runs as W12. */
+  bool slice{};
+  std::uint8_t slice_low{};
+  std::uint8_t slice_width{};
+  std::uint8_t slice_guest{};
+  bool reads_flags{};
+  bool writes_flags{};
+  /* It can raise floating-point exceptions; a rerun needs `saved`. */
+  bool raises{};
+  Saved saved{Saved::none};
+  std::uint8_t saved_register{};
+};
+
+[[nodiscard]] inline std::optional<StreamingWord>
+plan_sme_row(const detail::SmeEncoding &row,
+                          std::uint32_t instruction) {
+  using Saved = StreamingWord::Saved;
+  if (jit::sme_word_reserved(row, instruction))
+    return std::nullopt;
+  StreamingWord plan{.word = instruction};
+  const auto *operands = detail::sme_encoding_operands_of(row);
+  unsigned destinations = 0;
+  std::optional<detail::SmeOperandKind> destination_kind;
+  unsigned destination = 0;
+  unsigned destination_count = 1;
+  /* Bit p set: P_p is a source. */
+  unsigned predicate_sources = 0;
+  for (unsigned index = 0; index < row.operand_count; ++index) {
+    const auto &operand = operands[index];
+    const auto number = detail::sme_operand_number(operand, instruction);
+    const bool at_zero = std::any_of(
+        operand.segments.begin(),
+        operand.segments.begin() + operand.segment_count,
+        [](const detail::SmeSegment &segment) {
+          return segment.field && segment.low == 0U;
+        });
+    switch (operand.kind) {
+    case detail::SmeOperandKind::za_tile:
+      continue;
+    case detail::SmeOperandKind::gpr:
+    case detail::SmeOperandKind::gpr_or_sp:
+      /* A re-encoded field must stay inside the row: the row may fix no
+       * bit of it. */
+      if (sme_operand_single_field(operand, 5)) {
+        if (plan.gpr_count == plan.gprs.size() ||
+            ((row.mask >> operand.segments[0].low) & 31U) != 0U)
+          return std::nullopt;
+        destinations += at_zero ? 1U : 0U;
+        plan.gprs[plan.gpr_count++] = {
+            .low = operand.segments[0].low,
+            .guest = static_cast<std::uint8_t>(number),
+            .stack_pointer =
+                operand.kind == detail::SmeOperandKind::gpr_or_sp,
+            .destination = at_zero,
+        };
+        continue;
+      }
+      /* A slice index: a constant prefix and a field, naming W12-W15 in
+       * the SME1 forms, which run with the index in W12. */
+      if (operand.segment_count == 2U && !operand.segments[0].field &&
+          operand.segments[1].field && !plan.slice) {
+        const unsigned width = operand.segments[1].width;
+        if ((12U >> width) != operand.segments[0].constant ||
+            (12U & ((1U << width) - 1U)) != 0U ||
+            ((row.mask >> operand.segments[1].low) &
+             ((1U << width) - 1U)) != 0U)
+          return std::nullopt;
+        plan.slice = true;
+        plan.slice_low = operand.segments[1].low;
+        plan.slice_width = static_cast<std::uint8_t>(width);
+        plan.slice_guest = static_cast<std::uint8_t>(number);
+        continue;
+      }
+      return std::nullopt;
+    case detail::SmeOperandKind::z:
+    case detail::SmeOperandKind::v:
+    case detail::SmeOperandKind::p:
+      if (at_zero) {
+        ++destinations;
+        destination_kind = operand.kind;
+        destination = number;
+        destination_count = operand.count;
+      } else if (operand.kind == detail::SmeOperandKind::p) {
+        for (unsigned reg = 0; reg < operand.count; ++reg)
+          predicate_sources |= 1U << ((number + reg * operand.stride) & 15U);
+      }
+      continue;
+    }
+  }
+  if (destinations > 1U)
+    return std::nullopt;
+  const bool predicate_destination =
+      destination_kind == detail::SmeOperandKind::p;
+  plan.reads_flags = plan.writes_flags =
+      jit::sme_row_uses_flags(row, predicate_destination);
+  plan.raises = (row.form & detail::sme_form_sme_section) == 0U &&
+                jit::sve_raises_fp_exceptions(instruction);
+  if (plan.raises && destination_kind) {
+    /* A rerun must see the sources the first run saw: a Z destination is
+     * read by every merging and destructive form, a P destination only
+     * when it is also a source. */
+    if (destination_count != 1U)
+      return std::nullopt;
+    if (!predicate_destination)
+      plan.saved = Saved::z;
+    else if ((predicate_sources & (1U << destination)) != 0U)
+      plan.saved = Saved::p;
+    plan.saved_register = static_cast<std::uint8_t>(destination);
+  }
+  return plan;
+}
+
+[[nodiscard]] inline std::optional<StreamingWord>
+plan_streaming_fp_simd(std::uint32_t instruction) {
+  /* The SIMD&FP loads and stores wait for the memory forms. */
+  if (detail::classify_fp_simd_streaming(instruction) !=
+          detail::FpSimdStreaming::fp ||
+      !detail::floating_or_vector_primary_class(instruction))
+    return std::nullopt;
+  StreamingWord plan{.word = instruction};
+  /* Which way a general register goes, if one does: Rd or Rn, where 31
+   * is the zero register. */
+  enum class General { none, destination, source };
+  auto general = General::none;
+  bool vector_destination = true;
+  plan.raises = true;
+  if ((instruction & 0x9fe0'8400U) == 0x0e00'0400U) {
+    /* SMOV and UMOV of element 0. */
+    general = General::destination;
+    plan.raises = false;
+  } else if ((instruction & 0x5f00'0000U) == 0x1e00'0000U) {
+    /* Scalar floating point and conversions (floatdp3 has bit 24). */
+    const unsigned opcode = (instruction >> 16) & 7U;
+    if ((instruction & 0x0020'0000U) == 0U) {
+      /* Fixed-point conversion: SCVTF and UCVTF read Rn. */
+      general = opcode == 2U || opcode == 3U ? General::source
+                                             : General::destination;
+    } else {
+      switch ((instruction >> 10) & 3U) {
+      case 1: // conditional compare
+        vector_destination = false;
+        plan.reads_flags = plan.writes_flags = true;
+        break;
+      case 2: // two sources
+        break;
+      case 3: // conditional select
+        plan.reads_flags = true;
+        plan.raises = false;
+        break;
+      default:
+        if ((instruction & 0x1c00U) == 0x1000U) {
+          plan.raises = false; // FMOV (scalar, immediate)
+        } else if ((instruction & 0x3c00U) == 0x2000U) {
+          vector_destination = false; // compare
+          plan.writes_flags = true;
+          plan.word = detail::canonical_floating_compare(instruction);
+        } else if ((instruction & 0x7c00U) == 0x4000U) {
+          /* One source: FMOV, FABS and FNEG raise nothing. */
+          plan.raises = ((instruction >> 15) & 63U) > 2U;
+        } else if ((instruction & 0xfc00U) == 0U) {
+          /* Integer conversion; FMOV (general) raises nothing. */
+          general = opcode == 2U || opcode == 3U || opcode == 7U
+                        ? General::source
+                        : General::destination;
+          plan.raises = opcode < 6U;
+        } else {
+          return std::nullopt;
+        }
+      }
+    }
+  }
+  if (general == General::destination) {
+    plan.gprs[plan.gpr_count++] = {.low = 0,
+                                   .guest = static_cast<std::uint8_t>(
+                                       instruction & 31U),
+                                   .stack_pointer = false,
+                                   .destination = true};
+    vector_destination = false;
+  } else if (general == General::source) {
+    plan.gprs[plan.gpr_count++] = {.low = 5,
+                                   .guest = static_cast<std::uint8_t>(
+                                       (instruction >> 5) & 31U),
+                                   .stack_pointer = false,
+                                   .destination = false};
+  }
+  /* A rerun must see the sources the first run saw: save the destination
+   * when one of the register fields it can read names it (the fields at
+   * 5, 16 and 10; in a form where one is not a register, at worst an
+   * unneeded save). */
+  const unsigned destination = instruction & 31U;
+  if (plan.raises && vector_destination && general == General::none &&
+      (destination == ((instruction >> 5) & 31U) ||
+       destination == ((instruction >> 16) & 31U) ||
+       destination == ((instruction >> 10) & 31U))) {
+    plan.saved = StreamingWord::Saved::z;
+    plan.saved_register = static_cast<std::uint8_t>(destination);
+  }
+  return plan;
+}
+
+/* Keep MOVPRFX adjacent to its native consumer even when a lowering
+ * inserts instructions around the next guest word. */
+[[nodiscard]] constexpr std::array<std::uint32_t, 2>
+streaming_movprfx(std::uint32_t word, bool predicated) noexcept {
+  const unsigned destination = word & 31U;
+  const unsigned source = (word >> 5) & 31U;
+  if (!predicated)
+    return {0x0460'3000U | (source << 16) | (source << 5) | destination, 0};
+  const unsigned size = (word >> 22) & 3U;
+  const unsigned governing = (word >> 10) & 7U;
+  if ((word & 0x0001'0000U) != 0U)
+    return {0x0520'c000U | (size << 22) | (destination << 16) |
+            (governing << 10) | (source << 5) | destination, 0};
+  const unsigned shift_size = 1U << size;
+  return {word, 0x0403'8000U | ((shift_size >> 2) << 22) |
+                (governing << 10) | ((shift_size & 3U) << 8) | destination};
+}
 
 } // namespace uml::cpu::arm64::jit

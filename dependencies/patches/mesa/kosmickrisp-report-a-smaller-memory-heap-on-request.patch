@@ -1,47 +1,50 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 31 Oct 2026 04:56:07 +0900
+Date: Thu, 3 Dec 2026 21:17:50 +0900
 Subject: [PATCH] kosmickrisp: report a smaller memory heap on request
 
 kk_get_sysmem_heap_size() reports all of the system's memory as the one
-memory heap: 64 GiB on a Mac Studio and 4 GiB on an iPad mini 6.  What the
-host and the applications above it size from the heap follows the machine.
-Zink's cache of freed buffers was an eighth of it, 8 GiB against 512 MiB; the
-memory budget of the heap differs in the same direction; and an application
-that sizes its caches from the heap sees a different number on each.  A
-measurement taken on the Mac for a guest that runs on the iPad then differs
-for reasons that have nothing to do with the guest.
+memory heap: 64 GiB on a Mac Studio and 4 GiB on an iPad mini 6.  What
+the host and the applications above it size from the heap follows the
+machine. Zink's cache of freed buffers was an eighth of it, 8 GiB
+against 512 MiB; the memory budget of the heap differs in the same
+direction; and an application that sizes its caches from the heap sees a
+different number on each.  A measurement taken on the Mac for a guest
+that runs on the iPad then differs for reasons that have nothing to do
+with the guest.
 
-MESA_KK_SYSMEM_HEAP_MIB replaces the heap size with a number of MiB, so a
-measurement run on the Mac can report the 4096 the iPad does.  Only a whole
-number from 1 up to the system's memory is honoured; an empty, zero,
-negative, trailing-garbage or overflowing value, and a value larger than the
-system's memory, which would claim memory the machine does not have, keep the
-system's memory, as MESA_KK_HEAP_SIZE_MIB ignores a value it cannot use.
-Unset, nothing changes.
+MESA_KK_SYSMEM_HEAP_MIB replaces the heap size with a number of MiB, so
+a measurement run on the Mac can report the 4096 the iPad does.  Only a
+whole number from 1 up to the system's memory is honoured; an empty,
+zero, negative, trailing-garbage or overflowing value, and a value
+larger than the system's memory, which would claim memory the machine
+does not have, keep the system's memory, as MESA_KK_HEAP_SIZE_MIB
+ignores a value it cannot use. Unset, nothing changes.
 
-VK_EXT_memory_budget now reports every heap's budget as at most the heap's
-size, as the specification requires of it; the budget the heap computes from
-Metal's recommended working set and the system's use can exceed a heap that
-was reported smaller.
+VK_EXT_memory_budget now reports every heap's budget as at most the
+heap's size, as the specification requires of it; the budget the heap
+computes from Metal's recommended working set and the system's use can
+exceed a heap that was reported smaller.
 
-tests/test_sysmem_heap_override.c creates an instance for each setting and
-checks the heap size against the system's memory, the budget of every heap
-against its size, and the values that are ignored.
+tests/test_sysmem_heap_override.c creates an instance for each setting
+and checks the heap size against the system's memory, the budget of
+every heap against its size, and the values that are ignored.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Keep the upstream working-set default and budget formula, preserve
+explicit overrides up to physical memory, and clamp reported budgets to
+their heap.
 ---
- src/kosmickrisp/vulkan/kk_physical_device.c   |  24 +++-
- src/kosmickrisp/vulkan/meson.build            |   1 +
- .../vulkan/tests/test_sysmem_heap_override.c  | 113 ++++++++++++++++++
- 3 files changed, 137 insertions(+), 1 deletion(-)
+ src/kosmickrisp/vulkan/kk_physical_device.c   |  23 +++-
+ src/kosmickrisp/vulkan/meson.build            |  14 +++
+ .../vulkan/tests/test_sysmem_heap_override.c  | 112 ++++++++++++++++++
+ 3 files changed, 146 insertions(+), 3 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_sysmem_heap_override.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index b8132353702e9af3ae4020679ba71755bef6e825..b97f3e616386dd8f89f9d34b322e6c554f4c6487 100644
+index 86a4c2dbfd51fb810473c8904c5aeacc612fe834..13b592059c8660a153ebcec545de71a78a8ac248 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -26,6 +26,9 @@
+@@ -29,6 +29,9 @@
  #include "vk_drm_syncobj.h"
  #include "vk_shader_module.h"
  
@@ -51,37 +54,29 @@ index b8132353702e9af3ae4020679ba71755bef6e825..b97f3e616386dd8f89f9d34b322e6c55
  static uint32_t
  kk_get_vk_version()
  {
-@@ -1056,6 +1059,12 @@ kk_physical_device_free_disk_cache(struct kk_physical_device *pdev)
- #endif
- }
- 
-+/* The heap is the system's memory, and MESA_KK_SYSMEM_HEAP_MIB reports less
-+ * of it.  What an application, or Zink beneath it, sizes from the heap then
-+ * follows the setting instead of the machine: a Mac with 64 GiB and an iPad
-+ * with 4 GiB run the same guest alike when both report 4096.  Only a whole
-+ * number of MiB from 1 up to the physical memory is honoured; anything else,
-+ * a larger heap included, keeps the system's memory. */
+@@ -1077,8 +1080,19 @@ kk_physical_device_free_disk_cache(struct kk_physical_device *pdev)
  static uint64_t
- kk_get_sysmem_heap_size(void)
+ kk_get_sysmem_heap_size(struct kk_physical_device *pdev)
  {
-@@ -1064,6 +1073,16 @@ kk_get_sysmem_heap_size(void)
-    if (!os_get_total_physical_memory(&sysmem_size_B))
-       return 0;
- 
+-   /* Report the recommended Metal working set size as the GPU heap size. This
+-    * is a fixed percent of the total available system memory. */
 +   const char *override = getenv("MESA_KK_SYSMEM_HEAP_MIB");
 +   if (override != NULL && override[0] != '\0') {
++      uint64_t physical_B;
 +      char *end = NULL;
 +      errno = 0;
 +      const unsigned long long requested_MiB = strtoull(override, &end, 10);
 +      if (errno == 0 && *end == '\0' && override[0] != '-' &&
-+          requested_MiB >= 1 && requested_MiB <= (sysmem_size_B >> 20))
++          requested_MiB >= 1 && os_get_total_physical_memory(&physical_B) &&
++          requested_MiB <= (physical_B >> 20))
 +         return (uint64_t)requested_MiB << 20;
 +   }
 +
-    return sysmem_size_B;
++   /* Report the recommended Metal working set size as the GPU heap size. */
+    return mtl_device_recommended_max_working_set_size(pdev->mtl_dev_handle);
  }
  
-@@ -1338,7 +1357,10 @@ kk_GetPhysicalDeviceMemoryProperties2(
+@@ -1385,7 +1399,10 @@ kk_GetPhysicalDeviceMemoryProperties2(
  
           for (unsigned i = 0; i < pdev->mem_heap_count; i++) {
              const struct kk_memory_heap *heap = &pdev->mem_heaps[i];
@@ -94,27 +89,39 @@ index b8132353702e9af3ae4020679ba71755bef6e825..b97f3e616386dd8f89f9d34b322e6c55
           }
  
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 2341fc1cdd7605265ddb609c9db634a463420eba..ddce6167b991532d38a55f3eaefec98b57bec93f 100644
+index a485ed48dd34884b8fb45c89788e604913f1621f..295146e8fd0e5eca9975fd80b5a22e491e663798 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -404,6 +404,7 @@ if with_tests
-       ['address_binding_planes', []],
-       ['drm_plane_offset', []],
-       ['undescribed_format', []],
-+      ['sysmem_heap_override', []],
-       ['query_pool_lifetime', ['NSZombieEnabled=YES']],
-     ]
-       test(
+@@ -334,6 +334,20 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    test(
++      'kosmickrisp_sysmem_heap_override',
++      executable(
++        'test_kosmickrisp_sysmem_heap_override',
++        files('tests/test_sysmem_heap_override.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
++
+     test(
+       'kosmickrisp_undescribed_format',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_sysmem_heap_override.c b/src/kosmickrisp/vulkan/tests/test_sysmem_heap_override.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..83f5f5c05f17634d08441366bebd787017ae974a
+index 0000000000000000000000000000000000000000..56dd427864090c1dc97b98f1624ca1a44219912b
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_sysmem_heap_override.c
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,112 @@
 +/* SPDX-License-Identifier: MIT */
 +
-+/* The one memory heap the driver reports is the system's physical memory, and
-+ * MESA_KK_SYSMEM_HEAP_MIB reports less of it, so that what Zink and an
++/* MESA_KK_SYSMEM_HEAP_MIB controls the reported heap, so what Zink and an
 + * application size from the heap is the same on a Mac with 64 GiB and an iPad
 + * with 4 GiB.  The setting is read when the physical device is created, so each
 + * case creates an instance of its own.  Every heap's budget stays at most its
@@ -187,8 +194,8 @@ index 0000000000000000000000000000000000000000..83f5f5c05f17634d08441366bebd7870
 +   const uint64_t physical = physical_memory();
 +   const uint64_t physical_MiB = physical >> 20;
 +
-+   /* Without the setting the heap is the physical memory. */
-+   CHECK(reported_heap(NULL) == physical);
++   const uint64_t default_heap = reported_heap(NULL);
++   CHECK(default_heap > 0 && default_heap <= physical);
 +
 +   /* The sizes a measurement run sets, and the edges of what is honoured. */
 +   CHECK(reported_heap("1") == (1ull << 20));
@@ -200,7 +207,7 @@ index 0000000000000000000000000000000000000000..83f5f5c05f17634d08441366bebd7870
 +   snprintf(edge, sizeof(edge), "%llu", (unsigned long long)(physical_MiB - 1));
 +   CHECK(reported_heap(edge) == ((physical_MiB - 1) << 20));
 +
-+   /* Anything else keeps the physical memory. */
++   /* Anything else keeps the default Metal working set. */
 +   snprintf(edge, sizeof(edge), "%llu", (unsigned long long)(physical_MiB + 1));
 +   static const char *const ignored[] = {
 +      "",
@@ -217,8 +224,8 @@ index 0000000000000000000000000000000000000000..83f5f5c05f17634d08441366bebd7870
 +      "99999999999999999999999",
 +   };
 +   for (unsigned i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++)
-+      CHECK(reported_heap(ignored[i]) == physical);
-+   CHECK(reported_heap(edge) == physical);
++      CHECK(reported_heap(ignored[i]) == default_heap);
++   CHECK(reported_heap(edge) == default_heap);
 +
 +   unsetenv("MESA_KK_SYSMEM_HEAP_MIB");
 +   printf("the reported heap follows MESA_KK_SYSMEM_HEAP_MIB and no budget exceeds it\n");

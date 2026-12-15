@@ -8,8 +8,7 @@ TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/uml-abi-identity.XXXXXX")
 TEST_NAME=test_declaration_identity.sh
 . "$REPOSITORY/tests/tooling/support/expect.sh"
 
-cleanup()
-{
+cleanup() {
 	rm -rf -- "$TEST_ROOT"
 }
 trap cleanup EXIT HUP INT TERM
@@ -84,7 +83,7 @@ for identity in \
 	path=${identity%%:*}
 	key=${identity#*:}
 	cp "$path" "$path.saved"
-	sed "s/^$key=.*/$key=999/" "$path.saved" > "$path"
+	sed "s/^$key=.*/$key=999/" "$path.saved" >"$path"
 	expect_failure "sync.sh --verify of a stale $key header" \
 		"$SYNC" --host-dir "$SYNC_ROOT/host" \
 		--kernel-source "$SYNC_ROOT/linux" --verify
@@ -100,16 +99,14 @@ for identity in \
 	mv "$path.saved" "$path"
 done
 
-import_audit()
-{
+import_audit() {
 	"$PYTHON" -B "$REPOSITORY/kernel/common/abi/bridge_imports.py" "$@"
 }
 # nm_listing SLICE OUTPUT: an `nm -u` listing of exactly the symbols the audit
 # expects of that slice.
-nm_listing()
-{
-	import_audit --print-expected --slice "$1" > "$2.symbols"
-	awk '{ print "                 U " $0 }' "$2.symbols" > "$2"
+nm_listing() {
+	import_audit --print-expected --slice "$1" >"$2.symbols"
+	awk '{ print "                 U " $0 }' "$2.symbols" >"$2"
 }
 nm_listing arm64 "$TEST_ROOT/arm64.nm"
 nm_listing x86_64 "$TEST_ROOT/x86.nm"
@@ -136,25 +133,34 @@ grep -Fxq darwin_uml_vm_invalidate_code_frames "$TEST_ROOT/x86.nm.symbols" ||
 	fail "the x86_64 import set lacks darwin_uml_vm_invalidate_code_frames"
 ! grep -Fxq darwin_uml_vm_invalidate_code_frames "$TEST_ROOT/arm64.nm.symbols" ||
 	fail "the arm64 import set has darwin_uml_vm_invalidate_code_frames"
-{ cat "$TEST_ROOT/arm64.nm"; printf '                 U %s\n' \
-	darwin_uml_vm_invalidate_code_frames; } > "$TEST_ROOT/arm64-x86-only.nm"
+{
+	cat "$TEST_ROOT/arm64.nm"
+	printf '                 U %s\n' \
+		darwin_uml_vm_invalidate_code_frames
+} >"$TEST_ROOT/arm64-x86-only.nm"
 expect_failure "arm64 import audit of an x86_64-only symbol" \
 	import_audit --nm-output "$TEST_ROOT/arm64-x86-only.nm" --slice arm64
 grep -Fxv '                 U darwin_uml_vm_invalidate_code_frames' \
-	"$TEST_ROOT/x86.nm" > "$TEST_ROOT/x86-missing-frames.nm"
+	"$TEST_ROOT/x86.nm" >"$TEST_ROOT/x86-missing-frames.nm"
 expect_failure "x86_64 import audit missing an x86_64-only symbol" \
 	import_audit --nm-output "$TEST_ROOT/x86-missing-frames.nm" --slice x86_64
-sed '1d' "$TEST_ROOT/arm64.nm" > "$TEST_ROOT/arm64-missing.nm"
+sed '1d' "$TEST_ROOT/arm64.nm" >"$TEST_ROOT/arm64-missing.nm"
 expect_failure "import audit missing an active symbol" \
 	import_audit --nm-output "$TEST_ROOT/arm64-missing.nm" --slice arm64
-{ cat "$TEST_ROOT/arm64.nm"; printf '%s\n' \
-	"                 U _pthread_sigmask"; } > "$TEST_ROOT/arm64-thread-mask.nm"
+{
+	cat "$TEST_ROOT/arm64.nm"
+	printf '%s\n' \
+		"                 U _pthread_sigmask"
+} >"$TEST_ROOT/arm64-thread-mask.nm"
 import_audit --nm-output "$TEST_ROOT/arm64-thread-mask.nm" \
 	--slice arm64 >/dev/null
 for symbol in sigprocmask _sigprocmask 'sigprocmask$UNIX2003' \
 	'_sigprocmask$UNIX2003'; do
-	{ cat "$TEST_ROOT/arm64.nm"; printf '                 U %s\n' "$symbol"; } \
-		> "$TEST_ROOT/arm64-process-mask.nm"
+	{
+		cat "$TEST_ROOT/arm64.nm"
+		printf '                 U %s\n' "$symbol"
+	} \
+		>"$TEST_ROOT/arm64-process-mask.nm"
 	expect_diagnostic 'imports the process-wide Darwin sigprocmask' \
 		import_audit --nm-output "$TEST_ROOT/arm64-process-mask.nm" \
 		--slice arm64
@@ -162,8 +168,11 @@ done
 # Host code must call darwin_uml_fcntl(); a direct import of the variadic
 # Darwin fcntl, in any of its Mach-O spellings, is refused.
 for symbol in fcntl _fcntl '_fcntl$NOCANCEL'; do
-	{ cat "$TEST_ROOT/arm64.nm"; printf '                 U %s\n' "$symbol"; } \
-		> "$TEST_ROOT/arm64-fcntl.nm"
+	{
+		cat "$TEST_ROOT/arm64.nm"
+		printf '                 U %s\n' "$symbol"
+	} \
+		>"$TEST_ROOT/arm64-fcntl.nm"
 	expect_diagnostic 'imports the variadic Darwin fcntl' \
 		import_audit --nm-output "$TEST_ROOT/arm64-fcntl.nm" \
 		--slice arm64
@@ -186,8 +195,7 @@ expect_diagnostic 'is missing' \
 # and a rationale, and only declared symbols. The copied audit resolves the
 # fixture tree as its repository root.
 POLICY="$TEST_ROOT/kernel/common/abi/import-policy.tsv"
-copied_import_audit()
-{
+copied_import_audit() {
 	"$PYTHON" -B "$TEST_ROOT/kernel/common/abi/bridge_imports.py" "$@"
 }
 cp "$POLICY" "$TEST_ROOT/import-policy.tsv"
@@ -201,19 +209,27 @@ for row in 'darwin_uml_fixture_two_fields\tarm64-only' \
 	"$(sed -n 2p "$TEST_ROOT/import-policy.tsv")" \
 	"$(tail -n 1 "$TEST_ROOT/import-policy.tsv")" \
 	'uml_fixture_not_bridge\tarm64-only\tfixture'; do
-	{ cat "$TEST_ROOT/import-policy.tsv"; printf '%b\n' "$row"; } > "$POLICY"
+	{
+		cat "$TEST_ROOT/import-policy.tsv"
+		printf '%b\n' "$row"
+	} >"$POLICY"
 	expect_diagnostic 'import policy is malformed' \
 		copied_import_audit --nm-output "$TEST_ROOT/arm64.nm" \
 		--slice arm64
 done
-{ printf 'symbol\tavailability\n'; sed 1d "$TEST_ROOT/import-policy.tsv"; } \
-	> "$POLICY"
+{
+	printf 'symbol\tavailability\n'
+	sed 1d "$TEST_ROOT/import-policy.tsv"
+} \
+	>"$POLICY"
 expect_diagnostic 'import policy is malformed' \
 	copied_import_audit --nm-output "$TEST_ROOT/arm64.nm" --slice arm64
 for availability in arm64-only x86_64-only; do
-	{ cat "$TEST_ROOT/import-policy.tsv"
+	{
+		cat "$TEST_ROOT/import-policy.tsv"
 		printf 'darwin_uml_fixture_undeclared\t%s\tfixture\n' \
-			"$availability"; } > "$POLICY"
+			"$availability"
+	} >"$POLICY"
 	expect_diagnostic 'import policy names undeclared bridge symbols' \
 		copied_import_audit --nm-output "$TEST_ROOT/arm64.nm" --slice arm64
 done

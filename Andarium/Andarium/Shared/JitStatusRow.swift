@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import SwiftUI
 
 // Home's JIT status, the last group of the Performance section, with the note
@@ -88,6 +90,18 @@ extension JitStatusLook {
             localized: "Waiting for StikDebug", table: "JIT",
             comment: "Home's JIT status after the person tapped Turn on JIT, while StikDebug is opened and attaches. StikDebug is another project's name and stays as it is."))
 
+    /// What VoiceOver says of Start while the call waits: the row's own words.
+    static let waitingHint = waiting.title
+
+    /// This copy of the application cannot make executable memory at all, so
+    /// the debugger was right and there is nothing to mend: no remedy, and the
+    /// row does not open the guide.
+    static let unsupportedSentence = String(
+        localized: "This copy of Andarium cannot use JIT.", table: "JIT",
+        comment: "Under JIT is off on Home, and the reason on the boot screen's question, when this copy of Andarium cannot prepare JIT at all: there is nothing to do about it. JIT is a name and stays as it is.")
+    static let unsupported = JitStatusLook(
+        symbol: "exclamationmark.triangle.fill", tone: .attention, title: offTitle, step: unsupportedSentence)
+
     /// The call got no debugger in 90 seconds, or StikDebug could not be
     /// opened: JIT is off, and the control is offered again beneath. The row
     /// still opens the JIT page, for a StikDebug that is not set up.
@@ -100,8 +114,8 @@ extension JitStatusLook {
 
     /// The note beneath the status, in every state of it.
     static let experimentalNote = String(
-        localized: "JIT is experimental: faster at heavy work, but apps may start more slowly. 32-bit apps run much slower with JIT.", table: "JIT",
-        comment: "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it, and 32-bit apps run much slower with it. JIT is a name and stays as it is.")
+        localized: "JIT is experimental: faster at heavy work, but apps may start more slowly.", table: "JIT",
+        comment: "The note beneath the JIT status on Home, in the footer style, shown in every state of the status: JIT is experimental; it is faster at heavy work, but apps may start more slowly with it. JIT is a name and stays as it is.")
 
     /// The control under the status where Home offers the call.
     static let turnOn = String(
@@ -158,24 +172,34 @@ struct JitStatusTile: View {
 struct JitStatusRow: View {
     @Environment(\.openURL) private var openURL
     let look: JitStatusLook
+    /// Set to move VoiceOver's focus to the row (after a Stop at the boot
+    /// screen's question, which the person leaves to mend JIT here).
+    var focused: AccessibilityFocusState<Bool>.Binding?
 
     var body: some View {
         if look.opensGuide {
-            Button { openURL(JitStatusLook.guideURL) } label: { content }
-                .buttonStyle(PressedRowStyle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(look.spoken)
-                .accessibilityHint(JitStatusLook.guideHint)
-                .accessibilityRemoveTraits(.isButton)
-                .accessibilityAddTraits(.isLink)
-                .accessibilityIdentifier("home-jit-status")
+            focusing(
+                Button { openURL(JitStatusLook.guideURL) } label: { content }
+                    .buttonStyle(PressedRowStyle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(look.spoken)
+                    .accessibilityHint(JitStatusLook.guideHint)
+                    .accessibilityRemoveTraits(.isButton)
+                    .accessibilityAddTraits(.isLink)
+                    .accessibilityIdentifier("home-jit-status"))
         } else {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(look.spoken)
-                .accessibilityAddTraits(.isStaticText)
-                .accessibilityIdentifier("home-jit-status")
+            focusing(
+                content
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(look.spoken)
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityIdentifier("home-jit-status"))
         }
+    }
+
+    @ViewBuilder
+    private func focusing(_ row: some View) -> some View {
+        if let focused { row.accessibilityFocused(focused) } else { row }
     }
 
     private var content: some View {
@@ -253,10 +277,11 @@ struct JitStatusGroup: View {
     let look: JitStatusLook
     /// What "Turn on JIT" does; nil where Home offers no control.
     var turnOn: (() -> Void)?
+    var focused: AccessibilityFocusState<Bool>.Binding?
 
     var body: some View {
         HomeGroup {
-            JitStatusRow(look: look)
+            JitStatusRow(look: look, focused: focused)
             if let turnOn {
                 RowDivider()
                 JitTurnOnRow(action: turnOn)
@@ -264,3 +289,5 @@ struct JitStatusGroup: View {
         } footer: { JitExperimentalNote() }
     }
 }
+
+#endif

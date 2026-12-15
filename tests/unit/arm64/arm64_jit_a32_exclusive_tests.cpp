@@ -11,16 +11,21 @@
  * path reaches a store-exclusive without a new load still ends. */
 #include "arm64_jit_a32_test_support.hpp"
 #include "runtime_test_route.hpp"
+#include "watchdog.hpp"
 
 #include "cpu/arm64/aarch32/semantics_exit_counters.hpp"
 #include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/jit/jit_exclusive_run.hpp"
+#include "cpu/arm64/jit/jit_publication.hpp"
 #include "cpu/arm64/jit/jit_executor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -279,6 +284,97 @@ void thumb_branch_out_of_the_run(unsigned long generation) {
   require(block_instructions(fixture, 0, 9, true) == 6);
 }
 
+/* The compare-and-swap loop unoptimized Clang emits, with CMP (register) T2
+ * of two low registers (0x4508, cmp r0,r1): UNPREDICTABLE in the XML, and
+ * executed as the compare.
+ *   add.w r12,r1,r0 ; 1: ldrex r0,[r3] ; cmp r0,r1 ; bne.n 2f ;
+ *   strex r2,r12,[r3] ; cmp r2,#0 ; bne.n 1b ; 2: svc
+ * Entered at the start and at the retry target, whose block is the fused
+ * run. */
+void thumb_compare_of_two_low_registers(unsigned long generation) {
+  const auto arm = [](Fixture &fixture) {
+    fixture.code16(0, {0xeb01, 0x0c00, 0xe853, 0x0f00, 0x4508,
+                       thumb_branch(ne, 5, 10), 0xe843, 0xc200, 0x2a00,
+                       thumb_branch(ne, 9, 2), 0xdf00});
+  };
+  struct Case {
+    std::uint32_t memory, expected, nzcv;
+  };
+  // Equal (the store runs), greater and less (the branch leaves).
+  const Case cases[] = {{40, 40, flag_z | flag_c},
+                        {99, 40, flag_c},
+                        {7, 40, flag_n}};
+  for (const std::size_t entry : {std::size_t{0}, std::size_t{4}}) {
+    for (const Case &c : cases) {
+      Fixture fixture{generation};
+      arm(fixture);
+      fixture.data32(0, c.memory);
+      auto cpu = Fixture::task(true, entry);
+      cpu.registers[0] = 2; // the addend of the add.w
+      cpu.registers[1] = c.expected;
+      cpu.registers[2] = 5;
+      cpu.registers[3] = data_base;
+      cpu.registers[12] = entry == 0 ? 0 : 42;
+      ::uml::cpu::arm64::aarch32::reset_a32_library_exits();
+      ::uml::cpu::arm64::aarch32::count_a32_library_exits(true);
+      const auto result = fixture.run(cpu);
+      ::uml::cpu::arm64::aarch32::count_a32_library_exits(false);
+      const bool stored = c.memory == c.expected;
+      require(result.reason == ExitReason::system_call);
+      require(cpu.registers[0] == c.memory);
+      require(cpu.registers[1] == c.expected);
+      require(cpu.registers[2] == (stored ? 0U : 5U));
+      require(cpu.registers[12] == 42);
+      require(fixture.read32(0) == (stored ? 42U : c.memory));
+      require((cpu.nzcv & 0xf000'0000U) == c.nzcv);
+      // From the retry target the run is fused: no helper exit when the
+      // store runs, one (the deferred LDREX) when the branch leaves.
+      if (entry == 4)
+        require(::uml::cpu::arm64::aarch32::a32_library_exit_total() ==
+                (stored ? 0U : 1U));
+    }
+  }
+  Fixture fixture{generation + 1};
+  arm(fixture);
+  require(block_instructions(fixture, 4, 8, true) == 6);
+
+  // it eq; cmpeq r0,r1: the compare runs only under its condition.
+  for (const bool passes : {false, true}) {
+    Fixture it{generation + 2};
+    it.code16(0, {0xbf08, 0x4508, 0xdf00});
+    auto cpu = Fixture::task(true);
+    cpu.registers[0] = 5;
+    cpu.registers[1] = 10;
+    cpu.nzcv = passes ? flag_z : 0U;
+    const auto result = it.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    require((cpu.nzcv & 0xf000'0000U) == (passes ? flag_n : 0U));
+  }
+
+  // Every encoding of the class, 0x4500..0x453f.
+  Fixture every{generation + 3};
+  constexpr std::array<std::uint32_t, 8> values{
+      0, 1, 0x7fff'ffffU, 0x8000'0000U, 0xffff'ffffU, 5, 100, 0x8000'0001U};
+  for (std::uint32_t halfword = 0x4500; halfword <= 0x453f; ++halfword) {
+    every.code16(0, {static_cast<std::uint16_t>(halfword), 0xdf00});
+    auto cpu = Fixture::task(true);
+    for (unsigned r = 0; r < values.size(); ++r)
+      cpu.registers[r] = values[r];
+    const auto result = every.run(cpu);
+    require(result.reason == ExitReason::system_call);
+    const std::uint32_t a = values[halfword & 7U];
+    const std::uint32_t b = values[(halfword >> 3) & 7U];
+    const std::uint32_t difference = a - b;
+    const std::uint32_t nzcv =
+        (difference & flag_n) | (difference == 0U ? flag_z : 0U) |
+        (a >= b ? flag_c : 0U) |
+        ((((a ^ b) & (a ^ difference)) >> 31) != 0U ? flag_v : 0U);
+    require((cpu.nzcv & 0xf000'0000U) == nzcv);
+    for (unsigned r = 0; r < values.size(); ++r)
+      require(cpu.registers[r] == values[r]);
+  }
+}
+
 
 /* ---- The exits of a fused run discard it (rows R10a-R10g) ---------------- */
 
@@ -291,6 +387,7 @@ struct BlockRun final {
   std::array<std::uint64_t, 31> registers{};
   std::uint32_t nzcv{};
   std::uint32_t memory{};
+  std::uint64_t pc{};
 };
 
 [[nodiscard]] arm64::CpuState start_state(bool thumb, std::size_t offset,
@@ -323,6 +420,7 @@ struct BlockRun final {
   run.finished = event == EngineEvent::system_call;
   run.registers = cpu.registers;
   run.nzcv = cpu.nzcv;
+  run.pc = cpu.pc;
   run.memory = fixture.read32(0);
   executor.end_execution();
   return run;
@@ -533,8 +631,10 @@ void rollback_leaves_the_state_at_the_load(unsigned long generation,
   std::vector<std::byte> code(units * (thumb ? 2 : 4));
   fixture.read_code(0, code);
   const auto key = thumb ? key::t32_key(code_base) : key::a32_key(code_base);
-  require(!::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
-               .code.link_target_safe);
+  // The run overwrites two registers (r3 and r4), which a predecessor's chain
+  // can have in their hosts: the exit puts them back, and it is linked to.
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
+              .code.link_target_safe);
   constexpr std::size_t fused = 5; // ldrex, add, cmp, bne, strex
   const auto compiled =
       ::uml::cpu::arm64::jit::testing::compile_a32_block(key, code);
@@ -609,63 +709,6 @@ void rollback_leaves_the_state_at_the_load(unsigned long generation,
   require(cpu.registers == control.registers && cpu.nzcv == control.nzcv);
   require(fixture.read32(0) == 43 && control.memory == 43);
   require(retired + 1 == control.retired);
-}
-
-/* R10f: a fused block is never a link target. Its rollback publishes nothing,
- * so a predecessor linked into it would lose the registers it changed in the
- * host. Each predecessor stores directly (so its chain holds a publication and
- * a fused block would qualify), sets r4 and r9, and reaches the loop by `b` or
- * by `bx lr`; the loop is compiled first and each runs several passes, so the
- * indirect link is trained and then used. */
-void fused_block_is_not_a_link_target(unsigned long generation) {
-  Fixture fixture{generation};
-  constexpr std::size_t loop_offset = 0x40;
-  constexpr std::size_t direct_offset = 0;
-  constexpr std::size_t indirect_offset = 0x80;
-  constexpr int loop_word = loop_offset / 4;
-  fixture.code32(direct_offset,
-                 {0xe588'5000U,                 // str r5, [r8]
-                  0xe3a0'4064U,                 // mov r4, #100
-                  0xe3a0'90c8U,                 // mov r9, #200
-                  arm_branch(14, 3, loop_word)}); // b the loop
-  fixture.code32(indirect_offset,
-                 {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
-                  0xe12f'ff1eU});                // bx lr
-  fixture.code32(loop_offset,
-                 {arm_ldrex_r3, arm_cmp_r3_r1,
-                  arm_branch(ne, loop_word + 2, loop_word + 7),
-                  arm_strex_r12_r2, arm_cmp_r12_0,
-                  arm_branch(ne, loop_word + 5, loop_word), arm_svc,
-                  arm_strex_r6_r7, arm_cmp_r6_0,
-                  arm_branch(ne, loop_word + 9, loop_word), arm_svc});
-  std::vector<std::byte> code(11 * 4);
-  fixture.read_code(loop_offset, code);
-  require(!::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
-               key::a32_key(code_base + loop_offset), code)
-               .code.link_target_safe);
-
-  const auto pass = [&](std::size_t offset) {
-    auto cpu = start_state(false, offset,
-                           {{1, 42}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
-                            {7, 43}, {8, data_base + 64}, {9, 2},
-                            {14, code_base + loop_offset}});
-    fixture.data32(0, 41);
-    const auto result = fixture.run(cpu, 4096);
-    require(result.reason == ExitReason::system_call);
-    require(cpu.registers[4] == 100 && cpu.registers[9] == 200);
-    require(cpu.registers[3] == 41 && cpu.registers[6] == 0);
-    require(fixture.read32(0) == 43 && fixture.read32(64) == 0x1234);
-  };
-  // The loop is translated first, entered on its own and taking its store.
-  {
-    auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
-    fixture.data32(0, 41);
-    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
-  }
-  for (unsigned round = 0; round < 4U; ++round) {
-    pass(direct_offset);
-    pass(indirect_offset);
-  }
 }
 
 void byte_and_halfword_runs(unsigned long generation) {
@@ -800,6 +843,10 @@ void two_threads_through_kuser_cmpxchg(unsigned long generation) {
     }
     ++done;
   };
+  /* A helper that waited for the other vCPU's publication inside its own
+   * would never end; the watchdog turns that into a failure. */
+  uml::testing::Watchdog watchdog{"two vCPUs through the kuser helper",
+                                  std::chrono::seconds{90}};
   BigThread first{worker};
   BigThread second{worker};
   go = true;
@@ -977,8 +1024,12 @@ void monitor_ends_as_a_whole(unsigned long generation) {
   for (unsigned attempt = 0; attempt < 16U && fixture.read32(0) != 6U;
        ++attempt) {
     cpu.pc = key::a32_key(code_base + loop_offset);
-    require(stepper.block(cpu) == EngineEvent::continued);
-    require(stepper.executed == 5U);
+    // The run is linked to: a failed store goes round again in the same
+    // dispatch, and a store that took ends in the SVC after it.
+    const auto event = stepper.block(cpu);
+    require(event == EngineEvent::continued ||
+            event == EngineEvent::system_call);
+    require(stepper.executed >= 5U);
     require(cpu.exclusive_size == 0U && cpu.exclusive_key == 0U);
   }
   require(fixture.read32(0) == 6U);
@@ -1006,6 +1057,8 @@ struct Outcome final {
   EngineEvent event{};
   std::uint64_t fault_address{};
   bool fault_alignment{};
+  /* The direction of the access that faulted. */
+  ::uml::memory::Access fault_access{};
   [[nodiscard]] bool same_state(const Outcome &other) const {
     return registers == other.registers && pc == other.pc &&
            nzcv == other.nzcv && memory == other.memory &&
@@ -1014,7 +1067,8 @@ struct Outcome final {
            exclusive_key == other.exclusive_key && retired == other.retired &&
            event == other.event &&
            (finished || (fault_address == other.fault_address &&
-                         fault_alignment == other.fault_alignment));
+                         fault_alignment == other.fault_alignment &&
+                         fault_access == other.fault_access));
   }
 };
 
@@ -1057,7 +1111,8 @@ struct Interference final {
 [[nodiscard]] Outcome run_outcome(Fixture &fixture, Stepper &stepper,
                                   arm64::CpuState cpu, std::uint32_t memory,
                                   std::size_t offset = 0,
-                                  Interference *interference = nullptr) {
+                                  Interference *interference = nullptr,
+                                  std::size_t clrex_offset = 0) {
   fixture.data32(offset, memory);
   fixture.data32(offset + 4U, high_word(memory));
   Outcome outcome;
@@ -1081,6 +1136,7 @@ struct Interference final {
   if (!outcome.finished) {
     outcome.fault_address = stepper.executor.fault_address();
     outcome.fault_alignment = stepper.executor.fault_alignment();
+    outcome.fault_access = stepper.executor.fault_access();
   }
   outcome.registers = cpu.registers;
   outcome.pc = cpu.pc;
@@ -1089,7 +1145,39 @@ struct Interference final {
   outcome.exclusive_key = cpu.exclusive_key;
   outcome.memory = fixture.read32(offset);
   outcome.memory_high = fixture.read32(offset + 4U);
+  /* A run that ends on a fault may leave its reservation open (a store that
+   * faulted has no say in the monitor), which makes the executor's next
+   * dispatches track the stores: a CLREX block ends it. */
+  if (clrex_offset != 0U && cpu.exclusive_size != 0U) {
+    cpu.pc = key::a32_key(code_base + static_cast<std::uint32_t>(clrex_offset));
+    (void)stepper.block(cpu);
+  }
   return outcome;
+}
+
+/* A host store-exclusive may fail where the architecture lets any fail (a
+ * thread preempted between the load and the store loses its monitor), and the
+ * guest's loop then goes round once more. A native pass that did is the
+ * control's state with the loop's counter register higher by the rounds it
+ * made more, and, in a run that counts them, that many passes more retired.
+ * `more_rounds` is that number, or zero when the pass differs from the control
+ * in any other way, so only a difference of exactly that shape is run again
+ * and any other is the row's failure. The row runs such a pass again, up to
+ * `most_rounds` times in all, and a bug that makes it go round every time is
+ * not run away from. */
+constexpr unsigned most_rounds = 8;
+
+[[nodiscard]] unsigned
+more_rounds(const std::array<std::uint64_t, 31> &native,
+            const std::array<std::uint64_t, 31> &control, unsigned counter) {
+  if (counter >= 15U)
+    return 0U;
+  const auto more = native[counter] - control[counter];
+  if (more == 0U || more > most_rounds)
+    return 0U;
+  auto expected = control;
+  expected[counter] += more;
+  return expected == native ? static_cast<unsigned>(more) : 0U;
 }
 
 /* A program of one ISA and the shape of its loop: the load-exclusive, the
@@ -1112,6 +1200,14 @@ struct Shape final {
   std::uint32_t r0{data_base};
   /* The register the store-exclusive reports in. */
   unsigned status{3};
+  /* The word (ARM) or halfword (Thumb) index the program is entered at: a
+   * failure exit placed before the loop leaves the load later in the code. */
+  std::size_t entry{};
+  /* r1 is the word the run works on, as a compare against it expects. */
+  bool r1_is_memory{};
+  [[nodiscard]] std::size_t entry_offset() const noexcept {
+    return entry * (thumb ? 2U : 4U);
+  }
 };
 
 void load_program(Fixture &fixture, const Shape &shape) {
@@ -1150,6 +1246,9 @@ void load_program(Fixture &fixture, const Shape &shape) {
     // The load/store group of the instruction set.
     if ((words[index] & 0x0a00'0000U) == 0x0800'0000U)
       return false;
+    // A barrier (DMB, DSB, ISB) may end the monitor as well.
+    if ((words[index] & 0xffff'f01fU) == 0xd503'301fU)
+      return false;
   }
   return false;
 }
@@ -1184,11 +1283,12 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
     Fixture fixture{generation + (tracked ? 1U : 0U)};
     load_program(fixture, shape);
     {
-      std::vector<std::byte> bytes(shape.thumb ? shape.halves.size() * 2U
-                                               : shape.arm.size() * 4U);
-      fixture.read_code(0, bytes);
-      const auto key = shape.thumb ? key::t32_key(code_base)
-                                   : key::a32_key(code_base);
+      std::vector<std::byte> bytes(
+          (shape.thumb ? shape.halves.size() * 2U : shape.arm.size() * 4U) -
+          shape.entry_offset());
+      fixture.read_code(shape.entry_offset(), bytes);
+      const auto base = code_base + static_cast<std::uint32_t>(shape.entry_offset());
+      const auto key = shape.thumb ? key::t32_key(base) : key::a32_key(base);
       const auto compiled =
           tracked ? ::uml::cpu::arm64::jit::testing::compile_a32_tracked_block(
                         key, bytes)
@@ -1200,7 +1300,7 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
     }
     fixture.code32(0x100, {0xe198'4f9fU, 0xe598'5000U, arm_svc});
     const auto start = [&](const Start &state) {
-      auto cpu = Fixture::task(shape.thumb);
+      auto cpu = Fixture::task(shape.thumb, shape.entry_offset());
       cpu.registers[0] = shape.r0;
       cpu.registers[1] = state.r1;
       cpu.registers[6] = data_base + 128U;
@@ -1217,7 +1317,7 @@ void fused_matches_semantic(unsigned long generation, const Shape &shape,
       require(holding->block(holder) == EngineEvent::continued);
       require(holder.exclusive_size == 4U);
     }
-    auto first = Fixture::task(shape.thumb);
+    auto first = Fixture::task(shape.thumb, shape.entry_offset());
     Stepper native{fixture, first.pc};
     Stepper control{fixture, first.pc};
     control.executor.set_single_step(true);
@@ -1310,7 +1410,7 @@ void failed_store_matches_semantic(unsigned long generation, const Shape &shape,
       require(holding->block(holder) == EngineEvent::continued);
       require(holder.exclusive_size == 4U);
     }
-    auto first = Fixture::task(shape.thumb);
+    auto first = Fixture::task(shape.thumb, shape.entry_offset());
     Stepper native{fixture, first.pc};
     Stepper control{fixture, first.pc};
     control.executor.set_single_step(true);
@@ -1319,9 +1419,9 @@ void failed_store_matches_semantic(unsigned long generation, const Shape &shape,
     for (const auto &state : trials) {
       const std::size_t offset = index++ * guest_page;
       const auto start = [&] {
-        auto cpu = Fixture::task(shape.thumb);
+        auto cpu = Fixture::task(shape.thumb, shape.entry_offset());
         cpu.registers[0] = data_base + static_cast<std::uint32_t>(offset);
-        cpu.registers[1] = state.r1;
+        cpu.registers[1] = shape.r1_is_memory ? state.memory : state.r1;
         cpu.registers[2] = state.r2;
         cpu.registers[3] = 0xdead'beefU;
         cpu.registers[6] = data_base + 128U;
@@ -1686,6 +1786,450 @@ void doubleword_runs_fuse(unsigned long generation) {
   }
 }
 
+/* ---- The compare-and-swap shape: a barrier and a backward exit --------- */
+
+constexpr std::uint32_t arm_strex_r3_r6 = 0xe180'3f96U;  // strex r3, r6, [r0]
+constexpr std::uint32_t arm_eor_r4_r2_r1 = 0xe022'4001U; // eor r4, r2, r1
+constexpr std::uint32_t arm_dmb_ish = 0xf57f'f05bU;
+constexpr std::uint32_t arm_dmb_ishst = 0xf57f'f05aU;
+constexpr std::uint32_t arm_dmb_sy = 0xf57f'f05fU;
+constexpr std::uint32_t a64_dmb_ish = 0xd503'3bbfU;
+constexpr std::uint32_t a64_dmb_ishst = 0xd503'3abfU;
+
+/* `1: ldrex r2, [r0]; [eor r4, r2, r1]; cmp r2, r1; bne fail; [dmb]; strex r3,
+ * r6, [r0]; cmp r3, #0; bne 1b; svc`. With `backward` the failure is an svc
+ * placed before the loop, as the compiler lays out a compare-and-swap whose
+ * failure code is out of line; otherwise it is the svc that ends the loop. A
+ * single pass (`loops` false) has no retry. */
+[[nodiscard]] Shape arm_cas_shape(bool backward, bool extra_write,
+                                  std::uint32_t barrier, bool loops) {
+  Shape shape;
+  shape.may_leave = true;
+  shape.r1_is_memory = true;
+  auto &words = shape.arm;
+  if (backward) {
+    words.push_back(arm_svc);
+    shape.entry = 1;
+  }
+  const int load = static_cast<int>(words.size());
+  words.push_back(arm_ldrex_r2);
+  if (extra_write)
+    words.push_back(arm_eor_r4_r2_r1);
+  words.push_back(arm_cmp_r2_r1);
+  const int exit_at = static_cast<int>(words.size());
+  words.push_back(0);
+  if (barrier != 0U)
+    words.push_back(barrier);
+  words.push_back(arm_strex_r3_r6);
+  if (loops) {
+    words.push_back(arm_cmp_r3_0);
+    words.push_back(arm_branch(ne, static_cast<int>(words.size()), load));
+  }
+  words.push_back(arm_svc);
+  const int fail = backward ? 0 : static_cast<int>(words.size()) - 1;
+  words[static_cast<std::size_t>(exit_at)] = arm_branch(ne, exit_at, fail);
+  return shape;
+}
+
+[[nodiscard]] Shape thumb_cas_shape(bool backward, bool extra_write,
+                                    std::initializer_list<std::uint16_t> barrier,
+                                    bool loops) {
+  Shape shape;
+  shape.thumb = true;
+  shape.may_leave = true;
+  shape.r1_is_memory = true;
+  auto &halves = shape.halves;
+  if (backward) {
+    halves.push_back(0xdf00);
+    shape.entry = 1;
+  }
+  const int load = static_cast<int>(halves.size());
+  halves.insert(halves.end(), {0xe850, 0x2f00}); // ldrex r2, [r0]
+  if (extra_write)
+    halves.insert(halves.end(), {0xea82, 0x0401}); // eor.w r4, r2, r1
+  halves.push_back(0x428a);                        // cmp r2, r1
+  const int exit_at = static_cast<int>(halves.size());
+  halves.push_back(0);
+  halves.insert(halves.end(), barrier);
+  halves.insert(halves.end(), {0xe840, 0x6300}); // strex r3, r6, [r0]
+  if (loops) {
+    halves.push_back(0x2b00); // cmp r3, #0
+    halves.push_back(thumb_branch(ne, static_cast<int>(halves.size()), load));
+  }
+  halves.push_back(0xdf00);
+  const int fail = backward ? 0 : static_cast<int>(halves.size()) - 1;
+  halves[static_cast<std::size_t>(exit_at)] = thumb_branch(ne, exit_at, fail);
+  return shape;
+}
+
+/* ldrexd r2, r3, [r0]; cmp r2, r1; bne fail; [dmb]; strexd r4, r6, r7, [r0];
+ * cmp r4, #0; bne 1b; svc: the 64-bit compare-and-swap. */
+[[nodiscard]] Shape arm_cas_pair_shape(bool backward, std::uint32_t barrier,
+                                       bool loops) {
+  Shape shape;
+  shape.may_leave = true;
+  shape.r1_is_memory = true;
+  shape.status = 4;
+  auto &words = shape.arm;
+  if (backward) {
+    words.push_back(arm_svc);
+    shape.entry = 1;
+  }
+  const int load = static_cast<int>(words.size());
+  words.push_back(arm_ldrexd_r2_r3);
+  words.push_back(arm_cmp_r2_r1);
+  const int exit_at = static_cast<int>(words.size());
+  words.push_back(0);
+  if (barrier != 0U)
+    words.push_back(barrier);
+  words.push_back(arm_strexd_r4_r6_r7);
+  if (loops) {
+    words.push_back(arm_cmp_r4_0);
+    words.push_back(arm_branch(ne, static_cast<int>(words.size()), load));
+  }
+  words.push_back(arm_svc);
+  const int fail = backward ? 0 : static_cast<int>(words.size()) - 1;
+  words[static_cast<std::size_t>(exit_at)] = arm_branch(ne, exit_at, fail);
+  return shape;
+}
+
+/* Every start of each shape, native against single-stepped: a swap that takes,
+ * one whose compare finds another value, a store whose reservation is lost (the
+ * host store failing, or another vCPU's store of the same value), in the plain
+ * and the tracked variant, as a loop and as one pass. The fused block holds the
+ * whole loop; the barrier shapes and the 64-bit one are fused as well.
+ * Mutant: a conditional branch to code before the run is not accepted (it
+ * is `continues_past`), so the block is one instruction and the row finds
+ * that the run did not fuse. */
+void cas_shapes_match_semantic(unsigned long generation) {
+  unsigned long id = generation;
+  const auto each = [&](const Shape &looping, const Shape &single,
+                        std::size_t block) {
+    fused_matches_semantic(id, looping, block);
+    id += 2;
+    failed_store_matches_semantic(id, looping, true);
+    id += 2;
+    failed_store_matches_semantic(id, single, false);
+    id += 2;
+  };
+  for (const bool backward : {false, true})
+    for (const bool extra : {false, true})
+      for (const std::uint32_t barrier :
+           {0U, arm_dmb_ish, arm_dmb_ishst, arm_dmb_sy})
+        each(arm_cas_shape(backward, extra, barrier, true),
+             arm_cas_shape(backward, extra, barrier, false),
+             6U + (extra ? 1U : 0U) + (barrier != 0U ? 1U : 0U));
+  const std::initializer_list<std::uint16_t> none{};
+  const std::initializer_list<std::uint16_t> ish{0xf3bf, 0x8f5b};
+  const std::initializer_list<std::uint16_t> ishst{0xf3bf, 0x8f5a};
+  for (const bool backward : {false, true})
+    for (const bool extra : {false, true})
+      for (const auto barrier : {none, ish, ishst})
+        each(thumb_cas_shape(backward, extra, barrier, true),
+             thumb_cas_shape(backward, extra, barrier, false),
+             6U + (extra ? 1U : 0U) + (barrier.size() != 0U ? 1U : 0U));
+  for (const bool backward : {false, true})
+    for (const std::uint32_t barrier : {0U, arm_dmb_ish, arm_dmb_ishst})
+      each(arm_cas_pair_shape(backward, barrier, true),
+           arm_cas_pair_shape(backward, barrier, false),
+           6U + (barrier != 0U ? 1U : 0U));
+}
+
+/* The barrier is never inside the host pair (it may end the monitor): the
+ * store is a store-release, and the barrier of the guest follows it, as a
+ * full barrier or a store barrier according to its option. Without a barrier
+ * the store is the plain exclusive store.
+ * Mutants: the barrier is emitted inside the pair; the store is not a
+ * release; the barrier after the store is left out; a store barrier is
+ * emitted as a full one. */
+void cas_barrier_stays_outside_the_pair(unsigned long generation) {
+  struct Case {
+    Shape shape;
+    std::uint32_t after;
+  };
+  const std::vector<Case> cases{
+      {arm_cas_shape(false, false, 0, true), 0},
+      {arm_cas_shape(false, false, arm_dmb_ish, true), a64_dmb_ish},
+      {arm_cas_shape(true, true, arm_dmb_sy, true), a64_dmb_ish},
+      {arm_cas_shape(false, true, arm_dmb_ishst, true), a64_dmb_ishst},
+      {thumb_cas_shape(false, false, {0xf3bf, 0x8f5b}, true), a64_dmb_ish},
+      {thumb_cas_shape(true, false, {0xf3bf, 0x8f5a}, true), a64_dmb_ishst},
+      {arm_cas_pair_shape(false, arm_dmb_ish, true), a64_dmb_ish},
+      {arm_cas_pair_shape(true, arm_dmb_ishst, true), a64_dmb_ishst}};
+  unsigned long id = generation;
+  for (const auto &item : cases) {
+    Fixture fixture{id++};
+    load_program(fixture, item.shape);
+    std::vector<std::byte> bytes(
+        (item.shape.thumb ? item.shape.halves.size() * 2U
+                          : item.shape.arm.size() * 4U) -
+        item.shape.entry_offset());
+    fixture.read_code(item.shape.entry_offset(), bytes);
+    const auto base =
+        code_base + static_cast<std::uint32_t>(item.shape.entry_offset());
+    const auto compiled =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+            item.shape.thumb ? key::t32_key(base) : key::a32_key(base), bytes);
+    const auto &words = compiled.code.words;
+    require(pair_is_register_only(words));
+    std::size_t load = words.size();
+    std::size_t store = words.size();
+    for (std::size_t index = 0; index < words.size() && store == words.size();
+         ++index) {
+      const auto kind = ::uml::cpu::arm64::exclusive_run_word_kind(words[index]);
+      const bool is_pair_load =
+          kind == ::uml::cpu::arm64::ExclusiveRunWord::load_exclusive ||
+          (words[index] & 0xbfff'0000U) == 0x887f'0000U;
+      const bool is_store =
+          kind == ::uml::cpu::arm64::ExclusiveRunWord::store_exclusive ||
+          (words[index] & 0xbfe0'0000U) == 0x8820'0000U;
+      if (load == words.size() && is_pair_load)
+        load = index;
+      else if (load != words.size() && is_store)
+        store = index;
+    }
+    require(load < store && store + 1U < words.size());
+    // The release bit of the exclusive store.
+    require(((words[store] >> 15U) & 1U) == (item.after != 0U ? 1U : 0U));
+    if (item.after != 0U)
+      require(words[store + 1U] == item.after);
+    else
+      require((words[store + 1U] & 0xffff'f01fU) != 0xd503'301fU);
+  }
+}
+
+/* A fault on either access of the run is the single instruction's: the load of
+ * an unmapped or a misaligned word before anything retires, the store of a word
+ * that is read-only after the instructions in between, with the registers as
+ * the semantic path leaves them.
+ * Mutant: the store's translation for write falls into the slow path as a
+ * fault at the load, so the load and the instructions in between do not
+ * retire. */
+void cas_faults_match_semantic(unsigned long generation) {
+  const auto shape = arm_cas_shape(false, true, arm_dmb_ish, true);
+  Fixture fixture{generation};
+  load_program(fixture, shape);
+  fixture.map_code_alias(0xffff'0000U);
+  Stepper native{fixture, Fixture::task(false).pc};
+  Stepper control{fixture, Fixture::task(false).pc};
+  control.executor.set_single_step(true);
+  struct Access {
+    std::uint32_t address;
+    std::size_t retired;
+    bool alignment;
+    /* The direction of the access that faults: the load's read, or the
+     * store's write. */
+    bool write;
+  };
+  // The kernel's page of helpers is readable and not writable: its word is the
+  // load's, and the compare against it holds, so the store is what faults.
+  constexpr std::uint32_t read_only = 0xffff'0800U;
+  for (const auto &access : {Access{0x6000'0000U, 0U, false, false},
+                             Access{data_base + 2U, 0U, true, false},
+                             Access{read_only, 5U, false, true}}) {
+    const auto start = [&] {
+      auto cpu = Fixture::task(false);
+      cpu.registers[0] = access.address;
+      cpu.registers[1] = 0;
+      cpu.registers[2] = 0x1111;
+      cpu.registers[3] = 0x2222;
+      cpu.registers[4] = 0x3333;
+      cpu.registers[6] = 0x77;
+      cpu.nzcv = flag_c | flag_v;
+      return cpu;
+    };
+    const auto semantic = run_outcome(fixture, control, start(), 0);
+    const auto fused = run_outcome(fixture, native, start(), 0);
+    require(!semantic.finished && semantic.event == EngineEvent::memory_fault);
+    require(semantic.fault_address == access.address);
+    require(semantic.fault_alignment == access.alignment);
+    require(semantic.fault_access == (access.write ? ::uml::memory::Access::write
+                                                    : ::uml::memory::Access::read));
+    require(semantic.retired == access.retired);
+    // Whether the reservation is still open after a store that faulted is
+    // not the architecture's to say (a single-stepped run ends it as old, a
+    // native one has not run as many dispatches), so it is not compared.
+    require(fused.registers == semantic.registers && fused.pc == semantic.pc &&
+            fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
+            fused.retired == semantic.retired && fused.event == semantic.event &&
+            fused.fault_address == semantic.fault_address &&
+            fused.fault_alignment == semantic.fault_alignment &&
+            fused.fault_access == semantic.fault_access);
+  }
+}
+
+/* A signal that lands between the load and the store ends the reservation, so
+ * the store fails and the loop goes round again. Whatever of the run is
+ * discarded must leave the registers and the flags as they were before the load
+ * (but the load's), so that the signal's frame saves what the architecture
+ * says. The run is entered natively and single-stepped, a signal ends the
+ * reservation at the first dispatch that leaves one open, and both end in the
+ * same state.
+ * Mutant: the discarded run publishes the registers it wrote, so the signal
+ * frame sees the run's result in r4. */
+void cas_signal_between_the_load_and_the_store(unsigned long generation) {
+  const auto shape = arm_cas_shape(false, true, arm_dmb_ish, true);
+  Fixture fixture{generation};
+  load_program(fixture, shape);
+  Stepper native{fixture, Fixture::task(false).pc};
+  Stepper control{fixture, Fixture::task(false).pc};
+  control.executor.set_single_step(true);
+  struct Result {
+    std::array<std::uint64_t, 31> first_registers{};
+    std::uint32_t first_nzcv{};
+    std::uint8_t first_size{};
+    std::size_t first_retired{};
+    bool signalled{};
+    arm64::CpuState final_state{};
+    std::uint32_t memory{};
+    bool finished{};
+  };
+  const auto run = [&](Stepper &stepper, std::uint32_t memory,
+                       std::uint32_t expected) {
+    fixture.data32(0, memory);
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[1] = expected;
+    cpu.registers[2] = 0x1111;
+    cpu.registers[3] = 0x2222;
+    cpu.registers[4] = 0x3333;
+    cpu.registers[6] = 0x77;
+    cpu.nzcv = flag_c | flag_v;
+    Result result;
+    auto event = EngineEvent::continued;
+    for (unsigned dispatch = 0; dispatch < 100U && event == EngineEvent::continued;
+         ++dispatch) {
+      event = stepper.block(cpu);
+      if (dispatch == 0U) {
+        result.first_registers = cpu.registers;
+        result.first_nzcv = cpu.nzcv;
+        result.first_size = cpu.exclusive_size;
+        result.first_retired = stepper.executed;
+      }
+      if (!result.signalled && event == EngineEvent::continued &&
+          cpu.exclusive_size != 0U) {
+        cpu.exclusive_size = 0;
+        cpu.exclusive_key = 0;
+        result.signalled = true;
+      }
+    }
+    result.finished = event == EngineEvent::system_call;
+    result.final_state = cpu;
+    result.memory = fixture.read32(0);
+    return result;
+  };
+  for (const std::uint32_t memory : {41U, 0x8000'0000U}) {
+    for (const bool matches : {true, false}) {
+      const auto expected = matches ? memory : memory + 1U;
+      const auto semantic = run(control, memory, expected);
+      // The host store may fail on a page it has not written, as any may.
+      Result fused;
+      for (unsigned attempt = 0; attempt < 16U; ++attempt) {
+        fused = run(native, memory, expected);
+        if (fused.final_state.registers == semantic.final_state.registers)
+          break;
+      }
+      require(semantic.finished && fused.finished);
+      require(semantic.signalled == true && semantic.first_retired == 1U);
+      require(fused.final_state.registers == semantic.final_state.registers);
+      require(fused.final_state.nzcv == semantic.final_state.nzcv);
+      require(fused.memory == semantic.memory);
+      require(fused.final_state.exclusive_size == 0U &&
+              fused.final_state.exclusive_key == 0U);
+      require(semantic.memory == (matches ? 0x77U : memory));
+      if (!matches) {
+        // The discarded run: the load alone retired, with the registers and
+        // the flags as before it, and the reservation it opened is open.
+        require(fused.signalled && fused.first_retired == 1U);
+        require(fused.first_size == 4U);
+        require(fused.first_nzcv == (flag_c | flag_v));
+        for (unsigned index = 0; index < 31U; ++index)
+          require(fused.first_registers[index] ==
+                  (index == 2U ? memory
+                               : semantic.first_registers[index]));
+      }
+    }
+  }
+}
+
+/* Two vCPUs increment a counter by compare-and-swap, with a barrier before the
+ * store and the retry to the top: no increment is lost. A run whose compare
+ * finds the other's value is discarded, and the retry reloads it.
+ * The first increment of each is staged: both vCPUs load the counter, the
+ * first makes its increment, and only then does the second compare, so its
+ * compare is a mismatch (a stale value) that must leave the run without a
+ * store. After it the vCPUs run free against each other.
+ * Mutant: the compare's branch is not taken out of the run, so the store
+ * writes a value made from a stale one: the counter is 1, not 2, after the
+ * staged increments, and increments are lost. */
+void two_threads_count_by_compare_and_swap(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {0xe590'1000U,  // 0: ldr r1, [r0]
+                     0xe281'5001U,  // 1: add r5, r1, #1
+                     0xe356'0000U,  // 2: cmp r6, #0
+                     0x1f00'0000U,  // 3: svcne (the staging stop)
+                     arm_ldrex_r2,  // 4: ldrex r2, [r0]
+                     arm_cmp_r2_r1, // 5: cmp r2, r1
+                     arm_branch(ne, 6, 0), arm_dmb_ish,
+                     0xe180'3f95U,  // 8: strex r3, r5, [r0]
+                     arm_cmp_r3_0, arm_branch(ne, 10, 0),
+                     0xe254'4001U,  // 11: subs r4, r4, #1
+                     arm_branch(ne, 12, 0), arm_svc});
+  fixture.data32(0, 0);
+  constexpr unsigned iterations = 20000;
+  std::atomic<bool> go{false};
+  std::atomic<unsigned> done{0};
+  std::atomic<unsigned> staged{0};
+  std::atomic<unsigned> stage{0};
+  const auto run_until_system_call = [&](::uml::cpu::CpuEngine &engine,
+                                        auto &cpu) {
+    for (;;) {
+      const auto result = fixture.run_on(engine, cpu, 1u << 20);
+      if (result.reason == ExitReason::system_call)
+        return;
+      require(result.reason == ExitReason::instruction_budget ||
+              result.reason == ExitReason::interrupt);
+    }
+  };
+  const auto worker = [&](unsigned index) {
+    const auto engine = Fixture::new_engine();
+    auto cpu = Fixture::task(false);
+    const auto entry = cpu.pc;
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 1;  // the staged increment
+    cpu.registers[6] = 1;  // stop after the load
+    while (!go.load())
+      std::this_thread::yield();
+    run_until_system_call(*engine, cpu);
+    require(cpu.registers[1] == 0U);  // both loaded the zero
+    ++staged;
+    while (staged.load() != 2U)
+      std::this_thread::yield();
+    // The first vCPU increments, then the second, whose value is stale.
+    while (stage.load() != index)
+      std::this_thread::yield();
+    cpu.registers[6] = 0;
+    run_until_system_call(*engine, cpu);
+    require(fixture.read32(0) == index + 1U);
+    ++stage;
+    while (stage.load() != 2U)
+      std::this_thread::yield();
+    cpu.pc = entry;
+    cpu.registers[4] = iterations - 1U;
+    run_until_system_call(*engine, cpu);
+    ++done;
+  };
+  uml::testing::Watchdog watchdog{"two vCPUs by compare-and-swap",
+                                  std::chrono::seconds{90}};
+  BigThread first{[&] { worker(0); }};
+  BigThread second{[&] { worker(1); }};
+  go = true;
+  first.join();
+  second.join();
+  require(done == 2);
+  require(fixture.read32(0) == 2 * iterations);
+}
+
 /* A CLREX ends its block: the vCPU's reservation is over, so the executor
  * must see the block return and end the reservation, and the code after the
  * CLREX does not run as the store-tracked variant a reservation calls for. */
@@ -1820,6 +2364,959 @@ void tracked_variant_has_the_blocks_stores(unsigned long generation) {
   }
 }
 
+/* R10f: a fused run that can leave is a link target when it overwrites at
+ * most two registers before its store (here r3, the load's, and r4, which `add
+ * r4, r4, #1` reads as well): its rollback puts them back from copies taken
+ * before the load and publishes all fifteen, so a predecessor that left its
+ * registers in their hosts finds them as it left them. One that overwrites a
+ * third is no link target, and its rollback publishes nothing. Each
+ * predecessor stores directly, sets r4 and r9, and reaches the loop by `b` or
+ * by `bx lr`; the loop is compiled first and each runs several passes, so the
+ * indirect link is trained and then used. A pass whose compare holds is one
+ * dispatch (the chain reaches the loop and the SVC); one whose compare fails
+ * takes the exit, which ends in the one `add` the architecture has, after the
+ * load that runs again, and ends in the state of the single-stepped control.
+ * Mutants: the exit does not put the registers back (r4 is raised twice);
+ * only a run that overwrites one register is linked to (the row finds the
+ * run of two unlinked). */
+void linked_run_puts_back_what_it_overwrote(unsigned long generation) {
+  for (const bool three : {false, true}) {
+    Fixture fixture{generation + (three ? 1U : 0U)};
+    constexpr std::size_t loop_offset = 0x40;
+    constexpr std::size_t direct_offset = 0;
+    constexpr std::size_t indirect_offset = 0x80;
+    constexpr int loop_word = loop_offset / 4;
+    fixture.code32(direct_offset,
+                   {0xe588'5000U,                    // str r5, [r8]
+                    0xe3a0'4064U,                    // mov r4, #100
+                    0xe3a0'90c8U,                    // mov r9, #200
+                    arm_branch(14, 3, loop_word)});  // b the loop
+    fixture.code32(indirect_offset,
+                   {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                    0xe12f'ff1eU});                  // bx lr
+    // 1: ldrex r3,[r0]; add r4,r4,#1; [add r5,r5,#1;] cmp r3,r1; bne 2f;
+    // strex r12,r2,[r0]; cmp r12,#0; bne 1b; svc;
+    // 2: strex r6,r7,[r0]; cmp r6,#0; bne 1b; svc
+    std::vector<std::uint32_t> loop{arm_ldrex_r3, 0xe284'4001U};
+    if (three)
+      loop.push_back(0xe285'5001U);
+    loop.push_back(arm_cmp_r3_r1);
+    const auto exit_branch = loop.size();
+    loop.push_back(0);
+    const auto word_here = [&] {
+      return loop_word + static_cast<int>(loop.size());
+    };
+    loop.push_back(arm_strex_r12_r2);
+    loop.push_back(arm_cmp_r12_0);
+    loop.push_back(arm_branch(ne, word_here(), loop_word));
+    loop.push_back(arm_svc);
+    const auto second = loop.size();
+    loop.push_back(arm_strex_r6_r7);
+    loop.push_back(arm_cmp_r6_0);
+    loop.push_back(arm_branch(ne, word_here(), loop_word));
+    loop.push_back(arm_svc);
+    loop[exit_branch] =
+        arm_branch(ne, loop_word + static_cast<int>(exit_branch),
+                   loop_word + static_cast<int>(second));
+    for (std::size_t index = 0; index < loop.size(); ++index)
+      fixture.code32(loop_offset + index * 4U, {loop[index]});
+    std::vector<std::byte> code(loop.size() * 4U);
+    fixture.read_code(loop_offset, code);
+    require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+                key::a32_key(code_base + loop_offset), code)
+                .code.link_target_safe == !three);
+
+    Stepper stepper{fixture, Fixture::task(false).pc};
+    const auto start = [&](std::size_t offset, std::uint32_t expected) {
+      return start_state(false, offset,
+                         {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
+                          {7, 43}, {8, data_base + 64}, {9, 2},
+                          {14, code_base + loop_offset}});
+    };
+    const auto pass = [&](std::size_t offset, bool holds) {
+      const std::uint32_t expected = holds ? 41U : 42U;
+      auto cpu = start(offset, expected);
+      fixture.data32(0, 41);
+      unsigned dispatches = 0;
+      auto event = EngineEvent::continued;
+      while (event == EngineEvent::continued && dispatches < 100U) {
+        event = stepper.block(cpu);
+        ++dispatches;
+      }
+      require(event == EngineEvent::system_call);
+      const auto memory = fixture.read32(0);
+      fixture.data32(0, 41);
+      const auto control = run_blocks(fixture, start(offset, expected), true);
+      require(control.finished && cpu.registers == control.registers &&
+              cpu.nzcv == control.nzcv && memory == control.memory);
+      require(cpu.registers[4] == 101U && cpu.registers[9] == 200U);
+      require(cpu.registers[3] == 41U && fixture.read32(64) == 0x1234U);
+      require(memory == (holds ? 42U : 43U));
+      return dispatches;
+    };
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+      fixture.data32(0, 41);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        const auto dispatches = pass(offset, true);
+        if (round >= 2U)
+          require(three ? dispatches >= 2U : dispatches == 1U);
+        (void)pass(offset, false);
+      }
+    }
+  }
+}
+
+/* The same loop in Thumb, entered by a predecessor that stores and sets r4 and
+ * r9, by `b` and by `bx lr`, once the loop is translated as one fused run
+ * and linked to: a pass whose compare holds is one dispatch, and one whose
+ * compare fails takes the exit through the rollback, which puts back what the
+ * run overwrote (r3 and r4) before the architecture's own `add` runs, and
+ * ends in the state of the single-stepped control.
+ * Then a guest store over the compare (a breakpoint in its place) takes the
+ * translation and the links to it out of use, so that the next pass runs the
+ * new code: the load, one `add` and the breakpoint, with the loaded value in
+ * r3, r4 raised once, the status register as it was and the memory
+ * unchanged, as single-stepping leaves them. With the compare written back
+ * the passes finish as they did (the load, a block of its own while the
+ * breakpoint stood, is not translated again, so the run is not fused again).
+ * Mutants: the rollback does not put the registers back (r4 is raised twice
+ * in a failing pass); the links are not taken out of use when the code
+ * changes (the pass finishes through the old run, with no breakpoint). */
+void linked_thumb_run_rolls_back_and_follows_a_code_change(
+    unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  constexpr int loop_half = loop_offset / 2;
+  constexpr std::size_t compare_offset = loop_offset + 8;
+  constexpr std::uint16_t cmp_r3_r1 = 0x428b;
+  constexpr std::uint16_t bkpt = 0xbe01;
+  const auto branch = [](int from, int to) {
+    return static_cast<std::uint16_t>(
+        0xe000U | (static_cast<std::uint32_t>(to - from - 2) & 0x7ffU));
+  };
+  fixture.code16(direct_offset,
+                 {0xf8c8, 0x5000,        // str.w r5, [r8]
+                  0x2464,                // movs r4, #100
+                  0xf04f, 0x09c8,        // mov.w r9, #200
+                  branch(5, loop_half)});  // b the loop
+  fixture.code16(indirect_offset,
+                 {0xf8c8, 0x5000, 0x2464, 0xf04f, 0x09c8,
+                  0x4770});              // bx lr
+  // 1: ldrex r3,[r0]; add.w r4,r4,#1; cmp r3,r1; bne 2f;
+  // strex r5,r2,[r0]; cmp r5,#0; bne 1b; svc;
+  // 2: strex r6,r7,[r0]; cmp r6,#0; bne 1b; svc
+  fixture.code16(loop_offset,
+                 {0xe850, 0x3f00, 0xf104, 0x0401, cmp_r3_r1,
+                  thumb_branch(ne, 5, 11), 0xe840, 0x2500, 0x2d00,
+                  thumb_branch(ne, 9, 0), 0xdf00, 0xe840, 0x7600, 0x2e00,
+                  thumb_branch(ne, 14, 0), 0xdf00});
+  std::vector<std::byte> code(16U * 2U);
+  fixture.read_code(loop_offset, code);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+              key::t32_key(code_base + loop_offset), code)
+              .code.link_target_safe);
+
+  Stepper stepper{fixture, Fixture::task(true).pc};
+  const auto start = [&](std::size_t offset, std::uint32_t expected) {
+    return start_state(true, offset,
+                       {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9},
+                        {7, 43}, {8, data_base + 64}, {9, 2},
+                        {14, (code_base + loop_offset) | 1U}});
+  };
+  struct Pass final {
+    EngineEvent event{};
+    unsigned dispatches{};
+    arm64::CpuState cpu{};
+  };
+  const auto pass = [&](std::size_t offset, bool holds) {
+    Pass result{EngineEvent::continued, 0, start(offset, holds ? 41U : 42U)};
+    fixture.data32(0, 41);
+    while (result.event == EngineEvent::continued && result.dispatches < 100U) {
+      result.event = stepper.block(result.cpu);
+      ++result.dispatches;
+    }
+    return result;
+  };
+  // The loop is translated first, entered on its own and taking its store.
+  {
+    auto cpu = start_state(true, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+    fixture.data32(0, 41);
+    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+  }
+  const auto finishes = [&](bool linked) {
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        for (const bool holds : {true, false}) {
+          const auto result = pass(offset, holds);
+          const auto memory = fixture.read32(0);
+          require(result.event == EngineEvent::system_call);
+          require(result.cpu.registers[3] == 41U &&
+                  result.cpu.registers[4] == 101U &&
+                  result.cpu.registers[9] == 200U);
+          require(memory == (holds ? 42U : 43U) && fixture.read32(64) == 0x1234U);
+          if (linked && holds && round >= 2U)
+            require(result.dispatches == 1U);
+          fixture.data32(0, 41);
+          const auto control =
+              run_blocks(fixture, start(offset, holds ? 41U : 42U), true);
+          require(control.finished && result.cpu.registers == control.registers &&
+                  result.cpu.nzcv == control.nzcv && memory == control.memory);
+        }
+      }
+    }
+  };
+  finishes(true);
+
+  fixture.code16(compare_offset, {bkpt});
+  for (const auto offset : {direct_offset, indirect_offset}) {
+    const auto result = pass(offset, true);
+    require(result.event == EngineEvent::breakpoint);
+    // The control: every instruction a dispatch of its own, on the same code.
+    const auto memory = fixture.read32(0);
+    fixture.data32(0, 41);
+    const auto control = run_blocks(fixture, start(offset, 41U), true);
+    require(!control.finished);
+    require(result.cpu.registers == control.registers &&
+            result.cpu.nzcv == control.nzcv && result.cpu.pc == control.pc &&
+            memory == control.memory);
+    require(result.cpu.pc == key::t32_key(code_base + compare_offset));
+    require(result.cpu.registers[3] == 41U && result.cpu.registers[4] == 101U);
+    require(result.cpu.registers[5] == 0x1234U && memory == 41U);
+  }
+
+  fixture.code16(compare_offset, {cmp_r3_r1});
+  finishes(false);
+}
+
+/* A fused run with no exit that leaves it has nothing to put back, so a
+ * predecessor links to it and the registers and flags it left reach it: `mov
+ * r4; mov r9; cmp r6, r6; b loop` into an atomic add of the carry. After the
+ * first pass the whole pass is one dispatch, the add is exact (the carry is
+ * the predecessor's), and the predecessor's registers are intact. The run in
+ * Thumb is a link target too.
+ * Mutant: a fused run is never a link target, so the chain ends at the
+ * predecessor and the pass takes two dispatches. */
+void fused_run_without_an_exit_is_a_link_target(unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x40;
+  constexpr int loop_word = loop_offset / 4;
+  fixture.code32(0, {0xe3a0'4064U,  // mov r4, #100
+                     0xe3a0'90c8U,  // mov r9, #200
+                     0xe156'0006U,  // cmp r6, r6 (the carry is set)
+                     arm_branch(14, 3, loop_word)});
+  fixture.code32(loop_offset,
+                 {arm_ldrex_r2, 0xe2a2'2000U /* adc r2, r2, #0 */,
+                  arm_strex_r3_r2, arm_cmp_r3_0,
+                  arm_branch(ne, loop_word + 4, loop_word), arm_svc});
+  fixture.code16(0x80, {0xe850, 0x2f00, 0x3201, 0xe840, 0x2300, 0x2b00,
+                        thumb_branch(ne, 6, 0), 0xdf00});
+  const auto linkable = [&](std::size_t offset, std::size_t units,
+                            bool thumb) {
+    std::vector<std::byte> code(units * (thumb ? 2 : 4));
+    fixture.read_code(offset, code);
+    const auto key = thumb ? key::t32_key(code_base + offset)
+                           : key::a32_key(code_base + offset);
+    return ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(key, code)
+        .code.link_target_safe;
+  };
+  require(linkable(loop_offset, 6, false));
+  require(linkable(0x80, 8, true));
+
+  Stepper stepper{fixture, Fixture::task(false).pc};
+  for (unsigned pass = 0; pass < 6U; ++pass) {
+    fixture.data32(0, 40);
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 1;
+    cpu.registers[9] = 2;
+    unsigned dispatches = 0;
+    auto event = EngineEvent::continued;
+    while (event == EngineEvent::continued && dispatches < 100U) {
+      event = stepper.block(cpu);
+      ++dispatches;
+    }
+    require(event == EngineEvent::system_call);
+    require(fixture.read32(0) == 41U && cpu.registers[2] == 41U &&
+            cpu.registers[3] == 0U);
+    require(cpu.registers[4] == 100U && cpu.registers[9] == 200U);
+    if (pass >= 2U)
+      require(dispatches == 1U);
+  }
+}
+
+/* Every dispatch holds the store publication, so a chain that begins at a
+ * block without stores runs on into one with stores: `mov; b` into a loop that
+ * stores. Once both are translated and linked, the whole pass is one dispatch.
+ * Mutant: a dispatch holds the publication only for a block that has stores,
+ * so the entry block's chain cannot link to the loop and ends after two
+ * instructions. */
+void store_free_entry_chains_into_stores(unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr int loop_word = loop_offset / 4;
+  fixture.code32(0, {0xe3a0'1005U, // mov r1, #5
+                     arm_branch(14, 1, loop_word)});
+  fixture.code32(loop_offset,
+                 {0xe580'1000U,  // str r1, [r0]
+                  0xe254'4001U,  // subs r4, r4, #1
+                  arm_branch(ne, loop_word + 2, loop_word), arm_svc});
+  Stepper stepper{fixture, Fixture::task(false).pc};
+  const auto pass = [&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[0] = data_base;
+    cpu.registers[4] = 20;
+    unsigned dispatches = 0;
+    auto event = EngineEvent::continued;
+    while (event == EngineEvent::continued && dispatches < 100U) {
+      event = stepper.block(cpu);
+      ++dispatches;
+    }
+    require(event == EngineEvent::system_call);
+    require(cpu.registers[4] == 0U && fixture.read32(0) == 5U);
+    return dispatches;
+  };
+  require(pass() >= 2U); // both blocks are translated on the way
+  for (unsigned round = 0; round < 3U; ++round) {
+    fixture.data32(0, 0);
+    require(pass() == 1U);
+  }
+}
+
+/* The same chain while another vCPU holds a reservation on the word it
+ * stores to: the dispatch begins at the block without stores, which then runs
+ * a chain that does not link to the block with stores, so the store runs as
+ * its tracked-store variant and ends the holder's reservation. Its
+ * store-exclusive fails and writes nothing.
+ * Mutant: the chain of a block without stores links to the untracked block
+ * while a reservation is held; the store is not recorded and the holder's
+ * store-exclusive succeeds. */
+void store_free_entry_under_a_reservation_tracks_the_store(
+    unsigned long generation) {
+  Fixture fixture{generation};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr int loop_word = loop_offset / 4;
+  constexpr std::size_t holder_offset = 0x200;
+  fixture.code32(0, {0xe3a0'1005U, // mov r1, #5
+                     arm_branch(14, 1, loop_word)});
+  fixture.code32(loop_offset, {0xe588'1000U, arm_svc}); // str r1, [r8]
+  fixture.code32(holder_offset, {0xe198'4f9fU,          // ldrex r4, [r8]
+                                 0xe598'5000U,          // ldr r5, [r8]
+                                 arm_svc});
+  constexpr std::size_t store_offset = 0x300;
+  fixture.code32(store_offset, {0xe188'3f96U,           // strex r3, r6, [r8]
+                                arm_svc});
+  fixture.data32(64, 9);
+  Stepper writer{fixture, Fixture::task(false).pc};
+  const auto write_once = [&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[8] = data_base + 64U;
+    for (unsigned dispatch = 0; dispatch < 10U; ++dispatch)
+      if (writer.block(cpu) == EngineEvent::system_call)
+        return;
+    require(false);
+  };
+  // Without a reservation the two blocks are translated and linked.
+  for (unsigned round = 0; round < 3U; ++round)
+    write_once();
+  // The store writes the value the word holds, which ends a reservation all
+  // the same, so only the store's record can tell the holder.
+  require(fixture.read32(64) == 5U);
+
+  auto holder = Fixture::task(false, holder_offset);
+  holder.registers[8] = data_base + 64U;
+  holder.registers[6] = 0x77;
+  Stepper holding{fixture, holder.pc};
+  require(holding.block(holder) == EngineEvent::continued);
+  require(holding.executed == 1U && holder.exclusive_size == 4U);
+  write_once();
+  require(fixture.read32(64) == 5U);
+  holder.pc = key::a32_key(code_base + store_offset);
+  const auto stored = holding.block(holder);
+  require(stored == EngineEvent::continued ||
+          stored == EngineEvent::system_call);
+  require(holder.registers[3] == 1U && fixture.read32(64) == 5U);
+}
+
+/* The helper of a load-exclusive the block hands back waits for every other
+ * vCPU's open store publication, so it must not run inside one of its own: two
+ * vCPUs in that state wait for each other for good. Another vCPU holds a
+ * publication open while a vCPU runs a block with a load-exclusive; once the
+ * helper is at the gate, the vCPU's own publication has ended.
+ * Mutant: a block without stores runs the helper inside the dispatch's
+ * publication, which the other vCPU finds open while the helper waits. */
+void exclusive_helper_waits_outside_the_publication(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.code32(0, {0xe198'4f9fU,  // ldrex r4, [r8]
+                     0xe598'5000U,  // ldr r5, [r8]
+                     arm_svc});
+  fixture.data32(64, 7);
+  using ::uml::cpu::arm64::JitBlockPublication;
+  using ::uml::cpu::arm64::JitStoreParticipant;
+  JitStoreParticipant other;
+  ::uml::cpu::arm64::register_jit_store_participant(other);
+  std::atomic<bool> go{false};
+  std::atomic<bool> loaded{false};
+  BigThread worker{[&] {
+    auto cpu = Fixture::task(false);
+    cpu.registers[8] = data_base + 64U;
+    Stepper stepper{fixture, cpu.pc};
+    while (!go.load())
+      std::this_thread::yield();
+    require(stepper.block(cpu) == EngineEvent::continued);
+    require(stepper.executed == 1U && cpu.exclusive_size == 4U &&
+            cpu.registers[4] == 7U);
+    loaded = true;
+  }};
+  bool open_at_the_gate = false;
+  {
+    JitBlockPublication publication{other};
+    go = true;
+    // The helper announces itself at the gate, and waits for `other`.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds{20};
+    while (::uml::cpu::arm64::jit_exclusive_operation_phase.load() == 0U &&
+           !loaded.load() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    require(!loaded.load());
+    require(::uml::cpu::arm64::jit_exclusive_operation_phase.load() != 0U);
+    open_at_the_gate = ::uml::cpu::arm64::has_published_jit_store(&other);
+  }
+  worker.join();
+  ::uml::cpu::arm64::unregister_jit_store_participant(other);
+  require(loaded.load());
+  require(!open_at_the_gate);
+}
+
+/* The words that bring a linked run its registers in the hosts: a store, two
+ * moves, then a jump to the loop by `b` (at `direct`) or by `bx r10` (at
+ * `indirect`, r10 naming the loop: the loops below overwrite lr and sp). */
+void put_predecessors(Fixture &fixture, bool thumb, std::size_t direct,
+                      std::size_t indirect, std::size_t loop) {
+  if (thumb) {
+    const int loop_half = static_cast<int>(loop / 2);
+    fixture.code16(direct,
+                   {0xf8c8, 0x5000,  // str.w r5, [r8]
+                    0x2464,          // movs r4, #100
+                    0xf04f, 0x09c8,  // mov.w r9, #200
+                    static_cast<std::uint16_t>(
+                        0xe000U | (static_cast<std::uint32_t>(
+                                       loop_half - static_cast<int>(direct / 2) -
+                                       5 - 2) &
+                                   0x7ffU))});  // b the loop
+    fixture.code16(indirect, {0xf8c8, 0x5000, 0x2464, 0xf04f, 0x09c8,
+                              0x4750});  // bx r10
+    return;
+  }
+  fixture.code32(direct,
+                 {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                  arm_branch(14, static_cast<int>(direct / 4) + 3,
+                             static_cast<int>(loop / 4))});
+  fixture.code32(indirect, {0xe588'5000U, 0xe3a0'4064U, 0xe3a0'90c8U,
+                            0xe12f'ff1aU});  // bx r10
+}
+
+/* The compare-and-swap loop of the linked rows in A32, `1: ldr; [add r4, r4,
+ * #1;] cmp; bne 2f; store; cmp status, #0; bne 1b; svc; 2: store2; cmp
+ * status2, #0; bne 1b; svc`, with the words of a form. */
+[[nodiscard]] std::vector<std::uint32_t>
+arm_linked_loop(std::uint32_t load, std::uint32_t middle,
+                std::uint32_t compare,
+                std::uint32_t store, std::uint32_t store_status,
+                std::uint32_t store2, std::uint32_t status2) {
+  std::vector<std::uint32_t> words{load};
+  if (middle != 0U)
+    words.push_back(middle);
+  words.push_back(compare);
+  const auto exit_at = words.size();
+  words.push_back(0);
+  words.push_back(store);
+  words.push_back(store_status);
+  words.push_back(0);
+  const auto retry1 = words.size() - 1U;
+  words.push_back(arm_svc);
+  const auto second = words.size();
+  words.push_back(store2);
+  words.push_back(status2);
+  words.push_back(0);
+  const auto retry2 = words.size() - 1U;
+  words.push_back(arm_svc);
+  words[exit_at] = arm_branch(ne, static_cast<int>(exit_at),
+                              static_cast<int>(second));
+  words[retry1] = arm_branch(ne, static_cast<int>(retry1), 0);
+  words[retry2] = arm_branch(ne, static_cast<int>(retry2), 0);
+  return words;
+}
+
+/* The same in T32, from halfwords with their indexes patched. */
+[[nodiscard]] std::vector<std::uint16_t>
+thumb_linked_loop(std::vector<std::uint16_t> load,
+                  std::vector<std::uint16_t> middle,
+                  std::vector<std::uint16_t> compare,
+                  std::vector<std::uint16_t> store,
+                  std::vector<std::uint16_t> store_status,
+                  std::vector<std::uint16_t> store2,
+                  std::vector<std::uint16_t> status2) {
+  std::vector<std::uint16_t> halves = std::move(load);
+  halves.insert(halves.end(), middle.begin(), middle.end());
+  halves.insert(halves.end(), compare.begin(), compare.end());
+  const auto exit_at = halves.size();
+  halves.push_back(0);
+  halves.insert(halves.end(), store.begin(), store.end());
+  halves.insert(halves.end(), store_status.begin(), store_status.end());
+  halves.push_back(0);
+  const auto retry1 = halves.size() - 1U;
+  halves.push_back(0xdf00);
+  const auto second = halves.size();
+  halves.insert(halves.end(), store2.begin(), store2.end());
+  halves.insert(halves.end(), status2.begin(), status2.end());
+  halves.push_back(0);
+  const auto retry2 = halves.size() - 1U;
+  halves.push_back(0xdf00);
+  halves[exit_at] = thumb_branch(ne, static_cast<int>(exit_at),
+                                 static_cast<int>(second));
+  halves[retry1] = thumb_branch(ne, static_cast<int>(retry1), 0);
+  halves[retry2] = thumb_branch(ne, static_cast<int>(retry2), 0);
+  return halves;
+}
+
+/* One pass of the predecessor into the loop on a native stepper and, as the
+ * control, on single-stepping from the same memory: the dispatches the native
+ * pass took, and the states. */
+struct LinkedPass final {
+  EngineEvent event{};
+  unsigned dispatches{};
+  arm64::CpuState cpu{};
+  std::uint32_t low{};
+  std::uint32_t high{};
+  std::uint32_t side{};
+};
+
+[[nodiscard]] LinkedPass linked_pass(Fixture &fixture, Stepper &stepper,
+                                     arm64::CpuState cpu, std::uint32_t low,
+                                     std::uint32_t high) {
+  fixture.data32(0, low);
+  fixture.data32(4, high);
+  fixture.data32(64, 0);
+  LinkedPass pass{EngineEvent::continued, 0, cpu};
+  while (pass.event == EngineEvent::continued && pass.dispatches < 100U) {
+    pass.event = stepper.block(pass.cpu);
+    ++pass.dispatches;
+  }
+  pass.low = fixture.read32(0);
+  pass.high = fixture.read32(4);
+  pass.side = fixture.read32(64);
+  return pass;
+}
+
+/* A fused run that a predecessor links to and that rolls back two registers,
+ * by form: the doubleword load (r2 and r3; r12 and sp in A32, r2 and lr in
+ * T32), a word load into lr with `add r4, r4, #1` beside it, and a word load
+ * into r3 with an add to lr or sp (A32) or lr (T32) beside it. A pass whose
+ * compare holds is one dispatch once the chain is linked; one whose compare
+ * fails takes the rollback, which puts both registers back from the copies
+ * taken before the load and publishes all fifteen, and ends in the state of
+ * the single-stepped control: registers, flags and both words of memory. The
+ * predecessors keep r4 and r9 in their hosts, so a restore that misses a
+ * register, or puts one in the wrong host (sp and lr are the last two of the
+ * fifteen), shows in the state. The load's own registers are written again
+ * when the load runs once more, so the adds are what the row sees put back.
+ * A pass whose host store failed and went round once more is run again (see
+ * more_rounds).
+ * Mutant: the second of the two registers is restored into the host of r9. */
+void linked_run_rolls_back_two_registers(unsigned long generation) {
+  struct Form final {
+    const char *name;
+    bool thumb;
+    bool pair;
+    std::vector<std::uint32_t> arm;
+    std::vector<std::uint16_t> halves;
+    /* The register the form's add counts the passes in; 15 for the
+     * doubleword forms, which add nothing, so a pass that went round once
+     * more leaves no trace in the state. */
+    unsigned counter;
+  };
+  constexpr std::uint32_t strexd_r4 = 0xe1a0'4f96U;   // strexd r4, r6, r7, [r0]
+  constexpr std::uint32_t cmp_r4_0 = 0xe354'0000U;
+  constexpr std::uint32_t strex_r12 = 0xe180'cf92U;   // strex r12, r2, [r0]
+  constexpr std::uint32_t strex_r6 = 0xe180'6f97U;    // strex r6, r7, [r0]
+  std::vector<Form> forms;
+  forms.push_back({"A32 ldrexd r2, r3", false, true,
+                   arm_linked_loop(0xe1b0'2f9fU, 0U, 0xe152'0001U, strexd_r4,
+                                   cmp_r4_0, strexd_r4, cmp_r4_0),
+                   {}, 15U});
+  forms.push_back({"A32 ldrexd r12, sp", false, true,
+                   arm_linked_loop(0xe1b0'cf9fU, 0U, 0xe15c'0001U, strexd_r4,
+                                   cmp_r4_0, strexd_r4, cmp_r4_0),
+                   {}, 15U});
+  forms.push_back({"A32 ldrex lr, add r4", false, false,
+                   arm_linked_loop(0xe190'ef9fU, 0xe284'4001U, 0xe15e'0001U, strex_r12,
+                                   arm_cmp_r12_0, strex_r6, arm_cmp_r6_0),
+                   {}, 4U});
+  forms.push_back({"A32 ldrex r3, add lr", false, false,
+                   arm_linked_loop(arm_ldrex_r3, 0xe28e'e001U, arm_cmp_r3_r1,
+                                   strex_r12, arm_cmp_r12_0, strex_r6,
+                                   arm_cmp_r6_0),
+                   {}, 14U});
+  forms.push_back({"A32 ldrex r3, add sp", false, false,
+                   arm_linked_loop(arm_ldrex_r3, 0xe28d'd001U, arm_cmp_r3_r1,
+                                   strex_r12, arm_cmp_r12_0, strex_r6,
+                                   arm_cmp_r6_0),
+                   {}, 13U});
+  forms.push_back({"T32 ldrexd r2, lr", true, true, {},
+                   thumb_linked_loop({0xe8d0, 0x2e7f}, {}, {0x428a},
+                                     {0xe8c0, 0x6774}, {0x2c00},
+                                     {0xe8c0, 0x6774}, {0x2c00}),
+                   15U});
+  forms.push_back({"T32 ldrex lr, adds r4", true, false, {},
+                   thumb_linked_loop({0xe850, 0xef00}, {0x3401}, {0x458e},
+                                     {0xe840, 0x2c00}, {0xf1bc, 0x0f00},
+                                     {0xe840, 0x7600}, {0x2e00}),
+                   4U});
+  forms.push_back({"T32 ldrex r3, add.w lr", true, false, {},
+                   thumb_linked_loop({0xe850, 0x3f00}, {0xf10e, 0x0e01},
+                                     {0x428b}, {0xe840, 0x2c00},
+                                     {0xf1bc, 0x0f00}, {0xe840, 0x7600},
+                                     {0x2e00}),
+                   14U});
+  unsigned long id = generation;
+  for (const auto &form : forms) {
+    Fixture fixture{id++};
+    constexpr std::size_t loop_offset = 0x100;
+    constexpr std::size_t direct_offset = 0;
+    constexpr std::size_t indirect_offset = 0x80;
+    put_predecessors(fixture, form.thumb, direct_offset, indirect_offset,
+                     loop_offset);
+    std::size_t size;
+    if (form.thumb) {
+      size = form.halves.size() * 2U;
+      for (std::size_t index = 0; index < form.halves.size(); ++index)
+        fixture.code16(loop_offset + index * 2U, {form.halves[index]});
+    } else {
+      size = form.arm.size() * 4U;
+      for (std::size_t index = 0; index < form.arm.size(); ++index)
+        fixture.code32(loop_offset + index * 4U, {form.arm[index]});
+    }
+    std::vector<std::byte> code(size);
+    fixture.read_code(loop_offset, code);
+    const auto loop_key =
+        form.thumb ? key::t32_key(code_base + loop_offset)
+                   : key::a32_key(code_base + loop_offset);
+    const auto compiled =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(loop_key, code);
+    if (!compiled.code.link_target_safe ||
+        compiled.code.guest_instructions < (form.pair ? 6U : 7U)) {
+      std::fprintf(stderr, "%s: the loop is not one fused run a block links to\n",
+                   form.name);
+      std::abort();
+    }
+    const auto start = [&](std::size_t offset, std::uint32_t expected) {
+      return start_state(
+          form.thumb, offset,
+          {{1, expected}, {2, 42}, {4, 1}, {5, 0x1234}, {6, 9}, {7, 43},
+           {8, data_base + 64}, {9, 2},
+           {10, (code_base + loop_offset) | (form.thumb ? 1U : 0U)}});
+    };
+    Stepper stepper{fixture, Fixture::task(form.thumb).pc};
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(form.thumb, loop_offset,
+                             {{1, 41}, {2, 42}, {6, 9}, {7, 43}});
+      fixture.data32(0, 41);
+      fixture.data32(4, 7);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 4U; ++round) {
+      for (const auto offset : {direct_offset, indirect_offset}) {
+        for (const bool holds : {true, false}) {
+          Stepper control{fixture, Fixture::task(form.thumb).pc};
+          control.executor.set_single_step(true);
+          const auto semantic = linked_pass(fixture, control,
+                                            start(offset, holds ? 41U : 42U), 41, 7);
+          // A pass whose host store failed went round once more, which the
+          // control has not, and the counter of the form shows it (see
+          // more_rounds): such a pass is run again.
+          LinkedPass native;
+          for (unsigned attempt = 0; attempt < most_rounds; ++attempt) {
+            native = linked_pass(fixture, stepper,
+                                 start(offset, holds ? 41U : 42U), 41, 7);
+            if (native.event != EngineEvent::system_call) {
+              std::fprintf(stderr, "%s: the pass did not reach the SVC (%d)\n",
+                           form.name, static_cast<int>(native.event));
+              std::abort();
+            }
+            const auto more = more_rounds(native.cpu.registers,
+                                          semantic.cpu.registers, form.counter);
+            if (more == 0U || native.cpu.nzcv != semantic.cpu.nzcv ||
+                native.low != semantic.low || native.high != semantic.high ||
+                native.side != semantic.side)
+              break;
+          }
+          if (native.cpu.registers != semantic.cpu.registers ||
+              native.cpu.nzcv != semantic.cpu.nzcv ||
+              native.low != semantic.low || native.high != semantic.high ||
+              native.side != semantic.side || native.side != 0x1234U) {
+            std::fprintf(stderr,
+                         "%s (%s, %s, round %u): the state differs from the "
+                         "single-stepped control\n",
+                         form.name, offset == direct_offset ? "b" : "bx",
+                         holds ? "holds" : "fails", round);
+            for (unsigned index = 0; index < 15U; ++index)
+              if (native.cpu.registers[index] != semantic.cpu.registers[index])
+                std::fprintf(stderr, "  r%u: %llx, control %llx\n", index,
+                             static_cast<unsigned long long>(
+                                 native.cpu.registers[index]),
+                             static_cast<unsigned long long>(
+                                 semantic.cpu.registers[index]));
+            std::abort();
+          }
+          if (holds && round >= 2U && native.dispatches != 1U) {
+            std::fprintf(stderr, "%s: a pass that holds took %u dispatches\n",
+                         form.name, native.dispatches);
+            std::abort();
+          }
+        }
+      }
+    }
+  }
+}
+
+/* A fused run that a predecessor links to, on a page that is read-only: the
+ * run does not start (the store's translation for write fails first, so the
+ * block leaves for the exclusive helper before anything is written), the
+ * instructions run one at a time as the semantic path runs them, and the
+ * store faults with the registers the predecessor left in the hosts, written
+ * back as the control has them: the load, the `add`, the flags, the
+ * instructions retired and the fault's address and access.
+ * The chain is followed from the second pass on: the predecessor and the
+ * run's block start are one dispatch, which leaves for the helper. Each pass
+ * of the control is its own executor, and the native executor's reservation
+ * (left open by the store that faulted) is ended by a CLREX, or the next
+ * dispatches would track stores and not chain.
+ * Mutant: the exit to the exclusive helper of a linked run publishes no
+ * register, so the predecessor's r4 and r9 are lost. */
+void linked_cas_on_a_read_only_page(unsigned long generation) {
+  Fixture fixture{generation};
+  fixture.map_code_alias(0xffff'0000U);
+  // The kernel's page of helpers is readable and not writable; its word is
+  // zero, so the compare against r1 = 0 holds and the store is what faults.
+  constexpr std::uint32_t read_only = 0xffff'0800U;
+  constexpr std::size_t loop_offset = 0x40;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  put_predecessors(fixture, false, direct_offset, indirect_offset, loop_offset);
+  const auto loop =
+      arm_linked_loop(arm_ldrex_r3, 0xe284'4001U, arm_cmp_r3_r1, arm_strex_r12_r2,
+                      arm_cmp_r12_0, arm_strex_r6_r7, arm_cmp_r6_0);
+  for (std::size_t index = 0; index < loop.size(); ++index)
+    fixture.code32(loop_offset + index * 4U, {loop[index]});
+  std::vector<std::byte> code(loop.size() * 4U);
+  fixture.read_code(loop_offset, code);
+  require(::uml::cpu::arm64::jit::testing::compile_a32_linked_block(
+              key::a32_key(code_base + loop_offset), code)
+              .code.link_target_safe);
+
+  constexpr std::size_t clrex_offset = 0x1c0;
+  fixture.code32(clrex_offset, {arm_clrex, arm_svc});
+  Stepper native{fixture, Fixture::task(false).pc};
+  const auto start = [&](std::size_t offset) {
+    return start_state(false, offset,
+                       {{0, read_only}, {1, 0}, {2, 42}, {4, 1}, {5, 0x1234},
+                        {6, 9}, {7, 43}, {8, data_base + 64}, {9, 2},
+                        {10, code_base + loop_offset}});
+  };
+  // The loop is translated first, entered on its own and taking its store.
+  {
+    auto cpu = start_state(false, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+    fixture.data32(0, 41);
+    require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+  }
+  for (unsigned round = 0; round < 4U; ++round) {
+    for (const auto offset : {direct_offset, indirect_offset}) {
+      fixture.data32(64, 0);
+      const auto fused = run_outcome(fixture, native, start(offset), 0, 0,
+                                     nullptr, clrex_offset);
+      const auto side = fixture.read32(64);
+      fixture.data32(64, 0);
+      Stepper control{fixture, Fixture::task(false).pc};
+      control.executor.set_single_step(true);
+      const auto semantic = run_outcome(fixture, control, start(offset), 0);
+      require(!semantic.finished && semantic.event == EngineEvent::memory_fault);
+      require(semantic.fault_address == read_only && !semantic.fault_alignment);
+      // The load read the page: it is the store that faulted, a write.
+      require(semantic.fault_access == ::uml::memory::Access::write);
+      require(side == 0x1234U && fixture.read32(64) == 0x1234U);
+      // The reservation after a store that faulted is not the architecture's
+      // to say (see cas_faults_match_semantic), so it is not compared.
+      require(fused.registers == semantic.registers && fused.pc == semantic.pc &&
+              fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
+              fused.retired == semantic.retired && fused.event == semantic.event &&
+              fused.fault_address == semantic.fault_address &&
+              fused.fault_alignment == semantic.fault_alignment &&
+              fused.fault_access == semantic.fault_access);
+      require(fused.registers[4] == 101U && fused.registers[9] == 200U);
+    }
+  }
+}
+
+/* A fused run that a predecessor links to, left by each of its exits, in A32
+ * and in T32: the compare holds (the run's own end) and fails (the rollback),
+ * an address the run cannot start on, which is not aligned, not mapped or
+ * not writable and sends the block to the exclusive helper, and a page that
+ * is writable and not readable, where the write's probe passes and the
+ * load's own read faults (the run's direct fault exit). Both of a
+ * translation's exits publish the fifteen registers through its one
+ * write-back, and the block of each ISA is reached from two predecessors that
+ * keep r4 and r9 in their hosts. Every pass ends in the state of the
+ * single-stepped control: registers, flags, the word, the instructions
+ * retired and the fault, but for a pass whose host store failed and went round
+ * once more (see more_rounds), which is run again. Each native pass is
+ * followed by a CLREX when a store that faulted left the reservation open, or
+ * the next dispatches would track the stores and not chain.
+ * Mutants: the exit to the exclusive helper of a T32 run publishes no
+ * register; the direct fault exit of a T32 run publishes none. */
+void linked_run_leaves_by_every_exit(unsigned long generation) {
+  struct Access final {
+    const char *name;
+    std::uint32_t address;
+    std::uint32_t expected;
+    /* Whether it faults, and in which direction: the load's read, or the
+     * store's write. */
+    bool faults;
+    bool write;
+  };
+  // The kernel's page of helpers is readable and not writable and its word is
+  // zero, so against zero the compare holds and the store is what faults.
+  constexpr std::uint32_t read_only = 0xffff'0800U;
+  constexpr std::uint32_t write_only = 0x5300'0000U;
+  const Access accesses[] = {{"holds", data_base, 41U, false, false},
+                             {"fails", data_base, 42U, false, false},
+                             {"unaligned", data_base + 2U, 41U, true, false},
+                             {"unmapped", 0x6000'0000U, 41U, true, false},
+                             {"read-only", read_only, 0U, true, true},
+                             {"write-only", write_only, 41U, true, false}};
+  constexpr std::size_t loop_offset = 0x100;
+  constexpr std::size_t direct_offset = 0;
+  constexpr std::size_t indirect_offset = 0x80;
+  constexpr std::size_t clrex_offset = 0x1c0;
+  // The instructions of one pass of the loop, whichever store it ends in: the
+  // load, the add, the compare, the branch, the store, the compare of its
+  // status and the branch back.
+  constexpr std::size_t loop_pass = 7;
+  unsigned long id = generation;
+  for (const bool thumb : {false, true}) {
+    Fixture fixture{id++};
+    fixture.map_code_alias(0xffff'0000U);
+    fixture.map_write_only_alias(write_only, 0);
+    put_predecessors(fixture, thumb, direct_offset, indirect_offset,
+                     loop_offset);
+    std::size_t size;
+    if (thumb) {
+      const auto halves = thumb_linked_loop(
+          {0xe850, 0x3f00}, {0x3401}, {0x428b}, {0xe840, 0x2c00},
+          {0xf1bc, 0x0f00}, {0xe840, 0x7600}, {0x2e00});
+      size = halves.size() * 2U;
+      for (std::size_t index = 0; index < halves.size(); ++index)
+        fixture.code16(loop_offset + index * 2U, {halves[index]});
+    } else {
+      const auto words = arm_linked_loop(
+          arm_ldrex_r3, 0xe284'4001U, arm_cmp_r3_r1, arm_strex_r12_r2,
+          arm_cmp_r12_0, arm_strex_r6_r7, arm_cmp_r6_0);
+      size = words.size() * 4U;
+      for (std::size_t index = 0; index < words.size(); ++index)
+        fixture.code32(loop_offset + index * 4U, {words[index]});
+    }
+    fixture.code32(clrex_offset, {arm_clrex, arm_svc});
+    std::vector<std::byte> code(size);
+    fixture.read_code(loop_offset, code);
+    const auto loop_key = thumb ? key::t32_key(code_base + loop_offset)
+                                : key::a32_key(code_base + loop_offset);
+    const auto compiled =
+        ::uml::cpu::arm64::jit::testing::compile_a32_linked_block(loop_key, code);
+    require(compiled.code.link_target_safe && compiled.code.guest_instructions >= 7U);
+    const auto start = [&](std::size_t offset, const Access &access) {
+      return start_state(
+          thumb, offset,
+          {{0, access.address}, {1, access.expected}, {2, 42}, {4, 1},
+           {5, 0x1234}, {6, 9}, {7, 43}, {8, data_base + 64}, {9, 2},
+           {10, (code_base + loop_offset) | (thumb ? 1U : 0U)}});
+    };
+    Stepper native{fixture, Fixture::task(thumb).pc};
+    // The loop is translated first, entered on its own and taking its store.
+    {
+      auto cpu = start_state(thumb, loop_offset, {{1, 41}, {2, 42}, {7, 43}});
+      fixture.data32(0, 41);
+      require(fixture.run(cpu, 4096).reason == ExitReason::system_call);
+    }
+    for (unsigned round = 0; round < 3U; ++round) {
+      for (const auto &access : accesses) {
+        for (const auto offset : {direct_offset, indirect_offset}) {
+          std::uint32_t side = 0;
+          const auto native_pass = [&] {
+            fixture.data32(64, 0);
+            auto pass = run_outcome(fixture, native, start(offset, access), 41,
+                                    0, nullptr, clrex_offset);
+            side = fixture.read32(64);
+            return pass;
+          };
+          auto fused = native_pass();
+          fixture.data32(64, 0);
+          Stepper control{fixture, Fixture::task(thumb).pc};
+          control.executor.set_single_step(true);
+          const auto semantic =
+              run_outcome(fixture, control, start(offset, access), 41);
+          // A pass whose host store failed once went round once more, which
+          // the control has not (see more_rounds); one that faults has no
+          // store to fail. Its count of passes is the loop's r4.
+          for (unsigned attempt = 1; attempt < most_rounds && !access.faults;
+               ++attempt) {
+            const auto more =
+                more_rounds(fused.registers, semantic.registers, 4U);
+            auto expected = semantic;
+            expected.registers[4] += more;
+            expected.retired += more * loop_pass;
+            if (more == 0U || !fused.same_state(expected))
+              break;
+            fused = native_pass();
+          }
+          // The reservation after a store that faulted is not the
+          // architecture's to say, so it is not compared.
+          const bool same =
+              fused.registers == semantic.registers && fused.pc == semantic.pc &&
+              fused.nzcv == semantic.nzcv && fused.memory == semantic.memory &&
+              fused.retired == semantic.retired && fused.event == semantic.event &&
+              fused.fault_address == semantic.fault_address &&
+              fused.fault_alignment == semantic.fault_alignment &&
+              fused.fault_access == semantic.fault_access;
+          const auto direction = access.write ? ::uml::memory::Access::write
+                                              : ::uml::memory::Access::read;
+          require(semantic.finished != access.faults &&
+                  (!access.faults || semantic.fault_access == direction));
+          if (!same || side != 0x1234U || fused.registers[9] != 200U) {
+            std::fprintf(stderr,
+                         "%s %s (%s, round %u): the state differs from the "
+                         "single-stepped control (r4 %llu, control %llu; r9 "
+                         "%llu; retired %zu, control %zu; side %x)\n",
+                         thumb ? "T32" : "A32", access.name,
+                         offset == direct_offset ? "b" : "bx", round,
+                         static_cast<unsigned long long>(fused.registers[4]),
+                         static_cast<unsigned long long>(semantic.registers[4]),
+                         static_cast<unsigned long long>(fused.registers[9]),
+                         fused.retired, semantic.retired, side);
+            std::abort();
+          }
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 /* A 64-bit counter two threads increment with LDREXD, ADDS, ADC, STREXD, and
@@ -1890,40 +3387,63 @@ void two_threads_count_a_doubleword(unsigned long generation) {
   require(fixture.read32(4) == static_cast<std::uint32_t>(final_value >> 32));
 }
 
-int main() {
+/* The program runs every row, or the rows whose call names contain argv[1]
+ * (a mutant is checked against the row it is for). */
+int main(int argc, char **argv) {
+  const char *const only = argc > 1 ? argv[1] : nullptr;
+#define ROW(call)                                                            \
+  do {                                                                       \
+    if (only == nullptr || std::strstr(#call, only) != nullptr)              \
+      call;                                                                  \
+  } while (false)
   const uml::testing::RuntimeTestRoute runtime_route;
   require(jit_available() == 1);
   // The two-thread tests run one engine per thread.
   require(uml::cpu::arm64::set_jit_cache_budget(256U * 1024U * 1024U, 5));
-  monitor_rules(0x1a32'0405);
-  atomic_add_loop_fuses_and_counts(0x1a32'0401);
-  conditional_store_compare_and_swap(0x1a32'0402);
-  thumb_fused_add(0x1a32'0403);
-  branch_out_of_the_run(0x1a32'0410);
-  thumb_branch_out_of_the_run(0x1a32'0420);
-  arm_side_exit_loop_ends(0x1a32'0430);
-  arm_condition_failed_store_loop_ends(0x1a32'0440);
-  thumb_side_exit_loops_end(0x1a32'0450);
-  thumb_it_forms_end(0x1a32'0460);
-  rollback_leaves_the_state_at_the_load(0x1a32'0470, false);
-  rollback_leaves_the_state_at_the_load(0x1a32'0471, true);
-  fused_block_is_not_a_link_target(0x1a32'0480);
-  byte_and_halfword_runs(0x1a32'0404);
-  faults_and_alignment(0x1a32'0406);
-  two_threads_count_exactly(0x1a32'0407);
-  two_threads_through_kuser_cmpxchg(0x1a32'040a);
-  ordinary_store_beats_the_reservation(0x1a32'0408);
-  monitor_ends_as_a_whole(0x1a32'0490);
-  clrex_ends_its_block(0x1a32'0491);
-  clrex_in_an_it_block(0x1a32'0492);
-  flag_setting_middles_fuse(0x1a32'1000);
-  atomic_pair_load_matches_semantic(0x1a32'2000);
-  doubleword_runs_fuse(0x1a32'3000);
-  two_threads_count_a_doubleword(0x1a32'4000);
-  strikes_fail_one_pass_each(0x1a32'5000);
-  tracked_variant_fuses_the_run(0x1a32'0492, false);
-  tracked_variant_fuses_the_run(0x1a32'0493, true);
-  tracked_variant_has_the_blocks_stores(0x1a32'0494);
+  ROW(monitor_rules(0x1a32'0405));
+  ROW(atomic_add_loop_fuses_and_counts(0x1a32'0401));
+  ROW(conditional_store_compare_and_swap(0x1a32'0402));
+  ROW(thumb_fused_add(0x1a32'0403));
+  ROW(branch_out_of_the_run(0x1a32'0410));
+  ROW(thumb_branch_out_of_the_run(0x1a32'0420));
+  ROW(thumb_compare_of_two_low_registers(0x1a32'8000));
+  ROW(arm_side_exit_loop_ends(0x1a32'0430));
+  ROW(arm_condition_failed_store_loop_ends(0x1a32'0440));
+  ROW(thumb_side_exit_loops_end(0x1a32'0450));
+  ROW(thumb_it_forms_end(0x1a32'0460));
+  ROW(rollback_leaves_the_state_at_the_load(0x1a32'0470, false));
+  ROW(rollback_leaves_the_state_at_the_load(0x1a32'0471, true));
+  ROW(linked_run_puts_back_what_it_overwrote(0x1a32'0480));
+  ROW(linked_thumb_run_rolls_back_and_follows_a_code_change(0x1a32'04b0));
+  ROW(fused_run_without_an_exit_is_a_link_target(0x1a32'0481));
+  ROW(byte_and_halfword_runs(0x1a32'0404));
+  ROW(faults_and_alignment(0x1a32'0406));
+  ROW(two_threads_count_exactly(0x1a32'0407));
+  ROW(two_threads_through_kuser_cmpxchg(0x1a32'040a));
+  ROW(ordinary_store_beats_the_reservation(0x1a32'0408));
+  ROW(monitor_ends_as_a_whole(0x1a32'0490));
+  ROW(clrex_ends_its_block(0x1a32'0491));
+  ROW(clrex_in_an_it_block(0x1a32'0492));
+  ROW(flag_setting_middles_fuse(0x1a32'1000));
+  ROW(atomic_pair_load_matches_semantic(0x1a32'2000));
+  ROW(doubleword_runs_fuse(0x1a32'3000));
+  ROW(two_threads_count_a_doubleword(0x1a32'4000));
+  ROW(strikes_fail_one_pass_each(0x1a32'5000));
+  ROW(tracked_variant_fuses_the_run(0x1a32'0492, false));
+  ROW(tracked_variant_fuses_the_run(0x1a32'0493, true));
+  ROW(tracked_variant_has_the_blocks_stores(0x1a32'0494));
+  ROW(cas_shapes_match_semantic(0x1a32'6000));
+  ROW(cas_barrier_stays_outside_the_pair(0x1a32'7000));
+  ROW(cas_faults_match_semantic(0x1a32'7100));
+  ROW(cas_signal_between_the_load_and_the_store(0x1a32'7200));
+  ROW(two_threads_count_by_compare_and_swap(0x1a32'7300));
+  ROW(store_free_entry_chains_into_stores(0x1a32'04a0));
+  ROW(store_free_entry_under_a_reservation_tracks_the_store(0x1a32'04a1));
+  ROW(exclusive_helper_waits_outside_the_publication(0x1a32'04a2));
+  ROW(linked_cas_on_a_read_only_page(0x1a32'7400));
+  ROW(linked_run_rolls_back_two_registers(0x1a32'7500));
+  ROW(linked_run_leaves_by_every_exit(0x1a32'7600));
+#undef ROW
   std::puts("arm64-jit-a32-exclusive: ok");
   return 0;
 }

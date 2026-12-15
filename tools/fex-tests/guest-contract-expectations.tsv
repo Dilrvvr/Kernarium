@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Set aside only the exact observed guest-contract outcome. A dash allows
+# the runners to use different descriptions of the same illegal opcode.
+mode	test	status	retired	address	opcode	detail	reason
+x86-64	Test_Secondary/07_XX_05.asm	illegal_instruction	1	0x10005	0f01e8f4c300000000000000000000	-	SERIALIZE: guest CPUID 7.0 EDX[14] is clear
+x86-64	Test_VEX/avx_vnni_int16.asm	illegal_instruction	16	0x1007a	c4e262d2d4c4e25ad3ddc4e250d2e6	-	AVX_VNNI_INT16: guest CPUID 7.1 EDX[10] is clear
+x86-64	Test_VEX/avx_vnni_int8.asm	illegal_instruction	14	0x10070	c4e27350c2c4e26b51cbc4e26250d4	-	AVX_VNNI_INT8: guest CPUID 7.1 EDX[4] is clear
+x86-64	Test_VEX/sha512.asm	illegal_instruction	4	0x10020	c4e277cbc2c4e27fcccac4e27fcdd3	-	SHA512: guest CPUID 7.1 EAX[0] is clear
+x86-64	Test_VEX/vbcstnebf162ps.asm	illegal_instruction	10	0x10050	c4e27ab105a70f0000c4e27eb10d9e	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vbcstnesh2ps.asm	illegal_instruction	10	0x10050	c4e279b105a70f0000c4e27db10d9e	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vcvtneebf162ps.asm	illegal_instruction	2	0x10010	c4e27ab005e70f0000c4e27eb00dde	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vcvtneeph2ps.asm	illegal_instruction	2	0x10010	c4e279b005e70f0000c4e27db00dde	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vcvtneobf162ps.asm	illegal_instruction	2	0x10010	c4e27bb005e70f0000c4e27fb00dde	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vcvtneoph2ps.asm	illegal_instruction	2	0x10010	c4e278b005e70f0000c4e27cb00dde	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vcvtneps2bf16.asm	illegal_instruction	5	0x10028	c4e27a7205cf0f0000c4e27e720dc6	-	AVX_NE_CONVERT: guest CPUID 7.1 EDX[5] is clear
+x86-64	Test_VEX/vpmadd52huq.asm	illegal_instruction	5	0x10028	c4e2f1b5c2c4e2f1b5cac4e2e5b5d4	-	AVX_IFMA: guest CPUID 7.1 EAX[23] is clear
+x86-64	Test_VEX/vpmadd52luq.asm	illegal_instruction	5	0x10028	c4e2f1b4c2c4e2f1b4cac4e2e5b4d4	-	AVX_IFMA: guest CPUID 7.1 EAX[23] is clear
+i386	Test_32Bit_FEX_bugs/fsave_rstore_ip.asm	result_mismatch	12	0x10031	f49090909090909090909090909090	RAX expected=0x61626364 actual=0x0	embedded x87 state does not preserve an injected saved pointer
+i386	Test_32Bit_FEX_bugs/fxsave_rstore_ip.asm	result_mismatch	11	0x10032	f49090909090909090909090909090	RAX expected=0x61626364 actual=0x0	embedded x87 state does not preserve an injected saved pointer
+i386	Test_32Bit_FEX_bugs/x87_FIP.asm	illegal_instruction	17	0x1004d	0f0b8d3555000100d9e1b844434241	-	embedded FIP stays zero and the test takes its UD2 assertion
+i386	Test_32Bit_FEX_bugs/x87_FIP_reduced.asm	illegal_instruction	17	0x1004d	0f0b8d3555000100d9e1b844434241	-	embedded FIP stays zero and the test takes its UD2 assertion

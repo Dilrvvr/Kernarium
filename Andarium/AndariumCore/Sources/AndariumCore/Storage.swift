@@ -37,6 +37,15 @@ public protocol GuestStorage: Sendable {
     func restoreUpdate() throws
     /// Records the guest's choices.
     func save(_ guest: Guest) throws
+    /// Incomplete storage's Repair: writes the settings file, with the values
+    /// Set Up writes, and touches nothing else. It refuses when the settings
+    /// are here and decode; settings that do not are replaced. It returns the
+    /// guest it wrote.
+    @discardableResult
+    func repairSettings(_ guest: Guest) throws -> Guest
+    /// What Set Up would be refused over, from a listing of the guest folder
+    /// that changes nothing; nil when it would go on.
+    func setUpRefusal() -> SetUpRefusal?
 }
 
 extension GuestStorage {
@@ -93,6 +102,16 @@ public enum StorageError: Error, Equatable, LocalizedError {
     /// The guest's disk or the release would sit at a path Android's kernel
     /// cannot be given.
     case unusableDiskPath(String)
+    /// Set Up found a guarded name in the guest folder, or could not list it,
+    /// and changed nothing (`InstanceFiles.setUpGuardedNames`).
+    case setUpRefused(SetUpRefusal)
+    /// Repair has nothing to write: the settings are here.
+    case settingsExist
+    /// The folder lists a data disk that is not a regular file Repair can size
+    /// (a link to nothing, a directory), or the platform does not say how the
+    /// folder is backed up: settings written over that could say anything
+    /// about the files.
+    case existingFilesUnusable
 
     public var errorDescription: String? {
         switch self {
@@ -102,6 +121,12 @@ public enum StorageError: Error, Equatable, LocalizedError {
             return String(localized: "This copy of Andarium does not carry a system.", bundle: .module)
         case .unusableDiskPath(let path):
             return String(localized: "The virtual machine cannot start from \(path): its name has a space, comma, colon or quotation mark.", bundle: .module)
+        case .setUpRefused(let refusal):
+            return KeyStoreWords.words(for: refusal).body
+        case .settingsExist:
+            return KeyStoreWords.settingsExistBody
+        case .existingFilesUnusable:
+            return KeyStoreWords.existingFilesUnusableBody
         }
     }
 }
@@ -130,7 +155,7 @@ public struct TwoDiskStorage: GuestStorage {
         self.snapshotIO = snapshotIO
     }
 
-    var files: InstanceFiles { InstanceFiles(directory: locations.directory) }
+    var files: InstanceFiles { InstanceFiles(directory: locations.directory, io: snapshotIO) }
 
     public var createRequirementBytes: UInt64 { Limits.firstStartReserveBytes }
 
@@ -184,12 +209,120 @@ public struct TwoDiskStorage: GuestStorage {
         }
     }
 
+    /// Set Up's positive absence: the folder is listed with a call
+    /// that throws, before anything is removed or written, and Set Up goes on
+    /// only when the listing shows none of the guarded names. A first-release
+    /// disk is never removed here; only the confirmed Erase removes it.
+    private func requireSetUpAbsence() throws {
+        if let refusal = setUpRefusal() { throw StorageError.setUpRefused(refusal) }
+    }
+
+    public func setUpRefusal() -> SetUpRefusal? {
+        switch files.setUpAbsence() {
+        case .absent: return nil
+        case .unreadable: return .unreadableFolder
+        case .present(let legacyImage): return legacyImage ? .firstReleaseDisk : .incompleteStorage
+        }
+    }
+
+    @discardableResult
+    public func repairSettings(_ guest: Guest) throws -> Guest {
+        try requireUsablePaths()
+        // A first-release disk is not repaired, only erased, and a folder that
+        // cannot be read says nothing about what repairing would sit beside.
+        switch files.setUpAbsence() {
+        case .unreadable: throw StorageError.setUpRefused(.unreadableFolder)
+        case .present(legacyImage: true): throw StorageError.setUpRefused(.firstReleaseDisk)
+        case .present, .absent: break
+        }
+        try requireNoDecodableSettings()
+        var repaired = guest.erased
+        repaired.usedBytes = 0
+        // The settings say what the files are, not what Set Up was asked for: the
+        // disk's size (it only grows) and the backup choice the folder carries.
+        // Both are read before anything is written, and a read that fails is
+        // the repair's failure: the draft stands in only for a folder that
+        // shows no disk and no flag.
+        if let size = try existingDiskGiB() { repaired.capacityGiB = max(size, release.minimumGiB) }
+        if let included = try existingBackupChoice() { repaired.includeInBackups = included }
+        try writeSettings(repaired)
+        applyBackupPolicy(repaired, to: [locations.settings], snapshots: false)
+        return repaired
+    }
+
+    /// Repair has nothing to write when the settings decode. A file that does
+    /// not is what the launch found no guest in, so Repair replaces it; one
+    /// that cannot be read at all is left as it is.
+    private func requireNoDecodableSettings() throws {
+        let data: Data
+        do {
+            data = try Data(contentsOf: locations.settings)
+        } catch where InstanceFiles.isNoSuchFile(error) {
+            return
+        }
+        if (try? JSONDecoder().decode(Guest.self, from: data)) != nil { throw StorageError.settingsExist }
+    }
+
+    /// The logical size, in whole GiB rounded up, of the data disk the folder
+    /// lists, as the listing spells it (the volume may tell letter cases
+    /// apart); the largest where it lists more than one. nil only where the
+    /// listing shows no disk or only empty ones. A listed disk that is not a
+    /// regular file, or that cannot be inspected, throws.
+    private func existingDiskGiB() throws -> Int? {
+        var largest: Int?
+        for name in try files.listedDataDisks() {
+            let facts: FileFacts
+            do {
+                facts = try snapshotIO.inspect(locations.directory.appendingPathComponent(name))
+            } catch where InstanceFiles.isNoSuchFile(error) {
+                // The listing has the name: a link to nothing is there.
+                throw StorageError.existingFilesUnusable
+            }
+            guard facts.isRegular else { throw StorageError.existingFilesUnusable }
+            guard facts.size > 0 else { continue }
+            let (whole, remainder) = facts.size.quotientAndRemainder(dividingBy: Limits.bytesPerGiB)
+            largest = max(largest ?? 0, Int(clamping: whole + (remainder == 0 ? 0 : 1)))
+        }
+        return largest
+    }
+
+    /// Whether the folder is in backups as it stands: the flag sits on the
+    /// guest's directory (`applyBackupPolicy`). nil only where the folder is
+    /// not there; a read that fails otherwise throws.
+    private func existingBackupChoice() throws -> Bool? {
+        do {
+            guard let excluded = try snapshotIO.isExcludedFromBackup(locations.directory) else {
+                throw StorageError.existingFilesUnusable
+            }
+            return !excluded
+        } catch where InstanceFiles.isNoSuchFile(error) {
+            return nil
+        }
+    }
+
+    private func writeSettings(_ guest: Guest) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try snapshotIO.createDirectory(locations.directory)
+        try snapshotIO.write(encoder.encode(guest), locations.settings)
+    }
+
     public func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest {
         try requireUsablePaths()
+        // What is already there is looked at first: a refusal over it is the
+        // one with a way on (Repair, Erase), whatever the proof rules say of a
+        // creation that has not been allowed to begin.
+        try requireSetUpAbsence()
         try requireCreationPermitted()
-        let manager = FileManager.default
-        try manager.createDirectory(at: locations.directory, withIntermediateDirectories: true)
-        for legacy in locations.legacyImages { try? manager.removeItem(at: legacy) }
+        // The reserve is looked at last, over a folder that is known to be
+        // empty: what the sheet checked is older than this call, and a
+        // refusal over the folder enables Create at any space, so a Try Again
+        // that finds the folder empty now is a fresh guest the sheet never
+        // measured. Repair and Erase ask for no room.
+        guard snapshotIO.freeBytes(locations.directory) >= createRequirementBytes else {
+            throw StorageError.notEnoughSpace(neededBytes: createRequirementBytes)
+        }
+        try FileManager.default.createDirectory(at: locations.directory, withIntermediateDirectories: true)
         try files.apply(InstanceDecision(.create, "A new guest."), release: release)
         var created = guest.erased
         created.usedBytes = 0
@@ -205,8 +338,8 @@ public struct TwoDiskStorage: GuestStorage {
         // The choices go last, so a failure before them leaves the guest in
         // view for another try.
         try files.removeAll()
+        try files.removeLegacyImages()
         let manager = FileManager.default
-        for legacy in locations.legacyImages { try? manager.removeItem(at: legacy) }
         if manager.fileExists(atPath: locations.settings.path) {
             try manager.removeItem(at: locations.settings)
         }
@@ -281,10 +414,7 @@ public struct TwoDiskStorage: GuestStorage {
             guest.memoryMiB = try JSONDecoder()
                 .decode(Guest.self, from: Data(contentsOf: locations.settings)).memoryMiB
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try FileManager.default.createDirectory(at: locations.directory, withIntermediateDirectories: true)
-        try encoder.encode(guest).write(to: locations.settings, options: .atomic)
+        try writeSettings(guest)
         applyBackupPolicy(guest)
     }
 
@@ -303,11 +433,18 @@ public struct TwoDiskStorage: GuestStorage {
     /// files. The user's snapshots are never backed up, whatever the choice:
     /// a backup would hold each at its full size.
     func applyBackupPolicy(_ guest: Guest) {
+        applyBackupPolicy(
+            guest, to: [locations.directory, locations.data, locations.instance, locations.settings], snapshots: true)
+    }
+
+    /// The same policy on the named files alone; Repair sets it on the settings
+    /// file it writes and on nothing else.
+    func applyBackupPolicy(_ guest: Guest, to urls: [URL], snapshots: Bool) {
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
         var included = URLResourceValues()
         included.isExcludedFromBackup = false
-        for url in [locations.directory, locations.data, locations.instance, locations.settings] {
+        for url in urls {
             var target = url
             try? target.setResourceValues(excluded)
             // On a Mac the backup service keeps the exclusion of a path and
@@ -317,7 +454,7 @@ public struct TwoDiskStorage: GuestStorage {
             // first and the clear then removes both.
             if guest.includeInBackups { try? target.setResourceValues(included) }
         }
-        if FileManager.default.fileExists(atPath: files.snapshots.path) {
+        if snapshots, FileManager.default.fileExists(atPath: files.snapshots.path) {
             SnapshotStore.excludeFromBackup(files.snapshots)
         }
     }

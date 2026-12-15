@@ -21,6 +21,7 @@ import argparse
 import collections
 import dataclasses
 import hashlib
+import itertools
 import json
 import multiprocessing
 import os
@@ -94,9 +95,9 @@ EXIT_BUDGET, EXIT_BRANCH, EXIT_STEP, EXIT_SVC = 0, 1, 2, 3
 ABSOLUTE = 0x100
 
 PAGE = 4096
-# The magic names the entry table's layout: a record of one byte per source
-# word and a 32-bit anchor for each group of 16 words (Library.fill_entries).
-ENTRY_MAGIC = b"UMLAOT19"
+# The magic names the entry table layout and the required host features.
+# Older runtimes must reject a blob containing native FEAT_SHA512.
+ENTRY_MAGIC = b"UMLAOT20"
 # The source words of a group, and the bytes of its record: one byte for each
 # word, then the anchor.
 GROUP_WORDS = 16
@@ -110,11 +111,12 @@ ENTRY_REACH = 4 * 254
 # reach (Library.estimate_rows); the final layout decides, and adds a row
 # for a group the estimate missed.
 ENTRY_SLACK = 8
-# The version of the layout the magic names (see the runtime's blob_version):
+# The versions the current and legacy blob magics identify:
 # 2 adds the count of libraries the rewriter left to the engine, 3 the
 # digests of the release's manifest and system partition beside its ID, which
-# bind the blob to the system a launch boots.
-BLOB_VERSION = 3
+# bind the blob to the system a launch boots. Version 4 requires FEAT_SHA512.
+# Version 5 strips the instruction PAC in XPACLRI.
+BLOB_VERSION = 5
 HEADER_SIZE = 256
 LIB_RECORD_SIZE = 256
 
@@ -398,9 +400,20 @@ SIMD_CLASSES = {
 }
 SIMD_FEATURES = {"FEAT_AdvSIMD", "FEAT_AES", "FEAT_PMULL", "FEAT_SHA1",
                  "FEAT_SHA256"}
-# SDOT and UDOT, by element and by vector, run as the host's own instruction;
-# the others of the dot-product family (USDOT, SUDOT) stay with the engine.
 DOT_CLASSES = {"asimdelem", "asimdsame2"}
+I8MM_DISPATCHED = frozenset({
+    "/apex/com.android.media.swcodec/lib64/libvpx.so",
+    "/apex/com.android.media.swcodec/lib64/libcodec2_soft_av1dec_dav1d.so",
+})
+I8MM_FORMS = (
+    (0xbfc0f400, 0x0f00f000),  # SUDOT by element
+    (0xbfc0f400, 0x0f80f000),  # USDOT by element
+    (0xbfe0fc00, 0x0e809c00),  # USDOT by vector
+    (0xffe0fc00, 0x4e80a400),  # SMMLA
+    (0xffe0fc00, 0x6e80a400),  # UMMLA
+    (0xffe0fc00, 0x4e80ac00),  # USMMLA
+)
+SHA512_CLASSES = {"cryptosha512_2", "cryptosha512_3"}
 # Scalar floating point. The engine runs these as the host's own instruction
 # under the guest FPCR and FPSR for single and double precision; its software
 # paths exist for half precision (FEAT_FP16), BFloat16, FRINT32/64
@@ -436,6 +449,9 @@ XB_SHARE_WORDS = 192 * 1024
 HINT_MASK = 0xfffff01f
 HINT_BASE = 0xd503201f
 HINT_EFFECTS = (1, 6, 20, 22)
+XPACLRI = 0xd50320ff
+PAC_ADDRESS_BITS = 47
+PAC_RANGE_BIT = 55
 SITE_SAMPLES = 8
 # LDAR/LDARB/LDARH and STLR/STLRB/STLRH (size in bits 31:30), the LSE atomic
 # memory operations (LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX,
@@ -511,6 +527,188 @@ class EntryTableRefused(Exception):
     blob and the engine runs it."""
 
 
+def simd_structure_bytes(cls: str, word: int) -> int | None:
+    q, size = (word >> 30) & 1, (word >> 10) & 3
+    if cls in ("asisdlse", "asisdlsep"):
+        opcode = (word >> 12) & 15
+        registers = {0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2}.get(opcode)
+        if registers is None or (opcode in (0, 4, 8) and size == 3 and not q):
+            return None
+        return registers * (16 if q else 8)
+    opcode = (word >> 13) & 7
+    scale = opcode >> 1
+    selem = (((opcode & 1) << 1) | ((word >> 21) & 1)) + 1
+    s_bit = (word >> 12) & 1
+    if scale == 3:
+        if ((word >> 22) & 1) == 0 or s_bit:
+            return None
+        scale = size
+    elif scale == 1 and size & 1:
+        return None
+    elif scale == 2:
+        if size & 2 or (size & 1 and s_bit):
+            return None
+        if size & 1:
+            scale = 3
+    return selem * (1 << scale)
+
+
+def mops_family(word: int) -> str | None:
+    if word & 0x3fe00c00 == 0x19c00400:
+        return "set"
+    if word & 0x3fe00c00 == 0x1dc00400:
+        return None
+    if word & 0x3f200c00 == 0x19000400:
+        return "cpyf"
+    if word & 0x3f200c00 == 0x1d000400:
+        return "cpy"
+    return None
+
+
+def instruction_rejection(word: int, encoding: a64decode.Encoding,
+                          *, exact_sudot: bool = False) -> str | None:
+    """Reserved encodings and operands, shared by discovery and emission."""
+    cls, feature = encoding.decode_class, encoding.feature
+    if encoding.mnemonic == "UNALLOCATED":
+        return "unallocated"
+    if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) or \
+            (not exact_sudot and reserved_form(cls, word)):
+        return "reserved"
+    if cls in SIMD_STRUCT_CLASSES and feature == "FEAT_AdvSIMD" and \
+            simd_structure_bytes(cls, word) is None:
+        return "simd-struct-reserved"
+    if cls in MEM_CLASSES and feature in MEM_FEATURES:
+        vector = (word >> 26) & 1
+        pair = cls in PAIR_CLASSES
+        rn, rt, rt2 = (word >> 5) & 31, word & 31, (word >> 10) & 31
+        if pair:
+            if word >> 30 == 3:
+                return "pair-reserved"
+            if (word >> 22) & 1 and rt == rt2:
+                return "pair-same-register"
+        elif not vector and word >> 30 == 3 and (word >> 22) & 3 == 2:
+            return None  # Prefetch has no destination or writeback.
+        if cls in ("ldstpair_pre", "ldstpair_post", "ldst_immpre", "ldst_immpost") \
+                and not vector and rn != 31 and (rn == rt or (pair and rn == rt2)):
+            return "writeback-overlap"
+        if cls == "ldst_regoff" and ((word >> 13) & 7) not in (2, 3, 6, 7):
+            return "regoff-option"
+    if cls == "memcms" and feature == "FEAT_MOPS":
+        family = mops_family(word)
+        if family is not None:
+            d, n, s = word & 31, (word >> 5) & 31, (word >> 16) & 31
+            family_set = family == "set"
+            stage = (word >> (14 if family_set else 22)) & 3
+            if word >> 30 or stage == 3 or d == 31 or n == 31 or \
+                    d == n or s in (d, n) or (not family_set and s == 31):
+                return "mops-invalid"
+    return None
+
+
+def text_symbols(elf):
+    """Symbols defined in .text of the executable or its own mini debug ELF."""
+    tables = [(elf, ".dynsym", ".dynstr"), (elf, ".symtab", ".strtab")]
+    if ".gnu_debugdata" in elf.sections:
+        tables.append((elf._debug_elf(), ".symtab", ".strtab"))
+    for source, symbols, strings in tables:
+        if symbols not in source.sections or strings not in source.sections:
+            continue
+        section_names, = struct.unpack_from(
+            "<Q", source.data, source.shoff + source.shstrndx * source.shentsize + 24)
+        text_indices = set()
+        for index in range(1, source.shnum):
+            label, = struct.unpack_from(
+                "<I", source.data, source.shoff + index * source.shentsize)
+            if source.data.startswith(b".text\0", section_names + label):
+                text_indices.add(index)
+        _, at, size = source.sections[symbols]
+        _, names, names_size = source.sections[strings]
+        for offset in range(at, at + size - 23, 24):
+            name, info, _, section, value, length = struct.unpack_from(
+                "<IBBHQQ", source.data, offset)
+            if section >= 0xff00 or section not in text_indices or name >= names_size:
+                continue
+            end = source.data.find(b"\0", names + name, names + names_size)
+            if end >= 0:
+                yield bytes(source.data[names + name:end]), info & 15, value, length
+
+
+def i8mm_encoding(word: int) -> bool:
+    return any(word & mask == value for mask, value in I8MM_FORMS)
+
+
+def i8mm_symbol_ranges(elf: elf64.Elf) -> list[tuple[int, int]]:
+    return sorted({(start, start + size)
+                   for name, kind, start, size in text_symbols(elf)
+                   if kind == elf64.STT_FUNC and size > 0
+                   and start % 4 == 0 and size % 4 == 0
+                   and name.lower().removesuffix(b".cfi").endswith(b"_i8mm")})
+
+
+def i8mm_entry_predecessors(elf: elf64.Elf, native: set[int],
+                            decoder: a64decode.Decoder,
+                            stepped: set[int]) -> set[int]:
+    """Direct and fall-through predecessors before an exit to the engine."""
+    text = elf.executable_segment()
+    base = text.vaddr
+    words = list(struct.iter_unpack("<I", elf.data[
+        text.offset:text.offset + text.filesz // 4 * 4]))
+    limit = base + len(words) * 4
+    callers = collections.defaultdict(list)
+    for index, (word,) in enumerate(words):
+        if word & 0x7c000000 == 0x14000000:
+            displacement = sext(word & 0x3ffffff, 26)
+        elif (word & 0xff000000 == 0x54000000 or
+              word & 0x7e000000 == 0x34000000):
+            displacement = sext((word >> 5) & 0x7ffff, 19)
+        elif word & 0x7e000000 == 0x36000000:
+            displacement = sext((word >> 5) & 0x3fff, 14)
+        else:
+            continue
+        source = base + 4 * index
+        target = source + 4 * displacement
+        if base <= target < limit and source not in stepped:
+            callers[target].append(source)
+
+    reached = set(native)
+    pending = list(native)
+    while pending:
+        at = pending.pop()
+        previous = at - 4
+        incoming = callers.get(at, ())
+        for source in incoming:
+            if source not in reached:
+                reached.add(source)
+                pending.append(source)
+        if previous < base or previous in reached or previous in stepped:
+            continue
+        word, = words[(previous - base) // 4]
+        if word & 0xfc000000 == 0x14000000:
+            continue
+        if word & 0xfe000000 == 0xd6000000:
+            encoding = decoder.decode(word)
+            if encoding is not None and encoding.mnemonic.startswith(
+                    ("BR", "RET", "ERET", "DRPS")):
+                continue
+        reached.add(previous)
+        pending.append(previous)
+    return reached
+
+
+def i8mm_excluded_ranges(predecessors: set[int]) -> list[tuple[int, int]]:
+    """Group contiguous predecessors without widening to whole functions."""
+    groups = itertools.groupby(enumerate(sorted(predecessors)),
+                               lambda item: item[1] - 4 * item[0])
+    ranges = []
+    for _, group in groups:
+        _, first = next(group)
+        last = first
+        for _, last in group:
+            pass
+        ranges.append((first, last + 4))
+    return ranges
+
+
 class Library:
     """One library's rewrite: classification, then emission into the blob."""
 
@@ -518,7 +716,8 @@ class Library:
                  decoder: a64decode.Decoder, layout: dict[str, int],
                  count_retired: bool = False,
                  count_runs: bool = False,
-                 count_tags: bool = False) -> None:
+                 count_tags: bool = False,
+                 i8mm_dispatched: bool = False) -> None:
         self.count_retired = count_retired
         # A diagnostics layout that also counts, in the count word, the runs
         # of accesses the planner finds and those whose bytes would cross a
@@ -557,6 +756,11 @@ class Library:
             for offset in range(0, len(data), 4):
                 self.words[function.start + offset] = struct.unpack_from(
                     "<I", data, offset)[0]
+        self.i8mm_ranges = i8mm_symbol_ranges(elf) if (
+            name in I8MM_DISPATCHED or i8mm_dispatched) else []
+        self.text_coverage = self._cover_unsized_text()
+        self.i8mm_native: list[int] = []
+        self.i8mm_stepped: list[int] = []
         self.entry_labels: list[int] = []
         self.step_list: list[tuple[int, str]] = []
         # Inlined instructions by "class:mnemonic": where each kind occurs,
@@ -604,7 +808,7 @@ class Library:
         if cls == "branch_imm":
             target = offset + sext(word & 0x3ffffff, 26) * 4
             return ("call" if mnemonic == "BL" else "jump"), target
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
         if cls == "compbranch":
             return "cond", offset + sext((word >> 5) & 0x7ffff, 19) * 4
@@ -613,6 +817,167 @@ class Library:
         if cls == "branch_reg" and mnemonic in ("BR", "BLR", "RET"):
             return "indirect", None
         return "seq", None
+
+    def _in_i8mm_range(self, offset: int) -> bool:
+        return any(start <= offset < end for start, end in self.i8mm_ranges)
+
+    def _instruction_rejection(self, offset: int, word: int,
+                               encoding: a64decode.Encoding) -> str | None:
+        # The indexed SUDOT form uses size 00, which the general
+        # by-element reserved check rejects outside dispatched functions.
+        exact_sudot = encoding.feature == "FEAT_I8MM" and \
+            encoding.mnemonic == "SUDOT" and word & 0xbfc0f400 == 0x0f00f000 and \
+            self._in_i8mm_range(offset)
+        return instruction_rejection(word, encoding, exact_sudot=exact_sudot)
+
+    def _cover_unsized_text(self) -> dict:
+        """Add only instructions reachable from established entries in .text.
+
+        A direct edge can establish a new entry; falling out of an old
+        function's recorded extent cannot. Computed jump destinations need
+        independent evidence, or the normal entry lookup leaves them to the
+        engine. The walk never changes an existing entry.
+        """
+        if not isinstance(self.elf, elf64.Elf) or ".text" not in self.elf.sections:
+            return {}
+        low, _, size = self.elf.sections[".text"]
+        high = low + size
+        if low % 4 or size % 4 or not (
+                self.segment.vaddr <= low <= high <=
+                self.segment.vaddr + self.segment.filesz):
+            return {"bytes": size, "reason": "invalid text bounds"}
+        baseline = sum(at in self.covered for at in range(low, high, 4)) * 4
+        if ".eh_frame" not in self.elf.sections:
+            # Boot OAT methods keep the exact ranges given by their symbols.
+            return {"bytes": size, "baseline_bytes": baseline,
+                    "added_bytes": 0, "reason": "symbol-sized methods only"}
+        source = self.elf.read_vaddr(low, size)
+        starts = {f.start for f in self.functions}
+        starts.update(start for start, _ in self.elf._eh_frame_functions())
+        mapping = collections.defaultdict(set)
+        objects = []
+        for name, kind, address, length in text_symbols(self.elf):
+            if kind == 1 and length and address < high and address + length > low:
+                objects.append((max(low, address), min(high, address + length)))
+            if not low <= address < high:
+                continue
+            if name.split(b".", 1)[0] in (b"$x", b"$d"):
+                mapping[address].add(name[:2])
+            if kind != elf64.STT_FUNC or address % 4:
+                continue
+            if length == 0 or address in self.covered:
+                starts.add(address)
+            if name.endswith(b".cfi_jt") and length >= 8 and address + 8 <= high:
+                bti, branch = struct.unpack_from("<II", source, address - low)
+                if bti == 0xd503245f and branch >> 26 == 5:
+                    starts.add(address)
+
+        # Index the span by guest word. Mark any word overlapping a data
+        # mapping, including bytes after a non-word-aligned data symbol.
+        unseen, seen, data, unknown = range(4)
+        marks = bytearray(size // 4)
+        mapping[high].add(b"$x")
+        begin = low
+        is_data = False
+        for address, kinds in sorted(mapping.items()):
+            if is_data:
+                objects.append((begin, address))
+            begin, is_data = address, b"$d" in kinds
+        for begin, end in objects:
+            first, last = (begin - low) // 4, (end - low + 3) // 4
+            marks[first:last] = bytes([data]) * (last - first)
+
+        pending = sorted(starts)
+        added = {}
+        conflicted = False
+        while pending:
+            offset = pending.pop()
+            while low <= offset < high and offset % 4 == 0:
+                index = (offset - low) // 4
+                if marks[index] != unseen:
+                    break
+                word, = struct.unpack_from("<I", source, offset - low)
+                encoding = self.decoder.decode(word)
+                if encoding is None or encoding.mnemonic == "UDF" or \
+                        self._instruction_rejection(offset, word, encoding) is not None:
+                    marks[index] = unknown
+                    break
+                marks[index] = seen
+                old = offset in self.covered
+                if not old:
+                    added[offset] = word
+                cls, mnemonic = encoding.decode_class, encoding.mnemonic
+                if cls == "loadlit":
+                    opc, vector = word >> 30, (word >> 26) & 1
+                    if opc < 3:
+                        literal = offset + sext((word >> 5) & 0x7ffff, 19) * 4
+                        width = (4, 8, 16 if vector else 4)[opc]
+                        for at in range(max(low, literal), min(high, literal + width), 4):
+                            conflicted |= at in added
+                            marks[(at - low) // 4] = data
+                flow, target = self._flow(word, offset)
+                if flow == "cond":
+                    if cls == "condbranch" and (word & 15) >= 14:
+                        flow = "jump"
+                    elif cls in ("compbranch", "testbranch") and (word & 31) == 31:
+                        if word & (1 << 24):  # CBNZ or TBNZ on ZR
+                            target = None
+                        else:
+                            flow = "jump"
+                if target is not None:
+                    pending.append(target)
+                if flow == "jump" or (cls == "branch_reg" and not
+                        mnemonic.startswith("BLR")):
+                    break
+                if flow == "seq" and ("branch" in cls or cls == "exception"):
+                    break
+                offset += 4
+                if old and offset not in self.covered:
+                    break
+
+        if conflicted:
+            # Some edges may have been discovered by decoding a literal
+            # before its load. Discard the entire extension in that case.
+            added.clear()
+        def omission(at):
+            if at in self.covered or at in added:
+                return None
+            mark = marks[(at - low) // 4]
+            if mark == data:
+                return "data"
+            if mark == unknown:
+                return "unclassified-instruction"
+            if mark == seen and conflicted:
+                return "conflicting-literal-reachability"
+            return "no-proven-entry"
+
+        omitted = []
+        omitted_totals = {}
+        for reason, positions in itertools.groupby(range(low, high, 4), omission):
+            if reason is not None:
+                first = last = next(positions)
+                for last in positions:
+                    pass
+                end = last + 4
+                totals = omitted_totals.setdefault(reason, {"count": 0, "bytes": 0})
+                totals["count"] += 1
+                totals["bytes"] += end - first
+                if end - first >= 64 or reason != "no-proven-entry":
+                    omitted.append({"start": first, "end": end, "reason": reason})
+        ranges = []
+        for _, words in itertools.groupby(enumerate(sorted(added)),
+                                          lambda item: item[1] - 4 * item[0]):
+            _, first = next(words)
+            last = first
+            for _, last in words:
+                pass
+            ranges.append(elf64.Function(first, last + 4))
+        self.functions = sorted(self.functions + ranges, key=lambda f: f.start)
+        self.words.update(added)
+        self.covered.update(added)
+        return {"bytes": size, "baseline_bytes": baseline,
+                "added_bytes": len(added) * 4, "omitted": omitted,
+                "omitted_totals": omitted_totals}
 
     def _plan_charges(self) -> dict[int, int]:
         """Where the budget is charged, and by how much.
@@ -855,6 +1220,8 @@ class Library:
         page) only find the library in the blob's hash.
         """
         asm = self.asm = A.Assembler()
+        self.i8mm_native.clear()
+        self.i8mm_stepped.clear()
         self.xb_emitted = {}
         self.refill_used = set()
         asm.label("UNIT")
@@ -1167,14 +1534,23 @@ class Library:
         cls, mnemonic, feature = (encoding.decode_class, encoding.mnemonic,
                                   encoding.feature)
         self._site_key = f"{cls}:{mnemonic}"
-        if mnemonic == "UNALLOCATED":
-            return self._step(offset, "unallocated")
-        if (cls in RESERVED_CORNER_CLASSES and reserved_corner(cls, word)) \
-                or reserved_form(cls, word):
-            return self._step(offset, "reserved")
+        six_form = feature == "FEAT_I8MM" and cls in DOT_CLASSES and \
+            i8mm_encoding(word)
+        rejection = self._instruction_rejection(offset, word, encoding)
+        if rejection is not None:
+            if six_form:
+                self.i8mm_stepped.append(offset)
+            return self._step(offset, rejection)
+        if six_form and self._in_i8mm_range(offset):
+            self.asm.label(self.lab("I8MM", offset))
+            self.i8mm_native.append(offset)
+            return self._copy(offset, word, encoding, [])
+        if six_form:
+            self.i8mm_stepped.append(offset)
         if cls == "branch_imm":
             return self._branch_imm(offset, word, mnemonic == "BL")
-        if cls == "condbranch" and mnemonic == "B":
+        if cls == "condbranch" and mnemonic in ("B", "BC"):
+            # Emit baseline B.cond for either guest mnemonic.
             target = offset + sext((word >> 5) & 0x7ffff, 19) * 4
             return self._cond_branch(offset, "bcond", word & 15, target)
         if cls == "compbranch":
@@ -1227,6 +1603,13 @@ class Library:
 
     def _hint(self, offset: int, word: int) -> bool:
         self._site_key = "hint"
+        if word == XPACLRI:
+            # The range bit fills bits above the virtual address, including
+            # the top byte because instruction fetch uses the full PC.
+            self.asm.word(0x93400000 | PAC_RANGE_BIT << 16 |
+                          PAC_RANGE_BIT << 10 | 30 << 5 | T0)  # SBFX T0, X30, #55, #1
+            self.asm.word(0xb3400000 | (64 - PAC_ADDRESS_BITS) << 16 |
+                          (63 - PAC_ADDRESS_BITS) << 10 | T0 << 5 | 30)  # BFI X30, T0
         if ((word >> 5) & 0x7f) in HINT_EFFECTS:
             return self._step(offset, "hint-effect")
         self.stats.inlined += 1
@@ -1280,6 +1663,10 @@ class Library:
             # size 10 forms are allocated: the decoder's rows leave the size
             # open, the engine raises an illegal instruction at the others
             # and the host would raise it, so they stay with the engine.
+            return []
+        if cls in SHA512_CLASSES and feature == "FEAT_SHA512":
+            # All four forms name only vector registers. The runtime
+            # requires FEAT_SHA512 before admitting the blob.
             return []
         if cls in SIMD_CLASSES and feature in SIMD_FEATURES:
             if cls == "asimdins" and not (word >> 29) & 1:
@@ -1555,12 +1942,8 @@ class Library:
             imm7 = sext((word >> 15) & 0x7f, 7)
             rt2, base, rt = (word >> 10) & 31, (word >> 5) & 31, word & 31
             if vector:
-                if opc == 3:
-                    return self._step(offset, "pair-reserved")
                 n = {0: 4, 1: 8, 2: 16}[opc]
             else:
-                if opc == 3:
-                    return self._step(offset, "pair-reserved")
                 n = {0: 4, 1: 4, 2: 8}[opc]
             imm = imm7 * n
             wb_mode = {"ldstpair_off": "none", "ldstnapair_offs": "none",
@@ -1591,12 +1974,6 @@ class Library:
             operands = [self._resolve(rt, False)]
             if pair:
                 operands.append(self._resolve(rt2, False))
-        if pair and load and rt == rt2:
-            # Unpredictable, and the engine rejects it, the zero register
-            # twice and a vector register twice included.
-            return self._step(offset, "pair-same-register")
-        if wb_mode != "none" and any(o == base_g for o in operands):
-            return self._step(offset, "writeback-overlap")
         base_virtual = base_g in VIRTUAL
         virtual_operands = [o for o in operands if o in VIRTUAL]
         if pair and base_virtual and virtual_operands and wb_mode != "none":
@@ -1618,8 +1995,6 @@ class Library:
             ea = T0
         elif regoff is not None:
             rm, option, s_bit = regoff
-            if option not in (2, 3, 6, 7):
-                return self._step(offset, "regoff-option")
             idx_g = self._resolve(rm, False)
             amount = (4 if n == 16 else size) if s_bit else 0
             if base_virtual:
@@ -1753,36 +2128,9 @@ class Library:
         whole access and a miss restarts the instruction untouched."""
         asm = self.asm
         load = bool((word >> 22) & 1)
-        q = (word >> 30) & 1
-        size = (word >> 10) & 3
         post = cls in ("asisdlsep", "asisdlsop")
-        if cls in ("asisdlse", "asisdlsep"):
-            opcode = (word >> 12) & 15
-            registers = {0: 4, 2: 4, 4: 3, 6: 3, 7: 1, 8: 2, 10: 2
-                         }.get(opcode)
-            if registers is None or (opcode in (0, 4, 8) and size == 3 and
-                                     not q):
-                return self._step(offset, "simd-struct-reserved")
-            total = registers * (16 if q else 8)
-        else:
-            opcode, replicate = (word >> 13) & 7, False
-            scale = opcode >> 1
-            selem = (((opcode & 1) << 1) | ((word >> 21) & 1)) + 1
-            s_bit = (word >> 12) & 1
-            if scale == 3:
-                if not load or s_bit:
-                    return self._step(offset, "simd-struct-reserved")
-                scale = size
-            elif scale == 1 and (size & 1):
-                return self._step(offset, "simd-struct-reserved")
-            elif scale == 2:
-                if size & 2:
-                    return self._step(offset, "simd-struct-reserved")
-                if size & 1:
-                    if s_bit:
-                        return self._step(offset, "simd-struct-reserved")
-                    scale = 3
-            total = selem * (1 << scale)
+        total = simd_structure_bytes(cls, word)
+        assert total is not None
         base = (word >> 5) & 31
         rm = (word >> 16) & 31
         if base == 31:
@@ -1967,22 +2315,14 @@ class Library:
         implements option B (darwin/cpu/arm64/detail/memory_copy_set.hpp): the
         prologue formats the registers and the flags, the main stage does
         nothing, and the epilogue, which moves the data, is the engine's."""
-        family_set = (word & 0x3fe00c00) == 0x19c00400
-        tag = (word & 0x3fe00c00) == 0x1dc00400
-        forward = not family_set and not tag and \
-            (word & 0x3f200c00) == 0x19000400
-        general = not family_set and not tag and not forward and \
-            (word & 0x3f200c00) == 0x1d000400
-        if not (family_set or forward or general):
+        family = mops_family(word)
+        if family is None:
             return self._step(offset, "mops-other")
+        family_set, general = family == "set", family == "cpy"
         d, n, s = word & 31, (word >> 5) & 31, (word >> 16) & 31
         stage = (word >> 14) & 3 if family_set else (word >> 22) & 3
-        if (word >> 30) != 0 or stage == 3 or d == 31 or n == 31 or \
-                d == n or s == d or s == n or (not family_set and s == 31):
-            return self._step(offset, "mops-invalid")
         if stage == 2:
-            return self._mops_epilogue(offset, "set" if family_set else
-                                       "cpyf" if forward else "cpy", d, n, s)
+            return self._mops_epilogue(offset, family, d, n, s)
         names = [("n", n), ("d", d), ("s", s)] if general else [("n", n)]
         virtual = [name for name, reg in names
                    if self._resolve(reg, False) in VIRTUAL]
@@ -2803,12 +3143,13 @@ def build_unit(job: tuple) -> dict:
     index, name, file_path, count_retired = job[:4]
     count_runs = len(job) > 4 and job[4]
     count_tags = len(job) > 5 and job[5]
+    i8mm_dispatched = len(job) > 6 and job[6]
     decoder = a64decode.Decoder(a64decode.DEFAULT_TABLE)
     layout = read_layout(LAYOUT_HEADER)
     data = pathlib.Path(file_path).read_bytes()
     elf = elf64.Elf(data)
     library = Library(index, name, elf, decoder, layout, count_retired,
-                      count_runs, count_tags)
+                      count_runs, count_tags, i8mm_dispatched)
     segment = library.segment
     digests = []
     pages = []
@@ -2835,6 +3176,16 @@ def build_unit(job: tuple) -> dict:
         "vaddr": segment.vaddr,
         "filesz": segment.filesz,
         "functions": [(f.start, f.end) for f in library.functions],
+        "text_coverage": library.text_coverage,
+        "i8mm": {
+            "native": [(offset, library.asm.label_address(library.lab("I8MM", offset)))
+                       for offset in library.i8mm_native],
+            "stepped": library.i8mm_stepped,
+        },
+        "i8mm_excluded": i8mm_excluded_ranges(
+            i8mm_entry_predecessors(elf, set(library.i8mm_native), decoder,
+                                    {at for at, _ in library.step_list}))
+            if library.i8mm_native else [],
         "step_list": library.step_list,
         "sites": library.sites,
         "host_path": file_path,
@@ -2964,6 +3315,8 @@ def build_blob(units: list[dict], layout: dict[str, int],
             "build_id": unit["build_id"].hex(),
             "executable_segment": {"vaddr": unit["vaddr"],
                                    "filesz": unit["filesz"]},
+            "text_coverage": unit.get("text_coverage", {}),
+            "i8mm": unit.get("i8mm", {"native": [], "stepped": []}),
             "unit_bytes": len(unit["unit"]),
             "table_bytes": unit["table_region"],
             "entry_rows": unit["stats"]["entry_rows"],
@@ -3007,7 +3360,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="another unpacked tree (a partition or an "
                         "APEX payload) that holds the files under GUESTPATH; "
                         "repeatable")
-    parser.add_argument("--library", action="append", required=True,
+    parser.add_argument("--library", action="append", default=[],
                         help="a library's guest path, e.g. "
                         "/system/lib64/libz.so, or a pattern in its last "
                         "component, e.g. /system/framework/arm64/boot*.oat "
@@ -3018,6 +3371,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="a library generated for the tests (tools/aot/"
                         "fixture.py), not part of the release; it has no "
                         "licence notice; repeatable")
+    parser.add_argument("--i8mm-dispatched", action="append", default=[],
+                        metavar="GUESTPATH",
+                        help="add a test library to the dispatched I8MM paths")
     parser.add_argument("--release-id", required=True)
     parser.add_argument("--release-manifest-sha256", required=True,
                         help="the SHA-256 of the release's manifest (hex)")
@@ -3042,6 +3398,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", type=int, default=0,
                         help="worker processes (default: about half the CPUs)")
     arguments = parser.parse_args(argv)
+    if not arguments.library and not arguments.generated:
+        parser.error("at least one --library or --generated input is required")
     mounts: dict[str, pathlib.Path] = {}
     for item in arguments.mount:
         guest, _, directory = item.partition("=")
@@ -3058,11 +3416,12 @@ def main(argv: list[str] | None = None) -> int:
     arguments.library, skipped = expand_libraries(
         arguments.root, mounts, arguments.library)
     jobs = [(index, path, str(resolve_library(arguments.root, mounts, path)),
-             count, runs, tags)
+             count, runs, tags, path in arguments.i8mm_dispatched)
             for index, path in enumerate(arguments.library)]
     for item in arguments.generated:
         guest, _, host = item.partition("=")
-        jobs.append((len(jobs), guest, host, count, runs, tags))
+        jobs.append((len(jobs), guest, host, count, runs, tags,
+                     guest in arguments.i8mm_dispatched))
     workers = arguments.jobs or max(1, (os.cpu_count() or 2) // 2)
     order = sorted(jobs, key=lambda job: -pathlib.Path(job[2]).stat().st_size)
     if workers == 1 or len(jobs) == 1:
@@ -3118,6 +3477,13 @@ def main(argv: list[str] | None = None) -> int:
         for unit in sorted(units, key=lambda unit: unit["index"]):
             for offset, cause in sorted(unit["step_list"]):
                 handle.write(f"{unit['index']} {offset:x} {cause}\n")
+    with open(arguments.out / "i8mm_sites.txt", "w") as sites, \
+            open(arguments.out / "i8mm_excluded.txt", "w") as excluded:
+        for unit in sorted(units, key=lambda unit: unit["index"]):
+            for source, code in unit["i8mm"]["native"]:
+                sites.write(f"{unit['index']} {source:x} {code:x}\n")
+            for start, stop in unit["i8mm_excluded"]:
+                excluded.write(f"{unit['index']} {start:x} {stop:x}\n")
     # The functions the blob covers, for the tests that walk them.
     with open(arguments.out / "functions.txt", "w") as handle:
         for unit in sorted(units, key=lambda unit: unit["index"]):

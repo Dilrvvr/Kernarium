@@ -1,48 +1,49 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 15 Sep 2026 15:37:29 +0900
+Date: Thu, 3 Dec 2026 21:17:44 +0900
 Subject: [PATCH] zink: do not wait forever for another context to flush
 
-A read map that finds the resource's last write recorded on a batch state
-belonging to a different context waits for that batch to be submitted, and
-`zink_batch_usage_unflushed_wait()` does that with an unbounded `cnd_wait()`.
-The wait is only ever satisfied by whichever thread drives the other context.
-That holds for an application with one thread per context; it does not hold for
-a single-threaded multi-context user, and virglrenderer is one: it serves every
-guest GL context, and its own ctx0 transfer context, from the thread that is
-executing the map. No other thread exists to submit the batch, so the wait
-never ends.
+A read map that finds the resource's last write recorded on a batch
+state belonging to a different context waits for that batch to be
+submitted, and `zink_batch_usage_unflushed_wait()` does that with an
+unbounded `cnd_wait()`. The wait is only ever satisfied by whichever
+thread drives the other context. That holds for an application with one
+thread per context; it does not hold for a single-threaded multi-context
+user, and virglrenderer is one: it serves every guest GL context, and
+its own ctx0 transfer context, from the thread that is executing the
+map. No other thread exists to submit the batch, so the wait never ends.
 
-On this host that deadlock is fatal to the whole guest, not just to the frame.
-The emulator's scanout CPU fallback reads the scanout resource through
-`virgl_renderer_transfer_read_iov(res, ctx_id = 0)`, which runs `glReadPixels`
-on ctx0 while the frame was rendered by a guest context. `zink_image_map()`
-reaches the "force multi-context sync" wait, the vhost-user GPU thread parks in
-`cnd_wait()` forever, the guest vCPU that kicked that virtqueue parks in
-`vhost_user_recv_ack()` with local interrupts masked, and that CPU never takes
-another timer tick: the guest reports an RCU stall every 63 seconds until it is
-killed. Five such wedges are recorded in the OpenGL/GLES conformance campaigns
-of 2026-09-14 and 2026-09-15, each one costing the run it was in.
+On this host that deadlock is fatal to the whole guest, not just to the
+frame. The emulator's scanout CPU fallback reads the scanout resource
+through `virgl_renderer_transfer_read_iov(res, ctx_id = 0)`, which runs
+`glReadPixels` on ctx0 while the frame was rendered by a guest context.
+`zink_image_map()` reaches the "force multi-context sync" wait, the
+vhost-user GPU thread parks in `cnd_wait()` forever, the guest vCPU that
+kicked that virtqueue parks in `vhost_user_recv_ack()` with local
+interrupts masked, and that CPU never takes another timer tick: the
+guest reports an RCU stall every 63 seconds until it is killed. Five
+such wedges are recorded in the OpenGL/GLES conformance campaigns of
+2026-09-14 and 2026-09-15, each one costing the run it was in.
 
 Bound the wait. A flush that is on its way lands in microseconds, so ten
-seconds without one means no thread is coming; report it and continue. Every
-expiry is reported, because the read that follows misses that context's last
-write.
-Giving up returns false, the same answer the existing `trywait` path returns,
-so the caller skips only the batch wait it asked for. Re-check the flag around
-`cnd_timedwait()` as well: the previous single `cnd_wait()` also returned on a
-spurious wakeup.
+seconds without one means no thread is coming; report it and continue.
+Every expiry is reported, because the read that follows misses that
+context's last write. Giving up returns false, the same answer the
+existing `trywait` path returns, so the caller skips only the batch wait
+it asked for. Re-check the flag around `cnd_timedwait()` as well: the
+previous single `cnd_wait()` also returned on a spurious wakeup.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Use a single bounded monotonic deadline in the upstream condition wait
+and keep its short try-wait.
 ---
- src/gallium/drivers/zink/zink_batch.c | 46 +++++++++++++++++++++++++--
- 1 file changed, 44 insertions(+), 2 deletions(-)
+ src/gallium/drivers/zink/zink_batch.c | 41 +++++++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
-index 846ae0a748f5981974093ae599f44e87d4cfe06a..81e9a063ae3e0922ad2f7a898980997d8c6dd788 100644
+index d88bf02c6727da4eeb8b173bcab2fb5b97ca49ff..497cd5a4131ce04ee16c8b4075391b2b1bad33b8 100644
 --- a/src/gallium/drivers/zink/zink_batch.c
 +++ b/src/gallium/drivers/zink/zink_batch.c
-@@ -8,6 +8,8 @@
+@@ -9,6 +9,8 @@
  #include "zink_screen.h"
  #include "zink_surface.h"
  
@@ -51,7 +52,7 @@ index 846ae0a748f5981974093ae599f44e87d4cfe06a..81e9a063ae3e0922ad2f7a898980997d
  #ifdef VK_USE_PLATFORM_METAL_EXT
  #include "QuartzCore/CAMetalLayer.h"
  #endif
-@@ -1213,6 +1215,33 @@ zink_batch_usage_check_completion(struct zink_context *ctx, const struct zink_ba
+@@ -1237,6 +1239,33 @@ zink_batch_usage_check_completion(struct zink_context *ctx, const struct zink_ba
     return zink_check_batch_completion(ctx, u->usage);
  }
  
@@ -85,27 +86,22 @@ index 846ae0a748f5981974093ae599f44e87d4cfe06a..81e9a063ae3e0922ad2f7a898980997d
  bool
  zink_batch_usage_unflushed_wait(struct zink_context *ctx, struct zink_batch_usage *u, unsigned submit_count, bool trywait)
  {
-@@ -1231,8 +1260,21 @@ zink_batch_usage_unflushed_wait(struct zink_context *ctx, struct zink_batch_usag
-          if (trywait) {
-             struct timespec ts = {0, 10000};
-             cnd_timedwait(&u->flush, &u->mtx, &ts);
--         } else if (u->unflushed)
--            cnd_wait(&u->flush, &u->mtx);
-+         } else {
-+            struct timespec now, deadline;
-+
-+            timespec_get(&now, TIME_UTC);
-+            /* Ten seconds from now cannot overflow a 64-bit time_t. */
-+            ASSERTED bool overflow =
-+               timespec_add_nsec(&deadline, &now, ZINK_UNFLUSHED_WAIT_NS);
-+            assert(!overflow);
+@@ -1260,8 +1289,16 @@ zink_batch_usage_unflushed_wait(struct zink_context *ctx, struct zink_batch_usag
+                   break;
+             }
+          } else {
+-            while (u->unflushed)
+-               u_cnd_monotonic_wait(&u->flush, &u->mtx);
++            struct timespec deadline;
++            timespec_from_nsec(&deadline,
++                               os_time_get_nano() + ZINK_UNFLUSHED_WAIT_NS);
 +            while (zink_batch_usage_is_unflushed(u)) {
-+               if (cnd_timedwait(&u->flush, &u->mtx, &deadline) != thrd_success) {
++               if (u_cnd_monotonic_timedwait(&u->flush, &u->mtx, &deadline) !=
++                   thrd_success) {
 +                  unflushed_wait_expired(u);
 +                  break;
 +               }
 +            }
-+         }
+          }
           mtx_unlock(&u->mtx);
        }
-    }

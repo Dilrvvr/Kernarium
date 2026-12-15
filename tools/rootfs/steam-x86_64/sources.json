@@ -1,12 +1,14 @@
 {
+  "schema": 5,
   "debian_suite": "trixie",
   "debian_architecture": "amd64",
-  "steam_channel": "steamdeck_publicbeta",
-  "steam_platform": "ubuntu12",
-  "steam_client_version": "1788652215",
-  "steam_manifest_sha256": "5228839d0ef4975c83758c10f1b06aa26b26048d2fdb4a68acf0b95c1f14c60a",
-  "steam_manifest_origin": "https://raw.githubusercontent.com/SteamDatabase/SteamTracking/bbc717da8ddd35ac9a091eb87664ae06d64c7145/ClientManifest/steam_client_publicbeta_ubuntu12",
-  "steam_runtime_repository": "https://repo.steampowered.com/steamrt3c/images",
-  "steam_runtime_snapshot": "3c.0.20260729.253765",
-  "steam_runtime_sha256": "e63a95816dfebeef44ee3e1f0370d725e5fac50f7e8ace3029260409fe16607e"
+  "debian_snapshot": "20261203T144808Z",
+  "debian_security_snapshot": "20261203T194348Z",
+  "debian_inrelease_sha256": {
+    "trixie": "bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870",
+    "trixie-updates": "77e682c8e6ba560b6fa8db3e58003bf7f37659a2d44131191b5c81b0aa0a8386",
+    "trixie-backports": "56ec1fae45ed97915b9bea230d7beea3f8fb2c941f5d8227b013d5616611140b",
+    "trixie-security": "996a51ee436733765f95410c43dac04b1f49880c3307d38d2b124ecf386dc14a"
+  },
+  "guest_graphics_sources_sha256": "01f3437e51a646f4131743fdc493e463e00f9f7879e35b8372f077e8fdb0db92"
 }

@@ -61,6 +61,12 @@ inline constexpr Feature features[] = {
      * all. */
     {"bluetooth", KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH,
      "androidboot.kernarium.bluetooth=", "1"},
+    /* The application copies text between the guest's clipboard and the
+     * device's: the guest's image starts its clipboard monitor and relay only
+     * when ro.boot.kernarium.clipboard is true, so a host that does not (the
+     * bit unset) runs an Android that opens no clipboard connection. */
+    {"clipboard", KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD,
+     "androidboot.kernarium.clipboard=", "1"},
 };
 
 [[nodiscard]] constexpr bool singleBit(std::uint32_t value) noexcept

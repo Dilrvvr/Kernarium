@@ -14,10 +14,10 @@ another engine needs. FEXCore's own behaviour stays as it was.
  2 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index c50a870f041ec3c8462792c126616f3f2d2d4002..2ef0c51eb90b6c798d79ab4575b02aa0f77976b1 100644
+index 17e3ae04f325fde0466666481d80c0520d146615..75963b3810df677dc987e4c7b48af5f624e9f087 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1550,6 +1550,7 @@ private:
+@@ -1585,6 +1585,7 @@ private:
    void DefaultSSEState();
    void DefaultAVXState();
  
@@ -26,10 +26,10 @@ index c50a870f041ec3c8462792c126616f3f2d2d4002..2ef0c51eb90b6c798d79ab4575b02aa0
  
  #undef OpcodeArgs
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 7608cae3295418ed10e605e5305c5651a3ff6417..e491f62d8de9179fcbe17ca241b041a616a7b76a 100644
+index 7236c2f760c95b7b90f0ee0120565a3663237b99..10bdf5b3d8d091e53d19107b2084e0d923deaca1 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-@@ -3256,7 +3256,7 @@ void OpDispatchBuilder::SaveSSEState(Ref MemBase) {
+@@ -3262,7 +3262,7 @@ void OpDispatchBuilder::SaveSSEState(Ref MemBase) {
  
  void OpDispatchBuilder::SaveMXCSRState(Ref MemBase) {
    // Store MXCSR and the mask for all bits.
@@ -38,7 +38,7 @@ index 7608cae3295418ed10e605e5305c5651a3ff6417..e491f62d8de9179fcbe17ca241b041a6
  }
  
  void OpDispatchBuilder::SaveAVXState(Ref MemBase) {
-@@ -3270,11 +3270,17 @@ void OpDispatchBuilder::SaveAVXState(Ref MemBase) {
+@@ -3276,11 +3276,17 @@ void OpDispatchBuilder::SaveAVXState(Ref MemBase) {
    }
  }
  
@@ -58,7 +58,7 @@ index 7608cae3295418ed10e605e5305c5651a3ff6417..e491f62d8de9179fcbe17ca241b041a6
    return MXCSR;
  }
  
-@@ -3412,7 +3418,7 @@ void OpDispatchBuilder::RestoreSSEState(Ref MemBase) {
+@@ -3424,7 +3430,7 @@ void OpDispatchBuilder::RestoreSSEState(Ref MemBase) {
  
  void OpDispatchBuilder::RestoreMXCSRState(Ref MXCSR) {
    // Mask out unsupported bits

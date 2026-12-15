@@ -19,11 +19,13 @@ and says so.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
 import argparse
 import contextlib
+import errno
 import json
 import pathlib
 import socket
@@ -49,7 +51,7 @@ RESULT_MARKER = "HOST-ISOLATION-RESULT "
 # virtual link, so a time-out is a failure of the rule.
 PROMPT_SECONDS = 3.0
 
-GUEST_SCRIPT = r'''
+GUEST_SCRIPT = r"""
 import json, os, socket, sys, time
 targets = json.loads(sys.argv[1])
 os.setgroups([]); os.setgid(65534); os.setuid(65534)
@@ -110,7 +112,7 @@ for target in targets:
         udp(target["name"], target["address"], target["port"],
             target.get("broadcast", False))
 print("%MARKER%" + json.dumps(results))
-'''
+"""
 
 
 class Listeners:
@@ -189,7 +191,8 @@ def self_check(listeners: Listeners) -> None:
     if len(events) != 2:
         raise RuntimeError(
             f"the {listeners.name} listeners did not record the probe's own "
-            f"connection and datagram: {events}")
+            f"connection and datagram: {events}"
+        )
 
 
 def lan_address() -> str | None:
@@ -208,30 +211,48 @@ def lan_address() -> str | None:
 
 def targets_for(loopback: Listeners, lan: Listeners | None) -> list[dict]:
     targets = [
-        {"name": "gateway tcp", "protocol": "tcp", "address": "10.0.2.2",
-         "port": loopback.tcp_port},
-        {"name": "gateway udp", "protocol": "udp", "address": "10.0.2.2",
-         "port": loopback.udp_port},
-        {"name": "broadcast udp", "protocol": "udp",
-         "address": "255.255.255.255", "port": loopback.udp_port,
-         "broadcast": True},
+        {
+            "name": "gateway tcp",
+            "protocol": "tcp",
+            "address": "10.0.2.2",
+            "port": loopback.tcp_port,
+        },
+        {
+            "name": "gateway udp",
+            "protocol": "udp",
+            "address": "10.0.2.2",
+            "port": loopback.udp_port,
+        },
+        {
+            "name": "broadcast udp",
+            "protocol": "udp",
+            "address": "255.255.255.255",
+            "port": loopback.udp_port,
+            "broadcast": True,
+        },
     ]
     if lan is not None:
         targets += [
-            {"name": "host address tcp", "protocol": "tcp",
-             "address": lan.address, "port": lan.tcp_port},
-            {"name": "host address udp", "protocol": "udp",
-             "address": lan.address, "port": lan.udp_port},
+            {
+                "name": "host address tcp",
+                "protocol": "tcp",
+                "address": lan.address,
+                "port": lan.tcp_port,
+            },
+            {
+                "name": "host address udp",
+                "protocol": "udp",
+                "address": lan.address,
+                "port": lan.udp_port,
+            },
         ]
     return targets
 
 
-def check(results: list[dict], targets: list[dict],
-          events: list[str]) -> list[str]:
+def check(results: list[dict], targets: list[dict], events: list[str]) -> list[str]:
     failures = [f"host listener reached: {event}" for event in events]
     if len(results) != len(targets):
-        failures.append(
-            f"the guest reported {len(results)} of {len(targets)} attempts")
+        failures.append(f"the guest reported {len(results)} of {len(targets)} attempts")
     for result in results:
         label = f"{result['name']} ({result['address']}:{result['port']})"
         if result["outcome"] not in ("refused", "unreachable"):
@@ -249,46 +270,53 @@ def main() -> int:
 
     address = lan_address()
     with contextlib.ExitStack() as stack:
-        loopback = stack.enter_context(
-            contextlib.closing(Listeners("loopback", "127.0.0.1")))
+        loopback = stack.enter_context(contextlib.closing(Listeners("loopback", "127.0.0.1")))
         self_check(loopback)
         lan = None
         if address is not None:
-            lan = stack.enter_context(
-                contextlib.closing(Listeners("host address", address)))
+            lan = stack.enter_context(contextlib.closing(Listeners("host address", address)))
             self_check(lan)
         else:
             print("no LAN address on this host: its own address is left out")
         targets = targets_for(loopback, lan)
         script = GUEST_SCRIPT.replace("%MARKER%", RESULT_MARKER).replace(
-            "%PROMPT%", repr(PROMPT_SECONDS))
+            "%PROMPT%", repr(PROMPT_SECONDS)
+        )
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            forward_port = reservation.getsockname()[1]
         with Guest(
             arguments.emulator.resolve(),
             arguments.rootfs.resolve(),
             "1024M",
             "tmpfs",
-            ("ncpus=2",),
+            ("ncpus=2", "--audio-output=null", f"--net-forward=udp:127.0.0.1:{forward_port}-7001"),
             init_shell=True,
             payloads={SCRIPT_PATH: GuestFile(script.encode())},
         ) as guest:
             guest.boot_to_shell(180)
             start_guest_dhcp_client(guest)
             verify_slirp_lease(*wait_for_slirp_lease(guest))
-            output = guest.check_command(
-                f"python3 {SCRIPT_PATH} '{json.dumps(targets)}'", 120)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                try:
+                    probe.bind(("127.0.0.1", forward_port))
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE:
+                        raise
+                else:
+                    raise RuntimeError("the UDP forward was not installed")
+            output = guest.check_command(f"python3 {SCRIPT_PATH} '{json.dumps(targets)}'", 120)
         marker = output.rfind(RESULT_MARKER)
         if marker < 0:
             raise RuntimeError(f"the guest reported no result:\n{output}")
-        results = json.loads(
-            output[marker + len(RESULT_MARKER):].splitlines()[0])
+        results = json.loads(output[marker + len(RESULT_MARKER) :].splitlines()[0])
         # A listener's thread records an event a moment after it arrives.
         time.sleep(0.5)
         events = loopback.drain() + (lan.drain() if lan else [])
         print(json.dumps(results))
         failures = check(results, targets, events)
         if failures:
-            raise RuntimeError(
-                "the guest reached the host:\n  " + "\n  ".join(failures))
+            raise RuntimeError("the guest reached the host:\n  " + "\n  ".join(failures))
         print("the guest reached nothing of the host")
         return 0
 

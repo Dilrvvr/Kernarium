@@ -19,10 +19,10 @@ slots at the top of its stack.
  3 files changed, 24 insertions(+), 2 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
-index 938377f32409d90b36765566917b7312aef5e74c..5a25261e941d2d07969402cc267931a0105b4f0f 100644
+index 602b2a50d0b653bf21ed257455be25f8c57496c6..6fe23d452f4b8d1b926dc1af77fe955e22708d64 100644
 --- a/FEXCore/Source/Interface/Config/Config.json.in
 +++ b/FEXCore/Source/Interface/Config/Config.json.in
-@@ -591,6 +591,15 @@
+@@ -619,6 +619,15 @@
            "When TSO emulation is enabled, controls if vector loadstores should also be atomic."
          ]
        },
@@ -39,7 +39,7 @@ index 938377f32409d90b36765566917b7312aef5e74c..5a25261e941d2d07969402cc267931a0
          "Type": "bool",
          "Default": "false",
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index b12c41017663c752b7881707405c7ba5121d03b0..4ee4a22605e3bd17211b13b2d0d789e22dea918c 100644
+index feb61f5dac04d5d85b30eac798d4b4f58c923338..64c0d129dcd9ac5b3c72edb8d678e6393566aa40 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -370,6 +370,7 @@ public:
@@ -50,7 +50,7 @@ index b12c41017663c752b7881707405c7ba5121d03b0..4ee4a22605e3bd17211b13b2d0d789e2
      FEX_CONFIG_OPT(MemcpySetTSOEnabled, MEMCPYSETTSOENABLED);
      FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
      FEX_CONFIG_OPT(MaxInstPerBlock, MAXINST);
-@@ -467,6 +468,12 @@ public:
+@@ -468,6 +469,12 @@ public:
      return VectorAtomicTSOEmulationEnabled;
    }
  
@@ -63,7 +63,7 @@ index b12c41017663c752b7881707405c7ba5121d03b0..4ee4a22605e3bd17211b13b2d0d789e2
    // If atomic-based TSO emulation is enabled for memcpy operations.
    bool IsMemcpyAtomicTSOEnabled() const {
      return MemcpyAtomicTSOEmulationEnabled;
-@@ -497,10 +504,12 @@ protected:
+@@ -498,10 +505,12 @@ protected:
        // If the hardware supports TSO then we don't need to emulate it through atomics.
        AtomicTSOEmulationEnabled = false;
        VectorAtomicTSOEmulationEnabled = false;
@@ -76,7 +76,7 @@ index b12c41017663c752b7881707405c7ba5121d03b0..4ee4a22605e3bd17211b13b2d0d789e2
        MemcpyAtomicTSOEmulationEnabled = Config.TSOEnabled && Config.MemcpySetTSOEnabled;
      }
    }
-@@ -518,6 +527,7 @@ private:
+@@ -519,6 +528,7 @@ private:
    bool SupportsHardwareTSO = false;
    bool AtomicTSOEmulationEnabled = true;
    bool VectorAtomicTSOEmulationEnabled = false;
@@ -85,10 +85,10 @@ index b12c41017663c752b7881707405c7ba5121d03b0..4ee4a22605e3bd17211b13b2d0d789e2
  
    bool ExitOnHLT = false;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index a76b20a3c5215eddba5268fe0dc859dbd0510dce..74fee37ab14bd968dc77d2cccab6d54c9266d6d7 100644
+index 6d49d131d9c7314038dcddf700c5c076cef698f8..327116a1ca3676be43836fe551e676654e6cc6d8 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -1634,9 +1634,12 @@ private:
+@@ -1669,9 +1669,12 @@ private:
      return !(Load && (Operand.IsLiteral() || Operand.IsLiteralRelocation() || Operand.IsLiteralPatchable())) && !Operand.IsGPR();
    }
  

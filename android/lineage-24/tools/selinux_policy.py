@@ -37,7 +37,7 @@ class _Reader:
         end = self.offset + size
         if size < 0 or end > len(self.data):
             raise PolicyError("the policy ends inside a record")
-        chunk = self.data[self.offset:end]
+        chunk = self.data[self.offset : end]
         self.offset = end
         return chunk
 
@@ -95,7 +95,9 @@ class SelinuxPolicy:
             raise PolicyError("not a kernel binary SELinux policy")
         self.version, _config, symbols, _contexts = reader.words(4)
         if self.version not in SUPPORTED_VERSIONS:
-            raise PolicyError(f"policy version {self.version} is not one of {list(SUPPORTED_VERSIONS)}")
+            raise PolicyError(
+                f"policy version {self.version} is not one of {list(SUPPORTED_VERSIONS)}"
+            )
         if symbols != 8:
             raise PolicyError(f"policy has {symbols} symbol tables, not 8")
         reader.ebitmap()  # policy capabilities

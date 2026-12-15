@@ -1,21 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Embed a framework that exists for the iOS device alone: the Run Script
-# phase of an application target that also builds for the iOS Simulator calls
-# it in place of an Embed Frameworks entry.
+# Embed a framework that one SDK has no slice of: the Run Script phase of an
+# application target that builds for the iOS device and the iOS Simulator
+# calls it in place of an Embed Frameworks entry.
 #
 # usage: embed-device-framework.sh [--optional] XCFRAMEWORK
 #
-# KosmicKrisp is the Vulkan driver of the device's GPU stack and requires
-# Metal 4, which the Simulator does not have, so its XCFramework has a device
-# slice alone. Xcode resolves a slice of every XCFramework in an Embed
-# Frameworks phase for the SDK it builds, and a platform filter cannot name
-# the device apart from the Simulator, so a device-only framework cannot sit
-# in that phase of a target the Simulator also builds. This script embeds it
-# as the phase does for a device build, with no headers or modules and the
-# target's signing identity, and for any other SDK embeds nothing: the
-# Simulator's GPU stack has no Vulkan driver to carry.
+# Xcode resolves a slice of every XCFramework in an Embed Frameworks phase for
+# the SDK it builds, and a platform filter cannot name the device apart from
+# the Simulator, so a framework that one of them lacks cannot sit in that
+# phase. This script embeds the slice of the SDK being built as the phase
+# does, with no headers or modules and the target's signing identity.
+#
+# Without --optional the framework is the device's alone and a device build
+# requires it: KosmicKrisp, the Vulkan driver of the device's GPU stack, needs
+# Metal 4, which the Simulator does not have. Any other SDK embeds nothing.
 #
 # Xcode runs it with the target's build settings in the environment, on every
 # build. It touches the embedded framework only when the framework, or how it
@@ -26,19 +26,19 @@
 # the embedded framework held afterwards; an embedded framework that matches
 # is left as it is.
 #
-# --optional embeds a framework that may not be packaged at all, for the
-# device and the Simulator alike (UmlArm64Aot: the packaging step makes it
-# only when the Android runtime links it). An XCFramework that is not there,
-# or has no slice for the SDK being built, embeds nothing and removes a copy
-# an earlier build left, so an application never carries a framework its
+# --optional embeds a framework that the SDK being built may lack: Lavapipe,
+# the Vulkan driver of the Simulator's GPU stack, which has a Simulator slice
+# alone, and UmlArm64Aot, which may not be packaged at all (the packaging step
+# makes it only when the Android runtime links it). An XCFramework that is not
+# there, or has no slice for the SDK being built, embeds nothing and removes a
+# copy an earlier build left, so an application never carries a framework its
 # runtime does not load. It also fails when an embedded framework's load
 # commands name the missing one: dyld refuses to launch an application without
 # a framework its runtime links, so the build stops where the slice is missing
 # rather than at the first launch.
 set -eu
 
-fail()
-{
+fail() {
 	printf '%s\n' "embed-device-framework.sh: $*" >&2
 	exit 1
 }
@@ -75,8 +75,7 @@ STAMP="$TARGET_TEMP_DIR/embed-device-framework-$NAME.stamp"
 
 # linking_framework: the first embedded framework, other than this one, whose
 # load commands name it. It is empty when none does.
-linking_framework()
-{
+linking_framework() {
 	for candidate in "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"/*.framework; do
 		[ -d "$candidate" ] || continue
 		candidate_name=$(basename -- "$candidate" .framework)
@@ -106,8 +105,7 @@ fi
 # tree_digest DIRECTORY: one digest of the mode, content and path of every
 # file and link below DIRECTORY that is embedded, in a fixed order. The names
 # are those the copy below leaves out.
-tree_digest()
-{
+tree_digest() {
 	(
 		CDPATH= cd -- "$1"
 		find . \( -name .DS_Store -o -name Headers -o -name PrivateHeaders \
@@ -126,8 +124,7 @@ tree_digest()
 
 # The framework as embedded: its content, the signing it gets, and this
 # script, which decides both.
-embed_request()
-{
+embed_request() {
 	printf '%s\n%s\n%s\n%s\n%s\n' "$(tree_digest "$SLICE")" \
 		"${CODE_SIGNING_ALLOWED:-YES}" "${EXPANDED_CODE_SIGN_IDENTITY:-}" \
 		"${OTHER_CODE_SIGN_FLAGS:-}" "$(/usr/bin/shasum -a 256 <"$0" | cut -c1-64)" |
@@ -136,8 +133,7 @@ embed_request()
 
 # embedded_up_to_date REQUEST: the stamp names this request and the embedded
 # framework still holds what that embedding left.
-embedded_up_to_date()
-{
+embedded_up_to_date() {
 	[ -f "$STAMP" ] && [ -d "$DESTINATION" ] || return 1
 	[ "$(cat -- "$STAMP")" = "$1 $(tree_digest "$DESTINATION")" ]
 }

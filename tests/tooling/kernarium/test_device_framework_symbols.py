@@ -30,8 +30,11 @@ class DeviceFrameworkSymbolsTests(unittest.TestCase):
         dwarf.write_bytes(b"debug symbol fixture")
         self.destination = self.root / "archive symbols"
         self.environment = {
-            **os.environ, "ACTION": "install", "PLATFORM_NAME": "iphoneos",
-            "CODE_SIGNING_ALLOWED": "NO", "TARGET_BUILD_DIR": str(self.root / "build"),
+            **os.environ,
+            "ACTION": "install",
+            "PLATFORM_NAME": "iphoneos",
+            "CODE_SIGNING_ALLOWED": "NO",
+            "TARGET_BUILD_DIR": str(self.root / "build"),
             "TARGET_TEMP_DIR": str(self.root / "intermediates"),
             "FRAMEWORKS_FOLDER_PATH": "Fixture.app/Frameworks",
             "DWARF_DSYM_FOLDER_PATH": str(self.destination),
@@ -40,8 +43,12 @@ class DeviceFrameworkSymbolsTests(unittest.TestCase):
     def embed(self, **overrides):
         return subprocess.run(
             [str(EMBED), str(self.framework)],
-            env={**self.environment, **overrides}, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=30, check=False,
+            env={**self.environment, **overrides},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
         )
 
     def test_archive_copies_symbols_outside_the_application(self):
@@ -50,7 +57,9 @@ class DeviceFrameworkSymbolsTests(unittest.TestCase):
         dwarf = self.destination / "Driver.framework.dSYM/Contents/Resources/DWARF/Driver"
         self.assertEqual(dwarf.read_bytes(), b"debug symbol fixture")
         app = self.root / "build/Fixture.app"
-        self.assertEqual((app / "Frameworks/Driver.framework/Driver").read_bytes(), b"framework fixture")
+        self.assertEqual(
+            (app / "Frameworks/Driver.framework/Driver").read_bytes(), b"framework fixture"
+        )
         self.assertEqual(list(app.rglob("*.dSYM")), [])
 
     def test_archive_refuses_a_framework_without_symbols(self):

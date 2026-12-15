@@ -4,10 +4,11 @@
 // updates, and what decides whether Send feedback and Follow developer on X are
 // compiled in.
 //
-// Release reads the ignored Developer.local.xcconfig and carries Follow
-// developer on X when it names a handle, and reads the ignored
+// Release (Release.xcconfig) reads the ignored Developer.local.xcconfig and
+// carries Follow developer on X when it names a handle, and reads the ignored
 // ../../GuestHost/Config/Update.local.xcconfig (Update.xcconfig) and carries the
-// update notice when it names a host.
+// update notice when it names a host. AltStore (AltStore.xcconfig) is Release
+// with the few settings it sets itself; the others take the values here.
 
 #include "../../GuestHost/Config/Signing.xcconfig"
 #include "../../GuestHost/Config/Update.xcconfig"
@@ -39,7 +40,27 @@ FEEDBACK_CONDITION = $(FEEDBACK_ARRANGED_$(FEEDBACK_ADDRESS:identifier):default=
 // (scripts/check-release-archive.py).
 BLUETOOTH_CONDITION = ANDARIUM_BLUETOOTH
 
-SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION) $(BLUETOOTH_CONDITION)
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(FEEDBACK_CONDITION) $(FOLLOW_X_CONDITION) $(BLUETOOTH_CONDITION) $(DISTRIBUTION_CONDITIONS)
+
+// What a distribution (AltStore.xcconfig) sets and every other configuration
+// leaves empty: its compilation conditions, the Info.plist definition and the
+// sources left out of the build, and the suffix of the bundle identifier
+// (project.xcproj). The suffix keeps one identifier per distribution; the
+// plain one is Debug's and Release's.
+BUNDLE_IDENTIFIER_SUFFIX =
+DISTRIBUTION_CONDITIONS =
+DISTRIBUTION_PLIST_DEFINITION =
+DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES =
+
+// The app icon a build compiles (the target's ASSETCATALOG_COMPILER_APPICON_NAME),
+// and the document of the other icon, which the build leaves out. Only the
+// compiled icon's assets go in, not every app icon asset of the target. DuskJade
+// (Shared/DuskJade.icon) is the icon but AltStore's, DuskEmber
+// (Shared/DuskEmber.icon).
+APP_ICON_NAME = DuskJade
+APP_ICON_ABSENT_DuskJade = DuskEmber.icon
+APP_ICON_ABSENT_DuskEmber = DuskJade.icon
+ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO
 
 // Info.plist is preprocessed, and holds the address only where FEEDBACK_MAIL is defined.
 FEEDBACK_PLIST_ = FEEDBACK_NO_MAIL=1
@@ -55,12 +76,12 @@ FEEDBACK_CATALOG_ = Feedback.xcstrings
 // (Developer.local.xcconfig.example: a handle, never an address, as `//` starts
 // a comment here and the code builds the address) and puts the logo in the
 // ignored Local directory beside this file (Local/x-logo.svg). FOLLOW_X_HANDLE
-// is that handle in Release and empty elsewhere; a non-empty one adds the
-// FOLLOW_X compilation condition, the AndariumFollowXHandle key of Info.plist,
+// is that handle in Release and AltStore (Release.xcconfig) and empty
+// elsewhere; a non-empty one adds the FOLLOW_X compilation condition, the AndariumFollowXHandle key of Info.plist,
 // the FollowX string table and the X logo, and a build that names a handle and
 // lacks the logo fails its first build phase. A fork, or a Debug build, carries none of it. The tests and the
 // screen captures state FOLLOW_X_HANDLE=example_handle on the xcodebuild
-// command line to build the row into a Debug build, with the plain glyph the
+// command line to build the row into a Debug build, with the stand-in cross the
 // tracked catalog draws in place of the logo; adding FOLLOW_X_LOGO_SOURCE=local
 // takes the logo from Local instead, for a capture. AndariumPreview sets the
 // handle empty itself, so it takes the arrangement alone and never the local
@@ -69,7 +90,6 @@ DEVELOPER_X_HANDLE =
 #include? "Developer.local.xcconfig"
 
 FOLLOW_X_HANDLE =
-FOLLOW_X_HANDLE[config=Release] = $(DEVELOPER_X_HANDLE)
 
 // An empty handle names the setting FOLLOW_X_ARRANGED_ and gets NO_FOLLOW_X;
 // any other lands on an undefined name and gets FOLLOW_X.
@@ -81,10 +101,9 @@ FOLLOW_X_PLIST_ = FOLLOW_X_OFF=1
 FOLLOW_X_PLIST_DEFINITION = $(FOLLOW_X_PLIST_$(FOLLOW_X_HANDLE:identifier):default=FOLLOW_X=1)
 
 // The maker's logo is the catalog linked to Local/x-logo.svg ("local"), the
-// tracked glyph the tests draw is the other (empty). Release takes the
-// maker's.
+// tracked glyph the tests draw is the other (empty). Release.xcconfig takes
+// the maker's.
 FOLLOW_X_LOGO_SOURCE =
-FOLLOW_X_LOGO_SOURCE[config=Release] = local
 
 // What the row adds is left out the same way: the logo's catalogs and the
 // row's string table are wanted only with a handle, and of the two logo
@@ -94,4 +113,4 @@ FOLLOW_X_ABSENT_ = FollowX.xcstrings
 FOLLOW_X_UNUSED_ = XLogoLocal.xcassets
 FOLLOW_X_UNUSED_local = XLogoGlyph.xcassets
 
-EXCLUDED_SOURCE_FILE_NAMES = $(FEEDBACK_CATALOG_$(FEEDBACK_ADDRESS:identifier):default=) $(FOLLOW_X_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(X_LOGO_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(FOLLOW_X_UNUSED_$(FOLLOW_X_LOGO_SOURCE:identifier):default=)
+EXCLUDED_SOURCE_FILE_NAMES = $(FEEDBACK_CATALOG_$(FEEDBACK_ADDRESS:identifier):default=) $(FOLLOW_X_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(X_LOGO_ABSENT_$(FOLLOW_X_HANDLE:identifier):default=) $(FOLLOW_X_UNUSED_$(FOLLOW_X_LOGO_SOURCE:identifier):default=) $(APP_ICON_ABSENT_$(APP_ICON_NAME)) $(DISTRIBUTION_EXCLUDED_SOURCE_FILE_NAMES)

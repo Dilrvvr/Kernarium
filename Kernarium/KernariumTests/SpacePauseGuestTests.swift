@@ -161,13 +161,13 @@ struct SpacePauseGuestTests {
         #expect(held.count == 5)
         #expect(held.allSatisfy { $0 <= 5_000_000 })
         let writtenPaused = written()
-        let grown = writtenPaused.temporary > writtenBefore.temporary ?
-            writtenPaused.temporary - writtenBefore.temporary : 0
-        let guestGrown = writtenPaused.documents > writtenBefore.documents ?
-            writtenPaused.documents - writtenBefore.documents : 0
+        let grown =
+            writtenPaused.temporary > writtenBefore.temporary ? writtenPaused.temporary - writtenBefore.temporary : 0
+        let guestGrown =
+            writtenPaused.documents > writtenBefore.documents ? writtenPaused.documents - writtenBefore.documents : 0
         say(
-            "temporary directory grew by \(Formats.size(bytes: grown)), " +
-                "Documents by \(Formats.size(bytes: guestGrown)) while the pause came"
+            "temporary directory grew by \(Formats.size(bytes: grown)), "
+                + "Documents by \(Formats.size(bytes: guestGrown)) while the pause came"
         )
         #expect(grown < 256 * Bytes.mib)
 

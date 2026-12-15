@@ -39,9 +39,7 @@ def write_fixture(
     (android_root / "tools").mkdir()
     shutil.copy2(verifier, android_root / "tools/verify-aosp-patches.py")
     os.chmod(android_root / "tools/verify-aosp-patches.py", 0o755)
-    shutil.copy2(
-        verifier.with_name("pinned_source.py"), android_root / "tools/pinned_source.py"
-    )
+    shutil.copy2(verifier.with_name("pinned_source.py"), android_root / "tools/pinned_source.py")
     artifacts = root / "kernel/common/artifacts"
     artifacts.mkdir(parents=True)
     shutil.copy2(
@@ -58,8 +56,7 @@ def write_fixture(
     (android_root / "metadata/base-manifest.xml").write_text(manifest)
     manifest_digest = hashlib.sha256(manifest.encode()).hexdigest()
     (android_root / "metadata/lineage.env").write_text(
-        "AOSP_SOURCE_SCHEMA=1\n"
-        f"LINEAGE24_BASE_MANIFEST_SHA256='{manifest_digest}'\n"
+        f"AOSP_SOURCE_SCHEMA=1\nLINEAGE24_BASE_MANIFEST_SHA256='{manifest_digest}'\n"
     )
     empty_tree = "0" * 40
     (android_root / "patches/projects.tsv").write_text(
@@ -116,9 +113,7 @@ def main() -> None:
             raise SystemExit("AOSP patch regenerator did not record the topic tree")
 
         projects_before = (android_root / "patches/projects.tsv").read_bytes()
-        series_before = (
-            android_root / "patches/projects/p0001/series/series.tsv"
-        ).read_bytes()
+        series_before = (android_root / "patches/projects/p0001/series/series.tsv").read_bytes()
         (topic / "dirty.txt").write_text("dirty\n")
         rejected = subprocess.run(
             command,
@@ -172,8 +167,7 @@ def verify_strict_contract(android_root: Path) -> None:
         manifest.write_text(text)
         manifest_digest = hashlib.sha256(text.encode()).hexdigest()
         metadata.write_text(
-            "AOSP_SOURCE_SCHEMA=1\n"
-            f"LINEAGE24_BASE_MANIFEST_SHA256='{manifest_digest}'\n"
+            f"AOSP_SOURCE_SCHEMA=1\nLINEAGE24_BASE_MANIFEST_SHA256='{manifest_digest}'\n"
         )
 
     # A line of only white space is a malformed row, not a blank line.
@@ -183,12 +177,12 @@ def verify_strict_contract(android_root: Path) -> None:
 
     # A checkout path must be spelled in its normalized form everywhere.
     for spelling in ("fixture/project/", "fixture/./project", "fixture//project"):
-        write_manifest(saved[manifest].decode().replace(
-            'path="fixture/project"', f'path="{spelling}"'
-        ))
-        projects.write_text(saved[projects].decode().replace(
-            "\tfixture/project\trefs/", f"\t{spelling}\trefs/"
-        ))
+        write_manifest(
+            saved[manifest].decode().replace('path="fixture/project"', f'path="{spelling}"')
+        )
+        projects.write_text(
+            saved[projects].decode().replace("\tfixture/project\trefs/", f"\t{spelling}\trefs/")
+        )
         refused(
             f"the checkout path {spelling}",
             f"unsafe manifest checkout path: {spelling}",
@@ -205,8 +199,7 @@ def verify_strict_contract(android_root: Path) -> None:
     # A manifest with no projects pins nothing, even when no route names one.
     write_manifest("<manifest/>\n")
     header = next(
-        line for line in saved[projects].decode().splitlines()
-        if not line.startswith("#")
+        line for line in saved[projects].decode().splitlines() if not line.startswith("#")
     )
     projects.write_text(header + "\n")
     refused("an empty base manifest", "resolved manifest has no projects")

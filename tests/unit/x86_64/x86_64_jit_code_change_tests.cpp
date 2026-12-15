@@ -15,8 +15,8 @@
  *   run. Here the load of a flag stands for another vCPU, which rewrites the
  *   function and leaves its change for the next run's hand-over;
  * - a vCPU that stays inside the engine for longer than a registration waits
- *   may still land a store that publishes nothing. The code compiled while it
- *   was stuck is dropped at each hand-over until it has left.
+ *   may still land a store that publishes nothing. The decoder declines the
+ *   page until the same-location writer has left.
  *
  * Each case calls a function "mov $1, %eax; ret" so the engine translates
  * it, changes it to return 2, calls it again and makes a system call, at
@@ -260,25 +260,13 @@ void test_store(std::string_view name, unsigned long generation,
 		memory.early_publications);
 }
 
-/* A vCPU of another process stays inside the engine for longer than a
- * registration waits, and a store it translated lands afterwards without
- * publishing anything. The runtime's hand-over drops the code compiled while
- * the vCPU was stuck, so the call after the store runs the new code, and the
- * code is cached again once the vCPU has left.
- *
- * mov $0x11000, %esi; call *%rsi; five times with "xor %eax, %eax; xor %ecx,
- * %ecx; cpuid" between the calls, each of which ends the run; syscall. */
+/* An unsettled same-location writer may still land a store without
+ * publishing. Retry the fetch after its epoch moves and read the new bytes. */
 void test_stuck_participant(unsigned long generation)
 {
 	using namespace std::chrono_literals;
 	constexpr std::string_view name = "stuck";
-	Memory memory{{0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6,
-		0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2, 0xff, 0xd6,
-		0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2, 0xff, 0xd6,
-		0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2, 0xff, 0xd6,
-		0x31, 0xc0, 0x31, 0xc9, 0x0f, 0xa2, 0xff, 0xd6, 0x0f, 0x05}};
-	/* The registry of the generation, made before the engine's space joins
-	 * it, with a wait short enough for a test. */
+	Memory memory{{0xbe, 0x00, 0x10, 0x01, 0x00, 0xff, 0xd6, 0x0f, 0x05}};
 	const auto registry = x86_64::CodePageRegistry::acquire(
 		generation, {.slice = 10ms, .slices = 3});
 	x86_64::CodePageRegistry::Participant stuck;
@@ -295,54 +283,39 @@ void test_stuck_participant(unsigned long generation)
 	cpu.rflags = 0x202;
 	cpu.gpr(x86_64::Register::rsp) = stack_page + page_size;
 	uml::cpu::InterruptToken interrupt{};
-	unsigned fetches[6]{};
-	bool finished = false;
-	for (unsigned run = 1; run <= 5; ++run) {
-		if (run > 1) {
-			if (run == 2)
-				/* The store that lands late, publishing nothing. */
-				memory.function_bytes()[1] = std::byte{2};
-			if (run == 4)
-				stuck.engine_epoch.store(2, std::memory_order_release);
-			engine.settle_stuck_participants(generation, x86_64::ExecutionMode::long64);
-		}
-		const auto result = engine.run(cpu, memory, {
+	const auto run = [&] {
+		return engine.run(cpu, memory, {
 			.generation = generation,
 			.instruction_budget = 1000,
 			.execution_context = nullptr,
 			.interrupt = &interrupt,
 			.orders_stores = false,
-		});
-		fetches[run] = memory.function_fetches;
-		finished = result.execution.reason == uml::cpu::ExitReason::system_call;
-		if (!finished && result.execution.reason != uml::cpu::ExitReason::instruction_budget &&
-			run == 5)
-			break;
+		}).execution;
+	};
+	constexpr auto attempts = x86_64::jit::FexEngine::registration_failure_limit + 1;
+	bool all_retryable = true;
+	for (std::uint64_t attempt = 0; attempt < attempts; ++attempt) {
+		const auto refused = run();
+		all_retryable &= refused.reason == uml::cpu::ExitReason::memory_fault &&
+			refused.retired_instructions == 0 && cpu.rip == code_page;
 	}
+	expect(all_retryable, name, "fetches stopped being retryable with the writer still inside");
+	expect(engine.diagnostics().registration_failures == 0, name,
+		"waiting for the writer counted as a registration failure");
+	memory.function_bytes()[1] = std::byte{2};
+	stuck.engine_epoch.store(2, std::memory_order_release);
+	const auto finished = run();
 	registry->leave(stuck);
 	expect(registry->leaves_inside_engine() == 0, name,
 		"a participant left the registry inside the engine");
-	/* The program's page and the function's page both compiled beside the
-	 * stuck participant; each is dropped at the three hand-overs that found
-	 * the record, the last of which dropped it. */
-	expect(engine.diagnostics().escalation_invalidations == 6, name,
-		"the hand-overs did not drop each stuck page once");
-	expect(finished, name, "the program did not reach its system call");
-	expect(cpu.gpr(x86_64::Register::rax) == 2, name,
-		"the call after the late store ran the old code");
-	expect(fetches[1] == 1, name, "the first call did not translate the function");
-	expect(fetches[2] > fetches[1] && fetches[3] > fetches[2], name,
-		"code compiled while a vCPU was stuck survived a hand-over");
-	expect(fetches[4] > fetches[3], name,
-		"the hand-over after the vCPU left did not drop the code");
-	expect(fetches[5] == fetches[4], name,
-		"the code was not cached once the vCPU had left");
-	std::printf("%s %.*s: eax=%llu fetches=%u,%u,%u,%u,%u invalidations=%llu\n",
-		failures == 0 ? "ok" : "FAIL", static_cast<int>(name.size()), name.data(),
-		static_cast<unsigned long long>(cpu.gpr(x86_64::Register::rax)),
-		fetches[1], fetches[2], fetches[3], fetches[4], fetches[5],
-		static_cast<unsigned long long>(
-			engine.diagnostics().escalation_invalidations));
+	expect(finished.reason == uml::cpu::ExitReason::system_call, name,
+		"the retried fetch did not reach its system call");
+	const auto eax = cpu.gpr(x86_64::Register::rax);
+	expect(eax == 2, name,
+		"the retried fetch ran the old code after the late store");
+	if (all_retryable && finished.reason == uml::cpu::ExitReason::system_call && eax == 2)
+		std::printf("ok stuck: %llu retryable fetches, eax=%llu after the writer left the engine\n",
+			static_cast<unsigned long long>(attempts), eax);
 }
 
 } // namespace

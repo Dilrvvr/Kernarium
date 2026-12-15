@@ -3,25 +3,37 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Sat, 5 Sep 2026 05:43:58 +0900
 Subject: [PATCH] kosmickrisp: implement legacy vertex attributes
 
+Advertises VK_EXT_legacy_vertex_attributes and
+VK_EXT_vertex_input_dynamic_state. A pipeline whose vertex input is dynamic
+keeps its shaders' NIR until a draw binds the vertex layout, then compiles
+and caches a variant for that layout; kk_draw resolves it before anything of
+the draw is flushed, because the variant decides the shaders and emulations
+the draw takes. A layout with an attribute whose address or stride is not
+aligned to its format's fetch unit, which Metal's own fetch cannot express, is
+fetched with byte loads instead.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/kosmickrisp/compiler/nir_to_msl.c         |   2 +-
  src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   1 +
  src/kosmickrisp/vulkan/kk_cmd_draw.c          |   8 +
+ .../vulkan/kk_linked_graphics_pipeline.h      |  59 ++
  src/kosmickrisp/vulkan/kk_nir_lower_vbo.c     |  68 +-
  src/kosmickrisp/vulkan/kk_nir_lower_vbo.h     |   6 +-
- src/kosmickrisp/vulkan/kk_physical_device.c   |  10 +-
- src/kosmickrisp/vulkan/kk_shader.c            | 680 ++++++++++++++++--
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   9 +
+ src/kosmickrisp/vulkan/kk_shader.c            | 657 ++++++++++++++++--
  src/kosmickrisp/vulkan/kk_shader.h            |   8 +
  src/kosmickrisp/vulkan/kk_shader_info.c       |  43 ++
  src/kosmickrisp/vulkan/kk_shader_info.h       |  15 +
- src/kosmickrisp/vulkan/meson.build            |  65 ++
- .../tests/dynamic_vertex_input_cache_state.c  |  27 +
- .../tests/dynamic_vertex_input_cache_state.h  |  24 +
- .../vulkan/tests/test_blend_pipeline_key.c    | 514 +++++++++++++
- .../tests/test_dynamic_vertex_input_cache.cpp | 350 +++++++++
- .../tests/test_legacy_vertex_attributes.c     | 239 ++++++
+ src/kosmickrisp/vulkan/meson.build            |  66 ++
+ .../tests/dynamic_vertex_input_cache_state.c  |  75 ++
+ .../tests/dynamic_vertex_input_cache_state.h  |  33 +
+ .../vulkan/tests/test_blend_pipeline_key.c    | 514 ++++++++++++++
+ .../tests/test_dynamic_vertex_input_cache.cpp | 377 ++++++++++
+ .../tests/test_legacy_vertex_attributes.c     | 239 +++++++
  .../vulkan/tests/test_line_raster_cache.cpp   |  23 +-
- 17 files changed, 2016 insertions(+), 67 deletions(-)
+ 18 files changed, 2132 insertions(+), 71 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
  create mode 100644 src/kosmickrisp/vulkan/kk_shader_info.c
  create mode 100644 src/kosmickrisp/vulkan/kk_shader_info.h
  create mode 100644 src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
@@ -31,10 +43,10 @@ Subject: [PATCH] kosmickrisp: implement legacy vertex attributes
  create mode 100644 src/kosmickrisp/vulkan/tests/test_legacy_vertex_attributes.c
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index dbeac584cb80354a0ff30d821bb9f17ba17f381f..14770e63fa4974e23da92856cddcd176dffca313 100644
+index 4eb2303906f23dea1d512fba03d09ba07458676e..abea4f72ef8c9d0d210541ea5677f7e970d533a5 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -1698,7 +1698,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -2068,7 +2068,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        const char *no_component_type =
           msl_pipe_format_to_msl_type(nir_intrinsic_format(instr));
        if (instr->def.num_components == 1) {
@@ -44,10 +56,10 @@ index dbeac584cb80354a0ff30d821bb9f17ba17f381f..14770e63fa4974e23da92856cddcd176
           P(ctx, "%s(*(constant packed_%s*)(((constant %s*)", type, type,
             no_component_type);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9799d79209242d06c1daf1ca49e2397e623e6350..901239f351388235047704d96f169f94b823bcb4 100644
+index d9c386b62c1f2db6e7405984b2808cffaa4c13da..0657a9e5f0b3944fe46162625e80131f1d9cce90 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -312,6 +312,7 @@ struct kk_cmd_buffer {
+@@ -365,6 +365,7 @@ struct kk_cmd_buffer {
        struct kk_compute_state cs;
        struct kk_conditional_rendering_state cond_render;
        struct kk_shader *shaders[MESA_SHADER_STAGES];
@@ -56,13 +68,13 @@ index 9799d79209242d06c1daf1ca49e2397e623e6350..901239f351388235047704d96f169f94
         * We are trying to be nice to ourselves. */
        uint64_t root_addr;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 96b70555d79403715366b32067b07085dc3cdb1e..6c575ab92def5d751328fbe5888c4f3c1bc55a5e 100644
+index 05de16d6daf5cd49d18d5cac356522adfbbcd255..f79ca3a6e2aa96f899a2d7553bd82d6663827582 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -3121,6 +3121,14 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
- static void
- kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -3568,6 +3568,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  {
+    struct kk_graphics_state *gfx = &cmd->state.gfx;
+ 
 +   if (unlikely(cmd->state.dynamic_vertex_input_pipeline != NULL)) {
 +      VkResult result = kk_resolve_dynamic_vertex_input_pipeline(cmd);
 +      if (result != VK_SUCCESS) {
@@ -73,9 +85,74 @@ index 96b70555d79403715366b32067b07085dc3cdb1e..6c575ab92def5d751328fbe5888c4f3c
 +
     kk_cmd_select_line_raster_variant(cmd);
     data->upload_mask = build_per_draw_upload_mask(cmd);
-    kk_flush_gfx_state(cmd);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h b/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..780add05354a8aa0620ed8d76208cd604c77d93a
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#pragma once
++
++#include "kk_shader.h"
++
++#include "util/blob.h"
++#include "util/hash_table.h"
++#include "util/mesa-blake3.h"
++#include "util/simple_mtx.h"
++
++#include "vk_descriptor_set_layout.h"
++#include "vk_graphics_state.h"
++#include "vk_pipeline.h"
++
++/* A linked graphics pipeline: its native shaders, and for a dynamic
++ * vertex-input parent also the stages its variants compile from and the
++ * variants compiled so far.  A header of its own so that test support can
++ * reach the variants. */
++
++struct kk_deferred_graphics_shader {
++   mesa_shader_stage stage;
++   struct vk_pipeline_robustness_state robustness;
++   struct blob nir;
++};
++
++struct kk_linked_graphics_pipeline {
++   blake3_hash key;
++   /* Live VkPipeline owners; protected by linked_graphics_pipelines_lock. */
++   uint32_t refcount;
++   struct kk_shader *shaders[MESA_SHADER_STAGES];
++
++   /* A variant compiled for a dynamic vertex-input parent: the parent and
++    * what compiled it, which compile its shaders' MSL again. */
++   struct kk_linked_graphics_pipeline *variant_of;
++   struct vk_vertex_input_state variant_vi;
++   bool variant_byte_strides;
++
++   bool dynamic_vertex_input;
++   struct {
++      struct vk_graphics_pipeline_state state;
++      void *state_data;
++
++      uint32_t shader_count;
++      struct kk_deferred_graphics_shader
++         sources[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
++      uint32_t attribs_read;
++
++      uint32_t set_layout_count;
++      struct vk_descriptor_set_layout
++         *set_layouts[MESA_VK_MAX_DESCRIPTOR_SETS];
++
++      struct hash_table *variants;
++      simple_mtx_t lock;
++   } dynamic;
++};
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
-index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1aa453959 100644
+index 49d8ea34ceae4179ee2782d9830c68dbc77b5570..e2396a7e856b3249b8bac10cf0bd54ec1ccb3a9c 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
 @@ -18,6 +18,7 @@
@@ -101,8 +178,8 @@ index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1
  static nir_def *
  apply_swizzle_channel(nir_builder *b, nir_def *vec, unsigned swizzle,
                        bool is_int)
-@@ -109,6 +118,34 @@ apply_swizzle_channel(nir_builder *b, nir_def *vec, unsigned swizzle,
-    }
+@@ -180,6 +189,34 @@ kk_nir_lower_unbound_vbo(nir_shader *nir, uint32_t attributes_valid)
+    return progress;
  }
  
 +static nir_def *
@@ -136,7 +213,7 @@ index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1
  static bool
  pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -141,7 +178,7 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -212,7 +249,7 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
     enum pipe_format interchange_format = kk_vbo_internal_format(attrib.format);
     assert(interchange_format != PIPE_FORMAT_NONE);
  
@@ -145,7 +222,7 @@ index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1
     unsigned interchange_comps = util_format_get_nr_components(attrib.format);
  
     /* In the hardware, uint formats zero-extend and float formats convert.
-@@ -188,13 +225,27 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -259,13 +296,27 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
        struct kk_root_descriptor_table, draw.buffer_strides[attrib.binding]);
     nir_def *stride = nir_load_global_constant(
        b, 1, 32, nir_iadd_imm(b, argbuf, buffer_stride_offset));
@@ -179,7 +256,7 @@ index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1
  
     if (ctx->requires_robustness2) {
        uint64_t attrib_clamp_offset =
-@@ -269,13 +320,14 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -340,13 +391,14 @@ pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
  
  bool
  kk_nir_lower_vbo(nir_shader *nir, struct kk_attribute *attribs,
@@ -196,15 +273,17 @@ index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..1217364bde7fbf302095e86e77e62ed1
     return nir_shader_intrinsics_pass(nir, pass, nir_metadata_control_flow,
                                       &ctx);
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
-index af47837e1f6638c899f0c1a0c6cab0e6233ede24..7cb1ed3d6b09257d160faf1dc5949eef4c358415 100644
+index a423e6e66a4d7cf7d19a70191aa418696862e031..ee5af3521b809c3823b7040f5fcf75fa6591d0b6 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
-@@ -36,10 +36,12 @@ struct kk_attribute {
+@@ -36,12 +36,14 @@ struct kk_attribute {
  };
  
  bool kk_nir_lower_vbo(nir_shader *shader, struct kk_attribute *attribs,
 -                      bool robustness2);
 +                      bool robustness2, bool byte_strides);
+ 
+ bool kk_nir_lower_unbound_vbo(nir_shader *shader, uint32_t attributes_valid);
  
  bool kk_vbo_supports_format(enum pipe_format format);
  
@@ -216,18 +295,18 @@ index af47837e1f6638c899f0c1a0c6cab0e6233ede24..7cb1ed3d6b09257d160faf1dc5949eef
 \ No newline at end of file
 +#endif
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index c568b0d18315b968d1651e1b3b9eee26c8892cb8..5c2a9df8e02d05e0f6d37264589ea1b13eee9885 100644
+index 5b3d929e0cbd633c38ecff919f2a8099d1e861cf..00a2955dccdd407e3281f012fddd6139029909d1 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -179,6 +179,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_metal_objects = true,
-       .EXT_hdr_metadata = true,
-       .EXT_image_2d_view_of_3d = true,
+@@ -202,6 +202,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+       .EXT_image_compression_control = true,
+       .EXT_image_compression_control_swapchain = true,
+       .EXT_image_drm_format_modifier = true,
 +      .EXT_legacy_vertex_attributes = true,
        .EXT_load_store_op_none = true,
+       .EXT_map_memory_placed = true,
        .EXT_memory_budget = true,
-       .EXT_multi_draw = true,
-@@ -200,6 +201,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+@@ -225,6 +226,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_swapchain_maintenance1 = true,
  #endif
        .EXT_vertex_attribute_robustness = true,
@@ -235,17 +314,16 @@ index c568b0d18315b968d1651e1b3b9eee26c8892cb8..5c2a9df8e02d05e0f6d37264589ea1b1
  
        .GOOGLE_decorate_string = true,
        .GOOGLE_hlsl_functionality1 = true,
-@@ -476,6 +478,9 @@ kk_get_device_features(
-       .image2DViewOf3D = true,
-       .sampler2DViewOf3D = true,
+@@ -554,6 +556,8 @@ kk_get_device_features(
+       .imageCompressionControl = true,
+       .imageCompressionControlSwapchain = true,
  
 +      /* VK_EXT_legacy_vertex_attributes */
 +      .legacyVertexAttributes = true,
-+
+ 
        /* VK_EXT_multi_draw */
        .multiDraw = true,
- 
-@@ -516,6 +521,9 @@ kk_get_device_features(
+@@ -597,6 +601,9 @@ kk_get_device_features(
        /* VK_EXT_vertex_attribute_robustness */
        .vertexAttributeRobustness = true,
  
@@ -255,28 +333,34 @@ index c568b0d18315b968d1651e1b3b9eee26c8892cb8..5c2a9df8e02d05e0f6d37264589ea1b1
        /* EXT_ycbcr_2plane_444_formats */
        .ycbcr2plane444Formats = true,
     };
-@@ -831,7 +839,7 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -934,6 +941,8 @@ kk_get_device_properties(
+       .resolveSrgbFormatAppliesTransferFunction = true,
        .resolveSrgbFormatSupportsTransferFunctionControl = true,
  
-       /* VK_EXT_legacy_vertex_attributes */
--      .nativeUnalignedPerformance = true,
++      /* VK_EXT_legacy_vertex_attributes */
 +      .nativeUnalignedPerformance = false,
  
        /* VK_EXT_map_memory_placed */
        .minPlacedMemoryMapAlignment = os_page_size,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231bf7adb09 100644
+index 280ba814a5a409be000dc58add79abac361f693e..87f38b7b2d0abbb7dca5b7aeac0d6513a580a27a 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -18,6 +18,7 @@
+@@ -14,11 +14,13 @@
+ #include "kk_device.h"
+ #include "kk_format.h"
+ #include "kk_gpl.h"
++#include "kk_linked_graphics_pipeline.h"
+ #include "kk_logic_op.h"
+ #include "kk_line_raster.h"
  #include "kk_nir_lower_vbo.h"
  #include "kk_physical_device.h"
  #include "kk_sampler.h"
 +#include "kk_shader_info.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
- #include "kosmickrisp/bridge/vk_to_mtl_map.h"
-@@ -40,6 +41,7 @@
+ #include "kosmickrisp/bridge/ns_process_info.h"
+@@ -42,6 +44,7 @@
  #include "vk_pipeline.h"
  
  #include <stdio.h>
@@ -284,7 +368,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  
  static const nir_shader_compiler_options *
  kk_get_nir_options(struct vk_physical_device *vk_pdev, mesa_shader_stage stage,
-@@ -169,7 +171,11 @@ kk_populate_vs_key(struct kk_vs_key *key,
+@@ -164,7 +167,11 @@ kk_populate_vs_key(struct kk_vs_key *key,
      * order and adjacency are handled by the runtime input mapping. */
     key->generated_primitive_class =
        u_decomposed_prim(vk_topology_to_mesa(state->ia->primitive_topology));
@@ -296,8 +380,8 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
 +      key->vi = *state->vi;
  }
  
- static void
-@@ -184,14 +190,17 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+ enum kk_feature_key {
+@@ -202,14 +209,17 @@ kk_hash_graphics_state(struct vk_physical_device *device,
     const bool complete = kk_graphics_state_is_complete(state);
     _mesa_blake3_update(&blake3_ctx, &complete, sizeof(complete));
  
@@ -320,7 +404,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        struct kk_vs_key key;
        kk_populate_vs_key(&key, state);
        _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
-@@ -201,13 +210,15 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+@@ -219,13 +229,15 @@ kk_hash_graphics_state(struct vk_physical_device *device,
      * fragment stage.  Its generated FS and raster variant still depend on
      * fragment-output state, notably the multisample configuration. */
     if ((stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) &&
@@ -337,7 +421,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        _mesa_blake3_update(&blake3_ctx, &state->mv->view_mask,
                            sizeof(state->mv->view_mask));
     }
-@@ -321,7 +332,8 @@ kk_nir_swizzle_fragment_output(nir_builder *b, nir_intrinsic_instr *intrin,
+@@ -293,7 +305,8 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
  
  static void
  kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
@@ -347,7 +431,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  {
     assert(!(nir->info.inputs_read & BITFIELD64_MASK(VERT_ATTRIB_GENERIC0)) &&
            "Fixed-function attributes not used in Vulkan");
-@@ -352,7 +364,7 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+@@ -324,7 +337,7 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
     bool robustness2 =
        rs->vertex_inputs ==
        VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
@@ -356,7 +440,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  }
  
  static nir_def *
-@@ -985,18 +997,6 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -1101,18 +1114,6 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
     vk_shader_free(&dev->vk, pAllocator, &shader->vk);
  }
  
@@ -372,10 +456,10 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
 -   return false;
 -}
 -
- static void
- gather_shader_info(struct kk_shader *shader, nir_shader *nir,
-                    const struct vk_graphics_pipeline_state *state)
-@@ -1005,8 +1005,7 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
+ static bool
+ fs_uses_flat_varying(nir_shader *nir)
+ {
+@@ -1138,8 +1139,7 @@ gather_shader_info(struct kk_shader *shader, nir_shader *nir,
     shader->info.uses_per_draw_data = msl_gather_uses_per_draw_data(nir);
     shader->info.num_cull_distances = nir->info.cull_distance_array_size;
     if (nir->info.stage == MESA_SHADER_VERTEX) {
@@ -385,7 +469,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        shader->info.vs.outputs_written = nir->info.outputs_written;
     } else if (nir->info.stage == MESA_SHADER_FRAGMENT) {
        shader->info.fs.flat_inputs =
-@@ -1093,7 +1092,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+@@ -1227,7 +1227,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
                       const struct vk_pipeline_robustness_state *robustness,
                       const struct vk_graphics_pipeline_state *state,
                       bool force_sw_vs, bool zero_based_instance,
@@ -394,16 +478,16 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
                       const VkAllocationCallbacks *pAllocator,
                       struct kk_shader **shader_out)
  {
-@@ -1123,7 +1122,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
-    if (stage == MESA_SHADER_VERTEX) {
+@@ -1266,7 +1266,7 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+ 
        /* VBO lowering needs to go here otherwise, the linking step removes all
         * inputs since we read vertex attributes from UBOs. */
 -      kk_lower_vs_vbo(nir, state, robustness);
 +      kk_lower_vs_vbo(nir, state, robustness, byte_strides);
        if (nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs) {
-          if (line_multiview)
-             NIR_PASS(_, nir, kk_nir_lower_line_multiview,
-@@ -1229,7 +1228,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+          /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
+           * 32-bit, which we support. Lower vertex outputs to scalar. The line
+@@ -1409,7 +1409,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
  {
     return kk_compile_shader_as(dev, nir, nir->info.stage, prev_stage,
                                 robustness, state, force_sw_vs, false, false,
@@ -412,7 +496,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  }
  
  static void
-@@ -3106,6 +3105,28 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -3367,6 +3367,28 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
                                         &pipe->gfx.render);
  }
  
@@ -441,7 +525,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  mtl_render_pipeline_state *
  kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
                            uint16_t bound_color_mask)
-@@ -3115,7 +3136,8 @@ kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
+@@ -3376,7 +3398,8 @@ kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
     /* A render pass binds every attachment the pipeline declares unless the
      * application uses VK_EXT_dynamic_rendering_unused_attachments, so the
      * pipeline compiled with the shader is almost always the right one. */
@@ -451,7 +535,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        return vs->pipeline.gfx.render;
  
     assert((bound_color_mask & ~declared) == 0);
-@@ -3134,8 +3156,10 @@ kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
+@@ -3395,8 +3418,10 @@ kk_shader_render_pipeline(struct kk_device *dev, struct kk_shader *vs,
     /* Metal compiles outside the lock: command buffers recorded concurrently
      * for different attachment masks must not serialize on it. */
     mtl_render_pipeline_state *state = NULL;
@@ -464,7 +548,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     if (result != VK_SUCCESS)
        return NULL;
  
-@@ -3183,6 +3207,9 @@ kk_defer_graphics_shaders(struct kk_device *dev, uint32_t shader_count,
+@@ -3444,6 +3469,9 @@ kk_defer_graphics_shaders(struct kk_device *dev, uint32_t shader_count,
  
        shader->info.stage = compile->stage;
        shader->info.deferred = true;
@@ -474,7 +558,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        shader->deferred_robustness = *compile->robustness;
        blob_init(&shader->deferred_nir);
        nir_serialize(&shader->deferred_nir, compile->nir, false);
-@@ -3276,7 +3303,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3583,7 +3611,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
                          const struct vk_graphics_pipeline_state *state,
                          const struct vk_features *enabled_features,
                          const VkAllocationCallbacks *pAllocator,
@@ -483,7 +567,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  {
     VkResult result = VK_SUCCESS;
     struct kk_device *dev = container_of(device, struct kk_device, vk);
-@@ -3662,7 +3689,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -3978,7 +4006,7 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
           state, force_sw_vs,
           i == geometry_shader || i == transform_feedback_raster_shader,
           i == 0 && line_raster_emulation && !line_raster_materialize,
@@ -492,7 +576,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  
        if (result != VK_SUCCESS) {
           /* Clean up all the shaders before this point */
-@@ -3833,23 +3860,26 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
+@@ -4151,23 +4179,26 @@ kk_compile_shaders_single(struct vk_device *device, uint32_t shader_count,
     return result;
  }
  
@@ -525,7 +609,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  
     struct vk_input_assembly_state ia = *state->ia;
     if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY))
-@@ -3867,7 +3897,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -4185,7 +4216,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
     if (!kk_line_raster_has_native_variant(state, primitive, fixed_primitive))
        return kk_compile_shaders_single(device, shader_count, infos, state,
                                         enabled_features, pAllocator,
@@ -534,7 +618,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  
     struct vk_shader_compile_info generated_infos[shader_count];
     memset(generated_infos, 0, sizeof(generated_infos));
-@@ -3903,7 +3933,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -4221,7 +4252,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
  
     VkResult result = kk_compile_shaders_single(
        device, shader_count, infos, &native, enabled_features, pAllocator,
@@ -543,7 +627,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     if (result != VK_SUCCESS) {
        for (uint32_t i = 0; i < shader_count; i++)
           ralloc_free(generated_infos[i].nir);
-@@ -3917,7 +3947,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
+@@ -4235,7 +4266,7 @@ kk_compile_shaders_impl(struct vk_device *device, uint32_t shader_count,
     struct vk_shader *generated_shaders[shader_count];
     result = kk_compile_shaders_single(
        device, shader_count, generated_infos, &generated, enabled_features,
@@ -552,7 +636,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     if (result != VK_SUCCESS) {
        for (uint32_t i = 0; i < shader_count; i++) {
           kk_shader_destroy(device,
-@@ -3952,15 +3982,18 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -4270,15 +4301,18 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
  {
     struct kk_device *dev = container_of(device, struct kk_device, vk);
  
@@ -574,49 +658,19 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  }
  
  /* The compile infos of a deferred graphics chain, one stage per entry in
-@@ -4007,9 +4040,41 @@ kk_deserialize_deferred_graphics_shaders(
+@@ -4325,11 +4359,6 @@ kk_deserialize_deferred_graphics_shaders(
     return VK_SUCCESS;
  }
  
-+struct kk_deferred_graphics_shader {
-+   mesa_shader_stage stage;
-+   struct vk_pipeline_robustness_state robustness;
-+   struct blob nir;
-+};
-+
- struct kk_linked_graphics_pipeline {
-    blake3_hash key;
-+   /* Live VkPipeline owners; protected by linked_graphics_pipelines_lock. */
-+   uint32_t refcount;
-    struct kk_shader *shaders[MESA_SHADER_STAGES];
-+
-+   /* A variant compiled for a dynamic vertex-input parent: the parent and
-+    * what compiled it, which compile its shaders' MSL again. */
-+   struct kk_linked_graphics_pipeline *variant_of;
-+   struct vk_vertex_input_state variant_vi;
-+   bool variant_byte_strides;
-+
-+   bool dynamic_vertex_input;
-+   struct {
-+      struct vk_graphics_pipeline_state state;
-+      void *state_data;
-+
-+      uint32_t shader_count;
-+      struct kk_deferred_graphics_shader
-+         sources[MESA_VK_MAX_GRAPHICS_PIPELINE_STAGES];
-+      uint32_t attribs_read;
-+
-+      uint32_t set_layout_count;
-+      struct vk_descriptor_set_layout
-+         *set_layouts[MESA_VK_MAX_DESCRIPTOR_SETS];
-+
-+      struct hash_table *variants;
-+      simple_mtx_t lock;
-+   } dynamic;
- };
- 
+-struct kk_linked_graphics_pipeline {
+-   blake3_hash key;
+-   struct kk_shader *shaders[MESA_SHADER_STAGES];
+-};
+-
  static void
-@@ -4020,9 +4085,30 @@ kk_free_linked_graphics_pipeline(
+ kk_free_linked_graphics_pipeline(
+    struct vk_device *vk_dev, void *linked_data,
+@@ -4338,9 +4367,30 @@ kk_free_linked_graphics_pipeline(
     struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
     struct kk_linked_graphics_pipeline *linked = linked_data;
  
@@ -650,7 +704,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     }
  
     vk_free2(&dev->vk.alloc, pAllocator, linked);
-@@ -4040,6 +4126,123 @@ kk_linked_graphics_pipeline_equal(const void *a, const void *b)
+@@ -4358,6 +4408,123 @@ kk_linked_graphics_pipeline_equal(const void *a, const void *b)
     return memcmp(a, b, sizeof(blake3_hash)) == 0;
  }
  
@@ -774,7 +828,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  VkResult
  kk_linked_graphics_pipeline_cache_init(struct kk_device *dev)
  {
-@@ -4065,6 +4268,157 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
+@@ -4383,6 +4550,157 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
     simple_mtx_destroy(&dev->linked_graphics_pipelines_lock);
  }
  
@@ -932,7 +986,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  static void
  kk_linked_graphics_pipeline_key(
     struct vk_device *vk_dev, uint32_t shader_count,
-@@ -4103,12 +4457,57 @@ kk_linked_graphics_pipeline_key(
+@@ -4421,12 +4739,57 @@ kk_linked_graphics_pipeline_key(
     _mesa_blake3_final(&hash, key);
  }
  
@@ -992,7 +1046,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  }
  
  static VkResult
-@@ -4129,6 +4528,74 @@ kk_link_graphics_pipeline(
+@@ -4447,6 +4810,74 @@ kk_link_graphics_pipeline(
        has_deferred |= shader->info.deferred;
     }
  
@@ -1067,7 +1121,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     /* Monolithic pipelines and complete libraries already own their native
      * Metal pipeline in the vertex shader.
      */
-@@ -4143,7 +4610,9 @@ kk_link_graphics_pipeline(
+@@ -4461,7 +4892,9 @@ kk_link_graphics_pipeline(
     struct hash_entry *cached =
        _mesa_hash_table_search(dev->linked_graphics_pipelines, key);
     if (cached != NULL) {
@@ -1078,7 +1132,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        simple_mtx_unlock(&dev->linked_graphics_pipelines_lock);
        return VK_SUCCESS;
     }
-@@ -4180,7 +4649,7 @@ kk_link_graphics_pipeline(
+@@ -4498,7 +4931,7 @@ kk_link_graphics_pipeline(
  
     result = kk_compile_shaders_impl(
        vk_dev, shader_count, infos, state, &vk_dev->enabled_features,
@@ -1087,7 +1141,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     if (result != VK_SUCCESS)
        return result;
  
-@@ -4197,6 +4666,7 @@ kk_link_graphics_pipeline(
+@@ -4515,6 +4948,7 @@ kk_link_graphics_pipeline(
     }
  
     memcpy(linked->key, key, sizeof(linked->key));
@@ -1095,7 +1149,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  
     for (uint32_t i = 0; i < shader_count; i++) {
        struct kk_shader *shader =
-@@ -4211,7 +4681,9 @@ kk_link_graphics_pipeline(
+@@ -4529,7 +4963,9 @@ kk_link_graphics_pipeline(
                                linked);
        *linked_data_out = linked;
     } else {
@@ -1106,7 +1160,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     }
     simple_mtx_unlock(&dev->linked_graphics_pipelines_lock);
  
-@@ -4519,6 +4991,100 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
+@@ -4860,6 +5296,103 @@ kk_cmd_bind_graphics_shader(struct kk_cmd_buffer *cmd,
     kk_cmd_use_graphics_shader(cmd, stage, shader);
  }
  
@@ -1179,18 +1233,21 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
 +      cached = _mesa_hash_table_search(linked->dynamic.variants, key);
 +      if (cached != NULL) {
 +         variant = cached->data;
-+      } else {
-+         _mesa_hash_table_insert(linked->dynamic.variants, candidate->key,
-+                                 candidate);
++      } else if (_mesa_hash_table_insert(linked->dynamic.variants,
++                                         candidate->key, candidate) != NULL) {
 +         variant = candidate;
 +         candidate = NULL;
 +      }
 +      simple_mtx_unlock(&linked->dynamic.lock);
 +
-+      /* A concurrent recorder may have won the race for this key. */
++      /* A concurrent recorder may have won the race for this key.  Otherwise
++       * the table could not grow to take the variant, and a variant no table
++       * owns is neither bound nor kept. */
 +      if (candidate != NULL) {
 +         kk_free_linked_graphics_pipeline(&dev->vk, candidate,
 +                                          &dev->vk.alloc);
++         if (variant == NULL)
++            return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
 +      }
 +   }
 +
@@ -1207,7 +1264,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
  void
  kk_cmd_select_line_raster_variant(struct kk_cmd_buffer *cmd)
  {
-@@ -4550,6 +5116,11 @@ kk_cmd_bind_linked_graphics_pipeline(struct vk_command_buffer *cmd_buffer,
+@@ -4891,6 +5424,11 @@ kk_cmd_bind_linked_graphics_pipeline(struct vk_command_buffer *cmd_buffer,
        container_of(cmd_buffer, struct kk_cmd_buffer, vk);
     struct kk_linked_graphics_pipeline *linked = linked_data;
  
@@ -1219,7 +1276,7 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
     for (uint32_t stage = 0; stage < MESA_SHADER_STAGES; stage++) {
        if (linked->shaders[stage] != NULL) {
           kk_cmd_bind_graphics_shader(cmd, stage, linked->shaders[stage]);
-@@ -4565,6 +5136,13 @@ kk_cmd_bind_shaders(struct vk_command_buffer *cmd_buffer, uint32_t stage_count,
+@@ -4906,6 +5444,13 @@ kk_cmd_bind_shaders(struct vk_command_buffer *cmd_buffer, uint32_t stage_count,
     struct kk_cmd_buffer *cmd =
        container_of(cmd_buffer, struct kk_cmd_buffer, vk);
  
@@ -1234,10 +1291,10 @@ index 21d873e90fe050e02407174369e8dc9995bf0a0b..5fa2e298508c3af27efd8cee551e4231
        struct kk_shader *shader = container_of(shaders[i], struct kk_shader, vk);
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 305d35e072a40f0c3581acc02fac5e284c0f0542..dac32d3d0016066f07c35c801dba2731605d0e53 100644
+index 9cab52eb76ed28c14f9ed69eb7853e6f0335d02c..644e7f1e307bcca15934f447df764de5a90160f8 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -23,6 +23,7 @@
+@@ -24,6 +24,7 @@
  #include "util/u_dynarray.h"
  
  struct kk_cmd_buffer;
@@ -1245,7 +1302,7 @@ index 305d35e072a40f0c3581acc02fac5e284c0f0542..dac32d3d0016066f07c35c801dba2731
  
  enum kk_texture_flags {
     KK_TEXTURE_FLAG_CLAMP_TO_0 = 1u << 0,
-@@ -172,6 +173,8 @@ struct kk_attachment_variant {
+@@ -186,6 +187,8 @@ struct kk_attachment_variant {
     mtl_render_pipeline_state *state;
  };
  
@@ -1254,7 +1311,7 @@ index 305d35e072a40f0c3581acc02fac5e284c0f0542..dac32d3d0016066f07c35c801dba2731
  struct kk_shader {
     struct vk_shader vk;
  
-@@ -189,6 +192,9 @@ struct kk_shader {
+@@ -203,6 +206,9 @@ struct kk_shader {
     struct msl_compile_data geometry_main_msl;
     struct msl_compile_data geometry_count_msl;
     struct msl_compile_data geometry_pre_gs_msl;
@@ -1264,7 +1321,7 @@ index 305d35e072a40f0c3581acc02fac5e284c0f0542..dac32d3d0016066f07c35c801dba2731
  };
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
-@@ -259,5 +265,7 @@ void kk_cmd_bind_compute_shader(struct kk_cmd_buffer *cmd,
+@@ -281,5 +287,7 @@ void kk_cmd_bind_compute_shader(struct kk_cmd_buffer *cmd,
                                  struct kk_shader *shader);
  
  void kk_cmd_select_line_raster_variant(struct kk_cmd_buffer *cmd);
@@ -1343,19 +1400,27 @@ index 0000000000000000000000000000000000000000..49e8a4e502d56e07d4a2f7add3d34668
 +
 +#endif
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 0c9091bffac8d9e8898a6949f1015c43dd3130ee..394e3621a58f84dbcc59dc04836f4747529dafa0 100644
+index 090cffeb74746eef7a8e289acb385882266329c9..a9bd88546d0e675f995e254adf567f2d52ed1319 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -111,6 +111,8 @@ kk_files = files(
-   'kk_sampler.h',
-   'kk_sampler.c',
+@@ -94,6 +94,7 @@ kk_files = files(
+   'kk_image.h',
+   'kk_image.c',
+   'kk_line_raster.h',
++  'kk_linked_graphics_pipeline.h',
+   'kk_instance.h',
+   'kk_instance.c',
+   'kk_nir_lower_custom_border.c',
+@@ -121,6 +122,8 @@ kk_files = files(
    'kk_shader.h',
+   'kk_msl_pack.h',
+   'kk_msl_pack.c',
 +  'kk_shader_info.h',
 +  'kk_shader_info.c',
    'kk_shader.c',
    'kk_sync.h',
    'kk_sync.c',
-@@ -324,6 +326,26 @@ if with_tests
+@@ -1250,6 +1253,26 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -1382,7 +1447,7 @@ index 0c9091bffac8d9e8898a6949f1015c43dd3130ee..394e3621a58f84dbcc59dc04836f4747
      test(
        'kosmickrisp_line_raster_cache',
        executable(
-@@ -347,6 +369,28 @@ if with_tests
+@@ -1273,6 +1296,28 @@ if with_tests
        env : ['MESA_SHADER_CACHE_DISABLE=true'],
        timeout : 120,
      )
@@ -1411,11 +1476,10 @@ index 0c9091bffac8d9e8898a6949f1015c43dd3130ee..394e3621a58f84dbcc59dc04836f4747
    endif
  
    test(
-@@ -474,4 +518,25 @@ if with_tests
-     ),
+@@ -1519,6 +1564,27 @@ if with_tests
      suite : ['kosmickrisp'],
    )
-+
+ 
 +  test(
 +    'kosmickrisp_legacy_vertex_attributes',
 +    executable(
@@ -1436,13 +1500,16 @@ index 0c9091bffac8d9e8898a6949f1015c43dd3130ee..394e3621a58f84dbcc59dc04836f4747
 +    ),
 +    suite : ['kosmickrisp'],
 +  )
- endif
++
+   test(
+     'kosmickrisp_clip_cull_distance_io',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..d4fc955b106afa2482665c7d029d8f1d7d9f744b
+index 0000000000000000000000000000000000000000..b0d01625a68e9f831f15eedb81607403b14d3a3c
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,75 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -1452,6 +1519,7 @@ index 0000000000000000000000000000000000000000..d4fc955b106afa2482665c7d029d8f1d
 +
 +#include "kosmickrisp/vulkan/kk_cmd_buffer.h"
 +#include "kosmickrisp/vulkan/kk_device.h"
++#include "kosmickrisp/vulkan/kk_linked_graphics_pipeline.h"
 +#include "util/hash_table.h"
 +
 +const struct kk_shader *
@@ -1470,12 +1538,59 @@ index 0000000000000000000000000000000000000000..d4fc955b106afa2482665c7d029d8f1d
 +   simple_mtx_unlock(&dev->linked_graphics_pipelines_lock);
 +   return count;
 +}
++
++/* The entries put in a table: keys that no variant has, which the table holds
++ * by pointer, so they outlive the entries. */
++static blake3_hash fillers[64];
++static unsigned filled;
++static uint32_t size_index_before;
++
++void
++kk_test_fill_dynamic_variants(VkCommandBuffer command)
++{
++   const struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   struct kk_linked_graphics_pipeline *parent =
++      cmd->state.dynamic_vertex_input_pipeline;
++   struct hash_table *variants = parent->dynamic.variants;
++
++   simple_mtx_lock(&parent->dynamic.lock);
++   /* A table grows to take an entry once it is full.  Moving the size index
++    * past the end of the table's sizes makes every growth a no-op, as a failed
++    * allocation does. */
++   size_index_before = variants->size_index;
++   variants->size_index = UINT32_MAX - 1;
++   for (filled = 0; filled < ARRAY_SIZE(fillers); filled++) {
++      memset(fillers[filled], 0, sizeof(fillers[filled]));
++      fillers[filled][0] = 0xf1;
++      fillers[filled][1] = filled;
++      if (_mesa_hash_table_insert(variants, fillers[filled],
++                                  &fillers[filled]) == NULL)
++         break;
++   }
++   simple_mtx_unlock(&parent->dynamic.lock);
++}
++
++void
++kk_test_empty_dynamic_variants(VkCommandBuffer command)
++{
++   const struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   struct kk_linked_graphics_pipeline *parent =
++      cmd->state.dynamic_vertex_input_pipeline;
++   struct hash_table *variants = parent->dynamic.variants;
++
++   simple_mtx_lock(&parent->dynamic.lock);
++   for (unsigned i = 0; i < filled; i++)
++      _mesa_hash_table_remove_key(variants, fillers[i]);
++   variants->size_index = size_index_before;
++   filled = 0;
++   simple_mtx_unlock(&parent->dynamic.lock);
++}
 diff --git a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9d06319c3b7a3f42047b270a2cf6ab59f0794d8
+index 0000000000000000000000000000000000000000..c3808387dc06ed12852481428e78601bf1a9c60d
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,33 @@
 +/* SPDX-License-Identifier: MIT */
 +#pragma once
 +
@@ -1496,6 +1611,15 @@ index 0000000000000000000000000000000000000000..a9d06319c3b7a3f42047b270a2cf6ab5
 +
 +unsigned
 +kk_test_linked_graphics_pipeline_count(VkDevice device);
++
++/* Fill the variant table of the dynamic vertex-input parent bound to command
++ * until it cannot take another entry, the state a failed growth leaves, and
++ * empty it of what was put in.  Entries of its own are never touched. */
++void
++kk_test_fill_dynamic_variants(VkCommandBuffer command);
++
++void
++kk_test_empty_dynamic_variants(VkCommandBuffer command);
 +
 +#ifdef __cplusplus
 +}
@@ -2022,10 +2146,10 @@ index 0000000000000000000000000000000000000000..38d6cb51543e0522a076ce47f8a8429f
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/test_dynamic_vertex_input_cache.cpp b/src/kosmickrisp/vulkan/tests/test_dynamic_vertex_input_cache.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..65706eb0008d3ae0755a925ff0ddbdc1ef9f3c3e
+index 0000000000000000000000000000000000000000..ce6cc1d98dc8e9c01d301ee4e4be887d4136d8db
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_dynamic_vertex_input_cache.cpp
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,377 @@
 +/*
 + * Copyright 2026 Google LLC
 + * SPDX-License-Identifier: MIT
@@ -2294,8 +2418,11 @@ index 0000000000000000000000000000000000000000..65706eb0008d3ae0755a925ff0ddbdc1
 +      attribute_state.offset = 0;
 +
 +      /* Record one draw with the given pipeline and report the native vertex
-+       * shader the dynamic vertex-input resolution selected. */
-+      const auto record_draw = [&](VkPipeline pipeline) {
++       * shader the dynamic vertex-input resolution selected.  With full_table
++       * the pipeline's variant table cannot take another entry, and the
++       * recording must fail rather than bind a variant that nothing owns. */
++      const auto record_draw = [&](VkPipeline pipeline,
++                                   bool full_table = false) {
 +         VkCommandBufferAllocateInfo allocate{
 +            VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
 +         allocate.commandPool = pool;
@@ -2314,15 +2441,28 @@ index 0000000000000000000000000000000000000000..65706eb0008d3ae0755a925ff0ddbdc1
 +         render.layerCount = 1;
 +         vkCmdBeginRendering(command, &render);
 +         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++         const struct kk_shader *placeholder =
++            kk_test_dynamic_vertex_input_shader(command);
++         if (full_table)
++            kk_test_fill_dynamic_variants(command);
 +         vkCmdSetViewport(command, 0, 1, &viewport);
 +         vkCmdSetScissor(command, 0, 1, &scissor);
 +         vkCmdSetVertexInputEXT(command, 1, &binding, 1, &attribute_state);
 +         vkCmdDraw(command, 3, 1, 0, 0);
 +         const struct kk_shader *resolved =
 +            kk_test_dynamic_vertex_input_shader(command);
-+         require(resolved != nullptr, "resolved dynamic vertex-input shader");
 +         vkCmdEndRendering(command);
 +         allocated = vkEndCommandBuffer(command);
++         if (full_table) {
++            kk_test_empty_dynamic_variants(command);
++            require(allocated == VK_ERROR_OUT_OF_HOST_MEMORY,
++                    "a variant no table can keep is out of host memory",
++                    allocated);
++            require(resolved == placeholder,
++                    "a variant no table can keep is not bound");
++            return resolved;
++         }
++         require(resolved != nullptr, "resolved dynamic vertex-input shader");
 +         require(allocated == VK_SUCCESS, "command end", allocated);
 +         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
 +         submit.commandBufferCount = 1;
@@ -2367,6 +2507,17 @@ index 0000000000000000000000000000000000000000..65706eb0008d3ae0755a925ff0ddbdc1
 +         require(kk_test_linked_graphics_pipeline_count(device) == baseline,
 +                 "repeated pipeline destruction returns cache to baseline");
 +      }
++
++      /* A parent that cannot keep the variant a draw compiled reports it. */
++      VkPipeline full = VK_NULL_HANDLE;
++      result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
++                                         &pipeline_info, nullptr, &full);
++      require(result == VK_SUCCESS, "pipeline whose table is full", result);
++      record_draw(full, true);
++      vkDestroyPipeline(device, full, nullptr);
++      require(kk_test_linked_graphics_pipeline_count(device) == baseline,
++              "a pipeline whose table was full releases its parent");
++
 +      vkDestroyCommandPool(device, pool, nullptr);
 +      vkDestroyPipelineLayout(device, layout, nullptr);
 +      for (auto module : modules)

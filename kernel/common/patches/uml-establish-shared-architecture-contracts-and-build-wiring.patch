@@ -3,7 +3,8 @@ From: Yi Xie <imxieyi@users.noreply.github.com>
 Date: Mon, 3 Aug 2026 17:24:02 +0900
 Subject: [PATCH] uml: establish shared architecture contracts and build wiring
 
-Apply the reviewed final-state topic without intermediate churn.
+Wire the split core objects and use a portable awk transformation
+for the embedded kernel configuration.
 ---
  arch/um/Kbuild                          |   2 +-
  arch/um/Kconfig                         |  57 ++++++++++-
@@ -35,10 +36,11 @@ Apply the reviewed final-state topic without intermediate churn.
  arch/um/include/shared/skas/mm_id.h     |  11 ++
  arch/um/include/shared/skas/skas.h      |   6 ++
  arch/um/include/shared/smp.h            |  21 ++++
+ arch/um/kernel/Makefile                 |  22 ++--
  arch/um/kernel/dyn.lds.S                |  13 +++
  arch/um/kernel/ptrace.c                 |   3 +-
  arch/um/kernel/skas/syscall.c           |  28 ++++-
- 33 files changed, 667 insertions(+), 40 deletions(-)
+ 34 files changed, 679 insertions(+), 50 deletions(-)
  create mode 100644 arch/um/Makefile-os-Darwin
  create mode 100644 arch/um/include/asm/mm_hooks.h
  create mode 100644 arch/um/include/asm/tlb_sync_ranges.h
@@ -1309,6 +1311,57 @@ index 0000000000000000000000000000000000000000..7e55aa69f7c282f33d947f58b723fbe3
 +#endif /* CONFIG_SMP */
 +
 +#endif /* __UM_SHARED_SMP_H */
+diff --git a/arch/um/kernel/Makefile b/arch/um/kernel/Makefile
+index b8f4e92815992b2019253d0f5a71fc7a1df67107..9844a7efa134f43042f15ce2f61d5e337e1f10f0 100644
+--- a/arch/um/kernel/Makefile
++++ b/arch/um/kernel/Makefile
+@@ -17,14 +17,18 @@ always-$(KBUILD_BUILTIN) := vmlinux.lds
+ obj-y = config.o exec.o exitcode.o irq.o ksyms.o mem.o \
+ 	physmem.o process.o ptrace.o reboot.o sigio.o \
+ 	signal.o sysrq.o time.o tlb.o trap.o \
+-	um_arch.o umid.o kmsg_dump.o capflags.o skas/
++	um_arch.o umid.o kmsg_dump.o skas/
+ obj-y += load_file.o
+ 
++obj-$(CONFIG_UML_ARM64) += capflags_arm64.o
++obj-$(CONFIG_UML_X86) += capflags.o
++
+ obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
+ obj-$(CONFIG_GPROF)	+= gprof_syms.o
+ obj-$(CONFIG_OF) += dtb.o
+ obj-$(CONFIG_EARLY_PRINTK) += early_printk.o
+ obj-$(CONFIG_STACKTRACE) += stacktrace.o
++obj-$(CONFIG_SMP) += smp.o
+ 
+ USER_OBJS := config.o
+ 
+@@ -32,8 +36,9 @@ include $(srctree)/arch/um/scripts/Makefile.rules
+ 
+ targets := config.c config.tmp capflags.c
+ 
+-# Be careful with the below Sed code - sed is pitfall-rich!
+-# We use sed to lower build requirements, for "embedded" builders for instance.
++# Keep this transformation in POSIX awk.  GNU and BSD sed disagree on the
++# syntax of an appended line, which otherwise prevents UML from being built on
++# Darwin hosts.
+ 
+ $(obj)/config.tmp: $(objtree)/.config FORCE
+ 	$(call if_changed,quote1)
+@@ -55,10 +60,7 @@ $(obj)/capflags.c: $(cpufeature) $(vmxfeature) $(src)/../../x86/kernel/cpu/mkcap
+ 	$(call if_changed,mkcapflags)
+ 
+ quiet_cmd_quote2 = QUOTE   $@
+-      cmd_quote2 = sed -e '/CONFIG/{'          \
+-		  -e 's/"CONFIG"//'            \
+-		  -e 'r $(obj)/config.tmp'     \
+-		  -e 'a \'                     \
+-		  -e '""'                      \
+-		  -e '}'                       \
+-		  $< > $@
++      cmd_quote2 = awk -v config='$(obj)/config.tmp' \
++		  '/"CONFIG"/ { while ((getline line < config) > 0) \
++		  print line; close(config); print "\"\""; next } \
++		  { print }' $< > $@
 diff --git a/arch/um/kernel/dyn.lds.S b/arch/um/kernel/dyn.lds.S
 index ad3cefeff2acb19718364ee8d1a0bcb504a2aed2..21cb40a672f97440f555af3df2fbcaa7113997a0 100644
 --- a/arch/um/kernel/dyn.lds.S
@@ -1360,7 +1413,7 @@ index fdbb37b5c3996188d92cf307d31eeaeca1f0acce..3507bf10ecd8dbaf7b7cd4f039153794
  			    UPT_SYSCALL_ARG3(&regs->regs),
  			    UPT_SYSCALL_ARG4(&regs->regs));
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index ba7494f9bfe41254a0c5987fe50c1d073668130d..99205d38d4299263f2f77288fd1ed12495cbd1c5 100644
+index 8914ca587ce9801375dba9c806065838f6bce130..8067b9dbe53f49e5ef354244a2e3f91fd0e6a003 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -14,6 +14,29 @@
@@ -1403,7 +1456,7 @@ index ba7494f9bfe41254a0c5987fe50c1d073668130d..99205d38d4299263f2f77288fd1ed124
  
  	if (syscall_trace_enter(regs))
  		goto out;
-@@ -67,6 +91,8 @@ void handle_syscall(struct uml_pt_regs *r)
+@@ -68,6 +92,8 @@ void handle_syscall(struct uml_pt_regs *r)
  			um_udelay(1);
  			schedule();
  		}

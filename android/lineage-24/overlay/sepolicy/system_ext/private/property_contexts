@@ -45,3 +45,12 @@ sys.kernarium.edges.state    u:object_r:kernarium_edges_prop:s0 exact string
 # what came of it.
 ro.boot.kernarium.edges    u:object_r:kernarium_edges_boot_prop:s0 exact string
 sys.kernarium.edges.boot    u:object_r:kernarium_edges_boot_state_prop:s0 exact string
+
+# The immutable boot flag uses the platform's read access for system_server and SystemUI.
+ro.boot.kernarium.clipboard  u:object_r:bootloader_prop:s0 exact bool
+ctl.kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact
+ctl.start$kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact
+ctl.stop$kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact
+ctl.restart$kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact
+ctl.oneshot_on$kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact
+ctl.oneshot_off$kernarium_clipboard  u:object_r:ctl_kernarium_clipboard_prop:s0 exact

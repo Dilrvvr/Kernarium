@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/arm64/layout/assembly_offsets.h"
+#include "cpu/arm64/layout/tlb_victim.h"
 
 /* Keep the rare bridge coupled to the verified neutral ABI, not to gadget
  * implementation headers.  C++ static assertions live in assembly_layout.hpp. */
@@ -11,14 +12,15 @@
 .endif
 
 /*
- * Rare JIT TLB misses enter a normal C++ helper.  Generated blocks keep guest
- * values in caller-saved host registers, so use this deliberately narrow
- * preserving bridge rather than spilling every live binding into CpuState at
- * each call site.  x0 is the helper's pointer result; x1/x2 and the ordinary
- * scratch registers may be clobbered.  The caller-saved resident registers,
- * the CpuState/TLB context registers, and LR are preserved explicitly, and
- * so are V0-V7, where an AArch32 translation keeps copies of S registers
- * across its accesses.
+ * A JIT TLB miss enters a normal C++ helper, except a read that the displaced
+ * read translation serves, which returns from here at once.  Generated blocks
+ * keep guest values in caller-saved host registers, so use this deliberately
+ * narrow preserving bridge rather than spilling every live binding into
+ * CpuState at each call site.  x0 is the helper's pointer result; x1/x2 and
+ * the ordinary scratch registers may be clobbered.  The caller-saved resident
+ * registers, the CpuState/TLB context registers, and LR are preserved
+ * explicitly, and so are V0-V7, where an AArch32 translation keeps copies of
+ * S registers across its accesses.
  */
 
 	.text
@@ -26,6 +28,27 @@
 	.private_extern _uml_arm64_jit_tlb_translate_preserving
 	.globl	_uml_arm64_jit_tlb_translate_preserving
 _uml_arm64_jit_tlb_translate_preserving:
+	/*
+	 * x0 = the TLB, x1 = the address, w2 = 0 for a read.  The caller has
+	 * found that the access stays in one page.  A read that the displaced
+	 * translation (memory/tlb.hpp) names returns the host address here,
+	 * taking one from its countdown; a store, another page, or the
+	 * countdown's last read goes on to the helper.  The entry is left as it
+	 * is, so that two streams that far apart take this return every other
+	 * load.  No flag changes; only x0 and x9-x11 are written.
+	 */
+	cbnz	w2, Lwalk
+	add	x9, x0, #(UML_TLB_VICTIM_BASE >> 12), lsl #12
+	ldp	x10, x11, [x9, #UML_TLB_VICTIM_PAGE]
+	eor	x10, x10, x1, lsr #UML_GADGET_GUEST_PAGE_SHIFT
+	cbnz	x10, Lwalk
+	ldrb	w10, [x9, #UML_TLB_VICTIM_BUDGET]
+	sub	w10, w10, #1
+	strb	w10, [x9, #UML_TLB_VICTIM_BUDGET]
+	cbz	w10, Lwalk
+	add	x0, x11, x1
+	ret
+Lwalk:
 	sub	sp, sp, #496
 	mrs	x9, nzcv
 	mrs	x10, fpcr

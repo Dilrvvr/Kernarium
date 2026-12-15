@@ -12,6 +12,22 @@
 NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^KernariumConsoleOutputHandler)(NSData* data);
+/* A synchronous tap on the runtime's console thread, before any buffering or
+ * dropping. The bytes are borrowed for this call only. The thread reads no
+ * more guest output until the tap returns. Return promptly and never wait on
+ * the main thread, guest or teardown. A replaced tap and its captures may
+ * be released on the console thread.
+ * A chunk already admitted to the tap can finish there after registration or
+ * epoch changes; its old epoch identifies it. */
+typedef void (^KernariumConsoleReadHandler)(
+    const void* bytes, size_t length, uint64_t epoch) NS_SWIFT_SENDABLE;
+enum { KERNARIUM_BOUNDED_CONSOLE_BATCH_LIMIT = 128 * 1024 };
+/* One batch of console bytes, in order, on the main queue. `droppedBytes`
+ * counts bytes lost after `data` in this batch, saturating at UINT64_MAX.
+ * Use the epoch to distinguish boots, not the timing of a separate restart
+ * notification. */
+typedef void (^KernariumBoundedConsoleOutputHandler)(
+    NSData* data, uint64_t droppedBytes, uint64_t epoch);
 /* A restart event of the guest, delivered on the main queue: `event` is a
  * KERNARIUM_RUNTIME_RESTART_ value and `restartCount` the number of times the
  * guest has restarted. */
@@ -49,9 +65,15 @@ extern "C" {
  * guest pages. */
 int kernarium_runtime_loader_select(uint32_t guest_flavor);
 
+/* Forwards the selected framework's kernarium_runtime_run_function result. */
 int kernarium_runtime_loader_run(
     MTKView* view,
     const kernarium_runtime_boot* boot);
+
+/* Pass the same limit to the launch, GPU, and execution-engine budget plans.
+ * Zero selects ordinary planning. Before a run and its JIT preparation only. */
+void kernarium_runtime_loader_set_memory_planning_limit(uint64_t bytes);
+uint64_t kernarium_runtime_loader_live_memory_limit(void);
 
 void kernarium_runtime_loader_request_stop(void);
 /* The calls that write the guest's storage back. Each returns the number of
@@ -159,8 +181,17 @@ typedef struct kernarium_launch_memory_set {
  * in its boot request unless it states its own. The loader answers this and
  * the functions below itself, from the same header the runtime's budget comes
  * from: the runtime is loaded once, for the flavour a launch chooses, so the
- * settings cannot ask it. */
+ * settings cannot ask it. Once the x86-64 runtime is selected
+ * (KERNARIUM_RUNTIME_GUEST_LINUX_X86_64) the answer is that runtime's set:
+ * E_rest holds the step its JIT's code cache takes under a memory limit, which
+ * a caller then never adds. An application that runs only that runtime selects
+ * it before it asks. */
 kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set(void);
+/* The same for a memory limit the caller states in bytes, zero for none, in
+ * place of the one the system sets this process: the set the selected runtime
+ * answers under that limit. */
+kernarium_launch_memory_set kernarium_runtime_loader_launch_memory_set_for_limit(
+    uint64_t limit_bytes);
 /* The parameters the most guest RAM a person may choose is measured with: they
  * count none of A, E_rest and S. Only the maximum uses them. */
 kernarium_launch_memory_set kernarium_runtime_loader_maximum_memory_set(void);
@@ -365,9 +396,42 @@ void kernarium_runtime_loader_send_touch(
 /* Withdraws the contact in `slot` instead of releasing it, as
  * kernarium_runtime_cancel_touch_function does. */
 void kernarium_runtime_loader_cancel_touch(uint32_t slot);
+/* Sends one sample of the stylus, as kernarium_runtime_send_stylus_function
+ * does (runtime API 58); it does nothing when no runtime is loaded. */
+void kernarium_runtime_loader_send_stylus(
+    const kernarium_runtime_stylus_sample* sample);
+int kernarium_runtime_loader_set_port_forwards(
+    const kernarium_runtime_port_forward* _Nullable before,
+    const kernarium_runtime_port_forward* _Nullable after,
+    kernarium_runtime_port_forward_state* _Nullable detail);
+int kernarium_runtime_loader_enable_port_forwarding(int enabled);
+int kernarium_runtime_loader_port_forward_states(
+    kernarium_runtime_port_forward_state* _Nullable states, size_t capacity);
+int kernarium_runtime_loader_check_port_forwards(void);
 void kernarium_runtime_loader_send_key(uint16_t code, int pressed);
+/* Legacy, lossless delivery: one main-queue block per chunk. Already queued
+ * calls may still reach the old handler after a clear or replacement. Call
+ * from the main thread when clearing or replacing a bounded registration. */
 void kernarium_runtime_loader_set_console_output_handler(
     KernariumConsoleOutputHandler _Nullable handler);
+/* Replaces the legacy or bounded registration (both nil clears it). Set from
+ * the main thread, before or after selecting the runtime. Either block may be
+ * nil. Bounded batches keep the oldest waiting bytes and drop excess at the
+ * tail. Each batch holds at most KERNARIUM_BOUNDED_CONSOLE_BATCH_LIMIT bytes.
+ * No new main-queue call to the old bounded handler begins after clear
+ * or replacement, even if the old tap is still running. The legacy setter
+ * also replaces any bounded registration. */
+void kernarium_runtime_loader_set_bounded_console_output_handler(
+    KernariumConsoleReadHandler _Nullable read,
+    KernariumBoundedConsoleOutputHandler _Nullable deliver);
+/* On the main thread, starts a fresh epoch for a bounded registration,
+ * discarding the old pending batch and its drop count. Place this before the
+ * source starts sending the next boot's bytes. Do not mark for an in-place
+ * restart. The runtime begins a fresh epoch after the old console thread has
+ * joined and makes its pending batch available before the new boot's output.
+ * The tap and drain each carry their epoch; a running call never mixes epochs.
+ * Does nothing to legacy output. */
+void kernarium_runtime_loader_mark_console_boundary(void);
 /* Receives the guest's restart events (see
  * kernarium_runtime_set_restart_callback_function), or none for a nil handler.
  * It may be set before a runtime is selected. */

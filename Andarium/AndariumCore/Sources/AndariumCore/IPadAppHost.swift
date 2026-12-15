@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 /// What runs the application when it is the iPad app on a Mac or on an Apple
 /// Vision Pro, as the system and the hardware say it. Two features are not
@@ -14,7 +15,7 @@ public struct IPadAppHost: Equatable, Sendable {
 
     /// The hardware name of an Apple Vision Pro starts with this, whatever the
     /// application running on it is.
-    public static let visionMachinePrefix = "RealityDevice"
+    public static let visionMachinePrefix = GuestApplicationHost.visionMachinePrefix
 
     public init(isiOSAppOnMac: Bool, isiOSAppOnVision: Bool, hasAppTilesInShortcuts: Bool = true) {
         self.isiOSAppOnMac = isiOSAppOnMac
@@ -33,7 +34,7 @@ public struct IPadAppHost: Equatable, Sendable {
     ) {
         self.init(
             isiOSAppOnMac: isiOSAppOnMac,
-            isiOSAppOnVision: visionAnswer ?? machine.hasPrefix(Self.visionMachinePrefix),
+            isiOSAppOnVision: GuestApplicationHost.isiOSAppOnVision(answer: visionAnswer, machine: machine),
             hasAppTilesInShortcuts: hasAppTilesInShortcuts)
     }
 

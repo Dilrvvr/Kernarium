@@ -1,0 +1,508 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:07:33 +0900
+Subject: [PATCH] egl: trim resources held by an idle context
+
+EGL_MESA_context_trim exposes eglTrimContextMESA for the context
+current to the calling thread. Drivers without a trim hook and
+threads without a current context have nothing to release.
+
+Route the request through DRI and Gallium. Threaded contexts
+synchronize queued work before forwarding the call. Zink
+releases objects held by completed batch states and leaves work
+that is still running alone.
+---
+ docs/gallium/context.rst                      |  9 +++
+ include/EGL/eglmesaext.h                      |  5 ++
+ src/egl/drivers/dri2/egl_dri2.c               | 11 ++++
+ src/egl/generate/eglFunctionList.py           |  3 +
+ src/egl/generate/egl_other.xml                |  5 ++
+ src/egl/main/eglapi.c                         | 33 ++++++++++
+ src/egl/main/egldisplay.h                     |  1 +
+ src/egl/main/egldriver.h                      |  3 +
+ src/egl/main/eglentrypoint.h                  |  1 +
+ .../auxiliary/util/u_threaded_context.c       | 29 +++++++++
+ .../auxiliary/util/u_threaded_context_calls.h |  1 +
+ src/gallium/drivers/zink/zink_batch.c         | 65 ++++++++++++++++---
+ src/gallium/drivers/zink/zink_batch.h         |  3 +
+ src/gallium/drivers/zink/zink_context.c       |  8 +++
+ src/gallium/frontends/dri/dri2.c              |  6 ++
+ src/gallium/frontends/dri/dri_util.h          |  3 +
+ src/gallium/include/pipe/p_context.h          | 12 ++++
+ src/mesa/state_tracker/st_context.h           |  3 +
+ src/mesa/state_tracker/st_manager.c           | 21 ++++++
+ 19 files changed, 212 insertions(+), 10 deletions(-)
+
+diff --git a/docs/gallium/context.rst b/docs/gallium/context.rst
+index b1b44a11af6f9c312104b871edd3d18c777bb0fa..4b4cd90ebe46c87242972fd34a7e1c012264bad0 100644
+--- a/docs/gallium/context.rst
++++ b/docs/gallium/context.rst
+@@ -633,6 +633,15 @@ by a single pipe_screen and is not shared with another process.
+ (i.e. you shouldn't use it to flush caches explicitly if you want to e.g.
+ use the resource for texturing)
+ 
++``trim``
++
++Release what the context still holds for work that has completed, for a
++context that has been flushed and is idle. A context keeps references to the
++resources its last batches used until it submits again; the client calls this
++once the context has been idle for a while so that they can go. It is optional,
++never flushes or waits for the device, and leaves work that has not completed
++for the next use of the context.
++
+ Fences
+ ^^^^^^
+ 
+diff --git a/include/EGL/eglmesaext.h b/include/EGL/eglmesaext.h
+index 00a8515f932df4ec5f7a13a37bf20440244f3085..1cf02885425e08b7f0adae34f2a1061ee1e0e831 100644
+--- a/include/EGL/eglmesaext.h
++++ b/include/EGL/eglmesaext.h
+@@ -52,6 +52,11 @@ typedef EGLBoolean (EGLAPIENTRYP PFNEGLSWAPBUFFERSREGIONNOK) (EGLDisplay dpy, EG
+ #define EGL_HOST_POINTER_SIZE_MESA              0x3296
+ #endif /* EGL_MESA_image_host_pointer */
+ 
++#ifndef EGL_MESA_context_trim
++#define EGL_MESA_context_trim 1
++typedef EGLBoolean (EGLAPIENTRYP PFNEGLTRIMCONTEXTMESAPROC) (void);
++#endif /* EGL_MESA_context_trim */
++
+ #ifndef EGL_MESA_drm_image_formats
+ #define EGL_MESA_drm_image_formats 1
+ #define EGL_DRM_BUFFER_FORMAT_ARGB2101010_MESA  0x3290
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 1916a33337e63ce406191aedb23b75fa7d0f11ae..0d2f0d35c33a7ac6c1541e928fc32f98256ad07c 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -679,6 +679,7 @@ dri2_setup_screen(_EGLDisplay *disp)
+    disp->Extensions.KHR_no_config_context = EGL_TRUE;
+    disp->Extensions.KHR_surfaceless_context = EGL_TRUE;
+ 
++   disp->Extensions.MESA_context_trim = EGL_TRUE;
+    disp->Extensions.MESA_gl_interop = EGL_TRUE;
+ 
+    disp->Extensions.MESA_query_driver = EGL_TRUE;
+@@ -1759,6 +1760,15 @@ dri2_wait_client(_EGLDisplay *disp, _EGLContext *ctx)
+    return EGL_TRUE;
+ }
+ 
++static EGLBoolean
++dri2_trim_context(_EGLDisplay *disp, _EGLContext *ctx)
++{
++   struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
++
++   dri_context_trim(dri2_ctx->dri_context);
++   return EGL_TRUE;
++}
++
+ static EGLBoolean
+ dri2_wait_native(EGLint engine)
+ {
+@@ -3227,6 +3237,7 @@ const _EGLDriver _eglDriver = {
+    .CreatePbufferSurface = dri2_create_pbuffer_surface,
+    .DestroySurface = dri2_destroy_surface,
+    .WaitClient = dri2_wait_client,
++   .TrimContextMESA = dri2_trim_context,
+    .WaitNative = dri2_wait_native,
+    .BindTexImage = dri2_bind_tex_image,
+    .ReleaseTexImage = dri2_release_tex_image,
+diff --git a/src/egl/generate/eglFunctionList.py b/src/egl/generate/eglFunctionList.py
+index ad71eaf95f8148ee4bf16b78988dacf8eb6cff84..ccdc4c95e0aff974e6f21d31da0bf1ac695c07a6 100644
+--- a/src/egl/generate/eglFunctionList.py
++++ b/src/egl/generate/eglFunctionList.py
+@@ -234,6 +234,9 @@ EGL_FUNCTIONS = (
+     # EGL_KHR_partial_update
+     _eglFunc("eglSetDamageRegionKHR",                "display"),
+ 
++    # EGL_MESA_context_trim
++    _eglFunc("eglTrimContextMESA",                   "none"),
++
+     # EGL_MESA_gl_interop
+     _eglFunc("eglGLInteropQueryDeviceInfoMESA",      "display"),
+     _eglFunc("eglGLInteropExportObjectMESA",         "display"),
+diff --git a/src/egl/generate/egl_other.xml b/src/egl/generate/egl_other.xml
+index 3c3588dbe9d36574898e38c890a2a8ab58b04aec..b4c4747fe09fd41f9b273fce9759e6bd45310da3 100644
+--- a/src/egl/generate/egl_other.xml
++++ b/src/egl/generate/egl_other.xml
+@@ -84,6 +84,11 @@
+             <param><ptype>EGLint *</ptype> <name>denominator</name></param>
+         </command>
+ 
++        <!-- EGL_MESA_context_trim -->
++        <command>
++            <proto>EGLBoolean <name>eglTrimContextMESA</name></proto>
++        </command>
++
+         <!-- EGL_MESA_gl_interop -->
+         <command>
+             <proto><ptype>EGLint</ptype> <name>eglGLInteropQueryDeviceInfoMESA</name></proto>
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index 1557dbeb9326a7273eb72db59ec7af81d6892205..71d763caded442d31164d3dd30f12c17bae193c7 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -591,6 +591,7 @@ _eglCreateExtensionsString(_EGLDisplay *disp)
+ 
+    if (disp->Extensions.KHR_no_config_context)
+       _eglAppendExtension(&exts, "EGL_MESA_configless_context");
++   _EGL_CHECK_EXTENSION(MESA_context_trim);
+    _EGL_CHECK_EXTENSION(MESA_gl_interop);
+    _EGL_CHECK_EXTENSION(MESA_image_dma_buf_export);
+    _EGL_CHECK_EXTENSION(MESA_image_host_pointer);
+@@ -1632,6 +1633,38 @@ eglWaitClient(void)
+    return _eglWaitClientCommon();
+ }
+ 
++/**
++ * EGL_MESA_context_trim: ask the context current to the calling thread to
++ * release what it holds for completed work.  The client calls it for a context
++ * it has flushed and then left idle.  Nothing current is nothing to trim.
++ */
++static EGLBoolean EGLAPIENTRY
++eglTrimContextMESA(void)
++{
++   _EGLContext *ctx = _eglGetCurrentContext();
++   _EGLDisplay *disp;
++   EGLBoolean ret = EGL_FALSE;
++
++   _EGL_FUNC_START(NULL, EGL_OBJECT_CONTEXT_KHR, ctx);
++
++   if (!ctx)
++      RETURN_EGL_SUCCESS(NULL, EGL_TRUE);
++
++   disp = _eglLockDisplay(ctx->Resource.Display);
++
++   /* a valid current context implies an initialized current display */
++   assert(disp->Initialized);
++
++   if (!disp->Extensions.MESA_context_trim || !disp->Driver->TrimContextMESA)
++      RETURN_EGL_ERROR(disp, EGL_BAD_ACCESS, EGL_FALSE);
++
++   egl_relax (disp, &ctx->Resource) {
++      ret = disp->Driver->TrimContextMESA(disp, ctx);
++   }
++
++   RETURN_EGL_EVAL(disp, ret);
++}
++
+ PUBLIC EGLBoolean EGLAPIENTRY
+ eglWaitGL(void)
+ {
+diff --git a/src/egl/main/egldisplay.h b/src/egl/main/egldisplay.h
+index d081422d32dc55a8fc85d3aad2848ed0886140f4..db39d2fc9f31039acf912d2a93b6fd2635d10afb 100644
+--- a/src/egl/main/egldisplay.h
++++ b/src/egl/main/egldisplay.h
+@@ -144,6 +144,7 @@ struct _egl_extensions {
+    EGLBoolean KHR_surfaceless_context;
+    EGLBoolean KHR_wait_sync;
+ 
++   EGLBoolean MESA_context_trim;
+    EGLBoolean MESA_gl_interop;
+    EGLBoolean MESA_image_dma_buf_export;
+    EGLBoolean MESA_image_host_pointer;
+diff --git a/src/egl/main/egldriver.h b/src/egl/main/egldriver.h
+index 9f679cfe09627dfe888d5a1628066ffee510abc3..e36bdc6baa1b00815da8a899b749ef85bc33aecb 100644
+--- a/src/egl/main/egldriver.h
++++ b/src/egl/main/egldriver.h
+@@ -208,6 +208,9 @@ struct _egl_driver {
+    bool (*QueryDeviceInfo)(const void* driver_device_identifier,
+                            struct egl_device_info *device_info);
+ 
++   /* for EGL_MESA_context_trim */
++   EGLBoolean (*TrimContextMESA)(_EGLDisplay *disp, _EGLContext *ctx);
++
+    /* for OpenGL-OpenCL interop; see include/GL/mesa_glinterop.h */
+    int (*GLInteropQueryDeviceInfo)(_EGLDisplay *disp, _EGLContext *ctx,
+                                    struct mesa_glinterop_device_info *out);
+diff --git a/src/egl/main/eglentrypoint.h b/src/egl/main/eglentrypoint.h
+index a6def87dead9112a02cdefee7aeb648a428d6141..d691fefc8f395cc53f0bcc03e10f81e7f43bd1bd 100644
+--- a/src/egl/main/eglentrypoint.h
++++ b/src/egl/main/eglentrypoint.h
+@@ -88,6 +88,7 @@ EGL_ENTRYPOINT(eglSwapBuffersWithDamageEXT)
+ EGL_ENTRYPOINT(eglSwapBuffersWithDamageKHR)
+ EGL_ENTRYPOINT(eglSwapInterval)
+ EGL_ENTRYPOINT(eglTerminate)
++EGL_ENTRYPOINT(eglTrimContextMESA)
+ #ifdef HAVE_BIND_WL_DISPLAY
+ EGL_ENTRYPOINT(eglUnbindWaylandDisplayWL)
+ #endif
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index e4e3e6b87700d651687e7b8ee97d288ad496bb6d..46d0db8123fbaa51a076d2d1b66fa86d2e5134dc 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -4052,6 +4052,34 @@ tc_set_context_param(struct pipe_context *_pipe,
+ }
+ 
+ 
++/* The client's idle trim goes to the driver thread behind everything queued
++ * before it, so the driver sees the context as the last flush left it, and the
++ * batch is submitted at once because nothing else may follow.  A context in
++ * the middle of a render pass is not idle and is left alone. */
++struct tc_trim_call {
++   struct tc_call_base base;
++};
++
++static uint16_t ALWAYS_INLINE
++tc_call_trim(struct pipe_context *pipe, void *call, struct tc_batch *batch)
++{
++   pipe->trim(pipe);
++   return call_size(tc_trim_call);
++}
++
++static void
++tc_trim(struct pipe_context *_pipe)
++{
++   struct threaded_context *tc = threaded_context(_pipe);
++
++   if (tc->in_renderpass)
++      return;
++
++   tc_add_call(tc, TC_CALL_trim, tc_trim_call);
++   tc_batch_flush(tc, false);
++}
++
++
+ /********************************************************************
+  * draw, launch, clear, blit, copy, flush
+  */
+@@ -6238,6 +6266,7 @@ threaded_context_create(struct pipe_context *pipe,
+    CTX_INIT(texture_subdata);
+    CTX_INIT(texture_barrier);
+    CTX_INIT(memory_barrier);
++   CTX_INIT(trim);
+    CTX_INIT(resource_commit);
+    CTX_INIT(create_video_codec);
+    CTX_INIT(create_video_buffer);
+diff --git a/src/gallium/auxiliary/util/u_threaded_context_calls.h b/src/gallium/auxiliary/util/u_threaded_context_calls.h
+index 49416efc06e34b6d686dcd5cdfca4f901d826ecb..0be4e92959bad6341fc08e72b67d5799ce76e936 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context_calls.h
++++ b/src/gallium/auxiliary/util/u_threaded_context_calls.h
+@@ -90,6 +90,7 @@ CALL(set_active_query_state)
+ CALL(set_clip_state)
+ CALL(texture_barrier)
+ CALL(memory_barrier)
++CALL(trim)
+ CALL(delete_texture_handle)
+ CALL(make_texture_handle_resident)
+ CALL(delete_image_handle)
+diff --git a/src/gallium/drivers/zink/zink_batch.c b/src/gallium/drivers/zink/zink_batch.c
+index 497cd5a4131ce04ee16c8b4075391b2b1bad33b8..9133ba9f5281e9155940278c248e51d14769b2b1 100644
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -464,6 +464,60 @@ find_completed_batch_state(struct zink_context *ctx)
+    return NULL;
+ }
+ 
++/* reset the completed states that contexts have handed to the screen and make
++ * them free, which every submission does once it has been queued */
++static void
++reset_active_batch_states(struct zink_screen *screen)
++{
++   simple_mtx_lock(&screen->active_batch_states_lock);
++   simple_mtx_lock(&screen->free_batch_states_lock);
++   for (struct zink_batch_state *i = screen->active_batch_states, *j = i ? i->next : NULL; i; i = j, j = j ? j->next : NULL) {
++      reset_batch_state_internal(screen, i);
++      zink_batch_state_append(&screen->free_batch_states, &screen->last_free_batch_state, i);
++   }
++   screen->active_batch_states = NULL;
++   screen->last_active_batch_state = NULL;
++   simple_mtx_unlock(&screen->free_batch_states_lock);
++   simple_mtx_unlock(&screen->active_batch_states_lock);
++}
++
++/* A context that is flushed and then left alone keeps its completed batch
++ * states, and every resource object they reference, until its next batch asks
++ * for a state; the states it already handed to the screen wait for the next
++ * submission of any context.  When the client says the context has gone idle,
++ * do now what that batch would do: hand over the states that have completed,
++ * in order and without waiting for any that has not, then reset every state
++ * the screen holds so that the objects they reference can be released. */
++void
++zink_batch_trim(struct zink_context *ctx)
++{
++   struct zink_screen *screen = zink_screen(ctx->base.screen);
++
++   /* a copy context's states cannot be used by another context */
++   if (ctx->flags & ZINK_CONTEXT_COPY_ONLY)
++      return;
++
++   struct zink_batch_state *i = ctx->batch_states;
++   while (i) {
++      struct zink_batch_state *j = i->next;
++      /* states complete in the order they were submitted, so the first that
++       * has not is the last that is looked at */
++      if (!p_atomic_read(&i->fence.submitted) ||
++          !(p_atomic_read(&i->fence.completed) ||
++            (i->fence.batch_id &&
++             zink_screen_timeline_wait(screen, i->fence.batch_id, 0))))
++         break;
++      pop_batch_state(ctx);
++      reset_batch_state_ctx(ctx, i);
++      simple_mtx_lock(&screen->active_batch_states_lock);
++      i->ctx = NULL;
++      zink_batch_state_append(&screen->active_batch_states, &screen->last_active_batch_state, i);
++      simple_mtx_unlock(&screen->active_batch_states_lock);
++      i = j;
++   }
++   reset_active_batch_states(screen);
++}
++
+ /* find a "free" batch state */
+ static struct zink_batch_state *
+ get_batch_state(struct zink_context *ctx)
+@@ -871,16 +925,7 @@ end:
+    mtx_unlock(&bs->usage.mtx);
+    p_atomic_inc(&ctx->submitted_batches);
+ 
+-   simple_mtx_lock(&screen->active_batch_states_lock);
+-   simple_mtx_lock(&screen->free_batch_states_lock);
+-   for (struct zink_batch_state *i = screen->active_batch_states, *j = i ? i->next : NULL; i; i = j, j = j ? j->next : NULL) {
+-      reset_batch_state_internal(screen, i);
+-      zink_batch_state_append(&screen->free_batch_states, &screen->last_free_batch_state, i);
+-   }
+-   screen->active_batch_states = NULL;
+-   screen->last_active_batch_state = NULL;
+-   simple_mtx_unlock(&screen->free_batch_states_lock);
+-   simple_mtx_unlock(&screen->active_batch_states_lock);
++   reset_active_batch_states(screen);
+ }
+ 
+ /* called during flush */
+diff --git a/src/gallium/drivers/zink/zink_batch.h b/src/gallium/drivers/zink/zink_batch.h
+index 0af30e6e1bdae0969e6456b09be660f260d96023..95995e8c1beaf1270a4209daabd3d53d07472d49 100644
+--- a/src/gallium/drivers/zink/zink_batch.h
++++ b/src/gallium/drivers/zink/zink_batch.h
+@@ -47,6 +47,9 @@ zink_clear_batch_state(struct zink_context *ctx, struct zink_batch_state *bs);
+ void
+ zink_batch_reset_all(struct zink_context *ctx);
+ 
++void
++zink_batch_trim(struct zink_context *ctx);
++
+ void
+ zink_batch_state_destroy(struct zink_screen *screen, struct zink_batch_state *bs);
+ 
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index b7277874e004556158e3e3006ce6d5e5b847d08f..171ba836448ccbd9ea99af91a1b3dffe1ebe05b4 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -4820,6 +4820,13 @@ zink_check_batch_completion(struct zink_context *ctx, uint64_t batch_id)
+    return success;
+ }
+ 
++/* the client has flushed this context and found it idle */
++static void
++zink_trim(struct pipe_context *pctx)
++{
++   zink_batch_trim(zink_context(pctx));
++}
++
+ static void
+ zink_texture_barrier(struct pipe_context *pctx, unsigned flags)
+ {
+@@ -6157,6 +6164,7 @@ zink_context_create(struct pipe_screen *pscreen, void *priv, unsigned flags)
+    ctx->base.flush = zink_flush;
+    ctx->base.memory_barrier = zink_memory_barrier;
+    ctx->base.texture_barrier = zink_texture_barrier;
++   ctx->base.trim = zink_trim;
+    ctx->base.evaluate_depth_buffer = zink_evaluate_depth_buffer;
+ 
+    ctx->base.resource_commit = zink_resource_commit;
+diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
+index bb27157437efce0acd0bc7aa1cb4fc8975ca6734..43797caf3144c2342dbfb493c67da663af78b7c7 100644
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -1676,6 +1676,12 @@ dri2_unmap_image(struct dri_context *ctx, struct dri_image *image, void *data)
+    pipe_texture_unmap(pipe, (struct pipe_transfer *)data);
+ }
+ 
++void
++dri_context_trim(struct dri_context *ctx)
++{
++   st_context_trim(ctx->st);
++}
++
+ int
+ dri_interop_query_device_info(struct dri_context *ctx,
+                                struct mesa_glinterop_device_info *out)
+diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
+index e328c1ecd31d8f4c5a577cdcc1243ff311ce2f62..87a96fa956df448c942c0fd10da4dd4150e24faf 100644
+--- a/src/gallium/frontends/dri/dri_util.h
++++ b/src/gallium/frontends/dri/dri_util.h
+@@ -164,6 +164,9 @@ PUBLIC void
+ dri_throttle(struct dri_context *cPriv, struct dri_drawable *dPriv,
+              enum __DRI2throttleReason reason);
+ 
++PUBLIC void
++dri_context_trim(struct dri_context *ctx);
++
+ PUBLIC int
+ dri_interop_query_device_info(struct dri_context *ctx,
+                               struct mesa_glinterop_device_info *out);
+diff --git a/src/gallium/include/pipe/p_context.h b/src/gallium/include/pipe/p_context.h
+index 8dd868e7276f1383b7989276e30bc1e9f73785e5..3ea6011328d782e4f7e07dffc5a4f977397b8d58 100644
+--- a/src/gallium/include/pipe/p_context.h
++++ b/src/gallium/include/pipe/p_context.h
+@@ -1148,6 +1148,18 @@ struct pipe_context {
+    void (*flush_resource)(struct pipe_context *ctx,
+                           struct pipe_resource *resource);
+ 
++   /**
++    * Release what the context still holds for work that has completed.
++    *
++    * A context that has been flushed and is not being used keeps references
++    * to the resources its last batches used until it submits again, which
++    * can be a long time.  The client calls this once such a context has been
++    * idle for a while, so those resources can go.  It is optional, it never
++    * flushes or waits for the device, and what is not yet complete is left
++    * for the next use.  The context stays valid and usable.
++    */
++   void (*trim)(struct pipe_context *ctx);
++
+    /**
+     * Invalidate the contents of the resource. This is used to
+     *
+diff --git a/src/mesa/state_tracker/st_context.h b/src/mesa/state_tracker/st_context.h
+index e926b8771ffad15f3e57acbfe92fa1340c1972be..32b011aa4d30f562c4204e8477e2e32dd2890786 100644
+--- a/src/mesa/state_tracker/st_context.h
++++ b/src/mesa/state_tracker/st_context.h
+@@ -467,6 +467,9 @@ st_context_flush(struct st_context *st, unsigned flags,
+                  struct pipe_fence_handle **fence,
+                  void (*before_flush_cb) (void*), void* args);
+ 
++extern void
++st_context_trim(struct st_context *st);
++
+ extern bool
+ st_context_teximage(struct st_context *st, GLenum target,
+                     int level, enum pipe_format pipe_format,
+diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
+index 2841b782c04e5ec30feb4446a04c9f3a7c6742e4..13075b1d279b48bc0e6dd3271a37f48b90694585 100644
+--- a/src/mesa/state_tracker/st_manager.c
++++ b/src/mesa/state_tracker/st_manager.c
+@@ -825,6 +825,27 @@ st_context_flush(struct st_context *st, unsigned flags,
+       st_manager_flush_frontbuffer(st);
+ }
+ 
++/**
++ * Ask the driver to release what the context holds for completed work, for
++ * a context its client has flushed and left idle.  The caller owns the
++ * context on this thread.  What glthread still has queued is executed first,
++ * so that the objects it deletes are no longer referenced when the driver
++ * looks; nothing waits for the device.
++ */
++void
++st_context_trim(struct st_context *st)
++{
++   struct pipe_context *pipe = st->pipe;
++
++   MESA_TRACE_FUNC();
++
++   if (!pipe->trim)
++      return;
++
++   _mesa_glthread_finish(st->ctx);
++   pipe->trim(pipe);
++}
++
+ /**
+  * Replace the texture image of a texture object at the specified level.
+  *

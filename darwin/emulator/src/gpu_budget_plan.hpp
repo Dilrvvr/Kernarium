@@ -12,6 +12,15 @@
 
 namespace uml::emulator {
 
+/* Whether this build's runtime is the x86-64 one with the FEXCore JIT, whose
+ * code cache takes a step beyond the gadget cache's budget
+ * (runtime/guest_memory_budget.hpp, x86_jit_cache_steps). */
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+inline constexpr bool x86_64_jit_runtime = true;
+#else
+inline constexpr bool x86_64_jit_runtime = false;
+#endif
+
 /* The launch parameters of the host GPU's fixed budget
  * (platform/gpu_budget.hpp): A, the application's expected ceiling; E_rest,
  * the guest side's other memory beyond the gadget cache and the slot tags; and
@@ -25,6 +34,16 @@ struct GpuBudgetParameters final {
 		::uml::runtime::guest_memory::launch_memory_set.engine_rest};
 	std::uint64_t headroom{
 		::uml::runtime::guest_memory::launch_memory_set.headroom};
+	/* The launch is the x86-64 JIT runtime's and takes the JIT's step for the
+	 * process's limit on top of `engine_rest`, unless the launch states its
+	 * own `engine_rest` (`engine_rest_stated`), which stays as given. Set by
+	 * a composition root whose caller's `engine_rest` is the baseline
+	 * (the macOS launcher); one whose caller has already taken the x86-64
+	 * set (the iOS runtime passes its application's launch set, which the
+	 * loader answers for the x86-64 runtime) leaves it off, so the step is
+	 * counted once. */
+	bool x86_64_jit_step{};
+	bool engine_rest_stated{};
 
 	[[nodiscard]] bool operator==(const GpuBudgetParameters &) const = default;
 };
@@ -77,7 +96,8 @@ struct GpuBudgetPlan final {
  * runtime/guest_memory_budget.hpp), so a Mac run sizes its guest as the
  * device does. */
 [[nodiscard]] std::string default_guest_memory_argument(
-	const std::vector<std::string> &arguments, std::string_view fallback);
+	const std::vector<std::string> &arguments, std::string_view fallback,
+	bool x86_64_jit = x86_64_jit_runtime);
 
 /* A launch option's byte count for the host GPU budget: a whole number with
  * an optional K, M or G suffix, where zero is a value too. False when `text`

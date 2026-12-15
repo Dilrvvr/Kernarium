@@ -15,10 +15,10 @@ reads through the prefix's segment.
  1 file changed, 6 insertions(+), 8 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index bc90217605c6ac37a30f05a8730330e9939aecee..4ace8e89c8d355c4ac9d3ec025a0c71584ca7f47 100644
+index 0da3f529e3f0fecbd71c1b336c11547fb92712ac..84264efca823e836447ac6e1dfbee48fd0354cfd 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -3510,11 +3510,9 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
+@@ -3590,11 +3590,9 @@ void OpDispatchBuilder::MOVSOp(OpcodeArgs) {
        _StoreMem(RegClass::GPR, Size, Src, RDI, Invalid(), OpSize::i8Bit, MemOffsetType::SXTX, 1);
      }
  
@@ -33,7 +33,7 @@ index bc90217605c6ac37a30f05a8730330e9939aecee..4ace8e89c8d355c4ac9d3ec025a0c715
    }
  }
  
-@@ -3742,7 +3740,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+@@ -3822,7 +3820,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
  
    if (!Repeat) {
      Ref Src_RSI = LoadGPRRegister(X86State::REG_RSI, AddrSize);
@@ -42,7 +42,7 @@ index bc90217605c6ac37a30f05a8730330e9939aecee..4ace8e89c8d355c4ac9d3ec025a0c715
  
      auto Src = _LoadMemGPRAutoTSO(Size, Dest_RSI, Size);
  
-@@ -3760,7 +3758,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+@@ -3840,7 +3838,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
      // Calculate flags early. because end of block
      CalculateDeferredFlags();
  
@@ -51,7 +51,7 @@ index bc90217605c6ac37a30f05a8730330e9939aecee..4ace8e89c8d355c4ac9d3ec025a0c715
        // XXX: Theoretically LODS could be optimized to
        // RSI += {-}(RCX * Size)
        // RAX = [RSI - Size]
-@@ -3789,7 +3787,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
+@@ -3869,7 +3867,7 @@ void OpDispatchBuilder::LODSOp(OpcodeArgs) {
        // Working loop
        {
          Ref Src_RSI = LoadGPRRegister(X86State::REG_RSI, AddrSize);

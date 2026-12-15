@@ -65,6 +65,7 @@ final class TextMessageState {
     var isOpen = false
     /// What is typed, as typed: it is cleaned and judged where it is used.
     private(set) var sender = GuestSms.defaultSender
+    private(set) var senderEdited = false
     private(set) var text = ""
     var progress = Progress.idle
     /// The identifiers of the drafts whose send has no final result, and of the final results not yet shown.
@@ -75,6 +76,9 @@ final class TextMessageState {
     /// The run is over: nothing of this is shown, and a late answer is lost.
     private(set) var ended = false
     @ObservationIgnored var sendTask: Task<Void, Never>?
+    @ObservationIgnored var senderRulesTask: Task<Void, Never>?
+    var declaredSenderRules: GuestSms.SenderRules?
+    var senderRules: GuestSms.SenderRules { declaredSenderRules ?? .legacy }
     /// The line that has not been presented yet. It counts as presented once it
     /// was on screen in the open bar while the application was active and,
     /// under VoiceOver, announced or focused (`AppModel.presentTextMessageLine`).
@@ -104,13 +108,15 @@ final class TextMessageState {
     /// refuse edits, so the text that goes is the text that stays until
     /// Android has answered; they keep the keyboard's focus (the bar's view).
     func setSender(_ typed: String) {
-        guard typed != sender, typed != refusedSender else { return }
+        guard !typed.utf8.elementsEqual(sender.utf8),
+              refusedSender.map({ !typed.utf8.elementsEqual($0.utf8) }) ?? true else { return }
         guard progress != .sending else {
             refusedSender = typed
             Task { @MainActor [weak self] in self?.refusedSender = nil }
             return
         }
         sender = typed
+        senderEdited = true
         edited()
     }
 
@@ -142,6 +148,7 @@ final class TextMessageState {
         guard !ended else { return }
         if !isOpen {
             self.sender = sender
+            senderEdited = false
             text = ""
             progress = .idle
             attempt = nil
@@ -183,6 +190,8 @@ final class TextMessageState {
     /// memory of them; the notice keeps what the person is owed.
     func end() {
         ended = true
+        senderRulesTask?.cancel()
+        senderRulesTask = nil
         sendTask?.cancel()
         sendTask = nil
         isOpen = false
@@ -271,7 +280,7 @@ final class TextMessageState {
 
     /// A new draft cannot be sent: sixteen sends wait for Android to confirm them.
     var isWaiting: Bool {
-        !text.isEmpty && retries.refuses(sender: sender, text: text)
+        !text.isEmpty && retries.refuses(sender: sender, text: text, rules: senderRules)
     }
 
     /// How many UTF-16 units the text may still have.
@@ -335,10 +344,10 @@ final class TextMessageState {
     /// What is wrong with the sender. Nothing says it is missing until there
     /// is a message to send.
     var senderStatus: TextMessageStatus? {
-        switch GuestSms.senderRefusal(sender) {
+        switch GuestSms.senderRefusal(sender, rules: senderRules) {
         case nil: nil
         case .noSender?: text.isEmpty ? nil : TextMessageStatus(words: SmsMessages.senderEmpty, tone: .problem)
-        case let refusal?: TextMessageStatus(words: SmsMessages.refusal(refusal, text: text), tone: .problem)
+        case let refusal?: TextMessageStatus(words: SmsMessages.refusal(refusal, text: text, rules: senderRules), tone: .problem)
         }
     }
 
@@ -372,7 +381,7 @@ extension AppModel {
         let state = session.textMessage
         guard textMessageAvailability == .ready, state.progress != .sending else { return false }
         if state.awaiting != nil, state.words != nil { return true }
-        return GuestSms.refusal(sender: state.sender, text: state.text) == nil && !state.isWaiting
+        return GuestSms.refusal(sender: state.sender, text: state.text, rules: state.senderRules) == nil && !state.isWaiting
     }
 
     /// The notice of this instance: the driver's, or, with no guest, one that
@@ -400,9 +409,24 @@ extension AppModel {
         guard offersTextMessage else { return }
         let state = session.textMessage
         let wasOpen = state.isOpen
-        let remembered = smsSender.sender.flatMap { GuestSms.senderRefusal($0) == nil ? $0 : nil }
+        let remembered = smsSender.sender
+        let initialSender = remembered.flatMap { GuestSms.sender($0, rules: state.senderRules) }
+            ?? GuestSms.defaultSender
         let voiceOver = textMessageVoiceOver()
-        state.open(sender: remembered ?? GuestSms.defaultSender, cutOff: textMessageNotice.cutOffPending, voiceOver: voiceOver)
+        state.open(sender: initialSender, cutOff: textMessageNotice.cutOffPending, voiceOver: voiceOver)
+        if state.declaredSenderRules == nil, state.senderRulesTask == nil, let driver {
+            state.senderRulesTask = Task { @MainActor [weak self, weak state] in
+                let rules = await driver.smsSenderRules()
+                guard let self, let state, state === session.textMessage, !Task.isCancelled else { return }
+                state.senderRulesTask = nil
+                guard let rules else { return }
+                state.declaredSenderRules = rules
+                if state.isOpen, !state.senderEdited, state.attempt == nil, let remembered = smsSender.sender,
+                   let validSender = GuestSms.sender(remembered, rules: rules) {
+                    state.setSender(validSender)
+                }
+            }
+        }
         guard !wasOpen, state.awaiting == .cutOff else { return }
         announceTextMessage(SmsMessages.cutOff)
         if voiceOver { state.requestStatusFocus() }
@@ -484,9 +508,18 @@ extension AppModel {
         guard canSendTextMessage else { return }
         let sender = state.sender
         let text = state.text
-        let next = state.retries.next(sender: sender, text: text)
-        guard let request = GuestSmsRequest(sender: sender, text: text, identifier: next.identifier, attempt: next.attempt) else { return }
-        smsSender.keep(request.sender)
+        let next = state.retries.next(sender: sender, text: text, rules: state.senderRules)
+        guard let request = GuestSmsRequest(
+            sender: sender, text: text, identifier: next.identifier, attempt: next.attempt, rules: state.senderRules
+        ) else { return }
+        // A remembered sender that this run cannot yet use survives a send
+        // from the automatically selected fallback.
+        let keptWideOnlySender = smsSender.sender.map {
+            GuestSms.sender($0, rules: state.senderRules) == nil && GuestSms.sender($0, rules: .gsm7) != nil
+        } ?? false
+        if state.senderEdited || request.sender != GuestSms.defaultSender || !keptWideOnlySender {
+            smsSender.keep(request.sender)
+        }
         state.begin()
         let driver = driver
         let notice = textMessageNotice

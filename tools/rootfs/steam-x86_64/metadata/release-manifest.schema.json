@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://linux-um-darwin.invalid/tools/rootfs/steam-x86_64/release-manifest.schema.json",
+  "title": "Deckarium Debian 13 x86-64 4 KiB image release manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "release_id", "directory_name", "product_family", "acceptance",
+    "published_at_utc", "kernel", "image", "source", "outer", "producer", "inventory"
+  ],
+  "allOf": [
+    {
+      "if": { "properties": { "schema_version": { "const": 3 } } },
+      "then": { "not": { "required": ["pending_licences"] } },
+      "else": { "required": ["pending_licences"] }
+    },
+    {
+      "if": { "properties": { "schema_version": { "const": 5 } } },
+      "then": {
+        "not": { "required": ["installer"] },
+        "properties": { "pending_licences": { "maxItems": 0 } }
+      },
+      "else": { "required": ["installer"] }
+    }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "gitObject": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "snapshot": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z$" },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "size"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "size": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "enum": [3, 4, 5] },
+    "pending_licences": {
+      "description": "Directly installed components with licences pending review.",
+      "type": "array",
+      "maxItems": 1,
+      "items": { "const": "steam-client-installer" }
+    },
+    "release_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "directory_name": { "type": "string", "pattern": "^deckarium-debian13-x86_64-4k-[a-z0-9][a-z0-9._-]{0,63}$" },
+    "product_family": { "const": "deckarium-debian13-x86_64-4k" },
+    "acceptance": { "const": "candidate", "description": "A manifest records a candidate; the committed descriptor is the acceptance." },
+    "published_at_utc": { "type": "string" },
+    "kernel": {
+      "description": "The accepted x86_64 kernel the image was qualified with; provenance only, the kernel is a separate artifact.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slice", "family", "release_id", "release", "page_size", "abi_version", "abi_fingerprint", "final_tree"],
+      "properties": {
+        "slice": { "const": "x86_64" },
+        "family": { "const": "mainline-6.18" },
+        "release_id": { "type": "string" },
+        "release": { "type": "string" },
+        "page_size": { "const": 4096 },
+        "abi_version": { "type": "integer", "minimum": 1 },
+        "abi_fingerprint": { "type": "string", "pattern": "^0x[0-9a-f]{16}$" },
+        "final_tree": { "$ref": "#/$defs/gitObject" }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compression", "data_layout", "system"],
+      "properties": {
+        "compression": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["algorithm", "level", "cluster_bytes", "variant"],
+          "properties": {
+            "algorithm": { "const": "zstd" },
+            "level": { "type": "integer", "minimum": 1 },
+            "cluster_bytes": { "type": "integer", "minimum": 4096 },
+            "variant": { "enum": ["zstd3-1m", "zstd15-64k", "zstd15-16k"] }
+          }
+        },
+        "data_layout": { "type": "integer", "minimum": 1 },
+        "system": { "$ref": "#/$defs/file" }
+      }
+    },
+    "installer": {
+      "description": "Valve's installer: the native client binary, the one file of Valve's the image carries. The client downloads and installs the rest onto the data disk.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest", "manifest_version", "package", "package_sha256", "member", "member_size", "member_sha256"],
+      "properties": {
+        "manifest": { "type": "string" },
+        "manifest_version": { "type": "string" },
+        "package": { "type": "string" },
+        "package_sha256": { "$ref": "#/$defs/sha256" },
+        "member": { "const": "steamrt64/steam" },
+        "member_size": { "type": "integer", "minimum": 1 },
+        "member_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["debian_snapshot", "debian_security_snapshot", "lock_sha256", "guest_graphics"],
+      "properties": {
+        "debian_snapshot": { "$ref": "#/$defs/snapshot" },
+        "debian_security_snapshot": { "$ref": "#/$defs/snapshot" },
+        "lock_sha256": { "$ref": "#/$defs/sha256" },
+        "guest_graphics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sources_sha256", "mesa_release", "mesa_patched_tree", "receipt_sha256"],
+          "properties": {
+            "sources_sha256": { "$ref": "#/$defs/sha256" },
+            "mesa_release": { "type": "string" },
+            "mesa_patched_tree": { "$ref": "#/$defs/gitObject" },
+            "receipt_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        }
+      }
+    },
+    "outer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "dirty", "input_trees"],
+      "properties": {
+        "revision": { "$ref": "#/$defs/gitObject" },
+        "dirty": { "const": false },
+        "input_trees": {
+          "description": "Git object ID of each path in metadata/input-paths.tsv marked input, as of the commit the release was built from.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/gitObject" }
+        }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry_point", "builder", "options"],
+      "properties": {
+        "entry_point": { "const": "tools/rootfs/steam-x86_64/build.sh" },
+        "builder": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["os", "architecture", "mkfs_erofs", "mmdebstrap"],
+          "properties": {
+            "os": { "type": "string" },
+            "architecture": { "const": "x86_64" },
+            "mkfs_erofs": { "type": "string" },
+            "mmdebstrap": { "type": "string" }
+          }
+        },
+        "options": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "inventory": {
+      "description": "Every file of the release but the manifest, sorted by path.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "role", "format", "size", "sha256"],
+        "properties": {
+          "path": { "type": "string" },
+          "role": { "type": "string" },
+          "format": { "type": "string" },
+          "size": { "type": "integer", "minimum": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#if !NO_JIT
+
 import AndariumCore
 import Foundation
+import GuestHostCore
 
 /// The debugger side of the JIT: whether one is attached to Andarium and
 /// serves the runtime's request for executable memory, and the preparation
@@ -27,8 +30,7 @@ nonisolated struct JitDebugger: Sendable {
     /// run under Xcode, so it asks only when the launch says "1" (the test
     /// harness's stand-in debugger does).
     static func serves(in environment: [String: String], debugBuild: Bool) -> Bool {
-        let setting = environment[servesSetting]
-        return debugBuild ? setting == "1" : setting != "0"
+        JitDebuggerGate(setting: servesSetting).serves(in: environment, debugBuild: debugBuild)
     }
 
     var serves: Bool {
@@ -36,6 +38,23 @@ nonisolated struct JitDebugger: Sendable {
         Self.serves(in: environment, debugBuild: true)
         #else
         Self.serves(in: environment, debugBuild: false)
+        #endif
+    }
+
+    /// The way Home reaches StikDebug in this build: `link` where an attached
+    /// debugger counts as serving, none where it never would, so that the
+    /// call is not offered where it could only time out.
+    static func offering(
+        _ link: StikDebugLink, in environment: [String: String], debugBuild: Bool
+    ) -> StikDebugLink? {
+        JitDebuggerGate(setting: servesSetting).offering(link, in: environment, debugBuild: debugBuild)
+    }
+
+    func offering(_ link: StikDebugLink) -> StikDebugLink? {
+        #if DEBUG
+        Self.offering(link, in: environment, debugBuild: true)
+        #else
+        Self.offering(link, in: environment, debugBuild: false)
         #endif
     }
 
@@ -71,3 +90,5 @@ nonisolated struct JitDebugger: Sendable {
         }.value
     }
 }
+
+#endif

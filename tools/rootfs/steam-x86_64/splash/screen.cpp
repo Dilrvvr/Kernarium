@@ -43,7 +43,7 @@ public:
     explicit DisplayCanvas(bool framebuffer) : kms(framebuffer)
     {
         try {
-            if (std::filesystem::exists("/usr/share/uml-steam/vulkan-runtime.json")) {
+            if (std::filesystem::exists("/usr/share/uml-vulkan/guest-runtime.json")) {
                 setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1);
                 setenv("GALLIUM_DRIVER", "zink", 1);
             }

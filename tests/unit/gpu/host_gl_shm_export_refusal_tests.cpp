@@ -17,9 +17,9 @@
 //    texture must not replace that frame, in GL's own reads or in the
 //    segment.
 
+#include "host_gl_budget_support.hpp"
 #include "host_gl_stream_support.hpp"
 #include "host_gl_test_support.hpp"
-#include "host_gpu_memory.hpp"
 #include "require.hpp"
 
 #include <sys/mman.h>
@@ -42,11 +42,13 @@
 namespace {
 
 using namespace uml::gpu::testing::stream;
+using uml::gpu::testing::budget::mebibyte;
+using uml::gpu::testing::budget::warmedUsage;
+using uml::gpu::testing::budget::warmRenderer;
 using uml::gpu::testing::skipWithoutRenderer;
 using uml::testing::require;
 using namespace std::chrono_literals;
 
-constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint64_t roomBytes = 192 * mebibyte;
 // 16 MiB: a read-back stages the whole texture, which is more than the
 // uploader's small buffers and so comes from the budget itself.
@@ -67,12 +69,6 @@ bool exportUnavailable = false;
     return memory->ceilingBytes > memory->usageBytes
         ? memory->ceilingBytes - memory->usageBytes
         : 0;
-}
-
-[[nodiscard]] std::uint64_t used() noexcept
-{
-    return std::max(uml::platform::hostGpuAllocatedBytes(),
-        uml::platform::hostGraphicsFootprintBytes());
 }
 
 struct Color {
@@ -355,13 +351,18 @@ int main()
 {
     // A context is idle, and trimmed, 20 ms after its last use.
     ::setenv("UML_GPU_IDLE_TRIM_MS", "20", 1);
-    uml::gpu::VirglRenderer::setDeviceMemoryLimit(used() + roomBytes);
+    // The pool takes its limit when the renderer starts, and counts everything
+    // the process holds, so the limit is what is held once the host driver has
+    // been used plus the room.
     std::unique_ptr<uml::gpu::VirglRenderer> renderer;
     try {
+        uml::gpu::VirglRenderer::setDeviceMemoryLimit(
+            warmedUsage(side) + roomBytes);
         renderer = std::make_unique<uml::gpu::VirglRenderer>();
     } catch (const std::exception& error) {
         return skipWithoutRenderer(error);
     }
+    warmRenderer(*renderer, side);
     require(renderer->createContext(contextId, virgl2CapsetId, "shm export") ==
             0,
         "the guest context could not be created");

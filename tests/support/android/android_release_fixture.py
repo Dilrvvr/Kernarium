@@ -69,10 +69,16 @@ def main() -> None:
     release_guest = output / "release/guest"
     subprocess.run(
         [
-            sys.executable, "-B", str(tool), "assemble",
-            "--policy", str(root / "support/image/disk-policy.json"),
-            "--images-dir", str(images),
-            "--output-dir", str(release_guest),
+            sys.executable,
+            "-B",
+            str(tool),
+            "assemble",
+            "--policy",
+            str(root / "support/image/disk-policy.json"),
+            "--images-dir",
+            str(images),
+            "--output-dir",
+            str(release_guest),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -82,10 +88,16 @@ def main() -> None:
     (output / "release/boot/kernel-command-line.txt").write_text(COMMAND_LINE)
     subprocess.run(
         [
-            sys.executable, "-B", str(tool), "data",
-            "--layout", str(release_guest / "partition-layout.json"),
-            "--capacity-gib", "4",
-            "--output", str(output / "reference-data-4.img"),
+            sys.executable,
+            "-B",
+            str(tool),
+            "data",
+            "--layout",
+            str(release_guest / "partition-layout.json"),
+            "--capacity-gib",
+            "4",
+            "--output",
+            str(output / "reference-data-4.img"),
         ],
         check=True,
         stdout=subprocess.DEVNULL,

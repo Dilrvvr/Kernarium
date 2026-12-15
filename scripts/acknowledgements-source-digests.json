@@ -1,0 +1,4537 @@
+{
+  "gawk/COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+  "glib-ios/LICENSES/LGPL-2.1-or-later.txt": "fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb",
+  "libepoxy/COPYING": "8d5144666f9c4df9bbd69b8900086d5979259152a1060421cdcc0fb9061a1c12",
+  "libffi/LICENSE": "17b64dc60f3b6897a60f971e288b973f655c2edcdf08b25f3c3dd5549857881c",
+  "libiconv/COPYING": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+  "libslirp/COPYRIGHT": "5e81ad3841c9073bee91f65c8c74fdc4b67d1f6742cd35fbd22039bb1e920818",
+  "libslirp/LICENSE": "51f17bd7051622101fd3ce477ba3eca5e8f0705a523f3426dfbbddf9973a80bd",
+  "linux/LICENSES/exceptions/Linux-syscall-note": "8e378ab93586eb55135d3bc119cce787f7324f48394777d00c34fa3d0be3303f",
+  "linux/LICENSES/preferred/GPL-2.0": "8780e78a1a737e127f25a65f6d95269bffd36158dc261114de7859b490bfc5aa",
+  "mesa/docs/license.rst": "0d1a0472ecc81830e75c20d59b0ea02841e3db21255e0ebad97ab682c54d6615",
+  "mesa/licenses/MIT": "323c587d0ccf10e376f8bf9a7f31fb4ca6078105194b42e0b1e0ee2bc9bde71f",
+  "mesa/src/mesa/main/context.c": "883fe3885575fa4d657df4fb8e170766238e6d43716394ded573a50ee0459b43",
+  "pcre2/LICENCE.md": "197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811",
+  "proxy-libintl/COPYING": "d245807f90032872d1438d741ed21e2490e1175dc8aa3afa5ddb6c8e529b58e5",
+  "venus-protocol/templates/common.h": "b8d764b99bcfed8c239d69c39251015949744bb74a2b463617e956553afad865",
+  "venus-protocol/xmls/VK_MESA_venus_protocol.xml": "d92839bc728fa9ad9a7decdc6b91df6fa1a0fb26cffae4009865f18a789e0535",
+  "virglrenderer/COPYING": "3b32caf16e2402c2aff2b716858713f3e1feded85c25e71bf829816ee5009402",
+  "vulkan-headers/LICENSES/Apache-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+  "vulkan-headers/LICENSES/MIT.txt": "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227",
+  "andarium": {
+    "gvdb/COPYING": "bdbcdaa7858872393e9d6b216bbdc8a23e99d98dd6cdb7cda19458025b9e19fc"
+  },
+  "host_notices": {
+    "mesa": {
+      "include/c99_compat.h": {
+        "sha256": "92445314d5fb3eff3a12eaf4cc864f9b459862a99594403b36ea79dfe149d267",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "include/no_extern_c.h": {
+        "sha256": "60883a8d2b2978b861ef686c5a9afb41cf91ffec7c56baca89c626e7fea2d385",
+        "bytes": [
+          0,
+          1289
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "licenses/BSL-1.0": {
+        "sha256": "9b9fea7520a816107fcac2598b7c0155222f16bc430e989706b22f4367f1df7d",
+        "bytes": [
+          0,
+          1649
+        ]
+      },
+      "src/c11/impl/threads_posix.c": {
+        "sha256": "61a87567a935f9a9b0b9bb69ea08226f88c292b4b6caa439e9bf7824cb93b29b",
+        "bytes": [
+          0,
+          68
+        ]
+      },
+      "src/c11/impl/time.c": {
+        "sha256": "b357df16c4214767b79405c9874294bb5fff7834d5d74d08993b05025435ae79",
+        "bytes": [
+          0,
+          1511
+        ]
+      },
+      "src/compiler/glsl/ast_array_index.cpp": {
+        "sha256": "90b89ba5278248b4b8b35933a4abd0025495dceaabaa3659cc962d350f9dae62",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/builtin_functions.cpp": {
+        "sha256": "28ce30fb1886cc8d4ddad9861586d5fc54b9dcbf2d4c1f09653b2627b665bd82",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/gl_nir_detect_function_recursion.c": {
+        "sha256": "238af76b1d48bdf05b2d66046a29f95fb0d9053e3bb4b4190b6df06c7cf4cb38",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_atomics.c": {
+        "sha256": "a8f3adbce1f384922e266f95bfcfd7f1697ff60fe010e09c2744c822a845227c",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_functions.c": {
+        "sha256": "939092bd61551c146a592f63d1aee417cd77fcb9a96bad530b3f1c4f911bc02d",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_interface_blocks.c": {
+        "sha256": "c52880dc01ccdcea233539a89e1b5d6c1e0535be58a67186324b213c8e24108d",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_uniform_blocks.c": {
+        "sha256": "4f12833035cc56eee62f4ec2c886e97adcf33355de330d652a2a6c530bfc2aaf",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_varyings.c": {
+        "sha256": "35ced0aa02e3e7dbbd461ce65d59134ea31050c6ab5368ca448f03358a85c8ea",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_link_varyings.h": {
+        "sha256": "cdee9df88a6eb2817f4fd5ca3b85022bfd01fd7d967f75c46fe0af04908e52f8",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_atomics.c": {
+        "sha256": "b3e5f80a4459d7e874dfbacf57d180393a18b543fd3d95eb8755a4d0fa77f333",
+        "bytes": [
+          0,
+          1215
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_blend_equation_advanced.c": {
+        "sha256": "f784ee9af6924b332561410691f6ade7595100bf2ac6e4dcb766c7d45e6ee031",
+        "bytes": [
+          0,
+          1215
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_buffers.c": {
+        "sha256": "5f4fd508a80e708378630839b00e183d5b736ce30ffe30f52efb97117da3a365",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_discard_flow.c": {
+        "sha256": "58dc11c73b0928a18fe15ecc0f28c78b935c021d1441d0e3cc1128b204f5dfbc",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_images.c": {
+        "sha256": "7e30c3c3ea00fd2121a039f3701ed6c6ea4cbd68b665d1159e5fc133cba20e80",
+        "bytes": [
+          0,
+          1150
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_named_interface_blocks.c": {
+        "sha256": "d1b912fb45d6e4cf71a90be201c0610f3b8ca5fbd70503862cd9c4ce3949028d",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_packed_varyings.c": {
+        "sha256": "a66c89a8fb9cf95948f9ffcf145578cf06f6ceff08dabbd05593e0c9d81614c4",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_samplers.c": {
+        "sha256": "b97aea113b1099522bdf1ee3b890c6565719eba975d561fc8e8d5f3e7ad52578",
+        "bytes": [
+          0,
+          1276
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_samplers_as_deref.c": {
+        "sha256": "028776a73cddbe655c2937d6fced1a10f97528a85305fe9bbeb44a53d31df684",
+        "bytes": [
+          0,
+          1326
+        ]
+      },
+      "src/compiler/glsl/gl_nir_lower_xfb_varying.c": {
+        "sha256": "9cdd2c3374e16c0e1c94e0194687517f7e488f13a0cd4c001434d88ef2f6d052",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/compiler/glsl/glsl_parser_extras.cpp": {
+        "sha256": "0d9a59d32a76a6b781b23e689e0d81633fa41cae1fa4a75b4c117befc27f9642",
+        "bytes": [
+          0,
+          1161
+        ]
+      },
+      "src/compiler/glsl/ir_builder.cpp": {
+        "sha256": "f9cc03e8e2027762c7d1460a440e6887c6db2a1ad2cfe6e15872cf38d940e3b6",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/ir_expression_operation.py": {
+        "sha256": "b7dc1491bbfa7f64758e7c71f167cca6e7164eaf658d856ae2172051c8950350",
+        "bytes": [
+          44846,
+          46002
+        ]
+      },
+      "src/compiler/glsl/ir_function_detect_recursion.cpp": {
+        "sha256": "844852c73bb2505732927fe3bee21942a847195202b8dcc3c85f8278196a1330",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/ir_list.h": {
+        "sha256": "301f348321c70d7fb8ce42e62e7e29527418cda2e9b87ea8a4c502e876ada714",
+        "bytes": [
+          0,
+          1161
+        ]
+      },
+      "src/compiler/glsl/linker_util.cpp": {
+        "sha256": "a4795687e0252429cbff7fd84021e969b655cd45989df5249cdf3651829c744f",
+        "bytes": [
+          0,
+          1158
+        ]
+      },
+      "src/compiler/glsl/linker_util.h": {
+        "sha256": "ab983e41ed76b7519f18c140d0a933509d438b8c5403134ac2fb9b6f14ff00eb",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/lower_builtins.cpp": {
+        "sha256": "bb5f0d588e6e600171f4c342aa9f5ab471cde8a0b9015f2a0332d8df91c058fb",
+        "bytes": [
+          0,
+          1150
+        ]
+      },
+      "src/compiler/glsl/lower_jumps.cpp": {
+        "sha256": "19ed317bec9c05cc3084a9482b37fb75e10668bbeca9cbeaea5fba2ae089dd8b",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/compiler/glsl/lower_packing_builtins.cpp": {
+        "sha256": "15aefb8476ae1af17328e0e236ea9099298dcd186b45d9bf1db0fbaf0743d6c0",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/lower_precision.cpp": {
+        "sha256": "7cb3beb503117dd6a4953b5a748ea58a479036881b34117e371c92067875449a",
+        "bytes": [
+          0,
+          1149
+        ]
+      },
+      "src/compiler/glsl/lower_subroutine.cpp": {
+        "sha256": "0920acb63c744942ddbc49464ad9e5441f8e75d6ae4bdd111a594f28f590d91c",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/compiler/glsl/opt_dead_builtin_variables.cpp": {
+        "sha256": "f450966dc4435a5452d1b59bc4be2c571079995285b28aa9fe2cce2bda084ecc",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/propagate_invariance.cpp": {
+        "sha256": "ae10cd5287894e1d1ebf63cd58e8a1462b8bc7813a39dcec1cfd130ec4718122",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/glsl/string_to_uint_map.h": {
+        "sha256": "673b6f02046530d906110af629bcfc3cd244b89d6d1b4c30be63c4ac6e408c74",
+        "bytes": [
+          0,
+          1158
+        ]
+      },
+      "src/compiler/glsl_types.c": {
+        "sha256": "f65adfed4f6748bebebcd07b673703c8a20d58d6e46c9b82d7f1d1892ac21985",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/libcl/assert.h": {
+        "sha256": "ef0469619e8383aab2c4f03f16f72dceb991a28ba608faf13ee782e4ca504816",
+        "bytes": [
+          0,
+          110
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_algebraic.py": {
+        "sha256": "e7a3903651edf5f0833580d674be5602e81ca2362ee77c77f279ac8f689d4aa7",
+        "bytes": [
+          0,
+          1131
+        ]
+      },
+      "src/compiler/nir/nir_builder.c": {
+        "sha256": "de9ecc21c9bbe30f0d19050bc9d8431ea3126eced64e193f3d2e7c39655d695a",
+        "bytes": [
+          0,
+          1179
+        ]
+      },
+      "src/compiler/nir/nir_builder_opcodes_h.py": {
+        "sha256": "4e5d3793177f6b2f43c05b589f75c4f881b58e788b25a273ef7f0bab3976d610",
+        "bytes": [
+          16,
+          1160
+        ]
+      },
+      "src/compiler/nir/nir_builtin_builder.c": {
+        "sha256": "c0a0175543ffa751eb549013cf44ce58e07f16d9f82aa53810c815f22da33373",
+        "bytes": [
+          0,
+          1189
+        ]
+      },
+      "src/compiler/nir/nir_builtin_builder.h": {
+        "sha256": "4c5132324a18771959a0d9c2e8a5825cae0bbacef870b7039c3d1da65362aaae",
+        "bytes": [
+          0,
+          1150
+        ]
+      },
+      "src/compiler/nir/nir_clip_cull_distance_io_utils.c": {
+        "sha256": "acda9dd638e805193bf9be5d87b7d9b4814339a2208c182dec64be6d78e4da19",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_clone.c": {
+        "sha256": "374bd8331a827d7a68bcb6abf8f41c639529de95437ecffae8f3dd457bd6c968",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/compiler/nir/nir_constant_expressions.py": {
+        "sha256": "51e8fc55fe5ca7623b04b005bfb3185857356533ed9fe9b5d81c99573b73fb22",
+        "bytes": [
+          981,
+          2137
+        ]
+      },
+      "src/compiler/nir/nir_convert_address_format.c": {
+        "sha256": "a468c1aa3cafc9730db6fe53e4ae69d1c89cd895d8ace39b2c9a714d19f43f36",
+        "bytes": [
+          0,
+          68
+        ]
+      },
+      "src/compiler/nir/nir_defines.h": {
+        "sha256": "d9787982a506c51386743b23b39735dc674d86a0fcf12b25bd1372181fbbac35",
+        "bytes": [
+          0,
+          73
+        ]
+      },
+      "src/compiler/nir/nir_divergence_analysis.c": {
+        "sha256": "7a778cc378dcddfd22b48be18ea408476ab85f9a6c57ee47ba03a87ffe91ded2",
+        "bytes": [
+          0,
+          1158
+        ]
+      },
+      "src/compiler/nir/nir_dominance_lca.c": {
+        "sha256": "d95be0b63cf87c1d91cbb690a53461bc92c858056e261cc3e41206345f205737",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/compiler/nir/nir_format_convert.c": {
+        "sha256": "3e492a1d5957e475000c468900dc23713320399ffed72c3ce2911ce38382e09a",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_from_ssa.c": {
+        "sha256": "4d3a0db157d7202b760b8c4c335b826bc31b681601e3cfa9107c7e69d5517910",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_gather_output_deps.c": {
+        "sha256": "f0c38f656f661fbf5603c1c3f797f62b2e2d59e8cce02e54e9d810db11d60330",
+        "bytes": [
+          0,
+          91
+        ]
+      },
+      "src/compiler/nir/nir_inline_sysval.c": {
+        "sha256": "f497ac97d366be10e06f4da8691822cf0663b1d3919cb1d061ee562a267934ae",
+        "bytes": [
+          0,
+          78
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_inline_uniforms.c": {
+        "sha256": "516806fd7f086bf81056b079f803f9af1485d14286b401fbffb2244f3625996b",
+        "bytes": [
+          0,
+          1166
+        ]
+      },
+      "src/compiler/nir/nir_instr_set.c": {
+        "sha256": "6ffc41baf54a38380552307463aa84403c84097e6245fb229599f2d4f40f038d",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/compiler/nir/nir_intrinsics_c.py": {
+        "sha256": "8d370347106954ca7b810dcd276a632b2171840ef3eb884d696a790bd1f25a8e",
+        "bytes": [
+          62,
+          1205
+        ]
+      },
+      "src/compiler/nir/nir_intrinsics_indices_h.py": {
+        "sha256": "ea68fe7a3f1fe3b46a73c62d0530d37213fd8c68235eb4d53f511895fcfea61e",
+        "bytes": [
+          17,
+          1200
+        ]
+      },
+      "src/compiler/nir/nir_io_add_xfb_info.c": {
+        "sha256": "368f9e90b5ee1c1eb5f8e66e4328ac0ca8c3348a55dda26957ae44d155be1018",
+        "bytes": [
+          0,
+          85
+        ]
+      },
+      "src/compiler/nir/nir_legacy.c": {
+        "sha256": "3206f635043978fb5da8b2b91695a4db4c76932764fa06872eabdfdbf09b51b3",
+        "bytes": [
+          0,
+          108
+        ]
+      },
+      "src/compiler/nir/nir_loop_analyze.c": {
+        "sha256": "bf4d526c84836ec2d4fe91e696e4645a8bc4535ad19abe038d9cb1fafa5574f8",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/compiler/nir/nir_lower_alpha.c": {
+        "sha256": "a844730a07c84a91070fe3a9729597532c85064d01c92f8cfd6d204aaea82a0c",
+        "bytes": [
+          0,
+          110
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_alu.c": {
+        "sha256": "55325eea5e763f663c9f782bd5ccb13e5748decc2c8f2a040e5b3df2ce01fbbb",
+        "bytes": [
+          0,
+          1185
+        ]
+      },
+      "src/compiler/nir/nir_lower_alu_width.c": {
+        "sha256": "c8462fc4bdae7e74b76c1e0351674104706d19eb03e3cad9531dd73612cb2775",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/compiler/nir/nir_lower_atomics_to_ssbo.c": {
+        "sha256": "1257762c430af55c76fb033ce82d17791ad52260c7eb994f9df0dfb2bd7e4946",
+        "bytes": [
+          0,
+          1203
+        ]
+      },
+      "src/compiler/nir/nir_lower_bitmap.c": {
+        "sha256": "845c9fee62d0cd364384e10345fd165ba47af69cb6a72e9e6b5695e2146b3605",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/compiler/nir/nir_lower_blend.c": {
+        "sha256": "2f8d2d670740bd1079d5b4d2154e38d574a3176e5f4ea97770ffb8ec795d9f40",
+        "bytes": [
+          0,
+          1232
+        ]
+      },
+      "src/compiler/nir/nir_lower_clip.c": {
+        "sha256": "6befdc33ffa5003a0217437edfddf5ae79dbfa430804951e5c5dcccad0c0e4d0",
+        "bytes": [
+          0,
+          1203
+        ]
+      },
+      "src/compiler/nir/nir_lower_clip_disable.c": {
+        "sha256": "e28128d558da3b08ca5f42962222d64cdeed4690a3b40621805321c1a6d7a4a5",
+        "bytes": [
+          0,
+          1227
+        ]
+      },
+      "src/compiler/nir/nir_lower_clip_halfz.c": {
+        "sha256": "64072939180e266e3dca98515cf19c09b562a277d420c490bf4a9ccfbf5f519a",
+        "bytes": [
+          0,
+          1162
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_const_arrays_to_uniforms.c": {
+        "sha256": "89df14243657991380d68dcd7149680fcb89e19221d8c46fe722831bb8d66866",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_lower_continue_constructs.c": {
+        "sha256": "1e8219314e7a98c6def0adf78bbfcb91df4af51f9a785cd84db0a93dcdcf518d",
+        "bytes": [
+          0,
+          1158
+        ]
+      },
+      "src/compiler/nir/nir_lower_cooperative_matrix.c": {
+        "sha256": "0a40680a18156807c43e96a4e25901f64ea74063e1c59694cd11a09d0915a87d",
+        "bytes": [
+          0,
+          72
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_lower_discard_if.c": {
+        "sha256": "8a2ab3e1182694335af6c393a1a99af2ae0ea0e58f135a22a40ccda3fd6de32a",
+        "bytes": [
+          0,
+          1157
+        ]
+      },
+      "src/compiler/nir/nir_lower_double_ops.c": {
+        "sha256": "aa5be619bc897b49c24fd17d47903c4830899b71dc7a6e4edd2abdb291558765",
+        "bytes": [
+          0,
+          1158
+        ]
+      },
+      "src/compiler/nir/nir_lower_flatshade.c": {
+        "sha256": "e19b05fe8411769e3c06966b7a45aa1022d8b2625344e6234827b45c086129e7",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/compiler/nir/nir_lower_fp16_conv.c": {
+        "sha256": "b1e90db1de2c6839bcd78e2aa65118409660d853ab17fe7de3808ecffc5cc7a4",
+        "spans": [
+          {
+            "bytes": [
+              0,
+              1156
+            ]
+          },
+          {
+            "bytes": [
+              1184,
+              2530
+            ]
+          }
+        ]
+      },
+      "src/compiler/nir/nir_lower_frexp.c": {
+        "sha256": "434c0327a38852ee359344241fa6c4618bf184d56cf8f0e03766b61f909fc1d6",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/nir/nir_lower_goto_ifs.c": {
+        "sha256": "8f30abdca85522c6cb130aa6b6ba1c27126a49cc183fcd0da0aac756e8361633",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/compiler/nir/nir_lower_halt_to_return.c": {
+        "sha256": "07b001d5e5fbd2ca182f23358330d837305c83fd8c1a102d6923c8d0e57097d8",
+        "bytes": [
+          0,
+          77
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_lower_helper_writes.c": {
+        "sha256": "1e6902633f326f3e57ce10dc0281eaa69e2fa385a6434d4c802f1cdb26a95833",
+        "bytes": [
+          0,
+          1198
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_indirect_derefs_to_if_else_trees.c": {
+        "sha256": "2dbaf2d204a854efcb120c2a3df06b67f137670b805d636b7736bf6472d1ae0d",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_lower_int_to_float.c": {
+        "sha256": "7664886f1011b6291d23a63253947c9aa593a2c09027ae517a14943de153ed96",
+        "bytes": [
+          0,
+          1215
+        ]
+      },
+      "src/compiler/nir/nir_lower_io_array_vars_to_elements.c": {
+        "sha256": "00a84fd75b2c82b06cf785282abc4480d2b1888a455b1bdde2f325a0d3dce0d4",
+        "bytes": [
+          0,
+          1152
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_lower_io_to_scalar.c": {
+        "sha256": "d5c168a3f69bfc3ef88e7c486851ae6606cd3af5d00d94891cb0c4fc922b61e0",
+        "bytes": [
+          0,
+          1146
+        ]
+      },
+      "src/compiler/nir/nir_lower_is_helper_invocation.c": {
+        "sha256": "7d3150e35dc7c1943dd4750aa5a090ccc375d11af77b4101213a556026f930d0",
+        "bytes": [
+          0,
+          1149
+        ]
+      },
+      "src/compiler/nir/nir_lower_load_const_to_scalar.c": {
+        "sha256": "c23dd2c644a221f235b686063705a9850683458c5757f5c8add90fcfe219631c",
+        "bytes": [
+          0,
+          1146
+        ]
+      },
+      "src/compiler/nir/nir_lower_mediump.c": {
+        "sha256": "11691062cfaf63ab40eedf0ca45486008efd23daf111b1f3a344b89285e94e9b",
+        "bytes": [
+          0,
+          1202
+        ]
+      },
+      "src/compiler/nir/nir_lower_mem_access_bit_sizes.c": {
+        "sha256": "11fd514d59f57524d66bbb5c9c754e2e48e5d99dec57d386665f7ee7d9b45773",
+        "bytes": [
+          0,
+          1192
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_memcpy.c": {
+        "sha256": "5499a716bf8b9173bca340de257690777d746bec8802432df0427157a170a2fc",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_lower_memory_model.c": {
+        "sha256": "c3a1e725039355b1189479817d85641d825083f5e22b12f550443938df72c07e",
+        "bytes": [
+          0,
+          1158
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_pntc_ytransform.c": {
+        "sha256": "580ddccd73a8aa5e3e0474889a5c3a27ca41fdcba6f9fd85c217fdac09ac4d1b",
+        "bytes": [
+          0,
+          1149
+        ]
+      },
+      "src/compiler/nir/nir_lower_point_size.c": {
+        "sha256": "b505c0dfc69fe9c93d604a9415e239366896877b39f82eab4914e5b5228616ce",
+        "bytes": [
+          0,
+          1154
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_point_smooth.c": {
+        "sha256": "ce56763f5239db6ebc85dfc8aeb82d9c989c6fb817a7007236f6d43a3d175659",
+        "bytes": [
+          0,
+          1166
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_reg_intrinsics_to_ssa.c": {
+        "sha256": "17fb6905d3ad8985df1bebe286802bce5f06c1ff474dce1da74bac006deae563",
+        "bytes": [
+          0,
+          110
+        ]
+      },
+      "src/compiler/nir/nir_lower_robust_access.c": {
+        "sha256": "13254980fd29ffa2c63d3d4625012037beaf0eeb6ed6826bb6a6f429727ba223",
+        "bytes": [
+          0,
+          108
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_sample_shading.c": {
+        "sha256": "6c09904cab629f850bd54c8147d0c1d6d1b692cedc1dd499e660c7b48e86fdbf",
+        "bytes": [
+          0,
+          1147
+        ]
+      },
+      "src/compiler/nir/nir_lower_subgroups.c": {
+        "sha256": "c30e55e3666e352257995dc6937850a9bcd61284a46ea5a9d9c45ef8c5146b48",
+        "bytes": [
+          0,
+          1192
+        ]
+      },
+      "src/compiler/nir/nir_lower_sysvals_to_varyings.c": {
+        "sha256": "367bf08f33fc2bb5e025332c08a41535166d8e680cf5767e132a99366777fb35",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/compiler/nir/nir_lower_task_shader.c": {
+        "sha256": "9952a67e34fd2f24ba38b6fb4ded7b27760edc05bd76e518cb18c61ac5511abc",
+        "bytes": [
+          0,
+          1194
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_lower_terminate_to_demote.c": {
+        "sha256": "bb2b11bd3110f9c14b45a9e280d2890aebb1f30255ea04ff966e1b7d9cc25c8a",
+        "bytes": [
+          0,
+          75
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/compiler/nir/nir_lower_tess_coord_z.c": {
+        "sha256": "e27c305a692ed00012aad24ec6916762924961e2e364eeec563e4d8476b4c729",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/compiler/nir/nir_lower_tex.c": {
+        "sha256": "dcd7f16bba8a44c46bec9595e345e4414b57fb506b3159f9780bb95565593189",
+        "bytes": [
+          0,
+          1185
+        ]
+      },
+      "src/compiler/nir/nir_lower_texcoord_replace.c": {
+        "sha256": "423c8997bdc2be6349b25609f9690e88cf2783dc6d1e2897f69f348dae4c6a57",
+        "bytes": [
+          0,
+          1220
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_lower_two_sided_color.c": {
+        "sha256": "9750eadc46cde90c78b04cd3f8d943d9f68c447757b71f16657eaa59e777ae91",
+        "bytes": [
+          0,
+          64
+        ]
+      },
+      "src/compiler/nir/nir_lower_ubo_vec4.c": {
+        "sha256": "160b81683cf2fcd20e8ec7fbb761d16a8979426b28c84c53d878ae2d84abab5d",
+        "bytes": [
+          0,
+          1148
+        ]
+      },
+      "src/compiler/nir/nir_lower_uniforms_to_ubo.c": {
+        "sha256": "0ec181f28aaf832ff12418672619e589f022d13f57307d5737a918d311295c7b",
+        "bytes": [
+          0,
+          1171
+        ]
+      },
+      "src/compiler/nir/nir_lower_view_index_to_device_index.c": {
+        "sha256": "e531ae04de3e917af9eec64f2f98cd394cdaafe0ed3c85bfa8003c2442f415fd",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/compiler/nir/nir_opcodes_c.py": {
+        "sha256": "4dce895ba095935b88e01295d091b8cf581451395bdcc6a52a01c20d37b1e0a9",
+        "bytes": [
+          0,
+          1181
+        ]
+      },
+      "src/compiler/nir/nir_opt_access.c": {
+        "sha256": "d14de079cc1421a9ef4f186efe313d82291de6d7678c0c6ffb8179a26b387120",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_opt_cse.c": {
+        "sha256": "c3be7f48f1603b3fbabfe79f055becfe7fd59684ddbd91d74c3c93e4ee1917b0",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/compiler/nir/nir_opt_dce.c": {
+        "sha256": "d0a63d41412452f9584b2293fb815494ae6adc2fd2d5c44bd259cfd4f2550ca5",
+        "bytes": [
+          0,
+          137
+        ]
+      },
+      "src/compiler/nir/nir_opt_dead_cf.c": {
+        "sha256": "fafb450dad79ebc4e98d6f887c26cfc560c286071389bbb8346f362d105ca3af",
+        "bytes": [
+          0,
+          1211
+        ]
+      },
+      "src/compiler/nir/nir_opt_licm.c": {
+        "sha256": "ee3e17f1d74b97f99dcd7eaadb39dd655a438309c57ffa8ff8f3a9b9bca82d87",
+        "bytes": [
+          0,
+          74
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_opt_move.c": {
+        "sha256": "37275fbaac44ea369eb2c3e13b519360591310f28bcc6fec38ae61169f4723b9",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/nir/nir_opt_offsets.c": {
+        "sha256": "57018f24aff84959a54132df5ef592a2ec3498f8ef2e4c97ea7889de8ff7fbe0",
+        "bytes": [
+          0,
+          1194
+        ]
+      },
+      "src/compiler/nir/nir_opt_phi_precision.c": {
+        "sha256": "fa4cfd494aea40300248ec7f7c88067021fc3ebba11d5cafba91dca0df7e5015",
+        "bytes": [
+          0,
+          1150
+        ]
+      },
+      "src/compiler/nir/nir_opt_remove_phis.c": {
+        "sha256": "bf917dd38be0a8583ba109c5cb57af91f241e17665f336986b186589ce01ab55",
+        "bytes": [
+          0,
+          1211
+        ]
+      },
+      "src/compiler/nir/nir_opt_sink.c": {
+        "sha256": "7fd259f79e1acc53496e30ed55378c65ce848eec5b3cf910507f2f61dff17d98",
+        "bytes": [
+          0,
+          1348
+        ]
+      },
+      "src/compiler/nir/nir_opt_varyings.c": {
+        "sha256": "752df651be80e17141057ad47d7df14edf41eb0c2110a13970dadd2ae44982b1",
+        "bytes": [
+          0,
+          91
+        ]
+      },
+      "src/compiler/nir/nir_opt_vectorize.c": {
+        "sha256": "89b5999aa00f1237b6dc9bc315e9ee47dd3b44ff9cfb5f49474cc548385c9cd3",
+        "bytes": [
+          0,
+          1154
+        ]
+      },
+      "src/compiler/nir/nir_opt_vectorize_io.c": {
+        "sha256": "c31cdb1da8b7579bb7c6e11c45af13b6e17318e9e68bb6c0924cfb87a327353e",
+        "bytes": [
+          0,
+          88
+        ]
+      },
+      "src/compiler/nir/nir_passthrough_gs.c": {
+        "sha256": "30c1dcd5641ccca6f3e755ffbf043e47488245155765e8a22db8dabed3ea13a1",
+        "bytes": [
+          0,
+          1152
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/nir/nir_remove_tex_shadow.c": {
+        "sha256": "9a16018c920ff1174005fe13b02333b702b1b6098656aa683524a5ffc06fdf51",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/compiler/nir/nir_search_helpers.h": {
+        "sha256": "2d51f1c4269d99bdb966685da32dff86b786c74c9f15c3b90a1a9c13e1ac6582",
+        "bytes": [
+          0,
+          1203
+        ]
+      },
+      "src/compiler/nir/nir_serialize.c": {
+        "sha256": "6ebe47bc7e944304fdbbcf78aa79b706e9c31e1f650840cd8948cadbcb1a8715",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/compiler/nir/nir_softfloat.h": {
+        "sha256": "ec490c4cf0a519323e1946e1bf7327ae9e875b9e366ec7ac95f9c18d988ff41d",
+        "bytes": [
+          0,
+          1197
+        ]
+      },
+      "src/compiler/nir/nir_split_64bit_vec3_and_vec4.c": {
+        "sha256": "4d4592110af88fd0ec35f1f1c6753aa838e8f6793729db09ccc064fcbd1c2530",
+        "bytes": [
+          0,
+          1212
+        ]
+      },
+      "src/compiler/nir/nir_to_lcssa.c": {
+        "sha256": "b7add699edfdc04459a015f449b411a30449a1d94020d16c03fbdd6097dfa8c5",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/compiler/nir/nir_unlower_io_to_vars.c": {
+        "sha256": "065bfe39da7aa57bd36542f4b1edccf593e5912e430f1ff105930447f92c31f4",
+        "bytes": [
+          0,
+          85
+        ]
+      },
+      "src/compiler/nir/nir_use_dominance.c": {
+        "sha256": "f1731a6595c0e0bdf9d859e59f8a0e99da21e19ef53394f219a89896e690ceab",
+        "bytes": [
+          0,
+          124
+        ]
+      },
+      "src/compiler/shader_enums.c": {
+        "sha256": "12ab59ee32209d1550aa671602c168a913f555b020dcdcde46cec5b4a584953b",
+        "bytes": [
+          0,
+          1235
+        ]
+      },
+      "src/compiler/spirv/gl_spirv.c": {
+        "sha256": "14d8f9dd4f8d7ec3f603d6ba58ce16fc6f77ef07594c56f2859194a109aae030",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/compiler/spirv/spirv.core.grammar.json": {
+        "sha256": "db8581272b63d232268094a47b68d18a0464fc911e06004d57419924fe660ba4",
+        "bytes": [
+          18,
+          350
+        ],
+        "format": "json-lines"
+      },
+      "src/compiler/spirv/spirv_info_gen.py": {
+        "sha256": "32ccdb2ddf479dfacbf778009d84cf212e9dcc994dea8cf3cddc9a2719afb88e",
+        "bytes": [
+          17,
+          95
+        ]
+      },
+      "src/compiler/spirv/spirv_to_nir.c": {
+        "sha256": "7bf26fd1f0ab072db5824b55915d83c101aeabdf3557ba4244e67da0e25332af",
+        "bytes": [
+          0,
+          149
+        ]
+      },
+      "src/compiler/spirv/vtn_alu.c": {
+        "sha256": "4b42870bb7988f099f50fbee975c296edd85f2e79e5bba95e966b414a7898923",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/compiler/spirv/vtn_amd.c": {
+        "sha256": "aa49bf1d21807eab4e3f8589acf6e1b0eb233f9b18ee5e657e2b32ef8bf6d804",
+        "bytes": [
+          0,
+          106
+        ]
+      },
+      "src/compiler/spirv/vtn_bindgen2.c": {
+        "sha256": "c7cddaa52665ff0a348c0643a5f5ca13523e9184e3f80c3db8e998ed11e54d98",
+        "bytes": [
+          10789,
+          11038
+        ],
+        "format": "c-strings",
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/compiler/spirv/vtn_cfg.c": {
+        "sha256": "70207baae54beecf253ae962f512dc0b8d67fa21727dab045d871bbc71014c20",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/compiler/spirv/vtn_cmat.c": {
+        "sha256": "96e63c3267026ac36fd40e14bd9dbab22395f8e18dea10404d93a49230a413cf",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/compiler/spirv/vtn_debug.c": {
+        "sha256": "3f42ecf08bf42affc414b8b9d88e051421519412caa59ac14b971caf507ef490",
+        "bytes": [
+          0,
+          147
+        ]
+      },
+      "src/compiler/spirv/vtn_opencl.c": {
+        "sha256": "6edb7a7a0b81d076812ddef1acd2601c3d81e148db1c06392cd02364a4cc4a34",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/compiler/spirv/vtn_structured_cfg.c": {
+        "sha256": "46d57f0fe8b41a6cd2d50fc813e0f6ea6cbb2977c90a44ed80cded1d4aaa7b2e",
+        "bytes": [
+          0,
+          82
+        ]
+      },
+      "src/egl/drivers/dri2/egl_dri2.c": {
+        "sha256": "795d6cc87f5943ed3bef9b5b12c02cadebf211e6ca69e730f6061bd8800b7e8a",
+        "bytes": [
+          0,
+          1243
+        ]
+      },
+      "src/egl/drivers/dri2/egl_dri2.h": {
+        "sha256": "369d9f522a186b67dc55c861d90766946dc87036c1780d0e1bb35aaadb76dfa6",
+        "bytes": [
+          0,
+          1218
+        ]
+      },
+      "src/egl/drivers/dri2/platform_device.c": {
+        "sha256": "4b6798b8763f58b48d68497cf2a85c711754403bc31b5743bd155326bb6ce0ef",
+        "bytes": [
+          0,
+          1279
+        ]
+      },
+      "src/egl/drivers/dri2/platform_surfaceless.c": {
+        "sha256": "fa0467b5046d21f3229d0abe909aab2718b27d4c11dc136fad9970bbb2acda39",
+        "bytes": [
+          0,
+          1200
+        ]
+      },
+      "src/egl/main/eglapi.c": {
+        "sha256": "18972f561c8468752afd97a89f73e0694d40a1bbc1972a6a5268797bf6d34841",
+        "bytes": [
+          0,
+          1416
+        ]
+      },
+      "src/egl/main/eglarray.c": {
+        "sha256": "282b423139ea2d8fa6dff63fe6fb727d89c227c9824afbb248694d238e4b9019",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/egl/main/eglconfigdebug.c": {
+        "sha256": "f950c22036cf080f20d2e9aaf639389fbcdf72187c5ab40f935947d13796c417",
+        "bytes": [
+          0,
+          1227
+        ]
+      },
+      "src/egl/main/eglcurrent.c": {
+        "sha256": "b58ab9d74e30ad847d25990365449b8987a27de64ae91a20e723cbfd6291003b",
+        "bytes": [
+          0,
+          1349
+        ]
+      },
+      "src/egl/main/egldevice.c": {
+        "sha256": "e020a5fb96ab988e84a7e3ab6f07f175308c62b83fe0302da83360f3b91420df",
+        "bytes": [
+          0,
+          1330
+        ]
+      },
+      "src/egl/main/eglimage.c": {
+        "sha256": "8b6d33543c06e3ba7e39d178b2fadf5653d0b02efafff14a181d99291d440fa5",
+        "bytes": [
+          0,
+          1385
+        ]
+      },
+      "src/egl/main/egllog.c": {
+        "sha256": "54cca28f801ea80019d45858e9b2025a9b124501dbc031b53869c5293d97200d",
+        "bytes": [
+          0,
+          1411
+        ]
+      },
+      "src/gallium/auxiliary/cso_cache/cso_cache.c": {
+        "sha256": "cbee2c4cce3b5dcff1a1a0329dd5dad0876f4741474bce1d201e92fb3204b595",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/cso_cache/cso_cache.h": {
+        "sha256": "36c514287871c3e89e657e6e393882cbce0d1a0c8a36bc86a9fcdbf850052e6b",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_cliptest_tmp.h": {
+        "sha256": "42a5e7900522a70c5f3fd48fbd3c59d472a1b74f151977fb7fdf697d1f62d446",
+        "bytes": [
+          0,
+          1323
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_decompose_tmp.h": {
+        "sha256": "f1464e45316d001cfa9919fe74fe1a590dfe6944a1f3e08ce541afff893fc767",
+        "bytes": [
+          0,
+          1268
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_fs.c": {
+        "sha256": "3ab5df75156b24e711d96f163286f3ce534dbfef6006277ca80ddba35b515e21",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_gs.c": {
+        "sha256": "d8877b661ad6dd46df89ac89b11deb32e7f4b4e7be30eb00dc08065c5c667472",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_mesh.c": {
+        "sha256": "517a122f1eabfec905a128cea65aeff384538b5c03687fd7f41888fe92bad946",
+        "bytes": [
+          0,
+          1285
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_nir_lower_opcodes.py": {
+        "sha256": "e913e59f502d1231efe0280c09d75c32661d64f41ab2670bb7ecd4b0c3b622b0",
+        "bytes": [
+          0,
+          80
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_pipe_aaline.c": {
+        "sha256": "594ac049905523b9fd405dac505bc8b7c4493daf4042be276e8f1b7f9c00a275",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_pipe_aapoint.c": {
+        "sha256": "2ac23653722f3ab24e56685f9a357e481e48381f0a1d6c24010335dc97a9b33d",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_prim_assembler.c": {
+        "sha256": "5e4a8aa25e33551f5cd834eacbfa34098da7492f53b9d8583f6aea6371ade8f8",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_pt_vsplit.c": {
+        "sha256": "dd2cdc9106f8e2f9a30918f05668f85bf639299ecd2ca0b6280ee540b8fa5f52",
+        "bytes": [
+          0,
+          1184
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_split_tmp.h": {
+        "sha256": "f2554505a806f4ed99df6dda3e6e5ab4366fcc2ea626cac5a9c931a4b3709087",
+        "bytes": [
+          0,
+          1179
+        ]
+      },
+      "src/gallium/auxiliary/draw/draw_tess.c": {
+        "sha256": "4009dd8c5aba408d2b155346e0cd8137b0e38d027984347a03ae74cca0833770",
+        "bytes": [
+          0,
+          1285
+        ]
+      },
+      "src/gallium/auxiliary/driver_ddebug/dd_context.c": {
+        "sha256": "270b16af612ab68c4be85f43063d0c3e5593b35c671ec9006e74ed449b4f56db",
+        "bytes": [
+          0,
+          1378
+        ]
+      },
+      "src/gallium/auxiliary/driver_noop/noop_pipe.c": {
+        "sha256": "3ed7f6c04ecaa23084beb62a2e2a945fcde43a30c45828fdedbd29421c7e66d4",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/gallium/auxiliary/driver_trace/enums2names.py": {
+        "sha256": "04dfe1abe8dee753624733dff72fd4521237b178b5202281386e02717598dabf",
+        "bytes": [
+          23,
+          1401
+        ]
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_arit.c": {
+        "sha256": "af9e20716a3e82422135d76cf3dc084c2283ad5b8b4dd5023c252686717de0d4",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_arit_overflow.c": {
+        "sha256": "fb249209985a3721d77bb40d7e0b6c1e97797aba64432e357d7fc7f99c17932b",
+        "bytes": [
+          0,
+          1309
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_bitarit.c": {
+        "sha256": "6661b87185e2a7b8bca28f5ed387daecdce733d5f0e70013310e9e3fc3e0d5b7",
+        "bytes": [
+          0,
+          1346
+        ]
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_coro.c": {
+        "sha256": "1f5b368876192a3dee89bee6c6b2bb9a7ae90e42ae0e8843ea650a16ebd06d51",
+        "bytes": [
+          0,
+          1285
+        ]
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_debug.cpp": {
+        "sha256": "01b68dff2a3e483baa97031d6b74f835ed81d711e98421032c0b7365c746a286",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_format_aos_array.c": {
+        "sha256": "7e65d7f083ea1ee07b03813879a17b7545f2c478de6909e966f8f49d90dd870f",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_format_s3tc.c": {
+        "sha256": "ccccb14b7826332b5ea5b4dd44cfb3d9264cfd87cc09a5746690b417a3810c48",
+        "bytes": [
+          0,
+          1351
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_ir_common.c": {
+        "sha256": "87ac07777286d733ba23bc9e3622b087913cb4d5b6c80726505af6fe2a23941a",
+        "bytes": [
+          0,
+          1358
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_jit_sample.c": {
+        "sha256": "32f0d2565250c3c2e34837e7b830d4a0b2222e7ecb2c144e7b739b40c8c852bf",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_jit_types.c": {
+        "sha256": "dab84610a0b21c2c2c47569f8d26aa6bf2bc8022ad048be941b4ed528ddc0dda",
+        "bytes": [
+          0,
+          1151
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_limits.h": {
+        "sha256": "c7186c2a5346b7fb1fea67db0402744eb8fe20c320cc9a992c3d929c73e92f70",
+        "bytes": [
+          0,
+          1351
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_nir_aos.c": {
+        "sha256": "c59c048815acc8d8b4f65a317cdf6a299ec5c7e59d2f54526cdd0b98b6e3f559",
+        "bytes": [
+          0,
+          1284
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_nir_lower.c": {
+        "sha256": "78496ec329e67692fb87969a7a77fbd1693c570ea2a1234904fbb102b90ddec6",
+        "bytes": [
+          0,
+          99
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_nir_no_integer_algebraic.py": {
+        "sha256": "af275b72aaa341a8aa7b247d1647e0b1cce3e4759b61e60f73232b89c6edda8f",
+        "bytes": [
+          0,
+          94
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_tgsi.c": {
+        "sha256": "78795afb6a90dfdcd5f8115a5f13be4ee5a59e5c57ae237a3bffc66e4f0e2e5e",
+        "bytes": [
+          0,
+          1441
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/gallivm/lp_bld_tgsi_action.c": {
+        "sha256": "649a1177488f21e50f598a9f003afbaf5ddbf3b5ceca8149dc806ec7eff980d6",
+        "bytes": [
+          0,
+          1415
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/hud/font.c": {
+        "sha256": "2259024b8d5a5ffe04f89741c738060119b2f94388897ca2b539ecb0ab568818",
+        "bytes": [
+          0,
+          2625
+        ]
+      },
+      "src/gallium/auxiliary/hud/hud_context.c": {
+        "sha256": "066c706b041196d00c3cd50226696fc8db9797c76e33909a0b3d521ca6575b22",
+        "bytes": [
+          0,
+          1347
+        ]
+      },
+      "src/gallium/auxiliary/indices/u_indices.c": {
+        "sha256": "6cbe783040269a00494543df3dd439259ac03cb3cdc0565ea9ba1d82d9ad19f7",
+        "bytes": [
+          0,
+          1173
+        ]
+      },
+      "src/gallium/auxiliary/indices/u_primconvert.c": {
+        "sha256": "4759b731c25033a13c04e4a33fde8ca3352f5a0466532dd3c087703383730e41",
+        "bytes": [
+          0,
+          1233
+        ]
+      },
+      "src/gallium/auxiliary/nir/nir_to_tgsi_info.c": {
+        "sha256": "6e49db82093270382bf640b5d782d1f52b0c75d3535043971549a1a47f905ff6",
+        "bytes": [
+          0,
+          1195
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/nir/tgsi_to_nir.c": {
+        "sha256": "2bd9b3dcc27e7767da174ff04d946771fa0287e6628e382fa67b39b7b0f979e6",
+        "bytes": [
+          0,
+          1210
+        ]
+      },
+      "src/gallium/auxiliary/pipe-loader/pipe_loader.c": {
+        "sha256": "c6fcc95a83ec4644f34729911d359efd9991f3bfeec847ffab231f5972443977",
+        "bytes": [
+          0,
+          1325
+        ]
+      },
+      "src/gallium/auxiliary/pipebuffer/pb_cache.c": {
+        "sha256": "931994efe168ec826ef6bc9bea4ef38bb20bc13a0e706a8ce94dedfcff02d3bb",
+        "bytes": [
+          0,
+          1375
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/auxiliary/pipebuffer/pb_cache_reaper.c": {
+        "sha256": "7d7453ede1fd8d7db8aab8c17647cedc9eb488df0619a04dd0931e628518ccf7",
+        "bytes": [
+          0,
+          38
+        ]
+      },
+      "src/gallium/auxiliary/tessellator/tessellator.cpp": {
+        "sha256": "c5c986fe2c31ccb674e6c980895d5adc93cd1d24990d9354b5e63a876355db36",
+        "bytes": [
+          0,
+          1117
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_build.c": {
+        "sha256": "438c0915300a3f5ce7b3a3299a4b1f4899b1d5dcc34a62de68410f919d8251cd",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_dump.c": {
+        "sha256": "c6461fcc21eb54a8ebe37d8e6bef8590d786ef707a5a5e94c0adc5463c68775c",
+        "bytes": [
+          0,
+          1332
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_exec.c": {
+        "sha256": "7abd5343f7d18e8558f294ec7572a1614c25c2c81608768ac06c0f2acb7b5436",
+        "bytes": [
+          0,
+          1390
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_info.c": {
+        "sha256": "fcea30372163c9f4b284cd07041c8e7860649a84c23ba2fd5ae7763daafe2598",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_iterate.c": {
+        "sha256": "7190d2c3ccc559ed8df54379d7d06c1a611c4421d27f7ffcc260dc87cd5ef6cc",
+        "bytes": [
+          0,
+          1326
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_scan.c": {
+        "sha256": "7a862adf15a241465feab41c790c607ff76f089fa0c3ee4246b3cb53323529bb",
+        "bytes": [
+          0,
+          1379
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_strings.c": {
+        "sha256": "ede7dc51205d0e1c87877cc456eac0d53656825a0e67b6b461aeb14c2e071aeb",
+        "bytes": [
+          0,
+          1368
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_ureg.c": {
+        "sha256": "f395dcd9a7533cd375b33bb6e3a51fd9eb7afb6deefbaecd25b6ccdcba137926",
+        "bytes": [
+          0,
+          1332
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_ureg.h": {
+        "sha256": "583e36fe0974a72d686a4869476ad9922d077440169264f7a2cf835299fe2221",
+        "bytes": [
+          0,
+          1332
+        ]
+      },
+      "src/gallium/auxiliary/translate/translate.h": {
+        "sha256": "586c17c0fbb5a0e39c0de2e3bdb2f45eed78e5d78f762e3f1651c248b9017d7f",
+        "bytes": [
+          0,
+          1173
+        ]
+      },
+      "src/gallium/auxiliary/translate/translate_generic.c": {
+        "sha256": "2828932c13ac5fdd19bc86ad27c42a50dbe6d89a3a1397ac02daa21e87e5234b",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/util/u_blitter.c": {
+        "sha256": "2f1494ce954fdef7e03d5a69586bdeaa2e7019b32b5b02485bbf126eb149de5c",
+        "bytes": [
+          0,
+          1318
+        ]
+      },
+      "src/gallium/auxiliary/util/u_debug_cb.h": {
+        "sha256": "6ef50fe0c5514da88e51483ca329812a6e2edfba8e0fba9e24d4aa6bdb735bbf",
+        "bytes": [
+          0,
+          1162
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/util/u_draw.c": {
+        "sha256": "eb5472ce7452afb96dd3572152378210cf3aaaaddfe0b07b5f66966a2836aff9",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/util/u_dump_defines.c": {
+        "sha256": "7360509ff375d8aa66db6151c9cab802e86fe5fa61fc4c373dcca3b2a66c898d",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/util/u_dump_state.c": {
+        "sha256": "5817eb119d7d63a0903f04f6cec5717b6f69e268810479c6c9e21b1878ba10a4",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/util/u_framebuffer.c": {
+        "sha256": "e44b31a641dfbc9250c689b1112b9303cf04fa2df12c3c921b8ae1279134c3b0",
+        "bytes": [
+          0,
+          1325
+        ]
+      },
+      "src/gallium/auxiliary/util/u_gen_mipmap.c": {
+        "sha256": "5a9faee7eae155a4bf8566d691a912878ee9c3375d129e8bfa9c649be94a9825",
+        "bytes": [
+          0,
+          1423
+        ]
+      },
+      "src/gallium/auxiliary/util/u_helpers.c": {
+        "sha256": "8e258d7184195bcefdfae743f8465f350b2382e3ffc6be60e6092dc2cfd6084e",
+        "bytes": [
+          0,
+          1349
+        ]
+      },
+      "src/gallium/auxiliary/util/u_live_shader_cache.c": {
+        "sha256": "b159d0fddf4040188568fe1902a01324268bb00cc3e798f64b3df8d8c50ba308",
+        "bytes": [
+          0,
+          1195
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/auxiliary/util/u_prim_restart.c": {
+        "sha256": "5ec0046faea3c92fcc4d5c148d01e8cc99716d6195d2b20761b92286041b33d5",
+        "bytes": [
+          0,
+          1170
+        ]
+      },
+      "src/gallium/auxiliary/util/u_pstipple.c": {
+        "sha256": "cd5f0bf28ee142a55b3dc329488e159e85c1ac9d96a78535219804ddd42ce821",
+        "bytes": [
+          0,
+          1357
+        ]
+      },
+      "src/gallium/auxiliary/util/u_range.h": {
+        "sha256": "9c8baa2d78e218c997266de7e8cbfc2a9dc301935a879de16e84bc6b7817be15",
+        "bytes": [
+          0,
+          1174
+        ]
+      },
+      "src/gallium/auxiliary/util/u_resource.c": {
+        "sha256": "7662c51dd04452388a426ecf7c06600b5838ae1cb2f92aac41194cd291d9a7af",
+        "bytes": [
+          0,
+          1178
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/auxiliary/util/u_sample_positions.c": {
+        "sha256": "bfafee2a4f7ab5aa946a8eddd85d045873314602b6dcad6ddf5a47c0238f4a81",
+        "bytes": [
+          0,
+          74
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/auxiliary/util/u_screen.c": {
+        "sha256": "1d87df4ebf10ff1145bd2d9eb6bd5b85bb1ab6063a662233e726f06ba7cdd497",
+        "bytes": [
+          0,
+          1146
+        ]
+      },
+      "src/gallium/auxiliary/util/u_simple_shaders.c": {
+        "sha256": "e9dfcd3a9f66691b3397a7735ce92ca71dbf3a38a1f2a8fff25eeda40d013759",
+        "bytes": [
+          0,
+          1373
+        ]
+      },
+      "src/gallium/auxiliary/util/u_surface.c": {
+        "sha256": "3f3a454087c2f0d9059bdc5e65d82f5d1c9f3bf1984960fe15a282e82f40fba8",
+        "bytes": [
+          0,
+          1320
+        ]
+      },
+      "src/gallium/auxiliary/util/u_tests.c": {
+        "sha256": "773a5f744d387cd7f383491dcef8fb361188df3b98adaaf57d6fcd8fc7c9b55c",
+        "bytes": [
+          0,
+          1347
+        ]
+      },
+      "src/gallium/auxiliary/util/u_texture.c": {
+        "sha256": "48a42a643935783a6e78043efe912d265967c7d111f4d1045385a009c6b47d8b",
+        "bytes": [
+          0,
+          1426
+        ]
+      },
+      "src/gallium/auxiliary/util/u_threaded_context.c": {
+        "sha256": "0e50d91a673789d5c128db60317bc5b6c1b1c787c6c680144279ae01f5476a28",
+        "bytes": [
+          0,
+          1347
+        ]
+      },
+      "src/gallium/auxiliary/util/u_transfer_helper.c": {
+        "sha256": "b4bb79612be2e673ca4585ee514faef9f1cbd494744839ed5baf4d2159f501a9",
+        "bytes": [
+          0,
+          1145
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/auxiliary/util/u_vbuf.c": {
+        "sha256": "ab2f6f84b6d0cf3288bddaf1e170f8f6cb45b0295c8d15ac198e4c11821bc64e",
+        "bytes": [
+          0,
+          1343
+        ]
+      },
+      "src/gallium/auxiliary/util/u_vertex_state_cache.c": {
+        "sha256": "e770de1e2bf4290ab15e5aa26eea80621e78525b329a382ffeca0f63dfe50120",
+        "bytes": [
+          0,
+          1195
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/auxiliary/util/u_video.h": {
+        "sha256": "318903d47d0b48074fbee06e32e5bffbc24ead720befce068742d211b118ff83",
+        "bytes": [
+          0,
+          1324
+        ]
+      },
+      "src/gallium/auxiliary/util/u_viewport.h": {
+        "sha256": "9bbfeb78fd83e9f069fb7c4e50d2328c249fe9bd9129a68af366c1f0f5846a18",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_clear.c": {
+        "sha256": "bc8b31b64cdc862caf28357c1767445cf7e415538c351a831cb4b5b6f0157e1f",
+        "bytes": [
+          0,
+          1375
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_context.c": {
+        "sha256": "8436a630a9bb8df71bd2d9a817109e9be77e360f4a120f8a5439063091c9a2e2",
+        "bytes": [
+          0,
+          1375
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_linear.c": {
+        "sha256": "9a6f9e3de0a11082bfdae429971bca7e45869964b70645c4f4a8d590b585c3d1",
+        "bytes": [
+          0,
+          1351
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_memory.c": {
+        "sha256": "c42d143a7ea0034a652ced05f1420626e68501f4cd6bec98b1f00164a23d0978",
+        "bytes": [
+          0,
+          1320
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_query.c": {
+        "sha256": "2466c2424ca9937b45379b91fa0e2a705437700253e9eae22c132cefed4f8ce4",
+        "bytes": [
+          0,
+          1358
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_rast_linear.c": {
+        "sha256": "87ac9dab875654670e42326a656a1f5202ca1411b21f1b877f1d392813f677fd",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_rast_linear_fallback.c": {
+        "sha256": "d3260a71f11ebf29935c84f791537fd8c711f3f3d5dafc9dacf702def2d4b794",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_rast_tri.c": {
+        "sha256": "7c4f8a6ba34586971b52986866c83244203a8621e17824e145c70212ada4e04a",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_rast_tri_tmp.h": {
+        "sha256": "fc505a958e1f2e6c2e510716d38e26b3d06edc1bfd7f087c027d73118408fa47",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_setup_analysis.c": {
+        "sha256": "249cd97fc393e821449dea5b698b5f17db32523beec8802986b0e72ffd15d069",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_setup_point.c": {
+        "sha256": "5f2c9ac2d396b064ca619a4eae4664b887f97d71c2213d683738858e7e97fa82",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_setup_rect.c": {
+        "sha256": "c326e97ace566afb3fce12f6916a3b7855d690696bd775f68a7f01d808a4fb2c",
+        "bytes": [
+          0,
+          1332
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_state_blend.c": {
+        "sha256": "a886c3a8ef6c1ce8813a478a5be97bbc9667698ab9d6b37097a5537d5c946eb7",
+        "bytes": [
+          0,
+          1353
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_state_cs.c": {
+        "sha256": "487ffd8e75a019decfd341210f2d3b35a114c0d20e787d0a24737ea16cb028e2",
+        "bytes": [
+          0,
+          1285
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_state_derived.c": {
+        "sha256": "108db43792e044aa8593f66260dc5c6329123498e4e2065f531b278fdb937889",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c": {
+        "sha256": "ebafa76fd90b061cb1b9a82345a10f6af6c432d3c7c31b54130fea4b4815eb0a",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_state_setup.c": {
+        "sha256": "e794bf30feaf75aae6c3e362f498d637934fd8a77d59f273c158afbdfe515dcf",
+        "bytes": [
+          0,
+          1317
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_texture.c": {
+        "sha256": "db035d5bdb548037cd98208b4a6fed0860c4153fb34b518d361b63a94dab1a4f",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/llvmpipe/lp_texture_handle.c": {
+        "sha256": "72bd4aec1fe8dbc28b609c9fb838268104efff873f56fe9c94ce5ef09f71bd15",
+        "bytes": [
+          0,
+          1155
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_buffer.c": {
+        "sha256": "f9950138e4d339d000dd0b8c1ce30962a09fd78a1d8ff980962f6e4bd78a6cb0",
+        "bytes": [
+          0,
+          1151
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_clear.c": {
+        "sha256": "4adc373b34b211ab351db523645c46e9cf3951296c528a82b0e5f10077539077",
+        "bytes": [
+          0,
+          1380
+        ]
+      },
+      "src/gallium/drivers/softpipe/sp_context.c": {
+        "sha256": "7846a10d5dc46dfb56c5cc957fd393cb128d049eccdcca012a7b97f22ff1a507",
+        "bytes": [
+          0,
+          1380
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_quad_depth_test.c": {
+        "sha256": "991d6044ba794e4a35fd7f7028c5c200b01056a37d3df2d022ac370a822c38e8",
+        "bytes": [
+          0,
+          1363
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_quad_depth_test_tmp.h": {
+        "sha256": "2d7863065e5952d422d9bada5ac78bf65b2327a5edfc66fc8acdab119e0645b7",
+        "bytes": [
+          0,
+          1330
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_state_blend.c": {
+        "sha256": "4492f70ee6910be7c6b3f3fb9234afd2a630aa05b0f83f07bc67cc827cf548d8",
+        "bytes": [
+          0,
+          1326
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_state_derived.c": {
+        "sha256": "55b8f32b4ce99d193d65b4f1ff526a34517ec6615ca26f13dc70b24d997bcfda",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/drivers/softpipe/sp_tex_sample.c": {
+        "sha256": "d9635fb77ea3adc09d30446980f5636ed7c95baed52cd527c83f178ea4c9d30e",
+        "bytes": [
+          0,
+          1384
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/softpipe/sp_texture.c": {
+        "sha256": "7b3a5ec308f2dcc768583b16ddd7621bf7d7ba12fdac84f9253d6aa14437eb7e",
+        "bytes": [
+          0,
+          1327
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/drivers/zink/nir_to_spirv/zink_nir_algebraic.py": {
+        "sha256": "1154b087d9fcd8c16b15ca388e1041e574ce8ce973ef15040837bfad601a4e26",
+        "bytes": [
+          0,
+          1128
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_bo.c": {
+        "sha256": "61948e349531f80e671cdeb2c26add839aeb1e16bed4edc47b4e4f79cdf74d12",
+        "bytes": [
+          0,
+          1382
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_clear.h": {
+        "sha256": "39ea7a6d2bb49b3a8775e2845b52b23233771a8bda1b86809d2b8762954305ee",
+        "bytes": [
+          0,
+          1228
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_descriptors.c": {
+        "sha256": "c8928da0ac4d85937941cd7d438c2ae15b1927afcb849d2dff7ecbdb1ed4d8ee",
+        "bytes": [
+          0,
+          1267
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_device_info.py": {
+        "sha256": "39a89573ab9c4ee396ad65d636148f789a405364e1f2a5d717f525c21372ef1d",
+        "bytes": [
+          0,
+          1188
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_format.h": {
+        "sha256": "ee9ed74857d4df4efeac4134ccf85f8788968dd167636c002e6790b0e6735dcd",
+        "bytes": [
+          0,
+          1157
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_instance.py": {
+        "sha256": "b30efd043620783898201e6b0f3db3a5b686553fb89ef770fbf3de32c2f88385",
+        "bytes": [
+          0,
+          1187
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_interop_public.h": {
+        "sha256": "dcc5480b47b436b9d08cd329139e6e7884feee412a22afb0e781180df3dcc87f",
+        "bytes": [
+          0,
+          63
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_kopper.c": {
+        "sha256": "4ec907a23e03617beed41d820dba47e6a618e6e9f17c655702e7e48906421bf2",
+        "bytes": [
+          0,
+          1187
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_lower_cubemap_to_array.c": {
+        "sha256": "dcf8963cf42c4941735bb581f92496b2b45b65fe7c9b2a38aa9139dcc0bec049",
+        "bytes": [
+          0,
+          1201
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_program_state.hpp": {
+        "sha256": "1c3b8b2a0ecbac04912aae8cfd37dfe6ea5287a55486347dd735d813c84a981e",
+        "bytes": [
+          0,
+          1227
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_shader_keys.h": {
+        "sha256": "a05c5b75f794b29543d1a36b2c6f4d23183c9397c19b31399e873f5188a58e88",
+        "bytes": [
+          0,
+          1160
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/drivers/zink/zink_synchronization.cpp": {
+        "sha256": "f616e90a2751f0d5b98ba25c8d594fac912fd2369d7f9de8e7d2c99b7340c119",
+        "bytes": [
+          0,
+          1228
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/frontends/dri/dri2.c": {
+        "sha256": "3ef8b4ec252e0feb223e38119d9aafcd0d8378e63697ad8cf23ea37025d00edd",
+        "bytes": [
+          0,
+          1334
+        ]
+      },
+      "src/gallium/frontends/dri/dri_context.c": {
+        "sha256": "b20bd4016acca6bbdcd7645f6e14a8ef52a900810a2bf35d889933af1ec82a95",
+        "bytes": [
+          0,
+          1323
+        ]
+      },
+      "src/gallium/frontends/dri/dri_helpers.c": {
+        "sha256": "aaef574fa2017852e48a2aac3571bd5d6345d87f451a141add7bddbd7a55f7be",
+        "bytes": [
+          0,
+          1144
+        ]
+      },
+      "src/gallium/frontends/dri/dri_util.c": {
+        "sha256": "27e7c0949bc54b2e9befba6125fb5c8d1fbbdb05000434a94ead0d5f88deddb1",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/gallium/frontends/dri/drisw.c": {
+        "sha256": "7d85e2b59377692007f6c603d46cf6a7b1c800c49e20216f22641c72ebec5b9f",
+        "bytes": [
+          0,
+          1383
+        ]
+      },
+      "src/gallium/frontends/dri/kopper.c": {
+        "sha256": "26773bb1cb429321418f14dc066460698e105e9c419e8926fa4f9778f7c9e0fa",
+        "bytes": [
+          0,
+          1148
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/gallium/frontends/dri/kopper_stubs.c": {
+        "sha256": "df300fb380a93ff213ac86e354621dd487367c7032ea7801b0fb030e09f4d26f",
+        "bytes": [
+          0,
+          35
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/lvp_acceleration_structure.c": {
+        "sha256": "8c6bf797ee347afc143ef040556167923eb167c83231d046f7f0210e24751df9",
+        "bytes": [
+          0,
+          77
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/lvp_cmd_buffer.c": {
+        "sha256": "f309fcfce4c4c35d82bcab4e2a04987b6f83ceaafca302b71a3112f1d3bc7224",
+        "bytes": [
+          0,
+          1146
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/lvp_drirc_gen.py": {
+        "sha256": "b2bbdfc618581992e4b18b3857749bb73ffba8e257b718b3cb778ebcd89d3988",
+        "bytes": [
+          23,
+          91
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/lvp_pipe_sync.c": {
+        "sha256": "59c53c74d6fd130bb5dc96ad3e31c02067b70a4e8362113542cb18d0ca5fa82f",
+        "bytes": [
+          0,
+          1152
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/lvp_ray_tracing_pipeline.c": {
+        "sha256": "fa127de0b907a2d7a0e22ed39c4afca9a83982ca6415e38d29ad7cbe8636bd4b",
+        "bytes": [
+          0,
+          80
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/nir/lvp_nir_lower_cooperative_matrix.c": {
+        "sha256": "9d1028056fdbeccc36d026daa2fb99dda796a43f29b07b91ec2e42eee2b09eb2",
+        "bytes": [
+          0,
+          70
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/nir/lvp_nir_lower_exec_graph.c": {
+        "sha256": "a37b77968934c6a1fe6d650f482746758a3217f0cf119f55bb5ebc633fdba096",
+        "bytes": [
+          0,
+          80
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/frontends/lavapipe/nir/lvp_nir_lower_sparse_residency.c": {
+        "sha256": "20b6ed3ea5f561ca2660d7320f1f2c9eab30ac66a50df777e32415a1d3be276f",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/gallium/frontends/lavapipe/nir/lvp_nir_ray_tracing.c": {
+        "sha256": "2ceeb181f11b4ed4f7cd9ddfcf81d699d652502f11e15eaf38fad5c1aa54fcf8",
+        "bytes": [
+          0,
+          105
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/gallium/winsys/sw/null/null_sw_winsys.c": {
+        "sha256": "fb6a42e3fd34911a346b12ac2d66dbea4d844e47cada84a5a367514ae7e28c19",
+        "bytes": [
+          0,
+          1352
+        ]
+      },
+      "src/gallium/winsys/sw/wrapper/wrapper_sw_winsys.c": {
+        "sha256": "cd55ae9af2875cb98c680699294d3aade795bbf87e0e5220d9906ccc32dadf56",
+        "bytes": [
+          0,
+          1257
+        ]
+      },
+      "src/kosmickrisp/bridge/mtl_argument_table.m": {
+        "sha256": "0306edb5a1a1cbcb2f526a1ba06268d0d3d44fd464db27113cf53ece4160c3de",
+        "bytes": [
+          0,
+          98
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/bridge/mtl_bridge.m": {
+        "sha256": "97ff4f6cb72febf39d30d366dc1ca1596b9772aeb8b51e24bc68b9cd8ab2b046",
+        "bytes": [
+          0,
+          98
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/compiler/msl_nir_algebraic.py": {
+        "sha256": "c81957990910f0042f3c240b0d360553d82b85b66f60337b090524f5080fdfd9",
+        "bytes": [
+          0,
+          191
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/compiler/msl_nir_lower_subgroups.c": {
+        "sha256": "082887d6d73717aaeebda434a061e8f0be19ddedaefba3f76e3ed9eeffe05762",
+        "bytes": [
+          0,
+          134
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_geometry.cl": {
+        "sha256": "9a4bfae8fee4caf3068118e5f5d55168b56800bc4b079b5dec342c4657920cd7",
+        "bytes": [
+          0,
+          170
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_geometry.h": {
+        "sha256": "40da851da4688bfeba5bef81255ba5b2f82052b7f36984927c234477b775146b",
+        "bytes": [
+          0,
+          34
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_metallib.py": {
+        "sha256": "16a93e108f6374074f98d17b376cb20fa926af207b2a8812749900d73e4eaeab",
+        "bytes": [
+          23,
+          53
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_query.cl": {
+        "sha256": "6bbc2901d034b2f4efc31659ccfe9b60050fc01acc78a017facc3364dbda58da",
+        "bytes": [
+          0,
+          220
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_query.h": {
+        "sha256": "269bd1aad1e7dee8ced19dcc48ecdc4eee7348e1028f5169e3288ecc8da18936",
+        "bytes": [
+          0,
+          229
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_tessellation.cl": {
+        "sha256": "ce3107543cfd4e037145ae85042ea19bd2f6c871c95b018fbc0e2e25aededa5d",
+        "bytes": [
+          0,
+          134
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/libkk/kk_tessellator.h": {
+        "sha256": "4e9054a8bd8621680285d6321b25dbf60a2ee5f57fdf7e62d11e99f22e9f00be",
+        "bytes": [
+          0,
+          134
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/util/kk_dispatch_cmd_gen.py": {
+        "sha256": "86ae9101ec7851d6288cf962f16f7919e8fdc9989d34f03f24379c710ef89208",
+        "bytes": [
+          32,
+          1213
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_buffer.c": {
+        "sha256": "ca6998a56470a35c600cb8f0ceeda466cc1ab68087a8792102e4d63d45ee14f3",
+        "bytes": [
+          0,
+          151
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_cmd_clear.c": {
+        "sha256": "3473c33947612a8ab0ad5d543a4d7038ca25999231e644a6701dc415f97b984e",
+        "bytes": [
+          0,
+          225
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_cmd_dispatch.c": {
+        "sha256": "b507a3ba60eab3230494e89e6f6050569ecb63009e4e7c7bdb2233848aee8335",
+        "bytes": [
+          0,
+          100
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_cmd_draw.c": {
+        "sha256": "c5b608674b16bb99756c30b047e726db21ff49d0a0f0c96dc4773441f8ea6a9c",
+        "bytes": [
+          0,
+          223
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_cmd_meta.c": {
+        "sha256": "26bb789df3c20aff4d5ebbf90cf389208b618ffe432e3f63e4ed628fb7d0850a",
+        "bytes": [
+          0,
+          223
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_debug.c": {
+        "sha256": "26ac1c3e4d4f7bccdd935cc676ef512e60190e4c9c45484afe5a4fb294f2a90e",
+        "bytes": [
+          0,
+          69
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_descriptor_types.h": {
+        "sha256": "f9553d9c9dd7195eb80c9077e23a7e83e32a1e07e369bdf38a2cfd5e7df1d747",
+        "bytes": [
+          0,
+          151
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_device_memory_pool.c": {
+        "sha256": "e7a20f7ac100a74e038e6858c844021f5b0ac70e66e122f3fc8b93d123770c57",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/kosmickrisp/vulkan/kk_nir_lower_custom_border.c": {
+        "sha256": "34b1988a803f45f55c73328d4bdd6cbdcafdef9fe1b5364355ca08b18b77162d",
+        "bytes": [
+          0,
+          313
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_nir_lower_image_view_min_lod.c": {
+        "sha256": "b0ba2209980ce095b33ce34358138e441d135189da07fdf513ae65bb41e783bf",
+        "bytes": [
+          0,
+          308
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_nir_lower_null_images.c": {
+        "sha256": "24abdd37b4ff84bffc6c46a5ab439b9e62089c98774c9315d264a3c3e0804dc2",
+        "bytes": [
+          0,
+          231
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_nir_lower_textures.c": {
+        "sha256": "631db598576534f32f2047810ebd45d537fba908201e7d5abe314053cea55c88",
+        "bytes": [
+          0,
+          230
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/kosmickrisp/vulkan/kk_nir_lower_vbo.c": {
+        "sha256": "1ce3788a5b494d38abb61c9cb09de86972c602877f7cd97623a585c5080947cc",
+        "bytes": [
+          0,
+          134
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/loader/loader.c": {
+        "sha256": "a96f5240651efad6ae09666e33cf3bf64f741e2fc937d0d90d64b80e573e3cca",
+        "bytes": [
+          0,
+          1340
+        ]
+      },
+      "src/mesa/glapi/glapi/gen/api_beginend_init_h.py": {
+        "sha256": "59b8dbbf2fd10b58287a746588a7f48f6fdcd4d39b27ee0a8d31323af8376a5d",
+        "bytes": [
+          1528,
+          1668
+        ],
+        "format": "glapi"
+      },
+      "src/mesa/glapi/glapi/gen/api_exec_init.py": {
+        "sha256": "e27a9d37779a0b92d0ce4b98f9d5bb04866aba18b7383ef3cd42a56fd664ed1b",
+        "bytes": [
+          2283,
+          2369
+        ],
+        "format": "glapi"
+      },
+      "src/mesa/glapi/glapi/gen/gl_enums.py": {
+        "sha256": "9a43746b28c6aea18c8fddd884fef25f3386bfd37891c0ccce1f3fd6ee4ec19d",
+        "bytes": [
+          1592,
+          1672
+        ],
+        "format": "glapi"
+      },
+      "src/mesa/glapi/glapi/gen/marshal_generated_c.py": {
+        "sha256": "07734119277d200e8da949a94116090ef08702dedb2a7fe7896dd32b99b2c37a",
+        "bytes": [
+          2082,
+          2156
+        ],
+        "format": "glapi"
+      },
+      "src/mesa/glapi/glapi/registry/gl.xml": {
+        "sha256": "731b19515de2bae27b82d89b0328524a66041a6363dd712910655be096295f15",
+        "bytes": [
+          63,
+          464
+        ]
+      },
+      "src/mesa/glapi/mapi_abi.py": {
+        "sha256": "7436684c39943a63484513c8ef2bee59ef8ad55454a8543c62b0ca2c9d255592",
+        "bytes": [
+          1,
+          1166
+        ]
+      },
+      "src/mesa/glapi/shared-glapi/core.c": {
+        "sha256": "120d94466456af13569113d7525d1078eebc5e9ee5d3351b01c3860e729997e2",
+        "bytes": [
+          0,
+          117
+        ]
+      },
+      "src/mesa/main/accum.c": {
+        "sha256": "5c84d823292b724e17a8ede4ee341e4a30d4fb664a6d9b6344a29129d0e862e7",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/api_arrayelt.c": {
+        "sha256": "77efb6fe39fcb2d25f9dc00398c7b2e045ff3899db7c218d876d553e045dd531",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/arbprogram.c": {
+        "sha256": "df3902a74076b8f73b04d6e5e7af7f0c6046b3886af88f4ed448f748e2440e08",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/arrayobj.c": {
+        "sha256": "14b12a876bbb460df025cf958826fddf41e4f32191b8987a6bf2170039c31494",
+        "bytes": [
+          0,
+          1272
+        ]
+      },
+      "src/mesa/main/arrayobj.h": {
+        "sha256": "b869ed5af589e3bc9632f5cf15d74e0c80caed49340c76b8154ad72e37b48833",
+        "bytes": [
+          0,
+          1272
+        ]
+      },
+      "src/mesa/main/atifragshader.c": {
+        "sha256": "39fe87d7aedd7c27eaee8ea083814c328cfd75ab4fcc0ee11f2b5c082969399d",
+        "bytes": [
+          0,
+          1168
+        ]
+      },
+      "src/mesa/main/attrib.c": {
+        "sha256": "929a2d3bcc77d2f18c96f44a3f0c9555afce217c149f37ea2e2fee3bb534e632",
+        "bytes": [
+          0,
+          1235
+        ]
+      },
+      "src/mesa/main/barrier.c": {
+        "sha256": "51d0b7f1130229137d0e73e28bb38540bca105f2f426c50c7e34552d0064aedf",
+        "bytes": [
+          0,
+          1170
+        ]
+      },
+      "src/mesa/main/bbox.c": {
+        "sha256": "37ba954879c1b3cb874d1e6e269352704e2d5b157bd6e514126bd44d0f6d3251",
+        "bytes": [
+          0,
+          1171
+        ]
+      },
+      "src/mesa/main/blit.c": {
+        "sha256": "67b80d3ee58e22fbbc8ba84aeea1a3b59ac81db08da805706958c8bcc0f89ccd",
+        "bytes": [
+          0,
+          1239
+        ]
+      },
+      "src/mesa/main/bufferobj.c": {
+        "sha256": "d3016c576cc6d756ddbce639336fd983f7eadff356dbc27142322dac7dbbb41f",
+        "bytes": [
+          0,
+          1234
+        ]
+      },
+      "src/mesa/main/condrender.c": {
+        "sha256": "b58266e388bbb73fd8e1347895e5ad2d2a99bccfe3aefbf4557a79e3d35de43e",
+        "bytes": [
+          0,
+          1207
+        ]
+      },
+      "src/mesa/main/conservativeraster.c": {
+        "sha256": "c7b8fff2babea8c1ed80ebab6fbfa7f3a4c2d5e3a0e9023e58b963f9930dd46d",
+        "bytes": [
+          0,
+          1147
+        ]
+      },
+      "src/mesa/main/copyimage.c": {
+        "sha256": "bd1d47c138f99af0de2c0c0519058fa373d783ee2973817008dca1018e8557b7",
+        "bytes": [
+          0,
+          1177
+        ]
+      },
+      "src/mesa/main/debug.c": {
+        "sha256": "2f7e81703e2c3efa2c0105671708b17b897755f150433e8960a0a5b340516930",
+        "bytes": [
+          0,
+          1234
+        ]
+      },
+      "src/mesa/main/debug_output.c": {
+        "sha256": "be33f14c05b76df96ba76f7e18527e8c8ab9b60e606ffb948c47baeed767688b",
+        "bytes": [
+          0,
+          1183
+        ]
+      },
+      "src/mesa/main/draw.c": {
+        "sha256": "1c84aafdb89a0bd546df9ce0da72215e47e15d7100380ab954918a1da25d3993",
+        "bytes": [
+          0,
+          1353
+        ]
+      },
+      "src/mesa/main/draw.h": {
+        "sha256": "3bce79b77bdcdc68616c838f6e287fd224eafdf451f6aa63bdc2275869ebb8b4",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/drawpix.c": {
+        "sha256": "bc2ab4157b8043096b78344cc6400e7c9a0f0b057b28382e0762028e758eca4e",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/drawtex.c": {
+        "sha256": "736c32dd514be31f473e737e183d15e1d0abc74c56fef13fd21763b6ddf1dd5e",
+        "bytes": [
+          0,
+          1164
+        ]
+      },
+      "src/mesa/main/eval.c": {
+        "sha256": "53e516b4de480a0a1f15a4aa55782ee4660e05251dafcb468dd604e2d28f201c",
+        "bytes": [
+          1,
+          1177
+        ]
+      },
+      "src/mesa/main/externalobjects.c": {
+        "sha256": "10a24e12813f9597eb5a08da2e147f56ceafa93aaf81d4e6f5149da34d78c515",
+        "bytes": [
+          0,
+          1146
+        ]
+      },
+      "src/mesa/main/externalobjects.h": {
+        "sha256": "6375bbe43eceaa234393c3929113eb7b8a69139e4bb82f118be431941f77b002",
+        "bytes": [
+          0,
+          1238
+        ]
+      },
+      "src/mesa/main/fbobject.c": {
+        "sha256": "c81c0f6c8a4eb04e362d57dc3f0f494a7acad0b6200b0341fec7219dcf169471",
+        "bytes": [
+          0,
+          1265
+        ]
+      },
+      "src/mesa/main/ff_fragment_shader.c": {
+        "sha256": "f920880aec4e7d827c12ff18ebb4aa1e25035a612ab90459d40dc4d7655bf760",
+        "bytes": [
+          0,
+          1419
+        ]
+      },
+      "src/mesa/main/format_fallback.py": {
+        "sha256": "db40ff1b8fbada06f3a961b1ce09bd7a4d41cdea0dd7dbef99fe400109a7876d",
+        "bytes": [
+          17,
+          1157
+        ]
+      },
+      "src/mesa/main/format_pack.h": {
+        "sha256": "e98d82153c93f5174d159083019f61b0e451a30b51d8b1e9dd6a30dc975a7aad",
+        "bytes": [
+          0,
+          1149
+        ]
+      },
+      "src/mesa/main/format_utils.c": {
+        "sha256": "26fa275e4f43e6da2c0c6b9419a9d391c5d5a1b75981c157337a482112a20c8e",
+        "bytes": [
+          0,
+          1177
+        ]
+      },
+      "src/mesa/main/formats.c": {
+        "sha256": "80647b3391aff5405e634cda77a79dca020347e9373d422483f85cd8bc837bf4",
+        "bytes": [
+          0,
+          1217
+        ]
+      },
+      "src/mesa/main/get.c": {
+        "sha256": "bd3244bbe7b89561db882390fc0a7a02b9825df49bf42e53bf075d8b77c441b0",
+        "bytes": [
+          0,
+          1233
+        ]
+      },
+      "src/mesa/main/glformats.c": {
+        "sha256": "91bab44061a56ca8cae9695dac2dcf9e3a3e8de912dacd382f086300eec40ef1",
+        "bytes": [
+          0,
+          1257
+        ]
+      },
+      "src/mesa/main/glthread_draw_unroll.c": {
+        "sha256": "314a56934916a35b082d9d57b06d1169fc0366d7c9fe9bbf07d73536b6825b9b",
+        "bytes": [
+          0,
+          1227
+        ]
+      },
+      "src/mesa/main/hash.c": {
+        "sha256": "dfd78845e3fd9cf003233fce740fd8dce515560569dc9a19f80612d24554eead",
+        "bytes": [
+          0,
+          1227
+        ]
+      },
+      "src/mesa/main/hint.c": {
+        "sha256": "529071000ed3af7e8dae3f29104e8f5f71e63077f76fb54dbc029b353e30270f",
+        "bytes": [
+          1,
+          1177
+        ]
+      },
+      "src/mesa/main/mesh_shader.c": {
+        "sha256": "dddb114678903202229b3a0e0001d92bd7b6c322aba7350d90c784ae2663f2d1",
+        "bytes": [
+          0,
+          88
+        ]
+      },
+      "src/mesa/main/objectlabel.c": {
+        "sha256": "23c5dd5aa1f8df556883ab4f7a4d8b06b3fc44fcb117e0263c11a2127e299c1a",
+        "bytes": [
+          0,
+          1175
+        ]
+      },
+      "src/mesa/main/pack.c": {
+        "sha256": "b3243449b5fdbf6d586391c5c0a668a2c7618aa82187dbecc5d38496f1be9a77",
+        "bytes": [
+          0,
+          1216
+        ]
+      },
+      "src/mesa/main/pbo.c": {
+        "sha256": "bd26ec17e28cff94232373bc4d9583d7f70e2c5bb2985f086037707ba6ae1d3c",
+        "bytes": [
+          0,
+          1239
+        ]
+      },
+      "src/mesa/main/performance_query.c": {
+        "sha256": "fabda6800fcd13c01dc29fe3768b752f862994203fdd889311b0841d2bad67ad",
+        "bytes": [
+          0,
+          1160
+        ]
+      },
+      "src/mesa/main/pipelineobj.c": {
+        "sha256": "26c5b86e61b0e7a57cdd1ed78019fd0ebd76c82c6de8ec37733a2e0b1cbffadd",
+        "bytes": [
+          0,
+          1213
+        ]
+      },
+      "src/mesa/main/pixeltransfer.c": {
+        "sha256": "1266a3f192f9a6fe01ed24a94ba1227b59484f3e3953981179f7d6095252d9db",
+        "bytes": [
+          0,
+          1239
+        ]
+      },
+      "src/mesa/main/program_binary.c": {
+        "sha256": "9e8abfba90dac166640935322c5c25c0ad860af31b1bfb9d156ddcc05337311e",
+        "bytes": [
+          0,
+          1154
+        ]
+      },
+      "src/mesa/main/program_resource.c": {
+        "sha256": "95ddb2c0603b176d6f5a115c04050353e5c45bfe63b46282b30e466255427c72",
+        "bytes": [
+          0,
+          1180
+        ]
+      },
+      "src/mesa/main/samplerobj.c": {
+        "sha256": "4a2d6c6723b17d3c1e8459f23b1c11ccadb49f5a3fabcd03207082ebab5a8a60",
+        "bytes": [
+          0,
+          1172
+        ]
+      },
+      "src/mesa/main/shaderapi.c": {
+        "sha256": "f925f90ea57c34753376042fac8bc333ae6ce3fc60ac95fb0843d2ecc9edb121",
+        "bytes": [
+          0,
+          1239
+        ]
+      },
+      "src/mesa/main/shaderimage.c": {
+        "sha256": "5036a1a4a18731e4cba3f411334e23895e9dfc9035f7bb8d059f530e6e7a7878",
+        "bytes": [
+          0,
+          1213
+        ]
+      },
+      "src/mesa/main/shaderobj.h": {
+        "sha256": "ed3e66cc6d5b41a2112d94ec3399092ea302d95a621e3c6a048c4cd4ceea473a",
+        "bytes": [
+          0,
+          1176
+        ]
+      },
+      "src/mesa/main/shared.c": {
+        "sha256": "6d2e87dffec9b68277e369284bcabe96b31cd4e9215bd4357e50b0ba1d1c5721",
+        "bytes": [
+          0,
+          1172
+        ]
+      },
+      "src/mesa/main/spirv_capabilities.c": {
+        "sha256": "a61256d010df7ef52ea1b019ffac08ce1609f903a55f749982b4013f263d2aa9",
+        "bytes": [
+          0,
+          1160
+        ]
+      },
+      "src/mesa/main/spirv_extensions.c": {
+        "sha256": "c9ad1eace62c76f1bcdb7ca2deb68a21fe969a6d70597c52b685ceaad687a1e5",
+        "bytes": [
+          0,
+          1163
+        ]
+      },
+      "src/mesa/main/texcompress.c": {
+        "sha256": "9fe6d05ae967ef79ad56fac53f65ec40aa0375852fd442b850173775cdc7841c",
+        "bytes": [
+          0,
+          1211
+        ]
+      },
+      "src/mesa/main/texcompress_bptc.c": {
+        "sha256": "200f7d0dbc363e6762ba6c8e4db70d641ce7f43b18ba8bba26b5afc14b0eb092",
+        "bytes": [
+          0,
+          1156
+        ]
+      },
+      "src/mesa/main/texcompress_cpal.c": {
+        "sha256": "cc891b64564b227ffdfad5daccf1fa3d5d0b460ae561657c6acbdcbaba3a31c3",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/mesa/main/texcompress_etc.c": {
+        "sha256": "d0ef138fcc8007bdf01266201fa169782144043fda0ec426283b432d2f6c6b26",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/mesa/main/texcompress_rgtc.c": {
+        "sha256": "3694fcae0eb3d00aa4e36bb128bcb1e2dd90f5c4ec322136e43c76f8008e7b70",
+        "bytes": [
+          0,
+          1283
+        ]
+      },
+      "src/mesa/main/texcompress_s3tc.c": {
+        "sha256": "34fea795276e65459c8263d89c615a71d7022c38583c6964fd9680bc8011a814",
+        "bytes": [
+          0,
+          1211
+        ]
+      },
+      "src/mesa/main/texgetimage.c": {
+        "sha256": "b961e3843c5f0ac66861fffc2b245b229e7364dd40b906cd0a4bf8cc43c44b8a",
+        "bytes": [
+          0,
+          1211
+        ]
+      },
+      "src/mesa/main/texturebindless.c": {
+        "sha256": "d7e502d307549615391343d93908c3760b64d44ce205fad7d6a28e52eed14cc4",
+        "bytes": [
+          0,
+          1156
+        ]
+      },
+      "src/mesa/main/textureview.c": {
+        "sha256": "0759188355e43d73cbac42e6372a2b9cdd33f26a206297dfda107c6b0df0fadf",
+        "bytes": [
+          0,
+          1218
+        ]
+      },
+      "src/mesa/main/transformfeedback.c": {
+        "sha256": "941a90ebbb45c3a24bca578944046f86f6fd105240771d3ad3ce1e40a1bb2d30",
+        "bytes": [
+          0,
+          1172
+        ]
+      },
+      "src/mesa/main/uniform_query.cpp": {
+        "sha256": "3ab0f10c5c32fc0ca511dceffd6780aea7bd273e07f8388a9eec13e00ccbbcc2",
+        "bytes": [
+          0,
+          1284
+        ]
+      },
+      "src/mesa/main/uniforms.c": {
+        "sha256": "46677e80da2068e3ae361b3c151c38119e5ffafadd646bbff2eea68641e01649",
+        "bytes": [
+          0,
+          1278
+        ]
+      },
+      "src/mesa/math/m_eval.c": {
+        "sha256": "c6dc01d24d43c13a65b46d79129ca7a46e62a3a56f78592c2979466277e87836",
+        "bytes": [
+          1,
+          1177
+        ]
+      },
+      "src/mesa/program/prog_instruction.c": {
+        "sha256": "395dbbfe0f80341be015d4df2a8be30561ac9cd15bf5b947f633c4e6766ffc7a",
+        "bytes": [
+          0,
+          1239
+        ]
+      },
+      "src/mesa/program/prog_to_nir.c": {
+        "sha256": "a894504635cc2d7daa685f247de329e2e7c70cbd229b50d3b907aab0129240d5",
+        "bytes": [
+          0,
+          1249
+        ]
+      },
+      "src/mesa/program/symbol_table.c": {
+        "sha256": "f8c7326049733cac7b651456d71c3d1e2b8036778bfd06b950ec5473f961f03a",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/mesa/state_tracker/st_atifs_to_nir.c": {
+        "sha256": "1a7c1acd225c22a8965ee9704b9b1170a29c0befabb25821d10af7c6212aa59d",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/mesa/state_tracker/st_atom_array.cpp": {
+        "sha256": "0de30853e415e76f656705874031d18a53a477ddcf49bbf37bed38ea66991e06",
+        "bytes": [
+          0,
+          1374
+        ]
+      },
+      "src/mesa/state_tracker/st_atom_atomicbuf.c": {
+        "sha256": "0f228b0fe2d6903ca9dd1526cf4f48ef378e34870c73964b1722d81a3ecde749",
+        "bytes": [
+          0,
+          1319
+        ]
+      },
+      "src/mesa/state_tracker/st_atom_image.c": {
+        "sha256": "daeb63a09d0b7aa7b73249a62ed7381459f25e9870aaa1baab255c1cee55d19a",
+        "bytes": [
+          0,
+          1319
+        ]
+      },
+      "src/mesa/state_tracker/st_atom_msaa.c": {
+        "sha256": "f67778767c6376768f77ca071253084fd34c7a7053390d7e445157ade30147e3",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/mesa/state_tracker/st_atom_tess.c": {
+        "sha256": "b427de103d6c7120ed4cd4cebfaeb5e4bdbc1d2dcc03da50c3cfe7ef995d18b5",
+        "bytes": [
+          0,
+          1348
+        ]
+      },
+      "src/mesa/state_tracker/st_cb_copyimage.c": {
+        "sha256": "b091f0b74de5608f5a468c3c112944f127c5812e3f69d59268c31d54e4cda452",
+        "bytes": [
+          0,
+          1174
+        ]
+      },
+      "src/mesa/state_tracker/st_cb_drawtex.c": {
+        "sha256": "1102e8e4aa10ed6b377bc79d5384f65dd26d01f048a6bba1730bbbbd2277d182",
+        "bytes": [
+          0,
+          248
+        ]
+      },
+      "src/mesa/state_tracker/st_cb_eglimage.c": {
+        "sha256": "11681ebabcb98cdf358aa23e846b4a003e50417fb2abd09bcc4a89496085b015",
+        "bytes": [
+          0,
+          1196
+        ]
+      },
+      "src/mesa/state_tracker/st_context.c": {
+        "sha256": "c40ca88775e6228a4766b46a4958eb72ad8a1d58adf95a73b0fd20e7f44774c4",
+        "bytes": [
+          0,
+          1344
+        ]
+      },
+      "src/mesa/state_tracker/st_draw_hw_select.c": {
+        "sha256": "1cd57d66081eea5e7af22510e27b2a448fe55b8b8fa72b0b3e7a93a9192533f9",
+        "bytes": [
+          0,
+          1153
+        ]
+      },
+      "src/mesa/state_tracker/st_extensions.c": {
+        "sha256": "089d8c09d3e4968ae1c24eeba57cef2477511c8cd22d5a51e9551da32282196f",
+        "bytes": [
+          0,
+          1357
+        ]
+      },
+      "src/mesa/state_tracker/st_format.c": {
+        "sha256": "a0a0a29a6e033fa32eed1152bd9b8df7aec55eff14941e85887f87d63ea1f7d9",
+        "bytes": [
+          0,
+          1362
+        ]
+      },
+      "src/mesa/state_tracker/st_interop.c": {
+        "sha256": "b5e20457e7ecef18ed6f67991eb3ac099e27e80bd026d421f9cd2a66fda2a897",
+        "bytes": [
+          0,
+          1222
+        ]
+      },
+      "src/mesa/state_tracker/st_manager.c": {
+        "sha256": "8091cd0055850a3e954394aa76cc765c3708db3b28c2a8a39fdc659b73aad48e",
+        "bytes": [
+          0,
+          1293
+        ]
+      },
+      "src/mesa/state_tracker/st_nir_builtins.c": {
+        "sha256": "833661a47f59b0c8f7bcf6814088077cd7bf9363d9a980fe5dc8b0c5d0139130",
+        "bytes": [
+          0,
+          1121
+        ]
+      },
+      "src/mesa/state_tracker/st_nir_lower_alpha_test.c": {
+        "sha256": "704e0193228d9c62a31b3fc06d637a6fe523ece43e85135b89ce6c3bde96234c",
+        "bytes": [
+          0,
+          1146
+        ]
+      },
+      "src/mesa/state_tracker/st_nir_lower_builtin.c": {
+        "sha256": "47dd63381fe2efcc78d2112d2aaa2123584d9effb37c17cf27212724ce1a0899",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/mesa/state_tracker/st_nir_lower_fog.c": {
+        "sha256": "0f593a62d00a05ec109a4f9ce48ae88ea98941a9f4eea248e857acd06b969f66",
+        "bytes": [
+          0,
+          70
+        ]
+      },
+      "src/mesa/state_tracker/st_nir_lower_point_size_mov.c": {
+        "sha256": "16965b24b10e78724aded1332bfb047073633c7302dcc6e60ec4f6f05b4bef5b",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/mesa/state_tracker/st_pbo.c": {
+        "sha256": "96b806ebd360e22b252eca19ebc49f77e436ddef426666c5ca4d591bba3893b8",
+        "bytes": [
+          0,
+          1202
+        ]
+      },
+      "src/mesa/state_tracker/st_pbo_compute.c": {
+        "sha256": "0108a0ce31d470b07606a58c1ac050a21c02c5d1b3e8f997b3e57467b4151d4a",
+        "bytes": [
+          0,
+          1228
+        ]
+      },
+      "src/mesa/state_tracker/st_sampler_view.c": {
+        "sha256": "cb7f2e8d82bbc870eb60f68db4faf65327fa2d7989ca43cab0a9539e06664d2f",
+        "bytes": [
+          0,
+          1170
+        ]
+      },
+      "src/mesa/state_tracker/st_scissor.c": {
+        "sha256": "e8b64535f01ef02489912bf47a3e647d0ece0bdeffadd58e3faecde5ecefd654",
+        "bytes": [
+          0,
+          1321
+        ]
+      },
+      "src/mesa/state_tracker/st_shader_cache.c": {
+        "sha256": "1074815a3136e2e52a8a576d1a626d3daae8ea63f8e84d44f890ec3492649ddc",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/mesa/state_tracker/st_texcompress_compute.c": {
+        "sha256": "bb2c3caee1536ed547ad9b978406f0e8dcfac3774558762f668ec9f4a4188a18",
+        "bytes": [
+          0,
+          1307
+        ]
+      },
+      "src/mesa/state_tracker/st_util.h": {
+        "sha256": "11362448a8a904bdd19cecef7ee26d1b0609e537c42b9f5a31bd53f4d2ca1e8f",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/mesa/vbo/vbo_attrib_tmp.h": {
+        "sha256": "e53ff10f7f7299e1be15ffc5c0ddbb0c8cd77ceb65e828c7a98e6e885e04fd9b",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/mesa/vbo/vbo_context.c": {
+        "sha256": "8f3e56a64f661342e205b5711676e4f31403296efc787820ff1a939f7442a29d",
+        "bytes": [
+          0,
+          1232
+        ]
+      },
+      "src/mesa/vbo/vbo_exec_api.c": {
+        "sha256": "d72cd40ca99443a3729b1795356c6d78b6d717d2084ce3fd57ee181a34ffdfeb",
+        "bytes": [
+          0,
+          1265
+        ]
+      },
+      "src/mesa/vbo/vbo_exec_draw.c": {
+        "sha256": "1b77993c29ade3158e6e14b5efd35e4b7daf3e13cefaaec3fc8b4d58a1c2708a",
+        "bytes": [
+          0,
+          1232
+        ]
+      },
+      "src/mesa/vbo/vbo_exec_eval.c": {
+        "sha256": "a6be5e8624a1055cbbe67a0e0a2dd57e34e061a1a6de74f5ca2fb286942d6f54",
+        "bytes": [
+          0,
+          1232
+        ]
+      },
+      "src/mesa/vbo/vbo_minmax_index.c": {
+        "sha256": "7409cc255571bde0d9937ff7d99425346f566973d351ddace973f9d270ba7c8a",
+        "bytes": [
+          0,
+          1289
+        ]
+      },
+      "src/mesa/vbo/vbo_noop.c": {
+        "sha256": "6dfb5b2497b8492784ca2f8d96cdb3e1b1fde1a5c13e8c47cc6d38597ae88bcb",
+        "bytes": [
+          0,
+          1234
+        ]
+      },
+      "src/mesa/vbo/vbo_save_loopback.c": {
+        "sha256": "523f84703718f5a8f072a2211c74217e24abb9f38f0b713f9fa507af0f634bf2",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/mesa/vbo/vbo_util.h": {
+        "sha256": "2602f78ce73f460232e7ca5f160480b85b1fd833d27a709eae0fbdc7ed12d70d",
+        "bytes": [
+          0,
+          1440
+        ]
+      },
+      "src/poly/cl/geometry.cl": {
+        "sha256": "c0ff7d72a65a6929e8f47f0b76ad48882c8aa576104e7b38b766d1fc61d92bbe",
+        "bytes": [
+          0,
+          143
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/poly/cl/restart.h": {
+        "sha256": "df3af4782eab59628f1850fade3e2736881e71fcec17edd4bb99d0a5c11ab12e",
+        "bytes": [
+          0,
+          144
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/poly/cl/tessellator.h": {
+        "sha256": "c6ec0ba0e25a8843c188afb15f3c0b948901bf7b51d8d55dbf44bd8f9c259c08",
+        "bytes": [
+          0,
+          1117
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/poly/geometry.h": {
+        "sha256": "d7b0a48545b18064bb466fa89aecd89db1fe2d414f258e435739c9f8d0a35f53",
+        "bytes": [
+          0,
+          110
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/poly/nir/poly_nir_lower_gs.c": {
+        "sha256": "108fbcdf4488cfb889126dad0fc2055eb969032f124471d2fabad32119bd3042",
+        "bytes": [
+          0,
+          146
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/poly/nir/poly_nir_passthrough_gs.c": {
+        "sha256": "85d29befe227cd4de0860d6a162208ad30c3aa5517773225cff573412d7fcf52",
+        "bytes": [
+          0,
+          143
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/util/anon_file.c": {
+        "sha256": "b7598b57353e43e0775f1de81e411e845130a68ffc2f9cf7b9fda868edb23272",
+        "bytes": [
+          0,
+          1190
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/util/bfloat.h": {
+        "sha256": "5600e0dba4071bc687b2a321b486f158f4a7796184ae32867276518ea9ecf9bc",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/util/bitset.h": {
+        "sha256": "983c45e4d75cc9ec225b75f40081ee14dc91cf8e64d6d29866b7b3b7d9be1190",
+        "bytes": [
+          0,
+          1171
+        ]
+      },
+      "src/util/blend.h": {
+        "sha256": "fc56099c446c4cadb3c4bb7e0a312d7f94dd93d2ec1c024b58126046c7ff07a3",
+        "bytes": [
+          0,
+          105
+        ]
+      },
+      "src/util/cnd_monotonic.c": {
+        "sha256": "69e07476c2f7bb5a4c17ca0f7030ffe724c71d7744d3b0886734b51f2aa3d1d5",
+        "bytes": [
+          0,
+          1329
+        ]
+      },
+      "src/util/compress.c": {
+        "sha256": "7a3b838486660334d357219c0bdcb57f6d266e1618df54fa02bc59fdd7113107",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/util/detect_cc.h": {
+        "sha256": "bffcab52c836d510782f872e26055f0ca93562378fccbd5ecdb436a90fdca573",
+        "bytes": [
+          0,
+          1322
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/util/double.c": {
+        "sha256": "eee0638bf1deb810b068e76e9cfd7f39c09fa61cbb6e9bd4243f4cb6964a5c76",
+        "bytes": [
+          0,
+          1159
+        ]
+      },
+      "src/util/drirc_gen.py": {
+        "sha256": "c38435956076908363361735207282080406ce5842f6e0323078e3b695d4379a",
+        "bytes": [
+          23,
+          92
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/util/fast_urem_by_const.h": {
+        "sha256": "31dafa6ebf5dbcb5e9862181828b4eb833e2f3154c35193fbcb97b9d9ec854f2",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/util/format/format_utils.h": {
+        "sha256": "4b55d9dbe173c014db4615c0510f7697a3f1ce7bd947bb2d42d84022c7d9203c",
+        "bytes": [
+          89,
+          1327
+        ]
+      },
+      "src/util/format/texcompress_s3tc_tmp.h": {
+        "sha256": "849f336cba96435141dd25cfa5665c8eee4619055c2660053f301d2fc45d3618",
+        "bytes": [
+          0,
+          1157
+        ]
+      },
+      "src/util/format/u_format_bptc.c": {
+        "sha256": "c8c771f501b142b9ef9b680655def7a53e12d6cf25904fce60c8f2450968919b",
+        "bytes": [
+          0,
+          1331
+        ]
+      },
+      "src/util/format/u_format_fxt1.c": {
+        "sha256": "0bccc59010eb333d546e05ca9949ef690084cea023078e40ce49f84d71b0e662",
+        "bytes": [
+          0,
+          1331
+        ]
+      },
+      "src/util/format/u_format_latc.c": {
+        "sha256": "88deed4b0740c12371c076acc76de668dcf2f97b36ebe8671fce253131da1edc",
+        "bytes": [
+          0,
+          1269
+        ]
+      },
+      "src/util/format/u_format_unpack_neon.c": {
+        "sha256": "03d8ed973d784f927c6be137687e5173f8c71e76cd1ce9f115320dc0b690882c",
+        "bytes": [
+          0,
+          1148
+        ]
+      },
+      "src/util/format_r11g11b10f.h": {
+        "sha256": "b0beabfa138da9c4935227e7d4d392c677007d84b7ec90e776f16ac68a79cf19",
+        "bytes": [
+          0,
+          1171
+        ]
+      },
+      "src/util/fossilize_db.c": {
+        "sha256": "88719c8a0476f7a39296ea759e49470ff5d46694f34ffa457341614a19ad74f8",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/util/half_float.c": {
+        "sha256": "6df7fce1785973541581c6234f10589f6968e3a3fbc2aa20c6c5899b7d12862e",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/util/half_float.h": {
+        "sha256": "fd9f262c6674b4688d83d2151433980437cbba494035152c505733b8c1b455f3",
+        "bytes": [
+          0,
+          1221
+        ]
+      },
+      "src/util/hash_table.c": {
+        "sha256": "0c3dd792d7260487d324777d7da0278ca2ce005df6301a9b07507009383067c4",
+        "bytes": [
+          0,
+          1569
+        ]
+      },
+      "src/util/hash_table.h": {
+        "sha256": "a383405b5f075129f8d28be45606357b42ad272b4603252a10e48d55a558a817",
+        "bytes": [
+          0,
+          1214
+        ]
+      },
+      "src/util/libsync.h": {
+        "sha256": "2bdf84e0f180d06a2c1a5f75742f8086a09906688b5482d4b2012ec554c6d846",
+        "bytes": [
+          0,
+          1263
+        ]
+      },
+      "src/util/list.h": {
+        "sha256": "230917903d976629b78c3460f9af36aed1a1e5855b4c6609b8d3a3f9ef735e8e",
+        "bytes": [
+          0,
+          1366
+        ]
+      },
+      "src/util/log.c": {
+        "sha256": "56a03302eb36ea0594fd317b49f2d44375938e0363e33e92aaf74e8e13f976cf",
+        "bytes": [
+          0,
+          1150
+        ]
+      },
+      "src/util/memstream.c": {
+        "sha256": "9b26f09ad933ff7e689c4bbef9537f54f3d2cf3dff5da0dab65fc3abf56d0521",
+        "bytes": [
+          0,
+          1177
+        ]
+      },
+      "src/util/mesa-blake3.c": {
+        "sha256": "a744827ad379b7358769f6202eb11e97ff5a413d857192237390b90dd8b0083a",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/util/mesa_cache_db.c": {
+        "sha256": "6471b0293a1e23d86e29769aa3dd53f69afb691c3fc40da0f96ed80abe4dfe70",
+        "bytes": [
+          0,
+          146
+        ]
+      },
+      "src/util/mesa_cache_db_multipart.c": {
+        "sha256": "c627667a3dbf7a1eada3cd694450b151cdf53fe9203d66f2ae0667155ae79beb",
+        "bytes": [
+          0,
+          78
+        ]
+      },
+      "src/util/os_file.c": {
+        "sha256": "2c723e99fbfe3155705ea63cbc0e86e2ef2e789a8d588f04b2e7dc97d5a5f702",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/util/os_memory_fd.c": {
+        "sha256": "21608e27c3d3b7f1b7536cc22884f84d3d4b0a87258f7f55ecfcc372750845e5",
+        "bytes": [
+          0,
+          1296
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/util/pb_slab.c": {
+        "sha256": "97896d26fe575c8f0ae6d3e31ce4391b2cb0a08d415dcb063228c86ec4b03f02",
+        "bytes": [
+          0,
+          1216
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/util/perf/cpu_trace.h": {
+        "sha256": "5b19de13bd82ea8102ead8ec0c6ff74090c332692a1924820b9db1e3a822e376",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/util/perf/u_trace.c": {
+        "sha256": "268c3ec9fcb4d56c946ff947fc3489051c72037edfb852756821e73a52e22758",
+        "bytes": [
+          0,
+          1150
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/util/rand_xor.c": {
+        "sha256": "ce0cc06228c729c1f94191a8a7320e35ec78b40bf966dbe6faef353d67ba7e58",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/util/rb_tree.c": {
+        "sha256": "a15e4b0f2597e9f743072b0353154f6e19c82be78ca36560d56dd2ff4ca13d1f",
+        "bytes": [
+          0,
+          1117
+        ]
+      },
+      "src/util/reallocarray.h": {
+        "sha256": "6511def792fc0f50f44fcc8f2ea7d673915b3e94ad004e46066401a1420e7985",
+        "bytes": [
+          0,
+          1146
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/util/ringbuffer.h": {
+        "sha256": "734ea7d8ce48a92cdf90c13d69d6040205a00c37beccea76ca2463e509d5c8cd",
+        "bytes": [
+          0,
+          80
+        ]
+      },
+      "src/util/rwlock.c": {
+        "sha256": "5090ecb56944ddd6964623f81a5ffefc52cbaa4cb96748397080af0ba129d22c",
+        "bytes": [
+          0,
+          107
+        ]
+      },
+      "src/util/set.c": {
+        "sha256": "90ce7923fed32324af673673cae9f87ff9bb131980c078e6cbf37f7f53c095b5",
+        "bytes": [
+          0,
+          1569
+        ]
+      },
+      "src/util/simple_mtx.c": {
+        "sha256": "6b2cca5826d573e843191216563e48a10862d0c56b487282caa0b37d58535403",
+        "bytes": [
+          0,
+          72
+        ]
+      },
+      "src/util/simple_mtx.h": {
+        "sha256": "e0efe2ae0e27477ab412fe62b80dab64d22a8a9e96d9abb59a52dbba2b01241b",
+        "bytes": [
+          0,
+          1143
+        ]
+      },
+      "src/util/slab.c": {
+        "sha256": "1126806f9a80f39073e1231cbc51e1a4d54b7aa21ff5d15eacabb70415839e24",
+        "bytes": [
+          0,
+          1221
+        ]
+      },
+      "src/util/softfloat.c": {
+        "sha256": "9aab893f67eeb580dd1f5c53acc0d7da273f4859f2171069afd7ee6f35a93fc1",
+        "bytes": [
+          0,
+          2074
+        ]
+      },
+      "src/util/streaming-load-memcpy.c": {
+        "sha256": "f7ecfa5b4c7c65ab810ee6844d74d3cc344012d4236ae76d23a28835ec8a4f3d",
+        "bytes": [
+          0,
+          1248
+        ]
+      },
+      "src/util/string_buffer.c": {
+        "sha256": "63a1d1b1e34926c88ea00159cafbcd56568b805c4f64d1e8c97169fe313921fc",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/util/strtod.c": {
+        "sha256": "2ea61e98b2647db776e9eda1d067b4a9c6b130935a3f91c4b9fff0c768ab5ccb",
+        "bytes": [
+          0,
+          1170
+        ]
+      },
+      "src/util/texcompress_astc.cpp": {
+        "sha256": "d12cecd1168e44374bfa39e669734e8500e7b177b230462f4f582c4e51f04dde",
+        "bytes": [
+          0,
+          1217
+        ]
+      },
+      "src/util/texcompress_astc_luts.cpp": {
+        "sha256": "6d1997ff56d7469b296ed80f046a6173ee9c1d57a6f8fe3713350804911dbe19",
+        "bytes": [
+          0,
+          1130
+        ]
+      },
+      "src/util/texcompress_astc_luts_wrap.cpp": {
+        "sha256": "3626105763326e92b2b06981f576d62c656b86209844af058f45125f6d427cb5",
+        "bytes": [
+          0,
+          1121
+        ]
+      },
+      "src/util/thread_sched.c": {
+        "sha256": "2497d62312b54556f8f88ee760ac99f847bb44a533959a24579375f77c49d376",
+        "bytes": [
+          0,
+          88
+        ]
+      },
+      "src/util/timespec.h": {
+        "sha256": "63287bca7d44478a0113c728a058a91bdbbdef9a798c9a911485842c736a86cf",
+        "bytes": [
+          0,
+          1166
+        ]
+      },
+      "src/util/u_call_once.c": {
+        "sha256": "7c1422bc4500403659e7ec6e92269e8de80b4533c5d750aae68262e1c40f6b06",
+        "bytes": [
+          0,
+          69
+        ]
+      },
+      "src/util/u_call_once.h": {
+        "sha256": "c9413af6e96b3ad1bb5e684c0b3c15be635f47774d4eb63ff7f273676fab7a58",
+        "bytes": [
+          0,
+          125
+        ]
+      },
+      "src/util/u_cpu_detect.c": {
+        "sha256": "3c8a9d2e204262297af667b2813e2de2bb9a74a11de28c59f91c8973b1790f9b",
+        "bytes": [
+          0,
+          1345
+        ]
+      },
+      "src/util/u_cpu_detect.h": {
+        "sha256": "ef3da52e62eed1461a29d4edd0cb750168e5299bb276b89bcf572d2d03d6fedd",
+        "bytes": [
+          0,
+          1346
+        ]
+      },
+      "src/util/u_debug.c": {
+        "sha256": "d3f3c5bc34be695d84846462f627b86d0003b463ed6b062083368783758bd3e8",
+        "bytes": [
+          0,
+          1357
+        ]
+      },
+      "src/util/u_dl.c": {
+        "sha256": "a1571a99a4973a444a3357b980aca8aff28333fbb61612b2f87e51f8cea20f5d",
+        "bytes": [
+          0,
+          1381
+        ],
+        "requires_framework": "KosmicKrisp"
+      },
+      "src/util/u_dynarray.h": {
+        "sha256": "9f624b21c98d0dab2c1ac11f34be7641d713143eae16db863d50da4c1d7abec5",
+        "bytes": [
+          0,
+          1313
+        ]
+      },
+      "src/util/u_idalloc.c": {
+        "sha256": "223477909368af4e60d7ee8fcf1826256a7bf072790b74e2466dba7394f17369",
+        "bytes": [
+          0,
+          1332
+        ]
+      },
+      "src/util/u_memset.h": {
+        "sha256": "443a65d29154951cd0dafac67e5ad24fe73f2b8cc65ce8e79791aa4135327440",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/util/u_overflow.h": {
+        "sha256": "310124da055682608d31503734401eee7f35e1bf19af3695bd6dcef3e691a726",
+        "bytes": [
+          0,
+          88
+        ]
+      },
+      "src/util/u_printf.c": {
+        "sha256": "cbd3519bdc73fb2b346c16ebb916e7d3625695fa285db26a4cbf54754d92daaa",
+        "bytes": [
+          0,
+          1167
+        ]
+      },
+      "src/util/u_printf.h": {
+        "sha256": "0cbd05e4fe7277dce8d484b9b53c150b1651a1a85212c2d7a323bc1cea15841b",
+        "bytes": [
+          0,
+          1112
+        ]
+      },
+      "src/util/u_process.c": {
+        "sha256": "0b0d9c65543b3905e0a1e8ceb16bc8bbb7e7a8783ec81ad4cd971807e1da553f",
+        "bytes": [
+          0,
+          1252
+        ]
+      },
+      "src/util/u_queue.c": {
+        "sha256": "38f058c4ee9abee4a89899084077a05a86cb89fcae17a025a19cbc7f624173b0",
+        "bytes": [
+          0,
+          1216
+        ]
+      },
+      "src/util/u_range_remap.c": {
+        "sha256": "c5540f522882206372cdb43277d254c85fa9adae0b5667f44c1347a1dd35e4de",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/util/u_thread.c": {
+        "sha256": "ed60b3fd73a2f594ecc7d4d5a7a0211e1b968705002618c7bd7a684f4f60214e",
+        "bytes": [
+          0,
+          134
+        ]
+      },
+      "src/util/u_thread.h": {
+        "sha256": "07317b11eaa921affc5fcf551ff4a9ffdbf4749a0a27fa8c1d69ae2a2ab83629",
+        "bytes": [
+          0,
+          1323
+        ]
+      },
+      "src/util/u_worklist.c": {
+        "sha256": "671f7662afb8b382af90bca911e5f66c65d8b66c7ae528cc4c59ea661721b399",
+        "bytes": [
+          0,
+          1192
+        ]
+      },
+      "src/util/u_ycbcr.h": {
+        "sha256": "beb4ffd8f0efcb642368b3b9ad80cf76c7dd9231d8c2960385d26392ef3660fc",
+        "bytes": [
+          0,
+          79
+        ]
+      },
+      "src/util/vl_bitstream.h": {
+        "sha256": "1179f5a77d26f93cc17ec3c075318ed188844be640b43ba7ffcf6cc94a4c55e4",
+        "bytes": [
+          0,
+          170
+        ]
+      },
+      "src/util/vl_rbsp.h": {
+        "sha256": "823950e426b277e1d60440d9bcfd5c8bb3eedb93be1b3283f44c750bf93eeb1a",
+        "bytes": [
+          0,
+          1347
+        ]
+      },
+      "src/util/vl_vlc.h": {
+        "sha256": "ca6cd682368a898e89705b2962c35cc235b054d3e18fc7a113a7ffa34b0a5b42",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/util/xmlconfig.c": {
+        "sha256": "2569dc40837941bb72d4ba13127fe13c5b461014139c1e4789afb0dda136ae9b",
+        "bytes": [
+          0,
+          1175
+        ]
+      },
+      "src/util/xxhash.h": {
+        "sha256": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b",
+        "bytes": [
+          0,
+          1660
+        ]
+      },
+      "src/vulkan/registry/vk.xml": {
+        "sha256": "55ec60950cfb18c3575dcf5fd52741b2bb70eb1e466408f803a91049973ee6fb",
+        "bytes": [
+          63,
+          154
+        ]
+      },
+      "src/vulkan/runtime/rmv/vk_rmv_common.c": {
+        "sha256": "bf19fb7e95e63148a62c66abd34e5dd8c63ee7a84dade8eb0accb6e548d83ef1",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/vulkan/runtime/rmv/vk_rmv_exporter.c": {
+        "sha256": "b635f3198a6b7dccb28a48803722d52e5225f7882ce2fb57b13094211c8d91f0",
+        "bytes": [
+          0,
+          1274
+        ]
+      },
+      "src/vulkan/runtime/vk_acceleration_structure.h": {
+        "sha256": "663862f8aa13d35676b3c06f5c98864850e9bfef1b298aebc0c1cccc38d9e479",
+        "bytes": [
+          0,
+          1194
+        ],
+        "requires_framework": "Lavapipe"
+      },
+      "src/vulkan/runtime/vk_blend.c": {
+        "sha256": "df5b290f667be4e55b52c374c3e1e35ea13212e4afd16acc2c115e053f165950",
+        "bytes": [
+          0,
+          107
+        ]
+      },
+      "src/vulkan/runtime/vk_buffer.c": {
+        "sha256": "bfe167ad31ca72802b51e0955a767ab9b7184271d793cb310df23882e89146de",
+        "bytes": [
+          0,
+          1153
+        ]
+      },
+      "src/vulkan/runtime/vk_cmd_copy.c": {
+        "sha256": "2f9095973a8207ad994c9b8624c9ae43d185533a2496788d358feb8633609f4c",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/vulkan/runtime/vk_cmd_enqueue.c": {
+        "sha256": "95a55804b66abb39a8efd8d73de67c5c7e2f9d4ada3427534afeeabb06b748b7",
+        "bytes": [
+          0,
+          1182
+        ]
+      },
+      "src/vulkan/runtime/vk_command_pool.c": {
+        "sha256": "e50c1bd61c306af6d6c4fc1192f17e945fbe92e7c9f2834494638d5a52b5f0b3",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/vulkan/runtime/vk_command_pool.h": {
+        "sha256": "65b533c6e5e69996833e010900f27cab1eb185fd0099c5921448b432f857b914",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/vulkan/runtime/vk_descriptor_set_layout.c": {
+        "sha256": "aaa0675741d06d3e3c4bc0c98921265b583fca9f9ff4e7c65e5bda4574029e83",
+        "bytes": [
+          0,
+          1151
+        ]
+      },
+      "src/vulkan/runtime/vk_descriptor_update_template.c": {
+        "sha256": "69c9726b25e373c258d5994a48f0e007be46dc19d0c18e645f8df905465ccc13",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/vulkan/runtime/vk_descriptors.c": {
+        "sha256": "2fa8e7e5ab7e9320f7117e0ecb34d2448c9e264a4375f9430f9c827b0c807d29",
+        "bytes": [
+          0,
+          1185
+        ]
+      },
+      "src/vulkan/runtime/vk_device_generated_commands.c": {
+        "sha256": "c82db9297ff62369ee8ecfa5a942b121c3b7d1318d853d1a94e8b1028d40b2e9",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/vulkan/runtime/vk_device_memory.c": {
+        "sha256": "1a0eccf02b967c0e086c4c014e12bc268511b18fe4c6f168064d926b32c6a815",
+        "bytes": [
+          0,
+          1153
+        ]
+      },
+      "src/vulkan/runtime/vk_format_info_gen.py": {
+        "sha256": "b8e6d0cef2d364f4e6a82fd1ae1d0241937a293bc5ea11556c371dd199b72b61",
+        "bytes": [
+          15,
+          1165
+        ]
+      },
+      "src/vulkan/runtime/vk_frame_pacer.c": {
+        "sha256": "ba36129658dc1cf15bfe5ba652e014daa05e058f0ecfb27952270a18e187a337",
+        "bytes": [
+          0,
+          77
+        ]
+      },
+      "src/vulkan/runtime/vk_meta_blit_resolve.c": {
+        "sha256": "e6dc3823eba3c015caed1d381b1a872b16c88608899824dae39bc26f6ac313bd",
+        "bytes": [
+          0,
+          1180
+        ]
+      },
+      "src/vulkan/runtime/vk_meta_copy_fill_update.c": {
+        "sha256": "6b962869b978100802af967ae44ff43024957bcaa8bc590e3b67915300a82268",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/vulkan/runtime/vk_meta_object_list.c": {
+        "sha256": "db9547380e85b83968ca4eb7345db6bd53c8c719d9229f6aef06ce4594d4c46e",
+        "bytes": [
+          0,
+          99
+        ]
+      },
+      "src/vulkan/runtime/vk_nir.c": {
+        "sha256": "c7a7770396dcc3d7fd772c1a0678272fe846073bc11ba6e81505f6c6ab7db604",
+        "bytes": [
+          0,
+          1191
+        ]
+      },
+      "src/vulkan/runtime/vk_pipeline.c": {
+        "sha256": "6200a414b20477ad30fe0376bd1873655fd8f19b87186429903fbca4ff233c48",
+        "bytes": [
+          0,
+          1152
+        ]
+      },
+      "src/vulkan/runtime/vk_render_pass.c": {
+        "sha256": "15e8f6bca6c98cc58a1cd49ab37b044a943da4789e1a1c216116f87531db4beb",
+        "bytes": [
+          0,
+          1184
+        ]
+      },
+      "src/vulkan/runtime/vk_shader.c": {
+        "sha256": "130ad5eb563e2815639e77e93cd2b7cf0a76b226c673a186d61ba587dd4c34a3",
+        "bytes": [
+          0,
+          1153
+        ]
+      },
+      "src/vulkan/runtime/vk_texcompress_etc2.c": {
+        "sha256": "89a58097104fc1e4810183781230f65d75925bd4c9cbc98f2f4d612e1e98bade",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/vulkan/runtime/vk_video.c": {
+        "sha256": "acd1132b5f24d7e1c57d5087739de7476b9a8bf234f02949800c68c824dbeb22",
+        "bytes": [
+          0,
+          1145
+        ]
+      },
+      "src/vulkan/util/gen_enum_to_str.py": {
+        "sha256": "fcd49369f546148ce5c4f08417317b39995beaa2645951b06cafe4705cb7b29f",
+        "bytes": [
+          0,
+          37
+        ]
+      },
+      "src/vulkan/util/vk_alloc.c": {
+        "sha256": "091f94989e9a106e6d6b49568578a1820373d3bc41fff33981bae10eb77136ac",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/vulkan/util/vk_cmd_queue_gen.py": {
+        "sha256": "5bb634309f02f0258fd94d17ecef86212ee9d6a29cf902a1cb07543ba3fd487e",
+        "bytes": [
+          15,
+          1209
+        ]
+      },
+      "src/vulkan/util/vk_dispatch_table_gen.py": {
+        "sha256": "23568adc3f56f0ad41b859226611c377896add4072de3c91e99238ba57ef303f",
+        "bytes": [
+          17,
+          1168
+        ]
+      },
+      "src/vulkan/util/vk_entrypoints_gen.py": {
+        "sha256": "baf23307e568837b50761121ceefc088f44718580c9c5332c2b1ab4a23874a3a",
+        "bytes": [
+          15,
+          1172
+        ]
+      },
+      "src/vulkan/util/vk_extensions_gen.py": {
+        "sha256": "8a42823b063dbe829f956c4a5452dba5cbc1794704fc5d84d1a2c6a3333b03d9",
+        "bytes": [
+          17,
+          1168
+        ]
+      },
+      "src/vulkan/util/vk_format.c": {
+        "sha256": "915632f8bb07c8767df3439728c27cfa4dbfd2b64c6342b36000090f5d0a9530",
+        "bytes": [
+          0,
+          1187
+        ]
+      },
+      "src/vulkan/util/vk_physical_device_features_gen.py": {
+        "sha256": "2de46d9130dad89d025db258d4dd5584ed03160059a8fa636dcf8f7a27e0c799",
+        "bytes": [
+          15,
+          1167
+        ]
+      },
+      "src/vulkan/util/vk_physical_device_spirv_caps_gen.py": {
+        "sha256": "96511dd59f1550d060d1689592ab694617cf1e68f5c6500c1495abe919669433",
+        "bytes": [
+          15,
+          122
+        ]
+      },
+      "src/vulkan/util/vk_synchronization_helpers_gen.py": {
+        "sha256": "d9a248f5238368bdb77fa728bbdc1ac9e8bef9437209285520c81fa507d834df",
+        "bytes": [
+          15,
+          1165
+        ]
+      },
+      "src/vulkan/util/vk_util.c": {
+        "sha256": "f4e162215ea386ec70b3165f44b097f14a9d03060cd68d004330bdb588b61f2c",
+        "bytes": [
+          0,
+          1224
+        ]
+      },
+      "src/vulkan/wsi/wsi_common_headless.c": {
+        "sha256": "aff5e6bd1289d87fa718d71d223eea7be5c97135dd7911a40ef541be5dbe6cb0",
+        "bytes": [
+          0,
+          1148
+        ]
+      },
+      "src/vulkan/wsi/wsi_common_metal.c": {
+        "sha256": "ce6a2ad4cef02a913df9b888e62cd67d1174401ec23b47364673b2e6d6603396",
+        "bytes": [
+          0,
+          74
+        ]
+      }
+    },
+    "virglrenderer": {
+      "server/render_client.c": {
+        "sha256": "6caaeeee1473251150aad40af0137a3072fbd933d5b96915365c52da0d044942",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/gallium/auxiliary/cso_cache/cso_cache.c": {
+        "sha256": "88a296ad627e49f22d3e58b6c70c2a656f8c3e7a6fba652f16332c172b12737c",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_build.c": {
+        "sha256": "45867deeb665f4ca86bc0b755ea3e72d320cb01ef881b6a808e9f332b0a040c3",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_dump.c": {
+        "sha256": "747fc8eb4df95202ea8192b377751021480ec7f430ba458936045a999d7f39bc",
+        "bytes": [
+          0,
+          1332
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_info.c": {
+        "sha256": "2419cdd3a6322cee5da57d666012504c7b6500acb228418334b8183aa7ec1833",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_iterate.c": {
+        "sha256": "1767a12cd5be68c04ec5f94a8ec27559913708c9eee13ba524919ee376c85879",
+        "bytes": [
+          0,
+          1326
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_scan.c": {
+        "sha256": "c77892860df340b883c5e191577006f6ba5b0f07eb4ca6d74ec5e6466eac0975",
+        "bytes": [
+          0,
+          1379
+        ]
+      },
+      "src/gallium/auxiliary/tgsi/tgsi_strings.c": {
+        "sha256": "e1c3909633b5acd3ff445ce3ddde249457ca92d1ba571269162b7eb5903f513f",
+        "bytes": [
+          0,
+          1368
+        ]
+      },
+      "src/gallium/auxiliary/util/u_debug_describe.c": {
+        "sha256": "f4b5161284f4b7b129b11c3e60e17f2d74c22d5b2e846e97d96954cfcf4af2f7",
+        "bytes": [
+          0,
+          1313
+        ]
+      },
+      "src/gallium/auxiliary/util/u_format.c": {
+        "sha256": "215c240709c9034b86972641089224fe97e5db10e2f56ccae84b4bcefd551da3",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/gallium/auxiliary/util/u_texture.c": {
+        "sha256": "c6ad1f176aada7f032c477aada550200bbc0e254bd320e77048255e844dfe903",
+        "bytes": [
+          0,
+          1426
+        ]
+      },
+      "src/mesa/util/anon_file.c": {
+        "sha256": "d0cb8edfa1ded4d63bdad619fca353f3ab0a1bda2098111cda5cb66e72fd90de",
+        "bytes": [
+          0,
+          1159
+        ]
+      },
+      "src/mesa/util/bitscan.c": {
+        "sha256": "da1da8e4965c273874792f7f9ab70ab418d979e4e86212e9d0cbfe834825d8b5",
+        "bytes": [
+          0,
+          1322
+        ]
+      },
+      "src/mesa/util/hash_table.c": {
+        "sha256": "844996d333de0612185ea310dd0191a2ca83eb2f43e162d1281e83a0aeae90dc",
+        "bytes": [
+          0,
+          1569
+        ]
+      },
+      "src/mesa/util/os_file.c": {
+        "sha256": "b5994f2757678c4d0c0a440e094d552d871c4b38fd0735301f48379ad4571ca9",
+        "bytes": [
+          0,
+          74
+        ]
+      },
+      "src/mesa/util/os_misc.c": {
+        "sha256": "26b0b753e766acdb538fbb9eac3f519a5a034af704a82f80fd74d8907d1980cf",
+        "bytes": [
+          0,
+          1327
+        ]
+      },
+      "src/mesa/util/ralloc.c": {
+        "sha256": "8baa5088db8524fdf0d7cf8aed3c98c410fa2b183597b3abe95a609fa894d3fd",
+        "bytes": [
+          0,
+          1155
+        ]
+      },
+      "src/mesa/util/u_cpu_detect.c": {
+        "sha256": "131102fb13a8a932a171404c9d3e70dc00643e05500a9e67770c502fec473e77",
+        "bytes": [
+          0,
+          1347
+        ]
+      },
+      "src/mesa/util/u_debug.c": {
+        "sha256": "9a3f45a3ed1cb45cd6b8543181b06aa30a6ef1ca57a0fca2678900f9c42b5a4d",
+        "bytes": [
+          0,
+          1357
+        ]
+      },
+      "src/venus/vkr_acceleration_structure.c": {
+        "sha256": "64fd1dc2ddd26663c42421791e255cb6672527bdcf96e2c931c099320b4b8386",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/venus/vkr_allocator.c": {
+        "sha256": "ee39add64bd2e00295b900a68ceaa3e984987e9a1753515ba701bf251aad0bd3",
+        "bytes": [
+          0,
+          1270
+        ]
+      },
+      "src/venus/vkr_buffer.c": {
+        "sha256": "c732c66cb670edc08faaff68d26f603d727dc83f0a9a16dd3bdffa2102ce51d9",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/venus/vkr_descriptor_heap.c": {
+        "sha256": "ba44d479e498d3714ea1168a2b0dfe8704a14cf686a6615484425c8e4b5e2f6b",
+        "bytes": [
+          0,
+          67
+        ]
+      },
+      "src/virgl_context.c": {
+        "sha256": "1efec3d14fb8ec5dab7d1c819d844758b95d21c2cf5287cc51d7313d962c8bff",
+        "bytes": [
+          0,
+          1266
+        ]
+      },
+      "src/virgl_fence.c": {
+        "sha256": "117ef945611baec197584ca56ac773a7fef912530eb3aaab060c6e45b4fccb7b",
+        "bytes": [
+          0,
+          72
+        ]
+      },
+      "src/virgl_host_memory.c": {
+        "sha256": "b03bfe5c6f65c0f0e62931d2b4dde08885563ebe6ddc299aba1e66cefa94ab20",
+        "bytes": [
+          0,
+          84
+        ]
+      },
+      "src/virgl_iov.c": {
+        "sha256": "0c882703e9ba40415369db5c3b2bdb1686a93ae0f1d69d41925bc5074b118d98",
+        "bytes": [
+          150,
+          1774
+        ]
+      },
+      "src/virgl_metal.m": {
+        "sha256": "5884b9af661c422cfdd1b97e32cedf10e4f59c2c99131aa322ae2424a8a9f067",
+        "bytes": [
+          0,
+          63
+        ]
+      },
+      "src/virgl_resource.c": {
+        "sha256": "efc03ddae6c9dfbe1097107e743ba7e0e233da833257384de52784eb9346206d",
+        "bytes": [
+          0,
+          1265
+        ]
+      },
+      "src/virgl_util.c": {
+        "sha256": "2fd6286cd26105b23e8cd8af1387164636bbac32153ba0963481d2d08b14d9b0",
+        "bytes": [
+          0,
+          1269
+        ]
+      },
+      "src/virglrenderer.c": {
+        "sha256": "9908d5498a097aaf7477e31021ede622d5555733756b11daf553d4539ba5d016",
+        "bytes": [
+          0,
+          1269
+        ]
+      },
+      "src/vrend/vrend_debug.c": {
+        "sha256": "6c971828727257b13b5f7222cb0d072709a24520a9ea0bf8963f2fdb8d7e7a7a",
+        "bytes": [
+          0,
+          1270
+        ]
+      }
+    },
+    "libslirp": {
+      "src/arp_table.c": {
+        "sha256": "2f78544c0e5788a3c14e5d4c0edcd125e7f2e0407d62f90d7751d9e0069b3584",
+        "bytes": [
+          0,
+          1162
+        ]
+      },
+      "src/bootp.c": {
+        "sha256": "107dccef9b66c1498353644c6fb53d6e1ea09ab1c4af7cc5be557749a4b77811",
+        "bytes": [
+          0,
+          1183
+        ]
+      },
+      "src/cksum.c": {
+        "sha256": "ebbbabd0c17f94b0b2edc5bb653dd4a52acfd0eda4bed1b5b6aed8f5cbca2982",
+        "bytes": [
+          0,
+          1749
+        ]
+      },
+      "src/dhcpv6.c": {
+        "sha256": "3f68f3be9bbf8246c9f6c88bc351238671e3662873a0ac39a4465002d4e02e17",
+        "bytes": [
+          0,
+          1765
+        ]
+      },
+      "src/dnssearch.c": {
+        "sha256": "a5607e643c29afc7058381134c3b4b03f0b33c3b31190826a7b77b0b81e1d869",
+        "bytes": [
+          0,
+          1199
+        ]
+      },
+      "src/if.c": {
+        "sha256": "b07a5140640df6b7fc671b8cfaff6b0f4211df489ff5a938cd5ea37b2abee6bf",
+        "bytes": [
+          0,
+          91
+        ]
+      },
+      "src/ip6_icmp.c": {
+        "sha256": "0afeda0cc0ee94e648f9dbd408aa89e9db4079afa369d6a9241980a4b2bc6af8",
+        "bytes": [
+          0,
+          131
+        ]
+      },
+      "src/ip_icmp.c": {
+        "sha256": "4fdcba07bec9db98f3444309877a33241981dc127af88a54c74dfc2d8fd02af4",
+        "bytes": [
+          0,
+          1742
+        ]
+      },
+      "src/ip_input.c": {
+        "sha256": "1173b468bc8aa0053628e221de386e3a3e3744e2a6be7f423ab76fa546ebf6ff",
+        "bytes": [
+          0,
+          1837
+        ]
+      },
+      "src/ip_output.c": {
+        "sha256": "b4b3b312ca2a79891bab2922a6712eeb6e39aa6e494066e4333bb58055831bc4",
+        "bytes": [
+          0,
+          1845
+        ]
+      },
+      "src/mbuf.c": {
+        "sha256": "7f166c3b3355ee11f4dbc54587cc774cf4afedd28b829a006cf9fad5369f64b2",
+        "bytes": [
+          0,
+          90
+        ]
+      },
+      "src/ncsi.c": {
+        "sha256": "287526c2841aae72c9d1eece6bb43ca5dcc44d88d105ddad659de356c21169af",
+        "bytes": [
+          0,
+          1666
+        ]
+      },
+      "src/slirp.c": {
+        "sha256": "5c7b3b54f41601d9b09012a2d7111769a3d0325839a98a575df09ef584e0fa9b",
+        "bytes": [
+          0,
+          1179
+        ]
+      },
+      "src/state.c": {
+        "sha256": "1bfbb3387b8adc93190bff8ec6d4f2446e1fdffc893750422a45468b4ce999f7",
+        "bytes": [
+          0,
+          1174
+        ]
+      },
+      "src/stream.c": {
+        "sha256": "1637d406400c01cbe1a26ee8ca5d016785316319772451013738a358236edb57",
+        "bytes": [
+          0,
+          1178
+        ]
+      },
+      "src/tcp_input.c": {
+        "sha256": "fb679351ef1ff6fdb2e4ac3f6564b8e4228e14b8b17780f302ba4f6b00b30485",
+        "bytes": [
+          0,
+          1852
+        ]
+      },
+      "src/tcp_output.c": {
+        "sha256": "4741b9275655bdaae0e3f49a8cf8c8303c870dd1f70e190bc9731e883f97da5e",
+        "bytes": [
+          0,
+          1847
+        ]
+      },
+      "src/tcp_subr.c": {
+        "sha256": "83f030670e19c04927c1f371c9393058a24a4284389260446e665c81c9cbe765",
+        "bytes": [
+          0,
+          1839
+        ]
+      },
+      "src/tcp_timer.c": {
+        "sha256": "ae622ebc116dbe4267530dc1ad849a04f76f4b479f61877fb425407c6f78573b",
+        "bytes": [
+          0,
+          1752
+        ]
+      },
+      "src/tftp.c": {
+        "sha256": "31aa75a820536a69175239d184edd1ed32ef09e128b3b009ba06302e774ae7af",
+        "bytes": [
+          0,
+          1227
+        ]
+      },
+      "src/udp.c": {
+        "sha256": "51d4259fc4240786fbf55e0606234e05f80c0082e1f3416ecd3a198710c5c522",
+        "bytes": [
+          0,
+          1930
+        ]
+      },
+      "src/udp6.c": {
+        "sha256": "62180fdc6989a579196c0c9de9386baf297d06af8203fff63af1634f477c3956",
+        "bytes": [
+          0,
+          93
+        ]
+      },
+      "src/util.c": {
+        "sha256": "7ffc54f4bd270cacc86f9f3239b3440716680ce90012a044c5999f12237ad295",
+        "bytes": [
+          0,
+          1339
+        ]
+      },
+      "src/version.c": {
+        "sha256": "cfeda1cb144e002c120ff85cf145fbe3d31edc6496f62e497ee2dae068b8c1cc",
+        "bytes": [
+          0,
+          43
+        ]
+      },
+      "src/vmstate.c": {
+        "sha256": "770c5cf0423a297b69114a55b66ee6164a9deef67a67279370457a7c2e5b6bc0",
+        "bytes": [
+          0,
+          1684
+        ]
+      }
+    },
+    "llvm": {
+      "lib/Support/BLAKE3/LICENSE": {
+        "sha256": "6a94bedb8b707ed97f6e310d0d015ab14e0683ffa0a612b02958581b9cc9fc0e",
+        "bytes": [
+          0,
+          18691
+        ]
+      },
+      "lib/Support/ConvertUTF.cpp": {
+        "sha256": "85455b58238689b379a28e7a784b1097e1c63e9b08bcd9617dbd5b1f57f663eb",
+        "bytes": [
+          369,
+          2375
+        ]
+      },
+      "lib/Support/MD5.cpp": {
+        "sha256": "7b7e82f5508a7d5551b78a1140b1d6aa9cba87282168219743cb6377cd5f9acd",
+        "bytes": [
+          0,
+          1685
+        ]
+      },
+      "lib/Support/regcomp.c": {
+        "sha256": "d2e4b3d1481555e435de252d0cb61d319473bdc93411be2cc2599ed3b0d944d9",
+        "bytes": [
+          0,
+          1858
+        ]
+      },
+      "lib/Support/regengine.inc": {
+        "sha256": "cfbc4a3fbf0d7e7dc806d3f68e4b3f3042cdce6306ffc22e6f62b232ca1efe6a",
+        "bytes": [
+          0,
+          1857
+        ]
+      },
+      "lib/Support/regerror.c": {
+        "sha256": "438f947e063eb351ed2830c384b8451a66a1caecfb36758f1c4395527c6bbf24",
+        "bytes": [
+          0,
+          1859
+        ]
+      },
+      "lib/Support/regex2.h": {
+        "sha256": "ce6f38306170673c9bda3a5d2d638e7af858662d388e0b3884372677998fb7dd",
+        "bytes": [
+          0,
+          1857
+        ]
+      },
+      "lib/Support/regex_impl.h": {
+        "sha256": "90cf33f4d2c50f516b669e8d17310e94f9241eb33b3ca2098478c41dab130f52",
+        "bytes": [
+          0,
+          1866
+        ]
+      },
+      "lib/Support/regexec.c": {
+        "sha256": "b26ab983413177c81034ad4dfa66280697fc304a8b27d15b5eb7bf1955cb9745",
+        "bytes": [
+          0,
+          1858
+        ]
+      },
+      "lib/Support/regfree.c": {
+        "sha256": "cab827cecccf9f9446f1b1990b7ad5ae3ba930ba004c3ea04daed5753ce4557d",
+        "bytes": [
+          0,
+          1858
+        ]
+      },
+      "lib/Support/regstrlcpy.c": {
+        "sha256": "b717e3355fdca040c161a7a179de9db1c9253da6519e60b77a074cbf5f7d423f",
+        "bytes": [
+          0,
+          874
+        ]
+      },
+      "lib/Support/regutils.h": {
+        "sha256": "80606b2d8f0f063b9ddaa7b909fc1ef9c344807f22fd2f3a8cb4187f88734ac3",
+        "bytes": [
+          0,
+          1856
+        ]
+      },
+      "lib/Support/xxhash.cpp": {
+        "sha256": "b47e89a65e40f34c7e336a58f1902c958b7bd90b3370bd497c8cb788eb40c2d4",
+        "bytes": [
+          0,
+          1642
+        ]
+      }
+    }
+  },
+  "mesa/src/mesa/glapi/glapi/gen/license.py": "9f11bc368fa08ad8a0fed990e5d54235425e4d1908625a4b06e860bb9aa1352a",
+  "mesa/src/mesa/glapi/glapi/gen/gl_XML.py": "b6713324f5b4776d4ff1d5f03bb4bd7e9d2b0805b953cc4ba1c67e759e7ec42b"
+}

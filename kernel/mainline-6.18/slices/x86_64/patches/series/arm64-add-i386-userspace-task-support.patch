@@ -105,10 +105,10 @@ index fc4b11b5702854b92f7a626abd660ac53bc08788..dae21a2e5fb54c3d56a9421012707c15
  # The AArch64 tagged-address ABI of arm64 Linux's ARM64_TAGGED_ADDR_ABI:
  # PR_SET_TAGGED_ADDR_CTRL, NT_ARM_TAGGED_ADDR_CTRL and the
 diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
-index 3e3d617851f7c6299fd5402158d87c6d38fa4b9f..6d9c1245ee1ca713ceb2bd08499565278074fab2 100644
+index 786b0401ddfb057bb2b33cb36f9ac861a0c50475..89176bf972fd567496f592b236b613f19b48a2c5 100644
 --- a/arch/arm64/um/Makefile
 +++ b/arch/arm64/um/Makefile
-@@ -8,22 +8,29 @@ obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
+@@ -11,22 +11,29 @@ obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
  obj-$(CONFIG_UML_ARM64_VDSO) += vdso/
  obj-$(CONFIG_UML_ARM64_AARCH32) += aarch32.o aarch32_pages.o \
  	armv8_deprecated.o ptrace32.o signal32.o sys32.o sys_compat.o
@@ -334,10 +334,10 @@ index 3bfa08cbdb8451ae06f112a645439aa7fccbdbf6..171f0559dc68a7c4cf56c1f95f9025a0
  #define ELF_NGREG 27
  typedef elf_greg_t elf_gregset_t[ELF_NGREG];
 diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
-index 67a7fc597878391b267036cfcf1de5f97e8d9e4f..d070ff929a9f79d3d086df7ec6ed26180a193c69 100644
+index 0155e4216f661fab4c9dfda8007f35da0903a031..6b8d079058d17df9f7f281d0b46a8c1efa20fdd6 100644
 --- a/arch/arm64/um/asm/processor.h
 +++ b/arch/arm64/um/asm/processor.h
-@@ -100,6 +100,17 @@ static __always_inline void cpu_relax(void)
+@@ -113,6 +113,17 @@ static __always_inline void cpu_relax(void)
  #endif
  
  #ifdef CONFIG_UML_X86_64_USERSPACE_ONLY
@@ -694,10 +694,10 @@ index 9b5193e03c41bc20f551bb236f9d96f70ed2926c..e8d509dab1e4e87fe0d4d9db8e065385
  	return &uml_x86_64_view;
  }
 diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
-index d233d6e25a6672ef1f94c0df52d51b1be3d230de..1bf8f6133e9acb1fb5e3bb9577617bd06f9bde8e 100644
+index 4c2b1f5b3f7a4a1324ded4909d0ed190ef82a628..0accca74c5d96461a73eb1f9b0bd702ba2e40e22 100644
 --- a/arch/arm64/um/shared/sysdep/ptrace.h
 +++ b/arch/arm64/um/shared/sysdep/ptrace.h
-@@ -88,6 +88,7 @@ struct uml_pt_regs {
+@@ -90,6 +90,7 @@ struct uml_pt_regs {
  #define UPT_X86_64_FS_BASE(regs) UPT_X((regs), 17)
  #define UPT_X86_64_GS_BASE(regs) UPT_X((regs), 18)
  #define UML_X86_64_COMPAT_SYSCALL (1UL << 32)
@@ -705,7 +705,7 @@ index d233d6e25a6672ef1f94c0df52d51b1be3d230de..1bf8f6133e9acb1fb5e3bb9577617bd0
  /* PR_SET_TSC(PR_TSC_SIGSEGV): RDTSC and RDTSCP raise #GP. */
  #define UML_X86_64_TSC_SIGSEGV (1UL << 34)
  
-@@ -99,6 +100,20 @@ static inline int upt_x86_64_compat_syscall(const struct uml_pt_regs *regs)
+@@ -101,6 +102,20 @@ static inline int upt_x86_64_compat_syscall(const struct uml_pt_regs *regs)
  #define UPT_X86_64_COMPAT_SYSCALL(regs) \
  	upt_x86_64_compat_syscall(regs)
  
@@ -2551,7 +2551,7 @@ index 705b9ca9d065199f8c0e288e93eccbccf50dd8d2..3578f84851a571004edecacfae919460
  {
  	current->thread.arch.tpidr_el0 = tls;
 diff --git a/arch/um/kernel/skas/syscall.c b/arch/um/kernel/skas/syscall.c
-index 1309cdaa33ac42c16fc89916d61d7cb64690347e..dbd286c05aaebd6ca678e31dcb4ceb037d17b740 100644
+index a3f6798dfc469e038e4f01fa301a3159371106bb..b4af4e470d1c0ba7515ac64ccd589c815f9f9b05 100644
 --- a/arch/um/kernel/skas/syscall.c
 +++ b/arch/um/kernel/skas/syscall.c
 @@ -6,6 +6,7 @@
@@ -2589,10 +2589,10 @@ index 1309cdaa33ac42c16fc89916d61d7cb64690347e..dbd286c05aaebd6ca678e31dcb4ceb03
  	/*
  	 * If no time passes, then sched_yield may not actually yield, causing
 diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
-index 75091df1b171906e6b18a402da77ed221fcde2b0..5015e543a262b422357fd9b14c0edc14b0ce1c9f 100644
+index ded61771c1902f4f8a797d202952bab8e58028da..af0a439b8456b894282783d76bdf05045ae8f8cc 100644
 --- a/arch/um/os-Darwin/skas/process.c
 +++ b/arch/um/os-Darwin/skas/process.c
-@@ -471,6 +471,10 @@ void userspace(struct uml_pt_regs *registers)
+@@ -474,6 +474,10 @@ void userspace(struct uml_pt_regs *registers)
  		 * scheduler changes mm; map/protect/unmap rebuild affected slots.
  		 */
  		registers->is_user = 1;
@@ -2654,10 +2654,10 @@ index 2333d70802e4457dfa61a142230fbfc477c43ca4..403023f33755275ac70a5e8d5b89b463
 +obj-$(CONFIG_SYSCALL_USER_DISPATCH) 	+= syscall_user_dispatch.o
  obj-$(CONFIG_VIRT_XFER_TO_GUEST_WORK)	+= virt.o
 diff --git a/net/ethtool/ioctl.c b/net/ethtool/ioctl.c
-index 9431e305b2333f4e99464f59ff3d591c4a658d2a..27f7331a7aa615ca269c838118a54bc2d86c4f1b 100644
+index cb5d9108445893ecdb122522561582c4722e6b6b..5cccbc8f24f1a7c5d0e02ebae0031e468543ebb4 100644
 --- a/net/ethtool/ioctl.c
 +++ b/net/ethtool/ioctl.c
-@@ -844,6 +844,7 @@ ethtool_rxnfc_copy_from_compat(struct ethtool_rxnfc *rxnfc,
+@@ -855,6 +855,7 @@ ethtool_rxnfc_copy_from_compat(struct ethtool_rxnfc *rxnfc,
  	 * On non-x86, no conversion should be needed.
  	 */
  	BUILD_BUG_ON(!IS_ENABLED(CONFIG_X86_64) &&

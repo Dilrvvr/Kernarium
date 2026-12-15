@@ -5,4 +5,5 @@ uml_add_tooling_test(
     COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/tooling/network/test_run_guest_network_smoke.py
     LABELS network;slirp
-    TIMEOUT 120)
+    TIMEOUT 120
+)

@@ -49,6 +49,7 @@
 #include <epoxy/egl.h>
 #include <epoxy/gl.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -57,6 +58,7 @@
 #include <cstdlib>
 #include <exception>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -69,31 +71,6 @@ using namespace std::chrono_literals;
 
 constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 
-#if defined(UML_REFUSAL_RETRY_UPLOAD)
-constexpr const char* shapeName = "upload";
-#elif defined(UML_REFUSAL_RETRY_PERSIST)
-constexpr const char* shapeName = "persist";
-#elif defined(UML_REFUSAL_RETRY_CYCLE)
-constexpr const char* shapeName = "cycle";
-#elif defined(UML_REFUSAL_RETRY_BUFFER)
-constexpr const char* shapeName = "buffer";
-#elif defined(UML_REFUSAL_RETRY_SUSTAINED)
-constexpr const char* shapeName = "sustained";
-#else
-constexpr const char* shapeName = "draw";
-#endif
-
-#if !defined(UML_REFUSAL_RETRY_UPLOAD) && !defined(UML_REFUSAL_RETRY_PERSIST) \
-    && !defined(UML_REFUSAL_RETRY_CYCLE) && !defined(UML_REFUSAL_RETRY_BUFFER)
-#define UML_REFUSAL_RETRY_DRAW 1
-#endif
-
-#if defined(UML_REFUSAL_RETRY_UPLOAD) || defined(UML_REFUSAL_RETRY_PERSIST) \
-    || defined(UML_REFUSAL_RETRY_CYCLE)
-#define UML_REFUSAL_RETRY_TEXTURE 1
-#endif
-
-#if defined(UML_REFUSAL_RETRY_DRAW)
 // A draw writes the one pixel of a 128 by 64 target that its index names, in
 // a colour that the index names too, so that no two of 8192 draws write the
 // same pixel or colour: a pixel tells a draw that ran from one that was
@@ -120,18 +97,15 @@ void main()
     color = tint;
 }
 )";
-#endif
 
 using Pixel = std::array<std::uint8_t, 4>;
 
-[[nodiscard, maybe_unused]] Pixel pixelAt(GLint x, GLint y)
+[[nodiscard]] Pixel pixelAt(GLint x, GLint y)
 {
     Pixel pixel {};
     glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
     return pixel;
 }
-
-#if defined(UML_REFUSAL_RETRY_DRAW)
 
 constexpr GLsizei targetWidth = 128;
 constexpr GLsizei targetHeight = 64;
@@ -147,14 +121,10 @@ constexpr int pixelCount = targetWidth * targetHeight;
         static_cast<std::uint8_t>(255 - 64 * ((index >> 11) & 3))};
 }
 
-#endif
-
-#if defined(UML_REFUSAL_RETRY_TEXTURE)
-
 constexpr GLsizei side = 2048;
 
 // The picture an upload writes: every pixel is told apart by its place.
-[[nodiscard, maybe_unused]] std::vector<std::uint8_t> picture(
+[[nodiscard]] std::vector<std::uint8_t> picture(
     GLsizei width, unsigned seed)
 {
     std::vector<std::uint8_t> bytes(
@@ -175,7 +145,7 @@ constexpr GLsizei side = 2048;
     return bytes;
 }
 
-[[nodiscard, maybe_unused]] Pixel expected(
+[[nodiscard]] Pixel expected(
     const std::vector<std::uint8_t>& bytes, GLsizei width, GLsizei x, GLsizei y)
 {
     const std::size_t at = (static_cast<std::size_t>(y)
@@ -193,7 +163,7 @@ struct Target {
 // A texture with storage for a whole picture, cleared to red and idle, and a
 // framebuffer that renders to it. Nothing is uploaded to it, so that no
 // staging buffer of its size is left in the driver's caches.
-[[nodiscard, maybe_unused]] Target makeTarget(GLsizei width)
+[[nodiscard]] Target makeTarget(GLsizei width)
 {
     Target target;
     glGenTextures(1, &target.texture);
@@ -215,7 +185,7 @@ struct Target {
 // and the upload does not cover all of the texture, so the clear is not
 // dropped; the driver stages the upload instead of copying it in directly.
 // It needs 8 MiB of staging.
-[[maybe_unused]] void uploadWhileBusy(
+void uploadWhileBusy(
     const Target& target, GLsizei width, const std::vector<std::uint8_t>& bytes)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
@@ -231,7 +201,7 @@ constexpr std::array<std::array<GLsizei, 2>, 4> samples {
 
 // Whether the texture shows the picture at the places the samples name, all
 // of them in the half the upload writes.
-[[nodiscard, maybe_unused]] bool shows(const Target& target, GLsizei width,
+[[nodiscard]] bool shows(const Target& target, GLsizei width,
     const std::vector<std::uint8_t>& bytes)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
@@ -242,12 +212,10 @@ constexpr std::array<std::array<GLsizei, 2>, 4> samples {
     return true;
 }
 
-#endif
-
 // Hands back what finished work and the driver's caches hold, as the host
 // does when it trims an idle context, and gives the budget's own accounting
 // the time it takes to follow.
-[[maybe_unused]] void giveBack(uml::gpu::HostGlProvider& provider)
+void giveBack(uml::gpu::HostGlProvider& provider)
 {
     using TrimFunction = EGLBoolean (*)();
     const auto trim = reinterpret_cast<TrimFunction>(
@@ -262,32 +230,11 @@ constexpr std::array<std::array<GLsizei, 2>, 4> samples {
     }
 }
 
-} // namespace
-
-int main()
+void testDraw(InjectedPool& pool, uml::gpu::HostGlProvider& provider,
+    bool sustained)
 {
-    std::unique_ptr<uml::gpu::VirglRenderer> renderer;
-    try {
-        renderer = std::make_unique<uml::gpu::VirglRenderer>();
-    } catch (const std::exception& error) {
-        return skipWithoutRenderer(error);
-    }
-    // The renderer states its own pool when it starts, which this replaces:
-    // the driver charges its allocations to this one from here on.
-    InjectedPool pool;
-
-    uml::gpu::HostGlProvider provider;
-    const auto current = uml::gpu::testing::currentContext(provider, 4, 6);
-    if (current.context == nullptr)
-        return uml::gpu::testing::skip(current.failure);
-
-#if defined(UML_REFUSAL_RETRY_DRAW)
     constexpr int drawsPerRound = 256;
-#if defined(UML_REFUSAL_RETRY_SUSTAINED)
-    constexpr int totalDraws = 8192;
-#else
-    constexpr int totalDraws = 1536;
-#endif
+    const int totalDraws = sustained ? 8192 : 1536;
 
     const GLuint program = uml::gpu::testing::linkProgram(
         {uml::gpu::testing::compileShader(GL_VERTEX_SHADER, vertexShader),
@@ -348,20 +295,21 @@ int main()
         }
         return refused;
     };
-#if defined(UML_REFUSAL_RETRY_SUSTAINED)
-    // What the context keeps after draws that nothing refuses, which the same
-    // draws under the limit must not exceed by what the refusals left.
-    require(runDraws() == 0, "a draw was refused with no limit");
-    giveBack(provider);
-    const std::uint64_t baseline = InjectedPool::live();
-    // The draws above painted the pixels the pressured draws are to paint:
-    // none of them may be left to pass for one of those.
-    glClear(GL_COLOR_BUFFER_BIT);
-    glFinish();
-    require(pixelAt(0, 0) == Pixel {0, 0, 0, 255} && pixelAt(5, 0)
-            == Pixel {0, 0, 0, 255},
-        "the target was not cleared between the draws");
-#endif
+    std::uint64_t baseline = 0;
+    if (sustained) {
+        // What the context keeps after draws that nothing refuses, which the same
+        // draws under the limit must not exceed by what the refusals left.
+        require(runDraws() == 0, "a draw was refused with no limit");
+        giveBack(provider);
+        baseline = InjectedPool::live();
+        // The draws above painted the pixels the pressured draws are to paint:
+        // none of them may be left to pass for one of those.
+        glClear(GL_COLOR_BUFFER_BIT);
+        glFinish();
+        require(pixelAt(0, 0) == Pixel {0, 0, 0, 255} && pixelAt(5, 0)
+                == Pixel {0, 0, 0, 255},
+            "the target was not cleared between the draws");
+    }
 
     // The limit is eight of the uploader's buffers.
     pool.limit(16 * mebibyte);
@@ -407,22 +355,25 @@ int main()
     }
     require(wrong == 0, "a draw did not leave its pixel");
 
-#if defined(UML_REFUSAL_RETRY_SUSTAINED)
-    // What the context holds is what it held after draws that nothing
-    // refused, give or take what its uploaders keep for the next draws: a
-    // buffer a refusal left behind is 2 MiB, and the limit has room for
-    // eight.
-    giveBack(provider);
-    const std::uint64_t after = InjectedPool::live();
-    std::fprintf(stderr,
-        "live device memory: %llu after draws that nothing refused, %llu after "
-        "the same draws under the limit\n",
-        static_cast<unsigned long long>(baseline),
-        static_cast<unsigned long long>(after));
-    require(after <= baseline + 8 * mebibyte,
-        "the draws left device memory behind that was not given back");
-#endif
-#elif defined(UML_REFUSAL_RETRY_UPLOAD)
+    if (sustained) {
+        // What the context holds is what it held after draws that nothing
+        // refused, give or take what its uploaders keep for the next draws: a
+        // buffer a refusal left behind is 2 MiB, and the limit has room for
+        // eight.
+        giveBack(provider);
+        const std::uint64_t after = InjectedPool::live();
+        std::fprintf(stderr,
+            "live device memory: %llu after draws that nothing refused, %llu after "
+            "the same draws under the limit\n",
+            static_cast<unsigned long long>(baseline),
+            static_cast<unsigned long long>(after));
+        require(after <= baseline + 8 * mebibyte,
+            "the draws left device memory behind that was not given back");
+    }
+}
+
+void testUpload(InjectedPool& pool, uml::gpu::HostGlProvider&)
+{
     // The picture the upload writes, over a texture that is cleared to red.
     const auto second = picture(side, 2);
 
@@ -464,7 +415,10 @@ int main()
     require(pool.refusals() > 0, "nothing was refused, so nothing was proven");
     require(shows(target, side, second),
         "the upload was dropped for memory that the finished work gives back");
-#elif defined(UML_REFUSAL_RETRY_BUFFER)
+}
+
+void testBuffer(InjectedPool& pool, uml::gpu::HostGlProvider&)
+{
     // The update of a busy 16 MiB buffer, 8 MiB of it, which the threaded
     // context sends through a map of the buffer: the map needs a staging
     // buffer, the limit has room for none, and a texture the application
@@ -522,7 +476,10 @@ int main()
     require(first[0] == 0x55 && middle[3] == 0x55,
         "the update was dropped for memory that the finished work gives back");
     require(last[3] == 0x11, "the update wrote past its range");
-#elif defined(UML_REFUSAL_RETRY_CYCLE)
+}
+
+void testCycle(InjectedPool& pool, uml::gpu::HostGlProvider& provider)
+{
     // A texture an upload was refused for must not outlive its deletion: the
     // refused map held a reference to it, and to the staging buffer it had
     // made, and kept the texture's 16 MiB alive once the application had
@@ -553,7 +510,10 @@ int main()
     }
     require(pool.refusals() > 0, "nothing was refused, so nothing was proven");
     require(glGetError() == GL_NO_ERROR, "the cycles raised an error");
-#elif defined(UML_REFUSAL_RETRY_PERSIST)
+}
+
+void testPersist(InjectedPool& pool, uml::gpu::HostGlProvider&)
+{
     // An upload that needs 8 MiB of staging, with the limit 2 MiB above what the live textures
     // hold and nothing finished to give back. It is dropped, as it always
     // was, and the host, the context, and the time of the calls are unharmed.
@@ -599,8 +559,55 @@ int main()
     glFinish();
     require(shows(target, side, picture3),
         "the upload did not land once the limit was lifted");
-#endif
+}
 
-    std::fprintf(stderr, "Refusal retry (%s): ok\n", shapeName);
+using RetryTest = void (*)(InjectedPool&, uml::gpu::HostGlProvider&);
+
+struct RetryShape {
+    std::string_view name;
+    RetryTest run;
+};
+
+constexpr RetryShape shapes[] = {
+    {"draw", [](auto& pool, auto& provider) { testDraw(pool, provider, false); }},
+    {"sustained", [](auto& pool, auto& provider) { testDraw(pool, provider, true); }},
+    {"upload", testUpload},
+    {"buffer", testBuffer},
+    {"persist", testPersist},
+    {"cycle", testCycle},
+};
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) {
+        std::fputs("Expected one refusal-retry shape\n", stderr);
+        return EXIT_FAILURE;
+    }
+    const std::string_view name = argv[1];
+    const auto shape = std::ranges::find(shapes, name, &RetryShape::name);
+    if (shape == std::end(shapes)) {
+        std::fprintf(stderr, "Unknown refusal-retry shape: %s\n", argv[1]);
+        return EXIT_FAILURE;
+    }
+
+    std::unique_ptr<uml::gpu::VirglRenderer> renderer;
+    try {
+        renderer = std::make_unique<uml::gpu::VirglRenderer>();
+    } catch (const std::exception& error) {
+        return skipWithoutRenderer(error);
+    }
+    // The renderer states its own pool when it starts, which this replaces:
+    // the driver charges its allocations to this one from here on.
+    InjectedPool pool;
+
+    uml::gpu::HostGlProvider provider;
+    const auto current = uml::gpu::testing::currentContext(provider, 4, 6);
+    if (current.context == nullptr)
+        return uml::gpu::testing::skip(current.failure);
+
+    shape->run(pool, provider);
+    std::fprintf(stderr, "Refusal retry (%s): ok\n", argv[1]);
     return EXIT_SUCCESS;
 }

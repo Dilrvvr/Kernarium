@@ -15,8 +15,7 @@ WRONG_TREE=ffffffffffffffffffffffffffffffffffffffff
 TEST_NAME='kernel slice contract fixture'
 . "$(dirname -- "$0")/../support/expect.sh"
 
-require_file()
-{
+require_file() {
 	[ -f "$1" ] || fail "required slice owner is missing: $1"
 }
 
@@ -77,7 +76,7 @@ RESTATED_METADATA="$TEST_ROOT/restated-x86_64.env"
 {
 	cat "$SLICE_METADATA"
 	printf '%s\n' "UML_KERNEL_UPSTREAM_COMMIT='$WRONG_TREE'"
-} > "$RESTATED_METADATA"
+} >"$RESTATED_METADATA"
 if python3 -B "$KERNEL_SERIES" check --metadata "$RESTATED_METADATA" \
 	>"$TEST_ROOT/restated.out" 2>"$TEST_ROOT/restated.err"; then
 	fail "series loader accepted an overlay with its own upstream identity"
@@ -120,7 +119,7 @@ for stub in \
 	{
 		printf '%s\n' '#!/bin/sh'
 		printf '%s\n' 'exit 0'
-	} > "$stub"
+	} >"$stub"
 	chmod +x "$stub"
 done
 {
@@ -128,12 +127,12 @@ done
 	printf '%s\n' 'set -eu'
 	printf '%s\n' ': "${UML_KERNEL_SLICE_FIXTURE_SOURCE:?}"'
 	printf '%s\n' 'printf "%s\n" "$UML_KERNEL_SLICE_FIXTURE_SOURCE"'
-} > "$PREPARE_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
+} >"$PREPARE_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
 chmod +x \
 	"$PREPARE_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
 
 git init -q "$PREPARE_TEMPLATE_SOURCE"
-printf '%s\n' upstream > "$PREPARE_TEMPLATE_SOURCE/base.txt"
+printf '%s\n' upstream >"$PREPARE_TEMPLATE_SOURCE/base.txt"
 git -C "$PREPARE_TEMPLATE_SOURCE" add base.txt
 git -C "$PREPARE_TEMPLATE_SOURCE" commit -qm 'fixture upstream'
 git -C "$PREPARE_TEMPLATE_SOURCE" branch -M upstream-fixture
@@ -141,7 +140,7 @@ PREPARE_UPSTREAM_COMMIT=$(git -C "$PREPARE_TEMPLATE_SOURCE" rev-parse HEAD)
 PREPARE_UPSTREAM_TREE=$(git -C "$PREPARE_TEMPLATE_SOURCE" \
 	rev-parse 'HEAD^{tree}')
 git -C "$PREPARE_TEMPLATE_SOURCE" switch -q -c canonical-fixture
-printf '%s\n' canonical > "$PREPARE_TEMPLATE_SOURCE/canonical.txt"
+printf '%s\n' canonical >"$PREPARE_TEMPLATE_SOURCE/canonical.txt"
 git -C "$PREPARE_TEMPLATE_SOURCE" add canonical.txt
 git -C "$PREPARE_TEMPLATE_SOURCE" commit -qm 'fixture current topic'
 PREPARE_CANONICAL_TREE=$(git -C "$PREPARE_TEMPLATE_SOURCE" \
@@ -152,13 +151,12 @@ python3 -B "$ROOT_DIR/scripts/patch_series.py" export \
 	fail "cannot export the recreate fixture series"
 git -C "$PREPARE_TEMPLATE_SOURCE" switch -q upstream-fixture
 git -C "$PREPARE_TEMPLATE_SOURCE" switch -q -c managed-fixture
-printf '%s\n' stale > "$PREPARE_TEMPLATE_SOURCE/stale.txt"
+printf '%s\n' stale >"$PREPARE_TEMPLATE_SOURCE/stale.txt"
 git -C "$PREPARE_TEMPLATE_SOURCE" add stale.txt
 git -C "$PREPARE_TEMPLATE_SOURCE" commit -qm 'fixture stale topic'
 PREPARE_STALE_TIP=$(git -C "$PREPARE_TEMPLATE_SOURCE" rev-parse HEAD)
 
-write_prepare_metadata()
-{
+write_prepare_metadata() {
 	prepare_final_tree=$1
 	printf '%s\n' \
 		'UML_KERNEL_SERIES_SCHEMA=4' \
@@ -171,11 +169,10 @@ write_prepare_metadata()
 		"UML_KERNEL_SERIES='kernel/mainline-6.18/patches/series:managed-fixture'" \
 		"UML_KERNEL_OWNED_SERIES='kernel/mainline-6.18/patches/series'" \
 		"UML_KERNEL_FINAL_TREE='$prepare_final_tree'" \
-		> "$PREPARE_METADATA"
+		>"$PREPARE_METADATA"
 }
 
-initialize_prepare_source()
-{
+initialize_prepare_source() {
 	prepare_source=$1
 	git clone -q "$PREPARE_TEMPLATE_SOURCE" "$prepare_source"
 	git -C "$prepare_source" remote remove origin
@@ -196,8 +193,7 @@ initialize_prepare_source()
 		'refs/heads/upstream-fixture'
 }
 
-require_no_replacement_branch()
-{
+require_no_replacement_branch() {
 	prepare_source=$1
 	replacement_refs=$(git -C "$prepare_source" for-each-ref \
 		--format='%(refname)' 'refs/heads/managed-fixture.recreate-*')
@@ -205,8 +201,7 @@ require_no_replacement_branch()
 		fail "failed recreation retained temporary branch $replacement_refs"
 }
 
-require_prepare_backup()
-{
+require_prepare_backup() {
 	prepare_source=$1
 	[ "$(git -C "$prepare_source" rev-parse \
 		"refs/uml/recreate-backups/arm64/$PREPARE_STALE_TIP")" = \
@@ -220,15 +215,15 @@ initialize_prepare_source "$PREPARE_SUCCESS_SOURCE"
 UML_KERNEL_SLICE_FIXTURE_SOURCE=$PREPARE_SUCCESS_SOURCE \
 	"$PREPARE_SCRIPT" --slice arm64 --recreate --no-fetch \
 	>"$TEST_ROOT/prepare-success.out" 2>"$TEST_ROOT/prepare-success.err" || {
-	sed -n '1,80p' "$TEST_ROOT/prepare-success.err" >&2
-	fail "recreate rejected a stale subject and patch ID"
-}
+		sed -n '1,80p' "$TEST_ROOT/prepare-success.err" >&2
+		fail "recreate rejected a stale subject and patch ID"
+	}
 PREPARE_SUCCESS_TIP=$(git -C "$PREPARE_SUCCESS_SOURCE" \
 	rev-parse refs/heads/managed-fixture)
 [ "$PREPARE_SUCCESS_TIP" != "$PREPARE_STALE_TIP" ] &&
 	[ "$(git -C "$PREPARE_SUCCESS_SOURCE" \
-	rev-parse 'refs/heads/managed-fixture^{tree}')" = \
-	"$PREPARE_CANONICAL_TREE" ] ||
+		rev-parse 'refs/heads/managed-fixture^{tree}')" = \
+		"$PREPARE_CANONICAL_TREE" ] ||
 	fail "recreate did not install the current canonical replay"
 [ "$(git -C "$PREPARE_SUCCESS_SOURCE" rev-parse \
 	"refs/uml/recreate-backups/arm64/$PREPARE_STALE_TIP")" = \
@@ -270,7 +265,7 @@ REAL_GIT=$(command -v git)
 	printf '%s\n' ';;'
 	printf '%s\n' 'esac'
 	printf '%s\n' 'exec "$UML_KERNEL_SLICE_FIXTURE_REAL_GIT" "$@"'
-} > "$PREPARE_GIT_BIN/git"
+} >"$PREPARE_GIT_BIN/git"
 chmod +x "$PREPARE_GIT_BIN/git"
 
 PREPARE_APPLY_FAIL_SOURCE="$TEST_ROOT/prepare-apply-fail-source"
@@ -289,7 +284,7 @@ grep -F 'series does not apply' "$TEST_ROOT/prepare-apply-fail.err" >/dev/null |
 [ "$(git -C "$PREPARE_APPLY_FAIL_SOURCE" \
 	rev-parse refs/heads/managed-fixture)" = "$PREPARE_STALE_TIP" ] &&
 	[ "$(git -C "$PREPARE_APPLY_FAIL_SOURCE" branch --show-current)" = \
-	managed-fixture ] ||
+		managed-fixture ] ||
 	fail "patch application failure changed the managed target"
 require_prepare_backup "$PREPARE_APPLY_FAIL_SOURCE"
 require_no_replacement_branch "$PREPARE_APPLY_FAIL_SOURCE"
@@ -308,7 +303,7 @@ grep -F "expected $WRONG_TREE" "$TEST_ROOT/prepare-verify-fail.err" >/dev/null |
 [ "$(git -C "$PREPARE_VERIFY_FAIL_SOURCE" \
 	rev-parse refs/heads/managed-fixture)" = "$PREPARE_STALE_TIP" ] &&
 	[ "$(git -C "$PREPARE_VERIFY_FAIL_SOURCE" branch --show-current)" = \
-	managed-fixture ] ||
+		managed-fixture ] ||
 	fail "candidate verification failure changed the managed target"
 require_prepare_backup "$PREPARE_VERIFY_FAIL_SOURCE"
 require_no_replacement_branch "$PREPARE_VERIFY_FAIL_SOURCE"
@@ -322,7 +317,7 @@ PREPARE_CAS_MARKER="$TEST_ROOT/prepare-cas-injected"
 initialize_prepare_source "$PREPARE_CAS_SOURCE"
 git -C "$PREPARE_CAS_SOURCE" switch -q -c concurrent-fixture \
 	managed-fixture
-printf '%s\n' concurrent > "$PREPARE_CAS_SOURCE/concurrent.txt"
+printf '%s\n' concurrent >"$PREPARE_CAS_SOURCE/concurrent.txt"
 git -C "$PREPARE_CAS_SOURCE" add concurrent.txt
 git -C "$PREPARE_CAS_SOURCE" commit -qm 'fixture concurrent target update'
 PREPARE_CONCURRENT_TIP=$(git -C "$PREPARE_CAS_SOURCE" rev-parse HEAD)
@@ -399,15 +394,15 @@ cp "$SLICE_METADATA" \
 printf '%s\n' \
 	'#!/bin/sh' \
 	"printf '%s\\n' '$TEST_ROOT/fake-linux'" \
-	> "$BUILD_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
+	>"$BUILD_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
 chmod +x "$BUILD_FIXTURE/kernel/mainline-6.18/scripts/source-location.sh"
 # Every kernel has 4 KiB pages, so the producer has no page-size option; a
 # build that asks for another size is refused, not ignored.
 if UML_KERNEL_JOBS=1 \
 	"$BUILD_FIXTURE/kernel/mainline-6.18/build/build-kernel.sh" \
-		--slice x86_64 --build "$TEST_ROOT/build-x86-16k" \
-		--page-size 16k >"$TEST_ROOT/x86-16k.out" \
-		2>"$TEST_ROOT/x86-16k.err"; then
+	--slice x86_64 --build "$TEST_ROOT/build-x86-16k" \
+	--page-size 16k >"$TEST_ROOT/x86-16k.out" \
+	2>"$TEST_ROOT/x86-16k.err"; then
 	fail "build-kernel.sh accepted a page size"
 fi
 grep -F 'unknown option: --page-size' "$TEST_ROOT/x86-16k.err" >/dev/null ||
@@ -415,14 +410,13 @@ grep -F 'unknown option: --page-size' "$TEST_ROOT/x86-16k.err" >/dev/null ||
 
 # The Android product exists once, as the arm64 kernel without a lock-checking
 # probe, and the producer rejects every other request.
-expect_android_rejection()
-{
+expect_android_rejection() {
 	android_reason=$1
 	shift
 	if UML_KERNEL_JOBS=1 \
 		"$BUILD_FIXTURE/kernel/mainline-6.18/build/build-kernel.sh" "$@" \
-			>"$TEST_ROOT/android-rejected.out" \
-			2>"$TEST_ROOT/android-rejected.err"; then
+		>"$TEST_ROOT/android-rejected.out" \
+		2>"$TEST_ROOT/android-rejected.err"; then
 		fail "build-kernel.sh accepted: $*"
 	fi
 	grep -F -- "$android_reason" "$TEST_ROOT/android-rejected.err" >/dev/null ||
@@ -454,7 +448,7 @@ printf '%s\n' \
 	'printf " %s" "$argument" >> "$UML_KERNEL_SLICE_TEST_LOG"' \
 	'done' \
 	'printf "\\n" >> "$UML_KERNEL_SLICE_TEST_LOG"' \
-	> "$TEST_ROOT/producer-double.sh"
+	>"$TEST_ROOT/producer-double.sh"
 chmod +x "$TEST_ROOT/producer-double.sh"
 ln -s "$TEST_ROOT/producer-double.sh" \
 	"$REPLAY_FIXTURE/kernel/mainline-6.18/scripts/prepare-source.sh"
@@ -465,9 +459,9 @@ export UML_KERNEL_SLICE_TEST_LOG
 "$REPLAY_FIXTURE/kernel/mainline-6.18/scripts/verify-replay.sh" \
 	--work-root "$TEST_ROOT/replay-work" --jobs 7 \
 	>"$TEST_ROOT/replay.out" 2>"$TEST_ROOT/replay.err" || {
-	sed -n '1,80p' "$TEST_ROOT/replay.err" >&2
-	fail "verify-replay matrix fixture failed"
-}
+		sed -n '1,80p' "$TEST_ROOT/replay.err" >&2
+		fail "verify-replay matrix fixture failed"
+	}
 awk '
 NR == 1 { good += ($0 == "prepare-source.sh --slice arm64") }
 NR == 2 { good += ($0 == "prepare-source.sh --slice arm64 --verify --no-fetch") }

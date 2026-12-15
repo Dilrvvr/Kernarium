@@ -83,11 +83,11 @@ public:
 	/* Clears every entry. */
 	void clear() noexcept;
 
-	/* The entry a target maps to. */
+	/* The entry a target maps to (the index a unit's probe computes). */
 	[[nodiscard]] static constexpr std::size_t index_of(
 		std::uint64_t target) noexcept
 	{
-		return (target >> 2U) & (indirect_entry_count - 1U);
+		return indirect_index_of(target);
 	}
 
 private:

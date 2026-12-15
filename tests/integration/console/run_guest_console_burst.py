@@ -14,6 +14,7 @@ so the line discipline fills its buffer before the shell can read any of it.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -71,13 +72,10 @@ def main() -> int:
             )
             if result.return_code != 0 or "BURST-42" not in result.output:
                 raise RuntimeError(
-                    f"round {round_index}: the burst's marker did not run:\n"
-                    + result.output
+                    f"round {round_index}: the burst's marker did not run:\n" + result.output
                 )
             try:
-                typed = guest.run_command(
-                    "echo TYPED-$((6*7))", TYPED_TIMEOUT_SECONDS
-                )
+                typed = guest.run_command("echo TYPED-$((6*7))", TYPED_TIMEOUT_SECONDS)
             except TimeoutError as error:
                 raise RuntimeError(
                     f"round {round_index}: console input stopped after a "
@@ -85,9 +83,7 @@ def main() -> int:
                     "interrupt when the tty throttled"
                 ) from error
             if typed.return_code != 0 or "TYPED-42" not in typed.output:
-                raise RuntimeError(
-                    f"round {round_index}: typed command failed:\n" + typed.output
-                )
+                raise RuntimeError(f"round {round_index}: typed command failed:\n" + typed.output)
             print(
                 f"round {round_index}: {len(filler)}-byte burst, typed input "
                 f"still delivered ({serial_interrupts(guest)})"

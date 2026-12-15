@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pinned_source
+
 # pinned_source puts scripts/ and the contract checks on sys.path.
 from contract_checks import parse_assignments  # noqa: E402
 
@@ -32,9 +33,7 @@ def main() -> None:
 
     metadata = parse_assignments(android_root / "metadata/lineage.env", fail)
     base_manifest = android_root / "metadata/base-manifest.xml"
-    if pinned_source.digest(base_manifest, error) != metadata.get(
-        "LINEAGE24_BASE_MANIFEST_SHA256"
-    ):
+    if pinned_source.digest(base_manifest, error) != metadata.get("LINEAGE24_BASE_MANIFEST_SHA256"):
         fail("resolved base-manifest digest differs from AOSP metadata")
     base_projects = pinned_source.manifest_projects(ET.parse(base_manifest).getroot(), error)
     routes = pinned_source.read_route_table(

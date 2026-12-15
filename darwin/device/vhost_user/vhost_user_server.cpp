@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "vhost_user_server.hpp"
+#include "platform/graphics_wait_figures.hpp"
 
 #include "memory/shared_backing.hpp"
 #include "platform/apple/autorelease_scope.hpp"
@@ -51,20 +52,43 @@ namespace uml::gpu {
 namespace {
 
 using WaitClock = std::chrono::steady_clock;
+constexpr auto startupReportPeriod = std::chrono::seconds{30};
+
+void reportStartupWait(
+    const std::string& label, const std::string& threadName, std::chrono::seconds waited) noexcept {
+    std::array<char, 256> line{};
+    const int count =
+        std::snprintf(line.data(), line.size(), "%s (%s) service still starting after %lld s\n",
+            label.c_str(), threadName.c_str(), static_cast<long long>(waited.count()));
+    if (count <= 0 || static_cast<std::size_t>(count) >= line.size())
+        return;
+    // Best effort: skip a sink that cannot take the line now, otherwise use ordinary stderr.
+    pollfd writable{STDERR_FILENO, POLLOUT, 0};
+    if (::poll(&writable, 1, 0) == 1 && writable.revents == POLLOUT)
+        (void)::write(STDERR_FILENO, line.data(), static_cast<std::size_t>(count));
+}
 
 #if UML_VHOST_USER_WAIT_TESTING
-std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock {nullptr};
-std::atomic<std::int64_t> testingWaitBoundMilliseconds {0};
-std::atomic<int> testingWaitIntervalMilliseconds {0};
+std::atomic<WaitClock::time_point (*)() noexcept> testingWaitClock{nullptr};
+std::atomic<std::int64_t> testingWaitBoundMilliseconds{0};
+std::atomic<int> testingWaitIntervalMilliseconds{0};
+std::atomic<std::int64_t> testingStartupReportMilliseconds{0};
 #endif
+
+[[nodiscard]] WaitClock::duration startupReportInterval() noexcept {
+#if UML_VHOST_USER_WAIT_TESTING
+    if (const auto milliseconds = testingStartupReportMilliseconds.load(); milliseconds > 0) {
+        return std::chrono::milliseconds{milliseconds};
+    }
+#endif
+    return startupReportPeriod;
+}
 
 /* Whether the server says, when a closed gate opens, what its requests were
  * (`logWaitingRequests`). A debug aid for the study of what a held guest
  * queued: off unless the variable is set. */
-[[nodiscard]] bool heldRequestLogEnabled() noexcept
-{
-    static const bool enabled =
-        std::getenv("UML_GPU_HELD_REQUEST_LOG") != nullptr;
+[[nodiscard]] bool heldRequestLogEnabled() noexcept {
+    static const bool enabled = std::getenv("UML_GPU_HELD_REQUEST_LOG") != nullptr;
     return enabled;
 }
 
@@ -76,14 +100,13 @@ std::atomic<int> testingWaitIntervalMilliseconds {0};
  * descriptor segments of its chain and a fixed cost for its entries. A request
  * that would pass either stays in its ring, with the ones behind it, as it does
  * for a device that does not park. */
-constexpr std::size_t maximumParkedRequestBytes = std::size_t {4} << 20U;
+constexpr std::size_t maximumParkedRequestBytes = std::size_t{4} << 20U;
 constexpr std::size_t parkedEntryCost = 512;
 
 /* The clock the polls of a backend wait are timed by. It measures one poll at a
  * time and is never compared with an earlier reading, so it needs no property
  * but running while the process does. */
-[[nodiscard]] WaitClock::time_point waitNow() noexcept
-{
+[[nodiscard]] WaitClock::time_point waitNow() noexcept {
 #if UML_VHOST_USER_WAIT_TESTING
     if (const auto clock = testingWaitClock.load(std::memory_order_acquire))
         return clock();
@@ -96,28 +119,23 @@ constexpr std::uint32_t maximumGuestMemoryRegions =
 #ifndef UML_GPU_STOP_POLL_TIMEOUT_MILLISECONDS
 #define UML_GPU_STOP_POLL_TIMEOUT_MILLISECONDS 100
 #endif
-constexpr int socketPollTimeoutMilliseconds =
-    UML_GPU_STOP_POLL_TIMEOUT_MILLISECONDS;
+constexpr int socketPollTimeoutMilliseconds = UML_GPU_STOP_POLL_TIMEOUT_MILLISECONDS;
 static_assert(socketPollTimeoutMilliseconds > 0);
 
-[[nodiscard]] WaitClock::duration waitBound() noexcept
-{
+[[nodiscard]] WaitClock::duration waitBound() noexcept {
 #if UML_VHOST_USER_WAIT_TESTING
-    if (const auto bound =
-            testingWaitBoundMilliseconds.load(std::memory_order_acquire);
+    if (const auto bound = testingWaitBoundMilliseconds.load(std::memory_order_acquire);
         bound > 0) {
-        return std::chrono::milliseconds {bound};
+        return std::chrono::milliseconds{bound};
     }
 #endif
     return backendAcknowledgementBound;
 }
 
 /* How long one poll of a backend wait asks for. */
-[[nodiscard]] int waitInterval() noexcept
-{
+[[nodiscard]] int waitInterval() noexcept {
 #if UML_VHOST_USER_WAIT_TESTING
-    if (const auto interval =
-            testingWaitIntervalMilliseconds.load(std::memory_order_acquire);
+    if (const auto interval = testingWaitIntervalMilliseconds.load(std::memory_order_acquire);
         interval > 0) {
         return interval;
     }
@@ -127,19 +145,14 @@ static_assert(socketPollTimeoutMilliseconds > 0);
 /* The start of the line written when a ring disable resets a device that
  * holds deferred requests, followed by ` device=<name> ring=<index>
  * deferred=<count>`. The Android runners match it. */
-constexpr const char* ringDisableResetPrefix =
-    "Vhost-user: device reset at ring disable:";
+constexpr const char* ringDisableResetPrefix = "Vhost-user: device reset at ring disable:";
 /* How many such resets are each reported before only the doublings are. */
 constexpr unsigned reportedDisableResets = 256;
 constexpr std::uint64_t transportFeatures =
-    protocol::vhostFeatureProtocol |
-    protocol::virtioFeatureVersion1;
-constexpr std::uint64_t baseOfferedProtocolFeatures =
-    protocol::protocolFeatureMultipleQueues |
-    protocol::protocolFeatureReplyAck |
-    protocol::protocolFeatureSlaveRequest |
-    protocol::protocolFeatureConfig |
-    protocol::protocolFeatureInbandNotifications;
+    protocol::vhostFeatureProtocol | protocol::virtioFeatureVersion1;
+constexpr std::uint64_t baseOfferedProtocolFeatures = protocol::protocolFeatureMultipleQueues |
+    protocol::protocolFeatureReplyAck | protocol::protocolFeatureSlaveRequest |
+    protocol::protocolFeatureConfig | protocol::protocolFeatureInbandNotifications;
 
 class ConnectionStopped final {};
 
@@ -156,15 +169,10 @@ enum class WriteTarget : bool {
     socket,
 };
 
-[[noreturn]] void throwWriteFailure(
-    WriteTarget target,
-    const char* operation,
-    int error)
-{
+[[noreturn]] void throwWriteFailure(WriteTarget target, const char* operation, int error) {
     if (target == WriteTarget::socket && writeFailureMeansPeerClosed(error))
-        throw ConnectionClosed {};
-    throw std::runtime_error(
-        std::string(operation) + ": " + std::strerror(error));
+        throw ConnectionClosed{};
+    throw std::runtime_error(std::string(operation) + ": " + std::strerror(error));
 }
 
 /* A front-end request whose reply the front-end reads from the main socket
@@ -173,8 +181,7 @@ enum class WriteTarget : bool {
  * driver, also retires the disabled rings, a flag flip with no I/O; when it
  * would reset held requests as well it is not answered inside the wait
  * (awaitBackendAcknowledgement). */
-[[nodiscard]] bool answeredDuringBackendWait(std::uint32_t request) noexcept
-{
+[[nodiscard]] bool answeredDuringBackendWait(std::uint32_t request) noexcept {
     switch (static_cast<protocol::VhostRequest>(request)) {
     case protocol::VhostRequest::getFeatures:
     case protocol::VhostRequest::getProtocolFeatures:
@@ -190,9 +197,7 @@ enum class WriteTarget : bool {
 /* Whether the front-end blocks until the server sends a reply to `request`:
  * a query always has one, and any other request that asks for one. A kick and
  * the other requests that ask for none leave the front-end running. */
-[[nodiscard]] bool frontendAwaitsReply(
-    const protocol::VhostHeader& request) noexcept
-{
+[[nodiscard]] bool frontendAwaitsReply(const protocol::VhostHeader& request) noexcept {
     if ((request.flags & protocol::vhostUserNeedReply) != 0)
         return true;
     switch (static_cast<protocol::VhostRequest>(request.request)) {
@@ -208,61 +213,49 @@ enum class WriteTarget : bool {
     }
 }
 
-void setCloseOnExec(int descriptor)
-{
+void setCloseOnExec(int descriptor) {
     uml::platform::configureDescriptorOrThrow(
         descriptor, {.closeOnExec = true}, "close-on-exec descriptor");
 }
 
-void setNonblocking(int descriptor)
-{
+void setNonblocking(int descriptor) {
     uml::platform::configureDescriptorOrThrow(
         descriptor, {.nonblocking = true}, "nonblocking vhost-user descriptor");
 }
 
-void configureOutputDescriptor(int descriptor)
-{
+void configureOutputDescriptor(int descriptor) {
     setNonblocking(descriptor);
     uml::platform::configureDescriptorOrThrow(
         descriptor, {.noSigpipe = true}, "no-signal vhost-user descriptor");
 }
 
-void flushReadinessOutput()
-{
+void flushReadinessOutput() {
     if (std::fflush(stdout) == 0)
         return;
     const int flushError = errno;
     throw std::runtime_error(
-        "GPU readiness output flush failed: " +
-        std::string(std::strerror(flushError)));
+        "GPU readiness output flush failed: " + std::string(std::strerror(flushError)));
 }
 
 /* Waits until `descriptor` takes output, throwing ConnectionStopped once the
  * connection is asked to stop. Returns false when the wait was interrupted or
  * timed out; the caller then waits again, which checks the stop request. */
-[[nodiscard]] bool awaitWritable(
-    int descriptor,
-    const std::atomic_bool* stopRequested)
-{
-    if (stopRequested != nullptr &&
-        stopRequested->load(std::memory_order_acquire)) {
-        throw ConnectionStopped {};
+[[nodiscard]] bool awaitWritable(int descriptor, const std::atomic_bool* stopRequested) {
+    if (stopRequested != nullptr && stopRequested->load(std::memory_order_acquire)) {
+        throw ConnectionStopped{};
     }
-    pollfd output {
+    pollfd output{
         .fd = descriptor,
         .events = POLLOUT,
         .revents = 0,
     };
-    const int pollResult = ::poll(
-        &output,
-        1,
-        stopRequested == nullptr ? -1 : socketPollTimeoutMilliseconds);
+    const int pollResult =
+        ::poll(&output, 1, stopRequested == nullptr ? -1 : socketPollTimeoutMilliseconds);
     if (pollResult < 0) {
         if (errno == EINTR)
             return false;
         throw std::runtime_error(
-            "vhost-user write poll failed: " +
-            std::string(std::strerror(errno)));
+            "vhost-user write poll failed: " + std::string(std::strerror(errno)));
     }
     if (pollResult == 0)
         return false;
@@ -271,13 +264,8 @@ void flushReadinessOutput()
     return true;
 }
 
-void writeExact(
-    WriteTarget target,
-    int descriptor,
-    const void* source,
-    std::size_t length,
-    const std::atomic_bool* stopRequested = nullptr)
-{
+void writeExact(WriteTarget target, int descriptor, const void* source, std::size_t length,
+    const std::atomic_bool* stopRequested = nullptr) {
     const auto* bytes = static_cast<const std::uint8_t*>(source);
     while (length != 0) {
         if (!awaitWritable(descriptor, stopRequested))
@@ -297,13 +285,9 @@ void writeExact(
     }
 }
 
-void writeFrame(
-    int descriptor,
-    const protocol::VhostHeader& header,
-    std::span<const std::uint8_t> payload,
-    const std::atomic_bool* stopRequested)
-{
-    std::array<iovec, 2> vectors {{
+void writeFrame(int descriptor, const protocol::VhostHeader& header,
+    std::span<const std::uint8_t> payload, const std::atomic_bool* stopRequested) {
+    std::array<iovec, 2> vectors{{
         {
             .iov_base = const_cast<protocol::VhostHeader*>(&header),
             .iov_len = sizeof(header),
@@ -319,41 +303,32 @@ void writeFrame(
         if (!awaitWritable(descriptor, stopRequested))
             continue;
 
-        const auto count = ::writev(
-            descriptor,
-            vectors.data() + current,
-            static_cast<int>(vectorCount - current));
+        const auto count =
+            ::writev(descriptor, vectors.data() + current, static_cast<int>(vectorCount - current));
         if (count < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
-            throwWriteFailure(
-                WriteTarget::socket, "vhost-user frame write failed", errno);
+            throwWriteFailure(WriteTarget::socket, "vhost-user frame write failed", errno);
         }
         if (count == 0)
             throw std::runtime_error("short vhost-user frame write");
 
         auto consumed = static_cast<std::size_t>(count);
-        while (current < vectorCount &&
-               consumed >= vectors[current].iov_len) {
+        while (current < vectorCount && consumed >= vectors[current].iov_len) {
             consumed -= vectors[current].iov_len;
             ++current;
         }
         if (current < vectorCount && consumed != 0) {
             vectors[current].iov_base =
-                static_cast<std::uint8_t*>(vectors[current].iov_base) +
-                consumed;
+                static_cast<std::uint8_t*>(vectors[current].iov_base) + consumed;
             vectors[current].iov_len -= consumed;
         }
     }
 }
 
-void writeFrameWithDescriptor(
-    int socket,
-    const protocol::VhostHeader& header,
-    std::span<const std::uint8_t> payload,
-    int transferredDescriptor,
-    const std::atomic_bool* stopRequested)
-{
+void writeFrameWithDescriptor(int socket, const protocol::VhostHeader& header,
+    std::span<const std::uint8_t> payload, int transferredDescriptor,
+    const std::atomic_bool* stopRequested) {
     if (transferredDescriptor < 0)
         throw std::runtime_error("invalid vhost-user transfer descriptor");
     std::vector<std::uint8_t> frame(sizeof(header) + payload.size());
@@ -364,13 +339,12 @@ void writeFrameWithDescriptor(
         if (!awaitWritable(socket, stopRequested))
             continue;
 
-        iovec vector {
+        iovec vector{
             .iov_base = frame.data(),
             .iov_len = frame.size(),
         };
-        alignas(cmsghdr) std::array<
-            std::uint8_t, CMSG_SPACE(sizeof(int))> control {};
-        msghdr message {
+        alignas(cmsghdr) std::array<std::uint8_t, CMSG_SPACE(sizeof(int))> control{};
+        msghdr message{
             .msg_name = nullptr,
             .msg_namelen = 0,
             .msg_iov = &vector,
@@ -383,124 +357,81 @@ void writeFrameWithDescriptor(
         ancillary->cmsg_level = SOL_SOCKET;
         ancillary->cmsg_type = SCM_RIGHTS;
         ancillary->cmsg_len = CMSG_LEN(sizeof(int));
-        std::memcpy(
-            CMSG_DATA(ancillary),
-            &transferredDescriptor,
-            sizeof(transferredDescriptor));
+        std::memcpy(CMSG_DATA(ancillary), &transferredDescriptor, sizeof(transferredDescriptor));
         const auto count = ::sendmsg(socket, &message, MSG_DONTWAIT);
         if (count < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
-            throwWriteFailure(
-                WriteTarget::socket, "vhost-user descriptor send failed", errno);
+            throwWriteFailure(WriteTarget::socket, "vhost-user descriptor send failed", errno);
         }
         if (count == 0)
             throw std::runtime_error("short vhost-user descriptor send");
         const auto consumed = static_cast<std::size_t>(count);
         if (consumed < frame.size()) {
-            writeExact(
-                WriteTarget::socket,
-                socket,
-                frame.data() + consumed,
-                frame.size() - consumed,
-                stopRequested);
+            writeExact(WriteTarget::socket, socket, frame.data() + consumed,
+                frame.size() - consumed, stopRequested);
         }
         return;
     }
 }
 
-template<typename Payload>
-void writeEmulatorMessage(
-    int socket,
-    const protocol::VhostHeader& header,
-    const Payload& payload,
-    const std::atomic_bool* stopRequested)
-{
+template <typename Payload>
+void writeEmulatorMessage(int socket, const protocol::VhostHeader& header, const Payload& payload,
+    const std::atomic_bool* stopRequested) {
     static_assert(std::is_trivially_copyable_v<Payload>);
-    std::array<std::uint8_t, sizeof(header) + sizeof(payload)> message {};
+    std::array<std::uint8_t, sizeof(header) + sizeof(payload)> message{};
     std::memcpy(message.data(), &header, sizeof(header));
-    std::memcpy(
-        message.data() + sizeof(header), &payload, sizeof(payload));
+    std::memcpy(message.data() + sizeof(header), &payload, sizeof(payload));
     /*
      * Keep the complete frame in one small write.  In the same-process
      * transport, writing only the header can synchronously deliver SIGIO and
      * enter the guest receiver on this thread.  That receiver cannot wait for
      * a payload the interrupted thread has not written yet.
      */
-    writeExact(
-        WriteTarget::socket,
-        socket,
-        message.data(),
-        message.size(),
-        stopRequested);
+    writeExact(WriteTarget::socket, socket, message.data(), message.size(), stopRequested);
 }
 
-template<typename Value>
-Value loadUnaligned(const void* address)
-{
-    Value value {};
+template <typename Value> Value loadUnaligned(const void* address) {
+    Value value{};
     std::memcpy(&value, address, sizeof(value));
     return value;
 }
 
-template<typename Value>
-void storeUnaligned(void* address, Value value)
-{
+template <typename Value> void storeUnaligned(void* address, Value value) {
     std::memcpy(address, &value, sizeof(value));
 }
 
-std::uint16_t loadSharedRingValue(
-    const std::uint8_t* address,
-    std::memory_order order)
-{
+std::uint16_t loadSharedRingValue(const std::uint8_t* address, std::memory_order order) {
     static_assert(std::atomic_ref<std::uint16_t>::is_always_lock_free);
-    auto* value = reinterpret_cast<std::uint16_t*>(
-        const_cast<std::uint8_t*>(address));
+    auto* value = reinterpret_cast<std::uint16_t*>(const_cast<std::uint8_t*>(address));
     return std::atomic_ref<std::uint16_t>(*value).load(order);
 }
 
-void storeSharedRingValue(
-    std::uint8_t* address,
-    std::uint16_t value,
-    std::memory_order order)
-{
+void storeSharedRingValue(std::uint8_t* address, std::uint16_t value, std::memory_order order) {
     static_assert(std::atomic_ref<std::uint16_t>::is_always_lock_free);
     auto* destination = reinterpret_cast<std::uint16_t*>(address);
     std::atomic_ref<std::uint16_t>(*destination).store(value, order);
 }
 
-template<typename Value>
-Value payloadAs(const std::vector<std::uint8_t>& payload)
-{
+template <typename Value> Value payloadAs(const std::vector<std::uint8_t>& payload) {
     if (payload.size() < sizeof(Value))
         throw std::runtime_error("short vhost-user payload");
     return loadUnaligned<Value>(payload.data());
 }
 
 void requirePayloadSize(
-    const VhostUserMessage& message,
-    std::size_t expected,
-    const char* request)
-{
+    const VhostUserMessage& message, std::size_t expected, const char* request) {
     if (message.payload.size() != expected)
-        throw std::runtime_error(std::string("invalid ") + request +
-                                 " payload size");
+        throw std::runtime_error(std::string("invalid ") + request + " payload size");
 }
 
 void requireDescriptorCount(
-    const VhostUserMessage& message,
-    std::size_t expected,
-    const char* request)
-{
+    const VhostUserMessage& message, std::size_t expected, const char* request) {
     if (message.descriptors.size() != expected)
-        throw std::runtime_error(std::string("invalid ") + request +
-                                 " descriptor count");
+        throw std::runtime_error(std::string("invalid ") + request + " descriptor count");
 }
 
-void requireNoDescriptors(
-    const VhostUserMessage& message,
-    const char* request)
-{
+void requireNoDescriptors(const VhostUserMessage& message, const char* request) {
     requireDescriptorCount(message, 0, request);
 }
 
@@ -509,54 +440,46 @@ void requireNoDescriptors(
 #if UML_VHOST_USER_WAIT_TESTING
 namespace testing {
 
-void setBackendWaitClock(WaitClock::time_point (*now)() noexcept) noexcept
-{
+void setBackendWaitClock(WaitClock::time_point (*now)() noexcept) noexcept {
     testingWaitClock.store(now, std::memory_order_release);
 }
 
-void setBackendWaitTiming(
-    std::chrono::milliseconds bound,
-    int pollIntervalMilliseconds) noexcept
-{
-    testingWaitBoundMilliseconds.store(
-        bound.count(), std::memory_order_release);
-    testingWaitIntervalMilliseconds.store(
-        pollIntervalMilliseconds, std::memory_order_release);
+void setBackendWaitTiming(std::chrono::milliseconds bound, int pollIntervalMilliseconds) noexcept {
+    testingWaitBoundMilliseconds.store(bound.count(), std::memory_order_release);
+    testingWaitIntervalMilliseconds.store(pollIntervalMilliseconds, std::memory_order_release);
+}
+
+void setStartupReportInterval(std::chrono::milliseconds interval) noexcept {
+    testingStartupReportMilliseconds.store(interval.count());
 }
 
 } // namespace testing
 #endif
 
-VhostUserServer::VhostUserServer(
-    std::unique_ptr<uml::virtio::VhostUserDevice> device)
-    : device_(std::move(device))
-{
-    constexpr std::size_t maximumQueueCount =
-        protocol::vhostVringIndexMask + 1U;
-    if (!device_ || device_->queueCount() == 0 ||
-        device_->queueCount() > maximumQueueCount)
+VhostUserServer::VhostUserServer(std::unique_ptr<uml::virtio::VhostUserDevice> device)
+    : device_(std::move(device)) {
+    constexpr std::size_t maximumQueueCount = protocol::vhostVringIndexMask + 1U;
+    if (!device_ || device_->queueCount() == 0 || device_->queueCount() > maximumQueueCount)
         throw std::invalid_argument("invalid vhost-user device queue count");
     device_->setGuestMapper([this](std::uint64_t address, std::size_t length) {
         auto* pointer = translate(address, length, false);
         return pointer ? std::span(pointer, length) : std::span<std::uint8_t>{};
     });
     queues_.resize(device_->queueCount());
+    figures_ = device_->waitFigures();
 }
 
-VhostUserServer::~VhostUserServer()
-{
+VhostUserServer::~VhostUserServer() {
     resetConnection();
 }
 
 void VhostUserServer::setSharedMemoryRegions(
-    std::shared_ptr<uml::virtio::SharedMemoryRegions> regions)
-{
+    std::shared_ptr<uml::virtio::SharedMemoryRegions> regions) {
     sharedMemoryRegions_ = std::move(regions);
     device_->setSharedMemoryRegions(sharedMemoryRegions_);
 }
 
-void VhostUserServer::setRequestGate(std::shared_ptr<RequestGate> gate)
-{
+void VhostUserServer::setRequestGate(std::shared_ptr<RequestGate> gate) {
     requestGate_ = std::move(gate);
     if (requestGate_) {
         requestGate_->noticeHolds(device_->wantsHoldNotice());
@@ -564,8 +487,7 @@ void VhostUserServer::setRequestGate(std::shared_ptr<RequestGate> gate)
     }
 }
 
-void VhostUserServer::noticeHold()
-{
+void VhostUserServer::noticeHold() {
     if (!requestGate_ || !device_->wantsHoldNotice())
         return;
     const auto holds = requestGate_->holds();
@@ -576,32 +498,29 @@ void VhostUserServer::noticeHold()
     drainQueueCompletions();
 }
 
-void VhostUserServer::setStopShutsDownConnection() noexcept
-{
+void VhostUserServer::setStopShutsDownConnection() noexcept {
     stopShutsDownConnection_ = true;
 }
 
-void VhostUserServer::revokeOwnedSharedMemory() noexcept
-{
+void VhostUserServer::revokeOwnedSharedMemory() noexcept {
     if (sharedMemoryRegions_ && device_ && device_->sharedMemoryRegion())
         sharedMemoryRegions_->revokeAll();
 }
 
-void VhostUserServer::resetConnection() noexcept
-{
+void VhostUserServer::resetConnection() noexcept {
     resetDeviceState();
     slaveRequestDescriptor_.reset();
     revokeOwnedSharedMemory();
     clearMappings();
     resetQueues();
     negotiatedFeatures_ = 0;
+    device_->featuresNegotiated(0);
     negotiatedProtocolFeatures_ = 0;
     featuresConfigured_ = false;
     configChangeWithheld_ = false;
 }
 
-void VhostUserServer::resetDeviceState() noexcept
-{
+void VhostUserServer::resetDeviceState() noexcept {
     device_->prepareReset();
     // Fail closed if an acknowledgement is missing, late or negative. Closing
     // the backend-request channel makes the front-end revoke every map, so the
@@ -615,11 +534,7 @@ void VhostUserServer::resetDeviceState() noexcept
     try {
         dispatchSharedMemoryActions();
     } catch (const VhostUserTimeout& error) {
-        std::fprintf(
-            stderr,
-            "%s vhost-user reset: %s\n",
-            device_->name(),
-            error.what());
+        std::fprintf(stderr, "%s vhost-user reset: %s\n", device_->name(), error.what());
         failClosed();
     } catch (...) {
         failClosed();
@@ -641,8 +556,7 @@ void VhostUserServer::resetDeviceState() noexcept
 
 /* What the request gate is told of the requests the device still owes an
  * answer: a guest that waits behind a renderer fence is not quiet. */
-void VhostUserServer::changeDeferredOwed(std::size_t count) noexcept
-{
+void VhostUserServer::changeDeferredOwed(std::size_t count) noexcept {
     deferredOwed_ = count;
     if (requestGate_)
         requestGate_->setOwed(count);
@@ -653,31 +567,22 @@ void VhostUserServer::changeDeferredOwed(std::size_t count) noexcept
  * match by `ringDisableResetPrefix` (see the constant). A guest that did it
  * more than `reportedDisableResets` times is told of each doubling only, so
  * a loop cannot flood the log. */
-void VhostUserServer::reportDisableReset(std::uint32_t ring) noexcept
-{
+void VhostUserServer::reportDisableReset(std::uint32_t ring) noexcept {
     const auto count = ++disableResets_;
     if (count > reportedDisableResets && (count & (count - 1U)) != 0)
         return;
-    std::fprintf(
-        stderr,
-        "%s device=%s ring=%u deferred=%zu\n",
-        ringDisableResetPrefix,
-        device_->name(),
-        ring,
-        pendingRequests_.size());
+    std::fprintf(stderr, "%s device=%s ring=%u deferred=%zu\n", ringDisableResetPrefix,
+        device_->name(), ring, pendingRequests_.size());
 }
 
-bool VhostUserServer::requestsAreHeld() const noexcept
-{
+bool VhostUserServer::requestsAreHeld() const noexcept {
     if (pendingRequests_.empty() || !device_->keepsDeferredRequestsWhileDisabled())
         return false;
-    return std::any_of(queues_.begin(), queues_.end(), [](const Queue& queue) {
-        return queue.size != 0 && !queue.enabled;
-    });
+    return std::any_of(queues_.begin(), queues_.end(),
+        [](const Queue& queue) { return queue.size != 0 && !queue.enabled; });
 }
 
-void VhostUserServer::retireHeldRequests() noexcept
-{
+void VhostUserServer::retireHeldRequests() noexcept {
     if (requestsAreHeld())
         resetDeviceState();
 }
@@ -687,40 +592,62 @@ void VhostUserServer::retireHeldRequests() noexcept
  * until the front-end starts it again with its kick. A ring that is enabled,
  * and a disabled one whose driver has not ended, stay read and stay refused
  * when their flags are reserved. */
-void VhostUserServer::retireDisabledRings() noexcept
-{
+void VhostUserServer::retireDisabledRings() noexcept {
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
         if (!queues_[index].enabled) {
             queues_[index].started = false;
             dropNotification(index);
+            if (index == 0)
+                withdrawRing();
         }
     }
 }
 
-bool VhostUserServer::everyConfiguredRingIsEnabled() const noexcept
-{
-    return std::all_of(queues_.begin(), queues_.end(), [](const Queue& queue) {
-        return queue.size == 0 || queue.enabled;
-    });
+bool VhostUserServer::everyConfiguredRingIsEnabled() const noexcept {
+    return std::all_of(queues_.begin(), queues_.end(),
+        [](const Queue& queue) { return queue.size == 0 || queue.enabled; });
 }
 
-void VhostUserServer::resetQueues() noexcept
-{
+void VhostUserServer::resetQueues() noexcept {
+    withdrawRing();
+    /* The watch lets go of a descriptor before it closes. */
+    if (figures_ != nullptr)
+        figures_->setKickDescriptor(-1);
     for (auto& queue : queues_)
-        queue = Queue {};
+        queue = Queue{};
+    if (figures_ != nullptr)
+        figures_->noteQueuesReset();
+    publishKickSource();
 }
 
-void VhostUserServer::clearMappings() noexcept
-{
+/* What the graphics wait watch polls for a kick nobody has read: queue 0's
+ * kick descriptor, or with in-band kicks the connection's socket, which every
+ * message of the front end arrives on. */
+void VhostUserServer::publishKickSource() noexcept {
+    if (figures_ == nullptr)
+        return;
+    int descriptor = queues_[0].kickDescriptor.get();
+    if (descriptor < 0 &&
+        (negotiatedProtocolFeatures_ & protocol::protocolFeatureInbandNotifications) != 0)
+        descriptor = frontendDescriptor_;
+    figures_->setKickDescriptor(descriptor);
+}
+
+void VhostUserServer::clearMappings() noexcept {
+    withdrawRing();
     mappings_.clear();
 }
 
+void VhostUserServer::withdrawRing() noexcept {
+    if (!ringPublished_)
+        return;
+    figures_->withdrawRing();
+    ringPublished_ = false;
+}
+
 void VhostUserServer::sendReply(
-    int socket,
-    const protocol::VhostHeader& request,
-    std::span<const std::uint8_t> payload)
-{
-    protocol::VhostHeader header {
+    int socket, const protocol::VhostHeader& request, std::span<const std::uint8_t> payload) {
+    protocol::VhostHeader header{
         .request = request.request,
         .flags = protocol::vhostUserVersion | protocol::vhostUserReply,
         .size = static_cast<std::uint32_t>(payload.size()),
@@ -732,106 +659,73 @@ void VhostUserServer::sendReply(
 }
 
 void VhostUserServer::sendIntegerReply(
-    int socket,
-    const protocol::VhostHeader& request,
-    std::uint64_t value)
-{
+    int socket, const protocol::VhostHeader& request, std::uint64_t value) {
     sendReply(
-        socket,
-        request,
-        std::span(
-            reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)));
+        socket, request, std::span(reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)));
 }
 
 void VhostUserServer::sendAcknowledgement(
-    int socket,
-    const protocol::VhostHeader& request,
-    std::uint64_t status)
-{
+    int socket, const protocol::VhostHeader& request, std::uint64_t status) {
     sendIntegerReply(socket, request, status);
 }
 
-void VhostUserServer::configureMemory(VhostUserMessage& message)
-{
+void VhostUserServer::configureMemory(VhostUserMessage& message) {
     if (message.payload.size() < sizeof(protocol::MemoryTableHeader))
         throw std::runtime_error("short SET_MEM_TABLE payload");
-    const auto table = loadUnaligned<protocol::MemoryTableHeader>(
-        message.payload.data());
+    const auto table = loadUnaligned<protocol::MemoryTableHeader>(message.payload.data());
     if (table.padding != 0 || table.regionCount == 0 ||
         table.regionCount > maximumGuestMemoryRegions ||
         message.payload.size() !=
-            sizeof(table) + static_cast<std::size_t>(table.regionCount) *
-                sizeof(protocol::MemoryRegion) ||
+            sizeof(table) +
+                static_cast<std::size_t>(table.regionCount) * sizeof(protocol::MemoryRegion) ||
         message.descriptors.size() != table.regionCount) {
         throw std::runtime_error("invalid SET_MEM_TABLE region list");
     }
 
     std::vector<Mapping> replacements;
-    const auto releaseReplacements = [&replacements] {
-        replacements.clear();
-    };
+    const auto releaseReplacements = [&replacements] { replacements.clear(); };
     try {
         replacements.reserve(table.regionCount);
         for (std::uint32_t index = 0; index < table.regionCount; ++index) {
-            const auto region = loadUnaligned<protocol::MemoryRegion>(
-                message.payload.data() + sizeof(table) +
-                static_cast<std::size_t>(index) *
-                    sizeof(protocol::MemoryRegion));
-            if (region.size == 0 ||
-                region.size > std::numeric_limits<std::size_t>::max() ||
-                region.mmapOffset >
-                    static_cast<std::uint64_t>(
-                        std::numeric_limits<off_t>::max()) ||
-                region.mmapOffset >
-                    std::numeric_limits<std::uint64_t>::max() - region.size ||
-                region.guestAddress >
-                    std::numeric_limits<std::uint64_t>::max() - region.size ||
-                region.userAddress >
-                    std::numeric_limits<std::uint64_t>::max() - region.size) {
+            const auto region = loadUnaligned<protocol::MemoryRegion>(message.payload.data() +
+                sizeof(table) + static_cast<std::size_t>(index) * sizeof(protocol::MemoryRegion));
+            if (region.size == 0 || region.size > std::numeric_limits<std::size_t>::max() ||
+                region.mmapOffset > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) ||
+                region.mmapOffset > std::numeric_limits<std::uint64_t>::max() - region.size ||
+                region.guestAddress > std::numeric_limits<std::uint64_t>::max() - region.size ||
+                region.userAddress > std::numeric_limits<std::uint64_t>::max() - region.size) {
                 throw std::runtime_error("invalid guest-memory region size");
             }
             const auto overlaps = [&region](const Mapping& existing) {
                 const bool guestOverlap =
-                    region.guestAddress <
-                        existing.guestAddress + existing.size &&
-                    existing.guestAddress <
-                        region.guestAddress + region.size;
+                    region.guestAddress < existing.guestAddress + existing.size &&
+                    existing.guestAddress < region.guestAddress + region.size;
                 const bool userOverlap =
-                    region.userAddress <
-                        existing.userAddress + existing.size &&
-                    existing.userAddress <
-                        region.userAddress + region.size;
+                    region.userAddress < existing.userAddress + existing.size &&
+                    existing.userAddress < region.userAddress + region.size;
                 return guestOverlap || userOverlap;
             };
             if (std::ranges::any_of(replacements, overlaps))
                 throw std::runtime_error("overlapping guest-memory regions");
             const int descriptor = message.descriptors[index].get();
-            struct stat descriptorStatus {};
+            struct stat descriptorStatus{};
             if (::fstat(descriptor, &descriptorStatus) != 0) {
-                throw std::runtime_error(
-                    "guest-memory descriptor inspection failed: " +
+                throw std::runtime_error("guest-memory descriptor inspection failed: " +
                     std::string(std::strerror(errno)));
             }
             if (S_ISREG(descriptorStatus.st_mode) &&
                 (descriptorStatus.st_size < 0 ||
-                 region.mmapOffset >
-                     static_cast<std::uint64_t>(descriptorStatus.st_size) ||
-                 region.size >
-                     static_cast<std::uint64_t>(descriptorStatus.st_size) -
-                         region.mmapOffset)) {
-                throw std::runtime_error(
-                    "guest-memory region exceeds its backing descriptor");
+                    region.mmapOffset > static_cast<std::uint64_t>(descriptorStatus.st_size) ||
+                    region.size >
+                        static_cast<std::uint64_t>(descriptorStatus.st_size) - region.mmapOffset)) {
+                throw std::runtime_error("guest-memory region exceeds its backing descriptor");
             }
-            auto backing = ::uml::memory::acquire_shared_backing_view(
-                descriptor,
-                region.mmapOffset,
-                static_cast<std::size_t>(region.size),
-                PROT_READ | PROT_WRITE);
+            auto backing = ::uml::memory::acquire_shared_backing_view(descriptor, region.mmapOffset,
+                static_cast<std::size_t>(region.size), PROT_READ | PROT_WRITE);
             if (!backing)
                 throw std::runtime_error(
-                    "guest-memory mmap failed: " +
-                    std::string(std::strerror(errno)));
-            Mapping mapping {
+                    "guest-memory mmap failed: " + std::string(std::strerror(errno)));
+            Mapping mapping{
                 .guestAddress = region.guestAddress,
                 .userAddress = region.userAddress,
                 .size = region.size,
@@ -839,8 +733,7 @@ void VhostUserServer::configureMemory(VhostUserMessage& message)
                 .backing = std::move(backing),
             };
             replacements.push_back(std::move(mapping));
-            replacements.back().descriptor =
-                std::move(message.descriptors[index]);
+            replacements.back().descriptor = std::move(message.descriptors[index]);
         }
     } catch (...) {
         releaseReplacements();
@@ -853,30 +746,28 @@ void VhostUserServer::configureMemory(VhostUserMessage& message)
     resetDeviceState();
     clearMappings();
     resetQueues();
-    if (featuresConfigured_ &&
-        (negotiatedFeatures_ & protocol::vhostFeatureProtocol) == 0) {
+    if (featuresConfigured_ && (negotiatedFeatures_ & protocol::vhostFeatureProtocol) == 0) {
         for (auto& queue : queues_)
             queue.enabled = true;
     }
     mappings_ = std::move(replacements);
 }
 
-void VhostUserServer::configureKick(VhostUserMessage& message)
-{
+void VhostUserServer::configureKick(VhostUserMessage& message) {
     requirePayloadSize(message, sizeof(std::uint64_t), "SET_VRING_KICK");
     const auto encodedQueue = payloadAs<std::uint64_t>(message.payload);
-    const auto index = static_cast<std::size_t>(
-        encodedQueue & protocol::vhostVringIndexMask);
-    const bool noDescriptor =
-        (encodedQueue & protocol::vhostVringNoDescriptor) != 0;
-    if (index >= queues_.size() ||
-        (encodedQueue & ~protocol::vhostVringDescriptorMask) != 0 ||
+    const auto index = static_cast<std::size_t>(encodedQueue & protocol::vhostVringIndexMask);
+    const bool noDescriptor = (encodedQueue & protocol::vhostVringNoDescriptor) != 0;
+    if (index >= queues_.size() || (encodedQueue & ~protocol::vhostVringDescriptorMask) != 0 ||
         (noDescriptor && !message.descriptors.empty()) ||
         (!noDescriptor && message.descriptors.size() != 1)) {
         throw std::runtime_error("invalid SET_VRING_KICK");
     }
 
     auto& queue = queues_[index];
+    /* The watch lets go of a descriptor before it closes. */
+    if (figures_ != nullptr && index == 0)
+        figures_->setKickDescriptor(-1);
     if (noDescriptor) {
         queue.kickDescriptor.reset();
         queue.polling = true;
@@ -886,18 +777,17 @@ void VhostUserServer::configureKick(VhostUserMessage& message)
         queue.polling = false;
     }
     queue.started = true;
+    publishKickSource();
 }
 
-void VhostUserServer::drainKick(std::uint32_t index)
-{
+void VhostUserServer::drainKick(std::uint32_t index) {
     if (index >= queues_.size())
         throw std::runtime_error("invalid vhost-user kick queue");
     auto& queue = queues_[index];
-    std::array<std::uint8_t, 64> values {};
+    std::array<std::uint8_t, 64> values{};
     bool consumed = false;
     for (;;) {
-        const auto count =
-            ::read(queue.kickDescriptor.get(), values.data(), values.size());
+        const auto count = ::read(queue.kickDescriptor.get(), values.data(), values.size());
         if (count > 0) {
             consumed = true;
             continue;
@@ -912,26 +802,23 @@ void VhostUserServer::drainKick(std::uint32_t index)
         if (errno == EAGAIN || errno == EWOULDBLOCK)
             break;
         throw std::runtime_error(
-            "vhost-user kick read failed: " +
-            std::string(std::strerror(errno)));
+            "vhost-user kick read failed: " + std::string(std::strerror(errno)));
     }
-    if (consumed)
+    if (consumed) {
+        if (figures_ != nullptr && index == 0)
+            figures_->noteKick();
         processQueue(index);
+    }
 }
 
 std::uint8_t* VhostUserServer::translate(
-    std::uint64_t address,
-    std::size_t length,
-    bool userAddress)
-{
+    std::uint64_t address, std::size_t length, bool userAddress) {
     for (auto& mapping : mappings_) {
-        const auto base =
-            userAddress ? mapping.userAddress : mapping.guestAddress;
+        const auto base = userAddress ? mapping.userAddress : mapping.guestAddress;
         if (address < base)
             continue;
         const std::uint64_t offset = address - base;
-        if (offset <= mapping.size &&
-            length <= mapping.size - offset) {
+        if (offset <= mapping.size && length <= mapping.size - offset) {
             auto* data = static_cast<std::uint8_t*>(mapping.backing.data());
             return data + offset;
         }
@@ -939,10 +826,7 @@ std::uint8_t* VhostUserServer::translate(
     return nullptr;
 }
 
-bool VhostUserServer::readGuest(
-    std::uint64_t address,
-    std::span<std::uint8_t> destination)
-{
+bool VhostUserServer::readGuest(std::uint64_t address, std::span<std::uint8_t> destination) {
     auto* source = translate(address, destination.size(), false);
     if (source == nullptr)
         return false;
@@ -950,16 +834,12 @@ bool VhostUserServer::readGuest(
     return true;
 }
 
-std::vector<VhostUserServer::DescriptorSegment>
-VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
-{
+std::vector<VhostUserServer::DescriptorSegment> VhostUserServer::descriptorChain(
+    const Queue& queue, std::uint16_t head) {
     if (head >= queue.size)
         throw std::runtime_error("virtqueue head is outside the ring");
-    auto* descriptors = translate(
-        queue.descriptorAddress,
-        static_cast<std::size_t>(queue.size) *
-            sizeof(protocol::VirtqueueDescriptor),
-        true);
+    auto* descriptors = translate(queue.descriptorAddress,
+        static_cast<std::size_t>(queue.size) * sizeof(protocol::VirtqueueDescriptor), true);
     if (descriptors == nullptr)
         throw std::runtime_error("virtqueue descriptor table is unmapped");
 
@@ -967,24 +847,17 @@ VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
     std::uint16_t index = head;
     bool sawWritable = false;
     for (std::uint32_t visited = 0; visited < queue.size; ++visited) {
-        const auto descriptor =
-            loadUnaligned<protocol::VirtqueueDescriptor>(
-                descriptors +
-                static_cast<std::size_t>(index) *
-                    sizeof(protocol::VirtqueueDescriptor));
+        const auto descriptor = loadUnaligned<protocol::VirtqueueDescriptor>(
+            descriptors + static_cast<std::size_t>(index) * sizeof(protocol::VirtqueueDescriptor));
         constexpr std::uint16_t knownDescriptorFlags =
-            protocol::descriptorNext |
-            protocol::descriptorWrite |
-            protocol::descriptorIndirect;
+            protocol::descriptorNext | protocol::descriptorWrite | protocol::descriptorIndirect;
         if ((descriptor.flags & ~knownDescriptorFlags) != 0)
             throw std::runtime_error("virtqueue descriptor has reserved flags");
         if ((descriptor.flags & protocol::descriptorIndirect) != 0)
             throw std::runtime_error("indirect descriptors were not negotiated");
-        const bool writable =
-            (descriptor.flags & protocol::descriptorWrite) != 0;
+        const bool writable = (descriptor.flags & protocol::descriptorWrite) != 0;
         if (!writable && sawWritable) {
-            throw std::runtime_error(
-                "device-readable descriptor follows a writable descriptor");
+            throw std::runtime_error("device-readable descriptor follows a writable descriptor");
         }
         sawWritable = sawWritable || writable;
         if (translate(descriptor.address, descriptor.length, false) == nullptr)
@@ -1003,8 +876,7 @@ VhostUserServer::descriptorChain(const Queue& queue, std::uint16_t head)
     throw std::runtime_error("virtqueue descriptor cycle");
 }
 
-void VhostUserServer::signalQueue(std::uint32_t index)
-{
+void VhostUserServer::signalQueue(std::uint32_t index) {
     if (index >= queues_.size())
         throw std::runtime_error("invalid vhost-user completion queue");
     if (queues_[index].callDescriptor.get() >= 0) {
@@ -1014,55 +886,41 @@ void VhostUserServer::signalQueue(std::uint32_t index)
             return;
         }
         constexpr std::uint64_t completionCount = 1;
-        writeExact(
-            WriteTarget::descriptor,
-            queues_[index].callDescriptor.get(),
-            &completionCount,
-            sizeof(completionCount),
-            connectionStopRequested_);
+        writeExact(WriteTarget::descriptor, queues_[index].callDescriptor.get(), &completionCount,
+            sizeof(completionCount), connectionStopRequested_);
+        if (figures_ != nullptr && index == 0)
+            figures_->noteSignal(uml::platform::GraphicsSignal::written);
         return;
     }
     if (queues_[index].callPolling) {
         return;
     }
-    constexpr std::uint64_t requiredInbandFeatures =
-        protocol::protocolFeatureInbandNotifications |
-        protocol::protocolFeatureSlaveRequest |
-        protocol::protocolFeatureReplyAck;
-    if ((negotiatedProtocolFeatures_ & requiredInbandFeatures) !=
-            requiredInbandFeatures ||
+    constexpr std::uint64_t requiredInbandFeatures = protocol::protocolFeatureInbandNotifications |
+        protocol::protocolFeatureSlaveRequest | protocol::protocolFeatureReplyAck;
+    if ((negotiatedProtocolFeatures_ & requiredInbandFeatures) != requiredInbandFeatures ||
         slaveRequestDescriptor_.get() < 0) {
-        throw std::runtime_error(
-            "no negotiated vhost-user in-band completion channel");
+        throw std::runtime_error("no negotiated vhost-user in-band completion channel");
     }
-    protocol::VhostHeader header {
-        .request =
-            static_cast<std::uint32_t>(protocol::VhostSlaveRequest::vringCall),
+    protocol::VhostHeader header{
+        .request = static_cast<std::uint32_t>(protocol::VhostSlaveRequest::vringCall),
         .flags = protocol::vhostUserVersion | protocol::vhostUserNeedReply,
         .size = sizeof(protocol::VringState),
     };
-    protocol::VringState state {
+    protocol::VringState state{
         .index = index,
         .value = 0,
     };
-    writeEmulatorMessage(
-        slaveRequestDescriptor_.get(),
-        header,
-        state,
-        connectionStopRequested_);
+    writeEmulatorMessage(slaveRequestDescriptor_.get(), header, state, connectionStopRequested_);
 
     awaitBackendAcknowledgement(header, "in-band completion");
 }
 
-void VhostUserServer::signalPendingConfigChange()
-{
+void VhostUserServer::signalPendingConfigChange() {
     configChangeWithheld_ = false;
     if (!device_->configChangePending())
         return;
-    constexpr std::uint64_t requiredFeatures =
-        protocol::protocolFeatureReplyAck |
-        protocol::protocolFeatureSlaveRequest |
-        protocol::protocolFeatureConfig;
+    constexpr std::uint64_t requiredFeatures = protocol::protocolFeatureReplyAck |
+        protocol::protocolFeatureSlaveRequest | protocol::protocolFeatureConfig;
     /* Only a message from the front-end changes what this waits for, and
      * every message ends in another attempt at the top of the loop. */
     if ((negotiatedProtocolFeatures_ & requiredFeatures) != requiredFeatures ||
@@ -1076,18 +934,13 @@ void VhostUserServer::signalPendingConfigChange()
         return;
     }
 
-    const protocol::VhostHeader header {
-        .request = static_cast<std::uint32_t>(
-            protocol::VhostSlaveRequest::configChange),
+    const protocol::VhostHeader header{
+        .request = static_cast<std::uint32_t>(protocol::VhostSlaveRequest::configChange),
         .flags = protocol::vhostUserVersion | protocol::vhostUserNeedReply,
         .size = 0,
     };
     try {
-        writeFrame(
-            slaveRequestDescriptor_.get(),
-            header,
-            {},
-            connectionStopRequested_);
+        writeFrame(slaveRequestDescriptor_.get(), header, {}, connectionStopRequested_);
     } catch (...) {
         device_->releaseConfigChange();
         throw;
@@ -1104,8 +957,7 @@ void VhostUserServer::signalPendingConfigChange()
     configChangeWithheld_ = device_->configChangePending();
 }
 
-int VhostUserServer::mainPollTimeout(bool activePolling) const noexcept
-{
+int VhostUserServer::mainPollTimeout(bool activePolling) const noexcept {
     // A queue in polling mode has no kick to wait for.
     if (activePolling)
         return 1;
@@ -1114,29 +966,21 @@ int VhostUserServer::mainPollTimeout(bool activePolling) const noexcept
     return socketPollTimeoutMilliseconds;
 }
 
-bool VhostUserServer::frontendWaitsForReply() const noexcept
-{
+bool VhostUserServer::frontendWaitsForReply() const noexcept {
     /* No main socket: the connection has ended and the server is tearing the
      * device down, which only the acknowledgements it waits for let it finish. */
     if (frontendDescriptor_ < 0)
         return true;
-    for (const auto* message = handling_; message != nullptr;
-         message = message->outer) {
+    for (const auto* message = handling_; message != nullptr; message = message->outer) {
         if (message->replyOwed)
             return true;
     }
-    return std::any_of(
-        deferredFrontendMessages_.begin(),
-        deferredFrontendMessages_.end(),
-        [](const VhostUserMessage& message) {
-            return frontendAwaitsReply(message.header);
-        });
+    return std::any_of(deferredFrontendMessages_.begin(), deferredFrontendMessages_.end(),
+        [](const VhostUserMessage& message) { return frontendAwaitsReply(message.header); });
 }
 
 void VhostUserServer::awaitBackendAcknowledgement(
-    const protocol::VhostHeader& request,
-    const char* channel)
-{
+    const protocol::VhostHeader& request, const char* channel) {
     try {
         waitForBackendAcknowledgement(request, channel);
     } catch (const ConnectionStopped&) {
@@ -1153,9 +997,7 @@ void VhostUserServer::awaitBackendAcknowledgement(
 }
 
 void VhostUserServer::waitForBackendAcknowledgement(
-    const protocol::VhostHeader& request,
-    const char* channel)
-{
+    const protocol::VhostHeader& request, const char* channel) {
     /* The front-end reads the reply to a query such as GET_CONFIG from the
      * main socket without draining this backend channel, and on UML the CPU
      * that would drain it can be the one waiting for that reply. Blocking
@@ -1181,14 +1023,13 @@ void VhostUserServer::waitForBackendAcknowledgement(
     std::optional<WaitBudget> budget;
     const auto armIfRepliesAreOwed = [&] {
         if (!budget && frontendWaitsForReply()) {
-            budget.emplace(
-                bound,
-                std::string("vhost-user ") + channel +
-                    " acknowledgement missing for " + describeWaitTime(bound));
+            budget.emplace(bound,
+                std::string("vhost-user ") + channel + " acknowledgement missing for " +
+                    describeWaitTime(bound));
         }
     };
     const auto boundFor = [&](int watch) {
-        return FrameBound {
+        return FrameBound{
             .allowance = bound,
             .now = &waitNow,
             .pollIntervalMilliseconds = interval,
@@ -1198,7 +1039,7 @@ void VhostUserServer::waitForBackendAcknowledgement(
     };
     armIfRepliesAreOwed();
     for (;;) {
-        std::array<pollfd, 2> descriptors {{
+        std::array<pollfd, 2> descriptors{{
             {
                 .fd = slaveRequestDescriptor_.get(),
                 .events = POLLIN,
@@ -1214,51 +1055,44 @@ void VhostUserServer::waitForBackendAcknowledgement(
          * that fails the wait, so whatever had arrived by then was read. */
         const bool spentBefore = budget && budget->spent();
         const int asked = budget ? budget->pollTimeout(interval) : interval;
-        const auto started = budget ? waitNow() : WaitClock::time_point {};
-        const int ready = ::poll(
-            descriptors.data(),
-            static_cast<nfds_t>(descriptors.size()),
-            asked);
+        const auto started = budget ? waitNow() : WaitClock::time_point{};
+        const int ready =
+            ::poll(descriptors.data(), static_cast<nfds_t>(descriptors.size()), asked);
         if (budget)
             budget->charge(waitNow() - started, asked);
         if (connectionStopRequested_ != nullptr &&
             connectionStopRequested_->load(std::memory_order_acquire)) {
-            throw ConnectionStopped {};
+            throw ConnectionStopped{};
         }
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
-            throw std::runtime_error(
-                std::string("vhost-user ") + channel + " poll failed");
+            throw std::runtime_error(std::string("vhost-user ") + channel + " poll failed");
         }
         if (ready == 0) {
             if (spentBefore)
                 budget->fail();
             continue;
         }
-        if ((descriptors[0].revents & POLLNVAL) != 0 ||
-            (descriptors[1].revents & POLLNVAL) != 0) {
+        if ((descriptors[0].revents & POLLNVAL) != 0 || (descriptors[1].revents & POLLNVAL) != 0) {
             throw std::runtime_error(
-                std::string("invalid descriptor while waiting on the vhost-user ") +
-                channel + " channel");
+                std::string("invalid descriptor while waiting on the vhost-user ") + channel +
+                " channel");
         }
         /* The main socket is read first: once the front-end has let the device
          * go, the acknowledgement releases nothing to write to. */
         if (descriptors[1].revents != 0) {
             VhostUserMessage frontendRequest;
             const auto frontendBound = boundFor(-1);
-            if (!receiveVhostUserMessage(
-                    frontendDescriptor_,
-                    frontendRequest,
-                    connectionStopRequested_,
-                    &frontendBound)) {
+            if (!receiveVhostUserMessage(frontendDescriptor_, frontendRequest,
+                    connectionStopRequested_, &frontendBound)) {
                 if (connectionStopRequested_ != nullptr &&
                     connectionStopRequested_->load(std::memory_order_acquire)) {
-                    throw ConnectionStopped {};
+                    throw ConnectionStopped{};
                 }
                 /* The front-end closed the socket: the operation that waits
                  * here is over, and the connection ends. */
-                throw ConnectionClosed {};
+                throw ConnectionClosed{};
             }
             /* A GET_FEATURES that retires held requests resets the device: it
              * would send the unmaps of the device's shared memory while this
@@ -1271,12 +1105,10 @@ void VhostUserServer::waitForBackendAcknowledgement(
              * for it to follow, and its own reply tells the driver that the
              * disables and everything before them have taken effect. */
             const bool mustFollowQueued =
-                static_cast<protocol::VhostRequest>(
-                    frontendRequest.header.request) ==
+                static_cast<protocol::VhostRequest>(frontendRequest.header.request) ==
                     protocol::VhostRequest::getFeatures &&
                 (requestsAreHeld() || !deferredFrontendMessages_.empty());
-            if (answeredDuringBackendWait(frontendRequest.header.request) &&
-                !mustFollowQueued) {
+            if (answeredDuringBackendWait(frontendRequest.header.request) && !mustFollowQueued) {
                 handleMessage(frontendDescriptor_, frontendRequest);
             } else {
                 deferredFrontendMessages_.push_back(std::move(frontendRequest));
@@ -1292,39 +1124,34 @@ void VhostUserServer::waitForBackendAcknowledgement(
             bool received = false;
             try {
                 received = receiveVhostUserMessage(
-                    slaveRequestDescriptor_.get(),
-                    reply,
-                    connectionStopRequested_,
-                    &backendBound);
+                    slaveRequestDescriptor_.get(), reply, connectionStopRequested_, &backendBound);
             } catch (const VhostUserWatchedPeerEnded&) {
                 if (connectionStopRequested_ != nullptr &&
                     connectionStopRequested_->load(std::memory_order_acquire)) {
-                    throw ConnectionStopped {};
+                    throw ConnectionStopped{};
                 }
-                throw ConnectionClosed {};
+                throw ConnectionClosed{};
             }
             if (!received) {
                 if (connectionStopRequested_ != nullptr &&
                     connectionStopRequested_->load(std::memory_order_acquire)) {
-                    throw ConnectionStopped {};
+                    throw ConnectionStopped{};
                 }
                 /* A guest that powers off with a configuration change still
                  * unanswered closes this channel, and it may do so before it
                  * closes the main socket. */
-                throw ConnectionClosed {};
+                throw ConnectionClosed{};
             }
             if (vhostUserPeerHasEnded(frontendDescriptor_))
-                throw ConnectionClosed {};
+                throw ConnectionClosed{};
             constexpr std::uint32_t expectedReplyFlags =
                 protocol::vhostUserVersion | protocol::vhostUserReply;
             if (reply.header.request != request.request ||
                 reply.header.flags != expectedReplyFlags ||
-                reply.payload.size() != sizeof(std::uint64_t) ||
-                !reply.descriptors.empty() ||
+                reply.payload.size() != sizeof(std::uint64_t) || !reply.descriptors.empty() ||
                 payloadAs<std::uint64_t>(reply.payload) != 0) {
                 throw std::runtime_error(
-                    std::string("invalid vhost-user ") + channel +
-                    " acknowledgement");
+                    std::string("invalid vhost-user ") + channel + " acknowledgement");
             }
             return;
         }
@@ -1333,30 +1160,24 @@ void VhostUserServer::waitForBackendAcknowledgement(
     }
 }
 
-void VhostUserServer::handleDeferredFrontendMessages(int socket)
-{
+void VhostUserServer::handleDeferredFrontendMessages(int socket) {
     // Handling one can defer more; they all keep their arrival order.
     while (!deferredFrontendMessages_.empty()) {
-        VhostUserMessage message =
-            std::move(deferredFrontendMessages_.front());
+        VhostUserMessage message = std::move(deferredFrontendMessages_.front());
         deferredFrontendMessages_.pop_front();
         handleMessage(socket, message);
     }
 }
 
-std::uint64_t VhostUserServer::allocateRequestId()
-{
+std::uint64_t VhostUserServer::allocateRequestId() {
     if (nextRequestId_ == 0)
         throw std::runtime_error("vhost-user request identifier exhausted");
     return nextRequestId_++;
 }
 
 void VhostUserServer::completeRequest(
-    const PendingRequest& request,
-    std::span<const std::uint8_t> response)
-{
-    if (request.queueIndex >= queues_.size() ||
-        response.size() > request.responseCapacity ||
+    const PendingRequest& request, std::span<const std::uint8_t> response) {
+    if (request.queueIndex >= queues_.size() || response.size() > request.responseCapacity ||
         response.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("invalid deferred virtio completion");
     }
@@ -1368,74 +1189,65 @@ void VhostUserServer::completeRequest(
     for (const auto& segment : request.segments) {
         if (!segment.writable || responseOffset == response.size())
             continue;
-        const auto count = std::min<std::size_t>(
-            segment.length, response.size() - responseOffset);
+        const auto count = std::min<std::size_t>(segment.length, response.size() - responseOffset);
         if (count == 0)
             continue;
         auto* destination = translate(segment.address, count, false);
         if (destination == nullptr)
             throw std::runtime_error("completion buffer is outside guest memory");
-        std::memcpy(
-            destination, response.data() + responseOffset, count);
+        std::memcpy(destination, response.data() + responseOffset, count);
         responseOffset += count;
     }
     if (responseOffset != response.size())
         throw std::runtime_error("incomplete virtio response write");
 
-    auto* used = translate(
-        queue.usedAddress,
+    auto* used = translate(queue.usedAddress,
         protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) *
-                sizeof(protocol::VirtqueueUsedElement),
+            static_cast<std::size_t>(queue.size) * sizeof(protocol::VirtqueueUsedElement),
         true);
-    if (used == nullptr ||
-        reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0) {
+    if (used == nullptr || reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0) {
         throw std::runtime_error("virtqueue used ring is unavailable");
     }
-    const auto usedIndex = loadSharedRingValue(
-        used + sizeof(std::uint16_t), std::memory_order_relaxed);
-    const protocol::VirtqueueUsedElement element {
+    const auto usedIndex =
+        loadSharedRingValue(used + sizeof(std::uint16_t), std::memory_order_relaxed);
+    const protocol::VirtqueueUsedElement element{
         .id = request.head,
         .length = static_cast<std::uint32_t>(responseOffset),
     };
-    const auto usedOffset =
-        protocol::splitRingHeaderSize +
+    const auto usedOffset = protocol::splitRingHeaderSize +
         static_cast<std::size_t>(usedIndex % queue.size) * sizeof(element);
     storeUnaligned(used + usedOffset, element);
-    storeSharedRingValue(
-        used + sizeof(std::uint16_t),
-        static_cast<std::uint16_t>(usedIndex + 1U),
+    storeSharedRingValue(used + sizeof(std::uint16_t), static_cast<std::uint16_t>(usedIndex + 1U),
         std::memory_order_release);
+    if (figures_ != nullptr && request.queueIndex == 0)
+        figures_->noteCompleted(static_cast<std::uint16_t>(usedIndex + 1U));
 }
 
-void VhostUserServer::notifyQueue(std::uint32_t index)
-{
+void VhostUserServer::notifyQueue(std::uint32_t index) {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue notification index");
     const auto& queue = queues_[index];
-    auto* available = translate(
-        queue.availableAddress,
+    auto* available = translate(queue.availableAddress,
         protocol::splitRingHeaderSize +
             static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
         true);
     if (available == nullptr ||
-        reinterpret_cast<std::uintptr_t>(available) %
-                alignof(std::uint16_t) !=
-            0) {
+        reinterpret_cast<std::uintptr_t>(available) % alignof(std::uint16_t) != 0) {
         throw std::runtime_error("virtqueue available ring is unavailable");
     }
     // Notification suppression is sampled after publishing used entries.
-    const auto flags =
-        loadSharedRingValue(available, std::memory_order_acquire);
+    const auto flags = loadSharedRingValue(available, std::memory_order_acquire);
     if ((flags & ~protocol::availableSuppressInterrupt) != 0)
         throw std::runtime_error("virtqueue available ring has reserved flags");
-    if ((flags & protocol::availableSuppressInterrupt) == 0)
+    if ((flags & protocol::availableSuppressInterrupt) == 0) {
         signalQueue(index);
+    } else if (figures_ != nullptr && index == 0) {
+        figures_->noteSignal(uml::platform::GraphicsSignal::suppressed);
+    }
 }
 
-void VhostUserServer::drainQueueCompletions()
-{
-    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
+void VhostUserServer::drainQueueCompletions() {
+    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues{};
     uml::virtio::VhostUserQueueCompletion completion;
     while (device_->takeQueueCompletion(completion)) {
         const auto found = pendingRequests_.find(completion.requestId);
@@ -1452,8 +1264,7 @@ void VhostUserServer::drainQueueCompletions()
             /* The guest suspended its ring while the device held this
              * request. The used ring is not written while the ring is
              * disabled; the answer waits for the enable. */
-            heldCompletions_.push_back(
-                {completion.requestId, std::move(completion.response)});
+            heldCompletions_.push_back({completion.requestId, std::move(completion.response)});
             completion = {};
             continue;
         }
@@ -1468,16 +1279,13 @@ void VhostUserServer::drainQueueCompletions()
     }
 }
 
-bool VhostUserServer::notifiesInBand() const noexcept
-{
+bool VhostUserServer::notifiesInBand() const noexcept {
     return std::any_of(queues_.begin(), queues_.end(), [](const Queue& queue) {
-        return queue.started && queue.callDescriptor.get() < 0 &&
-            !queue.callPolling;
+        return queue.started && queue.callDescriptor.get() < 0 && !queue.callPolling;
     });
 }
 
-void VhostUserServer::flushNotification(std::uint32_t index)
-{
+void VhostUserServer::flushNotification(std::uint32_t index) {
     auto& queue = queues_[index];
     if (!queue.notificationPending)
         return;
@@ -1487,12 +1295,9 @@ void VhostUserServer::flushNotification(std::uint32_t index)
         return;
     }
     constexpr std::uint64_t completionCount = 1;
-    const auto* bytes =
-        reinterpret_cast<const std::uint8_t*>(&completionCount);
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(&completionCount);
     while (queue.notificationPending) {
-        const auto count = ::write(
-            descriptor,
-            bytes + queue.notificationWritten,
+        const auto count = ::write(descriptor, bytes + queue.notificationWritten,
             sizeof(completionCount) - queue.notificationWritten);
         if (count < 0) {
             if (errno == EINTR)
@@ -1501,30 +1306,33 @@ void VhostUserServer::flushNotification(std::uint32_t index)
              * entry in the main poll set wakes the loop when it takes more;
              * nothing else retries, so a guest that never reads costs no
              * work. */
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (figures_ != nullptr && index == 0)
+                    figures_->noteSignal(uml::platform::GraphicsSignal::blocked);
                 return;
-            throwWriteFailure(
-                WriteTarget::descriptor, "vhost-user write failed", errno);
+            }
+            throwWriteFailure(WriteTarget::descriptor, "vhost-user write failed", errno);
         }
         if (count == 0)
             throw std::runtime_error("short vhost-user write");
-        queue.notificationWritten = static_cast<std::uint8_t>(
-            queue.notificationWritten + count);
+        queue.notificationWritten = static_cast<std::uint8_t>(queue.notificationWritten + count);
         if (queue.notificationWritten == sizeof(completionCount)) {
             queue.notificationWritten = 0;
             queue.notificationPending = false;
+            if (figures_ != nullptr && index == 0)
+                figures_->noteSignal(uml::platform::GraphicsSignal::written);
         }
     }
 }
 
-void VhostUserServer::dropNotification(std::uint32_t index) noexcept
-{
+void VhostUserServer::dropNotification(std::uint32_t index) noexcept {
     queues_[index].notificationPending = false;
     queues_[index].notificationWritten = 0;
+    if (figures_ != nullptr && index == 0)
+        figures_->noteInterruptDropped();
 }
 
-void VhostUserServer::publishHeldCompletions(std::uint32_t index)
-{
+void VhostUserServer::publishHeldCompletions(std::uint32_t index) {
     bool published = false;
     for (auto held = heldCompletions_.begin(); held != heldCompletions_.end();) {
         const auto found = pendingRequests_.find(held->requestId);
@@ -1545,8 +1353,7 @@ void VhostUserServer::publishHeldCompletions(std::uint32_t index)
         notifyQueue(index);
 }
 
-void VhostUserServer::resumeQueues()
-{
+void VhostUserServer::resumeQueues() {
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
         if (queues_[index].enabled)
             publishHeldCompletions(index);
@@ -1556,73 +1363,60 @@ void VhostUserServer::resumeQueues()
         processQueue(index);
 }
 
-void VhostUserServer::dispatchSharedMemoryActions()
-{
+void VhostUserServer::dispatchSharedMemoryActions() {
     uml::virtio::VhostUserSharedMemoryAction action;
     while (device_->takeSharedMemoryAction(action)) {
         bool completed = false;
         try {
             constexpr std::uint64_t requiredSharedMemoryFeatures =
-                protocol::protocolFeatureSharedMemoryMap |
-                protocol::protocolFeatureSlaveRequest |
+                protocol::protocolFeatureSharedMemoryMap | protocol::protocolFeatureSlaveRequest |
                 protocol::protocolFeatureReplyAck;
-            if ((negotiatedProtocolFeatures_ &
-                 requiredSharedMemoryFeatures) !=
+            if ((negotiatedProtocolFeatures_ & requiredSharedMemoryFeatures) !=
                     requiredSharedMemoryFeatures ||
                 slaveRequestDescriptor_.get() < 0) {
-                throw std::runtime_error(
-                    "GPU shared-memory action was not negotiated");
+                throw std::runtime_error("GPU shared-memory action was not negotiated");
             }
             const auto region = device_->sharedMemoryRegion();
-            if (!region || action.regionId != region->id ||
-                action.length == 0 ||
-                (action.descriptorOffset |
-                 action.regionOffset |
-                 action.length) %
-                    protocol::sharedMemoryMapAlignment != 0 ||
+            if (!region || action.regionId != region->id || action.length == 0 ||
+                (action.descriptorOffset | action.regionOffset | action.length) %
+                        protocol::sharedMemoryMapAlignment !=
+                    0 ||
                 action.regionOffset > region->size ||
                 action.length > region->size - action.regionOffset) {
-                throw std::runtime_error(
-                    "invalid GPU shared-memory action range");
+                throw std::runtime_error("invalid GPU shared-memory action range");
             }
-            const bool map = action.type ==
-                uml::virtio::VhostUserSharedMemoryAction::Type::map;
+            const bool map = action.type == uml::virtio::VhostUserSharedMemoryAction::Type::map;
             if (map) {
-                struct stat descriptorStatus {};
+                struct stat descriptorStatus{};
                 if (action.descriptor.get() < 0 ||
                     ::fstat(action.descriptor.get(), &descriptorStatus) != 0 ||
                     descriptorStatus.st_size < 0 ||
                     action.descriptorOffset >
                         static_cast<std::uint64_t>(descriptorStatus.st_size) ||
-                    action.length >
-                        static_cast<std::uint64_t>(descriptorStatus.st_size) -
+                    action.length > static_cast<std::uint64_t>(descriptorStatus.st_size) -
                             action.descriptorOffset) {
-                    throw std::runtime_error(
-                        "invalid GPU shared-memory action descriptor");
+                    throw std::runtime_error("invalid GPU shared-memory action descriptor");
                 }
-            } else if (action.descriptor.get() >= 0 ||
-                       action.descriptorOffset != 0 || action.writable) {
-                throw std::runtime_error(
-                    "invalid GPU shared-memory unmap action");
+            } else if (action.descriptor.get() >= 0 || action.descriptorOffset != 0 ||
+                action.writable) {
+                throw std::runtime_error("invalid GPU shared-memory unmap action");
             }
-            const protocol::SharedMemoryMap payload {
+            const protocol::SharedMemoryMap payload{
                 .regionId = action.regionId,
                 .descriptorOffset = action.descriptorOffset,
                 .regionOffset = action.regionOffset,
                 .length = action.length,
-                .flags = action.writable
-                    ? protocol::sharedMemoryMapReadWrite
-                    : protocol::sharedMemoryMapReadOnly,
+                .flags = action.writable ? protocol::sharedMemoryMapReadWrite
+                                         : protocol::sharedMemoryMapReadOnly,
             };
-            const protocol::VhostHeader header {
+            const protocol::VhostHeader header{
                 .request = static_cast<std::uint32_t>(map
-                    ? protocol::VhostSlaveRequest::sharedMemoryMap
-                    : protocol::VhostSlaveRequest::sharedMemoryUnmap),
-                .flags = protocol::vhostUserVersion |
-                    protocol::vhostUserNeedReply,
+                        ? protocol::VhostSlaveRequest::sharedMemoryMap
+                        : protocol::VhostSlaveRequest::sharedMemoryUnmap),
+                .flags = protocol::vhostUserVersion | protocol::vhostUserNeedReply,
                 .size = sizeof(payload),
             };
-            const auto bytes = std::span {
+            const auto bytes = std::span{
                 reinterpret_cast<const std::uint8_t*>(&payload),
                 sizeof(payload),
             };
@@ -1631,36 +1425,31 @@ void VhostUserServer::dispatchSharedMemoryActions()
              * holds it, so no other backend can resolve a range the guest
              * does not have. */
             if (sharedMemoryRegions_ && !map) {
-                sharedMemoryRegions_->revoke(
-                    action.regionId, action.regionOffset, action.length);
+                sharedMemoryRegions_->revoke(action.regionId, action.regionOffset, action.length);
             }
-            if (map) {
-                writeFrameWithDescriptor(
-                    slaveRequestDescriptor_.get(),
-                    header,
-                    bytes,
-                    action.descriptor.get(),
-                    connectionStopRequested_);
-            } else {
-                writeFrame(
-                    slaveRequestDescriptor_.get(),
-                    header,
-                    bytes,
-                    connectionStopRequested_);
-            }
+            {
+                /* The guest answers this one, so a wait on it is named in the
+                 * graphics wait records. */
+                std::optional<uml::platform::ScopedGraphicsCall> waiting;
+                if (figures_ != nullptr) {
+                    waiting.emplace(*figures_, uml::platform::GraphicsActivity::mapping);
+                }
+                if (map) {
+                    writeFrameWithDescriptor(slaveRequestDescriptor_.get(), header, bytes,
+                        action.descriptor.get(), connectionStopRequested_);
+                } else {
+                    writeFrame(
+                        slaveRequestDescriptor_.get(), header, bytes, connectionStopRequested_);
+                }
 
-            // Do not expose the Virtio-GPU mapping transition until the
-            // front-end has installed or revoked the corresponding GPA range.
-            awaitBackendAcknowledgement(header, "shared-memory");
+                // Do not expose the Virtio-GPU mapping transition until the
+                // front-end has installed or revoked the corresponding GPA range.
+                awaitBackendAcknowledgement(header, "shared-memory");
+            }
             if (sharedMemoryRegions_ && map &&
-                !sharedMemoryRegions_->publish(
-                    action.regionId,
-                    action.regionOffset,
-                    action.length,
-                    action.descriptor.get(),
-                    action.descriptorOffset)) {
-                throw std::runtime_error(
-                    "shared-memory range could not be published to the host");
+                !sharedMemoryRegions_->publish(action.regionId, action.regionOffset, action.length,
+                    action.descriptor.get(), action.descriptorOffset)) {
+                throw std::runtime_error("shared-memory range could not be published to the host");
             }
             device_->completeSharedMemoryAction(action.actionId, true);
             completed = true;
@@ -1674,40 +1463,34 @@ void VhostUserServer::dispatchSharedMemoryActions()
     }
 }
 
-std::size_t VhostUserServer::waitingBuffers(std::uint32_t index)
-{
+std::size_t VhostUserServer::waitingBuffers(std::uint32_t index) {
     if (index >= queues_.size())
         return 0;
     const auto& queue = queues_[index];
     if (!queue.started || queue.size == 0)
         return 0;
-    const auto* available = translate(
-        queue.availableAddress,
+    const auto* available = translate(queue.availableAddress,
         protocol::splitRingHeaderSize +
             static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
         true);
     if (available == nullptr ||
-        reinterpret_cast<std::uintptr_t>(available) %
-                alignof(std::uint16_t) != 0) {
+        reinterpret_cast<std::uintptr_t>(available) % alignof(std::uint16_t) != 0) {
         return 0;
     }
-    const auto availableIndex = loadSharedRingValue(
-        available + sizeof(std::uint16_t), std::memory_order_acquire);
-    const auto waiting = static_cast<std::uint16_t>(
-        availableIndex - queue.lastAvailable);
+    const auto availableIndex =
+        loadSharedRingValue(available + sizeof(std::uint16_t), std::memory_order_acquire);
+    const auto waiting = static_cast<std::uint16_t>(availableIndex - queue.lastAvailable);
     return waiting > queue.size ? 0U : waiting;
 }
 
 std::string VhostUserServer::describeWaiting(
-    std::uint32_t index, std::size_t from, std::size_t& count)
-{
+    std::uint32_t index, std::size_t from, std::size_t& count) {
     count = 0;
     const auto waiting = waitingBuffers(index);
     if (waiting <= from)
         return {};
     const auto& queue = queues_[index];
-    const auto* available = translate(
-        queue.availableAddress,
+    const auto* available = translate(queue.availableAddress,
         protocol::splitRingHeaderSize +
             static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
         true);
@@ -1728,11 +1511,11 @@ std::string VhostUserServer::describeWaiting(
     };
     try {
         for (std::size_t position = from; position < waiting; ++position) {
-            const auto slot = static_cast<std::uint16_t>(
-                (queue.lastAvailable + position) % queue.size);
-            const auto head = loadUnaligned<std::uint16_t>(
-                available + protocol::splitRingHeaderSize +
-                static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
+            const auto slot =
+                static_cast<std::uint16_t>((queue.lastAvailable + position) % queue.size);
+            const auto head =
+                loadUnaligned<std::uint16_t>(available + protocol::splitRingHeaderSize +
+                    static_cast<std::size_t>(slot) * sizeof(std::uint16_t));
             const auto segments = descriptorChain(queue, head);
             std::size_t requestSize = 0;
             for (const auto& segment : segments) {
@@ -1741,8 +1524,7 @@ std::string VhostUserServer::describeWaiting(
             }
             if (requestSize > maximumVhostUserMessagePayload)
                 break;
-            auto text = device_->describeRequest(
-                index, readRequest(segments, requestSize));
+            auto text = device_->describeRequest(index, readRequest(segments, requestSize));
             if (text.empty())
                 text = requestSize == 0 ? "buffer" : "request";
             if (runLength != 0 && text != run)
@@ -1760,28 +1542,21 @@ std::string VhostUserServer::describeWaiting(
 
 /* The wall-clock time of day, to the millisecond, so that the log lines of
  * the host and those of a test that runs beside it can be put in order. */
-static std::string logTimeOfDay()
-{
+static std::string logTimeOfDay() {
     const auto now = std::chrono::system_clock::now();
     const auto time = std::chrono::system_clock::to_time_t(now);
-    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
-        now.time_since_epoch()).count() % 1000;
-    std::tm local {};
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() %
+        1000;
+    std::tm local{};
     ::localtime_r(&time, &local);
     char text[32];
-    std::snprintf(
-        text,
-        sizeof(text),
-        "%02d:%02d:%02d.%03d",
-        local.tm_hour,
-        local.tm_min,
-        local.tm_sec,
-        static_cast<int>(milliseconds));
+    std::snprintf(text, sizeof(text), "%02d:%02d:%02d.%03d", local.tm_hour, local.tm_min,
+        local.tm_sec, static_cast<int>(milliseconds));
     return text;
 }
 
-void VhostUserServer::logParkedRequests(std::uint32_t index)
-{
+void VhostUserServer::logParkedRequests(std::uint32_t index) {
     if (index >= queues_.size())
         return;
     if (heldLogged_.size() < queues_.size())
@@ -1795,24 +1570,15 @@ void VhostUserServer::logParkedRequests(std::uint32_t index)
     std::size_t count = 0;
     const auto line = describeWaiting(index, logged, count);
     logged = waiting;
-    std::fprintf(
-        stdout,
-        "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
-        logTimeOfDay().c_str(),
-        device_->name(),
-        index,
-        waiting,
-        count,
-        line.c_str());
+    std::fprintf(stdout, "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
+        logTimeOfDay().c_str(), device_->name(), index, waiting, count, line.c_str());
     (void)std::fflush(stdout);
 }
 
 /* Says on stdout what a pass parked: the descriptions of the requests it took
  * out of the ring, runs of one description counted, and how many are parked
  * now, in the ring and out of it. */
-void VhostUserServer::logParkedBatch(
-    std::uint32_t index, const std::vector<std::string>& texts)
-{
+void VhostUserServer::logParkedBatch(std::uint32_t index, const std::vector<std::string>& texts) {
     std::string line;
     std::size_t runLength = 0;
     std::string run;
@@ -1833,20 +1599,13 @@ void VhostUserServer::logParkedBatch(
         ++runLength;
     }
     endRun();
-    std::fprintf(
-        stdout,
-        "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
-        logTimeOfDay().c_str(),
-        device_->name(),
-        index,
-        parked_.size() + waitingBuffers(index),
-        texts.size(),
-        line.c_str());
+    std::fprintf(stdout, "[%s] %s request gate held: queue %u, %zu parked now, %zu new: %s\n",
+        logTimeOfDay().c_str(), device_->name(), index, parked_.size() + waitingBuffers(index),
+        texts.size(), line.c_str());
     (void)std::fflush(stdout);
 }
 
-void VhostUserServer::logWaitingRequests()
-{
+void VhostUserServer::logWaitingRequests() {
     heldLogged_.assign(queues_.size(), 0);
     for (std::uint32_t index = 0; index < queues_.size(); ++index) {
         /* What the gate took out of the ring comes first, as it runs first. */
@@ -1887,22 +1646,14 @@ void VhostUserServer::logWaitingRequests()
         }
         if (count == 0)
             continue;
-        std::fprintf(
-            stdout,
-            "[%s] %s request gate opened, queue %u, %zu waiting, in order: %s\n",
-            logTimeOfDay().c_str(),
-            device_->name(),
-            index,
-            count,
-            line.c_str());
+        std::fprintf(stdout, "[%s] %s request gate opened, queue %u, %zu waiting, in order: %s\n",
+            logTimeOfDay().c_str(), device_->name(), index, count, line.c_str());
     }
     (void)std::fflush(stdout);
 }
 
 std::vector<std::uint8_t> VhostUserServer::readRequest(
-    std::span<const DescriptorSegment> segments,
-    std::size_t requestSize)
-{
+    std::span<const DescriptorSegment> segments, std::size_t requestSize) {
     std::vector<std::uint8_t> request(requestSize);
     std::size_t requestOffset = 0;
     for (const auto& segment : segments) {
@@ -1915,13 +1666,11 @@ std::vector<std::uint8_t> VhostUserServer::readRequest(
     return request;
 }
 
-bool VhostUserServer::holdsWork() const noexcept
-{
+bool VhostUserServer::holdsWork() const noexcept {
     return device_->hasHeldWork() || !parked_.empty();
 }
 
-void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept
-{
+void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept {
     if (request.readback && parkedReadbacks_ != 0)
         --parkedReadbacks_;
     if (request.resource != 0) {
@@ -1932,10 +1681,7 @@ void VhostUserServer::forgetParkedEffect(const ParkedRequest& request) noexcept
 }
 
 void VhostUserServer::trackWaiter(
-    std::uint32_t index,
-    std::span<const std::uint8_t> request,
-    bool answered) noexcept
-{
+    std::uint32_t index, std::span<const std::uint8_t> request, bool answered) noexcept {
     if (!requestGate_)
         return;
     const auto requester = device_->requesterOf(index, request);
@@ -1950,13 +1696,11 @@ void VhostUserServer::trackWaiter(
         requestGate_->noteWaiter(requester.id);
 }
 
-void VhostUserServer::forgetParkedFront() noexcept
-{
+void VhostUserServer::forgetParkedFront() noexcept {
     const auto& front = parked_.front();
     forgetParkedEffect(front);
     parkedBytes_ -= front.cost;
-    if (front.queueIndex < parkedCounts_.size() &&
-        parkedCounts_[front.queueIndex] != 0)
+    if (front.queueIndex < parkedCounts_.size() && parkedCounts_[front.queueIndex] != 0)
         --parkedCounts_[front.queueIndex];
     if (front.blocksLater)
         --parkedBlocking_;
@@ -1964,8 +1708,7 @@ void VhostUserServer::forgetParkedFront() noexcept
 }
 
 bool VhostUserServer::runParkedFront(
-    std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues)
-{
+    std::array<bool, protocol::vhostVringIndexMask + 1U>& completedQueues) {
     /* The device offers the answers that were ready before this request began
      * first, as it does before a request taken from a ring. */
     if (device_->retireDueWork() && !notifiesInBand())
@@ -1985,10 +1728,7 @@ bool VhostUserServer::runParkedFront(
     uml::virtio::VhostUserQueueResult result;
     try {
         result = device_->processQueue(
-            queueIndex,
-            requestId,
-            parked_.front().request,
-            found->second.responseCapacity);
+            queueIndex, requestId, parked_.front().request, found->second.responseCapacity);
         dispatchSharedMemoryActions();
     } catch (...) {
         pendingRequests_.erase(requestId);
@@ -2016,8 +1756,7 @@ bool VhostUserServer::runParkedFront(
     return false;
 }
 
-void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept
-{
+void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept {
     parked_ = std::move(parked);
     parkedBytes_ = 0;
     parkedBlocking_ = 0;
@@ -2042,17 +1781,15 @@ void VhostUserServer::adoptParked(std::deque<ParkedRequest> parked) noexcept
  * end is given counts them as taken, so that it does not offer them again.
  * What other rings parked keeps its place and its answer, and the device is not
  * reset, so that nothing reaches its renderer while the gate is held. */
-void VhostUserServer::retireParkedRequests(std::uint32_t index)
-{
+void VhostUserServer::retireParkedRequests(std::uint32_t index) {
     for (auto pending = pendingRequests_.begin(); pending != pendingRequests_.end();) {
         if (pending->second.queueIndex == index)
             pending = pendingRequests_.erase(pending);
         else
             ++pending;
     }
-    std::erase_if(heldCompletions_, [this](const HeldCompletion& held) {
-        return !pendingRequests_.contains(held.requestId);
-    });
+    std::erase_if(heldCompletions_,
+        [this](const HeldCompletion& held) { return !pendingRequests_.contains(held.requestId); });
     std::deque<ParkedRequest> remaining;
     for (auto& request : parked_) {
         if (request.queueIndex != index)
@@ -2061,9 +1798,8 @@ void VhostUserServer::retireParkedRequests(std::uint32_t index)
     adoptParked(std::move(remaining));
 }
 
-void VhostUserServer::discardParked()
-{
-    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
+void VhostUserServer::discardParked() {
+    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues{};
     std::deque<ParkedRequest> remaining;
     for (auto& parked : parked_) {
         const auto found = pendingRequests_.find(parked.requestId);
@@ -2091,11 +1827,8 @@ void VhostUserServer::discardParked()
     }
 }
 
-bool VhostUserServer::runDeviceHeldWork()
-{
-    const auto state = requestGate_
-        ? requestGate_->state()
-        : RequestGate::State::discarding;
+bool VhostUserServer::runDeviceHeldWork() {
+    const auto state = requestGate_ ? requestGate_->state() : RequestGate::State::discarding;
     if (state == RequestGate::State::discarding) {
         device_->dropHeldWork();
         discardParked();
@@ -2106,7 +1839,7 @@ bool VhostUserServer::runDeviceHeldWork()
     /* What the device kept and what it parked run in the order they came: a
      * parked request runs once the device has run what it had taken before the
      * request. */
-    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues {};
+    std::array<bool, protocol::vhostVringIndexMask + 1U> completedQueues{};
     bool done = true;
     while (holdsWork()) {
         auto entry = requestGate_->enter();
@@ -2115,8 +1848,7 @@ bool VhostUserServer::runDeviceHeldWork()
             break;
         }
         const bool parkedNext = !parked_.empty() &&
-            (!device_->hasHeldWork() ||
-             device_->heldWorkRun() >= parked_.front().keptBefore);
+            (!device_->hasHeldWork() || device_->heldWorkRun() >= parked_.front().keptBefore);
         if (parkedNext) {
             if (!runParkedFront(completedQueues)) {
                 done = false;
@@ -2137,8 +1869,7 @@ bool VhostUserServer::runDeviceHeldWork()
     return done;
 }
 
-void VhostUserServer::processQueue(std::uint32_t index)
-{
+void VhostUserServer::processQueue(std::uint32_t index) {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue index");
     noticeHold();
@@ -2146,22 +1877,17 @@ void VhostUserServer::processQueue(std::uint32_t index)
     if (!queue.started || queue.size == 0)
         return;
 
-    auto* available = translate(
-        queue.availableAddress,
+    auto* available = translate(queue.availableAddress,
         protocol::splitRingHeaderSize +
             static_cast<std::size_t>(queue.size) * sizeof(std::uint16_t),
         true);
-    auto* used = translate(
-        queue.usedAddress,
+    auto* used = translate(queue.usedAddress,
         protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.size) *
-                sizeof(protocol::VirtqueueUsedElement),
+            static_cast<std::size_t>(queue.size) * sizeof(protocol::VirtqueueUsedElement),
         true);
     if (available == nullptr || used == nullptr)
         throw std::runtime_error("virtqueue rings are outside guest memory");
-    if (reinterpret_cast<std::uintptr_t>(available) %
-                alignof(std::uint16_t) !=
-            0 ||
+    if (reinterpret_cast<std::uintptr_t>(available) % alignof(std::uint16_t) != 0 ||
         reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0) {
         /* Vhost-user addresses are opaque values from the front-end. Their
          * wire alignment does not guarantee that subtracting a skewed memory
@@ -2169,15 +1895,20 @@ void VhostUserServer::processQueue(std::uint32_t index)
          * are accessed atomically, so reject such a translation before use. */
         throw std::runtime_error("virtqueue rings translate to misaligned memory");
     }
+    const bool watched = figures_ != nullptr && index == 0;
+    if (watched && !ringPublished_) {
+        figures_->publishRing(
+            reinterpret_cast<const std::uint16_t*>(available + sizeof(std::uint16_t)),
+            reinterpret_cast<const std::uint16_t*>(used + sizeof(std::uint16_t)));
+        ringPublished_ = true;
+    }
 
-    const auto initialAvailableFlags =
-        loadSharedRingValue(available, std::memory_order_relaxed);
+    const auto initialAvailableFlags = loadSharedRingValue(available, std::memory_order_relaxed);
     if ((initialAvailableFlags & ~protocol::availableSuppressInterrupt) != 0)
         throw std::runtime_error("virtqueue available ring has reserved flags");
-    const auto availableIndex = loadSharedRingValue(
-        available + sizeof(std::uint16_t), std::memory_order_acquire);
-    const auto pending = static_cast<std::uint16_t>(
-        availableIndex - queue.lastAvailable);
+    const auto availableIndex =
+        loadSharedRingValue(available + sizeof(std::uint16_t), std::memory_order_acquire);
+    const auto pending = static_cast<std::uint16_t>(availableIndex - queue.lastAvailable);
     if (pending > queue.size)
         throw std::runtime_error("virtqueue producer advanced beyond ring size");
 
@@ -2185,8 +1916,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
      * before any request taken now, whatever order the gate's opening and the
      * kicks come in. */
     bool heldWorkPossible = holdsWork();
-    if (heldWorkPossible &&
-        (!requestGate_ || requestGate_->state() != RequestGate::State::held)) {
+    if (heldWorkPossible && (!requestGate_ || requestGate_->state() != RequestGate::State::held)) {
         heldWorkPossible = !runDeviceHeldWork();
     }
 
@@ -2194,12 +1924,11 @@ void VhostUserServer::processQueue(std::uint32_t index)
     /* What this pass parked, for the debug log. */
     std::vector<std::string> parkedLog;
     while (queue.lastAvailable != availableIndex) {
-        const auto ringOffset =
-            protocol::splitRingHeaderSize +
-            static_cast<std::size_t>(queue.lastAvailable % queue.size) *
-                sizeof(std::uint16_t);
-        const auto head =
-            loadUnaligned<std::uint16_t>(available + ringOffset);
+        if (watched)
+            figures_->noteDispatched(queue.lastAvailable);
+        const auto ringOffset = protocol::splitRingHeaderSize +
+            static_cast<std::size_t>(queue.lastAvailable % queue.size) * sizeof(std::uint16_t);
+        const auto head = loadUnaligned<std::uint16_t>(available + ringOffset);
         auto segments = descriptorChain(queue, head);
 
         std::size_t requestSize = 0;
@@ -2220,11 +1949,9 @@ void VhostUserServer::processQueue(std::uint32_t index)
          * ending, consumes them instead, from an enabled ring: the guest's
          * shutdown waits for the ring to drain, and a disabled ring is one it
          * no longer waits on. */
-        const bool gated = requestGate_ &&
-            (requestSize != 0 || device_->gatesRequestsWithoutReadableBytes());
-        const auto gateState = gated
-            ? requestGate_->state()
-            : RequestGate::State::open;
+        const bool gated =
+            requestGate_ && (requestSize != 0 || device_->gatesRequestsWithoutReadableBytes());
+        const auto gateState = gated ? requestGate_->state() : RequestGate::State::open;
         /* A gate that opened while this pass answered requests puts what the
          * device did for them ahead of the next request. */
         if (heldWorkPossible && gateState != RequestGate::State::held) {
@@ -2244,14 +1971,13 @@ void VhostUserServer::processQueue(std::uint32_t index)
             noticeHold();
             auto request = readRequest(segments, requestSize);
             const bool parks = device_->parksRequestsWhileHeld();
-            auto answer = device_->answerWhileHeld(
-                index, request, responseCapacity,
+            auto answer = device_->answerWhileHeld(index, request, responseCapacity,
                 {.fenced = parkedBlocking_ != 0,
-                 .readback = parkedReadbacks_ != 0,
-                 .resources = &parkedResources_});
+                    .readback = parkedReadbacks_ != 0,
+                    .resources = &parkedResources_});
             trackWaiter(index, request, answer.answered);
             if (answer.answered && answer.response.size() <= responseCapacity) {
-                const PendingRequest answered {
+                const PendingRequest answered{
                     .requestId = 0,
                     .queueIndex = index,
                     .head = head,
@@ -2264,17 +1990,16 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 heldWorkPossible = true;
                 continue;
             }
-            const auto cost = request.size() +
-                segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
+            const auto cost =
+                request.size() + segments.size() * sizeof(DescriptorSegment) + parkedEntryCost;
             if (parks && parkedCounts_[index] < queue.size &&
                 parkedBytes_ + cost <= maximumParkedRequestBytes) {
                 /* Its chain is pending, as a deferred request's is: the ring
                  * state messages that refuse to change under such a request
                  * refuse under this one. */
                 const auto requestId = allocateRequestId();
-                const auto [position, inserted] = pendingRequests_.emplace(
-                    requestId,
-                    PendingRequest {
+                const auto [position, inserted] = pendingRequests_.emplace(requestId,
+                    PendingRequest{
                         .requestId = requestId,
                         .queueIndex = index,
                         .head = head,
@@ -2298,7 +2023,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
                     ++parkedReadbacks_;
                 if (answer.resource != 0)
                     ++parkedResources_[answer.resource];
-                parked_.push_back(ParkedRequest {
+                parked_.push_back(ParkedRequest{
                     .requestId = requestId,
                     .queueIndex = index,
                     .request = std::move(request),
@@ -2324,7 +2049,7 @@ void VhostUserServer::processQueue(std::uint32_t index)
             auto response = device_->discardedResponse(index, request);
             if (response.size() > responseCapacity)
                 response.clear();
-            const PendingRequest discarded {
+            const PendingRequest discarded{
                 .requestId = 0,
                 .queueIndex = index,
                 .head = head,
@@ -2350,9 +2075,9 @@ void VhostUserServer::processQueue(std::uint32_t index)
                 break;
             if (requestSize != 0 &&
                 (device_->keepsRequestsOnDisabledRing() ||
-                 device_->keepsDeferredRequestsWhileDisabled()))
+                    device_->keepsDeferredRequestsWhileDisabled()))
                 break;
-            const PendingRequest disabled {
+            const PendingRequest disabled{
                 .requestId = 0,
                 .queueIndex = index,
                 .head = head,
@@ -2390,22 +2115,20 @@ void VhostUserServer::processQueue(std::uint32_t index)
             drainQueueCompletions();
 
         const auto requestId = allocateRequestId();
-        PendingRequest accepted {
+        PendingRequest accepted{
             .requestId = requestId,
             .queueIndex = index,
             .head = head,
             .responseCapacity = responseCapacity,
             .segments = std::move(segments),
         };
-        auto [position, inserted] = pendingRequests_.emplace(
-            requestId, std::move(accepted));
+        auto [position, inserted] = pendingRequests_.emplace(requestId, std::move(accepted));
         if (!inserted)
             throw std::runtime_error("duplicate vhost-user request identifier");
 
         uml::virtio::VhostUserQueueResult result;
         try {
-            result = device_->processQueue(
-                index, requestId, request, responseCapacity);
+            result = device_->processQueue(index, requestId, request, responseCapacity);
             // Map/unmap backend requests must be visible before the matching
             // Virtio-GPU control response is published to the guest.
             dispatchSharedMemoryActions();
@@ -2441,29 +2164,24 @@ void VhostUserServer::processQueue(std::uint32_t index)
             break;
         }
     }
+    if (watched)
+        figures_->noteDispatched(queue.lastAvailable);
     if (!parkedLog.empty())
         logParkedBatch(index, parkedLog);
     if (completed)
         notifyQueue(index);
 }
 
-void VhostUserServer::suppressKicks(
-    std::uint32_t index,
-    bool suppress) noexcept
-{
+void VhostUserServer::suppressKicks(std::uint32_t index, bool suppress) noexcept {
     if (index >= queues_.size())
         return;
     const auto& queue = queues_[index];
     if (queue.size == 0)
         return;
-    auto* used = translate(
-        queue.usedAddress, protocol::splitRingHeaderSize, true);
-    if (used == nullptr ||
-        reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0)
+    auto* used = translate(queue.usedAddress, protocol::splitRingHeaderSize, true);
+    if (used == nullptr || reinterpret_cast<std::uintptr_t>(used) % alignof(std::uint16_t) != 0)
         return;
-    storeSharedRingValue(
-        used,
-        suppress ? protocol::usedSuppressNotification : std::uint16_t {0},
+    storeSharedRingValue(used, suppress ? protocol::usedSuppressNotification : std::uint16_t{0},
         std::memory_order_release);
     /* The guest publishes a buffer and then reads this flag; the server
      * clears the flag and then reads the published index. */
@@ -2471,8 +2189,7 @@ void VhostUserServer::suppressKicks(
         std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
-void VhostUserServer::runAnsweredKick(std::uint32_t index)
-{
+void VhostUserServer::runAnsweredKick(std::uint32_t index) {
     if (index >= queues_.size())
         throw std::runtime_error("invalid virtqueue index");
     for (;;) {
@@ -2500,17 +2217,14 @@ void VhostUserServer::runAnsweredKick(std::uint32_t index)
     }
 }
 
-void VhostUserServer::handleMessage(
-    int socket,
-    VhostUserMessage& message)
-{
+void VhostUserServer::handleMessage(int socket, VhostUserMessage& message) {
     constexpr std::uint32_t allowedRequestFlags =
         protocol::vhostUserVersionMask | protocol::vhostUserNeedReply;
     if ((message.header.flags & ~allowedRequestFlags) != 0)
         throw std::runtime_error("invalid vhost-user request flags");
     /* While this request is handled, a wait for the front-end is a wait the
      * front-end's reply is behind, until sendReply() has sent it. */
-    HandledMessage handled {
+    HandledMessage handled{
         .replyOwed = frontendAwaitsReply(message.header),
         .outer = handling_,
     };
@@ -2518,25 +2232,21 @@ void VhostUserServer::handleMessage(
     struct HandlingScope final {
         VhostUserServer& server;
         HandledMessage& handled;
-        ~HandlingScope() { server.handling_ = handled.outer; }
-    } handlingScope {*this, handled};
-    const auto request =
-        static_cast<protocol::VhostRequest>(message.header.request);
-    const std::uint64_t offeredFeatures =
-        transportFeatures | device_->features();
+        ~HandlingScope() {
+            server.handling_ = handled.outer;
+        }
+    } handlingScope{*this, handled};
+    const auto request = static_cast<protocol::VhostRequest>(message.header.request);
+    const std::uint64_t offeredFeatures = transportFeatures | device_->features();
     const auto sharedMemoryRegion = device_->sharedMemoryRegion();
     if (sharedMemoryRegion && sharedMemoryRegion->size == 0) {
         throw std::runtime_error("invalid shared-memory region declaration");
     }
-    const std::uint64_t offeredProtocolFeatures =
-        baseOfferedProtocolFeatures |
-        (sharedMemoryRegion
-            ? protocol::protocolFeatureSharedMemoryMap
-            : 0U);
+    const std::uint64_t offeredProtocolFeatures = baseOfferedProtocolFeatures |
+        (sharedMemoryRegion ? protocol::protocolFeatureSharedMemoryMap : 0U);
     bool sentReply = false;
     const auto acknowledgeAcceptedRequest = [&] {
-        if (sentReply ||
-            (message.header.flags & protocol::vhostUserNeedReply) == 0) {
+        if (sentReply || (message.header.flags & protocol::vhostUserNeedReply) == 0) {
             return;
         }
         sendAcknowledgement(socket, message.header, 0);
@@ -2559,8 +2269,7 @@ void VhostUserServer::handleMessage(
             if (device_->keepsDeferredRequestsWhileDisabled())
                 publishHeldCompletions(index);
             processQueue(index);
-            if (device_->keepsDeferredRequestsWhileDisabled() &&
-                everyConfiguredRingIsEnabled()) {
+            if (device_->keepsDeferredRequestsWhileDisabled() && everyConfiguredRingIsEnabled()) {
                 resumeQueues();
             }
         } catch (...) {
@@ -2588,6 +2297,7 @@ void VhostUserServer::handleMessage(
         if ((negotiatedFeatures_ & ~offeredFeatures) != 0)
             throw std::runtime_error("guest negotiated unknown features");
         featuresConfigured_ = true;
+        device_->featuresNegotiated(negotiatedFeatures_);
         if ((negotiatedFeatures_ & protocol::vhostFeatureProtocol) == 0) {
             for (auto& queue : queues_)
                 queue.enabled = true;
@@ -2600,24 +2310,18 @@ void VhostUserServer::handleMessage(
         sentReply = true;
         break;
     case protocol::VhostRequest::setProtocolFeatures: {
-        requirePayloadSize(
-            message, sizeof(std::uint64_t), "SET_PROTOCOL_FEATURES");
+        requirePayloadSize(message, sizeof(std::uint64_t), "SET_PROTOCOL_FEATURES");
         requireNoDescriptors(message, "SET_PROTOCOL_FEATURES");
         retireHeldRequests();
-        const auto requestedProtocolFeatures =
-            payloadAs<std::uint64_t>(message.payload);
+        const auto requestedProtocolFeatures = payloadAs<std::uint64_t>(message.payload);
         if ((requestedProtocolFeatures & ~offeredProtocolFeatures) != 0) {
-            throw std::runtime_error(
-                "guest negotiated unknown protocol features");
+            throw std::runtime_error("guest negotiated unknown protocol features");
         }
         constexpr std::uint64_t requiredInbandFeatures =
-            protocol::protocolFeatureInbandNotifications |
-            protocol::protocolFeatureSlaveRequest |
+            protocol::protocolFeatureInbandNotifications | protocol::protocolFeatureSlaveRequest |
             protocol::protocolFeatureReplyAck;
-        if ((requestedProtocolFeatures &
-             protocol::protocolFeatureInbandNotifications) != 0 &&
-            (requestedProtocolFeatures & requiredInbandFeatures) !=
-                requiredInbandFeatures) {
+        if ((requestedProtocolFeatures & protocol::protocolFeatureInbandNotifications) != 0 &&
+            (requestedProtocolFeatures & requiredInbandFeatures) != requiredInbandFeatures) {
             // The protocol explicitly requires closing the connection for
             // this invalid combination because there is no earlier error
             // channel on which to report the negotiation failure.
@@ -2625,17 +2329,16 @@ void VhostUserServer::handleMessage(
                 "in-band notifications require backend requests and reply ack");
         }
         constexpr std::uint64_t requiredSharedMemoryFeatures =
-            protocol::protocolFeatureSharedMemoryMap |
-            protocol::protocolFeatureSlaveRequest |
+            protocol::protocolFeatureSharedMemoryMap | protocol::protocolFeatureSlaveRequest |
             protocol::protocolFeatureReplyAck;
-        if ((requestedProtocolFeatures &
-             protocol::protocolFeatureSharedMemoryMap) != 0 &&
+        if ((requestedProtocolFeatures & protocol::protocolFeatureSharedMemoryMap) != 0 &&
             (requestedProtocolFeatures & requiredSharedMemoryFeatures) !=
                 requiredSharedMemoryFeatures) {
             throw std::runtime_error(
                 "shared-memory mapping requires backend requests and reply ack");
         }
         negotiatedProtocolFeatures_ = requestedProtocolFeatures;
+        publishKickSource();
         break;
     }
     case protocol::VhostRequest::getQueueNum:
@@ -2651,18 +2354,16 @@ void VhostUserServer::handleMessage(
         requirePayloadSize(message, 0, "GET_SHMEM_CONFIG");
         requireNoDescriptors(message, "GET_SHMEM_CONFIG");
         if (!sharedMemoryRegion ||
-            (negotiatedProtocolFeatures_ &
-             protocol::protocolFeatureSharedMemoryMap) == 0) {
-            throw std::runtime_error(
-                "GET_SHMEM_CONFIG was not negotiated");
+            (negotiatedProtocolFeatures_ & protocol::protocolFeatureSharedMemoryMap) == 0) {
+            throw std::runtime_error("GET_SHMEM_CONFIG was not negotiated");
         }
-        protocol::SharedMemoryConfig config {};
+        protocol::SharedMemoryConfig config{};
         // num_regions counts non-zero entries; the array index remains the
         // Virtio shared-memory region identifier.
         config.regionCount = 1;
         config.regionSizes[sharedMemoryRegion->id] = sharedMemoryRegion->size;
-        const auto bytes = std::span {
-            reinterpret_cast<const std::uint8_t*>(&config), sizeof(config)};
+        const auto bytes =
+            std::span{reinterpret_cast<const std::uint8_t*>(&config), sizeof(config)};
         sendReply(socket, message.header, bytes);
         sentReply = true;
         break;
@@ -2680,6 +2381,7 @@ void VhostUserServer::handleMessage(
          * object that may refer to guest memory before disabling the rings.
          */
         resetDeviceState();
+        withdrawRing();
         for (std::uint32_t index = 0; index < queues_.size(); ++index) {
             queues_[index].started = false;
             queues_[index].enabled = false;
@@ -2689,8 +2391,7 @@ void VhostUserServer::handleMessage(
     case protocol::VhostRequest::setSlaveRequestFd:
         requirePayloadSize(message, 0, "SET_SLAVE_REQ_FD");
         requireDescriptorCount(message, 1, "SET_SLAVE_REQ_FD");
-        if ((negotiatedProtocolFeatures_ &
-             protocol::protocolFeatureSlaveRequest) == 0) {
+        if ((negotiatedProtocolFeatures_ & protocol::protocolFeatureSlaveRequest) == 0) {
             throw std::runtime_error("SET_SLAVE_REQ_FD was not negotiated");
         }
         configureOutputDescriptor(message.descriptors[0].get());
@@ -2700,50 +2401,43 @@ void VhostUserServer::handleMessage(
         configureMemory(message);
         break;
     case protocol::VhostRequest::setVringNum: {
-        requirePayloadSize(message, sizeof(protocol::VringState),
-                           "SET_VRING_NUM");
+        requirePayloadSize(message, sizeof(protocol::VringState), "SET_VRING_NUM");
         requireNoDescriptors(message, "SET_VRING_NUM");
-        const auto state =
-            payloadAs<protocol::VringState>(message.payload);
+        const auto state = payloadAs<protocol::VringState>(message.payload);
         retireHeldRequests();
         if (!pendingRequests_.empty())
-            throw std::runtime_error(
-                "SET_VRING_NUM while deferred requests are pending");
+            throw std::runtime_error("SET_VRING_NUM while deferred requests are pending");
         if (state.index >= queues_.size() || state.value == 0 ||
-            state.value > protocol::maximumVirtqueueSize ||
-            (state.value & (state.value - 1U)) != 0)
+            state.value > protocol::maximumVirtqueueSize || (state.value & (state.value - 1U)) != 0)
             throw std::runtime_error("invalid SET_VRING_NUM");
+        if (state.index == 0)
+            withdrawRing();
         queues_[state.index].size = state.value;
         break;
     }
     case protocol::VhostRequest::setVringBase: {
-        requirePayloadSize(message, sizeof(protocol::VringState),
-                           "SET_VRING_BASE");
+        requirePayloadSize(message, sizeof(protocol::VringState), "SET_VRING_BASE");
         requireNoDescriptors(message, "SET_VRING_BASE");
-        const auto state =
-            payloadAs<protocol::VringState>(message.payload);
+        const auto state = payloadAs<protocol::VringState>(message.payload);
         retireHeldRequests();
         if (!pendingRequests_.empty())
-            throw std::runtime_error(
-                "SET_VRING_BASE while deferred requests are pending");
+            throw std::runtime_error("SET_VRING_BASE while deferred requests are pending");
         if (state.index >= queues_.size() ||
             state.value > std::numeric_limits<std::uint16_t>::max())
             throw std::runtime_error("invalid SET_VRING_BASE");
-        queues_[state.index].lastAvailable =
-            static_cast<std::uint16_t>(state.value);
+        queues_[state.index].lastAvailable = static_cast<std::uint16_t>(state.value);
+        if (figures_ != nullptr && state.index == 0)
+            figures_->noteDispatched(queues_[0].lastAvailable);
         break;
     }
     case protocol::VhostRequest::getVringBase: {
-        requirePayloadSize(message, sizeof(protocol::VringState),
-                           "GET_VRING_BASE");
+        requirePayloadSize(message, sizeof(protocol::VringState), "GET_VRING_BASE");
         requireNoDescriptors(message, "GET_VRING_BASE");
-        const auto state =
-            payloadAs<protocol::VringState>(message.payload);
+        const auto state = payloadAs<protocol::VringState>(message.payload);
         if (state.index >= queues_.size() || state.value != 0)
             throw std::runtime_error("invalid GET_VRING_BASE");
         if (!pendingRequests_.empty()) {
-            if (requestGate_ && requestGate_->held() &&
-                device_->parksRequestsWhileHeld()) {
+            if (requestGate_ && requestGate_->held() && device_->parksRequestsWhileHeld()) {
                 /* What the device owed the guest when the gate closed is
                  * answered first, and then only this ring's parked chains end
                  * with it. */
@@ -2753,37 +2447,33 @@ void VhostUserServer::handleMessage(
                 resetDeviceState();
             }
         }
-        const protocol::VringState reply {
+        const protocol::VringState reply{
             .index = state.index,
             .value = queues_[state.index].lastAvailable,
         };
+        if (state.index == 0)
+            withdrawRing();
         queues_[state.index].started = false;
         dropNotification(state.index);
-        sendReply(
-            socket,
-            message.header,
-            std::span(
-                reinterpret_cast<const std::uint8_t*>(&reply),
-                sizeof(reply)));
+        sendReply(socket, message.header,
+            std::span(reinterpret_cast<const std::uint8_t*>(&reply), sizeof(reply)));
         sentReply = true;
         break;
     }
     case protocol::VhostRequest::setVringAddr: {
-        requirePayloadSize(message, sizeof(protocol::VringAddress),
-                           "SET_VRING_ADDR");
+        requirePayloadSize(message, sizeof(protocol::VringAddress), "SET_VRING_ADDR");
         requireNoDescriptors(message, "SET_VRING_ADDR");
-        const auto address =
-            payloadAs<protocol::VringAddress>(message.payload);
+        const auto address = payloadAs<protocol::VringAddress>(message.payload);
         retireHeldRequests();
         if (!pendingRequests_.empty())
-            throw std::runtime_error(
-                "SET_VRING_ADDR while deferred requests are pending");
+            throw std::runtime_error("SET_VRING_ADDR while deferred requests are pending");
         if (address.index >= queues_.size() || address.flags != 0 ||
-            address.descriptor % 16U != 0 ||
-            address.available % alignof(std::uint16_t) != 0 ||
+            address.descriptor % 16U != 0 || address.available % alignof(std::uint16_t) != 0 ||
             address.used % alignof(std::uint32_t) != 0) {
             throw std::runtime_error("invalid SET_VRING_ADDR");
         }
+        if (address.index == 0)
+            withdrawRing();
         auto& queue = queues_[address.index];
         queue.descriptorAddress = address.descriptor;
         queue.availableAddress = address.available;
@@ -2791,11 +2481,9 @@ void VhostUserServer::handleMessage(
         break;
     }
     case protocol::VhostRequest::setVringEnable: {
-        requirePayloadSize(message, sizeof(protocol::VringState),
-                           "SET_VRING_ENABLE");
+        requirePayloadSize(message, sizeof(protocol::VringState), "SET_VRING_ENABLE");
         requireNoDescriptors(message, "SET_VRING_ENABLE");
-        const auto state =
-            payloadAs<protocol::VringState>(message.payload);
+        const auto state = payloadAs<protocol::VringState>(message.payload);
         if ((negotiatedFeatures_ & protocol::vhostFeatureProtocol) == 0)
             throw std::runtime_error("SET_VRING_ENABLE was not negotiated");
         if (state.index >= queues_.size() || state.value > 1)
@@ -2807,32 +2495,35 @@ void VhostUserServer::handleMessage(
             reportDisableReset(state.index);
             resetDeviceState();
         }
-        queues_[state.index].enabled = state.value != 0;
-        if (queues_[state.index].enabled)
+        auto& ring = queues_[state.index];
+        const bool resumes = state.value != 0 && ring.suspended;
+        ring.suspended = state.value == 0 ? ring.suspended || ring.enabled : false;
+        ring.enabled = state.value != 0;
+        if (resumes)
+            device_->ringEnabledAgain(state.index);
+        if (ring.enabled)
             enableAcceptedQueue(state.index);
         break;
     }
     case protocol::VhostRequest::setVringKick:
         configureKick(message);
         processAcceptedQueue(static_cast<std::uint32_t>(
-            payloadAs<std::uint64_t>(message.payload) &
-            protocol::vhostVringIndexMask));
+            payloadAs<std::uint64_t>(message.payload) & protocol::vhostVringIndexMask));
         break;
     case protocol::VhostRequest::vringKick: {
-        requirePayloadSize(message, sizeof(protocol::VringState),
-                           "VRING_KICK");
+        requirePayloadSize(message, sizeof(protocol::VringState), "VRING_KICK");
         requireNoDescriptors(message, "VRING_KICK");
-        if ((negotiatedProtocolFeatures_ &
-             protocol::protocolFeatureInbandNotifications) == 0) {
+        if ((negotiatedProtocolFeatures_ & protocol::protocolFeatureInbandNotifications) == 0) {
             throw std::runtime_error("VRING_KICK was not negotiated");
         }
         // A kick may ask for no acknowledgement, so that the kicking vCPU
         // never waits for the queue; a kick that asks for one gets it.
-        const auto state =
-            payloadAs<protocol::VringState>(message.payload);
+        const auto state = payloadAs<protocol::VringState>(message.payload);
         if (state.index >= queues_.size() || state.value != 0)
             throw std::runtime_error("invalid VRING_KICK");
         queues_[state.index].started = true;
+        if (figures_ != nullptr && state.index == 0)
+            figures_->noteKick();
         if (device_->answersKicksBeforeRunning()) {
             acknowledgeAcceptedRequest();
             runAnsweredKick(state.index);
@@ -2843,14 +2534,10 @@ void VhostUserServer::handleMessage(
     }
     case protocol::VhostRequest::setVringCall: {
         requirePayloadSize(message, sizeof(std::uint64_t), "SET_VRING_CALL");
-        const auto encodedQueue =
-            payloadAs<std::uint64_t>(message.payload);
-        const auto index = static_cast<std::size_t>(
-            encodedQueue & protocol::vhostVringIndexMask);
-        const bool noDescriptor =
-            (encodedQueue & protocol::vhostVringNoDescriptor) != 0;
-        if (index >= queues_.size() ||
-            (encodedQueue & ~protocol::vhostVringDescriptorMask) != 0 ||
+        const auto encodedQueue = payloadAs<std::uint64_t>(message.payload);
+        const auto index = static_cast<std::size_t>(encodedQueue & protocol::vhostVringIndexMask);
+        const bool noDescriptor = (encodedQueue & protocol::vhostVringNoDescriptor) != 0;
+        if (index >= queues_.size() || (encodedQueue & ~protocol::vhostVringDescriptorMask) != 0 ||
             (noDescriptor && !message.descriptors.empty()) ||
             (!noDescriptor && message.descriptors.size() != 1)) {
             throw std::runtime_error("invalid SET_VRING_CALL");
@@ -2862,24 +2549,20 @@ void VhostUserServer::handleMessage(
             queues_[index].callPolling = true;
         } else {
             configureOutputDescriptor(message.descriptors[0].get());
-            queues_[index].callDescriptor =
-                std::move(message.descriptors[0]);
+            queues_[index].callDescriptor = std::move(message.descriptors[0]);
             queues_[index].callPolling = false;
         }
         break;
     }
     case protocol::VhostRequest::getConfig: {
         requireNoDescriptors(message, "GET_CONFIG");
-        if ((negotiatedProtocolFeatures_ &
-             protocol::protocolFeatureConfig) == 0) {
+        if ((negotiatedProtocolFeatures_ & protocol::protocolFeatureConfig) == 0) {
             throw std::runtime_error("GET_CONFIG was not negotiated");
         }
         if (message.payload.size() < sizeof(protocol::ConfigHeader))
             throw std::runtime_error("short GET_CONFIG payload");
-        const auto configRequest =
-            payloadAs<protocol::ConfigHeader>(message.payload);
-        if (message.payload.size() !=
-            sizeof(protocol::ConfigHeader) + configRequest.size) {
+        const auto configRequest = payloadAs<protocol::ConfigHeader>(message.payload);
+        if (message.payload.size() != sizeof(protocol::ConfigHeader) + configRequest.size) {
             throw std::runtime_error("invalid Virtio-GPU config request size");
         }
         if (configRequest.flags != protocol::configFlagWritable) {
@@ -2888,22 +2571,18 @@ void VhostUserServer::handleMessage(
             break;
         }
         const auto configuration = device_->configuration();
-        if (
-            configRequest.offset > configuration.size() ||
+        if (configRequest.offset > configuration.size() ||
             configRequest.size > configuration.size() - configRequest.offset) {
             sendReply(socket, message.header, {});
             sentReply = true;
             break;
         }
-        std::vector<std::uint8_t> payload(
-            sizeof(protocol::ConfigHeader) + configRequest.size);
+        std::vector<std::uint8_t> payload(sizeof(protocol::ConfigHeader) + configRequest.size);
         auto responseHeader = configRequest;
         responseHeader.flags = 0;
         std::memcpy(payload.data(), &responseHeader, sizeof(responseHeader));
-        std::memcpy(
-            payload.data() + sizeof(responseHeader),
-            configuration.data() + configRequest.offset,
-            configRequest.size);
+        std::memcpy(payload.data() + sizeof(responseHeader),
+            configuration.data() + configRequest.offset, configRequest.size);
         sendReply(socket, message.header, payload);
         device_->configurationRead(configRequest.offset, configRequest.size);
         sentReply = true;
@@ -2911,43 +2590,31 @@ void VhostUserServer::handleMessage(
     }
     case protocol::VhostRequest::setConfig: {
         requireNoDescriptors(message, "SET_CONFIG");
-        if ((negotiatedProtocolFeatures_ &
-             protocol::protocolFeatureConfig) == 0) {
+        if ((negotiatedProtocolFeatures_ & protocol::protocolFeatureConfig) == 0) {
             throw std::runtime_error("SET_CONFIG was not negotiated");
         }
         if (message.payload.size() < sizeof(protocol::ConfigHeader))
             throw std::runtime_error("short SET_CONFIG payload");
-        const auto configRequest =
-            payloadAs<protocol::ConfigHeader>(message.payload);
-        if (message.payload.size() !=
-            sizeof(protocol::ConfigHeader) + configRequest.size) {
+        const auto configRequest = payloadAs<protocol::ConfigHeader>(message.payload);
+        if (message.payload.size() != sizeof(protocol::ConfigHeader) + configRequest.size) {
             throw std::runtime_error("invalid virtio config write size");
         }
-        device_->writeConfiguration(
-            configRequest.offset,
-            configRequest.flags,
-            std::span(
-                message.payload.data() + sizeof(protocol::ConfigHeader),
-                configRequest.size));
+        device_->writeConfiguration(configRequest.offset, configRequest.flags,
+            std::span(message.payload.data() + sizeof(protocol::ConfigHeader), configRequest.size));
         break;
     }
     default:
         throw std::runtime_error(
-            "unsupported vhost-user request " +
-            std::to_string(message.header.request));
+            "unsupported vhost-user request " + std::to_string(message.header.request));
     }
 
-    if (!sentReply &&
-        (message.header.flags & protocol::vhostUserNeedReply) != 0) {
+    if (!sentReply && (message.header.flags & protocol::vhostUserNeedReply) != 0) {
         sendAcknowledgement(socket, message.header, 0);
     }
 }
 
-void VhostUserServer::serveConnection(
-    int connection,
-    const std::atomic_bool& stopRequested)
-{
-    UniqueDescriptor ownedConnection {connection};
+void VhostUserServer::serveConnection(int connection, const std::atomic_bool& stopRequested) {
+    UniqueDescriptor ownedConnection{connection};
     /* Every arriving descriptor is installed in this process's file table, and
      * a backend that publishes a shared-memory region hands the guest one more
      * for every host-visible blob it maps. Take the ceiling the host is willing
@@ -2958,31 +2625,23 @@ void VhostUserServer::serveConnection(
     std::call_once(descriptorCeilingOnce, [] {
         (void)raiseDescriptorCeiling();
         // A plain flush: this note must never be able to fail a connection.
-        std::fprintf(
-            stdout,
-            "vhost-user transport: %s\n",
-            describeDescriptorCeiling().c_str());
+        std::fprintf(stdout, "vhost-user transport: %s\n", describeDescriptorCeiling().c_str());
         (void)std::fflush(stdout);
     });
     struct StopRegistration final {
         const std::atomic_bool*& slot;
         uml::virtio::VhostUserDevice& device;
-        StopRegistration(
-            const std::atomic_bool*& target,
-            uml::virtio::VhostUserDevice& registeredDevice,
-            const std::atomic_bool& stop)
-            : slot(target)
-            , device(registeredDevice)
-        {
+        StopRegistration(const std::atomic_bool*& target,
+            uml::virtio::VhostUserDevice& registeredDevice, const std::atomic_bool& stop)
+            : slot(target), device(registeredDevice) {
             slot = &stop;
             device.setStopRequest(&stop);
         }
-        ~StopRegistration()
-        {
+        ~StopRegistration() {
             device.setStopRequest(nullptr);
             slot = nullptr;
         }
-    } stopRegistration {connectionStopRequested_, *device_, stopRequested};
+    } stopRegistration{connectionStopRequested_, *device_, stopRequested};
     std::vector<pollfd> descriptors(queues_.size() * 2U + 3U);
     const std::size_t deviceEventIndex = queues_.size() + 1U;
     const std::size_t gateWakeIndex = queues_.size() + 2U;
@@ -3041,9 +2700,7 @@ void VhostUserServer::serveConnection(
             for (std::size_t index = 0; index < queues_.size(); ++index) {
                 const auto& queue = queues_[index];
                 descriptors[callIndex + index] = {
-                    .fd = queue.notificationPending
-                        ? queue.callDescriptor.get()
-                        : -1,
+                    .fd = queue.notificationPending ? queue.callDescriptor.get() : -1,
                     .events = POLLOUT,
                     .revents = 0,
                 };
@@ -3057,9 +2714,7 @@ void VhostUserServer::serveConnection(
              * but the application is no nearer the host's GPU, and what the
              * guest is owed is answered without it. */
             descriptors[deviceEventIndex] = {
-                .fd = requestGate_ && requestGate_->held()
-                    ? -1
-                    : device_->eventDescriptor(),
+                .fd = requestGate_ && requestGate_->held() ? -1 : device_->eventDescriptor(),
                 .events = POLLIN,
                 .revents = 0,
             };
@@ -3068,9 +2723,7 @@ void VhostUserServer::serveConnection(
                 .events = POLLIN,
                 .revents = 0,
             };
-            const int peerPoll = ::poll(
-                descriptors.data(),
-                static_cast<nfds_t>(descriptors.size()),
+            const int peerPoll = ::poll(descriptors.data(), static_cast<nfds_t>(descriptors.size()),
                 mainPollTimeout(activePolling));
             if (peerPoll < 0) {
                 if (errno == EINTR)
@@ -3083,8 +2736,7 @@ void VhostUserServer::serveConnection(
                 throw std::runtime_error("invalid vhost-user peer descriptor");
             if (descriptors[0].revents != 0) {
                 VhostUserMessage message;
-                if (!receiveVhostUserMessage(
-                        ownedConnection.get(), message, &stopRequested))
+                if (!receiveVhostUserMessage(ownedConnection.get(), message, &stopRequested))
                     break;
                 handleMessage(ownedConnection.get(), message);
                 // A control message can replace queue descriptors. Rebuild the
@@ -3094,8 +2746,7 @@ void VhostUserServer::serveConnection(
             for (std::uint32_t index = 0; index < queues_.size(); ++index) {
                 const auto events = descriptors[callIndex + index].revents;
                 if ((events & POLLNVAL) != 0) {
-                    throw std::runtime_error(
-                        "invalid vhost-user call descriptor");
+                    throw std::runtime_error("invalid vhost-user call descriptor");
                 }
                 if (events == 0)
                     continue;
@@ -3123,8 +2774,7 @@ void VhostUserServer::serveConnection(
                  * outside it, each request under an entry of its own. */
                 bool ran = true;
                 if (requestGate_) {
-                    auto eventEntry =
-                        requestGate_->enter(RequestGate::Activity::timer);
+                    auto eventEntry = requestGate_->enter(RequestGate::Activity::timer);
                     ran = static_cast<bool>(eventEntry);
                     if (ran)
                         device_->drainEventSource();
@@ -3154,17 +2804,12 @@ void VhostUserServer::serveConnection(
                 for (std::uint32_t index = 0; index < queues_.size(); ++index)
                     waiting += waitingBuffers(index);
                 if (gateState != RequestGate::State::held) {
-                    std::fprintf(
-                        stdout,
-                        "%s request gate %s with %zu request(s) waiting\n",
+                    std::fprintf(stdout, "%s request gate %s with %zu request(s) waiting\n",
                         device_->name(),
-                        gateState == RequestGate::State::discarding
-                            ? "discarding"
-                            : "opened",
+                        gateState == RequestGate::State::discarding ? "discarding" : "opened",
                         waiting);
                     (void)std::fflush(stdout);
-                    if (const auto report = device_->takeHeldReport(waiting);
-                        !report.empty()) {
+                    if (const auto report = device_->takeHeldReport(waiting); !report.empty()) {
                         std::fprintf(stdout, "%s %s\n", device_->name(), report.c_str());
                         (void)std::fflush(stdout);
                     }
@@ -3189,39 +2834,34 @@ void VhostUserServer::serveConnection(
         // The front-end let the device go while a write or a wait was on it.
     } catch (const std::exception& error) {
         std::fprintf(
-            stderr,
-            "%s vhost-user connection failed: %s\n",
-            device_->name(),
-            error.what());
+            stderr, "%s vhost-user connection failed: %s\n", device_->name(), error.what());
     } catch (...) {
         std::fprintf(
-            stderr,
-            "%s vhost-user connection failed: unknown host error\n",
-            device_->name());
+            stderr, "%s vhost-user connection failed: unknown host error\n", device_->name());
     }
     // Teardown can still wait on the backend channel; the socket is gone.
     frontendDescriptor_ = -1;
+    /* The socket closes below: the watch lets go of it first. */
+    if (figures_ != nullptr)
+        figures_->noteConnectionEnded();
     deferredFrontendMessages_.clear();
+    /* The in-process service holds a second descriptor of this socket, for
+     * stop(), so closing this one alone would leave the front-end sending to a
+     * socket nobody reads until a send blocks its CPU for good. */
+    (void)::shutdown(ownedConnection.get(), SHUT_RDWR);
     ownedConnection.reset();
     resetConnection();
 }
 
 void VhostUserServer::runConnected(
-    int connection,
-    const std::atomic_bool& stopRequested,
-    const std::function<void()>& ready)
-{
+    int connection, const std::atomic_bool& stopRequested, const std::function<void()>& ready) {
     if (connection < 0)
         throw std::invalid_argument("invalid in-process vhost-user socket");
-    UniqueDescriptor guard {connection};
+    UniqueDescriptor guard{connection};
     setCloseOnExec(connection);
     configureOutputDescriptor(connection);
-    std::fprintf(
-        stdout,
-        "%s vhost-user transport: in-process socketpair\n",
-        device_->name());
-    if (const auto readiness = device_->readinessDescription();
-        !readiness.empty()) {
+    std::fprintf(stdout, "%s vhost-user transport: in-process socketpair\n", device_->name());
+    if (const auto readiness = device_->readinessDescription(); !readiness.empty()) {
         std::fputs(readiness.c_str(), stdout);
     }
     flushReadinessOutput();
@@ -3231,64 +2871,54 @@ void VhostUserServer::runConnected(
     serveConnection(transferred, stopRequested);
 }
 
-InProcessVhostUserService::InProcessVhostUserService(
-    std::string label,
-    std::string threadName,
-    DeviceFactory makeDevice,
-    std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
+InProcessVhostUserService::InProcessVhostUserService(std::string label, std::string threadName,
+    DeviceFactory makeDevice, std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
     std::shared_ptr<RequestGate> requestGate)
-    : InProcessVhostUserService(
-          std::move(label),
-          std::move(threadName),
+    : InProcessVhostUserService(std::move(label), std::move(threadName),
           ServerFactory([makeDevice = std::move(makeDevice)] {
               return std::make_unique<VhostUserServer>(makeDevice());
           }),
-          std::move(sharedMemoryRegions),
-          std::move(requestGate))
-{
-}
+          std::move(sharedMemoryRegions), std::move(requestGate)) {}
 
-InProcessVhostUserService::InProcessVhostUserService(
-    std::string label,
-    std::string threadName,
-    ServerFactory makeServer,
-    std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
+InProcessVhostUserService::InProcessVhostUserService(std::string label, std::string threadName,
+    ServerFactory makeServer, std::shared_ptr<uml::virtio::SharedMemoryRegions> sharedMemoryRegions,
     std::shared_ptr<RequestGate> requestGate)
-    : label_(std::move(label))
-    , threadName_(std::move(threadName))
-    , makeServer_(std::move(makeServer))
-    , sharedMemoryRegions_(std::move(sharedMemoryRegions))
-    , requestGate_(std::move(requestGate))
-{
+    : label_(std::move(label)), threadName_(std::move(threadName)),
+      makeServer_(std::move(makeServer)), sharedMemoryRegions_(std::move(sharedMemoryRegions)),
+      requestGate_(std::move(requestGate)) {
     /* The service thread inherits this mask. The timer stays blocked here
      * too until the service has started, as it always has. */
     const uml::platform::ScopedGuestTimerBlock timerBlock(
         "blocking the UML timer around an in-process device thread");
-    std::array<int, 2> descriptors {-1, -1};
+    std::array<int, 2> descriptors{-1, -1};
     if (::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors.data()) != 0) {
         throw std::runtime_error(
-            "in-process " + label_ + " socketpair failed: " +
-            std::string(std::strerror(errno)));
+            "in-process " + label_ + " socketpair failed: " + std::string(std::strerror(errno)));
     }
     descriptors_[0].reset(descriptors[0]);
     descriptors_[1].reset(descriptors[1]);
     setCloseOnExec(descriptors_[0].get());
     setCloseOnExec(descriptors_[1].get());
 #if UML_GPU_STARTUP_TESTING
-    testing::startupCheckpoint(
-        testing::StartupFailure::afterTransportSocketPair);
+    testing::startupCheckpoint(testing::StartupFailure::afterTransportSocketPair);
 #endif
     stopDescriptor_.reset(::fcntl(descriptors_[0].get(), F_DUPFD_CLOEXEC, 0));
     if (stopDescriptor_.get() < 0) {
-        throw std::runtime_error(
-            "duplicating in-process " + label_ + " stop descriptor failed: " +
-            std::string(std::strerror(errno)));
+        throw std::runtime_error("duplicating in-process " + label_ +
+            " stop descriptor failed: " + std::string(std::strerror(errno)));
     }
     connectionName_ = "fd=" + std::to_string(descriptors_[1].get());
     thread_ = std::thread([this] { run(); });
 
     std::unique_lock lock(stateMutex_);
-    stateChanged_.wait(lock, [this] { return ready_ || failure_; });
+    const auto interval = startupReportInterval();
+    auto waited = std::chrono::seconds::zero();
+    while (!stateChanged_.wait_for(lock, interval, [this] { return ready_ || failure_; })) {
+        waited += startupReportPeriod;
+        lock.unlock();
+        reportStartupWait(label_, threadName_, waited);
+        lock.lock();
+    }
     if (failure_) {
         lock.unlock();
         thread_.join();
@@ -3296,13 +2926,17 @@ InProcessVhostUserService::InProcessVhostUserService(
     }
 }
 
-InProcessVhostUserService::~InProcessVhostUserService()
-{
+InProcessVhostUserService::~InProcessVhostUserService() {
     stop();
 }
 
-std::string InProcessVhostUserService::takeConnectionName()
-{
+UniqueDescriptor InProcessVhostUserService::takeConnectionDescriptor() {
+    if (descriptors_[1].get() < 0)
+        throw std::logic_error(label_ + " endpoint already transferred");
+    return std::move(descriptors_[1]);
+}
+
+std::string InProcessVhostUserService::takeConnectionName() {
     if (descriptors_[1].get() < 0)
         throw std::logic_error(label_ + " endpoint already transferred");
     auto name = connectionName_;
@@ -3310,8 +2944,7 @@ std::string InProcessVhostUserService::takeConnectionName()
     return name;
 }
 
-void InProcessVhostUserService::stop() noexcept
-{
+void InProcessVhostUserService::stop() noexcept {
     stopRequested_.store(true, std::memory_order_release);
     if (stopDescriptor_.get() >= 0)
         (void)::shutdown(stopDescriptor_.get(), SHUT_RDWR);
@@ -3319,8 +2952,7 @@ void InProcessVhostUserService::stop() noexcept
         thread_.join();
 }
 
-void InProcessVhostUserService::run() noexcept
-{
+void InProcessVhostUserService::run() noexcept {
     (void)::pthread_setname_np(threadName_.c_str());
     try {
         const auto server = makeServer_();
@@ -3331,14 +2963,13 @@ void InProcessVhostUserService::run() noexcept
         // stop() shuts the connection down, which wakes the server wherever
         // it polls the main socket.
         server->setStopShutsDownConnection();
-        server->runConnected(
-            descriptors_[0].release(), stopRequested_, [this] {
-                {
-                    std::lock_guard lock(stateMutex_);
-                    ready_ = true;
-                }
-                stateChanged_.notify_one();
-            });
+        server->runConnected(descriptors_[0].release(), stopRequested_, [this] {
+            {
+                std::lock_guard lock(stateMutex_);
+                ready_ = true;
+            }
+            stateChanged_.notify_one();
+        });
     } catch (...) {
         {
             std::lock_guard lock(stateMutex_);

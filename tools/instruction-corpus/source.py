@@ -69,7 +69,7 @@ def byte_source(data: bytes):
     for width in (1, 2, 4, 8, 16, 32, 64, 128, 256):
         if width > size or size % width:
             continue
-        units = [data[i:i + width] for i in range(0, size, width)]
+        units = [data[i : i + width] for i in range(0, size, width)]
         unit, frequency = collections.Counter(units).most_common(1)[0]
         if frequency * width < size * 0.8:
             continue
@@ -77,8 +77,9 @@ def byte_source(data: bytes):
         candidate = {"repeat": unit.hex(), "size": size}
         changed = patches(base, data)
         if changed:
-            candidate["patches"] = [[offset, byte_source(bytes.fromhex(value))]
-                                    for offset, value in changed]
+            candidate["patches"] = [
+                [offset, byte_source(bytes.fromhex(value))] for offset, value in changed
+            ]
         if len(json_line(candidate)) < len(json_line(best)):
             best = candidate
         if base == data:
@@ -86,9 +87,12 @@ def byte_source(data: bytes):
     if size >= 16:
         for mask in (255, 127):
             sample_positions = range(0, size - 1, max(1, size // 512))
-            step = collections.Counter((data[i + 1] - data[i]) & mask
-                                       for i in sample_positions).most_common(1)[0][0]
-            high = collections.Counter(data[i] & ~mask for i in sample_positions).most_common(1)[0][0]
+            step = collections.Counter(
+                (data[i + 1] - data[i]) & mask for i in sample_positions
+            ).most_common(1)[0][0]
+            high = collections.Counter(data[i] & ~mask for i in sample_positions).most_common(1)[0][
+                0
+            ]
             for shift in (None, 4, 5, 6, 7, 8, 9, 12, 14):
                 block_step = 0
                 if shift:
@@ -96,17 +100,21 @@ def byte_source(data: bytes):
                     if not transitions:
                         continue
                     block_step = collections.Counter(
-                        (data[i + 1] - data[i] - step) & mask for i in transitions).most_common(1)[0][0]
+                        (data[i + 1] - data[i] - step) & mask for i in transitions
+                    ).most_common(1)[0][0]
                     if not block_step:
                         continue
-                starts = collections.Counter((data[i] - i * step -
-                                              (block_step * (i >> shift) if shift else 0)) & mask
-                                             for i in sample_positions)
+                starts = collections.Counter(
+                    (data[i] - i * step - (block_step * (i >> shift) if shift else 0)) & mask
+                    for i in sample_positions
+                )
                 start, frequency = starts.most_common(1)[0]
                 if frequency * 5 < len(sample_positions) * 4:
                     continue
-                base = bytes(((start + i * step + (block_step * (i >> shift) if shift else 0))
-                              & mask) | high for i in range(size))
+                base = bytes(
+                    ((start + i * step + (block_step * (i >> shift) if shift else 0)) & mask) | high
+                    for i in range(size)
+                )
                 candidate = {"ramp": [start, step], "size": size}
                 if mask != 255:
                     candidate.update(mask=mask, high=high)
@@ -116,8 +124,9 @@ def byte_source(data: bytes):
                         candidate["block_step"] = block_step
                 changed = patches(base, data)
                 if changed:
-                    candidate["patches"] = [[offset, byte_source(bytes.fromhex(value))]
-                                            for offset, value in changed]
+                    candidate["patches"] = [
+                        [offset, byte_source(bytes.fromhex(value))] for offset, value in changed
+                    ]
                 if len(json_line(candidate)) < len(json_line(best)):
                     best = candidate
     return best
@@ -141,8 +150,7 @@ def byte_value(value) -> bytes:
             raise ValueError("byte loop size mismatch")
     elif "hash32" in value:
         start, multiplier = value["hash32"]
-        data = bytearray(((start + i) * multiplier & 0xffffffff) >> 24
-                         for i in range(size))
+        data = bytearray(((start + i) * multiplier & 0xFFFFFFFF) >> 24 for i in range(size))
     elif "repeat" in value:
         unit = bytes.fromhex(value["repeat"])
         if not unit or size % len(unit):
@@ -153,8 +161,10 @@ def byte_value(value) -> bytes:
         mask, high = value.get("mask", 255), value.get("high", 0)
         shift = value.get("block_shift")
         block_step = value.get("block_step", 1)
-        data = bytearray(((start + i * step + (block_step * (i >> shift) if shift else 0))
-                          & mask) | high for i in range(size))
+        data = bytearray(
+            ((start + i * step + (block_step * (i >> shift) if shift else 0)) & mask) | high
+            for i in range(size)
+        )
     else:
         raise ValueError("unknown byte recipe")
     end = 0
@@ -162,7 +172,7 @@ def byte_value(value) -> bytes:
         patch = byte_value(text)
         if offset < end or offset + len(patch) > size:
             raise ValueError("byte recipe patches overlap or exceed its size")
-        data[offset:offset + len(patch)] = patch
+        data[offset : offset + len(patch)] = patch
         end = offset + len(patch)
     return bytes(data)
 
@@ -174,12 +184,12 @@ def program_source(data: bytes):
         return best
     chunks = []
     for start in range(0, len(data), 4096):
-        chunk = data[start:start + 4096]
+        chunk = data[start : start + 4096]
         recipe = byte_source(chunk)
         for width in (8, 32, 128, 256):
             if len(chunk) % width:
                 continue
-            rows = [list(chunk[i:i + width]) for i in range(0, len(chunk), width)]
+            rows = [list(chunk[i : i + width]) for i in range(0, len(chunk), width)]
             table = loops.table(rows)
             if table is not None:
                 candidate = {"size": len(chunk), "loop": table["$table"]}
@@ -195,14 +205,25 @@ def compact_bytes(value):
     if isinstance(value, dict):
         return {key: compact_bytes(item) for key, item in value.items()}
     if isinstance(value, list):
-        if len(value) >= 4 and all(isinstance(row, list) and len(row) == 2 and
-                                    isinstance(row[0], int) and isinstance(row[1], str)
-                                    for row in value):
+        if len(value) >= 4 and all(
+            isinstance(row, list)
+            and len(row) == 2
+            and isinstance(row[0], int)
+            and isinstance(row[1], str)
+            for row in value
+        ):
             step = value[1][0] - value[0][0]
-            if step > 0 and all(row == [value[0][0] + i * step, value[0][1]]
-                                for i, row in enumerate(value)):
-                return {"$runs": [value[0][0], step, len(value),
-                                  byte_source(bytes.fromhex(value[0][1]))]}
+            if step > 0 and all(
+                row == [value[0][0] + i * step, value[0][1]] for i, row in enumerate(value)
+            ):
+                return {
+                    "$runs": [
+                        value[0][0],
+                        step,
+                        len(value),
+                        byte_source(bytes.fromhex(value[0][1])),
+                    ]
+                }
         return [compact_bytes(item) for item in value]
     if isinstance(value, str) and len(value) >= 16 and not value.startswith("0x"):
         try:
@@ -219,8 +240,11 @@ def expand_bytes(value):
             return [[start + i * step, byte_value(data).hex()] for i in range(count)]
         if any(key in value for key in ("repeat", "ramp", "hash32", "chunks", "loop")):
             return byte_value(value).hex()
-        result = {key: expand_bytes(item) for key, item in value.items()
-                  if key not in ("$vectors", "$gprs", "$filled")}
+        result = {
+            key: expand_bytes(item)
+            for key, item in value.items()
+            if key not in ("$vectors", "$gprs", "$filled")
+        }
         if "$filled" in value:
             for prefix, recipe in value["$filled"].items():
                 for i in register_ids(recipe["registers"]):
@@ -229,8 +253,9 @@ def expand_bytes(value):
             recipe = value["$vectors"]
             start, register_step, byte_step = recipe["affine"]
             for i in register_ids(recipe["registers"]):
-                result[f"v{i}"] = bytes((start + i * register_step + b * byte_step) & 255
-                                          for b in range(16)).hex()
+                result[f"v{i}"] = bytes(
+                    (start + i * register_step + b * byte_step) & 255 for b in range(16)
+                ).hex()
         if "$gprs" in value:
             recipe = value["$gprs"]
             for i in register_ids(recipe["registers"]):
@@ -267,80 +292,120 @@ def register_mask(indices):
 def state_source(state: dict) -> dict:
     """Generate regular register matrices; retain every irregular value."""
     result = dict(state)
-    vectors = {int(key[1:]): bytes.fromhex(value) for key, value in state.items()
-               if key.startswith("v") and key[1:].isdigit()}
+    vectors = {
+        int(key[1:]): bytes.fromhex(value)
+        for key, value in state.items()
+        if key.startswith("v") and key[1:].isdigit()
+    }
     if len(vectors) >= 8:
-        byte_steps = collections.Counter((value[1] - value[0]) & 255
-                                         for value in vectors.values())
+        byte_steps = collections.Counter((value[1] - value[0]) & 255 for value in vectors.values())
         byte_step = byte_steps.most_common(1)[0][0]
-        register_steps = collections.Counter((vectors[i + 1][0] - vectors[i][0]) & 255
-                                             for i in vectors if i + 1 in vectors)
+        register_steps = collections.Counter(
+            (vectors[i + 1][0] - vectors[i][0]) & 255 for i in vectors if i + 1 in vectors
+        )
         if register_steps:
             register_step = register_steps.most_common(1)[0][0]
-            starts = collections.Counter((value[0] - i * register_step) & 255
-                                          for i, value in vectors.items())
+            starts = collections.Counter(
+                (value[0] - i * register_step) & 255 for i, value in vectors.items()
+            )
             start = starts.most_common(1)[0][0]
-            selected = [i for i, value in vectors.items() if value == bytes(
-                (start + i * register_step + b * byte_step) & 255 for b in range(16))]
+            selected = [
+                i
+                for i, value in vectors.items()
+                if value
+                == bytes((start + i * register_step + b * byte_step) & 255 for b in range(16))
+            ]
             if len(selected) >= 8:
-                result["$vectors"] = {"affine": [start, register_step, byte_step],
-                                      "registers": register_mask(selected)}
+                result["$vectors"] = {
+                    "affine": [start, register_step, byte_step],
+                    "registers": register_mask(selected),
+                }
                 for i in selected:
                     del result[f"v{i}"]
-    registers = {int(key[1:]): int(value, 16) for key, value in state.items()
-                 if key.startswith("x") and key[1:].isdigit()}
+    registers = {
+        int(key[1:]): int(value, 16)
+        for key, value in state.items()
+        if key.startswith("x") and key[1:].isdigit()
+    }
     if len(registers) >= 8:
         mask64 = (1 << 64) - 1
         choices = []
-        steps = collections.Counter((registers[i + 1] - registers[i]) & mask64
-                                     for i in registers if i + 1 in registers)
+        steps = collections.Counter(
+            (registers[i + 1] - registers[i]) & mask64 for i in registers if i + 1 in registers
+        )
         if steps:
             step = steps.most_common(1)[0][0]
-            starts = collections.Counter((value - i * step) & mask64
-                                          for i, value in registers.items())
+            starts = collections.Counter(
+                (value - i * step) & mask64 for i, value in registers.items()
+            )
             start = starts.most_common(1)[0][0]
-            choices.append(({"add": [hex(start), hex(step)]},
-                            lambda i: (start + i * step) & mask64))
+            choices.append(
+                ({"add": [hex(start), hex(step)]}, lambda i: (start + i * step) & mask64)
+            )
         for xor_step in (0x101, 0x0101010101010101, 0x01010101):
-            bases = collections.Counter(value ^ (i * xor_step & mask64)
-                                         for i, value in registers.items())
+            bases = collections.Counter(
+                value ^ (i * xor_step & mask64) for i, value in registers.items()
+            )
             xor_start = bases.most_common(1)[0][0]
-            choices.append(({"xor": [hex(xor_start), hex(xor_step)]},
-                            lambda i, a=xor_start, b=xor_step: a ^ (i * b & mask64)))
+            choices.append(
+                (
+                    {"xor": [hex(xor_start), hex(xor_step)]},
+                    lambda i, a=xor_start, b=xor_step: a ^ (i * b & mask64),
+                )
+            )
         # The SHA3/PMULL producer's independently defined seeded register fill.
         xor_mask, multiplier = 0x1020304050607080, 0x0101010101010101
         inverse = pow(multiplier, -1, 1 << 64)
-        seeds = collections.Counter(((value ^ xor_mask) * inverse - i) & mask64
-                                    for i, value in registers.items())
+        seeds = collections.Counter(
+            ((value ^ xor_mask) * inverse - i) & mask64 for i, value in registers.items()
+        )
         seed = seeds.most_common(1)[0][0]
-        choices.append(({"xor_multiply": [hex(xor_mask), hex(seed), hex(multiplier)]},
-                        lambda i, a=xor_mask, b=seed, c=multiplier:
-                        a ^ ((b + i) * c & mask64)))
-        multiplier, stride = 0x9e3779b97f4a7c15, 0x0102030405060708
-        seeds = collections.Counter(((value - i * stride) & mask64) ^
-                                    ((i + 1) * multiplier & mask64)
-                                    for i, value in registers.items())
+        choices.append(
+            (
+                {"xor_multiply": [hex(xor_mask), hex(seed), hex(multiplier)]},
+                lambda i, a=xor_mask, b=seed, c=multiplier: a ^ ((b + i) * c & mask64),
+            )
+        )
+        multiplier, stride = 0x9E3779B97F4A7C15, 0x0102030405060708
+        seeds = collections.Counter(
+            ((value - i * stride) & mask64) ^ ((i + 1) * multiplier & mask64)
+            for i, value in registers.items()
+        )
         seed = seeds.most_common(1)[0][0]
-        choices.append(({"pmull": [hex(seed), hex(multiplier), hex(stride)]},
-                        lambda i, a=seed, b=multiplier, c=stride:
-                        ((a ^ ((i + 1) * b & mask64)) + i * c) & mask64))
-        recipe, selected = max(((recipe, [i for i, value in registers.items()
-                                         if value == calculate(i)])
-                                for recipe, calculate in choices), key=lambda x: len(x[1]))
+        choices.append(
+            (
+                {"pmull": [hex(seed), hex(multiplier), hex(stride)]},
+                lambda i, a=seed, b=multiplier, c=stride: (
+                    ((a ^ ((i + 1) * b & mask64)) + i * c) & mask64
+                ),
+            )
+        )
+        recipe, selected = max(
+            (
+                (recipe, [i for i, value in registers.items() if value == calculate(i)])
+                for recipe, calculate in choices
+            ),
+            key=lambda x: len(x[1]),
+        )
         if len(selected) >= 8:
             result["$gprs"] = dict(recipe, registers=register_mask(selected))
             for i in selected:
                 del result[f"x{i}"]
     for prefix in ("v", "z", "p", "za"):
-        fields = {int(key[len(prefix):]): value for key, value in result.items()
-                  if key.startswith(prefix) and key[len(prefix):].isdigit()}
+        fields = {
+            int(key[len(prefix) :]): value
+            for key, value in result.items()
+            if key.startswith(prefix) and key[len(prefix) :].isdigit()
+        }
         if len(fields) < 4:
             continue
         common, _ = collections.Counter(fields.values()).most_common(1)[0]
         selected = [i for i, value in fields.items() if value == common]
         if len(selected) >= 4:
             result.setdefault("$filled", {})[prefix] = {
-                "registers": register_mask(selected), "bytes": byte_source(bytes.fromhex(common))}
+                "registers": register_mask(selected),
+                "bytes": byte_source(bytes.fromhex(common)),
+            }
             for i in selected:
                 del result[f"{prefix}{i}"]
     return compact_bytes(result)
@@ -358,8 +423,7 @@ def defaults(rows: list[dict]) -> dict:
 
 
 def difference(value: dict, base: dict) -> dict:
-    result = {key: item for key, item in value.items()
-              if key not in base or base[key] != item}
+    result = {key: item for key, item in value.items() if key not in base or base[key] != item}
     missing = [key for key in base if key not in value]
     if missing:
         result["$omit"] = missing
@@ -396,11 +460,15 @@ def arm_builder():
 def native_memory_recipes() -> dict:
     recipes = {}
     module = load("sme_native_corpus", ROOT / "tools/arm64-tests/sme-native-corpus.py")
-    regions = {(region.seed, region.size) for draft in module.drafts()
-               for region in draft.regions if region.data is None}
+    regions = {
+        (region.seed, region.size)
+        for draft in module.drafts()
+        for region in draft.regions
+        if region.data is None
+    }
     for seed, size in sorted(regions):
-        start = seed * 0x01000193 & 0xffffffff
-        recipe = {"hash32": [start, 0x9e3779b1], "size": size}
+        start = seed * 0x01000193 & 0xFFFFFFFF
+        recipe = {"hash32": [start, 0x9E3779B1], "size": size}
         recipes[hashlib.sha256(byte_value(recipe)).hexdigest()] = recipe
     return recipes
 
@@ -423,13 +491,22 @@ def import_arm64(pack: pathlib.Path, root: pathlib.Path) -> dict:
     builder = arm_builder()
     corpus, tokens = builder.decode_pack(pack.read_bytes())
     root.mkdir(parents=True, exist_ok=True)
-    index = {"schema": 1, "kind": "arm64", "feature_tokens": tokens,
-             "meta": corpus.meta,
-             "files": ["memory.jsonl"], "records": []}
+    index = {
+        "schema": 1,
+        "kind": "arm64",
+        "feature_tokens": tokens,
+        "meta": corpus.meta,
+        "files": ["memory.jsonl"],
+        "records": [],
+    }
     recipes = native_memory_recipes()
-    loops.write(root / "memory.jsonl", [
-        {"sha256": digest, "bytes": recipes[digest] if digest in recipes else byte_source(data)}
-        for digest, data in corpus.blobs.items()])
+    loops.write(
+        root / "memory.jsonl",
+        [
+            {"sha256": digest, "bytes": recipes[digest] if digest in recipes else byte_source(data)}
+            for digest, data in corpus.blobs.items()
+        ],
+    )
     generated = native_templates()
     producers = collections.defaultdict(list)
     for record in corpus.records:
@@ -440,12 +517,16 @@ def import_arm64(pack: pathlib.Path, root: pathlib.Path) -> dict:
         source_rows = []
         for record in records:
             # dump_corpus's first row is metadata; the record follows it.
-            dumped = json.loads(list(builder.dump_corpus(
-                builder.Corpus(meta={}, blobs={}, records=[record]), tokens))[1])
+            dumped = json.loads(
+                list(
+                    builder.dump_corpus(builder.Corpus(meta={}, blobs={}, records=[record]), tokens)
+                )[1]
+            )
             template = generated.get(record.name)
             if template is not None:
-                if dumped["programs"] != template["programs"] or \
-                        len(dumped["cases"]) != len(template["cases"]):
+                if dumped["programs"] != template["programs"] or len(dumped["cases"]) != len(
+                    template["cases"]
+                ):
                     raise ValueError("native generator programs or case count differ")
                 golden = []
                 for ordinal, (case, base) in enumerate(zip(dumped["cases"], template["cases"])):
@@ -453,34 +534,42 @@ def import_arm64(pack: pathlib.Path, root: pathlib.Path) -> dict:
                         raise ValueError("native generator case order differs")
                     delta = difference(case, base)
                     if "memory" in delta:
-                        delta["memory"] = [difference(region, reference) for region, reference
-                                           in zip(case["memory"], base["memory"])]
+                        delta["memory"] = [
+                            difference(region, reference)
+                            for region, reference in zip(case["memory"], base["memory"])
+                        ]
                     if "initial" in delta or "program" in delta or "$omit" in delta:
                         raise ValueError("native generator input differs from the accepted case")
-                    golden.append(compact_bytes({k: v for k, v in delta.items() if k != "expected"}) |
-                                  {"expected": state_source(delta["expected"]), "case": ordinal})
+                    golden.append(
+                        compact_bytes({k: v for k, v in delta.items() if k != "expected"})
+                        | {"expected": state_source(delta["expected"]), "case": ordinal}
+                    )
                 base = defaults(golden)
-                source_rows.append({"record": record.name, "generator": producer,
-                                    "defaults": base})
+                source_rows.append({"record": record.name, "generator": producer, "defaults": base})
                 source_rows.extend(difference(case, base) for case in golden)
                 index["records"].append({"name": record.name, "file": name})
                 continue
             rows = []
             for case in dumped.pop("cases"):
-                case = compact_bytes({k: v for k, v in case.items()
-                                      if k not in ("initial", "expected")}) | {
-                    key: state_source(case[key]) for key in ("initial", "expected")}
+                case = compact_bytes(
+                    {k: v for k, v in case.items() if k not in ("initial", "expected")}
+                ) | {key: state_source(case[key]) for key in ("initial", "expected")}
                 rows.append(case)
             programs = dumped.pop("programs")
-            state_defaults = {key: defaults([row[key] for row in rows])
-                              for key in ("initial", "expected")}
+            state_defaults = {
+                key: defaults([row[key] for row in rows]) for key in ("initial", "expected")
+            }
             memory_count = max((len(row.get("memory", [])) for row in rows), default=0)
-            memory_defaults = [defaults([row["memory"][i] for row in rows
-                                        if len(row.get("memory", [])) > i])
-                               for i in range(memory_count)]
-            base = defaults([{k: v for k, v in row.items()
-                              if k not in state_defaults and k != "name"}
-                             for row in rows])
+            memory_defaults = [
+                defaults([row["memory"][i] for row in rows if len(row.get("memory", [])) > i])
+                for i in range(memory_count)
+            ]
+            base = defaults(
+                [
+                    {k: v for k, v in row.items() if k not in state_defaults and k != "name"}
+                    for row in rows
+                ]
+            )
             dumped["defaults"] = base
             dumped["state_defaults"] = state_defaults
             if memory_defaults:
@@ -489,15 +578,16 @@ def import_arm64(pack: pathlib.Path, root: pathlib.Path) -> dict:
             for i, program in enumerate(programs):
                 source_rows.append(dict(program, program=i))
             for row in rows:
-                item = difference({k: v for k, v in row.items()
-                                   if k not in state_defaults}, base)
+                item = difference({k: v for k, v in row.items() if k not in state_defaults}, base)
                 for key, value in state_defaults.items():
                     delta = difference(row[key], value)
                     if delta:
                         item[key] = delta
                 if "memory" in item:
-                    item["memory"] = [difference(region, memory_defaults[i])
-                                      for i, region in enumerate(item["memory"])]
+                    item["memory"] = [
+                        difference(region, memory_defaults[i])
+                        for i, region in enumerate(item["memory"])
+                    ]
                 source_rows.append(dict(item, case=item.pop("name")))
             index["records"].append({"name": record.name, "file": name})
         loops.write(source_file(root, name), source_rows)
@@ -540,20 +630,25 @@ def generate_arm64(root: pathlib.Path, index: dict) -> bytes:
                         raise ValueError("native golden observation is out of order")
                     base = record["cases"][ordinal]
                     if "memory" in delta:
-                        delta["memory"] = [overlay(region, patch) for region, patch
-                                           in zip(base["memory"], delta["memory"])]
+                        delta["memory"] = [
+                            overlay(region, patch)
+                            for region, patch in zip(base["memory"], delta["memory"])
+                        ]
                     record["cases"][ordinal] = overlay(base, delta)
                     record["golden"] += 1
                     continue
                 states = record["state_defaults"]
-                case = overlay(record["defaults"],
-                               {k: v for k, v in item.items() if k not in states})
+                case = overlay(
+                    record["defaults"], {k: v for k, v in item.items() if k not in states}
+                )
                 case["name"] = case.pop("case")
                 for key, base in states.items():
                     case[key] = overlay(base, item.get(key, {}))
                 if "memory" in item:
-                    case["memory"] = [overlay(record["memory_defaults"][i], region)
-                                      for i, region in enumerate(item["memory"])]
+                    case["memory"] = [
+                        overlay(record["memory_defaults"][i], region)
+                        for i, region in enumerate(item["memory"])
+                    ]
                 record["cases"].append(expand_bytes(case))
     corpus = builder.Corpus(meta=index["meta"], blobs=blobs, records=[])
     for entry in index["records"]:
@@ -564,16 +659,21 @@ def generate_arm64(root: pathlib.Path, index: dict) -> bytes:
         item.pop("state_defaults", None)
         item.pop("memory_defaults", None)
         record = builder.Record(
-            name=item["record"], producer=item["producer"], site=item["site"],
+            name=item["record"],
+            producer=item["producer"],
+            site=item["site"],
             options=sum(1 << builder.OPTION_NAMES.index(x) for x in item["options"]),
             profiles=sum({"16k": 1, "4k": 2}[x] for x in item["profiles"]),
-            svl=item.get("svl", 0))
-        record.programs = [(p["entry"], tuple((o, int(w, 16)) for o, w in p["words"]))
-                           for p in item["programs"]]
+            svl=item.get("svl", 0),
+        )
+        record.programs = [
+            (p["entry"], tuple((o, int(w, 16)) for o, w in p["words"])) for p in item["programs"]
+        ]
         for case in item["cases"]:
             entry_offset, words = record.programs[case["program"]]
-            record.cases.append((case["program"], builder.load_case(
-                case, entry_offset, words, blobs)))
+            record.cases.append(
+                (case["program"], builder.load_case(case, entry_offset, words, blobs))
+            )
         corpus.records.append(record)
     return builder.encode_pack(corpus, tuple(index["feature_tokens"]))
 
@@ -586,7 +686,7 @@ class Reader:
     def take(self, size: int) -> bytes:
         if size < 0 or self.offset + size > len(self.data):
             raise ValueError("truncated corpus input")
-        result = self.data[self.offset:self.offset + size]
+        result = self.data[self.offset : self.offset + size]
         self.offset += size
         return result
 
@@ -605,13 +705,17 @@ def x86_builder():
 def configuration_source(data: bytes) -> dict:
     reader = Reader(data)
     header = reader.unpack("QQQQIII8I")
-    result = {"header": list(header[:7]), "regions": [], "registers": [],
-              "memory": [], "environment": []}
-    names = ["RIP", *x86_builder().GPR_NAMES,
-             *(f"XMM{i}" for i in range(16))]
+    result = {
+        "header": list(header[:7]),
+        "regions": [],
+        "registers": [],
+        "memory": [],
+        "environment": [],
+    }
+    names = ["RIP", *x86_builder().GPR_NAMES, *(f"XMM{i}" for i in range(16))]
     for section, offset, count in zip(
-            ("regions", "registers", "memory", "environment"),
-            header[7::2], header[8::2]):
+        ("regions", "registers", "memory", "environment"), header[7::2], header[8::2]
+    ):
         if reader.offset != offset:
             raise ValueError("noncanonical configuration section offset")
         for _ in range(count):
@@ -639,8 +743,7 @@ def configuration_source(data: bytes) -> dict:
 
 def configuration_value(item: dict) -> bytes:
     builder = x86_builder()
-    regions = b"".join(struct.pack("<QQ", int(a, 16), size)
-                       for a, size in item["regions"])
+    regions = b"".join(struct.pack("<QQ", int(a, 16), size) for a, size in item["regions"])
     registers = b""
     for name, values in item["registers"]:
         key = int(name, 16) if name.startswith("0x") else builder.register_key(name)
@@ -650,8 +753,7 @@ def configuration_value(item: dict) -> bytes:
     for address, value in item["memory"]:
         data = byte_value(value)
         memory += struct.pack("<QI", int(address, 16), len(data)) + data
-    environment = b"".join(k.encode() + b"\0" + v.encode() + b"\0"
-                           for k, v in item["environment"])
+    environment = b"".join(k.encode() + b"\0" + v.encode() + b"\0" for k, v in item["environment"])
     sections = (regions, registers, memory, environment)
     header = list(item["header"])
     offset = 76
@@ -671,12 +773,20 @@ def trace_source(data: bytes) -> tuple[list[int], list[dict]]:
     names = x86_builder().GPR_NAMES
     for _ in range(count):
         rip, gv, gc, vv, vc, fv, fc, flags, event = reader.unpack("IHHHHBBBB")
-        registers = {name: hex(reader.unpack("Q")[0]) for i, name in enumerate(names)
-                     if gc >> i & 1}
-        vectors = {f"YMM{i}": byte_source(reader.take(32)) for i in range(16)
-                   if vc >> i & 1}
-        states.append({"rip": rip, "valid": [gv, vv, fv], "flags": [fc, flags],
-                       "event": event, "registers": registers, "vectors": vectors})
+        registers = {
+            name: hex(reader.unpack("Q")[0]) for i, name in enumerate(names) if gc >> i & 1
+        }
+        vectors = {f"YMM{i}": byte_source(reader.take(32)) for i in range(16) if vc >> i & 1}
+        states.append(
+            {
+                "rip": rip,
+                "valid": [gv, vv, fv],
+                "flags": [fc, flags],
+                "event": event,
+                "registers": registers,
+                "vectors": vectors,
+            }
+        )
     reader.finish()
     return positions, states
 
@@ -690,8 +800,9 @@ def trace_value(offsets: list[int], states: list[dict]) -> bytes:
         fc, flags = state["flags"]
         gc = sum((name in state["registers"]) << i for i, name in enumerate(names))
         vc = sum((f"YMM{i}" in state["vectors"]) << i for i in range(16))
-        data += struct.pack("<IHHHHBBBB", state["rip"], gv, gc, vv, vc,
-                            fv, fc, flags, state["event"])
+        data += struct.pack(
+            "<IHHHHBBBB", state["rip"], gv, gc, vv, vc, fv, fc, flags, state["event"]
+        )
         for name in names:
             if name in state["registers"]:
                 data += struct.pack("<Q", int(state["registers"][name], 16))
@@ -722,8 +833,14 @@ def import_x86(pack: pathlib.Path, root: pathlib.Path) -> dict:
         name, source = reader.take(nl).decode(), reader.take(sl).decode()
         code, payload = reader.take(cl), reader.take(pl)
         origin = next(k for k, value in builder.PACK_KINDS.items() if value == kind)
-        item = {"record": name, "source": source, "origin": origin, "flags": flags,
-                "cases": cases, "code": program_source(code)}
+        item = {
+            "record": name,
+            "source": source,
+            "origin": origin,
+            "flags": flags,
+            "cases": cases,
+            "code": program_source(code),
+        }
         parent = pathlib.PurePosixPath(source).parent.as_posix().replace("/", "-")
         file = f"{origin}-{parent}.jsonl"
         rows = []
@@ -731,8 +848,9 @@ def import_x86(pack: pathlib.Path, root: pathlib.Path) -> dict:
             offsets, states = trace_source(payload)
             item["instruction_offsets"] = offsets
             item["defaults"] = defaults(states)
-            rows = [dict(difference(state, item["defaults"]), step=i)
-                    for i, state in enumerate(states)]
+            rows = [
+                dict(difference(state, item["defaults"]), step=i) for i, state in enumerate(states)
+            ]
         else:
             item["configuration"] = configuration_source(payload)
         files[file].extend([item, *rows])
@@ -762,13 +880,25 @@ def generate_x86(root: pathlib.Path, index: dict) -> bytes:
     result = []
     for row in index["records"]:
         item = records[row["name"]]
-        payload = trace_value(item["instruction_offsets"], item["states"]) \
-            if item["origin"] == "k" else configuration_value(item["configuration"])
-        result.append(builder.Record(
-            name=item["record"], source=item["source"], origin=item["origin"],
-            code=byte_value(item["code"]), payload=payload, case_count=item["cases"],
-            forms=(), oracle="", upstream_disabled=bool(item["flags"] & 1),
-            nan_class_equivalence=bool(item["flags"] & 2)))
+        payload = (
+            trace_value(item["instruction_offsets"], item["states"])
+            if item["origin"] == "k"
+            else configuration_value(item["configuration"])
+        )
+        result.append(
+            builder.Record(
+                name=item["record"],
+                source=item["source"],
+                origin=item["origin"],
+                code=byte_value(item["code"]),
+                payload=payload,
+                case_count=item["cases"],
+                forms=(),
+                oracle="",
+                upstream_disabled=bool(item["flags"] & 1),
+                nan_class_equivalence=bool(item["flags"] & 2),
+            )
+        )
     return builder.encode_pack(result)
 
 
@@ -776,17 +906,16 @@ def import_masked(pack: pathlib.Path, root: pathlib.Path) -> dict:
     reader = Reader(pack.read_bytes())
     if reader.take(4) != b"MXF1":
         raise ValueError("not a masked-flags dataset")
-    count, = reader.unpack("I")
+    (count,) = reader.unpack("I")
     instructions = []
     for _ in range(count):
-        size, = reader.unpack("B")
+        (size,) = reader.unpack("B")
         name = reader.take(size).decode()
-        size, = reader.unpack("B")
+        (size,) = reader.unpack("B")
         code = reader.take(size).hex()
-        kept, = reader.unpack("B")
-        instructions.append({"name": name, "encoding": code, "register_bytes": kept,
-                             "cases": []})
-    count, = reader.unpack("I")
+        (kept,) = reader.unpack("B")
+        instructions.append({"name": name, "encoding": code, "register_bytes": kept, "cases": []})
+    (count,) = reader.unpack("I")
     order = []
     for _ in range(count):
         instruction, mxcsr, flags = reader.unpack("HHB")
@@ -804,8 +933,7 @@ def import_masked(pack: pathlib.Path, root: pathlib.Path) -> dict:
     grouped = {"$table": {"count": len(order), "row": {"$segments": runs}}}
     if order and len(json_line(grouped)) < len(json_line(order_recipe)):
         order_recipe = grouped
-    index = {"schema": 1, "kind": "masked-flags", "files": [],
-             "order": order_recipe}
+    index = {"schema": 1, "kind": "masked-flags", "files": [], "order": order_recipe}
     for i, row in enumerate(instructions):
         name = f"{i:04d}-{row['name']}.jsonl"
         index["files"].append(name)
@@ -828,7 +956,9 @@ def generate_masked(root: pathlib.Path, index: dict) -> bytes:
             raise ValueError("invalid masked-flags register width")
         data += bytes([len(name)]) + name + bytes([len(code)]) + code + bytes([kept])
         instructions.append((kept, list(source)))
-    order = list(loops.expand(index["order"])) if isinstance(index["order"], dict) else index["order"]
+    order = (
+        list(loops.expand(index["order"])) if isinstance(index["order"], dict) else index["order"]
+    )
     data += struct.pack("<I", len(order))
     for instruction, case in order:
         kept, rows = instructions[instruction]
@@ -849,11 +979,13 @@ def generate_aarch32(root: pathlib.Path, index: dict) -> bytes:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=pathlib.Path)
-    parser.add_argument("--import-pack", type=pathlib.Path,
-                        help="replace source tables from an accepted pack")
+    parser.add_argument(
+        "--import-pack", type=pathlib.Path, help="replace source tables from an accepted pack"
+    )
     parser.add_argument("--kind", choices=("arm64", "x86", "masked-flags"))
-    parser.add_argument("--output", type=pathlib.Path,
-                        help="generated asset directory; never the source directory")
+    parser.add_argument(
+        "--output", type=pathlib.Path, help="generated asset directory; never the source directory"
+    )
     args = parser.parse_args()
     if args.import_pack:
         if args.kind is None:
@@ -862,8 +994,9 @@ def main() -> int:
         expected = receipt.get("pack_sha256", receipt.get("subset_sha256"))
         if hashlib.sha256(args.import_pack.read_bytes()).hexdigest() != expected:
             raise ValueError("import differs from its accepted provenance")
-        {"arm64": import_arm64, "x86": import_x86,
-         "masked-flags": import_masked}[args.kind](args.import_pack, args.source)
+        {"arm64": import_arm64, "x86": import_x86, "masked-flags": import_masked}[args.kind](
+            args.import_pack, args.source
+        )
         for name in ("provenance.json", "manifest.tsv", "coverage.tsv", "excluded.tsv"):
             path = args.import_pack.with_name(name)
             destination = args.source.parent / name
@@ -873,27 +1006,40 @@ def main() -> int:
     if args.output is None:
         parser.error("generation requires --output")
     source_directory = args.source.parent.resolve()
-    if args.output.resolve() == source_directory or \
-            source_directory in args.output.resolve().parents:
+    if (
+        args.output.resolve() == source_directory
+        or source_directory in args.output.resolve().parents
+    ):
         parser.error("generated output must be outside the corpus source directory")
     index = json.loads((args.source / "index.json").read_text())
     if index["schema"] != 1:
         parser.error("unsupported source index")
     provenance = args.source.parent / "provenance.json"
     metadata = json.loads(provenance.read_text())
-    data = {"arm64": generate_arm64, "x86": generate_x86,
-            "masked-flags": generate_masked,
-            "aarch32": generate_aarch32}[index["kind"]](args.source, index)
-    if hashlib.sha256(data).hexdigest() != metadata.get("pack_sha256", metadata.get("subset_sha256")):
+    data = {
+        "arm64": generate_arm64,
+        "x86": generate_x86,
+        "masked-flags": generate_masked,
+        "aarch32": generate_aarch32,
+    }[index["kind"]](args.source, index)
+    if hashlib.sha256(data).hexdigest() != metadata.get(
+        "pack_sha256", metadata.get("subset_sha256")
+    ):
         raise ValueError("generated corpus differs from its accepted provenance")
     args.output.mkdir(parents=True, exist_ok=True)
     for name in ("provenance.json", "manifest.tsv", "coverage.tsv", "excluded.tsv"):
         path = args.source.parent / name
         if path.is_file():
             shutil.copyfile(path, args.output / name)
-    destination = args.output / {"arm64": "a64_instruction_corpus.pack",
-        "x86": "x86_64_v3.pack", "masked-flags": "xeon-flags.bin",
-        "aarch32": "a32_instruction_corpus.pack"}[index["kind"]]
+    destination = (
+        args.output
+        / {
+            "arm64": "a64_instruction_corpus.pack",
+            "x86": "x86_64_v3.pack",
+            "masked-flags": "xeon-flags.bin",
+            "aarch32": "a32_instruction_corpus.pack",
+        }[index["kind"]]
+    )
     temporary = destination.with_suffix(".tmp")
     temporary.write_bytes(data)
     temporary.replace(destination)

@@ -36,16 +36,26 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("pinned_code_write_probe.cpp")
 PROBES = {"pinned-code-write-probe": ("x86-64", X86_64)}
 GUEST_PROBE = f"{GUEST_DIRECTORY}/pinned-code-write-probe"
-MODES = ("direct-anon", "direct-shared", "fixed-anon", "fixed-shared", "concurrent",
-         "fixed-file", "loop-fixed")
-VERDICT = re.compile(
-    r"^pinned-code-write: mode=([\w-]+) failed=(\d+) verdict=(\w+)$", re.MULTILINE)
+MODES = (
+    "direct-anon",
+    "direct-shared",
+    "fixed-anon",
+    "fixed-shared",
+    "concurrent",
+    "fixed-file",
+    "loop-fixed",
+)
+VERDICT = re.compile(r"^pinned-code-write: mode=([\w-]+) failed=(\d+) verdict=(\w+)$", re.MULTILINE)
 KERNEL_FAILURE = re.compile(r"WARNING:|BUG:|Oops|Call Trace:|Kernel panic")
 CPUS = 2
 PROBE_TIMEOUT_SECONDS = 60
@@ -56,8 +66,10 @@ DISK_PAGE = bytes([0xB8, 83, 0, 0, 0, 0xC3]) + bytes(PAGE - 6)
 
 def main() -> int:
     arguments = parse_arguments(
-        __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld",
-        timeout_help="boot timeout")
+        __doc__,
+        compiler_help="clang driver with an x86-64 Linux target and ld.lld",
+        timeout_help="boot timeout",
+    )
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     failures = []
     with tempfile.TemporaryDirectory(prefix="uml-pinned-code-write-") as scratch:
@@ -79,8 +91,10 @@ def main() -> int:
                 try:
                     result = guest.run_command(f"{GUEST_PROBE} {mode}", PROBE_TIMEOUT_SECONDS)
                 except Exception as error:  # a guest that panicked takes its console with it
-                    print(f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
-                          flush=True)
+                    print(
+                        f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
+                        flush=True,
+                    )
                     failures.append(f"{mode}: the probe did not finish")
                     break
                 for line in result.output.splitlines():
@@ -91,8 +105,9 @@ def main() -> int:
                     print(f"FAIL {mode}: exit {result.return_code}", flush=True)
                     failures.append(f"{mode}: the mode failed")
             console = guest.output()
-            reported = sorted({line.strip() for line in console.splitlines()
-                               if KERNEL_FAILURE.search(line)})
+            reported = sorted(
+                {line.strip() for line in console.splitlines() if KERNEL_FAILURE.search(line)}
+            )
             if reported:
                 failures.append("the kernel reported a failure")
                 print("FAIL the kernel reported", flush=True)

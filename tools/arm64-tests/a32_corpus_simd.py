@@ -37,7 +37,17 @@ import random  # noqa: E402
 import a32_corpus_plan as plan  # noqa: E402
 from a32_corpus_memory import D, READ_ONLY, solve  # noqa: E402
 from a32_corpus_plan import (  # noqa: E402
-    FLAGS, ISA_LETTER, Case, Context, candidate_words, decode, fields_of, get_field, pattern, set_field, usable,
+    FLAGS,
+    ISA_LETTER,
+    Case,
+    Context,
+    candidate_words,
+    decode,
+    fields_of,
+    get_field,
+    pattern,
+    set_field,
+    usable,
     word_of,
 )
 
@@ -49,21 +59,56 @@ from a32_corpus_plan import (  # noqa: E402
 # Cortex-A72 reads it as zero), so only the fpscr suite, recorded where
 # FEAT_FP16 is, writes it.
 FPSCR_MODES = (
-    0x00000000, 0x00400000, 0x00800000, 0x00C00000, 0x01000000, 0x02000000, 0x03000000,
-    0x04000000, 0x08000000, 0x0000009F, 0x01C00000, 0x07C0009F,
+    0x00000000,
+    0x00400000,
+    0x00800000,
+    0x00C00000,
+    0x01000000,
+    0x02000000,
+    0x03000000,
+    0x04000000,
+    0x08000000,
+    0x0000009F,
+    0x01C00000,
+    0x07C0009F,
 )
 FPSCR_LEN_STRIDE = 0x00370000
 FPSCR_FZ16 = 0x00080000
 # Fields that choose what the instruction does rather than which registers it names.
-NOT_VARIANT = {"D", "N", "M", "Vd", "Vn", "Vm", "Rn", "Rm", "Rt", "Rt2", "cond", "P", "W", "imm8", "imm6", "imm4",
-               "imm4H", "imm4L", "imm3", "imm3H", "imm3L", "index_align"}
+NOT_VARIANT = {
+    "D",
+    "N",
+    "M",
+    "Vd",
+    "Vn",
+    "Vm",
+    "Rn",
+    "Rm",
+    "Rt",
+    "Rt2",
+    "cond",
+    "P",
+    "W",
+    "imm8",
+    "imm6",
+    "imm4",
+    "imm4H",
+    "imm4L",
+    "imm3",
+    "imm3H",
+    "imm3L",
+    "index_align",
+}
 RECIPES = ("edges", "int8", "pattern", "int16", "edges3", "int32", "pattern1", "edges5")
 MEMORY_OR_SYSTEM = {"loads", "stores", "exclusive", "barrier", "hint", "prefetch"}
 
 
 def variant_fields(form):
-    return [(field.low, field.width) for field in form.encoding.fields
-            if field.name not in NOT_VARIANT and field.width <= 4]
+    return [
+        (field.low, field.width)
+        for field in form.encoding.fields
+        if field.name not in NOT_VARIANT and field.width <= 4
+    ]
 
 
 # Operands that pick a lane, a shift amount or an offset: every value of each, per element size.
@@ -77,7 +122,10 @@ def operand_words(context: Context, form, chosen, limit: int = 12):
         return []
 
     def signature(operands):
-        return {(key, str(operands.get(key)), operands.get("esize"), operands.get("ebytes")) for key in keys}
+        return {
+            (key, str(operands.get(key)), operands.get("esize"), operands.get("ebytes"))
+            for key in keys
+        }
 
     seen = set()
     for _word, operands in chosen:
@@ -120,19 +168,31 @@ def pick_words(context: Context, form, count: int):
             pools.append(pool)
     for depth in range(16):
         for pool in pools:
-            if depth < len(pool) and pool[depth][0] not in [w for w, _ in chosen] and len(chosen) < count:
+            if (
+                depth < len(pool)
+                and pool[depth][0] not in [w for w, _ in chosen]
+                and len(chosen) < count
+            ):
                 chosen.append(pool[depth])
     for found in candidates[1:]:
         if len(chosen) < count and found[0] not in [w for w, _ in chosen]:
             chosen.append(found)
-    return chosen + [found for found in operand_words(context, form, chosen)
-                     if found[0] not in [w for w, _ in chosen]]
+    return chosen + [
+        found
+        for found in operand_words(context, form, chosen)
+        if found[0] not in [w for w, _ in chosen]
+    ]
 
 
 def simd_forms(context: Context, levels=("simd",)):
     for form in context.model.forms:
-        if (form.encoding is None or form.level not in levels or form.availability != "implemented"
-                or form.check or form.nop):
+        if (
+            form.encoding is None
+            or form.level not in levels
+            or form.availability != "implemented"
+            or form.check
+            or form.nop
+        ):
             continue
         yield form
 
@@ -152,25 +212,54 @@ def suite_simd(context: Context, levels=("simd",), suite="simd", recipes=RECIPES
             for variant in range(2):
                 number = len(cases)
                 recipe = f"{recipes[(index + 2 * variant + number) % len(recipes)]}-{suffix}"
-                initial = {"fpscr": FPSCR_MODES[(index * 3 + variant * 5 + number) % len(FPSCR_MODES)],
-                           "apsr": FLAGS[pattern(number) >> 8 & 3]}
-                cases.append(Case(suite, f"{form.name}/{index}.{variant}", form.name, ISA_LETTER[isa],
-                                  word_of(isa, word), 0, recipe, initial))
+                initial = {
+                    "fpscr": FPSCR_MODES[(index * 3 + variant * 5 + number) % len(FPSCR_MODES)],
+                    "apsr": FLAGS[pattern(number) >> 8 & 3],
+                }
+                cases.append(
+                    Case(
+                        suite,
+                        f"{form.name}/{index}.{variant}",
+                        form.name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        recipe,
+                        initial,
+                    )
+                )
     return cases
 
 
 # VRECPS and VRSQRTS: infinity against zero ------------------------------------------------------------------------------
 
-STEP_FORMS = ("VRECPS_A1_D", "VRECPS_A1_Q", "VRECPS_T1_D", "VRECPS_T1_Q",
-              "VRSQRTS_A1_D", "VRSQRTS_A1_Q", "VRSQRTS_T1_D", "VRSQRTS_T1_Q")
+STEP_FORMS = (
+    "VRECPS_A1_D",
+    "VRECPS_A1_Q",
+    "VRECPS_T1_D",
+    "VRECPS_T1_Q",
+    "VRSQRTS_A1_D",
+    "VRSQRTS_A1_Q",
+    "VRSQRTS_T1_D",
+    "VRSQRTS_T1_Q",
+)
 # The operands of an infinity times a zero (a zero product, not NaN) and of an infinity times a denormal
 # (flushed to a zero only in single precision, where the Standard FPSCR value sets FZ, and in half precision
 # only when FZ16 is set): +-infinity, then +-0, +-the smallest, a mid-range and the largest denormal, and one.
 STEP_INFINITIES = {16: (0x7C00, 0xFC00), 32: (0x7F800000, 0xFF800000)}
 STEP_FINITE = {
     16: (0x0000, 0x8000, 0x0001, 0x8001, 0x0080, 0x8080, 0x03FF, 0x83FF, 0x3C00),
-    32: (0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x00400000, 0x80400000, 0x007FFFFF, 0x807FFFFF,
-         0x3F800000),
+    32: (
+        0x00000000,
+        0x80000000,
+        0x00000001,
+        0x80000001,
+        0x00400000,
+        0x80400000,
+        0x007FFFFF,
+        0x807FFFFF,
+        0x3F800000,
+    ),
 }
 # (d, n, m) D registers; the Q forms use the same numbers, all even.
 STEP_REGISTERS = ((0, 4, 0), (6, 2, 8), (10, 10, 12), (14, 2, 6))
@@ -201,21 +290,41 @@ def suite_simd_steps(context: Context) -> list[Case]:
             for chunk, start in enumerate(range(0, len(pairs), lanes)):
                 d, n, m = STEP_REGISTERS[chunk % len(STEP_REGISTERS)]
                 word = base
-                for field, value in (("sz", sz), ("Vd", d & 15), ("Vn", n & 15), ("Vm", m & 15),
-                                     ("D", 0), ("N", 0), ("M", 0)):
+                for field, value in (
+                    ("sz", sz),
+                    ("Vd", d & 15),
+                    ("Vn", n & 15),
+                    ("Vm", m & 15),
+                    ("D", 0),
+                    ("N", 0),
+                    ("M", 0),
+                ):
                     word = set_field(word, *fields[field], value)
                 if usable(context, form, word) is None:
                     raise SystemExit(f"{name}: {word:08x} is not a usable word")
                 group = [pairs[(start + lane) % len(pairs)] for lane in range(lanes)]
-                initial = {"fpscr": FPSCR_MODES[(chunk + 5 * sz + form_index) % len(FPSCR_MODES)],
-                           "apsr": FLAGS[(chunk + form_index) % len(FLAGS)]}
+                initial = {
+                    "fpscr": FPSCR_MODES[(chunk + 5 * sz + form_index) % len(FPSCR_MODES)],
+                    "apsr": FLAGS[(chunk + form_index) % len(FLAGS)],
+                }
                 for operand, register in ((0, n), (1, m)):
                     for part in range(registers):
-                        lane_values = group[part * (64 // width):(part + 1) * (64 // width)]
+                        lane_values = group[part * (64 // width) : (part + 1) * (64 // width)]
                         initial[f"d{register + part}"] = sum(
-                            lane[operand] << width * index for index, lane in enumerate(lane_values))
-                cases.append(Case("simd-steps", f"{name}/f{width}.{chunk}", name, ISA_LETTER[isa],
-                                  word_of(isa, word), 0, f"zero-{suffix}", initial))
+                            lane[operand] << width * index for index, lane in enumerate(lane_values)
+                        )
+                cases.append(
+                    Case(
+                        "simd-steps",
+                        f"{name}/f{width}.{chunk}",
+                        name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        f"zero-{suffix}",
+                        initial,
+                    )
+                )
     return cases
 
 
@@ -224,16 +333,60 @@ def suite_simd_steps(context: Context) -> list[Case]:
 # Floating point to integer: halves and either side of them (round to nearest takes the even one), the largest values
 # below the integer limits and the first past them (saturation, IOC), a negative fraction for the unsigned forms, a
 # denormal (FZ flushes it), a NaN and an infinity.
-CONVERT_SINGLES = (0x3F000000, 0xBF000000, 0x3FC00000, 0xBFC00000, 0x40200000, 0xC0200000, 0x3F400000, 0xBF400000,
-                   0x3EFFFFFF, 0x3F000001, 0x4AFFFFFF, 0x4EFFFFFF, 0x4F000000, 0xCF000000, 0xCF000001, 0x4F7FFFFF,
-                   0x4F800000, 0x00000001, 0x80400000, 0x7FC00000, 0xFF800000)
-CONVERT_DOUBLES = (0x3FE0000000000000, 0xBFE0000000000000, 0x3FF8000000000000, 0xBFF8000000000000,
-                   0x4004000000000000, 0xC004000000000000, 0x41DFFFFFFFE00000, 0x41DFFFFFFFC00000,
-                   0xC1E0000000100000, 0xC1E0000000000000, 0x41EFFFFFFFF00000, 0x41EFFFFFFFE00000,
-                   0xBFD0000000000000, 0x0000000000000001, 0x7FF8000000000000, 0xFFF0000000000000)
+CONVERT_SINGLES = (
+    0x3F000000,
+    0xBF000000,
+    0x3FC00000,
+    0xBFC00000,
+    0x40200000,
+    0xC0200000,
+    0x3F400000,
+    0xBF400000,
+    0x3EFFFFFF,
+    0x3F000001,
+    0x4AFFFFFF,
+    0x4EFFFFFF,
+    0x4F000000,
+    0xCF000000,
+    0xCF000001,
+    0x4F7FFFFF,
+    0x4F800000,
+    0x00000001,
+    0x80400000,
+    0x7FC00000,
+    0xFF800000,
+)
+CONVERT_DOUBLES = (
+    0x3FE0000000000000,
+    0xBFE0000000000000,
+    0x3FF8000000000000,
+    0xBFF8000000000000,
+    0x4004000000000000,
+    0xC004000000000000,
+    0x41DFFFFFFFE00000,
+    0x41DFFFFFFFC00000,
+    0xC1E0000000100000,
+    0xC1E0000000000000,
+    0x41EFFFFFFFF00000,
+    0x41EFFFFFFFE00000,
+    0xBFD0000000000000,
+    0x0000000000000001,
+    0x7FF8000000000000,
+    0xFFF0000000000000,
+)
 # Integer to floating point: values a single cannot hold, which round (a double holds every one).
-CONVERT_INTEGERS = (0x00000000, 0x00000001, 0xFFFFFFFF, 0x01000001, 0x01000003, 0x7FFFFFFF, 0x80000000, 0x80000001,
-                    0xFEFFFFFF, 0x7FFFFFC1)
+CONVERT_INTEGERS = (
+    0x00000000,
+    0x00000001,
+    0xFFFFFFFF,
+    0x01000001,
+    0x01000003,
+    0x7FFFFFFF,
+    0x80000000,
+    0x80000001,
+    0xFEFFFFFF,
+    0x7FFFFFC1,
+)
 # FPSCR: each rounding mode, and flush-to-zero with round to nearest and toward minus infinity.
 CONVERT_ROUNDING = (0x00000000, 0x00400000, 0x00800000, 0x00C00000, 0x01000000, 0x01800000)
 # VCVT rounds toward zero whatever the mode: one directed mode and flush-to-zero.
@@ -248,7 +401,10 @@ def convert_word(context: Context, form, d: int, m: int) -> int:
     word = pick_words(context, form, 1)[0][0]
     double_destination = form.name.startswith("VCVT_vi_") and form.name.endswith("_D")
     double_source = not form.name.startswith("VCVT_vi_") and form.name.endswith("_D")
-    for (vector, bit), number, double in ((("Vd", "D"), d, double_destination), (("Vm", "M"), m, double_source)):
+    for (vector, bit), number, double in (
+        (("Vd", "D"), d, double_destination),
+        (("Vm", "M"), m, double_source),
+    ):
         if double:
             word = set_field(word, *fields[vector], number & 15)
             word = set_field(word, *fields[bit], number >> 4)
@@ -262,8 +418,13 @@ def convert_word(context: Context, form, d: int, m: int) -> int:
 
 def suite_simd_convert(context: Context) -> list[Case]:
     cases = []
-    to_integer = [f"{mnemonic}_{kind}_{isa}1_{size}" for mnemonic in ("VCVT", "VCVTR") for kind in ("siv", "uiv")
-                  for size in ("S", "D") for isa in ("A", "T")]
+    to_integer = [
+        f"{mnemonic}_{kind}_{isa}1_{size}"
+        for mnemonic in ("VCVT", "VCVTR")
+        for kind in ("siv", "uiv")
+        for size in ("S", "D")
+        for isa in ("A", "T")
+    ]
     for name in to_integer:
         form = context.model.by_name[name]
         isa = form.encoding.isa
@@ -282,10 +443,21 @@ def suite_simd_convert(context: Context) -> list[Case]:
                 if double:
                     initial[f"d{m}"] = value
                 else:
-                    initial[f"d{m >> 1}"] = (context.recipes[f"pattern-{suffix}"][f"d{m >> 1}"]
-                                             & ~(0xFFFFFFFF << 32 * (m & 1)) | value << 32 * (m & 1))
-                cases.append(Case("simd-convert", f"{name}/{index}.{mode_index}", name, ISA_LETTER[isa],
-                                  word_of(isa, word), 0, f"pattern-{suffix}", initial))
+                    initial[f"d{m >> 1}"] = context.recipes[f"pattern-{suffix}"][f"d{m >> 1}"] & ~(
+                        0xFFFFFFFF << 32 * (m & 1)
+                    ) | value << 32 * (m & 1)
+                cases.append(
+                    Case(
+                        "simd-convert",
+                        f"{name}/{index}.{mode_index}",
+                        name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        f"pattern-{suffix}",
+                        initial,
+                    )
+                )
     for name in ("VCVT_vi_A1_S", "VCVT_vi_T1_S", "VCVT_vi_A1_D", "VCVT_vi_T1_D"):
         form = context.model.by_name[name]
         isa = form.encoding.isa
@@ -300,11 +472,27 @@ def suite_simd_convert(context: Context) -> list[Case]:
                 if usable(context, form, word) is None:
                     raise SystemExit(f"{name}: {word:08x} is not a usable word")
                 for mode_index, mode in enumerate(CONVERT_ROUNDING[:4]):
-                    initial = {"fpscr": mode, "apsr": FLAGS[(index + mode_index) % len(FLAGS)],
-                               f"d{m >> 1}": (context.recipes[f"pattern-{suffix}"][f"d{m >> 1}"]
-                                              & ~(0xFFFFFFFF << 32 * (m & 1)) | value << 32 * (m & 1))}
-                    cases.append(Case("simd-convert", f"{name}/{signed}.{index}.{mode_index}", name,
-                                      ISA_LETTER[isa], word_of(isa, word), 0, f"pattern-{suffix}", initial))
+                    initial = {
+                        "fpscr": mode,
+                        "apsr": FLAGS[(index + mode_index) % len(FLAGS)],
+                        f"d{m >> 1}": (
+                            context.recipes[f"pattern-{suffix}"][f"d{m >> 1}"]
+                            & ~(0xFFFFFFFF << 32 * (m & 1))
+                            | value << 32 * (m & 1)
+                        ),
+                    }
+                    cases.append(
+                        Case(
+                            "simd-convert",
+                            f"{name}/{signed}.{index}.{mode_index}",
+                            name,
+                            ISA_LETTER[isa],
+                            word_of(isa, word),
+                            0,
+                            f"pattern-{suffix}",
+                            initial,
+                        )
+                    )
     return cases
 
 
@@ -323,8 +511,14 @@ def extent_of(operands: dict) -> int:
 def scenario_address(scenario: str, extent: int) -> int:
     half = extent // 2 & ~7  # aligned, so the access straddles the line
     return {
-        "a": D + 0x1040, "x4": D + 0x2000 - half, "u1": D + 0x1041, "x16": D + 0x4000 - half,
-        "ro": READ_ONLY, "unmapped": 0x60000000, "zero": 0, "last": D + 0x8000 - (extent + 7 & ~7),
+        "a": D + 0x1040,
+        "x4": D + 0x2000 - half,
+        "u1": D + 0x1041,
+        "x16": D + 0x4000 - half,
+        "ro": READ_ONLY,
+        "unmapped": 0x60000000,
+        "zero": 0,
+        "last": D + 0x8000 - (extent + 7 & ~7),
     }[scenario]
 
 
@@ -348,15 +542,22 @@ def suite_simd_memory(context: Context, levels=("simd",), suite="simd-memory") -
     cases = []
     used = set()
     for form_index, form in enumerate(simd_forms(context, levels)):
-        if not form.traits & {"loads", "stores"} or form.name[0] not in "VF" or form.traits & {"exclusive"}:
+        if (
+            not form.traits & {"loads", "stores"}
+            or form.name[0] not in "VF"
+            or form.traits & {"exclusive"}
+        ):
             continue
         isa = form.encoding.isa
         suffix = "a" if isa == "A32" else "t"
         for index, (word, operands) in enumerate(pick_words(context, form, 6)):
             for step in range(2):
                 number = len(cases)
-                scenario = "a" if step == 0 and index % 2 == 0 else \
-                    SCENARIOS[(index * 3 + step * 5 + form_index) % len(SCENARIOS)]
+                scenario = (
+                    "a"
+                    if step == 0 and index % 2 == 0
+                    else SCENARIOS[(index * 3 + step * 5 + form_index) % len(SCENARIOS)]
+                )
                 name = f"{form.name}/{index}.{scenario}"
                 if name in used:
                     continue
@@ -364,18 +565,30 @@ def suite_simd_memory(context: Context, levels=("simd",), suite="simd-memory") -
                 apsr = FLAGS[pattern(number) >> 8 & 3]
                 initial = {"apsr": apsr}
                 if operands.get("n") not in (None, 15):
-                    aim = aim_memory(operands, scenario_address(scenario, extent_of(operands)), apsr,
-                                     number)
+                    aim = aim_memory(
+                        operands, scenario_address(scenario, extent_of(operands)), apsr, number
+                    )
                     if aim is None:
                         continue
                     initial.update(aim)
                 used.add(name)
-                cases.append(Case(suite, name, form.name, ISA_LETTER[isa], word_of(isa, word), 0, recipe,
-                                  initial))
+                cases.append(
+                    Case(
+                        suite,
+                        name,
+                        form.name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        recipe,
+                        initial,
+                    )
+                )
     return cases
 
 
 # VMRS and VMSR ----------------------------------------------------------------------------------------------------------
+
 
 def fpscr_cases(context: Context, suite: str, values, tag: str = "") -> list[Case]:
     cases = []
@@ -395,26 +608,58 @@ def fpscr_cases(context: Context, suite: str, values, tag: str = "") -> list[Cas
                 continue
             for index, value in enumerate(values):
                 number = len(cases)
-                initial = {"apsr": FLAGS[pattern(number) >> 8 & 3], "fpscr": values[(index + 3) % len(values)]}
+                initial = {
+                    "apsr": FLAGS[pattern(number) >> 8 & 3],
+                    "fpscr": values[(index + 3) % len(values)],
+                }
                 if name.startswith("VMSR"):
                     initial[f"r{register}"] = value
-                cases.append(Case(suite, f"{name}/r{register}.{tag}{index}", name, ISA_LETTER[isa],
-                                  word_of(isa, word), 0, f"{RECIPES[index % 4]}-{suffix}", initial))
+                cases.append(
+                    Case(
+                        suite,
+                        f"{name}/r{register}.{tag}{index}",
+                        name,
+                        ISA_LETTER[isa],
+                        word_of(isa, word),
+                        0,
+                        f"{RECIPES[index % 4]}-{suffix}",
+                        initial,
+                    )
+                )
     return cases
 
 
 def suite_fpscr(context: Context) -> list[Case]:
     """VMRS and VMSR: the trap-enable bits (14:8 and 15) read as zero and ignore
     writes, and FZ16 holds what is written to it."""
-    values = (0x00000000, 0x03C09F9F, 0xF7C0FFFF, 0x0000FF00, 0x00001F00,
-              0xFFFFFFFF & ~(FPSCR_LEN_STRIDE | FPSCR_FZ16), 0x07C0009F, 0x00C00000, 0x0000009F, 0x08000000)
+    values = (
+        0x00000000,
+        0x03C09F9F,
+        0xF7C0FFFF,
+        0x0000FF00,
+        0x00001F00,
+        0xFFFFFFFF & ~(FPSCR_LEN_STRIDE | FPSCR_FZ16),
+        0x07C0009F,
+        0x00C00000,
+        0x0000009F,
+        0x08000000,
+    )
     half = (FPSCR_FZ16, 0xFFFFFFFF & ~FPSCR_LEN_STRIDE, 0x03C80000, 0x0008009F)
     return fpscr_cases(context, "fpscr", values) + fpscr_cases(context, "fpscr", half, "fz16.")
 
 
 def suite_fpscr_reserved(context: Context) -> list[Case]:
     """VMRS and VMSR with Stride and Len in play: what sticks is the implementation's."""
-    values = (0x00370000, 0xFFF7FFFF, 0x00300000, 0x00040000, 0x00170000, 0x00010000, 0x00200000, 0x00070000)
+    values = (
+        0x00370000,
+        0xFFF7FFFF,
+        0x00300000,
+        0x00040000,
+        0x00170000,
+        0x00010000,
+        0x00200000,
+        0x00070000,
+    )
     return fpscr_cases(context, "fpscr-reserved", values)
 
 
@@ -427,15 +672,28 @@ def suite_fpscr_reserved(context: Context) -> list[Case]:
 # alignment fault comes first.
 HINT_ALIGNS = {1: (0, 1), 2: (0, 1, 2), 3: (0, 1), 4: (0, 1, 2, 3)}
 HINT_SCENARIOS = {
-    "a": D + 0x1040, "m8": D + 0x1048, "m16": D + 0x1050, "u1": D + 0x1041, "x4": D + 0x2000 - 16,
-    "x16": D + 0x4000 - 8, "ro": READ_ONLY, "unmapped": 0x60000000, "uu": 0x60000001,
+    "a": D + 0x1040,
+    "m8": D + 0x1048,
+    "m16": D + 0x1050,
+    "u1": D + 0x1041,
+    "x4": D + 0x2000 - 16,
+    "x16": D + 0x4000 - 8,
+    "ro": READ_ONLY,
+    "unmapped": 0x60000000,
+    "uu": 0x60000001,
 }
 # A VLD1 to all lanes: element size by its field, and the addresses: aligned,
 # one and two bytes past, the last bytes before the 4 KiB and 16 KiB lines
 # (an element without a hint crosses them), read-only, unmapped and odd.
 LANE_SCENARIOS = {
-    "a": D + 0x1040, "u1": D + 0x1041, "u2": D + 0x1042, "x4": D + 0x2000 - 1, "x16": D + 0x4000 - 2,
-    "ro": READ_ONLY + 0x3FFC, "unmapped": 0x60000000, "uu": 0x60000001,
+    "a": D + 0x1040,
+    "u1": D + 0x1041,
+    "u2": D + 0x1042,
+    "x4": D + 0x2000 - 1,
+    "x16": D + 0x4000 - 2,
+    "ro": READ_ONLY + 0x3FFC,
+    "unmapped": 0x60000000,
+    "uu": 0x60000001,
 }
 HINT_INDEX = (0x20, 0xFFFFFFF8, 0x1000, 4)
 
@@ -464,35 +722,67 @@ def suite_simd_hints(context: Context) -> list[Case]:
                         size = (index + align) % 4
                         first = (0, 16, 7, 28)[(index + regs) % 4]
                         first = min(first, 32 - regs)
-                        word = ((0xF4000000 if store else 0xF4200000) | (first >> 4 & 1) << 22 | 4 << 16
-                                | (first & 15) << 12 | {1: 0x7, 2: 0xA, 3: 0x6, 4: 0x2}[regs] << 8 | size << 6
-                                | align << 4 | m)
+                        word = (
+                            (0xF4000000 if store else 0xF4200000)
+                            | (first >> 4 & 1) << 22
+                            | 4 << 16
+                            | (first & 15) << 12
+                            | {1: 0x7, 2: 0xA, 3: 0x6, 4: 0x2}[regs] << 8
+                            | size << 6
+                            | align << 4
+                            | m
+                        )
                         initial = {"apsr": FLAGS[pattern(number) >> 8 & 3], "r4": address}
                         if m == 6:
                             initial["r6"] = HINT_INDEX[number % len(HINT_INDEX)]
                         form = found_form(context, isa, word)
-                        cases.append(Case("simd-hints", f"{form}/{regs}.{align}.{scenario}", form, ISA_LETTER[isa],
-                                          hint_word(isa, word), 0,
-                                          f"{RECIPES[number % len(RECIPES)]}-{suffix}", initial))
+                        cases.append(
+                            Case(
+                                "simd-hints",
+                                f"{form}/{regs}.{align}.{scenario}",
+                                form,
+                                ISA_LETTER[isa],
+                                hint_word(isa, word),
+                                0,
+                                f"{RECIPES[number % len(RECIPES)]}-{suffix}",
+                                initial,
+                            )
+                        )
                         number += 1
         for size in (0, 1, 2):
             for regs in (1, 2):
-                for hinted in ((False, True) if size else (False,)):
+                for hinted in (False, True) if size else (False,):
                     for index, (scenario, address) in enumerate(LANE_SCENARIOS.items()):
                         writeback = (index + size + regs) % 3
                         m = (15, 13, 6)[writeback]
                         first = (3, 31, 16, 8)[(index + size) % 4]
                         first = min(first, 32 - regs)
-                        word = (0xF4A00C00 | (first >> 4 & 1) << 22 | 4 << 16 | (first & 15) << 12 | size << 6
-                                | (regs - 1) << 5 | int(hinted) << 4 | m)
+                        word = (
+                            0xF4A00C00
+                            | (first >> 4 & 1) << 22
+                            | 4 << 16
+                            | (first & 15) << 12
+                            | size << 6
+                            | (regs - 1) << 5
+                            | int(hinted) << 4
+                            | m
+                        )
                         initial = {"apsr": FLAGS[pattern(number) >> 8 & 3], "r4": address}
                         if m == 6:
                             initial["r6"] = HINT_INDEX[number % len(HINT_INDEX)]
                         form = found_form(context, isa, word)
-                        cases.append(Case("simd-hints",
-                                          f"{form}/{8 << size}.{regs}.{'h' if hinted else 'n'}.{scenario}", form,
-                                          ISA_LETTER[isa], hint_word(isa, word), 0,
-                                          f"{RECIPES[number % len(RECIPES)]}-{suffix}", initial))
+                        cases.append(
+                            Case(
+                                "simd-hints",
+                                f"{form}/{8 << size}.{regs}.{'h' if hinted else 'n'}.{scenario}",
+                                form,
+                                ISA_LETTER[isa],
+                                hint_word(isa, word),
+                                0,
+                                f"{RECIPES[number % len(RECIPES)]}-{suffix}",
+                                initial,
+                            )
+                        )
                         number += 1
     return cases
 

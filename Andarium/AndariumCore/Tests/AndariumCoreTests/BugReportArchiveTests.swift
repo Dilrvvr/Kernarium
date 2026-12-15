@@ -120,6 +120,30 @@ struct BugReportArchiveTests {
         #expect(listing.contains("andarium/session-current.txt") && listing.contains("andarium/metrickit/metrics-3.json"))
     }
 
+    /// A virtual machine's session records and the install's MetricKit reports are in two folders:
+    /// the report takes the records of the one it is made for and the reports of the install.
+    @Test func theSessionRecordsAreOneVirtualMachinesAndTheMetricKitReportsTheInstalls() throws {
+        let records = try scratch()
+        let install = try scratch()
+        defer {
+            try? FileManager.default.removeItem(at: records)
+            try? FileManager.default.removeItem(at: install)
+        }
+        try "state running\nend running\n".write(
+            to: records.appendingPathComponent(BugReportAttachments.sessionRecord), atomically: true, encoding: .utf8)
+        MetricKitReports.keep(Data("{\"install\":1}".utf8), named: "metrics-1.json", in: install)
+        MetricKitReports.keep(Data("{\"records\":1}".utf8), named: "metrics-9.json", in: records)
+        let entries = BugReportAttachments.entries(from: records, containers: [], metricKit: install)
+        #expect(entries.map(\.name) == ["andarium/session-current.txt", "andarium/metrickit/metrics-1.json"])
+        // With no other folder named, the records' own folder holds both, as an install with one virtual machine does.
+        let together = BugReportAttachments.entries(from: records, containers: [])
+        #expect(together.map(\.name) == ["andarium/session-current.txt", "andarium/metrickit/metrics-9.json"])
+        let archive = try androidLikeArchive(in: records)
+        #expect(BugReportAttachments.attach(to: archive, from: records, containers: [], metricKit: install))
+        let (_, listing) = try run("/usr/bin/unzip", ["-l", archive.path], in: records)
+        #expect(listing.contains("andarium/metrickit/metrics-1.json") && !listing.contains("metrics-9.json"))
+    }
+
     @Test func theBugReportCarriesThePreviousProcessAndTheLastEarlierRunThroughoutTheProcess() throws {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }

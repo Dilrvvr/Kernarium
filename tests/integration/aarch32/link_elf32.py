@@ -50,8 +50,8 @@ SHF_WRITE = 1
 SHF_ALLOC = 2
 SHF_EXECINSTR = 4
 SHN_UNDEF = 0
-SHN_ABS = 0xfff1
-SHN_COMMON = 0xfff2
+SHN_ABS = 0xFFF1
+SHN_COMMON = 0xFFF2
 STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION = 0, 1, 2, 3
 PT_LOAD = 1
 PT_GNU_STACK = 0x6474E551
@@ -102,16 +102,21 @@ def read_object(data):
     symbols = []
     for position in range(sym_offset, sym_offset + sym_size, sym_entsize):
         st_name, st_value, st_size, st_info, _, st_shndx = struct.unpack_from(
-            "<IIIBBH", data, position)
+            "<IIIBBH", data, position
+        )
         start = strtab[3] + st_name
-        name = data[start:data.index(b"\0", start)].decode()
+        name = data[start : data.index(b"\0", start)].decode()
         symbols.append((name, st_value, st_info & 15, st_info >> 4, st_shndx))
     return table, symbols
 
 
 def classify(name):
-    for prefix, kind in ((".text", "text"), (".rodata", "rodata"),
-                         (".data", "data"), (".bss", "bss")):
+    for prefix, kind in (
+        (".text", "text"),
+        (".rodata", "rodata"),
+        (".data", "data"),
+        (".bss", "bss"),
+    ):
         if name == prefix or name.startswith(prefix + "."):
             return kind
     return None
@@ -173,8 +178,9 @@ def layout_sections(tables, load_base, load_align):
             if section(key)[1] != SHT_NOBITS:
                 file_end = file_offset + (position - vaddr) + section(key)[4]
             position += section(key)[4]
-        segments.append((PF_R | PF_W, vaddr, file_offset,
-                         file_end - file_offset, position - vaddr, rw))
+        segments.append(
+            (PF_R | PF_W, vaddr, file_offset, file_end - file_offset, position - vaddr, rw)
+        )
     return addresses, segments, phnum
 
 
@@ -209,37 +215,35 @@ def check_range(value, bits, what, position):
 def arm_branch(word, relocation, displacement, thumb_target, where):
     """BL/B/BLX imm24 of an ARM instruction word."""
     condition = word >> 28
-    link_exchange = condition == 0xf
+    link_exchange = condition == 0xF
     if relocation == R_ARM_JUMP24 or relocation == R_ARM_PC24:
         if thumb_target:
-            raise LinkError(f"{where}: a branch (not a call) from ARM to Thumb "
-                            "code needs a veneer")
+            raise LinkError(f"{where}: a branch (not a call) from ARM to Thumb code needs a veneer")
         if link_exchange:
             raise LinkError(f"{where}: BLX relocated as a jump")
     if thumb_target:
-        if condition not in (0xe, 0xf):
+        if condition not in (0xE, 0xF):
             raise LinkError(f"{where}: a conditional call to Thumb code")
         # BLX (immediate): the halfword bit of the offset is H.
         check_range(displacement, 26, "BLX", where)
         if displacement & 1:
             raise LinkError(f"{where}: an odd Thumb target")
-        return (0xfa000000 | (displacement >> 1 & 1) << 24 |
-                (displacement >> 2) & 0xffffff)
+        return 0xFA000000 | (displacement >> 1 & 1) << 24 | (displacement >> 2) & 0xFFFFFF
     if displacement & 3:
         raise LinkError(f"{where}: an unaligned ARM target")
     check_range(displacement, 26, "branch", where)
     if link_exchange:
         # BLX (immediate) to ARM code: becomes BL.
-        word = 0xeb000000
-    return (word & 0xff000000) | (displacement >> 2) & 0xffffff
+        word = 0xEB000000
+    return (word & 0xFF000000) | (displacement >> 2) & 0xFFFFFF
 
 
 def decode_thumb_branch(hw1, hw2):
     sign = hw1 >> 10 & 1
-    imm10 = hw1 & 0x3ff
+    imm10 = hw1 & 0x3FF
     j1 = hw2 >> 13 & 1
     j2 = hw2 >> 11 & 1
-    imm11 = hw2 & 0x7ff
+    imm11 = hw2 & 0x7FF
     i1 = 1 - (j1 ^ sign)
     i2 = 1 - (j2 ^ sign)
     return signed(sign << 24 | i1 << 23 | i2 << 22 | imm10 << 12 | imm11 << 1, 25)
@@ -251,41 +255,40 @@ def encode_thumb_branch(hw1, hw2, offset, link, exchange_to_arm):
     i2 = offset >> 22 & 1
     j1 = (1 - i1) ^ sign
     j2 = (1 - i2) ^ sign
-    imm10 = offset >> 12 & 0x3ff
-    imm11 = offset >> 1 & 0x7ff
+    imm10 = offset >> 12 & 0x3FF
+    imm11 = offset >> 1 & 0x7FF
     if exchange_to_arm:
         if imm11 & 1:
             raise LinkError("a BLX target that is not word aligned")
-        hw2_base = 0xc000
+        hw2_base = 0xC000
     elif link:
-        hw2_base = 0xd000
+        hw2_base = 0xD000
     else:
         hw2_base = 0x9000
-    return ((hw1 & 0xf800) | sign << 10 | imm10,
-            hw2_base | j1 << 13 | j2 << 11 | imm11)
+    return ((hw1 & 0xF800) | sign << 10 | imm10, hw2_base | j1 << 13 | j2 << 11 | imm11)
 
 
-def apply_relocation(body, offset, relocation, symbol_address, thumb_target,
-                     place, where):
+def apply_relocation(body, offset, relocation, symbol_address, thumb_target, place, where):
     """Relocate the field at body[offset:]; `place` is its address."""
     if relocation == R_ARM_NONE:
         return
     if relocation == R_ARM_ABS32:
         addend = struct.unpack_from("<I", body, offset)[0]
         value = (symbol_address + addend) | (1 if thumb_target else 0)
-        struct.pack_into("<I", body, offset, value & 0xffffffff)
+        struct.pack_into("<I", body, offset, value & 0xFFFFFFFF)
     elif relocation == R_ARM_REL32:
         addend = struct.unpack_from("<I", body, offset)[0]
         value = ((symbol_address + addend) | (1 if thumb_target else 0)) - place
-        struct.pack_into("<I", body, offset, value & 0xffffffff)
+        struct.pack_into("<I", body, offset, value & 0xFFFFFFFF)
     elif relocation in (R_ARM_CALL, R_ARM_JUMP24, R_ARM_PC24):
         word = struct.unpack_from("<I", body, offset)[0]
-        addend = signed((word & 0xffffff) << 2, 26)
-        if word >> 28 == 0xf:
+        addend = signed((word & 0xFFFFFF) << 2, 26)
+        if word >> 28 == 0xF:
             addend += (word >> 24 & 1) << 1
         displacement = symbol_address + addend - place
-        struct.pack_into("<I", body, offset, arm_branch(
-            word, relocation, displacement, thumb_target, where))
+        struct.pack_into(
+            "<I", body, offset, arm_branch(word, relocation, displacement, thumb_target, where)
+        )
     elif relocation in (R_ARM_THM_CALL, R_ARM_THM_JUMP24):
         hw1, hw2 = struct.unpack_from("<HH", body, offset)
         addend = decode_thumb_branch(hw1, hw2)
@@ -293,36 +296,35 @@ def apply_relocation(body, offset, relocation, symbol_address, thumb_target,
         is_call = relocation == R_ARM_THM_CALL
         if not thumb_target:
             if not is_call:
-                raise LinkError(f"{where}: a branch (not a call) from Thumb "
-                                "to ARM code needs a veneer")
+                raise LinkError(
+                    f"{where}: a branch (not a call) from Thumb to ARM code needs a veneer"
+                )
             # BLX: the offset is from the word-aligned PC, whose base is 2
             # bytes later when the instruction is halfword-aligned only.
             displacement += place & 2
         check_range(displacement, 25, "Thumb branch", where)
-        new1, new2 = encode_thumb_branch(
-            hw1, hw2, displacement, is_call, not thumb_target)
+        new1, new2 = encode_thumb_branch(hw1, hw2, displacement, is_call, not thumb_target)
         struct.pack_into("<HH", body, offset, new1, new2)
     elif relocation in (R_ARM_MOVW_ABS_NC, R_ARM_MOVT_ABS):
         word = struct.unpack_from("<I", body, offset)[0]
-        addend = signed((word >> 4 & 0xf000) | (word & 0xfff), 16)
+        addend = signed((word >> 4 & 0xF000) | (word & 0xFFF), 16)
         value = symbol_address + addend
         if relocation == R_ARM_MOVW_ABS_NC:
-            value = (value | (1 if thumb_target else 0)) & 0xffff
+            value = (value | (1 if thumb_target else 0)) & 0xFFFF
         else:
-            value = value >> 16 & 0xffff
-        word = (word & 0xfff0f000) | (value >> 12 & 0xf) << 16 | (value & 0xfff)
+            value = value >> 16 & 0xFFFF
+        word = (word & 0xFFF0F000) | (value >> 12 & 0xF) << 16 | (value & 0xFFF)
         struct.pack_into("<I", body, offset, word)
     elif relocation in (R_ARM_THM_MOVW_ABS_NC, R_ARM_THM_MOVT_ABS):
         hw1, hw2 = struct.unpack_from("<HH", body, offset)
-        field = ((hw1 & 0xf) << 12 | (hw1 >> 10 & 1) << 11 |
-                 (hw2 >> 12 & 7) << 8 | (hw2 & 0xff))
+        field = (hw1 & 0xF) << 12 | (hw1 >> 10 & 1) << 11 | (hw2 >> 12 & 7) << 8 | (hw2 & 0xFF)
         value = symbol_address + signed(field, 16)
         if relocation == R_ARM_THM_MOVW_ABS_NC:
-            value = (value | (1 if thumb_target else 0)) & 0xffff
+            value = (value | (1 if thumb_target else 0)) & 0xFFFF
         else:
-            value = value >> 16 & 0xffff
-        hw1 = (hw1 & 0xfbf0) | (value >> 12 & 0xf) | (value >> 11 & 1) << 10
-        hw2 = (hw2 & 0x8f00) | (value >> 8 & 7) << 12 | (value & 0xff)
+            value = value >> 16 & 0xFFFF
+        hw1 = (hw1 & 0xFBF0) | (value >> 12 & 0xF) | (value >> 11 & 1) << 10
+        hw2 = (hw2 & 0x8F00) | (value >> 8 & 7) << 12 | (value & 0xFF)
         struct.pack_into("<HH", body, offset, hw1, hw2)
     else:
         raise LinkError(f"{where}: relocation type {relocation}")
@@ -354,12 +356,12 @@ def link(blobs, layout="64k"):
 
     # Section contents, relocated in place.
     bodies = {}
-    for (object_index, index) in addresses:
+    for object_index, index in addresses:
         _, kind, _, offset, size, *_ = tables[object_index][index]
         data = blobs[object_index]
         bodies[(object_index, index)] = (
-            bytearray(size) if kind == SHT_NOBITS else
-            bytearray(data[offset:offset + size]))
+            bytearray(size) if kind == SHT_NOBITS else bytearray(data[offset : offset + size])
+        )
     for object_index, (table, symbols) in enumerate(objects):
         data = blobs[object_index]
         for index, (name, kind, _, offset, size, link_index, info, *_) in enumerate(table):
@@ -368,13 +370,21 @@ def link(blobs, layout="64k"):
             for position in range(offset, offset + size, 8):
                 r_offset, r_info = struct.unpack_from("<II", data, position)
                 symbol = symbols[r_info >> 8]
-                address, thumb = symbol_value(symbol, object_index, addresses,
-                                              global_symbols)
-                where = (f"object {object_index} {table[info][0]}+{r_offset:#x} "
-                         f"({symbol[0] or 'section'})")
+                address, thumb = symbol_value(symbol, object_index, addresses, global_symbols)
+                where = (
+                    f"object {object_index} {table[info][0]}+{r_offset:#x} "
+                    f"({symbol[0] or 'section'})"
+                )
                 key = (object_index, info)
-                apply_relocation(bodies[key], r_offset, r_info & 0xff, address,
-                                 thumb, addresses[key] + r_offset, where)
+                apply_relocation(
+                    bodies[key],
+                    r_offset,
+                    r_info & 0xFF,
+                    address,
+                    thumb,
+                    addresses[key] + r_offset,
+                    where,
+                )
 
     if "_start" not in global_symbols:
         raise LinkError("no _start")
@@ -386,16 +396,27 @@ def link(blobs, layout="64k"):
 
     image = bytearray()
     headers = [
-        struct.pack("<IIIIIIII", PT_LOAD, offset, vaddr, vaddr, filesz, memsz,
-                    flags, load_align)
-        for flags, vaddr, offset, filesz, memsz, _ in segments]
-    headers.append(struct.pack("<IIIIIIII", PT_GNU_STACK, 0, 0, 0, 0, 0,
-                               PF_R | PF_W, 16))
+        struct.pack("<IIIIIIII", PT_LOAD, offset, vaddr, vaddr, filesz, memsz, flags, load_align)
+        for flags, vaddr, offset, filesz, memsz, _ in segments
+    ]
+    headers.append(struct.pack("<IIIIIIII", PT_GNU_STACK, 0, 0, 0, 0, 0, PF_R | PF_W, 16))
     image += struct.pack(
-        "<16sHHIIIIIHHHHHH", b"\x7fELF\x01\x01\x01" + b"\0" * 9,
-        2, EM_ARM, 1, entry, EHDR_SIZE, 0,
+        "<16sHHIIIIIHHHHHH",
+        b"\x7fELF\x01\x01\x01" + b"\0" * 9,
+        2,
+        EM_ARM,
+        1,
+        entry,
+        EHDR_SIZE,
+        0,
         make_elf32.EF_ARM_EABI_VER5 | make_elf32.EF_ARM_ABI_FLOAT_HARD,
-        EHDR_SIZE, PHDR_SIZE, phnum, 0, 0, 0)
+        EHDR_SIZE,
+        PHDR_SIZE,
+        phnum,
+        0,
+        0,
+        0,
+    )
     for header in headers:
         image += header
     for flags, vaddr, offset, filesz, memsz, members in segments:

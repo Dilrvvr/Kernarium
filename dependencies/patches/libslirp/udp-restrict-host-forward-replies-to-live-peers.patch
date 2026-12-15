@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 00:28:55 +0900
+Subject: [PATCH] udp: restrict host-forward replies to live peers
+
+Match the guest port and a learned peer before the UDP socket cache.
+Keep the peer key unique and retain the last reply error per forward.
+---
+ src/libslirp.h   |  17 ++++
+ src/libslirp.map |   1 +
+ src/slirp.h      |   1 +
+ src/socket.c     |  13 ++-
+ src/socket.h     |   1 +
+ src/udp.c        | 203 +++++++++++++++++++++++++++++++++++++++++++++--
+ src/udp.h        |   3 +
+ 7 files changed, 230 insertions(+), 9 deletions(-)
+
+diff --git a/src/libslirp.h b/src/libslirp.h
+index 85592022fc21b174e45a2642df6c7c84b0087815..4cb3ea9c98c5abefacee6b6b5d99026eecfb6294 100644
+--- a/src/libslirp.h
++++ b/src/libslirp.h
+@@ -356,6 +356,23 @@ SLIRP_EXPORT
+ int slirp_commit_udp_hostfwd(Slirp *slirp, struct in_addr host_addr,
+                              int host_port);
+ 
++
++typedef struct SlirpHostfwdUdpStatus {
++    int last_reply_errno;
++    bool reply_delivered_since_error;
++    bool reply_error_pending;
++    unsigned int peer_count;
++    uint64_t key_conflicts;
++} SlirpHostfwdUdpStatus;
++
++/* Read the IPv4 UDP forward at host_port (host order) on the driver thread.
++ * A reply error is pending until a reply succeeds or all peers expire.
++ * The last send error is retained for the lifetime of the forward.
++ * Returns 0 if found, -1 otherwise. */
++SLIRP_EXPORT
++int slirp_get_hostfwd_udp_status(Slirp *slirp, int host_port,
++                                 SlirpHostfwdUdpStatus *status);
++
+ #define SLIRP_HOSTFWD_UDP 1
+ #define SLIRP_HOSTFWD_V6ONLY 2
+ SLIRP_EXPORT
+diff --git a/src/libslirp.map b/src/libslirp.map
+index 96e9f6b381507ff0c90475a49c8658cc5ca5aec4..ea73a13af5fa712bab4440f3fb7a7a8df4ac218d 100644
+--- a/src/libslirp.map
++++ b/src/libslirp.map
+@@ -45,6 +45,7 @@ SLIRP_4.9 {
+     slirp_reset_hostfwd_tcp_flows;
+     slirp_check_hostfwd_tcp_flows;
+     slirp_commit_udp_hostfwd;
++    slirp_get_hostfwd_udp_status;
+     slirp_set_debug;
+     slirp_reset_debug;
+ } SLIRP_4.7;
+diff --git a/src/slirp.h b/src/slirp.h
+index 0127950d88c6a085498e8bb0bc9e2433c34b3afe..7993c8ed2220c9b66c144a8bfadfd22260881b41 100644
+--- a/src/slirp.h
++++ b/src/slirp.h
+@@ -194,6 +194,7 @@ struct Slirp {
+ 
+     /* udp states */
+     struct socket udb;
++    GSList *udp_hostfwds;
+     struct socket *udp_last_so;
+ 
+     /* icmp states */
+diff --git a/src/socket.c b/src/socket.c
+index 75dfaca296521ad358d5d8c9866e8ca0f139af5d..6e535200ccb721dbc3bd35b5b5503176baf70ef1 100644
+--- a/src/socket.c
++++ b/src/socket.c
+@@ -109,6 +109,9 @@ void sofree(struct socket *so)
+         slirp->icmp_last_so = &slirp->icmp;
+     }
+     m_free(so->so_m);
++    if (udp_hostfwd_is_ipv4(so))
++        slirp->udp_hostfwds = g_slist_remove(slirp->udp_hostfwds, so);
++    g_free(so->udp_hostfwd_peers);
+ 
+     if (so->so_next && so->so_prev)
+         slirp_remque(so); /* crashes if so is not in a queue */
+@@ -784,7 +787,15 @@ void sorecvfrom(struct socket *so)
+              * make it look like that's where it came from
+              */
+             saddr = addr;
+-            sotranslate_in(so, &saddr);
++            if (udp_hostfwd_is_ipv4(so)) {
++                if (!udp_hostfwd_learn(so, (const struct sockaddr_in *)&addr,
++                                       (struct sockaddr_in *)&saddr)) {
++                    m_free(m);
++                    return;
++                }
++            } else {
++                sotranslate_in(so, &saddr);
++            }
+ 
+             /* Perform lazy guest IP address resolution if needed. */
+             if (so->so_state & SS_HOSTFWD) {
+diff --git a/src/socket.h b/src/socket.h
+index f85a9bec0cf45b7669ede19333f1e379df4a527b..25c10d7e42003299f6a06c6b9bd4273bdcac7686 100644
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -69,6 +69,7 @@ struct socket {
+ #define so_lport6 lhost.sin6.sin6_port
+ #define so_lfamily lhost.ss.ss_family
+ 
++    struct udp_hostfwd_peers *udp_hostfwd_peers;
+     struct in_addr hostfwd_bind_addr;
+     uint16_t hostfwd_bind_port; /* Actual IPv4 bind port, in network order. */
+ 
+diff --git a/src/udp.c b/src/udp.c
+index cb84f39c5e385f7fedd5fb41915070e6df2d7542..c4e87093ea612658894c707396d6d9f7c1b88658 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -60,6 +60,175 @@ void udp_cleanup(Slirp *slirp)
+     }
+ }
+ 
++#define UDP_HOSTFWD_MAX_PEERS 64
++
++struct udp_hostfwd_peer {
++    struct sockaddr_in address;
++    struct in_addr key_addr;
++    int64_t heard_ns;
++};
++
++struct udp_hostfwd_peers {
++    SlirpHostfwdUdpStatus status;
++    /* Oldest first, including datagrams received at the same clock tick. */
++    struct udp_hostfwd_peer entries[UDP_HOSTFWD_MAX_PEERS];
++};
++
++bool udp_hostfwd_is_ipv4(const struct socket *so)
++{
++    return so->so_type == IPPROTO_UDP && (so->so_state & SS_HOSTFWD) &&
++           so->hostfwd_bind_port && so->so_lfamily == AF_INET;
++}
++
++static void udp_hostfwd_forget(struct udp_hostfwd_peers *peers, unsigned int count)
++{
++    peers->status.peer_count -= count;
++    memmove(peers->entries, peers->entries + count,
++            peers->status.peer_count * sizeof(peers->entries[0]));
++}
++
++static void udp_hostfwd_expire(struct udp_hostfwd_peers *peers, int64_t now_ns)
++{
++    unsigned int count = 0;
++
++    while (count < peers->status.peer_count &&
++           now_ns - peers->entries[count].heard_ns >= (int64_t)SO_EXPIRE * SCALE_MS) {
++        count++;
++    }
++    if (count) {
++        udp_hostfwd_forget(peers, count);
++        if (peers->status.peer_count == 0)
++            peers->status.reply_error_pending = false;
++    }
++}
++
++static unsigned int udp_hostfwd_find(const struct udp_hostfwd_peers *peers,
++                                     struct in_addr key_addr, uint16_t port)
++{
++    unsigned int index;
++
++    for (index = 0; index < peers->status.peer_count; index++) {
++        if (peers->entries[index].key_addr.s_addr == key_addr.s_addr &&
++            peers->entries[index].address.sin_port == port) {
++            break;
++        }
++    }
++    return index;
++}
++
++bool udp_hostfwd_learn(struct socket *so, const struct sockaddr_in *from,
++                       struct sockaddr_in *key)
++{
++    Slirp *slirp = so->slirp;
++    int64_t now = slirp->cb->clock_get_ns(slirp->opaque);
++    struct udp_hostfwd_peers *peers = so->udp_hostfwd_peers;
++    unsigned int index;
++
++    if (!peers) {
++        peers = g_new0(struct udp_hostfwd_peers, 1);
++        so->udp_hostfwd_peers = peers;
++    }
++    if ((ntohl(from->sin_addr.s_addr) >> 24) == 127)
++        key->sin_addr = slirp->vhost_addr;
++
++    udp_hostfwd_expire(peers, now);
++    index = udp_hostfwd_find(peers, key->sin_addr, key->sin_port);
++    if (index < peers->status.peer_count) {
++        struct udp_hostfwd_peer *peer = &peers->entries[index];
++
++        if (peer->address.sin_addr.s_addr != from->sin_addr.s_addr) {
++            peers->status.key_conflicts++;
++            return false;
++        }
++        peers->status.peer_count--;
++        memmove(peer, peer + 1, (peers->status.peer_count - index) * sizeof(*peer));
++    } else if (peers->status.peer_count == UDP_HOSTFWD_MAX_PEERS) {
++        udp_hostfwd_forget(peers, 1);
++    }
++    peers->entries[peers->status.peer_count++] = (struct udp_hostfwd_peer) {
++        .address = *from,
++        .key_addr = key->sin_addr,
++        .heard_ns = now,
++    };
++    return true;
++}
++
++static struct socket *udp_hostfwd_reply(Slirp *slirp, const struct ip *ip,
++                                        const struct udphdr *uh,
++                                        struct sockaddr_in *dest)
++{
++    int64_t now;
++    const GSList *entry;
++
++    if (!slirp->udp_hostfwds ||
++        (ip->ip_src.s_addr & slirp->vnetwork_mask.s_addr) !=
++            slirp->vnetwork_addr.s_addr ||
++        ip->ip_src.s_addr == slirp->vhost_addr.s_addr ||
++        ip->ip_src.s_addr == slirp->vnameserver_addr.s_addr) {
++        return NULL;
++    }
++
++    now = slirp->cb->clock_get_ns(slirp->opaque);
++    for (entry = slirp->udp_hostfwds; entry; entry = entry->next) {
++        struct socket *so = entry->data;
++        struct udp_hostfwd_peers *peers = so->udp_hostfwd_peers;
++
++        if (so->so_lport == uh->uh_sport && peers) {
++            unsigned int index;
++
++            udp_hostfwd_expire(peers, now);
++            index = udp_hostfwd_find(peers, ip->ip_dst, uh->uh_dport);
++            if (index < peers->status.peer_count) {
++                *dest = peers->entries[index].address;
++                return so;
++            }
++        }
++    }
++    return NULL;
++}
++
++static int udp_hostfwd_send(struct socket *so, const struct mbuf *m,
++                             const struct sockaddr_in *dest)
++{
++    SlirpHostfwdUdpStatus *status = &so->udp_hostfwd_peers->status;
++
++    if (sendto(so->s, m->m_data, m->m_len, 0,
++               (const struct sockaddr *)dest, sizeof(*dest)) < 0) {
++        status->last_reply_errno = errno;
++        status->reply_delivered_since_error = false;
++        status->reply_error_pending = true;
++        return -1;
++    }
++    status->reply_delivered_since_error = status->last_reply_errno != 0;
++    status->reply_error_pending = false;
++    return 0;
++}
++
++int slirp_get_hostfwd_udp_status(Slirp *slirp, int host_port,
++                                 SlirpHostfwdUdpStatus *status)
++{
++    const GSList *entry;
++
++    g_return_val_if_fail(slirp != NULL && status != NULL, -1);
++    g_return_val_if_fail(host_port > 0 && host_port <= 65535, -1);
++    for (entry = slirp->udp_hostfwds; entry; entry = entry->next) {
++        struct socket *so = entry->data;
++
++        if (so->hostfwd_bind_port == htons(host_port)) {
++            struct udp_hostfwd_peers *peers = so->udp_hostfwd_peers;
++
++            if (peers) {
++                udp_hostfwd_expire(peers, slirp->cb->clock_get_ns(slirp->opaque));
++                *status = peers->status;
++            } else {
++                *status = (SlirpHostfwdUdpStatus){0};
++            }
++            return 0;
++        }
++    }
++    return -1;
++}
++
+ /* m->m_data  points at ip packet header
+  * m->m_len   length ip packet
+  * ip->ip_len length data (IPDU)
+@@ -77,6 +246,9 @@ void udp_input(register struct mbuf *m, int iphlen)
+     struct sockaddr_storage lhost;
+     struct sockaddr_in *lhost4;
+     int ttl;
++    struct sockaddr_in reply_dest;
++    bool forward_reply;
++    int result;
+ 
+     DEBUG_CALL("udp_input");
+     DEBUG_ARG("m = %p", m);
+@@ -167,10 +339,12 @@ void udp_input(register struct mbuf *m, int iphlen)
+         goto bad;
+     }
+ 
+-    /*
+-     * Locate pcb for datagram.
+-     */
+-    so = solookup(&slirp->udp_last_so, &slirp->udb, &lhost, NULL);
++    /* A guest can reply from another of its addresses on the subnet.
++     * Match a live peer before trying the source endpoint's socket cache. */
++    so = udp_hostfwd_reply(slirp, ip, uh, &reply_dest);
++    forward_reply = so != NULL;
++    if (!so)
++        so = solookup(&slirp->udp_last_so, &slirp->udb, &lhost, NULL);
+ 
+     if (so == NULL) {
+         /*
+@@ -200,9 +374,11 @@ void udp_input(register struct mbuf *m, int iphlen)
+          */
+     }
+ 
+-    so->so_ffamily = AF_INET;
+-    so->so_faddr = ip->ip_dst; /* XXX */
+-    so->so_fport = uh->uh_dport; /* XXX */
++    if (!udp_hostfwd_is_ipv4(so)) {
++        so->so_ffamily = AF_INET;
++        so->so_faddr = ip->ip_dst; /* XXX */
++        so->so_fport = uh->uh_dport; /* XXX */
++    }
+ 
+     iphlen += sizeof(struct udphdr);
+     m->m_len -= iphlen;
+@@ -225,7 +401,16 @@ void udp_input(register struct mbuf *m, int iphlen)
+     /*
+      * Now we sendto() the packet.
+      */
+-    if (sosendto(so, m) == -1) {
++    if (forward_reply) {
++        result = udp_hostfwd_send(so, m, &reply_dest);
++    } else if (udp_hostfwd_is_ipv4(so)) {
++        errno = EACCES;
++        result = -1;
++    } else {
++        result = sosendto(so, m);
++    }
++
++    if (result < 0) {
+         m->m_len += iphlen;
+         m->m_data -= iphlen;
+         *ip = save_ip;
+@@ -412,6 +597,8 @@ struct socket *udpx_listen(Slirp *slirp,
+         so->so_expire = 0;
+     so->so_state &= SS_PERSISTENT_MASK;
+     so->so_state |= SS_ISFCONNECTED | flags;
++    if (udp_hostfwd_is_ipv4(so))
++        slirp->udp_hostfwds = g_slist_prepend(slirp->udp_hostfwds, so);
+     slirp_set_nonblock(so->s);
+     slirp_register_poll_socket(so);
+ 
+diff --git a/src/udp.h b/src/udp.h
+index 6604db5cfaf907c9d755c7ab9e921c045538c84a..3f981c4873d59409336c44d2c31896e35847e886 100644
+--- a/src/udp.h
++++ b/src/udp.h
+@@ -84,6 +84,9 @@ void udp_input(register struct mbuf *, int);
+ /* Create a host UDP socket, bound to this socket */
+ slirp_os_socket udp_attach(struct socket *, unsigned short af);
+ /* Destroy socket */
++bool udp_hostfwd_is_ipv4(const struct socket *so);
++bool udp_hostfwd_learn(struct socket *so, const struct sockaddr_in *from,
++                       struct sockaddr_in *key);
+ void udp_detach(struct socket *);
+ 
+ /* Listen for incoming UDP datagrams on this haddr+hport */

@@ -125,6 +125,20 @@ void keys_never_collide()
 			"an A32 key equals the A64 key of its address");
 		require(aarch32::t32_key(raw & ~1U) != (raw & ~1U));
 	}
+	/* The tbi and tracked bits make an A64 key no AArch32 key either. */
+	for (const auto bits : {aarch32::a64_tbi_key_bit,
+				aarch32::a64_tracked_key_bit,
+				aarch32::a64_tbi_key_bit |
+					aarch32::a64_tracked_key_bit}) {
+		for (const auto raw : sample_pcs()) {
+			const auto key = (raw & ~3U) | bits;
+			require(!aarch32::key_is_aarch32(key));
+			require(aarch32::key_isa(key) == GuestIsa::a64);
+			require(aarch32::key_fetch_address(key) == (raw & ~3U));
+			require(!aarch32_keys.contains(key),
+				"an A64 key with a state bit equals an AArch32 key");
+		}
+	}
 	/* The empty cell and a fault position are never a key. */
 	constexpr auto empty = std::numeric_limits<std::uint64_t>::max();
 	require(!aarch32::key_is_canonical(empty));

@@ -63,12 +63,8 @@ class BoundedCommandTest(unittest.TestCase):
 
     def test_a_surviving_descendant_is_a_violation(self) -> None:
         marker = self.work_path / "descendant.pid"
-        with self.assertRaisesRegex(
-            bounded.GenerationLimitError, "descendants remained"
-        ):
-            self.run_command(
-                f"sleep 60 >/dev/null 2>&1 & echo $! > {marker}; exit 0"
-            )
+        with self.assertRaisesRegex(bounded.GenerationLimitError, "descendants remained"):
+            self.run_command(f"sleep 60 >/dev/null 2>&1 & echo $! > {marker}; exit 0")
         pid = int(marker.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)

@@ -17,16 +17,19 @@ nonisolated enum ScreenReaderAdapter {
     }
 
     /// Turns the screen reader on or off, and returns the state the same
-    /// command read after it. A command that did not finish with status 0, or
-    /// whose reply is not the report, is a failure: the change cannot be told
-    /// to have happened.
-    static func change(_ on: Bool, service: String, _ shell: Shell) async throws -> ScreenReaderState {
+    /// command read after it. A turn-on that found a service's package gone
+    /// is a refusal (`ScreenReaderRefusal`). A command that did not finish
+    /// with status 0, or whose reply is not the report, is a failure: the
+    /// change cannot be told to have happened.
+    static func change(_ on: Bool, services: [String], _ shell: Shell) async throws -> ScreenReaderState {
         let result: ShellResult
         do {
-            result = try await shell(ScreenReader.changeCommand(turningOn: on, service: service), .seconds(30))
+            result = try await shell(ScreenReader.changeCommand(turningOn: on, services: services), .seconds(30))
         } catch {
             throw AdbOperationRunner.presented(error, activity: .screenReader)
         }
+        // A reader whose package is gone: the command wrote nothing.
+        if on, result.exitCode == ScreenReader.notInstalledStatus { throw ScreenReaderRefusal.notInstalled }
         guard result.exitCode == 0 else { throw failure(of: result) }
         guard let state = ScreenReader.parse(result) else { throw AdbFailure(.io(EIO), activity: .screenReader) }
         return state
@@ -61,8 +64,8 @@ nonisolated extension AdbGuestOperations {
     }
 
     /// Turns the screen reader on or off (`ScreenReaderAdapter.change`).
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState {
-        try await ScreenReaderAdapter.change(on, service: service) { try await shell($0, limit: $1) }
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState {
+        try await ScreenReaderAdapter.change(on, services: services) { try await shell($0, limit: $1) }
     }
 
     /// Opens Android's Accessibility page (`ScreenReaderAdapter.openSettings`).

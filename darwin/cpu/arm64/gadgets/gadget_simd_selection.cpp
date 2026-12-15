@@ -2319,6 +2319,7 @@ decode_simd_indexed_floating_element(std::uint32_t instruction) noexcept
 
 [[nodiscard]] Gadget simd_sha_three_gadget(unsigned operation,
                                            bool force_software) noexcept {
+  // clang-format off
   static constexpr std::array<Gadget, 7> native{
       uml_arm64_gadget_simd_sha1c,    uml_arm64_gadget_simd_sha1p,
       uml_arm64_gadget_simd_sha1m,    uml_arm64_gadget_simd_sha1su0,
@@ -2329,6 +2330,7 @@ decode_simd_indexed_floating_element(std::uint32_t instruction) noexcept
       uml_arm64_gadget_simd_sha1m_soft,    uml_arm64_gadget_simd_sha1su0_soft,
       uml_arm64_gadget_simd_sha256h_soft,  uml_arm64_gadget_simd_sha256h2_soft,
       uml_arm64_gadget_simd_sha256su1_soft};
+  // clang-format on
   if (operation >= native.size())
     return nullptr;
   const bool supported = operation <= 3U

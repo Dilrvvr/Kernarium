@@ -75,14 +75,17 @@ ROTATION_DUMP = """\
 """
 
 ORIENTATION_DUMP = (
-    ROTATION_DUMP
-    .replace("mRotation=0 ", "mRotation=3 ")
+    ROTATION_DUMP.replace("mRotation=0 ", "mRotation=3 ")
     .replace("SCREEN_ORIENTATION_UNSPECIFIED", "SCREEN_ORIENTATION_SENSOR_LANDSCAPE")
-    .replace('name="Host Accelerometer", vendor="Andarium", version=1, type=1',
-             'name="Host Device Orientation", vendor="Andarium", version=1, type=27')
+    .replace(
+        'name="Host Accelerometer", vendor="Andarium", version=1, type=1',
+        'name="Host Device Orientation", vendor="Andarium", version=1, type=27',
+    )
     .replace("AccelSensorJudge", "OrientationSensorJudge")
-    .replace("mUserRotationMode=USER_ROTATION_FREE mUserRotation=ROTATION_0",
-             "mUserRotationMode=USER_ROTATION_LOCKED mUserRotation=ROTATION_90")
+    .replace(
+        "mUserRotationMode=USER_ROTATION_FREE mUserRotation=ROTATION_0",
+        "mUserRotationMode=USER_ROTATION_LOCKED mUserRotation=ROTATION_90",
+    )
 )
 
 SENSOR_DUMP = """\
@@ -144,9 +147,15 @@ class WireTests(unittest.TestCase):
         self.assertEqual(runner.orientation_record(4), frames["reject-orientation-high"])
         self.assertEqual(runner.orientation_record(-1), frames["reject-orientation-negative"])
         self.assertEqual(runner.orientation_record(1.5), frames["reject-orientation-fraction"])
-        self.assertEqual(b"ANS1" + struct.pack("<I3f", 27, 1.0, 1.0, 0.0), frames["reject-orientation-second"])
-        self.assertEqual(b"ANS1" + struct.pack("<I3f", 27, 1.0, 0.0, 1.0), frames["reject-orientation-third"])
-        self.assertEqual(b"ANS1" + struct.pack("<I3f", 27, math.nan, 0.0, 0.0), frames["reject-orientation-nan"])
+        self.assertEqual(
+            b"ANS1" + struct.pack("<I3f", 27, 1.0, 1.0, 0.0), frames["reject-orientation-second"]
+        )
+        self.assertEqual(
+            b"ANS1" + struct.pack("<I3f", 27, 1.0, 0.0, 1.0), frames["reject-orientation-third"]
+        )
+        self.assertEqual(
+            b"ANS1" + struct.pack("<I3f", 27, math.nan, 0.0, 0.0), frames["reject-orientation-nan"]
+        )
 
     def test_the_control_frames_are_read_as_the_fixture_says(self) -> None:
         frames = golden()
@@ -161,25 +170,37 @@ class WireTests(unittest.TestCase):
             self.assertEqual(runner.parse_control(frames[name]), control, name)
         self.assertTrue(expected["control-v2-orientation"].orientation_active)
         self.assertFalse(expected["control-v2-idle"].orientation_active)
-        for name in ("reject-control-v1-orientation", "reject-control-reserved", "reject-control-magic"):
+        for name in (
+            "reject-control-v1-orientation",
+            "reject-control-reserved",
+            "reject-control-magic",
+        ):
             with self.assertRaises(ValueError, msg=name):
                 runner.parse_control(frames[name])
         with self.assertRaises(ValueError):
             runner.parse_control(frames["control-v2-idle"][:15])
 
-    def test_the_20_byte_frame_of_a_guest_with_the_magnetometer_is_read_as_the_fixture_says(self) -> None:
+    def test_the_20_byte_frame_of_a_guest_with_the_magnetometer_is_read_as_the_fixture_says(
+        self,
+    ) -> None:
         frames = golden()
         expected = {
             "control-v3-idle": (runner.Control(3, 0, 10_000, 10_000, 20_000), False, False),
             "control-v3-magnetometer": (runner.Control(3, 8, 10_000, 10_000, 50_000), False, False),
-            "control-v3-orientation-idle": (runner.Control(3, 16, 10_000, 10_000, 20_000), True, False),
+            "control-v3-orientation-idle": (
+                runner.Control(3, 16, 10_000, 10_000, 20_000),
+                True,
+                False,
+            ),
             "control-v3-orientation": (runner.Control(3, 20, 10_000, 10_000, 20_000), True, True),
             "control-v3-all": (runner.Control(3, 31, 20_000, 1_000_000, 40_000), True, True),
         }
         for name, (control, listed, active) in expected.items():
             parsed = runner.parse_control(frames[name])
             self.assertEqual(parsed, control, name)
-            self.assertEqual((parsed.orientation_listed, parsed.orientation_active), (listed, active), name)
+            self.assertEqual(
+                (parsed.orientation_listed, parsed.orientation_active), (listed, active), name
+            )
         # Version 2 always lists the sensor; version 1 never does.
         self.assertTrue(runner.parse_control(frames["control-v2-idle"]).orientation_listed)
         self.assertFalse(runner.parse_control(frames["control-v1-idle"]).orientation_listed)
@@ -190,9 +211,18 @@ class WireTests(unittest.TestCase):
                 runner.parse_control(frames[name])
         with self.assertRaises(ValueError):
             runner.parse_control(frames["control-v3-idle"][:16])
-        self.assertEqual([runner.frame_length(frames[name][:4]) for name in
-                          ("control-v1-idle", "control-v2-idle", "control-v3-idle", "reject-control-magic")],
-                         [16, 16, 20, None])
+        self.assertEqual(
+            [
+                runner.frame_length(frames[name][:4])
+                for name in (
+                    "control-v1-idle",
+                    "control-v2-idle",
+                    "control-v3-idle",
+                    "reject-control-magic",
+                )
+            ],
+            [16, 16, 20, None],
+        )
 
     def test_each_posture_is_the_orientation_the_accelerometer_judge_reads_from_it(self) -> None:
         # AccelSensorJudge: orientationAngle = -atan2(-x, y) in degrees, and the nearest quarter turn is
@@ -205,17 +235,26 @@ class WireTests(unittest.TestCase):
 class ParserTests(unittest.TestCase):
     def test_the_rotation_state_of_a_guest_that_judges_the_accelerometer(self) -> None:
         state = runner.parse_rotation_state(ROTATION_DUMP)
-        self.assertEqual((state.rotation, state.user_mode, state.user_rotation, state.allow_all),
-                         (0, "USER_ROTATION_FREE", 0, False))
+        self.assertEqual(
+            (state.rotation, state.user_mode, state.user_rotation, state.allow_all),
+            (0, "USER_ROTATION_FREE", 0, False),
+        )
         self.assertEqual((state.landscape, state.seascape), (1, 3))
         self.assertEqual(state.app_orientation, "SCREEN_ORIENTATION_UNSPECIFIED")
-        self.assertEqual((state.listener_enabled, state.judge, state.proposed), (True, "AccelSensorJudge", -1))
+        self.assertEqual(
+            (state.listener_enabled, state.judge, state.proposed), (True, "AccelSensorJudge", -1)
+        )
         self.assertIn("Host Accelerometer", state.sensor or "")
 
     def test_the_rotation_state_of_a_guest_that_follows_the_orientation_sensor(self) -> None:
         state = runner.parse_rotation_state(ORIENTATION_DUMP)
-        self.assertEqual((state.rotation, state.user_mode, state.user_rotation), (3, "USER_ROTATION_LOCKED", 1))
-        self.assertEqual((state.judge, state.app_orientation), ("OrientationSensorJudge", "SCREEN_ORIENTATION_SENSOR_LANDSCAPE"))
+        self.assertEqual(
+            (state.rotation, state.user_mode, state.user_rotation), (3, "USER_ROTATION_LOCKED", 1)
+        )
+        self.assertEqual(
+            (state.judge, state.app_orientation),
+            ("OrientationSensorJudge", "SCREEN_ORIENTATION_SENSOR_LANDSCAPE"),
+        )
         self.assertIn("Host Device Orientation", state.sensor or "")
 
     def test_a_dump_without_the_section_is_refused(self) -> None:
@@ -248,15 +287,19 @@ class ParserTests(unittest.TestCase):
         line = "11-12 22:00:01.000   439   439 I MotionSubHal: Andarium motion: ro.boot.kernarium.orientation=1, 3 sensors"
         self.assertEqual(runner.HAL_LOG_LINE.findall(line), [("1", "3")])
         self.assertEqual(runner.HAL_LOG_LINE.findall(line.replace("=1, 3", "=0, 2")), [("0", "2")])
-        unrelated = "type=1400 audit: avc:  denied  { read } for comm=\"foo\" scontext=u:r:untrusted_app:s0 tcontext=u:object_r:x:s0"
-        sensors = ("avc:  denied  { read } for property=ro.boot.kernarium.orientation pid=439 "
-                   "scontext=u:r:hal_sensors_default:s0 tcontext=u:object_r:bootloader_prop:s0")
+        unrelated = 'type=1400 audit: avc:  denied  { read } for comm="foo" scontext=u:r:untrusted_app:s0 tcontext=u:object_r:x:s0'
+        sensors = (
+            "avc:  denied  { read } for property=ro.boot.kernarium.orientation pid=439 "
+            "scontext=u:r:hal_sensors_default:s0 tcontext=u:object_r:bootloader_prop:s0"
+        )
         both = f"noise\n{line}\nmore noise\n{unrelated}\nI/other: nothing\n"
         self.assertEqual(runner.hal_log_lines(both), f"{line}\n{unrelated}")
         self.assertEqual(runner.hal_log_lines("nothing here"), "")
         self.assertEqual(runner.sensors_hal_denials(unrelated), [])
         self.assertEqual(runner.sensors_hal_denials(f"{unrelated}\n{sensors}\n"), [sensors])
-        self.assertEqual(runner.sensors_hal_denials("avc: granted { read } for hal_sensors_default"), [])
+        self.assertEqual(
+            runner.sensors_hal_denials("avc: granted { read } for hal_sensors_default"), []
+        )
 
     def test_the_windows_dump_has_the_taskbars_button_whose_package_is_the_launchers(self) -> None:
         rotation, nodes = runner.parse_hierarchy(HIERARCHY_WINDOWS)
@@ -264,7 +307,11 @@ class ParserTests(unittest.TestCase):
         button = runner.suggestion_button(nodes)
         self.assertIsNotNone(button)
         self.assertEqual((button.package, button.centre), ("com.android.launcher3", (48, 1232)))
-        self.assertIsNone(runner.suggestion_button([node for node in nodes if node.package == "com.android.settings"]))
+        self.assertIsNone(
+            runner.suggestion_button(
+                [node for node in nodes if node.package == "com.android.settings"]
+            )
+        )
 
     def test_the_rotation_suggestion_button_is_systemuis_rotate_screen(self) -> None:
         rotation, nodes = runner.parse_hierarchy(HIERARCHY)
@@ -274,8 +321,12 @@ class ParserTests(unittest.TestCase):
         assert button is not None
         self.assertEqual(button.centre, (1140, 640))
         # A "Rotate" in another package is not the button.
-        _, others = runner.parse_hierarchy(HIERARCHY.replace('package="com.android.systemui" content-desc="Rotate screen"',
-                                                             'package="com.example" content-desc="Rotate screen"'))
+        _, others = runner.parse_hierarchy(
+            HIERARCHY.replace(
+                'package="com.android.systemui" content-desc="Rotate screen"',
+                'package="com.example" content-desc="Rotate screen"',
+            )
+        )
         self.assertIsNone(runner.suggestion_button(others))
 
 
@@ -293,7 +344,9 @@ class RotationRuleTests(unittest.TestCase):
         # Before the host says anything the display keeps its rotation.
         self.assertEqual(self.rotate("unspecified", None, 3), 3)
 
-    def test_a_locked_user_rotation_beats_the_sensor_for_an_application_without_a_request(self) -> None:
+    def test_a_locked_user_rotation_beats_the_sensor_for_an_application_without_a_request(
+        self,
+    ) -> None:
         self.assertEqual(self.rotate("unspecified", 3, 0, locked=True, user_rotation=1), 1)
         # A sensor request is the application's own, whatever the lock says.
         self.assertEqual(self.rotate("fullSensor", 3, 0, locked=True, user_rotation=1), 3)
@@ -356,7 +409,7 @@ class FakeGuest:
                     break
                 buffer += data
                 while len(buffer) >= runner.RECORD_SIZE:
-                    record, buffer = buffer[:runner.RECORD_SIZE], buffer[runner.RECORD_SIZE:]
+                    record, buffer = buffer[: runner.RECORD_SIZE], buffer[runner.RECORD_SIZE :]
                     with self.lock:
                         self.records.append(record)
                     if record == golden()["reject-orientation-high"]:
@@ -375,7 +428,9 @@ class FakeGuest:
 
 
 class HostTests(unittest.TestCase):
-    def test_the_host_reads_frames_sends_records_and_notices_the_guest_ending_the_connection(self) -> None:
+    def test_the_host_reads_frames_sends_records_and_notices_the_guest_ending_the_connection(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v2-orientation"])
         host = runner.Host(guest.port)
@@ -411,7 +466,9 @@ class HostTests(unittest.TestCase):
         with guest.lock:
             return list(guest.records)
 
-    def test_a_host_that_replays_says_its_value_at_the_first_anc2_and_at_each_activation(self) -> None:
+    def test_a_host_that_replays_says_its_value_at_the_first_anc2_and_at_each_activation(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v2-orientation"])
         host = runner.Host(guest.port)
@@ -468,7 +525,9 @@ class HostTests(unittest.TestCase):
             host.stop()
             guest.close()
 
-    def test_a_guest_with_only_the_magnetometer_is_never_answered_with_an_orientation_record(self) -> None:
+    def test_a_guest_with_only_the_magnetometer_is_never_answered_with_an_orientation_record(
+        self,
+    ) -> None:
         frames = golden()
         guest = FakeGuest(frames["control-v3-magnetometer"])
         host = runner.Host(guest.port)
@@ -485,24 +544,40 @@ class HostTests(unittest.TestCase):
 
     def test_the_compass_argument_is_the_runners_option_or_a_builders_extra_argument(self) -> None:
         import argparse
+
         self.assertTrue(runner.with_compass(argparse.Namespace(with_compass=True)))
-        self.assertTrue(runner.with_compass(argparse.Namespace(extra_arguments=[runner.COMPASS_ARGUMENT])))
+        self.assertTrue(
+            runner.with_compass(argparse.Namespace(extra_arguments=[runner.COMPASS_ARGUMENT]))
+        )
         self.assertFalse(runner.with_compass(argparse.Namespace()))
 
     def test_the_legacy_phase_refuses_the_compass_argument_before_booting_anything(self) -> None:
         parse = runner.build_parser().parse_args
-        for arguments in (["--expect", "none", "--with-compass"],
-                          ["--expect", "none", "--no-argument", "--with-compass"]):
+        for arguments in (
+            ["--expect", "none", "--with-compass"],
+            ["--expect", "none", "--no-argument", "--with-compass"],
+        ):
             with self.subTest(arguments):
-                self.assertIn("--with-compass needs --expect sensor", runner.unsupported_combination(parse(arguments)))
-        for arguments in (["--with-compass"], ["--expect", "sensor", "--with-compass"], ["--expect", "none"],
-                          ["--expect", "none", "--no-argument"]):
+                self.assertIn(
+                    "--with-compass needs --expect sensor",
+                    runner.unsupported_combination(parse(arguments)),
+                )
+        for arguments in (
+            ["--with-compass"],
+            ["--expect", "sensor", "--with-compass"],
+            ["--expect", "none"],
+            ["--expect", "none", "--no-argument"],
+        ):
             with self.subTest(arguments):
                 self.assertIsNone(runner.unsupported_combination(parse(arguments)))
         # main() refuses before it resolves adb or starts a guest: no executable is needed.
-        with mock.patch.object(sys, "argv", ["run", "--expect", "none", "--with-compass"]), mock.patch.object(
-                runner.boot_android, "resolve_executable", side_effect=AssertionError("started")), mock.patch(
-                "sys.stderr", new_callable=io.StringIO) as stderr:
+        with (
+            mock.patch.object(sys, "argv", ["run", "--expect", "none", "--with-compass"]),
+            mock.patch.object(
+                runner.boot_android, "resolve_executable", side_effect=AssertionError("started")
+            ),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as stderr,
+        ):
             self.assertEqual(runner.main(), 2)
         self.assertIn("needs --expect sensor", stderr.getvalue())
         self.assertEqual(runner.COMPASS_ARGUMENT, "androidboot.kernarium.compass=1")
@@ -534,7 +609,9 @@ class HostTests(unittest.TestCase):
             threading.Event().wait(0.3)
             with guest.lock:
                 newest = guest.records[-1]
-            self.assertEqual(newest, runner.accelerometer_record(*runner.POSTURES[runner.CLOCKWISE]))
+            self.assertEqual(
+                newest, runner.accelerometer_record(*runner.POSTURES[runner.CLOCKWISE])
+            )
             host.sustain(None)
             threading.Event().wait(0.2)
             with guest.lock:
@@ -572,7 +649,9 @@ class HostTests(unittest.TestCase):
             idle = host.wait_frame(5, lambda frame: not frame.orientation_active, after=began)
             self.assertEqual(idle, runner.Control(2, 0, 10_000, 10_000))
             # The earlier, active frame is not what an idle wait from `began` finds.
-            self.assertIsNone(host.wait_frame(0.3, lambda frame: frame.orientation_active, after=began))
+            self.assertIsNone(
+                host.wait_frame(0.3, lambda frame: frame.orientation_active, after=began)
+            )
         finally:
             host.stop()
             guest.close()
@@ -664,9 +743,18 @@ class ScriptedDevice(runner.Guest):
     def rotation_state(self):
         request = self.lock_request if self.keyguard else self.request
         return runner.RotationState(
-            rotation=0 if self.keyguard else self.shown, user_mode="USER_ROTATION_FREE", user_rotation=0,
-            allow_all=False, landscape=1, seascape=3, app_orientation=request, listener_enabled=True,
-            judge="OrientationSensorJudge", sensor=runner.SENSOR_NAME, proposed=None)
+            rotation=0 if self.keyguard else self.shown,
+            user_mode="USER_ROTATION_FREE",
+            user_rotation=0,
+            allow_all=False,
+            landscape=1,
+            seascape=3,
+            app_orientation=request,
+            listener_enabled=True,
+            judge="OrientationSensorJudge",
+            sensor=runner.SENSOR_NAME,
+            proposed=None,
+        )
 
     def rotation(self) -> int:
         return self.rotation_state().rotation
@@ -719,11 +807,15 @@ class StepTests(unittest.TestCase):
         self.assertIn("turned it to 1 when the finger lifted", text)
         device = ScriptedDevice()
         device.turns_under_touch = True
-        with self.assertRaisesRegex(runner.Failure, "turned .* s into the touch, before the finger lifted"):
+        with self.assertRaisesRegex(
+            runner.Failure, "turned .* s into the touch, before the finger lifted"
+        ):
             runner.touch_held(device, device.host.push)
         self.assertFalse(device.touching, "the finger is lifted whatever happened")
 
-    def test_the_screen_off_step_needs_the_sensor_idle_while_off_and_in_use_again_on_waking(self) -> None:
+    def test_the_screen_off_step_needs_the_sensor_idle_while_off_and_in_use_again_on_waking(
+        self,
+    ) -> None:
         device = ScriptedDevice()
         text = runner.screen_off_on(device, device.host, device.host.push, True)
         self.assertIn("idle while off and in use again on waking", text)
@@ -734,17 +826,23 @@ class StepTests(unittest.TestCase):
             runner.screen_off_on(silent, silent.host, silent.host.push, True)
         deaf = ScriptedDevice()
         deaf.says_active = False
-        with self.assertRaisesRegex(runner.Failure, "never said the orientation sensor in use again"):
+        with self.assertRaisesRegex(
+            runner.Failure, "never said the orientation sensor in use again"
+        ):
             runner.screen_off_on(deaf, deaf.host, deaf.host.push, True)
 
     def test_without_an_orientation_sensor_the_accelerometer_bit_is_what_goes_idle(self) -> None:
         device = ScriptedDevice()
         # ANC1 frames: bit 0 is the accelerometer.
-        device.frame = lambda active: device.host.frames.append(runner.Control(1, 1 if active else 0, 1, 1))
+        device.frame = lambda active: device.host.frames.append(
+            runner.Control(1, 1 if active else 0, 1, 1)
+        )
         text = runner.screen_off_on(device, device.host, device.host.push, False)
         self.assertIn("the accelerometer idle while off", text)
 
-    def test_the_lock_screen_must_show_ask_not_to_follow_and_hand_the_value_on_at_unlock(self) -> None:
+    def test_the_lock_screen_must_show_ask_not_to_follow_and_hand_the_value_on_at_unlock(
+        self,
+    ) -> None:
         device = ScriptedDevice()
         text = runner.lock_screen(device, device.host.push)
         self.assertIn("after unlocking the display turned to 3", text)
@@ -793,8 +891,14 @@ class StepTests(unittest.TestCase):
         device.shown = device.latest = 3
         device.shell = lambda command, timeout=0: (
             "  topResumedActivity=ActivityRecord{1 u0 org.lineageos.setupwizard/.WelcomeActivity t9}\n"
-            "Failed to write while dumping service activity: Broken pipe\n" if "topResumedActivity" in command else "")
-        self.assertIn("org.lineageos.setupwizard/.WelcomeActivity (", runner.wizard_rotation(device, device.host))
+            "Failed to write while dumping service activity: Broken pipe\n"
+            if "topResumedActivity" in command
+            else ""
+        )
+        self.assertIn(
+            "org.lineageos.setupwizard/.WelcomeActivity (",
+            runner.wizard_rotation(device, device.host),
+        )
         fixed = ScriptedDevice()
         fixed.request = "SCREEN_ORIENTATION_PORTRAIT"
         with self.assertRaisesRegex(runner.Failure, "not an orientation that follows the sensor"):
@@ -812,7 +916,10 @@ class StepTests(unittest.TestCase):
 
         device = ScriptedDevice()
         device.boot_completed_at = 30.0
-        self.assertIn("ahead of the window manager's registration", runner.describe_early(device, Early(False)))
+        self.assertIn(
+            "ahead of the window manager's registration",
+            runner.describe_early(device, Early(False)),
+        )
         with self.assertRaisesRegex(runner.Failure, "already says the sensor is in use"):
             runner.describe_early(device, Early(True))
 
@@ -823,19 +930,29 @@ class ProbeApplicationTests(unittest.TestCase):
         self.assertEqual(tree.tag, "manifest")
         self.assertEqual(tree.attributes["package"], probe.PACKAGE)
         sdk = next(child for child in tree.children if child.tag == "uses-sdk")
-        self.assertEqual((sdk.attributes["minSdkVersion"], sdk.attributes["targetSdkVersion"]), (29, 29))
+        self.assertEqual(
+            (sdk.attributes["minSdkVersion"], sdk.attributes["targetSdkVersion"]), (29, 29)
+        )
         application = next(child for child in tree.children if child.tag == "application")
         self.assertIs(application.attributes["hasCode"], False)
-        found = {child.attributes["name"]: child.attributes["screenOrientation"]
-                 for child in application.children if child.tag == "activity"}
-        self.assertEqual(found, {probe.ACTIVITY_CLASSES[name]: value for name, value in probe.ORIENTATIONS.items()})
+        found = {
+            child.attributes["name"]: child.attributes["screenOrientation"]
+            for child in application.children
+            if child.tag == "activity"
+        }
+        self.assertEqual(
+            found,
+            {probe.ACTIVITY_CLASSES[name]: value for name, value in probe.ORIENTATIONS.items()},
+        )
         self.assertEqual(sorted(probe.ORIENTATIONS.values()), [0, 1, 6, 10])
         for child in application.children:
             self.assertIs(child.attributes["exported"], True)
             action = child.children[0].children[0]
             self.assertEqual(action.attributes["name"], "android.intent.action.MAIN")
-        self.assertEqual(probe.component("sensorLandscape"),
-                         f"{probe.PACKAGE}/android.app.ExpandableListActivity")
+        self.assertEqual(
+            probe.component("sensorLandscape"),
+            f"{probe.PACKAGE}/android.app.ExpandableListActivity",
+        )
 
     def test_the_attributes_are_in_the_order_of_their_resource_ids(self) -> None:
         # Android reads a binary manifest's attributes by resource id, in order.
@@ -850,7 +967,9 @@ class ProbeApplicationTests(unittest.TestCase):
             apk = Path(directory) / "probe.apk"
             probe.build_apk(apk, Path(directory))
             self.assertTrue(apk.is_file())
-            result = subprocess.run(["jarsigner", "-verify", str(apk)], capture_output=True, text=True, check=False)
+            result = subprocess.run(
+                ["jarsigner", "-verify", str(apk)], capture_output=True, text=True, check=False
+            )
             self.assertIn("jar verified", result.stdout)
 
 

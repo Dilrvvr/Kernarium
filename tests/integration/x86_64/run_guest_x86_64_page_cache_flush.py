@@ -41,14 +41,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("page_cache_flush_probe.cpp")
 PROBES = {"page-cache-flush-probe": ("x86-64", X86_64)}
 GUEST_PROBE = f"{GUEST_DIRECTORY}/page-cache-flush-probe"
-VERDICT = re.compile(
-    r"^page-cache-flush: mode=(\w+) failed=(\d+) verdict=(\w+)$", re.MULTILINE)
+VERDICT = re.compile(r"^page-cache-flush: mode=(\w+) failed=(\d+) verdict=(\w+)$", re.MULTILINE)
 KERNEL_FAILURE = re.compile(r"WARNING:|BUG:|Oops|Call Trace:|Kernel panic")
 FRAME_WRITES = re.compile(r"kernel_frame_writes=(\d+)")
 MARK = re.compile(r"^page-cache-flush: mark ([\w-]+)=(\d+)$", re.MULTILINE)
@@ -98,8 +101,10 @@ def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[b
         try:
             result = guest.run_command(f"{GUEST_PROBE} {mode}", PROBE_TIMEOUT_SECONDS)
         except Exception as error:  # a guest that panicked takes its console with it
-            print(f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
-                  flush=True)
+            print(
+                f"FAIL {mode}: the guest did not finish the probe: {type(error).__name__}",
+                flush=True,
+            )
             held = False
         else:
             for line in result.output.splitlines():
@@ -113,12 +118,15 @@ def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[b
                 reported = {name: int(value) for name, value in MARK.findall(result.output)}
                 for name, expected in EXPECTED_MARKS.items():
                     if reported.get(name) != expected:
-                        print(f"FAIL marks: {name} is {reported.get(name)}, expected {expected}",
-                              flush=True)
+                        print(
+                            f"FAIL marks: {name} is {reported.get(name)}, expected {expected}",
+                            flush=True,
+                        )
                         held = False
         console = guest.output()
-        failures = sorted({line.strip() for line in console.splitlines()
-                           if KERNEL_FAILURE.search(line)})
+        failures = sorted(
+            {line.strip() for line in console.splitlines() if KERNEL_FAILURE.search(line)}
+        )
         if failures:
             held = False
             print(f"FAIL {mode}: the kernel reported", flush=True)
@@ -130,8 +138,10 @@ def run_mode(arguments, payloads, directory: pathlib.Path, mode: str) -> tuple[b
 
 def main() -> int:
     arguments = parse_arguments(
-        __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld",
-        timeout_help="boot timeout")
+        __doc__,
+        compiler_help="clang driver with an x86-64 Linux target and ld.lld",
+        timeout_help="boot timeout",
+    )
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     failures = []
     counts = {}

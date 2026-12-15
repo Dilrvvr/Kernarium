@@ -19,7 +19,8 @@ Before changing a subsystem, read:
 - the nearest subsystem README.
 
 Inspect `git status --short` before editing. Preserve unrelated changes and
-avoid unrelated formatting churn. There is no repository-wide formatter.
+avoid unrelated formatting churn. Source formatting and lint follow the
+[style policy](tools/style/README.md) and its `check-style` workflow.
 
 ## Build and product boundaries
 
@@ -31,27 +32,32 @@ avoid unrelated formatting churn. There is no repository-wide formatter.
 - Linux retains Kbuild/GNU Make. Third-party projects retain their verified
   upstream build systems.
 - Supported Apple products are arm64 macOS, iOS device, and iOS Simulator.
-- Every arm64 Linux guest uses 4 KiB pages. The Apple host page is 16 KiB, so
-  code that maps a guest page inside a host page is host-page handling, not a
-  second guest profile.
+- Every arm64 Linux guest uses 4 KiB pages, on 16 KiB Apple host pages
+  ([architecture](docs/architecture.md#memory-and-executable-code)).
 - Apple builds consume accepted prebuilt kernel bundles. They must not locate a
-  kernel checkout, invoke Kbuild, or publish a kernel artifact.
+  kernel checkout, invoke Kbuild, or publish a kernel artifact
+  ([`kernel/README.md`](kernel/README.md)).
 - Android 17 (LineageOS 24) uses its own 4 KiB kernel, built from the
   mainline line with the Android configuration, and its own rootfs release. It
-  must not inherit Linux desktop rootfs discovery.
+  must not inherit Linux desktop rootfs discovery
+  ([`android/lineage-24`](android/lineage-24/README.md)).
+- x86-64 userspace runs on the gadget engine on macOS, the iOS device and the
+  iOS Simulator (the x86_64 kernel slice, in the `KRuntime_X86_64_*` Kernarium
+  runtime on iOS), and on the FEXCore JIT on macOS and on the iOS device in
+  `KRuntime_X86_64_*` alone (on iOS, only when a debugger has prepared the
+  executable-memory region). No other iOS binary — neither arm64 Linux,
+  Android, the iOS Simulator, nor `UMLEmulator.xcframework` — carries FEXCore
+  or the x86-64 engine.
 
 Keep C++20 code warning-clean under `-Wall -Wextra -Werror`, preserve SPDX
 headers, and follow adjacent formatting.
 
-Licensing: the project is GPL-2.0-or-later, and each file's own SPDX header
-governs. A patch to another project, and a file derived from that project,
-keeps that project's licence. Code that goes into the Android tree or image
-(the overlay, sepolicy, sensors and the Android test apps) is Apache-2.0.
-Everything else is GPL-2.0-or-later. A first-party file derived from kernel
-code keeps the kernel's identifier and records the reason in its header. New
-files carry a header from `LICENSES/`; `repository-license-headers` enforces
-the rule by location. [`LICENSES/README.md`](LICENSES/README.md) has the
-detail.
+Licensing: the project is GPL-2.0-or-later and each file's own SPDX header
+governs. A patch to another project, and a file derived from it, keeps that
+project's licence; code that goes into the Android tree or image is Apache-2.0;
+a first-party file derived from kernel code keeps the kernel's identifier. New
+files carry a header from `LICENSES/`, and `repository-license-headers`
+enforces the rule by location ([`LICENSES/README.md`](LICENSES/README.md)).
 
 ## Architecture and source ownership
 
@@ -73,51 +79,42 @@ device -> memory / platform
   `darwin/CMakeLists.txt` composes subdirectories and does not own leaf source
   lists.
 - Keep test-only hooks in test/support targets and out of production targets.
-- Do not include C/C++ implementation files. The audited gadget composer is
-  the sole `.ipp` exception; assembly `.inc` contracts are separate.
-- Host-project C implementation is forbidden except the external package
-  consumer at `tests/consumer/apple/main.c`.
-- The gadget engines remain data-only. Executable allocation and
-  publication belong only to `darwin/cpu/jit_memory/executable_memory.cpp`;
-  the arm64 JIT arena and the macOS-only x86-64 JIT (through FEXCore's
-  executable-memory hooks) reach executable memory only through it. The one
-  exception is Mesa llvmpipe's own LLVM JIT, in the iOS Simulator product only.
+- Do not include C/C++ implementation files, and write no host-project C
+  implementation; [architecture](docs/architecture.md#tests-and-structural-audit)
+  names the two audited exceptions.
+- The gadget engines remain data-only. Executable allocation and publication
+  belong only to `darwin/cpu/jit_memory/executable_memory.cpp`; the arm64 JIT
+  arena and the x86-64 JIT (through FEXCore's executable-memory hooks) reach
+  executable memory only through it. The one exception is Mesa llvmpipe's own
+  LLVM JIT, in the iOS Simulator product only.
 - Keep generated ABI copies, kernel patches, and dependency patches under
   their documented generators. Never edit generated output directly.
-
-The detailed runtime, executable-memory, scheduling, device, and cache
-contracts live in [`docs/architecture.md`](docs/architecture.md) and subsystem
-READMEs rather than in this agent guide.
 
 ## Dependencies and kernel sources
 
 Production libraries come only from the verified private static prefixes.
 Never fall back to Homebrew, ambient `CMAKE_PREFIX_PATH`, or unrestricted
-`pkg-config` discovery.
+`pkg-config` discovery ([`dependencies/README.md`](dependencies/README.md)).
 
 - `dependencies/prepare.sh` is the only dependency workflow allowed to access
   the network. Prefer verification or `--no-fetch` when inputs already exist.
 - Patch-managed external repositories use Git topic commits as their editable
   source. When a change belongs to an existing topic, amend it into that topic
   commit and regenerate the owning patch series. Create a new topic commit only
-  for a distinct concern. Never edit generated patch files directly. Every
-  series uses the `scripts/patch_series.py` format and is identified by the
-  tree it produces from its pinned base, so a pure reorder or message edit that
-  keeps that tree invalidates no build.
-- Kernel source must be materialized on a case-sensitive filesystem. The
+  for a distinct concern. Never edit generated patch files directly.
+- Kernel source must be materialized on a case-sensitive filesystem; the
   ignored `kernel/mainline-6.18/source-location.conf` selects the managed
-  checkout for standalone kernel work.
-- `linux/` is an ignored replay checkout, not outer-repository source. Commit
-  kernel changes through the generated series under the owning versioned
-  kernel directory.
+  checkout. `linux/` is an ignored replay checkout, not outer-repository
+  source: commit kernel changes through the generated series under the owning
+  versioned kernel directory
+  ([`kernel/mainline-6.18/README.md`](kernel/mainline-6.18/README.md)).
 - Treat every kernel source, patch, and configuration change as shared across
   all maintained kernel lines and every supported configuration. Put a topic in
   the shared `kernel/common/patches` series and refresh every line that applies
-  it in the same change. Keep a topic in one line's overlay only when the
-  behavior genuinely depends on the guest OS or the target product does not
-  exist, and record that reason in the owning versioned README. A topic whose
-  context differs between bases gets an adapted variant in each overlay, not an
-  exemption.
+  it in the same change. A topic whose context differs between bases gets an
+  adapted variant in each overlay, not an exemption. A topic stays in one
+  line's overlay only for the reason the owning versioned README records
+  ([`kernel/common/README.md`](kernel/common/README.md#series-model)).
 - Use `prepare-source.sh --recreate` only for a clean stale managed replay.
   Never replace an arbitrary source tree.
 - Maintained kernel changes are local to this project; tooling must not suggest
@@ -125,22 +122,17 @@ Never fall back to Homebrew, ambient `CMAKE_PREFIX_PATH`, or unrestricted
 
 Let Git, compilers, linkers, Kbuild, and Xcode retain authentic timestamps,
 IDs, tool identities, and output hashes. Do not add reproducibility flags whose
-only purpose is normalizing incidental metadata. The kernel's build user and
-host are an exception because they are personal values: `build-kernel.sh` sets
-both to `kernarium`. Generated patch series are another: `scripts/patch_series.py`
-omits replay commit IDs and patch ordinals, which describe a replay rather than
-the change, so a patch file changes only when its own topic does.
+only purpose is normalizing incidental metadata. The exceptions are the
+kernel's build user and host, which `build-kernel.sh` sets to `kernarium`, and
+`scripts/patch_series.py`, which omits replay commit IDs and patch ordinals.
 
 ## ABI changes
 
 The installed public API and the host/Linux bridge are independent domains.
-Follow [`kernel/common/abi/README.md`](kernel/common/abi/README.md) and update
-only the affected domain's `identity.env`.
-
-- Canonical public declarations live under `darwin/api/include/uml/`.
-- Canonical bridge declarations live under `kernel/common/abi/`.
-- Use `kernel/common/abi/sync.sh --verify` for ordinary verification.
-- Rebuild C, C++, and Objective-C consumers after public API changes.
+Follow [`kernel/common/abi/README.md`](kernel/common/abi/README.md): update
+only the affected domain's `identity.env`, verify with
+`kernel/common/abi/sync.sh --verify`, and rebuild C, C++, and Objective-C
+consumers after public API changes.
 
 ## Release builds
 
@@ -150,9 +142,11 @@ and accepted artifact. The Android release is selected by
 `kernel/*/artifacts/accepted-*.env`, and the AOT artifact of the Android
 release by `android/lineage-24/metadata/accepted-aot.env`. Its inputs are the
 overlay, product configuration, support files and patch series, a kernel patch
-series and configuration, or the AOT tools and library list. Until an accepted
-artifact carries such a change, it is pending, and its hand-back names the
-artifact it waits for.
+series and configuration, or the AOT tools and library list. The Deckarium
+image release is selected by `tools/rootfs/steam-x86_64/metadata/accepted-release.env`,
+and its inputs are the paths `metadata/input-paths.tsv` beside it lists. Until an
+accepted artifact carries such a change, it is pending, and its hand-back
+names the artifact it waits for.
 
 Before archiving a release build of an application:
 
@@ -170,21 +164,11 @@ Before archiving a release build of an application:
 
 Run the narrowest relevant test first, then the single canonical workflow that
 owns the changed behavior. Do not repeat equivalent matrices merely to create
-more evidence.
-
-Common workflows are:
-
-```sh
-cmake --workflow --preset check-unit
-cmake --workflow --preset check-integration
-cmake --workflow --preset check-gpu
-cmake --workflow --preset check-loader-asan-ubsan
-```
-
-Use an anchored expression for a focused CTest. GPU/VNC, sanitizers, Apple
-packaging, Android, LTP, performance, external-network, and official A64
-campaigns are opt-in and are required only when the change crosses their
-boundary. See [`docs/testing.md`](docs/testing.md).
+more evidence. `cmake --workflow --preset check-unit` is the ordinary host
+check; [`docs/testing.md`](docs/testing.md) lists the other workflows. Use an
+anchored expression for a focused CTest. GPU/VNC, sanitizers, Apple packaging,
+Android, LTP, performance, external-network, and official A64 campaigns are
+opt-in and are required only when the change crosses their boundary.
 
 Treat every guest illegal-instruction failure as a correctness blocker. Do not
 skip, exclude, or route around a workload that encounters `SIGILL`; diagnose
@@ -195,10 +179,8 @@ Every CTest has exactly one primary suite: `unit`, `tooling`, or `integration`.
 Every wait on a long-running run, agent, or external service has a hard time
 bound: `timeout` on the process, or a deadline inside the polling loop, chosen
 from the expected duration. Never wait solely for a marker line, file, or
-process exit, because a wrong or missing signal then waits forever. A report
-command run after a wait must not read stdin (give `awk`, `grep`, and similar a
-real file or `</dev/null`), or an empty path variable blocks it on the harness
-pipe.
+process exit. A report command run after a wait must not read stdin (give
+`awk`, `grep`, and similar a real file or `</dev/null`).
 
 ## Documentation policy
 
@@ -273,7 +255,6 @@ below apply to each of them.
   that contains one.
 - Keep material written for App Store Connect outside the repository.
 - Never commit build logs, captured command output or machine snapshots.
-  They carry paths and identifiers.
 - A value a site needs comes from a flag, an environment variable, or an
   ignored local file with a tracked `.example`.
 - `repository-environment-portability` checks tracked and new files against

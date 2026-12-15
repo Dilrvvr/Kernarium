@@ -42,7 +42,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 43 insertions(+), 11 deletions(-)
 
 diff --git a/arch/um/drivers/virtio_uml.c b/arch/um/drivers/virtio_uml.c
-index 61c5ef5b7f2f9b8a2c30a45235331818c74ed613..30390dbaac62913abbebc2f849ff2a279d77c45c 100644
+index 157173a6c1f0700bd6968f17f808a01e77d92a99..a39d8414209cf92ddbeefe28c1de6c2c347bbc44 100644
 --- a/arch/um/drivers/virtio_uml.c
 +++ b/arch/um/drivers/virtio_uml.c
 @@ -29,6 +29,7 @@
@@ -53,7 +53,7 @@ index 61c5ef5b7f2f9b8a2c30a45235331818c74ed613..30390dbaac62913abbebc2f849ff2a27
  #include <linux/virtio_ring.h>
  #include <linux/time-internal.h>
  #include <linux/virtio-uml.h>
-@@ -347,11 +348,12 @@ static int vhost_user_recv_req(struct virtio_uml_device *vu_dev,
+@@ -357,11 +358,12 @@ static int vhost_user_recv_req(struct virtio_uml_device *vu_dev,
   *
   * Only their order pairs a reply with its request, so nothing else may be
   * sent on the socket between the two: sock_lock covers the whole round trip.
@@ -71,7 +71,7 @@ index 61c5ef5b7f2f9b8a2c30a45235331818c74ed613..30390dbaac62913abbebc2f849ff2a27
   */
  static int vhost_user_round_trip(struct virtio_uml_device *vu_dev,
  				 struct vhost_user_msg *msg,
-@@ -1050,6 +1052,36 @@ static int vhost_user_set_vring_state(struct virtio_uml_device *vu_dev,
+@@ -1060,6 +1062,36 @@ static int vhost_user_set_vring_state(struct virtio_uml_device *vu_dev,
  	return vhost_user_send(vu_dev, &msg, NULL, 0);
  }
  
@@ -108,7 +108,7 @@ index 61c5ef5b7f2f9b8a2c30a45235331818c74ed613..30390dbaac62913abbebc2f849ff2a27
  static int vhost_user_set_vring_num(struct virtio_uml_device *vu_dev,
  				    u32 index, u32 num)
  {
-@@ -1143,13 +1175,13 @@ static bool vu_notify(struct virtqueue *vq)
+@@ -1153,13 +1185,13 @@ static bool vu_notify(struct virtqueue *vq)
  
  	if (info->kick_fd < 0) {
  		/*

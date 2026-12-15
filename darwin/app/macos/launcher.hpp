@@ -33,6 +33,13 @@ struct LaunchConfiguration {
 	 * Android release's disks does; any other refuses the option, so a
 	 * caller cannot name the release a guest runs. */
 	bool states_aot_release{};
+	/* Whether this launcher states the guest's wide-colour argument
+	 * (wide_colour_argument, from its `--wide-colour-boot-arg`). Only the
+	 * Android colour test launcher does; any other refuses every word that
+	 * names the property. */
+	bool states_wide_colour{};
+	/* Whether the selected Android ramdisk is eligible for app forwards. */
+	std::function<bool()> normal_android_boot;
 	/* The command line of the boot after the guest restarted itself, in the
 	 * form of runEmbeddedKernel's `command_line`, or empty to boot the same
 	 * command line again. It must ask for the host devices the first command
@@ -41,6 +48,20 @@ struct LaunchConfiguration {
 	 * with status 1. */
 	std::function<std::vector<std::string>()> restart_command_line;
 };
+
+/* The guest argument the Android side reads to select its wide-colour
+ * configuration. It is the Android colour test launcher's own: that launcher
+ * makes it from its `--wide-colour-boot-arg` (LaunchConfiguration::
+ * states_wide_colour), and no other word names the property, in any form, on
+ * any launcher's command line or in a release's. */
+inline constexpr std::string_view wide_colour_property{
+	"androidboot.kernarium.wide_colour"};
+inline constexpr std::string_view wide_colour_prefix{
+	"androidboot.kernarium.wide_colour="};
+inline constexpr std::string_view wide_colour_argument{
+	"androidboot.kernarium.wide_colour=1"};
+static_assert(wide_colour_prefix.starts_with(wide_colour_property) &&
+	      wide_colour_argument.starts_with(wide_colour_prefix));
 
 /* Runs the embedded kernel with `command_line` (the program name first,
  * then the host device options and the kernel's arguments) and exits the
@@ -64,6 +85,9 @@ int runEmbeddedKernel(const std::vector<std::string> &command_line,
 /* Whether one of argv[1..argc) is exactly `argument`. */
 [[nodiscard]] bool has_argument(
 	int argc, char *const argv[], std::string_view argument);
+/* Recognize the bare flag and reject a valued spelling even during startup
+ * checks that run before preparing the Android installation or Linux initrd. */
+[[nodiscard]] bool parse_no_network_option(std::string_view argument);
 /* Whether the run only prints information (--help, --version or
  * --showconfig) and boots no guest. */
 [[nodiscard]] bool informational(int argc, char *const argv[]);

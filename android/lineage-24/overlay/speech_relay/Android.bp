@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "kernarium_speech_relay",
+    init_rc: ["kernarium_speech.rc"],
+    system_ext_specific: true,
+    cpp_std: "c++20",
+    srcs: [":kernarium_stream_relay_source"],
+    shared_libs: ["libbase", "libcutils", "libselinux"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}

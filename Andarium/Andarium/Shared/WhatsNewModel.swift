@@ -41,6 +41,16 @@ final class WhatsNewModel {
             .filter { !$0.entries.isEmpty }
     }
 
+    /// What Info lists: `releases` as written, but for the entries about a
+    /// feature the build lacks (`WhatsNewFeature.decidedByBuild`): the history
+    /// of a build without the JIT or the update notice has no entry about
+    /// them. An entry about a feature the device does not show stays.
+    var history: [WhatsNewRelease] {
+        releases
+            .map { $0.keeping { $0.requirement?.isListed(by: showsFeature) ?? true } }
+            .filter { !$0.entries.isEmpty }
+    }
+
     var showsRibbon: Bool { !announced.isEmpty }
 
     /// The announced entries, newest release first, in each release's order.
@@ -82,12 +92,20 @@ final class WhatsNewModel {
 }
 
 extension WhatsNewCatalog {
-    /// The notes as the application bundles them (`Shared/WhatsNew.json`);
-    /// none if the file is missing or unreadable.
+    /// The files of entries that only some builds bundle, next to
+    /// `WhatsNew.json` (`WhatsNewAddition`): the JIT's, which the AltStore
+    /// configuration leaves out.
+    nonisolated static let additionNames = ["WhatsNewJIT"]
+
+    /// The notes as the application bundles them (`Shared/WhatsNew.json` and
+    /// the addition files this build has); none if the file is missing or
+    /// unreadable.
     nonisolated static func load(from bundle: Bundle = .main) -> [WhatsNewRelease] {
         guard let url = bundle.url(forResource: "WhatsNew", withExtension: "json"),
               let data = try? Data(contentsOf: url),
-              let releases = try? decode(data)
+              let additions = try? additionNames.compactMap({ bundle.url(forResource: $0, withExtension: "json") })
+                  .map({ try Data(contentsOf: $0) }),
+              let releases = try? decode(data, additions: additions)
         else {
             assertionFailure("WhatsNew.json is missing or unreadable")
             return []

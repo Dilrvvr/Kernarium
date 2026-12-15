@@ -116,14 +116,9 @@ def validate_manifest(value: object) -> dict:
     if family == "android-6.18" and kernel_slice != "arm64":
         fail("the android-6.18 family requires the arm64 slice")
     directory_name = require_string(manifest["directory_name"], "directory name")
-    expected_directory = (
-        f"{family}-{kernel_slice}-{page_size // 1024}k-{release_id}"
-    )
+    expected_directory = f"{family}-{kernel_slice}-{page_size // 1024}k-{release_id}"
     if directory_name != expected_directory:
-        fail(
-            "artifact directory name does not match family, slice, page size, "
-            "and release ID"
-        )
+        fail("artifact directory name does not match family, slice, page size, and release ID")
     require_string(manifest["published_at_utc"], "publication timestamp")
     require_string(manifest["release"], "kernel release")
     if manifest["elf_role"] != "darwin-uml":
@@ -220,9 +215,7 @@ def verify_config(path: Path, kernel_slice: str) -> None:
         "CONFIG_MODULES": "n",
         "CONFIG_PAGE_SHIFT": "12",
         "CONFIG_PAGE_SIZE_4KB": "y",
-        "CONFIG_UML_X86_64_USERSPACE_ONLY": (
-            "y" if kernel_slice == "x86_64" else "n"
-        ),
+        "CONFIG_UML_X86_64_USERSPACE_ONLY": ("y" if kernel_slice == "x86_64" else "n"),
         "CONFIG_BPF": "y",
         "CONFIG_BPF_SYSCALL": "y",
         "CONFIG_CGROUP_BPF": "y",
@@ -237,9 +230,7 @@ def verify_config(path: Path, kernel_slice: str) -> None:
         fail(f"kernel artifact contains loadable-module values: {modular[:8]}")
 
 
-def verify_config_policy(
-    config_path: Path, required_path: Path, forbidden_path: Path
-) -> None:
+def verify_config_policy(config_path: Path, required_path: Path, forbidden_path: Path) -> None:
     """Check a kernel config against a product's two symbol lists.
 
     Every symbol of the required list must resolve to y, and every symbol of the
@@ -287,9 +278,7 @@ def verify_elf_geometry(
         offset = program_offset + index * program_entry_size
         kind, flags = struct.unpack_from("<II", payload, offset)
         file_offset, virtual_address = struct.unpack_from("<QQ", payload, offset + 8)
-        file_size, memory_size, alignment = struct.unpack_from(
-            "<QQQ", payload, offset + 32
-        )
+        file_size, memory_size, alignment = struct.unpack_from("<QQQ", payload, offset + 32)
         if file_size > memory_size:
             raise error(f"ELF program header {index} has file size above memory size")
         bounded_slice(payload, file_offset, file_size, f"segment {index}", error)
@@ -358,13 +347,8 @@ def verify_runtime_image(payload: bytes) -> None:
     .BTF is allocated kernel data behind /sys/kernel/btf/vmlinux, which
     verify_config requires on every line.
     """
-    sections = {
-        name: (kind, flags, size)
-        for name, kind, flags, size in elf_sections(payload)
-    }
-    dwarf = sorted(
-        name for name in sections if name.startswith(DWARF_SECTION_PREFIXES)
-    )
+    sections = {name: (kind, flags, size) for name, kind, flags, size in elf_sections(payload)}
+    dwarf = sorted(name for name in sections if name.startswith(DWARF_SECTION_PREFIXES))
     if dwarf:
         fail(f"kernel image carries DWARF sections: {', '.join(dwarf[:8])}")
     btf = sections.get(".BTF")
@@ -485,24 +469,13 @@ def verify_compatible_identity(
 ) -> None:
     verify_abi_identity(manifest, abi_metadata_path)
     if manifest["family"] != expected_family:
-        fail(
-            f"artifact family {manifest['family']} differs from "
-            f"required {expected_family}"
-        )
+        fail(f"artifact family {manifest['family']} differs from required {expected_family}")
     if manifest["slice"] != expected_slice:
-        fail(
-            f"artifact slice {manifest['slice']} differs from "
-            f"required {expected_slice}"
-        )
+        fail(f"artifact slice {manifest['slice']} differs from required {expected_slice}")
     release = manifest["release"]
-    release_pattern = re.compile(
-        rf"^{re.escape(expected_release_series)}(?:$|[.-].*)"
-    )
+    release_pattern = re.compile(rf"^{re.escape(expected_release_series)}(?:$|[.-].*)")
     if release_pattern.fullmatch(release) is None:
-        fail(
-            f"kernel release {release} is outside required "
-            f"{expected_release_series} series"
-        )
+        fail(f"kernel release {release} is outside required {expected_release_series} series")
     if descriptor_path is not None:
         verify_descriptor(manifest, descriptor_path)
 
@@ -522,15 +495,11 @@ def _verify_bundle(
         fail("artifact directory basename differs from its manifest")
     verify_identity(manifest)
     verify_inventory(artifact_root, manifest)
-    release = (artifact_root / "kernel/kernel.release").read_text(
-        encoding="utf-8"
-    ).strip()
+    release = (artifact_root / "kernel/kernel.release").read_text(encoding="utf-8").strip()
     if release != manifest["release"]:
         fail("kernel release payload differs from its manifest")
     verify_config(artifact_root / "kernel/config", manifest["slice"])
-    payload = verify_elf(
-        artifact_root / "kernel/vmlinux", common_root, manifest["slice"]
-    )
+    payload = verify_elf(artifact_root / "kernel/vmlinux", common_root, manifest["slice"])
     verify_runtime_image(payload)
     return manifest
 
@@ -544,9 +513,7 @@ def verify_artifact(
     return _verify_bundle(
         artifact_root,
         common_root,
-        lambda manifest: verify_tracked_identity(
-            manifest, kernel_metadata_path, abi_metadata_path
-        ),
+        lambda manifest: verify_tracked_identity(manifest, kernel_metadata_path, abi_metadata_path),
     )
 
 
@@ -647,23 +614,17 @@ def publish_artifact(
         if not path.is_file() or path.is_symlink():
             fail_publish(f"build payload is missing or unsafe for {relative}: {path}")
     for root, directories, files in os.walk(build, followlinks=False):
-        directories[:] = [
-            name for name in directories if not (Path(root) / name).is_symlink()
-        ]
+        directories[:] = [name for name in directories if not (Path(root) / name).is_symlink()]
         for name in files:
             if name.endswith(".ko") or ".ko." in name:
-                fail_publish(
-                    f"loadable module output is forbidden: {Path(root) / name}"
-                )
+                fail_publish(f"loadable module output is forbidden: {Path(root) / name}")
 
     # A config check is cheap, so a wrong configuration fails before the copy.
     # The image is checked once, as published, by verify_artifact below:
     # stripping DWARF changes nothing verify_elf reads, and the unstripped
     # build image carries the full DWARF.
     verify_config(source_paths["kernel/config"], kernel_slice)
-    release = source_paths["kernel/kernel.release"].read_text(
-        encoding="utf-8"
-    ).strip()
+    release = source_paths["kernel/kernel.release"].read_text(encoding="utf-8").strip()
     check_release(release, metadata)
 
     directory_name = f"{family}-{kernel_slice}-4k-{release_id}"
@@ -673,9 +634,7 @@ def publish_artifact(
     destination = output_root / directory_name
     if destination.exists() or destination.is_symlink():
         fail_publish("kernel artifact destination already exists")
-    staging_parent = Path(
-        tempfile.mkdtemp(prefix=f".{directory_name}.", dir=output_root)
-    )
+    staging_parent = Path(tempfile.mkdtemp(prefix=f".{directory_name}.", dir=output_root))
     staging = staging_parent / directory_name
     staging.mkdir()
     try:
@@ -686,9 +645,7 @@ def publish_artifact(
             if relative == "kernel/vmlinux":
                 # DWARF is only pahole's input. verify_artifact below proves
                 # that the image keeps .BTF and carries no DWARF.
-                publish_runtime_image(
-                    objcopy, source_paths[relative], destination_path
-                )
+                publish_runtime_image(objcopy, source_paths[relative], destination_path)
             else:
                 shutil.copyfile(source_paths[relative], destination_path)
                 shutil.copymode(source_paths[relative], destination_path)
@@ -708,9 +665,9 @@ def publish_artifact(
             "directory_name": directory_name,
             "family": family,
             "slice": kernel_slice,
-            "published_at_utc": datetime.datetime.now(
-                datetime.timezone.utc
-            ).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "published_at_utc": datetime.datetime.now(datetime.timezone.utc)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z"),
             "release": release,
             "page_size": GUEST_PAGE_SIZE,
             "elf_role": "darwin-uml",

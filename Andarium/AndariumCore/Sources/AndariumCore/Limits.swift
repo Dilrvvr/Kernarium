@@ -18,9 +18,7 @@ public enum Limits {
     /// `capacityStepGiB`, through the largest the system the application
     /// carries accepts (its data disk's maximum), and never above the range.
     public static func capacityStopsGiB(releaseMaximumGiB: Int = capacityRangeGiB.upperBound) -> [Int] {
-        let top = min(releaseMaximumGiB, capacityRangeGiB.upperBound)
-        guard top >= capacityRangeGiB.lowerBound else { return [capacityRangeGiB.lowerBound] }
-        return Array(stride(from: capacityRangeGiB.lowerBound, through: top, by: capacityStepGiB))
+        CapacityStops.gibibytes(in: capacityRangeGiB, step: capacityStepGiB, cappedAt: releaseMaximumGiB)
     }
 
     /// The shape of what the runtime admits for a guest's memory, in steps of

@@ -3,6 +3,7 @@
 #include "jit_semantic_reservation.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 
 #include <algorithm>
 #include <array>
@@ -122,6 +123,32 @@ RunResult load_literal(CpuState &cpu, GuestMemory &memory,
 			value = static_cast<std::uint64_t>(sign_extend(value, 32));
 		cpu.write_register(destination, value, false);
 	}
+	cpu.pc += 4;
+	return continue_after(pc, instruction);
+}
+
+RunResult load_pauth(CpuState &cpu, GuestMemory &memory, std::uint32_t instruction)
+{
+	const auto pc = cpu.pc;
+	const unsigned base_register = (instruction >> 5) & 31U;
+	const unsigned transfer = instruction & 31U;
+	const auto base = cpu.read_register(base_register, true);
+	if (base_register == 31U && (base & 15U) != 0)
+		return alignment_fault(base, instruction, false);
+	const auto adjusted = base + static_cast<std::uint64_t>(
+		detail::pauth_load_offset(instruction));
+	std::array<std::byte, 8> bytes;
+	std::uint64_t address{};
+	std::uint64_t fault_address{};
+	if (!simd_structure_address(cpu, memory, adjusted, bytes.size(), bytes.size(),
+				    MemoryAccess::read, address, fault_address))
+		return memory_fault(fault_address, instruction, false);
+	if (!memory.read(address, bytes))
+		return memory_fault(address, instruction, false);
+	cpu.write_register(transfer, decode_little_endian(bytes), false);
+	if ((instruction & 0x800U) != 0 &&
+	    (base_register != transfer || base_register == 31U))
+		cpu.write_register(base_register, adjusted, true);
 	cpu.pc += 4;
 	return continue_after(pc, instruction);
 }

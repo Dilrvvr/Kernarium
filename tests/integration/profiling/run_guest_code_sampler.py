@@ -9,6 +9,7 @@ instruction words, so the split it reports must be close to that ratio.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -36,8 +37,7 @@ THREAD_POINTER = 0x5A5A0000
 
 
 def load_symbolizer():
-    spec = importlib.util.spec_from_file_location(
-        "symbolize_guest_samples", SYMBOLIZER)
+    spec = importlib.util.spec_from_file_location("symbolize_guest_samples", SYMBOLIZER)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -88,19 +88,18 @@ def main() -> int:
                 thread = profile.blocks[index].thread
                 if thread != THREAD_POINTER:
                     raise RuntimeError(
-                        f"{name} was sampled under thread {thread:#x}, "
-                        f"expected {THREAD_POINTER:#x}")
+                        f"{name} was sampled under thread {thread:#x}, expected {THREAD_POINTER:#x}"
+                    )
         attributed = counts["hot_loop"] + counts["cold_loop"]
-        print(f"{profile.header}; hot_loop {counts['hot_loop']}, "
-              f"cold_loop {counts['cold_loop']}")
+        print(f"{profile.header}; hot_loop {counts['hot_loop']}, cold_loop {counts['cold_loop']}")
         if attributed < MINIMUM_ATTRIBUTED:
-            raise RuntimeError(
-                f"only {attributed} samples were attributed to the workload")
+            raise RuntimeError(f"only {attributed} samples were attributed to the workload")
         share = counts["hot_loop"] / attributed
         if abs(share - HOT_SHARE) > SHARE_TOLERANCE:
             raise RuntimeError(
                 f"hot_loop received {share:.3f} of the workload's samples, "
-                f"expected {HOT_SHARE} +/- {SHARE_TOLERANCE}")
+                f"expected {HOT_SHARE} +/- {SHARE_TOLERANCE}"
+            )
         print(f"guest code sampler attributed {share:.3f} to hot_loop")
     return 0
 

@@ -41,7 +41,17 @@ ARTWORK_INTERVAL_MS = 1000
 ARTWORK_BYTES_PER_MINUTE = 4194304
 COMMANDS_PER_SECOND = 8
 
-OP_PLAY, OP_PAUSE, OP_TOGGLE, OP_NEXT, OP_PREVIOUS, OP_SEEK, OP_SKIP_FORWARD, OP_SKIP_BACKWARD, OP_STOP = range(1, 10)
+(
+    OP_PLAY,
+    OP_PAUSE,
+    OP_TOGGLE,
+    OP_NEXT,
+    OP_PREVIOUS,
+    OP_SEEK,
+    OP_SKIP_FORWARD,
+    OP_SKIP_BACKWARD,
+    OP_STOP,
+) = range(1, 10)
 STATUS_SENT, STATUS_NO_SESSION, STATUS_NOT_SUPPORTED, STATUS_FAILED = range(4)
 
 # PlaybackState actions.
@@ -112,6 +122,7 @@ def is_package_name(text: str) -> bool:
 
 # ---- Decoding (guest to host).
 
+
 class Cursor:
     """A payload being read: every read is bounds-checked, and the end must be exact."""
 
@@ -121,7 +132,7 @@ class Cursor:
     def take(self, count: int) -> bytes:
         if count < 0 or self.at + count > len(self.payload):
             raise FrameError("the payload ends before its fields do")
-        chunk = self.payload[self.at:self.at + count]
+        chunk = self.payload[self.at : self.at + count]
         self.at += count
         return chunk
 
@@ -176,7 +187,9 @@ def decode(kind: int, payload: bytes) -> Hello | Now | Picture | Result | Unknow
         if not (1 <= width <= MAX_ARTWORK_SIDE and 1 <= height <= MAX_ARTWORK_SIDE):
             raise FrameError(f"an ARTWORK of {width} by {height}")
         if len(payload) != 8 + width * height * 4:
-            raise FrameError(f"an ARTWORK of {width} by {height} with {len(payload) - 8} bytes of picture")
+            raise FrameError(
+                f"an ARTWORK of {width} by {height} with {len(payload) - 8} bytes of picture"
+            )
         return Picture(id_, width, height, payload[8:])
     if kind == RESULT:
         id_, status = cursor.unpack("IB")
@@ -213,8 +226,23 @@ def decode_now(cursor: Cursor) -> Now:
     if duration != -1 and not 1 <= duration <= MAX_MS:
         raise FrameError(f"a NOW with the duration {duration}")
     cursor.finish()
-    return Now(serial, True, package, state, position, speed, actions, usage, content, playback_type, title, artist,
-               album, duration, artwork)
+    return Now(
+        serial,
+        True,
+        package,
+        state,
+        position,
+        speed,
+        actions,
+        usage,
+        content,
+        playback_type,
+        title,
+        artist,
+        album,
+        duration,
+        artwork,
+    )
 
 
 class Splitter:
@@ -230,8 +258,8 @@ class Splitter:
             kind, length = parse_header(bytes(self.buffer[:HEADER_BYTES]))
             if len(self.buffer) < HEADER_BYTES + length:
                 break
-            frames.append((kind, bytes(self.buffer[HEADER_BYTES:HEADER_BYTES + length])))
-            del self.buffer[:HEADER_BYTES + length]
+            frames.append((kind, bytes(self.buffer[HEADER_BYTES : HEADER_BYTES + length])))
+            del self.buffer[: HEADER_BYTES + length]
         return frames
 
     @property
@@ -240,6 +268,7 @@ class Splitter:
 
 
 # ---- Encoding (host to guest, and the tool's frames for a stand-in).
+
 
 def frame(kind: int, payload: bytes) -> bytes:
     return MAGIC + struct.pack("<BBI", kind, 0, len(payload)) + payload
@@ -263,14 +292,29 @@ def encode(value: Hello | Now | Picture | Result) -> bytes:
         return frame(ARTWORK, struct.pack("<IHH", value.id, value.width, value.height) + value.rgba)
     if not value.present:
         return frame(NOW, struct.pack("<IB", value.serial, 0))
-    return frame(NOW, struct.pack("<IB", value.serial, 1) + string(value.package)
-                 + struct.pack("<BqfQHHB", value.state, value.position, value.speed, value.actions, value.usage,
-                               value.content, value.playback_type)
-                 + string(value.title) + string(value.artist) + string(value.album)
-                 + struct.pack("<qI", value.duration, value.artwork))
+    return frame(
+        NOW,
+        struct.pack("<IB", value.serial, 1)
+        + string(value.package)
+        + struct.pack(
+            "<BqfQHHB",
+            value.state,
+            value.position,
+            value.speed,
+            value.actions,
+            value.usage,
+            value.content,
+            value.playback_type,
+        )
+        + string(value.title)
+        + string(value.artist)
+        + string(value.album)
+        + struct.pack("<qI", value.duration, value.artwork),
+    )
 
 
 # ---- The golden file.
+
 
 def load_golden(path: pathlib.Path) -> dict[str, tuple[str, bytes]]:
     """name -> (the fields as written, the bytes). A vector is `name: fields => hex`, or `name: hex` for the kinds
@@ -290,6 +334,7 @@ def load_golden(path: pathlib.Path) -> dict[str, tuple[str, bytes]]:
 
 
 # ---- A whole stream.
+
 
 class StreamJudge:
     """What the header says of a stream as a whole, judged frame by frame as each arrives: HELLO first and once, the
@@ -324,10 +369,14 @@ class StreamJudge:
             self.next_serial = (self.next_serial + 1) & 0xFFFFFFFF
             if self.waiting is not None:
                 if value.artwork != self.waiting.id:
-                    raise FrameError(f"the NOW names picture {value.artwork}, the ARTWORK before it is {self.waiting.id}")
+                    raise FrameError(
+                        f"the NOW names picture {value.artwork}, the ARTWORK before it is {self.waiting.id}"
+                    )
                 self.kept, self.waiting = self.waiting, None
             elif value.artwork != 0 and (self.kept is None or value.artwork != self.kept.id):
-                raise FrameError(f"the NOW names picture {value.artwork}, which the host does not hold")
+                raise FrameError(
+                    f"the NOW names picture {value.artwork}, which the host does not hold"
+                )
             if not value.present and value.artwork:
                 raise FrameError("a NOW with no session that names a picture")
             self.now_times.append(at)
@@ -337,11 +386,15 @@ class StreamJudge:
         span = 4 * NOW_INTERVAL_MS / 1000 - JITTER_SECONDS
         for index in range(4, len(self.now_times)):
             if self.now_times[index] - self.now_times[index - 4] < span:
-                raise FrameError(f"5 NOW within {self.now_times[index] - self.now_times[index - 4]:.2f} s")
+                raise FrameError(
+                    f"5 NOW within {self.now_times[index] - self.now_times[index - 4]:.2f} s"
+                )
         for earlier, later in zip(self.picture_times, self.picture_times[1:]):
             if later[0] - earlier[0] < ARTWORK_INTERVAL_MS / 1000 - JITTER_SECONDS:
                 raise FrameError(f"two ARTWORK {later[0] - earlier[0]:.2f} s apart")
         for index, (at, _) in enumerate(self.picture_times):
-            window = sum(size for when, size in self.picture_times[index:] if when < at + 60 - JITTER_SECONDS)
+            window = sum(
+                size for when, size in self.picture_times[index:] if when < at + 60 - JITTER_SECONDS
+            )
             if window > ARTWORK_BYTES_PER_MINUTE:
                 raise FrameError(f"{window} bytes of ARTWORK within a minute")

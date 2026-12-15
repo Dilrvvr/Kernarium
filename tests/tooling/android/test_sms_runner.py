@@ -50,8 +50,15 @@ def jdk_tool(name: str) -> str | None:
     path = shutil.which(name)
     if path is None:
         return None
-    probe = subprocess.run([path, "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+    probe = subprocess.run(
+        [path, "-version"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     return path if probe.returncode == 0 else None
 
 
@@ -72,13 +79,17 @@ class GoldenTests(unittest.TestCase):
             with self.subTest(name):
                 golden = runner.golden_request(self.vectors, name)
                 self.assertEqual(
-                    runner.request(golden.attempt, golden.identifier, golden.sender, golden.text), golden.payload)
+                    runner.request(golden.attempt, golden.identifier, golden.sender, golden.text),
+                    golden.payload,
+                )
 
     def test_frames(self) -> None:
         for name in self.names("frame-"):
             with self.subTest(name):
                 payload, _, whole = self.vectors[name].partition("=>")
-                self.assertEqual(runner.frame(bytes.fromhex(payload.strip())), bytes.fromhex(whole.strip()))
+                self.assertEqual(
+                    runner.frame(bytes.fromhex(payload.strip())), bytes.fromhex(whole.strip())
+                )
 
     def test_answers_read_back_and_write_the_same_bytes(self) -> None:
         expected = {
@@ -94,12 +105,17 @@ class GoldenTests(unittest.TestCase):
             "answer-uncertain-conflict": ("uncertain", "conflict"),
             "answer-unsettled-store": ("unsettled", "store"),
         }
-        self.assertEqual(sorted(expected), sorted(n for n in self.names("answer-") if n != "answer-refused-version"))
+        self.assertEqual(
+            sorted(expected),
+            sorted(n for n in self.names("answer-") if n != "answer-refused-version"),
+        )
         for name, (kind, detail) in expected.items():
             with self.subTest(name):
                 payload = bytes.fromhex(self.vectors[name].partition("=>")[2].strip())
                 answer = runner.parse_answer(payload)
-                self.assertEqual((answer.kind, answer.identifier, answer.detail), (kind, ID, detail))
+                self.assertEqual(
+                    (answer.kind, answer.identifier, answer.detail), (kind, ID, detail)
+                )
                 self.assertEqual(answer.payload(), payload)
         refused = bytes.fromhex(self.vectors["answer-refused-version"].partition("=>")[2].strip())
         self.assertEqual(runner.parse_answer(refused).kind, "refused-version")
@@ -109,17 +125,38 @@ class GoldenTests(unittest.TestCase):
         self.assertEqual(len(runner.answer_bytes("not-handed-over", ID, "invalid")), 58)
 
     def test_answers_that_the_contract_does_not_name(self) -> None:
-        for payload in (b"", b"2.handed-over." + ID.encode() + b".0", b"2.handed-over." + ID.encode() + b".12",
-                        b"2.handed-over." + ID.encode() + b".01", b"2.uncertain." + ID.encode() + b".other",
-                        b"2.unsettled." + ID.encode() + b".plan", b"2.handed-over.x.1", b"3.handed-over." + ID.encode()
-                        + b".1", b"2.handed-over." + ID.encode() + b".1.x", b"2.refused-version.x", b"\xff"):
+        for payload in (
+            b"",
+            b"2.handed-over." + ID.encode() + b".0",
+            b"2.handed-over." + ID.encode() + b".12",
+            b"2.handed-over." + ID.encode() + b".01",
+            b"2.uncertain." + ID.encode() + b".other",
+            b"2.unsettled." + ID.encode() + b".plan",
+            b"2.handed-over.x.1",
+            b"3.handed-over." + ID.encode() + b".1",
+            b"2.handed-over." + ID.encode() + b".1.x",
+            b"2.refused-version.x",
+            b"\xff",
+        ):
             with self.subTest(payload):
                 self.assertEqual(runner.parse_answer(payload).kind, "malformed")
 
     def test_answer_headers(self) -> None:
-        self.assertEqual(runner.frame_length(bytes.fromhex(self.vectors["header-answer-4096"])), 4096)
-        self.assertEqual(runner.frame_length(bytes.fromhex(self.vectors["frame-answer-zero"].partition("=>")[2].strip())), 0)
-        for name in ("reject-magic", "reject-version", "reject-version-0", "reject-answer-length-4097"):
+        self.assertEqual(
+            runner.frame_length(bytes.fromhex(self.vectors["header-answer-4096"])), 4096
+        )
+        self.assertEqual(
+            runner.frame_length(
+                bytes.fromhex(self.vectors["frame-answer-zero"].partition("=>")[2].strip())
+            ),
+            0,
+        )
+        for name in (
+            "reject-magic",
+            "reject-version",
+            "reject-version-0",
+            "reject-answer-length-4097",
+        ):
             with self.subTest(name):
                 self.assertIsNone(runner.frame_length(bytes.fromhex(self.vectors[name])))
         self.assertIsNone(runner.frame_length(b"KSMS\x01\x00"))
@@ -150,28 +187,44 @@ class RecordTests(unittest.TestCase):
 
     def test_digest_vectors_of_the_service(self) -> None:
         for sender, text, wanted in (
-                ("Bank", "hello", "35dfc8aa85463b0b36567dc603805cfb487b5855dffbbaf6cf70ef0ff9aa4285"),
-                ("+15551234567", "café \U0001F600", "4c4d991afaa947c78c569baf4b8f938e9b8608710f68d32e5bf5356d63d540db"),
-                ("", "", "d3baf49451436e834d2c79fff543d2f3e0fe317a552d6919b2a4721e91ceb68a")):
+            ("Bank", "hello", "35dfc8aa85463b0b36567dc603805cfb487b5855dffbbaf6cf70ef0ff9aa4285"),
+            (
+                "+15551234567",
+                "café \U0001f600",
+                "4c4d991afaa947c78c569baf4b8f938e9b8608710f68d32e5bf5356d63d540db",
+            ),
+            ("", "", "d3baf49451436e834d2c79fff543d2f3e0fe317a552d6919b2a4721e91ceb68a"),
+        ):
             self.assertEqual(runner.digest(sender, text), wanted)
         self.assertNotEqual(runner.digest("a", "bc"), runner.digest("ab", "c"))
 
     def test_round_trip(self) -> None:
-        entries = [("p", ID, runner.digest("a", "b"), 1), ("h", OTHER, runner.digest("c", "d"), 11),
-                   ("u", "0" * 32, runner.digest("e", "f"), 0)]
+        entries = [
+            ("p", ID, runner.digest("a", "b"), 1),
+            ("h", OTHER, runner.digest("c", "d"), 11),
+            ("u", "0" * 32, runner.digest("e", "f"), 0),
+        ]
         data = runner.make_record(entries)
         self.assertTrue(data.startswith(b"kernarium-sms-record 1\n"))
         self.assertRegex(data.decode(), r"end [0-9a-f]{8}\n$")
         self.assertEqual(runner.parse_record(data), entries)
 
     def test_the_largest_record_is_the_documented_size(self) -> None:
-        entries = [("u", f"{i:032x}", runner.digest("a", str(i)), 11) for i in range(runner.RECORD_CAPACITY)]
+        entries = [
+            ("u", f"{i:032x}", runner.digest("a", str(i)), 11)
+            for i in range(runner.RECORD_CAPACITY)
+        ]
         self.assertEqual(len(runner.make_record(entries)), runner.MAXIMUM_RECORD_BYTES)
         self.assertEqual(runner.MAXIMUM_RECORD_BYTES, 26404)
         with self.assertRaises(runner.Failure):
-            runner.parse_record(runner.make_record(entries + [("u", ID, runner.digest("a", "b"), 1)]))
+            runner.parse_record(
+                runner.make_record(entries + [("u", ID, runner.digest("a", "b"), 1)])
+            )
         # Short lines: 257 of them fit the size, so only the count refuses them.
-        short = [("u", f"{i:032x}", runner.digest("a", str(i)), 1) for i in range(runner.RECORD_CAPACITY + 1)]
+        short = [
+            ("u", f"{i:032x}", runner.digest("a", str(i)), 1)
+            for i in range(runner.RECORD_CAPACITY + 1)
+        ]
         self.assertLess(len(runner.make_record(short)), runner.MAXIMUM_RECORD_BYTES)
         with self.assertRaises(runner.Failure) as refused:
             runner.parse_record(runner.make_record(short))
@@ -179,9 +232,12 @@ class RecordTests(unittest.TestCase):
 
     def test_a_record_the_service_would_refuse(self) -> None:
         good = runner.make_record([("p", ID, runner.digest("a", "b"), 1)])
-        for label, data in (("a flipped byte", good.replace(b"p " + ID.encode(), b"h " + ID.encode())),
-                            ("no trailer", good[:-13]), ("another header", good.replace(b" 1\n", b" 2\n", 1)),
-                            ("a bad line", runner.make_record([("p", ID, "x", 1)]))):
+        for label, data in (
+            ("a flipped byte", good.replace(b"p " + ID.encode(), b"h " + ID.encode())),
+            ("no trailer", good[:-13]),
+            ("another header", good.replace(b" 1\n", b" 2\n", 1)),
+            ("a bad line", runner.make_record([("p", ID, "x", 1)])),
+        ):
             with self.subTest(label):
                 with self.assertRaises(runner.Failure):
                     runner.parse_record(data)
@@ -233,22 +289,45 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(len(runner.STEP_LINE.findall(LOG)), 4)
 
     def test_epoch_lines(self) -> None:
-        self.assertEqual([when for when, _ in runner.epoch_lines(EPOCH, "AndariumSms")], [1731758405.25, 1731758405.3])
+        self.assertEqual(
+            [when for when, _ in runner.epoch_lines(EPOCH, "AndariumSms")],
+            [1731758405.25, 1731758405.3],
+        )
 
     def test_the_holders_start_is_read_from_the_console(self) -> None:
         """The holder's own log line ages out of the log ring; init's console lines stay for the whole run."""
         starts = runner.holder_starts(CONSOLE)
-        self.assertEqual((starts.seconds, starts.pids, starts.socket_created), ((6.674025,), (77,), True))
+        self.assertEqual(
+            (starts.seconds, starts.pids, starts.socket_created), ((6.674025,), (77,), True)
+        )
         self.assertEqual(runner.holder_boot_problems(CONSOLE, 77), [])
-        self.assertEqual(runner.holder_boot_problems(CONSOLE, None), [], "the pid is compared only when it is known")
-        self.assertIn("no init line that started the holder", runner.holder_boot_problems("", 77)[0])
+        self.assertEqual(
+            runner.holder_boot_problems(CONSOLE, None),
+            [],
+            "the pid is compared only when it is known",
+        )
+        self.assertIn(
+            "no init line that started the holder", runner.holder_boot_problems("", 77)[0]
+        )
         self.assertIn("pid 78, init started pid 77", runner.holder_boot_problems(CONSOLE, 78)[0])
         twice = CONSOLE + CONSOLE.replace("pid 77", "pid 91")
-        self.assertIn("started the holder 2 times (pids [77, 91])", runner.holder_boot_problems(twice, 91)[0])
-        self.assertIn("handoff socket with mode 660", runner.holder_boot_problems(
-            "\n".join(line for line in CONSOLE.splitlines() if "Created socket" not in line), 77)[0])
-        self.assertIn("handoff socket", runner.holder_boot_problems(CONSOLE.replace("mode 660", "mode 666"), 77)[0])
-        self.assertIn("handoff socket", runner.holder_boot_problems(CONSOLE.replace("user 1000", "user 2000"), 77)[0])
+        self.assertIn(
+            "started the holder 2 times (pids [77, 91])", runner.holder_boot_problems(twice, 91)[0]
+        )
+        self.assertIn(
+            "handoff socket with mode 660",
+            runner.holder_boot_problems(
+                "\n".join(line for line in CONSOLE.splitlines() if "Created socket" not in line), 77
+            )[0],
+        )
+        self.assertIn(
+            "handoff socket",
+            runner.holder_boot_problems(CONSOLE.replace("mode 660", "mode 666"), 77)[0],
+        )
+        self.assertIn(
+            "handoff socket",
+            runner.holder_boot_problems(CONSOLE.replace("user 1000", "user 2000"), 77)[0],
+        )
 
     def test_the_boot_order_compares_uptimes(self) -> None:
         # H7 keys on the holder, which init starts with the boot; the event's message is the milliseconds since boot.
@@ -260,17 +339,34 @@ class ReaderTests(unittest.TestCase):
 
     def test_the_holders_status(self) -> None:
         self.assertEqual(runner.holder_status_problems(STATUS), [])
-        self.assertEqual(runner.holder_status_problems(STATUS.replace("Groups:\t", "Groups:\t9999")), [])
-        self.assertIn("group ids are ['0', '0', '0', '0'], not nobody (9999)",
-                      runner.holder_status_problems(STATUS.replace("Gid:\t9999\t9999\t9999\t9999", "Gid:\t0\t0\t0\t0"))[0])
-        self.assertIn("user ids are", runner.holder_status_problems(STATUS.replace("Uid:\t9999", "Uid:\t1000", 1))[0])
-        self.assertIn("supplementary groups ['3003']", runner.holder_status_problems(STATUS.replace("Groups:\t", "Groups:\t3003"))[0])
-        self.assertIn("no Gid line", runner.holder_status_problems("Uid:\t9999\t9999\t9999\t9999\n")[0])
+        self.assertEqual(
+            runner.holder_status_problems(STATUS.replace("Groups:\t", "Groups:\t9999")), []
+        )
+        self.assertIn(
+            "group ids are ['0', '0', '0', '0'], not nobody (9999)",
+            runner.holder_status_problems(
+                STATUS.replace("Gid:\t9999\t9999\t9999\t9999", "Gid:\t0\t0\t0\t0")
+            )[0],
+        )
+        self.assertIn(
+            "user ids are",
+            runner.holder_status_problems(STATUS.replace("Uid:\t9999", "Uid:\t1000", 1))[0],
+        )
+        self.assertIn(
+            "supplementary groups ['3003']",
+            runner.holder_status_problems(STATUS.replace("Groups:\t", "Groups:\t3003"))[0],
+        )
+        self.assertIn(
+            "no Gid line", runner.holder_status_problems("Uid:\t9999\t9999\t9999\t9999\n")[0]
+        )
 
     def test_the_record_place(self) -> None:
         self.assertIsNone(runner.check_record_location(EPOCH))
         wrong = EPOCH.replace("kernarium_sms_data_file", "system_app_data_file")
-        self.assertIn("not /data/user_de/0/android.kernarium.sms/files labelled", runner.check_record_location(wrong))
+        self.assertIn(
+            "not /data/user_de/0/android.kernarium.sms/files labelled",
+            runner.check_record_location(wrong),
+        )
         self.assertIn("no 'record in'", runner.check_record_location(""))
 
     PS = """\
@@ -281,6 +377,7 @@ u:r:traced:s0                  traced         310      1   10000   1000 0       
 u:r:kernarium_gamepad:s0       nobody         320      1   10000   1000 0                   0 S kernarium_gamepad
 u:r:hal_thermal_default:s0     system         330      1   10000   1000 0                   0 S thermal
 u:r:kernarium_sms_listener:s0  nobody         340      1   10000   1000 0                   0 S kernarium_sms_listener
+u:r:kernarium_speech_relay:s0  nobody         350      1   10000   1000 0                   0 S kernarium_speech_relay
 u:r:system_app:s0              system         950    300   10000   1000 0                   0 S com.android.settings
 """
 
@@ -288,26 +385,65 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
     SERVICE = "u:r:kernarium_sms:s0           system         900    300   10000   1000 0                   0 S android.kernarium.sms\n"
 
     def test_the_listener_inventory(self) -> None:
-        self.assertEqual([p.name for p in runner.parse_ps(self.PS)][-2:], ["kernarium_sms_listener", "com.android.settings"])
-        # The holder is required; the service is allowed and not required: at idle there is no process of it.
-        self.assertEqual(runner.inventory_problems(self.PS), [])
-        self.assertEqual(runner.inventory_problems(self.PS + self.SERVICE), [])
-        extra = self.PS + "u:r:virtualizationservice:s0   system   960  1  1 1 0 0 S virtmgr\n"
-        self.assertIn("virtmgr (pid 960) runs in virtualizationservice, which may use vsock",
-                      runner.inventory_problems(extra))
-        self.assertIn("a crosvm process runs (pid 961)",
-                      runner.inventory_problems(self.PS + "u:r:crosvm:s0  system  961  1  1 1 0 0 S crosvm\n"))
-        self.assertIn("no process runs in kernarium_sms_listener",
-                      runner.inventory_problems(self.PS.replace("kernarium_sms_listener:s0", "system_app:s0")))
-        # The service may not create a vsock socket any more, so a domain list that names it is not the policy's.
+        legacy = (
+            "\n".join(line for line in self.PS.splitlines() if "kernarium_speech_relay" not in line)
+            + "\n"
+        )
+        self.assertEqual(runner.inventory_problems(legacy + self.SERVICE), [])
+        self.assertEqual(runner.inventory_problems(self.PS + self.SERVICE, True), [])
+        self.assertIn(
+            "no process runs in kernarium_speech_relay", runner.inventory_problems(legacy, True)
+        )
+        self.assertIn(
+            "kernarium_speech_relay (pid 350) runs in kernarium_speech_relay, which may use vsock",
+            runner.inventory_problems(self.PS),
+        )
+        extra = legacy + "u:r:virtualizationservice:s0   system   960  1  1 1 0 0 S virtmgr\n"
+        self.assertIn(
+            "virtmgr (pid 960) runs in virtualizationservice, which may use vsock",
+            runner.inventory_problems(extra),
+        )
+        self.assertIn(
+            "a crosvm process runs (pid 961)",
+            runner.inventory_problems(legacy + "u:r:crosvm:s0  system  961  1  1 1 0 0 S crosvm\n"),
+        )
+        self.assertIn(
+            "no process runs in kernarium_sms_listener",
+            runner.inventory_problems(legacy.replace("kernarium_sms_listener:s0", "system_app:s0")),
+        )
         self.assertNotIn("kernarium_sms", runner.VSOCK_TYPES)
         self.assertIn("kernarium_sms_listener", runner.VSOCK_TYPES & runner.RUNNING_VSOCK_TYPES)
+        self.assertIn("kernarium_speech_relay", runner.VSOCK_TYPES)
 
     def test_the_port_inventory(self) -> None:
-        self.assertEqual(runner.port_problems(set(range(5555, 5561))), [])
-        self.assertEqual(runner.port_problems(set(range(5555, 5561)) | {5599}),
-                         ["vsock port 5599 answered and is not one of the guest's"])
-        self.assertEqual(runner.port_problems(set(range(5555, 5560))), ["vsock port 5560 did not answer"])
+        ordinary = set(range(5555, 5561))
+        for speech in (True, False):
+            usual = ordinary | ({5564} if speech else set())
+            clipboard = usual | {5562}
+            self.assertEqual(runner.port_problems(usual, False, speech), [])
+            self.assertEqual(runner.port_problems(clipboard, True, speech), [])
+            self.assertEqual(
+                runner.port_problems(usual, True, speech), ["vsock port 5562 did not answer"]
+            )
+            self.assertEqual(
+                runner.port_problems(clipboard, False, speech),
+                ["vsock port 5562 answered and is not one of the guest's"],
+            )
+            self.assertEqual(
+                runner.port_problems(usual | {5563}, False, speech),
+                ["vsock port 5563 answered and is not one of the guest's"],
+            )
+            self.assertEqual(
+                runner.port_problems(usual - {5560}, False, speech),
+                ["vsock port 5560 did not answer"],
+            )
+        self.assertEqual(
+            runner.port_problems(ordinary, False, True), ["vsock port 5564 did not answer"]
+        )
+        self.assertEqual(
+            runner.port_problems(ordinary | {5564}, False, False),
+            ["vsock port 5564 answered and is not one of the guest's"],
+        )
 
     def test_adb_server_replies(self) -> None:
         self.assertEqual(runner.smart_request("host:transport:x"), b"0010host:transport:x")
@@ -316,12 +452,18 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
         self.assertEqual(runner.parse_smart_reply(b"OK"), ("SHORT", ""))
 
     def test_dumps(self) -> None:
-        self.assertEqual(runner.parse_total_pss("  Native Heap PSS: 7\n           TOTAL PSS:    18432            TOTAL RSS:    40960"),
-                         18432)
+        self.assertEqual(
+            runner.parse_total_pss(
+                "  Native Heap PSS: 7\n           TOTAL PSS:    18432            TOTAL RSS:    40960"
+            ),
+            18432,
+        )
         self.assertEqual(runner.parse_total_pss("        TOTAL    18432    1000"), 18432)
         self.assertIsNone(runner.parse_total_pss("nothing"))
-        inbox = ("Row: 0 address=+15551234567, body=hello\nRow: 1 address=Bank, body=hello\n"
-                 "Row: 2 address=+15551234567, body=hello\n")
+        inbox = (
+            "Row: 0 address=+15551234567, body=hello\nRow: 1 address=Bank, body=hello\n"
+            "Row: 2 address=+15551234567, body=hello\n"
+        )
         self.assertEqual(runner.inbox_rows(inbox, "+15551234567", "hello"), 2)
         self.assertEqual(runner.inbox_rows(inbox, "+15551234567", "hell"), 0)
         received = "K1Yy aGk=\n"
@@ -335,23 +477,34 @@ u:r:system_app:s0              system         950    300   10000   1000 0       
         self.assertIsNone(runner.phone_problem("1878\n", "1878\r\n", 0, 0))
         self.assertIsNone(runner.phone_problem("1878", "1878", 2, 2))
         self.assertIn("not running before", runner.phone_problem("", "1878", 0, 0))
-        self.assertIn("was pid 1878 before the message and is 2041 after it",
-                      runner.phone_problem("1878", "2041", 0, 0))
+        self.assertIn(
+            "was pid 1878 before the message and is 2041 after it",
+            runner.phone_problem("1878", "2041", 0, 0),
+        )
         self.assertIn("is gone after it", runner.phone_problem("1878", "", 0, 0))
         self.assertIn("gained 1 line(s)", runner.phone_problem("1878", "1878", 0, 1))
-        crash = ("11-18 20:10:40 E AndroidRuntime: FATAL EXCEPTION: main\n"
-                 "11-18 20:10:40 E AndroidRuntime: Process: com.android.phone, PID: 9\n"
-                 "11-18 20:10:41 E AndroidRuntime: Process: com.example.other, PID: 10\n")
+        crash = (
+            "11-18 20:10:40 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            "11-18 20:10:40 E AndroidRuntime: Process: com.android.phone, PID: 9\n"
+            "11-18 20:10:41 E AndroidRuntime: Process: com.example.other, PID: 10\n"
+        )
         self.assertEqual(runner.crash_lines_naming(crash, runner.PHONE), 1)
         self.assertEqual(runner.crash_lines_naming("", runner.PHONE), 0)
 
     def test_the_kernel_configuration(self) -> None:
         accepted = "CONFIG_VSOCKETS=y\nCONFIG_VIRTIO_VSOCKETS=y\n# CONFIG_VHOST_VSOCK is not set\nCONFIG_OTHER=y\n"
         self.assertEqual(runner.kernel_config_problems(accepted + "CONFIG_X=y\n", accepted), [])
-        self.assertEqual(runner.kernel_config_problems("CONFIG_VSOCKETS=y\n# CONFIG_VHOST_VSOCK is not set\n", accepted),
-                         ["the kernel lacks 'CONFIG_VIRTIO_VSOCKETS=y'"])
-        self.assertTrue(runner.kernel_config_problems(accepted + "CONFIG_VHOST_VSOCK=m\n", accepted)[0]
-                        .startswith("the kernel has 'CONFIG_VHOST_VSOCK=m'"))
+        self.assertEqual(
+            runner.kernel_config_problems(
+                "CONFIG_VSOCKETS=y\n# CONFIG_VHOST_VSOCK is not set\n", accepted
+            ),
+            ["the kernel lacks 'CONFIG_VIRTIO_VSOCKETS=y'"],
+        )
+        self.assertTrue(
+            runner.kernel_config_problems(accepted + "CONFIG_VHOST_VSOCK=m\n", accepted)[
+                0
+            ].startswith("the kernel has 'CONFIG_VHOST_VSOCK=m'")
+        )
 
 
 def answer(kind: str, detail: str = "") -> object:
@@ -359,9 +512,11 @@ def answer(kind: str, detail: str = "") -> object:
 
 
 def hidden_line(pid: str) -> str:
-    return (f"11-18 20:09:43.700  {pid}  {pid} W d.kernarium.sms: Accessing hidden method "
-            "Landroid/system/Os;->accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)"
-            "Ljava/io/FileDescriptor; (unsupported, reflection, denied)\n")
+    return (
+        f"11-18 20:09:43.700  {pid}  {pid} W d.kernarium.sms: Accessing hidden method "
+        "Landroid/system/Os;->accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)"
+        "Ljava/io/FileDescriptor; (unsupported, reflection, denied)\n"
+    )
 
 
 class JudgementTests(unittest.TestCase):
@@ -380,11 +535,15 @@ class JudgementTests(unittest.TestCase):
         self.assertIn("2 hand-overs", problem(handed, earlier, 2))
         self.assertIn("a retry handed", problem(None, answer("handed-over", "1"), 1))
         self.assertIn("handed-over-earlier with 0", problem(None, earlier, 0))
-        self.assertIn("uncertain (unknown) with 1", problem(None, answer("uncertain", "unknown"), 1))
+        self.assertIn(
+            "uncertain (unknown) with 1", problem(None, answer("uncertain", "unknown"), 1)
+        )
         self.assertIn("answered handed-over with 0", problem(handed, earlier, 0))
         self.assertIn("no answer", problem(handed, None, 1))
         self.assertIn("conflict", problem(None, answer("uncertain", "conflict"), 0))
-        self.assertIn("not-handed-over with 1", problem(None, answer("not-handed-over", "store"), 1))
+        self.assertIn(
+            "not-handed-over with 1", problem(None, answer("not-handed-over", "store"), 1)
+        )
 
     def test_a_restart_gives_no_wrong_answer(self) -> None:
         def made(kind: str, detail: str = "1", identifier: str = ID) -> object:
@@ -392,12 +551,27 @@ class JudgementTests(unittest.TestCase):
 
         gone = runner.Exchange("no-answer")
         refused = runner.Exchange("connect-failed")
-        good = [made("handed-over"), gone, refused, made("handed-over-earlier"), made("handed-over-earlier")]
+        good = [
+            made("handed-over"),
+            gone,
+            refused,
+            made("handed-over-earlier"),
+            made("handed-over-earlier"),
+        ]
         self.assertIsNone(runner.restart_problem(good, ID))
-        self.assertIn("after the pid changed", runner.restart_problem([made("handed-over"), gone], ID))
-        self.assertIn("wrong answer", runner.restart_problem(good + [made("uncertain", "unknown")], ID))
-        self.assertIn("another identifier", runner.restart_problem(good + [made("handed-over-earlier", "1", OTHER)], ID))
-        self.assertIn("ended not-taken", runner.restart_problem(good + [runner.Exchange("not-taken")], ID))
+        self.assertIn(
+            "after the pid changed", runner.restart_problem([made("handed-over"), gone], ID)
+        )
+        self.assertIn(
+            "wrong answer", runner.restart_problem(good + [made("uncertain", "unknown")], ID)
+        )
+        self.assertIn(
+            "another identifier",
+            runner.restart_problem(good + [made("handed-over-earlier", "1", OTHER)], ID),
+        )
+        self.assertIn(
+            "ended not-taken", runner.restart_problem(good + [runner.Exchange("not-taken")], ID)
+        )
         self.assertIn("after the pid changed", runner.restart_problem([], ID))
 
     TRACE = """\
@@ -412,10 +586,18 @@ class JudgementTests(unittest.TestCase):
         lines = self.TRACE.splitlines()
         self.assertIn("no rename", runner.strace_problem("\n".join(lines[1:]), ID))
         # The file's own fsync before the rename is not the directory's after it.
-        self.assertIn("no fsync after", runner.strace_problem("\n".join([lines[1], lines[0], lines[2], lines[3]]), ID))
-        self.assertIn("no write of 'step 1 of 00112233' after", runner.strace_problem(
-            "\n".join([lines[0], lines[2], lines[1], lines[3]]), ID))
-        self.assertIn("no binder call after", runner.strace_problem("\n".join([lines[0], lines[1], lines[3], lines[2]]), ID))
+        self.assertIn(
+            "no fsync after",
+            runner.strace_problem("\n".join([lines[1], lines[0], lines[2], lines[3]]), ID),
+        )
+        self.assertIn(
+            "no write of 'step 1 of 00112233' after",
+            runner.strace_problem("\n".join([lines[0], lines[2], lines[1], lines[3]]), ID),
+        )
+        self.assertIn(
+            "no binder call after",
+            runner.strace_problem("\n".join([lines[0], lines[1], lines[3], lines[2]]), ID),
+        )
 
 
 class CatalogueTests(unittest.TestCase):
@@ -429,8 +611,37 @@ class CatalogueTests(unittest.TestCase):
     def test_the_designs_rows_are_here_or_named_elsewhere(self) -> None:
         names = {row.name for row in runner.ROWS}
         covered = {c for row in runner.ROWS for c in row.covers}
-        for wanted in ("D1", "D2", "G1", "G2a", "G2b", "G2c", "G2d", "G2e", "G3", "G4", "G5", "G6", "G7", "G8", "G9",
-                       "I1", "I2", "I3", "I4", "I5", "I6", "I7", "I8", "N1", "N2", "N3", "N4", "N5", "N6"):
+        for wanted in (
+            "D1",
+            "D2",
+            "G1",
+            "G2a",
+            "G2b",
+            "G2c",
+            "G2d",
+            "G2e",
+            "G3",
+            "G4",
+            "G5",
+            "G6",
+            "G7",
+            "G8",
+            "G9",
+            "I1",
+            "I2",
+            "I3",
+            "I4",
+            "I5",
+            "I6",
+            "I7",
+            "I8",
+            "N1",
+            "N2",
+            "N3",
+            "N4",
+            "N5",
+            "N6",
+        ):
             self.assertIn(wanted, names)
         for wanted in ("H1", "H2", "H3", "H4", "H5", "H7", "H8", "H10", "H11", "H13"):
             self.assertIn(wanted, covered)
@@ -442,31 +653,43 @@ class CatalogueTests(unittest.TestCase):
     def test_the_delivery_mode_needs_no_probe_and_no_extras(self) -> None:
         run, skipped = runner.plan_rows("delivery", set())
         # N1 runs before anything is sent: a message starts the service, and a ping would too.
-        self.assertEqual([row.name for row in run], ["N1", "D1", "D2", "D3", "N2", "N3", "N4", "N6"])
+        self.assertEqual(
+            [row.name for row in run], ["N1", "D1", "D2", "D3", "N2", "N3", "N4", "N6"]
+        )
         self.assertEqual(skipped, [])
-        options = runner.build_parser().parse_args(["--mode", "delivery", "--proof-image", "--release", "x"])
+        options = runner.build_parser().parse_args(
+            ["--mode", "delivery", "--proof-image", "--release", "x"]
+        )
         self.assertTrue(options.proof_image)
         self.assertEqual(runner.available_needs(options), {"stock-adbd"})
         self.assertFalse(runner.build_parser().parse_args([]).proof_image)
 
     def test_what_a_run_without_the_extras_skips(self) -> None:
         run, skipped = runner.plan_rows("channel", {"stock-adbd"})
-        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "G2e", "G7", "H9"])
+        self.assertEqual(
+            [row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "G2e", "C1", "G7", "H9"]
+        )
         # The rows that no run of this guest can make are reported as not shown, with the reason, not as not run.
         reasons = {row.name: reason for row, reason in skipped}
         for name in ("G2b", "G2c", "G2d"):
             self.assertTrue(reasons[name].startswith("NOT SHOWN"), reasons[name])
-            self.assertIn(name, [row.name for row in runner.ROWS if row.needs in runner.NOT_SHOWN_NEEDS])
+            self.assertIn(
+                name, [row.name for row in runner.ROWS if row.needs in runner.NOT_SHOWN_NEEDS]
+            )
         self.assertFalse(reasons["G7"].startswith("NOT SHOWN"))
-        self.assertEqual([row.name for row in run][:2], ["N1", "G1"], "N1 comes before the first request")
+        self.assertEqual(
+            [row.name for row in run][:2], ["N1", "G1"], "N1 comes before the first request"
+        )
         self.assertIn("N5", [row.name for row in run])
         self.assertNotIn("N3", [row.name for row in run])
         self.assertIn("G9", [row.name for row in run])
         self.assertIn("H6", [row.name for row in run])
         run, skipped = runner.plan_rows("channel", {"adbd-topic", "kernel-config", "g7"})
-        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "H6"])
-        run, skipped = runner.plan_rows("channel", {"adbd-topic", "kernel-config", "g7", "vsock-forward"})
-        self.assertEqual([row.name for row, _ in skipped], ["H6"])
+        self.assertEqual([row.name for row, _ in skipped], ["G2b", "G2c", "G2d", "C1", "H6"])
+        run, skipped = runner.plan_rows(
+            "channel", {"adbd-topic", "kernel-config", "g7", "vsock-forward"}
+        )
+        self.assertEqual([row.name for row, _ in skipped], ["C1", "H6"])
         run, skipped = runner.plan_rows("record", set())
         self.assertEqual([row.name for row, _ in skipped], ["I7"])
         run, skipped = runner.plan_rows("proof", set())
@@ -476,12 +699,29 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual([row.name for row in run], ["I3", "I6", "I9"])
 
     def test_the_option_flags_make_the_rows_available(self) -> None:
-        options = runner.build_parser().parse_args(["--adbd-topic", "--g7", "--variant", "no-provider"])
+        options = runner.build_parser().parse_args(
+            ["--adbd-topic", "--g7", "--variant", "no-provider"]
+        )
         self.assertEqual(runner.available_needs(options), {"adbd-topic", "g7", "no-provider"})
         options = runner.build_parser().parse_args(["--adbd-vsock-forward"])
         self.assertEqual(runner.available_needs(options), {"stock-adbd", "vsock-forward"})
         options = runner.build_parser().parse_args(["--mode", "proof"])
         self.assertEqual(runner.available_needs(options), {"stock-adbd", "proof"})
+        options = runner.build_parser().parse_args(["--clipboard"])
+        run, _ = runner.plan_rows(options.mode, runner.available_needs(options))
+        self.assertIn("C1", [row.name for row in run])
+
+    def test_clipboard_requires_channel_mode(self) -> None:
+        parser = runner.build_parser()
+        self.assertIsNone(
+            runner.option_problem(parser.parse_args(["--clipboard", "--mode", "channel"]))
+        )
+        for mode in ("delivery", "record", "proof"):
+            with self.subTest(mode=mode):
+                options = parser.parse_args(["--clipboard", "--mode", mode])
+                self.assertEqual(
+                    runner.option_problem(options), "--clipboard requires --mode channel"
+                )
 
     def test_the_row_listing_runs(self) -> None:
         output = io.StringIO()
@@ -490,6 +730,77 @@ class CatalogueTests(unittest.TestCase):
         self.assertIn("G2e", output.getvalue())
         self.assertIn("adbd topic", output.getvalue())
         self.assertIn("B1", output.getvalue())
+
+
+class ClipboardProofTests(unittest.TestCase):
+    HELLO = struct.pack("<IBBHQQQQBBBB", 40, 1, 17, 0, 7, 123, 0, 64, 4, 2, 0, 0)
+
+    def check_replies(self, *replies: bytes | None) -> None:
+        connect = socket.create_connection
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(2)
+            port = listener.getsockname()[1]
+            pending = iter(replies)
+
+            def connect_to_stub(address, *, timeout):
+                reply = next(pending)
+                if reply is None:
+                    raise ConnectionRefusedError("probe the reconnect gap")
+                connection = connect(address, timeout=timeout)
+                try:
+                    peer, _ = listener.accept()
+                    with peer:
+                        peer.settimeout(2)
+                        peer.sendall(reply)
+                except BaseException:
+                    connection.close()
+                    raise
+                return connection
+
+            guest = SimpleNamespace(
+                shell=mock.Mock(return_value="1\n"), log=object(), process=object()
+            )
+            with (
+                mock.patch.object(runner, "vsock_forward_port", return_value=port) as forward,
+                mock.patch.object(socket, "create_connection", side_effect=connect_to_stub) as dial,
+            ):
+                try:
+                    runner.row_c1(SimpleNamespace(guest=guest))
+                finally:
+                    forward.assert_called_once_with(guest.log, guest.process, 5562)
+                    self.assertEqual(dial.call_count, len(replies))
+                    self.assertEqual(dial.call_args.args[0], ("127.0.0.1", port))
+
+    def test_retries_refusal_and_empty_close_until_hello(self) -> None:
+        self.check_replies(None, b"", self.HELLO)
+
+    def test_rejects_short_frames_without_retrying(self) -> None:
+        for size in (4, 43):
+            with self.subTest(size=size), self.assertRaisesRegex(runner.Failure, "short HELLO_G"):
+                self.check_replies(self.HELLO[:size])
+
+    def test_rejects_invalid_hello_fields_without_retrying(self) -> None:
+        for index, invalid in (
+            (0, 39),
+            (4, 2),
+            (5, 18),
+            (6, 1),
+            (8, 0),
+            (16, 0),
+            (40, 5),
+            (41, 3),
+            (42, 1),
+            (43, 1),
+        ):
+            malformed = bytearray(self.HELLO)
+            malformed[index] = invalid
+            with (
+                self.subTest(index=index),
+                self.assertRaisesRegex(runner.Failure, "malformed HELLO_G"),
+            ):
+                self.check_replies(bytes(malformed))
 
 
 class FakeService:
@@ -545,7 +856,10 @@ class HostTests(unittest.TestCase):
         self.addCleanup(service.close)
         host = runner.Host(service.port)
         exchange = host.exchange(b"first", seconds=3)
-        self.assertEqual((exchange.outcome, runner.parse_answer(exchange.payload).kind), ("answered", "handed-over"))
+        self.assertEqual(
+            (exchange.outcome, runner.parse_answer(exchange.payload).kind),
+            ("answered", "handed-over"),
+        )
         self.assertEqual(host.answer(b"first", 3).identifier, ID)
         self.assertEqual(host.exchange(b"empty", seconds=3).outcome, "not-taken")
         for name in ("badmagic", "badversion", "toolong"):
@@ -556,7 +870,9 @@ class HostTests(unittest.TestCase):
         with self.assertRaises(runner.Failure):
             host.answer(b"close", 1)
         service.close()
-        self.assertEqual(runner.Host(service.port).exchange(b"first", seconds=1).outcome, "connect-failed")
+        self.assertEqual(
+            runner.Host(service.port).exchange(b"first", seconds=1).outcome, "connect-failed"
+        )
 
     def test_a_refused_stream_ends_with_no_byte(self) -> None:
         service = FakeService(lambda payload: None)
@@ -618,8 +934,14 @@ class AdbServerTests(unittest.TestCase):
         return server.getsockname()[1]
 
     def test_okay_fail_and_silence(self) -> None:
-        port = self.serve({"host:transport:dev:1": b"OKAY", "vsock:3:5555": b"OKAY", "vsock:3:6000": b"HANG",
-                           "vsock:3:7000": b"FAIL0007refused"})
+        port = self.serve(
+            {
+                "host:transport:dev:1": b"OKAY",
+                "vsock:3:5555": b"OKAY",
+                "vsock:3:6000": b"HANG",
+                "vsock:3:7000": b"FAIL0007refused",
+            }
+        )
 
         def ask(serial: str, vsock_port: int, seconds: float = 2) -> str:
             return runner.open_vsock_through_adbd(serial, vsock_port, seconds, port)
@@ -636,8 +958,14 @@ class StartFailureTests(unittest.TestCase):
 
     MARKER = "sms-start-failure-test"
 
-    def start_and_fail(self, forward: object = 12345, proof_image: bool = False, succeed: bool = False,
-                       **patched: object) -> list[subprocess.Popen]:
+    def start_and_fail(
+        self,
+        forward: object = 12345,
+        proof_image: bool = False,
+        succeed: bool = False,
+        clipboard: bool = False,
+        **patched: object,
+    ) -> list[subprocess.Popen]:
         """Runs start_guest with the launcher's steps replaced; returns the spawned children left running.
         A proof image has no installed-release identity: nothing of it may be read, planned or recorded. With
         ``succeed`` the boot completes, start_guest returns a Guest, and ``self.mocks`` holds what it called."""
@@ -652,37 +980,77 @@ class StartFailureTests(unittest.TestCase):
                 children.append(process)
             return process
 
-        options = SimpleNamespace(instance=None, release=None, emulator=None, adb_port=5599, cpus=2,
-                                  memory="2G", boot_timeout=5, proof_image=proof_image)
+        options = SimpleNamespace(
+            instance=None,
+            release=None,
+            emulator=None,
+            adb_port=5599,
+            cpus=2,
+            memory="2G",
+            boot_timeout=5,
+            proof_image=proof_image,
+            clipboard=clipboard,
+        )
         steps = {
             "wait_for_adb": mock.DEFAULT,
             "wait_for_boot_completed": True,
             "provision_guest": mock.DEFAULT,
         }
         steps.update(patched)
-        with tempfile.TemporaryDirectory(prefix="uml-sms-t-") as private, contextlib.ExitStack() as stack:
+        with (
+            tempfile.TemporaryDirectory(prefix="uml-sms-t-") as private,
+            contextlib.ExitStack() as stack,
+        ):
             directory = Path(private)
-            stack.enter_context(mock.patch.object(boot, "parse_arguments", return_value=SimpleNamespace(
-                emulator="fake", release="fake")))
-            stack.enter_context(mock.patch.object(boot, "resolve_executable", return_value=sys.executable))
+            stack.enter_context(
+                mock.patch.object(
+                    boot,
+                    "parse_arguments",
+                    return_value=SimpleNamespace(emulator="fake", release="fake"),
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(boot, "resolve_executable", return_value=sys.executable)
+            )
             stack.enter_context(mock.patch.object(boot, "release_path", return_value=directory))
             unread = AssertionError("a proof image's identity was read")
-            for name, owner in (("read_release", boot.android_instance), ("plan_start", boot),
-                                ("apply", boot.android_instance), ("booted", boot.android_instance),
-                                ("data_capacity", boot)):
+            for name, owner in (
+                ("read_release", boot.android_instance),
+                ("plan_start", boot),
+                ("apply", boot.android_instance),
+                ("booted", boot.android_instance),
+                ("data_capacity", boot),
+            ):
                 if proof_image:
-                    self.mocks[name] = stack.enter_context(mock.patch.object(owner, name, side_effect=unread))
+                    self.mocks[name] = stack.enter_context(
+                        mock.patch.object(owner, name, side_effect=unread)
+                    )
                 else:
-                    self.mocks[name] = stack.enter_context(mock.patch.object(
-                        owner, name, return_value=1 if name == "data_capacity" else object()))
+                    self.mocks[name] = stack.enter_context(
+                        mock.patch.object(
+                            owner, name, return_value=1 if name == "data_capacity" else object()
+                        )
+                    )
             stack.enter_context(mock.patch.object(boot, "disconnect_adb"))
-            self.mocks["emulator_command"] = stack.enter_context(mock.patch.object(
-                boot, "emulator_command", return_value=[
-                    sys.executable, "-c", f"import time; time.sleep(120)  # {self.MARKER}"]))
+            self.mocks["emulator_command"] = stack.enter_context(
+                mock.patch.object(
+                    boot,
+                    "emulator_command",
+                    return_value=[
+                        sys.executable,
+                        "-c",
+                        f"import time; time.sleep(120)  # {self.MARKER}",
+                    ],
+                )
+            )
             if isinstance(forward, BaseException):
-                stack.enter_context(mock.patch.object(runner, "vsock_forward_port", side_effect=forward))
+                stack.enter_context(
+                    mock.patch.object(runner, "vsock_forward_port", side_effect=forward)
+                )
             else:
-                stack.enter_context(mock.patch.object(runner, "vsock_forward_port", return_value=forward))
+                stack.enter_context(
+                    mock.patch.object(runner, "vsock_forward_port", return_value=forward)
+                )
             for name, effect in steps.items():
                 if isinstance(effect, BaseException):
                     stack.enter_context(mock.patch.object(boot, name, side_effect=effect))
@@ -690,12 +1058,19 @@ class StartFailureTests(unittest.TestCase):
                     stack.enter_context(mock.patch.object(boot, name))
                 else:
                     stack.enter_context(mock.patch.object(boot, name, return_value=effect))
-            stack.enter_context(mock.patch.object(runner.subprocess, "Popen", side_effect=spawn))
+            self.mocks["spawn"] = stack.enter_context(
+                mock.patch.object(runner.subprocess, "Popen", side_effect=spawn)
+            )
             try:
                 if succeed:
-                    with mock.patch.object(runner.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+                    with (
+                        mock.patch.object(runner.time, "sleep"),
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
                         # (the settle after the boot is not waited for)
-                        self.assertIsInstance(runner.start_guest(options, "adb", directory), runner.Guest)
+                        self.assertIsInstance(
+                            runner.start_guest(options, "adb", directory), runner.Guest
+                        )
                     self.instance_made = (directory / "instance").is_dir()
                 else:
                     runner.start_guest(options, "adb", directory)
@@ -714,9 +1089,10 @@ class StartFailureTests(unittest.TestCase):
         return alive
 
     def test_a_proof_image_starts_without_an_installed_identity(self) -> None:
-        for name, patched in {"Android never boots": {"wait_for_boot_completed": False},
-                              "adb never answers": {"wait_for_adb": runner.boot_android.LauncherError("injected")}
-                              }.items():
+        for name, patched in {
+            "Android never boots": {"wait_for_boot_completed": False},
+            "adb never answers": {"wait_for_adb": runner.boot_android.LauncherError("injected")},
+        }.items():
             with self.subTest(name):
                 self.assertEqual([], self.start_and_fail(proof_image=True, **patched))
 
@@ -732,7 +1108,18 @@ class StartFailureTests(unittest.TestCase):
         for name in ("read_release", "plan_start", "apply", "booted", "data_capacity"):
             self.assertFalse(self.mocks[name].called, f"a proof image called {name}")
         self.assertIsNone(self.mocks["emulator_command"].call_args.args[4])
-        self.assertTrue(self.instance_made, "the fresh instance's directory must exist for the emulator")
+        self.assertTrue(
+            self.instance_made, "the fresh instance's directory must exist for the emulator"
+        )
+
+    def test_clipboard_boot_adds_its_argument_and_forward(self) -> None:
+        self.assertEqual(
+            1, len(self.start_and_fail(proof_image=True, succeed=True, clipboard=True))
+        )
+        launcher = self.mocks["spawn"].call_args.args[0]
+        self.assertIn("androidboot.kernarium.clipboard=1", launcher)
+        self.assertIn("--vsock-forward=127.0.0.1:0-5562", launcher)
+        self.assertIn("--vsock-forward=127.0.0.1:0-5560", launcher)
 
     def test_a_failure_after_the_spawn_leaves_no_emulator(self) -> None:
         boot = runner.boot_android
@@ -784,7 +1171,10 @@ class DeliveryRowTests(unittest.TestCase):
 
         def answer(self, payload: bytes, seconds: float = 0) -> object:
             fields = payload.decode().split(".")
-            sender, text = base64.b64decode(fields[3]).decode(), base64.b64decode(fields[4]).decode()
+            sender, text = (
+                base64.b64decode(fields[3]).decode(),
+                base64.b64decode(fields[4]).decode(),
+            )
             for _ in range(self.copies):
                 number = max((row[0] for row in self.guest.rows), default=0) + 1
                 self.guest.rows.append((number, sender, text))
@@ -795,7 +1185,11 @@ class DeliveryRowTests(unittest.TestCase):
         run.host = self.Host(guest, copies)
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(runner.time, "sleep"))
-            stack.enter_context(mock.patch.object(runner.os, "urandom", side_effect=lambda count: bytes(range(count))))
+            stack.enter_context(
+                mock.patch.object(
+                    runner.os, "urandom", side_effect=lambda count: bytes(range(count))
+                )
+            )
             stack.enter_context(mock.patch.object(runner, "INBOX_SECONDS", 0.05))
             stack.enter_context(mock.patch.object(runner, "PHONE_WAIT_SECONDS", 0.05))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -819,16 +1213,31 @@ class DeliveryRowTests(unittest.TestCase):
 
     def test_the_options_that_cannot_qualify_are_refused(self) -> None:
         parse = runner.build_parser().parse_args
-        self.assertIn("SMS provider", runner.option_problem(parse(["--mode", "delivery", "--variant", "no-provider"])))
+        self.assertIn(
+            "SMS provider",
+            runner.option_problem(parse(["--mode", "delivery", "--variant", "no-provider"])),
+        )
         self.assertIsNone(runner.option_problem(parse(["--mode", "delivery"])))
-        self.assertIsNone(runner.option_problem(parse(["--mode", "delivery", "--variant", "no-messaging"])))
-        self.assertIsNone(runner.option_problem(parse(["--mode", "record", "--variant", "no-provider"])))
+        self.assertIsNone(
+            runner.option_problem(parse(["--mode", "delivery", "--variant", "no-messaging"]))
+        )
+        self.assertIsNone(
+            runner.option_problem(parse(["--mode", "record", "--variant", "no-provider"]))
+        )
         self.assertIn("--proof-image", runner.option_problem(parse(["--proof-image"])))
-        self.assertIn("--proof-image", runner.option_problem(
-            parse(["--proof-image", "--release", "x", "--instance", "y"])))
+        self.assertIn(
+            "--proof-image",
+            runner.option_problem(parse(["--proof-image", "--release", "x", "--instance", "y"])),
+        )
         self.assertIsNone(runner.option_problem(parse(["--proof-image", "--release", "x"])))
-        with mock.patch.object(sys, "argv", ["run_android_sms.py", "--mode", "delivery", "--variant", "no-provider"]), \
-                contextlib.redirect_stderr(io.StringIO()) as error:
+        with (
+            mock.patch.object(
+                sys,
+                "argv",
+                ["run_android_sms.py", "--mode", "delivery", "--variant", "no-provider"],
+            ),
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
             self.assertEqual(runner.main(), 2)
         self.assertIn("SMS provider", error.getvalue())
 
@@ -849,9 +1258,13 @@ class DeliveryRowTests(unittest.TestCase):
 
     def test_d2_waits_for_the_phone_process_and_fails_plainly_without_it(self) -> None:
         self.run_row(runner.row_d2, self.Guest(["", "", "100", "100\n"]))
-        with self.assertRaisesRegex(runner.Failure, r"com.android.phone running: pidof says '' \(after"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"com.android.phone running: pidof says '' \(after"
+        ):
             self.run_row(runner.row_d2, self.Guest([""]))
-        with self.assertRaisesRegex(runner.Failure, "was pid 100 before the message and is 200 after it"):
+        with self.assertRaisesRegex(
+            runner.Failure, "was pid 100 before the message and is 200 after it"
+        ):
             self.run_row(runner.row_d2, self.Guest(["100", "100", "200"]))
         guest = self.Guest(["100"])
         buffers = ["", "E AndroidRuntime: Process: com.android.phone, PID: 100\n"]
@@ -860,57 +1273,100 @@ class DeliveryRowTests(unittest.TestCase):
             self.run_row(runner.row_d2, guest)
 
     def test_d2_checks_each_message_for_one_new_row(self) -> None:
-        with self.assertRaisesRegex(runner.Failure, "a message with a one-time code: 2 new inbox rows"):
+        with self.assertRaisesRegex(
+            runner.Failure, "a message with a one-time code: 2 new inbox rows"
+        ):
             self.run_row(runner.row_d2, self.Guest(["100"]), copies=2)
-        with self.assertRaisesRegex(runner.Failure, "a message with a one-time code: 0 new inbox rows"):
+        with self.assertRaisesRegex(
+            runner.Failure, "a message with a one-time code: 0 new inbox rows"
+        ):
             self.run_row(runner.row_d2, self.Guest(["100"]), copies=0)
 
-    LISTENING = ("11-18 20:09:43.609  1402  1480 I AndariumSms: serving the host's requests\n"
-                 "11-18 20:09:43.603  1402  1402 I AndariumSms: record in /x, labelled u:object_r:y:s0\n")
+    LISTENING = (
+        "11-18 20:09:43.609  1402  1480 I AndariumSms: serving the host's requests\n"
+        "11-18 20:09:43.603  1402  1402 I AndariumSms: record in /x, labelled u:object_r:y:s0\n"
+    )
     START_UP_DENIALS = (
         "11-18 20:09:44.100  1402  1402 I auditd  : type=1400 audit(0.0:9): avc:  denied  { find } for pid=1402 "
         "name=gpu scontext=u:r:kernarium_sms:s0 tcontext=u:object_r:gpu_service:s0 tclass=service_manager "
         "permissive=0\n"
         "11-18 20:09:44.200  1402  1402 I auditd  : type=1400 audit(0.0:10): avc:  denied  { search } for "
-        "name=\"data\" scontext=u:r:kernarium_sms:s0 tcontext=u:object_r:system_data_file:s0 tclass=dir "
-        "permissive=0\n")
+        'name="data" scontext=u:r:kernarium_sms:s0 tcontext=u:object_r:system_data_file:s0 tclass=dir '
+        "permissive=0\n"
+    )
 
     def test_what_the_service_log_must_and_must_not_show(self) -> None:
         problems = runner.service_log_problems
         self.assertEqual(problems(self.LISTENING, self.START_UP_DENIALS, "1402"), [])
         self.assertIn("never logged that it serves", problems("", "", "1402")[0])
         # The end of a session at idle is not a failure of the channel, and a later session's pid is the service's too.
-        idle = self.LISTENING + ("11-18 20:10:30.000  1402  1480 I AndariumSms: host channel: idle for 30 s, ending "
-                                 "the session\n")
+        idle = self.LISTENING + (
+            "11-18 20:10:30.000  1402  1480 I AndariumSms: host channel: idle for 30 s, ending "
+            "the session\n"
+        )
         self.assertEqual(problems(idle, "", "1402"), [])
         later = hidden_line("2210")
-        self.assertIn("hidden-API access by the service", problems(self.LISTENING, later, {"1402", "2210"})[0])
+        self.assertIn(
+            "hidden-API access by the service", problems(self.LISTENING, later, {"1402", "2210"})[0]
+        )
         self.assertEqual(problems(self.LISTENING, later, {"1402"}), [])
-        refused = self.LISTENING + ("11-18 20:10:00.000  1402  1480 I AndariumSms: refused a connection with no "
-                                    "peer address: IOException\n")
-        self.assertEqual(problems(refused, "", "1402"),
-                         ["the service logged 'refused a connection with no peer address: IOException'"])
-        cid = self.LISTENING + "11-18 20:10:00.000  1402  1480 I AndariumSms: refused a connection from CID 1\n"
+        refused = self.LISTENING + (
+            "11-18 20:10:00.000  1402  1480 I AndariumSms: refused a connection with no "
+            "peer address: IOException\n"
+        )
+        self.assertEqual(
+            problems(refused, "", "1402"),
+            ["the service logged 'refused a connection with no peer address: IOException'"],
+        )
+        cid = (
+            self.LISTENING
+            + "11-18 20:10:00.000  1402  1480 I AndariumSms: refused a connection from CID 1\n"
+        )
         self.assertEqual(len(problems(cid, "", "1402")), 1)
-        failed = self.LISTENING + ("11-18 20:10:00.000  1402  1480 I AndariumSms: host channel: cannot read a "
-                                   "peer's CID: NoSuchMethodException\n")
+        failed = self.LISTENING + (
+            "11-18 20:10:00.000  1402  1480 I AndariumSms: host channel: cannot read a "
+            "peer's CID: NoSuchMethodException\n"
+        )
         self.assertIn("host channel: cannot read a peer's CID", problems(failed, "", "1402")[0])
-        vsock = ("11-18 20:10:00.000  1402  1480 I auditd  : type=1400 audit(0.0:11): avc:  denied  { accept } for "
-                 "scontext=u:r:kernarium_sms:s0 tcontext=u:r:kernarium_sms:s0 tclass=vsock_socket permissive=0\n")
-        self.assertEqual(problems(self.LISTENING, vsock, "1402"), ["SELinux denied the service a vsock socket"])
+        vsock = (
+            "11-18 20:10:00.000  1402  1480 I auditd  : type=1400 audit(0.0:11): avc:  denied  { accept } for "
+            "scontext=u:r:kernarium_sms:s0 tcontext=u:r:kernarium_sms:s0 tclass=vsock_socket permissive=0\n"
+        )
+        self.assertEqual(
+            problems(self.LISTENING, vsock, "1402"), ["SELinux denied the service a vsock socket"]
+        )
         # The handoff is the service's and the holder's alone: a denial of it, of the holder or of the waker is a failure.
         handoff = vsock.replace("tclass=vsock_socket", "tclass=sock_file")
-        self.assertEqual(problems(self.LISTENING, handoff, "1402"), ["SELinux denied the service the handoff (sock_file)"])
-        holder = vsock.replace("scontext=u:r:kernarium_sms:s0", "scontext=u:r:kernarium_sms_listener:s0")
-        self.assertEqual(problems(self.LISTENING, holder, "1402"), ["SELinux denied kernarium_sms_listener vsock_socket"])
-        waker = vsock.replace("scontext=u:r:kernarium_sms:s0", "scontext=u:r:kernarium_sms_wake:s0").replace(
-            "vsock_socket", "binder")
-        self.assertEqual(problems(self.LISTENING, waker, "1402"), ["SELinux denied kernarium_sms_wake binder"])
-        hidden = ("11-18 20:09:43.700  1402  1402 W d.kernarium.sms: Accessing hidden method "
-                  "Landroid/system/Os;->accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)"
-                  "Ljava/io/FileDescriptor; (unsupported, reflection, denied)\n")
-        self.assertIn("hidden-API access by the service", problems(self.LISTENING, hidden, "1402")[0])
-        self.assertEqual(problems(self.LISTENING, hidden, "999"), [], "another process's warning is not the service's")
+        self.assertEqual(
+            problems(self.LISTENING, handoff, "1402"),
+            ["SELinux denied the service the handoff (sock_file)"],
+        )
+        holder = vsock.replace(
+            "scontext=u:r:kernarium_sms:s0", "scontext=u:r:kernarium_sms_listener:s0"
+        )
+        self.assertEqual(
+            problems(self.LISTENING, holder, "1402"),
+            ["SELinux denied kernarium_sms_listener vsock_socket"],
+        )
+        waker = vsock.replace(
+            "scontext=u:r:kernarium_sms:s0", "scontext=u:r:kernarium_sms_wake:s0"
+        ).replace("vsock_socket", "binder")
+        self.assertEqual(
+            problems(self.LISTENING, waker, "1402"), ["SELinux denied kernarium_sms_wake binder"]
+        )
+        hidden = (
+            "11-18 20:09:43.700  1402  1402 W d.kernarium.sms: Accessing hidden method "
+            "Landroid/system/Os;->accept(Ljava/io/FileDescriptor;Ljava/net/SocketAddress;)"
+            "Ljava/io/FileDescriptor; (unsupported, reflection, denied)\n"
+        )
+        self.assertIn(
+            "hidden-API access by the service", problems(self.LISTENING, hidden, "1402")[0]
+        )
+        self.assertEqual(
+            problems(self.LISTENING, hidden, "999"),
+            [],
+            "another process's warning is not the service's",
+        )
         other = hidden.replace("Landroid/system/Os;->accept", "Landroid/app/Activity;->x")
         self.assertEqual(problems(self.LISTENING, other, "1402"), [])
 
@@ -934,7 +1390,8 @@ class DeliveryRowTests(unittest.TestCase):
             self.run_row(runner.row_d3, guest)
         console[0] = CONSOLE.replace("pid 77", "pid 100")
         logs["-s kernarium.sms.listener:I"] = (
-            "11-18 20:09:31.000   700   700 E kernarium.sms.listener: cannot listen on vsock port 5560: errno 98\n")
+            "11-18 20:09:31.000   700   700 E kernarium.sms.listener: cannot listen on vsock port 5560: errno 98\n"
+        )
         with self.assertRaisesRegex(runner.Failure, "the holder logged an error"):
             self.run_row(runner.row_d3, guest)
 
@@ -971,35 +1428,47 @@ class Simulation:
         self.last = 0.0
         self.counter = 4000
         self.holder = 77
-        self.holder_restarts = False    # the holder ends and init starts it again: another pid at every look
+        self.holder_restarts = (
+            False  # the holder ends and init starts it again: another pid at every look
+        )
         self.holder_looks = 0
-        self.holder_log = ""            # the holder logs its listening once, early: the ring does not keep it
-        self.console = CONSOLE          # init's lines from boot, which the launcher's console keeps
+        self.holder_log = ""  # the holder logs its listening once, early: the ring does not keep it
+        self.console = CONSOLE  # init's lines from boot, which the launcher's console keeps
         self.holder_status = STATUS
-        self.su = False                 # a user build has no su
+        self.su = False  # a user build has no su
         self.killed = 0
         self.kill_succeeds = True
         self.starts = 0
         self.rows: list[tuple[int, str, str]] = []
         self.step_log: list[str] = []
-        self.record_label = "u:object_r:kernarium_sms_data_file:s0"   # what the service reads on its record directory
-        self.record_lines: list[str] = []   # the service's line about its record, one per session of this boot
+        self.record_label = "u:object_r:kernarium_sms_data_file:s0"  # what the service reads on its record directory
+        self.record_lines: list[
+            str
+        ] = []  # the service's line about its record, one per session of this boot
         self.commands: list[str] = []
-        self.keep_running = False       # the service never ends (a persistent one)
-        self.hand_over_copies = 1       # step lines and inbox rows a message gets
+        self.keep_running = False  # the service never ends (a persistent one)
+        self.hand_over_copies = 1  # step lines and inbox rows a message gets
         self.answer_kind = "handed-over"
         self.screen_off = False
         self.wake_locks = ""
         self.property_output: dict[str, str] = {}
 
     def session(self) -> int | None:
-        if self.pid is not None and not self.keep_running and self.clock.now - self.last >= self.idle + self.linger:
+        if (
+            self.pid is not None
+            and not self.keep_running
+            and self.clock.now - self.last >= self.idle + self.linger
+        ):
             self.pid = None
         return self.pid
 
     def touch(self) -> None:
         # A request after the window's end is not accepted by the session that is ending: the holder starts another.
-        over = self.session() is not None and not self.keep_running and self.clock.now - self.last >= self.idle
+        over = (
+            self.session() is not None
+            and not self.keep_running
+            and self.clock.now - self.last >= self.idle
+        )
         if self.session() is None or over:
             self.clock.sleep(self.wake)
             self.counter += 1
@@ -1007,7 +1476,8 @@ class Simulation:
             self.starts += 1
             self.record_lines.append(
                 f"{1731758405 + self.clock.now:.3f}  {self.pid}  {self.pid + 8} I AndariumSms: record in "
-                f"{runner.RECORD_DIRECTORY}, labelled {self.record_label}\n")
+                f"{runner.RECORD_DIRECTORY}, labelled {self.record_label}\n"
+            )
         self.last = self.clock.now
 
 
@@ -1069,7 +1539,9 @@ class SimulatedGuest:
         return {number for number, who, what in self.sim.rows if (who, what) == (sender, text)}
 
     def inbox(self) -> str:
-        return "".join(f"Row: {number} address={who}, body={what}\n" for number, who, what in self.sim.rows)
+        return "".join(
+            f"Row: {number} address={who}, body={what}\n" for number, who, what in self.sim.rows
+        )
 
     def adb_run(self, *arguments: str, timeout: float = 0) -> SimpleNamespace:
         self.sim.commands.append("adb " + " ".join(arguments))
@@ -1085,13 +1557,21 @@ class SimulatedGuest:
         if "keyevent KEYCODE_WAKEUP" in command:
             self.sim.screen_off = False
         if command.startswith("dumpsys power"):
-            return (f"  mWakefulness={'Asleep' if self.sim.screen_off else 'Awake'}\n"
-                    f"Wake Locks: size={len(self.sim.wake_locks.splitlines())}\n{self.sim.wake_locks}")
+            return (
+                f"  mWakefulness={'Asleep' if self.sim.screen_off else 'Awake'}\n"
+                f"Wake Locks: size={len(self.sim.wake_locks.splitlines())}\n{self.sim.wake_locks}"
+            )
         if command.startswith("cat /proc/") and command.endswith("/status"):
             return self.sim.holder_status
         if command.startswith("ps -A -Z"):
-            listing = PS_AT_IDLE if self.sim.holder else PS_AT_IDLE.replace("kernarium_sms_listener:s0", "system_app:s0")
-            return listing + (SERVICE_PS_LINE.format(pid=self.sim.session()) if self.sim.session() else "")
+            listing = (
+                PS_AT_IDLE
+                if self.sim.holder
+                else PS_AT_IDLE.replace("kernarium_sms_listener:s0", "system_app:s0")
+            )
+            return listing + (
+                SERVICE_PS_LINE.format(pid=self.sim.session()) if self.sim.session() else ""
+            )
         return ""
 
 
@@ -1117,7 +1597,9 @@ class SimulatedHost:
         self.sim.touch()
         if self.sim.answer_kind == "handed-over":
             for _ in range(self.sim.hand_over_copies):
-                self.sim.step_log.append(f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {fields[2][:8]}\n")
+                self.sim.step_log.append(
+                    f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {fields[2][:8]}\n"
+                )
                 self.sim.rows.append((len(self.sim.rows) + 1, sender, text))
         self.sim.clock.sleep(0.05)
         return runner.Answer(self.sim.answer_kind, fields[2], "1")
@@ -1142,14 +1624,20 @@ class RecordingHost(SimulatedHost):
             return "uncertain", identifier, "unknown"
         self.known.add(identifier)
         sender, text = base64.b64decode(fields[3]).decode(), base64.b64decode(fields[4]).decode()
-        self.sim.step_log.append(f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {identifier[:8]}\n")
+        self.sim.step_log.append(
+            f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {identifier[:8]}\n"
+        )
         self.sim.rows.append((len(self.sim.rows) + 1, sender, text))
         return "handed-over", identifier, "1"
 
     def exchange(self, payload: bytes, seconds: float = 0) -> object:
         self.sim.touch()
         kind, identifier, detail = self.reply(payload)
-        data = runner.answer_bytes(kind) if kind == "refused-version" else runner.answer_bytes(kind, identifier, detail)
+        data = (
+            runner.answer_bytes(kind)
+            if kind == "refused-version"
+            else runner.answer_bytes(kind, identifier, detail)
+        )
         return runner.Exchange("answered", data)
 
     def answer(self, payload: bytes, seconds: float = 0) -> object:
@@ -1162,15 +1650,26 @@ class OnDemandTests(unittest.TestCase):
     """What the service's on-demand life adds: the readers of its process, its socket and its wake locks, and the
     rows N1 to N6, G2e, G4 and G5 over a simulated guest."""
 
-    def run_row(self, row, simulation: Simulation, host: type = SimulatedHost, **options: object) -> "runner.Run":
+    def run_row(
+        self, row, simulation: Simulation, host: type = SimulatedHost, **options: object
+    ) -> "runner.Run":
         guest = SimulatedGuest(simulation)
-        run = runner.Run(SimpleNamespace(variant="messaging", vsockprobe_dex=Path("/x/vsockprobe.dex"), **options),
-                         guest, {})
+        run = runner.Run(
+            SimpleNamespace(
+                variant="messaging", vsockprobe_dex=Path("/x/vsockprobe.dex"), **options
+            ),
+            guest,
+            {},
+        )
         run.host = host(simulation)
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-            stack.enter_context(mock.patch.object(runner.os, "urandom", side_effect=self.unique_bytes))
+            stack.enter_context(
+                mock.patch.object(runner.os, "urandom", side_effect=self.unique_bytes)
+            )
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             row(run)
         self.run = run
@@ -1181,7 +1680,9 @@ class OnDemandTests(unittest.TestCase):
     def unique_bytes(self, count: int) -> bytes:
         """Different bytes at every call, so that each message of a row has an identifier and a text of its own."""
         self.counter += 1
-        return (self.counter.to_bytes(4, "big") + bytes(count))[:count]  # the first four bytes name a message in a log
+        return (self.counter.to_bytes(4, "big") + bytes(count))[
+            :count
+        ]  # the first four bytes name a message in a log
 
     # ---- the readers
 
@@ -1193,36 +1694,69 @@ class OnDemandTests(unittest.TestCase):
         self.assertIn("46.0 s after the last request", runner.idle_timing_problem(46.0))
 
     def test_the_service_is_not_persistent(self) -> None:
-        listed = "  PID mappings:\n    PID #4000: ProcessRecord{abc 4000:android.kernarium.sms/1000}\n"
-        self.assertIsNone(runner.persistent_problem(listed, "    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]\n"))
-        self.assertIn("persistent", runner.persistent_problem(listed + "      persistent=true\n", ""))
-        self.assertIn("persistent", runner.persistent_problem("  *PERS* UID 1000 ProcessRecord{abc}\n", ""))
-        self.assertIn("persistent", runner.persistent_problem(listed, "    flags=[ SYSTEM PERSISTENT HAS_CODE ]\n"))
+        listed = (
+            "  PID mappings:\n    PID #4000: ProcessRecord{abc 4000:android.kernarium.sms/1000}\n"
+        )
+        self.assertIsNone(
+            runner.persistent_problem(
+                listed, "    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA ]\n"
+            )
+        )
+        self.assertIn(
+            "persistent", runner.persistent_problem(listed + "      persistent=true\n", "")
+        )
+        self.assertIn(
+            "persistent", runner.persistent_problem("  *PERS* UID 1000 ProcessRecord{abc}\n", "")
+        )
+        self.assertIn(
+            "persistent",
+            runner.persistent_problem(listed, "    flags=[ SYSTEM PERSISTENT HAS_CODE ]\n"),
+        )
 
     def test_the_holder_and_the_service_processes(self) -> None:
         self.assertEqual(runner.holder_problems(PS_AT_IDLE), [])
-        self.assertIn("no process runs in kernarium_sms_listener",
-                      runner.holder_problems(PS_AT_IDLE.replace("kernarium_sms_listener:s0", "system_app:s0"))[0])
-        self.assertIn("runs as root, not nobody",
-                      runner.holder_problems(PS_AT_IDLE.replace("nobody ", "root   "))[0])
-        self.assertEqual(len(runner.holder_problems(PS_AT_IDLE + PS_AT_IDLE.splitlines()[-1] + "\n")), 1)
-        self.assertIsNone(runner.service_process_problem(PS_AT_IDLE + SERVICE_PS_LINE.format(pid=9)))
-        self.assertIn("not u:r:kernarium_sms:s0, system",
-                      runner.service_process_problem(PS_AT_IDLE + SERVICE_PS_LINE.format(pid=9).replace(
-                          "kernarium_sms:s0", "system_app:s0")))
+        self.assertIn(
+            "no process runs in kernarium_sms_listener",
+            runner.holder_problems(
+                PS_AT_IDLE.replace("kernarium_sms_listener:s0", "system_app:s0")
+            )[0],
+        )
+        self.assertIn(
+            "runs as root, not nobody",
+            runner.holder_problems(PS_AT_IDLE.replace("nobody ", "root   "))[0],
+        )
+        self.assertEqual(
+            len(runner.holder_problems(PS_AT_IDLE + PS_AT_IDLE.splitlines()[-1] + "\n")), 1
+        )
+        self.assertIsNone(
+            runner.service_process_problem(PS_AT_IDLE + SERVICE_PS_LINE.format(pid=9))
+        )
+        self.assertIn(
+            "not u:r:kernarium_sms:s0, system",
+            runner.service_process_problem(
+                PS_AT_IDLE
+                + SERVICE_PS_LINE.format(pid=9).replace("kernarium_sms:s0", "system_app:s0")
+            ),
+        )
         self.assertIn("no process", runner.service_process_problem(PS_AT_IDLE))
 
     def test_the_handoff_socket_listing(self) -> None:
         good = "srw-rw---- 1 system system u:object_r:kernarium_sms_socket:s0 0 2026-11-20 10:00 /dev/socket/kernarium_sms\n"
         self.assertIsNone(runner.socket_listing_problem(good))
-        for wrong in (good.replace("srw-rw----", "srw-rw-rw-"), good.replace("system system", "shell shell"),
-                      good.replace("kernarium_sms_socket", "device"), "ls: No such file or directory\n"):
+        for wrong in (
+            good.replace("srw-rw----", "srw-rw-rw-"),
+            good.replace("system system", "shell shell"),
+            good.replace("kernarium_sms_socket", "device"),
+            "ls: No such file or directory\n",
+        ):
             self.assertIsNotNone(runner.socket_listing_problem(wrong), wrong)
 
     def test_the_wake_locks(self) -> None:
         none = "Wake Locks: size=0\n"
         self.assertEqual(runner.wakelock_problems(none, {4001, 77}), [])
-        other = "Wake Locks: size=1\n  PARTIAL_WAKE_LOCK 'RILJ' ACQ=-3s (uid=1001 pid=611 ws=null)\n"
+        other = (
+            "Wake Locks: size=1\n  PARTIAL_WAKE_LOCK 'RILJ' ACQ=-3s (uid=1001 pid=611 ws=null)\n"
+        )
         self.assertEqual(runner.wakelock_problems(other, {4001, 77}), [])
         ours = "Wake Locks: size=1\n  PARTIAL_WAKE_LOCK 'x' ACQ=-1s (uid=1000 pid=4001 ws=null)\n"
         self.assertEqual(len(runner.wakelock_problems(ours, {4001, 77})), 1)
@@ -1253,16 +1787,24 @@ class OnDemandTests(unittest.TestCase):
         console's start line is the evidence that remains."""
         simulation = Simulation()
         simulation.holder_restarts = True
-        with self.assertRaisesRegex(runner.Failure, r"pid 78 after \d+ s, was 77: it ends and init starts it again"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"pid 78 after \d+ s, was 77: it ends and init starts it again"
+        ):
             self.run_row(runner.row_n1, simulation)
         simulation = Simulation()
         simulation.console += CONSOLE.replace("pid 77", "pid 91").replace("6.67", "9.67")
-        with self.assertRaisesRegex(runner.Failure, r"init started the holder 2 times \(pids \[77, 91\]\)"):
+        with self.assertRaisesRegex(
+            runner.Failure, r"init started the holder 2 times \(pids \[77, 91\]\)"
+        ):
             self.run_row(runner.row_n1, simulation)
         simulation = Simulation()
-        simulation.holder_log += ("11-20 10:00:01.000    77    77 E kernarium.sms.listener: "
-                                  "the handoff socket failed (events 0x10)\n")
-        with self.assertRaisesRegex(runner.Failure, "the holder logged an error: 'the handoff socket failed"):
+        simulation.holder_log += (
+            "11-20 10:00:01.000    77    77 E kernarium.sms.listener: "
+            "the handoff socket failed (events 0x10)\n"
+        )
+        with self.assertRaisesRegex(
+            runner.Failure, "the holder logged an error: 'the handoff socket failed"
+        ):
             self.run_row(runner.row_n1, simulation)
         simulation = Simulation()
         simulation.console = ""
@@ -1318,7 +1860,9 @@ class OnDemandTests(unittest.TestCase):
         simulation = Simulation()
         run = self.run_row(runner.row_n4, simulation)
         self.assertEqual(len(simulation.rows), len(runner.BOUNDARY_OFFSETS) + 1)
-        self.assertEqual(len(simulation.step_log), len(simulation.rows), "one step line for each message")
+        self.assertEqual(
+            len(simulation.step_log), len(simulation.rows), "one step line for each message"
+        )
         self.assertGreaterEqual(simulation.starts, 3, "some requests found the process gone")
         self.assertTrue(any("offset +1.0" in note for note in run.notes), run.notes)
         twice = Simulation()
@@ -1334,17 +1878,30 @@ class OnDemandTests(unittest.TestCase):
         """Where there is su the file's mode, owner and label are read; on a user build the shell cannot stat
         /dev/socket, so init's console line is the evidence and the connect probe is the rest. The probe runs
         whatever the first half found."""
-        listing = ("srw-rw---- 1 system system u:object_r:kernarium_sms_socket:s0 0 2026-11-20 10:00 "
-                   "/dev/socket/kernarium_sms\n")
+        listing = (
+            "srw-rw---- 1 system system u:object_r:kernarium_sms_socket:s0 0 2026-11-20 10:00 "
+            "/dev/socket/kernarium_sms\n"
+        )
         simulation = Simulation()
         simulation.property_output = {"VsockProbe unix": "connect: errno=13 EACCES\n"}
         run = self.run_row(runner.row_n5, simulation)
         self.assertEqual(simulation.starts, 0)
-        self.assertTrue(any("VsockProbe unix /dev/socket/kernarium_sms" in command for command in simulation.commands))
-        self.assertFalse(any("ls -lZ" in command for command in simulation.commands), "a user build cannot stat it")
+        self.assertTrue(
+            any(
+                "VsockProbe unix /dev/socket/kernarium_sms" in command
+                for command in simulation.commands
+            )
+        )
+        self.assertFalse(
+            any("ls -lZ" in command for command in simulation.commands),
+            "a user build cannot stat it",
+        )
         self.assertTrue(any("no su" in note for note in run.notes), run.notes)
-        for output, problem in (("connect: ok\n", "connected to"), ("connect: errno=2 ENOENT\n", "errno=2"),
-                                ("socket: errno=13 EACCES\n", "older vsockprobe.dex")):
+        for output, problem in (
+            ("connect: ok\n", "connected to"),
+            ("connect: errno=2 ENOENT\n", "errno=2"),
+            ("socket: errno=13 EACCES\n", "older vsockprobe.dex"),
+        ):
             simulation = Simulation()
             simulation.property_output = {"VsockProbe unix": output}
             with self.assertRaisesRegex(runner.Failure, problem):
@@ -1364,13 +1921,18 @@ class OnDemandTests(unittest.TestCase):
         # With su, the listing is read as before, and the probe still runs when it is wrong.
         simulation = Simulation()
         simulation.su = True
-        simulation.property_output = {"VsockProbe unix": "connect: errno=13 EACCES\n", "ls -lZ": listing}
+        simulation.property_output = {
+            "VsockProbe unix": "connect: errno=13 EACCES\n",
+            "ls -lZ": listing,
+        }
         self.run_row(runner.row_n5, simulation)
         self.assertTrue(any("ls -lZ" in command for command in simulation.commands))
         simulation = Simulation()
         simulation.su = True
-        simulation.property_output = {"VsockProbe unix": "connect: errno=13 EACCES\n",
-                                      "ls -lZ": listing.replace("srw-rw----", "srw-rw-rw-")}
+        simulation.property_output = {
+            "VsockProbe unix": "connect: errno=13 EACCES\n",
+            "ls -lZ": listing.replace("srw-rw----", "srw-rw-rw-"),
+        }
         with self.assertRaisesRegex(runner.Failure, "the handoff socket"):
             self.run_row(runner.row_n5, simulation)
 
@@ -1382,7 +1944,9 @@ class OnDemandTests(unittest.TestCase):
         self.assertTrue(any("screen off" in note for note in run.notes), run.notes)
         locked = Simulation()
         locked.touch()
-        locked.wake_locks = f"  PARTIAL_WAKE_LOCK 'x' ACQ=-1s (uid=1000 pid={locked.pid + 1} ws=null)\n"
+        locked.wake_locks = (
+            f"  PARTIAL_WAKE_LOCK 'x' ACQ=-1s (uid=1000 pid={locked.pid + 1} ws=null)\n"
+        )
         with self.assertRaisesRegex(runner.Failure, "wake lock"):
             self.run_row(runner.row_n6, locked)
         self.assertFalse(locked.screen_off, "the screen is switched on again after a failure too")
@@ -1398,16 +1962,24 @@ class OnDemandTests(unittest.TestCase):
         class Reverse(SimulatedGuest):
             def adb_run(self, *arguments: str, timeout: float = 0) -> SimpleNamespace:
                 self.sim.commands.append("adb " + " ".join(arguments))
-                if arguments[:1] == ("reverse",) and "--list" not in arguments and "--remove" not in arguments:
+                if (
+                    arguments[:1] == ("reverse",)
+                    and "--list" not in arguments
+                    and "--remove" not in arguments
+                ):
                     refused = arguments[1].startswith(("vsock", "acceptfd"))
-                    return SimpleNamespace(returncode=1 if refused else 0, stdout="refused" if refused else "")
+                    return SimpleNamespace(
+                        returncode=1 if refused else 0, stdout="refused" if refused else ""
+                    )
                 return SimpleNamespace(returncode=0, stdout="")
 
             def shell(self, command: str, timeout: float = 0, check: bool = True) -> str:
                 if command == "echo adbd-works":
                     return "adbd-works\n"
                 if command.startswith("pm disable-user"):
-                    self.sim.pid = None  # disabling the package ends its process, which nothing restarts
+                    self.sim.pid = (
+                        None  # disabling the package ends its process, which nothing restarts
+                    )
                 return super().shell(command, timeout, check)
 
         def go(simulation: Simulation) -> list[str]:
@@ -1416,9 +1988,15 @@ class OnDemandTests(unittest.TestCase):
             run.host = SimulatedHost(simulation)
             run.ping = lambda: True  # type: ignore[method-assign]
             with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+                stack.enter_context(
+                    mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+                )
                 stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-                stack.enter_context(mock.patch.object(runner.os, "urandom", side_effect=lambda count: bytes(range(count))))
+                stack.enter_context(
+                    mock.patch.object(
+                        runner.os, "urandom", side_effect=lambda count: bytes(range(count))
+                    )
+                )
                 runner.row_g2e(run)
             return simulation.commands
 
@@ -1426,7 +2004,11 @@ class OnDemandTests(unittest.TestCase):
         simulation.touch()  # the service runs when the row starts, as after the rows before it
         commands = go(simulation)
         disabled = commands.index(f"pm disable-user {runner.PACKAGE}")
-        attempts = [index for index, command in enumerate(commands) if command.startswith("adb reverse vsock:5560 tcp:")]
+        attempts = [
+            index
+            for index, command in enumerate(commands)
+            if command.startswith("adb reverse vsock:5560 tcp:")
+        ]
         self.assertEqual(len(attempts), 2, "one pass before the package is disabled and one after")
         self.assertLess(attempts[0], disabled)
         self.assertLess(disabled, attempts[1])
@@ -1447,12 +2029,22 @@ class OnDemandTests(unittest.TestCase):
         run.host = SimulatedHost(resident)
         run.ping = lambda: True  # type: ignore[method-assign]
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", resident.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", resident.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", resident.clock.sleep))
-            stack.enter_context(mock.patch.object(runner.os, "urandom", side_effect=lambda count: bytes(range(count))))
+            stack.enter_context(
+                mock.patch.object(
+                    runner.os, "urandom", side_effect=lambda count: bytes(range(count))
+                )
+            )
             with self.assertRaisesRegex(runner.Failure, "the service stopped: it still runs"):
                 runner.row_g2e(run)
-        self.assertIn(f"pm enable {runner.PACKAGE}", resident.commands, "the package is enabled again after a failure")
+        self.assertIn(
+            f"pm enable {runner.PACKAGE}",
+            resident.commands,
+            "the package is enabled again after a failure",
+        )
 
     def test_g4_the_holder_from_boot_and_a_service_that_is_not_persistent(self) -> None:
         epoch = HOLDER_EPOCH + EPOCH
@@ -1471,25 +2063,39 @@ class OnDemandTests(unittest.TestCase):
 
             def shell(self, command: str, timeout: float = 0, check: bool = True) -> str:
                 if command.startswith("dumpsys activity processes"):
-                    return self.sim.property_output.get("persistent", "    PID #4001: ProcessRecord{x 4001:android.kernarium.sms/1000}\n")
+                    return self.sim.property_output.get(
+                        "persistent",
+                        "    PID #4001: ProcessRecord{x 4001:android.kernarium.sms/1000}\n",
+                    )
                 if command.startswith("dumpsys package"):
                     return "    flags=[ SYSTEM HAS_CODE ]\n"
                 return super().shell(command, timeout, check)
 
         def go(simulation: Simulation) -> None:
             guest = Guest4(simulation)
-            run = runner.Run(SimpleNamespace(variant="messaging", vsockprobe_dex=Path("/x")), guest, {})
+            run = runner.Run(
+                SimpleNamespace(variant="messaging", vsockprobe_dex=Path("/x")), guest, {}
+            )
             run.host = SimulatedHost(simulation)
             run.vectors = {"request-first-number": "x"}
             with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+                stack.enter_context(
+                    mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+                )
                 stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-                stack.enter_context(mock.patch.object(runner, "golden_request", lambda vectors, name: SimpleNamespace(
-                    identifier="00112233" + "0" * 24)))
+                stack.enter_context(
+                    mock.patch.object(
+                        runner,
+                        "golden_request",
+                        lambda vectors, name: SimpleNamespace(identifier="00112233" + "0" * 24),
+                    )
+                )
                 runner.row_g4(run)
 
         simulation = Simulation()
-        simulation.step_log.append("11-16 12:00:01.001  1000  1200 I AndariumSms: step 1 of 00112233\n")
+        simulation.step_log.append(
+            "11-16 12:00:01.001  1000  1200 I AndariumSms: step 1 of 00112233\n"
+        )
         go(simulation)
         self.assertEqual(simulation.starts, 1, "G4 starts a session to look at it")
         persistent = Simulation()
@@ -1512,6 +2118,7 @@ class OnDemandTests(unittest.TestCase):
     def test_g4_runs_every_check_and_reports_every_problem(self) -> None:
         """The service's checks no longer wait behind the holder's: a holder with no console line AND a persistent
         service are both reported, and the checks after the failed one ran."""
+
         class Guest4(SimulatedGuest):
             def logcat(self, *arguments: str) -> str:
                 joined = " ".join(arguments)
@@ -1530,16 +2137,25 @@ class OnDemandTests(unittest.TestCase):
 
         simulation = Simulation()
         simulation.console = ""
-        simulation.step_log.append("11-16 12:00:01.001  1000  1200 I AndariumSms: step 1 of 00112233\n")
+        simulation.step_log.append(
+            "11-16 12:00:01.001  1000  1200 I AndariumSms: step 1 of 00112233\n"
+        )
         guest = Guest4(simulation)
         run = runner.Run(SimpleNamespace(variant="messaging", vsockprobe_dex=Path("/x")), guest, {})
         run.host = SimulatedHost(simulation)
         run.vectors = {"request-first-number": "x"}
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-            stack.enter_context(mock.patch.object(runner, "golden_request", lambda vectors, name: SimpleNamespace(
-                identifier="00112233" + "0" * 24)))
+            stack.enter_context(
+                mock.patch.object(
+                    runner,
+                    "golden_request",
+                    lambda vectors, name: SimpleNamespace(identifier="00112233" + "0" * 24),
+                )
+            )
             with self.assertRaises(runner.Failure) as caught:
                 runner.row_g4(run)
         message = str(caught.exception)
@@ -1556,10 +2172,18 @@ class OnDemandTests(unittest.TestCase):
         with mock.patch.object(runner, "KILL_ROUNDS", 6):
             run = self.run_row(runner.row_i4, simulation, RecordingHost)
         self.assertEqual(simulation.killed, 6, "a kill in every round")
-        self.assertTrue(all(command.startswith("am force-stop") for command in simulation.commands
-                            if "force-stop" in command or "crash" in command), "no crash: it leaves the process serving")
+        self.assertTrue(
+            all(
+                command.startswith("am force-stop")
+                for command in simulation.commands
+                if "force-stop" in command or "crash" in command
+            ),
+            "no crash: it leaves the process serving",
+        )
         self.assertFalse(any("am crash" in command for command in simulation.commands))
-        self.assertTrue(any("6 rounds, each of which ended a process" in note for note in run.notes), run.notes)
+        self.assertTrue(
+            any("6 rounds, each of which ended a process" in note for note in run.notes), run.notes
+        )
         # A kill that does not end the process (the command succeeds and nothing dies, as with a crash dialog) is not
         # a round: the next request is answered by the same pid, which the row does not accept.
         survives = Simulation()
@@ -1570,15 +2194,23 @@ class OnDemandTests(unittest.TestCase):
             self.sim.pid = self.sim.pid or self.sim.counter  # still the same process
             return True
 
-        with mock.patch.object(SimulatedGuest, "kill_service", spared), mock.patch.object(runner, "KILL_ROUNDS", 3):
-            with self.assertRaisesRegex(runner.Failure, "the service restarting: the process .* that ran before is still "
-                                                        "listed"):
+        with (
+            mock.patch.object(SimulatedGuest, "kill_service", spared),
+            mock.patch.object(runner, "KILL_ROUNDS", 3),
+        ):
+            with self.assertRaisesRegex(
+                runner.Failure,
+                "the service restarting: the process .* that ran before is still listed",
+            ):
                 self.run_row(runner.row_i4, survives, RecordingHost)
         failing = Simulation()
         failing.kill_succeeds = False
         with mock.patch.object(runner, "KILL_ROUNDS", 3):
-            with self.assertRaisesRegex(runner.Failure, "'am force-stop android.kernarium.sms' did not succeed"):
+            with self.assertRaisesRegex(
+                runner.Failure, "'am force-stop android.kernarium.sms' did not succeed"
+            ):
                 self.run_row(runner.row_i4, failing, RecordingHost)
+
         # A successor that pidof lists beside the process that was ended has not seen that process die: the round
         # counts only when the old pid is absent from the whole set. A listing that clears is waited out; one that
         # does not clear fails the row.
@@ -1597,21 +2229,26 @@ class OnDemandTests(unittest.TestCase):
                     found = found | {self.old}
                 return found
 
-        for lingers, stays in ((2, False), (10 ** 6, True)):
+        for lingers, stays in ((2, False), (10**6, True)):
             simulation = Simulation()
             guest = Lingering(simulation)
             guest.polls_listing_the_old_one = lingers
             run = runner.Run(SimpleNamespace(variant="messaging"), guest, {})
             run.host = RecordingHost(simulation)
             with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+                stack.enter_context(
+                    mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+                )
                 stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
                 stack.enter_context(mock.patch.object(runner, "KILL_ROUNDS", 2))
                 if stays:
-                    with self.assertRaisesRegex(runner.Failure, "the process .* that ran before is still listed"):
+                    with self.assertRaisesRegex(
+                        runner.Failure, "the process .* that ran before is still listed"
+                    ):
                         runner.row_i4(run)
                 else:
                     runner.row_i4(run)
+
         # A round whose ping leaves no process (the service answered from none) has nothing to end.
         class NoProcess(SimulatedGuest):
             def pid(self) -> int | None:
@@ -1622,10 +2259,14 @@ class OnDemandTests(unittest.TestCase):
         run = runner.Run(SimpleNamespace(variant="messaging"), guest, {})
         run.host = RecordingHost(simulation)
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-            with self.assertRaisesRegex(runner.Failure, "round 0: no process of android.kernarium.sms after the service "
-                                                        "answered"):
+            with self.assertRaisesRegex(
+                runner.Failure,
+                "round 0: no process of android.kernarium.sms after the service answered",
+            ):
                 runner.row_i4(run)
 
     def test_i2_restarts_the_instance_cleanly_and_judges_every_part(self) -> None:
@@ -1642,23 +2283,36 @@ class OnDemandTests(unittest.TestCase):
         with mock.patch.object(runner, "restart_instance", restart):
             self.run_row(runner.row_i2, simulation, RecordingHost)
         self.assertIn("restart the instance", simulation.commands)
-        self.assertEqual(simulation.starts, 2, "the first message, and the session that the retry starts")
+        self.assertEqual(
+            simulation.starts, 2, "the first message, and the session that the retry starts"
+        )
+
         # The new message after the restart is counted on its own: two handovers of it beside one reply are a failure
         # that the count of the first message's lines cannot show.
         class Doubled(RecordingHost):
             def reply(self, payload: bytes) -> tuple[str, str, str]:
                 answer = super().reply(payload)
                 if answer[0] == "handed-over" and len(self.known) == 2:
-                    self.sim.step_log.append(f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {answer[1][:8]}\n")
+                    self.sim.step_log.append(
+                        f"11-18 20:09:43.609  1402  1480 I AndariumSms: step 1 of {answer[1][:8]}\n"
+                    )
                 return answer
 
         doubled = Simulation()
-        with mock.patch.object(runner, "restart_instance", lambda run: (setattr(doubled, "pid", None),
-                                                                        doubled.step_log.clear(),
-                                                                        doubled.record_lines.clear())):
-            with self.assertRaisesRegex(runner.Failure, "2 step-1 lines for the new message after the restart, "
-                                                        "expected 1"):
+        with mock.patch.object(
+            runner,
+            "restart_instance",
+            lambda run: (
+                setattr(doubled, "pid", None),
+                doubled.step_log.clear(),
+                doubled.record_lines.clear(),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                runner.Failure, "2 step-1 lines for the new message after the restart, expected 1"
+            ):
                 self.run_row(runner.row_i2, doubled, Doubled)
+
         # A record that did not survive the restart answers the retry as uncertain, which is reported (and the new
         # message is still judged): the finding of the second boot of the first guest series.
         class Forgetful(RecordingHost):
@@ -1668,9 +2322,14 @@ class OnDemandTests(unittest.TestCase):
                 return super().reply(payload)
 
         forgetful = Simulation()
-        with mock.patch.object(runner, "restart_instance",
-                               lambda run: (forgetful.step_log.clear(), forgetful.record_lines.clear())):
-            with self.assertRaisesRegex(runner.Failure, "the retry after the restart was answered .*unsettled"):
+        with mock.patch.object(
+            runner,
+            "restart_instance",
+            lambda run: (forgetful.step_log.clear(), forgetful.record_lines.clear()),
+        ):
+            with self.assertRaisesRegex(
+                runner.Failure, "the retry after the restart was answered .*unsettled"
+            ):
                 self.run_row(runner.row_i2, forgetful, Forgetful)
         # The holder's start is judged on the new console.
         nothing = Simulation()
@@ -1694,14 +2353,23 @@ class OnDemandTests(unittest.TestCase):
             blind.record_label = "null"
 
         with mock.patch.object(runner, "restart_instance", restart_blind):
-            with self.assertRaisesRegex(runner.Failure, "after the restart, the record's place is .*labelled null"):
+            with self.assertRaisesRegex(
+                runner.Failure, "after the restart, the record's place is .*labelled null"
+            ):
                 self.run_row(runner.row_i2, blind, RecordingHost)
-        denied = ("1731758405.000  1  1 I auditd  : type=1400 audit(0.0:130): avc:  denied  { search } for  "
-                  "comm=\"d.kernarium.sms\" name=\"0\" dev=\"ubdb3\" ino=390146 scontext=u:r:kernarium_sms:s0 "
-                  "tcontext=u:object_r:system_data_file:s0:c512,c768 tclass=dir permissive=0")
+        denied = (
+            "1731758405.000  1  1 I auditd  : type=1400 audit(0.0:130): avc:  denied  { search } for  "
+            'comm="d.kernarium.sms" name="0" dev="ubdb3" ino=390146 scontext=u:r:kernarium_sms:s0 '
+            "tcontext=u:object_r:system_data_file:s0:c512,c768 tclass=dir permissive=0"
+        )
         self.assertEqual(len(runner.storage_denial_problems(denied)), 1)
-        self.assertEqual(runner.storage_denial_problems(denied.replace("tclass=dir", "tclass=service_manager")), [])
-        self.assertEqual(runner.storage_denial_problems(denied.replace("kernarium_sms:s0", "system_app:s0")), [])
+        self.assertEqual(
+            runner.storage_denial_problems(denied.replace("tclass=dir", "tclass=service_manager")),
+            [],
+        )
+        self.assertEqual(
+            runner.storage_denial_problems(denied.replace("kernarium_sms:s0", "system_app:s0")), []
+        )
 
     def test_i9_ends_the_holder_and_wants_the_port_back(self) -> None:
         simulation = Simulation()
@@ -1712,16 +2380,22 @@ class OnDemandTests(unittest.TestCase):
                 self.sim.commands.append(command)
                 if command.startswith("kill -9"):
                     self.sim.holder += 40
-                    self.sim.console += CONSOLE.replace("pid 77", f"pid {self.sim.holder}").replace("6.67", "90.67")
+                    self.sim.console += CONSOLE.replace("pid 77", f"pid {self.sim.holder}").replace(
+                        "6.67", "90.67"
+                    )
                 return ""
 
         guest = Killing(simulation)
         run = runner.Run(SimpleNamespace(variant="messaging", vsockprobe_dex=Path("/x")), guest, {})
         run.host = SimulatedHost(simulation)
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
-            stack.enter_context(mock.patch.object(runner.os, "urandom", side_effect=self.unique_bytes))
+            stack.enter_context(
+                mock.patch.object(runner.os, "urandom", side_effect=self.unique_bytes)
+            )
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             runner.row_i9(run)
         self.assertIn("kill -9 77", simulation.commands)
@@ -1735,13 +2409,18 @@ class OnDemandTests(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(runner.time, "monotonic", dead.clock.monotonic))
             stack.enter_context(mock.patch.object(runner.time, "sleep", dead.clock.sleep))
-            with self.assertRaisesRegex(runner.Failure, "the holder started again: it has no new process"):
+            with self.assertRaisesRegex(
+                runner.Failure, "the holder started again: it has no new process"
+            ):
                 runner.row_i9(run)
 
     def test_g6_names_the_sweep_it_does_not_make(self) -> None:
         simulation = Simulation()
-        simulation.property_output = {"test -x /apex/com.android.virt/bin/vm": "", "pidof crosvm": "",
-                                      "pm list packages": ""}
+        simulation.property_output = {
+            "test -x /apex/com.android.virt/bin/vm": "",
+            "pidof crosvm": "",
+            "pm list packages": "",
+        }
 
         class Guest6(SimulatedGuest):
             def probe_call(self, call: str, seconds: float = 0) -> str:
@@ -1750,20 +2429,115 @@ class OnDemandTests(unittest.TestCase):
         guest = Guest6(simulation)
         run = runner.Run(SimpleNamespace(variant="messaging", adbd_vsock_forward=False), guest, {})
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic))
+            stack.enter_context(
+                mock.patch.object(runner.time, "monotonic", simulation.clock.monotonic)
+            )
             stack.enter_context(mock.patch.object(runner.time, "sleep", simulation.clock.sleep))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            stack.enter_context(mock.patch.object(runner, "open_vsock_through_adbd",
-                                                  side_effect=AssertionError("the sweep ran")))
+            stack.enter_context(
+                mock.patch.object(
+                    runner, "open_vsock_through_adbd", side_effect=AssertionError("the sweep ran")
+                )
+            )
             runner.row_g6(run)
         self.assertTrue(any("port sweep is not shown" in note for note in run.notes), run.notes)
+
+    def test_g6_gets_the_clipboard_expectation_from_the_swept_guest(self) -> None:
+        class Guest6(SimulatedGuest):
+            def probe_call(self, call: str, seconds: float = 0) -> str:
+                return "vm: refused"
+
+        usual = set(range(5555, 5561))
+        for setting, listens, problem in (
+            ("1", True, None),
+            ("0", False, None),
+            ("", False, None),
+            ("1", False, "vsock port 5562 did not answer"),
+            ("0", True, "vsock port 5562 answered"),
+        ):
+            with self.subTest(setting=setting, listens=listens):
+                simulation = Simulation()
+                simulation.property_output = {
+                    "test -x /apex/com.android.virt/bin/vm": "",
+                    "pidof crosvm": "",
+                    "pm list packages": "",
+                    "getprop ro.boot.kernarium.clipboard": setting + "\n",
+                }
+                guest = Guest6(simulation)
+                run = runner.Run(
+                    SimpleNamespace(variant="messaging", adbd_vsock_forward=True), guest, {}
+                )
+                answering = usual | ({5562} if listens else set())
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5565)))
+                    stack.enter_context(
+                        mock.patch.object(
+                            runner,
+                            "open_vsock_through_adbd",
+                            side_effect=lambda serial, port: (
+                                "OKAY" if port in answering else "FAIL"
+                            ),
+                        )
+                    )
+                    stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                    if problem:
+                        with self.assertRaisesRegex(runner.Failure, problem):
+                            runner.row_g6(run)
+                    else:
+                        runner.row_g6(run)
+
+    def test_g6_checks_both_halves_of_the_packaged_speech_profile(self) -> None:
+        class Guest6(SimulatedGuest):
+            def probe_call(self, call: str, seconds: float = 0) -> str:
+                return "vm: refused"
+
+        speech_process = (
+            "u:r:kernarium_speech_relay:s0 nobody 78 1 1 1 0 0 S kernarium_speech_relay\n"
+        )
+        for capability, process, port, problem in (
+            ("", False, False, None),
+            ("1", True, True, None),
+            ("1", True, False, "vsock port 5564 did not answer"),
+            ("1", False, True, "no process runs in kernarium_speech_relay"),
+            ("", True, True, "which may use vsock"),
+            ("2", False, False, "speech relay property must be absent or 1"),
+        ):
+            with self.subTest(capability=capability, process=process, port=port):
+                simulation = Simulation()
+                simulation.property_output = {
+                    "getprop ro.kernarium.speech": capability,
+                    "ps -A -Z": PS_AT_IDLE + (speech_process if process else ""),
+                }
+                guest = Guest6(simulation)
+                run = runner.Run(
+                    SimpleNamespace(variant="messaging", adbd_vsock_forward=True), guest, {}
+                )
+                answering = set(range(5555, 5561)) | ({5564} if port else set())
+                with (
+                    mock.patch.object(runner, "VSOCK_PORTS", range(5555, 5565)),
+                    mock.patch.object(
+                        runner,
+                        "open_vsock_through_adbd",
+                        side_effect=lambda serial, number: (
+                            "OKAY" if number in answering else "FAIL"
+                        ),
+                    ),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    if problem:
+                        with self.assertRaisesRegex(runner.Failure, problem):
+                            runner.row_g6(run)
+                    else:
+                        runner.row_g6(run)
 
     def test_g5_reports_the_session_and_the_holder(self) -> None:
         simulation = Simulation()
         simulation.property_output = {"dumpsys meminfo": "        TOTAL    18432    1000\n"}
         run = self.run_row(runner.row_g5, simulation)
         self.assertEqual(simulation.starts, 1, "the session's cost needs a session")
-        self.assertTrue(any("18432 kB" in note and "session" in note for note in run.notes), run.notes)
+        self.assertTrue(
+            any("18432 kB" in note and "session" in note for note in run.notes), run.notes
+        )
         self.assertTrue(any("holder" in note for note in run.notes), run.notes)
         simulation = Simulation()
         with self.assertRaisesRegex(runner.Failure, "shows no total"):
@@ -1773,14 +2547,32 @@ class OnDemandTests(unittest.TestCase):
 class ProbeSourceTests(unittest.TestCase):
     def test_the_probe_sources_parse_and_name_what_the_runner_calls(self) -> None:
         sources = sorted(PROBE.glob("**/*.java"))
-        self.assertEqual([path.name for path in sources], ["CommandReceiver.java", "ReceivedReceiver.java",
-                                                         "VsockProbe.java"])
+        self.assertEqual(
+            [path.name for path in sources],
+            ["CommandReceiver.java", "ReceivedReceiver.java", "VsockProbe.java"],
+        )
         manifest = (PROBE / "app/AndroidManifest.xml").read_text()
         self.assertIn(f'package="{runner.PROBE_PACKAGE}"', manifest)
-        for name in ("RECEIVE_SMS", "MANAGE_VIRTUAL_MACHINE", "BROADCAST_SMS", "Telephony.SMS_RECEIVED",
-                     ".CommandReceiver", ".ReceivedReceiver", 'android:debuggable="true"'):
+        for name in (
+            "RECEIVE_SMS",
+            "MANAGE_VIRTUAL_MACHINE",
+            "BROADCAST_SMS",
+            "Telephony.SMS_RECEIVED",
+            ".CommandReceiver",
+            ".ReceivedReceiver",
+            'android:debuggable="true"',
+        ):
             self.assertIn(name, manifest)
-        for name in ('"vsock"', '"vm"', '"reset"', "vsock.txt", "vm.txt", "socket: errno=", '"unix"', "connect: errno="):
+        for name in (
+            '"vsock"',
+            '"vm"',
+            '"reset"',
+            "vsock.txt",
+            "vm.txt",
+            "socket: errno=",
+            '"unix"',
+            "connect: errno=",
+        ):
             self.assertIn(name, "".join(path.read_text() for path in sources))
         javac = jdk_tool("javac")
         if javac is None:
@@ -1789,28 +2581,50 @@ class ProbeSourceTests(unittest.TestCase):
             self.assertEqual(self.syntax_errors(javac, classes, sources), [])
             broken = Path(classes) / "Broken.java"
             broken.write_text("class Broken { int x = ; }\n")
-            self.assertEqual(len(self.syntax_errors(javac, classes, [broken])), 1, "a syntax error must be seen")
+            self.assertEqual(
+                len(self.syntax_errors(javac, classes, [broken])), 1, "a syntax error must be seen"
+            )
 
     # What javac says of a name that Android's classes would have resolved: not a syntax error.
-    UNRESOLVED = re.compile(r"cannot find symbol|package \S+ does not exist|does not override or implement a method")
+    UNRESOLVED = re.compile(
+        r"cannot find symbol|package \S+ does not exist|does not override or implement a method"
+    )
 
     def syntax_errors(self, javac: str, classes: str, sources: list[Path]) -> list[str]:
         """The errors of a compile that are not unresolved names. The Android classes are not on the host. A JDK of 17
         or later stops after parsing with the options below (the older option name is for the JDKs before it, which
         ignore both); JDK 11 goes on and names every unresolved class, which this filters out."""
         compiled = subprocess.run(
-            [javac, "-proc:none", "-XDshould-stop.ifNoError=PARSE", "-XDshould-stop.ifError=PARSE", "-d", classes,
-             *(str(path) for path in sources)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
-            check=False)
-        errors = [line.split(" error: ", 1)[1] for line in compiled.stdout.splitlines() if " error: " in line]
+            [
+                javac,
+                "-proc:none",
+                "-XDshould-stop.ifNoError=PARSE",
+                "-XDshould-stop.ifError=PARSE",
+                "-d",
+                classes,
+                *(str(path) for path in sources),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        errors = [
+            line.split(" error: ", 1)[1]
+            for line in compiled.stdout.splitlines()
+            if " error: " in line
+        ]
         if compiled.returncode != 0 and not errors:
             self.fail(compiled.stdout)
         return [error for error in errors if not self.UNRESOLVED.search(error)]
 
     PROBE_STUBS = TESTS / "tooling/android/sms/probe-stubs"
 
-    def test_the_shell_probe_uses_only_the_public_surface_and_answers_as_the_runner_reads(self) -> None:
+    def test_the_shell_probe_uses_only_the_public_surface_and_answers_as_the_runner_reads(
+        self,
+    ) -> None:
         """build-apk.sh compiles the shell's probe against the platform's public android.jar, which leaves out every
         @hide class (android.system.UnixSocketAddress among them). The stubs in tooling/android/sms/probe-stubs
         declare only the public members the probe uses, so a call to anything else does not compile here; the probe
@@ -1821,40 +2635,84 @@ class ProbeSourceTests(unittest.TestCase):
         sources = [PROBE / "tool/VsockProbe.java", *sorted(self.PROBE_STUBS.glob("**/*.java"))]
         with tempfile.TemporaryDirectory(prefix="sms-probe-run-") as classes:
             compiled = subprocess.run(
-                [javac, "-source", "11", "-target", "11", "-Xlint:all", "-encoding", "UTF-8", "-d", classes,
-                 *(str(path) for path in sources)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120,
-                check=False)
+                [
+                    javac,
+                    "-source",
+                    "11",
+                    "-target",
+                    "11",
+                    "-Xlint:all",
+                    "-encoding",
+                    "UTF-8",
+                    "-d",
+                    classes,
+                    *(str(path) for path in sources),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=120,
+                check=False,
+            )
             self.assertEqual(compiled.returncode, 0, compiled.stdout)
 
             def answer(arguments: list[str], **properties: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
-                    [java, *(f"-D{name.replace('_', '.')}={value}" for name, value in properties.items()),
-                     "-cp", classes, "VsockProbe", *arguments],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120,
-                    check=False)
+                    [
+                        java,
+                        *(
+                            f"-D{name.replace('_', '.')}={value}"
+                            for name, value in properties.items()
+                        ),
+                        "-cp",
+                        classes,
+                        "VsockProbe",
+                        *arguments,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
 
             handoff = "/dev/socket/kernarium_sms"
             refused = answer(["unix", handoff], probe_connect="Permission denied")
             self.assertEqual(refused.stdout, "connect: errno=13 EACCES\n", refused)
             self.assertIn(f"LocalSocket.connect FILESYSTEM {handoff}", refused.stderr)
-            self.assertEqual(answer(["unix", handoff], probe_connect="Connection refused").stdout,
-                             "connect: errno=111 ECONNREFUSED\n")
-            self.assertEqual(answer(["unix", handoff], probe_connect="No such file or directory").stdout,
-                             "connect: errno=2 ENOENT\n")
+            self.assertEqual(
+                answer(["unix", handoff], probe_connect="Connection refused").stdout,
+                "connect: errno=111 ECONNREFUSED\n",
+            )
+            self.assertEqual(
+                answer(["unix", handoff], probe_connect="No such file or directory").stdout,
+                "connect: errno=2 ENOENT\n",
+            )
             self.assertEqual(answer(["unix", handoff]).stdout, "connect: ok\n")
-            self.assertEqual(answer(["unix", handoff], probe_connect="Broken pipe").stdout,
-                             "connect: error: Broken pipe\n")
+            self.assertEqual(
+                answer(["unix", handoff], probe_connect="Broken pipe").stdout,
+                "connect: error: Broken pipe\n",
+            )
             self.assertEqual(answer([]).stdout, "socket: ok\n")
-            self.assertEqual(answer([], probe_socket="errno:13").stdout, "socket: errno=13 EACCES\n")
+            self.assertEqual(
+                answer([], probe_socket="errno:13").stdout, "socket: errno=13 EACCES\n"
+            )
 
     def test_the_build_script_names_the_probe_and_its_dex(self) -> None:
         script = (PROBE / "build-apk.sh").read_text()
         self.assertIn("AndariumSmsProbe.apk", script)
         self.assertIn("vsockprobe.dex", script)
         self.assertIn(runner.PROBE_PACKAGE, script)
-        syntax = subprocess.run(["bash", "-n", str(PROBE / "build-apk.sh")], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        syntax = subprocess.run(
+            ["bash", "-n", str(PROBE / "build-apk.sh")],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
         self.assertEqual(syntax.returncode, 0, syntax.stdout)
 
     def test_the_verifier_keeps_the_probe_out_of_an_image(self) -> None:

@@ -17,7 +17,7 @@
  * - the family applies exactly where the virtual CPU has FEAT_SME.
  *
  * The engines' own tests (arm64-gadget-sme, arm64-jit-sme-control and
- * arm64-jit-sme-codegen) and the corpus (arm64-sm0-vl) run the words. */
+ * arm64-jit-sme-mode) and the corpus (arm64-sm0-vl) run the words. */
 #include "arm64_sm0_vector_length_support.hpp"
 
 #include "cpu/arm64/cpu_state.hpp"

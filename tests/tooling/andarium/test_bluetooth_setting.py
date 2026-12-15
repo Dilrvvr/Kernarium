@@ -5,13 +5,13 @@
 Andarium.xcconfig sets the `ANDARIUM_BLUETOOTH` compilation condition
 (`BLUETOOTH_CONDITION`) for every configuration, and the application target
 carries the usage text iOS shows when the person turns Bluetooth LE on, in
-Debug and Release alike: a Release archive without either is refused by
-`scripts/check-release-archive.py`, and so is one with the text but no code. The
-cases ask `xcodebuild -showBuildSettings` of the tracked project; the preview
-inherits the condition (its screens show the row) but has no `Live/` code and
-no usage text. The project has no configuration besides Debug and Release
-(`andarium-feedback-receiver-setting` holds that), so there is none to carry
-less.
+Debug, Release and AltStore alike: a Release or AltStore archive without
+either is refused by `scripts/check-release-archive.py`, and so is one with the
+text but no code. The cases ask `xcodebuild -showBuildSettings` of the tracked
+project; the preview inherits the condition (its screens show the row) but has
+no `Live/` code and no usage text. The project has no configuration besides
+those three (`andarium-feedback-receiver-setting` holds that), so there is none
+to carry less.
 """
 
 from __future__ import annotations
@@ -35,9 +35,22 @@ PERIPHERAL_KEY = "INFOPLIST_KEY_NSBluetoothPeripheralUsageDescription"
 
 def settings(target: str, configuration: str) -> dict[str, str]:
     done = subprocess.run(
-        ["xcodebuild", "-project", str(ROOT / PROJECT), "-target", target, "-configuration", configuration,
-         "-showBuildSettings"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        [
+            "xcodebuild",
+            "-project",
+            str(ROOT / PROJECT),
+            "-target",
+            target,
+            "-configuration",
+            configuration,
+            "-showBuildSettings",
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
     found: dict[str, str] = {}
     for line in done.stdout.splitlines():
         name, separator, value = line.strip().partition(" = ")
@@ -48,21 +61,22 @@ def settings(target: str, configuration: str) -> dict[str, str]:
 
 @unittest.skipUnless(shutil.which("xcodebuild"), "needs Xcode")
 class BluetoothSetting(unittest.TestCase):
-    def test_the_application_compiles_bluetooth_in_debug_and_release(self) -> None:
-        for configuration in ("Debug", "Release"):
+    def test_the_application_compiles_bluetooth_in_every_configuration(self) -> None:
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration=configuration):
                 found = settings("Andarium", configuration)
                 self.assertIn(CONDITION, found["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].split())
 
-    def test_the_application_carries_the_usage_text_in_debug_and_release(self) -> None:
+    def test_the_application_carries_the_usage_text_in_every_configuration(self) -> None:
         texts = {}
-        for configuration in ("Debug", "Release"):
+        for configuration in ("Debug", "Release", "AltStore"):
             with self.subTest(configuration=configuration):
                 found = settings("Andarium", configuration)
                 texts[configuration] = found.get(USAGE_KEY, "")
                 self.assertTrue(texts[configuration].strip(), f"{configuration} has no {USAGE_KEY}")
                 self.assertNotIn(PERIPHERAL_KEY, found)
         self.assertEqual(texts["Debug"], texts["Release"])
+        self.assertEqual(texts["AltStore"], texts["Release"])
 
     def test_the_preview_has_the_condition_and_no_usage_text(self) -> None:
         for configuration in ("Debug", "Release"):

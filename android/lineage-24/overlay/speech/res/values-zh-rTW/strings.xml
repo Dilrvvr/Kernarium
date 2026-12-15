@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="speech_about_description">使用這部 Apple 裝置的語音朗讀，不支援的語言改用 eSpeak NG。</string>
+    <string name="speech_about_other_user">這位使用者透過 eSpeak NG 朗讀。這部 Apple 裝置的語音僅限擁有者使用。</string>
+    <string name="speech_about_language" translatable="false">zh-TW</string>
+</resources>

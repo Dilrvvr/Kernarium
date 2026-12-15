@@ -29,7 +29,6 @@
 #include "cpu/arm64/floating_controls.hpp"
 #include "cpu/arm64/layout/assembly_offsets.h"
 #include "cpu/arm64/gadgets/sme_layout.h"
-#include "cpu/arm64/gadgets/sme_support.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "platform/apple/host_features.hpp"
 #include "streaming_forms.hpp"
@@ -2549,10 +2548,6 @@ int report_entry_findings()
 int main()
 {
 	const uml::testing::RuntimeTestRoute runtime_route;
-	if constexpr (gadgets::sme_support == arm64::SmeSupport::none) {
-		std::puts("gadget SME support: none; nothing to test");
-		return 0;
-	}
 	if (std::getenv(scan_variable) != nullptr)
 		return report_entry_findings();
 	sme_words_are_illegal_without_sme();

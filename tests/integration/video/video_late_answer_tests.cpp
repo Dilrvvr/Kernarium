@@ -25,6 +25,7 @@
  *   uml_video_late_answer_tests KERNEL INIT SCRATCH
  */
 #include "uml/emulator.h"
+#include "start_descriptors.hpp"
 
 #include "boot_initramfs.hpp"
 #include "delayed_answer_device.hpp"
@@ -54,6 +55,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern char **environ;
@@ -176,15 +178,18 @@ uml::testing::DelayedAnswerDevice::Policy late_parameters()
 						 std::string{message});
 				});
 		}};
-	const std::string device = uml::gpu::virtioDeviceArgument(
-		service.takeConnectionName(), uml::video::deviceId);
-	const std::string ubd = "ubd0c=" + disk;
-	const std::string initrd_argument = "initrd=" + initrd;
-	const char *arguments[]{"uml-video-late-answer", ubd.c_str(),
-		initrd_argument.c_str(), "mem=512M", "ncpus=2",
-		"slab_debug=FZPU", device.c_str()};
-	const int result = uml_emulator_run(created,
-		static_cast<int>(std::size(arguments)), arguments, nullptr);
+	std::vector<std::string> command{"uml-video-late-answer", "ubd0c=" + disk,
+		"initrd=" + initrd, "mem=512M", "ncpus=2",
+		"slab_debug=FZPU"};
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.append_virtio(command, service.takeConnectionDescriptor(),
+		uml::video::deviceId);
+	std::vector<const char *> arguments;
+	for (const auto &argument : command)
+		arguments.push_back(argument.c_str());
+	const int result = uml::emulator::run_with_descriptors(created,
+		static_cast<int>(arguments.size()), arguments.data(), nullptr,
+		std::move(descriptors));
 	service.stop();
 	log_line("run returned " + std::to_string(result));
 	std::_Exit(result == 0 ? 0 : 11);

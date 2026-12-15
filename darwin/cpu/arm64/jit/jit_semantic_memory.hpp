@@ -6,6 +6,12 @@
 
 namespace uml::cpu::arm64 {
 
+namespace detail {
+enum class MopsFamily;
+enum class MopsOutcome;
+struct MopsRegisters;
+}
+
 void activate_native_fp_environment(CpuState &cpu) noexcept;
 
 using ::uml::memory::Tlb;
@@ -28,6 +34,11 @@ uml_arm64_jit_execute_pair(CpuState *, Tlb *, std::uint32_t) noexcept;
 extern "C" std::uint64_t
 uml_arm64_jit_execute_mops(CpuState *, Tlb *, std::uint32_t,
                            std::uint32_t stages) noexcept;
+/* A whole sequence on the operands a unit holds. It stores without
+ * exclusive_memory_mutex, so the caller's dispatch must hold its store
+ * publication in the direct state. */
+[[nodiscard]] detail::MopsOutcome execute_resumable_mops(
+    CpuState &, Tlb &, detail::MopsFamily, detail::MopsRegisters) noexcept;
 extern "C" std::uint64_t
 uml_arm64_jit_execute_ordered(CpuState *, Tlb *, std::uint32_t) noexcept;
 extern "C" std::uint64_t

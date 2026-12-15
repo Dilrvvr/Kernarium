@@ -2,6 +2,8 @@
 
 #include "device_memory_pool.hpp"
 
+#include "platform/graphics_wait_figures.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -147,10 +149,28 @@ void DeviceMemoryPool::setReclaim(Reclaim reclaim)
     reclaim_ = std::move(reclaim);
 }
 
+std::uint64_t DeviceMemoryPool::reclaimLocked()
+{
+    if (!reclaim_)
+        return 0;
+    /* Timed for the graphics wait records; reclaimMutex_ keeps one at a
+     * time, as beginReclaim asks. */
+    auto& figures = uml::platform::graphicsWaitFigures();
+    figures.beginReclaim();
+    struct Timed {
+        uml::platform::GraphicsWaitFigures& figures;
+        ~Timed()
+        {
+            figures.endReclaim();
+        }
+    } timed {figures};
+    return reclaim_();
+}
+
 std::uint64_t DeviceMemoryPool::reclaim()
 {
     std::lock_guard lock(reclaimMutex_);
-    return reclaim_ ? reclaim_() : 0;
+    return reclaimLocked();
 }
 
 bool DeviceMemoryPool::reserve(std::uint64_t bytes)
@@ -168,7 +188,7 @@ bool DeviceMemoryPool::reserve(std::uint64_t bytes)
     if (charged <= ceiling_) {
         std::lock_guard lock(reclaimMutex_);
         if (reclaim_) {
-            released = reclaim_();
+            released = reclaimLocked();
             if (tryReserve(charged, used)) {
                 if (released != 0)
                     reclaimed_.fetch_add(1, std::memory_order_relaxed);

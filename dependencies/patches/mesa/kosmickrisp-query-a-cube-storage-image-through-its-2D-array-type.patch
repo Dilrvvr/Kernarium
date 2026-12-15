@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 2 Nov 2026 22:20:01 +0900
+Date: Thu, 3 Dec 2026 21:17:51 +0900
 Subject: [PATCH] kosmickrisp: query a cube storage image through its 2D array
  type
 
@@ -27,20 +27,21 @@ kosmickrisp_validated_cube_storage runs atomics and size queries on a
 cube and a cube map array storage image under MTL_SHADER_VALIDATION=1
 and checks every result.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Register the cube storage query regression alongside the existing Metal
+validation tests.
 ---
  .../vulkan/kk_nir_lower_textures.c            |  10 +
- src/kosmickrisp/vulkan/meson.build            |  16 ++
+ src/kosmickrisp/vulkan/meson.build            |  15 ++
  .../tests/test_validated_cube_storage.cpp     | 239 ++++++++++++++++++
  .../validated_cube_storage_shaders/query.comp |  32 +++
  .../query.comp.h                              | 113 +++++++++
- 5 files changed, 410 insertions(+)
+ 5 files changed, 409 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_validated_cube_storage.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/validated_cube_storage_shaders/query.comp
  create mode 100644 src/kosmickrisp/vulkan/tests/validated_cube_storage_shaders/query.comp.h
 
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_textures.c b/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
-index b492059e869c2e95d39ca8b765633c402ae27a26..655d255398c672724261b8a14d4686aa4ae02787 100644
+index c112eeb9ef8a4b074a9e0e932da7517ceabb8796..899f930a0db4996d29fed8bf4eebf0712d48d049 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
 @@ -356,6 +356,8 @@ lower_1d_image_intrin(nir_builder *b, nir_intrinsic_instr *intrin)
@@ -68,15 +69,14 @@ index b492059e869c2e95d39ca8b765633c402ae27a26..655d255398c672724261b8a14d4686aa
        nir_tex_src_for_ssa(nir_tex_src_texture_handle, intr->src[0].ssa);
  
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index f3a910fa275c48cc1ee173bb02c6cc370452ce8d..4848d4df6c0621a09e1079a39245bf610de5dab5 100644
+index aeedc4a64e7ef0b6eaad4be7767ca90d593f46ce..3b18381f995c7a13b4d9f7c99255512d8dc35843 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -363,6 +363,22 @@ if with_tests
-       env : kk_test_env + ['MTL_SHADER_VALIDATION=1'],
+@@ -294,6 +294,21 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true', 'MTL_SHADER_VALIDATION=1'],
        timeout : 120,
      )
-+    # Atomics and size queries on cube storage images, under the shader
-+    # validation that answers zero to a query through the wrong type.
++
 +    test(
 +      'kosmickrisp_validated_cube_storage',
 +      executable(
@@ -88,12 +88,12 @@ index f3a910fa275c48cc1ee173bb02c6cc370452ce8d..4848d4df6c0621a09e1079a39245bf61
 +        override_options : ['cpp_std=c++20'],
 +      ),
 +      suite : ['kosmickrisp'],
-+      env : kk_test_env + ['MTL_SHADER_VALIDATION=1'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true', 'MTL_SHADER_VALIDATION=1'],
 +      timeout : 120,
 +    )
-     # Tests that link the driver library whole to reach its internals:
-     # tests/test_<name>.c.
-     foreach kk_internal_test : [
+     test(
+       'kosmickrisp_invalid_view_type',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_validated_cube_storage.cpp b/src/kosmickrisp/vulkan/tests/test_validated_cube_storage.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..2ce5d811fe0a90285f83b13c909b8aa5f4918224

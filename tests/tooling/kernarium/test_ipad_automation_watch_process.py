@@ -7,9 +7,9 @@ manager's job, and must behave the same in each: it ends on SIGTERM and leaves
 a serving host running, `stop --force` ends it through a real signal before
 the host, and the job description the script prints is all a job manager needs
 (no login shell, and no `KeepAlive`: a watch that ended is not brought back by
-launchd, whatever the reason, and a watch that failed for approval must stay
-ended). Each test runs the real script as a subprocess against
-`automation_fakes.FakeDevice`, files that stand in for the device and Xcode.
+launchd). A watch waiting for approval keeps its lock. Each test runs the real
+script as a subprocess against `automation_fakes.FakeDevice`, files that stand
+in for the device and Xcode.
 The watch runs with its real bounds here; the logic tests scale them.
 """
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 __import__("sys").dont_write_bytecode = True
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import automation_shards  # noqa: E402
-from automation_fakes import FakeDevice  # noqa: E402
+from automation_fakes import FakeDevice, guard_device_tools  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[3] / "Kernarium/scripts/ipad-automation.py"
 LABEL = "org.example.automation-watch"
@@ -40,6 +41,7 @@ LABEL = "org.example.automation-watch"
 
 class ProcessTestCase(unittest.TestCase):
     def setUp(self) -> None:
+        self.enterContext(guard_device_tools())
         self.device = FakeDevice()
         self.addCleanup(self.device.cleanup)
         self.children: list[subprocess.Popen] = []
@@ -60,26 +62,41 @@ class ProcessTestCase(unittest.TestCase):
                 pass
 
     def base(self) -> list[str]:
-        return [sys.executable, str(SCRIPT), "--device", self.device.udid,
-                "--state-dir", str(self.device.state_dir),
-                "--derived-data", str(self.device.derived)]
+        return [
+            sys.executable,
+            str(SCRIPT),
+            "--device",
+            self.device.udid,
+            "--state-dir",
+            str(self.device.state_dir),
+            "--derived-data",
+            str(self.device.derived),
+        ]
 
     def reports(self) -> list[str]:
-        return ["--device-reports-dir", str(self.device.reports),
-                "--leave-device-reports"]
+        return ["--device-reports-dir", str(self.device.reports), "--leave-device-reports"]
 
     def run_script(self, *arguments: str, timeout: float = 120):
         return subprocess.run(
-            [*self.base(), *arguments], env=self.device.environment,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=timeout)
+            [*self.base(), *arguments],
+            env=self.device.environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
 
     def spawn(self, *arguments: str, environment=None) -> subprocess.Popen:
         output = tempfile.TemporaryFile()
         self.addCleanup(output.close)
         child = subprocess.Popen(
-            [*self.base(), *arguments], env=environment or self.device.environment,
-            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+            [*self.base(), *arguments],
+            env=environment or self.device.environment,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
         child.output = output  # type: ignore[attr-defined]
         self.children.append(child)
         return child
@@ -91,14 +108,14 @@ class ProcessTestCase(unittest.TestCase):
 
     def record(self) -> dict:
         try:
-            return json.loads((self.device.state_dir / self.device.udid
-                               / "watch.json").read_text())
+            return json.loads((self.device.state_dir / self.device.udid / "watch.json").read_text())
         except (OSError, ValueError):
             return {}
 
     def watcher(self) -> int | None:
         """The pid the lock file names while a process holds the lock."""
         import fcntl
+
         path = self.device.state_dir / self.device.udid / "watch.lock"
         try:
             fd = os.open(path, os.O_RDONLY)
@@ -119,7 +136,9 @@ class ProcessTestCase(unittest.TestCase):
     def wait_state(self, state: str, seconds: float = 90) -> dict:
         return self.device.wait(
             lambda: self.record() if self.record().get("state") == state else None,
-            seconds, f"the watch record says {state}")
+            seconds,
+            f"the watch record says {state}",
+        )
 
     def status(self) -> tuple[int, dict]:
         done = self.run_script("status")
@@ -132,11 +151,9 @@ class WatchProcessTests(ProcessTestCase):
         # one watch per device; `start` and a plain `stop` are refused while it
         # runs; `stop --force` ends the watch (a real SIGTERM) before the host,
         # so that the watch does not start the host again.
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
-        done = self.run_script("watch", "--detach", "--hours", "3", "--wait", "30",
-                               *self.reports())
+        done = self.run_script("watch", "--detach", "--hours", "3", "--wait", "30", *self.reports())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("watching under pid", done.stderr)
         self.wait_state("watching")
@@ -164,16 +181,14 @@ class WatchProcessTests(ProcessTestCase):
         self.assertEqual(self.record()["state"], "stopped")
         self.assertFalse(self.device.serving())
         host = self.device.invocations()[0]
-        self.device.wait(lambda: not self.device.alive(host["pid"]), 30,
-                         "the host ended")
+        self.device.wait(lambda: not self.device.alive(host["pid"]), 30, "the host ended")
         # The watch ended first and the host after it: nothing starts it again.
         self.assertEqual(len(self.device.invocations()), 1)
 
     def test_sigterm_ends_the_watch_and_leaves_a_serving_host(self) -> None:
         # Rule: ending the watch alone (SIGTERM, a job manager's stop) never
         # ends the host it was watching.
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         nonce = self.device.invocations()[0]["nonce"]
         child = self.spawn("watch", "--hours", "3", *self.reports())
@@ -188,47 +203,57 @@ class WatchProcessTests(ProcessTestCase):
         self.assertTrue(self.device.alive(supervisor))
         self.assertEqual(len(self.device.invocations()), 1)
 
-    def test_approval_ends_the_watch_with_its_own_status_and_it_stays_ended(self) -> None:
-        # Rule: when the device asks for approval the watch fails once, says so
-        # in `status`, exits 4, and a watch started again (by a job manager, a
-        # loop) starts nothing until a `start` served.
+    def test_approval_parks_the_watch_and_survives_a_process_exit(self) -> None:
         self.device.scenarios([{"kind": "serve"}, {"kind": "approval"}])
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         child = self.spawn("watch", "--hours", "3", *self.reports())
         record = self.wait_state("watching")
         self.device.control(record["host"], "die")
-        self.assertEqual(child.wait(timeout=120), 4, self.text(child))
+        self.wait_state("needs-approval")
+        self.assertIsNone(child.poll())
         self.assertIn("needs approval at the device", self.text(child))
         self.assertEqual(len(self.device.invocations()), 2)
         # (The dead host's last beat still counts as serving for 20 s.)
         _, status = self.status()
         self.assertEqual(status["watch"]["state"], "needs-approval")
         self.assertEqual(status["watch"]["meaning"], "needs approval at the device")
-        self.assertFalse(status["watch"]["running"])
+        self.assertTrue(status["watch"]["running"])
+        self.assertEqual(
+            status["watch"]["script_revision"], hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        )
+        self.assertEqual(status["watch"]["script_revision_status"], "current")
         self.assertIn("since", status["watch"])
         self.assertIn("observed", status["watch"]["approval"])
         # `status` says why: the cause and the device's own words.
-        self.assertIn("the approval prompt was not answered in time",
-                      status["watch"]["detail"])
-        self.assertIn("Timed out while enabling automation mode",
-                      status["watch"]["detail"])
+        self.assertIn("the approval prompt was not answered in time", status["watch"]["detail"])
+        self.assertIn("Timed out while enabling automation mode", status["watch"]["detail"])
         again = self.run_script("watch", "--hours", "3", *self.reports())
-        self.assertEqual(again.returncode, 4, again.stderr)
-        self.assertIn("starting nothing", again.stderr)
+        self.assertEqual(again.returncode, 6, again.stderr)
         self.assertEqual(len(self.device.invocations()), 2)
         # The refusal is a file of its own: a watch killed at once, before it
         # has read anything, leaves it (R2).
         latch = self.device.state_dir / self.device.udid / "approval.json"
         self.assertTrue(latch.exists())
-        killed = self.spawn("watch", "--hours", "3", *self.reports())
-        self.device.wait(lambda: self.watcher(), 30, "the watch holds its lock")
-        killed.kill()
-        killed.wait(timeout=30)
+        child.kill()
+        child.wait(timeout=30)
         self.assertTrue(latch.exists())
-        third = self.run_script("watch", "--hours", "3", *self.reports())
-        self.assertEqual(third.returncode, 4, third.stderr)
+        third = self.spawn("watch", "--hours", "3", *self.reports())
+        self.device.wait(lambda: self.watcher() == third.pid, 30, "the next watch holds its lock")
+
+        def successor():
+            record = self.record()
+            if record.get("pid") == third.pid and record.get("state") == "needs-approval":
+                return record
+            return None
+
+        first = self.device.wait(successor, 30, "the successor publishes its parked state")
+        self.device.wait(
+            lambda: (record := successor()) and record["turn_at"] > first["turn_at"],
+            30,
+            "the successor turns while parked",
+        )
+        self.assertIsNone(third.poll())
         self.assertEqual(len(self.device.invocations()), 2)
 
     def test_sigterm_to_the_supervisor_ends_an_xcodebuild_that_ignores_it(self) -> None:
@@ -238,16 +263,21 @@ class WatchProcessTests(ProcessTestCase):
         # it exits itself. The supervisor's wait is shortened with its own
         # hidden option, which `start` sets from CHILD_TERM_WAIT.
         self.device.scenarios([{"kind": "serve", "stubborn": True, "child": True}])
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         host = self.device.invocations()[0]
         self.assertTrue(self.device.alive(host["pid"]))
         self.assertTrue(self.device.alive(host["child"]))
         os.killpg(host["ppid"], signal.SIGTERM)
-        self.device.wait(lambda: not any(self.device.alive(pid) for pid in (
-            host["pid"], host["ppid"], host["child"])), 60,
-            "the whole host ended, helper included")
+        self.device.wait(
+            lambda: (
+                not any(
+                    self.device.alive(pid) for pid in (host["pid"], host["ppid"], host["child"])
+                )
+            ),
+            60,
+            "the whole host ended, helper included",
+        )
         log = (self.device.state_dir / self.device.udid).glob("host-*.log")
         self.assertIn("xcodebuild exited with status", next(iter(log)).read_text())
 
@@ -255,8 +285,7 @@ class WatchProcessTests(ProcessTestCase):
         # A host that served and died, and a replacement whose xcodebuild ends
         # before any runner comes up: one try, its own status, and no latch.
         self.device.scenarios([{"kind": "serve"}, {"kind": "exit", "status": 70}])
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         child = self.spawn("watch", "--hours", "3", *self.reports())
         record = self.wait_state("watching")
@@ -265,8 +294,7 @@ class WatchProcessTests(ProcessTestCase):
         self.assertEqual(len(self.device.invocations()), 2)
         self.assertEqual(self.record()["state"], "start-failed")
         self.assertIn("could not start a host", self.text(child))
-        self.assertFalse((self.device.state_dir / self.device.udid
-                          / "approval.json").exists())
+        self.assertFalse((self.device.state_dir / self.device.udid / "approval.json").exists())
 
 
 class KeepAwakeProcessTests(ProcessTestCase):
@@ -275,8 +303,7 @@ class KeepAwakeProcessTests(ProcessTestCase):
         # only, never the display) and releases it when it ends: on SIGTERM
         # itself, and on SIGKILL by `-w`, which the real tool honours (the
         # fake holds until the process it is told to wait for is gone).
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         for kind in (signal.SIGTERM, signal.SIGKILL):
             with self.subTest(kind.name):
@@ -290,12 +317,14 @@ class KeepAwakeProcessTests(ProcessTestCase):
                 self.assertTrue(self.device.alive(calls[-1]["pid"]))
                 child.send_signal(kind)
                 child.wait(timeout=30)
-                self.device.wait(lambda: not self.device.alive(calls[-1]["pid"]), 30,
-                                 f"the assertion ends with the watch ({kind.name})")
+                self.device.wait(
+                    lambda: not self.device.alive(calls[-1]["pid"]),
+                    30,
+                    f"the assertion ends with the watch ({kind.name})",
+                )
 
     def test_a_refused_watch_holds_none(self) -> None:
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         self.spawn("watch", "--hours", "3", *self.reports())
         self.wait_state("watching")
@@ -312,36 +341,99 @@ class LostConnectionProcessTests(ProcessTestCase):
         # Rule: xcodebuild reports the connection lost; the supervisor ends it
         # before its relaunch of the runner (6 s later in the fake), and the
         # watch process replaces the host and says why in its record.
-        self.device.scenarios([{"kind": "serve"}, {"kind": "serve"}])
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        self.device.scenarios(
+            [{"kind": "serve", "enable_duration": 2.0}, {"kind": "serve", "enable_duration": 0.010}]
+        )
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
-        child = self.spawn("watch", "--hours", "3", *self.reports())
+        child = self.spawn(
+            "watch",
+            "--hours",
+            "3",
+            *self.reports(),
+            "--mac-diagnostic-reports-dir",
+            str(self.device.root / "mac-reports"),
+        )
         first = self.wait_state("watching")["host"]
         self.device.control(first, "connection-lost")
         record = self.device.wait(
-            lambda: self.record() if self.record().get("restarts") == 1
-            and self.record().get("state") == "watching" else None, 90,
-            "the watch replaced the host")
+            lambda: (
+                self.record()
+                if self.record().get("restarts") == 1 and self.record().get("state") == "watching"
+                else None
+            ),
+            90,
+            "the watch replaced the host",
+        )
         self.assertNotEqual(record["host"], first)
-        self.assertIn("the device connection was lost at ",
-                      record["last_end"]["reason"])
+        self.assertIn("the device connection was lost at ", record["last_end"]["reason"])
         self.assertIn("started no runner again", self.text(child))
-        self.assertFalse((self.device.state_dir / self.device.udid
-                          / "approval.json").exists())
+        self.assertFalse((self.device.state_dir / self.device.udid / "approval.json").exists())
         code, status = self.status()
         self.assertEqual(code, 0)
         self.assertTrue(status["serving"])
+        replacement = status["watch"]["last_replacement"]
+        self.assertEqual(replacement["outcome"], "serving")
+        self.assertEqual(replacement["time"], record["restart_times"][-1])
+        self.assertEqual(replacement["reason"], record["last_end"]["reason"])
+        self.assertEqual(status["enable_automation"]["classification"], "no prompt inferred")
+        self.assertIn("last_human_approval_age_s", status)
         self.assertIsNone(child.poll())
 
 
 class LaunchdJobTests(ProcessTestCase):
     def job(self, *extra: str) -> dict:
         done = self.run_script(
-            "watch", "--hours", "5", "--wait", "100", "--max-restarts", "3",
-            *self.reports(), *extra, "--print-launchd-job", LABEL)
+            "watch",
+            "--hours",
+            "5",
+            "--wait",
+            "100",
+            "--max-restarts",
+            "3",
+            *self.reports(),
+            *extra,
+            "--print-launchd-job",
+            LABEL,
+        )
         self.assertEqual(done.returncode, 0, done.stderr)
         return plistlib.loads(done.stdout.encode())
+
+    def test_the_job_keeps_the_report_mode_it_was_given(self) -> None:
+        # The default only counts and refuses a short store; the job carries
+        # moving as an explicit option, and the two options exclude each other.
+        def arguments(*mode: str):
+            done = self.run_script(
+                "watch",
+                "--hours",
+                "5",
+                "--wait",
+                "100",
+                "--max-restarts",
+                "3",
+                "--device-reports-dir",
+                str(self.device.reports),
+                *mode,
+                "--print-launchd-job",
+                LABEL,
+            )
+            return done, (
+                plistlib.loads(done.stdout.encode())["ProgramArguments"]
+                if done.returncode == 0
+                else []
+            )
+
+        done, counting = arguments()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("--leave-device-reports", counting)
+        self.assertNotIn("--move-device-reports", counting)
+        done, moving = arguments("--move-device-reports")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--move-device-reports", moving)
+        self.assertNotIn("--leave-device-reports", moving)
+        done, _ = arguments("--leave-device-reports", "--move-device-reports")
+        self.assertEqual(done.returncode, 2)
+        self.assertFalse(self.device.state_dir.exists())
 
     def test_the_job_description_stands_on_its_own(self) -> None:
         # Rule: a job manager's job has no login shell, so the interpreter, the
@@ -353,16 +445,14 @@ class LaunchdJobTests(ProcessTestCase):
         arguments = job["ProgramArguments"]
         self.assertEqual(arguments[:2], [sys.executable, str(SCRIPT)])
         self.assertEqual(arguments[arguments.index("--device") + 1], self.device.udid)
-        self.assertEqual(arguments[arguments.index("--state-dir") + 1],
-                         str(self.device.state_dir))
-        self.assertEqual(arguments[arguments.index("--derived-data") + 1],
-                         str(self.device.derived))
-        watch = arguments[arguments.index("watch"):]
-        self.assertEqual(watch[:7], ["watch", "--hours", "5", "--wait", "100",
-                                     "--max-restarts", "3"])
+        self.assertEqual(arguments[arguments.index("--state-dir") + 1], str(self.device.state_dir))
+        self.assertEqual(arguments[arguments.index("--derived-data") + 1], str(self.device.derived))
+        watch = arguments[arguments.index("watch") :]
+        self.assertEqual(
+            watch[:7], ["watch", "--hours", "5", "--wait", "100", "--max-restarts", "3"]
+        )
         self.assertIn("--leave-device-reports", watch)
-        self.assertEqual(watch[watch.index("--device-reports-dir") + 1],
-                         str(self.device.reports))
+        self.assertEqual(watch[watch.index("--device-reports-dir") + 1], str(self.device.reports))
         for word in ("--detach", "--print-launchd-job", LABEL):
             self.assertNotIn(word, arguments)
         path = job["EnvironmentVariables"]["PATH"].split(":")
@@ -385,16 +475,33 @@ class LaunchdJobTests(ProcessTestCase):
                 tool = work / "rel-bin" / name
                 tool.write_text("#!/bin/sh\nexit 0\n")
                 tool.chmod(0o755)
-            environment = dict(os.environ, PATH="rel-bin:/usr/bin:/bin",
-                               DEVELOPER_DIR="rel-developer")
+            environment = dict(
+                os.environ, PATH=f"rel-bin:{os.environ['PATH']}", DEVELOPER_DIR="rel-developer"
+            )
             done = subprocess.run(
-                [sys.executable, str(SCRIPT), "--device", self.device.udid,
-                 "--state-dir", "rel-state", "--derived-data", "rel-derived",
-                 "watch", "--device-reports-dir", "../rel-reports",
-                 "--print-launchd-job", LABEL],
-                cwd=work, env=environment, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                timeout=60)
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--device",
+                    self.device.udid,
+                    "--state-dir",
+                    "rel-state",
+                    "--derived-data",
+                    "rel-derived",
+                    "watch",
+                    "--device-reports-dir",
+                    "../rel-reports",
+                    "--print-launchd-job",
+                    LABEL,
+                ],
+                cwd=work,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
             self.assertEqual(done.returncode, 0, done.stderr)
             job = plistlib.loads(done.stdout.encode())
             arguments = job["ProgramArguments"]
@@ -403,7 +510,8 @@ class LaunchdJobTests(ProcessTestCase):
                 self.assertTrue(value.startswith("/"), (option, value))
             self.assertEqual(
                 os.path.normpath(arguments[arguments.index("--device-reports-dir") + 1]),
-                str(work.parent / "rel-reports"))
+                str(work.parent / "rel-reports"),
+            )
             path = job["EnvironmentVariables"]["PATH"].split(":")
             self.assertIn(str(work / "rel-bin"), path)
             self.assertTrue(all(entry.startswith("/") for entry in path), path)
@@ -415,8 +523,7 @@ class LaunchdJobTests(ProcessTestCase):
         # Rule: the default log is STATE_DIR/UDID/watch-launchd.log, for both
         # streams.
         job = self.job()
-        expected = str(self.device.state_dir.resolve() / self.device.udid
-                       / "watch-launchd.log")
+        expected = str(self.device.state_dir.resolve() / self.device.udid / "watch-launchd.log")
         self.assertEqual(job["StandardOutPath"], expected)
         self.assertEqual(job["StandardErrorPath"], expected)
 
@@ -431,8 +538,14 @@ class LaunchdJobTests(ProcessTestCase):
         self.assertFalse(log_file.parent.exists())
         self.assertFalse(self.device.state_dir.exists())
         default = self.job()
-        for key in ("ProgramArguments", "EnvironmentVariables", "RunAtLoad",
-                    "AbandonProcessGroup", "LimitLoadToSessionType", "Label"):
+        for key in (
+            "ProgramArguments",
+            "EnvironmentVariables",
+            "RunAtLoad",
+            "AbandonProcessGroup",
+            "LimitLoadToSessionType",
+            "Label",
+        ):
             self.assertEqual(with_option[key], default[key], key)
         self.assertNotIn("--launchd-log", with_option["ProgramArguments"])
         self.assertNotIn(str(log_file), with_option["ProgramArguments"])
@@ -441,11 +554,13 @@ class LaunchdJobTests(ProcessTestCase):
         # Rule: the printed `mkdir -p` names the directory of the log that is
         # used, quoted for the shell.
         log_file = self.device.root / "job logs" / "watch.log"
-        done = self.run_script("watch", "--launchd-log", str(log_file),
-                              "--print-launchd-job", LABEL)
+        done = self.run_script(
+            "watch", "--launchd-log", str(log_file), "--print-launchd-job", LABEL
+        )
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(shlex.split(done.stderr.split("`")[1]),
-                         ["mkdir", "-p", str(log_file.parent)])
+        self.assertEqual(
+            shlex.split(done.stderr.split("`")[1]), ["mkdir", "-p", str(log_file.parent)]
+        )
         self.assertNotIn(str(self.device.state_dir), done.stderr)
 
     def test_a_relative_log_path_is_made_absolute(self) -> None:
@@ -456,42 +571,75 @@ class LaunchdJobTests(ProcessTestCase):
             work = Path(scratch).resolve() / "work"
             work.mkdir()
             done = subprocess.run(
-                [sys.executable, str(SCRIPT), "--device", self.device.udid,
-                 "--state-dir", str(self.device.state_dir), "watch",
-                 "--launchd-log", "../rel-logs/watch.log",
-                 "--print-launchd-job", LABEL],
-                cwd=work, env=self.device.environment, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                timeout=60)
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--device",
+                    self.device.udid,
+                    "--state-dir",
+                    str(self.device.state_dir),
+                    "watch",
+                    "--launchd-log",
+                    "../rel-logs/watch.log",
+                    "--print-launchd-job",
+                    LABEL,
+                ],
+                cwd=work,
+                env=self.device.environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
             self.assertEqual(done.returncode, 0, done.stderr)
             job = plistlib.loads(done.stdout.encode())
             expected = str(work.parent / "rel-logs" / "watch.log")
             self.assertEqual(job["StandardOutPath"], expected)
             self.assertEqual(job["StandardErrorPath"], expected)
-            self.assertEqual(shlex.split(done.stderr.split("`")[1]),
-                             ["mkdir", "-p", str(work.parent / "rel-logs")])
+            self.assertEqual(
+                shlex.split(done.stderr.split("`")[1]),
+                ["mkdir", "-p", str(work.parent / "rel-logs")],
+            )
             self.assertFalse((work.parent / "rel-logs").exists())
 
     def test_the_log_option_without_a_job_to_print_is_refused(self) -> None:
         # Rule: the option belongs to the printed job; a watch that would
         # silently ignore it is refused.
-        done = self.run_script("watch", "--launchd-log", str(self.device.root / "x.log"),
-                              timeout=30)
+        done = self.run_script(
+            "watch", "--launchd-log", str(self.device.root / "x.log"), timeout=30
+        )
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertIn("--launchd-log goes with --print-launchd-job", done.stderr)
 
     def test_the_usage_says_where_the_job_file_and_its_log_belong(self) -> None:
         # Rule: launchd must be able to open the job file and the log itself.
-        helped = " ".join(subprocess.run(
-            [sys.executable, str(SCRIPT), "--device", "X", "watch", "--help"],
-            stdout=subprocess.PIPE, text=True, timeout=60).stdout.split())
-        self.assertIn("launchd must be able to open the job file and the log itself, "
-                      "so both belong on a volume with ownership enabled", helped)
-        header = " ".join(subprocess.run(
-            [sys.executable, str(SCRIPT), "--help"],
-            stdout=subprocess.PIPE, text=True, timeout=60).stdout.split())
-        self.assertIn("launchd must be able to open the job file and the log itself, "
-                      "so both belong on a volume with ownership enabled", header)
+        helped = " ".join(
+            subprocess.run(
+                [sys.executable, str(SCRIPT), "--device", "X", "watch", "--help"],
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            ).stdout.split()
+        )
+        self.assertIn(
+            "launchd must be able to open the job file and the log itself, "
+            "so both belong on a volume with ownership enabled",
+            helped,
+        )
+        header = " ".join(
+            subprocess.run(
+                [sys.executable, str(SCRIPT), "--help"],
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            ).stdout.split()
+        )
+        self.assertIn(
+            "launchd must be able to open the job file and the log itself, "
+            "so both belong on a volume with ownership enabled",
+            header,
+        )
         self.assertIn("--launchd-log", header)
 
     def test_printing_the_job_creates_nothing_and_names_the_directory_to_make(self) -> None:
@@ -507,19 +655,35 @@ class LaunchdJobTests(ProcessTestCase):
         # A state directory with a space in its name: the printed command makes
         # that directory, not two.
         spaced = subprocess.run(
-            [sys.executable, str(SCRIPT), "--device", self.device.udid,
-             "--state-dir", str(self.device.root / "state with spaces"),
-             "watch", "--print-launchd-job", LABEL],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=60)
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--device",
+                self.device.udid,
+                "--state-dir",
+                str(self.device.root / "state with spaces"),
+                "watch",
+                "--print-launchd-job",
+                LABEL,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+        )
         self.assertEqual(spaced.returncode, 0, spaced.stderr)
         command = spaced.stderr.split("`")[1]
-        self.assertEqual(shlex.split(command),
-                         ["mkdir", "-p", str(self.device.root / "state with spaces"
-                                             / self.device.udid)])
+        self.assertEqual(
+            shlex.split(command),
+            ["mkdir", "-p", str(self.device.root / "state with spaces" / self.device.udid)],
+        )
         helped = subprocess.run(
             [sys.executable, str(SCRIPT), "--device", "X", "watch", "--help"],
-            stdout=subprocess.PIPE, text=True, timeout=60).stdout
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=60,
+        ).stdout
         self.assertIn("mkdir -p", helped.replace("\n", " ").replace("  ", " "))
 
     def test_the_job_asks_for_interactive_scheduling_and_nothing_else_of_the_system(self) -> None:
@@ -532,21 +696,33 @@ class LaunchdJobTests(ProcessTestCase):
         job = self.job()
         self.assertEqual(job["ProcessType"], "Interactive")
         self.assertIs(job["LegacyTimers"], True)
-        for key in ("Nice", "LowPriorityIO", "LowPriorityBackgroundIO",
-                    "HardResourceLimits", "SoftResourceLimits", "KeepAlive",
-                    "StartInterval", "StartCalendarInterval", "ThrottleInterval"):
+        for key in (
+            "Nice",
+            "LowPriorityIO",
+            "LowPriorityBackgroundIO",
+            "HardResourceLimits",
+            "SoftResourceLimits",
+            "KeepAlive",
+            "StartInterval",
+            "StartCalendarInterval",
+            "ThrottleInterval",
+        ):
             self.assertNotIn(key, job)
 
     def test_the_usage_names_what_the_job_and_the_watch_hold(self) -> None:
-        header = " ".join(subprocess.run(
-            [sys.executable, str(SCRIPT), "--help"],
-            stdout=subprocess.PIPE, text=True, timeout=60).stdout.split())
-        self.assertIn("interactive scheduling (ProcessType Interactive, "
-                      "LegacyTimers)", header)
-        self.assertIn("idle-sleep assertion (`caffeinate -i -w PID`: never the "
-                      "display)", header)
-        self.assertIn("whenever a turn of its loop starts more than 15 s after "
-                      "the one before it", header)
+        header = " ".join(
+            subprocess.run(
+                [sys.executable, str(SCRIPT), "--help"],
+                stdout=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            ).stdout.split()
+        )
+        self.assertIn("interactive scheduling (ProcessType Interactive, LegacyTimers)", header)
+        self.assertIn("idle-sleep assertion (`caffeinate -i -w PID`: never the display)", header)
+        self.assertIn(
+            "whenever a turn of its loop starts more than 15 s after the one before it", header
+        )
 
     def test_the_job_is_not_brought_back_after_the_watch_ends(self) -> None:
         # Rule (E): no KeepAlive. launchd starts the watch once and never
@@ -556,7 +732,10 @@ class LaunchdJobTests(ProcessTestCase):
         # shows it; the usage text says so.
         helped = subprocess.run(
             [sys.executable, str(SCRIPT), "--device", "X", "watch", "--help"],
-            stdout=subprocess.PIPE, text=True, timeout=60).stdout
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=60,
+        ).stdout
         self.assertIn("never restarts the job", " ".join(helped.split()))
         job = self.job()
         self.assertTrue(job["RunAtLoad"])
@@ -573,29 +752,39 @@ class LaunchdJobTests(ProcessTestCase):
         with tempfile.NamedTemporaryFile(suffix=".plist") as handle:
             handle.write(done.stdout.encode())
             handle.flush()
-            checked = subprocess.run([plutil, "-lint", handle.name],
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True)
+            checked = subprocess.run(
+                [plutil, "-lint", handle.name],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
         self.assertEqual(checked.returncode, 0, checked.stdout)
 
     def test_the_job_runs_without_the_shell_environment(self) -> None:
-        # Rule: the description is enough. Run exactly its arguments with
-        # exactly its environment (and the fake device's own variable): the
-        # watch adopts the serving host and ends on SIGTERM.
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        # Use the job's arguments without the login shell environment. Keep
+        # the test's tool guard in front of system fallback directories.
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         job = self.job()
-        environment = dict(job["EnvironmentVariables"], FAKE_ROOT=str(self.device.root),
-                           HOME=os.environ.get("HOME", "/"))
-        # The job names the fake tools' directory because that is where the
-        # tools were found when it was printed; nothing else comes from here.
+        environment = dict(
+            job["EnvironmentVariables"],
+            FAKE_ROOT=str(self.device.root),
+            HOME=os.environ.get("HOME", "/"),
+        )
+        safe_dirs = self.device.environment["PATH"].split(os.pathsep)
+        environment["PATH"] = os.pathsep.join(
+            part for part in environment["PATH"].split(os.pathsep) if part in safe_dirs
+        )
         self.assertNotIn("PYTHONPATH", environment)
         output = tempfile.TemporaryFile()
         self.addCleanup(output.close)
-        child = subprocess.Popen(job["ProgramArguments"], env=environment,
-                                 stdin=subprocess.DEVNULL, stdout=output,
-                                 stderr=subprocess.STDOUT)
+        child = subprocess.Popen(
+            job["ProgramArguments"],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
         self.children.append(child)
         record = self.wait_state("watching")
         self.assertEqual(record["host"], self.device.invocations()[0]["nonce"])
@@ -610,7 +799,7 @@ class LaunchdJobTests(ProcessTestCase):
 # says so, by a file next to the flag), and taking the lock does the same while
 # its own flag exists. What the script starts again, with the same arguments,
 # is the plain script.
-WRAPPER = '''
+WRAPPER = """
 import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
 automation = importlib.util.module_from_spec(spec)
@@ -642,11 +831,11 @@ def acquire(self):
 
 automation.WatchLock.acquire = acquire
 sys.exit(automation.main(sys.argv[2:]))
-'''
+"""
 
 # The Event a signal handler sets, with the lock held that `Event.wait` holds
 # between taking it and waiting: where a signal can land on the main thread.
-HAZARD = '''
+HAZARD = """
 import importlib.util, os, signal, sys, threading, time
 spec = importlib.util.spec_from_file_location("ipad_automation", sys.argv[1])
 automation = importlib.util.module_from_spec(spec)
@@ -661,7 +850,7 @@ with stop._cond:
     os.kill(os.getpid(), signal.SIGTERM)
     time.sleep(0.3)
 print("set" if stop.wait(5) else "not set", flush=True)
-'''
+"""
 
 
 class StuckWatchProcessTests(ProcessTestCase):
@@ -682,14 +871,21 @@ class StuckWatchProcessTests(ProcessTestCase):
         return Path(f"{self.block}.reached").exists()
 
     def wrapped_command(self, *arguments: str) -> list[str]:
-        return [sys.executable, str(self.wrapper), str(SCRIPT),
-                "--device", self.device.udid,
-                "--state-dir", str(self.device.state_dir),
-                "--derived-data", str(self.device.derived), *arguments]
+        return [
+            sys.executable,
+            str(self.wrapper),
+            str(SCRIPT),
+            "--device",
+            self.device.udid,
+            "--state-dir",
+            str(self.device.state_dir),
+            "--derived-data",
+            str(self.device.derived),
+            *arguments,
+        ]
 
     def environment(self, limits: dict, blocking: bool = False, **extra) -> dict:
-        environment = dict(self.device.environment, WATCH_LIMITS=json.dumps(limits),
-                           **extra)
+        environment = dict(self.device.environment, WATCH_LIMITS=json.dumps(limits), **extra)
         if blocking:
             environment.update(WATCH_BLOCK=str(self.block), WATCH_FIFO=str(self.fifo))
         return environment
@@ -699,27 +895,33 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.addCleanup(output.close)
         child = subprocess.Popen(
             self.wrapped_command(*arguments),
-            env=self.environment(limits, True, **extra), stdin=subprocess.DEVNULL,
-            stdout=output, stderr=subprocess.STDOUT)
+            env=self.environment(limits, True, **extra),
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
         child.output = output  # type: ignore[attr-defined]
         self.children.append(child)
         return child
 
     def run_wrapped(self, limits: dict, *arguments: str, timeout: float = 60):
         return subprocess.run(
-            self.wrapped_command(*arguments), env=self.environment(limits),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=timeout)
+            self.wrapped_command(*arguments),
+            env=self.environment(limits),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
 
     def serving_watch(self, limits: dict, **extra):
         """A host `start` made, and a watch (run through the wrapper) that
         follows it; returns (watch, host nonce, the watch's record)."""
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         nonce = self.device.invocations()[0]["nonce"]
-        child = self.spawn_wrapped(limits, "watch", "--hours", "3",
-                                   *self.reports(), **extra)
+        child = self.spawn_wrapped(limits, "watch", "--hours", "3", *self.reports(), **extra)
         record = self.wait_state("watching")
         self.assertEqual(record["host"], nonce)
         return child, nonce, record
@@ -727,27 +929,31 @@ class StuckWatchProcessTests(ProcessTestCase):
     def restarted(self, first: dict):
         """The record of a watch that started again and follows the host."""
         record = self.record()
-        if (record.get("reexecs") == 1 and record.get("state") == "watching"
-                and record.get("started", 0) > first["started"]):
+        if (
+            record.get("reexecs") == 1
+            and record.get("state") == "watching"
+            and record.get("started", 0) > first["started"]
+        ):
             return record
         return None
 
-    def test_a_loop_blocked_in_a_system_call_dumps_its_stacks_and_starts_again_adopting_the_host(self) -> None:
+    def test_a_loop_blocked_in_a_system_call_dumps_its_stacks_and_starts_again_adopting_the_host(
+        self,
+    ) -> None:
         # Rule: the watchdog works with the main thread blocked in a system
         # call: it dumps the stacks of all threads to the watch's log, records
         # that the watch was stuck, and starts the same watch again (exec: the
         # same pid; the lock descriptor closes on exec, so the new one takes
         # it). The new watch adopts the host that serves, and starts and ends
         # nothing.
-        child, nonce, first = self.serving_watch(
-            {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2})
+        child, nonce, first = self.serving_watch({"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2})
         self.assertEqual(self.watcher(), child.pid)
         supervisor = self.device.invocations()[0]["ppid"]
         self.block.write_text("")
         self.device.wait(self.blocked, 30, "the loop is blocked")
         again = self.device.wait(
-            lambda: self.restarted(first), 60,
-            "the watch started again and follows the host")
+            lambda: self.restarted(first), 60, "the watch started again and follows the host"
+        )
         self.assertEqual(self.watcher(), child.pid)
         self.assertEqual(again["pid"], child.pid)
         self.assertEqual(again["host"], nonce)
@@ -760,8 +966,7 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertIn("the stacks of all threads follow", text)
         self.assertIn("most recent call first", text)
         self.assertIn("in host_state", text)
-        self.assertIn("starting the watch again; the host that serves is not touched",
-                      text)
+        self.assertIn("starting the watch again; the host that serves is not touched", text)
         self.assertEqual(text.count("following the host that serves"), 2, text)
         self.assertIsNone(child.poll())
         child.send_signal(signal.SIGTERM)
@@ -769,24 +974,31 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertEqual(self.record()["state"], "stopped")
         self.assertTrue(self.device.serving(nonce))
 
-    def test_a_start_blocked_taking_the_lock_dumps_its_stacks_and_starts_again_adopting_the_host(self) -> None:
+    def test_a_start_blocked_taking_the_lock_dumps_its_stacks_and_starts_again_adopting_the_host(
+        self,
+    ) -> None:
         # Rule: the watchdog is there before the lock is opened. A start that
         # blocks in a system call taking it (a stalled volume, a permission
         # check that never answers) holds no lock and writes no record; after
         # the limit it dumps the stacks, starts itself again (the same pid),
         # and the new one takes the lock and adopts the host that serves.
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         nonce = self.device.invocations()[0]["nonce"]
         supervisor = self.device.invocations()[0]["ppid"]
         flag = Path(self.helpers.name) / "startblock"
         flag.write_text("")
         child = self.spawn_wrapped(
-            {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2}, "watch", "--hours", "3",
-            *self.reports(), WATCH_BLOCK_START=str(flag))
-        self.device.wait(lambda: Path(f"{flag}.reached").exists(), 30,
-                         "the start is blocked taking the lock")
+            {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2},
+            "watch",
+            "--hours",
+            "3",
+            *self.reports(),
+            WATCH_BLOCK_START=str(flag),
+        )
+        self.device.wait(
+            lambda: Path(f"{flag}.reached").exists(), 30, "the start is blocked taking the lock"
+        )
         self.assertIsNone(self.watcher())
         self.assertEqual(self.record(), {})
         record = self.wait_state("watching")
@@ -800,8 +1012,7 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertIn("the start of the watch has not finished for", text)
         self.assertIn("most recent call first", text)
         self.assertIn("in acquire", text)
-        self.assertIn("starting the watch again; the host that serves is not touched",
-                      text)
+        self.assertIn("starting the watch again; the host that serves is not touched", text)
         self.assertEqual(text.count("following the host that serves"), 1, text)
         self.assertIsNone(child.poll())
         child.send_signal(signal.SIGTERM)
@@ -812,16 +1023,21 @@ class StuckWatchProcessTests(ProcessTestCase):
         # Rule: a watch that cannot take its lock leaves no file, only a
         # process: `status` names it, with its age, once it has held no lock
         # for a minute, and says that commands go on without a watch.
-        started = self.run_script("start", "--hours", "3", "--wait", "60",
-                                  *self.reports())
+        started = self.run_script("start", "--hours", "3", "--wait", "60", *self.reports())
         self.assertEqual(started.returncode, 0, started.stderr)
         flag = Path(self.helpers.name) / "startblock"
         flag.write_text("")
         child = self.spawn_wrapped(
-            {"WATCH_LOOP_STUCK": 600, "WATCH_DOG_POLL": 0.2}, "watch", "--hours", "3",
-            *self.reports(), WATCH_BLOCK_START=str(flag))
-        self.device.wait(lambda: Path(f"{flag}.reached").exists(), 30,
-                         "the start is blocked taking the lock")
+            {"WATCH_LOOP_STUCK": 600, "WATCH_DOG_POLL": 0.2},
+            "watch",
+            "--hours",
+            "3",
+            *self.reports(),
+            WATCH_BLOCK_START=str(flag),
+        )
+        self.device.wait(
+            lambda: Path(f"{flag}.reached").exists(), 30, "the start is blocked taking the lock"
+        )
         _, plain = self.status()
         self.assertFalse(plain["watch"]["running"])
         self.assertNotIn("starting", plain["watch"])
@@ -838,21 +1054,21 @@ class StuckWatchProcessTests(ProcessTestCase):
         gone = json.loads(self.run_wrapped({"WATCH_START_LATE": 0}, "status").stdout)
         self.assertNotIn("starting", gone["watch"])
 
-    def test_the_fourth_stuck_loop_in_an_hour_ends_the_watch(self) -> None:
-        # Rule: after 3 starts again in an hour the watch exits instead, with
-        # its own status, and leaves the host alone.
+    def test_the_fourth_stuck_loop_in_an_hour_backs_off(self) -> None:
+        # The degraded watch keeps its lock and leaves the serving host alone.
         now = time.time()
         seeded = ",".join(str(now - age) for age in (300, 200, 100))
         child, nonce, _ = self.serving_watch(
             {"WATCH_LOOP_STUCK": 3, "WATCH_DOG_POLL": 0.2},
-            KERNARIUM_AUTOMATION_WATCH_REEXECS=seeded)
+            KERNARIUM_AUTOMATION_WATCH_REEXECS=seeded,
+        )
         self.block.write_text("")
-        self.assertEqual(child.wait(timeout=60), 9, self.text(child))
-        record = self.record()
-        self.assertEqual(record["state"], "error")
-        self.assertIn("did not help", record["detail"])
-        self.assertEqual(record["last_stuck"]["action"], "ended")
-        self.assertIsNone(self.watcher())
+        degraded = self.device.state_dir / self.device.udid / "watch-degraded.json"
+        self.device.wait(degraded.is_file, 30, "the watch backs off")
+        self.assertIsNone(child.poll(), self.text(child))
+        self.assertEqual(self.watcher(), child.pid)
+        _, status = self.status()
+        self.assertIn("degraded: 3 restarts in the last hour", status["watch"]["degraded"])
         self.assertEqual(len(self.device.invocations()), 1)
         self.assertTrue(self.device.serving(nonce))
 
@@ -862,14 +1078,14 @@ class StuckWatchProcessTests(ProcessTestCase):
         # and whose loop does not turn for the grace exits, with a status of
         # its own, and does not start again.
         child, nonce, _ = self.serving_watch(
-            {"WATCH_LOOP_STUCK": 600, "WATCH_STOP_GRACE": 1.5,
-             "WATCH_DOG_POLL": 0.2})
+            {"WATCH_LOOP_STUCK": 600, "WATCH_STOP_GRACE": 1.5, "WATCH_DOG_POLL": 0.2}
+        )
         self.block.write_text("")
         self.device.wait(self.blocked, 30, "the loop is blocked")
         time.sleep(3)
         self.assertIsNone(child.poll())
         child.send_signal(signal.SIGTERM)
-        self.assertEqual(child.wait(timeout=30), 0, self.text(child))
+        self.assertEqual(child.wait(timeout=30), 9, self.text(child))
         record = self.record()
         self.assertEqual(record["state"], "stopped")
         self.assertEqual(record["last_stuck"]["action"], "ended")
@@ -883,14 +1099,15 @@ class StuckWatchProcessTests(ProcessTestCase):
         # watch whose stamp is older than WATCH_STUCK_AGE is no watch: the
         # command goes to the host and is answered, with one line saying why,
         # and `status` shows `stuck` with a plain sentence.
-        limits = {"WATCH_LOOP_STUCK": 600, "WATCH_STUCK_AGE": 2,
-                  "WATCH_COMMAND_WAIT": 20}
+        limits = {"WATCH_LOOP_STUCK": 600, "WATCH_STUCK_AGE": 2, "WATCH_COMMAND_WAIT": 20}
         child, nonce, _ = self.serving_watch(limits)
         self.block.write_text("")
         self.device.wait(self.blocked, 30, "the loop is blocked")
         self.device.wait(
-            lambda: time.time() - self.record().get("turn_at", time.time()) > 4, 30,
-            "the watch's stamp is old")
+            lambda: time.time() - self.record().get("turn_at", time.time()) > 4,
+            30,
+            "the watch's stamp is old",
+        )
         began = time.monotonic()
         done = self.run_wrapped(limits, "ping")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -926,8 +1143,8 @@ class StuckWatchProcessTests(ProcessTestCase):
         self.assertNotIn("most recent call first", self.text(child))
         child.send_signal(signal.SIGUSR1)
         self.device.wait(
-            lambda: "most recent call first" in self.text(child), 30,
-            "the stacks are in the log")
+            lambda: "most recent call first" in self.text(child), 30, "the stacks are in the log"
+        )
         self.assertIn("ipad-automation.py", self.text(child))
         self.assertIsNone(child.poll())
         self.assertEqual(self.record()["state"], "watching")
@@ -951,10 +1168,16 @@ class SignalHazardTests(unittest.TestCase):
     def run_hazard(self, kind: str, timeout: float):
         return subprocess.run(
             [sys.executable, "-c", HAZARD, str(SCRIPT), kind],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=timeout)
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
 
-    def test_a_handler_that_sets_the_event_deadlocks_when_the_signal_lands_in_its_wait(self) -> None:
+    def test_a_handler_that_sets_the_event_deadlocks_when_the_signal_lands_in_its_wait(
+        self,
+    ) -> None:
         # The hazard: a signal runs its handler on the main thread between the
         # two bytecodes of `Event.wait` that hold the Event's lock, and `set`
         # waits for the lock its own thread holds.
@@ -969,6 +1192,6 @@ class SignalHazardTests(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), "set")
 
 
-
 if __name__ == "__main__":
-    automation_shards.main()
+    with guard_device_tools():
+        automation_shards.main()

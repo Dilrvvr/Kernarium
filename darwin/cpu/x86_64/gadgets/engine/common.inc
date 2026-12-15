@@ -9,6 +9,8 @@
 _vcpu .req x20
 _context .req x21
 _stream .req x28
+/* Threaded dispatch keeps the retired-instruction count in x29, so host
+ * sampling finds no frame chain and the deepest frame is the real PC. */
 _executed .req x29
 /* The run's software TLB, loaded as the run enters. A nested run enters
  * with its own context, and the host frame gives this one back on return. */

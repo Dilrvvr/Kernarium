@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 20:27:15 +0000
+Subject: [PATCH] back a GPU-only 24-bit RGB buffer with the four-byte X format
+
+The host cannot create a resource of a 24-bit pixel format:
+virglrenderer has no VIRGL_FORMAT_R8G8B8_UNORM, and Metal has no
+three-byte pixel format. The driver listed DRM_FORMAT_BGR888
+(HAL_PIXEL_FORMAT_RGB_888) for software access only, so a request for
+such a buffer to sample or to render into found no combination, and the
+allocator refused it ("Unsupported combination" for usage 0x300, the
+texture and render target bits). An application that draws into such a
+buffer, a 3DS emulator's two screens each frame, saw every allocation
+fail and drew nothing.
+
+Resolve a request for DRM_FORMAT_BGR888 whose usage is a texture, a
+render target or an overlay and nothing else to DRM_FORMAT_XBGR8888,
+which the host creates, renders into and samples natively and reads as
+opaque (the format has no alpha channel). The handle keeps the requested
+HAL format, and its planes and stride are those of the four-byte format:
+a third more memory than three bytes a pixel, and no conversion. A
+buffer that the CPU, a camera or a video codec touches stays refused:
+its callers index a locked row at three bytes a pixel, and a four-byte
+layout would put them at the wrong place. A scanout request goes through
+the existing check of the widened format, which strips the overlay when
+the host cannot scan it out.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ virtgpu_virgl.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
+index bc759949efd1973cba48c49eca7db8e534dacd88..aaeea11e254e19384b13d877a1a1d051de21ac54 100644
+--- a/virtgpu_virgl.c
++++ b/virtgpu_virgl.c
+@@ -1531,6 +1531,9 @@ static int virgl_bo_flush(struct bo *bo, struct mapping *mapping)
+ 	return 0;
+ }
+ 
++/* The usage of a buffer that only the host's GPU reads or writes. */
++#define VIRGL_GPU_ONLY_USE (BO_USE_RENDERING | BO_USE_TEXTURE | BO_USE_SCANOUT)
++
+ static void virgl_3d_resolve_format_and_use_flags(struct driver *drv, uint32_t format,
+ 						  uint64_t use_flags, uint32_t *out_format,
+ 						  uint64_t *out_use_flags)
+@@ -1556,6 +1559,16 @@ static void virgl_3d_resolve_format_and_use_flags(struct driver *drv, uint32_t f
+ 		 * If that changes, this will need to be modified. */
+ 		*out_format = DRM_FORMAT_NV12;
+ 		break;
++	case DRM_FORMAT_BGR888:
++		/* The host cannot create a resource of a 24-bit format: virglrenderer has
++		 * none, and neither has Metal. A buffer that only the GPU touches, to
++		 * sample, to render into or to scan out, is backed by the four-byte format
++		 * that has no alpha, which the host reads as opaque. A buffer that the CPU,
++		 * a camera or a video codec touches stays as asked and is refused: its
++		 * callers index a locked row at three bytes a pixel. */
++		if ((use_flags & VIRGL_GPU_ONLY_USE) && !(use_flags & ~VIRGL_GPU_ONLY_USE))
++			*out_format = DRM_FORMAT_XBGR8888;
++		break;
+ 	default:
+ 		break;
+ 	}

@@ -65,4 +65,5 @@ void all_forms_fold_to_nop()
 int main()
 {
 	all_forms_fold_to_nop();
+	return 0;
 }

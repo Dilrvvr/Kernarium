@@ -23,7 +23,7 @@ struct MediaBridgeChannelTests {
         return condition()
     }
 
-    private struct Rig {
+    private final class Rig {
         let pipe = ScriptedMediaPipe()
         let timers = ManualMediaTimers()
         let channel: MediaBridgeChannel
@@ -34,6 +34,8 @@ struct MediaBridgeChannelTests {
             link = ScriptedMediaLink { _ in .stream(pipe) }
             channel = MediaBridgeChannel(client: MediaBridgeClient(link: link, timers: timers))
         }
+
+        deinit { channel.reset() }
     }
 
     private func now(artwork: UInt32 = 0, title: String = "Tone", serial: UInt32 = 0) -> Data {
@@ -171,6 +173,7 @@ struct MediaBridgeChannelTests {
         let timers = ManualMediaTimers()
         let link = ScriptedMediaLink { index in .stream(pipes[min(index - 1, 1)]) }
         let channel = MediaBridgeChannel(client: MediaBridgeClient(link: link, timers: timers))
+        defer { channel.reset() }
         _ = try await channel.read()
         pipes[0].feed(MediaBridgeGuestFrames.hello())
         pipes[0].feed(try MediaBridgeGolden.vector("artwork-3x2").bytes)

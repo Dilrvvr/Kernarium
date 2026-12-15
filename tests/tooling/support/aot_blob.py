@@ -16,8 +16,7 @@ import pathlib
 import struct
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] /
-                       "tools" / "aot"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tools" / "aot"))
 
 import asm as A  # noqa: E402
 import release_artifact as R  # noqa: E402
@@ -37,7 +36,7 @@ def unit_at(library: int) -> int:
 
 
 def b_word(here: int, target: int) -> int:
-    return 0x14000000 | ((target - here) // 4) & 0x3ffffff
+    return 0x14000000 | ((target - here) // 4) & 0x3FFFFFF
 
 
 def native_code(blob: bytearray, library: int) -> None:
@@ -50,7 +49,7 @@ def native_code(blob: bytearray, library: int) -> None:
     table = unit + TABLE_AT
     words = {
         0: A.adrp_word(R.NATIVE_T0, (table >> 12) - (unit >> 12)),
-        1: A.add_imm(R.NATIVE_T0, R.NATIVE_T0, table & 0xfff),
+        1: A.add_imm(R.NATIVE_T0, R.NATIVE_T0, table & 0xFFF),
         2: R.NATIVE_LSR_T2_T1_6,
         # The refill routine, and the stubs of slots 0, 4 and 328 (words 0,
         # 1 and 82: the words the table gives an entry).
@@ -69,22 +68,44 @@ def layout_blob(filler: int = 0) -> bytearray:
     tools/aot/rewrite.py lays one out: the header, the library records,
     ENTER, a unit for each library (its code, its entry table, its stored
     page hashes) and the page-digest hash. A group of each table names two
-    words of native code at the start of its unit. A nonzero `filler` fills
-    the first page of ENTER with it, which no check reads, to give two blobs
-    that differ."""
+    words of native code at the start of its unit. A nonzero `filler`
+    supplies the immediate in a synthetic ENTER word to vary the digest."""
     blob = bytearray(HASH_AT + 16 * HASH_SLOTS)
-    struct.pack_into("<8sIIIIIIII", blob, 0, R.BLOB_MAGIC, 3, 256, 2,
-                     RECORDS_AT, ENTER_AT, HASH_AT, HASH_SLOTS, 0)
+    struct.pack_into(
+        "<8sIIIIIIII",
+        blob,
+        0,
+        R.BLOB_MAGIC,
+        4,
+        256,
+        2,
+        RECORDS_AT,
+        ENTER_AT,
+        HASH_AT,
+        HASH_SLOTS,
+        0,
+    )
     for library in range(2):
         unit = unit_at(library)
         table = unit + TABLE_AT
-        struct.pack_into("<QQIIIIQIIII", blob,
-                         RECORDS_AT + 256 * library + RECORD_FIELDS_AT,
-                         0x1000, 0x3000, table, 0x800, 0, 2, 0x3000, 0, 0,
-                         unit, unit + HASHES_AT)
+        struct.pack_into(
+            "<QQIIIIQIIII",
+            blob,
+            RECORDS_AT + 256 * library + RECORD_FIELDS_AT,
+            0x1000,
+            0x3000,
+            table,
+            0x800,
+            0,
+            2,
+            0x3000,
+            0,
+            0,
+            unit,
+            unit + HASHES_AT,
+        )
         name = b"/lib%d.so" % library
-        blob[RECORDS_AT + 256 * library:
-             RECORDS_AT + 256 * library + len(name)] = name
+        blob[RECORDS_AT + 256 * library : RECORDS_AT + 256 * library + len(name)] = name
         # Group 0: words 0 and 1 at the unit's words 8 and 9 (the anchor is
         # one word below the lowest), group 5: word 2 at word 20.
         for group, words in ((0, {0: 8, 1: 9}), (5, {2: 20})):
@@ -96,9 +117,37 @@ def layout_blob(filler: int = 0) -> bytearray:
         native_code(blob, library)
     # Each digest is at the slot its low bits name.
     for digest, library, page in ((0x1234, 1, 1), (0x5678, 0, 0)):
-        struct.pack_into("<QII", blob,
-                         HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest,
-                         library, page)
+        struct.pack_into(
+            "<QII", blob, HASH_AT + 16 * (digest & (HASH_SLOTS - 1)), digest, library, page
+        )
     if filler:
-        blob[ENTER_AT:ENTER_AT + 4096] = bytes([filler]) * 4096
+        struct.pack_into("<I", blob, ENTER_AT, A.movz(0, filler))
     return blob
+
+
+def layout_i8mm_blob(route="direct"):
+    """An I8MM entry reached directly, after a charge, or through a row."""
+    import rewrite
+
+    blob = layout_blob()
+    name = sorted(rewrite.I8MM_DISPATCHED)[0]
+    blob[RECORDS_AT : RECORDS_AT + 96] = name.encode().ljust(96, b"\0")
+    unit = unit_at(0)
+    entry = unit + 32
+    if route == "row":
+        row = unit + HASHES_AT + 2 * R.BLOB_PAGE_HASH_BYTES
+        table = unit + TABLE_AT
+        struct.pack_into("<i", blob, table + 16, row - 4 - table)
+        struct.pack_into("<II", blob, row, b_word(row, entry), b_word(row + 4, entry + 4))
+    elif route in ("short", "relaxed"):
+        charge = (A.add_imm(24, 24, 1, sub=True),)
+        if route == "short":
+            charge += (0xB7F80098,)
+        else:
+            charge += (0xB6F80058, b_word(entry + 8, entry + 16))
+        struct.pack_into(f"<{len(charge)}I", blob, entry, *charge)
+        entry += 4 * len(charge)
+    struct.pack_into("<I", blob, entry, 0x4E80AC00)
+    return blob, {
+        "libraries": [{"path": name, "i8mm": {"native": [[0x1000, entry - unit]], "stepped": []}}]
+    }

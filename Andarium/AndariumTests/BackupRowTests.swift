@@ -27,12 +27,7 @@ struct BackupRowTests {
         return condition()
     }
 
-    private func nodes(in node: NSObject, depth: Int = 0) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        return [node] + children.flatMap { nodes(in: $0, depth: depth + 1) }
-    }
+    private func nodes(in node: NSObject) -> [NSObject] { ScreenTree.nodes(in: node) }
 
     /// The Backup section with its note, on the application's window.
     private func hostSection(isOn: Bool, in lease: HostWindow.Lease) -> UIHostingController<some View> {

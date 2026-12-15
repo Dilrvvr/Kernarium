@@ -21,16 +21,14 @@ PREPARE="$DEPENDENCY_DIR/prepare.sh"
 TEST_NAME=test-verify-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-verify()
-{
+verify() {
 	"$VERIFIER" \
 		--prefix "$1" \
 		--manifest "$MANIFEST" \
 		--deployment-target "$DEPLOYMENT_TARGET"
 }
 
-copy_fixture()
-{
+copy_fixture() {
 	destination=$1
 	cp -R "$BASE_PREFIX" "$destination"
 }

@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// The texture-view residency regression runs `--correctness-only` once with
+// MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 and once with
+// MTL_SHADER_VALIDATION=0; both runs must pass every exact data and guard
+// control. Guest coverage is the OpenGL CTS case
+// KHR-GL46.texture_buffer.texture_buffer_texture_buffer_range through
+// Zink/Venus, or an AArch64 Linux build of this bench run correctness-only
+// through tests/integration/gpu/run_vulkan_probe.py; neither replaces the
+// native runs.
 #include "shaders/rgb32_texel_spirv.hpp"
 #include "metal_submit_timing.hpp"
 

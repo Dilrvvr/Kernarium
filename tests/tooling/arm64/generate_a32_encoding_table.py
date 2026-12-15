@@ -60,8 +60,19 @@ OUTPUTS = (
     "tests/unit/arm64/a32_instruction_inventory.tsv",
 )
 SAMPLE_COLUMNS = (
-    "isa", "word", "kind", "form", "clean", "violation", "llvm", "soft",
-    "status", "reason", "sysreg", "cond", "digest",
+    "isa",
+    "word",
+    "kind",
+    "form",
+    "clean",
+    "violation",
+    "llvm",
+    "soft",
+    "status",
+    "reason",
+    "sysreg",
+    "cond",
+    "digest",
 )
 T16_COLUMNS = ("first", "last", "form", "llvm", "soft", "status", "reason")
 # The profile every sample is decoded under: the whole of it, with the host
@@ -86,9 +97,7 @@ def check_model(model: tm.Model) -> None:
             continue
         in_section = form.encoding.section == "FP&SIMD"
         if in_section != ("fp_state" in form.traits):
-            raise ValueError(
-                f"{form.name}: the fp_state trait disagrees with the FP&SIMD section"
-            )
+            raise ValueError(f"{form.name}: the fp_state trait disagrees with the FP&SIMD section")
 
 
 def check_cover(model: tm.Model) -> None:
@@ -107,9 +116,7 @@ def check_cover(model: tm.Model) -> None:
                 word = rng.randrange(0xE800, 0x10000) << 16 | rng.getrandbits(16)
             matching = [p for p in partitions if p.matches(word)]
             if len(matching) != 1:
-                raise ValueError(
-                    f"{isa} {word:#010x}: {len(matching)} index partitions match"
-                )
+                raise ValueError(f"{isa} {word:#010x}: {len(matching)} index partitions match")
             expected = matching[0]
             row = render.walk_tree(trees, rows, isa, word)
             if expected.kind == "unallocated":
@@ -194,9 +201,16 @@ def inventory_rows(model: tm.Model, statuses: dict[str, str]) -> list[dict[str, 
             raise ValueError(f"profile policy names unknown encoding {name}")
     entries = [
         (
-            form.encoding.section, form.encoding.form, form.name, form.isa,
-            form.encoding.mnemonic, form.level, form.feature,
-            form.availability, form.check or "none", form.nop,
+            form.encoding.section,
+            form.encoding.form,
+            form.name,
+            form.isa,
+            form.encoding.mnemonic,
+            form.level,
+            form.feature,
+            form.availability,
+            form.check or "none",
+            form.nop,
         )
         for form in model.forms
         if form.encoding is not None
@@ -270,7 +284,10 @@ def main() -> int:
         return validate
 
     publication.publish_payloads(
-        [(target, payload, exact(payload)) for target, payload in zip(publication.targets, payloads)]
+        [
+            (target, payload, exact(payload))
+            for target, payload in zip(publication.targets, payloads)
+        ]
     )
     print(
         f"AArch32 encoding table generated: {len(model.forms) - len(tm.PSEUDO_FORMS)} forms, "

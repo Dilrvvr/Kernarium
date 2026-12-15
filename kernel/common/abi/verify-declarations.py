@@ -131,9 +131,7 @@ def identity(root: Path, domain: str) -> tuple[int, str]:
     source = path.read_text(encoding="utf-8")
     prefix = configuration["prefix"]
     # sync.sh writes both values verbatim into C headers.
-    version = re.search(
-        rf"^{prefix}_VERSION=([1-9][0-9]*)$", source, re.MULTILINE
-    )
+    version = re.search(rf"^{prefix}_VERSION=([1-9][0-9]*)$", source, re.MULTILINE)
     fingerprint = re.search(
         rf"^{prefix}_FINGERPRINT='(0x[0-9a-f]{{16}})'$",
         source,
@@ -146,13 +144,9 @@ def identity(root: Path, domain: str) -> tuple[int, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[3]
-    )
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3])
     parser.add_argument("--compute", action="store_true")
-    parser.add_argument(
-        "--domain", choices=("all", *DOMAINS), default="all"
-    )
+    parser.add_argument("--domain", choices=("all", *DOMAINS), default="all")
     options = parser.parse_args()
     root = options.root.resolve()
     domains = tuple(DOMAINS) if options.domain == "all" else (options.domain,)

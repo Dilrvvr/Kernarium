@@ -41,8 +41,18 @@ __import__("sys").dont_write_bytecode = True
 import re
 
 from a32_corpus_plan import (  # noqa: E402
-    FLAGS, ISA_LETTER, Case, Context, candidate_words, corpus, fields_of, get_field, pattern,
-    set_field, usable, word_of,
+    FLAGS,
+    ISA_LETTER,
+    Case,
+    Context,
+    candidate_words,
+    corpus,
+    fields_of,
+    get_field,
+    pattern,
+    set_field,
+    usable,
+    word_of,
 )
 
 MASK = 0xFFFFFFFF
@@ -108,8 +118,9 @@ def solve(operands: dict, address: int, apsr: int, choice: int):
             return None
         value = INDEX_VALUES[choice % len(INDEX_VALUES)]
         assignments[f"r{m}"] = value
-        offset = shift_value(value, operands.get("shift_t", "SRType_LSL"),
-                             operands.get("shift_n", 0), apsr >> 29 & 1)
+        offset = shift_value(
+            value, operands.get("shift_t", "SRType_LSL"), operands.get("shift_n", 0), apsr >> 29 & 1
+        )
     else:
         offset = operands.get("imm32", 0) & MASK  # LDA, STL and the exclusives have none
     signed = offset if operands.get("add", True) else -offset
@@ -121,32 +132,57 @@ def solve(operands: dict, address: int, apsr: int, choice: int):
 def solve_multiple(operands: dict, mode: str, start: int):
     """The base register value for a transfer whose lowest address is `start`."""
     count = bin(operands["registers"]).count("1")
-    base = {"IA": start, "IB": start - 4, "DA": start + 4 * count - 4, "DB": start + 4 * count}[mode]
+    base = {"IA": start, "IB": start - 4, "DA": start + 4 * count - 4, "DB": start + 4 * count}[
+        mode
+    ]
     return {f"r{operands.get('n', 13)}": base & MASK}
 
 
 def single_scenarios(size: int):
     return {
-        "a": D + 0x1040, "x4": D + 0x2000 - size // 2, "x16": D + 0x4000 - size // 2,
-        "last": D + 0x8000 - size, "ro": READ_ONLY, "unmapped": 0x60000000, "zero": 0,
-        "wrap": 0xFFFFFFFC, "u1": D + 0x1041, "u2": D + 0x1042, "u3": D + 0x1043,
+        "a": D + 0x1040,
+        "x4": D + 0x2000 - size // 2,
+        "x16": D + 0x4000 - size // 2,
+        "last": D + 0x8000 - size,
+        "ro": READ_ONLY,
+        "unmapped": 0x60000000,
+        "zero": 0,
+        "wrap": 0xFFFFFFFC,
+        "u1": D + 0x1041,
+        "u2": D + 0x1042,
+        "u3": D + 0x1043,
     }
 
 
 def multiple_scenarios(count: int):
     half = 4 * (count // 2)
     return {
-        "a": D + 0x1040, "x4": D + 0x2000 - half, "x16": D + 0x4000 - half,
-        "last": D + 0x8000 - 4 * count, "ro": READ_ONLY, "unmapped": 0x60000000, "zero": 0,
-        "u1": D + 0x1041, "u2": D + 0x1042, "u3": D + 0x1043,
+        "a": D + 0x1040,
+        "x4": D + 0x2000 - half,
+        "x16": D + 0x4000 - half,
+        "last": D + 0x8000 - 4 * count,
+        "ro": READ_ONLY,
+        "unmapped": 0x60000000,
+        "zero": 0,
+        "u1": D + 0x1041,
+        "u2": D + 0x1042,
+        "u3": D + 0x1043,
     }
 
 
 def memory_forms(context: Context, level: str):
     for form in context.model.forms:
-        if (form.encoding is None or form.level != level or form.availability != "implemented"
-                or form.check or form.nop or "exclusive" in form.traits or "prefetch" in form.traits
-                or not form.traits & {"loads", "stores"} or "branch" in form.traits):
+        if (
+            form.encoding is None
+            or form.level != level
+            or form.availability != "implemented"
+            or form.check
+            or form.nop
+            or "exclusive" in form.traits
+            or "prefetch" in form.traits
+            or not form.traits & {"loads", "stores"}
+            or "branch" in form.traits
+        ):
             continue
         if MULTIPLE.fullmatch(mnemonic(form.name)) or access_size(form.name) is not None:
             yield form
@@ -173,13 +209,29 @@ def single_case(context, suite, form, index, word, operands, scenario, address, 
     recipe = f"{RECIPES[(index + number) % len(RECIPES)]}-{suffix}"
     flags = FLAGS[pattern(number) >> 8 & 3]
     if "n" not in operands or operands["n"] == 15:  # literal: the address is the program's own
-        return Case(suite, f"{form.name}/{index}.lit", form.name, ISA_LETTER[isa],
-                    word_of(isa, word), 0, recipe, {"apsr": flags})
+        return Case(
+            suite,
+            f"{form.name}/{index}.lit",
+            form.name,
+            ISA_LETTER[isa],
+            word_of(isa, word),
+            0,
+            recipe,
+            {"apsr": flags},
+        )
     aim = solve(operands, address, flags, number)
     if aim is None:
         return None
-    return Case(suite, f"{form.name}/{index}.{scenario}", form.name, ISA_LETTER[isa],
-                word_of(isa, word), 0, recipe, {"apsr": flags, **aim})
+    return Case(
+        suite,
+        f"{form.name}/{index}.{scenario}",
+        form.name,
+        ISA_LETTER[isa],
+        word_of(isa, word),
+        0,
+        recipe,
+        {"apsr": flags, **aim},
+    )
 
 
 def multiple_case(context, suite, form, index, word, operands, scenario, start, number):
@@ -188,8 +240,16 @@ def multiple_case(context, suite, form, index, word, operands, scenario, start, 
     recipe = f"{RECIPES[(index + number) % len(RECIPES)]}-{suffix}"
     flags = FLAGS[pattern(number) >> 8 & 3]
     aim = solve_multiple(operands, multiple_mode(form.name), start)
-    return Case(suite, f"{form.name}/{index}.{scenario}", form.name, ISA_LETTER[isa],
-                word_of(isa, word), 0, recipe, {"apsr": flags, **aim})
+    return Case(
+        suite,
+        f"{form.name}/{index}.{scenario}",
+        form.name,
+        ISA_LETTER[isa],
+        word_of(isa, word),
+        0,
+        recipe,
+        {"apsr": flags, **aim},
+    )
 
 
 def build(context: Context, level: str, suite: str, ordinary: bool) -> list[Case]:
@@ -200,7 +260,7 @@ def build(context: Context, level: str, suite: str, ordinary: bool) -> list[Case
         wide = is_wide(form.name)
         multiple = MULTIPLE.fullmatch(mnemonic(form.name)) is not None
         size = access_size(form.name)
-        names = (["a", "x4", "x16", "last", "ro", "unmapped", "zero", "wrap"] if ordinary else [])
+        names = ["a", "x4", "x16", "last", "ro", "unmapped", "zero", "wrap"] if ordinary else []
         if multiple:
             names = [name for name in names if name != "wrap"]
         if ordinary and not wide and size >= 2:
@@ -218,12 +278,14 @@ def build(context: Context, level: str, suite: str, ordinary: bool) -> list[Case
                 if multiple:
                     count = bin(operands["registers"]).count("1")
                     start = multiple_scenarios(count)[scenario]
-                    case = multiple_case(context, suite, form, index, word, operands, scenario,
-                                         start, number)
+                    case = multiple_case(
+                        context, suite, form, index, word, operands, scenario, start, number
+                    )
                 else:
                     address = single_scenarios(size)[scenario]
-                    case = single_case(context, suite, form, index, word, operands, scenario,
-                                       address, number)
+                    case = single_case(
+                        context, suite, form, index, word, operands, scenario, address, number
+                    )
                 if case is not None and case.name not in used:
                     used.add(case.name)
                     cases.append(case)
@@ -267,7 +329,9 @@ def block_condition_cases(context: Context, suite: str) -> list[Case]:
     passes, with lists of two, six, seven and the most registers, within a page and, for six and
     the most, across one, with and without writeback where the encoding chooses it."""
     cases = []
-    blocks = [form for form in memory_forms(context, "base") if MULTIPLE.fullmatch(mnemonic(form.name))]
+    blocks = [
+        form for form in memory_forms(context, "base") if MULTIPLE.fullmatch(mnemonic(form.name))
+    ]
     for form_index, form in enumerate(blocks):
         isa = form.encoding.isa
         state = ISA_LETTER[isa]
@@ -303,16 +367,62 @@ def block_condition_cases(context: Context, suite: str) -> list[Case]:
                 aim = solve_multiple(operands, multiple_mode(form.name), start)
                 for passes in (False, True):
                     apsr = (0x40000000 if passes else 0) | flags & 0xB0000000
-                    cases.append(Case(
-                        suite, f"{form.name}/c{count}{wback}.{scenario}-eq{'p' if passes else 'f'}", form.name,
-                        state, lead + body, len(lead) if state == "A" else 2,
-                        f"{RECIPES[(form_index + list_index + number) % len(RECIPES)]}-{suffix}",
-                        {"apsr": apsr, **aim}))
+                    cases.append(
+                        Case(
+                            suite,
+                            f"{form.name}/c{count}{wback}.{scenario}-eq{'p' if passes else 'f'}",
+                            form.name,
+                            state,
+                            lead + body,
+                            len(lead) if state == "A" else 2,
+                            f"{RECIPES[(form_index + list_index + number) % len(RECIPES)]}-{suffix}",
+                            {"apsr": apsr, **aim},
+                        )
+                    )
     return cases
 
 
+def one_register_transfers(suite: str) -> list[Case]:
+    """T32 STM, STMDB, LDM and LDMDB of one register: UNPREDICTABLE in the XML and executed
+    (decode.cpp says why). The last three are the tail of Bionic's stpcpy and an IT block."""
+    address = D + 0x1040
+    above = address + 4
+    tail = (0xE880, 0x0004, 0xF100, 0x0003)  # stm.w r0,{r2} ; add.w r0,r0,#3
+    under_eq = (0xBF08, 0xE880, 0x0004)  # it eq ; stmeq.w r0,{r2}
+    rows = (
+        # name, form, program, target, registers, flags
+        ("STM_T2", "one", (0xE880, 0x0004), 0, {"r0": address}, 0),
+        ("STM_T2", "one-w", (0xE8A0, 0x0004), 0, {"r0": address}, 0),
+        ("STMDB_T1", "one", (0xE900, 0x0004), 0, {"r0": above}, 0),
+        ("STMDB_T1", "one-w", (0xE920, 0x0004), 0, {"r0": above}, 0),
+        ("STMDB_T1", "one-push", (0xE92D, 0x4000), 0, {"r13": above}, 0),
+        ("LDM_T2", "one", (0xE890, 0x0004), 0, {"r0": address}, 0),
+        ("LDM_T2", "one-w", (0xE8B0, 0x0004), 0, {"r0": address}, 0),
+        ("LDM_T2", "one-pop", (0xE8BD, 0x0004), 0, {"r13": address}, 0),
+        ("LDMDB_T1", "one", (0xE910, 0x0004), 0, {"r0": above}, 0),
+        ("LDMDB_T1", "one-w", (0xE930, 0x0004), 0, {"r0": above}, 0),
+        ("STM_T2", "one-tail", tail, 0, {"r0": address, "r2": 0x00636261}, 0),
+        ("STM_T2", "one-it-taken", under_eq, 1, {"r0": address}, 0x40000000),
+        ("STM_T2", "one-it-skipped", under_eq, 1, {"r0": address}, 0),
+    )
+    return [
+        Case(
+            suite,
+            f"{form}/{name}",
+            form,
+            "T",
+            program,
+            target,
+            "pattern-t",
+            {**registers, "apsr": flags},
+        )
+        for form, name, program, target, registers, flags in rows
+    ]
+
+
 def suite_memory(context: Context) -> list[Case]:
-    return build(context, "base", "memory", True) + block_condition_cases(context, "memory")
+    cases = build(context, "base", "memory", True) + block_condition_cases(context, "memory")
+    return cases + one_register_transfers("memory")
 
 
 def suite_unaligned(context: Context) -> list[Case]:
@@ -324,15 +434,29 @@ def suite_prefetch(context: Context) -> list[Case]:
     cases = []
     used = set()
     names = ["a", "unmapped", "zero", "wrap", "ro", "x4"]
-    forms = [form for form in context.model.forms
-             if form.encoding is not None and form.level == "base" and "prefetch" in form.traits
-             and form.availability == "implemented"]
+    forms = [
+        form
+        for form in context.model.forms
+        if form.encoding is not None
+        and form.level == "base"
+        and "prefetch" in form.traits
+        and form.availability == "implemented"
+    ]
     for form_index, form in enumerate(forms):
         for index, (word, operands) in enumerate(pick_words(context, form, 4)):
             for step in range(2):
                 scenario = names[(index + 2 * step + form_index) % len(names)]
-                case = single_case(context, "prefetch", form, index, word, operands, scenario,
-                                   single_scenarios(1)[scenario], len(cases) + form_index)
+                case = single_case(
+                    context,
+                    "prefetch",
+                    form,
+                    index,
+                    word,
+                    operands,
+                    scenario,
+                    single_scenarios(1)[scenario],
+                    len(cases) + form_index,
+                )
                 if case is not None and case.name not in used:
                     used.add(case.name)
                     cases.append(case)
@@ -352,8 +476,10 @@ CLREX = {"A": [0xF57FF01F], "T": [0xF3BF, 0x8F2F]}
 # their own so that the plain pairs stay the bare window of the pair; the
 # lanes that interrupt the guest throughout run both, because a reservation
 # lost after a spill must be retried against data that holds the spill.
-SPILLS = {"A": {"spill": [0xE58D8008], "spill_pair": [0xE1CD80F8]},
-          "T": {"spill": [0xF8CD, 0x8008], "spill_pair": [0xE9CD, 0x8902]}}
+SPILLS = {
+    "A": {"spill": [0xE58D8008], "spill_pair": [0xE1CD80F8]},
+    "T": {"spill": [0xF8CD, 0x8008], "spill_pair": [0xE9CD, 0x8902]},
+}
 
 
 def exclusive_word(context, name: str, **registers):
@@ -381,19 +507,25 @@ def program_units(word: int, isa: str) -> list[int]:
     return [word >> 16] if isa == "T16" else [word >> 16, word & 0xFFFF]
 
 
-def exclusive_cases(context: Context, suite: str, load_stem: str, store_stem: str,
-                    spill: bool = False) -> list[Case]:
+def exclusive_cases(
+    context: Context, suite: str, load_stem: str, store_stem: str, spill: bool = False
+) -> list[Case]:
     """The pairs, or with `spill` the pairs with a spill between them."""
     cases = []
     for state, suffix in (("A", "A1"), ("T", "T1")):
         letter = "a" if state == "A" else "t"
         for size_name in EXCLUSIVE_SIZES:
             size = {"": 4, "B": 1, "H": 2, "D": 8}[size_name]
-            load_name, store_name = f"{load_stem}{size_name}_{suffix}", f"{store_stem}{size_name}_{suffix}"
+            load_name, store_name = (
+                f"{load_stem}{size_name}_{suffix}",
+                f"{store_stem}{size_name}_{suffix}",
+            )
             wide = size_name == "D"
             pair = {"Rt2": 3} if wide else {}  # Rt2 is SBO in the byte and halfword forms
             loads = exclusive_word(context, load_name, Rn=4, Rt=2 if wide else 1, **pair)
-            stores = exclusive_word(context, store_name, Rn=4, Rd=5, Rt=6, **({"Rt2": 7} if wide else {}))
+            stores = exclusive_word(
+                context, store_name, Rn=4, Rd=5, Rt=6, **({"Rt2": 7} if wide else {})
+            )
             isa = context.model.by_name[load_name].encoding.isa
             ldrex, strex = program_units(loads[0], isa), program_units(stores[0], isa)
             if state == "A":
@@ -405,19 +537,36 @@ def exclusive_cases(context: Context, suite: str, load_stem: str, store_stem: st
                     return solve({**loads[1], "n": 4}, address, 0, choice)
                 return {"r4": address}
 
-            shapes = ({name: [spilled, ldrex, spilled, strex] for name, spilled in SPILLS[state].items()}
-                      if spill else
-                      {"pair": [ldrex, strex], "lone": [strex], "clrex": [ldrex, clrex, strex],
-                       "twice": [ldrex, ldrex, strex]})
-            for index, (scenario, address) in enumerate((("a", D + 0x1040), ("x4", D + 0x2000 - size),
-                                                          ("last", D + 0x8000 - size))):
+            shapes = (
+                {name: [spilled, ldrex, spilled, strex] for name, spilled in SPILLS[state].items()}
+                if spill
+                else {
+                    "pair": [ldrex, strex],
+                    "lone": [strex],
+                    "clrex": [ldrex, clrex, strex],
+                    "twice": [ldrex, ldrex, strex],
+                }
+            )
+            for index, (scenario, address) in enumerate(
+                (("a", D + 0x1040), ("x4", D + 0x2000 - size), ("last", D + 0x8000 - size))
+            ):
                 aim = aimed(address, index)
                 for shape, parts in shapes.items():
                     units = [unit for part in parts for unit in part]
                     target = [i for i, part in enumerate(parts) if part is strex][0]
                     recipe = f"{('edges', 'pattern')[index % 2]}-{letter}"
-                    cases.append(Case(suite, f"{store_name}/{shape}.{scenario}", store_name, state,
-                                      tuple(units), target, recipe, {**aim, "r5": 9}))
+                    cases.append(
+                        Case(
+                            suite,
+                            f"{store_name}/{shape}.{scenario}",
+                            store_name,
+                            state,
+                            tuple(units),
+                            target,
+                            recipe,
+                            {**aim, "r5": 9},
+                        )
+                    )
             if spill:
                 continue
             # A load that faults: unmapped, or misaligned (an alignment fault, which
@@ -430,21 +579,33 @@ def exclusive_cases(context: Context, suite: str, load_stem: str, store_stem: st
             if size == 4:
                 faulting.update(u3=D + 0x1043)
             for scenario, address in faulting.items():
-                cases.append(Case(suite, f"{load_name}/load.{scenario}", load_name, state,
-                                  tuple(ldrex), 0, f"edges-{letter}", aimed(address, 0)))
+                cases.append(
+                    Case(
+                        suite,
+                        f"{load_name}/load.{scenario}",
+                        load_name,
+                        state,
+                        tuple(ldrex),
+                        0,
+                        f"edges-{letter}",
+                        aimed(address, 0),
+                    )
+                )
     return cases
 
 
 def suite_exclusive(context: Context) -> list[Case]:
     """LDREX/STREX and the acquire/release LDAEX/STLEX, which are base too."""
-    return (exclusive_cases(context, "exclusive", "LDREX", "STREX")
-            + exclusive_cases(context, "exclusive", "LDAEX", "STLEX"))
+    return exclusive_cases(context, "exclusive", "LDREX", "STREX") + exclusive_cases(
+        context, "exclusive", "LDAEX", "STLEX"
+    )
 
 
 def suite_exclusive_spill(context: Context) -> list[Case]:
     """The exclusive pairs with a spill between the load and the store."""
-    return (exclusive_cases(context, "exclusive-spill", "LDREX", "STREX", True)
-            + exclusive_cases(context, "exclusive-spill", "LDAEX", "STLEX", True))
+    return exclusive_cases(context, "exclusive-spill", "LDREX", "STREX", True) + exclusive_cases(
+        context, "exclusive-spill", "LDAEX", "STLEX", True
+    )
 
 
 # Positions -------------------------------------------------------------------------------------------------
@@ -452,12 +613,16 @@ def suite_exclusive_spill(context: Context) -> list[Case]:
 # The instructions ahead of the faulting one: NOPs of both Thumb lengths, and a
 # branch to the next instruction, which starts a block an engine links to.
 LEADS = {
-    "A": (((0xE320F000,),),
-          ((0xE320F000,), (0xE320F000,), (0xE320F000,)),
-          ((0xEAFFFFFF,), (0xE320F000,), (0xE320F000,))),
-    "T": (((0xBF00,),),
-          ((0xF3AF, 0x8000), (0xBF00,), (0xF3AF, 0x8000)),
-          ((0xE7FF,), (0xF3AF, 0x8000), (0xBF00,))),
+    "A": (
+        ((0xE320F000,),),
+        ((0xE320F000,), (0xE320F000,), (0xE320F000,)),
+        ((0xEAFFFFFF,), (0xE320F000,), (0xE320F000,)),
+    ),
+    "T": (
+        ((0xBF00,),),
+        ((0xF3AF, 0x8000), (0xBF00,), (0xF3AF, 0x8000)),
+        ((0xE7FF,), (0xF3AF, 0x8000), (0xBF00,)),
+    ),
 }
 VFP_TRANSFER = re.compile(r"V(LDR|STR)(_l)?_[AT]1_([DSH])\Z")
 RO_END = READ_ONLY + corpus.READ_ONLY_SIZE
@@ -465,8 +630,11 @@ RO_END = READ_ONLY + corpus.READ_ONLY_SIZE
 
 def position_forms(context: Context):
     """(form, bytes, alignment): the transfers whose operand names their place in the block."""
-    singles = {form.name for form in memory_forms(context, "base")
-               if not MULTIPLE.fullmatch(mnemonic(form.name))}
+    singles = {
+        form.name
+        for form in memory_forms(context, "base")
+        if not MULTIPLE.fullmatch(mnemonic(form.name))
+    }
     for form in context.model.forms:
         if form.encoding is None or form.availability != "implemented" or form.check or form.nop:
             continue
@@ -503,12 +671,21 @@ def position_word(context, form, literal: bool):
                 immediates = [name for name in fields if name.startswith("imm")]
                 word = set_field(word, *fields["U"], 0)
                 for index, name in enumerate(immediates):
-                    word = set_field(word, *fields[name], (1 << fields[name][1]) - 1 if index == 0 else 0)
+                    word = set_field(
+                        word, *fields[name], (1 << fields[name][1]) - 1 if index == 0 else 0
+                    )
                 found = usable(context, form, word)
-                if found is not None and not found[1].get("add", True) and found[1].get("imm32", 0) >= 0x40:
+                if (
+                    found is not None
+                    and not found[1].get("add", True)
+                    and found[1].get("imm32", 0) >= 0x40
+                ):
                     return found
-        elif operands.get("n") not in (None, 15) and operands.get("m") not in (13, 15) \
-                and operands.get("m", -1) != operands["n"]:
+        elif (
+            operands.get("n") not in (None, 15)
+            and operands.get("m") not in (13, 15)
+            and operands.get("m", -1) != operands["n"]
+        ):
             return word, operands
     return None
 
@@ -527,7 +704,8 @@ def position_cases(context: Context, suite: str, misaligned: bool) -> list[Case]
             continue
         word, operands = found
         for number, (scenario, address) in enumerate(
-                position_scenarios(form.name, size, alignment, literal).items()):
+            position_scenarios(form.name, size, alignment, literal).items()
+        ):
             # The A72 the hardware records come from has no half-precision VLDR or VSTR.
             if (scenario == "u1") != misaligned or misaligned and form.name.endswith("_H"):
                 continue
@@ -543,10 +721,20 @@ def position_cases(context: Context, suite: str, misaligned: bool) -> list[Case]
                 initial.update(aim)
             linked = leads[0] in ((0xEAFFFFFF,), (0xE7FF,))
             program = tuple(unit for lead in leads for unit in lead) + word_of(isa, word)
-            cases.append(Case(suite, f"{form.name}/{scenario}.{len(leads)}", form.name, state,
-                              program, len(leads), f"{RECIPES[(form_index + number) % len(RECIPES)]}-{suffix}",
-                              initial, straight=not linked,
-                              fault_retired=len(leads) if linked else None))
+            cases.append(
+                Case(
+                    suite,
+                    f"{form.name}/{scenario}.{len(leads)}",
+                    form.name,
+                    state,
+                    program,
+                    len(leads),
+                    f"{RECIPES[(form_index + number) % len(RECIPES)]}-{suffix}",
+                    initial,
+                    straight=not linked,
+                    fault_retired=len(leads) if linked else None,
+                )
+            )
             if misaligned or scenario not in ("unmapped", "below"):
                 continue
             # The same transfer under EQ (in A32) or IT EQ (in Thumb), whose condition fails, so
@@ -568,10 +756,18 @@ def position_cases(context: Context, suite: str, misaligned: bool) -> list[Case]
                     if aim is None:
                         continue
                     conditional.update(aim)
-                conditional_cases.append(Case(
-                    suite, f"{form.name}/{scenario}-eq{'p' if passes else 'f'}", form.name, state, lead + body,
-                    len(lead) if state == "A" else 2,
-                    f"{RECIPES[(form_index + number + 1) % len(RECIPES)]}-{suffix}", conditional))
+                conditional_cases.append(
+                    Case(
+                        suite,
+                        f"{form.name}/{scenario}-eq{'p' if passes else 'f'}",
+                        form.name,
+                        state,
+                        lead + body,
+                        len(lead) if state == "A" else 2,
+                        f"{RECIPES[(form_index + number + 1) % len(RECIPES)]}-{suffix}",
+                        conditional,
+                    )
+                )
     return cases + conditional_cases + block_position_cases(context, suite, misaligned)
 
 
@@ -600,10 +796,14 @@ def block_position_cases(context: Context, suite: str, misaligned: bool) -> list
     fails and passes."""
     cases = []
     conditional_cases = []
-    blocks = [form for form in memory_forms(context, "base") if MULTIPLE.fullmatch(mnemonic(form.name))]
+    blocks = [
+        form for form in memory_forms(context, "base") if MULTIPLE.fullmatch(mnemonic(form.name))
+    ]
     variants = [(form, False) for form in blocks] + [
-        (form, True) for form in blocks
-        if form.encoding.isa == "A32" and mnemonic(form.name).startswith("STM")]
+        (form, True)
+        for form in blocks
+        if form.encoding.isa == "A32" and mnemonic(form.name).startswith("STM")
+    ]
     for form_index, (form, store_pc) in enumerate(variants):
         isa = form.encoding.isa
         state = ISA_LETTER[isa]
@@ -619,17 +819,31 @@ def block_position_cases(context: Context, suite: str, misaligned: bool) -> list
         else:
             scenarios = {"unmapped": 0x60000000, "into": D - 4 * (count // 2)}
             if store_pc:
-                scenarios = {"a": D + 0x1040, "x16": D + 0x4000 - 4 * (count // 2), "unmapped": 0x60000000}
+                scenarios = {
+                    "a": D + 0x1040,
+                    "x16": D + 0x4000 - 4 * (count // 2),
+                    "unmapped": 0x60000000,
+                }
         for number, (scenario, start) in enumerate(scenarios.items()):
             leads = LEADS[state][(form_index + number) % len(LEADS[state])]
             flags = FLAGS[pattern(len(cases) + 7) >> 8 & 3]
             initial = {"apsr": flags, **solve_multiple(operands, multiple_mode(form.name), start)}
             linked = leads[0] in ((0xEAFFFFFF,), (0xE7FF,))
             program = tuple(unit for lead in leads for unit in lead) + word_of(isa, word)
-            cases.append(Case(suite, f"{form.name}/{prefix}{scenario}.{len(leads)}", form.name, state,
-                              program, len(leads), f"{RECIPES[(form_index + number) % len(RECIPES)]}-{suffix}",
-                              initial, straight=not linked,
-                              fault_retired=len(leads) if linked and scenario != "a" else None))
+            cases.append(
+                Case(
+                    suite,
+                    f"{form.name}/{prefix}{scenario}.{len(leads)}",
+                    form.name,
+                    state,
+                    program,
+                    len(leads),
+                    f"{RECIPES[(form_index + number) % len(RECIPES)]}-{suffix}",
+                    initial,
+                    straight=not linked,
+                    fault_retired=len(leads) if linked and scenario != "a" else None,
+                )
+            )
             if misaligned:
                 continue
             fields = fields_of(form)
@@ -640,11 +854,18 @@ def block_position_cases(context: Context, suite: str, misaligned: bool) -> list
                 body = (0xBF08,) + word_of(isa, word)
             for passes in (False, True):
                 apsr = (0x40000000 if passes else 0) | flags & 0xB0000000
-                conditional_cases.append(Case(
-                    suite, f"{form.name}/{prefix}{scenario}-eq{'p' if passes else 'f'}", form.name, state,
-                    lead + body, len(lead) if state == "A" else 2,
-                    f"{RECIPES[(form_index + number + 1) % len(RECIPES)]}-{suffix}",
-                    dict(initial, apsr=apsr)))
+                conditional_cases.append(
+                    Case(
+                        suite,
+                        f"{form.name}/{prefix}{scenario}-eq{'p' if passes else 'f'}",
+                        form.name,
+                        state,
+                        lead + body,
+                        len(lead) if state == "A" else 2,
+                        f"{RECIPES[(form_index + number + 1) % len(RECIPES)]}-{suffix}",
+                        dict(initial, apsr=apsr),
+                    )
+                )
     return cases + conditional_cases
 
 
@@ -656,6 +877,12 @@ def suite_positions_unaligned(context: Context) -> list[Case]:
     return position_cases(context, "positions-unaligned", True)
 
 
-SUITES = {"memory": suite_memory, "unaligned": suite_unaligned, "exclusive": suite_exclusive,
-          "exclusive-spill": suite_exclusive_spill, "prefetch": suite_prefetch,
-          "positions": suite_positions, "positions-unaligned": suite_positions_unaligned}
+SUITES = {
+    "memory": suite_memory,
+    "unaligned": suite_unaligned,
+    "exclusive": suite_exclusive,
+    "exclusive-spill": suite_exclusive_spill,
+    "prefetch": suite_prefetch,
+    "positions": suite_positions,
+    "positions-unaligned": suite_positions_unaligned,
+}

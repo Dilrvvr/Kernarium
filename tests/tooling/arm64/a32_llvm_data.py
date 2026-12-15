@@ -47,8 +47,9 @@ class Sample:
     expected: object = None  # a32_expected.Expected
 
 
-def _fill(rng: random.Random, row: tm.RowModel, form: tm.FormModel, mode: str,
-          clean: bool) -> int | None:
+def _fill(
+    rng: random.Random, row: tm.RowModel, form: tm.FormModel, mode: str, clean: bool
+) -> int | None:
     universe = THUMB_UNIVERSE[row.isa]
     free = universe & ~row.mask
     encoding = form.encoding
@@ -68,8 +69,7 @@ def _fill(rng: random.Random, row: tm.RowModel, form: tm.FormModel, mode: str,
         if mode != "random" and _attempt == 0 and not row.matches(word):
             mode = "random"
         if row.matches(word) and (
-            encoding is None
-            or word & encoding.should_mask == encoding.should_value
+            encoding is None or word & encoding.should_mask == encoding.should_value
         ):
             return word
     return None
@@ -97,31 +97,55 @@ def _clean(rng: random.Random, word: int, row: tm.RowModel, encoding) -> int:
 # LLVM names some instructions by a different mnemonic than the XML page: the
 # opcode families, by XML page ID, that also count as the page's family.
 FAMILY_EXTRAS = {
-    "ADD_SP_i": ("ADD",), "ADD_i": ("ADD",), "SUB_SP_i": ("SUB",),
-    "SUB_i": ("SUB",), "ADR_a32": ("ADD", "SUB"),
-    "CLRBHB_a32": ("HINT",), "CSDB_a32": ("HINT",), "ESB_a32": ("HINT",),
-    "NOP_a32": ("HINT",), "SEV_a32": ("HINT",), "SEVL_a32": ("HINT",),
-    "TSB_a32": ("HINT",), "WFE_a32": ("HINT",), "WFI_a32": ("HINT",),
-    "YIELD_a32": ("HINT",), "DBG": ("HINT",),
-    "CPS": ("CPS",), "ERET_a32": ("SUBS_PC_LR",),
-    "FLDMX": ("FLDMX",), "FSTMX": ("FSTMX",),
-    "LDM_e": ("SYSLDM",), "LDM_u": ("SYSLDM",), "STM_u": ("SYSSTM",),
+    "ADD_SP_i": ("ADD",),
+    "ADD_i": ("ADD",),
+    "SUB_SP_i": ("SUB",),
+    "SUB_i": ("SUB",),
+    "ADR_a32": ("ADD", "SUB"),
+    "CLRBHB_a32": ("HINT",),
+    "CSDB_a32": ("HINT",),
+    "ESB_a32": ("HINT",),
+    "NOP_a32": ("HINT",),
+    "SEV_a32": ("HINT",),
+    "SEVL_a32": ("HINT",),
+    "TSB_a32": ("HINT",),
+    "WFE_a32": ("HINT",),
+    "WFI_a32": ("HINT",),
+    "YIELD_a32": ("HINT",),
+    "DBG": ("HINT",),
+    "CPS": ("CPS",),
+    "ERET_a32": ("SUBS_PC_LR",),
+    "FLDMX": ("FLDMX",),
+    "FSTMX": ("FSTMX",),
+    "LDM_e": ("SYSLDM",),
+    "LDM_u": ("SYSLDM",),
+    "STM_u": ("SYSSTM",),
     "MOV_r": ("ASR", "LSL", "LSR", "ROR", "RRX"),
     "MOV_rr": ("ASR", "LSL", "LSR", "ROR", "RRX"),
-    "PSSBB": ("DSB",), "SSBB": ("DSB",), "SRS": ("SRS",),
-    "VCVT_bfs": ("BF16_VCVT",), "VCVTB_bfs": ("BF16_VCVT",),
+    "PSSBB": ("DSB",),
+    "SSBB": ("DSB",),
+    "SRS": ("SRS",),
+    "VCVT_bfs": ("BF16_VCVT",),
+    "VCVTB_bfs": ("BF16_VCVT",),
     "VCVTT_bfs": ("BF16_VCVT",),
-    "VCVTR_iv": ("VTO",), "VCVT_iv": ("VTO",),
+    "VCVTR_iv": ("VTO",),
+    "VCVT_iv": ("VTO",),
     "VCVT_vi": ("VSITO", "VUITO"),
     "VCVT_xv": ("VSHTO", "VSLTO", "VUHTO", "VULTO", "VTOSH", "VTOSL", "VTOUH", "VTOUL"),
-    "VDOT": ("BF16VDOT",), "VDOT_s": ("BF16VDOT",),
-    "VFMA_bf": ("VBF16MAL",), "VFMA_bfs": ("VBF16MAL",),
-    "VLDM": ("VLDM",), "VSTM": ("VSTM",),
+    "VDOT": ("BF16VDOT",),
+    "VDOT_s": ("BF16VDOT",),
+    "VFMA_bf": ("VBF16MAL",),
+    "VFMA_bfs": ("VBF16MAL",),
+    "VLDM": ("VLDM",),
+    "VSTM": ("VSTM",),
     "VMAXNM": ("NEON_VMAXNM", "VFP_VMAXNM"),
     "VMINNM": ("NEON_VMINNM", "VFP_VMINNM"),
-    "VMOVX": ("VMOVH",), "VMOV_i": ("FCONST",),
-    "VMOV_rs": ("VSETLN",), "VMOV_sr": ("VGETLN",),
-    "VQMOVN": ("VQMOVN",), "VQSHL_i": ("VQSHL",),
+    "VMOVX": ("VMOVH",),
+    "VMOV_i": ("FCONST",),
+    "VMOV_rs": ("VSETLN",),
+    "VMOV_sr": ("VGETLN",),
+    "VQMOVN": ("VQMOVN",),
+    "VQSHL_i": ("VQSHL",),
 }
 
 
@@ -192,8 +216,9 @@ def _batch(rng, row, form, plan):
     return result
 
 
-def build_samples(model: tm.Model, reference, features: set[str], seed: str,
-                  tool: Path, runner) -> list[Sample]:
+def build_samples(
+    model: tm.Model, reference, features: set[str], seed: str, tool: Path, runner
+) -> list[Sample]:
     """Sample words per row, chosen by what the decoder reference accepts.
 
     Every instruction row gets up to OK_PER_ROW words the reference accepts
@@ -249,7 +274,9 @@ def build_samples(model: tm.Model, reference, features: set[str], seed: str,
 WITNESS_TRIES = 160
 
 
-def find_witnesses(model: tm.Model, names: set[str], seed: str, tool: Path, runner) -> dict[str, int]:
+def find_witnesses(
+    model: tm.Model, names: set[str], seed: str, tool: Path, runner
+) -> dict[str, int]:
     """A word LLVM MC decodes in each named form, among clean fills with the
     condition field AL (LLVM decodes some forms only unconditionally)."""
     candidates: list[Sample] = []
@@ -268,7 +295,9 @@ def find_witnesses(model: tm.Model, names: set[str], seed: str, tool: Path, runn
                     if field.name == "cond" and field.width == 4 and not mask & row.mask:
                         word = word & ~mask | 14 << field.low
                 if row.matches(word):
-                    candidates.append(Sample(isa, word, row.kind, form.name, True, False, "-", False))
+                    candidates.append(
+                        Sample(isa, word, row.kind, form.name, True, False, "-", False)
+                    )
     decode_samples(tool, runner, candidates)
     result: dict[str, int] = {}
     for sample in candidates:
@@ -393,11 +422,12 @@ def check_agreement(model: tm.Model, samples: list[Sample]) -> None:
             continue
         table = LLVM_REJECTS_ACCEPTED if key[0] == "rejects" else LLVM_ACCEPTS_UNALLOCATED
         if page not in table:
-            problems.append(f"{key[0]} {sample.isa} {sample.word:#010x} {sample.form} {sample.llvm}")
+            problems.append(
+                f"{key[0]} {sample.isa} {sample.word:#010x} {sample.form} {sample.llvm}"
+            )
     if problems:
         raise ValueError(
-            f"{len(problems)} unexplained reference/LLVM disagreements, "
-            f"for example {problems[:12]}"
+            f"{len(problems)} unexplained reference/LLVM disagreements, for example {problems[:12]}"
         )
 
 

@@ -21,8 +21,12 @@ nonisolated enum SmsMessages {
     static var fromLabel: String { String(localized: "From:") }
     static var senderPlaceholder: String { String(localized: "Number or name") }
     /// What a sender can be: VoiceOver reads it as the field's hint.
-    static var senderHint: String {
-        String(localized: "A phone number, or a name of up to \(GuestSms.maximumNameLength) letters A\u{2013}Z, digits and spaces.")
+    static func senderHint(rules: GuestSms.SenderRules) -> String {
+        if rules == .gsm7 {
+            return String(localized: "sms.sender.gsm7.hint",
+                          defaultValue: "A phone number, or a name of up to \(GuestSms.maximumNameLength) letters A–Z, digits, spaces and common symbols. Some symbols, such as €, count as two.")
+        }
+        return String(localized: "A phone number, or a name of up to \(GuestSms.maximumNameLength) letters A\u{2013}Z, digits and spaces.")
     }
     /// The message box's label for VoiceOver.
     static var message: String { String(localized: "Message") }
@@ -79,8 +83,12 @@ nonisolated enum SmsMessages {
     static var paused: String { String(localized: "Android is paused for lack of space.") }
 
     /// The words under the message box for a refusal that the model reports.
-    static func refusal(_ refusal: GuestSms.Refusal, text: String) -> String {
-        switch refusal {
+    static func refusal(_ refusal: GuestSms.Refusal, text: String, rules: GuestSms.SenderRules) -> String {
+        if rules == .gsm7, refusal == .senderCharacters || refusal == .senderLongName {
+            return String(localized: "sms.sender.gsm7.refusal",
+                          defaultValue: "Shorten the name, or use only letters A–Z, digits, spaces and common symbols.")
+        }
+        return switch refusal {
         case .noSender: senderEmpty
         case .senderCharacters: senderCharacters
         case .senderLongName: senderLongName

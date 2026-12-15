@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 12 Nov 2026 03:24:05 +0900
+Date: Thu, 3 Dec 2026 21:17:54 +0900
 Subject: [PATCH] kosmickrisp: refuse a transfer that names storage the driver
  never made
 
@@ -35,7 +35,9 @@ and the format, tiling, usage, extent, samples, offset and sizes of what
 it was asked to bind, in numbers only. vk_errorf prints nothing in a
 release build, so no report named why the bind failed.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Use upstream grouped Metal buffer fields and the current compute encoder
+API for failed bind and transfer checks. Revisit encoder placement when
+topic 142 lands.
 ---
  src/kosmickrisp/vulkan/kk_buffer.c    | 21 +++++++++++-
  src/kosmickrisp/vulkan/kk_cmd_clear.c |  9 +++--
@@ -44,7 +46,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  4 files changed, 111 insertions(+), 10 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer.c b/src/kosmickrisp/vulkan/kk_buffer.c
-index 2a53a8e6ca7a5c1433388093bd2a740f43c4159d..fa9e458bb9f3ff12833d105c8bd87c5b4e0d31c3 100644
+index a90ce1a0193df9f245b5c25b57409a9c4c2a5bfe..f7d05bd4b4a58187c9d06fb355feaedbf38767a5 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer.c
 @@ -13,6 +13,8 @@
@@ -58,30 +60,30 @@ index 2a53a8e6ca7a5c1433388093bd2a740f43c4159d..fa9e458bb9f3ff12833d105c8bd87c5b
  static uint64_t
 @@ -171,7 +173,24 @@ kk_bind_buffer_memory(struct kk_device *dev, const VkBindBufferMemoryInfo *info)
         * pointer, use the mapped buffer directly and retain a reference */
-       buffer->mtl_handle = mem->bo->map;
-       buffer->offset = info->memoryOffset;
--      mtl_retain(buffer->mtl_handle);
-+      if (buffer->mtl_handle)
-+         mtl_retain(buffer->mtl_handle);
+       buffer->metal.handle = mem->bo->map;
+       buffer->metal.offset = info->memoryOffset;
+-      mtl_retain(buffer->metal.handle);
++      if (buffer->metal.handle)
++         mtl_retain(buffer->metal.handle);
 +   }
 +
 +   /* Metal refuses a buffer that does not fit the heap where it was asked to
 +    * start. The commands that name the buffer hand Metal its handle, which
 +    * Apple's GPU drivers dereference, so a buffer with none is a failed bind
 +    * and not a bound one. */
-+   if (!buffer->mtl_handle) {
++   if (!buffer->metal.handle) {
 +      mesa_loge("kosmickrisp: buffer bind failed: Metal gave no buffer (size "
 +                "%" PRIu64 ", offset %" PRIu64 ", memory size %" PRIu64
 +                ", %s)",
 +                (uint64_t)buffer->vk.size, (uint64_t)info->memoryOffset,
 +                (uint64_t)mem->bo->size_B,
 +                mem->bo->mtl_handle ? "heap" : "host pointer");
-+      buffer->offset = 0u;
++      buffer->metal.offset = 0u;
 +      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
 +                       "Metal gave no buffer for the bound memory");
     }
  
-    buffer->vk.device_address =
+    if (buffer->vk.base.object_name)
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_clear.c b/src/kosmickrisp/vulkan/kk_cmd_clear.c
 index 3d47aec9399bbc01ffae6be11231912c272cdb6c..f64e82142a569eeb3fb75fe6402d0e6a53eff622 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_clear.c
@@ -110,7 +112,7 @@ index 3d47aec9399bbc01ffae6be11231912c272cdb6c..f64e82142a569eeb3fb75fe6402d0e6a
           VkRenderingInfo render = {
              .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b494ea0bddb 100644
+index 2e04d1f086c1de714b9c74f076aea4dcd1d4e32f..651171bd277842eb01e256ea1849d0e400b79ade 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
 @@ -19,6 +19,34 @@
@@ -127,7 +129,7 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
 +kk_cmd_buffer_has_metal_buffer(struct kk_cmd_buffer *cmd,
 +                               const struct kk_buffer *buffer)
 +{
-+   if (likely(buffer->mtl_handle != NULL))
++   if (likely(buffer->metal.handle != NULL))
 +      return true;
 +
 +   vk_command_buffer_set_error(&cmd->vk, VK_ERROR_VALIDATION_FAILED_EXT);
@@ -156,7 +158,7 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
 +       !kk_cmd_buffer_has_metal_buffer(cmd, dst))
 +      return;
 +
-    mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
     for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
        const VkBufferCopy2 *region = &pCopyBufferInfo->pRegions[i];
 @@ -119,12 +151,17 @@ kk_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
@@ -166,7 +168,7 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
 +   if (!kk_cmd_buffer_has_metal_buffer(cmd, buffer))
 +      return;
 +
-    mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
     for (int r = 0; r < pCopyBufferToImageInfo->regionCount; r++) {
        const VkBufferImageCopy2 *region = &pCopyBufferToImageInfo->pRegions[r];
        const uint8_t plane_index = kk_image_memory_aspects_to_plane(
@@ -176,15 +178,15 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
 +         return;
        struct kk_buffer_image_copy_info info =
           vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
-       info.mtl_data.buffer = buffer->mtl_handle;
-@@ -150,12 +187,17 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
+       info.mtl_data.buffer = buffer->metal.handle;
+@@ -149,12 +186,17 @@ kk_CmdCopyImageToBuffer2(VkCommandBuffer commandBuffer,
     VK_FROM_HANDLE(kk_image, image, pCopyImageToBufferInfo->srcImage);
     VK_FROM_HANDLE(kk_buffer, buffer, pCopyImageToBufferInfo->dstBuffer);
  
 +   if (!kk_cmd_buffer_has_metal_buffer(cmd, buffer))
 +      return;
 +
-    mtl_compute_encoder *encoder = cs_get_compute(cmd, true);
+    mtl_compute_encoder *encoder = cs_get_compute(cmd);
     for (unsigned r = 0; r < pCopyImageToBufferInfo->regionCount; r++) {
        const VkBufferImageCopy2 *region = &pCopyImageToBufferInfo->pRegions[r];
        const uint8_t plane_index = kk_image_memory_aspects_to_plane(
@@ -194,8 +196,8 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
 +         return;
        struct kk_buffer_image_copy_info info =
           vk_buffer_image_copy_to_mtl_buffer_image_copy(region, plane);
-       info.mtl_data.buffer = buffer->mtl_handle;
-@@ -213,6 +255,8 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
+       info.mtl_data.buffer = buffer->metal.handle;
+@@ -211,6 +253,8 @@ kk_cmd_copy_memory_image(VkCommandBuffer commandBuffer,
        const uint8_t plane_index = kk_image_memory_aspects_to_plane(
           image, region->imageSubresource.aspectMask);
        struct kk_image_plane *plane = &image->planes[plane_index];
@@ -204,7 +206,7 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
        struct kk_buffer_image_copy_info info =
           vk_buffer_image_copy_to_mtl_buffer_image_copy(&buffer_region, plane);
        info.mtl_data.buffer = address.buffer;
-@@ -538,6 +582,11 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+@@ -593,6 +637,11 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
        uint8_t dst_index =
           kk_image_aspects_to_plane(dst, region->dstSubresource.aspectMask);
  
@@ -217,7 +219,7 @@ index 8636a37742d03b93db2000f29bd4c362fd91857f..103b02cc2a375420cc1b72795d0e1b49
           copy_image(cmd, src, src_index, dst, dst_index, region);
        else {
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 817129a045ecb0a16e64765133f6ec182f8d6b62..7a185da161da86cb5cd15d7a7e96401c23d348dd 100644
+index 3230219c1dd2dd31b4c6e9059a39f806a527c2ad..fa4c0eb364844ed24ab6ae0f0fec69f4863d4ef7 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
 @@ -29,6 +29,8 @@
@@ -229,7 +231,7 @@ index 817129a045ecb0a16e64765133f6ec182f8d6b62..7a185da161da86cb5cd15d7a7e96401c
  #include "vk_debug_utils.h"
  
  static void kk_image_report_address_binding(struct kk_device *dev,
-@@ -1129,14 +1131,39 @@ kk_image_plane_report_address_binding(struct kk_device *dev,
+@@ -1126,14 +1128,39 @@ kk_image_plane_report_address_binding(struct kk_device *dev,
                               plane->layout.size_B, type);
  }
  
@@ -271,7 +273,7 @@ index 817129a045ecb0a16e64765133f6ec182f8d6b62..7a185da161da86cb5cd15d7a7e96401c
     }
  
     /* Linear textures in Metal need to be allocated through a buffer... */
-@@ -1146,8 +1173,8 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -1143,8 +1170,8 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
     if (!plane->mtl_handle) {
        plane->mem = NULL;
        plane->mem_offset_B = 0;
@@ -280,9 +282,9 @@ index 817129a045ecb0a16e64765133f6ec182f8d6b62..7a185da161da86cb5cd15d7a7e96401c
 +      return kk_image_plane_bind_failed(dev, plane, mem, offset_B,
 +                                        "Metal refused the image texture");
     }
-    plane->addr = mem->bo->gpu + offset_B;
- 
-@@ -1170,8 +1197,9 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+    if (image->vk.base.object_name)
+       mtl_resource_set_label(plane->mtl_handle, image->vk.base.object_name);
+@@ -1169,8 +1196,9 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
           plane->mem = NULL;
           plane->mem_offset_B = 0;
           plane->addr = 0;
@@ -292,9 +294,9 @@ index 817129a045ecb0a16e64765133f6ec182f8d6b62..7a185da161da86cb5cd15d7a7e96401c
 +            dev, plane, mem, offset_B,
 +            "Metal refused the auxiliary image texture");
        }
-    }
- 
-@@ -1273,7 +1301,7 @@ kk_BindImageMemory2(VkDevice device, uint32_t bindInfoCount,
+       if (image->vk.base.object_name)
+          mtl_resource_set_label(plane->mtl_handle_array,
+@@ -1275,7 +1303,7 @@ kk_BindImageMemory2(VkDevice device, uint32_t bindInfoCount,
        const VkBindMemoryStatusKHR *status =
           vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS_KHR);
        if (status != NULL && status->pResult != NULL)

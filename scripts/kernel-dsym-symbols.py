@@ -36,8 +36,20 @@ LC_SYMTAB = 0x2
 LC_SEGMENT_64 = 0x19
 # Commands that hold file offsets this tool does not move, or that a dSYM made
 # by dsymutil does not have: refuse rather than corrupt them.
-LC_WITH_OFFSETS = {0xB, 0x1D, 0x1E, 0x1F, 0x21, 0x22, 0x26, 0x29, 0x2B,
-                   0x80000022, 0x80000033, 0x80000034}
+LC_WITH_OFFSETS = {
+    0xB,
+    0x1D,
+    0x1E,
+    0x1F,
+    0x21,
+    0x22,
+    0x26,
+    0x29,
+    0x2B,
+    0x80000022,
+    0x80000033,
+    0x80000034,
+}
 N_SECT = 0x0E
 SEGMENT_NAME = b"__TEXT"
 SECTION_NAME = b"__uml_elf"
@@ -63,18 +75,20 @@ def elf_functions(elf: bytes) -> list[tuple[str, int, int]]:
     PT_LOAD file data, by address."""
     if elf[:4] != b"\x7fELF" or elf[4] != 2 or elf[5] != 1:
         raise SymbolError("the kernel is not a little-endian ELF64 image")
-    phoff, = struct.unpack_from("<Q", elf, 32)
+    (phoff,) = struct.unpack_from("<Q", elf, 32)
     phentsize, phnum = struct.unpack_from("<HH", elf, 54)
     segments = []
     for index in range(phnum):
         kind, flags, offset, vaddr, _, filesz, _, _ = struct.unpack_from(
-            "<IIQQQQQQ", elf, phoff + index * phentsize)
+            "<IIQQQQQQ", elf, phoff + index * phentsize
+        )
         if kind == PT_LOAD and flags & PF_X:
             segments.append((vaddr, offset, filesz))
-    shoff, = struct.unpack_from("<Q", elf, 40)
+    (shoff,) = struct.unpack_from("<Q", elf, 40)
     shentsize, shnum = struct.unpack_from("<HH", elf, 58)
-    sections = [struct.unpack_from("<IIQQQQIIQQ", elf, shoff + index * shentsize)
-                for index in range(shnum)]
+    sections = [
+        struct.unpack_from("<IIQQQQIIQQ", elf, shoff + index * shentsize) for index in range(shnum)
+    ]
     tables = [section for section in sections if section[1] == SHT_SYMTAB]
     if len(tables) != 1:
         raise SymbolError("the kernel ELF has no single symbol table")
@@ -83,14 +97,14 @@ def elf_functions(elf: bytes) -> list[tuple[str, int, int]]:
     functions = []
     for index in range(table[5] // 24):
         name, info, _, shndx, value, size = struct.unpack_from(
-            "<IBBHQQ", elf, table[4] + index * 24)
+            "<IBBHQQ", elf, table[4] + index * 24
+        )
         if info & 15 != STT_FUNC or shndx == 0:
             continue
         for vaddr, offset, filesz in segments:
             if vaddr <= value < vaddr + filesz:
                 begin = strings[4] + name
-                text = elf[begin:elf.index(b"\0", begin)].decode(
-                    "utf-8", "replace")
+                text = elf[begin : elf.index(b"\0", begin)].decode("utf-8", "replace")
                 functions.append((text, offset + value - vaddr, size))
                 break
     functions.sort(key=lambda function: function[1])
@@ -130,7 +144,7 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
         raise SymbolError("the dSYM has no single symbol table")
     _, symtab_at, _ = symtab[0]
     (_, _, symoff, nsyms, stroff, strsize) = SYMTAB.unpack_from(macho, symtab_at)
-    old_strings = macho[stroff:stroff + strsize]
+    old_strings = macho[stroff : stroff + strsize]
     if stroff != symoff + nsyms * NLIST.size:
         raise SymbolError("the dSYM's string table does not follow its symbols")
 
@@ -140,17 +154,16 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
     for command, at, _ in commands:
         if command != LC_SEGMENT_64:
             continue
-        (_, _, segname, _, _, fileoff, filesize, _, _, nsects, _) = \
-            SEGMENT.unpack_from(macho, at)
+        (_, _, segname, _, _, fileoff, filesize, _, _, nsects, _) = SEGMENT.unpack_from(macho, at)
         segname = segname.rstrip(b"\0")
         if segname == b"__LINKEDIT":
             linkedit = (at, fileoff, filesize)
         for index in range(nsects):
             ordinal += 1
             (sectname, sectseg, addr, size, *_rest) = SECTION.unpack_from(
-                macho, at + SEGMENT.size + index * SECTION.size)
-            if (sectname.rstrip(b"\0"), sectseg.rstrip(b"\0")) == (
-                    SECTION_NAME, SEGMENT_NAME):
+                macho, at + SEGMENT.size + index * SECTION.size
+            )
+            if (sectname.rstrip(b"\0"), sectseg.rstrip(b"\0")) == (SECTION_NAME, SEGMENT_NAME):
                 carrier = (ordinal, addr, size)
     if carrier is None:
         raise SymbolError("the dSYM has no __TEXT,__uml_elf section")
@@ -158,8 +171,7 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
         raise SymbolError("the dSYM has no __LINKEDIT segment")
     ordinal, base, size = carrier
     if size != len(elf):
-        raise SymbolError(
-            f"the dSYM's __uml_elf section is {size} bytes; the ELF is {len(elf)}")
+        raise SymbolError(f"the dSYM's __uml_elf section is {size} bytes; the ELF is {len(elf)}")
     link_at, link_off, link_size = linkedit
     if (link_off, link_size) != (symoff, nsyms * NLIST.size + strsize):
         raise SymbolError("the dSYM's __LINKEDIT holds more than its symbols")
@@ -173,8 +185,8 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
     entries = bytearray()
     strings = bytearray(old_strings)
     for name, offset in [(MARKER, 0)] + [
-            (text, function[1]) for text, function in
-            zip(distinct_names(functions), functions)]:
+        (text, function[1]) for text, function in zip(distinct_names(functions), functions)
+    ]:
         entries += NLIST.pack(len(strings), N_SECT, ordinal, 0, base + offset)
         strings += b"_" + name.encode("utf-8") + b"\0"
 
@@ -183,12 +195,19 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
     shift = (new_link_size - link_size + 15) & ~15
     old_end = link_off + link_size
 
-    out = bytearray(macho[:old_end - link_size])
-    out += macho[symoff:symoff + nsyms * NLIST.size] + entries + strings
+    out = bytearray(macho[: old_end - link_size])
+    out += macho[symoff : symoff + nsyms * NLIST.size] + entries + strings
     out += b"\0" * (shift - (new_link_size - link_size))
     out += macho[old_end:]
-    struct.pack_into("<IIII", out, symtab_at + 8, symoff, new_symbols,
-                     symoff + new_symbols * NLIST.size, len(strings))
+    struct.pack_into(
+        "<IIII",
+        out,
+        symtab_at + 8,
+        symoff,
+        new_symbols,
+        symoff + new_symbols * NLIST.size,
+        len(strings),
+    )
     # A dSYM's virtual layout puts __LINKEDIT, then __DWARF, after the image's
     # own segments, so growing the one moves what follows it.
     (_, _, _, link_vmaddr, link_vmsize, *_rest) = SEGMENT.unpack_from(out, link_at)
@@ -197,11 +216,9 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
     for command, at, _ in commands:
         if command != LC_SEGMENT_64:
             continue
-        (_, _, _, vmaddr, _, fileoff, filesize, _, _, nsects, _) = \
-            SEGMENT.unpack_from(out, at)
+        (_, _, _, vmaddr, _, fileoff, filesize, _, _, nsects, _) = SEGMENT.unpack_from(out, at)
         if at == link_at:
-            struct.pack_into("<QQQQ", out, at + 24, vmaddr, new_vmsize,
-                             fileoff, new_link_size)
+            struct.pack_into("<QQQQ", out, at + 24, vmaddr, new_vmsize, fileoff, new_link_size)
             continue
         after_in_vm = vmaddr >= link_vmaddr + link_vmsize
         if after_in_vm:
@@ -211,9 +228,9 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
         for index in range(nsects):
             section_at = at + SEGMENT.size + index * SECTION.size
             if after_in_vm:
-                addr, = struct.unpack_from("<Q", out, section_at + 32)
+                (addr,) = struct.unpack_from("<Q", out, section_at + 32)
                 struct.pack_into("<Q", out, section_at + 32, addr + vm_shift)
-            offset, = struct.unpack_from("<I", out, section_at + 48)
+            (offset,) = struct.unpack_from("<I", out, section_at + 48)
             reloff, nreloc = struct.unpack_from("<II", out, section_at + 56)
             if offset >= old_end:
                 struct.pack_into("<I", out, section_at + 48, offset + shift)
@@ -224,22 +241,26 @@ def add_symbols(macho: bytes, elf: bytes) -> bytes | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--dsym", type=Path, required=True,
-                        help="the dSYM's Mach-O file (Contents/Resources/DWARF/<name>)")
-    parser.add_argument("--elf", type=Path, required=True,
-                        help="the kernel ELF the image links as __TEXT,__uml_elf")
+    parser.add_argument(
+        "--dsym",
+        type=Path,
+        required=True,
+        help="the dSYM's Mach-O file (Contents/Resources/DWARF/<name>)",
+    )
+    parser.add_argument(
+        "--elf", type=Path, required=True, help="the kernel ELF the image links as __TEXT,__uml_elf"
+    )
     arguments = parser.parse_args(argv)
     try:
-        updated = add_symbols(arguments.dsym.read_bytes(),
-                              arguments.elf.read_bytes())
+        updated = add_symbols(arguments.dsym.read_bytes(), arguments.elf.read_bytes())
     except (OSError, SymbolError) as error:
         print(f"kernel-dsym-symbols.py: {error}", file=sys.stderr)
         return 1
     if updated is None:
         return 0
     with tempfile.NamedTemporaryFile(
-            dir=arguments.dsym.parent, prefix=".kernel-symbols.",
-            delete=False) as scratch:
+        dir=arguments.dsym.parent, prefix=".kernel-symbols.", delete=False
+    ) as scratch:
         scratch.write(updated)
         scratch_path = Path(scratch.name)
     os.chmod(scratch_path, arguments.dsym.stat().st_mode & 0o7777)

@@ -9,7 +9,7 @@ set when no virtual-CPU configuration decodes the word as an instruction:
 - a CONSTRAINED UNPREDICTABLE operand combination or a permanently
   undefined word, which the engines make UNDEFINED in every state; and
 - an encoding of a feature the virtual CPU implements in no configuration
-  (FEAT_PAuth, FEAT_MTE, FEAT_GCS, FEAT_D128, the SVE and SME rows nothing
+  (FEAT_MTE, FEAT_GCS, FEAT_D128, the SVE and SME rows nothing
   executes, and the other features of the README's absent-feature section).
   An SVE row executes only in streaming mode, where the SME profile does, so
   an SVE row the SME profile does not execute in either mode is such a word.
@@ -83,8 +83,8 @@ BITMASK_ROWS = ("and_z_zi_", "eor_z_zi_", "orr_z_zi_", "dupm_z_i_")
 OMITTED_TOKENS = frozenset({
     "cmpbr", "cpa", "d128", "f16f32dot", "f16f32mm", "f16mm", "f8f16mm",
     "f8f32mm", "faminmax", "fp8", "fp8dot2", "fp8dot4", "fp8fma", "fprcvt",
-    "gcs", "hbc", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v", "lscp",
-    "lse128", "lsfe", "lsui", "lut", "mte", "mte2", "mtetc", "pauth",
+    "gcs", "lor", "lrcpc3", "ls64", "ls64_accdata", "ls64_v", "lscp",
+    "lse128", "lsfe", "lsui", "lut", "mte", "mte2", "mtetc",
     "pauth_lr", "sm3", "sm4", "ssbs", "sysinstr128", "sysreg128", "the",
     "tlbid", "wfxt", "xs",
 })
@@ -95,18 +95,18 @@ IMPLEMENTED_TOKENS = frozenset({
     "advanced_simd", "aes", "asmv8p2", "baseline", "bf16", "brbe", "bti",
     "chk", "clrbhb", "cmh", "crc32", "cssc", "dgh", "dotprod", "f64mm",
     "fcma", "fhm", "flag_m", "flag_m2", "floating_point", "fp16", "frintts",
-    "gcie", "hinte", "i8mm", "ite", "jscvt", "lrcpc", "lrcpc2", "lse",
-    "mops", "pcdphint", "ras", "rdm", "rme_gpc3", "rprfm", "sb", "sha1",
+    "gcie", "hbc", "hinte", "i8mm", "ite", "jscvt", "lrcpc", "lrcpc2", "lse",
+    "mops", "pauth", "pcdphint", "ras", "rdm", "rme_gpc3", "rprfm", "sb", "sha1",
     "sha256", "sha3", "sha512", "spe", "specres", "specres2", "trf",
 })
 OMITTED_CONDITIONS = frozenset({
     "FEAT_CMPBR", "FEAT_CPA", "FEAT_D128", "FEAT_F16F32DOT", "FEAT_F16F32MM",
     "FEAT_F16MM", "FEAT_F8F16MM", "FEAT_F8F32MM", "FEAT_FAMINMAX",
     "FEAT_FP8", "FEAT_FP8DOT2", "FEAT_FP8DOT4", "FEAT_FP8FMA", "FEAT_FPRCVT",
-    "FEAT_GCS", "FEAT_HBC", "FEAT_LOR", "FEAT_LRCPC3", "FEAT_LS64",
+    "FEAT_GCS", "FEAT_LOR", "FEAT_LRCPC3", "FEAT_LS64",
     "FEAT_LS64_ACCDATA", "FEAT_LS64_V", "FEAT_LSCP", "FEAT_LSE128",
     "FEAT_LSFE", "FEAT_LSUI", "FEAT_LUT", "FEAT_MTE", "FEAT_MTE2",
-    "FEAT_PAuth", "FEAT_PAuth_LR", "FEAT_SM3", "FEAT_SM4", "FEAT_SSBS",
+    "FEAT_PAuth_LR", "FEAT_SM3", "FEAT_SM4", "FEAT_SSBS",
     "FEAT_SYSINSTR128", "FEAT_SYSREG128", "FEAT_THE", "FEAT_TLBID",
     "FEAT_WFxT", "FEAT_XS",
 })
@@ -125,7 +125,7 @@ OMITTED_ENCODINGS = (
 # decode for every operand, and EL0 takes the trap for the privileged ones.
 GENERIC_SYSTEM_FORMS = frozenset({
     "MRS", "MSR (register)", "SYS", "SYSL", "HVC", "SMC", "HLT", "DCPS1",
-    "DCPS2", "DCPS3", "ERET", "DRPS",
+    "DCPS2", "DCPS3", "ERET", "ERETAA, ERETAB", "DRPS",
 })
 # The FEAT_D128 pair forms: the feature is omitted whatever the operands.
 SYSTEM_PAIR_FORMS = frozenset({"SYSP", "MRRS", "MSRR"})

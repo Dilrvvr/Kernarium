@@ -27,11 +27,9 @@ DEBIAN_IMAGES = {
     "debian-13-plasma-wayland": "debian-13-plasma-wayland.img",
     "debian-13-minimal-armhf": "debian-13-minimal-armhf.img",
 }
-PRODUCTS = ("boot-base-aarch64", "boot-base-x86_64", "alpine",
-            *DEBIAN_IMAGES)
+PRODUCTS = ("boot-base-aarch64", "boot-base-x86_64", "alpine", *DEBIAN_IMAGES)
 # What each row of the armhf image's package inventory records.
-ARMHF_INVENTORY_COLUMNS = ["package", "version", "architecture", "size",
-                           "sha256"]
+ARMHF_INVENTORY_COLUMNS = ["package", "version", "architecture", "size", "sha256"]
 
 
 def digest(path: Path) -> str:
@@ -46,8 +44,7 @@ def sidecar(output: Path, name: str, what: str) -> dict[str, object]:
     path = output / name
     if not path.is_file() or path.is_symlink():
         raise SystemExit(f"starter manifest: missing {what}: {path}")
-    return {"path": path.name, "sha256": digest(path),
-            "size": path.stat().st_size}
+    return {"path": path.name, "sha256": digest(path), "size": path.stat().st_size}
 
 
 def elf_audit(output: Path, image: str) -> dict[str, object]:
@@ -58,8 +55,7 @@ def elf_audit(output: Path, image: str) -> dict[str, object]:
         fields = line.split("\t")
         files += 1
         if fields[9] != "ok":
-            raise SystemExit(
-                f"starter manifest: {fields[0]} failed the ELF audit")
+            raise SystemExit(f"starter manifest: {fields[0]} failed the ELF audit")
     entry["files"] = files
     return entry
 
@@ -67,8 +63,9 @@ def elf_audit(output: Path, image: str) -> dict[str, object]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--product", action="append", required=True,
-                        choices=PRODUCTS, dest="products")
+    parser.add_argument(
+        "--product", action="append", required=True, choices=PRODUCTS, dest="products"
+    )
     for source in ("buildroot", "busybox", "alpine"):
         parser.add_argument(f"--{source}-version")
         parser.add_argument(f"--{source}-sha256")
@@ -86,35 +83,41 @@ def main() -> int:
     def require(*names: str) -> None:
         for name in names:
             if getattr(arguments, name) is None:
-                parser.error(f"--{name.replace('_', '-')} is required "
-                             f"by --product {', '.join(products)}")
+                parser.error(
+                    f"--{name.replace('_', '-')} is required by --product {', '.join(products)}"
+                )
 
-    boot_bases = {BOOT_BASES[p][0]: BOOT_BASES[p][1]
-                  for p in products if p in BOOT_BASES}
+    boot_bases = {BOOT_BASES[p][0]: BOOT_BASES[p][1] for p in products if p in BOOT_BASES}
     artifacts: list[str] = [*boot_bases]
     sources: dict[str, object] = {}
     if boot_bases:
-        require("buildroot_version", "buildroot_sha256", "busybox_version",
-                "busybox_sha256")
-        sources["buildroot"] = {"version": arguments.buildroot_version,
-                                "sha256": arguments.buildroot_sha256}
-        sources["busybox"] = {"version": arguments.busybox_version,
-                              "sha256": arguments.busybox_sha256}
+        require("buildroot_version", "buildroot_sha256", "busybox_version", "busybox_sha256")
+        sources["buildroot"] = {
+            "version": arguments.buildroot_version,
+            "sha256": arguments.buildroot_sha256,
+        }
+        sources["busybox"] = {
+            "version": arguments.busybox_version,
+            "sha256": arguments.busybox_sha256,
+        }
     if "alpine" in products:
         require("alpine_version", "alpine_sha256")
         artifacts.append(f"alpine-{arguments.alpine_version}-minimal.img")
-        sources["alpine"] = {"version": arguments.alpine_version,
-                             "sha256": arguments.alpine_sha256}
+        sources["alpine"] = {"version": arguments.alpine_version, "sha256": arguments.alpine_sha256}
     debian = [DEBIAN_IMAGES[p] for p in products if p in DEBIAN_IMAGES]
     artifacts += debian
     if debian:
         require("debian_suite", "debian_version")
-        sources["debian"] = {"suite": arguments.debian_suite,
-                             "version": arguments.debian_version}
+        sources["debian"] = {"suite": arguments.debian_suite, "version": arguments.debian_version}
     pins: dict[str, object] = {}
     if "debian-13-minimal-armhf" in products:
-        require("debian_armhf_pins", "armhf_include", "debian_mirror",
-                "debootstrap_version", "emulator_version")
+        require(
+            "debian_armhf_pins",
+            "armhf_include",
+            "debian_mirror",
+            "debootstrap_version",
+            "emulator_version",
+        )
         pins = json.loads(arguments.debian_armhf_pins.read_text())
         sources["debian_armhf"] = {
             "mirror": arguments.debian_mirror,
@@ -146,8 +149,7 @@ def main() -> int:
             disk = inspect(path)
             disk.pop("image", None)
             entry["disk"] = disk
-            inventory = sidecar(output, f"{name}.packages.tsv",
-                                "package inventory")
+            inventory = sidecar(output, f"{name}.packages.tsv", "package inventory")
             if name == DEBIAN_IMAGES["debian-13-minimal-armhf"]:
                 inventory["columns"] = ARMHF_INVENTORY_COLUMNS
                 inventory["packages"] = pins["downloads"]["packages"]

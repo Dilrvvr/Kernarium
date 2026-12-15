@@ -1554,7 +1554,7 @@ alrm_handler:
 
 /* A timer signal reaches a task that is running user code. */
 t_timer:
-	push	{r4, lr}
+	push	{r4-r6, lr}
 	mov	r0, #0
 	str	r0, [r11, #(F_WORK + 60)]
 	lea	r0, alrm_handler
@@ -1581,15 +1581,27 @@ t_timer:
 	mov	r2, #0
 	sc	SYS_setitimer
 	eq	0, n_tm_setitimer
-	movi	r4, 0x08000000
+	/* Keep the spin driven by delivery, with five seconds for the one-shot
+	 * to reach a runnable task. Check the deadline between batches. */
+	mrc	p15, 0, r0, c14, c0, 0		/* CNTFRQ */
+	mov	r1, #5
+	umull	r5, r6, r0, r1
+	mrrc	p15, 1, r0, r1, c14		/* CNTVCT */
+	adds	r5, r5, r0
+	adc	r6, r6, r1
+3:	mov	r4, #0x10000
 1:	ldr	r0, [r11, #(F_WORK + 60)]
 	cmp	r0, #0
 	bne	2f
 	subs	r4, r4, #1
 	bne	1b
-2:	ldr	r0, [r11, #(F_WORK + 60)]
-	eq	1, n_tm_fired
-	pop	{r4, pc}
+	mrrc	p15, 1, r0, r1, c14
+	cmp	r1, r6
+	cmpeq	r0, r5
+	blo	3b
+	mov	r0, #0
+2:	eq	1, n_tm_fired
+	pop	{r4-r6, pc}
 
 /* seccomp sees an ARM task: AUDIT_ARCH_ARM and the EABI numbers. */
 t_seccomp:

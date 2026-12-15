@@ -9,10 +9,10 @@ Apply the reviewed final-state topic without intermediate churn.
  1 file changed, 8 insertions(+)
 
 diff --git a/security/smack/smack_lsm.c b/security/smack/smack_lsm.c
-index 217304cd20c3b394a729532489c47fb13f01b5d8..5c760ee08546a1700b97d26026d32916ec7adb33 100644
+index a8dc3a8a46b89fa536a6b63b02d13bedeae87331..664ec76e2b7ece1c38b86cf8d06eebc7505ac9d8 100644
 --- a/security/smack/smack_lsm.c
 +++ b/security/smack/smack_lsm.c
-@@ -4062,6 +4062,14 @@ static int smack_socket_sendmsg(struct socket *sock, struct msghdr *msg,
+@@ -4066,6 +4066,14 @@ static int smack_socket_sendmsg(struct socket *sock, struct msghdr *msg,
  	if (sip == NULL)
  		return 0;
  

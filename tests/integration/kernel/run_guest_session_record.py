@@ -19,6 +19,7 @@ The contract is runtime/session_record.hpp.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -44,9 +45,7 @@ PANIC = "sysrq triggered crash"
 def fields(record: str) -> dict[str, str]:
     """The record's header fields, up to its quoted kernel output."""
     header = record.split("\nkernel-output\n", 1)[0]
-    return dict(
-        line.split(" ", 1) for line in header.splitlines() if " " in line
-    )
+    return dict(line.split(" ", 1) for line in header.splitlines() if " " in line)
 
 
 def idle_markers(record: str) -> int:
@@ -61,8 +60,7 @@ def idle_markers(record: str) -> int:
 
 
 def end_session(
-    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, how: str,
-    record: pathlib.Path
+    emulator: pathlib.Path, rootfs: pathlib.Path, engine: str, how: str, record: pathlib.Path
 ) -> tuple[int | None, str, str]:
     with Guest(
         emulator,
@@ -75,29 +73,25 @@ def end_session(
     ) as guest:
         guest.boot_to_shell(180)
         running = fields(record.read_text())
-        if running.get("state") != "running" or running.get("pid") != str(
-            guest.process_id
-        ):
-            raise RuntimeError(f"{how}: a booted session is not running: "
-                               f"{running}")
+        if running.get("state") != "running" or running.get("pid") != str(guest.process_id):
+            raise RuntimeError(f"{how}: a booted session is not running: {running}")
         deadline = time.monotonic() + 30
         while idle_markers(record.read_text()) == 0:
             if time.monotonic() > deadline:
                 raise RuntimeError(
                     f"{how}: no carrier was seen in a marked idle wait, so "
                     "the kernel's imports do not reach the wait wrappers:\n"
-                    + record.read_text()[4096:8192])
+                    + record.read_text()[4096:8192]
+                )
             time.sleep(0.5)
         if how == "panic":
             guest._write("echo c > /proc/sysrq-trigger\n")
         elif how == "poweroff":
             guest._write("sync; poweroff -f\n")
         else:
-            os.kill(guest.process_id,
-                    signal.SIGTERM if how == "sigterm" else signal.SIGKILL)
+            os.kill(guest.process_id, signal.SIGTERM if how == "sigterm" else signal.SIGKILL)
         if not guest.wait_for_exit(EXIT_SECONDS):
-            raise RuntimeError(f"{how}: the emulator did not exit within "
-                               f"{EXIT_SECONDS} s")
+            raise RuntimeError(f"{how}: the emulator did not exit within {EXIT_SECONDS} s")
         return guest.return_code, guest.output(), record.read_text()
 
 
@@ -112,30 +106,29 @@ def check(how: str, code: int | None, output: str, record: str) -> None:
     if (code, header.get("state"), header.get("end")) != expected:
         raise RuntimeError(
             f"{how}: status {code}, record {header}, expected {expected}:\n"
-            + record[-3000:] + "\n--- console ---\n" + output[-3000:]
+            + record[-3000:]
+            + "\n--- console ---\n"
+            + output[-3000:]
         )
     if how == "panic":
         if header.get("message") != PANIC:
-            raise RuntimeError(f"panic: the record's message is "
-                               f"{header.get('message')!r}")
+            raise RuntimeError(f"panic: the record's message is {header.get('message')!r}")
         quoted = record.split("\nkernel-output\n", 1)[-1]
-        for line in (f"Kernel panic - not syncing: {PANIC}",
-                     f"Darwin UML panic: {PANIC}"):
+        for line in (f"Kernel panic - not syncing: {PANIC}", f"Darwin UML panic: {PANIC}"):
             if line not in quoted:
-                raise RuntimeError(f"panic: the record does not quote "
-                                   f"{line!r}:\n{quoted[-3000:]}")
+                raise RuntimeError(f"panic: the record does not quote {line!r}:\n{quoted[-3000:]}")
     # The memory checkpoint the record starts with, rewritten every 2 s.
     memory = header.get("memory", "").split()
-    if (len(memory) < 6 or memory[0::2][:3] != ["at", "footprint", "peak"]
-            or int(memory[1]) < int(header.get("started", "0"))
-            or int(memory[3]) == 0):
-        raise RuntimeError(f"{how}: the record has no memory checkpoint: "
-                           f"{header.get('memory')!r}")
+    if (
+        len(memory) < 6
+        or memory[0::2][:3] != ["at", "footprint", "peak"]
+        or int(memory[1]) < int(header.get("started", "0"))
+        or int(memory[3]) == 0
+    ):
+        raise RuntimeError(f"{how}: the record has no memory checkpoint: {header.get('memory')!r}")
     if how == "sigterm" and header.get("status") != "143":
-        raise RuntimeError(f"sigterm: the record's status is "
-                           f"{header.get('status')!r}")
-    print(f"{how}: status {code}, record {header.get('state')} "
-          f"{header.get('end')}")
+        raise RuntimeError(f"sigterm: the record's status is {header.get('status')!r}")
+    print(f"{how}: status {code}, record {header.get('state')} {header.get('end')}")
 
 
 def main() -> int:
@@ -162,7 +155,11 @@ def main() -> int:
                 record = pathlib.Path(work) / f"{how}.session"
                 code, output, text = end_session(
                     alias if how == "panic" else emulator,
-                    arguments.rootfs.resolve(), arguments.engine, how, record)
+                    arguments.rootfs.resolve(),
+                    arguments.engine,
+                    how,
+                    record,
+                )
                 check(how, code, output, text)
     finally:
         if alias != emulator:

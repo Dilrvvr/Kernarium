@@ -290,7 +290,8 @@ void updateWhole(
         0,
         0,
         width,
-        height);
+        height,
+        {});
 }
 
 void requirePixel(

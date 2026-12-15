@@ -35,6 +35,7 @@ usage: run_android_thermal.py --emulator uml-darwin-android17 [--release DIR] [-
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -58,7 +59,9 @@ REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 import slot_ports  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -114,6 +117,7 @@ REFUSED = {
 
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
 
+
 @dataclass
 class ThermalDump:
     status: int | None
@@ -125,9 +129,12 @@ class ThermalDump:
     hal_ready: bool
 
 
-TEMPERATURE = re.compile(r"Temperature\{mValue=(\S+?), mType=(-?\d+), mName=(\S+?), mStatus=(-?\d+)\}")
+TEMPERATURE = re.compile(
+    r"Temperature\{mValue=(\S+?), mType=(-?\d+), mName=(\S+?), mStatus=(-?\d+)\}"
+)
 THRESHOLD = re.compile(
-    r"TemperatureThreshold\{mType=(-?\d+), mName=(\S+?), mHotThrottlingThresholds=\[([^\]]*)\]")
+    r"TemperatureThreshold\{mType=(-?\d+), mName=(\S+?), mHotThrottlingThresholds=\[([^\]]*)\]"
+)
 
 
 def numbers(text: str) -> list[float]:
@@ -139,7 +146,7 @@ def section(lines: list[str], start: str, *ends: str) -> list[str]:
     for index, line in enumerate(lines):
         if line.startswith(start):
             found = []
-            for following in lines[index + 1:]:
+            for following in lines[index + 1 :]:
                 if any(following.startswith(end) for end in ends):
                     break
                 found.append(following)
@@ -159,18 +166,31 @@ def temperatures(lines: list[str]) -> list[tuple[str, int, int, float]]:
 def parse_thermal_dump(text: str) -> ThermalDump:
     """`dumpsys thermalservice`: the status, the cached and the HAL's temperatures, its thresholds."""
     lines = text.splitlines()
-    status = next((int(m[1]) for line in lines if (m := re.fullmatch(r"Thermal Status: (-?\d+)", line.strip()))), None)
+    status = next(
+        (
+            int(m[1])
+            for line in lines
+            if (m := re.fullmatch(r"Thermal Status: (-?\d+)", line.strip()))
+        ),
+        None,
+    )
     thresholds = []
-    for line in section(lines, "Temperature static thresholds from HAL:", "Temperature headroom thresholds:"):
+    for line in section(
+        lines, "Temperature static thresholds from HAL:", "Temperature headroom thresholds:"
+    ):
         match = THRESHOLD.search(line)
         if match:
             thresholds.append((match[2], int(match[1]), numbers(match[3])))
     headroom = section(lines, "Temperature headroom thresholds:")
-    hal_line = next((line.strip() for line in lines if line.strip().startswith("ThermalHAL ")), None)
+    hal_line = next(
+        (line.strip() for line in lines if line.strip().startswith("ThermalHAL ")), None
+    )
     return ThermalDump(
         status=status,
         cached=temperatures(section(lines, "Cached temperatures:", "HAL Ready:")),
-        hal=temperatures(section(lines, "Current temperatures from HAL:", "Current cooling devices from HAL:")),
+        hal=temperatures(
+            section(lines, "Current temperatures from HAL:", "Current cooling devices from HAL:")
+        ),
         thresholds=thresholds,
         headroom_thresholds=numbers(headroom[0].strip().strip("[]")) if headroom else [],
         hal_line=hal_line,
@@ -212,7 +232,9 @@ def parse_display_dump(text: str) -> DisplayDump:
         minimum = float(found[1]) if found else None
         found = re.search(r"mMaxRefreshRate=(\S+?)[ ,}]", vote[1])
         maximum = float(found[1]) if found else None
-    return DisplayDump(int(status[1]) if status else None, severe, moderate, minimum, maximum, vote is not None)
+    return DisplayDump(
+        int(status[1]) if status else None, severe, moderate, minimum, maximum, vote is not None
+    )
 
 
 def parse_render_rates(text: str) -> list[float]:
@@ -220,7 +242,9 @@ def parse_render_rates(text: str) -> list[float]:
     return [float(rate) for rate in re.findall(r"renderRate=(\d+(?:\.\d+)?) Hz", text)]
 
 
-FRAME_LINE = re.compile(r"Native display frames: guest (\d+(?:\.\d+)?)/s presented (\d+(?:\.\d+)?)/s")
+FRAME_LINE = re.compile(
+    r"Native display frames: guest (\d+(?:\.\d+)?)/s presented (\d+(?:\.\d+)?)/s"
+)
 
 
 def presented_rate(log_text: str) -> float | None:
@@ -238,19 +262,29 @@ def presented_rate(log_text: str) -> float | None:
 
 # ---- The guest.
 
+
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 forward_port: int) -> None:
+    def __init__(
+        self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path, forward_port: int
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
         self.log = log
         self.forward_port = forward_port
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -260,8 +294,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def thermal(self) -> ThermalDump:
         return parse_thermal_dump(self.shell("dumpsys thermalservice"))
@@ -287,8 +323,9 @@ class Guest:
         return frames / seconds, presented_rate(added)
 
 
-def wait_for(description: str, seconds: float, check: Callable[[], str | None],
-             guest: Guest | None = None) -> None:
+def wait_for(
+    description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -307,8 +344,10 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise Failure(f"the guest exited with status {process.returncode}:\n"
-                          + log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {process.returncode}:\n"
+                + log.read_text(errors="replace")[-3000:]
+            )
         for _, port, found in FORWARD.findall(log.read_text(errors="replace")):
             if int(found) == guest_port:
                 return int(port)
@@ -352,6 +391,7 @@ class Host:
 
 # ---- The checks.
 
+
 def check_thermal_state(guest: Guest, severity: int) -> str | None:
     """None when the thermal manager shows `severity` for the one SKIN sensor, else what differs."""
     dump = guest.thermal()
@@ -370,7 +410,12 @@ def check_thermal_state(guest: Guest, severity: int) -> str | None:
 
 def check_static(guest: Guest) -> None:
     dump = guest.thermal()
-    if not dump.hal_ready or not dump.hal_line or "AIDL 3" not in dump.hal_line or "connected: yes" not in dump.hal_line:
+    if (
+        not dump.hal_ready
+        or not dump.hal_line
+        or "AIDL 3" not in dump.hal_line
+        or "connected: yes" not in dump.hal_line
+    ):
         raise Failure(f"the thermal manager is not connected to a version 3 HAL: {dump.hal_line!r}")
     if [entry[:2] for entry in dump.hal] != [("skin", 3)]:
         raise Failure(f"the HAL reports {dump.hal}, not the one SKIN sensor")
@@ -379,12 +424,16 @@ def check_static(guest: Guest) -> None:
     if not same_numbers(dump.thresholds[0][2], HOT_THRESHOLDS):
         raise Failure(f"the hot thresholds are {dump.thresholds[0][2]}, not {list(HOT_THRESHOLDS)}")
     if not same_numbers(dump.headroom_thresholds, HEADROOM_THRESHOLDS):
-        raise Failure(f"the headroom thresholds are {dump.headroom_thresholds}, not {list(HEADROOM_THRESHOLDS)}")
+        raise Failure(
+            f"the headroom thresholds are {dump.headroom_thresholds}, not {list(HEADROOM_THRESHOLDS)}"
+        )
 
 
 def same_numbers(found: list[float], expected: tuple[float, ...], tolerance: float = 1e-3) -> bool:
     return len(found) == len(expected) and all(
-        (math.isnan(a) and math.isnan(b)) or abs(a - b) <= tolerance for a, b in zip(found, expected))
+        (math.isnan(a) and math.isnan(b)) or abs(a - b) <= tolerance
+        for a, b in zip(found, expected)
+    )
 
 
 def check_headroom(guest: Guest, severity: int) -> None:
@@ -405,16 +454,27 @@ def check_cap(guest: Guest, capped: bool, label: str, hold: float | None = None)
     """The vote, the render rate and the frame rates, together. `hold` is the maximum of a vote that is not
     the 30 Hz cap and changes no frame rate here (MODERATE's 60 Hz on a display that shows 60). A vote is
     0 to its maximum: both endpoints are checked."""
+
     def vote() -> str | None:
         display = guest.display()
         if capped:
-            if not display.skin_vote or (display.skin_vote_minimum, display.skin_vote_maximum) != (0.0, 30.0):
-                return (f"the skin vote is {display.skin_vote_minimum} to {display.skin_vote_maximum}, "
-                        "not a 0 to 30 Hz render vote")
+            if not display.skin_vote or (display.skin_vote_minimum, display.skin_vote_maximum) != (
+                0.0,
+                30.0,
+            ):
+                return (
+                    f"the skin vote is {display.skin_vote_minimum} to {display.skin_vote_maximum}, "
+                    "not a 0 to 30 Hz render vote"
+                )
         elif hold is not None:
-            if not display.skin_vote or (display.skin_vote_minimum, display.skin_vote_maximum) != (0.0, hold):
-                return (f"the skin vote is {display.skin_vote_minimum} to {display.skin_vote_maximum}, "
-                        f"not a 0 to {hold:g} Hz render vote")
+            if not display.skin_vote or (display.skin_vote_minimum, display.skin_vote_maximum) != (
+                0.0,
+                hold,
+            ):
+                return (
+                    f"the skin vote is {display.skin_vote_minimum} to {display.skin_vote_maximum}, "
+                    f"not a 0 to {hold:g} Hz render vote"
+                )
         elif display.skin_vote:
             return f"a skin vote remains (maximum {display.skin_vote_maximum})"
         return None
@@ -433,21 +493,33 @@ def check_cap(guest: Guest, capped: bool, label: str, hold: float | None = None)
     wait_for(f"{label}: the display manager's vote", STATE_SECONDS, vote, guest)
     wait_for(f"{label}: SurfaceFlinger's render rate", STATE_SECONDS, render, guest)
     clock, host = guest.present_rate(PRESENT_FRAMES if capped else UNCAPPED_PRESENT_FRAMES)
-    print(f"  {label}: kernarium_vk_present {clock:.1f} fps, host presented "
-          f"{'none' if host is None else f'{host:.1f}'} a second")
+    print(
+        f"  {label}: kernarium_vk_present {clock:.1f} fps, host presented "
+        f"{'none' if host is None else f'{host:.1f}'} a second"
+    )
     low, high = CAPPED_FPS if capped else (UNCAPPED_FPS_MINIMUM, math.inf)
     if not low <= clock <= high:
-        raise Failure(f"{label}: kernarium_vk_present ran at {clock:.1f} fps, not in {low} to {high}")
+        raise Failure(
+            f"{label}: kernarium_vk_present ran at {clock:.1f} fps, not in {low} to {high}"
+        )
     if host is None:
-        raise Failure(f"{label}: the launcher printed no full busy statistics window inside the measurement "
-                      "(UML_GPU_FRAME_STATS; the first line after the start is not the measurement's)")
+        raise Failure(
+            f"{label}: the launcher printed no full busy statistics window inside the measurement "
+            "(UML_GPU_FRAME_STATS; the first line after the start is not the measurement's)"
+        )
     if not low <= host <= high:
-        raise Failure(f"{label}: the host presented {host:.1f} frames a second, not in {low} to {high}")
+        raise Failure(
+            f"{label}: the host presented {host:.1f} frames a second, not in {low} to {high}"
+        )
 
 
 def settle_severity(guest: Guest, severity: int) -> None:
-    wait_for(f"the thermal manager at severity {severity}", STATE_SECONDS,
-             lambda: check_thermal_state(guest, severity), guest)
+    wait_for(
+        f"the thermal manager at severity {severity}",
+        STATE_SECONDS,
+        lambda: check_thermal_state(guest, severity),
+        guest,
+    )
 
 
 def run_checks(guest: Guest) -> None:
@@ -458,11 +530,15 @@ def run_checks(guest: Guest) -> None:
         settle_severity(guest, 0)
         display = guest.display()
         if not display.map_has_severe_cap:
-            raise Failure("the display's skin observer has no SEVERE point of 30 Hz "
-                          "(is the default display configuration read?)")
+            raise Failure(
+                "the display's skin observer has no SEVERE point of 30 Hz "
+                "(is the default display configuration read?)"
+            )
         if not display.map_has_moderate_hold:
-            raise Failure("the display's skin observer has no MODERATE point of 60 Hz "
-                          "(is the default display configuration read?)")
+            raise Failure(
+                "the display's skin observer has no MODERATE point of 60 Hz "
+                "(is the default display configuration read?)"
+            )
         if display.skin_vote:
             raise Failure("a skin vote is cast at NONE")
 
@@ -547,19 +623,29 @@ def run_checks(guest: Guest) -> None:
 
 # ---- Starting and stopping the guest.
 
+
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -567,16 +653,29 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         f"--vsock-forward=127.0.0.1:0-{THERMAL_PORT}",
     ]
     log = private / "emulator.log"
-    environment = {**os.environ, "UML_GPU_FRAME_STATS": str(FRAME_STATS_SECONDS),
-                   "PYTHONDONTWRITEBYTECODE": "1"}
+    environment = {
+        **os.environ,
+        "UML_GPU_FRAME_STATS": str(FRAME_STATS_SECONDS),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env=environment)
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env=environment,
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     # The emulator is this function's until it returns the guest: the caller's cleanup knows a guest only
     # from that return, so a failure or an interrupt (a timeout, Ctrl-C) before it stops the emulator here.
@@ -600,21 +699,38 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot (for example an older release's data disk); "
-                        "the default is a fresh one that is removed at the end")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot (for example an older release's data disk); "
+        "the default is a fresh one that is removed at the end",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     return parser
 
 
@@ -636,8 +752,11 @@ def main() -> int:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

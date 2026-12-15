@@ -87,9 +87,7 @@ class HostStopPathsTests(unittest.TestCase):
         self.assertEqual(files_matching(r"= runBegan\(\)"), {APP + "ContentView.swift": 1})
 
     def test_nothing_else_ends_the_process_or_the_guest(self) -> None:
-        self.assertEqual(
-            files_matching(r"\b(?:_?exit|abort|raise|kill|terminate)\("), {}
-        )
+        self.assertEqual(files_matching(r"\b(?:_?exit|abort|raise|kill|terminate)\("), {})
 
 
 if __name__ == "__main__":

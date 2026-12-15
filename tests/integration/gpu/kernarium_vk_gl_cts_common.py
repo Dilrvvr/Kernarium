@@ -15,9 +15,7 @@ import run_vk_gl_cts as cts
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DERIVATIVE_RECEIPT_PATH = Path(__file__).with_name(
-    "vk_gl_cts_derivative_rootfs.json"
-)
+DERIVATIVE_RECEIPT_PATH = Path(__file__).with_name("vk_gl_cts_derivative_rootfs.json")
 
 
 def add_rootfs_arguments(parser: argparse.ArgumentParser) -> None:
@@ -50,8 +48,7 @@ def finish_rootfs_options(
             )
             if receipt != checked_receipt:
                 raise cts.CampaignError(
-                    "ext4 receipt does not match the checked derivative "
-                    "rootfs identity"
+                    "ext4 receipt does not match the checked derivative rootfs identity"
                 )
             receipt = checked_receipt
             contract = checked_contract
@@ -87,4 +84,3 @@ def validate_rootfs(
         ],
         check=True,
     )
-

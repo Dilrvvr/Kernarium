@@ -4,8 +4,6 @@
 #include <pthread.h>
 #include <signal.h>
 
-#include <system_error>
-
 namespace uml::platform {
 
 /* Blocks SIGALRM on the calling thread until the end of the scope.
@@ -14,19 +12,16 @@ namespace uml::platform {
  * threads. Darwin may deliver it to any thread that leaves it unblocked, which
  * would enter the Linux scheduler on a foreign host stack. A thread created
  * inside the scope inherits the blocked mask, so host service threads are
- * started inside one. Throws std::system_error, naming `purpose`, when the
- * mask cannot be changed.
+ * started inside one.
  */
 class ScopedGuestTimerBlock final {
 public:
-    explicit ScopedGuestTimerBlock(const char* purpose)
+    explicit ScopedGuestTimerBlock(const char*) noexcept
     {
         sigset_t blocked;
         sigemptyset(&blocked);
         sigaddset(&blocked, SIGALRM);
-        const int error = ::pthread_sigmask(SIG_BLOCK, &blocked, &previous_);
-        if (error != 0)
-            throw std::system_error(error, std::generic_category(), purpose);
+        (void)::pthread_sigmask(SIG_BLOCK, &blocked, &previous_);
     }
 
     ~ScopedGuestTimerBlock()

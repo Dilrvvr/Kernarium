@@ -30,15 +30,15 @@ wanted() {
 }
 
 if [ ! -s words ]; then
-	head -c 8388608 "$lib/libLLVM.so.19.1" > llvm8
-	gzip -6 -c llvm8 > llvm8.gz
-	bzip2 -9 -c llvm8 > llvm8.bz2
-	xz -2 -c llvm8 > llvm8.xz
-	strings -n 6 "$lib/libLLVM.so.19.1" | head -200000 > words
-	head -c 1000000 words > words1m
+	head -c 8388608 "$lib/libLLVM.so.19.1" >llvm8
+	gzip -6 -c llvm8 >llvm8.gz
+	bzip2 -9 -c llvm8 >llvm8.bz2
+	xz -2 -c llvm8 >llvm8.xz
+	strings -n 6 "$lib/libLLVM.so.19.1" | head -200000 >words
+	head -c 1000000 words >words1m
 	printf '#include <%s.h>\n' stdio stdlib string pthread signal math \
 		unistd fcntl time locale wchar regex netdb arpa/inet dirent \
-		sys/socket sys/mman sys/stat netinet/in > headers.c
+		sys/socket sys/mman sys/stat netinet/in >headers.c
 	rm -f llvm8
 fi
 
@@ -85,7 +85,7 @@ for item in $workloads; do
 	fi
 done
 for item in $active; do
-	"${item%%:*}" > /dev/null 2>&1
+	"${item%%:*}" >/dev/null 2>&1
 done
 round=0
 while [ "$round" -lt "$rounds" ]; do
@@ -93,7 +93,7 @@ while [ "$round" -lt "$rounds" ]; do
 		name=${item%%:*} runs=${item#*:}
 		start=$(now) i=0 status=0
 		while [ "$i" -lt "$runs" ]; do
-			"$name" > /dev/null 2>&1
+			"$name" >/dev/null 2>&1
 			status=$?
 			[ "$status" -eq 0 ] || break
 			i=$((i + 1))

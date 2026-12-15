@@ -175,6 +175,23 @@ final class RootStartTests {
         #expect(!model.rootAppInstalling)
     }
 
+    /// The step saves what it found before it says the app failed: when the save
+    /// fails too, both are told, one after the other.
+    @Test func aFailedInstallThatCannotBeSavedSaysBoth() async throws {
+        let shell = Shell(listing: "")
+        let (model, driver) = model(rootOn: true, shell: shell)
+        driver.install = { _ in throw InstanceError.refused("No.") }
+        model.start(.normal)
+        driver.saveError = InstanceError.refused("The disk is full.")
+        await model.runRootAppStep(kind: .normal) {}
+        let first = try #require(model.alert)
+        #expect(first.title == "Settings not saved")
+        model.answerAlert(first.id)
+        #expect(model.alert?.title == RootWords.appFailedTitle)
+        model.answerAlert(first.id)
+        #expect(model.alert?.title == RootWords.appFailedTitle, "an answer took an alert it did not answer")
+    }
+
     @Test func aBootThatTheRecordSaysUsedRecoveryNeverInstalls() async {
         let shell = Shell(listing: "")
         let (model, driver) = model(rootOn: true, shell: shell)

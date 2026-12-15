@@ -15,29 +15,27 @@ PREPARE_SCRIPT="$ROOT_DIR/dependencies/prepare.sh"
 JOBS=${UML_DEPENDENCY_JOBS:-8}
 DEPLOYMENT_TARGET=27.0
 CHECK_MANIFEST_ONLY=0
-BUILD_RECIPES='zlib|1.3.2
+BUILD_RECIPES='zlib|1.4
 pcre2|10.49
-libffi|3.8.0
+libffi|3.8.2
 gnulib|2026-10-31
 libiconv|1.19.1
 proxy-libintl|0.5
-glib|2.90.1
+glib|2.90.2
 gvdb|2b42fc7
-libslirp|4.9.7
+libslirp|4.9.8
 libvncserver|0.9.15
-fex|FEX-2610
-fmt|12.2.1
+fex|FEX-2611.1
+fmt|12.2.1-pre
 xxhash|0.8.3
 unordered-dense|4.8.1'
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: dependencies/build.sh [options]
 
@@ -81,7 +79,7 @@ while [ "$#" -gt 0 ]; do
 		CHECK_MANIFEST_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -89,8 +87,7 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
-verify_build_manifest()
-{
+verify_build_manifest() {
 	manifest_recipes=$(awk -F '\t' '
 		/^#/ || /^[[:space:]]*$/ { next }
 		$1 == "name" { header++; next }
@@ -108,7 +105,7 @@ verify_build_manifest()
 
 [ -r "$MANIFEST" ] || fail "dependency manifest is unavailable: $MANIFEST"
 UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-UML_DEPENDENCY_PATCH_ROOT="$ROOT_DIR/dependencies" \
+	UML_DEPENDENCY_PATCH_ROOT="$ROOT_DIR/dependencies" \
 	"$PREPARE_SCRIPT" --validate-manifest-only >/dev/null
 verify_build_manifest
 BUILD_DEPENDENCIES=$(printf '%s\n' "$BUILD_RECIPES" | awk -F '|' '{print $1}')
@@ -118,12 +115,12 @@ BUILD_DEPENDENCIES=$(printf '%s\n' "$BUILD_RECIPES" | awk -F '|' '{print $1}')
 }
 
 case "$JOBS" in
-*[!0-9]*|'') fail "jobs must be a positive integer" ;;
+*[!0-9]* | '') fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(uname -s)" = Darwin ] || fail "the host dependency build requires macOS"
 case "$(uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "the host dependency build currently requires arm64" ;;
 esac
 
@@ -153,8 +150,7 @@ find_tool AUTOPOINT autopoint
 find_tool LIBTOOLIZE glibtoolize libtoolize
 find_tool GPERF gperf
 
-verify_prefix()
-{
+verify_prefix() {
 	"$ROOT_DIR/dependencies/verify-prefix.sh" \
 		--prefix "$1" --manifest "$MANIFEST" \
 		--deployment-target "$DEPLOYMENT_TARGET"
@@ -183,8 +179,7 @@ PREFIX="$PREFIX_PARENT/$(basename -- "$PREFIX")"
 TEMP_ROOT=
 IMAGE_ROOT=
 STAGE=
-cleanup()
-{
+cleanup() {
 	if [ -n "${IMAGE_ROOT:-}" ] && [ -d "$IMAGE_ROOT" ]; then
 		rm -rf -- "$IMAGE_ROOT"
 	fi
@@ -204,8 +199,7 @@ SOURCES="$TEMP_ROOT/sources"
 BUILDS="$TEMP_ROOT/builds"
 mkdir -p -- "$STAGE" "$SOURCES" "$BUILDS"
 
-copy_source()
-{
+copy_source() {
 	name=$1
 	[ -d "$SOURCE_ROOT/$name" ] || fail "prepared source is missing: $name"
 	mkdir -p -- "$SOURCES/$name"
@@ -222,8 +216,7 @@ PRIVATE_CXXFLAGS="-O3 -DNDEBUG -I$STAGE/include"
 PRIVATE_LDFLAGS="-L$STAGE/lib"
 PRIVATE_PKG_CONFIG="$STAGE/lib/pkgconfig"
 
-private_env()
-{
+private_env() {
 	env \
 		PATH="$MESON_DIR:$PATH" \
 		CC="$CC" CXX="$CXX" \
@@ -254,26 +247,22 @@ private_env()
 		"$@"
 }
 
-private_install_env()
-{
+private_install_env() {
 	private_env env DESTDIR="$IMAGE_ROOT" "$@"
 }
 
 # Meson may fall back from pkg-config to a host CMake package search even for
 # optional dependencies.  CMake-based dependency discovery is disabled for
 # Meson only; the project invokes its pinned CMake tool directly where needed.
-meson_env()
-{
+meson_env() {
 	private_env env CMAKE="$MESON_CMAKE_BLOCKER" "$MESON" "$@"
 }
 
-meson_install_env()
-{
+meson_install_env() {
 	private_install_env env CMAKE="$MESON_CMAKE_BLOCKER" "$MESON" "$@"
 }
 
-require_private_pkg_config()
-{
+require_private_pkg_config() {
 	package=$1
 	if ! package_prefix=$(private_env env PKG_CONFIG_SYSROOT_DIR= \
 		"$PKG_CONFIG" \
@@ -300,8 +289,7 @@ require_private_pkg_config()
 	esac
 }
 
-cmake_setup()
-{
+cmake_setup() {
 	source=$1
 	build=$2
 	shift 2
@@ -319,14 +307,13 @@ cmake_setup()
 		"$@"
 }
 
-cmake_build_install()
-{
+cmake_build_install() {
 	build=$1
 	private_env "$CMAKE" --build "$build" --parallel "$JOBS"
 	private_install_env "$CMAKE" --install "$build"
 }
 
-printf '%s\n' "building zlib 1.3.2"
+printf '%s\n' "building zlib 1.4"
 cmake_setup "$SOURCES/zlib" "$BUILDS/zlib" \
 	-DZLIB_BUILD_SHARED=OFF \
 	-DZLIB_BUILD_STATIC=ON \
@@ -352,7 +339,7 @@ cmake_setup "$SOURCES/pcre2" "$BUILDS/pcre2" \
 	-DPCRE2_SUPPORT_LIBEDIT=OFF
 cmake_build_install "$BUILDS/pcre2"
 
-printf '%s\n' "building libffi 3.8.0"
+printf '%s\n' "building libffi 3.8.2"
 (
 	CDPATH= cd -- "$SOURCES/libffi"
 	private_env ./autogen.sh
@@ -393,7 +380,7 @@ mkdir -p -- "$BUILDS/libiconv"
 	private_env "$MAKE" DESTDIR="$IMAGE_ROOT" install
 )
 
-printf '%s\n' "building GLib 2.90.1"
+printf '%s\n' "building GLib 2.90.2"
 require_private_pkg_config libpcre2-8
 require_private_pkg_config libffi
 mkdir -p -- "$SOURCES/glib/subprojects/proxy-libintl-0.5"
@@ -422,7 +409,7 @@ private_env env DESTDIR="$GLIB_IMAGE" CMAKE="$MESON_CMAKE_BLOCKER" \
 	"$MESON" install -C "$BUILDS/glib"
 merge_neutral_image "$GLIB_IMAGE" "$STAGE" "$PREFIX"
 
-printf '%s\n' "building libslirp 4.9.7"
+printf '%s\n' "building libslirp 4.9.8"
 # libslirp's project-level static option selects a non-installed helper target.
 # Let Meson's default-library setting make the installable library target static.
 require_private_pkg_config glib-2.0
@@ -450,12 +437,12 @@ cmake_setup "$SOURCES/libvncserver" "$BUILDS/libvncserver" \
 	-DWITH_SASL=OFF -DWITH_XCB=OFF -DWITH_QT=OFF
 cmake_build_install "$BUILDS/libvncserver"
 
-printf '%s\n' "building Berkeley SoftFloat 3e and 128-bit Cephes from FEX FEX-2610"
+printf '%s\n' "building Berkeley SoftFloat 3e and 128-bit Cephes from FEX-2611.1"
 cmake_setup "$ROOT_DIR/dependencies/softfloat" "$BUILDS/softfloat" \
 	-DUML_FEX_SOURCE_DIR="$SOURCES/fex"
 cmake_build_install "$BUILDS/softfloat"
 
-printf '%s\n' "building FEXCore FEX-2610 with fmt 12.2.1 and xxHash 0.8.3"
+printf '%s\n' "building FEXCore FEX-2611.1 with fmt 12.2.1-pre and xxHash 0.8.3"
 # FEX builds fmt, xxHash, and unordered_dense as its own submodules, which the
 # verified rows fill in. Only FEXCore and those libraries are built: the
 # shared library, frontends, and install rules stay out of the prefix. FEXCore
@@ -470,7 +457,7 @@ for submodule in fmt:fmt xxhash:xxhash unordered-dense:unordered_dense; do
 done
 cmake_setup "$SOURCES/fex" "$BUILDS/fex" \
 	-DFEXCORE_EMBEDDED=ON \
-	-DOVERRIDE_VERSION=FEX-2610 \
+	-DOVERRIDE_VERSION=FEX-2611.1 \
 	-DOVERRIDE_HASH="$FEX_COMMIT" \
 	-DPython_EXECUTABLE="$PYTHON" \
 	-DTUNE_CPU=none -DTUNE_ARCH=generic \
@@ -519,6 +506,9 @@ for dependency in $BUILD_DEPENDENCIES; do
 		cp "$candidate" "$LICENSE_ROOT/$dependency/"
 	done
 done
+# FEXCore holds FEX's emitter, whose source requires the VIXL licence to
+# travel with a binary.
+stage_vixl_notice "$SOURCES/fex" "$LICENSE_ROOT/fex/vixl-LICENSE"
 
 RECEIPT_DIR="$STAGE/share/uml-dependencies"
 mkdir -p -- "$RECEIPT_DIR"
@@ -529,12 +519,12 @@ patched_sources=$(awk -F '\t' '
 	/^#/ || /^[[:space:]]*$/ || $1 == "name" { next }
 	index("," $3 ",", ",macos,") && $7 != "-" { print $1 }
 ' "$MANIFEST")
-printf 'source\ttree\n' > "$RECEIPT_DIR/source-trees.tsv"
+printf 'source\ttree\n' >"$RECEIPT_DIR/source-trees.tsv"
 for patched in $patched_sources; do
 	patched_tree=$(git -C "$SOURCE_ROOT/$patched" rev-parse 'HEAD^{tree}') ||
 		fail "could not read the prepared tree of $patched"
 	printf '%s\t%s\n' "$patched" "$patched_tree" \
-		>> "$RECEIPT_DIR/source-trees.tsv"
+		>>"$RECEIPT_DIR/source-trees.tsv"
 done
 {
 	printf 'schema\t2\n'
@@ -545,7 +535,7 @@ done
 	printf 'sdk_version\t%s\n' "$SDK_VERSION"
 	printf 'built_at_utc\t%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	printf 'compiler\t%s\n' "$($CC --version | sed -n '1p')"
-} > "$RECEIPT_DIR/receipt.tsv"
+} >"$RECEIPT_DIR/receipt.tsv"
 
 # The exclusive rename never replaces, or moves below, a prefix that a
 # concurrent build published first; that winner is verified and reused.

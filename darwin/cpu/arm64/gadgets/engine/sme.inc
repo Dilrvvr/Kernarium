@@ -59,6 +59,9 @@ CSYM(uml_arm64_gadget_streaming_rows_begin):
 	streaming_row bitfield_shift_w_lsl, bitfield_shift_end
 	streaming_entry sysreg_fpcr_read_afp
 	streaming_entry return_x30_cached
+	streaming_entry pacga
+	streaming_entry xpac_instruction
+	streaming_entry xpac_data
 #if UML_GADGET_EXECUTION_HISTOGRAM
 	streaming_entry execution_count
 #endif

@@ -6,26 +6,29 @@
 include_guard(GLOBAL)
 
 function(uml_verify_dependency_prefix)
-    cmake_parse_arguments(ARG ""
-        "PREFIX;MANIFEST;DEPLOYMENT_TARGET" "" ${ARGN})
+    cmake_parse_arguments(ARG "" "PREFIX;MANIFEST;DEPLOYMENT_TARGET" "" ${ARGN})
     if(NOT ARG_PREFIX OR NOT ARG_MANIFEST OR NOT ARG_DEPLOYMENT_TARGET)
-        message(FATAL_ERROR
+        message(
+            FATAL_ERROR
             "uml_verify_dependency_prefix requires PREFIX, MANIFEST, "
-            "and DEPLOYMENT_TARGET")
+            "and DEPLOYMENT_TARGET"
+        )
     endif()
 
     execute_process(
-        COMMAND "${PROJECT_SOURCE_DIR}/dependencies/verify-prefix.sh"
-            --prefix "${ARG_PREFIX}"
-            --manifest "${ARG_MANIFEST}"
-            --deployment-target "${ARG_DEPLOYMENT_TARGET}"
+        COMMAND
+            "${PROJECT_SOURCE_DIR}/dependencies/verify-prefix.sh" --prefix "${ARG_PREFIX}"
+            --manifest "${ARG_MANIFEST}" --deployment-target "${ARG_DEPLOYMENT_TARGET}"
         RESULT_VARIABLE _result
         OUTPUT_VARIABLE _output
-        ERROR_VARIABLE _error)
+        ERROR_VARIABLE _error
+    )
     if(NOT _result EQUAL 0)
-        message(FATAL_ERROR
+        message(
+            FATAL_ERROR
             "Private dependency prefix verification failed. Run "
             "dependencies/prepare.sh and dependencies/build.sh first.\n"
-            "${_output}${_error}")
+            "${_output}${_error}"
+        )
     endif()
 endfunction()

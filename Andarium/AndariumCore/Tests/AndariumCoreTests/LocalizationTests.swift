@@ -12,7 +12,7 @@ private final class Anchor {}
 /// ships: a language whose catalog did not make it into the package fails
 /// here.
 private enum Say {
-    static let languages = ["en", "ja", "zh-Hans", "zh-Hant"]
+    static let languages = ["en", "ja", "zh-Hans", "zh-Hant", "es"]
 
     /// The package's resource bundle: SwiftPM and Xcode both put it beside the
     /// test bundle.
@@ -40,7 +40,7 @@ private enum Say {
         }
     }
 
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
     func aWordOfTheModelIsTranslated(language: String) {
         let english = Say.text("This virtual machine cannot start", in: "en")
         #expect(english == "This virtual machine cannot start")
@@ -62,9 +62,15 @@ private enum Say {
         #expect(Say.text("\(6) vCPUs", in: "zh-Hant") == "6個vCPU")
     }
 
+    @Test func spanishCountsVcpusWithTheUnitUnchanged() {
+        #expect(Say.text("\(1) vCPUs", in: "es") == "1 vCPU")
+        #expect(Say.text("\(6) vCPUs", in: "es") == "6 vCPU")
+    }
+
     @Test func sentencesAreSeparatedAsTheLanguageWritesThem() {
         let first = "First.", second = "Second."
         #expect(Say.named("sentence.join", "\(first) \(second)", in: "en") == "First. Second.")
+        #expect(Say.named("sentence.join", "\(first) \(second)", in: "es") == "First. Second.")
         for language in ["ja", "zh-Hans", "zh-Hant"] {
             #expect(Say.named("sentence.join", "\(first) \(second)", in: language) == "First.Second.", "\(language)")
         }
@@ -73,6 +79,7 @@ private enum Say {
     @Test func spokenListsAreSeparatedAsTheLanguageWritesThem() {
         let first = "One", second = "Two"
         #expect(Say.named("list.join", "\(first), \(second)", in: "en") == "One, Two")
+        #expect(Say.named("list.join", "\(first), \(second)", in: "es") == "One, Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "ja") == "One、Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "zh-Hans") == "One、Two")
         #expect(Say.named("list.join", "\(first), \(second)", in: "zh-Hant") == "One、Two")

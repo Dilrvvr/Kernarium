@@ -1,7 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 1 Nov 2026 06:32:45 +0900
+Date: Thu, 3 Dec 2026 21:17:50 +0900
 Subject: [PATCH] egl: let a host release the memory its screens cache
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Zink keeps the buffers its clients freed in a cache, and the slab
 backing behind small ones, until a client frees enough or they expire.
@@ -25,7 +28,8 @@ pipe_screen::release_cached_memory is the driver's side. Zink releases
 its slabs and its buffer cache, the pair its allocator already empties
 when an allocation fails, under the same locks and on any thread.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Register cached-memory release in DRI while keeping upstream’s removal
+of the old frontend get_param callback.
 ---
  include/EGL/eglmesaext.h               |  1 +
  src/egl/drivers/dri2/egl_dri2.c        |  9 +++++
@@ -56,10 +60,10 @@ index 1cf02885425e08b7f0adae34f2a1061ee1e0e831..e37276ffb92cb91e7648b597037a903f
  
  #ifndef EGL_MESA_drm_image_formats
 diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
-index 934b66507a5a7810bf8a5dd0ac9660cde9033349..da0691dc166e9fdfdd25c49d3c7b69e50398f941 100644
+index 0d2f0d35c33a7ac6c1541e928fc32f98256ad07c..c961c124395ab07dc567b247b88ccde80c6e1326 100644
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -1772,6 +1772,14 @@ dri2_trim_context(_EGLDisplay *disp, _EGLContext *ctx)
+@@ -1769,6 +1769,14 @@ dri2_trim_context(_EGLDisplay *disp, _EGLContext *ctx)
     return EGL_TRUE;
  }
  
@@ -74,7 +78,7 @@ index 934b66507a5a7810bf8a5dd0ac9660cde9033349..da0691dc166e9fdfdd25c49d3c7b69e5
  static EGLBoolean
  dri2_wait_native(EGLint engine)
  {
-@@ -3241,6 +3249,7 @@ const _EGLDriver _eglDriver = {
+@@ -3238,6 +3246,7 @@ const _EGLDriver _eglDriver = {
     .DestroySurface = dri2_destroy_surface,
     .WaitClient = dri2_wait_client,
     .TrimContextMESA = dri2_trim_context,
@@ -139,10 +143,10 @@ index 71d763caded442d31164d3dd30f12c17bae193c7..e7caae051a8351a59fc40b4bc311807d
  eglWaitGL(void)
  {
 diff --git a/src/egl/main/egldriver.h b/src/egl/main/egldriver.h
-index 681a75ce65f597264992d4f42a06c904d2ca5a57..db58efe0c5b504292a35ff8fc4d78edde33ecf81 100644
+index e36bdc6baa1b00815da8a899b749ef85bc33aecb..534fdad5c74347b9178dc803327e932ead6ce9a0 100644
 --- a/src/egl/main/egldriver.h
 +++ b/src/egl/main/egldriver.h
-@@ -207,6 +207,7 @@ struct _egl_driver {
+@@ -210,6 +210,7 @@ struct _egl_driver {
  
     /* for EGL_MESA_context_trim */
     EGLBoolean (*TrimContextMESA)(_EGLDisplay *disp, _EGLContext *ctx);
@@ -163,11 +167,11 @@ index d691fefc8f395cc53f0bcc03e10f81e7f43bd1bd..fa1bc62774b6ec30336639075e3bd20e
  EGL_ENTRYPOINT(eglReleaseThread)
  EGL_ENTRYPOINT(eglSetBlobCacheFuncsANDROID)
 diff --git a/src/gallium/drivers/zink/zink_bo.c b/src/gallium/drivers/zink/zink_bo.c
-index 959b93471324b155517c28db036056c61fdb501e..fa06199bb212150b1cb64015907bc882929a6a04 100644
+index a36501be0fb8c8464c75cc82f07f89cd10e23bf9..5b72585b386dc1fc5b0b15f67106b38b4c068047 100644
 --- a/src/gallium/drivers/zink/zink_bo.c
 +++ b/src/gallium/drivers/zink/zink_bo.c
-@@ -183,12 +183,27 @@ bo_slab_destroy(struct zink_screen *screen, struct zink_bo *bo)
-    pb_slab_free(&screen->pb.bo_slabs, &bo->u.slab.entry);
+@@ -197,12 +197,27 @@ bo_slab_destroy(struct zink_screen *screen, struct zink_bo *bo)
+    pb_slab_free(slabs, &bo->u.slab.entry);
  }
  
 -static bool
@@ -198,12 +202,12 @@ index 959b93471324b155517c28db036056c61fdb501e..fa06199bb212150b1cb64015907bc882
  
  static unsigned
 diff --git a/src/gallium/drivers/zink/zink_bo.h b/src/gallium/drivers/zink/zink_bo.h
-index 56dd057be2bc3a3acbc4cb8767f2214ecff20c73..6ead2080570120c334ab8f0099cc1675f836d326 100644
+index 11bda480641244584a74566af5117af6e0b1ebf6..05b9eb223ead048cb55c3a74c08fe7dfeec4550c 100644
 --- a/src/gallium/drivers/zink/zink_bo.h
 +++ b/src/gallium/drivers/zink/zink_bo.h
-@@ -113,6 +113,9 @@ zink_bo_deinit(struct zink_screen *screen);
- struct pb_buffer_lean *
- zink_bo_create(struct zink_screen *screen, uint64_t size, unsigned alignment, enum zink_heap heap, enum zink_alloc_flag flags, unsigned mem_type_idx, const void *pNext);
+@@ -114,6 +114,9 @@ struct pb_buffer_lean *
+ zink_bo_create(struct zink_screen *screen, uint64_t size, unsigned alignment, enum zink_heap heap, enum zink_alloc_flag flags, unsigned mem_type_idx, const void *pNext,
+                struct zink_clientptr_heap *clientptr_heap);
  
 +unsigned
 +zink_bo_release_cached(struct zink_screen *screen);
@@ -212,10 +216,10 @@ index 56dd057be2bc3a3acbc4cb8767f2214ecff20c73..6ead2080570120c334ab8f0099cc1675
  zink_bo_destroy(struct zink_screen *screen, struct zink_bo *bo);
  
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index c7d4283fd13a4fe387bf2d50796fcd9ded1056a4..baeaade195538fb3cd26d0766707c7032dfbaf59 100644
+index b1ecdab192e3be91ab6abc7acf9c2ea3eb73b760..e33793a71d138b2f4ef5dccc07488c9ecfbd206c 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -1516,6 +1516,12 @@ zink_is_format_supported(struct pipe_screen *pscreen,
+@@ -1578,6 +1578,12 @@ zink_is_format_supported(struct pipe_screen *pscreen,
     return true;
  }
  
@@ -228,7 +232,7 @@ index c7d4283fd13a4fe387bf2d50796fcd9ded1056a4..baeaade195538fb3cd26d0766707c703
  static void
  zink_set_damage_region(struct pipe_screen *pscreen, struct pipe_resource *pres, unsigned int nrects, const struct pipe_box *rects)
  {
-@@ -3724,6 +3730,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3795,6 +3801,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
     screen->base.get_driver_query_group_info = zink_get_driver_query_group_info;
     screen->base.get_driver_query_info = zink_get_driver_query_info;
     screen->base.set_damage_region = zink_set_damage_region;
@@ -237,7 +241,7 @@ index c7d4283fd13a4fe387bf2d50796fcd9ded1056a4..baeaade195538fb3cd26d0766707c703
  
     screen->total_video_mem = get_video_mem(screen);
 diff --git a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
-index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..5c3ffe2088ac21243bdf8a526734fa6476ddaeb9 100644
+index 5b4fa6067e14352e17c88e7233e8195fe750bfbf..47470ddaa6659d969000d980f8f5388355c05d8a 100644
 --- a/src/gallium/frontends/dri/dri_screen.c
 +++ b/src/gallium/frontends/dri/dri_screen.c
 @@ -33,6 +33,7 @@
@@ -248,8 +252,8 @@ index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..5c3ffe2088ac21243bdf8a526734fa64
  #include "util/u_inlines.h"
  #include "pipe/p_screen.h"
  #include "util/format/u_formats.h"
-@@ -573,9 +574,53 @@ dri_get_param(struct pipe_frontend_screen *fscreen,
-    return 0;
+@@ -571,9 +572,53 @@ dri_validate_egl_image(struct pipe_frontend_screen *fscreen,
+       return true;
  }
  
 +/* The screens that can release cached memory, for dri_release_cached_memory().
@@ -302,16 +306,16 @@ index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..5c3ffe2088ac21243bdf8a526734fa64
     st_screen_destroy(&screen->base);
  
     if (screen->base.screen) {
-@@ -624,6 +669,7 @@ dri_init_screen(struct dri_screen *screen,
+@@ -622,6 +667,7 @@ dri_init_screen(struct dri_screen *screen,
                  bool has_multibuffer)
  {
     screen->base.screen = pscreen;
 +   dri_register_cached_memory(screen);
     screen->base.get_egl_image = dri_get_egl_image;
-    screen->base.get_param = dri_get_param;
     screen->base.set_background_context = dri_set_background_context;
+    screen->base.validate_egl_image = dri_validate_egl_image;
 diff --git a/src/gallium/frontends/dri/dri_screen.h b/src/gallium/frontends/dri/dri_screen.h
-index a9dd51013019cf165a3336753ecf6107583bb5e1..fee9b82f8b58542d4852854e4a6772ca81a445fe 100644
+index 1a9527be9db4ab4dc3d248c87d9185c84d91748c..8f237e3f11eea03ad5c0f9324a3caff83dad84e3 100644
 --- a/src/gallium/frontends/dri/dri_screen.h
 +++ b/src/gallium/frontends/dri/dri_screen.h
 @@ -35,6 +35,7 @@
@@ -322,7 +326,7 @@ index a9dd51013019cf165a3336753ecf6107583bb5e1..fee9b82f8b58542d4852854e4a6772ca
  #include "pipe/p_context.h"
  #include "pipe/p_state.h"
  #include "frontend/api.h"
-@@ -116,6 +117,9 @@ struct dri_screen
+@@ -100,6 +101,9 @@ struct dri_screen
     /* kopper */
     bool has_dmabuf;
     bool is_sw;
@@ -331,12 +335,12 @@ index a9dd51013019cf165a3336753ecf6107583bb5e1..fee9b82f8b58542d4852854e4a6772ca
 +   struct list_head cached_memory_link;
  };
  
- static inline const __DRIkopperLoaderExtension *
+ struct dri_image {
 diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
-index 7ae09cca8a61f78b65d1f431f6db16d1fe20ee2e..0277269dcfb3aa9eadaa4c88b722d320863ab693 100644
+index 87a96fa956df448c942c0fd10da4dd4150e24faf..9204b2d226be9aa307c2c653cd43b6eb55491789 100644
 --- a/src/gallium/frontends/dri/dri_util.h
 +++ b/src/gallium/frontends/dri/dri_util.h
-@@ -215,6 +215,11 @@ dri_throttle(struct dri_context *cPriv, struct dri_drawable *dPriv,
+@@ -167,6 +167,11 @@ dri_throttle(struct dri_context *cPriv, struct dri_drawable *dPriv,
  PUBLIC void
  dri_context_trim(struct dri_context *ctx);
  
@@ -349,10 +353,10 @@ index 7ae09cca8a61f78b65d1f431f6db16d1fe20ee2e..0277269dcfb3aa9eadaa4c88b722d320
  dri_interop_query_device_info(struct dri_context *ctx,
                                struct mesa_glinterop_device_info *out);
 diff --git a/src/gallium/include/pipe/p_screen.h b/src/gallium/include/pipe/p_screen.h
-index f17ea2110a42e6ae9c587814bf12aa6b065c986c..3d9571d71484a11361dcf3b348ec6fbd7c23801a 100644
+index 7d1243a0ca951ac20940c0165e09645921d9a6c9..8672f7f0eb46255d5b3cc8f6957a7f875a7706fd 100644
 --- a/src/gallium/include/pipe/p_screen.h
 +++ b/src/gallium/include/pipe/p_screen.h
-@@ -640,6 +640,21 @@ struct pipe_screen {
+@@ -641,6 +641,21 @@ struct pipe_screen {
                               unsigned int nrects,
                               const struct pipe_box *rects);
  

@@ -27,11 +27,30 @@ __import__("sys").dont_write_bytecode = True
 import a32_corpus_simd as simd  # noqa: E402
 import a32_corpus_system as system  # noqa: E402
 from a32_corpus_plan import (  # noqa: E402
-    FLAGS, ISA_LETTER, Case, Context, fields_of, pattern, set_field, usable, word_of,
+    FLAGS,
+    ISA_LETTER,
+    Case,
+    Context,
+    fields_of,
+    pattern,
+    set_field,
+    usable,
+    word_of,
 )
 
 LEVELS = ("complete",)
-RECIPES = ("edges", "half", "int8", "pattern", "half", "int16", "edges3", "int32", "pattern1", "edges5")
+RECIPES = (
+    "edges",
+    "half",
+    "int8",
+    "pattern",
+    "half",
+    "int16",
+    "edges3",
+    "int32",
+    "pattern1",
+    "edges5",
+)
 
 
 def suite_armv8(context: Context) -> list[Case]:
@@ -44,9 +63,15 @@ def suite_armv8_memory(context: Context) -> list[Case]:
 
 
 def suite_armv8_system(context: Context) -> list[Case]:
-    forms = [form for form in context.model.forms
-             if form.encoding is not None and form.level == "complete" and form.availability == "implemented"
-             and (form.traits & {"barrier", "hint"} or form.nop) and not form.check]
+    forms = [
+        form
+        for form in context.model.forms
+        if form.encoding is not None
+        and form.level == "complete"
+        and form.availability == "implemented"
+        and (form.traits & {"barrier", "hint"} or form.nop)
+        and not form.check
+    ]
     return system.generic(context, "armv8-system", forms, 6, 2)
 
 
@@ -54,23 +79,50 @@ def suite_armv8_system(context: Context) -> list[Case]:
 
 # The forms: the vector and by-scalar encodings of each instruction, in A32 and Thumb, on a D register of results
 # (the operands are S registers, one half-precision pair each) or a Q register (the operands are D registers).
-FZ16_FORMS = tuple(f"{mnemonic}{scalar}_{isa}1_{size}" for mnemonic in ("VFMAL", "VFMSL") for scalar in ("", "_s")
-                   for isa in ("A", "T") for size in ("D", "Q"))
+FZ16_FORMS = tuple(
+    f"{mnemonic}{scalar}_{isa}1_{size}"
+    for mnemonic in ("VFMAL", "VFMSL")
+    for scalar in ("", "_s")
+    for isa in ("A", "T")
+    for size in ("D", "Q")
+)
 # FPSCR: FZ16 alone, then with the alternative half-precision format, each other rounding mode, flush-to-zero,
 # default NaN, everything and the cumulative flags (the Standard FPSCR value ignores all but AHP and FZ16, and
 # FPUnpack ignores AHP); then FZ16 clear, with and without AHP, where a denormal half is a nonzero number.
-FZ16_MODES = (0x00080000, 0x04080000, 0x00C80000, 0x01880000, 0x02080000, 0x07C80000, 0x0008009F, 0x08080000,
-              0x00000000, 0x04000000)
+FZ16_MODES = (
+    0x00080000,
+    0x04080000,
+    0x00C80000,
+    0x01880000,
+    0x02080000,
+    0x07C80000,
+    0x0008009F,
+    0x08080000,
+    0x00000000,
+    0x04000000,
+)
 # (half, half, single) lanes: addend + a * b. A half denormal is flushed to zero under FZ16 and widened exactly
 # otherwise, so each lane has a denormal factor whose product changes the sum, the sum's rounding, or the case
 # (infinity, NaN, a single denormal addend, which FZ flushes in the Standard FPSCR value, and a signed zero).
 FZ16_LANES = (
-    (0x0001, 0x3C00, 0x00000000), (0x8001, 0x3C00, 0x00000000), (0x03FF, 0xBC00, 0x35800000),
-    (0x83FF, 0xBC00, 0xB5800000), (0x3C00, 0x0001, 0x00000000), (0x3C00, 0x8200, 0x35800000),
-    (0x0001, 0x0001, 0x3F800000), (0x0200, 0x7C00, 0x00000000), (0xFC00, 0x03FF, 0x3F800000),
-    (0x0001, 0x7E00, 0x3F800000), (0x0001, 0x7BFF, 0x00000000), (0x03FF, 0x03FF, 0x00800000),
-    (0x0001, 0x3C00, 0x00000001), (0x8000, 0x0001, 0x80000000), (0x7C01, 0x0001, 0x00000000),
-    (0x0001, 0x3C00, 0x7FC00000), (0x8200, 0x3C00, 0x00000000), (0x0200, 0x0200, 0x33800000),
+    (0x0001, 0x3C00, 0x00000000),
+    (0x8001, 0x3C00, 0x00000000),
+    (0x03FF, 0xBC00, 0x35800000),
+    (0x83FF, 0xBC00, 0xB5800000),
+    (0x3C00, 0x0001, 0x00000000),
+    (0x3C00, 0x8200, 0x35800000),
+    (0x0001, 0x0001, 0x3F800000),
+    (0x0200, 0x7C00, 0x00000000),
+    (0xFC00, 0x03FF, 0x3F800000),
+    (0x0001, 0x7E00, 0x3F800000),
+    (0x0001, 0x7BFF, 0x00000000),
+    (0x03FF, 0x03FF, 0x00800000),
+    (0x0001, 0x3C00, 0x00000001),
+    (0x8000, 0x0001, 0x80000000),
+    (0x7C01, 0x0001, 0x00000000),
+    (0x0001, 0x3C00, 0x7FC00000),
+    (0x8200, 0x3C00, 0x00000000),
+    (0x0200, 0x0200, 0x33800000),
 )
 # The elements of a by-scalar register the instruction does not select.
 FZ16_DECOYS = (0x3C00, 0x4000, 0xC000, 0x3800)
@@ -94,8 +146,11 @@ def fz16_word(context: Context, form, d: int, n: int, m: int, index: int) -> int
     values = {"D": d >> 4, "Vd": d & 15}
     values.update({"N": n >> 4, "Vn": n & 15} if quad else {"N": n & 1, "Vn": n >> 1})
     if scalar:
-        values.update({"M": index >> 1, "Vm": m | (index & 1) << 3} if quad
-                      else {"M": m & 1, "Vm": m >> 1 | index << 3})
+        values.update(
+            {"M": index >> 1, "Vm": m | (index & 1) << 3}
+            if quad
+            else {"M": m & 1, "Vm": m >> 1 | index << 3}
+        )
     else:
         values.update({"M": m >> 4, "Vm": m & 15} if quad else {"M": m & 1, "Vm": m >> 1})
     for name, value in values.items():
@@ -124,7 +179,9 @@ def suite_armv8_fz16(context: Context) -> list[Case]:
             first = (chunk * 5 + form_index * 3) % len(FZ16_LANES)
             group = [FZ16_LANES[(first + 3 * lane) % len(FZ16_LANES)] for lane in range(lanes)]
             if scalar:  # one element of m takes part in every lane: the first lane's, among decoys
-                second = [FZ16_DECOYS[(position + chunk) % len(FZ16_DECOYS)] for position in range(lanes)]
+                second = [
+                    FZ16_DECOYS[(position + chunk) % len(FZ16_DECOYS)] for position in range(lanes)
+                ]
                 second[index] = group[0][1]
                 group = [(lane[0], group[0][1], lane[2]) for lane in group]
             else:
@@ -132,16 +189,34 @@ def suite_armv8_fz16(context: Context) -> list[Case]:
             registers: dict[int, int] = {}
             for number, halves in ((n, [lane[0] for lane in group]), (m, second)):
                 for position, half in enumerate(halves):
-                    register, shift = (number, 16 * position) if quad else (  # an S register is half a D register
-                        number >> 1, 32 * (number & 1) + 16 * position)
+                    register, shift = (
+                        (number, 16 * position)
+                        if quad
+                        else (  # an S register is half a D register
+                            number >> 1,
+                            32 * (number & 1) + 16 * position,
+                        )
+                    )
                     registers[register] = registers.get(register, 0) | half << shift
             for position, lane in enumerate(group):
-                registers[d + position // 2] = registers.get(d + position // 2, 0) | lane[2] << 32 * (position % 2)
+                registers[d + position // 2] = registers.get(d + position // 2, 0) | lane[
+                    2
+                ] << 32 * (position % 2)
             initial = {"fpscr": mode, "apsr": FLAGS[pattern(len(cases)) >> 8 & 3]}
             initial.update({f"d{register}": value for register, value in registers.items()})
             word = fz16_word(context, form, d, n, m, index)
-            cases.append(Case("armv8-fz16", f"{name}/z{chunk}", name, ISA_LETTER[isa], word_of(isa, word), 0,
-                              f"zero-{suffix}", initial))
+            cases.append(
+                Case(
+                    "armv8-fz16",
+                    f"{name}/z{chunk}",
+                    name,
+                    ISA_LETTER[isa],
+                    word_of(isa, word),
+                    0,
+                    f"zero-{suffix}",
+                    initial,
+                )
+            )
     return cases
 
 
@@ -149,27 +224,59 @@ def suite_armv8_fz16(context: Context) -> list[Case]:
 
 # The instructions: VCVTA, VCVTN, VCVTP and VCVTM to an integer, VCVT to an integer rounding toward zero, and VCVT to
 # 16-bit fixed point, in A32 and Thumb, on D and Q registers.
-CONVERT16_FORMS = (tuple(f"VCVT{rounding}_asimd_{isa}1_{size}" for rounding in "ANPM" for isa in "AT" for size in "DQ")
-                   + tuple(f"VCVT_{kind}_{isa}1_{size}" for kind in ("is", "xs") for isa in "AT" for size in "DQ"))
+CONVERT16_FORMS = tuple(
+    f"VCVT{rounding}_asimd_{isa}1_{size}" for rounding in "ANPM" for isa in "AT" for size in "DQ"
+) + tuple(f"VCVT_{kind}_{isa}1_{size}" for kind in ("is", "xs") for isa in "AT" for size in "DQ")
 # Eight half-precision lanes (a D form converts the first four). A lane out of the 16-bit range saturates and is
 # invalid, never inexact; a lane before it that was inexact keeps its flag. Each set puts the kinds in a different
 # order: an inexact lane (2^-14, one third), an exact one, an overflow (the largest half, infinities, NaNs), and
 # denormals, which FZ16 flushes to an exact zero and which are otherwise inexact.
 CONVERT16_LANES = (
-    (0x0400, 0x3C00, 0x7BFF, 0x0001, 0xBC00, 0x7E00, 0x3555, 0xFBFF),  # inexact, then overflow, then both
+    (
+        0x0400,
+        0x3C00,
+        0x7BFF,
+        0x0001,
+        0xBC00,
+        0x7E00,
+        0x3555,
+        0xFBFF,
+    ),  # inexact, then overflow, then both
     (0x7BFF, 0x0400, 0x3C00, 0x0001, 0x7C00, 0xB555, 0x03FF, 0x4000),  # overflow first
     (0x3555, 0x4248, 0xFC00, 0x0000, 0x8001, 0x7C01, 0x5640, 0xFBFF),  # infinity, a signalling NaN
     (0x0001, 0x03FF, 0x7BFF, 0x8001, 0x83FF, 0xFBFF, 0x3C00, 0x0400),  # denormals, then overflow
-    (0x3C00, 0x4000, 0x7BFF, 0xC000, 0x4400, 0xFBFF, 0x4500, 0x4200),  # nothing but exact and overflow
+    (
+        0x3C00,
+        0x4000,
+        0x7BFF,
+        0xC000,
+        0x4400,
+        0xFBFF,
+        0x4500,
+        0x4200,
+    ),  # nothing but exact and overflow
 )
 # (set of lanes, FPSCR) of each case: FZ16 set and clear, and the alternative half-precision format.
-CONVERT16_CASES = ((0, 0x00080000), (0, 0x00000000), (1, 0x00080000), (2, 0x00000000), (3, 0x00080000),
-                   (3, 0x00000000), (4, 0x00080000), (0, 0x04080000))
+CONVERT16_CASES = (
+    (0, 0x00080000),
+    (0, 0x00000000),
+    (1, 0x00080000),
+    (2, 0x00000000),
+    (3, 0x00080000),
+    (3, 0x00000000),
+    (4, 0x00080000),
+    (0, 0x04080000),
+)
 CONVERT16_FRACTION_BITS = (1, 8, 15, 4, 12, 16, 3, 10)
-CONVERT16_REGISTERS = {"D": ((16, 4), (21, 31), (0, 9), (27, 13)), "Q": ((16, 4), (20, 30), (0, 10), (26, 12))}
+CONVERT16_REGISTERS = {
+    "D": ((16, 4), (21, 31), (0, 9), (27, 13)),
+    "Q": ((16, 4), (20, 30), (0, 10), (26, 12)),
+}
 
 
-def convert16_word(context: Context, form, d: int, m: int, unsigned: bool, fraction_bits: int) -> int:
+def convert16_word(
+    context: Context, form, d: int, m: int, unsigned: bool, fraction_bits: int
+) -> int:
     """The form's word converting half-precision lanes of D (or Q) m to 16 bits in d."""
     fields = fields_of(form)
     word = simd.pick_words(context, form, 1)[0][0]
@@ -206,14 +313,26 @@ def suite_armv8_convert16(context: Context) -> list[Case]:
             d, m = CONVERT16_REGISTERS["Q" if quad else "D"][(chunk + form_index) % 4]
             unsigned = chunk // 2 % 2 == 1
             fraction_bits = CONVERT16_FRACTION_BITS[(chunk + form_index) % 8]
-            lanes = CONVERT16_LANES[lane_set][:8 if quad else 4]
+            lanes = CONVERT16_LANES[lane_set][: 8 if quad else 4]
             initial = {"fpscr": mode, "apsr": FLAGS[pattern(len(cases)) >> 8 & 3]}
             for register in range(2 if quad else 1):
-                initial[f"d{m + register}"] = sum(half << 16 * position for position, half
-                                                  in enumerate(lanes[4 * register:4 * register + 4]))
+                initial[f"d{m + register}"] = sum(
+                    half << 16 * position
+                    for position, half in enumerate(lanes[4 * register : 4 * register + 4])
+                )
             word = convert16_word(context, form, d, m, unsigned, fraction_bits)
-            cases.append(Case("armv8-convert16", f"{name}/c{chunk}", name, ISA_LETTER[isa], word_of(isa, word), 0,
-                              f"zero-{suffix}", initial))
+            cases.append(
+                Case(
+                    "armv8-convert16",
+                    f"{name}/c{chunk}",
+                    name,
+                    ISA_LETTER[isa],
+                    word_of(isa, word),
+                    0,
+                    f"zero-{suffix}",
+                    initial,
+                )
+            )
     return cases
 
 

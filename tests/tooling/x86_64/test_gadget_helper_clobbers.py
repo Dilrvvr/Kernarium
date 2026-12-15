@@ -25,6 +25,7 @@ usage: test_gadget_helper_clobbers.py --objdump OBJDUMP --object TARGET OBJECT
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,7 +47,8 @@ CLOBBERED = frozenset(f"x{number}" for number in range(2, 18))
 # Mnemonics that write no register operand: stores, compares, branches.
 NO_DESTINATION = re.compile(
     r"^(?:st(?!xr|lxr|xp|lxp)|cmp|cmn|tst|ccmp|ccmn|cbn?z|tbn?z|b\.|br$|blr$|"
-    r"ret$|msr$|prfm|dmb|dsb|isb|fcmp|brk$|hint|nop$)")
+    r"ret$|msr$|prfm|dmb|dsb|isb|fcmp|brk$|hint|nop$)"
+)
 STATUS_STORE = re.compile(r"^st(?:l?xr|l?xp)")
 PAIR_LOAD = re.compile(r"^ld(?:n?p|a?xp)")
 ATOMIC = re.compile(r"^(?:swp|ld(?:add|clr|eor|set|smax|smin|umax|umin))")
@@ -56,15 +58,14 @@ SHOWN = 20
 
 
 def registers(text: str) -> list[str]:
-    return [f"x{number}" for number in REGISTER.findall(text)
-            if int(number) <= 30]
+    return [f"x{number}" for number in REGISTER.findall(text) if int(number) <= 30]
 
 
 def accesses(mnemonic: str, operands: str) -> tuple[list[str], list[str]]:
     """The general registers an instruction reads and writes."""
     operands = operands.split("//")[0]
     memory = MEMORY.search(operands)
-    head = operands[:memory.start()] if memory else operands
+    head = operands[: memory.start()] if memory else operands
     reads = registers(memory[1]) if memory else []
     writes = []
     if memory and reads and (memory[2] == "!" or memory[3].strip()):
@@ -173,12 +174,14 @@ def scan(listing: str, symbols: str) -> tuple[int, int, list[str]]:
         live.add(address)
         mnemonic, operands, _ = rows[address]
         if mnemonic in {"adr", "bl"}:
-            pending.append(target_of(operands) if mnemonic == "adr"
-                           else destination(address))
+            pending.append(target_of(operands) if mnemonic == "adr" else destination(address))
         pending += successors(address)
 
-    veneers = {address for address, (mnemonic, _, _) in rows.items()
-               if mnemonic == "b" and branch.get(address) in undefined}
+    veneers = {
+        address
+        for address, (mnemonic, _, _) in rows.items()
+        if mnemonic == "b" and branch.get(address) in undefined
+    }
 
     def helper_call(address: int) -> bool:
         if rows[address][0] != "bl":
@@ -214,40 +217,39 @@ def scan(listing: str, symbols: str) -> tuple[int, int, list[str]]:
             if mnemonic in {"bl", "blr"} or mnemonic in ENDS:
                 continue
             reads, writes = accesses(mnemonic, operands)
-            stale = sorted({register for register in reads
-                            if register in clobbered})
+            stale = sorted({register for register in reads if register in clobbered})
             if stale and address not in reported:
                 reported.add(address)
                 problems.append(
                     f"{symbol} {address:#x}: `{mnemonic} {operands.strip()}` "
                     f"reads {', '.join(stale)} after the helper call at "
-                    f"{call:#x}")
+                    f"{call:#x}"
+                )
             clobbered = clobbered - set(writes)
             if not clobbered:
                 continue
             known = frozenset(fact for fact in known if fact[0] not in writes)
             tested = bit_test(operands) if mnemonic in {"tbz", "tbnz"} else None
             if tested is None:
-                paths += [(step, clobbered, known)
-                          for step in successors(address) if step is not None]
+                paths += [
+                    (step, clobbered, known) for step in successors(address) if step is not None
+                ]
                 continue
             # A tbz branches on a clear bit and a tbnz on a set one.
             taken_value = 0 if mnemonic == "tbz" else 1
-            value = next((fact[2] for fact in known
-                          if fact[:2] == tested), None)
-            arms = [(destination(address), taken_value),
-                    (following.get(address), 1 - taken_value)]
+            value = next((fact[2] for fact in known if fact[:2] == tested), None)
+            arms = [(destination(address), taken_value), (following.get(address), 1 - taken_value)]
             for step, outcome in arms:
                 if step is None or (value is not None and value != outcome):
                     continue
-                paths.append((step, clobbered,
-                              known | {(tested[0], tested[1], outcome)}))
+                paths.append((step, clobbered, known | {(tested[0], tested[1], outcome)}))
     return calls, dead, problems
 
 
 def self_check() -> list[str]:
     """The scan reports a read after a call on any path a run can take, and
     nothing on code or arms no run reaches."""
+
     def listing(body: list[str], entries: tuple[str, ...] = ()) -> tuple[str, str]:
         first = int(body[0].split(":")[0], 16)
         lines = [f"{first:016x} <_gadget>:"]
@@ -257,58 +259,116 @@ def self_check() -> list[str]:
                 lines.append(f"{address:016x} <_entry_{address:x}>:")
             mnemonic, _, operands = row.split(":", 1)[1].strip().partition(" ")
             lines.append(f"{address:8x}:      \t{mnemonic}\t{operands}")
-        lines += ["0000000000000040 <_island>:",
-                  "      40:      \tb\t0x40 <_island>",
-                  "\t\t0000000000000040:  ARM64_RELOC_BRANCH26\t_helper",
-                  "      44:      \tret"]
-        table = [f"{first:016x} g     F __TEXT,__text _gadget",
-                 "0000000000000040 g     F __TEXT,__text _island",
-                 "0000000000000000         *UND* _helper"]
-        table += [f"{int(entry, 16):016x} g     F __TEXT,__text _entry_{entry}"
-                  for entry in entries]
+        lines += [
+            "0000000000000040 <_island>:",
+            "      40:      \tb\t0x40 <_island>",
+            "\t\t0000000000000040:  ARM64_RELOC_BRANCH26\t_helper",
+            "      44:      \tret",
+        ]
+        table = [
+            f"{first:016x} g     F __TEXT,__text _gadget",
+            "0000000000000040 g     F __TEXT,__text _island",
+            "0000000000000000         *UND* _helper",
+        ]
+        table += [
+            f"{int(entry, 16):016x} g     F __TEXT,__text _entry_{entry}" for entry in entries
+        ]
         return "\n".join(lines), "\n".join(table)
+
     call = "4: bl 0x40 <_island>"
     store = "str x8, [x20, #0x10]"
     cases = [
-        ("a read on the fall-through path", (1, 0, True),
-         ["0: mov x8, #0x1", call, f"8: {store}", "c: ret"], ()),
-        ("a register an instruction reads and writes", (1, 0, True),
-         [call, "8: ldrb w9, [x21, #0x31]", "c: bfi x9, x17, #0, #8",
-          "10: ret"], ()),
-        ("a read behind a branch", (1, 0, True),
-         [call, "8: b 0x10 <_gadget+0x10>", "c: mov x8, x0", f"10: {store}",
-          "14: ret"], ()),
-        ("a read past a conditional branch", (1, 0, True),
-         [call, "8: cbz x0, 0x14 <_gadget+0x14>", "c: nop", f"10: {store}",
-          "14: ret"], ()),
-        ("a read at a conditional branch's target", (1, 0, True),
-         [call, "8: cbz x0, 0x14 <_gadget+0x14>", "c: mov x8, x0",
-          "10: ret", f"14: {store}", "18: ret"], ()),
-        ("registers written after the call, and the results", (1, 0, False),
-         [call, "8: mov x8, x0", "c: add x9, x1, #0x1", f"10: {store}",
-          "14: ret"], ()),
-        ("a read no path from the call reaches", (1, 0, False),
-         [call, "8: b 0x14 <_gadget+0x14>", "c: nop", f"10: {store}",
-          "14: ret"], ()),
-        ("a call on code no entry reaches", (0, 1, False),
-         ["0: b 0x10 <_gadget+0x10>", call, f"8: {store}", "c: ret",
-          "10: ret"], ()),
-        ("the same call once an entry reaches it", (1, 0, True),
-         ["0: b 0x10 <_gadget+0x10>", call, f"8: {store}", "c: ret",
-          "10: ret"], ("4",)),
-        ("one bit tested twice on an unchanged register", (1, 0, False),
-         [call, "8: ldrb w13, [x20, #0x39b]",
-          "c: tbz w13, #0x2, 0x14 <_gadget+0x14>",
-          "10: ldr w12, [x20, #0x390]", "14: nop",
-          "18: tbz w13, #0x2, 0x20 <_gadget+0x20>",
-          "1c: str x12, [x20, #0x10]", "20: ret"], ()),
-        ("one bit tested twice with the register written between",
-         (1, 0, True),
-         [call, "8: ldrb w13, [x20, #0x39b]",
-          "c: tbz w13, #0x2, 0x14 <_gadget+0x14>",
-          "10: ldr w12, [x20, #0x390]", "14: ldrb w13, [x20, #0x39c]",
-          "18: tbz w13, #0x2, 0x20 <_gadget+0x20>",
-          "1c: str x12, [x20, #0x10]", "20: ret"], ()),
+        (
+            "a read on the fall-through path",
+            (1, 0, True),
+            ["0: mov x8, #0x1", call, f"8: {store}", "c: ret"],
+            (),
+        ),
+        (
+            "a register an instruction reads and writes",
+            (1, 0, True),
+            [call, "8: ldrb w9, [x21, #0x31]", "c: bfi x9, x17, #0, #8", "10: ret"],
+            (),
+        ),
+        (
+            "a read behind a branch",
+            (1, 0, True),
+            [call, "8: b 0x10 <_gadget+0x10>", "c: mov x8, x0", f"10: {store}", "14: ret"],
+            (),
+        ),
+        (
+            "a read past a conditional branch",
+            (1, 0, True),
+            [call, "8: cbz x0, 0x14 <_gadget+0x14>", "c: nop", f"10: {store}", "14: ret"],
+            (),
+        ),
+        (
+            "a read at a conditional branch's target",
+            (1, 0, True),
+            [
+                call,
+                "8: cbz x0, 0x14 <_gadget+0x14>",
+                "c: mov x8, x0",
+                "10: ret",
+                f"14: {store}",
+                "18: ret",
+            ],
+            (),
+        ),
+        (
+            "registers written after the call, and the results",
+            (1, 0, False),
+            [call, "8: mov x8, x0", "c: add x9, x1, #0x1", f"10: {store}", "14: ret"],
+            (),
+        ),
+        (
+            "a read no path from the call reaches",
+            (1, 0, False),
+            [call, "8: b 0x14 <_gadget+0x14>", "c: nop", f"10: {store}", "14: ret"],
+            (),
+        ),
+        (
+            "a call on code no entry reaches",
+            (0, 1, False),
+            ["0: b 0x10 <_gadget+0x10>", call, f"8: {store}", "c: ret", "10: ret"],
+            (),
+        ),
+        (
+            "the same call once an entry reaches it",
+            (1, 0, True),
+            ["0: b 0x10 <_gadget+0x10>", call, f"8: {store}", "c: ret", "10: ret"],
+            ("4",),
+        ),
+        (
+            "one bit tested twice on an unchanged register",
+            (1, 0, False),
+            [
+                call,
+                "8: ldrb w13, [x20, #0x39b]",
+                "c: tbz w13, #0x2, 0x14 <_gadget+0x14>",
+                "10: ldr w12, [x20, #0x390]",
+                "14: nop",
+                "18: tbz w13, #0x2, 0x20 <_gadget+0x20>",
+                "1c: str x12, [x20, #0x10]",
+                "20: ret",
+            ],
+            (),
+        ),
+        (
+            "one bit tested twice with the register written between",
+            (1, 0, True),
+            [
+                call,
+                "8: ldrb w13, [x20, #0x39b]",
+                "c: tbz w13, #0x2, 0x14 <_gadget+0x14>",
+                "10: ldr w12, [x20, #0x390]",
+                "14: ldrb w13, [x20, #0x39c]",
+                "18: tbz w13, #0x2, 0x20 <_gadget+0x20>",
+                "1c: str x12, [x20, #0x10]",
+                "20: ret",
+            ],
+            (),
+        ),
     ]
     problems = []
     for name, (calls, dead, stale), body, entries in cases:
@@ -317,15 +377,15 @@ def self_check() -> list[str]:
         if (found_calls, found_dead, bool(found)) != (calls, dead, stale):
             problems.append(
                 f"self-check: {name}: {found_calls} calls, {found_dead} on "
-                f"code no entry reaches, {len(found)} reads reported")
+                f"code no entry reaches, {len(found)} reads reported"
+            )
     return problems
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--objdump", required=True)
-    parser.add_argument("--object", nargs=2, metavar=("TARGET", "OBJECT"),
-                        required=True)
+    parser.add_argument("--object", nargs=2, metavar=("TARGET", "OBJECT"), required=True)
     arguments = parser.parse_args()
     problems = self_check()
     target, name = arguments.object
@@ -335,22 +395,27 @@ def main() -> int:
     elif not problems:
         listing = subprocess.run(
             [arguments.objdump, "-d", "-r", "--no-show-raw-insn", str(path)],
-            check=True, capture_output=True, text=True).stdout
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
         symbols = subprocess.run(
-            [arguments.objdump, "-t", str(path)],
-            check=True, capture_output=True, text=True).stdout
+            [arguments.objdump, "-t", str(path)], check=True, capture_output=True, text=True
+        ).stdout
         calls, dead, found = scan(listing, symbols)
-        problems += [f"{target}: {path.name}: {entry}"
-                     for entry in found[:SHOWN]]
+        problems += [f"{target}: {path.name}: {entry}" for entry in found[:SHOWN]]
         if len(found) > SHOWN:
             problems.append(f"{target}: ... and {len(found) - SHOWN} more")
         if calls == 0:
-            problems.append(f"{target}: {path.name}: no helper call found; "
-                            "this check has nothing to guard")
+            problems.append(
+                f"{target}: {path.name}: no helper call found; this check has nothing to guard"
+            )
         if not problems:
-            print(f"{target}: {path.name}: {calls} helper calls followed on "
-                  f"every path, {dead} on code no entry reaches; no register "
-                  "read before it is written again")
+            print(
+                f"{target}: {path.name}: {calls} helper calls followed on "
+                f"every path, {dead} on code no entry reaches; no register "
+                "read before it is written again"
+            )
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

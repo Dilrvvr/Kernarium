@@ -45,8 +45,10 @@ KERNEL = "virtio_gpu_dequeue_ctrl_func"
 HOST = "submit rejected unknown context"
 RESET_LABEL = "host GPU reset across the suspend"
 ERRORS_LABEL = "GPU errors across the suspend"
-NOT_ESTABLISHED = (f"the cause is not established: the log has no \"{RESET_LINE}\" line; on a launcher that does "
-                   "not print it, the known host reset looks like this")
+NOT_ESTABLISHED = (
+    f'the cause is not established: the log has no "{RESET_LINE}" line; on a launcher that does '
+    "not print it, the known host reset looks like this"
+)
 
 
 def diagnosis(text: str) -> str | None:

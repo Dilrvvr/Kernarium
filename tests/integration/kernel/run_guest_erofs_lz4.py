@@ -23,6 +23,7 @@ erofs-utils on the host.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -54,8 +55,22 @@ TOOL_TIMEOUT_SECONDS = 300
 # prefix still finds it there.
 TOOL_DIRECTORIES = ("/opt/homebrew/bin", "/usr/local/bin")
 WORDS = (
-    "erofs", "cluster", "folio", "alias", "linear", "page", "slot", "host",
-    "guest", "kernel", "frame", "shadow", "write", "back", "vmap", "decompress",
+    "erofs",
+    "cluster",
+    "folio",
+    "alias",
+    "linear",
+    "page",
+    "slot",
+    "host",
+    "guest",
+    "kernel",
+    "frame",
+    "shadow",
+    "write",
+    "back",
+    "vmap",
+    "decompress",
 )
 KERNEL_FAILURE = re.compile(
     r"\[\s*\d+\.\d+\].*(?:erofs.*(?:error|corrupt|fail)|WARNING:|BUG:|"
@@ -87,10 +102,12 @@ def file_contents(generator: random.Random, size: int) -> bytes:
         if generator.random() < 0.25:
             data += generator.randbytes(generator.randrange(64, 512))
         else:
-            data += " ".join(
-                generator.choice(WORDS)
-                for _ in range(generator.randrange(8, 64))
-            ).encode() + b"\n"
+            data += (
+                " ".join(
+                    generator.choice(WORDS) for _ in range(generator.randrange(8, 64))
+                ).encode()
+                + b"\n"
+            )
     return bytes(data[:size])
 
 
@@ -102,21 +119,20 @@ def build_image(directory: pathlib.Path) -> tuple[pathlib.Path, dict[str, str]]:
     sums = {}
     for index in range(FILES):
         name = f"file-{index:02d}"
-        contents = file_contents(
-            generator, generator.choice((3000, 9000, 70000, 260000, 600000))
-        )
+        contents = file_contents(generator, generator.choice((3000, 9000, 70000, 260000, 600000)))
         (source / name).write_bytes(contents)
         sums[name] = hashlib.sha256(contents).hexdigest()
     image = directory / "lz4.erofs"
     for command in (
         # mkfs.erofs defaults to the host's page size for its blocks; the
         # x86-64 LTP image, built on Linux, has 4 KiB blocks.
-        [find_tool("mkfs.erofs"), "--quiet", "-b4096", "-zlz4hc", str(image),
-         str(source)],
+        [find_tool("mkfs.erofs"), "--quiet", "-b4096", "-zlz4hc", str(image), str(source)],
         [find_tool("fsck.erofs"), str(image)],
     ):
         subprocess.run(
-            command, check=True, stdin=subprocess.DEVNULL,
+            command,
+            check=True,
+            stdin=subprocess.DEVNULL,
             timeout=TOOL_TIMEOUT_SECONDS,
         )
     return image, sums
@@ -131,8 +147,7 @@ def read_back(guest: Guest, sums: dict[str, str], label: str) -> list[str]:
         if match is not None:
             seen[match.group(2)] = match.group(1)
     failures = [
-        f"{label}: {name} reads as {seen.get(name, 'nothing')}, "
-        f"wrote {expected}"
+        f"{label}: {name} reads as {seen.get(name, 'nothing')}, wrote {expected}"
         for name, expected in sorted(sums.items())
         if seen.get(name) != expected
     ]
@@ -179,9 +194,7 @@ def main() -> int:
             for round in range(ROUNDS):
                 failures += read_back(guest, sums, f"round {round} first read")
                 failures += read_back(guest, sums, f"round {round} cached read")
-                guest.check_command(
-                    "sync; echo 3 > /proc/sys/vm/drop_caches", 60
-                )
+                guest.check_command("sync; echo 3 > /proc/sys/vm/drop_caches", 60)
             guest.check_command(f"umount {MOUNT}", 60)
             console = guest.output()[start:]
     failures += [

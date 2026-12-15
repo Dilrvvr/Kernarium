@@ -2,6 +2,14 @@
 
 import Darwin
 import Foundation
+import GuestHostCore
+
+/// What a file is, once its links are followed.
+struct FileFacts: Equatable, Sendable {
+    var isRegular: Bool
+    /// The logical size in bytes.
+    var size: UInt64
+}
 
 /// The file calls the snapshot store makes, as values, so that a test can have
 /// any of them fail with a real error and can look at the guest's files after
@@ -23,6 +31,47 @@ struct SnapshotFileOperations: Sendable {
     /// Whether the volume `url` is on can clone files; nil when it does not say.
     var volumeClones: @Sendable (_ url: URL) -> Bool?
     var measure = SnapshotMeasure.Primitives.live
+    /// The first `count` bytes of a file, or all of it when it is shorter. The
+    /// key store reads its index, journal, headers and key files through it,
+    /// each with the bound its format has, so that a file that is not what its
+    /// name says is never read whole; a test can see and fail those reads.
+    var read: @Sendable (_ file: URL, _ count: Int) throws -> Data = { file, count in
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: count) ?? Data()
+    }
+    /// What `file` is, following links: the call Repair sizes the data disk the
+    /// listing found with. A name that points nowhere is `ENOENT`.
+    var inspect: @Sendable (_ file: URL) throws -> FileFacts = { file in
+        var status = stat()
+        guard stat(file.path, &status) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return FileFacts(isRegular: status.st_mode & S_IFMT == S_IFREG, size: UInt64(max(0, status.st_size)))
+    }
+    /// Whether `url` is left out of backups, as its flag says now (a new URL
+    /// each time: a value read through an old one may be cached); nil when the
+    /// platform does not say. Repair reads the folder's choice through it.
+    var isExcludedFromBackup: @Sendable (_ url: URL) throws -> Bool? = { url in
+        try URL(fileURLWithPath: url.path, isDirectory: true).resourceValues(forKeys: [.isExcludedFromBackupKey])
+            .isExcludedFromBackup
+    }
+    /// The bytes a write can use on the volume `url` is on, or will be on while
+    /// it is not made yet (`HostStorage.freeBytes`); zero where the volume
+    /// cannot be read. Set Up checks the reserve through it.
+    var freeBytes: @Sendable (_ url: URL) -> UInt64 = { url in
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.path != "/" {
+            probe.deleteLastPathComponent()
+        }
+        return HostStorage.freeBytes(on: probe)
+    }
+    /// Renames `source` to the absent `destination`; a destination that exists
+    /// is `EEXIST` and stays as it is. The key store's files appear whole under
+    /// their names this way and are never overwritten.
+    var renameExclusive: @Sendable (_ source: URL, _ destination: URL) throws -> Void = { source, destination in
+        guard renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
 
     static let live = SnapshotFileOperations(
         createDirectory: { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true) },

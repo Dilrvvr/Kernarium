@@ -71,7 +71,7 @@ and sends the inputs needing more to the host.
  create mode 100644 FEXCore/Source/Interface/Core/JIT/EmbedderFloat.cpp
 
 diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
-index 95d8a0376bc0cbc013a6f4802471939320dad1ff..180f9bec24779b9682f6ff8c956aa3067edb4f18 100644
+index 7757eb28de31e683423a2f2b2d416fb4a592d209..ccdc1ae055fd8fb5d205b016ba607ea1f706dc67 100644
 --- a/FEXCore/Source/CMakeLists.txt
 +++ b/FEXCore/Source/CMakeLists.txt
 @@ -46,6 +46,7 @@ set(SRCS
@@ -83,7 +83,7 @@ index 95d8a0376bc0cbc013a6f4802471939320dad1ff..180f9bec24779b9682f6ff8c956aa306
    Interface/Core/JIT/MoveOps.cpp
    Interface/Core/JIT/VectorOps.cpp
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 01e5cb8f888b7d4d9eb81da01d654c06509c6fe1..47bf85df25a7baf353d22af9f4e5c8ebd4c4cfb7 100644
+index a0537b552e280a841b7a6cd12929251a355ff869..e6eb9698dd129fca5dde1aca2f50ef86f0636bce 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -141,6 +141,9 @@ public:
@@ -96,7 +96,7 @@ index 01e5cb8f888b7d4d9eb81da01d654c06509c6fe1..47bf85df25a7baf353d22af9f4e5c8eb
    void ExecuteEmbedded(FEXCore::Core::InternalThreadState* Thread, bool SingleInst) override;
  
    void ExecuteThread(FEXCore::Core::InternalThreadState* Thread) override;
-@@ -386,6 +389,8 @@ public:
+@@ -387,6 +390,8 @@ public:
  
    // Set by EnableEmbedding(): guest memory is behind the host's software TLB.
    bool Embedded {false};
@@ -106,7 +106,7 @@ index 01e5cb8f888b7d4d9eb81da01d654c06509c6fe1..47bf85df25a7baf353d22af9f4e5c8eb
    uint32_t StrictSplitLockMutex {};
  
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
-index a09e351bb899bfb3aaad584d567d9547460217e8..f4915a2230e289521f98ae09598d0ac5d53ce871 100644
+index 61750cca400d76f9a045f87010abfd22ac291cfc..77a8be131f71eb853d5c456f3b1702a77d82f786 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
 @@ -494,6 +494,37 @@ void Dispatcher::EmitDispatcher() {
@@ -147,7 +147,7 @@ index a09e351bb899bfb3aaad584d567d9547460217e8..f4915a2230e289521f98ae09598d0ac5
    }
  
    {
-@@ -2785,6 +2816,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
+@@ -2826,6 +2857,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
        Ptrs.EmbedderExit = EmbedderExitAddress;
        Ptrs.EmbedderExitNoSpill = EmbedderExitNoSpillAddress;
        Ptrs.EmbedderTLBMiss = EmbedderTLBMissAddress;
@@ -156,10 +156,10 @@ index a09e351bb899bfb3aaad584d567d9547460217e8..f4915a2230e289521f98ae09598d0ac5
      Ptrs.SignalReturnHandler = SignalHandlerReturnAddress;
      Ptrs.SignalReturnHandlerRT = SignalHandlerReturnAddressRT;
 diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
-index 3347a2308bf6e9f4332903bbd6e39b3125d2657f..59eff6ff0f7092c48908d9ccf68b0b4231b978b9 100644
+index 54f8900c63fccd950f8d940cd1d9a1945fc12a27..afa665138c0f1fe47ccf7d0d3375414f01f1d93f 100644
 --- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
 +++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
-@@ -97,6 +97,7 @@ private:
+@@ -100,6 +100,7 @@ private:
    uint64_t EmbedderExitAddress {};
    uint64_t EmbedderExitNoSpillAddress {};
    uint64_t EmbedderTLBMissAddress {};
@@ -511,10 +511,10 @@ index 0000000000000000000000000000000000000000..0b8fc0a0ab507a5e85f91a263e06c53e
 +
 +} // namespace FEXCore::CPU
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index 21cfb9810212da76b15258068d55891e1c06e225..b4f282dd4a99c2856a18936217a4be0e708d86ff 100644
+index d61221931edf4db6d6b38978aa72b73dad1c927f..7109cabd7e066f83b206515734227a03a4cc897e 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-@@ -212,6 +212,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
+@@ -213,6 +213,8 @@ void Arm64JITCore::EmitEmbedderColdSites() {
      br(TMP1);
    }
    EmbedderLoopSites.clear();
@@ -524,10 +524,10 @@ index 21cfb9810212da76b15258068d55891e1c06e225..b4f282dd4a99c2856a18936217a4be0e
  
  Arm64JITCore::EmbedderLoopSite* Arm64JITCore::EmbedderLoopBranch(ARMEmitter::BiDirectionalLabel* Target) {
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 78fd67c232e8849d9d3cec278f6e2b009702ef3d..cd3c256a7eb74aaefe88d89fe8106edc2a994f7a 100644
+index 8517d18e1a244321cab3e51c8a31d44fb9e94747..e73e00c33c921a483a6be377d448a090130b8ffb 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -973,6 +973,7 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+@@ -967,6 +967,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
    EmbedderColdSites.clear();
    EmbedderBudgetSites.clear();
    EmbedderLoopSites.clear();
@@ -536,7 +536,7 @@ index 78fd67c232e8849d9d3cec278f6e2b009702ef3d..cd3c256a7eb74aaefe88d89fe8106edc
    // A unit that runs no instruction still costs one, so a dispatch always
    // ends; 4095 bounds the cost to an immediate, above any unit's length.
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index f9e540613574e5490f57d761a8674eb91aae91b6..fedbd62cc4ddb3374ece521e4f86558ced685be5 100644
+index 4e04f5df6c4d22615907411838e9370169e056b2..1b56b8cfc64625349c7a58a1234ded9761f9a8c7 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -168,6 +168,29 @@ private:
@@ -570,10 +570,10 @@ index f9e540613574e5490f57d761a8674eb91aae91b6..fedbd62cc4ddb3374ece521e4f86558c
    // The instructions the unit runs from its entry to its end, which its entry
    // charges the budget for, and their offsets from the entry in order.
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index 94124b20f7b3ca2ffe2f86b5f8d2407db9075b85..a0c719d3575eaa1a3263fbfdd55356212fa24d8d 100644
+index 4c56c973569d1c389099e69e8f1b29f67789f654..e4e1e95c4f36bafa118713ae5921bb89ea7f0a62 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-@@ -147,9 +147,16 @@ DEF_OP(SetRoundingMode) {
+@@ -158,9 +158,16 @@ DEF_OP(SetRoundingMode) {
      bfi(ARMEmitter::Size::i64Bit, TMP1, TMP2, 22, 2);
    }
  
@@ -594,7 +594,7 @@ index 94124b20f7b3ca2ffe2f86b5f8d2407db9075b85..a0c719d3575eaa1a3263fbfdd5535621
    if (Op->SetDAZ && HostSupportsAFP) {
      // Extract DAZ from MXCSR and insert to in FPCR.FIZ
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 9c7d7bd91b363d345b924cceef012acb49a869b1..c50a870f041ec3c8462792c126616f3f2d2d4002 100644
+index e1a276b908d5b68c3e486bd149e13e59e6ca466a..17e3ae04f325fde0466666481d80c0520d146615 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 @@ -11,6 +11,7 @@
@@ -613,7 +613,7 @@ index 9c7d7bd91b363d345b924cceef012acb49a869b1..c50a870f041ec3c8462792c126616f3f
  #include <stddef.h>
  #include <utility>
  #include <xxhash.h>
-@@ -1399,6 +1401,7 @@ private:
+@@ -1434,6 +1436,7 @@ private:
    Ref CVTGPR_To_FPRImpl(OpcodeArgs, IR::OpSize DstElementSize, const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op);
  
    Ref DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t Mask, IR::OpSize ElementSize);
@@ -621,7 +621,7 @@ index 9c7d7bd91b363d345b924cceef012acb49a869b1..c50a870f041ec3c8462792c126616f3f
  
    Ref VDPPSOpImpl(OpcodeArgs, const X86Tables::DecodedOperand& Src1, const X86Tables::DecodedOperand& Src2, const X86Tables::DecodedOperand& Imm);
  
-@@ -1488,6 +1491,25 @@ private:
+@@ -1523,6 +1526,25 @@ private:
    Ref VectorScalarInsertALUOpImpl(OpcodeArgs, IROps IROp, IR::OpSize DstSize, IR::OpSize ElementSize,
                                    const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op, bool ZeroUpperBits);
  
@@ -648,7 +648,7 @@ index 9c7d7bd91b363d345b924cceef012acb49a869b1..c50a870f041ec3c8462792c126616f3f
                                         const X86Tables::DecodedOperand& Src1Op, const X86Tables::DecodedOperand& Src2Op, bool ZeroUpperBits);
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
-index b73a6c4c233ef3828a5684ca934420480d2ac160..5c41f2e775af7e5fcac3a5917b9c82f905d0ed0b 100644
+index dc373cea4ecf0db7c2cfccedd914733b3132d66d..9345e33a543df9e75e6fae01fb88bf3b735aa59e 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 @@ -190,13 +190,15 @@ void OpDispatchBuilder::AVX128_VectorALU(OpcodeArgs, IROps IROp, IR::OpSize Elem
@@ -801,7 +801,7 @@ index b73a6c4c233ef3828a5684ca934420480d2ac160..5c41f2e775af7e5fcac3a5917b9c82f9
    AVX128_StoreResult_WithOpSize(Op, Op->Dest, Result);
  }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651a3ff6417 100644
+index 77ec7962a46449c56e0c9d6358f273211cdcdd95..7236c2f760c95b7b90f0ee0120565a3663237b99 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -276,7 +276,7 @@ void OpDispatchBuilder::VectorALUOp(OpcodeArgs, IROps IROp, IR::OpSize ElementSi
@@ -975,7 +975,7 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
    }
  
    if (IsAVX) {
-@@ -3182,6 +3290,7 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
+@@ -3188,6 +3296,7 @@ void OpDispatchBuilder::FXRStoreOp(OpcodeArgs) {
  
    Ref MXCSR = _LoadMemGPR(OpSize::i32Bit, Mem, Constant(24), OpSize::i32Bit, MemOffsetType::SXTX, 1);
    RestoreMXCSRState(MXCSR);
@@ -983,15 +983,15 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
  }
  
  void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
-@@ -3251,6 +3360,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
+@@ -3257,6 +3366,7 @@ void OpDispatchBuilder::XRstorOpImpl(OpcodeArgs) {
        },
        [] { /* Intentionally do nothing*/ }, 2);
    }
 +  EmbedderFPModeCheck(Op);
  }
  
- void OpDispatchBuilder::RestoreX87State(Ref MemBase) {
-@@ -3411,6 +3521,7 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
+ void OpDispatchBuilder::RestoreX87State(OpcodeArgs, Ref MemBase) {
+@@ -3423,6 +3533,7 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
  void OpDispatchBuilder::LDMXCSR(OpcodeArgs) {
    Ref Dest = LoadSourceGPR_WithOpSize(Op, Op->Dest, OpSize::i32Bit, Op->Flags);
    RestoreMXCSRState(Dest);
@@ -999,7 +999,7 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
  }
  
  void OpDispatchBuilder::STMXCSR(OpcodeArgs) {
-@@ -3514,19 +3625,25 @@ void OpDispatchBuilder::MOVQ2DQ(OpcodeArgs, bool ToXMM) {
+@@ -3526,19 +3637,25 @@ void OpDispatchBuilder::MOVQ2DQ(OpcodeArgs, bool ToXMM) {
  }
  
  Ref OpDispatchBuilder::ADDSUBPOpImpl(OpSize Size, IR::OpSize ElementSize, Ref Src1, Ref Src2) {
@@ -1028,7 +1028,7 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
    }
  }
  
-@@ -3922,7 +4039,13 @@ void OpDispatchBuilder::VPMULHRSWOp(OpcodeArgs) {
+@@ -3934,7 +4051,13 @@ void OpDispatchBuilder::VPMULHRSWOp(OpcodeArgs) {
  Ref OpDispatchBuilder::HSUBPOpImpl(OpSize SrcSize, IR::OpSize ElementSize, Ref Src1, Ref Src2) {
    auto Even = _VUnZip(SrcSize, ElementSize, Src1, Src2);
    auto Odd = _VUnZip2(SrcSize, ElementSize, Src1, Src2);
@@ -1043,7 +1043,7 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
  }
  
  void OpDispatchBuilder::HSUBP(OpcodeArgs, IR::OpSize ElementSize) {
-@@ -4571,6 +4694,21 @@ void OpDispatchBuilder::AVXPHMINPOSUWOp(OpcodeArgs) {
+@@ -4583,6 +4706,21 @@ void OpDispatchBuilder::AVXPHMINPOSUWOp(OpcodeArgs) {
  }
  
  Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t Mask, IR::OpSize ElementSize) {
@@ -1065,7 +1065,7 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
    const auto SizeMask = [ElementSize]() {
      if (ElementSize == OpSize::i32Bit) {
        return 0b1111;
-@@ -4595,13 +4733,32 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
+@@ -4607,13 +4745,32 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
      return ZeroVec;
    }
  
@@ -1105,10 +1105,10 @@ index 10620b34bd72b72de4c432e4e0087bd96b31802c..7608cae3295418ed10e605e5305c5651
  
    // Now due a float reduction
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 3085e1da123515bdc131011f2d96b8c555585864..ccbb2fd36e0bd4cf31a93a40b076aed54c74959f 100644
+index 75a6e309030afa44109a9035a16276953ebef6ed..0760e40ddfe7157c8e46d5290278157ccf85833f 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -711,6 +711,14 @@
+@@ -717,6 +717,14 @@
          "HasSideEffects": true,
          "DestSize": "OpSize::i64Bit"
        },
@@ -1123,7 +1123,7 @@ index 3085e1da123515bdc131011f2d96b8c555585864..ccbb2fd36e0bd4cf31a93a40b076aed5
        "EmbedderProbe GPR:$Addr, u32:$Size": {
          "Desc": ["Embedded only: faults as a load of the Size bytes at Addr would, without loading.",
                   "An instruction that loads its operand in parts, such as FXRSTOR, probes the whole",
-@@ -1945,6 +1953,17 @@
+@@ -1952,6 +1960,17 @@
          "ElementSize": "ElementSize"
        },
  
@@ -1177,10 +1177,10 @@ index 693374099f2da4b8883b70fa0d2f3f64288398d9..7378ac143ad16c657075a9826092b170
     * @brief Runs a thread until it exits through an embedder exit.
     *
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index b6add6a8a8f5a66a80b1c8f5e535f208280ea7f0..7234a1d694cf4193a83b2bb7f0818fd868755bc3 100644
+index 7a1d17de09e3efaac665745a9db14af9d4f42be8..915df0508d4737a7161709b491edaab042639b89 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -359,6 +359,10 @@ enum EmbedderExitReason : uint32_t {
+@@ -389,6 +389,10 @@ enum EmbedderExitReason : uint32_t {
    // run what the store replaces: RIP names the storing instruction, which
    // has done nothing yet and runs again as a unit of its own.
    EMBEDDER_EXIT_CODE_WRITE = 6,
@@ -1191,7 +1191,7 @@ index b6add6a8a8f5a66a80b1c8f5e535f208280ea7f0..7234a1d694cf4193a83b2bb7f0818fd8
  };
  
  // Access info passed to the TLB-miss stub.
-@@ -388,6 +392,65 @@ constexpr uint8_t EMBEDDER_SIGNAL_SYSCALL = 0xFE;
+@@ -418,6 +422,65 @@ constexpr uint8_t EMBEDDER_SIGNAL_SYSCALL = 0xFE;
  // ... and for integer divide errors (#DE).
  constexpr uint8_t EMBEDDER_SIGNAL_DIVIDE = 0xFD;
  
@@ -1257,7 +1257,7 @@ index b6add6a8a8f5a66a80b1c8f5e535f208280ea7f0..7234a1d694cf4193a83b2bb7f0818fd8
  // REP MOVS/STOS performed by the host on behalf of the JIT.
  struct EmbedderStringOp {
    uint64_t Dest;
-@@ -438,6 +501,13 @@ struct JITPointers {
+@@ -477,6 +540,13 @@ struct JITPointers {
    uint64_t EmbedderStringHelper {};
    // uint64_t (*)(): a value from the host's random source for RDRAND and RDSEED.
    uint64_t EmbedderRandomHelper {};
@@ -1271,7 +1271,7 @@ index b6add6a8a8f5a66a80b1c8f5e535f208280ea7f0..7234a1d694cf4193a83b2bb7f0818fd8
  
    FallbackABIInfo FallbackHandlerPointers[FallbackHandlerIndex::OPINDEX_MAX];
    uint64_t NamedVectorConstantPointers[FEXCore::IR::NamedVectorConstant::NAMED_VECTOR_CONST_POOL_MAX];
-@@ -557,6 +627,8 @@ struct CpuStateFrame {
+@@ -597,6 +667,8 @@ struct CpuStateFrame {
      // access across a 16-byte granule, and the copy of a locked operand
      // across one.
      alignas(16) uint8_t Bounce[64] {};

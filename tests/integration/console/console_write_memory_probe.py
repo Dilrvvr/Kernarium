@@ -53,7 +53,7 @@ EVENT = re.compile(r"^\s*\S+-\d+\s+\[\d+\]\s+\S+\s+[\d.]+:\s+(\w+):")
 
 def record(index: int) -> bytes:
     body = f"R{index:06d}:" + "abcdefghijklmnopqrstuvwxyz0123456789" * 2
-    return (body[:RECORD - 1] + "\n").encode()
+    return (body[: RECORD - 1] + "\n").encode()
 
 
 def write(path: str, text: str) -> None:
@@ -120,7 +120,7 @@ def write_hvc(data: bytes, window: int) -> int:
     while written < len(data):
         end = min(written + window, len(data))
         while written < end:
-            count = os.write(descriptor, view[written:min(written + 4096, end)])
+            count = os.write(descriptor, view[written : min(written + 4096, end)])
             if count <= 0:
                 break
             written += count
@@ -147,7 +147,7 @@ def write_line(device: str, data: bytes) -> tuple[int, int, float]:
     view = memoryview(data)
     while written < len(data):
         try:
-            count = os.write(descriptor, view[written:written + 4096])
+            count = os.write(descriptor, view[written : written + 4096])
         except BlockingIOError:
             if held < 0:
                 held = written
@@ -177,10 +177,7 @@ def main() -> int:
     events, lost = allocations()
     hvc_stacks = [s for s in events if any(HVC_FRAME.match(f) for f in s)]
     line_stacks = [s for s in events if any(LINE_FRAME.match(f) for f in s)]
-    print(
-        f"CONSOLE_WRITES hvc={hvc} line={line} held={held} "
-        f"line_seconds={line_seconds:.2f}"
-    )
+    print(f"CONSOLE_WRITES hvc={hvc} line={line} held={held} line_seconds={line_seconds:.2f}")
     print(
         f"CONSOLE_ALLOCATIONS events={len(events)} hvc={len(hvc_stacks)} "
         f"line={len(line_stacks)} lost={lost}"

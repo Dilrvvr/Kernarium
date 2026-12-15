@@ -53,16 +53,22 @@ def synthetic_erofs_tree(files: tuple[str, ...]) -> bytes:
         struct.pack_into("<HHHHI", block, inode, 2 << 1, 0, 0o040755, 2, sizes[index])
         name_offset = 12 * len(listing)
         for position, (name, target, file_type) in enumerate(listing):
-            struct.pack_into("<QHB", block, inode + 32 + 12 * position,
-                             nids[target], name_offset, file_type)
+            struct.pack_into(
+                "<QHB", block, inode + 32 + 12 * position, nids[target], name_offset, file_type
+            )
             block[inode + 32 + name_offset : inode + 32 + name_offset + len(name)] = name.encode()
             name_offset += len(name.encode())
     return bytes(block)
 
 
-def synthetic_erofs_image(*, algorithms: int = 1 << 3, features: int = 0x3,
-                          block_bits: int = 12, sparse: bool = False,
-                          files: tuple[str, ...] = ()) -> bytes:
+def synthetic_erofs_image(
+    *,
+    algorithms: int = 1 << 3,
+    features: int = 0x3,
+    block_bits: int = 12,
+    sparse: bool = False,
+    files: tuple[str, ...] = (),
+) -> bytes:
     """The head of an EROFS image: the superblock at 1024, then the metadata of `files`.
 
     The defaults are what mkfs.erofs writes for zstd and 16 KiB clusters on 4 KiB
@@ -81,6 +87,7 @@ def synthetic_erofs_image(*, algorithms: int = 1 << 3, features: int = 0x3,
     header = struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, 4096, 4, 2, 0)
     return (
         header
-        + struct.pack("<HHII", 0xCAC1, 0, 1, 12 + 4096) + bytes(block)
+        + struct.pack("<HHII", 0xCAC1, 0, 1, 12 + 4096)
+        + bytes(block)
         + struct.pack("<HHII", 0xCAC3, 0, 3, 12)
     )

@@ -31,7 +31,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from guest import Guest  # noqa: E402
 from probe_runner import (  # noqa: E402
-    GUEST_DIRECTORY, X86_64, build_probes, parse_arguments)
+    GUEST_DIRECTORY,
+    X86_64,
+    build_probes,
+    parse_arguments,
+)
 
 
 PROBE = pathlib.Path(__file__).with_name("vnni_probe.cpp")
@@ -48,7 +52,8 @@ EXPECTED = (
 
 def main() -> int:
     arguments = parse_arguments(
-        __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld")
+        __doc__, compiler_help="clang driver with an x86-64 Linux target and ld.lld"
+    )
 
     payloads = build_probes(arguments.compiler, PROBE, PROBES)
     with Guest(

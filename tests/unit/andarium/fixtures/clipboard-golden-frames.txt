@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Golden frames of the clipboard wire, version 1 (vsock 5562): the contract between the Android image's clipboard
+# monitor and relay (android/lineage-24) and the host (Andarium/AndariumCore ClipboardProtocol.swift). The guest's
+# builder reads this file without Swift: every `frame` is read back as its `expect` line and encodes back to the same
+# bytes, and every `reject` is refused for its stated reason. The Swift codec's tests (ClipboardProtocolTests) and the C++
+# reader (tests/unit/andarium/clipboard_protocol_tests.cpp, which parses this file by the layouts below and shares no code
+# with the codec) read the same file. A reader ignores a line whose first word it does not know, so the file may grow.
+#
+# LINES
+#   const NAME VALUE                      a number of the contract
+#   kind NAME CODE DIRECTION flags=F body=B
+#                                         a frame kind: its code, who sends it (host-to-guest or guest-to-host), the flag
+#                                         bits that are valid for it (`-` for none) and whether it has a body
+#   frame NAME: HEX                       a whole frame, length field included
+#   expect NAME: KIND key=value ...       what the frame means (integers in decimal; flags as a comma list or `-`; plain and
+#                                         html as the hex of their UTF-8, `-` for no HTML, empty for an empty text)
+#   reject NAME by=END reason=R: HEX      bytes that END (host or guest, the end that reads them) must refuse as a protocol
+#                                         error, for reason R
+#
+# FRAME. Every number is little endian. A frame is a 44-byte header and, for SET and CLIP only, a body:
+#    0  4  length   u32  the bytes after this field: 40 for a frame with no body, 44 or more with one; at most max-length
+#    4  1  version  u8   1
+#    5  1  kind     u8   see the kind lines
+#    6  2  flags    u16  bit 0 sensitive (CLIP), bit 1 has-html (SET, CLIP), bit 2 applied (ACK), bit 3 reconcile (CLIP,
+#                        NOTICE), bit 4 based (SET), bit 5 deferred (NOTICE), bit 6 release (CLIP); every other bit is 0
+#    8  8  epoch    u64  the connection's identity, chosen by the monitor at connect; never 0
+#   16  8  session  u64  the monitor's session; never 0
+#   24  8  id       u64  per kind, below
+#   32  8  ref      u64  ACK: the id of the SET it answers. MARK_ECHO: the n of the MARK. HELLO_G and STATE: eligGen. SET
+#                        with based set: the host's androidSeq when it sent the SET. Every other frame: 0
+#   40  1  elig     u8   guest frames: 0 eligible, 1 locked, 2 setup, 3 switching, 4 ineligible. Host frames: 0
+#   41  1  clip     u8   guest frames: 0 empty, 1 text, 2 other. Host frames: 0
+#   42  1  reason   u8   NOTICE: 1 cleared, 2 not-text, 3 too-large, 4 locked, 5 setup, 6 switching, 7 ineligible,
+#                        8 bridge. A refused ACK (applied clear): those and 9 newer. Every other frame, and an applied
+#                        ACK: 0. 10 is unused
+#   43  1  reserved u8   0
+# BODY (SET and CLIP only): a u32 length of the plain text, the plain text as UTF-8, then, when has-html is set, the HTML as
+# UTF-8 to the end of the frame. When has-html is clear the plain text ends the frame. has-html with an empty plain text is
+# an error; has-html with an empty HTML is legal, and the host never sends one.
+#
+# ID. HELLO_H 0. SET: the request id, 1, 2, 3 ... per connection. MARK: n, 1, 2, 3 ... per connection. HELLO_G, STATE, CLIP,
+# NOTICE, ACK, MARK_ECHO: the monitor's mutation counter (seq) at the time; an ACK that is applied carries the seq of the
+# bridge's mutation.
+#
+# ELIG AND CLIP. HELLO_G and STATE carry the monitor's eligibility and the state of the foreground user's clip; a CLIP,
+# NOTICE or ACK carries clip (CLIP: text) and elig 0; MARK_ECHO carries 0 in both. A receiver accepts 0 to 4 in elig and 0 to 2
+# in clip on every guest frame and uses them only where the design's rows do (the host reads elig from STATE).
+#
+# KINDS. Host to guest: HELLO_H 1, SET 2, MARK 3. Guest to host: HELLO_G 17, STATE 18, CLIP 19, NOTICE 20, ACK 21,
+# MARK_ECHO 22. A receiver refuses a kind that its end does not receive.
+#
+# SIZE. The largest frame is max-length bytes after the length field: the 40-byte header, the 4-byte plain-text length and
+# max-body-bytes of text (plain plus HTML), which is what 131072 UTF-16 code units come to at 3 bytes each. The text of
+# a frame is at most max-utf16 UTF-16 code units, plain and HTML together. A receiver checks the length field before it
+# allocates, and the code units after it decodes. A SET above max-utf16 but within max-length is a legal frame, which the
+# guest refuses with an ACK (reason too-large). A CLIP above max-utf16 is a protocol error at the host: the guest sends a
+# NOTICE (reason too-large) in its place.
+#
+# PROTOCOL ERRORS. Each resets both legs of the connection. A frame is a protocol error when: its length is below 40, above
+# max-length, or not 40 for a kind without a body; its version is not 1; its kind is not valid for the direction; a flag bit
+# is not valid for the kind; reserved is not 0; elig, clip or reason is outside its table for the kind (see the layout);
+# epoch or session is 0; the plain-text length overruns the frame, or leaves bytes over while has-html is clear; the text is
+# not valid UTF-8 (no overlong form, no surrogate, nothing above U+10FFFF); or has-html is set with an empty plain text.
+# These are refusals of one frame, and every `reject` below holds one. The stateful errors come on top of them and are not
+# frames. On the host: an epoch that is not the connection's; a session that is not the host's once the handshake is done;
+# an ACK whose ref is 0 or above the last SET id sent; a MARK_ECHO whose ref is 0 or above the last MARK sent; any frame but
+# HELLO_G before it, and HELLO_G after. On the guest: an epoch or session that is not its own; a SET whose id is not above
+# the last SET id; a MARK whose n is not above the last n; any frame but HELLO_H before it, and HELLO_H after.
+#
+# The reasons of a `reject`: length, version, kind, flags, reserved, elig, clip, reason, identity (epoch or session 0), body,
+# utf8, html-without-text. A frame with two defects may be refused for either; every `reject` here has one.
+#
+# Frames at the limits that this file does not hold, for the readers to build: a frame of exactly max-length (a SET with
+# a plain text of max-body-bytes bytes: 131072 characters of 3 bytes each) is accepted; one byte more is refused for its
+# length; a CLIP of 131073 code units is refused, a SET of 131073 code units is accepted by the codec.
+
+const port 5562
+const version 1
+const header-bytes 44
+const min-length 40
+const max-length 393260
+const max-body-bytes 393216
+const max-utf16 131072
+
+kind HELLO_H 1 host-to-guest flags=- body=no
+kind SET 2 host-to-guest flags=has-html,based body=yes
+kind MARK 3 host-to-guest flags=- body=no
+kind HELLO_G 17 guest-to-host flags=- body=no
+kind STATE 18 guest-to-host flags=- body=no
+kind CLIP 19 guest-to-host flags=sensitive,has-html,reconcile,release body=yes
+kind NOTICE 20 guest-to-host flags=reconcile,deferred body=no
+kind ACK 21 guest-to-host flags=applied body=no
+kind MARK_ECHO 22 guest-to-host flags=- body=no
+
+# --- Host to guest
+
+# HELLO_H: the host opens the stream. Its epoch is the one the guest chose in HELLO_G, its session the one HELLO_G carried; id and ref are 0.
+frame hello-h: 28 00 00 00 01 01 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+expect hello-h: HELLO_H epoch=1234605616436508552 session=72623859790382856 id=0 ref=0 flags=- elig=0 clip=0 reason=0
+
+# SET 1: plain text "hello", no HTML, not based.
+frame set-text: 31 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 00 68 65 6c 6c 6f
+expect set-text: SET epoch=1234605616436508552 session=72623859790382856 id=1 ref=0 flags=- elig=0 clip=0 reason=0 plain=68656c6c6f html=-
+
+# SET 2: plain text "bold" and HTML "<b>bold</b>" (the HTML runs to the end of the frame).
+frame set-html: 3b 00 00 00 01 02 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 62 6f 6c 64 3c 62 3e 62 6f 6c 64 3c 2f 62 3e
+expect set-html: SET epoch=1234605616436508552 session=72623859790382856 id=2 ref=0 flags=has-html elig=0 clip=0 reason=0 plain=626f6c64 html=3c623e626f6c643c2f623e
+
+# SET 3, based: ref is the host's androidSeq (41) when it sent the SET.
+frame set-based: 32 00 00 00 01 02 10 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 03 00 00 00 00 00 00 00 29 00 00 00 00 00 00 00 00 00 00 00 06 00 00 00 6e 65 77 65 72 3f
+expect set-based: SET epoch=1234605616436508552 session=72623859790382856 id=3 ref=41 flags=based elig=0 clip=0 reason=0 plain=6e657765723f html=-
+
+# SET 4, based on androidSeq 0 (nothing seen yet): a based SET may carry ref 0.
+frame set-based-zero: 31 00 00 00 01 02 10 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05 00 00 00 66 69 72 73 74
+expect set-based-zero: SET epoch=1234605616436508552 session=72623859790382856 id=4 ref=0 flags=based elig=0 clip=0 reason=0 plain=6669727374 html=-
+
+# SET 5: plain text of 1-, 2-, 3- and 4-byte UTF-8 sequences, "aé€🙂" (5 UTF-16 code units, 10 UTF-8 bytes).
+frame set-multibyte: 36 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 00 61 c3 a9 e2 82 ac f0 9f 99 82
+expect set-multibyte: SET epoch=1234605616436508552 session=72623859790382856 id=5 ref=0 flags=- elig=0 clip=0 reason=0 plain=61c3a9e282acf09f9982 html=-
+
+# SET 6: an empty plain text is a legal frame (the guest decides what to do with it).
+frame set-empty-text: 2c 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 06 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+expect set-empty-text: SET epoch=1234605616436508552 session=72623859790382856 id=6 ref=0 flags=- elig=0 clip=0 reason=0 plain= html=-
+
+# SET 7: has-HTML with an empty HTML is legal: the HTML is what remains of the frame (here nothing). The host never sends one.
+frame set-empty-html: 2d 00 00 00 01 02 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
+expect set-empty-html: SET epoch=1234605616436508552 session=72623859790382856 id=7 ref=0 flags=has-html elig=0 clip=0 reason=0 plain=78 html=
+
+# MARK 5.
+frame mark: 28 00 00 00 01 03 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+expect mark: MARK epoch=1234605616436508552 session=72623859790382856 id=5 ref=0 flags=- elig=0 clip=0 reason=0
+
+# --- Guest to host
+
+# HELLO_G: the monitor's first frame on a connection: id = seq 7, ref = eligGen 3, eligible, the clip of U is text.
+frame hello-g: 28 00 00 00 01 11 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 07 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 00 01 00 00
+expect hello-g: HELLO_G epoch=1234605616436508552 session=72623859790382856 id=7 ref=3 flags=- elig=0 clip=1 reason=0
+
+# STATE: seq 7, eligGen 4, locked (1), the clip of U is text (1).
+frame state-locked: 28 00 00 00 01 12 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 07 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 01 01 00 00
+expect state-locked: STATE epoch=1234605616436508552 session=72623859790382856 id=7 ref=4 flags=- elig=1 clip=1 reason=0
+
+# STATE: seq 0, eligGen 5, switching (3), the clip is empty (0).
+frame state-switching: 28 00 00 00 01 12 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 00 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00 03 00 00 00
+expect state-switching: STATE epoch=1234605616436508552 session=72623859790382856 id=0 ref=5 flags=- elig=3 clip=0 reason=0
+
+# CLIP 8: plain text "from android", not sensitive. clip = text (1).
+frame clip-plain: 38 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 08 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 0c 00 00 00 66 72 6f 6d 20 61 6e 64 72 6f 69 64
+expect clip-plain: CLIP epoch=1234605616436508552 session=72623859790382856 id=8 ref=0 flags=- elig=0 clip=1 reason=0 plain=66726f6d20616e64726f6964 html=-
+
+# CLIP 9: sensitive (EXTRA_IS_SENSITIVE) with HTML.
+frame clip-html-sensitive: 3f 00 00 00 01 13 03 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 09 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 06 00 00 00 73 65 63 72 65 74 3c 69 3e 73 65 63 72 65 74 3c 2f 69 3e
+expect clip-html-sensitive: CLIP epoch=1234605616436508552 session=72623859790382856 id=9 ref=0 flags=sensitive,has-html elig=0 clip=1 reason=0 plain=736563726574 html=3c693e7365637265743c2f693e
+
+# CLIP 10: the reconcile report after HELLO_H (flag reconcile).
+frame clip-reconcile: 31 00 00 00 01 13 08 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0a 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 05 00 00 00 61 67 61 69 6e
+expect clip-reconcile: CLIP epoch=1234605616436508552 session=72623859790382856 id=10 ref=0 flags=reconcile elig=0 clip=1 reason=0 plain=616761696e html=-
+
+# CLIP 11: the content of a copy that a lock held back, sent when Android is eligible again (flags release and reconcile).
+frame clip-release: 35 00 00 00 01 13 48 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0b 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 09 00 00 00 68 65 6c 64 20 62 61 63 6b
+expect clip-release: CLIP epoch=1234605616436508552 session=72623859790382856 id=11 ref=0 flags=reconcile,release elig=0 clip=1 reason=0 plain=68656c64206261636b html=-
+
+# CLIP 12: "日本語🙂" (5 UTF-16 code units).
+frame clip-multibyte: 39 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 0d 00 00 00 e6 97 a5 e6 9c ac e8 aa 9e f0 9f 99 82
+expect clip-multibyte: CLIP epoch=1234605616436508552 session=72623859790382856 id=12 ref=0 flags=- elig=0 clip=1 reason=0 plain=e697a5e69cace8aa9ef09f9982 html=-
+
+# NOTICE 13: reason cleared (1), the clip is empty.
+frame notice-cleared: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00
+expect notice-cleared: NOTICE epoch=1234605616436508552 session=72623859790382856 id=13 ref=0 flags=- elig=0 clip=0 reason=1
+
+# NOTICE 14: reason not-text (2), the clip is other (2).
+frame notice-not-text: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0e 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 02 00
+expect notice-not-text: NOTICE epoch=1234605616436508552 session=72623859790382856 id=14 ref=0 flags=- elig=0 clip=2 reason=2
+
+# NOTICE 15: reason too-large (3), the clip is text.
+frame notice-too-large: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 03 00
+expect notice-too-large: NOTICE epoch=1234605616436508552 session=72623859790382856 id=15 ref=0 flags=- elig=0 clip=1 reason=3
+
+# NOTICE 16: a copy made while eligible whose content a lock held back: reason locked (4), flag deferred.
+frame notice-deferred: 28 00 00 00 01 14 20 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 10 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 04 00
+expect notice-deferred: NOTICE epoch=1234605616436508552 session=72623859790382856 id=16 ref=0 flags=deferred elig=0 clip=1 reason=4
+
+# NOTICE 17: the reconcile report that says Android holds text the host sent: reason bridge (8), flag reconcile.
+frame notice-bridge: 28 00 00 00 01 14 08 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 11 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 08 00
+expect notice-bridge: NOTICE epoch=1234605616436508552 session=72623859790382856 id=17 ref=0 flags=reconcile elig=0 clip=1 reason=8
+
+# ACK applied: ref = the SET id answered (2), id = seq 18 of the bridge's mutation, the clip is text.
+frame ack-applied: 28 00 00 00 01 15 04 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 12 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 01 00 00
+expect ack-applied: ACK epoch=1234605616436508552 session=72623859790382856 id=18 ref=2 flags=applied elig=0 clip=1 reason=0
+
+# ACK refused: ref 3, id = seq 19, reason locked (4).
+frame ack-refused-locked: 28 00 00 00 01 15 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 13 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 00 01 04 00
+expect ack-refused-locked: ACK epoch=1234605616436508552 session=72623859790382856 id=19 ref=3 flags=- elig=0 clip=1 reason=4
+
+# ACK refused: ref 3, id = seq 20, reason newer (9): Android's clipboard changed since the SET's ref.
+frame ack-refused-newer: 28 00 00 00 01 15 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 14 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00 00 01 09 00
+expect ack-refused-newer: ACK epoch=1234605616436508552 session=72623859790382856 id=20 ref=3 flags=- elig=0 clip=1 reason=9
+
+# MARK_ECHO: ref = n 5, id = seq 21.
+frame mark-echo: 28 00 00 00 01 16 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 15 00 00 00 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00
+expect mark-echo: MARK_ECHO epoch=1234605616436508552 session=72623859790382856 id=21 ref=5 flags=- elig=0 clip=0 reason=0
+
+# --- Frames a receiver refuses (a protocol error: both legs reset)
+
+# version 2.
+reject bad-version by=host reason=version: 28 00 00 00 02 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00
+
+# version 0.
+reject bad-version-set by=guest reason=version: 2d 00 00 00 00 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
+
+# Kind 0.
+reject unknown-kind-0 by=host reason=kind: 28 00 00 00 01 00 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# Kind 4 (the host kinds are 1 to 3).
+reject unknown-kind-4 by=guest reason=kind: 28 00 00 00 01 04 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# Kind 23 (the guest kinds are 17 to 22).
+reject unknown-kind-23 by=host reason=kind: 28 00 00 00 01 17 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# A SET is a host frame; the host does not accept one.
+reject host-kind-to-host by=host reason=kind: 2d 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
+
+# A CLIP is a guest frame; the guest does not accept one.
+reject guest-kind-to-guest by=guest reason=kind: 2d 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78
+
+# The applied bit (4) on a CLIP.
+reject flag-applied-on-clip by=host reason=flags: 2d 00 00 00 01 13 04 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78
+
+# The sensitive bit (1) on a SET.
+reject flag-sensitive-on-set by=guest reason=flags: 2d 00 00 00 01 02 01 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78
+
+# The deferred bit (32) on a CLIP.
+reject flag-deferred-on-clip by=host reason=flags: 2d 00 00 00 01 13 20 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78
+
+# The release bit (64) on a NOTICE.
+reject flag-release-on-notice by=host reason=flags: 28 00 00 00 01 14 40 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00
+
+# The based bit (16) on a MARK.
+reject flag-based-on-mark by=guest reason=flags: 28 00 00 00 01 03 10 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# The has-HTML bit (2) on a MARK_ECHO, which has no body.
+reject flag-html-on-mark-echo by=host reason=flags: 28 00 00 00 01 16 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# Bit 7, which no kind uses.
+reject flag-bit-7 by=host reason=flags: 28 00 00 00 01 12 80 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# Bit 15, which no kind uses.
+reject flag-bit-15 by=guest reason=flags: 28 00 00 00 01 03 00 80 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# has-HTML set on a CLIP that has no body at all (length 40): the plain-text length is missing.
+reject clip-without-body by=host reason=body: 28 00 00 00 01 13 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00
+
+# The reserved byte is 1.
+reject reserved-set by=host reason=reserved: 28 00 00 00 01 16 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 01
+
+# A STATE whose elig is 5 (the values are 0 to 4).
+reject elig-5 by=host reason=elig: 28 00 00 00 01 12 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 05 00 00 00
+
+# A host frame with elig 1 (host frames carry 0).
+reject elig-on-host-frame by=guest reason=elig: 28 00 00 00 01 03 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00
+
+# A STATE whose clip is 3 (the values are 0 to 2).
+reject clip-3 by=host reason=clip: 28 00 00 00 01 12 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 03 00 00
+
+# A host frame with clip 1 (host frames carry 0).
+reject clip-on-host-frame by=guest reason=clip: 2d 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 01 00 00 00 78
+
+# A NOTICE without a reason.
+reject notice-reason-0 by=host reason=reason: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# A NOTICE with reason 9, which only a refused ACK has.
+reject notice-reason-9 by=host reason=reason: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 09 00
+
+# A NOTICE with reason 10, which is unused.
+reject notice-reason-10 by=host reason=reason: 28 00 00 00 01 14 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00
+
+# A refused ACK (applied not set) without a reason.
+reject ack-refused-reason-0 by=host reason=reason: 28 00 00 00 01 15 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# A refused ACK with reason 10.
+reject ack-refused-reason-10 by=host reason=reason: 28 00 00 00 01 15 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 0a 00
+
+# An applied ACK with a reason.
+reject ack-applied-with-reason by=host reason=reason: 28 00 00 00 01 15 04 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 04 00
+
+# A CLIP with a reason.
+reject clip-with-reason by=host reason=reason: 2d 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 01 00 01 00 00 00 78
+
+# A host frame with a reason.
+reject host-frame-with-reason by=guest reason=reason: 28 00 00 00 01 03 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00
+
+# Epoch 0 (an epoch is never 0).
+reject epoch-zero by=host reason=identity: 28 00 00 00 01 16 00 00 00 00 00 00 00 00 00 00 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+
+# Session 0 (a session is never 0).
+reject session-zero by=guest reason=identity: 28 00 00 00 01 01 00 00 88 77 66 55 44 33 22 11 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# A length of 39: the header alone is 40 bytes after the length field.
+reject length-below-header by=host reason=length: 27 00 00 00 01 16 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00
+
+# A length of 393261, one over the largest frame. A receiver refuses it from these 4 bytes, before it allocates.
+reject length-over-max by=host reason=length: 2d 00 06 00
+
+# A length of 4294967295, from these 4 bytes alone.
+reject length-huge by=guest reason=length: ff ff ff ff
+
+# A MARK_ECHO that carries 4 bytes of body: only SET and CLIP have one.
+reject body-on-bodyless-kind by=host reason=length: 2c 00 00 00 01 16 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# A SET of length 40: no plain-text length at all.
+reject set-without-body by=guest reason=body: 28 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# A SET whose body is 3 bytes, too short for the plain-text length.
+reject set-short-body by=guest reason=body: 2b 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+
+# A SET whose plain-text length (6) is more than the 5 bytes that follow.
+reject plain-length-overruns by=guest reason=body: 31 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 06 00 00 00 68 65 6c 6c 6f
+
+# A SET whose plain text ends before the frame does, with has-HTML clear.
+reject trailing-bytes-without-html by=guest reason=body: 31 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 68 65 6c 6c 6f
+
+# A plain text that is the byte 0xFF.
+reject bad-utf8-plain by=guest reason=utf8: 2d 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 ff
+
+# A plain text that is the overlong C0 80.
+reject bad-utf8-overlong by=host reason=utf8: 2e 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 02 00 00 00 c0 80
+
+# A plain text that is the encoded surrogate ED A0 80.
+reject bad-utf8-surrogate by=host reason=utf8: 2f 00 00 00 01 13 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 03 00 00 00 ed a0 80
+
+# A plain text that ends inside a 3-byte sequence (E2 82).
+reject bad-utf8-truncated by=guest reason=utf8: 2e 00 00 00 01 02 00 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 e2 82
+
+# A SET whose HTML is the byte 0x80.
+reject bad-utf8-html by=guest reason=utf8: 2e 00 00 00 01 02 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 78 80
+
+# has-HTML set with an empty plain text.
+reject html-with-empty-plain by=guest reason=html-without-text: 34 00 00 00 01 02 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3c 62 3e 78 3c 2f 62 3e
+
+# has-HTML set on a CLIP with an empty plain text.
+reject clip-html-with-empty-plain by=host reason=html-without-text: 34 00 00 00 01 13 02 00 88 77 66 55 44 33 22 11 08 07 06 05 04 03 02 01 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 3c 62 3e 78 3c 2f 62 3e

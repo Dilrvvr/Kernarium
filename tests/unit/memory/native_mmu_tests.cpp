@@ -1204,7 +1204,7 @@ void test_shadow_slots_and_direct_maps_share_global_ownership()
 	errno = 0;
 	require(darwin_uml_vm_sync_from_backing(base) == -1 && errno == EBUSY,
 		"foreign bridge sync accepted another domain's direct slot");
-	require(direct_owner.sync_direct(base, guest_page_size) == 0,
+	require(direct_owner.sync_direct_unless_shadow(base, guest_page_size) == 0,
 		"direct owner could not sync its own slot");
 	require(direct_owner.protect_direct(base, slot.size(), PROT_READ) == 0,
 		"valid full-slot direct protect failed");

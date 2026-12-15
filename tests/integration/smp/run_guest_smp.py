@@ -3,6 +3,7 @@
 """Verify that Darwin UML runs guest work on multiple host cores."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -56,18 +57,18 @@ def main() -> int:
         guest.check_command(
             "for cpu in /sys/devices/system/cpu/cpu[0-9]*; do "
             "id=${cpu##*cpu}; "
-            "test \"$(cat \"$cpu/topology/physical_package_id\")\" = 0 || exit 1; "
-            "test \"$(cat \"$cpu/topology/core_id\")\" = \"$id\" || exit 1; "
-            "test \"$(cat \"$cpu/topology/thread_siblings_list\")\" = \"$id\" "
+            'test "$(cat "$cpu/topology/physical_package_id")" = 0 || exit 1; '
+            'test "$(cat "$cpu/topology/core_id")" = "$id" || exit 1; '
+            'test "$(cat "$cpu/topology/thread_siblings_list")" = "$id" '
             "|| exit 1; "
             "done; echo TOPOLOGY_OK",
             expected="TOPOLOGY_OK",
         )
         guest.check_command(
             ": >/tmp/uml-smp-pids; i=0; "
-            f"while [ \"$i\" -lt {expected_cpus} ]; do "
+            f'while [ "$i" -lt {expected_cpus} ]; do '
             "sh -c 'while :; do :; done' & "
-            "echo \"$!\" >>/tmp/uml-smp-pids; "
+            'echo "$!" >>/tmp/uml-smp-pids; '
             "i=$((i + 1)); "
             "done",
         )
@@ -87,23 +88,18 @@ def main() -> int:
             f"{elapsed:.2f}s wall ({utilization:.2f} cores)",
             flush=True,
         )
-        minimum_utilization = (
-            0.75 if expected_cpus == 1 else max(1.25, expected_cpus * 0.5)
-        )
+        minimum_utilization = 0.75 if expected_cpus == 1 else max(1.25, expected_cpus * 0.5)
         if utilization < minimum_utilization:
             raise RuntimeError(
                 f"{expected_cpus} runnable guest processes used only "
                 f"{utilization:.2f} host cores; expected at least "
                 f"{minimum_utilization:.2f}"
             )
-        wakeup_payload = (
-            pathlib.Path(__file__).with_name("guest_ipi_wakeup.py").read_text()
-        )
+        wakeup_payload = pathlib.Path(__file__).with_name("guest_ipi_wakeup.py").read_text()
         wakeup_command = shlex.quote(f"exec({wakeup_payload!r})")
         guest.check_command(
             f"python3 -c {wakeup_command} {expected_cpus}",
-            expected=f"IPI_WAKEUP_OK {expected_cpus * 2000}\n"
-            f"IPI_WAKEUP_OK {expected_cpus * 8000}",
+            expected=f"IPI_WAKEUP_OK {expected_cpus * 2000}\nIPI_WAKEUP_OK {expected_cpus * 8000}",
         )
         if expected_cpus > 1:
             guest.check_command(

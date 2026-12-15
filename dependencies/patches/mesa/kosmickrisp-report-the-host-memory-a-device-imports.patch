@@ -27,17 +27,35 @@ device makes itself leaves the count alone.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
+ src/kosmickrisp/vulkan/kk_device.h            |   6 +
  src/kosmickrisp/vulkan/kk_device_memory.c     |   9 ++
  src/kosmickrisp/vulkan/kk_device_memory.h     |   4 +
  .../vulkan/kk_device_memory_pool.c            |  25 ++++
  .../vulkan/kk_device_memory_pool.h            |   9 ++
- src/kosmickrisp/vulkan/meson.build            |   2 +
+ src/kosmickrisp/vulkan/meson.build            |  21 +++
  .../vulkan/tests/test_imported_host_memory.m  | 130 ++++++++++++++++++
- 6 files changed, 179 insertions(+)
+ 7 files changed, 204 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
 
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index d546370e5004852858bee65a2163f1d5f5fda088..4d35dfb458f3e98c19f84f5c3db8e46d8c4cd7c7 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -221,6 +221,12 @@ bool kk_device_pooled(const struct kk_device *dev);
+ bool kk_device_pool_reserve(const struct kk_device *dev, VkDeviceSize size);
+ void kk_device_pool_release(const struct kk_device *dev, VkDeviceSize size);
+ VkDeviceSize kk_device_pool_headroom(const struct kk_device *dev);
++/* The process-wide count of host memory the devices import by pointer: added
++ * once Metal has made its buffer over the memory and subtracted before the
++ * buffer is released, so Metal's allocation counter never holds an import
++ * the count does not. */
++void kk_imported_host_memory_add(uint64_t bytes);
++void kk_imported_host_memory_sub(uint64_t bytes);
+ 
+ static inline struct kk_physical_device *
+ kk_device_physical(const struct kk_device *dev)
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
-index b75375dce7d3b90125dcfc5abaa482bce07dee11..d2c61b38446fba7081421308416afa7305300b36 100644
+index 04d12a05f254bbe51b7d539bc1e77f72b79c880a..8c53d68337dfbcb45ee90f7d90fe74d50dac486e 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.c
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.c
 @@ -138,6 +138,12 @@ kk_AllocateMemory(VkDevice device, const VkMemoryAllocateInfo *pAllocateInfo,
@@ -53,7 +71,7 @@ index b75375dce7d3b90125dcfc5abaa482bce07dee11..d2c61b38446fba7081421308416afa73
        }
  
        mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
-@@ -187,6 +193,9 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
+@@ -190,6 +196,9 @@ kk_FreeMemory(VkDevice device, VkDeviceMemory _mem,
                               mem->bo->gpu, mem->bo->size_B,
                               VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
  
@@ -64,7 +82,7 @@ index b75375dce7d3b90125dcfc5abaa482bce07dee11..d2c61b38446fba7081421308416afa73
  
     vk_device_memory_destroy(&dev->vk, pAllocator, &mem->vk);
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory.h b/src/kosmickrisp/vulkan/kk_device_memory.h
-index 3fd99f4e63b214972052d56e84208a4607c63e0b..24b2cc021c39c04f8d3d0f5143bc36bda157c7d7 100644
+index a5dc874964d07e3ac128c6162047bcdfaa377939..fe2a317b63e9eef05d2826cb646347663213aa7c 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory.h
 @@ -22,6 +22,10 @@ struct kk_device_memory {
@@ -112,12 +130,12 @@ index 4235d84f22579f0b61c2dc35eb75cf091699c993..3d0a9095d622cdc67ef400923e15ad25
 +   return p_atomic_read(&kk_imported_host_memory_B);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_device_memory_pool.h b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-index 98314ff2379420c0b1776186e08225edb7f7f46a..d2f90139e898f7e8645462889f6c760ed91ab6be 100644
+index f4f6b6a01d8b777d28647d2e93b7301f3851e8fa..a6b8d4ffcaa741db4c0931a2b50ba82f3f266882 100644
 --- a/src/kosmickrisp/vulkan/kk_device_memory_pool.h
 +++ b/src/kosmickrisp/vulkan/kk_device_memory_pool.h
-@@ -88,6 +88,15 @@ void kk_set_device_memory_pool(const VkDeviceMemoryPoolCreateInfoKK *pPool);
-  * a queue's or the pool's, so any thread may call it. */
- uint64_t kk_release_cached_memory(void);
+@@ -76,6 +76,15 @@ typedef struct VkDeviceMemoryPoolCreateInfoKK {
+  * pUserData may be released after it. Exported by the driver library. */
+ void kk_set_device_memory_pool(const VkDeviceMemoryPoolCreateInfoKK *pPool);
  
 +/* The bytes of host memory the process's devices hold by import: memory that
 + * exists already and a device maps by its address
@@ -132,18 +150,37 @@ index 98314ff2379420c0b1776186e08225edb7f7f46a..d2f90139e898f7e8645462889f6c760e
  }
  #endif
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 4848d4df6c0621a09e1079a39245bf610de5dab5..0115bd86975f8a3873c20ada3be4d2ed3f6f801a 100644
+index 300a147baec9ed4398f46183aaf6cfa20787560a..1d4b9879c10b1b628b848984028badb962b7631b 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -482,6 +482,8 @@ if with_tests
-        [kk_metal_frameworks], ['-Wno-unused-function']],
-       ['command_allocator_budget', ['test_command_allocator_budget.c'], 60,
-        [], []],
-+      ['imported_host_memory', ['test_imported_host_memory.m'], 60,
-+       [kk_metal_frameworks], []],
-       ['command_buffer_consolidation', ['test_command_buffer_consolidation.c'],
-        60, [], []],
-       ['raster_discard', ['test_raster_discard.cpp', 'raster_discard_state.c'],
+@@ -351,6 +351,27 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 60,
+     )
++    test(
++      'kosmickrisp_imported_host_memory',
++      executable(
++        'test_kosmickrisp_imported_host_memory',
++        files('tests/test_imported_host_memory.m'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_mtl_bridge,
++          idep_nir,
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
+     # Queue commits against residency set writes on another thread, under
+     # the shader validation that walks the set's heaps in each commit.
+     test(
 diff --git a/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m b/src/kosmickrisp/vulkan/tests/test_imported_host_memory.m
 new file mode 100644
 index 0000000000000000000000000000000000000000..edcb6025eeb271e454bda910af1bcebe5be3894c

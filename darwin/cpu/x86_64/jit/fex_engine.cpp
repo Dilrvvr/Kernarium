@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "cpu/x86_64/jit/fex_engine.hpp"
 
+#include "code_memory.hpp"
+#include "translated_code_store.hpp"
 #include "cpu/jit_memory/executable_memory.hpp"
+#include "cpu/x86_64/code_page_digest.hpp"
 #include "cpu/x86_64/code_page_registry.hpp"
 #include "cpu/x86_64/cpuid.hpp"
+#include "cpu/x86_64/timestamp.hpp"
 #include "cpu/x86_64/decoder.hpp"
 #include "cpu/x86_64/fp_model.hpp"
 #include "cpu/x86_64/segments.hpp"
 #include "cpu/x86_64/split_operand_lock.hpp"
 
 #include <FEXCore/Config/Config.h>
+#include <FEXCore/Core/CodeCache.h>
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Core/HostFeatures.h>
 #include <FEXCore/Core/SignalDelegator.h>
 #include <FEXCore/Core/X86Enums.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <FEXCore/fextl/memory.h>
+#include <FEXCore/HLE/SourcecodeResolver.h>
 #include <FEXCore/HLE/SyscallHandler.h>
 #include <FEXCore/Utils/AllocatorHooks.h>
 #include <FEXCore/Utils/LogManager.h>
@@ -27,10 +34,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <mach/mach_time.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -52,9 +67,15 @@ constexpr std::int64_t maximum_dispatch_budget = 64 * 1024;
 constexpr std::size_t callret_size = Core::InternalThreadState::CALLRET_STACK_SIZE;
 static_assert(callret_size / 2 >= maximum_dispatch_budget * 16,
 	"a dispatch cannot leave the call-return stack");
-/* Address spaces one vCPU keeps translations for at once, in each store
- * ordering and floating-point mode it runs them in. */
-constexpr std::size_t maximum_spaces = 8;
+/* The address spaces one vCPU keeps translations for at once, in each store
+ * ordering and floating-point mode it runs them in, is
+ * FexEngineOptions::maximum_spaces, `default_maximum_spaces` if the options
+ * state none. */
+/* A debugger-prepared region is a fixed budget, so no code buffer grows into
+ * it and no lookup cache is left to its default. These are the sizes a
+ * process that sets none gets; the runtime's geometry sets them. */
+constexpr std::uint32_t region_code_buffer_bytes = 2U * 1024U * 1024U;
+constexpr std::uint32_t region_lookup_l1_entries = 64U * 1024U;
 
 constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 
@@ -70,9 +91,11 @@ constexpr std::uint64_t user_rflags_mask = 0x0000'0000'003f'7fd5ULL;
 	return enabled;
 }
 
-void fex_message(LogMan::DebugLevels, const char *message)
+void fex_message(LogMan::DebugLevels level, const char *message)
 {
-	if (trace_enabled())
+	/* An assertion message precedes FEXCore's trap, which is all that is
+	 * left of it otherwise. */
+	if (level == LogMan::ASSERT || trace_enabled())
 		std::fprintf(stderr, "Darwin x86 JIT: FEXCore: %s\n", message);
 }
 
@@ -99,11 +122,27 @@ void initialize_fex_once()
 		LogMan::Throw::InstallHandler(fex_throw);
 		/* FEXCore maps no executable memory of its own on Apple: the one
 		 * owner in this process serves its code buffers. */
-		FEXCore::Allocator::SetExecutableMemoryHooks({
-			.Allocate = &::uml::cpu::jit_memory::allocate,
-			.Free = &::uml::cpu::jit_memory::release,
-			.SetWritable = &::uml::cpu::jit_memory::set_writable,
-		});
+		if (::uml::cpu::jit_memory::debugger_route()) {
+			/* A region is a fixed budget written through an alias the
+			 * process is charged for: the engine's CodeMemory sits between
+			 * FEXCore and the owner (code_memory.hpp). */
+			namespace hooks = ::uml::cpu::x86_64::jit::code_memory_hooks;
+			FEXCore::Allocator::SetExecutableMemoryHooks({
+				.Allocate = &hooks::allocate,
+				.Free = &hooks::release,
+				.SetWritable = &hooks::set_writable,
+				.WritableAlias = &hooks::writable_alias,
+				.InvalidateInstructionCache = &hooks::invalidate_instruction_cache,
+			});
+		} else {
+			FEXCore::Allocator::SetExecutableMemoryHooks({
+				.Allocate = &::uml::cpu::jit_memory::allocate,
+				.Free = &::uml::cpu::jit_memory::release,
+				.SetWritable = &::uml::cpu::jit_memory::set_writable,
+				.WritableAlias = &::uml::cpu::jit_memory::writable_alias,
+				.InvalidateInstructionCache = &::uml::cpu::jit_memory::invalidate_instruction_cache,
+			});
+		}
 		FEXCore::Config::Initialize();
 		using FEXCore::Config::Set;
 		namespace C = FEXCore::Config;
@@ -114,6 +153,9 @@ void initialize_fex_once()
 		/* Full 80-bit x87 is a product requirement. */
 		Set(C::CONFIG_X87REDUCEDPRECISION, "0");
 		Set(C::CONFIG_IS64BIT_MODE, "1");
+		/* No second-level lookup cache: its reservation and backing are
+		 * address space and memory the engine never uses. */
+		Set(C::CONFIG_DISABLEL2CACHE, "1");
 	});
 }
 
@@ -133,7 +175,7 @@ void initialize_fex_once()
 	features.SupportsRAND = false;
 	/* AVX and AVX2 run as pairs of 128-bit operations on hosts without
 	 * 256-bit SVE. */
-	features.SupportsAVX = true;
+	features.ProcessFeatures.SupportsAVX = true;
 	features.SupportsSHA = host.has(ArmFeature::sha1) && host.has(ArmFeature::sha256);
 	features.SupportsPMULL_128Bit = host.has(ArmFeature::pmull);
 	features.SupportsCSSC = host.has(ArmFeature::cssc);
@@ -159,7 +201,7 @@ void initialize_fex_once()
 	features.SupportsFloatExceptions = false;
 	features.SupportsCacheMaintenanceOps = false;
 	features.SupportsCPUIndexInTPIDRRO = false;
-	features.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
+	features.ProcessFeatures.HostType = FEXCore::HostFeatures::HostTypeEnum::Linux;
 	features.CPUMIDRs.assign(8, 0x610f0000U);
 	return features;
 }
@@ -200,9 +242,112 @@ void initialize_fex_once()
 	return (value.significand >> 63U) != 0 ? 0 : 2;
 }
 
+/* FEXCore's code map of what an engine compiled, keyed as the host sees code:
+ * not by a guest path, which it never learns, but by the content digest of
+ * the 4 KiB page a block's entry lies in (code_page_digest.hpp), with the
+ * entry's offset in the page. The embedder names the file FEXCore writes the
+ * block under as that digest, so the map's library records carry it as their
+ * name; tests/perf/symbolize_x86_guest_samples.py finds the page among the
+ * files of an image. Every context of the engine appends its blocks to the
+ * one file, which CodeMapWriter does in whole records. */
+class CodeMapRecorder final : public FEXCore::CodeMapOpener {
+public:
+	/* The map is a regular file, appended to without following a link and
+	 * opened without waiting for a reader: a path that names a pipe or a
+	 * device records nothing instead of stopping the vCPU that opens it. */
+	[[nodiscard]] static std::unique_ptr<CodeMapRecorder> open(
+		const char *path, std::size_t page_limit) noexcept
+	{
+		if (path == nullptr || *path == '\0')
+			return nullptr;
+		const int fd = ::open(path,
+			O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+			0644);
+		if (fd < 0)
+			return nullptr;
+		struct stat status{};
+		const int flags = ::fcntl(fd, F_GETFL);
+		if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || flags < 0 ||
+		    ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+			::close(fd);
+			return nullptr;
+		}
+		try {
+			return std::unique_ptr<CodeMapRecorder>{
+				new CodeMapRecorder{fd, page_limit}};
+		} catch (...) {
+			::close(fd);
+			return nullptr;
+		}
+	}
+
+	~CodeMapRecorder() override
+	{
+		note_refusals();
+		::close(fd_);
+	}
+	CodeMapRecorder(const CodeMapRecorder &) = delete;
+	CodeMapRecorder &operator=(const CodeMapRecorder &) = delete;
+
+	/* Each writer owns a descriptor of its own, which it closes. */
+	int OpenCodeMapFile() override { return ::fcntl(fd_, F_DUPFD_CLOEXEC, 0); }
+
+	/* The file FEXCore records blocks of this page under; null when the
+	 * recorder already names as many contents as it keeps (the blocks of a
+	 * page that keeps changing would otherwise add an entry each). */
+	[[nodiscard]] const FEXCore::ExecutableFileInfo *file_of(std::uint64_t digest)
+	{
+		const auto found = files_.find(digest);
+		if (found != files_.end())
+			return found->second.get();
+		if (files_.size() >= page_limit_) {
+			++refused_;
+			return nullptr;
+		}
+		auto info = std::make_unique<FEXCore::ExecutableFileInfo>();
+		info->FileId = digest;
+		char name[17];
+		std::snprintf(name, sizeof(name), "%016llx",
+			static_cast<unsigned long long>(digest));
+		info->Filename.assign(name, 16);
+		return files_.emplace(digest, std::move(info)).first->second.get();
+	}
+
+private:
+	CodeMapRecorder(int fd, std::size_t page_limit) noexcept
+		: fd_{fd}, page_limit_{page_limit}
+	{
+	}
+
+	/* The refusals the map would otherwise hide: a library record of file id
+	 * 0, which no page has (a digest is never 0), named "refused N" for the
+	 * N contents it did not name. FEXCore's record layout: the {-1, -1}
+	 * entry, the id, and the name with its NUL, padded to four bytes. */
+	void note_refusals() noexcept
+	{
+		if (refused_ == 0)
+			return;
+		try {
+			std::string name = "refused " + std::to_string(refused_);
+			std::string record(12 + 8 + name.size() + 1, '\0');
+			record.append((4 - record.size() % 4) % 4, '\0');
+			std::memset(record.data(), 0xff, 12);
+			std::memcpy(record.data() + 20, name.c_str(), name.size());
+			(void)::write(fd_, record.data(), record.size());
+		} catch (...) {
+		}
+	}
+
+	int fd_;
+	std::size_t page_limit_;
+	std::uint64_t refused_{};
+	std::unordered_map<std::uint64_t, std::unique_ptr<FEXCore::ExecutableFileInfo>> files_;
+};
+
 struct Space;
 
-class EmbeddedSyscallHandler final : public FEXCore::HLE::SyscallHandler {
+class EmbeddedSyscallHandler final : public FEXCore::HLE::SyscallHandler,
+	public FEXCore::Context::EmbedderCodeStore {
 public:
 	explicit EmbeddedSyscallHandler(Space &space) noexcept
 		: space_{space}
@@ -218,14 +363,26 @@ public:
 	FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(
 		Core::InternalThreadState *, uint64_t address) override;
 
+	/* FEXCore asks once a block is compiled, for the code map the engine may
+	 * be recording (CodeMapRecorder). */
 	std::optional<FEXCore::ExecutableFileSectionInfo> LookupExecutableFileSection(
-		Core::InternalThreadState *, uint64_t) override
-	{
-		return std::nullopt;
-	}
+		Core::InternalThreadState *, uint64_t address) override;
+
+	FEXCore::Context::StoreCompileScratch &Scratch() noexcept override;
+	void Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept override;
+	bool Lookup(TranslatedCodeStore::Page page, FEXCore::Context::StoredCode &unit) noexcept override;
+	void Compiled(TranslatedCodeStore::Page page, const FEXCore::Context::StoreReadRecord &reads,
+		const FEXCore::Context::StoreEmission *emission) noexcept override;
+	bool ReadyToPublish() noexcept override;
+	void Placed() noexcept override;
+	void End() noexcept override;
 
 private:
+	[[nodiscard]] bool pending_store_writer() const noexcept;
 	Space &space_;
+	StoreRequest store_request_{};
+	StorePlacement store_placement_{};
+	std::optional<::uml::memory::ExtendedCodePageStamp> store_stamp_;
 };
 
 /* FEXCore's call-return prediction stack, which generated code addresses
@@ -288,6 +445,12 @@ struct Space final {
 	CodePageRegistry::Participant participant;
 	/* The pages this space counted in the registry. */
 	std::unordered_set<std::uint64_t> code_pages;
+	/* Allocation failure can leave translated pages out of the set until
+	 * the next complete code-cache clear. */
+	bool code_pages_incomplete{};
+	/* The code-buffer wraps whose dropped translations this space has given
+	 * its pages back for (`reclaim_code_pages`). */
+	std::uint64_t wraps_seen{};
 	/* A participant the registry could not settle a page against, as the
 	 * join and the odd epoch it did not leave, with the pages of this space
 	 * that depend on it. The compile that registered such a page goes on,
@@ -302,7 +465,7 @@ struct Space final {
 	std::vector<StuckRecord> stuck;
 	/* A record could not be made: the next hand-over drops all code. */
 	bool stuck_lost{};
-	/* Registrations of a page's frame that failed or were refused since one
+	/* Code page registrations that failed or were refused since one
 	 * last succeeded. At the limit the space takes the failed-space outcome:
 	 * the kernel resolves the fetch fault each one reports whenever the page
 	 * is executable, so without a bound a refusal could repeat for good. */
@@ -410,6 +573,7 @@ struct Space final {
 	/* Registers `page` before the decoder reads it (defined after the
 	 * engine). False when no code may be compiled from it now. */
 	[[nodiscard]] bool hold_code_page(std::uint64_t page) noexcept;
+	[[nodiscard]] bool refuse_code_page() noexcept;
 
 	[[nodiscard]] bool has_stuck() const noexcept
 	{
@@ -479,12 +643,23 @@ struct Space final {
 			--*stuck_spaces;
 	}
 
+	/* At a boundary where the space runs no code and compiles none, before a
+	 * dispatch: gives back every page the space counted when its fixed code
+	 * buffer started over, which dropped every translation without telling the
+	 * embedder, or when it counts more pages than its buffer is charged for.
+	 * Everything it translated is dropped too, so no page is left counted for
+	 * code that is gone or held without its code, and the registry forgets the
+	 * pages nobody holds. A block compiled after the wrap is compiled again,
+	 * which costs one more translation of the block, once per wrap. */
+	void reclaim_code_pages() noexcept;
+
 	void release_code_pages() noexcept
 	{
 		if (registry)
 			for (const auto page : code_pages)
 				registry->remove(page);
 		code_pages.clear();
+		code_pages_incomplete = false;
 	}
 
 	void invalidate_code(std::uint64_t address, std::uint64_t length) noexcept
@@ -521,6 +696,14 @@ struct Space final {
 		}
 	}
 
+	/* Gives back the registry entries nobody holds once they pass what the
+	 * space's buffer is charged for (CodePageRegistry::trim_idle). Every
+	 * clear does it: the pages the space counted were just released, and the
+	 * entries they leave idle would otherwise grow with every page the guest
+	 * ever ran, by a program that changes its code past the bounded change
+	 * history as much as by a buffer that starts over. */
+	void trim_registry() noexcept;
+
 	/* Drops every translation and starts the code buffer over: only this
 	 * space runs in its context, so nothing else names the code the next
 	 * block overwrites. A new, larger buffer would be a window the image
@@ -529,6 +712,7 @@ struct Space final {
 	{
 		context->ClearCodeCache(thread, false);
 		release_code_pages();
+		trim_registry();
 		drop_stuck();
 	}
 
@@ -557,7 +741,6 @@ struct Space final {
 		fp_fault_vector = 0;
 		fp_fault_error = 0;
 		fp_retrying = false;
-		join_registry();
 	}
 
 	[[nodiscard]] std::uint64_t code_changes() const noexcept
@@ -584,7 +767,18 @@ struct Space final {
 } // namespace
 
 struct FexEngine::Impl final {
+	/* The executable memory of the spaces, on the region route. Declared
+	 * before them, so it outlives them: their blocks go back to it. */
+	CodeMemory code_memory;
+	const bool region_route;
 	FEXCore::HostFeatures host_features;
+	TranslatedCodeStore *const translated_store;
+	/* The space writers keep a reference to this recorder. */
+	std::unique_ptr<CodeMapRecorder> code_map;
+	const std::unique_ptr<StoreScratch> store_scratch;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	::uml::testing::x86_64::StoreObserver store_observer;
+#endif
 	FEXCore::SignalDelegator signal_delegator;
 	/* The spaces with participants stuck inside the engine to settle. After
 	 * the spaces' own storage is released, so declared before them. */
@@ -600,15 +794,60 @@ struct FexEngine::Impl final {
 	 * element at a time. */
 	bool stepping{};
 	const std::uint32_t code_bytes_per_node;
-	/* Code-buffer restarts of the spaces already released. */
+	/* Code-buffer restarts, wraps and splits of the spaces already released. */
 	std::uint64_t released_restarts{};
+	std::uint64_t released_wraps{};
+	std::uint64_t released_splits{};
+	const std::uint32_t code_buffer_bytes;
+	const std::uint32_t lookup_l1_entries;
+	const std::size_t maximum_spaces;
 	bool (*const generation_live)(unsigned long) noexcept;
 	std::uint64_t recycled{};
+	std::uint64_t evicted{};
+	/* The most pages a space counts at a dispatch boundary, 0 for no limit,
+	 * and how often a space gave all its pages back. */
+	const std::size_t maximum_tracked_pages;
+	std::uint64_t code_page_reclaims{};
+
+	[[nodiscard]] static std::size_t checked_maximum_spaces(const FexEngineOptions &options) noexcept
+	{
+		if (options.maximum_spaces > maximum_spaces_limit) {
+			/* Checked in release builds too: a count taken unchecked could
+			 * ask the region for more contexts than it holds. */
+			std::fprintf(stderr, "Darwin x86 JIT: an engine keeps at most %zu address spaces\n",
+				maximum_spaces_limit);
+			std::abort();
+		}
+		return options.maximum_spaces != 0 ? options.maximum_spaces : default_maximum_spaces;
+	}
 
 	Impl(const ::uml::platform::HostCapabilities &host, const FexEngineOptions &options)
-		: host_features{fex_host_features(host)}, code_bytes_per_node{options.code_bytes_per_node},
-		  generation_live{options.generation_live}
+		: code_memory{2 * checked_maximum_spaces(options) + 2},
+		  region_route{::uml::cpu::jit_memory::debugger_route()},
+		host_features{fex_host_features(host)},
+		translated_store{options.translated_store},
+		  code_map{CodeMapRecorder::open(options.code_map_path != nullptr ?
+			  options.code_map_path : std::getenv("DARWIN_UML_X86_JIT_CODE_MAP"),
+			  options.code_map_page_limit)},
+		  store_scratch{translated_store && translated_store->available() && !code_map ?
+			  new (std::nothrow) StoreScratch : nullptr},
+		  code_bytes_per_node{options.code_bytes_per_node},
+		  code_buffer_bytes{options.code_buffer_bytes != 0 ? options.code_buffer_bytes :
+			  ::uml::cpu::jit_memory::debugger_route() ? region_code_buffer_bytes : 0U},
+		  lookup_l1_entries{options.lookup_l1_entries != 0 ? options.lookup_l1_entries :
+			  ::uml::cpu::jit_memory::debugger_route() ? region_lookup_l1_entries : 0U},
+		  maximum_spaces{checked_maximum_spaces(options)},
+		  generation_live{options.generation_live},
+		  maximum_tracked_pages{code_buffer_bytes != 0 ?
+			  maximum_tracked_pages_for(code_buffer_bytes) : 0U}
 	{}
+
+	/* The scope every call that may allocate, write or free executable
+	 * memory runs in; none off the region route. */
+	[[nodiscard]] CodeMemoryScope memory_scope() noexcept
+	{
+		return CodeMemoryScope{region_route ? &code_memory : nullptr};
+	}
 
 	[[nodiscard]] bool gone(const Space &space) const noexcept
 	{
@@ -618,6 +857,16 @@ struct FexEngine::Impl final {
 	[[nodiscard]] static std::uint64_t restarts(const Space &space) noexcept
 	{
 		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferRestarts : 0;
+	}
+
+	[[nodiscard]] static std::uint64_t wraps(const Space &space) noexcept
+	{
+		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferWraps : 0;
+	}
+
+	[[nodiscard]] static std::uint64_t splits(const Space &space) noexcept
+	{
+		return space.thread != nullptr ? space.thread->CurrentFrame->Embedder.CodeBufferSplits : 0;
 	}
 
 	/* The space for `generation` and `mode` with `orders_stores` in
@@ -639,6 +888,23 @@ struct FexEngine::Impl final {
 
 namespace {
 
+bool Space::refuse_code_page() noexcept
+{
+	++consecutive_failures;
+	if (diagnostics != nullptr) {
+		++diagnostics->registration_failures;
+		diagnostics->consecutive_registration_failures = consecutive_failures;
+	}
+	if (consecutive_failures >= FexEngine::registration_failure_limit && !failed) {
+		failed = true;
+		if (diagnostics != nullptr)
+			++diagnostics->failed_spaces;
+		std::fputs("Darwin x86 JIT: registering the frames of an address "
+			"space failed too often in a row\n", stderr);
+	}
+	return false;
+}
+
 bool Space::hold_code_page(std::uint64_t page) noexcept
 {
 	/* A compile runs between two guest instructions, with no store translated
@@ -659,48 +925,46 @@ bool Space::hold_code_page(std::uint64_t page) noexcept
 				space.participant.engine_epoch.fetch_add(1, std::memory_order_seq_cst);
 		}
 	} reenter{*this, inside};
-	/* The frame is registered at every query, before the early returns
-	 * below: a space with no registry (its acquisition or join failed under
-	 * memory pressure) still compiles from the frame, and a store through
-	 * another mapping of it must reach this space. */
+	/* A frame holder catches stores through other mappings. A settled
+	 * registry hold is also required for a sibling's store at this VA. */
+	if (!registry)
+		return refuse_code_page();
 	auto registration = register_frame(
 		*engine->memory, engine->execution_context, &participant, page);
 	if (diagnostics != nullptr)
 		++diagnostics->frame_registrations;
 	if (registration.status == FrameRegistration::failed ||
-		registration.status == FrameRegistration::refused) {
-		++consecutive_failures;
-		if (diagnostics != nullptr) {
-			++diagnostics->registration_failures;
-			diagnostics->consecutive_registration_failures = consecutive_failures;
+		registration.status == FrameRegistration::refused)
+		return refuse_code_page();
+	if (!code_pages.contains(page)) {
+		if (!registry->add(page, &participant).settled) {
+			registry->remove(page);
+			/* An expired epoch can refuse every retry immediately. Pause
+			 * before reporting the retryable fault, with our epoch even
+			 * and the registry unlocked. The Mach wait allows hibernate
+			 * to suspend this thread while it sleeps. */
+			mach_timebase_info_data_t base{};
+			(void)mach_timebase_info(&base);
+			const auto deadline = mach_absolute_time() +
+				1'000'000ULL * base.denom / base.numer;
+			while (mach_wait_until(deadline) == KERN_ABORTED &&
+			       mach_absolute_time() < deadline) {
+			}
+			return false;
 		}
-		if (consecutive_failures >= FexEngine::registration_failure_limit && !failed) {
-			failed = true;
-			if (diagnostics != nullptr)
-				++diagnostics->failed_spaces;
-			std::fputs("Darwin x86 JIT: registering the frames of an address "
-				"space failed too often in a row\n", stderr);
-		}
-		return false;
-	}
-	consecutive_failures = 0;
-	if (diagnostics != nullptr)
-		diagnostics->consecutive_registration_failures = 0;
-	CodePageRegistry::Settlement settlement;
-	if (registry && !code_pages.contains(page)) {
 		try {
 			code_pages.insert(page);
 		} catch (...) {
 			/* The count can never be returned: the page stays held,
 			 * which costs publications, not correctness. */
+			code_pages_incomplete = true;
 		}
-		settlement = registry->add(page, &participant);
 	}
-	/* A participant stuck inside the engine may still land a store that
-	 * publishes nothing; the code compiled from this page is dropped at
-	 * each hand-over until it has moved. */
-	if (!settlement.settled)
-		note_stuck(page, registry, settlement);
+	consecutive_failures = 0;
+	if (diagnostics != nullptr)
+		diagnostics->consecutive_registration_failures = 0;
+	/* A frame registration can still owe an alias writer. Its pending
+	 * stores are handled by the existing hand-over invalidation. */
 	for (const auto &wait : registration.stuck)
 		note_stuck(page, wait.registry, wait.settlement);
 	if (registration.stuck_lost) {
@@ -741,18 +1005,159 @@ FEXCore::HLE::ExecutableRangeInfo EmbeddedSyscallHandler::QueryGuestExecutableRa
 	return {page, guest_page_size, false, reinterpret_cast<const uint8_t *>(host)};
 }
 
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+void observe_store_publication(void *context, std::uint64_t entry, std::uint64_t begin,
+	std::uint64_t length, bool placed) noexcept
+{
+	auto &space = *static_cast<Space *>(context);
+	const auto mode = (static_cast<std::uint64_t>(space.fp_mode) << 2) |
+		(static_cast<std::uint64_t>(space.orders_stores) << 1) |
+		static_cast<std::uint64_t>(space.mode == ExecutionMode::compat32);
+	auto &observer = space.engine->store_observer;
+	if (placed) {
+		observer.placed(space.generation, mode, entry);
+		return;
+	}
+	if (length == 0 || length > UINT16_MAX || begin + length < begin || entry < begin ||
+	    entry >= begin + length) {
+		observer.compiled(space.generation, mode, entry, 0, 0, std::nullopt);
+		return;
+	}
+	std::uint64_t fingerprint = 14695981039346656037ULL;
+	for (auto cursor = begin; cursor < begin + length;) {
+		const auto linear = space.linear(cursor);
+		const auto count = std::min(begin + length - cursor, guest_page_size - (linear & (guest_page_size - 1)));
+		const auto *memory = reinterpret_cast<const unsigned char *>(space.engine->memory->atomic_pointer(
+			linear, count, MemoryAccess::execute));
+		if (memory == nullptr) {
+			observer.compiled(space.generation, mode, begin, length, entry - begin, std::nullopt);
+			return;
+		}
+		for (std::size_t i = 0; i < count; ++i)
+			fingerprint = (fingerprint ^ __atomic_load_n(memory + i, __ATOMIC_RELAXED)) * 1099511628211ULL;
+		cursor += count;
+	}
+	observer.compiled(space.generation, mode, begin, length, entry - begin, fingerprint);
+}
+#endif
+
+FEXCore::Context::StoreCompileScratch &EmbeddedSyscallHandler::Scratch() noexcept
+{
+	return space_.engine->store_scratch->compile;
+}
+
+void EmbeddedSyscallHandler::Begin(std::uint64_t rip, FEXCore::Context::StoreConfiguration config) noexcept
+{
+	const auto mode = (static_cast<std::uint64_t>(space_.fp_mode) << 2) |
+		(static_cast<std::uint64_t>(space_.orders_stores) << 1) |
+		static_cast<std::uint64_t>(space_.mode == ExecutionMode::compat32);
+	store_request_ = {rip, mode, config};
+	store_stamp_.reset();
+}
+
+bool EmbeddedSyscallHandler::pending_store_writer() const noexcept
+{
+	const auto page = store_request_.rip & guest_page_mask;
+	return space_.stuck_lost || std::ranges::any_of(space_.stuck, [page](const auto &record) {
+		return std::ranges::find(record.pages, page) != record.pages.end();
+	});
+}
+
+bool EmbeddedSyscallHandler::Lookup(TranslatedCodeStore::Page page,
+	FEXCore::Context::StoredCode &unit) noexcept
+{
+	// FEX has taken the destination's executable frame and registry holds.
+	auto &engine = *space_.engine;
+	::uml::memory::ExtendedCodePageStamp stamp;
+	if (pending_store_writer() ||
+	    !engine.memory->extended_code_page_stamp(store_request_.rip, engine.execution_context, stamp))
+		return false;
+	store_stamp_ = stamp;
+	return engine.translated_store->lookup(store_request_, page, engine.store_scratch->copy, unit, store_placement_);
+}
+
+bool EmbeddedSyscallHandler::ReadyToPublish() noexcept
+{
+	auto &engine = *space_.engine;
+	::uml::memory::ExtendedCodePageStamp current;
+	return store_stamp_ && !space_.fetch_fault && !pending_store_writer() &&
+		engine.memory->extended_code_page_stamp(store_request_.rip, engine.execution_context, current) &&
+		current.stamp == store_stamp_->stamp && current.epoch == store_stamp_->epoch;
+}
+
+void EmbeddedSyscallHandler::Compiled(TranslatedCodeStore::Page page,
+	const FEXCore::Context::StoreReadRecord &reads, const FEXCore::Context::StoreEmission *emission) noexcept
+{
+	auto &engine = *space_.engine;
+	if (emission && ReadyToPublish())
+		engine.translated_store->compiled(store_request_, page, reads, *emission,
+			engine.store_scratch->recorded);
+}
+
+void EmbeddedSyscallHandler::Placed() noexcept
+{
+	++space_.engine->diagnostics.translated_code_placements;
+	space_.engine->translated_store->placed(store_placement_);
+}
+
+void EmbeddedSyscallHandler::End() noexcept
+{
+	store_stamp_.reset();
+}
+
+std::optional<FEXCore::ExecutableFileSectionInfo> EmbeddedSyscallHandler::LookupExecutableFileSection(
+	Core::InternalThreadState *, uint64_t address)
+{
+	auto *recorder = space_.engine->code_map.get();
+	auto *memory = space_.engine->memory;
+	if (recorder == nullptr || memory == nullptr)
+		return std::nullopt;
+	const auto page = address & guest_page_mask;
+	const auto *host = memory->atomic_pointer(page, code_page_size,
+		MemoryAccess::execute);
+	if (host == nullptr)
+		return std::nullopt;
+	/* The page's content names the file: the block's offset in the page is
+	 * what the map records. */
+	const auto digest = code_page_digest(
+		std::span<const std::byte, code_page_size>{host, code_page_size});
+	try {
+		const auto *file = recorder->file_of(digest);
+		if (file == nullptr)
+			return std::nullopt;
+		return FEXCore::ExecutableFileSectionInfo{
+			*file, page, page, page + guest_page_size};
+	} catch (...) {
+		return std::nullopt;
+	}
+}
+
 /* An exit from inside a unit: RIP names the instruction it stopped at, and
  * that instruction and the rest of its unit, whose entry charged the budget
- * for them, have not retired. */
+ * for them, have not retired. A missed access passes no RIP but miss_return,
+ * the host address its miss path returns to. */
 struct ExitAt final {
 	std::uint64_t rip;
 	std::uint64_t unretired;
+	std::uint64_t miss_return{};
 };
 
 void record_exit(Core::CpuStateFrame &frame, ExitAt at) noexcept
 {
-	frame.State.rip = at.rip;
+	/* The word before the return address is the missed instruction's, which
+	 * the unit's RIP entries name. Only an exit pays for reading them, never
+	 * a miss that resumes. */
+	frame.State.rip = at.miss_return == 0 ? at.rip :
+		frame.Thread->CTX->RestoreRIPFromHostPC(frame.Thread, at.miss_return - 4);
 	frame.Embedder.Unretired += static_cast<std::int64_t>(at.unretired);
+}
+
+void record_fault(Core::CpuStateFrame &frame, FaultInfo fault, ExitAt at) noexcept
+{
+	frame.Embedder.FaultAddress = fault.address;
+	frame.Embedder.FaultAccess = static_cast<std::uint32_t>(fault.access);
+	frame.Embedder.ExitReason = Core::EMBEDDER_EXIT_MEMORY_FAULT;
+	record_exit(frame, at);
 }
 
 void record_fault(Core::CpuStateFrame &frame, GuestAddressSpace &memory,
@@ -760,13 +1165,10 @@ void record_fault(Core::CpuStateFrame &frame, GuestAddressSpace &memory,
 {
 	if (memory.has_fault()) {
 		const auto fault = memory.last_fault();
-		address = fault.address;
-		access = fault.access;
+		record_fault(frame, {fault.address, fault.access}, at);
+	} else {
+		record_fault(frame, {address, access}, at);
 	}
-	frame.Embedder.FaultAddress = address;
-	frame.Embedder.FaultAccess = static_cast<std::uint32_t>(access);
-	frame.Embedder.ExitReason = Core::EMBEDDER_EXIT_MEMORY_FAULT;
-	record_exit(frame, at);
 }
 
 void record_unsupported(Core::CpuStateFrame &frame, std::uint64_t address, ExitAt at) noexcept
@@ -897,14 +1299,14 @@ uintptr_t split_operand(Core::CpuStateFrame &frame, Space &space, GuestAddressSp
 		return 0;
 	}
 	split_operand_lock.lock();
-	if (!memory.read(address, std::span<std::byte>{bounce, size})) {
+	/* A locked operand faults as a write, on the first byte its pages refuse
+	 * in operand order: the write check comes before the copy, so a lower
+	 * page's refusal wins over a higher page's. */
+	if (!memory.validate_access(address, size, MemoryAccess::write) ||
+	    !memory.read(address, std::span<std::byte>{bounce, size})) {
 		split_operand_lock.unlock();
-		record_fault(frame, memory, address, MemoryAccess::read, at);
-		return 0;
-	}
-	if (!memory.validate_access(address, size, MemoryAccess::write)) {
-		split_operand_lock.unlock();
-		record_fault(frame, memory, address, MemoryAccess::write, at);
+		const auto refused = memory.has_fault() ? memory.last_fault().address : address;
+		record_fault(frame, {refused, MemoryAccess::write}, at);
 		return 0;
 	}
 	space.split_address = address;
@@ -932,7 +1334,7 @@ uintptr_t translate_miss(Core::CpuStateFrame *frame, std::uint64_t address, std:
 	const bool ordered = (info & Core::EMBEDDER_ACCESS_ORDERED) != 0;
 	const bool granule_split = (address & 15U) + size > 16U;
 	const auto access = writes ? MemoryAccess::write : MemoryAccess::read;
-	const ExitAt at{frame->Embedder.AccessRIP, info >> Core::EMBEDDER_ACCESS_UNRETIRED_SHIFT};
+	const ExitAt at{0, info >> Core::EMBEDDER_ACCESS_UNRETIRED_SHIFT, frame->Embedder.MissReturn};
 
 	/* The COMMIT call passes the bounce address, which is no guest
 	 * address; it is recognised by its flag alone. */
@@ -1480,6 +1882,7 @@ void load_state(Space &space, const CpuState &cpu) noexcept
 		embedder.SegmentChecks[index].Span = cpu.segments[4 + index].check_span;
 	}
 	embedder.SegmentBypass = cpu.segment_bypass;
+	embedder.TimestampFaults = cpu.timestamp_faults;
 }
 
 void save_state(Space &space, CpuState &cpu) noexcept
@@ -1636,7 +2039,10 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 			std::min_element(spaces.begin(), spaces.end(),
 				[](const auto &left, const auto &right) { return left->last_use < right->last_use; });
 		released_restarts += restarts(**oldest);
+		released_wraps += wraps(**oldest);
+		released_splits += splits(**oldest);
 		spaces.erase(oldest);
+		++evicted;
 	}
 	std::unique_ptr<Space> space;
 	try {
@@ -1677,15 +2083,24 @@ Space *FexEngine::Impl::create(unsigned long generation, ExecutionMode mode, boo
 		space->context->SetSignalDelegator(&signal_delegator);
 		space->context->SetSyscallHandler(space->syscalls.get());
 		space->context->EnableEmbedding();
+		space->context->SetEmbedderTSCScale(timestamp_shift());
 		space->context->SetEmbedderFPMode(fp_mode & ~space_segmented);
 		space->context->SetEmbedderSegmented((fp_mode & space_segmented) != 0);
+		/* The map describes each destination file/page, even if another
+		 * file emitted identical code. Profile through the compiler. */
+		if (store_scratch)
+			space->context->SetEmbedderCodeStore(space->syscalls.get());
+		space->context->SetEmbedderCodeBufferBytes(code_buffer_bytes);
+		space->context->SetEmbedderLookupCacheL1Entries(lookup_l1_entries);
 		if (!space->context->InitCore())
 			return nullptr;
+		if (code_map != nullptr)
+			space->context->SetCodeMapWriter(
+				fextl::make_unique<FEXCore::CodeMapWriter>(*code_map));
 		space->thread = space->context->CreateThread();
 	}
 	if (space->thread == nullptr)
 		return nullptr;
-	space->join_registry();
 	auto *frame = space->thread->CurrentFrame;
 	space->thread->CallRetStackBase = space->callret.data();
 	frame->State.callret_sp = space->callret.middle();
@@ -1744,7 +2159,23 @@ FexEngine::FexEngine(const ::uml::platform::HostCapabilities &host, FexEngineOpt
 	}
 }
 
-FexEngine::~FexEngine() = default;
+FexEngine::~FexEngine()
+{
+	/* The spaces free their blocks into the engine's CodeMemory, which gives
+	 * them back to the owner as it ends. The scope ends with the spaces, while
+	 * the CodeMemory it points at is alive: its destructor flushes the pages
+	 * the spaces wrote, and Impl, which holds CodeMemory, dies after it. */
+	if (impl_) {
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+		impl_->store_observer.finish(code_buffer_wraps());
+#endif
+		{
+			const auto scope = impl_->memory_scope();
+			impl_->spaces.clear();
+		}
+		impl_.reset();
+	}
+}
 
 std::uint64_t FexEngine::code_buffer_restarts() const noexcept
 {
@@ -1756,9 +2187,90 @@ std::uint64_t FexEngine::code_buffer_restarts() const noexcept
 	return total;
 }
 
+std::uint64_t FexEngine::code_buffer_wraps() const noexcept
+{
+	if (!impl_)
+		return 0;
+	auto total = impl_->released_wraps;
+	for (const auto &space : impl_->spaces)
+		total += Impl::wraps(*space);
+	return total;
+}
+
+std::uint64_t FexEngine::code_buffer_splits() const noexcept
+{
+	if (!impl_)
+		return 0;
+	auto total = impl_->released_splits;
+	for (const auto &space : impl_->spaces)
+		total += Impl::splits(*space);
+	return total;
+}
+
 std::uint64_t FexEngine::recycled_spaces() const noexcept
 {
 	return impl_ ? impl_->recycled : 0;
+}
+
+std::size_t FexEngine::space_count() const noexcept
+{
+	return impl_ ? impl_->spaces.size() : 0;
+}
+
+std::uint64_t FexEngine::evicted_spaces() const noexcept
+{
+	return impl_ ? impl_->evicted : 0;
+}
+
+CodeMemoryCounters FexEngine::code_memory_counters() const noexcept
+{
+	return impl_ ? impl_->code_memory.counters() : CodeMemoryCounters{};
+}
+
+FexEngine::CodePageStorage FexEngine::code_page_storage() const noexcept
+{
+	CodePageStorage storage;
+	if (!impl_)
+		return storage;
+	storage.reclaims = impl_->code_page_reclaims;
+	std::vector<const CodePageRegistry *> counted;
+	for (const auto &space : impl_->spaces) {
+		storage.space_pages += space->code_pages.size();
+		if (!space->registry ||
+			std::find(counted.begin(), counted.end(), space->registry.get()) != counted.end())
+			continue;
+		counted.push_back(space->registry.get());
+		storage.registry_entries += space->registry->retained_entries();
+	}
+	return storage;
+}
+
+void Space::reclaim_code_pages() noexcept
+{
+	const auto wraps = FexEngine::Impl::wraps(*this);
+	const auto limit = engine->maximum_tracked_pages;
+	if (wraps == wraps_seen && (limit == 0 || code_pages.size() <= limit))
+		return;
+	wraps_seen = wraps;
+	clear_code();
+	++engine->code_page_reclaims;
+}
+
+void Space::trim_registry() noexcept
+{
+	const auto limit = engine->maximum_tracked_pages;
+	if (registry && limit != 0)
+		registry->trim_idle(limit);
+}
+
+std::size_t FexEngine::maximum_tracked_pages() const noexcept
+{
+	return impl_ ? impl_->maximum_tracked_pages : 0;
+}
+
+std::size_t FexEngine::lookup_l1_entries() const noexcept
+{
+	return impl_ ? impl_->lookup_l1_entries : 0;
 }
 
 bool FexEngine::consumed_sequences(unsigned long generation, ExecutionMode mode,
@@ -1783,6 +2295,7 @@ void FexEngine::settle_stuck_participants(unsigned long generation, ExecutionMod
 {
 	if (!impl_ || impl_->stuck_spaces == 0)
 		return;
+	const auto scope = impl_->memory_scope();
 	for (auto &held : impl_->spaces)
 		if (held->generation == generation && held->mode == mode && held->has_stuck())
 			held->settle_stuck();
@@ -1793,6 +2306,7 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 {
 	if (!impl_)
 		return;
+	const auto scope = impl_->memory_scope();
 	bool found = false;
 	/* Every ordering's and floating-point mode's space translates the same
 	 * memory. */
@@ -1816,8 +2330,15 @@ void FexEngine::apply_changes(unsigned long generation, ExecutionMode mode,
 		if (whole) {
 			space->clear_code();
 		} else {
-			for (const auto &range : changes.code_ranges)
+			for (const auto &range : changes.code_ranges) {
+				if (space->registry && !space->code_pages_incomplete &&
+				    range.length == guest_page_size &&
+				    (range.address & guest_page_mask) == range.address &&
+				    !space->code_pages.contains(range.address))
+					continue;
+				++impl_->diagnostics.replayed_code_ranges;
 				space->invalidate_code(range.address, range.length);
+			}
 		}
 		space->mapping_sequence = changes.mapping_sequence;
 		space->code_sequence = changes.code_sequence;
@@ -1845,6 +2366,9 @@ JitRunResult FexEngine::run(CpuState &cpu, GuestAddressSpace &memory, const JitR
 	const auto budget = std::max<std::size_t>(request.instruction_budget, 1);
 	std::size_t retired = 0;
 	bool check = false;
+	/* Every write to executable memory this run makes is the engine's; the
+	 * pages it wrote are given back when the run ends. */
+	const CodeMemoryScope scope{impl_ && impl_->region_route ? &impl_->code_memory : nullptr};
 	/* After the model retired an instruction: whether the run ends. A step
 	 * ends after one, IRET may have set TF, and a far transfer that changed
 	 * the execution mode needs the caller's sync of the new mode. IRET also
@@ -1979,12 +2503,20 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	 * row: it runs no more, as for a space that could not be made. */
 	if (space->failed)
 		return run;
+	/* One attempt per dispatch. FEX can ask for the same page more than
+	 * once while decoding a fetch fault. */
+	if (!space->registry)
+		space->join_registry();
+	space->reclaim_code_pages();
 	run.stores_ordered = space->orders_stores;
 	space->last_use = ++impl_->clock;
 	impl_->memory = &memory;
 	impl_->execution_context = request.execution_context;
 	impl_->interrupt = request.interrupt;
 	impl_->stepping = (cpu.rflags & rflags_trap) != 0;
+#if UML_X86_TRANSLATED_CODE_MEASUREMENT
+	const ::uml::testing::x86_64::StoreObserverScope store_observer{space, &observe_store_publication};
+#endif
 
 	auto *thread = space->thread;
 	auto *frame = thread->CurrentFrame;
@@ -2198,10 +2730,14 @@ JitRunResult FexEngine::dispatch(CpuState &cpu, GuestAddressSpace &memory, const
 	}
 }
 
+bool fex_engine_host_supported(const ::uml::platform::HostCapabilities &host) noexcept
+{
+	return host.has(::uml::platform::ArmFeature::lse2) && host.has(::uml::platform::ArmFeature::lse);
+}
+
 bool fex_engine_available(const ::uml::platform::HostCapabilities &host) noexcept
 {
-	return host.has(::uml::platform::ArmFeature::lse2) && host.has(::uml::platform::ArmFeature::lse) &&
-		::uml::cpu::jit_memory::available();
+	return fex_engine_host_supported(host) && ::uml::cpu::jit_memory::available();
 }
 
 } // namespace uml::cpu::x86_64::jit

@@ -31,6 +31,8 @@
 #include "gpu_budget_plan.hpp"
 #include "guest_memory_argument.hpp"
 #include "options.hpp"
+#include "start_descriptors.hpp"
+#include "platform/guest_timer_mask.hpp"
 #include "platform/microphone_authorization.hpp"
 #include "restart_loop_guard.hpp"
 #include "sockets/socket_paths.hpp"
@@ -44,6 +46,12 @@
 #endif
 #if UML_APP_GNSS_TEST_SOURCE
 #include "gnss/test_source.hpp"
+#endif
+#if UML_APP_INPUT_SCRIPT
+#include "input/virtio/script.hpp"
+#endif
+#if UML_APP_COLOUR_TEST
+#include "colour_test_options.hpp"
 #endif
 
 #include <algorithm>
@@ -105,6 +113,13 @@ constexpr char host_fault_pc_prefix[] = " at pc=0x";
 constexpr char host_fault_address_prefix[] = " address=0x";
 constexpr std::size_t host_fault_hex_digits = sizeof(std::uintptr_t) * 2U;
 constexpr std::size_t host_fault_message_capacity = 128;
+
+struct AppForward final {
+	std::uint16_t host_port{};
+	std::uint16_t guest_port{};
+	bool operator==(const AppForward &) const = default;
+};
+
 class AppNetwork final {
 public:
 	AppNetwork()
@@ -166,6 +181,28 @@ public:
 #endif
 	}
 
+	[[nodiscard]] int app_forward(AppForward forward, std::uint64_t id) noexcept
+	{
+#if UML_APP_HAS_SLIRP
+		const uml_port_forward request{
+			id, forward.host_port, forward.guest_port, UML_PORT_FORWARD_TCP, 1, 0};
+		return uml_slirp_net_change_port_forward(context_, nullptr, &request, nullptr);
+#else
+		(void)forward;
+		(void)id;
+		return -ENOTSUP;
+#endif
+	}
+
+	void app_forward_gate(bool open) noexcept
+	{
+#if UML_APP_HAS_SLIRP
+		(void)uml_slirp_net_set_port_forward_gate(context_, open, 0);
+#else
+		(void)open;
+#endif
+	}
+
 	/* The link goes down with the guest that used it: its connections end,
 	 * as they would if the cable were pulled, and a connection the guest
 	 * never closed does not keep the host side open for the next guest. The
@@ -203,17 +240,6 @@ public:
 private:
 	void *context_{};
 };
-
-[[nodiscard]] bool user_network_enabled() noexcept
-{
-#if UML_APP_HAS_SLIRP
-	const auto *disabled = std::getenv("UML_DISABLE_NETWORK");
-	return disabled == nullptr || disabled[0] == '\0' ||
-		disabled[0] == '0';
-#else
-	return false;
-#endif
-}
 
 template<std::size_t Size>
 char *append_host_fault_literal(char *output,
@@ -369,6 +395,9 @@ struct HostGpuOptions {
 	std::uint32_t dots_per_inch {};
 	uml::gpu::OffscreenDisplayOptions offscreen;
 	bool offscreen_option_specified {};
+	/* What the display tells its guest it can show: the sRGB display unless
+	 * a test launcher states otherwise (--display-colour=). */
+	uml::gpu::DisplayColourOptions colour;
 
 	[[nodiscard]] bool operator==(const HostGpuOptions &) const = default;
 };
@@ -416,6 +445,12 @@ struct PreparedArguments {
 	 * input device. The hardware devices are the last devices, after the
 	 * camera. */
 	bool hardware_input {};
+	/* --input-script=PATH (a test launcher only): the scripted stylus and
+	 * touchscreen source of input/virtio/script.hpp. It adds the guest's
+	 * stylus after every other device, and a run starts when the test
+	 * creates PATH.start. It needs --hardware-input, whose touchscreen it
+	 * also feeds. */
+	std::string input_script;
 	CameraSource camera {CameraSource::none};
 	/* --camera-profile=: the synthetic camera is the source of `synthetic`
 	 * and, when this is given, of `blocked`. */
@@ -434,10 +469,13 @@ struct PreparedArguments {
 	/* --gpu-budget-app=, --gpu-budget-engine= and --gpu-budget-headroom=:
 	 * A, E_rest and S of the host GPU's fixed budget
 	 * (platform/gpu_budget.hpp). */
-	uml::emulator::GpuBudgetParameters gpu_budget;
+	uml::emulator::GpuBudgetParameters gpu_budget{
+		.x86_64_jit_step = uml::emulator::x86_64_jit_runtime};
 	std::string console_socket;
 	std::string serial_socket;
+	bool no_network{};
 	std::vector<std::string> net_forwards;
+	std::vector<AppForward> app_forwards;
 	/* --net-mac=: the hardware address of the guest's network interface, in
 	 * place of the user network's default. */
 	std::optional<std::array<unsigned char, 6>> net_mac;
@@ -479,20 +517,21 @@ struct PreparedArguments {
 	{
 		return std::tie(gpu, gpu_budget, audio, audio_output,
 				audio_input_host, battery, gnss, location, video,
-				video_encoder, hardware_input, camera, camera_profile,
-				camera_layout_auto, camera_tier,
+				video_encoder, hardware_input, input_script, camera,
+				camera_profile, camera_layout_auto, camera_tier,
 				camera_calibration_directory, console_socket,
-				serial_socket, net_forwards, net_mac,
+				serial_socket, no_network, net_forwards, app_forwards, net_mac,
 				vsock_forwards) ==
 			std::tie(other.gpu, other.gpu_budget, other.audio,
 				 other.audio_output, other.audio_input_host,
 				 other.battery, other.gnss, other.location,
 				 other.video, other.video_encoder,
-				 other.hardware_input, other.camera,
+				 other.hardware_input, other.input_script, other.camera,
 				 other.camera_profile, other.camera_layout_auto,
 				 other.camera_tier, other.camera_calibration_directory,
 				 other.console_socket, other.serial_socket,
-				 other.net_forwards, other.net_mac,
+				 other.no_network, other.net_forwards, other.app_forwards,
+				 other.net_mac,
 				 other.vsock_forwards);
 	}
 };
@@ -620,6 +659,20 @@ PreparedArguments prepare_host_arguments(
 			value = argument.substr(prefix.size());
 			return true;
 		};
+		/* The guest's wide-colour mode is the Android colour test
+		 * launcher's own argument, made from its --wide-colour-boot-arg:
+		 * no word of any other launcher, however it is spelled or quoted,
+		 * names the property. */
+		if (argument.find(uml::app::wide_colour_property) !=
+		    std::string_view::npos) {
+			if (!configuration.states_wide_colour ||
+			    argument != uml::app::wide_colour_argument)
+				throw std::invalid_argument(
+					"the guest's wide-colour mode is set by the colour "
+					"test launcher's --wide-colour-boot-arg alone");
+			prepared.kernel.push_back(text);
+			continue;
+		}
 		if (argument == "--gpu") {
 			prepared.gpu.enabled = true;
 		} else if (argument == "--audio") {
@@ -660,6 +713,51 @@ PreparedArguments prepare_host_arguments(
 			prepared.video_encoder = true;
 		} else if (argument == "--hardware-input") {
 			prepared.hardware_input = true;
+#if UML_APP_INPUT_SCRIPT
+		} else if (valued("--input-script=")) {
+			if (value.empty())
+				throw std::invalid_argument(
+					"--input-script requires a path");
+			prepared.input_script = std::string(value);
+#else
+		} else if (
+			   argument == "--input-script" || valued("--input-script=")) {
+			throw std::invalid_argument(
+				"--input-script belongs to the test launchers; this "
+				"launcher has no scripted input");
+#endif
+#if UML_APP_COLOUR_TEST
+		} else if (valued("--display-colour=")) {
+			const auto colour = uml::gpu::parseDisplayColour(value);
+			if (!colour)
+				throw std::invalid_argument(
+					"--display-colour must be srgb, p3, "
+					"p3-hdr:CV:pq|hlg|both or low-headroom");
+			const bool offer = prepared.gpu.colour.test.offerScanout10Bit;
+			prepared.gpu.colour = *colour;
+			prepared.gpu.colour.test.offerScanout10Bit = offer;
+			prepared.gpu.enabled = true;
+		} else if (argument == "--display-colour") {
+			throw std::invalid_argument("--display-colour requires a value");
+		} else if (argument == "--offer-scanout-10bit") {
+			prepared.gpu.colour.test.offerScanout10Bit = true;
+			prepared.gpu.enabled = true;
+#else
+		} else if (
+			   argument == "--offer-scanout-10bit" ||
+			   argument == "--display-colour" ||
+			   valued("--display-colour=")) {
+			throw std::invalid_argument(
+				"--display-colour and --offer-scanout-10bit belong to "
+				"the colour test launcher; this launcher's display is "
+				"the sRGB one");
+#endif
+		} else if (argument == "--wide-colour-boot-arg") {
+			/* The Android colour test launcher turns it into the guest's
+			 * argument before it gets here; no other launcher has it. */
+			throw std::invalid_argument(
+				"--wide-colour-boot-arg belongs to the Android colour test "
+				"launcher");
 		} else if (valued("--camera=")) {
 			if (value == "none")
 				prepared.camera = CameraSource::none;
@@ -782,6 +880,7 @@ PreparedArguments prepare_host_arguments(
 		} else if (valued("--gpu-budget-engine=")) {
 			prepared.gpu_budget.engine_rest =
 				parse_gpu_budget_option(argument, value);
+			prepared.gpu_budget.engine_rest_stated = true;
 		} else if (valued("--gpu-budget-headroom=")) {
 			prepared.gpu_budget.headroom =
 				parse_gpu_budget_option(argument, value);
@@ -792,6 +891,8 @@ PreparedArguments prepare_host_arguments(
 					"--stats requires an interval of at least " +
 					std::to_string(minimum_stats_interval_ms) +
 					" milliseconds");
+		} else if (uml::app::parse_no_network_option(argument)) {
+			prepared.no_network = true;
 		} else if (valued("--net-forward=")) {
 			if (value.empty())
 				throw std::invalid_argument(
@@ -799,6 +900,15 @@ PreparedArguments prepare_host_arguments(
 					"[PROTO:][HOSTADDR:]HOSTPORT-"
 					"[GUESTADDR:]GUESTPORT");
 			prepared.net_forwards.emplace_back(value);
+		} else if (valued("--app-net-forward=")) {
+			const auto dash = value.find('-');
+			AppForward forward{};
+			if (dash == std::string_view::npos ||
+			    !parse_host_integer(value.substr(0, dash), "", forward.host_port) ||
+			    !parse_host_integer(value.substr(dash + 1), "", forward.guest_port) ||
+			    !configuration.normal_android_boot)
+				throw std::invalid_argument("--app-net-forward requires Android and HOSTPORT-GUESTPORT");
+			prepared.app_forwards.push_back(forward);
 		} else if (valued("--net-mac=")) {
 			const auto mac = parse_mac_address(value);
 			if (!mac || (*mac)[0] % 2U != 0U ||
@@ -864,6 +974,9 @@ PreparedArguments prepare_host_arguments(
 		throw std::invalid_argument(
 			"--hardware-input requires --gpu with a VNC or native "
 			"display");
+	if (!prepared.input_script.empty() && !prepared.hardware_input)
+		throw std::invalid_argument(
+			"--input-script requires --hardware-input");
 	if (prepared.camera_profile &&
 	    prepared.camera != CameraSource::synthetic &&
 	    prepared.camera != CameraSource::blocked)
@@ -913,6 +1026,7 @@ bool has_virtio_device_argument(const std::vector<std::string> &arguments,
 template<typename Make>
 [[nodiscard]] bool start_virtio_device(
 	std::vector<std::string> &kernel,
+	uml::emulator::StartDescriptors &descriptors,
 	std::unique_ptr<uml::gpu::InProcessVhostUserService> &service,
 	std::uint32_t device_id, Make make, const char *subject,
 	const char *device, const char *transport = nullptr)
@@ -926,8 +1040,9 @@ template<typename Make>
 	}
 	try {
 		service = make();
-		kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-			service->takeConnectionName(), device_id));
+		descriptors.append_virtio(kernel,
+			service->takeConnectionDescriptor(),
+			device_id);
 	} catch (const std::exception &error) {
 		std::fprintf(stderr, "Unable to start in-process %s: %s\n",
 			device, error.what());
@@ -1135,6 +1250,7 @@ private:
 /* The Virtio services that belong to one boot. The guest they serve is gone
  * once its kernel returns, so a restarted guest is given fresh ones. */
 struct BootServices final {
+	uml::emulator::StartDescriptors descriptors;
 	VirtioService battery;
 	VirtioService video;
 	VirtioService video_encoder;
@@ -1161,9 +1277,21 @@ struct BootServices final {
 	std::unique_ptr<uml::input::virtio::InProcessInputService>
 		hardware_pointer;
 	std::shared_ptr<uml::app::HardwareInputBridge> hardware_bridge;
+#if UML_APP_INPUT_SCRIPT
+	/* The scripted stylus (--input-script=), the last device of all, and the
+	 * script's targets it was given to. */
+	std::unique_ptr<uml::input::virtio::InProcessInputService> stylus;
+	std::shared_ptr<uml::input::virtio::script::Targets> input_targets;
+#endif
 
 	void stop() noexcept
 	{
+#if UML_APP_INPUT_SCRIPT
+		if (input_targets)
+			input_targets->detach();
+		if (stylus)
+			stylus->stop();
+#endif
 		if (hardware_bridge)
 			hardware_bridge->detach();
 		if (hardware_pointer)
@@ -1221,7 +1349,7 @@ public:
 	 * fails. */
 	[[nodiscard]] bool create()
 	{
-		if (user_network_enabled()) {
+		if (UML_APP_HAS_SLIRP && !prepared_.no_network) {
 			try {
 				network_ = std::make_unique<AppNetwork>();
 				network_callbacks_ = network_->callbacks();
@@ -1242,8 +1370,10 @@ public:
 					specification.c_str());
 				return false;
 			}
-		} else if (!prepared_.net_forwards.empty()) {
-			std::fputs("--net-forward requires the user network\n", stderr);
+		} else if (!prepared_.net_forwards.empty() || !prepared_.app_forwards.empty()) {
+			std::fputs(prepared_.net_forwards.empty() ?
+				"--app-net-forward requires the user network\n" :
+				"--net-forward requires the user network\n", stderr);
 			return false;
 		} else if (prepared_.net_mac) {
 			std::fputs("--net-mac requires the user network\n", stderr);
@@ -1334,6 +1464,20 @@ public:
 		}
 		if (prepared_.hardware_input && !information_only_)
 			hardware_bridge_ = std::make_shared<uml::app::HardwareInputBridge>();
+#if UML_APP_INPUT_SCRIPT
+		if (!prepared_.input_script.empty() && !information_only_) {
+			input_script_targets_ =
+				std::make_shared<uml::input::virtio::script::Targets>();
+			input_script_driver_ = std::make_unique<
+				uml::input::virtio::script::Driver>(
+				prepared_.input_script, input_script_targets_,
+				[](std::string_view text) {
+					std::fprintf(stderr, "%.*s\n",
+						     static_cast<int>(text.size()),
+						     text.data());
+				});
+		}
+#endif
 		if (prepared_.gpu.enabled && !information_only_) {
 			if (has_virtio_device_argument(
 				prepared_.kernel, uml::gpu::protocol::virtioGpuDeviceId)) {
@@ -1384,6 +1528,7 @@ public:
 								shared_memory_regions_,
 							.deviceMemoryLimit =
 								device_memory_limit_,
+							.colour = prepared_.gpu.colour,
 						});
 			} catch (const std::exception &error) {
 				std::fprintf(stderr,
@@ -1444,33 +1589,38 @@ public:
 		std::vector<std::string> base_kernel = prepared_.kernel;
 		unsigned restarts = 0;
 		for (;;) {
-			std::vector<std::string> kernel = base_kernel;
-			if (!start_boot(kernel, restarts != 0))
-				return 1;
-			std::vector<const char *> arguments;
-			arguments.reserve(kernel.size());
-			for (const auto &argument : kernel)
-				arguments.push_back(argument.c_str());
-			guard.boot_started(uml::emulator::RestartLoopGuard::Clock::now());
-			/* A stop that came between two boots was dropped by the handle. */
-			if (stop_requested_.load(std::memory_order_acquire))
-				return 0;
-			int status = enter(arguments);
-			/* The library refuses to take a restarted guest back while a
-			 * kernel thread of the old one is still ending, and changes
-			 * nothing when it does. */
-			for (unsigned attempt = 1;
-			     restarts != 0 && status == -UML_EMULATOR_RUNTIME_ERROR &&
-			     attempt <= uml::emulator::restart_run_retries &&
-			     !stop_requested_.load(std::memory_order_acquire);
-			     ++attempt) {
+			int status;
+			for (unsigned attempt = 0;; ++attempt) {
+				if (stop_requested_.load(std::memory_order_acquire))
+					return 0;
+				std::vector<std::string> kernel = base_kernel;
+				if (!start_boot(kernel, restarts != 0)) {
+					stop_boot();
+					return 1;
+				}
+				if (stop_requested_.load(std::memory_order_acquire)) {
+					stop_boot();
+					return 0;
+				}
+				std::vector<const char *> arguments;
+				arguments.reserve(kernel.size());
+				for (const auto &argument : kernel)
+					arguments.push_back(argument.c_str());
+				guard.boot_started(
+					uml::emulator::RestartLoopGuard::Clock::now());
+				status = enter(arguments);
+				if (restarts == 0 || status != -UML_EMULATOR_RUNTIME_ERROR ||
+				    attempt == uml::emulator::restart_run_retries)
+					break;
+				stop_boot();
+				if (stop_requested_.load(std::memory_order_acquire))
+					return 0;
 				std::fprintf(stderr,
 					"The restarted guest is not handed back yet; trying "
-					"again (%u of %u)\n", attempt,
+					"again (%u of %u)\n", attempt + 1,
 					uml::emulator::restart_run_retries);
 				std::this_thread::sleep_for(
 					uml::emulator::restart_run_retry_delay);
-				status = enter(arguments);
 			}
 			uml_emulator_run_end end{.struct_size = sizeof(end)};
 			const bool known =
@@ -1491,9 +1641,7 @@ public:
 			 * its RAM back to the process, and its connections end with its
 			 * network link. The vsock forward lets go of the guest first and
 			 * keeps its ports for the next one. */
-			if (vsock_forwarder_)
-				vsock_forwarder_->detach();
-			services_.stop();
+			stop_boot();
 			if (network_)
 				network_->reset_link();
 			const auto completion = uml::emulator::boot_completion(
@@ -1538,11 +1686,60 @@ public:
 	}
 
 private:
+	void stop_boot() noexcept
+	{
+		if (vsock_forwarder_)
+			vsock_forwarder_->detach();
+		services_.stop();
+		services_ = {};
+		if (gpu_service_)
+			gpu_service_->stopConnection();
+	}
+
 	[[nodiscard]] int enter(const std::vector<const char *> &arguments)
 	{
-		return uml_emulator_run(
-			emulator_.get(), static_cast<int>(arguments.size()),
-			arguments.data(), environment_.data());
+		std::jthread apply_forwards;
+		const bool forwards_eligible = network_ && !prepared_.app_forwards.empty() &&
+			configuration_.normal_android_boot && configuration_.normal_android_boot();
+		if (forwards_eligible) {
+			network_->app_forward_gate(true);
+			if (!app_forwards_requested_) {
+				const uml::platform::ScopedGuestTimerBlock timer_block{
+					"blocking the UML timer around the app forward launcher"};
+				apply_forwards = std::jthread([this](std::stop_token stop) {
+					const auto deadline = std::chrono::steady_clock::now() +
+						std::chrono::minutes{5};
+					while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+						if (!uml::emulator::guest_boot_completed(emulator_.get())) {
+							std::this_thread::sleep_for(std::chrono::milliseconds{100});
+							continue;
+						}
+						std::uint64_t id = 0;
+						for (const auto forward : prepared_.app_forwards) {
+							if (stop.stop_requested())
+								return;
+							const int error = network_->app_forward(forward, ++id);
+							if (error != 0)
+								std::fprintf(stderr, "Unable to apply --app-net-forward: errno %d\n", -error);
+						}
+						app_forwards_requested_ = true;
+						return;
+					}
+				});
+			}
+		}
+		const int result = stop_requested_.load(std::memory_order_acquire) ? 0 :
+			uml::emulator::run_with_descriptors(
+				emulator_.get(), static_cast<int>(arguments.size()),
+				arguments.data(), environment_.data(),
+				std::move(services_.descriptors));
+		if (apply_forwards.joinable())
+			apply_forwards.request_stop();
+		if (forwards_eligible)
+			network_->app_forward_gate(false);
+		if (apply_forwards.joinable())
+			apply_forwards.join();
+		return result;
 	}
 
 	/* The kernel arguments of the boot after a restart: what the launcher's
@@ -1583,16 +1780,16 @@ private:
 			try {
 				if (restart)
 					gpu_service_->startNextConnection();
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					gpu_service_->takeConnectionName(),
-					uml::gpu::protocol::virtioGpuDeviceId));
+				services_.descriptors.append_virtio(kernel,
+					gpu_service_->takeConnectionDescriptor(),
+					uml::gpu::protocol::virtioGpuDeviceId);
 				/* With hardware input the display's input goes to the
 				 * hardware devices, and a VNC input device in the guest
 				 * would be a dead keyboard Android takes for a built-in
 				 * one. */
 				if (!prepared_.hardware_input) {
-					kernel.emplace_back("uml_vnc_input." +
-						gpu_service_->takeInputConnectionName());
+					services_.descriptors.append(kernel, "uml_vnc_input.fd=",
+						gpu_service_->takeInputConnectionDescriptor());
 				}
 			} catch (const std::exception &error) {
 				std::fprintf(stderr,
@@ -1609,7 +1806,7 @@ private:
 		 * optional devices follow. */
 		if (prepared_.battery && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.battery,
+			    kernel, services_.descriptors, services_.battery,
 			    uml::battery::protocol::deviceId,
 			    [] { return uml::battery::makeInProcessService(); },
 			    "--battery", "Virtio battery"))
@@ -1623,7 +1820,8 @@ private:
 		 * there. */
 		if (prepared_.video && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.video, uml::video::deviceId,
+			    kernel, services_.descriptors, services_.video,
+			    uml::video::deviceId,
 			    [&] {
 				    return uml::video::makeInProcessService(
 					    gpu_service_ ? shared_memory_regions_ : nullptr);
@@ -1632,7 +1830,7 @@ private:
 			return false;
 		if (prepared_.video_encoder && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.video_encoder,
+			    kernel, services_.descriptors, services_.video_encoder,
 			    uml::video::encoderDeviceId,
 			    [&] {
 				    return uml::video::makeInProcessEncoderService(
@@ -1648,7 +1846,7 @@ private:
 					uml::platform::makeAppleMicrophoneAuthorization());
 		if (prepared_.audio && !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.audio,
+			    kernel, services_.descriptors, services_.audio,
 			    uml::audio::protocol::deviceId,
 			    [&] {
 				    return uml::audio::makeInProcessService(
@@ -1669,7 +1867,7 @@ private:
 		if ((named_serial || !prepared_.console_socket.empty()) &&
 		    !information_only_ &&
 		    !start_virtio_device(
-			    kernel, services_.console,
+			    kernel, services_.descriptors, services_.console,
 			    uml::console::protocol::deviceId,
 			    [&] {
 				    return named_serial ?
@@ -1699,8 +1897,41 @@ private:
 		if (prepared_.hardware_input && !information_only_ &&
 		    !start_hardware_input(kernel))
 			return false;
+#if UML_APP_INPUT_SCRIPT
+		/* The stylus is the very last device. */
+		if (!prepared_.input_script.empty() && !information_only_ &&
+		    !start_scripted_stylus(kernel))
+			return false;
+#endif
 		return true;
 	}
+
+#if UML_APP_INPUT_SCRIPT
+	/* Starts the guest's stylus and gives the script this boot's stylus and
+	 * touchscreen. A test launcher only (input/virtio/script.hpp). */
+	[[nodiscard]] bool start_scripted_stylus(std::vector<std::string> &kernel)
+	{
+		try {
+			services_.stylus = std::make_unique<
+				uml::input::virtio::InProcessInputService>(
+				uml::input::virtio::DeviceKind::stylus);
+			services_.descriptors.append_virtio(kernel,
+				services_.stylus->takeConnectionDescriptor(),
+				uml::input::virtio::protocol::deviceId);
+			input_script_targets_->attach(
+				services_.stylus->events(),
+				services_.touchscreen->events());
+			services_.input_targets = input_script_targets_;
+		} catch (const std::exception &error) {
+			std::fprintf(stderr, "Unable to start the stylus: %s\n",
+				error.what());
+			return false;
+		}
+		std::fputs("Input script: stylus offered, touchscreen fed\n",
+			   stderr);
+		return true;
+	}
+#endif
 
 	/* Starts the touchscreen and the side keys of a guest with hardware input,
 	 * as Andarium's runtime does after the battery. They are always plugged
@@ -1713,9 +1944,9 @@ private:
 			const auto start = [&](Kind kind, auto &service) {
 				service = std::make_unique<
 					uml::input::virtio::InProcessInputService>(kind);
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					service->takeConnectionName(),
-					uml::input::virtio::protocol::deviceId));
+				services_.descriptors.append_virtio(kernel,
+					service->takeConnectionDescriptor(),
+					uml::input::virtio::protocol::deviceId);
 			};
 			start(Kind::touchscreen, services_.touchscreen);
 			start(Kind::keyboard, services_.side_keys);
@@ -1739,9 +1970,9 @@ private:
 			const auto start = [&](Kind kind, auto &service) {
 				service = std::make_unique<
 					uml::input::virtio::InProcessInputService>(kind);
-				kernel.emplace_back(uml::gpu::virtioDeviceArgument(
-					service->takeConnectionName(),
-					uml::input::virtio::protocol::deviceId));
+				services_.descriptors.append_virtio(kernel,
+					service->takeConnectionDescriptor(),
+					uml::input::virtio::protocol::deviceId);
 			};
 			start(Kind::hardwareKeyboard, services_.hardware_keyboard);
 			start(Kind::mouse, services_.hardware_mouse);
@@ -1772,7 +2003,8 @@ private:
 	{
 		std::shared_ptr<uml::gnss::Endpoint> endpoint;
 		if (!start_virtio_device(
-			    kernel, services_.gnss, uml::gnss::protocol::deviceId,
+			    kernel, services_.descriptors, services_.gnss,
+			    uml::gnss::protocol::deviceId,
 			    [&] {
 				    std::unique_ptr<uml::gnss::FixSource> source;
 				    if (!prepared_.location.empty()) {
@@ -1986,7 +2218,8 @@ private:
 				 uml::camera::lensCoverAdvertised(options.mode, layout)});
 		}
 		return start_virtio_device(
-			kernel, services_.camera, uml::camera::cameraDeviceId,
+			kernel, services_.descriptors, services_.camera,
+			uml::camera::cameraDeviceId,
 			[&] {
 				return uml::camera::makeInProcessCameraService(
 					std::move(source), std::move(options),
@@ -2023,7 +2256,8 @@ private:
 	{
 		std::shared_ptr<uml::vsock::Endpoint> endpoint;
 		if (!start_virtio_device(
-			    kernel, services_.vsock, uml::vsock::protocol::deviceId,
+			    kernel, services_.descriptors, services_.vsock,
+			    uml::vsock::protocol::deviceId,
 			    [&] {
 				    auto started = uml::vsock::makeInProcessService();
 				    endpoint = std::move(started.endpoint);
@@ -2066,6 +2300,7 @@ private:
 	const bool information_only_;
 	std::vector<const char *> environment_;
 	std::unique_ptr<AppNetwork> network_;
+	bool app_forwards_requested_{};
 	uml_emulator_network_callbacks network_callbacks_{};
 	std::unique_ptr<uml_emulator, decltype(&uml_emulator_destroy)> emulator_{
 		nullptr, uml_emulator_destroy};
@@ -2073,6 +2308,12 @@ private:
 		std::make_shared<uml::virtio::SharedMemoryRegions>()};
 	/* Before the GPU service, whose display thread calls it. */
 	std::shared_ptr<uml::app::HardwareInputBridge> hardware_bridge_;
+#if UML_APP_INPUT_SCRIPT
+	/* The scripted input of --input-script=: the targets belong to the
+	 * launch, and each boot attaches its devices to them. */
+	std::shared_ptr<uml::input::virtio::script::Targets> input_script_targets_;
+	std::unique_ptr<uml::input::virtio::script::Driver> input_script_driver_;
+#endif
 	std::unique_ptr<uml::gpu::InProcessGpuService> gpu_service_;
 	/* After the handle and the GPU service it reads, so it ends before them. */
 	std::unique_ptr<StatsSampler> stats_;
@@ -2112,6 +2353,13 @@ bool uml::app::has_argument(
 		if (argv[index] != nullptr && argument == argv[index])
 			return true;
 	return false;
+}
+
+bool uml::app::parse_no_network_option(std::string_view argument)
+{
+	if (argument.starts_with("--no-network="))
+		throw std::invalid_argument("--no-network takes no value");
+	return argument == "--no-network";
 }
 
 bool uml::app::informational(int argc, char *const argv[])

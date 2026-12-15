@@ -133,12 +133,16 @@ def check_precedence(android_root: Path) -> None:
         pattern = re.compile(r"^PRODUCT_PACKAGE_OVERLAYS\s*\+=\s*" + re.escape(entry) + r"\s*$")
         return [number for number, line in enumerate(lines) if pattern.match(line)]
 
-    inherits = [number for number, line in enumerate(lines) if line.startswith("$(call inherit-product,")]
+    inherits = [
+        number for number, line in enumerate(lines) if line.startswith("$(call inherit-product,")
+    ]
     if not inherits:
         raise WallpaperError(f"{PRODUCT_MAKEFILE} has no inherit-product call to order against")
     priority = positions(PRIORITY_OVERLAY)
     if len(priority) != 1:
-        raise WallpaperError(f"{PRODUCT_MAKEFILE} must add {PRIORITY_OVERLAY} to PRODUCT_PACKAGE_OVERLAYS exactly once")
+        raise WallpaperError(
+            f"{PRODUCT_MAKEFILE} must add {PRIORITY_OVERLAY} to PRODUCT_PACKAGE_OVERLAYS exactly once"
+        )
     if priority[0] > inherits[0]:
         raise WallpaperError(
             f"{PRODUCT_MAKEFILE} adds {PRIORITY_OVERLAY} after its first inherit-product call: the "
@@ -176,19 +180,27 @@ def pin_samples(output: bytearray, output_side: int, source: bytes, source_side:
         for column in range(MINI_SIDE):
             source_column = sample_texels(source_side, column)[0]
             start = (source_row * source_side + source_column) * 3
-            value = source[start:start + 3]
-            for y in range(sample_texels(output_side, row)[0], sample_texels(output_side, row)[1] + 1):
-                for x in range(sample_texels(output_side, column)[0], sample_texels(output_side, column)[1] + 1):
+            value = source[start : start + 3]
+            for y in range(
+                sample_texels(output_side, row)[0], sample_texels(output_side, row)[1] + 1
+            ):
+                for x in range(
+                    sample_texels(output_side, column)[0], sample_texels(output_side, column)[1] + 1
+                ):
                     offset = (y * output_side + x) * 3
-                    if output[offset:offset + 3] != value:
+                    if output[offset : offset + 3] != value:
                         changed += 1
-                        output[offset:offset + 3] = value
+                        output[offset : offset + 3] = value
     return changed
 
 
 def raw_rgb(executable: str, path: Path, side: int) -> bytes:
-    data = subprocess.run([executable, str(path), "-depth", "8", "-alpha", "off", "rgb:-"],
-                          check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout
+    data = subprocess.run(
+        [executable, str(path), "-depth", "8", "-alpha", "off", "rgb:-"],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+    ).stdout
     if len(data) != side * side * 3:
         raise WallpaperError(f"{path} does not hold {side}x{side} 8-bit RGB pixels")
     return data
@@ -213,16 +225,40 @@ def generate(android_root: Path, source: Path, magick: str) -> str:
         resized = Path(temporary) / "resized.png"
         output = Path(temporary) / FILE_NAME
         subprocess.run(
-            [executable, str(source), "-filter", "Lanczos", "-resize", f"{MAX_SIDE}x{MAX_SIDE}!",
-             "-strip", "-depth", "8", f"PNG24:{resized}"],
-            check=True, stdin=subprocess.DEVNULL,
+            [
+                executable,
+                str(source),
+                "-filter",
+                "Lanczos",
+                "-resize",
+                f"{MAX_SIDE}x{MAX_SIDE}!",
+                "-strip",
+                "-depth",
+                "8",
+                f"PNG24:{resized}",
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
         )
         pixels = bytearray(raw_rgb(executable, resized, MAX_SIDE))
         pin_samples(pixels, MAX_SIDE, raw_rgb(executable, source, SOURCE_SIDE), SOURCE_SIDE)
         subprocess.run(
-            [executable, "-size", f"{MAX_SIDE}x{MAX_SIDE}", "-depth", "8", "rgb:-", "-strip",
-             "-define", "png:compression-level=9", "-define", "png:exclude-chunk=all", f"PNG24:{output}"],
-            check=True, input=bytes(pixels),
+            [
+                executable,
+                "-size",
+                f"{MAX_SIDE}x{MAX_SIDE}",
+                "-depth",
+                "8",
+                "rgb:-",
+                "-strip",
+                "-define",
+                "png:compression-level=9",
+                "-define",
+                "png:exclude-chunk=all",
+                f"PNG24:{output}",
+            ],
+            check=True,
+            input=bytes(pixels),
         )
         written = output.read_bytes()
         for directory in VARIANT_DIRECTORIES:
@@ -236,15 +272,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("action", choices=("check", "generate"), nargs="?", default="check")
     parser.add_argument("--android-root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--source", type=Path,
-                        help="LineageOS's drawable-sw600dp-nodpi/default_wallpaper.png (generate)")
+    parser.add_argument(
+        "--source",
+        type=Path,
+        help="LineageOS's drawable-sw600dp-nodpi/default_wallpaper.png (generate)",
+    )
     parser.add_argument("--magick", default="magick")
     arguments = parser.parse_args()
     try:
         if arguments.action == "generate":
             if arguments.source is None:
                 raise WallpaperError("generate needs --source")
-            print(f"wrote the default wallpaper, sha256 {generate(arguments.android_root, arguments.source, arguments.magick)}")
+            print(
+                f"wrote the default wallpaper, sha256 {generate(arguments.android_root, arguments.source, arguments.magick)}"
+            )
         else:
             check_files(arguments.android_root)
             check_precedence(arguments.android_root)

@@ -1,31 +1,37 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 18:21:12 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: retire dead values before MSL translation
 
-MSL type inference reaches a value only through its uses, so a value whose
-last consumer disappears keeps no type at all. The final copy propagation in
-msl_optimize_nir does exactly that: propagating a copy through a widened
-vector abandons the vector and its mov, and nir_to_msl then translates those
-survivors, emitting a literal "UNTYPED!" for every constant they read. Metal
-rejects the resulting source, the pipeline never compiles, and the draw
-silently contributes nothing. A fragment shader that writes a constant ivec3
-to a four-component integer render target hits this, so the OpenGL CTS reads
-back uninitialized attachment memory:
-dEQP-GL45-ES31.functional.shaders.builtin_constants.core.max_compute_work_group_count
-and .max_compute_work_group_size report garbage for the vertex, fragment and
-geometry stages while the buffer-backed tessellation and compute stages, which
-never build the wide vector, report the correct values.
+MSL type inference reaches a value only through its uses, so a value
+whose last consumer disappears keeps no type at all. The final copy
+propagation in msl_optimize_nir does exactly that: propagating a copy
+through a widened vector abandons the vector and its mov, and nir_to_msl
+then translates those survivors, emitting a literal "UNTYPED!" for every
+constant they read. Metal rejects the resulting source, the pipeline
+never compiles, and the draw silently contributes nothing. A fragment
+shader that writes a constant ivec3 to a four-component integer render
+target hits this, so the OpenGL CTS reads back uninitialized attachment
+memory:
+dEQP-GL45-
+    ES31.functional.shaders.builtin_constants.core.max_compute_work_grou
+    p_count
+and .max_compute_work_group_size report garbage for the vertex, fragment
+and geometry stages while the buffer-backed tessellation and compute
+stages, which never build the wide vector, report the correct values.
 
-Run dead code elimination after that propagation, as the Intel and Imagination
-backends do after their own out-of-SSA copy propagation, so no untyped value
-reaches translation. Add a regression that draws single-pixel points into a
-R32G32B32A32_SINT attachment from both a constant fragment output and a flat
-integer varying, covering the one-pixel target the shader executor uses.
+Run dead code elimination after that propagation, as the Intel and
+Imagination backends do after their own out-of-SSA copy propagation, so
+no untyped value reaches translation. Add a regression that draws
+single-pixel points into a R32G32B32A32_SINT attachment from both a
+constant fragment output and a flat integer varying, covering the
+one-pixel target the shader executor uses.
 
-Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 (cherry picked from commit af95235f0e96aeb17acd7fa489805c110ee12fc7)
 (cherry picked from commit 70d4f0c9fccbe129c1873254a9d05e4bb878269a)
+
+Keep the dead-value cleanup and register the integer target test
+independently of skipped topics.
 ---
  src/kosmickrisp/compiler/nir_to_msl.c         |   5 +
  src/kosmickrisp/vulkan/meson.build            |  20 +
@@ -48,10 +54,10 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_integer_point_target.c
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 14770e63fa4974e23da92856cddcd176dffca313..cd62fbda0a3c61f641210a44f9869917c468df83 100644
+index d9795f2336932fa85cb932706f5351e66261eca2..904c56aa828e77bf09146d7d0493ef4f7d2568a1 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -2440,6 +2440,11 @@ msl_optimize_nir(struct nir_shader *nir)
+@@ -2474,6 +2474,11 @@ msl_optimize_nir(struct nir_shader *nir)
     NIR_PASS(_, nir, nir_convert_from_ssa, true, false);
     NIR_PASS(_, nir, nir_trivialize_registers);
     NIR_PASS(_, nir, nir_opt_copy_prop);
@@ -64,13 +70,13 @@ index 14770e63fa4974e23da92856cddcd176dffca313..cd62fbda0a3c61f641210a44f9869917
     return progress;
  }
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 3594c1db35a1e502514911cbdcba81a121066bb7..fa6e01ecc604d2e57979beeed3a5b9836f947e0d 100644
+index 72c3a35a1cb76718f7f9b6e1beab7f0c9a0f0b81..8935f3505854a21f9a1f258dbe4058107a6266f2 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -438,6 +438,26 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -216,6 +216,26 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_integer_point_target',
 +      executable(
@@ -92,7 +98,7 @@ index 3594c1db35a1e502514911cbdcba81a121066bb7..fa6e01ecc604d2e57979beeed3a5b983
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_raster_discard',
+       'kosmickrisp_3d_array_alias',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/integer_point_shaders/constant.frag b/src/kosmickrisp/vulkan/tests/integer_point_shaders/constant.frag
 new file mode 100644

@@ -8,8 +8,7 @@ DEPLOYMENT_TARGET=
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PREPARE_SCRIPT="$SCRIPT_DIR/prepare.sh"
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/verify-prefix.sh: $*" >&2
 	exit 1
 }
@@ -45,7 +44,7 @@ command -v xcrun >/dev/null 2>&1 || fail "xcrun build tool is required"
 
 if ! manifest_validation=$(
 	UML_DEPENDENCY_MANIFEST="$MANIFEST" \
-	UML_DEPENDENCY_PATCH_ROOT="$SCRIPT_DIR" \
+		UML_DEPENDENCY_PATCH_ROOT="$SCRIPT_DIR" \
 		"$PREPARE_SCRIPT" --validate-manifest-only 2>&1
 ); then
 	printf '%s\n' "$manifest_validation" >&2
@@ -80,8 +79,7 @@ fi
 
 # The rows were validated above as unique, nonempty key<TAB>value pairs.
 tab=$(printf '\t')
-receipt_value()
-{
+receipt_value() {
 	while IFS="$tab" read -r receipt_key receipt_field ||
 		[ -n "$receipt_key" ]; do
 		[ "$receipt_key" = "$1" ] || continue
@@ -93,8 +91,7 @@ receipt_value()
 
 # The prefix is current while the macos rows it was built from are unchanged.
 # The products column only records which prefixes share a row.
-product_rows()
-{
+product_rows() {
 	awk -F '\t' -v OFS='\t' '
 		/^#/ || /^[[:space:]]*$/ { next }
 		$1 == "name" || index("," $3 ",", ",macos,") { $3 = ""; print }
@@ -217,24 +214,24 @@ for cmake_metadata in lib/cmake share/cmake; do
 done
 
 find "$PREFIX/lib" -type f -name '*.a' -print |
-while IFS= read -r archive; do
-	archive_name=${archive##*/}
-	case "$archive_name" in
-	libz.a|libpcre2-8.a|libffi.a|libcharset.a|libiconv.a|libintl.a|\
-	libglib-2.0.a|libslirp.a|libvncserver.a|libvncclient.a|\
-	libsoftfloat_3e.a|libcephes_128bit.a|\
-	libFEXCore.a|libFEXCore_Base.a|libJemallocDummy.a|libfmt.a|libxxhash.a|\
-	libgio-2.0.a|libgirepository-2.0.a|\
-	libgmodule-2.0.a|libgobject-2.0.a|libgthread-2.0.a|libpcre2-posix.a)
-		;;
-	*) fail "undocumented static archive in dependency prefix: $archive_name" ;;
-	esac
-	"$XCRUN_AR" -t "$archive" >/dev/null 2>&1 ||
-		fail "$archive_name is not a static archive"
-	architectures=$("$XCRUN_LIPO" -archs "$archive" 2>/dev/null || true)
-	[ "$architectures" = arm64 ] ||
-		fail "$archive_name has unexpected architectures: $architectures"
-done
+	while IFS= read -r archive; do
+		archive_name=${archive##*/}
+		case "$archive_name" in
+		libz.a | libpcre2-8.a | libffi.a | libcharset.a | libiconv.a | libintl.a | \
+			libglib-2.0.a | libslirp.a | libvncserver.a | libvncclient.a | \
+			libsoftfloat_3e.a | libcephes_128bit.a | \
+			libFEXCore.a | libFEXCore_Base.a | libJemallocDummy.a | libfmt.a | libxxhash.a | \
+			libgio-2.0.a | libgirepository-2.0.a | \
+			libgmodule-2.0.a | libgobject-2.0.a | libgthread-2.0.a | libpcre2-posix.a)
+			;;
+		*) fail "undocumented static archive in dependency prefix: $archive_name" ;;
+		esac
+		"$XCRUN_AR" -t "$archive" >/dev/null 2>&1 ||
+			fail "$archive_name is not a static archive"
+		architectures=$("$XCRUN_LIPO" -archs "$archive" 2>/dev/null || true)
+		[ "$architectures" = arm64 ] ||
+			fail "$archive_name has unexpected architectures: $architectures"
+	done
 
 # The first-party executable-memory owner is the only code that may write
 # MAP_JIT memory. FEXCore reaches it through its embedder's hooks, so no

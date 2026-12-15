@@ -4,14 +4,14 @@ import AndariumCore
 import UIKit
 
 /// The release notes and the stored record of the preview's What's New
-/// screens. The notes of builds 19, 16, 12, 11 and 9 are the bundled ones;
+/// screens. The notes of builds 20, 19, 16, 12, 11 and 9 are the bundled ones;
 /// those of builds 5 and 4 are made up, to stand in for releases a person
 /// skipped (the application bundles notes from build 9 on). A device keeps the
 /// record in its defaults.
 enum WhatsNewPreview {
     /// The build the preview's What's New screens run.
-    static let currentBuild = 19
-    static let appVersion = "1.2 (19)"
+    static let currentBuild = 20
+    static let appVersion = "1.3 (20)"
 
     static let releases: [WhatsNewRelease] = WhatsNewCatalog.load() + [
         WhatsNewRelease(build: 5, version: "1.0 (5)", date: "2026-11-09", entries: [
@@ -42,10 +42,10 @@ enum WhatsNewPreview {
 
     /// The screens of the design, and what each one stands for.
     static let screens: Set<String> = [
-        "whatsnew",                // first launch after the update to build 19
+        "whatsnew",                // first launch after the update to build 20
         "whatsnew-open",           // its notes, opened from the ribbon
-        "whatsnew-skipped",        // first launch after skipping builds 4 to 18
-        "whatsnew-skipped-open",   // the notes of all seven
+        "whatsnew-skipped",        // first launch after skipping builds 4 to 19
+        "whatsnew-skipped-open",   // the notes of all eight
         "whatsnew-update",         // the update also carries a new Android release
         "whatsnew-limited",        // a device that offers no more than 4 GiB
         "whatsnew-dismissed",      // the ribbon put away: Home as always
@@ -62,9 +62,10 @@ enum WhatsNewPreview {
     private static let unsupportedScreens: Set<String> = ["whatsnew-unsupported", "whatsnew-unsupported-open"]
 
     /// The record a screen's launch finds, and whether the install has a
-    /// guest: a record of build 16 is the update to 19, of build 12 the update
-    /// that also carries build 16's notes, of build 5 the update from the first
-    /// public release, of build 3 an update that skipped six releases.
+    /// guest: a record of build 19 is the update to 20, of build 16 the update
+    /// that also carries build 19's notes, of build 12 the one that also
+    /// carries build 16's, of build 5 the update from the first public release,
+    /// of build 3 an update that skipped six releases.
     private static func stored(for screen: String) -> WhatsNewRecord? {
         switch screen {
         case "whatsnew-skipped", "whatsnew-skipped-open": WhatsNewRecord(seenBuild: 3)
@@ -73,7 +74,7 @@ enum WhatsNewPreview {
         case "whatsnew-dismissed", "whatsnew-info", "whatsnew-history":
             WhatsNewRecord(seenBuild: currentBuild)
         case "whatsnew-fresh": nil
-        default: WhatsNewRecord(seenBuild: 16)
+        default: WhatsNewRecord(seenBuild: 19)
         }
     }
 
@@ -100,16 +101,15 @@ enum WhatsNewPreview {
     }
 
     /// The releases a screen plays. A launch with `-whatsNewFrom N` leaves out
-    /// the first N entries of the newest release, so that a capture of the
-    /// sheet can show the entries its first view cuts off, whole.
+    /// the first N entries of the notes, newest release first, so that a
+    /// capture of the sheet can show the entries its first view cuts off, whole.
     private static func shownReleases() -> [WhatsNewRelease] {
         guard let skipped = UserDefaults.standard.string(forKey: "whatsNewFrom").flatMap({ Int($0) }),
               skipped > 0
         else { return releases }
-        return releases.map { release in
-            guard release.build == currentBuild else { return release }
-            var seen = 0
-            return release.keeping { _ in
+        var seen = 0
+        return releases.sorted { $0.build > $1.build }.map { release in
+            release.keeping { _ in
                 seen += 1
                 return seen > skipped
             }
@@ -125,7 +125,7 @@ enum WhatsNewPreview {
             model.plan = .update(from: PreviewData.previousSystemRelease, to: PreviewData.systemRelease)
         }
         // What the system offers decides the entry about Add to Home Screen;
-        // the screen's rate shows on Home's 120 Hz switch.
+        // the screen's rate shows in the Display sheet's 120 Hz switch.
         let shown = !unsupportedScreens.contains(screen)
         model.statedMaximumFramesPerSecond = shown ? 120 : 60
         model.screenDidChange(nativeScale: model.screenNativeScale, maximumFramesPerSecond: shown ? 120 : 60)

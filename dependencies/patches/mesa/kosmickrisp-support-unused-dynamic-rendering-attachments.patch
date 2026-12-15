@@ -1,22 +1,64 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 23:04:40 +0900
+Date: Thu, 3 Dec 2026 19:21:31 +0900
 Subject: [PATCH] kosmickrisp: support unused dynamic-rendering attachments
 
+Advertise VK_EXT_dynamic_rendering_unused_attachments. A pipeline may then
+declare a colour format for an attachment the render pass leaves at
+VK_NULL_HANDLE, leave a format UNDEFINED where the pass has a view, and
+declare more colour attachments than the pass provides.
+
+The render pass keeps a bound-attachment mask: the attachments
+VkRenderingInfo provides ANDed with the ones the bound pipeline declares,
+depth and stencil included. The Metal render pass descriptor binds only
+those, and its render target size is always set. When a draw changes the
+mask, or the colour attachment map changes, the encoder ends with the store
+actions of the old mask and restarts with a descriptor rebuilt load-only, so
+nothing drawn so far is lost. A restart rebuilds the whole subresource of
+every attachment, takes its array length from the one BeginRendering gave the
+pass (the view mask's last view for a multiview pass, whose layerCount Vulkan
+ignores), and takes its default raster sample count from the bound pipeline.
+Every encoder closes through the same store-action code with its own mask, so
+an attachment the last encoder did not bind was stored, and resolved where
+Metal resolves natively, by the one before it; the meta resolve at
+vkCmdEndRendering covers only what Metal did not resolve itself.
+
+Metal derives a pipeline's render target layout from the colour attachments
+the pipeline declares and the pass's from the ones it binds, and an
+attachment only one of them describes shifts every later fragment output into
+the wrong attachment. A pipeline whose declared colour set differs from the
+bound one therefore gets its own Metal render pipeline, built for the bound
+colour mask by kk_shader_render_pipeline: cached on the shader, compiled
+outside the lock that guards the cache. Fragment outputs of attachments the
+pipeline does not declare are removed in NIR. A Metal 4 render pipeline
+carries no depth or stencil format, so a pipeline that declares depth for a
+pass without it needs no variant.
+
+unused_attachment_gaps renders the conformance shapes (bad_formats,
+unbound, extra_att) and the restarts: a multiview pass keeps both views, a
+restart reloads and stores what the draw before it wrote, a depth-declaring
+pipeline renders in a pass without depth, a multisampled pass keeps its
+sample count when one attachment or every attachment is masked off, and a
+slot that changes from a mip level of a native texture to a
+format-reinterpreting view names the right subresource. Run it under
+MTL_DEBUG_LAYER=1 as well.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   1 +
- src/kosmickrisp/vulkan/kk_cmd_draw.c          | 230 ++++---
- src/kosmickrisp/vulkan/kk_physical_device.c   |  10 +
- src/kosmickrisp/vulkan/kk_shader.c            | 267 +++++++--
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        |  11 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   6 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          | 368 ++++---
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   9 +
+ src/kosmickrisp/vulkan/kk_shader.c            | 268 +++--
  src/kosmickrisp/vulkan/kk_shader.h            |  22 +
  src/kosmickrisp/vulkan/meson.build            |  14 +
- .../tests/test_unused_attachment_gaps.cpp     | 567 ++++++++++++++++++
+ .../tests/test_unused_attachment_gaps.cpp     | 920 ++++++++++++++++++
  .../unused_attachment_shaders/generate.sh     |   7 +
- .../unused_attachment_shaders/unused_att.frag |  14 +
- .../unused_att.frag.h                         |  37 ++
+ .../unused_attachment_shaders/unused_att.frag |  16 +
+ .../unused_att.frag.h                         |  45 +
  .../unused_attachment_shaders/unused_att.vert |  10 +
  .../unused_att.vert.h                         |  57 ++
- 12 files changed, 1097 insertions(+), 139 deletions(-)
+ 13 files changed, 1560 insertions(+), 193 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_unused_attachment_gaps.cpp
  create mode 100755 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag
@@ -24,11 +66,66 @@ Subject: [PATCH] kosmickrisp: support unused dynamic-rendering attachments
  create mode 100644 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.vert
  create mode 100644 src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.vert.h
 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 3b3b7e16a4330ec4546efa0dd86d0d377e07d11f..491682600b5846807680976060968e53e07c9201 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -1195,7 +1195,8 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+       uint32_t logical_index = cmd->state.gfx.render.color_map[i];
+ 
+       if (render->color_att[i].iview &&
+-          logical_index != MESA_VK_ATTACHMENT_UNUSED) {
++          logical_index != MESA_VK_ATTACHMENT_UNUSED &&
++          (render->bound_attachments & BITFIELD_BIT(logical_index))) {
+          enum mtl_store_action store_action = kk_get_attachment_store_op(
+             &render->color_att[i], force_store,
+             render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+@@ -1206,12 +1207,12 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+    }
+    enum mtl_store_action depth_store_action = MTL_STORE_ACTION_UNKNOWN;
+    enum mtl_store_action stencil_store_action = MTL_STORE_ACTION_UNKNOWN;
+-   if (render->depth_att.iview) {
++   if (render->bound_attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT) {
+       depth_store_action = kk_get_attachment_store_op(
+          &render->depth_att, force_store,
+          render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
+-   if (render->stencil_att.iview) {
++   if (render->bound_attachments & MESA_VK_RP_ATTACHMENT_STENCIL_BIT) {
+       stencil_store_action = kk_get_attachment_store_op(
+          &render->stencil_att, force_store,
+          render->rendering_to_whole_framebuffer, VK_IMAGE_ASPECT_STENCIL_BIT);
+@@ -1227,14 +1228,14 @@ kk_apply_attachment_store_ops(struct kk_cmd_buffer *cmd, bool force_store)
+     * whether it's the same texture or different ones. */
+    bool ds_force_ms_store = ds_resolve_dont_care && ds_store;
+ 
+-   if (render->depth_att.iview) {
++   if (render->bound_attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT) {
+       if (depth_store_action == MTL_STORE_ACTION_MULTISAMPLE_RESOLVE &&
+           ds_force_ms_store)
+          depth_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
+ 
+       mtl_render_set_depth_store_action(encoder, depth_store_action);
+    }
+-   if (render->stencil_att.iview) {
++   if (render->bound_attachments & MESA_VK_RP_ATTACHMENT_STENCIL_BIT) {
+       if (stencil_store_action == MTL_STORE_ACTION_MULTISAMPLE_RESOLVE &&
+           ds_force_ms_store)
+          stencil_store_action = MTL_STORE_ACTION_STORE_AND_MULTISAMPLE_RESOLVE;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index ec8458e698a2d312506bd862f916f7c74f64a74a..7d061bd1220e2de5b0bf950737641bddf69fd23d 100644
+index 696e8dcbb724618816c44ddf5efa7b21ba6db8eb..5a7c3e9e9531277f980f536474f54b3f0e9faff9 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -133,6 +133,7 @@ struct kk_rendering_state {
+@@ -136,10 +136,16 @@ struct kk_rendering_state {
+    uint32_t layer_count;
+    uint32_t view_mask;
+    uint32_t samples;
++   /* The array length BeginRendering gave the render pass descriptor: the
++    * view mask's last view for a multiview pass, whose layerCount Vulkan
++    * ignores, and the layer count otherwise.  A restart of the pass reuses
++    * it. */
++   uint32_t target_array_length;
+ 
     uint32_t color_att_count;
     struct kk_attachment color_att[KK_MAX_RTS];
     uint8_t color_map[KK_MAX_RTS];
@@ -37,18 +134,98 @@ index ec8458e698a2d312506bd862f916f7c74f64a74a..7d061bd1220e2de5b0bf950737641bdd
     struct kk_attachment stencil_att;
     struct kk_attachment fsr_att;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f567695a0e 100644
+index 8a17ad1e41698d310b69cfa9b067ed5fa51188dc..0561a978027bea3f5c86e1ec8cc975d7f4bab7cf 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -186,6 +186,7 @@ static void
+@@ -123,6 +123,40 @@ kk_clear_common_attachment_description(
+    mtl_render_pass_attachment_descriptor_set_resolve_texture(descriptor, NULL);
+ }
+ 
++/* Names the subresource a descriptor's texture, or its resolve texture,
++ * renders to.  The descriptor is reused across restarts, so every fill sets
++ * all three of the level, the slice and the depth plane: a slot that held
++ * another attachment's mip level must not keep it when it is given a texture
++ * that has only one. */
++static void
++kk_set_attachment_subresource(mtl_render_pass_attachment_descriptor *descriptor,
++                              const struct kk_image_view *iview, bool resolve)
++{
++   /* If a view is being used e.g. for format change, it already points to the
++    * required slice and level */
++   const bool texture_is_view = iview->planes[0].render_is_view;
++   const uint32_t level = texture_is_view ? 0u : iview->vk.base_mip_level;
++   const uint32_t layer = texture_is_view ? 0u : iview->vk.base_array_layer;
++   /* Metal selects a 3D texture's z slice with the depth plane. */
++   const bool is_3d = iview->vk.image->image_type == VK_IMAGE_TYPE_3D;
++   const uint32_t slice = is_3d ? 0u : layer;
++   const uint32_t depth_plane = is_3d ? layer : 0u;
++
++   if (resolve) {
++      mtl_render_pass_attachment_descriptor_set_resolve_level(descriptor,
++                                                              level);
++      mtl_render_pass_attachment_descriptor_set_resolve_slice(descriptor,
++                                                              slice);
++      mtl_render_pass_attachment_descriptor_set_resolve_depth_plane(
++         descriptor, depth_plane);
++   } else {
++      mtl_render_pass_attachment_descriptor_set_level(descriptor, level);
++      mtl_render_pass_attachment_descriptor_set_slice(descriptor, slice);
++      mtl_render_pass_attachment_descriptor_set_depth_plane(descriptor,
++                                                            depth_plane);
++   }
++}
++
+ static void
+ kk_fill_common_attachment_description(
+    mtl_render_pass_attachment_descriptor *descriptor,
+@@ -134,19 +168,7 @@ kk_fill_common_attachment_description(
+           1); /* TODO_KOSMICKRISP Handle multiplanar images? */
+    mtl_render_pass_attachment_descriptor_set_texture(
+       descriptor, iview->planes[0].mtl_handle_render);
+-   /* If a view is being used e.g. for format change, it already points to the
+-    * required slice and level */
+-   if (!iview->planes[0].render_is_view) {
+-      mtl_render_pass_attachment_descriptor_set_level(descriptor,
+-                                                      iview->vk.base_mip_level);
+-      /* Metal selects a 3D texture's z slice with the depth plane. */
+-      if (iview->vk.image->image_type == VK_IMAGE_TYPE_3D)
+-         mtl_render_pass_attachment_descriptor_set_depth_plane(
+-            descriptor, iview->vk.base_array_layer);
+-      else
+-         mtl_render_pass_attachment_descriptor_set_slice(
+-            descriptor, iview->vk.base_array_layer);
+-   }
++   kk_set_attachment_subresource(descriptor, iview, false);
+ 
+    /* STORE_OP_NONE behaves like DONT_CARE if there are writes
+     * (CLEAR or DONT_CARE are writes).
+@@ -168,13 +190,7 @@ kk_fill_common_attachment_description(
+    if (attach_resolve_texture) {
+       mtl_render_pass_attachment_descriptor_set_resolve_texture(
+          descriptor, info->resolve_iview->planes[0].mtl_handle_render);
+-
+-      if (!info->resolve_iview->planes[0].render_is_view) {
+-         mtl_render_pass_attachment_descriptor_set_resolve_level(
+-            descriptor, info->resolve_iview->vk.base_mip_level);
+-         mtl_render_pass_attachment_descriptor_set_resolve_slice(
+-            descriptor, info->resolve_iview->vk.base_array_layer);
+-      }
++      kk_set_attachment_subresource(descriptor, info->resolve_iview, true);
+    }
+ }
+ 
+@@ -242,8 +258,8 @@ static void
  kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
                           struct kk_rendering_state *render,
                           const struct vk_dynamic_graphics_state *dyn,
+-                         bool force_attachment_load,
+-                         bool rendering_to_whole_framebuffer)
 +                         uint16_t bound_attachments,
-                          bool force_attachment_load)
++                         bool force_attachment_load)
  {
     for (uint32_t i = 0; i < ARRAY_SIZE(render->color_att); i++) {
-@@ -199,7 +200,8 @@ kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
+       mtl_render_pass_attachment_descriptor *attachment_descriptor =
+@@ -256,7 +272,8 @@ kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
        uint8_t logical_index = dyn->cal.color_map[i];
        render->color_map[i] = logical_index;
  
@@ -58,7 +235,16 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
           continue;
        }
        mtl_render_pass_attachment_descriptor *attachment_descriptor =
-@@ -223,6 +225,83 @@ kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
+@@ -270,7 +287,7 @@ kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
+       render->samples = MAX2(render->samples, image->vk.samples);
+ 
+       bool renderpass_resolve = kk_attachment_do_renderpass_resolve(
+-         &render->color_att[i], rendering_to_whole_framebuffer,
++         &render->color_att[i], render->rendering_to_whole_framebuffer,
+          VK_IMAGE_ASPECT_COLOR_BIT);
+ 
+       kk_fill_common_attachment_description(attachment_descriptor, color_att,
+@@ -285,6 +302,102 @@ kk_set_color_attachments(mtl_render_pass_descriptor *pass_descriptor,
     }
  }
  
@@ -78,14 +264,25 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 +         container_of(iview->vk.image, struct kk_image, vk);
 +      render->samples = image->vk.samples;
 +
++      bool native_resolve = kk_attachment_do_renderpass_resolve(
++         &render->depth_att, render->rendering_to_whole_framebuffer,
++         VK_IMAGE_ASPECT_DEPTH_BIT);
 +      kk_fill_common_attachment_description(
-+         depth_descriptor, &render->depth_att, force_attachment_load);
++         depth_descriptor, &render->depth_att, force_attachment_load,
++         native_resolve);
++      if (native_resolve)
++         mtl_render_pass_attachment_descriptor_set_depth_resolve_filter(
++            depth_descriptor, vk_resolve_mode_to_mtl_depth_resolve_filter(
++                                 render->depth_att.resolve_mode));
 +
 +      /* Metal validation rejects invalid clear-depth values even if the load
 +       * action does not clear the attachment. */
 +      if (render->depth_att.load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
 +         mtl_render_pass_attachment_descriptor_set_clear_depth(
-+            depth_descriptor, render->depth_att.clear_value.depthStencil.depth);
++            depth_descriptor,
++            kk_mtl_clear_depth(
++               iview->planes[0].format,
++               render->depth_att.clear_value.depthStencil.depth));
 +   }
 +
 +   mtl_render_pass_attachment_descriptor *stencil_descriptor =
@@ -98,8 +295,16 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 +         container_of(iview->vk.image, struct kk_image, vk);
 +      render->samples = image->vk.samples;
 +
++      bool native_resolve = kk_attachment_do_renderpass_resolve(
++         &render->stencil_att, render->rendering_to_whole_framebuffer,
++         VK_IMAGE_ASPECT_STENCIL_BIT);
 +      kk_fill_common_attachment_description(
-+         stencil_descriptor, &render->stencil_att, force_attachment_load);
++         stencil_descriptor, &render->stencil_att, force_attachment_load,
++         native_resolve);
++      if (native_resolve)
++         mtl_render_pass_attachment_descriptor_set_stencil_resolve_filter(
++            stencil_descriptor, vk_resolve_mode_to_mtl_stencil_resolve_filter(
++                                   render->stencil_att.resolve_mode));
 +      mtl_render_pass_attachment_descriptor_set_clear_stencil(
 +         stencil_descriptor,
 +         render->stencil_att.clear_value.depthStencil.stencil);
@@ -142,35 +347,31 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
  VKAPI_ATTR void VKAPI_CALL
  kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
                       const VkRenderingInfo *pRenderingInfo)
-@@ -301,13 +380,15 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
-    if (no_framebuffer) {
-       framebuffer_extent.width = render->area.extent.width;
-       framebuffer_extent.height = render->area.extent.height;
--      mtl_render_pass_descriptor_set_render_target_width(
--         pass_descriptor, framebuffer_extent.width);
--      mtl_render_pass_descriptor_set_render_target_height(
--         pass_descriptor, framebuffer_extent.height);
--      mtl_render_pass_descriptor_set_default_raster_sample_count(
--         pass_descriptor, 1u);
-    }
-+   /* A later pipeline may mask every attachment (for example, static
-+    * rasterizer discard). Its restarted Metal pass still needs an extent. */
-+   mtl_render_pass_descriptor_set_render_target_width(
-+      pass_descriptor, framebuffer_extent.width);
-+   mtl_render_pass_descriptor_set_render_target_height(
-+      pass_descriptor, framebuffer_extent.height);
-+   mtl_render_pass_descriptor_set_default_raster_sample_count(
-+      pass_descriptor, 1u);
+@@ -307,6 +420,7 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    const uint32_t layer_count = render->view_mask
+                                    ? util_last_bit(render->view_mask)
+                                    : render->layer_count;
++   render->target_array_length = MAX2(layer_count, 1u);
  
+    VkExtent2D framebuffer_extent = {.width = 0u, .height = 0u};
+    bool does_any_attachment_clear = false;
+@@ -384,9 +498,8 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+ 
+       /* Render targets are always arrays */
+       mtl_render_pass_descriptor_set_render_target_array_length(
+-         pass_descriptor, layer_count ? layer_count : 1u);
++         pass_descriptor, render->target_array_length);
+    }
+-
     /* Check if we are rendering to the whole framebuffer. Required to understand
      * if we need to load to avoid clearing all attachment when loading.
-@@ -341,43 +422,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
-       (!is_whole_framebuffer && does_any_attachment_clear) ||
-       (render->flags & VK_RENDERING_RESUMING_BIT);
+     */
+@@ -408,65 +521,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    render->force_attachment_store =
+       !is_whole_framebuffer || (render->flags & VK_RENDERING_SUSPENDING_BIT);
  
-+   render->bound_attachments = kk_rendering_attachment_mask(render, dyn);
-    kk_set_color_attachments(pass_descriptor, render, dyn,
--                            force_attachment_load);
+-   kk_set_color_attachments(pass_descriptor, render, dyn, force_attachment_load,
+-                            is_whole_framebuffer);
 -
 -   if (render->depth_att.iview) {
 -      const struct kk_image_view *iview = render->depth_att.iview;
@@ -178,10 +379,14 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 -         container_of(iview->vk.image, struct kk_image, vk);
 -      render->samples = image->vk.samples;
 -
+-      bool renderpass_resolve = kk_attachment_do_renderpass_resolve(
+-         &render->depth_att, is_whole_framebuffer, VK_IMAGE_ASPECT_DEPTH_BIT);
+-
 -      mtl_render_pass_attachment_descriptor *attachment_descriptor =
 -         mtl_render_pass_descriptor_get_depth_attachment(pass_descriptor);
 -      kk_fill_common_attachment_description(
--         attachment_descriptor, &render->depth_att, force_attachment_load);
+-         attachment_descriptor, &render->depth_att, force_attachment_load,
+-         renderpass_resolve);
 -
 -      /* clearValue.depthStencil.depth could have invalid values such as NaN
 -       * which will trigger a Metal validation error. Ensure we only use this
@@ -190,7 +395,14 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 -          VK_ATTACHMENT_LOAD_OP_CLEAR)
 -         mtl_render_pass_attachment_descriptor_set_clear_depth(
 -            attachment_descriptor,
--            pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth);
+-            kk_mtl_clear_depth(
+-               iview->planes[0].format,
+-               pRenderingInfo->pDepthAttachment->clearValue.depthStencil.depth));
+-
+-      if (renderpass_resolve)
+-         mtl_render_pass_attachment_descriptor_set_depth_resolve_filter(
+-            attachment_descriptor, vk_resolve_mode_to_mtl_depth_resolve_filter(
+-                                      render->depth_att.resolve_mode));
 -   }
 -   if (render->stencil_att.iview) {
 -      const struct kk_image_view *iview = render->stencil_att.iview;
@@ -198,22 +410,35 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 -         container_of(iview->vk.image, struct kk_image, vk);
 -      render->samples = image->vk.samples;
 -
+-      bool renderpass_resolve = kk_attachment_do_renderpass_resolve(
+-         &render->stencil_att, is_whole_framebuffer,
+-         VK_IMAGE_ASPECT_STENCIL_BIT);
+-
 -      mtl_render_pass_attachment_descriptor *attachment_descriptor =
 -         mtl_render_pass_descriptor_get_stencil_attachment(pass_descriptor);
 -      kk_fill_common_attachment_description(
--         attachment_descriptor, &render->stencil_att, force_attachment_load);
+-         attachment_descriptor, &render->stencil_att, force_attachment_load,
+-         renderpass_resolve);
 -      mtl_render_pass_attachment_descriptor_set_clear_stencil(
 -         attachment_descriptor,
 -         pRenderingInfo->pStencilAttachment->clearValue.depthStencil.stencil);
+-
+-      if (renderpass_resolve)
+-         mtl_render_pass_attachment_descriptor_set_stencil_resolve_filter(
+-            attachment_descriptor,
+-            vk_resolve_mode_to_mtl_stencil_resolve_filter(
+-               render->stencil_att.resolve_mode));
 -   }
++   render->bound_attachments = kk_rendering_attachment_mask(render, dyn);
++   kk_set_color_attachments(pass_descriptor, render, dyn,
 +                            render->bound_attachments, force_attachment_load);
 +   kk_set_depth_stencil_attachments(
 +      pass_descriptor, render, render->bound_attachments,
 +      force_attachment_load);
  
-    /* Render targets are always arrays */
-    mtl_render_pass_descriptor_set_render_target_array_length(
-@@ -396,29 +446,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    mtl_render_pass_descriptor_set_default_raster_sample_count(
+       pass_descriptor, MAX2(render->samples, 1u));
+@@ -494,29 +554,12 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
     if (!no_framebuffer)
        cs_start_render(cmd);
  
@@ -249,39 +474,45 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
     cmd->state.gfx.need_to_start_render_pass = no_framebuffer;
  
     kk_cmd_buffer_dirty_all_gfx(cmd);
-@@ -864,22 +897,27 @@ kk_force_attachment_load(struct kk_cmd_buffer *cmd)
-    struct kk_rendering_state *render = &cmd->state.gfx.render;
+@@ -992,41 +1035,97 @@ kk_flush_sample_locations(struct kk_cmd_buffer *cmd)
+    return needs_update;
+ }
  
-    for (uint32_t i = 0; i < render->color_att_count; i++) {
--      if (render->color_att[i].iview) {
++static void
++kk_force_attachment_load(struct kk_cmd_buffer *cmd)
++{
++   struct kk_rendering_state *render = &cmd->state.gfx.render;
++
++   for (uint32_t i = 0; i < render->color_att_count; i++) {
 +      const uint8_t logical_index = render->color_map[i];
 +      if (render->color_att[i].iview &&
 +          logical_index != MESA_VK_ATTACHMENT_UNUSED &&
 +          (render->bound_attachments & BITFIELD_BIT(logical_index))) {
-          mtl_render_pass_attachment_descriptor *att =
-             mtl_render_pass_descriptor_get_color_attachment(
--               cmd->state.gfx.render_pass_descriptor, i);
++         mtl_render_pass_attachment_descriptor *att =
++            mtl_render_pass_descriptor_get_color_attachment(
 +               cmd->state.gfx.render_pass_descriptor, logical_index);
-          mtl_render_pass_attachment_descriptor_set_load_action(
-             att, MTL_LOAD_ACTION_LOAD);
-       }
-    }
--   if (render->depth_att.iview) {
++         mtl_render_pass_attachment_descriptor_set_load_action(
++            att, MTL_LOAD_ACTION_LOAD);
++      }
++   }
 +   if (render->depth_att.iview &&
 +       (render->bound_attachments & MESA_VK_RP_ATTACHMENT_DEPTH_BIT)) {
-       mtl_render_pass_attachment_descriptor *att =
-          mtl_render_pass_descriptor_get_depth_attachment(
-             cmd->state.gfx.render_pass_descriptor);
-       mtl_render_pass_attachment_descriptor_set_load_action(
-          att, MTL_LOAD_ACTION_LOAD);
-    }
--   if (render->stencil_att.iview) {
++      mtl_render_pass_attachment_descriptor *att =
++         mtl_render_pass_descriptor_get_depth_attachment(
++            cmd->state.gfx.render_pass_descriptor);
++      mtl_render_pass_attachment_descriptor_set_load_action(
++         att, MTL_LOAD_ACTION_LOAD);
++   }
 +   if (render->stencil_att.iview &&
 +       (render->bound_attachments & MESA_VK_RP_ATTACHMENT_STENCIL_BIT)) {
-       mtl_render_pass_attachment_descriptor *att =
-          mtl_render_pass_descriptor_get_stencil_attachment(
-             cmd->state.gfx.render_pass_descriptor);
-@@ -891,31 +929,52 @@ kk_force_attachment_load(struct kk_cmd_buffer *cmd)
++      mtl_render_pass_attachment_descriptor *att =
++         mtl_render_pass_descriptor_get_stencil_attachment(
++            cmd->state.gfx.render_pass_descriptor);
++      mtl_render_pass_attachment_descriptor_set_load_action(
++         att, MTL_LOAD_ACTION_LOAD);
++   }
++}
++
  static void
  kk_flush_render_pass(struct kk_cmd_buffer *cmd)
  {
@@ -290,15 +521,22 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 -   struct kk_rendering_state *render = &cmd->state.gfx.render;
 +   struct kk_rendering_state *render = &gfx->render;
     bool needs_restart = kk_flush_sample_locations(cmd);
+-   bool color_attachment_map_changed = false;
 +   bool color_map_changed = false;
  
     if (IS_DIRTY(COLOR_ATTACHMENT_MAP)) {
 -      if (memcmp(render->color_map, dyn->cal.color_map,
 -                 render->color_att_count * sizeof(render->color_map[0])) != 0) {
 -         assert(cmd->state.gfx.render_pass_descriptor);
--         kk_set_color_attachments(cmd->state.gfx.render_pass_descriptor, render,
--                                  dyn, true);
+-
+-         /* Apply the store ops before the new color map is stored. */
+-         kk_apply_attachment_store_ops(cmd, true);
+-
+-         kk_set_color_attachments(
+-            cmd->state.gfx.render_pass_descriptor, render, dyn, true,
+-            cmd->state.gfx.render.rendering_to_whole_framebuffer);
 -         needs_restart = true;
+-         color_attachment_map_changed = true;
 -      }
 +      color_map_changed =
 +         memcmp(render->color_map, dyn->cal.color_map,
@@ -316,8 +554,15 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 +
     /* If render pass state changes and the pass is currently active, end the
      * current encoder and prepare to restart it */
-    bool active_render = cmd->gfx.encoder != NULL;
+    bool active_render = cmd->metal.render != NULL;
     if (needs_restart && active_render) {
+-      if (!color_attachment_map_changed) {
+-         /* Sample locations changed and color attachment map didn't. */
+-         kk_apply_attachment_store_ops(cmd, true);
+-      }
+-
++      /* Store with the old attachment map before it changes. */
++      kk_apply_attachment_store_ops(cmd, true);
        cs_end(cmd);
        kk_cmd_buffer_dirty_all_gfx(cmd);
 -      cmd->state.gfx.need_to_start_render_pass = true;
@@ -334,17 +579,21 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
 +
 +   if (needs_restart) {
 +      gfx->need_to_start_render_pass = true;
- 
-       /* Override load action to prevent data loss between encoders.
-        * TODO_KOSMICKRISP: Handle store action if we stop always setting it to
-        * STORE. Metal allows it to be encoded later. */
--      kk_force_attachment_load(cmd);
++
++      if (!bound_attachments) {
++         mtl_render_pass_descriptor_set_render_target_array_length(
++            gfx->render_pass_descriptor, 0u);
++      } else {
++         mtl_render_pass_descriptor_set_render_target_array_length(
++            gfx->render_pass_descriptor, render->target_array_length);
++      }
++
 +      if (!attachments_changed)
 +         kk_force_attachment_load(cmd);
     }
  }
  
-@@ -945,7 +1004,16 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1056,7 +1155,16 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
  
     if (IS_SHADER_DIRTY(VERTEX)) {
        struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
@@ -363,21 +612,21 @@ index ca3da5b0a25edf85b9f500e77f579a47be66faa1..5d4477e7c02505debc89d885489276f5
           mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
     }
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 0c11b757d1e2436617c73cd802f53a0da5b873bc..628b8e8bdb3411697499a8207ea0f13d97580fd8 100644
+index a145df801e1fec18a584b29e76feeb17e70398cd..84cc71accb4c5c78cf25b2408149c1222b362382 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -167,6 +167,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
-       .EXT_custom_resolve = true,
+@@ -188,6 +188,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_debug_marker = true,
        .EXT_depth_clip_control = true,
+       .EXT_depth_clip_enable = true,
 +      .EXT_dynamic_rendering_unused_attachments = true,
        .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_acquire_unmodified = true,
        .EXT_external_memory_metal = true,
-       .EXT_external_memory_host = true,
-@@ -433,6 +434,15 @@ kk_get_device_features(
-       /* VK_EXT_depth_clip_control */
-       .depthClipControl = true,
+@@ -504,6 +505,14 @@ kk_get_device_features(
  
+       /* VK_EXT_depth_clip_enable */
+       .depthClipEnable = true,
 +      /* VK_EXT_dynamic_rendering_unused_attachments
 +       *
 +       * A render pass may leave some of the pipeline's colour attachments
@@ -386,16 +635,15 @@ index 0c11b757d1e2436617c73cd802f53a0da5b873bc..628b8e8bdb3411697499a8207ea0f13d
 +       * mask; see kk_shader_render_pipeline().
 +       */
 +      .dynamicRenderingUnusedAttachments = true,
-+
+ 
        /* VK_EXT_extended_dynamic_state3 */
        .extendedDynamicState3DepthClampEnable = true,
-       .extendedDynamicState3DepthClipNegativeOneToOne = true,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1aeeff41a 100644
+index cd990a0d8573be9c2cb936923637259a15d94af1..4864626b363b651308e72407bd3c3fbd7a5eaf1c 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -425,6 +425,32 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
-    return (state->cal) ? state->cal->color_map[i] : i;
+@@ -402,6 +402,32 @@ kk_nir_remove_dual_source_fs_output(nir_builder *b, nir_intrinsic_instr *intrin,
+    return true;
  }
  
 +static bool
@@ -424,13 +672,27 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 +   return true;
 +}
 +
- static void
- kk_lower_fs_blend(nir_shader *nir,
-                   const struct vk_graphics_pipeline_state *state)
-@@ -503,6 +529,14 @@ static void
- kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+ /* Can Metal's fixed-function blend express this pipeline's colour blend state?
+  * Metal has every Vulkan blend factor and operation, but no logic op and no
+  * advanced blend operation at all, and the MSL backend does not yet emit the
+@@ -594,17 +620,26 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
              const struct vk_graphics_pipeline_state *state)
  {
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+-
+    nir->info.fs.uses_sample_shading |=
+       state->ms && state->ms->sample_shading_enable;
+ 
+-   /* Must be lowered before blending */
++   /* Must be lowered before blending, and before the outputs of undeclared
++    * attachments are removed: the coverage follows the Location 0 alpha even
++    * when that output reaches no attachment. */
+    if (state->ms) {
+       NIR_PASS(_, nir, msl_nir_lower_multisample_alpha,
+                state->ms->alpha_to_coverage_enable,
+                state->ms->alpha_to_one_enable);
+    }
+ 
 +   /* Metal pipelines must not expose fragment outputs for attachments that
 +    * were not declared by the Vulkan pipeline.  In particular, an extra
 +    * attachment supplied by VkRenderingInfo must still get its render-pass
@@ -439,10 +701,10 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 +            kk_nir_remove_undeclared_fs_output, nir_metadata_control_flow,
 +            (void *)state);
 +
-    nir->info.fs.uses_sample_shading |=
-       state->ms && state->ms->sample_shading_enable;
- 
-@@ -739,6 +773,11 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+    /* msl_nir_lower_sample_shading needs to go before blending since
+     * nir_lower_blend will always set uses_sample_shading to true if there's any
+     * output read. I believe we do not need to lower it always, that is why it
+@@ -1011,6 +1046,11 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
        pipe->gfx.render = NULL;
        pipe->gfx.ds_handle = NULL;
  
@@ -454,7 +716,7 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
        for (uint32_t i = 0u; i < pipe->gfx.pre_render_count; ++i)
           mtl_release(pipe->gfx.pre_render[i]);
  
-@@ -1847,60 +1886,53 @@ gather_graphics_pipeline_create_info(
+@@ -2240,60 +2280,53 @@ gather_graphics_pipeline_create_info(
     }
  }
  
@@ -464,12 +726,7 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 -   VkResult result = VK_SUCCESS;
 -   struct kk_pipeline_handles *pipe = &vs->pipeline;
 -   mesa_shader_stage vs_stage = MESA_SHADER_VERTEX;
-+/* Guards every shader's Metal render pipelines trimmed to the colour
-+ * attachments a render pass bound.  Nothing but
-+ * VK_EXT_dynamic_rendering_unused_attachments reaches it, and Metal never
-+ * compiles while it is held. */
-+static simple_mtx_t attachment_variants_lock = SIMPLE_MTX_INITIALIZER;
- 
+-
 -   /* When tessellation or geometry shaders are present, the pair that will be
 -    * used for the Metal render pipeline will be the fragment shader and the
 -    * previous stage. This means that any shader before that needs to be a
@@ -484,7 +741,12 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 -      result = kk_compile_compute_pipeline(device, &vs->msl_data[vs_stage],
 -                                           local_thread_size,
 -                                           &pipe->gfx.pre_render[i]);
--
++/* Guards every shader's Metal render pipelines trimmed to the colour
++ * attachments a render pass bound.  Nothing but
++ * VK_EXT_dynamic_rendering_unused_attachments reaches it, and Metal never
++ * compiles while it is held. */
++static simple_mtx_t attachment_variants_lock = SIMPLE_MTX_INITIALIZER;
+ 
 -      if (result != VK_SUCCESS)
 -         return VK_ERROR_INVALID_SHADER_NV;
 -      vs_stage = u_bit_scan(&stages_bits);
@@ -555,28 +817,31 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 +   const mesa_shader_stage vs_stage = kk_render_pipeline_vertex_stage(vs);
  
     const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
-    mtl_library *vertex_library = mtl_new_library(
-@@ -1940,14 +1972,10 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+    mtl_library *vertex_library = kk_msl_new_library(device, vs_data);
+@@ -2329,9 +2362,8 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
      * in the array so need to check them all, not just first
      * color_attachment_count entries.
      */
 -   for (uint8_t i = 0; i < MAX_DRAW_BUFFERS; ++i) {
--      if (vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID)
--         mtl_render_pipeline_descriptor_set_color_attachment_format(
--            pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
--   }
--
--   if (vs->info.vs.has_ds) {
--      pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+-      if (vs->info.vs.rt_formats[i] == MTL_PIXEL_FORMAT_INVALID)
+-         continue;
 +   u_foreach_bit(i, color_mask) {
 +      assert(vs->info.vs.rt_formats[i] != MTL_PIXEL_FORMAT_INVALID);
-+      mtl_render_pipeline_descriptor_set_color_attachment_format(
-+         pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+       mtl_render_pipeline_descriptor_set_color_attachment_format(
+          pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
+ 
+@@ -2348,9 +2380,6 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+          vs->info.vs.blend[i].alpha_operation);
     }
  
+-   if (vs->info.vs.has_ds)
+-      pipe->gfx.ds_handle = kk_compile_ds_state(device, &vs->info);
+-
     if (vs->info.vs.view_mask) {
-@@ -1965,9 +1993,9 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
-          pipeline_descriptor, vs->info.vs.has_alpha_to_one_enabled);
+       uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
+       mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
+@@ -2362,9 +2391,9 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+          pipeline_descriptor, vs->info.vs.sample_count);
     }
  
 -   pipe->gfx.render =
@@ -587,7 +852,7 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
        result = VK_ERROR_INVALID_SHADER_NV;
  
     mtl_release(pipeline_descriptor);
-@@ -1980,6 +2008,129 @@ destroy_vertex:
+@@ -2377,6 +2406,129 @@ destroy_vertex:
     return result;
  }
  
@@ -715,13 +980,13 @@ index fc2bb0a0e5e09869b8a3727cd56d9f8c09620f0a..4f27d90b90c088abe8dad9b6ee5fa6e1
 +}
 +
  static VkResult
- kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
-                    struct vk_shader_compile_info *infos,
+ kk_defer_graphics_shaders(struct kk_device *dev, uint32_t shader_count,
+                           struct vk_shader_compile_info *infos,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index e16fb1986b75e96894487112796b5bd1286a8487..c14ac9789877ffc1fe6b8b4253c51e83a72a2017 100644
+index 6427f81ddbe1ab5e2a2ce904421f2c1d049b15d8..915634a011a3b5835a918a292f3c16b3acb90163 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -19,6 +19,8 @@
+@@ -21,6 +21,8 @@
  
  #include "poly/nir/poly_nir.h"
  
@@ -730,9 +995,9 @@ index e16fb1986b75e96894487112796b5bd1286a8487..c14ac9789877ffc1fe6b8b4253c51e83
  struct kk_cmd_buffer;
  
  enum kk_texture_flags {
-@@ -146,10 +148,20 @@ struct msl_compile_data {
-    char *entrypoint_name;
- };
+@@ -164,10 +166,20 @@ struct kk_pipeline_handles {
+  * compressed. */
+ #define KK_SHADER_BINARY_FORMAT 2
  
 +/* A Metal render pipeline trimmed to the colour attachments a render pass
 + * bound.  Only VK_EXT_dynamic_rendering_unused_attachments can bind fewer
@@ -749,9 +1014,9 @@ index e16fb1986b75e96894487112796b5bd1286a8487..c14ac9789877ffc1fe6b8b4253c51e83
 +   /* struct kk_attachment_variant, owned by this shader. */
 +   struct util_dynarray attachment_variants;
     struct kk_shader_info info;
-    struct msl_compile_data msl_data[MESA_SHADER_STAGES];
-    struct msl_compile_data transform_feedback_pre_gs_msl;
-@@ -205,6 +217,16 @@ VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
+    struct vk_pipeline_robustness_state deferred_robustness;
+    struct blob deferred_nir;
+@@ -239,6 +251,16 @@ VkResult kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
                                 const VkAllocationCallbacks *alloc,
                                 struct kk_shader **shader_out);
  
@@ -769,13 +1034,13 @@ index e16fb1986b75e96894487112796b5bd1286a8487..c14ac9789877ffc1fe6b8b4253c51e83
                                  struct kk_shader *shader);
  
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 763133196c0b4a77042a2820253e60c485680f98..5393a11d97e820f617860e3f8281bb61f4e5e141 100644
+index 358c2df82d6c7e0a0bf55176f196d73bf7f98433..8a709ec3af6f82f2be1fec4cdff47ee00c47ac78 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -211,6 +211,20 @@ if with_tests
-   ]
- 
-   if host_machine.system() == 'darwin'
+@@ -779,6 +779,20 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 120,
+     )
 +    test(
 +      'kosmickrisp_unused_attachment_gaps',
 +      executable(
@@ -795,10 +1060,10 @@ index 763133196c0b4a77042a2820253e60c485680f98..5393a11d97e820f617860e3f8281bb61
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_unused_attachment_gaps.cpp b/src/kosmickrisp/vulkan/tests/test_unused_attachment_gaps.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e3b5214da
+index 0000000000000000000000000000000000000000..680d3f3544e3dbf57b2786a2011684bb9b1d3b5e
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/test_unused_attachment_gaps.cpp
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,920 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + */
@@ -808,9 +1073,19 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 + * pipeline declare more colour attachments than the render pass provides.  A
 + * Metal render pipeline whose colour attachment array still describes those
 + * unbound slots disagrees with the render pass about the per-pixel render
-+ * target layout, so a bound attachment stores the wrong fragment output.  Each
-+ * case here leaves a gap in the middle of the bound attachments, which is the
++ * target layout, so a bound attachment stores the wrong fragment output.  The
++ * first cases leave a gap in the middle of the bound attachments, which is the
 + * shape the conformance suite renders.
++ *
++ * Masking an attachment off restarts the Metal encoder, and every restart has
++ * to keep what the first start set up.  The later cases draw through
++ * restarts that change the bound set and check that: a multiview pass keeps
++ * all its views, a multisampled pass keeps its sample count, a pipeline that
++ * declares depth into a pass without one still renders, and an attachment
++ * slot that changes between a mip level of a native texture and a
++ * format-reinterpreting view of another image names the right subresource.
++ * Run it under MTL_DEBUG_LAYER=1 as well: the sample-count, depth and
++ * subresource cases fail there before they fail in a pixel.
 + */
 +
 +#define VK_NO_PROTOTYPES
@@ -851,23 +1126,303 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +#include "unused_attachment_shaders/unused_att.frag.h"
 +;
 +
-+/* The render pass always provides this many colour attachments. */
++/* The render pass provides at most this many colour attachments. */
 +static constexpr uint32_t kRenderAttachments = 4;
 +/* An "extra attachment" pipeline declares this many. */
 +static constexpr uint32_t kMaxPipelineAttachments = 8;
++static constexpr uint32_t kMaxLayers = 2;
++/* The conformance cases this reproduces render a single pixel. */
++static constexpr uint32_t kExtent = 1;
++/* One readback slot per attachment layer, a pixel of four bytes in each. */
++static constexpr VkDeviceSize kSlotSize = 16;
 +
 +static constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UINT;
 +/* The format a pipeline is allowed to declare for an attachment the render
 + * pass leaves unbound.  Its size differs from kColorFormat on purpose. */
 +static constexpr VkFormat kUnboundFormat = VK_FORMAT_R32G32B32A32_UINT;
++/* An image of this format is rendered to through a kColorFormat view. */
++static constexpr VkFormat kAliasFormat = VK_FORMAT_R8G8B8A8_UNORM;
 +
-+struct Case {
-+   const char *name;
-+   uint32_t pipeline_attachment_count;
-+   VkFormat pipeline_formats[kMaxPipelineAttachments];
-+   /* Bit i is set when colour attachment i has a real image view. */
-+   uint32_t bound_views;
++/* An expected blue of this value means the attachment keeps its zero. */
++static constexpr int kUntouched = -1;
++
++struct Pipe {
++   uint32_t attachment_count = kRenderAttachments;
++   VkFormat formats[kMaxPipelineAttachments] = {kColorFormat, kColorFormat,
++                                                kColorFormat, kColorFormat};
++   uint32_t samples = 1;
++   uint32_t view_mask = 0;
++   /* The pipeline declares a depth attachment the render pass may not have. */
++   bool declares_depth = false;
++   /* When set, the pipeline's attachment i takes fragment output
++    * locations[i]. */
++   bool remaps = false;
++   uint32_t locations[kRenderAttachments] = {0, 1, 2, 3};
++   /* Fragment output n writes base + n into the blue channel. */
++   uint32_t base = 0;
++   /* Colour write mask of each declared attachment. */
++   VkColorComponentFlags write_masks[kMaxPipelineAttachments] = {
++      0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf};
 +};
++
++/* One colour attachment's image and the view the render pass binds. */
++struct Target {
++   VkFormat image_format = kColorFormat;
++   VkFormat view_format = kColorFormat;
++   uint32_t image_extent = kExtent;
++   uint32_t levels = 1;
++   uint32_t view_level = 0;
++};
++
++struct Scenario {
++   const char *name = "";
++   std::vector<Pipe> pipes;
++   /* Pipeline indices, bound and drawn with in this order. */
++   std::vector<uint32_t> draws;
++   uint32_t attachments = kRenderAttachments;
++   /* Bit i is set when colour attachment i has a real image view. */
++   uint32_t bound_views = 0xfu;
++   /* More than 1: multisampled attachments that resolve into a one-sample
++    * image, which is the one read back. */
++   uint32_t samples = 1;
++   uint32_t layers = 1;
++   uint32_t view_mask = 0;
++   /* The render pass clears its attachments to zero where it would load
++    * them.  A multisampled pass always does. */
++   bool clear = false;
++   Target targets[kRenderAttachments];
++   /* The blue value each layer of each attachment must end with, or
++    * kUntouched. */
++   int expected[kRenderAttachments][kMaxLayers] = {{kUntouched, kUntouched},
++                                                   {kUntouched, kUntouched},
++                                                   {kUntouched, kUntouched},
++                                                   {kUntouched, kUntouched}};
++};
++
++/* The first cases: one draw whose pipeline and render pass disagree about the
++ * attachments. */
++static Scenario legacy_case(const char *name, uint32_t pipeline_attachments,
++                            std::initializer_list<VkFormat> formats,
++                            uint32_t bound_views)
++{
++   Scenario scenario;
++   scenario.name = name;
++   Pipe pipe;
++   pipe.attachment_count = pipeline_attachments;
++   uint32_t i = 0;
++   for (VkFormat format : formats)
++      pipe.formats[i++] = format;
++   scenario.pipes = {pipe};
++   scenario.draws = {0};
++   scenario.bound_views = bound_views;
++   for (uint32_t a = 0; a < kRenderAttachments; ++a) {
++      /* An attachment is written when the render pass binds a view and the
++       * pipeline declares the attachment's own format for it. */
++      if ((bound_views & (1u << a)) && pipe.formats[a] == kColorFormat)
++         scenario.expected[a][0] = int(a);
++   }
++   return scenario;
++}
++
++static std::vector<Scenario> make_scenarios()
++{
++   std::vector<Scenario> scenarios;
++
++   /* A pipeline format that names an unbound attachment, taken from
++    * renderpasses.dynamic_rendering.*.unused_attachments.bad_formats. */
++   scenarios.push_back(
++      legacy_case("bad_formats views 0,2", kRenderAttachments,
++                  {kColorFormat, kUnboundFormat, kColorFormat, kUnboundFormat},
++                  0x5u));
++   scenarios.push_back(
++      legacy_case("bad_formats views 1,3", kRenderAttachments,
++                  {kUnboundFormat, kColorFormat, kUnboundFormat, kColorFormat},
++                  0xau));
++   /* A pipeline attachment the render pass simply left unbound, taken from
++    * renderpasses.dynamic_rendering.*.unused_attachments.comb. */
++   scenarios.push_back(
++      legacy_case("unbound views 0,2", kRenderAttachments,
++                  {kColorFormat, kColorFormat, kColorFormat, kColorFormat},
++                  0x5u));
++   /* Nothing bound at all: every output is dropped and the pipeline still
++    * has to render. */
++   scenarios.push_back(
++      legacy_case("unbound all", kRenderAttachments,
++                  {kColorFormat, kColorFormat, kColorFormat, kColorFormat},
++                  0x0u));
++   /* More pipeline attachments than the render pass provides, taken from
++    * renderpasses.dynamic_rendering.*.unused_attachments.extra_att. */
++   scenarios.push_back(legacy_case(
++      "extra_att views 0,2", kMaxPipelineAttachments,
++      {kColorFormat, kColorFormat, kColorFormat, kColorFormat, kUnboundFormat,
++       kUnboundFormat, kUnboundFormat, kUnboundFormat},
++      0x5u));
++   scenarios.push_back(legacy_case(
++      "extra_att views 1,3", kMaxPipelineAttachments,
++      {kColorFormat, kColorFormat, kColorFormat, kColorFormat, kUnboundFormat,
++       kUnboundFormat, kUnboundFormat, kUnboundFormat},
++      0xau));
++
++   /* A multiview pass whose pipelines alternate between masking colour 1 off
++    * and not.  Every restart keeps both views: pipeline 1 (base 10) writes
++    * colour 0, pipeline 0 (base 20) colour 0 and 1, and the last draw
++    * leaves colour 0 with pipeline 1's value and colour 1 with pipeline 0's
++    * in both layers. */
++   {
++      Scenario s;
++      s.name = "multiview restarts keep both views";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      s.layers = 2;
++      s.view_mask = 0x3u;
++      Pipe both;
++      both.attachment_count = 2;
++      both.view_mask = 0x3u;
++      both.base = 20;
++      Pipe masked = both;
++      masked.formats[1] = VK_FORMAT_UNDEFINED;
++      masked.base = 10;
++      s.pipes = {both, masked};
++      s.draws = {1, 0, 1};
++      s.expected[0][0] = s.expected[0][1] = 10;
++      s.expected[1][0] = s.expected[1][1] = 21;
++      scenarios.push_back(s);
++   }
++
++   /* Colour 1 is masked off by the second draw, and colour 0 is bound but
++    * not written.  The restart between the draws must load what the first
++    * draw stored in colour 0 although the pass clears on load, and must have
++    * stored colour 1. */
++   {
++      Scenario s;
++      s.name = "restart reloads and stores what the draw before it wrote";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      s.clear = true;
++      Pipe first;
++      first.attachment_count = 2;
++      first.base = 20;
++      Pipe second = first;
++      second.formats[1] = VK_FORMAT_UNDEFINED;
++      second.write_masks[0] = 0;
++      second.base = 30;
++      s.pipes = {first, second};
++      s.draws = {0, 1};
++      s.expected[0][0] = 20;
++      s.expected[1][0] = 21;
++      scenarios.push_back(s);
++   }
++
++   /* A pipeline that declares a depth attachment into a pass that has none,
++    * with and without a colour attachment masked off.  Metal checks the
++    * pipeline's depth format against the pass's. */
++   {
++      Scenario s;
++      s.name = "depth declared, pass without depth";
++      Pipe pipe;
++      pipe.declares_depth = true;
++      s.pipes = {pipe};
++      s.draws = {0};
++      for (uint32_t a = 0; a < kRenderAttachments; ++a)
++         s.expected[a][0] = int(a);
++      scenarios.push_back(s);
++   }
++   {
++      Scenario s;
++      s.name = "depth declared, colours 1,3 masked";
++      Pipe pipe;
++      pipe.declares_depth = true;
++      pipe.formats[1] = pipe.formats[3] = VK_FORMAT_UNDEFINED;
++      s.pipes = {pipe};
++      s.draws = {0};
++      s.expected[0][0] = 0;
++      s.expected[2][0] = 2;
++      scenarios.push_back(s);
++   }
++
++   /* Four-sample passes, resolved into the images that are read back.  A
++    * restart that masks colour 1 off keeps the four-sample count... */
++   {
++      Scenario s;
++      s.name = "4 samples, colour 1 masked off";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      s.samples = 4;
++      Pipe pipe;
++      pipe.attachment_count = 2;
++      pipe.samples = 4;
++      pipe.formats[1] = VK_FORMAT_UNDEFINED;
++      pipe.base = 10;
++      s.pipes = {pipe};
++      s.draws = {0};
++      s.expected[0][0] = 10;
++      scenarios.push_back(s);
++   }
++   /* ... and so does a pipeline that masks every attachment off, where Metal
++    * has only the pass's default raster sample count to go by.  The second
++    * case gives that pass one-sample attachments: the pipeline's four samples
++    * are the only count left. */
++   {
++      Scenario s;
++      s.name = "4 samples, every attachment masked off";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      s.samples = 4;
++      Pipe pipe;
++      pipe.attachment_count = 2;
++      pipe.samples = 4;
++      pipe.formats[0] = pipe.formats[1] = VK_FORMAT_UNDEFINED;
++      s.pipes = {pipe};
++      s.draws = {0};
++      scenarios.push_back(s);
++   }
++
++   {
++      Scenario s;
++      s.name = "pipeline samples decide a pass with every attachment masked";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      Pipe pipe;
++      pipe.attachment_count = 2;
++      pipe.samples = 4;
++      pipe.formats[0] = pipe.formats[1] = VK_FORMAT_UNDEFINED;
++      s.pipes = {pipe};
++      s.draws = {0};
++      scenarios.push_back(s);
++   }
++
++   /* Attachment 0 is mip level 1 of a native texture and attachment 1 a view
++    * of another image in a different format, which Metal renders through a
++    * texture of its own whose only level is 0.  The second draw swaps the
++    * pipeline's locations, so the restart gives slot 0 the second image: it
++    * must not keep the level of the first. */
++   {
++      Scenario s;
++      s.name = "locations swapped between mip level and format view";
++      s.attachments = 2;
++      s.bound_views = 0x3u;
++      s.targets[0].image_extent = 2;
++      s.targets[0].levels = 2;
++      s.targets[0].view_level = 1;
++      s.targets[1].image_format = kAliasFormat;
++      Pipe identity;
++      identity.attachment_count = 2;
++      identity.remaps = true;
++      identity.locations[0] = 0;
++      identity.locations[1] = 1;
++      identity.base = 10;
++      Pipe swapped = identity;
++      swapped.locations[0] = 1;
++      swapped.locations[1] = 0;
++      swapped.base = 20;
++      s.pipes = {identity, swapped};
++      s.draws = {0, 1};
++      s.expected[0][0] = 21;
++      s.expected[1][0] = 20;
++      scenarios.push_back(s);
++   }
++   return scenarios;
++}
 +
 +int main()
 +{
@@ -897,45 +1452,7 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +                                       physicals.data());
 +   require(result == VK_SUCCESS, "physical devices", result);
 +
-+   /* The conformance cases this reproduces render a single pixel. */
-+   constexpr uint32_t extent = 1;
-+
-+   const Case cases[] = {
-+      /* A pipeline format that names an unbound attachment, taken from
-+       * renderpasses.dynamic_rendering.*.unused_attachments.bad_formats. */
-+      {"bad_formats views 0,2",
-+       kRenderAttachments,
-+       {kColorFormat, kUnboundFormat, kColorFormat, kUnboundFormat},
-+       0x5u},
-+      {"bad_formats views 1,3",
-+       kRenderAttachments,
-+       {kUnboundFormat, kColorFormat, kUnboundFormat, kColorFormat},
-+       0xau},
-+      /* A pipeline attachment the render pass simply left unbound, taken from
-+       * renderpasses.dynamic_rendering.*.unused_attachments.comb. */
-+      {"unbound views 0,2",
-+       kRenderAttachments,
-+       {kColorFormat, kColorFormat, kColorFormat, kColorFormat},
-+       0x5u},
-+      /* Nothing bound at all: every output is dropped and the pipeline still
-+       * has to render. */
-+      {"unbound all",
-+       kRenderAttachments,
-+       {kColorFormat, kColorFormat, kColorFormat, kColorFormat},
-+       0x0u},
-+      /* More pipeline attachments than the render pass provides, taken from
-+       * renderpasses.dynamic_rendering.*.unused_attachments.extra_att. */
-+      {"extra_att views 0,2",
-+       kMaxPipelineAttachments,
-+       {kColorFormat, kColorFormat, kColorFormat, kColorFormat, kUnboundFormat,
-+        kUnboundFormat, kUnboundFormat, kUnboundFormat},
-+       0x5u},
-+      {"extra_att views 1,3",
-+       kMaxPipelineAttachments,
-+       {kColorFormat, kColorFormat, kColorFormat, kColorFormat, kUnboundFormat,
-+        kUnboundFormat, kUnboundFormat, kUnboundFormat},
-+       0xau},
-+   };
++   const std::vector<Scenario> scenarios = make_scenarios();
 +
 +   for (VkPhysicalDevice physical : physicals) {
 +      VkPhysicalDeviceProperties properties{};
@@ -964,17 +1481,26 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +      VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused{
 +         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
 +      unused.dynamicRenderingUnusedAttachments = VK_TRUE;
++      VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR local_read{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR};
++      local_read.dynamicRenderingLocalRead = VK_TRUE;
++      local_read.pNext = &unused;
++      VkPhysicalDeviceVulkan11Features features11{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
++      features11.multiview = VK_TRUE;
++      features11.pNext = &local_read;
 +      VkPhysicalDeviceVulkan13Features features13{
 +         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
 +      features13.dynamicRendering = VK_TRUE;
-+      features13.pNext = &unused;
++      features13.pNext = &features11;
 +      const char *device_extensions[] = {
-+         VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME};
++         VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
++         VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME};
 +      VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
 +      device_info.pNext = &features13;
 +      device_info.queueCreateInfoCount = 1;
 +      device_info.pQueueCreateInfos = &queue_info;
-+      device_info.enabledExtensionCount = 1;
++      device_info.enabledExtensionCount = 2;
 +      device_info.ppEnabledExtensionNames = device_extensions;
 +      VkDevice device = VK_NULL_HANDLE;
 +      result = vkCreateDevice(physical, &device_info, nullptr, &device);
@@ -997,6 +1523,7 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +      LOAD_D(vkCmdBindPipeline);
 +      LOAD_D(vkCmdDraw);
 +      LOAD_D(vkCmdClearColorImage);
++      LOAD_D(vkCmdSetRenderingAttachmentLocationsKHR);
 +      LOAD_D(vkGetDeviceQueue);
 +      LOAD_D(vkQueueSubmit);
 +      LOAD_D(vkCreateFence);
@@ -1033,57 +1560,63 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         return type;
 +      };
 +
-+      struct Attachment {
++      /* An image, its memory and the view the render pass binds.  A
++       * multisampled attachment has a second, one-sample image of the same
++       * shape to resolve into. */
++      struct Image {
 +         VkImage image = VK_NULL_HANDLE;
 +         VkImageView view = VK_NULL_HANDLE;
 +         VkDeviceMemory memory = VK_NULL_HANDLE;
 +      };
-+      auto make_attachment = [&]() {
-+         Attachment attachment;
++      auto make_image = [&](const Target &target, uint32_t layers,
++                            VkSampleCountFlagBits samples) {
++         Image made;
 +         VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
++         if (target.view_format != target.image_format)
++            image_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 +         image_info.imageType = VK_IMAGE_TYPE_2D;
-+         image_info.format = kColorFormat;
-+         image_info.extent = {extent, extent, 1};
-+         image_info.mipLevels = 1;
-+         image_info.arrayLayers = 1;
-+         image_info.samples = VK_SAMPLE_COUNT_1_BIT;
++         image_info.format = target.image_format;
++         image_info.extent = {target.image_extent, target.image_extent, 1};
++         image_info.mipLevels = target.levels;
++         image_info.arrayLayers = layers;
++         image_info.samples = samples;
 +         image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-+         image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-+                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-+                            VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-+         result = vkCreateImage(device, &image_info, nullptr, &attachment.image);
++         image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++         if (samples == VK_SAMPLE_COUNT_1_BIT)
++            image_info.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++                                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++         result = vkCreateImage(device, &image_info, nullptr, &made.image);
 +         require(result == VK_SUCCESS, "create image", result);
 +         VkMemoryRequirements requirements{};
-+         vkGetImageMemoryRequirements(device, attachment.image, &requirements);
++         vkGetImageMemoryRequirements(device, made.image, &requirements);
 +         VkMemoryAllocateInfo memory_info{
 +            VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
 +         memory_info.allocationSize = requirements.size;
 +         memory_info.memoryTypeIndex = pick_memory(requirements.memoryTypeBits, 0);
-+         result =
-+            vkAllocateMemory(device, &memory_info, nullptr, &attachment.memory);
++         result = vkAllocateMemory(device, &memory_info, nullptr, &made.memory);
 +         require(result == VK_SUCCESS, "allocate image", result);
-+         result =
-+            vkBindImageMemory(device, attachment.image, attachment.memory, 0);
++         result = vkBindImageMemory(device, made.image, made.memory, 0);
 +         require(result == VK_SUCCESS, "bind image", result);
 +         VkImageViewCreateInfo view_info{
 +            VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-+         view_info.image = attachment.image;
-+         view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-+         view_info.format = kColorFormat;
-+         view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-+         result =
-+            vkCreateImageView(device, &view_info, nullptr, &attachment.view);
++         view_info.image = made.image;
++         view_info.viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
++                                         : VK_IMAGE_VIEW_TYPE_2D;
++         view_info.format = target.view_format;
++         view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,
++                                       target.view_level, 1, 0, layers};
++         result = vkCreateImageView(device, &view_info, nullptr, &made.view);
 +         require(result == VK_SUCCESS, "create view", result);
-+         return attachment;
++         return made;
++      };
++      auto destroy_image = [&](const Image &made) {
++         vkDestroyImageView(device, made.view, nullptr);
++         vkDestroyImage(device, made.image, nullptr);
++         vkFreeMemory(device, made.memory, nullptr);
 +      };
 +
-+      Attachment colors[kRenderAttachments];
-+      for (Attachment &attachment : colors)
-+         attachment = make_attachment();
-+
-+      const VkDeviceSize pixel_size = 4;
-+      const VkDeviceSize image_size = VkDeviceSize(extent) * extent * pixel_size;
-+      const VkDeviceSize readback_size = image_size * kRenderAttachments;
++      const VkDeviceSize readback_size =
++         kSlotSize * kRenderAttachments * kMaxLayers;
 +      VkBufferCreateInfo readback_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 +      readback_info.size = readback_size;
 +      readback_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1129,11 +1662,15 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         require(result == VK_SUCCESS, "create module", result);
 +      }
 +
-+      const VkViewport viewport{0.0f, 0.0f, float(extent), float(extent),
++      const VkViewport viewport{0.0f, 0.0f, float(kExtent), float(kExtent),
 +                                0.0f, 1.0f};
-+      const VkRect2D scissor{{0, 0}, {extent, extent}};
++      const VkRect2D scissor{{0, 0}, {kExtent, kExtent}};
 +
-+      auto make_pipeline = [&](const Case &test) {
++      auto make_pipeline = [&](const Pipe &pipe) {
++         uint32_t base = pipe.base;
++         VkSpecializationMapEntry base_entry{0, 0, sizeof(base)};
++         VkSpecializationInfo specialization{1, &base_entry, sizeof(base),
++                                             &base};
 +         VkPipelineShaderStageCreateInfo stages[2]{};
 +         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 +         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1143,6 +1680,7 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 +         stages[1].module = modules[1];
 +         stages[1].pName = "main";
++         stages[1].pSpecializationInfo = &specialization;
 +
 +         VkPipelineVertexInputStateCreateInfo vi{
 +            VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -1163,22 +1701,30 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         rs.lineWidth = 1.0f;
 +         VkPipelineMultisampleStateCreateInfo ms{
 +            VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-+         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++         ms.rasterizationSamples = VkSampleCountFlagBits(pipe.samples);
 +         VkPipelineDepthStencilStateCreateInfo ds{
 +            VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
 +         VkPipelineColorBlendAttachmentState
 +            blend_attachments[kMaxPipelineAttachments]{};
-+         for (VkPipelineColorBlendAttachmentState &attachment :
-+              blend_attachments)
-+            attachment.colorWriteMask = 0xf;
++         for (uint32_t i = 0; i < kMaxPipelineAttachments; ++i)
++            blend_attachments[i].colorWriteMask = pipe.write_masks[i];
 +         VkPipelineColorBlendStateCreateInfo blend{
 +            VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-+         blend.attachmentCount = test.pipeline_attachment_count;
++         blend.attachmentCount = pipe.attachment_count;
 +         blend.pAttachments = blend_attachments;
++         VkRenderingAttachmentLocationInfoKHR locations{
++            VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR};
++         locations.colorAttachmentCount = pipe.attachment_count;
++         locations.pColorAttachmentLocations = pipe.locations;
 +         VkPipelineRenderingCreateInfo rendering{
 +            VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-+         rendering.colorAttachmentCount = test.pipeline_attachment_count;
-+         rendering.pColorAttachmentFormats = test.pipeline_formats;
++         if (pipe.remaps)
++            rendering.pNext = &locations;
++         rendering.viewMask = pipe.view_mask;
++         rendering.colorAttachmentCount = pipe.attachment_count;
++         rendering.pColorAttachmentFormats = pipe.formats;
++         if (pipe.declares_depth)
++            rendering.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
 +         VkGraphicsPipelineCreateInfo pipeline_info{
 +            VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
 +         pipeline_info.pNext = &rendering;
@@ -1214,9 +1760,53 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +      result = vkAllocateCommandBuffers(device, &allocate, &command);
 +      require(result == VK_SUCCESS, "allocate command", result);
 +
-+      /* Renders one case and leaves every colour attachment in the readback
-+       * buffer, one image after the other. */
-+      auto render = [&](const Case &test, VkPipeline pipeline) {
++      auto barrier = [&](VkImage image, uint32_t levels, uint32_t layers,
++                         VkAccessFlags src_access, VkAccessFlags dst_access,
++                         VkImageLayout old_layout, VkImageLayout new_layout,
++                         VkPipelineStageFlags src_stage,
++                         VkPipelineStageFlags dst_stage) {
++         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
++         b.srcAccessMask = src_access;
++         b.dstAccessMask = dst_access;
++         b.oldLayout = old_layout;
++         b.newLayout = new_layout;
++         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++         b.image = image;
++         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
++         vkCmdPipelineBarrier(command, src_stage, dst_stage, 0, 0, nullptr, 0,
++                              nullptr, 1, &b);
++      };
++
++      /* Renders one scenario and leaves every attachment layer's pixel in the
++       * readback buffer. */
++      auto run = [&](const Scenario &test) {
++         const VkSampleCountFlagBits samples =
++            VkSampleCountFlagBits(test.samples);
++         const bool multisampled = test.samples > 1;
++         /* Every attachment has an image; only the bound ones reach the
++          * render pass. */
++         Image images[kRenderAttachments];
++         Image resolves[kRenderAttachments];
++         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
++            Target target = test.targets[i];
++            images[i] = make_image(target, test.layers, samples);
++            if (multisampled) {
++               target.levels = 1;
++               target.view_level = 0;
++               resolves[i] = make_image(target, test.layers,
++                                        VK_SAMPLE_COUNT_1_BIT);
++            }
++         }
++         /* The image that is read back. */
++         auto readable = [&](uint32_t i) -> const Image & {
++            return multisampled ? resolves[i] : images[i];
++         };
++
++         std::vector<VkPipeline> pipelines;
++         for (const Pipe &pipe : test.pipes)
++            pipelines.push_back(make_pipeline(pipe));
++
 +         result = vkResetCommandPool(device, pool, 0);
 +         require(result == VK_SUCCESS, "reset command pool", result);
 +         VkCommandBufferBeginInfo begin{
@@ -1225,82 +1815,106 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         result = vkBeginCommandBuffer(command, &begin);
 +         require(result == VK_SUCCESS, "begin command", result);
 +
-+         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
-+                                             1};
-+         VkImageMemoryBarrier barriers[kRenderAttachments]{};
-+         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
-+            barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-+            barriers[i].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-+            barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-+            barriers[i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-+            barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-+            barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-+            barriers[i].image = colors[i].image;
-+            barriers[i].subresourceRange = range;
-+         }
-+         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-+                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-+                              nullptr, kRenderAttachments, barriers);
-+
-+         /* Every attachment starts at zero so an unwritten one is
++         /* Every readable image starts at zero so an unwritten one is
 +          * recognisable. */
-+         VkClearColorValue clear{};
-+         for (uint32_t i = 0; i < kRenderAttachments; ++i)
-+            vkCmdClearColorImage(command, colors[i].image,
-+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1,
-+                                 &range);
-+
++         const VkClearColorValue clear{};
 +         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
-+            barriers[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-+            barriers[i].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-+                                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-+            barriers[i].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-+            barriers[i].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++            const Target &target = test.targets[i];
++            const uint32_t levels = multisampled ? 1 : target.levels;
++            barrier(readable(i).image, levels, test.layers, 0,
++                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
++                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT);
++            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0,
++                                                levels, 0, test.layers};
++            vkCmdClearColorImage(command, readable(i).image,
++                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear,
++                                 1, &range);
++            barrier(readable(i).image, levels, test.layers,
++                    VK_ACCESS_TRANSFER_WRITE_BIT,
++                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT,
++                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
++            if (multisampled)
++               barrier(images[i].image, 1, test.layers, 0,
++                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
++                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++                       VK_IMAGE_LAYOUT_UNDEFINED,
++                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 +         }
-+         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-+                              0, nullptr, 0, nullptr, kRenderAttachments,
-+                              barriers);
 +
 +         VkRenderingAttachmentInfo attachments[kRenderAttachments]{};
-+         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
++         for (uint32_t i = 0; i < test.attachments; ++i) {
 +            attachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-+            attachments[i].imageView =
-+               (test.bound_views & (1u << i)) ? colors[i].view : VK_NULL_HANDLE;
++            const bool bound = test.bound_views & (1u << i);
++            attachments[i].imageView = bound ? images[i].view : VK_NULL_HANDLE;
 +            attachments[i].imageLayout =
 +               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-+            attachments[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++            attachments[i].loadOp = multisampled || test.clear
++                                       ? VK_ATTACHMENT_LOAD_OP_CLEAR
++                                       : VK_ATTACHMENT_LOAD_OP_LOAD;
 +            attachments[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++            if (multisampled && bound) {
++               attachments[i].resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
++               attachments[i].resolveImageView = resolves[i].view;
++               attachments[i].resolveImageLayout =
++                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++            }
 +         }
 +         VkRenderingInfo render_info{VK_STRUCTURE_TYPE_RENDERING_INFO};
 +         render_info.renderArea = scissor;
 +         render_info.layerCount = 1;
-+         render_info.colorAttachmentCount = kRenderAttachments;
++         render_info.viewMask = test.view_mask;
++         render_info.colorAttachmentCount = test.attachments;
 +         render_info.pColorAttachments = attachments;
 +         vkCmdBeginRendering(command, &render_info);
-+         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-+         vkCmdDraw(command, 3, 1, 0, 0);
++         bool remaps = false;
++         for (const Pipe &pipe : test.pipes)
++            remaps |= pipe.remaps;
++         for (uint32_t draw : test.draws) {
++            const Pipe &pipe = test.pipes[draw];
++            if (remaps) {
++               VkRenderingAttachmentLocationInfoKHR locations{
++                  VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO_KHR};
++               locations.colorAttachmentCount = test.attachments;
++               locations.pColorAttachmentLocations = pipe.locations;
++               vkCmdSetRenderingAttachmentLocationsKHR(command, &locations);
++            }
++            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                              pipelines[draw]);
++            vkCmdDraw(command, 3, 1, 0, 0);
++         }
 +         vkCmdEndRendering(command);
 +
 +         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
-+            barriers[i].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-+            barriers[i].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-+            barriers[i].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-+            barriers[i].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++            const uint32_t levels =
++               multisampled ? 1 : test.targets[i].levels;
++            barrier(readable(i).image, levels, test.layers,
++                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
++                    VK_ACCESS_TRANSFER_READ_BIT,
++                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
++                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT);
 +         }
-+         vkCmdPipelineBarrier(command,
-+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-+                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-+                              nullptr, kRenderAttachments, barriers);
-+
 +         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
-+            VkBufferImageCopy region{};
-+            region.bufferOffset = image_size * i;
-+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-+            region.imageExtent = {extent, extent, 1};
-+            vkCmdCopyImageToBuffer(command, colors[i].image,
-+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-+                                   readback, 1, &region);
++            for (uint32_t layer = 0; layer < test.layers; ++layer) {
++               VkBufferImageCopy region{};
++               region.bufferOffset = kSlotSize * (i * kMaxLayers + layer);
++               region.imageSubresource = {
++                  VK_IMAGE_ASPECT_COLOR_BIT,
++                  multisampled ? 0 : test.targets[i].view_level, layer, 1};
++               region.imageExtent = {kExtent, kExtent, 1};
++               vkCmdCopyImageToBuffer(command, readable(i).image,
++                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                      readback, 1, &region);
++            }
 +         }
 +         result = vkEndCommandBuffer(command);
 +         require(result == VK_SUCCESS, "end command", result);
@@ -1317,35 +1931,44 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +         result = vkWaitForFences(device, 1, &fence, VK_TRUE, 20000000000ull);
 +         require(result == VK_SUCCESS, "draw retired", result);
 +         vkDestroyFence(device, fence, nullptr);
++
++         /* The readback buffer is read before anything is destroyed. */
++         bool ok = true;
++         const auto *pixels = static_cast<const uint8_t *>(readback_data);
++         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
++            for (uint32_t layer = 0; layer < test.layers; ++layer) {
++               const int blue = test.expected[i][layer];
++               const uint8_t expected[4] = {
++                  0, uint8_t(blue == kUntouched ? 0 : 255),
++                  uint8_t(blue == kUntouched ? 0 : blue),
++                  uint8_t(blue == kUntouched ? 0 : 255)};
++               const uint8_t *got = pixels + kSlotSize * (i * kMaxLayers + layer);
++               if (std::memcmp(expected, got, 4) != 0) {
++                  std::printf(
++                     "%s: attachment %u layer %u is (%u, %u, %u, %u), "
++                     "expected (%u, %u, %u, %u)\n",
++                     test.name, i, layer, got[0], got[1], got[2], got[3],
++                     expected[0], expected[1], expected[2], expected[3]);
++                  ok = false;
++               }
++            }
++         }
++
++         for (VkPipeline pipeline : pipelines)
++            vkDestroyPipeline(device, pipeline, nullptr);
++         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
++            destroy_image(images[i]);
++            if (multisampled)
++               destroy_image(resolves[i]);
++         }
++         return ok;
 +      };
 +
 +      bool failed = false;
-+      for (const Case &test : cases) {
-+         VkPipeline pipeline = make_pipeline(test);
-+         render(test, pipeline);
-+         vkDestroyPipeline(device, pipeline, nullptr);
-+
-+         const auto *pixels = static_cast<const uint8_t *>(readback_data);
-+         for (uint32_t i = 0; i < kRenderAttachments; ++i) {
-+            /* An attachment is written when the render pass binds a view and
-+             * the pipeline declares the attachment's own format for it. */
-+            const bool written = (test.bound_views & (1u << i)) &&
-+                                 test.pipeline_formats[i] == kColorFormat;
-+            const uint8_t expected[4] = {0, uint8_t(written ? 255 : 0),
-+                                         uint8_t(written ? i : 0),
-+                                         uint8_t(written ? 255 : 0)};
-+            const uint8_t *got = pixels + image_size * i;
-+            if (std::memcmp(expected, got, 4) != 0) {
-+               std::printf(
-+                  "%s: attachment %u is (%u, %u, %u, %u), expected (%u, %u, "
-+                  "%u, %u)\n",
-+                  test.name, i, got[0], got[1], got[2], got[3], expected[0],
-+                  expected[1], expected[2], expected[3]);
-+               failed = true;
-+            }
-+         }
-+         std::printf("%s: checked %u attachments\n", test.name,
-+                     kRenderAttachments);
++      for (const Scenario &test : scenarios) {
++         if (!run(test))
++            failed = true;
++         std::printf("%s: checked\n", test.name);
 +      }
 +      require(!failed, "unused dynamic-rendering attachments leave gaps");
 +      std::printf("every bound attachment stores its own fragment output\n");
@@ -1356,11 +1979,6 @@ index 0000000000000000000000000000000000000000..5a0bfe1b3a271cd0151f9e9fabd7027e
 +      vkDestroyPipelineLayout(device, layout, nullptr);
 +      vkDestroyBuffer(device, readback, nullptr);
 +      vkFreeMemory(device, readback_memory, nullptr);
-+      for (const Attachment &attachment : colors) {
-+         vkDestroyImageView(device, attachment.view, nullptr);
-+         vkDestroyImage(device, attachment.image, nullptr);
-+         vkFreeMemory(device, attachment.memory, nullptr);
-+      }
 +      vkDestroyDevice(device, nullptr);
 +   }
 +   vkDestroyInstance(instance, nullptr);
@@ -1381,41 +1999,44 @@ index 0000000000000000000000000000000000000000..53e208e320c208a3d78a777d6f4dc8e1
 +done
 diff --git a/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag b/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e2d589df8860818eecee59439eb63e98b83c943
+index 0000000000000000000000000000000000000000..283e9251d52b2960072a5810b0b9ec83fa1767ee
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,16 @@
 +#version 460
 +/* SPDX-License-Identifier: MIT */
-+/* Every output carries its own location in the blue channel so a value that
-+ * lands in the wrong colour attachment names the output it came from. */
++/* Every output carries its own location, plus the pipeline's base, in the
++ * blue channel so a value that lands in the wrong colour attachment names the
++ * output and the pipeline it came from. */
++layout (constant_id = 0) const uint base = 0u;
 +layout (location=0) out uvec4 color0;
 +layout (location=1) out uvec4 color1;
 +layout (location=2) out uvec4 color2;
 +layout (location=3) out uvec4 color3;
 +void main (void) {
-+    color0 = uvec4(0u, 255u, 0u, 255u);
-+    color1 = uvec4(0u, 255u, 1u, 255u);
-+    color2 = uvec4(0u, 255u, 2u, 255u);
-+    color3 = uvec4(0u, 255u, 3u, 255u);
++    color0 = uvec4(0u, 255u, base + 0u, 255u);
++    color1 = uvec4(0u, 255u, base + 1u, 255u);
++    color2 = uvec4(0u, 255u, base + 2u, 255u);
++    color3 = uvec4(0u, 255u, base + 3u, 255u);
 +}
 diff --git a/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag.h b/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..69adafbd0c90b8bc2b99fb81f3ad6baf71f44e0a
+index 0000000000000000000000000000000000000000..52edc24e8a342a2798b8cbfc679a66bc817cea67
 --- /dev/null
 +++ b/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.frag.h
-@@ -0,0 +1,37 @@
-+{0x07230203,0x00010600,0x000d000b,0x00000016,
+@@ -0,0 +1,45 @@
++{0x07230203,0x00010600,0x000d000b,0x0000001b,
 +0x00000000,0x00020011,0x00000001,0x0006000b,
 +0x00000001,0x4c534c47,0x6474732e,0x3035342e,
 +0x00000000,0x0003000e,0x00000000,0x00000001,
 +0x0009000f,0x00000004,0x00000004,0x6e69616d,
-+0x00000000,0x00000009,0x0000000d,0x00000010,
-+0x00000013,0x00030010,0x00000004,0x00000007,
++0x00000000,0x00000009,0x0000000f,0x00000013,
++0x00000017,0x00030010,0x00000004,0x00000007,
 +0x00040047,0x00000009,0x0000001e,0x00000000,
-+0x00040047,0x0000000d,0x0000001e,0x00000001,
-+0x00040047,0x00000010,0x0000001e,0x00000002,
-+0x00040047,0x00000013,0x0000001e,0x00000003,
++0x00040047,0x0000000c,0x00000001,0x00000000,
++0x00040047,0x0000000f,0x0000001e,0x00000001,
++0x00040047,0x00000013,0x0000001e,0x00000002,
++0x00040047,0x00000017,0x0000001e,0x00000003,
 +0x00020013,0x00000002,0x00030021,0x00000003,
 +0x00000002,0x00040015,0x00000006,0x00000020,
 +0x00000000,0x00040017,0x00000007,0x00000006,
@@ -1423,24 +2044,31 @@ index 0000000000000000000000000000000000000000..69adafbd0c90b8bc2b99fb81f3ad6baf
 +0x00000007,0x0004003b,0x00000008,0x00000009,
 +0x00000003,0x0004002b,0x00000006,0x0000000a,
 +0x00000000,0x0004002b,0x00000006,0x0000000b,
-+0x000000ff,0x0007002c,0x00000007,0x0000000c,
-+0x0000000a,0x0000000b,0x0000000a,0x0000000b,
-+0x0004003b,0x00000008,0x0000000d,0x00000003,
-+0x0004002b,0x00000006,0x0000000e,0x00000001,
-+0x0007002c,0x00000007,0x0000000f,0x0000000a,
-+0x0000000b,0x0000000e,0x0000000b,0x0004003b,
-+0x00000008,0x00000010,0x00000003,0x0004002b,
-+0x00000006,0x00000011,0x00000002,0x0007002c,
-+0x00000007,0x00000012,0x0000000a,0x0000000b,
-+0x00000011,0x0000000b,0x0004003b,0x00000008,
-+0x00000013,0x00000003,0x0004002b,0x00000006,
-+0x00000014,0x00000003,0x0007002c,0x00000007,
-+0x00000015,0x0000000a,0x0000000b,0x00000014,
++0x000000ff,0x00040032,0x00000006,0x0000000c,
++0x00000000,0x00060034,0x00000006,0x0000000d,
++0x00000080,0x0000000c,0x0000000a,0x00070033,
++0x00000007,0x0000000e,0x0000000a,0x0000000b,
++0x0000000d,0x0000000b,0x0004003b,0x00000008,
++0x0000000f,0x00000003,0x0004002b,0x00000006,
++0x00000010,0x00000001,0x00060034,0x00000006,
++0x00000011,0x00000080,0x0000000c,0x00000010,
++0x00070033,0x00000007,0x00000012,0x0000000a,
++0x0000000b,0x00000011,0x0000000b,0x0004003b,
++0x00000008,0x00000013,0x00000003,0x0004002b,
++0x00000006,0x00000014,0x00000002,0x00060034,
++0x00000006,0x00000015,0x00000080,0x0000000c,
++0x00000014,0x00070033,0x00000007,0x00000016,
++0x0000000a,0x0000000b,0x00000015,0x0000000b,
++0x0004003b,0x00000008,0x00000017,0x00000003,
++0x0004002b,0x00000006,0x00000018,0x00000003,
++0x00060034,0x00000006,0x00000019,0x00000080,
++0x0000000c,0x00000018,0x00070033,0x00000007,
++0x0000001a,0x0000000a,0x0000000b,0x00000019,
 +0x0000000b,0x00050036,0x00000002,0x00000004,
 +0x00000000,0x00000003,0x000200f8,0x00000005,
-+0x0003003e,0x00000009,0x0000000c,0x0003003e,
-+0x0000000d,0x0000000f,0x0003003e,0x00000010,
-+0x00000012,0x0003003e,0x00000013,0x00000015,
++0x0003003e,0x00000009,0x0000000e,0x0003003e,
++0x0000000f,0x00000012,0x0003003e,0x00000013,
++0x00000016,0x0003003e,0x00000017,0x0000001a,
 +0x000100fd,0x00010038}
 diff --git a/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.vert b/src/kosmickrisp/vulkan/tests/unused_attachment_shaders/unused_att.vert
 new file mode 100644

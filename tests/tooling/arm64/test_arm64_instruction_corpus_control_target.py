@@ -37,8 +37,7 @@ ALL_ONES = (1 << 64) - 1
 
 
 def load_generator():
-    spec = importlib.util.spec_from_file_location("control_target_corpus",
-                                                  GENERATOR)
+    spec = importlib.util.spec_from_file_location("control_target_corpus", GENERATOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -47,33 +46,41 @@ def load_generator():
 
 def check_encodings(gen) -> None:
     # BR X15, BLR X15, RET X15, RET, LDP X29, X30, [SP], #16.
-    for built, word in ((gen.BR_X15, 0xD61F_01E0),
-                        (gen.BLR_X15, 0xD63F_01E0),
-                        (gen.RET_X15, 0xD65F_01E0),
-                        (gen.RET, 0xD65F_03C0),
-                        (gen.LDP_X29_X30_POST_16, 0xA8C1_7BFD)):
+    for built, word in (
+        (gen.BR_X15, 0xD61F_01E0),
+        (gen.BLR_X15, 0xD63F_01E0),
+        (gen.RET_X15, 0xD65F_01E0),
+        (gen.RET, 0xD65F_03C0),
+        (gen.LDP_X29_X30_POST_16, 0xA8C1_7BFD),
+    ):
         if built != word:
             raise SystemExit(f"{built:08x} is not the word {word:08x}")
 
 
 def without_invalid_bits(item: dict) -> dict:
-    return dict(item, cases=[{key: value for key, value in case.items()
-                              if key != "invalid_encoding"}
-                             for case in item["cases"]])
+    return dict(
+        item,
+        cases=[
+            {key: value for key, value in case.items() if key != "invalid_encoding"}
+            for case in item["cases"]
+        ],
+    )
 
 
 def check_record(gen, record: dict, meta: dict) -> int:
     if without_invalid_bits(record) != without_invalid_bits(gen.build()):
         raise SystemExit(f"{record['record']}: not the script's record")
-    if meta.get("script") != gen.SITE or \
-            any(meta.get(key) != value for key, value in gen.counts().items()) \
-            or meta.get("sha256") != hashlib.sha256(
-                GENERATOR.read_bytes()).hexdigest():
+    if (
+        meta.get("script") != gen.SITE
+        or any(meta.get(key) != value for key, value in gen.counts().items())
+        or meta.get("sha256") != hashlib.sha256(GENERATOR.read_bytes()).hexdigest()
+    ):
         raise SystemExit("provenance.json describes another script")
     if record["options"] != [] or record["profiles"] != ["4k"]:
         raise SystemExit(f"{record['record']}: not an optionless 4 KiB record")
-    programs = [[int(word, 16) for _offset, word in program["words"]]
-                for program in record["programs"]]
+    programs = [
+        [int(word, 16) for _offset, word in program["words"]] for program in record["programs"]
+    ]
     names = set()
     targets = set()
     mnemonics = set()
@@ -100,19 +107,16 @@ def check_record(gen, record: dict, meta: dict) -> int:
             holder, links, pops = None, False, True
         else:
             raise SystemExit(f"{name}: an unexpected program")
-        if case["invalid_encoding"] or case["native"] or \
-                "tbi_enabled" in initial:
+        if case["invalid_encoding"] or case["native"] or "tbi_enabled" in initial:
             raise SystemExit(f"{name}: not a plain top-byte-ignore-off case")
         if holder is not None and int(initial[holder], 16) != target:
             raise SystemExit(f"{name}: the target is not in {holder}")
         # The architecture: a set low bit is a PC alignment fault, any other
         # target nothing maps is a fetch fault; the fault is at the target.
-        if case["event"] != ("pc-alignment" if target & 3 else
-                             "memory-fault"):
+        if case["event"] != ("pc-alignment" if target & 3 else "memory-fault"):
             raise SystemExit(f"{name}: the wrong event")
         fault = case["fault"]
-        if int(fault["address"], 16) != target or \
-                fault["access"] != "execute":
+        if int(fault["address"], 16) != target or fault["access"] != "execute":
             raise SystemExit(f"{name}: not an execute fault at the target")
         if case["retired"] != len(words):
             raise SystemExit(f"{name}: the instructions did not retire")
@@ -120,22 +124,21 @@ def check_record(gen, record: dict, meta: dict) -> int:
             raise SystemExit(f"{name}: the PC is not the target")
         written = set(expected) - {"pc"}
         if links:
-            if written != {"x30"} or \
-                    int(expected["x30"], 16) != CODE_BASE + 4:
+            if written != {"x30"} or int(expected["x30"], 16) != CODE_BASE + 4:
                 raise SystemExit(f"{name}: BLR did not write its link")
         elif pops:
-            if written != {"x29", "x30", "sp"} or \
-                    int(expected["x30"], 16) != target or \
-                    int(expected["sp"], 16) != int(initial["sp"], 16) + 16:
-                raise SystemExit(f"{name}: the epilogue did not restore "
-                                 "its pair")
+            if (
+                written != {"x29", "x30", "sp"}
+                or int(expected["x30"], 16) != target
+                or int(expected["sp"], 16) != int(initial["sp"], 16) + 16
+            ):
+                raise SystemExit(f"{name}: the epilogue did not restore its pair")
         elif written:
             raise SystemExit(f"{name}: a branch changed {sorted(written)}")
     if len(names) != len(record["cases"]):
         raise SystemExit("two cases share a name")
     # The values the unit tests of the cached sites use.
-    for required in (ALL_ONES, ALL_ONES - 2, ALL_ONES - 3, 0x1002, 0,
-                     0xDEAD_BEEF_0000_1000):
+    for required in (ALL_ONES, ALL_ONES - 2, ALL_ONES - 3, 0x1002, 0, 0xDEAD_BEEF_0000_1000):
         if required not in targets:
             raise SystemExit(f"no case for target {required:#x}")
     if len(mnemonics) != 5:
@@ -152,8 +155,7 @@ def main() -> int:
     check_encodings(gen)
     ours = list(builder.dump_records(corpus, [gen.PRODUCER]))
     if len(ours) != 1:
-        raise SystemExit(f"{len(ours)} arm64-control-target records, "
-                         "expected one")
+        raise SystemExit(f"{len(ours)} arm64-control-target records, expected one")
     cases = check_record(gen, ours[0], corpus.meta.get("control_target", {}))
     print(f"indirect-branch target records: {cases} cases")
     return 0

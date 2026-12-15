@@ -69,12 +69,12 @@ process on any exit.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
 import argparse
 import json
-import os
 import pathlib
 import re
 import secrets
@@ -89,19 +89,25 @@ import time
 from typing import Callable
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
-LAUNCHER = REPOSITORY / "tools" / "boot_android.py"
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import slot_ports  # noqa: E402
+import android_test_launcher  # noqa: E402
 import property_probe_apk  # noqa: E402
+import slot_ports  # noqa: E402
+from android_test_launcher import boot_android  # noqa: E402
+from launcher_sample import sample_launcher  # noqa: E402
 
 DEFAULT_ADB_PORT = 5575
 IDENTITY_FILE = "identity.json"
 LEGACY_SERIAL = "umlandroid17"
 DEFAULT_ETHERNET_MAC = "52:54:00:12:34:56"
 LEGACY_WIFI_MAC = "02:15:b2:00:00:00"
-DEFAULT_EMULATOR = REPOSITORY / ".build" / "presets" / "macos-android17" / "bin" / "uml-darwin-android17"
-GOLDEN_VECTORS = REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "wifi-mac-golden-vectors.txt"
+DEFAULT_EMULATOR = (
+    REPOSITORY / ".build" / "presets" / "macos-android17" / "bin" / "uml-darwin-android17"
+)
+GOLDEN_VECTORS = (
+    REPOSITORY / "tests" / "unit" / "andarium" / "fixtures" / "wifi-mac-golden-vectors.txt"
+)
 KEY_PROPERTY = "ro.boot.kernarium.adb_key"
 CONTROL_PROPERTY = "ro.boot.kernarium.identity_probe"
 # The interfaces whose IPv6 link-local addresses the run reports; eth0 and the macvlan, which the
@@ -110,7 +116,6 @@ LINK_NAMES = ("eth0", "buried_eth0", "wlan0")
 LOWER_DEVICES = ("eth0", "buried_eth0")
 PROBE_SECONDS = 60
 LEASE_SECONDS = 120
-STOP_SECONDS = 120
 SETTLE_SECONDS = 60
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 MAC_PATTERN = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
@@ -149,7 +154,11 @@ OBSERVED_MEMBERS = ("serialno", "ethernet_mac", "bluetooth_address", "bluetooth_
 def remember(members: object) -> None:
     """Keep the values of a file's members that are text, valid or not."""
     if isinstance(members, dict):
-        OBSERVED.update(value for name in OBSERVED_MEMBERS if isinstance(value := members.get(name), str) and value)
+        OBSERVED.update(
+            value
+            for name in OBSERVED_MEMBERS
+            if isinstance(value := members.get(name), str) and value
+        )
 
 
 def known_values(instances: list[pathlib.Path], probes: "Probes | None" = None) -> tuple[str, ...]:
@@ -160,8 +169,10 @@ def known_values(instances: list[pathlib.Path], probes: "Probes | None" = None) 
     values: list[str] = [probes.key, probes.control] if probes else []
     values += sorted(OBSERVED)
     for instance in instances:
-        for file, names in ((IDENTITY_FILE, ("serialno", "ethernet_mac")),
-                            (BLUETOOTH_FILE, ("bluetooth_address", "bluetooth_salt"))):
+        for file, names in (
+            (IDENTITY_FILE, ("serialno", "ethernet_mac")),
+            (BLUETOOTH_FILE, ("bluetooth_address", "bluetooth_salt")),
+        ):
             try:
                 members = json.loads((instance / file).read_text())
                 values += [str(members.get(name, "")) for name in names]
@@ -191,9 +202,14 @@ class Device:
 
     def run(self, *arguments: str, timeout: int = 30) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, *arguments], text=True, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
-            check=False)
+            [self.adb, *arguments],
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            check=False,
+        )
 
     def connect(self) -> bool:
         try:
@@ -213,19 +229,29 @@ class Device:
         return self.shell(f"getprop {name}")
 
 
-def wait_for(description: str, probe: Callable[[], bool], seconds: int,
-             guest: subprocess.Popen | None = None) -> None:
+def wait_for(
+    description: str,
+    probe: Callable[[], bool],
+    seconds: float,
+    guest: subprocess.Popen | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
+) -> None:
     """Poll the probe until it is true; a probe that raises is not true yet."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if guest is not None and guest.poll() is not None:
-            raise Failure(f"the guest's launcher exited ({guest.returncode}) while waiting for {description}")
+            raise Failure(
+                f"the guest's launcher exited ({guest.returncode}) while waiting for {description}"
+            )
         try:
             if probe():
                 return
         except (Failure, subprocess.TimeoutExpired):
             pass
         time.sleep(1)
+    if sample_report is not None:
+        sample_launcher(guest, sample_report)
     raise Failure(f"{description}: not within {seconds} s")
 
 
@@ -233,54 +259,74 @@ def boot_id(device: Device) -> str:
     return device.shell("cat /proc/sys/kernel/random/boot_id")
 
 
-def wait_booted(device: Device, seconds: int, guest: subprocess.Popen | None,
-                previous_boot: str | None = None) -> None:
+def wait_booted(
+    device: Device,
+    seconds: float,
+    guest: subprocess.Popen | None,
+    previous_boot: str | None = None,
+    *,
+    sample_report: pathlib.Path | None = None,
+) -> None:
     def booted() -> bool:
         if not device.connect() or device.getprop("sys.boot_completed") != "1":
             return False
         return previous_boot is None or boot_id(device) != previous_boot
-    wait_for("the guest to be booted", booted, seconds, guest)
+
+    wait_for("the guest to be booted", booted, seconds, guest, sample_report=sample_report)
 
 
 class Guest:
     """One launch of an instance: the launcher process and its adb connection."""
 
-    def __init__(self, options: argparse.Namespace, instance: pathlib.Path, log: pathlib.Path) -> None:
+    def __init__(
+        self, options: argparse.Namespace, instance: pathlib.Path, log: pathlib.Path
+    ) -> None:
         self.options = options
         self.instance = instance
         self.log = log
         self.process: subprocess.Popen | None = None
         self.connected = True
+        self.booted_release: boot_android.android_instance.Release | None = None
         self.device = Device(options.adb, f"127.0.0.1:{options.adb_port}")
 
-    def start(self) -> None:
+    def start(self, *, replacement_boot: bool = False) -> None:
         self.connected = True
         options = self.options
-        command = [sys.executable, str(LAUNCHER), "--instance", str(self.instance),
-                   "--adb", options.adb, "--adb-port", str(options.adb_port), "--display", "offscreen",
-                   "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout)]
+        command = [
+            "--instance",
+            str(self.instance),
+            "--adb",
+            options.adb,
+            "--adb-port",
+            str(options.adb_port),
+            "--display",
+            "offscreen",
+            "--cpus",
+            str(options.cpus),
+            "--boot-timeout",
+            str(options.boot_timeout),
+        ]
         if options.release:
             command += ["--release", str(options.release)]
         if options.emulator:
             command += ["--emulator", str(options.emulator)]
-        with open(self.log, "ab") as log:
-            self.process = subprocess.Popen(
-                command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        wait_booted(self.device, options.boot_timeout, self.process)
+        self.process, identity = android_test_launcher.launch(
+            command,
+            self.log,
+            lambda seconds, process: wait_booted(self.device, seconds, process),
+            replacement_boot=replacement_boot,
+        )
+        self.booted_release = identity
 
     def stop(self) -> None:
-        """Ends the launcher and drops the connection; neither a launcher that ignores SIGTERM
-        nor an adb that times out keeps the other half from running."""
+        """Ends the launcher and drops its adb connection."""
         process, self.process = self.process, None
+        identity, self.booted_release = self.booted_release, None
         try:
-            if process is not None and process.poll() is None:
-                process.send_signal(signal.SIGTERM)
-                try:
-                    process.wait(timeout=STOP_SECONDS)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=30)
+            if process is not None:
+                boot_android.stop_guest(process)
+                if identity is not None and process.returncode == 0:
+                    boot_android.android_instance.complete(self.instance, identity)
         finally:
             self.disconnect()
 
@@ -297,7 +343,13 @@ class Guest:
     def reboot(self) -> None:
         previous = boot_id(self.device)
         self.device.run("-s", self.device.serial, "reboot", timeout=30)
-        wait_booted(self.device, self.options.boot_timeout, self.process, previous)
+        wait_booted(
+            self.device,
+            self.options.boot_timeout,
+            self.process,
+            previous,
+            sample_report=self.log.with_suffix(".sample.txt"),
+        )
 
 
 class Identity:
@@ -310,11 +362,18 @@ class Identity:
 
     @staticmethod
     def of(device: Device) -> "Identity":
-        return Identity(device.getprop("ro.serialno"), device.getprop("ro.boot.serialno"),
-                        ethernet_address(device))
+        return Identity(
+            device.getprop("ro.serialno"),
+            device.getprop("ro.boot.serialno"),
+            ethernet_address(device),
+        )
 
     def same_as(self, other: "Identity") -> bool:
-        return (self.serial, self.boot_serial, self.ethernet) == (other.serial, other.boot_serial, other.ethernet)
+        return (self.serial, self.boot_serial, self.ethernet) == (
+            other.serial,
+            other.boot_serial,
+            other.ethernet,
+        )
 
 
 def ethernet_address(device: Device) -> str:
@@ -369,12 +428,19 @@ def read_bluetooth_file(instance: pathlib.Path, serial: str) -> tuple[bytes, dic
     if not isinstance(address, str) or not MAC_PATTERN.fullmatch(address):
         raise Failure(f"{BLUETOOTH_FILE}'s Bluetooth address is not an address")
     if int(address[:2], 16) & 3 != 2 or address == "02:00:00:00:00:00":
-        raise Failure(f"{BLUETOOTH_FILE}'s Bluetooth address is not a locally administered unicast "
-                      "address of a controller")
+        raise Failure(
+            f"{BLUETOOTH_FILE}'s Bluetooth address is not a locally administered unicast "
+            "address of a controller"
+        )
     salt = members["bluetooth_salt"]
-    if not isinstance(salt, str) or not BLUETOOTH_SALT_PATTERN.fullmatch(salt) or set(salt) == {"0"}:
-        raise Failure(f"{BLUETOOTH_FILE}'s Bluetooth salt is not 64 hexadecimal digits that are not "
-                      "all zero")
+    if (
+        not isinstance(salt, str)
+        or not BLUETOOTH_SALT_PATTERN.fullmatch(salt)
+        or set(salt) == {"0"}
+    ):
+        raise Failure(
+            f"{BLUETOOTH_FILE}'s Bluetooth salt is not 64 hexadecimal digits that are not all zero"
+        )
     return content, members
 
 
@@ -390,15 +456,27 @@ def check_guest_matches_file(device: Device, instance: pathlib.Path) -> Identity
         raise Failure("the guest kept the release's fixed serial number")
     # The release's own serial number is dropped from the command line, so the guest is given one.
     command_line = device.shell("cat /proc/cmdline")
-    arguments = [token for token in command_line.split() if token.startswith("androidboot.serialno=")]
+    arguments = [
+        token for token in command_line.split() if token.startswith("androidboot.serialno=")
+    ]
     if arguments != [f"androidboot.serialno={members['serialno']}"]:
-        raise Failure("the kernel command line does not carry exactly the installation's serial number")
+        raise Failure(
+            "the kernel command line does not carry exactly the installation's serial number"
+        )
     # The Bluetooth values are the host's: no argument gives them to the guest, in any spelling.
     _, bluetooth = read_bluetooth_file(instance, members["serialno"])
     lowered = command_line.lower()
-    for name, spellings in (("address", (bluetooth["bluetooth_address"], bluetooth["bluetooth_address"].replace(":", ""),
-                                         bluetooth["bluetooth_address"].replace(":", "-"))),
-                            ("salt", (bluetooth["bluetooth_salt"],))):
+    for name, spellings in (
+        (
+            "address",
+            (
+                bluetooth["bluetooth_address"],
+                bluetooth["bluetooth_address"].replace(":", ""),
+                bluetooth["bluetooth_address"].replace(":", "-"),
+            ),
+        ),
+        ("salt", (bluetooth["bluetooth_salt"],)),
+    ):
         if any(spelling.lower() in lowered for spelling in spellings):
             raise Failure(f"the kernel command line carries the Bluetooth file's {name}")
     if not MAC_PATTERN.fullmatch(guest.ethernet) or guest.ethernet != members["ethernet_mac"]:
@@ -455,7 +533,9 @@ def wifi_reserved(packed: int) -> bool:
 
 
 def wifi_round(half: int, key: int, round_number: int) -> int:
-    return mix64(half ^ (key + round_number * 0x9E3779B97F4A7C15 & MASK64) & MASK64) & WIFI_HALF_MASK
+    return (
+        mix64(half ^ (key + round_number * 0x9E3779B97F4A7C15 & MASK64) & MASK64) & WIFI_HALF_MASK
+    )
 
 
 def wifi_permute(bits: int, key: int = WIFI_KEY) -> int:
@@ -525,11 +605,14 @@ class Probes:
         self.emulator = scratch / "emulator-with-probes"
         self.emulator.write_text(
             "#!/bin/sh\n"
-            f"exec {shlex.quote(str(emulator))} \"$@\" "
+            f'exec {shlex.quote(str(emulator))} "$@" '
             f"androidboot.kernarium.adb_key={self.key} "
-            f"androidboot.kernarium.identity_probe={self.control}\n")
+            f"androidboot.kernarium.identity_probe={self.control}\n"
+        )
         self.emulator.chmod(0o700)
-        self.apk = property_probe_apk.build_apk(scratch / "property-probe.apk", CONTROL_PROPERTY, KEY_PROPERTY)
+        self.apk = property_probe_apk.build_apk(
+            scratch / "property-probe.apk", CONTROL_PROPERTY, KEY_PROPERTY
+        )
 
 
 def check_wifi(device: Device, ethernet: str) -> str:
@@ -540,8 +623,11 @@ def check_wifi(device: Device, ethernet: str) -> str:
         raise Failure("wlan0's address is not the one derived from eth0's")
     if wifi in (LEGACY_WIFI_MAC, ethernet):
         raise Failure("wlan0 has the image's old fixed address or eth0's own")
-    wait_for("wlan0 to hold an IPv4 address", lambda: " inet " in device.shell("ip -4 addr show dev wlan0"),
-             LEASE_SECONDS)
+    wait_for(
+        "wlan0 to hold an IPv4 address",
+        lambda: " inet " in device.shell("ip -4 addr show dev wlan0"),
+        LEASE_SECONDS,
+    )
     return wifi
 
 
@@ -556,7 +642,12 @@ def link_local_interfaces(device: Device) -> dict[str, bool]:
             current = header.group(1)
             continue
         fields = line.split()
-        if current in found and fields[:1] == ["inet6"] and len(fields) > 1 and fields[1].lower().startswith("fe80:"):
+        if (
+            current in found
+            and fields[:1] == ["inet6"]
+            and len(fields) > 1
+            and fields[1].lower().startswith("fe80:")
+        ):
             found[current] = True
     return found
 
@@ -565,7 +656,9 @@ def report_link_local(device: Device) -> dict[str, bool]:
     """Prints a line for each of the three interfaces (no address) and returns what it found."""
     found = link_local_interfaces(device)
     for name in LINK_NAMES:
-        print(f"{name}: IPv6 link-local address in the guest's listing: {'yes' if found[name] else 'no'}")
+        print(
+            f"{name}: IPv6 link-local address in the guest's listing: {'yes' if found[name] else 'no'}"
+        )
     return found
 
 
@@ -619,7 +712,11 @@ def run_probe_application(device: Device, apk: pathlib.Path) -> ProbeResult:
     holder: list[ProbeResult] = []
 
     def written() -> bool:
-        holder.append(parse_probe_result(device.shell(f"run-as {package} cat {property_probe_apk.RESULT_FILE}")))
+        holder.append(
+            parse_probe_result(
+                device.shell(f"run-as {package} cat {property_probe_apk.RESULT_FILE}")
+            )
+        )
         return holder[-1].complete
 
     wait_for("the probe application to write its result", written, PROBE_SECONDS)
@@ -642,26 +739,42 @@ def check_key_property(device: Device, probes: "Probes") -> str:
         raise Failure("the kernel command line does not carry the probe key: the test cannot tell")
     result = run_probe_application(device, probes.apk)
     if not result.domain.startswith("u:r:untrusted_app_"):
-        raise Failure(f"the probe application did not run as an ordinary application (its domain is {result.domain})")
+        raise Failure(
+            f"the probe application did not run as an ordinary application (its domain is {result.domain})"
+        )
     if not result.control:
         raise Failure(f"the application cannot read {CONTROL_PROPERTY}: the test cannot tell")
     rooted = root_reads_key(device, probes)
     if rooted is False:
-        raise Failure(f"root does not read {KEY_PROPERTY} in this boot: the image dropped the property")
+        raise Failure(
+            f"root does not read {KEY_PROPERTY} in this boot: the image dropped the property"
+        )
     if result.key:
         raise Failure(f"an application can read {KEY_PROPERTY}")
     if boot_id(device) != boot:
-        raise Failure("the guest rebooted while the probe ran: the control and the key are not of one boot")
+        raise Failure(
+            "the guest rebooted while the probe ran: the control and the key are not of one boot"
+        )
     # The listing names the interfaces that hold an address: eth0 holds 10.0.2.15, so it is there; the
     # macvlan holds none once it has no IPv6, so it is not listed and shows no address either.
     if "eth0" not in result.links:
-        raise Failure("the application's interface listing has no eth0, which holds an IPv4 address: the test cannot tell")
+        raise Failure(
+            "the application's interface listing has no eth0, which holds an IPv4 address: the test cannot tell"
+        )
     for name in LOWER_DEVICES:
         if result.links.get(name, False):
-            raise Failure(f"the application's interface listing shows an IPv6 link-local address for {name}")
-    control = "root reads the key" if rooted else "the key is on the kernel command line (inferred: no su)"
-    return (f"the probe ran as {result.domain}: it reads the control property and not the key in a boot where "
-            f"{control}; its interface listing shows no link-local address for eth0 or buried_eth0")
+            raise Failure(
+                f"the application's interface listing shows an IPv6 link-local address for {name}"
+            )
+    control = (
+        "root reads the key"
+        if rooted
+        else "the key is on the kernel command line (inferred: no su)"
+    )
+    return (
+        f"the probe ran as {result.domain}: it reads the control property and not the key in a boot where "
+        f"{control}; its interface listing shows no link-local address for eth0 or buried_eth0"
+    )
 
 
 def check_image(device: Device, ethernet: str, probes: Probes) -> str:
@@ -673,17 +786,30 @@ def check_image(device: Device, ethernet: str, probes: Probes) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
+    )
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--emulator", type=pathlib.Path, help="the Android macOS executable (the launcher's default)")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the Android macOS executable (the launcher's default)",
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
-    parser.add_argument("--image-inputs", action="store_true",
-                        help="also check what an image built with this repository's overlay carries: "
-                        "the derived Wi-Fi address and the restricted adb key property")
+    parser.add_argument(
+        "--image-inputs",
+        action="store_true",
+        help="also check what an image built with this repository's overlay carries: "
+        "the derived Wi-Fi address and the restricted adb key property",
+    )
     return parser
 
 
@@ -694,7 +820,9 @@ def stop_all(guests: list[Guest]) -> None:
         try:
             guest.stop()
         except (subprocess.TimeoutExpired, OSError) as problem:
-            print(f"cleanup: a guest did not stop cleanly: {type(problem).__name__}", file=sys.stderr)
+            print(
+                f"cleanup: a guest did not stop cleanly: {type(problem).__name__}", file=sys.stderr
+            )
 
 
 def main() -> int:
@@ -728,8 +856,10 @@ def main() -> int:
             file_before, _ = read_identity_file(first.instance)
             bluetooth_before, _ = read_bluetooth_file(first.instance, identity.serial)
             if probes:
-                print("first installation: wlan0 derived from eth0, joined, the lower devices without IPv6, "
-                      "the adb key unreadable by an application")
+                print(
+                    "first installation: wlan0 derived from eth0, joined, the lower devices without IPv6, "
+                    "the adb key unreadable by an application"
+                )
 
             first.reboot()
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
@@ -740,7 +870,7 @@ def main() -> int:
             print("reboot: identity kept")
 
             first.stop()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
                 raise Failure("a new launch of the instance changed the identity")
             if read_identity_file(first.instance)[0] != file_before:
@@ -755,14 +885,20 @@ def main() -> int:
             # An installation of an earlier build has the identity file alone: the next launch
             # keeps that file byte for byte, and makes the Bluetooth file for it.
             (first.instance / BLUETOOTH_FILE).unlink()
-            first.start()
+            first.start(replacement_boot=True)
             if not check_guest_matches_file(first.device, first.instance).same_as(identity):
-                raise Failure("the launch of an installation with no Bluetooth file changed the identity")
+                raise Failure(
+                    "the launch of an installation with no Bluetooth file changed the identity"
+                )
             if read_identity_file(first.instance)[0] != file_before:
-                raise Failure(f"the launch of an installation with no Bluetooth file rewrote {IDENTITY_FILE}")
+                raise Failure(
+                    f"the launch of an installation with no Bluetooth file rewrote {IDENTITY_FILE}"
+                )
             if read_bluetooth_file(first.instance, identity.serial)[0] == bluetooth_before:
-                raise Failure(f"the launch of an installation with no Bluetooth file did not make new "
-                              f"{BLUETOOTH_FILE} values")
+                raise Failure(
+                    f"the launch of an installation with no Bluetooth file did not make new "
+                    f"{BLUETOOTH_FILE} values"
+                )
             print("installation of an earlier build: identity file untouched, Bluetooth file made")
             first.stop()
 
@@ -778,17 +914,28 @@ def main() -> int:
                 raise Failure("the second installation has the first one's eth0 address")
             if other_wifi is not None and other_wifi == wifi:
                 raise Failure("the second installation has the first one's wlan0 address")
-            print("second installation: a serial number and an eth0 address of its own"
-                  + (", and a wlan0 address" if probes else ""))
+            print(
+                "second installation: a serial number and an eth0 address of its own"
+                + (", and a wlan0 address" if probes else "")
+            )
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (
+            Failure,
+            boot_android.LauncherError,
+            boot_android.android_instance.InstanceError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as problem:
             known = known_values([scratch / "first", scratch / "second"], probes)
             print(f"FAIL: {mask(str(problem), known)}", file=sys.stderr)
             if log_path.is_file():
                 tail = "\n".join(log_path.read_text(errors="replace").splitlines()[-30:])
-                print("launcher log tail (serial numbers and addresses masked):\n" + mask(tail, known),
-                      file=sys.stderr)
+                print(
+                    "launcher log tail (serial numbers and addresses masked):\n"
+                    + mask(tail, known),
+                    file=sys.stderr,
+                )
             return 1
         finally:
             ignore_termination()

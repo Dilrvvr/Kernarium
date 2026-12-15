@@ -1,0 +1,406 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 20 Sep 2026 09:54:30 +0900
+Subject: [PATCH] uml: retire a vhost-user device when its backend is lost
+
+Disable failed notification sources from IRQ context and retire the
+device in process context. Skip teardown messages to a dead backend
+and atomically claim the right to queue its removal. Serialize the
+work with unbind and disable it before exit removes the device.
+---
+ arch/um/drivers/virtio_uml.c | 210 ++++++++++++++++++++++++++++++-----
+ arch/um/include/shared/os.h  |   1 +
+ arch/um/os-Darwin/file.c     |   6 +
+ 3 files changed, 190 insertions(+), 27 deletions(-)
+
+diff --git a/arch/um/drivers/virtio_uml.c b/arch/um/drivers/virtio_uml.c
+index a4eb1ce101ab427c58a14bc1568deb1452def089..bfa6ec0cae2b1411ae8231d6d847d552b21b84a1 100644
+--- a/arch/um/drivers/virtio_uml.c
++++ b/arch/um/drivers/virtio_uml.c
+@@ -44,6 +44,8 @@
+ #define to_virtio_uml_device(_vdev) \
+ 	container_of(_vdev, struct virtio_uml_device, vdev)
+ 
++#define VU_DEV_REGISTERED	0
++
+ struct virtio_uml_platform_data {
+ 	u32 virtio_device_id;
+ 	const char *socket_path;
+@@ -64,10 +66,23 @@ struct virtio_uml_device {
+ 	u64 max_vqs;
+ 	struct virtio_shm_region shmem_region;
+ 	u8 status;
+-	u8 registered:1;
+ 	u8 suspended:1;
+ 	u8 no_vq_suspend:1;
+ 	u8 has_shmem_region:1;
++	u8 req_fd_gone:1;
++
++	/*
++	 * VU_DEV_REGISTERED is set once the virtio device is registered and is
++	 * cleared by whoever comes first: the report of a lost connection,
++	 * which then queues the work that unregisters the device, or the
++	 * removal of the device.  Reporters run on any CPU, so the bit is
++	 * changed only by atomic bit operations, and it is a word of its own
++	 * rather than a bitfield beside flags that other contexts write.
++	 */
++	unsigned long state;
++
++	/* Set once the backend has gone; it is never cleared. */
++	bool backend_gone;
+ 
+ 	/* Recorded under req_lock, taken and cleared by vu_req_interrupt() */
+ 	bool config_changed_irq;
+@@ -83,6 +98,7 @@ struct virtio_uml_vq_info {
+ 	int kick_fd, call_fd;
+ 	char name[32];
+ 	bool suspended;
++	bool backend_gone;
+ };
+ 
+ #define vu_err(vu_dev, ...)	dev_err(&(vu_dev)->pdev->dev, ##__VA_ARGS__)
+@@ -127,10 +143,11 @@ static int full_read(int fd, void *buf, int len, bool abortable)
+ 		}
+ 	} while (len && (rc > 0 || rc == -EINTR || (!abortable && rc == -EAGAIN)));
+ 
++	/* A peer that closed its end, or has gone, has disconnected. */
++	if (rc == 0 || (rc < 0 && os_error_is_disconnect(rc)))
++		return -ECONNRESET;
+ 	if (rc < 0)
+ 		return rc;
+-	if (rc == 0)
+-		return -ECONNRESET;
+ 	return 0;
+ }
+ 
+@@ -179,14 +196,40 @@ static void vhost_user_check_reset(struct virtio_uml_device *vu_dev,
+ 	if (rc != -ECONNRESET)
+ 		return;
+ 
+-	if (!vu_dev->registered)
+-		return;
++	WRITE_ONCE(vu_dev->backend_gone, true);
+ 
+-	vu_dev->registered = 0;
++	/* However many report the loss, one of them queues the work. */
++	if (!test_and_clear_bit(VU_DEV_REGISTERED, &vu_dev->state))
++		return;
+ 
+ 	schedule_work(&pdata->conn_broken_wk);
+ }
+ 
++/*
++ * Stop a descriptor whose peer has gone, then break the device.
++ *
++ * Stopping the interrupt source cannot wait for the work item that
++ * vhost_user_check_reset() schedules. The host read registration is level
++ * triggered, so a descriptor at end of file stays readable and its handler is
++ * re-entered until the spurious interrupt detector disables the irq -- and
++ * even then the host poll loop keeps spinning, because nothing has removed
++ * the descriptor from it.
++ *
++ * os_del_epoll_fd() is the one teardown step that is safe from an interrupt
++ * handler. It allocates nothing, takes no sleeping lock, and frees no
++ * irq_entry that the interrupt loop is still walking, which is why the loop
++ * itself uses it to turn a descriptor off before touching its own structures.
++ * Freeing the irq and closing the descriptor need process context and stay in
++ * the device teardown the work item reaches.
++ */
++static void vu_backend_gone(struct virtio_uml_device *vu_dev, int polled_fd)
++{
++	if (polled_fd >= 0)
++		os_del_epoll_fd(polled_fd);
++
++	vhost_user_check_reset(vu_dev, -ECONNRESET);
++}
++
+ #ifdef UML_HOST_DARWIN
+ /*
+  * Wait for the backend to answer on the main socket, serving its requests
+@@ -349,8 +392,14 @@ static int vhost_user_send(struct virtio_uml_device *vu_dev,
+ 
+ 	raw_spin_lock_irqsave(&vu_dev->sock_lock, flags);
+ 	rc = full_sendmsg_fds(vu_dev->sock, msg, size, fds, num_fds);
+-	if (rc < 0)
++	if (rc < 0) {
++		/* Sending to a backend that has gone is how its loss shows. */
++		if (os_error_is_disconnect(rc)) {
++			rc = -ECONNRESET;
++			vhost_user_check_reset(vu_dev, rc);
++		}
+ 		goto out;
++	}
+ 
+ 	if (request_ack) {
+ 		uint64_t status;
+@@ -650,6 +699,13 @@ static irqreturn_t vu_req_interrupt(int irq, void *data)
+ 	unsigned long flags;
+ 	uint64_t vq_map;
+ 
++	/*
++	 * This device's virtqueues share the irq number with the request
++	 * descriptor, so the chain still calls us after it has gone.
++	 */
++	if (unlikely(vu_dev->req_fd_gone))
++		return IRQ_HANDLED;
++
+ #ifdef UML_HOST_DARWIN
+ 	/*
+ 	 * Darwin has no time-travel comm-handler dispatcher.  Its request fd is
+@@ -662,8 +718,12 @@ static irqreturn_t vu_req_interrupt(int irq, void *data)
+ #endif
+ 
+ 	if (vu_dev->recv_rc) {
+-		vhost_user_check_reset(vu_dev, vu_dev->recv_rc);
+-		return ret;
++		vu_dev->req_fd_gone = 1;
++		vu_err(vu_dev,
++		       "backend request descriptor returned %d, the vhost-user backend is gone\n",
++		       vu_dev->recv_rc);
++		vu_backend_gone(vu_dev, vu_dev->req_fd);
++		return IRQ_HANDLED;
+ 	}
+ 	/*
+ 	 * Deliver everything recorded. A request another reader drained leaves
+@@ -1064,6 +1124,7 @@ static int vhost_user_set_vring_enable(struct virtio_uml_device *vu_dev,
+ 
+ static bool vu_notify(struct virtqueue *vq)
+ {
++	struct virtio_uml_device *vu_dev = to_virtio_uml_device(vq->vdev);
+ 	struct virtio_uml_vq_info *info = vq->priv;
+ 	const uint64_t n = 1;
+ 	int rc;
+@@ -1071,38 +1132,78 @@ static bool vu_notify(struct virtqueue *vq)
+ 	if (info->suspended)
+ 		return true;
+ 
++	if (unlikely(info->backend_gone))
++		return false;
++
+ 	time_travel_propagate_time();
+ 
+ 	if (info->kick_fd < 0) {
+-		struct virtio_uml_device *vu_dev;
+-
+-		vu_dev = to_virtio_uml_device(vq->vdev);
+-
+-		return vhost_user_set_vring_state(vu_dev, VHOST_USER_VRING_KICK,
+-						  vq->index, 0) == 0;
++		/*
++		 * An in-band notification is a synchronous round trip on the
++		 * main socket. Its transient failures are already retried or
++		 * waited out inside that round trip, so anything it reports
++		 * here is a genuine transport failure.
++		 */
++		rc = vhost_user_set_vring_state(vu_dev, VHOST_USER_VRING_KICK,
++						vq->index, 0);
++		if (!rc)
++			return true;
++	} else {
++		do {
++			rc = os_write_file(info->kick_fd, &n, sizeof(n));
++		} while (rc == -EINTR);
++		if (rc == sizeof(n))
++			return true;
+ 	}
+ 
+-	do {
+-		rc = os_write_file(info->kick_fd, &n, sizeof(n));
+-	} while (rc == -EINTR);
+-	return !WARN(rc != sizeof(n), "write returned %d\n", rc);
++	info->backend_gone = true;
++	vu_err(vu_dev,
++	       "%s: kick returned %d, the vhost-user backend is gone\n",
++	       info->name, rc);
++	vu_backend_gone(vu_dev, info->call_fd);
++	return false;
+ }
+ 
+ static irqreturn_t vu_interrupt(int irq, void *opaque)
+ {
+ 	struct virtqueue *vq = opaque;
++	struct virtio_uml_device *vu_dev = to_virtio_uml_device(vq->vdev);
+ 	struct virtio_uml_vq_info *info = vq->priv;
+ 	uint64_t n;
+ 	int rc;
+ 	irqreturn_t ret = IRQ_NONE;
+ 
++	/*
++	 * This device's other queues and its request descriptor share the
++	 * irq number, so the chain still calls us after this queue's call
++	 * descriptor has gone.
++	 */
++	if (unlikely(info->backend_gone))
++		return IRQ_HANDLED;
++
+ 	do {
+ 		rc = os_read_file(info->call_fd, &n, sizeof(n));
+ 		if (rc == sizeof(n))
+ 			ret |= vring_interrupt(irq, vq);
+ 	} while (rc == sizeof(n) || rc == -EINTR);
+-	WARN(!os_error_is_would_block(rc), "read returned %d\n", rc);
+-	return ret;
++
++	/* Nothing left to read is the ordinary end of a healthy pass. */
++	if (os_error_is_would_block(rc))
++		return ret;
++
++	if (rc > 0) {
++		/* A partial notification is a protocol error, not a dead peer. */
++		WARN(1, "read returned %d\n", rc);
++		return ret;
++	}
++
++	/* rc == 0 is end of file: the backend closed its end. */
++	info->backend_gone = true;
++	vu_err(vu_dev,
++	       "%s: call descriptor returned %d, the vhost-user backend is gone\n",
++	       info->name, rc);
++	vu_backend_gone(vu_dev, info->call_fd);
++	return IRQ_HANDLED;
+ }
+ 
+ 
+@@ -1171,13 +1272,26 @@ static void vu_del_vqs(struct virtio_device *vdev)
+ 	struct virtio_uml_device *vu_dev = to_virtio_uml_device(vdev);
+ 	struct virtqueue *vq, *n;
+ 	u64 features;
++	int rc;
+ 
++	/*
++	 * Disabling the rings, and the round trip after it, stop a live backend
++	 * from using them before they are freed. A backend that has gone uses
++	 * nothing and can be told nothing, so losing it is no error here.
++	 */
+ 	/* Note: reverse order as a workaround to a decoding bug in snabb */
+-	list_for_each_entry_reverse(vq, &vdev->vqs, list)
+-		WARN_ON(vhost_user_set_vring_enable(vu_dev, vq->index, false));
++	list_for_each_entry_reverse(vq, &vdev->vqs, list) {
++		if (READ_ONCE(vu_dev->backend_gone))
++			break;
++		rc = vhost_user_set_vring_enable(vu_dev, vq->index, false);
++		WARN_ON(rc && !READ_ONCE(vu_dev->backend_gone));
++	}
+ 
+ 	/* Ensure previous messages have been processed */
+-	WARN_ON(vhost_user_get_features(vu_dev, &features));
++	if (!READ_ONCE(vu_dev->backend_gone)) {
++		rc = vhost_user_get_features(vu_dev, &features);
++		WARN_ON(rc && !READ_ONCE(vu_dev->backend_gone));
++	}
+ 
+ 	list_for_each_entry_safe(vq, n, &vdev->vqs, list)
+ 		vu_del_vq(vq);
+@@ -1565,7 +1679,7 @@ static int virtio_uml_probe(struct platform_device *pdev)
+ 		put_device(&vu_dev->vdev.dev);
+ 		return rc;
+ 	}
+-	vu_dev->registered = 1;
++	set_bit(VU_DEV_REGISTERED, &vu_dev->state);
+ 	return 0;
+ 
+ error_init:
+@@ -1587,6 +1701,12 @@ static void virtio_uml_remove(struct platform_device *pdev)
+ {
+ 	struct virtio_uml_device *vu_dev = platform_get_drvdata(pdev);
+ 
++	/*
++	 * A device that is being removed has nothing left to break or to
++	 * unregister: a connection lost while its virtqueues are deleted must
++	 * not queue the work that unregisters the device a second time.
++	 */
++	clear_bit(VU_DEV_REGISTERED, &vu_dev->state);
+ 	unregister_virtio_device(&vu_dev->vdev);
+ }
+ 
+@@ -1621,9 +1741,18 @@ static void vu_conn_broken(struct work_struct *wk)
+ 
+ 	pdata = container_of(wk, struct virtio_uml_platform_data, conn_broken_wk);
+ 
++	/*
++	 * Unbinding the driver removes the device and clears the driver data
++	 * with this lock held, so a device that the lookup finds cannot go
++	 * before it is broken. The lock is released before the unregistration,
++	 * which takes it.
++	 */
++	device_lock(&pdata->pdev->dev);
+ 	vu_dev = platform_get_drvdata(pdata->pdev);
+-
+-	virtio_break_device(&vu_dev->vdev);
++	/* The driver may already be unbound from a device that was removed. */
++	if (vu_dev)
++		virtio_break_device(&vu_dev->vdev);
++	device_unlock(&pdata->pdev->dev);
+ 
+ 	vu_unregister_cmdline_device(&pdata->pdev->dev, NULL);
+ }
+@@ -1720,6 +1849,27 @@ __uml_help(vu_cmdline_param_ops,
+ );
+ 
+ 
++static int vu_disable_cmdline_conn_broken(struct device *dev, void *data)
++{
++	struct platform_device *pdev = to_platform_device(dev);
++	struct virtio_uml_platform_data *pdata = pdev->dev.platform_data;
++
++	disable_work_sync(&pdata->conn_broken_wk);
++	return 0;
++}
++
++/*
++ * Wait for the work of a lost connection that is running, drop the one that
++ * is queued, and refuse the ones to come, so that a device is unregistered by
++ * one path only: the work or the caller's.
++ */
++static void vu_disable_cmdline_conn_broken_work(void)
++{
++	if (vu_cmdline_parent_registered)
++		device_for_each_child(&vu_cmdline_parent, NULL,
++				      vu_disable_cmdline_conn_broken);
++}
++
+ static void vu_unregister_cmdline_devices(void)
+ {
+ 	if (vu_cmdline_parent_registered) {
+@@ -1802,6 +1952,12 @@ static int __init virtio_uml_init(void)
+ 
+ static void __exit virtio_uml_exit(void)
+ {
++	/*
++	 * Removing a device sends its backend messages, and a backend that
++	 * goes while they are sent queues the work that unregisters the
++	 * device. That work must be over before the devices are removed here.
++	 */
++	vu_disable_cmdline_conn_broken_work();
+ 	platform_driver_unregister(&virtio_uml_driver);
+ 	vu_unregister_cmdline_devices();
+ }
+diff --git a/arch/um/include/shared/os.h b/arch/um/include/shared/os.h
+index a16addbe5156b969bf5f24601e856d66862b0d64..8cb052fcd5234fa82918bb590608c99dd6903235 100644
+--- a/arch/um/include/shared/os.h
++++ b/arch/um/include/shared/os.h
+@@ -150,6 +150,7 @@ extern int os_open_file(const char *file, struct openflags flags, int mode);
+ extern int os_read_file(int fd, void *buf, int len);
+ extern int os_write_file(int fd, const void *buf, int count);
+ extern int os_error_is_would_block(int error);
++extern int os_error_is_disconnect(int error);
+ extern int os_sync_file(int fd);
+ extern int os_file_size(const char *file, unsigned long long *size_out);
+ extern int os_pread_file(int fd, void *buf, int len, unsigned long long offset);
+diff --git a/arch/um/os-Darwin/file.c b/arch/um/os-Darwin/file.c
+index b6864ff26f7cedb859d4572159b66b2d201d13ee..ba95a9351b2f20fa8c46ada584e065ba9da2ec50 100644
+--- a/arch/um/os-Darwin/file.c
++++ b/arch/um/os-Darwin/file.c
+@@ -209,6 +209,12 @@ int os_error_is_would_block(int error)
+ 	return error == -EAGAIN || error == -EWOULDBLOCK;
+ }
+ 
++/* Whether a socket's error means its peer has gone, in host errno values. */
++int os_error_is_disconnect(int error)
++{
++	return error == -EPIPE || error == -ECONNRESET || error == -ENOTCONN;
++}
++
+ int os_pread_file(int fd, void *buffer, int length,
+ 		  unsigned long long offset)
+ {

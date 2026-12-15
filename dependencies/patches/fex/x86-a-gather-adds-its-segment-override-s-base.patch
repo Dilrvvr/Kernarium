@@ -13,7 +13,7 @@ which the backend adds to each element's scaled index.
  2 files changed, 10 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
-index 0079f632f103901977e51752b0acc8c910b81931..b73a6c4c233ef3828a5684ca934420480d2ac160 100644
+index f97811500955cdfeb433de99b3474b57bb45de7e..dc373cea4ecf0db7c2cfccedd914733b3132d66d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 @@ -83,6 +83,11 @@ OpDispatchBuilder::AVX128_LoadVSIB(const X86Tables::DecodedOp& Op, const X86Tabl
@@ -29,10 +29,10 @@ index 0079f632f103901977e51752b0acc8c910b81931..b73a6c4c233ef3828a5684ca93442048
  }
  
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index 37de3a08704917452c640f747affc1065d824c4d..44a4b53756ee9736923f12c0b84e563e693e04fe 100644
+index 8f38ae26797bb01686f7f30a0ab7f2431b3f514b..985d87867f01bf4baa5d6b1c41e5fd207c5fcefe 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-@@ -5865,6 +5865,11 @@ OpDispatchBuilder::RefVSIB OpDispatchBuilder::LoadVSIB(const X86Tables::DecodedO
+@@ -5877,6 +5877,11 @@ OpDispatchBuilder::RefVSIB OpDispatchBuilder::LoadVSIB(const X86Tables::DecodedO
      A.Displacement = static_cast<int32_t>(Operand.Data.SIB.Offset);
    }
  

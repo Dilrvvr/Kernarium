@@ -54,7 +54,8 @@ public:
         std::uint32_t,
         std::uint32_t,
         std::uint32_t,
-        std::uint32_t) override
+        std::uint32_t,
+        const FrameDescription&) override
     {
     }
     void fillSelfTestPattern() override {}
@@ -262,7 +263,8 @@ public:
         std::uint32_t,
         std::uint32_t,
         std::uint32_t,
-        std::uint32_t) override
+        std::uint32_t,
+        const FrameDescription&) override
     {
     }
     [[nodiscard]] VirglRenderer::Capset capset(std::uint32_t capsetId) const override

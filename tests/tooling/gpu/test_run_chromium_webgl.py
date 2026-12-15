@@ -105,14 +105,10 @@ class AquariumMetricTests(unittest.TestCase):
 
     def test_incomplete_or_inconsistent_metrics_are_rejected(self) -> None:
         with self.assertRaises(RuntimeError):
-            run_chromium_webgl.parse_metrics(
-                "UML_AQUARIUM_OK|AVG_FPS=10|MIN_FPS=9|MAX_FPS=11"
-            )
+            run_chromium_webgl.parse_metrics("UML_AQUARIUM_OK|AVG_FPS=10|MIN_FPS=9|MAX_FPS=11")
         with self.assertRaises(RuntimeError):
             run_chromium_webgl.parse_metrics(
-                metric_line([10.0] * 30).replace(
-                    "|AVG_FPS=10.000", "|AVG_FPS=11.000"
-                )
+                metric_line([10.0] * 30).replace("|AVG_FPS=10.000", "|AVG_FPS=11.000")
             )
         with self.assertRaises(RuntimeError):
             run_chromium_webgl.parse_metrics(
@@ -124,17 +120,14 @@ class AquariumMetricTests(unittest.TestCase):
 
     def test_sample_stream_requires_exact_order(self) -> None:
         transcript = "\n".join(
-            f"UML_AQUARIUM_SAMPLE|INDEX={index}|FPS={index + 0.5:.3f}"
-            for index in range(1, 31)
+            f"UML_AQUARIUM_SAMPLE|INDEX={index}|FPS={index + 0.5:.3f}" for index in range(1, 31)
         )
         self.assertEqual(
             run_chromium_webgl.parse_sample_lines(transcript),
             [index + 0.5 for index in range(1, 31)],
         )
         with self.assertRaises(RuntimeError):
-            run_chromium_webgl.parse_sample_lines(
-                transcript.replace("INDEX=15", "INDEX=16", 1)
-            )
+            run_chromium_webgl.parse_sample_lines(transcript.replace("INDEX=15", "INDEX=16", 1))
 
 
 class AquariumProbePolicyTests(unittest.TestCase):
@@ -151,9 +144,7 @@ class AquariumProbePolicyTests(unittest.TestCase):
         self.assertNotIn("@WARMUP_SECONDS@", script)
 
     def test_launcher_pins_angle_and_emits_synchronized_snapshots(self) -> None:
-        launcher = run_chromium_webgl.build_guest_launcher(
-            auto_poweroff=True
-        )
+        launcher = run_chromium_webgl.build_guest_launcher(auto_poweroff=True)
         self.assertIn("--use-gl=angle", launcher)
         self.assertIn("--use-angle=gles-egl", launcher)
         self.assertIn("UML_AQUARIUM_GUEST_IDENTITY", launcher)
@@ -248,9 +239,7 @@ class AquariumProbePolicyTests(unittest.TestCase):
                     ],
                     log,
                 ) as process:
-                    text = run_chromium_webgl.wait_for_guest_end(
-                        process, log_path, text
-                    )
+                    text = run_chromium_webgl.wait_for_guest_end(process, log_path, text)
             self.assertIn("UML_AQUARIUM_GUEST_END|INDEX=0", text)
 
     def test_guest_that_exits_without_its_closing_snapshot_is_named(
@@ -260,13 +249,9 @@ class AquariumProbePolicyTests(unittest.TestCase):
             log_path = Path(directory) / "console.log"
             log_path.write_text("UML_AQUARIUM_OK|\n", encoding="utf-8")
             with log_path.open("ab") as log:
-                with run_chromium_webgl.guest_child(
-                    [sys.executable, "-c", "pass"], log
-                ) as process:
+                with run_chromium_webgl.guest_child([sys.executable, "-c", "pass"], log) as process:
                     process.wait(timeout=30)
-                    with self.assertRaisesRegex(
-                        RuntimeError, "guest exited before"
-                    ):
+                    with self.assertRaisesRegex(RuntimeError, "guest exited before"):
                         run_chromium_webgl.wait_for_guest_end(
                             process, log_path, "UML_AQUARIUM_OK|\n"
                         )
@@ -391,12 +376,8 @@ class AquariumProbePolicyTests(unittest.TestCase):
         process.pid = 1234
         process.poll.return_value = None
         process.wait.side_effect = subprocess.TimeoutExpired("guest", 1)
-        with mock.patch.object(
-            run_chromium_webgl.os, "killpg", side_effect=ProcessLookupError
-        ):
-            with self.assertRaisesRegex(
-                RuntimeError, "guest harness 1234 did not stop"
-            ):
+        with mock.patch.object(run_chromium_webgl.os, "killpg", side_effect=ProcessLookupError):
+            with self.assertRaisesRegex(RuntimeError, "guest harness 1234 did not stop"):
                 run_chromium_webgl.stop_guest(process)
         self.assertEqual(
             process.send_signal.call_args_list,
@@ -432,9 +413,7 @@ class AquariumProbePolicyTests(unittest.TestCase):
 
     def test_checked_vulkan_rootfs_is_accepted_for_zink(self) -> None:
         receipt, contract = run_chromium_webgl.load_vulkan_rootfs_contract(
-            receipt_fixtures.current_epoch_receipt_file(
-                self, receipt_fixtures.VULKAN_RECEIPT
-            )
+            receipt_fixtures.current_epoch_receipt_file(self, receipt_fixtures.VULKAN_RECEIPT)
         )
         self.assertEqual(receipt["artifact"], "uml-vulkan-rootfs")
         self.assertEqual(contract.filesystem_type, "ext4")
@@ -457,9 +436,7 @@ class AquariumProbePolicyTests(unittest.TestCase):
         # Kernarium reads the console without a host deadline, so the guest
         # powers itself off.
         self.assertIn(b"poweroff -f", launcher.contents)
-        target = payload[
-            "/payload/etc/systemd/system/uml-aquarium.target"
-        ].contents.decode()
+        target = payload["/payload/etc/systemd/system/uml-aquarium.target"].contents.decode()
         self.assertEqual(target, run_chromium_webgl.TARGET)
         self.assertIn("Requires=graphical.target\n", target)
         self.assertIn("Wants=uml-chromium-aquarium.service\n", target)
@@ -475,9 +452,7 @@ class AquariumProbePolicyTests(unittest.TestCase):
     def test_only_unrelated_site_favicon_is_ignored(self) -> None:
         script = run_chromium_webgl.EXTENSION_SCRIPT
         self.assertIn('url.pathname === "/favicon.ico"', script)
-        self.assertIn(
-            "document load did not finish before the page deadline", script
-        )
+        self.assertIn("document load did not finish before the page deadline", script)
         self.assertIn("!isIgnoredSiteDecoration(entry.name)", script)
         self.assertIn("resource returned ", script)
 
@@ -565,18 +540,17 @@ CHILD_TIMEOUT_ONLY = "".join(
         "[539:580:1012/052452.906298:ERROR:google_apis/gcm/engine/r"
         "egistration_request.cc:291] Registration response error "
         "message: DEPRECATED_ENDPOINT",
-        "[539:539:1012/052501.819075:INFO:CONSOLE:55] \"--Setup "
-        "Laser----------------------------------------\", source: "
+        '[539:539:1012/052501.819075:INFO:CONSOLE:55] "--Setup '
+        'Laser----------------------------------------", source: '
         "https://webglsamples.org/tdl/log.js (55)",
-        "[539:539:1012/052503.344426:INFO:CONSOLE:55] \"--Draw "
-        "Fish---------------------------------------\", source: "
+        '[539:539:1012/052503.344426:INFO:CONSOLE:55] "--Draw '
+        'Fish---------------------------------------", source: '
         "https://webglsamples.org/tdl/log.js (55)",
     )
 )
 NETWORK_SERVICE_LOST = STARVED_START.splitlines()[-1] + "\n"
 STARVED_ERROR = (
-    "UML_CHROMIUM_ERROR: network service missed Chromium's start-up "
-    "connection; guest starved"
+    "UML_CHROMIUM_ERROR: network service missed Chromium's start-up connection; guest starved"
 )
 
 
@@ -585,9 +559,7 @@ def chromium_stub(output: str, seconds: int = 10) -> str:
     or exits with status 3 after ``seconds`` if nothing stops it."""
 
     return (
-        "cat <<'CHROMIUM_OUTPUT'\n"
-        + output
-        + "CHROMIUM_OUTPUT\n"
+        "cat <<'CHROMIUM_OUTPUT'\n" + output + "CHROMIUM_OUTPUT\n"
         'stopped="$(dirname "$FAKE_UPTIME")/chromium-stopped"\n'
         "i=0\n"
         f'while [ ! -e "$stopped" ] && [ "$i" -lt {seconds * 10} ]; do\n'
@@ -644,7 +616,7 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
             script = root / "launcher"
             script.write_text(
                 launcher.replace("/proc/uptime", str(uptime))
-                .replace('/run/user/$uml_uid', str(runtime))
+                .replace("/run/user/$uml_uid", str(runtime))
                 .replace("/tmp/.X11-unix", str(x11))
                 .replace('"/proc/$kwin_pid/environ"', f'"{environ}"')
                 .replace("/var/tmp/uml-aquarium-extension", str(extension)),
@@ -683,13 +655,9 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
                     + run_chromium_webgl.DEFAULT_SAMPLE_SECONDS
                     + run_chromium_webgl.CHROMIUM_MINIMUM_SECONDS
                 )
-                self.assertEqual(
-                    budget.compositor_deadline, budget.deadline - reserve
-                )
+                self.assertEqual(budget.compositor_deadline, budget.deadline - reserve)
                 self.assertLess(budget.session_deadline, budget.deadline)
-                self.assertLessEqual(
-                    budget.session_deadline, budget.compositor_deadline
-                )
+                self.assertLessEqual(budget.session_deadline, budget.compositor_deadline)
         zink = run_chromium_webgl.guest_budget(360, "zink")
         self.assertEqual(
             zink.compositor_deadline - zink.session_deadline,
@@ -771,9 +739,7 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
 
     def test_session_that_never_finishes_starting_is_named(self) -> None:
         budget = run_chromium_webgl.guest_budget(360, "virgl")
-        result, elapsed, _ = self.run_launcher(
-            "virgl", session_ready=True, splash_until=100000
-        )
+        result, elapsed, _ = self.run_launcher("virgl", session_ready=True, splash_until=100000)
         self.assertEqual(result.returncode, 1, result.stderr)
         lines = result.stdout.strip().splitlines()
         self.assertEqual(
@@ -797,9 +763,7 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
             f"guest uptime {budget.compositor_deadline}s",
         )
         self.assertGreaterEqual(elapsed, budget.compositor_deadline)
-        self.assertLess(
-            elapsed, budget.compositor_deadline + FAKE_CLOCK_STEP
-        )
+        self.assertLess(elapsed, budget.compositor_deadline + FAKE_CLOCK_STEP)
 
     def test_compositor_without_a_renderer_is_named(self) -> None:
         result, _, _ = self.run_launcher(
@@ -869,8 +833,7 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
                 # Nothing stopped it, so the stub ran out its own bound.
                 self.assertEqual(
                     result.stdout.strip().splitlines()[-1],
-                    "UML_CHROMIUM_ERROR: Chromium exited with status 3 "
-                    "before Aquarium reported",
+                    "UML_CHROMIUM_ERROR: Chromium exited with status 3 before Aquarium reported",
                 )
 
     def test_named_guest_failures_reach_the_runner_error(self) -> None:
@@ -880,20 +843,15 @@ class AquariumLauncherBudgetTests(unittest.TestCase):
             "guest uptime 150s\n"
         )
         self.assertEqual(
-            webgl_launcher.guest_failure(
-                text, run_chromium_webgl.GUEST_FAILURE_MARKERS
-            ),
-            "UML_CHROMIUM_ERROR: KDE Wayland session did not become ready by "
-            "guest uptime 150s",
+            webgl_launcher.guest_failure(text, run_chromium_webgl.GUEST_FAILURE_MARKERS),
+            "UML_CHROMIUM_ERROR: KDE Wayland session did not become ready by guest uptime 150s",
         )
         page = (
             '[1:1:INFO:CONSOLE:130] "UML_AQUARIUM_ERROR|document load did '
             'not finish", source: chrome-extension://x/verify.js (130)'
         )
         self.assertEqual(
-            webgl_launcher.guest_failure(
-                page, run_chromium_webgl.GUEST_FAILURE_MARKERS
-            ),
+            webgl_launcher.guest_failure(page, run_chromium_webgl.GUEST_FAILURE_MARKERS),
             "UML_AQUARIUM_ERROR|document load did not finish",
         )
         budget = run_chromium_webgl.guest_budget(360, "zink")
@@ -929,8 +887,7 @@ class AquariumResourceMetricTests(unittest.TestCase):
     def test_guest_identity_and_measurement_window_are_parsed(self) -> None:
         transcript = (
             "UML_AQUARIUM_GUEST_IDENTITY|PAGE_SIZE=4096|CPUS=4"
-            "|MEM_TOTAL_KIB=1520944\n"
-            + guest_measurement_transcript()
+            "|MEM_TOTAL_KIB=1520944\n" + guest_measurement_transcript()
         )
         self.assertEqual(
             run_chromium_webgl.parse_guest_identity(transcript),
@@ -959,19 +916,14 @@ class AquariumResourceMetricTests(unittest.TestCase):
             "cpu-fallback 0"
         )
         self.assertEqual(frames["cpu_fallback_frames"], 0)
-        clean = (
-            "UML_AQUARIUM_GUEST_POWEROFF|RESULT=pass\n"
-            "Darwin UML stopped: result=0 exitcode=0"
-        )
+        clean = "UML_AQUARIUM_GUEST_POWEROFF|RESULT=pass\nDarwin UML stopped: result=0 exitcode=0"
         run_chromium_webgl.validate_native_shutdown(clean)
         with self.assertRaises(RuntimeError):
             run_chromium_webgl.validate_native_shutdown(
                 clean + "\nMemory manager not clean during takedown."
             )
         with self.assertRaises(RuntimeError):
-            run_chromium_webgl.validate_native_shutdown(
-                "Darwin UML stopped: result=0 exitcode=0"
-            )
+            run_chromium_webgl.validate_native_shutdown("Darwin UML stopped: result=0 exitcode=0")
 
     def test_host_summary_retains_raw_samples(self) -> None:
         begin = {
@@ -986,9 +938,7 @@ class AquariumResourceMetricTests(unittest.TestCase):
             "rss_kib": 120,
             "monotonic_seconds": 52.0,
         }
-        result = run_chromium_webgl.summarize_host_measurement(
-            begin, end, 125, [begin, end]
-        )
+        result = run_chromium_webgl.summarize_host_measurement(begin, end, 125, [begin, end])
         self.assertEqual(result["active_cpu_seconds"], 3.0)
         self.assertEqual(result["average_cpu_cores"], 1.5)
         self.assertEqual(result["snapshots"], [begin, end])
@@ -1011,14 +961,8 @@ class AquariumResourceMetricTests(unittest.TestCase):
         self.assertIn("killed by signal 6 (SIGABRT)", death)
         self.assertIn("far=0x11a1471b0", death)
         self.assertIn("Kernel panic", death)
-        self.assertIsNone(
-            run_chromium_webgl.describe_emulator_death("UML_AQUARIUM_OK|\n", 0)
-        )
-        self.assertIsNone(
-            run_chromium_webgl.describe_emulator_death(
-                "UML_AQUARIUM_OK|\n", None
-            )
-        )
+        self.assertIsNone(run_chromium_webgl.describe_emulator_death("UML_AQUARIUM_OK|\n", 0))
+        self.assertIsNone(run_chromium_webgl.describe_emulator_death("UML_AQUARIUM_OK|\n", None))
         self.assertIn(
             "harness exited with status 2",
             run_chromium_webgl.describe_emulator_death("boot\n", 2),
@@ -1032,9 +976,7 @@ class AquariumResourceMetricTests(unittest.TestCase):
         the runner reports the death rather than the accounting."""
         with tempfile.TemporaryDirectory() as directory:
             log_path = Path(directory) / "console.log"
-            log_path.write_text(
-                "UML_AQUARIUM_MEASURE_BEGIN|\n", encoding="utf-8"
-            )
+            log_path.write_text("UML_AQUARIUM_MEASURE_BEGIN|\n", encoding="utf-8")
             snapshots = [
                 {
                     "pids": [10, 11],
@@ -1054,16 +996,14 @@ class AquariumResourceMetricTests(unittest.TestCase):
                 del pid
                 if len(snapshots) == 2:
                     with log_path.open("a", encoding="utf-8") as log:
-                        log.write(
-                            "UML_AQUARIUM_OK|AVG_FPS=27.000\n"
-                            + self.EMULATOR_DEATH
-                        )
+                        log.write("UML_AQUARIUM_OK|AVG_FPS=27.000\n" + self.EMULATOR_DEATH)
                 return snapshots.pop(0)
 
             process = ExitingProcess()
-            with mock.patch.object(
-                run_chromium_webgl, "process_tree_snapshot", snapshot
-            ), mock.patch.object(run_chromium_webgl.time, "sleep"):
+            with (
+                mock.patch.object(run_chromium_webgl, "process_tree_snapshot", snapshot),
+                mock.patch.object(run_chromium_webgl.time, "sleep"),
+            ):
                 with self.assertRaisesRegex(
                     RuntimeError,
                     r"emulator died during the measurement: the emulator "
@@ -1086,29 +1026,19 @@ class AquariumResourceMetricTests(unittest.TestCase):
             log_path = Path(directory) / "console.log"
             log_path.write_text("UML_AQUARIUM_OK|\n", encoding="utf-8")
             process = ExitingProcess()
-            self.assertIsNone(
-                run_chromium_webgl.emulator_death(
-                    process, log_path, settle=False
-                )
-            )
+            self.assertIsNone(run_chromium_webgl.emulator_death(process, log_path, settle=False))
             self.assertFalse(process.waited)
-            log_path.write_text(
-                "UML_AQUARIUM_OK|\n" + self.EMULATOR_DEATH, encoding="utf-8"
-            )
+            log_path.write_text("UML_AQUARIUM_OK|\n" + self.EMULATOR_DEATH, encoding="utf-8")
             self.assertIn(
                 "signal 6",
-                run_chromium_webgl.emulator_death(
-                    process, log_path, settle=False
-                ),
+                run_chromium_webgl.emulator_death(process, log_path, settle=False),
             )
             self.assertTrue(process.waited)
 
     def test_guest_that_exits_early_names_the_emulator_death(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             log_path = Path(directory) / "console.log"
-            log_path.write_text(
-                "booting\n" + self.EMULATOR_DEATH, encoding="utf-8"
-            )
+            log_path.write_text("booting\n" + self.EMULATOR_DEATH, encoding="utf-8")
             process = mock.Mock()
             process.poll.return_value = 1
             process.returncode = 1
@@ -1143,15 +1073,9 @@ class AquariumCaptureTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "aquarium.ppm"
-            capture.write_bytes(
-                f"P6\n{width} {height}\n255\n".encode("ascii") + pixels
-            )
-            self.assertTrue(
-                run_chromium_webgl.raster_marker_visible(capture)
-            )
-            self.assertTrue(
-                run_chromium_webgl.aquarium_scene_visible(capture)
-            )
+            capture.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + pixels)
+            self.assertTrue(run_chromium_webgl.raster_marker_visible(capture))
+            self.assertTrue(run_chromium_webgl.aquarium_scene_visible(capture))
 
 
 class AuthenticatedRootfsValidationTests(unittest.TestCase):

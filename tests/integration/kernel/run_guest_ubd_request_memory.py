@@ -20,6 +20,7 @@ The contract is the UBD paragraph of kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -50,16 +51,13 @@ def parse(output: str) -> dict[str, dict[str, int]]:
     results: dict[str, dict[str, int]] = {}
     for match in RESULT.finditer(output):
         results[match[1]] = {
-            key: int(value)
-            for key, value in (field.split("=") for field in match[2].split())
+            key: int(value) for key, value in (field.split("=") for field in match[2].split())
         }
     return results
 
 
 def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str) -> None:
-    probe = (
-        REPOSITORY / "tests/integration/kernel/ubd_request_memory_probe.py"
-    ).read_bytes()
+    probe = (REPOSITORY / "tests/integration/kernel/ubd_request_memory_probe.py").read_bytes()
     with tempfile.TemporaryDirectory(prefix="uml-ubd-memory-") as scratch:
         image = pathlib.Path(scratch) / "disk.img"
         with open(image, "wb") as handle:
@@ -76,21 +74,16 @@ def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str) -> None:
         ) as guest:
             guest.boot_to_shell(180)
             mark = len(guest.output())
-            output = guest.check_command(
-                f"python3 {PROBE} /dev/ubdb", PROBE_SECONDS
-            )
+            output = guest.check_command(f"python3 {PROBE} /dev/ubdb", PROBE_SECONDS)
             results = parse(output)
             for name in ("REQUESTS", "ALLOCATIONS", "DATA"):
                 if name not in results:
-                    raise RuntimeError(
-                        f"the probe printed no UBD_{name} line:\n" + output[-4000:]
-                    )
+                    raise RuntimeError(f"the probe printed no UBD_{name} line:\n" + output[-4000:])
             requests = results["REQUESTS"]
             idle = [kind for kind, count in requests.items() if count == 0]
             if idle:
                 raise RuntimeError(
-                    f"the probe sent the disk no {', '.join(idle)}:\n"
-                    + output[-4000:]
+                    f"the probe sent the disk no {', '.join(idle)}:\n" + output[-4000:]
                 )
             allocations = results["ALLOCATIONS"]
             if allocations["submissions"] == 0:
@@ -100,26 +93,23 @@ def check(emulator: pathlib.Path, rootfs: pathlib.Path, engine: str) -> None:
                 )
             if allocations["lost"] != 0:
                 raise RuntimeError(
-                    f"the trace lost {allocations['lost']} events:\n"
-                    + output[-4000:]
+                    f"the trace lost {allocations['lost']} events:\n" + output[-4000:]
                 )
             if allocations["driver"] != 0:
                 raise RuntimeError(
                     f"the UBD driver allocated memory {allocations['driver']} "
-                    "times while it submitted or ran requests:\n"
-                    + output[-4000:]
+                    "times while it submitted or ran requests:\n" + output[-4000:]
                 )
             if results["DATA"]["mismatches"] != 0:
                 raise RuntimeError(
-                    f"{results['DATA']['mismatches']} transfers read back "
-                    "wrong:\n" + output[-4000:]
+                    f"{results['DATA']['mismatches']} transfers read back wrong:\n" + output[-4000:]
                 )
             tail = guest.output()[mark:]
             failure = FAILURE.search(tail)
             if failure is not None:
                 raise RuntimeError(
                     f"the guest printed {failure[0]!r}:\n"
-                    + tail[max(0, failure.start() - 2000):][:8000]
+                    + tail[max(0, failure.start() - 2000) :][:8000]
                 )
             if not guest.shutdown(60) or guest.return_code != 0:
                 raise RuntimeError("the guest did not power off cleanly")

@@ -18,17 +18,21 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <functional>
+#include <mach-o/dyld.h>
+#include <mach/arm/thread_status.h>
 #include <mutex>
 #include <memory>
 #include <new>
 #include <optional>
 #include <string>
+#include <sys/ucontext.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -1619,6 +1623,58 @@ void theNamesOfTheReactionsAreTheLinesWords()
 
 /* ---- The system's side, against a source the test raises. ---- */
 
+/* Kept open across cases so a signal can report even during a capture. */
+std::atomic<int> original_stderr{STDERR_FILENO};
+std::atomic<std::uintptr_t> executable_base{0};
+static_assert(decltype(original_stderr)::is_always_lock_free);
+static_assert(decltype(executable_base)::is_always_lock_free);
+
+void reportSigpipe(int signal, siginfo_t *info, void *context) noexcept
+{
+	/* Three signed fields and three addresses fit in this buffer. Format
+	 * locally so the signal cannot interrupt a library the report needs. */
+	char message[256];
+	char *end = message;
+	const auto append = [&](const char *text) {
+		while (*text != '\0')
+			*end++ = *text++;
+	};
+	const auto number = [&](std::uint64_t value, unsigned base) {
+		char digits[20];
+		unsigned used = 0;
+		do {
+			digits[used++] = "0123456789abcdef"[value % base];
+			value /= base;
+		} while (value != 0);
+		while (used != 0)
+			*end++ = digits[--used];
+	};
+	const auto decimal = [&](int value) {
+		const auto wide = static_cast<std::int64_t>(value);
+		if (wide < 0)
+			*end++ = '-';
+		number(static_cast<std::uint64_t>(wide < 0 ? -wide : wide), 10);
+	};
+	append("SIGPIPE: si_code=");
+	decimal(info->si_code);
+	append(" si_pid=");
+	decimal(info->si_pid);
+	append(" test_pid=");
+	decimal(::getpid());
+	append(" image_base=0x");
+	number(executable_base.load(std::memory_order_relaxed), 16);
+	const auto &state = static_cast<ucontext_t *>(context)->uc_mcontext->__ss;
+	append(" pc=0x");
+	number(arm_thread_state64_get_pc(state), 16);
+	append(" lr=0x");
+	number(arm_thread_state64_get_lr(state), 16);
+	append("\n");
+	(void)::write(original_stderr.load(std::memory_order_relaxed), message,
+		static_cast<std::size_t>(end - message));
+	(void)::signal(signal, SIG_DFL);
+	(void)::raise(signal);
+}
+
 /* Stderr, captured through a pipe for the case that follows. */
 class StderrCapture final {
 public:
@@ -1629,8 +1685,6 @@ public:
 		read_ = descriptors[0];
 		write_ = descriptors[1];
 		(void)::fcntl(read_, F_SETFL, O_NONBLOCK);
-		saved_ = ::dup(STDERR_FILENO);
-		require(saved_ >= 0, "dup");
 		require(::dup2(write_, STDERR_FILENO) >= 0, "dup2");
 	}
 
@@ -1646,10 +1700,10 @@ public:
 
 	void restore()
 	{
-		if (saved_ >= 0) {
-			::dup2(saved_, STDERR_FILENO);
-			::close(saved_);
-			saved_ = -1;
+		if (capturing_) {
+			require(::dup2(original_stderr.load(), STDERR_FILENO) >= 0,
+				"restore stderr");
+			capturing_ = false;
 		}
 	}
 
@@ -1669,7 +1723,7 @@ public:
 private:
 	int read_{-1};
 	int write_{-1};
-	int saved_{-1};
+	bool capturing_{true};
 	std::string text_;
 };
 
@@ -2489,7 +2543,7 @@ void clearingTheObserverWaitsForACallInProgress()
 	clearing.join();
 	require(cleared.load());
 	/* Let the response behind the call end before the watch goes. */
-	dispatch_sync_f(pressure_queue.load(), nullptr, [](void *) {});
+	dispatch_sync_f(policy_queue.load(), nullptr, [](void *) {});
 	capture.restore();
 }
 
@@ -2497,6 +2551,26 @@ void clearingTheObserverWaitsForACallInProgress()
 
 int main()
 {
+	const int saved = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+	require(saved >= 0, "save stderr");
+	std::FILE *const diagnostics = ::fdopen(saved, "w");
+	require(diagnostics != nullptr, "open the diagnostic stream");
+	uml::testing::failure_output = diagnostics;
+	original_stderr.store(saved);
+	executable_base.store(reinterpret_cast<std::uintptr_t>(
+		_dyld_get_image_header(0)));
+	struct sigaction previous{};
+	require(::sigaction(SIGPIPE, nullptr, &previous) == 0,
+		"read the SIGPIPE disposition");
+	if (previous.sa_handler == SIG_DFL) {
+		struct sigaction action{};
+		action.sa_sigaction = reportSigpipe;
+		action.sa_flags = SA_SIGINFO;
+		require(sigemptyset(&action.sa_mask) == 0);
+		require(::sigaction(SIGPIPE, &action, nullptr) == 0,
+			"install the SIGPIPE handler");
+	}
+
 	static constexpr uml::testing::NamedTest tests[] {
 		{"the-levels-of-the-source-are-the-most-serious-flag",
 			theLevelsOfTheSourceAreTheMostSeriousFlag},

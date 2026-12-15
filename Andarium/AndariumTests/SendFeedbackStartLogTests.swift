@@ -181,12 +181,13 @@ struct SendFeedbackStartLogTests {
         return try contents(of: try #require(sheet.form.attachments.items.first))
     }
 
-    @Test func aRecordThatEndedOrIsAnotherProcessesOrBeganBeforeTheRunIsNotQuoted() throws {
+    @Test func aRecordOfAnotherProcessOrBootIsNotQuoted() throws {
         let fixture = try fixture()
         let quote = "[  102.9] init: starting service 'netd'..."
         for (name, write) in [
-            ("an ended record", { try fixture.writeRecord(output: Self.output, state: "ended", end: "stopped") }),
-            ("a restart's end", { try fixture.writeRecord(output: Self.output, state: "ended", end: "restarted") }),
+            ("another boot's end", {
+                try fixture.writeRecord(output: Self.output, state: "ended", end: "restarted", restarts: 3)
+            }),
             ("another process", { try fixture.writeRecord(output: Self.output, pid: getpid() + 1) }),
             ("an earlier boot", { try fixture.writeRecord(output: Self.output, restarts: 3) }),
         ] as [(String, () throws -> Void)] {
@@ -215,18 +216,29 @@ struct SendFeedbackStartLogTests {
         #expect(try logText(fixture).contains(quote))
     }
 
+    @Test func theEndedRecordOfThisStartIsQuotedOnTheBootScreen() throws {
+        let fixture = try fixture()
+        try fixture.writeRecord(output: Self.output, state: "ended", end: "failed")
+        let text = try logText(fixture)
+        let record = try #require(text.split(separator: "\n").first { $0.hasPrefix("Record:") })
+        let fields = record.split(whereSeparator: \.isWhitespace)
+        #expect(fields.contains("present") && fields.contains("state=ended") && fields.contains("end=failed"))
+        #expect(text.contains(" — ended session record:\n"))
+        #expect(text.contains("starting service 'netd'"))
+    }
+
     @Test func aRestartOfTheGuestMovesTheBootTheLogQuotesToTheNextOne() throws {
         let fixture = try fixture()
         try fixture.writeRecord(output: Self.output)
-        #expect(fixture.app.startOutput()?.contains("zygote") == true)
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput?.contains("zygote") == true)
         // The runtime reports the restart before it begins the next record: until it does, the file holds the
         // boot before, which has ended or says the count before.
         fixture.app.guestRestartsCounted(1)
-        #expect(fixture.app.startOutput() == nil)
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput == nil)
         try fixture.writeRecord(output: Self.output, state: "ended", end: "restarted")
-        #expect(fixture.app.startOutput() == nil)
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput == nil)
         try fixture.writeRecord(output: "[    1.0] init: the next boot\n", restarts: 1)
-        #expect(fixture.app.startOutput() == "[    1.0] init: the next boot\n")
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput == "[    1.0] init: the next boot\n")
     }
 
     /// A start binds the record to its own run, of this process, and counts the restarts again from none.
@@ -239,9 +251,9 @@ struct SendFeedbackStartLogTests {
         fixture.app.start(.normal)
         let binding = try #require(fixture.app.bootRecord)
         #expect(binding.processID == Int(getpid()) && binding.restarts == 0)
-        #expect(fixture.app.startOutput() == nil, "the record that was there is not the run's")
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput == nil, "the record that was there is not the run's")
         try fixture.writeRecord(output: Self.output, started: started + 1)
-        #expect(fixture.app.startOutput() != nil)
+        #expect(fixture.app.startSessionRecord().record?.kernelOutput != nil)
         fixture.app.guestRestartsCounted(2)
         #expect(fixture.app.bootRecord?.restarts == 2)
     }
@@ -341,7 +353,8 @@ struct SendFeedbackStartLogTests {
         let sheet = fixture.sheet()
         sheet.offerStartLog()
         let text = try contents(of: try #require(sheet.form.attachments.items.first))
-        let printed = try #require(text.components(separatedBy: "at most):\n").last)
+        let heading = try #require(text.range(of: " — session record:\n"))
+        let printed = text[heading.upperBound...]
         #expect(printed.utf8.count <= SendFeedbackStartLog.outputLimit + 1)
         #expect(printed.hasSuffix("message 399 of this boot\n") && !printed.contains("message 0 of"))
         sheet.close()
@@ -424,15 +437,8 @@ struct SendFeedbackStartLogTests {
 
     // MARK: The sheet
 
-    private func button(labelled label: String, in node: NSObject, depth: Int = 0) -> NSObject? {
-        if node.accessibilityLabel == label, node.accessibilityTraits.contains(.button) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = button(labelled: label, in: child, depth: depth + 1) { return found }
-        }
-        return nil
+    private func button(labelled label: String, in node: NSObject) -> NSObject? {
+        ScreenTree.button(labelled: label, in: node)
     }
 
     /// The sheet's own task makes the log, in the application as well as in the

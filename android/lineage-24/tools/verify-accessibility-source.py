@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pinned_source
 from pinned_source import run as _run
+
 # pinned_source puts scripts/ on sys.path.
 import patch_series  # noqa: E402
 
@@ -55,10 +56,17 @@ class Source:
 
 
 SOURCES = (
-    Source("TalkBack", "TALKBACK", "talkback", "external/talkback",
-           "dependencies/patches/talkback"),
-    Source("eSpeak NG", "ESPEAK_NG", "espeak-ng", "external/espeak-ng",
-           "dependencies/patches/espeak-ng", nested=("sonic",)),
+    Source(
+        "TalkBack", "TALKBACK", "talkback", "external/talkback", "dependencies/patches/talkback"
+    ),
+    Source(
+        "eSpeak NG",
+        "ESPEAK_NG",
+        "espeak-ng",
+        "external/espeak-ng",
+        "dependencies/patches/espeak-ng",
+        nested=("sonic",),
+    ),
     Source("libsonic", "SONIC", "sonic", "external/espeak-ng/sonic", None),
 )
 MANIFEST = "dependencies/manifest.tsv"
@@ -68,8 +76,13 @@ MANIFEST_PRODUCT = "andarium-accessibility"
 def required_metadata() -> set[str]:
     keys = {"ACCESSIBILITY_SOURCE_SCHEMA"}
     for source in SOURCES:
-        fields = ["UPSTREAM_REPOSITORY", "UPSTREAM_RELEASE", "UPSTREAM_COMMIT",
-                  "UPSTREAM_TREE", "DESTINATION"]
+        fields = [
+            "UPSTREAM_REPOSITORY",
+            "UPSTREAM_RELEASE",
+            "UPSTREAM_COMMIT",
+            "UPSTREAM_TREE",
+            "DESTINATION",
+        ]
         if source.series is not None:
             fields += ["SERIES", "PATCH_BRANCH"]
         keys |= {f"{source.prefix}_{field}" for field in fields}
@@ -112,7 +125,8 @@ def validate_metadata(
         if values[f"{prefix}_DESTINATION"] != source.destination:
             raise VerificationError(f"{label} destination is not {source.destination}")
         pinned_source.check_object_ids(
-            values, (f"{prefix}_UPSTREAM_COMMIT", f"{prefix}_UPSTREAM_TREE"),
+            values,
+            (f"{prefix}_UPSTREAM_COMMIT", f"{prefix}_UPSTREAM_TREE"),
             VerificationError,
         )
         row = rows.get(source.manifest_name)
@@ -120,7 +134,9 @@ def validate_metadata(
             raise VerificationError(f"{MANIFEST} has no {source.manifest_name} row")
         _, release, product, repository, commit, subdirectory, series_row = row
         if product != MANIFEST_PRODUCT or subdirectory != ".":
-            raise VerificationError(f"the {source.manifest_name} row is not a source of {MANIFEST_PRODUCT}")
+            raise VerificationError(
+                f"the {source.manifest_name} row is not a source of {MANIFEST_PRODUCT}"
+            )
         if (
             values[f"{prefix}_UPSTREAM_REPOSITORY"] != repository
             or values[f"{prefix}_UPSTREAM_RELEASE"] != release
@@ -131,15 +147,15 @@ def validate_metadata(
             )
         if source.series is None:
             if series_row != "-":
-                raise VerificationError(f"{label} is pinned unpatched but {MANIFEST} names a series")
+                raise VerificationError(
+                    f"{label} is pinned unpatched but {MANIFEST} names a series"
+                )
             continue
         if values[f"{prefix}_SERIES"] != source.series or series_row != (
             f"patches/{source.manifest_name}/series.tsv"
         ):
             raise VerificationError(f"the {label} series moved")
-        pinned_source.check_branch_name(
-            values[f"{prefix}_PATCH_BRANCH"], label, VerificationError
-        )
+        pinned_source.check_branch_name(values[f"{prefix}_PATCH_BRANCH"], label, VerificationError)
         try:
             replay = patch_series.read_series(repository_root / source.series)
         except patch_series.SeriesError as error:
@@ -165,9 +181,13 @@ def verify_checkout(
     branch = run("git", "branch", "--show-current", cwd=checkout)
     if series is None:
         if branch:
-            raise VerificationError(f"the materialized {label} checkout must be detached at its pin")
+            raise VerificationError(
+                f"the materialized {label} checkout must be detached at its pin"
+            )
         if run("git", "rev-parse", "HEAD", cwd=checkout) != commit:
-            raise VerificationError(f"the materialized {label} checkout is not at the pinned commit")
+            raise VerificationError(
+                f"the materialized {label} checkout is not at the pinned commit"
+            )
         if run("git", "rev-parse", "HEAD^{tree}", cwd=checkout) != tree:
             raise VerificationError(f"the pinned {label} tree differs")
         return
@@ -220,7 +240,9 @@ def main() -> None:
 
     suffix = ""
     if args.aosp_source is not None:
-        suffix = " and materialized checkouts" if args.only is None else f" and the {args.only} checkout"
+        suffix = (
+            " and materialized checkouts" if args.only is None else f" and the {args.only} checkout"
+        )
     print(f"verified pinned accessibility sources{suffix}")
 
 

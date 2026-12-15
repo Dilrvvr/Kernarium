@@ -3,8 +3,6 @@
 
 #include "../domain_heap.hpp"
 
-#include "page_index.hpp"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -12,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
-#include <unordered_map>
 #include <utility>
 
 namespace uml::memory {
@@ -59,10 +56,9 @@ namespace uml::memory {
  * does a leaf that reserve() created and no word filled, since an additive
  * change does not quiesce and a reader may hold the leaf.
  *
- * An entered context never fills a page at or above the guest address limit
- * (it asks the general path), so the few such pages, native-domain addresses
- * given to the static MMU directly, are kept in a small table of their own
- * that is only read under the lock.
+ * The radix tree covers [0, DARWIN_UML_GUEST_ADDRESS_LIMIT) exactly. Lookups
+ * and walks at or above the guest address limit miss safely without touching
+ * the tree, and reserve() refuses them.
  */
 class FillIndex final {
 public:
@@ -129,6 +125,20 @@ public:
 			static_cast<unsigned>(word >> slot_shift) & overflow_slot};
 	}
 
+	/* Whether `page` or [address, address + length) lies inside the range this
+	 * index can store: [0, DARWIN_UML_GUEST_ADDRESS_LIMIT). */
+	[[nodiscard]] static constexpr bool covers(std::uint64_t page) noexcept
+	{
+		return page < DARWIN_UML_GUEST_ADDRESS_LIMIT;
+	}
+
+	[[nodiscard]] static constexpr bool covers(
+		std::uint64_t address, std::uint64_t length) noexcept
+	{
+		return length != 0 && address < DARWIN_UML_GUEST_ADDRESS_LIMIT &&
+			length <= DARWIN_UML_GUEST_ADDRESS_LIMIT - address;
+	}
+
 	/* Which leaf `page` lies in: pages with the same number share one. */
 	[[nodiscard]] static constexpr std::uint64_t leaf_of(
 		std::uint64_t page) noexcept
@@ -145,7 +155,7 @@ public:
 	~FillIndex() { clear(); }
 
 	/* The word of `page` for an entered context, without a lock. A page at or
-	 * above the guest limit reads as absent; lookup() finds it. */
+	 * above the guest limit reads as absent. */
 	[[nodiscard]] std::uintptr_t find(std::uint64_t page) const noexcept
 	{
 		const auto number = page >> page_shift;
@@ -171,29 +181,21 @@ public:
 			std::memory_order_acquire);
 	}
 
-	/* The word of `page` for a reader that holds the generation's lock. */
+	/* The word of `page` for a reader that holds the generation's lock. A page
+	 * at or above the guest limit reads as absent. */
 	[[nodiscard]] std::uintptr_t lookup(std::uint64_t page) const noexcept
 	{
-		const auto number = page >> page_shift;
-		if ((number >> page_bits) == 0)
-			return find(page);
-		const auto found = high_.find(number);
-		return found == high_.end() ? 0 : found->second;
+		return find(page);
 	}
 
-	/* Creates the nodes that `page`'s word lives in. False when one cannot be
-	 * allocated; the nodes created before it stay. */
+	/* Creates the nodes that `page`'s word lives in. False for a page at or
+	 * above the guest limit or when a node cannot be allocated; the nodes
+	 * created before a failure stay. */
 	[[nodiscard]] bool reserve(std::uint64_t page) noexcept
 	{
 		const auto number = page >> page_shift;
-		if ((number >> page_bits) != 0) {
-			try {
-				high_.try_emplace(number, std::uintptr_t{0});
-			} catch (...) {
-				return false;
-			}
-			return true;
-		}
+		if ((number >> page_bits) != 0)
+			return false;
 		auto *upper = child(roots_[number >> upper_shift], true);
 		if (upper == nullptr)
 			return false;
@@ -215,16 +217,8 @@ public:
 	void store(std::uint64_t page, std::uintptr_t word) noexcept
 	{
 		const auto number = page >> page_shift;
-		if ((number >> page_bits) != 0) {
-			const auto found = high_.find(number);
-			if (found == high_.end())
-				return;
-			if (word != 0)
-				found->second = word;
-			else
-				high_.erase(found);
+		if ((number >> page_bits) != 0)
 			return;
-		}
 		auto *slot = leaf_slot(number);
 		auto *leaf = slot == nullptr ?
 			nullptr : slot->load(std::memory_order_relaxed);
@@ -261,12 +255,12 @@ public:
 	/* Calls visit(page, word) for each mapped page in [first, end), lowest
 	 * first, until it returns true; true if one did. The walk skips every
 	 * subtree that holds no leaf, so its cost follows what is mapped rather
-	 * than the width of the range. Pages at or above the guest limit come
-	 * last, in no order. For a reader that holds the generation's lock. */
+	 * than the width of the range. For a reader that holds the generation's
+	 * lock. */
 	template <typename Visit>
 	bool scan(std::uint64_t first, std::uint64_t end, Visit &&visit) const
 	{
-		const bool stopped = walk(first, end,
+		return walk(first, end,
 			[&](std::atomic<Leaf *> &, Leaf &leaf, std::uint64_t base,
 				std::size_t from, std::size_t to) {
 				for (auto entry = from; entry <= to; ++entry) {
@@ -278,14 +272,6 @@ public:
 				}
 				return false;
 			});
-		if (stopped || high_.empty())
-			return stopped;
-		for (const auto &[number, word] : high_) {
-			const auto page = page_address(number);
-			if (page >= first && page < end && visit(page, word))
-				return true;
-		}
-		return false;
 	}
 
 	/* Calls note(page, word) for each mapped page in [first, end) and clears
@@ -312,15 +298,6 @@ public:
 				}
 				return false;
 			});
-		for (auto found = high_.begin(); found != high_.end();) {
-			const auto page = page_address(found->first);
-			if (page >= first && page < end) {
-				note(page, found->second);
-				found = high_.erase(found);
-			} else {
-				++found;
-			}
-		}
 	}
 
 	/* Writers only, with execution quiesced: frees every node. */
@@ -348,7 +325,6 @@ public:
 			destroy(upper);
 			root.store(nullptr, std::memory_order_relaxed);
 		}
-		high_.clear();
 	}
 
 private:
@@ -365,6 +341,9 @@ private:
 	/* Every guest address lies below the guest limit. */
 	static constexpr unsigned page_bits = static_cast<unsigned>(std::bit_width(
 		std::uint64_t{DARWIN_UML_GUEST_ADDRESS_LIMIT} - 1U)) - page_shift;
+	static_assert((std::uint64_t{1} << (page_bits + page_shift)) ==
+		DARWIN_UML_GUEST_ADDRESS_LIMIT,
+		"the radix tree covers [0, DARWIN_UML_GUEST_ADDRESS_LIMIT) exactly");
 	static_assert(page_bits > upper_shift && page_bits <= upper_shift + 10U,
 		"three nodes and a leaf below a root of at most 1024 entries");
 	static constexpr std::size_t root_entries =
@@ -533,18 +512,8 @@ private:
 		return false;
 	}
 
-	struct NumberHash final {
-		[[nodiscard]] std::size_t operator()(
-			std::uint64_t number) const noexcept
-		{
-			return static_cast<std::size_t>(fold_page_key(number));
-		}
-	};
-
 	DomainHeap *heap_{};
 	std::array<std::atomic<Upper *>, root_entries> roots_{};
-	/* Writers and locked readers only. */
-	std::unordered_map<std::uint64_t, std::uintptr_t, NumberHash> high_;
 };
 
 } // namespace uml::memory

@@ -5,7 +5,7 @@ import MetricKit
 import Synchronization
 
 /// The exit counts and diagnostics iOS delivers through MetricKit, kept on the
-/// device beside the session records (`MetricKitReports`) for the bug report:
+/// device in the install's own folder (`MetricKitReports`) for the bug report:
 /// a day's `MXAppExitMetric` counts the ends at the memory limit, which leave
 /// no other trace. iOS delivers a day's metrics at most once a day, on a
 /// queue of its own.

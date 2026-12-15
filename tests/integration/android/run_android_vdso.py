@@ -30,6 +30,7 @@ usage: run_android_vdso.py --emulator uml-darwin-android17 [--release DIR]
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,7 +47,8 @@ REPOSITORY = HERE.parents[2]
 KERNEL_TESTS = REPOSITORY / "tests" / "integration" / "kernel"
 
 SPEC = importlib.util.spec_from_file_location(
-    "run_android_video_suspend", HERE / "run_android_video_suspend.py")
+    "run_android_video_suspend", HERE / "run_android_video_suspend.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 base = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = base
@@ -57,15 +59,44 @@ Failure = base.Failure
 GUEST_DIRECTORY = "/data/local/tmp"
 RUN_SECONDS = 150
 COMPILE_SECONDS = 240
-FREESTANDING = ["--target=aarch64-linux-gnu", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding",
-                "-fno-stack-protector", "-fno-exceptions", "-fno-rtti", "-fno-pic"]
-BIONIC = ["--target=aarch64-linux-android", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions",
-          "-fno-rtti", "-fno-stack-protector", "-fPIE", "-ffreestanding"]
+FREESTANDING = [
+    "--target=aarch64-linux-gnu",
+    "-std=c++20",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-ffreestanding",
+    "-fno-stack-protector",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-pic",
+]
+BIONIC = [
+    "--target=aarch64-linux-android",
+    "-std=c++20",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-stack-protector",
+    "-fPIE",
+    "-ffreestanding",
+]
 
 
 def run_tool(command: list[str], what: str) -> None:
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=COMPILE_SECONDS, check=False)
+    result = subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=COMPILE_SECONDS,
+        check=False,
+    )
     if result.returncode != 0:
         raise Failure(f"{what} failed ({result.returncode}): {result.stdout[-1500:]}")
 
@@ -74,7 +105,10 @@ def build_freestanding(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.P
     """The vDSO probe: static, no C library."""
     obj = scratch / "vdso_probe.o"
     out = scratch / "vdso_probe"
-    run_tool([clang, *FREESTANDING, "-c", str(KERNEL_TESTS / "vdso_probe.cpp"), "-o", str(obj)], "compiling vdso_probe")
+    run_tool(
+        [clang, *FREESTANDING, "-c", str(KERNEL_TESTS / "vdso_probe.cpp"), "-o", str(obj)],
+        "compiling vdso_probe",
+    )
     run_tool([lld, "-static", "-nostdlib", "-o", str(out), str(obj)], "linking vdso_probe")
     return out
 
@@ -85,22 +119,58 @@ def build_bionic(clang: str, lld: str, scratch: pathlib.Path) -> pathlib.Path:
     entry, as the host has no C runtime start-up files for it."""
     obj = scratch / "vdso_libc_probe.o"
     out = scratch / "vdso_libc_probe"
-    run_tool([clang, *BIONIC, "-DVDSO_PROBE_OWN_START", "-c", str(KERNEL_TESTS / "vdso_libc_probe.cpp"), "-o", str(obj)],
-             "compiling vdso_libc_probe")
+    run_tool(
+        [
+            clang,
+            *BIONIC,
+            "-DVDSO_PROBE_OWN_START",
+            "-c",
+            str(KERNEL_TESTS / "vdso_libc_probe.cpp"),
+            "-o",
+            str(obj),
+        ],
+        "compiling vdso_libc_probe",
+    )
     # The names the probe imports are its extern "C" declarations.
     source = (KERNEL_TESTS / "vdso_libc_probe.cpp").read_text()
-    declarations = source[source.index('extern "C" {'):].split("\n}", 1)[0]
+    declarations = source[source.index('extern "C" {') :].split("\n}", 1)[0]
     names = sorted(set(re.findall(r"(\w+)\(", declarations)))
     stub = scratch / "stub.c"
     stub.write_text("".join(f"void {name}(void) {{}}\n" for name in names))
     stub_object = scratch / "stub.o"
-    run_tool([clang, "--target=aarch64-linux-android", "-fPIC", "-x", "c", "-c", str(stub), "-o", str(stub_object)],
-             "compiling the libc stand-in")
+    run_tool(
+        [
+            clang,
+            "--target=aarch64-linux-android",
+            "-fPIC",
+            "-x",
+            "c",
+            "-c",
+            str(stub),
+            "-o",
+            str(stub_object),
+        ],
+        "compiling the libc stand-in",
+    )
     stand_in = scratch / "libc.so"
-    run_tool([lld, "-shared", "-soname", "libc.so", "-o", str(stand_in), str(stub_object)],
-             "linking the libc stand-in")
-    run_tool([lld, "-pie", "--dynamic-linker=/system/bin/linker64", "-z", "now", "-o", str(out), str(obj),
-              str(stand_in)], "linking vdso_libc_probe")
+    run_tool(
+        [lld, "-shared", "-soname", "libc.so", "-o", str(stand_in), str(stub_object)],
+        "linking the libc stand-in",
+    )
+    run_tool(
+        [
+            lld,
+            "-pie",
+            "--dynamic-linker=/system/bin/linker64",
+            "-z",
+            "now",
+            "-o",
+            str(out),
+            str(obj),
+            str(stand_in),
+        ],
+        "linking vdso_libc_probe",
+    )
     return out
 
 
@@ -139,8 +209,10 @@ def main() -> int:
     guest: "base.Guest | None" = None
     try:
         # Android's configuration seals the system mappings: the probe requires it.
-        probes = [("vdso_probe", build_freestanding(clang, lld, private), "--seal=sealed"),
-                  ("vdso_libc_probe", build_bionic(clang, lld, private), "")]
+        probes = [
+            ("vdso_probe", build_freestanding(clang, lld, private), "--seal=sealed"),
+            ("vdso_libc_probe", build_bionic(clang, lld, private), ""),
+        ]
         guest = base.start_guest(options, str(adb), private)
         failures = 0
         for name, binary, arguments in probes:
@@ -158,8 +230,11 @@ def main() -> int:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

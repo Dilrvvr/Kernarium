@@ -47,9 +47,16 @@ def pad4(length: int) -> bytes:
     return b"\0" * (-length % 4)
 
 
-def newc_dump(entries: dict, *, order: list[str] | None = None, mtime: int = 0, tail: int = 0,
-              inodes: dict[str, int] | None = None, links: dict[str, int] | None = None,
-              magics: dict[str, bytes] | None = None) -> bytes:
+def newc_dump(
+    entries: dict,
+    *,
+    order: list[str] | None = None,
+    mtime: int = 0,
+    tail: int = 0,
+    inodes: dict[str, int] | None = None,
+    links: dict[str, int] | None = None,
+    magics: dict[str, bytes] | None = None,
+) -> bytes:
     """A newc archive of {name: Entry}, in Magisk's way (sorted, inodes from 300001,
     link count 1) unless `order` names the order. `inodes`, `links` and `magics` set
     the inode number, the link count and the header magic of the entries they name."""
@@ -58,13 +65,27 @@ def newc_dump(entries: dict, *, order: list[str] | None = None, mtime: int = 0, 
     for number, name in enumerate(names, 300001):
         entry = entries[name]
         raw = name.encode() + b"\0"
-        fields = ((inodes or {}).get(name, number), entry.mode, entry.uid, entry.gid,
-                  (links or {}).get(name, 1), mtime, len(entry.payload),
-                  0, 0, entry.rdev[0], entry.rdev[1], len(raw), 0)
+        fields = (
+            (inodes or {}).get(name, number),
+            entry.mode,
+            entry.uid,
+            entry.gid,
+            (links or {}).get(name, 1),
+            mtime,
+            len(entry.payload),
+            0,
+            0,
+            entry.rdev[0],
+            entry.rdev[1],
+            len(raw),
+            0,
+        )
         out += (magics or {}).get(name, b"070701") + b"".join(b"%08X" % value for value in fields)
         out += raw + pad4(110 + len(raw)) + entry.payload + pad4(len(entry.payload))
     raw = b"TRAILER!!!\0"
-    out += b"070701" + b"".join(b"%08X" % value for value in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(raw), 0))
+    out += b"070701" + b"".join(
+        b"%08X" % value for value in (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(raw), 0)
+    )
     out += raw + pad4(110 + len(raw))
     return bytes(out) + b"\0" * tail
 
@@ -113,7 +134,10 @@ def lz4_matches(data: bytes) -> bytes:
         best = (0, 0)
         for start in range(max(0, position - 65535), position):
             length = 0
-            while position + length < len(data) - 5 and data[start + length] == data[position + length]:
+            while (
+                position + length < len(data) - 5
+                and data[start + length] == data[position + length]
+            ):
                 length += 1
             if length > best[0]:
                 best = (length, position - start)
@@ -130,7 +154,7 @@ def lz4_matches(data: bytes) -> bytes:
 def lz4_legacy(data: bytes) -> bytes:
     out = bytearray(b"\x02\x21\x4c\x18")
     for start in range(0, len(data), 8 * 1024 * 1024):
-        block = lz4_literals(data[start:start + 8 * 1024 * 1024])
+        block = lz4_literals(data[start : start + 8 * 1024 * 1024])
         out += struct.pack("<I", len(block)) + block
     return bytes(out)
 
@@ -199,9 +223,12 @@ def fake_magiskboot(argv: list[str]) -> int:
             words = text.split(" ")
             if words[0] == "add":
                 entries[words[2]] = magisk_image.Entry(
-                    stat.S_IFREG | int(words[1], 8), 0, 0, (0, 0), Path(words[3]).read_bytes())
+                    stat.S_IFREG | int(words[1], 8), 0, 0, (0, 0), Path(words[3]).read_bytes()
+                )
             elif words[0] == "mkdir":
-                entries[words[2]] = magisk_image.Entry(stat.S_IFDIR | int(words[1], 8), 0, 0, (0, 0), b"")
+                entries[words[2]] = magisk_image.Entry(
+                    stat.S_IFDIR | int(words[1], 8), 0, 0, (0, 0), b""
+                )
             elif words[0] == "patch":
                 pass
             elif words[0] == "backup":
@@ -210,9 +237,15 @@ def fake_magiskboot(argv: list[str]) -> int:
                 for name, entry in original.items():
                     if name in entries and entries[name] != entry and stat.S_ISREG(entry.mode):
                         entries[f".backup/{name}.xz"] = magisk_image.Entry(
-                            entry.mode, 0, 0, (0, 0), lzma.compress(entry.payload, format=lzma.FORMAT_XZ))
+                            entry.mode,
+                            0,
+                            0,
+                            (0, 0),
+                            lzma.compress(entry.payload, format=lzma.FORMAT_XZ),
+                        )
                 entries[".backup/.rmlist"] = magisk_image.Entry(
-                    stat.S_IFREG, 0, 0, (0, 0), b"".join(name.encode() + b"\0" for name in removals))
+                    stat.S_IFREG, 0, 0, (0, 0), b"".join(name.encode() + b"\0" for name in removals)
+                )
             else:
                 print(f"! unknown cpio command {text}", file=sys.stderr)
                 return 1
@@ -265,14 +298,23 @@ echo "SHA1=$SHA1" >> config
 """
 
 
-def patch_script(*, preinit: bool = False, add_init: bool = True, add_init_ld: bool = True,
-                 exit_status: int = 0, hang: bool = False) -> bytes:
+def patch_script(
+    *,
+    preinit: bool = False,
+    add_init: bool = True,
+    add_init_ld: bool = True,
+    exit_status: int = 0,
+    hang: bool = False,
+) -> bytes:
     text = PATCH_SCRIPT
-    text = text.replace("@PREINIT@", 'echo "PREINITDEVICE=$PREINITDEVICE" >> config' if preinit else ":")
+    text = text.replace(
+        "@PREINIT@", 'echo "PREINITDEVICE=$PREINITDEVICE" >> config' if preinit else ":"
+    )
     text = text.replace("@ADD_INIT@", '"add 0750 init magiskinit" \\' if add_init else '"patch" \\')
     text = text.replace(
         "@ADD_INIT_LD@",
-        '"add 0644 overlay.d/sbin/init-ld.xz init-ld.xz" \\' if add_init_ld else '"patch" \\')
+        '"add 0644 overlay.d/sbin/init-ld.xz init-ld.xz" \\' if add_init_ld else '"patch" \\',
+    )
     text = text.replace("@EXIT@", ("sleep 5\n" if hang else "") + f"exit {exit_status}")
     return text.encode()
 
@@ -284,7 +326,9 @@ APK_NATIVE = {
 }
 
 
-def apk_members(script: bytes, *, options: tuple[str, ...] = (), omit: tuple[str, ...] = ()) -> dict[str, bytes]:
+def apk_members(
+    script: bytes, *, options: tuple[str, ...] = (), omit: tuple[str, ...] = ()
+) -> dict[str, bytes]:
     wrapper = (
         f'#!/bin/sh\nexec "{sys.executable}" -B "{THIS}" --fake-magiskboot "{TOOLS}" '
         f'{" ".join(options)} "$@"\n'
@@ -316,7 +360,8 @@ def stock_entries() -> dict:
         "first_stage_ramdisk/system": Entry(stat.S_IFDIR | 0o755, 0, 0, (0, 0), b""),
         "first_stage_ramdisk/system/etc": Entry(stat.S_IFDIR | 0o755, 0, 0, (0, 0), b""),
         "first_stage_ramdisk/system/etc/fstab.uml": Entry(
-            stat.S_IFREG | 0o644, 0, 0, (0, 0), b"fstab\n"),
+            stat.S_IFREG | 0o644, 0, 0, (0, 0), b"fstab\n"
+        ),
     }
 
 
@@ -325,21 +370,44 @@ def reference_patched(stock: dict, preinit: str, stock_sha1: str) -> dict:
     Entry = magisk_image.Entry
     entries = dict(stock)
     entries["init"] = Entry(
-        stat.S_IFREG | 0o750, 0, 0, (0, 0), APK_NATIVE["lib/arm64-v8a/libmagiskinit.so"])
+        stat.S_IFREG | 0o750, 0, 0, (0, 0), APK_NATIVE["lib/arm64-v8a/libmagiskinit.so"]
+    )
     entries[".backup"] = Entry(stat.S_IFDIR, 0, 0, (0, 0), b"")
     entries["overlay.d"] = Entry(stat.S_IFDIR | 0o750, 0, 0, (0, 0), b"")
     entries["overlay.d/sbin"] = Entry(stat.S_IFDIR | 0o750, 0, 0, (0, 0), b"")
     for name, member in (("magisk.xz", "libmagisk.so"), ("init-ld.xz", "libinit-ld.so")):
         entries[f"overlay.d/sbin/{name}"] = Entry(
-            stat.S_IFREG | 0o644, 0, 0, (0, 0),
-            lzma.compress(APK_NATIVE[f"lib/arm64-v8a/{member}"], format=lzma.FORMAT_XZ))
+            stat.S_IFREG | 0o644,
+            0,
+            0,
+            (0, 0),
+            lzma.compress(APK_NATIVE[f"lib/arm64-v8a/{member}"], format=lzma.FORMAT_XZ),
+        )
     entries[".backup/init.xz"] = Entry(
-        stock["init"].mode, 0, 0, (0, 0), lzma.compress(stock["init"].payload, format=lzma.FORMAT_XZ))
-    entries[".backup/.rmlist"] = Entry(stat.S_IFREG, 0, 0, (0, 0), b"".join(
-        name.encode() + b"\0" for name in (
-            "overlay.d", "overlay.d/sbin", "overlay.d/sbin/init-ld.xz", "overlay.d/sbin/magisk.xz")))
+        stock["init"].mode,
+        0,
+        0,
+        (0, 0),
+        lzma.compress(stock["init"].payload, format=lzma.FORMAT_XZ),
+    )
+    entries[".backup/.rmlist"] = Entry(
+        stat.S_IFREG,
+        0,
+        0,
+        (0, 0),
+        b"".join(
+            name.encode() + b"\0"
+            for name in (
+                "overlay.d",
+                "overlay.d/sbin",
+                "overlay.d/sbin/init-ld.xz",
+                "overlay.d/sbin/magisk.xz",
+            )
+        ),
+    )
     entries[".backup/.magisk"] = Entry(
-        stat.S_IFREG, 0, 0, (0, 0), magisk_image.backup_config(preinit, stock_sha1))
+        stat.S_IFREG, 0, 0, (0, 0), magisk_image.backup_config(preinit, stock_sha1)
+    )
     return entries
 
 
@@ -359,18 +427,30 @@ class Fixture:
         disk = bytes(start) + self.stock_image + bytes(recovery)
         self.disk.write_bytes(disk)
         names = ["misc", "metadata"] + (["userdata"] if userdata else [])
-        self.layout.write_text(json.dumps({
-            "schema_version": 2,
-            "sector_size": 512,
-            "system_disk": {
-                "size_bytes": len(disk),
-                "partitions": [
-                    {"name": "init_boot", "start_bytes": start, "size_bytes": len(self.stock_image)},
-                    {"name": "recovery", "start_bytes": start + len(self.stock_image), "size_bytes": recovery},
-                ],
-            },
-            "data_disk": {"partitions": [{"name": name} for name in names]},
-        }))
+        self.layout.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "sector_size": 512,
+                    "system_disk": {
+                        "size_bytes": len(disk),
+                        "partitions": [
+                            {
+                                "name": "init_boot",
+                                "start_bytes": start,
+                                "size_bytes": len(self.stock_image),
+                            },
+                            {
+                                "name": "recovery",
+                                "start_bytes": start + len(self.stock_image),
+                                "size_bytes": recovery,
+                            },
+                        ],
+                    },
+                    "data_disk": {"partitions": [{"name": name} for name in names]},
+                }
+            )
+        )
         self.stock_sha1 = hashlib.sha1(self.stock_image).hexdigest()
 
     def apk(self, name: str = "Magisk.apk", **options) -> Path:
@@ -387,7 +467,8 @@ class Fixture:
             f"LINEAGE24_MAGISK_VERSION='{TEST_VERSION}'\n"
             f"LINEAGE24_MAGISK_VERSION_CODE={TEST_VERSION_CODE}\n"
             f"LINEAGE24_MAGISK_APK_SHA256='{hashlib.sha256(apk.read_bytes()).hexdigest()}'\n"
-            f"LINEAGE24_MAGISK_APK_SIZE={apk.stat().st_size}\n")
+            f"LINEAGE24_MAGISK_APK_SIZE={apk.stat().st_size}\n"
+        )
         return path
 
     def patched_reference(self) -> bytes:

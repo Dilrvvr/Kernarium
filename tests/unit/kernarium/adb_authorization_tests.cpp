@@ -75,6 +75,16 @@ int main()
     onlyALoopbackForwardListensOnLoopbackOnly();
     authorizationStaysOnUnlessTheLaunchTurnsItOff();
     offIsAllowedOnlyWhereNoNetworkReachesTheForward();
+    require(!kernarium::adb::permitsAppForward("0", true, true, 5555),
+        "authorization off cannot expose the guest's ADB TCP port");
+    require(kernarium::adb::permitsAppForward("0", false, true, 5555),
+        "authorization off can still use loopback");
+    require(kernarium::adb::permitsAppForward("0", true, false, 5555),
+        "ADB is not a UDP service");
+    require(kernarium::adb::permitsAppForward("0", true, true, 5556),
+        "a different TCP service does not expose adbd");
+    require(kernarium::adb::permitsAppForward("1", true, true, 5555),
+        "authorization on allows a remote forward");
     std::puts("PASS: ADB authorization goes off only for an automation launch "
               "on a loopback forward");
     return EXIT_SUCCESS;

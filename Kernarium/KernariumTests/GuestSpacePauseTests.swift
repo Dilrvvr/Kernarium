@@ -304,9 +304,10 @@ struct GuestSpacePauseTests {
 
         #expect(rig.stage == .notPaused)
         // One more attempt, behind a wake.
-        #expect(rig.suspension.log == [
-            "suspend low space", "resume", "suspend low space",
-        ])
+        #expect(
+            rig.suspension.log == [
+                "suspend low space", "resume", "suspend low space",
+            ])
         // The policy treats the guest as running, and the watch leaves it be
         // while the screen is up.
         #expect(!rig.controller.spaceHeld)

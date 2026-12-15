@@ -23,10 +23,12 @@ behind. The contract is tools/rootfs/boot-ramdisk/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
 import argparse
+import gzip
 import os
 import pathlib
 import subprocess
@@ -62,8 +64,7 @@ check containerd-state grep -q '^/dev/ubdb /var/lib/containerd ext4 ' /proc/moun
 check container-state-mode [ "$(stat -c %a /.uml-state/docker)" = 711 ]
 """
 EXT4_BOOT_ENV = (
-    f"UML_BOOT_UPPER=ext4\nUML_BOOT_UPPER_DEVICE=/dev/ubdb\n"
-    f"UML_BOOT_ENTRY={PROBE_PATH}\n"
+    f"UML_BOOT_UPPER=ext4\nUML_BOOT_UPPER_DEVICE=/dev/ubdb\nUML_BOOT_ENTRY={PROBE_PATH}\n"
 )
 EXT4_DEVICE_BYTES = 256 << 20
 
@@ -153,8 +154,7 @@ def launch(
     except subprocess.TimeoutExpired as error:
         output = (error.output or b"").decode(errors="replace")
         raise CaseFailure(
-            f"the guest did not stop within {BOOT_TIMEOUT_SECONDS} seconds\n"
-            + output[-8192:]
+            f"the guest did not stop within {BOOT_TIMEOUT_SECONDS} seconds\n" + output[-8192:]
         ) from error
     return result.returncode, result.stdout.decode(errors="replace")
 
@@ -196,6 +196,25 @@ def require_loud_failure(status: int, output: str, marker: str) -> None:
     require("Kernel panic" in output, "the guest did not stop at a panic", output)
     require("UML_BOOT_PROBE" not in output, "the payload entry ran", output)
     require(status != 0, "a broken boot exited successfully", output)
+
+
+def unaligned_base(base: pathlib.Path, work: pathlib.Path) -> pathlib.Path:
+    encoded = base.read_bytes()
+    if len(encoded) % 4:
+        return base
+
+    # A gzip filename changes the compressed length without changing the
+    # cpio contents. Two names of consecutive lengths guarantee a fixture
+    # for which appending the next header requires padding.
+    unpacked = gzip.decompress(encoded)
+    fixture = work / "unaligned-base.cpio.gz"
+    for filename in ("base", "base1"):
+        with fixture.open("wb") as output:
+            with gzip.GzipFile(filename=filename, mode="wb", fileobj=output, mtime=0) as compressed:
+                compressed.write(unpacked)
+        if fixture.stat().st_size % 4:
+            return fixture
+    raise CaseFailure("could not construct an unaligned boot base fixture")
 
 
 def run(arguments: argparse.Namespace) -> None:
@@ -261,12 +280,13 @@ def run(arguments: argparse.Namespace) -> None:
 
         # A host that drives the guest elsewhere writes the same initrd with
         # the host tool and names it itself.
+        padding_base = unaligned_base(base, work)
         composed = work / "composed.cpio"
         subprocess.run(
             [
                 str(tool),
                 f"--output={composed}",
-                f"--base={base}",
+                f"--base={padding_base}",
                 f"--init={GENERIC_INIT}",
                 f"--file=/boot.env={boot_env}",
                 f"--file=/payload{PROBE_PATH}={probe}",
@@ -333,9 +353,7 @@ def run(arguments: argparse.Namespace) -> None:
             "symbolic links"
         )
 
-        status, output = launch(
-            emulator, rootfs, engine, scratch, [f"initrd={base}"]
-        )
+        status, output = launch(emulator, rootfs, engine, scratch, [f"initrd={base}"])
         require_loud_failure(status, output, "UML_BOOT_BASE_ERROR:")
         print("ok: the base archive alone stops at its own /init")
 
@@ -350,18 +368,9 @@ def run(arguments: argparse.Namespace) -> None:
             check=True,
             timeout=60,
         )
-        base_bytes = base.read_bytes()
-        require(
-            len(base_bytes) % 4 != 0,
-            "the base archive is already four-byte aligned, so an unpadded "
-            "append cannot be told apart from a padded one",
-            "",
-        )
         unpadded = work / "unpadded.cpio"
-        unpadded.write_bytes(base_bytes + segment.read_bytes())
-        status, output = launch(
-            emulator, rootfs, engine, scratch, [f"initrd={unpadded}"]
-        )
+        unpadded.write_bytes(padding_base.read_bytes() + segment.read_bytes())
+        status, output = launch(emulator, rootfs, engine, scratch, [f"initrd={unpadded}"])
         # The kernel looks for the next header at the base's exact length,
         # finds "070701" at an unaligned offset and takes it for an unknown
         # compression; it keeps what it unpacked before that point.
@@ -391,10 +400,7 @@ def run(arguments: argparse.Namespace) -> None:
         workload.write_text(WORKLOAD)
         workload.chmod(0o755)
         session_env = work / "uml-session.env"
-        session_env.write_text(
-            f"UML_SESSION_ENTRY={WORKLOAD_PATH}\n"
-            "UML_SESSION_RUNTIME_MOUNTS=1\n"
-        )
+        session_env.write_text(f"UML_SESSION_ENTRY={WORKLOAD_PATH}\nUML_SESSION_RUNTIME_MOUNTS=1\n")
         workload_boot = work / "workload-boot.env"
         workload_boot.write_text(f"UML_BOOT_ENTRY={SESSION_PATH}\n")
         status, output = launch(

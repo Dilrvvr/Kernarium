@@ -103,7 +103,7 @@ def make_fixture(root: Path) -> None:
         "adb kill-server\n",
     )
     # A shebang makes an extensionless file a script, even in a directory.
-    write(root, "bin/tool", "#!/bin/sh\nadb disconnect \"$serial\"\nadb kill-server\n", 0o755)
+    write(root, "bin/tool", '#!/bin/sh\nadb disconnect "$serial"\nadb kill-server\n', 0o755)
     write(root, "bin/readme", "adb kill-server is mentioned here\n")
     # Prose and non-scripts are not scanned.
     write(
@@ -142,14 +142,20 @@ def make_fixture(root: Path) -> None:
         )
         + "\n",
     )
-    write(root, "allow.tsv", "# comment\n\n" + "\n".join(
-        [
-            "stranger/runner.py\tserver-variable\tthe key rule's server",
-            "stranger/runner.py\tkill-server\tstops it",
-            "gone.py\tkill-server\ta file that no longer exists",
-            "shared.py\tport-flag\ta rule the file never breaks",
-        ]
-    ) + "\n")
+    write(
+        root,
+        "allow.tsv",
+        "# comment\n\n"
+        + "\n".join(
+            [
+                "stranger/runner.py\tserver-variable\tthe key rule's server",
+                "stranger/runner.py\tkill-server\tstops it",
+                "gone.py\tkill-server\ta file that no longer exists",
+                "shared.py\tport-flag\ta rule the file never breaks",
+            ]
+        )
+        + "\n",
+    )
 
 
 EXPECTED = {

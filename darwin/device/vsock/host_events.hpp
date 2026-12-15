@@ -3,6 +3,7 @@
 
 #include "unique_descriptor.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace uml::vsock {
  * credit or no buffer, and is not woken again until it asks. A filter only
  * fires while enabled and the condition holds, which is level-triggered, so
  * data that arrived while it was disabled is reported when it is enabled.
+ * A draining connection can also arm one timer to wake the poller.
  *
  * Everything but trigger() belongs to the device's thread. */
 class HostEvents final {
@@ -44,6 +46,8 @@ public:
     void watch(int descriptor, std::uint64_t id);
     void setReadEnabled(int descriptor, std::uint64_t id, bool enabled);
     void setWriteEnabled(int descriptor, std::uint64_t id, bool enabled);
+    void startDrainTimer(std::uint64_t id, std::chrono::milliseconds delay);
+    void cancelDrainTimer(std::uint64_t id) noexcept;
 
     /* Appends everything that is ready now and clears the wake. Never
      * blocks. */
@@ -51,10 +55,11 @@ public:
 
 private:
     void change(
-        int descriptor,
+        std::uintptr_t identifier,
         std::uint64_t id,
         std::int16_t filter,
-        std::uint16_t flags);
+        std::uint16_t flags,
+        std::intptr_t data = 0);
 
     uml::gpu::UniqueDescriptor queue_;
 };

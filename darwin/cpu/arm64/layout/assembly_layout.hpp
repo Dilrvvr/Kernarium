@@ -4,6 +4,8 @@
 #include "cpu/arm64/cpu_state.hpp"
 #include "cpu/arm64/detail/floating_exception.hpp"
 #include "cpu/arm64/layout/assembly_offsets.h"
+#include "cpu/arm64/layout/tlb_victim.h"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/execution_types.hpp"
 #include "memory/tlb.hpp"
 
@@ -115,6 +117,17 @@ static_assert(offsetof(::uml::memory::TlbEntry, write_data_minus_address) == UML
 static_assert(offsetof(::uml::memory::Tlb, fault_address) == UML_GADGET_TLB_FAULT_ADDRESS);
 static_assert(offsetof(::uml::memory::Tlb, fault_access) == UML_GADGET_TLB_FAULT_ACCESS);
 static_assert(offsetof(::uml::memory::Tlb, unaligned_atomics) == UML_GADGET_TLB_UNALIGNED_ATOMICS);
+static_assert(::uml::memory::tlb_entry_count * sizeof(::uml::memory::TlbEntry) ==
+	      UML_TLB_VICTIM_BASE);
+static_assert(offsetof(::uml::memory::Tlb, victim_budget) ==
+	      UML_TLB_VICTIM_BASE + UML_TLB_VICTIM_BUDGET);
+static_assert(offsetof(::uml::memory::Tlb, victim_page) ==
+	      UML_TLB_VICTIM_BASE + UML_TLB_VICTIM_PAGE);
+static_assert(offsetof(::uml::memory::Tlb, victim_delta) ==
+	      offsetof(::uml::memory::Tlb, victim_page) + 8);
+/* The ADD takes the base and each access the offset from it. */
+static_assert(UML_TLB_VICTIM_BASE % 4096 == 0 &&
+	      UML_TLB_VICTIM_BASE / 4096 < 4096 && UML_TLB_VICTIM_PAGE % 8 == 0);
 
 /* Gadgets return these in w0 and the executor casts them to EngineEvent. */
 static_assert(UML_GADGET_EVENT_SYSCALL == static_cast<int>(EngineEvent::system_call));

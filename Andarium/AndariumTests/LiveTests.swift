@@ -56,6 +56,7 @@ struct SystemFolderTests {
     }
 }
 
+@MainActor
 struct ConsoleSinkTests {
     private nonisolated final class Collector: @unchecked Sendable {
         private let lock = NSLock()
@@ -89,11 +90,11 @@ struct ConsoleSinkTests {
         func add(_ event: String) { lock.withLock { seen.append(event) } }
     }
 
-    @Test func milestonesArriveFromAnyThreadInOrder() async {
+    @Test func milestonesArriveInOrderAcrossChunks() {
         let collector = Collector()
         let sink = ConsoleSink { collector.add($0, $1, $2) }
         sink.feed(Data("Linux ver".utf8))
-        await Task.detached { sink.feed(Data("sion 6.18\ninit: init first stage started!\n".utf8)) }.value
+        sink.feed(Data("sion 6.18\ninit: init first stage started!\n".utf8))
         #expect(collector.milestones == [.kernelRunning, .androidStarting])
         #expect(collector.bootCompletions == 0)
     }
@@ -107,6 +108,22 @@ struct ConsoleSinkTests {
         #expect(collector.recoveryStarts == 1)
         sink.feed(Data("init: processing action (sys.boot_completed=1) from (/x:1)\n".utf8))
         #expect(collector.bootCompletions == 1 && collector.recoveryStarts == 1)
+    }
+
+    @Test func firstByteIsObservedOncePerBootAndOnlyOnTheBootScreen() {
+        var firstBytes = 0
+        let sink = ConsoleSink(report: { _, _, _ in }, firstByte: { firstBytes += 1 }, retainOutput: true)
+        sink.feed(Data())
+        #expect(firstBytes == 0)
+        sink.feed(Data("first\n".utf8))
+        sink.feed(Data("second\n".utf8))
+        #expect(firstBytes == 1)
+        sink.bootScreenClosed()
+        sink.feed(Data("running\n".utf8))
+        #expect(firstBytes == 1 && sink.outputTail.isEmpty)
+        sink.restarted()
+        sink.feed(Data("rebooted\n".utf8))
+        #expect(firstBytes == 2 && sink.outputTail == "rebooted\n")
     }
 
     @Test func initsRecordOfAnAcceptedShutdownIsHeardOnceHoweverTheConsoleSplitsIt() {

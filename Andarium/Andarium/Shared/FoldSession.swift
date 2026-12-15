@@ -119,7 +119,7 @@ struct RailStats: View {
         let readout = model.session.readout
         VStack(alignment: .leading, spacing: 7) {
             VStack(alignment: .leading, spacing: 2) {
-                metric("CPU", readout.cpuText)
+                metric("CPU", readout.cpuText, jit: model.runOnJit)
                 Sparkline(values: readout.history)
                     .frame(width: 52, height: 12)
             }
@@ -135,19 +135,25 @@ struct RailStats: View {
         .environment(\.colorScheme, .dark)
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery))
+        .accessibilityLabel(readout.spoken(memoryMiB: memoryMiB, recovery: recovery, jit: model.runOnJit))
         .onAppear { model.statistics(.pill, visible: true) }
         .onDisappear { model.statistics(.pill, visible: false) }
     }
 
     /// The titles are plain strings: the capsule says CPU, RAM, VRAM and FPS
-    /// in every language.
-    private func metric(_ title: String, _ value: String) -> some View {
+    /// in every language. `jit` puts the engine's bolt after the title, in the
+    /// title's own row, which the strip's column has room for.
+    private func metric(_ title: String, _ value: String, jit: Bool? = nil) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
+            HStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                #if !NO_JIT
+                if let jit { JitBolt(jit: jit) }
+                #endif
+            }
             Text(value)
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()

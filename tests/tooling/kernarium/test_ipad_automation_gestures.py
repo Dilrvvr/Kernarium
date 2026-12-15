@@ -45,11 +45,11 @@ def refused_by_parser(*arguments: str) -> bool:
 
 class OrientationTests(unittest.TestCase):
     def test_each_interface_orientation_is_sent_by_name(self) -> None:
-        for name in ("portrait", "portraitUpsideDown", "landscapeLeft",
-                     "landscapeRight"):
+        for name in ("portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRight"):
             with self.subTest(name=name):
-                self.assertEqual(command("orientation", name),
-                                 {"op": "orientation", "orientation": name})
+                self.assertEqual(
+                    command("orientation", name), {"op": "orientation", "orientation": name}
+                )
 
     def test_without_a_name_the_orientation_is_only_reported(self) -> None:
         self.assertEqual(command("orientation"), {"op": "orientation"})
@@ -65,18 +65,26 @@ class DragTests(unittest.TestCase):
     def test_a_drag_carries_both_points_and_its_timing(self) -> None:
         self.assertEqual(
             command("drag", "10", "20", "30.5", "40"),
-            {"op": "drag", "x1": 10.0, "y1": 20.0, "x2": 30.5, "y2": 40.0,
-             "press": 0.5, "hold": 0})
+            {"op": "drag", "x1": 10.0, "y1": 20.0, "x2": 30.5, "y2": 40.0, "press": 0.5, "hold": 0},
+        )
         self.assertEqual(
-            command("drag", "1", "2", "3", "4", "2", "--hold", "0.25",
-                    "--velocity", "300"),
-            {"op": "drag", "x1": 1.0, "y1": 2.0, "x2": 3.0, "y2": 4.0,
-             "press": 2.0, "hold": 0.25, "velocity": 300.0})
+            command("drag", "1", "2", "3", "4", "2", "--hold", "0.25", "--velocity", "300"),
+            {
+                "op": "drag",
+                "x1": 1.0,
+                "y1": 2.0,
+                "x2": 3.0,
+                "y2": 4.0,
+                "press": 2.0,
+                "hold": 0.25,
+                "velocity": 300.0,
+            },
+        )
 
     def test_the_target_application_is_chosen_by_bundle(self) -> None:
         options = automation.parse(
-            [*DEVICE, "--bundle", "com.apple.springboard",
-             "drag", "0", "0", "1", "1"])
+            [*DEVICE, "--bundle", "com.apple.springboard", "drag", "0", "0", "1", "1"]
+        )
         self.assertEqual(options.bundle, "com.apple.springboard")
 
     def test_negative_offsets_are_points_not_options(self) -> None:
@@ -84,9 +92,11 @@ class DragTests(unittest.TestCase):
         self.assertEqual(command("drag", "-5", "-6", "7", "8")["x1"], -5.0)
 
     def test_malformed_drags_are_refused(self) -> None:
-        for arguments in (("drag", "1", "2", "3", "4", "-1"),
-                          ("drag", "1", "2", "3", "4", "--hold", "-1"),
-                          ("drag", "1", "2", "3", "4", "--velocity", "0")):
+        for arguments in (
+            ("drag", "1", "2", "3", "4", "-1"),
+            ("drag", "1", "2", "3", "4", "--hold", "-1"),
+            ("drag", "1", "2", "3", "4", "--velocity", "0"),
+        ):
             with self.subTest(arguments=arguments):
                 with self.assertRaises(ValueError):
                     command(*arguments)
@@ -103,11 +113,11 @@ class CoordinateTapTests(unittest.TestCase):
         self.assertTrue(refused_by_parser("tap", "--x", "12"))
 
 
-
 class SiriTests(unittest.TestCase):
     def test_a_siri_request_carries_its_typed_text(self) -> None:
-        self.assertEqual(command("siri", "What time is it"),
-                         {"op": "siri", "text": "What time is it"})
+        self.assertEqual(
+            command("siri", "What time is it"), {"op": "siri", "text": "What time is it"}
+        )
 
     def test_a_siri_request_needs_text(self) -> None:
         self.assertTrue(refused_by_parser("siri"))

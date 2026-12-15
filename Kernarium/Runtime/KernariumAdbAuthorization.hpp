@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,6 +16,13 @@ namespace kernarium::adb {
  * release runtime carries neither the name nor this decision. */
 inline constexpr std::string_view requestVariable {
     "KERNARIUM_ANDROID_ADB_AUTH"};
+
+[[nodiscard]] inline bool permitsAppForward(
+    const char* request, bool external, bool tcp, std::uint16_t guestPort)
+{
+    return request == nullptr || std::string_view{request} != "0" ||
+        !external || !tcp || guestPort != 5555;
+}
 
 /* Whether every address a KERNARIUM_HOST_FORWARD specification would listen
  * on is loopback. The grammar is the SLiRP provider's

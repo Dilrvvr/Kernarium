@@ -37,8 +37,7 @@ ELFDATA2LSB = 1
 ET_REL = 1
 ET_EXEC = 2
 ET_DYN = 3
-TYPE_NAMES = {0: "none", ET_REL: "rel", ET_EXEC: "exec", ET_DYN: "dyn",
-              4: "core"}
+TYPE_NAMES = {0: "none", ET_REL: "rel", ET_EXEC: "exec", ET_DYN: "dyn", 4: "core"}
 
 EM_ARM = 40
 EM_AARCH64 = 183
@@ -111,15 +110,16 @@ def read_exact(stream, offset: int, length: int, what: str) -> bytes:
     return data
 
 
-def parse_segments(stream, header: bytes, bits: int) -> tuple[int, int, int,
-                                                            list[Segment]]:
+def parse_segments(stream, header: bytes, bits: int) -> tuple[int, int, int, list[Segment]]:
     if bits == 32:
-        (kind, machine, _, _, phoff, _, flags, _, phentsize, phnum) = \
-            struct.unpack_from("<HHIIIIIHHH", header, 16)
+        (kind, machine, _, _, phoff, _, flags, _, phentsize, phnum) = struct.unpack_from(
+            "<HHIIIIIHHH", header, 16
+        )
         layout, size = "<IIIIIIII", 32
     else:
-        (kind, machine, _, _, phoff, _, flags, _, phentsize, phnum) = \
-            struct.unpack_from("<HHIQQQIHHH", header, 16)
+        (kind, machine, _, _, phoff, _, flags, _, phentsize, phnum) = struct.unpack_from(
+            "<HHIQQQIHHH", header, 16
+        )
         layout, size = "<IIQQQQQQ", 56
     if phnum and phentsize != size:
         raise AuditError(f"unexpected program header size {phentsize}")
@@ -129,13 +129,10 @@ def parse_segments(stream, header: bytes, bits: int) -> tuple[int, int, int,
         for index in range(phnum):
             fields = struct.unpack_from(layout, table, index * size)
             if bits == 32:
-                (p_type, offset, vaddr, _, filesz, memsz, p_flags,
-                 align) = fields
+                (p_type, offset, vaddr, _, filesz, memsz, p_flags, align) = fields
             else:
-                (p_type, p_flags, offset, vaddr, _, filesz, memsz,
-                 align) = fields
-            segments.append(Segment(p_type, offset, vaddr, filesz, memsz,
-                                    p_flags, align))
+                (p_type, p_flags, offset, vaddr, _, filesz, memsz, align) = fields
+            segments.append(Segment(p_type, offset, vaddr, filesz, memsz, p_flags, align))
     return kind, machine, flags, segments
 
 
@@ -146,8 +143,7 @@ def read_c_string(blob: bytes, offset: int) -> str:
     return blob[offset:end].decode("utf-8", "surrogateescape")
 
 
-def parse_dynamic(stream, bits: int, segments: list[Segment]
-                  ) -> tuple[list[str], list[str]]:
+def parse_dynamic(stream, bits: int, segments: list[Segment]) -> tuple[list[str], list[str]]:
     dynamic = next((s for s in segments if s.kind == PT_DYNAMIC), None)
     if dynamic is None:
         return [], []
@@ -167,21 +163,19 @@ def parse_dynamic(stream, bits: int, segments: list[Segment]
     # segment that contains it.
     address = tags[DT_STRTAB]
     segment = next(
-        (s for s in segments
-         if s.kind == PT_LOAD and s.vaddr <= address < s.vaddr + s.filesz),
+        (s for s in segments if s.kind == PT_LOAD and s.vaddr <= address < s.vaddr + s.filesz),
         None,
     )
     if segment is None:
         raise AuditError("the dynamic string table is in no loaded segment")
-    strings = read_exact(stream, segment.offset + address - segment.vaddr,
-                         tags[DT_STRSZ], "dynamic strings")
-    needed = [read_c_string(strings, value)
-              for tag, value in values if tag == DT_NEEDED]
+    strings = read_exact(
+        stream, segment.offset + address - segment.vaddr, tags[DT_STRSZ], "dynamic strings"
+    )
+    needed = [read_c_string(strings, value) for tag, value in values if tag == DT_NEEDED]
     search = []
     for tag, value in values:
         if tag in (DT_RPATH, DT_RUNPATH):
-            search += [part for part in read_c_string(strings, value).split(":")
-                       if part]
+            search += [part for part in read_c_string(strings, value).split(":") if part]
     return needed, search
 
 
@@ -206,13 +200,10 @@ def parse_elf(path: Path) -> Elf | None:
         interpreter = None
         for segment in segments:
             if segment.kind == PT_INTERP:
-                raw = read_exact(stream, segment.offset, segment.filesz,
-                                 "interpreter")
-                interpreter = raw.split(b"\0", 1)[0].decode(
-                    "utf-8", "surrogateescape")
+                raw = read_exact(stream, segment.offset, segment.filesz, "interpreter")
+                interpreter = raw.split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
         needed, runpath = parse_dynamic(stream, bits, segments)
-    return Elf(bits, machine, kind, flags, segments, interpreter, needed,
-               runpath)
+    return Elf(bits, machine, kind, flags, segments, interpreter, needed, runpath)
 
 
 class Tree:
@@ -285,8 +276,7 @@ def library_directories(tree: Tree, multiarch: str) -> list[str]:
     configuration = tree.resolve("/etc/ld.so.conf")
     if configuration is not None:
         read_configuration(configuration)
-    for directory in (f"/lib/{multiarch}", f"/usr/lib/{multiarch}", "/lib",
-                      "/usr/lib"):
+    for directory in (f"/lib/{multiarch}", f"/usr/lib/{multiarch}", "/lib", "/usr/lib"):
         add(directory)
     return directories
 
@@ -299,29 +289,33 @@ class Row:
 
 
 def expand_origin(entry: str, origin: str, multiarch: str) -> str:
-    return (entry.replace("${ORIGIN}", origin).replace("$ORIGIN", origin)
-            .replace("${LIB}", f"lib/{multiarch}").replace("$LIB", "lib")
-            .replace("${PLATFORM}", "").replace("$PLATFORM", ""))
+    return (
+        entry.replace("${ORIGIN}", origin)
+        .replace("$ORIGIN", origin)
+        .replace("${LIB}", f"lib/{multiarch}")
+        .replace("$LIB", "lib")
+        .replace("${PLATFORM}", "")
+        .replace("$PLATFORM", "")
+    )
 
 
 def segment_problems(elf: Elf) -> list[str]:
     """The reasons the guest page cannot map the file's segments."""
-    loads = sorted((s for s in elf.segments if s.kind == PT_LOAD),
-                   key=lambda s: s.vaddr)
+    loads = sorted((s for s in elf.segments if s.kind == PT_LOAD), key=lambda s: s.vaddr)
     problems = []
     if any((s.vaddr - s.offset) % GUEST_PAGE for s in loads):
         problems.append("not-congruent")
     for before, after in zip(loads, loads[1:]):
-        shared = ((before.vaddr + before.memsz - 1) // GUEST_PAGE
-                  >= after.vaddr // GUEST_PAGE)
+        shared = (before.vaddr + before.memsz - 1) // GUEST_PAGE >= after.vaddr // GUEST_PAGE
         if shared and before.flags != after.flags:
             problems.append("shares-page")
             break
     return problems
 
 
-def audit_file(tree: Tree, relative: str, elf: Elf, options,
-               directories: list[str], runpaths: list[str]) -> list[str]:
+def audit_file(
+    tree: Tree, relative: str, elf: Elf, options, directories: list[str], runpaths: list[str]
+) -> list[str]:
     problems: list[str] = []
     if options.machine is not None:
         if elf.machine != MACHINES[options.machine]:
@@ -344,25 +338,24 @@ def audit_file(tree: Tree, relative: str, elf: Elf, options,
         # A library the loader already holds satisfies a later request for
         # its name, wherever the first request found it, so any RUNPATH of
         # the tree counts after the object's own and the default ones.
-        search = [expand_origin(entry, origin, multiarch)
-                  for entry in elf.runpath] + directories + runpaths
+        search = (
+            [expand_origin(entry, origin, multiarch) for entry in elf.runpath]
+            + directories
+            + runpaths
+        )
         for name in elf.needed:
-            candidates = [name] if "/" in name else [
-                f"{directory}/{name}" for directory in search]
-            if not any(tree.resolve(candidate) is not None
-                       for candidate in candidates):
+            candidates = [name] if "/" in name else [f"{directory}/{name}" for directory in search]
+            if not any(tree.resolve(candidate) is not None for candidate in candidates):
                 problems.append(f"needed-missing:{name}")
     return problems
 
 
 def audit_tree(root: Path, options) -> list[Row]:
     tree = Tree(root)
-    directories = library_directories(
-        tree, MULTIARCH.get(options.machine or "", ""))
+    directories = library_directories(tree, MULTIARCH.get(options.machine or "", ""))
     multiarch = MULTIARCH.get(options.machine or "", "")
     found: list[tuple[str, Elf]] = []
-    for directory, subdirectories, filenames in os.walk(root,
-                                                        followlinks=False):
+    for directory, subdirectories, filenames in os.walk(root, followlinks=False):
         subdirectories.sort()
         for filename in sorted(filenames):
             path = Path(directory, filename)
@@ -388,9 +381,10 @@ def audit_tree(root: Path, options) -> list[Row]:
             expanded = expand_origin(entry, origin, multiarch)
             if expanded not in runpaths:
                 runpaths.append(expanded)
-    rows = [Row(relative, elf,
-                audit_file(tree, relative, elf, options, directories, runpaths))
-            for relative, elf in found]
+    rows = [
+        Row(relative, elf, audit_file(tree, relative, elf, options, directories, runpaths))
+        for relative, elf in found
+    ]
     rows.sort(key=lambda row: row.path)
     return rows
 
@@ -430,13 +424,19 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--machine", choices=sorted(MACHINES),
-                        help="require every ELF to be for this machine")
-    parser.add_argument("--bits", type=int, choices=(32, 64), default=None,
-                        help="require this ELF class (default: the "
-                        "machine's usual class)")
-    parser.add_argument("--closed", action="store_true",
-                        help="require every DT_NEEDED to resolve in the tree")
+    parser.add_argument(
+        "--machine", choices=sorted(MACHINES), help="require every ELF to be for this machine"
+    )
+    parser.add_argument(
+        "--bits",
+        type=int,
+        choices=(32, 64),
+        default=None,
+        help="require this ELF class (default: the machine's usual class)",
+    )
+    parser.add_argument(
+        "--closed", action="store_true", help="require every DT_NEEDED to resolve in the tree"
+    )
     options = parser.parse_args(argv)
     if options.bits is None:
         options.bits = 32 if options.machine == "arm" else 64
@@ -459,11 +459,9 @@ def main(argv: list[str] | None = None) -> int:
     failed = [row for row in rows if row.problems]
     print(f"audited {len(rows)} ELF files")
     for row in failed:
-        print(f"audit-elf.py: {row.path}: {';'.join(row.problems)}",
-              file=sys.stderr)
+        print(f"audit-elf.py: {row.path}: {';'.join(row.problems)}", file=sys.stderr)
     if failed:
-        print(f"audit-elf.py: {len(failed)} of {len(rows)} ELF files failed",
-              file=sys.stderr)
+        print(f"audit-elf.py: {len(failed)} of {len(rows)} ELF files failed", file=sys.stderr)
         return 1
     return 0
 

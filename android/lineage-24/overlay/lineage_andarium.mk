@@ -392,8 +392,8 @@ PRODUCT_PACKAGES_EXCLUDE += \
     metrics_helper \
     sleep
 
-# TalkBack, Android's screen reader, and eSpeak NG, its voice: the image's
-# only speech engine. Both are built from source, from the pinned trees that
+# TalkBack is Android's screen reader. eSpeak NG is the default speech engine
+# and backs the optional wrapper. Both are built from pinned sources that
 # prepare-sources.sh materializes at external/talkback and external/espeak-ng
 # (third_party/accessibility).
 PRODUCT_PACKAGES += \
@@ -570,6 +570,7 @@ PRODUCT_PACKAGES += KernariumPinnerOverlay
 # TelephonyProvider requests MANAGE_APP_OPS_MODES itself (route p0034), which
 # TeleService otherwise brings to their shared uid.
 PRODUCT_PACKAGES += KernariumSms kernarium_sms_listener kernarium_sms_wake_script messaging TelephonyProvider
+PRODUCT_PACKAGES += kernarium_stream_relay
 
 # The host tells Android the shape of its screen (the cutouts and the rounded
 # corners) so that the system bars and the applications keep clear of them:
@@ -584,6 +585,10 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges=1
 # up in its final area; the property marks an image that does, which the
 # release manifest records as the boot option "edges".
 PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.display_edges_boot=1
+
+# The speech property names the host wire protocol major.
+PRODUCT_PACKAGES += KernariumSpeech kernarium_speech_relay
+PRODUCT_SYSTEM_EXT_PROPERTIES += ro.kernarium.speech=1
 
 # Once boot completes, a script saves the virtual Wi-Fi network (VirtWifi, open)
 # the first time, and saves it again on a boot before the station first joins it
@@ -674,6 +679,23 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_yuv_r
 PRODUCT_PACKAGES += kernarium_ahb_rgba_lock
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgba_lock
 
+# A 24-bit RGB hardware-buffer check: buffers of several sizes that only the GPU
+# touches are allocated, imported as textures and renderbuffers, written, sampled,
+# uploaded and copied, and read back with the alpha the format lacks reading as
+# opaque, and a buffer that the CPU could index at three bytes a pixel is refused
+# or reported unsupported, so an allocator that refuses the buffers an application
+# draws into, or lists one that it cannot allocate, fails the run.
+PRODUCT_PACKAGES += kernarium_ahb_rgb888
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgb888
+
+# A Vulkan surface-format check: instances of Vulkan 1.0 and 1.1, with the
+# extensions applications enable, list the formats of a window surface and
+# create a swapchain of each, and they call every properties2 query they are
+# given, so a loader that calls an entry point an instance does not have ends the
+# case that reached it and fails the run.
+PRODUCT_PACKAGES += kernarium_vk_surface_formats
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_vk_surface_formats
+
 # An EGL config check: it lists the configs, picks the one the hardware renderer
 # asks eglChooseConfig for (RGBA8888, no depth, eight bits of stencil) and
 # stencils in a pbuffer of it, so a guest that stores a window's stencil beside
@@ -681,6 +703,21 @@ PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_ahb_rgba_
 # run.
 PRODUCT_PACKAGES += kernarium_egl_configs
 PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_egl_configs
+
+# A check of the 10-bit and half-float render targets: it asks which EGL configs
+# ordinary and explicit requests get, renders into RGBA_1010102 and RGBA_FP16
+# through EGL and Vulkan, reads the values back and shows a window of each on
+# screen, so a guest that gives an 8-bit request one of them, stops offering
+# either or loses range or precision fails the run.
+PRODUCT_PACKAGES += kernarium_wide_render_targets
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += system/bin/kernarium_wide_render_targets
+
+# A check of CPU reads through ImageReader and Image.getPlanes(): it reads an
+# RGBA half-float image, and as controls 8-bit, 10-bit and YUV 4:2:0 ones,
+# through the layout each image reports, so a guest whose reader refuses or
+# misdescribes one of them fails the run. A Java tool started through
+# app_process like kernarium_oldapp (overlay/image_reader).
+PRODUCT_PACKAGES += kernarium_image_reader
 
 # Hardware video encoding and decoding. The host's VideoToolbox encoders and
 # decoders reach the guest as V4L2 stateful devices, and external/v4l2_codec2

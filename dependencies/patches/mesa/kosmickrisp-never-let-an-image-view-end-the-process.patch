@@ -1,7 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 26 Sep 2026 16:59:49 +0900
+Date: Thu, 3 Dec 2026 21:17:47 +0900
 Subject: [PATCH] kosmickrisp: never let an image view end the process
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Metal answers a texture view it cannot make with an assertion that
 aborts the process: a view type the source texture cannot be viewed as,
@@ -27,6 +30,8 @@ directly, so it runs in the assertion-enabled regression suite; the
 same views through vkCreateImageView are invalid usage the common
 runtime asserts on, so those cases run only in a build without
 assertions, as the driver ships.
+
+Register this topic’s test independently of skipped topics.
 ---
  src/kosmickrisp/bridge/mtl_texture.m          |  68 ++++
  src/kosmickrisp/vulkan/kk_image_view.c        |  50 ++-
@@ -36,10 +41,10 @@ assertions, as the driver ships.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_invalid_view_type.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_texture.m b/src/kosmickrisp/bridge/mtl_texture.m
-index 496ce143324596b2d1616ed0b0a6a36eac2057f5..e44a8309fab17e73f55b7c478fb45f407aa04ae1 100644
+index b4426dcf2f80c7956b40c706fc161ded30c9f2d2..9320029691f089126ac509fa07240d5de7d54aee 100644
 --- a/src/kosmickrisp/bridge/mtl_texture.m
 +++ b/src/kosmickrisp/bridge/mtl_texture.m
-@@ -64,6 +64,70 @@
+@@ -73,6 +73,70 @@
     return map[swizzle];
  }
  
@@ -110,7 +115,7 @@ index 496ce143324596b2d1616ed0b0a6a36eac2057f5..e44a8309fab17e73f55b7c478fb45f40
  mtl_texture *
  mtl_new_texture_view_with(mtl_texture *texture, const struct kk_view_layout *layout)
  {
-@@ -72,6 +136,8 @@
+@@ -81,6 +145,8 @@
        MTLTextureType type = mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
        NSRange levels = NSMakeRange(layout->base_level, layout->num_levels);
        NSRange slices = NSMakeRange(layout->base_array_layer, layout->array_len);
@@ -119,7 +124,7 @@ index 496ce143324596b2d1616ed0b0a6a36eac2057f5..e44a8309fab17e73f55b7c478fb45f40
        MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(mtl_texture_swizzle(layout->swizzle.red),
                                                                          mtl_texture_swizzle(layout->swizzle.green),
                                                                          mtl_texture_swizzle(layout->swizzle.blue),
-@@ -88,6 +154,8 @@
+@@ -97,6 +163,8 @@
        MTLTextureType type = mtl_texture_view_type(layout->view_type, layout->sample_count_sa);
        NSRange levels = NSMakeRange(layout->base_level, layout->num_levels);
        NSRange slices = NSMakeRange(layout->base_array_layer, layout->array_len);
@@ -129,7 +134,7 @@ index 496ce143324596b2d1616ed0b0a6a36eac2057f5..e44a8309fab17e73f55b7c478fb45f40
     }
  }
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694e74fdcb0 100644
+index 350bc77089d54ab376962a0c32a2250a4a9f5fa5..79065c1613bb9afc553d5f8b4ca3ba7450691273 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
 @@ -49,6 +49,22 @@ remove_1d_view_types(enum VkImageViewType type)
@@ -155,7 +160,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
  VkResult
  kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                     const VkImageViewCreateInfo *pCreateInfo)
-@@ -105,7 +121,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -109,7 +125,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
        assert(supported_format);
  
        struct kk_view_layout view_layout = {
@@ -164,7 +169,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
           .sample_count_sa = plane->layout.sample_count_sa,
           .format = {.pipe = p_format,
                      .mtl = supported_format->mtl_pixel_format},
-@@ -162,6 +178,11 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -166,6 +182,11 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
              mtl_handle = image->planes[image_plane].mtl_handle_array;
        }
  
@@ -176,7 +181,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
        /* Block texel view requires subresource aliasing. We do it here to avoid
         * having to create a texture for every possible subresource up-front */
        if (util_format_is_compressed(plane->layout.format.pipe) &&
-@@ -182,6 +203,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -186,6 +207,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
           mtl_handle = kk_image_plane_create_texture(plane, &subres_layout,
                                                      subres_offset_B);
@@ -185,7 +190,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
           view->planes[view_plane].mtl_handle_subres = mtl_handle;
  
           /* Adjust for new base texture pointing to subresource */
-@@ -196,6 +219,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -200,6 +223,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
             (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT))) {
           view->planes[view_plane].mtl_handle_sampled =
              mtl_new_texture_view_with(mtl_handle, &view_layout);
@@ -194,7 +199,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
           view->planes[view_plane].sampled_gpu_resource_id =
              mtl_texture_get_gpu_resource_id(
                 view->planes[view_plane].mtl_handle_sampled);
-@@ -207,10 +232,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -211,10 +236,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
              array_layout.view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
              view->planes[view_plane].mtl_handle_cube_array =
                 mtl_new_texture_view_with(mtl_handle, &array_layout);
@@ -207,7 +212,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
              view->planes[view_plane].cube_array_gpu_resource_id =
                 mtl_texture_get_gpu_resource_id(
                    view->planes[view_plane].mtl_handle_cube_array);
-@@ -225,6 +248,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -229,6 +252,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
           view->planes[view_plane].mtl_handle_storage =
              mtl_new_texture_view_with(mtl_handle, &view_layout);
@@ -216,7 +221,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
           view->planes[view_plane].storage_gpu_resource_id =
              mtl_texture_get_gpu_resource_id(
                 view->planes[view_plane].mtl_handle_storage);
-@@ -254,6 +279,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -258,6 +283,8 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                                         : original_type;
              view->planes[view_plane].mtl_handle_input =
                 mtl_new_texture_view_with(mtl_handle, &view_layout);
@@ -225,7 +230,7 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
           } else
              view->planes[view_plane].mtl_handle_input = mtl_retain(mtl_handle);
           if (view->planes[view_plane].mtl_handle_input)
-@@ -288,10 +315,23 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -292,10 +319,23 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                 renders_as_3d ? image->planes[image_plane].mtl_handle
                               : mtl_handle);
           }
@@ -250,13 +255,13 @@ index 682a65f74e339a2e50409a9c6e7f924a5b270070..2839fb35f7ebd2f921f2e3d318d71694
  
  void
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e04961696facc4df6466f4a7b6b55b81cd4152bd..ac065196b3c6d9094c1f3f029346001888c8c60b 100644
+index 313ea878aa7b8c23bb22913e5543cefe2fd2536a..2446ee116f21f63b3f717d70e43e5a570101242e 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -518,6 +518,26 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,26 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_invalid_view_type',
 +      executable(
@@ -278,7 +283,7 @@ index e04961696facc4df6466f4a7b6b55b81cd4152bd..ac065196b3c6d9094c1f3f0293460018
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_maintenance10_resolve',
+       'kosmickrisp_linear_input_attachment',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_invalid_view_type.c b/src/kosmickrisp/vulkan/tests/test_invalid_view_type.c
 new file mode 100644

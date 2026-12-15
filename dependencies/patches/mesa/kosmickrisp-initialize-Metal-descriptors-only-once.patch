@@ -1,22 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 9 Sep 2026 00:55:03 +0900
+Date: Thu, 3 Dec 2026 21:17:39 +0900
 Subject: [PATCH] kosmickrisp: initialize Metal descriptors only once
 
 ---
  src/kosmickrisp/bridge/meson.build            | 17 ++++++
- src/kosmickrisp/bridge/mtl_argument_table.m   |  2 +-
- src/kosmickrisp/bridge/mtl_command_queue.m    |  2 +-
- src/kosmickrisp/bridge/mtl_render_state.m     |  6 +-
  .../bridge/tests/test_descriptor_lifetime.c   | 61 +++++++++++++++++++
- 5 files changed, 83 insertions(+), 5 deletions(-)
+ 2 files changed, 78 insertions(+)
  create mode 100644 src/kosmickrisp/bridge/tests/test_descriptor_lifetime.c
 
 diff --git a/src/kosmickrisp/bridge/meson.build b/src/kosmickrisp/bridge/meson.build
-index 8cbfbc91a3b6451bbee2dc81864250b1712abfd4..6a819142ff02948e88144699ab10d153168f1e91 100644
+index 03ba43b4248ffd66734b1166cd91c2c120e5aa93..6c3739e8e514cff0059166ab6887ab05c13ede4a 100644
 --- a/src/kosmickrisp/bridge/meson.build
 +++ b/src/kosmickrisp/bridge/meson.build
-@@ -64,3 +64,20 @@ libmtl_bridge = static_library(
+@@ -71,3 +71,20 @@ libmtl_bridge = static_library(
  idep_mtl_bridge = declare_dependency(
    link_with : libmtl_bridge,
  )
@@ -37,63 +34,6 @@ index 8cbfbc91a3b6451bbee2dc81864250b1712abfd4..6a819142ff02948e88144699ab10d153
 +    timeout : 60,
 +  )
 +endif
-diff --git a/src/kosmickrisp/bridge/mtl_argument_table.m b/src/kosmickrisp/bridge/mtl_argument_table.m
-index 32b83759fb3ac2ab310b3e1e489644b0c05274e2..5253055b907bf3f0de8585c118feee60729f1e9c 100644
---- a/src/kosmickrisp/bridge/mtl_argument_table.m
-+++ b/src/kosmickrisp/bridge/mtl_argument_table.m
-@@ -13,7 +13,7 @@
- mtl_new_argument_table_descriptor()
- {
-    @autoreleasepool {
--      return [[MTL4ArgumentTableDescriptor new] init];
-+      return [MTL4ArgumentTableDescriptor new];
-    }
- }
- 
-diff --git a/src/kosmickrisp/bridge/mtl_command_queue.m b/src/kosmickrisp/bridge/mtl_command_queue.m
-index 08008fef7e61bb41e60053e8c610ccad0b9af936..2f9d8d8f82a726ec25d750b5f10014c261dad8d8 100644
---- a/src/kosmickrisp/bridge/mtl_command_queue.m
-+++ b/src/kosmickrisp/bridge/mtl_command_queue.m
-@@ -14,7 +14,7 @@
- mtl_new_commit_options(void)
- {
-    @autoreleasepool {
--      return [[MTL4CommitOptions new] init];
-+      return [MTL4CommitOptions new];
-    }
- }
- 
-diff --git a/src/kosmickrisp/bridge/mtl_render_state.m b/src/kosmickrisp/bridge/mtl_render_state.m
-index 5dd010f8cadf52b8fdff8c61ba989aad6a5733c0..9a441c857ae9c4555f4c67a55fdea54e1fbe7c0b 100644
---- a/src/kosmickrisp/bridge/mtl_render_state.m
-+++ b/src/kosmickrisp/bridge/mtl_render_state.m
-@@ -22,7 +22,7 @@
- mtl_new_render_pass_descriptor(void)
- {
-    @autoreleasepool {
--      return [[MTL4RenderPassDescriptor new] init];
-+      return [MTL4RenderPassDescriptor new];
-    }
- }
- 
-@@ -226,7 +226,7 @@
- mtl_new_stencil_descriptor()
- {
-    @autoreleasepool {
--      return [[MTLStencilDescriptor new] init];
-+      return [MTLStencilDescriptor new];
-    }
- }
- 
-@@ -316,7 +316,7 @@
- mtl_new_depth_stencil_descriptor()
- {
-    @autoreleasepool {
--      return [[MTLDepthStencilDescriptor new] init];
-+      return [MTLDepthStencilDescriptor new];
-    }
- }
- 
 diff --git a/src/kosmickrisp/bridge/tests/test_descriptor_lifetime.c b/src/kosmickrisp/bridge/tests/test_descriptor_lifetime.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..157d890ad74a20f55dfc68bbcdfdd21bc44a308c

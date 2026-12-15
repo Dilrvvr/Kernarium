@@ -435,8 +435,8 @@ public final class ChannelTest {
         }
     }
 
-    /** R23: the shipped server and the shipped entry point, with a payload the parser refuses. */
-    private static void emptyResult() throws Exception {
+    /** The shipped entry point handles discovery without reaching the record or the planner. */
+    private static void capabilityAndEmptyResult() throws Exception {
         final Path dir = Files.createTempDirectory("sms-empty-");
         try {
             final Rig rig = new Rig(dir);
@@ -451,9 +451,23 @@ public final class ChannelTest {
             a.ends = false;
             final Script b = new Script(queue.events).sends(HostFrame.encode(ok));
             b.ends = false;
+            final byte[] query = "2.sender-names".getBytes(StandardCharsets.US_ASCII);
+            final Script probe = new Script(queue.events).sends(HostFrame.encode(query));
+            final Script suffix = new Script(queue.events).sends(HostFrame.encode(
+                    "2.sender-names.extra".getBytes(StandardCharsets.US_ASCII)));
+            queue.conns.add(probe);
+            queue.conns.add(suffix);
             queue.conns.add(a);
             queue.conns.add(b);
             final Server server = server(queue, service, new ArrayList<>());
+            server.serveOne();
+            final byte[] capability = "2.sender-names.gsm7".getBytes(StandardCharsets.US_ASCII);
+            check(Arrays.equals(HostFrame.encode(capability), probe.written.toByteArray()), "GSM 7-bit capability");
+            check(files.ops.isEmpty(), "capability query touches no record");
+            same(0, rig.plans.get(), "capability query makes no plan");
+            server.serveOne();
+            check(Arrays.equals(frame("frame-answer-zero"), suffix.written.toByteArray()),
+                    "a suffixed capability query gets an empty answer");
             server.serveOne();
             check(Arrays.equals(frame("frame-answer-zero"), a.written.toByteArray()), "exactly the zero-length answer frame");
             check(files.ops.isEmpty(), "no record file was touched: " + files.ops);
@@ -876,7 +890,7 @@ public final class ChannelTest {
         framing();
         handlerResults();
         order();
-        emptyResult();
+        capabilityAndEmptyResult();
         givenDescriptor();
         System.exit(Checks.finish());
     }

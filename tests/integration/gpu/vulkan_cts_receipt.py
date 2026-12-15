@@ -23,21 +23,15 @@ import patch_series  # noqa: E402
 
 
 RECEIPT_PATH = Path(__file__).resolve().with_name("vulkan_cts_receipt.json")
-SCHEMA_PATH = Path(__file__).resolve().with_name(
-    "vulkan_cts_future_receipt.schema.json"
-)
+SCHEMA_PATH = Path(__file__).resolve().with_name("vulkan_cts_future_receipt.schema.json")
 METADATA_ROOT = REPO_ROOT / "tools/rootfs/vulkan"
-MANDATORY_CASES_PATH = Path(__file__).resolve().with_name(
-    "vulkan_cts_mandatory_1_4_6_2.txt"
-)
-EXPECTED_IMAGE_SHA256 = "757c0222fea1bea9426213f446f8cc7e6ae5d220dcfb93be8fb82ca7ce7be8fc"
+MANDATORY_CASES_PATH = Path(__file__).resolve().with_name("vulkan_cts_mandatory_1_4_6_2.txt")
+EXPECTED_IMAGE_SHA256 = "728cc39d2456f83e8af49a6780a99250cc31175dfd3253d9ab67e29a46884483"
 EXPECTED_IMAGE_SIZE = 8_589_934_592
 EXPECTED_IMAGE_UUID = "2240061a-2b64-4626-b8bf-dd0f9993a4a9"
 EXPECTED_BASE_SHA256 = "73e36c063e8374b68bdaca992f789d41dda59e159fd4b426dbbb5515dcf84c91"
 EXPECTED_CTS_BUILD_ID = "bd277a83570fdcb78b7ca517aff035291e5a5190"
-EXPECTED_CTS_RELEASE = (
-    "vulkan-cts-1.4.6.2-2-gfd3b1e6a27189ae5bdc6b2f8cce38b0d130222ca"
-)
+EXPECTED_CTS_RELEASE = "vulkan-cts-1.4.6.2-2-gfd3b1e6a27189ae5bdc6b2f8cce38b0d130222ca"
 EXPECTED_LOADER_BUILD_ID = "99f7dbb91bffb92392b22ad3ff624c6bb7d9fa0d"
 EXPECTED_LOADER_RUNTIME = "/usr/lib/aarch64-linux-gnu/libvulkan.so.1.4.363"
 EXPECTED_MESA_FILES = {
@@ -45,7 +39,7 @@ EXPECTED_MESA_FILES = {
     "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
     "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
     "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-    "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+    "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
     "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
     "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
     "/usr/share/drirc.d/00-mesa-defaults.conf",
@@ -61,7 +55,7 @@ EXPECTED_CLOSURE_CONSUMERS = {
     "/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so",
     "/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0.0.0",
     "/usr/lib/aarch64-linux-gnu/libGLX_mesa.so.0.0.0",
-    "/usr/lib/aarch64-linux-gnu/libgallium-26.2.6.so",
+    "/usr/lib/aarch64-linux-gnu/libgallium-26.3.1.so",
     "/usr/lib/aarch64-linux-gnu/libgbm.so.1.0.0",
     "/usr/lib/aarch64-linux-gnu/libvulkan.so.1.4.363",
     "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so",
@@ -229,9 +223,7 @@ def recorded_tree(lock: dict[str, str]) -> str:
 
 def verify_source_epoch(receipt: dict[str, Any]) -> None:
     """Check the shared source/series epoch without selecting an image or build."""
-    locks = {
-        row["component"]: row for row in read_tsv(METADATA_ROOT / "sources.tsv")
-    }
+    locks = {row["component"]: row for row in read_tsv(METADATA_ROOT / "sources.tsv")}
     for field, component in (
         ("protocol", "venus-protocol"),
         ("mesa", "mesa"),
@@ -253,33 +245,52 @@ def verify_source_epoch(receipt: dict[str, Any]) -> None:
             fail(f"{field} is not explicitly patched")
     generation = receipt["protocol"].get("generation")
     if not isinstance(generation, dict) or set(generation) != {
-            "configure_argv", "registry_sha256", "driver_headers"}:
+        "configure_argv",
+        "registry_sha256",
+        "driver_headers",
+    }:
         fail("protocol generation identity is absent or malformed")
-    if generation["registry_sha256"] != "55ec60950cfb18c3575dcf5fd52741b2bb70eb1e466408f803a91049973ee6fb":
+    if (
+        generation["registry_sha256"]
+        != "55ec60950cfb18c3575dcf5fd52741b2bb70eb1e466408f803a91049973ee6fb"
+    ):
         fail("protocol generation registry differs from the pinned SDK")
     argv = generation["configure_argv"]
     headers = generation["driver_headers"]
     sdk_option = "-Dvulkan-headers-dir="
-    if (not isinstance(argv, list) or len(argv) != 6 or
-            any(not isinstance(value, str) or not value for value in argv) or
-            argv[:2] != ["meson", "setup"] or
-            argv[4] not in {"--wrap-mode=nofallback", "--wrap-mode=nodownload"} or
-            not argv[5].startswith(sdk_option)):
+    if (
+        not isinstance(argv, list)
+        or len(argv) != 6
+        or any(not isinstance(value, str) or not value for value in argv)
+        or argv[:2] != ["meson", "setup"]
+        or argv[4] not in {"--wrap-mode=nofallback", "--wrap-mode=nodownload"}
+        or not argv[5].startswith(sdk_option)
+    ):
         fail("protocol generation command is not the exact offline Meson setup")
     definitions = load_json(SCHEMA_PATH)["$defs"]
     path_pattern = definitions["protocolInputPath"]["pattern"]
-    for field, value in (("build", argv[2]), ("source", argv[3]),
-                         ("SDK", argv[5][len(sdk_option):])):
+    for field, value in (
+        ("build", argv[2]),
+        ("source", argv[3]),
+        ("SDK", argv[5][len(sdk_option) :]),
+    ):
         if re.fullmatch(path_pattern, value) is None:
             fail(f"protocol generation {field} directory is not a normalized absolute path")
     mesa_argv = receipt["mesa"].get("configure_argv")
-    if (not isinstance(mesa_argv, list) or
-            any(not isinstance(value, str) or not value for value in mesa_argv)):
+    if not isinstance(mesa_argv, list) or any(
+        not isinstance(value, str) or not value for value in mesa_argv
+    ):
         fail("Mesa protocol generation binding command is malformed")
     # Count split -D spellings too, so they cannot hide a duplicate override.
-    bindings = [value for value in mesa_argv if value.partition("=")[0] in {
-        "-Dvenus-protocol-dir", "venus-protocol-dir",
-    }]
+    bindings = [
+        value
+        for value in mesa_argv
+        if value.partition("=")[0]
+        in {
+            "-Dvenus-protocol-dir",
+            "venus-protocol-dir",
+        }
+    ]
     if bindings != [f"-Dvenus-protocol-dir={argv[2]}"]:
         fail("Mesa protocol generation binding must name the generated build exactly once")
     expected_headers = definitions["protocolDriverHeader"]["enum"]
@@ -331,7 +342,7 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
 
     mesa = receipt["mesa"]
     if (
-        mesa.get("release") != "mesa-26.2.6"
+        mesa.get("release") != "mesa-26.3.1"
         or mesa.get("install_prefix") != "/usr"
         or mesa.get("reported_api_version") != "1.4.363"
         or mesa.get("portability_driver") is not False
@@ -395,9 +406,10 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
         "/opt/vk-gl-cts/vulkan/vulkan",
         "/opt/vk-gl-cts/vulkan/vk-default",
     }
-    if not isinstance(resources, list) or {
-        row.get("path") for row in resources if isinstance(row, dict)
-    } != expected_resources:
+    if (
+        not isinstance(resources, list)
+        or {row.get("path") for row in resources if isinstance(row, dict)} != expected_resources
+    ):
         fail("CTS resource closure changed")
     for index, row in enumerate(resources):
         if not isinstance(row, dict) or set(row) != {
@@ -454,9 +466,10 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
         fail("mustpass receipt shape changed")
     top_level = file_record(mustpass["top_level"], "mustpass.top_level")
     mandatory = file_record(mustpass["mandatory"], "mustpass.mandatory")
-    if top_level["path"] != "/opt/vk-gl-cts/vulkan/vk-default.txt" or mandatory[
-        "path"
-    ] != "/opt/vk-gl-cts/vulkan/vk-fraction-mandatory-tests.txt":
+    if (
+        top_level["path"] != "/opt/vk-gl-cts/vulkan/vk-default.txt"
+        or mandatory["path"] != "/opt/vk-gl-cts/vulkan/vk-fraction-mandatory-tests.txt"
+    ):
         fail("mustpass entry paths changed")
     mandatory_cases = [
         line
@@ -490,9 +503,11 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
 
     oracle = receipt["runner_oracle"]
     oracle_source = load_json(METADATA_ROOT / "status-oracle.json")
-    if not isinstance(oracle, dict) or oracle.get("successful") != oracle_source.get(
-        "successful"
-    ) or oracle.get("always_failure") != oracle_source.get("always_failure"):
+    if (
+        not isinstance(oracle, dict)
+        or oracle.get("successful") != oracle_source.get("successful")
+        or oracle.get("always_failure") != oracle_source.get("always_failure")
+    ):
         fail("runner status oracle changed")
     if oracle.get("qualification_authority") is not False:
         fail("runner oracle claims qualification authority")
@@ -500,17 +515,13 @@ def validate_receipt(path: Path = RECEIPT_PATH) -> dict[str, Any]:
     if (
         oracle_file["path"] != "/usr/share/uml-vulkan/status-oracle.json"
         or oracle_file["sha256"]
-        != hashlib.sha256(
-            (METADATA_ROOT / "status-oracle.json").read_bytes()
-        ).hexdigest()
+        != hashlib.sha256((METADATA_ROOT / "status-oracle.json").read_bytes()).hexdigest()
     ):
         fail("installed status oracle identity changed")
 
     exclusions = [
         line
-        for line in (METADATA_ROOT / "exclusions.txt").read_text(
-            encoding="utf-8"
-        ).splitlines()
+        for line in (METADATA_ROOT / "exclusions.txt").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     ]
     if receipt["exclusions"] != exclusions:

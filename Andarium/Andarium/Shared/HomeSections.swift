@@ -193,15 +193,14 @@ struct RowDivider: View {
 
 // MARK: System
 
-/// The guest's system in one section, as four rows of one shape: CPU and
+/// The guest's system in one section, as rows of one shape: CPU and
 /// memory states the vCPUs and RAM, with Edit opening the sheet that changes
-/// them; Resolution states the guest's display, with Change opening its
-/// choices (`ResolutionRow`); Storage states what the guest holds of its
-/// capacity under a bar, with Resize; Snapshots states how many there are and
-/// the space they use, with Manage opening them. Where the device offers it
-/// (`AppModel.offersScreenArea`), the row that says how much of the screen the
-/// guest takes follows Resolution, which it changes the pixels of
-/// (`ScreenAreaRow`).
+/// them; Display states the guest's resolution and how much of the screen it
+/// takes, with Change opening their choices (`DisplayRow`); Storage states what
+/// the guest holds of its capacity under a bar, with Resize; Snapshots states
+/// how many there are and the space they use, with Manage opening them. Where
+/// the install has virtual machines to choose from, the Profiles row takes
+/// the place of Snapshots (`ProfilesRow`), with its notes beneath the section.
 struct SystemSection: View {
     @Environment(AppModel.self) private var model
 
@@ -217,15 +216,20 @@ struct SystemSection: View {
                     )
                 )
                 RowDivider()
-                ResolutionRow()
-                if model.offersScreenArea {
-                    RowDivider()
-                    ScreenAreaRow()
+                DisplayRow()
+                RowDivider()
+                StorageRow(
+                    guest: guest, atLargestSize: model.guestIsAtLargestStorageSize, resize: { model.resizeStorage() })
+                RowDivider()
+                if let switcher = model.machines {
+                    ProfilesRow(switcher: switcher)
+                } else {
+                    SnapshotsRow()
                 }
-                RowDivider()
-                StorageRow(guest: guest, stops: model.capacityStopsGiB, resize: { model.sheet = .resize })
-                RowDivider()
-                SnapshotsRow()
+            } footer: {
+                if let switcher = model.machines {
+                    ProfileNotes(switcher: switcher)
+                }
             }
         }
     }
@@ -244,7 +248,12 @@ struct SystemRowButton {
     var accessibilityName: String?
     /// What VoiceOver says the button does, when its name does not.
     var accessibilityHint: String?
+    /// What Voice Control answers to, when the name VoiceOver says is not what is drawn; empty: that name.
+    var inputLabels: [String] = []
     var isEnabled = true
+    /// Drawn as `isEnabled: false` is, and still tapped and read as an ordinary
+    /// button: the action tells the person why there is nothing more to do.
+    var looksDisabled = false
     let action: () -> Void
 
     static let edit = String(localized: "Edit")
@@ -265,11 +274,18 @@ extension VerticalAlignment {
     /// The middle of a row's title and the line under it. The icon tile and
     /// the button centre on it, so what hangs below the text (a bar and a
     /// note) never moves them off the words they belong to.
-    fileprivate static let headerCenter = VerticalAlignment(HeaderCenterID.self)
+    static let headerCenter = VerticalAlignment(HeaderCenterID.self)
+}
+
+/// A second line under a row's line, in the accent colour where it says what
+/// the next start does.
+struct SystemRowNote {
+    let text: String
+    var accented = false
 }
 
 /// One row of the Virtual machine section: the icon tile, the title with one
-/// line under it, anything further under that line in the same column (a bar,
+/// line under it (or two), anything further under that in the same column (a bar,
 /// a note), and the row's button at the end. The text column reads as one
 /// accessibility element; the button is the other.
 struct SystemRow<Below: View>: View {
@@ -280,6 +296,7 @@ struct SystemRow<Below: View>: View {
     /// What VoiceOver reads for the title and the line under it, where
     /// the written line does not read well.
     var spoken: String?
+    var note: SystemRowNote?
     @ViewBuilder var below: Below
 
     var body: some View {
@@ -308,39 +325,101 @@ struct SystemRow<Below: View>: View {
             Text(subtitle)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+            if let note {
+                Text(note.text)
+                    .font(.footnote)
+                    .foregroundStyle(note.accented ? Color.accentColor : Color.secondary)
+            }
         }
         .modifier(SpokenLine(text: spoken))
     }
 
+    @ViewBuilder
     private var capsule: some View {
-        Button(action: button.action) {
-            ZStack {
-                ForEach(SystemRowButton.allTitles, id: \.self) { Text($0).hidden() }
-                Text(button.title)
+        if button.looksDisabled {
+            // Drawn by a disabled button, so that it is the system's own
+            // disabled look, and tapped through a clear one over it, which
+            // is the one VoiceOver reads.
+            Button(action: {}) {
+                SystemCapsule(title: button.title, isEnabled: false)
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(button.isEnabled ? Color.accentColor : Color(.tertiaryLabel))
-            .padding(.horizontal, 16)
-            .frame(minHeight: 34)
-            .background(
-                button.isEnabled ? Color.accentColor.opacity(0.13) : Color(.quaternarySystemFill),
-                in: .capsule
-            )
-            .contentShape(.capsule)
-            .fixedSize()
+            .buttonStyle(.plain)
+            .disabled(true)
+            .accessibilityHidden(true)
+            .overlay {
+                Button(action: button.action) {
+                    Color.clear.contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .modifier(RowButtonAccessibility(button: button))
+            }
+        } else {
+            Button(action: button.action) {
+                SystemCapsule(title: button.title, isEnabled: button.isEnabled)
+            }
+            .buttonStyle(.plain)
+            .disabled(!button.isEnabled)
+            .modifier(RowButtonAccessibility(button: button))
         }
-        .buttonStyle(.plain)
-        .disabled(!button.isEnabled)
-        .accessibilityIdentifier(button.identifier)
-        .accessibilityLabel(button.accessibilityName ?? button.title)
-        .accessibilityHint(button.accessibilityHint ?? "")
+    }
+}
+
+/// What a row's button says to VoiceOver, to Voice Control and to a UI test.
+private struct RowButtonAccessibility: ViewModifier {
+    let button: SystemRowButton
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityIdentifier(button.identifier)
+            .accessibilityLabel(button.accessibilityName ?? button.title)
+            .accessibilityHint(button.accessibilityHint ?? "")
+            .modifier(VoiceControlNames(names: button.inputLabels))
+    }
+}
+
+private struct VoiceControlNames: ViewModifier {
+    let names: [String]
+
+    func body(content: Content) -> some View {
+        if names.isEmpty {
+            content
+        } else {
+            content.accessibilityInputLabels(names)
+        }
+    }
+}
+
+/// What a control at the end of a Virtual machine row draws: a capsule as wide
+/// as the widest title the section's buttons have (`SystemRowButton.allTitles`).
+struct SystemCapsule: View {
+    let title: String
+    var isEnabled = true
+
+    var body: some View {
+        ZStack {
+            ForEach(SystemRowButton.allTitles, id: \.self) { Text($0).hidden() }
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(isEnabled ? Color.accentColor : Color(.tertiaryLabel))
+        .padding(.horizontal, 16)
+        .frame(minHeight: 34)
+        .background(
+            isEnabled ? Color.accentColor.opacity(0.13) : Color(.quaternarySystemFill),
+            in: .capsule
+        )
+        .contentShape(.capsule)
+        .fixedSize()
     }
 }
 
 extension SystemRow where Below == EmptyView {
-    init(symbol: String, title: String, subtitle: String, spoken: String? = nil, button: SystemRowButton) {
+    init(
+        symbol: String, title: String, subtitle: String, spoken: String? = nil, note: SystemRowNote? = nil,
+        button: SystemRowButton
+    ) {
         self.init(
-            symbol: symbol, title: title, subtitle: subtitle, button: button, spoken: spoken,
+            symbol: symbol, title: title, subtitle: subtitle, button: button, spoken: spoken, note: note,
             below: { EmptyView() })
     }
 }
@@ -383,42 +462,33 @@ struct SnapshotsRow: View {
     }
 }
 
-/// Whether the next start of Android asks for the 120 Hz display
-/// (`AppModel.highRefreshOn`, kept for the install, off at first). It is read
-/// when Android starts and never during a run, so it is on Home, which shows
-/// only while no guest runs; the row is drawn only where the screen can show
-/// it (`AppModel.highRefreshOffered`), in Performance (`HomePerformanceSection`).
-struct HighRefreshRow: View {
+/// The row that stands for Snapshots where the install has virtual machines
+/// to choose from: which one is in use with its snapshots, the choice for the
+/// next start when it is another, and Manage, which opens the Profiles sheet.
+struct ProfilesRow: View {
     @Environment(AppModel.self) private var model
+    let switcher: VirtualMachineSwitcher
 
     var body: some View {
-        OptionRow(title: String(localized: "120 Hz"), symbol: "speedometer") {
-            Toggle("120 Hz", isOn: Binding(
-                get: { model.highRefreshOn },
-                set: { model.setHighRefresh($0) }
-            ))
-            .labelsHidden()
-            .accessibilityIdentifier("home-high-refresh-switch")
-        }
-        // VoiceOver says the note, which is beneath the group, and then the
-        // name, as it did when the note was in the cell.
-        .accessibilityLabel(HighRefreshWords.spoken)
-        // Voice Control matches the name alone, as it is on the screen.
-        .accessibilityInputLabels([String(localized: "120 Hz")])
-        .id("high-refresh")
+        let store = model.snapshots
+        let summary = ProfilesSummary(
+            inUse: switcher.inUseName,
+            snapshots: store.listing == nil ? nil : ProfileWords.snapshots(store.count, total: store.total),
+            next: switcher.isChangePending ? switcher.nextName : nil,
+            isReadable: switcher.isReadable)
+        SystemRow(
+            symbol: "square.stack.3d.up.fill", title: ProfileWords.title, subtitle: summary.line,
+            spoken: summary.spoken(), note: summary.note,
+            button: SystemRowButton(
+                title: SnapshotWords.manage, identifier: "home-profiles-manage",
+                accessibilityName: ProfileWords.manage,
+                inputLabels: [SnapshotWords.manage, ProfileWords.manage, ProfileWords.title],
+                action: { model.sheet = .profiles }
+            )
+        )
+        .task { await store.reload() }
+        .onAppear { switcher.refresh() }
     }
-}
-
-/// The note beneath the 120 Hz group.
-enum HighRefreshWords {
-    static let note = String(localized: "Smoother motion, more battery use.")
-    /// What VoiceOver says for the row: the note and the name.
-    static let spoken: String = "\(note), \(String(localized: "120 Hz"))"
-}
-
-/// The note beneath the 120 Hz group.
-struct HighRefreshNote: View {
-    var body: some View { SpokenNote(HighRefreshWords.note) }
 }
 
 // MARK: Capabilities
@@ -433,18 +503,20 @@ struct CapabilitiesSection: View {
 
     /// The rows, top to bottom; VoiceOver reads them in this order.
     enum Row: CaseIterable {
-        case location, microphone, camera, bluetooth, haptics
+        case location, microphone, camera, bluetooth, clipboard, haptics
     }
 
     /// The rows a device shows: Haptics only where there is a Taptic Engine
     /// to switch (an iPad, a Mac and the Simulator have none, and a switch
     /// that could do nothing is not shown), and Bluetooth only where it is
-    /// offered (`AppModel.bluetoothOffered`).
-    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool) -> [Row] {
+    /// offered (`AppModel.bluetoothOffered`), and Clipboard only where the
+    /// version and the release offer it (`AppModel.clipboardRowShown`).
+    static func rows(hapticsAvailable: Bool, bluetoothOffered: Bool, clipboardOffered: Bool = false) -> [Row] {
         Row.allCases.filter { row in
             switch row {
             case .haptics: hapticsAvailable
             case .bluetooth: bluetoothOffered
+            case .clipboard: clipboardOffered
             case .location, .microphone, .camera: true
             }
         }
@@ -453,7 +525,9 @@ struct CapabilitiesSection: View {
     var body: some View {
         if model.guest != nil {
             HomeSection(title: "Capabilities") {
-                let rows = Self.rows(hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered)
+                let rows = Self.rows(
+                    hapticsAvailable: model.hapticsAvailable, bluetoothOffered: model.bluetoothOffered,
+                    clipboardOffered: model.clipboardRowShown)
                 ForEach(Array(rows.enumerated()), id: \.element) { index, row in
                     if index > 0 { RowDivider() }
                     switch row {
@@ -461,6 +535,7 @@ struct CapabilitiesSection: View {
                     case .microphone: MicrophoneRow()
                     case .camera: CameraRow()
                     case .bluetooth: BluetoothRow()
+                    case .clipboard: ClipboardRow()
                     case .haptics: HapticsRow()
                     }
                 }
@@ -551,6 +626,25 @@ struct BluetoothRow: View {
             .accessibilityIdentifier("home-bluetooth-switch")
         }
         .accessibilityHint(BluetoothWords.hint(for: access))
+    }
+}
+
+/// Text copied in Android and on this device, from the next start. The switch
+/// is read when the guest starts and never during a run, so it is on Home,
+/// which shows only while no guest runs. Drawn only where automatic sync is
+/// offered (`ClipboardFeature`).
+struct ClipboardRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        OptionRow(title: ClipboardWords.title, symbol: "doc.on.clipboard") {
+            Toggle(ClipboardWords.title, isOn: Binding(
+                get: { model.clipboardShownOn },
+                set: { model.setClipboard($0) }
+            ))
+            .labelsHidden()
+            .accessibilityIdentifier("home-clipboard-switch")
+        }
     }
 }
 
@@ -721,44 +815,74 @@ extension View {
 // MARK: Performance
 
 /// Performance: what the guest runs with, in one section under one heading,
-/// as groups top to bottom, each a panel with its note beneath: "120 Hz" where
-/// the screen can show it (`AppModel.highRefreshOffered`), then JIT's status
+/// as rows top to bottom, each a panel with its note beneath: JIT's status
 /// where a build can have it (`AppModel.jitAvailable`). The heading is drawn
-/// once, above the first group that is drawn, and a group that is not offered
-/// leaves out its note with it; none offered draws nothing. The groups are
+/// once, above the first row (`rows`), and with no row the section draws
+/// nothing, heading included, whatever the reason there is none. The rows are
 /// closer together than two sections are. JIT is a status, not a switch: it
 /// turns on by itself when a debugger the person attached prepares it
 /// (`JitStatusGroup`), and where StikDebug can be opened its panel has the
 /// control that asks StikDebug to attach (`AppModel.jitTurnOnOffered`); its note
-/// says that JIT is experimental, in every state. AOT has no group: the
-/// translated libraries are always on.
+/// says that JIT is experimental, in every state. AOT has no row: the
+/// translated libraries are always on. "120 Hz" is in the Display sheet.
 struct HomePerformanceSection: View {
     @Environment(AppModel.self) private var model
+    #if !NO_JIT
+    @AccessibilityFocusState private var jitRowFocused: Bool
+    #endif
+
+    /// A row of the section, top to bottom.
+    enum Row: CaseIterable {
+        case jit
+    }
+
+    /// The rows the build and the state draw; the section is these and nothing
+    /// else, so a row that is left out here is left out of the section, and no
+    /// row leaves no section. The JIT row needs a build that has the JIT
+    /// (`AppModel.offersJit`: not the AltStore configuration's) and a runtime
+    /// that offers it.
+    static func rows(jitAvailable: Bool, offersJit: Bool) -> [Row] {
+        Row.allCases.filter { row in
+            switch row {
+            case .jit: offersJit && jitAvailable
+            }
+        }
+    }
 
     var body: some View {
-        if model.guest != nil, model.highRefreshOffered || model.jitAvailable {
+        let rows = Self.rows(jitAvailable: model.jitAvailable, offersJit: model.offersJit)
+        if model.guest != nil, !rows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Performance").homeSectionHeading()
                 VStack(alignment: .leading, spacing: Self.groupSpacing) {
-                    if model.highRefreshOffered {
-                        HomeGroup { HighRefreshRow() } footer: { HighRefreshNote() }
-                    }
-                    if model.jitAvailable {
+                    #if !NO_JIT
+                    if rows.contains(.jit) {
                         JitStatusGroup(
-                            look: model.jitStatus.state.look,
-                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil)
+                            look: model.jitLook,
+                            turnOn: model.jitTurnOnOffered ? { model.turnOnJit() } : nil,
+                            focused: $jitRowFocused)
                             // A debugger attached while Home was away, or from the
                             // computer, is served when Home shows.
                             .task { model.prepareJitIfAttached() }
+                            // After a Stop at the boot screen's question: VoiceOver
+                            // goes to the row, which says where JIT stands, once the
+                            // screen has scrolled to it (`HomeView`).
+                            .task(id: model.jitRowFocusPending) {
+                                guard model.jitRowFocusPending else { return }
+                                try? await Task.sleep(for: .milliseconds(600))
+                                jitRowFocused = true
+                                model.jitRowFocusPending = false
+                            }
                     }
+                    #endif
                 }
             }
             .id("performance")
         }
     }
 
-    /// The space between two groups of the section: half what Home leaves
-    /// between two sections, so that the groups read as one section.
+    /// The space between two rows of the section: half what Home leaves
+    /// between two sections, so that the rows read as one section.
     static let groupSpacing: CGFloat = 14
 }
 

@@ -1,50 +1,56 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 26 Oct 2026 16:34:32 +0900
+Date: Thu, 3 Dec 2026 21:17:49 +0900
 Subject: [PATCH] kosmickrisp: refuse an image, image view or buffer view of a
- format it has no description for
+ format it
 
-A Venus guest passes the create info of its application to the host driver as
-it is, and the host driver runs in the process the guest's machine lives in.
-vkCreateImage with VK_FORMAT_UNDEFINED, which is valid only for an image that
-names an external format, reached the layout of the image's first plane, where
-the format's entry in the driver's format table is read to choose the Metal
-pixel format. The table has no entry for it, and the missing entry was
-dereferenced: a guest that sent the format bare ended the host process with a
-segmentation fault.
+kosmickrisp: refuse an image, image view or buffer view of a format it
+has no description for
 
-Answer it with an error before the entry is read. The other formats the table
-does not describe are refused the same way.
+A Venus guest passes the create info of its application to the host
+driver as it is, and the host driver runs in the process the guest's
+machine lives in. vkCreateImage with VK_FORMAT_UNDEFINED, which is valid
+only for an image that names an external format, reached the layout of
+the image's first plane, where the format's entry in the driver's format
+table is read to choose the Metal pixel format. The table has no entry
+for it, and the missing entry was dereferenced: a guest that sent the
+format bare ended the host process with a segmentation fault.
 
-The same entry is read when a view is created, and there the check was an
-assert, which a release build compiles out. vkCreateBufferView with
+Answer it with an error before the entry is read. The other formats the
+table does not describe are refused the same way.
+
+The same entry is read when a view is created, and there the check was
+an assert, which a release build compiles out. vkCreateBufferView with
 VK_FORMAT_UNDEFINED or VK_FORMAT_R8G8B8_UNORM ended the host in
 kk_CreateBufferView, and vkCreateImageView of an RGBA8 image with
-VK_FORMAT_R8G8B8_UNORM in kk_image_view_init, while the guest's call returned
-success, since Venus creates views asynchronously. Both now release what they
-made and return VK_ERROR_FORMAT_NOT_SUPPORTED; the handle is never registered,
-so the first command that names it ends that guest context's decoder, and the
-host and every other context keep running.
+VK_FORMAT_R8G8B8_UNORM in kk_image_view_init, while the guest's call
+returned success, since Venus creates views asynchronously. Both now
+release what they made and return VK_ERROR_FORMAT_NOT_SUPPORTED; the
+handle is never registered, so the first command that names it ends that
+guest context's decoder, and the host and every other context keep
+running.
 
-test_undescribed_format (the former test_undefined_image_format) creates an
-image of the undefined format with both tilings, views of R8G8B8_UNORM and
-R8G8B8_SRGB over a mutable RGBA8 image, and buffer views of UNDEFINED and
-R8G8B8_UNORM, and requires an error and a null handle for each; a view of the
-same image in RGBA8 SRGB and a buffer view in R32_UINT must still be created.
-It ends the test process on the previous driver.
+test_undescribed_format (the former test_undefined_image_format) creates
+an image of the undefined format with both tilings, views of
+R8G8B8_UNORM and R8G8B8_SRGB over a mutable RGBA8 image, and buffer
+views of UNDEFINED and R8G8B8_UNORM, and requires an error and a null
+handle for each; a view of the same image in RGBA8 SRGB and a buffer
+view in R32_UINT must still be created. It ends the test process on the
+previous driver.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Register the format validation test in the current explicit public API
+test list.
 ---
  src/kosmickrisp/vulkan/kk_buffer_view.c       |  12 +-
  src/kosmickrisp/vulkan/kk_image_layout.c      |   9 ++
  src/kosmickrisp/vulkan/kk_image_view.c        |  12 +-
- src/kosmickrisp/vulkan/meson.build            |   1 +
+ src/kosmickrisp/vulkan/meson.build            |  14 ++
  .../vulkan/tests/test_undescribed_format.c    | 146 ++++++++++++++++++
- 5 files changed, 178 insertions(+), 2 deletions(-)
+ 5 files changed, 191 insertions(+), 2 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_undescribed_format.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index dc3d39977a31268a5c6c9eddb959153d537bb0a6..3998a631bb2b367447dd21397cbef9583133375f 100644
+index caf1ab2a42f4817cb816e92dd0cd7d98c4f2fddd..939c6ffba2bc2aca9b3b257fb19fdbc4eb275089 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -93,7 +93,17 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
@@ -67,12 +73,12 @@ index dc3d39977a31268a5c6c9eddb959153d537bb0a6..3998a631bb2b367447dd21397cbef958
     /* If we reached here, we support reading at least */
     enum mtl_texture_usage usage = MTL_TEXTURE_USAGE_SHADER_READ;
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.c b/src/kosmickrisp/vulkan/kk_image_layout.c
-index 880b23c72df84448bb8b9e8efb3324cbc25ffc5f..8cb371445b100e658440d0f70708ecfbbb8305d6 100644
+index 5256156867e39f81994b50f4d771659bbd3e708c..aa1b767586fa763ba2348ccd98455d20b14aae48 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.c
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.c
-@@ -244,6 +244,15 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
-                      const uint8_t height_scale, struct kk_image_layout *layout)
+@@ -299,6 +299,15 @@ kk_image_layout_init(const struct kk_device *dev, const struct vk_image *image,
  {
+    const struct kk_physical_device *pdev = kk_device_physical(dev);
     const struct kk_va_format *supported_format = kk_get_va_format(format);
 +
 +   /* A format this driver has no description of has no Metal pixel format to
@@ -87,10 +93,10 @@ index 880b23c72df84448bb8b9e8efb3324cbc25ffc5f..8cb371445b100e658440d0f70708ecfb
     layout->width_px = image->extent.width / width_scale;
     layout->height_px = image->extent.height / height_scale;
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 2839fb35f7ebd2f921f2e3d318d71694e74fdcb0..5e1fa330a9212010b3c33dd6e0a4b76ade8e8fc8 100644
+index 79065c1613bb9afc553d5f8b4ca3ba7450691273..f40377a09c29cbeacb93c6cd95adf11b0d178038 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
-@@ -118,7 +118,17 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -122,7 +122,17 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
  
        view->planes[view_plane].format = p_format;
        const struct kk_va_format *supported_format = kk_get_va_format(p_format);
@@ -110,17 +116,30 @@ index 2839fb35f7ebd2f921f2e3d318d71694e74fdcb0..5e1fa330a9212010b3c33dd6e0a4b76a
        struct kk_view_layout view_layout = {
           .view_type = kk_image_view_metal_type(image, view),
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5f41943785753ac3b25df372267c7dd25fae10c1..7d71dd22b383a7e1d89c9bd7c5d15293300f355d 100644
+index 0b4489f6b057a4d0e5c31a3776532b9b13adaca6..a485ed48dd34884b8fb45c89788e604913f1621f 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -403,6 +403,7 @@ if with_tests
-       ['texel_buffer_bounds', []],
-       ['address_binding_planes', []],
-       ['drm_plane_offset', []],
-+      ['undescribed_format', []],
-       ['query_pool_lifetime', ['NSZombieEnabled=YES']],
-     ]
-       test(
+@@ -333,6 +333,20 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 60,
+     )
++
++    test(
++      'kosmickrisp_undescribed_format',
++      executable(
++        'test_kosmickrisp_undescribed_format',
++        files('tests/test_undescribed_format.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [idep_vulkan_runtime_headers],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
+     test(
+       'kosmickrisp_geometry_primitive_id_link',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_undescribed_format.c b/src/kosmickrisp/vulkan/tests/test_undescribed_format.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..7620f3c01008c7f1421e7597eef354830beebf5c

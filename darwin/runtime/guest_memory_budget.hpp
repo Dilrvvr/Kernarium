@@ -50,7 +50,9 @@
  * alone, and answers every size, default and bound from the resulting
  * ceiling; every other process is answered as it was before. A process with no
  * room for even the smallest guest's window has a ceiling of zero: it admits
- * no size, offers none and has no default, and a start there is refused.
+ * no size, offers none and has no default, and a start there is refused. One
+ * whose run holds a guest is held to the lesser of that and
+ * limited_address_space_guest_memory_maximum_mib, whatever the run holds.
  *
  * Header-only and standard library only, so the application's loader includes
  * it too and answers the settings without the runtime, which is loaded once
@@ -135,6 +137,17 @@ inline constexpr std::uint64_t native_window_fixed_bytes =
  * host makes once the guest runs. A process that finds neither ends. */
 inline constexpr std::uint64_t address_space_reserve_bytes =
 	::uml::memory::device_heap_region_bytes + (std::uint64_t{64} << 20);
+
+/* The most guest RAM, in MiB, a process whose address space is limited (it has
+ * a measured run, platform::os_limited_free_address_run) offers and admits
+ * whatever its run holds a window of: the offered maximum, the default and
+ * every other size follow the lesser of this and the run's own figure
+ * (address_space_guest_memory_mib). The libraries the process loads after the
+ * run is measured and the mappings the host makes while a guest runs take the
+ * room that a larger window leaves in a run of a few GiB. Every other process
+ * is answered as it was before. */
+inline constexpr std::uint32_t limited_address_space_guest_memory_maximum_mib =
+	1536;
 
 /* The default guest RAM of a new guest: a multiple of 512 MiB within this
  * range (default_guest_memory_mib). Its top is no cap on what is offered: it
@@ -299,6 +312,137 @@ inline constexpr LaunchMemorySet launch_memory_set =
 inline constexpr LaunchMemorySet maximum_memory_set =
 	launch_memory_mib(0, 0, 0);
 
+/* The x86-64 JIT's code cache, which only the x86-64 runtime that runs the
+ * FEXCore JIT carries (DARWIN_UML_X86_64_JIT), takes more than the gadget
+ * cache's c(v, G) on a device with the memory to give it: the arm64 products,
+ * Android and every host that sets no limit keep c(v, G) alone.
+ *
+ *     J(v, G, L) = c(v, G) + j(L)
+ *     E_x86(v, G, L) = E(v, G) + j(L)
+ *
+ * j(L) is read from ONE table, below: the largest step whose limit is at most
+ * L, and zero under the first. The table is the whole policy: moving to
+ * another amount or another threshold changes its entries and nothing else.
+ * J is the whole-process budget the JIT's geometry divides among the vCPUs
+ * (cpu/x86_64/jit/jit_cache_geometry.hpp). E_x86 is E with j(L) added to
+ * E_rest, which is what x86_launch_memory_set returns: the GPU budget, the
+ * default guest RAM and the offered maximum of the x86-64 runtime take their
+ * launch set from there, so a step that raises j lowers B and, from a step
+ * large enough, the default. */
+struct X86JitCacheStep final {
+	/* The process limit L, in MiB, from which the step applies. */
+	std::uint32_t limit_mib;
+	/* The MiB the code cache takes beyond c(v, G). */
+	std::uint32_t extra_mib;
+};
+
+/* Whether a table's limits ascend strictly: x86_jit_cache_extra takes the
+ * last step whose limit is at most L, so a table out of order or with two
+ * steps at one limit would answer by its order rather than its values. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr bool x86_jit_cache_steps_ascend(
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	for (std::size_t index = 1; index < Steps; ++index)
+		if (table[index].limit_mib <= table[index - 1].limit_mib)
+			return false;
+	return true;
+}
+
+inline constexpr std::array<X86JitCacheStep, 2> x86_jit_cache_steps{{
+	{5632, 128},
+	{8192, 256},
+}};
+static_assert(x86_jit_cache_steps_ascend(x86_jit_cache_steps),
+	"the limits of the x86-64 JIT's cache steps ascend and are distinct");
+
+/* j(L), in bytes, under a table of steps in ascending limits (the named one,
+ * unless a test states another). A limit of zero, which is no limit, gets no
+ * step: the host that sets none keeps the gadget cache's budget. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr std::uint64_t x86_jit_cache_extra(
+	std::uint64_t memory_limit,
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	if (memory_limit == 0)
+		return 0;
+	const std::uint64_t limit_mib = memory_limit / mebibyte;
+	std::uint64_t extra_mib = 0;
+	for (const auto &step : table)
+		if (limit_mib >= step.limit_mib)
+			extra_mib = step.extra_mib;
+	return extra_mib * mebibyte;
+}
+
+[[nodiscard]] constexpr std::uint64_t x86_jit_cache_extra(
+	std::uint64_t memory_limit) noexcept
+{
+	return x86_jit_cache_extra(memory_limit, x86_jit_cache_steps);
+}
+
+/* J(v, G, L): the whole-process budget of the x86-64 JIT's code cache for a
+ * guest of `guest_memory` bytes under `memory_limit` bytes at `executors`
+ * vCPUs. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr std::size_t x86_jit_cache_budget(
+	std::size_t guest_memory, std::size_t memory_limit, unsigned executors,
+	const std::array<X86JitCacheStep, Steps> &table) noexcept
+{
+	return gadget_cache_budget(guest_memory, memory_limit, executors) +
+		static_cast<std::size_t>(x86_jit_cache_extra(memory_limit, table));
+}
+
+[[nodiscard]] constexpr std::size_t x86_jit_cache_budget(
+	std::size_t guest_memory, std::size_t memory_limit,
+	unsigned executors) noexcept
+{
+	return x86_jit_cache_budget(
+		guest_memory, memory_limit, executors, x86_jit_cache_steps);
+}
+
+/* The whole-process budget a JIT run takes: the x86-64 runtime that carries
+ * the FEXCore JIT (`x86_64_jit`) gets J, every other JIT the gadget cache's
+ * budget. */
+[[nodiscard]] constexpr std::size_t jit_cache_budget(std::size_t guest_memory,
+	std::size_t memory_limit, unsigned executors, bool x86_64_jit) noexcept
+{
+	return x86_64_jit ?
+		x86_jit_cache_budget(guest_memory, memory_limit, executors) :
+		gadget_cache_budget(guest_memory, memory_limit, executors);
+}
+
+/* A, E_rest and S of `set` with the x86-64 JIT's step for `memory_limit`
+ * added to E_rest: the launch set of a guest that runs on the x86-64 JIT. */
+template<std::size_t Steps>
+[[nodiscard]] constexpr LaunchMemorySet x86_launch_memory_set(
+	std::uint64_t memory_limit,
+	const std::array<X86JitCacheStep, Steps> &table,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return {set.application,
+		set.engine_rest + x86_jit_cache_extra(memory_limit, table),
+		set.headroom};
+}
+
+[[nodiscard]] constexpr LaunchMemorySet x86_launch_memory_set(
+	std::uint64_t memory_limit,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return x86_launch_memory_set(memory_limit, x86_jit_cache_steps, set);
+}
+
+/* The launch set of a launch whose runtime is the x86-64 runtime with the
+ * FEXCore JIT (`x86_64_jit`) under `memory_limit`: that runtime's set, and
+ * for every other runtime `set` itself. The one place an application's or a
+ * launcher's launch set becomes the x86-64 JIT's, so the step is counted once
+ * wherever the set is used. */
+[[nodiscard]] constexpr LaunchMemorySet runtime_launch_memory_set(
+	bool x86_64_jit, std::uint64_t memory_limit,
+	const LaunchMemorySet &set = launch_memory_set) noexcept
+{
+	return x86_64_jit ? x86_launch_memory_set(memory_limit, set) : set;
+}
+
 /* B: the host GPU's budget a launch of `guest_mib` MiB of guest RAM gets at
  * `executors` vCPUs under `memory_limit` bytes (zero for none, which gives the
  * guest's RAM) with `set`, and whether the limit leaves it less than its
@@ -421,13 +565,21 @@ measured_address_space_guest_memory_mib(
 	std::uint64_t address_space_bytes = 0) noexcept
 {
 	/* A macOS window is a reservation at an address of its own in the 128 TiB
-	 * range, not in a run of what the system left free. */
+	 * range, not in a run of what the system left free. A run that was
+	 * measured is a limited address space: the most it is offered is the
+	 * lesser of what it holds and
+	 * limited_address_space_guest_memory_maximum_mib, and none (zero) stays
+	 * none. */
+	const bool measured = !macos_window && address_space_bytes != 0;
+	const std::uint32_t address_space_mib = macos_window ?
+		guest_memory_range_maximum_mib :
+		measured ? std::min(address_space_guest_memory_mib(address_space_bytes),
+				limited_address_space_guest_memory_maximum_mib) :
+			address_space_guest_memory_mib(address_space_bytes);
 	return guest_memory_ceiling_mib(macos_window ?
 			guest_memory_range_maximum_mib :
 			device_window_guest_memory_maximum_mib,
-		physical_memory,
-		macos_window ? guest_memory_range_maximum_mib :
-			address_space_guest_memory_mib(address_space_bytes));
+		physical_memory, address_space_mib);
 }
 
 /* Whether a run starts a guest of `mib` MiB under the ceiling `ceiling_mib`:

@@ -1,40 +1,44 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 18 Sep 2026 20:44:48 +0900
+Date: Thu, 3 Dec 2026 21:17:46 +0900
 Subject: [PATCH] kosmickrisp: use wide buffer accesses where NIR proves the
  alignment
 
-Every global load and store is emitted through MSL's packed vector types.
-Packed is the safe default -- it aliases a scalar array, so any alignment
-works -- but it also costs the shader one access per component, because the
-compiler cannot assume the address is aligned enough for a wide one.
+Every global load and store is emitted through MSL's packed vector
+types. Packed is the safe default -- it aliases a scalar array, so any
+alignment works -- but it also costs the shader one access per
+component, because the compiler cannot assume the address is aligned
+enough for a wide one.
 
 NIR already carries the alignment it proved for each access. Where that
 alignment covers the unpacked vector, emit the unpacked type and let one
 access cover the whole vector. Two- and four-component vectors only: an
-unpacked three-component vector occupies four lanes, so a wide access would
-read or write past the value.
+unpacked three-component vector occupies four lanes, so a wide access
+would read or write past the value.
 
 A wide load covers at most sixteen bytes. Apple's GPU backend compiler
-cannot legalize a wider one: a four-component 64-bit load aborts the Metal
-compiler service with "unable to legalize instruction" on the <4 x s64> value
-the load produces, and vkCreateGraphicsPipelines answers
-VK_ERROR_INVALID_SHADER_NV. A load that wide is emitted as two wide halves
-instead, which keeps the proven alignment and costs two accesses rather than
-the eight a packed four-component 64-bit vector would.
+cannot legalize a wider one: a four-component 64-bit load aborts the
+Metal compiler service with "unable to legalize instruction" on the <4 x
+s64> value the load produces, and vkCreateGraphicsPipelines answers
+VK_ERROR_INVALID_SHADER_NV. A load that wide is emitted as two wide
+halves instead, which keeps the proven alignment and costs two accesses
+rather than the eight a packed four-component 64-bit vector would.
 
-This matters most in a loop over a storage buffer, which is where a shader
-spends its time. dEQP-VK.spirv_assembly.type.vec4.i64 loops over arrays of
-i64vec4, whose std430 alignment is the full 32 bytes.
+This matters most in a loop over a storage buffer, which is where a
+shader spends its time. dEQP-VK.spirv_assembly.type.vec4.i64 loops over
+arrays of i64vec4, whose std430 alignment is the full 32 bytes.
+
+Use proven access shapes without changing the upstream global qualifier
+or the corrected offset atomic syntax.
 ---
  src/kosmickrisp/compiler/nir_to_msl.c | 160 +++++++++++++++++++-------
  1 file changed, 119 insertions(+), 41 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b179e758cd 100644
+index d95b0082dbc3ef4683dd4accb477520f428c9818..435b0485d7b3a10a6bd1068ac8e01d2a7add1e3f 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -1109,14 +1109,76 @@ image_coord_swizzle(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1079,14 +1079,76 @@ image_coord_swizzle(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
     texture_src_coord_swizzle(ctx, &instr->src[1], comps, is_cube, is_array);
  }
  
@@ -113,7 +117,7 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
        P(ctx, "%s(", type);
     } else {
        P(ctx, "packed_%s(", type);
-@@ -1125,42 +1187,50 @@ src_to_packed(struct nir_to_msl_ctx *ctx, nir_src *src, const char *type,
+@@ -1095,42 +1157,50 @@ src_to_packed(struct nir_to_msl_ctx *ctx, nir_src *src, const char *type,
     P(ctx, ")");
  }
  
@@ -186,8 +190,8 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
 +   P(ctx, "%s)", offset ? ")" : "");
  }
  
- /* KK_WORKAROUND_17 */
-@@ -1224,9 +1294,9 @@ src_to_coherent_store(struct nir_to_msl_ctx *ctx, nir_src *address,
+ /* KK_WORKAROUND_23 */
+@@ -1194,9 +1264,9 @@ src_to_coherent_store(struct nir_to_msl_ctx *ctx, nir_src *address,
  static void
  src_to_packed_store(struct nir_to_msl_ctx *ctx, nir_src *src,
                      const char *addressing, const char *type,
@@ -199,15 +203,15 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
        P_IND(ctx, "(*(%s %s*)", addressing, type);
     } else {
        P_IND(ctx, "(*(%s packed_%s*)", addressing, type);
-@@ -1669,16 +1739,20 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1666,16 +1736,20 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
                                type, instr->def.num_components);
           P(ctx, ";\n");
        } else {
--         src_to_packed_load(ctx, &instr->src[0], addressing, type,
+-         src_to_packed_load(ctx, &instr->src[0], qualifier, type,
 -                            instr->def.num_components);
 +         bool wide, halved;
 +         msl_access_shape(instr, &instr->def, &wide, &halved);
-+         src_to_packed_load(ctx, &instr->src[0], NULL, addressing, type,
++         src_to_packed_load(ctx, &instr->src[0], NULL, qualifier, type,
 +                            instr->def.num_components, wide, halved);
           P(ctx, ";\n");
        }
@@ -224,7 +228,7 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
        P(ctx, ";\n");
        break;
     }
-@@ -1687,9 +1761,11 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1684,9 +1758,11 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        P(ctx, " < ");
        src_to_msl(ctx, &instr->src[2]);
        P(ctx, " ? ");
@@ -239,9 +243,9 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
        P(ctx, " : 0;\n");
        break;
     }
-@@ -1713,10 +1789,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1710,10 +1786,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
           src_to_msl(ctx, &instr->src[1]);
-          P(ctx, ", memory_order_relaxed);\n");
+          P(ctx, "), memory_order_relaxed)");
        } else {
 -         src_to_packed_load_offset(ctx, &instr->src[0], &instr->src[1],
 -                                   addressing,
@@ -254,7 +258,7 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
        }
        P(ctx, ";\n");
        break;
-@@ -1748,7 +1824,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1741,7 +1817,7 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
           src_to_msl(ctx, &instr->src[1]);
           P(ctx, ", ")
           src_to_packed(ctx, &instr->src[0], type,
@@ -263,13 +267,13 @@ index 943bdf2d4d8aeb9f4f4d7d60745a111fe03dc1dd..c9696a3a1e39c095624822797e6c74b1
           P(ctx, ", memory_order_relaxed);\n");
        } else if (msl_coherent_access_is_atomic(ctx->disabled_workarounds,
                                                 ctx->types, instr)) {
-@@ -1759,13 +1835,15 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1752,13 +1828,15 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
              nir_intrinsic_write_mask(instr),
              instr->src[0].ssa->num_components);
        } else {
 +         bool wide, halved;
 +         msl_access_shape(instr, instr->src[0].ssa, &wide, &halved);
-          src_to_packed_store(ctx, &instr->src[1], addressing, type,
+          src_to_packed_store(ctx, &instr->src[1], qualifier, type,
 -                             instr->src[0].ssa->num_components);
 +                             instr->src[0].ssa->num_components, wide);
           writemask_to_msl(ctx, nir_intrinsic_write_mask(instr),

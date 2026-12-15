@@ -20,27 +20,28 @@ function(uml_declare_architecture_target TARGET LAYER)
     endif()
     if(LAYER STREQUAL "cpu")
         if(NOT _engine_kind MATCHES "^(native|gadget|shared|mixed)$")
-            message(FATAL_ERROR
+            message(
+                FATAL_ERROR
                 "CPU architecture target ${TARGET} requires an explicit "
-                "engine kind: native, gadget, shared, or mixed")
+                "engine kind: native, gadget, shared, or mixed"
+            )
         endif()
     elseif(NOT _engine_kind STREQUAL "-")
-        message(FATAL_ERROR
+        message(
+            FATAL_ERROR
             "Non-CPU architecture target ${TARGET} cannot declare engine "
-            "kind ${_engine_kind}")
+            "kind ${_engine_kind}"
+        )
     endif()
     set_property(TARGET "${TARGET}" PROPERTY UML_ARCHITECTURE_LAYER "${LAYER}")
-    set_property(TARGET "${TARGET}" PROPERTY UML_CPU_ENGINE_KIND
-        "${_engine_kind}")
+    set_property(TARGET "${TARGET}" PROPERTY UML_CPU_ENGINE_KIND "${_engine_kind}")
     set_property(GLOBAL APPEND PROPERTY UML_ARCHITECTURE_TARGETS "${TARGET}")
 endfunction()
 
 function(_uml_collect_directory_targets DIRECTORY OUTPUT)
-    get_property(_directory_targets DIRECTORY "${DIRECTORY}"
-        PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(_directory_targets DIRECTORY "${DIRECTORY}" PROPERTY BUILDSYSTEM_TARGETS)
     set(_all_targets ${_directory_targets})
-    get_property(_subdirectories DIRECTORY "${DIRECTORY}"
-        PROPERTY SUBDIRECTORIES)
+    get_property(_subdirectories DIRECTORY "${DIRECTORY}" PROPERTY SUBDIRECTORIES)
     foreach(_subdirectory IN LISTS _subdirectories)
         _uml_collect_directory_targets("${_subdirectory}" _child_targets)
         list(APPEND _all_targets ${_child_targets})
@@ -53,29 +54,33 @@ function(uml_write_architecture_manifest)
     list(REMOVE_DUPLICATES _targets)
     list(SORT _targets)
     _uml_collect_directory_targets("${PROJECT_SOURCE_DIR}"
-        _configured_targets)
+        _configured_targets
+    )
     foreach(_configured_target IN LISTS _configured_targets)
-        get_property(_source_directory TARGET "${_configured_target}"
-            PROPERTY SOURCE_DIR)
-        cmake_path(IS_PREFIX PROJECT_SOURCE_DIR "${_source_directory}"
-            NORMALIZE _first_party_target)
+        get_property(_source_directory TARGET "${_configured_target}" PROPERTY SOURCE_DIR)
+        cmake_path(
+            IS_PREFIX
+            PROJECT_SOURCE_DIR
+            "${_source_directory}"
+            NORMALIZE
+            _first_party_target
+        )
         # Match inside the tree, so that a checkout below a directory named
         # darwin does not make every target a Darwin one.
-        file(RELATIVE_PATH _relative_directory "${PROJECT_SOURCE_DIR}"
-            "${_source_directory}")
-        if(_first_party_target AND
-           _relative_directory MATCHES "^darwin(/|$)")
+        file(RELATIVE_PATH _relative_directory "${PROJECT_SOURCE_DIR}" "${_source_directory}")
+        if(_first_party_target AND _relative_directory MATCHES "^darwin(/|$)")
             list(FIND _targets "${_configured_target}" _declared_index)
             if(_declared_index EQUAL -1)
-                message(FATAL_ERROR
+                message(
+                    FATAL_ERROR
                     "Darwin target has no architecture declaration: "
-                    "${_configured_target} (${_source_directory})")
+                    "${_configured_target} (${_source_directory})"
+                )
             endif()
         endif()
     endforeach()
     set(_manifest "${CMAKE_BINARY_DIR}/uml-architecture-targets.tsv")
-    file(WRITE "${_manifest}"
-        "# target\tlayer\ttarget_kind\tengine_kind\tdependencies\n")
+    file(WRITE "${_manifest}" "# target\tlayer\ttarget_kind\tengine_kind\tdependencies\n")
     foreach(_target IN LISTS _targets)
         get_property(_layer TARGET "${_target}" PROPERTY UML_ARCHITECTURE_LAYER)
         if(NOT _layer)
@@ -87,8 +92,7 @@ function(uml_write_architecture_manifest)
         else()
             set(_kind "codemodel")
         endif()
-        get_property(_engine_kind TARGET "${_target}"
-            PROPERTY UML_CPU_ENGINE_KIND)
+        get_property(_engine_kind TARGET "${_target}" PROPERTY UML_CPU_ENGINE_KIND)
         if(NOT _engine_kind)
             set(_engine_kind "-")
         endif()
@@ -116,8 +120,10 @@ function(uml_write_architecture_manifest)
         if(NOT _dependency_text)
             set(_dependency_text "-")
         endif()
-        file(APPEND "${_manifest}"
+        file(
+            APPEND "${_manifest}"
             "${_target}\t${_layer}\t${_kind}\t${_engine_kind}\t"
-            "${_dependency_text}\n")
+            "${_dependency_text}\n"
+        )
     endforeach()
 endfunction()

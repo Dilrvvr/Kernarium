@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 07:59:48 +0000
+Subject: [PATCH] init: leave the secondary zygote of zygote64_32 for
+ system_server
+
+zygote_secondary is disabled, so neither class main nor an explicit
+start at zygote-start starts it, and it starts when system_server sets
+sys.zygote_secondary.start to 1, which it does on each attempt: init
+starts the service on each set of the property. At early-init, init
+sets sys.zygote_secondary.on_demand for system_server and the zygote to
+see. zygote-start still starts it for zygote32_64, whose secondary
+zygote is the 64-bit one.
+
+The property is a request, not a state: init sets it back to 0 when the
+service stops, and system_server tells whether the zygote runs by
+connecting to it. A zygote that init restarts with the primary one
+(onrestart) runs without a request, and is connected to as it is.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ rootdir/init.rc             |  3 +++
+ rootdir/init.zygote64_32.rc | 15 +++++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 56024b9394607fa40c77c8d0db87649c2c88accf..187d75af02d39c7678d9bdd9d7514652ec7cc456 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -1136,6 +1136,9 @@ on zygote-start
+     wait_for_prop odsign.verification.done 1
+     start statsd
+     start zygote
++
++# The zygote64_32 secondary zygote is on demand (see init.zygote64_32.rc).
++on zygote-start && property:ro.zygote=zygote32_64
+     start zygote_secondary
+ 
+ on boot && property:ro.config.low_ram=true
+diff --git a/rootdir/init.zygote64_32.rc b/rootdir/init.zygote64_32.rc
+index f29545c99bacb716cfeb8d23dd38cbc4d7237c47..1f32560457415f3ac0ed130f69c28f57a6ee5eb9 100644
+--- a/rootdir/init.zygote64_32.rc
++++ b/rootdir/init.zygote64_32.rc
+@@ -1,7 +1,22 @@
+ import /system/etc/init/hw/init.zygote64.rc
+ 
++# The 32-bit zygote starts when system_server first needs it, which is when a package that
++# needs the 32-bit ABI exists, rather than at boot: system_server sets sys.zygote_secondary.start
++# to 1 each time it asks, and init starts the service on each (an explicit start also clears the
++# disabled state that a stop leaves). A request is not a state: it is reset when the service stops,
++# and system_server decides whether the zygote is up by connecting to it.
++on early-init
++    setprop sys.zygote_secondary.on_demand 1
++
++on property:sys.zygote_secondary.start=1
++    start zygote_secondary
++
++on property:init.svc.zygote_secondary=stopped
++    setprop sys.zygote_secondary.start 0
++
+ service zygote_secondary /system/bin/app_process32 -Xzygote /system/bin --zygote --socket-name=zygote_secondary --enable-lazy-preload
+     class main
++    disabled
+     priority -20
+     user root
+     group root readproc reserved_disk

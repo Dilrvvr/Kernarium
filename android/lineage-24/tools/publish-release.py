@@ -37,6 +37,7 @@ from release_common import (  # noqa: E402
     read_routes,
     require_release_build_variant,
     root_record,
+    speech_version,
     tracked_identity,
     verify_disk_boot_payloads,
     verify_kernel_config,
@@ -544,6 +545,7 @@ def main() -> None:
         ]
 
         media_bridge = media_bridge_version(archive)
+        speech = speech_version(archive)
 
         temporary_parent = Path(tempfile.mkdtemp(
             prefix=f".{directory_name}.", dir=release_root
@@ -658,6 +660,7 @@ def main() -> None:
                     "abi_list": abi_list,
                     **({"display_edges": display_edges} if display_edges is not None else {}),
                     **({"media_bridge": media_bridge} if media_bridge is not None else {}),
+                    **({"speech": speech} if speech is not None else {}),
                     **({"boot_options": boot_options} if boot_options else {}),
                 },
                 "source": {**source, "routes": source_routes},

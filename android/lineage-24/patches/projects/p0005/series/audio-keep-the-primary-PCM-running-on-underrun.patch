@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:45:33 +0900
+Subject: [PATCH] audio: keep the primary PCM running on underrun
+
+An empty ring can stop the primary PCM while the host brings up the
+deep-buffer output. Recovering the PCM starts the host player again
+and adds its start alignment to the underrun silence.
+
+Set the stop threshold above the buffer size after preparing the
+primary playback proxy. The Virtio pointer advances only for completed
+periods, so an empty ring stays available for the next write. Use the
+PRIMARY port flag so the other ALSA streams keep their defaults.
+---
+ audio/aidl/default/alsa/UtilsAlsa.cpp        |  3 +++
+ audio/aidl/default/alsa/UtilsAlsa.h          |  1 +
+ audio/aidl/default/primary/StreamPrimary.cpp | 14 +++++++++++++-
+ 3 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/audio/aidl/default/alsa/UtilsAlsa.cpp b/audio/aidl/default/alsa/UtilsAlsa.cpp
+index 6332fbfa5483cf09f58e4097c7b3fee9f30beb95..16b95ccf6a072a26bb6a61c4051048493420efcd 100644
+--- a/audio/aidl/default/alsa/UtilsAlsa.cpp
++++ b/audio/aidl/default/alsa/UtilsAlsa.cpp
+@@ -417,6 +417,9 @@ DeviceProxy openProxyForAttachedDevice(const DeviceProfile& deviceProfile,
+                    << " error=" << err;
+         return DeviceProxy();
+     }
++    if (deviceProfile.stopThreshold != 0) {
++        proxy.get()->alsa_config.stop_threshold = deviceProfile.stopThreshold;
++    }
+     if (int err = proxy_open(proxy.get()); err != 0) {
+         LOG(ERROR) << __func__ << ": failed to open device, address=" << deviceProfile
+                    << " error=" << err;
+diff --git a/audio/aidl/default/alsa/UtilsAlsa.h b/audio/aidl/default/alsa/UtilsAlsa.h
+index feac07f5a93209e6f40348a085fc47ba8be4e167..f3e4a3ec665a544cc8966cd7c0252849222d21a2 100644
+--- a/audio/aidl/default/alsa/UtilsAlsa.h
++++ b/audio/aidl/default/alsa/UtilsAlsa.h
+@@ -41,6 +41,7 @@ struct DeviceProfile {
+     int device;
+     int direction; /* PCM_OUT or PCM_IN */
+     bool isExternal;
++    unsigned int stopThreshold = 0;
+ };
+ std::ostream& operator<<(std::ostream& os, const DeviceProfile& device);
+ 
+diff --git a/audio/aidl/default/primary/StreamPrimary.cpp b/audio/aidl/default/primary/StreamPrimary.cpp
+index e60a7b4706cca8854a3dcd0e16d30f5c61e555b6..a5a326c32ca376b821831af19910504a990ba95d 100644
+--- a/audio/aidl/default/primary/StreamPrimary.cpp
++++ b/audio/aidl/default/primary/StreamPrimary.cpp
+@@ -18,9 +18,12 @@
+ 
+ #include <sched.h>
+ 
++#include <climits>
+ #include <cstdio>
+ 
+ #include <Log.h>
++#include <Utils.h>
++#include <aidl/android/media/audio/common/AudioOutputFlags.h>
+ #include <android-base/parseint.h>
+ #include <android-base/properties.h>
+ #include <audio_utils/clock.h>
+@@ -29,13 +32,16 @@
+ 
+ #include "core-impl/StreamPrimary.h"
+ 
++using aidl::android::hardware::audio::common::isBitPositionFlagSet;
+ using aidl::android::hardware::audio::common::SinkMetadata;
+ using aidl::android::hardware::audio::common::SourceMetadata;
+ using aidl::android::media::audio::common::AudioDevice;
+ using aidl::android::media::audio::common::AudioDeviceAddress;
+ using aidl::android::media::audio::common::AudioDeviceDescription;
+ using aidl::android::media::audio::common::AudioDeviceType;
++using aidl::android::media::audio::common::AudioIoFlags;
+ using aidl::android::media::audio::common::AudioOffloadInfo;
++using aidl::android::media::audio::common::AudioOutputFlags;
+ using aidl::android::media::audio::common::MicrophoneInfo;
+ using android::base::GetBoolProperty;
+ 
+@@ -175,10 +181,16 @@ ndk::ScopedAStatus StreamPrimary::setConnectedDevices(const ConnectedDevices& de
+ }
+ 
+ std::vector<alsa::DeviceProfile> StreamPrimary::getDeviceProfiles() {
++    const bool isPrimaryOutput =
++            !mIsInput && isBitPositionFlagSet(getContext().getFlags().get<AudioIoFlags::output>(),
++                                            AudioOutputFlags::PRIMARY);
++    // Virtio advances the playback pointer only for completed periods. With a stop threshold
++    // above the buffer size, the next write can refill an empty ring without restarting it.
+     return {alsa::DeviceProfile{.card = mCurrAlsaDeviceId.first,
+                                 .device = mCurrAlsaDeviceId.second,
+                                 .direction = mIsInput ? PCM_IN : PCM_OUT,
+-                                .isExternal = false}};
++                                .isExternal = false,
++                                .stopThreshold = isPrimaryOutput ? INT_MAX : 0u}};
+ }
+ 
+ bool StreamPrimary::isStubStream() {

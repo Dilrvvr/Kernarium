@@ -34,8 +34,7 @@ from probe_runner import GUEST_DIRECTORY, parse_arguments  # noqa: E402
 PROBE = pathlib.Path(__file__).with_name("fenv_probe.cpp")
 GUEST_SOURCE = f"{GUEST_DIRECTORY}/fenv_probe.cpp"
 GUEST_BINARY = "/tmp/fenv-probe"
-BUILD = (f"g++ -std=c++20 -O2 -Wall -Wextra -Werror -o {GUEST_BINARY} "
-         f"{GUEST_SOURCE}")
+BUILD = f"g++ -std=c++20 -O2 -Wall -Wextra -Werror -o {GUEST_BINARY} {GUEST_SOURCE}"
 PROBE_TIMEOUT_SECONDS = 900
 DENORMAL_OPERAND = 0x02
 
@@ -79,8 +78,7 @@ def expected() -> dict[str, tuple[set[str], int]]:
     cases = {}
     for line in XEON.splitlines():
         name, flags, mxcsr = line.split()
-        cases[name] = (set() if flags == "-" else set(flags.split(",")),
-                       int(mxcsr, 16))
+        cases[name] = (set() if flags == "-" else set(flags.split(",")), int(mxcsr, 16))
     return cases
 
 
@@ -91,8 +89,12 @@ def parse(output: str) -> tuple[dict[str, tuple[set[str], int]], int | None]:
         fields = line.split()
         if fields[:3] == ["fenv", "narrow", "fadd"] and len(fields) == 4:
             narrow = int(fields[3], 16)
-        elif (len(fields) >= 5 and fields[0] == "fenv" and
-              fields[2] == "fetestexcept" and fields[-2] == "mxcsr"):
+        elif (
+            len(fields) >= 5
+            and fields[0] == "fenv"
+            and fields[2] == "fetestexcept"
+            and fields[-2] == "mxcsr"
+        ):
             flags = set(fields[3:-2]) - {"-"}
             cases[fields[1]] = (flags, int(fields[-1], 16))
     return cases, narrow
@@ -105,15 +107,15 @@ def compare(actual: tuple[set[str], int], want: tuple[set[str], int]) -> str:
     if flags == want_flags and mxcsr == want_mxcsr:
         return "ok"
     # DE, which fetestexcept cannot show, while DAZ (bit 6) is clear.
-    if flags == want_flags and mxcsr | DENORMAL_OPERAND == want_mxcsr and \
-            want_mxcsr & 0x40 == 0:
+    if flags == want_flags and mxcsr | DENORMAL_OPERAND == want_mxcsr and want_mxcsr & 0x40 == 0:
         return "residual"
     return "FAIL"
 
 
 def main() -> int:
     arguments = parse_arguments(
-        __doc__, compiler_help=None, rootfs_help="x86-64 image with g++ and glibc")
+        __doc__, compiler_help=None, rootfs_help="x86-64 image with g++ and glibc"
+    )
 
     with Guest(
         arguments.emulator,
@@ -143,12 +145,15 @@ def main() -> int:
         status = compare(cases[name], want)
         if status != "ok":
             flags, mxcsr = cases[name]
-            print(f"{status} {name}: fetestexcept {sorted(flags)} mxcsr "
-                  f"{mxcsr:04x}, x86 {sorted(want[0])} {want[1]:04x}")
+            print(
+                f"{status} {name}: fetestexcept {sorted(flags)} mxcsr "
+                f"{mxcsr:04x}, x86 {sorted(want[0])} {want[1]:04x}"
+            )
         failures += status == "FAIL"
     if narrow != XEON_NARROW:
-        print(f"FAIL narrow: fadd {narrow if narrow is None else hex(narrow)}"
-              f", x86 {XEON_NARROW:08x}")
+        print(
+            f"FAIL narrow: fadd {narrow if narrow is None else hex(narrow)}, x86 {XEON_NARROW:08x}"
+        )
         failures += 1
     if failures:
         raise RuntimeError(f"{failures} result(s) differ from the Xeon's")

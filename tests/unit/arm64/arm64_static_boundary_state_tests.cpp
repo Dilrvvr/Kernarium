@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-#include "cpu/arm64/gadgets/sme_support.hpp"
+#include "cpu/arm64/jit/jit_cache_geometry.hpp"
 #include "cpu/arm64/sme_profile.hpp"
 #include "cpu/engine_factory.hpp"
 #include "platform/apple/host_features.hpp"
@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 #include <utility>
@@ -22,6 +23,7 @@
 namespace {
 
 using uml::emulator::tests::JitMapping;
+using uml::emulator::tests::enter_arm64_guest;
 using uml::testing::ScratchBacking;
 
 constexpr std::string_view backing_name = "uml-static-boundary.XXXXXX";
@@ -35,12 +37,12 @@ using uml::testing::require;
 		((immediate & 15U) << 8) | ((op2 & 7U) << 5);
 }
 
-int enter(darwin_uml_guest_registers &registers,
-	uml::testing::GuestFpTail &fp, unsigned long generation)
+int enter(uml::testing::GuestRegisterImage &image, unsigned long generation)
 {
 	unsigned long tls = 0x1234'5678UL;
 	return darwin_uml_static_enter_guest(
-		&registers, &fp, sizeof(fp), generation, &tls);
+		&image.registers, &image.fp, DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE,
+		generation, &tls);
 }
 
 void fpmr_is_not_guest_state()
@@ -52,12 +54,12 @@ void fpmr_is_not_guest_state()
 	ScratchBacking backing{backing_name, DARWIN_UML_GUEST_PAGE_SIZE};
 	backing.put32(0, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.fpmr = 0x0000'003f'ff7f'c1ffULL;
 
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 4);
 	require(registers.fpmr == 0);
 }
@@ -76,9 +78,9 @@ void pstate_survives_boundary()
 	 * is undefined and the kernel's PSTATE.SSBS passes through untouched.
 	 * Without SME, SVCR comes back zero and SMSTART is undefined. When the
 	 * run implements SME (the policy on a host with the profile), the
-	 * static runtime's gadget engine runs SMSTART at sme_support control
-	 * and above: a task without SME storage asks for it and retires
-	 * nothing, and with storage the guest SVCR survives the boundary. */
+	 * static runtime's gadget engine runs SMSTART: a task without SME
+	 * storage asks for it and retires nothing, and with storage the guest
+	 * SVCR survives the boundary. */
 	constexpr unsigned long generation = 201;
 	constexpr std::uint64_t base = 0x51'0000;
 	constexpr std::uint32_t pstate_ssbs = 0x0000'1000U;
@@ -91,41 +93,39 @@ void pstate_survives_boundary()
 	backing.put32(16, pstate(7, 3)); // smstart
 	backing.put32(20, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.pstate = pstate_ssbs;
 	const bool sme = sme_vector_length() != 0;
-	const bool smstart = sme &&
-		uml::cpu::arm64::gadgets::sme_support !=
-			uml::cpu::arm64::SmeSupport::none;
+	const bool smstart = sme;
 	registers.svcr = sme ? 0 : 3;
 
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 12);
 	require((registers.pstate & (pstate_dit | pstate_ssbs)) ==
 		(pstate_dit | pstate_ssbs));
 	require(registers.svcr == 0);
-	require(enter(registers, fp, generation) ==
+	require(enter(image, generation) ==
 		DARWIN_UML_EVENT_ILLEGAL_INSTRUCTION);
 	require(registers.pc == base + 12);
 	require((registers.pstate & pstate_ssbs) == pstate_ssbs);
 	registers.pc = base + 16;
 	if (!smstart) {
-		require(enter(registers, fp, generation) ==
+		require(enter(image, generation) ==
 			DARWIN_UML_EVENT_ILLEGAL_INSTRUCTION);
 		require(registers.pc == base + 16);
 		require(registers.svcr == 0);
 		return;
 	}
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SME_ACCESS);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SME_ACCESS);
 	require(registers.pc == base + 16);
 	require(registers.svcr == 0);
 	const auto svl = sme_vector_length();
 	std::vector<std::byte> storage(DARWIN_UML_GUEST_SME_STATE_SIZE(svl));
-	fp.sme.state = reinterpret_cast<std::uintptr_t>(storage.data());
-	fp.sme.svl = static_cast<std::uint32_t>(svl);
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	image.sme.state = reinterpret_cast<std::uintptr_t>(storage.data());
+	image.sme.svl = static_cast<std::uint32_t>(svl);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 24);
 	require(registers.svcr == 3);
 }
@@ -141,25 +141,27 @@ void arm64_tail_is_exact()
 	backing.put32(0, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
 	struct {
-		uml::testing::GuestFpTail tail;
+		uml::testing::GuestRegisterImage image;
 		std::uint8_t spare[48];
-	} fp{};
+	} storage{};
 	for (const unsigned long size : {
 		     DARWIN_UML_ABI_GUEST_FP_REGISTERS_SIZE + 0UL,
 		     DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE - 8UL,
 		     DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE + 8UL,
 		     /* The retired bridge ABI 21 and 22 tail. */
 		     DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE + 40UL}) {
-		darwin_uml_guest_registers registers{};
+		auto &registers = storage.image.registers;
+		registers = {};
 		unsigned long tls = 0;
 		registers.pc = base;
-		require(darwin_uml_static_enter_guest(&registers, &fp, size,
-			generation, &tls) == DARWIN_UML_EVENT_FATAL);
+		require(darwin_uml_static_enter_guest(&registers, &storage.image.fp,
+			size, generation, &tls) == DARWIN_UML_EVENT_FATAL);
 		require(registers.pc == base);
 	}
-	darwin_uml_guest_registers registers{};
+	auto &registers = storage.image.registers;
+	registers = {};
 	registers.pc = base;
-	require(enter(registers, fp.tail, generation) ==
+	require(enter(storage.image, generation) ==
 		DARWIN_UML_EVENT_SYSCALL);
 	require(registers.pc == base + 4);
 }
@@ -182,17 +184,17 @@ void sme_tail_crosses_boundary()
 	const auto run = [&](std::uint64_t svcr, std::uint64_t state,
 		std::uint32_t storage_svl, std::uint64_t &out_svcr,
 		std::uint64_t &out_tpidr2) {
-		darwin_uml_guest_registers registers{};
-		uml::testing::GuestFpTail fp{};
+		uml::testing::GuestRegisterImage image{};
+		auto &registers = image.registers;
 		registers.pc = base;
 		registers.svcr = svcr;
-		fp.sme.tpidr2 = tpidr2;
-		fp.sme.state = state;
-		fp.sme.svl = storage_svl;
-		const int event = enter(registers, fp, generation);
+		image.sme.tpidr2 = tpidr2;
+		image.sme.state = state;
+		image.sme.svl = storage_svl;
+		const int event = enter(image, generation);
 		out_svcr = registers.svcr;
-		out_tpidr2 = fp.sme.tpidr2;
-		require(fp.sme.state == state && fp.sme.svl == storage_svl);
+		out_tpidr2 = image.sme.tpidr2;
+		require(image.sme.state == state && image.sme.svl == storage_svl);
 		return event;
 	};
 	std::uint64_t svcr = 0;
@@ -243,15 +245,15 @@ void exclusive_monitor_is_cleared_at_boundary()
 	backing.put32(12, 0xd400'0001U); // svc #0
 	backing.put64(0x800, original);
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
 	registers.x[1] = data;
 	registers.x[3] = replacement;
 
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[2] == original);
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[5] == 1);
 	require(backing.get64(0x800) == original);
 }
@@ -265,17 +267,17 @@ void deferred_fp_source_is_refreshed_at_boundary()
 	backing.put32(4, 0xd400'0001U); // svc #0
 	backing.put32(8, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 	registers.pc = base;
-	std::memset(fp.vectors[31], 0xff, sizeof(fp.vectors[31]));
+	std::memset(image.fp.vectors[31], 0xff, sizeof(image.fp.vectors[31]));
 
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
-	for (const auto byte : fp.vectors[31])
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
+	for (const auto byte : image.fp.vectors[31])
 		require(byte == 0);
-	std::memset(fp.vectors[31], 0x5a, sizeof(fp.vectors[31]));
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
-	for (const auto byte : fp.vectors[31])
+	std::memset(image.fp.vectors[31], 0x5a, sizeof(image.fp.vectors[31]));
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
+	for (const auto byte : image.fp.vectors[31])
 		require(byte == 0x5a);
 }
 
@@ -290,22 +292,64 @@ void deferred_fp_source_is_materialized_on_linked_target()
 	backing.put32(16, 0x9e66'0000U); // fmov x0, d0
 	backing.put32(20, 0xd400'0001U); // svc #0
 	JitMapping mapping{generation, base, backing, 1};
-	darwin_uml_guest_registers registers{};
-	uml::testing::GuestFpTail fp{};
+	uml::testing::GuestRegisterImage image{};
+	auto &registers = image.registers;
 
 	/* Translate and activate the FP target before its integer predecessor. */
 	registers.pc = base + 16;
-	std::memcpy(fp.vectors[0], &first_value, sizeof(first_value));
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	std::memcpy(image.fp.vectors[0], &first_value, sizeof(first_value));
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == first_value);
 
 	/* A new entry defers a different kernel frame. The cached predecessor now
 	 * chains through the FP prefix and must observe this new source. */
 	registers.pc = base;
-	std::memcpy(fp.vectors[0], &second_value, sizeof(second_value));
-	require(enter(registers, fp, generation) == DARWIN_UML_EVENT_SYSCALL);
+	std::memcpy(image.fp.vectors[0], &second_value, sizeof(second_value));
+	require(enter(image, generation) == DARWIN_UML_EVENT_SYSCALL);
 	require(registers.x[0] == second_value);
 	require(registers.pc == base + 24);
+}
+
+void pacga_reads_the_task_key_through_the_bridge()
+{
+	constexpr unsigned long generation = 207;
+	constexpr std::uint64_t base = 0x57'0000;
+	ScratchBacking backing{backing_name, DARWIN_UML_GUEST_PAGE_SIZE};
+	backing.put32(0, 0x9ac2'3020U); // pacga x0, x1, x2
+	backing.put32(4, 0xd400'0001U); // svc #0
+	JitMapping mapping{generation, base, backing, 1};
+	struct Signature final {
+		std::uint64_t low, high, result;
+	};
+	constexpr std::array signatures{
+		Signature{0xfedc'0001'2345'6789ULL, 0x1357'9bdf'2468'ace0ULL,
+			  0x8e68'92f9'0000'0000ULL},
+		Signature{0x2468'ace0'1357'9bdfULL, 0x0123'4567'89ab'cdefULL,
+			  0x382d'316c'0000'0000ULL},
+	};
+	const auto run = [&](auto entry) {
+		for (const auto &signature : signatures) {
+			uml::testing::GuestRegisterImage image{};
+			auto &registers = image.registers;
+			registers.pc = base;
+			registers.x[1] = 0x0123'4567'89ab'cdefULL;
+			registers.x[2] = 0xfedc'ba98'7654'3210ULL;
+			registers.pacga_key[0] = signature.low;
+			registers.pacga_key[1] = signature.high;
+			require(enter_arm64_guest(image, generation, entry) ==
+				DARWIN_UML_EVENT_SYSCALL);
+			require(registers.pc == base + 8);
+			require(registers.x[0] == signature.result);
+		}
+	};
+	run(darwin_uml_static_enter_guest);
+	std::puts("PACGA bridge fixture: gadgets passed");
+	if (uml::emulator::tests::jit_available()) {
+		const auto budget = uml::cpu::arm64::minimum_jit_cache_budget(1);
+		require(budget != 0 && uml::cpu::arm64::set_jit_cache_budget(budget, 1));
+		run(darwin_uml_jit_enter_guest);
+		std::puts("PACGA bridge fixture: JIT passed");
+	}
 }
 
 } // namespace
@@ -320,4 +364,5 @@ int main()
 	exclusive_monitor_is_cleared_at_boundary();
 	deferred_fp_source_is_refreshed_at_boundary();
 	deferred_fp_source_is_materialized_on_linked_target();
+	pacga_reads_the_task_key_through_the_bridge();
 }

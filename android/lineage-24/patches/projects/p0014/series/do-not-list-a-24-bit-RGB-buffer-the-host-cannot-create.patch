@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 20:27:15 +0000
+Subject: [PATCH] do not list a 24-bit RGB buffer the host cannot create
+
+The driver listed DRM_FORMAT_RGB888 and DRM_FORMAT_BGR888 for software
+access unconditionally, because Android CTS tests require them. The test
+that decides whether a combination is native asks the host only about
+the capabilities that the use flags name, and software access names
+none, so it said yes whatever the host holds. A host without a 24-bit
+pixel format (virglrenderer lists none, and Metal has none) then failed
+the creation of the buffer's resource: AHardwareBuffer_isSupported()
+answered yes for a CPU-only HAL_PIXEL_FORMAT_RGB_888 buffer, and
+AHardwareBuffer_allocate() failed with -ENOMEM.
+
+List the two combinations only where the host lists the format as a
+texture, or where there is no 3D host and a dumb buffer backs any
+format. The allocator then reports such a buffer as unsupported, which
+an application and the CTS take as a missing format and skip, and
+refuses to allocate it with an error that says so. It builds no
+emulation: the format stays absent on this host.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ virtgpu_virgl.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
+index aaeea11e254e19384b13d877a1a1d051de21ac54..23ad868878699c04e1b24501294373d7caea6ee7 100644
+--- a/virtgpu_virgl.c
++++ b/virtgpu_virgl.c
+@@ -895,9 +895,18 @@ static int virgl_init(struct driver *drv)
+ 					   BO_USE_HW_VIDEO_DECODER | BO_USE_HW_VIDEO_ENCODER);
+ 	}
+ 
+-	/* Android CTS tests require this. */
+-	virgl_add_combination(drv, DRM_FORMAT_RGB888, &LINEAR_METADATA, BO_USE_SW_MASK);
+-	virgl_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
++	/* Android CTS tests require this, where the host can create a buffer of the format. The
++	 * native test of a combination asks the host only about the capabilities that its use
++	 * flags name, and software access names none, so it answers yes for every format: ask
++	 * about the format itself, as a texture. A host without a 24-bit pixel format
++	 * (virglrenderer has none, and neither has Metal) fails the creation of every resource
++	 * in it, and a combination listed anyway makes the allocator answer that the buffer is
++	 * supported and then fail to allocate it. */
++	if (!params[param_3d].value ||
++	    virgl_supports_combination_natively(drv, DRM_FORMAT_BGR888, BO_USE_TEXTURE)) {
++		virgl_add_combination(drv, DRM_FORMAT_RGB888, &LINEAR_METADATA, BO_USE_SW_MASK);
++		virgl_add_combination(drv, DRM_FORMAT_BGR888, &LINEAR_METADATA, BO_USE_SW_MASK);
++	}
+ 	/* Android Camera CTS tests requires this. Additionally, the scanout usage is needed for
+ 	 * Camera preview and is expected to be conditionally stripped by virgl_add_combination
+ 	 * when not natively supported and instead handled by HWComposer. */

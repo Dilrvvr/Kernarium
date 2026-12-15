@@ -5,6 +5,8 @@ aot_guest_debug.cpp (loaded into a stock process with LD_PRELOAD) crashes and
 debugs inside the rewritten libz.so and libc.so. Each mode runs several times
 without the component and once with it. A mode that crashes is judged by the
 tombstone the crash reporter wrote; a mode that debugs prints its record.
+The image is a user build, so `debuggerd -b` and `kill -3` of a system process,
+which need root, are not run.
 
 Everything compared is a field of a record (records.py): a record kind, a
 field name and a value that is a number, a place (a mapping and the offset in
@@ -48,6 +50,7 @@ record line, and a record that is not whole.
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import base64
@@ -79,14 +82,22 @@ OFF_RUNS_BY_MODE = {"crash-sibling": 8}
 
 def off_runs(mode: str) -> int:
     return OFF_RUNS_BY_MODE.get(mode, OFF_RUNS)
+
+
 # The most fields of one mode the engine's own runs may differ in once the
 # values that point into a mapping are named: process ids and random values.
 MAX_MASKED = 16
 MODES = ("crash-memcpy", "crash-cross", "crash-abort", "crash-sibling", "ptrace", "sibling")
 # The shell's exit status of a process that died of the signal.
 CRASH_STATUS = {"crash-memcpy": 139, "crash-cross": 139, "crash-abort": 134, "crash-sibling": 134}
-MODE_SECONDS = {"crash-memcpy": 120, "crash-cross": 120, "crash-abort": 120, "crash-sibling": 180,
-                "ptrace": 420, "sibling": 360}
+MODE_SECONDS = {
+    "crash-memcpy": 120,
+    "crash-cross": 120,
+    "crash-abort": 120,
+    "crash-sibling": 180,
+    "ptrace": 420,
+    "sibling": 360,
+}
 TOMBSTONE_SECONDS = 90
 
 
@@ -96,16 +107,22 @@ class DebugFailure(RuntimeError):
 
 # What the shell that ran the program says when the program died of the signal
 # a crash mode exists to raise: a line of its own, after the program's records.
-DEATH_NOTICE = {"crash-memcpy": "Segmentation fault", "crash-cross": "Segmentation fault",
-                "crash-abort": "Aborted", "crash-sibling": "Aborted"}
+DEATH_NOTICE = {
+    "crash-memcpy": "Segmentation fault",
+    "crash-cross": "Segmentation fault",
+    "crash-abort": "Aborted",
+    "crash-sibling": "Aborted",
+}
 
 
 def command(mode: str) -> str:
     """The program in a shell of its own that says its process id first, and
     keeps it by executing the program in place: the tombstone of that process
     is the one to read."""
-    return (f'sh -c "echo pid=\\$\\$; cd /data/local/tmp && export AOT_DEBUG_MODE={mode} '
-            f'LD_PRELOAD={PROGRAM} && exec /system/bin/toybox true"; echo rc=$?')
+    return (
+        f'sh -c "echo pid=\\$\\$; cd /data/local/tmp && export AOT_DEBUG_MODE={mode} '
+        f'LD_PRELOAD={PROGRAM} && exec /system/bin/toybox true"; echo rc=$?'
+    )
 
 
 def digest_tombstone(data: bytes) -> tombstone_pb.Digest:
@@ -135,13 +152,20 @@ def verify_tombstone(mode: str, recs: list[Record]) -> None:
     frames = of_kind(recs, "tomb.frame")
     regs = of_kind(recs, "tomb.regs")
     if len(signal) != 1 or len(regs) != 1 or "pc" not in regs[0].names():
-        raise DebugFailure(f"{mode}: the tombstone has {len(signal)} signal records and {len(regs)} register "
-                           f"records, and the registers must hold a pc")
+        raise DebugFailure(
+            f"{mode}: the tombstone has {len(signal)} signal records and {len(regs)} register "
+            f"records, and the registers must hold a pc"
+        )
     sig = signal[0]
     shown = [(str(field_of(frame, "file")), str(field_of(frame, "function"))) for frame in frames]
     if mode == "crash-memcpy":
-        needed = ("SIGSEGV", "SEGV_ACCERR", ("libc.so", "__mem"), ("libz.so", "updatewindow"),
-                  ("libz.so", "inflateSetDictionary"))
+        needed = (
+            "SIGSEGV",
+            "SEGV_ACCERR",
+            ("libc.so", "__mem"),
+            ("libz.so", "updatewindow"),
+            ("libz.so", "inflateSetDictionary"),
+        )
     elif mode == "crash-cross":
         needed = ("SIGSEGV", "SEGV_ACCERR", ("libc.so", "__memcmp"))
     else:
@@ -151,12 +175,19 @@ def verify_tombstone(mode: str, recs: list[Record]) -> None:
         if isinstance(token, str):
             found = token in present
         else:
-            found = any(path.endswith("/" + token[0]) and function.startswith(token[1]) for path, function in shown)
+            found = any(
+                path.endswith("/" + token[0]) and function.startswith(token[1])
+                for path, function in shown
+            )
         if not found:
-            raise DebugFailure(f"{mode}: the tombstone lacks {token!r}: " +
-                               "; ".join(str(rec) for rec in recs if rec.kind in ("tomb.signal", "tomb.frame")))
+            raise DebugFailure(
+                f"{mode}: the tombstone lacks {token!r}: "
+                + "; ".join(str(rec) for rec in recs if rec.kind in ("tomb.signal", "tomb.frame"))
+            )
     if mode in ("crash-memcpy", "crash-cross"):
-        if not any(row.get("region") == "pc" and row.get("bytes") for row in of_kind(recs, "tomb.code")):
+        if not any(
+            row.get("region") == "pc" and row.get("bytes") for row in of_kind(recs, "tomb.code")
+        ):
             raise DebugFailure(f"{mode}: the tombstone lacks the code around the pc")
     if len(frames) < {"crash-memcpy": 4, "crash-cross": 2}.get(mode, 2):
         raise DebugFailure(f"{mode}: only {len(frames)} frames in the tombstone")
@@ -175,17 +206,31 @@ def transfer(shell: Callable[..., str], name: str) -> bytes:
     the file only if the transfer says so, and a file that changed while it
     was being read does not."""
     for _ in range(3):
-        text = shell(f"f={name}; echo size=$(wc -c < $f); echo sha256=$(sha256sum $f); "
-                     f"echo b64=$(base64 -w 0 $f)", 90)
-        found = {key: re.findall(rf"^{key}=(.*)$", text, re.MULTILINE) for key in ("size", "sha256", "b64")}
+        text = shell(
+            f"f={name}; echo size=$(wc -c < $f); echo sha256=$(sha256sum $f); "
+            f"echo b64=$(base64 -w 0 $f)",
+            90,
+        )
+        found = {
+            key: re.findall(rf"^{key}=(.*)$", text, re.MULTILINE)
+            for key in ("size", "sha256", "b64")
+        }
         if any(len(values) != 1 for values in found.values()):
-            raise DebugFailure(f"{name}: the transfer printed no size, digest and data once each:\n{text[:400]}")
+            raise DebugFailure(
+                f"{name}: the transfer printed no size, digest and data once each:\n{text[:400]}"
+            )
         try:
             data = base64.b64decode(found["b64"][0].strip(), validate=True)
         except binascii.Error as problem:
-            raise DebugFailure(f"{name}: the base64 of the transfer does not decode: {problem}") from None
+            raise DebugFailure(
+                f"{name}: the base64 of the transfer does not decode: {problem}"
+            ) from None
         digest = found["sha256"][0].split()
-        if (found["size"][0].strip() == str(len(data)) and digest and digest[0] == hashlib.sha256(data).hexdigest()):
+        if (
+            found["size"][0].strip() == str(len(data))
+            and digest
+            and digest[0] == hashlib.sha256(data).hexdigest()
+        ):
             return data
         time.sleep(1)
     raise DebugFailure(f"{name}: the bytes that arrived are not the file the guest measured")
@@ -194,13 +239,16 @@ def transfer(shell: Callable[..., str], name: str) -> bytes:
 class Listed(NamedTuple):
     """One tombstone file as the guest lists it. Two listings of a name are
     the same file only if all three are the same."""
+
     size: int
     mtime: int
     sha256: str
 
 
-INVENTORY = ("for f in /data/tombstones/*.pb; do [ -e $f ] || continue; echo file=$f; echo size=$(wc -c < $f); "
-             "echo mtime=$(stat -c %Y $f); echo sha256=$(sha256sum $f); done; echo inventory-end")
+INVENTORY = (
+    "for f in /data/tombstones/*.pb; do [ -e $f ] || continue; echo file=$f; echo size=$(wc -c < $f); "
+    "echo mtime=$(stat -c %Y $f); echo sha256=$(sha256sum $f); done; echo inventory-end"
+)
 
 
 def inventory(shell: Callable[..., str]) -> dict[str, Listed]:
@@ -220,10 +268,14 @@ def inventory(shell: Callable[..., str]) -> dict[str, Listed]:
         name = re.fullmatch(r"file=(/data/tombstones/tombstone_[0-9]{2}\.pb)", lines[at])
         size = re.fullmatch(r"size=([0-9]+)", lines[at + 1])
         mtime = re.fullmatch(r"mtime=([0-9]+)", lines[at + 2])
-        digest = re.fullmatch(r"sha256=([0-9a-f]{64}) +/data/tombstones/tombstone_[0-9]{2}\.pb", lines[at + 3])
+        digest = re.fullmatch(
+            r"sha256=([0-9a-f]{64}) +/data/tombstones/tombstone_[0-9]{2}\.pb", lines[at + 3]
+        )
         if not (name and size and mtime and digest) or name.group(1) in found:
-            raise DebugFailure("the tombstone listing has an entry that is none, or twice:\n"
-                               + "\n".join(lines[at:at + 4])[:400])
+            raise DebugFailure(
+                "the tombstone listing has an entry that is none, or twice:\n"
+                + "\n".join(lines[at : at + 4])[:400]
+            )
         found[name.group(1)] = Listed(int(size.group(1)), int(mtime.group(1)), digest.group(1))
     return found
 
@@ -269,8 +321,10 @@ def fetch_tombstone(shell: Callable[..., str], pid: int, before: dict[str, Liste
             else:
                 last = f"{name} is the tombstone of process {found}"
         if len(mine) > 1:
-            raise DebugFailure(f"{len(mine)} new tombstones name the process {pid}: " +
-                               ", ".join(name for name, _ in mine))
+            raise DebugFailure(
+                f"{len(mine)} new tombstones name the process {pid}: "
+                + ", ".join(name for name, _ in mine)
+            )
         if mine:
             return mine[0][1]
         time.sleep(2)
@@ -293,24 +347,38 @@ def run_mode(shell: Callable[..., str], mode: str) -> list[Record]:
         raise DebugFailure(f"{mode} reported:\n" + "\n".join(failed) + f"\n--- output:\n{output}")
     pids = [line for line in lines if line.startswith("pid=")]
     if len(pids) != 1 or not re.fullmatch(r"pid=[0-9]+", pids[0]):
-        raise DebugFailure(f"{mode}: the shell did not say the program's process id once:\n{output}")
+        raise DebugFailure(
+            f"{mode}: the shell did not say the program's process id once:\n{output}"
+        )
     notice = DEATH_NOTICE.get(mode)
     notices = [line for line in lines if notice and line.rstrip() == notice]
     if len(notices) > 1:
-        raise DebugFailure(f"{mode}: the shell reports the program's death {len(notices)} times:\n{output}")
+        raise DebugFailure(
+            f"{mode}: the shell reports the program's death {len(notices)} times:\n{output}"
+        )
     try:
-        printed = records.decode([line for line in lines if line != "" and not line.startswith(("rc=", "pid="))
-                                  and not (notice and line.rstrip() == notice)])
+        printed = records.decode(
+            [
+                line
+                for line in lines
+                if line != ""
+                and not line.startswith(("rc=", "pid="))
+                and not (notice and line.rstrip() == notice)
+            ]
+        )
     except RecordError as problem:
-        raise DebugFailure(f"{mode}: the program's output is not a whole record: {problem}\n--- output:\n{output}") \
-            from None
+        raise DebugFailure(
+            f"{mode}: the program's output is not a whole record: {problem}\n--- output:\n{output}"
+        ) from None
     refused = [rec for rec in printed for _, value in rec.fields if value in ("NO", "IS NOT")]
     if refused:
         raise DebugFailure(f"{mode} reported:\n" + "\n".join(str(rec) for rec in refused))
     states = [rec for rec in printed if rec.kind == "randomization"]
     if len(states) != 1 or states[0].get("state") != "off":
-        raise DebugFailure(f"{mode}: the program did not run with address-space randomization off "
-                           f"(it prints the record randomization once when it does):\n{output}")
+        raise DebugFailure(
+            f"{mode}: the program did not run with address-space randomization off "
+            f"(it prints the record randomization once when it does):\n{output}"
+        )
     if mode in CRASH_STATUS:
         record = digest_tombstone(fetch_tombstone(shell, int(pids[0][4:]), before))
         verify_tombstone(mode, record)
@@ -322,28 +390,49 @@ def run_mode(shell: Callable[..., str], mode: str) -> list[Record]:
 def verify_record(mode: str, recs: list[Record]) -> None:
     done = [rec for rec in recs if rec.kind == "done"]
     if len(done) != 1 or done[0].get("mode") != mode or recs[-1] is not done[0]:
-        raise DebugFailure(f"{mode}: no closing record: " + "; ".join(str(rec) for rec in recs[-3:]))
+        raise DebugFailure(
+            f"{mode}: no closing record: " + "; ".join(str(rec) for rec in recs[-3:])
+        )
     if mode == "ptrace":
-        hits = sum(1 for rec in recs if rec.kind == "breakpoint" and rec.get("at_breakpoint") == "yes")
+        hits = sum(
+            1 for rec in recs if rec.kind == "breakpoint" and rec.get("at_breakpoint") == "yes"
+        )
         changed = {(rec.get("what"), rec.get("verdict")) for rec in recs if rec.kind == "changed"}
         for needed in (("length", "is"), ("pc", "is")):
             if needed not in changed:
-                raise DebugFailure(f"ptrace: missing the changed {needed[0]} record that says it is the library's answer")
+                raise DebugFailure(
+                    f"ptrace: missing the changed {needed[0]} record that says it is the library's answer"
+                )
         if not any(rec.kind == "detached" and rec.get("status") == 0 for rec in recs):
             raise DebugFailure("ptrace: missing the record that the tracee detached with status 0")
         steps = sum(1 for rec in recs if rec.kind == "step")
         summary = [rec for rec in recs if rec.kind == "steps"]
         library_changes = summary[0].get("changes") if len(summary) == 1 else None
         instructions = summary[0].get("libc") if len(summary) == 1 else None
-        if hits < 5 or steps < 40 or library_changes is None or library_changes < 4 or instructions < 16 \
-                or not any(rec.kind == "tracee_done" for rec in recs):
+        if (
+            hits < 5
+            or steps < 40
+            or library_changes is None
+            or library_changes < 4
+            or instructions < 16
+            or not any(rec.kind == "tracee_done" for rec in recs)
+        ):
             raise DebugFailure(f"ptrace: the record is incomplete ({hits} hits, {steps} steps)")
     if mode == "sibling":
-        rounds = [rec for rec in recs if rec.kind in ("sibling_entry", "sibling_loop")
-                  and all(rec.get(name) == "yes" for name in ("hit", "by_sibling", "pc_at_breakpoint", "in_libz"))]
+        rounds = [
+            rec
+            for rec in recs
+            if rec.kind in ("sibling_entry", "sibling_loop")
+            and all(
+                rec.get(name) == "yes"
+                for name in ("hit", "by_sibling", "pc_at_breakpoint", "in_libz")
+            )
+        ]
         goes_on = [rec for rec in recs if rec.kind == "sibling_runs_on" and rec.get("yes") == "yes"]
         if len(rounds) != 2 or len(goes_on) != 2:
-            raise DebugFailure(f"sibling: {len(rounds)} hit rounds and {len(goes_on)} continuations, not 2 and 2")
+            raise DebugFailure(
+                f"sibling: {len(rounds)} hit rounds and {len(goes_on)} continuations, not 2 and 2"
+            )
 
 
 # ---- the comparison ---------------------------------------------------------
@@ -372,26 +461,40 @@ def check_unnamed_field(mode: str, number: int, kind: str, name: str, values: li
     the baselines must record it alike; nothing is masked. Equal counts are
     necessary and not sufficient for the same set of mappings."""
     where = f"{mode} record {number} ({kind}) field {name}"
-    runs = "\n".join(f"  {'run with the component' if n == len(values) else f'run {n} without'}: "
-                     f"{records.describe(value)}" for n, value in enumerate(values, 1))
+    runs = "\n".join(
+        f"  {'run with the component' if n == len(values) else f'run {n} without'}: "
+        f"{records.describe(value)}"
+        for n, value in enumerate(values, 1)
+    )
     places = [value for value in values if isinstance(value, Unnamed)]
     if len(places) != len(values):
-        raise DebugFailure(f"{where}: ambiguous identity: {name} points into an unnamed mapping in {len(places)} "
-                           f"of {len(values)} runs and is something else in the others, so no run is proved "
-                           f"the same place as another:\n{runs}")
+        raise DebugFailure(
+            f"{where}: ambiguous identity: {name} points into an unnamed mapping in {len(places)} "
+            f"of {len(values)} runs and is something else in the others, so no run is proved "
+            f"the same place as another:\n{runs}"
+        )
     shapes = sorted({place.shape() for place in places})
     if len(shapes) > 1:
-        raise DebugFailure(f"{where}: ambiguous identity: {name} points into unnamed mappings of different "
-                           f"shapes ({' and '.join(shapes)}):\n{runs}")
+        raise DebugFailure(
+            f"{where}: ambiguous identity: {name} points into unnamed mappings of different "
+            f"shapes ({' and '.join(shapes)}):\n{runs}"
+        )
     counts = sorted({place.count for place in places})
     if len(counts) > 1:
-        spelled = (f"{counts[0]} in one run and {counts[1]} in another" if len(counts) == 2 else
-                   f"{', '.join(map(str, counts[:-1]))} and {counts[-1]} in different runs")
-        raise DebugFailure(f"{where}: ambiguous identity: the unnamed mappings of {shapes[0]} number {spelled}, "
-                           f"so the place {name} points to among them is not one place:\n{runs}")
+        spelled = (
+            f"{counts[0]} in one run and {counts[1]} in another"
+            if len(counts) == 2
+            else f"{', '.join(map(str, counts[:-1]))} and {counts[-1]} in different runs"
+        )
+        raise DebugFailure(
+            f"{where}: ambiguous identity: the unnamed mappings of {shapes[0]} number {spelled}, "
+            f"so the place {name} points to among them is not one place:\n{runs}"
+        )
     if len(set(values[:-1])) > 1:
-        raise DebugFailure(f"{where}: the engine's own runs differ in {name}, a pointer into an unnamed "
-                           f"mapping, whose place is never masked:\n{runs}")
+        raise DebugFailure(
+            f"{where}: the engine's own runs differ in {name}, a pointer into an unnamed "
+            f"mapping, whose place is never masked:\n{runs}"
+        )
 
 
 def check_stack_field(mode: str, number: int, kind: str, name: str, values: list[Value]) -> None:
@@ -404,22 +507,38 @@ def check_stack_field(mode: str, number: int, kind: str, name: str, values: list
     same set of stacks. A field that points into the only stack of every run is
     an ordinary place in a named mapping and does not come here."""
     where = f"{mode} record {number} ({kind}) field {name}"
-    runs = "\n".join(f"  {'run with the component' if n == len(values) else f'run {n} without'}: "
-                     f"{records.describe(value)}" for n, value in enumerate(values, 1))
-    places = [value for value in values if isinstance(value, Named) and value.identity == records.STACK_IDENTITY]
+    runs = "\n".join(
+        f"  {'run with the component' if n == len(values) else f'run {n} without'}: "
+        f"{records.describe(value)}"
+        for n, value in enumerate(values, 1)
+    )
+    places = [
+        value
+        for value in values
+        if isinstance(value, Named) and value.identity == records.STACK_IDENTITY
+    ]
     if len(places) != len(values):
-        raise DebugFailure(f"{where}: ambiguous identity: {name} points into a thread stack in {len(places)} "
-                           f"of {len(values)} runs and is something else in the others, so no run is proved "
-                           f"the same place as another:\n{runs}")
+        raise DebugFailure(
+            f"{where}: ambiguous identity: {name} points into a thread stack in {len(places)} "
+            f"of {len(values)} runs and is something else in the others, so no run is proved "
+            f"the same place as another:\n{runs}"
+        )
     counts = sorted({place.count for place in places})
     if len(counts) > 1:
-        spelled = (f"{counts[0]} in one run and {counts[1]} in another" if len(counts) == 2 else
-                   f"{', '.join(map(str, counts[:-1]))} and {counts[-1]} in different runs")
-        raise DebugFailure(f"{where}: ambiguous identity: the thread stacks number {spelled}, so the place "
-                           f"{name} points to among them is not one place:\n{runs}")
+        spelled = (
+            f"{counts[0]} in one run and {counts[1]} in another"
+            if len(counts) == 2
+            else f"{', '.join(map(str, counts[:-1]))} and {counts[-1]} in different runs"
+        )
+        raise DebugFailure(
+            f"{where}: ambiguous identity: the thread stacks number {spelled}, so the place "
+            f"{name} points to among them is not one place:\n{runs}"
+        )
     if len(set(values[:-1])) > 1:
-        raise DebugFailure(f"{where}: the engine's own runs differ in {name}, a pointer into one of several "
-                           f"thread stacks, whose place is never masked:\n{runs}")
+        raise DebugFailure(
+            f"{where}: the engine's own runs differ in {name}, a pointer into one of several "
+            f"thread stacks, whose place is never masked:\n{runs}"
+        )
 
 
 def compare_fields(mode: str, off_runs: list[list[Record]], with_it: list[Record]) -> Comparison:
@@ -441,41 +560,58 @@ def compare_fields(mode: str, off_runs: list[list[Record]], with_it: list[Record
         first = group[0]
         for other in group[1:]:
             if other.kind != first.kind or other.names() != first.names():
-                raise DebugFailure(f"{mode} record {number}: the runs have {first.kind}{list(first.names())} "
-                                   f"and {other.kind}{list(other.names())}")
+                raise DebugFailure(
+                    f"{mode} record {number}: the runs have {first.kind}{list(first.names())} "
+                    f"and {other.kind}{list(other.names())}"
+                )
         for index, name in enumerate(first.names()):
             values = [rec.fields[index][1] for rec in group]
             baselines, shown = values[:-1], values[-1]
             where = f"{mode} record {number} ({first.kind}) field {name}"
             if any(isinstance(value, Unnamed) for value in values):
                 check_unnamed_field(mode, number, first.kind, name, values)
-            if any(isinstance(value, Named) and value.identity == records.STACK_IDENTITY and value.count > 1
-                   for value in values):
+            if any(
+                isinstance(value, Named)
+                and value.identity == records.STACK_IDENTITY
+                and value.count > 1
+                for value in values
+            ):
                 check_stack_field(mode, number, first.kind, name, values)
             if len(set(baselines)) == 1:
                 result.compared += 1
                 if baselines[0] != shown:
-                    raise DebugFailure(f"{where}: {records.describe(baselines[0])} without the component, "
-                                       f"{records.describe(shown)} with it:\n{first}\n{group[-1]}")
+                    raise DebugFailure(
+                        f"{where}: {records.describe(baselines[0])} without the component, "
+                        f"{records.describe(shown)} with it:\n{first}\n{group[-1]}"
+                    )
                 continue
             engine = sorted({records.describe(value) for value in baselines})
-            if (first.kind not in MASKABLE or name in STRICT_FIELDS.get(first.kind, ())
-                    or any(isinstance(value, str) for value in values)):
-                raise DebugFailure(f"{where}: the engine's own runs differ in {engine}:\n" +
-                                   "\n".join(str(rec) for rec in group))
+            if (
+                first.kind not in MASKABLE
+                or name in STRICT_FIELDS.get(first.kind, ())
+                or any(isinstance(value, str) for value in values)
+            ):
+                raise DebugFailure(
+                    f"{where}: the engine's own runs differ in {engine}:\n"
+                    + "\n".join(str(rec) for rec in group)
+                )
             if any(isinstance(value, Named) for value in baselines) and shown not in baselines:
                 # A value that names a place and still varies between the
                 # engine's own runs (a register left over from a race in the
                 # guest) is judged by what the engine itself showed: the run
                 # with the component may show any of those values, no other.
-                raise DebugFailure(f"{where}: the engine's own runs differ in {engine} and the run with the "
-                                   f"component shows {records.describe(shown)!r}:\n" +
-                                   "\n".join(str(rec) for rec in group))
+                raise DebugFailure(
+                    f"{where}: the engine's own runs differ in {engine} and the run with the "
+                    f"component shows {records.describe(shown)!r}:\n"
+                    + "\n".join(str(rec) for rec in group)
+                )
             result.masked += 1
             result.mask.add((first.kind, name))
     if result.masked > MAX_MASKED:
-        raise DebugFailure(f"{mode}: {result.masked} fields differ between the engine's own runs, more than the "
-                           f"{MAX_MASKED} that can be process ids and random values")
+        raise DebugFailure(
+            f"{mode}: {result.masked} fields differ between the engine's own runs, more than the "
+            f"{MAX_MASKED} that can be process ids and random values"
+        )
     return result
 
 

@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 16:50:16 +0900
+Subject: [PATCH] um: lock mconsole clients and requests across CPUs
+
+Walk the console-client list under its lock while forwarding output.
+Take a spinlock around the process-context request queue as both the
+interrupt and its worker may operate on it from different CPUs.
+---
+ arch/um/drivers/mconsole_kern.c | 51 +++++++++++++++++++++++++--------
+ 1 file changed, 39 insertions(+), 12 deletions(-)
+
+diff --git a/arch/um/drivers/mconsole_kern.c b/arch/um/drivers/mconsole_kern.c
+index 6ff80357a47ff93f6459f0a4515610e695d59f7a..e646c62e091d8d749cd73c59219ab0611ebe9d7c 100644
+--- a/arch/um/drivers/mconsole_kern.c
++++ b/arch/um/drivers/mconsole_kern.c
+@@ -53,11 +53,11 @@ static struct notifier_block reboot_notifier = {
+ 	.priority		= 0,
+ };
+ 
+-/* Safe without explicit locking for now.  Tasklets provide their own
+- * locking, and the interrupt handler is safe because it can't interrupt
+- * itself and it can only happen on CPU 0.
++/*
++ * The interrupt handler queues requests on whichever CPU takes it, and the
++ * work runs them on any CPU, so the queue has a lock of its own.
+  */
+-
++static DEFINE_SPINLOCK(mc_requests_lock);
+ static LIST_HEAD(mc_requests);
+ 
+ static void mc_work_proc(struct work_struct *unused)
+@@ -65,11 +65,15 @@ static void mc_work_proc(struct work_struct *unused)
+ 	struct mconsole_entry *req;
+ 	unsigned long flags;
+ 
+-	while (!list_empty(&mc_requests)) {
+-		local_irq_save(flags);
+-		req = list_entry(mc_requests.next, struct mconsole_entry, list);
+-		list_del(&req->list);
+-		local_irq_restore(flags);
++	for (;;) {
++		spin_lock_irqsave(&mc_requests_lock, flags);
++		req = list_first_entry_or_null(&mc_requests,
++					       struct mconsole_entry, list);
++		if (req != NULL)
++			list_del(&req->list);
++		spin_unlock_irqrestore(&mc_requests_lock, flags);
++		if (req == NULL)
++			break;
+ 		req->request.cmd->handler(&req->request);
+ 		kfree(req);
+ 	}
+@@ -83,6 +87,8 @@ static irqreturn_t mconsole_interrupt(int irq, void *dev_id)
+ 	long fd;
+ 	struct mconsole_entry *new;
+ 	static struct mc_request req;	/* that's OK */
++	bool queued = false;
++	unsigned long flags;
+ 
+ 	fd = (long) dev_id;
+ 	while (mconsole_get_request(fd, &req)) {
+@@ -95,11 +101,15 @@ static irqreturn_t mconsole_interrupt(int irq, void *dev_id)
+ 			else {
+ 				new->request = req;
+ 				new->request.regs = get_irq_regs()->regs;
++				spin_lock_irqsave(&mc_requests_lock, flags);
+ 				list_add(&new->list, &mc_requests);
++				spin_unlock_irqrestore(&mc_requests_lock,
++						       flags);
++				queued = true;
+ 			}
+ 		}
+ 	}
+-	if (!list_empty(&mc_requests))
++	if (queued)
+ 		schedule_work(&mconsole_work);
+ 	return IRQ_HANDLED;
+ }
+@@ -694,11 +704,25 @@ static void console_write(struct console *console, const char *string,
+ 			  unsigned int len)
+ {
+ 	struct list_head *ele;
++	unsigned long flags;
+ 	int n;
+ 
+ 	if (list_empty(&clients))
+ 		return;
+ 
++	/*
++	 * An entry lives on the stack of a with_console() that may run on
++	 * another CPU, so only client_lock keeps it there while the walk
++	 * replies to it. A CPU that an oops or a panic stopped may hold the
++	 * lock; the console then writes nothing rather than wait for it.
++	 */
++	if (oops_in_progress) {
++		if (!spin_trylock_irqsave(&client_lock, flags))
++			return;
++	} else {
++		spin_lock_irqsave(&client_lock, flags);
++	}
++
+ 	while (len > 0) {
+ 		n = min((size_t) len, ARRAY_SIZE(console_buf));
+ 		memcpy(console_buf, string, n);
+@@ -712,6 +736,8 @@ static void console_write(struct console *console, const char *string,
+ 			mconsole_reply_len(entry->req, console_buf, n, 0, 1);
+ 		}
+ 	}
++
++	spin_unlock_irqrestore(&client_lock, flags);
+ }
+ 
+ static struct console mc_console = { .name	= "mc",
+@@ -740,11 +766,12 @@ static void with_console(struct mc_request *req, void (*proc)(void *),
+ 
+ 	(*proc)(arg);
+ 
+-	mconsole_reply_len(req, "", 0, 0, 0);
+-
++	/* No console text follows the final reply. */
+ 	spin_lock_irqsave(&client_lock, flags);
+ 	list_del(&entry.list);
+ 	spin_unlock_irqrestore(&client_lock, flags);
++
++	mconsole_reply_len(req, "", 0, 0, 0);
+ }
+ 
+ #ifdef CONFIG_MAGIC_SYSRQ

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 19 Sep 2026 11:42:25 +0900
+Date: Fri, 4 Dec 2026 00:30:57 +0900
 Subject: [PATCH] kosmickrisp: never wait forever for a query a failure
  destroyed
 
@@ -8,33 +8,43 @@ A query becomes available through a GPU write inside a submitted command
 buffer. When Metal fails that submission the write is destroyed, and no
 report ever names the query: the queue reports submissions, not the
 memory they were going to touch. vkGetQueryPoolResults with
-VK_QUERY_RESULT_WAIT_BIT then polled forever, which is how one killed
-submission froze a Vulkan CTS fraction inside
+VK_QUERY_RESULT_WAIT_BIT then polled until the caller gave up, which is
+how one killed submission froze a Vulkan CTS fraction inside
 query_pool.statistics_query with the guest silent and nothing left to
 time out.
 
 A queue that has failed therefore bounds the wait, and one that has not
-still waits as long as the submission takes. The wait uses the timeline
-recovery's bound, which moves to kk_queue.h as KK_LOST_WORK_TIMEOUT_NS
-with its one justification: it is over two orders of magnitude above any
-submission that completes on the tightest device this driver targets, so
-it cannot fire on a healthy submission. Past it the call reports
-VK_ERROR_DEVICE_LOST for that query rather than holding its caller, which
-is what Vulkan offers for a result the implementation cannot produce.
+still waits as long as the submission takes: a slow submission must not
+manufacture a device loss, and the wait no longer spins while it waits.
+The wait uses the timeline recovery's bound, which moves to kk_queue.h
+as KK_LOST_WORK_TIMEOUT_NS with its one justification: it is over two
+orders of magnitude above any submission that completes on the tightest
+device this driver targets, so it cannot fire on a healthy submission.
+Past it the call reports VK_ERROR_DEVICE_LOST for that query rather than
+holding its caller, which is what Vulkan offers for a result the
+implementation cannot produce.
 
 The queue records whether it has ever failed separately from the failure
 count the signal recovery uses, because that count is cleared when a
 retired queue is replaced while a write the old queue destroyed stays
 destroyed.
+
+Test: timeline_wait_loss gains a mode that fails the queue and waits on a
+query nothing made available, which must end in device loss at the bound
+and not before.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_query_pool.c | 31 ++++++++++++++++++++++++--
- src/kosmickrisp/vulkan/kk_queue.c      | 15 +++++++++++++
- src/kosmickrisp/vulkan/kk_queue.h      | 22 ++++++++++++++++++
- src/kosmickrisp/vulkan/kk_sync.c       | 15 +++++--------
- 4 files changed, 71 insertions(+), 12 deletions(-)
+ src/kosmickrisp/vulkan/kk_query_pool.c        | 39 +++++++++++---
+ src/kosmickrisp/vulkan/kk_queue.c             | 15 ++++++
+ src/kosmickrisp/vulkan/kk_queue.h             | 22 ++++++++
+ src/kosmickrisp/vulkan/kk_sync.c              | 15 ++----
+ src/kosmickrisp/vulkan/meson.build            |  8 +++
+ .../vulkan/tests/test_timeline_wait_loss.c    | 52 ++++++++++++++++++-
+ 6 files changed, 132 insertions(+), 19 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 2320bb72690547cf5ccb617b527dd29ba5ba437e..82cb7d5501a5fa0ef3d90107bf1fa8d76e7947ca 100644
+index c2e5923bad4700b3a9c67899fc1aadda2ae3ccdd..750dcf1503dd6a1798e986d61ae959ccdf303aee 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
 @@ -16,9 +16,15 @@
@@ -53,12 +63,19 @@ index 2320bb72690547cf5ccb617b527dd29ba5ba437e..82cb7d5501a5fa0ef3d90107bf1fa8d7
  struct kk_query_report {
     uint64_t value;
  };
-@@ -658,8 +664,15 @@ static VkResult
+@@ -549,24 +555,43 @@ kk_query_is_available(struct kk_query_pool *pool, uint32_t query)
+    return p_atomic_read(kk_query_available_map(pool, query)) != 0;
+ }
+ 
+-#define KK_QUERY_TIMEOUT 2000000000ull
+-
+ static VkResult
  kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
                              uint32_t query)
  {
--   /* WAIT has no timeout. The queue's native completion handler reports an
--    * actual device failure; a slow submission must not manufacture one. */
+-   uint64_t abs_timeout_ns = os_time_get_absolute_timeout(KK_QUERY_TIMEOUT);
+-
+-   while (os_time_get_nano() < abs_timeout_ns) {
 +   /* WAIT has no timeout of its own. The queue's native completion handler
 +    * reports an actual device failure; a slow submission must not manufacture
 +    * one. What it cannot report is a GPU write it destroyed: a query becomes
@@ -68,13 +85,16 @@ index 2320bb72690547cf5ccb617b527dd29ba5ba437e..82cb7d5501a5fa0ef3d90107bf1fa8d7
 +    * waits as long as it takes. */
 +   uint64_t unavailable_since = 0u;
 +
-    for (;;) {
-       if (kk_query_is_available(dev, pool, query))
++   for (;;) {
+       if (kk_query_is_available(pool, query))
           return VK_SUCCESS;
-@@ -668,6 +681,20 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+ 
+       VkResult status = vk_device_check_status(&dev->vk);
        if (status != VK_SUCCESS)
           return status;
+-   }
  
+-   return vk_device_set_lost(&dev->vk, "query timeout");
 +      if (dev->has_queue && kk_queue_has_failed(&dev->queue)) {
 +         uint64_t now = os_time_get_nano();
 +         if (unavailable_since == 0u) {
@@ -89,14 +109,16 @@ index 2320bb72690547cf5ccb617b527dd29ba5ba437e..82cb7d5501a5fa0ef3d90107bf1fa8d7
 +         }
 +      }
 +
-       os_time_sleep(50);
-    }
++      os_time_sleep(50);
++   }
  }
+ 
+ static void
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index 73bd1f010677394f5421bc268fe49771d124ea14..9ff92971b59aab4a60b927275f1ec28ce50bb46d 100644
+index b1aca27d378b5a3de19b5e5dda7f1f80ebf1c78d..be9bac23637469761cc48f8bb02fc9f9c8ba5eeb 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -120,6 +120,20 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
+@@ -173,6 +173,20 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
     return made_good;
  }
  
@@ -117,19 +139,19 @@ index 73bd1f010677394f5421bc268fe49771d124ea14..9ff92971b59aab4a60b927275f1ec28c
  /* Metal reports a failure against one submission, but the work it kills
   * behind that submission does not always arrive as a report of its own. A
   * signal enqueued after the reported one can therefore go missing with
-@@ -350,6 +364,7 @@ commit_callback(struct mtl_feedback_data *data)
-       /* Survived or not, a failed queue runs nothing more that can be
-        * trusted. */
+@@ -554,6 +568,7 @@ kk_commit_part_done(struct mtl_feedback_data *data)
+        * runs nothing further; a survivable failure owes only the signals
+        * ordered behind the commit it names. */
        ++feedback->failures;
 +      feedback->ever_failed = true;
        made_good = kk_queue_signals_make_good_locked(
-          feedback, lost ? UINT64_MAX : submission->serial);
+          feedback, lost ? UINT64_MAX : part->serial);
     } else if (feedback->failures > 0u) {
 diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
-index 015e724e083ea39ca33200b0f709dca558b12d2e..c9cce94231c0b907df59c535ba5859968b60b00a 100644
+index a79c443f21661c203d956c982ba27bf29293b101..a5ba4782870feed0873d33c8084eec159cb87934 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.h
 +++ b/src/kosmickrisp/vulkan/kk_queue.h
-@@ -52,6 +52,10 @@ struct kk_queue_feedback {
+@@ -67,6 +67,10 @@ struct kk_queue_feedback {
      * any failure, survived or not, also retires the native queue: the report
      * counts it, the submit thread acts on it and clears the count. */
     uint32_t failures;
@@ -139,10 +161,10 @@ index 015e724e083ea39ca33200b0f709dca558b12d2e..c9cce94231c0b907df59c535ba585996
 +   bool ever_failed;
  };
  
- /* Per-submission feedback payload. Metal reports a failure against one
-@@ -89,6 +93,24 @@ kk_queue_device(struct kk_queue *queue)
- uint64_t kk_queue_complete_owed_signals(struct kk_queue *queue,
-                                         mtl_shared_event *event);
+ /* The native storage of one recording's commit, and what a replay of it
+@@ -112,6 +116,24 @@ void kk_queue_with_native_queue(struct kk_queue *queue,
+                                 void (*fn)(void *native_queue, void *data),
+                                 void *data);
  
 +/* Whether Metal has ever failed a submission on this queue.
 + *
@@ -166,10 +188,10 @@ index 015e724e083ea39ca33200b0f709dca558b12d2e..c9cce94231c0b907df59c535ba585996
                         const VkDeviceQueueCreateInfo *pCreateInfo,
                         uint32_t index_in_family);
 diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
-index 2f8f5f8c79d08865c8c32ade36d906d428900614..0effa2e9054d3a8f979b4d24f488751529f89505 100644
+index 6e60a370e49d62b1eff48f9fef78cb8abe82dcd9..c4c8b5099553b0e21754cfcbd8614e22add7bf8c 100644
 --- a/src/kosmickrisp/vulkan/kk_sync.c
 +++ b/src/kosmickrisp/vulkan/kk_sync.c
-@@ -107,14 +107,9 @@ kk_timeline_get_value(struct vk_device *device, struct vk_sync *sync,
+@@ -108,14 +108,9 @@ kk_timeline_get_value(struct vk_device *device, struct vk_sync *sync,
   * completes and nothing else notices. A caller waiting on that value is the
   * last thing left that can, because it is the one holding the evidence: the
   * queue accepted a signal for the value and has not delivered it. Waiting
@@ -187,7 +209,7 @@ index 2f8f5f8c79d08865c8c32ade36d906d428900614..0effa2e9054d3a8f979b4d24f4887515
  
  static void
  kk_timeline_recover_lost_signal(struct kk_device *dev,
-@@ -145,7 +140,7 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
+@@ -146,7 +141,7 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
     if (timeline->overdue_since == 0u || timeline->stalled_value != signaled) {
        timeline->stalled_value = signaled;
        timeline->overdue_since = now;
@@ -196,7 +218,7 @@ index 2f8f5f8c79d08865c8c32ade36d906d428900614..0effa2e9054d3a8f979b4d24f4887515
        timeline->overdue_since = 0u;
        expired = true;
     }
-@@ -160,7 +155,7 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
+@@ -161,7 +156,7 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
                "KosmicKrisp completed a timeline signal the queue accepted and "
                "never delivered: value %" PRIu64 ", waited on for %" PRIu64
                " s\n",
@@ -205,3 +227,104 @@ index 2f8f5f8c79d08865c8c32ade36d906d428900614..0effa2e9054d3a8f979b4d24f4887515
     }
  }
  
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 9657d7ea97d992959b6ad97e1a9c5a36391d4b3c..2d997cd2fef0e90797b03a8fbd03d30530f4ebc0 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -983,6 +983,14 @@ if with_tests
+         timeout : 15,
+       )
+     endforeach
++    test(
++      'kosmickrisp_timeline_wait_loss_failed',
++      timeline_wait_loss_test,
++      args : ['failed'],
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
+ 
+     # A binary wait takes its semaphore's payload only once the submit thread
+     # reaches it, behind the signals queued ahead of it.
+diff --git a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
+index c9b75eeaad691bea1229fac643e7cb53a8be6417..e6917a01ad37a4c55a82a265c6eab3de9a94bf00 100644
+--- a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
++++ b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
+@@ -44,13 +44,15 @@ main(int argc, char **argv)
+    CHECK(argc == 2);
+    bool idle = strcmp(argv[1], "idle") == 0;
+    bool drain = strcmp(argv[1], "drain") == 0;
+-   CHECK(idle || drain || strcmp(argv[1], "pending") == 0);
++   bool failed = strcmp(argv[1], "failed") == 0;
++   CHECK(idle || drain || failed || strcmp(argv[1], "pending") == 0);
+    /* In particular, a failed worker join must not strand the test runner. */
+-   alarm(10);
++   alarm(failed ? 40 : 10);
+    struct kk_test_device t;
+    kk_test_create_instance(&t, NULL);
+    VkPhysicalDeviceVulkan12Features features = {
+       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++      .hostQueryReset = VK_TRUE,
+       .timelineSemaphore = VK_TRUE,
+    };
+    kk_test_create_device(&t, &features, NULL, 0, NULL);
+@@ -58,6 +60,10 @@ main(int argc, char **argv)
+    LOAD_D(vkCreateSemaphore);
+    LOAD_D(vkDestroySemaphore);
+    LOAD_D(vkSignalSemaphore);
++   LOAD_D(vkCreateQueryPool);
++   LOAD_D(vkDestroyQueryPool);
++   LOAD_D(vkResetQueryPool);
++   LOAD_D(vkGetQueryPoolResults);
+    VkQueue queue = t.queue;
+    VkSemaphoreTypeCreateInfo type = {
+       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+@@ -111,6 +117,48 @@ main(int argc, char **argv)
+    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_PENDING, 0) == VK_SUCCESS);
+    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) == VK_SUCCESS);
+ 
++   if (failed) {
++      /* A query no submission has made available, on a queue Metal has
++       * failed: the write that would have made it available may be the one the
++       * failure destroyed, and nothing names it, so the wait for the query
++       * gives up at the bound rather than spinning forever. */
++      VkQueryPoolCreateInfo pool_info = {
++         .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
++         .queryType = VK_QUERY_TYPE_OCCLUSION,
++         .queryCount = 1,
++      };
++      VkQueryPool pool = VK_NULL_HANDLE;
++      CHECK(vkCreateQueryPool(device, &pool_info, NULL, &pool) == VK_SUCCESS);
++      vkResetQueryPool(device, pool, 0, 1);
++      uint64_t result = 0;
++      CHECK(vkGetQueryPoolResults(device, pool, 0, 1, sizeof(result), &result,
++                                  sizeof(result), VK_QUERY_RESULT_64_BIT) ==
++            VK_NOT_READY);
++      struct kk_queue_feedback *feedback = dev->queue.feedback;
++      CHECK(!kk_queue_has_failed(&dev->queue));
++      simple_mtx_lock(&feedback->signal_mutex);
++      feedback->ever_failed = true;
++      simple_mtx_unlock(&feedback->signal_mutex);
++      CHECK(kk_queue_has_failed(&dev->queue));
++      uint64_t start = os_time_get_nano();
++      CHECK(vkGetQueryPoolResults(device, pool, 0, 1, sizeof(result), &result,
++                                  sizeof(result),
++                                  VK_QUERY_RESULT_64_BIT |
++                                     VK_QUERY_RESULT_WAIT_BIT) ==
++            VK_ERROR_DEVICE_LOST);
++      uint64_t elapsed = os_time_get_nano() - start;
++      CHECK(elapsed >= KK_LOST_WORK_TIMEOUT_NS);
++      CHECK(elapsed < 2 * KK_LOST_WORK_TIMEOUT_NS);
++      vkDestroyQueryPool(device, pool, NULL);
++      kk_queue_finish(dev, &dev->queue);
++      dev->has_queue = false;
++      vkDestroySemaphore(device, semaphore, NULL);
++      kk_test_destroy(&t);
++      alarm(0);
++      printf("failed: a query wait on a failed queue gave up at the bound\n");
++      return 0;
++   }
++
+    uint64_t value = 2;
+    VkTimelineSemaphoreSubmitInfo timeline = {
+       .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,

@@ -29,13 +29,13 @@ nonisolated struct SpaceHarness: Sendable {
     @Sendable
     func freeSpace() -> UInt64 {
         guard enabled,
-              let text = try? String(
+            let text = try? String(
                 contentsOf: directory.appendingPathComponent(Self.freeSpaceFile),
                 encoding: .utf8
-              ),
-              let mebibytes = UInt64(
+            ),
+            let mebibytes = UInt64(
                 text.trimmingCharacters(in: .whitespacesAndNewlines)
-              )
+            )
         else { return HostStorage.freeBytes() }
         return mebibytes * Bytes.mib
     }
@@ -43,10 +43,10 @@ nonisolated struct SpaceHarness: Sendable {
     /// The answer waiting in the file, if any.
     func answer() -> SpaceAnswer? {
         guard enabled,
-              let text = try? String(
+            let text = try? String(
                 contentsOf: directory.appendingPathComponent(Self.answerFile),
                 encoding: .utf8
-              )
+            )
         else { return nil }
         return SpaceAnswer(
             rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines)

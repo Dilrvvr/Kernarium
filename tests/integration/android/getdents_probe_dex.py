@@ -84,7 +84,8 @@ def build_dex() -> bytes:
             align(4)
             list_offsets[parameters] = data_off + len(data)
             data += struct.pack("<I", len(parameters)) + b"".join(
-                struct.pack("<H", pools.type_id(item)) for item in parameters)
+                struct.pack("<H", pools.type_id(item)) for item in parameters
+            )
     sections.append((base.TYPE_TYPE_LIST, len(list_offsets), first))
 
     bodies = {init: constructor, on_receive: receive}
@@ -106,11 +107,17 @@ def build_dex() -> bytes:
 
     # Direct methods (the constructor and the static native one) and virtual methods, each in method-index order with
     # the index written as the difference from the one before.
-    direct = sorted(((pools.method_id(init), base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, code_offsets[init]),
-                     (pools.method_id(run), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0)))
+    direct = sorted(
+        (
+            (pools.method_id(init), base.ACC_PUBLIC | base.ACC_CONSTRUCTOR, code_offsets[init]),
+            (pools.method_id(run), base.ACC_PUBLIC | ACC_STATIC | ACC_NATIVE, 0),
+        )
+    )
     virtual = [(pools.method_id(on_receive), base.ACC_PUBLIC, code_offsets[on_receive])]
     class_data_offset = data_off + len(data)
-    data += base.uleb128(0) + base.uleb128(0) + base.uleb128(len(direct)) + base.uleb128(len(virtual))
+    data += (
+        base.uleb128(0) + base.uleb128(0) + base.uleb128(len(direct)) + base.uleb128(len(virtual))
+    )
     for group in (direct, virtual):
         previous = 0
         for index, access, code in group:
@@ -120,13 +127,20 @@ def build_dex() -> bytes:
 
     align(4)
     map_offset = data_off + len(data)
-    entries = [(base.TYPE_HEADER, 1, 0), (base.TYPE_STRING_ID, string_count, string_ids_off),
-               (base.TYPE_TYPE_ID, type_count, type_ids_off), (base.TYPE_PROTO_ID, proto_count, proto_ids_off),
-               (base.TYPE_METHOD_ID, method_count, method_ids_off), (base.TYPE_CLASS_DEF, 1, class_defs_off),
-               *sections, (base.TYPE_MAP_LIST, 1, map_offset)]
+    entries = [
+        (base.TYPE_HEADER, 1, 0),
+        (base.TYPE_STRING_ID, string_count, string_ids_off),
+        (base.TYPE_TYPE_ID, type_count, type_ids_off),
+        (base.TYPE_PROTO_ID, proto_count, proto_ids_off),
+        (base.TYPE_METHOD_ID, method_count, method_ids_off),
+        (base.TYPE_CLASS_DEF, 1, class_defs_off),
+        *sections,
+        (base.TYPE_MAP_LIST, 1, map_offset),
+    ]
     entries.sort(key=lambda entry: entry[2])
     data += struct.pack("<I", len(entries)) + b"".join(
-        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries)
+        struct.pack("<HHII", kind, 0, count, offset) for kind, count, offset in entries
+    )
 
     tables = bytearray()
     for offset in string_offsets:
@@ -134,21 +148,43 @@ def build_dex() -> bytes:
     for item in pools.sorted_types:
         tables += struct.pack("<I", pools.string_id(item))
     for return_type, parameters in pools.sorted_protos:
-        tables += struct.pack("<III", pools.string_id(base.shorty(return_type, parameters)),
-                              pools.type_id(return_type), list_offsets.get(parameters, 0))
+        tables += struct.pack(
+            "<III",
+            pools.string_id(base.shorty(return_type, parameters)),
+            pools.type_id(return_type),
+            list_offsets.get(parameters, 0),
+        )
     for method in pools.sorted_methods:
-        tables += struct.pack("<HHI", pools.type_id(method.owner),
-                              pools.index["proto"][(method.return_type, method.parameters)],
-                              pools.string_id(method.name))
-    tables += struct.pack("<IIIIIIII", pools.type_id(owner), base.ACC_PUBLIC, pools.type_id(base.RECEIVER),
-                          0, base.NO_INDEX, 0, class_data_offset, 0)
+        tables += struct.pack(
+            "<HHI",
+            pools.type_id(method.owner),
+            pools.index["proto"][(method.return_type, method.parameters)],
+            pools.string_id(method.name),
+        )
+    tables += struct.pack(
+        "<IIIIIIII",
+        pools.type_id(owner),
+        base.ACC_PUBLIC,
+        pools.type_id(base.RECEIVER),
+        0,
+        base.NO_INDEX,
+        0,
+        class_data_offset,
+        0,
+    )
 
     total = data_off + len(data)
     header = bytearray(b"dex\n035\0" + bytes(24))
     header += struct.pack("<IIIII", total, header_size, 0x12345678, 0, 0)
     header += struct.pack("<I", map_offset)
-    for count, offset in ((string_count, string_ids_off), (type_count, type_ids_off), (proto_count, proto_ids_off),
-                          (0, 0), (method_count, method_ids_off), (1, class_defs_off)):
+    for count, offset in (
+        (string_count, string_ids_off),
+        (type_count, type_ids_off),
+        (proto_count, proto_ids_off),
+        (0, 0),
+        (method_count, method_ids_off),
+        (1, class_defs_off),
+    ):
         header += struct.pack("<II", count, offset)
     header += struct.pack("<II", len(data), data_off)
     assert len(header) == header_size, len(header)

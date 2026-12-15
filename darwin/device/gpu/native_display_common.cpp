@@ -137,7 +137,8 @@ void NativeDisplay::update(
     std::uint32_t destinationX,
     std::uint32_t destinationY,
     std::uint32_t width,
-    std::uint32_t height)
+    std::uint32_t height,
+    const FrameDescription&)
 {
     const auto rectangle = state_->presentation.framebuffer().update(
         source,

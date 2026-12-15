@@ -62,27 +62,19 @@ struct NoGoogleNoticeScreenTests {
 
     // MARK: Finding what is on screen
 
-    private func node(in root: NSObject, depth: Int = 0, where match: (NSObject) -> Bool) -> NSObject? {
-        if match(root) { return root }
-        guard depth < 64 else { return nil }
-        var children = (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = root as? UIView { children += view.subviews }
-        for child in children {
-            if let found = node(in: child, depth: depth + 1, where: match) { return found }
-        }
-        return nil
-    }
-
+    /// The first node whose label starts with `prefix`.
     private func labelled(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
+        ScreenTree.first(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true }
     }
 
     private func button(_ prefix: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.first(in: root) {
+            $0.accessibilityLabel?.hasPrefix(prefix) == true && $0.accessibilityTraits.contains(.button)
+        }
     }
 
     private func button(exactly label: String, in root: NSObject) -> NSObject? {
-        node(in: root) { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+        ScreenTree.button(labelled: label, in: root)
     }
 
     private func eventually(_ condition: () -> Bool, seconds: Double = 8) async -> Bool {
@@ -219,7 +211,7 @@ struct NoGoogleNoticeScreenTests {
 
     /// The notice names Google in Latin letters and in no other way, in every language, and says why in the
     /// owner's words.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es"])
     func theNoticeSaysItsWordsInEachLanguage(language: String) {
         func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
             String(localized: LocalizedStringResource(key, table: table, locale: Locale(identifier: language), bundle: .main))
@@ -254,6 +246,10 @@ struct NoGoogleNoticeScreenTests {
         inLatinLetters([question, short, line, why, hint, answer, dismiss])
         // The collapsed line is the first words and then the word that opens the answer, which the line colours.
         #expect(line.hasPrefix(short) && line.hasSuffix(why), "\(language): the line is not its first words and its Why")
+        // Nothing but the language's own spacing or punctuation lies between the two: no letter, digit or symbol.
+        let between = line.dropFirst(short.count).dropLast(why.count)
+        #expect(line.count >= short.count + why.count && between.allSatisfy { $0.isWhitespace || $0.isPunctuation },
+                "\(language): something other than spacing or punctuation lies between the first words and the Why")
         #expect(answer == body, "\(language): the answer is not the panel's text")
         if language != "en" {
             #expect(question.contains("Google") && question != "Missing Google apps?", "\(language): the question")

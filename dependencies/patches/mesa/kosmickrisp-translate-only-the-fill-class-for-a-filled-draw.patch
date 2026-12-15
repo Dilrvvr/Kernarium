@@ -1,0 +1,1659 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 21:18:16 +0900
+Subject: [PATCH] kosmickrisp: translate only the fill class for a filled draw
+
+A draw with a dynamic vertex input translates a variant of its parent on
+the recording thread.  A parent whose raster state is dynamic, as Zink's
+are, owns every raster class, so a variant was six Metal pipelines, each
+translated through the library compiler before the draw could go on.
+Filled triangles with rasterization on, through vertex and fragment
+shaders, can only ever select one of them.
+
+Translate such a draw's variant for the base class alone: compiler and
+check of a stored variant take the parent's state narrowed to fill and
+rasterization on.  The draw's topology and the parent's topology class
+must both be triangles.  The class goes into the variant key, in memory
+and on disk: the fill key and the full key are halves of one hash's
+output, so a draw looking for both hashes its vertex input once.
+
+Every draw chooses again, and a draw of anything else takes the full
+set, which a later fill of the same vertex layout reuses.  In the
+opposite order the filled class is translated once more, and both
+variants stay until the parent goes.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_linked_graphics_pipeline.h      |    1 +
+ src/kosmickrisp/vulkan/kk_shader.c            |  158 ++-
+ src/kosmickrisp/vulkan/meson.build            |   24 +
+ .../tests/dynamic_vertex_input_cache_state.c  |   32 +
+ .../tests/dynamic_vertex_input_cache_state.h  |   16 +
+ .../vulkan/tests/test_fill_only_variant.cpp   | 1167 +++++++++++++++++
+ .../vulkan/tests/variant_disk_cache_state.c   |    4 +
+ 7 files changed, 1368 insertions(+), 34 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_fill_only_variant.cpp
+
+diff --git a/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h b/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
+index fcf1e4dbe62832c9e471d8ba8300a50cf25f6d79..5db9527c080ae2dea1b91df727bbc909b0d9111d 100644
+--- a/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
++++ b/src/kosmickrisp/vulkan/kk_linked_graphics_pipeline.h
+@@ -44,6 +44,7 @@ struct kk_linked_graphics_pipeline {
+    struct kk_linked_graphics_pipeline *variant_of;
+    struct vk_vertex_input_state variant_vi;
+    bool variant_byte_strides;
++   bool variant_fill_only;
+ 
+    bool dynamic_vertex_input;
+    struct {
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 515902519443619ee229dea7efe38d39f8eefeff..a6de9f8750a22f9509933d43c9e2987e9d1cf004 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -5980,11 +5980,13 @@ kk_free_linked_graphics_pipeline(
+    vk_free2(&dev->vk.alloc, pAllocator, linked);
+ }
+ 
++/* The keys a parent's variants of one vertex input go by, the full one at [0]
++ * and the fill-only one at [1]: disjoint halves of one hash's extended output,
++ * so a draw that looks for both hashes its vertex input once. */
+ static void
+-kk_dynamic_vertex_input_key(const struct kk_linked_graphics_pipeline *linked,
+-                            const struct vk_vertex_input_state *vi,
+-                            bool byte_strides,
+-                            blake3_hash key)
++kk_dynamic_vertex_input_keys(const struct kk_linked_graphics_pipeline *linked,
++                             const struct vk_vertex_input_state *vi,
++                             bool byte_strides, blake3_hash keys[2])
+ {
+    struct mesa_blake3 hash;
+    _mesa_blake3_init(&hash);
+@@ -6021,7 +6023,7 @@ kk_dynamic_vertex_input_key(const struct kk_linked_graphics_pipeline *linked,
+                           sizeof(binding->divisor));
+    }
+ 
+-   _mesa_blake3_final(&hash, key);
++   blake3_hasher_finalize(&hash, (uint8_t *)keys, 2 * sizeof(blake3_hash));
+ }
+ 
+ /* Live VkPipeline owners share each dynamic vertex-input parent until the
+@@ -6139,9 +6141,69 @@ kk_linked_graphics_pipeline_cache_finish(struct kk_device *dev)
+    kk_msl_library_cache_finish(&dev->msl_libraries);
+ }
+ 
++/* What a variant of a dynamic vertex-input parent is compiled for besides its
++ * vertex input, taken by the compiler and by the check of a stored variant
++ * alike: the parent's pipeline state, or for `fill_only` that state narrowed to
++ * filled triangles with rasterization on, from which only the base raster class
++ * is reachable.  `graphics` may point into the struct, which stays where it was
++ * initialized. */
++struct kk_variant_state {
++   struct vk_graphics_pipeline_state graphics;
++   struct vk_rasterization_state rs;
++   bool fill_only;
++};
++
++static void
++kk_variant_state_init(struct kk_variant_state *state,
++                      const struct kk_linked_graphics_pipeline *parent,
++                      bool fill_only)
++{
++   state->graphics = parent->dynamic.state;
++   state->fill_only = fill_only;
++   if (!fill_only)
++      return;
++
++   /* The static discard value is already false: Mesa leaves it so while
++    * discard is dynamic, and a static TRUE never makes a fill-only draw. */
++   state->rs = *state->graphics.rs;
++   state->rs.polygon_mode = VK_POLYGON_MODE_FILL;
++   state->graphics.rs = &state->rs;
++   BITSET_CLEAR(state->graphics.dynamic,
++                MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE);
++   BITSET_CLEAR(state->graphics.dynamic, MESA_VK_DYNAMIC_RS_POLYGON_MODE);
++}
++
++/* Whether a draw with a dynamic vertex-input parent bound can only ever select
++ * the base raster class: filled triangles with rasterization on, through vertex
++ * and fragment shaders alone, where the polygon mode that could make anything
++ * else of them is dynamic.  Lines, points, geometry and tessellation, discard
++ * and everything else keep the full set.  Both the draw's topology and the
++ * pipeline's class are asked: the variant is compiled for the latter. */
++static bool
++kk_draw_is_fill_only(const struct kk_linked_graphics_pipeline *parent,
++                     const struct vk_dynamic_graphics_state *dyn)
++{
++   const struct vk_graphics_pipeline_state *state = &parent->dynamic.state;
++   if (!BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_POLYGON_MODE) ||
++       dyn->rs.polygon_mode != VK_POLYGON_MODE_FILL ||
++       dyn->rs.rasterizer_discard_enable || state->ia == NULL ||
++       !kk_vk_topology_is_triangle_class(state->ia->primitive_topology) ||
++       u_reduced_prim(vk_topology_to_mesa(dyn->ia.primitive_topology)) !=
++          MESA_PRIM_TRIANGLES)
++      return false;
++
++   for (uint32_t i = 0; i < parent->dynamic.shader_count; i++) {
++      const mesa_shader_stage stage = parent->dynamic.sources[i].stage;
++      if (stage != MESA_SHADER_VERTEX && stage != MESA_SHADER_FRAGMENT)
++         return false;
++   }
++   return true;
++}
++
+ static VkResult
+ kk_compile_dynamic_vertex_input_variant(
+    struct kk_device *dev, struct kk_linked_graphics_pipeline *linked,
++   const struct kk_variant_state *compile,
+    const struct vk_vertex_input_state *vi, bool byte_strides,
+    struct kk_linked_graphics_pipeline **variant_out)
+ {
+@@ -6167,7 +6229,7 @@ kk_compile_dynamic_vertex_input_variant(
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   struct vk_graphics_pipeline_state state = linked->dynamic.state;
++   struct vk_graphics_pipeline_state state = compile->graphics;
+    state.vi = vi;
+    result = kk_compile_shaders_impl(
+       &dev->vk, linked->dynamic.shader_count, infos, &state,
+@@ -6225,19 +6287,20 @@ kk_shader_drop_msl(struct kk_shader *shader,
+  * from is of no use again unless a render pass binds fewer colour attachments
+  * than the pipeline declares (VK_EXT_dynamic_rendering_unused_attachments),
+  * which needs a render pipeline of its own.  A variant is serialized once, when
+- * its disk cache stores it, and MSL is large (tens of KiB for the smallest shader, a third of a MiB for
+- * the largest), so keep what compiles it again instead: the parent holds the
+- * NIR, and the variant the vertex input and stride choice it was compiled for.
++ * its disk cache stores it, and MSL is large (tens of KiB for the smallest
++ * shader, a third of a MiB for the largest), so keep what compiles it again
++ * instead: the parent holds the NIR, and the variant what it was compiled for.
+  */
+ static void
+ kk_variant_drop_msl(struct kk_linked_graphics_pipeline *variant,
+                     struct kk_linked_graphics_pipeline *parent,
+-                    const struct vk_vertex_input_state *vi,
+-                    bool byte_strides)
++                    const struct vk_vertex_input_state *vi, bool byte_strides,
++                    bool fill_only)
+ {
+    variant->variant_of = parent;
+    variant->variant_vi = *vi;
+    variant->variant_byte_strides = byte_strides;
++   variant->variant_fill_only = fill_only;
+ 
+    for (uint32_t stage = 0; stage < MESA_SHADER_STAGES; stage++) {
+       struct kk_shader *shader = variant->shaders[stage];
+@@ -6275,6 +6338,10 @@ kk_variant_twin(struct kk_linked_graphics_pipeline *rebuilt,
+    return twin;
+ }
+ 
++static void kk_variant_log(const char *event, const blake3_hash key,
++                           uint64_t us, size_t bytes, uint32_t stages,
++                           const char *reason);
++
+ static VkResult
+ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
+                                          struct kk_shader *vs,
+@@ -6283,12 +6350,20 @@ kk_new_render_pipeline_state_from_origin(struct kk_device *dev,
+ {
+    struct kk_linked_graphics_pipeline *origin = vs->msl_origin;
+    struct kk_linked_graphics_pipeline *rebuilt = NULL;
++   struct kk_variant_state compile;
++   kk_variant_state_init(&compile, origin->variant_of,
++                         origin->variant_fill_only);
++   const uint64_t start = os_time_get_nano();
+    VkResult result = kk_compile_dynamic_vertex_input_variant(
+-      dev, origin->variant_of, &origin->variant_vi,
++      dev, origin->variant_of, &compile, &origin->variant_vi,
+       origin->variant_byte_strides, &rebuilt);
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   kk_variant_log("rebuild", origin->key, (os_time_get_nano() - start) / 1000,
++                  0, origin->variant_of->dynamic.shader_count,
++                  compile.fill_only ? "fill-only" : NULL);
++
+    struct kk_shader *twin = kk_variant_twin(rebuilt, vs);
+    result = twin != NULL
+       ? kk_new_render_pipeline_state(dev, twin, color_mask, false, state_out)
+@@ -6373,10 +6448,6 @@ kk_dynamic_vertex_input_parent_key(
+    _mesa_blake3_final(&hash, key);
+ }
+ 
+-static void kk_variant_log(const char *event, const blake3_hash key,
+-                           uint64_t us, size_t bytes, uint32_t stages,
+-                           const char *reason);
+-
+ /* What a deferred stage computes, and the primitive it outputs, taken from the
+  * NIR it holds, for a stage that has neither: one read back from a pipeline
+  * cache.  The bytes of a pipeline cache may be a guest's, and a hash or a
+@@ -7528,16 +7599,16 @@ kk_pack_variant_msl(struct kk_linked_graphics_pipeline *variant)
+ 
+ /* What a variant loaded for `parent` must agree with the parent on: the stages
+  * of the pipeline, and the raster classes its vertex shader owns, which the
+- * parent's own state decides (kk_compile_shaders_impl).  A shader that owns
+- * classes the draw would not look for, or that lacks one it would, is not a
+- * variant of this parent whatever its key says. */
++ * state it is compiled for decides (kk_compile_shaders_impl).  A shader that
++ * owns classes the draw would not look for, or that lacks one it would, is not
++ * a variant of this parent whatever its key says. */
+ static bool
+ kk_loaded_variant_matches_parent(
+    const struct kk_linked_graphics_pipeline *parent,
+-   const struct kk_shader *vertex, uint32_t parent_stages)
++   const struct kk_variant_state *compile, const struct kk_shader *vertex,
++   uint32_t parent_stages)
+ {
+-   const struct vk_graphics_pipeline_state *parent_state =
+-      &parent->dynamic.state;
++   const struct vk_graphics_pipeline_state *parent_state = &compile->graphics;
+    struct vk_input_assembly_state ia = *parent_state->ia;
+    if (BITSET_TEST(parent_state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY))
+       ia.primitive_topology = kk_vk_topology_class(ia.primitive_topology);
+@@ -7587,6 +7658,7 @@ kk_loaded_variant_matches_parent(
+ static bool
+ kk_variant_is_loadable(struct kk_device *dev,
+                        const struct kk_linked_graphics_pipeline *parent,
++                       const struct kk_variant_state *compile,
+                        const struct kk_linked_graphics_pipeline *variant)
+ {
+    uint32_t parent_stages = 0;
+@@ -7618,7 +7690,8 @@ kk_variant_is_loadable(struct kk_device *dev,
+    const struct kk_shader *vertex = variant->shaders[MESA_SHADER_VERTEX];
+    return stages == parent_stages && vertex != NULL &&
+           !vertex->info.vs.metal_vertex_fetch &&
+-          kk_loaded_variant_matches_parent(parent, vertex, parent_stages);
++          kk_loaded_variant_matches_parent(parent, compile, vertex,
++                                           parent_stages);
+ }
+ 
+ /* Stores a variant that was just translated.  The texts go first, so that the
+@@ -7626,6 +7699,7 @@ kk_variant_is_loadable(struct kk_device *dev,
+ static void
+ kk_variant_cache_store(struct kk_device *dev,
+                        const struct kk_linked_graphics_pipeline *parent,
++                       const struct kk_variant_state *compile,
+                        struct kk_linked_graphics_pipeline *variant,
+                        const blake3_hash key)
+ {
+@@ -7634,7 +7708,7 @@ kk_variant_cache_store(struct kk_device *dev,
+    struct kk_instance *instance = kk_physical_device_instance(pdev);
+    const uint64_t start = os_time_get_nano();
+ 
+-   if (!kk_variant_is_loadable(dev, parent, variant)) {
++   if (!kk_variant_is_loadable(dev, parent, compile, variant)) {
+       kk_variant_log("skip", key, 0, 0, 0, "not loadable");
+       return;
+    }
+@@ -7708,6 +7782,7 @@ kk_variant_free_partial(struct kk_device *dev,
+ static bool
+ kk_variant_cache_load(struct kk_device *dev,
+                       const struct kk_linked_graphics_pipeline *parent,
++                      const struct kk_variant_state *compile,
+                       const blake3_hash key,
+                       struct kk_linked_graphics_pipeline **variant_out)
+ {
+@@ -7807,7 +7882,8 @@ kk_variant_cache_load(struct kk_device *dev,
+     * (kk_vertex_input_is_metal_expressible refuses the dynamic state). */
+    const struct kk_shader *vertex = variant->shaders[MESA_SHADER_VERTEX];
+    if (vertex->info.vs.metal_vertex_fetch ||
+-       !kk_loaded_variant_matches_parent(parent, vertex, parent_stages)) {
++       !kk_loaded_variant_matches_parent(parent, compile, vertex,
++                                         parent_stages)) {
+       status = KK_VARIANT_BAD_INFO;
+       goto invalid;
+    }
+@@ -7914,8 +7990,13 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
+       }
+    }
+ 
+-   blake3_hash key;
+-   kk_dynamic_vertex_input_key(linked, vi, byte_strides, key);
++   /* Every draw chooses again: the next one of the same pipeline may draw what
++    * needs the other classes. */
++   const bool fill_only =
++      kk_draw_is_fill_only(linked, &cmd->vk.dynamic_graphics_state);
++   blake3_hash keys[2];
++   kk_dynamic_vertex_input_keys(linked, vi, byte_strides, keys);
++   uint8_t *key = keys[fill_only];
+ 
+    /* A live VkPipeline owns this parent during command recording.  The parent
+     * keeps every variant until its last pipeline owner is destroyed, so a
+@@ -7930,29 +8011,38 @@ kk_resolve_dynamic_vertex_input_pipeline(struct kk_cmd_buffer *cmd)
+       _mesa_hash_table_search(linked->dynamic.variants, key);
+    struct kk_linked_graphics_pipeline *variant =
+       cached != NULL ? cached->data : NULL;
++   /* The full set serves a fill too, so a layout that draws lines and then
++    * fills compiles its filled class once.  In the other order it is compiled
++    * twice, and both stay until the parent goes. */
++   if (variant == NULL && fill_only && linked->dynamic.variants->entries > 0) {
++      cached = _mesa_hash_table_search(linked->dynamic.variants, keys[0]);
++      variant = cached != NULL ? cached->data : NULL;
++   }
+    simple_mtx_unlock(&linked->dynamic.lock);
+ 
+    if (variant == NULL) {
+       struct kk_linked_graphics_pipeline *candidate = NULL;
+       blake3_hash disk_key;
++      struct kk_variant_state compile;
++      kk_variant_state_init(&compile, linked, fill_only);
+       const bool on_disk = kk_variant_disk_key(dev, linked, key, disk_key);
+       if (!on_disk ||
+-          !kk_variant_cache_load(dev, linked, disk_key, &candidate)) {
++          !kk_variant_cache_load(dev, linked, &compile, disk_key, &candidate)) {
+          const uint64_t start = os_time_get_nano();
+          VkResult result = kk_compile_dynamic_vertex_input_variant(
+-            dev, linked, vi, byte_strides, &candidate);
++            dev, linked, &compile, vi, byte_strides, &candidate);
+          if (result != VK_SUCCESS)
+             return result;
+ 
+-         kk_variant_log("compile", key,
+-                        (os_time_get_nano() - start) / 1000, 0,
+-                        linked->dynamic.shader_count, NULL);
++         kk_variant_log("compile", key, (os_time_get_nano() - start) / 1000, 0,
++                        linked->dynamic.shader_count,
++                        fill_only ? "fill-only" : NULL);
+          if (on_disk)
+-            kk_variant_cache_store(dev, linked, candidate, disk_key);
++            kk_variant_cache_store(dev, linked, &compile, candidate, disk_key);
+       }
+ 
+       memcpy(candidate->key, key, sizeof(candidate->key));
+-      kk_variant_drop_msl(candidate, linked, vi, byte_strides);
++      kk_variant_drop_msl(candidate, linked, vi, byte_strides, fill_only);
+ 
+       simple_mtx_lock(&linked->dynamic.lock);
+       cached = _mesa_hash_table_search(linked->dynamic.variants, key);
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 86350cfc67ede45999575691542c630ee713972c..4ecebdf4c3a43ed90f383d7a6bdb6bfe65a281e8 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -1777,6 +1777,30 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 600,
+     )
++    test(
++      'kosmickrisp_fill_only_variant',
++      executable(
++        'test_kosmickrisp_fill_only_variant',
++        files('tests/test_fill_only_variant.cpp',
++              'tests/dynamic_vertex_input_cache_state.c',
++              'tests/variant_disk_cache_state.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_mtl_bridge,
++          idep_nir,
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          idep_mesautil,
++        ],
++        link_with : libvulkan_kosmickrisp,
++        override_options : ['cpp_std=c++20'],
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 300,
++    )
+     test(
+       'kosmickrisp_descriptor_layout_hash',
+       executable(
+diff --git a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
+index b0d01625a68e9f831f15eedb81607403b14d3a3c..cd39ec2717b9c9f4f3804c31444b0d6ad7e431ff 100644
+--- a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
++++ b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.c
+@@ -17,6 +17,38 @@ kk_test_dynamic_vertex_input_shader(VkCommandBuffer command)
+    return cmd->state.gfx.bound_shaders[MESA_SHADER_VERTEX];
+ }
+ 
++const struct kk_shader *
++kk_test_selected_vertex_shader(VkCommandBuffer command)
++{
++   const struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   return cmd->state.shaders[MESA_SHADER_VERTEX];
++}
++
++unsigned
++kk_test_raster_class(const struct kk_shader *vertex)
++{
++   return vertex->info.vs.raster_variant_class;
++}
++
++unsigned
++kk_test_raster_mask(const struct kk_shader *vertex)
++{
++   return vertex->info.vs.raster_variant_mask;
++}
++
++unsigned
++kk_test_dynamic_variant_count(VkCommandBuffer command)
++{
++   const struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   struct kk_linked_graphics_pipeline *parent =
++      cmd->state.dynamic_vertex_input_pipeline;
++
++   simple_mtx_lock(&parent->dynamic.lock);
++   unsigned count = parent->dynamic.variants->entries;
++   simple_mtx_unlock(&parent->dynamic.lock);
++   return count;
++}
++
+ unsigned
+ kk_test_linked_graphics_pipeline_count(VkDevice device)
+ {
+diff --git a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h
+index c3808387dc06ed12852481428e78601bf1a9c60d..a7f07819a3064d978cbe453afdd1996aa476333c 100644
+--- a/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h
++++ b/src/kosmickrisp/vulkan/tests/dynamic_vertex_input_cache_state.h
+@@ -19,6 +19,22 @@ kk_test_dynamic_vertex_input_shader(VkCommandBuffer command);
+ unsigned
+ kk_test_linked_graphics_pipeline_count(VkDevice device);
+ 
++/* The vertex shader a recorded draw selected, which is that of the resolved
++ * variant or of one of its raster classes; the class a vertex shader is of;
++ * and the set of classes it owns, zero when it has its own only. */
++const struct kk_shader *
++kk_test_selected_vertex_shader(VkCommandBuffer command);
++
++unsigned
++kk_test_raster_class(const struct kk_shader *vertex);
++
++unsigned
++kk_test_raster_mask(const struct kk_shader *vertex);
++
++/* The variants the parent bound to command holds. */
++unsigned
++kk_test_dynamic_variant_count(VkCommandBuffer command);
++
+ /* Fill the variant table of the dynamic vertex-input parent bound to command
+  * until it cannot take another entry, the state a failed growth leaves, and
+  * empty it of what was put in.  Entries of its own are never touched. */
+diff --git a/src/kosmickrisp/vulkan/tests/test_fill_only_variant.cpp b/src/kosmickrisp/vulkan/tests/test_fill_only_variant.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3cbfdf62b392db64d84dcdc51124c218bd87b1da
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_fill_only_variant.cpp
+@@ -0,0 +1,1167 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ *
++ * A draw of a dynamic vertex-input pipeline that can only select the base
++ * raster class compiles that class alone; every other draw compiles the full
++ * set, which a fill of the same vertex layout then shares.  What a draw renders
++ * does not depend on which of the two it was drawn with, on the order of the
++ * draws, or on whether its variant came from the compiler, the disk cache or a
++ * rebuild of its MSL.
++ */
++
++#define VK_NO_PROTOTYPES
++#include <vulkan/vulkan.h>
++#include "dynamic_vertex_input_cache_state.h"
++#include "variant_disk_cache_state.h"
++
++#include <dirent.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include "../kk_variant_entry.h"
++#include "kk_test.h"
++
++extern "C" {
++#include "util/disk_cache.h"
++}
++
++static const uint32_t vertex_spirv[] =
++#include "variant_disk_cache_shaders/cache.vert.h"
++;
++static const uint32_t fragment_spirv[] =
++#include "variant_disk_cache_shaders/cache.frag.h"
++;
++static const uint32_t geometry_spirv[] =
++#include "variant_disk_cache_shaders/instanced.geom.h"
++;
++static const uint32_t control_spirv[] =
++#include "line_raster_shaders/cache.tesc.h"
++;
++static const uint32_t evaluation_spirv[] =
++#include "line_raster_shaders/triangles.tese.h"
++;
++
++/* --------------------------------------------------------------- report -- */
++
++static unsigned failures;
++
++#define EXPECT(condition, ...)                                                 \
++   do {                                                                        \
++      if (!(condition)) {                                                      \
++         failures++;                                                           \
++         printf("FAIL %d: ", __LINE__);                                        \
++         printf(__VA_ARGS__);                                                  \
++         printf("\n");                                                         \
++         fflush(stdout);                                                       \
++      }                                                                        \
++   } while (0)
++
++/* The driver's event log (MESA_KK_VARIANT_LOG) of a stretch of work. */
++struct event {
++   std::string name, reason;
++};
++
++static std::string log_path;
++static int log_saved = -1;
++
++static void
++log_begin()
++{
++   fflush(stderr);
++   log_saved = dup(STDERR_FILENO);
++   const int file = open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
++   require(log_saved >= 0 && file >= 0, "log file");
++   dup2(file, STDERR_FILENO);
++   close(file);
++}
++
++static std::vector<event>
++log_end()
++{
++   fflush(stderr);
++   dup2(log_saved, STDERR_FILENO);
++   close(log_saved);
++   std::vector<event> events;
++   std::ifstream file(log_path);
++   for (std::string line; std::getline(file, line);) {
++      if (line.compare(0, 6, "kkvar ") != 0) {
++         fprintf(stderr, "%s\n", line.c_str());
++         continue;
++      }
++      event e;
++      e.name = line.substr(6, line.find(' ', 6) - 6);
++      const size_t reason = line.find(" reason=");
++      if (reason != std::string::npos)
++         e.reason = line.substr(reason + 8);
++      events.push_back(e);
++   }
++   return events;
++}
++
++/* Events of a name whose reason is `reason`, "" for none. */
++static unsigned
++count(const std::vector<event> &events, const char *name,
++      const char *reason = "")
++{
++   unsigned n = 0;
++   for (const event &e : events)
++      n += e.name == name && e.reason == reason;
++   return n;
++}
++
++/* --------------------------------------------------------------- driver -- */
++
++/* A draw: what it rasterizes. */
++enum kind { FILL, POINT, LINE, LINE_LAST, SMOOTH, DISCARD, KINDS };
++static const char *const kind_names[KINDS] = {
++   "fill", "point", "line", "line, last", "smooth", "discard"};
++
++enum pipeline_kind {
++   ZINK,           /* every raster state dynamic, as Zink leaves them */
++   STATIC_POLYGON, /* the polygon mode is state of the pipeline */
++   LINES,          /* of the line topology class */
++   /* A draw under a topology of another class, left over from before, which
++    * Vulkan forbids: a line pipeline drawn as triangles, and the reverse. */
++   STALE_TRIANGLES,
++   STALE_LINES,
++   POINTS,      /* of the point topology class */
++   VERTEX_ONLY, /* no fragment shader; it writes depth */
++   GEOMETRY,
++   TESSELLATION,
++};
++
++struct draw {
++   kind what;
++   unsigned layout; /* 0 to 2: vec4, vec2, and vec4 off Metal's alignment */
++   unsigned region;
++};
++
++struct drawn {
++   const struct kk_shader *owner, *selected;
++   unsigned selected_class, mask;
++};
++
++struct frame {
++   std::vector<uint32_t> pixels;
++   std::vector<drawn> draws;
++   unsigned variants;
++};
++
++static constexpr unsigned REGION = 16;
++static constexpr unsigned REGIONS = 8;
++static constexpr unsigned WIDTH = REGION * REGIONS;
++
++struct driver {
++   kk_test_device t;
++   VkPipelineLayout layout;
++   std::array<VkShaderModule, 5> modules;
++   std::array<VkImage, 2> images;
++   std::array<VkDeviceMemory, 2> image_memory;
++   std::array<VkImageView, 2> views;
++   VkImage depth;
++   VkDeviceMemory depth_memory;
++   VkImageView depth_view;
++   std::array<VkBuffer, 3> vertices;
++   std::array<VkDeviceMemory, 3> vertex_memory;
++   VkBuffer readback;
++   VkDeviceMemory readback_memory;
++   uint32_t *mapped;
++   unsigned raster_base, raster_point, raster_smooth, raster_discard;
++
++   /* The layouts: what vkCmdSetVertexInputEXT and the binding of each are. */
++   static constexpr std::array<uint32_t, 3> stride{16, 8, 18};
++   static constexpr std::array<uint32_t, 3> offset{0, 0, 2};
++   static constexpr std::array<VkFormat, 3> format{
++      VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32_SFLOAT,
++      VK_FORMAT_R32G32B32A32_SFLOAT};
++
++   explicit driver(bool cache)
++   {
++      setenv("MESA_KK_VARIANT_CACHE", cache ? "1" : "0", 1);
++      kk_test_create_instance(&t, "fill-only-variant");
++
++      VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
++      unused.dynamicRenderingUnusedAttachments = VK_TRUE;
++      VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT legacy{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LEGACY_VERTEX_ATTRIBUTES_FEATURES_EXT};
++      legacy.pNext = &unused;
++      legacy.legacyVertexAttributes = VK_TRUE;
++      VkPhysicalDeviceProvokingVertexFeaturesEXT provoking{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
++      provoking.pNext = &legacy;
++      provoking.provokingVertexLast = VK_TRUE;
++      VkPhysicalDeviceLineRasterizationFeaturesKHR lines{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_KHR};
++      lines.pNext = &provoking;
++      lines.rectangularLines = lines.bresenhamLines = lines.smoothLines =
++         VK_TRUE;
++      VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic3{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
++      dynamic3.pNext = &lines;
++      dynamic3.extendedDynamicState3PolygonMode = VK_TRUE;
++      dynamic3.extendedDynamicState3ProvokingVertexMode = VK_TRUE;
++      dynamic3.extendedDynamicState3LineRasterizationMode = VK_TRUE;
++      dynamic3.extendedDynamicState3LineStippleEnable = VK_TRUE;
++      VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vertex_input{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
++      vertex_input.pNext = &dynamic3;
++      vertex_input.vertexInputDynamicState = VK_TRUE;
++      VkPhysicalDeviceVulkan13Features features13{
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
++      features13.pNext = &vertex_input;
++      features13.dynamicRendering = VK_TRUE;
++      VkPhysicalDeviceFeatures features{};
++      features.fillModeNonSolid = VK_TRUE;
++      features.geometryShader = VK_TRUE;
++      features.tessellationShader = VK_TRUE;
++      const char *extensions[] = {
++         VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME,
++         VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
++         VK_KHR_LINE_RASTERIZATION_EXTENSION_NAME,
++         VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME,
++         VK_EXT_LEGACY_VERTEX_ATTRIBUTES_EXTENSION_NAME,
++         VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
++      };
++      kk_test_create_device(&t, &features13, &features, std::size(extensions),
++                            extensions);
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++
++      VkPipelineLayoutCreateInfo layout_info{
++         VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
++      VK_CHECK(vkCreatePipelineLayout(device, &layout_info, nullptr, &layout));
++      modules = {
++         kk_test_shader_module(&t, vertex_spirv, sizeof(vertex_spirv)),
++         kk_test_shader_module(&t, fragment_spirv, sizeof(fragment_spirv)),
++         kk_test_shader_module(&t, geometry_spirv, sizeof(geometry_spirv)),
++         kk_test_shader_module(&t, control_spirv, sizeof(control_spirv)),
++         kk_test_shader_module(&t, evaluation_spirv, sizeof(evaluation_spirv)),
++      };
++
++      for (unsigned i = 0; i < 2; i++) {
++         VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
++         image.imageType = VK_IMAGE_TYPE_2D;
++         image.format = VK_FORMAT_R8G8B8A8_UNORM;
++         image.extent = {WIDTH, REGION, 1};
++         image.mipLevels = image.arrayLayers = 1;
++         image.samples = VK_SAMPLE_COUNT_1_BIT;
++         image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++         VK_CHECK(vkCreateImage(device, &image, nullptr, &images[i]));
++         image_memory[i] = kk_test_image_memory(&t, images[i], 0);
++         views[i] = kk_test_image_view(&t, images[i], VK_IMAGE_VIEW_TYPE_2D,
++                                       VK_FORMAT_R8G8B8A8_UNORM,
++                                       VK_IMAGE_ASPECT_COLOR_BIT, 0, 1);
++      }
++      VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
++      image.imageType = VK_IMAGE_TYPE_2D;
++      image.format = VK_FORMAT_D32_SFLOAT;
++      image.extent = {WIDTH, REGION, 1};
++      image.mipLevels = image.arrayLayers = 1;
++      image.samples = VK_SAMPLE_COUNT_1_BIT;
++      image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
++                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++      VK_CHECK(vkCreateImage(device, &image, nullptr, &depth));
++      depth_memory = kk_test_image_memory(&t, depth, 0);
++      depth_view = kk_test_image_view(&t, depth, VK_IMAGE_VIEW_TYPE_2D,
++                                      VK_FORMAT_D32_SFLOAT,
++                                      VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1);
++
++      /* One triangle, in each of the layouts. */
++      static const float corners[3][2] = {{-0.75f, -0.75f},
++                                          {0.8125f, -0.5625f},
++                                          {-0.1875f, 0.8125f}};
++      for (unsigned i = 0; i < 3; i++) {
++         void *data = nullptr;
++         kk_test_buffer(&t, 4 * stride[i] + 16,
++                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, KK_TEST_HOST_MEMORY,
++                        &vertices[i], &vertex_memory[i], &data);
++         for (unsigned v = 0; v < 3; v++) {
++            const float position[4] = {corners[v][0], corners[v][1], 0.0f,
++                                       1.0f};
++            memcpy((uint8_t *)data + offset[i] + v * stride[i], position,
++                   format[i] == VK_FORMAT_R32G32_SFLOAT ? 8 : 16);
++         }
++      }
++      void *data = nullptr;
++      kk_test_buffer(&t, WIDTH * REGION * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                     KK_TEST_HOST_MEMORY, &readback, &readback_memory, &data);
++      mapped = (uint32_t *)data;
++
++      raster_base = kk_test_driver_value("KK_RASTER_BASE");
++      raster_point = kk_test_driver_value("KK_RASTER_POINT");
++      raster_smooth = kk_test_driver_value("KK_RASTER_SMOOTH");
++      raster_discard = kk_test_driver_value("KK_RASTER_DISCARD");
++   }
++
++   ~driver()
++   {
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      struct disk_cache *cache = kk_test_variant_disk_cache(t.physical);
++      if (cache != nullptr)
++         disk_cache_wait_for_idle(cache);
++      for (unsigned i = 0; i < 3; i++) {
++         vkDestroyBuffer(device, vertices[i], nullptr);
++         vkFreeMemory(device, vertex_memory[i], nullptr);
++      }
++      vkDestroyBuffer(device, readback, nullptr);
++      vkFreeMemory(device, readback_memory, nullptr);
++      for (unsigned i = 0; i < 2; i++) {
++         vkDestroyImageView(device, views[i], nullptr);
++         vkDestroyImage(device, images[i], nullptr);
++         vkFreeMemory(device, image_memory[i], nullptr);
++      }
++      vkDestroyImageView(device, depth_view, nullptr);
++      vkDestroyImage(device, depth, nullptr);
++      vkFreeMemory(device, depth_memory, nullptr);
++      for (VkShaderModule module : modules)
++         vkDestroyShaderModule(device, module, nullptr);
++      vkDestroyPipelineLayout(device, layout, nullptr);
++      kk_test_destroy(&t);
++   }
++
++   /* The topology a draw of a pipeline kind sets. */
++   static VkPrimitiveTopology topology(pipeline_kind which)
++   {
++      switch (which) {
++      case LINES:
++      case STALE_LINES:
++         return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
++      case POINTS:
++         return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
++      case TESSELLATION:
++         return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
++      default:
++         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++      }
++   }
++
++   VkPipeline pipeline(pipeline_kind which)
++   {
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      std::vector<VkPipelineShaderStageCreateInfo> stages;
++      const auto stage = [&](VkShaderStageFlagBits bit, unsigned module) {
++         stages.push_back({VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
++                           nullptr, 0, bit, modules[module], "main", nullptr});
++      };
++      stage(VK_SHADER_STAGE_VERTEX_BIT, 0);
++      if (which != VERTEX_ONLY)
++         stage(VK_SHADER_STAGE_FRAGMENT_BIT, 1);
++      if (which == GEOMETRY)
++         stage(VK_SHADER_STAGE_GEOMETRY_BIT, 2);
++      if (which == TESSELLATION) {
++         stage(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, 3);
++         stage(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, 4);
++      }
++      VkPipelineVertexInputStateCreateInfo vi{
++         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
++      VkPipelineInputAssemblyStateCreateInfo ia{
++         VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
++      ia.topology = which == LINES || which == STALE_TRIANGLES
++                       ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
++                    : which == STALE_LINES ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
++                                           : topology(which);
++      VkPipelineTessellationStateCreateInfo tess{
++         VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO};
++      tess.patchControlPoints = 3;
++      VkPipelineViewportStateCreateInfo vp{
++         VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
++      vp.viewportCount = vp.scissorCount = 1;
++      VkPipelineRasterizationStateCreateInfo rs{
++         VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
++      rs.lineWidth = 1.0f;
++      /* Static values of dynamic state say nothing about a draw. */
++      rs.rasterizerDiscardEnable = VK_TRUE;
++      if (which != STATIC_POLYGON)
++         rs.polygonMode = VK_POLYGON_MODE_POINT;
++      VkPipelineMultisampleStateCreateInfo ms{
++         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
++      ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++      std::array<VkPipelineColorBlendAttachmentState, 2> attachments{};
++      attachments[0].colorWriteMask = attachments[1].colorWriteMask =
++         which == VERTEX_ONLY ? 0 : 15;
++      VkPipelineDepthStencilStateCreateInfo ds{
++         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
++      ds.depthTestEnable = ds.depthWriteEnable = VK_TRUE;
++      ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
++      VkPipelineColorBlendStateCreateInfo cb{
++         VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
++      cb.attachmentCount = attachments.size();
++      cb.pAttachments = attachments.data();
++      std::vector<VkDynamicState> states{
++         VK_DYNAMIC_STATE_VIEWPORT,
++         VK_DYNAMIC_STATE_SCISSOR,
++         VK_DYNAMIC_STATE_VERTEX_INPUT_EXT,
++         VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
++         VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE,
++         VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT,
++         VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT,
++         VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT};
++      if (which != STATIC_POLYGON)
++         states.push_back(VK_DYNAMIC_STATE_POLYGON_MODE_EXT);
++      VkPipelineDynamicStateCreateInfo dynamic{
++         VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
++      dynamic.dynamicStateCount = states.size();
++      dynamic.pDynamicStates = states.data();
++      const std::array<VkFormat, 2> formats{VK_FORMAT_R8G8B8A8_UNORM,
++                                            VK_FORMAT_R8G8B8A8_UNORM};
++      VkPipelineRenderingCreateInfo rendering{
++         VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
++      rendering.colorAttachmentCount = formats.size();
++      rendering.pColorAttachmentFormats = formats.data();
++      if (which == VERTEX_ONLY)
++         rendering.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
++      VkGraphicsPipelineCreateInfo info{
++         VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
++      info.pNext = &rendering;
++      info.stageCount = stages.size();
++      info.pStages = stages.data();
++      info.pVertexInputState = &vi;
++      info.pInputAssemblyState = &ia;
++      if (which == TESSELLATION)
++         info.pTessellationState = &tess;
++      info.pViewportState = &vp;
++      info.pRasterizationState = &rs;
++      info.pMultisampleState = &ms;
++      info.pColorBlendState = &cb;
++      if (which == VERTEX_ONLY)
++         info.pDepthStencilState = &ds;
++      info.pDynamicState = &dynamic;
++      info.layout = layout;
++      VkPipeline result = VK_NULL_HANDLE;
++      VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info,
++                                         nullptr, &result));
++      return result;
++   }
++
++   void destroy(VkPipeline pipeline_handle)
++   {
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      vkDestroyPipeline(device, pipeline_handle, nullptr);
++   }
++
++   /* A command buffer of one render pass, and what its draws selected. */
++   struct recording {
++      VkCommandPool pool;
++      VkCommandBuffer command;
++      frame result;
++   };
++
++   /* Records the draws.  With `one_attachment` the second is not bound, which
++    * takes a render pipeline of its own.  With `gate`, the first draw waits
++    * until as many recordings have come to it as the gate counts. */
++   recording record(VkPipeline handle, pipeline_kind which,
++                    const std::vector<draw> &draws, bool one_attachment = false,
++                    std::atomic<unsigned> *gate = nullptr)
++   {
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      LOAD_D(vkCmdSetViewport);
++      LOAD_D(vkCmdSetScissor);
++      LOAD_D(vkCmdSetVertexInputEXT);
++      LOAD_D(vkCmdBindVertexBuffers);
++      LOAD_D(vkCmdSetPrimitiveTopology);
++      LOAD_D(vkCmdSetRasterizerDiscardEnable);
++      LOAD_D(vkCmdSetPolygonModeEXT);
++      LOAD_D(vkCmdSetLineRasterizationModeEXT);
++      LOAD_D(vkCmdSetProvokingVertexModeEXT);
++      LOAD_D(vkCmdSetLineStippleEnableEXT);
++
++      frame result;
++      VkCommandPool pool = VK_NULL_HANDLE;
++      VkCommandBuffer command = VK_NULL_HANDLE;
++      kk_test_command_buffer(&t, 0, &pool, &command);
++      VkCommandBufferBeginInfo begin{
++         VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++      begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++      VK_CHECK(vkBeginCommandBuffer(command, &begin));
++
++      std::array<VkImageMemoryBarrier, 2> into{};
++      for (unsigned i = 0; i < 2; i++) {
++         into[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
++         into[i].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++         into[i].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++         into[i].srcQueueFamilyIndex = into[i].dstQueueFamilyIndex =
++            VK_QUEUE_FAMILY_IGNORED;
++         into[i].image = images[i];
++         into[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++      }
++      vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
++                           nullptr, 0, nullptr, 2, into.data());
++      VkImageMemoryBarrier depth_into = into[0];
++      depth_into.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
++      depth_into.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++      depth_into.image = depth;
++      depth_into.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
++      if (which == VERTEX_ONLY) {
++         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
++                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0, 0,
++                              nullptr, 0, nullptr, 1, &depth_into);
++      }
++
++      std::array<VkRenderingAttachmentInfo, 2> color{};
++      for (unsigned i = 0; i < 2; i++) {
++         color[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
++         color[i].imageView =
++            i == 1 && one_attachment ? VK_NULL_HANDLE : views[i];
++         color[i].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++         color[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++         color[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++      }
++      VkRenderingInfo render{VK_STRUCTURE_TYPE_RENDERING_INFO};
++      render.renderArea.extent = {WIDTH, REGION};
++      render.layerCount = 1;
++      render.colorAttachmentCount = color.size();
++      render.pColorAttachments = color.data();
++      VkRenderingAttachmentInfo depth_target{
++         VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
++      depth_target.imageView = depth_view;
++      depth_target.imageLayout =
++         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++      depth_target.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++      depth_target.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++      depth_target.clearValue.depthStencil.depth = 1.0f;
++      if (which == VERTEX_ONLY)
++         render.pDepthAttachment = &depth_target;
++      vkCmdBeginRendering(command, &render);
++      vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
++
++      for (const draw &d : draws) {
++         const VkViewport viewport{
++            (float)(d.region * REGION), 0, REGION, REGION, 0, 1};
++         const VkRect2D scissor{{(int32_t)(d.region * REGION), 0},
++                                {REGION, REGION}};
++         vkCmdSetViewport(command, 0, 1, &viewport);
++         vkCmdSetScissor(command, 0, 1, &scissor);
++         vkCmdSetPrimitiveTopology(command, topology(which));
++         vkCmdSetRasterizerDiscardEnable(command, d.what == DISCARD);
++         if (which != STATIC_POLYGON) {
++            vkCmdSetPolygonModeEXT(
++               command,
++               d.what == POINT ? VK_POLYGON_MODE_POINT
++               : d.what == LINE || d.what == LINE_LAST || d.what == SMOOTH
++                  ? VK_POLYGON_MODE_LINE
++                  : VK_POLYGON_MODE_FILL);
++         }
++         vkCmdSetLineRasterizationModeEXT(
++            command, d.what == SMOOTH
++                        ? VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_KHR
++                        : VK_LINE_RASTERIZATION_MODE_DEFAULT_KHR);
++         vkCmdSetProvokingVertexModeEXT(
++            command, d.what == LINE_LAST
++                        ? VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT
++                        : VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT);
++         vkCmdSetLineStippleEnableEXT(command, VK_FALSE);
++
++         VkVertexInputBindingDescription2EXT binding{
++            VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT};
++         binding.stride = stride[d.layout];
++         binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
++         binding.divisor = 1;
++         VkVertexInputAttributeDescription2EXT attribute{
++            VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT};
++         attribute.format = format[d.layout];
++         attribute.offset = offset[d.layout];
++         vkCmdSetVertexInputEXT(command, 1, &binding, 1, &attribute);
++         const VkDeviceSize start = 0;
++         vkCmdBindVertexBuffers(command, 0, 1, &vertices[d.layout], &start);
++         if (gate != nullptr && result.draws.empty()) {
++            gate->fetch_sub(1);
++            while (gate->load() != 0)
++               std::this_thread::yield();
++         }
++         vkCmdDraw(command, 3, 1, 0, 0);
++
++         drawn record{};
++         record.owner = kk_test_dynamic_vertex_input_shader(command);
++         record.selected = kk_test_selected_vertex_shader(command);
++         record.selected_class = kk_test_raster_class(record.selected);
++         record.mask = kk_test_raster_mask(record.owner);
++         result.draws.push_back(record);
++      }
++      result.variants = kk_test_dynamic_variant_count(command);
++      vkCmdEndRendering(command);
++
++      VkImageMemoryBarrier from = which == VERTEX_ONLY ? depth_into : into[0];
++      from.srcAccessMask = which == VERTEX_ONLY
++                              ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
++                              : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++      from.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++      from.oldLayout = which == VERTEX_ONLY
++                          ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
++                          : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++      from.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++      vkCmdPipelineBarrier(
++         command,
++         which == VERTEX_ONLY ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
++                              : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &from);
++      VkBufferImageCopy copy{};
++      copy.imageSubresource = {from.subresourceRange.aspectMask, 0, 0, 1};
++      copy.imageExtent = {WIDTH, REGION, 1};
++      vkCmdCopyImageToBuffer(command, from.image,
++                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1,
++                             &copy);
++      VK_CHECK(vkEndCommandBuffer(command));
++      return {pool, command, result};
++   }
++
++   /* Submits a recording and reads what its pass left: the first color
++    * attachment, or the depth of a vertex-only pipeline. */
++   frame submit(recording r)
++   {
++      KK_LOAD_DEVICE_FUNCTIONS(t);
++      VK_CHECK(kk_test_submit_and_wait(&t, r.command, UINT64_C(20000000000)));
++      r.result.pixels.assign(mapped, mapped + WIDTH * REGION);
++      vkDestroyCommandPool(device, r.pool, nullptr);
++      return r.result;
++   }
++
++   frame render(VkPipeline handle, pipeline_kind which,
++                const std::vector<draw> &draws, bool one_attachment = false)
++   {
++      return submit(record(handle, which, draws, one_attachment));
++   }
++};
++
++static std::vector<uint32_t>
++region_pixels(const frame &f, unsigned region)
++{
++   std::vector<uint32_t> pixels;
++   for (unsigned y = 0; y < REGION; y++) {
++      for (unsigned x = 0; x < REGION; x++)
++         pixels.push_back(f.pixels[y * WIDTH + region * REGION + x]);
++   }
++   return pixels;
++}
++
++static unsigned
++covered(const frame &f, unsigned region)
++{
++   unsigned n = 0;
++   for (uint32_t pixel : region_pixels(f, region))
++      n += pixel != 0;
++   return n;
++}
++
++static bool
++fill_only(const drawn &d)
++{
++   return d.mask == 0 && d.selected == d.owner;
++}
++
++static bool
++full(const drawn &d)
++{
++   return __builtin_popcount(d.mask) > 1;
++}
++
++/* ----------------------------------------------------------------- rows -- */
++
++/* One draw of each kind, each in its own region, in the given order. */
++static std::vector<draw>
++in_order(const std::vector<kind> &order)
++{
++   std::vector<draw> draws;
++   for (kind what : order)
++      draws.push_back({what, 0, (unsigned)what});
++   return draws;
++}
++
++static void
++orders(driver &d)
++{
++   log_begin();
++   VkPipeline pipeline = d.pipeline(ZINK);
++   const frame fill_first =
++      d.render(pipeline, ZINK,
++               in_order({FILL, POINT, LINE, LINE_LAST, SMOOTH, DISCARD, FILL}));
++   d.destroy(pipeline);
++
++   pipeline = d.pipeline(ZINK);
++   const frame full_first =
++      d.render(pipeline, ZINK,
++               in_order({DISCARD, SMOOTH, LINE_LAST, LINE, POINT, FILL}));
++   d.destroy(pipeline);
++
++   pipeline = d.pipeline(ZINK);
++   const frame alone = d.render(pipeline, ZINK, in_order({FILL}));
++   d.destroy(pipeline);
++   const std::vector<event> events = log_end();
++
++   const std::vector<drawn> &a = fill_first.draws;
++   EXPECT(fill_only(a[0]) && a[0].selected_class == d.raster_base,
++          "a fill alone has a variant of its own class only (mask 0x%x)",
++          a[0].mask);
++   for (unsigned i = 1; i < 6; i++) {
++      EXPECT(full(a[i]) && a[i].owner == a[1].owner && a[i].owner != a[0].owner,
++             "draw %u after a fill uses the full set (mask 0x%x)", i,
++             a[i].mask);
++   }
++   EXPECT(a[1].selected_class == d.raster_point, "the point class");
++   EXPECT(a[2].selected_class == d.raster_base, "native lines: the base class");
++   EXPECT(a[4].selected_class == d.raster_smooth, "the smooth class");
++   EXPECT(a[5].selected_class == d.raster_discard, "the discard class");
++   EXPECT(fill_only(a[6]) && a[6].owner == a[0].owner,
++          "a fill after the others is drawn by the fill variant again");
++   EXPECT(fill_first.variants == 2, "two variants, not %u",
++          fill_first.variants);
++
++   const std::vector<drawn> &b = full_first.draws;
++   for (const drawn &r : b) {
++      EXPECT(full(r) && r.owner == b[0].owner,
++             "a layout that drew something else first has one full set");
++   }
++   EXPECT(b[5].selected_class == d.raster_base,
++          "the fill takes its base class");
++   EXPECT(full_first.variants == 1, "one variant, not %u", full_first.variants);
++   EXPECT(fill_only(alone.draws[0]) && alone.variants == 1,
++          "a fill alone, once more");
++
++   for (unsigned kind = 0; kind < KINDS; kind++) {
++      EXPECT(region_pixels(fill_first, kind) == region_pixels(full_first, kind),
++             "%s renders the same in either order (%u and %u pixels)",
++             kind_names[kind], covered(fill_first, kind),
++             covered(full_first, kind));
++   }
++   EXPECT(region_pixels(alone, FILL) == region_pixels(full_first, FILL),
++          "a fill alone renders what the full set renders");
++   EXPECT(covered(fill_first, FILL) > 40 && covered(fill_first, POINT) == 3 &&
++             covered(fill_first, LINE) > 3 &&
++             covered(fill_first, LINE) < covered(fill_first, FILL) &&
++             covered(fill_first, DISCARD) == 0,
++          "coverage: fill %u point %u line %u discard %u",
++          covered(fill_first, FILL), covered(fill_first, POINT),
++          covered(fill_first, LINE), covered(fill_first, DISCARD));
++   EXPECT(region_pixels(fill_first, SMOOTH) != region_pixels(fill_first, LINE),
++          "smooth lines differ from native ones");
++
++   EXPECT(count(events, "compile", "fill-only") == 2 &&
++             count(events, "compile") == 2 && count(events, "load") == 0,
++          "compiles: %u fill-only and %u full",
++          count(events, "compile", "fill-only"), count(events, "compile"));
++   printf("orders: fill-only %u full %u\n",
++          count(events, "compile", "fill-only"), count(events, "compile"));
++}
++
++static void
++layouts(driver &d)
++{
++   log_begin();
++   VkPipeline pipeline = d.pipeline(ZINK);
++   const frame f = d.render(
++      pipeline, ZINK,
++      {{FILL, 0, 0}, {FILL, 1, 1}, {FILL, 2, 2}, {LINE, 1, 3}, {FILL, 1, 4}});
++   d.destroy(pipeline);
++   pipeline = d.pipeline(ZINK);
++   const frame g =
++      d.render(pipeline, ZINK, {{LINE, 1, 3}, {FILL, 1, 1}, {FILL, 1, 4}});
++   d.destroy(pipeline);
++   const std::vector<event> events = log_end();
++
++   EXPECT(
++      fill_only(f.draws[0]) && fill_only(f.draws[1]) && fill_only(f.draws[2]),
++      "a fill of each layout");
++   EXPECT(f.draws[0].owner != f.draws[1].owner &&
++             f.draws[1].owner != f.draws[2].owner &&
++             f.draws[0].owner != f.draws[2].owner,
++          "a variant for each layout");
++   EXPECT(full(f.draws[3]) && f.draws[4].owner == f.draws[1].owner,
++          "lines of a layout after its fill are another variant");
++   EXPECT(f.variants == 4, "four variants, not %u", f.variants);
++   EXPECT(full(g.draws[0]) && g.draws[1].owner == g.draws[0].owner &&
++             g.draws[2].owner == g.draws[0].owner && g.variants == 1,
++          "fills after lines of their layout share its full set");
++   for (unsigned region = 1; region < 3; region++) {
++      EXPECT(region_pixels(f, region) == region_pixels(f, 0),
++             "layout %u renders what layout 0 does (%u and %u pixels)", region,
++             covered(f, region), covered(f, 0));
++   }
++   EXPECT(region_pixels(g, 1) == region_pixels(f, 1) &&
++             region_pixels(g, 3) == region_pixels(f, 3),
++          "either order renders the same");
++   EXPECT(count(events, "compile", "fill-only") == 3 &&
++             count(events, "compile") == 2,
++          "compiles: %u fill-only and %u full",
++          count(events, "compile", "fill-only"), count(events, "compile"));
++}
++
++/* A variant belongs to the parent the pipelines share, and goes with the last
++ * of them. */
++static void
++lifetime(driver &d)
++{
++   const unsigned baseline = kk_test_linked_graphics_pipeline_count(d.t.device);
++   VkPipeline first = d.pipeline(ZINK);
++   VkPipeline second = d.pipeline(ZINK);
++   const frame one = d.render(first, ZINK, {{FILL, 0, 0}});
++   d.destroy(first);
++   const frame two = d.render(second, ZINK, {{FILL, 0, 0}});
++   EXPECT(one.draws[0].owner == two.draws[0].owner && two.variants == 1,
++          "the second pipeline keeps the first one's variant");
++   d.destroy(second);
++   EXPECT(kk_test_linked_graphics_pipeline_count(d.t.device) == baseline,
++          "the last pipeline releases the parent");
++}
++
++/* Recorders that miss a fill's variant together keep one of the two. */
++static void
++race(driver &d)
++{
++   VkPipeline pipeline = d.pipeline(ZINK);
++   const frame alone = d.render(pipeline, ZINK, in_order({FILL}));
++   d.destroy(pipeline);
++   const unsigned baseline = kk_test_linked_graphics_pipeline_count(d.t.device);
++
++   unsigned twice = 0;
++   for (unsigned round = 0; round < 8; round++) {
++      pipeline = d.pipeline(ZINK);
++      std::atomic<unsigned> gate{2};
++      std::array<driver::recording, 2> recordings;
++      std::array<std::thread, 2> threads;
++      log_begin();
++      for (unsigned i = 0; i < 2; i++) {
++         threads[i] = std::thread([&, i] {
++            recordings[i] =
++               d.record(pipeline, ZINK, in_order({FILL}), false, &gate);
++         });
++      }
++      for (std::thread &thread : threads)
++         thread.join();
++      const std::vector<event> events = log_end();
++      const frame first = d.submit(recordings[0]);
++      const frame second = d.submit(recordings[1]);
++      d.destroy(pipeline);
++
++      EXPECT(fill_only(first.draws[0]) && fill_only(second.draws[0]) &&
++                first.draws[0].owner == second.draws[0].owner &&
++                first.variants == 1 && second.variants == 1,
++             "round %u: both draw with one fill variant", round);
++      EXPECT(first.pixels == alone.pixels && second.pixels == alone.pixels,
++             "round %u: and render it", round);
++      EXPECT(count(events, "compile") == 0, "round %u: no full set", round);
++      twice += count(events, "compile", "fill-only") == 2;
++      EXPECT(kk_test_linked_graphics_pipeline_count(d.t.device) == baseline,
++             "round %u: the parent goes", round);
++   }
++   printf("race: %u of 8 rounds translated twice\n", twice);
++}
++
++/* A vertex shader alone is filled triangles too. */
++static void
++vertex_only(driver &d)
++{
++   log_begin();
++   VkPipeline pipeline = d.pipeline(VERTEX_ONLY);
++   const frame fill = d.render(pipeline, VERTEX_ONLY, in_order({FILL}));
++   d.destroy(pipeline);
++   pipeline = d.pipeline(VERTEX_ONLY);
++   const frame lines_first =
++      d.render(pipeline, VERTEX_ONLY, in_order({LINE, FILL}));
++   d.destroy(pipeline);
++   const std::vector<event> events = log_end();
++
++   EXPECT(fill_only(fill.draws[0]) && fill.variants == 1,
++          "a fill without a fragment shader has its own class only");
++   EXPECT(full(lines_first.draws[0]) &&
++             lines_first.draws[1].owner == lines_first.draws[0].owner,
++          "and takes the full set where lines came first");
++   unsigned written = 0;
++   for (uint32_t depth : region_pixels(fill, FILL))
++      written += depth == 0;
++   EXPECT(written > 40 &&
++             region_pixels(fill, FILL) == region_pixels(lines_first, FILL),
++          "the same depth either way (%u texels)", written);
++   EXPECT(count(events, "compile", "fill-only") == 1 &&
++             count(events, "compile") == 1,
++          "compiles: %u fill-only and %u full",
++          count(events, "compile", "fill-only"), count(events, "compile"));
++}
++
++/* The pipelines that keep the full set, whatever they draw. */
++static void
++full_set_pipelines(driver &d)
++{
++   static const struct {
++      pipeline_kind kind;
++      const char *name;
++   } rows[] = {{STATIC_POLYGON, "static polygon mode"},
++               {LINES, "line topology"},
++               {STALE_TRIANGLES, "line pipeline drawn as triangles"},
++               {STALE_LINES, "triangle pipeline drawn as lines"},
++               {POINTS, "point topology"},
++               {GEOMETRY, "geometry shader"},
++               {TESSELLATION, "tessellation"}};
++   for (const auto &row : rows) {
++      log_begin();
++      VkPipeline pipeline = d.pipeline(row.kind);
++      const frame f = d.render(pipeline, row.kind, {{FILL, 0, 0}});
++      d.destroy(pipeline);
++      const std::vector<event> events = log_end();
++      EXPECT(full(f.draws[0]) && count(events, "compile", "fill-only") == 0 &&
++                count(events, "compile") == 1,
++             "%s keeps the full set (mask 0x%x)", row.name, f.draws[0].mask);
++   }
++}
++
++/* A render pass that binds one attachment of the two the pipeline declares
++ * builds a render pipeline from MSL compiled again. */
++static void
++rebuild(driver &d)
++{
++   VkPipeline pipeline = d.pipeline(ZINK);
++   const frame both = d.render(pipeline, ZINK, in_order({FILL, LINE}));
++   log_begin();
++   const frame fill = d.render(pipeline, ZINK, in_order({FILL}), true);
++   const std::vector<event> of_fill = log_end();
++   log_begin();
++   const frame line = d.render(pipeline, ZINK, in_order({LINE}), true);
++   const std::vector<event> of_line = log_end();
++   d.destroy(pipeline);
++
++   EXPECT(count(of_fill, "rebuild", "fill-only") >= 1 &&
++             count(of_fill, "rebuild") == 0,
++          "the fill variant is compiled again as it was compiled");
++   EXPECT(count(of_line, "rebuild") >= 1 &&
++             count(of_line, "rebuild", "fill-only") == 0,
++          "the full one is too");
++   EXPECT(region_pixels(fill, FILL) == region_pixels(both, FILL) &&
++             covered(fill, FILL) > 40,
++          "and renders the same fill");
++   EXPECT(region_pixels(line, LINE) == region_pixels(both, LINE),
++          "and the same lines");
++}
++
++/* ----------------------------------------------------------------- disk -- */
++
++static std::string root;
++
++static void
++cache_directory(const char *name)
++{
++   const std::string directory = root + "/" + name;
++   require(mkdir(directory.c_str(), 0700) == 0, "cache directory");
++   setenv("MESA_SHADER_CACHE_DIR", directory.c_str(), 1);
++}
++
++/* One boot of the driver with the cache of `name`: the draws, their events. */
++static frame
++boot(const char *name, const std::vector<draw> &draws,
++     std::vector<event> &events)
++{
++   setenv("MESA_SHADER_CACHE_DIR", (root + "/" + name).c_str(), 1);
++   driver d(true);
++   VkPipeline pipeline = d.pipeline(ZINK);
++   log_begin();
++   const frame f = d.render(pipeline, ZINK, draws);
++   disk_cache_wait_for_idle(kk_test_variant_disk_cache(d.t.physical));
++   events = log_end();
++   d.destroy(pipeline);
++   return f;
++}
++
++struct descriptor {
++   std::array<uint8_t, sizeof(cache_key)> key;
++   std::vector<uint8_t> data;
++};
++
++/* The descriptor entries of the cache of `name`, by what a boot of the driver
++ * reads there. */
++static std::vector<descriptor>
++descriptors(const char *name)
++{
++   setenv("MESA_SHADER_CACHE_DIR", (root + "/" + name).c_str(), 1);
++   driver d(true);
++   struct disk_cache *cache = kk_test_variant_disk_cache(d.t.physical);
++   const std::string top = root + "/" + name + "/mesa_shader_cache";
++   std::vector<descriptor> found;
++   DIR *dir = opendir(top.c_str());
++   require(dir != nullptr, "the cache's entries");
++   while (struct dirent *part = readdir(dir)) {
++      if (strlen(part->d_name) != 2)
++         continue;
++      DIR *sub = opendir((top + "/" + part->d_name).c_str());
++      if (sub == nullptr)
++         continue;
++      while (struct dirent *file = readdir(sub)) {
++         const std::string hex = std::string(part->d_name) + file->d_name;
++         if (hex.size() != 2 * sizeof(cache_key))
++            continue;
++         cache_key key;
++         for (unsigned i = 0; i < sizeof(cache_key); i++)
++            key[i] =
++               (uint8_t)strtoul(hex.substr(i * 2, 2).c_str(), nullptr, 16);
++         size_t size = 0;
++         uint8_t *data = (uint8_t *)disk_cache_get(cache, key, &size);
++         if (data == nullptr)
++            continue;
++         if (size > 100 && memcmp(data, "KKVD", 4) == 0) {
++            descriptor entry;
++            std::copy(key, key + sizeof(cache_key), entry.key.begin());
++            entry.data.assign(data, data + size);
++            found.push_back(entry);
++         }
++         free(data);
++      }
++      closedir(sub);
++   }
++   closedir(dir);
++   return found;
++}
++
++/* Writes entries back in place of what the cache holds under their keys. */
++static void
++replace_descriptors(const char *name, const std::vector<descriptor> &entries)
++{
++   setenv("MESA_SHADER_CACHE_DIR", (root + "/" + name).c_str(), 1);
++   driver d(true);
++   struct disk_cache *cache = kk_test_variant_disk_cache(d.t.physical);
++   for (const descriptor &entry : entries) {
++      disk_cache_remove(cache, entry.key.data());
++      disk_cache_put(cache, entry.key.data(), entry.data.data(),
++                     entry.data.size(), nullptr);
++   }
++   disk_cache_wait_for_idle(cache);
++}
++
++static void
++disk()
++{
++   std::vector<event> events;
++   const std::vector<draw> fill{{FILL, 0, FILL}};
++   const std::vector<draw> line{{LINE, 0, LINE}};
++
++   /* A fill variant and a full one, stored and loaded. */
++   cache_directory("both");
++   const frame cold =
++      boot("both", {{FILL, 0, FILL}, {POINT, 0, POINT}}, events);
++   EXPECT(count(events, "compile", "fill-only") == 1 &&
++             count(events, "compile") == 1 && count(events, "store") == 2,
++          "cold: both translated and stored");
++   const frame warm =
++      boot("both", {{FILL, 0, FILL}, {POINT, 0, POINT}}, events);
++   EXPECT(count(events, "load") == 2 && count(events, "compile") == 0 &&
++             count(events, "compile", "fill-only") == 0 &&
++             count(events, "invalid", "info") == 0,
++          "warm: both loaded (load %u compile %u)", count(events, "load"),
++          count(events, "compile"));
++   EXPECT(fill_only(warm.draws[0]) && full(warm.draws[1]),
++          "each loaded as what it was");
++   EXPECT(warm.pixels == cold.pixels, "and renders the same");
++
++   /* The full set of a layout is not found by its fill, nor the other way. */
++   cache_directory("lines-first");
++   boot("lines-first", line, events);
++   frame f = boot("lines-first", fill, events);
++   EXPECT(count(events, "load") == 0 &&
++             count(events, "compile", "fill-only") == 1 &&
++             count(events, "store") == 1 && fill_only(f.draws[0]),
++          "a fill finds no entry of the full set");
++   f = boot("lines-first", {{FILL, 0, FILL}, {LINE, 0, LINE}}, events);
++   EXPECT(
++      count(events, "load") == 2 && fill_only(f.draws[0]) && full(f.draws[1]),
++      "and both entries are there afterwards");
++
++   cache_directory("fill-first");
++   boot("fill-first", fill, events);
++   f = boot("fill-first", line, events);
++   EXPECT(count(events, "load") == 0 && count(events, "compile") == 1 &&
++             full(f.draws[0]),
++          "lines find no entry of a fill");
++
++   /* A damaged fill entry is translated again. */
++   cache_directory("damaged");
++   const frame before = boot("damaged", fill, events);
++   std::vector<descriptor> damaged = descriptors("damaged");
++   EXPECT(damaged.size() == 1, "one descriptor, not %zu", damaged.size());
++   for (descriptor &entry : damaged)
++      entry.data.back() ^= 0xff;
++   replace_descriptors("damaged", damaged);
++   f = boot("damaged", fill, events);
++   EXPECT(count(events, "load") == 0 &&
++             count(events, "compile", "fill-only") == 1 &&
++             count(events, "store") == 1 && fill_only(f.draws[0]) &&
++             f.pixels == before.pixels,
++          "a damaged entry is a miss");
++   f = boot("damaged", fill, events);
++   EXPECT(count(events, "load") == 1 && fill_only(f.draws[0]), "and repaired");
++
++   /* Each class's entry under the other's key, header and hash in order, is
++    * refused for what it holds. */
++   cache_directory("swapped");
++   const frame own = boot("swapped", fill, events);
++   const std::vector<descriptor> of_fill = descriptors("swapped");
++   boot("swapped", line, events);
++   const std::vector<descriptor> both = descriptors("swapped");
++   require(of_fill.size() == 1 && both.size() == 2, "a descriptor of each");
++   const descriptor &of_full =
++      both[0].key == of_fill[0].key ? both[1] : both[0];
++   /* Up to the key, a header says where the entry belongs. */
++   const size_t address =
++      2 * sizeof(uint32_t) + KK_VARIANT_BUILD_ID_SIZE + sizeof(blake3_hash);
++   std::vector<descriptor> swapped{of_full, of_fill[0]};
++   swapped[0].key = of_fill[0].key;
++   swapped[1].key = of_full.key;
++   std::copy_n(of_fill[0].data.begin(), address, swapped[0].data.begin());
++   std::copy_n(of_full.data.begin(), address, swapped[1].data.begin());
++   replace_descriptors("swapped", swapped);
++   f = boot("swapped", {{FILL, 0, FILL}, {LINE, 0, LINE}}, events);
++   EXPECT(count(events, "invalid", "info") == 2 && count(events, "load") == 0 &&
++             count(events, "compile", "fill-only") == 1 &&
++             count(events, "compile") == 1,
++          "both refused (info %u load %u)", count(events, "invalid", "info"),
++          count(events, "load"));
++   EXPECT(fill_only(f.draws[0]) && full(f.draws[1]) &&
++             region_pixels(f, FILL) == region_pixels(own, FILL),
++          "and each is translated as what it is");
++}
++
++int
++main()
++{
++   const char *tmp = getenv("TMPDIR");
++   std::string temp =
++      std::string(tmp != nullptr && *tmp != '\0' ? tmp : "/tmp") +
++      "/kk-fill-variant-XXXXXX";
++   require(mkdtemp(temp.data()) != nullptr, "temporary directory");
++   root = temp;
++   log_path = root + "/log";
++   /* The test environment turns the shader cache off for the other tests. */
++   unsetenv("MESA_SHADER_CACHE_DISABLE");
++   setenv("MESA_KK_VARIANT_LOG", "1", 1);
++
++   {
++      driver d(false);
++      orders(d);
++      layouts(d);
++      lifetime(d);
++      race(d);
++      vertex_only(d);
++      full_set_pipelines(d);
++      rebuild(d);
++   }
++   disk();
++
++   (void)system(("rm -rf '" + root + "'").c_str());
++   if (failures != 0) {
++      fprintf(stderr, "fill-only variant FAILED (%u rows)\n", failures);
++      return 1;
++   }
++   puts("fill-only variant passed");
++   return 0;
++}
+diff --git a/src/kosmickrisp/vulkan/tests/variant_disk_cache_state.c b/src/kosmickrisp/vulkan/tests/variant_disk_cache_state.c
+index 0ef51e428e7bd189f68bb41170e702ecc157d12b..94d65879083a8061f4517bccfe87288c8cc03e7c 100644
+--- a/src/kosmickrisp/vulkan/tests/variant_disk_cache_state.c
++++ b/src/kosmickrisp/vulkan/tests/variant_disk_cache_state.c
+@@ -89,6 +89,10 @@ kk_test_driver_value(const char *name)
+                offsetof(struct kk_shader_info, vs.blend)),
+       VALUE("sizeof blend",
+             sizeof(((struct kk_shader_info *)0)->vs.blend[0])),
++      VALUE("KK_RASTER_BASE", KK_RASTER_BASE),
++      VALUE("KK_RASTER_POINT", KK_RASTER_POINT),
++      VALUE("KK_RASTER_SMOOTH", KK_RASTER_SMOOTH),
++      VALUE("KK_RASTER_DISCARD", KK_RASTER_DISCARD),
+       VALUE("MESA_SHADER_VERTEX", MESA_SHADER_VERTEX),
+       VALUE("MESA_SHADER_TESS_CTRL", MESA_SHADER_TESS_CTRL),
+       VALUE("MESA_SHADER_TESS_EVAL", MESA_SHADER_TESS_EVAL),

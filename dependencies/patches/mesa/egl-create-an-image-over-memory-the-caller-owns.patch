@@ -1,44 +1,47 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 04:34:25 +0900
+Date: Thu, 3 Dec 2026 21:17:42 +0900
 Subject: [PATCH] egl: create an image over memory the caller owns
 
-The Apple GPU host runs vrend on Mesa's Zink driver, where the only way to
-alias memory the caller already owns is GL_AMD_pinned_memory, which aliases it
-as a buffer. A virtio-gpu host has to sample a guest's shared-memory scanout as
-a 2D texture, so today it copies the pages into a texture on every read.
+The Apple GPU host runs vrend on Mesa's Zink driver, where the only way
+to alias memory the caller already owns is GL_AMD_pinned_memory, which
+aliases it as a buffer. A virtio-gpu host has to sample a guest's
+shared-memory scanout as a 2D texture, so today it copies the pages into
+a texture on every read.
 
 Zink can already build the image: it creates a VkImage with
-VkExternalMemoryImageCreateInfo(HOST_ALLOCATION) and imports the pages with
-VkImportMemoryHostPointerInfoEXT whenever VK_EXT_external_memory_host is
-present, which is how pipe_screen::resource_from_user_memory is implemented.
-What is missing is a GL-visible way to reach it for anything but a buffer.
+VkExternalMemoryImageCreateInfo(HOST_ALLOCATION) and imports the pages
+with VkImportMemoryHostPointerInfoEXT whenever
+VK_EXT_external_memory_host is present, which is how
+pipe_screen::resource_from_user_memory is implemented. What is missing
+is a GL-visible way to reach it for anything but a buffer.
 
 EGL_MESA_image_host_pointer adds that: eglCreateImageKHR with the new
 EGL_HOST_POINTER_MESA target takes the pointer as the client buffer plus
-EGL_WIDTH, EGL_HEIGHT, EGL_LINUX_DRM_FOURCC_EXT, EGL_HOST_POINTER_PITCH_MESA,
-EGL_HOST_POINTER_SIZE_MESA and an optional EGL_HOST_POINTER_OFFSET_MESA, and
-the resulting image is used through GL_OES_EGL_image like any other. Only the
-producer is new; the consumer half already exists.
+EGL_WIDTH, EGL_HEIGHT, EGL_LINUX_DRM_FOURCC_EXT,
+EGL_HOST_POINTER_PITCH_MESA, EGL_HOST_POINTER_SIZE_MESA and an optional
+EGL_HOST_POINTER_OFFSET_MESA, and the resulting image is used through
+GL_OES_EGL_image like any other. Only the producer is new; the consumer
+half already exists.
 
 The size is how many bytes the caller owns at the pointer, and it is
-required. The driver imports whole rows from the pointer plus the offset, so
-an image whose rows would reach past those bytes is refused: otherwise a
-caller whose width, height, pitch or offset comes from someone it does not
-trust would hand the driver memory it does not own.
+required. The driver imports whole rows from the pointer plus the
+offset, so an image whose rows would reach past those bytes is refused:
+otherwise a caller whose width, height, pitch or offset comes from
+someone it does not trust would hand the driver memory it does not own.
 
-Because the caller keeps the storage, the import must be all or nothing: the
-resource is created with PIPE_BIND_LINEAR, and the stride the driver then
-reports through PIPE_RESOURCE_PARAM_STRIDE has to equal the caller's pitch.
-A format, alignment, size or pitch the driver cannot alias returns
-EGL_NO_IMAGE_KHR instead of quietly copying, so the caller can choose its own
-fallback once per resource rather than paying an unannounced copy per frame -
-the reason a GL_APPLE_client_storage-shaped entry point was not used, since
-that one is specified to be free to copy and offers no way to ask whether it
-did.
+Because the caller keeps the storage, the import must be all or nothing:
+the resource is created with PIPE_BIND_LINEAR, and the stride the driver
+then reports through PIPE_RESOURCE_PARAM_STRIDE has to equal the
+caller's pitch. A format, alignment, size or pitch the driver cannot
+alias returns EGL_NO_IMAGE_KHR instead of quietly copying, so the caller
+can choose its own fallback once per resource rather than paying an
+unannounced copy per frame - the reason a GL_APPLE_client_storage-shaped
+entry point was not used, since that one is specified to be free to copy
+and offers no way to ask whether it did.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Keep the host-pointer import declaration beside the current DRI image
+interface.
 ---
  include/EGL/eglmesaext.h             | 10 +++
  src/egl/drivers/dri2/egl_dri2.c      | 50 +++++++++++++++
@@ -72,10 +75,10 @@ index f0395a8a58c605b41dab90825ea903da49eff840..00a8515f932df4ec5f7a13a37bf20440
  #define EGL_MESA_drm_image_formats 1
  #define EGL_DRM_BUFFER_FORMAT_ARGB2101010_MESA  0x3290
 diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
-index 484050768c53c11c64e5a718cb4103dce38ac4d4..6521513c73fc78ac86da74ea9636de4bcc92b8c0 100644
+index 3fab8181371b604922b24fbfa716bb8fd7ab9fc4..1916a33337e63ce406191aedb23b75fa7d0f11ae 100644
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -721,6 +721,10 @@ dri2_setup_screen(_EGLDisplay *disp)
+@@ -738,6 +738,10 @@ dri2_setup_screen(_EGLDisplay *disp)
        disp->Extensions.EXT_image_dma_buf_import_modifiers = EGL_TRUE;
     }
  #endif
@@ -86,7 +89,7 @@ index 484050768c53c11c64e5a718cb4103dce38ac4d4..6521513c73fc78ac86da74ea9636de4b
     disp->Extensions.MESA_x11_native_visual_id = EGL_TRUE;
     disp->Extensions.EXT_surface_compression = EGL_TRUE;
     disp->Extensions.KHR_image_base = EGL_TRUE;
-@@ -2631,6 +2635,46 @@ dri2_export_dma_buf_image_mesa(_EGLDisplay *disp, _EGLImage *img, int *fds,
+@@ -2628,6 +2632,46 @@ dri2_export_dma_buf_image_mesa(_EGLDisplay *disp, _EGLImage *img, int *fds,
  
  #endif
  
@@ -133,7 +136,7 @@ index 484050768c53c11c64e5a718cb4103dce38ac4d4..6521513c73fc78ac86da74ea9636de4b
  _EGLImage *
  dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
                        EGLClientBuffer buffer, const EGLint *attr_list)
-@@ -2648,6 +2692,12 @@ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
+@@ -2645,6 +2689,12 @@ dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
                                             attr_list);
     case EGL_GL_RENDERBUFFER_KHR:
        return dri2_create_image_khr_renderbuffer(disp, ctx, buffer, attr_list);
@@ -263,10 +266,10 @@ index 9eae218fd402b162eb1229b626e494568bd6dced..4ba4a97d71c6efad13d4f98dfda842b5
     EGLBoolean ProtectedContent;
  };
 diff --git a/src/gallium/frontends/dri/dri2.c b/src/gallium/frontends/dri/dri2.c
-index 0e06f8c5346d004be9f1165e78465dec8bfc32aa..d22162f8a45e9de47e558a5eca725b1c08404970 100644
+index 25773f5cbad7398761d989107be8ce7e244fa912..bb27157437efce0acd0bc7aa1cb4fc8975ca6734 100644
 --- a/src/gallium/frontends/dri/dri2.c
 +++ b/src/gallium/frontends/dri/dri2.c
-@@ -1013,6 +1013,98 @@ dri_create_image(struct dri_screen *screen,
+@@ -960,6 +960,98 @@ dri_create_image(struct dri_screen *screen,
     return img;
  }
  
@@ -366,13 +369,13 @@ index 0e06f8c5346d004be9f1165e78465dec8bfc32aa..d22162f8a45e9de47e558a5eca725b1c
  dri2_query_image_common(struct dri_image *image, int attrib, int *value)
  {
 diff --git a/src/gallium/frontends/dri/dri_util.h b/src/gallium/frontends/dri/dri_util.h
-index 96713679a2314c0d2e506fe4fab54b03554f096f..1ff5a43b8c3f176d3828d6d777e7b32ad2044fea 100644
+index 2b6ca2836e17f5fd066e0bc0721da6a90bdc4815..e328c1ecd31d8f4c5a577cdcc1243ff311ce2f62 100644
 --- a/src/gallium/frontends/dri/dri_util.h
 +++ b/src/gallium/frontends/dri/dri_util.h
-@@ -294,6 +294,11 @@ dri_create_image_with_modifiers(struct dri_screen *screen,
-                                  const uint64_t *modifiers,
-                                  unsigned int modifiers_count,
-                                  void *loaderPrivate);
+@@ -239,6 +239,11 @@ PUBLIC bool
+ dri2_query_dma_buf_format_modifier_attribs(struct dri_screen *_screen,
+                                            uint32_t fourcc, uint64_t modifier,
+                                            int attrib, uint64_t *value);
 +PUBLIC struct dri_image *
 +dri_create_image_from_host_pointer(struct dri_screen *screen,
 +                                   void *host_pointer, uint64_t size,

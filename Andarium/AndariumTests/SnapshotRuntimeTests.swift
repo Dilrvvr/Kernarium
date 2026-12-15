@@ -241,17 +241,32 @@ struct SnapshotRuntimeTests {
         #expect(runtime.activity.operation == nil && runtime.snapshotGate == nil)
     }
 
-    @Test func creatingAGuestWaitsForAnOperationUnderWay() async throws {
+    /// The fixture's guest has its files, so Set Up refuses over them
+    /// (`InstanceFiles.setUpGuardedNames`) and writes nothing. The refusal is
+    /// the create's own work: it is made only after the operation under way
+    /// has ended, never while the snapshot is still being written.
+    @Test func creatingAGuestWaitsForAnOperationUnderWayAndIsThenRefusedOverTheGuestsFiles() async throws {
         let fixture = try await SnapshotTestGuest.make()
         defer { fixture.remove() }
         let (runtime, model) = make(fixture)
         defer { withExtendedLifetime(model) {} }
         var reported: [SnapshotWork?] = []
         runtime.activityChanged = { reported.append($0.operation) }
+        var refusal: StorageError?
+        var operationAtRefusal: SnapshotWork?
         let result = try await whileACreateIsUnderWay(runtime) {
-            _ = try await runtime.create(fixture.guest, progress: { _ in })
+            do {
+                _ = try await runtime.create(fixture.guest, progress: { _ in })
+            } catch let thrown as StorageError {
+                refusal = thrown
+            }
+            operationAtRefusal = runtime.activity.operation
         }
+        #expect(refusal == .setUpRefused(.incompleteStorage))
+        #expect(operationAtRefusal == nil, "the snapshot operation had ended when the refusal came")
         #expect(result.value != nil)
+        #expect(try fixture.storage.load() != nil, "the refusal wrote and removed nothing")
+        // The guest's storage is under way only after the snapshot operation ended.
         let created = try #require(reported.firstIndex(of: .create))
         let setUp = try #require(reported.firstIndex(of: .guestStorage))
         #expect(created < setUp)

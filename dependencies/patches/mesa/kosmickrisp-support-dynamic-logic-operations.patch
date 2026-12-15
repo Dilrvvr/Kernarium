@@ -1,20 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 05:59:33 +0900
+Date: Thu, 3 Dec 2026 21:17:37 +0900
 Subject: [PATCH] kosmickrisp: support dynamic logic operations
 
+Keep the logic-op word in the root descriptor independently of
+upstream's depth flags and viewport lowering.
+
+Keep the logic-op word in the root descriptor independently of
+upstream's depth flags and viewport lowering.
 ---
- src/compiler/nir/nir_lower_blend.c           |  78 +++++++++--
- src/compiler/nir/nir_lower_blend.h           |  12 ++
- src/kosmickrisp/vulkan/kk_cmd_buffer.h       |   2 +-
- src/kosmickrisp/vulkan/kk_cmd_draw.c         |  19 ++-
- src/kosmickrisp/vulkan/kk_gpl.h              |   6 +
- src/kosmickrisp/vulkan/kk_logic_op.h         |  42 ++++++
- src/kosmickrisp/vulkan/kk_physical_device.c  |   2 +-
- src/kosmickrisp/vulkan/kk_shader.c           |  22 ++-
- src/kosmickrisp/vulkan/meson.build           |  18 +++
- src/kosmickrisp/vulkan/tests/test_logic_op.c | 134 +++++++++++++++++++
- 10 files changed, 320 insertions(+), 15 deletions(-)
+ src/compiler/nir/nir_lower_blend.c            |  78 ++++++++--
+ src/compiler/nir/nir_lower_blend.h            |  12 ++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        |   1 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  10 ++
+ src/kosmickrisp/vulkan/kk_gpl.h               |   6 +
+ src/kosmickrisp/vulkan/kk_logic_op.h          |  42 ++++++
+ .../vulkan/kk_nir_lower_descriptors.c         |   7 +
+ src/kosmickrisp/vulkan/kk_physical_device.c   |   2 +-
+ src/kosmickrisp/vulkan/kk_shader.c            |  21 +++
+ src/kosmickrisp/vulkan/kk_shader.h            |   3 +
+ src/kosmickrisp/vulkan/meson.build            |  18 +++
+ src/kosmickrisp/vulkan/tests/test_logic_op.c  | 134 ++++++++++++++++++
+ 12 files changed, 324 insertions(+), 10 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/kk_logic_op.h
  create mode 100644 src/kosmickrisp/vulkan/tests/test_logic_op.c
 
@@ -175,31 +182,30 @@ index bc979a79efc9b84e92ece4e5b43ee1ec0796902b..245d3b9dcb07fd04650864a95189e131
  nir_color_blend(nir_builder *b, nir_def *src0, nir_def *src1, nir_def *dst,
                  const nir_lower_blend_rt *rt, bool scalar_blend_const);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index fcef60698ec9162be7f09be7ae3982127c30e11b..b21a4963f24a71e4133536562de5ce0fb1151eb1 100644
+index 28356188a568436d242c2fd8e8eebbae21d8a1f1..04c000ac240d0cc2337630dc4bf2f62229b03ad4 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-@@ -43,7 +43,7 @@ struct kk_root_descriptor_table {
-          float clip_z_coeff;
-          struct kk_depth_clip_transform depth_clip_transforms[KK_MAX_VIEWPORTS];
-          struct kk_depth_clamp_range depth_clamp_ranges[KK_MAX_VIEWPORTS];
--         uint32_t manual_depth_clamp_enable;
+@@ -44,6 +44,7 @@ struct kk_root_descriptor_table {
+          float viewport_z_range[KK_MAX_VIEWPORTS * 2];
+          bool emulate_depth_clamp;
+          bool emulate_viewport_z;
 +         uint32_t fragment_dynamic_state;
        } draw;
        struct {
           uint32_t base_group[3];
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index d19a71481a69dd871702e96c42c939d0f7b1d8e0..d8e99b3a5bc1d29e4576c45d5656a71feb94d618 100644
+index 01bb730ed460a99aaec37f556f6ba56c8d5733e9..58d6703f706fa5c3c2ebba0d43a1cd06cef30565 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -14,6 +14,7 @@
- #include "kk_depth_clip.h"
+@@ -15,6 +15,7 @@
  #include "kk_format.h"
  #include "kk_image_view.h"
+ #include "kk_physical_device.h"
 +#include "kk_logic_op.h"
  #include "kk_query_pool.h"
  
  #include "kosmickrisp/bridge/mtl_bridge.h"
-@@ -25,6 +26,7 @@
+@@ -26,6 +27,7 @@
  #include "poly/geometry.h"
  #include "poly/tessellator.h"
  
@@ -207,23 +213,7 @@ index d19a71481a69dd871702e96c42c939d0f7b1d8e0..d8e99b3a5bc1d29e4576c45d5656a71f
  #include "vulkan/runtime/vk_render_pass.h"
  #include "vulkan/util/vk_format.h"
  
-@@ -1512,8 +1514,13 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
-          desc->root.draw.depth_clamp_ranges[i] =
-             kk_depth_clamp_range(min_depth, max_depth);
-       }
--      desc->root.draw.manual_depth_clamp_enable =
--         kk_manual_depth_clamp_enable(&dyn->rs);
-+      if (kk_manual_depth_clamp_enable(&dyn->rs)) {
-+         desc->root.draw.fragment_dynamic_state |=
-+            KK_FRAGMENT_DYNAMIC_DEPTH_CLAMP_ENABLE;
-+      } else {
-+         desc->root.draw.fragment_dynamic_state &=
-+            ~KK_FRAGMENT_DYNAMIC_DEPTH_CLAMP_ENABLE;
-+      }
-       desc->root_dirty = true;
-    }
- 
-@@ -1557,6 +1564,14 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+@@ -1589,6 +1591,14 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
        desc->root_dirty = true;
     }
  
@@ -239,7 +229,7 @@ index d19a71481a69dd871702e96c42c939d0f7b1d8e0..d8e99b3a5bc1d29e4576c45d5656a71f
         IS_DIRTY(VI_BINDING_STRIDES) || gfx->dirty & KK_DIRTY_VB) {
        struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
 diff --git a/src/kosmickrisp/vulkan/kk_gpl.h b/src/kosmickrisp/vulkan/kk_gpl.h
-index 6ffdd35f9b902675129f89b523e89eb18e4726d0..de3e4d7158ce0e569afd1c490d3d632c150a483a 100644
+index cbdb559b8c7b95dbd4d061a3719c8e3ea80d58b3..9ccd1f5a55d3d0a5a983173579858c4124666037 100644
 --- a/src/kosmickrisp/vulkan/kk_gpl.h
 +++ b/src/kosmickrisp/vulkan/kk_gpl.h
 @@ -7,6 +7,7 @@
@@ -255,10 +245,10 @@ index 6ffdd35f9b902675129f89b523e89eb18e4726d0..de3e4d7158ce0e569afd1c490d3d632c
     bool alpha_to_coverage_enable;
     bool alpha_to_one_enable;
 +   bool dynamic_logic_op;
-    enum kk_fragment_depth_clamp_mode depth_clamp_mode;
- };
- 
-@@ -90,6 +92,10 @@ kk_populate_fs_key(struct kk_fs_key *key,
+    bool depth_clamp_emulation;
+    bool dynamic_input_attachment_map;
+    uint8_t depth_input_att;
+@@ -93,6 +95,10 @@ kk_populate_fs_key(struct kk_fs_key *key,
     if (state->cb)
        key->color_blend = *(state->cb);
  
@@ -317,11 +307,29 @@ index 0000000000000000000000000000000000000000..c3b85e7f09becb7312ff056380725810
 +}
 +
 +#endif
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+index 8ace46559ff9cd64bfa9bc694ba5785f828dbc15..a4c84726f96a4ded3ff94005af2c71b09dacd94a 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
+@@ -97,6 +97,13 @@ load_root(nir_builder *b, unsigned num_components, unsigned bit_size,
+    return load_speculatable(b, num_components, bit_size, addr, align);
+ }
+ 
++nir_def *
++kk_nir_load_root(nir_builder *b, unsigned num_components, unsigned bit_size,
++                 nir_def *offset, unsigned align)
++{
++   return load_root(b, num_components, bit_size, offset, align);
++}
++
+ static nir_def *
+ load_per_draw(nir_builder *b, unsigned num_components, unsigned bit_size,
+               nir_def *offset, unsigned align)
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 64a69a57e7c23abe5d9215ec419f101ac483d157..7e4a984f44ce2e8bc82a921d86b58cdaed039232 100644
+index 304711912bc0d79c1caa4454d77c0a74dfbee53c..4b07371c615febc7a30c8dad896d9f15223bbe95 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -322,7 +322,7 @@ kk_get_device_features(
+@@ -335,7 +335,7 @@ kk_get_device_features(
        .dynamicRendering = true,
        .extendedDynamicState = true,
        .extendedDynamicState2 = true,
@@ -331,10 +339,10 @@ index 64a69a57e7c23abe5d9215ec419f101ac483d157..7e4a984f44ce2e8bc82a921d86b58cda
        .graphicsPipelineLibrary = true,
        .inlineUniformBlock = true,
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index f64d59bfe1a3a13987cb5267b57384a7ea5419e0..098851ad6006b139ef206974a1c336333b9f40e7 100644
+index 73000ce089daccdfa65c9d8a56f652e08c646aff..f87231b51ef7a407bdbcfef029ce9d7fc298540a 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -13,6 +13,7 @@
+@@ -14,6 +14,7 @@
  #include "kk_device.h"
  #include "kk_format.h"
  #include "kk_gpl.h"
@@ -342,26 +350,18 @@ index f64d59bfe1a3a13987cb5267b57384a7ea5419e0..098851ad6006b139ef206974a1c33633
  #include "kk_nir_lower_vbo.h"
  #include "kk_physical_device.h"
  #include "kk_sampler.h"
-@@ -365,15 +366,30 @@ kk_load_depth_clamp_range(nir_builder *b, nir_def *viewport)
- }
- 
- static nir_def *
--kk_load_manual_depth_clamp_enable(nir_builder *b)
-+kk_load_fragment_dynamic_state(nir_builder *b)
- {
-    return kk_nir_load_root(
-       b, 1, 32,
-       nir_imm_int(b, offsetof(struct kk_root_descriptor_table,
--                              draw.manual_depth_clamp_enable)),
-+                              draw.fragment_dynamic_state)),
-       4);
+@@ -351,6 +352,24 @@ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+    NIR_PASS(_, nir, kk_nir_lower_vbo, attributes, robustness2);
  }
  
 +static nir_def *
-+kk_load_manual_depth_clamp_enable(nir_builder *b)
++kk_load_fragment_dynamic_state(nir_builder *b)
 +{
-+   return nir_iand_imm(b, kk_load_fragment_dynamic_state(b),
-+                       KK_FRAGMENT_DYNAMIC_DEPTH_CLAMP_ENABLE);
++   return kk_nir_load_root(
++      b, 1, 32,
++      nir_imm_int(b, offsetof(struct kk_root_descriptor_table,
++                              draw.fragment_dynamic_state)),
++      4);
 +}
 +
 +static nir_def *
@@ -372,10 +372,10 @@ index f64d59bfe1a3a13987cb5267b57384a7ea5419e0..098851ad6006b139ef206974a1c33633
 +      b, nir_ushr_imm(b, state, KK_FRAGMENT_DYNAMIC_LOGIC_OP_SHIFT), 0xfu);
 +}
 +
- static bool
- kk_nir_lower_depth_clip_position(nir_shader *nir)
- {
-@@ -530,6 +546,8 @@ kk_lower_fs_blend(nir_shader *nir,
+ /* Lowering for the stage which ends up as the vertex stage on hardware */
+ static void
+ kk_lower_hw_vs(nir_shader *nir, const struct vk_graphics_pipeline_state *state)
+@@ -418,6 +437,8 @@ kk_lower_fs_blend(nir_shader *nir,
        .scalar_blend_const = false,
        .logicop_enable = state->cb->logic_op_enable,
        .logicop_func = vk_logic_op_to_pipe(state->cb->logic_op),
@@ -384,8 +384,22 @@ index f64d59bfe1a3a13987cb5267b57384a7ea5419e0..098851ad6006b139ef206974a1c33633
     };
  
     static_assert(ARRAY_SIZE(opts.rt) == 8, "max RTs out of sync");
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 68a36ff66666c7330bbafa47ded45cecde184ab7..9319640aa78b0bc21cb81e8c7f5ae28796519e8e 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -189,6 +189,9 @@ kk_nir_lower_descriptors(nir_shader *nir,
+                          struct vk_descriptor_set_layout *const *set_layouts,
+                          bool lower_non_seamless_cube);
+ 
++nir_def *kk_nir_load_root(struct nir_builder *b, unsigned num_components,
++                          unsigned bit_size, nir_def *offset, unsigned align);
++
+ /* KK_WORKAROUND_18 */
+ bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
+ 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 9e6ccb694f501ecd17b1ea87faed332ac2e11368..af6c3db8d90ca2ff36848f8f65a68389ff37cff2 100644
+index 87e7c3d75a361cd37436c88ffc0eab04a48f1c0a..2efc27de1b6571f07b989823610421b0753ea13d 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
 @@ -83,6 +83,7 @@ kk_files = files(
@@ -396,7 +410,7 @@ index 9e6ccb694f501ecd17b1ea87faed332ac2e11368..af6c3db8d90ca2ff36848f8f65a68389
    'kk_image_layout.h',
    'kk_image_layout.c',
    'kk_image_view.h',
-@@ -308,6 +309,23 @@ if with_tests
+@@ -295,6 +296,23 @@ if with_tests
      suite : ['kosmickrisp'],
    )
  

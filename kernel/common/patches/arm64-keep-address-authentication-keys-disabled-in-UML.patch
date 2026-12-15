@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 04:30:35 +0900
+Subject: [PATCH] arm64: keep address authentication keys disabled in UML
+
+Expose the native prctl argument contract while keeping all four
+address keys disabled. Give each arm64 task a random generic key
+at exec and when requested by PR_PAC_RESET_KEYS. Carry the key in
+the inherited register prefix so both host engines read it at
+dispatch.
+---
+ arch/arm64/um/Makefile                      |  3 ++
+ arch/arm64/um/asm/processor.h               | 13 +++++++
+ arch/arm64/um/pauth.c                       | 41 +++++++++++++++++++++
+ arch/arm64/um/shared/sysdep/ptrace.h        |  2 +
+ arch/um/kernel/exec.c                       |  3 ++
+ arch/um/os-Darwin/skas/process.c            |  3 ++
+ arch/um/os-Darwin/uml_darwin_abi.h          |  9 ++++-
+ arch/um/os-Darwin/uml_darwin_abi_identity.h |  4 +-
+ 8 files changed, 75 insertions(+), 3 deletions(-)
+ create mode 100644 arch/arm64/um/pauth.c
+
+diff --git a/arch/arm64/um/Makefile b/arch/arm64/um/Makefile
+index ca874d4168ca7dc7bcf426ffe7c868a094c21211..ea194ac4aa506e65c3d33e2482c0c24de15b8d9f 100644
+--- a/arch/arm64/um/Makefile
++++ b/arch/arm64/um/Makefile
+@@ -2,6 +2,9 @@
+ 
+ obj-y := bugs.o delay.o fault.o mem.o mmap.o ptrace.o registers.o setjmp.o \
+ 	signal.o subarch.o syscall_table.o syscalls.o sysrq.o tls.o
++ifeq ($(CONFIG_UML_X86_64_USERSPACE_ONLY),)
++obj-y += pauth.o
++endif
+ obj-$(CONFIG_UML_ARM64_SME) += sme.o sme_signal.o
+ obj-$(CONFIG_UML_ARM64_TAGGED_ADDR_ABI) += tagged_addr.o
+ obj-$(CONFIG_UML_ARM64_VDSO) += vdso/
+diff --git a/arch/arm64/um/asm/processor.h b/arch/arm64/um/asm/processor.h
+index 17a153aa95c1ea04362efa00f564a8f5ff89543f..671010bf6166182db6cb5c207c1b469e1b9e103b 100644
+--- a/arch/arm64/um/asm/processor.h
++++ b/arch/arm64/um/asm/processor.h
+@@ -48,6 +48,19 @@ extern int uml_arm64_sme_get_current_vl(void);
+ #define SME_GET_VL() uml_arm64_sme_get_current_vl()
+ #endif
+ 
++#ifndef CONFIG_UML_X86_64_USERSPACE_ONLY
++struct task_struct;
++void uml_arm64_pacga_rekey(struct task_struct *task);
++int uml_arm64_pac_reset_keys(struct task_struct *task, unsigned long keys);
++int uml_arm64_pac_set_enabled_keys(struct task_struct *task, unsigned long keys,
++				  unsigned long enabled);
++int uml_arm64_pac_get_enabled_keys(struct task_struct *task);
++#define PAC_RESET_KEYS(task, keys) uml_arm64_pac_reset_keys(task, keys)
++#define PAC_SET_ENABLED_KEYS(task, keys, enabled) \
++	uml_arm64_pac_set_enabled_keys(task, keys, enabled)
++#define PAC_GET_ENABLED_KEYS(task) uml_arm64_pac_get_enabled_keys(task)
++#endif
++
+ #ifdef CONFIG_UML_ARM64_TAGGED_ADDR_ABI
+ struct task_struct;
+ extern long set_tagged_addr_ctrl(struct task_struct *task, unsigned long arg);
+diff --git a/arch/arm64/um/pauth.c b/arch/arm64/um/pauth.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..62ef449dd917df73de53a76997d1449916b7884c
+--- /dev/null
++++ b/arch/arm64/um/pauth.c
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: GPL-2.0
++#include <linux/compat.h>
++#include <linux/prctl.h>
++#include <linux/ptrace.h>
++#include <linux/random.h>
++#include <linux/sched.h>
++
++#define UML_PAC_ADDRESS_KEYS (PR_PAC_APIAKEY | PR_PAC_APIBKEY | \
++			      PR_PAC_APDAKEY | PR_PAC_APDBKEY)
++
++void uml_arm64_pacga_rekey(struct task_struct *task)
++{
++	struct uml_pt_regs *regs = &task_pt_regs(task)->regs;
++
++	get_random_bytes(regs->pacga_key, sizeof(regs->pacga_key));
++}
++
++int uml_arm64_pac_reset_keys(struct task_struct *task, unsigned long keys)
++{
++	if (is_compat_thread(task_thread_info(task)) ||
++	    (keys & ~(UML_PAC_ADDRESS_KEYS | PR_PAC_APGAKEY)))
++		return -EINVAL;
++
++	if (!keys || (keys & PR_PAC_APGAKEY))
++		uml_arm64_pacga_rekey(task);
++	return 0;
++}
++
++int uml_arm64_pac_set_enabled_keys(struct task_struct *task, unsigned long keys,
++				  unsigned long enabled)
++{
++	if (is_compat_thread(task_thread_info(task)) ||
++	    (keys & ~UML_PAC_ADDRESS_KEYS) || enabled)
++		return -EINVAL;
++	return 0;
++}
++
++int uml_arm64_pac_get_enabled_keys(struct task_struct *task)
++{
++	return is_compat_thread(task_thread_info(task)) ? -EINVAL : 0;
++}
+diff --git a/arch/arm64/um/shared/sysdep/ptrace.h b/arch/arm64/um/shared/sysdep/ptrace.h
+index 977ed7b1df90a8da0b90cfef6a2aae70bd61019e..962e0799006f9cd6472aef27483a0f000df068a3 100644
+--- a/arch/arm64/um/shared/sysdep/ptrace.h
++++ b/arch/arm64/um/shared/sysdep/ptrace.h
+@@ -88,6 +88,8 @@ struct uml_pt_regs {
+ 	 * never writes; zero for every other task.
+ 	 */
+ 	unsigned long tpidrro;
++	/* Generic PAuth key, inherited with the task register prefix. */
++	unsigned long pacga_key[2];
+ 	unsigned long fp[];
+ };
+ 
+diff --git a/arch/um/kernel/exec.c b/arch/um/kernel/exec.c
+index 4809ef1346de85e2dd9d082bfcaff912f33b2ea3..a8358f6c2dd8c635b2dde04aa2be1a2cf03a508b 100644
+--- a/arch/um/kernel/exec.c
++++ b/arch/um/kernel/exec.c
+@@ -42,6 +42,9 @@ void flush_thread(void)
+ 	memset(current_pt_regs()->regs.compat_tls, 0,
+ 	       sizeof(current_pt_regs()->regs.compat_tls));
+ 	current_pt_regs()->regs.tpidrro = 0;
++#ifndef CONFIG_UML_X86_64_USERSPACE_ONLY
++	uml_arm64_pacga_rekey(current);
++#endif
+ #endif
+ }
+ 
+diff --git a/arch/um/os-Darwin/skas/process.c b/arch/um/os-Darwin/skas/process.c
+index 922bba7dd13a2fc9cc86ef2388fae4369bd80924..b5c8b342ddd0d7ba690ea57ae5cf82599696c149 100644
+--- a/arch/um/os-Darwin/skas/process.c
++++ b/arch/um/os-Darwin/skas/process.c
+@@ -41,6 +41,9 @@ _Static_assert(offsetof(struct uml_pt_regs, compat_tls) ==
+ _Static_assert(offsetof(struct uml_pt_regs, tpidrro) ==
+ 	      DARWIN_UML_ABI_GUEST_REGISTERS_TPIDRRO_OFFSET,
+ 	       "TPIDRURO ABI offset drift");
++_Static_assert(offsetof(struct uml_pt_regs, pacga_key) ==
++	      DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET,
++	       "generic PAuth key ABI offset drift");
+ _Static_assert(offsetof(struct uml_pt_regs, fp) ==
+ 	      DARWIN_UML_ABI_GUEST_REGISTERS_SIZE,
+ 	       "uml_pt_regs ABI prefix size drift");
+diff --git a/arch/um/os-Darwin/uml_darwin_abi.h b/arch/um/os-Darwin/uml_darwin_abi.h
+index f743f77fb28dcc83eab425c91633b532264ced60..9405979173ad3b2ed7d13c687c5f07a1de53eaf4 100644
+--- a/arch/um/os-Darwin/uml_darwin_abi.h
++++ b/arch/um/os-Darwin/uml_darwin_abi.h
+@@ -181,6 +181,10 @@ struct darwin_uml_guest_registers {
+ 	 * tracer's write, and the host reads it on entry and never writes it,
+ 	 * because EL0 cannot. Zero for every other task. From bridge ABI 22. */
+ 	darwin_uml_abi_u64 tpidrro;
++	/* Low and high halves of the arm64 task's generic PAuth key.
++	 * The host reads it on entry and never writes it. Other ISAs
++	 * ignore the field. */
++	darwin_uml_abi_u64 pacga_key[2];
+ };
+ 
+ struct darwin_uml_guest_fp_registers {
+@@ -223,7 +227,8 @@ struct darwin_uml_guest_sme_registers {
+ #define DARWIN_UML_ABI_GUEST_REGISTERS_FPMR_OFFSET 320U
+ #define DARWIN_UML_ABI_GUEST_REGISTERS_COMPAT_TLS_OFFSET 336U
+ #define DARWIN_UML_ABI_GUEST_REGISTERS_TPIDRRO_OFFSET 384U
+-#define DARWIN_UML_ABI_GUEST_REGISTERS_SIZE 392U
++#define DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET 392U
++#define DARWIN_UML_ABI_GUEST_REGISTERS_SIZE 408U
+ #define DARWIN_UML_ABI_GUEST_FP_REGISTERS_SIZE 528U
+ #define DARWIN_UML_ABI_GUEST_SME_REGISTERS_OFFSET 528U
+ #define DARWIN_UML_ABI_GUEST_SME_REGISTERS_SIZE 24U
+@@ -255,6 +260,8 @@ static_assert(offsetof(struct darwin_uml_guest_registers, compat_tls) ==
+ 		DARWIN_UML_ABI_GUEST_REGISTERS_COMPAT_TLS_OFFSET);
+ static_assert(offsetof(struct darwin_uml_guest_registers, tpidrro) ==
+ 		DARWIN_UML_ABI_GUEST_REGISTERS_TPIDRRO_OFFSET);
++static_assert(offsetof(struct darwin_uml_guest_registers, pacga_key) ==
++		DARWIN_UML_ABI_GUEST_REGISTERS_PACGA_KEY_OFFSET);
+ static_assert(sizeof(struct darwin_uml_guest_registers) ==
+ 		DARWIN_UML_ABI_GUEST_REGISTERS_SIZE);
+ static_assert(sizeof(struct darwin_uml_faultinfo) == 24U);
+diff --git a/arch/um/os-Darwin/uml_darwin_abi_identity.h b/arch/um/os-Darwin/uml_darwin_abi_identity.h
+index 1101f7902ea4f8b0fa476b2fa4ecd36b71d87cbf..2bf11219afaa712ef83b59084f2fe58dc22fee64 100644
+--- a/arch/um/os-Darwin/uml_darwin_abi_identity.h
++++ b/arch/um/os-Darwin/uml_darwin_abi_identity.h
+@@ -3,7 +3,7 @@
+ #ifndef UML_DARWIN_ABI_IDENTITY_H
+ #define UML_DARWIN_ABI_IDENTITY_H
+ 
+-#define DARWIN_UML_ABI_VERSION 29U
+-#define DARWIN_UML_ABI_FINGERPRINT 0x3d09b8eeee7ea3c2ULL
++#define DARWIN_UML_ABI_VERSION 30U
++#define DARWIN_UML_ABI_FINGERPRINT 0xaa85df28ff16d6b5ULL
+ 
+ #endif

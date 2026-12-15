@@ -580,7 +580,8 @@ void straddling_runs_run_natively() {
     const straddle::Case test_case{.name = "jit-gpr-run-straddle-load",
                                    .generation = 9701,
                                    .guest = guest(0),
-                                   .run = code};
+                                   .run = code,
+                                   .v2_short_gpr_span = true};
     straddle::check(test_case, with_base(test_case, end - 8U),
                     [&](const arm64::CpuState &cpu, auto) {
                       require(cpu.registers[3] == pattern_x(end - 8U) &&
@@ -593,7 +594,8 @@ void straddling_runs_run_natively() {
     const straddle::Case test_case{.name = "jit-gpr-run-straddle-any-order",
                                    .generation = 9702,
                                    .guest = guest(1),
-                                   .run = code};
+                                   .run = code,
+                                   .v2_short_gpr_span = true};
     straddle::check(test_case, with_base(test_case, end - 8U),
                     [&](const arm64::CpuState &cpu, auto) {
                       require(cpu.registers[3] == pattern_x(end + 8U) &&
@@ -606,7 +608,8 @@ void straddling_runs_run_natively() {
     const straddle::Case test_case{.name = "jit-gpr-run-straddle-far",
                                    .generation = 9703,
                                    .guest = guest(2),
-                                   .run = code};
+                                   .run = code,
+                                   .v2_short_gpr_span = true};
     straddle::check(test_case, with_base(test_case, end - 64U),
                     [&](const arm64::CpuState &cpu, auto) {
                       require(cpu.registers[3] == pattern_x(end - 8U) &&
@@ -621,7 +624,8 @@ void straddling_runs_run_natively() {
                                    .generation = 9704,
                                    .guest = guest(3),
                                    .run = code,
-                                   .store = true};
+                                   .store = true,
+                                   .v2_short_gpr_span = true};
     auto cpu = with_base(test_case, end - 8U);
     cpu.registers[3] = first;
     cpu.registers[4] = second;

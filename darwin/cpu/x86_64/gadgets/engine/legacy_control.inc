@@ -99,7 +99,14 @@ enter_gadget 64, ldr, x, str, x
  * runtime selects code for what it left. An IRET whose CS and SS stay as
  * they are takes its own gadget below and joins here otherwise. Either
  * gadget's last stream word is the instruction's address. */
+gadget extended_state_save
+	ldr w9, [_vcpu, #UML_X86_64_CPU_MXCSR]
+	fold_host_flags w9, 10, 11
+	str w9, [_vcpu, #UML_X86_64_CPU_MXCSR]
+	b Lx86_segment_entry
+
 gadget segment_instruction
+Lx86_segment_entry:
 	add _stream, _stream, #8
 Lx86_segment_instruction:
 	x86_marks_guest_memory

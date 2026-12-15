@@ -30,8 +30,11 @@ namespace uml::cpu::arm64::jit {
  */
 class CompileArena final {
 public:
+  /* An arena of no capacity allocates nothing: every request is the heap's. */
   explicit CompileArena(std::size_t capacity)
-      : storage_{std::make_unique_for_overwrite<std::byte[]>(capacity)},
+      : storage_{capacity == 0
+                     ? nullptr
+                     : std::make_unique_for_overwrite<std::byte[]>(capacity)},
         capacity_{capacity} {}
 
   CompileArena(const CompileArena &) = delete;
@@ -51,6 +54,8 @@ public:
   /* Null when the request does not fit. */
   [[nodiscard]] void *allocate(std::size_t bytes,
                                std::size_t alignment) noexcept {
+    if (capacity_ == 0)
+      return nullptr;
     const auto base = reinterpret_cast<std::uintptr_t>(storage_.get());
     const auto start =
         (base + used_ + alignment - 1U) & ~(std::uintptr_t{alignment} - 1U);

@@ -79,6 +79,13 @@ nonisolated enum AndroidAppsWords {
     static let dontOpen = String(localized: "Don\u{2019}t open")
     static let waitingUpdateText = String(localized: "Choose what to do with the update below. The app opens once Android starts.")
 
+    /// The card's text while Home's call to StikDebug waits for a debugger:
+    /// the request goes on once JIT is being prepared, and is dropped when
+    /// the wait ends any other way.
+    #if !NO_JIT
+    static let waitingJitText = String(localized: "Opens once JIT is ready.", table: "JIT")
+    #endif
+
     static func openingTitle(_ app: String) -> String {
         String(localized: "Opening \u{201C}\(app)\u{201D}")
     }

@@ -1,0 +1,4 @@
+Virtio-GPU: scanout 0 frame description from flush 1 (command, the first since reset): colorimetry=0 metadata=none
+[drm] features: +virgl +edid +resource_blob +host_visible
+[drm] features: +context_init +memory_report +color -scanout_10bit
+virtio-uml virtio-uml.0: [drm] [CONNECTOR:1:Virtual-1] Colorspace and HDR_OUTPUT_METADATA attached, 10-bit scanout formats not offered

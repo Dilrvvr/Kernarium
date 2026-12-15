@@ -264,24 +264,195 @@ using Form = std::optional<FpForm>;
 	return to_general ? General::destination : General::source;
 }
 
+/* The SHA-512 words (SHA512H, SHA512H2, SHA512SU0 and SHA512SU1) and the SHA-3
+ * words (EOR3, BCAX, RAX1 and XAR) that decode_form() lowers when the host has
+ * the feature. environment_free() names exactly these among the 0xce words, so
+ * a family the decoder adds later (SM3, SM4) is a user of the environment
+ * until someone proves otherwise. */
+[[nodiscard]] constexpr bool sha512_word(std::uint32_t w) noexcept
+{
+	const auto operation = w & 0xffe0'fc00U;
+	return operation == 0xce60'8000U || operation == 0xce60'8400U ||
+	       operation == 0xce60'8800U || (w & 0xffff'fc00U) == 0xcec0'8000U;
+}
+
+[[nodiscard]] constexpr bool sha3_word(std::uint32_t w) noexcept
+{
+	return (w & 0xffe0'8000U) == 0xce00'0000U ||
+	       (w & 0xffe0'8000U) == 0xce20'0000U ||
+	       (w & 0xffe0'fc00U) == 0xce60'8c00U ||
+	       (w & 0xffe0'0000U) == 0xce80'0000U;
+}
+
 } // namespace
 
-/* The legacy decoder's chain (JitCompiler::emit_instruction, from its first
- * floating-point class to its last), in its order, because the classes
- * overlap and the first that recognizes a word owns it: a word the legacy
- * decoder rejects, or has no native form for, ends the chain with no form,
- * and a class that the legacy emitters lower as the host's own word ends it
- * with one. */
-std::optional<FpForm> decode_fp(std::uint32_t w,
-				const HostCapabilities &host) noexcept
+/* Whether `w`, a word the decoder accepted, is one of the classes that
+ * neither reads FPCR nor writes FPSR. Each class below computes with integer
+ * arithmetic on the vector file, moves or permutes its bits, or is a
+ * cryptographic transform, and does not saturate: the saturating words set
+ * FPSR.QC, so SQADD, SUQADD, SQABS, SQXTN, SQDMULH, SQRDMLAH, the saturating
+ * shifts and the rest never appear here. A scalar floating-point move, the
+ * select and every word that rounds, compares, converts or estimates is not
+ * listed: FPCR.AH and NEP change what even a negation or a register move of a
+ * scalar leaves, so a family that this does not name, or that a later change
+ * to the decoder adds, is a user of the environment. */
+[[nodiscard]] bool environment_free(std::uint32_t w) noexcept
+{
+	const bool unsigned_group = (w & 0x2000'0000U) != 0;
+	/* Cryptographic transforms: AES, SHA-1, SHA-256, SHA-512, SHA-3. */
+	if ((w & 0xffff'8c00U) == 0x4e28'0800U ||
+	    (w & 0xffe0'8c00U) == 0x5e00'0000U ||
+	    (w & 0xffff'cc00U) == 0x5e28'0800U || sha512_word(w) || sha3_word(w))
+		return true;
+	/* The polynomial multiply long (PMUL is a three-register word below). */
+	if ((w & 0xbf20'fc00U) == 0x0e20'e000U)
+		return true;
+	/* EXT, TBL and TBX, and the permutes UZP, TRN and ZIP. */
+	if ((w & 0xbfe0'8400U) == 0x2e00'0000U || (w & 0xbfe0'8c00U) == 0x0e00'0000U)
+		return true;
+	const auto permute = w & 0xbf20'fc00U;
+	if (permute == 0x0e00'1800U || permute == 0x0e00'2800U ||
+	    permute == 0x0e00'3800U || permute == 0x0e00'5800U ||
+	    permute == 0x0e00'6800U || permute == 0x0e00'7800U)
+		return true;
+	/* The copy class: DUP, INS, UMOV and SMOV. */
+	if ((w & 0xbfe0'fc00U) == 0x0e00'0c00U || (w & 0xffe0'fc00U) == 0x4e00'1c00U ||
+	    (w & 0xffe0'8400U) == 0x6e00'0400U || (w & 0xbfe0'fc00U) == 0x0e00'0400U ||
+	    (w & 0xffe0'fc00U) == 0x5e00'0400U || (w & 0xbfe0'fc00U) == 0x0e00'3c00U ||
+	    (w & 0xbfe0'fc00U) == 0x0e00'2c00U)
+		return true;
+	/* The moves between general and vector registers, which copy bits. */
+	switch (w & 0xffff'fc00U) {
+	case 0x1ee6'0000U:
+	case 0x9ee6'0000U:
+	case 0x1ee7'0000U:
+	case 0x9ee7'0000U:
+	case 0x9e66'0000U:
+	case 0x9e67'0000U:
+	case 0x1e26'0000U:
+	case 0x1e27'0000U:
+	case 0x9eae'0000U:
+	case 0x9eaf'0000U:
+		return true;
+	default:
+		break;
+	}
+	/* ADDP of a pair into a scalar. */
+	if ((w & 0xffff'fc00U) == 0x5ef1'b800U)
+		return true;
+	/* Modified immediate (MOVI, MVNI, ORR, BIC and the vector FMOV, which
+	 * makes bits and rounds nothing). */
+	if ((w & 0x9ff8'0400U) == 0x0f00'0400U)
+		return true;
+	/* Integer reciprocal estimates URECPE and URSQRTE. */
+	if ((w & 0x9fbf'fc00U) == 0x0ea1'c800U)
+		return true;
+	/* The long, wide and narrowing three-register words without saturation
+	 * (SQDMLAL, SQDMLSL and SQDMULL, opcodes 9, 11 and 13, saturate), and
+	 * XTN. */
+	if ((w & 0x9f20'0c00U) == 0x0e20'0000U || (w & 0xdf20'0c00U) == 0x5e20'0000U) {
+		const unsigned opcode = (w >> 12) & 15U;
+		return opcode != 9U && opcode != 11U && opcode != 13U && opcode <= 14U;
+	}
+	if ((w & 0xbf3f'fc00U) == 0x0e21'2800U)
+		return true;
+	/* The dot products and matrix multiplies of 8-bit integers. */
+	if ((w & 0x9f20'fc00U) == 0x0e00'9400U || (w & 0xbf20'fc00U) == 0x0e00'9c00U ||
+	    (w & 0x9f20'f400U) == 0x0e00'a400U)
+		return true;
+	const unsigned opcode5 = (w >> 11) & 31U;
+	const unsigned opcode4 = (w >> 12) & 15U;
+	/* Across lanes: the integer reductions (FMAXV and the like have the
+	 * opcodes the list leaves out). */
+	if ((w & 0x9f3e'0c00U) == 0x0e30'0800U) {
+		const unsigned opcode = (w >> 12) & 31U;
+		return opcode == 3U || opcode == 10U || opcode == 26U || opcode == 27U;
+	}
+	/* Two-register miscellaneous: the reversals, pairwise sums, counts,
+	 * compares with zero, ABS, NEG, XTN and SHLL. SUQADD, USQADD, SQABS,
+	 * SQNEG, SQXTN, UQXTN and SQXTUN saturate, and the rest are floating
+	 * point. */
+	if ((w & 0x9f3e'0c00U) == 0x0e20'0800U || (w & 0xdf3e'0c00U) == 0x5e20'0800U) {
+		const unsigned opcode = (w >> 12) & 31U;
+		switch (opcode) {
+		case 0:
+		case 1:
+		case 2:
+		case 4:
+		case 5:
+		case 6:
+		case 8:
+		case 9:
+		case 10:
+		case 11:
+		case 19:
+			return true;
+		case 18:
+			return !unsigned_group;
+		default:
+			return false;
+		}
+	}
+	/* Three registers of the same arrangement: SQADD, SQSUB, SQSHL, SQRSHL,
+	 * SQDMULH and SQRDMULH (opcodes 1, 5, 9, 11 and 22) saturate, and
+	 * opcodes 24 and up are floating point. */
+	if (((w & 0x9f20'0400U) == 0x0e20'0400U || (w & 0xdf20'0400U) == 0x5e20'0400U) &&
+	    opcode5 < 24U)
+		return opcode5 != 1U && opcode5 != 5U && opcode5 != 9U &&
+		       opcode5 != 11U && opcode5 != 22U;
+	/* By element: the integer multiplies, accumulates and 8-bit dots (the
+	 * sizes of SDOT, UDOT, SUDOT and USDOT: opcode 15 with size 1 is
+	 * BFDOT). The saturating doubling multiplies and the rounding doubling
+	 * multiply-add words, and every floating-point word, are users. */
+	if ((w & 0x9f00'0400U) == 0x0f00'0000U || (w & 0xdf00'0400U) == 0x5f00'0000U) {
+		const unsigned size = (w >> 22) & 3U;
+		if (unsigned_group)
+			return opcode4 == 0U || opcode4 == 2U || opcode4 == 4U ||
+			       opcode4 == 6U || opcode4 == 10U ||
+			       (opcode4 == 14U && size == 2U);
+		return opcode4 == 2U || opcode4 == 6U || opcode4 == 8U ||
+		       opcode4 == 10U || (opcode4 == 14U && size == 2U) ||
+		       (opcode4 == 15U && (size == 0U || size == 2U));
+	}
+	/* Shift by immediate: the plain shifts, SSHLL and USHLL, and the
+	 * narrowing shifts that do not saturate. */
+	if ((w & 0x9f00'0400U) == 0x0f00'0400U || (w & 0xdf00'0400U) == 0x5f00'0400U) {
+		switch (opcode5) {
+		case 0:
+		case 2:
+		case 4:
+		case 6:
+		case 8:
+		case 10:
+		case 20:
+			return true;
+		case 16:
+		case 17:
+			return !unsigned_group;
+		default:
+			return false;
+		}
+	}
+	return false;
+}
+
+/* The encoding classes overlap. The first matching class decides whether
+ * the word has an allocated, supported native form. */
+[[nodiscard]] static std::optional<FpForm> decode_form(
+	std::uint32_t w, const HostCapabilities &host) noexcept
 {
 	/* The scalar floating-point and Advanced SIMD data-processing class. */
 	if ((w & 0x0e00'0000U) != 0x0e00'0000U ||
 	    detail::unallocated_simd_floating_class(w))
 		return none();
-	/* FJCVTZS leaves the flags to a correction on some hosts. */
-	if ((w & 0xffff'fc00U) == 0x1e7e'0000U)
-		return none();
+	/* FJCVTZS: the host's word, with the correction of the flags on a host
+	 * whose word sets them wrongly for a subnormal operand. */
+	if ((w & 0xffff'fc00U) == 0x1e7e'0000U) {
+		auto form = when(host.has(ArmFeature::jscvt), General::destination);
+		if (form)
+			form->correct_subnormal_flags = !host.jscvt_subnormal_flags_correct;
+		return form;
+	}
 	if (const auto d = detail::decode_floating_to_integer(w); d.recognized)
 		return when(d.valid &&
 				       !((d.destination_gpr && !host.floating_point) ||
@@ -296,9 +467,10 @@ std::optional<FpForm> decode_fp(std::uint32_t w,
 	    (w & 0xbf80'f400U) == 0x2f00'8000U || (w & 0xbfa0'fc00U) == 0x0e00'c400U ||
 	    (w & 0xff60'fc00U) == 0x6e00'ec00U)
 		return none();
-	/* FCADD and FCMLA stay on the legacy backend. */
-	if (detail::decode_floating_complex(w).recognized)
-		return none();
+	/* FCADD and FCMLA, in every form: the host's word with FEAT_FCMA. */
+	if (const auto d = detail::decode_floating_complex(w); d.recognized)
+		return when(d.valid && host.advanced_simd && host.has(ArmFeature::fcma) &&
+			    !(d.width == 16U && !host.fp16));
 	const unsigned reduce_opcode = (w >> 12) & 31U;
 	if ((w & 0x9f3e'0c00U) == 0x0e30'0800U &&
 	    (reduce_opcode == 3U || reduce_opcode == 10U || reduce_opcode == 26U ||
@@ -311,12 +483,8 @@ std::optional<FpForm> decode_fp(std::uint32_t w,
 			       host.advanced_simd);
 	}
 	if ((w & 0xff20'fc00U) == 0x1e20'2000U) {
-		const unsigned type = (w >> 22) & 3U;
-		const bool compare_zero = (w & 8U) != 0U;
-		if (type == 2U || (w & 7U) != 0U ||
-		    (compare_zero && ((w >> 16) & 31U) != 0U))
-			return none();
-		return when(floating_type_ok(host, w));
+		return when(detail::valid_scalar_floating_compare(w) &&
+			    floating_type_ok(host, w));
 	}
 	if ((w & 0xff20'0c00U) == 0x1e20'0400U || (w & 0xff20'0c00U) == 0x1e20'0c00U ||
 	    (w & 0xff20'1fe0U) == 0x1e20'1000U || (w & 0xff3f'fc00U) == 0x1e20'4000U)
@@ -458,17 +626,14 @@ std::optional<FpForm> decode_fp(std::uint32_t w,
 		return when((sha1 || sha2) && !(sha1 && !host.sha1) &&
 			       !(sha2 && !host.sha2));
 	}
-	const auto sha512_operation = w & 0xffe0'fc00U;
-	if (sha512_operation == 0xce60'8000U || sha512_operation == 0xce60'8400U ||
-	    sha512_operation == 0xce60'8800U || (w & 0xffff'fc00U) == 0xcec0'8000U)
+	if (sha512_word(w))
 		return when(host.sha512);
 	if ((w & 0xffe0'f000U) == 0xce60'c000U || (w & 0xffe0'8000U) == 0xce40'0000U ||
 	    (w & 0xffe0'c000U) == 0xce40'8000U || (w & 0xffe0'8000U) == 0xce60'0000U ||
 	    (w & 0xffff'fc00U) == 0xcec0'8400U || (w & 0xffff'fc00U) == 0xcec0'8800U ||
 	    (w & 0xffff'fc00U) == 0xcec0'8c00U)
 		return none();
-	if ((w & 0xffe0'8000U) == 0xce00'0000U || (w & 0xffe0'8000U) == 0xce20'0000U ||
-	    sha512_operation == 0xce60'8c00U || (w & 0xffe0'0000U) == 0xce80'0000U)
+	if (sha3_word(w))
 		return when(host.sha3);
 	const auto high_narrow = w & 0x9f20'fc00U;
 	if (high_narrow == 0x0e20'4000U || high_narrow == 0x0e20'6000U)
@@ -697,9 +862,46 @@ std::optional<FpForm> decode_fp(std::uint32_t w,
 	return none();
 }
 
+namespace {
+
+/* After a host FJCVTZS of d`source`, whose Z flag is set for a subnormal
+ * operand (an inexact conversion, which the architecture reports with all
+ * four flags clear): a nonzero exponent or a zero fraction leaves the flags
+ * as the host set them, any other operand is subnormal and clears them. The
+ * three scratch registers are free here; two are used. */
+void correct_javascript_flags(UnitBuilder &unit, unsigned source) noexcept
+{
+	constexpr unsigned bits = scratch1;
+	constexpr unsigned field = scratch2;
+	unit.emit(0x9e66'0000U | (source << 5) | bits);                  // fmov x, d
+	unit.emit(0xd374'f800U | (bits << 5) | field);                   // ubfx #52, #11
+	const auto normal = unit.emit_forward(encode::compare_nonzero(field),
+					      FixupKind::condition19);
+	unit.emit(0xd374'cc00U | (bits << 5) | field);                   // lsl #12
+	const auto zero = unit.emit_forward(encode::compare_zero(field),
+					    FixupKind::condition19);
+	unit.emit(0xd51b'421fU);                                         // msr nzcv, xzr
+	unit.bind_forward(normal);
+	unit.bind_forward(zero);
+}
+
+} // namespace
+
+std::optional<FpForm> decode_fp(std::uint32_t w,
+				const HostCapabilities &host) noexcept
+{
+	auto form = decode_form(w, host);
+	if (form)
+		form->real_fp_env = !environment_free(w);
+	return form;
+}
+
 void lower_fp(UnitBuilder &unit, std::uint32_t word, const FpForm &form) noexcept
 {
-	unit.note_fp_environment();
+	if (form.real_fp_env)
+		unit.note_fp_environment();
+	else
+		unit.note_vectors();
 	if (form.general == General::source) {
 		const unsigned rn = (word >> 5) & 31U;
 		unsigned reg = host_zero;
@@ -715,15 +917,15 @@ void lower_fp(UnitBuilder &unit, std::uint32_t word, const FpForm &form) noexcep
 	}
 	if (form.general == General::destination) {
 		const unsigned rd = word & 31U;
-		if (rd == 31U || guest_in_host(rd)) {
-			unit.emit(word);
-			return;
-		}
-		unit.emit((word & ~31U) | scratch0);
-		unit.store_guest(scratch0, rd);
+		const bool in_host = rd == 31U || guest_in_host(rd);
+		unit.emit(in_host ? word : (word & ~31U) | scratch0);
+		if (form.correct_subnormal_flags)
+			correct_javascript_flags(unit, (word >> 5) & 31U);
+		if (!in_host)
+			unit.store_guest(scratch0, rd);
 		return;
 	}
-	unit.emit(word);
+	unit.emit(detail::canonical_floating_compare(word));
 }
 
 } // namespace uml::cpu::arm64::jit::v2

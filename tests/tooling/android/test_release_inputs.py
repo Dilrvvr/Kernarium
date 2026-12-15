@@ -25,7 +25,10 @@ ROOT = Path(__file__).resolve().parents[3]
 def git(repository: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", "-C", str(repository), *arguments],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
     ).stdout.strip()
 
 
@@ -36,12 +39,11 @@ class ReaderTests(unittest.TestCase):
         return path
 
     def test_rows_and_input_paths(self) -> None:
-        path = self.write(
-            "# comment\n\ninput\ta/b\treason\nexcluded\ta/b/c\tno\ninput\tz\tlast\n")
+        path = self.write("# comment\n\ninput\ta/b\treason\nexcluded\ta/b/c\tno\ninput\tz\tlast\n")
         self.assertEqual(
             release_inputs.read_rows(path),
-            [("input", "a/b", "reason"), ("excluded", "a/b/c", "no"),
-             ("input", "z", "last")])
+            [("input", "a/b", "reason"), ("excluded", "a/b/c", "no"), ("input", "z", "last")],
+        )
         self.assertEqual(release_inputs.input_paths(path), ["a/b", "z"])
 
     def test_malformed_lists_are_refused(self) -> None:
@@ -76,8 +78,15 @@ class ReaderTests(unittest.TestCase):
         text = release_inputs.render_trees(trees)
         self.assertEqual(text, f"a={'1' * 40} b/c={'2' * 40}")
         self.assertEqual(release_inputs.parse_trees(text), trees)
-        for bad in ("", f"b/c={'2' * 40} a={'1' * 40}", f"a={'1' * 40} a={'1' * 40}",
-                    "a=abc", f"a={'G' * 40}", f"a {'1' * 40}", f"a={'1' * 40}  b={'2' * 40}"):
+        for bad in (
+            "",
+            f"b/c={'2' * 40} a={'1' * 40}",
+            f"a={'1' * 40} a={'1' * 40}",
+            "a=abc",
+            f"a={'G' * 40}",
+            f"a {'1' * 40}",
+            f"a={'1' * 40}  b={'2' * 40}",
+        ):
             with self.subTest(bad), self.assertRaises(release_inputs.InputError):
                 release_inputs.parse_trees(bad)
 
@@ -111,7 +120,9 @@ class ObjectIdTests(unittest.TestCase):
         snapshot = Path(self.enterContext(tempfile.TemporaryDirectory()))
         archive = subprocess.run(
             ["git", "-C", str(self.repository), "archive", "HEAD"],
-            check=True, stdout=subprocess.PIPE).stdout
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
         subprocess.run(["tar", "-x", "-C", str(snapshot)], input=archive, check=True)
         git(snapshot, "init", "-q", ".")
         git(snapshot, "add", "-A")
@@ -128,7 +139,8 @@ class ObjectIdTests(unittest.TestCase):
         git(self.repository, "commit", "-q", "-a", "-m", "change top")
         self.assertNotEqual(
             release_inputs.object_ids(self.repository, ["top"], first),
-            release_inputs.object_ids(self.repository, ["top"]))
+            release_inputs.object_ids(self.repository, ["top"]),
+        )
 
 
 class TrackedListTests(unittest.TestCase):
@@ -140,9 +152,11 @@ class TrackedListTests(unittest.TestCase):
         self.assertTrue(files)
         uncovered = [path for path in files if release_inputs.covering_row(rows, path) is None]
         self.assertEqual(
-            uncovered, [],
+            uncovered,
+            [],
             "tracked files under android/lineage-24 that input-paths.tsv does not "
-            "classify as input or excluded")
+            "classify as input or excluded",
+        )
         # A row may name a path outside android/lineage-24 (the series of
         # TalkBack and eSpeak NG under dependencies/patches).
         tracked = set(git(ROOT, "ls-files", "--", *[path for _, path, _ in rows]).splitlines())
@@ -150,7 +164,8 @@ class TrackedListTests(unittest.TestCase):
             with self.subTest(path):
                 self.assertTrue(
                     path in tracked or any(name.startswith(path + "/") for name in tracked),
-                    f"{kind} row {path} names no tracked file")
+                    f"{kind} row {path} names no tracked file",
+                )
 
     def test_the_list_is_tight(self) -> None:
         rows = release_inputs.read_rows(ROOT / release_inputs.LIST_RELATIVE)

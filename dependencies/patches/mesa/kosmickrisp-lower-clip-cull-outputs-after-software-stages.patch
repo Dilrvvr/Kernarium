@@ -1,11 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 20:45:53 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: lower clip/cull outputs after software stages
 
-Keep compact clip/cull varyings intact while materializing software vertex and tessellation stages. Raster-only clip-distance intrinsics otherwise become invalid compute outputs, while separated cull varyings no longer match the raw transform-feedback interface.
+Keep compact clip/cull varyings intact while materializing software
+vertex and tessellation stages. Raster-only clip-distance intrinsics
+otherwise become invalid compute outputs, while separated cull varyings
+no longer match the raw transform-feedback interface.
 
-Lower the final Metal vertex/fragment interface only after software-stage conversion. Add native clip, cull, and mixed transform-feedback regressions for ordinary and device-address bindings, negative values, nonzero ranges, and untouched range guards.
+Lower the final Metal vertex/fragment interface only after
+software-stage conversion. Add native clip, cull, and mixed
+transform-feedback regressions for ordinary and device-address bindings,
+negative values, nonzero ranges, and untouched range guards.
+
+Move clip/cull lowering after software-stage conversion and retain the
+native capture test. Revisit the Poly pass call with topic 59.
 ---
  src/kosmickrisp/vulkan/kk_shader.c            |  14 +-
  src/kosmickrisp/vulkan/meson.build            |  14 +
@@ -24,10 +33,10 @@ Lower the final Metal vertex/fragment interface only after software-stage conver
  create mode 100644 src/kosmickrisp/vulkan/tests/xfb_builtin_shaders/generate.sh
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index eef5df8c536f110b24844c369551666188d11d14..0377cb8f26162bdd3841689fa367b5ed9b2e14fb 100644
+index f87231b51ef7a407bdbcfef029ce9d7fc298540a..fe4e1f77dff7a7080c8cb1651f604cefed15c93f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1170,10 +1170,6 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+@@ -1052,10 +1052,6 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
     gather_shader_info(shader, nir, state);
     shader->info.stage = logical_stage;
  
@@ -38,7 +47,7 @@ index eef5df8c536f110b24844c369551666188d11d14..0377cb8f26162bdd3841689fa367b5ed
     /* When using poly to emulate tessellation, vertex and tess control shaders
      * are turned to compute shaders that will be dispatched before the draw
      * call. Tess evalutaion shaders are turned into vertex shaders. */
-@@ -1225,6 +1221,16 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+@@ -1118,6 +1114,16 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
        }
     }
  
@@ -52,17 +61,17 @@ index eef5df8c536f110b24844c369551666188d11d14..0377cb8f26162bdd3841689fa367b5ed
 +      msl_nir_lower_clip_cull_distance(nir, num_cull_distances);
 +   }
 +
-    NIR_PASS(_, nir, kk_nir_lower_poly, pipeline_statistics);
+    NIR_PASS(_, nir, kk_nir_lower_poly);
  
     msl_optimize_nir(nir);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 5dc713322c33ed9f694eec2d1870c8933866df72..f5a6f93284d94ea73b15c153db1310103cbcda28 100644
+index f7bdded8a2acedaaaef1fb4fd9a23c2504de7bef..a2de1a9f70d6f71759e499ee689763ebb3c0d434 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -368,6 +368,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -216,6 +216,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_transform_feedback_builtins',
 +      executable(
@@ -78,7 +87,7 @@ index 5dc713322c33ed9f694eec2d1870c8933866df72..f5a6f93284d94ea73b15c153db131010
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_pipeline_statistics_gpu',
+       'kosmickrisp_maintenance10_resolve',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_transform_feedback_builtins.cpp b/src/kosmickrisp/vulkan/tests/test_transform_feedback_builtins.cpp
 new file mode 100644

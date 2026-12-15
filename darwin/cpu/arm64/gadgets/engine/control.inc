@@ -32,7 +32,13 @@ gadget breakpoint
  * its own stream word, so the hot path needs no linked/unlinked test.
  * Resolved edges defer the architectural PC store until an actual exit. Bound
  * chains at 4,096 guest instructions; the executor still observes pending
- * shootdowns/IPIs sixteen times within its 64K fairness limit. */
+ * shootdowns/IPIs sixteen times within its 64K fairness limit.
+ *
+ * The chain-limit exit does not run the successor, so it takes the count the
+ * follow charged back before it leaves, and the successor's own entry charges
+ * it again when its body runs. The tail it leaves through, which sets the
+ * event, is one word pair at the end of the cold part (engine.S): it keeps
+ * this exit the words it always had, so no gadget that holds it moves. */
 .macro follow_block_link link
 	ldp x8, _stream, [\link, #UML_GADGET_LINK_PAIR]
 	ldurb w11, [_stream, #UML_GADGET_LINK_HEADER_COUNT]
@@ -43,8 +49,8 @@ gadget breakpoint
 	tbnz x29, #63, 98f
 	ldur x9, [_stream, #UML_GADGET_LINK_HEADER_PC]
 	str x9, [_vcpu, #UML_GADGET_CPU_PC]
-	mov w0, wzr
-	b uml_arm64_gadget_leave
+	sub x29, x29, x11
+	b Lgadget_chain_limit_exit
 98:
 	br x8
 .endm

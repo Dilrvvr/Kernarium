@@ -26,7 +26,7 @@ from pathlib import Path
 from source_fixture import commit, parse_env, run
 
 
-FAKE_REPO = '''\
+FAKE_REPO = """\
 import os
 import subprocess
 import sys
@@ -61,7 +61,7 @@ elif len(sys.argv) == 4 and sys.argv[1:3] == ["forall", "-c"]:
             sys.exit(status)
 else:
     sys.exit(f"fake repo: unsupported arguments {sys.argv[1:]}")
-'''
+"""
 
 
 def fail(message: str) -> None:
@@ -96,14 +96,10 @@ def export(checkout: Path, base: str, series: Path, license_id: str) -> None:
     patch_series.export_series(checkout, base, "HEAD", series, license_id=license_id)
 
 
-def write_projects(
-    workspace: Path, rows: list[tuple[str, str, str]], remote: str
-) -> None:
+def write_projects(workspace: Path, rows: list[tuple[str, str, str]], remote: str) -> None:
     """Record the projects the fake Repo reports, all served by one remote."""
     (workspace / ".repo/fixture-projects.tsv").write_text(
-        "".join(
-            f"{name}\t{path}\t{upstream}\t{remote}\n" for name, path, upstream in rows
-        )
+        "".join(f"{name}\t{path}\t{upstream}\t{remote}\n" for name, path, upstream in rows)
     )
 
 
@@ -137,8 +133,14 @@ def copy_device_tree(source: Path, workspace: Path) -> None:
 
 
 class Verifier:
-    def __init__(self, tool: Path, android_root: Path, source_option: str,
-                 workspace: Path, environment: dict[str, str]) -> None:
+    def __init__(
+        self,
+        tool: Path,
+        android_root: Path,
+        source_option: str,
+        workspace: Path,
+        environment: dict[str, str],
+    ) -> None:
         self.tool = tool
         self.android_root = android_root
         self.source_option = source_option
@@ -148,10 +150,16 @@ class Verifier:
     def run(self, expect: str, *extra: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             (
-                sys.executable, "-B", str(self.tool),
-                "--android-root", str(self.android_root),
-                self.source_option, str(self.workspace),
-                "--expect", expect, *extra,
+                sys.executable,
+                "-B",
+                str(self.tool),
+                "--android-root",
+                str(self.android_root),
+                self.source_option,
+                str(self.workspace),
+                "--expect",
+                expect,
+                *extra,
             ),
             env=self.environment,
             stdout=subprocess.PIPE,
@@ -168,8 +176,7 @@ class Verifier:
         result = self.run(expect, *extra)
         if result.returncode == 0 or expected not in result.stdout:
             fail(
-                f"{self.tool.name} did not refuse {case} with '{expected}': "
-                f"{result.stdout.strip()}"
+                f"{self.tool.name} did not refuse {case} with '{expected}': {result.stdout.strip()}"
             )
 
 
@@ -177,8 +184,9 @@ def detach(checkout: Path, revision: str) -> None:
     run("git", "checkout", "-q", "--detach", revision, cwd=checkout)
 
 
-def check_route_states(verifier: Verifier, routes: list[tuple[Path, str, str]],
-                       label: str, *final_extra: str) -> None:
+def check_route_states(
+    verifier: Verifier, routes: list[tuple[Path, str, str]], label: str, *final_extra: str
+) -> None:
     """The base/final rules, the dirty check and the ancestry check.
 
     Each route is (checkout, base commit, final commit); the first one is
@@ -190,14 +198,17 @@ def check_route_states(verifier: Verifier, routes: list[tuple[Path, str, str]],
     verifier.accepts(f"the {label} routes at their bases", "base")
     verifier.refuses(
         f"the {label} routes at their bases for --expect final",
-        "p0001", "final", *final_extra,
+        "p0001",
+        "final",
+        *final_extra,
     )
     for checkout, _, route_final in routes:
         detach(checkout, route_final)
     verifier.accepts(f"the {label} routes at their final trees", "final", *final_extra)
     verifier.refuses(
         f"the {label} routes past their bases for --expect base",
-        "route p0001 is not at its exact base", "base",
+        "route p0001 is not at its exact base",
+        "base",
     )
 
     (route / "untracked.txt").write_text("dirty\n")
@@ -205,32 +216,39 @@ def check_route_states(verifier: Verifier, routes: list[tuple[Path, str, str]],
     (route / "untracked.txt").unlink()
 
     # The same final tree on a history that does not contain the base.
-    orphan = run(
-        "git", "commit-tree", f"{final}^{{tree}}", "-m", "fixture: orphan", cwd=route
-    )
+    orphan = run("git", "commit-tree", f"{final}^{{tree}}", "-m", "fixture: orphan", cwd=route)
     detach(route, orphan)
     verifier.refuses(
         f"a {label} route that is not based on its pin",
-        "route p0001 is not based on its pinned base", "final", *final_extra,
+        "route p0001 is not based on its pinned base",
+        "final",
+        *final_extra,
     )
     detach(route, final)
     verifier.accepts(f"the restored {label} routes", "final", *final_extra)
 
 
-def check_route_checkout(verifier: Verifier, root: Path, workspace: Path,
-                         projects: list[tuple[str, str, str]], remote: str,
-                         label: str) -> None:
+def check_route_checkout(
+    verifier: Verifier,
+    root: Path,
+    workspace: Path,
+    projects: list[tuple[str, str, str]],
+    remote: str,
+    label: str,
+) -> None:
     """The first route keeps its manifest name and remote, inside the workspace."""
     name, path, upstream = projects[0]
     write_projects(workspace, [(f"{name}-renamed", path, upstream), *projects[1:]], remote)
     verifier.refuses(
         f"a {label} route whose current manifest names another project",
-        "route p0001 maps to the wrong manifest project", "final",
+        "route p0001 maps to the wrong manifest project",
+        "final",
     )
     write_projects(workspace, projects, f"{remote}-moved")
     verifier.refuses(
         f"a {label} route whose current manifest names another remote",
-        "route p0001 maps to the wrong manifest project", "final",
+        "route p0001 maps to the wrong manifest project",
+        "final",
     )
     write_projects(workspace, projects, remote)
 
@@ -240,7 +258,8 @@ def check_route_checkout(verifier: Verifier, root: Path, workspace: Path,
     route.symlink_to(outside)
     verifier.refuses(
         f"a {label} route checkout outside the workspace",
-        f"route p0001 checkout escapes the {label} source", "final",
+        f"route p0001 checkout escapes the {label} source",
+        "final",
     )
     route.unlink()
     outside.rename(route)
@@ -273,13 +292,17 @@ def check_aosp(source_root: Path, root: Path, environment: dict[str, str]) -> No
     overlay.mkdir()
     (overlay / "device.mk").write_text("# fixture overlay\n")
     copy_device_tree(overlay, workspace)
-    digest = write_manifest(android_root / "metadata/base-manifest.xml", [
-        ("platform/build", "build/make", route_base, "refs/tags/fixture"),
-        ("platform/external/zstd", "external/zstd", pinned, "refs/tags/fixture"),
-    ], "aosp", explicit=False)
+    digest = write_manifest(
+        android_root / "metadata/base-manifest.xml",
+        [
+            ("platform/build", "build/make", route_base, "refs/tags/fixture"),
+            ("platform/external/zstd", "external/zstd", pinned, "refs/tags/fixture"),
+        ],
+        "aosp",
+        explicit=False,
+    )
     (android_root / "metadata/lineage.env").write_text(
-        "AOSP_SOURCE_SCHEMA=1\n"
-        f"LINEAGE24_BASE_MANIFEST_SHA256='{digest}'\n"
+        f"AOSP_SOURCE_SCHEMA=1\nLINEAGE24_BASE_MANIFEST_SHA256='{digest}'\n"
     )
     export(route, route_base, android_root / "patches/projects/p0001/series", "Apache-2.0")
     (android_root / "patches/projects.tsv").write_text(
@@ -293,7 +316,10 @@ def check_aosp(source_root: Path, root: Path, environment: dict[str, str]) -> No
 
     verifier = Verifier(
         source_root / "android/lineage-24/tools/verify-aosp-patches.py",
-        android_root, "--aosp-source", workspace, environment,
+        android_root,
+        "--aosp-source",
+        workspace,
+        environment,
     )
     check_route_states(verifier, [(route, route_base, route_final)], "AOSP")
 
@@ -311,7 +337,8 @@ def check_aosp(source_root: Path, root: Path, environment: dict[str, str]) -> No
     )
     verifier.refuses(
         "an AOSP project the base manifest lacks",
-        "Repo project paths differ", "final",
+        "Repo project paths differ",
+        "final",
     )
     write_projects(workspace, projects, "aosp")
 
@@ -327,11 +354,16 @@ def check_aosp(source_root: Path, root: Path, environment: dict[str, str]) -> No
     table = android_root / "patches/projects.tsv"
     good = table.read_text()
     for case, expected, text in (
-        ("a route table with another header", "table header is invalid",
-         good.replace("route_id", "route")),
-        ("a route whose series is not at its route directory",
-         "route p0001 series must be isolated at patches/projects/p0001/series",
-         good.replace("patches/projects/p0001/series\n", "patches/projects/p0002/series\n")),
+        (
+            "a route table with another header",
+            "table header is invalid",
+            good.replace("route_id", "route"),
+        ),
+        (
+            "a route whose series is not at its route directory",
+            "route p0001 series must be isolated at patches/projects/p0001/series",
+            good.replace("patches/projects/p0001/series\n", "patches/projects/p0002/series\n"),
+        ),
     ):
         table.write_text(text)
         verifier.refuses(case, expected, "final")
@@ -340,24 +372,37 @@ def check_aosp(source_root: Path, root: Path, environment: dict[str, str]) -> No
     check_snapshot(source_root, android_root, root, workspace, environment)
 
 
-def check_snapshot(source_root: Path, android_root: Path, root: Path,
-                   workspace: Path, environment: dict[str, str]) -> None:
+def check_snapshot(
+    source_root: Path, android_root: Path, root: Path, workspace: Path, environment: dict[str, str]
+) -> None:
     """Recording a workspace rewrites the snapshot and the digests that pin it."""
     copy = root / "snapshot-policy"
     shutil.copytree(android_root, copy)
     metadata = copy / "metadata/lineage.env"
     metadata.write_text(
         metadata.read_text()
-        + "LINEAGE24_MANIFEST_COMMIT='" + "0" * 40 + "'\n"
-        + "LINEAGE24_MANIFEST_TREE='" + "0" * 40 + "'\n"
+        + "LINEAGE24_MANIFEST_COMMIT='"
+        + "0" * 40
+        + "'\n"
+        + "LINEAGE24_MANIFEST_TREE='"
+        + "0" * 40
+        + "'\n"
     )
     tool = source_root / "android/lineage-24/tools/snapshot-source.py"
     command = (
-        sys.executable, "-B", str(tool), "--android-root", str(copy),
-        "--aosp-source", str(workspace),
+        sys.executable,
+        "-B",
+        str(tool),
+        "--android-root",
+        str(copy),
+        "--aosp-source",
+        str(workspace),
     )
     done = subprocess.run(
-        command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        command,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
     )
     if done.returncode != 0:
@@ -365,12 +410,14 @@ def check_snapshot(source_root: Path, android_root: Path, root: Path,
     manifests = workspace / ".repo/manifests"
     values = parse_env(metadata)
     snapshot = copy / "metadata/base-manifest.xml"
-    if values["LINEAGE24_BASE_MANIFEST_SHA256"] != hashlib.sha256(
-        snapshot.read_bytes()
-    ).hexdigest():
+    if (
+        values["LINEAGE24_BASE_MANIFEST_SHA256"]
+        != hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    ):
         fail("snapshot-source.py left a stale snapshot digest")
     for key, revision in (
-        ("LINEAGE24_MANIFEST_COMMIT", "HEAD"), ("LINEAGE24_MANIFEST_TREE", "HEAD^{tree}")
+        ("LINEAGE24_MANIFEST_COMMIT", "HEAD"),
+        ("LINEAGE24_MANIFEST_TREE", "HEAD^{tree}"),
     ):
         if values[key] != run("git", "rev-parse", revision, cwd=manifests):
             fail(f"snapshot-source.py recorded the wrong {key}")
@@ -379,7 +426,10 @@ def check_snapshot(source_root: Path, android_root: Path, root: Path,
 
     (workspace / "build/make/untracked.txt").write_text("dirty\n")
     done = subprocess.run(
-        command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        command,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
     )
     (workspace / "build/make/untracked.txt").unlink()
@@ -391,7 +441,8 @@ def tree_entries(root: Path) -> dict[str, tuple[bytes | None, int]]:
     """Every entry below `root` with its bytes (None for a directory) and mode."""
     return {
         str(path.relative_to(root)): (
-            path.read_bytes() if path.is_file() else None, path.stat().st_mode & 0o777
+            path.read_bytes() if path.is_file() else None,
+            path.stat().st_mode & 0o777,
         )
         for path in sorted(root.rglob("*"))
     }
@@ -469,15 +520,24 @@ def check_device_sync(source_root: Path, root: Path) -> None:
     (overlay / "config/fstab").chmod(0o640)
     destination = workspace / "device/kernarium/andarium"
 
-    def sync(case: str, expected: str, *extra: str, accepted: bool = True,
-             target: Path = workspace) -> None:
+    def sync(
+        case: str, expected: str, *extra: str, accepted: bool = True, target: Path = workspace
+    ) -> None:
         result = subprocess.run(
             (
-                sys.executable, "-B", str(tool), "--android-root", str(android_root),
-                "--workspace", str(target), *extra,
+                sys.executable,
+                "-B",
+                str(tool),
+                "--android-root",
+                str(android_root),
+                "--workspace",
+                str(target),
+                *extra,
             ),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
         )
         if (result.returncode == 0) != accepted or expected not in result.stdout:
             fail(f"{tool.name} {case}: {result.returncode} {result.stdout.strip()}")
@@ -485,8 +545,12 @@ def check_device_sync(source_root: Path, root: Path) -> None:
     retired = workspace / "device/kernarium/darwin"
     retired.mkdir(parents=True)
     (retired / "AndroidProducts.mk").write_text("# the retired product\n")
-    sync("accepted the retired device directory", "retired device directory is still present",
-         "--verify", accepted=False)
+    sync(
+        "accepted the retired device directory",
+        "retired device directory is still present",
+        "--verify",
+        accepted=False,
+    )
     sync("did not create the device tree", "synchronized exact device overlay")
     if retired.exists():
         fail("sync-device-tree.py kept the retired device directory")
@@ -498,26 +562,37 @@ def check_device_sync(source_root: Path, root: Path) -> None:
 
     (destination / "stale.mk").write_text("stale\n")
     (destination / "device.mk").write_text("# edited\n")
-    sync("accepted a stale device tree", "destination inventory differs",
-         "--verify", accepted=False)
+    sync(
+        "accepted a stale device tree", "destination inventory differs", "--verify", accepted=False
+    )
     (destination / "stale.mk").unlink()
-    sync("accepted an edited file", "destination entry differs: device.mk",
-         "--verify", accepted=False)
+    sync(
+        "accepted an edited file",
+        "destination entry differs: device.mk",
+        "--verify",
+        accepted=False,
+    )
     sync("did not replace the edited tree", "synchronized exact device overlay")
     if tree_entries(destination) != tree_entries(overlay):
         fail("sync-device-tree.py kept a stale entry")
 
     shutil.rmtree(destination)
     destination.symlink_to(overlay, target_is_directory=True)
-    sync("replaced a linked destination", "destination is not a regular directory",
-         accepted=False)
+    sync("replaced a linked destination", "destination is not a regular directory", accepted=False)
     destination.unlink()
     (overlay / "link.mk").symlink_to("device.mk")
-    sync("copied a linked overlay entry", "non-regular device entry is forbidden: link.mk",
-         accepted=False)
+    sync(
+        "copied a linked overlay entry",
+        "non-regular device entry is forbidden: link.mk",
+        accepted=False,
+    )
     (overlay / "link.mk").unlink()
-    sync("accepted a workspace without Repo metadata", "AOSP source lacks Repo metadata",
-         accepted=False, target=root)
+    sync(
+        "accepted a workspace without Repo metadata",
+        "AOSP source lacks Repo metadata",
+        accepted=False,
+        target=root,
+    )
 
 
 def main() -> None:

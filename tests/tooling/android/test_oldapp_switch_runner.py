@@ -10,6 +10,7 @@ guest, which keeps installed packages with their first-install times, processes,
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import contextlib
@@ -41,14 +42,20 @@ KEY_PART = re.compile(r"[A-Za-z0-9_@:-]+(\.[A-Za-z0-9_@:-]+)*")
 HOOK_DOMAIN = "u:r:untrusted_app_25:s0:c512,c768"
 #: The two denials of an application's `setprop` (see run_android_oldapp_switch.HOOK_DOMAIN): a user build refuses it at
 #: the property service's socket; a domain that may reach the socket is refused by the property type's rule.
-SOCKET_DENIAL = ('11-15 17:00:{second:02d}.000  {pid}  {pid} I auditd  : type=1400 audit(0.0:{serial}): avc:  denied  '
-                 '{{ write }} for  comm="setprop" name="property_service" dev="tmpfs" ino=460 scontext={domain} '
-                 'tcontext=u:object_r:property_socket:s0 tclass=sock_file permissive=0')
-PROPERTY_DENIAL = ('11-15 17:00:{second:02d}.000   500   500 W auditd : avc:  denied  {{ set }} for property={name} '
-                   'pid={pid} uid=10200 gid=10200 scontext={domain} '
-                   'tcontext=u:object_r:kernarium_oldapp_prop:s0 tclass=property_service permissive=0')
-NOISE = ('11-15 16:59:59.000   591   591 I auditd  : type=1400 audit(0.0:1): avc:  denied  {{ getopt }} for '
-         'comm="binder:591_D" scontext=u:r:system_server:s0 tcontext=u:r:shell:s0 tclass=unix_stream_socket permissive=0')
+SOCKET_DENIAL = (
+    "11-15 17:00:{second:02d}.000  {pid}  {pid} I auditd  : type=1400 audit(0.0:{serial}): avc:  denied  "
+    '{{ write }} for  comm="setprop" name="property_service" dev="tmpfs" ino=460 scontext={domain} '
+    "tcontext=u:object_r:property_socket:s0 tclass=sock_file permissive=0"
+)
+PROPERTY_DENIAL = (
+    "11-15 17:00:{second:02d}.000   500   500 W auditd : avc:  denied  {{ set }} for property={name} "
+    "pid={pid} uid=10200 gid=10200 scontext={domain} "
+    "tcontext=u:object_r:kernarium_oldapp_prop:s0 tclass=property_service permissive=0"
+)
+NOISE = (
+    "11-15 16:59:59.000   591   591 I auditd  : type=1400 audit(0.0:1): avc:  denied  {{ getopt }} for "
+    'comm="binder:591_D" scontext=u:r:system_server:s0 tcontext=u:r:shell:s0 tclass=unix_stream_socket permissive=0'
+)
 
 
 class ScriptedGuest:
@@ -58,7 +65,9 @@ class ScriptedGuest:
     def __init__(self) -> None:
         self.properties: dict[str, str] = {}
         self.clock = 1_700_000_000
-        self.packages: dict[str, tuple[str, int]] = {}   # package -> (variant, first-install milliseconds)
+        self.packages: dict[
+            str, tuple[str, int]
+        ] = {}  # package -> (variant, first-install milliseconds)
         self.counter = 0
         self.processes: dict[str, int] = {}
         self.results: dict[str, str] = {}
@@ -88,21 +97,28 @@ class ScriptedGuest:
         self.list_tightens_lock = True
         self.off_needs_eligible = False
         self.accept_unrepresentable = False
-        self.layer = "when-on"                    # when-on, never, always
-        self.keep_process = False                 # set does not end the application's process
+        self.layer = "when-on"  # when-on, never, always
+        self.keep_process = False  # set does not end the application's process
         self.running_can_set = False
-        self.avc_form = "socket"                  # socket, property, none: what the application's refused set leaves
+        self.avc_form = (
+            "socket"  # socket, property, none: what the application's refused set leaves
+        )
         self.logcat_reads = 0
-        self.logcat_fails = lambda read: False    # whether the nth read of the log (1-based) fails
-        self.denials: list[str] = [NOISE, SOCKET_DENIAL.format(second=1, pid=3999, serial=2, domain=HOOK_DOMAIN)]
-        self.updated: dict[str, int] = {}         # package -> last-update epoch seconds
-        self.in_place = True                      # `install -r` over an installed package of the same key updates it
-        self.review_row = 7                       # the permission row that carries the review flag, after this many
-        self.flag_outside_block = False           # a REVIEW_REQUIRED outside the runtime permissions block
-        self.review_required = True               # an application that targets below API 23 gets the permission review
+        self.logcat_fails = lambda read: False  # whether the nth read of the log (1-based) fails
+        self.denials: list[str] = [
+            NOISE,
+            SOCKET_DENIAL.format(second=1, pid=3999, serial=2, domain=HOOK_DOMAIN),
+        ]
+        self.updated: dict[str, int] = {}  # package -> last-update epoch seconds
+        self.in_place = True  # `install -r` over an installed package of the same key updates it
+        self.review_row = 7  # the permission row that carries the review flag, after this many
+        self.flag_outside_block = False  # a REVIEW_REQUIRED outside the runtime permissions block
+        self.review_required = (
+            True  # an application that targets below API 23 gets the permission review
+        )
         self.review: set[str] = set()
         self.review_open: str | None = None
-        self.review_button = True                 # the Continue button is on the review screen
+        self.review_button = True  # the Continue button is on the review screen
         self.ui = ""
         for variant in probe.VARIANTS:
             self.install_variant(variant)
@@ -137,11 +153,18 @@ class ScriptedGuest:
             return self.real["real"][1]
         if self.label is not None:
             return self.label
-        return (probe.LISTED_LABEL if variant in ("old", "raised", "oldshared") else f"Switch Probe {variant}")
+        return (
+            probe.LISTED_LABEL
+            if variant in ("old", "raised", "oldshared")
+            else f"Switch Probe {variant}"
+        )
 
     def stored(self) -> dict[str, str]:
-        return {name[len(probe.STORE_PROPERTY_PREFIX):]: value for name, value in self.properties.items()
-                if name.startswith(probe.STORE_PROPERTY_PREFIX) and value}
+        return {
+            name[len(probe.STORE_PROPERTY_PREFIX) :]: value
+            for name, value in self.properties.items()
+            if name.startswith(probe.STORE_PROPERTY_PREFIX) and value
+        }
 
     def names_installation(self, package: str, value: str) -> bool:
         match = re.fullmatch(r"([0-9]+) ([0-9]+)", value)
@@ -171,7 +194,9 @@ class ScriptedGuest:
         self.commands.append("adb " + " ".join(arguments))
         if arguments[:1] == ("shell",):
             result = self.run(arguments[1], timeout)
-            return types.SimpleNamespace(returncode=result.status, stdout=result.out, stderr=result.err)
+            return types.SimpleNamespace(
+                returncode=result.status, stdout=result.out, stderr=result.err
+            )
         refused = None
         if arguments[:1] == ("install",):
             variant = pathlib.Path(arguments[-1]).stem
@@ -180,22 +205,35 @@ class ScriptedGuest:
                 self.packages[self.real[variant][0]] = ("real", self.first_install())
             else:
                 shared = probe.SPECS[variant][4]
-                holder = next((package for package, (other, _) in self.packages.items()
-                               if shared is not None and probe.SPECS.get(other, (None,) * 5)[4] == shared
-                               and package != probe.package_of(variant)), None)
+                holder = next(
+                    (
+                        package
+                        for package, (other, _) in self.packages.items()
+                        if shared is not None
+                        and probe.SPECS.get(other, (None,) * 5)[4] == shared
+                        and package != probe.package_of(variant)
+                    ),
+                    None,
+                )
                 if holder is not None:
                     # Each probe is signed with a key of its own, so a second package of the user ID is refused.
-                    refused = ("Failure [INSTALL_FAILED_SHARED_USER_INCOMPATIBLE: Reconciliation failed...: "
-                               f"Package {probe.package_of(variant)} has no signatures that match those in shared "
-                               f"user {shared}; ignoring!]")
+                    refused = (
+                        "Failure [INSTALL_FAILED_SHARED_USER_INCOMPATIBLE: Reconciliation failed...: "
+                        f"Package {probe.package_of(variant)} has no signatures that match those in shared "
+                        f"user {shared}; ignoring!]"
+                    )
                 elif (package := probe.package_of(variant)) in self.packages:
                     held = self.packages[package][0]
                     if "-r" not in arguments:
-                        refused = (f"Failure [INSTALL_FAILED_ALREADY_EXISTS: Attempt to re-install {package} without "
-                                   "first uninstalling.]")
+                        refused = (
+                            f"Failure [INSTALL_FAILED_ALREADY_EXISTS: Attempt to re-install {package} without "
+                            "first uninstalling.]"
+                        )
                     elif not probe.same_key(held, variant):
-                        refused = (f"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package {package} signatures do "
-                                   "not match previously installed version; ignoring!]")
+                        refused = (
+                            f"Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package {package} signatures do "
+                            "not match previously installed version; ignoring!]"
+                        )
                     elif self.in_place:
                         # An update: the package manager keeps the installation and its first-install time.
                         self.packages[package] = (variant, self.packages[package][1])
@@ -230,7 +268,11 @@ class ScriptedGuest:
         if words[:1] == ["id"]:
             return runner.Run(0, self.shell_context + "\n", "")
         if words[:3] == ["ls", "-lZ", runner.LOCK_PATH]:
-            return runner.Run(0, f"{self.lock_mode} 1 shell shell u:object_r:{self.lock_type}:s0 0 2026-11-15 17:00 {runner.LOCK_PATH}\n", "")
+            return runner.Run(
+                0,
+                f"{self.lock_mode} 1 shell shell u:object_r:{self.lock_type}:s0 0 2026-11-15 17:00 {runner.LOCK_PATH}\n",
+                "",
+            )
         if words[:1] == ["chmod"]:
             self.lock_mode = "-rw-rw-rw-" if words[1] == "666" else "-rw-------"
             return runner.Run(0, "", "")
@@ -238,8 +280,15 @@ class ScriptedGuest:
             self.properties[words[1]] = words[2]
             return runner.Run(0, "", "")
         if words[:1] == ["ls"]:
-            return runner.Run(0, "\n".join(f"-rwxr-xr-x 1 root shell u:object_r:system_file:s0 1 {path}"
-                                           for path in words[2:]) + "\n", "")
+            return runner.Run(
+                0,
+                "\n".join(
+                    f"-rwxr-xr-x 1 root shell u:object_r:system_file:s0 1 {path}"
+                    for path in words[2:]
+                )
+                + "\n",
+                "",
+            )
         if words[:2] == ["command", "-v"]:
             return runner.Run(0, self.path + "\n", "")
         if words[:1] == ["getprop"]:
@@ -258,8 +307,12 @@ class ScriptedGuest:
             self.review_open = words[-1] if words[-1] in self.review else None
             return runner.Run(0, "Status: ok\n", "")
         if words[:2] == ["uiautomator", "dump"]:
-            button = ('<node resource-id="com.android.permissioncontroller:id/continue_button" '
-                      'bounds="[100,200][300,260]" />' if self.review_open and self.review_button else "")
+            button = (
+                '<node resource-id="com.android.permissioncontroller:id/continue_button" '
+                'bounds="[100,200][300,260]" />'
+                if self.review_open and self.review_button
+                else ""
+            )
             self.ui = f'<?xml version="1.0"?><hierarchy rotation="0"><node resource-id="x" bounds="[0,0][720,1280]">{button}</node></hierarchy>'
             return runner.Run(0, "UI hierarchy dumped\n", "")
         if words[:1] == ["cat"] and words[1:] == [review.UI_DUMP]:
@@ -288,16 +341,29 @@ class ScriptedGuest:
         if package not in self.packages:
             return "Packages:\n"
         stamp = lambda seconds: time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(seconds))  # noqa: E731
-        rows = [f"        android.permission.LEGACY_{index}: granted=true, flags=[ ]"
-                for index in range(self.review_row)]
+        rows = [
+            f"        android.permission.LEGACY_{index}: granted=true, flags=[ ]"
+            for index in range(self.review_row)
+        ]
         if package in self.review:
-            rows.append("        android.permission.POST_NOTIFICATIONS: granted=true, flags=[ REVIEW_REQUIRED]")
+            rows.append(
+                "        android.permission.POST_NOTIFICATIONS: granted=true, flags=[ REVIEW_REQUIRED]"
+            )
         rows.append("        android.permission.ACCESS_LOCAL_NETWORK: granted=true, flags=[ ]")
-        lines = ["Packages:", f"  Package [{package}] (abc123):", "    userId=10200",
-                 f"    lastUpdateTime={stamp(self.updated.get(package, self.clock))}",
-                 f"    User 0: ceDataInode=1 installed=true hidden=false",
-                 f"      firstInstallTime={stamp(self.packages[package][1] // 1000)}", "      gids=[3003]",
-                 "      runtime permissions:", *rows, "", "Queries:", "  system apps queryable: false"]
+        lines = [
+            "Packages:",
+            f"  Package [{package}] (abc123):",
+            "    userId=10200",
+            f"    lastUpdateTime={stamp(self.updated.get(package, self.clock))}",
+            f"    User 0: ceDataInode=1 installed=true hidden=false",
+            f"      firstInstallTime={stamp(self.packages[package][1] // 1000)}",
+            "      gids=[3003]",
+            "      runtime permissions:",
+            *rows,
+            "",
+            "Queries:",
+            "  system apps queryable: false",
+        ]
         if self.flag_outside_block:
             lines.append("  flags=[ REVIEW_REQUIRED] (not a permission of the package)")
         return "\n".join(lines) + "\n"
@@ -312,33 +378,48 @@ class ScriptedGuest:
             # The permission review comes first: the broadcast is skipped and no component runs.
             self.processes.pop(package, None)
             return runner.Run(0, "Broadcast completed: result=0\n", "")
-        name = probe.STORE_PROPERTY_PREFIX + (package if variant == "running" else probe.package_of("old"))
+        name = probe.STORE_PROPERTY_PREFIX + (
+            package if variant == "running" else probe.package_of("old")
+        )
         value = self.properties.get(name, "")
         if variant == "running":
             mapped = {"when-on": bool(value), "never": False, "always": True}[self.layer]
             after = "7" if self.running_can_set else value
             self.next_pid += 1
             setpid = self.next_pid
-            self.results[package] = (f"context={self.hook_domain}\npid={self.processes[package]}\n"
-                                     f"layer={1 if mapped else 0}\nget={value}\n"
-                                     f"set={'allowed' if self.running_can_set else 'denied'}\nsetpid={setpid}\n"
-                                     f"after={after}\ndone\n")
+            self.results[package] = (
+                f"context={self.hook_domain}\npid={self.processes[package]}\n"
+                f"layer={1 if mapped else 0}\nget={value}\n"
+                f"set={'allowed' if self.running_can_set else 'denied'}\nsetpid={setpid}\n"
+                f"after={after}\ndone\n"
+            )
             domain, can_set = self.hook_domain, self.running_can_set
         else:
             after = "7" if self.app_can_set else value
-            self.results[package] = (f"context={self.domain}\nget={value if self.app_view_value is None else self.app_view_value}\n"
-                                     f"set={'allowed' if self.app_can_set else 'denied'}\nafter={after}\ndone\n")
+            self.results[package] = (
+                f"context={self.domain}\nget={value if self.app_view_value is None else self.app_view_value}\n"
+                f"set={'allowed' if self.app_can_set else 'denied'}\nafter={after}\ndone\n"
+            )
             domain, can_set = self.domain, self.app_can_set
             self.next_pid += 1
             setpid = self.next_pid
         if not can_set and self.avc_form != "none":
             template = SOCKET_DENIAL if self.avc_form == "socket" else PROPERTY_DENIAL
-            self.denials.append(template.format(second=len(self.denials) % 60, pid=setpid,
-                                                serial=len(self.denials) + 1, domain=domain, name=name))
+            self.denials.append(
+                template.format(
+                    second=len(self.denials) % 60,
+                    pid=setpid,
+                    serial=len(self.denials) + 1,
+                    domain=domain,
+                    name=name,
+                )
+            )
         return runner.Run(0, "Broadcast completed: result=0\n", "")
 
     def command(self, arguments: list[str]) -> runner.Run:
-        usage = runner.Run(64, "", "usage: kernarium_oldapp list\n       kernarium_oldapp set PACKAGE on|off\n")
+        usage = runner.Run(
+            64, "", "usage: kernarium_oldapp list\n       kernarium_oldapp set PACKAGE on|off\n"
+        )
         if arguments == ["list"]:
             self.clear_stale()
             lines = [self.version_line]
@@ -347,15 +428,21 @@ class ScriptedGuest:
                     value = self.properties.get(probe.STORE_PROPERTY_PREFIX + package, "")
                     valid = value and self.names_installation(package, value)
                     seconds = value.split(" ")[0] if valid else "0"
-                    lines.append(f"{package}\t{self.label_of(package)}\t{'on' if valid else 'off'}\t{seconds}\t"
-                                 f"{self.packages[package][1] // 1000}")
+                    lines.append(
+                        f"{package}\t{self.label_of(package)}\t{'on' if valid else 'off'}\t{seconds}\t"
+                        f"{self.packages[package][1] // 1000}"
+                    )
             lines += self.list_extra
             return runner.Run(0, "\n".join(lines) + "\n", "")
         if len(arguments) == 3 and arguments[0] == "set" and arguments[2] in ("on", "off"):
             package, mode = arguments[1], arguments[2]
             if self.tightens_lock and self.lock_mode != "-rw-------":
                 self.lock_mode = "-rw-------"
-            refused = runner.Run(self.refuse_with, "", f"kernarium_oldapp: {package} is not an application it applies to\n")
+            refused = runner.Run(
+                self.refuse_with,
+                "",
+                f"kernarium_oldapp: {package} is not an application it applies to\n",
+            )
             if KEY_PART.fullmatch(package) is None and not self.accept_unrepresentable:
                 return refused
             if mode == "on" and not self.eligible(package):
@@ -364,7 +451,9 @@ class ScriptedGuest:
                 return refused
             name = probe.STORE_PROPERTY_PREFIX + package
             if mode == "on":
-                self.properties[name] = f"{self.clock + self.on_time_offset} {self.packages[package][1]}"
+                self.properties[name] = (
+                    f"{self.clock + self.on_time_offset} {self.packages[package][1]}"
+                )
             elif self.keep_on_off and self.properties.get(name):
                 self.properties[name] = ""
             if package in self.packages and not self.keep_process:
@@ -389,14 +478,18 @@ class ProbePackages(unittest.TestCase):
             self.assertEqual(probe.package_of(variant), probe.package_of("old"))
         self.assertEqual(probe.SUCCESSORS["raised"][2], 29)
         self.assertIsNone(probe.SUCCESSORS["raised"][4])
-        self.assertEqual(probe.SUCCESSORS["oldshared"][2:5], (10, True, probe.PACKAGE_PREFIX + ".shareduid"))
+        self.assertEqual(
+            probe.SUCCESSORS["oldshared"][2:5], (10, True, probe.PACKAGE_PREFIX + ".shareduid")
+        )
         running = probe.RUNNING["running"]
         self.assertEqual((running[2], running[3], running[4], running[5]), (10, True, None, True))
         self.assertNotIn(probe.package_of("running"), {probe.package_of(v) for v in probe.VARIANTS})
 
     def test_manifests_read_back(self) -> None:
         for variant in probe.SPECS:
-            tree = binary_xml.decode_manifest(binary_xml.encode_manifest(probe.manifest_tree(variant)))
+            tree = binary_xml.decode_manifest(
+                binary_xml.encode_manifest(probe.manifest_tree(variant))
+            )
             package, minimum, target, _, shared, receiver = probe.SPECS[variant]
             self.assertEqual(tree.attributes["package"], package)
             self.assertEqual(tree.attributes.get("sharedUserId"), shared)
@@ -409,17 +502,29 @@ class ProbePackages(unittest.TestCase):
                 self.assertEqual(application.attributes["label"], f"Switch Probe {variant}")
             self.assertEqual(application.attributes.get("debuggable") is True, receiver)
             # Only the native-only fixtures declare no code.
-            self.assertEqual(application.attributes.get("hasCode") is False, variant in probe.NATIVE_ONLY, variant)
-            self.assertEqual([node.attributes["name"] for node in application.children],
-                             [probe.RECEIVER] if receiver else [])
+            self.assertEqual(
+                application.attributes.get("hasCode") is False,
+                variant in probe.NATIVE_ONLY,
+                variant,
+            )
+            self.assertEqual(
+                [node.attributes["name"] for node in application.children],
+                [probe.RECEIVER] if receiver else [],
+            )
 
     def test_a_receiver_holds_internet(self) -> None:
         """The probe class lists the network interfaces first: without the permission the list is null and it dies."""
         for variant in probe.SPECS:
-            tree = binary_xml.decode_manifest(binary_xml.encode_manifest(probe.manifest_tree(variant)))
-            permissions = [node.attributes["name"] for node in tree.children if node.tag == "uses-permission"]
+            tree = binary_xml.decode_manifest(
+                binary_xml.encode_manifest(probe.manifest_tree(variant))
+            )
+            permissions = [
+                node.attributes["name"] for node in tree.children if node.tag == "uses-permission"
+            ]
             receiver = probe.SPECS[variant][5]
-            self.assertEqual(permissions, ["android.permission.INTERNET"] if receiver else [], variant)
+            self.assertEqual(
+                permissions, ["android.permission.INTERNET"] if receiver else [], variant
+            )
 
     def test_label_has_a_tab_the_listing_turns_into_a_space(self) -> None:
         self.assertIn("\t", probe.LABEL)
@@ -428,7 +533,9 @@ class ProbePackages(unittest.TestCase):
     def test_stand_in_library_is_an_arm_elf32_shared_object(self) -> None:
         image = probe.stand_in_library()
         self.assertEqual(image[:7], b"\x7fELF\x01\x01\x01")
-        e_type, machine, _, _, phoff, _, flags, ehsize, phentsize, phnum = struct.unpack_from("<HHIIIIIHHH", image, 16)
+        e_type, machine, _, _, phoff, _, flags, ehsize, phentsize, phnum = struct.unpack_from(
+            "<HHIIIIIHHH", image, 16
+        )
         self.assertEqual((e_type, machine, ehsize, phentsize, phnum), (3, 40, 52, 32, 2))
         self.assertEqual(flags >> 24, 5, "EABI version 5")
         kinds = [struct.unpack_from("<I", image, phoff + 32 * index)[0] for index in range(phnum)]
@@ -436,9 +543,11 @@ class ProbePackages(unittest.TestCase):
         _, offset, _, _, filesz, memsz, _, alignment = struct.unpack_from("<IIIIIIII", image, phoff)
         self.assertEqual((offset, filesz, memsz), (0, len(image), len(image)))
         self.assertEqual(alignment % 0x4000, 0, "aligned for a 16 KiB page as well")
-        dynamic_offset, dynamic_size = struct.unpack_from("<II", image, phoff + 32 + 4)[0], struct.unpack_from(
-            "<I", image, phoff + 32 + 16)[0]
-        self.assertEqual(image[dynamic_offset:dynamic_offset + dynamic_size], bytes(8), "DT_NULL")
+        dynamic_offset, dynamic_size = (
+            struct.unpack_from("<II", image, phoff + 32 + 4)[0],
+            struct.unpack_from("<I", image, phoff + 32 + 16)[0],
+        )
+        self.assertEqual(image[dynamic_offset : dynamic_offset + dynamic_size], bytes(8), "DT_NULL")
 
     def test_probe_script_reads_then_tries_to_set_the_eligible_property(self) -> None:
         name = probe.property_of("old")
@@ -448,11 +557,17 @@ class ProbePackages(unittest.TestCase):
         self.assertLess(script.index("get="), script.index("setprop"))
         self.assertLess(script.index("setprop"), script.index("after="))
         self.assertIn(f"/data/data/{probe.package_of('modern')}/files", script)
-        dex = property_probe_dex.build_dex(probe.package_of("modern"), name, name, shell_script=script)
+        dex = property_probe_dex.build_dex(
+            probe.package_of("modern"), name, name, shell_script=script
+        )
         self.assertIn(script.encode(), dex)
-        self.assertNotIn(property_probe_dex.script(probe.package_of("modern"), name, name).encode(), dex)
+        self.assertNotIn(
+            property_probe_dex.script(probe.package_of("modern"), name, name).encode(), dex
+        )
         default = property_probe_dex.build_dex(probe.package_of("modern"), name, name)
-        self.assertIn(property_probe_dex.script(probe.package_of("modern"), name, name).encode(), default)
+        self.assertIn(
+            property_probe_dex.script(probe.package_of("modern"), name, name).encode(), default
+        )
 
     def test_running_script_reports_the_process_and_the_layer(self) -> None:
         name = probe.property_of("running")
@@ -490,16 +605,27 @@ class ProbePackages(unittest.TestCase):
                 keystore = directory / "family.p12"
                 certificates = {}
                 for variant in ("old", "raised", "modern"):
-                    built = probe.build_apk(directory / f"{variant}.apk", variant, keystore=keystore)
-                    printed = subprocess.run(["keytool", "-printcert", "-jarfile", str(built)], text=True,
-                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                             stderr=subprocess.STDOUT, timeout=120, check=True).stdout
+                    built = probe.build_apk(
+                        directory / f"{variant}.apk", variant, keystore=keystore
+                    )
+                    printed = subprocess.run(
+                        ["keytool", "-printcert", "-jarfile", str(built)],
+                        text=True,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        timeout=120,
+                        check=True,
+                    ).stdout
                     certificates[variant] = re.search(r"SHA256:\s*(\S+)", printed).group(1)
         except FileNotFoundError:
             self.skipTest("keytool and jarsigner are not on PATH")
         self.assertEqual(certificates["old"], certificates["raised"])
-        self.assertNotEqual(certificates["old"], certificates["modern"],
-                            "a fixture outside the family keeps its own key")
+        self.assertNotEqual(
+            certificates["old"],
+            certificates["modern"],
+            "a fixture outside the family keeps its own key",
+        )
 
     def test_signed_packages_hold_the_files_the_manifest_needs(self) -> None:
         """Android 17 refuses a package that declares code and has no classes.dex ("code is missing"): each fixture
@@ -509,8 +635,13 @@ class ProbePackages(unittest.TestCase):
                 directory = pathlib.Path(scratch)
                 packages = {}
                 for variant in probe.SPECS:
-                    with zipfile.ZipFile(probe.build_apk(directory / f"{variant}.apk", variant)) as built:
-                        packages[variant] = (built.namelist(), binary_xml.decode_manifest(built.read("AndroidManifest.xml")))
+                    with zipfile.ZipFile(
+                        probe.build_apk(directory / f"{variant}.apk", variant)
+                    ) as built:
+                        packages[variant] = (
+                            built.namelist(),
+                            binary_xml.decode_manifest(built.read("AndroidManifest.xml")),
+                        )
         except FileNotFoundError:
             self.skipTest("keytool and jarsigner are not on PATH")
         for variant in ("old", "modern", "shared", "raised", "oldshared", "running"):
@@ -519,16 +650,23 @@ class ProbePackages(unittest.TestCase):
         for variant, (names, manifest) in packages.items():
             application = next(node for node in manifest.children if node.tag == "application")
             declares_code = application.attributes.get("hasCode", True) is not False
-            self.assertEqual(declares_code, "classes.dex" in names,
-                             f"{variant}: a package declares code exactly when it carries classes.dex")
+            self.assertEqual(
+                declares_code,
+                "classes.dex" in names,
+                f"{variant}: a package declares code exactly when it carries classes.dex",
+            )
         for variant in probe.NATIVE_ONLY:
             self.assertNotIn("classes.dex", packages[variant][0], variant)
         for variant in ("modern", "running", "javaonly"):
             self.assertIn("classes.dex", packages[variant][0], variant)
-        self.assertEqual(set(probe.NATIVE_ONLY) | set(probe.JAVA_ONLY) | {"modern", "running"}, set(probe.SPECS))
+        self.assertEqual(
+            set(probe.NATIVE_ONLY) | set(probe.JAVA_ONLY) | {"modern", "running"}, set(probe.SPECS)
+        )
 
     def test_a_java_only_fixture_has_no_component_that_names_its_code(self) -> None:
-        tree = binary_xml.decode_manifest(binary_xml.encode_manifest(probe.manifest_tree("javaonly")))
+        tree = binary_xml.decode_manifest(
+            binary_xml.encode_manifest(probe.manifest_tree("javaonly"))
+        )
         application = next(node for node in tree.children if node.tag == "application")
         self.assertEqual(application.children, [])
         self.assertNotIn("debuggable", application.attributes)
@@ -538,25 +676,46 @@ class PermissionReview(unittest.TestCase):
     """permission_review.py, which the runner shares with the others that start an old application's process."""
 
     def test_continue_button_is_found_by_its_resource_id(self) -> None:
-        ui = ('<hierarchy><node resource-id="com.android.permissioncontroller:id/continue_button" '
-              'bounds="[10,20][110,60]"/></hierarchy>')
+        ui = (
+            '<hierarchy><node resource-id="com.android.permissioncontroller:id/continue_button" '
+            'bounds="[10,20][110,60]"/></hierarchy>'
+        )
         self.assertEqual(review.continue_button(ui), (60, 40))
-        self.assertIsNone(review.continue_button('<hierarchy><node resource-id="x:id/cancel_button" bounds="[1,2][3,4]"/></hierarchy>'))
+        self.assertIsNone(
+            review.continue_button(
+                '<hierarchy><node resource-id="x:id/cancel_button" bounds="[1,2][3,4]"/></hierarchy>'
+            )
+        )
         self.assertIsNone(review.continue_button("not xml"))
-        self.assertIsNone(review.continue_button(
-            '<hierarchy><node resource-id="x:id/continue_button" bounds="nothing"/></hierarchy>'))
+        self.assertIsNone(
+            review.continue_button(
+                '<hierarchy><node resource-id="x:id/continue_button" bounds="nothing"/></hierarchy>'
+            )
+        )
 
     def test_no_review_pending_presses_nothing(self) -> None:
         guest = ScriptedGuest()
-        self.assertEqual(review.complete_review(guest, probe.package_of("modern"), Failure), "no review pending")
-        self.assertFalse(any(command.startswith("input") or command.startswith("am start") for command in guest.commands))
+        self.assertEqual(
+            review.complete_review(guest, probe.package_of("modern"), Failure), "no review pending"
+        )
+        self.assertFalse(
+            any(
+                command.startswith("input") or command.startswith("am start")
+                for command in guest.commands
+            )
+        )
 
     def test_a_pending_review_is_completed_or_reported_with_the_callers_failure(self) -> None:
-        with unittest.mock.patch("time.sleep"), unittest.mock.patch.object(review, "REVIEW_SECONDS", 1):
+        with (
+            unittest.mock.patch("time.sleep"),
+            unittest.mock.patch.object(review, "REVIEW_SECONDS", 1),
+        ):
             guest = ScriptedGuest()
             package = probe.package_of("old")
             self.assertIn(package, guest.review)
-            self.assertEqual(review.complete_review(guest, package, Failure), "permission review completed")
+            self.assertEqual(
+                review.complete_review(guest, package, Failure), "permission review completed"
+            )
             self.assertNotIn(package, guest.review)
             guest.install_variant("old")
             guest.review_button = False
@@ -565,12 +724,17 @@ class PermissionReview(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 review.complete_review(guest, package)
 
-
     def test_the_whole_runtime_permissions_block_is_read(self) -> None:
         """The flag may be on any row of the package's block, however many rows precede it; it counts nowhere
         else, and a block ends at the first line that is not deeper than its header."""
-        def dump(*, rows: int, flagged: int | None, header: str = "      runtime permissions:",
-                 after: tuple[str, ...] = ()) -> str:
+
+        def dump(
+            *,
+            rows: int,
+            flagged: int | None,
+            header: str = "      runtime permissions:",
+            after: tuple[str, ...] = (),
+        ) -> str:
             lines = ["  Package [org.example.old] (abc):", "    User 0: installed=true", header]
             for index in range(rows):
                 flag = " REVIEW_REQUIRED" if index == flagged else ""
@@ -589,32 +753,64 @@ class PermissionReview(unittest.TestCase):
             guest = Dumping(dump(rows=rows, flagged=flagged))
             self.assertTrue(review.review_pending(guest, "org.example.old"), (rows, flagged))
             self.assertEqual(guest.commands, ["dumpsys package org.example.old"])
-        self.assertFalse(review.review_pending(Dumping(dump(rows=60, flagged=None)), "org.example.old"))
+        self.assertFalse(
+            review.review_pending(Dumping(dump(rows=60, flagged=None)), "org.example.old")
+        )
         # Two users: the flag in the second user's block counts.
-        self.assertTrue(review.review_pending(Dumping(
-            dump(rows=3, flagged=None) + dump(rows=9, flagged=8, header="      runtime permissions:")),
-            "org.example.old"))
+        self.assertTrue(
+            review.review_pending(
+                Dumping(
+                    dump(rows=3, flagged=None)
+                    + dump(rows=9, flagged=8, header="      runtime permissions:")
+                ),
+                "org.example.old",
+            )
+        )
         # Outside a runtime permissions block the flag is another line's.
-        self.assertFalse(review.review_pending(Dumping(
-            dump(rows=3, flagged=None, after=("      flags=[ REVIEW_REQUIRED]",))), "org.example.old"))
-        self.assertFalse(review.review_pending(Dumping(
-            "    install permissions:\n      android.permission.INTERNET: granted=true REVIEW_REQUIRED\n"),
-            "org.example.old"))
+        self.assertFalse(
+            review.review_pending(
+                Dumping(dump(rows=3, flagged=None, after=("      flags=[ REVIEW_REQUIRED]",))),
+                "org.example.old",
+            )
+        )
+        self.assertFalse(
+            review.review_pending(
+                Dumping(
+                    "    install permissions:\n      android.permission.INTERNET: granted=true REVIEW_REQUIRED\n"
+                ),
+                "org.example.old",
+            )
+        )
         # A blank line inside the block does not end it; an equally indented line does.
-        self.assertTrue(review.review_pending(Dumping(
-            "    runtime permissions:\n      a: granted=true, flags=[ ]\n\n      b: flags=[ REVIEW_REQUIRED]\n"),
-            "org.example.old"))
-        self.assertFalse(review.review_pending(Dumping(
-            "    runtime permissions:\n      a: flags=[ ]\n    next:\n      b: flags=[ REVIEW_REQUIRED]\n"),
-            "org.example.old"))
+        self.assertTrue(
+            review.review_pending(
+                Dumping(
+                    "    runtime permissions:\n      a: granted=true, flags=[ ]\n\n      b: flags=[ REVIEW_REQUIRED]\n"
+                ),
+                "org.example.old",
+            )
+        )
+        self.assertFalse(
+            review.review_pending(
+                Dumping(
+                    "    runtime permissions:\n      a: flags=[ ]\n    next:\n      b: flags=[ REVIEW_REQUIRED]\n"
+                ),
+                "org.example.old",
+            )
+        )
         self.assertEqual(review.runtime_permission_blocks("nothing\n"), [])
 
     def test_a_flag_after_many_rows_still_gets_the_review_completed(self) -> None:
-        with unittest.mock.patch("time.sleep"), unittest.mock.patch.object(review, "REVIEW_SECONDS", 1):
+        with (
+            unittest.mock.patch("time.sleep"),
+            unittest.mock.patch.object(review, "REVIEW_SECONDS", 1),
+        ):
             guest = ScriptedGuest()
             guest.review_row = 40
             package = probe.package_of("old")
-            self.assertEqual(review.complete_review(guest, package, Failure), "permission review completed")
+            self.assertEqual(
+                review.complete_review(guest, package, Failure), "permission review completed"
+            )
             self.assertNotIn(package, guest.review)
             guest.install_variant("old")
             guest.flag_outside_block = True
@@ -624,46 +820,98 @@ class PermissionReview(unittest.TestCase):
 
 class Parsers(unittest.TestCase):
     def test_listing(self) -> None:
-        rows = runner.parse_listing("kernarium_oldapp 1\na.b\tA B\toff\t0\t5\nc.d\tC\ton\t17\t9\textra\n")
-        self.assertEqual(rows, [runner.Row("a.b", "A B", "off", 0, 5), runner.Row("c.d", "C", "on", 17, 9)])
+        rows = runner.parse_listing(
+            "kernarium_oldapp 1\na.b\tA B\toff\t0\t5\nc.d\tC\ton\t17\t9\textra\n"
+        )
+        self.assertEqual(
+            rows, [runner.Row("a.b", "A B", "off", 0, 5), runner.Row("c.d", "C", "on", 17, 9)]
+        )
         self.assertEqual(runner.parse_listing("kernarium_oldapp 1\n"), [])
-        for bad in ("", "kernarium_oldapp 2\n", "kernarium_oldapp 1", "kernarium_oldapp 1\na\tb\tc\n",
-                    "kernarium_oldapp 1\na\tb\tmaybe\t0\t1\n", "kernarium_oldapp 1\na\tb\ton\tx\t1\n",
-                    "kernarium_oldapp 1\na\tb\ton\t1\t-1\n", "hello\n"):
+        for bad in (
+            "",
+            "kernarium_oldapp 2\n",
+            "kernarium_oldapp 1",
+            "kernarium_oldapp 1\na\tb\tc\n",
+            "kernarium_oldapp 1\na\tb\tmaybe\t0\t1\n",
+            "kernarium_oldapp 1\na\tb\ton\tx\t1\n",
+            "kernarium_oldapp 1\na\tb\ton\t1\t-1\n",
+            "hello\n",
+        ):
             with self.assertRaises(Failure, msg=repr(bad)):
                 runner.parse_listing(bad)
 
     def test_probe_result(self) -> None:
-        self.assertEqual(runner.parse_result("a=1\nb = two\nnoise\n=x\ndone\n"),
-                         {"a": "1", "b": "two", "noise": "", "done": ""})
-        good = {"context": "u:r:untrusted_app_29:s0:c1,c2", "get": "5", "set": "denied", "after": "5", "done": ""}
+        self.assertEqual(
+            runner.parse_result("a=1\nb = two\nnoise\n=x\ndone\n"),
+            {"a": "1", "b": "two", "noise": "", "done": ""},
+        )
+        good = {
+            "context": "u:r:untrusted_app_29:s0:c1,c2",
+            "get": "5",
+            "set": "denied",
+            "after": "5",
+            "done": "",
+        }
         self.assertIn("untrusted_app_29", runner.evaluate_probe(good, "5"))
-        for key, value in (("context", "u:r:shell:s0"), ("get", "6"), ("set", "allowed"), ("after", "7")):
+        for key, value in (
+            ("context", "u:r:shell:s0"),
+            ("get", "6"),
+            ("set", "allowed"),
+            ("after", "7"),
+        ):
             with self.assertRaises(Failure, msg=key):
                 runner.evaluate_probe({**good, key: value}, "5")
         with self.assertRaises(Failure):
             runner.evaluate_probe({k: v for k, v in good.items() if k != "done"}, "5")
 
     def test_process_result(self) -> None:
-        good = {"context": HOOK_DOMAIN, "pid": "4001", "layer": "1", "get": "5", "set": "denied", "setpid": "4002",
-                "after": "5", "done": ""}
+        good = {
+            "context": HOOK_DOMAIN,
+            "pid": "4001",
+            "layer": "1",
+            "get": "5",
+            "set": "denied",
+            "setpid": "4002",
+            "after": "5",
+            "done": "",
+        }
         self.assertEqual(runner.evaluate_process(good, "5", mapped=True), 4001)
-        self.assertEqual(runner.evaluate_process({**good, "layer": "0", "get": "", "after": ""}, "", mapped=False), 4001)
-        for key, value in (("context", "u:r:untrusted_app_29:s0"), ("get", "6"), ("set", "allowed"), ("after", "7"),
-                           ("pid", ""), ("layer", ""), ("layer", "0"), ("setpid", ""), ("setpid", "x1")):
+        self.assertEqual(
+            runner.evaluate_process(
+                {**good, "layer": "0", "get": "", "after": ""}, "", mapped=False
+            ),
+            4001,
+        )
+        for key, value in (
+            ("context", "u:r:untrusted_app_29:s0"),
+            ("get", "6"),
+            ("set", "allowed"),
+            ("after", "7"),
+            ("pid", ""),
+            ("layer", ""),
+            ("layer", "0"),
+            ("setpid", ""),
+            ("setpid", "x1"),
+        ):
             with self.assertRaises(Failure, msg=f"{key}={value}"):
                 runner.evaluate_process({**good, key: value}, "5", mapped=True)
         with self.assertRaises(Failure):
             runner.evaluate_process(good, "5", mapped=False)
         with self.assertRaises(Failure):
-            runner.evaluate_process({k: v for k, v in good.items() if k != "setpid"}, "5", mapped=True)
+            runner.evaluate_process(
+                {k: v for k, v in good.items() if k != "setpid"}, "5", mapped=True
+            )
 
 
 class Steps(unittest.TestCase):
     def setUp(self) -> None:
         # No real waits: the scripted guest answers at once, and a step that expects an answer that never comes
         # gives up on its first look.
-        for module, name, value in ((runner, "AVC_SECONDS", 0), (runner, "PROBE_SECONDS", 1), (review, "REVIEW_SECONDS", 1)):
+        for module, name, value in (
+            (runner, "AVC_SECONDS", 0),
+            (runner, "PROBE_SECONDS", 1),
+            (review, "REVIEW_SECONDS", 1),
+        ):
             patcher = unittest.mock.patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -825,10 +1073,15 @@ class Steps(unittest.TestCase):
     def test_lifecycle(self) -> None:
         guest = self.guest()
         note = runner.check_lifecycle(guest, self.apks())
-        for what in ("reinstalled: cleared", "a raised target level, updated in place: cleared",
-                     "a shared user ID: cleared",
-                     "uninstalled: cleared", "the earlier one-number form: cleared", "another installation: cleared",
-                     "a value that is no time: cleared"):
+        for what in (
+            "reinstalled: cleared",
+            "a raised target level, updated in place: cleared",
+            "a shared user ID: cleared",
+            "uninstalled: cleared",
+            "the earlier one-number form: cleared",
+            "another installation: cleared",
+            "a value that is no time: cleared",
+        ):
             self.assertIn(what, note)
         self.assertEqual(guest.properties[probe.property_of("old")], "")
 
@@ -839,7 +1092,9 @@ class Steps(unittest.TestCase):
         guest.list_tightens_lock = False
         with self.assertRaises(Failure) as problem:
             runner.check_lock_file(guest)
-        self.assertIn("a listing that cleared a choice left the lock file loose", str(problem.exception))
+        self.assertIn(
+            "a listing that cleared a choice left the lock file loose", str(problem.exception)
+        )
         guest = self.guest()
         guest.skip_cleanup = {"absent"}
         with self.assertRaises(Failure) as problem:
@@ -847,7 +1102,9 @@ class Steps(unittest.TestCase):
         self.assertIn("the cleanup did not run", str(problem.exception))
         guest = self.guest()
         runner.check_lock_file(guest)
-        self.assertEqual(guest.properties[probe.STORE_PROPERTY_PREFIX + runner.UNKNOWN_PACKAGE], "", "left empty")
+        self.assertEqual(
+            guest.properties[probe.STORE_PROPERTY_PREFIX + runner.UNKNOWN_PACKAGE], "", "left empty"
+        )
 
     def test_lifecycle_frees_the_shared_user_id_first(self) -> None:
         """Each probe has a key of its own, so the package that replaces `old` with a shared user ID is refused
@@ -877,7 +1134,9 @@ class Steps(unittest.TestCase):
                 runner.check_lifecycle(guest, self.apks())
             self.assertRegex(str(problem.exception), "holds|listing shows|is listed", cause)
 
-    def test_the_raised_target_is_an_update_in_place_that_only_the_eligibility_rule_clears(self) -> None:
+    def test_the_raised_target_is_an_update_in_place_that_only_the_eligibility_rule_clears(
+        self,
+    ) -> None:
         """The update keeps the installation, so the rule of the installation does not clear the choice: an image
         without the eligibility rule keeps it, and the row must fail there. A reinstall would have been cleared by
         the other rule whatever the eligibility rule did."""
@@ -885,7 +1144,9 @@ class Steps(unittest.TestCase):
         guest.skip_cleanup = {"ineligible"}
         with self.assertRaises(Failure) as problem:
             runner.check_lifecycle(guest, self.apks())
-        self.assertIn("still holds a value after the listing, a raised target level", str(problem.exception))
+        self.assertIn(
+            "still holds a value after the listing, a raised target level", str(problem.exception)
+        )
         self.assertIn("the installation is the same", str(problem.exception))
         # The same image, with the update done as a reinstall: the installation rule clears it, and the row
         # notices that the update was not in place.
@@ -902,9 +1163,13 @@ class Steps(unittest.TestCase):
         self.assertIn("updated in place", note)
         commands = guest.commands
         update = commands.index("adb install -r --bypass-low-target-sdk-block raised.apk")
-        self.assertTrue(commands[update - 1].startswith("dumpsys package "),
-                        "no uninstall between the times and the update")
-        self.assertTrue(commands[update + 1].startswith("dumpsys package "), "the times are read again")
+        self.assertTrue(
+            commands[update - 1].startswith("dumpsys package "),
+            "no uninstall between the times and the update",
+        )
+        self.assertTrue(
+            commands[update + 1].startswith("dumpsys package "), "the times are read again"
+        )
 
     def test_the_raised_target_needs_the_installation_to_be_unchanged(self) -> None:
         guest = self.guest()
@@ -916,7 +1181,8 @@ class Steps(unittest.TestCase):
         guest = self.guest()
         original = guest.package_dump
         guest.package_dump = (  # type: ignore[method-assign]
-            lambda package: original(package).replace("firstInstallTime", "firstInstall"))
+            lambda package: original(package).replace("firstInstallTime", "firstInstall")
+        )
         with self.assertRaises(Failure) as problem:
             runner.check_lifecycle(guest, self.apks())
         self.assertIn("prints no firstInstallTime and lastUpdateTime", str(problem.exception))
@@ -959,7 +1225,9 @@ class Steps(unittest.TestCase):
         guest = self.guest()
         report = self.hook(guest)
         self.assertEqual([status for _, status, _ in report.rows], ["PASS"] * 9, report.rows)
-        self.assertNotIn(probe.package_of("running"), guest.packages, "the probe is uninstalled again")
+        self.assertNotIn(
+            probe.package_of("running"), guest.packages, "the probe is uninstalled again"
+        )
 
     def test_hook_steps_notice_each_difference(self) -> None:
         for change, failing in (
@@ -988,13 +1256,19 @@ class Steps(unittest.TestCase):
             self.assertIn("hook: " + failing, names, f"{change}: {report.rows}")
 
     def avc_row(self, report: runner.Report) -> tuple[str, str]:
-        return next((status, detail) for name, status, detail in report.rows
-                    if name == "hook: the denied set leaves an avc line")
+        return next(
+            (status, detail)
+            for name, status, detail in report.rows
+            if name == "hook: the denied set leaves an avc line"
+        )
 
     def test_hook_avc_line_is_required_and_says_what_refused_the_set(self) -> None:
         """A user build refuses the application's setprop at the property service's socket; a domain that may reach
         it is refused by the property type's rule. Either line passes, and the note says which it was."""
-        for form, kind in (("socket", "at the property service's socket"), ("property", "by the rule of the property's type")):
+        for form, kind in (
+            ("socket", "at the property service's socket"),
+            ("property", "by the rule of the property's type"),
+        ):
             guest = self.guest()
             guest.avc_form = form
             report = self.hook(guest)
@@ -1008,14 +1282,18 @@ class Steps(unittest.TestCase):
         guest.avc_form = "none"
         # Earlier denials of the same domain, another domain's, and a new one that is not a refused set.
         guest.denials.append(NOISE)
-        guest.denials.append(SOCKET_DENIAL.format(second=9, pid=3000, serial=99, domain="u:r:untrusted_app_29:s0"))
+        guest.denials.append(
+            SOCKET_DENIAL.format(second=9, pid=3000, serial=99, domain="u:r:untrusted_app_29:s0")
+        )
         report = self.hook(guest)
         status, detail = self.avc_row(report)
         self.assertEqual(status, "FAIL")
         self.assertIn("no avc line for the probe's refused set", detail)
         self.assertIn("0 new denial(s) to u:r:untrusted_app_25:*", detail)
-        self.assertEqual([name for name, state, _ in report.rows if state == "FAIL"],
-                         ["hook: the denied set leaves an avc line"])
+        self.assertEqual(
+            [name for name, state, _ in report.rows if state == "FAIL"],
+            ["hook: the denied set leaves an avc line"],
+        )
         # A new denial of the domain that is not the refused set is counted and described.
         guest = self.guest()
         guest.avc_form = "none"
@@ -1023,17 +1301,22 @@ class Steps(unittest.TestCase):
 
         def broadcasting(component: str) -> runner.Run:
             result = original(component)
-            guest.denials.append(f'11-15 17:01:00.000  {4100 + len(guest.denials)}  4100 I auditd  : type=1400 '
-                                 f'audit(0.0:{77 + len(guest.denials)}): avc:  denied  '
-                                 '{ read } for comm="sh" scontext=u:r:untrusted_app_25:s0:c512,c768 '
-                                 'tcontext=u:object_r:shell_data_file:s0 tclass=file permissive=0')
+            guest.denials.append(
+                f"11-15 17:01:00.000  {4100 + len(guest.denials)}  4100 I auditd  : type=1400 "
+                f"audit(0.0:{77 + len(guest.denials)}): avc:  denied  "
+                '{ read } for comm="sh" scontext=u:r:untrusted_app_25:s0:c512,c768 '
+                "tcontext=u:object_r:shell_data_file:s0 tclass=file permissive=0"
+            )
             return result
 
         guest.broadcast = broadcasting  # type: ignore[method-assign]
         status, detail = self.avc_row(self.hook(guest))
         self.assertEqual(status, "FAIL")
-        self.assertRegex(detail, r"[1-9][0-9]* new denial\(s\) to u:r:untrusted_app_25:\*, none of that process "
-                                 r"\(\{ read \} comm=\"sh\" shell_data_file file\)")
+        self.assertRegex(
+            detail,
+            r"[1-9][0-9]* new denial\(s\) to u:r:untrusted_app_25:\*, none of that process "
+            r"\(\{ read \} comm=\"sh\" shell_data_file file\)",
+        )
 
     def decoy_run(self, guest: ScriptedGuest, make) -> runner.Report:
         """Runs the hook steps on an image whose probe leaves no denial of its own, and whose log gains the line
@@ -1044,8 +1327,12 @@ class Steps(unittest.TestCase):
         def broadcasting(component: str) -> runner.Run:
             result = original(component)
             package = component.split("/")[0]
-            values = dict(line.split("=", 1) for line in guest.results[package].splitlines() if "=" in line)
-            guest.denials.append(make(int(values["setpid"]), int(values["pid"]), probe.property_of("running")))
+            values = dict(
+                line.split("=", 1) for line in guest.results[package].splitlines() if "=" in line
+            )
+            guest.denials.append(
+                make(int(values["setpid"]), int(values["pid"]), probe.property_of("running"))
+            )
             return result
 
         guest.broadcast = broadcasting  # type: ignore[method-assign]
@@ -1056,29 +1343,69 @@ class Steps(unittest.TestCase):
         with that domain's categories, and, where the line names a property, of the probe's property."""
         other = probe.STORE_PROPERTY_PREFIX + "org.example.other"
 
-        def socket(setpid: int, pid: int, name: str, *, process: int | None = None, domain: str = HOOK_DOMAIN,
-                   comm: str = "setprop", permission: str = "write") -> str:
-            line = SOCKET_DENIAL.format(second=5, pid=setpid if process is None else process, serial=70, domain=domain)
-            return line.replace('comm="setprop"', f'comm="{comm}"').replace("{ write }", "{ %s }" % permission)
+        def socket(
+            setpid: int,
+            pid: int,
+            name: str,
+            *,
+            process: int | None = None,
+            domain: str = HOOK_DOMAIN,
+            comm: str = "setprop",
+            permission: str = "write",
+        ) -> str:
+            line = SOCKET_DENIAL.format(
+                second=5, pid=setpid if process is None else process, serial=70, domain=domain
+            )
+            return line.replace('comm="setprop"', f'comm="{comm}"').replace(
+                "{ write }", "{ %s }" % permission
+            )
 
-        def prop(setpid: int, pid: int, name: str, *, process: int | None = None, named: str | None = None,
-                 domain: str = HOOK_DOMAIN) -> str:
-            return PROPERTY_DENIAL.format(second=5, pid=setpid if process is None else process,
-                                          name=named or name, domain=domain)
+        def prop(
+            setpid: int,
+            pid: int,
+            name: str,
+            *,
+            process: int | None = None,
+            named: str | None = None,
+            domain: str = HOOK_DOMAIN,
+        ) -> str:
+            return PROPERTY_DENIAL.format(
+                second=5,
+                pid=setpid if process is None else process,
+                name=named or name,
+                domain=domain,
+            )
 
         passing = (
             ("socket form, the setprop process", lambda s, a, n: socket(s, a, n)),
             ("property form, the setprop process and property", lambda s, a, n: prop(s, a, n)),
         )
         failing = (
-            ("socket form, another process of the domain", lambda s, a, n: socket(s, a, n, process=s + 100)),
-            ("socket form, the application's own process", lambda s, a, n: socket(s, a, n, process=a)),
-            ("property form, another process of the domain", lambda s, a, n: prop(s, a, n, process=s + 100)),
-            ("property form, the application's own process", lambda s, a, n: prop(s, a, n, process=a)),
+            (
+                "socket form, another process of the domain",
+                lambda s, a, n: socket(s, a, n, process=s + 100),
+            ),
+            (
+                "socket form, the application's own process",
+                lambda s, a, n: socket(s, a, n, process=a),
+            ),
+            (
+                "property form, another process of the domain",
+                lambda s, a, n: prop(s, a, n, process=s + 100),
+            ),
+            (
+                "property form, the application's own process",
+                lambda s, a, n: prop(s, a, n, process=a),
+            ),
             ("property form, another property", lambda s, a, n: prop(s, a, n, named=other)),
-            ("property form, a prefix of the property", lambda s, a, n: prop(s, a, n, named=n[:-1])),
-            ("socket form, other categories of the domain",
-             lambda s, a, n: socket(s, a, n, domain="u:r:untrusted_app_25:s0:c1,c2")),
+            (
+                "property form, a prefix of the property",
+                lambda s, a, n: prop(s, a, n, named=n[:-1]),
+            ),
+            (
+                "socket form, other categories of the domain",
+                lambda s, a, n: socket(s, a, n, domain="u:r:untrusted_app_25:s0:c1,c2"),
+            ),
             ("socket form, another process name", lambda s, a, n: socket(s, a, n, comm="sh")),
             ("socket form, another permission", lambda s, a, n: socket(s, a, n, permission="read")),
         )
@@ -1099,12 +1426,18 @@ class Steps(unittest.TestCase):
 
         def broadcasting(component: str) -> runner.Run:
             result = original(component)
-            setpids.append(re.search(r"^setpid=(\d+)$", guest.results[component.split("/")[0]], re.MULTILINE).group(1))
+            setpids.append(
+                re.search(
+                    r"^setpid=(\d+)$", guest.results[component.split("/")[0]], re.MULTILINE
+                ).group(1)
+            )
             return result
 
         guest.broadcast = broadcasting  # type: ignore[method-assign]
         report = self.hook(guest)
-        self.assertEqual(len(set(setpids)), len(setpids), "each run of the set is a process of its own")
+        self.assertEqual(
+            len(set(setpids)), len(setpids), "each run of the set is a process of its own"
+        )
         # The broadcasts are the off process, the on process (whose set is checked), the off process, the stale one.
         self.assertRegex(self.avc_row(report)[1], rf"^setprop process {setpids[1]} refused ")
 
@@ -1112,7 +1445,11 @@ class Steps(unittest.TestCase):
         socket = SOCKET_DENIAL.format(second=1, pid=4321, serial=1, domain=HOOK_DOMAIN)
         self.assertEqual(runner.denied_process(socket), 4321)
         named = PROPERTY_DENIAL.format(second=1, pid=777, name="x", domain=HOOK_DOMAIN)
-        self.assertEqual(runner.denied_process(named), 777, "the text names the process; the prefix (500) is the log's")
+        self.assertEqual(
+            runner.denied_process(named),
+            777,
+            "the text names the process; the prefix (500) is the log's",
+        )
         self.assertIsNone(runner.denied_process("avc: denied { write } scontext=u:r:x:s0"))
 
     def test_a_log_that_cannot_be_read_is_a_failure_and_not_an_empty_log(self) -> None:
@@ -1121,7 +1458,9 @@ class Steps(unittest.TestCase):
         guest.logcat_fails = lambda read: True
         with self.assertRaises(Failure) as problem:
             runner.denials(guest)
-        self.assertIn("the log could not be read: logcat -d -b all exited 1", str(problem.exception))
+        self.assertIn(
+            "the log could not be read: logcat -d -b all exited 1", str(problem.exception)
+        )
 
     def test_hook_avc_row_needs_a_baseline_that_was_read(self) -> None:
         """With the baseline unread an earlier denial cannot be told from a new one: the baseline row fails, and the
@@ -1136,8 +1475,13 @@ class Steps(unittest.TestCase):
         status, detail = rows["hook: the denied set leaves an avc line"]
         self.assertEqual(status, "FAIL")
         self.assertIn("not established", detail)
-        self.assertEqual(sorted(name for name, state, _ in report.rows if state == "FAIL"),
-                         ["hook: the denied set leaves an avc line", "hook: the log is read before the probe's set"])
+        self.assertEqual(
+            sorted(name for name, state, _ in report.rows if state == "FAIL"),
+            [
+                "hook: the denied set leaves an avc line",
+                "hook: the log is read before the probe's set",
+            ],
+        )
         # The same with the probe leaving no denial of its own and an earlier line of the right shape in the log.
         guest = self.guest()
         guest.avc_form = "none"
@@ -1176,15 +1520,19 @@ class Steps(unittest.TestCase):
         report = self.hook(guest)
         self.assertFalse(report.failed, report.rows)
         self.assertEqual(sum(1 for command in guest.commands if command == "input tap 200 230"), 2)
-        self.assertIn("(permission review completed)", dict((n, d) for n, _, d in report.rows)[
-            "hook: the running probe is installed"])
+        self.assertIn(
+            "(permission review completed)",
+            dict((n, d) for n, _, d in report.rows)["hook: the running probe is installed"],
+        )
 
     def test_hook_fails_when_the_review_cannot_be_completed(self) -> None:
         guest = self.guest()
         guest.review_button = False
         report = self.hook(guest)
-        self.assertEqual([name for name, state, _ in report.rows if state == "FAIL"],
-                         ["hook: the running probe is installed"])
+        self.assertEqual(
+            [name for name, state, _ in report.rows if state == "FAIL"],
+            ["hook: the running probe is installed"],
+        )
         self.assertIn("permission review of " + probe.package_of("running"), report.rows[0][2])
 
     def test_without_the_review_the_probe_wrote_no_result(self) -> None:
@@ -1192,18 +1540,30 @@ class Steps(unittest.TestCase):
         guest = self.guest()
         with unittest.mock.patch.object(review, "complete_review", return_value="skipped"):
             report = self.hook(guest)
-        self.assertIn("hook: off, the old application's process has no layer",
-                      [name for name, state, _ in report.rows if state == "FAIL"])
+        self.assertIn(
+            "hook: off, the old application's process has no layer",
+            [name for name, state, _ in report.rows if state == "FAIL"],
+        )
 
     def test_real_application(self) -> None:
         guest = self.guest()
-        self.assertIn("'Real Game'", runner.check_real(guest, pathlib.Path("real.apk"), "org.example.real", "Real Game"))
+        self.assertIn(
+            "'Real Game'",
+            runner.check_real(guest, pathlib.Path("real.apk"), "org.example.real", "Real Game"),
+        )
         with self.assertRaises(Failure):
             runner.check_real(guest, pathlib.Path("real.apk"), "org.example.real", "Other")
         with self.assertRaises(Failure):
             runner.check_real(guest, pathlib.Path("real.apk"), "org.example.absent", "Real Game")
         # The application is uninstalled again, also after a failure.
-        self.assertEqual(sum(1 for command in guest.commands if command.startswith("adb uninstall org.example.real")), 4)
+        self.assertEqual(
+            sum(
+                1
+                for command in guest.commands
+                if command.startswith("adb uninstall org.example.real")
+            ),
+            4,
+        )
 
 
 class LaunchedGuest:
@@ -1222,7 +1582,11 @@ class LaunchPaths(unittest.TestCase):
     main() runs against the scripted guest through each way."""
 
     def setUp(self) -> None:
-        for module, name, value in ((runner, "AVC_SECONDS", 0), (runner, "PROBE_SECONDS", 1), (review, "REVIEW_SECONDS", 1)):
+        for module, name, value in (
+            (runner, "AVC_SECONDS", 0),
+            (runner, "PROBE_SECONDS", 1),
+            (review, "REVIEW_SECONDS", 1),
+        ):
             patcher = unittest.mock.patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -1239,20 +1603,37 @@ class LaunchPaths(unittest.TestCase):
             return guest.adb_run(*command[3:], timeout=keywords.get("timeout", 30))
 
         def start_guest(settings, adb_client, directory, **keywords):
-            launcher.append(("start", settings.release, settings.emulator, keywords.get("provision")))
+            launcher.append(
+                ("start", settings.release, settings.emulator, keywords.get("provision"))
+            )
             return LaunchedGuest()
 
         patches = (
             unittest.mock.patch.object(sys, "argv", ["run_android_oldapp_switch.py", *arguments]),
-            unittest.mock.patch.object(runner.orient.boot_android, "resolve_executable", return_value="adb"),
-            unittest.mock.patch.object(runner.probe, "build_apk", side_effect=lambda path, *rest, **keywords: pathlib.Path(path)),
+            unittest.mock.patch.object(
+                runner.orient.boot_android, "resolve_executable", return_value="adb"
+            ),
+            unittest.mock.patch.object(
+                runner.probe,
+                "build_apk",
+                side_effect=lambda path, *rest, **keywords: pathlib.Path(path),
+            ),
             unittest.mock.patch.object(runner.subprocess, "run", side_effect=adb),
             unittest.mock.patch.object(runner.orient, "start_guest", side_effect=start_guest),
-            unittest.mock.patch.object(runner.orient, "stop_guest",
-                                       side_effect=lambda adb_client, launched: launcher.append(("stop", type(launched).__name__))),
+            unittest.mock.patch.object(
+                runner.orient,
+                "stop_guest",
+                side_effect=lambda adb_client, launched: launcher.append(
+                    ("stop", type(launched).__name__)
+                ),
+            ),
         )
         out = io.StringIO()
-        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with (
+            contextlib.ExitStack() as stack,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             for patcher in patches:
                 stack.enter_context(patcher)
             status = runner.main()
@@ -1260,23 +1641,38 @@ class LaunchPaths(unittest.TestCase):
 
     @staticmethod
     def rows(text: str) -> list[str]:
-        return [line.split(":")[0] for line in text.splitlines() if re.match(r"(PASS|FAIL|SKIP)\b", line)]
+        return [
+            line.split(":")[0]
+            for line in text.splitlines()
+            if re.match(r"(PASS|FAIL|SKIP)\b", line)
+        ]
 
     def test_the_two_ways_to_get_a_guest_run_the_same_rows(self) -> None:
-        serial_status, serial_out, serial_calls = self.main_with(["--serial", LaunchedGuest.serial, "--hook"], ScriptedGuest())
+        serial_status, serial_out, serial_calls = self.main_with(
+            ["--serial", LaunchedGuest.serial, "--hook"], ScriptedGuest()
+        )
         self.assertEqual(serial_status, 0, serial_out)
         self.assertEqual(serial_calls, [], "a running guest is neither launched nor stopped")
-        own_status, own_out, own_calls = self.main_with(["--release", "/release", "--emulator", "/emulator", "--hook"], ScriptedGuest())
+        own_status, own_out, own_calls = self.main_with(
+            ["--release", "/release", "--emulator", "/emulator", "--hook"], ScriptedGuest()
+        )
         self.assertEqual(own_status, 0, own_out)
-        self.assertEqual(own_calls, [("start", pathlib.Path("/release"), pathlib.Path("/emulator"), True),
-                                     ("stop", "LaunchedGuest")])
+        self.assertEqual(
+            own_calls,
+            [
+                ("start", pathlib.Path("/release"), pathlib.Path("/emulator"), True),
+                ("stop", "LaunchedGuest"),
+            ],
+        )
         self.assertEqual(self.rows(own_out), self.rows(serial_out))
         self.assertGreater(len(self.rows(own_out)), 15)
 
     def test_the_guest_this_runner_launched_is_stopped_after_a_failing_step(self) -> None:
         guest = ScriptedGuest()
         guest.shell_context = "u:r:su:s0"
-        status, out, calls = self.main_with(["--release", "/release", "--emulator", "/emulator"], guest)
+        status, out, calls = self.main_with(
+            ["--release", "/release", "--emulator", "/emulator"], guest
+        )
         self.assertEqual(status, 1, out)
         self.assertIn("FAIL", out)
         self.assertEqual([call[0] for call in calls], ["start", "stop"])

@@ -53,6 +53,7 @@ TOKEN = re.compile(
     r"|(?P<op>::|==|!=|<=|>=|<<|>>|&&|\|\||=>|[-+*/<>!(){}\[\],.:;=^]))"
 )
 
+
 def tokenize(text: str) -> list[str]:
     text = re.sub(r"//[^\n]*", "", text)
     result: list[str] = []
@@ -64,7 +65,7 @@ def tokenize(text: str) -> list[str]:
             return result
         match = TOKEN.match(text, position)
         if match is None or match.end() == position:
-            raise AslError(f"cannot tokenize ASL near {text[position:position + 40]!r}")
+            raise AslError(f"cannot tokenize ASL near {text[position : position + 40]!r}")
         result.append(match.group(match.lastgroup))
         position = match.end()
 
@@ -76,12 +77,28 @@ def tokenize(text: str) -> list[str]:
 # calls is folded into "call".
 
 PRECEDENCE = {
-    "||": 1, "&&": 2,
-    "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "IN": 3,
-    "OR": 4, "EOR": 4, "XOR": 4, "AND": 4,
-    "+": 5, "-": 5, "::": 5,
-    "*": 6, "DIV": 6, "MOD": 6, "/": 6,
-    "<<": 7, ">>": 7,
+    "||": 1,
+    "&&": 2,
+    "==": 3,
+    "!=": 3,
+    "<": 3,
+    "<=": 3,
+    ">": 3,
+    ">=": 3,
+    "IN": 3,
+    "OR": 4,
+    "EOR": 4,
+    "XOR": 4,
+    "AND": 4,
+    "+": 5,
+    "-": 5,
+    "::": 5,
+    "*": 6,
+    "DIV": 6,
+    "MOD": 6,
+    "/": 6,
+    "<<": 7,
+    ">>": 7,
 }
 
 
@@ -99,7 +116,7 @@ class Parser:
         if token is None or (expected is not None and token != expected):
             raise AslError(
                 f"expected {expected!r}, found {token!r} in "
-                f"{' '.join(self.tokens[max(0, self.index - 8):self.index + 8])!r}"
+                f"{' '.join(self.tokens[max(0, self.index - 8) : self.index + 8])!r}"
             )
         self.index += 1
         return token
@@ -160,9 +177,7 @@ class Parser:
         if token.startswith("'"):
             text = token[1:-1].replace(" ", "")
             value = int(text.replace("x", "0") or "0", 2)
-            wild = int(
-                "".join("1" if c == "x" else "0" for c in text) or "0", 2
-            )
+            wild = int("".join("1" if c == "x" else "0" for c in text) or "0", 2)
             return ("bits", Bits(len(text), value, wild))
         if token.isdigit():
             return ("num", int(token))
@@ -230,7 +245,7 @@ class Parser:
                 depth -= 1
             elif token == ";" and depth == 0:
                 break
-        return ("opaque", reason, " ".join(self.tokens[start:self.index]))
+        return ("opaque", reason, " ".join(self.tokens[start : self.index]))
 
     def statement(self):
         token = self.peek()
@@ -297,9 +312,7 @@ class Parser:
                         self.take(",")
                         patterns.append(self.expression(PRECEDENCE["||"] + 1))
                     self.take("=>")
-                    arms.append(
-                        (patterns, self.statements(("when", "otherwise", "end")))
-                    )
+                    arms.append((patterns, self.statements(("when", "otherwise", "end"))))
                 else:
                     self.take("=>")
                     other = self.statements(("end",))
@@ -317,8 +330,7 @@ class Parser:
             return ("end-of-decode", reason)
         # Assignment or procedure call.
         start = self.index
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token or "") and \
-                self.peek(1) == "=":
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token or "") and self.peek(1) == "=":
             name = self.take()
             self.take("=")
             value = self.expression()
@@ -340,7 +352,7 @@ class Parser:
         body = self.statements(("end",))
         self.take("end")
         self.take(";")
-        return ("loop", " ".join(self.tokens[start:self.index]), body)
+        return ("loop", " ".join(self.tokens[start : self.index]), body)
 
 
 def parse_statements(text: str) -> list:
@@ -510,8 +522,12 @@ class Evaluator:
             b = _bits_of(right, op)
             if a.width != b.width:
                 raise AslError(f"{op} of different widths")
-            value = {"AND": a.value & b.value, "OR": a.value | b.value,
-                     "EOR": a.value ^ b.value, "XOR": a.value ^ b.value}[op]
+            value = {
+                "AND": a.value & b.value,
+                "OR": a.value | b.value,
+                "EOR": a.value ^ b.value,
+                "XOR": a.value ^ b.value,
+            }[op]
             return Bits(a.width, value)
         a = _int_of(left, op)
         b = _int_of(right, op)
@@ -649,9 +665,7 @@ class Evaluator:
                 value = self.evaluate(test)
                 if isinstance(value, Opaque):
                     if _ends_in_undefined(body) or _assigns(body):
-                        raise AslError(
-                            f"decode decision depends on {value.reason}"
-                        )
+                        raise AslError(f"decode decision depends on {value.reason}")
                     continue
                 if _bool_of(value, "if"):
                     self.run(body)
@@ -662,9 +676,7 @@ class Evaluator:
             for patterns, body in statement[2]:
                 if isinstance(selector, Opaque):
                     if _ends_in_undefined(body) or _assigns(body):
-                        raise AslError(
-                            f"decode case depends on {selector.reason}"
-                        )
+                        raise AslError(f"decode case depends on {selector.reason}")
                     continue
                 if any(_equal(selector, self.evaluate(p)) for p in patterns):
                     self.run(body)
@@ -714,8 +726,7 @@ def _assigns(statements: list) -> bool:
         if statement[0] in ("assign", "let", "declare", "opaque"):
             return True
         if statement[0] == "if" and (
-            any(_assigns(body) for _test, body in statement[1])
-            or _assigns(statement[2])
+            any(_assigns(body) for _test, body in statement[1]) or _assigns(statement[2])
         ):
             return True
         if statement[0] == "case" and (

@@ -31,7 +31,8 @@ if(TARGET uml-virtio-gpu AND TARGET uml-vnc-smoke-client)
         LABELS gpu;vnc
         TIMEOUT ${_uml_vnc_smoke_test_timeout}
         PROCESSORS 1
-        RESOURCE_GROUPS gpus:1)
+        RESOURCE_GROUPS gpus:1
+    )
     unset(_uml_vnc_smoke_wedge_timeout)
     unset(_uml_vnc_smoke_test_timeout)
 endif()

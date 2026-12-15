@@ -1,39 +1,41 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 02:36:58 +0900
+Date: Thu, 3 Dec 2026 21:17:41 +0900
 Subject: [PATCH] kosmickrisp: reinterpret a mismatched fragment output, do not
  convert it
 
-A fragment output whose numeric type disagrees with its colour attachment
-cannot come from a SPIR-V module that declares them consistently, because
-SPIR-V requires the declaration to match. It comes from a shader that was
-translated from an interface which allowed the disagreement, and there the
-output register holds the bit pattern the attachment is meant to receive:
-Mesa's own blit and clear shaders declare a float output and move raw
-texels through it, because that is what TGSI outputs are. Hardware stores
-those bits.
+A fragment output whose numeric type disagrees with its colour
+attachment cannot come from a SPIR-V module that declares them
+consistently, because SPIR-V requires the declaration to match. It comes
+from a shader that was translated from an interface which allowed the
+disagreement, and there the output register holds the bit pattern the
+attachment is meant to receive: Mesa's own blit and clear shaders
+declare a float output and move raw texels through it, because that is
+what TGSI outputs are. Hardware stores those bits.
 
-The pass instead inserted a numeric conversion, so the attachment received
-the magnitude of a bit pattern. glCopyImageSubData between two formats of
-one GL copy view class goes through Mesa's blitter with both sides viewed
-as R32G32B32A32_UINT, and every texel arrived converted: the float 2.0
-landed in the integer attachment as the integer 2, and an 8-bit integer
-copy arrived as zero because the source bits read as a denormal.
+The pass instead inserted a numeric conversion, so the attachment
+received the magnitude of a bit pattern. glCopyImageSubData between two
+formats of one GL copy view class goes through Mesa's blitter with both
+sides viewed as R32G32B32A32_UINT, and every texel arrived converted:
+the float 2.0 landed in the integer attachment as the integer 2, and an
+8-bit integer copy arrived as zero because the source bits read as a
+denormal.
 
-Retype the store and let the backend reinterpret the value, which is also
-what the Metal output struct already expected.
+Retype the store and let the backend reinterpret the value, which is
+also what the Metal output struct already expected.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Keep the upstream depth-output helper beside the fragment-output
+reinterpretation.
 ---
  .../compiler/msl_nir_lower_common.c           | 76 +++++++------------
  1 file changed, 28 insertions(+), 48 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/msl_nir_lower_common.c b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-index d3b0aaff248a874ebd48f71c5981b1b5d15bfa50..d6186ee758bfd2c54b9689814f323e57da39dcc6 100644
+index 766986e8d097c7c325517f2142a1a6855cbbf7bb..22bca0b262637688e63acd9d8dcce12c6c4ae850 100644
 --- a/src/kosmickrisp/compiler/msl_nir_lower_common.c
 +++ b/src/kosmickrisp/compiler/msl_nir_lower_common.c
-@@ -41,6 +41,17 @@ msl_nir_fs_remove_depth_write(nir_builder *b, nir_intrinsic_instr *intrin,
-    return false;
+@@ -50,6 +50,17 @@ msl_nir_fs_remove_depth_write(nir_shader *s)
+    return progress;
  }
  
 +/* A fragment output whose type disagrees with its attachment only ever
@@ -50,7 +52,7 @@ index d3b0aaff248a874ebd48f71c5981b1b5d15bfa50..d6186ee758bfd2c54b9689814f323e57
  static bool
  fs_force_output_type(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
  {
-@@ -54,55 +65,24 @@ fs_force_output_type(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
+@@ -63,55 +74,24 @@ fs_force_output_type(nir_builder *b, nir_intrinsic_instr *intrin, void *data)
     enum pipe_format *render_target_formats = (enum pipe_format *)data;
     enum pipe_format format =
        render_target_formats[io.location - FRAG_RESULT_DATA0];

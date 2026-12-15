@@ -26,11 +26,16 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = importlib.util.spec_from_file_location("android_instance", ROOT / "tools/android_instance.py")
+SPEC = importlib.util.spec_from_file_location(
+    "android_instance", ROOT / "tools/android_instance.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 android_instance = importlib.util.module_from_spec(SPEC)
 sys.modules["android_instance"] = android_instance
 SPEC.loader.exec_module(android_instance)
+sys.path.insert(0, str(ROOT / "tests/tooling/android"))
+import key_store_cases  # noqa: E402
+
 VECTORS = ROOT / "android/lineage-24/support/instance/update-decisions.json"
 NOW = datetime.datetime(2026, 11, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -94,12 +99,14 @@ class DecisionVectors(unittest.TestCase):
                     state_for(case["instance"]),
                     case["data_disk"],
                     case["snapshot"],
-                    release(**{
-                        "release_id": case["release"]["release_id"],
-                        "build": case["release"]["build_number"],
-                        "sha": case["release"]["system_disk_sha256"],
-                        "layout": case["release"]["data_layout"],
-                    }),
+                    release(
+                        **{
+                            "release_id": case["release"]["release_id"],
+                            "build": case["release"]["build_number"],
+                            "sha": case["release"]["system_disk_sha256"],
+                            "layout": case["release"]["data_layout"],
+                        }
+                    ),
                     flags,
                 )
                 self.assertEqual(decision.action, case["expect"])
@@ -125,19 +132,31 @@ class BuildOrder(unittest.TestCase):
         last = android_instance.LEGACY_BUILD_LAST
         order = android_instance.build_order
         ascending = [
-            first, first + 1, 2026110805, 2026110817, last,
-            1, 26, 27, 10_000, first - 1, last + 1, 9_999_999_999,
+            first,
+            first + 1,
+            2026110805,
+            2026110817,
+            last,
+            1,
+            26,
+            27,
+            10_000,
+            first - 1,
+            last + 1,
+            9_999_999_999,
         ]
         keys = [order(number) for number in ascending]
         self.assertEqual(len(set(keys)), len(keys))
         for position, key in enumerate(keys):
-            for other in keys[position + 1:]:
+            for other in keys[position + 1 :]:
                 self.assertLess(key, other)
 
     def test_the_range_has_two_edges(self) -> None:
         order = android_instance.build_order
-        self.assertEqual((android_instance.LEGACY_BUILD_FIRST, android_instance.LEGACY_BUILD_LAST),
-                         (2026110800, 2026110899))
+        self.assertEqual(
+            (android_instance.LEGACY_BUILD_FIRST, android_instance.LEGACY_BUILD_LAST),
+            (2026110800, 2026110899),
+        )
         # Both edges are in the range; the numbers just outside it are not.
         self.assertEqual(order(2026110800)[0], order(2026110899)[0])
         self.assertNotEqual(order(2026110799)[0], order(2026110800)[0])
@@ -152,7 +171,10 @@ class TransitionVectors(unittest.TestCase):
         document = json.loads(VECTORS.read_text(encoding="utf-8"))
         self.assertTrue(document["transitions"])
         for case in document["transitions"]:
-            with self.subTest(case["name"]), tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
+            with (
+                self.subTest(case["name"]),
+                tempfile.TemporaryDirectory(prefix="android-instance-") as temporary,
+            ):
                 instance = Path(temporary) / "instance"
                 state = state_for(case["instance"])
                 if state is not None:
@@ -160,12 +182,14 @@ class TransitionVectors(unittest.TestCase):
                     (instance / "data.img").write_bytes(b"guest data")
                 if case["snapshot"]:
                     (instance / "data.img.pre-rel-b").write_bytes(b"snapshot")
-                target = release(**{
-                    "release_id": case["release"]["release_id"],
-                    "build": case["release"]["build_number"],
-                    "sha": case["release"]["system_disk_sha256"],
-                    "layout": case["release"]["data_layout"],
-                })
+                target = release(
+                    **{
+                        "release_id": case["release"]["release_id"],
+                        "build": case["release"]["build_number"],
+                        "sha": case["release"]["system_disk_sha256"],
+                        "layout": case["release"]["data_layout"],
+                    }
+                )
                 expect = case["expect"]
                 if case["event"] == "boot_completed" and expect == "refused":
                     with self.assertRaises(android_instance.InstanceError):
@@ -202,9 +226,18 @@ class InstanceFiles(unittest.TestCase):
             document = json.loads((instance / "instance.json").read_text())
             self.assertEqual(
                 set(document),
-                {"schema", "data_layout", "release_id", "build_fingerprint",
-                 "build_incremental", "system_disk_sha256", "created_with",
-                 "last_booted", "last_completed", "pending_update"},
+                {
+                    "schema",
+                    "data_layout",
+                    "release_id",
+                    "build_fingerprint",
+                    "build_incremental",
+                    "system_disk_sha256",
+                    "created_with",
+                    "last_booted",
+                    "last_completed",
+                    "pending_update",
+                },
             )
             self.assertEqual(document["last_booted"], "2026-11-01T12:00:00Z")
             self.assertEqual(document["build_incremental"], "100")
@@ -236,14 +269,10 @@ class InstanceFiles(unittest.TestCase):
             self.assertEqual(state.created_with, "rel-a")
             self.assertEqual(state.pending_update["from"]["release_id"], "rel-a")
             self.assertEqual(state.pending_update["from"]["build_incremental"], "100")
-            self.assertEqual(
-                (instance / "data.img.pre-rel-b").read_bytes(), b"guest data"
-            )
+            self.assertEqual((instance / "data.img.pre-rel-b").read_bytes(), b"guest data")
             # The snapshot is a clone: changing the disk leaves it alone.
             (instance / "data.img").write_bytes(b"changed")
-            self.assertEqual(
-                (instance / "data.img.pre-rel-b").read_bytes(), b"guest data"
-            )
+            self.assertEqual((instance / "data.img.pre-rel-b").read_bytes(), b"guest data")
             done = android_instance.complete(
                 instance, release("rel-b", 200, "b" * 64), now=lambda: NOW
             )
@@ -282,9 +311,7 @@ class InstanceFiles(unittest.TestCase):
             self.assertEqual(state.release_id, "rel-b")
             self.assertEqual(state.pending_update["from"]["release_id"], "rel-a")
             self.assertEqual(state.created_with, "rel-a")
-            self.assertEqual(
-                (instance / "data.img.pre-rel-b").read_bytes(), b"guest data"
-            )
+            self.assertEqual((instance / "data.img.pre-rel-b").read_bytes(), b"guest data")
 
     def test_a_newer_release_restores_an_unfinished_update_before_starting(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
@@ -310,7 +337,9 @@ class InstanceFiles(unittest.TestCase):
         # and boots, the host is killed before Android powers off, r15 starts
         # again, and r16 arrives.
         r13, r15, r16 = (
-            release("r13", 13, "a" * 64), release("r15", 15, "b" * 64), release("r16", 16, "c" * 64),
+            release("r13", 13, "a" * 64),
+            release("r15", 15, "b" * 64),
+            release("r16", 16, "c" * 64),
         )
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
             instance = Path(temporary) / "instance"
@@ -330,17 +359,22 @@ class InstanceFiles(unittest.TestCase):
             (instance / "data.img").write_bytes(b"r15 upgraded data and a month of user data")
             decision, state = self.apply(instance, r16)
             self.assertEqual(decision.action, "update")
-            self.assertEqual((instance / "data.img").read_bytes(), b"r15 upgraded data and a month of user data")
+            self.assertEqual(
+                (instance / "data.img").read_bytes(), b"r15 upgraded data and a month of user data"
+            )
             # r16 takes its own snapshot of the data as it is, and r15's is gone.
             self.assertEqual(
-                (instance / "data.img.pre-r16").read_bytes(), b"r15 upgraded data and a month of user data"
+                (instance / "data.img.pre-r16").read_bytes(),
+                b"r15 upgraded data and a month of user data",
             )
             self.assertFalse((instance / "data.img.pre-r15").exists())
             self.assertEqual(state.pending_update["from"]["release_id"], "r15")
 
     def test_an_update_that_never_booted_is_still_restored_by_the_next_release(self) -> None:
         r13, r15, r16 = (
-            release("r13", 13, "a" * 64), release("r15", 15, "b" * 64), release("r16", 16, "c" * 64),
+            release("r13", 13, "a" * 64),
+            release("r15", 15, "b" * 64),
+            release("r16", 16, "c" * 64),
         )
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
             instance = Path(temporary) / "instance"
@@ -387,9 +421,7 @@ class InstanceFiles(unittest.TestCase):
             # A release older than the restored data's: the restore happens,
             # then the release is refused as the downgrade it is.
             with self.assertRaises(android_instance.InstanceError):
-                self.apply(
-                    instance, release("rel-0", 50, "0" * 64), restore_snapshot=True
-                )
+                self.apply(instance, release("rel-0", 50, "0" * 64), restore_snapshot=True)
 
     def test_migration_needs_a_registered_step(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
@@ -402,9 +434,7 @@ class InstanceFiles(unittest.TestCase):
             with mock.patch.dict(
                 android_instance.MIGRATIONS, {(1, 2): lambda disk: steps.append(disk.read_bytes())}
             ):
-                decision, state = self.apply(
-                    instance, release("rel-b", 200, "b" * 64, layout=2)
-                )
+                decision, state = self.apply(instance, release("rel-b", 200, "b" * 64, layout=2))
             self.assertEqual(decision.action, "migrate")
             self.assertEqual(steps, [b"guest data"])
             self.assertEqual(state.data_layout, 2)
@@ -430,8 +460,7 @@ class InstanceFiles(unittest.TestCase):
         # keeps in the file beside it (its name starts with the identity file's)
         # go the same way.
         content = (
-            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, '
-            '"serialno": "0123456789abcdef"}\n'
+            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}\n'
         )
         bluetooth_content = (
             '{"bluetooth_address": "0a:51:62:73:84:95", "bluetooth_salt": "' + "ab" * 32 + '", '
@@ -441,7 +470,9 @@ class InstanceFiles(unittest.TestCase):
             instance = Path(temporary) / "instance"
             first = release("rel-a", build=100, sha="a" * 64)
             second = release("rel-b", build=200)
-            android_instance.apply(instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW)
+            android_instance.apply(
+                instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW
+            )
             (instance / "data.img").write_bytes(b"android data")
             identity = instance / android_instance.IDENTITY_FILE
             bluetooth = instance / (android_instance.IDENTITY_FILE + ".bluetooth")
@@ -455,27 +486,36 @@ class InstanceFiles(unittest.TestCase):
             def decide(rel, **flags):
                 state = android_instance.read_state(instance)
                 return android_instance.decide(
-                    state, (instance / "data.img").exists(),
-                    any(instance.glob(android_instance.SNAPSHOT_PREFIX + "*")), rel,
-                    android_instance.Flags(**flags))
+                    state,
+                    (instance / "data.img").exists(),
+                    any(instance.glob(android_instance.SNAPSHOT_PREFIX + "*")),
+                    rel,
+                    android_instance.Flags(**flags),
+                )
 
             android_instance.apply(instance, second, decide(second), now=lambda: NOW)
             unchanged("an update")
             android_instance.apply(instance, second, decide(second, retry=True), now=lambda: NOW)
             unchanged("a retry")
             # The restore puts the data back and then updates again, as the rules say.
-            android_instance.apply(instance, second, decide(second, restore_snapshot=True), now=lambda: NOW)
+            android_instance.apply(
+                instance, second, decide(second, restore_snapshot=True), now=lambda: NOW
+            )
             unchanged("a restore")
             android_instance.complete(instance, second, now=lambda: NOW)
             android_instance.apply(instance, second, decide(second), now=lambda: NOW)
             unchanged("a start")
 
-            leftovers = [instance / (android_instance.IDENTITY_FILE + ".tmp-123"),
-                         instance / (android_instance.IDENTITY_FILE + ".bluetooth.tmp-124-0a1b2c3d")]
+            leftovers = [
+                instance / (android_instance.IDENTITY_FILE + ".tmp-123"),
+                instance / (android_instance.IDENTITY_FILE + ".bluetooth.tmp-124-0a1b2c3d"),
+            ]
             for leftover in leftovers:
                 leftover.write_text("half", encoding="utf-8")
             android_instance.apply(instance, second, decide(second, reset=True), now=lambda: NOW)
-            self.assertFalse(any(path.exists() for path in [identity, bluetooth, *leftovers]), "a reset")
+            self.assertFalse(
+                any(path.exists() for path in [identity, bluetooth, *leftovers]), "a reset"
+            )
 
             (instance / "data.img").write_bytes(b"android data")
             identity.write_text(content, encoding="utf-8")
@@ -485,28 +525,33 @@ class InstanceFiles(unittest.TestCase):
             decision = decide(second)
             self.assertEqual(decision.action, "create")
             android_instance.apply(instance, second, decision, now=lambda: NOW)
-            self.assertFalse(any(path.exists() for path in [identity, bluetooth, leftovers[1]]),
-                             "a data disk that is gone")
+            self.assertFalse(
+                any(path.exists() for path in [identity, bluetooth, leftovers[1]]),
+                "a data disk that is gone",
+            )
 
     def test_a_reset_waits_for_a_start_that_holds_the_installation(self) -> None:
         # A start prepares the data disk and makes its identity under the
         # installation's lock; a reset that interleaves would leave the identity
         # the start made after it deleted the one before. The reset runs after.
         content = (
-            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, '
-            '"serialno": "0123456789abcdef"}\n'
+            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}\n'
         )
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
             instance = Path(temporary) / "instance"
             first = release("rel-a", build=100, sha="a" * 64)
-            android_instance.apply(instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW)
+            android_instance.apply(
+                instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW
+            )
             (instance / "data.img").write_bytes(b"android data")
             identity = instance / android_instance.IDENTITY_FILE
             holding = threading.Event()
 
             def start() -> None:
                 # The emulator's side: its own open of the lock file, as another process has.
-                descriptor = os.open(instance / android_instance.LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+                descriptor = os.open(
+                    instance / android_instance.LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600
+                )
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX)
                     holding.set()
@@ -519,13 +564,90 @@ class InstanceFiles(unittest.TestCase):
             starter.start()
             self.assertTrue(holding.wait(10))
             state = android_instance.read_state(instance)
-            reset = android_instance.decide(state, True, False, first, android_instance.Flags(reset=True))
+            reset = android_instance.decide(
+                state, True, False, first, android_instance.Flags(reset=True)
+            )
             began = time.monotonic()
             android_instance.apply(instance, first, reset, now=lambda: NOW)
             starter.join()
-            self.assertGreaterEqual(time.monotonic() - began, 0.3, "the reset did not wait for the start")
-            self.assertFalse(identity.exists(), "the reset left the identity a start made meanwhile")
-            self.assertTrue((instance / android_instance.LOCK_FILE).exists(), "the lock file was removed")
+            self.assertGreaterEqual(
+                time.monotonic() - began, 0.3, "the reset did not wait for the start"
+            )
+            self.assertFalse(
+                identity.exists(), "the reset left the identity a start made meanwhile"
+            )
+            self.assertTrue(
+                (instance / android_instance.LOCK_FILE).exists(), "the lock file was removed"
+            )
+
+    def test_an_apply_refuses_a_folder_that_became_locked_after_it_was_decided(self) -> None:
+        # A restore can put a locked installation at the path between the plan
+        # and the apply, or while the apply waits for the installation lock: the
+        # mutation boundary checks again, so no action deletes or rewrites it.
+        layouts = {
+            "schema 3 record": {
+                "data.img": b"locked guest data",
+                "instance.json": b'{"schema": 3, "key_store": {"store": "x"}}',
+                "keystore.json": b"{}",
+            },
+            "key files beside an ordinary record": {
+                "data.img": b"locked guest data",
+                "keystore.json": b"{}",
+            },
+        }
+        for layout, locked_files in layouts.items():
+            for action in ("reset", "create", "restore", "boot", "update", "retry"):
+                with (
+                    self.subTest(f"{action}: {layout}"),
+                    tempfile.TemporaryDirectory(prefix="android-instance-") as temporary,
+                ):
+                    instance = Path(temporary) / "instance"
+                    target = release("rel-a", 100, "a" * 64)
+                    self.apply(instance, target)
+                    (instance / "data.img").write_bytes(b"unlocked guest data")
+                    decision = android_instance.Decision(action, "decided on the unlocked folder")
+                    for name, content in locked_files.items():
+                        (instance / name).write_bytes(content)
+                    before = {entry.name: entry.read_bytes() for entry in instance.iterdir()}
+                    with self.assertRaises(android_instance.InstanceError) as raised:
+                        android_instance.apply(instance, target, decision, now=lambda: NOW)
+                    self.assertEqual(str(raised.exception), android_instance.LOCKED_MESSAGE)
+                    self.assertEqual(
+                        {entry.name: entry.read_bytes() for entry in instance.iterdir()}, before
+                    )
+
+    def test_an_apply_waiting_for_the_lock_sees_a_folder_locked_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
+            instance = Path(temporary) / "instance"
+            target = release("rel-a", 100, "a" * 64)
+            self.apply(instance, target)
+            (instance / "data.img").write_bytes(b"unlocked guest data")
+            reset = android_instance.Decision("reset", "decided before the restore")
+            holding = threading.Event()
+
+            def restore_locked_installation() -> None:
+                descriptor = os.open(
+                    instance / android_instance.LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600
+                )
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                    holding.set()
+                    time.sleep(0.3)
+                    (instance / "data.img").write_bytes(b"locked guest data")
+                    (instance / "keystore.json").write_bytes(b"{}")
+                finally:
+                    os.close(descriptor)
+
+            restorer = threading.Thread(target=restore_locked_installation)
+            restorer.start()
+            self.assertTrue(holding.wait(10))
+            try:
+                with self.assertRaises(android_instance.InstanceError):
+                    android_instance.apply(instance, target, reset, now=lambda: NOW)
+            finally:
+                restorer.join()
+            self.assertEqual((instance / "data.img").read_bytes(), b"locked guest data")
+            self.assertTrue((instance / "keystore.json").exists())
 
     def test_the_lock_is_waited_for_with_a_limit_and_is_reentrant(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
@@ -560,8 +682,7 @@ class InstanceFiles(unittest.TestCase):
         # applies its decision and its emulator makes the disk and the identity;
         # the second then takes the lock and must not delete what the first made.
         content = (
-            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, '
-            '"serialno": "0123456789abcdef"}\n'
+            '{"ethernet_mac": "02:aa:bb:cc:dd:ee", "schema": 1, "serialno": "0123456789abcdef"}\n'
         )
         with tempfile.TemporaryDirectory(prefix="android-instance-") as temporary:
             instance = Path(temporary) / "instance"
@@ -582,7 +703,9 @@ class InstanceFiles(unittest.TestCase):
             # What is decided afresh is a plain boot, and a person's reset still deletes.
             state = android_instance.read_state(instance)
             self.assertEqual(android_instance.decide(state, True, False, rel).action, "boot")
-            reset = android_instance.decide(state, True, False, rel, android_instance.Flags(reset=True))
+            reset = android_instance.decide(
+                state, True, False, rel, android_instance.Flags(reset=True)
+            )
             android_instance.apply(instance, rel, reset, now=lambda: NOW)
             self.assertFalse((instance / "data.img").exists() or identity.exists())
 
@@ -591,13 +714,22 @@ class InstanceFiles(unittest.TestCase):
             instance = Path(temporary) / "instance"
             first = release("rel-a", build=100, sha="a" * 64)
             second = release("rel-b", build=200)
-            android_instance.apply(instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW)
+            android_instance.apply(
+                instance, first, android_instance.decide(None, False, False, first), now=lambda: NOW
+            )
             (instance / "data.img").write_bytes(b"data before the update")
             state = android_instance.read_state(instance)
-            android_instance.apply(instance, second, android_instance.decide(state, True, False, second), now=lambda: NOW)
+            android_instance.apply(
+                instance,
+                second,
+                android_instance.decide(state, True, False, second),
+                now=lambda: NOW,
+            )
             (instance / "data.img").write_bytes(b"data after the update")
             state = android_instance.read_state(instance)
-            restore = android_instance.decide(state, True, True, second, android_instance.Flags(restore_snapshot=True))
+            restore = android_instance.decide(
+                state, True, True, second, android_instance.Flags(restore_snapshot=True)
+            )
             self.assertEqual(restore.action, "restore")
             # The update boots to completion before the restore takes the lock.
             android_instance.complete(instance, second, now=lambda: NOW)
@@ -624,7 +756,9 @@ class InstanceFiles(unittest.TestCase):
             manifest = {
                 "release_id": "rel-a",
                 "android": {
-                    "fingerprint": "fp", "build_number": 7, "security_patch": "2026-10-05",
+                    "fingerprint": "fp",
+                    "build_number": 7,
+                    "security_patch": "2026-10-05",
                 },
             }
             layout = {
@@ -638,8 +772,14 @@ class InstanceFiles(unittest.TestCase):
             (root / "guest/partition-layout.json").write_text(json.dumps(layout))
             identity = android_instance.read_release(root)
             self.assertEqual(identity.identity()["build_incremental"], "7")
-            self.assertEqual((identity.minimum_gib, identity.default_gib, identity.maximum_gib), (4, 8, 64))
-            for key, value in (("build_number", 0), ("build_number", "7"), ("release_id", "Bad Id")):
+            self.assertEqual(
+                (identity.minimum_gib, identity.default_gib, identity.maximum_gib), (4, 8, 64)
+            )
+            for key, value in (
+                ("build_number", 0),
+                ("build_number", "7"),
+                ("release_id", "Bad Id"),
+            ):
                 broken = json.loads(json.dumps(manifest))
                 if key == "release_id":
                     broken[key] = value
@@ -651,6 +791,43 @@ class InstanceFiles(unittest.TestCase):
             (root / "release-manifest.json").write_text("{}")
             with self.assertRaises(android_instance.InstanceError):
                 android_instance.read_release(root)
+
+
+class LockedFolderCases(unittest.TestCase):
+    """The cases the macOS launcher's reader of a guest folder is tested against too: this
+    reader refuses a key store file and a record of schema 3, and leaves any other record to the
+    record's own parser."""
+
+    def folder(self, root: Path, files: dict[str, bytes]) -> Path:
+        folder = root / "guest"
+        folder.mkdir()
+        for name, content in files.items():
+            (folder / name).write_bytes(content)
+        return folder
+
+    def test_each_file_name_is_a_key_store_file_or_not_as_the_cases_say(self) -> None:
+        names, _ = key_store_cases.read()
+        for case in names:
+            with (
+                self.subTest(case.name),
+                tempfile.TemporaryDirectory(prefix="android-cases-") as temporary,
+            ):
+                folder = self.folder(Path(temporary), {"data.img": b"x", case.name: b"{}"})
+                self.assertEqual(android_instance.locked_folder(folder) is not None, case.locked)
+
+    def test_each_record_is_locked_or_free_as_the_cases_say(self) -> None:
+        _, records = key_store_cases.read()
+        for case in records:
+            with (
+                self.subTest(case.name),
+                tempfile.TemporaryDirectory(prefix="android-cases-") as temporary,
+            ):
+                folder = self.folder(Path(temporary), {"data.img": b"x"})
+                key_store_cases.lay_out(folder, case)
+                reason = android_instance.locked_folder(folder)
+                self.assertEqual(reason is not None, case.tools_locked, reason)
+                if reason is not None:
+                    self.assertEqual(reason, android_instance.LOCKED_MESSAGE)
 
 
 if __name__ == "__main__":

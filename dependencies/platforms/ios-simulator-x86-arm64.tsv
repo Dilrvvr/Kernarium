@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+field	value
+format	2
+platform	ios-simulator
+architecture	arm64
+deployment_target	26.0
+linkage	static
+components	fex
+libraries	softfloat_3e,cephes_128bit
+source_manifest	dependencies/manifest.tsv
+common_recipe	ios-x86-v1
+defines:libsoftfloat_3e.a	_extF80_add,_f64_to_extF80
+defines:libcephes_128bit.a	_F128_MACHEPL,_cephes_f128_atanl
+sha256:include/SoftFloat-3e/opts-GCC.h	b3766ad02173012a8b58df2c43b424dc387fbca241104b931e91365f59b36001
+sha256:include/SoftFloat-3e/platform.h	cc06e83d108e82c6261f78ce2e61e5cc1d97b1cc58c2a85fac669fb7537e7813
+sha256:include/SoftFloat-3e/primitiveTypes.h	ab4e4209a90b07dcc7600636dcf1c04f910ba4ff63d0eec64b0141769c16a221
+sha256:include/SoftFloat-3e/softfloat.h	64a1ffe11865706b5dabe7dce03880bc95dcfdea030b80d19a484c97dce9bc5e
+sha256:include/SoftFloat-3e/softfloat_types.h	da6ff75095f5d42adc95e94574d0180fccbdfd2d7b9a42e1efc1af55ad64b2a7
+sha256:include/cephes_128bit.h	3cb3eea4bd408757fcdc90dd986a54fc4db3bf1835eb428a6e1a68258ffdddfb
+sha256:share/uml-dependencies/licenses/fex/LICENSE	f34a779f56b36d22b20e1b990d23e583a6a7ca071331925fa46156441c77a1ee
+sha256:share/uml-dependencies/licenses/fex/cephes-LICENSE	edf1440b625e6d434a986cdb535c702001afab8959d94ce6275441a58cfd0ebb

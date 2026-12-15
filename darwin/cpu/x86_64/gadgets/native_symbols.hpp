@@ -7,9 +7,8 @@ extern "C" {
 void uml_x86_64_gadget_block_exit();
 void uml_x86_64_gadget_block_exit_linked();
 void uml_x86_64_gadget_nop();
-void uml_x86_64_gadget_extended_state_fxsave();
+void uml_x86_64_gadget_extended_state_save();
 void uml_x86_64_gadget_extended_state_fxrstor();
-void uml_x86_64_gadget_extended_state_xsave();
 void uml_x86_64_gadget_extended_state_xrstor();
 void uml_x86_64_gadget_x87_emms();
 void uml_x86_64_gadget_x87_nop();

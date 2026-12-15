@@ -15,6 +15,17 @@ private func release(
     )
 }
 
+/// A value a hook can change while the file calls, which are `Sendable`, hold it.
+private final class Box<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 private func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("andarium-instance-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -303,6 +314,67 @@ struct InstanceFileTests {
         try files.complete(release: numbered)
         #expect(try files.decide(for: old).action == .refuseDowngrade)
         #expect(try files.decide(for: release("rel-c", build: 27, sha: String(repeating: "c", count: 64))).action == .update)
+    }
+
+    /// The record of a finished update is visible before its directory flush;
+    /// when that flush fails the call throws, and the retry finds a record with
+    /// no pending update. The copy of the data from before the update must
+    /// still go, once the record is durable.
+    @Test(arguments: ["booted", "complete"])
+    func anUpdateWhoseRecordFailedToFlushLosesItsCopyOnTheRetry(_ ending: String) throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
+        let r13 = release("r13", build: 13, sha: String(repeating: "a", count: 64))
+        let r15 = release("r15", build: 15, sha: String(repeating: "b", count: 64))
+        try files.apply(try files.decide(for: r13), release: r13)
+        try Data("data written on r13".utf8).write(to: files.data)
+        try files.complete(release: r13)
+        try files.apply(try files.decide(for: r15), release: r15)
+        let copy = files.snapshot(for: "r15")
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+
+        let failing = Box(true)
+        var io = SnapshotFileOperations.live
+        let live = io.flush
+        io.flush = { url in
+            if failing.value, url.path == files.directory.path { throw POSIXError(.EIO) }
+            try live(url)
+        }
+        let flaky = InstanceFiles(directory: files.directory, io: io)
+        func end() throws {
+            if ending == "booted" { try flaky.booted(release: r15) } else { try flaky.complete(release: r15) }
+        }
+        // The record is renamed into place and then the flush throws.
+        #expect(throws: POSIXError.self) { try end() }
+        #expect(try files.readState()?.pendingUpdate == nil)
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+        // A retry whose flush fails again leaves the copy: the record is not durable yet.
+        #expect(throws: POSIXError.self) { try end() }
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+        failing.value = false
+        try end()
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        #expect(try Data(contentsOf: files.data) == Data("data written on r13".utf8))
+    }
+
+    /// With no copy there is nothing to wait for the record's durability over.
+    @Test func aBootWithNoUpdateCopyFlushesNothing() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = InstanceFiles(directory: root.appendingPathComponent("Guest"))
+        let r13 = release("r13", build: 13, sha: String(repeating: "a", count: 64))
+        try files.apply(try files.decide(for: r13), release: r13)
+        try files.booted(release: r13)
+        let flushes = Box(0)
+        var io = SnapshotFileOperations.live
+        let live = io.flush
+        io.flush = { url in
+            flushes.value += 1
+            try live(url)
+        }
+        try InstanceFiles(directory: files.directory, io: io).booted(release: r13)
+        #expect(flushes.value == 0)
     }
 
     /// The sequence that lost a week of user data: r13 settles, r15 updates and

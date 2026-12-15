@@ -91,9 +91,7 @@ def main() -> int:
 
     output.parent.mkdir(parents=True, exist_ok=True)
     tree_bytes = directory_bytes(root)
-    initial_bytes = aligned(
-        max(256 * MIB, (tree_bytes * 3) // 2 + 128 * MIB), MIB
-    )
+    initial_bytes = aligned(max(256 * MIB, (tree_bytes * 3) // 2 + 128 * MIB), MIB)
     with tempfile.TemporaryDirectory(prefix=f".{output.name}.", dir=output.parent) as name:
         temporary = Path(name)
         filesystem = temporary / "root.ext4"

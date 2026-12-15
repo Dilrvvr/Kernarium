@@ -9,19 +9,19 @@ usage: absent-feature-corpus.py [--features LIST] [--failing TSV]
                                 [--previous TSV] [--features LIST]
                                 DUMP LOG...
 
-The virtual CPU implements none of FEAT_MTE, FEAT_GCS, FEAT_CPA, FEAT_PAuth,
+The virtual CPU implements none of FEAT_MTE, FEAT_GCS, FEAT_CPA,
 and FEAT_EBF16, nor the memory extensions FEAT_LSE128, FEAT_THE
 and FEAT_D128, FEAT_LRCPC3, FEAT_LSCP, FEAT_LS64 with its _V and _ACCDATA
 forms, FEAT_LSFE, FEAT_LSUI, and FEAT_LOR, nor the FP/SIMD extensions FEAT_FP8
 with its dot-product, multiply-add, and matrix forms and FPMR,
 FEAT_F16F32DOT, FEAT_F16MM and FEAT_F16F32MM, FEAT_LUT, FEAT_FAMINMAX,
-FEAT_SM3, FEAT_SM4, and FEAT_FPRCVT, nor FEAT_CMPBR, FEAT_HBC, FEAT_SSBS,
-FEAT_XS, FEAT_WFxT, or any SVE or SME feature outside the SVE and SME
-profiles: their non-hint instructions are UNDEFINED, their hint-space
-instructions are NOPs, FPCR.EBF is RES0, and the ID registers report them
-absent. The producer checks predate that choice, and their harness enabled
-these features in most cases' state or ran their instructions, so this script
-rewrites a dump after export. For each named feature it
+FEAT_SM3, FEAT_SM4, and FEAT_FPRCVT, nor FEAT_CMPBR, FEAT_SSBS, FEAT_XS,
+FEAT_WFxT, or any SVE or SME feature outside the SVE and SME profiles: their
+non-hint instructions are UNDEFINED, their hint-space instructions are NOPs,
+FPCR.EBF is RES0, and the ID registers report them absent. The producer
+checks predate that choice, and their harness enabled these features in most
+cases' state or ran their instructions, so this script rewrites a dump after
+export. For each named feature it
 
 - drops every case that exercises the feature: one that uses its harness
   option, terminal event, or validator relation, or needs it natively without
@@ -94,6 +94,14 @@ top byte. TBI excludes the top byte from the address and the base is the
 instruction's only general register, so the architectural result is the kept
 one, except that a written-back base keeps its tag.
 
+FEAT_HBC was on this list until the virtual CPU implemented it: BC.cond is
+B.cond, and bc-cond-corpus.py writes its cases. The rewrite still drops the
+producer's FEAT_HBC cases from an export, as it always did (RETIRED_FEATURES):
+they came from a harness that enabled the feature, and the authored record
+replaces them with expectations of its own, so the export yields the producer
+cases of the accepted corpus. No arm64-absent-hbc record is written, and
+--authored-only drops the feature from the step of a dump made before.
+
 Run it on the output of lse2-alignment-corpus.py and --repack the result. A
 change of the encoding table or of the authored records alone needs no
 export: --authored-only rewrites the arm64-absent-<feature> records of a
@@ -140,10 +148,10 @@ sys.modules[_spec.name] = invalid_encoding
 _spec.loader.exec_module(invalid_encoding)
 
 SITE = "tools/arm64-tests/absent-feature-corpus.py"
-DEFAULT_FEATURES = ("mte", "gcs", "cpa", "pauth", "ebf16", "lse128",
+DEFAULT_FEATURES = ("mte", "gcs", "cpa", "ebf16", "lse128",
                     "the", "lrcpc3", "lscp", "ls64", "lsfe", "lsui", "lor",
                     "fp8", "f16f32dot", "f16mm", "lut", "faminmax", "sm3",
-                    "sm4", "fprcvt", "cmpbr", "hbc", "ssbs", "sme", "xs",
+                    "sm4", "fprcvt", "cmpbr", "ssbs", "sme", "xs",
                     "wfxt", "sve")
 SVC = 0xD400_0001
 # Native requirements that were only the producer JIT's host gates: both
@@ -216,21 +224,6 @@ FEATURES = {
         tokens=("cpa",),
         conditions=("FEAT_CPA",),
         fields=("cpa_enabled", "cpa_multiply_enabled")),
-    # FEAT_PAuth_LR stays as it was: unimplemented, with its non-hint
-    # encodings UNDEFINED and PACM a NOP, so its cases stay valid.
-    "pauth": Feature(
-        tokens=("pauth",),
-        conditions=("FEAT_PAuth",),
-        fields=("pointer_auth_keys", "pointer_authentication_enabled"),
-        validators=("permitted-transformed-branch-failure/v1",
-                    "permitted-transformed-code/v1",
-                    "permitted-transformed-generic/v1",
-                    "transformed-address-fault-state/v1"),
-        stripped_options=("enable_pointer_authentication",),
-        # The hint-space PAC*, AUT*, and XPACLRI forms signed, authenticated,
-        # or stripped in the producer state.
-        encodings=tuple((0xFFFF_FFFF, 0xD503_201F | immediate << 5)
-                        for immediate in (7, 8, 10, 12, 14, *range(24, 32)))),
     # FEAT_EBF16 changes no encoding. Its FPCR.EBF control is RES0, so BFDOT
     # and BFMMLA always take the standard behavior.
     "ebf16": Feature(
@@ -312,10 +305,6 @@ FEATURES = {
         tokens=("cmpbr",),
         conditions=("FEAT_CMPBR",),
         fields=()),
-    "hbc": Feature(
-        tokens=("hbc",),
-        conditions=("FEAT_HBC",),
-        fields=()),
     "ssbs": Feature(
         tokens=("ssbs",),
         conditions=("FEAT_SSBS",),
@@ -341,6 +330,34 @@ FEATURES = {
     "sve": Feature(
         tokens=("sve",),
         conditions=(),
+        fields=()),
+}
+
+# Features the virtual CPU implemented after the rewrite dropped their cases.
+# An export still holds the producer's cases for them, which ran the feature
+# natively under a harness that enabled it. They stay dropped, by the rules of
+# an absent feature (exercised_feature, encoding_feature), and the feature has
+# no arm64-absent record: the BC.cond and PAuth producers write their cases. They are
+# part of every Rewriter and of no --features list.
+RETIRED_FEATURES = {
+    # FEAT_PAuth_LR stays as it was: unimplemented, with its non-hint
+    # encodings UNDEFINED and PACM a NOP, so its cases stay valid.
+    "pauth": Feature(
+        tokens=("pauth",),
+        conditions=("FEAT_PAuth",),
+        fields=("pointer_auth_keys", "pointer_authentication_enabled"),
+        validators=("permitted-transformed-branch-failure/v1",
+                    "permitted-transformed-code/v1",
+                    "permitted-transformed-generic/v1",
+                    "transformed-address-fault-state/v1"),
+        stripped_options=("enable_pointer_authentication",),
+        # The hint-space PAC*, AUT*, and XPACLRI forms signed, authenticated,
+        # or stripped in the producer state.
+        encodings=tuple((0xFFFF_FFFF, 0xD503_201F | immediate << 5)
+                        for immediate in (7, 8, 10, 12, 14, *range(24, 32)))),
+    "hbc": Feature(
+        tokens=("hbc",),
+        conditions=("FEAT_HBC",),
         fields=()),
 }
 
@@ -410,38 +427,6 @@ UNDEFINED = {
         ("SUBPT", 0xDA02_2420), ("SUBPT SP", 0xDA1F_3FFF),
         ("MADDPT", 0x9B62_0C20), ("MADDPT XZR", 0x9B7F_7FFF),
         ("MSUBPT", 0x9B62_8C20), ("MSUBPT XZR", 0x9B7F_FFFF),
-    ),
-    "pauth": (
-        ("PACIA", 0xDAC1_0020), ("PACIA XZR SP", 0xDAC1_03FF),
-        ("PACIB", 0xDAC1_0420), ("PACIB SP", 0xDAC1_07FE),
-        ("PACDA", 0xDAC1_0820), ("PACDA XZR SP", 0xDAC1_0BFF),
-        ("PACDB", 0xDAC1_0C20), ("PACDB SP", 0xDAC1_0FFE),
-        ("AUTIA", 0xDAC1_1020), ("AUTIA XZR SP", 0xDAC1_13FF),
-        ("AUTIB", 0xDAC1_1420), ("AUTIB SP", 0xDAC1_17FE),
-        ("AUTDA", 0xDAC1_1820), ("AUTDA XZR SP", 0xDAC1_1BFF),
-        ("AUTDB", 0xDAC1_1C20), ("AUTDB SP", 0xDAC1_1FFE),
-        ("PACIZA", 0xDAC1_23E0), ("PACIZA XZR", 0xDAC1_23FF),
-        ("PACIZB", 0xDAC1_27E0), ("PACDZA", 0xDAC1_2BE0),
-        ("PACDZB", 0xDAC1_2FE0), ("AUTIZA", 0xDAC1_33E0),
-        ("AUTIZA XZR", 0xDAC1_33FF), ("AUTIZB", 0xDAC1_37E0),
-        ("AUTDZA", 0xDAC1_3BE0), ("AUTDZB", 0xDAC1_3FE0),
-        ("AUTDZB XZR", 0xDAC1_3FFF),
-        ("XPACI", 0xDAC1_43E0), ("XPACI XZR", 0xDAC1_43FF),
-        ("XPACD", 0xDAC1_47E0), ("XPACD XZR", 0xDAC1_47FF),
-        ("PACGA", 0x9AC2_3020), ("PACGA XZR SP", 0x9ADF_33FF),
-        ("BRAA", 0xD71F_0801), ("BRAA SP", 0xD71F_0BDF),
-        ("BRAB", 0xD71F_0C01), ("BLRAA", 0xD73F_0801),
-        ("BLRAA SP", 0xD73F_0BDF), ("BLRAB", 0xD73F_0C01),
-        ("BRAAZ", 0xD61F_081F), ("BRAAZ X30", 0xD61F_0BDF),
-        ("BRABZ", 0xD61F_0C1F), ("BLRAAZ", 0xD63F_081F),
-        ("BLRABZ X30", 0xD63F_0FDF),
-        ("RETAA", 0xD65F_0BFF), ("RETAB", 0xD65F_0FFF),
-        ("ERETAA", 0xD69F_0BFF), ("ERETAB", 0xD69F_0FFF),
-        ("LDRAA", 0xF820_0420), ("LDRAA minimum", 0xF860_0420),
-        ("LDRAA XZR SP maximum", 0xF83F_F7FF),
-        ("LDRAA pre", 0xF820_1C20), ("LDRAA pre SP minimum", 0xF860_0FE0),
-        ("LDRAB", 0xF8A0_0420), ("LDRAB XZR SP maximum", 0xF8BF_F7FF),
-        ("LDRAB pre", 0xF8FF_FC20),
     ),
     "lse128": (
         ("LDCLRP", 0x1921_1040), ("LDCLRPAL SP", 0x19FE_13FD),
@@ -606,11 +591,6 @@ UNDEFINED = {
         ("CBLO W imm", 0x757F_A007),
         ("CBEQ W imm", 0x75C0_2004), ("CBNE X imm", 0xF5FF_9FFE),
     ),
-    "hbc": (
-        ("BC.EQ", 0x5400_0030), ("BC.NE back", 0x54FF_FFF1),
-        ("BC.HS far", 0x547F_FFF2), ("BC.LT far back", 0x5480_001B),
-        ("BC.GT", 0x5400_005C), ("BC.AL", 0x5400_005E), ("BC.NV", 0x5400_005F),
-    ),
     "ssbs": (
         ("MSR SSBS 0", 0xD503_403F), ("MSR SSBS 1", 0xD503_413F),
     ),
@@ -638,15 +618,7 @@ TABLE_OPTIONS = {"sme": ("without_sme",), "sve": (),
                  "sm0_family": ("without_sme",)}
 HINTS = {
     "gcs": (("GCSB DSYNC", 0xD503_227F), ("CHKFEAT X16", 0xD503_251F)),
-    "pauth": (
-        ("XPACLRI", 0xD503_20FF), ("PACIA1716", 0xD503_211F),
-        ("PACIB1716", 0xD503_215F), ("AUTIA1716", 0xD503_219F),
-        ("AUTIB1716", 0xD503_21DF), ("PACIAZ", 0xD503_231F),
-        ("PACIASP", 0xD503_233F), ("PACIBZ", 0xD503_235F),
-        ("PACIBSP", 0xD503_237F), ("AUTIAZ", 0xD503_239F),
-        ("AUTIASP", 0xD503_23BF), ("AUTIBZ", 0xD503_23DF),
-        ("AUTIBSP", 0xD503_23FF),
-    ),
+
 }
 
 
@@ -671,6 +643,7 @@ def is_hint(value: int) -> bool:
 class Rewriter:
     def __init__(self, features: tuple[str, ...]) -> None:
         self.features = {name: FEATURES[name] for name in features}
+        self.features.update(RETIRED_FEATURES)
         self.classifier = corpus.Classifier()
         # Every non-hint encoding the features allocate: the allocation
         # predicates, each encoding of the decode partitions, and the system
@@ -1096,6 +1069,15 @@ def authored_only(dump: pathlib.Path, output: pathlib.Path) -> int:
     step = header["meta"].get("absent_features")
     if step is None:
         corpus.fail(f"{dump}: not a dump the absent-feature step rewrote")
+    # A dump made before a feature was retired still names it; a partial
+    # dump (--features) names the subset it was made with.
+    step["features"] = [feature for feature in step["features"]
+                        if feature not in RETIRED_FEATURES]
+    unknown = [feature for feature in step["features"]
+               if feature not in FEATURES]
+    if unknown:
+        corpus.fail(f"{dump}: features this script does not know: "
+                    f"{', '.join(unknown)}")
     fresh = [record for feature in step["features"]
              for record in undefined_records(feature)]
     kept = []

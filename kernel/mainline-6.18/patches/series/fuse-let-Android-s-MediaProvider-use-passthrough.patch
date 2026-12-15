@@ -149,10 +149,10 @@ index 4afda419dd14168ea1b2ec49f2e7f2bcb87d7774..0aa639d0f20ba31170bd3994664a4741
  
  	err = -EINVAL;
 diff --git a/fs/fuse/file.c b/fs/fuse/file.c
-index 0812eee881519c119b62ea21b2c20615be1d03e0..87a471340cc9b23ab33725d88e6b94fb0ae91ea7 100644
+index 187e03420451a40158c03e4fb448ad9e9993ed22..fc84aaad5d4438c5603d1659bef86e3e6855f171 100644
 --- a/fs/fuse/file.c
 +++ b/fs/fuse/file.c
-@@ -2341,10 +2341,20 @@ static int fuse_file_mmap(struct file *file, struct vm_area_struct *vma)
+@@ -2356,10 +2356,20 @@ static int fuse_file_mmap(struct file *file, struct vm_area_struct *vma)
  	 * If inode is in passthrough io mode, because it has some file open
  	 * in passthrough mode, either mmap to backing file or fail mmap,
  	 * because mixing cached mmap and passthrough io mode is not allowed.
@@ -174,7 +174,7 @@ index 0812eee881519c119b62ea21b2c20615be1d03e0..87a471340cc9b23ab33725d88e6b94fb
  		return -ENODEV;
  
  	/*
-@@ -3169,6 +3179,9 @@ void fuse_init_file_inode(struct inode *inode, unsigned int flags)
+@@ -3191,6 +3201,9 @@ void fuse_init_file_inode(struct inode *inode, unsigned int flags)
  	INIT_LIST_HEAD(&fi->queued_writes);
  	fi->writectr = 0;
  	fi->iocachectr = 0;

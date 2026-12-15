@@ -4,7 +4,7 @@
 #include "cpu/arm64/aarch32/a32_profile.hpp"
 #include "cpu/engine.hpp"
 #include "execution_engine.hpp"
-#include "memory/mmu/word_shared_mutex.hpp"
+#include "memory/mmu/slotted_shared_mutex.hpp"
 #include "platform/host_capabilities.hpp"
 #include "platform/run_routing.hpp"
 #include "x86_tier.hpp"
@@ -51,10 +51,19 @@ struct GuestShutdown final {
 /* Pins one host thread's execution object and the Context memory domain that
  * backs its translated caches. Run transitions and Context destruction wait
  * for every outstanding access; request_stop() remains independent so a guest
- * entry holding this access can still be interrupted. */
+ * entry holding this access can still be interrupted. The access holds the
+ * lifecycle lock in shared mode and nothing else: the Context's store owns the
+ * object, and only a retirement under the lock held exclusively, or the
+ * thread's own exit, releases it. An access therefore stays on the thread that
+ * took it. */
 class ThreadExecutionStateAccess final {
 public:
-	ThreadExecutionStateAccess(ThreadExecutionStateAccess &&) noexcept = default;
+	ThreadExecutionStateAccess(ThreadExecutionStateAccess &&other) noexcept
+		: lifecycle_{std::exchange(other.lifecycle_, nullptr)},
+		  slot_{other.slot_},
+		  execution_{std::exchange(other.execution_, nullptr)}
+	{
+	}
 	ThreadExecutionStateAccess &operator=(
 		ThreadExecutionStateAccess &&) noexcept = delete;
 
@@ -62,9 +71,15 @@ public:
 	ThreadExecutionStateAccess &operator=(
 		const ThreadExecutionStateAccess &) = delete;
 
+	~ThreadExecutionStateAccess()
+	{
+		if (lifecycle_ != nullptr)
+			lifecycle_->unlock_shared(slot_);
+	}
+
 	[[nodiscard]] ThreadExecutionState *operator->() const noexcept
 	{
-		return execution_.get();
+		return execution_;
 	}
 
 	[[nodiscard]] ThreadExecutionState &operator*() const noexcept
@@ -75,15 +90,18 @@ public:
 private:
 	friend class Context;
 
-	ThreadExecutionStateAccess(
-		std::shared_lock<memory::WordSharedMutex> lifecycle,
-		std::shared_ptr<ThreadExecutionState> execution) noexcept
-		: lifecycle_{std::move(lifecycle)}, execution_{std::move(execution)}
+	/* Takes the shared hold; the Context sets the object once resolved, and
+	 * the destructor releases the hold if resolution throws. */
+	ThreadExecutionStateAccess(memory::SlottedSharedMutex &lifecycle,
+		std::size_t slot) noexcept
+		: lifecycle_{&lifecycle}, slot_{slot}
 	{
+		lifecycle.lock_shared(slot);
 	}
 
-	std::shared_lock<memory::WordSharedMutex> lifecycle_;
-	std::shared_ptr<ThreadExecutionState> execution_;
+	memory::SlottedSharedMutex *lifecycle_;
+	std::size_t slot_;
+	ThreadExecutionState *execution_{};
 };
 
 class Context final {
@@ -133,6 +151,7 @@ public:
 	[[nodiscard]] ThreadExecutionStateAccess thread_execution_state();
 
 private:
+	[[nodiscard]] ThreadExecutionState &resolve_thread_execution_state();
 	void retire_thread_execution_states() noexcept;
 
 	std::atomic<ExecutionEngine> selected_engine_;
@@ -147,7 +166,10 @@ private:
 	int stop_notification_write_{-1};
 	mutable std::mutex run_mutex_;
 	bool running_{};
-	mutable memory::WordSharedMutex execution_lifecycle_mutex_;
+	mutable memory::SlottedSharedMutex execution_lifecycle_mutex_;
+	/* Process-unique, renewed by every retirement of the execution
+	 * objects; written and read under execution_lifecycle_mutex_. */
+	std::uint64_t execution_generation_;
 	mutable std::mutex states_mutex_;
 	std::shared_ptr<ThreadStateStore> state_store_;
 	mutable std::mutex shutdown_mutex_;
@@ -159,16 +181,11 @@ private:
  * foundation, never on each other. */
 class ActiveRunRouteScope final {
 public:
-	struct DeferredPublication final {};
-
-	ActiveRunRouteScope(Context &context, void *network,
-		DeferredPublication) noexcept;
+	ActiveRunRouteScope(Context &context, void *network) noexcept;
 	~ActiveRunRouteScope();
 
 	ActiveRunRouteScope(const ActiveRunRouteScope &) = delete;
 	ActiveRunRouteScope &operator=(const ActiveRunRouteScope &) = delete;
-
-	void commit() noexcept;
 
 private:
 	::uml::routing::ActiveRouteScope route_;
@@ -189,12 +206,9 @@ private:
 	bool entered_;
 };
 
-/* A kernel-created vCPU thread has no public handle parameter. It may use a
- * genuinely sole active context as a fallback. While runs overlap, unbound
- * callers receive nullptr and fail closed rather than borrowing either
- * handle's state. Ambiguity remains sticky for the surviving route until the
- * complete overlapping cohort retires. With no active route, every caller
- * receives nullptr. */
+/* A kernel-created vCPU thread has no public handle parameter and resolves the
+ * published active context. Process admission admits at most one run at a time;
+ * with no active route, every caller receives nullptr. */
 [[nodiscard]] Context *current_context() noexcept;
 
 /* The host the virtual CPU presents through `engine`: the prober's

@@ -6,6 +6,7 @@
 #include "guest_end.hpp"
 #include "held_waiters.hpp"
 #include "platform/descriptor.hpp"
+#include "platform/graphics_wait_figures.hpp"
 #include "request_gate.hpp"
 #include "unique_descriptor.hpp"
 #include "vhost_user_server.hpp"
@@ -84,8 +85,10 @@ public:
      * background hold set for the next one. */
     ~Implementation()
     {
-        if (backgroundHeld_.exchange(false))
+        if (backgroundHeld_.exchange(false)) {
             VirglRenderer::setBackgroundHeld(false);
+            uml::platform::graphicsWaitFigures().noteHold(false);
+        }
     }
 
     Implementation(const Implementation&) = delete;
@@ -201,6 +204,32 @@ public:
         return heldWaiterProcesses(*requestGate_, display_->graphicsLedger(), out);
     }
 
+    UniqueDescriptor takeConnectionDescriptor()
+    {
+        std::lock_guard lock(connectionMutex_);
+        if (!service_)
+            throw std::logic_error("GPU has no connection");
+        return service_->takeConnectionDescriptor();
+    }
+
+    UniqueDescriptor takeInputConnectionDescriptor()
+    {
+        std::lock_guard lock(inputMutex_);
+        if (input_.descriptors[0].get() < 0)
+            throw std::logic_error("GPU has no connection");
+        if (input_.descriptors[1].get() < 0)
+            throw std::logic_error("GPU input endpoint already transferred");
+        return std::move(input_.descriptors[1]);
+    }
+
+    void stopConnection() noexcept
+    {
+        std::lock_guard connectionLock(connectionMutex_);
+        service_.reset();
+        std::lock_guard inputLock(inputMutex_);
+        input_ = {};
+    }
+
     std::string takeConnectionName()
     {
         std::lock_guard lock(connectionMutex_);
@@ -287,6 +316,7 @@ private:
     {
         backgroundHeld_.store(held);
         VirglRenderer::setBackgroundHeld(held);
+        uml::platform::graphicsWaitFigures().noteHold(held);
     }
 
     /* The guest said it is ending. Runs on the guest kernel's thread, which
@@ -367,6 +397,7 @@ private:
             /* A client that connects before this is not counted, which a
              * client of a display that was just made cannot tell. */
             display->setClientObserver(options_.clientObserver);
+            display->setColourOptions(options_.colour);
             std::lock_guard lock(displayMutex_);
             display_ = display;
         }
@@ -443,6 +474,21 @@ InProcessGpuService::InProcessGpuService(InProcessGpuOptions options)
 }
 
 InProcessGpuService::~InProcessGpuService() = default;
+
+uml::platform::UniqueDescriptor InProcessGpuService::takeConnectionDescriptor()
+{
+    return implementation_->takeConnectionDescriptor();
+}
+
+uml::platform::UniqueDescriptor InProcessGpuService::takeInputConnectionDescriptor()
+{
+    return implementation_->takeInputConnectionDescriptor();
+}
+
+void InProcessGpuService::stopConnection() noexcept
+{
+    implementation_->stopConnection();
+}
 
 std::string InProcessGpuService::takeConnectionName()
 {

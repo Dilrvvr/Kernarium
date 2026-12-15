@@ -119,10 +119,12 @@ class SuspendTests(unittest.TestCase):
 
     def routes(self, guest: FakeGuest, text: str = "", error: Exception | None = None):
         """Both routes replaced by one that writes `text` to the launcher's log, then fails with `error` if given."""
+
         def route(_: object) -> None:
             guest.write(text)
             if error is not None:
                 raise error
+
         return mock.patch.dict(runner.ROUTES, {"host": route, "guest": route})
 
     # The two labels.
@@ -138,20 +140,36 @@ class SuspendTests(unittest.TestCase):
         for route in ("host", "guest"):
             with self.subTest(route=route):
                 guest = FakeGuest(self.directory)
-                with self.routes(guest, RESUMED + KERNEL_GPU_ERROR + HOST_RESET_LINE), \
-                        self.assertRaises(runner.Failure) as raised:
+                with (
+                    self.routes(guest, RESUMED + KERNEL_GPU_ERROR + HOST_RESET_LINE),
+                    self.assertRaises(runner.Failure) as raised,
+                ):
                     runner.suspend(guest, route)
-                self.assertEqual(str(raised.exception),
-                                 f"after the {route} suspend: {gpu_suspend_log.RESET_LABEL}: {HOST_RESET_LINE.strip()}")
+                self.assertEqual(
+                    str(raised.exception),
+                    f"after the {route} suspend: {gpu_suspend_log.RESET_LABEL}: {HOST_RESET_LINE.strip()}",
+                )
 
-    def test_gpu_errors_without_the_reset_line_fail_the_step_as_gpu_errors_of_unknown_cause(self) -> None:
-        for text in (KERNEL_OUT_OF_MEMORY, KERNEL_GPU_ERROR, "Virtio-GPU: context create failed\n" + HOST_GPU_REFUSAL):
+    def test_gpu_errors_without_the_reset_line_fail_the_step_as_gpu_errors_of_unknown_cause(
+        self,
+    ) -> None:
+        for text in (
+            KERNEL_OUT_OF_MEMORY,
+            KERNEL_GPU_ERROR,
+            "Virtio-GPU: context create failed\n" + HOST_GPU_REFUSAL,
+        ):
             with self.subTest(text=text.strip()[-50:]):
                 guest = FakeGuest(self.directory)
-                with self.routes(guest, RESUMED + text), self.assertRaises(runner.Failure) as raised:
+                with (
+                    self.routes(guest, RESUMED + text),
+                    self.assertRaises(runner.Failure) as raised,
+                ):
                     runner.suspend(guest, "host")
                 message = str(raised.exception)
-                self.assertTrue(message.startswith(f"after the host suspend: {gpu_suspend_log.ERRORS_LABEL}: "), message)
+                self.assertTrue(
+                    message.startswith(f"after the host suspend: {gpu_suspend_log.ERRORS_LABEL}: "),
+                    message,
+                )
                 self.assertIn("the cause is not established", message)
                 self.assertNotIn(gpu_suspend_log.RESET_LABEL, message)
 
@@ -168,18 +186,29 @@ class SuspendTests(unittest.TestCase):
             runner.suspend(guest, "host")
         self.assertIsNotNone(runner.pending_of(guest).mark)
 
-    def test_a_refusal_that_arrives_while_the_picture_is_checked_fails_the_player_check(self) -> None:
+    def test_a_refusal_that_arrives_while_the_picture_is_checked_fails_the_player_check(
+        self,
+    ) -> None:
         # The reviewer's counterexample: the wake and the echo succeed, then moving() makes the first graphics work.
         for route in ("host", "guest"):
             with self.subTest(route=route):
                 guest = FakeGuest(self.directory)
                 guest.late, guest.picture_moves = HOST_RESET_LINE, False
-                with mock.patch.object(runner, "play"), self.routes(guest, RESUMED), \
-                        self.assertRaises(runner.Failure) as raised:
+                with (
+                    mock.patch.object(runner, "play"),
+                    self.routes(guest, RESUMED),
+                    self.assertRaises(runner.Failure) as raised,
+                ):
                     runner.check_player(guest, 1, route)
                 message = str(raised.exception)
-                self.assertTrue(message.startswith(f"{gpu_suspend_log.RESET_LABEL}: {HOST_RESET_LINE.strip()}"), message)
-                self.assertIn("the check had failed with: the picture moves after the wake: the picture is still", message)
+                self.assertTrue(
+                    message.startswith(f"{gpu_suspend_log.RESET_LABEL}: {HOST_RESET_LINE.strip()}"),
+                    message,
+                )
+                self.assertIn(
+                    "the check had failed with: the picture moves after the wake: the picture is still",
+                    message,
+                )
 
     def test_a_late_refusal_fails_a_check_that_otherwise_passed(self) -> None:
         guest = FakeGuest(self.directory)
@@ -190,7 +219,10 @@ class SuspendTests(unittest.TestCase):
             runner.suspend(guest, "host")
             guest.moving()
 
-        with self.routes(guest, RESUMED), self.assertRaisesRegex(runner.Failure, gpu_suspend_log.ERRORS_LABEL):
+        with (
+            self.routes(guest, RESUMED),
+            self.assertRaisesRegex(runner.Failure, gpu_suspend_log.ERRORS_LABEL),
+        ):
             check(guest)
         self.assertIsNone(runner.pending_of(guest).mark)
 
@@ -224,16 +256,22 @@ class SuspendTests(unittest.TestCase):
         with self.routes(guest, RESUMED):
             runner.suspend(guest, "host")
             guest.write(HOST_RESET_LINE)
-            with self.assertRaisesRegex(runner.Failure, f"before the host suspend: {gpu_suspend_log.RESET_LABEL}"):
+            with self.assertRaisesRegex(
+                runner.Failure, f"before the host suspend: {gpu_suspend_log.RESET_LABEL}"
+            ):
                 runner.suspend(guest, "host")
         self.assertEqual(guest.commands, ["echo guest-answers"])
 
     def test_the_player_and_the_recorder_suspend_through_the_step(self) -> None:
         guest = FakeGuest(self.directory)
         with mock.patch.object(runner, "play"), self.routes(guest, HOST_RESET_LINE):
-            with self.assertRaisesRegex(runner.Failure, f"after the host suspend: {gpu_suspend_log.RESET_LABEL}"):
+            with self.assertRaisesRegex(
+                runner.Failure, f"after the host suspend: {gpu_suspend_log.RESET_LABEL}"
+            ):
                 runner.check_player(guest, 1, "host")
-            with self.assertRaisesRegex(runner.Failure, f"after the guest suspend: {gpu_suspend_log.RESET_LABEL}"):
+            with self.assertRaisesRegex(
+                runner.Failure, f"after the guest suspend: {gpu_suspend_log.RESET_LABEL}"
+            ):
                 runner.check_recording(guest, "guest")
 
     def test_no_check_calls_a_route_without_the_step(self) -> None:
@@ -242,20 +280,32 @@ class SuspendTests(unittest.TestCase):
     # A failure of the whole operation.
     def test_a_route_that_fails_after_the_reset_line_is_replaced_by_the_diagnosis(self) -> None:
         # The reviewer's counterexample: the guest route's adb wait fails after the wake, the reset line is in the log.
-        for route, error in (("guest", runner.boot_android.LauncherError("ADB did not become ready")),
-                             ("host", runner.Failure("host suspend: wake replied 'busy'"))):
+        for route, error in (
+            ("guest", runner.boot_android.LauncherError("ADB did not become ready")),
+            ("host", runner.Failure("host suspend: wake replied 'busy'")),
+        ):
             with self.subTest(route=route):
                 guest = FakeGuest(self.directory)
-                with self.routes(guest, HOST_RESET_LINE, error), self.assertRaises(runner.Failure) as raised:
+                with (
+                    self.routes(guest, HOST_RESET_LINE, error),
+                    self.assertRaises(runner.Failure) as raised,
+                ):
                     runner.suspend(guest, route)
                 message = str(raised.exception)
-                self.assertTrue(message.startswith(f"after the {route} suspend: {gpu_suspend_log.RESET_LABEL}: "), message)
+                self.assertTrue(
+                    message.startswith(
+                        f"after the {route} suspend: {gpu_suspend_log.RESET_LABEL}: "
+                    ),
+                    message,
+                )
                 self.assertIn(f"(the step had failed with: {error})", message)
                 self.assertIs(raised.exception.__cause__, error)
 
     def test_a_route_that_fails_with_no_gpu_line_fails_as_it_did(self) -> None:
-        for error in (runner.boot_android.LauncherError("ADB did not become ready"),
-                      runner.Failure("host suspend: wake replied 'busy'")):
+        for error in (
+            runner.boot_android.LauncherError("ADB did not become ready"),
+            runner.Failure("host suspend: wake replied 'busy'"),
+        ):
             with self.subTest(error=type(error).__name__):
                 guest = FakeGuest(self.directory)
                 with self.routes(guest, RESUMED, error), self.assertRaises(type(error)) as raised:
@@ -265,12 +315,18 @@ class SuspendTests(unittest.TestCase):
 
     def test_the_named_defect_comes_before_the_silence_it_causes(self) -> None:
         guest = FakeGuest(self.directory, silent=True)
-        with self.routes(guest, HOST_RESET_LINE), self.assertRaisesRegex(runner.Failure, gpu_suspend_log.RESET_LABEL):
+        with (
+            self.routes(guest, HOST_RESET_LINE),
+            self.assertRaisesRegex(runner.Failure, gpu_suspend_log.RESET_LABEL),
+        ):
             runner.suspend(guest, "host")
 
     def test_a_guest_that_does_not_answer_after_the_wake_fails_without_a_gpu_line(self) -> None:
         guest = FakeGuest(self.directory, silent=True)
-        with self.routes(guest, RESUMED), self.assertRaisesRegex(runner.Failure, "echo guest-answers' exited 255"):
+        with (
+            self.routes(guest, RESUMED),
+            self.assertRaisesRegex(runner.Failure, "echo guest-answers' exited 255"),
+        ):
             runner.suspend(guest, "host")
 
 
@@ -287,21 +343,36 @@ class StartGuestTests(unittest.TestCase):
         self.disconnected: list[str] = []
         self.addCleanup(self.reap)
         self.options = types.SimpleNamespace(
-            instance=None, release=None, emulator=None, adb_port=5599, cpus=1, memory="1G", boot_timeout=5)
+            instance=None,
+            release=None,
+            emulator=None,
+            adb_port=5599,
+            cpus=1,
+            memory="1G",
+            boot_timeout=5,
+        )
         real_popen = subprocess.Popen
 
         def standin(_command: object, **keywords: object) -> subprocess.Popen:
             # Bounded, and it ends on SIGINT as the emulator does.
-            child = real_popen([sys.executable, "-c",
-                                "import signal, time; signal.signal(signal.SIGINT, signal.SIG_DFL); time.sleep(20)"],
-                               **keywords)
+            child = real_popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import signal, time; signal.signal(signal.SIGINT, signal.SIG_DFL); time.sleep(20)",
+                ],
+                **keywords,
+            )
             self.children.append(child)
             return child
 
         boot = runner.boot_android
         patches = [
-            mock.patch.object(boot, "parse_arguments", return_value=types.SimpleNamespace(
-                emulator="unused", release="unused")),
+            mock.patch.object(
+                boot,
+                "parse_arguments",
+                return_value=types.SimpleNamespace(emulator="unused", release="unused"),
+            ),
             mock.patch.object(boot, "resolve_executable", return_value=Path("unused")),
             mock.patch.object(boot, "release_path", return_value=Path("unused")),
             mock.patch.object(boot.android_instance, "read_release", return_value={}),
@@ -311,10 +382,18 @@ class StartGuestTests(unittest.TestCase):
             mock.patch.object(boot, "data_capacity", return_value=0),
             mock.patch.object(boot, "emulator_command", return_value=["unused"]),
             mock.patch.object(boot, "provision_guest"),
-            mock.patch.object(boot, "disconnect_adb", side_effect=lambda _adb, serial: self.disconnected.append(serial)),
+            mock.patch.object(
+                boot,
+                "disconnect_adb",
+                side_effect=lambda _adb, serial: self.disconnected.append(serial),
+            ),
             mock.patch.object(runner, "SETTLE_SECONDS", 0),
             # Only the runner's own launch is replaced: what the helpers run (adb, getconf) stays real.
-            mock.patch.object(runner, "subprocess", types.SimpleNamespace(**{**vars(subprocess), "Popen": standin})),
+            mock.patch.object(
+                runner,
+                "subprocess",
+                types.SimpleNamespace(**{**vars(subprocess), "Popen": standin}),
+            ),
         ]
         for patch in patches:
             patch.start()
@@ -335,15 +414,22 @@ class StartGuestTests(unittest.TestCase):
         self.assertEqual(self.disconnected, ["127.0.0.1:5599"])
 
     def test_an_adb_that_never_answers_stops_the_emulator(self) -> None:
-        with mock.patch.object(runner.boot_android, "wait_for_adb",
-                               side_effect=runner.boot_android.LauncherError("injected startup timeout")):
-            with self.assertRaisesRegex(runner.boot_android.LauncherError, "injected startup timeout"):
+        with mock.patch.object(
+            runner.boot_android,
+            "wait_for_adb",
+            side_effect=runner.boot_android.LauncherError("injected startup timeout"),
+        ):
+            with self.assertRaisesRegex(
+                runner.boot_android.LauncherError, "injected startup timeout"
+            ):
                 self.start()
         self.assert_stopped()
 
     def test_a_guest_that_does_not_finish_booting_stops_the_emulator(self) -> None:
-        with mock.patch.object(runner.boot_android, "wait_for_adb"), \
-                mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=False):
+        with (
+            mock.patch.object(runner.boot_android, "wait_for_adb"),
+            mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=False),
+        ):
             with self.assertRaisesRegex(runner.Failure, "sys.boot_completed"):
                 self.start()
         self.assert_stopped()
@@ -355,21 +441,67 @@ class StartGuestTests(unittest.TestCase):
         self.assert_stopped()
 
     def test_a_failure_after_boot_stops_the_emulator(self) -> None:
-        with mock.patch.object(runner.boot_android, "wait_for_adb"), \
-                mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=True), \
-                mock.patch.object(runner.boot_android, "provision_guest", side_effect=OSError("injected")):
+        with (
+            mock.patch.object(runner.boot_android, "wait_for_adb"),
+            mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=True),
+            mock.patch.object(
+                runner.boot_android, "provision_guest", side_effect=OSError("injected")
+            ),
+        ):
             with self.assertRaisesRegex(OSError, "injected"):
                 self.start()
         self.assert_stopped()
 
     def test_a_guest_that_booted_is_returned_running_and_not_stopped(self) -> None:
-        with mock.patch.object(runner.boot_android, "wait_for_adb"), \
-                mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=True):
+        with (
+            mock.patch.object(runner.boot_android, "wait_for_adb"),
+            mock.patch.object(runner.boot_android, "wait_for_boot_completed", return_value=True),
+        ):
             guest = self.start()
         self.assertEqual(len(self.children), 1)
         self.assertIsNone(self.children[0].poll())
         self.assertIs(guest.process, self.children[0])
         self.assertEqual(self.disconnected, [])
+
+    def test_a_proof_image_starts_without_an_installed_release_record(self) -> None:
+        boot = runner.boot_android
+        with (
+            mock.patch.object(boot, "wait_for_adb"),
+            mock.patch.object(boot, "wait_for_boot_completed", return_value=True),
+        ):
+            runner.start_guest(
+                self.options, "adb", self.directory, proof_image=True, display_size=(1280, 720)
+            )
+        boot.android_instance.read_release.assert_not_called()
+        boot.android_instance.apply.assert_not_called()
+        boot.android_instance.booted.assert_not_called()
+        self.assertIsNone(boot.emulator_command.call_args.args[-1])
+        self.assertEqual(
+            boot.parse_arguments.call_args.args[0][-4:], ["--width", "1280", "--height", "720"]
+        )
+        self.assertTrue((self.directory / "instance").is_dir())
+
+
+class ScreenrecordCrashTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.guest = mock.Mock()
+        self.guest.process.poll.return_value = None
+        self.guest.log.read_text.return_value = ""
+
+    def test_an_unavailable_crash_log_preserves_the_recording_failure(self) -> None:
+        self.guest.shell.side_effect = subprocess.TimeoutExpired("logcat", 30)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(runner.Failure, "recording failed"):
+                try:
+                    raise runner.Failure("recording failed")
+                finally:
+                    runner.check_color_crashes(self.guest, primary_failed=True)
+        self.assertIn("Android crash log unavailable", stderr.getvalue())
+
+    def test_an_illegal_instruction_overrides_a_recording_failure(self) -> None:
+        self.guest.shell.return_value = "Fatal signal 4 (SIGILL)"
+        with self.assertRaisesRegex(runner.Failure, "guest illegal instruction"):
+            runner.check_color_crashes(self.guest, primary_failed=True)
 
 
 class SharedReaderTests(unittest.TestCase):
@@ -384,11 +516,16 @@ class SharedReaderTests(unittest.TestCase):
 
     def test_a_long_line_is_cut(self) -> None:
         line = HOST_RESET_LINE.strip() + " " + "x" * 400
-        self.assertEqual(len(gpu_suspend_log.diagnosis(line)),
-                         len(gpu_suspend_log.RESET_LABEL) + 2 + 300)
+        self.assertEqual(
+            len(gpu_suspend_log.diagnosis(line)), len(gpu_suspend_log.RESET_LABEL) + 2 + 300
+        )
 
     def test_an_error_of_another_driver_or_another_level_is_not_a_gpu_error(self) -> None:
-        for text in ("[drm] virtio_gpu_dequeue_ctrl_func: ok\n", "[drm:other_func] *ERROR* response 0x1204\n", "\n"):
+        for text in (
+            "[drm] virtio_gpu_dequeue_ctrl_func: ok\n",
+            "[drm:other_func] *ERROR* response 0x1204\n",
+            "\n",
+        ):
             self.assertIsNone(gpu_suspend_log.diagnosis(text), text)
 
     def test_pending_marks_are_scanned_before_they_are_replaced_and_reported_once(self) -> None:

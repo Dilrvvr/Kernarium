@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <thread>
 
 #include <poll.h>
@@ -20,6 +21,13 @@ using namespace uml::vsock::testing;
 using std::chrono::milliseconds;
 
 constexpr std::uint32_t port = 5000;
+
+VirtioVsockDevice::Clock::time_point drainTime;
+
+VirtioVsockDevice::Clock::time_point drainNow()
+{
+    return drainTime;
+}
 
 std::vector<std::uint8_t> pattern(std::size_t size, std::uint8_t seed = 1)
 {
@@ -472,6 +480,255 @@ void theApplicationClosingEndsTheStreamAndAnotherWriteResets()
     require(guest.device().connectionCount() == 0);
 }
 
+void expectDataBeforeReset(
+    Guest& guest, std::uint32_t hostPort,
+    std::span<const std::uint8_t> expected, std::uint32_t forwarded,
+    std::uint32_t received = 0)
+{
+    while (received < expected.size()) {
+        const auto packet = guest.expectNotCredit();
+        if (packet.header.op != protocol::opReadWrite)
+            throw std::runtime_error("stream ended before all host bytes arrived");
+        require(packet.header.forwardCount == forwarded);
+        require(!packet.payload.empty() && packet.payload.size() <= expected.size() - received);
+        require(std::ranges::equal(packet.payload, expected.subspan(received, packet.payload.size())));
+        received += static_cast<std::uint32_t>(packet.payload.size());
+        if (received == expected.size())
+            break;
+        guest.transmit(guestHeader(
+            protocol::opCreditUpdate, port, hostPort, 0, 0,
+            std::min<std::uint32_t>(4096, expected.size() - received), received));
+    }
+    const auto reset = guest.expectNotCredit();
+    require(reset.header.op == protocol::opReset);
+    require(reset.header.forwardCount == forwarded);
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, 1),
+                   std::array<std::uint8_t, 1> {1});
+    require(guest.expectNotCredit().header.op == protocol::opReset);
+}
+
+void aFailedWriteDeliversTheClosedHostsDataBeforeReset()
+{
+    Guest guest {drainNow};
+    auto connection = establish(guest, port, 4096);
+    const auto bytes = pattern(12422);
+    require(::send(connection.app, bytes.data(), bytes.size(), MSG_DONTWAIT) ==
+            static_cast<ssize_t>(bytes.size()));
+    connection.closeApp();
+
+    guest.transmit(guestHeader(
+        protocol::opReadWrite, port, connection.hostPort, 10, 0, 4096), pattern(10));
+    const auto update = guest.expect();
+    require(update.header.op == protocol::opCreditUpdate);
+    require(update.header.forwardCount == 10, "the failed write must return credit");
+    const auto first = guest.expectNotCredit(sizeof(protocol::Header) + 4096);
+    if (first.header.op != protocol::opReadWrite)
+        throw std::runtime_error("stream ended before all host bytes arrived");
+    require(first.header.forwardCount == 10);
+    require(std::ranges::equal(first.payload, std::span(bytes).first(4096)));
+    require(guest.quiet());
+    guest.transmit(guestHeader(
+        protocol::opCreditUpdate, port, connection.hostPort, 0, 0, 4096, 4096));
+    expectDataBeforeReset(guest, connection.hostPort, bytes, 10, 4096);
+}
+
+void aFailedQueuedWriteDeliversTheClosedHostsDataBeforeReset()
+{
+    Guest guest {drainNow};
+    std::array<int, 2> pair {};
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair.data()) == 0);
+    uml::gpu::UniqueDescriptor app {pair[0]};
+    std::shared_ptr<Opening> opening;
+    require(guest.endpoint().beginAttach(
+                uml::gpu::UniqueDescriptor {pair[1]}, port, opening) == 0);
+    // Constrain the send buffer after beginAttach has sized it.
+    const int sendBuffer = 4096;
+    require(::setsockopt(pair[1], SOL_SOCKET, SO_SNDBUF, &sendBuffer, sizeof(sendBuffer)) == 0);
+    const auto request = guest.expect();
+    require(request.header.op == protocol::opRequest);
+    const auto hostPort = request.header.sourcePort;
+    const auto bytes = pattern(3000);
+    const auto credit = static_cast<std::uint32_t>(bytes.size());
+    guest.transmit(guestHeader(protocol::opResponse, port, hostPort, 0, 0, credit));
+    require(opening->wait(milliseconds(0)) == 0);
+
+    const auto queued = pattern(protocol::bufferAllocation);
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, queued.size(), 0, credit), queued);
+    guest.transmit(guestHeader(protocol::opCreditRequest, port, hostPort, 0, 0, credit));
+    const auto update = guest.expect();
+    require(update.header.op == protocol::opCreditUpdate);
+    require(update.header.forwardCount < queued.size(), "the write must have a pending tail");
+    require(::send(app.get(), bytes.data(), bytes.size(), MSG_DONTWAIT) ==
+            static_cast<ssize_t>(bytes.size()));
+    app.reset();
+
+    const auto abandoned = guest.expect();
+    require(abandoned.header.op == protocol::opCreditUpdate);
+    require(abandoned.header.forwardCount == queued.size(), "the abandoned queue must return credit");
+    expectDataBeforeReset(guest, hostPort, bytes, queued.size());
+}
+
+constexpr auto expectedDrainGrace = milliseconds(250);
+constexpr std::array<std::uint8_t, 3> drainBytes {1, 2, 3};
+
+std::uint32_t startDrain(Guest& guest)
+{
+    auto connection = establish(guest, port, 1);
+    require(::send(connection.app, drainBytes.data(), drainBytes.size(), MSG_DONTWAIT) ==
+            static_cast<ssize_t>(drainBytes.size()));
+    connection.closeApp();
+    guest.transmit(guestHeader(protocol::opReadWrite, port, connection.hostPort, 1, 0, 1),
+                   std::span(drainBytes).first(1));
+    const auto update = guest.expect();
+    require(update.header.op == protocol::opCreditUpdate);
+    require(update.header.forwardCount == 1);
+    return connection.hostPort;
+}
+
+void aBrokenDrainCreditsGuestWrites()
+{
+    Guest guest {drainNow};
+    const auto hostPort = startDrain(guest);
+    const auto bytes = pattern(protocol::creditUpdateThreshold);
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, bytes.size(), 0, 1), bytes);
+    const auto update = guest.expect();
+    require(update.header.op == protocol::opCreditUpdate, "discarded writes must earn a credit update");
+    require(update.header.forwardCount == 1 + bytes.size());
+    require(guest.expect().payload == std::vector<std::uint8_t>{drainBytes.front()});
+    guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, 1, 0, 1),
+                   std::span(drainBytes).first(1));
+    const auto reset = guest.receive();
+    require(reset && reset->header.op == protocol::opReset, "writing with no room to read must end the drain");
+    require(reset->header.forwardCount == 2 + bytes.size());
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+}
+
+void aBrokenDrainStillRejectsBadWrites()
+{
+    for (const bool shutSend : {false, true}) {
+        Guest guest {drainNow};
+        const auto hostPort = startDrain(guest);
+        const auto bytes = pattern(shutSend ? 1 : protocol::bufferAllocation + 1);
+        if (shutSend) {
+            guest.transmit(guestHeader(
+                protocol::opShutdown, port, hostPort, 0, protocol::shutdownSend, 1));
+        }
+        guest.transmit(guestHeader(protocol::opReadWrite, port, hostPort, bytes.size(), 0, 1), bytes);
+        const auto reset = guest.receive();
+        require(reset && reset->header.op == protocol::opReset, "a bad write must reset even while draining");
+        require(reset->header.forwardCount == 1);
+        require(guest.device().connectionCount() == 0);
+        require(guest.quiet());
+    }
+}
+
+void aStalledDrainExpires()
+{
+    drainTime = {};
+    Guest guest {drainNow};
+    const auto hostPort = startDrain(guest);
+    const auto first = guest.expect();
+    require(first.header.op == protocol::opReadWrite);
+    require(first.payload == std::vector<std::uint8_t>{drainBytes.front()});
+    drainTime += expectedDrainGrace - milliseconds(1);
+    require(guest.quiet());
+    require(guest.device().connectionCount() == 1);
+    drainTime += milliseconds(1);
+    guest.pump();
+    const auto reset = guest.receive();
+    require(reset && reset->header.op == protocol::opReset, "the stalled drain must expire");
+    require(reset->header.sourcePort == hostPort);
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+    require(establish(guest, port).hostPort != hostPort);
+}
+
+void aStalledDrainWakesAnIdleDevice()
+{
+    Guest guest;
+    const auto hostPort = startDrain(guest);
+    const auto first = guest.expect();
+    require(first.header.op == protocol::opReadWrite);
+    require(first.payload == std::vector<std::uint8_t>{drainBytes.front()});
+    /* Consume any pending wake before waiting on the silent stream's timer. */
+    require(guest.quiet());
+
+    pollfd wake {guest.device().eventDescriptor(), POLLIN, 0};
+    require(::poll(&wake, 1, 2000) == 1 && (wake.revents & POLLIN),
+            "the drain timer must wake the idle device");
+    guest.pump();
+    const auto reset = guest.receive();
+    require(reset && reset->header.op == protocol::opReset);
+    require(reset->header.sourcePort == hostPort);
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+}
+
+void stalledDrainsReleaseTheFullTable()
+{
+    drainTime = {};
+    Guest guest {drainNow};
+    std::set<std::uint32_t> ports;
+    for (std::size_t index = 0; index < Gateway::maximumConnections; ++index) {
+        const auto hostPort = startDrain(guest);
+        ports.insert(hostPort);
+        const auto first = guest.expect();
+        require(first.header.op == protocol::opReadWrite);
+        require(first.header.sourcePort == hostPort);
+        require(first.payload == std::vector<std::uint8_t>{drainBytes.front()});
+    }
+    require(ports.size() == Gateway::maximumConnections);
+    require(guest.quiet());
+    std::shared_ptr<Opening> refused;
+    require(guest.endpoint().begin(port, refused) == -EMFILE);
+
+    drainTime += expectedDrainGrace;
+    guest.pump();
+    for (std::size_t index = 0; index < Gateway::maximumConnections; ++index) {
+        const auto reset = guest.receive();
+        require(reset && reset->header.op == protocol::opReset);
+        require(ports.erase(reset->header.sourcePort) == 1);
+    }
+    require(ports.empty());
+    require(guest.quiet());
+    require(guest.device().connectionCount() == 0);
+    (void)establish(guest, port);
+}
+
+void aGuestShutdownReceiveEndsTheDrainAtOnce()
+{
+    drainTime = {};
+    Guest guest {drainNow};
+    const auto hostPort = startDrain(guest);
+    guest.transmit(guestHeader(
+        protocol::opShutdown, port, hostPort, 0, protocol::shutdownReceive, 1));
+    const auto reset = guest.receive();
+    require(reset && reset->header.op == protocol::opReset, "shutdown receive must end the drain");
+    require(guest.device().connectionCount() == 0);
+    require(guest.quiet());
+}
+
+void aGuestShutdownSendLeavesTimeToReadTheDrain()
+{
+    drainTime = {};
+    Guest guest {drainNow};
+    const auto hostPort = startDrain(guest);
+    guest.transmit(guestHeader(
+        protocol::opShutdown, port, hostPort, 0, protocol::shutdownSend, 1));
+    const auto first = guest.expect();
+    require(first.header.op == protocol::opReadWrite);
+    require(first.payload == std::vector<std::uint8_t>{drainBytes.front()});
+    require(guest.quiet());
+    drainTime += expectedDrainGrace - milliseconds(1);
+    guest.transmit(guestHeader(protocol::opCreditUpdate, port, hostPort, 0, 0, 2, 1));
+    expectDataBeforeReset(guest, hostPort, drainBytes, 1, 1);
+    drainTime += milliseconds(1);
+    require(guest.quiet());
+}
+
 void aGuestResetEndsTheApplicationsStream()
 {
     Guest guest;
@@ -913,6 +1170,17 @@ int main()
         {"a-guest-close-is-answered-with-a-reset", aGuestCloseIsAnsweredWithAnReset},
         {"the-application-closing-ends-the-stream-and-another-write-resets",
          theApplicationClosingEndsTheStreamAndAnotherWriteResets},
+        {"a-failed-write-delivers-the-closed-hosts-data-before-reset",
+         aFailedWriteDeliversTheClosedHostsDataBeforeReset},
+        {"a-failed-queued-write-delivers-the-closed-hosts-data-before-reset",
+         aFailedQueuedWriteDeliversTheClosedHostsDataBeforeReset},
+        {"a-broken-drain-credits-guest-writes", aBrokenDrainCreditsGuestWrites},
+        {"a-broken-drain-still-rejects-bad-writes", aBrokenDrainStillRejectsBadWrites},
+        {"a-stalled-drain-expires", aStalledDrainExpires},
+        {"a-stalled-drain-wakes-an-idle-device", aStalledDrainWakesAnIdleDevice},
+        {"stalled-drains-release-the-full-table", stalledDrainsReleaseTheFullTable},
+        {"a-guest-shutdown-receive-ends-the-drain-at-once", aGuestShutdownReceiveEndsTheDrainAtOnce},
+        {"a-guest-shutdown-send-leaves-time-to-read-the-drain", aGuestShutdownSendLeavesTimeToReadTheDrain},
         {"a-guest-reset-ends-the-applications-stream",
          aGuestResetEndsTheApplicationsStream},
         {"every-guest-request-is-reset", everyGuestRequestIsReset},

@@ -22,6 +22,7 @@ application-level timeout. The guest interface must also drop no frames.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -145,8 +146,7 @@ class TransferServer:
         self._directory = tempfile.mkdtemp(prefix="uml-transfer-", dir="/tmp")
         self.path = os.path.join(self._directory, "host")
         self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._listener.setsockopt(
-            socket.SOL_SOCKET, socket.SO_RCVBUF, HOST_RECEIVE_BUFFER)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, HOST_RECEIVE_BUFFER)
         self._listener.bind(self.path)
         self._listener.listen(16)
         self._thread = threading.Thread(target=self._accept, daemon=True)
@@ -166,8 +166,7 @@ class TransferServer:
                 connection, _ = self._listener.accept()
             except OSError:
                 return
-            threading.Thread(
-                target=self._serve, args=(connection,), daemon=True).start()
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
 
     def _serve(self, connection: socket.socket) -> None:
         try:
@@ -208,8 +207,7 @@ class TransferServer:
                 limit = min(limit, STALL_AFTER_BYTES - stream.received)
             data = connection.recv(min(65536, limit))
             if not data:
-                raise EOFError(
-                    f"{stream.name} closed after {stream.received} bytes")
+                raise EOFError(f"{stream.name} closed after {stream.received} bytes")
             now = time.monotonic()
             stream.first_byte = stream.first_byte or now
             stream.last_byte = now
@@ -229,8 +227,7 @@ def guest_command(port: int) -> str:
 
 def interface_counters(guest: Guest) -> dict[str, int]:
     statistics = guest.check_command(
-        "cat /sys/class/net/eth0/statistics/tx_dropped "
-        "/sys/class/net/eth0/statistics/rx_dropped"
+        "cat /sys/class/net/eth0/statistics/tx_dropped /sys/class/net/eth0/statistics/rx_dropped"
     )
     tcp = guest.check_command("grep '^Tcp:' /proc/net/snmp")
     tx_dropped, rx_dropped = (int(v) for v in statistics.split()[:2])
@@ -242,8 +239,9 @@ def interface_counters(guest: Guest) -> dict[str, int]:
     }
 
 
-def check_results(results: list[dict], server: TransferServer,
-                  before: dict[str, int], after: dict[str, int]) -> list[str]:
+def check_results(
+    results: list[dict], server: TransferServer, before: dict[str, int], after: dict[str, int]
+) -> list[str]:
     failures = [f"host stream error: {error}" for error in server.errors]
     by_name = {result["name"]: result for result in results}
     for result in results:
@@ -269,12 +267,11 @@ def check_results(results: list[dict], server: TransferServer,
         by_name.setdefault("stall", {})["host_resume_to_end_ms"] = resume_ms
         if resume_ms > STALL_RESUME_LIMIT_MS:
             failures.append(
-                f"stall: {resume_ms} ms from resume to the last byte > "
-                f"{STALL_RESUME_LIMIT_MS}")
+                f"stall: {resume_ms} ms from resume to the last byte > {STALL_RESUME_LIMIT_MS}"
+            )
     for counter in ("tx_dropped", "rx_dropped"):
         if after[counter] != before[counter]:
-            failures.append(
-                f"eth0 {counter} rose by {after[counter] - before[counter]}")
+            failures.append(f"eth0 {counter} rose by {after[counter] - before[counter]}")
     return failures
 
 
@@ -285,23 +282,26 @@ def main() -> int:
     arguments = parser.parse_args()
 
     server = TransferServer()
-    with contextlib.closing(server), Guest(
-        arguments.emulator.resolve(),
-        arguments.rootfs.resolve(),
-        "1024M",
-        "tmpfs",
-        ("ncpus=10",),
-        init_shell=True,
-        payloads={
-            GUEST_SCRIPT_PATH: GuestFile(
-                GUEST_SCRIPT.replace("%MARKER%", RESULT_MARKER).encode()
-            )
-        },
-        environment={
-            **os.environ,
-            FORWARD_VARIABLE: f"10.0.2.2:{GUEST_PORT}={server.path}",
-        },
-    ) as guest:
+    with (
+        contextlib.closing(server),
+        Guest(
+            arguments.emulator.resolve(),
+            arguments.rootfs.resolve(),
+            "1024M",
+            "tmpfs",
+            ("ncpus=10",),
+            init_shell=True,
+            payloads={
+                GUEST_SCRIPT_PATH: GuestFile(
+                    GUEST_SCRIPT.replace("%MARKER%", RESULT_MARKER).encode()
+                )
+            },
+            environment={
+                **os.environ,
+                FORWARD_VARIABLE: f"10.0.2.2:{GUEST_PORT}={server.path}",
+            },
+        ) as guest,
+    ):
         guest.boot_to_shell(180)
         start_guest_dhcp_client(guest)
         verify_slirp_lease(*wait_for_slirp_lease(guest))
@@ -316,8 +316,7 @@ def main() -> int:
         counters = {key: after[key] - before[key] for key in after}
         print(json.dumps({"results": results, "counters": counters}))
         if failures:
-            raise RuntimeError("guest upload checks failed:\n  " +
-                               "\n  ".join(failures))
+            raise RuntimeError("guest upload checks failed:\n  " + "\n  ".join(failures))
         print("guest uploads reached the host promptly and intact")
         return 0
 

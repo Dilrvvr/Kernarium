@@ -1,11 +1,17 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 6 Sep 2026 13:24:15 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] gallium: preserve integer blit output types in NIR
 
-Generated color blits already know their integer destination type. Carry it into NIR before driver finalization instead of losing it in the untyped TGSI output declaration. Preserve existing sample payloads and signedness clamps, and leave TGSI-only consumers, floating-point color, depth, and stencil paths unchanged.
+Generated color blits already know their integer destination type. Carry
+it into NIR before driver finalization instead of losing it in the
+untyped TGSI output declaration. Preserve existing sample payloads and
+signedness clamps, and leave TGSI-only consumers, floating-point color,
+depth, and stencil paths unchanged.
 
-Exercise all signedness pairs across sample, texel-fetch, and multisample paths, including backends that lower output IO during finalization.
+Exercise all signedness pairs across sample, texel-fetch, and
+multisample paths, including backends that lower output IO during
+finalization.
 ---
  src/gallium/auxiliary/meson.build             |  15 ++
  src/gallium/auxiliary/nir/tgsi_to_nir.c       |  48 ++++-
@@ -18,10 +24,10 @@ Exercise all signedness pairs across sample, texel-fetch, and multisample paths,
  create mode 100644 src/gallium/auxiliary/util/u_simple_shaders_test.cpp
 
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
-index e4815f8ae07f96825bb245e3fb3a643d63817e85..f975629a019145de04f991960511e14f51d4fbc5 100644
+index 63b0ea56c0be684b940aa8ee74cc5095ce4f55f1..041d43d5fe7f833ff52e12eda2fd05d72a7adad6 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
-@@ -535,6 +535,21 @@ if with_tests
+@@ -533,6 +533,21 @@ if with_tests
      suite: 'gallium',
      protocol : 'gtest',
    )
@@ -44,10 +50,10 @@ index e4815f8ae07f96825bb245e3fb3a643d63817e85..f975629a019145de04f991960511e14f
  
  _libgalliumvl_stub = static_library(
 diff --git a/src/gallium/auxiliary/nir/tgsi_to_nir.c b/src/gallium/auxiliary/nir/tgsi_to_nir.c
-index fc917f2e25c5cf22bc8a5364c462fb06df2b8f1f..b73da3e5c0e43ed1bcc48ae0442ad87bbdb7447d 100644
+index 366996c2e8f6f67ee40eef873ba2f15162dc6eac..16ef198e8e8b6719ebd92a039471febdd8da8869 100644
 --- a/src/gallium/auxiliary/nir/tgsi_to_nir.c
 +++ b/src/gallium/auxiliary/nir/tgsi_to_nir.c
-@@ -2568,6 +2568,48 @@ ttn_finalize_nir(struct ttn_compile *c, struct pipe_screen *screen)
+@@ -2470,6 +2470,48 @@ ttn_finalize_nir(struct ttn_compile *c, struct pipe_screen *screen)
     nir_validate_shader(nir, "TTN: after all optimizations");
  }
  
@@ -96,7 +102,7 @@ index fc917f2e25c5cf22bc8a5364c462fb06df2b8f1f..b73da3e5c0e43ed1bcc48ae0442ad87b
  static void save_nir_to_disk_cache(struct disk_cache *cache,
                                     uint8_t key[CACHE_KEY_SIZE],
                                     const nir_shader *s)
-@@ -2628,7 +2670,6 @@ tgsi_to_nir(const void *tgsi_tokens,
+@@ -2530,7 +2572,6 @@ tgsi_to_nir(const void *tgsi_tokens,
              bool allow_disk_cache)
  {
     struct disk_cache *cache = NULL;
@@ -104,7 +110,7 @@ index fc917f2e25c5cf22bc8a5364c462fb06df2b8f1f..b73da3e5c0e43ed1bcc48ae0442ad87b
     struct nir_shader *s = NULL;
     uint8_t key[CACHE_KEY_SIZE];
     unsigned processor;
-@@ -2660,10 +2701,7 @@ tgsi_to_nir(const void *tgsi_tokens,
+@@ -2562,10 +2603,7 @@ tgsi_to_nir(const void *tgsi_tokens,
  
     /* Not in the cache */
  

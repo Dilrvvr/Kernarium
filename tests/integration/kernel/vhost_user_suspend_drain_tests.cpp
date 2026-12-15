@@ -28,6 +28,7 @@
  *   uml_vhost_user_suspend_drain_tests KERNEL INIT SCRATCH
  */
 #include "uml/emulator.h"
+#include "start_descriptors.hpp"
 
 #include "boot_initramfs.hpp"
 #include "in_process_vhost_user_service.hpp"
@@ -55,6 +56,7 @@
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern char **environ;
@@ -244,14 +246,17 @@ private:
 	uml::gpu::InProcessVhostUserService service{
 		"Holding console", "uml-suspend-drain",
 		[] { return std::make_unique<HoldingConsole>(); }};
-	const std::string device = uml::gpu::virtioDeviceArgument(
-		service.takeConnectionName(), console_device_id);
-	const std::string ubd = "ubd0c=" + disk;
-	const std::string initrd_argument = "initrd=" + initrd;
-	const char *arguments[]{"uml-vhost-user-suspend-drain", ubd.c_str(),
-		initrd_argument.c_str(), "mem=512M", "ncpus=2", device.c_str()};
-	const int result = uml_emulator_run(created,
-		static_cast<int>(std::size(arguments)), arguments, nullptr);
+	std::vector<std::string> command{"uml-vhost-user-suspend-drain", "ubd0c=" + disk,
+		"initrd=" + initrd, "mem=512M", "ncpus=2"};
+	uml::emulator::StartDescriptors descriptors;
+	descriptors.append_virtio(command, service.takeConnectionDescriptor(),
+		console_device_id);
+	std::vector<const char *> arguments;
+	for (const auto &argument : command)
+		arguments.push_back(argument.c_str());
+	const int result = uml::emulator::run_with_descriptors(created,
+		static_cast<int>(arguments.size()), arguments.data(), nullptr,
+		std::move(descriptors));
 	service.stop();
 	log_line("held=" + std::to_string(counters.held.load()) +
 		" resets=" + std::to_string(counters.resets.load()) +

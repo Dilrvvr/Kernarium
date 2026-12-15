@@ -1,20 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 4 Sep 2026 00:21:56 +0900
+Date: Thu, 3 Dec 2026 19:53:08 +0900
 Subject: [PATCH] venus: preserve renderer conformance version
 
-The hard-coded 1.4.0.0 value is not a published conformance version recognized by Vulkan CTS 1.4.6.2, so the driver-properties self-test fails even when every functional case in the fraction passes.
+The hard-coded 1.4.0.0 value is not a published conformance version
+recognized by Vulkan CTS 1.4.6.2, so the driver-properties self-test
+fails even when every functional case in the fraction passes.
 
-The renderer properties already carry the backend conformance version. Keep that value instead of replacing it with a Venus-wide constant, allowing the reported version to track the actual renderer used by this transport.
+The renderer properties already carry the backend conformance version.
+Keep that value instead of replacing it with a Venus-wide constant,
+allowing the reported version to track the actual renderer used by this
+transport.
 ---
  src/virtio/vulkan/vn_physical_device.c | 5 -----
  1 file changed, 5 deletions(-)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index 2255dc44101cc05b407bf8f9819a85583a564ef5..b6ee45ed4c9705a9ac57e3092d6621686f4e8f02 100644
+index 1eb8ff7d4465d8e33f10c8ea4ea6e7a64495450a..ba56fef0337e98dc92cc76a27f39f2933a6d2add 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -569,11 +569,6 @@ vn_physical_device_sanitize_properties(struct vn_physical_device *physical_dev)
+@@ -587,11 +587,6 @@ vn_physical_device_sanitize_properties(struct vn_physical_device *physical_dev)
     snprintf(props->driverInfo, sizeof(props->driverInfo),
              "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
  

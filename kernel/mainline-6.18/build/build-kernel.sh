@@ -14,14 +14,12 @@ SOURCE_LOCATION="$LINE_ROOT/scripts/source-location.sh"
 SLICE_SELECTOR="$LINE_ROOT/scripts/select-slice.sh"
 CONFIG_FRAGMENTS="$COMMON_ROOT/tooling/config-fragments.sh"
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/build/build-kernel.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: kernel/mainline-6.18/build/build-kernel.sh \
        --build PATH [--slice arm64|x86_64] [--jobs N]
@@ -84,7 +82,7 @@ while [ "$#" -gt 0 ]; do
 		LOCKDEP=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -125,7 +123,7 @@ android)
 *) fail "--product must be linux or android" ;;
 esac
 case "$UML_KERNEL_JOBS" in
-*[!0-9]*|'') fail "UML_KERNEL_JOBS must be a positive integer" ;;
+*[!0-9]* | '') fail "UML_KERNEL_JOBS must be a positive integer" ;;
 esac
 [ "$UML_KERNEL_JOBS" -gt 0 ] || fail "UML_KERNEL_JOBS must be a positive integer"
 
@@ -178,7 +176,7 @@ v[0-9]*.[0-9]*)
 *) fail "unrecognized pahole version '$pahole_version': $UML_KERNEL_PAHOLE" ;;
 esac
 case "$pahole_major$pahole_minor" in
-''|*[!0-9]*) fail "unrecognized pahole version '$pahole_version': $UML_KERNEL_PAHOLE" ;;
+'' | *[!0-9]*) fail "unrecognized pahole version '$pahole_version': $UML_KERNEL_PAHOLE" ;;
 esac
 [ "$pahole_major" -gt 1 ] || { [ "$pahole_major" -eq 1 ] && [ "$pahole_minor" -ge 29 ]; } ||
 	fail "pahole $pahole_version is older than v1.29: $UML_KERNEL_PAHOLE ($pahole_help)"
@@ -217,8 +215,7 @@ if ! printf '%s\n' \
 	fail "C compiler lacks Linux 6.18 __counted_by type-expression support: $UML_KERNEL_CC (install a newer LLVM or set UML_KERNEL_CC/UML_KERNEL_HOST_CC)"
 fi
 
-run_make()
-{
+run_make() {
 	host_compat="$LINE_ROOT/build/toolchain/darwin-host/host_compat.h"
 	host_include="$LINE_ROOT/build/toolchain/darwin-host/include"
 	host_tool_bin="$LINE_ROOT/build/toolchain/darwin-host/bin"

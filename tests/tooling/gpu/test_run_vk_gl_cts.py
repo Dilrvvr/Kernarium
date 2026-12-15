@@ -38,9 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def erofs_contract() -> cts.RootfsContract:
     identity = cts.load_identity()
-    glcts = cts.cts_binary_identity(
-        identity, "/opt/vk-gl-cts/openglcts/glcts"
-    )
+    glcts = cts.cts_binary_identity(identity, "/opt/vk-gl-cts/openglcts/glcts")
     return cts.RootfsContract(
         filesystem_type="erofs",
         size=identity["rootfs"]["size"],
@@ -90,26 +88,34 @@ def opengl_mustpass_files() -> dict[str, bytes]:
         document = ElementTree.Element("Mustpass", version="main")
         package = ElementTree.SubElement(document, "TestPackage", name=package_name)
         if collection == "es-for-gl":
-            rows = [("gl45-es3-main", True, 256, 256, None, "rgba8888d24s8ms0"),
-                    ("gl45-es31-main", True, 256, 256, None, "rgba8888d24s8ms0")]
+            rows = [
+                ("gl45-es3-main", True, 256, 256, None, "rgba8888d24s8ms0"),
+                ("gl45-es31-main", True, 256, 256, None, "rgba8888d24s8ms0"),
+            ]
         elif collection == "no-context":
-            rows = [(f"gl{api}-khr-main", True, 64, 64, 1, None)
-                    for api in (30, 40, 43, 45)]
+            rows = [(f"gl{api}-khr-main", True, 64, 64, 1, None) for api in (30, 40, 43, 45)]
         elif collection == "single":
-            rows = [("gl43-khr-single", True, 64, 64, 1, None),
-                    ("gl46-khr-single", True, 64, 64, 1, None)]
+            rows = [
+                ("gl43-khr-single", True, 64, 64, 1, None),
+                ("gl46-khr-single", True, 64, 64, 1, None),
+            ]
         else:
-            rows = [("gl46-main", True, 64, 64, 1, None),
-                    ("gl46-main", True, 113, 47, 2, None),
-                    ("gl46-main", True, 64, -1, 3, "rgba8888d24s8"),
-                    ("gl46-main", True, -1, 64, 3, "rgba8888d24s8"),
-                    ("gl46-main", False, 64, 64, 1, None),
-                    ("gl46-main", False, 113, 47, 2, None),
-                    ("gl42-compat-main", True, 64, 64, 1, None)]
+            rows = [
+                ("gl46-main", True, 64, 64, 1, None),
+                ("gl46-main", True, 113, 47, 2, None),
+                ("gl46-main", True, 64, -1, 3, "rgba8888d24s8"),
+                ("gl46-main", True, -1, 64, 3, "rgba8888d24s8"),
+                ("gl46-main", False, 64, 64, 1, None),
+                ("gl46-main", False, 113, 47, 2, None),
+                ("gl42-compat-main", True, 64, 64, 1, None),
+            ]
         for stem, first, width, height, seed, config in rows:
-            command = ["--deqp-screen-rotation=unspecified",
-                       f"--deqp-surface-width={width}",
-                       f"--deqp-surface-height={height}", "--deqp-watchdog=disable"]
+            command = [
+                "--deqp-screen-rotation=unspecified",
+                f"--deqp-surface-width={width}",
+                f"--deqp-surface-height={height}",
+                "--deqp-watchdog=disable",
+            ]
             if seed is not None:
                 command.append(f"--deqp-base-seed={seed}")
             if config:
@@ -117,10 +123,17 @@ def opengl_mustpass_files() -> dict[str, bytes]:
                 if collection != "es-for-gl":
                     command.append("--deqp-surface-type=fbo")
             name = stem.split("-", 1)[1].removeprefix("compat-")
-            ElementTree.SubElement(package, "Configuration", {
-                "caseListFile": stem + ".txt", "commandLine": " ".join(command),
-                "name": name, "os": "any", "useForFirstEGLConfig": str(first),
-            })
+            ElementTree.SubElement(
+                package,
+                "Configuration",
+                {
+                    "caseListFile": stem + ".txt",
+                    "commandLine": " ".join(command),
+                    "name": name,
+                    "os": "any",
+                    "useForFirstEGLConfig": str(first),
+                },
+            )
             count = 1 if stem in {"gl30-khr-main", "gl40-khr-main"} else 10
             files[f"{plan.ROOT}/{directory}/main/{stem}.txt"] = "".join(
                 f"KHR-{stem.replace('-', '.')}.case{index}\n" for index in range(count)
@@ -133,9 +146,7 @@ def opengl_mustpass_files() -> dict[str, bytes]:
 def zink_gl_derivative_receipt(
     identity: dict[str, object],
 ) -> dict[str, object]:
-    receipt = receipt_fixtures.current_epoch_receipt(
-        receipt_fixtures.VULKAN_RECEIPT
-    )
+    receipt = receipt_fixtures.current_epoch_receipt(receipt_fixtures.VULKAN_RECEIPT)
     receipt["schema_version"] = 4
     receipt["artifact"] = "uml-vulkan-zink-gl-rootfs"
     receipt["base_rootfs"]["size"] = identity["rootfs"]["size"]
@@ -170,9 +181,7 @@ def zink_gl_derivative_receipt(
         "build_id": "abcd1234",
         "reported_cpu": "DE_CPU_ARM_64",
         "reported_target": "Default",
-        "mustpass": cts.opengl_cts_plan.build_manifest(
-            opengl_mustpass_files().__getitem__
-        ),
+        "mustpass": cts.opengl_cts_plan.build_manifest(opengl_mustpass_files().__getitem__),
     }
     return receipt
 
@@ -188,9 +197,7 @@ def qpa_result(case: str, status: str = "Pass") -> str:
 
 
 def qpa(*results: str) -> str:
-    return "#sessionInfo releaseName 1.4.5.5\n#beginSession\n" + "".join(
-        results
-    ) + "#endSession\n"
+    return "#sessionInfo releaseName 1.4.5.5\n#beginSession\n" + "".join(results) + "#endSession\n"
 
 
 EGL_ATTRIBUTE_ROWS = (
@@ -290,34 +297,50 @@ def write_config_inventory_evidence(
     }
     if len(cts.CONFIG_INVENTORY_SCOPES[api]) > 1:
         attributes = cts.parse_egl_config_attributes(payload.decode())
-        metadata.update({
-            "config_scope": cts.CONFIG_INVENTORY_SCOPE_NAMES[api],
-            "config_cases": list(cts.CONFIG_INVENTORY_SCOPES[api]),
-            "egl_config_attributes": attributes,
-            "egl_config_attributes_sha256": cts.egl_attribute_digest(attributes),
-        })
+        metadata.update(
+            {
+                "config_scope": cts.CONFIG_INVENTORY_SCOPE_NAMES[api],
+                "config_cases": list(cts.CONFIG_INVENTORY_SCOPES[api]),
+                "egl_config_attributes": attributes,
+                "egl_config_attributes_sha256": cts.egl_attribute_digest(attributes),
+            }
+        )
     if api in cts.XML_MATRIX_APIS:
-        metadata.update({"backend": cts.host_backend_label(renderer),
-                         "renderer": renderer,
-                         "surface": [1280, 720], **(runtime_identity or {})})
+        metadata.update(
+            {
+                "backend": cts.host_backend_label(renderer),
+                "renderer": renderer,
+                "surface": [1280, 720],
+                **(runtime_identity or {}),
+            }
+        )
         (directory / "console.log").write_text("Darwin UML stopped: result=0 exitcode=0\n")
         client = (
-            "zink over Virtio-GPU Venus" if renderer == "zink"
+            "zink over Virtio-GPU Venus"
+            if renderer == "zink"
             else "virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKRISP)))"
         )
         payloads = {
             "results.qpa": payload,
-            "renderer.txt": ("device=/dev/dri/card0\ndevice=/dev/dri/renderD128\n"
-                             "x11_server=xorg\nx11_dri3=1\nx11_present=1\nx11_glamor=1\nx11_connected=1\nx11_drm_fd=1\nx11_blanking=off\nguest_page_size=4096\n"
-                             f"OpenGL renderer string: {client}\n").encode(),
+            "renderer.txt": (
+                "device=/dev/dri/card0\ndevice=/dev/dri/renderD128\n"
+                "x11_server=xorg\nx11_dri3=1\nx11_present=1\nx11_glamor=1\nx11_connected=1\nx11_drm_fd=1\nx11_blanking=off\nguest_page_size=4096\n"
+                f"OpenGL renderer string: {client}\n"
+            ).encode(),
             "summary.txt": b"cts_rc=0\n",
         }
         for name, content in payloads.items():
             (artifacts / name).write_bytes(content)
         serial = directory / cts.ARTIFACT_TRANSPORT_LOG
-        serial.write_text("".join(framed_artifact(name, content) for name, content in payloads.items()))
-        metadata.update({"console_sha256": cts.sha256_file(directory / "console.log"),
-                         "artifact_transport_sha256": cts.sha256_file(serial)})
+        serial.write_text(
+            "".join(framed_artifact(name, content) for name, content in payloads.items())
+        )
+        metadata.update(
+            {
+                "console_sha256": cts.sha256_file(directory / "console.log"),
+                "artifact_transport_sha256": cts.sha256_file(serial),
+            }
+        )
     run = directory / "run.json"
     run.write_text(json.dumps(metadata), encoding="utf-8")
     return run
@@ -328,12 +351,9 @@ def framed_artifact(name: str, payload: bytes) -> str:
     digest = hashlib.sha256(compressed).hexdigest()
     encoded = base64.b64encode(compressed).decode("ascii")
     chunks = [encoded[offset : offset + 16] for offset in range(0, len(encoded), 16)]
-    lines = [
-        f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|{digest}"
-    ]
+    lines = [f"UML_CTS_ARTIFACT_BEGIN|{name}|gzip+base64|{len(compressed)}|{digest}"]
     lines.extend(
-        f"UML_CTS_ARTIFACT_CHUNK|{name}|{index}|{chunk}"
-        for index, chunk in enumerate(chunks)
+        f"UML_CTS_ARTIFACT_CHUNK|{name}|{index}|{chunk}" for index, chunk in enumerate(chunks)
     )
     lines.append(f"UML_CTS_ARTIFACT_END|{name}|{len(chunks)}")
     return "\n".join(lines) + "\n"
@@ -353,8 +373,7 @@ def gpu_capability_report(*, venus_capset: bool = False) -> str:
             f"glsl_hex={encode('4.60')}|extensions={len(extensions)}"
         )
         lines.extend(
-            "UML_GPU_HOST_EXTENSION|"
-            f"requested={major}.{minor}|name_hex={extension.encode().hex()}"
+            f"UML_GPU_HOST_EXTENSION|requested={major}.{minor}|name_hex={extension.encode().hex()}"
             for extension in extensions
         )
     capset_v1 = bytearray(308)
@@ -370,8 +389,7 @@ def gpu_capability_report(*, venus_capset: bool = False) -> str:
             (
                 "UML_GPU_CAPSET_BEGIN|"
                 f"id={identifier}|version={version}|size={len(payload)}|chunks=1",
-                "UML_GPU_CAPSET_CHUNK|"
-                f"id={identifier}|index=0|hex={payload.hex()}",
+                f"UML_GPU_CAPSET_CHUNK|id={identifier}|index=0|hex={payload.hex()}",
                 f"UML_GPU_CAPSET_END|id={identifier}|chunks=1",
             )
         )
@@ -417,12 +435,8 @@ class VkGlCtsToolingTests(unittest.TestCase):
             set(configurations).intersection(cts.BASELINE_GLES_APIS),
             set(cts.BASELINE_GLES_APIS),
         )
-        first = cts.baseline_mustpass_configuration(
-            configurations, "gles3", True
-        )
-        other = cts.baseline_mustpass_configuration(
-            configurations, "gles3", False
-        )
+        first = cts.baseline_mustpass_configuration(configurations, "gles3", True)
+        other = cts.baseline_mustpass_configuration(configurations, "gles3", False)
         self.assertEqual(first.leaf.identifier, "gles3")
         self.assertEqual(first.base_seed, 1)
         self.assertEqual((first.surface_width, first.surface_height), (64, 64))
@@ -490,13 +504,9 @@ class VkGlCtsToolingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             changed = Path(temporary) / "oracle.json"
             value = json.loads(payload)
-            value["summaries"]["gles3"]["runner_arguments"][1][6] = (
-                "--deqp-surface-type=window"
-            )
+            value["summaries"]["gles3"]["runner_arguments"][1][6] = "--deqp-surface-type=window"
             changed.write_text(json.dumps(value), encoding="utf-8")
-            with self.assertRaisesRegex(
-                cts.CampaignError, "oracle expansion changed"
-            ):
+            with self.assertRaisesRegex(cts.CampaignError, "oracle expansion changed"):
                 cts.load_runner_oracle(identity, configurations, changed)
 
     def test_derivative_receipt_is_strict_and_tied_to_the_base(self) -> None:
@@ -528,9 +538,7 @@ class VkGlCtsToolingTests(unittest.TestCase):
         identity it pins is the only rendered image an iOS build will accept.
         """
         receipt, contract = cts.load_derivative_receipt(
-            receipt_fixtures.current_epoch_receipt_file(
-                self, receipt_fixtures.ZINK_GL_RECEIPT
-            ),
+            receipt_fixtures.current_epoch_receipt_file(self, receipt_fixtures.ZINK_GL_RECEIPT),
             cts.load_identity(),
         )
         self.assertEqual(receipt["artifact"], "uml-vulkan-zink-gl-rootfs")
@@ -538,15 +546,13 @@ class VkGlCtsToolingTests(unittest.TestCase):
         self.assertEqual(contract.size, 8 * 1024 * 1024 * 1024)
         self.assertEqual(
             contract.sha256,
-            "c2030ed1d0d356a0440653ea590d6ffcefebedf14929b477e1e4892b9442b5b0",
+            "fffa838ad558193aa780c0a6caa72ce7d5a69cdc53226c1148c88574088d649f",
         )
         self.assertEqual(
             contract.glcts_sha256,
             "9bb567b4db930fce28e2dc893a09fa0bd5b7c046f72d0807c3546ae4311dc1d1",
         )
-        self.assertEqual(
-            contract.filesystem_uuid, "3b59fbc9-4b35-4a2b-890d-286a77b04afd"
-        )
+        self.assertEqual(contract.filesystem_uuid, "3b59fbc9-4b35-4a2b-890d-286a77b04afd")
         self.assertEqual(
             contract.guest_receipt_path,
             "/usr/share/uml-vulkan/rootfs-build-receipt.json",
@@ -566,9 +572,7 @@ class VkGlCtsToolingTests(unittest.TestCase):
         identity = cts.load_identity()
         with tempfile.TemporaryDirectory() as temporary:
             receipt_path = Path(temporary) / "receipt.json"
-            receipt_path.write_text(
-                json.dumps(derivative_receipt(identity)), encoding="utf-8"
-            )
+            receipt_path.write_text(json.dumps(derivative_receipt(identity)), encoding="utf-8")
             options = cts.parse_arguments(
                 [
                     "--leaf",
@@ -603,9 +607,7 @@ class VkGlCtsToolingTests(unittest.TestCase):
             self.assertIn("gl-gles-cts-build.env", launcher)
             self.assertIn("3" * 64, launcher)
 
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-            SystemExit
-        ):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cts.parse_arguments(
                 [
                     "--leaf",
@@ -620,8 +622,9 @@ class VkGlCtsToolingTests(unittest.TestCase):
     def test_zink_gl_receipt_owns_exact_gl46_leaves_and_launcher(self) -> None:
         identity = cts.load_identity()
         receipt = zink_gl_derivative_receipt(identity)
-        leaf = next(row for row in receipt["opengl_cts"]["mustpass"]["leaves"]
-                    if row["id"] == "gl46")
+        leaf = next(
+            row for row in receipt["opengl_cts"]["mustpass"]["leaves"] if row["id"] == "gl46"
+        )
         with tempfile.TemporaryDirectory() as temporary:
             receipt_path = Path(temporary) / "zink-gl-receipt.json"
             receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
@@ -656,18 +659,12 @@ class VkGlCtsToolingTests(unittest.TestCase):
             )
             self.assertIn("MESA_LOADER_DRIVER_OVERRIDE=zink", launcher)
             self.assertIn("renderer is not Zink over Virtio-GPU Venus", launcher)
-            command = cts.build_harness_command(
-                options, selection, Path("/tmp/uml-zink-cts-test")
-            )
+            command = cts.build_harness_command(options, selection, Path("/tmp/uml-zink-cts-test"))
             self.assertEqual(cts.gl_scope_launch_environment(options), ())
             self.assertEqual(command[0], "env")
             self.assertFalse(command[1].startswith("UML_GPU_"))
-            self.assertFalse(
-                any("systemctl set-environment" in argument for argument in command)
-            )
-            self.assertEqual(
-                command[command.index("--unit") + 1], cts.CTS_TARGET_UNIT
-            )
+            self.assertFalse(any("systemctl set-environment" in argument for argument in command))
+            self.assertEqual(command[command.index("--unit") + 1], cts.CTS_TARGET_UNIT)
 
     def test_every_virgl_scope_reports_its_host_provider(self) -> None:
         identity = cts.load_identity()
@@ -780,13 +777,22 @@ class VkGlCtsToolingTests(unittest.TestCase):
         for value in (None, {}, {"driver_headers": {}}):
             receipt = copy.deepcopy(valid)
             receipt["protocol"]["generation"] = value
-            with self.subTest(value=value), self.assertRaisesRegex(cts.CampaignError, "protocol generation"):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(cts.CampaignError, "protocol generation"),
+            ):
                 cts.load_zink_gl_derivative_receipt(receipt, identity)
-        for key, value in (("registry_sha256", "0" * 64),
-                           ("configure_argv", []), ("driver_headers", {})):
+        for key, value in (
+            ("registry_sha256", "0" * 64),
+            ("configure_argv", []),
+            ("driver_headers", {}),
+        ):
             receipt = copy.deepcopy(valid)
             receipt["protocol"]["generation"][key] = value
-            with self.subTest(key=key), self.assertRaisesRegex(cts.CampaignError, "protocol generat"):
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(cts.CampaignError, "protocol generat"),
+            ):
                 cts.load_zink_gl_derivative_receipt(receipt, identity)
 
     def test_zink_gl_receipt_requires_exact_offline_protocol_setup(self) -> None:
@@ -811,8 +817,9 @@ class VkGlCtsToolingTests(unittest.TestCase):
         for invalid in changes:
             receipt = copy.deepcopy(valid)
             receipt["protocol"]["generation"]["configure_argv"] = invalid
-            with self.subTest(argv=invalid), self.assertRaisesRegex(
-                cts.CampaignError, "protocol generation command"
+            with (
+                self.subTest(argv=invalid),
+                self.assertRaisesRegex(cts.CampaignError, "protocol generation command"),
             ):
                 cts.load_zink_gl_derivative_receipt(receipt, identity)
 
@@ -820,15 +827,29 @@ class VkGlCtsToolingTests(unittest.TestCase):
         identity = cts.load_identity()
         valid = zink_gl_derivative_receipt(identity)
         for index, prefix in ((2, ""), (3, ""), (5, "-Dvulkan-headers-dir=")):
-            for path in ("", "relative/input", "/home/../vm/input", "/home/./vm/input",
-                         "//home/vm/input", "/home//vm/input", "/home/vm/input/",
-                         "/home/vm/input/..", "/home/vm/input/.", "/", "/home/\x00/input"):
+            for path in (
+                "",
+                "relative/input",
+                "/home/../vm/input",
+                "/home/./vm/input",
+                "//home/vm/input",
+                "/home//vm/input",
+                "/home/vm/input/",
+                "/home/vm/input/..",
+                "/home/vm/input/.",
+                "/",
+                "/home/\x00/input",
+            ):
                 receipt = copy.deepcopy(valid)
                 receipt["protocol"]["generation"]["configure_argv"][index] = prefix + path
-                diagnostic = ("protocol generation command" if not path and not prefix
-                              else "protocol generation .* directory")
-                with self.subTest(index=index, path=path), self.assertRaisesRegex(
-                    cts.CampaignError, diagnostic
+                diagnostic = (
+                    "protocol generation command"
+                    if not path and not prefix
+                    else "protocol generation .* directory"
+                )
+                with (
+                    self.subTest(index=index, path=path),
+                    self.assertRaisesRegex(cts.CampaignError, diagnostic),
                 ):
                     cts.load_zink_gl_derivative_receipt(receipt, identity)
 
@@ -848,8 +869,9 @@ class VkGlCtsToolingTests(unittest.TestCase):
         ):
             receipt = copy.deepcopy(valid)
             receipt["mesa"]["configure_argv"] = invalid
-            with self.subTest(argv=invalid), self.assertRaisesRegex(
-                cts.CampaignError, "Mesa protocol generation binding"
+            with (
+                self.subTest(argv=invalid),
+                self.assertRaisesRegex(cts.CampaignError, "Mesa protocol generation binding"),
             ):
                 cts.load_zink_gl_derivative_receipt(receipt, identity)
 
@@ -865,8 +887,9 @@ class VkGlCtsToolingTests(unittest.TestCase):
             receipt = copy.deepcopy(valid)
             changed = receipt["protocol"]["generation"]["driver_headers"]
             changed["vn_protocol_driver_unrecognized.h"] = changed.pop(name)
-            with self.subTest(header=name), self.assertRaisesRegex(
-                cts.CampaignError, "protocol generated header inventory"
+            with (
+                self.subTest(header=name),
+                self.assertRaisesRegex(cts.CampaignError, "protocol generated header inventory"),
             ):
                 cts.load_zink_gl_derivative_receipt(receipt, identity)
 
@@ -890,9 +913,7 @@ OpenGL renderer string: zink Vulkan 1.4 (Virtio-GPU Venus)
                 renderer_backend="zink",
             )
         with self.assertRaisesRegex(cts.CampaignError, "forbidden renderer"):
-            cts.validate_renderer_probe(
-                valid + "llvmpipe\n", renderer_backend="zink"
-            )
+            cts.validate_renderer_probe(valid + "llvmpipe\n", renderer_backend="zink")
 
     def test_complete_inventory_identity_is_exact_and_fail_closed(self) -> None:
         identity = json.loads(json.dumps(cts.load_identity()))
@@ -908,9 +929,7 @@ complete_caselist_case_count=2
 registered_module=KHR-GLES2
 registered_module=KHR-GLES3
 """.encode()
-        count, parsed_digest, modules, packages = cts.validate_inventory_report(
-            payload, identity
-        )
+        count, parsed_digest, modules, packages = cts.validate_inventory_report(payload, identity)
         self.assertEqual(count, 2)
         self.assertEqual(parsed_digest, digest)
         self.assertEqual(modules, ["KHR-GLES2", "KHR-GLES3"])
@@ -918,13 +937,9 @@ registered_module=KHR-GLES3
 
         cts.validate_inventory_report(payload, identity)
         with self.assertRaisesRegex(cts.CampaignError, "identity changed"):
-            cts.validate_inventory_report(
-                payload.replace(digest.encode(), b"0" * 64), identity
-            )
+            cts.validate_inventory_report(payload.replace(digest.encode(), b"0" * 64), identity)
         with self.assertRaisesRegex(cts.CampaignError, "not complete"):
-            cts.validate_inventory_report(
-                payload.replace(b"complete=1", b"complete=0"), identity
-            )
+            cts.validate_inventory_report(payload.replace(b"complete=1", b"complete=0"), identity)
         with self.assertRaisesRegex(cts.CampaignError, "scope is invalid"):
             cts.validate_inventory_report(
                 payload.replace(b"scope=gles2-gles3", b"scope=all"), identity
@@ -954,11 +969,9 @@ registered_module=KHR-GLES3
             cts.parse_fraction("1/8")
         self.assertEqual(
             cts.exact_case(
-                "KHR-GLES3.shaders.declarations.declarations."
-                "missing_variable_name_vertex"
+                "KHR-GLES3.shaders.declarations.declarations.missing_variable_name_vertex"
             ),
-            "KHR-GLES3.shaders.declarations.declarations."
-            "missing_variable_name_vertex",
+            "KHR-GLES3.shaders.declarations.declarations.missing_variable_name_vertex",
         )
         for value in ("KHR-GLES3.*", "a,b", "$(id)", "case name", "../case"):
             with self.subTest(value=value), self.assertRaises(Exception):
@@ -980,10 +993,7 @@ registered_module=KHR-GLES3
         self.assertEqual(campaign.selection.expected_count, 1)
         self.assertEqual(
             campaign.cases,
-            (
-                "KHR-GLES3.shaders.declarations.declarations."
-                "missing_variable_name_vertex",
-            ),
+            ("KHR-GLES3.shaders.declarations.declarations.missing_variable_name_vertex",),
         )
         self.assertEqual(
             campaigns["gles2-identity-sentinel-v1"].selection.expected_count,
@@ -1018,9 +1028,7 @@ registered_module=KHR-GLES3
                 cts.load_apple_campaigns(path=invalid)
 
     def test_macos_campaign_owns_its_exact_set_seed_and_timeout(self) -> None:
-        options = cts.parse_arguments(
-            ["--campaign", "gles3-identity-sentinel-v1", "--dry-run"]
-        )
+        options = cts.parse_arguments(["--campaign", "gles3-identity-sentinel-v1", "--dry-run"])
         campaign = options.campaigns[options.campaign]
         self.assertEqual(options.seed, campaign.seed)
         self.assertEqual(options.shard_timeout, campaign.shard_timeout)
@@ -1031,9 +1039,7 @@ registered_module=KHR-GLES3
             ["--seed", "1"],
             ["--shard-timeout", "1"],
         ):
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-                SystemExit
-            ):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cts.parse_arguments(
                     [
                         "--campaign",
@@ -1060,9 +1066,7 @@ registered_module=KHR-GLES3
             ]
         )
         self.assertEqual(options.case, [first, second])
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-            SystemExit
-        ):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cts.parse_arguments(
                 [
                     "--leaf",
@@ -1097,9 +1101,7 @@ registered_module=KHR-GLES3
         )
         self.assertEqual(parsed, {first: "Pass", second: "NotSupported"})
 
-        terminated = qpa(
-            f"#beginTestCaseResult {first}\n#terminateTestCaseResult Crash\n"
-        )
+        terminated = qpa(f"#beginTestCaseResult {first}\n#terminateTestCaseResult Crash\n")
         self.assertEqual(cts.parse_qpa(terminated), {first: "Crash"})
 
         with self.assertRaisesRegex(cts.CampaignError, "no complete session"):
@@ -1138,8 +1140,9 @@ registered_module=KHR-GLES3
             ),
         )
         for status in ("Fail", "Waiver", "ResourceError", "Crash"):
-            with self.subTest(status=status), self.assertRaisesRegex(
-                cts.CampaignError, "official CTS runner rejects"
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(cts.CampaignError, "official CTS runner rejects"),
             ):
                 cts.validate_official_runner_results(
                     {first: status},
@@ -1153,16 +1156,17 @@ registered_module=KHR-GLES3
 
     def test_qpa_decoder_preserves_non_utf8_test_input(self) -> None:
         case = "KHR-GLES3.shaders.invalid_character"
-        payload = qpa(qpa_result(case)).encode("utf-8").replace(
-            b">result</Result>",
-            b"><ShaderSource>#extension all\xa4 : warn</ShaderSource>"
-            b"</Result>",
+        payload = (
+            qpa(qpa_result(case))
+            .encode("utf-8")
+            .replace(
+                b">result</Result>",
+                b"><ShaderSource>#extension all\xa4 : warn</ShaderSource></Result>",
+            )
         )
         decoded = cts.decode_qpa(payload)
 
-        self.assertEqual(
-            decoded.encode("utf-8", errors="surrogateescape"), payload
-        )
+        self.assertEqual(decoded.encode("utf-8", errors="surrogateescape"), payload)
         self.assertEqual(cts.validate_qpa_union(decoded, [case]), {case: "Pass"})
 
     def test_qpa_case_path_must_match_container_marker(self) -> None:
@@ -1195,13 +1199,9 @@ registered_module=KHR-GLES3
         with self.assertRaisesRegex(cts.CampaignError, "no usable configs"):
             cts.parse_egl_config_qpa(config_qpa("gles2", ()), "gles2")
         with self.assertRaisesRegex(cts.CampaignError, "did not pass"):
-            cts.parse_egl_config_qpa(
-                config_qpa("gles2", status="Fail"), "gles2"
-            )
+            cts.parse_egl_config_qpa(config_qpa("gles2", status="Fail"), "gles2")
         with self.assertRaisesRegex(cts.CampaignError, "unsupported row"):
-            cts.parse_egl_config_qpa(
-                config_qpa("gles2", ("EGL(1): surfaceless",)), "gles2"
-            )
+            cts.parse_egl_config_qpa(config_qpa("gles2", ("EGL(1): surfaceless",)), "gles2")
 
     def test_renderer_probe_rejects_every_software_negative_control(self) -> None:
         valid = """device=/dev/dri/card0
@@ -1221,31 +1221,31 @@ OpenGL renderer string: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKRISP)
             valid.replace("guest_page_size=4096\n", ""),
             valid.replace("guest_page_size=4096", "guest_page_size=16384"),
         ):
-            with self.assertRaisesRegex(
-                cts.CampaignError, "4096-byte guest pages"
-            ):
+            with self.assertRaisesRegex(cts.CampaignError, "4096-byte guest pages"):
                 cts.validate_renderer_probe(other)
         other_host = valid.replace(
             "(zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKRISP)))", "(Apple GPU)"
         )
-        cts.validate_renderer_probe(
-            valid, host_provider="zink-kosmickrisp"
-        )
+        cts.validate_renderer_probe(valid, host_provider="zink-kosmickrisp")
         with self.assertRaisesRegex(cts.CampaignError, "Zink/KosmicKrisp"):
-            cts.validate_renderer_probe(
-                other_host, host_provider="zink-kosmickrisp"
-            )
+            cts.validate_renderer_probe(other_host, host_provider="zink-kosmickrisp")
         with self.assertRaisesRegex(cts.CampaignError, "Zink/KosmicKrisp"):
             cts.validate_renderer_probe(other_host)
         for forbidden in ("llvmpipe", "softpipe", "swrast", "Xvfb"):
-            with self.subTest(forbidden=forbidden), self.assertRaisesRegex(
-                cts.CampaignError, "forbidden renderer"
+            with (
+                self.subTest(forbidden=forbidden),
+                self.assertRaisesRegex(cts.CampaignError, "forbidden renderer"),
             ):
                 cts.validate_renderer_probe(valid + forbidden)
         with self.assertRaisesRegex(cts.CampaignError, "renderD128"):
             cts.validate_renderer_probe(valid.replace("device=/dev/dri/renderD128\n", ""))
         with self.assertRaisesRegex(cts.CampaignError, "Xorg"):
-            cts.validate_renderer_probe(valid.replace("x11_server=xorg\nx11_dri3=1\nx11_present=1\nx11_glamor=1\nx11_connected=1\nx11_drm_fd=1\nx11_blanking=off\n", ""))
+            cts.validate_renderer_probe(
+                valid.replace(
+                    "x11_server=xorg\nx11_dri3=1\nx11_present=1\nx11_glamor=1\nx11_connected=1\nx11_drm_fd=1\nx11_blanking=off\n",
+                    "",
+                )
+            )
 
     def test_native_x11_probe_requires_each_gate_and_rejects_other_servers(self) -> None:
         valid = "\n".join(cts.NATIVE_X11_MARKERS) + "\n"
@@ -1299,22 +1299,19 @@ OpenGL core profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMIC
 OpenGL compatibility profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKRISP)))
 OpenGL ES profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKRISP)))
 """
-        cts.validate_renderer_probe(
-            recorded, "virgl", cts.host_backend_label("virgl")
-        )
-        with self.assertRaisesRegex(
-            cts.CampaignError, "Zink over Virtio-GPU Venus"
-        ):
-            cts.validate_renderer_probe(
-                recorded, "zink", cts.host_backend_label("zink")
-            )
+        cts.validate_renderer_probe(recorded, "virgl", cts.host_backend_label("virgl"))
+        with self.assertRaisesRegex(cts.CampaignError, "Zink over Virtio-GPU Venus"):
+            cts.validate_renderer_probe(recorded, "zink", cts.host_backend_label("zink"))
 
     def test_native_x11_setup_separates_display_driver_and_wayland(self) -> None:
         for wayland in (False, True):
             with self.subTest(wayland=wayland):
                 setup = cts.native_x11_setup(wayland=wayland)
                 syntax = subprocess.run(
-                    ["sh", "-n"], input=setup, text=True, capture_output=True,
+                    ["sh", "-n"],
+                    input=setup,
+                    text=True,
+                    capture_output=True,
                     check=False,
                 )
                 self.assertEqual(syntax.returncode, 0, syntax.stderr)
@@ -1323,12 +1320,12 @@ OpenGL ES profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKR
                 self.assertIn("-u VK_DRIVER_FILES", setup)
                 self.assertIn("/proc/$candidate/exe", setup)
                 self.assertIn("/proc/$xorg_pid/fd/*", setup)
-                self.assertIn('/sys/bus/platform/drivers/virtio-uml', setup)
-                self.assertIn('drm_transport=%s:%s', setup)
-                self.assertIn('unexpected DRM transport $transport', setup)
+                self.assertIn("/sys/bus/platform/drivers/virtio-uml", setup)
+                self.assertIn("drm_transport=%s:%s", setup)
+                self.assertIn("unexpected DRM transport $transport", setup)
                 self.assertLess(
                     setup.index("printf '\\n' >> \"$renderer\""),
-                    setup.index('for device in /dev/dri/card0'),
+                    setup.index("for device in /dev/dri/card0"),
                 )
                 self.assertIn("timeout 1 xdpyinfo", setup)
                 self.assertIn("pgrep -x Xwayland", setup)
@@ -1347,7 +1344,10 @@ OpenGL ES profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKR
             with self.subTest(wayland=wayland):
                 setup = cts.native_x11_setup(wayland=wayland)
                 for option in (
-                    "BlankTime", "StandbyTime", "SuspendTime", "OffTime",
+                    "BlankTime",
+                    "StandbyTime",
+                    "SuspendTime",
+                    "OffTime",
                 ):
                     self.assertIn(f'Option "{option}" "0"', setup)
                 self.assertIn("xset s off -dpms", setup)
@@ -1372,7 +1372,8 @@ OpenGL ES profile renderer: virgl (zink Vulkan 1.4(Apple M1 Ultra (MESA_KOSMICKR
         self.assertIn("Autolock=false", setup)
         self.assertIn("wayland_lockscreen=off", setup)
         self.assertLess(
-            setup.index("Autolock=false"), setup.index("kwin_wayland --no-"),
+            setup.index("Autolock=false"),
+            setup.index("kwin_wayland --no-"),
         )
 
     def test_native_display_cleanup_is_ordered_and_bounded(self) -> None:
@@ -1390,39 +1391,49 @@ kill() { printf 'signal=%s:%s\n' "$1" "$2"; eval "live_$2=0"; }
 wait() { printf 'reaped=%s\n' "$1"; }
 native_display_cleanup
 """
-        result = subprocess.run(["sh", "-eu"], input=cleanup + model,
-                                text=True, capture_output=True, timeout=5)
+        result = subprocess.run(
+            ["sh", "-eu"], input=cleanup + model, text=True, capture_output=True, timeout=5
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         signals = [line for line in result.stdout.splitlines() if line.startswith("signal=")]
-        self.assertEqual(signals, ["signal=-TERM:1", "signal=-TERM:2",
-                                  "signal=-TERM:3", "signal=-TERM:4"])
+        self.assertEqual(
+            signals, ["signal=-TERM:1", "signal=-TERM:2", "signal=-TERM:3", "signal=-TERM:4"]
+        )
         self.assertIn("reaped=2", result.stdout)
         self.assertIn("reaped=4", result.stdout)
-        stuck = model.replace('eval "live_$2=0"', ':').replace(
-            'native_display_cleanup\n', 'sleep() { :; }\nnative_display_cleanup\n')
-        result = subprocess.run(["sh", "-eu"], input=cleanup + stuck,
-                                text=True, capture_output=True, timeout=5)
+        stuck = model.replace('eval "live_$2=0"', ":").replace(
+            "native_display_cleanup\n", "sleep() { :; }\nnative_display_cleanup\n"
+        )
+        result = subprocess.run(
+            ["sh", "-eu"], input=cleanup + stuck, text=True, capture_output=True, timeout=5
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cleanup timed out: kwin", result.stdout)
         self.assertIn("signal=-KILL:1", result.stdout)
         self.assertNotIn("signal=-TERM:3", result.stdout)
-        partial = subprocess.run(["sh", "-eu"], input=cleanup + "native_display_cleanup\n",
-                                 text=True, capture_output=True, timeout=5)
+        partial = subprocess.run(
+            ["sh", "-eu"],
+            input=cleanup + "native_display_cleanup\n",
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
         self.assertEqual(partial.returncode, 0, partial.stderr)
 
     def test_native_harness_has_no_competing_desktop(self) -> None:
         options = cts.parse_arguments(["--inventory", "--dry-run"])
-        guest_files = cts.gpu_guest.StagedGuestFiles(
-            Path("/tmp/native-wsi-test/files")
-        )
+        guest_files = cts.gpu_guest.StagedGuestFiles(Path("/tmp/native-wsi-test/files"))
         command = cts.native_wsi_harness_command(
-            options, Path("/tmp/native-wsi-test"), cts.GUEST_SERVICE_NAME,
+            options,
+            Path("/tmp/native-wsi-test"),
+            cts.GUEST_SERVICE_NAME,
             guest_files=guest_files,
-            width=800, height=600, display="native", rootfs_type="erofs",
+            width=800,
+            height=600,
+            display="native",
+            rootfs_type="erofs",
         )
-        self.assertEqual(
-            command[command.index("--unit") + 1], "uml-cts.target"
-        )
+        self.assertEqual(command[command.index("--unit") + 1], "uml-cts.target")
         self.assertIn("--no-auto-poweroff", command)
         self.assertFalse(any("systemd.mask=" in argument for argument in command))
         self.assertNotIn("--command", command)
@@ -1431,9 +1442,7 @@ native_display_cleanup
             for host, (data, _) in guest_files.files.items()
             if host.name.endswith("-uml-cts.target")
         )
-        self.assertIn(
-            f"--guest-file={cts.CTS_TARGET_PATH}=", " ".join(command)
-        )
+        self.assertIn(f"--guest-file={cts.CTS_TARGET_PATH}=", " ".join(command))
         self.assertIn("Requires=multi-user.target\n", target)
         self.assertIn("Wants=uml-vk-gl-cts.service\n", target)
         conflicts = next(
@@ -1448,9 +1457,13 @@ native_display_cleanup
         self.assertEqual(
             set(conflicts),
             {
-                "display-manager.service", "sddm.service",
-                "getty@tty0.service", "getty@tty1.service",
-                "docker.service", "docker.socket", "containerd.service",
+                "display-manager.service",
+                "sddm.service",
+                "getty@tty0.service",
+                "getty@tty1.service",
+                "docker.service",
+                "docker.socket",
+                "containerd.service",
             },
         )
         self.assertIn("--gpu-width=800", command)
@@ -1463,12 +1476,11 @@ native_display_cleanup
     def test_host_backend_refuses_retired_providers_and_requires_zink(self) -> None:
         cts.validate_host_backend("Virgl Zink/KosmicKrisp provider: hardware\n")
         for retired in ("Virgl CGL capset probe", "Virgl ANGLE/Metal provider: hardware"):
-            with self.subTest(retired=retired), self.assertRaisesRegex(
-                cts.CampaignError, "retired host GL provider"
+            with (
+                self.subTest(retired=retired),
+                self.assertRaisesRegex(cts.CampaignError, "retired host GL provider"),
             ):
-                cts.validate_host_backend(
-                    retired + "\nVirgl Zink/KosmicKrisp provider: hardware\n"
-                )
+                cts.validate_host_backend(retired + "\nVirgl Zink/KosmicKrisp provider: hardware\n")
         with self.assertRaisesRegex(cts.CampaignError, "marker is missing"):
             cts.validate_host_backend("virgl started\n")
 
@@ -1479,9 +1491,7 @@ native_display_cleanup
             [context["requested"] for context in parsed["host_contexts"]],
             [[4, 6]],
         )
-        self.assertEqual(
-            [capset["id"] for capset in parsed["virgl_capsets"]], [1, 2]
-        )
+        self.assertEqual([capset["id"] for capset in parsed["virgl_capsets"]], [1, 2])
         self.assertEqual(
             parsed["virgl_capsets"][0]["sha256"],
             hashlib.sha256(struct.pack("<I", 1) + bytes(304)).hexdigest(),
@@ -1491,20 +1501,15 @@ native_display_cleanup
             "renderer",
         )
         self.assertNotIn("venus_capset", parsed)
-        venus = cts.parse_gpu_capability_report(
-            gpu_capability_report(venus_capset=True)
-        )
-        self.assertEqual(
-            [capset["id"] for capset in venus["virgl_capsets"]], [1, 2]
-        )
+        venus = cts.parse_gpu_capability_report(gpu_capability_report(venus_capset=True))
+        self.assertEqual([capset["id"] for capset in venus["virgl_capsets"]], [1, 2])
         self.assertEqual(venus["venus_capset"]["id"], cts.VENUS_CAPSET_ID)
         self.assertEqual(venus["venus_capset"]["size"], 16)
         with self.assertRaisesRegex(cts.CampaignError, "omitted a Virgl capset"):
             cts.parse_gpu_capability_report(
                 "\n".join(
                     line
-                    for line in gpu_capability_report(venus_capset=True)
-                    .splitlines()
+                    for line in gpu_capability_report(venus_capset=True).splitlines()
                     if "|id=2|" not in line
                 )
             )
@@ -1516,30 +1521,20 @@ native_display_cleanup
             )
         with self.assertRaisesRegex(cts.CampaignError, "omitted the desktop GL 4.6"):
             cts.parse_gpu_capability_report(
-                "\n".join(
-                    line
-                    for line in report.splitlines()
-                    if "requested=4.6" not in line
-                )
+                "\n".join(line for line in report.splitlines() if "requested=4.6" not in line)
             )
         with self.assertRaisesRegex(cts.CampaignError, "size changed"):
             cts.parse_gpu_capability_report(
-                report.replace(
-                    "id=1|version=1|size=308", "id=1|version=1|size=309"
-                )
+                report.replace("id=1|version=1|size=308", "id=1|version=1|size=309")
             )
 
         final = (
             "Native display: direct Metal texture presentation\n"
             "Native display final: guest 8 presented 7 dropped 1 cpu-fallback 0\n"
         )
-        self.assertEqual(
-            cts.parse_native_display_final(final)["cpu_fallback_frames"], 0
-        )
+        self.assertEqual(cts.parse_native_display_final(final)["cpu_fallback_frames"], 0)
         with self.assertRaisesRegex(cts.CampaignError, "CPU scanout fallback"):
-            cts.parse_native_display_final(
-                final.replace("cpu-fallback 0", "cpu-fallback 1")
-            )
+            cts.parse_native_display_final(final.replace("cpu-fallback 0", "cpu-fallback 1"))
 
     def test_artifact_frames_round_trip_and_tolerate_console_prefixes(self) -> None:
         transcript = "".join(
@@ -1562,9 +1557,7 @@ native_display_cleanup
         )
 
         with self.assertRaisesRegex(cts.CampaignError, "malformed"):
-            cts.decode_artifacts(
-                "[  10.0] service: UML_CTS_ARTIFACT_BROKEN|results.qpa\n"
-            )
+            cts.decode_artifacts("[  10.0] service: UML_CTS_ARTIFACT_BROKEN|results.qpa\n")
 
     def test_artifact_frames_reject_path_checksum_and_chunk_failures(self) -> None:
         unsafe = framed_artifact("../results.qpa", b"payload")
@@ -1585,9 +1578,7 @@ native_display_cleanup
 
     def test_artifact_transport_acknowledges_only_canonical_frames(self) -> None:
         frames = framed_artifact("results.qpa", b"payload").splitlines()
-        acknowledgements = [
-            cts.artifact_acknowledgement(frame) for frame in frames
-        ]
+        acknowledgements = [cts.artifact_acknowledgement(frame) for frame in frames]
         self.assertEqual(
             acknowledgements[0],
             "UML_CTS_ARTIFACT_ACK|results.qpa|begin",
@@ -1596,9 +1587,7 @@ native_display_cleanup
             acknowledgements[-1],
             "UML_CTS_ARTIFACT_ACK|results.qpa|end",
         )
-        self.assertTrue(
-            all(cts.ACK_ARTIFACT.fullmatch(item) for item in acknowledgements)
-        )
+        self.assertTrue(all(cts.ACK_ARTIFACT.fullmatch(item) for item in acknowledgements))
         with self.assertRaisesRegex(cts.CampaignError, "non-frame"):
             cts.artifact_acknowledgement("UML_CTS_STATUS|rc=0")
 
@@ -1658,12 +1647,12 @@ native_display_cleanup
         self.assertIn("pgrep -x Xvfb", launcher)
         self.assertIn("/dev/dri/renderD128", launcher)
         self.assertIn(
-            'actual_page_size=$(getconf PAGESIZE)\n'
+            "actual_page_size=$(getconf PAGESIZE)\n"
             '[ "$actual_page_size" -eq 4096 ] || {\n'
             '    echo "UML_CTS_ERROR: guest page size $actual_page_size does '
             'not match 4096"\n'
-            '    exit 1\n'
-            '}\n'
+            "    exit 1\n"
+            "}\n"
             "printf 'guest_page_size=%s\n' \"$actual_page_size\" "
             '>> "$renderer"\n',
             launcher,
@@ -1680,8 +1669,7 @@ native_display_cleanup
             cts.Selection(
                 leaf,
                 (
-                    "KHR-GLES3.shaders.declarations.declarations."
-                    "missing_variable_name_vertex",
+                    "KHR-GLES3.shaders.declarations.declarations.missing_variable_name_vertex",
                     "KHR-GLES3.exposed_extensions.validate_extensions",
                 ),
                 0,
@@ -1717,9 +1705,7 @@ native_display_cleanup
             f"channel={cts.VIRTIO_SERIAL_GUEST_DEVICE}",
             virtio_launcher,
         )
-        protocol = (
-            REPO_ROOT / "darwin/device/console/protocol.hpp"
-        ).read_text(encoding="utf-8")
+        protocol = (REPO_ROOT / "darwin/device/console/protocol.hpp").read_text(encoding="utf-8")
         self.assertIn(f'"{cts.VIRTIO_SERIAL_PORT_NAME}"', protocol)
         self.assertNotIn('stty -F "$channel"', virtio_launcher)
         self.assertIn('exec 3<> "$channel"', virtio_launcher)
@@ -1743,13 +1729,10 @@ native_display_cleanup
             )
 
     def test_inventory_launcher_scopes_the_real_display_to_gles(self) -> None:
-        launcher = cts.build_guest_launcher(
-            None, 0, 900, erofs_contract()
-        )
+        launcher = cts.build_guest_launcher(None, 0, 900, erofs_contract())
         self.assertIn("--deqp-runmode=txt-caselist", launcher)
         self.assertIn(
-            "'--deqp-caselist-export-file=/run/uml-cts/${packageName}-cases."
-            "${typeExtension}'",
+            "'--deqp-caselist-export-file=/run/uml-cts/${packageName}-cases.${typeExtension}'",
             launcher,
         )
         self.assertIn("--deqp-duplicate-case-name-check=enable", launcher)
@@ -1758,7 +1741,8 @@ native_display_cleanup
         self.assertIn("--deqp-case=KHR-GLES3.*", launcher)
         tokens = shlex.split(launcher.replace("\\\n", ""), comments=True)
         inventory_shells = [
-            tokens[index + 2] for index, token in enumerate(tokens[:-2])
+            tokens[index + 2]
+            for index, token in enumerate(tokens[:-2])
             if token == "/bin/sh" and tokens[index + 1] == "-c"
         ]
         self.assertEqual(len(inventory_shells), 2)  # checkpoint and direct branches
@@ -1795,12 +1779,8 @@ native_display_cleanup
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
         options = cts.parse_arguments(["--inventory", "--dry-run"])
         self.assertTrue(options.inventory)
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-            SystemExit
-        ):
-            cts.parse_arguments(
-                ["--inventory", "--leaf", "gles3", "--api", "gles3"]
-            )
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cts.parse_arguments(["--inventory", "--leaf", "gles3", "--api", "gles3"])
 
     def test_config_inventory_launcher_runs_one_exact_cts_case(self) -> None:
         launcher = cts.build_guest_launcher(
@@ -1844,9 +1824,7 @@ native_display_cleanup
             qpa_path = directory / "artifacts" / "results.qpa"
             qpa_path.write_bytes(qpa_path.read_bytes() + b"changed")
             with self.assertRaisesRegex(cts.CampaignError, "identity changed"):
-                cts.load_config_inventory_evidence(
-                    run, "gles2", "4k", "vnc", contract
-                )
+                cts.load_config_inventory_evidence(run, "gles2", "4k", "vnc", contract)
 
     def test_gl46_config_inventory_binds_the_opengl_stack_it_was_captured_on(
         self,
@@ -1859,20 +1837,33 @@ native_display_cleanup
             root = Path(temporary)
             for renderer, other in (("zink", "virgl"), ("virgl", "zink")):
                 run = write_config_inventory_evidence(
-                    root / renderer, "gl46", contract,
-                    runtime_identity=runtime, renderer=renderer,
+                    root / renderer,
+                    "gl46",
+                    contract,
+                    runtime_identity=runtime,
+                    renderer=renderer,
                 )
                 configs, digest, _ = cts.load_config_inventory_evidence(
-                    run, "gl46", "4k", "vnc", contract, runtime,
-                    (1280, 720), renderer,
+                    run,
+                    "gl46",
+                    "4k",
+                    "vnc",
+                    contract,
+                    runtime,
+                    (1280, 720),
+                    renderer,
                 )
                 self.assertEqual(digest, cts.egl_config_digest(configs))
-                with self.assertRaisesRegex(
-                    cts.CampaignError, "does not match backend"
-                ):
+                with self.assertRaisesRegex(cts.CampaignError, "does not match backend"):
                     cts.load_config_inventory_evidence(
-                        run, "gl46", "4k", "vnc", contract, runtime,
-                        (1280, 720), other,
+                        run,
+                        "gl46",
+                        "4k",
+                        "vnc",
+                        contract,
+                        runtime,
+                        (1280, 720),
+                        other,
                     )
 
     def test_matrix_case_subset_narrows_a_shard_and_names_itself(self) -> None:
@@ -1888,23 +1879,27 @@ native_display_cleanup
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             receipt_path = root / "receipt.json"
-            receipt_path.write_text(
-                json.dumps(derivative_receipt(identity)), encoding="utf-8"
-            )
+            receipt_path.write_text(json.dumps(derivative_receipt(identity)), encoding="utf-8")
             _, contract = cts.load_derivative_receipt(receipt_path, identity)
-            inventory_run = write_config_inventory_evidence(
-                root / "inventory", "gles3", contract
-            )
+            inventory_run = write_config_inventory_evidence(root / "inventory", "gles3", contract)
             cases = ["dEQP-GLES3.functional.a", "dEQP-GLES3.functional.b"]
             common = [
-                "--matrix", "gles3",
-                "--config-inventory-run", str(inventory_run),
-                "--egl-config-index", "1",
-                "--fraction", "3,8",
-                "--display", "vnc",
-                "--rootfs", str(root / "rootfs.ext4"),
-                "--rootfs-type", "ext4",
-                "--rootfs-receipt", str(receipt_path),
+                "--matrix",
+                "gles3",
+                "--config-inventory-run",
+                str(inventory_run),
+                "--egl-config-index",
+                "1",
+                "--fraction",
+                "3,8",
+                "--display",
+                "vnc",
+                "--rootfs",
+                str(root / "rootfs.ext4"),
+                "--rootfs-type",
+                "ext4",
+                "--rootfs-receipt",
+                str(receipt_path),
                 "--qualification",
                 "--dry-run",
             ]
@@ -1934,16 +1929,13 @@ native_display_cleanup
                     self.assertIn('"$selected.shard"', launcher)
                     self.assertIn('grep -Fx -f "$selected.request"', launcher)
                     self.assertIn(
-                        "exact cases are not an ordered subset "
-                        "of the selected matrix shard",
+                        "exact cases are not an ordered subset of the selected matrix shard",
                         launcher,
                     )
                     for case in cases:
                         self.assertIn(case, launcher)
                     # The receipt-bound leaf gate is untouched.
-                    self.assertIn(
-                        "selected must-pass leaf identity changed", launcher
-                    )
+                    self.assertIn("selected must-pass leaf identity changed", launcher)
 
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
@@ -1955,10 +1947,14 @@ native_display_cleanup
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
             cts.parse_arguments(
                 [
-                    "--leaf", "gles3",
-                    "--api", "gles3",
-                    "--case", "dEQP-GLES3.functional.a",
-                    "--fraction", "3,8",
+                    "--leaf",
+                    "gles3",
+                    "--api",
+                    "gles3",
+                    "--case",
+                    "dEQP-GLES3.functional.a",
+                    "--fraction",
+                    "3,8",
                     "--dry-run",
                 ]
             )
@@ -1969,13 +1965,9 @@ native_display_cleanup
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             receipt_path = root / "receipt.json"
-            receipt_path.write_text(
-                json.dumps(derivative_receipt(identity)), encoding="utf-8"
-            )
+            receipt_path.write_text(json.dumps(derivative_receipt(identity)), encoding="utf-8")
             _, contract = cts.load_derivative_receipt(receipt_path, identity)
-            inventory_run = write_config_inventory_evidence(
-                root / "inventory", "gles3", contract
-            )
+            inventory_run = write_config_inventory_evidence(root / "inventory", "gles3", contract)
             common = [
                 "--matrix",
                 "gles3",
@@ -2005,9 +1997,7 @@ native_display_cleanup
             self.assertRegex(options.runner_oracle.sha256, r"^[0-9a-f]{64}$")
             self.assertEqual(matrix.egl_config_index, 1)
             self.assertEqual(matrix.egl_config.identifier, 2)
-            self.assertFalse(
-                matrix.configuration.use_for_first_egl_config
-            )
+            self.assertFalse(matrix.configuration.use_for_first_egl_config)
             self.assertEqual(matrix.selection.expected_count, 812)
             launcher = cts.build_guest_launcher(
                 matrix.selection,
@@ -2020,9 +2010,7 @@ native_display_cleanup
             self.assertIn("--deqp-surface-type=pbuffer", launcher)
             self.assertIn("--deqp-base-seed=1", launcher)
             self.assertIn("--deqp-watchdog=disable", launcher)
-            self.assertIn(
-                "awk -v shard_index=3 -v shard_count=8", launcher
-            )
+            self.assertIn("awk -v shard_index=3 -v shard_count=8", launcher)
             self.assertNotIn("awk -v index=", launcher)
             self.assertIn(identity["mustpass"]["gles_xml"]["sha256"], launcher)
             self.assertNotIn("--deqp-base-seed=0", launcher)
@@ -2034,9 +2022,7 @@ native_display_cleanup
                 check=False,
             )
             self.assertEqual(syntax.returncode, 0, syntax.stderr)
-            harness = cts.build_harness_command(
-                options, matrix.selection, root / "artifacts"
-            )
+            harness = cts.build_harness_command(options, matrix.selection, root / "artifacts")
             self.assertEqual(
                 len(
                     [
@@ -2048,18 +2034,12 @@ native_display_cleanup
                 1,
             )
 
-            without_qualification = [
-                item for item in common if item != "--qualification"
-            ]
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-                SystemExit
-            ):
+            without_qualification = [item for item in common if item != "--qualification"]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cts.parse_arguments(without_qualification)
             wrong_display = list(common)
             wrong_display[wrong_display.index("vnc")] = "native"
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(
-                SystemExit
-            ):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 cts.parse_arguments(wrong_display)
 
     def test_kernarium_relay_accepts_every_driver_artifact_frame(self) -> None:
@@ -2070,19 +2050,10 @@ native_display_cleanup
         evidence instead of failing the build. Both drivers are checked here
         because only one of them is read when a campaign is generated.
         """
-        runtime = (
-            REPO_ROOT / "Kernarium/Runtime/KernariumHarness.mm"
-        ).read_text(encoding="utf-8")
-        gl_launcher = (INTEGRATION_GPU / "run_vk_gl_cts.py").read_text(
-            encoding="utf-8"
-        )
-        vulkan_launcher = (INTEGRATION_GPU / "run_vk_cts.py").read_text(
-            encoding="utf-8"
-        )
-        lines = [
-            int(match)
-            for match in re.findall(r"base64 -w (\d+) ", gl_launcher)
-        ]
+        runtime = (REPO_ROOT / "Kernarium/Runtime/KernariumHarness.mm").read_text(encoding="utf-8")
+        gl_launcher = (INTEGRATION_GPU / "run_vk_gl_cts.py").read_text(encoding="utf-8")
+        vulkan_launcher = (INTEGRATION_GPU / "run_vk_cts.py").read_text(encoding="utf-8")
+        lines = [int(match) for match in re.findall(r"base64 -w (\d+) ", gl_launcher)]
         vulkan_line = re.search(
             r"^ARTIFACT_BASE64_LINE_LENGTH = (\d+) \* (\d+)$",
             vulkan_launcher,
@@ -2092,14 +2063,8 @@ native_display_cleanup
         lines.append(int(vulkan_line.group(1)) * int(vulkan_line.group(2)))
         self.assertTrue(lines)
         widest = max(lines)
-        chunk_bound = int(
-            re.search(r"text\.size\(\) <= (\d+)U", runtime).group(1)
-        )
-        frame_bound = int(
-            re.search(
-                r"maximumFrameBytes = (\d+)U", runtime
-            ).group(1)
-        )
+        chunk_bound = int(re.search(r"text\.size\(\) <= (\d+)U", runtime).group(1))
+        frame_bound = int(re.search(r"maximumFrameBytes = (\d+)U", runtime).group(1))
         self.assertGreaterEqual(chunk_bound, widest)
         # A frame is one chunk plus its header fields.
         self.assertGreater(frame_bound, chunk_bound)
@@ -2127,7 +2092,8 @@ native_display_cleanup
         )
         patches = (
             mock.patch.object(
-                kernarium_campaigns, "GL_DERIVATIVE_RECEIPT_PATH",
+                kernarium_campaigns,
+                "GL_DERIVATIVE_RECEIPT_PATH",
                 derivative_receipt,
             ),
             mock.patch.object(vulkan, "RECEIPT_PATH", vulkan_receipt),
@@ -2137,12 +2103,11 @@ native_display_cleanup
             self.addCleanup(patch.stop)
 
         def launcher(identifier: str, image_type: str) -> str:
-            campaign = kernarium_campaigns.build(
-                identifier, image_type=image_type
-            )
+            campaign = kernarium_campaigns.build(identifier, image_type=image_type)
             self.assertEqual(campaign.unit, "uml-cts.target")
             path = next(
-                path for path, (_, mode) in campaign.files.items()
+                path
+                for path, (_, mode) in campaign.files.items()
                 if mode == 0o755 and not path.endswith("-run")
             )
             text = campaign.files[path][0].decode()
@@ -2169,7 +2134,8 @@ native_display_cleanup
         self.assertNotIn("vulkan-mustpass-03of16-v3", identifiers)
 
         sentinel = kernarium_campaigns.build(
-            "gles3-declaration-sentinel-v1", image_type="erofs",
+            "gles3-declaration-sentinel-v1",
+            image_type="erofs",
         )
         self.assertEqual(
             {path: mode for path, (_, mode) in sentinel.files.items()},
@@ -2209,21 +2175,16 @@ native_display_cleanup
             "aosp_mustpass/main/gl45-es31-main.txt",
             launcher("gl46-matrix-cfg00-xml01-001of032-zink-v1", "ext4"),
         )
-        with self.assertRaisesRegex(
-            cts.CampaignError, "requires the sealed ext4 derivative"
-        ):
+        with self.assertRaisesRegex(cts.CampaignError, "requires the sealed ext4 derivative"):
             kernarium_campaigns.build(
                 "gl46-matrix-cfg00-xml01-001of032-virgl-v1",
                 image_type="erofs",
             )
 
-        development = kernarium_campaigns.build(
-            "vulkan-info-development-v1", image_type="erofs"
-        )
+        development = kernarium_campaigns.build("vulkan-info-development-v1", image_type="erofs")
         self.assertIn(
             "expected no-device status 137",
-            development.files[kernarium_campaigns.VULKAN_WRAPPER_PATH][0]
-            .decode(),
+            development.files[kernarium_campaigns.VULKAN_WRAPPER_PATH][0].decode(),
         )
         case_list = development.files[vulkan.GUEST_CASE_LIST_PATH][0]
         self.assertIn(
@@ -2236,7 +2197,8 @@ native_display_cleanup
         )
         with self.assertRaisesRegex(cts.CampaignError, "frozen EROFS image"):
             kernarium_campaigns.build(
-                "vulkan-info-development-v1", image_type="ext4",
+                "vulkan-info-development-v1",
+                image_type="ext4",
             )
         smoke = launcher("vulkan-info-receipt-smoke-v1", "ext4")
         self.assertIn(cts.sha256_file(vulkan_receipt), smoke)
@@ -2244,7 +2206,8 @@ native_display_cleanup
         self.assertIn("formal_conformance=false", smoke)
         with self.assertRaisesRegex(cts.CampaignError, "ext4 derivative"):
             kernarium_campaigns.build(
-                "vulkan-info-receipt-smoke-v1", image_type="erofs",
+                "vulkan-info-receipt-smoke-v1",
+                image_type="erofs",
             )
         mustpass = launcher("vulkan-mustpass-03of16-v4", "ext4")
         self.assertIn(
@@ -2254,24 +2217,18 @@ native_display_cleanup
         )
         self.assertIn("pause_limit=$((pause_start + 20))", mustpass)
         with self.assertRaisesRegex(cts.CampaignError, "no Kernarium campaign"):
-            kernarium_campaigns.build(
-                "no-such-campaign", image_type="erofs"
-            )
+            kernarium_campaigns.build("no-such-campaign", image_type="erofs")
 
     def test_signed_apple_matrix_freezes_complete_current_geometry(self) -> None:
         shards = cts.load_apple_matrix_shards()
         self.assertEqual(len(shards), 100)
         for api in cts.BASELINE_GLES_APIS:
-            api_shards = [
-                shard for shard in shards.values() if shard.api == api
-            ]
+            api_shards = [shard for shard in shards.values() if shard.api == api]
             fraction_count = 1 if api == "gles2" else 4
             self.assertEqual(len(api_shards), 20 * fraction_count)
             for config_index in range(20):
                 config_shards = [
-                    shard
-                    for shard in api_shards
-                    if shard.matrix.egl_config_index == config_index
+                    shard for shard in api_shards if shard.matrix.egl_config_index == config_index
                 ]
                 self.assertEqual(
                     [shard.selection.fraction_index for shard in config_shards],
@@ -2281,31 +2238,23 @@ native_display_cleanup
                     all(
                         shard.selection.fraction_count == fraction_count
                         and shard.selection.expected_count > 0
-                        and cts.SHA256.fullmatch(shard.selected_sha256)
-                        is not None
+                        and cts.SHA256.fullmatch(shard.selected_sha256) is not None
                         for shard in config_shards
                     )
                 )
                 self.assertEqual(
-                    sum(
-                        shard.selection.expected_count
-                        for shard in config_shards
-                    ),
+                    sum(shard.selection.expected_count for shard in config_shards),
                     config_shards[0].leaf.case_count,
                 )
 
         with tempfile.TemporaryDirectory() as temporary:
             manifest = json.loads(
-                (INTEGRATION_GPU / "vk_gl_cts_apple_matrix.json").read_text(
-                    encoding="utf-8"
-                )
+                (INTEGRATION_GPU / "vk_gl_cts_apple_matrix.json").read_text(encoding="utf-8")
             )
             manifest["apis"]["gles3"]["selected_sha256"].pop()
             path = Path(temporary) / "matrix.json"
             path.write_text(json.dumps(manifest), encoding="utf-8")
-            with self.assertRaisesRegex(
-                cts.CampaignError, "invalid Apple CTS matrix bounds"
-            ):
+            with self.assertRaisesRegex(cts.CampaignError, "invalid Apple CTS matrix bounds"):
                 cts.load_apple_matrix_shards(path=path)
 
     def test_apple_gl_matrix_cell_matches_the_macos_workload(self) -> None:
@@ -2319,18 +2268,12 @@ native_display_cleanup
         receipt, _ = cts.select_rootfs_contract(
             identity,
             "ext4",
-            receipt_fixtures.current_epoch_receipt_file(
-                self, receipt_fixtures.ZINK_GL_RECEIPT
-            ),
+            receipt_fixtures.current_epoch_receipt_file(self, receipt_fixtures.ZINK_GL_RECEIPT),
         )
-        self.assertEqual(
-            len(cts.load_apple_matrix_shards(identity)), 100
-        )
+        self.assertEqual(len(cts.load_apple_matrix_shards(identity)), 100)
         shards = cts.load_apple_matrix_shards(identity, receipt=receipt)
         gl_shards = {
-            identifier: shard
-            for identifier, shard in shards.items()
-            if shard.api == "gl46"
+            identifier: shard for identifier, shard in shards.items() if shard.api == "gl46"
         }
         self.assertEqual(
             sorted(gl_shards),
@@ -2356,9 +2299,7 @@ native_display_cleanup
 
         with tempfile.TemporaryDirectory() as temporary:
             manifest = json.loads(
-                (INTEGRATION_GPU / "vk_gl_cts_apple_matrix.json").read_text(
-                    encoding="utf-8"
-                )
+                (INTEGRATION_GPU / "vk_gl_cts_apple_matrix.json").read_text(encoding="utf-8")
             )
             manifest["opengl"]["renderer_backends"] = ["virgl", "virgl"]
             path = Path(temporary) / "matrix.json"
@@ -2423,9 +2364,7 @@ native_display_cleanup
             self.assertNotIn("base64 -d", " ".join(command))
             # The session target starts the service; nothing is typed.
             self.assertNotIn("--command", command)
-            self.assertEqual(
-                cts.prepare_harness_command(options, selection, run), command
-            )
+            self.assertEqual(cts.prepare_harness_command(options, selection, run), command)
             launcher = staged[cts.GUEST_LAUNCHER_PATH]
             self.assertEqual(launcher.stat().st_mode & 0o777, 0o755)
             self.assertEqual(
@@ -2442,14 +2381,10 @@ native_display_cleanup
                     progress_busy_timeout=options.console_stall_busy_timeout,
                 ),
             )
-            self.assertEqual(
-                staged[cts.GUEST_SERVICE_PATH].read_text(), cts.CTS_SERVICE
-            )
+            self.assertEqual(staged[cts.GUEST_SERVICE_PATH].read_text(), cts.CTS_SERVICE)
             # A resumed session runs a different launcher, so its command
             # names a different file: the recorded command identifies what ran.
-            resumed = cts.build_harness_command(
-                options, selection, run, resume_after=3
-            )
+            resumed = cts.build_harness_command(options, selection, run, resume_after=3)
             self.assertNotEqual(resumed, command)
 
     def test_native_harness_does_not_pass_vnc_only_options(self) -> None:
@@ -2511,12 +2446,9 @@ class ArtifactTransportTests(unittest.TestCase):
         frames = framed_artifact("results.qpa", b"payload").splitlines()
         connection = mock.Mock(spec=socket.socket)
         transport = self.transport(connection)
-        connection.recv.side_effect = [
-            (frame + "\n").encode("ascii") for frame in frames[:2]
-        ]
+        connection.recv.side_effect = [(frame + "\n").encode("ascii") for frame in frames[:2]]
         ack0, ack1 = [
-            (cts.artifact_acknowledgement(frame) + "\n").encode("ascii")
-            for frame in frames[:2]
+            (cts.artifact_acknowledgement(frame) + "\n").encode("ascii") for frame in frames[:2]
         ]
         attempts = []
 
@@ -2528,7 +2460,9 @@ class ArtifactTransportTests(unittest.TestCase):
 
         connection.send.side_effect = send
         with mock.patch.object(
-            cts.select, "select", side_effect=[
+            cts.select,
+            "select",
+            side_effect=[
                 ([connection], [], []),
                 ([connection], [], []),
                 ([], [connection], []),
@@ -2556,7 +2490,9 @@ class ArtifactTransportTests(unittest.TestCase):
         transport = self.transport(connection)
         with (
             mock.patch.object(
-                cts.select, "select", return_value=([], [], []),
+                cts.select,
+                "select",
+                return_value=([], [], []),
             ) as readiness,
             mock.patch.object(cts.time, "sleep") as sleep,
         ):
@@ -2570,9 +2506,7 @@ class ArtifactTransportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             for connected in (False, True):
                 with self.subTest(connected=connected):
-                    transport = cts.AcknowledgedArtifactSocket(
-                        Path(temporary) / "absent.sock"
-                    )
+                    transport = cts.AcknowledgedArtifactSocket(Path(temporary) / "absent.sock")
                     transport.connected = connected
                     transport.closed = connected
                     with (
@@ -2591,7 +2525,9 @@ class ArtifactTransportTests(unittest.TestCase):
         connection.send.side_effect = lambda payload: len(payload)
         transport = self.transport(connection)
         with mock.patch.object(
-            cts.select, "select", return_value=([connection], [], []),
+            cts.select,
+            "select",
+            return_value=([connection], [], []),
         ) as readiness:
             transport.service(timeout=0.05)
         readiness.assert_called_once()
@@ -2606,7 +2542,9 @@ class ArtifactTransportTests(unittest.TestCase):
                 connection.recv.return_value = payload
                 transport = self.transport(connection)
                 with mock.patch.object(
-                    cts.select, "select", return_value=([connection], [], []),
+                    cts.select,
+                    "select",
+                    return_value=([connection], [], []),
                 ):
                     with self.assertRaises(cts.CampaignError):
                         transport.service()
@@ -2620,7 +2558,9 @@ class ArtifactTransportTests(unittest.TestCase):
         transport = self.transport(connection)
         transport.input.extend(b"x" * cts.MAX_ARTIFACT_TRANSPORT_LINE)
         with mock.patch.object(
-            cts.select, "select", return_value=([connection], [], []),
+            cts.select,
+            "select",
+            return_value=([connection], [], []),
         ):
             with self.assertRaisesRegex(cts.CampaignError, "exceeds its bound"):
                 transport.service()
@@ -2634,7 +2574,8 @@ class ArtifactTransportTests(unittest.TestCase):
                 transport = self.transport(connection)
                 getattr(transport, pending).extend(b"pending")
                 with mock.patch.object(
-                    cts.select, "select",
+                    cts.select,
+                    "select",
                     return_value=([connection], [connection], []),
                 ):
                     with self.assertRaisesRegex(cts.CampaignError, "incomplete frame"):
@@ -2658,16 +2599,27 @@ class ArtifactGuestWaitTests(unittest.TestCase):
         self.transport.connection = object()
         self.transport.lines = []
         self.transport.finish.side_effect = lambda: "".join(self.transport.lines)
-        self.context.enter_context(mock.patch.object(
-            cts, "AcknowledgedArtifactSocket", return_value=self.transport,
-        ))
-        self.context.enter_context(mock.patch.object(
-            cts.time, "monotonic", side_effect=lambda: self.clock,
-        ))
-        self.context.enter_context(mock.patch.object(
-            cts.time, "sleep",
-            side_effect=AssertionError("unconditional polling sleep"),
-        ))
+        self.context.enter_context(
+            mock.patch.object(
+                cts,
+                "AcknowledgedArtifactSocket",
+                return_value=self.transport,
+            )
+        )
+        self.context.enter_context(
+            mock.patch.object(
+                cts.time,
+                "monotonic",
+                side_effect=lambda: self.clock,
+            )
+        )
+        self.context.enter_context(
+            mock.patch.object(
+                cts.time,
+                "sleep",
+                side_effect=AssertionError("unconditional polling sleep"),
+            )
+        )
         self.context.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.waits = []
 
@@ -2679,7 +2631,10 @@ class ArtifactGuestWaitTests(unittest.TestCase):
 
     def wait(self, timeout: int = 1, *, stall_timeout: int = 0) -> tuple[str, str]:
         return cts.wait_for_guest(
-            self.process, self.log, timeout, Path("/unused"),
+            self.process,
+            self.log,
+            timeout,
+            Path("/unused"),
             console_stall_timeout=stall_timeout,
         )
 
@@ -2777,7 +2732,8 @@ class ArtifactGuestWaitTests(unittest.TestCase):
         # A guest that is still running its cases must never be cut, however
         # much the kernel prints beside it.
         self.transport.service.side_effect = self.appending(
-            10, self.STALL_REPORT + "[ 1096.0] uml-vk-gl-cts[588]:   Pass (Pass)\n",
+            10,
+            self.STALL_REPORT + "[ 1096.0] uml-vk-gl-cts[588]:   Pass (Pass)\n",
         )
         with self.assertRaisesRegex(TimeoutError, "exceeded 300 seconds"):
             self.wait(timeout=300, stall_timeout=60)
@@ -2786,16 +2742,12 @@ class ArtifactGuestWaitTests(unittest.TestCase):
     def test_console_progress_classification(self) -> None:
         stall = self.STALL_REPORT.encode()
         self.log.write_bytes(stall)
-        self.assertEqual(
-            cts.console_progressed(self.log, 0, len(stall)), (len(stall), False)
-        )
+        self.assertEqual(cts.console_progressed(self.log, 0, len(stall)), (len(stall), False))
 
         # A trailing partial line is held back rather than judged by half.
         partial = stall + b"[ 1100.0] uml-vk-gl-cts[588]: Test case 'x'.."
         self.log.write_bytes(partial)
-        self.assertEqual(
-            cts.console_progressed(self.log, 0, len(partial)), (len(stall), False)
-        )
+        self.assertEqual(cts.console_progressed(self.log, 0, len(partial)), (len(stall), False))
 
         # Completing that line is progress, and only the whole line counts.
         whole = partial + b"\n"
@@ -2808,9 +2760,7 @@ class ArtifactGuestWaitTests(unittest.TestCase):
         # Blank lines carry nothing either way.
         blanks = b"\n\n\n"
         self.log.write_bytes(blanks)
-        self.assertEqual(
-            cts.console_progressed(self.log, 0, len(blanks)), (len(blanks), False)
-        )
+        self.assertEqual(cts.console_progressed(self.log, 0, len(blanks)), (len(blanks), False))
 
     def test_kernel_lines_with_a_caller_field_classify_the_same(self) -> None:
         # CONFIG_PRINTK_CALLER puts "[    C1]" or "[  T588]" after the time on
@@ -2823,9 +2773,7 @@ class ArtifactGuestWaitTests(unittest.TestCase):
         ).encode()
         self.assertIn(b"][    C1] rcu: INFO", stall)
         self.log.write_bytes(stall)
-        self.assertEqual(
-            cts.console_progressed(self.log, 0, len(stall)), (len(stall), False)
-        )
+        self.assertEqual(cts.console_progressed(self.log, 0, len(stall)), (len(stall), False))
 
         guest = stall + b"[ 1096.000000][  T588] uml-vk-gl-cts[588]:   Pass (Pass)\n"
         self.log.write_bytes(guest)
@@ -2848,14 +2796,11 @@ class ArtifactGuestWaitTests(unittest.TestCase):
         # The bound must never cut a guest on a reading failure or on a flood
         # too large to classify: that volume is itself evidence of activity.
         self.assertEqual(
-            cts.console_progressed(
-                self.log, 0, cts.MAX_CONSOLE_PROGRESS_SCAN + 1
-            ),
+            cts.console_progressed(self.log, 0, cts.MAX_CONSOLE_PROGRESS_SCAN + 1),
             (cts.MAX_CONSOLE_PROGRESS_SCAN + 1, True),
         )
         missing = self.log.with_name("absent.log")
         self.assertEqual(cts.console_progressed(missing, 0, 10), (10, True))
-
 
 
 class WaiverTests(unittest.TestCase):
@@ -2879,8 +2824,9 @@ class WaiverTests(unittest.TestCase):
         leaf = leaf or self.leaf()
         if xml_arguments is None:
             xml_arguments = ("--deqp-screen-rotation=unspecified",) + (
-                () if fbo_config is None else
-                (f"--deqp-gl-config-name={fbo_config}", "--deqp-surface-type=fbo")
+                ()
+                if fbo_config is None
+                else (f"--deqp-gl-config-name={fbo_config}", "--deqp-surface-type=fbo")
             )
         configuration = cts.MustpassConfiguration(
             api=api,
@@ -2938,7 +2884,9 @@ class WaiverTests(unittest.TestCase):
             self.matrix(name="es31-main"),
             self.matrix(fbo_config=None),
             self.matrix(
-                api="gles3", name="khr-main", opengl_configuration_index=None,
+                api="gles3",
+                name="khr-main",
+                opengl_configuration_index=None,
                 leaf=cts.LeafIdentity("gles3", "gles3.txt", 16, "5" * 64),
             ),
         ):
@@ -2947,13 +2895,15 @@ class WaiverTests(unittest.TestCase):
         # The pinned ES-for-GL record names a GL config without asking for the
         # framework framebuffer object, so its run observes default-framebuffer
         # state and the FBO-scoped waiver does not reach it.
-        es_for_gl = self.matrix(xml_arguments=(
-            "--deqp-gl-config-name=rgba8888d24s8ms0",
-            "--deqp-screen-rotation=unspecified",
-            "--deqp-surface-width=256",
-            "--deqp-surface-height=256",
-            "--deqp-watchdog=disable",
-        ))
+        es_for_gl = self.matrix(
+            xml_arguments=(
+                "--deqp-gl-config-name=rgba8888d24s8ms0",
+                "--deqp-screen-rotation=unspecified",
+                "--deqp-surface-width=256",
+                "--deqp-surface-height=256",
+                "--deqp-watchdog=disable",
+            )
+        )
         self.assertEqual(cts.matrix_draw_surface_type(es_for_gl), "window")
         self.assertEqual(cts.applicable_waivers(es_for_gl, waivers), ())
         arguments = cts.matrix_runner_arguments(es_for_gl, "/run/uml-cts/selected.txt")
@@ -2975,13 +2925,28 @@ class WaiverTests(unittest.TestCase):
             (lambda document: document.update(schema_version=2), "invalid CTS waiver list"),
             (lambda document: document.update(waivers=[]), "invalid CTS waiver list"),
             (lambda document: document["waivers"][0].update(note="x"), "invalid CTS waiver entry"),
-            (lambda document: document["waivers"][0]["scope"].pop("api"), "invalid CTS waiver scope"),
+            (
+                lambda document: document["waivers"][0]["scope"].pop("api"),
+                "invalid CTS waiver scope",
+            ),
             (lambda document: document["waivers"][0].update(description=" "), "non-empty strings"),
-            (lambda document: document["waivers"][0]["scope"].update(draw_surface_type="screen"), "unknown draw surface"),
+            (
+                lambda document: document["waivers"][0]["scope"].update(draw_surface_type="screen"),
+                "unknown draw surface",
+            ),
             (lambda document: document["waivers"][0].update(renderers=[]), "renderer patterns"),
-            (lambda document: document["waivers"][0]["cases"].reverse(), "sorted unique case names"),
-            (lambda document: document["waivers"][0]["cases"].append(entry["cases"][-1]), "sorted unique case names"),
-            (lambda document: document["waivers"][0]["cases"].append("bad case name"), "sorted unique case names"),
+            (
+                lambda document: document["waivers"][0]["cases"].reverse(),
+                "sorted unique case names",
+            ),
+            (
+                lambda document: document["waivers"][0]["cases"].append(entry["cases"][-1]),
+                "sorted unique case names",
+            ),
+            (
+                lambda document: document["waivers"][0]["cases"].append("bad case name"),
+                "sorted unique case names",
+            ),
             (duplicate_waiver, "repeats an id or a case"),
         )
         with tempfile.TemporaryDirectory() as temporary:
@@ -2990,8 +2955,9 @@ class WaiverTests(unittest.TestCase):
                 document = copy.deepcopy(payload)
                 mutate(document)
                 path.write_text(json.dumps(document), encoding="utf-8")
-                with self.subTest(message=message), self.assertRaisesRegex(
-                    cts.CampaignError, message
+                with (
+                    self.subTest(message=message),
+                    self.assertRaisesRegex(cts.CampaignError, message),
                 ):
                     cts.load_waivers(path)
             path.write_text("{", encoding="utf-8")
@@ -3001,57 +2967,65 @@ class WaiverTests(unittest.TestCase):
     def test_waiver_file_and_runner_arguments_bind_the_guest(self) -> None:
         waivers = cts.load_waivers()
         xml = cts.waiver_xml(waivers)
-        self.assertTrue(
-            xml.startswith('<?xml version="1.0" encoding="utf-8"?>\n<waiver_list>\n')
-        )
+        self.assertTrue(xml.startswith('<?xml version="1.0" encoding="utf-8"?>\n<waiver_list>\n'))
         self.assertIn(
             '<waiver vendor="Mesa" url="docs/testing.md#opengl-es3-fbo-state-query-waiver">',
             xml,
         )
-        self.assertIn(
-            "<r>zink Vulkan *(Virtio-GPU Venus (*) (MESA_KOSMICKRISP))</r>", xml
-        )
+        self.assertIn("<r>zink Vulkan *(Virtio-GPU Venus (*) (MESA_KOSMICKRISP))</r>", xml)
         self.assertEqual(xml.count("<t>"), 15)
         for case in waivers[0].cases:
             self.assertIn(f"<t>{case}</t>", xml)
         parsed = ElementTree.fromstring(xml)
-        self.assertEqual(
-            [element.text for element in parsed.iter("t")], list(waivers[0].cases)
-        )
+        self.assertEqual([element.text for element in parsed.iter("t")], list(waivers[0].cases))
 
         odd = cts.Waiver(
-            "odd", "2026-09-08", "owner", "gl46", "es3-main", "fbo",
-            'V"<&', ("r<",), "u&", "d>", ("a.b",),
+            "odd",
+            "2026-09-08",
+            "owner",
+            "gl46",
+            "es3-main",
+            "fbo",
+            'V"<&',
+            ("r<",),
+            "u&",
+            "d>",
+            ("a.b",),
         )
         rendered = cts.waiver_xml((odd,))
         self.assertIn("<r>r&lt;</r>", rendered)
         self.assertIn("<description>d&gt;</description>", rendered)
-        self.assertIn("url=\"u&amp;\"", rendered)
+        self.assertIn('url="u&amp;"', rendered)
         self.assertEqual(ElementTree.fromstring(rendered).find("waiver").get("vendor"), 'V"<&')
 
         matrix = self.matrix()
         plain = cts.matrix_runner_arguments(matrix, "/run/uml-cts/selected.txt")
         self.assertFalse(any(argument.startswith("--deqp-waiver-file") for argument in plain))
         self.assertEqual(
-            cts.matrix_runner_arguments(
-                matrix, "/run/uml-cts/selected.txt", cts.GUEST_WAIVER_PATH
-            ),
+            cts.matrix_runner_arguments(matrix, "/run/uml-cts/selected.txt", cts.GUEST_WAIVER_PATH),
             plain + ["--deqp-waiver-file=/usr/local/share/uml-vk-gl-cts/waivers.xml"],
         )
 
         digest = hashlib.sha256(xml.encode("utf-8")).hexdigest()
         launcher = cts.build_guest_launcher(
-            matrix.selection, 1, 300, erofs_contract(),
-            matrix=matrix, renderer_backend="zink", waiver_sha256=digest,
+            matrix.selection,
+            1,
+            300,
+            erofs_contract(),
+            matrix=matrix,
+            renderer_backend="zink",
+            waiver_sha256=digest,
         )
-        self.assertIn(
-            "--deqp-waiver-file=/usr/local/share/uml-vk-gl-cts/waivers.xml", launcher
-        )
+        self.assertIn("--deqp-waiver-file=/usr/local/share/uml-vk-gl-cts/waivers.xml", launcher)
         self.assertIn(digest, launcher)
         self.assertIn("waiver list identity changed", launcher)
         unwaived = cts.build_guest_launcher(
-            matrix.selection, 1, 300, erofs_contract(),
-            matrix=matrix, renderer_backend="zink",
+            matrix.selection,
+            1,
+            300,
+            erofs_contract(),
+            matrix=matrix,
+            renderer_backend="zink",
         )
         self.assertNotIn("--deqp-waiver-file", unwaived)
         self.assertNotIn("waiver list identity changed", unwaived)
@@ -3059,19 +3033,29 @@ class WaiverTests(unittest.TestCase):
             {"matrix": None, "waiver_sha256": digest},
             {"matrix": matrix, "waiver_sha256": "abc"},
         ):
-            with self.subTest(arguments=arguments), self.assertRaisesRegex(
-                cts.CampaignError, "waiver list needs"
+            with (
+                self.subTest(arguments=arguments),
+                self.assertRaisesRegex(cts.CampaignError, "waiver list needs"),
             ):
                 cts.build_guest_launcher(
-                    matrix.selection, 1, 300, erofs_contract(),
-                    renderer_backend="zink", **arguments,
+                    matrix.selection,
+                    1,
+                    300,
+                    erofs_contract(),
+                    renderer_backend="zink",
+                    **arguments,
                 )
 
     def test_busy_stall_bound_keeps_a_computing_case_and_cuts_a_wedged_one(self) -> None:
         matrix = self.matrix()
         busy = cts.build_guest_launcher(
-            matrix.selection, 1, 300, erofs_contract(),
-            matrix=matrix, renderer_backend="zink", progress_timeout=600,
+            matrix.selection,
+            1,
+            300,
+            erofs_contract(),
+            matrix=matrix,
+            renderer_backend="zink",
+            progress_timeout=600,
             progress_busy_timeout=3600,
         )
         self.assertIn("progress_timeout=600\n", busy)
@@ -3088,18 +3072,29 @@ class WaiverTests(unittest.TestCase):
         self.assertIn('[ "$idle_seconds" -ge "$progress_timeout" ]', busy)
         self.assertIn('[ "$stalled_seconds" -ge "$progress_busy_timeout" ]', busy)
         plain = cts.build_guest_launcher(
-            matrix.selection, 1, 300, erofs_contract(),
-            matrix=matrix, renderer_backend="zink", progress_timeout=600,
+            matrix.selection,
+            1,
+            300,
+            erofs_contract(),
+            matrix=matrix,
+            renderer_backend="zink",
+            progress_timeout=600,
         )
         self.assertIn("progress_busy_timeout=0\n", plain)
         self.assertIn('[ "$progress_busy_timeout" -le 0 ]', plain)
         for bound in (-1, 599):
-            with self.subTest(bound=bound), self.assertRaisesRegex(
-                cts.CampaignError, "busy stall bound"
+            with (
+                self.subTest(bound=bound),
+                self.assertRaisesRegex(cts.CampaignError, "busy stall bound"),
             ):
                 cts.build_guest_launcher(
-                    matrix.selection, 1, 300, erofs_contract(),
-                    matrix=matrix, renderer_backend="zink", progress_timeout=600,
+                    matrix.selection,
+                    1,
+                    300,
+                    erofs_contract(),
+                    matrix=matrix,
+                    renderer_backend="zink",
+                    progress_timeout=600,
                     progress_busy_timeout=bound,
                 )
 
@@ -3110,19 +3105,19 @@ class WaiverTests(unittest.TestCase):
         other = waivers[0].cases[1]
         cts.validate_official_runner_results(
             {granted: "Waiver", other: "Pass", "KHR-GL46.info.vendor": "NotSupported"},
-            statuses, cts.waived_cases(waivers),
+            statuses,
+            cts.waived_cases(waivers),
         )
         for results in (
             {granted: "Fail"},
             {granted: "Crash"},
             {"KHR-GL46.info.vendor": "Waiver"},
         ):
-            with self.subTest(results=results), self.assertRaisesRegex(
-                cts.CampaignError, "official CTS runner rejects"
+            with (
+                self.subTest(results=results),
+                self.assertRaisesRegex(cts.CampaignError, "official CTS runner rejects"),
             ):
-                cts.validate_official_runner_results(
-                    results, statuses, cts.waived_cases(waivers)
-                )
+                cts.validate_official_runner_results(results, statuses, cts.waived_cases(waivers))
         with self.assertRaisesRegex(cts.CampaignError, "official CTS runner rejects"):
             cts.validate_official_runner_results({granted: "Waiver"}, statuses)
 
@@ -3140,12 +3135,14 @@ class WaiverTests(unittest.TestCase):
             (header.replace("docs/testing.md", "elsewhere.md"), waivers),
             (header.replace('waiver"', 'waiver other"'), waivers),
         ):
-            with self.subTest(text=text[-80:]), self.assertRaisesRegex(
-                cts.CampaignError, "applied waivers"
+            with (
+                self.subTest(text=text[-80:]),
+                self.assertRaisesRegex(cts.CampaignError, "applied waivers"),
             ):
                 cts.validate_waiver_session(text, applied)
         with self.assertRaisesRegex(cts.CampaignError, "malformed waiver line"):
             cts.validate_waiver_session("#sessionInfo waiverUrls x\n", waivers)
+
 
 if __name__ == "__main__":
     unittest.main()

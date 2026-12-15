@@ -64,6 +64,22 @@ enum NoticeBacking {
         let light = traits.modifyingTraits { $0.userInterfaceStyle = .light }
         return (UIColor(named: "AccentColor") ?? .tintColor).resolvedColor(with: light)
     }
+
+    /// A bordered button's fill on a card, the accent thinned over the card's
+    /// colour, as one opaque colour: for the Paste control, which takes colours
+    /// and no button style, and which iOS refuses when they are see-through.
+    static let borderedFill = UIColor { traits in
+        let share: CGFloat = traits.userInterfaceStyle == .dark ? 0.25 : 0.18
+        let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+        let accent = (UIColor(named: "AccentColor") ?? .tintColor).resolvedColor(with: traits)
+        var (cardRed, cardGreen, cardBlue, accentRed, accentGreen, accentBlue) =
+            (CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
+        card.getRed(&cardRed, green: &cardGreen, blue: &cardBlue, alpha: nil)
+        accent.getRed(&accentRed, green: &accentGreen, blue: &accentBlue, alpha: nil)
+        return UIColor(
+            red: cardRed + (accentRed - cardRed) * share, green: cardGreen + (accentGreen - cardGreen) * share,
+            blue: cardBlue + (accentBlue - cardBlue) * share, alpha: 1)
+    }
 }
 
 private struct NoticeBackingModifier<S: InsettableShape>: ViewModifier {

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 17 Sep 2026 09:52:56 +0900
+Date: Thu, 3 Dec 2026 21:17:44 +0900
 Subject: [PATCH] kosmickrisp: read a vertex attribute the pipeline does not
  describe
 
@@ -14,11 +14,11 @@ VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ONE_KHR.
 
 Neither fetch path could express such an attribute. The MSL backend
 declares an [[attribute(n)]] for every location nir->info.inputs_read
-names, while kk_gather_metal_vertex_fetch() fills the MTLVertexDescriptor
-from the vertex-input state's attributes_valid, so an undescribed
-location left Metal a [[stage_in]] member it had nothing to fill:
-"Vertex attribute attribute_1(1) is missing from the vertex descriptor",
-which kk_new_render_pipeline_state reports as
+names, while kk_gather_metal_vertex_fetch() fills the
+MTLVertexDescriptor from the vertex-input state's attributes_valid, so
+an undescribed location left Metal a [[stage_in]] member it had nothing
+to fill: "Vertex attribute attribute_1(1) is missing from the vertex
+descriptor", which kk_new_render_pipeline_state reports as
 VK_ERROR_INVALID_SHADER_NV and which fails the whole pipeline, not just
 that attribute. The lowered fetch is no better placed: its attribute
 array holds PIPE_FORMAT_NONE there, which has no channel to decode and
@@ -34,7 +34,8 @@ components of a described attribute itself.
 dEQP-VK.pipeline.monolithic.vertex_input.misc.unbound_input and
 unbound_input_integer failed pipeline creation outright; both now pass.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Resolve undescribed inputs before existing shader-based vertex fetch.
+Revisit the native and byte-stride callers with topics 58 and 87.
 ---
  src/kosmickrisp/vulkan/kk_nir_lower_vbo.c     |  71 +++++++++
  src/kosmickrisp/vulkan/kk_nir_lower_vbo.h     |   2 +
@@ -45,11 +46,11 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_unbound_vertex_attribute.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
-index 1217364bde7fbf302095e86e77e62ed1aa453959..fee8437fdc2cf9ec49f74905646d2789dfa95e80 100644
+index 6d56e5669ce5c77657322ffa90111fa45fb0de1a..49d8ea34ceae4179ee2782d9830c68dbc77b5570 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.c
-@@ -146,6 +146,77 @@ load_unaligned_components(nir_builder *b, nir_def *base,
-    return nir_vec(b, components, num_components);
+@@ -109,6 +109,77 @@ apply_swizzle_channel(nir_builder *b, nir_def *vec, unsigned swizzle,
+    }
  }
  
 +/* Vulkan lets a vertex shader declare an input that the vertex-input state
@@ -127,26 +128,26 @@ index 1217364bde7fbf302095e86e77e62ed1aa453959..fee8437fdc2cf9ec49f74905646d2789
  pass(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
-index 7cb1ed3d6b09257d160faf1dc5949eef4c358415..ee5af3521b809c3823b7040f5fcf75fa6591d0b6 100644
+index af47837e1f6638c899f0c1a0c6cab0e6233ede24..a423e6e66a4d7cf7d19a70191aa418696862e031 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_vbo.h
 @@ -38,6 +38,8 @@ struct kk_attribute {
  bool kk_nir_lower_vbo(nir_shader *shader, struct kk_attribute *attribs,
-                       bool robustness2, bool byte_strides);
+                       bool robustness2);
  
 +bool kk_nir_lower_unbound_vbo(nir_shader *shader, uint32_t attributes_valid);
 +
  bool kk_vbo_supports_format(enum pipe_format format);
  
- unsigned kk_vbo_interchange_alignment(enum pipe_format format);
+ #ifdef __cplusplus
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index ec257e243bb6952916866aed58acbc95615386e4..17fa07010f1e2ce21974d0d7cdb07f28529b0b27 100644
+index 2b98c15408ce6ab980e0b5cfb6c002d381b9d9c8..4c8de001d277579028162d17f84ef70ceb7742a6 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1658,6 +1658,18 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
-       const bool emulated_vs =
-          nir->info.next_stage == MESA_SHADER_TESS_CTRL || force_sw_vs;
- 
+@@ -1143,6 +1143,18 @@ kk_compile_shader_as(struct kk_device *dev, nir_shader *nir,
+     * are turned to compute shaders that will be dispatched before the draw
+     * call. Tess evalutaion shaders are turned into vertex shaders. */
+    if (stage == MESA_SHADER_VERTEX) {
 +      /* An input the vertex-input state does not describe reads the device's
 +       * default vertex attribute value, not an error.  Resolve those reads
 +       * before either fetch path runs: Metal's fetch rejects a pipeline whose
@@ -157,19 +158,19 @@ index ec257e243bb6952916866aed58acbc95615386e4..17fa07010f1e2ce21974d0d7cdb07f28
 +         NIR_PASS(unbound_attribs, nir, kk_nir_lower_unbound_vbo,
 +                  state->vi->attributes_valid);
 +      if (unbound_attribs)
-+         shader->info.vs.attribs_read = kk_gather_vs_attribs_read(nir);
++         shader->info.vs.attribs_read &= state->vi->attributes_valid;
 +
        /* VBO lowering needs to go here otherwise, the linking step removes all
         * inputs since we read vertex attributes from UBOs. */
-       if (!emulated_vs &&
+       kk_lower_vs_vbo(nir, state, robustness);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 696b8d971dc6d2fab57f9a41d35f5811d0a7465a..f7caab3f36b170636bc720d03ff5a9156bbc5211 100644
+index 018280ced3bca303efb4a0a5de056defbbb4e393..f46979df28a02dacf2367db0ac93ce96ceae6c1c 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -1178,6 +1178,26 @@ if with_tests
+@@ -630,6 +630,26 @@ if with_tests
+     ),
      suite : ['kosmickrisp'],
    )
- 
 +  test(
 +    'kosmickrisp_unbound_vertex_attribute',
 +    executable(

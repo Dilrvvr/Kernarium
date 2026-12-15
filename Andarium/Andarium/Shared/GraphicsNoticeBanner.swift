@@ -42,20 +42,23 @@ struct GraphicsNoticeBanner: View {
 }
 
 /// The banners over the top of the session when the model has a notice to
-/// show: iOS denying Andarium the network, the guest's graphics memory, Android
-/// keeping to the safe area, the lowered frame rate, the camera (paused for
-/// other apps sharing the screen, or off when the guest opens it) and the
-/// location (Android asked for it while Location is off, and the confirmation
-/// after Turn On), one below the other in that order, below the statistics
-/// capsule when that is up. The stack is one column at the
-/// top, each banner as wide as its words, clear of the side keys and the
-/// capsule.
+/// show: the card that offers a copy made on this device, iOS denying
+/// Andarium the network, the guest's graphics memory, Android keeping to the
+/// safe area, the lowered frame rate, the camera (paused for other apps
+/// sharing the screen, or off when the guest opens it) and the location
+/// (Android asked for it while Location is off, and the confirmation after
+/// Turn On) and the clipboard (a paste that could not be made, the Paste
+/// control's text sent), one below the other in that order, below the
+/// statistics capsule when that is up. The stack is one column at the top,
+/// each banner as wide as its words, clear of the side keys and the capsule.
 ///
 /// The column is plain while it fits the room it is given, so a tap beside the
 /// banners reaches the guest. When the notices are together taller than the
 /// room (a short window), it scrolls instead, wider than the banners and
 /// taller than the room only by the room their shadow needs, so every Dismiss
-/// can be reached and the side keys stay tappable.
+/// can be reached and the side keys stay tappable. The Paste card stands above
+/// the column and never scrolls: iOS refuses a Paste control that is partly
+/// clipped.
 struct SessionNoticesOverlay: View {
     @Environment(AppModel.self) private var model
     @Environment(\.heatQuestionPatience) private var patience
@@ -67,9 +70,23 @@ struct SessionNoticesOverlay: View {
         let failure = model.androidApps.open.banner
         let showing = denial != nil || model.graphicsNotice.isShowing || model.edgesNoticeShowing
             || model.thermalNotice.isShowing || model.cameraNoticeShowing || opening != nil || failure != nil
-            || model.locationBanner != nil || model.locationConfirmationShowing
-        NoticeColumn {
-            column(denial: denial, opening: opening, failure: failure)
+            || model.locationBanner != nil || model.locationConfirmationShowing || model.clipboardNotice != nil
+            || model.clipboardOffer != nil
+        VStack(spacing: StatsPlacement.noticeGap) {
+            // The Paste card neither moves nor fades while it can be tapped: iOS asks the person for permission
+            // when a tap lands on a control that does. So it is above the column, where no later notice pushes it
+            // and no scroll view clips it, it comes and goes with no transition, and it draws over a notice that
+            // slides in or out below it. Each offer draws a fresh control (`ClipboardOffer.swift`).
+            if let offer = model.clipboardOffer, let paste = model.clipboardPaste {
+                ClipboardOfferBanner(paste: paste, close: { model.endClipboardOffer() })
+                    .id(offer.id)
+                    .transaction { $0.animation = nil }
+                    .transition(.identity)
+                    .zIndex(1)
+            }
+            NoticeColumn {
+                column(denial: denial, opening: opening, failure: failure)
+            }
         }
         .padding(.top, showing ? StatsPlacement.noticeTop(statsShowing: model.session.showStats, lift: model.hudLift) : 0)
         .animation(.easeInOut(duration: 0.2), value: denial)
@@ -79,6 +96,7 @@ struct SessionNoticesOverlay: View {
         .animation(.easeInOut(duration: 0.2), value: model.cameraNoticeKind)
         .animation(.easeInOut(duration: 0.2), value: model.locationBanner)
         .animation(.easeInOut(duration: 0.2), value: model.locationConfirmationShowing)
+        .animation(.easeInOut(duration: 0.2), value: model.clipboardNotice)
         .animation(.easeInOut(duration: 0.2), value: opening)
         .animation(.easeInOut(duration: 0.2), value: failure)
         // The thermal notice's words ask before the frame rate limit goes. The
@@ -154,6 +172,10 @@ struct SessionNoticesOverlay: View {
             }
             if model.locationConfirmationShowing {
                 LocationOnBanner()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if let kind = model.clipboardNotice {
+                ClipboardNoticeBanner(kind: kind)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

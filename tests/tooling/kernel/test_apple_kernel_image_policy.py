@@ -130,8 +130,7 @@ def verify_carrier_tool(verifier: Path) -> None:
             )
             require(
                 diagnostic in rejected.stderr,
-                "carrier verifier rejected the hazard for the wrong reason:\n"
-                f"{rejected.stderr}",
+                f"carrier verifier rejected the hazard for the wrong reason:\n{rejected.stderr}",
             )
 
 
@@ -142,7 +141,7 @@ def verify_accepted_artifact_cache(artifact_cmake: Path) -> None:
         external = temporary / "external" / "copied-artifact"
         script = temporary / "verify.cmake"
         script.write_text(
-            f'''cmake_minimum_required(VERSION 3.27)
+            f"""cmake_minimum_required(VERSION 3.27)
 include([=[{artifact_cmake.resolve()}]=])
 
 # A first configure whose value already names the accepted default follows it.
@@ -219,7 +218,7 @@ uml_cache_accepted_artifact_path(
 if(NOT TEST_EXTERNAL_ARTIFACT STREQUAL [=[{external}]=])
     message(FATAL_ERROR "external artifact override was replaced")
 endif()
-''',
+""",
             encoding="utf-8",
         )
         checked = subprocess.run(
@@ -231,8 +230,7 @@ endif()
         )
         require(
             checked.returncode == 0,
-            "accepted artifact cache policy failed:\n"
-            f"{checked.stdout}{checked.stderr}",
+            f"accepted artifact cache policy failed:\n{checked.stdout}{checked.stderr}",
         )
 
 
@@ -264,7 +262,7 @@ def verify_accepted_import(artifact_cmake: Path) -> None:
         )
         source.mkdir()
         (source / "CMakeLists.txt").write_text(
-            f'''cmake_minimum_required(VERSION 3.27)
+            f"""cmake_minimum_required(VERSION 3.27)
 project(accepted_import LANGUAGES NONE)
 include([=[{common}/artifacts/KernelArtifact.cmake]=])
 uml_import_accepted_kernel_artifact(
@@ -278,7 +276,7 @@ get_property(_watched DIRECTORY PROPERTY CMAKE_CONFIGURE_DEPENDS)
 if(NOT [=[{descriptor}]=] IN_LIST _watched)
     message(FATAL_ERROR "configure does not watch the descriptor")
 endif()
-''',
+""",
             encoding="utf-8",
         )
         managed = source / ".build/kernel/artifacts"
@@ -307,8 +305,7 @@ endif()
             )
             require(
                 configured.returncode == 0,
-                f"accepted import failed at {name}:\n"
-                f"{configured.stdout}{configured.stderr}",
+                f"accepted import failed at {name}:\n{configured.stdout}{configured.stderr}",
             )
             cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
             variable = "FIXTURE_KERNEL_ARTIFACT_DIR"
@@ -379,7 +376,7 @@ def verify_artifact_configure_inputs(artifact_cmake: Path) -> None:
         source.mkdir()
         expected = "\n    ".join(f"[=[{path}]=]" for path in watched)
         (source / "CMakeLists.txt").write_text(
-            f'''cmake_minimum_required(VERSION 3.27)
+            f"""cmake_minimum_required(VERSION 3.27)
 project(artifact_configure_inputs LANGUAGES NONE)
 include([=[{artifact_cmake.resolve()}]=])
 uml_import_kernel_artifact(
@@ -396,7 +393,7 @@ foreach(_input IN ITEMS
         message(FATAL_ERROR "configure does not watch ${{_input}}")
     endif()
 endforeach()
-''',
+""",
             encoding="utf-8",
         )
         configured = subprocess.run(

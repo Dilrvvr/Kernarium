@@ -138,14 +138,11 @@ def require_session_budget(session_deadline: int, budget: str) -> None:
 
     if session_deadline < MINIMUM_SESSION_SECONDS:
         raise ValueError(
-            f"{budget} leaves the boot and KDE session less than "
-            f"{MINIMUM_SESSION_SECONDS} s"
+            f"{budget} leaves the boot and KDE session less than {MINIMUM_SESSION_SECONDS} s"
         )
 
 
-def capture_rendered_frame(
-    client: Path, password: str, port: int, path: Path
-) -> None:
+def capture_rendered_frame(client: Path, password: str, port: int, path: Path) -> None:
     """Save the display's first rendered frame to ``path``, in one attempt.
 
     The client connects to the port the display announced once it was bound,

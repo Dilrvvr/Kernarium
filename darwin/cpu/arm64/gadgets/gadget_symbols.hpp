@@ -1636,6 +1636,9 @@ void uml_arm64_gadget_csdb();
 void uml_arm64_gadget_dgh();
 void uml_arm64_gadget_clrbhb();
 void uml_arm64_gadget_nop();
+void uml_arm64_gadget_pacga();
+void uml_arm64_gadget_xpac_data();
+void uml_arm64_gadget_xpac_instruction();
 /* A word or doubleword register transfer takes the in-place family; only
  * XZR keeps a shared entry. */
 #define UML_DECLARE_SCALAR_UNSIGNED_ZERO(name) \

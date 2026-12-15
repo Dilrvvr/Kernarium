@@ -50,7 +50,9 @@ def decode_marker(width: int, height: int, sample: Sample) -> tuple[bool, int, i
     row = height // 2
     bits = 0
     for index in range(MARKER_CELLS):
-        bits = (bits << 1) | (1 if sample((2 * index + 1) * width // (2 * MARKER_CELLS), row) >= 128 else 0)
+        bits = (bits << 1) | (
+            1 if sample((2 * index + 1) * width // (2 * MARKER_CELLS), row) >= 128 else 0
+        )
     check = bits & 0xFFFF
     first48 = bits >> 16
     tag, counter = first48 >> 32, first48 & 0xFFFFFFFF
@@ -66,12 +68,16 @@ def edge_at_bottom(width: int, height: int, sample: Sample) -> int:
     right = range(width * 3 // 4, width * 15 // 16, step)
 
     def spread(y: int) -> int:
-        return abs(sum(sample(x, y) for x in right) - sum(sample(x, y) for x in left)) // max(len(left), 1)
+        return abs(sum(sample(x, y) for x in right) - sum(sample(x, y) for x in left)) // max(
+            len(left), 1
+        )
 
     return spread(height * 15 // 16) - spread(height // 32)
 
 
-def upright_views(luma: bytes, width: int, height: int, tag: int | None = None) -> list[tuple[int, bool]]:
+def upright_views(
+    luma: bytes, width: int, height: int, tag: int | None = None
+) -> list[tuple[int, bool]]:
     """The (turn, mirror) pairs that show the chart as the camera drew it: the marker's check word holds, its tag
     is the chart's and the edge is at the bottom. A frame of the chart has exactly one. With `tag`, the marker
     must carry exactly that tag (the camera's own: 0x5a00 and the camera's platform index), not any chart's."""
@@ -90,4 +96,4 @@ def luma_of_nv21(frame: bytes, width: int, height: int) -> bytes:
     """The luma plane of an NV21 frame; a frame shorter than NV21 of that size is refused."""
     if len(frame) < width * height * 3 // 2:
         raise ValueError(f"{len(frame)} bytes are fewer than an NV21 frame of {width}x{height}")
-    return frame[:width * height]
+    return frame[: width * height]

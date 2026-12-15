@@ -4,12 +4,13 @@
 
 The launcher embeds the base and boots every Linux guest through it, so a new
 base is accepted only when this check passes: the descriptor's size and
-SHA-256, one gzip member holding a newc archive, the fail-loud /init, the
-programs the per-run /init calls, and static ELF programs for the
+SHA-256, one gzip member holding a newc archive with the expected entries
+and metadata, the fail-loud /init, and static ELF programs for the
 descriptor's architecture with 16 KiB segment alignment.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,7 +47,6 @@ DIRECTORY = 0o040000
 SYMLINK = 0o120000
 CHARACTER = 0o020000
 
-REQUIRED_DIRECTORIES = ("bin", "dev", "newroot", "proc", "sbin", "sys")
 REQUIRED_PROGRAMS = (
     "bin/busybox",
     "sbin/dumpe2fs",
@@ -67,9 +67,43 @@ REQUIRED_LINKS = {
     "bin/sleep": "busybox",
     "bin/sync": "busybox",
     "bin/umount": "busybox",
+    "etc/mtab": "../proc/mounts",
     "sbin/blkid": "../bin/busybox",
     "sbin/mkfs.ext4": "mke2fs",
     "sbin/switch_root": "../bin/busybox",
+}
+# File type and permission bits are part of the archive contract.
+ENTRY_MODES = {
+    **dict.fromkeys(
+        (
+            "bin",
+            "dev",
+            "etc",
+            "etc/network/if-down.d",
+            "etc/network/if-post-down.d",
+            "etc/network/if-pre-up.d",
+            "etc/network/if-up.d",
+            "newroot",
+            "proc",
+            "sbin",
+            "sys",
+            "var/www",
+        ),
+        DIRECTORY | 0o755,
+    ),
+    **dict.fromkeys(REQUIRED_LINKS, SYMLINK | 0o777),
+    **dict.fromkeys(REQUIRED_PROGRAMS, REGULAR | 0o755),
+    ".": DIRECTORY | 0o700,
+    "bin/busybox": REGULAR | 0o4755,
+    "dev/console": CHARACTER | 0o622,
+    "etc/network": DIRECTORY | 0o777,
+    "etc/passwd": REGULAR | 0o644,
+    "etc/shadow": REGULAR | 0o600,
+    "init": REGULAR | 0o755,
+    "root": DIRECTORY | 0o700,
+    "tmp": DIRECTORY | 0o1777,
+    "usr": REGULAR | 0o644,
+    "var": DIRECTORY | 0o777,
 }
 
 
@@ -81,6 +115,8 @@ class VerificationError(RuntimeError):
 class Entry:
     name: str
     mode: int
+    uid: int
+    gid: int
     links: int
     major: int
     minor: int
@@ -115,9 +151,7 @@ def read_descriptor(path: Path) -> dict[str, str]:
     if values["SCHEMA"] != "1":
         raise VerificationError(f"{path}: unsupported schema {values['SCHEMA']}")
     if values["ARCHITECTURE"] not in ELF_MACHINES:
-        raise VerificationError(
-            f"{path}: unsupported architecture {values['ARCHITECTURE']}"
-        )
+        raise VerificationError(f"{path}: unsupported architecture {values['ARCHITECTURE']}")
     if values["FILE"] != f"uml-boot-base-{values['ARCHITECTURE']}.cpio.gz":
         raise VerificationError(f"{path}: FILE does not name its architecture")
     if not values["SIZE"].isdigit():
@@ -134,9 +168,7 @@ def gunzip_single_member(data: bytes) -> bytes:
     except zlib.error as error:
         raise VerificationError(f"the archive is not gzip: {error}") from error
     if len(unpacked) > MAXIMUM_UNPACKED_BYTES or decompressor.unconsumed_tail:
-        raise VerificationError(
-            f"the archive unpacks to more than {MAXIMUM_UNPACKED_BYTES} bytes"
-        )
+        raise VerificationError(f"the archive unpacks to more than {MAXIMUM_UNPACKED_BYTES} bytes")
     if not decompressor.eof:
         raise VerificationError("the gzip member is truncated")
     if decompressor.unused_data:
@@ -160,7 +192,8 @@ def parse_newc(data: bytes) -> list[Entry]:
             fields = [int(header[6 + 8 * i : 14 + 8 * i], 16) for i in range(13)]
         except ValueError as error:
             raise VerificationError(f"malformed newc header at {offset}") from error
-        mode, links, size = fields[1], fields[4], fields[6]
+        mode, uid, gid, links = fields[1:5]
+        size = fields[6]
         rdev_major, rdev_minor, name_size = fields[9], fields[10], fields[11]
         name_start = offset + NEWC_HEADER_SIZE
         name_end = name_start + name_size
@@ -174,7 +207,7 @@ def parse_newc(data: bytes) -> list[Entry]:
         offset = align4(contents_start + size)
         if name == TRAILER:
             break
-        entries.append(Entry(name, mode, links, rdev_major, rdev_minor, contents))
+        entries.append(Entry(name, mode, uid, gid, links, rdev_major, rdev_minor, contents))
     if data[offset:].strip(b"\0"):
         raise VerificationError("data follows the newc trailer")
     return entries
@@ -204,9 +237,7 @@ def check_elf(name: str, contents: bytes, machine: int) -> None:
         if segment_type == 1:
             loads += 1
             if alignment < MINIMUM_SEGMENT_ALIGNMENT:
-                raise VerificationError(
-                    f"{name} has a load segment aligned to {alignment:#x}"
-                )
+                raise VerificationError(f"{name} has a load segment aligned to {alignment:#x}")
     if loads == 0:
         raise VerificationError(f"{name} has no load segment")
 
@@ -217,36 +248,37 @@ def check_archive(entries: list[Entry], architecture: str) -> None:
     for entry in entries:
         if entry.name in by_name:
             raise VerificationError(f"{entry.name} appears twice")
+        if entry.name not in ENTRY_MODES:
+            raise VerificationError(f"{entry.name}: unexpected archive entry")
         by_name[entry.name] = entry
 
-    def require_type(name: str, file_type: int) -> Entry:
-        entry = by_name.get(name)
-        if entry is None:
+    for name, mode in ENTRY_MODES.items():
+        if name not in by_name:
             raise VerificationError(f"{name} is missing")
-        if entry.mode & FILE_TYPE != file_type:
-            raise VerificationError(f"{name} has type {entry.mode & FILE_TYPE:o}")
-        return entry
+        entry = by_name[name]
+        if entry.mode != mode:
+            raise VerificationError(f"{name}: mode {entry.mode:o}, expected {mode:o}")
+        owner = 33 if name == "var/www" else 0
+        if (entry.uid, entry.gid) != (owner, owner):
+            raise VerificationError(
+                f"{name}: owner {entry.uid}:{entry.gid}, expected {owner}:{owner}"
+            )
+        device = (5, 1) if name == "dev/console" else (0, 0)
+        if (entry.major, entry.minor) != device:
+            raise VerificationError(
+                f"{name}: device {entry.major}:{entry.minor}, expected {device[0]}:{device[1]}"
+            )
 
-    init = require_type("init", REGULAR)
-    if init.mode & 0o111 != 0o111:
-        raise VerificationError("init is not executable")
+    if by_name["usr"].contents:
+        raise VerificationError("usr must be an empty regular file")
+    init = by_name["init"]
     if not init.contents.startswith(b"#!/bin/sh\n"):
         raise VerificationError("init is not a /bin/sh script")
     if BASE_ERROR_MARKER not in init.contents:
-        raise VerificationError(
-            "init does not fail loudly when no per-run /init follows"
-        )
-    for name in REQUIRED_DIRECTORIES:
-        require_type(name, DIRECTORY)
-    console = require_type("dev/console", CHARACTER)
-    if (console.major, console.minor) != (5, 1):
-        raise VerificationError("dev/console is not character device 5:1")
+        raise VerificationError("init does not fail loudly when no per-run /init follows")
     for name, target in REQUIRED_LINKS.items():
-        link = require_type(name, SYMLINK)
-        if link.contents != target.encode():
+        if by_name[name].contents != target.encode():
             raise VerificationError(f"{name} does not point to {target}")
-    for name in REQUIRED_PROGRAMS:
-        require_type(name, REGULAR)
     for entry in entries:
         if entry.mode & FILE_TYPE != REGULAR:
             continue
@@ -263,9 +295,7 @@ def verify(descriptor_path: Path, archive: Path) -> dict[str, object]:
     except OSError as error:
         raise VerificationError(f"cannot read {archive}: {error}") from error
     if len(data) != int(descriptor["SIZE"]):
-        raise VerificationError(
-            f"{archive} is {len(data)} bytes, expected {descriptor['SIZE']}"
-        )
+        raise VerificationError(f"{archive} is {len(data)} bytes, expected {descriptor['SIZE']}")
     if hashlib.sha256(data).hexdigest() != descriptor["SHA256"]:
         raise VerificationError(f"{archive} does not match the descriptor SHA-256")
     unpacked = gunzip_single_member(data)

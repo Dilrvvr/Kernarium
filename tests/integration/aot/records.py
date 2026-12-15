@@ -53,6 +53,7 @@ class Named:
     name once its thread id is left out: which one it is among them (lowest
     address first) and how many there are are part of the place (`ordinal` and
     `count`); everything else is the only mapping of its name, 0 of 1."""
+
     identity: str
     offset: int
     ordinal: int = 0
@@ -64,6 +65,7 @@ class Unnamed:
     """A place in an unnamed mapping: its shape (size and protection), its
     place among the unnamed mappings of that shape, lowest address first, how
     many there are of them, and the offset in it."""
+
     size: int
     protection: str
     ordinal: int
@@ -104,6 +106,7 @@ def check_value(value: object) -> Value:
 class Record:
     """A kind and its fields: names that are unique within the record, each
     with a value."""
+
     kind: str
     fields: tuple[tuple[str, Value], ...]
 
@@ -125,7 +128,11 @@ class Record:
         raise RecordError(f"{self.kind}: no field {name}")
 
     def __str__(self) -> str:
-        return f"{self.kind}(" + ", ".join(f"{name}={describe(value)}" for name, value in self.fields) + ")"
+        return (
+            f"{self.kind}("
+            + ", ".join(f"{name}={describe(value)}" for name, value in self.fields)
+            + ")"
+        )
 
 
 def record(kind: str, **fields: Value) -> Record:
@@ -155,15 +162,29 @@ SCHEMA: dict[str, tuple[tuple[str, str], ...]] = {
     "tracee_done": (("sum", "n"),),
     "tracee_ended": (("status", "n"),),
     "detached": (("status", "n"),),
-    "sibling_entry": (("round", "t"), ("hit", "t"), ("by_sibling", "t"), ("pc_at_breakpoint", "t"),
-                      ("in_libz", "t"), ("code", "i"), ("pc", "v")),
-    "sibling_loop": (("round", "t"), ("hit", "t"), ("by_sibling", "t"), ("pc_at_breakpoint", "t"),
-                     ("in_libz", "t"), ("code", "i")),
+    "sibling_entry": (
+        ("round", "t"),
+        ("hit", "t"),
+        ("by_sibling", "t"),
+        ("pc_at_breakpoint", "t"),
+        ("in_libz", "t"),
+        ("code", "i"),
+        ("pc", "v"),
+    ),
+    "sibling_loop": (
+        ("round", "t"),
+        ("hit", "t"),
+        ("by_sibling", "t"),
+        ("pc_at_breakpoint", "t"),
+        ("in_libz", "t"),
+        ("code", "i"),
+    ),
     "sibling_runs_on": (("round", "t"), ("yes", "t")),
 }
 
 
 # ---- text ------------------------------------------------------------------
+
 
 def escape(text: str) -> str:
     """Every byte of the text's UTF-8 outside SAFE as %xx; a byte that is no
@@ -181,9 +202,11 @@ def unescape(text: str) -> str:
     while index < len(text):
         char = text[index]
         if char == "%":
-            digits = text[index + 1:index + 3]
+            digits = text[index + 1 : index + 3]
             if len(digits) != 2 or not re.fullmatch(r"[0-9a-f]{2}", digits):
-                raise RecordError(f"{text!r}: a % that is not followed by two lowercase hexadecimal digits")
+                raise RecordError(
+                    f"{text!r}: a % that is not followed by two lowercase hexadecimal digits"
+                )
             byte = int(digits, 16)
             if byte < 0x80 and chr(byte) in SAFE:
                 raise RecordError(f"{text!r}: %{digits} escapes a byte that is not escaped")
@@ -199,6 +222,7 @@ def unescape(text: str) -> str:
 
 # ---- lines -----------------------------------------------------------------
 
+
 def encode_value(kind_type: str, value: Value) -> list[str]:
     """The columns after the type of one field: `kind_type` is the schema's n,
     i, t or v."""
@@ -212,11 +236,21 @@ def encode_value(kind_type: str, value: Value) -> list[str]:
     if isinstance(value, Unnamed):
         if kind_type != "v":
             raise RecordError(f"{value} is a place, not a {kind_type}")
-        if (not PROTECTION.fullmatch(value.protection) or not 0 <= value.ordinal < value.count
-                or not 0 <= value.size <= MASK64 or not 0 <= value.offset <= MASK64):
+        if (
+            not PROTECTION.fullmatch(value.protection)
+            or not 0 <= value.ordinal < value.count
+            or not 0 <= value.size <= MASK64
+            or not 0 <= value.offset <= MASK64
+        ):
             raise RecordError(f"{value} is no place")
-        return ["u", f"{value.size:x}", value.protection, str(value.ordinal), str(value.count),
-                f"{value.offset:x}"]
+        return [
+            "u",
+            f"{value.size:x}",
+            value.protection,
+            str(value.ordinal),
+            str(value.count),
+            f"{value.offset:x}",
+        ]
     if isinstance(value, str):
         if kind_type != "t":
             raise RecordError(f"{value!r} is a text, not a {kind_type}")
@@ -234,15 +268,19 @@ def encode(kind: str, field_name: str, kind_type: str, value: Value) -> str:
     return SEPARATOR.join([PREFIX, kind, field_name] + encode_value(kind_type, value))
 
 
-def encode_record(rec: Record, schema: dict[str, tuple[tuple[str, str], ...]] | None = None) -> list[str]:
+def encode_record(
+    rec: Record, schema: dict[str, tuple[tuple[str, str], ...]] | None = None
+) -> list[str]:
     """The lines of a record: every field of its kind's schema, in order."""
     schema = SCHEMA if schema is None else schema
     if rec.kind not in schema:
         raise RecordError(f"no record kind {rec.kind}")
     if rec.names() != tuple(name for name, _ in schema[rec.kind]):
         raise RecordError(f"{rec.kind}: the fields are {rec.names()}, not those of the schema")
-    return [encode(rec.kind, name, kind_type, value)
-            for (name, kind_type), (_, value) in zip(schema[rec.kind], rec.fields)]
+    return [
+        encode(rec.kind, name, kind_type, value)
+        for (name, kind_type), (_, value) in zip(schema[rec.kind], rec.fields)
+    ]
 
 
 def decode_line(line: str) -> tuple[str, str, str, Value]:
@@ -277,10 +315,19 @@ def decode_line(line: str) -> tuple[str, str, str, Value]:
         value = Named(unescape(rest[0]), int(rest[1], 16))
         fits = "v"
     elif type_char == "u":
-        if (len(rest) != 5 or not HEX.fullmatch(rest[0]) or len(rest[0]) > 16 or not PROTECTION.fullmatch(rest[1])
-                or not re.fullmatch(r"(?:0|[1-9][0-9]*)", rest[2]) or not re.fullmatch(r"(?:0|[1-9][0-9]*)", rest[3])
-                or not HEX.fullmatch(rest[4]) or len(rest[4]) > 16):
-            raise RecordError(f"{line!r}: a place in an unnamed mapping is size, protection, place, count, offset")
+        if (
+            len(rest) != 5
+            or not HEX.fullmatch(rest[0])
+            or len(rest[0]) > 16
+            or not PROTECTION.fullmatch(rest[1])
+            or not re.fullmatch(r"(?:0|[1-9][0-9]*)", rest[2])
+            or not re.fullmatch(r"(?:0|[1-9][0-9]*)", rest[3])
+            or not HEX.fullmatch(rest[4])
+            or len(rest[4]) > 16
+        ):
+            raise RecordError(
+                f"{line!r}: a place in an unnamed mapping is size, protection, place, count, offset"
+            )
         value = Unnamed(int(rest[0], 16), rest[1], int(rest[2]), int(rest[3]), int(rest[4], 16))
         if value.ordinal >= value.count:
             raise RecordError(f"{line!r}: the place is not among that many mappings")
@@ -294,7 +341,9 @@ def decode_line(line: str) -> tuple[str, str, str, Value]:
     return kind, field_name, fits, value
 
 
-def decode(lines: list[str], schema: dict[str, tuple[tuple[str, str], ...]] | None = None) -> list[Record]:
+def decode(
+    lines: list[str], schema: dict[str, tuple[tuple[str, str], ...]] | None = None
+) -> list[Record]:
     """The records of the lines, which are all records: a line that does not
     decode exactly, a record of an unknown kind, a field that is unknown,
     seen twice, missing or out of order, a value of another type than the
@@ -309,27 +358,40 @@ def decode(lines: list[str], schema: dict[str, tuple[tuple[str, str], ...]] | No
         except RecordError as problem:
             raise RecordError(f"line {number}: {problem}") from None
         if kind is not None and line_kind != kind:
-            raise RecordError(f"line {number}: the {kind} record stops after {len(fields)} of its "
-                              f"{len(schema[kind])} fields, and a {line_kind} record begins")
+            raise RecordError(
+                f"line {number}: the {kind} record stops after {len(fields)} of its "
+                f"{len(schema[kind])} fields, and a {line_kind} record begins"
+            )
         if line_kind not in schema:
             raise RecordError(f"line {number}: no record kind {line_kind!r}")
         names = schema[line_kind]
         if line_field != names[len(fields)][0]:
             known = [name for name, _ in names]
-            what = ("seen twice" if line_field in [name for name, _ in fields] else
-                    "unknown" if line_field not in known else "out of order or missing a field before it")
-            raise RecordError(f"line {number}: the {line_kind} field {line_field} is {what} "
-                              f"(the record expects {names[len(fields)][0]})")
+            what = (
+                "seen twice"
+                if line_field in [name for name, _ in fields]
+                else "unknown"
+                if line_field not in known
+                else "out of order or missing a field before it"
+            )
+            raise RecordError(
+                f"line {number}: the {line_kind} field {line_field} is {what} "
+                f"(the record expects {names[len(fields)][0]})"
+            )
         wanted = names[len(fields)][1]
         if fits != wanted and not (wanted == "v" and fits in ("n", "v")):
-            raise RecordError(f"line {number}: {line_kind}.{line_field} is a {fits}, not a {wanted}")
+            raise RecordError(
+                f"line {number}: {line_kind}.{line_field} is a {fits}, not a {wanted}"
+            )
         kind = line_kind
         fields.append((line_field, value))
         if len(fields) == len(names):
             records.append(Record(kind, tuple(fields)))
             kind, fields = None, []
     if kind is not None:
-        raise RecordError(f"the {kind} record is cut short after {len(fields)} of its {len(schema[kind])} fields")
+        raise RecordError(
+            f"the {kind} record is cut short after {len(fields)} of its {len(schema[kind])} fields"
+        )
     return records
 
 
@@ -344,7 +406,9 @@ STACK_NAME = re.compile(r"\[anon:stack_and_tls:[0-9]+\]")
 STACK_IDENTITY = "[anon:stack_and_tls:*]"
 
 
-def resolve(value: int, maps: list[Mapping], thread_stacks: bool = False, keep_paths: bool = False) -> Value:
+def resolve(
+    value: int, maps: list[Mapping], thread_stacks: bool = False, keep_paths: bool = False
+) -> Value:
     """Where a value points as the run does not choose it: a file by its base
     name (its whole path with `keep_paths`) and the offset in the file, a
     named mapping by its name and the offset in it, an unnamed mapping by its

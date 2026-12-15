@@ -59,4 +59,5 @@ int main()
 {
 	translation_resolves_operation_and_source();
 	std::puts("arm64-base-dc-gadget: specialization passed");
+	return 0;
 }

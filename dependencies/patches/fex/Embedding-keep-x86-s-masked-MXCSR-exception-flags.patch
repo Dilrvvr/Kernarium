@@ -115,7 +115,7 @@ index 504ad81ab1d6f303bccfa53fd01bae0e792a34be..07d29e538d4119f389427305d6871be8
    void fcmp(SRegister rn, SRegister rm) {
      FloatCompare(0, 0, 0b00, 0b00, 0b00000, rn.V(), rm.V());
 diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
-index 4ee4a22605e3bd17211b13b2d0d789e22dea918c..62b3fc1f168e6549775d267b8c39f9d6e12805a6 100644
+index 64c0d129dcd9ac5b3c72edb8d678e6393566aa40..da4d44936eb5e05040cd9f19296ea3003f43decd 100644
 --- a/FEXCore/Source/Interface/Context/Context.h
 +++ b/FEXCore/Source/Interface/Context/Context.h
 @@ -139,6 +139,41 @@ public:
@@ -161,11 +161,11 @@ index 4ee4a22605e3bd17211b13b2d0d789e22dea918c..62b3fc1f168e6549775d267b8c39f9d6
  public:
    // Context base class implementation.
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index 5ec8123ba8e8b284fe3d4664d94f8f89a5e6a3a5..0bf876cff72f1e48073ccb505b44379d5728abe7 100644
+index 1ac61463ea3b53c34b8449def2f1633d778866d9..df137d852bdfd07847d5fc4388b7f2f6befb73e0 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -651,7 +651,10 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
-         Thread->OpDispatcher->FlushRegisterCache(!Embedded);
+@@ -652,7 +652,10 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+         Thread->OpDispatcher->FlushRegisterCache(Embedded ? RegisterCacheFlush::WriteThrough : RegisterCacheFlush::SRAOnly);
  
          if (ExtendedDebugInfo || Embedded || Thread->OpDispatcher->CanHaveSideEffects(TableInfo, DecodedInfo)) {
 -          Thread->OpDispatcher->_GuestOpcode(InstAddress - GuestRIP);
@@ -176,7 +176,7 @@ index 5ec8123ba8e8b284fe3d4664d94f8f89a5e6a3a5..0bf876cff72f1e48073ccb505b44379d
          }
  
          if (Config.SMCChecks == FEXCore::Config::CONFIG_SMC_FULL || Block.ForceFullSMCDetection) {
-@@ -705,7 +708,22 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
+@@ -706,7 +709,22 @@ ContextImpl::GenerateIR(FEXCore::Core::InternalThreadState* Thread, uint64_t Gue
            }
  
            Thread->OpDispatcher->SetForceTSO(ForceTSO);
@@ -199,7 +199,7 @@ index 5ec8123ba8e8b284fe3d4664d94f8f89a5e6a3a5..0bf876cff72f1e48073ccb505b44379d
            if (Embedded) {
              Thread->OpDispatcher->EmbedderFPEndInstruction();
            }
-@@ -898,6 +916,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+@@ -905,6 +923,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
    }
  
    auto Thread = Frame->Thread;
@@ -207,7 +207,7 @@ index 5ec8123ba8e8b284fe3d4664d94f8f89a5e6a3a5..0bf876cff72f1e48073ccb505b44379d
    FEXCORE_PROFILE_SCOPED("CompileBlock");
    FEXCORE_PROFILE_ACCUMULATION(Thread, AccumulatedJITTime);
  
-@@ -1091,6 +1110,7 @@ bool ContextImpl::WaitsForX87(const FEXCore::X86Tables::X86InstInfo* TableInfo,
+@@ -1098,6 +1117,7 @@ bool ContextImpl::WaitsForX87(const FEXCore::X86Tables::X86InstInfo* TableInfo,
  uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP) {
    FEXCORE_PROFILE_SCOPED("CompileSingleStep");
    auto Thread = Frame->Thread;
@@ -216,10 +216,10 @@ index 5ec8123ba8e8b284fe3d4664d94f8f89a5e6a3a5..0bf876cff72f1e48073ccb505b44379d
    static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
  
 diff --git a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
-index 7241f17996d2610ec7d2b46676769cdc996e80c0..b9020c8e59eb2c30bfd50813ee893f76300f0957 100644
+index ee198f2faf450ae4f1571c67fc56a582ba6df0f9..7009dbf699148ef5b528056ef9e395443946c738 100644
 --- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
-@@ -1513,7 +1513,11 @@ DEF_OP(FCmp) {
+@@ -1692,7 +1692,11 @@ DEF_OP(FCmp) {
    ARMEmitter::VRegister Scalar1 = GetVReg(Op->Scalar1);
    ARMEmitter::VRegister Scalar2 = GetVReg(Op->Scalar2);
  
@@ -580,10 +580,10 @@ index 2ea8f895a1ec2865e51be398196fa849b380520d..b82c6f9136eb66ad761fced628506878
        EmbedderFPBranchIfAny(VTMP1, Desc.Bytes(), &Site->Entry);
        if (Site->Dst != Site->Result) {
 diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-index 862cfbf4af6a8c116d6aa083fa94ba00b0724704..bd3480dbb29073c9152ae2e8e549efe1c124f37c 100644
+index acec9ef9602c33877c77c95aed3575c138fafe05..9ca50124911a9f3b8bc83e8682d48818476a35d0 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
-@@ -608,6 +608,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
+@@ -596,6 +596,7 @@ static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record
  uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
    FEXCore::Allocator::ScopedExecutableWrite ExecutableWriteScope;
    auto Thread = Frame->Thread;
@@ -592,7 +592,7 @@ index 862cfbf4af6a8c116d6aa083fa94ba00b0724704..bd3480dbb29073c9152ae2e8e549efe1
    uintptr_t HostCode {};
    auto GuestRip = Record->GuestRIP;
 diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
-index 56d14de3b1cf44cac3a2282e403e40dcf0077042..870b4966bd518a275cf2de05c6687915a90b2d2a 100644
+index aa016794216be8bdd6e27b454b1140c975e4b82c..d5a104140b2882552afc8dae5a56fdcbc13cd362 100644
 --- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
 +++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
 @@ -192,9 +192,11 @@ private:
@@ -610,7 +610,7 @@ index 56d14de3b1cf44cac3a2282e403e40dcf0077042..870b4966bd518a275cf2de05c6687915
    void EmbedderFPInputTest(const EmbedderFPSite& Site, uint32_t Kind, uint32_t ElementBytes, uint32_t Bytes, uint32_t Flags, bool Above,
                             ARMEmitter::ForwardLabel* Target);
 diff --git a/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp b/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
-index 43e38d8dd7bd1637491dab2e13cdab37f9ddedc3..3054e8d24519f6a415f2f8882219755a5d03c14a 100644
+index ee15b31c38f5f9d8152524a58e77fec190b49e32..979a4ffe3db229344b9be08fbb4293830d8aa4cd 100644
 --- a/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
 @@ -451,8 +451,9 @@ DEF_OP(VFMinScalarInsert) {
@@ -635,10 +635,10 @@ index 43e38d8dd7bd1637491dab2e13cdab37f9ddedc3..3054e8d24519f6a415f2f8882219755a
      }
    };
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index 67c6ecd1d41bc76e59acbaf11f854c27506594c6..8dc8dd076a081fbae55afaffaa92a4e00a0e6c1e 100644
+index 52d4081fddfebd0e18b0c843329d1dfa62fc2402..afe3d73159aee0e90f9c0791dacabf1ccd7b1f1c 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -321,8 +321,15 @@ public:
+@@ -326,8 +326,15 @@ public:
      return NeedsBlockEnd;
    }
  
@@ -655,7 +655,7 @@ index 67c6ecd1d41bc76e59acbaf11f854c27506594c6..8dc8dd076a081fbae55afaffaa92a4e0
    void EmbedderFPEndInstruction();
  
    void ResetHandledLock() {
-@@ -1479,6 +1486,11 @@ private:
+@@ -1514,6 +1521,11 @@ private:
    void VMOVScalarOpImpl(OpcodeArgs, IR::OpSize ElementSize);
  
    Ref VFCMPOpImpl(OpSize Size, IR::OpSize ElementSize, Ref Src1, Ref Src2, uint8_t CompType);
@@ -667,7 +667,7 @@ index 67c6ecd1d41bc76e59acbaf11f854c27506594c6..8dc8dd076a081fbae55afaffaa92a4e0
  
    void VTESTOpImpl(OpSize SrcSize, IR::OpSize ElementSize, Ref Src1, Ref Src2);
  
-@@ -1534,9 +1546,12 @@ private:
+@@ -1569,9 +1581,12 @@ private:
    void X87InvalidForNaN(Ref Unordered);
    // Sets ES and B to whether FSW holds a flag FCW unmasks.
    void X87UpdatePending(Ref FSW, Ref FCW);
@@ -683,7 +683,7 @@ index 67c6ecd1d41bc76e59acbaf11f854c27506594c6..8dc8dd076a081fbae55afaffaa92a4e0
    // Ends an instruction that loads MXCSR: a change of the floating-point
    // mode the context translates for leaves the dispatch.
    void EmbedderFPModeCheck(OpcodeArgs);
-@@ -2256,11 +2271,13 @@ private:
+@@ -2359,11 +2374,13 @@ private:
      return _NZCVSelect(OpSize, Cond, TrueV, FalseV);
    }
  
@@ -701,7 +701,7 @@ index 67c6ecd1d41bc76e59acbaf11f854c27506594c6..8dc8dd076a081fbae55afaffaa92a4e0
      ComissFlags();
    }
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
-index 93eea423cba31076b59b68c44ae2056d0935a7a9..91e85899dff863dff27fe7c03a9b93f5853d3570 100644
+index 6e9c7661d8a0d6adc46529b831a4860da7823487..b75a0b4db68bd5a0494fe41851076b44be3b2443 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/AVX_128.cpp
 @@ -676,8 +676,9 @@ void OpDispatchBuilder::AVX128_UCOMISx(OpcodeArgs, IR::OpSize ElementSize) {
@@ -750,7 +750,7 @@ index 93eea423cba31076b59b68c44ae2056d0935a7a9..91e85899dff863dff27fe7c03a9b93f5
  
    Ref Result = _VFToIScalarInsert(OpSize::i128Bit, ElementSize, Src1.Low, Src2.Low, SourceMode, false);
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
-index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa9492106e5e6 100644
+index 577175cbbf2dc185ff62623ba2a88adcbbe339e8..f615f081dbc6364b7d589b7518aa7a2cae17f9eb 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
 @@ -517,6 +517,7 @@ Ref OpDispatchBuilder::InsertScalarRoundImpl(OpcodeArgs, IR::OpSize DstSize, IR:
@@ -940,7 +940,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
  
    StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
  }
-@@ -3384,6 +3489,11 @@ Ref OpDispatchBuilder::GetMXCSR() {
+@@ -3390,6 +3495,11 @@ Ref OpDispatchBuilder::GetMXCSR() {
    Ref MXCSR = _LoadContextGPR(OpSize::i32Bit, offsetof(FEXCore::Core::CPUState, mxcsr));
    // Mask out unsupported bits
    MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(MXCSRMask()));
@@ -952,7 +952,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
    return MXCSR;
  }
  
-@@ -3528,6 +3638,10 @@ void OpDispatchBuilder::RestoreMXCSRState(Ref MXCSR) {
+@@ -3540,6 +3650,10 @@ void OpDispatchBuilder::RestoreMXCSRState(Ref MXCSR) {
    MXCSR = _And(OpSize::i32Bit, MXCSR, Constant(MXCSRMask()));
  
    _StoreContextGPR(OpSize::i32Bit, MXCSR, offsetof(FEXCore::Core::CPUState, mxcsr));
@@ -963,7 +963,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
    // We only support the rounding mode and FTZ bit being set
    Ref RoundingMode = _Bfe(OpSize::i32Bit, 3, 13, MXCSR);
    _SetRoundingMode(RoundingMode, true, MXCSR);
-@@ -3629,8 +3743,9 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
+@@ -3641,8 +3755,9 @@ void OpDispatchBuilder::UCOMISxOp(OpcodeArgs, IR::OpSize ElementSize) {
    Ref Src2 = LoadSourceFPR_WithOpSize(Op, Op->Src[0], SrcSize, Op->Flags);
  
    // 0F 2E is UCOMIS and 0F 2F COMIS.
@@ -975,7 +975,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
  }
  
  void OpDispatchBuilder::LDMXCSR(OpcodeArgs) {
-@@ -4386,9 +4501,18 @@ void OpDispatchBuilder::ExtendVectorElements(OpcodeArgs, IR::OpSize ElementSize,
+@@ -4398,9 +4513,18 @@ void OpDispatchBuilder::ExtendVectorElements(OpcodeArgs, IR::OpSize ElementSize,
  }
  
  Ref OpDispatchBuilder::VectorRoundImpl(OpSize Size, IR::OpSize ElementSize, Ref Src, uint64_t Mode) {
@@ -994,7 +994,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
  void OpDispatchBuilder::VectorRound(OpcodeArgs, IR::OpSize ElementSize) {
    // No need to zero extend the vector in the event we have a
    // scalar source, especially since it's only inserted into another vector.
-@@ -4813,9 +4937,10 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
+@@ -4825,9 +4949,10 @@ Ref OpDispatchBuilder::DPPOpImpl(IR::OpSize DstSize, Ref Src1, Ref Src2, uint8_t
    Ref Result = DPPOpImplHost(DstSize, Src1, Src2, Mask, ElementSize);
    // The host broadcasts one sum where x86 sums each lane in its own order,
    // which picks among NaNs differently. With no product or no lane selected,
@@ -1007,7 +1007,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
      return Result;
    }
    return EmbedderFPResult(Result,
-@@ -4844,7 +4969,7 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
+@@ -4856,7 +4981,7 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
    }();
  
    Ref ZeroVec = LoadZeroVector(DstSize);
@@ -1016,7 +1016,7 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
      // What are you even doing here? Go away.
      return ZeroVec;
    }
-@@ -4881,6 +5006,11 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
+@@ -4893,6 +5018,11 @@ Ref OpDispatchBuilder::DPPOpImplHost(IR::OpSize DstSize, Ref Src1, Ref Src2, uin
  
    // Now due a float reduction
    Temp = _VFAddV(DstSize, ElementSize, Temp);
@@ -1029,10 +1029,10 @@ index bb8e1a2083764756e7ddeae72f09c3d920355a40..2bedab1c85f76025a79d1dd6f90fa949
    // Now using the destination mask we choose where the result ends up
    // It can duplicate and zero results
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 21cb0906b534decc97240ab1dd0cb99fd7dcd6e0..6e938a737a41feca6f25d6e44eb80bb22b14a840 100644
+index 9fb1212b1206cd5e30f131a724a0262dd6be48f9..1e693df0c14dd90edc423954564f26638a47e585 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -711,6 +711,50 @@
+@@ -717,6 +717,50 @@
          "HasSideEffects": true,
          "DestSize": "OpSize::i64Bit"
        },
@@ -1083,7 +1083,7 @@ index 21cb0906b534decc97240ab1dd0cb99fd7dcd6e0..6e938a737a41feca6f25d6e44eb80bb2
        "EmbedderFPModeCheck u64:$NextRIP": {
          "Desc": ["Embedded only: leaves the dispatch at NextRIP with EMBEDDER_EXIT_MODE when the",
                   "floating-point mode the state's MXCSR, x87 control word and RFLAGS.AC imply is not the",
-@@ -1689,10 +1733,11 @@
+@@ -1696,10 +1740,11 @@
          "DestSize": "DestElementSize"
        },
  
@@ -1098,7 +1098,7 @@ index 21cb0906b534decc97240ab1dd0cb99fd7dcd6e0..6e938a737a41feca6f25d6e44eb80bb2
          "HasSideEffects": true
        }
 diff --git a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
-index 873ad68233d1201bb5c0e4437feea6f17120edfb..7da1cd8a79a5b49343360b5ef5cbac8ae01269e1 100644
+index ca118c5880d39a8d9957ecc5b2519fce5df15e7d..5cb92c20baa7a0b61d8baf3fe12d6161ca8e91d5 100644
 --- a/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
 +++ b/FEXCore/Source/Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
 @@ -349,6 +349,11 @@ constexpr auto FlagInfos = [] {
@@ -1145,10 +1145,10 @@ index 86ea92c7c3b846e96560bb7875e568d16373b496..93a0cc48533db709792bb475847710a5
            CmpNode = IREmit->_F80Cmp(StackNode, Value);
          }
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 711e11a6487602b54ee4d4a0c7d2f2a368a86acc..d1a9b88c4dbaa37dd56c684d5c1485f27c6f6f52 100644
+index 0ba6bab8573a9f2db19ab42b36f23b074f12f3bb..4df1aa050ee590c82e1c454b50d6b82e5afc49ea 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -714,6 +714,13 @@ struct CpuStateFrame {
+@@ -754,6 +754,13 @@ struct CpuStateFrame {
      // The x87 exceptions the running instruction raised that the control
      // word unmasks: bits 0 to 5 as in the status word.
      uint32_t X87Raised {};

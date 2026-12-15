@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 13 Nov 2026 09:21:42 +0900
+Date: Thu, 3 Dec 2026 21:17:55 +0900
 Subject: [PATCH] zink: release what a failed map holds
 
 create_transfer() references the resource a map is for, and a map may
@@ -9,17 +9,15 @@ zink_image_map() freed the transfer without dropping either reference,
 so every map the driver refused memory for kept the resource, and the
 staging buffer it had made, alive for good: a texture deleted after a
 refused upload kept its storage. They release both now.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/drivers/zink/zink_resource.c | 15 +++++++++++++--
  1 file changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 49fc93bf604ae9ca16c62f68f141dd0b08c2ad76..059cda7fcb91cfe6894b0e979db8561775d28d2e 100644
+index 41a1963d51ee1142b6813878cac14d68a32e86e7..766af4981e1ced78ada568a5bb5b9a4cc9aa447d 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -2739,6 +2739,17 @@ destroy_transfer(struct zink_context *ctx, struct zink_transfer *trans)
+@@ -2789,6 +2789,17 @@ destroy_transfer(struct zink_context *ctx, struct zink_transfer *trans)
     }
  }
  
@@ -37,8 +35,8 @@ index 49fc93bf604ae9ca16c62f68f141dd0b08c2ad76..059cda7fcb91cfe6894b0e979db85617
  static void *
  zink_buffer_map(struct pipe_context *pctx,
                      struct pipe_resource *pres,
-@@ -2948,7 +2959,7 @@ success:
- fail:
+@@ -3052,7 +3063,7 @@ fail:
+       u_rwlock_rdunlock(&clientptr_heap->short_lived_lock);
     if (ctx == screen->copy_context)
        zink_screen_unlock_context(screen);
 -   destroy_transfer(ctx, trans);
@@ -46,7 +44,7 @@ index 49fc93bf604ae9ca16c62f68f141dd0b08c2ad76..059cda7fcb91cfe6894b0e979db85617
     return NULL;
  }
  
-@@ -3081,7 +3092,7 @@ zink_image_map(struct pipe_context *pctx,
+@@ -3185,7 +3196,7 @@ zink_image_map(struct pipe_context *pctx,
     return ptr;
  
  fail:

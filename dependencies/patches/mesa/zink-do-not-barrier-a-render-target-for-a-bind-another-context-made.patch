@@ -1,40 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 20:23:59 +0900
+Date: Thu, 3 Dec 2026 21:17:41 +0900
 Subject: [PATCH] zink: do not barrier a render target for a bind another
  context made
 
-Zink counts binds on the zink_resource, which every context of the screen
-shares, not on the context that made the bind. When a second context in the
-share group samples a texture that the first context is rendering into - an X
-server compositing a window the application is still drawing - the first
-context's own draws see a non-zero bind_count and start deferring shader
-barriers for a read that never happens in that context.
+Zink counts binds on the zink_resource, which every context of the
+screen shares, not on the context that made the bind. When a second
+context in the share group samples a texture that the first context is
+rendering into - an X server compositing a window the application is
+still drawing - the first context's own draws see a non-zero bind_count
+and start deferring shader barriers for a read that never happens in
+that context.
 
-The barrier is then taken inside the render pass, which ends it, and the next
-draw begins a new one, whose attachment write re-queues the barrier. Every
-draw that cannot be merged into the previous one therefore pays a whole render
-pass: a new Metal render command encoder plus a store and a load of the entire
-attachment. On an Apple GPU that is 534 us per draw against 17.8 us with
-nobody else bound, measured with a two-context probe on a 1024x576 target, and
-it is what makes a guest's windowed rendering 21x slower than the identical
-draws into an application FBO.
+The barrier is then taken inside the render pass, which ends it, and the
+next draw begins a new one, whose attachment write re-queues the
+barrier. Every draw that cannot be merged into the previous one
+therefore pays a whole render pass: a new Metal render command encoder
+plus a store and a load of the entire attachment. On an Apple GPU that
+is 534 us per draw against 17.8 us with nobody else bound, measured with
+a two-context probe on a 1024x576 target, and it is what makes a guest's
+windowed rendering 21x slower than the identical draws into an
+application FBO.
 
 Leave the barrier queued rather than emitting it when the resource is a
-framebuffer attachment of this context that no bound program samples and that
-has no image or write binds. A program that really does sample it picks the
-barrier up on the draw that binds it.
-
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+framebuffer attachment of this context that no bound program samples and
+that has no image or write binds. A program that really does sample it
+picks the barrier up on the draw that binds it.
 ---
  src/gallium/drivers/zink/zink_context.c | 55 +++++++++++++++++++++++++
  1 file changed, 55 insertions(+)
 
 diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
-index 24c9461f62497b263bb025ff0e623a31fbb4247c..a57e5843cce3e386ee219a4bebcf9e8099661487 100644
+index 1d69519a308744a7e08bbadd01ebdea77ddb0eb1..2fa23d7c8e39dc2f0605ddfbe8e892f370aacd9c 100644
 --- a/src/gallium/drivers/zink/zink_context.c
 +++ b/src/gallium/drivers/zink/zink_context.c
-@@ -6400,6 +6400,54 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
+@@ -6460,6 +6460,54 @@ add_implicit_feedback_loop(struct zink_context *ctx, struct zink_resource *res)
     return true;
  }
  
@@ -89,7 +89,7 @@ index 24c9461f62497b263bb025ff0e623a31fbb4247c..a57e5843cce3e386ee219a4bebcf9e80
  void
  zink_update_barriers(struct zink_context *ctx, bool is_compute,
                       struct pipe_resource *index, struct pipe_resource *indirect, struct pipe_resource *indirect_draw_count)
-@@ -6414,6 +6462,13 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
+@@ -6474,6 +6522,13 @@ zink_update_barriers(struct zink_context *ctx, bool is_compute,
     ASSERTED bool check_rp = ctx->in_rp && ctx->dynamic_fb.tc_info.zsbuf_invalidate;
     set_foreach(need_barriers, he) {
        struct zink_resource *res = (struct zink_resource *)he->key;

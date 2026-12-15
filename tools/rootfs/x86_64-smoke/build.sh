@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -eu
 
-fail()
-{
+fail() {
 	printf '%s\n' "tools/rootfs/x86_64-smoke/build.sh: $*" >&2
 	exit 1
 }
@@ -25,8 +24,7 @@ mkdir -p -- "$output_parent"
 # The image is written and audited beside the output, then renamed into place,
 # so a rejected image is never published.
 work=$(mktemp -d "$output_parent/.$(basename -- "$output").partial.XXXXXX")
-cleanup()
-{
+cleanup() {
 	rm -rf -- "$work"
 }
 trap cleanup EXIT HUP INT TERM

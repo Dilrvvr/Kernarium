@@ -3,6 +3,7 @@
 """Run the frozen Chromium WebGL Aquarium probe on a Darwin UML guest."""
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -35,9 +36,7 @@ import kde_session  # noqa: E402
 import webgl_launcher  # noqa: E402
 
 
-AQUARIUM_URL = (
-    "https://webglsamples.org/aquarium/aquarium.html?numFish=500"
-)
+AQUARIUM_URL = "https://webglsamples.org/aquarium/aquarium.html?numFish=500"
 FISH_COUNT = 500
 DEFAULT_WARMUP_SECONDS = 15
 DEFAULT_SAMPLE_SECONDS = 30
@@ -593,12 +592,8 @@ StandardError=journal+console
 WantedBy=graphical.target
 """
 VNC_PORT_LINE = re.compile(r"VNC display: [^:\r\n]+:(\d+) ")
-SAMPLE_LINE = re.compile(
-    r"UML_AQUARIUM_SAMPLE\|INDEX=([0-9]+)\|FPS=([0-9]+(?:\.[0-9]+)?)"
-)
-GUEST_SNAPSHOT_LINE = re.compile(
-    r"UML_AQUARIUM_GUEST_(BEGIN|SAMPLE|END|ERROR)\|([^\r\n\"]+)"
-)
+SAMPLE_LINE = re.compile(r"UML_AQUARIUM_SAMPLE\|INDEX=([0-9]+)\|FPS=([0-9]+(?:\.[0-9]+)?)")
+GUEST_SNAPSHOT_LINE = re.compile(r"UML_AQUARIUM_GUEST_(BEGIN|SAMPLE|END|ERROR)\|([^\r\n\"]+)")
 
 
 def announced_vnc_port(console: str) -> int:
@@ -650,15 +645,11 @@ def guest_budget(
     if renderer_backend not in ("virgl", "zink"):
         raise ValueError("unsupported Chromium renderer backend")
     deadline = webgl_launcher.guest_deadline(timeout)
-    compositor_deadline = deadline - (
-        warmup_seconds + sample_seconds + CHROMIUM_MINIMUM_SECONDS
-    )
+    compositor_deadline = deadline - (warmup_seconds + sample_seconds + CHROMIUM_MINIMUM_SECONDS)
     session_deadline = compositor_deadline - (
         COMPOSITOR_PROBE_SECONDS if renderer_backend == "zink" else 0
     )
-    webgl_launcher.require_session_budget(
-        session_deadline, f"a {timeout:g} s deadline"
-    )
+    webgl_launcher.require_session_budget(session_deadline, f"a {timeout:g} s deadline")
     return GuestBudget(deadline, session_deadline, compositor_deadline)
 
 
@@ -677,9 +668,7 @@ def build_guest_launcher(
     return (
         LAUNCHER.replace(
             "@LAUNCHER_FUNCTIONS@",
-            webgl_launcher.launcher_functions(
-                "UML_CHROMIUM_ERROR:", "emit_session_diagnostics"
-            ),
+            webgl_launcher.launcher_functions("UML_CHROMIUM_ERROR:", "emit_session_diagnostics"),
         )
         .replace(
             "@CHROMIUM_EXTRA_FLAGS@",
@@ -705,10 +694,7 @@ def validate_renderer(renderer_line: str, backend: str) -> None:
     if "webgl 2.0" not in lowered or any(
         name in lowered for name in ("llvmpipe", "softpipe", "swrast")
     ):
-        raise RuntimeError(
-            f"Chromium WebGL did not report hardware {backend}: "
-            + renderer_line
-        )
+        raise RuntimeError(f"Chromium WebGL did not report hardware {backend}: " + renderer_line)
     # The guest Virgl renderer string embeds the host renderer, which is
     # itself Zink, so "zink" alone cannot identify the guest driver. Only the
     # guest Zink driver runs on the Virtio-GPU Venus device.
@@ -720,9 +706,7 @@ def validate_renderer(renderer_line: str, backend: str) -> None:
     else:
         raise ValueError("unsupported Chromium renderer backend")
     if not matched:
-        raise RuntimeError(
-            f"Chromium WebGL did not report {backend}: " + renderer_line
-        )
+        raise RuntimeError(f"Chromium WebGL did not report {backend}: " + renderer_line)
 
 
 def load_vulkan_rootfs_contract(
@@ -780,12 +764,7 @@ def _parse_process_cpu_time(value: str) -> float:
         hours, minutes, seconds = components
     else:
         raise ValueError(f"invalid process CPU time: {value}")
-    return (
-        days * 86400
-        + int(hours) * 3600
-        + int(minutes) * 60
-        + float(seconds)
-    )
+    return days * 86400 + int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 def process_tree_snapshot(root_pid: int) -> dict[str, object]:
@@ -838,10 +817,7 @@ def summarize_host_measurement(
     snapshots: list[dict[str, object]],
 ) -> dict[str, object]:
     cpu_seconds = float(end["cpu_seconds"]) - float(begin["cpu_seconds"])
-    wall_seconds = (
-        float(end["monotonic_seconds"])
-        - float(begin["monotonic_seconds"])
-    )
+    wall_seconds = float(end["monotonic_seconds"]) - float(begin["monotonic_seconds"])
     if cpu_seconds < 0 or wall_seconds <= 0:
         raise HostAccountingError("host process accounting moved backwards")
     return {
@@ -909,17 +885,13 @@ def describe_emulator_death(text: str, return_code: int | None) -> str | None:
     return cause
 
 
-def emulator_death(
-    process: subprocess.Popen[bytes], log_path: Path, *, settle: bool
-) -> str | None:
+def emulator_death(process: subprocess.Popen[bytes], log_path: Path, *, settle: bool) -> str | None:
     """The emulator death behind a failure, if there was one. A guest
     harness still running is given a bounded time to finish reporting it
     when `settle` says a process is known to have gone, or when the console
     already shows the fault."""
     text = log_path.read_text(encoding="utf-8", errors="replace")
-    if process.poll() is None and (
-        settle or describe_emulator_death(text, None) is not None
-    ):
+    if process.poll() is None and (settle or describe_emulator_death(text, None) is not None):
         try:
             process.wait(timeout=EMULATOR_DEATH_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
@@ -928,14 +900,10 @@ def emulator_death(
     return describe_emulator_death(text, process.poll())
 
 
-def describe_missing_report(
-    text: str, timeout: float, budget: GuestBudget
-) -> str:
+def describe_missing_report(text: str, timeout: float, budget: GuestBudget) -> str:
     """Explain a run whose guest named no result by the runner's deadline."""
     if "UML_AQUARIUM_LAUNCHER|" not in text:
-        return (
-            f"the guest did not start the Aquarium launcher within {timeout:g} s"
-        )
+        return f"the guest did not start the Aquarium launcher within {timeout:g} s"
     return (
         "the Aquarium launcher started but reported nothing by its guest "
         f"uptime deadline of {budget.deadline} s or the runner's {timeout:g} s "
@@ -973,14 +941,10 @@ def wait_for_log(
             if host_process_pid is not None and host_begin is not None:
                 host_end = process_tree_snapshot(host_process_pid)
                 host_snapshots.append(host_end)
-                peak_rss_kib = max(
-                    peak_rss_kib, int(host_end["rss_kib"])
-                )
+                peak_rss_kib = max(peak_rss_kib, int(host_end["rss_kib"]))
             try:
                 host = (
-                    summarize_host_measurement(
-                        host_begin, host_end, peak_rss_kib, host_snapshots
-                    )
+                    summarize_host_measurement(host_begin, host_end, peak_rss_kib, host_snapshots)
                     if host_begin is not None and host_end is not None
                     else None
                 )
@@ -988,9 +952,7 @@ def wait_for_log(
                 death = emulator_death(process, log_path, settle=True)
                 if death is None:
                     raise
-                raise RuntimeError(
-                    f"the emulator died during the measurement: {death}"
-                ) from error
+                raise RuntimeError(f"the emulator died during the measurement: {death}") from error
             return text, host
         if process.poll() is not None:
             death = describe_emulator_death(
@@ -999,8 +961,7 @@ def wait_for_log(
             )
             raise RuntimeError(
                 f"guest exited before Chromium verification (status "
-                f"{process.returncode})"
-                + (f": {death}" if death is not None else "")
+                f"{process.returncode})" + (f": {death}" if death is not None else "")
             )
         time.sleep(0.5)
     raise TimeoutError("Chromium WebGL verification did not finish in time")
@@ -1011,16 +972,12 @@ def wait_for_log(
 GUEST_END_SECONDS = 60
 
 
-def wait_for_guest_end(
-    process: subprocess.Popen[bytes], log_path: Path, text: str
-) -> str:
+def wait_for_guest_end(process: subprocess.Popen[bytes], log_path: Path, text: str) -> str:
     """Return the console once the closing guest snapshot has reached it."""
 
     if "UML_AQUARIUM_GUEST_END|" in text:
         return text
-    text, _ = wait_for_log(
-        process, log_path, ("UML_AQUARIUM_GUEST_END|",), GUEST_END_SECONDS
-    )
+    text, _ = wait_for_log(process, log_path, ("UML_AQUARIUM_GUEST_END|",), GUEST_END_SECONDS)
     return text
 
 
@@ -1071,14 +1028,12 @@ def stop_guest(process: subprocess.Popen[bytes]) -> None:
             return
         except subprocess.TimeoutExpired:
             continue
-    raise RuntimeError(
-        f"guest harness {process.pid} did not stop after SIGKILL"
-    )
+    raise RuntimeError(f"guest harness {process.pid} did not stop after SIGKILL")
 
 
 def read_ppm(capture_path: Path) -> tuple[int, int, memoryview]:
     data = capture_path.read_bytes()
-    header = re.match(br"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
     if not header:
         raise RuntimeError("VNC capture is not an 8-bit binary PPM image")
     width, height = (int(value) for value in header.groups())
@@ -1117,9 +1072,7 @@ def aquarium_scene_visible(capture_path: Path) -> bool:
         for x in range(x_begin, x_end, 4):
             offset = row + x * 3
             red, green, blue = pixels[offset : offset + 3]
-            quantized_colors.add(
-                (red >> 4) << 8 | (green >> 4) << 4 | (blue >> 4)
-            )
+            quantized_colors.add((red >> 4) << 8 | (green >> 4) << 4 | (blue >> 4))
             luminance = red + green + blue
             minimum_luminance = min(minimum_luminance, luminance)
             maximum_luminance = max(maximum_luminance, luminance)
@@ -1175,17 +1128,14 @@ def parse_metrics(line: str) -> dict[str, object]:
         raw_fps = [float(value) for value in str(fields["RAW_FPS"]).split(",")]
     except (KeyError, ValueError) as error:
         raise RuntimeError("Aquarium raw FPS samples are invalid") from error
-    if (
-        len(raw_fps) != fields["SAMPLES"]
-        or any(not math.isfinite(value) or value <= 0 for value in raw_fps)
+    if len(raw_fps) != fields["SAMPLES"] or any(
+        not math.isfinite(value) or value <= 0 for value in raw_fps
     ):
         raise RuntimeError("Aquarium raw FPS sample window is invalid")
     average = sum(raw_fps) / len(raw_fps)
     if not math.isclose(average, float(fields["AVG_FPS"]), abs_tol=0.001):
         raise RuntimeError("Aquarium aggregate does not match its raw samples")
-    if not math.isclose(
-        min(raw_fps), float(fields["MIN_FPS"]), abs_tol=0.001
-    ) or not math.isclose(
+    if not math.isclose(min(raw_fps), float(fields["MIN_FPS"]), abs_tol=0.001) or not math.isclose(
         max(raw_fps), float(fields["MAX_FPS"]), abs_tol=0.001
     ):
         raise RuntimeError("Aquarium extrema do not match its raw samples")
@@ -1234,9 +1184,7 @@ def parse_guest_snapshots(
     for phase, payload in GUEST_SNAPSHOT_LINE.findall(transcript):
         values = _marker_fields(payload)
         try:
-            cpu_jiffies = [
-                int(value) for value in values["CPU_JIFFIES"].split(",")
-            ]
+            cpu_jiffies = [int(value) for value in values["CPU_JIFFIES"].split(",")]
             row: dict[str, object] = {
                 "phase": phase.lower(),
                 "index": int(values["INDEX"]),
@@ -1255,9 +1203,7 @@ def parse_guest_snapshots(
     phases = [row["phase"] for row in rows]
     if phases != ["begin"] + ["sample"] * expected_samples + ["end"]:
         raise RuntimeError("Aquarium guest snapshot window is incomplete")
-    sample_indexes = [
-        row["index"] for row in rows if row["phase"] == "sample"
-    ]
+    sample_indexes = [row["index"] for row in rows if row["phase"] == "sample"]
     if sample_indexes != list(range(1, expected_samples + 1)):
         raise RuntimeError("Aquarium guest snapshots are out of order")
     begin = rows[0]
@@ -1278,9 +1224,7 @@ def parse_guest_snapshots(
     total_jiffies = sum(deltas[:8])
     idle_jiffies = deltas[3] + deltas[4]
     active_jiffies = total_jiffies - idle_jiffies
-    wall_seconds = float(end["uptime_seconds"]) - float(
-        begin["uptime_seconds"]
-    )
+    wall_seconds = float(end["uptime_seconds"]) - float(begin["uptime_seconds"])
     if wall_seconds <= 0:
         raise RuntimeError("Aquarium guest uptime did not advance")
     return {
@@ -1289,12 +1233,8 @@ def parse_guest_snapshots(
         "total_cpu_seconds": total_jiffies / clock_ticks,
         "wall_seconds": wall_seconds,
         "average_cpu_cores": active_jiffies / clock_ticks / wall_seconds,
-        "minimum_available_memory_kib": min(
-            int(row["memory_available_kib"]) for row in rows
-        ),
-        "maximum_committed_as_kib": max(
-            int(row["committed_as_kib"]) for row in rows
-        ),
+        "minimum_available_memory_kib": min(int(row["memory_available_kib"]) for row in rows),
+        "maximum_committed_as_kib": max(int(row["committed_as_kib"]) for row in rows),
     }
 
 
@@ -1318,9 +1258,7 @@ def parse_guest_identity(transcript: str) -> dict[str, int]:
 
 def validate_native_shutdown(transcript: str) -> None:
     if "Memory manager not clean during takedown." in transcript:
-        raise RuntimeError(
-            "Virtio-GPU memory manager was not clean during guest shutdown"
-        )
+        raise RuntimeError("Virtio-GPU memory manager was not clean during guest shutdown")
     missing = [
         marker
         for marker in (
@@ -1330,9 +1268,7 @@ def validate_native_shutdown(transcript: str) -> None:
         if marker not in transcript
     ]
     if missing:
-        raise RuntimeError(
-            f"Aquarium guest omitted clean shutdown markers: {missing!r}"
-        )
+        raise RuntimeError(f"Aquarium guest omitted clean shutdown markers: {missing!r}")
 
 
 def rootfs_contract_metadata(
@@ -1396,12 +1332,8 @@ def main() -> int:
         type=Path,
         help="expose the guest serial console for live diagnostics",
     )
-    parser.add_argument(
-        "--warmup-seconds", type=int, default=DEFAULT_WARMUP_SECONDS
-    )
-    parser.add_argument(
-        "--sample-seconds", type=int, default=DEFAULT_SAMPLE_SECONDS
-    )
+    parser.add_argument("--warmup-seconds", type=int, default=DEFAULT_WARMUP_SECONDS)
+    parser.add_argument("--sample-seconds", type=int, default=DEFAULT_SAMPLE_SECONDS)
     parser.add_argument(
         "--chromium-flag",
         action="append",
@@ -1416,10 +1348,7 @@ def main() -> int:
     parser.add_argument(
         "--egl-config-diagnostics",
         action="store_true",
-        help=(
-            "capture the guest EGL X11 configs and X visual inventory before "
-            "launching Chromium"
-        ),
+        help=("capture the guest EGL X11 configs and X visual inventory before launching Chromium"),
     )
     parser.add_argument(
         "--kernarium-payload",
@@ -1450,22 +1379,20 @@ def main() -> int:
     if options.kernarium_payload is not None:
         if options.kernarium_payload.exists():
             parser.error(f"{options.kernarium_payload} already exists")
-        kernarium_payload().write(
-            options.kernarium_payload.resolve(), options.initramfs_tool
-        )
+        kernarium_payload().write(options.kernarium_payload.resolve(), options.initramfs_tool)
         return 0
     receipt_kind = None
     if options.rootfs_receipt is not None:
         try:
-            receipt_kind = json.loads(
-                options.rootfs_receipt.read_text(encoding="utf-8")
-            ).get("artifact")
+            receipt_kind = json.loads(options.rootfs_receipt.read_text(encoding="utf-8")).get(
+                "artifact"
+            )
         except (OSError, json.JSONDecodeError, AttributeError):
             pass
     if receipt_kind == "uml-vulkan-rootfs":
         try:
-            options.derivative_receipt, options.rootfs_contract = (
-                load_vulkan_rootfs_contract(options.rootfs_receipt.resolve())
+            options.derivative_receipt, options.rootfs_contract = load_vulkan_rootfs_contract(
+                options.rootfs_receipt.resolve()
             )
         except vk_receipt.ReceiptError as error:
             parser.error(str(error))
@@ -1473,12 +1400,7 @@ def main() -> int:
             parser.error("a Vulkan derivative receipt requires an ext4 rootfs")
     else:
         kernarium_common.finish_rootfs_options(parser, options, identity)
-    if (
-        options.cpus < 1
-        or options.width < 1
-        or options.height < 1
-        or options.dpi < 1
-    ):
+    if options.cpus < 1 or options.width < 1 or options.height < 1 or options.dpi < 1:
         parser.error("--cpus, --width, --height, and --dpi must be positive")
     if options.warmup_seconds < 1:
         parser.error("--warmup-seconds must be positive")
@@ -1495,9 +1417,7 @@ def main() -> int:
         parser.error(f"--timeout: {error}")
 
     rootfs = options.rootfs.resolve()
-    kernarium_common.validate_rootfs(
-        rootfs, identity, options.rootfs_contract
-    )
+    kernarium_common.validate_rootfs(rootfs, identity, options.rootfs_contract)
 
     port = 0
     password = "webgl"
@@ -1530,23 +1450,15 @@ def main() -> int:
     if options.display == "vnc":
         # The display binds port zero itself and writes the chosen port to the
         # guest console. This avoids the bind/release race of a host probe.
-        launcher_arguments.extend(
-            ("--port", str(port), "--password", password)
-        )
+        launcher_arguments.extend(("--port", str(port), "--password", password))
     if options.serial_socket is not None:
-        launcher_arguments.extend(
-            ("--serial-socket", str(options.serial_socket.resolve()))
-        )
+        launcher_arguments.extend(("--serial-socket", str(options.serial_socket.resolve())))
     launcher_options = kde_session.parse_arguments(launcher_arguments)
     command = kde_session.build_harness_command(launcher_options)
     separator = kde_session.guest_argument_separator(command)
     timestamp = time.strftime("%Y%m%d-%H%M%S")
-    artifact = options.artifact_root.resolve() / (
-        f"{timestamp}-{os.getpid()}-4k-{options.display}"
-    )
-    guest_files = gpu_guest.StagedGuestFiles(
-        artifact / gpu_guest.GUEST_FILE_DIRECTORY
-    )
+    artifact = options.artifact_root.resolve() / (f"{timestamp}-{os.getpid()}-4k-{options.display}")
+    guest_files = gpu_guest.StagedGuestFiles(artifact / gpu_guest.GUEST_FILE_DIRECTORY)
     guest_files.add(f"{EXTENSION_DIRECTORY}/manifest.json", EXTENSION_MANIFEST)
     guest_files.add(
         f"{EXTENSION_DIRECTORY}/verify.js",
@@ -1570,18 +1482,11 @@ def main() -> int:
     # before the probe, which starts after it.
     overlay_commands = (
         *(
-            (
-                "systemctl set-environment "
-                "MESA_LOADER_DRIVER_OVERRIDE=zink",
-            )
+            ("systemctl set-environment MESA_LOADER_DRIVER_OVERRIDE=zink",)
             if options.renderer == "zink"
             else ()
         ),
-        *(
-            ("rm -f /etc/chromium.d/uml-virgl",)
-            if options.ignore_image_chromium_config
-            else ()
-        ),
+        *(("rm -f /etc/chromium.d/uml-virgl",) if options.ignore_image_chromium_config else ()),
     )
     additions: list[str] = list(guest_files.arguments)
     for overlay_command in overlay_commands:
@@ -1599,21 +1504,15 @@ def main() -> int:
         "git": cts.git_state(),
         "rootfs": str(rootfs),
         "rootfs_receipt": (
-            str(options.rootfs_receipt.resolve())
-            if options.rootfs_receipt is not None
-            else None
+            str(options.rootfs_receipt.resolve()) if options.rootfs_receipt is not None else None
         ),
-        "rootfs_contract": rootfs_contract_metadata(
-            options.rootfs_contract
-        ),
+        "rootfs_contract": rootfs_contract_metadata(options.rootfs_contract),
         "display": options.display,
         "page_profile": "4k",
         "engine": options.engine,
         "renderer_backend": options.renderer,
         "serial_socket": (
-            str(options.serial_socket.resolve())
-            if options.serial_socket is not None
-            else None
+            str(options.serial_socket.resolve()) if options.serial_socket is not None else None
         ),
         "cpus": options.cpus,
         "memory": options.memory,
@@ -1657,9 +1556,7 @@ def main() -> int:
                     "Aquarium did not render with WebGL: "
                     + webgl_launcher.guest_failure(text, GUEST_FAILURE_MARKERS)
                 )
-            renderer_line = next(
-                line for line in text.splitlines() if "UML_AQUARIUM_OK|" in line
-            )
+            renderer_line = next(line for line in text.splitlines() if "UML_AQUARIUM_OK|" in line)
             validate_renderer(renderer_line, options.renderer)
             if options.renderer == "zink" and "UML_KDE_ZINK_READY|" not in text:
                 raise RuntimeError("KDE did not report a Zink compositor")
@@ -1671,19 +1568,14 @@ def main() -> int:
             if metrics["FISH"] != FISH_COUNT:
                 raise RuntimeError("Aquarium used the wrong fish count")
             guest_identity = parse_guest_identity(text)
-            if (
-                guest_identity["page_size"] != 4096
-                or guest_identity["cpus"] != options.cpus
-            ):
+            if guest_identity["page_size"] != 4096 or guest_identity["cpus"] != options.cpus:
                 raise RuntimeError("Aquarium guest used a different configuration")
             native_display: dict[str, int] | None = None
             if options.display == "native":
                 process.wait(timeout=120)
                 text = log_path.read_text(encoding="utf-8", errors="replace")
                 if process.returncode != 0:
-                    raise RuntimeError(
-                        f"Aquarium guest exited with status {process.returncode}"
-                    )
+                    raise RuntimeError(f"Aquarium guest exited with status {process.returncode}")
                 validate_native_shutdown(text)
                 native_display = cts.parse_native_display_final(text)
             else:
@@ -1702,13 +1594,9 @@ def main() -> int:
                         f"the emulator died after Aquarium reported: {death}"
                     ) from error
                 if not raster_marker_visible(capture_path):
-                    raise RuntimeError(
-                        "Chromium rendered WebGL but lost the 2D raster text marker"
-                    )
+                    raise RuntimeError("Chromium rendered WebGL but lost the 2D raster text marker")
                 if not aquarium_scene_visible(capture_path):
-                    raise RuntimeError(
-                        "Aquarium VNC capture lacks a complete, varied 3D scene"
-                    )
+                    raise RuntimeError("Aquarium VNC capture lacks a complete, varied 3D scene")
                 text = wait_for_guest_end(
                     process,
                     log_path,
@@ -1717,9 +1605,7 @@ def main() -> int:
             samples = parse_sample_lines(text)
             if samples != metrics["RAW_FPS"]:
                 raise RuntimeError("Aquarium sample stream differs from summary")
-            guest_measurement = parse_guest_snapshots(
-                text, options.sample_seconds
-            )
+            guest_measurement = parse_guest_snapshots(text, options.sample_seconds)
             if host_measurement is None:
                 raise RuntimeError("Aquarium host measurement is missing")
             metrics.update(
@@ -1728,11 +1614,7 @@ def main() -> int:
                     "cpus": options.cpus,
                     "memory": options.memory,
                     "url": AQUARIUM_URL,
-                    "capture": (
-                        str(capture_path.resolve())
-                        if options.display == "vnc"
-                        else None
-                    ),
+                    "capture": (str(capture_path.resolve()) if options.display == "vnc" else None),
                     "host_measurement": host_measurement,
                     "guest_identity": guest_identity,
                     "guest_measurement": guest_measurement,

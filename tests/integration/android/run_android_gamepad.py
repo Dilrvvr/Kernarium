@@ -37,6 +37,7 @@ usage: run_android_gamepad.py --emulator uml-darwin-android17 --probe-apk Andari
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -68,7 +69,9 @@ import gamepad_wire as wire  # noqa: E402
 import slot_ports  # noqa: E402
 from gamepad_families import Family, State  # noqa: E402
 
-SPEC = importlib.util.spec_from_file_location("boot_android", REPOSITORY / "tools" / "boot_android.py")
+SPEC = importlib.util.spec_from_file_location(
+    "boot_android", REPOSITORY / "tools" / "boot_android.py"
+)
 assert SPEC is not None and SPEC.loader is not None
 boot_android = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(boot_android)
@@ -94,7 +97,16 @@ RELAY_NAME = "kernarium_gamepad"
 RELAY_LOG_TAG = "kernarium.gamepad"
 SOURCE_GAMEPAD = 0x00000401
 SOURCE_JOYSTICK = 0x01000010
-AXIS_NAMES = ("AXIS_X", "AXIS_Y", "AXIS_Z", "AXIS_RZ", "AXIS_LTRIGGER", "AXIS_RTRIGGER", "AXIS_HAT_X", "AXIS_HAT_Y")
+AXIS_NAMES = (
+    "AXIS_X",
+    "AXIS_Y",
+    "AXIS_Z",
+    "AXIS_RZ",
+    "AXIS_LTRIGGER",
+    "AXIS_RTRIGGER",
+    "AXIS_HAT_X",
+    "AXIS_HAT_Y",
+)
 AXIS_TOLERANCE = 0.02
 RUMBLE_TOLERANCE = {"xbox": 3, "dualsense": 3}
 LIGHT_TOLERANCE = 4
@@ -114,6 +126,7 @@ class Failure(RuntimeError):
 
 
 # ---- Readers of what the guest prints. The tooling test feeds them text in the same layout.
+
 
 @dataclass
 class ProbeDevice:
@@ -165,28 +178,72 @@ def parse_probe_state(text: str) -> ProbeState:
         root = json.loads(text)
         devices = [
             ProbeDevice(
-                id=item["id"], name=item["name"], vendor=item["vendor"], product=item["product"],
-                sources=item["sources"], controller_number=item["controllerNumber"], descriptor=item["descriptor"],
-                keys=set(item["keys"]), ranges={entry["axis"]: entry for entry in item["ranges"]},
-                vibrators=item["vibrators"], battery_present=item["battery"]["present"],
-                battery_capacity=item["battery"]["capacity"], lights=item["lights"])
-            for item in root["devices"]]
+                id=item["id"],
+                name=item["name"],
+                vendor=item["vendor"],
+                product=item["product"],
+                sources=item["sources"],
+                controller_number=item["controllerNumber"],
+                descriptor=item["descriptor"],
+                keys=set(item["keys"]),
+                ranges={entry["axis"]: entry for entry in item["ranges"]},
+                vibrators=item["vibrators"],
+                battery_present=item["battery"]["present"],
+                battery_capacity=item["battery"]["capacity"],
+                lights=item["lights"],
+            )
+            for item in root["devices"]
+        ]
         events = []
         for item in root["events"]:
             if item["kind"] == "key":
-                events.append(ProbeEvent("key", item["device"], code=item["code"], action=item["action"],
-                                         repeat=item["repeat"], kernel_ms=item["kernelMs"],
-                                         received_ms=item["receivedMs"]))
+                events.append(
+                    ProbeEvent(
+                        "key",
+                        item["device"],
+                        code=item["code"],
+                        action=item["action"],
+                        repeat=item["repeat"],
+                        kernel_ms=item["kernelMs"],
+                        received_ms=item["receivedMs"],
+                    )
+                )
             else:
-                events.append(ProbeEvent("motion", item["device"], axes={
-                    name: item[name] for name in ("x", "y", "z", "rz", "ltrigger", "rtrigger", "hat_x", "hat_y")},
-                    kernel_ms=item["kernelMs"], received_ms=item["receivedMs"]))
+                events.append(
+                    ProbeEvent(
+                        "motion",
+                        item["device"],
+                        axes={
+                            name: item[name]
+                            for name in (
+                                "x",
+                                "y",
+                                "z",
+                                "rz",
+                                "ltrigger",
+                                "rtrigger",
+                                "hat_x",
+                                "hat_y",
+                            )
+                        },
+                        kernel_ms=item["kernelMs"],
+                        received_ms=item["receivedMs"],
+                    )
+                )
         return ProbeState(
-            nonce=root["nonce"], failure=root["failure"], wall_ms=root["wallMs"], key_count=root["keyCount"],
-            motion_samples=root["motionSampleCount"], devices=devices, events=events,
-            listener=[(item["kind"], item["id"], item["ms"]) for item in root["listener"]])
+            nonce=root["nonce"],
+            failure=root["failure"],
+            wall_ms=root["wallMs"],
+            key_count=root["keyCount"],
+            motion_samples=root["motionSampleCount"],
+            devices=devices,
+            events=events,
+            listener=[(item["kind"], item["id"], item["ms"]) for item in root["listener"]],
+        )
     except (ValueError, KeyError, TypeError) as problem:
-        raise Failure(f"the probe's state file does not parse: {problem}: {text[:200]!r}") from problem
+        raise Failure(
+            f"the probe's state file does not parse: {problem}: {text[:200]!r}"
+        ) from problem
 
 
 @dataclass
@@ -203,10 +260,13 @@ class InputDumpDevice:
 
 DEVICE_HEADER = re.compile(r"^\s+(-?\d+): (.+?)\s*$")
 # The Event Hub prints a device's classes as hex on older releases and as names (KEYBOARD | GAMEPAD) on Android 17.
-CLASSES_LINE = re.compile(r"^\s+Classes: (?:0x[0-9a-fA-F]+|[A-Z][A-Z0-9_]*(?: \| [A-Z][A-Z0-9_]*)*)\s*$")
+CLASSES_LINE = re.compile(
+    r"^\s+Classes: (?:0x[0-9a-fA-F]+|[A-Z][A-Z0-9_]*(?: \| [A-Z][A-Z0-9_]*)*)\s*$"
+)
 PROPERTY = re.compile(r"^\s+(\w+): ?(.*?)\s*$")
 IDENTIFIER = re.compile(
-    r"bus=0x([0-9a-fA-F]+), vendor=0x([0-9a-fA-F]+), product=0x([0-9a-fA-F]+), version=0x([0-9a-fA-F]+)")
+    r"bus=0x([0-9a-fA-F]+), vendor=0x([0-9a-fA-F]+), product=0x([0-9a-fA-F]+), version=0x([0-9a-fA-F]+)"
+)
 
 
 def parse_input_dump(text: str) -> list[InputDumpDevice]:
@@ -230,7 +290,9 @@ def parse_input_dump(text: str) -> list[InputDumpDevice]:
         if key == "Identifier" and current.bus is None:
             found = IDENTIFIER.search(value)
             if found:
-                current.bus, current.vendor, current.product, current.version = (int(g, 16) for g in found.groups())
+                current.bus, current.vendor, current.product, current.version = (
+                    int(g, 16) for g in found.groups()
+                )
         elif key == "KeyLayoutFile" and current.key_layout is None:
             current.key_layout = value or None
         elif key == "Path" and current.path is None:
@@ -276,7 +338,9 @@ def parse_meminfo_pss(text: str) -> int | None:
 
 def parse_smaps_rollup(text: str) -> dict[str, int]:
     """/proc/PID/smaps_rollup: the kB fields by name."""
-    return {match[1]: int(match[2]) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)}
+    return {
+        match[1]: int(match[2]) for match in re.finditer(r"^(\w+):\s+(\d+) kB$", text, re.MULTILINE)
+    }
 
 
 @dataclass
@@ -296,8 +360,10 @@ def parse_cpu_sample(text: str) -> CpuSample:
     idle = fields[3] + (fields[4] if len(fields) > 4 else 0)
     total = sum(fields[:8])
     # The command name is in parentheses and may hold spaces; the fields start after the last one.
-    rest = lines[1][lines[1].rindex(")") + 2:].split()
-    return CpuSample(busy_ticks=total - idle, total_ticks=total, relay_ticks=int(rest[11]) + int(rest[12]))
+    rest = lines[1][lines[1].rindex(")") + 2 :].split()
+    return CpuSample(
+        busy_ticks=total - idle, total_ticks=total, relay_ticks=int(rest[11]) + int(rest[12])
+    )
 
 
 @dataclass
@@ -315,19 +381,27 @@ class RelayCounters:
 
 DISCONNECT = re.compile(
     r"host disconnected: (\d+) frames, (\d+) devices created \((\d+) refused\), (\d+) input reports written "
-    r"\((\d+) dropped, (\d+) failed\), (\d+) output reports, (\d+) requests, (\d+) replies")
+    r"\((\d+) dropped, (\d+) failed\), (\d+) output reports, (\d+) requests, (\d+) replies"
+)
 
 
 def parse_relay_disconnects(text: str) -> list[RelayCounters]:
     """The relay's log line at each disconnect, in order."""
-    return [RelayCounters(*(int(group) for group in match.groups())) for match in DISCONNECT.finditer(text)]
+    return [
+        RelayCounters(*(int(group) for group in match.groups()))
+        for match in DISCONNECT.finditer(text)
+    ]
 
 
 def selinux_denials(text: str, domain: str = RELAY_NAME) -> list[str]:
     """The audit lines that deny the relay's domain something, or deny something on it."""
-    return [line.strip() for line in text.splitlines()
-            if "avc:" in line and "denied" in line
-            and (f"scontext=u:r:{domain}:" in line or f"tcontext=u:r:{domain}:" in line)]
+    return [
+        line.strip()
+        for line in text.splitlines()
+        if "avc:" in line
+        and "denied" in line
+        and (f"scontext=u:r:{domain}:" in line or f"tcontext=u:r:{domain}:" in line)
+    ]
 
 
 def percentile(values: list[float], fraction: float) -> float:
@@ -345,13 +419,19 @@ class LatencySample:
         return self.host_to_kernel_ms + self.kernel_to_app_ms
 
 
-def latency_samples(sent_ms: list[float], samples: list[ProbeEvent], clock_offset_ms: float = 0.0) -> list[LatencySample]:
+def latency_samples(
+    sent_ms: list[float], samples: list[ProbeEvent], clock_offset_ms: float = 0.0
+) -> list[LatencySample]:
     """The i-th report is the i-th motion sample: every report moves the left stick to the other end, so none
     merges with its neighbour. `clock_offset_ms` is the guest's wall clock minus the host's: the guest takes its
     time from a one-second clock at boot, so the two differ by up to a second and the host's send times are
     moved onto the guest's clock first."""
-    return [LatencySample(sample.kernel_ms - (sent + clock_offset_ms), sample.received_ms - sample.kernel_ms)
-            for sent, sample in zip(sent_ms, samples)]
+    return [
+        LatencySample(
+            sample.kernel_ms - (sent + clock_offset_ms), sample.received_ms - sample.kernel_ms
+        )
+        for sent, sample in zip(sent_ms, samples)
+    ]
 
 
 def clock_offset_ms(readings: list[tuple[float, float, float]]) -> float:
@@ -361,8 +441,13 @@ def clock_offset_ms(readings: list[tuple[float, float, float]]) -> float:
     return guest - (before + after) / 2
 
 
-def per_report_microseconds(idle: tuple[CpuSample, CpuSample], loaded: tuple[CpuSample, CpuSample],
-                            idle_seconds: float, loaded_seconds: float, reports: int) -> tuple[float, float]:
+def per_report_microseconds(
+    idle: tuple[CpuSample, CpuSample],
+    loaded: tuple[CpuSample, CpuSample],
+    idle_seconds: float,
+    loaded_seconds: float,
+    reports: int,
+) -> tuple[float, float]:
     """The guest's CPU per report beyond what it uses idle, and the relay's own, in microseconds."""
     idle_rate = (idle[1].busy_ticks - idle[0].busy_ticks) / idle_seconds
     extra = (loaded[1].busy_ticks - loaded[0].busy_ticks) - idle_rate * loaded_seconds
@@ -372,17 +457,23 @@ def per_report_microseconds(idle: tuple[CpuSample, CpuSample], loaded: tuple[Cpu
 
 # ---- What a family must look like and do.
 
+
 def identity_problems(device: ProbeDevice, family: Family) -> list[str]:
     problems = []
     identity = family.identity
     if (device.vendor, device.product) != (identity.vendor, identity.product):
-        problems.append(f"vendor and product {device.vendor:04x}:{device.product:04x}, "
-                        f"not {identity.vendor:04x}:{identity.product:04x}")
+        problems.append(
+            f"vendor and product {device.vendor:04x}:{device.product:04x}, "
+            f"not {identity.vendor:04x}:{identity.product:04x}"
+        )
     for name, mask in (("gamepad", SOURCE_GAMEPAD), ("joystick", SOURCE_JOYSTICK)):
         if device.sources & mask != mask:
             problems.append(f"sources {device.sources:#x} lack {name}")
-    wanted = {families_module.KEYCODES[button] for button in family.buttons
-              if button not in families_module.ADVISORY_BUTTONS}
+    wanted = {
+        families_module.KEYCODES[button]
+        for button in family.buttons
+        if button not in families_module.ADVISORY_BUTTONS
+    }
     if wanted - device.keys:
         problems.append(f"no key codes {sorted(wanted - device.keys)}")
     for axis in AXIS_NAMES:
@@ -399,7 +490,9 @@ def identity_problems(device: ProbeDevice, family: Family) -> list[str]:
     colour = [light for light in device.lights if light["rgb"]]
     plain = [light for light in device.lights if not light["rgb"]]
     if family.lights and not (colour and plain):
-        problems.append(f"lights {device.lights}: want a colour light (the lightbar) and a player id light")
+        problems.append(
+            f"lights {device.lights}: want a colour light (the lightbar) and a player id light"
+        )
     if not family.lights and device.lights:
         problems.append(f"lights {device.lights}, want none")
     return problems
@@ -415,11 +508,16 @@ def key_sequence_problem(events: list[ProbeEvent], device: int, buttons: list[st
         wanted += [(code, "down"), (code, "up")]
         if button in families_module.ADVISORY_BUTTONS:
             optional.add(code)
-    seen = [(event.code, event.action) for event in events
-            if event.kind == "key" and event.device == device and event.repeat == 0]
+    seen = [
+        (event.code, event.action)
+        for event in events
+        if event.kind == "key" and event.device == device and event.repeat == 0
+    ]
     position = 0
     for item in seen:
-        while position < len(wanted) and wanted[position] != item and wanted[position][0] in optional:
+        while (
+            position < len(wanted) and wanted[position] != item and wanted[position][0] in optional
+        ):
             position += 1
         if position >= len(wanted) or wanted[position] != item:
             return f"unexpected key event {item} after {position} of {len(wanted)} expected; saw {seen}"
@@ -431,15 +529,20 @@ def key_sequence_problem(events: list[ProbeEvent], device: int, buttons: list[st
     return None
 
 
-def axes_subsequence_problem(events: list[ProbeEvent], device: int, expected: list[tuple[str, dict[str, float]]],
-                             tolerance: float = AXIS_TOLERANCE) -> str | None:
+def axes_subsequence_problem(
+    events: list[ProbeEvent],
+    device: int,
+    expected: list[tuple[str, dict[str, float]]],
+    tolerance: float = AXIS_TOLERANCE,
+) -> str | None:
     """Each expected axis vector must appear among the device's motion samples, in order (a state that moves
     nothing yields no sample, and the state before a step may repeat)."""
     samples = [event for event in events if event.kind == "motion" and event.device == device]
     position = 0
     for label, vector in expected:
         while position < len(samples) and not all(
-                abs(samples[position].axes[axis] - value) <= tolerance for axis, value in vector.items()):
+            abs(samples[position].axes[axis] - value) <= tolerance for axis, value in vector.items()
+        ):
             position += 1
         if position == len(samples):
             nearest = samples[-1].axes if samples else None
@@ -451,20 +554,29 @@ def axes_subsequence_problem(events: list[ProbeEvent], device: int, expected: li
 def button_steps(family: Family) -> list[tuple[str, State]]:
     steps: list[tuple[str, State]] = []
     for button in family.buttons:
-        steps += [(f"{button} down", State(buttons=frozenset({button}))), (f"{button} up", families_module.NEUTRAL)]
+        steps += [
+            (f"{button} down", State(buttons=frozenset({button}))),
+            (f"{button} up", families_module.NEUTRAL),
+        ]
     return steps
 
 
 def axis_steps(family: Family) -> list[tuple[str, State]]:
     neutral = families_module.NEUTRAL
     moves = [
-        ("left x low", State(left=(0, 128))), ("left x high", State(left=(255, 128))),
-        ("left y low", State(left=(128, 0))), ("left y high", State(left=(128, 255))),
+        ("left x low", State(left=(0, 128))),
+        ("left x high", State(left=(255, 128))),
+        ("left y low", State(left=(128, 0))),
+        ("left y high", State(left=(128, 255))),
         ("left diagonal", State(left=(192, 64))),
-        ("right x low", State(right=(0, 128))), ("right x high", State(right=(255, 128))),
-        ("right y low", State(right=(128, 0))), ("right y high", State(right=(128, 255))),
-        ("left trigger full", State(left_trigger=255)), ("left trigger half", State(left_trigger=128)),
-        ("right trigger full", State(right_trigger=255)), ("right trigger half", State(right_trigger=128)),
+        ("right x low", State(right=(0, 128))),
+        ("right x high", State(right=(255, 128))),
+        ("right y low", State(right=(128, 0))),
+        ("right y high", State(right=(128, 255))),
+        ("left trigger full", State(left_trigger=255)),
+        ("left trigger half", State(left_trigger=128)),
+        ("right trigger full", State(right_trigger=255)),
+        ("right trigger half", State(right_trigger=128)),
     ]
     moves += [(f"hat {direction}", State(hat=direction)) for direction in range(8)]
     steps: list[tuple[str, State]] = []
@@ -474,6 +586,7 @@ def axis_steps(family: Family) -> list[tuple[str, State]]:
 
 
 # ---- The host's end: one connection, a reader thread that answers the driver's requests.
+
 
 class HostLink:
     def __init__(self, port: int) -> None:
@@ -495,8 +608,13 @@ class HostLink:
         self.sock.settimeout(None)
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
-        hello = self.wait_for("HELLO", HELLO_SECONDS, lambda frames: next(
-            (frame for _, frame in frames if isinstance(frame, wire.Hello)), None))
+        hello = self.wait_for(
+            "HELLO",
+            HELLO_SECONDS,
+            lambda frames: next(
+                (frame for _, frame in frames if isinstance(frame, wire.Hello)), None
+            ),
+        )
         return hello
 
     def read(self) -> None:
@@ -526,9 +644,16 @@ class HostLink:
         try:
             if isinstance(frame, wire.GetReport):
                 family = self.slots.get(frame.slot)
-                data = (family.feature_reply(frame.slot, frame.number)
-                        if family is not None and frame.report_type == wire.FEATURE_REPORT else None)
-                self.send(wire.get_report_reply(frame.slot, frame.request_id, data or b"", 0 if data else 5))
+                data = (
+                    family.feature_reply(frame.slot, frame.number)
+                    if family is not None and frame.report_type == wire.FEATURE_REPORT
+                    else None
+                )
+                self.send(
+                    wire.get_report_reply(
+                        frame.slot, frame.request_id, data or b"", 0 if data else 5
+                    )
+                )
             elif isinstance(frame, wire.SetReport):
                 self.send(wire.set_report_reply(frame.slot, frame.request_id))
         except OSError:
@@ -547,8 +672,13 @@ class HostLink:
         with self.lock:
             return list(self.frames[mark:])
 
-    def wait_for(self, description: str, seconds: float, find: Callable[[list], object | None],
-                 since: int = 0) -> object:
+    def wait_for(
+        self,
+        description: str,
+        seconds: float,
+        find: Callable[[list], object | None],
+        since: int = 0,
+    ) -> object:
         """Polls the frames since the mark until `find` returns something (not None, not False)."""
         deadline = time.monotonic() + seconds
         while True:
@@ -556,11 +686,15 @@ class HostLink:
             if found is not None and found is not False:
                 return found
             if self.closed.is_set():
-                raise Failure(f"{description}: the connection closed first"
-                              + (f" ({self.error})" if self.error else ""))
+                raise Failure(
+                    f"{description}: the connection closed first"
+                    + (f" ({self.error})" if self.error else "")
+                )
             if time.monotonic() > deadline:
-                raise Failure(f"{description}: nothing in {seconds:.0f} s; "
-                              f"{len(self.frames_since(since))} frames: {self.frames_since(since)[:8]}")
+                raise Failure(
+                    f"{description}: nothing in {seconds:.0f} s; "
+                    f"{len(self.frames_since(since))} frames: {self.frames_since(since)[:8]}"
+                )
             time.sleep(0.02)
 
     def closed_by_guest(self, seconds: float) -> bool:
@@ -584,8 +718,19 @@ class HostLink:
         self.slots[slot] = family
         mark = self.mark()
         self.send(family.create_frame(slot))
-        created = self.wait_for(f"CREATED for slot {slot}", seconds, lambda frames: next(
-            (frame for _, frame in frames if isinstance(frame, wire.Created) and frame.slot == slot), None), mark)
+        created = self.wait_for(
+            f"CREATED for slot {slot}",
+            seconds,
+            lambda frames: next(
+                (
+                    frame
+                    for _, frame in frames
+                    if isinstance(frame, wire.Created) and frame.slot == slot
+                ),
+                None,
+            ),
+            mark,
+        )
         assert isinstance(created, wire.Created)
         return created.result
 
@@ -593,7 +738,9 @@ class HostLink:
         self.slots.pop(slot, None)
         self.send(wire.destroy(slot))
 
-    def drive(self, slot: int, family: Family, steps: list[tuple[str, State]], step: float = STEP_SECONDS) -> None:
+    def drive(
+        self, slot: int, family: Family, steps: list[tuple[str, State]], step: float = STEP_SECONDS
+    ) -> None:
         for sequence, (_, state) in enumerate(steps):
             self.send(family.input_frame(slot, state, sequence))
             time.sleep(step)
@@ -612,9 +759,11 @@ class HostLink:
 
 # ---- The guest.
 
+
 class Guest:
-    def __init__(self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path,
-                 forward_port: int) -> None:
+    def __init__(
+        self, adb: str, serial: str, process: subprocess.Popen, log: pathlib.Path, forward_port: int
+    ) -> None:
         self.adb = adb
         self.serial = serial
         self.process = process
@@ -622,10 +771,18 @@ class Guest:
         self.forward_port = forward_port
         self._debuggable: bool | None = None
 
-    def adb_run(self, *arguments: str, timeout: float = COMMAND_SECONDS) -> subprocess.CompletedProcess:
+    def adb_run(
+        self, *arguments: str, timeout: float = COMMAND_SECONDS
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [self.adb, "-s", self.serial, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, timeout=timeout, check=False)
+            [self.adb, "-s", self.serial, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
 
     def shell(self, command: str, timeout: float = COMMAND_SECONDS) -> str:
         result = self.adb_run("shell", command, timeout=timeout)
@@ -652,8 +809,10 @@ class Guest:
 
     def alive(self) -> None:
         if self.process.poll() is not None:
-            raise Failure(f"the guest exited with status {self.process.returncode}:\n"
-                          + self.log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {self.process.returncode}:\n"
+                + self.log.read_text(errors="replace")[-3000:]
+            )
 
     def relay_pid(self) -> int | None:
         result = self.adb_run("shell", f"pidof {RELAY_NAME}")
@@ -662,8 +821,13 @@ class Guest:
     def broadcast(self, **extras: object) -> None:
         arguments = ["am", "broadcast", "-a", PROBE_ACTION, "-p", PROBE_PACKAGE]
         for name, value in extras.items():
-            flag, text = (("--ez", "true" if value else "false") if isinstance(value, bool)
-                          else ("--ei", str(value)) if isinstance(value, int) else ("--es", str(value)))
+            flag, text = (
+                ("--ez", "true" if value else "false")
+                if isinstance(value, bool)
+                else ("--ei", str(value))
+                if isinstance(value, int)
+                else ("--es", str(value))
+            )
             arguments += [flag, name, text]
         self.shell(" ".join(shlex.quote(item) for item in arguments))
 
@@ -679,16 +843,22 @@ class Guest:
             if result.returncode == 0 and f'"nonce":"{nonce}"' in text:
                 return parse_probe_state(text)
             time.sleep(0.3)
-        raise Failure(f"the probe wrote no state with its nonce in {PROBE_SECONDS} s: {text[:200]!r}")
+        raise Failure(
+            f"the probe wrote no state with its nonce in {PROBE_SECONDS} s: {text[:200]!r}"
+        )
 
-    def wait_devices(self, description: str, count: int, seconds: float = DEVICE_SECONDS) -> ProbeState:
+    def wait_devices(
+        self, description: str, count: int, seconds: float = DEVICE_SECONDS
+    ) -> ProbeState:
         deadline = time.monotonic() + seconds
         state = self.probe_state()
         while len(state.devices) != count:
             self.alive()
             if time.monotonic() > deadline:
-                raise Failure(f"{description}: {len(state.devices)} game controllers, not {count}: "
-                              f"{[device.name for device in state.devices]}")
+                raise Failure(
+                    f"{description}: {len(state.devices)} game controllers, not {count}: "
+                    f"{[device.name for device in state.devices]}"
+                )
             time.sleep(0.5)
             state = self.probe_state()
         return state
@@ -715,8 +885,9 @@ class Guest:
         return sample, (begun + time.monotonic()) / 2
 
 
-def wait_until(description: str, seconds: float, check: Callable[[], str | None],
-               guest: Guest | None = None) -> None:
+def wait_until(
+    description: str, seconds: float, check: Callable[[], str | None], guest: Guest | None = None
+) -> None:
     """Calls `check` until it returns None (done); its last message is the failure."""
     deadline = time.monotonic() + seconds
     message: str | None = "not checked"
@@ -735,8 +906,10 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
     deadline = time.monotonic() + FORWARD_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise Failure(f"the guest exited with status {process.returncode}:\n"
-                          + log.read_text(errors="replace")[-3000:])
+            raise Failure(
+                f"the guest exited with status {process.returncode}:\n"
+                + log.read_text(errors="replace")[-3000:]
+            )
         for _, port, found in FORWARD.findall(log.read_text(errors="replace")):
             if int(found) == guest_port:
                 return int(port)
@@ -745,6 +918,7 @@ def vsock_forward_port(log: pathlib.Path, process: subprocess.Popen, guest_port:
 
 
 # ---- The checks, each reported on its own.
+
 
 class Report:
     def __init__(self) -> None:
@@ -797,7 +971,9 @@ class Session:
             except (Failure, OSError) as problem:
                 self.link.close()
                 if time.monotonic() > deadline:
-                    raise Failure(f"no HELLO from the relay in {seconds:.0f} s: {problem}") from problem
+                    raise Failure(
+                        f"no HELLO from the relay in {seconds:.0f} s: {problem}"
+                    ) from problem
                 time.sleep(2)
 
     def create_all(self, plan: list[tuple[int, str]]) -> None:
@@ -850,26 +1026,39 @@ def check_creation(session: Session) -> ProbeState:
 
     def started() -> bool | None:
         outputs = link.outputs(0, mark)
-        return (any(getattr(out, "lightbar_valid", False) for _, out in outputs)
-                and any(getattr(out, "player_leds_valid", False) for _, out in outputs)) or None
+        return (
+            any(getattr(out, "lightbar_valid", False) for _, out in outputs)
+            and any(getattr(out, "player_leds_valid", False) for _, out in outputs)
+        ) or None
 
     # The driver sets the lightbar and the player LEDs at the end of its probe, after Android has the device.
     with contextlib.suppress(Failure):
-        link.wait_for("the DualSense's start-up output", OUTPUT_SECONDS, lambda frames: started(), mark)
+        link.wait_for(
+            "the DualSense's start-up output", OUTPUT_SECONDS, lambda frames: started(), mark
+        )
     outputs = link.outputs(0, mark)
     # The bound is a deadline, not a measurement: say how long the start-up output took and what the host was doing.
     lightbar_at = next((at for at, out in outputs if getattr(out, "lightbar_valid", False)), None)
     leds_at = next((at for at, out in outputs if getattr(out, "player_leds_valid", False)), None)
-    print("    the DualSense's start-up output after the create: "
-          + ", ".join(f"{what} {at - created_at:.1f} s" if at is not None else f"{what} never"
-                      for what, at in (("lightbar", lightbar_at), ("player LEDs", leds_at)))
-          + f" (bound {OUTPUT_SECONDS} s after the devices are listed; host load {os.getloadavg()[0]:.1f})")
-    requests = {frame.number for _, frame in link.frames_since(mark)
-                if isinstance(frame, wire.GetReport) and frame.slot == 0}
+    print(
+        "    the DualSense's start-up output after the create: "
+        + ", ".join(
+            f"{what} {at - created_at:.1f} s" if at is not None else f"{what} never"
+            for what, at in (("lightbar", lightbar_at), ("player LEDs", leds_at))
+        )
+        + f" (bound {OUTPUT_SECONDS} s after the devices are listed; host load {os.getloadavg()[0]:.1f})"
+    )
+    requests = {
+        frame.number
+        for _, frame in link.frames_since(mark)
+        if isinstance(frame, wire.GetReport) and frame.slot == 0
+    }
     problems = []
     if {0x05, 0x09, 0x20} - requests:
-        problems.append(f"the DualSense asked for feature reports {sorted(hex(number) for number in requests)}, "
-                        "not calibration (0x05), pairing (0x09) and firmware (0x20)")
+        problems.append(
+            f"the DualSense asked for feature reports {sorted(hex(number) for number in requests)}, "
+            "not calibration (0x05), pairing (0x09) and firmware (0x20)"
+        )
     bars = [out for _, out in outputs if getattr(out, "lightbar_valid", False)]
     if not any(out.lightbar == (0, 0, 128) for out in bars):
         problems.append(f"no blue lightbar at start-up: {[out.lightbar for out in bars]}")
@@ -884,8 +1073,10 @@ def identity_problem_text(session: Session, state: ProbeState) -> str | None:
     for family in session.families.values():
         device = state.device_named(family.identity.name)
         if device is None:
-            problems.append(f"{family.key}: no device named {family.identity.name!r}; saw "
-                            f"{[item.name for item in state.devices]}")
+            problems.append(
+                f"{family.key}: no device named {family.identity.name!r}; saw "
+                f"{[item.name for item in state.devices]}"
+            )
             continue
         problems += [f"{family.key}: {problem}" for problem in identity_problems(device, family)]
     return "; ".join(problems) if problems else None
@@ -897,8 +1088,12 @@ def check_identities(session: Session, state: ProbeState) -> None:
     first = identity_problem_text(session, state)
     if first is None:
         return
-    wait_until("the controllers' identities", IDENTITY_SECONDS,
-               lambda: identity_problem_text(session, session.guest.probe_state()), session.guest)
+    wait_until(
+        "the controllers' identities",
+        IDENTITY_SECONDS,
+        lambda: identity_problem_text(session, session.guest.probe_state()),
+        session.guest,
+    )
 
 
 def check_key_layouts(session: Session) -> None:
@@ -912,7 +1107,9 @@ def check_key_layouts(session: Session) -> None:
         layout = found[0].key_layout
         if layout is None or not layout.endswith("/" + family.key_layout):
             problems.append(f"{family.key}: key layout {layout}, not {family.key_layout}")
-    sensors = [device.name for device in dump if device.name.startswith("DualSense Wireless Controller ")]
+    sensors = [
+        device.name for device in dump if device.name.startswith("DualSense Wireless Controller ")
+    ]
     print(f"    the DualSense's other devices: {sensors}")
     raise_problems(problems)
 
@@ -925,12 +1122,24 @@ def check_events(session: Session, key: str, slot: int) -> None:
         raise Failure(f"the probe sees no {family.identity.name!r}")
     problems = []
     for label, steps, check in (
-            ("buttons", button_steps(family),
-             lambda events: key_sequence_problem(events, device.id, list(family.buttons))),
-            ("axes", axis_steps(family),
-             lambda events: axes_subsequence_problem(
-                 events, device.id, [(name, families_module.expected_state_axes(state))
-                                     for name, state in axis_steps(family)]))):
+        (
+            "buttons",
+            button_steps(family),
+            lambda events: key_sequence_problem(events, device.id, list(family.buttons)),
+        ),
+        (
+            "axes",
+            axis_steps(family),
+            lambda events: axes_subsequence_problem(
+                events,
+                device.id,
+                [
+                    (name, families_module.expected_state_axes(state))
+                    for name, state in axis_steps(family)
+                ],
+            ),
+        ),
+    ):
         guest.broadcast(cmd="reset")
         link.drive(slot, family, [("neutral", families_module.NEUTRAL)])
         link.drive(slot, family, steps)
@@ -940,14 +1149,20 @@ def check_events(session: Session, key: str, slot: int) -> None:
             # The events of a starved guest arrive late, not out of order: the sequence is read again until it is
             # whole, for EVENT_SECONDS, and the last problem is what fails.
             try:
-                wait_until(label, EVENT_SECONDS, lambda check=check: check(guest.probe_state().events), guest)
+                wait_until(
+                    label,
+                    EVENT_SECONDS,
+                    lambda check=check: check(guest.probe_state().events),
+                    guest,
+                )
             except Failure as failure:
                 problems.append(f"{label}: {failure}")
     raise_problems(problems)
 
 
-def await_rumble(link: HostLink, slot: int, since: int, accept: Callable[[object], bool],
-                 description: str) -> tuple[float, object]:
+def await_rumble(
+    link: HostLink, slot: int, since: int, accept: Callable[[object], bool], description: str
+) -> tuple[float, object]:
     def find(frames: list) -> tuple[float, object] | None:
         for at, output in link.outputs(slot, since):
             if accept(output):
@@ -975,31 +1190,57 @@ def check_rumble(session: Session, key: str, slot: int) -> None:
 
     # Each motor on its own: the strong one is the left, the weak one the right.
     mark = link.mark()
-    guest.broadcast(cmd="vibrate", device=device.id, strong=strong, weak=weak, ms=milliseconds, mode="motors")
-    started, output = await_rumble(link, slot, mark, lambda out: valid(out) and rumble(out) != (0, 0),
-                                   f"{key}: the output report that starts the rumble")
+    guest.broadcast(
+        cmd="vibrate", device=device.id, strong=strong, weak=weak, ms=milliseconds, mode="motors"
+    )
+    started, output = await_rumble(
+        link,
+        slot,
+        mark,
+        lambda out: valid(out) and rumble(out) != (0, 0),
+        f"{key}: the output report that starts the rumble",
+    )
     left, right = rumble(output)
     expected = (round(strong * scale / 255), round(weak * scale / 255))
     if abs(left - expected[0]) > tolerance or abs(right - expected[1]) > tolerance:
         raise Failure(f"strong and weak motors {left}, {right}; expected about {expected}")
     after_start = link.mark()
-    stopped, _ = await_rumble(link, slot, after_start, lambda out: valid(out) and rumble(out) == (0, 0),
-                              f"{key}: the output report that stops the rumble")
+    stopped, _ = await_rumble(
+        link,
+        slot,
+        after_start,
+        lambda out: valid(out) and rumble(out) == (0, 0),
+        f"{key}: the output report that stops the rumble",
+    )
     seconds = stopped - started
-    print(f"    {key}: motors {left}, {right}; stopped after {seconds:.2f} s of {milliseconds / 1000:.1f}")
+    print(
+        f"    {key}: motors {left}, {right}; stopped after {seconds:.2f} s of {milliseconds / 1000:.1f}"
+    )
     if not milliseconds / 2000 <= seconds <= milliseconds / 1000 + 2.0:
-        raise Failure(f"the rumble stopped after {seconds:.2f} s, not about {milliseconds / 1000:.1f}")
+        raise Failure(
+            f"the rumble stopped after {seconds:.2f} s, not about {milliseconds / 1000:.1f}"
+        )
     # The device's own vibrator drives both motors alike.
     mark = link.mark()
     guest.broadcast(cmd="vibrate", device=device.id, strong=200, weak=0, ms=300, mode="device")
-    _, output = await_rumble(link, slot, mark, lambda out: valid(out) and rumble(out) != (0, 0),
-                             f"{key}: the output report of the device's own vibrator")
+    _, output = await_rumble(
+        link,
+        slot,
+        mark,
+        lambda out: valid(out) and rumble(out) != (0, 0),
+        f"{key}: the output report of the device's own vibrator",
+    )
     left, right = rumble(output)
     if abs(left - right) > tolerance:
         raise Failure(f"the device's vibrator drives the motors unlike, {left} and {right}")
     after_start = link.mark()
-    await_rumble(link, slot, after_start, lambda out: valid(out) and rumble(out) == (0, 0),
-                 f"{key}: the stop of the device's own vibrator")
+    await_rumble(
+        link,
+        slot,
+        after_start,
+        lambda out: valid(out) and rumble(out) == (0, 0),
+        f"{key}: the stop of the device's own vibrator",
+    )
 
 
 def check_lights(session: Session, slot: int) -> None:
@@ -1010,15 +1251,25 @@ def check_lights(session: Session, slot: int) -> None:
         raise Failure(f"the probe lists no device named {family.identity.name!r}")
     mark = link.mark()
     guest.broadcast(cmd="light", device=device.id, which="rgb", color=0xFF2040C0 - (1 << 32))
-    _, output = await_rumble(link, slot, mark, lambda out: getattr(out, "lightbar_valid", False)
-                             and out.lightbar != (0, 0, 128), "the lightbar output report")
+    _, output = await_rumble(
+        link,
+        slot,
+        mark,
+        lambda out: getattr(out, "lightbar_valid", False) and out.lightbar != (0, 0, 128),
+        "the lightbar output report",
+    )
     wanted = (0x20, 0x40, 0xC0)
     if any(abs(got - want) > LIGHT_TOLERANCE for got, want in zip(output.lightbar, wanted)):  # type: ignore[attr-defined]
         raise Failure(f"the lightbar is {output.lightbar}, not about {wanted}")  # type: ignore[attr-defined]
     mark = link.mark()
     guest.broadcast(cmd="light", device=device.id, which="player", id=2)
-    _, output = await_rumble(link, slot, mark, lambda out: getattr(out, "player_leds_valid", False),
-                             "the player LEDs output report")
+    _, output = await_rumble(
+        link,
+        slot,
+        mark,
+        lambda out: getattr(out, "player_leds_valid", False),
+        "the player LEDs output report",
+    )
     print(f"    player LEDs for player id 2: {output.player_leds:05b}")  # type: ignore[attr-defined]
     guest.broadcast(cmd="release")
 
@@ -1034,8 +1285,22 @@ def check_hot_plug(session: Session) -> None:
     mark = link.mark()
     for slot, key in plan:  # back to back, as four controllers connecting together do
         link.send(session.families[key].create_frame(slot))
-    link.wait_for("CREATED for the four", OUTPUT_SECONDS * 2, lambda frames: len(
-        [frame for _, frame in frames if isinstance(frame, wire.Created) and frame.result == 0]) == 4 or None, mark)
+    link.wait_for(
+        "CREATED for the four",
+        OUTPUT_SECONDS * 2,
+        lambda frames: (
+            len(
+                [
+                    frame
+                    for _, frame in frames
+                    if isinstance(frame, wire.Created) and frame.result == 0
+                ]
+            )
+            == 4
+            or None
+        ),
+        mark,
+    )
     state = guest.wait_devices("with four controllers", 4)
     added = {identifier for kind, identifier, _ in state.listener if kind == "added"}
     ids = {device.id for device in state.devices}
@@ -1045,7 +1310,9 @@ def check_hot_plug(session: Session) -> None:
     after = guest.wait_devices("after the four are destroyed", 0)
     removed = {identifier for kind, identifier, _ in after.listener if kind == "removed"}
     if not ids <= removed:
-        raise Failure(f"the listener saw removals of {sorted(removed)}, the devices were {sorted(ids)}")
+        raise Failure(
+            f"the listener saw removals of {sorted(removed)}, the devices were {sorted(ids)}"
+        )
 
 
 def check_replacement(session: Session) -> None:
@@ -1129,7 +1396,9 @@ def check_recovery(session: Session) -> None:
     state = guest.wait_devices("after the relay restarted", 1)
     guest.broadcast(cmd="reset")
     family = session.families["dualsense"]
-    session.link.drive(0, family, [("a down", State(buttons=frozenset({"a"}))), ("a up", families_module.NEUTRAL)])
+    session.link.drive(
+        0, family, [("a down", State(buttons=frozenset({"a"}))), ("a up", families_module.NEUTRAL)]
+    )
     time.sleep(1)
     problem = key_sequence_problem(guest.probe_state().events, state.devices[0].id, ["a"])
     if problem:
@@ -1161,19 +1430,29 @@ def measure_cost(session: Session, options: argparse.Namespace) -> None:
     pss_before = guest.pss_kb(pid)
     loaded_before, loaded_start = guest.cpu_sample(pid)
     for sequence in range(reports):
-        session.link.send(family.input_frame(0, State(left=(255 if sequence % 2 else 0, 128)), sequence))
+        session.link.send(
+            family.input_frame(0, State(left=(255 if sequence % 2 else 0, 128)), sequence)
+        )
         time.sleep(interval)
     loaded_after, loaded_end = guest.cpu_sample(pid)
     time.sleep(2)
     pss_after = guest.pss_kb(pid)
     seen = guest.probe_state()
     guest_us, relay_us = per_report_microseconds(
-        (idle_before, idle_after), (loaded_before, loaded_after), idle_end - idle_start, loaded_end - loaded_start,
-        reports)
-    print(f"    {reports} reports at {options.report_interval_ms} ms: the guest spent {guest_us:.0f} us beyond idle "
-          f"for each, the relay {relay_us:.0f} us; its PSS {pss_before} kB before and {pss_after} kB after")
+        (idle_before, idle_after),
+        (loaded_before, loaded_after),
+        idle_end - idle_start,
+        loaded_end - loaded_start,
+        reports,
+    )
+    print(
+        f"    {reports} reports at {options.report_interval_ms} ms: the guest spent {guest_us:.0f} us beyond idle "
+        f"for each, the relay {relay_us:.0f} us; its PSS {pss_before} kB before and {pss_after} kB after"
+    )
     if pss_after is None:
-        session.report.skip("the relay's PSS", "smaps_rollup needs root and `dumpsys meminfo` printed no total")
+        session.report.skip(
+            "the relay's PSS", "smaps_rollup needs root and `dumpsys meminfo` printed no total"
+        )
     lost = 1 - seen.motion_samples / reports
     print(f"    the app saw {seen.motion_samples} of {reports} motion samples")
     problems = []
@@ -1191,25 +1470,42 @@ def measure_cost(session: Session, options: argparse.Namespace) -> None:
     sent = []
     for sequence in range(200):
         sent.append(time.time() * 1000)
-        session.link.send(family.input_frame(0, State(left=(255 if sequence % 2 else 0, 128)), sequence))
+        session.link.send(
+            family.input_frame(0, State(left=(255 if sequence % 2 else 0, 128)), sequence)
+        )
         time.sleep(0.02)
     time.sleep(2)
-    events = [event for event in guest.probe_state().events if event.kind == "motion" and event.device == device_id]
+    events = [
+        event
+        for event in guest.probe_state().events
+        if event.kind == "motion" and event.device == device_id
+    ]
     if len(events) != len(sent):
-        problems.append(f"{len(events)} motion samples for {len(sent)} reports in the latency burst")
+        problems.append(
+            f"{len(events)} motion samples for {len(sent)} reports in the latency burst"
+        )
     else:
         latencies = latency_samples(sent, events, offset)
         totals = [sample.total_ms for sample in latencies]
         early = [sample.host_to_kernel_ms for sample in latencies]
-        print(f"    latency from the host's send to the app: median {percentile(totals, 0.5):.0f} ms, "
-              f"95th {percentile(totals, 0.95):.0f}, max {max(totals):.0f}; "
-              f"to the kernel's timestamp: median {percentile(early, 0.5):.0f} ms, "
-              f"from there to the app: median {percentile([s.kernel_to_app_ms for s in latencies], 0.5):.0f} ms "
-              f"(the guest's clock is {offset:+.0f} ms from the host's, measured and removed)")
-        if percentile(totals, 0.5) > LATENCY_MEDIAN_CEILING_MS or max(totals) > LATENCY_MAXIMUM_CEILING_MS:
-            problems.append(f"latency median {percentile(totals, 0.5):.0f} ms, max {max(totals):.0f} ms")
+        print(
+            f"    latency from the host's send to the app: median {percentile(totals, 0.5):.0f} ms, "
+            f"95th {percentile(totals, 0.95):.0f}, max {max(totals):.0f}; "
+            f"to the kernel's timestamp: median {percentile(early, 0.5):.0f} ms, "
+            f"from there to the app: median {percentile([s.kernel_to_app_ms for s in latencies], 0.5):.0f} ms "
+            f"(the guest's clock is {offset:+.0f} ms from the host's, measured and removed)"
+        )
+        if (
+            percentile(totals, 0.5) > LATENCY_MEDIAN_CEILING_MS
+            or max(totals) > LATENCY_MAXIMUM_CEILING_MS
+        ):
+            problems.append(
+                f"latency median {percentile(totals, 0.5):.0f} ms, max {max(totals):.0f} ms"
+            )
         if min(early) < -50:
-            problems.append(f"an event is stamped {-min(early):.0f} ms before it was sent: the clocks differ")
+            problems.append(
+                f"an event is stamped {-min(early):.0f} ms before it was sent: the clocks differ"
+            )
     # The relay's own books close with the connection.
     session.link.close()
     time.sleep(2)
@@ -1230,7 +1526,10 @@ def check_denials(session: Session) -> None:
         text = guest.root("dmesg; logcat -d -b all")
     else:
         # The kernel log is not readable on a user build; auditd copies each denial into logcat.
-        session.report.skip("the kernel log for SELinux denials", "dmesg needs root; the denials are read from logcat")
+        session.report.skip(
+            "the kernel log for SELinux denials",
+            "dmesg needs root; the denials are read from logcat",
+        )
         text = guest.shell("logcat -d -b all")
     denials = selinux_denials(text)
     if denials:
@@ -1288,8 +1587,10 @@ def run_checks(guest: Guest, options: argparse.Namespace) -> Report:
             with step("killing the relay: restart, reconnect, controllers work again"):
                 check_recovery(session)
         else:
-            report.skip("killing the relay: restart, reconnect, controllers work again",
-                        "the shell cannot signal the relay, which runs as nobody, and there is no su")
+            report.skip(
+                "killing the relay: restart, reconnect, controllers work again",
+                "the shell cannot signal the relay, which runs as nobody, and there is no su",
+            )
         print("cost and health")
         with step("cost per report, PSS, loss, latency and the relay's counters"):
             measure_cost(session, options)
@@ -1301,6 +1602,7 @@ def run_checks(guest: Guest, options: argparse.Namespace) -> Report:
 
 
 # ---- Starting and stopping the guest.
+
 
 def install_and_start_probe(guest: Guest, apk: pathlib.Path) -> None:
     result = guest.adb_run("install", "-r", str(apk), timeout=COMMAND_SECONDS)
@@ -1320,17 +1622,26 @@ def install_and_start_probe(guest: Guest, apk: pathlib.Path) -> None:
 
 def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) -> Guest:
     instance = options.instance or private / "instance"
-    boot_options = boot_android.parse_arguments([
-        *(["--release", str(options.release)] if options.release else []),
-        *(["--emulator", str(options.emulator)] if options.emulator else []),
-        "--instance", str(instance),
-        "--adb-port", str(options.adb_port),
-        "--cpus", str(options.cpus),
-        "--memory", options.memory,
-        "--display", "offscreen",
-        "--audio-output", "null",
-        "--engine", "gadgets",
-    ])
+    boot_options = boot_android.parse_arguments(
+        [
+            *(["--release", str(options.release)] if options.release else []),
+            *(["--emulator", str(options.emulator)] if options.emulator else []),
+            "--instance",
+            str(instance),
+            "--adb-port",
+            str(options.adb_port),
+            "--cpus",
+            str(options.cpus),
+            "--memory",
+            options.memory,
+            "--display",
+            "offscreen",
+            "--audio-output",
+            "null",
+            "--engine",
+            "gadgets",
+        ]
+    )
     emulator = boot_android.resolve_executable(boot_options.emulator)
     release = boot_android.release_path(boot_options.release)
     identity = boot_android.android_instance.read_release(release)
@@ -1338,14 +1649,24 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
     boot_android.android_instance.apply(instance, identity, decision)
     command = [
         *boot_android.emulator_command(
-            boot_options, release, instance / boot_android.android_instance.DATA_DISK, emulator,
-            boot_android.data_capacity(boot_options, identity)),
+            boot_options,
+            release,
+            instance / boot_android.android_instance.DATA_DISK,
+            emulator,
+            boot_android.data_capacity(boot_options, identity),
+        ),
         f"--vsock-forward=127.0.0.1:0-{wire.PORT}",
     ]
     log = private / "emulator.log"
     with log.open("wb") as stream:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
-                                   start_new_session=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=stream,
+            start_new_session=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
     serial = f"127.0.0.1:{options.adb_port}"
     # The emulator is this function's until it returns the guest: the caller's cleanup knows a guest only
     # from that return, so a failure or an interrupt (a timeout, Ctrl-C) before it stops the emulator here.
@@ -1369,32 +1690,64 @@ def start_guest(options: argparse.Namespace, adb: str, private: pathlib.Path) ->
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--emulator", type=pathlib.Path,
-                        help="the macos-android17 uml-darwin-android17 (the launcher's default)")
-    parser.add_argument("--release", type=pathlib.Path, help="installed Android release (default: accepted)")
-    parser.add_argument("--instance", type=pathlib.Path,
-                        help="an existing instance to boot; the default is a fresh one that is removed at the end")
-    parser.add_argument("--probe-apk", type=pathlib.Path,
-                        help="AndariumGamepadProbe.apk (tests/integration/android/gamepad/build-apk.sh); required")
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the macos-android17 uml-darwin-android17 (the launcher's default)",
+    )
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="installed Android release (default: accepted)"
+    )
+    parser.add_argument(
+        "--instance",
+        type=pathlib.Path,
+        help="an existing instance to boot; the default is a fresh one that is removed at the end",
+    )
+    parser.add_argument(
+        "--probe-apk",
+        type=pathlib.Path,
+        help="AndariumGamepadProbe.apk (tests/integration/android/gamepad/build-apk.sh); required",
+    )
     parser.add_argument("--adb", default="adb", help="adb client to use")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", default="4G")
-    parser.add_argument("--boot-timeout", type=int, default=900,
-                        help="seconds to wait for adbd and for boot_completed")
+    parser.add_argument(
+        "--boot-timeout",
+        type=int,
+        default=900,
+        help="seconds to wait for adbd and for boot_completed",
+    )
     parser.add_argument("--reports", type=int, default=3000, help="reports of the cost measurement")
-    parser.add_argument("--report-interval-ms", type=float, default=4.0,
-                        help="spacing of those reports (the host coalesces to 8 ms)")
+    parser.add_argument(
+        "--report-interval-ms",
+        type=float,
+        default=4.0,
+        help="spacing of those reports (the host coalesces to 8 ms)",
+    )
     return parser
 
 
 def main() -> int:
     options = build_parser().parse_args()
-    if options.cpus <= 0 or options.boot_timeout <= 0 or options.reports < 100 or options.report_interval_ms <= 0:
-        print("counts, intervals and timeouts must be positive, and there are at least 100 reports", file=sys.stderr)
+    if (
+        options.cpus <= 0
+        or options.boot_timeout <= 0
+        or options.reports < 100
+        or options.report_interval_ms <= 0
+    ):
+        print(
+            "counts, intervals and timeouts must be positive, and there are at least 100 reports",
+            file=sys.stderr,
+        )
         return 2
     if options.probe_apk is None or not options.probe_apk.is_file():
         print(f"--probe-apk names no file: {options.probe_apk}", file=sys.stderr)
@@ -1408,8 +1761,14 @@ def main() -> int:
         install_and_start_probe(guest, options.probe_apk)
         report = run_checks(guest, options)
         failures = report.failures()
-        print(f"{len(report.results) - len(failures)} of {len(report.results)} checks passed"
-              + (f"; not run on a user build: {', '.join(name for name, _ in report.not_run)}" if report.not_run else ""))
+        print(
+            f"{len(report.results) - len(failures)} of {len(report.results)} checks passed"
+            + (
+                f"; not run on a user build: {', '.join(name for name, _ in report.not_run)}"
+                if report.not_run
+                else ""
+            )
+        )
         if failures:
             print("FAIL: " + "; ".join(name for name, _ in failures), file=sys.stderr)
             return 1
@@ -1419,8 +1778,11 @@ def main() -> int:
         print(f"FAIL: {problem}", file=sys.stderr)
         log = private / "emulator.log"
         if log.is_file():
-            print("launcher log tail:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
-                  file=sys.stderr)
+            print(
+                "launcher log tail:\n"
+                + "\n".join(log.read_text(errors="replace").splitlines()[-30:]),
+                file=sys.stderr,
+            )
         return 1
     finally:
         if guest is not None:

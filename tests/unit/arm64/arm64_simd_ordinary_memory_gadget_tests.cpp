@@ -506,4 +506,5 @@ int main()
 	const auto all_definitions = definitions();
 	exact_translation_references(all_definitions);
 	bounded_decode_free_hot_paths(all_definitions);
+	return 0;
 }

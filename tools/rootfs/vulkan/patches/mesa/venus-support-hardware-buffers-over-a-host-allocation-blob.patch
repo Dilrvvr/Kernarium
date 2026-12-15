@@ -1,26 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 14 Sep 2026 18:19:44 +0900
+Date: Thu, 3 Dec 2026 19:53:10 +0900
 Subject: [PATCH] venus: support hardware buffers over a host-allocation blob
 
-Venus only offers the Android hardware buffer handle type when the renderer
-advertises VK_EXT_external_memory_dma_buf, which a renderer on a host
-without dma-buf cannot. The branch beside it already backs a blob with host
-memory the renderer imports into native Vulkan, which is the same guarantee
-the hardware buffer path needs: the guest never exports a native dma-buf,
-it hands the renderer a virtio-gpu resource.
+Venus only offers the Android hardware buffer handle type when the
+renderer advertises VK_EXT_external_memory_dma_buf, which a renderer on
+a host without dma-buf cannot. The branch beside it already backs a blob
+with host memory the renderer imports into native Vulkan, which is the
+same guarantee the hardware buffer path needs: the guest never exports a
+native dma-buf, it hands the renderer a virtio-gpu resource.
 
-Offer the handle type there too, so the Android loader's image format query
-is answered instead of refused and a swapchain can reach the driver.
+Offer the handle type there too, so the Android loader's image format
+query is answered instead of refused and a swapchain can reach the
+driver.
 ---
  src/virtio/vulkan/vn_physical_device.c | 5 +++++
  1 file changed, 5 insertions(+)
 
 diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
-index cad47760ad53f58501c18c07871b1d3a5ee703c5..a9d6c71142e913edd8e8d9d3e772a8813ee56b97 100644
+index 8f99ca8a6535045086ab85a5f975c5aa06e0bb69..b9f0eac29934ab8aed410c8b132de29ed0276220 100644
 --- a/src/virtio/vulkan/vn_physical_device.c
 +++ b/src/virtio/vulkan/vn_physical_device.c
-@@ -1090,9 +1090,14 @@ vn_physical_device_init_external_memory(
+@@ -1118,9 +1118,14 @@ vn_physical_device_init_external_memory(
         */
        physical_dev->external_memory.renderer_handle_type =
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;

@@ -4,3 +4,4 @@
 patch	SetupWizard-drop-the-diagnostic-data-question.patch
 patch	SetupWizard-leave-the-navigation-mode-to-the-platform.patch
 patch	SetupWizard-end-the-wizard-at-the-end-of-its-script.patch
+patch	SetupWizard-give-locale-choices-spoken-names.patch

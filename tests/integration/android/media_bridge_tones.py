@@ -33,9 +33,23 @@ class Tone:
 
 
 TONES = (
-    Tone("Probe Tone One", "Probe Artist", "Probe Album", (200, 48, 48), "kernarium-media-probe-1.mp3"),
-    Tone("Probe Tone Two", "Probe Artist", "Probe Album", (48, 160, 72), "kernarium-media-probe-2.mp3"),
-    Tone("Tone, Three", "Probe Artist", "Probe Album", (56, 88, 208), "kernarium-media-probe-3.mp3"),
+    Tone(
+        "Probe Tone One",
+        "Probe Artist",
+        "Probe Album",
+        (200, 48, 48),
+        "kernarium-media-probe-1.mp3",
+    ),
+    Tone(
+        "Probe Tone Two",
+        "Probe Artist",
+        "Probe Album",
+        (48, 160, 72),
+        "kernarium-media-probe-2.mp3",
+    ),
+    Tone(
+        "Tone, Three", "Probe Artist", "Probe Album", (56, 88, 208), "kernarium-media-probe-3.mp3"
+    ),
 )
 
 
@@ -65,14 +79,23 @@ def id3_tag(frames: list[bytes]) -> bytes:
 
 
 def chunk(kind: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
 
 
 def png(color: tuple[int, int, int], side: int = PICTURE_SIDE) -> bytes:
     """A square PNG of one colour (8-bit RGB, no interlace)."""
     row = b"\0" + bytes(color) * side
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(row * side, 9)) + chunk(b"IEND", b""))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * side, 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 def frame_count(seconds: float) -> int:
@@ -80,8 +103,14 @@ def frame_count(seconds: float) -> int:
 
 
 def mp3(tone: Tone, seconds: float = 60.0) -> bytes:
-    tag = id3_tag([id3_text("TIT2", tone.title), id3_text("TPE1", tone.artist), id3_text("TALB", tone.album),
-                   id3_picture(png(tone.color))])
+    tag = id3_tag(
+        [
+            id3_text("TIT2", tone.title),
+            id3_text("TPE1", tone.artist),
+            id3_text("TALB", tone.album),
+            id3_picture(png(tone.color)),
+        ]
+    )
     frame = FRAME_HEADER + bytes(FRAME_BYTES - len(FRAME_HEADER))
     return tag + frame * frame_count(seconds)
 

@@ -261,16 +261,41 @@ struct CodeSpan final {
 	}
 };
 
-/* Notes that the page at `address`, which was `before` and becomes `after`,
- * changes code, when it does. A page stamp names the bytes a translation was
- * validated against, and the stores that move it are those a translator sees
- * land on a page it holds -- a page mapped without execute, or reached by
- * another alias, is not one. So a page leaving the translatable state moves
- * its own stamp as it is published: whatever later returns to it compares
- * its saved source instead of trusting a stamp that nothing could move. The
- * stamp exists only once something has translated the page, and a page
- * nothing translated has none to move. */
-void note_code_change(CodeSpan &code, std::uint64_t address,
+/* Only the x86-only product can assume every reusable translation has a
+ * frame holder. Both x86 engines acquire it before reading source bytes,
+ * inside the execution gate. Replacement drains that gate and holds the
+ * mapping lock through the holder check, its removal and publication. */
+[[nodiscard]] bool can_skip_mapping_code_change(
+	[[maybe_unused]] const GenerationState &state,
+	[[maybe_unused]] std::uint64_t address,
+	[[maybe_unused]] const std::optional<PageMapping> &mapping) noexcept
+{
+#if DARWIN_UML_X86_64_USERSPACE_ONLY || (DARWIN_UML_X86_64_GUEST && UML_MEMORY_ALLOCATION_TESTING)
+#if !DARWIN_UML_X86_64_USERSPACE_ONLY
+	if (!state.filter_mapping_code_changes_for_testing)
+		return false;
+#endif
+	return mapping && !FrameAccounting::may_hold_code(
+		*mapping->backing, mapping->offset, address);
+#else
+	return false;
+#endif
+}
+
+void note_code_departure(const GenerationState &state, CodeSpan &code,
+	std::uint64_t address, const std::optional<PageMapping> &before) noexcept
+{
+	if (!can_skip_mapping_code_change(state, address, before))
+		code.add(address);
+	/* The stamp describes the backing's bytes and survives this mapping.
+	 * A consumer returning to the frame must revalidate even if this
+	 * departure needed no notification. */
+	if (before)
+		before->backing->retire_code_page(before->offset);
+}
+
+void note_code_change(const GenerationState &state, CodeSpan &code,
+	std::uint64_t address,
 	const std::optional<PageMapping> &before,
 	const std::optional<PageMapping> &after) noexcept
 {
@@ -278,12 +303,12 @@ void note_code_change(CodeSpan &code, std::uint64_t address,
 		/* Translations of the page are right still (the bytes are the
 		 * same), so its stamp stays: the change is published for what
 		 * relied on the fact. */
-		if (revokes_immutable_fact(before, after))
+		if (revokes_immutable_fact(before, after) &&
+		    !can_skip_mapping_code_change(state, address, before))
 			code.add(address);
 		return;
 	}
-	code.add(address);
-	before->backing->retire_code_page(before->offset);
+	note_code_departure(state, code, address, before);
 }
 
 struct MappingChangePlan final {
@@ -767,7 +792,8 @@ public:
 		bool guest_writable, bool guest_immutable)
 	{
 		if ((address | offset | length) % page_size != 0 || length == 0 ||
-		    !stays_in_generation(address, length))
+		    !stays_in_generation(address, length) ||
+		    !FillIndex::covers(address, length))
 			return -1;
 		auto backing = backing_for(fd);
 		if (!backing || offset > backing->size() ||
@@ -848,11 +874,8 @@ public:
 				 * leaves a translation wrong. */
 				if (fields.guest_code && fields.exec &&
 				    (protection & PROT_EXEC) == 0) {
-					code.add(page);
-					if (const auto mapping = decode_page(
-						    *state, page, word))
-						mapping->backing->retire_code_page(
-							mapping->offset);
+					note_code_departure(*state, code, page,
+						decode_page(*state, page, word));
 				}
 				/* A page that gains execute is counted in below, which
 				 * cannot fail: its record is made first. */
@@ -1985,7 +2008,8 @@ public:
 				 * mapping miss either finishes before this lock is acquired
 				 * or observes the new entry after the lock is released.
 				 * Avoid stopping every sibling vCPU for ordinary first-touch
-				 * demand paging.
+				 * demand paging; apply_batch_locked() then leaves the
+				 * mapping sequence alone too, so no sibling reconciles.
 				 */
 				apply_batch_locked(*state, batch.operations);
 			} else {
@@ -2435,7 +2459,7 @@ private:
 				if (!page.final)
 					return;
 				changed = true;
-				note_code_change(code, page.address, page.original,
+				note_code_change(state, code, page.address, page.original,
 					std::nullopt);
 				page.final.reset();
 			};
@@ -2494,7 +2518,7 @@ private:
 							operation.mapping.fd,
 							operation.mapping.guest_immutable);
 					changed = true;
-					note_code_change(code, page.address,
+					note_code_change(state, code, page.address,
 						page.original, next);
 					page.final = next;
 					page.owner = &operation.mapping.backing;
@@ -2509,9 +2533,38 @@ private:
 			return;
 
 		reserve_planned_pages(state, pages);
+		if (publishes_no_present_page(pages, changes)) {
+			/* Pages appear where none was: nothing a translation can hold
+			 * is replaced or removed, and no code changes, so the mapping
+			 * sequence and its history have nothing to retire for any
+			 * reader. Every cache of the sequence holds translations of
+			 * pages that were there (never the absence of one), which this
+			 * leaves right, and a vCPU that faulted on such a page asks
+			 * again. Not moving the sequence spares every sibling vCPU the
+			 * reconcile under the shared lock, and its caches the retire,
+			 * for what is ordinary first-touch demand paging. */
+			commit_planned_pages(state, pages);
+			return;
+		}
 		PendingMappingChanges pending{state, changes};
 		commit_planned_pages(state, pages);
 		pending.commit();
+	}
+
+	/* Whether a batch's plan changes no page that was present before it and
+	 * no code: every page it changes was absent, and so stays or becomes
+	 * mapped as the batch left it. */
+	[[nodiscard]] static bool publishes_no_present_page(
+		std::span<const PlannedMappingPage> pages,
+		std::span<const MappingChangePlan> changes) noexcept
+	{
+		for (const auto &change : changes)
+			if (!change.code.empty())
+				return false;
+		for (const auto &page : pages)
+			if (page.original && !same_mapping(page.original, page.final))
+				return false;
+		return true;
 	}
 
 	void map_locked(GenerationState &state, std::uint64_t address,
@@ -2537,7 +2590,7 @@ private:
 			if (!slot)
 				slot = state.backings.claim(mapping.backing, mapping.fd,
 					mapping.guest_immutable);
-			note_code_change(code, page_address, previous, next);
+			note_code_change(state, code, page_address, previous, next);
 			pages.push_back({page_address, previous, next,
 				&mapping.backing, *slot});
 		}
@@ -2595,11 +2648,9 @@ private:
 			[&](std::uint64_t page, std::uintptr_t word) {
 				changed = true;
 				const auto fields = FillIndex::decode(word);
-				if (fields.guest_code && fields.exec) {
-					code.add(page);
-					if (const auto mapping = decode_page(state, page, word))
-						mapping->backing->retire_code_page(mapping->offset);
-				}
+				if (fields.guest_code && fields.exec)
+					note_code_departure(state, code, page,
+						decode_page(state, page, word));
 				return false;
 			});
 		if (!changed)

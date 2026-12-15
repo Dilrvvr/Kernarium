@@ -382,26 +382,29 @@ struct SendFeedbackAskScreenTests {
 
     /// Every string of the question, the card and the viewer is translated, and none says "guest" or names a
     /// company or a provider: the virtual machine is the virtual machine in each language.
-    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["en", "ja", "zh-Hans", "zh-Hant", "es"])
     func theWordsAreInEveryLanguage(language: String) {
-        func text(_ key: String.LocalizationValue) -> String {
-            String(localized: LocalizedStringResource(key, table: "Feedback", locale: Locale(identifier: language), bundle: .main))
+        func words(in language: String) -> [String] {
+            func text(_ key: String.LocalizationValue) -> String {
+                String(localized: LocalizedStringResource(key, table: "Feedback", locale: Locale(identifier: language), bundle: .main))
+            }
+            return [
+                text("Send without a bug report?"),
+                text("Without one, a problem will most likely not get fixed. Skip it for a suggestion or a question, or if you\u{2019}d rather not share it."),
+                text("Create bug report"), text("Send without bug report"),
+                text("Without a bug report, a problem will most likely not get fixed."),
+                text("Start the virtual machine."), text("Make the problem happen again."),
+                text("Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report."),
+                text("Shows what the bug report holds"), text("Shows the start log"),
+                text("This bug report can\u{2019}t be read. It may be damaged or cut short."),
+                text("This file goes with your mail as it is."), text("Inside the bug report."),
+                text("Text"), text("Picture"), text("Archive"), text("Empty"), text("Not text, not shown"),
+                text("Picture, not shown"), text("Archive, not shown"), text("Encrypted, not shown"),
+                text("Not supported, not shown"), text("Too large, not shown"), text("Damaged, not shown"),
+                text("Position"),
+            ]
         }
-        let strings = [
-            text("Send without a bug report?"),
-            text("Without one, a problem will most likely not get fixed. Skip it for a suggestion or a question, or if you\u{2019}d rather not share it."),
-            text("Create bug report"), text("Send without bug report"),
-            text("Without a bug report, a problem will most likely not get fixed."),
-            text("Start the virtual machine."), text("Make the problem happen again."),
-            text("Tap the side keys, then Settings \u{203A} Send feedback, and attach a bug report."),
-            text("Shows what the bug report holds"), text("Shows the start log"),
-            text("This bug report can\u{2019}t be read. It may be damaged or cut short."),
-            text("This file goes with your mail as it is."), text("Inside the bug report."),
-            text("Text"), text("Picture"), text("Archive"), text("Empty"), text("Not text, not shown"),
-            text("Picture, not shown"), text("Archive, not shown"), text("Encrypted, not shown"),
-            text("Not supported, not shown"), text("Too large, not shown"), text("Damaged, not shown"),
-            text("Position"),
-        ]
+        let strings = words(in: language)
         for string in strings {
             #expect(!string.isEmpty)
             #expect(!string.localizedCaseInsensitiveContains("guest"), "\(language): \(string)")
@@ -414,9 +417,15 @@ struct SendFeedbackAskScreenTests {
             #expect(strings[1].hasPrefix("Without one, a problem will most likely not get fixed."))
             #expect(strings[4] == "Without a bug report, a problem will most likely not get fixed.")
         } else {
+            // Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
+            let english = words(in: "en")
             for index in [0, 1, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
-                let ascii = strings[index].unicodeScalars.allSatisfy { $0.isASCII }
-                #expect(!ascii, "\(language) says it in English: \(strings[index])")
+                if language == "es" {
+                    #expect(strings[index] != english[index], "es says it in English: \(strings[index])")
+                } else {
+                    let ascii = strings[index].unicodeScalars.allSatisfy { $0.isASCII }
+                    #expect(!ascii, "\(language) says it in English: \(strings[index])")
+                }
             }
             // The question's message and the card's first line say the same first thing.
             let first = strings[4].dropLast()
@@ -429,21 +438,34 @@ struct SendFeedbackAskScreenTests {
     }
 
     /// The viewer calls what a report holds a file, and nothing else: not an item, not an entry, not a part.
-    @Test(arguments: ["ja", "zh-Hans", "zh-Hant"])
+    @Test(arguments: ["ja", "zh-Hans", "zh-Hant", "es"])
     func theViewerNamesWhatItHoldsAFile(language: String) {
-        let noun = ["ja": "ファイル", "zh-Hans": "文件", "zh-Hant": "檔案"][language]!
-        let old = ["ja": "項目", "zh-Hans": "项目", "zh-Hant": "項目"][language]!
-        let strings = [
-            said("Unnamed file", in: language), said("This file can\u{2019}t be shown.", in: language),
-            said("This archive has no files.", in: language), said("Only the first \(12) files are listed.", in: language),
-            said("This file can\u{2019}t be read. It may be damaged or cut short.", in: language),
+        let noun = ["ja": "ファイル", "zh-Hans": "文件", "zh-Hant": "檔案", "es": "archivo"][language]!
+        let old = ["ja": "項目", "zh-Hans": "项目", "zh-Hant": "項目", "es": "elemento"][language]!
+        let keys: [String.LocalizationValue] = [
+            "Unnamed file", "This file can\u{2019}t be shown.", "This archive has no files.",
+            "Only the first \(12) files are listed.", "This file can\u{2019}t be read. It may be damaged or cut short.",
         ]
-        for string in strings {
-            #expect(string.contains(noun), "\(language): \(string)")
-            #expect(!string.contains(old), "\(language): \(string)")
-            #expect(!string.unicodeScalars.allSatisfy { $0.isASCII }, "\(language) says it in English: \(string)")
+        let strings = keys.map { said($0, in: language) }
+        let english = keys.map { said($0, in: "en") }
+        for (string, source) in zip(strings, english) {
+            #expect(string.localizedCaseInsensitiveContains(noun), "\(language): \(string)")
+            #expect(!string.localizedCaseInsensitiveContains(old), "\(language): \(string)")
+            // Chinese and Japanese are not ASCII; Spanish is told from English by differing from it.
+            if language == "es" {
+                #expect(string != source, "es says it in English: \(string)")
+            } else {
+                #expect(!string.unicodeScalars.allSatisfy { $0.isASCII }, "\(language) says it in English: \(string)")
+            }
         }
         #expect(strings[3].contains("12"), "\(language): the number is where it is said")
+    }
+
+    /// The archive is "archivo comprimido" in Spanish wherever it is named, and a file is an "archivo" only.
+    @Test func theArchiveIsOneTermInSpanish() {
+        for string in [said("Archive", in: "es"), said("Archive, not shown", in: "es"), said("This archive has no files.", in: "es")] {
+            #expect(string.localizedCaseInsensitiveContains("archivo comprimido"), "es: \(string)")
+        }
     }
 
     /// The archive is one term in each Chinese: the one the row says (Archive), in the row that is not shown too,

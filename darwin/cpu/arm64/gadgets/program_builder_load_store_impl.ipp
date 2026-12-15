@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "program_builder_decode.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "gadget_selection.hpp"
 
 namespace uml::cpu::arm64::gadgets::builder_detail {
@@ -176,10 +177,18 @@ DecodeResult decode_load_store(DecodeContext &context)
 		} else {
 			return illegal_instruction(context);
 		}
-	} else if ((instruction & 0xff20'0400U) == 0xf820'0400U) {
-		/* LDRAA and LDRAB need FEAT_PAuth, which the virtual CPU does not
-		 * implement. */
-		return illegal_instruction(context);
+	} else if (detail::is_pauth_load(instruction)) {
+		const unsigned transfer = instruction & 31U;
+		const unsigned base = (instruction >> 5) & 31U;
+		const bool overlap = base != 31U && base == transfer;
+		const bool writeback = (instruction & 0x800U) != 0 && !overlap;
+		emit(words, scalar_other_gadgets(3, 1)->immediate[writeback]
+			[base == 31U][transfer == 31U]);
+		emit(words, transfer_register_offset(transfer) |
+			(static_cast<std::uintptr_t>(base_register_offset(base)) << 16) |
+			((static_cast<std::uint64_t>(detail::pauth_load_offset(instruction)) &
+			  0xffffU) << 32) |
+			fault_position(context));
 	} else if ((instruction & 0xffc0'0000U) == 0xb940'0000U ||
 		   (instruction & 0xffc0'0000U) == 0xf940'0000U ||
 		   (instruction & 0xffc0'0000U) == 0xb900'0000U ||

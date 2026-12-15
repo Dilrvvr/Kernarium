@@ -31,6 +31,7 @@ void set_block(Exec &x, unsigned d, const Block &block) noexcept
 
 /* A destination block updated from a source block: `insn` runs on v0 (the
  * destination) and v1. */
+// clang-format off
 #define UML_A32_CRYPTO_BINARY(name, insn)                                              \
 	void name(Block &d, const Block &m) noexcept                                   \
 	{                                                                              \
@@ -47,6 +48,7 @@ void set_block(Exec &x, unsigned d, const Block &block) noexcept
 				 : : "r"(d.data()), "r"(n.data()), "r"(m.data())             \
 				 : "v0", "v1", "v2", "memory");                              \
 	}
+// clang-format on
 
 UML_A32_CRYPTO_BINARY(host_aese, "aese v0.16b, v1.16b")
 UML_A32_CRYPTO_BINARY(host_aesd, "aesd v0.16b, v1.16b")

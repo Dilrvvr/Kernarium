@@ -3,6 +3,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 @testable import Andarium
 
@@ -18,6 +19,21 @@ private func withDefaults<Result>(_ body: (UserDefaults) throws -> Result) rethr
         try? FileManager.default.removeItem(at: directory)
     }
     return try body(defaults)
+}
+
+extension AppModel {
+    /// A start's decision as the runtime reads it, for the tests of the JIT's
+    /// preparation: a start that is asked answers "Start without JIT". True
+    /// when the guest boots on the JIT. The decision's line is written as at a
+    /// hand-off.
+    func startOnJit(_ shape: JitShape) async -> Bool {
+        let result = await decideStartOnJit(shape, isCurrent: { true }) { question in
+            question.answer(.withoutJit)
+        }
+        jitCoordinator.logStartDecision(result)
+        if case .jit = result { return true }
+        return false
+    }
 }
 
 /// What a launch says about the engine: `ANDARIUM_JIT` first, then the
@@ -92,17 +108,6 @@ struct JitAnswerTests {
         #expect(JitAnswer(runtimeValue: -1) == .failed)
     }
 
-    /// The benchmark tooling reads the line a run that required the JIT logs
-    /// (`tests/perf/run_ios_device_android.py`).
-    @Test func onlyAFallBackHasALogLine() {
-        #expect(JitAnswer.ready.fallbackLog == nil)
-        #expect(JitAnswer.disabled.fallbackLog == "Started without JIT: the launch keeps the gadget engine.")
-        #expect(JitAnswer.noDebugger.fallbackLog == "Started without JIT: StikDebug is not connected.")
-        #expect(JitAnswer.failed.fallbackLog == "Started without JIT: StikDebug could not prepare it.")
-        for answer in [JitAnswer.otherSettings, .unsupported] {
-            #expect(answer.fallbackLog?.hasPrefix("Started without JIT: ") == true)
-        }
-    }
 }
 
 /// Which hosts offer the JIT at all: an iPhone or an iPad device. The
@@ -156,6 +161,32 @@ struct JitDebuggerGateTests {
         #else
         #expect(JitDebugger(environment: [:]).serves)
         #expect(!JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"]).serves)
+        #endif
+    }
+
+    @Test @MainActor func aBuildWhoseGateCountsNoAttachedDebuggerIsOfferedNoCallToStikDebug() {
+        let link = StikDebugLink(
+            canOpen: { true }, open: { _ in true }, bundleIdentifier: { "com.example.app" }, processIdentifier: { 1 })
+        func offered(_ environment: [String: String], debugBuild: Bool) -> Bool {
+            JitDebugger.offering(link, in: environment, debugBuild: debugBuild) != nil
+        }
+        // Debug without the setting, and Release run under Xcode: not offered.
+        #expect(!offered([:], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: true))
+        #expect(!offered(["ANDARIUM_JIT_DEBUGGER": "0"], debugBuild: false))
+        // Debug with the setting "1", and Release: offered as before.
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: true))
+        #expect(offered([:], debugBuild: false))
+        #expect(offered(["ANDARIUM_JIT_DEBUGGER": "1"], debugBuild: false))
+        // The one this build installs reads the launch it was given.
+        #if DEBUG
+        #expect(JitDebugger(environment: [:]).offering(link) == nil)
+        #expect(
+            JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "1"]).offering(link)?.bundleIdentifier()
+                == "com.example.app")
+        #else
+        #expect(JitDebugger(environment: ["ANDARIUM_JIT_DEBUGGER": "0"]).offering(link) == nil)
+        #expect(JitDebugger(environment: [:]).offering(link)?.bundleIdentifier() == "com.example.app")
         #endif
     }
 
@@ -422,10 +453,6 @@ struct JitStatusTests {
         #expect(status.fallbackWhenNotUsed == .failed)
         status.region = .unprepared
         #expect(status.fallbackWhenNotUsed == .noDebugger)
-        // Every reason is a line the benchmark tooling can read.
-        for reason in [JitAnswer.otherSettings, .failed, .noDebugger] {
-            #expect(reason.fallbackLog?.hasPrefix("Started without JIT: ") == true)
-        }
     }
 
     @Test func onlyALaunchThatRequiresTheJitLogsAFallBack() {
@@ -713,6 +740,68 @@ struct JitModelTests {
         #expect(!onJit)
         #expect(driver.jitAsked.isEmpty)
         #expect(model.jitStatus.state == .off)
+    }
+
+    // MARK: The words a start's record carries
+
+    /// The record's words for a start's decision, with the question answered
+    /// "Start without JIT" where it is asked.
+    private func recordWords(_ model: AppModel) async -> (jit: StartRecord.Jit, choice: StartRecord.JitChoice?)? {
+        let result = await model.decideStartOnJit(standard, isCurrent: { true }) { $0.answer(.withoutJit) }
+        guard let words = result.startRecordWords else { return nil }
+        return (words.jit, words.choice)
+    }
+
+    @Test func aStartOnTheJitIsRecordedAsUsed() async {
+        let (model, _) = model()
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let words = await recordWords(model)
+        #expect(words?.jit == .used)
+        #expect(words?.choice == nil)
+    }
+
+    @Test func aStartWithNoIntentIsRecordedWithItsReasonAndNoChoice() async {
+        let (model, _) = model(attached: false)
+        let words = await recordWords(model)
+        #expect(words?.jit == .noDebugger)
+        #expect(words?.choice == nil)
+    }
+
+    @Test func aStartThatWasAskedIsRecordedAsAskedAndTheNextOneAsRemembered() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .failed
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let first = await recordWords(model)
+        #expect(first?.jit == .failed)
+        #expect(first?.choice == .asked)
+        let second = await recordWords(model)
+        #expect(second?.jit == .failed)
+        #expect(second?.choice == .remembered)
+    }
+
+    @Test func aStartThatTheLaunchStatesIsRecordedAsStatedAndNeverAsks() async {
+        for policy in [JitLaunchPolicy.requireJit, .forceGadgets] {
+            let (model, driver) = model(policy: policy)
+            driver.jitAnswer = .failed
+            model.prepareJitIfAttached(standard: standard)
+            await model.waitForJit()
+            var asked = false
+            let result = await model.decideStartOnJit(standard, isCurrent: { true }) { _ in asked = true }
+            #expect(!asked, "a launch that states its engine was asked")
+            #expect(result.startRecordWords?.jit == .stated)
+            #expect(result.startRecordWords?.choice == nil)
+        }
+    }
+
+    @Test func aStartThatWasStoppedHasNoRecordWords() async {
+        let (model, driver) = model()
+        driver.jitAnswer = .failed
+        model.prepareJitIfAttached(standard: standard)
+        await model.waitForJit()
+        let result = await model.decideStartOnJit(standard, isCurrent: { true }) { $0.answer(.stop) }
+        #expect(result.startRecordWords == nil)
     }
 
     // MARK: Start and the debugger that comes and goes
@@ -1088,6 +1177,134 @@ struct StikDebugRequestTests {
     }
 }
 
+/// A host application's bundle on disk, as a container application keeps its
+/// own, and the path of the bundle it loads from its data. `remove()` deletes
+/// it.
+private struct HostBundle {
+    let directory: URL
+    /// The executable that the process was started from.
+    let executable: String
+    /// The bundle the hosted application reports as its main bundle.
+    let hostedBundle: String
+
+    init(identifier: String?) {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("andarium-host-\(UUID().uuidString)", isDirectory: true)
+        let bundle = directory.appendingPathComponent("Host.app", isDirectory: true)
+        try? FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        if let identifier,
+            let data = try? PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier], format: .binary, options: 0)
+        {
+            try? data.write(to: bundle.appendingPathComponent("Info.plist"))
+        }
+        executable = bundle.appendingPathComponent("Host").path
+        hostedBundle = directory.appendingPathComponent("Data/Documents/Applications/Andarium.app").path
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// An ordinary install: the executable is inside the bundle it reports.
+private let installedPaths: (executable: String?, mainBundle: String?) = (
+    "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app/Andarium",
+    "/var/containers/Bundle/Application/9F1C2D3E-0001/Andarium.app"
+)
+
+/// The link Andarium makes for its process, in an ordinary install and where
+/// another application hosts it: which of the system's answers it asks for,
+/// and the identifier the call names.
+@MainActor
+struct StikDebugHostedLinkTests {
+    private let ordinaryURL =
+        "stikdebug://enable-jit?bundle-id=com.imxieyi.andarium&pid=4242&script-name=universal.js"
+
+    /// The URL of the call the link would make.
+    private func call(_ link: StikDebugLink) -> String? {
+        link.bundleIdentifier().flatMap {
+            StikDebugRequest.url(bundleIdentifier: $0, processIdentifier: link.processIdentifier())
+        }?.absoluteString
+    }
+
+    @Test func anInstalledApplicationAsksTheSystemAndNamesItsOwnIdentifier() {
+        for installed in [true, false] {
+            let stik = StikDebugStandIn()
+            stik.installed = installed
+            let link = stik.link(executablePath: installedPaths.executable, mainBundlePath: installedPaths.mainBundle)
+            #expect(link.canOpen() == installed)
+            #expect(stik.canOpenCalls == 1)
+            #expect(call(link) == ordinaryURL)
+        }
+    }
+
+    /// Where either path is not read the process is taken for an ordinary
+    /// install, which is what it was before the paths were read at all.
+    @Test func aProcessWhosePathsAreNotReadIsAnInstalledApplication() {
+        for paths: (executable: String?, mainBundle: String?) in [
+            (nil, installedPaths.mainBundle), (installedPaths.executable, nil), (nil, nil),
+            ("relative/Andarium", installedPaths.mainBundle),
+        ] {
+            let stik = StikDebugStandIn()
+            stik.installed = false
+            let link = stik.link(executablePath: paths.executable, mainBundlePath: paths.mainBundle)
+            #expect(!link.canOpen(), "\(paths)")
+            #expect(stik.canOpenCalls == 1, "\(paths)")
+            #expect(call(link) == ordinaryURL, "\(paths)")
+        }
+    }
+
+    @Test func aHostedProcessIsOfferedWithoutTheQueryAndNamesTheHostsIdentifier() {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        // The system answers no for the host's Info.plist, which declares no
+        // scheme: the answer is not asked for.
+        let stik = StikDebugStandIn()
+        stik.installed = false
+        let link = stik.link(executablePath: host.executable, mainBundlePath: host.hostedBundle)
+        #expect(link.canOpen())
+        #expect(stik.canOpenCalls == 0)
+        #expect(
+            call(link) == "stikdebug://enable-jit?bundle-id=com.example.host.TEAM1&pid=4242&script-name=universal.js")
+    }
+
+    @Test func aHostWhoseIdentifierCannotBeReadLeavesTheCallWithTheProcessesOwn() {
+        let withoutPlist = HostBundle(identifier: nil)
+        defer { withoutPlist.remove() }
+        let stik = StikDebugStandIn()
+        stik.installed = false
+        let link = stik.link(executablePath: withoutPlist.executable, mainBundlePath: withoutPlist.hostedBundle)
+        #expect(link.canOpen())
+        #expect(stik.canOpenCalls == 0)
+        #expect(call(link) == ordinaryURL)
+        // An executable that is in no application at all.
+        let bare = stik.link(
+            executablePath: withoutPlist.directory.appendingPathComponent("tool").path,
+            mainBundlePath: withoutPlist.hostedBundle)
+        #expect(bare.canOpen())
+        #expect(call(bare) == ordinaryURL)
+    }
+
+    @Test func aHostedProcessWithNoIdentifierOfItsOwnEitherMakesNoCall() {
+        let stik = StikDebugStandIn()
+        stik.bundleIdentifier = nil
+        let withoutPlist = HostBundle(identifier: nil)
+        defer { withoutPlist.remove() }
+        let link = stik.link(executablePath: withoutPlist.executable, mainBundlePath: withoutPlist.hostedBundle)
+        #expect(call(link) == nil)
+    }
+
+    /// The test application is an ordinary install of itself: the paths the
+    /// application reads from the system are the same bundle's.
+    @Test func thisProcessIsNotHosted() throws {
+        let executable = try #require(ProcessExecutable.path())
+        #expect(executable.hasPrefix("/"))
+        #expect(!HostedRun.isHosted(executablePath: executable, mainBundlePath: Bundle.main.bundlePath))
+        #expect(!HostedRun.current)
+    }
+}
+
 /// Every step of the call that the status holds as one value, and where Home
 /// offers it.
 struct StikDebugCallStatusTests {
@@ -1423,13 +1640,29 @@ private final class StikDebugStandIn {
                 self.canOpenCalls += 1
                 return self.installed
             },
-            open: { url in
-                self.opened.append(url)
-                if self.hangs { return await withCheckedContinuation { self.answering = $0 } }
-                return self.opens
-            },
+            open: { await self.open($0) },
             bundleIdentifier: { self.bundleIdentifier },
             processIdentifier: { self.processIdentifier })
+    }
+
+    /// The link `StikDebugLink.live` makes for a process whose executable and
+    /// main bundle are at these paths, over this stand-in for the system.
+    func link(executablePath: String?, mainBundlePath: String?) -> StikDebugLink {
+        .making(
+            executablePath: executablePath, mainBundlePath: mainBundlePath,
+            mainBundleIdentifier: { self.bundleIdentifier },
+            canOpenURL: { _ in
+                self.canOpenCalls += 1
+                return self.installed
+            },
+            open: { await self.open($0) },
+            processIdentifier: { self.processIdentifier })
+    }
+
+    private func open(_ url: URL) async -> Bool {
+        opened.append(url)
+        if hangs { return await withCheckedContinuation { answering = $0 } }
+        return opens
     }
 
     /// The answer of a call that was left hanging.
@@ -1466,12 +1699,18 @@ struct StikDebugCallModelTests {
         let driver: StubDriver
         let stik: StikDebugStandIn
         let pacer: WaitPacer
+        /// The sleeps of the watch for a debugger that attaches after a
+        /// timeout, which last until released.
+        let watch: WaitPacer
     }
 
     /// A device model with a guest and nothing attached, Home showing, and
-    /// StikDebug installed unless told otherwise.
+    /// StikDebug installed unless told otherwise. With `paths` the link is the
+    /// one the application makes for a process whose executable and main bundle
+    /// are there (hosted or not); without them it is the plain stand-in.
     private func rig(
-        policy: JitLaunchPolicy = .automatic, available: Bool = true, installed: Bool = true, attached: Bool = false
+        policy: JitLaunchPolicy = .automatic, available: Bool = true, installed: Bool = true, attached: Bool = false,
+        paths: (executable: String?, mainBundle: String?)? = nil
     ) -> Rig {
         let system = SystemInfo(
             version: "17", release: "r2", kernel: "Linux 6.18", architecture: "arm64, 4 KiB pages",
@@ -1485,13 +1724,17 @@ struct StikDebugCallModelTests {
         model.jit = JitStatus(available: available, policy: policy)
         let stik = StikDebugStandIn()
         stik.installed = installed
-        model.stikDebug = stik.link
+        model.stikDebug =
+            paths.map { stik.link(executablePath: $0.executable, mainBundlePath: $0.mainBundle) } ?? stik.link
         let pacer = WaitPacer()
         model.jitWaitClock = { pacer.now }
         model.jitWaitSleep = { await pacer.sleep($0) }
+        let watch = WaitPacer()
+        watch.holds = true
+        model.jitCoordinator.watchSleep = { await watch.sleep($0) }
         // What Home's row does when it shows.
         model.refreshJit()
-        return Rig(model: model, driver: driver, stik: stik, pacer: pacer)
+        return Rig(model: model, driver: driver, stik: stik, pacer: pacer, watch: watch)
     }
 
     /// A few turns of the main actor, for what was started and has not run.
@@ -1584,7 +1827,8 @@ struct StikDebugCallModelTests {
         #expect(look.title == "JIT is off")
         #expect(look.step == "StikDebug did not respond. Try again.")
         #expect(r.driver.jitAsked.isEmpty)
-        // The control is offered again, and no timer is left running.
+        // The control is offered again, and the wait's poll is over (what
+        // watches on is the watch for a late attach, which `r.watch` paces).
         #expect(r.model.jitTurnOnOffered)
         let reads = r.driver.attachmentReads
         await settle()
@@ -1632,6 +1876,100 @@ struct StikDebugCallModelTests {
         #expect(
             r.stik.opened.map(\.absoluteString)
                 == ["stikdebug://enable-jit?bundle-id=com.imxieyi.andarium.ABCDE12345&pid=91&script-name=universal.js"])
+    }
+
+    // MARK: Hosted by another application
+
+    @Test func inAHostedProcessTheControlIsOfferedAndTheCallNamesTheHost() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        // Offered with the system's answer no, and that answer never asked for.
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 0)
+
+        r.pacer.atSleep = { count in if count == 3 { r.driver.debuggerAttached = true } }
+        r.driver.holdsJit = true
+        r.model.turnOnJit()
+        #expect(r.model.jitStatus.state == .waiting)
+        await r.model.waitForStikDebugCall()
+        #expect(
+            r.stik.opened.map(\.absoluteString)
+                == ["stikdebug://enable-jit?bundle-id=com.example.host.TEAM1&pid=4242&script-name=universal.js"])
+        #expect(r.model.jitStatus.state == .preparing)
+        await settle()
+        r.driver.releaseJit()
+        await r.model.waitForJit()
+        #expect(r.model.jitStatus.state == .active)
+        #expect(r.stik.canOpenCalls == 0)
+    }
+
+    /// The system does not open the call (StikDebug is not installed, or the
+    /// host cannot open it): the same words and the control again as for any
+    /// call that was not opened.
+    @Test func aHostedCallThatTheSystemDidNotOpenIsATimeoutAndOffersTheControlAgain() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        r.stik.opens = false
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        #expect(r.model.jitStatus.state == .waiting)
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened.count == 1)
+        #expect(r.pacer.waits.isEmpty)
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitStatus.state.look.step == "StikDebug did not respond. Try again.")
+        #expect(r.model.jitTurnOnOffered)
+        // Looking again does not take the control away: the query is not asked.
+        r.model.applicationActive = false
+        r.model.applicationActive = true
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 0)
+        await settle()
+        #expect(r.pacer.waits.isEmpty)
+    }
+
+    @Test func aHostWhoseIdentifierCannotBeReadIsCalledWithTheProcessesOwn() async {
+        let host = HostBundle(identifier: nil)
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened == [ordinaryURL])
+    }
+
+    /// A hosted process offers the call and holds Start while it waits: the
+    /// wait's 90 seconds end it, and the same Start then goes ahead.
+    @Test func inAHostedProcessStartIsHeldWhileTheCallWaitsAndFreeAtItsEnd() async {
+        let host = HostBundle(identifier: "com.example.host.TEAM1")
+        defer { host.remove() }
+        let r = rig(installed: false, paths: (host.executable, host.hostedBundle))
+        r.model.refreshPlan()
+        #expect(r.model.jitTurnOnOffered)
+        r.model.turnOnJit()
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        #expect(r.model.phase == .home, "a start went ahead while the call waited")
+        await r.model.waitForStikDebugCall()
+        #expect(r.pacer.waits.count == 180)
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        if case .booting = r.model.phase {} else { Issue.record("the start did not go ahead at the end of the wait: \(r.model.phase)") }
+    }
+
+    /// An ordinary install behaves as it did: the query decides, call for call.
+    @Test func anInstalledProcessKeepsTheQueryAndTheOrdinaryCall() async {
+        await expectNoCall(rig(installed: false, paths: installedPaths), "in an installed process without StikDebug")
+        let r = rig(paths: installedPaths)
+        #expect(r.model.jitTurnOnOffered)
+        #expect(r.stik.canOpenCalls == 1)
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        #expect(r.stik.opened == [ordinaryURL])
     }
 
     // MARK: Where it is not offered
@@ -1711,9 +2049,10 @@ struct StikDebugCallModelTests {
 
     // MARK: A start, and Home going away
 
-    /// A Start during the wait ends it: the guest starts on the interpreter
-    /// engine as it does without the call, and nothing polls while it runs.
-    @Test func aStartDuringTheWaitEndsItAndStartsOnTheInterpreter() async {
+    /// A Start during the wait is refused: nothing is written, the wait goes on
+    /// and no guest starts (Home greys Start). The same Start goes ahead once
+    /// the wait is over.
+    @Test func aStartDuringTheWaitIsRefusedAndTheWaitGoesOn() async {
         let r = rig()
         r.pacer.holds = true
         r.model.refreshPlan()
@@ -1721,26 +2060,19 @@ struct StikDebugCallModelTests {
         for _ in 0..<50 where r.pacer.waits.isEmpty { await Task.yield() }
         #expect(r.pacer.waits.count == 1)
         #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
 
         r.model.start(.normal)
-        #expect(r.model.jitStatus.state == .off, "the wait went on after the start")
-        #expect(r.model.jitStatus.state.look.step == "To use JIT, open Andarium from StikDebug.")
-        await r.model.waitForStikDebugCall()
-        let onJit = await r.model.startOnJit(standard)
-        #expect(!onJit)
+        #expect(r.model.phase == .home, "a start went ahead during the wait")
+        #expect(r.model.jitStatus.state == .waiting, "the start ended the wait")
         #expect(r.driver.jitAsked.isEmpty)
 
-        // The cancelled sleep ended with it: no timer is left running.
-        let reads = r.driver.attachmentReads
-        let waits = r.pacer.waits.count
-        await settle()
-        #expect(r.driver.attachmentReads == reads)
-        #expect(r.pacer.waits.count == waits)
-        #expect(waits == 1)
-        // A debugger that attaches now is the start's to find, not the wait's.
-        r.driver.debuggerAttached = true
-        await settle()
-        #expect(r.driver.attachmentReads == reads)
+        r.pacer.holds = false
+        r.pacer.release()
+        await r.model.waitForStikDebugCall()
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+        r.model.start(.normal)
+        if case .booting = r.model.phase {} else { Issue.record("the start did not go ahead after the wait: \(r.model.phase)") }
     }
 
     @Test func theWaitNeverRunsWhileAGuestRuns() async {
@@ -1934,9 +2266,207 @@ struct StikDebugCallModelTests {
         r.stik.answer(true)
     }
 
+    /// Andarium visible beside StikDebug and not the active application (Split
+    /// View, Stage Manager, a window, a system alert) for as long as the person
+    /// likes: the wait still ends at its deadline as a timeout, said once, with
+    /// nothing read meanwhile and the Start it held free; the return says nothing
+    /// more.
+    @Test func aWaitThatAndariumStaysAwayFromEndsAtItsDeadlineAsATimeout() async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+        // The poll's first sleep moves the shared clock by one interval, and may come
+        // before the deadline's first look: the deadline sleeps what is left.
+        #expect(deadline.waits.count == 1)
+        let limit = Duration.seconds(StikDebugRequest.waitLimit)
+        #expect(deadline.waits.allSatisfy { $0 <= limit && $0 >= limit - StikDebugRequest.pollInterval })
+
+        // The tap's own switch to StikDebug; the poll pauses, and Andarium stays away.
+        r.model.applicationActive = false
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        #expect(r.model.jitStatus.state == .waiting)
+        #expect(r.model.jitCoordinator.startWaitsForStikDebug)
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jitStatus.state == .timedOut }
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty)
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug, "Start stays held by a wait that is over")
+        #expect(r.model.jitTurnOnOffered)
+
+        r.model.applicationActive = true
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
+    /// Andarium refreshes the attachment as it resigns, before the poll is
+    /// paused, so a debugger that connects between two reads of the poll is seen
+    /// first by that refresh. What it left is no observation of the deadline:
+    /// the wait still ends as a timeout, said once, with nothing read and
+    /// nothing prepared while Andarium is away; the return reads the debugger
+    /// itself and serves it only if it is there.
+    @Test(arguments: [false, true])
+    func aDebuggerSeenAsAndariumResignedIsNoObservationAtTheDeadline(staysAttached: Bool) async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.driver.holdsJit = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+
+        r.driver.debuggerAttached = true
+        r.model.applicationActive = false
+        #expect(r.model.jit.debuggerAttached, "the refresh as Andarium resigned did not see the debugger")
+        r.driver.debuggerAttached = staysAttached
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        let reads = r.driver.attachmentReads
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jit.call == .timedOut || r.model.jit.call == .none }
+        #expect(r.model.jit.call == .timedOut, "the wait did not end as a timeout")
+        #expect(said.texts == [JitStatusLook.timedOut.spoken])
+        #expect(r.driver.attachmentReads == reads, "the attachment was read while Andarium was away")
+        #expect(r.driver.jitAsked.isEmpty, "the memory was prepared while Andarium was away")
+        #expect(r.model.jitStatus.state == .timedOut, "the row does not show the timeout")
+        #expect(r.model.jitTurnOnOffered, "the call is not offered again")
+
+        r.model.applicationActive = true
+        await settle()
+        if staysAttached {
+            #expect(r.driver.jitAsked.count == 1)
+            r.driver.releaseJit()
+            await r.model.waitForJit()
+            #expect(r.model.jitStatus.state == .active)
+        } else {
+            #expect(r.driver.jitAsked.isEmpty)
+            #expect(r.model.jitStatus.state == .timedOut)
+            #expect(r.model.jitTurnOnOffered)
+        }
+        #expect(said.texts.count == 1, "said \(said.texts)")
+    }
+
+    /// The person confirms in StikDebug after the wait ended and comes back
+    /// before the attach lands: Andarium is the active application with Home
+    /// showing, and the row that offered the call again notices the debugger
+    /// and prepares the memory, with no other turn of the application.
+    @Test func aDebuggerThatAttachesAfterTheTimeoutWhileHomeStaysActiveIsServed() async {
+        let r = rig()
+        let deadline = WaitPacer()
+        deadline.holds = true
+        r.model.jitCoordinator.deadlineSleep = { await deadline.sleep($0) }
+        let said = Announcements()
+        r.model.announcer = { text, _, _ in said.texts.append(text) }
+        r.driver.holdsJit = true
+        r.pacer.holds = true
+        r.model.turnOnJit()
+        await until { r.pacer.sleepers == 1 && deadline.sleepers == 1 }
+        r.model.applicationActive = false
+        r.pacer.holds = false
+        r.pacer.release()
+        await settle()
+        r.pacer.advance(StikDebugRequest.waitLimit)
+        deadline.holds = false
+        deadline.release()
+        await until { r.model.jit.call == .timedOut }
+        await settle()
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.watch.waits.isEmpty && r.watch.sleepers == 0, "a watch began while Andarium was away")
+
+        // The return reads the debugger, finds none, and the watch begins.
+        r.model.applicationActive = true
+        await until { r.watch.sleepers == 1 }
+        #expect(r.watch.waits == [StikDebugRequest.pollInterval])
+        #expect(r.model.jitStatus.state == .timedOut)
+        #expect(r.model.jitTurnOnOffered, "the call can be made again")
+        #expect(!r.model.jitCoordinator.startWaitsForStikDebug)
+
+        // The attach lands while Home stays in front.
+        r.driver.debuggerAttached = true
+        r.watch.release()
+        await until { !r.driver.jitAsked.isEmpty }
+        #expect(r.driver.jitAsked.count == 1)
+        #expect(r.model.jitStatus.state == .preparing)
+        r.driver.releaseJit()
+        await r.model.waitForJit()
+        #expect(r.model.jitStatus.state == .active)
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 1, "the watch went on after the memory was prepared")
+        #expect(said.texts == [JitStatusLook.timedOut.spoken], "said \(said.texts)")
+    }
+
+    /// Andarium leaving the front stops the watch, and Home going away ends
+    /// it: nothing wakes while it is away or Home is not shown.
+    @Test func theWatchForALateAttachWakesNothingWhileAndariumIsAwayOrHomeIsLeft() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        await until { r.watch.sleepers == 1 }
+        #expect(r.model.jitStatus.state == .timedOut)
+
+        r.model.applicationActive = false
+        await until { r.watch.sleepers == 0 }
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 1, "the watch slept while Andarium was away")
+        #expect(r.driver.attachmentReads == reads)
+
+        r.model.applicationActive = true
+        await until { r.watch.sleepers == 1 }
+        #expect(r.watch.waits.count == 2, "the return did not begin the watch again")
+        r.model.phase = .running(.normal)
+        r.watch.release()
+        await settle()
+        let readsAfterHomeLeft = r.driver.attachmentReads
+        #expect(r.watch.sleepers == 0 && r.watch.waits.count == 2, "the watch slept after Home was left")
+        r.watch.release()
+        await settle()
+        #expect(r.driver.attachmentReads == readsAfterHomeLeft, "the attachment was read after Home was left")
+    }
+
+    /// StikDebug goes away while the timed-out Home is in front, and Andarium
+    /// resigns: the refresh as it resigns clears the timeout before the settle
+    /// looks at the call. The sleep of the watch is cancelled all the same, so
+    /// that none outlives the active state.
+    @Test func theWatchForALateAttachIsCancelledWhenStikDebugGoesAsAndariumResigns() async {
+        let r = rig()
+        r.model.turnOnJit()
+        await r.model.waitForStikDebugCall()
+        await until { r.watch.sleepers == 1 }
+        #expect(r.model.jitStatus.state == .timedOut)
+
+        r.stik.installed = false
+        r.model.applicationActive = false
+        await until { r.watch.sleepers == 0 }
+        #expect(r.watch.sleepers == 0, "the sleep of the watch outlived the active state")
+        #expect(r.model.jit.call == .none, "the refresh did not clear the timeout")
+        let reads = r.driver.attachmentReads
+        await settle()
+        #expect(r.watch.waits.count == 1, "the watch slept again")
+        #expect(r.driver.attachmentReads == reads, "the attachment was read after Andarium resigned")
+    }
+
     /// A debugger that vanished while the first poll slept, a second tap, and
     /// the first poll waking: one poll reads, not two.
-    @Test func aRetryAfterNoDebuggerLeavesOnePollAndAStartLeavesNone() async {
+    @Test func aRetryAfterNoDebuggerLeavesOnePollAndALeftHomeLeavesNone() async {
         let r = rig()
         r.pacer.holds = true
         r.model.turnOnJit()
@@ -1960,15 +2490,15 @@ struct StikDebugCallModelTests {
         #expect(r.model.jitStatus.state == .waiting)
         #expect(r.pacer.sleepers == 1, "two polls are asleep")
 
-        // A start ends the call; the poll that is left wakes to nothing.
-        r.model.refreshPlan()
-        r.model.start(.normal)
+        // Home is left (a start is refused while the call waits): the call
+        // ends, and the poll that is left wakes to nothing.
+        r.model.phase = .running(.normal)
         await settle()
         let reads = r.driver.attachmentReads
         r.pacer.holds = false
         r.pacer.release()
         await settle()
-        #expect(r.driver.attachmentReads == reads, "a poll read the attachment after the start")
+        #expect(r.driver.attachmentReads == reads, "a poll read the attachment after Home was left")
         #expect(r.pacer.sleepers == 0)
     }
 
@@ -2023,24 +2553,27 @@ struct StikDebugCallModelTests {
         nameless.stik.bundleIdentifier = nil
         nameless.model.turnOnJit()
         #expect(said.texts == [timeout, timeout, timeout])
-        // Nothing is said where the wait ends in a debugger or a start.
+        // Nothing is said where the wait ends in Home being left; where a debugger
+        // attached the row says where JIT is.
         let attached = rig()
         attached.model.announcer = { text, _, _ in said.texts.append(text) }
         attached.model.turnOnJit()
         attached.driver.debuggerAttached = true
         await attached.model.waitForStikDebugCall()
         await attached.model.waitForJit()
+        // The row says where JIT is, once (the wait ended because a debugger attached).
+        #expect(said.texts.count == 4, "said \(said.texts)")
+        #expect(said.texts.last == JitStatusLook.preparing.spoken)
         let started = rig()
         started.model.announcer = { text, _, _ in said.texts.append(text) }
         started.pacer.holds = true
         started.model.turnOnJit()
         await until { started.pacer.sleepers == 1 }
-        started.model.refreshPlan()
-        started.model.start(.normal)
+        started.model.phase = .running(.normal)
         started.pacer.holds = false
         started.pacer.release()
         await settle()
-        #expect(said.texts.count == 3, "said \(said.texts)")
+        #expect(said.texts.count == 4, "said \(said.texts)")
     }
 
     /// A timeout whose control is gone (StikDebug was removed) does not stay

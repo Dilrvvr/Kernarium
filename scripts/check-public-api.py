@@ -39,8 +39,7 @@ def strip(text: str) -> str:
     # Directives first, so an apostrophe in one cannot open a character
     # literal; string literals keep their quotes so `extern "C"` survives.
     text = DIRECTIVE.sub(" ", text)
-    return STRING.sub(lambda match: '""' if match.group(0)[0] == '"' else "0",
-                      text)
+    return STRING.sub(lambda match: '""' if match.group(0)[0] == '"' else "0", text)
 
 
 def statements(text: str) -> list[str]:
@@ -94,14 +93,13 @@ def declared_functions(text: str) -> list[str]:
     for statement in statements(strip(text)):
         statement = statement.strip()
         # A body is a definition, which no archive exports by this name.
-        if (not statement or statement.startswith("typedef")
-                or statement.endswith("{}")):
+        if not statement or statement.startswith("typedef") or statement.endswith("{}"):
             continue
         paren = statement.find("(")
         if paren < 0:
             continue
         # A function-pointer variable is not a function declaration.
-        if statement[paren + 1:].lstrip().startswith("*"):
+        if statement[paren + 1 :].lstrip().startswith("*"):
             continue
         found = NAME_BEFORE.search(statement[:paren])
         if found is None:
@@ -119,8 +117,7 @@ def header_functions(headers: Path) -> list[str]:
         names.extend(declared_functions(path.read_text(encoding="utf-8")))
     if not names:
         raise ValueError(f"no public function declared below {headers}")
-    duplicated = sorted(name for name, count in Counter(names).items()
-                        if count > 1)
+    duplicated = sorted(name for name, count in Counter(names).items() if count > 1)
     if duplicated:
         raise ValueError("declared more than once: " + ", ".join(duplicated))
     return sorted(names)
@@ -139,19 +136,15 @@ def problems(declared: list[str], defined_text: str) -> list[str]:
             found.append(f"unexpected public API symbol: {symbol}")
     for symbol in sorted(wanted):
         if definitions[symbol] != 1:
-            found.append(f"public API symbol {symbol} has "
-                         f"{definitions[symbol]} definitions")
+            found.append(f"public API symbol {symbol} has {definitions[symbol]} definitions")
     return found
 
 
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--headers", type=Path, required=True,
-                        help="the public header directory")
-    parser.add_argument("--defined", type=Path,
-                        help="`nm -gU` output of the archive")
-    parser.add_argument("--list", action="store_true",
-                        help="print the declared functions and stop")
+    parser.add_argument("--headers", type=Path, required=True, help="the public header directory")
+    parser.add_argument("--defined", type=Path, help="`nm -gU` output of the archive")
+    parser.add_argument("--list", action="store_true", help="print the declared functions and stop")
     options = parser.parse_args(arguments)
     try:
         declared = header_functions(options.headers)

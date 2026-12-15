@@ -25,6 +25,7 @@ reached through the shared adb server, always named with `-s`.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -41,11 +42,13 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
+import android_test_launcher  # noqa: E402
 import slot_ports  # noqa: E402
+from android_test_launcher import boot_android  # noqa: E402
 
 
 def load_adb_runner():
-    """The adb debugging runner's guest helpers (Device, wait_booted, stop_launcher), read from its file."""
+    """The adb debugging runner's guest helpers (Device, wait_booted), read from its file."""
     path = HERE / "run_android_adb_debugging.py"
     spec = importlib.util.spec_from_file_location("run_android_adb_debugging", path)
     module = importlib.util.module_from_spec(spec)
@@ -89,7 +92,9 @@ def parse_instrumentation(text: str) -> tuple[list[dict[str, str]], dict[str, st
         if line.startswith("INSTRUMENTATION_STATUS_CODE:"):
             blocks.append(current)
             current, target, last_key = {}, None, None
-        elif line.startswith("INSTRUMENTATION_STATUS:") or line.startswith("INSTRUMENTATION_RESULT:"):
+        elif line.startswith("INSTRUMENTATION_STATUS:") or line.startswith(
+            "INSTRUMENTATION_RESULT:"
+        ):
             body = line.split(":", 1)[1].strip()
             if "=" not in body:
                 if target is not None and last_key is not None:
@@ -102,15 +107,21 @@ def parse_instrumentation(text: str) -> tuple[list[dict[str, str]], dict[str, st
         elif line.startswith("INSTRUMENTATION_CODE:"):
             code = line.split(":", 1)[1].strip()
             target, last_key = None, None
-        elif target is not None and last_key is not None and line and not line.startswith("INSTRUMENTATION"):
+        elif (
+            target is not None
+            and last_key is not None
+            and line
+            and not line.startswith("INSTRUMENTATION")
+        ):
             target[last_key] += "\n" + line
     if current:
         blocks.append(current)
     return blocks, result, code
 
 
-def verdict_problems(blocks: list[dict[str, str]], result: dict[str, str], code: str | None,
-                     expect: str) -> list[str]:
+def verdict_problems(
+    blocks: list[dict[str, str]], result: dict[str, str], code: str | None, expect: str
+) -> list[str]:
     """What is wrong with one probe run: an empty list is a pass of the mode `expect`."""
     problems: list[str] = []
     if code != "-1":
@@ -118,7 +129,9 @@ def verdict_problems(blocks: list[dict[str, str]], result: dict[str, str], code:
     if result.get("expect") != expect:
         problems.append(f"the probe ran mode {result.get('expect')!r}, not {expect!r}")
     if result.get("verdict") != "PASS":
-        problems.append(f"verdict {result.get('verdict')!r}: {result.get('failures', 'no reasons given')}")
+        problems.append(
+            f"verdict {result.get('verdict')!r}: {result.get('failures', 'no reasons given')}"
+        )
     names = sorted(block.get("package", "") for block in blocks)
     if names != sorted(PACKAGES):
         problems.append(f"the probe reported {names}, not {sorted(PACKAGES)}")
@@ -131,21 +144,34 @@ def apk_paths(directory: pathlib.Path | None) -> dict[str, pathlib.Path]:
     paths = {key: directory / name for key, name in APKS.items()}
     missing = [str(path) for path in paths.values() if not path.is_file()]
     if missing:
-        raise Failure("the probe APKs are missing (tests/integration/android/microg/build-apks.sh builds them): "
-                      + ", ".join(missing))
+        raise Failure(
+            "the probe APKs are missing (tests/integration/android/microg/build-apks.sh builds them): "
+            + ", ".join(missing)
+        )
     return paths
 
 
 def run_probe(device, expect: str) -> tuple[list[dict[str, str]], dict[str, str]]:
-    result = device.run("-s", device.serial, "shell", f"am instrument -w -r -e expect {expect} {PROBE_RUNNER}",
-                        timeout=RUN_SECONDS)
+    result = device.run(
+        "-s",
+        device.serial,
+        "shell",
+        f"am instrument -w -r -e expect {expect} {PROBE_RUNNER}",
+        timeout=RUN_SECONDS,
+    )
     if result.returncode != 0:
         raise Failure(f"am instrument exited {result.returncode}: {result.stdout.strip()[-500:]}")
     blocks, outcome, code = parse_instrumentation(result.stdout)
     for block in blocks:
         installed = block.get("installed")
-        detail = (f" signatures={block.get('signatures')} signingInfo={block.get('signing_info')} "
-                  f"history={block.get('history')} fakeSignature={block.get('fake_signature')}") if installed == "true" else ""
+        detail = (
+            (
+                f" signatures={block.get('signatures')} signingInfo={block.get('signing_info')} "
+                f"history={block.get('history')} fakeSignature={block.get('fake_signature')}"
+            )
+            if installed == "true"
+            else ""
+        )
         print(f"  {block.get('package')}: installed={installed}{detail}")
     problems = verdict_problems(blocks, outcome, code, expect)
     if problems:
@@ -167,13 +193,19 @@ def uninstall(device, package: str) -> None:
 
 def installed_packages(device) -> set[str]:
     listing = device.shell("pm list packages", timeout=60)
-    return {line.removeprefix("package:").strip() for line in listing.splitlines() if line.startswith("package:")}
+    return {
+        line.removeprefix("package:").strip()
+        for line in listing.splitlines()
+        if line.startswith("package:")
+    }
 
 
 def check_regression(device, apks: dict[str, pathlib.Path]) -> None:
     present = installed_packages(device) & set(PACKAGES)
     if present:
-        raise Failure(f"the guest already has {sorted(present)}: the regression mode needs a guest without microG")
+        raise Failure(
+            f"the guest already has {sorted(present)}: the regression mode needs a guest without microG"
+        )
     install(device, apks["probe"])
     try:
         print("nothing installed under the two names")
@@ -206,18 +238,38 @@ def check_report(device, apks: dict[str, pathlib.Path], expect: str) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--release", type=pathlib.Path, help="release directory (default: the accepted release)")
-    parser.add_argument("--serial", help="a running guest (host:port) that accepts this adb's key; no guest is launched")
+    parser.add_argument(
+        "--release", type=pathlib.Path, help="release directory (default: the accepted release)"
+    )
+    parser.add_argument(
+        "--serial",
+        help="a running guest (host:port) that accepts this adb's key; no guest is launched",
+    )
     parser.add_argument("--adb", default="adb")
-    parser.add_argument("--emulator", type=pathlib.Path, help="the Android macOS executable (the launcher's default)")
-    parser.add_argument("--adb-port", type=int, default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
-                        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
-                        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})")
-    parser.add_argument("--probe-dir", type=pathlib.Path,
-                        help="the directory with the three APKs that build-apks.sh writes (required)")
+    parser.add_argument(
+        "--emulator",
+        type=pathlib.Path,
+        help="the Android macOS executable (the launcher's default)",
+    )
+    parser.add_argument(
+        "--adb-port",
+        type=int,
+        default=slot_ports.slot_port(slot_ports.ADB_OFFSET, DEFAULT_ADB_PORT),
+        help="loopback port the launcher forwards adbd to (default: the guest slot's first port "
+        f"when GUEST_SLOT_PORT_BASE is set, else {DEFAULT_ADB_PORT})",
+    )
+    parser.add_argument(
+        "--probe-dir",
+        type=pathlib.Path,
+        help="the directory with the three APKs that build-apks.sh writes (required)",
+    )
     parser.add_argument("--mode", choices=("regression", "report"), default="regression")
-    parser.add_argument("--expect", choices=EXPECTATIONS, default="report",
-                        help="mode report: what the installed packages must show")
+    parser.add_argument(
+        "--expect",
+        choices=EXPECTATIONS,
+        default="report",
+        help="mode report: what the installed packages must show",
+    )
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--boot-timeout", type=int, default=900)
     return parser
@@ -236,40 +288,59 @@ def main() -> int:
         log_path = scratch / "launcher.log"
         try:
             apks = apk_paths(options.probe_dir)
+            device = base.Device(adb, serial, environment)
             if not options.serial:
-                command = [sys.executable, str(base.LAUNCHER), "--instance", str(scratch / "instance"),
-                           "--adb", adb, "--adb-port", str(options.adb_port), "--display", "offscreen",
-                           "--cpus", str(options.cpus), "--boot-timeout", str(options.boot_timeout)]
+                instance = scratch / "instance"
+                command = [
+                    "--instance",
+                    str(instance),
+                    "--adb",
+                    adb,
+                    "--adb-port",
+                    str(options.adb_port),
+                    "--display",
+                    "offscreen",
+                    "--cpus",
+                    str(options.cpus),
+                    "--boot-timeout",
+                    str(options.boot_timeout),
+                ]
                 if options.release:
                     command += ["--release", str(options.release)]
                 if options.emulator:
                     command += ["--emulator", str(options.emulator)]
-                launcher_environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-                with open(log_path, "wb") as log:
-                    guest = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
-                                             stderr=subprocess.STDOUT, env=launcher_environment)
-            device = base.Device(adb, serial, environment)
-            base.wait_booted(device, options.boot_timeout, guest)
+                guest, identity = android_test_launcher.launch(
+                    command,
+                    log_path,
+                    lambda seconds, process: base.wait_booted(device, seconds, process),
+                )
+            else:
+                base.wait_booted(device, options.boot_timeout, None)
             if options.mode == "regression":
                 check_regression(device, apks)
             else:
                 check_report(device, apks, options.expect)
             print("PASS")
             return 0
-        except (Failure, subprocess.TimeoutExpired, OSError) as problem:
+        except (
+            Failure,
+            boot_android.LauncherError,
+            boot_android.android_instance.InstanceError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as problem:
             print(f"FAIL: {problem}", file=sys.stderr)
             if log_path.is_file():
-                print("launcher log tail:\n" + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
-                      file=sys.stderr)
+                print(
+                    "launcher log tail:\n"
+                    + "\n".join(log_path.read_text(errors="replace").splitlines()[-30:]),
+                    file=sys.stderr,
+                )
             return 1
         finally:
             base.ignore_termination()
             if guest is not None:
-                base.stop_launcher(guest)
-                # The shared server stays up; only the guest this run launched is dropped. A guest named by
-                # --serial is someone else's and stays connected.
-                subprocess.run([adb, "disconnect", serial], env=environment, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+                android_test_launcher.stop(guest, instance, identity, adb, serial)
 
 
 if __name__ == "__main__":

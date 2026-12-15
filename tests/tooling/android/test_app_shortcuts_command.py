@@ -31,6 +31,7 @@ test; a timeout or an interrupt of the driver ends the groups too. Skipped (stat
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import concurrent.futures
@@ -51,7 +52,9 @@ REPOSITORY = HERE.parents[2]
 LINEAGE = REPOSITORY / "android" / "lineage-24"
 TOOL = LINEAGE / "overlay" / "app_shortcuts"
 SOURCES = TOOL / "src"
-PROTOCOL = LINEAGE / "overlay" / "app_icons" / "src" / "com" / "kernarium" / "icons" / "IconProtocol.java"
+PROTOCOL = (
+    LINEAGE / "overlay" / "app_icons" / "src" / "com" / "kernarium" / "icons" / "IconProtocol.java"
+)
 TEST = HERE / "app_shortcuts" / "com" / "kernarium" / "apps" / "AppsCommandTest.java"
 ANDROID_GLUE = ("AndroidPlatform.java", "Main.java")
 PACKAGE_DIR = pathlib.Path("com") / "kernarium" / "apps"
@@ -59,457 +62,879 @@ SKIP = 77
 
 # One rule removed per entry: (name, source file, the text that is replaced, its replacement, the rows that must fail).
 MUTATIONS = [
-    ("label-controls-pass", "LabelText.java",
-     "if (type == Character.CONTROL || type == Character.LINE_SEPARATOR",
-     "if (false || type == Character.LINE_SEPARATOR",
-     {"label-controls-become-space", "list-hostile-labels"}),
-    ("label-separators-pass", "LabelText.java",
-     "|| type == Character.PARAGRAPH_SEPARATOR || type == Character.SPACE_SEPARATOR\n"
-     "                || cp == 0x85 || cp == 0x1680 || Character.isWhitespace(cp)) {",
-     "|| false) {",
-     {"label-controls-become-space", "list-hostile-labels"}),
-    ("label-bidi-passes", "LabelText.java",
-     "        if (type == Character.FORMAT || cp == 0x061C || cp == 0x200E || cp == 0x200F\n"
-     "                || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF) {",
-     "        if (false) {",
-     {"label-bidi-and-format-dropped", "list-hostile-labels"}),
-    ("label-not-escaped-in-the-listing", "AppsCommand.java",
-     "return LabelText.sanitize(platform.label(entry), entry.packageName);",
-     "String raw = platform.label(entry);\n            return raw == null ? entry.packageName : raw;",
-     {"list-hostile-labels"}),
-    ("label-cleaned-whole", "LabelText.java",
-     "            if (out.length() > CLEAN_LIMIT) {\n"
-     "                break; // past both bounds already: cut() keeps less than this, so the rest cannot change the label\n"
-     "            }\n",
-     "",
-     {"label-huge-is-cut-without-copying-it", "list-huge-label-is-one-row"}),
-    ("label-cleaning-stops-too-soon", "LabelText.java",
-     "static final int CLEAN_LIMIT = 2 * MAX_BYTES;",
-     "static final int CLEAN_LIMIT = 10;",
-     {"label-cleaning-stops-without-changing-the-label", "label-huge-is-cut-without-copying-it"}),
-    ("label-out-of-memory-not-contained", "AppsCommand.java",
-     "} catch (Exception | OutOfMemoryError problem) {",
-     "} catch (Exception problem) {",
-     {"list-label-out-of-memory-uses-the-package"}),
-    ("label-failure-fails-the-listing", "AppsCommand.java",
-     "            return LabelText.sanitize(null, entry.packageName);\n        }\n    }",
-     "            throw new IllegalStateException(problem);\n        }\n    }",
-     {"list-label-unreadable-uses-the-package", "list-label-out-of-memory-uses-the-package"}),
-    ("label-surrogates-pass", "LabelText.java",
-     "if (type == Character.SURROGATE || (cp & 0xFFFE) == 0xFFFE",
-     "if (false || (cp & 0xFFFE) == 0xFFFE",
-     {"label-surrogates-and-nonchars"}),
-    ("label-not-cut", "LabelText.java",
-     "static final int MAX_CODE_POINTS = 80;",
-     "static final int MAX_CODE_POINTS = 8000;",
-     {"label-bounds", "exit-statuses-are-the-contract"}),
-    ("label-empty-not-replaced", "LabelText.java",
-     "        if (text.isEmpty()) {\n            text = clean(fallback == null ? \"\" : fallback);\n        }\n",
-     "",
-     {"label-empty-uses-the-package"}),
-    ("per-package-bound-removed", "Listing.java",
-     "static final int MAX_PER_PACKAGE = 8;",
-     "static final int MAX_PER_PACKAGE = 80000;",
-     {"listing-per-package-bound", "exit-statuses-are-the-contract"}),
-    ("row-bound-removed", "Listing.java",
-     "static final int MAX_ROWS = 1024;",
-     "static final int MAX_ROWS = 102400;",
-     {"listing-row-bound", "list-sizes-within-the-bounds", "exit-statuses-are-the-contract"}),
-    ("exported-not-required", "Entry.java",
-     "return exported && enabled && permitted;",
-     "return enabled && permitted;",
-     {"listing-order-and-filter", "icons-not-launchable-is-missing", "launch-refuses-what-is-not-listed"}),
-    ("enabled-not-required", "Entry.java",
-     "return exported && enabled && permitted;",
-     "return exported && permitted;",
-     {"listing-order-and-filter", "icons-not-launchable-is-missing", "launch-refuses-what-is-not-listed"}),
-    ("permission-not-required", "Entry.java",
-     "return exported && enabled && permitted;",
-     "return exported && enabled;",
-     {"listing-order-and-filter", "icons-not-launchable-is-missing", "launch-refuses-what-is-not-listed"}),
-    ("launch-refusal-removed", "AppsCommand.java",
-     "if (find(platform.launcherActivities(user), component) == null) {",
-     "if (false) {",
-     {"launch-refuses-what-is-not-listed"}),
-    ("launch-grammar-removed", "Component.java",
-     "if (!isLetter(c) && c != '_' && c != '$' && (first || !isDigit(c))) {",
-     "if (false) {",
-     {"component-grammar-rejects", "launch-refuses-hostile-arguments-before-anything-runs"}),
-    ("package-grammar-removed", "Component.java",
-     "if (!isLetter(c) && !isDigit(c) && c != '_') {",
-     "if (false) {",
-     {"component-grammar-rejects", "launch-refuses-hostile-arguments-before-anything-runs"}),
-    ("component-refusal-after-platform", "AppsCommand.java",
-     "                if (component == null) {\n                    return refuse(err, \"not a component name\");\n                }\n",
-     "                if (component == null) {\n                    continue;\n                }\n",
-     {"launch-refuses-hostile-arguments-before-anything-runs", "icons-refuses-a-bad-component"}),
-    ("launch-argv-through-a-shell", "AppsCommand.java",
-     "\"-n\", component.token());",
-     "\"-n\", \"'\" + component.token() + \"'\");",
-     {"launch-starts-exactly-the-component"}),
-    ("launch-error-line-ignored", "StartOutcome.java",
-     "boolean error = line.startsWith(\"Error\");",
-     "boolean error = false;",
-     {"launch-failures", "start-outcome-kinds"}),
-    ("error-matched-anywhere-in-a-line", "StartOutcome.java",
-     "boolean error = line.startsWith(\"Error\");",
-     "boolean error = line.contains(\"Error\");",
-     {"launch-component-named-like-an-error", "start-outcome-kinds"}),
-    ("exception-matched-anywhere-in-a-line", "StartOutcome.java",
-     "if (error || line.startsWith(\"Exception\")) {",
-     "if (error || line.contains(\"Exception\")) {",
-     {"launch-component-named-like-an-error", "start-outcome"}),
-    ("start-reason-copies-the-commands-text", "StartOutcome.java",
-     "return ascii(\"cmd activity start-activity: \" + reason, MAX_REASON);",
-     "return ascii(\"cmd activity start-activity: \" + reason + output, MAX_REASON);",
-     {"start-outcome-kinds", "launch-failures"}),
-    ("framework-message-printed", "AppsCommand.java",
-     "return \"unexpected \" + kind;",
-     "return String.valueOf(problem.getMessage());",
-     {"failure-reasons-are-fixed"}),
-    ("digest-ignores-language", "Listing.java",
-     "        text.append(\"locales\\t\").append(locales).append('\\n');\n",
-     "",
-     {"digest-follows-the-set"}),
-    ("digest-ignores-versions", "Listing.java",
-     "'\\0' + entry.versionCode + '\\0' + entry.lastUpdateMillis + '\\0'",
-     "'\\0' + '\\0' + '\\0'",
-     {"digest-follows-the-set", "icon-key-follows-the-icon"}),
-    ("digest-follows-the-order", "Listing.java",
-     "        Collections.sort(eligible, ORDER);\n",
-     "",
-     {"listing-order-and-filter", "digest-follows-the-set"}),
-    ("renderer-answer-unchecked", "AppsCommand.java",
-     "made[0] = PngCheck.problem(icon) == null ? icon : null;",
-     "made[0] = icon;",
-     {"icons-answer-is-checked", "icons-statuses", "icons-bad-answer-costs-that-icon-alone"}),
-    ("png-check-size-unchecked", "PngCheck.java",
-     "        if (!sized) {\n            return \"a size that was not asked for\";\n        }\n",
-     "",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-size-set-widened", "PngCheck.java",
-     "sized |= icon.size == size;",
-     "sized |= icon.size == size || icon.size == 64;",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-length-bound-removed", "PngCheck.java",
-     "|| png.length > IconProtocol.MAX_PNG_BYTES) {",
-     "|| false) {",
-     {"png-check-length-bounds-are-exact", "png-check-refuses-what-a-renderer-must-not-be-believed-on"}),
-    ("png-check-length-bound-off-by-one", "PngCheck.java",
-     "|| png.length > IconProtocol.MAX_PNG_BYTES) {",
-     "|| png.length > IconProtocol.MAX_PNG_BYTES + 1) {",
-     {"png-check-length-bounds-are-exact"}),
-    ("png-check-header-length-not-checked", "PngCheck.java",
-     "png == null || png.length < HEADER_BYTES ||",
-     "png == null ||",
-     {"png-check-refuses-a-short-answer-without-failing"}),
-    ("png-check-null-png-not-checked", "PngCheck.java",
-     "png == null || png.length < HEADER_BYTES",
-     "png.length < HEADER_BYTES",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on"}),
-    ("png-check-signature-unchecked", "PngCheck.java",
-     "            if (png[i] != AppsCommand.PNG_SIGNATURE[i]) {",
-     "            if (false) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-signature-prefix-only", "PngCheck.java",
-     "i < AppsCommand.PNG_SIGNATURE.length; i++",
-     "i < AppsCommand.PNG_SIGNATURE.length - 1; i++",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-header-length-field-unchecked", "PngCheck.java",
-     "if (integer(png, 8) != 13 || integer(png, 12) != 0x49484452) {",
-     "if (integer(png, 12) != 0x49484452) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-header-type-unchecked", "PngCheck.java",
-     "if (integer(png, 8) != 13 || integer(png, 12) != 0x49484452) {",
-     "if (integer(png, 8) != 13) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-crc-unchecked", "PngCheck.java",
-     "if (crc.getValue() != (integer(png, 29) & 0xFFFFFFFFL)) {",
-     "if (false) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-crc-sign-extended", "PngCheck.java",
-     "if (crc.getValue() != (integer(png, 29) & 0xFFFFFFFFL)) {",
-     "if (crc.getValue() != integer(png, 29)) {",
-     {"png-check-accepts-what-a-renderer-may-send", "icons-answer-is-checked"}),
-    ("png-check-crc-over-too-little", "PngCheck.java",
-     "crc.update(png, 12, 17);",
-     "crc.update(png, 12, 16);",
-     {"png-check-accepts-what-a-renderer-may-send", "icons-answer-is-checked"}),
-    ("png-check-width-unchecked", "PngCheck.java",
-     "if (integer(png, 16) != icon.size || integer(png, 20) != icon.size) {",
-     "if (integer(png, 20) != icon.size) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-height-unchecked", "PngCheck.java",
-     "if (integer(png, 16) != icon.size || integer(png, 20) != icon.size) {",
-     "if (integer(png, 16) != icon.size) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-depth-unchecked", "PngCheck.java",
-     "if (depth != 8 || (colour != 2 && colour != 6)",
-     "if ((colour != 2 && colour != 6)",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-colour-type-unchecked", "PngCheck.java",
-     "|| (colour != 2 && colour != 6) ||",
-     "||",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-grey-with-alpha-accepted", "PngCheck.java",
-     "(colour != 2 && colour != 6)",
-     "(colour != 2 && colour != 6 && colour != 4)",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-compression-unchecked", "PngCheck.java",
-     "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
-     "|| png[27] != 0 || png[28] != 0) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-filter-unchecked", "PngCheck.java",
-     "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
-     "|| png[26] != 0 || png[28] != 0) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-interlace-unchecked", "PngCheck.java",
-     "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
-     "|| png[26] != 0 || png[27] != 0) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("png-check-alpha-claim-unchecked", "PngCheck.java",
-     "if (colour == 2 && icon.hasAlpha) {",
-     "if (false) {",
-     {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"}),
-    ("renderer-gone-is-an-icon-error", "AppsCommand.java",
-     "if (render.gone || render.unanswered) {",
-     "if (render.unanswered) {",
-     {"icons-renderer-lost-mid-batch-fails-the-command", "icons-renderer-is-released"}),
-    ("an-unanswered-render-is-an-icon-error", "AppsCommand.java",
-     "if (render.gone || render.unanswered) {",
-     "if (render.gone) {",
-     {"icons-an-unanswered-render-means-there-is-no-renderer"}),
-    ("an-unanswered-render-defers-the-rest-and-fails-nothing", "AppsCommand.java",
-     "if (render.gone || render.unanswered) {\n                        throw new PlatformException(ProviderLink.UNAVAILABLE);\n                    }\n",
-     "if (render.gone) {\n                        throw new PlatformException(ProviderLink.UNAVAILABLE);\n                    }\n                    if (render.unanswered) {\n                        render.icon = null;\n                    }\n",
-     {"icons-an-unanswered-render-means-there-is-no-renderer"}),
-    ("an-answer-that-is-not-an-icon-is-no-renderer", "AppsCommand.java",
-     "            render.icon = made[0];\n            render.gone = gone[0];",
-     "            render.icon = made[0];\n            render.gone = gone[0];\n            render.unanswered = made[0] == null;",
-     {"icons-a-reported-timeout-of-one-draw-is-that-icons-error", "icons-a-worker-that-failed-costs-that-icon-alone",
-      "icons-bad-answer-costs-that-icon-alone"}),
-    ("renderer-opened-for-the-foreground-user-by-now", "AppsCommand.java",
-     "try (Renderer renderer = platform.openRenderer(user)) {",
-     "try (Renderer renderer = platform.openRenderer(platform.currentUser())) {",
-     {"icons-the-renderer-is-opened-for-the-listed-user"}),
-    ("renderer-not-released", "AppsCommand.java",
-     "try (Renderer renderer = platform.openRenderer(user)) {",
-     "{\n            Renderer renderer = platform.openRenderer(user);",
-     {"icons-renderer-is-released"}),
-    ("renderer-opened-after-the-listing-for-drawn-icons-only", "AppsCommand.java",
-     "        try (Renderer renderer = platform.openRenderer(user)) {\n            answer.line(\"kernarium_apps \" + FORMAT_VERSION);",
-     "        try (Renderer renderer = components.stream().allMatch(c -> find(reported, c) == null || find(reported, c).iconResource == 0)\n                ? null : platform.openRenderer(user)) {\n            answer.line(\"kernarium_apps \" + FORMAT_VERSION);",
-     {"icons-renderer-missing-fails-the-command"}),
-    ("failed-icon-is-asked-again", "AppsCommand.java",
-     "                Icon icon = renderer.render(entry);\n",
-     "                Icon icon;\n                try {\n                    icon = renderer.render(entry);\n                } catch (RendererGone lost) {\n                    throw lost;\n                } catch (Exception again) {\n                    icon = renderer.render(entry);\n                }\n",
-     {"icons-a-worker-that-failed-costs-that-icon-alone"}),
-    ("renderer-lost-is-an-icon-error", "AppsCommand.java",
-     "            } catch (RendererGone lost) {\n                gone[0] = true;\n            } catch (Throwable problem) {",
-     "            } catch (Throwable problem) {",
-     {"icons-renderer-lost-mid-batch-fails-the-command"}),
-    ("icon-deadline-removed", "AppsCommand.java",
-     "if (platform.nowMillis() - begin > ICON_DEADLINE_MILLIS) {",
-     "if (false) {",
-     {"icons-deadline-defers-the-rest"}),
-    ("icon-render-failure-escapes", "AppsCommand.java",
-     "            } catch (Throwable problem) {\n                made[0] = null;",
-     "            } catch (Exception problem) {\n                made[0] = null;",
-     {"icons-failing-render-is-silent"}),
-    ("icon-render-time-limit-removed", "AppsCommand.java",
-     "worker.join(platform.renderLimitMillis());",
-     "worker.join(3_000);",
-     {"icons-an-unanswered-render-means-there-is-no-renderer"}),
-    ("icons-count-unbounded", "AppsCommand.java",
-     "return args.length >= 2 && args.length <= 1 + MAX_ICONS;",
-     "return args.length >= 2;",
-     {"icons-count-and-duplicates"}),
-    ("icons-duplicates-allowed", "AppsCommand.java",
-     "if (new HashSet<>(components).size() != components.size()) {",
-     "if (false) {",
-     {"icons-count-and-duplicates"}),
-    ("failure-prints-answer", "AppsCommand.java",
-     "        if (status != EXIT_OK) {\n            return status;\n        }\n        try {\n            answer.writeTo(out);",
-     "        try {\n            answer.writeTo(out);",
-     {"launch-refuses-what-is-not-listed", "launch-failures"}),
-    ("usage-accepts-extra-arguments", "AppsCommand.java",
-     "            case \"list\":\n                return args.length == 1;",
-     "            case \"list\":\n                return args.length >= 1;",
-     {"usage"}),
-    ("end-line-dropped", "AppsCommand.java",
-     "        answer.line(\"end\\t\" + listing.rows.size());\n",
-     "",
-     {"list-format", "list-empty", "digest-answer"}),
-    ("stderr-unbounded", "StartOutcome.java",
-     "for (int i = 0; i < text.length() && out.length() < limit; i++) {",
-     "for (int i = 0; i < text.length(); i++) {",
-     {"stderr-is-one-bounded-line"}),
-    ("stderr-not-ascii", "StartOutcome.java",
-     "out.append(c >= 0x20 && c < 0x7F ? c : '?');",
-     "out.append(c);",
-     {"stderr-is-one-bounded-line"}),
-    ("locale-tag-limited-to-35", "Listing.java",
-     "if (tag == null || tag.isEmpty() || !isTag(tag)) {",
-     "if (tag == null || tag.isEmpty() || tag.length() > 35 || !isTag(tag)) {",
-     {"locale-line"}),
-    ("digest-ignores-the-rest-of-the-locales", "Listing.java",
-     "if (!restOfLocales.isEmpty()) {",
-     "if (false) {",
-     {"digest-follows-the-whole-locale-list"}),
-    ("icon-key-ignores-the-resource-files", "Listing.java",
-     "(entry.builtin ? '1' : '0') + '\\0' + entry.resources;",
-     "(entry.builtin ? '1' : '0');",
-     {"icon-key-follows-the-icon", "digest-follows-the-set"}),
-    ("icon-key-ignores-the-image-build", "Listing.java",
-     "+ entry.lastUpdateMillis + '\\0' + entry.imageBuildMillis + '\\0'",
-     "+ entry.lastUpdateMillis + '\\0'",
-     {"icon-key-follows-the-icon", "digest-follows-the-set"}),
-    ("render-version-not-bumped", "Listing.java",
-     "static final int RENDER_VERSION = 3;",
-     "static final int RENDER_VERSION = 2;",
-     {"icon-key-follows-the-icon"}),
-    ("resource-overlays-dropped", "ResourcePaths.java",
-     "            items.add(new Item(Kind.OVERLAY, overlay));\n",
-     "",
-     {"resource-paths-follow-the-framework"}),
-    ("resource-libraries-not-only-apks", "ResourcePaths.java",
-     "if (present(library) && library.endsWith(\".apk\")) {",
-     "if (present(library)) {",
-     {"resource-paths-follow-the-framework"}),
-    ("resource-base-is-the-private-source-dir", "ResourcePaths.java",
-     "String base = present(publicSourceDir) ? publicSourceDir : sourceDir;",
-     "String base = sourceDir;",
-     {"resource-paths-follow-the-framework"}),
-    ("resource-splits-dropped", "ResourcePaths.java",
-     "String[] splits = splitPublicSourceDirs != null ? splitPublicSourceDirs : splitSourceDirs;",
-     "String[] splits = null;",
-     {"resource-paths-follow-the-framework"}),
-    ("resource-overlay-order-reversed", "ResourcePaths.java",
-     "new String[][] {overlayPaths, resourceDirs}",
-     "new String[][] {resourceDirs, overlayPaths}",
-     {"resource-paths-follow-the-framework"}),
-    ("resource-overlays-not-deduplicated", "ResourcePaths.java",
-     "if (present(overlay) && !overlays.contains(overlay)) {",
-     "if (present(overlay)) {",
-     {"resource-paths-follow-the-framework"}),
-    ("child-output-not-drained", "ChildProcess.java",
-     "            reader.start();\n",
-     "",
-     {"child-output-is-drained"}),
-    ("child-not-terminated", "ChildProcess.java",
-     "                ended = terminate(process, kill, graceMillis);\n",
-     "",
-     {"child-deadline-terminates-and-reaps", "child-is-reaped-when-the-run-is-interrupted",
-      "child-that-ignores-termination-is-killed"}),
-    ("child-kill-not-sent", "ChildProcess.java",
-     "                    kill(process, kill);\n",
-     "",
-     {"child-that-ignores-termination-is-killed", "child-kill-is-asked-only-when-termination-did-not-end-it"}),
-    ("child-kill-sent-even-when-termination-worked", "ChildProcess.java",
-     "                if (!process.waitFor(graceMillis, TimeUnit.MILLISECONDS) && process.isAlive()) {\n                    kill(process, kill);",
-     "                if (true) {\n                    kill(process, kill);",
-     {"child-kill-is-asked-only-when-termination-did-not-end-it"}),
-    ("child-kill-sent-to-a-child-that-ended-in-the-wait", "ChildProcess.java",
-     "TimeUnit.MILLISECONDS) && process.isAlive()) {\n                    kill(process, kill);",
-     "TimeUnit.MILLISECONDS)) {\n                    kill(process, kill);",
-     {"child-is-not-signalled-after-it-has-ended"}),
-    ("child-kill-sent-to-a-child-that-ended-before-the-interrupt-was-seen", "ChildProcess.java",
-     "            if (process.isAlive()) {\n                kill(process, kill);\n            }\n            Thread.currentThread().interrupt();",
-     "            kill(process, kill);\n            Thread.currentThread().interrupt();",
-     {"child-is-not-signalled-after-it-has-ended"}),
-    ("child-survivor-not-reported", "ChildProcess.java",
-     "            if (!ended) {\n                throw new PlatformException(\"cmd activity start-activity could not be ended\");\n            }\n",
-     "",
-     {"child-that-survives-the-kill-is-reported", "child-kill-that-throws-leaves-the-wait-to-decide"}),
-    ("child-final-wait-result-ignored", "ChildProcess.java",
-     "            return !process.isAlive();\n        } catch (InterruptedException interrupted) {",
-     "            return true;\n        } catch (InterruptedException interrupted) {",
-     {"child-that-survives-the-kill-is-reported", "child-kill-that-throws-leaves-the-wait-to-decide"}),
-    ("child-deadline-is-not-a-failure", "ChildProcess.java",
-     "throw new PlatformException(\"cmd activity start-activity did not finish\");",
-     "return new Result(-1, \"\");",
-     {"child-deadline-terminates-and-reaps"}),
-    ("link-acquires-for-another-user", "ProviderLink.java",
-     "holding = mTransport.acquire(mUser);", "holding = mTransport.acquire(0);",
-     {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing", "link-takes-the-images-provider-only"}),
-    ("link-releases-for-another-user", "ProviderLink.java",
-     "        if (held) {\n            mTransport.release(mUser);", "        if (held) {\n            mTransport.release(0);",
-     {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing"}),
-    ("link-releases-a-stranger-for-another-user", "ProviderLink.java",
-     "mTransport.release(mUser); // an unexpected answerer", "mTransport.release(0); // an unexpected answerer",
-     {"link-takes-the-images-provider-only", "link-checks-who-answers-on-every-acquisition"}),
-    ("link-takes-any-package", "ProviderLink.java",
-     "return IconProtocol.PACKAGE.equals(holding.packageName())\n                && ", "return true\n                && ",
-     {"link-takes-the-images-provider-only"}),
-    ("link-takes-any-class", "ProviderLink.java",
-     "IconProtocol.PROVIDER_CLASS.equals(holding.className())", "true",
-     {"link-takes-the-images-provider-only"}),
-    ("link-takes-a-class-by-its-prefix", "ProviderLink.java",
-     "IconProtocol.PROVIDER_CLASS.equals(holding.className())", "holding.className().startsWith(IconProtocol.PROVIDER_CLASS)",
-     {"link-takes-the-images-provider-only"}),
-    ("link-takes-an-installed-package", "ProviderLink.java",
-     "IconProtocol.PROVIDER_CLASS.equals(holding.className()) && holding.system();", "IconProtocol.PROVIDER_CLASS.equals(holding.className());",
-     {"link-takes-the-images-provider-only"}),
-    ("link-takes-an-answerer-it-cannot-identify", "ProviderLink.java",
-     "        boolean keep = false;", "        boolean keep = true;",
-     {"link-takes-the-images-provider-only"}),
-    ("link-keeps-a-stranger", "ProviderLink.java",
-     "        mTransport.release(mUser); // an unexpected answerer, or the link was closed while it was asked: not kept\n",
-     "",
-     {"link-takes-the-images-provider-only", "link-checks-who-answers-on-every-acquisition",
-      "link-a-hold-that-arrives-after-close-is-given-back"}),
-    ("link-no-provider-is-taken", "ProviderLink.java",
-     "        if (holding == null) {\n            throw new PlatformException(UNAVAILABLE);\n        }\n", "",
-     {"link-takes-the-images-provider-only"}),
-    ("link-says-the-frameworks-words", "ProviderLink.java",
-     "throw new PlatformException(UNAVAILABLE, problem);\n        }\n        if (holding == null)",
-     "throw new PlatformException(String.valueOf(problem.getMessage()), problem);\n        }\n        if (holding == null)",
-     {"link-takes-the-images-provider-only"}),
-    ("link-trusts-the-first-answerer-only", "ProviderLink.java",
-     "        try {\n            return acquire();\n        } catch (PlatformException unreachable) {",
-     "        try {\n            Holding unchecked = mTransport.acquire(mUser);\n            synchronized (this) {\n                mHolding = unchecked;\n                mHeld = true;\n            }\n            return unchecked;\n        } catch (Exception unreachable) {",
-     {"link-checks-who-answers-on-every-acquisition"}),
-    ("link-keeps-a-hold-after-close", "ProviderLink.java",
-     "if (keep && !mClosed) {", "if (keep) {",
-     {"link-a-hold-that-arrives-after-close-is-given-back"}),
-    ("link-acquires-after-close", "ProviderLink.java",
-     "        synchronized (this) {\n            if (mClosed) {\n                throw new PlatformException(UNAVAILABLE);\n            }\n        }\n        Holding holding;",
-     "        Holding holding;",
-     {"link-close-is-final-and-release-is-idempotent"}),
-    ("link-close-is-not-final", "ProviderLink.java",
-     "        synchronized (this) {\n            mClosed = true;\n        }\n        release();", "        release();",
-     {"link-close-is-final-and-release-is-idempotent", "link-a-hold-that-arrives-after-close-is-given-back"}),
-    ("link-release-is-not-idempotent", "ProviderLink.java",
-     "            held = mHeld;\n            mHeld = false;\n", "            held = mHeld;\n",
-     {"link-close-is-final-and-release-is-idempotent", "link-an-abandoned-call-takes-no-hold-after-close"}),
-    ("link-releases-what-it-never-held", "ProviderLink.java",
-     "        if (held) {\n            mTransport.release(mUser);", "        if (true) {\n            mTransport.release(mUser);",
-     {"link-close-is-final-and-release-is-idempotent", "link-an-abandoned-call-takes-no-hold-after-close"}),
-    ("link-a-death-is-not-released", "ProviderLink.java",
-     "        } catch (ProviderDied dead) {\n            release(); // the next icon",
-     "        } catch (ProviderDied dead) {\n            // the next icon",
-     {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing", "link-an-abandoned-call-takes-no-replacement-hold"}),
-    ("link-a-death-takes-a-hold-for-nobody", "ProviderLink.java",
-     "            release(); // the next icon takes a fresh hold; nothing takes one for an icon that nobody waits for\n",
-     "            release();\n            renewed();\n",
-     {"link-an-abandoned-call-takes-no-replacement-hold", "link-a-provider-that-died-costs-one-icon",
-      "link-checks-who-answers-on-every-acquisition"}),
-    ("link-a-death-is-not-asked-for-by-the-next-icon", "ProviderLink.java",
-     "        if (holding == null) {\n            holding = renewed();\n        }\n",
-     "        if (holding == null) {\n            throw new PlatformException(\"the icon renderer died\");\n        }\n",
-     {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing", "link-a-provider-that-died-costs-one-icon"}),
-    ("link-a-provider-that-is-not-there-again-is-an-icon-error", "ProviderLink.java",
-     "throw new AppsCommand.RendererGone(UNAVAILABLE, unreachable);", "return null;",
-     {"link-a-provider-that-died-costs-one-icon", "link-checks-who-answers-on-every-acquisition"}),
-    ("link-a-death-is-no-error-for-the-icon", "ProviderLink.java",
-     "            throw new PlatformException(\"the icon renderer died\");", "            return null;",
-     {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing", "link-a-provider-that-died-costs-one-icon"}),
-    ("link-an-answer-that-is-not-ok-is-taken", "ProviderLink.java",
-     "        if (icon == null) {", "        if (false) {",
-     {"link-an-answer-that-is-not-an-ok-keeps-the-hold"}),
-    ("link-an-answer-that-is-not-ok-drops-the-hold", "ProviderLink.java",
-     "        if (icon == null) {\n", "        if (icon == null) {\n            release();\n",
-     {"link-an-answer-that-is-not-an-ok-keeps-the-hold"}),
+    (
+        "label-controls-pass",
+        "LabelText.java",
+        "if (type == Character.CONTROL || type == Character.LINE_SEPARATOR",
+        "if (false || type == Character.LINE_SEPARATOR",
+        {"label-controls-become-space", "list-hostile-labels"},
+    ),
+    (
+        "label-separators-pass",
+        "LabelText.java",
+        "|| type == Character.PARAGRAPH_SEPARATOR || type == Character.SPACE_SEPARATOR\n"
+        "                || cp == 0x85 || cp == 0x1680 || Character.isWhitespace(cp)) {",
+        "|| false) {",
+        {"label-controls-become-space", "list-hostile-labels"},
+    ),
+    (
+        "label-bidi-passes",
+        "LabelText.java",
+        "        if (type == Character.FORMAT || cp == 0x061C || cp == 0x200E || cp == 0x200F\n"
+        "                || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF) {",
+        "        if (false) {",
+        {"label-bidi-and-format-dropped", "list-hostile-labels"},
+    ),
+    (
+        "label-not-escaped-in-the-listing",
+        "AppsCommand.java",
+        "return LabelText.sanitize(platform.label(entry), entry.packageName);",
+        "String raw = platform.label(entry);\n            return raw == null ? entry.packageName : raw;",
+        {"list-hostile-labels"},
+    ),
+    (
+        "label-cleaned-whole",
+        "LabelText.java",
+        "            if (out.length() > CLEAN_LIMIT) {\n"
+        "                break; // past both bounds already: cut() keeps less than this, so the rest cannot change the label\n"
+        "            }\n",
+        "",
+        {"label-huge-is-cut-without-copying-it", "list-huge-label-is-one-row"},
+    ),
+    (
+        "label-cleaning-stops-too-soon",
+        "LabelText.java",
+        "static final int CLEAN_LIMIT = 2 * MAX_BYTES;",
+        "static final int CLEAN_LIMIT = 10;",
+        {"label-cleaning-stops-without-changing-the-label", "label-huge-is-cut-without-copying-it"},
+    ),
+    (
+        "label-out-of-memory-not-contained",
+        "AppsCommand.java",
+        "} catch (Exception | OutOfMemoryError problem) {",
+        "} catch (Exception problem) {",
+        {"list-label-out-of-memory-uses-the-package"},
+    ),
+    (
+        "label-failure-fails-the-listing",
+        "AppsCommand.java",
+        "            return LabelText.sanitize(null, entry.packageName);\n        }\n    }",
+        "            throw new IllegalStateException(problem);\n        }\n    }",
+        {"list-label-unreadable-uses-the-package", "list-label-out-of-memory-uses-the-package"},
+    ),
+    (
+        "label-surrogates-pass",
+        "LabelText.java",
+        "if (type == Character.SURROGATE || (cp & 0xFFFE) == 0xFFFE",
+        "if (false || (cp & 0xFFFE) == 0xFFFE",
+        {"label-surrogates-and-nonchars"},
+    ),
+    (
+        "label-not-cut",
+        "LabelText.java",
+        "static final int MAX_CODE_POINTS = 80;",
+        "static final int MAX_CODE_POINTS = 8000;",
+        {"label-bounds", "exit-statuses-are-the-contract"},
+    ),
+    (
+        "label-empty-not-replaced",
+        "LabelText.java",
+        '        if (text.isEmpty()) {\n            text = clean(fallback == null ? "" : fallback);\n        }\n',
+        "",
+        {"label-empty-uses-the-package"},
+    ),
+    (
+        "per-package-bound-removed",
+        "Listing.java",
+        "static final int MAX_PER_PACKAGE = 8;",
+        "static final int MAX_PER_PACKAGE = 80000;",
+        {"listing-per-package-bound", "exit-statuses-are-the-contract"},
+    ),
+    (
+        "row-bound-removed",
+        "Listing.java",
+        "static final int MAX_ROWS = 1024;",
+        "static final int MAX_ROWS = 102400;",
+        {"listing-row-bound", "list-sizes-within-the-bounds", "exit-statuses-are-the-contract"},
+    ),
+    (
+        "exported-not-required",
+        "Entry.java",
+        "return exported && enabled && permitted;",
+        "return enabled && permitted;",
+        {
+            "listing-order-and-filter",
+            "icons-not-launchable-is-missing",
+            "launch-refuses-what-is-not-listed",
+        },
+    ),
+    (
+        "enabled-not-required",
+        "Entry.java",
+        "return exported && enabled && permitted;",
+        "return exported && permitted;",
+        {
+            "listing-order-and-filter",
+            "icons-not-launchable-is-missing",
+            "launch-refuses-what-is-not-listed",
+        },
+    ),
+    (
+        "permission-not-required",
+        "Entry.java",
+        "return exported && enabled && permitted;",
+        "return exported && enabled;",
+        {
+            "listing-order-and-filter",
+            "icons-not-launchable-is-missing",
+            "launch-refuses-what-is-not-listed",
+        },
+    ),
+    (
+        "launch-refusal-removed",
+        "AppsCommand.java",
+        "if (find(platform.launcherActivities(user), component) == null) {",
+        "if (false) {",
+        {"launch-refuses-what-is-not-listed"},
+    ),
+    (
+        "launch-grammar-removed",
+        "Component.java",
+        "if (!isLetter(c) && c != '_' && c != '$' && (first || !isDigit(c))) {",
+        "if (false) {",
+        {"component-grammar-rejects", "launch-refuses-hostile-arguments-before-anything-runs"},
+    ),
+    (
+        "package-grammar-removed",
+        "Component.java",
+        "if (!isLetter(c) && !isDigit(c) && c != '_') {",
+        "if (false) {",
+        {"component-grammar-rejects", "launch-refuses-hostile-arguments-before-anything-runs"},
+    ),
+    (
+        "component-refusal-after-platform",
+        "AppsCommand.java",
+        '                if (component == null) {\n                    return refuse(err, "not a component name");\n                }\n',
+        "                if (component == null) {\n                    continue;\n                }\n",
+        {"launch-refuses-hostile-arguments-before-anything-runs", "icons-refuses-a-bad-component"},
+    ),
+    (
+        "launch-argv-through-a-shell",
+        "AppsCommand.java",
+        '"-n", component.token());',
+        '"-n", "\'" + component.token() + "\'");',
+        {"launch-starts-exactly-the-component"},
+    ),
+    (
+        "launch-error-line-ignored",
+        "StartOutcome.java",
+        'boolean error = line.startsWith("Error");',
+        "boolean error = false;",
+        {"launch-failures", "start-outcome-kinds"},
+    ),
+    (
+        "error-matched-anywhere-in-a-line",
+        "StartOutcome.java",
+        'boolean error = line.startsWith("Error");',
+        'boolean error = line.contains("Error");',
+        {"launch-component-named-like-an-error", "start-outcome-kinds"},
+    ),
+    (
+        "exception-matched-anywhere-in-a-line",
+        "StartOutcome.java",
+        'if (error || line.startsWith("Exception")) {',
+        'if (error || line.contains("Exception")) {',
+        {"launch-component-named-like-an-error", "start-outcome"},
+    ),
+    (
+        "start-reason-copies-the-commands-text",
+        "StartOutcome.java",
+        'return ascii("cmd activity start-activity: " + reason, MAX_REASON);',
+        'return ascii("cmd activity start-activity: " + reason + output, MAX_REASON);',
+        {"start-outcome-kinds", "launch-failures"},
+    ),
+    (
+        "framework-message-printed",
+        "AppsCommand.java",
+        'return "unexpected " + kind;',
+        "return String.valueOf(problem.getMessage());",
+        {"failure-reasons-are-fixed"},
+    ),
+    (
+        "digest-ignores-language",
+        "Listing.java",
+        "        text.append(\"locales\\t\").append(locales).append('\\n');\n",
+        "",
+        {"digest-follows-the-set"},
+    ),
+    (
+        "digest-ignores-versions",
+        "Listing.java",
+        "'\\0' + entry.versionCode + '\\0' + entry.lastUpdateMillis + '\\0'",
+        "'\\0' + '\\0' + '\\0'",
+        {"digest-follows-the-set", "icon-key-follows-the-icon"},
+    ),
+    (
+        "digest-follows-the-order",
+        "Listing.java",
+        "        Collections.sort(eligible, ORDER);\n",
+        "",
+        {"listing-order-and-filter", "digest-follows-the-set"},
+    ),
+    (
+        "renderer-answer-unchecked",
+        "AppsCommand.java",
+        "made[0] = PngCheck.problem(icon) == null ? icon : null;",
+        "made[0] = icon;",
+        {"icons-answer-is-checked", "icons-statuses", "icons-bad-answer-costs-that-icon-alone"},
+    ),
+    (
+        "png-check-size-unchecked",
+        "PngCheck.java",
+        '        if (!sized) {\n            return "a size that was not asked for";\n        }\n',
+        "",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-size-set-widened",
+        "PngCheck.java",
+        "sized |= icon.size == size;",
+        "sized |= icon.size == size || icon.size == 64;",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-length-bound-removed",
+        "PngCheck.java",
+        "|| png.length > IconProtocol.MAX_PNG_BYTES) {",
+        "|| false) {",
+        {
+            "png-check-length-bounds-are-exact",
+            "png-check-refuses-what-a-renderer-must-not-be-believed-on",
+        },
+    ),
+    (
+        "png-check-length-bound-off-by-one",
+        "PngCheck.java",
+        "|| png.length > IconProtocol.MAX_PNG_BYTES) {",
+        "|| png.length > IconProtocol.MAX_PNG_BYTES + 1) {",
+        {"png-check-length-bounds-are-exact"},
+    ),
+    (
+        "png-check-header-length-not-checked",
+        "PngCheck.java",
+        "png == null || png.length < HEADER_BYTES ||",
+        "png == null ||",
+        {"png-check-refuses-a-short-answer-without-failing"},
+    ),
+    (
+        "png-check-null-png-not-checked",
+        "PngCheck.java",
+        "png == null || png.length < HEADER_BYTES",
+        "png.length < HEADER_BYTES",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on"},
+    ),
+    (
+        "png-check-signature-unchecked",
+        "PngCheck.java",
+        "            if (png[i] != AppsCommand.PNG_SIGNATURE[i]) {",
+        "            if (false) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-signature-prefix-only",
+        "PngCheck.java",
+        "i < AppsCommand.PNG_SIGNATURE.length; i++",
+        "i < AppsCommand.PNG_SIGNATURE.length - 1; i++",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-header-length-field-unchecked",
+        "PngCheck.java",
+        "if (integer(png, 8) != 13 || integer(png, 12) != 0x49484452) {",
+        "if (integer(png, 12) != 0x49484452) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-header-type-unchecked",
+        "PngCheck.java",
+        "if (integer(png, 8) != 13 || integer(png, 12) != 0x49484452) {",
+        "if (integer(png, 8) != 13) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-crc-unchecked",
+        "PngCheck.java",
+        "if (crc.getValue() != (integer(png, 29) & 0xFFFFFFFFL)) {",
+        "if (false) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-crc-sign-extended",
+        "PngCheck.java",
+        "if (crc.getValue() != (integer(png, 29) & 0xFFFFFFFFL)) {",
+        "if (crc.getValue() != integer(png, 29)) {",
+        {"png-check-accepts-what-a-renderer-may-send", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-crc-over-too-little",
+        "PngCheck.java",
+        "crc.update(png, 12, 17);",
+        "crc.update(png, 12, 16);",
+        {"png-check-accepts-what-a-renderer-may-send", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-width-unchecked",
+        "PngCheck.java",
+        "if (integer(png, 16) != icon.size || integer(png, 20) != icon.size) {",
+        "if (integer(png, 20) != icon.size) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-height-unchecked",
+        "PngCheck.java",
+        "if (integer(png, 16) != icon.size || integer(png, 20) != icon.size) {",
+        "if (integer(png, 16) != icon.size) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-depth-unchecked",
+        "PngCheck.java",
+        "if (depth != 8 || (colour != 2 && colour != 6)",
+        "if ((colour != 2 && colour != 6)",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-colour-type-unchecked",
+        "PngCheck.java",
+        "|| (colour != 2 && colour != 6) ||",
+        "||",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-grey-with-alpha-accepted",
+        "PngCheck.java",
+        "(colour != 2 && colour != 6)",
+        "(colour != 2 && colour != 6 && colour != 4)",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-compression-unchecked",
+        "PngCheck.java",
+        "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
+        "|| png[27] != 0 || png[28] != 0) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-filter-unchecked",
+        "PngCheck.java",
+        "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
+        "|| png[26] != 0 || png[28] != 0) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-interlace-unchecked",
+        "PngCheck.java",
+        "|| png[26] != 0 || png[27] != 0 || png[28] != 0) {",
+        "|| png[26] != 0 || png[27] != 0) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "png-check-alpha-claim-unchecked",
+        "PngCheck.java",
+        "if (colour == 2 && icon.hasAlpha) {",
+        "if (false) {",
+        {"png-check-refuses-what-a-renderer-must-not-be-believed-on", "icons-answer-is-checked"},
+    ),
+    (
+        "renderer-gone-is-an-icon-error",
+        "AppsCommand.java",
+        "if (render.gone || render.unanswered) {",
+        "if (render.unanswered) {",
+        {"icons-renderer-lost-mid-batch-fails-the-command", "icons-renderer-is-released"},
+    ),
+    (
+        "an-unanswered-render-is-an-icon-error",
+        "AppsCommand.java",
+        "if (render.gone || render.unanswered) {",
+        "if (render.gone) {",
+        {"icons-an-unanswered-render-means-there-is-no-renderer"},
+    ),
+    (
+        "an-unanswered-render-defers-the-rest-and-fails-nothing",
+        "AppsCommand.java",
+        "if (render.gone || render.unanswered) {\n                        throw new PlatformException(ProviderLink.UNAVAILABLE);\n                    }\n",
+        "if (render.gone) {\n                        throw new PlatformException(ProviderLink.UNAVAILABLE);\n                    }\n                    if (render.unanswered) {\n                        render.icon = null;\n                    }\n",
+        {"icons-an-unanswered-render-means-there-is-no-renderer"},
+    ),
+    (
+        "an-answer-that-is-not-an-icon-is-no-renderer",
+        "AppsCommand.java",
+        "            render.icon = made[0];\n            render.gone = gone[0];",
+        "            render.icon = made[0];\n            render.gone = gone[0];\n            render.unanswered = made[0] == null;",
+        {
+            "icons-a-reported-timeout-of-one-draw-is-that-icons-error",
+            "icons-a-worker-that-failed-costs-that-icon-alone",
+            "icons-bad-answer-costs-that-icon-alone",
+        },
+    ),
+    (
+        "renderer-opened-for-the-foreground-user-by-now",
+        "AppsCommand.java",
+        "try (Renderer renderer = platform.openRenderer(user)) {",
+        "try (Renderer renderer = platform.openRenderer(platform.currentUser())) {",
+        {"icons-the-renderer-is-opened-for-the-listed-user"},
+    ),
+    (
+        "renderer-not-released",
+        "AppsCommand.java",
+        "try (Renderer renderer = platform.openRenderer(user)) {",
+        "{\n            Renderer renderer = platform.openRenderer(user);",
+        {"icons-renderer-is-released"},
+    ),
+    (
+        "renderer-opened-after-the-listing-for-drawn-icons-only",
+        "AppsCommand.java",
+        '        try (Renderer renderer = platform.openRenderer(user)) {\n            answer.line("kernarium_apps " + FORMAT_VERSION);',
+        '        try (Renderer renderer = components.stream().allMatch(c -> find(reported, c) == null || find(reported, c).iconResource == 0)\n                ? null : platform.openRenderer(user)) {\n            answer.line("kernarium_apps " + FORMAT_VERSION);',
+        {"icons-renderer-missing-fails-the-command"},
+    ),
+    (
+        "failed-icon-is-asked-again",
+        "AppsCommand.java",
+        "                Icon icon = renderer.render(entry);\n",
+        "                Icon icon;\n                try {\n                    icon = renderer.render(entry);\n                } catch (RendererGone lost) {\n                    throw lost;\n                } catch (Exception again) {\n                    icon = renderer.render(entry);\n                }\n",
+        {"icons-a-worker-that-failed-costs-that-icon-alone"},
+    ),
+    (
+        "renderer-lost-is-an-icon-error",
+        "AppsCommand.java",
+        "            } catch (RendererGone lost) {\n                gone[0] = true;\n            } catch (Throwable problem) {",
+        "            } catch (Throwable problem) {",
+        {"icons-renderer-lost-mid-batch-fails-the-command"},
+    ),
+    (
+        "icon-deadline-removed",
+        "AppsCommand.java",
+        "if (platform.nowMillis() - begin > ICON_DEADLINE_MILLIS) {",
+        "if (false) {",
+        {"icons-deadline-defers-the-rest"},
+    ),
+    (
+        "icon-render-failure-escapes",
+        "AppsCommand.java",
+        "            } catch (Throwable problem) {\n                made[0] = null;",
+        "            } catch (Exception problem) {\n                made[0] = null;",
+        {"icons-failing-render-is-silent"},
+    ),
+    (
+        "icon-render-time-limit-removed",
+        "AppsCommand.java",
+        "worker.join(platform.renderLimitMillis());",
+        "worker.join(3_000);",
+        {"icons-an-unanswered-render-means-there-is-no-renderer"},
+    ),
+    (
+        "icons-count-unbounded",
+        "AppsCommand.java",
+        "return args.length >= 2 && args.length <= 1 + MAX_ICONS;",
+        "return args.length >= 2;",
+        {"icons-count-and-duplicates"},
+    ),
+    (
+        "icons-duplicates-allowed",
+        "AppsCommand.java",
+        "if (new HashSet<>(components).size() != components.size()) {",
+        "if (false) {",
+        {"icons-count-and-duplicates"},
+    ),
+    (
+        "failure-prints-answer",
+        "AppsCommand.java",
+        "        if (status != EXIT_OK) {\n            return status;\n        }\n        try {\n            answer.writeTo(out);",
+        "        try {\n            answer.writeTo(out);",
+        {"launch-refuses-what-is-not-listed", "launch-failures"},
+    ),
+    (
+        "usage-accepts-extra-arguments",
+        "AppsCommand.java",
+        '            case "list":\n                return args.length == 1;',
+        '            case "list":\n                return args.length >= 1;',
+        {"usage"},
+    ),
+    (
+        "end-line-dropped",
+        "AppsCommand.java",
+        '        answer.line("end\\t" + listing.rows.size());\n',
+        "",
+        {"list-format", "list-empty", "digest-answer"},
+    ),
+    (
+        "stderr-unbounded",
+        "StartOutcome.java",
+        "for (int i = 0; i < text.length() && out.length() < limit; i++) {",
+        "for (int i = 0; i < text.length(); i++) {",
+        {"stderr-is-one-bounded-line"},
+    ),
+    (
+        "stderr-not-ascii",
+        "StartOutcome.java",
+        "out.append(c >= 0x20 && c < 0x7F ? c : '?');",
+        "out.append(c);",
+        {"stderr-is-one-bounded-line"},
+    ),
+    (
+        "locale-tag-limited-to-35",
+        "Listing.java",
+        "if (tag == null || tag.isEmpty() || !isTag(tag)) {",
+        "if (tag == null || tag.isEmpty() || tag.length() > 35 || !isTag(tag)) {",
+        {"locale-line"},
+    ),
+    (
+        "digest-ignores-the-rest-of-the-locales",
+        "Listing.java",
+        "if (!restOfLocales.isEmpty()) {",
+        "if (false) {",
+        {"digest-follows-the-whole-locale-list"},
+    ),
+    (
+        "icon-key-ignores-the-resource-files",
+        "Listing.java",
+        "(entry.builtin ? '1' : '0') + '\\0' + entry.resources;",
+        "(entry.builtin ? '1' : '0');",
+        {"icon-key-follows-the-icon", "digest-follows-the-set"},
+    ),
+    (
+        "icon-key-ignores-the-image-build",
+        "Listing.java",
+        "+ entry.lastUpdateMillis + '\\0' + entry.imageBuildMillis + '\\0'",
+        "+ entry.lastUpdateMillis + '\\0'",
+        {"icon-key-follows-the-icon", "digest-follows-the-set"},
+    ),
+    (
+        "render-version-not-bumped",
+        "Listing.java",
+        "static final int RENDER_VERSION = 3;",
+        "static final int RENDER_VERSION = 2;",
+        {"icon-key-follows-the-icon"},
+    ),
+    (
+        "resource-overlays-dropped",
+        "ResourcePaths.java",
+        "            items.add(new Item(Kind.OVERLAY, overlay));\n",
+        "",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "resource-libraries-not-only-apks",
+        "ResourcePaths.java",
+        'if (present(library) && library.endsWith(".apk")) {',
+        "if (present(library)) {",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "resource-base-is-the-private-source-dir",
+        "ResourcePaths.java",
+        "String base = present(publicSourceDir) ? publicSourceDir : sourceDir;",
+        "String base = sourceDir;",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "resource-splits-dropped",
+        "ResourcePaths.java",
+        "String[] splits = splitPublicSourceDirs != null ? splitPublicSourceDirs : splitSourceDirs;",
+        "String[] splits = null;",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "resource-overlay-order-reversed",
+        "ResourcePaths.java",
+        "new String[][] {overlayPaths, resourceDirs}",
+        "new String[][] {resourceDirs, overlayPaths}",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "resource-overlays-not-deduplicated",
+        "ResourcePaths.java",
+        "if (present(overlay) && !overlays.contains(overlay)) {",
+        "if (present(overlay)) {",
+        {"resource-paths-follow-the-framework"},
+    ),
+    (
+        "child-output-not-drained",
+        "ChildProcess.java",
+        "            reader.start();\n",
+        "",
+        {"child-output-is-drained"},
+    ),
+    (
+        "child-not-terminated",
+        "ChildProcess.java",
+        "                ended = terminate(process, kill, graceMillis);\n",
+        "",
+        {
+            "child-deadline-terminates-and-reaps",
+            "child-is-reaped-when-the-run-is-interrupted",
+            "child-that-ignores-termination-is-killed",
+        },
+    ),
+    (
+        "child-kill-not-sent",
+        "ChildProcess.java",
+        "                    kill(process, kill);\n",
+        "",
+        {
+            "child-that-ignores-termination-is-killed",
+            "child-kill-is-asked-only-when-termination-did-not-end-it",
+        },
+    ),
+    (
+        "child-kill-sent-even-when-termination-worked",
+        "ChildProcess.java",
+        "                if (!process.waitFor(graceMillis, TimeUnit.MILLISECONDS) && process.isAlive()) {\n                    kill(process, kill);",
+        "                if (true) {\n                    kill(process, kill);",
+        {"child-kill-is-asked-only-when-termination-did-not-end-it"},
+    ),
+    (
+        "child-kill-sent-to-a-child-that-ended-in-the-wait",
+        "ChildProcess.java",
+        "TimeUnit.MILLISECONDS) && process.isAlive()) {\n                    kill(process, kill);",
+        "TimeUnit.MILLISECONDS)) {\n                    kill(process, kill);",
+        {"child-is-not-signalled-after-it-has-ended"},
+    ),
+    (
+        "child-kill-sent-to-a-child-that-ended-before-the-interrupt-was-seen",
+        "ChildProcess.java",
+        "            if (process.isAlive()) {\n                kill(process, kill);\n            }\n            Thread.currentThread().interrupt();",
+        "            kill(process, kill);\n            Thread.currentThread().interrupt();",
+        {"child-is-not-signalled-after-it-has-ended"},
+    ),
+    (
+        "child-survivor-not-reported",
+        "ChildProcess.java",
+        '            if (!ended) {\n                throw new PlatformException("cmd activity start-activity could not be ended");\n            }\n',
+        "",
+        {
+            "child-that-survives-the-kill-is-reported",
+            "child-kill-that-throws-leaves-the-wait-to-decide",
+        },
+    ),
+    (
+        "child-final-wait-result-ignored",
+        "ChildProcess.java",
+        "            return !process.isAlive();\n        } catch (InterruptedException interrupted) {",
+        "            return true;\n        } catch (InterruptedException interrupted) {",
+        {
+            "child-that-survives-the-kill-is-reported",
+            "child-kill-that-throws-leaves-the-wait-to-decide",
+        },
+    ),
+    (
+        "child-deadline-is-not-a-failure",
+        "ChildProcess.java",
+        'throw new PlatformException("cmd activity start-activity did not finish");',
+        'return new Result(-1, "");',
+        {"child-deadline-terminates-and-reaps"},
+    ),
+    (
+        "link-acquires-for-another-user",
+        "ProviderLink.java",
+        "holding = mTransport.acquire(mUser);",
+        "holding = mTransport.acquire(0);",
+        {
+            "link-the-user-is-one-for-acquiring-reacquiring-and-releasing",
+            "link-takes-the-images-provider-only",
+        },
+    ),
+    (
+        "link-releases-for-another-user",
+        "ProviderLink.java",
+        "        if (held) {\n            mTransport.release(mUser);",
+        "        if (held) {\n            mTransport.release(0);",
+        {"link-the-user-is-one-for-acquiring-reacquiring-and-releasing"},
+    ),
+    (
+        "link-releases-a-stranger-for-another-user",
+        "ProviderLink.java",
+        "mTransport.release(mUser); // an unexpected answerer",
+        "mTransport.release(0); // an unexpected answerer",
+        {"link-takes-the-images-provider-only", "link-checks-who-answers-on-every-acquisition"},
+    ),
+    (
+        "link-takes-any-package",
+        "ProviderLink.java",
+        "return IconProtocol.PACKAGE.equals(holding.packageName())\n                && ",
+        "return true\n                && ",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-takes-any-class",
+        "ProviderLink.java",
+        "IconProtocol.PROVIDER_CLASS.equals(holding.className())",
+        "true",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-takes-a-class-by-its-prefix",
+        "ProviderLink.java",
+        "IconProtocol.PROVIDER_CLASS.equals(holding.className())",
+        "holding.className().startsWith(IconProtocol.PROVIDER_CLASS)",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-takes-an-installed-package",
+        "ProviderLink.java",
+        "IconProtocol.PROVIDER_CLASS.equals(holding.className()) && holding.system();",
+        "IconProtocol.PROVIDER_CLASS.equals(holding.className());",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-takes-an-answerer-it-cannot-identify",
+        "ProviderLink.java",
+        "        boolean keep = false;",
+        "        boolean keep = true;",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-keeps-a-stranger",
+        "ProviderLink.java",
+        "        mTransport.release(mUser); // an unexpected answerer, or the link was closed while it was asked: not kept\n",
+        "",
+        {
+            "link-takes-the-images-provider-only",
+            "link-checks-who-answers-on-every-acquisition",
+            "link-a-hold-that-arrives-after-close-is-given-back",
+        },
+    ),
+    (
+        "link-no-provider-is-taken",
+        "ProviderLink.java",
+        "        if (holding == null) {\n            throw new PlatformException(UNAVAILABLE);\n        }\n",
+        "",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-says-the-frameworks-words",
+        "ProviderLink.java",
+        "throw new PlatformException(UNAVAILABLE, problem);\n        }\n        if (holding == null)",
+        "throw new PlatformException(String.valueOf(problem.getMessage()), problem);\n        }\n        if (holding == null)",
+        {"link-takes-the-images-provider-only"},
+    ),
+    (
+        "link-trusts-the-first-answerer-only",
+        "ProviderLink.java",
+        "        try {\n            return acquire();\n        } catch (PlatformException unreachable) {",
+        "        try {\n            Holding unchecked = mTransport.acquire(mUser);\n            synchronized (this) {\n                mHolding = unchecked;\n                mHeld = true;\n            }\n            return unchecked;\n        } catch (Exception unreachable) {",
+        {"link-checks-who-answers-on-every-acquisition"},
+    ),
+    (
+        "link-keeps-a-hold-after-close",
+        "ProviderLink.java",
+        "if (keep && !mClosed) {",
+        "if (keep) {",
+        {"link-a-hold-that-arrives-after-close-is-given-back"},
+    ),
+    (
+        "link-acquires-after-close",
+        "ProviderLink.java",
+        "        synchronized (this) {\n            if (mClosed) {\n                throw new PlatformException(UNAVAILABLE);\n            }\n        }\n        Holding holding;",
+        "        Holding holding;",
+        {"link-close-is-final-and-release-is-idempotent"},
+    ),
+    (
+        "link-close-is-not-final",
+        "ProviderLink.java",
+        "        synchronized (this) {\n            mClosed = true;\n        }\n        release();",
+        "        release();",
+        {
+            "link-close-is-final-and-release-is-idempotent",
+            "link-a-hold-that-arrives-after-close-is-given-back",
+        },
+    ),
+    (
+        "link-release-is-not-idempotent",
+        "ProviderLink.java",
+        "            held = mHeld;\n            mHeld = false;\n",
+        "            held = mHeld;\n",
+        {
+            "link-close-is-final-and-release-is-idempotent",
+            "link-an-abandoned-call-takes-no-hold-after-close",
+        },
+    ),
+    (
+        "link-releases-what-it-never-held",
+        "ProviderLink.java",
+        "        if (held) {\n            mTransport.release(mUser);",
+        "        if (true) {\n            mTransport.release(mUser);",
+        {
+            "link-close-is-final-and-release-is-idempotent",
+            "link-an-abandoned-call-takes-no-hold-after-close",
+        },
+    ),
+    (
+        "link-a-death-is-not-released",
+        "ProviderLink.java",
+        "        } catch (ProviderDied dead) {\n            release(); // the next icon",
+        "        } catch (ProviderDied dead) {\n            // the next icon",
+        {
+            "link-the-user-is-one-for-acquiring-reacquiring-and-releasing",
+            "link-an-abandoned-call-takes-no-replacement-hold",
+        },
+    ),
+    (
+        "link-a-death-takes-a-hold-for-nobody",
+        "ProviderLink.java",
+        "            release(); // the next icon takes a fresh hold; nothing takes one for an icon that nobody waits for\n",
+        "            release();\n            renewed();\n",
+        {
+            "link-an-abandoned-call-takes-no-replacement-hold",
+            "link-a-provider-that-died-costs-one-icon",
+            "link-checks-who-answers-on-every-acquisition",
+        },
+    ),
+    (
+        "link-a-death-is-not-asked-for-by-the-next-icon",
+        "ProviderLink.java",
+        "        if (holding == null) {\n            holding = renewed();\n        }\n",
+        '        if (holding == null) {\n            throw new PlatformException("the icon renderer died");\n        }\n',
+        {
+            "link-the-user-is-one-for-acquiring-reacquiring-and-releasing",
+            "link-a-provider-that-died-costs-one-icon",
+        },
+    ),
+    (
+        "link-a-provider-that-is-not-there-again-is-an-icon-error",
+        "ProviderLink.java",
+        "throw new AppsCommand.RendererGone(UNAVAILABLE, unreachable);",
+        "return null;",
+        {
+            "link-a-provider-that-died-costs-one-icon",
+            "link-checks-who-answers-on-every-acquisition",
+        },
+    ),
+    (
+        "link-a-death-is-no-error-for-the-icon",
+        "ProviderLink.java",
+        '            throw new PlatformException("the icon renderer died");',
+        "            return null;",
+        {
+            "link-the-user-is-one-for-acquiring-reacquiring-and-releasing",
+            "link-a-provider-that-died-costs-one-icon",
+        },
+    ),
+    (
+        "link-an-answer-that-is-not-ok-is-taken",
+        "ProviderLink.java",
+        "        if (icon == null) {",
+        "        if (false) {",
+        {"link-an-answer-that-is-not-an-ok-keeps-the-hold"},
+    ),
+    (
+        "link-an-answer-that-is-not-ok-drops-the-hold",
+        "ProviderLink.java",
+        "        if (icon == null) {\n",
+        "        if (icon == null) {\n            release();\n",
+        {"link-an-answer-that-is-not-an-ok-keeps-the-hold"},
+    ),
 ]
 
 # What the Android glue must and must not do, as text (it cannot run on a JVM): (message, test of the comment-free text).
@@ -517,279 +942,556 @@ MUTATIONS = [
 PLATFORM_RULES = [
     ("no substitute for the foreground user", lambda t: "UserHandle" not in t),
     ("no process default for the locales", lambda t: "LocaleList.getDefault" not in t),
-    ("the foreground user's lookup fails the command", lambda t: 'throw new PlatformException("the foreground user is not known"' in t),
-    ("a failed permission check fails the command", lambda t: 'throw new PlatformException("a permission could not be checked"' in t),
-    ("a failed configuration read fails the command", lambda t: t.count('throw new PlatformException("the system\'s configuration cannot be read"') == 2),
-    ("a package gone since the query is left out",
-     lambda t: re.search(r"if \(packageInfo == null\) \{\s*continue;", t) is not None and "packageInfo == null ?" not in t),
-    ("no catch swallows a failure",
-     lambda t: re.search(r"catch \((?:Exception|RuntimeException|Throwable) \w+\) \{\s*\}", t) is None),
-    ("enabled is the resolver's answer, not the manifest flag", lambda t: "isEnabled(" not in t and ".enabled" not in t
-     and re.search(r"info\.exported,\s*true,\s*permitted\(", t) is not None),
-    ("the icon deadline uses the monotonic clock", lambda t: "SystemClock.elapsedRealtime()" in t and "currentTimeMillis" not in t),
-    ("labels are read for a fixed configuration and the digest's locales alone",
-     lambda t: "UI_MODE_NIGHT_NO" in t and "fixedConfiguration(configuration().getLocales())" in t
-     and "new Configuration(configuration())" not in t and "ICON_" not in t),
-    ("no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched",
-     lambda t: all(word not in t for word in ("Bitmap", "Canvas", "Drawable", "getDrawable", "XmlResourceParser", "XmlPullParser",
-                                              "getXml(", "openRawResource", "BitmapFactory", "ImageDecoder", "TypedValue",
-                                              "getValueForDensity", "getResourceTypeName"))),
-    ("the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
-     lambda t: "ActivityManager.getService().getContentProviderExternal( IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)" in flat(t)
-     and "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)" in t
-     and "private final IBinder mToken = new Binder();" in t
-     and "mLink = new ProviderLink(new ActivityManagerTransport(), user);" in t
-     and "public AppsCommand.Renderer openRenderer(int user) throws Exception { return new ProviderRenderer(user);" in flat(t)
-     and "public void close() { mLink.close();" in flat(t)
-     and "mUser" not in t and "platform.currentUser()" not in t),
-    ("a holder with no provider is released and is no provider",
-     lambda t: re.search(r"if \(holder == null\) \{\s*return null;\s*\}\s*if \(holder\.provider == null\) \{\s*release\(user\);\s*"
-                         r"return null;\s*\}", t) is not None),
-    ("who answered is read from the holder: package, class and whether it is a system application",
-     lambda t: "mHolder.info == null ? null : mHolder.info.packageName;" in t
-     and "mHolder.info == null ? null : mHolder.info.name;" in t
-     and re.search(r"mHolder\.info != null && mHolder\.info\.applicationInfo != null\s*"
-                   r"&& \(mHolder\.info\.applicationInfo\.flags & ApplicationInfo\.FLAG_SYSTEM\) != 0;", t) is not None),
-    ("the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
-     lambda t: all(word in t for word in ("request.putInt(IconProtocol.KEY_RESOURCE, resource);",
-                                          "request.putIntArray(IconProtocol.KEY_KINDS, kinds);",
-                                          "request.putStringArray(IconProtocol.KEY_PATHS, paths);"))
-     and t.count("request.put") == 3 and "items.size() > IconProtocol.MAX_FILES" in t and "!ResourcePaths.hasBase(items)" in t
-     and "return mLink.render(entry.iconResource, kinds, paths);" in t
-     and 'mHolder.provider.call(new AttributionSource(android.os.Process.myUid(), "com.android.shell", null), IconProtocol.AUTHORITY, '
-         "IconProtocol.METHOD_RENDER, null, request)" in flat(t)),
-    ("each kind of file is sent as its own kind",
-     lambda t: all(f"kinds[i] = IconProtocol.KIND_{kind};" in t for kind in ("SPLIT", "LIBRARY", "OVERLAY", "BASE"))
-     and all(f"case {kind}:" in t for kind in ("SPLIT", "LIBRARY", "OVERLAY"))),
-    ("the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon",
-     lambda t: "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_ERROR) != IconProtocol.STATUS_OK" in t
-     and all(f"IconProtocol.KEY_{key}" in t for key in ("SIZE", "ADAPTIVE", "ALPHA", "PNG"))
-     and "answer == null" in t),
-    ("a provider that died is the link's to deal with: the call's death is reported as one",
-     lambda t: re.search(r"catch \(DeadObjectException dead\) \{\s*throw new ProviderLink\.ProviderDied\(dead\);\s*\}", t) is not None),
-    ("a built-in application that was never updated carries the image's build time as an input of its key",
-     lambda t: re.search(r"FLAG_SYSTEM\) != 0;", t) is not None
-     and re.search(r"long imageBuild = builtIn && \(application\.flags & ApplicationInfo\.FLAG_UPDATED_SYSTEM_APP\) == 0\s*"
-                   r"\? Build\.TIME : 0;", t) is not None
-     and re.search(r"packageInfo\.lastUpdateTime, imageBuild, info\.getIconResource\(\)", t) is not None
-     and "Math.max(" not in t),
-    ("a child that ignores termination is killed by its pid",
-     lambda t: "android.os.Process.killProcess(field.getInt(process))" in t and 'getDeclaredField("pid")' in t
-     and "destroyForcibly" not in t and "new KillByPid()" in t
-     and re.search(r"public void kill\(Process process\) throws Exception \{\s*if \(!process\.isAlive\(\)\) \{\s*return;", t)
-     is not None),
-    ("every resource file the framework adds is added",
-     lambda t: all(word in t for word in ("addAssetPathAsSharedLibrary(", "addOverlayPath(", "ResourcePaths.of(",
-                                          "application.publicSourceDir", "application.splitPublicSourceDirs",
-                                          "application.sharedLibraryFiles", "application.resourceDirs",
-                                          "application.overlayPaths"))),
-    ("a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does",
-     lambda t: re.search(r"complete = cookie != 0 \|\| item\.kind == ResourcePaths\.Kind\.OVERLAY\s*"
-                         r"\|\| item\.kind == ResourcePaths\.Kind\.LIBRARY;", t) is not None),
-    ("the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure",
-     lambda t: "systemAssetsWithoutIdmaps();" in t and "new AssetManager()" in t
-     and t.index("systemAssetsWithoutIdmaps();") < t.index("new AssetManager()")
-     and all(word in t for word in ('"/system/framework/framework-res.apk"', '"/system/framework/org.lineageos.platform-res.apk"',
-                                    '"sSystem"', '"sSystemApkAssets"', '"sSystemApkAssetsSet"',
-                                    "set.set(null, previousSet);", "array.set(null, previousArray);",
-                                    "setApkAssets(all, false)"))
-     and "ApkAssets.loadFromPath(" in t),
-    ("the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
-     lambda t: "manager.setApkAssets(all, false);" in t and "system.set(null, manager);" in t
-     and t.index("manager.setApkAssets(all, false);") < t.index("system.set(null, manager);")
-     and re.search(r"catch \(Exception \| LinkageError problem\) \{\s*restoreSystemAssets\(touched,", t) is not None
-     and re.search(r"catch \(Error problem\) \{\s*restoreSystemAssets\(touched,[^;]*;\s*"
-                   r"sSystemAssetsBuilt = false;\s*throw problem;", t) is not None
-     and re.search(r"if \(!touched\) \{\s*return;", t) is not None),
-    ("the start is run by ChildProcess", lambda t: "ChildProcess.run(AppsCommand.startArguments(" in t
-     and "ProcessBuilder" not in t and "waitFor" not in t),
+    (
+        "the foreground user's lookup fails the command",
+        lambda t: 'throw new PlatformException("the foreground user is not known"' in t,
+    ),
+    (
+        "a failed permission check fails the command",
+        lambda t: 'throw new PlatformException("a permission could not be checked"' in t,
+    ),
+    (
+        "a failed configuration read fails the command",
+        lambda t: (
+            t.count('throw new PlatformException("the system\'s configuration cannot be read"') == 2
+        ),
+    ),
+    (
+        "a package gone since the query is left out",
+        lambda t: (
+            re.search(r"if \(packageInfo == null\) \{\s*continue;", t) is not None
+            and "packageInfo == null ?" not in t
+        ),
+    ),
+    (
+        "no catch swallows a failure",
+        lambda t: (
+            re.search(r"catch \((?:Exception|RuntimeException|Throwable) \w+\) \{\s*\}", t) is None
+        ),
+    ),
+    (
+        "enabled is the resolver's answer, not the manifest flag",
+        lambda t: (
+            "isEnabled(" not in t
+            and ".enabled" not in t
+            and re.search(r"info\.exported,\s*true,\s*permitted\(", t) is not None
+        ),
+    ),
+    (
+        "the icon deadline uses the monotonic clock",
+        lambda t: "SystemClock.elapsedRealtime()" in t and "currentTimeMillis" not in t,
+    ),
+    (
+        "labels are read for a fixed configuration and the digest's locales alone",
+        lambda t: (
+            "UI_MODE_NIGHT_NO" in t
+            and "fixedConfiguration(configuration().getLocales())" in t
+            and "new Configuration(configuration())" not in t
+            and "ICON_" not in t
+        ),
+    ),
+    (
+        "no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched",
+        lambda t: all(
+            word not in t
+            for word in (
+                "Bitmap",
+                "Canvas",
+                "Drawable",
+                "getDrawable",
+                "XmlResourceParser",
+                "XmlPullParser",
+                "getXml(",
+                "openRawResource",
+                "BitmapFactory",
+                "ImageDecoder",
+                "TypedValue",
+                "getValueForDensity",
+                "getResourceTypeName",
+            )
+        ),
+    ),
+    (
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+        lambda t: (
+            "ActivityManager.getService().getContentProviderExternal( IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)"
+            in flat(t)
+            and "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)" in t
+            and "private final IBinder mToken = new Binder();" in t
+            and "mLink = new ProviderLink(new ActivityManagerTransport(), user);" in t
+            and "public AppsCommand.Renderer openRenderer(int user) throws Exception { return new ProviderRenderer(user);"
+            in flat(t)
+            and "public void close() { mLink.close();" in flat(t)
+            and "mUser" not in t
+            and "platform.currentUser()" not in t
+        ),
+    ),
+    (
+        "a holder with no provider is released and is no provider",
+        lambda t: (
+            re.search(
+                r"if \(holder == null\) \{\s*return null;\s*\}\s*if \(holder\.provider == null\) \{\s*release\(user\);\s*"
+                r"return null;\s*\}",
+                t,
+            )
+            is not None
+        ),
+    ),
+    (
+        "who answered is read from the holder: package, class and whether it is a system application",
+        lambda t: (
+            "mHolder.info == null ? null : mHolder.info.packageName;" in t
+            and "mHolder.info == null ? null : mHolder.info.name;" in t
+            and re.search(
+                r"mHolder\.info != null && mHolder\.info\.applicationInfo != null\s*"
+                r"&& \(mHolder\.info\.applicationInfo\.flags & ApplicationInfo\.FLAG_SYSTEM\) != 0;",
+                t,
+            )
+            is not None
+        ),
+    ),
+    (
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+        lambda t: (
+            all(
+                word in t
+                for word in (
+                    "request.putInt(IconProtocol.KEY_RESOURCE, resource);",
+                    "request.putIntArray(IconProtocol.KEY_KINDS, kinds);",
+                    "request.putStringArray(IconProtocol.KEY_PATHS, paths);",
+                )
+            )
+            and t.count("request.put") == 3
+            and "items.size() > IconProtocol.MAX_FILES" in t
+            and "!ResourcePaths.hasBase(items)" in t
+            and "return mLink.render(entry.iconResource, kinds, paths);" in t
+            and 'mHolder.provider.call(new AttributionSource(android.os.Process.myUid(), "com.android.shell", null), IconProtocol.AUTHORITY, '
+            "IconProtocol.METHOD_RENDER, null, request)"
+            in flat(t)
+        ),
+    ),
+    (
+        "each kind of file is sent as its own kind",
+        lambda t: (
+            all(
+                f"kinds[i] = IconProtocol.KIND_{kind};" in t
+                for kind in ("SPLIT", "LIBRARY", "OVERLAY", "BASE")
+            )
+            and all(f"case {kind}:" in t for kind in ("SPLIT", "LIBRARY", "OVERLAY"))
+        ),
+    ),
+    (
+        "the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon",
+        lambda t: (
+            "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_ERROR) != IconProtocol.STATUS_OK"
+            in t
+            and all(f"IconProtocol.KEY_{key}" in t for key in ("SIZE", "ADAPTIVE", "ALPHA", "PNG"))
+            and "answer == null" in t
+        ),
+    ),
+    (
+        "a provider that died is the link's to deal with: the call's death is reported as one",
+        lambda t: (
+            re.search(
+                r"catch \(DeadObjectException dead\) \{\s*throw new ProviderLink\.ProviderDied\(dead\);\s*\}",
+                t,
+            )
+            is not None
+        ),
+    ),
+    (
+        "a built-in application that was never updated carries the image's build time as an input of its key",
+        lambda t: (
+            re.search(r"FLAG_SYSTEM\) != 0;", t) is not None
+            and re.search(
+                r"long imageBuild = builtIn && \(application\.flags & ApplicationInfo\.FLAG_UPDATED_SYSTEM_APP\) == 0\s*"
+                r"\? Build\.TIME : 0;",
+                t,
+            )
+            is not None
+            and re.search(r"packageInfo\.lastUpdateTime, imageBuild, info\.getIconResource\(\)", t)
+            is not None
+            and "Math.max(" not in t
+        ),
+    ),
+    (
+        "a child that ignores termination is killed by its pid",
+        lambda t: (
+            "android.os.Process.killProcess(field.getInt(process))" in t
+            and 'getDeclaredField("pid")' in t
+            and "destroyForcibly" not in t
+            and "new KillByPid()" in t
+            and re.search(
+                r"public void kill\(Process process\) throws Exception \{\s*if \(!process\.isAlive\(\)\) \{\s*return;",
+                t,
+            )
+            is not None
+        ),
+    ),
+    (
+        "every resource file the framework adds is added",
+        lambda t: all(
+            word in t
+            for word in (
+                "addAssetPathAsSharedLibrary(",
+                "addOverlayPath(",
+                "ResourcePaths.of(",
+                "application.publicSourceDir",
+                "application.splitPublicSourceDirs",
+                "application.sharedLibraryFiles",
+                "application.resourceDirs",
+                "application.overlayPaths",
+            )
+        ),
+    ),
+    (
+        "a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does",
+        lambda t: (
+            re.search(
+                r"complete = cookie != 0 \|\| item\.kind == ResourcePaths\.Kind\.OVERLAY\s*"
+                r"\|\| item\.kind == ResourcePaths\.Kind\.LIBRARY;",
+                t,
+            )
+            is not None
+        ),
+    ),
+    (
+        "the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure",
+        lambda t: (
+            "systemAssetsWithoutIdmaps();" in t
+            and "new AssetManager()" in t
+            and t.index("systemAssetsWithoutIdmaps();") < t.index("new AssetManager()")
+            and all(
+                word in t
+                for word in (
+                    '"/system/framework/framework-res.apk"',
+                    '"/system/framework/org.lineageos.platform-res.apk"',
+                    '"sSystem"',
+                    '"sSystemApkAssets"',
+                    '"sSystemApkAssetsSet"',
+                    "set.set(null, previousSet);",
+                    "array.set(null, previousArray);",
+                    "setApkAssets(all, false)",
+                )
+            )
+            and "ApkAssets.loadFromPath(" in t
+        ),
+    ),
+    (
+        "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
+        lambda t: (
+            "manager.setApkAssets(all, false);" in t
+            and "system.set(null, manager);" in t
+            and t.index("manager.setApkAssets(all, false);") < t.index("system.set(null, manager);")
+            and re.search(
+                r"catch \(Exception \| LinkageError problem\) \{\s*restoreSystemAssets\(touched,", t
+            )
+            is not None
+            and re.search(
+                r"catch \(Error problem\) \{\s*restoreSystemAssets\(touched,[^;]*;\s*"
+                r"sSystemAssetsBuilt = false;\s*throw problem;",
+                t,
+            )
+            is not None
+            and re.search(r"if \(!touched\) \{\s*return;", t) is not None
+        ),
+    ),
+    (
+        "the start is run by ChildProcess",
+        lambda t: (
+            "ChildProcess.run(AppsCommand.startArguments(" in t
+            and "ProcessBuilder" not in t
+            and "waitFor" not in t
+        ),
+    ),
 ]
 
 PLATFORM_MUTATIONS = [
-    ("system-assets-left-to-the-framework",
-     "            systemAssetsWithoutIdmaps();\n            AssetManager assets = new AssetManager();",
-     "            AssetManager assets = new AssetManager();",
-     "the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure"),
-    ("system-assets-built-too-late",
-     "            systemAssetsWithoutIdmaps();\n            AssetManager assets = new AssetManager();",
-     "            AssetManager assets = new AssetManager();\n            systemAssetsWithoutIdmaps();",
-     "the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure"),
-    ("system-assets-failure-keeps-a-half-built-state",
-     "        } catch (Exception | LinkageError problem) {\n            restoreSystemAssets(touched, array, previousArray, set, previousSet);\n        } catch (Error problem) {",
-     "        } catch (Exception | LinkageError problem) {\n        } catch (Error problem) {",
-     "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back"),
-    ("system-assets-published-before-they-have-their-assets",
-     "            manager.setApkAssets(all, false);\n            system.set(null, manager);",
-     "            system.set(null, manager);\n            manager.setApkAssets(all, false);",
-     "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back"),
-    ("system-assets-allocation-failure-left-half-built",
-     "        } catch (Error problem) {\n            restoreSystemAssets(touched, array, previousArray, set, previousSet);\n            sSystemAssetsBuilt = false;\n            throw problem;\n        }",
-     "        }",
-     "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back"),
-    ("system-assets-restored-before-they-were-touched",
-     "        if (!touched) {\n            return;\n        }\n",
-     "",
-     "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back"),
-    ("foreground-user-substituted",
-     "throw new PlatformException(\"the foreground user is not known\", problem);",
-     "return android.os.UserHandle.myUserId();",
-     "no substitute for the foreground user"),
-    ("locales-default-substituted",
-     "throw new PlatformException(\"the system's configuration cannot be read\", problem);",
-     "return new Configuration();",
-     "a failed configuration read fails the command"),
-    ("permission-check-swallowed",
-     "throw new PlatformException(\"a permission could not be checked\", problem);",
-     "known = false;",
-     "a failed permission check fails the command"),
-    ("vanished-package-listed",
-     "            if (packageInfo == null) {\n                continue; // removed since the query\n            }\n",
-     "",
-     "a package gone since the query is left out"),
-    ("manifest-enabled-flag-read",
-     "info.exported, true, permitted(info.permission)",
-     "info.exported, info.isEnabled(), permitted(info.permission)",
-     "enabled is the resolver's answer, not the manifest flag"),
-    ("wall-clock-for-the-deadline",
-     "return SystemClock.elapsedRealtime();",
-     "return System.currentTimeMillis();",
-     "the icon deadline uses the monotonic clock"),
-    ("label-read-for-the-device-configuration",
-     "fixedConfiguration(configuration().getLocales())",
-     "new Configuration(configuration())",
-     "labels are read for a fixed configuration and the digest's locales alone"),
-    ("image-build-left-out-of-the-icon-key",
-     "packageInfo.lastUpdateTime, imageBuild, info.getIconResource()",
-     "packageInfo.lastUpdateTime, 0, info.getIconResource()",
-     "a built-in application that was never updated carries the image's build time as an input of its key"),
-    ("image-build-merged-into-the-update-time",
-     "packageInfo.lastUpdateTime, imageBuild, info.getIconResource()",
-     "Math.max(packageInfo.lastUpdateTime, imageBuild), 0, info.getIconResource()",
-     "a built-in application that was never updated carries the image's build time as an input of its key"),
-    ("updated-built-in-also-takes-the-image-build",
-     "long imageBuild = builtIn && (application.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0\n"
-     "                    ? Build.TIME : 0;",
-     "long imageBuild = builtIn ? Build.TIME : 0;",
-     "a built-in application that was never updated carries the image's build time as an input of its key"),
-    ("kill-by-destroyForcibly",
-     "android.os.Process.killProcess(field.getInt(process));",
-     "process.destroyForcibly();",
-     "a child that ignores termination is killed by its pid"),
-    ("kill-by-pid-without-the-alive-check",
-     "            if (!process.isAlive()) {\n                return; // a number that was the child's may be another process's now\n            }\n",
-     "",
-     "a child that ignores termination is killed by its pid"),
-    ("kill-not-passed-to-the-child-run",
-     "OUTPUT_LIMIT, new KillByPid());",
-     "OUTPUT_LIMIT, process -> { });",
-     "a child that ignores termination is killed by its pid"),
-    ("overlays-not-added",
-     "cookie = assets.addOverlayPath(item.path);",
-     "cookie = 1;",
-     "every resource file the framework adds is added"),
-    ("split-failure-ignored",
-     "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY\n                        || item.kind == ResourcePaths.Kind.LIBRARY;",
-     "complete = true;",
-     "a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does"),
-    ("library-failure-fails-the-package",
-     "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY\n                        || item.kind == ResourcePaths.Kind.LIBRARY;",
-     "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY;",
-     "a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does"),
-    ("start-waits-before-reading",
-     "ChildProcess.run(AppsCommand.startArguments(user, component),",
-     "new ProcessBuilder(AppsCommand.startArguments(user, component)).start().waitFor(); ChildProcess.run(AppsCommand.startArguments(user, component),",
-     "the start is run by ChildProcess"),
-    ("renderer-reads-the-icon-in-the-shell",
-     "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
-     "    private static android.graphics.Bitmap decoded(byte[] bytes) {\n        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);\n    }\n\n"
-     "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
-     "no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched"),
-    ("renderer-parses-xml-in-the-shell",
-     "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
-     "    private static Object parsed(Resources resources, int id) throws Exception {\n        return resources.getXml(id);\n    }\n\n"
-     "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
-     "no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched"),
-    ("provider-held-for-another-user",
-     "IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)",
-     "IconProtocol.AUTHORITY, 0, mToken, AppsCommand.NAME)",
-     "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released"),
-    ("provider-released-for-another-user",
-     "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)",
-     "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, 0)",
-     "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released"),
-    ("provider-never-released",
-     "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)",
-     "getContentProviderExternal(IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)",
-     "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released"),
-    ("renderer-close-does-not-release",
-     "        public void close() {\n            mLink.close();",
-     "        public void close() {\n            mLink.hashCode();",
-     "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released"),
-    ("renderer-takes-the-foreground-user-again",
-     "mLink = new ProviderLink(new ActivityManagerTransport(), user);",
-     "mLink = new ProviderLink(new ActivityManagerTransport(), ActivityManager.getCurrentUser());",
-     "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released"),
-    ("holder-without-a-provider-is-kept",
-     "            if (holder.provider == null) {\n                release(user);\n                return null;\n            }\n",
-     "",
-     "a holder with no provider is released and is no provider"),
-    ("holder-without-a-provider-is-not-released",
-     "                release(user);\n                return null;",
-     "                return null;",
-     "a holder with no provider is released and is no provider"),
-    ("null-holder-passes",
-     "            if (holder == null) {\n                return null;\n            }\n", "",
-     "a holder with no provider is released and is no provider"),
-    ("package-is-not-read-from-the-holder",
-     "mHolder.info == null ? null : mHolder.info.packageName;",
-     "IconProtocol.PACKAGE;",
-     "who answered is read from the holder: package, class and whether it is a system application"),
-    ("class-is-not-read-from-the-holder",
-     "mHolder.info == null ? null : mHolder.info.name;",
-     "IconProtocol.PROVIDER_CLASS;",
-     "who answered is read from the holder: package, class and whether it is a system application"),
-    ("provenance-is-not-read-from-the-holder",
-     "&& (mHolder.info.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;",
-     "&& mHolder.info.applicationInfo.flags != 0;",
-     "who answered is read from the holder: package, class and whether it is a system application"),
-    ("request-leaves-out-the-resource",
-     "            request.putInt(IconProtocol.KEY_RESOURCE, resource);\n", "",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("request-carries-the-label-too",
-     "            request.putIntArray(IconProtocol.KEY_KINDS, kinds);",
-     "            request.putIntArray(IconProtocol.KEY_KINDS, kinds);\n            request.putString(\"label\", \"x\");",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("request-unbounded",
-     "|| items.size() > IconProtocol.MAX_FILES", "",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("request-without-a-base-check",
-     "if (!ResourcePaths.hasBase(items) ||", "if (",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("request-called-as-another-package",
-     "\"com.android.shell\", null)", "\"android\", null)",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("request-for-another-resource",
-     "return mLink.render(entry.iconResource, kinds, paths);", "return mLink.render(0, kinds, paths);",
-     "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them"),
-    ("overlays-sent-as-splits",
-     "                    case OVERLAY:\n                        kinds[i] = IconProtocol.KIND_OVERLAY;",
-     "                    case OVERLAY:\n                        kinds[i] = IconProtocol.KIND_SPLIT;",
-     "each kind of file is sent as its own kind"),
-    ("libraries-sent-as-overlays",
-     "                    case LIBRARY:\n                        kinds[i] = IconProtocol.KIND_LIBRARY;",
-     "                    case LIBRARY:\n                        kinds[i] = IconProtocol.KIND_OVERLAY;",
-     "each kind of file is sent as its own kind"),
-    ("an-answer-that-is-not-ok-is-taken",
-     "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_ERROR) != IconProtocol.STATUS_OK",
-     "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_OK) != IconProtocol.STATUS_OK",
-     "the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon"),
-    ("a-missing-answer-is-taken",
-     "answer == null ||", "",
-     "the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon"),
-    ("a-dead-provider-is-no-death",
-     "                throw new ProviderLink.ProviderDied(dead);\n",
-     "                return null;\n",
-     "a provider that died is the link's to deal with: the call's death is reported as one"),
+    (
+        "system-assets-left-to-the-framework",
+        "            systemAssetsWithoutIdmaps();\n            AssetManager assets = new AssetManager();",
+        "            AssetManager assets = new AssetManager();",
+        "the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure",
+    ),
+    (
+        "system-assets-built-too-late",
+        "            systemAssetsWithoutIdmaps();\n            AssetManager assets = new AssetManager();",
+        "            AssetManager assets = new AssetManager();\n            systemAssetsWithoutIdmaps();",
+        "the system assets are built, without the framework's overlay idmaps, before the first AssetManager, and restored on failure",
+    ),
+    (
+        "system-assets-failure-keeps-a-half-built-state",
+        "        } catch (Exception | LinkageError problem) {\n            restoreSystemAssets(touched, array, previousArray, set, previousSet);\n        } catch (Error problem) {",
+        "        } catch (Exception | LinkageError problem) {\n        } catch (Error problem) {",
+        "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
+    ),
+    (
+        "system-assets-published-before-they-have-their-assets",
+        "            manager.setApkAssets(all, false);\n            system.set(null, manager);",
+        "            system.set(null, manager);\n            manager.setApkAssets(all, false);",
+        "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
+    ),
+    (
+        "system-assets-allocation-failure-left-half-built",
+        "        } catch (Error problem) {\n            restoreSystemAssets(touched, array, previousArray, set, previousSet);\n            sSystemAssetsBuilt = false;\n            throw problem;\n        }",
+        "        }",
+        "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
+    ),
+    (
+        "system-assets-restored-before-they-were-touched",
+        "        if (!touched) {\n            return;\n        }\n",
+        "",
+        "the system AssetManager is published last, and any failure, an allocation failure too, puts the statics back",
+    ),
+    (
+        "foreground-user-substituted",
+        'throw new PlatformException("the foreground user is not known", problem);',
+        "return android.os.UserHandle.myUserId();",
+        "no substitute for the foreground user",
+    ),
+    (
+        "locales-default-substituted",
+        'throw new PlatformException("the system\'s configuration cannot be read", problem);',
+        "return new Configuration();",
+        "a failed configuration read fails the command",
+    ),
+    (
+        "permission-check-swallowed",
+        'throw new PlatformException("a permission could not be checked", problem);',
+        "known = false;",
+        "a failed permission check fails the command",
+    ),
+    (
+        "vanished-package-listed",
+        "            if (packageInfo == null) {\n                continue; // removed since the query\n            }\n",
+        "",
+        "a package gone since the query is left out",
+    ),
+    (
+        "manifest-enabled-flag-read",
+        "info.exported, true, permitted(info.permission)",
+        "info.exported, info.isEnabled(), permitted(info.permission)",
+        "enabled is the resolver's answer, not the manifest flag",
+    ),
+    (
+        "wall-clock-for-the-deadline",
+        "return SystemClock.elapsedRealtime();",
+        "return System.currentTimeMillis();",
+        "the icon deadline uses the monotonic clock",
+    ),
+    (
+        "label-read-for-the-device-configuration",
+        "fixedConfiguration(configuration().getLocales())",
+        "new Configuration(configuration())",
+        "labels are read for a fixed configuration and the digest's locales alone",
+    ),
+    (
+        "image-build-left-out-of-the-icon-key",
+        "packageInfo.lastUpdateTime, imageBuild, info.getIconResource()",
+        "packageInfo.lastUpdateTime, 0, info.getIconResource()",
+        "a built-in application that was never updated carries the image's build time as an input of its key",
+    ),
+    (
+        "image-build-merged-into-the-update-time",
+        "packageInfo.lastUpdateTime, imageBuild, info.getIconResource()",
+        "Math.max(packageInfo.lastUpdateTime, imageBuild), 0, info.getIconResource()",
+        "a built-in application that was never updated carries the image's build time as an input of its key",
+    ),
+    (
+        "updated-built-in-also-takes-the-image-build",
+        "long imageBuild = builtIn && (application.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0\n"
+        "                    ? Build.TIME : 0;",
+        "long imageBuild = builtIn ? Build.TIME : 0;",
+        "a built-in application that was never updated carries the image's build time as an input of its key",
+    ),
+    (
+        "kill-by-destroyForcibly",
+        "android.os.Process.killProcess(field.getInt(process));",
+        "process.destroyForcibly();",
+        "a child that ignores termination is killed by its pid",
+    ),
+    (
+        "kill-by-pid-without-the-alive-check",
+        "            if (!process.isAlive()) {\n                return; // a number that was the child's may be another process's now\n            }\n",
+        "",
+        "a child that ignores termination is killed by its pid",
+    ),
+    (
+        "kill-not-passed-to-the-child-run",
+        "OUTPUT_LIMIT, new KillByPid());",
+        "OUTPUT_LIMIT, process -> { });",
+        "a child that ignores termination is killed by its pid",
+    ),
+    (
+        "overlays-not-added",
+        "cookie = assets.addOverlayPath(item.path);",
+        "cookie = 1;",
+        "every resource file the framework adds is added",
+    ),
+    (
+        "split-failure-ignored",
+        "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY\n                        || item.kind == ResourcePaths.Kind.LIBRARY;",
+        "complete = true;",
+        "a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does",
+    ),
+    (
+        "library-failure-fails-the-package",
+        "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY\n                        || item.kind == ResourcePaths.Kind.LIBRARY;",
+        "complete = cookie != 0 || item.kind == ResourcePaths.Kind.OVERLAY;",
+        "a base or split that cannot be added leaves the resources unopened; a library or overlay is skipped, as the framework does",
+    ),
+    (
+        "start-waits-before-reading",
+        "ChildProcess.run(AppsCommand.startArguments(user, component),",
+        "new ProcessBuilder(AppsCommand.startArguments(user, component)).start().waitFor(); ChildProcess.run(AppsCommand.startArguments(user, component),",
+        "the start is run by ChildProcess",
+    ),
+    (
+        "renderer-reads-the-icon-in-the-shell",
+        "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
+        "    private static android.graphics.Bitmap decoded(byte[] bytes) {\n        return android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length);\n    }\n\n"
+        "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
+        "no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched",
+    ),
+    (
+        "renderer-parses-xml-in-the-shell",
+        "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
+        "    private static Object parsed(Resources resources, int id) throws Exception {\n        return resources.getXml(id);\n    }\n\n"
+        "    private static final class ProviderRenderer implements AppsCommand.Renderer {",
+        "no icon is drawn, decoded or parsed in this process: no image, drawable, canvas or XML of an application is touched",
+    ),
+    (
+        "provider-held-for-another-user",
+        "IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)",
+        "IconProtocol.AUTHORITY, 0, mToken, AppsCommand.NAME)",
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+    ),
+    (
+        "provider-released-for-another-user",
+        "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)",
+        "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, 0)",
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+    ),
+    (
+        "provider-never-released",
+        "removeContentProviderExternalAsUser(IconProtocol.AUTHORITY, mToken, user)",
+        "getContentProviderExternal(IconProtocol.AUTHORITY, user, mToken, AppsCommand.NAME)",
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+    ),
+    (
+        "renderer-close-does-not-release",
+        "        public void close() {\n            mLink.close();",
+        "        public void close() {\n            mLink.hashCode();",
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+    ),
+    (
+        "renderer-takes-the-foreground-user-again",
+        "mLink = new ProviderLink(new ActivityManagerTransport(), user);",
+        "mLink = new ProviderLink(new ActivityManagerTransport(), ActivityManager.getCurrentUser());",
+        "the icon renderer's provider is held through the activity manager, for the user the command was opened for, and released",
+    ),
+    (
+        "holder-without-a-provider-is-kept",
+        "            if (holder.provider == null) {\n                release(user);\n                return null;\n            }\n",
+        "",
+        "a holder with no provider is released and is no provider",
+    ),
+    (
+        "holder-without-a-provider-is-not-released",
+        "                release(user);\n                return null;",
+        "                return null;",
+        "a holder with no provider is released and is no provider",
+    ),
+    (
+        "null-holder-passes",
+        "            if (holder == null) {\n                return null;\n            }\n",
+        "",
+        "a holder with no provider is released and is no provider",
+    ),
+    (
+        "package-is-not-read-from-the-holder",
+        "mHolder.info == null ? null : mHolder.info.packageName;",
+        "IconProtocol.PACKAGE;",
+        "who answered is read from the holder: package, class and whether it is a system application",
+    ),
+    (
+        "class-is-not-read-from-the-holder",
+        "mHolder.info == null ? null : mHolder.info.name;",
+        "IconProtocol.PROVIDER_CLASS;",
+        "who answered is read from the holder: package, class and whether it is a system application",
+    ),
+    (
+        "provenance-is-not-read-from-the-holder",
+        "&& (mHolder.info.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;",
+        "&& mHolder.info.applicationInfo.flags != 0;",
+        "who answered is read from the holder: package, class and whether it is a system application",
+    ),
+    (
+        "request-leaves-out-the-resource",
+        "            request.putInt(IconProtocol.KEY_RESOURCE, resource);\n",
+        "",
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "request-carries-the-label-too",
+        "            request.putIntArray(IconProtocol.KEY_KINDS, kinds);",
+        '            request.putIntArray(IconProtocol.KEY_KINDS, kinds);\n            request.putString("label", "x");',
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "request-unbounded",
+        "|| items.size() > IconProtocol.MAX_FILES",
+        "",
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "request-without-a-base-check",
+        "if (!ResourcePaths.hasBase(items) ||",
+        "if (",
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "request-called-as-another-package",
+        '"com.android.shell", null)',
+        '"android", null)',
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "request-for-another-resource",
+        "return mLink.render(entry.iconResource, kinds, paths);",
+        "return mLink.render(0, kinds, paths);",
+        "the request is the icon's resource id and the files, and nothing else, as the renderer's protocol names them",
+    ),
+    (
+        "overlays-sent-as-splits",
+        "                    case OVERLAY:\n                        kinds[i] = IconProtocol.KIND_OVERLAY;",
+        "                    case OVERLAY:\n                        kinds[i] = IconProtocol.KIND_SPLIT;",
+        "each kind of file is sent as its own kind",
+    ),
+    (
+        "libraries-sent-as-overlays",
+        "                    case LIBRARY:\n                        kinds[i] = IconProtocol.KIND_LIBRARY;",
+        "                    case LIBRARY:\n                        kinds[i] = IconProtocol.KIND_OVERLAY;",
+        "each kind of file is sent as its own kind",
+    ),
+    (
+        "an-answer-that-is-not-ok-is-taken",
+        "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_ERROR) != IconProtocol.STATUS_OK",
+        "answer.getInt(IconProtocol.KEY_STATUS, IconProtocol.STATUS_OK) != IconProtocol.STATUS_OK",
+        "the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon",
+    ),
+    (
+        "a-missing-answer-is-taken",
+        "answer == null ||",
+        "",
+        "the answer is the status, the size and the two flags, and the bytes, and an answer that is not ok is no icon",
+    ),
+    (
+        "a-dead-provider-is-no-death",
+        "                throw new ProviderLink.ProviderDied(dead);\n",
+        "                return null;\n",
+        "a provider that died is the link's to deal with: the call's death is reported as one",
+    ),
 ]
 
 
@@ -798,8 +1500,15 @@ def jdk_tool(name: str) -> str | None:
     path = shutil.which(name)
     if path is None:
         return None
-    probe = subprocess.run([path, "-version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+    probe = subprocess.run(
+        [path, "-version"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     return path if probe.returncode == 0 else None
 
 
@@ -827,9 +1536,16 @@ def _ps(arguments: list[str], limit: float) -> str:
     failure = ""
     for attempt in range(3):
         try:
-            done = subprocess.run(["ps", *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True, errors="replace",
-                                  timeout=max(0.5, end - time.monotonic()), check=False)
+            done = subprocess.run(
+                ["ps", *arguments],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                timeout=max(0.5, end - time.monotonic()),
+                check=False,
+            )
         except (subprocess.TimeoutExpired, OSError) as problem:
             failure = str(problem)
         else:
@@ -962,8 +1678,13 @@ def run_owned(argv: list[str], timeout: float, settle: float = 5.0) -> tuple[int
         with _OWNED_LOCK:
             if _STOPPED:
                 raise KeyboardInterrupt("the driver was interrupted")
-            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
             _OWNED_GROUPS.add(process.pid)
         pipe = _Pipe(process.stdout)
         deadline = time.monotonic() + timeout
@@ -1016,9 +1737,12 @@ def check_leftover_detection() -> int:
     """
     stubborn = 'echo $$ > "$1"; trap "" TERM; exec sleep 600'  # one process: exec keeps the pid and the ignored signal
     # A leader that ends when the process it left has written its pid (so the pid is there whatever the check does).
-    leaves_one = (f"sh -c '{stubborn}' sh \"$1\" </dev/null >/dev/null 2>&1 & "
-                  'until [ -s "$1" ]; do sleep 0.05; done; exit 0')
+    leaves_one = (
+        f"sh -c '{stubborn}' sh \"$1\" </dev/null >/dev/null 2>&1 & "
+        'until [ -s "$1" ]; do sleep 0.05; done; exit 0'
+    )
     with tempfile.TemporaryDirectory(prefix="uml-leftover-check-") as directory:
+
         def fixture(name: str) -> pathlib.Path:
             return pathlib.Path(directory) / name
 
@@ -1030,24 +1754,48 @@ def check_leftover_detection() -> int:
 
         left_behind = fixture("left")
         status, _, problems = run_owned(
-            ["/bin/sh", "-c", leaves_one, "sh", str(left_behind)],
-            30, settle=0.5)
+            ["/bin/sh", "-c", leaves_one, "sh", str(left_behind)], 30, settle=0.5
+        )
         pid = pid_of(left_behind)
-        if (status != 0 or pid is None or not any(line.startswith(f"pid {pid}: ") for line in problems)
-                or any("could not" in line for line in problems) or not _gone(pid)):
-            print(f"FAIL: a process left behind is not reported and ended (status {status}, pid {pid}): {problems}",
-                  file=sys.stderr)
+        if (
+            status != 0
+            or pid is None
+            or not any(line.startswith(f"pid {pid}: ") for line in problems)
+            or any("could not" in line for line in problems)
+            or not _gone(pid)
+        ):
+            print(
+                f"FAIL: a process left behind is not reported and ended (status {status}, pid {pid}): {problems}",
+                file=sys.stderr,
+            )
             return 1
 
         transient = fixture("transient")
         begin = time.monotonic()
         status, _, problems = run_owned(
-            ["/bin/sh", "-c", 'sleep 2 </dev/null >/dev/null 2>&1 & echo $! > "$1"; exit 0', "sh", str(transient)],
-            30, settle=5.0)
+            [
+                "/bin/sh",
+                "-c",
+                'sleep 2 </dev/null >/dev/null 2>&1 & echo $! > "$1"; exit 0',
+                "sh",
+                str(transient),
+            ],
+            30,
+            settle=5.0,
+        )
         pid = pid_of(transient)
-        if (status != 0 or problems or pid is None or time.monotonic() - begin < 1.0 or not _gone(pid)):
-            print(f"FAIL: a process that ends by itself is reported, or was not waited for (status {status}, pid "
-                  f"{pid}, {time.monotonic() - begin:.1f} s): {problems}", file=sys.stderr)
+        if (
+            status != 0
+            or problems
+            or pid is None
+            or time.monotonic() - begin < 1.0
+            or not _gone(pid)
+        ):
+            print(
+                f"FAIL: a process that ends by itself is reported, or was not waited for (status {status}, pid "
+                f"{pid}, {time.monotonic() - begin:.1f} s): {problems}",
+                file=sys.stderr,
+            )
             return 1
 
         timed_out = fixture("timeout")
@@ -1056,7 +1804,10 @@ def check_leftover_detection() -> int:
         except subprocess.TimeoutExpired:
             pid = pid_of(timed_out)
             if pid is None or not _gone(pid):
-                print(f"FAIL: a run that timed out left its process behind (pid {pid})", file=sys.stderr)
+                print(
+                    f"FAIL: a run that timed out left its process behind (pid {pid})",
+                    file=sys.stderr,
+                )
                 return 1
         else:
             print("FAIL: a run that outlasts its timeout does not raise", file=sys.stderr)
@@ -1076,14 +1827,25 @@ def check_leftover_detection() -> int:
         globals()["live_members"] = late_scan
         try:
             status, _, problems = run_owned(
-                ["/bin/sh", "-c", 'sleep 1 </dev/null >/dev/null 2>&1 & echo $! > "$1"; exit 0', "sh", str(late)],
-                30, settle=2.0)
+                [
+                    "/bin/sh",
+                    "-c",
+                    'sleep 1 </dev/null >/dev/null 2>&1 & echo $! > "$1"; exit 0',
+                    "sh",
+                    str(late),
+                ],
+                30,
+                settle=2.0,
+            )
         finally:
             globals()["live_members"] = real_live
         pid = pid_of(late)
         if status != 0 or problems or pid is None or not _gone(pid):
-            print(f"FAIL: a scan that came back late decided what is left, though its process had ended by itself "
-                  f"(status {status}, pid {pid}): {problems}", file=sys.stderr)
+            print(
+                f"FAIL: a scan that came back late decided what is left, though its process had ended by itself "
+                f"(status {status}, pid {pid}): {problems}",
+                file=sys.stderr,
+            )
             return 1
 
         blind = fixture("blind")
@@ -1095,20 +1857,27 @@ def check_leftover_detection() -> int:
         globals()["_ps"] = failing_ps
         try:
             status, _, problems = run_owned(
-                ["/bin/sh", "-c", leaves_one, "sh", str(blind)],
-                30, settle=0.5)
+                ["/bin/sh", "-c", leaves_one, "sh", str(blind)], 30, settle=0.5
+            )
         finally:
             globals()["_ps"] = real_ps
         pid = pid_of(blind)
-        if not any("could not be checked" in line for line in problems) or pid is None or not _gone(pid):
-            print(f"FAIL: a listing that fails is taken for an empty group, or the group is left (pid {pid}): {problems}",
-                  file=sys.stderr)
+        if (
+            not any("could not be checked" in line for line in problems)
+            or pid is None
+            or not _gone(pid)
+        ):
+            print(
+                f"FAIL: a listing that fails is taken for an empty group, or the group is left (pid {pid}): {problems}",
+                file=sys.stderr,
+            )
             return 1
     return 0
 
 
-def compile_and_run(javac: str, java: str, scratch: pathlib.Path,
-                    sources: list[pathlib.Path]) -> tuple[int, str, list[str]]:
+def compile_and_run(
+    javac: str, java: str, scratch: pathlib.Path, sources: list[pathlib.Path]
+) -> tuple[int, str, list[str]]:
     """Compiles the sources and the test and runs it: (status, output, problems). The test's rows start real
     processes; the problems are those of run_owned (processes still alive when it has ended, which are ended)."""
     classes = scratch / "classes"
@@ -1116,14 +1885,37 @@ def compile_and_run(javac: str, java: str, scratch: pathlib.Path,
         shutil.rmtree(classes)
     classes.mkdir(parents=True)
     compiled = subprocess.run(
-        [javac, "-Xlint:all", "-Werror", "-encoding", "UTF-8", "-d", str(classes),
-         *(str(path) for path in sources), str(TEST)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=240,
-        check=False)
+        [
+            javac,
+            "-Xlint:all",
+            "-Werror",
+            "-encoding",
+            "UTF-8",
+            "-d",
+            str(classes),
+            *(str(path) for path in sources),
+            str(TEST),
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=240,
+        check=False,
+    )
     if compiled.returncode != 0:
         return -1, f"javac:\n{compiled.stdout}", []
-    return run_owned([java, "-Xmx64m", "-Dfile.encoding=UTF-8", "-cp", str(classes),
-                      "com.kernarium.apps.AppsCommandTest"], 120)
+    return run_owned(
+        [
+            java,
+            "-Xmx64m",
+            "-Dfile.encoding=UTF-8",
+            "-cp",
+            str(classes),
+            "com.kernarium.apps.AppsCommandTest",
+        ],
+        120,
+    )
 
 
 def failed_rows(output: str) -> set[str]:
@@ -1132,20 +1924,29 @@ def failed_rows(output: str) -> set[str]:
 
 def unchecked_rows(output: str) -> set[str]:
     """The rows that could not check their processes (their listing failed every attempt): an error of the run."""
-    return {m.group(1) for m in re.finditer(r"^ERROR ([a-z0-9-]+): could not be checked", output, re.MULTILINE)}
+    return {
+        m.group(1)
+        for m in re.finditer(r"^ERROR ([a-z0-9-]+): could not be checked", output, re.MULTILINE)
+    }
 
 
-def judge_mutant(name: str, source: str, must_fail: set[str], status: int, output: str) -> tuple[bool, str]:
+def judge_mutant(
+    name: str, source: str, must_fail: set[str], status: int, output: str
+) -> tuple[bool, str]:
     """(caught, the line to print) for one mutant's run. A row that could not be checked is an error of the run and
     never a catch, whatever the other rows say: the run did not look at everything it is there to look at."""
     unchecked = unchecked_rows(output)
     if unchecked:
-        return False, (f"FAIL: mutation {name} ({source}): the rows {sorted(unchecked)} could not check their processes "
-                       f"(an error of the run, not a catch; the end of its output:\n{output[-1500:]})")
+        return False, (
+            f"FAIL: mutation {name} ({source}): the rows {sorted(unchecked)} could not check their processes "
+            f"(an error of the run, not a catch; the end of its output:\n{output[-1500:]})"
+        )
     missed = must_fail - failed_rows(output)
     if status == 0 or missed:
-        return False, (f"FAIL: mutation {name} ({source}) was not caught by {sorted(missed) or 'any row'} "
-                       f"(status {status}; the end of its output:\n{output[-1500:]})")
+        return False, (
+            f"FAIL: mutation {name} ({source}) was not caught by {sorted(missed) or 'any row'} "
+            f"(status {status}; the end of its output:\n{output[-1500:]})"
+        )
     return True, f"mutation {name}: caught by {sorted(failed_rows(output) & must_fail)}"
 
 
@@ -1154,12 +1955,31 @@ def check_judging() -> int:
     behaviour-preserving mutant whose only failure is a listing that failed every attempt)."""
     must = {"row-a"}
     caught = judge_mutant("m", "S.java", must, 1, "ok row-b\nFAIL row-a: wrong\nFAILED 1\n")
-    errored = judge_mutant("m", "S.java", must, 1, "ERROR row-a: could not be checked: the processes of this JVM could "
-                           "not be listed (java.lang.RuntimeException: Cannot allocate memory)\nFAILED 1\n")
-    errored_too = judge_mutant("m", "S.java", must, 1, "FAIL row-a: wrong\nERROR row-b: could not be checked: x\nFAILED 2\n")
-    if not caught[0] or errored[0] or errored_too[0] or "could not check their processes" not in errored[1]:
-        print(f"FAIL: a mutant is credited with a row that could not check its processes: {caught} {errored} {errored_too}",
-              file=sys.stderr)
+    errored = judge_mutant(
+        "m",
+        "S.java",
+        must,
+        1,
+        "ERROR row-a: could not be checked: the processes of this JVM could "
+        "not be listed (java.lang.RuntimeException: Cannot allocate memory)\nFAILED 1\n",
+    )
+    errored_too = judge_mutant(
+        "m",
+        "S.java",
+        must,
+        1,
+        "FAIL row-a: wrong\nERROR row-b: could not be checked: x\nFAILED 2\n",
+    )
+    if (
+        not caught[0]
+        or errored[0]
+        or errored_too[0]
+        or "could not check their processes" not in errored[1]
+    ):
+        print(
+            f"FAIL: a mutant is credited with a row that could not check its processes: {caught} {errored} {errored_too}",
+            file=sys.stderr,
+        )
         return 1
     return 0
 
@@ -1188,10 +2008,16 @@ def check_platform_rules(platform: str) -> int:
         failures += 1
     for name, old, new, message in PLATFORM_MUTATIONS:
         if platform.count(old) != 1:
-            print(f"FAIL: platform mutation {name}: the text to replace occurs {platform.count(old)} times", file=sys.stderr)
+            print(
+                f"FAIL: platform mutation {name}: the text to replace occurs {platform.count(old)} times",
+                file=sys.stderr,
+            )
             failures += 1
         elif message not in platform_problems(platform.replace(old, new)):
-            print(f"FAIL: platform mutation {name} was not caught by the rule '{message}'", file=sys.stderr)
+            print(
+                f"FAIL: platform mutation {name} was not caught by the rule '{message}'",
+                file=sys.stderr,
+            )
             failures += 1
         else:
             print(f"platform mutation {name}: caught by '{message}'")
@@ -1204,29 +2030,62 @@ def check_sources() -> int:
     java_files = {path.name: path.read_text(encoding="utf-8") for path in SOURCES.rglob("*.java")}
     for name, text in java_files.items():
         if not text.startswith("// SPDX-License-Identifier: Apache-2.0\n"):
-            problems.append(f"{name} does not carry the Apache-2.0 header of code that goes into the image")
-        for forbidden in ("SystemProperties.set", "setProperty", "Settings.", "ContentResolver", "FileWriter",
-                          "Files.write", "RandomAccessFile", "java.net.", "Socket", "Runtime.getRuntime",
-                          "\"/system/bin/sh\"", "\"sh\"", "FileChannel", "Files.createFile",
-                          "File.createTempFile", "Files.newOutputStream", "setComponentEnabledSetting",
-                          "grantRuntimePermission", "installPackage"):
+            problems.append(
+                f"{name} does not carry the Apache-2.0 header of code that goes into the image"
+            )
+        for forbidden in (
+            "SystemProperties.set",
+            "setProperty",
+            "Settings.",
+            "ContentResolver",
+            "FileWriter",
+            "Files.write",
+            "RandomAccessFile",
+            "java.net.",
+            "Socket",
+            "Runtime.getRuntime",
+            '"/system/bin/sh"',
+            '"sh"',
+            "FileChannel",
+            "Files.createFile",
+            "File.createTempFile",
+            "Files.newOutputStream",
+            "setComponentEnabledSetting",
+            "grantRuntimePermission",
+            "installPackage",
+        ):
             if forbidden in text:
-                problems.append(f"{name} uses {forbidden}: the command writes nothing and opens no network")
+                problems.append(
+                    f"{name} uses {forbidden}: the command writes nothing and opens no network"
+                )
         if "FileOutputStream" in text and name != "Main.java":
-            problems.append(f"{name} opens a FileOutputStream: only Main writes, to the descriptor of stdout")
+            problems.append(
+                f"{name} opens a FileOutputStream: only Main writes, to the descriptor of stdout"
+            )
         if "ProcessBuilder" in text and name != "ChildProcess.java":
             problems.append(f"{name} starts a process: only ChildProcess does")
-        for imported in re.findall(r"^import\s+(?:static\s+)?([\w.]+)", strip_comments(text), re.MULTILINE):
-            if imported.startswith(("android.graphics", "android.media", "org.xmlpull", "javax.xml", "org.w3c")) \
-                    or imported in ("android.util.Xml", "android.content.res.XmlResourceParser", "android.util.TypedValue"):
-                problems.append(f"{name} imports {imported}: an icon is drawn, decoded and parsed by the renderer app and nowhere in this tool")
+        for imported in re.findall(
+            r"^import\s+(?:static\s+)?([\w.]+)", strip_comments(text), re.MULTILINE
+        ):
+            if imported.startswith(
+                ("android.graphics", "android.media", "org.xmlpull", "javax.xml", "org.w3c")
+            ) or imported in (
+                "android.util.Xml",
+                "android.content.res.XmlResourceParser",
+                "android.util.TypedValue",
+            ):
+                problems.append(
+                    f"{name} imports {imported}: an icon is drawn, decoded and parsed by the renderer app and nowhere in this tool"
+                )
     main = java_files["Main.java"]
     if re.findall(r"new FileOutputStream\((.*?)\)", main) != ["FileDescriptor.out"]:
         problems.append("Main writes anything but the descriptor of stdout")
     platform = java_files["AndroidPlatform.java"]
     child = java_files["ChildProcess.java"]
     if child.count("new ProcessBuilder(argv)") != 1 or "redirectErrorStream(true)" not in child:
-        problems.append("ChildProcess starts a process other than the one with the caller's argument vector")
+        problems.append(
+            "ChildProcess starts a process other than the one with the caller's argument vector"
+        )
     if "finally" not in child or "terminate(process, kill, graceMillis)" not in child:
         problems.append("ChildProcess does not terminate its child in a finally")
     if check_platform_rules(platform):
@@ -1236,10 +2095,19 @@ def check_sources() -> int:
         problems.append("the start is not cmd activity start-activity")
     for flag in ("--es", "--ei", "--ez", "-d", "--data", "--grant-read-uri-permission", "-W"):
         if f'"{flag}"' in commands:
-            problems.append(f"the start passes {flag}: it takes no extra, data or flag from outside")
+            problems.append(
+                f"the start passes {flag}: it takes no extra, data or flag from outside"
+            )
     bp = (TOOL / "Android.bp").read_text(encoding="utf-8")
-    for expected in ('java_binary {', 'name: "kernarium_apps"', 'wrapper: "kernarium_apps"',
-                     '"src/**/*.java",', '":kernarium_icon_protocol",', 'platform_apis: true', 'system_ext_specific: true'):
+    for expected in (
+        "java_binary {",
+        'name: "kernarium_apps"',
+        'wrapper: "kernarium_apps"',
+        '"src/**/*.java",',
+        '":kernarium_icon_protocol",',
+        "platform_apis: true",
+        "system_ext_specific: true",
+    ):
         if expected not in bp:
             problems.append(f"Android.bp lacks {expected}")
     code = "\n".join(line for line in bp.splitlines() if not line.lstrip().startswith("//"))
@@ -1247,8 +2115,12 @@ def check_sources() -> int:
         if forbidden in code:
             problems.append(f"Android.bp has {forbidden}: the tool holds nothing of its own")
     wrapper = (TOOL / "kernarium_apps").read_text(encoding="utf-8")
-    for expected in ("#!/system/bin/sh", "base=/system_ext", "CLASSPATH=$base/framework/kernarium_apps.jar",
-                     "exec app_process $base/bin com.kernarium.apps.Main \"$@\""):
+    for expected in (
+        "#!/system/bin/sh",
+        "base=/system_ext",
+        "CLASSPATH=$base/framework/kernarium_apps.jar",
+        'exec app_process $base/bin com.kernarium.apps.Main "$@"',
+    ):
         if expected not in wrapper:
             problems.append(f"the wrapper lacks {expected}")
     if not (TOOL / "kernarium_apps").stat().st_mode & 0o100:
@@ -1260,20 +2132,34 @@ def check_sources() -> int:
     if '*" kernarium_apps "*' not in build:
         problems.append("the build does not check that kernarium_apps is in the product")
     verifier = (LINEAGE / "tools" / "verify-target-files.py").read_text(encoding="utf-8")
-    for expected in ('"SYSTEM_EXT/bin/kernarium_apps"', '"SYSTEM_EXT/framework/kernarium_apps.jar"',
-                     "check_apps_command("):
+    for expected in (
+        '"SYSTEM_EXT/bin/kernarium_apps"',
+        '"SYSTEM_EXT/framework/kernarium_apps.jar"',
+        "check_apps_command(",
+    ):
         if expected not in verifier:
             problems.append(f"the image verifier lacks {expected}")
     # The tool holds no permission: its one policy line silences a denial, and nothing else names it.
     sepolicy = LINEAGE / "overlay" / "sepolicy"
     policy = sepolicy / "system_ext" / "private" / "kernarium_apps.te"
     for path in sepolicy.rglob("*"):
-        if path.is_file() and path != policy and "kernarium_apps" in path.read_text(encoding="utf-8", errors="replace"):
-            problems.append(f"{path.relative_to(LINEAGE)} names kernarium_apps: its only policy is {policy.name}")
-    rules = [line.strip() for line in policy.read_text(encoding="utf-8").splitlines()
-             if line.strip() and not line.strip().startswith("#")]
+        if (
+            path.is_file()
+            and path != policy
+            and "kernarium_apps" in path.read_text(encoding="utf-8", errors="replace")
+        ):
+            problems.append(
+                f"{path.relative_to(LINEAGE)} names kernarium_apps: its only policy is {policy.name}"
+            )
+    rules = [
+        line.strip()
+        for line in policy.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
     if rules != ["dontaudit shell qemu_sf_lcd_density_prop:file read;"]:
-        problems.append(f"{policy.name} is not the one dontaudit line (no allow rule, no other policy): {rules}")
+        problems.append(
+            f"{policy.name} is not the one dontaudit line (no allow rule, no other policy): {rules}"
+        )
     for problem in problems:
         print(f"FAIL: {problem}", file=sys.stderr)
     return 1 if problems else 0
@@ -1305,12 +2191,25 @@ def run() -> int:
         return 1
     package_dir = SOURCES / PACKAGE_DIR
     sources = sorted(path for path in package_dir.glob("*.java") if path.name not in ANDROID_GLUE)
-    expected = {"AppsCommand.java", "ChildProcess.java", "Component.java", "Entry.java", "Icon.java", "LabelText.java",
-                "Listing.java", "PlatformException.java", "PngCheck.java", "ProviderLink.java", "ResourcePaths.java",
-                "StartOutcome.java"}
+    expected = {
+        "AppsCommand.java",
+        "ChildProcess.java",
+        "Component.java",
+        "Entry.java",
+        "Icon.java",
+        "LabelText.java",
+        "Listing.java",
+        "PlatformException.java",
+        "PngCheck.java",
+        "ProviderLink.java",
+        "ResourcePaths.java",
+        "StartOutcome.java",
+    }
     if {path.name for path in sources} != expected:
-        print(f"FAIL: the platform-free sources are {sorted(path.name for path in sources)}, not {sorted(expected)}",
-              file=sys.stderr)
+        print(
+            f"FAIL: the platform-free sources are {sorted(path.name for path in sources)}, not {sorted(expected)}",
+            file=sys.stderr,
+        )
         return 1
     for name in ANDROID_GLUE:
         if not (package_dir / name).is_file():
@@ -1321,12 +2220,22 @@ def run() -> int:
         status, output, left = compile_and_run(javac, java, scratch / "base", [*sources, PROTOCOL])
         print(output, end="")
         if status != 0 or not output.rstrip().endswith("PASS") or unchecked_rows(output):
-            print("FAIL: the command's test" + (f" (rows that could not check their processes: "
-                                               f"{sorted(unchecked_rows(output))})" if unchecked_rows(output) else ""),
-                  file=sys.stderr)
+            print(
+                "FAIL: the command's test"
+                + (
+                    f" (rows that could not check their processes: "
+                    f"{sorted(unchecked_rows(output))})"
+                    if unchecked_rows(output)
+                    else ""
+                ),
+                file=sys.stderr,
+            )
             return 1
         if left:
-            print("FAIL: the command's test left processes behind (ended):\n  " + "\n  ".join(left), file=sys.stderr)
+            print(
+                "FAIL: the command's test left processes behind (ended):\n  " + "\n  ".join(left),
+                file=sys.stderr,
+            )
             return 1
         rows = set(re.findall(r"^ok ([a-z0-9-]+)", output, re.MULTILINE))
 
@@ -1335,23 +2244,33 @@ def run() -> int:
             name, source, old, new, must_fail = mutation
             unknown = must_fail - rows
             if unknown:
-                return False, f"FAIL: mutation {name} names rows that do not exist: {sorted(unknown)}"
+                return (
+                    False,
+                    f"FAIL: mutation {name} names rows that do not exist: {sorted(unknown)}",
+                )
             copy = scratch / f"src-{name}"
             shutil.copytree(package_dir, copy)
             shutil.copy(PROTOCOL, copy / PROTOCOL.name)
             target = copy / source
             text = target.read_text(encoding="utf-8")
             if text.count(old) != 1:
-                return False, f"FAIL: mutation {name}: the text to remove occurs {text.count(old)} times in {source}"
+                return (
+                    False,
+                    f"FAIL: mutation {name}: the text to remove occurs {text.count(old)} times in {source}",
+                )
             target.write_text(text.replace(old, new), encoding="utf-8")
             mutated = sorted(path for path in copy.glob("*.java") if path.name not in ANDROID_GLUE)
-            mutant_status, mutant_output, left = compile_and_run(javac, java, scratch / f"run-{name}", mutated)
+            mutant_status, mutant_output, left = compile_and_run(
+                javac, java, scratch / f"run-{name}", mutated
+            )
             shutil.rmtree(copy)
             if mutant_status == -1:
                 return False, f"FAIL: mutation {name} does not compile:\n{mutant_output}"
             if left:
-                return False, (f"FAIL: mutation {name} ({source}) left processes behind (ended):\n  "
-                               + "\n  ".join(left))
+                return False, (
+                    f"FAIL: mutation {name} ({source}) left processes behind (ended):\n  "
+                    + "\n  ".join(left)
+                )
             return judge_mutant(name, source, must_fail, mutant_status, mutant_output)
 
         # The mutants are independent processes: a few at a time keeps the whole under the test's timeout.

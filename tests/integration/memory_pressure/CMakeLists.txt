@@ -5,9 +5,10 @@
 # runner inserts an injector into the launcher: it makes every memory pressure
 # source the process creates one the runner can raise.
 add_library(uml_memory_pressure_injector SHARED pressure_injector.cpp)
-set_target_properties(uml_memory_pressure_injector PROPERTIES
-    PREFIX ""
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_target_properties(
+    uml_memory_pressure_injector
+    PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
 target_compile_options(uml_memory_pressure_injector PRIVATE -Wall -Wextra -Werror)
 target_compile_features(uml_memory_pressure_injector PRIVATE cxx_std_20)
 add_dependencies(integration-test-binaries uml_memory_pressure_injector)
@@ -22,4 +23,5 @@ uml_add_guest_integration_test(
     ARGS --injector-library $<TARGET_FILE:uml_memory_pressure_injector>
     LABELS guest;memory
     TIMEOUT 600
-    CPUS 2)
+    CPUS 2
+)

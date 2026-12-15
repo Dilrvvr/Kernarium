@@ -16,6 +16,7 @@ still PCM device 0's capture substream.
 Prints "VSND two-streams ok" or "VSND two-streams FAIL: <reason>" with what it
 measured; the exit status is the number of failures.
 """
+
 import ctypes
 import re
 import sys
@@ -45,11 +46,19 @@ PCM = "/proc/asound/card0/pcm0%s"
 
 alsa = ctypes.CDLL("libasound.so.2")
 alsa.snd_pcm_open.argtypes = [
-    ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int, ctypes.c_int
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_int,
 ]
 alsa.snd_pcm_set_params.argtypes = [
-    ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
-    ctypes.c_int, ctypes.c_uint,
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_uint,
+    ctypes.c_uint,
+    ctypes.c_int,
+    ctypes.c_uint,
 ]
 alsa.snd_pcm_writei.restype = ctypes.c_long
 alsa.snd_pcm_writei.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
@@ -107,7 +116,12 @@ class Stream:
             raise Failure(f"the open returned {describe(code)}")
         self.open = True
         code = alsa.snd_pcm_set_params(
-            self.pcm, FORMAT_S16_LE, ACCESS_RW_INTERLEAVED, CHANNELS, RATE, 0,
+            self.pcm,
+            FORMAT_S16_LE,
+            ACCESS_RW_INTERLEAVED,
+            CHANNELS,
+            RATE,
+            0,
             latency_us,
         )
         if code < 0:
@@ -183,12 +197,16 @@ def check_rate(name, stream, frames_before, frames_after, seconds):
     less the ring's worth, over the time."""
     played = frames_after - frames_before
     rate = played / seconds
-    print(f"VSND two-streams {name}: {played} frames in {seconds:.2f} s = "
-          f"{rate:.0f} Hz (buffer {stream.buffer}, period {stream.period})",
-          flush=True)
+    print(
+        f"VSND two-streams {name}: {played} frames in {seconds:.2f} s = "
+        f"{rate:.0f} Hz (buffer {stream.buffer}, period {stream.period})",
+        flush=True,
+    )
     if abs(rate - RATE) > RATE * RATE_TOLERANCE:
-        raise Failure(f"{name} played at {rate:.0f} Hz, not {RATE} Hz: the "
-                      "stream is not paced at its own rate")
+        raise Failure(
+            f"{name} played at {rate:.0f} Hz, not {RATE} Hz: the "
+            "stream is not paced at its own rate"
+        )
 
 
 def measure():
@@ -219,14 +237,16 @@ def measure():
             raise Failure("the second open changed the first substream")
         if sizes_second == sizes:
             raise Failure("the substreams were not given parameters of their own")
-        print(f"VSND two-streams first period {first.period} buffer "
-              f"{first.buffer}; second period {second.period} buffer "
-              f"{second.buffer}", flush=True)
+        print(
+            f"VSND two-streams first period {first.period} buffer "
+            f"{first.buffer}; second period {second.period} buffer "
+            f"{second.buffer}",
+            flush=True,
+        )
 
         # A third open finds none free.
         extra = ctypes.c_void_p()
-        code = alsa.snd_pcm_open(
-            ctypes.byref(extra), b"hw:0,0", PLAYBACK, SND_PCM_NONBLOCK)
+        code = alsa.snd_pcm_open(ctypes.byref(extra), b"hw:0,0", PLAYBACK, SND_PCM_NONBLOCK)
         if code != -EBUSY:
             if code >= 0:
                 alsa.snd_pcm_close(extra)
@@ -247,8 +267,10 @@ def measure():
         time.sleep(1.0)
         for index, name in enumerate(("first", "second")):
             if state(PLAYBACK, index) != "RUNNING":
-                raise Failure(f"the {name} substream is {state(PLAYBACK, index)}"
-                              ", not RUNNING, while both play")
+                raise Failure(
+                    f"the {name} substream is {state(PLAYBACK, index)}"
+                    ", not RUNNING, while both play"
+                )
         before = [first.frames, second.frames]
         started = time.monotonic()
         time.sleep(PLAY_SECONDS)
@@ -260,8 +282,10 @@ def measure():
         # One substream ends and opens again; the other plays on.
         players[0].finish()
         if players[0].latencies != {0}:
-            raise Failure("the first substream reported a latency past a "
-                          f"completion of {sorted(players[0].latencies)} frames")
+            raise Failure(
+                "the first substream reported a latency past a "
+                f"completion of {sorted(players[0].latencies)} frames"
+            )
         alsa.snd_pcm_drain(first.pcm)
         first.close()
         if substream(PLAYBACK, 0) is not None:
@@ -290,8 +314,10 @@ def measure():
         for player in players:
             player.finish()
         if players[1].latencies != {0}:
-            raise Failure("the second substream reported a latency past a "
-                          f"completion of {sorted(players[1].latencies)} frames")
+            raise Failure(
+                "the second substream reported a latency past a "
+                f"completion of {sorted(players[1].latencies)} frames"
+            )
     finally:
         for player in players:
             player.stopped.set()

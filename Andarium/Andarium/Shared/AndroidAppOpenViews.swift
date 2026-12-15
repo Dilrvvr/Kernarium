@@ -90,8 +90,16 @@ struct AppOpenWaitingCard: View {
     }
 
     private var text: String {
-        hold == .space
-            ? AndroidAppsWords.waitingSpaceText(device: model.host.name) : AndroidAppsWords.waitingUpdateText
+        switch hold {
+        case .space: AndroidAppsWords.waitingSpaceText(device: model.host.name)
+        #if !NO_JIT
+        case .stikDebug: AndroidAppsWords.waitingJitText
+        #else
+        // Nothing in this build waits for StikDebug (`jitAvailable` is never set).
+        case .stikDebug: AndroidAppsWords.waitingUpdateText
+        #endif
+        case .update, .snapshot: AndroidAppsWords.waitingUpdateText
+        }
     }
 }
 

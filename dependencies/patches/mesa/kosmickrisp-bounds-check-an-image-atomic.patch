@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 19 Sep 2026 14:59:17 +0900
+Date: Thu, 3 Dec 2026 21:17:46 +0900
 Subject: [PATCH] kosmickrisp: bounds-check an image atomic
 
 Metal bounds-checks a texture read and discards an out of range texture
@@ -10,27 +10,30 @@ texture atomic is not covered by that: an out of range coordinate turns
 into an address outside the texture, and the access can reach memory the
 submission does not own instead of being dropped.
 
-Guard the two image atomic intrinsics with nir_lower_robust_access, which
-rejects the coordinate against the image size and yields zero for the
-out of range case, exactly as robustImageAccess2 requires. It runs before
-descriptor lowering so the size query is still an image deref that pass
-resolves, and so the comparison uses the Vulkan coordinate space, before
-the cube and 1D rewrites fold a face or a layer into it.
+Guard the two image atomic intrinsics with nir_lower_robust_access,
+which rejects the coordinate against the image size and yields zero for
+the out of range case, exactly as robustImageAccess2 requires. It runs
+before descriptor lowering so the size query is still an image deref
+that pass resolves, and so the comparison uses the Vulkan coordinate
+space, before the cube and 1D rewrites fold a face or a layer into it.
 
 Reads and writes stay unguarded here: the hardware already covers them
 within a texture's bounds, descriptor lowering checks a texel buffer
-coordinate against its view before moving it into the wider texture Metal
-needs, and a size query per access is not free.
+coordinate against its view before moving it into the wider texture
+Metal needs, and a size query per access is not free.
+
+Guard image atomics before descriptor lowering and retain upstream
+input-attachment and image robustness passes.
 ---
  src/kosmickrisp/vulkan/kk_shader.c | 33 ++++++++++++++++++++++++++++++
  1 file changed, 33 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 95605adc464b416be9f6a530a222b13866e3434d..a21e498b39e07ad0a3421107cda0654de53990db 100644
+index 1a1e0017b3a1e6b8fdca54fd5020eead42ff7c07..3945b7937d2bbc3efe6f3a45f9fbaf70baeba01e 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1300,6 +1300,26 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
-    }
+@@ -787,6 +787,26 @@ kk_fs_needs_forced_depth_write(const nir_shader *nir,
+                                           indices_known);
  }
  
 +/* Which accesses nir_lower_robust_access has to guard for us.  Metal already
@@ -55,10 +58,10 @@ index 95605adc464b416be9f6a530a222b13866e3434d..a21e498b39e07ad0a3421107cda0654d
 +
  static void
  kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
-              bool pipeline_statistics,
-@@ -1415,6 +1435,19 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
-       kk_lower_fs(dev, nir, state, writes_depth, pipeline_statistics);
-    }
+              const struct vk_pipeline_robustness_state *rs,
+@@ -905,6 +925,19 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+    if (features & KK_FEAT_IMAGE_VIEW_MIN_LOD)
+       NIR_PASS(_, nir, kk_nir_lower_image_view_min_lod);
  
 +   /* Metal bounds-checks a texture read and discards an out of range texture
 +    * write, so those carry robustImageAccess2 semantics for free.  A texture

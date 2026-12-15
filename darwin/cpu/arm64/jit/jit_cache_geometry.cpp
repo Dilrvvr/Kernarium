@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cstdint>
@@ -61,7 +62,8 @@ constexpr std::size_t maximum_tracked_store_bytes = 32U * 1024U * 1024U;
  * fill to about three quarters when the arena is full, so the arena is the
  * limit and no table recycles the cache first. Records are keyed by address
  * space and reclaimed with the whole cache, so a workload that reaches the
- * table capacity first recycles the cache as a full arena does.
+ * table capacity first recycles the cache as a full arena does (in an
+ * executor of the v2 backend it stores the block unlinked instead).
  */
 constexpr std::size_t direct_link_record_budget_stride = 400U;
 
@@ -76,6 +78,19 @@ constexpr std::size_t direct_link_record_budget_stride = 400U;
 constexpr std::size_t v2_unit_budget_stride = 224U;
 constexpr std::size_t v2_edges_per_unit_x2 = 4U;
 constexpr std::size_t v2_legacy_record_divisor = 4U;
+/* The direct-link records are kept at a half of the legacy count rather than a
+ * quarter: the AArch32 executor's blocks fill them, and the blocks stored
+ * after they are full run unlinked, so at a quarter a session that starts
+ * 32-bit applications leaves more of its blocks without a chain. The arena
+ * gives back what the table takes, within the bytes a quarter accounted. */
+constexpr std::size_t v2_block_link_divisor = 2U;
+/* The saved words of a v2 executor's blocks. A unit is a superblock of up to
+ * 64 instructions, so it keeps more words than a legacy block, and the words of
+ * a set run out sooner. */
+constexpr std::size_t v2_saved_guest_word_bytes_per_set = 384U;
+/* The v2 ceiling charges half the legacy tracked-store arena, with a
+ * minimum of one mapping granule. */
+constexpr std::size_t v2_tracked_store_divisor = 2U;
 
 /* Darwin supports 4 KiB and 16 KiB host pages. Charging every mapping at the
  * larger granule plus one granule of VM/allocation metadata keeps the policy
@@ -177,14 +192,16 @@ bool checked_add_product(
 
 bool JitCacheGeometry::valid() const noexcept
 {
-	return cache_sets != 0 && (cache_sets & (cache_sets - 1U)) == 0 &&
-		block_links != 0 && indirect_links != 0 && arena_bytes != 0 &&
-		tracked_store_arena_bytes != 0;
+	return std::has_single_bit(cache_sets) &&
+		arena_bytes >= minimum_arena_bytes &&
+		tracked_store_arena_bytes >= minimum_tracked_store_bytes &&
+		(linkless() ? block_links == 0 && indirect_links == 0
+			    : block_links != 0 && indirect_links != 0);
 }
 
 std::size_t JitCacheGeometry::saved_guest_word_bytes() const noexcept
 {
-	return cache_sets * saved_guest_word_bytes_per_set;
+	return cache_sets * saved_word_bytes_per_set;
 }
 
 std::size_t JitCacheGeometry::total_bytes() const noexcept
@@ -212,11 +229,10 @@ std::size_t JitCacheGeometry::total_bytes() const noexcept
 	/* The indirect-target table, which A64 and AArch32 code share, is one
 	 * allocation, made when the executor first runs either, apart from the
 	 * indirect-site table above. */
-	checked_add(total, jit_indirect_target_bytes);
-	checked_add(total, allocation_allowance);
-	/* The compile arena's storage is one allocation. */
-	checked_add(total, compile_arena_bytes);
-	checked_add(total, allocation_allowance);
+	if (!linkless()) {
+		checked_add(total, jit_indirect_target_bytes + allocation_allowance);
+		checked_add(total, compile_arena_bytes + allocation_allowance);
+	}
 	checked_add(total, rounded_mapping_bytes(arena_bytes));
 	checked_add(total, rounded_mapping_bytes(tracked_store_arena_bytes));
 	checked_add(total,
@@ -255,39 +271,155 @@ std::size_t jit_v2_total_bytes(const JitCacheGeometry &geometry) noexcept
 		::uml::cpu::arm64::jit::v2::site_capacity(geometry.arena_bytes),
 		sizeof(::uml::cpu::arm64::jit::v2::MemSite));
 	checked_add(total, 9U * allocation_allowance);
+	/* The executor's compile arena is smaller than the legacy executor's by
+	 * what the context has grown (jit_v2_compile_arena_bytes): total_bytes()
+	 * charged it whole. */
+	if (!geometry.linkless() && total != std::numeric_limits<std::size_t>::max())
+		total -= compile_arena_bytes - jit_v2_compile_arena_bytes();
 	return total;
+}
+
+std::size_t jit_v2_compile_arena_bytes() noexcept
+{
+	constexpr auto growth = sizeof(::uml::cpu::arm64::jit::v2::RuntimeContext) -
+		::uml::cpu::arm64::jit::v2::funded_context_bytes;
+	/* A later stage that grows the context past this is a decision about the
+	 * compile arena that this does not make: half of it stays. */
+	static_assert(growth <= compile_arena_bytes / 2U,
+		"the context has outgrown what the compile arena can pay");
+	return compile_arena_bytes - growth;
 }
 
 JitCacheGeometry rebalance_jit_cache_geometry_for_v2(
 	const JitCacheGeometry &legacy) noexcept
 {
-	const auto target = legacy.total_bytes();
-	const auto with_arena = [&](std::size_t arena) noexcept {
+	if (!legacy.valid())
+		return {};
+	const auto with_arena = [&](std::size_t arena,
+				    std::size_t block_link_divisor) noexcept {
 		auto geometry = legacy;
 		geometry.arena_bytes = arena;
 		geometry.block_links = std::max<std::size_t>(
 			minimum_arena_bytes / direct_link_record_budget_stride,
 			arena / (direct_link_record_budget_stride *
-				 v2_legacy_record_divisor));
+				 block_link_divisor));
+		/* The two halves go together: the saved words cost what a set's
+		 * indirect records freed, and then a little less. A legacy block
+		 * that finds the records full leaves unlinked, which is correct. */
+		geometry.indirect_links = std::max<std::size_t>(
+			1U, legacy.indirect_links / v2_legacy_record_divisor);
+		geometry.saved_word_bytes_per_set =
+			v2_saved_guest_word_bytes_per_set;
+		geometry.tracked_store_arena_bytes = std::max(
+			minimum_tracked_store_bytes,
+			legacy.tracked_store_arena_bytes / v2_tracked_store_divisor);
 		return geometry;
 	};
-	/* The largest arena that fits where the legacy geometry did. A budget
-	 * that does not fund the tables beside the smallest arena has no v2
-	 * geometry. */
-	auto low = minimum_arena_bytes;
-	auto high = legacy.arena_bytes;
-	if (low > high)
-		low = high;
-	if (!legacy.valid() || jit_v2_total_bytes(with_arena(low)) > target)
+	/* The largest arena whose geometry accounts `ceiling` bytes at most; none
+	 * when not even the smallest does. */
+	const auto largest = [&](std::size_t ceiling,
+				 std::size_t block_link_divisor) noexcept {
+		auto low = minimum_arena_bytes;
+		auto high = legacy.arena_bytes;
+		if (low > high)
+			low = high;
+		if (jit_v2_total_bytes(with_arena(low, block_link_divisor)) >
+		    ceiling)
+			return JitCacheGeometry{};
+		while (low < high) {
+			const auto candidate = low + (high - low + 1U) / 2U;
+			if (jit_v2_total_bytes(with_arena(
+				    candidate, block_link_divisor)) <= ceiling)
+				low = candidate;
+			else
+				high = candidate - 1U;
+		}
+		return with_arena(low, block_link_divisor);
+	};
+	/* The previous v2 charge: the largest arena that fit where the legacy
+	 * geometry did, with a quarter of its link records. Smaller budgets
+	 * use the legacy charge as the ceiling for tiered funding. */
+	const auto quarter = largest(legacy.total_bytes(), v2_legacy_record_divisor);
+	if (!quarter.valid())
 		return {};
-	while (low < high) {
-		const auto candidate = low + (high - low + 1U) / 2U;
-		if (jit_v2_total_bytes(with_arena(candidate)) <= target)
-			low = candidate;
-		else
-			high = candidate - 1U;
+	/* The records are kept at a half of the legacy count in the bytes the
+	 * quarter accounts, never past them: the slack that a mapping granule
+	 * leaves there is not the arena's to spend. */
+	const auto accounted = jit_v2_total_bytes(quarter);
+	const auto geometry = largest(accounted, v2_block_link_divisor);
+	return geometry.valid() && jit_v2_total_bytes(geometry) <= accounted
+		? geometry : quarter;
+}
+
+JitCacheGeometry tiered_jit_cache_geometry_for_v2(
+	const JitCacheGeometry &legacy) noexcept
+{
+	if (!legacy.valid())
+		return {};
+
+	const auto previous = rebalance_jit_cache_geometry_for_v2(legacy);
+	const auto ceiling = previous.valid() ? jit_v2_total_bytes(previous)
+					      : legacy.total_bytes();
+	const auto executable_ceiling = legacy.executable_bytes();
+	const auto &previous_active = previous.valid() ? previous : legacy;
+	constexpr std::size_t mib = 1024U * 1024U;
+	const auto fits = [&](const JitCacheGeometry &geometry) noexcept {
+		return geometry.executable_bytes() <= executable_ceiling &&
+		       jit_v2_total_bytes(geometry) <= ceiling;
+	};
+
+	/* A tracked variant and the steps still share these arenas across both
+	 * ISAs. An unfunded linked tier can run with dispatch-only legacy code. */
+	struct Tier final {
+		std::size_t allowance;
+		JitCacheTier id;
+	};
+	constexpr std::array tiers{
+		Tier{16U * mib, JitCacheTier::production},
+		Tier{4U * mib, JitCacheTier::compact},
+		Tier{0, JitCacheTier::tiny_linkless},
+	};
+	for (const auto &tier : tiers) {
+		if (legacy.allowance < tier.allowance)
+			continue;
+		const bool linked = tier.id != JitCacheTier::tiny_linkless;
+		const auto tracked = linked ? previous_active.tracked_store_arena_bytes
+					    : minimum_tracked_store_bytes;
+		const auto with_arena = [&](std::size_t sets, std::size_t arena) noexcept {
+			constexpr auto stride = direct_link_record_budget_stride *
+						v2_block_link_divisor;
+			return JitCacheGeometry{
+				.cache_sets = sets,
+				.block_links = linked
+					? std::max(minimum_arena_bytes / stride, arena / stride)
+					: 0U,
+				.indirect_links = linked ? previous_active.indirect_links : 0U,
+				.arena_bytes = arena,
+				.tracked_store_arena_bytes = tracked,
+				.saved_word_bytes_per_set = v2_saved_guest_word_bytes_per_set,
+				.allowance = legacy.allowance,
+				.tier = tier.id,
+			};
+		};
+		if (!fits(with_arena(minimum_cache_sets, minimum_arena_bytes)))
+			continue;
+		/* Keep the legacy lookup capacity wherever the smallest arena
+		 * still fits under both ceilings. */
+		auto sets = legacy.cache_sets;
+		while (!fits(with_arena(sets, minimum_arena_bytes)))
+			sets /= 2U;
+		auto low = minimum_arena_bytes;
+		auto high = executable_ceiling - tracked - single_instruction_arena_size;
+		while (low < high) {
+			const auto middle = low + (high - low + 1U) / 2U;
+			if (fits(with_arena(sets, middle)))
+				low = middle;
+			else
+				high = middle - 1U;
+		}
+		return with_arena(sets, low);
 	}
-	return with_arena(low);
+	return {};
 }
 
 std::size_t JitCacheGeometry::executable_bytes() const noexcept
@@ -409,7 +541,8 @@ JitCacheGeometry derive_geometry(std::size_t total_bytes,
 		.block_links = arena / direct_link_record_budget_stride,
 		.indirect_links = sets * cache_ways,
 		.arena_bytes = arena,
-		.tracked_store_arena_bytes = tracked_store};
+		.tracked_store_arena_bytes = tracked_store,
+		.allowance = budget};
 	/* Link indexes and mappings are deliberately outside lookup_share. Should
 	 * they make a rounded
 	 * set-count step exceed the budget, retain a usable smaller cache rather

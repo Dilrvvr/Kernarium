@@ -2,6 +2,7 @@
 
 import AndariumCore
 import Foundation
+import GuestHostCore
 #if FEEDBACK_MAIL
 import UIKit
 #endif
@@ -119,10 +120,15 @@ enum PermissionPrompt: Identifiable, Equatable {
 /// its run. The Simulator preview has no driver, and the model then plays the
 /// same steps against mock data.
 @MainActor
-protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
+protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource, JitDriver {
     func create(_ guest: Guest, progress: @escaping @Sendable (Double) -> Void) async throws -> Guest
     /// Deletes the guest and everything it stored, its choices included.
     func erase(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Incomplete storage's Repair: writes the settings file and nothing else.
+    func repairSettings(_ guest: Guest) async throws -> Guest
+    /// What Set Up would be refused over, without changing anything; nil when
+    /// it would go on.
+    func setUpRefusal() -> SetUpRefusal?
     func save(_ guest: Guest) throws
     /// What a start would be, from the guest's files; nil when they cannot be
     /// read, which a start then reports.
@@ -142,6 +148,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// A run is wanted. The runtime starts once the guest's display has its
     /// size, after the disk is ready.
     func begin(guest: Guest, mode: StartMode, kind: BootKind)
+    /// The boot screen no longer needs the live console quote.
+    func bootScreenClosed()
     /// The person stops the start under way, from the boot screen's notice
     /// for a slow start. A run that is under way has its guest asked to write
     /// its storage back (for `StopSettle.bound` at most), then is asked to
@@ -216,6 +224,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Whether Android has mounted its internal storage (`InternalStorage`);
     /// nil when it cannot be read now. Android's boot ends before it does.
     func storageReady() async -> Bool?
+    /// The sender rules declared by the running SMS service.
+    func smsSenderRules() async -> GuestSms.SenderRules?
     /// Delivers a text message to the guest as if from the network, over the
     /// service's own channel (`GuestSmsChannel`), and returns what is known of
     /// the request. The request's identifier and attempt are the message's
@@ -230,9 +240,12 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     func readScreenReader() async -> ScreenReaderState?
     /// Turns the screen reader on or off, keeping every other accessibility
     /// service the guest has on, and returns the state Android reports after
-    /// the same command. `service` is the one to add when turning on. Throws
-    /// when the command or its answer failed.
-    func changeScreenReader(_ on: Bool, service: String) async throws -> ScreenReaderState
+    /// the same command. `services` are the components of one reader, to add
+    /// when turning on and to take out when turning off. Throws
+    /// `ScreenReaderRefusal.notInstalled` where a service to turn on has no
+    /// package in the guest (nothing is written then), and another error when
+    /// the command or its answer failed.
+    func changeScreenReader(_ on: Bool, services: [String]) async throws -> ScreenReaderState
     /// Opens Android's Accessibility page on the guest's screen.
     func openAccessibilitySettings() async throws
     /// Opens the listener of ADB over the network on the device's network
@@ -285,6 +298,8 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// wait up to half a second, and never on the main thread.
     func readGuestMemory() async -> GuestMemorySample?
     #if FEEDBACK_MAIL
+    /// The running boot's bounded console tail, from this driver's own callback.
+    func startConsoleOutput() -> String?
     /// The guest's display as the host presents it now, at the guest's own
     /// pixels and nothing of the application's screens over it; nil when no
     /// guest runs or the display is not there.
@@ -292,17 +307,11 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// Seconds the guest has run in this session; nil while none runs.
     func runningSeconds() -> Int?
     #endif
-    /// Whether a debugger that serves the JIT is attached to Andarium now.
-    func jitDebuggerAttached() -> Bool
-    /// Whether the executable memory prepared for this process holds a guest
-    /// of `shape`, so that a start of it runs on the JIT. It asks no debugger
-    /// and never blocks.
-    func jitMemoryFits(_ shape: JitShape) -> Bool
-    /// Prepares the JIT's executable memory for `shape` when `wanted`, or
-    /// tells an attached debugger to leave when not, and says how it came
-    /// out. It takes the seconds the debugger takes and never blocks the main
-    /// thread. Without a servicing debugger it asks the runtime nothing.
-    func prepareJit(wanted: Bool, shape: JitShape) async -> JitAnswer
+    /// Whether the runtime decides the start's JIT question before it lets the
+    /// start go on and says so to the model (`releaseRootChoicesAfterJitDecision`):
+    /// only then does the start hold the root choices until that decision
+    /// (`AppModel.holdRootChoicesForJitDecision`), since nothing else lets them go.
+    var releasesRootChoicesAtJitDecision: Bool { get }
     /// The root the carried release holds (`RootRelease`), nil when it holds
     /// none: the boot screen's Magisk app step needs it.
     var rootRelease: RootRelease? { get }
@@ -330,9 +339,13 @@ protocol RuntimeDriver: AnyObject, OldAppsSource, AndroidAppsSource {
     /// The guest's shell, for the short questions about the Magisk app; nil
     /// when there is none to ask.
     var guestShell: (any GuestShell)? { get }
+    /// The runtime's port forwarding; nil where the driver carries none, and
+    /// Settings then offers none.
+    var portForwarding: (any PortForwardingSource)? { get }
 }
 
 extension RuntimeDriver {
+    func smsSenderRules() async -> GuestSms.SenderRules? { .legacy }
     /// A driver with no image to ask lists no old app: the feature is not offered.
     func listOldApps(limit: Duration?) async -> OldAppListing { .unavailable }
     func setOldApp(_ package: String, on: Bool) async -> OldAppWrite { .failed }
@@ -349,17 +362,22 @@ extension RuntimeDriver {
     /// A driver with no thermal session tells Android nothing either way.
     func setHeatLimit(_ on: Bool) {}
     func backgroundModeChanged() {}
+    /// A driver with no JIT decision of its own holds no root choices for one.
+    var releasesRootChoicesAtJitDecision: Bool { false }
     /// A driver with no release to read has no root to offer.
     var rootRelease: RootRelease? { nil }
     var rootApkURL: URL? { nil }
     func installRootApp() async throws { throw CancellationError() }
     var guestShell: (any GuestShell)? { nil }
+    var portForwarding: (any PortForwardingSource)? { nil }
     func currentSessionRecord() -> SessionRecord? { nil }
     func retireRunRecord() {}
+    func bootScreenClosed() {}
     var retiredAnEarlierRun: Bool { false }
     /// A driver with no guest has no values that tell an installation apart.
     func guestIdentifiers() -> GuestIdentifiers { .none }
     #if FEEDBACK_MAIL
+    func startConsoleOutput() -> String? { nil }
     /// A driver with no display has no picture, and no run to time.
     func captureGuestDisplay() -> UIImage? { nil }
     func runningSeconds() -> Int? { nil }

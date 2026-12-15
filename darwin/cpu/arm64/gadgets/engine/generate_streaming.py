@@ -118,8 +118,11 @@ class Operand:
     def decode(self, word: int) -> int:
         number = 0
         for segment in self.segments:
-            part = segment.constant if not segment.field else \
-                (word >> segment.low) & ((1 << segment.width) - 1)
+            part = (
+                segment.constant
+                if not segment.field
+                else (word >> segment.low) & ((1 << segment.width) - 1)
+            )
             number = number << segment.width | part
         return number
 
@@ -168,9 +171,12 @@ class Form:
     @property
     def slots(self) -> list:
         """(operand, register index) per stream offset, in stream order."""
-        return [(operand, index) for operand in self.operands
-                if operand.kind != "za_tile"
-                for index in range(operand.count)]
+        return [
+            (operand, index)
+            for operand in self.operands
+            if operand.kind != "za_tile"
+            for index in range(operand.count)
+        ]
 
 
 def scatter(value: int, bits: list) -> int:
@@ -192,13 +198,12 @@ def load_table(loader: Path, table: Path):
 def table_operands(row) -> list:
     result = []
     for operand in row.operands:
-        segments = tuple(Segment(s.low, s.width, s.constant, s.field)
-                         for s in operand.segments)
-        result.append(Operand(operand.kind, segments, operand.count,
-                              operand.stride))
+        segments = tuple(Segment(s.low, s.width, s.constant, s.field) for s in operand.segments)
+        result.append(Operand(operand.kind, segments, operand.count, operand.stride))
     for operand in result:
         operand.dest = operand.kind != "za_tile" and any(
-            s.field and s.low == 0 for s in operand.segments)
+            s.field and s.low == 0 for s in operand.segments
+        )
     return result
 
 
@@ -227,15 +232,13 @@ def allocate(form: Form, mask: int, value: int, pools: dict) -> None:
     for _, operand, bank, candidates in sorted(choices, key=lambda c: c[0]):
         size = 32 if bank == "z" else 16 if bank == "p" else 32
         for number in candidates:
-            registers = [(number + i * operand.stride) % size
-                         for i in range(operand.count)]
+            registers = [(number + i * operand.stride) % size for i in range(operand.count)]
             if not used[bank] & set(registers):
                 operand.hosts = registers
                 used[bank] |= set(registers)
                 break
         else:
-            raise GenerationError(f"{form.name}: no host register for "
-                                  f"{operand.kind} operand")
+            raise GenerationError(f"{form.name}: no host register for {operand.kind} operand")
 
 
 def host_fields(form: Form) -> int:
@@ -253,6 +256,7 @@ def size_of(word: int) -> int:
 # Lowered SVE forms: the builder computes the immediates (lowering) into x5,
 # x6 and x7, and the gadget runs the lines below. `computed` forms take
 # their variant from the builder too, in the order of `variants`.
+
 
 def placeholders(form: Form, size: int | None) -> dict:
     values = {}
@@ -275,12 +279,11 @@ def placeholders(form: Form, size: int | None) -> dict:
             values[f"{bank[0]}s{index}"] = operand.register()
             if bank == "gpr":
                 values[f"gs{index}w"] = operand.register(view="w")
-                values[f"Rs{index}"] = operand.register(
-                    view=values.get("R", "x"))
+                values[f"Rs{index}"] = operand.register(view=values.get("R", "x"))
             if bank == "z" and operand.count > 1:
                 values[f"zg{index}"] = ", ".join(
-                    f"z{operand.hosts[i]}.{values.get('T', 'b')}"
-                    for i in range(operand.count))
+                    f"z{operand.hosts[i]}.{values.get('T', 'b')}" for i in range(operand.count)
+                )
     return values
 
 
@@ -288,26 +291,20 @@ ARITH = {
     "add_z_zi_": ("arith_unsigned", ["add {zd}.{T}, {zd}.{T}, z31.{T}"]),
     "sub_z_zi_": ("arith_unsigned", ["sub {zd}.{T}, {zd}.{T}, z31.{T}"]),
     "subr_z_zi_": ("arith_unsigned", ["sub {zd}.{T}, z31.{T}, {zd}.{T}"]),
-    "uqadd_z_zi_": ("arith_unsigned",
-                    ["uqadd {zd}.{T}, {zd}.{T}, z31.{T}"]),
-    "uqsub_z_zi_": ("arith_unsigned",
-                    ["uqsub {zd}.{T}, {zd}.{T}, z31.{T}"]),
+    "uqadd_z_zi_": ("arith_unsigned", ["uqadd {zd}.{T}, {zd}.{T}, z31.{T}"]),
+    "uqsub_z_zi_": ("arith_unsigned", ["uqsub {zd}.{T}, {zd}.{T}, z31.{T}"]),
     "mul_z_zi_": ("arith_signed", ["mul {zd}.{T}, {zd}.{T}, z31.{T}"]),
-    "smax_z_zi_": ("arith_signed",
-                   ["ptrue p7.{T}", "smax {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
-    "smin_z_zi_": ("arith_signed",
-                   ["ptrue p7.{T}", "smin {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
-    "umax_z_zi_": ("arith_byte",
-                   ["ptrue p7.{T}", "umax {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
-    "umin_z_zi_": ("arith_byte",
-                   ["ptrue p7.{T}", "umin {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
+    "smax_z_zi_": ("arith_signed", ["ptrue p7.{T}", "smax {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
+    "smin_z_zi_": ("arith_signed", ["ptrue p7.{T}", "smin {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
+    "umax_z_zi_": ("arith_byte", ["ptrue p7.{T}", "umax {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
+    "umin_z_zi_": ("arith_byte", ["ptrue p7.{T}", "umin {zd}.{T}, p7/m, {zd}.{T}, z31.{T}"]),
 }
 
 COUNT_SCALAR = {
-    "inc": "add {gd}, {gd}, x5", "dec": "sub {gd}, {gd}, x5",
+    "inc": "add {gd}, {gd}, x5",
+    "dec": "sub {gd}, {gd}, x5",
 }
-SATURATING = {"sqinc": "sqadd", "sqdec": "sqsub", "uqinc": "uqadd",
-              "uqdec": "uqsub"}
+SATURATING = {"sqinc": "sqadd", "sqdec": "sqsub", "uqinc": "uqadd", "uqdec": "uqsub"}
 SHIFTS = {
     # name: (lowering, instruction, accumulate)
     "asr_z_zi_": ("shift_right", "asr", False),
@@ -326,9 +323,15 @@ SHIFTS = {
     "ursra_z_zi_": ("shift_right_negated", "urshl", True),
 }
 COMPARES = {
-    "eq": ("cmpeq", False), "ne": ("cmpne", False), "gt": ("cmpgt", False),
-    "ge": ("cmpge", False), "lt": ("cmpgt", True), "le": ("cmpge", True),
-    "hi": ("cmphi", False), "hs": ("cmphs", False), "lo": ("cmphi", True),
+    "eq": ("cmpeq", False),
+    "ne": ("cmpne", False),
+    "gt": ("cmpgt", False),
+    "ge": ("cmpge", False),
+    "lt": ("cmpgt", True),
+    "le": ("cmpge", True),
+    "hi": ("cmphi", False),
+    "hs": ("cmphs", False),
+    "lo": ("cmphi", True),
     "ls": ("cmphs", True),
 }
 
@@ -339,8 +342,7 @@ def raw_size_variants(form: Form, row, lines) -> None:
     for value in range(1 << len(form.variant_bits)):
         size = size_of(row.value | scatter(value, form.variant_bits))
         values = placeholders(form, size)
-        form.variants.append(Variant([line.format(**values)
-                                      for line in lines]))
+        form.variants.append(Variant([line.format(**values) for line in lines]))
 
 
 def row_variant(form: Form, size: int, lines: list) -> None:
@@ -356,8 +358,7 @@ def row_variant(form: Form, size: int, lines: list) -> None:
 # The immediate shifts' rows split their tsz field by its lowest set bit,
 # but the element size is its highest: one form serves every row of an
 # instruction, with a variant per element size the builder selects.
-SIZED_LOWERINGS = {"shift_right", "shift_left", "shift_right_negated",
-                   "rotate_right"}
+SIZED_LOWERINGS = {"shift_right", "shift_left", "shift_right_negated", "rotate_right"}
 
 
 def size_variants(form: Form, sizes: int, lines: list) -> None:
@@ -385,18 +386,24 @@ def lower(form: Form, row) -> bool:
     if name in ("and_z_zi_", "orr_z_zi_", "eor_z_zi_", "dupm_z_i_"):
         form.lowering, form.immediates = "logical_immediate", 1
         operation = name.split("_")[0]
-        lines = ["dup {zd}.d, x5"] if operation == "dupm" else \
-            ["dup z31.d, x5", f"{operation} {{zd}}.d, {{zd}}.d, z31.d"]
+        lines = (
+            ["dup {zd}.d, x5"]
+            if operation == "dupm"
+            else ["dup z31.d, x5", f"{operation} {{zd}}.d, {{zd}}.d, z31.d"]
+        )
         values = placeholders(form, None)
         form.variants.append(Variant([l.format(**values) for l in lines]))
         return True
     if name in ("index_z_ii_", "index_z_ir_", "index_z_ri_"):
-        form.lowering = {"ii": "index_immediates", "ir": "index_start",
-                         "ri": "index_step"}[name.split("_")[2]]
+        form.lowering = {"ii": "index_immediates", "ir": "index_start", "ri": "index_step"}[
+            name.split("_")[2]
+        ]
         form.immediates = 2 if name == "index_z_ii_" else 1
-        line = {"index_z_ii_": "index {zd}.{T}, {R}5, {R}6",
-                "index_z_ir_": "index {zd}.{T}, {R}5, {Rs0}",
-                "index_z_ri_": "index {zd}.{T}, {Rs0}, {R}5"}[name]
+        line = {
+            "index_z_ii_": "index {zd}.{T}, {R}5, {R}6",
+            "index_z_ir_": "index {zd}.{T}, {R}5, {Rs0}",
+            "index_z_ri_": "index {zd}.{T}, {Rs0}, {R}5",
+        }[name]
         raw_size_variants(form, row, [line])
         return True
     if name in ARITH:
@@ -410,45 +417,58 @@ def lower(form: Form, row) -> bool:
         # exactly where the one unsigned immediate does.
         form.lowering, form.immediates = "arith_saturating", 3
         operation = name.split("_")[0]
-        raw_size_variants(form, row, [
-            "dup z29.{T}, {R}5", "dup z30.{T}, {R}6", "dup z31.{T}, {R}7",
-            f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z29.{{T}}",
-            f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z30.{{T}}",
-            f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z31.{{T}}"])
+        raw_size_variants(
+            form,
+            row,
+            [
+                "dup z29.{T}, {R}5",
+                "dup z30.{T}, {R}6",
+                "dup z31.{T}, {R}7",
+                f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z29.{{T}}",
+                f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z30.{{T}}",
+                f"{operation} {{zd}}.{{T}}, {{zd}}.{{T}}, z31.{{T}}",
+            ],
+        )
         return True
     if name in ("dup_z_i_", "fdup_z_i_"):
-        form.lowering = "dup_immediate" if name == "dup_z_i_" else \
-            "fp_immediate"
+        form.lowering = "dup_immediate" if name == "dup_z_i_" else "fp_immediate"
         form.immediates = 1
         raw_size_variants(form, row, ["dup {zd}.{T}, {R}5"])
         return True
     if name in ("cpy_z_p_i_", "fcpy_z_p_i_"):
         # Merging.
-        form.lowering = "dup_immediate" if name == "cpy_z_p_i_" else \
-            "fp_immediate"
+        form.lowering = "dup_immediate" if name == "cpy_z_p_i_" else "fp_immediate"
         form.immediates = 1
         raw_size_variants(form, row, ["cpy {zd}.{T}, {ps0}/m, {R}5"])
         return True
     if name == "cpy_z_o_i_":
         # Zeroing.
         form.lowering, form.immediates = "dup_immediate", 1
-        raw_size_variants(form, row, [
-            "dup z31.{T}, {R}5", "dup z30.b, #0",
-            "sel {zd}.{T}, {ps0}, z31.{T}, z30.{T}"])
+        raw_size_variants(
+            form,
+            row,
+            ["dup z31.{T}, {R}5", "dup z30.b, #0", "sel {zd}.{T}, {ps0}, z31.{T}, z30.{T}"],
+        )
         return True
     match = re.fullmatch(r"cmp(\w\w)_p_p_zi_", name)
     if match:
         instruction, swapped = COMPARES[match.group(1)]
-        form.lowering = "compare_signed" if match.group(1) in (
-            "eq", "ne", "gt", "ge", "lt", "le") else "compare_unsigned"
+        form.lowering = (
+            "compare_signed"
+            if match.group(1) in ("eq", "ne", "gt", "ge", "lt", "le")
+            else "compare_unsigned"
+        )
         form.immediates, form.nzcv = 1, "both"
         operands = "z31.{T}, {zs0}.{T}" if swapped else "{zs0}.{T}, z31.{T}"
-        raw_size_variants(form, row, [
-            "dup z31.{T}, {R}5",
-            f"{instruction} {{pd}}.{{T}}, {{ps0}}/z, {operands}"])
+        raw_size_variants(
+            form, row, ["dup z31.{T}, {R}5", f"{instruction} {{pd}}.{{T}}, {{ps0}}/z, {operands}"]
+        )
         return True
-    match = re.fullmatch(r"(cnt|inc|dec|sqinc|sqdec|uqinc|uqdec)([bhwd])_"
-                         r"(r_s|r_rs|z_zs)_(\w*)", name)
+    match = re.fullmatch(
+        r"(cnt|inc|dec|sqinc|sqdec|uqinc|uqdec)([bhwd])_"
+        r"(r_s|r_rs|z_zs)_(\w*)",
+        name,
+    )
     if match:
         operation, _, shape, suffix = match.groups()
         form.lowering, form.immediates = "element_count", 1
@@ -457,20 +477,24 @@ def lower(form: Form, row) -> bool:
         if operation == "cnt":
             lines = ["mov {gd}, x5"]
         elif shape == "z_zs":
-            instruction = {"inc": "add", "dec": "sub"}.get(
-                operation, SATURATING.get(operation))
-            lines = ["dup z31.{T}, {R}5",
-                     f"{instruction} {{zd}}.{{T}}, {{zd}}.{{T}}, z31.{{T}}"]
+            instruction = {"inc": "add", "dec": "sub"}.get(operation, SATURATING.get(operation))
+            lines = ["dup z31.{T}, {R}5", f"{instruction} {{zd}}.{{T}}, {{zd}}.{{T}}, z31.{{T}}"]
         elif operation in COUNT_SCALAR:
             lines = [COUNT_SCALAR[operation]]
         elif suffix == "x":
-            lines = ["fmov d31, {gd}", "dup z30.d, x5",
-                     f"{SATURATING[operation]} z31.d, z31.d, z30.d",
-                     "fmov {gd}, d31"]
+            lines = [
+                "fmov d31, {gd}",
+                "dup z30.d, x5",
+                f"{SATURATING[operation]} z31.d, z31.d, z30.d",
+                "fmov {gd}, d31",
+            ]
         else:
-            lines = ["fmov s31, {gdw}", "dup z30.s, w5",
-                     f"{SATURATING[operation]} z31.s, z31.s, z30.s",
-                     "fmov {gdw}, s31"]
+            lines = [
+                "fmov s31, {gdw}",
+                "dup z30.s, w5",
+                f"{SATURATING[operation]} z31.s, z31.s, z30.s",
+                "fmov {gdw}, s31",
+            ]
             if suffix == "sx":
                 lines.append("sxtw {gd}, {gdw}")
         form.variants.append(Variant([l.format(**values) for l in lines]))
@@ -486,10 +510,12 @@ def lower(form: Form, row) -> bool:
     if name in ("ext_z_zi_des", "ext_z_zi_con"):
         form.lowering, form.immediates = "extract", 1
         values = placeholders(form, 0)
-        tail = "splice {zd}.b, p7, {zd}.b, {zs0}.b" if name.endswith("des") \
+        tail = (
+            "splice {zd}.b, p7, {zd}.b, {zs0}.b"
+            if name.endswith("des")
             else "splice {zd}.b, p7, {{{zg0}}}"
-        lines = ["ptrue p6.b", "whilelo p7.b, xzr, x5",
-                 "eor p7.b, p6/z, p7.b, p6.b", tail]
+        )
+        lines = ["ptrue p6.b", "whilelo p7.b, xzr, x5", "eor p7.b, p6/z, p7.b, p6.b", tail]
         form.variants.append(Variant([l.format(**values) for l in lines]))
         return True
     if name == "dup_z_zi_":
@@ -497,13 +523,16 @@ def lower(form: Form, row) -> bool:
         tsz = row.value >> 16 & 0x1F
         size = (tsz & -tsz).bit_length() - 1
         if size < 4:
-            lines = ["dup z31.{T}, {R}5",
-                     "tbl {zd}.{T}, {{{zs0}.{T}}}, z31.{T}"]
+            lines = ["dup z31.{T}, {R}5", "tbl {zd}.{T}, {{{zs0}.{T}}}, z31.{T}"]
         else:
             # A quadword: doubleword indexes 2i, 2i + 1 repeated.
-            lines = ["index z31.d, #0, #1", "and z31.d, z31.d, #1",
-                     "dup z30.d, x5", "add z31.d, z31.d, z30.d",
-                     "tbl {zd}.d, {{{zs0}.d}}, z31.d"]
+            lines = [
+                "index z31.d, #0, #1",
+                "and z31.d, z31.d, #1",
+                "dup z30.d, x5",
+                "add z31.d, z31.d, z30.d",
+                "tbl {zd}.d, {{{zs0}.d}}, z31.d",
+            ]
         row_variant(form, min(size, 3), lines)
         return True
     if name in SHIFTS:
@@ -512,19 +541,25 @@ def lower(form: Form, row) -> bool:
         predicated = "_p_" in name
         form.argument = 1 if predicated else 0
         if accumulate:
-            lines = ["ptrue p7.{T}", "dup z31.{T}, {R}5",
-                     "mov z30.d, {zs0}.d",
-                     f"{instruction} z30.{{T}}, p7/m, z30.{{T}}, z31.{{T}}",
-                     "add {zd}.{T}, {zd}.{T}, z30.{T}"]
+            lines = [
+                "ptrue p7.{T}",
+                "dup z31.{T}, {R}5",
+                "mov z30.d, {zs0}.d",
+                f"{instruction} z30.{{T}}, p7/m, z30.{{T}}, z31.{{T}}",
+                "add {zd}.{T}, {zd}.{T}, z30.{T}",
+            ]
         elif predicated:
-            lines = ["dup z31.{T}, {R}5",
-                     f"{instruction} {{zd}}.{{T}}, {{ps0}}/m, {{zd}}.{{T}}, "
-                     "z31.{T}"]
+            lines = [
+                "dup z31.{T}, {R}5",
+                f"{instruction} {{zd}}.{{T}}, {{ps0}}/m, {{zd}}.{{T}}, z31.{{T}}",
+            ]
         else:
-            lines = ["ptrue p7.{T}", "dup z31.{T}, {R}5",
-                     "mov {zd}.d, {zs0}.d",
-                     f"{instruction} {{zd}}.{{T}}, p7/m, {{zd}}.{{T}}, "
-                     "z31.{T}"]
+            lines = [
+                "ptrue p7.{T}",
+                "dup z31.{T}, {R}5",
+                "mov {zd}.d, {zs0}.d",
+                f"{instruction} {{zd}}.{{T}}, p7/m, {{zd}}.{{T}}, z31.{{T}}",
+            ]
         size_variants(form, 4, lines)
         return True
     match = re.fullmatch(r"(\w+?)(b|t)_z_zi_", name)
@@ -535,15 +570,20 @@ def lower(form: Form, row) -> bool:
         form.lowering, wide, extract = NARROWING[match.group(1) + "b"]
         form.immediates, form.argument = 1, 2
         top = match.group(2) == "t"
-        lines = ["ptrue p7.{W}", "dup z31.{W}, {RW}5", "mov z30.d, {zs0}.d",
-                 f"{wide} z30.{{W}}, p7/m, z30.{{W}}, z31.{{W}}"]
+        lines = [
+            "ptrue p7.{W}",
+            "dup z31.{W}, {RW}5",
+            "mov z30.d, {zs0}.d",
+            f"{wide} z30.{{W}}, p7/m, z30.{{W}}, z31.{{W}}",
+        ]
         if extract:
-            lines.append(f"{extract[:-1]}{match.group(2)} {{zd}}.{{T}}, "
-                         "z30.{W}")
+            lines.append(f"{extract[:-1]}{match.group(2)} {{zd}}.{{T}}, z30.{{W}}")
         elif top:
-            lines += ["lsl z30.{W}, z30.{W}, #{half}",
-                      "and {zd}.{W}, {zd}.{W}, #{mask}",
-                      "orr {zd}.d, {zd}.d, z30.d"]
+            lines += [
+                "lsl z30.{W}, z30.{W}, #{half}",
+                "and {zd}.{W}, {zd}.{W}, #{mask}",
+                "orr {zd}.d, {zd}.d, z30.d",
+            ]
         else:
             lines += ["and z30.{W}, z30.{W}, #{mask}", "mov {zd}.d, z30.d"]
         size_variants(form, 3, lines)
@@ -551,11 +591,16 @@ def lower(form: Form, row) -> bool:
     match = re.fullmatch(r"([su])shll(b|t)_z_zi_", name)
     if match:
         form.lowering, form.immediates, form.argument = "shift_left", 1, 2
-        size_variants(form, 3, [
-            f"{match.group(1)}shll{match.group(2)} {{zd}}.{{W}}, "
-            "{zs0}.{T}, #0",
-            "ptrue p7.{W}", "dup z31.{W}, {RW}5",
-            "lsl {zd}.{W}, p7/m, {zd}.{W}, z31.{W}"])
+        size_variants(
+            form,
+            3,
+            [
+                f"{match.group(1)}shll{match.group(2)} {{zd}}.{{W}}, {{zs0}}.{{T}}, #0",
+                "ptrue p7.{W}",
+                "dup z31.{W}, {RW}5",
+                "lsl {zd}.{W}, p7/m, {zd}.{W}, z31.{W}",
+            ],
+        )
         return True
     if name in ("sri_z_zzi_", "sli_z_zzi_"):
         # The shifted source where a shifted all-ones mask is set, the
@@ -564,22 +609,38 @@ def lower(form: Form, row) -> bool:
         form.lowering = "shift_right" if right else "shift_left"
         form.immediates = 1
         instruction = "lsr" if right else "lsl"
-        size_variants(form, 4, [
-            "ptrue p7.{T}", "dup z31.{T}, {R}5", "mov z30.d, {zs0}.d",
-            f"{instruction} z30.{{T}}, p7/m, z30.{{T}}, z31.{{T}}",
-            "dup z29.b, #-1",
-            f"{instruction} z29.{{T}}, p7/m, z29.{{T}}, z31.{{T}}",
-            "bsl z30.d, z30.d, {zd}.d, z29.d", "mov {zd}.d, z30.d"])
+        size_variants(
+            form,
+            4,
+            [
+                "ptrue p7.{T}",
+                "dup z31.{T}, {R}5",
+                "mov z30.d, {zs0}.d",
+                f"{instruction} z30.{{T}}, p7/m, z30.{{T}}, z31.{{T}}",
+                "dup z29.b, #-1",
+                f"{instruction} z29.{{T}}, p7/m, z29.{{T}}, z31.{{T}}",
+                "bsl z30.d, z30.d, {zd}.d, z29.d",
+                "mov {zd}.d, z30.d",
+            ],
+        )
         return True
     if name == "xar_z_zzi_":
         # Rotate right by the shift: x >> shift | x << (esize - shift).
         form.lowering, form.immediates = "rotate_right", 2
-        size_variants(form, 4, [
-            "eor z30.d, {zd}.d, {zs0}.d", "ptrue p7.{T}",
-            "mov {zd}.d, z30.d", "dup z31.{T}, {R}5",
-            "lsr z30.{T}, p7/m, z30.{T}, z31.{T}", "dup z31.{T}, {R}6",
-            "lsl {zd}.{T}, p7/m, {zd}.{T}, z31.{T}",
-            "orr {zd}.d, {zd}.d, z30.d"])
+        size_variants(
+            form,
+            4,
+            [
+                "eor z30.d, {zd}.d, {zs0}.d",
+                "ptrue p7.{T}",
+                "mov {zd}.d, z30.d",
+                "dup z31.{T}, {R}5",
+                "lsr z30.{T}, p7/m, z30.{T}, z31.{T}",
+                "dup z31.{T}, {R}6",
+                "lsl {zd}.{T}, p7/m, {zd}.{T}, z31.{T}",
+                "orr {zd}.d, {zd}.d, z30.d",
+            ],
+        )
         return True
     if name == "movprfx_z_z_":
         values = placeholders(form, None)
@@ -588,33 +649,42 @@ def lower(form: Form, row) -> bool:
         return True
     if name == "movprfx_z_p_z_":
         form.lowering = "plain"
-        form.variant_bits = [bit for bit in (16, 22, 23)
-                             if not row.mask >> bit & 1]
+        form.variant_bits = [bit for bit in (16, 22, 23) if not row.mask >> bit & 1]
         for value in range(1 << len(form.variant_bits)):
             word = row.value | scatter(value, form.variant_bits)
             values = placeholders(form, size_of(word))
             if word >> 16 & 1:
                 lines = ["sel {zd}.{T}, {ps0}, {zs0}.{T}, {zd}.{T}"]
             else:
-                lines = ["dup z31.b, #0",
-                         "sel {zd}.{T}, {ps0}, {zs0}.{T}, z31.{T}"]
+                lines = ["dup z31.b, #0", "sel {zd}.{T}, {ps0}, {zs0}.{T}, z31.{T}"]
             form.variants.append(Variant([l.format(**values) for l in lines]))
         return True
     return False
 
 
 # The control core takes these rows in program_builder_sme.cpp.
-CONTROL_CORE = {"rdsvl_r_i_", "addsvl_r_ri_", "addspl_r_ri_", "zero_za_i_",
-                "rdvl_r_i_", "addvl_r_ri_", "addpl_r_ri_"}
+CONTROL_CORE = {
+    "rdsvl_r_i_",
+    "addsvl_r_ri_",
+    "addspl_r_ri_",
+    "zero_za_i_",
+    "rdvl_r_i_",
+    "addvl_r_ri_",
+    "addpl_r_ri_",
+}
 
 
 def sve_forms(table) -> list:
     forms = []
     sized = {}
     for row in table.rows:
-        if not row.in_profile or row.memory is not None or \
-                not row.streaming or "sme2" in row.requirement or \
-                row.encoding in CONTROL_CORE:
+        if (
+            not row.in_profile
+            or row.memory is not None
+            or not row.streaming
+            or "sme2" in row.requirement
+            or row.encoding in CONTROL_CORE
+        ):
             continue
         if row.encoding in sized:
             sized[row.encoding].indices.append(row.index)
@@ -628,8 +698,9 @@ def sve_forms(table) -> list:
                 operand.hosts = []
             allocate(form, row.mask, row.value, GENERIC_POOLS)
             generic(form, row.mask, row.value, set())
-        form.fp = bool(FP_EXCEPTION_NAME.match(row.encoding)) and \
-            not row.stable_id.startswith("SME-")
+        form.fp = bool(FP_EXCEPTION_NAME.match(row.encoding)) and not row.stable_id.startswith(
+            "SME-"
+        )
         dests = [o for o in form.operands if o.dest]
         if len(dests) > 1:
             raise GenerationError(f"{row.encoding}: several destinations")
@@ -659,17 +730,15 @@ def generic(form: Form, mask: int, value: int, ignored: set) -> None:
     for variant in range(1 << len(form.variant_bits)):
         word = value | scatter(variant, form.variant_bits) | hosts
         if word & mask != value:
-            raise GenerationError(f"{form.name}: host word {word:08x} "
-                                  "leaves its row")
+            raise GenerationError(f"{form.name}: host word {word:08x} leaves its row")
         for operand in form.operands:
-            if operand.kind != "za_tile" and \
-                    operand.decode(word) != operand.hosts[0]:
-                raise GenerationError(f"{form.name}: host word {word:08x} "
-                                      "names the wrong register")
+            if operand.kind != "za_tile" and operand.decode(word) != operand.hosts[0]:
+                raise GenerationError(f"{form.name}: host word {word:08x} names the wrong register")
         form.variants.append(Variant([f".inst 0x{word:08x}"], word))
 
 
 # Register-only FP&SIMD classes that execute in streaming mode.
+
 
 def V(low, dest=False):
     return Operand("v", (register_field(low, 5),), dest=dest)
@@ -738,18 +807,21 @@ def fp_forms(table) -> list:
             instruction, precision, width = match.groups()
             form = Form("fp", row.index, row.encoding, [V(0, True), G(5)])
             allocate(form, row.mask, row.value, LOWERED_POOLS)
-            form.lowering, form.immediates, form.fp = \
-                "fp_fixed_to_float", 1, True
+            form.lowering, form.immediates, form.fp = "fp_fixed_to_float", 1, True
             form.argument = 1 if precision == "D" else 0
             low = precision.lower()
             destination = form.operands[0].register(view=low)
-            source = form.operands[1].register(
-                view="w" if width == "32" else "x")
+            source = form.operands[1].register(view="w" if width == "32" else "x")
             scale = "x5" if precision == "D" else "w5"
-            form.variants.append(Variant([
-                f"{instruction.lower()} {destination}, {source}",
-                f"fmov {low}31, {scale}",
-                f"fmul {destination}, {destination}, {low}31"]))
+            form.variants.append(
+                Variant(
+                    [
+                        f"{instruction.lower()} {destination}, {source}",
+                        f"fmov {low}31, {scale}",
+                        f"fmul {destination}, {destination}, {low}31",
+                    ]
+                )
+            )
             shared[match.groups()] = form
         elif row.encoding.endswith("floatccmp"):
             form = Form("fp", row.index, row.encoding, [V(5), V(16)])
@@ -760,10 +832,13 @@ def fp_forms(table) -> list:
             for condition in range(16):
                 word = row.value | condition << 12 | host_fields(form)
                 # FCMP or FCMPE (bit 4) of the same type and registers.
-                compare = 0x1E202000 | (row.value & 0x00C00000) | \
-                    (form.operands[1].hosts[0] << 16) | \
-                    (form.operands[0].hosts[0] << 5) | \
-                    (row.value >> 4 & 1) << 4
+                compare = (
+                    0x1E202000
+                    | (row.value & 0x00C00000)
+                    | (form.operands[1].hosts[0] << 16)
+                    | (form.operands[0].hosts[0] << 5)
+                    | (row.value >> 4 & 1) << 4
+                )
                 variant = Variant([], word)
                 variant.condition = condition
                 variant.compare = compare
@@ -780,6 +855,7 @@ def fp_forms(table) -> list:
 
 
 # Assembly.
+
 
 def offset_register(slot: int, destination: bool, general: bool) -> list:
     """Lines that leave the slot's stream offset (general) or register
@@ -852,8 +928,7 @@ def emit_variant(form: Form, variant: Variant, label: str) -> list:
         body.append("ldr w16, [_vcpu, #UML_GADGET_CPU_FPSR]")
         body.append("orr w16, w16, w11")
         body.append("str w16, [_vcpu, #UML_GADGET_CPU_FPSR]")
-    out.extend(("\t" + line) if not line.endswith(":") else line
-               for line in body)
+    out.extend(("\t" + line) if not line.endswith(":") else line for line in body)
     out.extend(["\tldr x8, [_stream], #8", "\tbr x8"])
     return out
 
@@ -868,31 +943,59 @@ def conditional_compare(variant: Variant) -> list:
     else:
         # B.cond to 1f: three words ahead.
         lines.append(f".inst 0x{0x54000060 | condition:08x}")
-    lines += ["mov x27, x5", "b 2f",
-              "1:", "msr fpsr, xzr", f".inst 0x{variant.compare:08x}",
-              "mrs x11, fpsr", "tbnz w11, #27, 1b", "mrs x27, nzcv",
-              "ldr w16, [_vcpu, #UML_GADGET_CPU_FPSR]", "orr w16, w16, w11",
-              "str w16, [_vcpu, #UML_GADGET_CPU_FPSR]", "2:"]
+    lines += [
+        "mov x27, x5",
+        "b 2f",
+        "1:",
+        "msr fpsr, xzr",
+        f".inst 0x{variant.compare:08x}",
+        "mrs x11, fpsr",
+        "tbnz w11, #27, 1b",
+        "mrs x27, nzcv",
+        "ldr w16, [_vcpu, #UML_GADGET_CPU_FPSR]",
+        "orr w16, w16, w11",
+        "str w16, [_vcpu, #UML_GADGET_CPU_FPSR]",
+        "2:",
+    ]
     return [line if line.endswith(":") else line for line in lines]
 
 
-LOWERINGS = ["none", "plain", "logical_immediate", "index_immediates",
-             "index_start", "index_step", "arith_unsigned", "arith_signed",
-             "arith_byte", "arith_saturating", "dup_immediate",
-             "fp_immediate", "compare_signed", "compare_unsigned",
-             "element_count", "predicate_count", "extract",
-             "broadcast_index", "shift_right", "shift_left",
-             "shift_right_negated", "rotate_right",
-             "fp_conditional_compare", "fp_fixed_to_float"]
+LOWERINGS = [
+    "none",
+    "plain",
+    "logical_immediate",
+    "index_immediates",
+    "index_start",
+    "index_step",
+    "arith_unsigned",
+    "arith_signed",
+    "arith_byte",
+    "arith_saturating",
+    "dup_immediate",
+    "fp_immediate",
+    "compare_signed",
+    "compare_unsigned",
+    "element_count",
+    "predicate_count",
+    "extract",
+    "broadcast_index",
+    "shift_right",
+    "shift_left",
+    "shift_right_negated",
+    "rotate_right",
+    "fp_conditional_compare",
+    "fp_fixed_to_float",
+]
 
 
 def render_assembly(forms: list) -> str:
-    out = ["/* SPDX-License-Identifier: GPL-2.0-or-later */",
-           "/* Generated by darwin/cpu/arm64/gadgets/engine/"
-           "generate_streaming.py. Do not edit. */",
-           "\t.p2align 4",
-           "\t.globl CSYM(uml_arm64_gadget_sm_generated_begin)",
-           "CSYM(uml_arm64_gadget_sm_generated_begin):"]
+    out = [
+        "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+        "/* Generated by darwin/cpu/arm64/gadgets/engine/generate_streaming.py. Do not edit. */",
+        "\t.p2align 4",
+        "\t.globl CSYM(uml_arm64_gadget_sm_generated_begin)",
+        "CSYM(uml_arm64_gadget_sm_generated_begin):",
+    ]
     labels = []
     for number, form in enumerate(forms):
         out.append(f"/* {form.source} {form.index} {form.name} */")
@@ -900,18 +1003,23 @@ def render_assembly(forms: list) -> str:
             label = f"Lsm_generated_{number}_{index}"
             labels.append(label)
             out.extend(emit_variant(form, variant, label))
-    out += ["\t.p2align 4",
-            "\t.globl CSYM(uml_arm64_gadget_sm_generated_end)",
-            "CSYM(uml_arm64_gadget_sm_generated_end):",
-            "",
-            ".pushsection __DATA_CONST,__gadget_sme",
-            "\t.p2align 3",
-            "\t.globl CSYM(uml_arm64_gadget_sm_generated_entries)",
-            "CSYM(uml_arm64_gadget_sm_generated_entries):"]
+    out += [
+        "\t.p2align 4",
+        "\t.globl CSYM(uml_arm64_gadget_sm_generated_end)",
+        "CSYM(uml_arm64_gadget_sm_generated_end):",
+        "",
+        ".pushsection __DATA_CONST,__gadget_sme",
+        "\t.p2align 3",
+        "\t.globl CSYM(uml_arm64_gadget_sm_generated_entries)",
+        "CSYM(uml_arm64_gadget_sm_generated_entries):",
+    ]
     out.extend(f"\t.quad {label}" for label in labels)
-    out += ["\t.globl CSYM(uml_arm64_gadget_sm_generated_entries_end)",
-            "CSYM(uml_arm64_gadget_sm_generated_entries_end):",
-            ".popsection", ""]
+    out += [
+        "\t.globl CSYM(uml_arm64_gadget_sm_generated_entries_end)",
+        "CSYM(uml_arm64_gadget_sm_generated_entries_end):",
+        ".popsection",
+        "",
+    ]
     return "\n".join(out)
 
 
@@ -921,8 +1029,7 @@ def segments_text(operand: Operand) -> str:
         if segment.field:
             parts.append(f"detail::sme_field({segment.low}, {segment.width})")
         else:
-            parts.append(f"detail::sme_constant({segment.width}, "
-                         f"{segment.constant})")
+            parts.append(f"detail::sme_constant({segment.width}, {segment.constant})")
     return ", ".join(parts)
 
 
@@ -950,57 +1057,72 @@ def render_header(forms: list, table) -> str:
             f"{len(form.operands)}U, "
             f"{'Source::fp_class' if form.source == 'fp' else 'Source::sve_row'}, "
             f"Lowering::{form.lowering}, {form.argument}U, "
-            f"{len(form.variants)}U}}, // {form.name}")
+            f"{len(form.variants)}U}}, // {form.name}"
+        )
         entry += len(form.variants)
-    out = ["// SPDX-License-Identifier: GPL-2.0-or-later",
-           "// Generated by darwin/cpu/arm64/gadgets/engine/"
-           "generate_streaming.py. Do not edit.",
-           "#pragma once", "",
-           "#include <array>", "#include <cstdint>", "",
-           '#include "cpu/arm64/detail/sme_encoding_types.hpp"', "",
-           "namespace uml::cpu::arm64::gadgets::streaming {", "",
-           "enum class Lowering : std::uint8_t {"]
+    out = [
+        "// SPDX-License-Identifier: GPL-2.0-or-later",
+        "// Generated by darwin/cpu/arm64/gadgets/engine/generate_streaming.py. Do not edit.",
+        "#pragma once",
+        "",
+        "#include <array>",
+        "#include <cstdint>",
+        "",
+        '#include "cpu/arm64/detail/sme_encoding_types.hpp"',
+        "",
+        "namespace uml::cpu::arm64::gadgets::streaming {",
+        "",
+        "enum class Lowering : std::uint8_t {",
+    ]
     out.extend(f"\t{name}," for name in LOWERINGS)
-    out += ["};", "",
-            "enum class Source : std::uint8_t { sve_row, fp_class };", "",
-            "/* One generated form: its variants are entries",
-            " * [first_entry, first_entry + variants) of",
-            " * uml_arm64_gadget_sm_generated_entries, selected by the word's",
-            " * variant_mask bits in order (or, for a shift, by its element",
-            " * size), and its",
-            " * operands are the row's in the encoding table or",
-            " * fp_operands[operand_begin, + operand_count). */",
-            "struct Form final {",
-            "\tstd::uint32_t variant_mask;",
-            "\tstd::uint32_t first_entry;",
-            "\tstd::uint16_t operand_begin;",
-            "\tstd::uint8_t operand_count;",
-            "\tSource source;",
-            "\tLowering lowering;",
-            "\tstd::uint8_t argument;",
-            "\tstd::uint16_t variants;",
-            "};", "",
-            f"inline constexpr std::uint32_t entry_count = {entry};",
-            "inline constexpr std::uint16_t no_form = 0xffff;", ""]
-    out.append(f"inline constexpr std::array<detail::SmeOperand, "
-               f"{max(1, len(fp_operands))}> fp_operands{{{{")
+    out += [
+        "};",
+        "",
+        "enum class Source : std::uint8_t { sve_row, fp_class };",
+        "",
+        "/* One generated form: its variants are entries",
+        " * [first_entry, first_entry + variants) of",
+        " * uml_arm64_gadget_sm_generated_entries, selected by the word's",
+        " * variant_mask bits in order (or, for a shift, by its element",
+        " * size), and its",
+        " * operands are the row's in the encoding table or",
+        " * fp_operands[operand_begin, + operand_count). */",
+        "struct Form final {",
+        "\tstd::uint32_t variant_mask;",
+        "\tstd::uint32_t first_entry;",
+        "\tstd::uint16_t operand_begin;",
+        "\tstd::uint8_t operand_count;",
+        "\tSource source;",
+        "\tLowering lowering;",
+        "\tstd::uint8_t argument;",
+        "\tstd::uint16_t variants;",
+        "};",
+        "",
+        f"inline constexpr std::uint32_t entry_count = {entry};",
+        "inline constexpr std::uint16_t no_form = 0xffff;",
+        "",
+    ]
+    out.append(
+        f"inline constexpr std::array<detail::SmeOperand, "
+        f"{max(1, len(fp_operands))}> fp_operands{{{{"
+    )
     for operand in fp_operands or [Operand("v", (register_field(0, 5),))]:
         kind = operand.kind
-        out.append(f"\tdetail::SmeOperand{{detail::SmeOperandKind::{kind}, "
-                   f"{operand.count}, {operand.stride}, "
-                   f"{len(operand.segments)}, {{{{{segments_text(operand)}}}}}}},")
+        out.append(
+            f"\tdetail::SmeOperand{{detail::SmeOperandKind::{kind}, "
+            f"{operand.count}, {operand.stride}, "
+            f"{len(operand.segments)}, {{{{{segments_text(operand)}}}}}}},"
+        )
     out.append("}};")
     out.append("")
     out.append(f"inline constexpr std::array<Form, {len(forms)}> forms{{{{")
     out.extend(form_lines)
     out.append("}};")
     out.append("")
-    for name, values in (("sve_row_forms", row_forms),
-                         ("fp_class_forms", class_forms)):
-        out.append(f"inline constexpr std::array<std::uint16_t, "
-                   f"{len(values)}> {name}{{{{")
+    for name, values in (("sve_row_forms", row_forms), ("fp_class_forms", class_forms)):
+        out.append(f"inline constexpr std::array<std::uint16_t, {len(values)}> {name}{{{{")
         for start in range(0, len(values), 12):
-            out.append("\t" + ", ".join(values[start:start + 12]) + ",")
+            out.append("\t" + ", ".join(values[start : start + 12]) + ",")
         out.append("}};")
         out.append("")
     out.append("} // namespace uml::cpu::arm64::gadgets::streaming")
@@ -1016,9 +1138,15 @@ ELEMENT_LETTERS = {8: "b", 16: "h", 32: "s", 64: "d", 128: "q"}
 FP_LETTERS = {8: "b", 16: "h", 32: "s", 64: "d", 128: "q"}
 # The shapes the vector memory gadgets take (sme_layout.h). Prefetches
 # need no gadget; LDR and STR of ZA and ZT0 are the control core's.
-MEMORY_SHAPES = {"contiguous": 0, "structure": 1, "replicate": 2,
-                 "replicate_quad": 3, "fill_z": 4, "fill_p": 5,
-                 "za_slice": 6}
+MEMORY_SHAPES = {
+    "contiguous": 0,
+    "structure": 1,
+    "replicate": 2,
+    "replicate_quad": 3,
+    "fill_z": 4,
+    "fill_p": 5,
+    "za_slice": 6,
+}
 FP_SINGLE_SIZES = (8, 16, 32, 64, 128)
 FP_PAIR_SIZES = (32, 64, 128)
 
@@ -1026,6 +1154,7 @@ FP_PAIR_SIZES = (32, 64, 128)
 @dataclass(frozen=True)
 class MemoryKind:
     """One vector memory gadget: the instruction the host runs."""
+
     shape: str
     store: bool
     msize: int
@@ -1040,14 +1169,18 @@ class MemoryKind:
     def name(self) -> str:
         if self.shape == "fp":
             pair = "p" if self.registers == 2 else "r"
-            return (f"mem_fp_{'st' if self.store else 'ld'}{pair}_"
-                    f"{FP_LETTERS[self.msize]}")
-        return "mem_" + self.native().split()[0].replace(".", "_") + (
-            "" if self.shape in ("fill_z", "fill_p", "za_slice") else
-            "_" + ELEMENT_LETTERS[self.esize]) + (
-            "_p" if self.shape == "fill_p" else "") + (
-            f"_za{self.tile}{'v' if self.vertical else 'h'}"
-            if self.shape == "za_slice" else "")
+            return f"mem_fp_{'st' if self.store else 'ld'}{pair}_{FP_LETTERS[self.msize]}"
+        return (
+            "mem_"
+            + self.native().split()[0].replace(".", "_")
+            + (
+                ""
+                if self.shape in ("fill_z", "fill_p", "za_slice")
+                else "_" + ELEMENT_LETTERS[self.esize]
+            )
+            + ("_p" if self.shape == "fill_p" else "")
+            + (f"_za{self.tile}{'v' if self.vertical else 'h'}" if self.shape == "za_slice" else "")
+        )
 
     def native(self) -> str:
         """The instruction on host registers: base x7, no offset."""
@@ -1066,11 +1199,13 @@ class MemoryKind:
             return f"{op}r p0, [x7]"
         if self.shape == "za_slice":
             hv = "v" if self.vertical else "h"
-            return (f"{op}1{letter} {{za{self.tile}{hv}.{element}[w12, 0]}}, "
-                    f"{governed}, [x7]")
+            return f"{op}1{letter} {{za{self.tile}{hv}.{element}[w12, 0]}}, {governed}, [x7]"
         if self.shape == "contiguous":
-            mnemonic = f"{op}nt1{letter}" if self.nontemporal else \
-                f"{op}1{'s' if self.sign else ''}{letter}"
+            mnemonic = (
+                f"{op}nt1{letter}"
+                if self.nontemporal
+                else f"{op}1{'s' if self.sign else ''}{letter}"
+            )
         elif self.shape == "structure":
             mnemonic = f"{op}{self.registers}{letter}"
         elif self.shape == "replicate":
@@ -1098,29 +1233,28 @@ def stream_field(field: int, target: str = "x8") -> str:
 def emit_memory(kind: MemoryKind) -> list:
     body = []
     if kind.shape == "za_slice":
-        body += [stream_field(0), "ldr w12, [_vcpu, x8]", stream_field(1),
-                 "add w12, w12, w8"]
+        body += [stream_field(0), "ldr w12, [_vcpu, x8]", stream_field(1), "add w12, w12, w8"]
     if kind.shape not in ("fill_z", "fill_p", "fp"):
         body += ["and x8, x17, #0xffff", "add x8, x9, x8", "ldr p0, [x8]"]
     if kind.store:
         for register, field in kind.transfers():
-            body += [stream_field(field), "add x8, x9, x8",
-                     f"ldr {register}, [x8]"]
+            body += [stream_field(field), "add x8, x9, x8", f"ldr {register}, [x8]"]
     body.append(kind.native())
     if not kind.store:
         for register, field in kind.transfers():
-            body += [stream_field(field), "add x8, x9, x8",
-                     f"str {register}, [x8]"]
+            body += [stream_field(field), "add x8, x9, x8", f"str {register}, [x8]"]
     if kind.shape == "fp":
         body.append("sm_vector_writeback")
-    out = [f"/* {kind.native()} */", f"gadget {kind.name}",
-           "\tldp x14, x15, [_stream]",
-           f"\tsm_vector_address {int(kind.store)}, 8f",
-           "\tldp x16, x17, [_stream, #16]",
-           "\tldr x9, [_vcpu, #UML_ARM64_CPU_SME_REGISTERS]"]
+    out = [
+        f"/* {kind.native()} */",
+        f"gadget {kind.name}",
+        "\tldp x14, x15, [_stream]",
+        f"\tsm_vector_address {int(kind.store)}, 8f",
+        "\tldp x16, x17, [_stream, #16]",
+        "\tldr x9, [_vcpu, #UML_ARM64_CPU_SME_REGISTERS]",
+    ]
     out += ["\t" + line for line in body]
-    out += ["\tadd _stream, _stream, #40", "\tnext_gadget", "8:",
-            "\tsm_vector_slow"]
+    out += ["\tadd _stream, _stream, #40", "\tnext_gadget", "8:", "\tsm_vector_slow"]
     return out
 
 
@@ -1129,6 +1263,7 @@ class MemoryForm:
     """A memory row's gadgets: entries [first, first + variants) of
     uml_arm64_gadget_sm_memory_entries, selected by its element size
     field (less base) or a ZA slice's tile and direction."""
+
     name: str
     first: int
     variants: int
@@ -1139,18 +1274,23 @@ class MemoryForm:
 def field_values(row, segment) -> list:
     """The values of a field the row's words can hold."""
     field_mask = ((1 << segment.width) - 1) << segment.low
-    return [value for value in range(1 << segment.width)
-            if ((value << segment.low) ^ row.value) & row.mask &
-            field_mask == 0]
+    return [
+        value
+        for value in range(1 << segment.width)
+        if ((value << segment.low) ^ row.value) & row.mask & field_mask == 0
+    ]
 
 
 def memory_rows(table) -> list:
-    return [row for row in table.rows
-            if row.in_profile and row.memory is not None and
-            "sme2" not in row.requirement and
-            row.memory.shape in MEMORY_SHAPES and
-            not (row.memory.shape == "contiguous" and
-                 row.memory.registers != 1)]
+    return [
+        row
+        for row in table.rows
+        if row.in_profile
+        and row.memory is not None
+        and "sme2" not in row.requirement
+        and row.memory.shape in MEMORY_SHAPES
+        and not (row.memory.shape == "contiguous" and row.memory.registers != 1)
+    ]
 
 
 def row_esizes(row) -> list:
@@ -1158,8 +1298,7 @@ def row_esizes(row) -> list:
     memory = row.memory
     if memory.esize_shift is None:
         return [memory.esize]
-    return [memory.esize << value
-            for value in field_values(row, memory.esize_shift)]
+    return [memory.esize << value for value in field_values(row, memory.esize_shift)]
 
 
 def memory_kinds(table) -> tuple[list, dict, list, list]:
@@ -1175,8 +1314,14 @@ def memory_kinds(table) -> tuple[list, dict, list, list]:
         memory = row.memory
         if memory.shape == "za_slice":
             continue
-        key = (memory.shape, memory.direction == "store", memory.msize,
-               memory.sign_extend, memory.registers, memory.nontemporal)
+        key = (
+            memory.shape,
+            memory.direction == "store",
+            memory.msize,
+            memory.sign_extend,
+            memory.registers,
+            memory.nontemporal,
+        )
         family_esizes.setdefault(key, set()).update(row_esizes(row))
     family_first: dict[tuple, int] = {}
     for key, esizes in family_esizes.items():
@@ -1184,8 +1329,7 @@ def memory_kinds(table) -> tuple[list, dict, list, list]:
         shape, store, msize, sign, registers, nontemporal = key
         esize = min(esizes)
         while esize <= max(esizes):
-            kinds.append(MemoryKind(shape, store, msize, esize, sign,
-                                    registers, nontemporal))
+            kinds.append(MemoryKind(shape, store, msize, esize, sign, registers, nontemporal))
             esize *= 2
     forms: dict[int, MemoryForm] = {}
     slices: dict[tuple, int] = {}
@@ -1196,16 +1340,28 @@ def memory_kinds(table) -> tuple[list, dict, list, list]:
             key = (store, memory.msize)
             if key not in slices:
                 slices[key] = len(kinds)
-                kinds.extend(MemoryKind("za_slice", store, memory.msize,
-                                        memory.esize, tile=tile,
-                                        vertical=bool(vertical))
-                             for tile in range(memory.esize // 8)
-                             for vertical in (0, 1))
-            forms[row.index] = MemoryForm(row.encoding, slices[key],
-                                          memory.esize // 4, "za_slice")
+                kinds.extend(
+                    MemoryKind(
+                        "za_slice",
+                        store,
+                        memory.msize,
+                        memory.esize,
+                        tile=tile,
+                        vertical=bool(vertical),
+                    )
+                    for tile in range(memory.esize // 8)
+                    for vertical in (0, 1)
+                )
+            forms[row.index] = MemoryForm(row.encoding, slices[key], memory.esize // 4, "za_slice")
             continue
-        key = (memory.shape, store, memory.msize, memory.sign_extend,
-               memory.registers, memory.nontemporal)
+        key = (
+            memory.shape,
+            store,
+            memory.msize,
+            memory.sign_extend,
+            memory.registers,
+            memory.nontemporal,
+        )
         smallest = min(family_esizes[key])
         esizes = row_esizes(row)
         first = family_first[key] + (min(esizes) // smallest).bit_length() - 1
@@ -1213,9 +1369,9 @@ def memory_kinds(table) -> tuple[list, dict, list, list]:
             forms[row.index] = MemoryForm(row.encoding, first, 1, "none")
         else:
             values = field_values(row, memory.esize_shift)
-            forms[row.index] = MemoryForm(row.encoding, first,
-                                          values[-1] - values[0] + 1,
-                                          "element_size", values[0])
+            forms[row.index] = MemoryForm(
+                row.encoding, first, values[-1] - values[0] + 1, "element_size", values[0]
+            )
     single = []
     for size in FP_SINGLE_SIZES:
         for store in (False, True):
@@ -1233,70 +1389,83 @@ def memory_kinds(table) -> tuple[list, dict, list, list]:
 
 
 def render_memory_assembly(kinds: list) -> str:
-    out = ["/* SPDX-License-Identifier: GPL-2.0-or-later */",
-           "/* Generated by darwin/cpu/arm64/gadgets/engine/"
-           "generate_streaming.py. Do not edit. */",
-           "\t.p2align 4",
-           "\t.globl CSYM(uml_arm64_gadget_sm_memory_begin)",
-           "CSYM(uml_arm64_gadget_sm_memory_begin):"]
+    out = [
+        "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+        "/* Generated by darwin/cpu/arm64/gadgets/engine/generate_streaming.py. Do not edit. */",
+        "\t.p2align 4",
+        "\t.globl CSYM(uml_arm64_gadget_sm_memory_begin)",
+        "CSYM(uml_arm64_gadget_sm_memory_begin):",
+    ]
     for kind in kinds:
         out.extend(emit_memory(kind))
-    out += ["\t.p2align 4",
-            "\t.globl CSYM(uml_arm64_gadget_sm_memory_end)",
-            "CSYM(uml_arm64_gadget_sm_memory_end):",
-            "",
-            ".pushsection __DATA_CONST,__gadget_sme",
-            "\t.p2align 3",
-            "\t.globl CSYM(uml_arm64_gadget_sm_memory_entries)",
-            "CSYM(uml_arm64_gadget_sm_memory_entries):"]
-    out.extend(f"\t.quad CSYM(uml_arm64_gadget_sm_{kind.name})"
-               for kind in kinds)
-    out += ["\t.globl CSYM(uml_arm64_gadget_sm_memory_entries_end)",
-            "CSYM(uml_arm64_gadget_sm_memory_entries_end):",
-            ".popsection", ""]
+    out += [
+        "\t.p2align 4",
+        "\t.globl CSYM(uml_arm64_gadget_sm_memory_end)",
+        "CSYM(uml_arm64_gadget_sm_memory_end):",
+        "",
+        ".pushsection __DATA_CONST,__gadget_sme",
+        "\t.p2align 3",
+        "\t.globl CSYM(uml_arm64_gadget_sm_memory_entries)",
+        "CSYM(uml_arm64_gadget_sm_memory_entries):",
+    ]
+    out.extend(f"\t.quad CSYM(uml_arm64_gadget_sm_{kind.name})" for kind in kinds)
+    out += [
+        "\t.globl CSYM(uml_arm64_gadget_sm_memory_entries_end)",
+        "CSYM(uml_arm64_gadget_sm_memory_entries_end):",
+        ".popsection",
+        "",
+    ]
     return "\n".join(out)
 
 
-def render_memory_header(kinds: list, forms: dict, single: list,
-                         pair: list, table) -> list:
+def render_memory_header(kinds: list, forms: dict, single: list, pair: list, table) -> list:
     numbered = sorted(forms.items())
     row_forms = ["0xffff"] * len(table.rows)
     for number, (row_index, _form) in enumerate(numbered):
         row_forms[row_index] = str(number)
-    out = ["/* A memory row's gadgets: entries [first_entry, first_entry +",
-           " * variants) of uml_arm64_gadget_sm_memory_entries, selected by",
-           " * the row's element size field less base, or by a ZA slice's",
-           " * tile x 2 + 1 for a vertical slice. */",
-           "enum class MemoryVariant : std::uint8_t {",
-           "\tnone,", "\telement_size,", "\tza_slice,", "};", "",
-           "struct MemoryForm final {",
-           "\tstd::uint16_t first_entry;",
-           "\tstd::uint8_t variants;",
-           "\tMemoryVariant variant;",
-           "\tstd::uint8_t base;",
-           "};", "",
-           f"inline constexpr std::uint32_t memory_entry_count = "
-           f"{len(kinds)};", "",
-           f"inline constexpr std::array<MemoryForm, {len(numbered)}> "
-           f"memory_forms{{{{"]
+    out = [
+        "/* A memory row's gadgets: entries [first_entry, first_entry +",
+        " * variants) of uml_arm64_gadget_sm_memory_entries, selected by",
+        " * the row's element size field less base, or by a ZA slice's",
+        " * tile x 2 + 1 for a vertical slice. */",
+        "enum class MemoryVariant : std::uint8_t {",
+        "\tnone,",
+        "\telement_size,",
+        "\tza_slice,",
+        "};",
+        "",
+        "struct MemoryForm final {",
+        "\tstd::uint16_t first_entry;",
+        "\tstd::uint8_t variants;",
+        "\tMemoryVariant variant;",
+        "\tstd::uint8_t base;",
+        "};",
+        "",
+        f"inline constexpr std::uint32_t memory_entry_count = {len(kinds)};",
+        "",
+        f"inline constexpr std::array<MemoryForm, {len(numbered)}> memory_forms{{{{",
+    ]
     for _row_index, form in numbered:
-        out.append(f"\tMemoryForm{{{form.first}U, {form.variants}U, "
-                   f"MemoryVariant::{form.variant}, {form.base}U}}, "
-                   f"// {form.name}")
+        out.append(
+            f"\tMemoryForm{{{form.first}U, {form.variants}U, "
+            f"MemoryVariant::{form.variant}, {form.base}U}}, "
+            f"// {form.name}"
+        )
     out += ["}};", ""]
-    out.append(f"inline constexpr std::array<std::uint16_t, "
-               f"{len(row_forms)}> memory_row_forms{{{{")
+    out.append(f"inline constexpr std::array<std::uint16_t, {len(row_forms)}> memory_row_forms{{{{")
     for start in range(0, len(row_forms), 12):
-        out.append("\t" + ", ".join(row_forms[start:start + 12]) + ",")
-    out += ["}};", "",
-            "/* The SIMD&FP entries, [size][store]: single registers of 1,",
-            " * 2, 4, 8 and 16 bytes, pairs of 4, 8 and 16. */",
-            f"inline constexpr std::array<std::uint16_t, {len(single)}> "
-            f"fp_memory_single{{{{" +
-            ", ".join(f"{value}U" for value in single) + "}};",
-            f"inline constexpr std::array<std::uint16_t, {len(pair)}> "
-            f"fp_memory_pair{{{{" +
-            ", ".join(f"{value}U" for value in pair) + "}};", ""]
+        out.append("\t" + ", ".join(row_forms[start : start + 12]) + ",")
+    out += [
+        "}};",
+        "",
+        "/* The SIMD&FP entries, [size][store]: single registers of 1,",
+        " * 2, 4, 8 and 16 bytes, pairs of 4, 8 and 16. */",
+        f"inline constexpr std::array<std::uint16_t, {len(single)}> "
+        f"fp_memory_single{{{{" + ", ".join(f"{value}U" for value in single) + "}};",
+        f"inline constexpr std::array<std::uint16_t, {len(pair)}> "
+        f"fp_memory_pair{{{{" + ", ".join(f"{value}U" for value in pair) + "}};",
+        "",
+    ]
     return out
 
 
@@ -1313,13 +1482,14 @@ def main() -> int:
     kinds, memory_forms, single, pair = memory_kinds(table)
     header = render_header(forms, table).replace(
         "} // namespace uml::cpu::arm64::gadgets::streaming\n",
-        "\n".join(render_memory_header(kinds, memory_forms, single, pair,
-                                       table)) +
-        "\n} // namespace uml::cpu::arm64::gadgets::streaming\n")
-    for path, text in ((arguments.assembly, render_assembly(forms)),
-                       (arguments.memory_assembly,
-                        render_memory_assembly(kinds)),
-                       (arguments.header, header)):
+        "\n".join(render_memory_header(kinds, memory_forms, single, pair, table))
+        + "\n} // namespace uml::cpu::arm64::gadgets::streaming\n",
+    )
+    for path, text in (
+        (arguments.assembly, render_assembly(forms)),
+        (arguments.memory_assembly, render_memory_assembly(kinds)),
+        (arguments.header, header),
+    ):
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists() or path.read_text() != text:
             path.write_text(text)

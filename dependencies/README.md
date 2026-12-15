@@ -5,229 +5,191 @@ series, preparation, offline build recipes, platform contracts, and installed
 prefix verification. Kernel provenance is separate under
 [`../kernel/`](../kernel/README.md).
 
-[`manifest.tsv`](manifest.tsv) is the exact source inventory. Each row pins one
-upstream Git commit, the products that consume it, and any ordered local patch
-series. Production must not discover libraries from Homebrew, ambient
-`CMAKE_PREFIX_PATH`, or unrestricted `pkg-config`; consumers use only verified
-private prefixes through the CMake targets in this directory.
+[`manifest.tsv`](manifest.tsv) is the source inventory. Production must not
+discover libraries from Homebrew, ambient `CMAKE_PREFIX_PATH`, or unrestricted
+`pkg-config`; consumers use only verified private prefixes through the CMake
+targets in this directory.
 
 ## Products
 
-Each product is prepared with `prepare.sh --product NAME` and built by the
-script below; per-platform contracts are under [`platforms/`](platforms).
+Prepare a product with `prepare.sh --product NAME` and build it with the script
+below; per-platform contracts (providers, deployment targets, and recipes) live
+under [`platforms/`](platforms).
 
 | Product | Builder |
 | --- | --- |
 | `macos` | `build.sh` |
 | `apple-gpu-vulkan-experiment` | `build-apple-gpu.sh --platform macos\|ios\|ios-simulator` |
 | `ios-network` | `build-ios-network.sh --platform ios\|ios-simulator` |
+| `ios-x86` | `build-ios-x86.sh --platform ios-simulator` |
+| `ios-x86-device` | `build-ios-x86.sh --platform ios` |
 | `kernel-host-tools` | `build-kernel-host-tools.sh`, after `prepare.sh --archive-manifest kernel-host-tools/archives.tsv` |
+| `lint-tools` | `build-lint-tools.sh`, after `prepare.sh --archive-manifest lint-tools/archives.tsv` and `llvm/archives.tsv` |
 | `x86-conformance` | none: prepared only |
 | `andarium-accessibility` | none: prepared only |
 
-- `macos`: non-graphics static host libraries at
-  `.build/dependencies/macos-arm64-27`. It also carries FEXCore for the
-  macOS-only x86-64 JIT (no iOS product names it) and libslirp.
-- `apple-gpu-vulkan-experiment`: the macOS and iOS device builds, where Mesa
-  supplies the KosmicKrisp Vulkan driver and the Zink Gallium OpenGL driver on
-  top of virglrenderer, libepoxy and the Venus protocol; and the iOS Simulator
-  build, a software variant with no Vulkan, Venus or KosmicKrisp whose Mesa
-  renders on the CPU (see
-  [`../docs/graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)).
-  A prefix's `gl_provider` contract field names the one host GL provider it
-  carries. New prefixes carry matching dSYMs under `dSYMs/`; iOS framework
-  packaging requires them, so rebuild an older prefix without symbols before
-  archiving an application.
-- `ios-network`: the iOS GLib/libslirp network closure.
-- `kernel-host-tools`: pahole and the static libelf the Darwin kernel build
-  uses for BTF, at `.build/dependencies/kernel-host-tools`; patch-managed
-  Darwin ports that run only on the build host.
-- `andarium-accessibility`: the sources of TalkBack, eSpeak NG and libsonic,
-  the screen reader and the voice the LineageOS image carries, as topic
-  checkouts for their series. The image build compiles them: the
-  [Android producer](../android/lineage-24/README.md#accessibility) pins the
-  same commits and materializes them with these series
-  ([`patches/talkback`](patches/talkback/series.tsv),
-  [`patches/espeak-ng`](patches/espeak-ng/series.tsv)), which carry the Soong
-  build, and a pin moves in `manifest.tsv` and in its metadata together.
-- `x86-conformance`: the test-only FEX and K x86-64 corpora and their pinned
-  producer inputs, used to generate the checked-in x86 unit corpus (see
-  [`../tools/fex-tests/README.md`](../tools/fex-tests/README.md)).
+- `macos`: static macOS host libraries, including FEXCore (the x86-64 JIT) and
+  libslirp ([user-network contract](../darwin/README.md)). On Apple, FEXCore
+  reaches executable memory only through embedder hooks and writes it only
+  through their writable alias, and prefix verification rejects a FEXCore
+  archive that toggles JIT write protection itself.
+- `apple-gpu-vulkan-experiment`: Mesa (KosmicKrisp + Zink), virglrenderer, and
+  libepoxy for macOS and iOS device, or the CPU software variant (llvmpipe and
+  lavapipe) for the iOS Simulator ([`../docs/graphics.md`](../docs/graphics.md#ios-simulator-software-renderer)).
+  Prefixes must carry matching dSYMs under `dSYMs/` before archiving an iOS app.
+- `ios-network`: iOS GLib/libslirp network closure.
+- `ios-x86`, `ios-x86-device`: what the `KRuntime_X86_64` frameworks import
+  ([`cmake/IosX86Dependencies.cmake`](cmake/IosX86Dependencies.cmake)),
+  built from FEX's `External` directory for the iOS Simulator and the iOS
+  device: SoftFloat 3e and the 128-bit Cephes functions for the gadget engine,
+  and, in the device prefix alone, FEXCore (with its libraries and notices) for
+  the JIT. Only the device framework links FEXCore. A prefix is current while
+  its product's rows and the patched FEX tree are unchanged; its receipt binds
+  every installed header, licence file and archive symbol set by digest
+  ([`bind-ios-x86-digests.sh`](bind-ios-x86-digests.sh) rewrites the digest
+  rows), and verification refuses a device archive that imports a
+  `pthread_jit_write_*` function.
+- `kernel-host-tools`: build-host pahole and static libelf for kernel BTF.
+- `andarium-accessibility`: TalkBack, eSpeak NG, and libsonic topic checkouts
+  built by the [Android producer](../android/lineage-24/README.md#accessibility);
+  keep pins in lockstep between `manifest.tsv` and Android metadata.
+- `x86-conformance`: test-only FEX and K x86-64 corpora
+  ([`../tools/fex-tests/README.md`](../tools/fex-tests/README.md)); one prepared
+  FEX source serves both `macos` and `x86-conformance`.
+- `lint-tools`: offline arm64 macOS formatting and linting prefix containing
+  LLVM `clang-format` (built from `llvm/archives.tsv`), `ruff`, `gersemi`,
+  `shfmt`, `shellcheck`, `swiftlint`, and `rumdl` (from
+  `lint-tools/archives.tsv`). Both verifiers authenticate the exact
+  executable inventory from the tracked pins without executing it. Share an
+  existing prefix across worktrees via `UML_LINT_TOOLS_PREFIX`. A new LLVM
+  build whose digest is absent from the pins is retained for enrollment.
+  After its digest is enrolled, supply that build with `--clang-format`.
 
-The libslirp series is [`patches/libslirp`](patches/libslirp/series.tsv); the
-user-network contract it provides is in
-[`../darwin/README.md`](../darwin/README.md). The FEX series is
-[`patches/fex`](patches/fex/series.tsv). It touches nothing the
-`x86-conformance` producers read, so one prepared FEX source serves both
-products. On Apple, FEXCore maps, frees, and write-enables executable memory
-only through hooks its embedder installs, and prefix verification rejects a
-FEXCore archive that toggles JIT write protection itself.
-
-Kernarium's serial console uses libghostty-spm's `GhosttyTerminal`, an Xcode
-Swift Package pinned exactly in the Kernarium project and fetched by Swift
-Package Manager. It is not part of the emulator dependency prefixes.
+Kernarium's serial console uses libghostty-spm's `GhosttyTerminal` pinned in
+its Xcode project, outside these prefixes.
 
 ## Prepare, build, and verify
 
-`prepare.sh` is the only dependency command allowed to access the network. It
-fetches pinned commits into the local cache and creates verified prepared
-repositories. All build scripts are offline.
+`prepare.sh` is the only dependency command allowed to access the network; all
+build scripts are offline. Use `--no-fetch` for offline preparation and
+`--verify` or `--verify-only` for read-only checks; each script's `--help` owns
+options and paths. Additional build-only archives use
+`prepare.sh --archive-manifest PATH` (see `kernel-host-tools/archives.tsv` and
+`llvm/archives.tsv`).
 
-Use `--no-fetch` for offline preparation and `--verify` or `--verify-only` for
-read-only checks; each script's `--help` owns paths and options. A build
-verifies its inputs before it creates anything. Two prerequisites cannot be
-guessed:
+Two prerequisites cannot be guessed:
 
-- the `x86-conformance` product needs a case-sensitive `--root` (its K
-  semantics source has paths that differ only by case) and preparation refuses
-  that source on a case-insensitive volume;
-- a cache entry must hold every object of its pinned commit; preparation
-  refuses a partial one, such as a blob-filtered clone, and does not repair it.
+- `x86-conformance` requires a case-sensitive `--root` (its K semantics source
+  has case-colliding paths) and is refused on a case-insensitive volume.
+- Git cache entries must hold complete objects; partial/blob-filtered clones
+  are refused and not repaired.
 
-A prepared source is identified by the tree its series records in
-`series.tsv`. One whose tree no longer matches is replaced only by
-`prepare.sh --recreate`, and only when it is clean and its branches point at
-commits the cache holds. An installed prefix is never replaced automatically:
-build the new one beside it. Prefix verification checks the manifest rows, the
-patched sources' trees in `share/uml-dependencies/source-trees.tsv`, platform
-and deployment target, expected payloads, framework install names, and the
-absence of undeclared or legacy providers. Every macOS and iOS product prefix
-builds and verifies at its platform's deployment target, 27.0 for macOS and
-26.0 for iOS; the kernel host tools are the exception. A prefix compares only the manifest rows its product consumes, so a
-change to another product's row does not invalidate it, while a change to one
-of its own rows requires a rebuild.
-
-Additional build-only archives use
-`dependencies/prepare.sh --archive-manifest PATH --cache CACHE` with a
-`name`, `url`, `sha256` manifest and install nothing; see
-[`kernel-host-tools/archives.tsv`](kernel-host-tools/archives.tsv) and
-[`llvm/archives.tsv`](llvm/archives.tsv). `--resolve-ref` and
-`--materialize-tag` discover and pin a release tag's immutable identity.
+A prepared source is identified by the tree recorded in `series.tsv`;
+`prepare.sh --recreate` replaces a clean mismatched checkout only when the
+cache holds its branch commits. Installed prefixes are never replaced in place:
+build a replacement beside the old one. Prefix verification validates only the
+manifest rows a product consumes, along with source trees, platform/deployment
+target, payloads, framework install names, and absence of undeclared providers.
 
 ## No build-host paths
 
-A binary that ships must hold no path of the machine or prefix that built it.
-The builders configure each library whose code derives directories from its
-prefix (GLib, Mesa's OpenGL libraries, virglrenderer, FEXCore) for
-`NO_HOST_PREFIX` (see [`build-common.sh`](build-common.sh)) and install it with
-`DESTDIR`, so a prefix can be built beside another and renamed into place.
-`Andarium/scripts/check-release-archive.py` refuses a home, volume or
-temporary path in the host code of the application and its frameworks when
-Release is archived. The platform contracts' `common_recipe` is the recipe
-identity a prefix was made with.
+Shipping binaries must hold no path of the build host or build prefix. Builders
+configure prefix-embedding libraries with `NO_HOST_PREFIX`
+([`build-common.sh`](build-common.sh)) and stage with `DESTDIR`;
+`Andarium/scripts/check-release-archive.py` refuses host, volume, or temporary
+paths in archived binaries.
 
 ## Apple GPU prefix
 
-`apple-gpu-vulkan-experiment` is built for macOS and the iOS device from one
-source matrix and one set of patches; `--platform ios-simulator` selects the
-software variant. The format-4 platform contract sets
-`gl_provider=zink-kosmickrisp` and `vk_provider=venus-kosmickrisp`. Prefix and
-runtime verification require exactly that provider set and reject a second
-Vulkan provider, an ambient loader, a `dlopen` or `dlsym` import in the
-renderer or KosmicKrisp, or a duplicate framework copy. Prefix verification
-also rejects a framework that is not linked in the two-level namespace or has
-an import that names no library, and `Andarium/scripts/check-release-archive.py`
-refuses the same in an embedded binary: dyld would search every loaded image for
-each such symbol when the binary loads. KosmicKrisp links the system
-frameworks it uses by name and defines the optional Vulkan entrypoints it does
-not implement as NULL at link time, in a second link of the library. Venus
-codecs are generated from the authenticated SDK registry at build time and are
-never installed payload.
+`apple-gpu-vulkan-experiment` builds macOS and iOS device from one source
+matrix and patch set (`--platform ios-simulator` selects the software variant).
+Device and macOS verification require `gl_provider=zink-kosmickrisp` and
+`vk_provider=venus-kosmickrisp`; the Simulator requires
+`vk_provider=venus-lavapipe`, a lavapipe without ray tracing that exports only
+its loader entry points. Verification rejects a second Vulkan provider, an
+ambient loader, `dlopen`/`dlsym` imports in the renderer or KosmicKrisp,
+duplicate frameworks, or flat-namespace / undefined-library imports
+(`Andarium/scripts/check-release-archive.py` enforces the same on archives).
 
-The maintained virglrenderer series and the guest Mesa series under
-`tools/rootfs/vulkan/` form one compatibility epoch: changing either
-invalidates the prefix and the Vulkan rootfs receipt. The pairing is local to
-this project and is not a formal Vulkan conformance claim.
+The virglrenderer series and guest Mesa series under `tools/rootfs/vulkan/`
+form one compatibility epoch: changing either invalidates both the prefix and
+the Vulkan rootfs receipt (not a formal Khronos conformance claim). A Mesa or
+virglrenderer series change opens no new epoch for the receipt when the
+device and macOS products are proven identical to those built without it in
+everything that is loaded or run (code, data, symbols and embedded
+frameworks); debug information and the build tools' own unordered or
+timestamped resource outputs are outside that comparison.
+`tools/rootfs/vulkan/patches/venus-protocol` is the sole owner of the Venus
+protocol series (referenced via `rootfs-vulkan:`); it carries generator inputs
+only, never generated headers. Host and guest build Mesa from one topic branch
+on the same commit: the guest series (`tools/rootfs/vulkan/patches/mesa`) is
+the lower segment and `patches/mesa` holds host-only topics after it.
 
-The Venus protocol series is owned by
-`tools/rootfs/vulkan/patches/venus-protocol`; the manifest's explicit
-`rootfs-vulkan:` namespace references that single owner. The series carries
-generator inputs only, never generated headers (`tools/rootfs/vulkan/verify-inputs.py`
-rejects them). A protocol topic changes guest and renderer together and needs
-a matching guest epoch.
-
-Host and guest build Mesa from one topic branch on the same pinned commit. The
-guest series (`tools/rootfs/vulkan/patches/mesa`) is the lower segment and
-`patches/mesa` holds only the host topics after it, so a host-only change never
-alters the guest tree its CTS receipts name. The Vulkan headers and registry
-Mesa bundles are the pinned SDK's own, carried by the guest segment's first
-topic; moving the `vulkan-headers` pin refreshes it.
-
-KosmicKrisp's Mesa regressions build with `-Dbuild-tests=true` and
-`-Db_ndebug=false` (assertions must stay active) and run with
-`meson test -C BUILD --suite kosmickrisp`, `vulkan`, `util` or `gallium`. The
-host GL tests are registered in `check-gpu`. KosmicKrisp's runtime behaviour is
-specified in
+KosmicKrisp's Mesa tests build with `-Dbuild-tests=true -Db_ndebug=false` and
+run via `meson test -C BUILD --suite kosmickrisp|vulkan|util|gallium`; host GL
+tests run in `check-gpu`. Runtime behaviour is owned by
 [`../docs/graphics.md`](../docs/graphics.md#kosmickrisp-driver-contracts).
-
-KosmicKrisp's device library is checked-in SPIR-V that the build does not
-compile. [`kosmickrisp-spirv/generate.py`](kosmickrisp-spirv/generate.py)
-regenerates it on an arm64 Debian host with the packages pinned in
-[`kosmickrisp-spirv/toolchain.tsv`](kosmickrisp-spirv/toolchain.tsv) and
-rewrites [`kosmickrisp-spirv/record.tsv`](kosmickrisp-spirv/record.tsv). The
-`dependency-kosmickrisp-spirv` tooling test fails when a topic changes its
-inputs without a regeneration; amend the blobs into the embed topic and
-regenerate the series. It also fails when a blob divides the 32-bit maximum
-by a run-time value (`KK_WORKAROUND_22`): a device kernel tests the overflow
-of a product with the high word instead.
+KosmicKrisp's prebuilt device-kernel SPIR-V is regenerated on the pinned arm64
+Debian host via [`kosmickrisp-spirv/generate.py`](kosmickrisp-spirv/generate.py)
+and checked by `dependency-kosmickrisp-spirv`; amend regenerated blobs into the
+embed topic and re-export the series.
 
 ## Patch maintenance
 
-Patch files are generated mail artifacts. Modify the clean Git topic checkout,
-then regenerate the owning series:
+Modify a clean Git topic checkout and regenerate its series:
 
 ```sh
 dependencies/rebase-patches.sh \
   --dependency NAME --source /path/to/topic-checkout
 ```
 
-The regenerator exports the pinned commit's descendants through
-`scripts/patch_series.py`, which rewrites only the patches whose commits
-changed and records the resulting tree in `series.tsv`. Never edit patch bytes
-or `series.tsv` by hand. Series replay commits as whoever Git resolves for the
-caller, and export refuses a placeholder author; see
-[`kernel/mainline-6.18/README.md`](../kernel/mainline-6.18/README.md) for the
-shared contract.
+Never edit patch files or `series.tsv` by hand. Export uses
+`scripts/patch_series.py` and refuses placeholder Git authors
+([`kernel/mainline-6.18/README.md`](../kernel/mainline-6.18/README.md)). A
+manifest series field may join layered series with `+` (used for guest+host
+Mesa); regenerate the guest segment first with
+`tools/rootfs/vulkan/rebase-patches.sh --head GUEST_END`. Changing a consumed
+manifest row, build recipe, or resulting tree invalidates the installed prefix;
+a series edit that keeps the same tree does not.
 
-A manifest series field may join ordered layers with `+`. Each layer applies
-to the tree the layers before it produce, and the last layer, which `patches/`
-owns, records the tree of the whole stack (`series-field.sh` holds the
-grammar). The only lower layer allowed is the paired guest's Mesa series; a
-changed guest layer is regenerated first with
-`tools/rootfs/vulkan/rebase-patches.sh --head GUEST_END`.
+### libslirp host forwards
 
-Changing `manifest.tsv` or a build recipe invalidates the corresponding
-installed receipt, and so does a series change that produces a different tree.
-A series change that keeps the tree, such as a reworded message or a folded
-follow-up, leaves every prefix valid. Rebuild an invalidated prefix and run its
-tooling checks in the same change.
+For IPv4 host forwards, removing a listener retires its saved bind identity
+and leaves accepted TCP flows available to the caller. The caller can reset
+those flows by host port or check each descriptor on return to the foreground.
+Libslirp admits up to 64 accepted TCP flows per instance, excluding flows
+in TIME_WAIT. An IPv4 UDP bind stages the listener. The caller commits it on the driver thread to release
+ordinary UDP sockets for the forward's guest endpoint. A UDP forward can
+reply to its 64 most recently active peers for 240 seconds after each peer's
+last datagram. Its peer table and reply status belong to the bound socket.
+
+The `slirp-host-forward-*` hosted tooling tests use a macOS configuration with
+the network provider enabled and drive libslirp directly. The provider's
+[host isolation contract](../darwin/README.md#user-network) applies before
+guest traffic reaches libslirp.
 
 ## Host prerequisites
 
-Dependency preparation and builds require the Apple command-line tools plus
-CMake 3.27 or newer, Ninja, GNU Make, Meson, Python 3.11 or newer,
-`pkg-config`, Git, rsync, Autoconf, Automake, gettext, GNU libtool, gperf, and
-groff. Beyond that:
+Preparation and builds require Apple Command Line Tools, CMake 3.27+, Ninja,
+GNU Make, Meson, Python 3.11+, `pkg-config`, Git, rsync, Autoconf, Automake,
+gettext, GNU libtool, gperf, and groff. Beyond those:
 
-- Configure needs Python 3.11 or newer; macOS's own `python3` is 3.9, so put a
-  newer one first on `PATH` or pass `-DPython3_EXECUTABLE=<python>`.
-- Git needs a configured identity with a real email address: the patch-series,
-  kernel, Android, and dependency tooling tests commit fixtures as whoever Git
-  resolves, and patch export rejects a host-derived placeholder. `check-tooling`
-  also needs `autopoint` from gettext.
-- Apple GPU builds need Xcode's Metal Toolchain component
+- Put Python 3.11+ ahead of macOS's Python 3.9 on `PATH` or pass
+  `-DPython3_EXECUTABLE=<python>`.
+- Configure a Git identity with a real email address (patch export rejects
+  host-derived placeholders). `check-tooling` also needs `autopoint`.
+- Apple GPU builds require Xcode's Metal Toolchain
   (`xcodebuild -downloadComponent MetalToolchain`).
-- Meson, Mako, PyYAML, and packaging may come from an optional virtual
-  environment at `.build/gpu-tools-venv`; its `bin/meson` is preferred over
-  `PATH` and `UML_DEPENDENCY_MESON`.
+- `.build/gpu-tools-venv` (optional) provides Meson, Mako, PyYAML, and
+  packaging ahead of `PATH` and `UML_DEPENDENCY_MESON`.
 
-Some workflows need further tools and fail naming the missing one:
+Optional workflow tools (each workflow fails naming any missing tool):
 
 | Tool | Needed by |
 | --- | --- |
-| `ld.lld` (LLVM lld) | integration guest payloads, the x86 probe corpus |
+| `ld.lld` (LLVM lld) | integration guest payloads, x86 probe corpus |
 | erofs-utils (`mkfs.erofs`, `fsck.erofs`) and e2fsprogs (`debugfs`, `e2fsck`, `resize2fs`) | `tests/perf/make_geekbench_images.py`; erofs-utils alone for `guest-erofs-lz4` |
-| gptfdisk (`sgdisk`) | the starter image tools and the Steam launcher under `tools/rootfs/` |
-| GNU coreutils `timeout` | the oracle scripts under `tools/arm64-tests/` |
+| gptfdisk (`sgdisk`) | starter image tools and Steam launcher under `tools/rootfs/` |
+| GNU coreutils `timeout` | oracle scripts under `tools/arm64-tests/` |
 | OpenSSL (`openssl`) | `tools/rootfs/provision.py` |
-| LLVM 22.1.8 `llvm-mc` | the instruction-table freshness tests, which skip without it |
+| `llvm-mc` (version pinned in `llvm/archives.tsv`) | instruction-table freshness tests (skipped without it) |

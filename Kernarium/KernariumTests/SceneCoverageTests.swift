@@ -19,10 +19,11 @@ struct SceneCoverageTests {
         // Full Screen Apps, and a window zoomed to the screen.
         #expect(SceneCoverage.covers(sceneSize: landscape, screenSize: landscape))
         #expect(SceneCoverage.covers(sceneSize: portrait, screenSize: portrait))
-        #expect(SceneCoverage.covers(
-            sceneSize: CGSize(width: 1133.2, height: 743.9),
-            screenSize: landscape
-        ))
+        #expect(
+            SceneCoverage.covers(
+                sceneSize: CGSize(width: 1133.2, height: 743.9),
+                screenSize: landscape
+            ))
     }
 
     @Test

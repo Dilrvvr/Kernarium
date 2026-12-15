@@ -17,6 +17,7 @@ gives a probe data that a host model produces, so the probe holds no copy.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -44,9 +45,7 @@ def main() -> int:
     parser.add_argument("--engine", choices=("jit", "gadgets"), default="jit")
     parser.add_argument("--probe", required=True, type=pathlib.Path)
     parser.add_argument("--ncpus", required=True, type=int)
-    parser.add_argument(
-        "--probe-timeout", required=True, type=int, metavar="SECONDS"
-    )
+    parser.add_argument("--probe-timeout", required=True, type=int, metavar="SECONDS")
     parser.add_argument(
         "--cxxflags",
         default="",
@@ -70,8 +69,7 @@ def main() -> int:
         "--probe-input",
         type=pathlib.Path,
         metavar="EXECUTABLE",
-        help="a host executable whose output the probe reads from "
-        f"{GUEST_PROBE_INPUT}",
+        help=f"a host executable whose output the probe reads from {GUEST_PROBE_INPUT}",
     )
     parser.add_argument(
         "--build-timeout",
@@ -134,24 +132,17 @@ def main() -> int:
             )
             command = shlex.join([GUEST_BINARY, *arguments.probe_argument])
         else:
-            command = shlex.join(
-                ["python3", "-B", guest_probe, *arguments.probe_argument]
-            )
+            command = shlex.join(["python3", "-B", guest_probe, *arguments.probe_argument])
         result = guest.run_command(command, arguments.probe_timeout)
         print(result.output.strip())
         complaints = [
-            line.strip()
-            for line in guest.output().splitlines()
-            if pattern and pattern.search(line)
+            line.strip() for line in guest.output().splitlines() if pattern and pattern.search(line)
         ]
         for line in complaints:
             print(f"FAIL console: {line}")
         problems = []
         if result.return_code != 0:
-            problems.append(
-                f"{arguments.probe.name} reported {result.return_code} "
-                "failure(s)"
-            )
+            problems.append(f"{arguments.probe.name} reported {result.return_code} failure(s)")
         if complaints:
             problems.append(f"{len(complaints)} console line(s) matched")
         if problems:

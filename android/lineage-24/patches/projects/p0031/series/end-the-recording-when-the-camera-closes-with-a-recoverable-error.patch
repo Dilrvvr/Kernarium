@@ -46,10 +46,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 115 insertions(+), 8 deletions(-)
 
 diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
-index a1f5caa90d4d66ca80f4fa28910d7a3d60e3a95f..38512bdf2875c8d32f91fd51aebf3116b2c95d71 100644
+index 956905b3ae250ce1523fd5527a5fc38b0a2601c7..93c56779651dc6c117da566e53818c6bb72df0f4 100644
 --- a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
 +++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
-@@ -804,7 +804,16 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+@@ -808,7 +808,16 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
                          }
  
                          CameraXCameraState.ERROR_OTHER_RECOVERABLE_ERROR -> {

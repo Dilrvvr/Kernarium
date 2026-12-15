@@ -6,5 +6,4 @@ patch	protocol-use-explicit-Vulkan-SDK-inputs-and-handle-aliases.patch
 patch	protocol-serialize-device-address-commands-and-maintenance-features.patch
 patch	protocol-serialize-image-compression-control.patch
 patch	protocol-serialize-the-address-binding-report-feature.patch
-patch	protocol-measure-a-renderer-reply-that-carries-a-blob-beside-a-struc.patch
 patch	protocol-serialize-pipeline-binaries.patch

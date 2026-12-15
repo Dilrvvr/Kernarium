@@ -3,7 +3,8 @@
  * the version, the epoch, and whether the page may be shared -- the kernel's
  * immutable fact for the mapping the page is fetched through, on a record
  * that still counts exactly. The stamp the translation caches keep stays
- * the two words it was. */
+ * the two words it was. The last row holds the same cache to the mapping
+ * sequence: a first touch leaves it, a replacement retires it. */
 #include "memory/static_guest_memory.hpp"
 #include "cpu/arm64/aot/shared_verdicts.hpp"
 #include "allocation_fault.hpp"
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <sys/mman.h>
 
@@ -273,6 +275,48 @@ void test_an_accounting_anomaly_leaves_nothing_shareable()
 	require(darwin_uml_static_vm_destroy(806) == 0);
 }
 
+/* What the memory caches per page stays across a page that appears where
+ * none was, which moves no sequence, and is retired by a page that is
+ * replaced, which does: the next read sees the new frame. */
+void test_a_first_touch_keeps_the_cache_and_a_replacement_retires_it()
+{
+	constexpr unsigned long generation = 807;
+	constexpr unsigned long base = 0x1300'0000;
+	ScratchBacking backing{backing_name, 3 * page};
+	backing.put_byte(0, std::byte{0x11});
+	backing.put_byte(page, std::byte{0x22});
+	backing.put_byte(2 * page, std::byte{0x33});
+	map(generation, base, backing, 0, PROT_READ | PROT_WRITE, 0);
+	require(darwin_uml_static_vm_activate(generation) == 0);
+	StaticGuestMemory memory;
+	memory.set_generation(generation);
+	const auto first_byte = [&](unsigned long address) {
+		std::byte value{};
+		require(memory.read(address, std::span{&value, 1}));
+		return std::to_integer<unsigned>(value);
+	};
+	require(first_byte(base) == 0x11);
+	const auto before = darwin_uml_static_vm_changes(generation);
+	/* The same memory misses on the page before it appears. */
+	std::byte missed{};
+	require(!memory.read(base + page, std::span{&missed, 1}));
+
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	map(generation, base + page, backing, page, PROT_READ | PROT_WRITE, 0);
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require(darwin_uml_static_vm_changes(generation) == before);
+	memory.set_generation(generation);
+	require(first_byte(base) == 0x11 && first_byte(base + page) == 0x22);
+
+	require(darwin_uml_static_vm_batch_begin(generation) == 0);
+	map(generation, base, backing, 2 * page, PROT_READ | PROT_WRITE, 0);
+	require(darwin_uml_static_vm_batch_end() == 0);
+	require(darwin_uml_static_vm_changes(generation) != before);
+	memory.set_generation(generation);
+	require(first_byte(base) == 0x33 && first_byte(base + page) == 0x22);
+	require(darwin_uml_static_vm_destroy(generation) == 0);
+}
+
 } // namespace
 
 int main()
@@ -281,6 +325,7 @@ int main()
 	test_kernels_of_other_versions_agree_with_this_host_on_every_value();
 	test_an_exhausted_record_answers_no_old_verdict();
 	test_an_accounting_anomaly_leaves_nothing_shareable();
+	test_a_first_touch_keeps_the_cache_and_a_replacement_retires_it();
 	std::puts("Static guest memory stamp tests passed");
 	return 0;
 }

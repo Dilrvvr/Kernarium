@@ -24,7 +24,7 @@ import UIKit
     /// A note of `count` lines, whatever the width, of the script of the
     /// language: Japanese and Chinese lines are taller than Latin ones.
     private func lines(_ count: Int, _ language: String = "en") -> String {
-        let glyph = language == "en" ? "a" : language == "ja" ? "\u{3042}" : "\u{5B57}"
+        let glyph = language == "en" || language == "es" ? "a" : language == "ja" ? "\u{3042}" : "\u{5B57}"
         return (0..<count).map { _ in glyph }.joined(separator: "\n")
     }
 
@@ -41,7 +41,7 @@ import UIKit
     /// an iPhone 375 points wide (its row is 343 wide), of a narrow iPad
     /// window, and of a width at which Chinese needs more than two lines too:
     /// the row is taller than a row of two lines, so nothing of the note is cut.
-    @Test(arguments: [("en", 343.0), ("ja", 343.0), ("en", 280.0), ("ja", 280.0), ("zh-Hans", 240.0), ("zh-Hant", 240.0)])
+    @Test(arguments: [("en", 343.0), ("ja", 343.0), ("es", 343.0), ("en", 280.0), ("ja", 280.0), ("es", 280.0), ("zh-Hans", 240.0), ("zh-Hant", 240.0)])
     func theBluetoothNoteIsNotCut(language: String, width: Double) {
         let note = String(localized: LocalizedStringResource(
             "Only Bluetooth Low Energy devices that don\u{2019}t need pairing.",

@@ -78,8 +78,10 @@ struct SendFeedbackSheet: View {
                     }
                     Group {
                         subject
-                        Divider().padding(.leading, 20)
-                        installMethodRow
+                        if model.offersInstallChoice {
+                            Divider().padding(.leading, 20)
+                            installMethodRow
+                        }
                         Divider().padding(.leading, 20)
                         bodyText
                         if !state.attachments.isEmpty { attachments }

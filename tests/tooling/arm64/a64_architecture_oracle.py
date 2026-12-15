@@ -61,10 +61,8 @@ GUARD_FIELD = re.compile(r"([A-Za-z][A-Za-z0-9_]*) (==|!=) '([01x]+)'\Z")
 # FCMLA (vector) and FCADD.
 DECODE_ERRATA = {
     "fcmla_advsimd_elt.xml": (
-        "if !IsFeatureImplemented(FEAT_FP16) && size == '10' then "
-        "EndOfDecode(Decode_UNDEF); end;",
-        "if !IsFeatureImplemented(FEAT_FP16) && size == '01' then "
-        "EndOfDecode(Decode_UNDEF); end;",
+        "if !IsFeatureImplemented(FEAT_FP16) && size == '10' then EndOfDecode(Decode_UNDEF); end;",
+        "if !IsFeatureImplemented(FEAT_FP16) && size == '01' then EndOfDecode(Decode_UNDEF); end;",
     ),
 }
 
@@ -79,10 +77,7 @@ class FieldConstraint:
     def matches(self, word: int) -> bool:
         match = SIMPLE_CONSTRAINT.fullmatch(self.expression)
         if match is None or len(match.group(2)) != self.width:
-            raise ValueError(
-                f"unsupported Arm XML constraint {self.name} "
-                f"{self.expression!r}"
-            )
+            raise ValueError(f"unsupported Arm XML constraint {self.name} {self.expression!r}")
         actual = f"{(word >> self.low) & ((1 << self.width) - 1):0{self.width}b}"
         equal = all(
             expected == "x" or expected == observed
@@ -91,10 +86,7 @@ class FieldConstraint:
         return equal if match.group(1) == "==" else not equal
 
     def text(self) -> str:
-        return (
-            f"{self.name}@{self.low}:{self.width}"
-            f"{self.expression.replace(' ', '')}"
-        )
+        return f"{self.name}@{self.low}:{self.width}{self.expression.replace(' ', '')}"
 
 
 @dataclass(frozen=True)
@@ -143,9 +135,7 @@ def _box_bits(box: ET.Element) -> list[tuple[int, str]]:
     width = int(box.get("width", "1"))
     cells: list[str] = []
     for cell in box.findall("c"):
-        cells.extend(
-            [(cell.text or "").strip()] * int(cell.get("colspan", "1"))
-        )
+        cells.extend([(cell.text or "").strip()] * int(cell.get("colspan", "1")))
     if len(cells) != width:
         raise ValueError(
             f"Arm XML box at bit {box.get('hibit')} declares width {width} "
@@ -172,9 +162,7 @@ def _add_boxes(
         if expression is not None:
             if not name:
                 raise ValueError("Arm XML constraint has no named bit field")
-            constraints.append(
-                FieldConstraint(name, high - width + 1, width, expression)
-            )
+            constraints.append(FieldConstraint(name, high - width + 1, width, expression))
         for bit, setting in _box_bits(box):
             if setting not in {"0", "1"}:
                 continue
@@ -198,9 +186,7 @@ def parse_feature_expression(text: str) -> tuple:
     while position < len(text):
         match = FEATURE_TOKEN.match(text, position)
         if match is None:
-            raise ValueError(
-                f"unsupported Arm XML feature expression {text!r}"
-            )
+            raise ValueError(f"unsupported Arm XML feature expression {text!r}")
         tokens.append(match.group(1))
         position = match.end()
     index = 0
@@ -211,9 +197,7 @@ def parse_feature_expression(text: str) -> tuple:
     def take() -> str:
         nonlocal index
         if index >= len(tokens):
-            raise ValueError(
-                f"unsupported Arm XML feature expression {text!r}"
-            )
+            raise ValueError(f"unsupported Arm XML feature expression {text!r}")
         index += 1
         return tokens[index - 1]
 
@@ -222,17 +206,13 @@ def parse_feature_expression(text: str) -> tuple:
         if token == "(":
             node = disjunction()
             if take() != ")":
-                raise ValueError(
-                    f"unsupported Arm XML feature expression {text!r}"
-                )
+                raise ValueError(f"unsupported Arm XML feature expression {text!r}")
             return node
         if token.startswith("FEAT_"):
             return ("feature", token)
         field = GUARD_FIELD.fullmatch(token)
         if field is None:
-            raise ValueError(
-                f"unsupported Arm XML feature expression {text!r}"
-            )
+            raise ValueError(f"unsupported Arm XML feature expression {text!r}")
         return ("field", *field.groups())
 
     def conjunction() -> tuple:
@@ -276,9 +256,7 @@ def resolve_feature_fields(
     if kind == "field":
         _kind, name, operator, pattern = node
         if name not in fields:
-            raise ValueError(
-                f"feature expression names unknown field {name!r}"
-            )
+            raise ValueError(f"feature expression names unknown field {name!r}")
         low, width = fields[name]
         constraint = FieldConstraint(name, low, width, f"{operator} {pattern}")
         return constraint.matches(word)
@@ -314,22 +292,13 @@ def feature_expression_terms(node: tuple) -> list[frozenset[str]]:
         return [frozenset((node[1],))]
     if kind == "field":
         raise ValueError(
-            "feature expression still depends on field "
-            f"{format_feature_expression(node)!r}"
+            f"feature expression still depends on field {format_feature_expression(node)!r}"
         )
     if kind == "or":
-        return [
-            term
-            for child in node[1]
-            for term in feature_expression_terms(child)
-        ]
+        return [term for child in node[1] for term in feature_expression_terms(child)]
     terms = [frozenset()]
     for child in node[1]:
-        terms = [
-            left | right
-            for left in terms
-            for right in feature_expression_terms(child)
-        ]
+        terms = [left | right for left in terms for right in feature_expression_terms(child)]
     return terms
 
 
@@ -462,9 +431,7 @@ def _matching_table_features(
                 if len(pattern) != width or re.fullmatch(r"[01x]+", pattern) is None:
                     matched = False
                     break
-                actual = (
-                    f"{(word >> low) & ((1 << width) - 1):0{width}b}"
-                )
+                actual = f"{(word >> low) & ((1 << width) - 1):0{width}b}"
                 if any(
                     expected != "x" and expected != observed
                     for expected, observed in zip(pattern, actual)
@@ -477,9 +444,7 @@ def _matching_table_features(
                 for variant in entry.findall(".//arch_variant"):
                     feature = variant.get("feature")
                     if feature:
-                        if _expression_has_fields(
-                            parse_feature_expression(feature)
-                        ):
+                        if _expression_has_fields(parse_feature_expression(feature)):
                             raise ValueError(
                                 "unsupported Arm XML feature expression "
                                 f"{feature!r} in a value table"
@@ -511,9 +476,7 @@ def _decode_feature_guards(
     """
     text = "\n".join(
         "".join(element.itertext())
-        for element in instruction_class.findall(
-            ".//pstext[@section='Decode']"
-        )
+        for element in instruction_class.findall(".//pstext[@section='Decode']")
     )
     if filename in DECODE_ERRATA:
         wrong, right = DECODE_ERRATA[filename]
@@ -539,16 +502,12 @@ def _decode_feature_guards(
                     unknown.append(name)
                     continue
                 low, width = fields[name]
-                conditions.append(
-                    FieldConstraint(name, low, width, f"{operator} {pattern}")
-                )
+                conditions.append(FieldConstraint(name, low, width, f"{operator} {pattern}"))
             else:
                 break
         else:
             if unknown and features:
-                raise ValueError(
-                    f"decode guard {line!r} names unknown field {unknown[0]!r}"
-                )
+                raise ValueError(f"decode guard {line!r} names unknown field {unknown[0]!r}")
             if len(features) == 1 and conditions and not unknown:
                 result.append((features[0], tuple(conditions)))
     return tuple(result)
@@ -582,8 +541,7 @@ class ArchitectureCatalog:
                 if erratum is not None:
                     if heading != erratum[0]:
                         raise ValueError(
-                            f"{index_path}: heading erratum for {filename} "
-                            "no longer applies"
+                            f"{index_path}: heading erratum for {filename} no longer applies"
                         )
                     heading = erratum[1]
                     unused_errata.discard((section, filename))
@@ -591,9 +549,7 @@ class ArchitectureCatalog:
                 if key in self._files:
                     raise ValueError(f"{index_path}: duplicate form {heading!r}")
                 self._files[key] = filename
-                stable_id = (
-                    f"{STABLE_ID_PREFIXES[section]}-{ordinal:04d}"
-                )
+                stable_id = f"{STABLE_ID_PREFIXES[section]}-{ordinal:04d}"
                 self._stable_forms[stable_id] = (
                     section,
                     heading,
@@ -604,9 +560,7 @@ class ArchitectureCatalog:
                 "heading errata name no indexed form: "
                 + ", ".join(sorted(f"{s} {f}" for s, f in unused_errata))
             )
-        self._forms_by_file = {
-            filename: key for key, filename in self._files.items()
-        }
+        self._forms_by_file = {filename: key for key, filename in self._files.items()}
         if len(self._forms_by_file) != len(self._files):
             raise ValueError("Arm XML indexes name a form file twice")
 
@@ -619,9 +573,7 @@ class ArchitectureCatalog:
         try:
             return self._stable_forms[stable_id]
         except KeyError as error:
-            raise ValueError(
-                f"Arm {RELEASE} XML has no indexed stable ID {stable_id!r}"
-            ) from error
+            raise ValueError(f"Arm {RELEASE} XML has no indexed stable ID {stable_id!r}") from error
 
     def _tree(self, filename: str) -> ET.Element:
         cached = self._trees.get(filename)
@@ -643,9 +595,7 @@ class ArchitectureCatalog:
     def encoding_count(self, section: str, form: str) -> int:
         filename = self._files.get((section, form))
         if filename is None:
-            raise ValueError(
-                f"Arm {RELEASE} XML has no {section} form {form!r}"
-            )
+            raise ValueError(f"Arm {RELEASE} XML has no {section} form {form!r}")
         count = len(self._tree(filename).findall("./classes/iclass/encoding"))
         if count == 0:
             raise ValueError(f"{filename}: form contains no encodings")
@@ -654,18 +604,14 @@ class ArchitectureCatalog:
     def all_variants(self, section: str, form: str) -> list[ArchitectureVariant]:
         filename = self._files.get((section, form))
         if filename is None:
-            raise ValueError(
-                f"Arm {RELEASE} XML has no {section} form {form!r}"
-            )
+            raise ValueError(f"Arm {RELEASE} XML has no {section} form {form!r}")
         root = self._tree(filename)
         result: list[ArchitectureVariant] = []
         for instruction_class in root.findall("./classes/iclass"):
             diagram = instruction_class.find("regdiagram")
             if diagram is None:
                 continue
-            mask, value, fields, constraints = _add_boxes(
-                0, 0, diagram.findall("box")
-            )
+            mask, value, fields, constraints = _add_boxes(0, 0, diagram.findall("box"))
             class_features = _declared_features(instruction_class)
             for encoding in instruction_class.findall("encoding"):
                 (
@@ -677,9 +623,7 @@ class ArchitectureCatalog:
                 all_fields = dict(fields)
                 all_fields.update(encoding_fields)
                 all_constraints = tuple(constraints + encoding_constraints)
-                features = tuple(
-                    dict.fromkeys(class_features + _declared_features(encoding))
-                )
+                features = tuple(dict.fromkeys(class_features + _declared_features(encoding)))
                 variant = ArchitectureVariant(
                     section=section,
                     form=form,
@@ -690,23 +634,16 @@ class ArchitectureCatalog:
                     constraints=all_constraints,
                     feature_expressions=features,
                     fields=tuple(
-                        sorted(
-                            (name, low, width)
-                            for name, (low, width) in all_fields.items()
-                        )
+                        sorted((name, low, width) for name, (low, width) in all_fields.items())
                     ),
-                    feature_guards=_decode_feature_guards(
-                        filename, instruction_class, all_fields
-                    ),
+                    feature_guards=_decode_feature_guards(filename, instruction_class, all_fields),
                 )
                 if not variant.encoding:
                     raise ValueError(f"{filename}: encoding has no name")
                 result.append(variant)
         return result
 
-    def _alias_operation_features(
-        self, root: ET.Element, word: int
-    ) -> list[str]:
+    def _alias_operation_features(self, root: ET.Element, word: int) -> list[str]:
         """Return the features an alias's operation table gives this word.
 
         SYS and SYSP pass their operation to an implementation-defined
@@ -741,9 +678,7 @@ class ArchitectureCatalog:
         for variant in self.all_variants(section, form):
             if not variant.matches(word):
                 continue
-            fields = {
-                name: (low, width) for name, low, width in variant.fields
-            }
+            fields = {name: (low, width) for name, low, width in variant.fields}
             declared: list[str] = []
             for expression in variant.feature_expressions:
                 tree = parse_feature_expression(expression)
@@ -753,8 +688,7 @@ class ArchitectureCatalog:
                 resolved = resolve_feature_fields(tree, fields, word)
                 if resolved is False:
                     raise ValueError(
-                        f"{section} {form}: {word:08x} fails its feature "
-                        f"expression {expression!r}"
+                        f"{section} {form}: {word:08x} fails its feature expression {expression!r}"
                     )
                 if resolved is not True:
                     declared.append(format_feature_expression(resolved))
@@ -772,9 +706,7 @@ class ArchitectureCatalog:
                 replace(
                     variant,
                     feature_expressions=tuple(
-                        dict.fromkeys(
-                            list(variant.feature_expressions) + dynamic
-                        )
+                        dict.fromkeys(list(variant.feature_expressions) + dynamic)
                     ),
                 )
             )
@@ -783,14 +715,9 @@ class ArchitectureCatalog:
     def resolve(self, section: str, form: str, word: int) -> ArchitectureVariant:
         matches = self.variants(section, form, word)
         if not matches:
-            raise ValueError(
-                f"{section} {form}: {word:08x} matches no Arm {RELEASE} "
-                "XML encoding"
-            )
+            raise ValueError(f"{section} {form}: {word:08x} matches no Arm {RELEASE} XML encoding")
         specificity = max(variant.mask.bit_count() for variant in matches)
-        matches = [
-            variant for variant in matches if variant.mask.bit_count() == specificity
-        ]
+        matches = [variant for variant in matches if variant.mask.bit_count() == specificity]
         identities = {
             (
                 variant.mask,
@@ -803,8 +730,7 @@ class ArchitectureCatalog:
         if len(identities) != 1:
             names = ", ".join(sorted(variant.encoding for variant in matches))
             raise ValueError(
-                f"{section} {form}: {word:08x} ambiguously matches Arm XML "
-                f"encodings {names}"
+                f"{section} {form}: {word:08x} ambiguously matches Arm XML encodings {names}"
             )
         # Encodings that only an alias condition outside the encoding boxes
         # tells apart, such as the two of SVE MOV (SIMD&FP scalar,
@@ -850,11 +776,7 @@ class DecodeCatalog:
             name = node.get("iclass", "")
             if not name:
                 raise ValueError("decode hierarchy leaf has no identity")
-            kind = (
-                "unallocated"
-                if node.get("unallocated") == "1"
-                else "instruction-class"
-            )
+            kind = "unallocated" if node.get("unallocated") == "1" else "instruction-class"
             result.append(
                 DecodePartition(
                     layer="hierarchy",
@@ -881,19 +803,14 @@ class DecodeCatalog:
             table = section.find("instructiontable")
             if not decode_class or diagram is None or table is None:
                 raise ValueError("malformed encoding-index instruction class")
-            mask, value, fields, constraints = _add_boxes(
-                0, 0, diagram.findall("box")
-            )
-            headings = table.findall(
-                "./thead/tr[@id='heading2']/th[@class='bitfields']"
-            )
+            mask, value, fields, constraints = _add_boxes(0, 0, diagram.findall("box"))
+            headings = table.findall("./thead/tr[@id='heading2']/th[@class='bitfields']")
             names = ["".join(item.itertext()).strip() for item in headings]
             for row in table.findall("./tbody/tr"):
                 cells = row.findall("td[@class='bitfield']")
                 if len(cells) != len(names):
                     raise ValueError(
-                        f"{decode_class}: row has {len(cells)} fields, "
-                        f"expected {len(names)}"
+                        f"{decode_class}: row has {len(cells)} fields, expected {len(names)}"
                     )
                 row_mask, row_value, row_constraints = _add_table_cells(
                     mask, value, constraints, fields, names, cells
@@ -908,14 +825,10 @@ class DecodeCatalog:
                     kind = "unallocated"
                     filename = "none"
                 else:
-                    raise ValueError(
-                        f"{decode_class} {name}: unclassified table row"
-                    )
+                    raise ValueError(f"{decode_class} {name}: unclassified table row")
                 feature = row.get("arch_version", "")
                 if feature and any(character in feature for character in "\t\r\n"):
-                    raise ValueError(
-                        f"unsupported table feature expression {feature!r}"
-                    )
+                    raise ValueError(f"unsupported table feature expression {feature!r}")
                 result.append(
                     DecodePartition(
                         layer="instruction-table",
@@ -958,17 +871,10 @@ def feature_alternatives(
     for expression in expressions:
         terms = [
             frozenset(_host_feature(name) for name in term)
-            for term in feature_expression_terms(
-                parse_feature_expression(expression)
-            )
+            for term in feature_expression_terms(parse_feature_expression(expression))
         ]
-        alternatives = {
-            left | right for left in alternatives for right in terms
-        }
-    return {
-        _runtime_feature_closure(features, architecture_file)
-        for features in alternatives
-    }
+        alternatives = {left | right for left in alternatives for right in terms}
+    return {_runtime_feature_closure(features, architecture_file) for features in alternatives}
 
 
 def _host_feature(feature: str) -> str:
@@ -989,9 +895,7 @@ def _host_feature(feature: str) -> str:
     return exceptions.get(name, name.lower())
 
 
-def _runtime_feature_closure(
-    features: frozenset[str], architecture_file: str
-) -> frozenset[str]:
+def _runtime_feature_closure(features: frozenset[str], architecture_file: str) -> frozenset[str]:
     """Map architectural extension requirements to exact runtime feature gates.
 
     These additions are reviewed host-gating dependencies. They are fixed code,
@@ -1012,10 +916,7 @@ def _runtime_feature_closure(
         elif "_float" in architecture_file:
             result.add("floating_point")
         else:
-            raise ValueError(
-                "FEAT_FP16 form has no reviewed runtime parent: "
-                f"{architecture_file}"
-            )
+            raise ValueError(f"FEAT_FP16 form has no reviewed runtime parent: {architecture_file}")
     if "frintts" in result:
         if architecture_file.endswith("_advsimd.xml"):
             result.add("advanced_simd")
@@ -1023,7 +924,6 @@ def _runtime_feature_closure(
             result.add("floating_point")
         else:
             raise ValueError(
-                "FEAT_FRINTTS form has no reviewed runtime parent: "
-                f"{architecture_file}"
+                f"FEAT_FRINTTS form has no reviewed runtime parent: {architecture_file}"
             )
     return frozenset(result)

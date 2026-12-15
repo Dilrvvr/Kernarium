@@ -50,9 +50,7 @@ def make_sdk(root: Path, name: str) -> Path:
     sdk = root / name
     (sdk / "usr" / "lib").mkdir(parents=True)
     (sdk / "usr" / "lib" / "libm.tbd").write_text("--- !tapi-tbd\n", encoding="utf-8")
-    (sdk / "System" / "Library" / "Frameworks" / "Foundation.framework").mkdir(
-        parents=True
-    )
+    (sdk / "System" / "Library" / "Frameworks" / "Foundation.framework").mkdir(parents=True)
     (sdk / "SDKSettings.json").write_text("{}\n", encoding="utf-8")
     return sdk
 

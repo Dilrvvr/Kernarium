@@ -35,7 +35,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  5 files changed, 33 insertions(+), 2 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
-index 0183694cdf13a78f18e3a4e74f36bc760d31468d..5b6540b4140b36c6e5947ad4781810fd783106d1 100644
+index 1d19bc12338777d37b3fabd889022a2f56279abf..ed9463c79cdfd92273c13b4c467da3e4d71efb2f 100644
 --- a/FEXCore/Source/Interface/Core/CPUBackend.h
 +++ b/FEXCore/Source/Interface/Core/CPUBackend.h
 @@ -133,6 +133,12 @@ namespace CPU {
@@ -52,7 +52,7 @@ index 0183694cdf13a78f18e3a4e74f36bc760d31468d..5b6540b4140b36c6e5947ad4781810fd
      // The returned reference should be kept alive carefully to avoid early deletion of resources.
      [[nodiscard]]
 diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
-index f2504e15ee8d30db655a750f39a8870f9ff2b91e..90c386b5a7d19c7e82396aa8b20fb654aedb7670 100644
+index 579ac85c06124379498b4dad9c8df58952f8bda4..cbb8312302aafd96c5e9d835f9bf7e4bc3c8b109 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
 @@ -511,6 +511,16 @@ void ContextImpl::ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, boo

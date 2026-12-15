@@ -220,7 +220,8 @@ Held holdSuspend(const HeldSuspend &scenario,
 	std::thread console {serveHeldSuspend, server, std::cref(scenario),
 		std::cref(done), std::ref(held)};
 	suspension = ::uml::device::suspend_guest();
-	::uml::device::resume_guest(suspension);
+	require(::uml::device::resume_guest(suspension) ==
+		::uml::device::GuestRequest::done);
 	/* A request too many shows too. */
 	std::this_thread::sleep_for(std::chrono::milliseconds {300});
 	done.store(true);

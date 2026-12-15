@@ -163,6 +163,41 @@ cc_binary {
 }
 
 cc_binary {
+    name: "kernarium_ahb_rgb888",
+    srcs: ["kernarium_ahb_rgb888.cpp"],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libEGL",
+        "libGLESv3",
+        "libnativewindow",
+        "libvulkan",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
+    ],
+}
+
+cc_binary {
+    name: "kernarium_vk_surface_formats",
+    srcs: ["kernarium_vk_surface_formats.cpp"],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libmediandk",
+        "libnativewindow",
+        "libvulkan",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
+    ],
+}
+
+cc_binary {
     name: "kernarium_egl_configs",
     srcs: ["kernarium_egl_configs.cpp"],
     shared_libs: [
@@ -173,5 +208,34 @@ cc_binary {
         "-Wall",
         "-Werror",
         "-Wextra",
+    ],
+}
+
+cc_binary {
+    name: "kernarium_wide_render_targets",
+    srcs: [
+        "kernarium_wide_render_targets.cpp",
+        "kernarium_wide_render_targets_reader.cpp",
+        "kernarium_wide_render_targets_window.cpp",
+        "kernarium_wide_render_targets_yuv.cpp",
+    ],
+    header_libs: ["vulkan_headers"],
+    shared_libs: [
+        "libEGL",
+        "libGLESv3",
+        "libbinder",
+        "libgui",
+        "liblog",
+        "libmediandk",
+        "libnativewindow",
+        "libui",
+        "libutils",
+        "libvulkan",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-DVK_USE_PLATFORM_ANDROID_KHR",
     ],
 }

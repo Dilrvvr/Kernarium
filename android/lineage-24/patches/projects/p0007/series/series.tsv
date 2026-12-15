@@ -25,3 +25,11 @@ patch	CutoutSpecification-read-an-unparsable-specification-as-no-cutout.patch
 patch	Idmap2Service-sync-the-files-of-a-fabricated-overlay.patch
 patch	SystemConfig-read-Bluetooth-only-when-the-host-has-a-controller.patch
 patch	OverlayManagerService-take-the-display-edges-shape-the-host-states-a.patch
+patch	zygote-start-the-secondary-zygote-when-a-package-needs-it.patch
+patch	WebView-create-the-32-bit-relro-file-once-the-secondary-zygote-runs.patch
+patch	Clipboard-bridge-the-eligible-foreground-user-in-system_server.patch
+patch	SystemUI-end-the-back-gesture-above-the-display-s-bottom-safe-inset.patch
+patch	TTS-Scope-stop-and-terminal-dispatch-to-the-synthesis-request.patch
+patch	media-lock-the-YCbCr-attempt-with-its-own-copy-of-the-fence.patch
+patch	TTS-Preserve-range-argument-order-for-file-synthesis.patch
+patch	media-give-an-RGBA-half-float-image-one-plane-of-8-bytes-a-pixel.patch

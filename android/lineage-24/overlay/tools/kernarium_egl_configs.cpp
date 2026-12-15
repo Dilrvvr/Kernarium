@@ -37,7 +37,8 @@
  *    config.
  *
  * Usage: kernarium_egl_configs [--list] [--expect-stencil-only]
- *   --list                print every config
+ *   --list                print every config, with its colour component type
+ *                         (fixed or float; unknown where EGL does not answer)
  *   --expect-stencil-only require that the chosen config has no depth and eight
  *                         bits of stencil
  * It always prints the chosen config and runs the stencil draw in it, so a guest
@@ -86,12 +87,24 @@ const char* caveat(int value) {
     }
 }
 
+const char* componentType(EGLDisplay display, EGLConfig config) {
+    switch (attribute(display, config, EGL_COLOR_COMPONENT_TYPE_EXT)) {
+        case EGL_COLOR_COMPONENT_TYPE_FIXED_EXT:
+            return "fixed";
+        case EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT:
+            return "float";
+        default:
+            return "unknown";
+    }
+}
+
 void printConfig(EGLDisplay display, EGLConfig config) {
-    printf("config %d: rgba %d%d%d%d depth %d stencil %d samples %d caveat %s surfaces %#x "
-           "renderable %#x visual %d\n",
+    printf("config %d: rgba %d%d%d%d component %s depth %d stencil %d samples %d caveat %s "
+           "surfaces %#x renderable %#x visual %d\n",
            attribute(display, config, EGL_CONFIG_ID), attribute(display, config, EGL_RED_SIZE),
            attribute(display, config, EGL_GREEN_SIZE), attribute(display, config, EGL_BLUE_SIZE),
-           attribute(display, config, EGL_ALPHA_SIZE), attribute(display, config, EGL_DEPTH_SIZE),
+           attribute(display, config, EGL_ALPHA_SIZE), componentType(display, config),
+           attribute(display, config, EGL_DEPTH_SIZE),
            attribute(display, config, EGL_STENCIL_SIZE), attribute(display, config, EGL_SAMPLES),
            caveat(attribute(display, config, EGL_CONFIG_CAVEAT)),
            attribute(display, config, EGL_SURFACE_TYPE),

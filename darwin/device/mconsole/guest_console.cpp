@@ -872,21 +872,6 @@ GuestSuspension suspend_guest(GuestSuspendSync *sync) noexcept
 	}
 }
 
-void resume_guest(GuestSuspension suspension) noexcept
-{
-	if (suspension == GuestSuspension::none)
-		return;
-	try {
-		std::lock_guard lock(consoleMutex);
-		const auto &location = guest_console_location();
-		if (!location)
-			return;
-		std::string response;
-		(void)exchange(*location, "wake", response);
-	} catch (...) {
-	}
-}
-
 namespace {
 
 [[nodiscard]] GuestRequest requestGuest(std::string_view command,
@@ -917,6 +902,13 @@ namespace {
 }
 
 } // namespace
+
+GuestRequest resume_guest(GuestSuspension suspension) noexcept
+{
+	if (suspension == GuestSuspension::none)
+		return GuestRequest::done;
+	return requestGuest("wake", replyWait);
+}
 
 bool wake_guest() noexcept
 {

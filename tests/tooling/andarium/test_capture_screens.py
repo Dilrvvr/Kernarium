@@ -68,12 +68,16 @@ class CaptureLockTests(unittest.TestCase):
     def run_main(self, *extra: str) -> tuple[object, str]:
         """The script's main() with the Simulator calls replaced, and what it printed to stderr."""
         stderr = io.StringIO()
-        with mock.patch.object(self.script, "device_names", return_value={"UDID": "Fake iPad"}), \
-                mock.patch.object(self.script, "simctl"), \
-                mock.patch.object(self.script, "preflight", return_value="portrait"), \
-                contextlib.redirect_stderr(stderr):
+        with (
+            mock.patch.object(self.script, "device_names", return_value={"UDID": "Fake iPad"}),
+            mock.patch.object(self.script, "simctl"),
+            mock.patch.object(self.script, "preflight", return_value="portrait"),
+            contextlib.redirect_stderr(stderr),
+        ):
             try:
-                result = self.script.main(["--out", str(self.out), "--device", "UDID", "--only", "^no-such-shot$", *extra])
+                result = self.script.main(
+                    ["--out", str(self.out), "--device", "UDID", "--only", "^no-such-shot$", *extra]
+                )
             except SystemExit as exit:
                 result = exit.code
         return result, stderr.getvalue()
@@ -82,7 +86,10 @@ class CaptureLockTests(unittest.TestCase):
         self.out.mkdir(parents=True, exist_ok=True)
         holder = subprocess.Popen(
             [sys.executable, "-B", "-c", HOLDER, str(SCRIPT), str(self.out)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
         )
         self.holders.append(holder)
         ready, _, _ = select.select([holder.stdout], [], [], BOUND_SECONDS)
@@ -98,7 +105,11 @@ class CaptureLockTests(unittest.TestCase):
         self.out.mkdir()
         with self.script.output_lock(self.out):
             started = time.monotonic()
-            with mock.patch.object(self.script, "device_names", side_effect=AssertionError("a refused run reached the Simulator")):
+            with mock.patch.object(
+                self.script,
+                "device_names",
+                side_effect=AssertionError("a refused run reached the Simulator"),
+            ):
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     result = self.script.main(["--out", str(self.out), "--device", "UDID"])
@@ -114,7 +125,11 @@ class CaptureLockTests(unittest.TestCase):
         holder = self.hold_from_another_process()
         done = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--out", str(self.out), "--device", "NO-SUCH-UDID"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=BOUND_SECONDS, check=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=BOUND_SECONDS,
+            check=False,
         )
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("another capture is running", done.stderr)
@@ -139,14 +154,19 @@ class CaptureLockTests(unittest.TestCase):
 
     def test_the_lock_is_released_when_a_run_stops_on_an_unknown_device(self):
         stderr = io.StringIO()
-        with mock.patch.object(self.script, "device_names", return_value={}), contextlib.redirect_stderr(stderr):
+        with (
+            mock.patch.object(self.script, "device_names", return_value={}),
+            contextlib.redirect_stderr(stderr),
+        ):
             with self.assertRaises(SystemExit) as stopped:
                 self.script.main(["--out", str(self.out), "--device", "UDID"])
         self.assertIn("no Simulator UDID", str(stopped.exception.code))
         self.assertFree()
 
     def test_the_lock_is_released_when_a_run_raises(self):
-        with mock.patch.object(self.script, "device_names", side_effect=RuntimeError("simctl failed")):
+        with mock.patch.object(
+            self.script, "device_names", side_effect=RuntimeError("simctl failed")
+        ):
             with self.assertRaises(RuntimeError):
                 self.script.main(["--out", str(self.out), "--device", "UDID"])
         self.assertFree()
@@ -184,10 +204,17 @@ class CaptureLanguageTests(unittest.TestCase):
     def test_a_language_adds_its_locale_to_the_launch(self):
         self.assertEqual(
             self.shot.launch_arguments("zh-Hant"),
-            ["-screen", "home", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"])
+            ["-screen", "home", "-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW"],
+        )
 
     def test_every_language_of_the_application_is_offered(self):
-        self.assertEqual(sorted(self.script.LANGUAGES), ["en", "ja", "zh-Hans", "zh-Hant"])
+        self.assertEqual(sorted(self.script.LANGUAGES), ["en", "es", "ja", "zh-Hans", "zh-Hant"])
+
+    def test_spanish_is_shown_with_the_locale_of_spain(self):
+        self.assertEqual(
+            self.shot.launch_arguments("es"),
+            ["-screen", "home", "-AppleLanguages", "(es)", "-AppleLocale", "es_ES"],
+        )
 
     def test_an_unknown_language_is_refused_by_the_command_line(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
@@ -199,6 +226,24 @@ class CaptureLanguageTests(unittest.TestCase):
             self.assertEqual(self.script.main(["--list"]), 0)
         for shot in ("snapshots", "snapshots-detail", "whatsnew-open", "whatsnew-open-unsupported"):
             self.assertIn(f"{shot}\t", listing.getvalue())
+
+
+class WhatsNewShotTests(unittest.TestCase):
+    """The shot that leaves out the newest releases counts their entries as the notes have them now."""
+
+    def test_the_unsupported_shot_starts_at_build_16(self):
+        script = load_script()
+        shot = next(shot for shot in script.SHOTS if shot.id == "whatsnew-open-unsupported")
+        notes = REPOSITORY / "Andarium/Andarium/Shared"
+        releases = script.json.loads((notes / "WhatsNew.json").read_text(encoding="utf-8"))
+        # The Preview bundles the JIT's file too. An addition that replaces an entry adds none.
+        additions = script.json.loads((notes / "WhatsNewJIT.json").read_text(encoding="utf-8"))
+        newer = sum(
+            len(release["entries"])
+            for release in releases + [a for a in additions if "replaces" not in a]
+            if release["build"] > 16
+        )
+        self.assertEqual(shot.args, ("-whatsNewFrom", str(newer)))
 
 
 class FeedbackShotTests(unittest.TestCase):
@@ -218,8 +263,10 @@ class FeedbackShotTests(unittest.TestCase):
     def test_a_preview_without_the_feature_is_no_reason_to_wait_and_is_named(self):
         shot = self.shots[0]
         state = {"pid": 7, "screen": shot.screen, "state": "active"}
-        with mock.patch.object(self.script, "alive", return_value=True), \
-                mock.patch.object(self.script, "app_state", return_value=state):
+        with (
+            mock.patch.object(self.script, "alive", return_value=True),
+            mock.patch.object(self.script, "app_state", return_value=state),
+        ):
             self.assertIn("FEEDBACK_ADDRESS", self.script.not_in_front("UDID", 7, shot))
             state["feedback"] = True
             # The sheet is kept for a picture only once it is open and its draft is made.
@@ -230,8 +277,10 @@ class FeedbackShotTests(unittest.TestCase):
     def test_the_other_shots_ask_nothing_of_the_build(self):
         shot = next(shot for shot in self.script.SHOTS if not shot.feedback)
         state = {"pid": 7, "screen": shot.screen, "state": "active"}
-        with mock.patch.object(self.script, "alive", return_value=True), \
-                mock.patch.object(self.script, "app_state", return_value=state):
+        with (
+            mock.patch.object(self.script, "alive", return_value=True),
+            mock.patch.object(self.script, "app_state", return_value=state),
+        ):
             self.assertIsNone(self.script.not_in_front("UDID", 7, shot))
 
 
@@ -254,12 +303,22 @@ class FeedbackMenuShotTests(unittest.TestCase):
         self.script = load_script()
 
     def test_no_shot_opens_feedback_over_info(self):
-        self.assertFalse([shot.id for shot in self.script.SHOTS if "info" in shot.screen and shot.feedback])
+        self.assertFalse(
+            [shot.id for shot in self.script.SHOTS if "info" in shot.screen and shot.feedback]
+        )
 
     def test_the_menu_is_captured_open_on_home_and_on_welcome(self):
-        menus = {shot.id: shot.screen for shot in self.script.SHOTS if shot.id.startswith("feedback-menu")}
-        self.assertEqual(menus, {"feedback-menu-home": "home-menu", "feedback-menu-welcome": "welcome-menu"})
-        self.assertTrue(all(shot.feedback for shot in self.script.SHOTS if shot.id.startswith("feedback-menu")))
+        menus = {
+            shot.id: shot.screen
+            for shot in self.script.SHOTS
+            if shot.id.startswith("feedback-menu")
+        }
+        self.assertEqual(
+            menus, {"feedback-menu-home": "home-menu", "feedback-menu-welcome": "welcome-menu"}
+        )
+        self.assertTrue(
+            all(shot.feedback for shot in self.script.SHOTS if shot.id.startswith("feedback-menu"))
+        )
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ namespace arm64 = uml::cpu::arm64;
 
 enum class Stage : unsigned {
 	prologue,
-	main,
+	body,
 	epilogue,
 };
 
@@ -125,7 +125,7 @@ void copy_option_aliases(std::set<std::uintptr_t> &entries)
 {
 	for (const bool general : {false, true}) {
 		for (const auto stage :
-		     {mops::Stage::prologue, mops::Stage::main,
+		     {mops::Stage::prologue, mops::Stage::body,
 		      mops::Stage::epilogue}) {
 			const auto reference = build(mops::copy_instruction(general,
 				stage, 0, destination_register, source_register,
@@ -142,7 +142,7 @@ void copy_option_aliases(std::set<std::uintptr_t> &entries)
 				mops::require(same_words(alias, reference),
 					"copy option eliminated at translation");
 			}
-			if (stage != mops::Stage::main)
+			if (stage != mops::Stage::body)
 				require_operand(reference, operand(source_register),
 					stage == mops::Stage::epilogue);
 		}
@@ -152,7 +152,7 @@ void copy_option_aliases(std::set<std::uintptr_t> &entries)
 void set_option_aliases(std::set<std::uintptr_t> &entries)
 {
 	for (const auto stage :
-	     {mops::Stage::prologue, mops::Stage::main,
+	     {mops::Stage::prologue, mops::Stage::body,
 	      mops::Stage::epilogue}) {
 		for (const unsigned source : {source_register, 31U}) {
 			const auto instruction = mops::set_instruction(stage, 0,
@@ -170,7 +170,7 @@ void set_option_aliases(std::set<std::uintptr_t> &entries)
 				mops::require(same_words(alias, reference),
 					"set option eliminated at translation");
 			}
-			if (stage != mops::Stage::main)
+			if (stage != mops::Stage::body)
 				require_operand(reference, operand(source),
 					stage == mops::Stage::epilogue);
 		}
@@ -182,7 +182,7 @@ void set_tag_forms_are_illegal()
 {
 	const auto illegal = build(0U);
 	for (const auto stage :
-	     {mops::Stage::prologue, mops::Stage::main,
+	     {mops::Stage::prologue, mops::Stage::body,
 	      mops::Stage::epilogue})
 		for (const unsigned source : {source_register, 31U})
 			for (unsigned options = 0; options < 4; ++options) {
@@ -215,4 +215,5 @@ int main()
 {
 	translation_specialization();
 	std::puts("arm64-base-mops-gadget: specialization passed");
+	return 0;
 }

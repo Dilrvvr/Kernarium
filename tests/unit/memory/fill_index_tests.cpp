@@ -143,35 +143,49 @@ void a_page_is_absent_until_reserved_and_stored()
 	}
 }
 
-void a_page_above_the_guest_limit_is_found_only_under_the_lock()
+void pages_at_or_above_the_guest_limit_are_refused_and_miss_safely()
 {
 	FillIndex index;
+	const std::uint64_t last_low = address_limit - page_size;
+	const std::uint64_t top_page = ~std::uint64_t{0} - (page_size - 1);
+	store_reserved(index, last_low);
+
+	require(FillIndex::covers(0));
+	require(FillIndex::covers(last_low));
+	require(FillIndex::covers(last_low, page_size));
+	require(!FillIndex::covers(last_low, 2 * page_size));
+	require(!FillIndex::covers(address_limit, page_size));
+	require(!FillIndex::covers(address_limit + page_size, page_size));
+	require(!FillIndex::covers(top_page, page_size));
+	require(!FillIndex::covers(top_page, 2 * page_size));
+	require(!FillIndex::covers(0xc'0000, 0ULL - 0xc'0000));
+
 	const std::uint64_t high[] = {address_limit, address_limit + page_size,
-		0xffff'ffff'ffff'f000};
+		top_page, ~std::uint64_t{0}};
+	const auto before = allocations.load();
 	for (const auto page : high) {
+		require(!FillIndex::covers(page));
+		require(!index.reserve(page));
 		index.store(page, word_of(page));
-		require(index.lookup(page) == 0);
-		require(index.reserve(page));
-		index.store(page, word_of(page));
-		/* The fill of an entered context never asks for such a page. */
 		require(index.find(page) == 0);
-		require(index.lookup(page) == word_of(page));
+		require(index.lookup(page) == 0);
+		index.trim(page);
+		index.erase(page);
 	}
-	require(scanned(index, address_limit, ~std::uint64_t{0}).size() == 3);
-	std::vector<std::uint64_t> noted;
-	index.erase_range(address_limit, address_limit + 2 * page_size,
-		[&](std::uint64_t page, std::uintptr_t word) {
-			require(word == word_of(page));
-			noted.push_back(page);
-		});
-	std::sort(noted.begin(), noted.end());
-	require(noted == std::vector<std::uint64_t>(
-		{address_limit, address_limit + page_size}));
-	require(index.lookup(address_limit) == 0);
-	require(index.lookup(0xffff'ffff'ffff'f000) ==
-		word_of(0xffff'ffff'ffff'f000));
-	index.erase(0xffff'ffff'ffff'f000);
-	require(index.lookup(0xffff'ffff'ffff'f000) == 0);
+	require(allocations.load() == before);
+
+	require(scanned(index, address_limit, ~std::uint64_t{0}).empty());
+	require(scanned(index, top_page, ~std::uint64_t{0}).empty());
+	require(scanned(index, address_limit, page_size).empty());
+	require(scanned(index, last_low, ~std::uint64_t{0}) ==
+		std::vector<std::uint64_t>({last_low}));
+
+	std::size_t noted = 0;
+	index.erase_range(address_limit, ~std::uint64_t{0},
+		[&](std::uint64_t, std::uintptr_t) { ++noted; });
+	require(noted == 0);
+	require(index.find(last_low) == word_of(last_low));
+	require(index.lookup(last_low) == word_of(last_low));
 }
 
 void a_committed_change_allocates_nothing()
@@ -182,8 +196,7 @@ void a_committed_change_allocates_nothing()
 		for (std::uint64_t page = 0; page < 30; ++page)
 			pages.push_back(cluster * (std::uint64_t{1} << 36) +
 				page * page_size);
-	pages.push_back(address_limit);
-	pages.push_back(address_limit + 5 * page_size);
+	pages.push_back(address_limit - page_size);
 	for (const auto page : pages)
 		require(index.reserve(page));
 
@@ -409,10 +422,11 @@ void clear_empties_the_index_and_it_is_reusable()
 	FillIndex index;
 	for (std::uint64_t page = 0; page < 200; ++page)
 		store_reserved(index, page * leaf_span);
-	store_reserved(index, address_limit);
+	store_reserved(index, address_limit - page_size);
 	index.clear();
 	for (std::uint64_t page = 0; page < 200; ++page)
 		require(index.lookup(page * leaf_span) == 0);
+	require(index.lookup(address_limit - page_size) == 0);
 	require(index.lookup(address_limit) == 0);
 	require(scanned(index, 0, ~std::uint64_t{0}).empty());
 	store_reserved(index, 5 * leaf_span);
@@ -449,8 +463,8 @@ int main()
 			a_word_round_trips_and_keeps_its_documented_layout},
 		{"a page is absent until reserved and stored",
 			a_page_is_absent_until_reserved_and_stored},
-		{"a page above the guest limit is found only under the lock",
-			a_page_above_the_guest_limit_is_found_only_under_the_lock},
+		{"pages at or above the guest limit are refused and miss safely",
+			pages_at_or_above_the_guest_limit_are_refused_and_miss_safely},
 		{"a committed change allocates nothing",
 			a_committed_change_allocates_nothing},
 		{"a leaf is freed only when its last word goes",

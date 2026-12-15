@@ -1,0 +1,555 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 21:17:29 +0900
+Subject: [PATCH] kosmickrisp: preserve downstream depth clip cases and checks
+
+Mesa advertises depth clip enable and handles the four clip and
+clamp combinations. Reuse its Metal state and viewport lowering.
+
+Keep the depth clip and clamp reachability in the shader cache key.
+Lower every fragment depth store and mark the viewport index as
+read, as the downstream lowering did. Keep the coverage of the
+runtime and pipeline controls against the production helpers.
+
+Reuse upstream extension and vertex lowering; preserve cache separation,
+per-store fragment clamp, viewport use tracking, and existing control
+coverage.
+---
+ .../compiler/msl_nir_lower_common.c           |  97 ++++-------
+ src/kosmickrisp/vulkan/kk_cmd_draw.c          |  25 ++-
+ src/kosmickrisp/vulkan/kk_depth_clip.h        |  77 +++++++++
+ src/kosmickrisp/vulkan/kk_shader.c            |  37 +----
+ src/kosmickrisp/vulkan/meson.build            |  12 ++
+ .../vulkan/tests/test_depth_clip.c            | 153 ++++++++++++++++++
+ 6 files changed, 286 insertions(+), 115 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/kk_depth_clip.h
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_depth_clip.c
+
+diff --git a/src/kosmickrisp/compiler/msl_nir_lower_common.c b/src/kosmickrisp/compiler/msl_nir_lower_common.c
+index c4f6645da9c070959850e96c23e8b0d9d7bc3c06..3ccb7704d494f30f927a5c22c4a5a8bc7ad549e8 100644
+--- a/src/kosmickrisp/compiler/msl_nir_lower_common.c
++++ b/src/kosmickrisp/compiler/msl_nir_lower_common.c
+@@ -867,85 +867,42 @@ msl_nir_lower_vs_disabled_depth_clamp_clip(nir_shader *s)
+    return nir_progress(true, b->impl, nir_metadata_none);
+ }
+ 
+-static void
+-collect_depth_clamp_data(nir_shader *s, nir_intrinsic_instr **depth_store)
++static bool
++lower_fragment_depth_clamp(nir_builder *b, nir_intrinsic_instr *intr,
++                           UNUSED void *data)
+ {
+-   /* Fetch necessary stores. May not be in the last block, for example if a
+-    * missing depth write is inserted at the start */
+-   nir_foreach_block(block, nir_shader_get_entrypoint(s)) {
+-      nir_foreach_instr(instr, block) {
+-         if (instr->type != nir_instr_type_intrinsic)
+-            continue;
+-
+-         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+-         if (intr->intrinsic != nir_intrinsic_store_output ||
+-             nir_intrinsic_io_semantics(intr).location != FRAG_RESULT_DEPTH)
+-            continue;
++   if (intr->intrinsic != nir_intrinsic_store_output ||
++       nir_intrinsic_io_semantics(intr).location != FRAG_RESULT_DEPTH)
++      return false;
+ 
+-         *depth_store = intr;
+-         break;
+-      }
+-   }
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *depth = intr->src[0].ssa;
++   nir_push_if(b, nir_load_is_depth_clamp_emulated_kk(b));
++   nir_def *viewport = nir_load_input(
++      b, 1, 32, nir_imm_int(b, 0), .dest_type = nir_type_uint32,
++      .io_semantics.location = VARYING_SLOT_VIEWPORT);
++   nir_def *range = nir_load_viewport_z_range_kk(b, 2, 32, viewport);
++   nir_def *clamped =
++      nir_fclamp(b, depth, nir_channel(b, range, 0), nir_channel(b, range, 1));
++   nir_pop_if(b, NULL);
++
++   nir_def *result = nir_if_phi(b, clamped, depth);
++   nir_src_rewrite(&intr->src[0], result);
++   return true;
+ }
+ 
+-/* Inserts manual depth clamping into the fragment stage to aid in supporting
+- * enabling both depth clamp and depth clip simultaneously, using hardware
+- * to perform clipping.
+- *
+- * Expects only a single depth write and phis to be lowered after.
+- */
++/* Clamp fragment depth when Vulkan enables clipping and clamping together.
++ * Native clipping and the viewport already bound interpolated depth. */
+ bool
+ msl_nir_lower_fs_combined_depth_clamp_clip(nir_shader *s)
+ {
+    assert(s->info.stage == MESA_SHADER_FRAGMENT);
+ 
+-   /* If the shader does not write depth, there is nothing to clamp, since we
+-    * only apply it on top of native depth clipping. Anything outside the range
+-    * [0, w] would be clipped, and anything inside would come out of the
+-    * viewport transform in the range [z_min, z_max], making clamping a no-op.
+-    * Thus, clamping only matters for fragment depth writes.
+-    *
+-    * This also ensures the emulation does not conflict with forced early
+-    * fragment tests, which disallows depth writes. */
+-   if (!(s->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_DEPTH)))
+-      return false;
+-
+-   /* Collect outputs from shader to use in transform */
+-   nir_intrinsic_instr *depth_store = NULL;
+-   collect_depth_clamp_data(s, &depth_store);
+-   assert(depth_store && "missing fs depth store");
+-
+-   nir_builder b_ = nir_builder_at(nir_before_instr(&depth_store->instr));
+-   nir_builder *b = &b_;
+-
+-   nir_def *depth = depth_store->src[0].ssa;
+-   nir_def *depth_emulated = NULL;
+-
+-   nir_def *emulated = nir_load_is_depth_clamp_emulated_kk(b);
+-   nir_if *clamp_if = nir_push_if(b, emulated);
+-   {
+-      /* Load the depth clamp range for the correct viewport */
+-      nir_def *viewport_idx = nir_load_input(
+-         b, 1, 32, nir_imm_int(b, 0), .dest_type = nir_type_uint32,
+-         .io_semantics.location = VARYING_SLOT_VIEWPORT);
+-      nir_def *zrange = nir_load_viewport_z_range_kk(b, 2, 32, viewport_idx);
+-      nir_def *zmin = nir_channel(b, zrange, 0);
+-      nir_def *zmax = nir_channel(b, zrange, 1);
+-
+-      /* Manually clamp the output depth to the provided range */
+-      depth_emulated = nir_fclamp(b, depth, zmin, zmax);
+-   }
+-   nir_pop_if(b, clamp_if);
+-
+-   /* Construct a phi with the emulated result and replace the store. We can't
+-    * use nir_def_rewrite_uses_after on phis */
+-   nir_def *phi = nir_if_phi(b, depth_emulated, depth);
+-   nir_store_output(b, phi, nir_imm_int(b, 0),
+-                    .io_semantics.location = FRAG_RESULT_DEPTH,
+-                    .src_type = nir_type_float32);
+-   nir_instr_remove(&depth_store->instr);
+-
+-   return nir_progress(true, b->impl, nir_metadata_none);
++   bool progress = nir_shader_intrinsics_pass(
++      s, lower_fragment_depth_clamp, nir_metadata_none, NULL);
++   if (progress)
++      s->info.inputs_read |= VARYING_BIT_VIEWPORT;
++   return progress;
+ }
+ 
+ static bool lower_demote_samples(nir_builder *b, nir_intrinsic_instr *intr,
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 1759514afca456eedf8874177559b62027996f7b..01bb730ed460a99aaec37f556f6ba56c8d5733e9 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -11,6 +11,7 @@
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
++#include "kk_depth_clip.h"
+ #include "kk_format.h"
+ #include "kk_image_view.h"
+ #include "kk_physical_device.h"
+@@ -793,8 +794,7 @@ kk_flush_vp_state(struct kk_cmd_buffer *cmd)
+       viewports[i].width = vp->width;
+       viewports[i].height = -vp->height;
+ 
+-      if (dyn->rs.depth_clamp_enable ||
+-          vk_rasterization_state_depth_clip_enable(&dyn->rs)) {
++      if (!kk_depth_clip_requires_viewport_remap(&dyn->rs)) {
+          viewports[i].znear = vp->minDepth;
+          viewports[i].zfar = vp->maxDepth;
+       } else {
+@@ -1534,15 +1534,12 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+        * - Clamp On, Clip On:
+        *     Use Metal's clip mode, and emulate clamp in the fragment shader.
+        */
+-      bool clamp = dyn->rs.depth_clamp_enable;
+-      bool clip = vk_rasterization_state_depth_clip_enable(&dyn->rs);
++      mtl_set_depth_clip_mode(enc, kk_mtl_depth_clip_mode(&dyn->rs));
+ 
+-      enum mtl_depth_clip_mode mode =
+-         clip ? MTL_DEPTH_CLIP_MODE_CLIP : MTL_DEPTH_CLIP_MODE_CLAMP;
+-      mtl_set_depth_clip_mode(enc, mode);
+-
+-      desc->root.draw.emulate_depth_clamp = clamp && clip;
+-      desc->root.draw.emulate_viewport_z = !clamp && !clip;
++      desc->root.draw.emulate_depth_clamp =
++         kk_manual_depth_clamp_enable(&dyn->rs);
++      desc->root.draw.emulate_viewport_z =
++         kk_depth_clip_requires_viewport_remap(&dyn->rs);
+       if (desc->root.draw.emulate_depth_clamp ||
+           desc->root.draw.emulate_viewport_z) {
+          /* Ensure viewport depth ranges are up to date now, since we are
+@@ -1553,10 +1550,10 @@ kk_flush_dynamic_state(struct kk_cmd_buffer *cmd)
+             /* These are mutually exclusive. Clamp expects the actual minimum
+              * and maximum values, viewport transform supports inverted depth */
+             if (desc->root.draw.emulate_depth_clamp) {
+-               desc->root.draw.viewport_z_range[i * 2] =
+-                  MIN2(vp->minDepth, vp->maxDepth);
+-               desc->root.draw.viewport_z_range[i * 2 + 1] =
+-                  MAX2(vp->minDepth, vp->maxDepth);
++               const struct kk_depth_clamp_range range =
++                  kk_depth_clamp_range(vp->minDepth, vp->maxDepth);
++               desc->root.draw.viewport_z_range[i * 2] = range.min;
++               desc->root.draw.viewport_z_range[i * 2 + 1] = range.max;
+             } else {
+                desc->root.draw.viewport_z_range[i * 2] = vp->minDepth;
+                desc->root.draw.viewport_z_range[i * 2 + 1] = vp->maxDepth;
+diff --git a/src/kosmickrisp/vulkan/kk_depth_clip.h b/src/kosmickrisp/vulkan/kk_depth_clip.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd35adbee3c6b20e80ce2d05f1cd3686fcbd5e51
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/kk_depth_clip.h
+@@ -0,0 +1,77 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef KK_DEPTH_CLIP_H
++#define KK_DEPTH_CLIP_H 1
++
++#include "kosmickrisp/bridge/mtl_types.h"
++
++#include "vulkan/runtime/vk_graphics_state.h"
++
++struct kk_depth_clamp_range {
++   float min;
++   float max;
++};
++
++static inline bool
++kk_is_possible_both_depth_clip_clamp(
++   const struct vk_graphics_pipeline_state *state, bool enabled)
++{
++   const bool clamp_dynamic =
++      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE);
++   const bool clip_dynamic =
++      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE);
++
++   /* Without rasterization state, depth clamp must be dynamic and depth clip
++    * remains its inverse unless that state is dynamic too.
++    */
++   if (state->rs == NULL)
++      return clamp_dynamic && clip_dynamic;
++
++   /* The legacy state is defined as the inverse of depthClampEnable. */
++   if (!clip_dynamic &&
++       state->rs->depth_clip_enable == VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP)
++      return false;
++
++   const bool static_clamp_match = state->rs->depth_clamp_enable == enabled;
++   const bool static_clip_match =
++      vk_rasterization_state_depth_clip_enable(state->rs) == enabled;
++
++   return (clamp_dynamic || static_clamp_match) &&
++          (clip_dynamic || static_clip_match);
++}
++
++static inline enum mtl_depth_clip_mode
++kk_mtl_depth_clip_mode(const struct vk_rasterization_state *rs)
++{
++   return vk_rasterization_state_depth_clip_enable(rs)
++             ? MTL_DEPTH_CLIP_MODE_CLIP
++             : MTL_DEPTH_CLIP_MODE_CLAMP;
++}
++
++static inline bool
++kk_depth_clip_requires_viewport_remap(const struct vk_rasterization_state *rs)
++{
++   return !vk_rasterization_state_depth_clip_enable(rs) &&
++          !rs->depth_clamp_enable;
++}
++
++static inline bool
++kk_manual_depth_clamp_enable(const struct vk_rasterization_state *rs)
++{
++   return rs->depth_clamp_enable &&
++          vk_rasterization_state_depth_clip_enable(rs);
++}
++
++static inline struct kk_depth_clamp_range
++kk_depth_clamp_range(float min_depth, float max_depth)
++{
++   return min_depth < max_depth
++             ? (struct kk_depth_clamp_range){.min = min_depth, .max = max_depth}
++             : (struct kk_depth_clamp_range){.min = max_depth,
++                                             .max = min_depth};
++}
++
++#endif /* KK_DEPTH_CLIP_H */
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index b57ddda067d3a2db250c4527e15f8bdad69911a0..366361332b03c3a5ff38ca8c955ba235914caf2f 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -10,6 +10,7 @@
+ #include "kk_cmd_buffer.h"
+ #include "kk_debug.h"
+ #include "kk_descriptor_set_layout.h"
++#include "kk_depth_clip.h"
+ #include "kk_device.h"
+ #include "kk_format.h"
+ #include "kk_nir_lower_vbo.h"
+@@ -111,6 +112,7 @@ struct kk_vs_key {
+    bool is_points;
+    bool polygon_point_emulation;
+    bool rectangular_line_emulation;
++   bool depth_clip_viewport_remap;
+    struct vk_vertex_input_state vi;
+ };
+ 
+@@ -159,6 +161,8 @@ kk_populate_vs_key(struct kk_vs_key *key,
+    key->polygon_point_emulation = kk_needs_polygon_point_emulation(state);
+    key->rectangular_line_emulation =
+       kk_needs_rectangular_line_emulation(state);
++   key->depth_clip_viewport_remap =
++      kk_is_possible_both_depth_clip_clamp(state, false);
+    key->vi = *state->vi;
+ }
+ 
+@@ -172,6 +176,7 @@ struct kk_fs_key {
+    bool has_depth;
+    bool has_stencil;
+    bool dynamic_input_attachment_map;
++   bool depth_clamp_emulation;
+    uint8_t depth_input_att;
+    uint8_t stencil_input_att;
+ };
+@@ -202,6 +207,7 @@ kk_populate_fs_key(struct kk_fs_key *key,
+ 
+    /* Depth writes are removed unless there's an actual attachment */
+    key->has_depth = state->rp->depth_attachment_format != VK_FORMAT_UNDEFINED;
++   key->depth_clamp_emulation = kk_is_possible_both_depth_clip_clamp(state, true);
+    key->has_stencil =
+       state->rp->stencil_attachment_format != VK_FORMAT_UNDEFINED;
+ 
+@@ -363,37 +369,6 @@ kk_nir_swizzle_fragment_output(nir_builder *b, nir_intrinsic_instr *intrin,
+    return false;
+ }
+ 
+-static bool
+-kk_is_possible_both_depth_clip_clamp(
+-   const struct vk_graphics_pipeline_state *state, bool enabled)
+-{
+-   bool dyn_clamp =
+-      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE);
+-   bool dyn_clip =
+-      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE);
+-
+-   /* If rasterization state is null, clamp must be dynamic, and clip must be
+-    * inverted from clamp if not also dynamic. Thus, they cannot match unless
+-    * both are dynamic. */
+-   if (!state->rs)
+-      return dyn_clamp && dyn_clip;
+-
+-   /* If clip is static and inverted from clamp, they can never be the same */
+-   if (!dyn_clip &&
+-       state->rs->depth_clip_enable == VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP)
+-      return false;
+-
+-   /* Need to account for:
+-    * - Both are dynamic
+-    * - Both are static and match the desired value
+-    * - One is dynamic and the other is static and matches the desired value
+-    */
+-   bool static_clamp_match = state->rs->depth_clamp_enable == enabled;
+-   bool static_clip_match =
+-      vk_rasterization_state_depth_clip_enable(state->rs) == enabled;
+-   return (dyn_clamp || static_clamp_match) && (dyn_clip || static_clip_match);
+-}
+-
+ static void
+ kk_lower_vs_vbo(nir_shader *nir, const struct vk_graphics_pipeline_state *state,
+                 const struct vk_pipeline_robustness_state *rs)
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index c6b591fbd1cc25a30b5b85074da717d2877412b2..eb3c9bbb52686beac2e0c41501b3b25a87f89b76 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -62,6 +62,7 @@ kk_files = files(
+   'kk_cmd_copy.c',
+   'kk_cmd_dispatch.c',
+   'kk_cmd_draw.c',
++  'kk_depth_clip.h',
+   'kk_cmd_meta.c',
+   'kk_cmd_pool.h',
+   'kk_cmd_pool.c',
+@@ -259,4 +260,15 @@ if with_tests
+       timeout : 60,
+     )
+   endif
++
++  test(
++    'kosmickrisp_depth_clip',
++    executable(
++      'test_kosmickrisp_depth_clip',
++      files('tests/test_depth_clip.c'),
++      include_directories : [inc_include, inc_src],
++      dependencies : [idep_vulkan_runtime_headers],
++    ),
++    suite : ['kosmickrisp'],
++  )
+ endif
+diff --git a/src/kosmickrisp/vulkan/tests/test_depth_clip.c b/src/kosmickrisp/vulkan/tests/test_depth_clip.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d90f6448bb92f0b56f554b39b2b8cd6c467415ff
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_depth_clip.c
+@@ -0,0 +1,153 @@
++/*
++ * Copyright 2026 Google LLC
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "kosmickrisp/vulkan/kk_depth_clip.h"
++
++#include <assert.h>
++
++static void
++check_state(enum vk_mesa_depth_clip_enable depth_clip_enable,
++            bool depth_clamp_enable, enum mtl_depth_clip_mode expected_mode,
++            bool expected_remap, bool expected_manual_clamp)
++{
++   struct vk_rasterization_state rs = {
++      .depth_clamp_enable = depth_clamp_enable,
++      .depth_clip_enable = depth_clip_enable,
++   };
++
++   assert(kk_mtl_depth_clip_mode(&rs) == expected_mode);
++   assert(kk_depth_clip_requires_viewport_remap(&rs) == expected_remap);
++   assert(kk_manual_depth_clamp_enable(&rs) == expected_manual_clamp);
++}
++
++static void
++check_possible(enum vk_mesa_depth_clip_enable depth_clip_enable,
++               bool depth_clamp_enable, bool dynamic_clip, bool dynamic_clamp,
++               bool enabled, bool expected)
++{
++   struct vk_rasterization_state rs = {
++      .depth_clamp_enable = depth_clamp_enable,
++      .depth_clip_enable = depth_clip_enable,
++   };
++   struct vk_graphics_pipeline_state state = {.rs = &rs};
++
++   if (dynamic_clip)
++      BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE);
++   if (dynamic_clamp)
++      BITSET_SET(state.dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE);
++
++   assert(kk_is_possible_both_depth_clip_clamp(&state, enabled) == expected);
++}
++
++static bool
++reference_possible(enum vk_mesa_depth_clip_enable static_clip,
++                   bool static_clamp, bool dynamic_clip, bool dynamic_clamp,
++                   bool enabled)
++{
++   for (unsigned clamp = 0; clamp <= 1; clamp++) {
++      if (!dynamic_clamp && clamp != static_clamp)
++         continue;
++
++      for (unsigned clip = 0; clip <= 1; clip++) {
++         if (!dynamic_clip) {
++            const bool resolved_clip =
++               static_clip == VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP
++                  ? !clamp
++                  : static_clip == VK_MESA_DEPTH_CLIP_ENABLE_TRUE;
++            if (clip != resolved_clip)
++               continue;
++         }
++
++         if (clip == enabled && clamp == enabled)
++            return true;
++      }
++   }
++
++   return false;
++}
++
++static void
++check_all_pipeline_possibilities(void)
++{
++   const enum vk_mesa_depth_clip_enable clip_states[] = {
++      VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP,
++      VK_MESA_DEPTH_CLIP_ENABLE_FALSE,
++      VK_MESA_DEPTH_CLIP_ENABLE_TRUE,
++   };
++
++   for (unsigned s = 0; s < ARRAY_SIZE(clip_states); s++) {
++      for (unsigned static_clamp = 0; static_clamp <= 1; static_clamp++) {
++         for (unsigned dynamic_clip = 0; dynamic_clip <= 1; dynamic_clip++) {
++            for (unsigned dynamic_clamp = 0; dynamic_clamp <= 1;
++                 dynamic_clamp++) {
++               for (unsigned enabled = 0; enabled <= 1; enabled++) {
++                  const bool expected =
++                     reference_possible(clip_states[s], static_clamp,
++                                        dynamic_clip, dynamic_clamp, enabled);
++                  check_possible(clip_states[s], static_clamp, dynamic_clip,
++                                 dynamic_clamp, enabled, expected);
++               }
++            }
++         }
++      }
++   }
++}
++
++int
++main(void)
++{
++   /* Explicit depth clipping is independent of depth clamping. */
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, false,
++               MTL_DEPTH_CLIP_MODE_CLAMP, true, false);
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, true, MTL_DEPTH_CLIP_MODE_CLAMP,
++               false, false);
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, false, MTL_DEPTH_CLIP_MODE_CLIP,
++               false, false);
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, true, MTL_DEPTH_CLIP_MODE_CLIP,
++               false, true);
++
++   /* Without explicit state, depthClampEnable retains Vulkan 1.0 behavior. */
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP, false,
++               MTL_DEPTH_CLIP_MODE_CLIP, false, false);
++   check_state(VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP, true,
++               MTL_DEPTH_CLIP_MODE_CLAMP, false, false);
++
++   /* Compile shader emulation only when a matching state is reachable. */
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, false, false, false, false,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, true, false, false, true,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, false, false, false, false,
++                  false);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, true, false, false, true,
++                  false);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, false, true, false, false,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, true, false, true, false,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_TRUE, false, false, true, true,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_FALSE, true, true, false, true,
++                  true);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP, false, false, true,
++                  false, false);
++   check_possible(VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP, true, false, true, true,
++                  false);
++   check_all_pipeline_possibilities();
++
++   struct vk_graphics_pipeline_state dynamic_only = {};
++   BITSET_SET(dynamic_only.dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE);
++   BITSET_SET(dynamic_only.dynamic, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE);
++   assert(kk_is_possible_both_depth_clip_clamp(&dynamic_only, false));
++   assert(kk_is_possible_both_depth_clip_clamp(&dynamic_only, true));
++   const struct kk_depth_clamp_range forward =
++      kk_depth_clamp_range(0.25f, 0.75f);
++   const struct kk_depth_clamp_range reverse =
++      kk_depth_clamp_range(0.75f, 0.25f);
++   assert(forward.min == 0.25f && forward.max == 0.75f);
++   assert(reverse.min == 0.25f && reverse.max == 0.75f);
++
++   return 0;
++}

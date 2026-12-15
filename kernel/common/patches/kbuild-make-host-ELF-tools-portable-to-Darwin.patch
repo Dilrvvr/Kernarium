@@ -5,35 +5,15 @@ Subject: [PATCH] kbuild: make host ELF tools portable to Darwin
 
 Apply the reviewed final-state topic without intermediate churn.
 ---
- scripts/Makefile.vmlinux  |  7 ++++++-
  scripts/link-vmlinux.sh   |  6 +++++-
  scripts/mod/file2alias.c  |  6 ++++++
  tools/lib/bpf/btf.c       | 17 ++++++++++++-----
  tools/lib/bpf/libbpf.c    | 18 ++++++++++++------
  tools/lib/subcmd/Makefile |  2 +-
- 6 files changed, 42 insertions(+), 14 deletions(-)
+ 5 files changed, 36 insertions(+), 13 deletions(-)
 
-diff --git a/scripts/Makefile.vmlinux b/scripts/Makefile.vmlinux
-index 276c3134a563ade4933fab4df17e7eafc6a39fe2..fbe545bd4c386f3ad3e563677b2a1fde0c5406f1 100644
---- a/scripts/Makefile.vmlinux
-+++ b/scripts/Makefile.vmlinux
-@@ -112,8 +112,13 @@ vmlinux: vmlinux.unstripped FORCE
- # Strip the trailing padding bytes after extracting .modinfo to comply with
- # what kmod expects to parse.
- quiet_cmd_modules_builtin_modinfo = GEN     $@
-+ifeq ($(UML_HOST_OS),Darwin)
-+      cmd_trim_modinfo_padding = perl -0777 -pi -e 's/\x00+\z/\x00/' $@
-+else
-+      cmd_trim_modinfo_padding = sed -i 's/\x00\+$$/\x00/g' $@
-+endif
-       cmd_modules_builtin_modinfo = $(cmd_objcopy); \
--                                    sed -i 's/\x00\+$$/\x00/g' $@; \
-+				    $(cmd_trim_modinfo_padding); \
-                                     chmod -x $@
- 
- OBJCOPYFLAGS_modules.builtin.modinfo := -j .modinfo -O binary
 diff --git a/scripts/link-vmlinux.sh b/scripts/link-vmlinux.sh
-index 433849ff7529e1fb8bb24e01163455844c8a4c88..73b21ea8477be5fef3224c344b0352139182eeca 100755
+index 050791ea1023545e23346928c09558a0aabc516c..e37550dc46829f36df2087741db0d850ea651595 100755
 --- a/scripts/link-vmlinux.sh
 +++ b/scripts/link-vmlinux.sh
 @@ -80,7 +80,11 @@ vmlinux_link()
@@ -74,7 +54,7 @@ index 4e99393a35f152d7b95a6c1d2a2368dcb58875b1..5820eb1b881a89fedc691ecfdffb0d75
  struct devtable {
  	const char *device_id;
 diff --git a/tools/lib/bpf/btf.c b/tools/lib/bpf/btf.c
-index 9f141395c074e33d60c3da6a6d2d0c594c2c2f18..841f3b0fa81647dd1547cd8cc3dbb706bdfc8ff9 100644
+index 4b0e99f6f5ce9cfb55fdbdecdd4bd148b96734db..8b421d7fa42597f9eb2ded0964c7b3f96335f6ff 100644
 --- a/tools/lib/bpf/btf.c
 +++ b/tools/lib/bpf/btf.c
 @@ -1604,8 +1604,10 @@ const void *btf__raw_data(const struct btf *btf_ro, __u32 *size)
@@ -90,7 +70,7 @@ index 9f141395c074e33d60c3da6a6d2d0c594c2c2f18..841f3b0fa81647dd1547cd8cc3dbb706
  
  const char *btf__str_by_offset(const struct btf *btf, __u32 offset)
  {
-@@ -3375,8 +3377,10 @@ const void *btf_ext__raw_data(const struct btf_ext *btf_ext, __u32 *size)
+@@ -3379,8 +3381,10 @@ const void *btf_ext__raw_data(const struct btf_ext *btf_ext, __u32 *size)
  	return data;
  }
  
@@ -103,7 +83,7 @@ index 9f141395c074e33d60c3da6a6d2d0c594c2c2f18..841f3b0fa81647dd1547cd8cc3dbb706
  
  enum btf_endianness btf_ext__endianness(const struct btf_ext *btf_ext)
  {
-@@ -5415,7 +5419,10 @@ struct btf *btf__load_vmlinux_btf(void)
+@@ -5419,7 +5423,10 @@ struct btf *btf__load_vmlinux_btf(void)
  	return libbpf_err_ptr(-ESRCH);
  }
  
@@ -116,10 +96,10 @@ index 9f141395c074e33d60c3da6a6d2d0c594c2c2f18..841f3b0fa81647dd1547cd8cc3dbb706
  struct btf *btf__load_module_btf(const char *module_name, struct btf *vmlinux_btf)
  {
 diff --git a/tools/lib/bpf/libbpf.c b/tools/lib/bpf/libbpf.c
-index b21d2f842579f9814a6f565b3df5bdbf09e30926..21e93a61da63ffe475f7fe1b6dcd01cd7ab241c5 100644
+index f6d29013d669783e52a5b76a3ab7cf3058737926..5da2b239d8f63dbfbc6e178f832b61564c89c087 100644
 --- a/tools/lib/bpf/libbpf.c
 +++ b/tools/lib/bpf/libbpf.c
-@@ -8960,8 +8960,10 @@ int bpf_map__set_pin_path(struct bpf_map *map, const char *path)
+@@ -8962,8 +8962,10 @@ int bpf_map__set_pin_path(struct bpf_map *map, const char *path)
  	return 0;
  }
  
@@ -132,7 +112,7 @@ index b21d2f842579f9814a6f565b3df5bdbf09e30926..21e93a61da63ffe475f7fe1b6dcd01cd
  
  const char *bpf_map__pin_path(const struct bpf_map *map)
  {
-@@ -9422,8 +9424,10 @@ int bpf_program__fd(const struct bpf_program *prog)
+@@ -9424,8 +9426,10 @@ int bpf_program__fd(const struct bpf_program *prog)
  	return prog->fd;
  }
  
@@ -145,7 +125,7 @@ index b21d2f842579f9814a6f565b3df5bdbf09e30926..21e93a61da63ffe475f7fe1b6dcd01cd
  
  enum bpf_prog_type bpf_program__type(const struct bpf_program *prog)
  {
-@@ -9458,8 +9462,10 @@ int bpf_program__set_type(struct bpf_program *prog, enum bpf_prog_type type)
+@@ -9460,8 +9464,10 @@ int bpf_program__set_type(struct bpf_program *prog, enum bpf_prog_type type)
  	return 0;
  }
  

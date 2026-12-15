@@ -14,7 +14,10 @@ OUT=${2:?the output directory (outside the source tree)}
 ROOT=$(CDPATH= cd -- "$ROOT" && pwd)
 mkdir -p "$OUT"
 OUT=$(CDPATH= cd -- "$OUT" && pwd)
-case "$OUT/" in "$ROOT"/*) echo "the output directory must be outside the source tree" >&2; exit 2 ;; esac
+case "$OUT/" in "$ROOT"/*)
+	echo "the output directory must be outside the source tree" >&2; exit 2
+	;;
+esac
 
 TOOLS=$ROOT/prebuilts/sdk/tools/linux
 JDK=$ROOT/prebuilts/jdk/jdk21/linux-x86/bin
@@ -23,7 +26,9 @@ D8=$ROOT/prebuilts/r8/r8.jar
 KEYDIR=$ROOT/build/make/target/product/security
 for f in "$TOOLS/bin/aapt2" "$TOOLS/bin/zipalign" "$TOOLS/lib/apksigner.jar" "$JDK/javac" "$JDK/java" "$ANDROID_JAR" "$D8" \
 	"$KEYDIR/testkey.pk8" "$KEYDIR/testkey.x509.pem"; do
-	[ -e "$f" ] || { echo "missing $f" >&2; exit 2; }
+	[ -e "$f" ] || {
+		echo "missing $f" >&2; exit 2
+	}
 done
 
 work=$(mktemp -d "$OUT/.work.XXXXXX")
@@ -44,9 +49,13 @@ rm -f "$OUT/AndariumGamepadProbe.apk.idsig"
 
 want=$(openssl x509 -in "$KEYDIR/testkey.x509.pem" -outform DER | sha256sum | cut -d' ' -f1)
 "$TOOLS/bin/aapt2" dump badging "$OUT/AndariumGamepadProbe.apk" | grep -q "^package: name='org.example.andarium.gamepadprobe'" ||
-	{ echo "AndariumGamepadProbe.apk is not the package org.example.andarium.gamepadprobe" >&2; exit 3; }
+	{
+		echo "AndariumGamepadProbe.apk is not the package org.example.andarium.gamepadprobe" >&2; exit 3
+	}
 got=$("$JDK/java" -jar "$TOOLS/lib/apksigner.jar" verify --print-certs "$OUT/AndariumGamepadProbe.apk" |
 	sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-[ "$got" = "$want" ] || { echo "AndariumGamepadProbe.apk is not signed with the AOSP test key ($got, expected $want)" >&2; exit 3; }
+[ "$got" = "$want" ] || {
+	echo "AndariumGamepadProbe.apk is not signed with the AOSP test key ($got, expected $want)" >&2; exit 3
+}
 echo "AndariumGamepadProbe.apk: package org.example.andarium.gamepadprobe, signed by the AOSP test key $want"
 (CDPATH= cd -- "$OUT" && sha256sum AndariumGamepadProbe.apk)

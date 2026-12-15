@@ -28,6 +28,7 @@ cover the queues across it.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -46,6 +47,7 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+
 # The runner of the suspend contract owns the management console and the
 # suspend vocabulary.
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "kernel"))
@@ -85,7 +87,7 @@ WAKE_LIMIT_SECONDS = 10.0
 CLOCK_TOLERANCE_SECONDS = 5.0
 EPOCH_SENTENCES = ("GNGGA", "GNRMC", "GNGSA", "GNGST", "GNVTG", "PKRNF")
 
-GUEST_READER = r'''
+GUEST_READER = r"""
 import os, select, sys, time
 
 seconds, log = float(sys.argv[1]), sys.argv[2]
@@ -104,7 +106,7 @@ with open(log, "w") as out:
                   file=out, flush=True)
     print("closing %.3f" % time.time(), file=out, flush=True)
 os.close(descriptor)
-'''
+"""
 
 
 def checksum_ok(sentence: str) -> bool:
@@ -168,16 +170,33 @@ def read_log(guest: Guest, path: str) -> tuple[list[Epoch], float, float | None]
 
 def check_epoch(epoch: Epoch) -> None:
     if tuple(epoch.sentences) != EPOCH_SENTENCES:
-        raise RuntimeError(
-            f"an epoch holds {tuple(epoch.sentences)}, not {EPOCH_SENTENCES}")
-    gga, rmc, gsa, gst, vtg, kernarium = (
-        epoch.sentences[name] for name in EPOCH_SENTENCES)
-    expected_gga = ["GNGGA", gga[1], "3541.3700000", "N", "13941.5020000", "E",
-                    "1", "", "", "40.0", "M", "0.0", "M", "", ""]
+        raise RuntimeError(f"an epoch holds {tuple(epoch.sentences)}, not {EPOCH_SENTENCES}")
+    gga, rmc, gsa, gst, vtg, kernarium = (epoch.sentences[name] for name in EPOCH_SENTENCES)
+    expected_gga = [
+        "GNGGA",
+        gga[1],
+        "3541.3700000",
+        "N",
+        "13941.5020000",
+        "E",
+        "1",
+        "",
+        "",
+        "40.0",
+        "M",
+        "0.0",
+        "M",
+        "",
+        "",
+    ]
     if gga != expected_gga:
         raise RuntimeError(f"GGA {gga} is not {expected_gga}")
-    if rmc[2] != "A" or rmc[3:7] != ["3541.3700000", "N", "13941.5020000", "E"] \
-            or rmc[12] != "A" or rmc[1] != gga[1]:
+    if (
+        rmc[2] != "A"
+        or rmc[3:7] != ["3541.3700000", "N", "13941.5020000", "E"]
+        or rmc[12] != "A"
+        or rmc[1] != gga[1]
+    ):
         raise RuntimeError(f"RMC {rmc} is not a precise fix of the position")
     if gsa[1:3] != ["A", "3"]:
         raise RuntimeError(f"GSA {gsa} is not a three dimensional fix")
@@ -189,8 +208,7 @@ def check_epoch(epoch: Epoch) -> None:
         raise RuntimeError(f"PKRNF {kernarium} is not the precise class")
     skew = abs(epoch.fix_time() - epoch.received)
     if skew > CLOCK_TOLERANCE_SECONDS:
-        raise RuntimeError(
-            f"an epoch's time is {skew:.1f} s from when it was read")
+        raise RuntimeError(f"an epoch's time is {skew:.1f} s from when it was read")
 
 
 def receiver_events(guest: Guest) -> list[str]:
@@ -202,8 +220,7 @@ def wait_for_events(guest: Guest, events: list[str], what: str) -> None:
     deadline = time.monotonic() + POWER_SECONDS
     while receiver_events(guest) != events:
         if time.monotonic() > deadline:
-            raise RuntimeError(
-                f"{what}: the host saw {receiver_events(guest)}, not {events}")
+            raise RuntimeError(f"{what}: the host saw {receiver_events(guest)}, not {events}")
         drain(guest, 0.05)
 
 
@@ -213,26 +230,29 @@ def run_presence(guest: Guest) -> None:
         raise RuntimeError(f"/dev/gnss0 is of type {kind.strip()!r}, not NMEA")
     guest.check_command(
         f"[ -c {NODE} ] || mknod {NODE} c $(sed 's/:/ /' /sys/class/gnss/gnss0/dev)",
-        COMMAND_SECONDS)
+        COMMAND_SECONDS,
+    )
     # The node's parent is the Virtio device, and the driver bound to it is
     # the receiver's.
     driver = guest.check_command(
-        "basename $(readlink /sys/class/gnss/gnss0/device/driver)",
-        COMMAND_SECONDS).strip()
+        "basename $(readlink /sys/class/gnss/gnss0/device/driver)", COMMAND_SECONDS
+    ).strip()
     if "kernarium" not in driver:
         raise RuntimeError(f"/dev/gnss0 is served by {driver!r}")
     # Nothing powers the receiver until a reader opens the node.
     drain(guest, IDLE_SECONDS)
     if receiver_events(guest):
-        raise RuntimeError(
-            f"the host saw {receiver_events(guest)} with the node closed")
-    print(f"presence: /dev/gnss0 is NMEA, served by {driver}, and the "
-          "receiver stays off while the node is closed")
+        raise RuntimeError(f"the host saw {receiver_events(guest)} with the node closed")
+    print(
+        f"presence: /dev/gnss0 is NMEA, served by {driver}, and the "
+        "receiver stays off while the node is closed"
+    )
 
 
 def run_epochs(guest: Guest) -> None:
-    guest.check_command(f"python3 {READER} {READ_SECONDS} /run/read1.log",
-                        COMMAND_SECONDS + READ_SECONDS)
+    guest.check_command(
+        f"python3 {READER} {READ_SECONDS} /run/read1.log", COMMAND_SECONDS + READ_SECONDS
+    )
     wait_for_events(guest, ["on", "off"], "epochs")
     epochs, opened, closed = read_log(guest, "/run/read1.log")
     if len(epochs) < READ_SECONDS - 1:
@@ -242,16 +262,21 @@ def run_epochs(guest: Guest) -> None:
     # One at the open and about one a second after, never a burst or a gap.
     gaps = [b.received - a.received for a, b in zip(epochs, epochs[1:])]
     if epochs[0].received - opened > 3.0 or min(gaps) < 0.4 or max(gaps) > 3.0:
-        raise RuntimeError(f"epochs at the wrong pace: gaps {gaps}, first "
-                           f"{epochs[0].received - opened:.2f} s after the open")
-    print(f"epochs: {len(epochs)} whole precise epochs in {READ_SECONDS} s, "
-          f"gaps {min(gaps):.2f} to {max(gaps):.2f} s, power on then off")
+        raise RuntimeError(
+            f"epochs at the wrong pace: gaps {gaps}, first "
+            f"{epochs[0].received - opened:.2f} s after the open"
+        )
+    print(
+        f"epochs: {len(epochs)} whole precise epochs in {READ_SECONDS} s, "
+        f"gaps {min(gaps):.2f} to {max(gaps):.2f} s, power on then off"
+    )
 
 
 def run_reopen(guest: Guest) -> None:
     drain(guest, CLOSED_SECONDS)
-    guest.check_command(f"python3 {READER} {REOPEN_SECONDS} /run/read2.log",
-                        COMMAND_SECONDS + REOPEN_SECONDS)
+    guest.check_command(
+        f"python3 {READER} {REOPEN_SECONDS} /run/read2.log", COMMAND_SECONDS + REOPEN_SECONDS
+    )
     wait_for_events(guest, ["on", "off", "on", "off"], "reopen")
     epochs, opened, _ = read_log(guest, "/run/read2.log")
     if not epochs:
@@ -262,9 +287,12 @@ def run_reopen(guest: Guest) -> None:
     if epochs[0].fix_time() < opened - 1.0:
         raise RuntimeError(
             f"the first epoch after a reopen is {opened - epochs[0].fix_time():.1f} "
-            "s older than the open")
-    print(f"reopen: after {CLOSED_SECONDS:g} s closed the first epoch is fresh "
-          "and the host saw the power go on and off again")
+            "s older than the open"
+        )
+    print(
+        f"reopen: after {CLOSED_SECONDS:g} s closed the first epoch is fresh "
+        "and the host saw the power go on and off again"
+    )
 
 
 def run_suspend_closed(guest: Guest, console: ManagementConsole) -> None:
@@ -279,8 +307,10 @@ def run_suspend_closed(guest: Guest, console: ManagementConsole) -> None:
     wait_for_exit_line(guest, exits, "suspend closed: the guest stayed suspended")
     if receiver_events(guest) != ["on", "off", "on", "off"]:
         raise RuntimeError("the receiver was powered by a suspend with it closed")
-    print(f"suspend closed: a suspend held {HOLD_SECONDS:g} s with the receiver "
-          "closed and ended only at the wake request")
+    print(
+        f"suspend closed: a suspend held {HOLD_SECONDS:g} s with the receiver "
+        "closed and ended only at the wake request"
+    )
 
 
 def run_suspend_open(guest: Guest) -> None:
@@ -294,19 +324,17 @@ def run_suspend_open(guest: Guest) -> None:
     started = time.monotonic()
     # No console wake: the receiver's epoch that nobody takes ends it.
     wait_for_exit_line(
-        guest, exits,
-        "suspend open: the guest stayed suspended with its receiver on")
+        guest, exits, "suspend open: the guest stayed suspended with its receiver on"
+    )
     resumed = time.monotonic() - started
     if resumed > WAKE_LIMIT_SECONDS:
-        raise RuntimeError(
-            f"the receiver woke the guest only after {resumed:.1f} s")
+        raise RuntimeError(f"the receiver woke the guest only after {resumed:.1f} s")
     resumed_at = time.time()
     # The reader runs on, then closes by itself.
     deadline = time.monotonic() + SUSPEND_READ_SECONDS + POWER_SECONDS
     while receiver_events(guest) != ["on", "off", "on", "off", "on", "off"]:
         if time.monotonic() > deadline:
-            raise RuntimeError(
-                f"suspend open: the host saw {receiver_events(guest)} at the end")
+            raise RuntimeError(f"suspend open: the host saw {receiver_events(guest)} at the end")
         drain(guest, 0.25)
     epochs, _, closed = read_log(guest, "/run/read3.log")
     if closed is None:
@@ -322,10 +350,13 @@ def run_suspend_open(guest: Guest) -> None:
     if resumed_epoch.received - resumed_epoch.fix_time() > 2.0:
         raise RuntimeError(
             f"the first epoch after the suspend is "
-            f"{resumed_epoch.received - resumed_epoch.fix_time():.1f} s old")
-    print(f"suspend open: the receiver woke a suspended guest in {resumed:.1f} s, "
-          f"the longest gap between epochs was {longest:.1f} s, {len(after)} "
-          "fresh epochs followed")
+            f"{resumed_epoch.received - resumed_epoch.fix_time():.1f} s old"
+        )
+    print(
+        f"suspend open: the receiver woke a suspended guest in {resumed:.1f} s, "
+        f"the longest gap between epochs was {longest:.1f} s, {len(after)} "
+        "fresh epochs followed"
+    )
 
 
 def main() -> int:

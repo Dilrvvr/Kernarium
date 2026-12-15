@@ -68,4 +68,5 @@ int main()
 {
 	translation_resolves_operation_and_profile();
 	std::puts("arm64-base-ic-gadget: specialization passed");
+	return 0;
 }

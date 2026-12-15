@@ -5,6 +5,7 @@
  * target is refused and no word of the unit is changed. The arena's slabs put
  * a copy of the thunks at each slab's start and keep every block in one slab.
  */
+#include "arm64_jit_emitter_test_support.hpp"
 #include "jit_test_support.hpp"
 #include "cpu/arm64/jit/jit_arena.hpp"
 #include "cpu/arm64/jit/v2/v2_fixups.hpp"
@@ -304,6 +305,11 @@ void without_slabs_the_arena_places_blocks_as_it_always_has()
 int main()
 {
 	require(jit_available() == 1);
+	arm64_jit_emitter_test::out_of_range_literal_uses_cold_absolute_fallback();
+	arm64_jit_emitter_test::two_pointer_literals_use_the_fixed_capacity_pool();
+	arm64_jit_emitter_test::two_out_of_range_literals_use_independent_cold_fallbacks();
+	arm64_jit_emitter_test::constant_materialization_starts_at_the_first_nonzero_half();
+	arm64_jit_emitter_test::constant_materialization_uses_inversion_only_when_shorter();
 	each_form_reaches_exactly_its_range();
 	a_unit_that_misses_one_fixup_is_refused_whole();
 	the_table_holds_its_stated_capacity();

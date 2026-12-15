@@ -61,15 +61,8 @@ final class AndroidAppsScreenTests {
 
     // MARK: Finding what is on screen
 
-    private func node(in root: NSObject, depth: Int = 0, where match: (NSObject) -> Bool) -> NSObject? {
-        if match(root) { return root }
-        guard depth < 64 else { return nil }
-        var children = (root.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = root as? UIView { children += view.subviews }
-        for child in children {
-            if let found = node(in: child, depth: depth + 1, where: match) { return found }
-        }
-        return nil
+    private func node(in root: NSObject, where match: (NSObject) -> Bool) -> NSObject? {
+        ScreenTree.first(in: root, where: match)
     }
 
     private func labelled(_ prefix: String, in root: NSObject) -> NSObject? {

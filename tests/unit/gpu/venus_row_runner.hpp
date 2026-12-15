@@ -101,9 +101,11 @@ struct Answer {
 // again when the session ends. `setup` encodes what brings the device up.
 class Session {
 public:
+    // `replyBytes` sizes the reply stream, for a reply longer than one page
+    // (a device's whole extension list is).
     Session(std::uint32_t ctxId, const std::function<void(Stream&)>& setup,
-        std::uint32_t resourceId = replyResourceId)
-        : ctxId_(ctxId), resourceId_(resourceId)
+        std::uint32_t resourceId = replyResourceId, std::uint64_t replyBytes = replySize)
+        : ctxId_(ctxId), resourceId_(resourceId), replyBytes_(replyBytes)
     {
         uml::testing::require(
             vkr_renderer_create_context(ctxId_, virtgpuDrmCapsetVenus, 4, "test"),
@@ -120,18 +122,18 @@ public:
         std::uint32_t mapInfo = 0;
         alignas(16) unsigned char vulkanInfo[256] {};
         uml::testing::require(
-            vkr_renderer_create_resource(ctxId_, resourceId_, 0, replySize,
+            vkr_renderer_create_resource(ctxId_, resourceId_, 0, replyBytes_,
                 blobFlagUseMappable, &fdType, &fd, &mapInfo, vulkanInfo),
             "the reply stream could not be created");
         fd_ = fd;
-        reply_ = mmap(nullptr, replySize, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+        reply_ = mmap(nullptr, replyBytes_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
         uml::testing::require(reply_ != MAP_FAILED, "the reply stream could not be mapped");
     }
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     ~Session()
     {
-        munmap(reply_, replySize);
+        munmap(reply_, replyBytes_);
         close(fd_);
         vkr_renderer_destroy_resource(ctxId_, resourceId_);
         vkr_renderer_destroy_context(ctxId_);
@@ -144,7 +146,7 @@ public:
         Stream stream;
         stream.command(setReplyCommandStream);
         stream.ptr(true);
-        stream.u32(resourceId_); stream.u64(0); stream.u64(replySize);
+        stream.u32(resourceId_); stream.u64(0); stream.u64(replyBytes_);
         stream.bytes().insert(stream.bytes().end(), command.bytes().begin(),
             command.bytes().end());
         Answer answer;
@@ -157,6 +159,13 @@ public:
         return answer;
     }
 
+    // The reply stream's bytes, for a reply longer than an Answer keeps; valid
+    // until the session ends, and as of the last command asked.
+    [[nodiscard]] const std::uint8_t* replyData() const
+    {
+        return static_cast<const std::uint8_t*>(reply_);
+    }
+
     // Sends a command no reply is asked for; false when the context was lost.
     bool send(Stream& command)
     {
@@ -166,6 +175,7 @@ public:
 private:
     std::uint32_t ctxId_;
     std::uint32_t resourceId_;
+    std::uint64_t replyBytes_;
     int fd_ = -1;
     void* reply_ = nullptr;
 };

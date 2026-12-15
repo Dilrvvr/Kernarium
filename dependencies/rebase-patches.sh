@@ -13,14 +13,12 @@ METADATA_ROOT=${UML_DEPENDENCY_METADATA_ROOT:-"$ROOT_DIR/dependencies"}
 DEPENDENCY=
 SOURCE=
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/rebase-patches.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: dependencies/rebase-patches.sh --dependency NAME --source PATH
 
@@ -48,7 +46,7 @@ while [ "$#" -gt 0 ]; do
 		SOURCE=$2
 		shift 2
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -61,7 +59,7 @@ done
 	exit 1
 }
 case "$DEPENDENCY" in
-*[!A-Za-z0-9._+-]*|'') fail "unsafe dependency name: $DEPENDENCY" ;;
+*[!A-Za-z0-9._+-]* | '') fail "unsafe dependency name: $DEPENDENCY" ;;
 esac
 [ -f "$MANIFEST" ] || fail "manifest is missing: $MANIFEST"
 [ "$(git -C "$SOURCE" rev-parse --is-inside-work-tree 2>/dev/null || true)" = true ] &&
@@ -88,8 +86,7 @@ rootfs-vulkan:*)
 *:*) fail "unknown patch-series owner: $owned" ;;
 esac
 
-series_tool()
-{
+series_tool() {
 	python3 -B "$ROOT_DIR/scripts/patch_series.py" "$@"
 }
 

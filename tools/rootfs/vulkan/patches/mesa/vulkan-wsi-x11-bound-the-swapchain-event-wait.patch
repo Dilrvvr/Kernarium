@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 8 Sep 2026 21:05:08 +0900
+Date: Thu, 3 Dec 2026 19:53:09 +0900
 Subject: [PATCH] vulkan/wsi/x11: bound the swapchain event wait
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] vulkan/wsi/x11: bound the swapchain event wait
  1 file changed, 64 insertions(+), 1 deletion(-)
 
 diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
-index bb03c04a581900990683ff1980c5b6fced8f5f3e..22e394140ddbba7aefd5e1695f08adfc23e96d79 100644
+index a3f7d0309147d47bb92111e21e0992f8fdece61f..136e00b907e2106edca619fdcfbea62313e3ef64 100644
 --- a/src/vulkan/wsi/wsi_common_x11.c
 +++ b/src/vulkan/wsi/wsi_common_x11.c
 @@ -40,6 +40,7 @@
@@ -19,7 +19,7 @@ index bb03c04a581900990683ff1980c5b6fced8f5f3e..22e394140ddbba7aefd5e1695f08adfc
  #include <string.h>
  #include <fcntl.h>
  #include "drm-uapi/drm_fourcc.h"
-@@ -2266,6 +2267,62 @@ static unsigned x11_driver_owned_images(const struct x11_swapchain *chain)
+@@ -2286,6 +2287,62 @@ static unsigned x11_driver_owned_images(const struct x11_swapchain *chain)
     return chain->base.image_count - chain->sent_image_count;
  }
  
@@ -82,7 +82,7 @@ index bb03c04a581900990683ff1980c5b6fced8f5f3e..22e394140ddbba7aefd5e1695f08adfc
  /* This thread is responsible for pumping PRESENT replies.
   * This is done in a separate thread from the X11 presentation thread
   * to be able to support non-blocking modes like IMMEDIATE and MAILBOX.
-@@ -2317,10 +2374,16 @@ x11_manage_event_queue(void *state)
+@@ -2337,10 +2394,16 @@ x11_manage_event_queue(void *state)
        if (assume_forward_progress) {
           /* Only yield lock when blocking on X11 event. */
           mtx_unlock(&chain->thread_state_lock);

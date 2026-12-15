@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+service kernarium_speech /system_ext/bin/kernarium_speech_relay 5564 kernarium_speech KSPH 1 24 16384 --peer-type=kernarium_speech --peer-app --peer-user-zero --hold-host
+    class main
+    user nobody
+    group nobody
+    socket kernarium_speech stream 0666 system system u:r:kernarium_speech_relay:s0

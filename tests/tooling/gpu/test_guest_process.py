@@ -53,8 +53,14 @@ def wait_for_exit(process_id: int) -> None:
     """Wait for a process to exit without reaping it."""
     queue = select.kqueue()
     try:
-        queue.control([select.kevent(process_id, select.KQ_FILTER_PROC,
-                                     select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+        queue.control(
+            [
+                select.kevent(
+                    process_id, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT
+                )
+            ],
+            0,
+        )
         if not queue.control(None, 1, WAIT_SECONDS):
             raise TimeoutError(f"test-owned process {process_id} did not exit")
     except ProcessLookupError:
@@ -75,13 +81,16 @@ class GuestProcessTests(unittest.TestCase):
             os.kill(os.getpid(), signal.SIGTERM)
             return process
 
-        previous = {number: signal.getsignal(number)
-                    for number in (signal.SIGINT, signal.SIGTERM)}
+        previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / owned.JOURNAL_NAME
-            with mock.patch.object(owned.subprocess, "Popen", side_effect=spawn), self.assertRaises(KeyboardInterrupt):
-                with owned.managed_child(["fixture"], stop=stop, cleanup=cleanup,
-                                         journal_setting=setting(path)):
+            with (
+                mock.patch.object(owned.subprocess, "Popen", side_effect=spawn),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                with owned.managed_child(
+                    ["fixture"], stop=stop, cleanup=cleanup, journal_setting=setting(path)
+                ):
                     self.fail("deferred launch interrupt was lost")
             stop.assert_called_once_with(process)
             cleanup.assert_called_once_with()
@@ -133,8 +142,9 @@ class GuestProcessTests(unittest.TestCase):
             try:
                 with mock.patch.object(owned.subprocess, "Popen", return_value=process):
                     try:
-                        with owned.managed_child(["fixture"], stop=stop, cleanup=cleanup,
-                                                 journal_setting=setting(path)):
+                        with owned.managed_child(
+                            ["fixture"], stop=stop, cleanup=cleanup, journal_setting=setting(path)
+                        ):
                             helper.start()
                             os.write(go_write, b"x")
                             select.select([done_read], [], [], 5)
@@ -161,8 +171,13 @@ class GuestProcessTests(unittest.TestCase):
             path = Path(temporary) / owned.JOURNAL_NAME
             process = mock.Mock(pid=1002)
             process.wait.return_value = -signal.SIGKILL
-            with mock.patch.object(owned.subprocess, "Popen", return_value=process), self.assertRaisesRegex(OSError, "setup failure"):
-                with owned.managed_child(["fixture"], stop=mock.Mock(), journal_setting=setting(path)):
+            with (
+                mock.patch.object(owned.subprocess, "Popen", return_value=process),
+                self.assertRaisesRegex(OSError, "setup failure"),
+            ):
+                with owned.managed_child(
+                    ["fixture"], stop=mock.Mock(), journal_setting=setting(path)
+                ):
                     raise OSError("setup failure")
             owned.validate_journal(path, TOKEN, required=True)
 
@@ -170,9 +185,13 @@ class GuestProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / owned.JOURNAL_NAME
             cleanup = mock.Mock()
-            with mock.patch.object(owned.subprocess, "Popen", side_effect=OSError("spawn failure")), self.assertRaises(OSError):
-                with owned.managed_child(["fixture"], stop=mock.Mock(), cleanup=cleanup,
-                                         journal_setting=setting(path)):
+            with (
+                mock.patch.object(owned.subprocess, "Popen", side_effect=OSError("spawn failure")),
+                self.assertRaises(OSError),
+            ):
+                with owned.managed_child(
+                    ["fixture"], stop=mock.Mock(), cleanup=cleanup, journal_setting=setting(path)
+                ):
                     self.fail("spawn should fail")
             cleanup.assert_called_once_with()
             owned.validate_journal(path, TOKEN)
@@ -185,9 +204,16 @@ class GuestProcessTests(unittest.TestCase):
             process = mock.Mock(pid=1002)
             process.wait.return_value = 0
             stop = mock.Mock()
-            with mock.patch.object(owned.subprocess, "Popen", return_value=process), self.assertRaisesRegex(OSError, "close failure"):
-                with owned.managed_child(["fixture"], stop=stop, journal_setting=setting(path),
-                                         cleanup=mock.Mock(side_effect=OSError("close failure"))):
+            with (
+                mock.patch.object(owned.subprocess, "Popen", return_value=process),
+                self.assertRaisesRegex(OSError, "close failure"),
+            ):
+                with owned.managed_child(
+                    ["fixture"],
+                    stop=stop,
+                    journal_setting=setting(path),
+                    cleanup=mock.Mock(side_effect=OSError("close failure")),
+                ):
                     pass
             stop.assert_called_once_with(process)
             process.wait.assert_called_once_with(timeout=5)
@@ -205,12 +231,16 @@ class GuestProcessTests(unittest.TestCase):
             payload = "".join(json.dumps(row) + "\n" for row in valid)
             path.write_text(payload)
             owned.validate_journal(path, TOKEN, required=True)
-            for invalid in (payload[:-1], payload + payload.splitlines()[2] + "\n",
-                            payload.replace(TOKEN, "b" * 32),
-                            payload.replace('"return_code": 0', '"return_code": false'),
-                            payload.replace('"return_code": 0', '"return_code": 1, "return_code": 0'),
-                            payload.replace('"pid": 1002', '"pid": 1003', 1),
-                            "x" * (owned.MAX_JOURNAL_BYTES + 1), "\u00ff\n"):
+            for invalid in (
+                payload[:-1],
+                payload + payload.splitlines()[2] + "\n",
+                payload.replace(TOKEN, "b" * 32),
+                payload.replace('"return_code": 0', '"return_code": false'),
+                payload.replace('"return_code": 0', '"return_code": 1, "return_code": 0'),
+                payload.replace('"pid": 1002', '"pid": 1003', 1),
+                "x" * (owned.MAX_JOURNAL_BYTES + 1),
+                "\u00ff\n",
+            ):
                 path.write_text(invalid)
                 with self.subTest(invalid=invalid[:60]), self.assertRaises(owned.OwnershipError):
                     owned.validate_journal(path, TOKEN)
@@ -223,8 +253,13 @@ class GuestProcessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / owned.JOURNAL_NAME
             path.write_text("retain this unrelated file")
-            with mock.patch.object(owned.subprocess, "Popen") as spawn, self.assertRaises(FileExistsError):
-                with owned.managed_child(["fixture"], stop=mock.Mock(), journal_setting=setting(path)):
+            with (
+                mock.patch.object(owned.subprocess, "Popen") as spawn,
+                self.assertRaises(FileExistsError),
+            ):
+                with owned.managed_child(
+                    ["fixture"], stop=mock.Mock(), journal_setting=setting(path)
+                ):
                     self.fail("exclusive creation should fail")
             spawn.assert_not_called()
             self.assertEqual(path.read_text(), "retain this unrelated file")
@@ -232,24 +267,34 @@ class GuestProcessTests(unittest.TestCase):
     def test_pool_requires_ack_even_when_owned_group_is_gone(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / owned.JOURNAL_NAME
-            path.write_text(json.dumps({"event": "starting", "token": TOKEN, "owner_pid": 1001}) + "\n")
+            path.write_text(
+                json.dumps({"event": "starting", "token": TOKEN, "owner_pid": 1001}) + "\n"
+            )
             process = mock.Mock(pid=1001)
             process.poll.return_value = 0
-            with mock.patch.object(campaign, "group_exists", return_value=False), self.assertRaisesRegex(common.CampaignError, "incomplete"):
+            with (
+                mock.patch.object(campaign, "group_exists", return_value=False),
+                self.assertRaisesRegex(common.CampaignError, "incomplete"),
+            ):
                 campaign.stop_owned_group(process, ownership=(path, TOKEN))
 
     def test_pool_grace_contains_complete_nested_cleanup_budget(self) -> None:
-        self.assertGreater(owned.LEAF_CLEANUP_GRACE,
-                           sum(timeout for _, timeout in owned.HARNESS_STOP) + 5)
-        self.assertGreater(owned.HARNESS_STOP[1][1],
-                           sum(timeout for _, timeout in owned.EMULATOR_STOP))
+        self.assertGreater(
+            owned.LEAF_CLEANUP_GRACE, sum(timeout for _, timeout in owned.HARNESS_STOP) + 5
+        )
+        self.assertGreater(
+            owned.HARNESS_STOP[1][1], sum(timeout for _, timeout in owned.EMULATOR_STOP)
+        )
 
     def test_successful_leaf_cannot_release_slot_without_journal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / owned.JOURNAL_NAME
             process = mock.Mock(pid=1001, returncode=0)
             process.poll.return_value = 0
-            with mock.patch.object(campaign, "group_exists", return_value=False), self.assertRaisesRegex(common.CampaignError, "missing"):
+            with (
+                mock.patch.object(campaign, "group_exists", return_value=False),
+                self.assertRaisesRegex(common.CampaignError, "missing"),
+            ):
                 campaign.stop_owned_group(process, ownership=(path, TOKEN))
 
     def test_socket_cleanup_preserves_replacement_and_unobserved_nodes(self) -> None:
@@ -292,11 +337,19 @@ class GuestProcessTests(unittest.TestCase):
                 spawned.append(process)
                 return process
 
-            with mock.patch.object(owned.subprocess, "Popen", side_effect=spawn), mock.patch.object(
-                guest.os, "set_blocking", side_effect=OSError("console setup failure")
-            ), self.assertRaisesRegex(OSError, "console setup failure"):
-                guest.run_guest([sys.executable, "-c", "import time; time.sleep(30)"],
-                                root / "console.log", 2, False)
+            with (
+                mock.patch.object(owned.subprocess, "Popen", side_effect=spawn),
+                mock.patch.object(
+                    guest.os, "set_blocking", side_effect=OSError("console setup failure")
+                ),
+                self.assertRaisesRegex(OSError, "console setup failure"),
+            ):
+                guest.run_guest(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    root / "console.log",
+                    2,
+                    False,
+                )
             self.assertEqual(len(spawned), 1)
             self.assertIsNotNone(spawned[0].poll())
 
@@ -316,11 +369,18 @@ class GuestProcessTests(unittest.TestCase):
                 real_close(endpoint)
                 raise OSError("serial close failure")
 
-            with mock.patch.object(owned.subprocess, "Popen", side_effect=spawn), mock.patch.object(
-                guest.SerialConsoleSocket, "close", fail_close
-            ), self.assertRaisesRegex(OSError, "serial close failure"):
-                guest.run_guest([sys.executable, "-c", "import time; time.sleep(30)"],
-                                root / "console.log", 0.05, False, root / "serial.sock")
+            with (
+                mock.patch.object(owned.subprocess, "Popen", side_effect=spawn),
+                mock.patch.object(guest.SerialConsoleSocket, "close", fail_close),
+                self.assertRaisesRegex(OSError, "serial close failure"),
+            ):
+                guest.run_guest(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    root / "console.log",
+                    0.05,
+                    False,
+                    root / "serial.sock",
+                )
             self.assertIsNotNone(spawned[0].poll())
             self.assertFalse((root / "serial.sock").exists())
 
@@ -349,12 +409,17 @@ class GuestProcessTests(unittest.TestCase):
                 wait_for_exit(spawned[0].pid)
                 return real_select(*args, **kwargs)
 
-            with mock.patch.object(owned.subprocess, "Popen", side_effect=spawn), mock.patch.object(
-                guest.select, "select", side_effect=select_after_exit
-            ), contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())):
+            with (
+                mock.patch.object(owned.subprocess, "Popen", side_effect=spawn),
+                mock.patch.object(guest.select, "select", side_effect=select_after_exit),
+                contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())),
+            ):
                 result = guest.run_guest(
                     [sys.executable, "-I", "-S", "-c", emulator, guest.PASS_MARKER],
-                    root / "console.log", WAIT_SECONDS, False)
+                    root / "console.log",
+                    WAIT_SECONDS,
+                    False,
+                )
             self.assertEqual(result, (0, True, False))
             self.assertIn(guest.PASS_MARKER, (root / "console.log").read_text())
 
@@ -374,9 +439,13 @@ class GuestProcessTests(unittest.TestCase):
             # Another run's directory is that run's.
             other = scratch / f"uml-kern{os.getpid()}"
             other.mkdir()
-            with mock.patch.dict(os.environ, {"TMPDIR": str(scratch)}), mock.patch.object(
-                tempfile, "tempdir", str(scratch)
-            ), mock.patch.object(owned, "EMULATOR_STOP", ((signal.SIGTERM, 0.3), (signal.SIGKILL, 5))):
+            with (
+                mock.patch.dict(os.environ, {"TMPDIR": str(scratch)}),
+                mock.patch.object(tempfile, "tempdir", str(scratch)),
+                mock.patch.object(
+                    owned, "EMULATOR_STOP", ((signal.SIGTERM, 0.3), (signal.SIGKILL, 5))
+                ),
+            ):
                 process = subprocess.Popen(["/bin/sh", "-c", emulator, "emulator", str(marker)])
                 try:
                     pid = int(wait_for(marker))
@@ -418,10 +487,16 @@ class GuestProcessTests(unittest.TestCase):
                 f"with c.guest_process.managed_child({[sys.executable, '-B', '-c', harness]!r},stop=c.stop_guest) as child:\n"
                 " child.wait(timeout=30)\n"
             )
-            unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
-            process = subprocess.Popen([sys.executable, "-B", "-c", leaf], start_new_session=True,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       env={**os.environ, owned.OWNERSHIP_ENV: setting(journal)})
+            unrelated = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True
+            )
+            process = subprocess.Popen(
+                [sys.executable, "-B", "-c", leaf],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={**os.environ, owned.OWNERSHIP_ENV: setting(journal)},
+            )
             child_pid = None
             try:
                 record = json.loads(wait_for(marker))
@@ -440,8 +515,9 @@ class GuestProcessTests(unittest.TestCase):
 
                 repeats = threading.Thread(target=repeat_interrupts)
                 repeats.start()
-                campaign.stop_owned_group(process, grace=5, term_grace=3, kill_grace=2,
-                                          ownership=(journal, TOKEN))
+                campaign.stop_owned_group(
+                    process, grace=5, term_grace=3, kill_grace=2, ownership=(journal, TOKEN)
+                )
                 repeats.join(timeout=WAIT_SECONDS)
                 self.assertFalse(repeats.is_alive())
                 owned.validate_journal(journal, TOKEN, required=True)

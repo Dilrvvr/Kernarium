@@ -913,6 +913,30 @@ struct MemoryPolicyTests {
         #expect(Guest(cores: 1, memoryMiB: 512, capacityGiB: 8).memoryWithinBound(on: small).memoryMiB == 960)
     }
 
+    /// A guest saved at what the small address space once offered (up to 1984
+    /// MiB) comes down to the cap at its next start, on the path the
+    /// application loads it by and at every vCPU count; one at the cap or under
+    /// a lesser bound keeps its size. The bound is the loader's alone and
+    /// takes no engine, so the interpreter and the JIT start the same size.
+    @Test func aGuestSavedAboveTheSmallSpacesCapIsLoweredAtItsNextStart() {
+        let capped = MemoryPolicy(maximumsMiB: Array(repeating: 1536, count: 6))
+        let device = host(capped, processors: 6)
+        for cores in 1...6 {
+            for stored in [1600, 1792, 1984, 2048, 4096, 9152] {
+                let saved = Guest(cores: cores, memoryMiB: stored, capacityGiB: 8)
+                let loaded = LaunchOverrides().applied(to: saved, on: device)
+                #expect(loaded.memoryMiB == 1536, "\(stored) MiB at \(cores) vCPUs")
+                #expect(loaded.cores == cores && loaded.capacityGiB == 8)
+            }
+            let atTheCap = Guest(cores: cores, memoryMiB: 1536, capacityGiB: 8)
+            #expect(LaunchOverrides().applied(to: atTheCap, on: device).memoryMiB == 1536)
+        }
+        // A bound the limit already put below the cap stays the bound.
+        let lesser = host(MemoryPolicy(maximumsMiB: [1472, 960]), processors: 2)
+        #expect(Guest(cores: 1, memoryMiB: 1984, capacityGiB: 8).memoryWithinBound(on: lesser).memoryMiB == 1472)
+        #expect(Guest(cores: 2, memoryMiB: 1984, capacityGiB: 8).memoryWithinBound(on: lesser).memoryMiB == 960)
+    }
+
     /// A guest stored by an earlier version below the minimum is raised when
     /// the application loads it, on the path the application takes.
     @Test func aStoredGuestBelowTheMinimumIsRaisedWhenLoaded() {

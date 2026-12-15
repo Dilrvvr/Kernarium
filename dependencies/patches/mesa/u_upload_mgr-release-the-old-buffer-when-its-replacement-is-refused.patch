@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 13 Nov 2026 09:21:42 +0900
+Date: Thu, 3 Dec 2026 21:17:55 +0900
 Subject: [PATCH] u_upload_mgr: release the old buffer when its replacement is
  refused
 
@@ -12,17 +12,15 @@ refused kept every buffer it filled, and recovered none of them. The old
 buffer is released at once in that case. A new buffer that could not be
 mapped also left the manager pointing at the buffer it had released,
 which the next allocation released again; the pointer is cleared.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/auxiliary/util/u_upload_mgr.c | 4 ++++
  1 file changed, 4 insertions(+)
 
 diff --git a/src/gallium/auxiliary/util/u_upload_mgr.c b/src/gallium/auxiliary/util/u_upload_mgr.c
-index bd2afdd1a07c29f7bfe9216296e802267b30e55e..7a7c4e7614cea9db782cfa72029e68dad0c08bb4 100644
+index a3ce892007a7d9774c1c37ff8c08aeb8b8b5cdc0..93a0ee03ffa6708adb133a62796b5dfbd853ce78 100644
 --- a/src/gallium/auxiliary/util/u_upload_mgr.c
 +++ b/src/gallium/auxiliary/util/u_upload_mgr.c
-@@ -207,6 +207,7 @@ u_upload_alloc_buffer(struct u_upload_mgr *upload, unsigned min_size, struct pip
+@@ -236,6 +236,7 @@ u_upload_alloc_buffer(struct u_upload_mgr *upload, unsigned min_size, struct pip
     if (upload->map == NULL) {
        u_upload_release_buffer(upload);
        pipe_resource_release(upload->pipe, upload->buffer);
@@ -30,7 +28,7 @@ index bd2afdd1a07c29f7bfe9216296e802267b30e55e..7a7c4e7614cea9db782cfa72029e68da
        return 0;
     }
  
-@@ -253,6 +254,9 @@ u_upload_alloc(struct u_upload_mgr *upload,
+@@ -282,6 +283,9 @@ u_upload_alloc(struct u_upload_mgr *upload,
        buffer_size = u_upload_alloc_buffer(upload, offset + size, releasebuf);
  
        if (unlikely(!buffer_size)) {

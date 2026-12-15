@@ -40,19 +40,20 @@ void HostEvents::trigger() noexcept
 }
 
 void HostEvents::change(
-    int descriptor,
+    std::uintptr_t identifier,
     std::uint64_t id,
     std::int16_t filter,
-    std::uint16_t flags)
+    std::uint16_t flags,
+    std::intptr_t data)
 {
     struct kevent request {};
     EV_SET(
         &request,
-        static_cast<std::uintptr_t>(descriptor),
+        identifier,
         filter,
         flags,
         0,
-        0,
+        data,
         reinterpret_cast<void*>(static_cast<std::uintptr_t>(id)));
     /* No event list: a change must not collect a readiness, and in
      * particular not the wake, which only the poller may consume. */
@@ -85,6 +86,20 @@ void HostEvents::setWriteEnabled(int descriptor, std::uint64_t id, bool enabled)
     change(descriptor, id, EVFILT_WRITE, enabled ? EV_ENABLE : EV_DISABLE);
 }
 
+void HostEvents::startDrainTimer(std::uint64_t id, std::chrono::milliseconds delay)
+{
+    /* EVFILT_TIMER uses milliseconds by default. */
+    change(id, id, EVFILT_TIMER, EV_ADD | EV_ONESHOT, delay.count());
+}
+
+void HostEvents::cancelDrainTimer(std::uint64_t id) noexcept
+{
+    struct kevent timer {};
+    EV_SET(&timer, id, EVFILT_TIMER, EV_DELETE, 0, 0, nullptr);
+    while (::kevent(queue_.get(), &timer, 1, nullptr, 0, nullptr) < 0 && errno == EINTR) {
+    }
+}
+
 void HostEvents::collect(std::vector<Event>& events)
 {
     constexpr timespec noWait {};
@@ -111,6 +126,7 @@ void HostEvents::collect(std::vector<Event>& events)
                     reinterpret_cast<std::uintptr_t>(event.udata));
             switch (event.filter) {
             case EVFILT_USER:
+            case EVFILT_TIMER:
                 events.push_back({Kind::wake, 0});
                 break;
             case EVFILT_READ:

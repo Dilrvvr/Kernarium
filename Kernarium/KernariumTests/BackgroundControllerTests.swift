@@ -126,9 +126,10 @@ struct BackgroundControllerTests {
         #expect(policy.phase == .quiesced)
 
         policy.willEnterForeground()
-        #expect(effects.calls == [
-            "hold", "quiesce background", "release", "resume",
-        ])
+        #expect(
+            effects.calls == [
+                "hold", "quiesce background", "release", "resume",
+            ])
         #expect(policy.phase == .foreground)
     }
 
@@ -139,15 +140,17 @@ struct BackgroundControllerTests {
         let policy = controller(.pictureInPicture, effects)
 
         policy.didEnterBackground()
-        #expect(effects.calls == [
-            "hold", "flush", "begin picture-in-picture",
-        ])
+        #expect(
+            effects.calls == [
+                "hold", "flush", "begin picture-in-picture",
+            ])
         #expect(policy.phase == .awaitingPictureInPicture)
 
         policy.pictureInPictureDidStart()
-        #expect(Array(effects.calls.dropFirst(3)) == [
-            "end picture-in-picture", "release", "trim on", "throttle on",
-        ])
+        #expect(
+            Array(effects.calls.dropFirst(3)) == [
+                "end picture-in-picture", "release", "trim on", "throttle on",
+            ])
         #expect(policy.phase == .keptRunning)
         #expect(!effects.calls.contains { $0.hasPrefix("quiesce") })
 
@@ -234,10 +237,11 @@ struct BackgroundControllerTests {
         policy.didEnterBackground()
 
         effects.expire()
-        #expect(Array(effects.calls.dropFirst(3)) == [
-            "end picture-in-picture",
-            "quiesce picture in picture did not start",
-        ])
+        #expect(
+            Array(effects.calls.dropFirst(3)) == [
+                "end picture-in-picture",
+                "quiesce picture in picture did not start",
+            ])
         #expect(policy.phase == .quiesced)
         // The GPU stayed held from the edge: nothing released it.
         #expect(!effects.calls.contains("release"))
@@ -255,9 +259,10 @@ struct BackgroundControllerTests {
 
         policy.pictureInPictureDidFailToStart()
         #expect(policy.phase == .quiesced)
-        #expect(effects.calls.contains(
-            "quiesce picture in picture did not start"
-        ))
+        #expect(
+            effects.calls.contains(
+                "quiesce picture in picture did not start"
+            ))
         // The start deadline is withdrawn: it cannot pause the guest twice.
         effects.expire()
         #expect(effects.calls.filter { $0.hasPrefix("quiesce") }.count == 1)
@@ -273,10 +278,11 @@ struct BackgroundControllerTests {
         effects.calls.removeAll()
 
         policy.pictureInPictureDidStop()
-        #expect(effects.calls == [
-            "throttle off", "trim off", "hold",
-            "quiesce picture in picture closed",
-        ])
+        #expect(
+            effects.calls == [
+                "throttle off", "trim off", "hold",
+                "quiesce picture in picture closed",
+            ])
         #expect(policy.phase == .quiesced)
 
         policy.willEnterForeground()
@@ -306,9 +312,10 @@ struct BackgroundControllerTests {
         let policy = controller(.pictureInPicture, effects)
 
         policy.didEnterBackground()
-        #expect(effects.calls == [
-            "hold", "flush", "release", "trim on", "throttle on",
-        ])
+        #expect(
+            effects.calls == [
+                "hold", "flush", "release", "trim on", "throttle on",
+            ])
         #expect(policy.phase == .keptRunning)
     }
 
@@ -334,9 +341,10 @@ struct BackgroundControllerTests {
         #expect(effects.calls.suffix(2) == ["end picture-in-picture", "release"])
         #expect(!effects.calls.contains("resume"))
         effects.expire()
-        #expect(!effects.calls.contains {
-            $0.hasPrefix("quiesce")
-        })
+        #expect(
+            !effects.calls.contains {
+                $0.hasPrefix("quiesce")
+            })
         #expect(policy.phase == .foreground)
     }
 
@@ -415,9 +423,10 @@ struct BackgroundControllerTests {
         window.calls.removeAll()
 
         windowPolicy.spacePauseBegan()
-        #expect(window.calls == [
-            "throttle off", "trim off", "hold", "stop pip",
-        ])
+        #expect(
+            window.calls == [
+                "throttle off", "trim off", "hold", "stop pip",
+            ])
         #expect(windowPolicy.phase == .quiesced)
         // Closing the window afterwards asks nothing more of the guest.
         windowPolicy.pictureInPictureDidStop()
@@ -533,9 +542,10 @@ struct BackgroundControllerTests {
 
         settings.setMode(.off, forGuest: "kde.erofs")
         #expect(settings.mode(forGuest: "kde.erofs") == .off)
-        #expect(defaults.dictionaryRepresentation().keys.allSatisfy {
-            !$0.hasPrefix(BackgroundSettings.keyPrefix)
-        })
+        #expect(
+            defaults.dictionaryRepresentation().keys.allSatisfy {
+                !$0.hasPrefix(BackgroundSettings.keyPrefix)
+            })
 
         // Automation can force a mode for one launch without touching what
         // the user chose; a mode this build does not know is ignored.
@@ -552,10 +562,11 @@ struct BackgroundControllerTests {
 
         // A kept guest is throttled unless automation turns that off.
         #expect(settings.throttlesKeptGuest)
-        #expect(!BackgroundSettings(
-            defaults: defaults,
-            environment: [BackgroundSettings.throttleEnvironmentKey: "0"]
-        ).throttlesKeptGuest)
+        #expect(
+            !BackgroundSettings(
+                defaults: defaults,
+                environment: [BackgroundSettings.throttleEnvironmentKey: "0"]
+            ).throttlesKeptGuest)
 
         // A value this build does not know pauses, whatever it once meant:
         // the choice of a time-limited stay is one such value, stored or

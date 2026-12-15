@@ -7,9 +7,9 @@
 // It is never linked into the application.
 
 import AndariumCore
-import AndariumCoreTestSupport
 import Darwin
 import Foundation
+import GuestHostCoreTestSupport
 
 private struct Options {
     var host = "127.0.0.1"

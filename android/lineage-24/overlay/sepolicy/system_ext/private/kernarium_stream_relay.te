@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Section 3.6 and SP11. The two sockets are the relay's only data path.
+type kernarium_stream_relay, domain;
+typeattribute kernarium_stream_relay coredomain;
+typeattribute kernarium_stream_relay unconstrained_vsock_violators;
+type kernarium_stream_relay_exec, exec_type, system_file_type, file_type;
+type kernarium_clipboard_socket, file_type, coredomain_socket;
+
+init_daemon_domain(kernarium_stream_relay)
+allow init kernarium_stream_relay:unix_stream_socket { create bind };
+allow kernarium_stream_relay self:unix_stream_socket { listen accept read write getattr getopt };
+allow kernarium_stream_relay self:vsock_socket { create bind listen accept read write shutdown getattr getopt };
+unix_socket_connect(system_server, kernarium_clipboard, kernarium_stream_relay)
+
+neverallow { domain -system_server } kernarium_clipboard_socket:sock_file { write append };
+# The platform also grants domain self:unix_stream_socket connectto.
+neverallow { domain -kernarium_stream_relay -system_server } kernarium_stream_relay:unix_stream_socket connectto;
+neverallow { shell appdomain system_server } kernarium_stream_relay:vsock_socket *;
+neverallow system_server self:vsock_socket *;
+
+# Only init starts the disabled service, through its boot-property action.
+system_internal_prop(ctl_kernarium_clipboard_prop)
+neverallow { domain -init } ctl_kernarium_clipboard_prop:property_service set;

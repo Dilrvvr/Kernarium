@@ -52,7 +52,9 @@ def checked(context: Context, isa: str, word: int, form: str | None = None) -> s
     decoder does not accept as intended is a planner bug."""
     result, _ = decode(context, isa, word)
     if result.status == "undefined" or (form is not None and result.form != form):
-        raise SystemExit(f"sequences: {isa} {word:08x} decodes as {result.status} {result.form}, not {form}")
+        raise SystemExit(
+            f"sequences: {isa} {word:08x} decodes as {result.status} {result.form}, not {form}"
+        )
     return result.form
 
 
@@ -94,8 +96,16 @@ class Program:
         return self.t32(0xEE000000 | word & 0x00FFFFFF, form)
 
     def case(self, name: str, target: int, number: int, initial: dict) -> Case:
-        return Case(SUITE, name, self.forms[target], self.state, self.prog.program(self.state), target,
-                    f"{RECIPES[number % len(RECIPES)]}-{'a' if self.state == ARM else 't'}", initial)
+        return Case(
+            SUITE,
+            name,
+            self.forms[target],
+            self.state,
+            self.prog.program(self.state),
+            target,
+            f"{RECIPES[number % len(RECIPES)]}-{'a' if self.state == ARM else 't'}",
+            initial,
+        )
 
 
 # Encodings --------------------------------------------------------------------------------------------
@@ -105,7 +115,9 @@ def a32_dp_imm(opcode: int, rd: int, rn: int, imm12: int, cond: int = 14, s: int
     return cond << 28 | 0x02000000 | opcode << 21 | s << 20 | rn << 16 | rd << 12 | imm12
 
 
-def a32_dp_reg(opcode: int, rd: int, rn: int, rm: int, cond: int = 14, shift: int = 0, kind: int = 0) -> int:
+def a32_dp_reg(
+    opcode: int, rd: int, rn: int, rm: int, cond: int = 14, shift: int = 0, kind: int = 0
+) -> int:
     return cond << 28 | opcode << 21 | rn << 16 | rd << 12 | shift << 7 | kind << 5 | rm
 
 
@@ -118,24 +130,48 @@ def t32_add_sub(sub: bool, rd: int, rn: int, imm: int, s: int = 0) -> int:
     if imm < 256 and rn != 15:
         return (0xF1A00000 if sub else 0xF1000000) | s << 20 | rn << 16 | rd << 8 | imm
     assert not s and imm < 4096
-    return ((0xF2A00000 if sub else 0xF2000000) | (imm >> 11 & 1) << 26 | rn << 16 | (imm >> 8 & 7) << 12
-            | rd << 8 | imm & 0xFF)
+    return (
+        (0xF2A00000 if sub else 0xF2000000)
+        | (imm >> 11 & 1) << 26
+        | rn << 16
+        | (imm >> 8 & 7) << 12
+        | rd << 8
+        | imm & 0xFF
+    )
 
 
 def neon3(base: int, d: int, n: int, m: int, q: int) -> int:
     """An Advanced SIMD three-register word: D:Vd, N:Vn, M:Vm."""
-    return (base | (d >> 4 & 1) << 22 | (n & 15) << 16 | (d & 15) << 12 | (n >> 4 & 1) << 7 | q << 6
-            | (m >> 4 & 1) << 5 | m & 15)
+    return (
+        base
+        | (d >> 4 & 1) << 22
+        | (n & 15) << 16
+        | (d & 15) << 12
+        | (n >> 4 & 1) << 7
+        | q << 6
+        | (m >> 4 & 1) << 5
+        | m & 15
+    )
 
 
 VMUL_F32, VADD_F32, VORR, VADD_I32 = 0xF3000D10, 0xF2000D00, 0xF2200110, 0xF2200800
 TYPE_OF = {1: 0x7, 2: 0xA, 3: 0x6, 4: 0x2}
 
 
-def structure(store: bool, d: int, n: int, regs: int, size: int, align: int = 0, m: int = 15) -> int:
+def structure(
+    store: bool, d: int, n: int, regs: int, size: int, align: int = 0, m: int = 15
+) -> int:
     """VLD1 or VST1 (multiple single elements) of `regs` D registers from Dd."""
-    return ((0xF4000000 if store else 0xF4200000) | (d >> 4 & 1) << 22 | n << 16 | (d & 15) << 12
-            | TYPE_OF[regs] << 8 | size << 6 | align << 4 | m)
+    return (
+        (0xF4000000 if store else 0xF4200000)
+        | (d >> 4 & 1) << 22
+        | n << 16
+        | (d & 15) << 12
+        | TYPE_OF[regs] << 8
+        | size << 6
+        | align << 4
+        | m
+    )
 
 
 def vdup32(d: int, t: int, q: int) -> int:
@@ -144,12 +180,28 @@ def vdup32(d: int, t: int, q: int) -> int:
 
 def vfp_s(base: int, d: int, m: int, n: int = 0) -> int:
     """A single-precision VFP word with Sd, Sn and Sm."""
-    return base | (d & 1) << 22 | (n >> 1) << 16 | (d >> 1) << 12 | (n & 1) << 7 | (m & 1) << 5 | m >> 1
+    return (
+        base
+        | (d & 1) << 22
+        | (n >> 1) << 16
+        | (d >> 1) << 12
+        | (n & 1) << 7
+        | (m & 1) << 5
+        | m >> 1
+    )
 
 
 def vfp_d(base: int, d: int, m: int, n: int = 0) -> int:
     """A double-precision VFP word with Dd, Dn and Dm."""
-    return base | (d >> 4 & 1) << 22 | (n & 15) << 16 | (d & 15) << 12 | (n >> 4 & 1) << 7 | (m >> 4 & 1) << 5 | m & 15
+    return (
+        base
+        | (d >> 4 & 1) << 22
+        | (n & 15) << 16
+        | (d & 15) << 12
+        | (n >> 4 & 1) << 7
+        | (m >> 4 & 1) << 5
+        | m & 15
+    )
 
 
 VCMP = {"S": 0xEEB40A40, "D": 0xEEB40B40, "H": 0xEEB40940}
@@ -178,8 +230,23 @@ def with_cond(word: int, cond: int) -> int:
 
 # address ----------------------------------------------------------------------------------------------
 
-ADDRESS_SHAPES = ("adj", "neon", "inplace", "sub", "subin", "feeds", "sp",
-                  "dup", "vfp", "flags", "other", "twice", "wback", "hint", "pc")
+ADDRESS_SHAPES = (
+    "adj",
+    "neon",
+    "inplace",
+    "sub",
+    "subin",
+    "feeds",
+    "sp",
+    "dup",
+    "vfp",
+    "flags",
+    "other",
+    "twice",
+    "wback",
+    "hint",
+    "pc",
+)
 ADDRESS_SCENARIOS = ("a", "u1", "x4", "x4o", "x16", "last", "rox", "ro", "unmapped", "zero", "wrap")
 IMMEDIATES = (0x10, 0x40, 0x3FC, 0x8, 0xFF0, 0x100)
 FIRST_D = (0, 16, 29, 5)
@@ -187,9 +254,16 @@ FIRST_D = (0, 16, 29, 5)
 
 def target_address(scenario: str, extent: int) -> int | None:
     return {
-        "a": D + 0x1040, "u1": D + 0x1041, "x4": D + 0x2000 - extent // 2, "x4o": D + 0x2000 - 3,
-        "x16": D + 0x4000 - extent // 2, "last": D + 0x8000 - extent, "rox": D + 0x8000 - extent // 2,
-        "ro": READ_ONLY, "unmapped": 0x60000000, "zero": 0,
+        "a": D + 0x1040,
+        "u1": D + 0x1041,
+        "x4": D + 0x2000 - extent // 2,
+        "x4o": D + 0x2000 - 3,
+        "x16": D + 0x4000 - extent // 2,
+        "last": D + 0x8000 - extent,
+        "rox": D + 0x8000 - extent // 2,
+        "ro": READ_ONLY,
+        "unmapped": 0x60000000,
+        "zero": 0,
     }.get(scenario)
 
 
@@ -216,7 +290,12 @@ def address_cases(context: Context, results: list[Case]) -> None:
         for store in (False, True):
             for shape_index, shape in enumerate(ADDRESS_SHAPES):
                 for scenario_index, scenario in enumerate(ADDRESS_SCENARIOS):
-                    rotation = shape_index + scenario_index + (2 if store else 0) + (1 if state == THUMB else 0)
+                    rotation = (
+                        shape_index
+                        + scenario_index
+                        + (2 if store else 0)
+                        + (1 if state == THUMB else 0)
+                    )
                     regs = 1 + rotation % 4
                     size = (rotation // 2) % 4
                     first = FIRST_D[(rotation // 3 + scenario_index) % 4]
@@ -232,8 +311,21 @@ def address_cases(context: Context, results: list[Case]) -> None:
                         continue  # a store that faults part-way: the straddle suite's
                     if shape == "sp":
                         imm &= 0x3FC
-                    results.append(address_case(context, state, store, shape, scenario, regs, size, first,
-                                                imm, target_address(scenario, extent), number))
+                    results.append(
+                        address_case(
+                            context,
+                            state,
+                            store,
+                            shape,
+                            scenario,
+                            regs,
+                            size,
+                            first,
+                            imm,
+                            target_address(scenario, extent),
+                            number,
+                        )
+                    )
                     number += 1
 
 
@@ -288,20 +380,46 @@ def address_case(context, state, store, shape, scenario, regs, size, first, imm,
 # signs, a quiet NaN, a signalling NaN, infinities, a denormal against zero
 # (equal under flush-to-zero) and minus infinity.
 COMPARE_VALUES = {
-    "S": ((0x3F800000, 0x40000000), (0x40000000, 0x3F800000), (0x3F800000, 0x3F800000), (0x80000000, 0x00000000),
-          (0x7FC00000, 0x3F800000), (0x3F800000, 0x7F800001), (0x7F800000, 0x7F800000), (0x00000001, 0x00000000),
-          (0xFF800000, 0xBF800000)),
-    "D": ((0x3FF0000000000000, 0x4000000000000000), (0x4000000000000000, 0x3FF0000000000000),
-          (0xBFF0000000000000, 0xBFF0000000000000), (0x8000000000000000, 0x0000000000000000),
-          (0x7FF8000000000000, 0x3FF0000000000000), (0x3FF0000000000000, 0x7FF0000000000001),
-          (0x7FF0000000000000, 0x7FF0000000000000), (0x0000000000000001, 0x0000000000000000),
-          (0xFFF0000000000000, 0xBFF0000000000000)),
-    "H": ((0x3C00, 0x4000), (0x4000, 0x3C00), (0x3C00, 0x3C00), (0x8000, 0x0000), (0x7E00, 0x3C00),
-          (0x3C00, 0x7C01), (0x7C00, 0x7C00), (0x0001, 0x0000), (0xFC00, 0xBC00)),
+    "S": (
+        (0x3F800000, 0x40000000),
+        (0x40000000, 0x3F800000),
+        (0x3F800000, 0x3F800000),
+        (0x80000000, 0x00000000),
+        (0x7FC00000, 0x3F800000),
+        (0x3F800000, 0x7F800001),
+        (0x7F800000, 0x7F800000),
+        (0x00000001, 0x00000000),
+        (0xFF800000, 0xBF800000),
+    ),
+    "D": (
+        (0x3FF0000000000000, 0x4000000000000000),
+        (0x4000000000000000, 0x3FF0000000000000),
+        (0xBFF0000000000000, 0xBFF0000000000000),
+        (0x8000000000000000, 0x0000000000000000),
+        (0x7FF8000000000000, 0x3FF0000000000000),
+        (0x3FF0000000000000, 0x7FF0000000000001),
+        (0x7FF0000000000000, 0x7FF0000000000000),
+        (0x0000000000000001, 0x0000000000000000),
+        (0xFFF0000000000000, 0xBFF0000000000000),
+    ),
+    "H": (
+        (0x3C00, 0x4000),
+        (0x4000, 0x3C00),
+        (0x3C00, 0x3C00),
+        (0x8000, 0x0000),
+        (0x7E00, 0x3C00),
+        (0x3C00, 0x7C01),
+        (0x7C00, 0x7C00),
+        (0x0001, 0x0000),
+        (0xFC00, 0xBC00),
+    ),
 }
 COMPARE_FPSCR = (0x00000000, 0x01000000, 0x0000009F, 0x02000000, 0x00C00000, 0x03C0001F)
-COMPARE_REGISTERS = {"S": ((0, 1), (31, 6), (17, 30)), "D": ((1, 2), (31, 16), (7, 20)),
-                     "H": ((0, 1), (31, 6), (17, 30))}
+COMPARE_REGISTERS = {
+    "S": ((0, 1), (31, 6), (17, 30)),
+    "D": ((1, 2), (31, 16), (7, 20)),
+    "H": ((0, 1), (31, 6), (17, 30)),
+}
 
 
 def place(initial: dict, precision: str, register: int, value: int, recipe_d: dict) -> None:
@@ -329,19 +447,30 @@ def compare_cases(context: Context, results: list[Case]) -> None:
                         d, m = COMPARE_REGISTERS[precision][(index + signalling) % 3]
                         p = Program(context, state)
                         base = (VCMP_ZERO if zero else VCMP)[precision] | signalling << 7
-                        word = vfp_d(base, d, 0 if zero else m) if precision == "D" else \
-                            vfp_s(base, d, 0 if zero else m)
+                        word = (
+                            vfp_d(base, d, 0 if zero else m)
+                            if precision == "D"
+                            else vfp_s(base, d, 0 if zero else m)
+                        )
                         target = p.insn(word)
                         p.insn(vmrs(15))
                         recipe = f"{RECIPES[number % len(RECIPES)]}-{letter}"
-                        initial = {"apsr": FLAGS[(number * 5 + index) % len(FLAGS)],
-                                   "fpscr": COMPARE_FPSCR[(number + index) % len(COMPARE_FPSCR)]}
+                        initial = {
+                            "apsr": FLAGS[(number * 5 + index) % len(FLAGS)],
+                            "fpscr": COMPARE_FPSCR[(number + index) % len(COMPARE_FPSCR)],
+                        }
                         place(initial, precision, d, fd, context.recipes[recipe])
                         if not zero:
                             place(initial, precision, m, fm, context.recipes[recipe])
                         kind = ("vcmpe" if signalling else "vcmp") + ("z" if zero else "")
-                        results.append(p.case(f"{kind}.{precision.lower()}/{index}.{letter}", target, number,
-                                              initial))
+                        results.append(
+                            p.case(
+                                f"{kind}.{precision.lower()}/{index}.{letter}",
+                                target,
+                                number,
+                                initial,
+                            )
+                        )
                         number += 1
     # The shapes that keep the compare and the transfer apart.
     for state in (ARM, THUMB):
@@ -372,8 +501,10 @@ def compare_cases(context: Context, results: list[Case]) -> None:
                 else:
                     p.insn(vmrs(3 if shape == "core" else 15))
                 recipe = f"{RECIPES[number % len(RECIPES)]}-{letter}"
-                initial = {"apsr": flags | FLAGS[8 + index % 4] & 0x0FFFFFFF,
-                           "fpscr": COMPARE_FPSCR[index % len(COMPARE_FPSCR)] | 0x30000000}
+                initial = {
+                    "apsr": flags | FLAGS[8 + index % 4] & 0x0FFFFFFF,
+                    "fpscr": COMPARE_FPSCR[index % len(COMPARE_FPSCR)] | 0x30000000,
+                }
                 place(initial, "S", 0, fd, context.recipes[recipe])
                 place(initial, "S", 1, fm, context.recipes[recipe])
                 results.append(p.case(f"vcmp.s/{shape}.{index}.{letter}", target, number, initial))
@@ -382,8 +513,17 @@ def compare_cases(context: Context, results: list[Case]) -> None:
 
 # select -----------------------------------------------------------------------------------------------
 
-SELECT_OPS = (("mov", MOV), ("mvn", MVN), ("add", ADD), ("sub", SUB), ("rsb", RSB), ("and", AND),
-              ("orr", ORR), ("eor", EOR), ("bic", BIC))
+SELECT_OPS = (
+    ("mov", MOV),
+    ("mvn", MVN),
+    ("add", ADD),
+    ("sub", SUB),
+    ("rsb", RSB),
+    ("and", AND),
+    ("orr", ORR),
+    ("eor", EOR),
+    ("bic", BIC),
+)
 SELECT_IMMEDIATES = (0xFF, 0x3FC, 0xF000000F, 0x1, 0x80000000, 0x10000)
 # (rd, rn, rm): distinct, rd = rn, rd = rm, high registers, rn = PC.
 SELECT_REGISTERS = ((2, 7, 9), (4, 4, 6), (8, 1, 8), (14, 12, 11), (0, 15, 3), (10, 5, 5))
@@ -401,15 +541,25 @@ def select_cases(context: Context, results: list[Case]) -> None:
                 for passes in (True, False):
                     p = Program(context, ARM)
                     if shape == "imm":
-                        word = a32_dp_imm(opcode, rd, rn, a32_imm(SELECT_IMMEDIATES[(number + slot) % 6]), cond)
+                        word = a32_dp_imm(
+                            opcode, rd, rn, a32_imm(SELECT_IMMEDIATES[(number + slot) % 6]), cond
+                        )
                     else:
-                        amount, kind = ((0, 0) if shape == "reg" else (1 + slot * 7 % 31, slot % 4))
+                        amount, kind = (0, 0) if shape == "reg" else (1 + slot * 7 % 31, slot % 4)
                         word = a32_dp_reg(opcode, rd, rn, rm, cond, amount, kind)
                     target = p.a32(word)
-                    initial = {"apsr": cond_flags(cond, passes, number) | FLAGS[(number + slot) % len(FLAGS)]
-                               & 0x0FFFFFFF}
-                    results.append(p.case(f"{name}.{shape}/{slot}.c{cond}{'p' if passes else 'f'}", target,
-                                          number, initial))
+                    initial = {
+                        "apsr": cond_flags(cond, passes, number)
+                        | FLAGS[(number + slot) % len(FLAGS)] & 0x0FFFFFFF
+                    }
+                    results.append(
+                        p.case(
+                            f"{name}.{shape}/{slot}.c{cond}{'p' if passes else 'f'}",
+                            target,
+                            number,
+                            initial,
+                        )
+                    )
                     number += 1
     # MOVW.
     for cond in range(14):
@@ -418,8 +568,14 @@ def select_cases(context: Context, results: list[Case]) -> None:
             rd = (cond * 3) % 15
             imm16 = pattern(cond, 16)
             target = p.a32(cond << 28 | 0x03000000 | (imm16 >> 12) << 16 | rd << 12 | imm16 & 0xFFF)
-            results.append(p.case(f"movw/c{cond}{'p' if passes else 'f'}", target, number,
-                                  {"apsr": cond_flags(cond, passes, number)}))
+            results.append(
+                p.case(
+                    f"movw/c{cond}{'p' if passes else 'f'}",
+                    target,
+                    number,
+                    {"apsr": cond_flags(cond, passes, number)},
+                )
+            )
             number += 1
     # VMOV of a register, A32 and in an IT block.
     for state in (ARM, THUMB):
@@ -435,8 +591,14 @@ def select_cases(context: Context, results: list[Case]) -> None:
                     else:
                         p.t16(it(cond))
                         target = p.insn(word)
-                    results.append(p.case(f"vmov.{precision.lower()}/c{cond}{'p' if passes else 'f'}.{letter}",
-                                          target, number, {"apsr": cond_flags(cond, passes, number)}))
+                    results.append(
+                        p.case(
+                            f"vmov.{precision.lower()}/c{cond}{'p' if passes else 'f'}.{letter}",
+                            target,
+                            number,
+                            {"apsr": cond_flags(cond, passes, number)},
+                        )
+                    )
                     number += 1
     # Runs that mix selects with conditional loads and stores. CMP sets the
     # flags: r0 against r1.
@@ -465,7 +627,7 @@ def select_cases(context: Context, results: list[Case]) -> None:
         p.t16(0x2503)  # movge r5, #3
         p.t16(it(11, 0xB))  # ittet lt
         p.insn(vfp_s(VMOV_REG["S"], 0, 1))  # vmovlt.f32 s0, s1
-        p.t16(0x9e01)  # ldrlt r6, [sp, #4]
+        p.t16(0x9E01)  # ldrlt r6, [sp, #4]
         p.t32(t32_add_sub(True, 7, 7, 0x123))  # subwge r7, r7, #0x123
         p.insn(vfp_d(VMOV_REG["D"], 3, 4))  # vmovlt.f64 d3, d4
         results.append(p.case(f"run/{index}.t", target, number, {"r0": r0, "r1": r1}))
@@ -508,15 +670,27 @@ def t16_cbnz(register: int, here: int, target: int) -> int:
     return 0xB900 | (value >> 5 & 1) << 9 | (value & 31) << 3 | register
 
 
-def retry_case(context: Context, state: str, items: list[tuple], number: int, name: str, target_label: str,
-               retired: int, initial: dict, expect: dict) -> Case:
+def retry_case(
+    context: Context,
+    state: str,
+    items: list[tuple],
+    number: int,
+    name: str,
+    target_label: str,
+    retired: int,
+    initial: dict,
+    expect: dict,
+) -> Case:
     """One loop. `items` are ("label", name), ("w", word) in A32, ("h", half) or
     ("hh", first, second) in Thumb, ("b", cond, label), ("bw", cond, label),
     ("cbnz", register, label) and ("tail",). The word at RETRY_ADDRESS starts
     as RETRY_VALUE; `target_label` marks the instruction under test; `expect`
     gives the final value of registers `initial` sets."""
-    size = ({"w": 4, "b": 4, "tail": 4} if state == ARM
-            else {"h": 2, "hh": 4, "b": 2, "bw": 4, "cbnz": 2, "tail": 4})
+    size = (
+        {"w": 4, "b": 4, "tail": 4}
+        if state == ARM
+        else {"h": 2, "hh": 4, "b": 2, "bw": 4, "cbnz": 2, "tail": 4}
+    )
     offsets, here = {}, 0
     for item in items:
         if item[0] == "label":
@@ -554,11 +728,19 @@ def retry_case(context: Context, state: str, items: list[tuple], number: int, na
         here += size[kind]
     target = ordinals[target_label]
     letter = "a" if state == ARM else "t"
-    case = Case(RETRY_SUITE, f"{p.forms[target]}/{name}.{letter}", p.forms[target], state,
-                p.prog.program(state), target, f"{RECIPES[number % len(RECIPES)]}-{letter}",
-                {"r0": RETRY_ADDRESS, "r3": 0, **initial},
-                data_patches=[(0x1040, RETRY_VALUE.to_bytes(4, "little"))], straight=False,
-                retired=retired)
+    case = Case(
+        RETRY_SUITE,
+        f"{p.forms[target]}/{name}.{letter}",
+        p.forms[target],
+        state,
+        p.prog.program(state),
+        target,
+        f"{RECIPES[number % len(RECIPES)]}-{letter}",
+        {"r0": RETRY_ADDRESS, "r3": 0, **initial},
+        data_patches=[(0x1040, RETRY_VALUE.to_bytes(4, "little"))],
+        straight=False,
+        retired=retired,
+    )
     case.expect = {key: (value - case.initial[key]) & MASK for key, value in expect.items()}
     return case
 
@@ -574,64 +756,267 @@ def suite_exclusive_retry(context: Context) -> list[Case]:
     arm_done = {"r3": RETRY_VALUE, "r6": 0, "r12": 0xDEAD}
 
     def arm(name, target, items, initial=None, expect=None):
-        results.append(retry_case(context, ARM, items, len(results), name, target, 7,
-                                  {**arm_regs, **(initial or {})}, {**arm_done, **(expect or {})}))
+        results.append(
+            retry_case(
+                context,
+                ARM,
+                items,
+                len(results),
+                name,
+                target,
+                7,
+                {**arm_regs, **(initial or {})},
+                {**arm_done, **(expect or {})},
+            )
+        )
 
     # A branch out of the pair to a store-exclusive of its own: word and byte.
-    for suffix, load, first, second in (("", ldrex, strex_r12_r2, strex_r6_r7),
-                                       ("_byte", ldrexb, 0xE1C0CF92, 0xE1C06F97)):
-        arm(f"side_exit{suffix}", "second", [
-            ("label", "load"), ("w", load), ("w", cmp_r3_r1), ("b", NE, "second"),
-            ("w", first), ("w", cmp_r12_0), ("b", NE, "load"), ("tail",),
-            ("label", "second"), ("w", second), ("w", cmp_r6_0), ("b", NE, "load"), ("tail",)])
-    arm("side_exit_match", "first", [
-        ("label", "load"), ("w", ldrex), ("w", cmp_r3_r1), ("b", NE, "second"),
-        ("label", "first"), ("w", strex_r12_r2), ("w", cmp_r12_0), ("b", NE, "load"), ("tail",),
-        ("label", "second"), ("w", strex_r6_r7), ("w", cmp_r6_0), ("b", NE, "load"), ("tail",)],
-        {"r1": RETRY_VALUE}, {"r6": 9, "r12": 0})
+    for suffix, load, first, second in (
+        ("", ldrex, strex_r12_r2, strex_r6_r7),
+        ("_byte", ldrexb, 0xE1C0CF92, 0xE1C06F97),
+    ):
+        arm(
+            f"side_exit{suffix}",
+            "second",
+            [
+                ("label", "load"),
+                ("w", load),
+                ("w", cmp_r3_r1),
+                ("b", NE, "second"),
+                ("w", first),
+                ("w", cmp_r12_0),
+                ("b", NE, "load"),
+                ("tail",),
+                ("label", "second"),
+                ("w", second),
+                ("w", cmp_r6_0),
+                ("b", NE, "load"),
+                ("tail",),
+            ],
+        )
+    arm(
+        "side_exit_match",
+        "first",
+        [
+            ("label", "load"),
+            ("w", ldrex),
+            ("w", cmp_r3_r1),
+            ("b", NE, "second"),
+            ("label", "first"),
+            ("w", strex_r12_r2),
+            ("w", cmp_r12_0),
+            ("b", NE, "load"),
+            ("tail",),
+            ("label", "second"),
+            ("w", strex_r6_r7),
+            ("w", cmp_r6_0),
+            ("b", NE, "load"),
+            ("tail",),
+        ],
+        {"r1": RETRY_VALUE},
+        {"r6": 9, "r12": 0},
+    )
     # A store-exclusive under a condition that fails, then one with no load of
     # its own: STREXEQ then STREX, STREXEQ then STREXNE, and the halfword pair.
-    arm("cond_failed", "second", [
-        ("label", "load"), ("w", ldrex), ("w", cmp_r3_r1), ("w", 0x0180CF92),
-        ("label", "second"), ("w", strex_r6_r7), ("w", cmp_r6_0), ("b", NE, "load"), ("tail",)])
-    arm("cond_failed_ne", "second", [
-        ("label", "load"), ("w", ldrex), ("w", cmp_r3_r1), ("w", 0x0180CF92),
-        ("label", "second"), ("w", 0x1180CF94), ("w", cmp_r12_0), ("b", NE, "load"), ("tail",)],
-        None, {"r6": 9, "r12": 0})
-    arm("cond_failed_half", "second", [
-        ("label", "load"), ("w", ldrexh), ("w", cmp_r3_r1), ("w", 0x01E0CF92),
-        ("label", "second"), ("w", 0xE1E06F97), ("w", cmp_r6_0), ("b", NE, "load"), ("tail",)])
+    arm(
+        "cond_failed",
+        "second",
+        [
+            ("label", "load"),
+            ("w", ldrex),
+            ("w", cmp_r3_r1),
+            ("w", 0x0180CF92),
+            ("label", "second"),
+            ("w", strex_r6_r7),
+            ("w", cmp_r6_0),
+            ("b", NE, "load"),
+            ("tail",),
+        ],
+    )
+    arm(
+        "cond_failed_ne",
+        "second",
+        [
+            ("label", "load"),
+            ("w", ldrex),
+            ("w", cmp_r3_r1),
+            ("w", 0x0180CF92),
+            ("label", "second"),
+            ("w", 0x1180CF94),
+            ("w", cmp_r12_0),
+            ("b", NE, "load"),
+            ("tail",),
+        ],
+        None,
+        {"r6": 9, "r12": 0},
+    )
+    arm(
+        "cond_failed_half",
+        "second",
+        [
+            ("label", "load"),
+            ("w", ldrexh),
+            ("w", cmp_r3_r1),
+            ("w", 0x01E0CF92),
+            ("label", "second"),
+            ("w", 0xE1E06F97),
+            ("w", cmp_r6_0),
+            ("b", NE, "load"),
+            ("tail",),
+        ],
+    )
 
     # Thumb. The status registers are low so that the compares are 16-bit.
     ldrex_t, strex_r5_r2, strex_r6_r7_t, strex_r5_r4 = (
-        (0xE850, 0x3F00), (0xE840, 0x2500), (0xE840, 0x7600), (0xE840, 0x4500))
+        (0xE850, 0x3F00),
+        (0xE840, 0x2500),
+        (0xE840, 0x7600),
+        (0xE840, 0x4500),
+    )
     cmp_r3_r1_t, cmp_r5_0, cmp_r6_0_t = 0x428B, 0x2D00, 0x2E00
     thumb_regs = {"r1": RETRY_VALUE + 1, "r2": 42, "r4": 55, "r5": 9, "r6": 9, "r7": 43}
     thumb_done = {"r3": RETRY_VALUE, "r5": 9, "r6": 0}
 
     def thumb(name, target, retired, items, initial=None, expect=None):
-        results.append(retry_case(context, THUMB, items, len(results), name, target, retired,
-                                  {**thumb_regs, **(initial or {})}, {**thumb_done, **(expect or {})}))
+        results.append(
+            retry_case(
+                context,
+                THUMB,
+                items,
+                len(results),
+                name,
+                target,
+                retired,
+                {**thumb_regs, **(initial or {})},
+                {**thumb_done, **(expect or {})},
+            )
+        )
 
-    exits = [("label", "second"), ("hh", *strex_r6_r7_t), ("h", cmp_r6_0_t), ("b", NE, "load"), ("tail",)]
+    exits = [
+        ("label", "second"),
+        ("hh", *strex_r6_r7_t),
+        ("h", cmp_r6_0_t),
+        ("b", NE, "load"),
+        ("tail",),
+    ]
     store = [("hh", *strex_r5_r2), ("h", cmp_r5_0), ("b", NE, "load"), ("tail",)]
-    thumb("side_exit_n", "second", 7, [
-        ("label", "load"), ("hh", *ldrex_t), ("h", cmp_r3_r1_t), ("b", NE, "second"), *store, *exits])
-    thumb("side_exit_w", "second", 7, [
-        ("label", "load"), ("hh", *ldrex_t), ("h", cmp_r3_r1_t), ("bw", NE, "second"), *store, *exits])
-    thumb("side_exit_cbnz", "second", 6, [
-        ("label", "load"), ("hh", *ldrex_t), ("cbnz", 3, "second"), *store, *exits])
-    thumb("side_exit_match_n", "first", 7, [
-        ("label", "load"), ("hh", *ldrex_t), ("h", cmp_r3_r1_t), ("b", NE, "second"),
-        ("label", "first"), *store, *exits], {"r1": RETRY_VALUE}, {"r5": 0, "r6": 9})
+    thumb(
+        "side_exit_n",
+        "second",
+        7,
+        [
+            ("label", "load"),
+            ("hh", *ldrex_t),
+            ("h", cmp_r3_r1_t),
+            ("b", NE, "second"),
+            *store,
+            *exits,
+        ],
+    )
+    thumb(
+        "side_exit_w",
+        "second",
+        7,
+        [
+            ("label", "load"),
+            ("hh", *ldrex_t),
+            ("h", cmp_r3_r1_t),
+            ("bw", NE, "second"),
+            *store,
+            *exits,
+        ],
+    )
+    thumb(
+        "side_exit_cbnz",
+        "second",
+        6,
+        [("label", "load"), ("hh", *ldrex_t), ("cbnz", 3, "second"), *store, *exits],
+    )
+    thumb(
+        "side_exit_match_n",
+        "first",
+        7,
+        [
+            ("label", "load"),
+            ("hh", *ldrex_t),
+            ("h", cmp_r3_r1_t),
+            ("b", NE, "second"),
+            ("label", "first"),
+            *store,
+            *exits,
+        ],
+        {"r1": RETRY_VALUE},
+        {"r5": 0, "r6": 9},
+    )
     # A store in an IT block is not fused; its loop ends through the semantic path.
-    thumb("it_eq", "second", 8, [
-        ("label", "load"), ("hh", *ldrex_t), ("h", cmp_r3_r1_t), ("h", 0xBF08), ("hh", *strex_r5_r2),
-        *exits])
-    thumb("it_ite", "second", 8, [
-        ("label", "load"), ("hh", *ldrex_t), ("h", cmp_r3_r1_t), ("h", 0xBF0C), ("hh", *strex_r5_r2),
-        ("label", "second"), ("hh", *strex_r5_r4), ("h", cmp_r5_0), ("b", NE, "load"), ("tail",)],
-        None, {"r5": 0, "r6": 9})
+    thumb(
+        "it_eq",
+        "second",
+        8,
+        [
+            ("label", "load"),
+            ("hh", *ldrex_t),
+            ("h", cmp_r3_r1_t),
+            ("h", 0xBF08),
+            ("hh", *strex_r5_r2),
+            *exits,
+        ],
+    )
+    thumb(
+        "it_ite",
+        "second",
+        8,
+        [
+            ("label", "load"),
+            ("hh", *ldrex_t),
+            ("h", cmp_r3_r1_t),
+            ("h", 0xBF0C),
+            ("hh", *strex_r5_r2),
+            ("label", "second"),
+            ("hh", *strex_r5_r4),
+            ("h", cmp_r5_0),
+            ("b", NE, "load"),
+            ("tail",),
+        ],
+        None,
+        {"r5": 0, "r6": 9},
+    )
+    # The compare-and-swap loop of unoptimized Clang, whose compare of two low
+    # registers is CMP (register) T2 (0x4508): the store when the value matches and
+    # the side exit, to a store of its own, when it does not. r12 holds the new value.
+    cas_loop = [
+        ("label", "load"),
+        ("hh", 0xE853, 0x0F00),  # ldrex r0, [r3]
+        ("label", "compare"),
+        ("h", 0x4508),  # cmp r0, r1
+        ("b", NE, "second"),
+        ("hh", 0xE843, 0xC200),  # strex r2, r12, [r3]
+        ("h", 0x2A00),  # cmp r2, #0
+        ("b", NE, "load"),
+        ("tail",),
+        ("label", "second"),
+        ("hh", 0xE843, 0x7600),  # strex r6, r7, [r3]
+        ("h", cmp_r6_0_t),
+        ("b", NE, "load"),
+        ("tail",),
+    ]
+    for name, value, expect in (
+        ("cas_match", RETRY_VALUE, {"r2": 0, "r6": 9}),
+        ("cas_differ", RETRY_VALUE + 1, {"r2": 42, "r6": 0}),
+    ):
+        results.append(
+            retry_case(
+                context,
+                THUMB,
+                cas_loop,
+                len(results),
+                name,
+                "compare",
+                7,
+                {"r0": 2, "r1": value, "r2": 42, "r3": RETRY_ADDRESS, "r6": 9, "r7": 43, "r12": 44},
+                {"r0": RETRY_VALUE, "r3": RETRY_ADDRESS, "r12": 44, **expect},
+            )
+        )
     return results
 
 

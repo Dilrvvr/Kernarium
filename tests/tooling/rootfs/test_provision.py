@@ -62,40 +62,49 @@ def main() -> int:
             raise RuntimeError("a changed image was accepted")
 
         output = root / "local" / "rootfs.erofs"
-        if run(
-            [
-                "--source",
-                str(source),
-                "--output",
-                str(output),
-                "--manifest",
-                str(manifest),
-            ]
-        ) != 0:
+        if (
+            run(
+                [
+                    "--source",
+                    str(source),
+                    "--output",
+                    str(output),
+                    "--manifest",
+                    str(manifest),
+                ]
+            )
+            != 0
+        ):
             raise RuntimeError("local provisioning failed")
         verify(output, manifest)
-        if run(
-            [
-                "--source",
-                str(source),
-                "--output",
-                str(output),
-                "--manifest",
-                str(manifest),
-            ]
-        ) == 0:
+        if (
+            run(
+                [
+                    "--source",
+                    str(source),
+                    "--output",
+                    str(output),
+                    "--manifest",
+                    str(manifest),
+                ]
+            )
+            == 0
+        ):
             raise RuntimeError("provisioning replaced an existing image")
-        if run(
-            [
-                "--source",
-                str(source),
-                "--output",
-                str(output),
-                "--manifest",
-                str(manifest),
-                "--replace",
-            ]
-        ) != 0:
+        if (
+            run(
+                [
+                    "--source",
+                    str(source),
+                    "--output",
+                    str(output),
+                    "--manifest",
+                    str(manifest),
+                    "--replace",
+                ]
+            )
+            != 0
+        ):
             raise RuntimeError("explicit rootfs replacement failed")
         verify(output, manifest)
 
@@ -108,9 +117,7 @@ def main() -> int:
             raced_output.write_bytes(b"concurrent publisher")
             return result
 
-        with mock.patch.object(
-            provision, "verify", side_effect=publish_during_verification
-        ):
+        with mock.patch.object(provision, "verify", side_effect=publish_during_verification):
             status = run(
                 [
                     "--source",
@@ -206,9 +213,7 @@ def main() -> int:
         verify(release_output, manifest)
 
         tampered = root / "tampered-statement.json"
-        tampered.write_text(
-            statement.read_text(encoding="utf-8") + " ", encoding="utf-8"
-        )
+        tampered.write_text(statement.read_text(encoding="utf-8") + " ", encoding="utf-8")
         try:
             provision.verify_signature(tampered, signature, public_key)
         except VerificationError:

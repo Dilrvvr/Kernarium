@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// What Release adds to Andarium's base settings (Andarium.xcconfig): the
+// local developer values and the optimisation and validation settings of a
+// build that is archived and installed. The AltStore configuration includes
+// this file and changes only what AltStore.xcconfig says.
+//
+// The update source (Update.xcconfig) names Release alone and is not read
+// here: only a build of the configuration named Release carries the update
+// notice.
+
+#include "Andarium.xcconfig"
+
+// Follow developer on X: the handle in the ignored Developer.local.xcconfig
+// and the maker's logo (Andarium.xcconfig).
+FOLLOW_X_HANDLE = $(DEVELOPER_X_HANDLE)
+FOLLOW_X_LOGO_SOURCE = local
+
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+ENABLE_NS_ASSERTIONS = NO
+SWIFT_COMPILATION_MODE = wholemodule
+VALIDATE_PRODUCT = YES

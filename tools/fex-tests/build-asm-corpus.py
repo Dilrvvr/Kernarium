@@ -97,13 +97,7 @@ def assemble(
     temporary = destination.with_suffix(".tmp.asm")
     prelude = "BITS 64\n"
     if mode == "i386":
-        prelude = (
-            "BITS 32\n"
-            "org 10000h\n"
-            "mov eax, 0x17\n"
-            "mov ds, ax\n"
-            "mov es, ax\n"
-        )
+        prelude = "BITS 32\norg 10000h\nmov eax, 0x17\nmov ds, ax\nmov es, ax\n"
     temporary.write_text(prelude + source.read_text() + "\nret\n")
     try:
         subprocess.run(
@@ -111,6 +105,8 @@ def assemble(
                 nasm,
                 "-i",
                 str(include_directory) + os.sep,
+                "-i",
+                str(source.parent) + os.sep,
                 str(temporary),
                 "-o",
                 str(destination),
@@ -158,9 +154,7 @@ def build(source: pathlib.Path, output: pathlib.Path, mode: str) -> None:
         fail(f"the pinned FEX checkout has no {mode} ASM tests")
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    temporary_root = pathlib.Path(
-        tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent)
-    )
+    temporary_root = pathlib.Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
     try:
         tests_directory = temporary_root / "tests"
         records: list[dict[str, object]] = []
@@ -199,9 +193,7 @@ def build(source: pathlib.Path, output: pathlib.Path, mode: str) -> None:
             "commit": expected_commit,
             "mode": mode,
             "test_count": len(records),
-            "disabled_count": sum(
-                bool(record["disabled_upstream"]) for record in records
-            ),
+            "disabled_count": sum(bool(record["disabled_upstream"]) for record in records),
             "known_failure_host_count": sum(
                 bool(record["known_failure_host"]) for record in records
             ),
@@ -225,9 +217,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fex_source", type=pathlib.Path)
     parser.add_argument("output", type=pathlib.Path)
-    parser.add_argument(
-        "--mode", choices=("x86-64", "i386"), default="x86-64"
-    )
+    parser.add_argument("--mode", choices=("x86-64", "i386"), default="x86-64")
     arguments = parser.parse_args()
     build(
         arguments.fex_source.resolve(),

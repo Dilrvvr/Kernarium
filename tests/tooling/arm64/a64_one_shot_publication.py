@@ -49,8 +49,7 @@ def _validate_tsv_payload(
     expected_columns = list(columns)
     if reader.fieldnames != expected_columns:
         raise ValueError(
-            f"published TSV columns are {reader.fieldnames!r}, "
-            f"expected {expected_columns!r}"
+            f"published TSV columns are {reader.fieldnames!r}, expected {expected_columns!r}"
         )
     observed = list(reader)
     expected = [dict(row) for row in rows]
@@ -84,18 +83,14 @@ class OneShotPublication:
 
     def publish_tsvs(
         self,
-        outputs: Sequence[
-            tuple[Path, Sequence[str], Sequence[Mapping[str, str]]]
-        ],
+        outputs: Sequence[tuple[Path, Sequence[str], Sequence[Mapping[str, str]]]],
     ) -> None:
         rendered = self._render_tsv_outputs(outputs)
         self.publish_payloads(rendered)
 
     def _render_tsv_outputs(
         self,
-        outputs: Sequence[
-            tuple[Path, Sequence[str], Sequence[Mapping[str, str]]]
-        ],
+        outputs: Sequence[tuple[Path, Sequence[str], Sequence[Mapping[str, str]]]],
     ) -> list[tuple[Path, bytes, Callable[[bytes], None]]]:
         rendered: list[tuple[Path, bytes, Callable[[bytes], None]]] = []
         for path, columns, rows in outputs:
@@ -106,9 +101,7 @@ class OneShotPublication:
                 expected_columns: Sequence[str] = columns,
                 expected_rows: Sequence[Mapping[str, str]] = rows,
             ) -> None:
-                _validate_tsv_payload(
-                    observed, expected_columns, expected_rows
-                )
+                _validate_tsv_payload(observed, expected_columns, expected_rows)
 
             rendered.append((path, payload, validate))
         return rendered
@@ -124,16 +117,11 @@ class OneShotPublication:
         total_size = 0
         for path, payload, validator in outputs:
             if len(payload) > MAX_OUTPUT_BYTES:
-                raise ValueError(
-                    f"publication output exceeds {MAX_OUTPUT_BYTES} bytes: {path}"
-                )
+                raise ValueError(f"publication output exceeds {MAX_OUTPUT_BYTES} bytes: {path}")
             validator(payload)
             total_size += len(payload)
         if total_size > MAX_OUTPUT_SET_BYTES:
-            raise ValueError(
-                "publication output set exceeds "
-                f"{MAX_OUTPUT_SET_BYTES} bytes"
-            )
+            raise ValueError(f"publication output set exceeds {MAX_OUTPUT_SET_BYTES} bytes")
 
         self.recheck()
         atomic_publish_bytes(

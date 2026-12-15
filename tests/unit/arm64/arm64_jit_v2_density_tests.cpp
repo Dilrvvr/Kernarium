@@ -3,8 +3,8 @@
  * The executable words v2 emits for each guest instruction of a body of
  * code, the figure kill criterion 1 of the design holds to 7.0 words per
  * guest instruction on its reference sample. The units are cut as the
- * dispatcher cuts them in a linear sweep: from the first word, each unit as
- * long as unit_length() says, a word v2 does not lower skipped.
+ * dispatcher cuts them in a linear sweep, including one-word illegal exit
+ * units.
  *
  *   uml_arm64_jit_v2_density_tests --sample FILE [--tbi]
  *
@@ -151,21 +151,21 @@ void the_sweep_accounts_for_every_word()
 {
 	constexpr std::uint32_t add = 0x9100'0400U;  /* add x0, x0, #1 */
 	constexpr std::uint32_t ret = 0xd65f'03c0U;  /* ret */
-	constexpr std::uint32_t svc = 0xd400'0001U;  /* svc #0, not lowered */
+	constexpr std::uint32_t hlt = 0xd440'0000U;  /* catch-all exit */
 	std::vector<std::uint32_t> text;
 	for (unsigned block = 0; block < 5; ++block) {
 		for (unsigned index = 0; index < 3 + block; ++index)
 			text.push_back(add);
 		text.push_back(ret);
-		text.push_back(svc);
+		text.push_back(hlt);
 	}
 	const auto density = measure(text, false);
 	require(density.refused_units == 0, "a unit of adds was refused");
 	require(density.guest + density.unlowered == text.size(),
 		"a word is neither in a unit nor skipped");
-	require(density.unlowered == 5, "the SVCs are the words v2 leaves");
-	require(density.units == 5 && density.widest == 8,
-		"a unit is the adds and the RET that ends it");
+	require(density.unlowered == 0, "all words have a unit");
+	require(density.units == 10 && density.widest == 8,
+		"each block has an ADD/RET unit and an illegal exit unit");
 	require(density.words > density.guest && density.placed_bytes % 16 == 0,
 		"every guest instruction takes at least a word");
 	require(density.sites == 0 && density.superblocks == 0,

@@ -8,14 +8,12 @@ LINE_ROOT="$ROOT_DIR/kernel/mainline-6.18"
 CONFIG_PATH=${UML_KERNEL_SOURCE_CONFIG:-"$LINE_ROOT/source-location.conf"}
 REQUIRE_SOURCE=0
 
-fail()
-{
+fail() {
 	printf '%s\n' "kernel/mainline-6.18/scripts/source-location.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	cat <<'EOF'
 Usage: kernel/mainline-6.18/scripts/source-location.sh \
        [--config PATH] [--require-source]
@@ -43,7 +41,7 @@ while [ "$#" -gt 0 ]; do
 		REQUIRE_SOURCE=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -70,7 +68,7 @@ UML_KERNEL_SOURCE_DIR=/*) SOURCE_DIR=${assignment#UML_KERNEL_SOURCE_DIR=} ;;
 *) fail "$CONFIG_PATH must set UML_KERNEL_SOURCE_DIR to an unquoted absolute path" ;;
 esac
 case "$SOURCE_DIR" in
-/|*/../*|*/..|*/./*|*/.)
+/ | */../* | */.. | */./* | */.)
 	fail "UML_KERNEL_SOURCE_DIR must name a normalized checkout path"
 	;;
 esac
@@ -88,8 +86,7 @@ if [ "$REQUIRE_SOURCE" -eq 1 ]; then
 	probe_root=$SOURCE_DIR
 fi
 probe=''
-cleanup_probe()
-{
+cleanup_probe() {
 	[ -n "$probe" ] || return 0
 	rm -f -- "$probe/probe"
 	rmdir -- "$probe" 2>/dev/null || true
@@ -98,7 +95,7 @@ trap cleanup_probe EXIT
 trap 'exit 1' HUP INT TERM
 probe=$(mktemp -d "$probe_root/.uml-case-sensitive.XXXXXX") ||
 	fail "cannot create a case-sensitivity probe below $probe_root"
-if ! : > "$probe/probe"; then
+if ! : >"$probe/probe"; then
 	fail "cannot write a case-sensitivity probe below $probe_root"
 fi
 if [ -e "$probe/PROBE" ]; then

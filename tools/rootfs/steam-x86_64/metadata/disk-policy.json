@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "data_layout": 3,
+  "grows_filesystem": true,
+  "data_disk_gib": {
+    "minimum": 16,
+    "default": 32,
+    "maximum": 2048
+  }
+}

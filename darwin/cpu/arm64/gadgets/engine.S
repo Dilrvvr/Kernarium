@@ -206,5 +206,19 @@ Lveneer_\symbol:
 /* Only into the run part, behind the run heads, so no established gadget
  * moves. */
 #include "engine/same_base.inc"
+/* The PACGA and strip gadgets follow all established entries. */
+	.pushsection GADGET_SECTION_RUNS
+#include "engine/pauth.inc"
+	.popsection
+/* The tail every chain-limit exit of follow_block_link (engine/control.inc)
+ * shares. It goes last in the cold part, as the other late cold code does, so
+ * that no established gadget moves for it and the exit stays inside the
+ * region that code translated for streaming mode may reach. The exit's own
+ * words restore the count and name the PC; this one reports a normal exit. */
+	.pushsection GADGET_SECTION_COLD
+Lgadget_chain_limit_exit:
+	mov w0, wzr
+	b uml_arm64_gadget_leave
+	.popsection
 	afp_twin_table_end
 	gadget_bank_bounds end

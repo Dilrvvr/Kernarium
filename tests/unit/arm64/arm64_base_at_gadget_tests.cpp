@@ -41,4 +41,5 @@ int main()
 {
 	privileged_operations_fold_to_one_terminal();
 	std::puts("arm64-base-at-gadget: specialization passed");
+	return 0;
 }

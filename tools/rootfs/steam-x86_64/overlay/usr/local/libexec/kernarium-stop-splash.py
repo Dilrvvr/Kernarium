@@ -4,24 +4,51 @@
 
 from __future__ import annotations
 
-__import__("sys").dont_write_bytecode = True
-
+import os
 from pathlib import Path
-import time
+import select
+import signal
 
-Path("/run/kernarium-stop-splash").touch()
-pid_file = Path("/run/kernarium-splash.pid")
-if pid_file.exists():
-    pid = int(pid_file.read_text())
-    command = Path(f"/proc/{pid}/cmdline")
-    deadline = time.monotonic() + 10
-    while command.exists():
+
+def main() -> None:
+    Path("/run/kernarium-stop-splash").touch()
+    try:
+        pid = int(Path("/run/kernarium-splash.pid").read_text())
+        # Open before checking the command line so a recycled PID cannot
+        # redirect the signal to another process.
+        splash = os.pidfd_open(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        return
+
+    try:
         try:
-            arguments = command.read_bytes().split(b"\0")
-        except FileNotFoundError:
-            break
-        if b"/usr/local/libexec/kernarium-screen" not in arguments or b"--framebuffer" not in arguments:
-            break
-        if time.monotonic() >= deadline:
-            raise SystemExit("Kernarium splash did not release the display within 10 seconds")
-        time.sleep(0.05)
+            command_line = Path(f"/proc/{pid}/cmdline").read_bytes()
+        # Gone before the open, or between the open and the read.
+        except (FileNotFoundError, ProcessLookupError):
+            return
+        if command_line and command_line.split(b"\0")[:2] != [
+            b"/usr/local/libexec/kernarium-screen",
+            b"--framebuffer",
+        ]:
+            return
+
+        exited = select.poll()
+        exited.register(splash, select.POLLIN)
+        # An exiting process can lose its command line before closing DRM.
+        # Wait for it, and reserve signalling for an identified splash.
+        if exited.poll(10_000) or not command_line:
+            return
+
+        try:
+            signal.pidfd_send_signal(splash, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        # Exit readiness follows file cleanup, which releases DRM master.
+        if not exited.poll(5_000):
+            raise SystemExit("Kernarium splash did not release the display after SIGKILL")
+    finally:
+        os.close(splash)
+
+
+if __name__ == "__main__":
+    main()

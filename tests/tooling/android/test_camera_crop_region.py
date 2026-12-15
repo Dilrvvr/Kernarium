@@ -27,14 +27,20 @@ import re
 import unittest
 
 REPOSITORY = Path(__file__).resolve().parents[3]
-SERIES = Path(os.environ.get("UML_CAMERA_HAL_SERIES") or REPOSITORY / "android/lineage-24/patches/projects/p0030/series")
+SERIES = Path(
+    os.environ.get("UML_CAMERA_HAL_SERIES")
+    or REPOSITORY / "android/lineage-24/patches/projects/p0030/series"
+)
 HEADER = REPOSITORY / "android/lineage-24/overlay/camera/hal/camera_crop.hpp"
 PATH = "devices/EmulatedCamera/hwl/EmulatedRequestState.cpp"
 
 
 def patch_names() -> list[str]:
-    return [line.split("\t", 1)[1] for line in (SERIES / "series.tsv").read_text(encoding="utf-8").splitlines()
-            if line.startswith("patch\t")]
+    return [
+        line.split("\t", 1)[1]
+        for line in (SERIES / "series.tsv").read_text(encoding="utf-8").splitlines()
+        if line.startswith("patch\t")
+    ]
 
 
 def changed_lines(prefix: str) -> str:
@@ -59,19 +65,31 @@ class CropRegionTests(unittest.TestCase):
     def test_the_result_no_longer_states_the_whole_array(self) -> None:
         # The stock call: the region of the result is the array (or the maximum resolution array), whatever was asked.
         stock = re.compile(r"Set\(ANDROID_SCALER_CROP_REGION,\s*chosen_crop_region,")
-        self.assertRegex(self.removed, stock, "the series does not remove the call that states the whole array")
+        self.assertRegex(
+            self.removed, stock, "the series does not remove the call that states the whole array"
+        )
         self.assertNotRegex(self.added, stock, "and does not put it back")
 
     def test_the_result_states_the_region_the_camera_applies(self) -> None:
         # The region is read from the request's own settings, not from the device info.
-        self.assertRegex(self.added, r"request_settings_->Get\(ANDROID_SCALER_CROP_REGION, &asked\)")
-        self.assertRegex(self.added, r"andarium::camera::result_crop_region\(\s*has_asked \? asked\.data\.i32 : nullptr,\s*"
-                                     r"has_asked \? asked\.count : 0,")
+        self.assertRegex(
+            self.added, r"request_settings_->Get\(ANDROID_SCALER_CROP_REGION, &asked\)"
+        )
+        self.assertRegex(
+            self.added,
+            r"andarium::camera::result_crop_region\(\s*has_asked \? asked\.data\.i32 : nullptr,\s*"
+            r"has_asked \? asked\.count : 0,",
+        )
         # ... centred in the array of the sensor mode in use, which is the chosen one (the default or the maximum resolution
         # array), with the camera's maximum digital zoom and no zoom ratio.
-        self.assertRegex(self.added, r"\{chosen_crop_region\[0\], chosen_crop_region\[1\], chosen_crop_region\[2\],\s*"
-                                     r"chosen_crop_region\[3\]\},\s*info\.max_zoom_\)")
-        self.assertNotRegex(self.added, r"result_crop_region\([^;]*zoom_ratio_", "the rule takes no zoom ratio")
+        self.assertRegex(
+            self.added,
+            r"\{chosen_crop_region\[0\], chosen_crop_region\[1\], chosen_crop_region\[2\],\s*"
+            r"chosen_crop_region\[3\]\},\s*info\.max_zoom_\)",
+        )
+        self.assertNotRegex(
+            self.added, r"result_crop_region\([^;]*zoom_ratio_", "the rule takes no zoom ratio"
+        )
         self.assertRegex(self.added, r"Set\(ANDROID_SCALER_CROP_REGION, crop_region,")
 
     def test_the_rule_is_the_overlays_header(self) -> None:
@@ -82,7 +100,11 @@ class CropRegionTests(unittest.TestCase):
 
     def test_the_topic_is_in_the_series_after_the_ones_it_builds_on(self) -> None:
         names = patch_names()
-        crop = [index for index, name in enumerate(names) if "state-the-crop-region-a-centred-camera-applies" in name]
+        crop = [
+            index
+            for index, name in enumerate(names)
+            if "state-the-crop-region-a-centred-camera-applies" in name
+        ]
         self.assertEqual(len(crop), 1, names)
         self.assertGreater(crop[0], 0)
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 8 Nov 2026 14:35:26 +0900
+Date: Thu, 3 Dec 2026 21:17:52 +0900
 Subject: [PATCH] zink: fail a buffer map whose staging buffer was refused
 
 The staging buffer of a write-only buffer map is allocated from the
@@ -10,28 +10,39 @@ exhausted the staging resource is NULL and the map dereferenced it.
 
 Both allocations now fail the map, which the caller already handles.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Keep client-pointer staging and normal uploads, and reject a failed
+allocator or staging resource before either is used.
 ---
- src/gallium/drivers/zink/zink_resource.c | 4 ++++
- 1 file changed, 4 insertions(+)
+ src/gallium/drivers/zink/zink_resource.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
 
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index ff498778379705fda0032a475ef0c24fe8889e09..5821a7321b0d87600ea9ab8c59effe2fa40e9605 100644
+index 479986747343ebe1596f90d5e6706a5585e4bcda..35c25b3e0b2ed3dd8273cbc96b30c85312cf5d39 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
-@@ -2814,6 +2814,8 @@ zink_buffer_map(struct pipe_context *pctx,
-          if (usage & PIPE_MAP_UNSYNCHRONIZED) {
+@@ -2879,6 +2879,8 @@ zink_buffer_map(struct pipe_context *pctx,
              trans->offset = box->x % MAX2(screen->info.props.limits.minMemoryMapAlignment, 1 << MIN_SLAB_ORDER);
-             trans->staging_res = pipe_buffer_create(&screen->base, PIPE_BIND_LINEAR, PIPE_USAGE_STAGING, box->width + trans->offset);
+             trans->staging_res = pipe_buffer_create_clientptr(&screen->base, PIPE_BIND_LINEAR, PIPE_USAGE_STAGING, box->width + trans->offset,
+                                                               (usage & PIPE_MAP_CLIENT_POINTER) ? &clientptr_heap->b.b : NULL);
 +            if (!trans->staging_res)
 +               goto fail;
              trans->unsync_upload = true;
           } else {
              /* If we are not called from the driver thread, we have
-@@ -2828,6 +2830,8 @@ zink_buffer_map(struct pipe_context *pctx,
-             u_upload_alloc_ref(mgr, 0, box->width,
-                         screen->info.props.limits.minMemoryMapAlignment, &offset,
-                         (struct pipe_resource **)&trans->staging_res, (void **)&ptr);
+@@ -2901,6 +2903,9 @@ zink_buffer_map(struct pipe_context *pctx,
+                                               &clientptr_heap->b.b);
+                }
+ 
++               if (!upload_ctx->clientptr_uploader)
++                  goto fail;
++
+                u_upload_alloc_clientptr_ref(upload_ctx->clientptr_uploader, box->width,
+                            screen->info.props.limits.minMemoryMapAlignment, &offset,
+                            (struct pipe_resource **)&trans->staging_res, &trans->clientptr_upload);
+@@ -2911,6 +2916,8 @@ zink_buffer_map(struct pipe_context *pctx,
+                            screen->info.props.limits.minMemoryMapAlignment, &offset,
+                            (struct pipe_resource **)&trans->staging_res, (void **)&ptr);
+             }
 +            if (!trans->staging_res)
 +               goto fail;
              trans->offset = offset;

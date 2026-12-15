@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 13:07:24 +0900
+Subject: [PATCH] virgl: use staging for imported host blobs
+
+Select copy transfers for imported HOST3D blobs when the renderer
+supports copies to and from staging. The import has no blob flags to
+distinguish mappable storage, so it makes the choice for all HOST3D
+blobs. A renderer without both copy paths keeps the existing mapping
+policy.
+
+Return the blob memory type when reusing a GEM handle so a
+repeat import retains the stride and offset and makes the same
+staging decision as a first import.
+---
+ src/gallium/drivers/virgl/virgl_resource.c      | 8 ++++++++
+ src/gallium/winsys/virgl/drm/virgl_drm_winsys.c | 4 ++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/src/gallium/drivers/virgl/virgl_resource.c b/src/gallium/drivers/virgl/virgl_resource.c
+index 374d69a9274ed005f20f87e1f58f744581fa7647..dceddb692b27fd74b3b9e6b132a25933f4142bce 100644
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -896,6 +896,14 @@ static struct pipe_resource *virgl_resource_from_handle(struct pipe_screen *scre
+    if (res->metadata.total_size > storage_size)
+       res->use_staging = 1;
+ 
++   /* A HOST3D blob has no guest storage this driver could map: its pages
++    * belong to the renderer, and a GPU-only one is not even mappable through
++    * the kernel. Reach it with copy transfers, as a resource whose layout
++    * outgrows its guest storage does.
++    */
++   if (res->blob_mem == VIRGL_BLOB_MEM_HOST3D && virgl_can_use_staging(vs, res))
++      res->use_staging = 1;
++
+    /* assign blob resource a type in case it was created untyped */
+    if (res->blob_mem && plane == 0 &&
+        (vs->caps.caps.v2.host_feature_check_version >= 18 ||
+diff --git a/src/gallium/winsys/virgl/drm/virgl_drm_winsys.c b/src/gallium/winsys/virgl/drm/virgl_drm_winsys.c
+index 9258a4da0ac029a50baed828287a7d769789fef8..aa5b7749ed16900a79c5325be1bc755a8944ee8a 100644
+--- a/src/gallium/winsys/virgl/drm/virgl_drm_winsys.c
++++ b/src/gallium/winsys/virgl/drm/virgl_drm_winsys.c
+@@ -543,6 +543,10 @@ virgl_drm_winsys_resource_create_handle(struct virgl_winsys *qws,
+       if (ref == 1)
+          res->needed_references++;
+ 
++      /* A second import of a handle is the same resource as the first, so it
++       * is the same kind of resource.
++       */
++      *blob_mem = res->blob_mem;
+       goto done;
+    }
+ 

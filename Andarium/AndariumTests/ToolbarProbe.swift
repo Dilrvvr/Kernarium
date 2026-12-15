@@ -55,7 +55,9 @@ enum ToolbarProbe {
         func visit(_ object: NSObject, depth: Int) {
             guard depth < 60, seen.insert(ObjectIdentifier(object)).inserted else { return }
             let label = object.accessibilityLabel ?? ""
-            if !label.isEmpty || (includeUnlabelled && object.isAccessibilityElement) {
+            if !ScreenTree.isUnreadImage(object),
+                !label.isEmpty || (includeUnlabelled && object.isAccessibilityElement)
+            {
                 let frame = object.accessibilityFrame
                 if frame.minY < limit {
                     found.append(Element(object: object, label: label, traits: object.accessibilityTraits, top: frame.minY))

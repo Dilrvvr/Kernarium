@@ -2,13 +2,12 @@
 [Unit]
 Description=Steam gaming session
 After=systemd-user-sessions.service network.target kernarium-splash-stop.service
-Wants=network.target
-Requires=kernarium-splash-stop.service
-RequiresMountsFor=/home/uml /var
+Wants=network.target kernarium-splash-stop.service
+RequiresMountsFor=/home /var
 Conflicts=getty@tty1.service
 
 [Service]
-User=uml
+User=deck
 PAMName=login
 # A TTY-owning PAM service is handed an ambient capability the session never
 # needs, and bubblewrap refuses to build the Steam runtime container when the
@@ -16,7 +15,10 @@ PAMName=login
 # session requires none, so the bounding set is emptied.
 CapabilityBoundingSet=
 Environment=XDG_RUNTIME_DIR=/run/user/1000
-WorkingDirectory=/home/uml
+RuntimeDirectory=kernarium-steam-progress
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=~
 TTYPath=/dev/tty1
 StandardInput=tty
 TTYReset=yes

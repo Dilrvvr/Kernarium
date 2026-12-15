@@ -1,0 +1,45 @@
+PASS config-first-rgb888: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb888-target: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-recordable: config 25 (8/8/8/0), visual 2
+PASS config-first-rgb565-target: config 25 (8/8/8/0), visual 2
+PASS config-first-hwui: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-recordable: config 6 (8/8/8/8), visual 1
+PASS config-first-hwui-target: config 6 (8/8/8/8), visual 1
+FAIL config-wide-rgba1010102: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL config-wide-rgba16f: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+PASS config-attributes-eight-bit: 72 configs of visual 1 or 2 or 4, recordable and framebuffer target 1
+FAIL config-attributes-rgba1010102: no config of visual 43
+FAIL config-attributes-rgba16f: no config of visual 22
+FAIL egl-rgba1010102-clear: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba1010102-draw: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba1010102-sample: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba1010102-compose: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba16f-clear: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba16f-draw: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba16f-sample: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba16f-compose: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL vulkan-rgba1010102-clear: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 64
+FAIL vulkan-rgba1010102-draw: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 64
+FAIL vulkan-rgba1010102-sample: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 64
+FAIL vulkan-rgba1010102-compose: the surface does not offer format 64 for sRGB among 3 formats; format 64
+FAIL vulkan-rgba16f-clear: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 97
+FAIL vulkan-rgba16f-draw: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 97
+FAIL vulkan-rgba16f-sample: AHardwareBuffer_allocate returned -2147483648 (isSupported 0, RGBA_8888 1); format 97
+FAIL vulkan-rgba16f-compose: the surface does not offer format 97 for sRGB among 3 formats; format 97
+FAIL egl-rgba1010102-read: no config of 10/10/10/2 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL egl-rgba16f-read: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+FAIL vulkan-rgba1010102-read: the surface does not offer format 64 for sRGB among 3 formats; format 64, 0 sync files open before the window and 0 after it closed
+FAIL vulkan-rgba16f-read: the surface does not offer format 97 for sRGB among 3 formats; format 97, 0 sync files open before the window and 0 after it closed
+# The egl-rgba16f-padded-read line is not captured: it is the egl-rgba16f-read one, to be replaced by the
+# next image's.
+FAIL egl-rgba16f-padded-read: no config of 16/16/16/16 among 0 (EGL_EXT_pixel_format_float not advertised)
+READING egl-rgba8888-read
+UNLOCKPROBE 1853
+PASS egl-rgba8888-read: config 1 (8/8/8/8 fixed), window format 1, 16 frames of 720x400 presented, 13 frames drained in 13 listener calls (at most 2 queued at once), 13 with an acquire fence, the one read still pending, image format 1 720x400, 30 descriptors open before the plane call and 30 after, hardware buffer format 1 720x400 stride 720 pixels, NDK plane row stride 2880, pixel stride 4, length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), 0 sync files open before the window and 0 after it closed
+READING yuv420-read
+UNLOCKPROBE 1853
+PASS yuv420-read: image format 842094169 720x400, planes 3, plane 0 pixel stride 1 row stride 736 length 294384, plane 1 pixel stride 1 row stride 368 length 73592, plane 2 pixel stride 1 row stride 368 length 73592, every sample as written
+FAIL: 37 rows, 25 failed
+kernarium-exit=1

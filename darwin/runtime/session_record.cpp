@@ -122,6 +122,7 @@ constexpr unsigned state_checkpoint_wait_ms = 50;
  * another's bytes, whichever finishes last. */
 constexpr std::size_t memory_slot_size = session_memory_slot_bytes;
 constexpr std::size_t stall_slot_offset = session_memory_slot_bytes;
+constexpr std::size_t graphics_slot_offset = session_graphics_offset;
 std::atomic<bool> checkpoint_thread_started{false};
 
 std::atomic<MemoryTermsReader> terms_reader{nullptr};
@@ -206,6 +207,10 @@ RunFigures previous_figures{};
 std::int64_t previous_figures_ms{};
 bool previous_valid{};
 Interval stride_total{};
+/* The JIT's link-table counts at the session's first checkpoint
+ * (RunFigures::jit_links), which its line counts from. */
+std::uint64_t jit_unlinked_hits_at_begin{};
+std::uint64_t jit_link_recycles_at_begin{};
 /* The highest footprint a checkpoint read, and the terms beside it. */
 std::uint64_t peak_footprint{};
 std::int64_t peak_at{};
@@ -543,7 +548,7 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 	os_unfair_lock_lock(&history_lock);
 	Text text{slot, sizeof(slot) - 1};
 	const std::int64_t at = now();
-	text.text("uml-session 8\nmemory at ").number(at);
+	text.text("uml-session 9\nmemory at ").number(at);
 	task_vm_info_data_t info{};
 	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
 	std::uint64_t footprint = 0;
@@ -591,6 +596,10 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			interval = interval_between(figures, previous_figures,
 				static_cast<std::uint64_t>(std::max<std::int64_t>(
 					clock - previous_figures_ms, 0)));
+		if (beginning) {
+			jit_unlinked_hits_at_begin = figures.jit_unlinked_hits;
+			jit_link_recycles_at_begin = figures.jit_link_recycles;
+		}
 		previous_figures = figures;
 		previous_figures_ms = clock;
 		previous_valid = true;
@@ -642,6 +651,16 @@ void write_memory_slot(int descriptor, bool beginning) noexcept
 			.number(static_cast<std::int64_t>(mebibytes(peak_footprint)));
 		terms_words(text, peak_terms, peak_malloc_age_ms, peak_footprint)
 			.text("\n");
+		if ((figures.sources & RunFigures::jit_links) != 0)
+			text.text("jit-links unlinked-hits ")
+				.number(static_cast<std::int64_t>(delta(
+					figures.jit_unlinked_hits,
+					jit_unlinked_hits_at_begin)))
+				.text(" recycles ")
+				.number(static_cast<std::int64_t>(delta(
+					figures.jit_link_recycles,
+					jit_link_recycles_at_begin)))
+				.text("\n");
 		text.text("history seconds footprint available guest gpu graphics "
 			"cache heaps malloc other span frames gap thermal pressure "
 			"compressed internal reliefs shed renewals largest cpu vcpu "
@@ -678,6 +697,28 @@ void write_blank_stall_slot(int descriptor) noexcept
 	ssize_t written;
 	do {
 		written = pwrite(descriptor, slot, sizeof(slot), stall_slot_offset);
+	} while (written < 0 && errno == EINTR);
+}
+
+void write_blank_graphics_slot(int descriptor) noexcept
+{
+	static char slot[session_graphics_slot_bytes];
+	Text text{slot, sizeof(slot) - 1};
+	const std::int64_t at = now();
+	/* The first line and the counts of runtime/graphics_wait_record.cpp,
+	 * with nothing recorded. */
+	text.text("graphics waits of this session, which began at ").utc(at)
+		.text(", last written at ").utc(at)
+		.text("\nSeconds below are counted from the guest's start and, like "
+		      "the durations, leave out time the device slept.\n"
+		      "stalls: 0, service calls of 1 s or longer: 0\n");
+	const std::size_t used = text.size();
+	std::memset(slot + used, ' ', sizeof(slot) - 1 - used);
+	slot[sizeof(slot) - 1] = '\n';
+	ssize_t written;
+	do {
+		written = pwrite(descriptor, slot, sizeof(slot),
+			graphics_slot_offset);
 	} while (written < 0 && errno == EINTR);
 }
 
@@ -1837,6 +1878,11 @@ bool begin_session_record(std::string_view path,
 			strerror(error));
 		return false;
 	}
+	/* A delayed state checkpoint can still write or repair the old state's
+	 * area after its end returned. Fence it before reusing its descriptor,
+	 * so both writes stay on the old file even if the app has renamed it. */
+	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
+		sched_yield();
 	/* The record keeps one descriptor number for the process's life: a
 	 * checkpoint may hold it at any time, and a closed number another open
 	 * reused would take the checkpoint's bytes. A later session moves its
@@ -1846,8 +1892,10 @@ bool begin_session_record(std::string_view path,
 	    kept_descriptor >= 0) {
 		const int moved = dup2(descriptor, kept_descriptor);
 		(void)close(descriptor);
-		if (moved < 0)
+		if (moved < 0) {
+			state_checkpointing.clear(std::memory_order_seq_cst);
 			return false;
+		}
 		descriptor = kept_descriptor;
 		(void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
 	} else {
@@ -1874,6 +1922,7 @@ bool begin_session_record(std::string_view path,
 		std::memory_order_relaxed);
 	write_memory_slot(descriptor, true);
 	write_blank_stall_slot(descriptor);
+	write_blank_graphics_slot(descriptor);
 	write_network_slot(descriptor);
 	/* The storage slot of the session before is blank before any settle of
 	 * this one is noted. */
@@ -1892,10 +1941,6 @@ bool begin_session_record(std::string_view path,
 	camera_fronts = {};
 	write_camera_slot(descriptor);
 	camera_slot_busy.clear(std::memory_order_release);
-	/* The same for a checkpoint of the state, which also reads the values the
-	 * record takes out of what it quotes. */
-	while (state_checkpointing.test_and_set(std::memory_order_seq_cst))
-		sched_yield();
 	learn_known_values(kernel_arguments);
 	/* The file is as long as the record is, once, before the session's first
 	 * state: that state covers all of the state's area (write_state), and no
@@ -1931,6 +1976,21 @@ void write_session_stall_slot(std::string_view slot) noexcept
 	do {
 		written = pwrite(descriptor, slot.data(), slot.size(),
 			stall_slot_offset);
+	} while (written < 0 && errno == EINTR);
+}
+
+void write_session_graphics_slot(std::string_view slot) noexcept
+{
+	if (slot.size() != session_graphics_slot_bytes ||
+	    !session_open.load(std::memory_order_acquire))
+		return;
+	const int descriptor = record_descriptor.load(std::memory_order_acquire);
+	if (descriptor < 0)
+		return;
+	ssize_t written;
+	do {
+		written = pwrite(descriptor, slot.data(), slot.size(),
+			graphics_slot_offset);
 	} while (written < 0 && errno == EINTR);
 }
 

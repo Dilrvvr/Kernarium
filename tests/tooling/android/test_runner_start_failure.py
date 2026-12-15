@@ -47,7 +47,8 @@ STAND_IN = (
     "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
     "for guest_port in sys.argv[1:]:\n"
     f"    print(f'vsock forward 127.0.0.1:{FORWARD_PORT} -> guest port {{guest_port}}', flush=True)\n"
-    "time.sleep(20)\n")
+    "time.sleep(20)\n"
+)
 
 
 def load(name: str) -> types.ModuleType:
@@ -78,7 +79,14 @@ class Family:
 
     def options(self, adb_port: int) -> types.SimpleNamespace:
         return types.SimpleNamespace(
-            instance=None, release=None, emulator=None, adb_port=adb_port, cpus=1, memory="1G", boot_timeout=5)
+            instance=None,
+            release=None,
+            emulator=None,
+            adb_port=adb_port,
+            cpus=1,
+            memory="1G",
+            boot_timeout=5,
+        )
 
     def start(self, options: types.SimpleNamespace, adb: str, private: Path) -> object:
         raise NotImplementedError
@@ -104,14 +112,19 @@ class Family:
 
         def standin(_command: object, **keywords: object) -> subprocess.Popen:
             # Bounded, and it ends on SIGINT as the emulator does.
-            child = real_popen([sys.executable, "-c", STAND_IN, *map(str, self.reported_ports)], **keywords)
+            child = real_popen(
+                [sys.executable, "-c", STAND_IN, *map(str, self.reported_ports)], **keywords
+            )
             self.children.append(child)
             return child
 
         boot = owner.boot_android
         patches = [
-            mock.patch.object(boot, "parse_arguments", return_value=types.SimpleNamespace(
-                emulator="unused", release="unused")),
+            mock.patch.object(
+                boot,
+                "parse_arguments",
+                return_value=types.SimpleNamespace(emulator="unused", release="unused"),
+            ),
             mock.patch.object(boot, "resolve_executable", return_value=Path("unused")),
             mock.patch.object(boot, "release_path", return_value=Path("unused")),
             mock.patch.object(boot.android_instance, "read_release", return_value={}),
@@ -121,13 +134,18 @@ class Family:
             mock.patch.object(boot, "data_capacity", return_value=0),
             mock.patch.object(boot, "emulator_command", side_effect=lambda *_a, **_k: ["unused"]),
             mock.patch.object(boot, "provision_guest"),
-            mock.patch.object(boot, "disconnect_adb",
-                              side_effect=lambda _adb, serial: self.disconnected.append(serial)),
+            mock.patch.object(
+                boot,
+                "disconnect_adb",
+                side_effect=lambda _adb, serial: self.disconnected.append(serial),
+            ),
             mock.patch.object(owner, "SETTLE_SECONDS", 0, create=True),
             # Longer than a loaded host takes to start the stand-in, and shorter than its own life.
             mock.patch.object(owner, "FORWARD_SECONDS", 15, create=True),
             # Only the runner's own launch is replaced: what the helpers run (adb) stays real.
-            mock.patch.object(owner, "subprocess", types.SimpleNamespace(**{**vars(subprocess), "Popen": standin})),
+            mock.patch.object(
+                owner, "subprocess", types.SimpleNamespace(**{**vars(subprocess), "Popen": standin})
+            ),
         ]
         for patch in patches:
             patch.start()
@@ -151,15 +169,19 @@ class Family:
 
     def test_an_adb_that_never_answers_stops_the_emulator(self) -> None:
         boot = self.launching().boot_android
-        with mock.patch.object(boot, "wait_for_adb", side_effect=boot.LauncherError("injected startup timeout")):
+        with mock.patch.object(
+            boot, "wait_for_adb", side_effect=boot.LauncherError("injected startup timeout")
+        ):
             with self.assertRaisesRegex(boot.LauncherError, "injected startup timeout"):
                 self.run_start()
         self.assert_stopped()
 
     def test_a_guest_that_does_not_finish_booting_stops_the_emulator(self) -> None:
         boot = self.launching().boot_android
-        with mock.patch.object(boot, "wait_for_adb"), \
-                mock.patch.object(boot, "wait_for_boot_completed", return_value=False):
+        with (
+            mock.patch.object(boot, "wait_for_adb"),
+            mock.patch.object(boot, "wait_for_boot_completed", return_value=False),
+        ):
             with self.assertRaisesRegex(self.launching().Failure, "sys.boot_completed"):
                 self.run_start()
         self.assert_stopped()
@@ -173,17 +195,21 @@ class Family:
 
     def test_a_failure_after_boot_stops_the_emulator(self) -> None:
         boot = self.launching().boot_android
-        with mock.patch.object(boot, "wait_for_adb"), \
-                mock.patch.object(boot, "wait_for_boot_completed", return_value=True), \
-                mock.patch.object(boot, "provision_guest", side_effect=OSError("injected")):
+        with (
+            mock.patch.object(boot, "wait_for_adb"),
+            mock.patch.object(boot, "wait_for_boot_completed", return_value=True),
+            mock.patch.object(boot, "provision_guest", side_effect=OSError("injected")),
+        ):
             with self.assertRaisesRegex(OSError, "injected"):
                 self.run_start()
         self.assert_stopped()
 
     def test_a_guest_that_booted_is_returned_running_and_not_stopped(self) -> None:
         boot = self.launching().boot_android
-        with mock.patch.object(boot, "wait_for_adb"), \
-                mock.patch.object(boot, "wait_for_boot_completed", return_value=True):
+        with (
+            mock.patch.object(boot, "wait_for_adb"),
+            mock.patch.object(boot, "wait_for_boot_completed", return_value=True),
+        ):
             guest = self.run_start()
         self.addCleanup(self.finish, guest)
         self.assertEqual(len(self.children), 1)
@@ -269,7 +295,8 @@ class WifiNetworkStart(Family, unittest.TestCase):
 
     def start(self, options: types.SimpleNamespace, adb: str, private: Path) -> object:
         return self.module.start_guest(
-            options, adb, private, None, private / "instance", provision=True, watched=False)
+            options, adb, private, None, private / "instance", provision=True, watched=False
+        )
 
     def test_a_capture_that_fails_to_end_does_not_keep_the_emulator_running(self) -> None:
         # A guest of the release under test is watched: the stop that follows a failed start ends the log
@@ -279,12 +306,21 @@ class WifiNetworkStart(Family, unittest.TestCase):
         capture.stop.side_effect = subprocess.TimeoutExpired("adb logcat", 10)
         private = self.directory / "guest"
         private.mkdir()
-        with mock.patch.object(self.module, "LogCapture", return_value=capture), \
-                mock.patch.object(boot, "wait_for_adb"), \
-                mock.patch.object(boot, "wait_for_boot_completed", return_value=False):
+        with (
+            mock.patch.object(self.module, "LogCapture", return_value=capture),
+            mock.patch.object(boot, "wait_for_adb"),
+            mock.patch.object(boot, "wait_for_boot_completed", return_value=False),
+        ):
             with self.assertRaises(subprocess.TimeoutExpired):
-                self.module.start_guest(self.options(self.adb_port), str(self.adb), private, None,
-                                        private / "instance", provision=True, watched=True)
+                self.module.start_guest(
+                    self.options(self.adb_port),
+                    str(self.adb),
+                    private,
+                    None,
+                    private / "instance",
+                    provision=True,
+                    watched=True,
+                )
         capture.start_boot.assert_called_once()
         capture.stop.assert_called_once()
         self.assert_stopped()
@@ -307,7 +343,8 @@ class OrientationStart(Family, unittest.TestCase):
 
     def start(self, options: types.SimpleNamespace, adb: str, private: Path) -> object:
         return self.module.start_guest(
-            options, adb, private, early=self.early(), holder=self.holder, provision=True)
+            options, adb, private, early=self.early(), holder=self.holder, provision=True
+        )
 
     def finish(self, guest: object) -> None:
         early = self.holder.get("early")
@@ -333,7 +370,9 @@ class OrientationEarlyHostStart(OrientationStart):
             return
         early = self.holder["early"]
         early.thread.join(timeout=10)
-        self.assertFalse(early.thread.is_alive(), "the early host outlived the guest it was to talk to")
+        self.assertFalse(
+            early.thread.is_alive(), "the early host outlived the guest it was to talk to"
+        )
         self.assertTrue(early.stop.is_set())
         self.assertIsNone(self.holder["host"].connection)
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 13 Nov 2026 07:29:03 +0900
+Date: Thu, 3 Dec 2026 21:17:55 +0900
 Subject: [PATCH] gallium: reclaim a driver's memory and retry a refused
  request
 
@@ -62,8 +62,6 @@ with the GPU still pending, one ready just after the deadline, two waits
 that share the time, a slow flush, a reclaim that hangs between another
 context's look at the back-offs and its claim, the last token given, and
 a poll that runs over the deadline.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  src/gallium/auxiliary/meson.build           |  25 +
  src/gallium/auxiliary/util/u_reclaim.c      | 232 +++++++
@@ -79,7 +77,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/gallium/auxiliary/util/u_reclaim_test.c
 
 diff --git a/src/gallium/auxiliary/meson.build b/src/gallium/auxiliary/meson.build
-index 56f8b4bbb2a703fb186d8329c18910f3f66a207e..edfd87bcdaed845618cb56f434c5d9c70ed1ea05 100644
+index d7b5df418756287392849fd3a84a14a5a6dd2bc2..84b699b7a82558077640e98098aa15e682afd041 100644
 --- a/src/gallium/auxiliary/meson.build
 +++ b/src/gallium/auxiliary/meson.build
 @@ -68,6 +68,8 @@ files_libgallium = files(
@@ -91,7 +89,7 @@ index 56f8b4bbb2a703fb186d8329c18910f3f66a207e..edfd87bcdaed845618cb56f434c5d9c7
    'util/u_rect.h',
    'util/u_resource.c',
    'util/u_resource.h',
-@@ -541,6 +543,29 @@ if with_tests
+@@ -539,6 +541,29 @@ if with_tests
      timeout : 120,
    )
  
@@ -1201,10 +1199,10 @@ index 7c4f73d787c6451a8e2bbf58aaff654956fbce8f..c5d63757ad3d349b4b87759148cc3879
                                 struct pipe_resource *resource,
                                 unsigned level,
 diff --git a/src/gallium/include/pipe/p_context.h b/src/gallium/include/pipe/p_context.h
-index 3cbbddf0d7bc1fb0d239d46413b615b568ff97b6..6ea66f7087ca9c283f9e08a35fa5be9117b0ebf3 100644
+index 3ea6011328d782e4f7e07dffc5a4f977397b8d58..981c4730cbd4971ad7aa200f35523afea8a2a74e 100644
 --- a/src/gallium/include/pipe/p_context.h
 +++ b/src/gallium/include/pipe/p_context.h
-@@ -106,6 +106,14 @@ typedef void (*pipe_draw_func)(struct pipe_context *pipe,
+@@ -114,6 +114,14 @@ typedef void (*pipe_draw_buffers_func)(struct pipe_context *pipe,
  struct pipe_context {
     struct pipe_screen *screen;
  
@@ -1220,10 +1218,10 @@ index 3cbbddf0d7bc1fb0d239d46413b615b568ff97b6..6ea66f7087ca9c283f9e08a35fa5be91
     void *draw;  /**< private, for draw module (temporary?) */
     struct u_vbuf *vbuf; /**< for cso_context, don't use in drivers */
 diff --git a/src/gallium/include/pipe/p_screen.h b/src/gallium/include/pipe/p_screen.h
-index 0645f26e5b1168a7fb57199e5c0acb689b0eb580..78e7938f6d734f91588608064f654333a1518a26 100644
+index 71bae297947faffce7f5f256a76531e99374ce10..86bbb6dbb7933c42f128cadd811d2c01502de2be 100644
 --- a/src/gallium/include/pipe/p_screen.h
 +++ b/src/gallium/include/pipe/p_screen.h
-@@ -92,6 +92,22 @@ struct pipe_screen {
+@@ -93,6 +93,22 @@ struct pipe_screen {
     int refcnt;
     void *winsys_priv;
  
@@ -1246,7 +1244,7 @@ index 0645f26e5b1168a7fb57199e5c0acb689b0eb580..78e7938f6d734f91588608064f654333
     const struct pipe_caps caps;
     const struct pipe_shader_caps shader_caps[MESA_SHADER_MESH_STAGES];
     const struct pipe_compute_caps compute_caps;
-@@ -659,6 +675,14 @@ struct pipe_screen {
+@@ -660,6 +676,14 @@ struct pipe_screen {
      */
     unsigned (*release_cached_memory)(struct pipe_screen *screen);
  

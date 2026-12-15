@@ -175,6 +175,74 @@ final class RootSafeStartTests {
         #expect(model.slowStart.patience == SlowStart.threshold)
     }
 
+    // MARK: A start that ends before the runtime ran
+
+    /// A Stop at the boot screen's JIT question ends the start before the
+    /// runtime ran: the choices the start's own action changed are given
+    /// back, saved, and the card that offered the action stands again.
+    @Test func aSafeStartThatEndsBeforeTheRuntimeGivesTheFailedStartCardBack() {
+        let (model, driver) = model()
+        model.guest?.root.attention = .failedStart
+        let before = model.guest?.root
+        model.startSafely()
+        #expect(model.guest?.root.attention == nil)
+        model.runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
+        #expect(model.guest?.root == before)
+        #expect(driver.savedGuest?.root.attention == .failedStart, "the restored choices were not saved")
+        #expect(model.rootSafeStartOffered)
+    }
+
+    @Test func aStartWithoutRootThatEndsBeforeTheRuntimeGivesTheStoppedStartCardBack() {
+        let (model, driver) = model()
+        model.guest?.root.attention = .stoppedStart
+        let before = model.guest?.root
+        model.start(.normal, withoutRoot: true)
+        #expect(model.guest?.root.attention == nil)
+        model.runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
+        #expect(model.guest?.root == before)
+        #expect(driver.savedGuest?.root.attention == .stoppedStart)
+    }
+
+    /// Only a start that ended before the runtime ran gives anything back.
+    @Test func aStopAfterTheRuntimeRanRestoresNothing() {
+        let (model, _) = model()
+        model.guest?.root.attention = .failedStart
+        model.startSafely()
+        model.runStarted(withHighRefresh: false)
+        model.runEnded(RunEnd(result: 0, stoppedByUser: true), uptimeSeconds: 30)
+        #expect(model.guest?.root.attention != .failedStart, "a run that began had its root choices taken back")
+        // Nor does one that ended with the flag but after the runtime began.
+        let (late, _) = self.model()
+        late.guest?.root.attention = .failedStart
+        late.startSafely()
+        late.runStarted(withHighRefresh: false)
+        late.runEnded(RunEnd(result: 0, stoppedByUser: true, beforeRuntime: true), uptimeSeconds: nil)
+        #expect(late.guest?.root.attention != .failedStart)
+    }
+
+    /// A root action that does not start (Home's call to StikDebug waits)
+    /// writes nothing: the root choices stand as they were and nothing began.
+    @Test func theRootButtonsAreRefusedBeforeAnythingIsWrittenWhileTheCallToStikDebugWaits() {
+        let (model, driver) = model()
+        model.guest?.root.attention = .failedStart
+        let before = model.guest?.root
+        model.jitAvailable = true
+        model.jit.call = .waiting(until: .greatestFiniteMagnitude)
+        #expect(model.jitCoordinator.startWaitsForStikDebug)
+        model.askSafeStart()
+        #expect(!model.rootSafeStartAlertShowing)
+        model.startSafely()
+        model.tryRootAgain()
+        model.reinstallMagiskApp()
+        model.start(.normal, withoutRoot: true)
+        #expect(driver.begun.isEmpty, "a start went ahead while the call to StikDebug waited")
+        #expect(model.guest?.root == before, "a root action wrote its choices before it was refused")
+        // Once the wait is over the same action goes ahead.
+        model.jit.call = .none
+        model.startSafely()
+        #expect(driver.begun.count == 1)
+    }
+
     // MARK: The Magisk app and the bug report
 
     @Test func theMagiskAppStepWaitsForTheNextBootOfAnyKind() async {

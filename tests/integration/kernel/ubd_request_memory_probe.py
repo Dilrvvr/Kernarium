@@ -108,9 +108,7 @@ def allocations() -> tuple[int, int, list[list[str]], int]:
                 return True
         return False
 
-    submissions = sum(
-        1 for stack in events if any("blk_mq_submit_bio" in frame for frame in stack)
-    )
+    submissions = sum(1 for stack in events if any("blk_mq_submit_bio" in frame for frame in stack))
     return len(events), submissions, [stack for stack in events if driver(stack)], lost
 
 
@@ -129,12 +127,12 @@ def scattered_round_trip(descriptor: int, offset: int, segments: int) -> int:
     its own, so the request has that many segments."""
     source = buffer(segments * PAGE)
     for index in range(segments):
-        source[index * PAGE:index * PAGE + SECTOR] = os.urandom(SECTOR)
-    vectors = [memoryview(source)[i * PAGE:i * PAGE + SECTOR] for i in range(segments)]
+        source[index * PAGE : index * PAGE + SECTOR] = os.urandom(SECTOR)
+    vectors = [memoryview(source)[i * PAGE : i * PAGE + SECTOR] for i in range(segments)]
     if os.pwritev(descriptor, vectors, offset) != segments * SECTOR:
         return 1
     target = buffer(segments * PAGE)
-    back = [memoryview(target)[i * PAGE:i * PAGE + SECTOR] for i in range(segments)]
+    back = [memoryview(target)[i * PAGE : i * PAGE + SECTOR] for i in range(segments)]
     if os.preadv(descriptor, back, offset) != segments * SECTOR:
         return 1
     mismatched = sum(1 for a, b in zip(vectors, back) if bytes(a) != bytes(b))

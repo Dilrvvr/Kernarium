@@ -16,10 +16,10 @@ CF set, and OF, SF, ZF, AF and PF clear.
  3 files changed, 30 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index b43ff26c1b32b98475135fe30260bf4664d86e05..94124b20f7b3ca2ffe2f86b5f8d2407db9075b85 100644
+index d637184015dfc54cf7380804a743db16cdd0dd3d..4c56c973569d1c389099e69e8f1b29f67789f654 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-@@ -324,6 +324,24 @@ DEF_OP(ProcessorID) {
+@@ -335,6 +335,24 @@ DEF_OP(ProcessorID) {
  DEF_OP(RDRAND) {
    auto Op = IROp->C<IR::IROp_RDRAND>();
  
@@ -45,10 +45,10 @@ index b43ff26c1b32b98475135fe30260bf4664d86e05..94124b20f7b3ca2ffe2f86b5f8d2407d
      mrs(GetReg(Node), Op->GetReseeded ? ARMEmitter::SystemRegister::RNDRRS : ARMEmitter::SystemRegister::RNDR);
      return;
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 727221fcd01bf5d8987c0e7065b13b48482f6115..4bb41525f5283c91c6531f9ac31634cd2edcc1b7 100644
+index 9ae0a1e27a84cc6ecdb5ed2878123075abab2625..2b901700b8b16cbb5229b9143204aa47aa1f092d 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -5265,6 +5265,16 @@ void OpDispatchBuilder::CRC32(OpcodeArgs) {
+@@ -5376,6 +5376,16 @@ void OpDispatchBuilder::CRC32(OpcodeArgs) {
  }
  
  void OpDispatchBuilder::RDRANDOp(OpcodeArgs, bool Reseed) {
@@ -66,10 +66,10 @@ index 727221fcd01bf5d8987c0e7065b13b48482f6115..4bb41525f5283c91c6531f9ac31634cd
      UnimplementedOp(Op);
      return;
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index ba14e41aaec27aa97d91f0c456272c237f091466..f7ec970550dcfa2128a435a9c694b62e4391b1d1 100644
+index 1c418be21d6e74abdb6ad912cee57f2f1fefa663..ad685031437adce5abb89cb7e0ff194351b84ba0 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -433,6 +433,8 @@ struct JITPointers {
+@@ -472,6 +472,8 @@ struct JITPointers {
    uint64_t EmbedderTLBMissHelper {};
    // uint64_t (*)(CpuStateFrame*, const EmbedderStringOp*): 0 on success, else the state is spilled and the fault recorded.
    uint64_t EmbedderStringHelper {};

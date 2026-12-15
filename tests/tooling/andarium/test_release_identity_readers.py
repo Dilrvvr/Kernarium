@@ -49,7 +49,9 @@ def parse_cases(path: pathlib.Path = CASES) -> list[dict]:
             cases.append(current)
         elif line.startswith("expect "):
             words = line[7:].split(" ")
-            current["expect"] = "none" if words == ["none"] else (words[0], None if words[1] == "-" else words[1])
+            current["expect"] = (
+                "none" if words == ["none"] else (words[0], None if words[1] == "-" else words[1])
+            )
         elif line.startswith("replace "):
             old, new = line[8:].split(" ==> ")
             current["replaces"].append((old, new))
@@ -75,16 +77,28 @@ def layout_template() -> pathlib.Path:
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="identity-template."))
         atexit.register(shutil.rmtree, scratch, ignore_errors=True)
         subprocess.run(
-            [sys.executable, "-B", str(DISK_FIXTURE), "--android-root", str(REPOSITORY / "android/lineage-24"),
-             "--output", str(scratch)],
-            check=True, capture_output=True, stdin=subprocess.DEVNULL)
+            [
+                sys.executable,
+                "-B",
+                str(DISK_FIXTURE),
+                "--android-root",
+                str(REPOSITORY / "android/lineage-24"),
+                "--output",
+                str(scratch),
+            ],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
         _TEMPLATE.append(scratch / "release")
     return _TEMPLATE[0]
 
 
 def system_digest(layout_text: str) -> str:
     layout = json.loads(layout_text)
-    return next(item["sha256"] for item in layout["system_disk"]["partitions"] if item["name"] == "system")
+    return next(
+        item["sha256"] for item in layout["system_disk"]["partitions"] if item["name"] == "system"
+    )
 
 
 def disk_digest(layout_text: str) -> str:
@@ -102,8 +116,12 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
 
     def stand_in(self, text: str) -> str:
         """The table's placeholders: the unedited layout's digests."""
-        return (text.replace("@SYSTEM_UPPER@", self.system.upper()).replace("@SYSTEM@", self.system)
-                .replace("@DISK_UPPER@", self.disk.upper()).replace("@DISK@", self.disk))
+        return (
+            text.replace("@SYSTEM_UPPER@", self.system.upper())
+            .replace("@SYSTEM@", self.system)
+            .replace("@DISK_UPPER@", self.disk.upper())
+            .replace("@DISK@", self.disk)
+        )
 
     def manifest(self, case: dict) -> bytes:
         return self.stand_in(case["manifest"].decode("latin-1")).encode("latin-1")
@@ -141,7 +159,10 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
                 identity = reader.read_identity(directory)
                 release_id, as_built = case["expect"]
                 self.assertEqual(identity["release_id"], release_id)
-                self.assertEqual(identity["release_manifest_sha256"], hashlib.sha256(self.manifest(case)).hexdigest())
+                self.assertEqual(
+                    identity["release_manifest_sha256"],
+                    hashlib.sha256(self.manifest(case)).hexdigest(),
+                )
                 self.assertEqual(identity["system_partition_sha256"], self.system)
                 self.assertEqual(identity[reader.AS_BUILT_KEY], as_built)
 
@@ -154,24 +175,32 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
         blob = {key: staged[key] for key in reader.RELEASE_KEYS}
         for digest, differing in ((own, []), (built, []), ("c" * 64, ["release_manifest_sha256"])):
             with self.subTest(digest=digest[:12]):
-                self.assertEqual(reader.differing(staged, {**blob, "release_manifest_sha256": digest}), differing)
+                self.assertEqual(
+                    reader.differing(staged, {**blob, "release_manifest_sha256": digest}), differing
+                )
         plain = reader.read_identity(self.release(by_name["plain-release"]))
         self.assertEqual(reader.manifest_digests(plain), (plain["release_manifest_sha256"],))
-        self.assertEqual(reader.differing(plain, {**plain, "release_manifest_sha256": built}),
-                         ["release_manifest_sha256"])
+        self.assertEqual(
+            reader.differing(plain, {**plain, "release_manifest_sha256": built}),
+            ["release_manifest_sha256"],
+        )
 
     def test_a_file_that_cannot_be_read_is_the_readers_own_error_not_an_os_error(self):
         by_name = {case["name"]: case for case in parse_cases()}
         for name in ("release-manifest.json", "guest/partition-layout.json"):
             for how in ("unreadable", "a directory", "missing", "too large"):
                 with self.subTest(name, how=how):
-                    directory = self.release({**by_name["plain-release"], "name": f"{name}-{how}".replace("/", "-")})
+                    directory = self.release(
+                        {**by_name["plain-release"], "name": f"{name}-{how}".replace("/", "-")}
+                    )
                     path = directory / name
                     if how == "unreadable":
                         path.chmod(0)
                         self.addCleanup(path.chmod, 0o644)
                         if os.access(path, os.R_OK):
-                            self.skipTest("the file is readable whatever its mode (running as root)")
+                            self.skipTest(
+                                "the file is readable whatever its mode (running as root)"
+                            )
                     elif how == "a directory":
                         path.unlink()
                         path.mkdir()
@@ -186,7 +215,10 @@ class ReleaseIdentityReaderTests(unittest.TestCase):
         by_name = {case["name"]: case for case in parse_cases()}
         staged = reader.read_identity(self.release(by_name["staged-proof"]))
         blob = {key: staged[key] for key in reader.RELEASE_KEYS}
-        for key, other in (("release_id", "unsigned-proof-x2"), ("system_partition_sha256", "e" * 64)):
+        for key, other in (
+            ("release_id", "unsigned-proof-x2"),
+            ("system_partition_sha256", "e" * 64),
+        ):
             with self.subTest(key=key):
                 self.assertEqual(reader.differing(staged, {**blob, key: other}), [key])
 

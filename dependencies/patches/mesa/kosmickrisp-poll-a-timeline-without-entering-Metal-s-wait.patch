@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Fri, 27 Nov 2026 02:24:37 +0900
+Date: Thu, 3 Dec 2026 21:17:56 +0900
 Subject: [PATCH] kosmickrisp: poll a timeline without entering Metal's wait
 
 A wait whose deadline has passed is a poll, and a host that retires
@@ -25,66 +25,71 @@ runtime, with a deadline of zero, now and past, for values that have and
 have not arrived, never do; a wait with time left does, and still sees a
 value signalled while it waits; a lost device is still reported.
 
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Poll the current upstream Metal event after the deadline without
+altering finite or infinite waits. Keep the lost-device result. Revisit
+placement after owed-signal recovery from topics 124 and 125.
 ---
- src/kosmickrisp/vulkan/kk_sync.c              |  15 ++
- src/kosmickrisp/vulkan/meson.build            |  15 ++
+ src/kosmickrisp/vulkan/kk_sync.c              |  10 +
+ src/kosmickrisp/vulkan/meson.build            |  23 ++
  .../vulkan/tests/test_timeline_poll.m         | 203 ++++++++++++++++++
- 3 files changed, 233 insertions(+)
+ 3 files changed, 236 insertions(+)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_timeline_poll.m
 
 diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
-index 9796a7cd193ad9483e489864b8313145b5b30736..2b0db853fb91617e3fd57975a3e0e171ecb8070b 100644
+index f44200c379e50a828161b257313a2e7a2c5a42e6..cdba8b7b3684f9ddb432d4569ceec34ab99034c4 100644
 --- a/src/kosmickrisp/vulkan/kk_sync.c
 +++ b/src/kosmickrisp/vulkan/kk_sync.c
-@@ -252,6 +252,21 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
-                       (remaining_ns % 1000000 ? 1 : 0);
-       }
- 
-+      /* A wait with no time left is a poll, which is how a host asks whether a
-+       * fence has retired: Zink does it for every GL fence it checks, several
-+       * thousand times a second while the guest's work runs. For a value that
-+       * has not arrived Metal answers it from the kernel, which costs thousands
-+       * of times what reading the value does, so the value is read here and
-+       * the poll never reaches Metal's wait. */
-+      if (timeout_ms == 0) {
-+         const bool arrived =
-+            mtl_shared_event_get_signaled_value(timeline->mtl_handle) >=
-+            wait_value;
-+         if (vk_device_is_lost_no_report(device))
-+            return VK_ERROR_DEVICE_LOST;
-+         return arrived ? VK_SUCCESS : VK_TIMEOUT;
-+      }
+@@ -76,6 +76,16 @@ kk_timeline_wait(struct vk_device *device, struct vk_sync *sync,
+       timeout_ms =
+          (rel_timeout_ns / 1000000) + (rel_timeout_ns % 1000000 ? 1 : 0);
+    }
++   /* An expired deadline polls the shared event without entering Metal's
++    * kernel wait. */
++   if (timeout_ms == 0) {
++      const bool arrived =
++         mtl_shared_event_get_signaled_value(timeline->mtl_handle) >= wait_value;
++      if (vk_device_is_lost_no_report(device))
++         return VK_ERROR_DEVICE_LOST;
++      return arrived ? VK_SUCCESS : VK_TIMEOUT;
++   }
 +
-       /* Both the submit worker and QueueWaitIdle can wait indefinitely.
-        * Periodically observe device loss without changing their deadline. */
-       timeout_ms = MIN2(timeout_ms, 100);
+    int completed = mtl_shared_event_wait_until_signaled_value(
+       timeline->mtl_handle, wait_value, timeout_ms);
+ 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index d42aaf0a7ecc9a5fe0190938e1bc8a7708431882..354a5e5aae67a2d6877d9b4f5e0d94cd371280da 100644
+index 35bc9228b35992c074c1f31d1fa15fcb8107a58c..2b7fa9360aa0486c7c2b12421ed65b1ba7fe9df7 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -584,6 +584,21 @@ if with_tests
-         timeout : 60,
-       )
-     endforeach
+@@ -641,6 +641,29 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 120,
+     )
++
 +    test(
 +      'kosmickrisp_timeline_poll',
 +      executable(
 +        'test_kosmickrisp_timeline_poll',
 +        files('tests/test_timeline_poll.m'),
 +        include_directories : kk_test_include_directories,
-+        dependencies : kk_whole_library_test_deps + [kk_metal_frameworks,
-+                                                      dep_thread],
++        dependencies : [
++          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++          dep_thread,
++          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++        ],
 +        link_whole : libkk,
 +        link_args : ['-Wl,-undefined,dynamic_lookup'],
 +      ),
 +      suite : ['kosmickrisp'],
-+      env : kk_test_env,
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
 +      timeout : 90,
 +    )
-     timeline_host_wait_test = executable(
-       'test_kosmickrisp_timeline_host_wait',
-       files('tests/test_timeline_host_wait.cpp'),
+     test(
+       'kosmickrisp_metal_objects_export',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_timeline_poll.m b/src/kosmickrisp/vulkan/tests/test_timeline_poll.m
 new file mode 100644
 index 0000000000000000000000000000000000000000..51a8aab992850d1d641fc3cb05c6e5cc2ef20c0d

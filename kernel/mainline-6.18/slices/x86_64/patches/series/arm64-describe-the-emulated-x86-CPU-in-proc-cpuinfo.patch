@@ -20,7 +20,7 @@ them, and the identification lines gain the family, model, stepping and
 brand string a reader of this file expects.
 
 The kernel cannot execute CPUID to discover any of this, so the words
-mirror darwin/cpu/x86_64/cpuid.hpp in the host emulator, as the arm64
+mirror darwin/cpu/x86_64/cpuid.cpp in the host emulator, as the arm64
 slices mirror the emulator's MIDR_EL1. The host's x86-64-gadget-bootstrap
 test executes the CPUID gadget for every leaf and fails if the emulator's
 table and its gadget disagree. The slice builds none of the arm64
@@ -30,14 +30,17 @@ CPUID leaf 7 subleaf 1 EAX bit 4 is AVX-VNNI, which the host now
 reports and both x86 engines execute, so the emulated CPU's capability
 word 12 carries it and /proc/cpuinfo lists avx_vnni.
 
+Mirror XSAVEOPT, PREFETCHWT1, LAHF_LM and PREFETCHW. Linux calls
+PREFETCHW 3dnowprefetch and has no flag name for PREFETCHWT1.
+
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
  arch/arm64/um/asm/cpufeatures.h | 11 +++++
  arch/um/kernel/Makefile         |  6 +++
- arch/um/kernel/um_arch.c        | 71 ++++++++++++++++++++++++++++++++-
- 3 files changed, 86 insertions(+), 2 deletions(-)
+ arch/um/kernel/um_arch.c        | 74 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 89 insertions(+), 2 deletions(-)
 
 diff --git a/arch/arm64/um/asm/cpufeatures.h b/arch/arm64/um/asm/cpufeatures.h
 index c224dfb5c3ac46768c8ac1e0304ee6224193df36..3cb07f3bc42f64756253629f30dd397b743396c6 100644
@@ -82,7 +85,7 @@ index e60afe7d2769b4eff2b235a90018a2a91076a75a..aebeb60d6df01013937cacf77c263fb8
  
  obj-$(CONFIG_BLK_DEV_INITRD) += initrd.o
 diff --git a/arch/um/kernel/um_arch.c b/arch/um/kernel/um_arch.c
-index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7c4eb4950 100644
+index a350b79721d49850c56f2e1f4868323504cf54c7..82c828fc3de960c5e6490cd1b011693721b9d02d 100644
 --- a/arch/um/kernel/um_arch.c
 +++ b/arch/um/kernel/um_arch.c
 @@ -88,7 +88,7 @@ static const char * __maybe_unused uml_cpu_model_name(void)
@@ -94,7 +97,7 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
  /*
   * arm64 userspace reads this file in arm64 Linux's format
   * (arch/arm64/kernel/cpuinfo.c), and software chooses its instructions from
-@@ -198,6 +198,60 @@ static void show_arm64_cpuinfo(struct seq_file *m, int cpu)
+@@ -198,6 +198,63 @@ static void show_arm64_cpuinfo(struct seq_file *m, int cpu)
  }
  #endif
  
@@ -110,7 +113,7 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
 + * among them: it comes from the emulator directly, so it is the one CPUID
 + * answer this file cannot get out of step with.
 + *
-+ * The capability words mirror darwin/cpu/x86_64/cpuid.hpp in the host emulator,
++ * The capability words mirror darwin/cpu/x86_64/cpuid.cpp in the host emulator,
 + * as the arm64 slices mirror the emulator's MIDR_EL1, and the host's
 + * x86-64-gadget-bootstrap test fails if that table and the gadget ever
 + * disagree.  The indices are the x86 capability words that
@@ -122,6 +125,7 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
 +#define UML_X86_CAPABILITY_1_ECX		4
 +#define UML_X86_CAPABILITY_8000_0001_ECX	6
 +#define UML_X86_CAPABILITY_7_0_EBX		9
++#define UML_X86_CAPABILITY_0D_1_EAX		10
 +#define UML_X86_CAPABILITY_7_1_EAX		12
 +#define UML_X86_CAPABILITY_7_ECX		16
 +#define UML_X86_CAPABILITY_7_EDX		18
@@ -142,9 +146,11 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
 +	capability[UML_X86_CAPABILITY_7_0_EBX] = 0x218c0329;
 +	/* CPUID leaf 7 subleaf 1 EAX: AVX-VNNI, bit 4. */
 +	capability[UML_X86_CAPABILITY_7_1_EAX] = 0x00000010;
-+	capability[UML_X86_CAPABILITY_7_ECX] = 0x00400000;
++	capability[UML_X86_CAPABILITY_0D_1_EAX] = 0x00000001;
++	/* Includes unnamed bit 0 (PREFETCHWT1). */
++	capability[UML_X86_CAPABILITY_7_ECX] = 0x00400001;
 +	capability[UML_X86_CAPABILITY_7_EDX] = 0x00000010;
-+	capability[UML_X86_CAPABILITY_8000_0001_ECX] = 0x00000020;
++	capability[UML_X86_CAPABILITY_8000_0001_ECX] = 0x00000121;
 +	capability[UML_X86_CAPABILITY_8000_0001_EDX] = 0x20100800;
 +	/* CPUID leaf 1 EBX 0x00000800 reports the CLFLUSH line as eight
 +	 * eight-byte units, so the cache line this CPU describes is 64 bytes. */
@@ -155,7 +161,7 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
  static int show_cpuinfo(struct seq_file *m, void *v)
  {
  	int i = 0;
-@@ -208,12 +262,21 @@ static int show_cpuinfo(struct seq_file *m, void *v)
+@@ -208,12 +265,21 @@ static int show_cpuinfo(struct seq_file *m, void *v)
  		return 0;
  #endif
  
@@ -178,7 +184,7 @@ index a350b79721d49850c56f2e1f4868323504cf54c7..fa4c6e480ec9a0206c07dbefbc3cb3a7
  	seq_printf(m, "mode\t\t: skas\n");
  	seq_printf(m, "host\t\t: %s\n", host_info);
  	seq_printf(m, "fpu\t\t: %s\n", str_yes_no(cpu_has(&boot_cpu_data, X86_FEATURE_FPU)));
-@@ -564,7 +627,11 @@ int __init __no_stack_protector linux_main(int argc, char **argv, char **envp)
+@@ -564,7 +630,11 @@ int __init __no_stack_protector linux_main(int argc, char **argv, char **envp)
  	/* OS sanity checks that need to happen before the kernel runs */
  	os_early_checks();
  

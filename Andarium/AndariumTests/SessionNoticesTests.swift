@@ -36,24 +36,12 @@ private let retiredMemoryWords = ["Memory is critically low", "iOS may close And
 /// finds none and the tests fail, for they check nothing then.
 @MainActor
 struct SessionNoticesTests {
-    private func find(in node: NSObject, depth: Int = 0, _ match: (NSObject) -> Bool) -> NSObject? {
-        if match(node) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = find(in: child, depth: depth + 1, match) { return found }
-        }
-        return nil
+    private func find(in node: NSObject, _ match: (NSObject) -> Bool) -> NSObject? {
+        ScreenTree.first(in: node, where: match)
     }
 
-    private func all(in node: NSObject, depth: Int = 0, _ match: (NSObject) -> Bool) -> [NSObject] {
-        guard depth < 64 else { return [] }
-        var found = match(node) ? [node] : []
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children { found += all(in: child, depth: depth + 1, match) }
-        return found
+    private func all(in node: NSObject, _ match: (NSObject) -> Bool) -> [NSObject] {
+        ScreenTree.nodes(in: node).filter(match)
     }
 
     private func identifier(of node: NSObject) -> String? {
@@ -149,7 +137,7 @@ struct SessionNoticesTests {
     /// with the code that shows it.
     @Test func noWordsForMemoryPressureAreInTheApplicationInAnyLanguage() throws {
         let languages = Bundle.main.localizations.filter { $0 != "Base" }
-        #expect(languages.contains("zh-Hans") && languages.contains("zh-Hant") && languages.contains("ja"), "\(languages)")
+        #expect(["ja", "zh-Hans", "zh-Hant", "es"].allSatisfy(languages.contains), "\(languages)")
         for language in languages {
             let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"), "\(language)")
             let strings = try #require(Bundle(path: path), "\(language)")

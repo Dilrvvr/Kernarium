@@ -71,9 +71,7 @@ def rotate_right(value: int, amount: int, width: int = 32) -> int:
 
 class Evaluator:
     def __init__(self, fields, thumb: bool, it_state: int, features: set[str]):
-        self.fields = {
-            name: Bits(width, 0) for name, (_low, width) in fields.items()
-        }
+        self.fields = {name: Bits(width, 0) for name, (_low, width) in fields.items()}
         self.thumb = thumb
         self.it_active = (it_state & 0xF) != 0
         self.it_last = (it_state & 0xF) == 8
@@ -318,8 +316,12 @@ class Evaluator:
             width = to_int(self.expr(params[0])) if params else hint.width
             return Bits(width, vfp_expand_imm(to_int(self.expr(args[0])), width))
         if name == "FPDecodeRM":
-            return ("FPRounding_TIEAWAY", "FPRounding_TIEEVEN", "FPRounding_POSINF",
-                    "FPRounding_NEGINF")[to_int(self.expr(args[0]))]
+            return (
+                "FPRounding_TIEAWAY",
+                "FPRounding_TIEEVEN",
+                "FPRounding_POSINF",
+                "FPRounding_NEGINF",
+            )[to_int(self.expr(args[0]))]
         raise EvalError(f"unsupported function {name}")
 
     @staticmethod
@@ -334,8 +336,7 @@ class Evaluator:
         byte = imm12 & 0xFF
         if imm12 >> 10 & 3 == 0:
             selector = imm12 >> 8 & 3
-            value = (byte, byte << 16 | byte, byte << 24 | byte << 8,
-                     byte * 0x01010101)[selector]
+            value = (byte, byte << 16 | byte, byte << 24 | byte << 8, byte * 0x01010101)[selector]
             return Bits(32, value), Carry(0, True)
         unrotated = 0x80 | (imm12 & 0x7F)
         result = rotate_right(unrotated, imm12 >> 7 & 0x1F)

@@ -95,14 +95,12 @@ def arguments() -> argparse.Namespace:
     parser.add_argument(
         "--bindings",
         type=Path,
-        default=repository
-        / "tests/unit/arm64/a64_instruction_evidence_bindings.tsv",
+        default=repository / "tests/unit/arm64/a64_instruction_evidence_bindings.tsv",
     )
     parser.add_argument(
         "--variant-contracts",
         type=Path,
-        default=repository
-        / "tests/unit/arm64/a64_instruction_variant_contracts.tsv",
+        default=repository / "tests/unit/arm64/a64_instruction_variant_contracts.tsv",
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--llvm-mc", type=Path)
@@ -115,9 +113,7 @@ def read_tsv(path: Path, columns: list[str]) -> list[dict[str, str]]:
     with path.open(encoding="utf-8", newline="") as source:
         reader = csv.DictReader(source, delimiter="\t")
         if reader.fieldnames != columns:
-            raise ValueError(
-                f"{path}: columns are {reader.fieldnames!r}, expected {columns!r}"
-            )
+            raise ValueError(f"{path}: columns are {reader.fieldnames!r}, expected {columns!r}")
         rows = list(reader)
     if not rows:
         raise ValueError(f"{path}: contains no rows")
@@ -130,18 +126,14 @@ def archive_root(
     workspace: BoundedWorkspace | None = None,
 ) -> Path:
     if archive.name != ARCHIVE_NAME:
-        raise ValueError(
-            f"architecture archive is {archive.name!r}, expected {ARCHIVE_NAME!r}"
-        )
+        raise ValueError(f"architecture archive is {archive.name!r}, expected {ARCHIVE_NAME!r}")
     digest_hash = hashlib.sha256()
     with archive.open("rb") as archive_input:
         for block in iter(lambda: archive_input.read(1024 * 1024), b""):
             digest_hash.update(block)
     digest = digest_hash.hexdigest()
     if digest != ARCHIVE_SHA256:
-        raise ValueError(
-            f"{archive}: SHA-256 is {digest}, expected pinned {ARCHIVE_SHA256}"
-        )
+        raise ValueError(f"{archive}: SHA-256 is {digest}, expected pinned {ARCHIVE_SHA256}")
     expected_root = f"ISA_A64_xml_A_profile-{RELEASE}"
     with tarfile.open(archive, "r:gz") as source:
         members = source.getmembers()
@@ -156,9 +148,7 @@ def archive_root(
                 f"ISA_A64_xml_A_profile-{RELEASE}_relnote.html",
                 "ISA_A64_xml_A_profile-2026-03",
             }:
-                raise ValueError(
-                    f"{archive}: unexpected top-level member {member.name!r}"
-                )
+                raise ValueError(f"{archive}: unexpected top-level member {member.name!r}")
             if member.issym() or member.islnk():
                 raise ValueError(f"{archive}: link member is not accepted")
         if workspace is not None:
@@ -182,8 +172,7 @@ def exact_features(value: str) -> frozenset[str]:
 
 def format_alternatives(alternatives: set[frozenset[str]]) -> str:
     terms = [
-        "baseline" if not features else "+".join(sorted(features))
-        for features in alternatives
+        "baseline" if not features else "+".join(sorted(features)) for features in alternatives
     ]
     return "|".join(sorted(terms))
 
@@ -203,9 +192,7 @@ def decoder_masks(
     batch = NEIGHBOR_BATCH_WORDS
     decoded_neighbors: list[str | None] = []
     for start in range(0, len(neighbors), batch):
-        decoded_neighbors += decoder_opcodes(
-            tool, neighbors[start : start + batch], runner=runner
-        )
+        decoded_neighbors += decoder_opcodes(tool, neighbors[start : start + batch], runner=runner)
     result: list[tuple[int, int]] = []
     for row_index, (word, opcode) in enumerate(zip(words, opcodes)):
         mask = 0
@@ -234,9 +221,7 @@ def reviewed_contract(
     if matches:
         specificity = max(int(row["encoding_mask"], 16).bit_count() for row in matches)
         matches = [
-            row
-            for row in matches
-            if int(row["encoding_mask"], 16).bit_count() == specificity
+            row for row in matches if int(row["encoding_mask"], 16).bit_count() == specificity
         ]
     if len(matches) > 1:
         raise ValueError(
@@ -258,28 +243,17 @@ def generate(
     opcodes = decoder_opcodes(tool, words, runner=runner)
     masks = decoder_masks(tool, words, opcodes, runner)
     result: list[dict[str, str]] = []
-    for binding, word, opcode, (mask, value) in zip(
-        bindings, words, opcodes, masks
-    ):
-        official_section, official_form, _official_file = catalog.stable_form(
-            binding["stable_id"]
-        )
-        if (
-            binding["section"] != official_section
-            or binding["architectural_form"] != official_form
-        ):
+    for binding, word, opcode, (mask, value) in zip(bindings, words, opcodes, masks):
+        official_section, official_form, _official_file = catalog.stable_form(binding["stable_id"])
+        if binding["section"] != official_section or binding["architectural_form"] != official_form:
             raise ValueError(
                 f"{binding['stable_id']}: binding names "
                 f"{binding['section']} {binding['architectural_form']!r}, "
                 "but the official Arm XML index names "
                 f"{official_section} {official_form!r}"
             )
-        variant = catalog.resolve(
-            binding["section"], binding["architectural_form"], word
-        )
-        alternatives = feature_alternatives(
-            variant.feature_expressions, variant.file
-        )
+        variant = catalog.resolve(binding["section"], binding["architectural_form"], word)
+        alternatives = feature_alternatives(variant.feature_expressions, variant.file)
         required = exact_features(binding["native_required_features"])
         if required not in alternatives:
             raise ValueError(
@@ -298,19 +272,14 @@ def generate(
         else:
             decoder_opcode = opcode
             if reviewed is not None and (
-                reviewed["validity"] != "valid"
-                or reviewed["decoder_opcode"] != opcode
+                reviewed["validity"] != "valid" or reviewed["decoder_opcode"] != opcode
             ):
                 raise ValueError(
                     f"{binding['stable_id']} {word:08x}: LLVM validity/opcode "
                     "disagrees with the independently reviewed contract"
                 )
-        allocation_mask = (
-            int(reviewed["encoding_mask"], 16) if reviewed is not None else mask
-        )
-        allocation_value = (
-            int(reviewed["encoding_value"], 16) if reviewed is not None else value
-        )
+        allocation_mask = int(reviewed["encoding_mask"], 16) if reviewed is not None else mask
+        allocation_value = int(reviewed["encoding_value"], 16) if reviewed is not None else value
         result.append(
             {
                 "stable_id": binding["stable_id"],
@@ -320,9 +289,7 @@ def generate(
                 "architecture_file": variant.file,
                 "architecture_encoding": variant.encoding,
                 "architecture_form_encoding_count": str(
-                    catalog.encoding_count(
-                        binding["section"], binding["architectural_form"]
-                    )
+                    catalog.encoding_count(binding["section"], binding["architectural_form"])
                 ),
                 "architecture_mask": f"{variant.mask:08x}",
                 "architecture_value": f"{variant.value:08x}",
@@ -330,13 +297,8 @@ def generate(
                     constraint.text() for constraint in variant.constraints
                 )
                 or "none",
-                "architecture_features": ";".join(
-                    variant.feature_expressions
-                )
-                or "baseline",
-                "architecture_native_feature_alternatives": (
-                    format_alternatives(alternatives)
-                ),
+                "architecture_features": ";".join(variant.feature_expressions) or "baseline",
+                "architecture_native_feature_alternatives": (format_alternatives(alternatives)),
                 "decoder_opcode": decoder_opcode,
                 "decoder_mask": f"{mask:08x}",
                 "decoder_value": f"{value:08x}",
@@ -386,9 +348,7 @@ def main() -> int:
             decoder_oracle,
             runner.run,
         )
-    publication.publish_tsvs(
-        [(publication.targets[0], OUTPUT_COLUMNS, rows)]
-    )
+    publication.publish_tsvs([(publication.targets[0], OUTPUT_COLUMNS, rows)])
     print(
         f"A64 official allocation oracle generated: {len(rows)} bindings, "
         f"{SOURCE_ORACLE}, {decoder_oracle}; wrote {options.output}"

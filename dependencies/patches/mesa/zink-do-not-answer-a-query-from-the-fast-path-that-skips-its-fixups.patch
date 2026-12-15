@@ -1,31 +1,34 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Wed, 16 Sep 2026 15:15:23 +0900
+Date: Thu, 3 Dec 2026 21:17:44 +0900
 Subject: [PATCH] zink: do not answer a query from the fast path that skips its
  fixups
 
-zink_get_query_result() has a non-blocking shortcut that reads one Vulkan
-query straight into the result and returns, taken once a caller has polled
-the same query object NOWAIT_CHECK_THRESHOLD times without the batch being
-known complete.  zink_get_query_result_resource() has the same shortcut for
-query buffer objects.  Both bypass check_query_results(), which is where a
-query's starts are summed and where GL_VERTICES_SUBMITTED_ARB is halved for
-a start that recorded a GL_LINE_LOOP draw -- the primitive is decomposed
-into twice as many line vertices before the driver sees it, so the raw
-Vulkan counter is double what the API submitted.
+zink_get_query_result() has a non-blocking shortcut that reads one
+Vulkan query straight into the result and returns, taken once a caller
+has polled the same query object NOWAIT_CHECK_THRESHOLD times without
+the batch being known complete.  zink_get_query_result_resource() has
+the same shortcut for query buffer objects.  Both bypass
+check_query_results(), which is where a query's starts are summed and
+where GL_VERTICES_SUBMITTED_ARB is halved for a start that recorded a
+GL_LINE_LOOP draw -- the primitive is decomposed into twice as many line
+vertices before the driver sees it, so the raw Vulkan counter is double
+what the API submitted.
 
-The shortcut is therefore only correct when check_query_results() would do
-nothing but hand back that one value.  Require exactly one start, so a query
-split across starts is still summed, and refuse it for a vertices query any
-of whose starts carries the line-loop flag.  Only the vertices query is ever
-stamped with that flag, so no other query type changes path.
+The shortcut is therefore only correct when check_query_results() would
+do nothing but hand back that one value.  Require exactly one start, so
+a query split across starts is still summed, and refuse it for a
+vertices query any of whose starts carries the line-loop flag.  Only the
+vertices query is ever stamped with that flag, so no other query type
+changes path.
 
 Found through KHR-GL46.pipeline_statistics_query_tests_ARB.functional_
-primitives_vertices_submitted_and_clipping_input_output_primitives, which
-reported exactly twice the submitted vertices for GL_LINE_LOOP on five to
-seven of its queries per run, on a different set of draw entry points every
-time.  The draw entry point was never relevant: what varied was whether the
-poll counter had reached the threshold before the batch completed.
+primitives_vertices_submitted_and_clipping_input_output_primitives,
+which reported exactly twice the submitted vertices for GL_LINE_LOOP on
+five to seven of its queries per run, on a different set of draw entry
+points every time.  The draw entry point was never relevant: what varied
+was whether the poll counter had reached the threshold before the batch
+completed.
 ---
  src/gallium/drivers/zink/zink_query.c | 32 ++++++++++++++++++++++++---
  1 file changed, 29 insertions(+), 3 deletions(-)

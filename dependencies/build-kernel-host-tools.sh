@@ -16,21 +16,19 @@ WORK_ROOT=${UML_KERNEL_HOST_TOOLS_BUILD_ROOT:-"$ROOT_DIR/.build/dependency-build
 ARCHIVE_MANIFEST="$ROOT_DIR/dependencies/kernel-host-tools/archives.tsv"
 VERIFY_SCRIPT="$ROOT_DIR/dependencies/cmake/VerifyKernelHostToolsPrefix.cmake"
 DARWIN_HOST="$ROOT_DIR/kernel/mainline-6.18/build/toolchain/darwin-host"
-UAPI_ARCHIVE_NAME=linux-libc-dev_6.12.113-1_all.deb
+UAPI_ARCHIVE_NAME=linux-libc-dev_6.12.118-1_all.deb
 JOBS=${UML_KERNEL_HOST_TOOLS_JOBS:-8}
 # The tools run only on the kernel build host. elfutils calls strchrnul, which
 # Darwin provides from macOS 15.4.
 DEPLOYMENT_TARGET=15.4
 VERIFY_ONLY=0
 
-fail()
-{
+fail() {
 	printf '%s\n' "dependencies/build-kernel-host-tools.sh: $*" >&2
 	exit 1
 }
 
-usage()
-{
+usage() {
 	printf '%s\n' \
 		"Usage: dependencies/build-kernel-host-tools.sh [options]" \
 		"" \
@@ -79,7 +77,7 @@ while [ "$#" -gt 0 ]; do
 		VERIFY_ONLY=1
 		shift
 		;;
-	-h|--help)
+	-h | --help)
 		usage
 		exit 0
 		;;
@@ -88,12 +86,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$JOBS" in
-''|*[!0-9]*) fail "jobs must be a positive integer" ;;
+'' | *[!0-9]*) fail "jobs must be a positive integer" ;;
 esac
 [ "$JOBS" -gt 0 ] || fail "jobs must be a positive integer"
 [ "$(uname -s)" = Darwin ] || fail "the kernel host tools are built on macOS"
 case "$(uname -m)" in
-arm64|aarch64) ;;
+arm64 | aarch64) ;;
 *) fail "the kernel host tools require an arm64 host" ;;
 esac
 
@@ -112,8 +110,7 @@ elif [ "$VERIFY_ONLY" -eq 1 ]; then
 	fail "prefix to verify does not exist: $OUTPUT"
 fi
 
-verify_output()
-{
+verify_output() {
 	"$CMAKE" -DPREFIX="$1" -DSOURCE_ROOT="$ROOT_DIR" -P "$VERIFY_SCRIPT"
 }
 
@@ -164,8 +161,7 @@ OUTPUT_PARENT=$(CDPATH= cd -- "$OUTPUT_PARENT" && pwd -P)
 OUTPUT="$OUTPUT_PARENT/$(basename -- "$OUTPUT")"
 TEMP_ROOT=$(mktemp -d "$WORK_ROOT/source-build.XXXXXX")
 STAGE=$(mktemp -d "$OUTPUT_PARENT/.kernel-host-tools.XXXXXX")
-cleanup()
-{
+cleanup() {
 	if [ -n "${TEMP_ROOT:-}" ] && [ -d "$TEMP_ROOT" ]; then
 		"$CMAKE" -E remove_directory "$TEMP_ROOT"
 	fi
@@ -185,8 +181,7 @@ mkdir -p -- "$BOOTSTRAP" "$PRIVATE/include" "$PRIVATE/lib" "$UAPI_INCLUDE" \
 
 # Keep package managers, user caches, and ambient search paths out of every
 # configure step. Only explicitly passed prefixes are consulted.
-private_env()
-{
+private_env() {
 	env \
 		PATH="$BOOTSTRAP/bin:$PATH" \
 		CC="$CC" AR="$AR" RANLIB="$RANLIB" \
@@ -205,8 +200,7 @@ private_env()
 # Each step logs to a directory of this run's own below the work root. It
 # survives a failed build and is removed once the output is published.
 LOG_DIR=$(mktemp -d "$WORK_ROOT/logs.XXXXXX")
-logged()
-{
+logged() {
 	step=$1
 	shift
 	if ! "$@" >>"$LOG_DIR/$step.log" 2>&1; then
@@ -215,8 +209,7 @@ logged()
 	fi
 }
 
-copy_source()
-{
+copy_source() {
 	mkdir -p -- "$2"
 	"$RSYNC" -a --exclude=.git "$1/" "$2/"
 }
@@ -352,7 +345,7 @@ for header in elf.h gelf.h libelf.h nlist.h; do
 done
 cp "$PRIVATE/lib/libelf.a" "$STAGE/lib/libelf.a"
 sed -e 's|^prefix=.*$|prefix=${pcfiledir}/../..|' \
-	"$TEMP_ROOT/build/elfutils/config/libelf.pc" > "$STAGE/lib/pkgconfig/libelf.pc"
+	"$TEMP_ROOT/build/elfutils/config/libelf.pc" >"$STAGE/lib/pkgconfig/libelf.pc"
 
 PROVENANCE="$STAGE/share/uml-dependencies"
 mkdir -p -- "$PROVENANCE"
@@ -364,7 +357,7 @@ cp "$ARCHIVE_MANIFEST" "$PROVENANCE/kernel-host-tools-archives.tsv"
 		printf '%s\t%s\n' "$source" \
 			"$(git -C "$SOURCE_ROOT/$source" rev-parse 'HEAD^{tree}')"
 	done
-} > "$PROVENANCE/source-trees.tsv"
+} >"$PROVENANCE/source-trees.tsv"
 
 publish_verified "$STAGE" "$OUTPUT" verify_output "kernel host tools"
 "$CMAKE" -E remove_directory "$LOG_DIR"

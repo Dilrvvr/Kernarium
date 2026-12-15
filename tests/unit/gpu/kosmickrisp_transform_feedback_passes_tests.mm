@@ -66,6 +66,13 @@ constexpr auto kCompletionDeadline = std::chrono::seconds(30);
  * The variants record in 1, the long chain in 3 (its statistics query adds two
  * of its own); a driver that opens one per pass records hundreds. */
 constexpr uint32_t kMaxCommandBuffers = 4;
+/* Metal encoders of each kind beyond one per pass. A pass whose capture needs
+ * a compute encoder starts its render encoder after that compute and takes one
+ * encoder of each kind; the few more are a timestamp, a query or the heap
+ * resetting between two draws of a pass. A driver that starts the render
+ * encoder first and splits the pass around the compute takes three of each per
+ * pass: 388 for the 129-pass chain, against 131 and 133 here. */
+constexpr uint32_t kMaxEncodersBeyondPasses = 12;
 /* The largest allocator when the GPU is done with the recording. Command
  * storage still grows with the passes, at about 0.6 MiB a pass (a render and a
  * compute encoder that share a command buffer): the 129-pass chain holds 86
@@ -396,6 +403,13 @@ void check_spent(const char *what, const FeedbackChainConfig &config, const Spen
             std::string(what) + ": " + std::to_string(spent.commandBuffers) +
                 " Metal command buffers, over the bound of " +
                 std::to_string(kMaxCommandBuffers));
+    const uint32_t passes = config.steps + 1;
+    require(spent.renderEncoders <= passes + kMaxEncodersBeyondPasses &&
+                spent.computeEncoders <= passes + kMaxEncodersBeyondPasses,
+            std::string(what) + ": " + std::to_string(spent.renderEncoders) + " render and " +
+                std::to_string(spent.computeEncoders) + " compute encoders for " +
+                std::to_string(passes) + " passes, over " +
+                std::to_string(kMaxEncodersBeyondPasses) + " more than one of each per pass");
     require(spent.largestAllocator <= maxAllocatorBytes,
             std::string(what) + ": an allocator held " +
                 std::to_string(spent.largestAllocator >> 20) + " MiB when the GPU finished, over " +
@@ -494,6 +508,43 @@ int main(int argc, char **argv)
             Expect expect;
             expect.blueBackground = true;
             run_variant(context, "clear in pass", config, expect);
+        }
+
+        /* A clear that comes first starts a multisampled pass before the
+         * chain has bound any pipeline: the encoder takes the attachment's
+         * sample count, not a default one, and not the bound pipeline's,
+         * which is zero while none is bound. */
+        if (selected("multisampled clear first")) {
+            FeedbackChainConfig config = variant();
+            config.samples = VK_SAMPLE_COUNT_4_BIT;
+            config.passes[0] = {{Kind::Clear}, {Kind::Capture}};
+            Expect expect;
+            expect.blueBackground = true;
+            run_variant(context, "multisampled clear first", config, expect);
+        }
+        /* The same clear in the middle of the chain, after the pipelines of
+         * earlier passes: the encoder's sample count is the attachment's, not
+         * the last bound pipeline's. */
+        if (selected("multisampled clear in pass")) {
+            FeedbackChainConfig config = variant();
+            config.samples = VK_SAMPLE_COUNT_4_BIT;
+            config.passes[config.steps / 2] = {{Kind::Clear}, {Kind::Capture}};
+            Expect expect;
+            expect.blueBackground = true;
+            run_variant(context, "multisampled clear in pass", config, expect);
+        }
+
+        /* The same clear inside a statistics query that spans the chain: the
+         * clear is the driver's own draw, so it counts nothing, and the draws
+         * after it count as before. */
+        if (selected("clear in a statistics query") && statistics) {
+            FeedbackChainConfig config = variant();
+            config.statistics_query = true;
+            config.passes[config.steps / 2] = {{Kind::Clear}, {Kind::Capture}};
+            Expect expect;
+            expect.blueBackground = true;
+            expect.defaultChain = true;
+            run_variant(context, "clear in a statistics query", config, expect);
         }
 
         /* A timestamp of a render stage belongs to the pass's render encoder,

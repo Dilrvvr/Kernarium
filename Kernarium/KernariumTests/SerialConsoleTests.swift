@@ -103,7 +103,8 @@ struct SerialConsoleTests {
         )
         func search(_ node: UIView) -> UIButton? {
             if let button = node as? UIButton,
-               button.accessibilityLabel == label {
+                button.accessibilityLabel == label
+            {
                 return button
             }
             for child in node.subviews {
@@ -123,21 +124,23 @@ struct SerialConsoleTests {
         tolerance: Int = 24
     ) -> Int {
         guard let cgImage = image.cgImage,
-              let space = CGColorSpace(name: CGColorSpace.sRGB)
+            let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return 0 }
         let width = cgImage.width
         let height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
+            guard
+                let context = CGContext(
+                    data: buffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            else { return false }
             context.draw(
                 cgImage,
                 in: CGRect(x: 0, y: 0, width: width, height: height)
@@ -147,9 +150,9 @@ struct SerialConsoleTests {
         guard drawn else { return 0 }
         var count = 0
         for offset in stride(from: 0, to: pixels.count, by: 4)
-        where abs(Int(pixels[offset]) - Int(red)) <= tolerance &&
-            abs(Int(pixels[offset + 1]) - Int(green)) <= tolerance &&
-            abs(Int(pixels[offset + 2]) - Int(blue)) <= tolerance {
+        where abs(Int(pixels[offset]) - Int(red)) <= tolerance && abs(Int(pixels[offset + 1]) - Int(green)) <= tolerance
+            && abs(Int(pixels[offset + 2]) - Int(blue)) <= tolerance
+        {
             count += 1
         }
         return count
@@ -211,9 +214,8 @@ struct SerialConsoleTests {
         let lines = try await viewportLines(of: controller, once: "POSITIONED")
         try #require(lines.count >= 5)
         #expect(
-            lines[0].trimmingCharacters(in: .whitespaces) ==
-                "FIRST red \u{2713} \u{fc}n\u{ef}c\u{f8}d\u{e9} " +
-                "\u{65e5}\u{672c}\u{8a9e}"
+            lines[0].trimmingCharacters(in: .whitespaces) == "FIRST red \u{2713} \u{fc}n\u{ef}c\u{f8}d\u{e9} "
+                + "\u{65e5}\u{672c}\u{8a9e}"
         )
         #expect(lines[1].trimmingCharacters(in: .whitespaces) == "BEFORE-ATTACH")
         #expect(lines[4].hasPrefix("    POSITIONED"))
@@ -238,8 +240,7 @@ struct SerialConsoleTests {
         #expect(try await input(from: recorder, expecting: 1) == [0x0d])
         keyboard.insertText("\u{65e5}\u{672c}")
         #expect(
-            try await input(from: recorder, expecting: 6) ==
-                Array("\u{65e5}\u{672c}".utf8)
+            try await input(from: recorder, expecting: 6) == Array("\u{65e5}\u{672c}".utf8)
         )
 
         // Its accessory bar supplies the keys the software keyboard lacks.
@@ -253,8 +254,7 @@ struct SerialConsoleTests {
         ] {
             try accessoryButton(label, of: view).sendActions(for: .touchUpInside)
             #expect(
-                try await input(from: recorder, expecting: 3) ==
-                    Array("\u{1b}[\(final)".utf8),
+                try await input(from: recorder, expecting: 3) == Array("\u{1b}[\(final)".utf8),
                 "\(label)"
             )
         }
@@ -280,8 +280,7 @@ struct SerialConsoleTests {
         // which is what a serial getty accepts as Enter.
         keyboard.insertText("echo one\necho two\n")
         #expect(
-            try await input(from: recorder, expecting: 18) ==
-                Array("echo one\recho two\r".utf8)
+            try await input(from: recorder, expecting: 18) == Array("echo one\recho two\r".utf8)
         )
 
         // The guest's terminal modes decide the encoding: application
@@ -292,8 +291,7 @@ struct SerialConsoleTests {
         #expect(try await input(from: recorder, expecting: 3) == Array("\u{1b}OA".utf8))
         keyboard.insertText("a\nb")
         #expect(
-            try await input(from: recorder, expecting: 15) ==
-                Array("\u{1b}[200~a\nb\u{1b}[201~".utf8)
+            try await input(from: recorder, expecting: 15) == Array("\u{1b}[200~a\nb\u{1b}[201~".utf8)
         )
     }
 
@@ -318,22 +316,20 @@ struct SerialConsoleTests {
         let background = (41...47).map {
             "\u{1b}[\($0)m \($0) \u{1b}[0m"
         }.joined()
-        controller.receive(Data((
-            "\u{1b}[1mKernarium serial console\u{1b}[0m\r\n" +
-                foreground + "\r\n" + background + "\r\n" +
-                "\u{1b}[48;2;255;0;0m\(block)\u{1b}[0m 24-bit red\r\n" +
-                "\u{1b}[48;2;0;0;255m\(block)\u{1b}[0m 24-bit blue\r\n" +
-                "UTF-8 \u{2713} \u{65e5}\u{672c}\u{8a9e} " +
-                "\u{fc}n\u{ef}c\u{f8}d\u{e9}\r\n" +
-                "kernarium login: "
-        ).utf8))
+        controller.receive(
+            Data(
+                ("\u{1b}[1mKernarium serial console\u{1b}[0m\r\n" + foreground + "\r\n" + background + "\r\n"
+                    + "\u{1b}[48;2;255;0;0m\(block)\u{1b}[0m 24-bit red\r\n"
+                    + "\u{1b}[48;2;0;0;255m\(block)\u{1b}[0m 24-bit blue\r\n"
+                    + "UTF-8 \u{2713} \u{65e5}\u{672c}\u{8a9e} " + "\u{fc}n\u{ef}c\u{f8}d\u{e9}\r\n"
+                    + "kernarium login: ").utf8))
 
         var frame: UIImage?
         let drawn = try await eventually {
             guard let image = console.view.snapshotImage() else { return false }
             frame = image
-            return pixelCount(in: image, red: 255, green: 0, blue: 0) > 100 &&
-                pixelCount(in: image, red: 0, green: 0, blue: 255) > 100
+            return pixelCount(in: image, red: 255, green: 0, blue: 0) > 100
+                && pixelCount(in: image, red: 0, green: 0, blue: 255) > 100
         }
         if let png = frame?.pngData() {
             Attachment.record(png, named: "serial-console.png")
@@ -415,7 +411,8 @@ struct SerialConsoleTests {
         identifier: String? = nil
     ) -> TerminalView? {
         if let terminal = view as? TerminalView,
-           identifier == nil || terminal.accessibilityIdentifier == identifier {
+            identifier == nil || terminal.accessibilityIdentifier == identifier
+        {
             return terminal
         }
         for child in view.subviews {
@@ -485,11 +482,13 @@ struct SerialConsoleTests {
         #expect(try await eventually { terminal.surface != nil })
         let fullHeight = terminal.bounds.height
         var fullRows = 0
-        #expect(try await eventually {
-            fullRows = controller.session.readViewportText()?
-                .components(separatedBy: "\n").count ?? 0
-            return fullRows > 0
-        })
+        #expect(
+            try await eventually {
+                fullRows =
+                    controller.session.readViewportText()?
+                    .components(separatedBy: "\n").count ?? 0
+                return fullRows > 0
+            })
         #expect(terminal.becomeFirstResponder())
         let bar = try #require(terminal.inputAccessoryView, "the console has no key bar")
 
@@ -503,11 +502,9 @@ struct SerialConsoleTests {
             }
             let barFrame = bar.convert(bar.bounds, to: space)
             let terminalFrame = terminal.convert(terminal.bounds, to: space)
-            let hostBottom = root.convert(root.bounds, to: space).maxY -
-                root.safeAreaInsets.bottom
+            let hostBottom = root.convert(root.bounds, to: space).maxY - root.safeAreaInsets.bottom
             let expectedBottom = min(hostBottom, barFrame.minY)
-            geometry = "terminal \(terminalFrame), key bar \(barFrame), " +
-                "expected bottom \(expectedBottom)"
+            geometry = "terminal \(terminalFrame), key bar \(barFrame), " + "expected bottom \(expectedBottom)"
             return abs(terminalFrame.maxY - expectedBottom) <= 1
         }
         #expect(clear, "the console does not end at the key bar: \(geometry)")
@@ -519,7 +516,8 @@ struct SerialConsoleTests {
             var rows = fullRows
             #expect(
                 try await eventually {
-                    rows = controller.session.readViewportText()?
+                    rows =
+                        controller.session.readViewportText()?
                         .components(separatedBy: "\n").count ?? 0
                     return rows > 0 && rows < fullRows
                 },

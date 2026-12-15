@@ -1,38 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Tue, 29 Sep 2026 03:53:33 +0900
+Date: Thu, 3 Dec 2026 21:17:49 +0900
 Subject: [PATCH] kosmickrisp: give compare-exchange its strong semantics in
  MSL
 
-NIR's integer compare-exchange, like SPIR-V's OpAtomicCompareExchange, is
-strong: it stores whenever the value it read equals the comparison, so a
-caller that gets the comparison back knows it stored. Metal has only
-atomic_compare_exchange_weak_explicit, which may fail spuriously, and the
-translation kept a single attempt while returning only the value read. A
-spurious failure then reported that same value, and a caller could not tell
-it from a success: a compare-exchange loop took a slot it never wrote.
+NIR's integer compare-exchange, like SPIR-V's OpAtomicCompareExchange,
+is strong: it stores whenever the value it read equals the comparison,
+so a caller that gets the comparison back knows it stored. Metal has
+only atomic_compare_exchange_weak_explicit, which may fail spuriously,
+and the translation kept a single attempt while returning only the value
+read. A spurious failure then reported that same value, and a caller
+could not tell it from a success: a compare-exchange loop took a slot it
+never wrote.
 
 The integer form now retries while the exchange failed yet read the
-comparison, which makes the weak exchange strong. The float form compares
-bits, which `==` would not, and stays a single attempt with its text
-unchanged. The geometry heap's allocator, which reserves with a
+comparison, which makes the weak exchange strong. The float form
+compares bits, which `==` would not, and stays a single attempt with its
+text unchanged. The geometry heap's allocator, which reserves with a
 compare-exchange loop, relies on this. kosmickrisp_msl_compare_exchange
-translates a global compare-exchange and checks for the retry against the
-same comparison.
+translates a global compare-exchange and checks for the retry against
+the same comparison.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Register the MSL compare-exchange test in the current explicit compiler
+test list.
 ---
  src/kosmickrisp/compiler/nir_to_msl.c         | 26 ++++-
- src/kosmickrisp/vulkan/meson.build            |  1 +
+ src/kosmickrisp/vulkan/meson.build            | 14 +++
  .../vulkan/tests/test_msl_compare_exchange.c  | 95 +++++++++++++++++++
- 3 files changed, 118 insertions(+), 4 deletions(-)
+ 3 files changed, 131 insertions(+), 4 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_msl_compare_exchange.c
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index c9696a3a1e39c095624822797e6c74b179e758cd..91ed11fad6f28cc5309d3153403f26cb8807bc16 100644
+index 435b0485d7b3a10a6bd1068ac8e01d2a7add1e3f..ce9260f9bc8404fad7dcf3dc6395dc91f4439c20 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -1364,9 +1364,22 @@ atomic_swap_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
+@@ -1334,9 +1334,22 @@ atomic_swap_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
     const char *mem_order = "memory_order_relaxed";
     const char *type = msl_type_for_def(ctx->types, &instr->def);
  
@@ -55,9 +57,9 @@ index c9696a3a1e39c095624822797e6c74b179e758cd..91ed11fad6f28cc5309d3153403f26cb
 +   P(ctx, ";%s %s_explicit((%s atomic_%s*)", strong ? " } while (!" : "",
 +     atomic_op, scope, type);
     if (shared)
-       P(ctx, "&shared_data[");
+       P(ctx, "&shared_data[%u + ", nir_intrinsic_base(instr));
     src_to_msl(ctx, &instr->src[0]);
-@@ -1375,8 +1388,13 @@ atomic_swap_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
+@@ -1345,8 +1358,13 @@ atomic_swap_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr,
     P(ctx, ", ");
     P(ctx, "&ta%d, ", instr->def.index);
     src_to_msl(ctx, &instr->src[2]);
@@ -74,17 +76,30 @@ index c9696a3a1e39c095624822797e6c74b179e758cd..91ed11fad6f28cc5309d3153403f26cb
  
  static void
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index a2aaffb99a9e2d3000d64ae305a5cb7920808530..c48d776ff708e9247e3c5fabb623b8c01aa687d6 100644
+index f7f4a6c186ce2693d25a77f890980a304daed1ff..0b4489f6b057a4d0e5c31a3776532b9b13adaca6 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -724,6 +724,7 @@ if with_tests
-     '16bit_varying_io',
-     'msl_temporaries',
-     'msl_coherent_access',
-+    'msl_compare_exchange',
-     'subgroup_stages',
-   ]
-     test(
+@@ -846,6 +846,20 @@ if with_tests
+     suite : ['kosmickrisp'],
+   )
+ 
++  test(
++    'kosmickrisp_msl_compare_exchange',
++    executable(
++      'test_kosmickrisp_msl_compare_exchange',
++      files('tests/test_msl_compare_exchange.c'),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir,
++        idep_msl_to_nir,
++      ],
++    ),
++    suite : ['kosmickrisp'],
++  )
++
+   test(
+     'kosmickrisp_subgroup_stages',
+     executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_msl_compare_exchange.c b/src/kosmickrisp/vulkan/tests/test_msl_compare_exchange.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..10d6ba56724fd6f9d4f9177545fd4f8b02ec2a4a

@@ -24,9 +24,7 @@ from freshness import archive_or_skip, pinned_llvm_mc_or_skip, regenerate, run
 TABLES = Path(__file__).resolve().parents[3] / "tests/unit/arm64"
 GENERATORS = {
     "a64_instruction_allocations.tsv": "generate_a64_instruction_allocations.py",
-    "a64_instruction_decode_partitions.tsv": (
-        "generate_a64_instruction_decode_partitions.py"
-    ),
+    "a64_instruction_decode_partitions.tsv": ("generate_a64_instruction_decode_partitions.py"),
 }
 GENERATOR_TIMEOUT_SECONDS = 600
 
@@ -42,8 +40,7 @@ def main() -> int:
             arguments = ["--output", str(output / table)]
             if table == "a64_instruction_allocations.tsv":
                 arguments += ["--llvm-mc", str(tool)]
-            regenerate(generator, archive, arguments,
-                       GENERATOR_TIMEOUT_SECONDS)
+            regenerate(generator, archive, arguments, GENERATOR_TIMEOUT_SECONDS)
             if (output / table).read_bytes() != (TABLES / table).read_bytes():
                 stale.append(table)
     if stale:

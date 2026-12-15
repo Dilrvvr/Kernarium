@@ -6,5 +6,4 @@
 add_library(uml_bridge_abi INTERFACE)
 add_library(UML::BridgeAbi ALIAS uml_bridge_abi)
 uml_declare_architecture_target(uml_bridge_abi platform)
-target_include_directories(uml_bridge_abi INTERFACE
-    ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(uml_bridge_abi INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})

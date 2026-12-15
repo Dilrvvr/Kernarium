@@ -93,6 +93,11 @@
 			path = ../GuestHost/Sources;
 			sourceTree = "<group>";
 		};
+		D40000000000000000000002 /* GuestHostUI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = ../GuestHost/UI;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -137,6 +142,7 @@
 			children = (
 				8AF5E8D1302C966200B19616 /* Kernarium */,
 				D40000000000000000000001 /* GuestHost */,
+				D40000000000000000000002 /* GuestHostUI */,
 				D40000000000000000000011 /* Config */,
 				8AF5E8E1302C966400B19616 /* KernariumTests */,
 				8AF5E8EB302C966400B19616 /* KernariumUITests */,
@@ -193,6 +199,8 @@
 				8AF5E8CD302C966200B19616 /* Resources */,
 				A10000000000000000000020 /* Embed Frameworks */,
 				A10000000000000000000040 /* Embed KosmicKrisp (device only) */,
+				A10000000000000000000042 /* Embed Lavapipe (Simulator only) */,
+				A10000000000000000000043 /* Check no FEXCore */,
 			);
 			buildRules = (
 			);
@@ -201,6 +209,7 @@
 			fileSystemSynchronizedGroups = (
 				8AF5E8D1302C966200B19616 /* Kernarium */,
 				D40000000000000000000001 /* GuestHost */,
+				D40000000000000000000002 /* GuestHostUI */,
 			);
 			name = Kernarium;
 			packageProductDependencies = (
@@ -387,6 +396,25 @@
 			shellPath = /bin/sh;
 			shellScript = "\"$SRCROOT/scripts/embed-device-framework.sh\" \"$SRCROOT/../.build/kernarium-xcframeworks/KosmicKrisp.xcframework\"\n";
 		};
+		A10000000000000000000042 /* Embed Lavapipe (Simulator only) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed Lavapipe (Simulator only)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/scripts/embed-device-framework.sh\" --optional \"$SRCROOT/../.build/kernarium-xcframeworks/Lavapipe.xcframework\"\n";
+		};
 		A10000000000000000000041 /* Check Mac run location */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -405,6 +433,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-run-location.py\"\n";
+		};
+		A10000000000000000000043 /* Check no FEXCore */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Check no FEXCore";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "case \"$CONFIGURATION\" in Release) ;; *) exit 0 ;; esac\n[ \"$ACTION\" = install ] || exit 0\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-fexcore.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\" &&\n/usr/bin/env python3 -B \"$SRCROOT/../scripts/check-no-x86-engine.py\" \"$TARGET_BUILD_DIR/$WRAPPER_NAME\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -684,6 +731,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				"HEADER_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/../.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64/include";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
@@ -704,7 +752,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_OBJC_BRIDGING_HEADER = "Kernarium/Kernarium-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "KernariumTests/KernariumTests-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -719,6 +767,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				"HEADER_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/../.build/dependencies/apple-gpu-vulkan-experiment/ios-simulator-arm64/include";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
@@ -739,7 +788,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
-				SWIFT_OBJC_BRIDGING_HEADER = "Kernarium/Kernarium-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "KernariumTests/KernariumTests-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

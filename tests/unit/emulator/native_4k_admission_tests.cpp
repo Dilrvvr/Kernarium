@@ -4,6 +4,7 @@
 #include "emulator_test_support.hpp"
 #include "native_window_test_support.hpp"
 #include "require.hpp"
+#include "refused_device_run.hpp"
 #include "run_window_slot.hpp"
 #include "scratch_backing.hpp"
 #include "testing.hpp"
@@ -36,6 +37,7 @@ constexpr char admission_engine_argument[] = "--execution-engine=gadgets";
 
 using uml::testing::RunWindowSlot;
 using uml::testing::make_emulator;
+using uml::testing::refused_device_run;
 using uml::testing::require;
 
 struct KernelState final {
@@ -272,8 +274,7 @@ void test_queued_stop_cancels_and_retry_is_fresh(const RunWindowSlot &slot)
 	AdmissionHooks hooks{admission};
 	{
 		std::thread second{[&] {
-			status_b = uml_emulator_run(
-				handle_b.get(), 2, arguments, nullptr);
+			status_b = refused_device_run(handle_b.get(), arguments);
 			{
 				std::lock_guard lock{admission.mutex};
 				second_finished = true;
@@ -282,7 +283,9 @@ void test_queued_stop_cancels_and_retry_is_fresh(const RunWindowSlot &slot)
 		}};
 		require(wait_for_admission(admission),
 			"queued native run did not reach the process gate");
-		require(uml_emulator_run(handle_b.get(), 2, arguments, nullptr) ==
+		const char *duplicate[]{"native-4k-queued-duplicate",
+			admission_engine_argument};
+		require(refused_device_run(handle_b.get(), duplicate) ==
 				-UML_EMULATOR_RUNTIME_ERROR,
 			"same-handle queued duplicate did not fail fast");
 		uml_emulator_request_stop(handle_b.get());

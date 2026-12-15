@@ -15,6 +15,7 @@ window is an early end) is read from both sources and judged first, on every hos
 """
 
 from __future__ import annotations
+
 __import__("sys").dont_write_bytecode = True
 
 import pathlib
@@ -27,8 +28,18 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[2]
 HOLDER = REPOSITORY / "android" / "lineage-24" / "overlay" / "sms" / "listener" / "main.cpp"
-SERVICE = (REPOSITORY / "android" / "lineage-24" / "overlay" / "sms" / "src" / "android" / "kernarium" / "sms"
-           / "HostService.java")
+SERVICE = (
+    REPOSITORY
+    / "android"
+    / "lineage-24"
+    / "overlay"
+    / "sms"
+    / "src"
+    / "android"
+    / "kernarium"
+    / "sms"
+    / "HostService.java"
+)
 SUPPORT = HERE / "sms" / "holder"
 SKIP = 77
 SCENARIOS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12")
@@ -42,8 +53,10 @@ def idle_window_problem() -> str | None:
     if holder is None or service is None:
         return "the idle window is not where this test reads it: kIdleWindowMillis in the holder, IDLE_MILLIS in the service"
     if int(holder.group(1)) != int(service.group(1).replace("_", "")):
-        return (f"the holder's idle window is {holder.group(1)} ms and the service's is "
-                f"{service.group(1).replace('_', '')} ms: they must be one number")
+        return (
+            f"the holder's idle window is {holder.group(1)} ms and the service's is "
+            f"{service.group(1).replace('_', '')} ms: they must be one number"
+        )
     return None
 
 
@@ -51,14 +64,28 @@ def compiler() -> str | None:
     path = shutil.which("clang++")
     if path is None:
         return None
-    probe = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+    probe = subprocess.run(
+        [path, "--version"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     return path if probe.returncode == 0 else None
 
 
 def run(command: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True, timeout=timeout, check=False)
+    return subprocess.run(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 def main() -> int:
@@ -70,15 +97,24 @@ def main() -> int:
     if clang is None:
         print("SKIP: no C++ compiler (clang++) on PATH")
         return SKIP
-    flags = ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-include", str(SUPPORT / "prelude.h"),
-             f"-I{SUPPORT / 'stubs'}"]
+    flags = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-include",
+        str(SUPPORT / "prelude.h"),
+        f"-I{SUPPORT / 'stubs'}",
+    ]
     with tempfile.TemporaryDirectory(prefix="sms-holder-build-") as build:
         holder = pathlib.Path(build) / "holder.o"
         driver = pathlib.Path(build) / "driver.o"
         binary = pathlib.Path(build) / "holder_test"
-        for command in ([clang, *flags, "-Dmain=holder_main", "-c", str(HOLDER), "-o", str(holder)],
-                        [clang, *flags, "-c", str(SUPPORT / "holder_test.cpp"), "-o", str(driver)],
-                        [clang, str(holder), str(driver), "-o", str(binary), "-pthread"]):
+        for command in (
+            [clang, *flags, "-Dmain=holder_main", "-c", str(HOLDER), "-o", str(holder)],
+            [clang, *flags, "-c", str(SUPPORT / "holder_test.cpp"), "-o", str(driver)],
+            [clang, str(holder), str(driver), "-o", str(binary), "-pthread"],
+        ):
             built = run(command, 300)
             if built.returncode != 0:
                 print(f"FAIL: {' '.join(command[:2])} ...\n{built.stdout}", file=sys.stderr)
@@ -90,7 +126,10 @@ def main() -> int:
         if line.startswith(("PASS", "FAIL")):
             print(line)
     if ran.returncode != 0:
-        print(f"FAIL: the holder's scenarios exited {ran.returncode}:\n{ran.stdout[-3000:]}", file=sys.stderr)
+        print(
+            f"FAIL: the holder's scenarios exited {ran.returncode}:\n{ran.stdout[-3000:]}",
+            file=sys.stderr,
+        )
         return 1
     missing = [name for name in SCENARIOS if f"PASS {name}:" not in ran.stdout]
     if missing or not ran.stdout.rstrip().endswith("PASS"):

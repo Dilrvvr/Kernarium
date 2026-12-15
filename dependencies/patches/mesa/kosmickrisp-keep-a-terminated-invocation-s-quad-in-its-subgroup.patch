@@ -1,45 +1,51 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 17 Sep 2026 22:09:54 +0900
+Date: Thu, 3 Dec 2026 21:17:45 +0900
 Subject: [PATCH] kosmickrisp: keep a terminated invocation's quad in its
  subgroup
 
-A fragment shader that declares RequireFullQuadsKHR keeps every invocation of
-a quad, helper invocations included, active for the whole shader, so the
-ballots taken after an OpTerminateInvocation still have to count the helper
-lanes of a quad whose covered fragment has terminated. Metal does not: the
-driver lowers the terminate to discard_fragment() followed by a return, and
-discard_fragment() retires the whole 2x2 quad once it has taken the quad's
-last live fragment, after which its helper lanes stop answering the SIMD group
-functions the ballots are built from.
+A fragment shader that declares RequireFullQuadsKHR keeps every
+invocation of a quad, helper invocations included, active for the whole
+shader, so the ballots taken after an OpTerminateInvocation still have
+to count the helper lanes of a quad whose covered fragment has
+terminated. Metal does not: the driver lowers the terminate to
+discard_fragment() followed by a return, and discard_fragment() retires
+the whole 2x2 quad once it has taken the quad's last live fragment,
+after which its helper lanes stop answering the SIMD group functions the
+ballots are built from.
 
-dEQP-VK.reconvergence.terminate_invocation.bit_count fails on that. Its shader
-ballots the subgroup, ballots the invocations that are about to terminate,
-terminates them and ballots again, and requires the last two counts to add up
-to the first. Rendering the same shape over an 8x8 attachment on an Apple7 GPU
-under macOS 27.0 (build 26A428) gives a 32-lane subgroup whose ballot starts at
-0xffffffff with helpers 0x0e00e000; terminating the even lanes should leave
-0xaaaaaaaa but leaves 0xa0aa0aaa, having dropped lanes 13, 15, 25 and 27 - the
-helpers of the two quads whose only covered fragment terminated. The same shape
-drawn as one fully covering triangle, which has no helper lanes, is exact, and
-replacing the terminate with a plain early return keeps every lane, so it is
-the discard that retires the quad rather than the early exit.
+dEQP-VK.reconvergence.terminate_invocation.bit_count fails on that. Its
+shader ballots the subgroup, ballots the invocations that are about to
+terminate, terminates them and ballots again, and requires the last two
+counts to add up to the first. Rendering the same shape over an 8x8
+attachment on an Apple7 GPU under macOS 27.0 (build 26A428) gives a
+32-lane subgroup whose ballot starts at 0xffffffff with helpers
+0x0e00e000; terminating the even lanes should leave 0xaaaaaaaa but
+leaves 0xa0aa0aaa, having dropped lanes 13, 15, 25 and 27 - the helpers
+of the two quads whose only covered fragment terminated. The same shape
+drawn as one fully covering triangle, which has no helper lanes, is
+exact, and replacing the terminate with a plain early return keeps every
+lane, so it is the discard that retires the quad rather than the early
+exit.
 
-Give a terminating invocation a sample mask of zero and return instead. It
-writes no colour, depth, stencil or memory either way, it stops contributing to
-the group operations that follow because it has left the shader, and the quad
-keeps a lane inside the shader until the end, so its helpers stay in the SIMD
-group. Only a fragment shader that requires full quads and already carries the
-sample mask output that the full-quad lowering writes takes the new path; every
-other shader keeps discard_fragment().
+Give a terminating invocation a sample mask of zero and return instead.
+It writes no colour, depth, stencil or memory either way, it stops
+contributing to the group operations that follow because it has left the
+shader, and the quad keeps a lane inside the shader until the end, so
+its helpers stay in the SIMD group. Only a fragment shader that requires
+full quads and already carries the sample mask output that the full-quad
+lowering writes takes the new path; every other shader keeps
+discard_fragment().
 
-Covered by kosmickrisp_terminate_full_quads, which reproduces the loss with
-MESA_KK_DISABLE_WORKAROUNDS=19.
+Covered by kosmickrisp_terminate_full_quads, which reproduces the loss
+with MESA_KK_DISABLE_WORKAROUNDS=19.
 
-Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+Use the current MSL output naming API and supply a mask for the
+full-quad workaround where upstream does not create one.
 ---
  docs/drivers/kosmickrisp/workarounds.rst      |  43 ++
  src/kosmickrisp/compiler/nir_to_msl.c         |  37 +-
+ src/kosmickrisp/vulkan/kk_shader.c            |   7 +
  src/kosmickrisp/vulkan/meson.build            |  14 +
  .../terminate_full_quads_shaders/generate.sh  |   7 +
  .../terminate.frag                            |  40 ++
@@ -47,7 +53,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  .../terminate.vert                            |  14 +
  .../terminate.vert.h                          |  56 ++
  .../tests/test_terminate_full_quads.cpp       | 490 ++++++++++++++++++
- 9 files changed, 769 insertions(+), 4 deletions(-)
+ 10 files changed, 776 insertions(+), 4 deletions(-)
  create mode 100755 src/kosmickrisp/vulkan/tests/terminate_full_quads_shaders/generate.sh
  create mode 100644 src/kosmickrisp/vulkan/tests/terminate_full_quads_shaders/terminate.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/terminate_full_quads_shaders/terminate.frag.h
@@ -56,12 +62,12 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/test_terminate_full_quads.cpp
 
 diff --git a/docs/drivers/kosmickrisp/workarounds.rst b/docs/drivers/kosmickrisp/workarounds.rst
-index 60dada78662945fefca66d07fff714a353ff0e7c..d159845738a21e4c650d6e297393e06316794f8c 100644
+index 1bf93023bdb171873c141f059fe08ab004b20e69..94f316f0e269d6112d6365cccc92759cbee49517 100644
 --- a/docs/drivers/kosmickrisp/workarounds.rst
 +++ b/docs/drivers/kosmickrisp/workarounds.rst
-@@ -49,6 +49,49 @@ info on what was updated.
- Workarounds
- ===========
+@@ -85,6 +85,49 @@ pointer qualifier for application coherency as well.
+ | Log:
+ | 2026-09-12: Workaround implemented
  
 +KK_WORKAROUND_19
 +----------------
@@ -108,13 +114,13 @@ index 60dada78662945fefca66d07fff714a353ff0e7c..d159845738a21e4c650d6e297393e063
 +
  KK_WORKAROUND_18
  ----------------
- | macOS version: 27.0
+ | macOS version: 26.x
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index d77537c3ea6bf584640b043f0b0d553d144e35ad..a920e1d0375935d395c8a8e79c4ca0d5b6143520 100644
+index df6200a8bbde008472c36308a8efb634316ffadc..668fb7bc8dc6676bc1024a49381c8f99671f1d3c 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
-@@ -278,6 +278,37 @@ msl_coherent_workaround(const struct nir_to_msl_ctx *ctx,
-    return msl_instr_in_loop(instr);
+@@ -248,6 +248,37 @@ output_type(nir_shader *shader)
+    }
  }
  
 +/* KK_WORKAROUND_19 */
@@ -138,7 +144,7 @@ index d77537c3ea6bf584640b043f0b0d553d144e35ad..a920e1d0375935d395c8a8e79c4ca0d5
 +{
 +   if (msl_terminate_kills_samples(ctx)) {
 +      P_INDENT(ctx);
-+      msl_output_name(ctx, FRAG_RESULT_SAMPLE_MASK, 0u);
++      msl_output_name(ctx, FRAG_RESULT_SAMPLE_MASK, 0u, false);
 +      P(ctx, " = 0u;\n");
 +      P_IND(ctx, "return out;\n");
 +      return;
@@ -148,10 +154,10 @@ index d77537c3ea6bf584640b043f0b0d553d144e35ad..a920e1d0375935d395c8a8e79c4ca0d5
 +   P_IND(ctx, "return {};\n");
 +}
 +
- /* KK_WORKAROUND_17 */
+ /* KK_WORKAROUND_23 */
  static bool
  msl_coherent_scalar_is_atomic(const char *scalar_type)
-@@ -1797,16 +1828,14 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
+@@ -1775,16 +1806,14 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
        ctx->indentlevel--;
        break;
     case nir_intrinsic_terminate:
@@ -170,14 +176,32 @@ index d77537c3ea6bf584640b043f0b0d553d144e35ad..a920e1d0375935d395c8a8e79c4ca0d5
        ctx->indentlevel--;
        P_IND(ctx, "}\n");
        break;
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 4c8de001d277579028162d17f84ef70ceb7742a6..1a1e0017b3a1e6b8fdca54fd5020eead42ff7c07 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -692,6 +692,13 @@ kk_lower_fs(struct kk_device *dev, nir_shader *nir,
+          NIR_PASS(_, nir, msl_disable_triangle_merge);
+    }
+ 
++   /* KK_WORKAROUND_19: a terminating full-quad shader returns a zero
++    * sample mask instead of retiring the quad through discard_fragment(). */
++   if (nir->info.fs.require_full_quads &&
++       !(nir->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_SAMPLE_MASK)) &&
++       !(pdev->settings.disabled_workarounds & BITFIELD64_BIT(19)))
++      NIR_PASS(_, nir, msl_lower_static_sample_mask, UINT32_MAX);
++
+    /* KK_WORKAROUND_5 */
+    if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(5)))
+       NIR_PASS(_, nir, msl_nir_fake_guard_for_discards);
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index f7caab3f36b170636bc720d03ff5a9156bbc5211..5d84173db82fa02d10e172ef576aaabcdd9cc4f7 100644
+index f46979df28a02dacf2367db0ac93ce96ceae6c1c..05a74d38bef2b8642f48cced55baec83f89133b5 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -724,6 +724,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_terminate_full_quads',
 +      executable(
@@ -193,7 +217,7 @@ index f7caab3f36b170636bc720d03ff5a9156bbc5211..5d84173db82fa02d10e172ef576aaabc
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_max_varyings',
+       'kosmickrisp_address_binding_planes',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/terminate_full_quads_shaders/generate.sh b/src/kosmickrisp/vulkan/tests/terminate_full_quads_shaders/generate.sh
 new file mode 100755

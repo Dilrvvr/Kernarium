@@ -87,6 +87,9 @@ constexpr std::size_t maximum_t32_validation_units =
 constexpr std::uint64_t tag_key_mask =
 	(std::uint64_t{1} << gadget_cache::tag_owner_shift) - 1U;
 constexpr unsigned a64_key_bits = 47;
+static_assert(DARWIN_UML_GUEST_ADDRESS_LIMIT ==
+	(std::uint64_t{1} << a64_key_bits),
+	"every fetchable A64 PC fits in compact_tag_key");
 constexpr std::uint64_t aarch32_flag = std::uint64_t{1} << a64_key_bits;
 constexpr std::uint64_t thumb_flag = std::uint64_t{1} << (a64_key_bits - 1U);
 constexpr std::uint64_t aarch32_address_mask =
@@ -578,6 +581,29 @@ std::atomic<unsigned> stress_renewal_period{64};
 std::atomic<std::size_t> stress_live_spaces{};
 std::atomic<std::uint64_t> stress_closes{};
 std::atomic<std::uint64_t> stress_limbo_pushes{};
+thread_local std::size_t stress_release_locks{};
+thread_local stress::RetirementScan stress_retirement_scan{};
+thread_local unsigned stress_held_shard_locks{};
+
+class ShardMutex final {
+public:
+	void lock()
+	{
+		mutex_.lock();
+		++stress_held_shard_locks;
+	}
+
+	void unlock() noexcept
+	{
+		--stress_held_shard_locks;
+		mutex_.unlock();
+	}
+
+private:
+	std::mutex mutex_;
+};
+#else
+using ShardMutex = std::mutex;
 #endif
 
 [[nodiscard]] inline std::size_t renewal_floor() noexcept
@@ -900,34 +926,49 @@ public:
 	void release(Body *body, bool stale)
 	{
 		auto &shard = shard_of(body->guest_address);
-		const std::lock_guard guard{shard.mutex};
-		const auto number =
-			shard.links.find_number(body->guest_address);
-		auto *record =
-			number != 0 ? shard.links.record_at(number) : nullptr;
-		assert(body->holders != 0);
-		const bool last = --body->holders == 0;
-		if (record != nullptr) {
-			auto &companion = shard.links.companion_at(number);
-			if (companion.indexed() == body && (last || stale))
-				companion.set_indexed(nullptr);
+		{
+			const std::lock_guard guard{shard.mutex};
+#if UML_GADGET_SWEEP_STRESS
+			++stress_release_locks;
+#endif
+			if (!release_locked(shard, body, stale))
+				return;
 		}
-		if (!last)
-			return;
-		/* Only a body that leaves can leave a record nothing names. */
-		if (key_.owner != nullptr)
-			++departed_;
-		else
-			note_released(*body);
-		/* Nothing names it from here on; executors that loaded the
-		 * record before this may still be running it, so it waits for
-		 * them in limbo. */
-		if (record != nullptr && record->names(*body))
-			record->reset();
+		queue_released(body);
+	}
+
+	/* Only the last slot to let go can queue a body. The space's links
+	 * already leave it unreachable, but readers may still be in it. */
+	void queue_released(Body *body) noexcept
+	{
 #if UML_GADGET_SWEEP_STRESS
 		stress_limbo_pushes.fetch_add(1, std::memory_order_relaxed);
 #endif
 		limbo_.push(body);
+	}
+
+	static constexpr std::size_t shard_count = 8;
+
+	[[nodiscard]] static std::size_t body_shard(const Body &body) noexcept
+	{
+		return shard_index(body.guest_address);
+	}
+
+	template <typename Visit>
+	void release_shard(std::size_t index, Visit visit)
+	{
+		auto &shard = shards_[index];
+		std::unique_lock guard{shard.mutex, std::defer_lock};
+		visit([&](Body *body) {
+			assert(body_shard(*body) == index);
+			if (!guard.owns_lock()) {
+				guard.lock();
+#if UML_GADGET_SWEEP_STRESS
+				++stress_release_locks;
+#endif
+			}
+			return release_locked(shard, body, false);
+		});
 	}
 
 	/* Link the record for `pc` to `body`, which the caller holds and
@@ -1222,10 +1263,8 @@ public:
 #endif
 
 private:
-	static constexpr std::size_t shard_count = 8;
-
 	struct Shard final {
-		mutable std::mutex mutex;
+		mutable ShardMutex mutex;
 		/* These grow with the code the address space runs. The records
 		 * live in chunks, so each stays where translated link cells name
 		 * it, until a sweep of a private address space releases what
@@ -1237,6 +1276,34 @@ private:
 		std::vector<std::uint32_t> live_links;
 		std::vector<arm64::gadgets::IndirectLink *> live_indirect;
 	};
+
+	[[nodiscard]] bool release_locked(Shard &shard, Body *body, bool stale)
+	{
+		const auto number =
+			shard.links.find_number(body->guest_address);
+		auto *record =
+			number != 0 ? shard.links.record_at(number) : nullptr;
+		assert(body->holders != 0);
+		const bool last = --body->holders == 0;
+		if (record != nullptr) {
+			auto &companion = shard.links.companion_at(number);
+			if (companion.indexed() == body && (last || stale))
+				companion.set_indexed(nullptr);
+		}
+		if (!last)
+			return false;
+		/* Only a body that leaves can leave a record nothing names. */
+		if (key_.owner != nullptr)
+			++departed_;
+		else
+			note_released(*body);
+		/* Nothing names it from here on; executors that loaded the
+		 * record before this may still be running it, so it waits for
+		 * them in limbo. */
+		if (record != nullptr && record->names(*body))
+			record->reset();
+		return true;
+	}
 
 	[[nodiscard]] static std::size_t shard_index(std::uint64_t key) noexcept
 	{
@@ -2011,9 +2078,8 @@ public:
 		assert(state.changes == changes);
 		const auto tag = tag_of(pc);
 		/* Nothing is stored under a key with no compact form, which no
-		 * slot can name. The callers build such a key unlinked and run
-		 * it once (build_uncached()), so this only refuses one that
-		 * arrives anyway: the copy it hands back owns its words. */
+		 * slot can name: if one arrives anyway, hand back the unstored
+		 * copy that owns its words. */
 		if (tag == unmatchable_tag)
 			return result;
 		auto *body = state.space->publish(result, validation,
@@ -2313,10 +2379,10 @@ private:
 	 * buys nothing. The bodies stay as they are for the executors still
 	 * running the space, which may adopt one this cache held or release the
 	 * slot of one it shares; a count of holders above the slots that hold it
-	 * only keeps the body until the space goes. A space still open is let
-	 * go of body by body: it may stay in use and have its arena renewed,
-	 * which counts the bodies released. A generation the MMU destroyed is
-	 * never entered again, so its space is let go of like a doomed one.
+	 * only keeps the body until the space goes. An open space may stay in
+	 * use and have its arena renewed, which counts the bodies released.
+	 * A generation the MMU destroyed is never entered again, so its space
+	 * is let go of like a doomed one.
 	 *
 	 * The generation's number leaves the window's order unless `tombstone`
 	 * keeps its place there (leave_gone). A number in the order that names
@@ -2336,17 +2402,7 @@ private:
 		 * retirable again. */
 		window_.reserve_id();
 		const bool doomed = tombstone || space->doomed();
-		if (owner->second.slots_complete) {
-			for (const auto index : owner->second.slots)
-				release(slot_at(index), id, doomed);
-		} else {
-			for (auto &slab : slabs_) {
-				if (!slab)
-					continue;
-				for (auto &slot : slab->slots)
-					release(slot, id, doomed);
-			}
-		}
+		release_slots(owner->second, doomed);
 		if (link_memo_)
 			for (auto &entry : *link_memo_)
 				if (entry.generation == generation)
@@ -2373,21 +2429,129 @@ private:
 			SpaceRegistry::instance().close(&space);
 	}
 
-	/* Let go of the translation in `slot` if it is one of the address space
-	 * `owner`'s: the slot is emptied and, unless the space is `doomed`
-	 * (retire()), the space is told. */
-	void release(Slot &slot, std::uint16_t owner, bool doomed)
+	/* Group the retiring slots in place so concurrent executors can hand
+	 * off each shard lock once, instead of once per released body. */
+	void release_slots(Generation &state, bool doomed)
 	{
-		if (slot.body() == nullptr || slot.owner() != owner)
+		const auto id = state.id;
+		const auto held = [id](const Slot &slot) {
+			return slot.owner() == id && slot.body() != nullptr;
+		};
+		const auto visit_slabs = [this](auto visit) {
+			for (std::size_t slab = 0; slab < slab_count; ++slab) {
+				if (!slabs_[slab])
+					continue;
+				for (std::size_t offset = 0; offset < slab_slots;
+				     ++offset) {
+#if UML_GADGET_SWEEP_STRESS
+					++stress_retirement_scan.slots;
+					if (stress_held_shard_locks != 0)
+						++stress_retirement_scan.locked_slots;
+#endif
+					visit(static_cast<std::uint32_t>(
+						slab * slab_slots + offset));
+				}
+			}
+		};
+		if (doomed) {
+			const auto vacate = [&](auto index) {
+				auto &slot = slot_at(index);
+				if (held(slot)) {
+					note_retired_slot(slot);
+					slot.vacate();
+				}
+			};
+			if (state.slots_complete)
+				for (const auto index : state.slots)
+					vacate(index);
+			else
+				visit_slabs(vacate);
 			return;
+		}
+
+		auto &slots = state.slots;
+		if (!state.slots_complete) {
+			/* Build the list before taking any shard lock. Allocation
+			 * failure leaves the slots untouched for the old walk. */
+			try {
+				std::vector<std::uint32_t> found;
+				visit_slabs([&](auto index) {
+					const auto &slot = slot_at(index);
+					if (!held(slot))
+						return;
+#if UML_GADGET_SWEEP_STRESS
+					stress_retirement_scan.shards |=
+						1U << Space::body_shard(*slot.body());
+#endif
+					found.push_back(index);
+				});
+				slots = std::move(found);
+			} catch (const std::bad_alloc &) {
+				visit_slabs([&](auto index) {
+					auto &slot = slot_at(index);
+					if (held(slot)) {
+						note_retired_slot(slot);
+						state.space->release(slot.body(), false);
+						slot.vacate();
+					}
+				});
+				return;
+			}
+		} else {
+			std::erase_if(slots, [&](auto index) {
+				return !held(slot_at(index));
+			});
+		}
+
+#if UML_GADGET_CACHE_CENSUS
+		/* Record each occupied slot once, before taking a shard lock:
+		 * departure history can allocate. */
+		std::sort(slots.begin(), slots.end());
+		slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+		for (const auto index : slots)
+			note_retired_slot(slot_at(index));
+#endif
+
+		auto first = slots.begin();
+		const auto end = slots.end();
+		for (std::size_t shard = 0; shard < Space::shard_count; ++shard) {
+			const auto last = std::partition(first, end, [&](auto index) {
+				return Space::body_shard(*slot_at(index).body()) == shard;
+			});
+			auto queued = first;
+			state.space->release_shard(shard, [&](auto release) {
+				for (auto entry = first; entry != last; ++entry) {
+					auto &slot = slot_at(*entry);
+					/* The slot list can name a slot twice. */
+					if (!held(slot))
+						continue;
+					if (release(slot.body())) {
+						/* Reuse the retired slot and list entry
+						 * to carry the body to limbo after unlock. */
+						slot.tag = 0;
+						*queued++ = *entry;
+					} else {
+						slot.vacate();
+					}
+				}
+			});
+			for (; first != queued; ++first) {
+				auto &slot = slot_at(*first);
+				auto *body = slot.body();
+				slot.vacate();
+				state.space->queue_released(body);
+			}
+			first = last;
+		}
+	}
+
+	void note_retired_slot([[maybe_unused]] const Slot &slot) noexcept
+	{
 #if UML_GADGET_CACHE_CENSUS
 		history_.depart(generation_of(slot), slot.key(),
 			body_digest(*slot.body()), body_bytes(*slot.body()),
 			census::Departure::retired);
 #endif
-		if (!doomed)
-			space_of(slot).release(slot.body(), false);
-		slot.vacate();
 	}
 
 	/* The address space a slot's translation belongs to. */
@@ -3187,18 +3351,6 @@ std::optional<BuildResult> GadgetExecutor::find(
 
 namespace {
 
-/* The translation of a key no slot can name (compact_tag_key), built for one
- * run: unlinked, so that it makes no link record or indirect site in its
- * address space, which nothing would ever sweep or charge against the budget,
- * and in memory of its own, which its caller drops with it. */
-[[nodiscard]] BuildResult build_uncached(std::uint64_t pc,
-	std::span<const std::uint32_t> window,
-	const arm64::gadgets::BuildOptions &options)
-{
-	return arm64::gadgets::Builder{}.build(pc, window, {},
-		std::pmr::get_default_resource(), {}, options);
-}
-
 /* A store whose link sweep released records may have released one the return
  * ring names. The ring only predicts, so it starts again empty. */
 void forget_returns(arm64::CpuState &cpu) noexcept
@@ -3232,7 +3384,11 @@ void note_exit_histogram(GadgetCacheDiagnostics &d, Programs &programs,
 		if ((d.exits_indirect_miss & 4095) == 0)
 			d.miss_by_site_targets = programs.miss_distribution();
 	}
-	else if (executed >= 4096)
+	else if (executed + block_instruction_count >= 4096)
+		/* The chain-limit exit stops before the successor and reports only
+		 * what ran, so it sits within one block of 4096. Any other
+		 * continued exit that ends in that last block-sized interval, an
+		 * unlinked one or a linked FPCR-enable one, is counted with it. */
 		++d.exits_chain_limit;
 	else
 		++d.exits_unlinked;
@@ -3248,8 +3404,7 @@ void note_exit_histogram(GadgetCacheDiagnostics &d, Programs &programs,
 BuildResult GadgetExecutor::translate(
 	std::uint64_t pc, std::span<const std::uint32_t> window)
 {
-	if (compact_tag_key(pc) == unmatchable_tag)
-		return build_uncached(pc, window, build_options_);
+	assert(compact_tag_key(pc) != unmatchable_tag);
 	const auto decoded = arm64::gadgets::Builder{}.build(
 		pc, window,
 		[this](std::uint64_t target) {
@@ -3606,25 +3761,22 @@ std::optional<::uml::cpu::EngineEvent> GadgetExecutor::run_aot(
 		++cache_diagnostics_.translations;
 		auto options = build_options_;
 		options.svcr = mode;
-		if (compact_tag_key(cpu.pc) == unmatchable_tag) {
-			selected.emplace(build_uncached(cpu.pc, window, options));
-		} else {
-			const auto decoded = arm64::gadgets::Builder{}.build(
-				cpu.pc, window,
-				[&programs](std::uint64_t target) {
-					return programs.link(target);
-				},
-				programs.program_storage(),
-				[&programs](std::uint64_t source_pc) {
-					return programs.indirect_link(source_pc);
-				},
-				options);
-			const auto sweeps = cache_diagnostics_.link_sweeps;
-			selected.emplace(programs.store(cpu.pc, decoded, window,
-				code_changes, cache_diagnostics_));
-			if (cache_diagnostics_.link_sweeps != sweeps)
-				forget_returns(cpu);
-		}
+		assert(compact_tag_key(cpu.pc) != unmatchable_tag);
+		const auto decoded = arm64::gadgets::Builder{}.build(
+			cpu.pc, window,
+			[&programs](std::uint64_t target) {
+				return programs.link(target);
+			},
+			programs.program_storage(),
+			[&programs](std::uint64_t source_pc) {
+				return programs.indirect_link(source_pc);
+			},
+			options);
+		const auto sweeps = cache_diagnostics_.link_sweeps;
+		selected.emplace(programs.store(cpu.pc, decoded, window,
+			code_changes, cache_diagnostics_));
+		if (cache_diagnostics_.link_sweeps != sweeps)
+			forget_returns(cpu);
 	}
 	const auto &built = *selected;
 	if (built.program.instruction_count() == 0) {
@@ -4066,6 +4218,16 @@ std::uint64_t closes() noexcept
 std::uint64_t limbo_pushes() noexcept
 {
 	return stress_limbo_pushes.load(std::memory_order_relaxed);
+}
+
+std::size_t release_locks() noexcept
+{
+	return stress_release_locks;
+}
+
+RetirementScan take_retirement_scan() noexcept
+{
+	return std::exchange(stress_retirement_scan, {});
 }
 
 void set_renewal_period(unsigned stores) noexcept

@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 23:35:34 +0900
+Subject: [PATCH] kosmickrisp: bound and release command pool storage
+
+A command pool never initialized the count of storage buffers it caches,
+let it reach one past its limit, and kept the cached storage when a reset
+released resources. Start the count at zero, keep it exact when the
+cache is emptied, bound the cache at its limit, and let a reset that
+releases resources trim the pool's free command buffers and give back
+its cached storage.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_cmd_pool.c          |   8 +-
+ src/kosmickrisp/vulkan/meson.build            |  23 ++
+ .../vulkan/tests/test_command_pool_release.c  | 201 ++++++++++++++++++
+ 3 files changed, 231 insertions(+), 1 deletion(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_command_pool_release.c
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+index e2c2fc81d2f31fcce8411f4f3e190062757746f1..d478b8cb80fc74059245977c110161d9bcf86b3a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -51,6 +51,7 @@ kk_cmd_pool_destroy_bos(struct kk_cmd_pool *pool)
+       kk_cmd_bo_destroy(pool, bo);
+ 
+    list_inithead(&pool->free_bos);
++   pool->num_free_bos = 0;
+ }
+ 
+ VkResult
+@@ -76,7 +77,7 @@ kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos)
+ {
+    list_for_each_entry_safe(struct kk_cmd_bo, bo, bos, link) {
+       list_del(&bo->link);
+-      if (pool->num_free_bos > KK_CMD_POOL_BO_MAX) {
++      if (pool->num_free_bos >= KK_CMD_POOL_BO_MAX) {
+          kk_cmd_bo_destroy(pool, bo);
+       } else {
+          list_addtail(&bo->link, &pool->free_bos);
+@@ -148,6 +149,7 @@ kk_CreateCommandPool(VkDevice _device,
+    pool->metal.free_cmd_bufs = UTIL_DYNARRAY_INIT;
+ 
+    list_inithead(&pool->free_bos);
++   pool->num_free_bos = 0;
+ 
+    *pCmdPool = kk_cmd_pool_to_handle(pool);
+ 
+@@ -199,6 +201,10 @@ kk_ResetCommandPool(VkDevice _device, VkCommandPool commandPool,
+       return result;
+ 
+    if (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) {
++      /* Destroying the free command buffers hands their Metal command
++       * buffers back to the pool, so release those last. */
++      vk_command_pool_trim(&pool->vk, 0);
++      kk_cmd_pool_destroy_bos(pool);
+       kk_cmd_pool_release_mtl_objects(pool);
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
+index 480dcdb60c79734ee2434fa05c2eab531c298722..0c698950bdf2c9bac5fe81093b88b69a5be5be08 100644
+--- a/src/kosmickrisp/vulkan/meson.build
++++ b/src/kosmickrisp/vulkan/meson.build
+@@ -463,6 +463,29 @@ if with_tests
+       timeout : 60,
+     )
+ 
++    # A command pool initializes and bounds its cache of storage and gives it
++    # back when a reset releases resources.
++    test(
++      'kosmickrisp_command_pool_release',
++      executable(
++        'test_kosmickrisp_command_pool_release',
++        files('tests/test_command_pool_release.c'),
++        include_directories : kk_test_include_directories,
++        dependencies : [
++          idep_mtl_bridge,
++          idep_nir,
++          idep_vulkan_runtime_headers,
++          idep_vulkan_util_headers,
++          idep_vulkan_wsi_headers,
++          idep_libkk_shaders_h,
++        ],
++        link_with : libvulkan_kosmickrisp,
++      ),
++      suite : ['kosmickrisp'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true'],
++      timeout : 60,
++    )
++
+     # A recording outlives the timestamp query pools it wrote to.
+     test(
+       'kosmickrisp_query_pool_lifetime',
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_pool_release.c b/src/kosmickrisp/vulkan/tests/test_command_pool_release.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3963a367826dca41ab6d5b0771b243fb4d692736
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_command_pool_release.c
+@@ -0,0 +1,201 @@
++/* SPDX-License-Identifier: MIT */
++
++/* A command pool initializes and bounds its cache of command buffer storage,
++ * and gives all of it back when a reset releases resources.
++ *
++ * The pool's allocation callbacks return poisoned memory, so a counter the
++ * driver forgets to initialize reads as garbage.  Every command buffer of the
++ * pool is recorded with a fill that needs upload storage, so the storage the
++ * pool caches is real. */
++
++#define VK_NO_PROTOTYPES
++#include "kosmickrisp/vulkan/kk_cmd_buffer.h"
++#include "kosmickrisp/vulkan/kk_cmd_pool.h"
++
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "kk_test.h"
++
++enum { MANY = KK_CMD_POOL_BO_MAX + 8 };
++
++struct test_allocation {
++   void *base;
++   size_t size;
++};
++
++static void *VKAPI_PTR
++poison_alloc(void *data, size_t size, size_t alignment,
++             VkSystemAllocationScope scope)
++{
++   (void)data;
++   (void)scope;
++   alignment = MAX2(alignment, _Alignof(struct test_allocation));
++   void *base = malloc(size + alignment + sizeof(struct test_allocation));
++   if (!base)
++      return NULL;
++   uintptr_t address = ((uintptr_t)base + sizeof(struct test_allocation) +
++                        alignment - 1) &
++                       ~(uintptr_t)(alignment - 1);
++   struct test_allocation *header = (struct test_allocation *)address - 1;
++   *header = (struct test_allocation){base, size};
++   memset((void *)address, 0xa5, size);
++   return (void *)address;
++}
++
++static void VKAPI_PTR
++poison_free(void *data, void *p)
++{
++   (void)data;
++   if (p)
++      free(((struct test_allocation *)p - 1)->base);
++}
++
++static void *VKAPI_PTR
++poison_realloc(void *data, void *old, size_t size, size_t alignment,
++               VkSystemAllocationScope scope)
++{
++   if (!size) {
++      poison_free(data, old);
++      return NULL;
++   }
++   void *p = poison_alloc(data, size, alignment, scope);
++   if (p && old) {
++      memcpy(p, old, MIN2(size, ((struct test_allocation *)old - 1)->size));
++      poison_free(data, old);
++   }
++   return p;
++}
++
++static void
++check_holds_no_allocator(VkCommandBuffer command)
++{
++   struct kk_cmd_buffer *cmd = kk_cmd_buffer_from_handle(command);
++   CHECK(cmd->metal.allocator == NULL);
++}
++
++static void
++check_pool_recycled_hold_none(struct kk_cmd_pool *pool)
++{
++   for (unsigned i = 0; i < ARRAY_SIZE(pool->vk.free_command_buffers); i++) {
++      list_for_each_entry(struct vk_command_buffer, cmd,
++                          &pool->vk.free_command_buffers[i], pool_link)
++         check_holds_no_allocator(vk_command_buffer_to_handle(cmd));
++   }
++}
++
++int
++main(void)
++{
++   struct kk_test_device t;
++   kk_test_create_instance(&t, NULL);
++   kk_test_create_device(&t, NULL, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkFreeCommandBuffers);
++   LOAD_D(vkResetCommandBuffer);
++   LOAD_D(vkTrimCommandPool);
++   LOAD_D(vkCmdFillBuffer);
++
++   VkBuffer buffer;
++   VkDeviceMemory memory;
++   uint32_t *mapped;
++   kk_test_buffer(&t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                  KK_TEST_HOST_MEMORY, &buffer, &memory, (void **)&mapped);
++
++   const VkAllocationCallbacks alloc = {
++      .pfnAllocation = poison_alloc,
++      .pfnReallocation = poison_realloc,
++      .pfnFree = poison_free,
++   };
++   VkCommandPoolCreateInfo pool_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++      .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
++      .queueFamilyIndex = t.queue_family,
++   };
++   VkCommandPool pool_handle;
++   CHECK(vkCreateCommandPool(device, &pool_info, &alloc, &pool_handle) ==
++         VK_SUCCESS);
++   struct kk_cmd_pool *pool = kk_cmd_pool_from_handle(pool_handle);
++
++   /* The counter of cached storage starts at zero. */
++   CHECK(pool->num_free_bos == 0);
++
++   VkCommandBuffer commands[MANY];
++   VkCommandBufferAllocateInfo allocate = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++      .commandPool = pool_handle,
++      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++      .commandBufferCount = MANY,
++   };
++   CHECK(vkAllocateCommandBuffers(device, &allocate, commands) == VK_SUCCESS);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++   };
++   const VkCommandBufferResetFlags release =
++      VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT;
++
++   /* A reset buffer holds no allocator, with or without the release flag. */
++   CHECK(vkResetCommandBuffer(commands[0], release) == VK_SUCCESS);
++   check_holds_no_allocator(commands[0]);
++
++   for (unsigned i = 0; i < MANY; i++) {
++      CHECK(vkBeginCommandBuffer(commands[i], &begin) == VK_SUCCESS);
++      vkCmdFillBuffer(commands[i], buffer, 0, 4096, 0x13579bdf);
++      CHECK(vkEndCommandBuffer(commands[i]) == VK_SUCCESS);
++   }
++   CHECK(vkResetCommandBuffer(commands[0], 0) == VK_SUCCESS);
++   check_holds_no_allocator(commands[0]);
++   CHECK(vkResetCommandBuffer(commands[1], release) == VK_SUCCESS);
++   check_holds_no_allocator(commands[1]);
++
++   /* The cache of storage is bounded: more buffers hand their storage back
++    * than it keeps, and it keeps exactly its limit. */
++   CHECK(vkResetCommandPool(device, pool_handle, 0) == VK_SUCCESS);
++   CHECK(pool->num_free_bos == KK_CMD_POOL_BO_MAX);
++   for (unsigned i = 0; i < MANY; i++)
++      check_holds_no_allocator(commands[i]);
++
++   /* A reset that releases resources gives the cached storage back. */
++   for (unsigned i = 0; i < 2; i++) {
++      CHECK(vkBeginCommandBuffer(commands[i], &begin) == VK_SUCCESS);
++      vkCmdFillBuffer(commands[i], buffer, 0, 4096, 0x13579bdf);
++      CHECK(vkEndCommandBuffer(commands[i]) == VK_SUCCESS);
++   }
++   CHECK(vkResetCommandPool(device, pool_handle,
++                            VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) ==
++         VK_SUCCESS);
++   CHECK(pool->num_free_bos == 0);
++   for (unsigned i = 0; i < MANY; i++)
++      check_holds_no_allocator(commands[i]);
++
++   /* Trimming drops cached storage and leaves an executable recording
++    * whole. */
++   CHECK(vkBeginCommandBuffer(commands[0], &begin) == VK_SUCCESS);
++   vkCmdFillBuffer(commands[0], buffer, 0, 4096, 0x2468ace0);
++   CHECK(vkEndCommandBuffer(commands[0]) == VK_SUCCESS);
++   vkFreeCommandBuffers(device, pool_handle, MANY - 1, &commands[1]);
++   check_pool_recycled_hold_none(pool);
++   vkTrimCommandPool(device, pool_handle, 0);
++   CHECK(pool->num_free_bos == 0);
++   memset(mapped, 0, 4096);
++   CHECK(kk_test_submit_and_wait(&t, commands[0], 10000000000ull) ==
++         VK_SUCCESS);
++   for (unsigned i = 0; i < 1024; i++)
++      CHECK(mapped[i] == 0x2468ace0);
++
++   vkFreeCommandBuffers(device, pool_handle, 1, &commands[0]);
++   check_pool_recycled_hold_none(pool);
++   CHECK(vkResetCommandPool(device, pool_handle,
++                            VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) ==
++         VK_SUCCESS);
++   CHECK(pool->num_free_bos == 0);
++   vkDestroyCommandPool(device, pool_handle, &alloc);
++
++   vkUnmapMemory(device, memory);
++   vkDestroyBuffer(device, buffer, NULL);
++   vkFreeMemory(device, memory, NULL);
++   kk_test_destroy(&t);
++   printf("command pool storage is initialized, bounded and released\n");
++   return 0;
++}

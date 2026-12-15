@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 01:21:02 +0000
+Subject: [PATCH] venus/android: refuse a hardware buffer the renderer cannot
+ sample
+
+The image-format query for an Android hardware buffer was answered in
+the guest from gralloc alone: it allocated a probe buffer of the
+requested format and called the combination importable when the
+allocation worked, without asking the renderer whether it can create an
+image of the equivalent Vulkan format. A GPU-only 24-bit RGB buffer is
+such a case. The host has no 24-bit format, gralloc backs the buffer
+with a four-byte one, and the query said the buffer was importable
+although the renderer lists no R8G8B8_UNORM image for any usage.
+
+Ask the renderer first, for the same format, tiling, usage and flags
+with nothing chained, and refuse as it does. The query then never
+accepts a combination the plain query refuses, and nothing changes for a
+format the renderer lists. The refusal leaves zeros in the caller's
+imageFormatProperties, as the specification requires of a refused query:
+the zeros the renderer wrote are in a copy of the driver's own, and a
+client that reuses the output of an earlier, accepted query would
+otherwise read that query's limits.
+
+A buffer that exists anyway, because an application allocated it through
+gralloc, was described by the properties of the equivalent format, which
+for such a buffer lack VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT that the
+specification requires in formatFeatures, and the import then failed in
+the driver. Return VK_ERROR_INVALID_EXTERNAL_HANDLE for a buffer with a
+Vulkan format that cannot be sampled, so that an application reads it as
+a buffer it cannot import. A buffer with no Vulkan format of its own,
+which is sampled through a YCbCr conversion, keeps its answer.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_physical_device.c | 29 ++++++++++++++++++++++++++
+ src/vulkan/runtime/vk_android.c        | 11 ++++++++++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+index 35e542671140616f5e7e3fda55847bff0e16390d..87ea32fd84cd692292bcef5ff7a36f684d0f9d41 100644
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -2812,6 +2812,35 @@ vn_get_ahb_image_props(struct vn_physical_device *physical_dev,
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   /* gralloc does not know what the renderer can create. It accepts a
++    * buffer whose Vulkan format the renderer refuses for this usage, a
++    * GPU-only 24-bit RGB buffer that it backs with a four-byte format, and
++    * such a buffer cannot be imported. Ask the renderer about the plain
++    * image, as an application that created the image itself would, and
++    * refuse as it does. The probe above has already refused a format with
++    * no AHB equivalent, so the format is never VK_FORMAT_UNDEFINED.
++    */
++   const VkPhysicalDeviceImageFormatInfo2 plain_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .format = info->format,
++      .type = info->type,
++      .tiling = info->tiling,
++      .usage = info->usage,
++      .flags = info->flags,
++   };
++   VkImageFormatProperties2 plain_props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++   };
++   result = vn_GetPhysicalDeviceImageFormatProperties2(
++      vn_physical_device_to_handle(physical_dev), &plain_info, &plain_props);
++   if (result != VK_SUCCESS) {
++      /* The specification zeroes the limits of a refused query. The zeros
++       * the renderer wrote are in plain_props, not in the caller's output.
++       */
++      props->imageFormatProperties = (VkImageFormatProperties){ 0 };
++      return result;
++   }
++
+    /* Now properly fill all the default props. */
+ 
+    const struct vk_properties *vk_props = &physical_dev->base.vk.properties;
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 08ba58d8f146bfeff37b6ba26061f64c67631825..bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -1172,6 +1172,17 @@ finish:
+    p->formatFeatures = format_properties.formatProperties.optimalTilingFeatures;
+    p->externalFormat = external_format;
+ 
++   /* A buffer whose format the driver cannot sample is not one it can
++    * import: the spec requires formatFeatures to include the sampled-image
++    * bit, and an image of the format cannot be created to bind the buffer
++    * to. Refuse it instead of describing it with features that make the
++    * import fail later. A buffer that has no Vulkan format of its own is
++    * sampled through a YCbCr conversion and keeps its answer.
++    */
++   if (p->format != VK_FORMAT_UNDEFINED &&
++       !(p->formatFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
+    /* From vkGetAndroidHardwareBufferPropertiesANDROID spec:
+     * "The formatFeatures member *must* include
+     *  VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT and at least one of

@@ -95,10 +95,19 @@ struct MopsInstruction final {
 inline constexpr std::uint64_t mops_maximum_set = 0x7fff'ffff'ffff'ffffULL;
 inline constexpr std::uint64_t mops_maximum_copy = 0x007f'ffff'ffff'ffffULL;
 
+/* The frame bridge can present operands without materializing CpuState.
+ * Address interpretation and store ownership still use the real CPU. */
+struct MopsRegisters final {
+	std::uint64_t &destination;
+	std::uint64_t &count;
+	std::uint64_t &source;
+	std::uint32_t &nzcv;
+};
+
 template <MopsFamily family>
-void mops_prologue(CpuState &cpu, std::uint64_t &destination,
-	std::uint64_t &count, std::uint64_t &source) noexcept
+void mops_prologue(MopsRegisters registers) noexcept
 {
+	auto &[destination, count, source, nzcv] = registers;
 	auto remaining = count;
 	if constexpr (family == MopsFamily::copy_general) {
 		if (remaining > mops_maximum_copy)
@@ -113,16 +122,23 @@ void mops_prologue(CpuState &cpu, std::uint64_t &destination,
 		if (backward) {
 			source = from + remaining;
 			destination = to + remaining;
-			cpu.nzcv = 0xa000'0000U;
+			nzcv = 0xa000'0000U;
 		} else {
-			cpu.nzcv = 0x2000'0000U;
+			nzcv = 0x2000'0000U;
 		}
 	} else {
 		if ((remaining >> 63) != 0)
 			remaining = mops_maximum_set;
-		cpu.nzcv = 0x2000'0000U;
+		nzcv = 0x2000'0000U;
 	}
 	count = remaining;
+}
+
+template <MopsFamily family>
+void mops_prologue(CpuState &cpu, std::uint64_t &destination,
+	std::uint64_t &count, std::uint64_t &source) noexcept
+{
+	mops_prologue<family>({destination, count, source, cpu.nzcv});
 }
 
 inline constexpr std::uint64_t mops_block_size = 64;
@@ -151,9 +167,9 @@ struct MopsStoredRange final {
 /* source is the SET fill register or the CPY source register. */
 template <MopsFamily family, typename Store = MopsDirectStore>
 [[nodiscard]] MopsOutcome mops_epilogue(CpuState &cpu,
-	::uml::memory::Tlb &tlb, std::uint64_t &destination,
-	std::uint64_t &count, std::uint64_t &source, Store &&store = {}) noexcept
+	::uml::memory::Tlb &tlb, MopsRegisters registers, Store &&store = {}) noexcept
 {
+	auto &[destination, count, source, nzcv] = registers;
 	using ::uml::memory::Access;
 	constexpr bool set = family == MopsFamily::set;
 	constexpr std::uint64_t page = DARWIN_UML_GUEST_PAGE_SIZE;
@@ -161,9 +177,9 @@ template <MopsFamily family, typename Store = MopsDirectStore>
 	const auto limit = family == MopsFamily::copy_general ?
 		mops_maximum_copy : mops_maximum_set;
 	const bool backward = family == MopsFamily::copy_general &&
-		(cpu.nzcv & 0x8000'0000U) != 0;
+		(nzcv & 0x8000'0000U) != 0;
 	if (remaining > limit ||
-	    (remaining != 0 && (cpu.nzcv & 0x2000'0000U) == 0))
+	    (remaining != 0 && (nzcv & 0x2000'0000U) == 0))
 		return MopsOutcome::illegal;
 
 	auto to = destination;
@@ -260,6 +276,15 @@ template <MopsFamily family, typename Store = MopsDirectStore>
 	}
 	commit();
 	return MopsOutcome::complete;
+}
+
+template <MopsFamily family, typename Store = MopsDirectStore>
+[[nodiscard]] MopsOutcome mops_epilogue(CpuState &cpu,
+	::uml::memory::Tlb &tlb, std::uint64_t &destination,
+	std::uint64_t &count, std::uint64_t &source, Store &&store = {}) noexcept
+{
+	return mops_epilogue<family>(cpu, tlb,
+		{destination, count, source, cpu.nzcv}, static_cast<Store &&>(store));
 }
 
 } // namespace uml::cpu::arm64::detail

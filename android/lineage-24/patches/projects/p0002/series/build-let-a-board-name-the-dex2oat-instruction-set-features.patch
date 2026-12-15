@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 03:42:12 +0000
+Subject: [PATCH] build: let a board name the dex2oat instruction-set features
+
+config.mk gives DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES the value
+"default" after it has read the board, and soong_ui passes a VAR=value
+argument of m to the build as an environment variable, which that
+assignment overrides. A board therefore could not compile ART's output
+(boot image, preopted code, the on-device compiler) for a feature such
+as LSE without taking every feature of a CPU variant: each ART variant
+that has LSE also has half-precision arithmetic.
+
+Take BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES, and the 2ND variable
+for the second architecture, when the board sets it, and keep "default"
+otherwise. The value reaches the dexpreopt configuration, the
+configuration handed to Soong and the vendor property
+dalvik.vm.isa.<arch>.features, so the compiler service and the runtime
+use the features the preopted code was built for. A board that does not
+set the variables is unchanged.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ core/config.mk | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/core/config.mk b/core/config.mk
+index b7f07af034b39d1b7a22510038526ac5057a0919..4d8ec8abda77846e60eb91fb861d2bda5ec3fa2f 100644
+--- a/core/config.mk
++++ b/core/config.mk
+@@ -1196,12 +1196,21 @@ DEX2OAT_TARGET_ARCH := $(TARGET_ARCH)
+ DEX2OAT_TARGET_CPU_VARIANT := $(call first_non_empty_of_three,$(TARGET_CPU_VARIANT),$(TARGET_ARCH_VARIANT),default)
+ DEX2OAT_TARGET_CPU_VARIANT_RUNTIME := $(call first_non_empty_of_three,$(TARGET_CPU_VARIANT_RUNTIME),$(TARGET_ARCH_VARIANT),default)
+ DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := default
++# A board names the features its ART code is compiled for, as ART's
++# --instruction-set-features list.
++ifdef BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES
++DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := $(BOARD_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)
++endif
+ 
+ ifdef TARGET_2ND_ARCH
+ $(TARGET_2ND_ARCH_VAR_PREFIX)DEX2OAT_TARGET_ARCH := $(TARGET_2ND_ARCH)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)DEX2OAT_TARGET_CPU_VARIANT := $(call first_non_empty_of_three,$(TARGET_2ND_CPU_VARIANT),$(TARGET_2ND_ARCH_VARIANT),default)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)DEX2OAT_TARGET_CPU_VARIANT_RUNTIME := $(call first_non_empty_of_three,$(TARGET_2ND_CPU_VARIANT_RUNTIME),$(TARGET_2ND_ARCH_VARIANT),default)
+ $(TARGET_2ND_ARCH_VAR_PREFIX)DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := default
++ifdef BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES
++$(TARGET_2ND_ARCH_VAR_PREFIX)DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES := \
++  $(BOARD_2ND_DEX2OAT_TARGET_INSTRUCTION_SET_FEATURES)
++endif
+ endif
+ 
+ # ###############################################################

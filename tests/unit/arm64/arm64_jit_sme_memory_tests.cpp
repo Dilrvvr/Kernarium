@@ -3,7 +3,7 @@
  * The JIT's streaming memory forms at run time. They run
  * natively in SM=1 translations, so every test needs a host whose profile
  * implements SME (an SME host, unless DARWIN_UML_GUEST_SME=0) and is
- * skipped elsewhere; arm64-jit-sme-codegen checks the translations on any host.
+ * skipped elsewhere. arm64-jit-sme-mode checks the translations.
  *
  * Every memory form the JIT implements runs twice on the same registers,
  * predicates and data: inside one guest page, where the guest's own word
@@ -643,8 +643,7 @@ void memory_copy_runs_in_streaming_mode() {
 
 int main() {
   const uml::testing::RuntimeTestRoute runtime_route;
-  if (uml::cpu::arm64::jit::sme_support == uml::cpu::arm64::SmeSupport::none ||
-      !jit_available() ||
+  if (!jit_available() ||
       !uml::cpu::arm64::implements_sme(uml::cpu::host_capabilities())) {
     std::printf("skipped: SM=1 code needs a host profile with SME\n");
     return 0;

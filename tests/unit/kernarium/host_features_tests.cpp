@@ -55,7 +55,9 @@ void everyBitIsOneBitOfItsOwn()
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH) != 0U);
     require(KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH == 16U);
     require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) != 0U);
-    require(knownBits() == 31U);
+    require(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD == 32U);
+    require((knownBits() & KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) != 0U);
+    require(knownBits() == 63U);
 }
 
 void aCollisionBetweenTwoRowsIsDetected()
@@ -227,6 +229,44 @@ void theBluetoothBitBecomesTheArgumentTheImageGatesItsStackOn()
             prefixes.end());
 }
 
+void theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn()
+{
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD) ==
+            std::vector<std::string> {"androidboot.kernarium.clipboard=1"});
+    /* init makes "ro.boot.kernarium.clipboard" of this argument, the property
+     * the image's monitor and relay are started by. */
+    const std::string argument =
+        kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD).front();
+    require(argument.starts_with("androidboot."));
+    const std::string name = argument.substr(
+        std::string_view {"androidboot."}.size(),
+        argument.find('=') - std::string_view {"androidboot."}.size());
+    require("ro.boot." + name == "ro.boot.kernarium.clipboard");
+    /* The other bits never make it, and without the bit no argument is
+     * composed: a host that does not copy text leaves the guest's clipboard
+     * where it is. */
+    for (const std::uint32_t bit : {KERNARIUM_RUNTIME_ANDROID_HOST_HAPTICS,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_ORIENTATION,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_COMPASS,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_HIGH_REFRESH,
+                                    KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH}) {
+        for (const std::string& other : kernelArguments(bit))
+            require(!other.starts_with("androidboot.kernarium.clipboard="));
+    }
+    require(kernelArguments(0).empty());
+    /* Whatever else the run states, the bit makes the same argument, in table
+     * order. */
+    require(kernelArguments(KERNARIUM_RUNTIME_ANDROID_HOST_CLIPBOARD |
+                            KERNARIUM_RUNTIME_ANDROID_HOST_BLUETOOTH) ==
+            std::vector<std::string> {"androidboot.kernarium.bluetooth=1",
+                                      "androidboot.kernarium.clipboard=1"});
+    /* A release's own command line cannot set it, and the launcher reserves it. */
+    const auto prefixes = launcherPrefixes();
+    require(std::find(prefixes.begin(), prefixes.end(),
+                      std::string_view {"androidboot.kernarium.clipboard="}) !=
+            prefixes.end());
+}
+
 void everyKnownBitMakesOneArgumentInTableOrder()
 {
     const auto arguments = kernelArguments(knownBits());
@@ -309,6 +349,8 @@ int main()
          theHighRefreshBitBecomesTheArgumentTheGuestsSchedulerWillRead},
         {"the-bluetooth-bit-becomes-the-argument-the-image-gates-its-stack-on",
          theBluetoothBitBecomesTheArgumentTheImageGatesItsStackOn},
+        {"the-clipboard-bit-becomes-the-argument-the-image-starts-its-monitor-on",
+         theClipboardBitBecomesTheArgumentTheImageStartsItsMonitorOn},
         {"every-known-bit-makes-one-argument-in-table-order",
          everyKnownBitMakesOneArgumentInTableOrder},
         {"bits-the-runtime-has-no-row-for-are-reported-and-make-nothing",

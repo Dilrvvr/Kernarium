@@ -1141,6 +1141,136 @@ struct TextMessageTests {
         #expect(model.session.textMessage.sender == "Andarium")
     }
 
+    @Test func expandedSenderNamesFollowTheRunningGuest() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        let model = rig.model
+        rig.driver.declaredSmsSenderRules = .gsm7
+        model.openTextMessage()
+        model.setTextMessageSender(" A.Example ")
+        model.setTextMessageText("one")
+        #expect(!model.canSendTextMessage, "the guest has not declared its rules yet")
+        #expect(rig.state.senderStatus?.words == SmsMessages.senderCharacters)
+        #expect(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(model.canSendTextMessage)
+        model.sendTextMessage()
+        #expect(await eventually { rig.answers.pending == 1 })
+        #expect(rig.driver.smsSent.last?.sender == " A.Example ")
+        rig.answers.release(.handedOver(1))
+        #expect(await eventually { rig.state.progress == .sent })
+
+        model.runEnded(RunEnd(result: 0), uptimeSeconds: 1)
+        model.phase = .running(.normal)
+        rig.driver.declaredSmsSenderRules = .legacy
+        model.openTextMessage()
+        model.setTextMessageSender("A.Example")
+        model.setTextMessageText("two")
+        #expect(await eventually { model.session.textMessage.declaredSenderRules == .legacy })
+        #expect(!model.canSendTextMessage)
+        #expect(model.session.textMessage.senderStatus?.words == SmsMessages.senderCharacters)
+        model.sendTextMessage()
+        #expect(rig.driver.smsSent.count == 1)
+    }
+
+    @Test func aLateRulesAnswerKeepsTheSenderUsedSinceTheFirstOpening() async throws {
+        let rig = try rig()
+        let rules = Held<GuestSms.SenderRules?>()
+        defer {
+            rules.release(nil)
+            rig.cleanUp()
+        }
+        rig.driver.smsRulesAnswer = { await rules.wait() }
+        rig.memory.keep("First")
+        rig.model.openTextMessage()
+        try #require(await eventually { rules.pending == 1 })
+        rig.model.setTextMessageSender("Second")
+        rig.model.setTextMessageText("one")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.handedOver(1))
+        try #require(await eventually { rig.state.progress == .sent })
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        #expect(rig.state.sender == "Second")
+        rules.release(.gsm7)
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(rig.state.sender == "Second")
+    }
+
+    @Test func aComposedLegacyNameRetriesAfterReopening() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        rig.driver.declaredSmsSenderRules = .gsm7
+        rig.model.openTextMessage()
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        rig.model.setTextMessageSender(" \u{212A} ")
+        rig.model.setTextMessageText("x")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.noAnswer)
+        try #require(await eventually { rig.state.progress == .notConfirmed })
+
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        rig.model.setTextMessageText("x")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        rig.answers.release(.handedOverEarlier(1))
+        try #require(rig.driver.smsSent.count == 2)
+        let first = rig.driver.smsSent[0]
+        let retry = rig.driver.smsSent[1]
+        #expect(first.attempt == .first && retry.attempt == .retry)
+        #expect(first.identifier == retry.identifier)
+        #expect(Array(first.sender.utf8) == Array("K".utf8))
+        #expect(Array(retry.sender.utf8) == Array(first.sender.utf8))
+    }
+
+    @Test func sendingFromTheFallbackKeepsTheRememberedWideSender() async throws {
+        let rig = try rig()
+        let rules = Held<GuestSms.SenderRules?>()
+        defer {
+            rules.release(nil)
+            rig.cleanUp()
+        }
+        rig.driver.smsRulesAnswer = { await rules.wait() }
+        rig.memory.keep("A.Example")
+        rig.model.openTextMessage()
+        try #require(await eventually { rules.pending == 1 })
+        #expect(rig.state.sender == GuestSms.defaultSender)
+        rig.model.setTextMessageText("one")
+        rig.model.sendTextMessage()
+        try #require(await eventually { rig.answers.pending == 1 })
+        #expect(rig.driver.smsSent.last?.sender == GuestSms.defaultSender)
+        #expect(rig.memory.sender == "A.Example")
+        rig.answers.release(.handedOver(1))
+        try #require(await eventually { rig.state.progress == .sent })
+        rig.model.closeTextMessage()
+        rig.model.openTextMessage()
+        rules.release(.gsm7)
+        try #require(await eventually { rig.state.senderRules == .gsm7 })
+        #expect(rig.state.sender == "A.Example")
+    }
+
+    @Test func theSenderFieldDisablesSmartPunctuation() async throws {
+        let rig = try rig()
+        defer { rig.cleanUp() }
+        rig.model.openTextMessage()
+        func senderField(in view: UIView) -> UITextField? {
+            if let field = view as? UITextField {
+                return field
+            }
+            for child in view.subviews {
+                if let field = senderField(in: child) { return field }
+            }
+            return nil
+        }
+        try await withHostedBar(rig.model) { root in
+            try #require(await eventually { senderField(in: root) != nil })
+            let field = try #require(senderField(in: root))
+            #expect(await eventually { field.smartQuotesType == .no && field.smartDashesType == .no })
+        }
+    }
+
     @Test func theSenderIsCleanedBeforeItIsJudged() async throws {
         let rig = try rig()
         defer { rig.cleanUp() }
@@ -1293,15 +1423,9 @@ struct TextMessageTests {
         let elements = SideKeysTouchTests.elements(in: root)
         // The same walk, for the traits of each labelled element.
         var traits: [(label: String, traits: UIAccessibilityTraits)] = []
-        var seen = Set<ObjectIdentifier>()
-        func walkTraits(_ node: NSObject, depth: Int) {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return }
+        for node in ScreenTree.distinctNodes(in: root) {
             if let label = node.accessibilityLabel, !label.isEmpty { traits.append((label, node.accessibilityTraits)) }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { walkTraits(child, depth: depth + 1) }
         }
-        walkTraits(root, depth: 0)
         return (elements.map(\.label), inputs, elements.map { ($0.label, $0.frame.minY) }, traits, focusedInput(in: root) != nil)
     }
 
@@ -1439,16 +1563,7 @@ struct TextMessageTests {
 
     /// The accessibility element labelled `label` in a drawn tree, as UIKit walks them.
     private func element(labelled label: String, in root: UIView) -> NSObject? {
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ node: NSObject, depth: Int) -> NSObject? {
-            guard depth < 64, seen.insert(ObjectIdentifier(node)).inserted else { return nil }
-            if node.accessibilityLabel == label { return node }
-            var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-            if let view = node as? UIView { children += view.subviews }
-            for child in children { if let found = walk(child, depth: depth + 1) { return found } }
-            return nil
-        }
-        return walk(root, depth: 0)
+        return ScreenTree.distinctNodes(in: root).first { $0.accessibilityLabel == label }
     }
 
     /// With a result untold on the line, a refused draft leaves Send enabled, since the line does not say

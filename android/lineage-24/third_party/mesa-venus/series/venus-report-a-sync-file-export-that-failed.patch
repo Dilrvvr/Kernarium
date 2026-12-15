@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:34:29 +0900
+Subject: [PATCH] venus: report a sync file export that failed
+
+Exporting a sync file can fail, most plainly when the process has no
+file descriptor left. The renderer wrapper turned that into the fd -1,
+the fence and semaphore getters reset the payload as usual, and both
+returned VK_SUCCESS with -1, which stands for a sync file that has
+already signaled. A caller read pending work as finished, and the
+payload that held it was gone. On Android the release fence of a frame
+reaches the consumer of its buffer this way, and the buffer can be read
+while it is still being rendered.
+
+Return the status of the export from the renderer, separately from the
+fd: VK_ERROR_TOO_MANY_OBJECTS when the process is out of descriptors and
+VK_ERROR_OUT_OF_HOST_MEMORY otherwise, the two results the specification
+gives vkGetFenceFdKHR and vkGetSemaphoreFdKHR. The getters export first,
+leave the payload untouched when that fails, and give the fd back when
+the reset after a successful export fails. The fd -1 of an imported
+payload that has already signaled stays a success. The simulated
+provider told a failed duplication of its pending fd from a payload that
+has signaled, as it did not before.
+
+vk_common_QueueSignalReleaseImageANDROID then has no fence to hand
+out. It waits for the frame's signal on the queue instead, which also
+consumes it and leaves the semaphore ready for the next frame. When that
+wait and the queue-idle wait both work, the frame is complete, so -1 is
+true and the call succeeds: a present does not fail with a code that
+vkQueuePresentKHR does not list. When either fails, the call returns the
+export error with -1.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_renderer.h             | 23 ++++++++++----
+ src/virtio/vulkan/vn_renderer_sim_syncobj.c | 11 +++++--
+ src/virtio/vulkan/vn_renderer_virtgpu.c     | 18 ++++++++---
+ src/virtio/vulkan/vn_sync.c                 | 35 +++++++++++++++++----
+ src/vulkan/runtime/vk_android.c             | 31 ++++++++++++++++--
+ 5 files changed, 98 insertions(+), 20 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index ea224ead2b4dd4349de1b9df3236389e867c6f2e..788a871a0b400e335401be78598ab45dee5d17e2 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -186,9 +186,18 @@ struct vn_renderer_sync_ops {
+    void (*destroy)(struct vn_renderer *renderer,
+                    struct vn_renderer_sync *sync);
+ 
+-   int (*export_syncobj)(struct vn_renderer *renderer,
+-                         struct vn_renderer_sync *sync,
+-                         bool sync_file);
++   /*
++    * Export the sync as a sync file, or as a syncobj fd when sync_file is
++    * false.  On success returns VK_SUCCESS and stores the new fd in out_fd,
++    * or -1 when the sync file would be one that has already signaled.  On
++    * failure leaves out_fd and the sync as they were and returns
++    * VK_ERROR_TOO_MANY_OBJECTS when the process has no file descriptor left,
++    * VK_ERROR_OUT_OF_HOST_MEMORY otherwise.
++    */
++   VkResult (*export_syncobj)(struct vn_renderer *renderer,
++                              struct vn_renderer_sync *sync,
++                              bool sync_file,
++                              int *out_fd);
+ 
+    /* reset the counter to zero */
+    VkResult (*reset)(struct vn_renderer *renderer,
+@@ -425,12 +434,14 @@ vn_renderer_sync_destroy(struct vn_renderer *renderer,
+    renderer->sync_ops.destroy(renderer, sync);
+ }
+ 
+-static inline int
++static inline VkResult
+ vn_renderer_sync_export_syncobj(struct vn_renderer *renderer,
+                                 struct vn_renderer_sync *sync,
+-                                bool sync_file)
++                                bool sync_file,
++                                int *out_fd)
+ {
+-   return renderer->sync_ops.export_syncobj(renderer, sync, sync_file);
++   return renderer->sync_ops.export_syncobj(renderer, sync, sync_file,
++                                            out_fd);
+ }
+ 
+ static inline VkResult
+diff --git a/src/virtio/vulkan/vn_renderer_sim_syncobj.c b/src/virtio/vulkan/vn_renderer_sim_syncobj.c
+index 39e56acae094fa47b70167af13d401642cfa079d..63f3a2e146502d5099366e7900c43e885b8ce619 100644
+--- a/src/virtio/vulkan/vn_renderer_sim_syncobj.c
++++ b/src/virtio/vulkan/vn_renderer_sim_syncobj.c
+@@ -240,12 +240,19 @@ sim_syncobj_export_sync_file(struct util_sync_provider *p,
+    if (!syncobj)
+       return -1;
+ 
+-   int fd = -1;
++   /* -1 is a sync file that has already signaled; a failed dup is not */
++   int fd = -1, err = 0;
+    mtx_lock(&syncobj->mutex);
+-   if (syncobj->pending_fd >= 0)
++   if (syncobj->pending_fd >= 0) {
+       fd = os_dupfd_cloexec(syncobj->pending_fd);
++      if (fd < 0)
++         err = errno;
++   }
+    mtx_unlock(&syncobj->mutex);
+ 
++   if (err)
++      return -err;
++
+    *out_sync_file_fd = fd;
+ 
+    return 0;
+diff --git a/src/virtio/vulkan/vn_renderer_virtgpu.c b/src/virtio/vulkan/vn_renderer_virtgpu.c
+index e2739dc946dd2e4f3f7e4d1f02adfa513c902a05..1c5b3021c0c2ad3991ae9bd76acccffc247f3f60 100644
+--- a/src/virtio/vulkan/vn_renderer_virtgpu.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu.c
+@@ -337,14 +337,16 @@ virtgpu_sync_reset(struct vn_renderer *renderer,
+    return ret ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
+ }
+ 
+-static int
++static VkResult
+ virtgpu_sync_export_syncobj(struct vn_renderer *renderer,
+                             struct vn_renderer_sync *sync,
+-                            bool sync_file)
++                            bool sync_file,
++                            int *out_fd)
+ {
+    struct virtgpu *gpu = (struct virtgpu *)renderer;
+ 
+-   int ret, fd;
++   int ret, fd = -1;
++   errno = 0;
+    if (sync_file)
+       ret = gpu->sync->export_sync_file(gpu->sync, sync->syncobj_handle, &fd);
+    else if (gpu->sync->handle_to_fd)
+@@ -352,7 +354,15 @@ virtgpu_sync_export_syncobj(struct vn_renderer *renderer,
+    else
+       ret = -1;
+ 
+-   return ret ? -1 : fd;
++   if (ret) {
++      /* a provider fails with -errno or with -1 and errno set */
++      const int err = ret < -1 ? -ret : errno;
++      return err == EMFILE || err == ENFILE ? VK_ERROR_TOO_MANY_OBJECTS
++                                            : VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   *out_fd = fd;
++   return VK_SUCCESS;
+ }
+ 
+ static void
+diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
+index f05fa899993a9933e4afe5ab9b689c12b4852f01..6bbda3bc86287128d11c7428d465dd471c22d6fe 100644
+--- a/src/virtio/vulkan/vn_sync.c
++++ b/src/virtio/vulkan/vn_sync.c
+@@ -299,9 +299,21 @@ vn_GetFenceFdKHR(VkDevice device,
+ 
+    int fd = -1;
+    if (payload->type == VN_SYNC_TYPE_SYNC) {
+-      fd = vn_renderer_sync_export_syncobj(dev->renderer,
+-                                           fence->payload->sync, sync_file);
+-      vn_renderer_sync_reset(dev->renderer, fence->payload->sync);
++      /* The payload moves to the fd only once the fd exists: a fence whose
++       * export failed is as it was, not one that reads as signaled.
++       */
++      VkResult result = vn_renderer_sync_export_syncobj(
++         dev->renderer, payload->sync, sync_file, &fd);
++      if (result == VK_SUCCESS) {
++         result = vn_renderer_sync_reset(dev->renderer, payload->sync);
++         if (result != VK_SUCCESS) {
++            if (fd >= 0)
++               close(fd);
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         }
++      }
++      if (result != VK_SUCCESS)
++         return vn_error(dev->instance, result);
+    } else {
+       assert(payload->type == VN_SYNC_TYPE_IMPORTED_SYNC_FD);
+ 
+@@ -841,9 +853,20 @@ vn_GetSemaphoreFdKHR(VkDevice device,
+    int fd = -1;
+    if (payload->type == VN_SYNC_TYPE_SYNC) {
+       assert(sem->sync_fd_export);
+-      fd = vn_renderer_sync_export_syncobj(dev->renderer, payload->sync,
+-                                           sync_file);
+-      vn_renderer_sync_reset(dev->renderer, payload->sync);
++
++      /* see vn_GetFenceFdKHR */
++      VkResult result = vn_renderer_sync_export_syncobj(
++         dev->renderer, payload->sync, sync_file, &fd);
++      if (result == VK_SUCCESS) {
++         result = vn_renderer_sync_reset(dev->renderer, payload->sync);
++         if (result != VK_SUCCESS) {
++            if (fd >= 0)
++               close(fd);
++            result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         }
++      }
++      if (result != VK_SUCCESS)
++         return vn_error(dev->instance, result);
+ 
+       if (fd >= 0)
+          vn_wsi_sync_wait(dev, fd);
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index bdf56ba7eeaa8e5609f4056e8662d0eb010cf48a..2dd2c2d022c14b22710e97f99c8cf9f99cbbe489 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -622,8 +622,35 @@ vk_common_QueueSignalReleaseImageANDROID(VkQueue _queue,
+       .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+       .semaphore = queue->anb_semaphore,
+    };
+-   return device->dispatch_table.GetSemaphoreFdKHR(vk_device_to_handle(device),
+-                                                   &get_fd, pNativeFenceFd);
++   const VkDevice device_handle = vk_device_to_handle(device);
++   result = device->dispatch_table.GetSemaphoreFdKHR(device_handle, &get_fd,
++                                                     pNativeFenceFd);
++   if (result != VK_SUCCESS) {
++      /* There is no fence to hand out, and -1 tells the consumer that the
++       * frame is complete. Wait for the signal on the queue first, which
++       * also leaves the semaphore ready for the next frame. When both
++       * waits work the frame is complete and -1 is true, so the call
++       * succeeds; otherwise report the failure with the -1.
++       */
++      const VkSemaphoreSubmitInfo wait_info = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
++         .semaphore = queue->anb_semaphore,
++         .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
++      };
++      const VkSubmitInfo2 submit_info = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
++         .waitSemaphoreInfoCount = 1,
++         .pWaitSemaphoreInfos = &wait_info,
++      };
++      const bool complete =
++         device->dispatch_table.QueueSubmit2(_queue, 1, &submit_info,
++                                             VK_NULL_HANDLE) == VK_SUCCESS &&
++         device->dispatch_table.QueueWaitIdle(_queue) == VK_SUCCESS;
++      *pNativeFenceFd = -1;
++      if (complete)
++         result = VK_SUCCESS;
++   }
++   return result;
+ }
+ 
+ #if ANDROID_API_LEVEL >= 26

@@ -28,10 +28,24 @@ inline constexpr unsigned maximum_guest_cpu_count = 64;
 [[nodiscard]] bool execution_engine_available(
 	ExecutionEngine engine) noexcept;
 
+/* Whether a build has a JIT engine for its guest at all. The arm64-userspace
+ * product's is the arm64 JIT; the x86-64 userspace-only product runs no arm64
+ * userspace, so its JIT is the x86-64 one, which only its build with
+ * DARWIN_UML_X86_64_JIT carries. Preparing the arm64 JIT's executable memory
+ * for a build without one would report a JIT the run then refuses. */
+[[nodiscard]] constexpr bool guest_jit_engine_built(
+	bool x86_64_userspace_only, bool x86_64_jit) noexcept
+{
+	return !x86_64_userspace_only || x86_64_jit;
+}
+
 /* Publishes the whole-process budget for translated-code caches and the
  * private per-executor cap. The first valid configuration owns process-wide
  * geometry; identical repeats succeed and incompatible later runs fail.
- * Composition roots reach the CPU layer only through here.
+ * Composition roots reach the CPU layer only through here. The x86-64 product
+ * with the FEXCore JIT publishes it to that JIT
+ * (cpu/x86_64/jit/jit_cache_geometry.hpp), every other product to the arm64
+ * JIT.
  */
 [[nodiscard]] bool set_translation_cache_budget(std::size_t total_bytes,
 	unsigned executors, std::size_t per_executor_bytes) noexcept;
@@ -95,12 +109,16 @@ std::size_t set_gadget_cache_budget(std::size_t guest_memory_bytes,
  * executable memory once per process (cpu/jit_memory/executable_memory.hpp).
  * The JIT's cache takes the gadget cache's budget there (jit_cache_budget_for),
  * so the memory a guest side holds, and with it the host GPU's budget, does
- * not change with the engine.
+ * not change with the engine. The x86-64 runtime's JIT takes the step of one
+ * table beyond it (guest_memory_budget.hpp, x86_jit_cache_steps), which its
+ * launch set counts (x86_launch_memory_set) and whose preparation, geometry
+ * and admission are the x86-64 JIT's own (cpu/x86_64/jit/).
  */
 using JitMemoryStatus = ::uml::cpu::JitMemoryStatus;
 
 /* The whole-process budget a JIT run of `guest_memory_bytes` and `executors`
- * vCPUs sets: the figure set_gadget_cache_budget would set. */
+ * vCPUs sets: the figure set_gadget_cache_budget would set, and in the x86-64
+ * runtime with the FEXCore JIT that figure plus the table's step. */
 [[nodiscard]] std::size_t jit_cache_budget_for(
 	std::size_t guest_memory_bytes, unsigned executors) noexcept;
 
@@ -113,6 +131,18 @@ using JitMemoryStatus = ::uml::cpu::JitMemoryStatus;
 [[nodiscard]] JitMemoryStatus prepare_jit_memory(
 	std::size_t guest_memory_bytes, unsigned executors,
 	std::size_t per_executor_bytes) noexcept;
+
+#if DARWIN_UML_X86_64_USERSPACE_ONLY && DARWIN_UML_X86_64_JIT
+/* A gadget run can budget a debugger request before it finishes. Use the
+ * same explicit cache budget to size and prepare the x86 region, even when
+ * the host's current planning limit changes in between. */
+[[nodiscard]] std::size_t x86_jit_preparation_region_bytes(
+	std::size_t budget, unsigned executors,
+	std::size_t per_executor_bytes) noexcept;
+[[nodiscard]] JitMemoryStatus x86_jit_prepare_memory(
+	std::size_t budget, unsigned executors,
+	std::size_t per_executor_bytes) noexcept;
+#endif
 
 /* Whether prepare_jit_memory with the same arguments would answer ready
  * without asking a debugger: the executable memory the process prepared holds

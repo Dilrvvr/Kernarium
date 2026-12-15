@@ -1,0 +1,7 @@
+PASS java-rgba16f-read: image format 22 720x400, planes 1, plane 0 pixel stride 8 row stride 5760 length 2304000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS java-rgba16f-padded-read: image format 22 721x401, planes 1, plane 0 pixel stride 8 row stride 5776 length 2316176, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0), last pixel (0,255,0)
+PASS java-rgba8888-read: image format 1 720x400, planes 1, plane 0 pixel stride 4 row stride 2880 length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS java-rgba1010102-read: image format 43 720x400, planes 1, plane 0 pixel stride 4 row stride 2880 length 1152000, patches (0,128,255) (0,128,255) (64,128,191) (128,128,128) (255,128,0) (255,128,0)
+PASS java-yuv420-read: image format 35 720x400, planes 3, plane 0 pixel stride 1 row stride 720 length 288000, plane 1 pixel stride 2 row stride 720 length 143999, plane 2 pixel stride 2 row stride 720 length 143999, crc32 of the planes 6ece29c7 addbcfae 6c5f4a6e, every sample as written
+PASS: 5 rows, 0 failed
+kernarium-exit=0

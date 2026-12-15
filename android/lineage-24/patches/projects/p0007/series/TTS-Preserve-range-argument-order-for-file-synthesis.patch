@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 10:31:54 +0900
+Subject: [PATCH] TTS: Preserve range argument order for file synthesis
+
+The dispatcher takes the text start and end before the audio frame.
+Keep the same callback coordinates for file and playback synthesis.
+---
+ core/java/android/speech/tts/FileSynthesisCallback.java | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core/java/android/speech/tts/FileSynthesisCallback.java b/core/java/android/speech/tts/FileSynthesisCallback.java
+index 11458a860da3494f45bcd9602f5d0e94fb37ce06..1f16fbbeb94a6bcc4feb6a167c1667db16faf255 100644
+--- a/core/java/android/speech/tts/FileSynthesisCallback.java
++++ b/core/java/android/speech/tts/FileSynthesisCallback.java
+@@ -346,6 +346,6 @@ class FileSynthesisCallback extends AbstractSynthesisCallback {
+ 
+     @Override
+     public void rangeStart(int markerInFrames, int start, int end) {
+-        mDispatcher.dispatchOnRangeStart(markerInFrames, start, end);
++        mDispatcher.dispatchOnRangeStart(start, end, markerInFrames);
+     }
+ }

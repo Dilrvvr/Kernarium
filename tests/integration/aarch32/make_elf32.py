@@ -47,22 +47,22 @@ class ObjectError(Exception):
 def sections(data):
     if data[:4] != b"\x7fELF" or data[4] != 1 or data[5] != 1:
         raise ObjectError("not a little-endian ELF32 object")
-    (e_type, e_machine, _, _, _, shoff, _, _, _, _, shentsize, shnum,
-     shstrndx) = struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
+    (e_type, e_machine, _, _, _, shoff, _, _, _, _, shentsize, shnum, shstrndx) = (
+        struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
+    )
     if e_type != 1 or e_machine != EM_ARM:
         raise ObjectError("not an ARM relocatable object")
     result = []
     for index in range(shnum):
-        (name, kind, flags, addr, offset, size, link, info, align,
-         entsize) = struct.unpack_from("<IIIIIIIIII", data,
-                                       shoff + index * shentsize)
-        result.append((name, kind, flags, offset, size, link, info, align,
-                       entsize))
+        (name, kind, flags, addr, offset, size, link, info, align, entsize) = struct.unpack_from(
+            "<IIIIIIIIII", data, shoff + index * shentsize
+        )
+        result.append((name, kind, flags, offset, size, link, info, align, entsize))
     strings = result[shstrndx]
 
     def name_of(offset):
         start = strings[3] + offset
-        return data[start:data.index(b"\0", start)].decode()
+        return data[start : data.index(b"\0", start)].decode()
 
     return [(name_of(entry[0]),) + entry[1:] for entry in result]
 
@@ -71,11 +71,9 @@ def symbols(data, symtab, strtab):
     _, _, _, offset, size, _, _, _, entsize = symtab
     result = []
     for position in range(offset, offset + size, entsize):
-        st_name, st_value, _, _, _, st_shndx = struct.unpack_from(
-            "<IIIBBH", data, position)
+        st_name, st_value, _, _, _, st_shndx = struct.unpack_from("<IIIBBH", data, position)
         start = strtab[3] + st_name
-        result.append((data[start:data.index(b"\0", start)].decode(),
-                       st_value, st_shndx))
+        result.append((data[start : data.index(b"\0", start)].decode(), st_value, st_shndx))
     return result
 
 
@@ -90,20 +88,20 @@ def resolve_calls(data, table, text_index, symtab, body):
             raise ObjectError(f"{name}: unexpected relocation section")
         for position in range(offset, offset + size, 8):
             r_offset, r_info = struct.unpack_from("<II", data, position)
-            if r_info & 0xff != R_ARM_CALL:
-                raise ObjectError(f"{name}: relocation type {r_info & 0xff}")
+            if r_info & 0xFF != R_ARM_CALL:
+                raise ObjectError(f"{name}: relocation type {r_info & 0xFF}")
             _, value, section = names[r_info >> 8]
             if section != text_index or value & 1:
                 raise ObjectError(f"{name}: a call leaves the ARM .text")
-            instruction, = struct.unpack_from("<I", body, r_offset)
-            addend = (instruction & 0xffffff) << 2
+            (instruction,) = struct.unpack_from("<I", body, r_offset)
+            addend = (instruction & 0xFFFFFF) << 2
             addend -= (addend & 0x2000000) << 1
             displacement = value + addend - r_offset
             if displacement & 3 or not -(1 << 25) <= displacement < (1 << 25):
                 raise ObjectError(f"{name}: a call at {r_offset:#x} is out of range")
-            struct.pack_into("<I", body, r_offset,
-                             instruction & 0xff000000 |
-                             (displacement >> 2) & 0xffffff)
+            struct.pack_into(
+                "<I", body, r_offset, instruction & 0xFF000000 | (displacement >> 2) & 0xFFFFFF
+            )
     return bytes(body)
 
 
@@ -127,10 +125,9 @@ def wrap(data, layout="64k"):
     strtab = table[sym_link]
     entry_value = None
     for position in range(sym_offset, sym_offset + sym_size, sym_entsize):
-        st_name, st_value, _, st_info, _, st_shndx = struct.unpack_from(
-            "<IIIBBH", data, position)
+        st_name, st_value, _, st_info, _, st_shndx = struct.unpack_from("<IIIBBH", data, position)
         start = strtab[3] + st_name
-        if data[start:data.index(b"\0", start)] == b"_start":
+        if data[start : data.index(b"\0", start)] == b"_start":
             if st_shndx != text_index:
                 raise ObjectError("_start is not in .text")
             entry_value = st_value
@@ -140,18 +137,31 @@ def wrap(data, layout="64k"):
     phnum = 2
     text_at = (EHDR_SIZE + phnum * PHDR_SIZE + 15) & ~15
     text_at = (text_at + max(text_align, 4) - 1) & ~(max(text_align, 4) - 1)
-    body = resolve_calls(data, table, text_index, symtab,
-                         data[text_offset:text_offset + text_size])
+    body = resolve_calls(
+        data, table, text_index, symtab, data[text_offset : text_offset + text_size]
+    )
     size = text_at + len(body)
     header = struct.pack(
-        "<16sHHIIIIIHHHHHH", b"\x7fELF\x01\x01\x01" + b"\0" * 9,
-        2, EM_ARM, 1, load_base + text_at + entry_value, EHDR_SIZE, 0,
-        EF_ARM_EABI_VER5 | EF_ARM_ABI_FLOAT_HARD, EHDR_SIZE, PHDR_SIZE,
-        phnum, 0, 0, 0)
-    load = struct.pack("<IIIIIIII", PT_LOAD, 0, load_base, load_base, size,
-                       size, PF_R | PF_X, load_align)
-    stack = struct.pack("<IIIIIIII", PT_GNU_STACK, 0, 0, 0, 0, 0,
-                        PF_R | PF_W, 16)
+        "<16sHHIIIIIHHHHHH",
+        b"\x7fELF\x01\x01\x01" + b"\0" * 9,
+        2,
+        EM_ARM,
+        1,
+        load_base + text_at + entry_value,
+        EHDR_SIZE,
+        0,
+        EF_ARM_EABI_VER5 | EF_ARM_ABI_FLOAT_HARD,
+        EHDR_SIZE,
+        PHDR_SIZE,
+        phnum,
+        0,
+        0,
+        0,
+    )
+    load = struct.pack(
+        "<IIIIIIII", PT_LOAD, 0, load_base, load_base, size, size, PF_R | PF_X, load_align
+    )
+    stack = struct.pack("<IIIIIIII", PT_GNU_STACK, 0, 0, 0, 0, 0, PF_R | PF_W, 16)
     image = header + load + stack
     image += b"\0" * (text_at - len(image)) + body
     return image

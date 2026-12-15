@@ -17,16 +17,13 @@ function(uml_record_registered_test SUITE NAME)
         if(NOT _command_target OR NOT TARGET "${_command_target}")
             continue()
         endif()
-        get_property(_aliased_target TARGET "${_command_target}"
-            PROPERTY ALIASED_TARGET)
+        get_property(_aliased_target TARGET "${_command_target}" PROPERTY ALIASED_TARGET)
         if(_aliased_target)
             set(_command_target "${_aliased_target}")
         endif()
-        get_target_property(_command_target_imported "${_command_target}"
-            IMPORTED)
+        get_target_property(_command_target_imported "${_command_target}" IMPORTED)
         get_target_property(_command_target_type "${_command_target}" TYPE)
-        if(NOT _command_target_imported AND
-           NOT _command_target_type STREQUAL "INTERFACE_LIBRARY")
+        if(NOT _command_target_imported AND NOT _command_target_type STREQUAL "INTERFACE_LIBRARY")
             list(APPEND _test_targets "${_command_target}")
         endif()
     endforeach()
@@ -34,8 +31,7 @@ function(uml_record_registered_test SUITE NAME)
     list(REMOVE_DUPLICATES _command_targets)
     set_property(GLOBAL PROPERTY "${_target_property}" "${_command_targets}")
     set_property(GLOBAL APPEND PROPERTY UML_REGISTERED_TESTS "${NAME}")
-    set_property(GLOBAL APPEND PROPERTY "UML_TEST_${NAME}_COMMAND_TARGETS"
-        ${_test_targets})
+    set_property(GLOBAL APPEND PROPERTY "UML_TEST_${NAME}_COMMAND_TARGETS" ${_test_targets})
 endfunction()
 
 function(uml_finalize_suite_binary_target SUITE AGGREGATE_TARGET)
@@ -43,8 +39,7 @@ function(uml_finalize_suite_binary_target SUITE AGGREGATE_TARGET)
         add_custom_target("${AGGREGATE_TARGET}")
     endif()
     string(TOUPPER "${SUITE}" _suite_upper)
-    get_property(_command_targets GLOBAL PROPERTY
-        "UML_${_suite_upper}_COMMAND_TARGETS")
+    get_property(_command_targets GLOBAL PROPERTY "UML_${_suite_upper}_COMMAND_TARGETS")
     foreach(_command_target IN LISTS _command_targets)
         add_dependencies("${AGGREGATE_TARGET}" "${_command_target}")
     endforeach()
@@ -57,8 +52,11 @@ endfunction()
 # inherits the list must not replace it, or it would run another test set.
 function(uml_finalize_test_preset_binary_target TEST_PRESET AGGREGATE_TARGET)
     set(_presets_file "${PROJECT_SOURCE_DIR}/CMakePresets.json")
-    set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY
-        CMAKE_CONFIGURE_DEPENDS "${_presets_file}")
+    set_property(
+        DIRECTORY "${PROJECT_SOURCE_DIR}"
+        APPEND
+        PROPERTY CMAKE_CONFIGURE_DEPENDS "${_presets_file}"
+    )
     file(READ "${_presets_file}" _presets)
     string(JSON _preset_count LENGTH "${_presets}" testPresets)
     math(EXPR _last_preset "${_preset_count} - 1")
@@ -68,8 +66,7 @@ function(uml_finalize_test_preset_binary_target TEST_PRESET AGGREGATE_TARGET)
         string(JSON _preset GET "${_presets}" testPresets ${_index})
         string(JSON _name GET "${_preset}" name)
         set("_parents_${_name}" "")
-        string(JSON _inherits_type ERROR_VARIABLE _inherits_error
-            TYPE "${_preset}" inherits)
+        string(JSON _inherits_type ERROR_VARIABLE _inherits_error TYPE "${_preset}" inherits)
         if(_inherits_type STREQUAL "STRING")
             string(JSON _parent GET "${_preset}" inherits)
             list(APPEND "_parents_${_name}" "${_parent}")
@@ -97,11 +94,17 @@ function(uml_finalize_test_preset_binary_target TEST_PRESET AGGREGATE_TARGET)
             string(JSON _include_keys LENGTH "${_include}")
             string(JSON _selector ERROR_VARIABLE _error GET "${_include}" name)
         endif()
-        if(_error OR NOT _filter_keys EQUAL 1 OR NOT _include_keys EQUAL 1 OR
-           NOT "${_parents_${_name}}" STREQUAL "")
-            message(FATAL_ERROR
+        if(
+            _error
+            OR NOT _filter_keys EQUAL 1
+            OR NOT _include_keys EQUAL 1
+            OR NOT "${_parents_${_name}}" STREQUAL ""
+        )
+            message(
+                FATAL_ERROR
                 "test preset ${TEST_PRESET} must select its tests by "
-                "filter.include.name alone")
+                "filter.include.name alone"
+            )
         endif()
     endforeach()
     if(NOT _selector)
@@ -113,9 +116,11 @@ function(uml_finalize_test_preset_binary_target TEST_PRESET AGGREGATE_TARGET)
         while(NOT "${_pending}" STREQUAL "")
             list(POP_FRONT _pending _parent)
             if(_parent STREQUAL TEST_PRESET)
-                message(FATAL_ERROR
+                message(
+                    FATAL_ERROR
                     "test preset ${_name} inherits ${TEST_PRESET} but sets its "
-                    "own filter, which ${AGGREGATE_TARGET} does not follow")
+                    "own filter, which ${AGGREGATE_TARGET} does not follow"
+                )
             endif()
             if(NOT _parent IN_LIST _seen)
                 list(APPEND _seen "${_parent}")
@@ -132,15 +137,13 @@ function(uml_finalize_test_preset_binary_target TEST_PRESET AGGREGATE_TARGET)
             continue()
         endif()
         list(APPEND _selected_tests "${_test}")
-        get_property(_test_targets GLOBAL PROPERTY
-            "UML_TEST_${_test}_COMMAND_TARGETS")
+        get_property(_test_targets GLOBAL PROPERTY "UML_TEST_${_test}_COMMAND_TARGETS")
         foreach(_command_target IN LISTS _test_targets)
             add_dependencies("${AGGREGATE_TARGET}" "${_command_target}")
         endforeach()
     endforeach()
     if(NOT _selected_tests)
-        message(FATAL_ERROR
-            "test preset ${TEST_PRESET} selects no registered test")
+        message(FATAL_ERROR "test preset ${TEST_PRESET} selects no registered test")
     endif()
 endfunction()
 
@@ -179,16 +182,22 @@ function(_uml_require_tool_targets SUITE NAME)
         get_property(_registered GLOBAL PROPERTY "UML_TOOL_FIXTURE_${_tool}")
         if(NOT _registered)
             set(_build_test "${SUITE}-build-${_tool}")
-            add_test(NAME "${_build_test}" COMMAND "${CMAKE_COMMAND}"
-                --build "${CMAKE_BINARY_DIR}" --target "${_tool}"
-                --config "$<CONFIG>")
-            set_tests_properties("${_build_test}" PROPERTIES
-                LABELS "${SUITE}"
-                FIXTURES_SETUP "${_fixture}"
-                RESOURCE_LOCK uml-tool-build
-                TIMEOUT 3600
-                TIMEOUT_SIGNAL_NAME SIGINT
-                TIMEOUT_SIGNAL_GRACE_PERIOD "${UML_TEST_TIMEOUT_GRACE_PERIOD}")
+            add_test(
+                NAME "${_build_test}"
+                COMMAND
+                    "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target "${_tool}" --config
+                    "$<CONFIG>"
+            )
+            set_tests_properties(
+                "${_build_test}"
+                PROPERTIES
+                    LABELS "${SUITE}"
+                    FIXTURES_SETUP "${_fixture}"
+                    RESOURCE_LOCK uml-tool-build
+                    TIMEOUT 3600
+                    TIMEOUT_SIGNAL_NAME SIGINT
+                    TIMEOUT_SIGNAL_GRACE_PERIOD "${UML_TEST_TIMEOUT_GRACE_PERIOD}"
+            )
             uml_record_registered_test(${SUITE} "${_build_test}")
             set_property(GLOBAL PROPERTY "UML_TOOL_FIXTURE_${_tool}" TRUE)
         endif()
@@ -196,8 +205,7 @@ function(_uml_require_tool_targets SUITE NAME)
     endforeach()
     if(_fixtures)
         list(REMOVE_DUPLICATES _fixtures)
-        set_tests_properties("${NAME}" PROPERTIES
-            FIXTURES_REQUIRED "${_fixtures}")
+        set_tests_properties("${NAME}" PROPERTIES FIXTURES_REQUIRED "${_fixtures}")
     endif()
 endfunction()
 
@@ -206,11 +214,15 @@ endfunction()
 # LABELS, and must name exactly one primary suite. Its command targets join
 # the suite's binary aggregate.
 function(_uml_add_suite_test SUITE)
-    cmake_parse_arguments(TEST "ROOTFS" "NAME;WORKING_DIRECTORY;TIMEOUT;PROCESSORS"
-        "COMMAND;LABELS;RESOURCE_GROUPS" ${ARGN})
+    cmake_parse_arguments(
+        TEST
+        "ROOTFS"
+        "NAME;WORKING_DIRECTORY;TIMEOUT;PROCESSORS"
+        "COMMAND;LABELS;RESOURCE_GROUPS"
+        ${ARGN}
+    )
     if(NOT TEST_NAME OR NOT TEST_COMMAND)
-        message(FATAL_ERROR
-            "uml_add_${SUITE}_test requires NAME and COMMAND")
+        message(FATAL_ERROR "uml_add_${SUITE}_test requires NAME and COMMAND")
     endif()
 
     set(_labels "${SUITE}")
@@ -220,11 +232,15 @@ function(_uml_add_suite_test SUITE)
         # when a caller attempts to hide one behind an absolute interpreter
         # path.
         foreach(_command_argument IN LISTS TEST_COMMAND)
-            if(_command_argument MATCHES "(^|/)(python[0-9.]*|sh|bash|zsh)$" OR
-               _command_argument MATCHES "\\.(py|sh)$")
-                message(FATAL_ERROR
+            if(
+                _command_argument MATCHES "(^|/)(python[0-9.]*|sh|bash|zsh)$"
+                OR _command_argument MATCHES "\\.(py|sh)$"
+            )
+                message(
+                    FATAL_ERROR
                     "${TEST_NAME}: unit tests may not invoke Python or shell: "
-                    "${_command_argument}")
+                    "${_command_argument}"
+                )
             endif()
         endforeach()
         # A wedged unit binary fails its suite instead of stalling it. The
@@ -239,12 +255,25 @@ function(_uml_add_suite_test SUITE)
         # each test its registered name.
         set(_environment
             "UML_UNIT_TEST_NAME=${TEST_NAME}"
-            "UML_TEST_SCRATCH_DIRECTORY=${CMAKE_BINARY_DIR}/test-scratch/${TEST_NAME}")
+            "UML_TEST_SCRATCH_DIRECTORY=${CMAKE_BINARY_DIR}/test-scratch/${TEST_NAME}"
+        )
     else()
         # Tooling and integration runners import helpers from neighboring
         # source directories. Keep validation from recreating source-adjacent
         # __pycache__ debris.
         set(_environment "PYTHONDONTWRITEBYTECODE=1")
+        # A commit in a fixture repository starts a detached `git maintenance
+        # run --auto`, which can write into the repository while the test
+        # removes its directory. A test that sets Git's configuration through
+        # these variables itself replaces them.
+        if(SUITE STREQUAL "tooling")
+            list(
+                APPEND _environment
+                "GIT_CONFIG_COUNT=1"
+                "GIT_CONFIG_KEY_0=maintenance.auto"
+                "GIT_CONFIG_VALUE_0=false"
+            )
+        endif()
         # A shell runs its traps only once the command it waits for has
         # finished, so a shell test that times out inside a child cannot
         # remove its temporary files. They go to a per-test build-tree
@@ -252,8 +281,7 @@ function(_uml_add_suite_test SUITE)
         # short paths fit Unix-domain sockets, and unwind on the timeout's
         # SIGINT.
         list(GET TEST_COMMAND 0 _command)
-        if(SUITE STREQUAL "tooling" AND
-           _command MATCHES "(^|/)(sh|bash|zsh)$|\\.sh$")
+        if(SUITE STREQUAL "tooling" AND _command MATCHES "(^|/)(sh|bash|zsh)$|\\.sh$")
             set(_scratch "${CMAKE_BINARY_DIR}/test-scratch/${TEST_NAME}")
             file(MAKE_DIRECTORY "${_scratch}")
             list(APPEND _environment "TMPDIR=${_scratch}")
@@ -261,12 +289,13 @@ function(_uml_add_suite_test SUITE)
     endif()
     if(TEST_ROOTFS)
         if(NOT SUITE STREQUAL "integration")
-            message(FATAL_ERROR
-                "${TEST_NAME}: only integration tests take ROOTFS")
+            message(FATAL_ERROR "${TEST_NAME}: only integration tests take ROOTFS")
         endif()
         if(NOT UML_INTEGRATION_ROOTFS)
-            message(FATAL_ERROR
-                "${TEST_NAME}: ROOTFS integration tests require UML_INTEGRATION_ROOTFS")
+            message(
+                FATAL_ERROR
+                "${TEST_NAME}: ROOTFS integration tests require UML_INTEGRATION_ROOTFS"
+            )
         endif()
         list(APPEND _labels rootfs)
     endif()
@@ -279,8 +308,10 @@ function(_uml_add_suite_test SUITE)
     endforeach()
     list(LENGTH _suites _suite_count)
     if(NOT _suite_count EQUAL 1)
-        message(FATAL_ERROR
-            "${TEST_NAME}: exactly one primary suite label is required, got: ${_suites}")
+        message(
+            FATAL_ERROR
+            "${TEST_NAME}: exactly one primary suite label is required, got: ${_suites}"
+        )
     endif()
 
     add_test(NAME "${TEST_NAME}" COMMAND ${TEST_COMMAND})
@@ -288,13 +319,16 @@ function(_uml_add_suite_test SUITE)
     # At the timeout, SIGINT rather than SIGKILL lets a Python runner unwind
     # its cleanups and a shell run its INT trap. The test still fails as a
     # timeout, and the SIGKILL follows the grace period.
-    set_tests_properties("${TEST_NAME}" PROPERTIES LABELS "${_labels}"
-        TIMEOUT_SIGNAL_NAME SIGINT
-        TIMEOUT_SIGNAL_GRACE_PERIOD "${UML_TEST_TIMEOUT_GRACE_PERIOD}")
+    set_tests_properties(
+        "${TEST_NAME}"
+        PROPERTIES
+            LABELS "${_labels}"
+            TIMEOUT_SIGNAL_NAME SIGINT
+            TIMEOUT_SIGNAL_GRACE_PERIOD "${UML_TEST_TIMEOUT_GRACE_PERIOD}"
+    )
     foreach(_property IN ITEMS WORKING_DIRECTORY TIMEOUT PROCESSORS RESOURCE_GROUPS)
         if(TEST_${_property})
-            set_tests_properties("${TEST_NAME}" PROPERTIES
-                ${_property} "${TEST_${_property}}")
+            set_tests_properties("${TEST_NAME}" PROPERTIES ${_property} "${TEST_${_property}}")
         endif()
     endforeach()
     set_property(TEST "${TEST_NAME}" APPEND PROPERTY ENVIRONMENT ${_environment})

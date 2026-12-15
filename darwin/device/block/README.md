@@ -1,167 +1,132 @@
 # Android guest storage
 
 `uml_android_boot` (`UML::AndroidBoot`) is the host side of an Android guest's
-disks. An Android guest has exactly two block devices: the release's read-only
-**system disk**, attached as `ubd0r`, and the instance's writable **data
-disk**, attached as `ubd1`. The producer's side of the contract, the disk
-policy and the layout file, is in the
+disks and launcher-owned boot arguments. An Android guest has exactly two block
+devices: the release's read-only **system disk** (`ubd0r`) and the instance's
+writable **data disk** (`ubd1`). The producer's disk policy and layout file are
+owned by the
 [Android README](../../../android/lineage-24/README.md#static-disk-and-boot-contract);
-this README is what the host guarantees about those files. The macOS launcher
-(`darwin/app/macos/android17_main.cpp`) and the Kernarium runtime
-(`Kernarium/Runtime`) call the library and nothing else touches a guest's disks.
-The library also owns the launcher-set display density and the hardware timeout
-multiplier rule (3 from six vCPUs, 5 below), and it refuses a release argument
-that sets either, apart from the legacy multiplier `=5`, which it drops.
-`android_display_edges.hpp` is the pure rule of the argument that tells the guest
-the shape of its screen's edges at boot (`androidboot.kernarium.edges=`: the
-grammar, the 70-byte value, the 80 bytes a reader accepts, and the argument a
-boot carries, none for recovery), shared by the macOS launcher and the
-[Kernarium runtime](../../../Kernarium/README.md); a release's command line may
-not carry the prefix, and the golden vectors are
-`tests/unit/andarium/fixtures/edges-golden.txt`.
+this file owns what the host guarantees. Only the macOS launcher
+(`darwin/app/macos/android17_main.cpp`) and the
+[Kernarium runtime](../../../Kernarium/README.md) touch a guest's disks.
 
-## The layout file
+The library also owns launcher-set display density, the hardware timeout
+multiplier (`android_boot.hpp`), safe-mode boot selection, and the display
+edges argument (`androidboot.kernarium.edges=`, `android_display_edges.hpp`,
+golden vectors in `tests/unit/andarium/fixtures/edges-golden.txt`). A release's
+command line may not carry those prefixes, except legacy
+`androidboot.hw_timeout_multiplier=5` and `androidboot.serialno=umlandroid17`,
+which `readKernelCommandLine` drops.
 
-`readLayout` and `parseLayout` read a release's `guest/partition-layout.json`
-(schema 2) with a strict parser that applies the same rules as
-`tools/ubd-disk.py`, which writes the file. The host reads the layout and
-nothing else about it, so a release changes a size or an offset without a host
-change, and a layout the host cannot parse is a release it cannot boot.
+## The layout file and partition tables
 
-## Partition tables
-
-`buildGpt` builds all of a disk's metadata from a size and a partition list.
-The same function creates a data disk and checks both disks: `verifyGpt`
-compares the disk's metadata byte for byte with what the layout implies, so a
-disk another tool touched is not a disk of this layout. The unit test requires
-the library to agree with `tools/ubd-disk.py` to the byte. Payload bytes are
-never read at boot; the installer verified them.
+`readLayout` and `parseLayout` strictly parse `guest/partition-layout.json`
+(schema 2) using the same rules as `tools/ubd-disk.py`; an unparseable layout
+refuses to boot. `buildGpt` builds disk metadata and `verifyGpt` verifies both
+disks' GPT metadata byte-for-byte against the layout (`tools/ubd-disk.py`
+parity). Payload bytes are not read at boot.
 
 ## Data disk
 
-`createDataDisk`, `growDataDisk` and `prepareDataDisk` write the instance's
-disk; `validateDataDisk` checks it.
+`prepareDataDisk` is the shared entry point: create when absent, grow when a
+larger whole-GiB capacity within the template's range is requested, and keep
+otherwise (a smaller request keeps the disk and reports its capacity).
 
-- A disk is a sparse file of a whole number of GiB within the template's range
-  whose tables are exactly the template's for that size. Only the tables are
-  written, so any capacity costs the same, and the guest formats `metadata` and
-  `userdata` itself and grows its filesystem at the next boot.
-- While the guest runs, a full host volume holds the guest's I/O to a disk
-  until it has room instead of failing it
+- A data disk is a sparse file containing only partition tables; the guest
+  formats `metadata` and `userdata` and grows its filesystem on boot.
+- Creation and clone growth fully sync their stage before publishing. They
+  serialize recovery and publication on the parent directory. Keeping the
+  current disk needs no staging directory. The preparer refuses unrecognized
+  staging entries before removing any names. Growth locks and clones the existing file by descriptor, then renames the
+  completed clone over it. Android retains in-place growth on volumes that
+  cannot clone.
+- While running, a full host volume holds guest disk I/O until space returns
   ([kernel contract](../../../kernel/common/README.md#block-devices-and-filesystems)).
-- A disk is created beside its path and linked into place, so it never replaces
-  a file and a failure leaves nothing behind. A disk only grows, on an APFS
-  clone renamed over the disk (a failure leaves the old disk); a volume without
-  clones grows it in place, where a crash can leave a disk that fails
-  validation. The grow is refused while another process, or another open file
-  description of this one, holds a lock on the disk, as a running guest does.
-- `prepareDataDisk` is the single entry point of both products: create when
-  absent, grow when asked for more, leave it otherwise. A request below the
-  disk's capacity keeps the disk and reports its capacity, so a caller whose
-  record lags a disk that already grew still starts.
+
+## Sparse GPT disks and the image data disk
+
+`sparse_gpt_disk.hpp` is the one writer of a guest's persistent disk: create,
+grow, validate and prepare a sparse GPT file of whole GiB, parametrised by what
+the disk is. The Android data disk above is one such value; the data disk of an
+image boot (`image_data_disk.hpp`, `UML::ImageBoot`) is the other.
+
+An image data disk has one data partition with the marker that tells
+the guest's init to format it. The GPT partition name is `kernarium-data` for
+layout 2 and `kernarium-data-v<number>` for other layouts. The host checks the
+layout before any writes. The host never formats such a disk:
+one that is not exactly this layout is an error, a larger request grows the
+disk and its partition on a volume that supports file cloning, and a smaller
+one keeps the disk as it is. A volume without cloning refuses growth with the
+disk unchanged. Layout 2 is byte-compatible with the disks
+`tools/rootfs/steam-x86_64/boot.py` makes
+(`tests/unit/block/data-disk-golden`).
 
 ## Installation identity
 
-`android_identity.hpp` gives each installation of the guest its own serial
-number and its own eth0 address, in place of the release's `umlandroid17` and
-the user network's default. `resolveIdentity` keeps them in `identity.json`
-beside the data disk (schema 1: `serialno` and `ethernet_mac`, the file every
-build since it was introduced reads and writes): it is made at random when it is
-absent or invalid and when a start created the data disk, is private to its
-owner, and is never rewritten while valid, so the values follow the disk through
-updates, resizes, snapshot restores and the guest's own factory reset and go
-with it when the instance is erased.
+`android_identity.hpp` assigns each installation a random serial number
+(`androidboot.serialno=`) and `eth0` MAC address stored in `identity.json`
+(schema 1) beside the data disk. Once valid, it is never rewritten, so it
+follows the data disk across updates, resizes, snapshot restores and guest
+factory resets and is removed with the instance.
 
-The installation also has a Bluetooth identity, which the guest is never given:
-the Bluetooth controller's address (a random locally administered unicast one)
-and the 256-bit salt that the addresses of its peers derive from, both for the
-application's controller to read. They are kept in the identity file's own
-name with `.bluetooth` added (`identity.json.bluetooth` for the standard name,
-and the sibling of any other identity file, so two identity files in one
-directory never share one; schema 1 of its own: `serialno`,
-`bluetooth_address`, `bluetooth_salt`), written under the same lock in the same
-way (a private
-temporary file, flushed and renamed) and bound to the serial number of the
-identity file it was made for: a file that is absent, damaged, over 4096 bytes
-or made for another serial number is made again with new values, whatever the
-reason (an earlier build, which never reads it, replaced the identity; the
-installation had none), and the identity file is never read differently,
-rewritten or replaced for it, so an earlier build that starts the installation
-keeps its serial number and eth0 address. Its name starts with the identity
-file's, so everything that deletes an installation's identity by that prefix
-(an erase, a new data disk, the tools' reset) deletes it with what a cut-short
-write of it left. A start that cannot write it, or whose identity is not kept,
-has values for that start only, and the identity is the file's all the same. So
-has a start whose name holds a file that is not a regular file within 4096
-bytes (a directory, a link, a pipe, a large file a person selected) or is a
-valid identity file (another installation's): such a file is neither replaced
-nor removed. `prepareInstallation`, which the macOS launcher and the Kernarium
-runtime both call before the lock and the disk, refuses a start whose identity
-file or Bluetooth file is the data disk, another disk or boot image of the
-start, or one another or the installation's lock file, wherever the names lead
-(their directories resolved through links and `..`, so a file that is not there
-yet has one name) or by file, and a start whose identity file's own name ends in
-`.bluetooth`. A run that states values has no Bluetooth identity and touches no
-file.
+A companion `identity.json.bluetooth` (sibling `<identity>.bluetooth`, schema
+1) stores the Bluetooth controller address and peer-address salt for the host
+application alone; the guest never receives them. It is bound to `serialno` and
+regenerated if absent, invalid or mismatched without altering `identity.json`.
+Non-regular, oversized, or foreign identity files at that path are never
+overwritten; a start that cannot persist values uses ephemeral values for that
+run only.
 
-A start holds the installation's lock (`identity.lock`, an
-exclusive flock beside the file that is never removed) from preparing the data
-disk to resolving the identity, as the tools' reset, restore and create do (a
-create or restore decided before the lock is checked again under it and refused
-when another start has since made the disk), so
-the first start to find no identity makes it and every other reads that one;
-the file is read as one opened, regular file of at most 4096 bytes, and an
-address of the user network's router (`52:55:0a:00:02:xx`) is never an eth0
-address. A launcher that states a value uses it and touches no file.
-`readKernelCommandLine` drops the release's `androidboot.serialno=` argument
-when the launcher sets its own, a quoted word included, so exactly one serial
-number reaches Android; it refuses a release command line whose `"` group spans
-words or never closes, because the launcher's arguments follow the release's, and
-one that holds a NUL byte, which ends a word for the kernel and is none for the
-checks on it. The host's own messages never contain the values (the
-session record masks the serial number, the adb key, the time zone the kernel
-echoes and any hardware address, and the application's start log also takes out
-the Bluetooth address and salt it reads from their file, which it opens without
-waiting and reads only as a regular file); what the guest itself
-reports, such as an Android bug report, carries the serial number and the eth0
-address as on any Android device, and no value of the Bluetooth identity.
+`prepareInstallation` serializes disk preparation and identity resolution under
+`identity.lock` (`flock`, never removed) and refuses starts whose identity or
+Bluetooth path clashes with any disk, boot image or lock file
+(`android_identity.hpp`). Explicitly stated launcher values bypass identity
+files. Host messages and session records mask serial numbers, MAC addresses,
+ADB keys, echoed time zones, and Bluetooth identity values; guest-generated
+output (such as Android bug reports) carries the serial number and `eth0` MAC
+as on any Android device.
+
+## Folders locked with Andarium's key store
+
+A guest locked with Andarium's key store is Andarium's alone to start.
+`inspectGuestFolder` (`android_identity.hpp`) reports what a data disk's
+folder holds: a `keystore.json` or `keystore-` file in any letter case, and
+whether `instance.json` is absent (no entry at all), a record of the tools'
+own schemas (1 or 2), or anything else (a link to nothing included). The
+policy is the launcher's: the macOS Android launcher refuses the folders of
+the data disk and of the identity file the launch names, as named and where
+their links lead, unless they hold no key store file and no record or a record
+of the tools, before it validates the release or prepares, reads or writes
+anything. `tools/boot_android.py` refuses the same folders before it acts, in
+a dry run too. `tests/support/android/key_store_refusal_cases.txt` holds the
+cases both readers are tested against.
 
 ## Exactly two disks
 
-`Storage` validates a release root and a data disk and is the only source of a
-guest's disk arguments (`kernelArguments`). First-stage init takes a partition
-by name from any Android GPT disk it finds and reboots when a name that matters
-is missing, so a third disk, or a second instance's, must never be attached. The
-library therefore refuses:
+`Storage` validates the release root and data disk and is the sole source of
+`ubd` and ramdisk `kernelArguments`. Because first-stage init selects
+partitions by name across any attached Android GPT disk, the library refuses:
 
-- a kernel argument from the host's command line or from the release's
-  `kernel-command-line.txt` that names a block device or a ramdisk (`ubd*`,
+- host or release kernel arguments naming block devices or ramdisks (`ubd*`,
   `initrd*`, `root=`, `rootfstype=`);
-- a release command line without exactly
+- a release command line lacking exact
   `androidboot.boot_devices=uml-blkdev.0,uml-blkdev.1`;
-- a system disk that is not exactly the layout's, for example the previous
-  single disk; and
-- a data disk that is not exactly a data disk of the layout, or a path a UBD
-  argument cannot carry.
+- a system disk or data disk that does not match the layout, or an unusable UBD
+  path.
 
-Both disks are checked again at each boot, because a guest that restarts boots
-on whatever the files are by then.
+Both disks are re-validated on every boot and guest restart.
 
 ## Boot selection
 
-The boot ramdisks are read in place from the system disk's `init_boot` and
-`recovery` partitions. The bootloader message of the data disk's `misc`
-partition picks the boot in automatic mode: `boot-recovery` selects recovery.
-There is no bootloader, so a restart clears the one-shot `bootonce-bootloader`
-request that `reboot bootloader` leaves, and every restart selects its ramdisk
-in automatic mode whatever the first boot was given.
+Ramdisks are read in place from the system disk's `init_boot` and `recovery`
+partitions. Automatic mode reads `misc`'s bootloader message (`boot-recovery`
+selects recovery). Because there is no bootloader, a restart clears one-shot
+`bootonce-bootloader` and always selects in automatic mode regardless of the
+first boot's mode.
 
-A release that carries root has `root/init_boot-magisk.img` beside its system
-disk: its own `init_boot` with Magisk patched in. A launch that asks for root
-(`RootMode::on`) takes the normal boot's ramdisk, on every boot and restart,
-from that file and nowhere else; no caller names a path. `root/` must be a
-real directory and the file a regular file in it, reached without following a
-link and checked on the descriptor it was opened on. It is at most 256 MiB with
-the same kernel-less v4 header as the partition and a ramdisk in a format the
-kernel unpacks, and its kernel and command line are never read. Recovery keeps the release's own ramdisk, and a
-release without the file refuses the request.
+`RootMode::on` takes the normal-boot ramdisk on every boot and restart solely
+from the release's `root/init_boot-magisk.img` (regular file inside a real
+`root/` directory, opened without following links, validated as a kernel-less
+v4 boot image; kernel and command line ignored). Recovery always uses the
+release's recovery ramdisk, and a release without the root image refuses
+`RootMode::on`.

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 20 Sep 2026 12:03:45 +0900
+Date: Sun, 6 Dec 2026 13:07:36 +0900
 Subject: [PATCH] kosmickrisp: lose the device when the Metal command queue
  stops
 
@@ -8,105 +8,119 @@ A signal this driver hands Metal is delivered by the queue it was enqueued
 on, so a queue that stops running work never delivers it and never says so.
 Nothing else notices: the queue reports nothing further, so the retirement
 that replaces a failed queue never triggers, the failure count the signal
-recovery keys on stays zero, and every waiter blocks -- in this process, in
-the renderer's per-ring sync thread, and through the guest protocol in the
-guest.  An iPad Vulkan CTS fraction spent 2,700 seconds in that state, paying
-thirty seconds of host escape for every test case, with not one line from the
-driver.
+recovery keys on stays zero, and every waiter blocks, in this process, in the
+renderer's per-ring sync thread, and through the guest protocol in the guest.
 
-The one bound that could have caught it, kk_timeline_recover_lost_signal,
-called kk_queue_complete_owed_signals, whose body runs only while a reported
-failure is outstanding.  That is right for what it repairs -- a signal a
-failure destroyed -- and exactly wrong here, because no failure was reported.
+kk_timeline_recover_lost_signal, the one bound that could have caught it,
+completed the owed signals only while a reported failure was outstanding.
+That is right for a signal a failure destroyed and wrong here, because no
+failure was reported. Split the cases the evidence separates. A queue
+carrying a reported failure destroyed the signal, and the repair is
+unchanged. A queue that reported no failure destroyed nothing: it accepted
+the signal and stopped, which is the disposition kk_queue_error.h already
+gives a queue that stops reporting, so the device is lost, with a report
+naming the value, the bound and how many submissions the queue has not
+answered for. The bound for losing a device, KK_STOPPED_QUEUE_TIMEOUT_NS, is
+three times the one for completing a value, because it is final and must not
+be reached by a queue that is merely busy. Both run on the one clock the
+timeline keeps while it stands still owing a signal, so waiters on different
+values of a stopped queue's timeline reach the bound together.
 
-Split the two cases where the evidence separates them.  A queue carrying a
-reported failure destroyed the signal, and the repair is unchanged.  A queue
-that has reported no failure destroyed nothing, so it accepted the signal and
-stopped: that is the disposition kk_queue_error.h already gives a queue that
-stops reporting, and the device is lost, with a report naming the value, the
-bound and how many submissions the queue has not answered for.  The bound for
-losing a device is three times the one for completing a value, because it is
-final and must not be reached by a queue that is merely busy.
+The clock came from the old tree and ignored the queue: it restarted only
+when the timeline advanced, so a queue answering for a long chain of batches
+ahead of the one signal reached the bound while it was busy and lost the
+device. On a queue that reported no failure the clock now also restarts when
+the queue answers for work it holds, so the loss needs the timeline still and
+the queue answering for none of what it holds. The queue counts its answers
+to real work apart from the probe's, below, and only those are progress. The
+decision is checked once more against the event and the queue when the clock
+expires, and an answer to real work since the first look counts then even if
+it left nothing unanswered, so the last answer of a drained queue earns the
+time an earlier one would have.
 
-Both bounds run on the one clock the timeline keeps while it stands still
-owing a signal, so waiters on different values of a stopped queue's timeline
-reach the bound together; the new stall mode of the timeline wait test holds
-two such waiters and requires both to see the device lost.
+The other waits on the queue get the same stall clock. kk_queue_get_progress
+replaces kk_queue_has_failed and reads the failure history, whether a failure
+is outstanding, and the answered, real-work and unanswered submissions under
+one lock, and kk_queue_has_stopped says whether the queue has held work it
+has answered for none of for the bound:
+- a query wait with VK_QUERY_RESULT_WAIT_BIT observes a GPU write directly
+  in memory, and bounded the wait only once the queue had failed; it now
+  loses the device at the stopped-queue bound as well. A queue holding
+  nothing still waits as long as it takes, because the query may belong to
+  work not yet submitted;
+- the wait for a replay's last submission (a command buffer submitted again
+  while its earlier submission runs) and the wait for the replays in flight
+  at queue teardown end the same way, so a stopped queue can no longer hold a
+  resubmission or vkDestroyDevice for ever. A report that arrives after
+  destroy returned finds the queue detached and leaves it alone.
 
-A query wait had the same blind spot. vkGetQueryPoolResults with WAIT
-observes a GPU write directly in memory and bounded that wait only once the
-queue had failed, so a query behind a queue that stopped without failing
-spun forever. It now loses the device at the same stopped-queue bound,
-counted from the last submission the queue answered for, while the queue
-holds work it has not answered for; a queue holding nothing still waits as
-long as it takes, because the query may belong to work not yet submitted.
-The bound moves to kk_queue.h for both waits, and kk_queue_get_progress,
-which replaces kk_queue_has_failed, reads the queue's failure history and its
-answered and unanswered submissions under one lock. The wait test's new
-query mode holds a query behind a submission the queue never answers for and
-requires the device lost between 30 and 45 s.
+A queue that rejects everything, as the queue of an app iOS has denied the
+GPU, leaves a hole in that evidence. Each rejected commit is reported and the
+driver recovers, but a timeline signal enqueued without a command buffer
+behind it has no report, and the queue drops it in silence. The failure
+count has been cleared by the retirement and nothing is unanswered, which is
+how a stopped queue looks, so the device was lost for it thirty seconds
+later. A timeline waiter whose signal has been overdue for
+KK_QUEUE_PROBE_DELAY_NS, one second, on a queue that reports no failure and
+holds nothing it has not answered for, therefore has the queue commit an
+empty command buffer (kk_queue_probe), at most one a second. The probe is an
+ordinary commit: it reserves a serial and reports through the callback every
+other commit does. A queue that rejects it reports a failure, which
+completes the signals the queue owes as any other does; a queue that runs it
+reports nothing and loses nothing; and a queue held up behind work only the
+host can release answers once the host does. The probe never completes a
+signal itself, so a queue that has really stopped still loses the device at
+the bound. It commits from the waiter's thread, so the submit thread holds
+submit_mutex for the whole of kk_queue_submit and the probe takes it with a
+try: a queue that is being submitted to is not quiet, and its replacement
+cannot move under it.
 
-A queue that rejects everything, as the queue of an app iOS has denied
-the GPU does, leaves a hole in that evidence. Each rejected commit is
-reported within milliseconds and the driver recovers, but a timeline
-signal enqueued without a command buffer behind it has no report, and the
-queue drops it in silence. The retirement has cleared the failure count
-and nothing is unanswered, which is how a stopped queue looks, so the
-driver lost the device for it thirty seconds later. On an A15 a guest
-drawing with glmark2 was held off the GPU 5 s after the app entered the
-background, two seconds past the point where iOS denies it: 38 rejected
-commits and 24 retirements, then nothing for 30 s, then VK_ERROR_DEVICE_LOST
-to the guest's GL client, which never drew again. The run held at 3 s
-recovered.
+Tests: the timeline wait test gains stall (two waiters on two values of a
+timeline whose queue is idle, answers its probes and delivers nothing) and
+query modes, each requiring the device lost between 30 and 45 s. The commit
+accounting test gains stopped (a real commit whose report and signal the test
+holds through the bound: the device is lost and the commit is still
+unanswered for) and busy (the test answers for one of three held commits
+every dozen seconds while the timeline stands still for 35: the device is
+kept and the signal is delivered at the end) and drained (the report of the
+last commit arrives between the waiter's two looks at an expired clock: the
+device is kept and the signal is delivered), each a test of its own, and the
+probe as a commit origin, including the rate limit, the submit-thread
+exclusion and the retirement a failed probe causes. The command completion
+test gains the replay whose report is held past vkDestroyDevice, which
+returns at the bound, with the report arriving after it, and the resubmit
+test a resubmission behind a queue that stopped.
 
-A timeline waiter whose signal has been overdue for
-KK_QUEUE_PROBE_DELAY_NS, one second, on a queue that reports no failure
-and holds nothing it has not answered for, therefore has the queue
-committed an empty command buffer (kk_queue_probe), at most one a second.
-The probe is an ordinary submission with a serial and a report. A queue
-that rejects it reports a failure, the failure completes the signals the
-queue owes as any other does, and the wait ends about a second after it
-began. A queue that runs it reports nothing and loses nothing, and a
-queue held up behind work only the host can release answers it when the
-host does. The probe never completes a signal itself, so a queue that has
-really stopped still loses the device at the bound above. It commits from
-the waiter's thread, so the submit thread holds a mutex for the whole of
-kk_queue_submit and the probe takes it with a try: a queue that is being
-submitted to is not quiet, and its replacement cannot move under it.
-
-On the iPad the same 5 s hold, and one at 8 s, ended without losing the
-device (126 and 128 rejected commits, 80 and 87 retirements, 1 and 2
-probes), and the guest drew again 0.3 to 0.4 s after the app returned.
-The test queue_denied, which reproduces the denial on a Mac, is the last
-topic of the series: it uses the shared test harness, which the series
-introduces after this topic.
-
-A query wait needs no probe and no change. A query a rejected submission
-was to make available stays unavailable, because its availability write
-died with the commit, and the wait for it ends at KK_LOST_WORK_TIMEOUT_NS
-with VK_ERROR_DEVICE_LOST for that call, which is what Vulkan offers for a
-result the implementation cannot produce. Zink, the client the iOS hold
-protects, cannot reach that bound: it never passes VK_QUERY_RESULT_WAIT_BIT
-to vkGetQueryPoolResults, its CPU reads do not wait, its blocking waits
-are on the batch's timeline semaphore, which the recovery above
-completes, and its vkCmdCopyQueryPoolResults with the bit set is a GPU
-copy that reads availability without waiting.
-
-Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+The test queue_denied reproduces the denial on a Mac by rejecting commits and
+dropping signals in the Metal queue's own methods. In after-failure a
+rejected commit is recovered and a signal-only submit follows on the queue
+that replaced the failed one; in first-op the signal-only submit is the first
+thing the denied queue sees. Both end their wait in about a second, keep the
+device and serve work again when the GPU is back. In legit-wait nothing is
+denied and a commit and its signal wait behind a wait only the host can
+release: the queue is not probed, nothing is completed early and the device
+stays, for 3.5 s. Two mutations fail it: no probe, and a probe that ignores
+unanswered work.
 ---
- src/kosmickrisp/vulkan/kk_query_pool.c        |  52 +++++--
- src/kosmickrisp/vulkan/kk_queue.c             | 134 +++++++++++++++++-
- src/kosmickrisp/vulkan/kk_queue.h             | 112 ++++++++++++++-
- src/kosmickrisp/vulkan/kk_sync.c              |  54 ++++++-
- src/kosmickrisp/vulkan/meson.build            |  10 ++
- .../vulkan/tests/test_timeline_wait_loss.c    | 109 +++++++++++++-
- 6 files changed, 442 insertions(+), 29 deletions(-)
+ src/kosmickrisp/vulkan/kk_query_pool.c        |  52 +-
+ src/kosmickrisp/vulkan/kk_queue.c             | 206 +++++++-
+ src/kosmickrisp/vulkan/kk_queue.h             | 126 ++++-
+ src/kosmickrisp/vulkan/kk_sync.c              | 101 +++-
+ src/kosmickrisp/vulkan/kk_sync.h              |  10 +-
+ src/kosmickrisp/vulkan/meson.build            |  91 +++-
+ .../vulkan/tests/test_command_completion.m    |  88 +++-
+ .../vulkan/tests/test_command_resubmit.m      |  89 +++-
+ .../vulkan/tests/test_commit_accounting.m     | 479 +++++++++++++++++-
+ .../vulkan/tests/test_queue_denied.m          | 370 ++++++++++++++
+ .../vulkan/tests/test_timeline_wait_loss.c    | 109 +++-
+ 11 files changed, 1637 insertions(+), 84 deletions(-)
+ create mode 100644 src/kosmickrisp/vulkan/tests/test_queue_denied.m
 
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 82cb7d5501a5fa0ef3d90107bf1fa8d76e7947ca..b8abb9fefcbd59ac4e0d183a304f5b798561fe62 100644
+index 750dcf1503dd6a1798e986d61ae959ccdf303aee..9b8a607c5c8cd65bb294ef37295804c5b45528f5 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
-@@ -669,9 +669,13 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+@@ -564,9 +564,13 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
      * one. What it cannot report is a GPU write it destroyed: a query becomes
      * available through a write inside a submitted command buffer, and no
      * report names the query that write was for. So a queue that has failed
@@ -121,8 +135,8 @@ index 82cb7d5501a5fa0ef3d90107bf1fa8d76e7947ca..b8abb9fefcbd59ac4e0d183a304f5b79
 +   struct kk_queue_stall_clock stall = {0};
  
     for (;;) {
-       if (kk_query_is_available(dev, pool, query))
-@@ -681,17 +685,41 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
+       if (kk_query_is_available(pool, query))
+@@ -576,17 +580,41 @@ kk_query_wait_for_available(struct kk_device *dev, struct kk_query_pool *pool,
        if (status != VK_SUCCESS)
           return status;
  
@@ -175,10 +189,27 @@ index 82cb7d5501a5fa0ef3d90107bf1fa8d76e7947ca..b8abb9fefcbd59ac4e0d183a304f5b79
        }
  
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40aedfd27d9 100644
+index be9bac23637469761cc48f8bb02fc9f9c8ba5eeb..a735444e627d9e1cf47e73070188ffd6f0caf408 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -120,18 +120,38 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
+@@ -23,6 +23,7 @@
+ #include "util/os_time.h"
+ #include "util/timespec.h"
+ 
++#include <inttypes.h>
+ #include <stdio.h>
+ 
+ /* A recording's commit.
+@@ -69,6 +70,8 @@ struct kk_commit {
+ struct kk_commit_part {
+    struct kk_commit *commit;
+    uint64_t serial;
++   /* The empty commit kk_queue_probe makes. */
++   bool probe;
+ };
+ 
+ /* How long a wait on a commit's report sleeps before it checks the device. */
+@@ -173,18 +176,23 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
     return made_good;
  }
  
@@ -190,65 +221,137 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
 +   struct kk_queue_progress progress = {0};
     struct kk_queue_feedback *feedback = queue->feedback;
     if (!feedback)
+-      return false;
 +      return progress;
-+
-+   simple_mtx_lock(&feedback->signal_mutex);
-+   progress.ever_failed = feedback->ever_failed;
-+   progress.reported = feedback->reported;
-+   progress.unreported = feedback->last_serial - feedback->reported;
-+   simple_mtx_unlock(&feedback->signal_mutex);
-+
-+   return progress;
-+}
-+
-+bool
-+kk_queue_failure_outstanding(struct kk_queue *queue, uint64_t *unreported)
-+{
-+   struct kk_queue_feedback *feedback = queue->feedback;
-+   if (!feedback) {
-+      *unreported = 0u;
-       return false;
-+   }
  
     simple_mtx_lock(&feedback->signal_mutex);
 -   bool failed = feedback->ever_failed;
-+   bool outstanding = feedback->failures > 0u;
-+   *unreported = feedback->last_serial - feedback->reported;
++   progress.ever_failed = feedback->ever_failed;
++   progress.failure_outstanding = feedback->failures > 0u;
++   progress.reported = feedback->reported;
++   progress.unreported = feedback->last_serial - feedback->reported;
++   progress.real_reported = feedback->real_reported;
     simple_mtx_unlock(&feedback->signal_mutex);
  
 -   return failed;
-+   return outstanding;
++   return progress;
  }
  
  /* Metal reports a failure against one submission, but the work it kills
-@@ -323,6 +343,23 @@ kk_queue_submission_new(struct kk_queue_feedback *feedback, uint64_t serial)
-    return submission;
+@@ -413,6 +421,19 @@ kk_queue_replace_retired(struct kk_queue *queue)
+    return true;
  }
  
-+/* The storage of a probe's empty command buffer, which the GPU is done with
-+ * when Metal reports the commit. */
-+struct kk_queue_probe_storage {
-+   mtl_command_allocator *allocator;
-+   mtl_command_buffer *command_buffer;
-+};
-+
-+static void
-+kk_queue_probe_done(struct mtl_feedback_data *data)
++/* The record's wait state, which a replay waits on. */
++static bool
++kk_commit_sync_init(struct kk_commit *commit)
 +{
-+   struct kk_queue_probe_storage *storage = data->user_data;
-+
-+   mtl_release(storage->command_buffer);
-+   mtl_release(storage->allocator);
-+   free(storage);
++   if (mtx_init(&commit->mutex, mtx_plain) != thrd_success)
++      return false;
++   if (u_cnd_monotonic_init(&commit->reported) != thrd_success) {
++      mtx_destroy(&commit->mutex);
++      return false;
++   }
++   return true;
 +}
 +
- static void
- commit_callback(struct mtl_feedback_data *data)
- {
-@@ -408,6 +445,78 @@ commit_callback(struct mtl_feedback_data *data)
-    kk_queue_feedback_unref(feedback);
+ void
+ kk_queue_with_native_queue(struct kk_queue *queue,
+                            void (*fn)(void *native_queue, void *data),
+@@ -437,15 +458,49 @@ kk_commit_unref(struct kk_commit *commit)
+    free(commit);
  }
  
++/* Waits for the replays the queue has in flight. A queue that has stopped
++ * reports none of them, and nothing else would end this wait: it loses the
++ * device, as every other wait on the queue does, and stops waiting. What is
++ * still in flight then is left to the handshake, which leaks it. */
+ static void
+ kk_queue_wait_for_commits(struct kk_queue *queue)
+ {
++   struct kk_device *dev = kk_queue_device(queue);
++   struct kk_queue_stall_clock stall = {0};
++
+    mtx_lock(&queue->mutex);
+    while (queue->commits_in_flight > 0u) {
+       struct timespec deadline;
+       timespec_from_nsec(&deadline,
+                          os_time_get_nano() + kk_queue_wait_slice_ns);
+       u_cnd_monotonic_timedwait(&queue->cond, &queue->mutex, &deadline);
++      if (queue->commits_in_flight == 0u)
++         break;
++
++      /* signal_mutex sits below the queue's mutex, so the read may stay
++       * inside. */
++      const struct kk_queue_progress progress = kk_queue_get_progress(queue);
++      if (kk_queue_has_stopped(&progress, &stall, os_time_get_nano())) {
++         const uint32_t in_flight = queue->commits_in_flight;
++         mtx_unlock(&queue->mutex);
++         fprintf(stderr,
++                 "KosmicKrisp the Metal command queue stopped making "
++                 "progress: %" PRIu32
++                 " replay(s) were still in flight at teardown after %" PRIu64
++                 " s while the queue answered for none of the %" PRIu64
++                 " submission(s) it holds. Losing the device\n",
++                 in_flight, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
++                 progress.unreported);
++         vk_device_set_lost(
++            &dev->vk,
++            "the Metal command queue stopped making progress: %" PRIu32
++            " replay(s) were still in flight at teardown after %" PRIu64
++            " s while the queue answered for none of the %" PRIu64
++            " submission(s) it holds",
++            in_flight, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
++            progress.unreported);
++         return;
++      }
+    }
+    mtx_unlock(&queue->mutex);
+ }
+@@ -562,6 +617,8 @@ kk_commit_part_done(struct mtl_feedback_data *data)
+    simple_mtx_lock(&feedback->signal_mutex);
+    assert(part->serial <= feedback->last_serial);
+    ++feedback->reported;
++   if (!part->probe)
++      ++feedback->real_reported;
+    if (failed) {
+       /* Survived or not, a failed queue runs nothing more that can be
+        * trusted. A lost queue owes every signal it still holds, because it
+@@ -638,15 +695,7 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    struct kk_commit *commit = calloc(1, sizeof(*commit));
+    struct kk_commit_part *part = malloc(sizeof(*part));
+    mtl_commit_options *options = mtl_new_commit_options();
+-   bool mutex_ready = false;
+-   if (commit && part && options) {
+-      mutex_ready = mtx_init(&commit->mutex, mtx_plain) == thrd_success;
+-      if (mutex_ready &&
+-          u_cnd_monotonic_init(&commit->reported) != thrd_success) {
+-         mtx_destroy(&commit->mutex);
+-         mutex_ready = false;
+-      }
+-   }
++   bool mutex_ready = commit && part && options && kk_commit_sync_init(commit);
+    if (!mutex_ready) {
+       if (options)
+          mtl_release(options);
+@@ -682,6 +731,7 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+       queue->commits_in_flight++;
+ 
+    part->commit = commit;
++   part->probe = false;
+    part->serial = kk_queue_reserve_serial(queue->feedback);
+    mtl_commit_options_add_feedback_handler(options, kk_commit_part_done, part);
+    kk_device_commit_to_queue(dev, queue->mtl_handle, &commit->primary, 1u,
+@@ -692,6 +742,94 @@ kk_queue_commit_recording(struct kk_queue *queue, struct kk_cmd_buffer *origin,
+    return VK_SUCCESS;
+ }
+ 
++/* Commits an empty command buffer, so that the queue's report on it says
++ * whether the queue still runs work (see kk_queue.h). It is a commit with no
++ * recording behind it, and it reports through the same part callback as every
++ * other commit, so it takes a serial, counts its report, and completes through
++ * the same action; the record is its own and nothing refers to it after the
++ * commit, which may report and free it before the call returns. */
 +bool
 +kk_queue_probe(struct kk_queue *queue)
 +{
@@ -256,8 +359,8 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
 +   if (!feedback)
 +      return false;
 +
-+   /* The submit thread owns the queue while it submits, and a submission has
-+    * a commit to report on, so there is nothing to ask. Taken for the whole
++   /* The submit thread owns the queue while it submits, and a submission has a
++    * commit to report on, so there is nothing to ask. Taken for the whole
 +    * probe, this also keeps the queue from being replaced under it. */
 +   if (mtx_trylock(&queue->submit_mutex) != thrd_success)
 +      return false;
@@ -278,41 +381,51 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
 +
 +   /* Everything the probe needs exists before it is committed, so a failure to
 +    * make any of it costs nothing the queue's accounting has seen. */
++   struct kk_commit *commit = calloc(1, sizeof(*commit));
++   struct kk_commit_part *part = malloc(sizeof(*part));
++   mtl_commit_options *options = mtl_new_commit_options();
 +   mtl_command_allocator *allocator =
-+      mtl_new_command_allocator(dev->mtl_handle);
-+   mtl_command_buffer *command_buffer =
++      kk_command_allocator_cache_take(dev->allocator_cache);
++   if (!allocator)
++      allocator = mtl_new_command_allocator(dev->mtl_handle);
++   mtl_command_buffer *primary =
 +      allocator ? mtl_new_command_buffer(dev->mtl_handle) : NULL;
-+   mtl_commit_options *options =
-+      command_buffer ? mtl_new_commit_options() : NULL;
-+   struct kk_queue_probe_storage *storage =
-+      options ? malloc(sizeof(*storage)) : NULL;
-+   struct kk_queue_submission *submission =
-+      storage ? kk_queue_submission_new(feedback, 0u) : NULL;
-+   if (!submission) {
-+      if (storage)
-+         free(storage);
++   if (!(commit && part && options && primary && kk_commit_sync_init(commit))) {
++      /* Nothing was begun on the allocator, so it goes back as it came. */
++      if (primary)
++         mtl_release(primary);
++      if (allocator)
++         kk_command_allocator_cache_give(dev->allocator_cache, allocator);
 +      if (options)
 +         mtl_release(options);
-+      if (command_buffer)
-+         mtl_release(command_buffer);
-+      if (allocator)
-+         mtl_release(allocator);
++      free(part);
++      free(commit);
 +      goto out;
 +   }
-+   storage->allocator = allocator;
-+   storage->command_buffer = command_buffer;
-+   mtl_begin_command_buffer(command_buffer, allocator);
-+   mtl_end_command_buffer(command_buffer);
 +
-+   /* An ordinary submission with an ordinary report: it takes a serial, and
-+    * the queue is not retired and the probe not counted answered until Metal
-+    * has reported it. */
-+   submission->serial = kk_queue_reserve_serial(feedback);
-+   mtl_commit_options_add_feedback_handler(options, kk_queue_probe_done,
-+                                           storage);
-+   mtl_commit_options_add_feedback_handler(options, queue->feedback_callback,
-+                                           submission);
-+   mtl_command_queue_commit(queue->mtl_handle, &command_buffer, 1, options);
++   /* One reference and one hold, both the part's: the completion action is the
++    * last thing to touch the record. */
++   commit->refcount = 1;
++   commit->holds = 1;
++   commit->queue = queue;
++   commit->mtl_queue = mtl_retain(queue->mtl_handle);
++   commit->feedback = kk_queue_feedback_ref(feedback);
++   commit->allocator_cache =
++      kk_command_allocator_cache_ref(dev->allocator_cache);
++   commit->allocator = allocator;
++   commit->primary = primary;
++
++   mtl_begin_command_buffer(primary, allocator);
++   mtl_end_command_buffer(primary);
++
++   part->commit = commit;
++   part->probe = true;
++   part->serial = kk_queue_reserve_serial(feedback);
++   mtl_commit_options_add_feedback_handler(options, kk_commit_part_done, part);
++   /* The commit may report, complete and free the record before it returns,
++    * so it is given a copy of the pointer, not the record's own. */
++   mtl_command_buffer *submitted = primary;
++   kk_device_commit_to_queue(dev, queue->mtl_handle, &submitted, 1u, options);
 +   mtl_release(options);
 +   probed = true;
 +
@@ -321,10 +434,51 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
 +   return probed;
 +}
 +
- /* One-time Vulkan recordings do not need their native command storage after
-  * GPU completion. This batch contains no Vulkan device or command buffer
-  * pointers, because either object can die before Metal dispatches feedback. */
-@@ -490,9 +599,8 @@ rerecord_cmd_buffer(struct kk_cmd_buffer *cmd)
+ /* Re-recording frees what the last recording's commands read: its uploads, its
+  * large BOs and its descriptor buffers are the recording's, and a replay does
+  * not touch them. What outstanding replays hold is bounded instead: Vulkan
+@@ -707,6 +845,7 @@ kk_wait_for_last_submission(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+       return VK_SUCCESS;
+ 
+    struct kk_device *dev = kk_queue_device(queue);
++   struct kk_queue_stall_clock stall = {0};
+ 
+    mtx_lock(&commit->mutex);
+    while (!commit->completed) {
+@@ -717,9 +856,32 @@ kk_wait_for_last_submission(struct kk_queue *queue, struct kk_cmd_buffer *cmd)
+       if (commit->completed)
+          break;
+ 
++      /* The progress read takes the queue's own lock, so never hold this one
++       * across it. */
+       mtx_unlock(&commit->mutex);
+       if (vk_device_is_lost(&dev->vk))
+          return VK_ERROR_DEVICE_LOST;
++      const struct kk_queue_progress progress = kk_queue_get_progress(queue);
++      if (kk_queue_has_stopped(&progress, &stall, os_time_get_nano())) {
++         /* Say this on stderr as well as through the device, as the timeline
++          * wait does: the runtime's own report goes to the Mesa log, which
++          * this product leaves muted. */
++         fprintf(stderr,
++                 "KosmicKrisp the Metal command queue stopped making "
++                 "progress: a resubmitted command buffer waited %" PRIu64
++                 " s for its last submission while the queue answered for "
++                 "none of the %" PRIu64 " submission(s) it holds. Losing the "
++                 "device\n",
++                 KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
++                 progress.unreported);
++         return vk_device_set_lost(
++            &dev->vk,
++            "the Metal command queue stopped making progress: a resubmitted "
++            "command buffer waited %" PRIu64
++            " s for its last submission while the queue answered for none of "
++            "the %" PRIu64 " submission(s) it holds",
++            KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull, progress.unreported);
++      }
+       mtx_lock(&commit->mutex);
+    }
+    mtx_unlock(&commit->mutex);
+@@ -796,9 +958,8 @@ unlock:
  }
  
  static VkResult
@@ -335,7 +489,7 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
     struct kk_device *dev = kk_queue_device(queue);
  
     if (vk_queue_is_lost(&queue->vk))
-@@ -616,6 +724,17 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+@@ -898,6 +1059,17 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
     return VK_SUCCESS;
  }
  
@@ -353,33 +507,50 @@ index 9ff92971b59aab4a60b927275f1ec28ce50bb46d..d595b8a606cdcd547dd3c8b75fc9e40a
  VkResult
  kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
                const VkDeviceQueueCreateInfo *pCreateInfo,
-@@ -655,6 +774,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
-       return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
-    }
-    queue->feedback->refcount = 1;
-+   mtx_init(&queue->submit_mutex, mtx_plain);
-    simple_mtx_init(&queue->feedback->mutex, mtx_plain);
-    simple_mtx_init(&queue->feedback->signal_mutex, mtx_plain);
-    util_dynarray_init(&queue->feedback->signals, NULL);
-@@ -665,6 +785,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+@@ -954,6 +1126,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
  
-    queue->mtl_handle = mtl_new_command_queue(dev->mtl_handle);
-    if (!queue->mtl_handle) {
-+      mtx_destroy(&queue->submit_mutex);
-       kk_queue_feedback_unref(queue->feedback);
-       vk_queue_finish(&queue->vk);
-       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-@@ -695,4 +816,5 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
-    mtl_command_queue_remove_residency_set(queue->mtl_handle,
-                                           dev->residency_set.handle);
-    mtl_release(queue->mtl_handle);
+    queue->free_cmd_buffers = UTIL_DYNARRAY_INIT;
+    queue->commits_in_flight = 0u;
++   mtx_init(&queue->submit_mutex, mtx_plain);
+    mtx_init(&queue->mutex, mtx_plain);
+    u_cnd_monotonic_init(&queue->cond);
+ 
+@@ -1012,6 +1185,7 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
+    u_cnd_monotonic_destroy(&queue->cond);
+    mtx_destroy(&queue->mutex);
+    mtx_destroy(&queue->handle_mutex);
 +   mtx_destroy(&queue->submit_mutex);
- }
+ 
+    kk_queue_feedback_unref(feedback);
+    queue->feedback = NULL;
 diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
-index c9cce94231c0b907df59c535ba5859968b60b00a..2db571e81f8dbbeb9dbe032215dd5bdb9aa4a886 100644
+index a5ba4782870feed0873d33c8084eec159cb87934..9763a218e106ea95ff0634c3346e04d65ae8eaad 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.h
 +++ b/src/kosmickrisp/vulkan/kk_queue.h
-@@ -56,6 +56,8 @@ struct kk_queue_feedback {
+@@ -38,8 +38,8 @@ struct kk_queue_signal {
+  * A callback reaches the device only through device, under mutex, and the
+  * queue only in a commit's completion action, under gate while
+  * queue_detached is false (see kk_queue.c, "Teardown"). The lock order is
+- * gate, then the queue's mutex, then signal_mutex or mutex; signal_mutex and
+- * mutex are never held together. */
++ * the queue's submit_mutex, then gate, then the queue's mutex, then
++ * signal_mutex or mutex; signal_mutex and mutex are never held together. */
+ struct kk_queue_feedback {
+    int refcount;
+    simple_mtx_t mutex;
+@@ -57,6 +57,11 @@ struct kk_queue_feedback {
+    simple_mtx_t signal_mutex;
+    uint64_t last_serial;
+    uint64_t reported;
++   /* How many of those reports were of work the driver had to run, which is
++    * all of them but the probe's (see kk_queue_probe): an empty commit the
++    * queue answers however long the work it is not told about has been
++    * stuck. */
++   uint64_t real_reported;
+    /* Signals Metal has not made good yet, oldest first, guarded by
+     * signal_mutex, which is never held across mutex. */
+    struct util_dynarray signals;
+@@ -71,6 +76,8 @@ struct kk_queue_feedback {
      * Unlike failures, this is never cleared: a GPU write destroyed by a
      * failure stays destroyed after the queue that lost it is retired. */
     bool ever_failed;
@@ -387,8 +558,8 @@ index c9cce94231c0b907df59c535ba5859968b60b00a..2db571e81f8dbbeb9dbe032215dd5bdb
 +   uint64_t probed_at;
  };
  
- /* Per-submission feedback payload. Metal reports a failure against one
-@@ -75,6 +77,10 @@ kk_queue_feedback_ref(struct kk_queue_feedback *feedback)
+ /* The native storage of one recording's commit, and what a replay of it
+@@ -80,6 +87,10 @@ void kk_commit_unref(struct kk_commit *commit);
  
  struct kk_queue {
     struct vk_queue vk;
@@ -397,51 +568,53 @@ index c9cce94231c0b907df59c535ba5859968b60b00a..2db571e81f8dbbeb9dbe032215dd5bdb
 +    * races the queue's replacement. */
 +   mtx_t submit_mutex;
     struct mtl_command_queue *mtl_handle;
-    mtl_feedback_handler_callback feedback_callback;
-    struct kk_queue_feedback *feedback;
-@@ -93,13 +99,35 @@ kk_queue_device(struct kk_queue *queue)
- uint64_t kk_queue_complete_owed_signals(struct kk_queue *queue,
-                                         mtl_shared_event *event);
+    /* Held to read the handle from any thread but the submit thread, and by
+     * the submit thread to replace it. */
+@@ -116,13 +127,36 @@ void kk_queue_with_native_queue(struct kk_queue *queue,
+                                 void (*fn)(void *native_queue, void *data),
+                                 void *data);
  
 -/* Whether Metal has ever failed a submission on this queue.
-+/* What a caller waiting to observe a GPU write directly in memory, rather
-+ * than through a timeline, can learn about whether the write is still coming.
-+ * Nothing names such a write, so the queue's history is all it has. */
-+struct kk_queue_progress {
-+   /* Whether Metal has ever failed a submission on this queue. A failure
-+    * destroys the work the submission had not run, so waiting longer cannot
-+    * produce a write it took. */
-+   bool ever_failed;
-+   /* How many submissions the queue has answered for, and how many it has
-+    * taken and not answered for yet. A queue that has never failed and holds
-+    * unanswered work without answering for any more of it has stopped. */
-+   uint64_t reported;
-+   uint64_t unreported;
-+};
-+
-+/* All three read together, so they describe one moment of the queue. */
-+struct kk_queue_progress kk_queue_get_progress(struct kk_queue *queue);
-+
-+/* Whether Metal has reported a failure this queue has not been retired for
-+ * yet, and, through unreported, how many submissions it has taken and not
-+ * answered for.
-  *
+- *
 - * A failure destroys the work the submission had not run, including GPU writes
 - * a caller is waiting to observe directly in memory rather than through a
 - * timeline. Such a caller cannot be told the write is gone - nothing names it -
 - * so it needs this to know that waiting longer cannot produce it. */
 -bool kk_queue_has_failed(struct kk_queue *queue);
-+ * The two together say what an undelivered signal means. A queue carrying a
-+ * reported failure destroyed the signal, and completing it is the repair. A
-+ * queue that has reported no failure destroyed nothing, unless it is failing
-+ * without saying so (see kk_queue_probe): it accepted the signal and then
-+ * stopped, and unreported says how much work it is sitting on. */
-+bool kk_queue_failure_outstanding(struct kk_queue *queue,
-+                                  uint64_t *unreported);
++/* What a caller waiting on the queue's work, to observe a GPU write directly
++ * in memory or a timeline signal, can learn about whether that work is still
++ * coming. Nothing names such a write, so the queue's history is all it has. */
++struct kk_queue_progress {
++   /* Whether Metal has ever failed a submission on this queue. A failure
++    * destroys the work the submission had not run, so waiting longer cannot
++    * produce a write it took. */
++   bool ever_failed;
++   /* Whether Metal has reported a failure this queue has not been retired for
++    * yet. A queue carrying one destroyed the signals it had not delivered, and
++    * completing them is the repair. A queue that reported none destroyed
++    * nothing, unless it is failing without saying so (see kk_queue_probe): it
++    * accepted a signal and then stopped, and unreported says how much work it
++    * is sitting on. */
++   bool failure_outstanding;
++   /* How many submissions the queue has answered for, and how many it has
++    * taken and not answered for yet. A queue that has never failed and holds
++    * unanswered work without answering for any more of it has stopped; one
++    * that holds unanswered work and keeps answering for it is busy. */
++   uint64_t reported;
++   uint64_t unreported;
++   /* How many of the answers were for work the driver had to run, not for the
++    * probe. Only such an answer shows the queue running work, and the last
++    * one to arrive leaves nothing unanswered, so a look at unreported cannot
++    * tell it from the probe's. */
++   uint64_t real_reported;
++};
++
++/* All of it read together, so it describes one moment of the queue. */
++struct kk_queue_progress kk_queue_get_progress(struct kk_queue *queue);
  
  /* How long a waiter gives work a failed queue still owes it - a timeline
   * signal (kk_sync.c) or a query's availability write (kk_query_pool.c) -
-@@ -111,6 +139,78 @@ bool kk_queue_has_failed(struct kk_queue *queue);
+@@ -134,6 +168,80 @@ bool kk_queue_has_failed(struct kk_queue *queue);
   * failed. */
  #define KK_LOST_WORK_TIMEOUT_NS (10ull * 1000000000ull)
  
@@ -467,9 +640,11 @@ index c9cce94231c0b907df59c535ba5859968b60b00a..2db571e81f8dbbeb9dbe032215dd5bdb
 + * as any other does. A queue that runs it says nothing, and one held up behind
 + * a wait only the host can release answers once the host does.
 + *
-+ * At most one probe per KK_QUEUE_PROBE_DELAY_NS, and none while the queue holds
-+ * a submission it has not answered for, which is the probe itself, or while the
-+ * submit thread is submitting. Returns whether it committed one. */
++ * The probe is an ordinary commit: it reserves a serial and reports through
++ * the callback every other commit does. At most one probe per
++ * KK_QUEUE_PROBE_DELAY_NS, and none while the queue holds a commit it has not
++ * answered for, which is the probe itself, or while the submit thread is
++ * submitting. Returns whether it committed one. */
 +bool kk_queue_probe(struct kk_queue *queue);
 +
 +/* How long a queue that has reported no failure may hold work it does not
@@ -521,16 +696,44 @@ index c9cce94231c0b907df59c535ba5859968b60b00a..2db571e81f8dbbeb9dbe032215dd5bdb
                         const VkDeviceQueueCreateInfo *pCreateInfo,
                         uint32_t index_in_family);
 diff --git a/src/kosmickrisp/vulkan/kk_sync.c b/src/kosmickrisp/vulkan/kk_sync.c
-index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145b5b30736 100644
+index c4c8b5099553b0e21754cfcbd8614e22add7bf8c..112af4803dc85107503b322c66e37ae06b39a164 100644
 --- a/src/kosmickrisp/vulkan/kk_sync.c
 +++ b/src/kosmickrisp/vulkan/kk_sync.c
-@@ -132,7 +132,13 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
-     * waiter that arrives behind a stall inherits the time already spent in
-     * it. A waiter whose value has arrived leaves it alone, because the
-     * timeline standing still says nothing about that waiter. */
-+   uint64_t unreported = 0u;
-+   const bool failure_outstanding =
-+      kk_queue_failure_outstanding(&dev->queue, &unreported);
+@@ -110,7 +110,16 @@ kk_timeline_get_value(struct vk_device *device, struct vk_sync *sync,
+  * queue accepted a signal for the value and has not delivered it. Waiting
+  * longer cannot help, since the signal is not coming, so past
+  * KK_LOST_WORK_TIMEOUT_NS the wait completes what the queue owes it and says
+- * so. */
++ * so.
++ *
++ * A queue that has reported no failure destroyed nothing. If it also holds
++ * work it has not answered for and answers for none of it, it accepted the
++ * signal and stopped, which is the disposition kk_queue_error.h gives a queue
++ * that stops reporting: the device is lost, after KK_STOPPED_QUEUE_TIMEOUT_NS,
++ * three times the bound for completing a value because it is final and must
++ * not be reached by a queue that is merely busy. A queue that keeps answering
++ * for the work it holds is busy, however long the one signal behind that work
++ * takes, so each answer restarts the clock. */
+ 
+ static void
+ kk_timeline_recover_lost_signal(struct kk_device *dev,
+@@ -128,27 +137,99 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
+ 
+    /* The clock times the timeline, not a waiter: it measures how long the
+     * timeline has stood still while it owes a signal, and it restarts only
+-    * when the timeline advances. Waiters on different values of one stalled
+-    * timeline therefore share it instead of restarting each other's, and a
+-    * waiter that arrives behind a stall inherits the time already spent in
+-    * it. A waiter whose value has arrived leaves it alone, because the
+-    * timeline standing still says nothing about that waiter. */
++    * when the timeline advances or the queue shows it still answers for the
++    * work it holds. Waiters on different values of one stalled timeline
++    * therefore share it instead of restarting each other's, and a waiter that
++    * arrives behind a stall inherits the time already spent in it. A waiter
++    * whose value has arrived leaves it alone, because the timeline standing
++    * still says nothing about that waiter. */
++   const struct kk_queue_progress progress = kk_queue_get_progress(&dev->queue);
++   const bool failure_outstanding = progress.failure_outstanding;
 +   const uint64_t bound = failure_outstanding ? KK_LOST_WORK_TIMEOUT_NS
 +                                              : KK_STOPPED_QUEUE_TIMEOUT_NS;
     bool expired = false;
@@ -538,8 +741,19 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
     simple_mtx_lock(&timeline->overdue_mutex);
     /* Read the time under the lock: another waiter may start the clock after
      * an earlier reading, and the elapsed time must never go negative. */
-@@ -140,14 +146,56 @@ kk_timeline_recover_lost_signal(struct kk_device *dev,
-    if (timeline->overdue_since == 0u || timeline->stalled_value != signaled) {
+    const uint64_t now = os_time_get_nano();
+-   if (timeline->overdue_since == 0u || timeline->stalled_value != signaled) {
++   /* An answer for work the driver had to run, between two looks, is
++    * progress, the one that leaves the queue holding nothing included: it is
++    * the last of the work the signal waits behind, and the signal that
++    * follows it is a separate operation that may not be visible yet. The
++    * queue's own probe is answered as well, however stuck the signal is, so
++    * it never counts. */
++   const bool answering =
++      progress.real_reported != timeline->stalled_reported;
++   timeline->stalled_reported = progress.real_reported;
++   if (timeline->overdue_since == 0u || timeline->stalled_value != signaled ||
++       (answering && !failure_outstanding)) {
        timeline->stalled_value = signaled;
        timeline->overdue_since = now;
 -   } else if (now - timeline->overdue_since >= KK_LOST_WORK_TIMEOUT_NS) {
@@ -559,7 +773,7 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
 +    * a signal without a commit behind it, which is not a stopped queue and
 +    * must not cost the device. Give the queue something to report, and a
 +    * failure it reports releases this waiter as any other does. */
-+   if (!expired && !failure_outstanding && unreported == 0u &&
++   if (!expired && !failure_outstanding && progress.unreported == 0u &&
 +       overdue >= KK_QUEUE_PROBE_DELAY_NS && kk_queue_probe(&dev->queue)) {
 +      fprintf(stderr,
 +              "KosmicKrisp probing the Metal command queue: it accepted a "
@@ -572,6 +786,19 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
     if (!expired)
        return;
  
++   /* The decision is final, so look once more before acting on it: the signal
++    * may have landed, or the queue answered, since the clock was read. The
++    * clock stopped when it expired, so the next look starts it again. */
++   if (mtl_shared_event_get_signaled_value(timeline->mtl_handle) != signaled)
++      return;
++   if (!failure_outstanding) {
++      const struct kk_queue_progress now_progress =
++         kk_queue_get_progress(&dev->queue);
++      if (now_progress.failure_outstanding ||
++          now_progress.real_reported != progress.real_reported)
++         return;
++   }
++
 +   if (!failure_outstanding) {
 +      /* Say this on stderr as well as through the device. Losing a device is
 +       * the one disposition a run cannot recover from, and the runtime's own
@@ -583,7 +810,7 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
 +              " s, has reported no failure, and holds %" PRIu64
 +              " submission(s) it has not answered for. Losing the device\n",
 +              wait_value, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
-+              unreported);
++              progress.unreported);
 +      vk_device_set_lost(
 +         &dev->vk,
 +         "the Metal command queue stopped making progress: it accepted a "
@@ -591,21 +818,118 @@ index 0effa2e9054d3a8f979b4d24f488751529f89505..9796a7cd193ad9483e489864b8313145
 +         ", has not delivered it in %" PRIu64
 +         " s, has reported no failure, and holds %" PRIu64
 +         " submission(s) it has not answered for",
-+         wait_value, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull, unreported);
++         wait_value, KK_STOPPED_QUEUE_TIMEOUT_NS / 1000000000ull,
++         progress.unreported);
 +      return;
 +   }
 +
     uint64_t completed =
        kk_queue_complete_owed_signals(&dev->queue, timeline->mtl_handle);
     if (completed) {
+diff --git a/src/kosmickrisp/vulkan/kk_sync.h b/src/kosmickrisp/vulkan/kk_sync.h
+index 8a32ee5240bb943452af8f73313900cf8d015474..ecc6eaa1bf5a25ed5d3a45aafb28e40f5dcf67a6 100644
+--- a/src/kosmickrisp/vulkan/kk_sync.h
++++ b/src/kosmickrisp/vulkan/kk_sync.h
+@@ -27,10 +27,16 @@ struct kk_sync_timeline {
+     * the queue already accepted, so a signal that never arrives can be told
+     * from one that is merely slow: the value it stood at when the clock
+     * started, and when that was. Every waiter behind the stall shares this one
+-    * clock, which restarts only when the timeline advances. overdue_since is
+-    * zero while no clock runs. Both are guarded by overdue_mutex. */
++    * clock, which restarts when the timeline advances and, on a queue that
++    * reported no failure, when the queue answers for work it holds: a busy
++    * queue is not a stopped one. stalled_reported is the number of
++    * submissions of real work (not the probe's) the queue had answered for
++    * when it was last looked at.
++    * overdue_since is zero while no clock runs. All three are guarded by
++    * overdue_mutex. */
+    simple_mtx_t overdue_mutex;
+    uint64_t stalled_value;
++   uint64_t stalled_reported;
+    uint64_t overdue_since;
+    /* The permanent binary semaphore a temporary still has to take its
+     * payload from, once the submit worker reaches it; see
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 28f231c3163b3a5ff0dcb8c8b9cac7a81783f8db..b9b532736485211caba6be7c32a2ba80aec8b85b 100644
+index 2d997cd2fef0e90797b03a8fbd03d30530f4ebc0..358c2df82d6c7e0a0bf55176f196d73bf7f98433 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -798,6 +798,16 @@ if with_tests
-         timeout : 15,
-       )
-     endforeach
+@@ -861,7 +861,7 @@ if with_tests
+       ),
+       suite : ['kosmickrisp'],
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+-      timeout : 120,
++      timeout : 150,
+     )
+     # The device bounds the command allocator storage it keeps between recordings.
+     test(
+@@ -907,31 +907,44 @@ if with_tests
+       ),
+       suite : ['kosmickrisp'],
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+-      timeout : 90,
++      timeout : 150,
+     )
+     # Every commit reserves one serial and reports once, and failures leave the recording whole.
++    commit_accounting_test = executable(
++      'test_kosmickrisp_commit_accounting',
++      files('tests/test_commit_accounting.m'),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++        idep_vulkan_runtime_headers,
++        idep_vulkan_util_headers,
++        idep_vulkan_wsi_headers,
++        idep_libkk_shaders_h,
++        dep_thread,
++        dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++      ],
++      link_whole : libkk,
++      link_args : ['-Wl,-undefined,dynamic_lookup'],
++    )
+     test(
+       'kosmickrisp_commit_accounting',
+-      executable(
+-        'test_kosmickrisp_commit_accounting',
+-        files('tests/test_commit_accounting.m'),
+-        include_directories : kk_test_include_directories,
+-        dependencies : [
+-          idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
+-          idep_vulkan_runtime_headers,
+-          idep_vulkan_util_headers,
+-          idep_vulkan_wsi_headers,
+-          idep_libkk_shaders_h,
+-          dep_thread,
+-          dependency('appleframeworks', modules : ['Foundation', 'Metal']),
+-        ],
+-        link_whole : libkk,
+-        link_args : ['-Wl,-undefined,dynamic_lookup'],
+-      ),
++      commit_accounting_test,
+       suite : ['kosmickrisp'],
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 120,
+     )
++    # A queue that stopped, one that is busy, and one that answered for its last
++    # commit as the bound ran out, waited on past the 30 s stopped-queue bound.
++    foreach queue_mode : ['stopped', 'busy', 'drained']
++      test(
++        'kosmickrisp_commit_accounting_' + queue_mode,
++        commit_accounting_test,
++        args : [queue_mode],
++        suite : ['kosmickrisp'],
++        env : ['MESA_SHADER_CACHE_DISABLE=true'],
++        timeout : 90,
++      )
++    endforeach
+     test(
+       'kosmickrisp_timeline_poll',
+       executable(
+@@ -991,6 +1004,48 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true'],
+       timeout : 60,
+     )
++    # A queue that has stopped without reporting loses the device at the
++    # stopped-queue bound, 30 s.
 +    foreach wait_mode : ['stall', 'query']
 +      test(
 +        'kosmickrisp_timeline_wait_loss_' + wait_mode,
@@ -616,22 +940,1217 @@ index 28f231c3163b3a5ff0dcb8c8b9cac7a81783f8db..b9b532736485211caba6be7c32a2ba80
 +        timeout : 90,
 +      )
 +    endforeach
-     timeline_host_wait_test = executable(
-       'test_kosmickrisp_timeline_host_wait',
-       files('tests/test_timeline_host_wait.cpp'),
++
++    # A Metal queue that rejects every commit, as iOS makes the queue of an app
++    # it denied the GPU, drops a signal enqueued without a command buffer in
++    # silence: the probe a quiet queue gets keeps that from losing the device.
++    queue_denied_test = executable(
++      'test_kosmickrisp_queue_denied',
++      files('tests/test_queue_denied.m'),
++      include_directories : kk_test_include_directories,
++      dependencies : [
++        idep_nir.partial_dependency(compile_args : true, includes : true, sources : true),
++        idep_vulkan_runtime_headers,
++        idep_vulkan_util_headers,
++        idep_vulkan_wsi_headers,
++        idep_libkk_shaders_h,
++        dep_thread,
++        dependency('appleframeworks', modules : ['Foundation', 'Metal']),
++      ],
++      link_whole : libkk,
++      link_args : ['-Wl,-undefined,dynamic_lookup'],
++    )
++    foreach denied_mode : ['after-failure', 'first-op', 'legit-wait']
++      test(
++        'kosmickrisp_queue_denied_' + denied_mode,
++        queue_denied_test,
++        args : [denied_mode],
++        suite : ['kosmickrisp'],
++        env : ['MESA_SHADER_CACHE_DISABLE=true'],
++        timeout : 60,
++      )
++    endforeach
+ 
+     # A binary wait takes its semaphore's payload only once the submit thread
+     # reaches it, behind the signals queued ahead of it.
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_completion.m b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+index 9126332c54f59909c27e4b0954841879b58c79d7..aa963484d2736b7b44bb7ceca962591f71dbf4ec 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_completion.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_completion.m
+@@ -20,7 +20,12 @@
+  *   the replay's completion action runs while every device resource it resets
+  *   is alive (destroy returns only after it). Each commit record is freed
+  *   once: the allocator cache it references is left with the one reference
+- *   the test holds. */
++ *   the test holds;
++ * - a replay whose report never comes while the device is destroyed does not
++ *   hold destroy for ever: the queue has stopped, destroy loses the device
++ *   at the stopped-queue bound and returns, and a report that arrives after
++ *   that finds the queue detached, leaves it and the device alone, leaves the
++ *   replay's buffer with the queue's pool and frees its record once. */
+ 
+ #define VK_NO_PROTOTYPES
+ #include "kk_cmd_buffer.h"
+@@ -287,15 +292,94 @@
+    }
+ }
+ 
++/* A replay's report is held past vkDestroyDevice, which waits for it only as
++ * long as the queue answers: the 30 s stopped-queue bound ends the wait, the
++ * device is lost and destroy returns with the replay in flight. The report
++ * arrives afterwards. */
++static void
++run_replay_destroy_stalls(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      struct kk_command_allocator_cache *cache =
++         kk_command_allocator_cache_ref(f.dev->allocator_cache);
++
++      /* The first submission completes and reports. */
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, 0, 0x2468ace2u);
++      VkFence first = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, first);
++      kk_fixture_check_filled(&f, 0x2468ace2u);
++      uint64_t last, reported;
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),
++                     reported == last && last == 1u));
++      KK_WAIT_UNTIL(kk_cache_count(cache) == 1);
++
++      /* The replay is held at its report, and never released until destroy
++       * has returned. */
++      memset(f.mapped, 0, 4096);
++      kk_held_queue_hold(&f.held);
++      VkFence second = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, second);
++      kk_fixture_check_filled(&f, 0x2468ace2u);
++      CHECK(kk_in_flight(f.dev) == 1);
++      kk_fixture_destroy(&f);
++
++      struct destroyer destroyer = {.t = &f.t};
++      pthread_t thread;
++      const uint64_t start = kk_monotonic_ns();
++      CHECK(pthread_create(&thread, NULL, destroy_device_thread, &destroyer) ==
++            0);
++      usleep(150000);
++      CHECK(!p_atomic_read(&destroyer.done));
++      CHECK(kk_in_flight(f.dev) == 1);
++
++      /* Destroy returns by itself, at the bound and not before it. */
++      const uint64_t deadline = start + 45000000000ull;
++      while (!p_atomic_read(&destroyer.done) && kk_monotonic_ns() < deadline)
++         usleep(10000);
++      CHECK(p_atomic_read(&destroyer.done));
++      CHECK(pthread_join(thread, NULL) == 0);
++      const uint64_t elapsed = kk_monotonic_ns() - start;
++      CHECK(elapsed >= KK_STOPPED_QUEUE_TIMEOUT_NS);
++      kk_test_destroy(&f.t);
++
++      /* The queue is detached and the report is still to come: the commit
++       * owns what it was given, and the device is gone. */
++      simple_mtx_lock(&feedback->mutex);
++      CHECK(feedback->device == NULL);
++      simple_mtx_unlock(&feedback->mutex);
++      simple_mtx_lock(&feedback->gate);
++      CHECK(feedback->queue_detached);
++      simple_mtx_unlock(&feedback->gate);
++      CHECK(live_objects(f.held.weak_native) == 1);
++      CHECK(p_atomic_read(&cache->refcount) == 2);
++
++      kk_held_queue_release(&f.held);
++      /* The completion action leaves the queue alone, returns the allocator
++       * to the cache and frees the record once. */
++      KK_WAIT_UNTIL(p_atomic_read(&cache->refcount) == 1);
++      CHECK(kk_cache_count(cache) >= 1);
++      wait_released(f.held.weak_native, "native queue");
++      kk_command_allocator_cache_unref(cache);
++      kk_held_queue_finish(&f.held);
++      wait_released(f.held.weak_feedback_queue, "feedback queue");
++      kk_held_queue_forget(&f.held);
++   }
++}
++
+ int
+ main(void)
+ {
+    /* A destroy that never returns must not strand the test runner. */
+-   alarm(80);
++   alarm(100);
+    run_rounds(false);
+    run_rounds(true);
+    run_first_submission_held_past_destroy();
+    run_replay_destroy_waits();
++   run_replay_destroy_stalls();
+    alarm(0);
+    printf("command completion ok\n");
+    return 0;
+diff --git a/src/kosmickrisp/vulkan/tests/test_command_resubmit.m b/src/kosmickrisp/vulkan/tests/test_command_resubmit.m
+index f925f3bf0733862ca3a2b9bb8765a7e8cd894a1d..c54bf38d86ad86e532f149ce10ed08d1fbf49e0e 100644
+--- a/src/kosmickrisp/vulkan/tests/test_command_resubmit.m
++++ b/src/kosmickrisp/vulkan/tests/test_command_resubmit.m
+@@ -11,7 +11,11 @@
+  *
+  * Three submissions of one recording, each held in turn. The queue never holds
+  * more than one replay of it: its pool creates one command buffer and reuses
+- * it, and the second replay is not recorded until the first has reported. */
++ * it, and the second replay is not recorded until the first has reported.
++ *
++ * The wait for that report ends only while the queue answers. A queue that has
++ * stopped never reports, so the resubmission loses the device at the
++ * stopped-queue bound instead of hanging. */
+ 
+ #define VK_NO_PROTOTYPES
+ #include "kk_cmd_buffer.h"
+@@ -48,17 +52,15 @@
+ }
+ 
+ static void
+-start(struct resubmission *resubmission, pthread_t *thread)
++start_resubmission(struct resubmission *resubmission, pthread_t *thread)
+ {
+    p_atomic_set(&resubmission->done, 0);
+    CHECK(pthread_create(thread, NULL, resubmit, resubmission) == 0);
+ }
+ 
+-int
+-main(void)
++static void
++run_ordering(void)
+ {
+-   /* A resubmission that never returns must not strand the test runner. */
+-   alarm(60);
+    @autoreleasepool {
+       struct kk_test_device t;
+       kk_test_create_instance(&t, NULL);
+@@ -138,7 +140,7 @@
+          .fence = fences[1],
+       };
+       pthread_t second_thread;
+-      start(&second, &second_thread);
++      start_resubmission(&second, &second_thread);
+       usleep(300000);
+       CHECK(!p_atomic_read(&second.done));
+       /* Nothing was re-recorded while the first submission was unreported. */
+@@ -165,7 +167,7 @@
+          .fence = fences[2],
+       };
+       pthread_t third_thread;
+-      start(&third, &third_thread);
++      start_resubmission(&third, &third_thread);
+       usleep(300000);
+       CHECK(!p_atomic_read(&third.done));
+ 
+@@ -215,8 +217,77 @@
+       wait_released(held.weak_feedback_queue, "feedback queue");
+       kk_held_queue_forget(&held);
+    }
+-   alarm(0);
+    printf("a resubmitted SIMULTANEOUS_USE command buffer waited for each "
+           "running submission to report\n");
++}
++
++/* The last submission's report never comes. The resubmission waits for it
++ * until the queue is judged stopped, then loses the device and returns. */
++static void
++run_stopped_queue(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
++                        0x2468ace3u);
++
++      /* The GPU finishes the first submission and its report is held. */
++      kk_held_queue_hold(&f.held);
++      VkFence first = kk_fixture_submit(&f);
++      kk_fixture_wait_fence(&f, first);
++      kk_fixture_check_filled(&f, 0x2468ace3u);
++
++      VkFenceCreateInfo fence_info = {
++         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++      VkFence fence;
++      CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &f.command,
++      };
++      struct resubmission again = {
++         .submit = vkQueueSubmit,
++         .queue = f.t.queue,
++         .info = &submit,
++         .fence = fence,
++      };
++      pthread_t thread;
++      const uint64_t start = kk_monotonic_ns();
++      start_resubmission(&again, &thread);
++      usleep(300000);
++      CHECK(!p_atomic_read(&again.done));
++
++      const uint64_t deadline = start + 45000000000ull;
++      while (!p_atomic_read(&again.done) && kk_monotonic_ns() < deadline)
++         usleep(10000);
++      CHECK(p_atomic_read(&again.done));
++      CHECK(pthread_join(thread, NULL) == 0);
++      const uint64_t elapsed = kk_monotonic_ns() - start;
++      CHECK(again.result == VK_ERROR_DEVICE_LOST);
++      CHECK(vk_device_is_lost(&f.dev->vk));
++      CHECK(elapsed >= KK_STOPPED_QUEUE_TIMEOUT_NS);
++      /* Nothing was committed for it. */
++      CHECK(kk_in_flight(f.dev) == 0);
++
++      kk_held_queue_release(&f.held);
++      vkDestroyFence(device, fence, NULL);
++      kk_fixture_finish(&f);
++   }
++   printf("a resubmission behind a stopped queue lost the device\n");
++}
++
++int
++main(void)
++{
++   /* A resubmission that never returns must not strand the test runner. */
++   alarm(100);
++   run_ordering();
++   run_stopped_queue();
++   alarm(0);
+    return 0;
+ }
+diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+index 58b12f8ea622f5a2aafcc6a8d3dadf803602fe5c..5f169e3c56991e52a8589123f897b79a5601e43f 100644
+--- a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
++++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+@@ -37,6 +37,21 @@
+  *   failing replay is accounted like any other commit.
+  * - The native queue the window system is handed cannot be retired and
+  *   released while that call is using it.
++ * - A probe, the empty commit a waiter makes to ask a quiet queue whether it
++ *   still runs work, is a commit like the others: it reserves a serial,
++ *   reports once, counts for nothing in flight, and a probe the queue fails
++ *   retires the queue at the next submission. At most one is made per second,
++ *   none while a commit is unreported or the submit thread is submitting.
++ *
++ * - A queue that holds a commit it never reports, with the signal behind it
++ *   dropped and no failure reported, has stopped: a waiter on the signal loses
++ *   the device at the stopped-queue bound. A queue that keeps answering for the
++ *   commits it holds is busy, and its waiter keeps the device however long the
++ *   timeline stands still. A queue whose last commit is answered for in the
++ *   moment between the waiter's two looks at the queue, when it has just
++ *   decided to give up, is busy too: the report counts for the time since the
++ *   waiter last looked, and the signal that follows it is a success. Each waits
++ *   out the bound and runs as its own test, "stopped", "busy" and "drained".
+  *
+  * Failures are injected by interposing the Metal calls the driver makes, and a
+  * report the test delivers itself carries any error the test chooses. */
+@@ -109,6 +124,7 @@ - (CFTimeInterval)GPUEndTime
+ static IMP original_commit;
+ static IMP original_signal_event;
+ static IMP original_set_signaled_value;
++static IMP original_signaled_value;
+ static const char handler_key;
+ 
+ /* Runs once, on the thread making the next native signal, before Metal has
+@@ -221,6 +237,37 @@ - (CFTimeInterval)GPUEndTime
+       usleep(1000);
+ }
+ 
++/* Reads of the value of an event on one thread, so the test can act in the
++ * middle of the driver's decision. The first read of a look at the timeline
++ * and the second, made a few microseconds later when the look decides to give
++ * up, are the only two reads that thread makes that close together: the
++ * thread sleeps in the wait between looks. The second one delivers the held
++ * report, before it returns, once the test has armed it. */
++static atomic_uint_fast64_t watched_thread;
++static atomic_uint_fast64_t watched_last_read;
++static atomic_bool read_hook_armed;
++static atomic_bool read_hook_fired;
++static atomic_uint read_hook_report;
++static const uint64_t same_look_ns = 20ull * 1000000ull;
++static void deliver_report(unsigned index, bool timeout);
++
++static uint64_t
++hooking_signaled_value(id self, SEL cmd)
++{
++   uint64_t thread = 0;
++   pthread_threadid_np(NULL, &thread);
++   if (thread == atomic_load(&watched_thread)) {
++      const uint64_t now = now_ns();
++      const uint64_t before = atomic_exchange(&watched_last_read, now);
++      if (before && now - before < same_look_ns &&
++          atomic_exchange(&read_hook_armed, false)) {
++         deliver_report(atomic_load(&read_hook_report), false);
++         atomic_store(&read_hook_fired, true);
++      }
++   }
++   return ((uint64_t(*)(id, SEL))original_signaled_value)(self, cmd);
++}
++
+ /* Delivers a deferred report, as the queue's feedback service would. */
+ static void
+ deliver_report_with(unsigned index, bool timeout, bool fatal)
+@@ -290,6 +337,11 @@ - (CFTimeInterval)GPUEndTime
+    CHECK(set);
+    original_set_signaled_value = method_getImplementation(set);
+    method_setImplementation(set, (IMP)holding_set_signaled_value);
++   Method get = class_getInstanceMethod(object_getClass(probe),
++                                        @selector(signaledValue));
++   CHECK(get);
++   original_signaled_value = method_getImplementation(get);
++   method_setImplementation(get, (IMP)hooking_signaled_value);
+    [probe release];
+ }
+ 
+@@ -902,6 +954,8 @@ - (CFTimeInterval)GPUEndTime
+    VkDevice device;
+    PFN_vkWaitSemaphores wait;
+    VkSemaphoreWaitInfo info;
++   /* Zero is ten seconds. */
++   uint64_t timeout_ns;
+    atomic_bool done;
+    VkResult result;
+ };
+@@ -910,7 +964,11 @@ - (CFTimeInterval)GPUEndTime
+ waiter_main(void *arg)
+ {
+    struct waiter *w = arg;
+-   w->result = w->wait(w->device, &w->info, 10ull * 1000000000ull);
++   uint64_t thread = 0;
++   pthread_threadid_np(NULL, &thread);
++   atomic_store(&watched_thread, thread);
++   w->result = w->wait(w->device, &w->info,
++                       w->timeout_ns ? w->timeout_ns : 10ull * 1000000000ull);
+    atomic_store(&w->done, true);
+    return NULL;
+ }
+@@ -1020,6 +1078,322 @@ - (CFTimeInterval)GPUEndTime
+    }
+ }
+ 
++/* What a stopped queue and a busy one look like to a waiter on a timeline
++ * signal that is a long time coming: the queue holds commits it has not
++ * reported, and the signal behind the last of them has not been delivered.
++ * Metal delivers neither here: the test holds the reports and the signal, and
++ * releases them for cleanup. Each takes the stopped-queue bound, so each runs
++ * as a test of its own. */
++static const uint64_t stopped_queue_bound_ns = 30ull * 1000000000ull;
++
++struct held_commits {
++   struct kk_fixture f;
++   VkSemaphore timeline;
++   VkCommandBuffer command[3];
++   unsigned count;
++};
++
++/* Commits `count` recordings, the last of them signaling the timeline at 1,
++ * with every report held and that signal dropped, and the GPU done with all of
++ * it. */
++static void
++hold_commits(struct held_commits *h, unsigned count)
++{
++   VkPhysicalDeviceVulkan12Features features = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++      .timelineSemaphore = VK_TRUE,
++   };
++   kk_fixture_create_with(&h->f, &features);
++   install_interposers(&h->f);
++   KK_LOAD_DEVICE_FUNCTIONS(h->f.t);
++   LOAD_D(vkCreateSemaphore);
++   struct kk_queue_feedback *feedback = h->f.dev->queue.feedback;
++   uint64_t last, reported;
++
++   VkSemaphoreTypeCreateInfo type = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++   };
++   VkSemaphoreCreateInfo semaphore_info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++      .pNext = &type,
++   };
++   CHECK(vkCreateSemaphore(device, &semaphore_info, NULL, &h->timeline) ==
++         VK_SUCCESS);
++
++   h->count = count;
++   h->command[0] = h->f.command;
++   VkCommandBufferAllocateInfo command_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++      .commandPool = h->f.pool,
++      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++      .commandBufferCount = 1,
++   };
++   for (unsigned i = 1; i < count; i++)
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &h->command[i]) ==
++            VK_SUCCESS);
++   for (unsigned i = 0; i < count; i++) {
++      VkCommandBufferBeginInfo begin = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++      };
++      CHECK(vkBeginCommandBuffer(h->command[i], &begin) == VK_SUCCESS);
++      h->f.fill(h->command[i], h->f.buffer, 0, 4096, 0x5000u + i);
++      CHECK(vkEndCommandBuffer(h->command[i]) == VK_SUCCESS);
++   }
++
++   atomic_store(&deferred_count, 0);
++   atomic_store(&deferring, true);
++   atomic_store(&swallowed, 0);
++   const uint64_t one = 1;
++   for (unsigned i = 0; i < count; i++) {
++      const bool signals = i + 1u == count;
++      atomic_store(&swallowing, signals);
++      VkTimelineSemaphoreSubmitInfo values = {
++         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
++         .signalSemaphoreValueCount = signals ? 1 : 0,
++         .pSignalSemaphoreValues = &one,
++      };
++      VkSubmitInfo submit = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .pNext = &values,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &h->command[i],
++         .signalSemaphoreCount = signals ? 1 : 0,
++         .pSignalSemaphores = &h->timeline,
++      };
++      CHECK(vkQueueSubmit(h->f.t.queue, 1, &submit, VK_NULL_HANDLE) ==
++            VK_SUCCESS);
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),
++                     last == i + 1u));
++   }
++   CHECK(atomic_load(&deferred_count) == count);
++   CHECK(atomic_load(&swallowed) == 1);
++   wait_gpu_idle(&h->f);
++   atomic_store(&swallowing, false);
++   kk_serials(feedback, &last, &reported);
++   CHECK(last == count && reported == 0);
++   CHECK(p_atomic_read(&feedback->failures) == 0);
++}
++
++static void
++release_commits(struct held_commits *h)
++{
++   KK_LOAD_DEVICE_FUNCTIONS(h->f.t);
++   LOAD_D(vkDestroySemaphore);
++   atomic_store(&deferring, false);
++   KK_WAIT_UNTIL(kk_in_flight(h->f.dev) == 0);
++   vkDestroySemaphore(device, h->timeline, NULL);
++   kk_fixture_finish(&h->f);
++}
++
++/* One commit, its report held and the signal behind it dropped, on a queue
++ * that reports no failure: it has stopped, and the waiter on the signal loses
++ * the device at the stopped-queue bound, with the commit still unanswered. */
++static void
++case_stopped_queue(void)
++{
++   @autoreleasepool {
++      struct held_commits h;
++      hold_commits(&h, 1);
++      KK_LOAD_DEVICE_FUNCTIONS(h.f.t);
++      LOAD_D(vkWaitSemaphores);
++      struct kk_queue_feedback *feedback = h.f.dev->queue.feedback;
++
++      const uint64_t one = 1;
++      struct waiter w = {
++         .device = device,
++         .wait = vkWaitSemaphores,
++         .info = {
++            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++            .semaphoreCount = 1,
++            .pSemaphores = &h.timeline,
++            .pValues = &one,
++         },
++         .timeout_ns = 75ull * 1000000000ull,
++      };
++      const uint64_t start = now_ns();
++      pthread_t thread;
++      CHECK(pthread_create(&thread, NULL, waiter_main, &w) == 0);
++      CHECK(pthread_join(thread, NULL) == 0);
++      const uint64_t elapsed = now_ns() - start;
++      if (w.result != VK_ERROR_DEVICE_LOST) {
++         fprintf(stderr, "a waiter on a stopped queue got %d after %llu ms\n",
++                 (int)w.result, (unsigned long long)(elapsed / 1000000ull));
++         exit(1);
++      }
++      CHECK(vk_device_is_lost_no_report(&h.f.dev->vk));
++      CHECK(elapsed >= stopped_queue_bound_ns);
++      CHECK(elapsed < stopped_queue_bound_ns + 15ull * 1000000000ull);
++
++      /* What it was lost for: the commit was never answered for, and the
++       * queue never reported a failure. */
++      uint64_t last, reported;
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++
++      deliver_report(0, false);
++      release_commits(&h);
++   }
++}
++
++/* Three commits, their reports held, and the signal behind the last dropped.
++ * The test answers for one commit about every dozen seconds, so the timeline
++ * stands still for longer than the stopped-queue bound while the queue keeps
++ * answering: a busy queue is not a stopped one, and the waiter must not lose
++ * the device for it. It is given the signal once the last commit is answered
++ * for, as a queue that was merely slow delivers it. */
++static void
++case_busy_queue(void)
++{
++   @autoreleasepool {
++      struct held_commits h;
++      hold_commits(&h, 3);
++      KK_LOAD_DEVICE_FUNCTIONS(h.f.t);
++      LOAD_D(vkWaitSemaphores);
++      LOAD_D(vkSignalSemaphore);
++      LOAD_D(vkGetSemaphoreCounterValue);
++      struct kk_queue_feedback *feedback = h.f.dev->queue.feedback;
++      uint64_t last, reported;
++
++      const uint64_t one = 1;
++      struct waiter w = {
++         .device = device,
++         .wait = vkWaitSemaphores,
++         .info = {
++            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++            .semaphoreCount = 1,
++            .pSemaphores = &h.timeline,
++            .pValues = &one,
++         },
++         .timeout_ns = 75ull * 1000000000ull,
++      };
++      const uint64_t start = now_ns();
++      pthread_t thread;
++      CHECK(pthread_create(&thread, NULL, waiter_main, &w) == 0);
++
++      static const unsigned delays_s[2] = {12, 12};
++      for (unsigned i = 0; i < 2; i++) {
++         sleep(delays_s[i]);
++         CHECK(!atomic_load(&w.done));
++         deliver_report(i, false);
++         kk_serials(feedback, &last, &reported);
++         CHECK(last == 3 && reported == i + 1u);
++      }
++      /* The timeline has stood still for longer than the bound by now, and
++       * the queue still holds a commit it has not answered for. */
++      sleep(11);
++      CHECK(now_ns() - start >= stopped_queue_bound_ns);
++      if (atomic_load(&w.done)) {
++         fprintf(stderr,
++                 "a waiter on a busy queue gave up with %d after %llu ms\n",
++                 (int)w.result,
++                 (unsigned long long)((now_ns() - start) / 1000000ull));
++         exit(1);
++      }
++      CHECK(!vk_device_is_lost_no_report(&h.f.dev->vk));
++      uint64_t value = 1;
++      CHECK(vkGetSemaphoreCounterValue(device, h.timeline, &value) ==
++            VK_SUCCESS);
++      CHECK(value == 0);
++
++      VkSemaphoreSignalInfo signal = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++         .semaphore = h.timeline,
++         .value = 1,
++      };
++      CHECK(vkSignalSemaphore(device, &signal) == VK_SUCCESS);
++      CHECK(pthread_join(thread, NULL) == 0);
++      CHECK(w.result == VK_SUCCESS);
++      deliver_report(2, false);
++      release_commits(&h);
++   }
++}
++
++/* The last commit the queue holds is answered for, and the signal behind it
++ * has not arrived: a report and the signal that follows it are separate
++ * operations. The waiter has its decision made, the clock expired on the queue
++ * holding one commit it has not answered for, when the report arrives and
++ * leaves the queue holding nothing. That is the queue answering for the last
++ * of its work, as an intermediate report is, and the clock starts again: the
++ * device is kept, and the wait succeeds once the signal does arrive. The test
++ * makes the report arrive between the driver's two looks at the queue (see
++ * hooking_signaled_value), which no timing of its own could. */
++static void
++case_drained_queue(void)
++{
++   @autoreleasepool {
++      struct held_commits h;
++      hold_commits(&h, 1);
++      KK_LOAD_DEVICE_FUNCTIONS(h.f.t);
++      LOAD_D(vkWaitSemaphores);
++      LOAD_D(vkSignalSemaphore);
++      LOAD_D(vkGetSemaphoreCounterValue);
++      struct kk_queue_feedback *feedback = h.f.dev->queue.feedback;
++      uint64_t last, reported;
++
++      const uint64_t one = 1;
++      struct waiter w = {
++         .device = device,
++         .wait = vkWaitSemaphores,
++         .info = {
++            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++            .semaphoreCount = 1,
++            .pSemaphores = &h.timeline,
++            .pValues = &one,
++         },
++         .timeout_ns = 75ull * 1000000000ull,
++      };
++      atomic_store(&read_hook_report, 0);
++      atomic_store(&read_hook_fired, false);
++      const uint64_t start = now_ns();
++      pthread_t thread;
++      CHECK(pthread_create(&thread, NULL, waiter_main, &w) == 0);
++
++      /* The clock runs from the waiter's first look, and expires at the first
++       * look after the bound. Arm the report for the look that finds it so. */
++      while (now_ns() - start < stopped_queue_bound_ns - 1000000000ull)
++         usleep(10000);
++      CHECK(!atomic_load(&w.done));
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++      atomic_store(&read_hook_armed, true);
++      KK_WAIT_UNTIL(atomic_load(&read_hook_fired));
++      /* No probe from here on gets held. */
++      atomic_store(&deferring, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      CHECK(now_ns() - start >= stopped_queue_bound_ns);
++
++      /* The waiter has made its decision by now. */
++      usleep(1500 * 1000);
++      if (atomic_load(&w.done)) {
++         fprintf(stderr,
++                 "a waiter gave up with %d after the last commit was answered "
++                 "for, %llu ms in\n",
++                 (int)w.result,
++                 (unsigned long long)((now_ns() - start) / 1000000ull));
++         exit(1);
++      }
++      CHECK(!vk_device_is_lost_no_report(&h.f.dev->vk));
++      uint64_t value = 1;
++      CHECK(vkGetSemaphoreCounterValue(device, h.timeline, &value) ==
++            VK_SUCCESS);
++      CHECK(value == 0);
++
++      VkSemaphoreSignalInfo signal = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++         .semaphore = h.timeline,
++         .value = 1,
++      };
++      CHECK(vkSignalSemaphore(device, &signal) == VK_SUCCESS);
++      CHECK(pthread_join(thread, NULL) == 0);
++      CHECK(w.result == VK_SUCCESS);
++      release_commits(&h);
++   }
++}
++
+ /* A queue that has reported a failure is replaced by the next submission. */
+ static void
+ case_retirement(void)
+@@ -1317,9 +1691,109 @@ - (CFTimeInterval)GPUEndTime
+    }
+ }
+ 
++/* A probe is accounted like any other commit. */
++static void
++case_probe(void)
++{
++   @autoreleasepool {
++      struct kk_fixture f;
++      kk_fixture_create(&f);
++      install_interposers(&f);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      struct kk_command_allocator_cache *cache = f.dev->allocator_cache;
++      unsigned free_buffers;
++      uint64_t last, reported;
++
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++
++      /* A probe commits and reserves one serial. It is no replay, so nothing
++       * is in flight and the pool is untouched. */
++      CHECK(kk_queue_probe(&f.dev->queue));
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 0);
++      CHECK(atomic_load(&deferred_count) == 1);
++      CHECK(kk_in_flight(f.dev) == 0);
++      CHECK(kk_pool_buffers(f.dev, &free_buffers) == 0);
++      /* The queue holds a commit it has not answered for: no second probe. */
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1);
++
++      /* Its report answers for it; the probe's allocator goes to the cache. */
++      wait_gpu_idle(&f);
++      deliver_report(0, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++      KK_WAIT_UNTIL(kk_cache_count(cache) == 1);
++
++      /* One probe a second. */
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      usleep(1100000);
++      /* None while the submit thread is submitting. */
++      mtx_lock(&f.dev->queue.submit_mutex);
++      CHECK(!kk_queue_probe(&f.dev->queue));
++      mtx_unlock(&f.dev->queue.submit_mutex);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++
++      /* A probe the queue fails: accounted, and the queue is retired by the
++       * next submission, which is the first on its replacement. */
++      CHECK(kk_queue_probe(&f.dev->queue));
++      wait_gpu_idle(&f);
++      deliver_report(1, true);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 2 && reported == 2);
++      CHECK(p_atomic_read(&feedback->failures) == 1);
++      CHECK(kk_in_flight(f.dev) == 0);
++      mtl_command_queue *first_queue = f.dev->queue.mtl_handle;
++
++      memset(f.mapped, 0, 4096);
++      kk_fixture_record(&f, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++                        0x2468ace4u);
++      VkFence fence = kk_fixture_submit(&f);
++      CHECK(f.dev->queue.mtl_handle != first_queue);
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++      kk_fixture_wait_fence(&f, fence);
++      kk_fixture_check_filled(&f, 0x2468ace4u);
++      deliver_report(2, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 3 && reported == 3);
++      atomic_store(&deferring, false);
++
++      kk_fixture_finish(&f);
++   }
++}
++
+ int
+-main(void)
++main(int argc, char **argv)
+ {
++   /* The two cases that wait out the stopped-queue bound are tests of their
++    * own. */
++   if (argc == 2 && strcmp(argv[1], "stopped") == 0) {
++      alarm(80);
++      case_stopped_queue();
++      alarm(0);
++      printf("a stopped queue lost the device\n");
++      return 0;
++   }
++   if (argc == 2 && strcmp(argv[1], "drained") == 0) {
++      alarm(80);
++      case_drained_queue();
++      alarm(0);
++      printf("a queue answered for its last commit and kept the device\n");
++      return 0;
++   }
++   if (argc == 2 && strcmp(argv[1], "busy") == 0) {
++      alarm(80);
++      case_busy_queue();
++      alarm(0);
++      printf("a busy queue kept the device\n");
++      return 0;
++   }
++   CHECK(argc == 1);
++
+    /* A hang in any case must not strand the test runner. */
+    alarm(100);
+    case_origins();
+@@ -1334,6 +1808,7 @@ - (CFTimeInterval)GPUEndTime
+    case_fatal_with_sleeping_waiter();
+    case_retirement();
+    case_native_queue_access();
++   case_probe();
+    alarm(0);
+    printf("commit accounting ok\n");
+    return 0;
+diff --git a/src/kosmickrisp/vulkan/tests/test_queue_denied.m b/src/kosmickrisp/vulkan/tests/test_queue_denied.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..13e2215ad03a6fea025f52a2ca169096657a59c6
+--- /dev/null
++++ b/src/kosmickrisp/vulkan/tests/test_queue_denied.m
+@@ -0,0 +1,370 @@
++/* SPDX-License-Identifier: MIT */
++
++/* iOS denies a backgrounded app the GPU. Every command buffer committed after
++ * that is rejected, and Metal reports each rejection to the commit's feedback
++ * handler within milliseconds, so the driver sees a failure and recovers. A
++ * timeline signal enqueued on the queue without a command buffer behind it is
++ * dropped silently instead: nothing is reported, the failure count the signal
++ * recovery keys on is zero, and the queue holds nothing it has not answered
++ * for, so every waiter looks at a queue that has stopped. After the bound for
++ * that the driver lost the device, for good, and the guest's GL client never
++ * drew again.
++ *
++ * The test reproduces the denial without iOS. It replaces the Metal queue's
++ * commit with a rejection reported the way iOS reports it, an
++ * MTL4CommandQueueErrorDomain timeout for a submission the GPU admitted and
++ * ran none of, and its signalEvent:value: with a drop, for as long as a flag
++ * says the GPU is denied.
++ *
++ *   after-failure  a commit is rejected and recovered, then a signal-only
++ *                  submit follows on the queue that replaced the failed one
++ *   first-op       the first thing the denied GPU sees is a signal-only submit
++ *   legit-wait     no denial: a commit and a signal wait behind a GPU wait only
++ *                  the host can release, which must neither be probed, nor
++ *                  completed early, nor take the device
++ *
++ * The first two must see their wait end well inside the bound for losing the
++ * device, and the queue serve work again once the GPU is back. */
++
++#define VK_NO_PROTOTYPES
++#include "kk_device.h"
++#include "kk_queue.h"
++#include "kk_sync.h"
++#include "vk_semaphore.h"
++#include "vk_sync.h"
++#include "util/os_time.h"
++
++#import <Metal/Metal.h>
++#import <objc/runtime.h>
++
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "kk_test.h"
++
++static atomic_bool denied;
++static atomic_uint rejected_commits;
++static atomic_uint dropped_signals;
++static const char handlers_key = 0;
++
++/* What iOS reports for a submission it refuses: the GPU admitted it, ran none
++ * of it, and called it a timeout. */
++@interface DeniedFeedback : NSObject <MTL4CommitFeedback>
++@end
++
++@implementation DeniedFeedback
++- (NSError *)error
++{
++   return [NSError
++      errorWithDomain:@"MTL4CommandQueueErrorDomain"
++                 code:1
++             userInfo:@{
++                NSLocalizedDescriptionKey :
++                   @"The operation couldn't be completed. (simulated denial)"
++             }];
++}
++- (CFTimeInterval)GPUStartTime
++{
++   return 12345.5;
++}
++- (CFTimeInterval)GPUEndTime
++{
++   return 12345.5;
++}
++@end
++
++typedef void (*signal_event_fn)(id, SEL, id, uint64_t);
++typedef void (*commit_fn)(id, SEL, const id *, NSUInteger, id);
++typedef void (*add_handler_fn)(id, SEL, id);
++static signal_event_fn original_signal_event;
++static commit_fn original_commit;
++static add_handler_fn original_add_handler;
++
++/* The handlers a commit's options carry, kept so that a rejected commit can
++ * call them. */
++static void
++recording_add_handler(id options, SEL selector, id handler)
++{
++   NSMutableArray *list = objc_getAssociatedObject(options, &handlers_key);
++   if (!list) {
++      list = [[NSMutableArray alloc] init];
++      objc_setAssociatedObject(options, &handlers_key, list,
++                               OBJC_ASSOCIATION_RETAIN);
++      [list release];
++   }
++   id copy = [handler copy];
++   [list addObject:copy];
++   [copy release];
++   original_add_handler(options, selector, handler);
++}
++
++static void
++denying_commit(id queue, SEL selector, const id *buffers, NSUInteger count,
++               id options)
++{
++   if (!atomic_load(&denied)) {
++      original_commit(queue, selector, buffers, count, options);
++      return;
++   }
++   atomic_fetch_add(&rejected_commits, 1u);
++   NSArray *handlers = [[objc_getAssociatedObject(options, &handlers_key)
++      copy] autorelease];
++   [handlers retain];
++   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++      /* Metal reports a rejection from its own thread, a moment after the
++       * commit returned. */
++      usleep(2000);
++      DeniedFeedback *feedback = [[DeniedFeedback alloc] init];
++      for (void (^handler)(id) in handlers)
++         handler(feedback);
++      [feedback release];
++      [handlers release];
++   });
++}
++
++static void
++dropping_signal_event(id queue, SEL selector, id event, uint64_t value)
++{
++   if (atomic_load(&denied)) {
++      atomic_fetch_add(&dropped_signals, 1u);
++      return;
++   }
++   original_signal_event(queue, selector, event, value);
++}
++
++static void
++interpose_metal(void)
++{
++   @autoreleasepool {
++      id<MTLDevice> mtl = MTLCreateSystemDefaultDevice();
++      CHECK(mtl);
++      id<MTL4CommandQueue> probe = [mtl newMTL4CommandQueue];
++      CHECK(probe);
++      Method method = class_getInstanceMethod(object_getClass(probe),
++                                              @selector(signalEvent:value:));
++      CHECK(method);
++      original_signal_event = (signal_event_fn)method_getImplementation(method);
++      method_setImplementation(method, (IMP)dropping_signal_event);
++
++      method = class_getInstanceMethod(object_getClass(probe),
++                                       @selector(commit:count:options:));
++      CHECK(method);
++      original_commit = (commit_fn)method_getImplementation(method);
++      method_setImplementation(method, (IMP)denying_commit);
++
++      MTL4CommitOptions *options = [[MTL4CommitOptions alloc] init];
++      method = class_getInstanceMethod(object_getClass(options),
++                                       @selector(addFeedbackHandler:));
++      CHECK(method);
++      original_add_handler = (add_handler_fn)method_getImplementation(method);
++      method_setImplementation(method, (IMP)recording_add_handler);
++      [options release];
++      [probe release];
++      [mtl release];
++   }
++}
++
++static uint64_t
++now_ns(void)
++{
++   return os_time_get_nano();
++}
++
++int
++main(int argc, char **argv)
++{
++   setvbuf(stdout, NULL, _IONBF, 0);
++   CHECK(argc == 2);
++   const bool after_failure = strcmp(argv[1], "after-failure") == 0;
++   const bool first_op = strcmp(argv[1], "first-op") == 0;
++   const bool legit_wait = strcmp(argv[1], "legit-wait") == 0;
++   CHECK(after_failure || first_op || legit_wait);
++   /* The driver loses the device after 30 s of silence, so a run that gets
++    * there ends here instead, as a failure. */
++   alarm(25);
++   interpose_metal();
++
++   struct kk_test_device t;
++   kk_test_create_instance(&t, "queue-denied");
++   VkPhysicalDeviceVulkan12Features features = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++      .timelineSemaphore = VK_TRUE,
++   };
++   kk_test_create_device(&t, &features, NULL, 0, NULL);
++   KK_LOAD_DEVICE_FUNCTIONS(t);
++   LOAD_D(vkCreateSemaphore);
++   LOAD_D(vkDestroySemaphore);
++   LOAD_D(vkSignalSemaphore);
++   LOAD_D(vkGetSemaphoreCounterValue);
++   LOAD_D(vkWaitSemaphores);
++   LOAD_D(vkCmdFillBuffer);
++   struct kk_device *dev = kk_device_from_handle(device);
++   VkQueue queue = t.queue;
++
++   VkBuffer buffer = VK_NULL_HANDLE;
++   VkDeviceMemory memory = VK_NULL_HANDLE;
++   volatile uint32_t *mapped = NULL;
++   kk_test_buffer(&t, 4096, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++                  KK_TEST_HOST_MEMORY, &buffer, &memory, (void **)&mapped);
++   memset((void *)mapped, 0, 4096);
++
++   VkCommandPool pool = VK_NULL_HANDLE;
++   VkCommandBuffer command = VK_NULL_HANDLE;
++   kk_test_command_buffer(&t, 0, &pool, &command);
++   VkCommandBufferBeginInfo begin = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT,
++   };
++   CHECK(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
++   vkCmdFillBuffer(command, buffer, 0, 4096, 0x2468ace1u);
++   CHECK(vkEndCommandBuffer(command) == VK_SUCCESS);
++
++   VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++   VkSemaphoreTypeCreateInfo timeline_type = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++   };
++   VkSemaphoreCreateInfo timeline_info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++      .pNext = &timeline_type,
++   };
++
++   if (legit_wait) {
++      /* A submission waits for a value only the host can give, commits behind
++       * the wait and signals another semaphore after the commit. Metal runs
++       * the commit, and with it the signal, once the host gives the value, so
++       * the queue holds work it has not answered for and a waiter on the
++       * second semaphore is overdue for longer than the driver waits before
++       * it asks a queue that holds nothing. It must not ask this one, and
++       * nothing may be completed early or lost. */
++      VkSemaphore gate = VK_NULL_HANDLE, after = VK_NULL_HANDLE;
++      CHECK(vkCreateSemaphore(device, &timeline_info, NULL, &gate) ==
++            VK_SUCCESS);
++      CHECK(vkCreateSemaphore(device, &timeline_info, NULL, &after) ==
++            VK_SUCCESS);
++      struct vk_sync *gate_sync =
++         vk_semaphore_get_active_sync(vk_semaphore_from_handle(gate));
++      kk_timeline_mark_pending(gate_sync, 1);
++      const uint64_t wait_value = 1, signal_value = 1;
++      VkTimelineSemaphoreSubmitInfo values = {
++         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
++         .waitSemaphoreValueCount = 1,
++         .pWaitSemaphoreValues = &wait_value,
++         .signalSemaphoreValueCount = 1,
++         .pSignalSemaphoreValues = &signal_value,
++      };
++      const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
++      VkSubmitInfo held = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .pNext = &values,
++         .waitSemaphoreCount = 1,
++         .pWaitSemaphores = &gate,
++         .pWaitDstStageMask = &stage,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &command,
++         .signalSemaphoreCount = 1,
++         .pSignalSemaphores = &after,
++      };
++      CHECK(vkQueueSubmit(queue, 1, &held, VK_NULL_HANDLE) == VK_SUCCESS);
++
++      VkSemaphoreWaitInfo wait = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++         .semaphoreCount = 1,
++         .pSemaphores = &after,
++         .pValues = &signal_value,
++      };
++      const uint64_t start = now_ns();
++      CHECK(vkWaitSemaphores(device, &wait, 3500000000ull) == VK_TIMEOUT);
++      CHECK(now_ns() - start >= 3400000000ull);
++      uint64_t counter = ~0ull;
++      CHECK(vkGetSemaphoreCounterValue(device, after, &counter) == VK_SUCCESS);
++      CHECK(counter == 0u);
++      CHECK(mapped[0] == 0u);
++      CHECK(!vk_device_is_lost(&dev->vk));
++      /* The queue was never asked. */
++      CHECK(dev->queue.feedback->probed_at == 0u);
++
++      VkSemaphoreSignalInfo release = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++         .semaphore = gate,
++         .value = 1,
++      };
++      CHECK(vkSignalSemaphore(device, &release) == VK_SUCCESS);
++      CHECK(vkWaitSemaphores(device, &wait, 5000000000ull) == VK_SUCCESS);
++      CHECK(mapped[0] == 0x2468ace1u);
++      CHECK(!vk_device_is_lost(&dev->vk));
++
++      /* The queue serves work as before. */
++      memset((void *)mapped, 0, 4096);
++      CHECK(kk_test_submit_and_wait(&t, command, 5000000000ull) == VK_SUCCESS);
++      CHECK(mapped[0] == 0x2468ace1u);
++      CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
++      vkDestroySemaphore(device, after, NULL);
++      vkDestroySemaphore(device, gate, NULL);
++      vkDestroyBuffer(device, buffer, NULL);
++      vkFreeMemory(device, memory, NULL);
++      vkDestroyCommandPool(device, pool, NULL);
++      kk_test_destroy(&t);
++      alarm(0);
++      printf("legit-wait: work held behind a host-released wait was neither "
++             "probed, completed early nor lost\n");
++      return 0;
++   }
++
++   /* A healthy queue first, so the run starts from one that works. */
++   CHECK(kk_test_submit_and_wait(&t, command, 5000000000ull) == VK_SUCCESS);
++   CHECK(mapped[0] == 0x2468ace1u);
++   memset((void *)mapped, 0, 4096);
++
++   atomic_store(&denied, true);
++
++   if (after_failure) {
++      /* The first denied commit is rejected and reported, and the waiter it
++       * owes is released by the failure. */
++      CHECK(kk_test_submit_and_wait(&t, command, 5000000000ull) == VK_SUCCESS);
++      CHECK(atomic_load(&rejected_commits) >= 1u);
++      CHECK(mapped[0] == 0u);
++   }
++
++   /* A fence signaled by a submit that commits nothing: the signal is the only
++    * thing the denied queue is given, and it is dropped without a report. */
++   VkFence fence = VK_NULL_HANDLE;
++   CHECK(vkCreateFence(device, &fence_info, NULL, &fence) == VK_SUCCESS);
++   const unsigned dropped_before = atomic_load(&dropped_signals);
++   CHECK(vkQueueSubmit(queue, 0, NULL, fence) == VK_SUCCESS);
++   const uint64_t start = now_ns();
++   VkResult result = vkWaitForFences(device, 1, &fence, VK_TRUE, 15000000000ull);
++   const uint64_t elapsed = now_ns() - start;
++   fprintf(stderr, "signal-only wait on a denied queue: result %d after %.2f s, "
++           "%u signal(s) dropped, %u commit(s) rejected\n", result,
++           elapsed / 1e9, atomic_load(&dropped_signals) - dropped_before,
++           atomic_load(&rejected_commits));
++   CHECK(atomic_load(&dropped_signals) > dropped_before);
++   CHECK(!vk_device_is_lost(&dev->vk));
++   CHECK(result == VK_SUCCESS);
++   CHECK(dev->queue.feedback->probed_at != 0u);
++   /* Well inside the bound for losing the device. */
++   CHECK(elapsed < 10000000000ull);
++   vkDestroyFence(device, fence, NULL);
++
++   /* The GPU is back: the queue runs work again, on a command queue that
++    * replaced the one the denial killed. */
++   atomic_store(&denied, false);
++   CHECK(kk_test_submit_and_wait(&t, command, 10000000000ull) == VK_SUCCESS);
++   CHECK(mapped[0] == 0x2468ace1u);
++   CHECK(!vk_device_is_lost(&dev->vk));
++   CHECK(vkQueueWaitIdle(queue) == VK_SUCCESS);
++
++   vkDestroyBuffer(device, buffer, NULL);
++   vkFreeMemory(device, memory, NULL);
++   vkDestroyCommandPool(device, pool, NULL);
++   kk_test_destroy(&t);
++   alarm(0);
++   printf("%s: a signal dropped on a denied queue ended its wait in %.2f s "
++          "and the device kept serving\n", argv[1], elapsed / 1e9);
++   return 0;
++}
 diff --git a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
-index 7b8dd8bcb60bd1051f698a13ed8314483556d136..c83a22dcbe01e2832a88fcd6b77be6f966aca326 100644
+index e6917a01ad37a4c55a82a265c6eab3de9a94bf00..da72ae4a70466af5758b21d94ea02a2f3410701c 100644
 --- a/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
 +++ b/src/kosmickrisp/vulkan/tests/test_timeline_wait_loss.c
-@@ -3,6 +3,7 @@
- #define VK_NO_PROTOTYPES
- #include "kk_device.h"
- #include "kk_queue.h"
-+#include "kk_sync.h"
- #include "vk_semaphore.h"
- #include "vk_sync.h"
- #include "util/os_time.h"
-@@ -32,6 +33,23 @@ wait_idle(void *data)
+@@ -30,6 +30,23 @@ wait_idle(void *data)
     return NULL;
  }
  
@@ -655,49 +2174,48 @@ index 7b8dd8bcb60bd1051f698a13ed8314483556d136..c83a22dcbe01e2832a88fcd6b77be6f9
  static void *
  finish_queue(void *data)
  {
-@@ -46,9 +64,11 @@ main(int argc, char **argv)
-    CHECK(argc == 2);
+@@ -45,9 +62,12 @@ main(int argc, char **argv)
     bool idle = strcmp(argv[1], "idle") == 0;
     bool drain = strcmp(argv[1], "drain") == 0;
--   CHECK(idle || drain || strcmp(argv[1], "pending") == 0);
+    bool failed = strcmp(argv[1], "failed") == 0;
+-   CHECK(idle || drain || failed || strcmp(argv[1], "pending") == 0);
 +   bool stall = strcmp(argv[1], "stall") == 0;
 +   bool query = strcmp(argv[1], "query") == 0;
-+   CHECK(idle || drain || stall || query || strcmp(argv[1], "pending") == 0);
++   CHECK(idle || drain || failed || stall || query ||
++         strcmp(argv[1], "pending") == 0);
     /* In particular, a failed worker join must not strand the test runner. */
--   alarm(10);
-+   alarm(stall || query ? 60 : 10);
-    VkInstance instance = VK_NULL_HANDLE;
-    LOAD_I(vkCreateInstance);
-    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-@@ -87,6 +107,7 @@ main(int argc, char **argv)
-    };
+-   alarm(failed ? 40 : 10);
++   alarm(stall || query ? 60 : failed ? 40 : 10);
+    struct kk_test_device t;
+    kk_test_create_instance(&t, NULL);
     VkPhysicalDeviceVulkan12Features features = {
-       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-+      .hostQueryReset = VK_TRUE,
-       .timelineSemaphore = VK_TRUE,
-    };
-    VkDeviceCreateInfo device_info = {
-@@ -104,6 +125,10 @@ main(int argc, char **argv)
-    LOAD_D(vkSignalSemaphore);
-    LOAD_D(vkQueueSubmit);
-    LOAD_D(vkQueueWaitIdle);
-+   LOAD_D(vkCreateQueryPool);
-+   LOAD_D(vkDestroyQueryPool);
-+   LOAD_D(vkResetQueryPool);
-+   LOAD_D(vkGetQueryPoolResults);
-    VkQueue queue = VK_NULL_HANDLE;
-    vkGetDeviceQueue(device, family, 0, &queue);
-    VkSemaphoreTypeCreateInfo type = {
-@@ -137,6 +162,86 @@ main(int argc, char **argv)
-    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_PENDING, 0) == VK_SUCCESS);
-    CHECK(vk_sync_wait(&dev->vk, sync, 1, VK_SYNC_WAIT_COMPLETE, 0) == VK_SUCCESS);
+@@ -135,11 +155,11 @@ main(int argc, char **argv)
+                                   sizeof(result), VK_QUERY_RESULT_64_BIT) ==
+             VK_NOT_READY);
+       struct kk_queue_feedback *feedback = dev->queue.feedback;
+-      CHECK(!kk_queue_has_failed(&dev->queue));
++      CHECK(!kk_queue_get_progress(&dev->queue).ever_failed);
+       simple_mtx_lock(&feedback->signal_mutex);
+       feedback->ever_failed = true;
+       simple_mtx_unlock(&feedback->signal_mutex);
+-      CHECK(kk_queue_has_failed(&dev->queue));
++      CHECK(kk_queue_get_progress(&dev->queue).ever_failed);
+       uint64_t start = os_time_get_nano();
+       CHECK(vkGetQueryPoolResults(device, pool, 0, 1, sizeof(result), &result,
+                                   sizeof(result),
+@@ -159,6 +179,87 @@ main(int argc, char **argv)
+       return 0;
+    }
  
 +   if (stall) {
-+      /* The queue has taken responsibility for values up to 3 and delivers
-+       * none of them, while it reports no failure: it has stopped. Two
-+       * waiters on different values of the stalled timeline share one clock,
-+       * so the stopped-queue bound ends both waits well before their own
-+       * deadline instead of each waiter restarting the other's clock. */
++      /* The queue has taken responsibility for values up to 3, holds nothing
++       * it has not answered for, answers every probe it is given, and
++       * delivers none of them: nothing is coming, so the device is lost at the
++       * stopped-queue bound. Its probes' answers are not progress. Two waiters
++       * on different values of the stalled timeline share one clock, so the
++       * bound ends both waits well before their own deadline instead of each
++       * waiter restarting the other's clock. A queue that holds a commit it
++       * never answers for is test_commit_accounting's "stopped". */
 +      kk_timeline_mark_pending(sync, 3);
 +      uint64_t start = os_time_get_nano();
 +      struct stalled_wait waits[2] = {
@@ -720,8 +2238,7 @@ index 7b8dd8bcb60bd1051f698a13ed8314483556d136..c83a22dcbe01e2832a88fcd6b77be6f9
 +      kk_queue_finish(dev, &dev->queue);
 +      dev->has_queue = false;
 +      vkDestroySemaphore(device, semaphore, NULL);
-+      vkDestroyDevice(device, NULL);
-+      vkDestroyInstance(instance, NULL);
++      kk_test_destroy(&t);
 +      alarm(0);
 +      printf("stall: waiters on two values of a stopped timeline lost the device\n");
 +      return 0;
@@ -765,8 +2282,7 @@ index 7b8dd8bcb60bd1051f698a13ed8314483556d136..c83a22dcbe01e2832a88fcd6b77be6f9
 +      kk_queue_finish(dev, &dev->queue);
 +      dev->has_queue = false;
 +      vkDestroySemaphore(device, semaphore, NULL);
-+      vkDestroyDevice(device, NULL);
-+      vkDestroyInstance(instance, NULL);
++      kk_test_destroy(&t);
 +      alarm(0);
 +      printf("query: a query wait on a stopped queue lost the device\n");
 +      return 0;

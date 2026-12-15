@@ -27,15 +27,6 @@ namespace uml::emulator::tests {
 
 using uml::testing::require;
 
-/* The configuration of an executor that runs the legacy backend. The default
- * is the second backend, so a row whose subject is the legacy backend's own
- * block shape (a block through its system call, its chains and links, its
- * fused memory runs) names the legacy one. */
-[[nodiscard]] inline ::uml::cpu::EngineConfiguration legacy_jit_backend()
-{
-	return {.jit_backend = ::uml::cpu::JitBackend::legacy};
-}
-
 /* Guest pages of scratch backing for the JIT tests. */
 class JitBacking final : public ::uml::testing::ScratchBacking {
 public:
@@ -138,13 +129,13 @@ private:
 	std::size_t length_;
 };
 
-inline int enter_jit(darwin_uml_guest_registers &registers,
-		     uml::testing::GuestFpTail &fp,
-		     unsigned long generation)
+inline int enter_arm64_guest(
+	uml::testing::GuestRegisterImage &image, unsigned long generation,
+	decltype(&darwin_uml_jit_enter_guest) entry = darwin_uml_jit_enter_guest)
 {
 	unsigned long tls = 0;
-	return darwin_uml_jit_enter_guest(
-		&registers, &fp, sizeof(fp), generation, &tls);
+	return entry(&image.registers, &image.fp, DARWIN_UML_ABI_GUEST_ARM64_TAIL_SIZE,
+		     generation, &tls);
 }
 
 } // namespace uml::emulator::tests

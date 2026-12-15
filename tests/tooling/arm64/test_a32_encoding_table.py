@@ -58,8 +58,21 @@ def read_tsv(path: Path, columns: tuple[str, ...]) -> list[dict[str, str]]:
 
 
 def check_samples(tables: Tables) -> None:
-    columns = ("isa", "word", "kind", "form", "clean", "violation", "llvm", "soft",
-               "status", "reason", "sysreg", "cond", "digest")
+    columns = (
+        "isa",
+        "word",
+        "kind",
+        "form",
+        "clean",
+        "violation",
+        "llvm",
+        "soft",
+        "status",
+        "reason",
+        "sysreg",
+        "cond",
+        "digest",
+    )
     rows = read_tsv(DATA / "samples.tsv", columns)
     require(len(rows) > 5000, f"only {len(rows)} stored samples")
     accepted: set[str] = set()
@@ -72,16 +85,26 @@ def check_samples(tables: Tables) -> None:
         word = int(row["word"], 16)
         require(row["kind"] in ROW_KINDS, f"sample {key} has kind {row['kind']}")
         require(row["form"] in tables.form_enum, f"sample {key} names {row['form']}")
-        require(row["status"] in STATUSES and row["reason"] in REASONS,
-                f"sample {key} has status {row['status']}/{row['reason']}")
-        require((row["status"] == "undefined") == (row["reason"] != "none"),
-                f"sample {key} status and reason disagree")
+        require(
+            row["status"] in STATUSES and row["reason"] in REASONS,
+            f"sample {key} has status {row['status']}/{row['reason']}",
+        )
+        require(
+            (row["status"] == "undefined") == (row["reason"] != "none"),
+            f"sample {key} status and reason disagree",
+        )
         require(row["cond"].isdigit() and int(row["cond"]) <= 14, f"sample {key} cond")
         require(re.fullmatch(r"[0-9a-f]{16}", row["digest"]) is not None, f"sample {key} digest")
-        require(row["status"] == "ok" or int(row["digest"], 16) == 0,
-                f"sample {key} has operands but is not ok")
-        require(row["isa"] != "T16" or word & 0xFFFF == 0, f"sample {key} has bits below a halfword")
-        require(row["isa"] != "T32" or word >> 16 >= THUMB32_FIRST, f"sample {key} is not 32-bit Thumb")
+        require(
+            row["status"] == "ok" or int(row["digest"], 16) == 0,
+            f"sample {key} has operands but is not ok",
+        )
+        require(
+            row["isa"] != "T16" or word & 0xFFFF == 0, f"sample {key} has bits below a halfword"
+        )
+        require(
+            row["isa"] != "T32" or word >> 16 >= THUMB32_FIRST, f"sample {key} is not 32-bit Thumb"
+        )
         found = tables.form_of(row["isa"], word)
         require(found == row["form"], f"sample {key} walks to {found}, not {row['form']}")
         if row["status"] != "undefined" and row["violation"] == "0":
@@ -102,9 +125,10 @@ def check_witnesses(tables: Tables) -> None:
             continue
         isa = {"a32": "A32", "t16": "T16", "t32": "T32"}[form["isa"]]
         word = form["witness"]
-        require(tables.form_of(isa, word) == form["name"],
-                f"the witness {word:#010x} of {form['name']} walks to "
-                f"{tables.form_of(isa, word)}")
+        require(
+            tables.form_of(isa, word) == form["name"],
+            f"the witness {word:#010x} of {form['name']} walks to {tables.form_of(isa, word)}",
+        )
 
 
 def check_t16(tables: Tables) -> None:
@@ -113,10 +137,14 @@ def check_t16(tables: Tables) -> None:
     next_halfword = 0
     for run in runs:
         first, last = int(run["first"], 16), int(run["last"], 16)
-        require(first == next_halfword and last >= first, f"T16 run {run['first']} is not contiguous")
+        require(
+            first == next_halfword and last >= first, f"T16 run {run['first']} is not contiguous"
+        )
         next_halfword = last + 1
         require(run["form"] in tables.form_enum, f"T16 run {run['first']} names {run['form']}")
-        require(run["status"] in STATUSES and run["reason"] in REASONS, f"T16 run {run['first']} status")
+        require(
+            run["status"] in STATUSES and run["reason"] in REASONS, f"T16 run {run['first']} status"
+        )
         for halfword in range(first, last + 1):
             found = tables.form_of("T16", halfword << 16)
             require(found == run["form"], f"T16 {halfword:04x} walks to {found}, not {run['form']}")
@@ -136,8 +164,20 @@ def check_digest_header(tables: Tables) -> None:
 def check_inventory_statuses() -> None:
     """A regeneration keeps pending and verified, and absent follows the
     profile."""
+
     def entry(name: str, availability: str = "implemented", check: str = "none") -> tuple:
-        return ("Base", "heading", name, "A32", "MNEMONIC", "base", None, availability, check, False)
+        return (
+            "Base",
+            "heading",
+            name,
+            "A32",
+            "MNEMONIC",
+            "base",
+            None,
+            availability,
+            check,
+            False,
+        )
 
     entries = [entry("A"), entry("B"), entry("C"), entry("D", "undefined_at_el0"), entry("E")]
     previous = {"A": "verified", "B": "pending", "D": "verified", "E": "absent"}
@@ -158,8 +198,11 @@ def check_inventory_statuses() -> None:
             writer = csv.DictWriter(handle, fieldnames=inventory.COLUMNS, delimiter="\t")
             writer.writeheader()
             writer.writerows(rows)
-        require(inventory.read_statuses(path) == {row["encoding"]: row["engine_status"] for row in rows},
-                "read_statuses does not read back what rows wrote")
+        require(
+            inventory.read_statuses(path)
+            == {row["encoding"]: row["engine_status"] for row in rows},
+            "read_statuses does not read back what rows wrote",
+        )
         rows[0]["engine_status"] = "done"
         with path.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=inventory.COLUMNS, delimiter="\t")

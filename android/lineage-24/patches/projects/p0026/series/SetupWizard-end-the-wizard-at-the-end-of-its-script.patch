@@ -19,10 +19,10 @@ cannot be read: it reads Next.
  1 file changed, 41 insertions(+), 9 deletions(-)
 
 diff --git a/app/src/main/java/org/lineageos/setupwizard/base/BaseSetupWizardActivity.kt b/app/src/main/java/org/lineageos/setupwizard/base/BaseSetupWizardActivity.kt
-index 9c3e5ef4e66ee75732dcc0e6a08f4e353315cc7e..fa0cc4bb7942345e3a359772266a0704453b5b47 100644
+index 2c716dcef09fecd5609c4269f2ebfe9e5ac14d46..fa588fc9d240c67df86c37edbf7770ce93d83c3f 100644
 --- a/app/src/main/java/org/lineageos/setupwizard/base/BaseSetupWizardActivity.kt
 +++ b/app/src/main/java/org/lineageos/setupwizard/base/BaseSetupWizardActivity.kt
-@@ -124,19 +124,47 @@ abstract class BaseSetupWizardActivity : AppCompatActivity() {
+@@ -125,19 +125,47 @@ abstract class BaseSetupWizardActivity : AppCompatActivity() {
          }
      }
  
@@ -78,7 +78,7 @@ index 9c3e5ef4e66ee75732dcc0e6a08f4e353315cc7e..fa0cc4bb7942345e3a359772266a0704
      private fun setupFooterBar() {
          val mixin = glifLayout.getMixin(FooterBarMixin::class.java)
          footerBarMixin = mixin
-@@ -165,7 +193,11 @@ abstract class BaseSetupWizardActivity : AppCompatActivity() {
+@@ -166,7 +194,11 @@ abstract class BaseSetupWizardActivity : AppCompatActivity() {
      }
  
      protected open fun onNextPressed() {

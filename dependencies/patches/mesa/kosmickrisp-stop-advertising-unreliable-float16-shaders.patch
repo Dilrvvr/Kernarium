@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Thu, 3 Sep 2026 22:30:46 +0900
+Date: Thu, 3 Dec 2026 19:53:12 +0900
 Subject: [PATCH] kosmickrisp: stop advertising unreliable float16 shaders
 
 ---
@@ -8,10 +8,10 @@ Subject: [PATCH] kosmickrisp: stop advertising unreliable float16 shaders
  1 file changed, 7 insertions(+), 4 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 227273d13261a1135014860fd54a28a673e38fda..51714d10cc51db317cd627ce482b829d08561600 100644
+index 65b99ed846de3ffea95c418255eab903c174bd0c..f1d12a4dd56dbdc30c435f0db4b1d59e629e43f0 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -278,7 +278,10 @@ kk_get_device_features(
+@@ -295,7 +295,10 @@ kk_get_device_features(
        .samplerMirrorClampToEdge = true,
        .scalarBlockLayout = true,
        .separateDepthStencilLayouts = true,
@@ -23,7 +23,7 @@ index 227273d13261a1135014860fd54a28a673e38fda..51714d10cc51db317cd627ce482b829d
        .shaderInputAttachmentArrayDynamicIndexing = true,
        .shaderInputAttachmentArrayNonUniformIndexing = true,
        .shaderInt8 = true,
-@@ -364,7 +367,7 @@ kk_get_device_features(
+@@ -395,7 +398,7 @@ kk_get_device_features(
        .shaderExpectAssume = true,
  
        /* VK_KHR_shader_fma */
@@ -32,8 +32,8 @@ index 227273d13261a1135014860fd54a28a673e38fda..51714d10cc51db317cd627ce482b829d
        .shaderFmaFloat32 = true,
        .shaderFmaFloat64 = false,
  
-@@ -636,7 +639,7 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
-       .conformanceVersion = (VkConformanceVersion){1, 4, 3, 2},
+@@ -702,7 +705,7 @@ kk_get_device_properties(
+       .conformanceVersion = (VkConformanceVersion){1, 4, 6, 2},
        .denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
        .roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE,
 -      .shaderSignedZeroInfNanPreserveFloat16 = true,
@@ -41,7 +41,7 @@ index 227273d13261a1135014860fd54a28a673e38fda..51714d10cc51db317cd627ce482b829d
        .shaderSignedZeroInfNanPreserveFloat32 = true,
        .shaderSignedZeroInfNanPreserveFloat64 = false,
        .shaderDenormPreserveFloat16 = false,
-@@ -645,7 +648,7 @@ kk_get_device_properties(const struct kk_physical_device *pdev,
+@@ -711,7 +714,7 @@ kk_get_device_properties(
        .shaderDenormFlushToZeroFloat16 = false,
        .shaderDenormFlushToZeroFloat32 = false,
        .shaderDenormFlushToZeroFloat64 = false,

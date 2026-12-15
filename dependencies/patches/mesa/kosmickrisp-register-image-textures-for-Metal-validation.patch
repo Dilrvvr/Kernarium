@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 2 Nov 2026 19:38:24 +0900
+Date: Thu, 3 Dec 2026 21:17:51 +0900
 Subject: [PATCH] kosmickrisp: register image textures for Metal validation
 
 Apple's residency sets make a heap they hold resident together with
@@ -26,26 +26,28 @@ same rule.
 kosmickrisp_validated_image_access runs the cube map array copy under
 MTL_SHADER_VALIDATION=1 and checks every texel.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Initialize validation alongside upstream residency-set creation and
+register the existing shader validation test independently of the
+skipped test table.
 ---
  src/kosmickrisp/bridge/mtl_device.h           |   2 +
  src/kosmickrisp/bridge/mtl_device.m           |  12 +
  src/kosmickrisp/bridge/stubs/mtl_device.c     |   6 +
  src/kosmickrisp/vulkan/kk_buffer_view.c       |   8 +-
  src/kosmickrisp/vulkan/kk_buffer_view.h       |   2 +
- src/kosmickrisp/vulkan/kk_device.c            |  22 +-
+ src/kosmickrisp/vulkan/kk_device.c            |  26 +-
  src/kosmickrisp/vulkan/kk_device.h            |  14 +-
  src/kosmickrisp/vulkan/kk_image.c             |  10 +
  src/kosmickrisp/vulkan/kk_image.h             |   3 +
  src/kosmickrisp/vulkan/kk_image_view.c        |  47 +++
  src/kosmickrisp/vulkan/kk_image_view.h        |   5 +
- src/kosmickrisp/vulkan/meson.build            |  16 +
+ src/kosmickrisp/vulkan/meson.build            |  15 +
  .../tests/test_validated_image_access.cpp     | 351 ++++++++++++++++++
  .../tests/validated_image_shaders/color.frag  |   9 +
  .../validated_image_shaders/color.frag.h      |  18 +
  .../tests/validated_image_shaders/copy.vert   |  23 ++
  .../tests/validated_image_shaders/copy.vert.h | 109 ++++++
- 17 files changed, 646 insertions(+), 11 deletions(-)
+ 17 files changed, 648 insertions(+), 12 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_validated_image_access.cpp
  create mode 100644 src/kosmickrisp/vulkan/tests/validated_image_shaders/color.frag
  create mode 100644 src/kosmickrisp/vulkan/tests/validated_image_shaders/color.frag.h
@@ -53,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 src/kosmickrisp/vulkan/tests/validated_image_shaders/copy.vert.h
 
 diff --git a/src/kosmickrisp/bridge/mtl_device.h b/src/kosmickrisp/bridge/mtl_device.h
-index 1f0205ff6561c91238dc385b7687ad18462cd118..665c8c967fadb76704d933b5b8dd687d98239641 100644
+index 45021300b33542a662d0b6765a89840399ee19dc..3238aacfc1c2c9df3ef9f13f903e203bf3d9d959 100644
 --- a/src/kosmickrisp/bridge/mtl_device.h
 +++ b/src/kosmickrisp/bridge/mtl_device.h
 @@ -30,6 +30,8 @@ void mtl_device_get_architecture_name(mtl_device *dev, char buffer[256]);
@@ -66,7 +68,7 @@ index 1f0205ff6561c91238dc385b7687ad18462cd118..665c8c967fadb76704d933b5b8dd687d
   * textures. Apple GPUs on iOS do not. */
  bool mtl_device_supports_bc_texture_compression(mtl_device *dev);
 diff --git a/src/kosmickrisp/bridge/mtl_device.m b/src/kosmickrisp/bridge/mtl_device.m
-index 52a8e8ca5473abf30bc63e7d5a91db4bcdf8a67c..ca5033d1a948fce03ccaae07503a3d00a6e8d8fe 100644
+index c580eec8df90dd9e55c8b3f73ede82b563a0a939..c84d32bfa610744678253c2d510bfda818fdbea8 100644
 --- a/src/kosmickrisp/bridge/mtl_device.m
 +++ b/src/kosmickrisp/bridge/mtl_device.m
 @@ -71,6 +71,18 @@
@@ -89,7 +91,7 @@ index 52a8e8ca5473abf30bc63e7d5a91db4bcdf8a67c..ca5033d1a948fce03ccaae07503a3d00
  void
  mtl_device_get_name(mtl_device *dev, char buffer[256])
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_device.c b/src/kosmickrisp/bridge/stubs/mtl_device.c
-index 73f3f17481e87b813b98fbc7efe28b19684e7543..e8db7cb1607fb994706e26c7969c5252db08726d 100644
+index e8b12bd3500d4c234f62b46eab26096fdad1d337..7e6a288477685ff3a3748d0bb3f024c9ba47a67b 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_device.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_device.c
 @@ -24,6 +24,12 @@ mtl_stop_gpu_capture(void)
@@ -106,7 +108,7 @@ index 73f3f17481e87b813b98fbc7efe28b19684e7543..e8db7cb1607fb994706e26c7969c5252
  void
  mtl_device_get_name(mtl_device *dev, char buffer[256])
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
-index 3998a631bb2b367447dd21397cbef9583133375f..321fb74d69358e672ea38a699adaf7fda8728f7e 100644
+index 939c6ffba2bc2aca9b3b257fb19fdbc4eb275089..39de59a2595d8906c5513572ea843325dc36eec7 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.c
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
 @@ -198,7 +198,8 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
@@ -132,7 +134,7 @@ index 3998a631bb2b367447dd21397cbef9583133375f..321fb74d69358e672ea38a699adaf7fd
     }
     vk_buffer_view_destroy(&dev->vk, pAllocator, &view->vk);
 diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.h b/src/kosmickrisp/vulkan/kk_buffer_view.h
-index 07cae2c9116e40d40f643b4f6f53705c511964f7..d3c5e86de39bd959cec3b490a41771c509d8235d 100644
+index a8ddbcb8821a157983d20b3187694b3bbdec3693..55cce3e6f33314d09ac1c30eee655de997e060bc 100644
 --- a/src/kosmickrisp/vulkan/kk_buffer_view.h
 +++ b/src/kosmickrisp/vulkan/kk_buffer_view.h
 @@ -22,6 +22,8 @@ kk_get_buffer_format_features(struct kk_physical_device *pdev, VkFormat format);
@@ -145,18 +147,23 @@ index 07cae2c9116e40d40f643b4f6f53705c511964f7..d3c5e86de39bd959cec3b490a41771c5
     /* First texel of a view whose format Metal cannot express, and zero
      * otherwise. */
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 8e6416d1168b1776aa2fdc99bf21520911900cfe..f28456a4350ed568d9899372a38ed8bc6ba27af0 100644
+index 16a33712d3e53c8bfa50ae260122fceb05a60e2b..a43195c9334059d425e66f23bc8580e10eb63468 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -418,6 +418,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -307,8 +307,11 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
     /* We need to initialize the device residency set before any bo is created. */
     simple_mtx_init(&dev->residency_set.mutex, mtx_plain);
     dev->residency_set.handle = mtl_new_residency_set(dev->mtl_handle);
+-   if (dev->residency_set.handle == NULL)
 +   dev->residency_set.validated = mtl_device_is_validated(dev->mtl_handle);
-    if (dev->residency_set.handle == NULL) {
-       result = vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++   if (dev->residency_set.handle == NULL) {
++      result = vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
        goto fail_linked_pipeline_cache;
-@@ -610,17 +611,30 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
++   }
+ 
+    simple_mtx_init(&dev->address_space.mutex, mtx_plain);
+    list_inithead(&dev->address_space.allocations);
+@@ -486,17 +489,30 @@ kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
     kk_device_remove_from_residency_set(dev, buffer);
  }
  
@@ -192,10 +199,10 @@ index 8e6416d1168b1776aa2fdc99bf21520911900cfe..f28456a4350ed568d9899372a38ed8bc
     kk_device_remove_from_residency_set(dev, texture);
  }
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 73f8c1b6be7830faf761534d2c6277593900bc65..947d9c4358629c7e462b009d4369b46da4024663 100644
+index b8b8b1e8221c448403b7cae96b49beb893ef2762..a0fccd7d55a8b7cadacdddd3190a2dd43940c43d 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
-@@ -33,6 +33,9 @@ struct vk_pipeline_cache;
+@@ -32,6 +32,9 @@ struct vk_pipeline_cache;
  struct kk_residency_set {
     simple_mtx_t mutex;
     mtl_residency_set *handle;
@@ -205,7 +212,7 @@ index 73f8c1b6be7830faf761534d2c6277593900bc65..947d9c4358629c7e462b009d4369b46d
  };
  
  struct kk_address_space {
-@@ -256,10 +259,13 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
+@@ -143,10 +146,13 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
                                             mtl_buffer *buffer);
  void kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
                                                  mtl_buffer *buffer);
@@ -224,10 +231,10 @@ index 73f8c1b6be7830faf761534d2c6277593900bc65..947d9c4358629c7e462b009d4369b46d
  /* Commits to a queue the device set is attached to, never while the set is
   * being written. */
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 185793185b46f52f3eb921e6b3fd67f645d035c0..817129a045ecb0a16e64765133f6ec182f8d6b62 100644
+index fe70fe95d31579f903342a6f2ca64b20bfbcc500..3230219c1dd2dd31b4c6e9059a39f806a527c2ad 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -855,6 +855,11 @@ kk_image_plane_finish(struct kk_device *dev, struct kk_image_plane *plane,
+@@ -852,6 +852,11 @@ kk_image_plane_finish(struct kk_device *dev, struct kk_image_plane *plane,
                        VkImageCreateFlags create_flags,
                        const VkAllocationCallbacks *pAllocator)
  {
@@ -239,8 +246,8 @@ index 185793185b46f52f3eb921e6b3fd67f645d035c0..817129a045ecb0a16e64765133f6ec18
     if (plane->mtl_handle != NULL)
        mtl_release(plane->mtl_handle);
     if (plane->mtl_handle_array != NULL)
-@@ -1170,6 +1175,11 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
-       }
+@@ -1172,6 +1177,11 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+                                 image->vk.base.object_name);
     }
  
 +   plane->validation_registered =
@@ -252,7 +259,7 @@ index 185793185b46f52f3eb921e6b3fd67f645d035c0..817129a045ecb0a16e64765133f6ec18
                                           VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
     return VK_SUCCESS;
 diff --git a/src/kosmickrisp/vulkan/kk_image.h b/src/kosmickrisp/vulkan/kk_image.h
-index f5a849c8120e591bcfda885f31a8e24b2f82954b..18d2b818f332b5d16a883d508c97313be0d18717 100644
+index 2c4853804c39d248fa43d8feb7ebacef4d126a1a..a214a21e318f5264cc88cf48385d5abd556c39fc 100644
 --- a/src/kosmickrisp/vulkan/kk_image.h
 +++ b/src/kosmickrisp/vulkan/kk_image.h
 @@ -44,6 +44,9 @@ struct kk_image_plane {
@@ -266,7 +273,7 @@ index f5a849c8120e591bcfda885f31a8e24b2f82954b..18d2b818f332b5d16a883d508c97313b
  };
  
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 5e1fa330a9212010b3c33dd6e0a4b76ade8e8fc8..2dc3068c87bf41e09c4f33a8c340c96c683fd394 100644
+index f40377a09c29cbeacb93c6cd95adf11b0d178038..1a54e9bee57159788d11e35c7dfed591c74eb8b2 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
 @@ -65,6 +65,47 @@ kk_image_view_metal_type(const struct kk_image *image,
@@ -317,7 +324,7 @@ index 5e1fa330a9212010b3c33dd6e0a4b76ade8e8fc8..2dc3068c87bf41e09c4f33a8c340c96c
  VkResult
  kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                     const VkImageViewCreateInfo *pCreateInfo)
-@@ -330,6 +371,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -334,6 +375,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
        }
     }
  
@@ -325,7 +332,7 @@ index 5e1fa330a9212010b3c33dd6e0a4b76ade8e8fc8..2dc3068c87bf41e09c4f33a8c340c96c
     return VK_SUCCESS;
  
  fail_no_texture:
-@@ -348,6 +390,11 @@ void
+@@ -352,6 +394,11 @@ void
  kk_image_view_finish(struct kk_device *dev, struct kk_image_view *view)
  {
     for (uint8_t plane = 0; plane < view->plane_count; plane++) {
@@ -338,7 +345,7 @@ index 5e1fa330a9212010b3c33dd6e0a4b76ade8e8fc8..2dc3068c87bf41e09c4f33a8c340c96c
           mtl_release(view->planes[plane].mtl_handle_sampled);
  
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.h b/src/kosmickrisp/vulkan/kk_image_view.h
-index 3c4447d2d953a23a81ed43a7d101793763e376b3..18dd05d2d9ddb10bdc3efb218f08120d38a78cae 100644
+index 0bb7d92c99aac82bb1882c5d71d97a018239cd32..1f1a9a54189bfc5b83f387c442297ab67b6c11ac 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.h
 +++ b/src/kosmickrisp/vulkan/kk_image_view.h
 @@ -47,6 +47,11 @@ struct kk_image_view {
@@ -354,15 +361,14 @@ index 3c4447d2d953a23a81ed43a7d101793763e376b3..18dd05d2d9ddb10bdc3efb218f08120d
        uint64_t cube_array_gpu_resource_id;
        uint64_t storage_gpu_resource_id;
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index 1a896b3a4f656aa358d26243087fa7294af2b563..f3a910fa275c48cc1ee173bb02c6cc370452ce8d 100644
+index 30de953c97579a374088fefcf2b9417056ae5ba7..aeedc4a64e7ef0b6eaad4be7767ca90d593f46ce 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -331,6 +331,22 @@ if with_tests
-         )
-       endforeach
-     endforeach
-+    # Image access under Metal's shader validation, which drops the accesses
-+    # to a texture it does not find in a residency set.
+@@ -279,6 +279,21 @@ if with_tests
+       env : ['MESA_SHADER_CACHE_DISABLE=true', 'MTL_SHADER_VALIDATION=1'],
+       timeout : 120,
+     )
++
 +    test(
 +      'kosmickrisp_validated_image_access',
 +      executable(
@@ -374,12 +380,12 @@ index 1a896b3a4f656aa358d26243087fa7294af2b563..f3a910fa275c48cc1ee173bb02c6cc37
 +        override_options : ['cpp_std=c++20'],
 +      ),
 +      suite : ['kosmickrisp'],
-+      env : kk_test_env + ['MTL_SHADER_VALIDATION=1'],
++      env : ['MESA_SHADER_CACHE_DISABLE=true', 'MTL_SHADER_VALIDATION=1'],
 +      timeout : 120,
 +    )
-     # Queue commits against residency set writes on another thread, under
-     # the shader validation that walks the set's heaps in each commit.
      test(
+       'kosmickrisp_invalid_view_type',
+       executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_validated_image_access.cpp b/src/kosmickrisp/vulkan/tests/test_validated_image_access.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..aef49fc64408fdedaedf8a3fce641a557daa7e40

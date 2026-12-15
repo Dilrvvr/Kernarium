@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="speech_about_description">Se usan las voces de tu dispositivo Apple y, para los idiomas que no admite, eSpeak NG.</string>
+    <string name="speech_about_other_user">Para este usuario se usa eSpeak NG. Las voces del dispositivo Apple solo funcionan para el propietario.</string>
+    <string name="speech_about_language" translatable="false">es</string>
+</resources>

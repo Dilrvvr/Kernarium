@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import GuestHostCore
 
 public enum Phase: Equatable, Sendable {
     case home
@@ -37,7 +38,7 @@ public enum StartVerdict: Equatable, Sendable {
 /// A clean power-off returns to Home. A failed run requires a fresh process;
 /// a restart Android asks for happens inside the run.
 public struct Lifecycle: Equatable, Sendable {
-    /// Andarium holds at most one guest.
+    /// A process holds at most one guest: that of its virtual machine.
     public var guest: Guest?
     /// Moves only through the methods below in the application; the preview
     /// and the tests set it to reach a screen directly.
@@ -57,7 +58,7 @@ public struct Lifecycle: Equatable, Sendable {
     }
 
     /// Erase guest: nothing is left of the guest, its choices included, and
-    /// the application is where it was before the first one was set up.
+    /// the virtual machine is as it was before a guest was set up in it.
     public mutating func erase() {
         guest = nil
         notice = nil
@@ -152,16 +153,22 @@ public struct RunEnd: Equatable, Sendable {
     /// the runtime does not admit. A smaller size starts, so the failure
     /// screen names the cause and what to change.
     public var memoryRefusedMiB: Int?
+    /// The start ended before the runtime ran the guest: a Stop on the boot
+    /// screen's JIT question, or at any point before `launch`. Nothing was
+    /// written to the guest by a run, so what the start changed beforehand
+    /// (the root choices) is put back.
+    public var beforeRuntime: Bool
 
     public init(
         result: Int32, restartedInALoop: Bool = false, startFailure: String? = nil, stoppedByUser: Bool = false,
-        memoryRefusedMiB: Int? = nil
+        memoryRefusedMiB: Int? = nil, beforeRuntime: Bool = false
     ) {
         self.result = result
         self.restartedInALoop = restartedInALoop
         self.startFailure = startFailure
         self.stoppedByUser = stoppedByUser
         self.memoryRefusedMiB = memoryRefusedMiB
+        self.beforeRuntime = beforeRuntime
     }
 
     public var poweredOff: Bool { result == 0 && !restartedInALoop && startFailure == nil }
@@ -177,14 +184,16 @@ public struct RunEnd: Equatable, Sendable {
     public var phase: Phase { poweredOff ? .home : .failed }
 
     /// The lines the failure screen offers to copy, in the person's language.
+    /// `entitlements` is what this installation was signed with: a start the
+    /// host refused for memory then names the capability it lacks
+    /// (`EntitlementNotice.explaining`) in place of the loader's reason.
     public func report(
-        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?
+        appVersion: String, system: SystemInfo, guest: Guest?, uptimeSeconds: Int?,
+        entitlements: MemoryEntitlements = .notApplicable
     ) -> String {
-        var lines = [
-            "Andarium \(appVersion) · \(system.release)",
-            "\(system.kernel) · \(Formats.vcpus(guest?.cores ?? 0)) · \(Formats.size(mib: guest?.memoryMiB ?? 0))",
-        ]
-        let reason = if let startFailure {
+        let reason = if let installation = EntitlementNotice.explaining(self, entitlements: entitlements) {
+            installation.refusalReason
+        } else if let startFailure {
             String(localized: "it could not start (\(startFailure))", bundle: .module)
         } else if let memoryRefusedMiB {
             String(
@@ -197,14 +206,16 @@ public struct RunEnd: Equatable, Sendable {
         } else {
             String(localized: "runtime result \(Int(result))", bundle: .module)
         }
-        // A run the host refused for its memory never began, so it did not run
-        // for any time, whatever the caller measured from its start.
-        if let uptimeSeconds, memoryRefusedMiB == nil {
-            lines.append(String(
-                localized: "Virtual machine ended: \(reason) after \(Formats.elapsed(uptimeSeconds))", bundle: .module))
-        } else {
-            lines.append(String(localized: "Virtual machine ended: \(reason)", bundle: .module))
+        return RunReport.text(
+            appName: "Andarium", appVersion: appVersion, release: system.release, kernel: system.kernel,
+            vCPUs: guest?.cores ?? 0, memoryMiB: guest?.memoryMiB ?? 0,
+            uptimeSeconds: uptimeSeconds, memoryRefused: memoryRefusedMiB != nil
+        ) { elapsed in
+            if let elapsed {
+                String(localized: "Virtual machine ended: \(reason) after \(elapsed)", bundle: .module)
+            } else {
+                String(localized: "Virtual machine ended: \(reason)", bundle: .module)
+            }
         }
-        return lines.joined(separator: "\n")
     }
 }

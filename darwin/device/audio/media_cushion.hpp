@@ -31,7 +31,10 @@ namespace uml::audio {
  * The delay the guest adds to its position is always the periods that are
  * ahead (`ahead()`) plus the output's own latency, with every completion:
  * the frames the guest has been told are played, less the frames the output
- * has consumed, are exactly the periods ahead. The class decides and counts;
+ * has consumed, are exactly the periods ahead. After a host-held pause on
+ * Android's deep output, AudioTrack.getTimestamp reads up to the cushion
+ * depth ahead of the audible playback until the heard sound catches up; the
+ * audible output and the playback head stay accurate. The class decides and counts;
  * it holds no sound, calls no sink and reads no clock but the one it is
  * given.
  *

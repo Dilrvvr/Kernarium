@@ -52,6 +52,7 @@ class GenerationError(Exception):
 # ---------------------------------------------------------------------------
 # The decoder's table
 
+
 @dataclass(frozen=True)
 class FormRow:
     index: int
@@ -67,11 +68,12 @@ class FormRow:
 
 FORM_ROW = re.compile(
     r'^\t\{"(?P<name>[^"]*)", "(?P<mnemonic>[^"]*)", '
-    r'(?P<witness>0x[0-9a-f]+u), (?P<mask>0x[0-9a-f]+u), '
-    r'(?P<value>0x[0-9a-f]+u), (?P<program>[^,]+), (?P<traits>[^,]+), '
-    r'Isa::(?P<isa>\w+), Level::(?P<level>\w+), '
-    r'Availability::(?P<availability>\w+), Check::(?P<check>\w+), ',
-    re.M)
+    r"(?P<witness>0x[0-9a-f]+u), (?P<mask>0x[0-9a-f]+u), "
+    r"(?P<value>0x[0-9a-f]+u), (?P<program>[^,]+), (?P<traits>[^,]+), "
+    r"Isa::(?P<isa>\w+), Level::(?P<level>\w+), "
+    r"Availability::(?P<availability>\w+), Check::(?P<check>\w+), ",
+    re.M,
+)
 
 
 def load_forms(table: Path) -> tuple[list[str], list[FormRow]]:
@@ -84,13 +86,21 @@ def load_forms(table: Path) -> tuple[list[str], list[FormRow]]:
     start = source.index("const FormInfo kForms[kFormCount] = {")
     rows = []
     for match in FORM_ROW.finditer(source, start):
-        rows.append(FormRow(len(rows), match["name"], match["mnemonic"],
-                            match["isa"], match["level"],
-                            match["availability"], match["check"],
-                            match["traits"].strip(), match["program"]))
+        rows.append(
+            FormRow(
+                len(rows),
+                match["name"],
+                match["mnemonic"],
+                match["isa"],
+                match["level"],
+                match["availability"],
+                match["check"],
+                match["traits"].strip(),
+                match["program"],
+            )
+        )
     if len(rows) != len(names):
-        raise GenerationError(
-            f"{len(rows)} form rows for {len(names)} forms")
+        raise GenerationError(f"{len(rows)} form rows for {len(names)} forms")
     for name, row in zip(names, rows):
         if name != row.name:
             raise GenerationError(f"form {name} is row {row.name}")
@@ -101,90 +111,181 @@ def load_forms(table: Path) -> tuple[list[str], list[FormRow]]:
 # What the builder lowers a form as
 
 # The families, in the C++ enumeration's order (a32_forms.hpp).
-FAMILIES = [
-    "none",          # not at the base level, or a form the profile removes
-    "dp",            # data processing; sub = operation, shape from the name
-    "movw",          # MOVW and the A32/T32 16-bit immediate moves
-    "movt",
-    "adr",           # ADR: a constant from the PC
-    "mul",           # MUL, MLA, MLS (S forms by operand)
-    "mull",          # UMULL SMULL UMLAL SMLAL UMAAL
-    "mulh",          # SMMUL SMMLA SMMLS (+R)
-    "mulxy",         # SMULxy SMLAxy SMULWy SMLAWy SMLALxy
-    "div",           # SDIV UDIV
-    "extend",        # SXTB SXTH UXTB UXTH and the accumulating forms
-    "bits",          # REV REV16 REVSH RBIT CLZ
-    "field",         # UBFX SBFX BFI BFC
-    "sat",           # SSAT USAT
-    "pkh",           # PKHBT PKHTB
-    "library",       # the forms the AArch32 semantic library executes
-    "load",          # single loads
-    "store",         # single stores
-    "loadd",         # LDRD
-    "stored",        # STRD
-    "ldm",           # LDM and its variants, POP
-    "stm",           # STM and its variants, PUSH
-    "exclusive",     # LDREX* STREX*, LDAEX* STLEX*
-    "ordered",       # LDA LDAB LDAH STL STLB STLH
-    "branch",        # B
-    "bl",            # BL BLX (immediate)
-    "bx",            # BX BXJ
-    "blx",           # BLX (register)
-    "cbz",           # CBZ CBNZ
-    "tb",            # TBB TBH
-    "it",            # IT
-    "svc",
-    "bkpt",
-    "udf",
-    "hint",          # NOP and the hints that execute as one
-    "barrier",       # DMB DSB ISB
-    "clrex",
-    "mrs",
-    "msr",
-    "cp15",          # MCR MRC MRRC with the sysreg the decoder names
-] + a32_simd.FAMILIES + a32_armv8.FAMILIES + a32_parallel.FAMILIES
+FAMILIES = (
+    [
+        "none",  # not at the base level, or a form the profile removes
+        "dp",  # data processing; sub = operation, shape from the name
+        "movw",  # MOVW and the A32/T32 16-bit immediate moves
+        "movt",
+        "adr",  # ADR: a constant from the PC
+        "mul",  # MUL, MLA, MLS (S forms by operand)
+        "mull",  # UMULL SMULL UMLAL SMLAL UMAAL
+        "mulh",  # SMMUL SMMLA SMMLS (+R)
+        "mulxy",  # SMULxy SMLAxy SMULWy SMLAWy SMLALxy
+        "div",  # SDIV UDIV
+        "extend",  # SXTB SXTH UXTB UXTH and the accumulating forms
+        "bits",  # REV REV16 REVSH RBIT CLZ
+        "field",  # UBFX SBFX BFI BFC
+        "sat",  # SSAT USAT
+        "pkh",  # PKHBT PKHTB
+        "library",  # the forms the AArch32 semantic library executes
+        "load",  # single loads
+        "store",  # single stores
+        "loadd",  # LDRD
+        "stored",  # STRD
+        "ldm",  # LDM and its variants, POP
+        "stm",  # STM and its variants, PUSH
+        "exclusive",  # LDREX* STREX*, LDAEX* STLEX*
+        "ordered",  # LDA LDAB LDAH STL STLB STLH
+        "branch",  # B
+        "bl",  # BL BLX (immediate)
+        "bx",  # BX BXJ
+        "blx",  # BLX (register)
+        "cbz",  # CBZ CBNZ
+        "tb",  # TBB TBH
+        "it",  # IT
+        "svc",
+        "bkpt",
+        "udf",
+        "hint",  # NOP and the hints that execute as one
+        "barrier",  # DMB DSB ISB
+        "clrex",
+        "mrs",
+        "msr",
+        "cp15",  # MCR MRC MRRC with the sysreg the decoder names
+    ]
+    + a32_simd.FAMILIES
+    + a32_armv8.FAMILIES
+    + a32_parallel.FAMILIES
+)
 
 DP_MNEMONICS = {
-    "AND": "and", "EOR": "eor", "SUB": "sub", "RSB": "rsb", "ADD": "add",
-    "ADC": "adc", "SBC": "sbc", "RSC": "rsc", "TST": "tst", "TEQ": "teq",
-    "CMP": "cmp", "CMN": "cmn", "ORR": "orr", "MOV": "mov", "BIC": "bic",
-    "MVN": "mvn", "ORN": "orn",
+    "AND": "and",
+    "EOR": "eor",
+    "SUB": "sub",
+    "RSB": "rsb",
+    "ADD": "add",
+    "ADC": "adc",
+    "SBC": "sbc",
+    "RSC": "rsc",
+    "TST": "tst",
+    "TEQ": "teq",
+    "CMP": "cmp",
+    "CMN": "cmn",
+    "ORR": "orr",
+    "MOV": "mov",
+    "BIC": "bic",
+    "MVN": "mvn",
+    "ORN": "orn",
 }
 # The mnemonics the decoder gives the flag-setting forms and the 12-bit
 # immediate forms of the same operations.
-DP_ALIASES = {m + "S": m for m in
-              ("AND", "EOR", "SUB", "RSB", "ADD", "ADC", "SBC", "RSC", "ORR",
-               "MOV", "BIC", "MVN", "ORN")}
+DP_ALIASES = {
+    m + "S": m
+    for m in (
+        "AND",
+        "EOR",
+        "SUB",
+        "RSB",
+        "ADD",
+        "ADC",
+        "SBC",
+        "RSC",
+        "ORR",
+        "MOV",
+        "BIC",
+        "MVN",
+        "ORN",
+    )
+}
 DP_ALIASES.update({"ADDW": "ADD", "SUBW": "SUB"})
 
 # Operation numbering shared with a32_forms.hpp.
-DP_ORDER = ["and", "eor", "sub", "rsb", "add", "adc", "sbc", "rsc", "tst",
-            "teq", "cmp", "cmn", "orr", "mov", "bic", "mvn", "orn"]
+DP_ORDER = [
+    "and",
+    "eor",
+    "sub",
+    "rsb",
+    "add",
+    "adc",
+    "sbc",
+    "rsc",
+    "tst",
+    "teq",
+    "cmp",
+    "cmn",
+    "orr",
+    "mov",
+    "bic",
+    "mvn",
+    "orn",
+]
 LOGICAL = {"and", "eor", "tst", "teq", "orr", "mov", "bic", "mvn", "orn"}
 COMPARE = {"tst", "teq", "cmp", "cmn"}
 UNARY = {"mov", "mvn"}
 
 LOAD_STORE = {
-    "LDR": ("load", 0), "LDRB": ("load", 1), "LDRH": ("load", 2),
-    "LDRSB": ("load", 3), "LDRSH": ("load", 4),
-    "STR": ("store", 0), "STRB": ("store", 1), "STRH": ("store", 2),
-    "LDRT": ("load", 0), "LDRBT": ("load", 1), "LDRHT": ("load", 2),
-    "LDRSBT": ("load", 3), "LDRSHT": ("load", 4),
-    "STRT": ("store", 0), "STRBT": ("store", 1), "STRHT": ("store", 2),
+    "LDR": ("load", 0),
+    "LDRB": ("load", 1),
+    "LDRH": ("load", 2),
+    "LDRSB": ("load", 3),
+    "LDRSH": ("load", 4),
+    "STR": ("store", 0),
+    "STRB": ("store", 1),
+    "STRH": ("store", 2),
+    "LDRT": ("load", 0),
+    "LDRBT": ("load", 1),
+    "LDRHT": ("load", 2),
+    "LDRSBT": ("load", 3),
+    "LDRSHT": ("load", 4),
+    "STRT": ("store", 0),
+    "STRBT": ("store", 1),
+    "STRHT": ("store", 2),
 }
 
-MULL = {"UMULL": 0, "SMULL": 1, "UMLAL": 2, "SMLAL": 3, "UMAAL": 4,
-        "UMULLS": 0, "SMULLS": 1, "UMLALS": 2, "SMLALS": 3}
-MULH = {"SMMUL": 0, "SMMULR": 1, "SMMLA": 2, "SMMLAR": 3, "SMMLS": 4,
-        "SMMLSR": 5}
-MULXY = {"SMULBB": 0, "SMULBT": 1, "SMULTB": 2, "SMULTT": 3,
-         "SMLABB": 4, "SMLABT": 5, "SMLATB": 6, "SMLATT": 7,
-         "SMULWB": 8, "SMULWT": 9, "SMLAWB": 10, "SMLAWT": 11,
-         "SMLALBB": 12, "SMLALBT": 13, "SMLALTB": 14, "SMLALTT": 15}
-EXTEND = {"SXTB": 0, "SXTH": 1, "UXTB": 2, "UXTH": 3,
-          "SXTAB": 4, "SXTAH": 5, "UXTAB": 6, "UXTAH": 7}
+MULL = {
+    "UMULL": 0,
+    "SMULL": 1,
+    "UMLAL": 2,
+    "SMLAL": 3,
+    "UMAAL": 4,
+    "UMULLS": 0,
+    "SMULLS": 1,
+    "UMLALS": 2,
+    "SMLALS": 3,
+}
+MULH = {"SMMUL": 0, "SMMULR": 1, "SMMLA": 2, "SMMLAR": 3, "SMMLS": 4, "SMMLSR": 5}
+MULXY = {
+    "SMULBB": 0,
+    "SMULBT": 1,
+    "SMULTB": 2,
+    "SMULTT": 3,
+    "SMLABB": 4,
+    "SMLABT": 5,
+    "SMLATB": 6,
+    "SMLATT": 7,
+    "SMULWB": 8,
+    "SMULWT": 9,
+    "SMLAWB": 10,
+    "SMLAWT": 11,
+    "SMLALBB": 12,
+    "SMLALBT": 13,
+    "SMLALTB": 14,
+    "SMLALTT": 15,
+}
+EXTEND = {
+    "SXTB": 0,
+    "SXTH": 1,
+    "UXTB": 2,
+    "UXTH": 3,
+    "SXTAB": 4,
+    "SXTAH": 5,
+    "UXTAB": 6,
+    "UXTAH": 7,
+}
 BITS = {"REV": 0, "REV16": 1, "REVSH": 2, "RBIT": 3, "CLZ": 4}
 FIELD = {"UBFX": 0, "SBFX": 1, "BFI": 2, "BFC": 3}
+
 
 # The forms the engine sends to the shared AArch32 semantic library
 # (cpu/arm64/aarch32/semantics.hpp) instead of lowering: USAD8, the dual
@@ -192,11 +293,32 @@ FIELD = {"UBFX": 0, "SBFX": 1, "BFI": 2, "BFC": 3}
 # arithmetic of QADD and its relatives. The library-exit count gates name any
 # of them that turns hot.
 def library_mnemonics() -> list[str]:
-    return ["USAD8", "USADA8", "SSAT16", "USAT16",
-            "SMUAD", "SMUADX", "SMUSD", "SMUSDX", "SMLAD",
-            "SMLADX", "SMLSD", "SMLSDX", "SMLALD", "SMLALDX",
-            "SMLSLD", "SMLSLDX", "SXTB16", "UXTB16", "SXTAB16",
-            "UXTAB16", "QADD", "QSUB", "QDADD", "QDSUB"]
+    return [
+        "USAD8",
+        "USADA8",
+        "SSAT16",
+        "USAT16",
+        "SMUAD",
+        "SMUADX",
+        "SMUSD",
+        "SMUSDX",
+        "SMLAD",
+        "SMLADX",
+        "SMLSD",
+        "SMLSDX",
+        "SMLALD",
+        "SMLALDX",
+        "SMLSLD",
+        "SMLSLDX",
+        "SXTB16",
+        "UXTB16",
+        "SXTAB16",
+        "UXTAB16",
+        "QADD",
+        "QSUB",
+        "QDADD",
+        "QDSUB",
+    ]
 
 
 def plan_of(row: FormRow) -> tuple[str, int, int]:
@@ -205,13 +327,11 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
     if row.availability != "implemented":
         return ("none", 0, 0)
     if row.level == "simd":
-        return a32_simd.plan_of_simd(row.name, row.mnemonic) or \
-            ("none", 0, 0)
+        return a32_simd.plan_of_simd(row.name, row.mnemonic) or ("none", 0, 0)
     if row.level == "complete":
         # The Armv8 additions and the optional extensions: lowered where
         # a32_armv8.py has a gadget, the shared semantic library otherwise.
-        return a32_armv8.plan_of_complete(row.name, row.mnemonic) or \
-            ("library", 0, 0)
+        return a32_armv8.plan_of_complete(row.name, row.mnemonic) or ("library", 0, 0)
     if row.level != "base":
         return ("none", 0, 0)
     name, mnemonic = row.name, row.mnemonic
@@ -236,8 +356,7 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
     if mnemonic == "ADR":
         return ("adr", 0, 0)
     if mnemonic in ("MUL", "MULS", "MLA", "MLAS", "MLS"):
-        return ("mul", {"MUL": 0, "MULS": 0, "MLA": 1, "MLAS": 1,
-                        "MLS": 2}[mnemonic], 0)
+        return ("mul", {"MUL": 0, "MULS": 0, "MLA": 1, "MLAS": 1, "MLS": 2}[mnemonic], 0)
     if mnemonic in MULL:
         return ("mull", MULL[mnemonic], 0)
     if mnemonic in MULH:
@@ -263,9 +382,9 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         return ("library", 0, 0)
     if mnemonic in LOAD_STORE:
         family, sub = LOAD_STORE[mnemonic]
-        aux = (1 if "_l_" in name else 0) | (2 if "_r_" in name or
-                                              name.endswith("_A2") and
-                                              mnemonic.endswith("T") else 0)
+        aux = (1 if "_l_" in name else 0) | (
+            2 if "_r_" in name or name.endswith("_A2") and mnemonic.endswith("T") else 0
+        )
         if mnemonic.endswith("T") and mnemonic not in ("LDRT",):
             aux |= 4
         if mnemonic == "LDRT" or mnemonic == "STRT":
@@ -283,20 +402,42 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
             mode = 2
         elif "IB_" in name:
             mode = 3
-        return ("ldm" if mnemonic in ("LDM", "POP") else "stm", mode,
-                1 if mnemonic in ("POP", "PUSH") else 0)
-    if mnemonic in ("LDREX", "LDREXB", "LDREXH", "LDREXD", "STREX",
-                    "STREXB", "STREXH", "STREXD", "LDAEX", "LDAEXB",
-                    "LDAEXH", "LDAEXD", "STLEX", "STLEXB", "STLEXH",
-                    "STLEXD"):
+        return (
+            "ldm" if mnemonic in ("LDM", "POP") else "stm",
+            mode,
+            1 if mnemonic in ("POP", "PUSH") else 0,
+        )
+    if mnemonic in (
+        "LDREX",
+        "LDREXB",
+        "LDREXH",
+        "LDREXD",
+        "STREX",
+        "STREXB",
+        "STREXH",
+        "STREXD",
+        "LDAEX",
+        "LDAEXB",
+        "LDAEXH",
+        "LDAEXD",
+        "STLEX",
+        "STLEXB",
+        "STLEXH",
+        "STLEXD",
+    ):
         size = {"": 2, "B": 0, "H": 1, "D": 3}[mnemonic[5:]]
         # aux: bit 0 store, bit 1 acquire (load) or release (store)
-        return ("exclusive", size,
-                (1 if mnemonic[:3] in ("STR", "STL") else 0) |
-                (2 if mnemonic[2] in ("A", "L") else 0))
+        return (
+            "exclusive",
+            size,
+            (1 if mnemonic[:3] in ("STR", "STL") else 0) | (2 if mnemonic[2] in ("A", "L") else 0),
+        )
     if mnemonic in ("LDA", "LDAB", "LDAH", "STL", "STLB", "STLH"):
-        return ("ordered", {"": 2, "B": 0, "H": 1}[mnemonic[3:]],
-                1 if mnemonic.startswith("STL") else 0)
+        return (
+            "ordered",
+            {"": 2, "B": 0, "H": 1}[mnemonic[3:]],
+            1 if mnemonic.startswith("STL") else 0,
+        )
     if mnemonic == "B":
         return ("branch", 0, 0)
     if mnemonic in ("BL", "BLX") and "_i_" in name:
@@ -317,9 +458,27 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
         return ("bkpt", 0, 0)
     if mnemonic == "UDF":
         return ("udf", 0, 0)
-    if mnemonic in ("NOP", "YIELD", "WFE", "WFI", "SEV", "SEVL", "DBG", "CSDB",
-                    "ESB", "TSB", "CLRBHB", "SSBB", "PSSBB", "PLD", "PLDW",
-                    "PLI", "CPS", "CPSID", "CPSIE"):
+    if mnemonic in (
+        "NOP",
+        "YIELD",
+        "WFE",
+        "WFI",
+        "SEV",
+        "SEVL",
+        "DBG",
+        "CSDB",
+        "ESB",
+        "TSB",
+        "CLRBHB",
+        "SSBB",
+        "PSSBB",
+        "PLD",
+        "PLDW",
+        "PLI",
+        "CPS",
+        "CPSID",
+        "CPSIE",
+    ):
         return ("hint", 0, 1 if mnemonic in ("YIELD", "WFE", "WFI") else 0)
     if mnemonic in ("DMB", "DSB", "ISB"):
         return ("barrier", {"DMB": 0, "DSB": 1, "ISB": 2}[mnemonic], 0)
@@ -336,6 +495,7 @@ def plan_of(row: FormRow) -> tuple[str, int, int]:
 
 # ---------------------------------------------------------------------------
 # Assembly
+
 
 class Assembly:
     def __init__(self) -> None:
@@ -366,7 +526,7 @@ class Assembly:
 def nz_update(result: str, scratch: str = "w14") -> str:
     return f"""
         tst {result}, {result}
-        mrs {scratch.replace('w', 'x')}, nzcv
+        mrs {scratch.replace("w", "x")}, nzcv
         and {scratch}, {scratch}, #0xc0000000
         and w27, w27, #0x30000000
         orr w27, w27, {scratch}
@@ -413,60 +573,81 @@ def dp_shape_body(op: str, s: bool, shape: str) -> str:
             elif shape == "ror":
                 lines.append("ror w12, w10, w14")
             else:
-                lines += ["ubfx x13, x27, #29, #1", "lsr w12, w10, #1",
-                          "bfi w12, w13, #31, #1"]
+                lines += ["ubfx x13, x27, #29, #1", "lsr w12, w10, #1", "bfi w12, w13, #31, #1"]
             if carry_out:
-                lines += ["ubfx x15, x8, #38, #6", "lsr w13, w10, w15",
-                          "and w13, w13, #1"]
+                lines += ["ubfx x15, x8, #38, #6", "lsr w13, w10, w15", "and w13, w13, #1"]
         else:
             kind = shape[1:]
-            lines += ["ubfx x14, x8, #24, #8", "ldr w14, [_vcpu, x14]",
-                      "and w14, w14, #0xff"]
+            lines += ["ubfx x14, x8, #24, #8", "ldr w14, [_vcpu, x14]", "and w14, w14, #0xff"]
             if carry_out:
                 lines.append("ubfx x17, x27, #29, #1")
             if kind == "lsl":
                 if not carry_out:
-                    lines += ["cmp w14, #32", "lsl w12, w10, w14",
-                              "csel w12, wzr, w12, hs"]
+                    lines += ["cmp w14, #32", "lsl w12, w10, w14", "csel w12, wzr, w12, hs"]
                 else:
-                    lines += ["mov w15, #63", "cmp w14, w15",
-                              "csel w15, w14, w15, lo", "lsl x16, x10, x15",
-                              "lsr x13, x16, #32", "and w13, w13, #1",
-                              "mov w12, w16", "cmp w14, #0",
-                              "csel w13, w17, w13, eq"]
+                    lines += [
+                        "mov w15, #63",
+                        "cmp w14, w15",
+                        "csel w15, w14, w15, lo",
+                        "lsl x16, x10, x15",
+                        "lsr x13, x16, #32",
+                        "and w13, w13, #1",
+                        "mov w12, w16",
+                        "cmp w14, #0",
+                        "csel w13, w17, w13, eq",
+                    ]
             elif kind == "lsr":
                 if not carry_out:
-                    lines += ["mov w15, #63", "cmp w14, w15",
-                              "csel w15, w14, w15, lo", "lsr x12, x10, x15"]
+                    lines += [
+                        "mov w15, #63",
+                        "cmp w14, w15",
+                        "csel w15, w14, w15, lo",
+                        "lsr x12, x10, x15",
+                    ]
                 else:
-                    lines += ["sub w15, w14, #1", "mov w16, #63",
-                              "cmp w15, w16", "csel w15, w15, w16, lo",
-                              "lsr x16, x10, x15", "and w13, w16, #1",
-                              "lsr x12, x16, #1", "cmp w14, #0",
-                              "csel w12, w10, w12, eq",
-                              "csel w13, w17, w13, eq"]
+                    lines += [
+                        "sub w15, w14, #1",
+                        "mov w16, #63",
+                        "cmp w15, w16",
+                        "csel w15, w15, w16, lo",
+                        "lsr x16, x10, x15",
+                        "and w13, w16, #1",
+                        "lsr x12, x16, #1",
+                        "cmp w14, #0",
+                        "csel w12, w10, w12, eq",
+                        "csel w13, w17, w13, eq",
+                    ]
             elif kind == "asr":
                 if not carry_out:
-                    lines += ["mov w15, #63", "cmp w14, w15",
-                              "csel w15, w14, w15, lo", "sxtw x12, w10",
-                              "asr x12, x12, x15"]
+                    lines += [
+                        "mov w15, #63",
+                        "cmp w14, w15",
+                        "csel w15, w14, w15, lo",
+                        "sxtw x12, w10",
+                        "asr x12, x12, x15",
+                    ]
                 else:
-                    lines += ["sub w15, w14, #1", "mov w16, #63",
-                              "cmp w15, w16", "csel w15, w15, w16, lo",
-                              "sxtw x16, w10", "asr x16, x16, x15",
-                              "and w13, w16, #1", "asr x12, x16, #1",
-                              "cmp w14, #0", "csel w12, w10, w12, eq",
-                              "csel w13, w17, w13, eq"]
+                    lines += [
+                        "sub w15, w14, #1",
+                        "mov w16, #63",
+                        "cmp w15, w16",
+                        "csel w15, w15, w16, lo",
+                        "sxtw x16, w10",
+                        "asr x16, x16, x15",
+                        "and w13, w16, #1",
+                        "asr x12, x16, #1",
+                        "cmp w14, #0",
+                        "csel w12, w10, w12, eq",
+                        "csel w13, w17, w13, eq",
+                    ]
             else:
                 lines.append("ror w12, w10, w14")
                 if carry_out:
-                    lines += ["lsr w13, w12, #31", "cmp w14, #0",
-                              "csel w13, w17, w13, eq"]
+                    lines += ["lsr w13, w12, #31", "cmp w14, #0", "csel w13, w17, w13, eq"]
     # The operation.
     a, b = "w9", op2
     sets = s or op in COMPARE
-    carry_in = op in ("adc", "sbc", "rsc") or (shape == "rrx" and not
-                                               carry_out and False)
+    carry_in = op in ("adc", "sbc", "rsc") or (shape == "rrx" and not carry_out and False)
     if op in ("adc", "sbc", "rsc"):
         lines.append("msr nzcv, x27")
     suffix = "s" if sets and not logical else ""
@@ -524,9 +705,12 @@ INPLACE_REGISTERS = 15
 
 def dp_inplace_body(subtract: bool, s: bool, register: int) -> str:
     operation = ("sub" if subtract else "add") + ("s" if s else "")
-    lines = ["ldr x8, [_stream], #8",
-             f"ldr w9, [_vcpu, #{8 * register}]", "lsr x12, x8, #32",
-             f"{operation} w11, w9, w12"]
+    lines = [
+        "ldr x8, [_stream], #8",
+        f"ldr w9, [_vcpu, #{8 * register}]",
+        "lsr x12, x8, #32",
+        f"{operation} w11, w9, w12",
+    ]
     if s:
         lines.append("mrs x27, nzcv")
     lines += [f"str w11, [_vcpu, #{8 * register}]", "next_gadget"]
@@ -541,8 +725,9 @@ def emit_dp_inplace(asm: Assembly) -> None:
     for subtract in (False, True):
         for s in (False, True):
             for register in range(INPLACE_REGISTERS):
-                asm.gadget(inplace_name(subtract, s, register),
-                           dp_inplace_body(subtract, s, register))
+                asm.gadget(
+                    inplace_name(subtract, s, register), dp_inplace_body(subtract, s, register)
+                )
 
 
 def emit_dp(asm: Assembly) -> list[tuple[str, str, bool, str]]:
@@ -591,15 +776,29 @@ def select_body(op: str, shape: str) -> str:
     else:
         lines += ["ubfx x12, x8, #32, #8", "ldr w12, [_vcpu, x12]"]
     a, b = "w9", "w12"
-    lines.append({"mov": f"mov w11, {b}", "mvn": f"mvn w11, {b}",
-                  "add": f"add w11, {a}, {b}", "sub": f"sub w11, {a}, {b}",
-                  "rsb": f"sub w11, {b}, {a}", "and": f"and w11, {a}, {b}",
-                  "orr": f"orr w11, {a}, {b}", "eor": f"eor w11, {a}, {b}",
-                  "bic": f"bic w11, {a}, {b}"}[op])
-    lines += ["ubfx x10, x8, #16, #8", "ldr w13, [_vcpu, x10]",
-              "lsr w14, w27, #28", "lsr x15, x8, x14", "tst x15, #1",
-              "csel w11, w11, w13, ne", "str w11, [_vcpu, x10]",
-              "next_gadget"]
+    lines.append(
+        {
+            "mov": f"mov w11, {b}",
+            "mvn": f"mvn w11, {b}",
+            "add": f"add w11, {a}, {b}",
+            "sub": f"sub w11, {a}, {b}",
+            "rsb": f"sub w11, {b}, {a}",
+            "and": f"and w11, {a}, {b}",
+            "orr": f"orr w11, {a}, {b}",
+            "eor": f"eor w11, {a}, {b}",
+            "bic": f"bic w11, {a}, {b}",
+        }[op]
+    )
+    lines += [
+        "ubfx x10, x8, #16, #8",
+        "ldr w13, [_vcpu, x10]",
+        "lsr w14, w27, #28",
+        "lsr x15, x8, x14",
+        "tst x15, #1",
+        "csel w11, w11, w13, ne",
+        "str w11, [_vcpu, x10]",
+        "next_gadget",
+    ]
     return "\n".join(lines)
 
 
@@ -616,8 +815,7 @@ def emit_select(asm: Assembly) -> None:
 # the instruction's position in its block at bit 24 (a32_layout.h), and x19
 # keeps it through the translation helpers: a fault exits through
 # La32_position_fault, which makes the position the PC.
-ADDRESS_MODES = ["i", "ipre", "ipost", "ra", "rs", "rapre", "rspre",
-                 "rapost", "rspost"]
+ADDRESS_MODES = ["i", "ipre", "ipost", "ra", "rs", "rapre", "rspre", "rapost", "rspost"]
 
 
 def address_lines(mode: str) -> tuple[list[str], bool]:
@@ -641,8 +839,12 @@ def address_lines(mode: str) -> tuple[list[str], bool]:
         else:
             lines += ["mov w7, w9", "add w20, w9, w10"]
         return (lines, True)
-    lines += ["ubfx x10, x19, #16, #8", "ldr w10, [_vcpu, x10]",
-              "ubfx x11, x19, #32, #6", "lsl w10, w10, w11"]
+    lines += [
+        "ubfx x10, x19, #16, #8",
+        "ldr w10, [_vcpu, x10]",
+        "ubfx x11, x19, #32, #6",
+        "lsl w10, w10, w11",
+    ]
     operation = "add" if mode[1] == "a" else "sub"
     if mode in ("ra", "rs"):
         lines.append(f"{operation} w7, w9, w10")
@@ -680,7 +882,8 @@ def load_single(name: str, size: str, mode: str) -> str:
     lines.append(
         f"a32_translate 0, UML_GADGET_TLB_ENTRY_READ_PAGE, {byte_count},"
         f" x7, Lcold_{label}, Lresume_{label}, Lcross_{label}, 0,"
-        f" fault=La32_position_fault")
+        f" fault=La32_position_fault"
+    )
     lines += [load, "and x8, x19, #0xff", "str w0, [_vcpu, x8]"]
     if writes_back:
         lines += writeback_lines()
@@ -688,11 +891,11 @@ def load_single(name: str, size: str, mode: str) -> str:
     lines.append(
         f"a32_translate_cold 0, UML_GADGET_TLB_ENTRY_READ_PAGE,"
         f" {byte_count}, x7, Lcold_{label}, Lresume_{label}, Lcross_{label},"
-        f" 0, fault=La32_position_fault")
+        f" 0, fault=La32_position_fault"
+    )
     if byte_count > 1:
         lines.append(f"Lcross_{label}:")
-        lines.append(f"transfer_slow 0, x7, {byte_count},"
-                     f" fault=La32_position_fault")
+        lines.append(f"transfer_slow 0, x7, {byte_count}, fault=La32_position_fault")
         lines.append(cross_extract)
         if extend:
             lines.append(extend)
@@ -711,7 +914,8 @@ def store_single(name: str, size: str, mode: str) -> str:
     lines.append(
         f"a32_translate 1, UML_GADGET_TLB_ENTRY_WRITE_PAGE,"
         f" {byte_count}, x7, Lcold_{label}, Lresume_{label}, Lcross_{label},"
-        f" 0, fault=La32_position_fault")
+        f" 0, fault=La32_position_fault"
+    )
     lines += ["and x8, x19, #0xff", "ldr w0, [_vcpu, x8]", store]
     if writes_back:
         lines += writeback_lines()
@@ -719,12 +923,16 @@ def store_single(name: str, size: str, mode: str) -> str:
     lines.append(
         f"a32_translate_cold 1, UML_GADGET_TLB_ENTRY_WRITE_PAGE,"
         f" {byte_count}, x7, Lcold_{label}, Lresume_{label}, Lcross_{label},"
-        f" 0, fault=La32_position_fault")
+        f" 0, fault=La32_position_fault"
+    )
     if byte_count > 1:
         lines.append(f"Lcross_{label}:")
-        lines += ["and x8, x19, #0xff", "ldr w0, [_vcpu, x8]", cross_pack,
-                  f"transfer_slow 1, x7, {byte_count},"
-                  f" fault=La32_position_fault"]
+        lines += [
+            "and x8, x19, #0xff",
+            "ldr w0, [_vcpu, x8]",
+            cross_pack,
+            f"transfer_slow 1, x7, {byte_count}, fault=La32_position_fault",
+        ]
         if writes_back:
             lines += writeback_lines()
         lines.append("next_gadget")
@@ -745,16 +953,15 @@ def emit_single(asm: Assembly) -> None:
 # LDRD and STRD move two words that must be word aligned (a32lsmd): the
 # stream is as a single transfer's, with rt[0:8] and rt2[8:16] in place of
 # the data register, and rn at [16:24], rm at [32:40] (lsl amount 0 only).
-DOUBLE_MODES = ["i", "ipre", "ipost", "ra", "rs", "rapre", "rspre",
-                "rapost", "rspost", "abs"]
+DOUBLE_MODES = ["i", "ipre", "ipost", "ra", "rs", "rapre", "rspre", "rapost", "rspost", "abs"]
 
 
 def double_address_lines(mode: str) -> tuple[list[str], bool]:
     """As address_lines, for the doubleword layout:
 
-      imm modes   rt[0:8] rt2[8:16] rn[16:24] imm32[32:64]
-      reg modes   rt[0:8] rt2[8:16] rn[16:24] rm[32:40]
-      abs         rt[0:8] rt2[8:16] address[32:64]
+    imm modes   rt[0:8] rt2[8:16] rn[16:24] imm32[32:64]
+    reg modes   rt[0:8] rt2[8:16] rn[16:24] rm[32:40]
+    abs         rt[0:8] rt2[8:16] address[32:64]
     """
     if mode == "abs":
         return (["lsr x7, x19, #32"], False)
@@ -792,22 +999,33 @@ def load_double(name: str, mode: str) -> str:
     lines.append(
         f"a32_translate 0, UML_GADGET_TLB_ENTRY_READ_PAGE, 8, x7,"
         f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-        f" fault=La32_position_fault")
-    lines += ["ldp w0, w15, [x7]", "and x8, x19, #0xff",
-              "ubfx x9, x19, #8, #8", "str w0, [_vcpu, x8]",
-              "str w15, [_vcpu, x9]"]
+        f" fault=La32_position_fault"
+    )
+    lines += [
+        "ldp w0, w15, [x7]",
+        "and x8, x19, #0xff",
+        "ubfx x9, x19, #8, #8",
+        "str w0, [_vcpu, x8]",
+        "str w15, [_vcpu, x9]",
+    ]
     if writes_back:
         lines += double_writeback()
     lines.append("next_gadget")
     lines.append(
         f"a32_translate_cold 0, UML_GADGET_TLB_ENTRY_READ_PAGE, 8, x7,"
         f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-        f" fault=La32_position_fault")
+        f" fault=La32_position_fault"
+    )
     lines.append(f"Lcross_{name}:")
-    lines += ["transfer_slow 0, x7, 8, fault=La32_position_fault",
-              "umov x15, v0.d[0]", "and x8, x19, #0xff",
-              "ubfx x9, x19, #8, #8", "str w15, [_vcpu, x8]",
-              "lsr x15, x15, #32", "str w15, [_vcpu, x9]"]
+    lines += [
+        "transfer_slow 0, x7, 8, fault=La32_position_fault",
+        "umov x15, v0.d[0]",
+        "and x8, x19, #0xff",
+        "ubfx x9, x19, #8, #8",
+        "str w15, [_vcpu, x8]",
+        "lsr x15, x15, #32",
+        "str w15, [_vcpu, x9]",
+    ]
     if writes_back:
         lines += double_writeback()
     lines.append("next_gadget")
@@ -822,22 +1040,33 @@ def store_double(name: str, mode: str) -> str:
     lines.append(
         f"a32_translate 1, UML_GADGET_TLB_ENTRY_WRITE_PAGE, 8, x7,"
         f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-        f" fault=La32_position_fault")
-    lines += ["and x8, x19, #0xff", "ubfx x9, x19, #8, #8",
-              "ldr w0, [_vcpu, x8]", "ldr w15, [_vcpu, x9]",
-              "stp w0, w15, [x7]"]
+        f" fault=La32_position_fault"
+    )
+    lines += [
+        "and x8, x19, #0xff",
+        "ubfx x9, x19, #8, #8",
+        "ldr w0, [_vcpu, x8]",
+        "ldr w15, [_vcpu, x9]",
+        "stp w0, w15, [x7]",
+    ]
     if writes_back:
         lines += double_writeback()
     lines.append("next_gadget")
     lines.append(
         f"a32_translate_cold 1, UML_GADGET_TLB_ENTRY_WRITE_PAGE, 8, x7,"
         f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-        f" fault=La32_position_fault")
+        f" fault=La32_position_fault"
+    )
     lines.append(f"Lcross_{name}:")
-    lines += ["and x8, x19, #0xff", "ubfx x9, x19, #8, #8",
-              "ldr w0, [_vcpu, x8]", "ldr w15, [_vcpu, x9]",
-              "bfi x0, x15, #32, #32", "fmov d0, x0",
-              "transfer_slow 1, x7, 8, fault=La32_position_fault"]
+    lines += [
+        "and x8, x19, #0xff",
+        "ubfx x9, x19, #8, #8",
+        "ldr w0, [_vcpu, x8]",
+        "ldr w15, [_vcpu, x9]",
+        "bfi x0, x15, #32, #32",
+        "fmov d0, x0",
+        "transfer_slow 1, x7, 8, fault=La32_position_fault",
+    ]
     if writes_back:
         lines += double_writeback()
     lines.append("next_gadget")
@@ -887,46 +1116,58 @@ def block_registers(count: int, access_load: bool, base: str) -> list[str]:
             source, low = "x13", 5 * (index - BLOCK_WORD_REGISTERS)
         lines.append(f"ubfx x17, {source}, #{low}, #5")
         if access_load:
-            lines += [f"ldr w0, [{base}, #{4 * index}]",
-                      "str w0, [_vcpu, x17, lsl #2]"]
+            lines += [f"ldr w0, [{base}, #{4 * index}]", "str w0, [_vcpu, x17, lsl #2]"]
         else:
-            lines += ["ldr w0, [_vcpu, x17, lsl #2]",
-                      f"str w0, [{base}, #{4 * index}]"]
+            lines += ["ldr w0, [_vcpu, x17, lsl #2]", f"str w0, [{base}, #{4 * index}]"]
     return lines
 
 
 def block_prologue(label: str) -> list[str]:
-    return ["ldr x19, [_stream], #8",
-            "ubfx x9, x19, #0, #5", "ldr w9, [_vcpu, x9, lsl #2]",
-            "sbfx x10, x19, #8, #8", "add w7, w9, w10",
-            "sbfx x11, x19, #16, #8", "add w22, w9, w11",
-            "tst w7, #3", "b.ne Lalign_" + label]
+    return [
+        "ldr x19, [_stream], #8",
+        "ubfx x9, x19, #0, #5",
+        "ldr w9, [_vcpu, x9, lsl #2]",
+        "sbfx x10, x19, #8, #8",
+        "add w7, w9, w10",
+        "sbfx x11, x19, #16, #8",
+        "add w22, w9, w11",
+        "tst w7, #3",
+        "b.ne Lalign_" + label,
+    ]
 
 
 def block_epilogue(count: int) -> list[str]:
     # The register word, if any, then the library operand the crossing path
     # runs the whole instruction with.
     words = block_rest_words(count) + 1
-    return [f"add _stream, _stream, #{8 * words}",
-            "tbz x19, #5, 1f", "ubfx x9, x19, #0, #5",
-            "str w22, [_vcpu, x9, lsl #2]", "1:", "next_gadget"]
+    return [
+        f"add _stream, _stream, #{8 * words}",
+        "tbz x19, #5, 1f",
+        "ubfx x9, x19, #0, #5",
+        "str w22, [_vcpu, x9, lsl #2]",
+        "1:",
+        "next_gadget",
+    ]
 
 
 def block_gadget(count: int, access_load: bool) -> str:
     size = 4 * count
     name = f"{'ldm' if access_load else 'stm'}_{count}"
-    page = "UML_GADGET_TLB_ENTRY_READ_PAGE" if access_load else \
-        "UML_GADGET_TLB_ENTRY_WRITE_PAGE"
+    page = "UML_GADGET_TLB_ENTRY_READ_PAGE" if access_load else "UML_GADGET_TLB_ENTRY_WRITE_PAGE"
     direction = 0 if access_load else 1
     lines = block_prologue(name)
-    lines.append(f"a32_translate {direction}, {page}, {size}, x7,"
-                 f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-                 f" fault=La32_position_fault")
+    lines.append(
+        f"a32_translate {direction}, {page}, {size}, x7,"
+        f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
+        f" fault=La32_position_fault"
+    )
     lines += block_registers(count, access_load, "x7")
     lines += block_epilogue(count)
-    lines.append(f"a32_translate_cold {direction}, {page}, {size}, x7,"
-                 f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
-                 f" fault=La32_position_fault")
+    lines.append(
+        f"a32_translate_cold {direction}, {page}, {size}, x7,"
+        f" Lcold_{name}, Lresume_{name}, Lcross_{name}, 0,"
+        f" fault=La32_position_fault"
+    )
     # A transfer that crosses a page is the semantic library's: it
     # translates every page before it changes a register or, for a load,
     # any state, and an STM stores the words ahead of the one that faults.
@@ -935,11 +1176,11 @@ def block_gadget(count: int, access_load: bool) -> str:
     lines.append(f"Lcross_{name}:")
     if block_rest_words(count):
         lines.append("add _stream, _stream, #8")
-    lines += ["ldr x8, [_stream], #8", "a32_position_pc",
-              "a32_library_call", "next_gadget"]
-    lines += [f"Lalign_{name}:",
-              "b La32_position_alignment_fault_" +
-              ("read" if access_load else "write")]
+    lines += ["ldr x8, [_stream], #8", "a32_position_pc", "a32_library_call", "next_gadget"]
+    lines += [
+        f"Lalign_{name}:",
+        "b La32_position_alignment_fault_" + ("read" if access_load else "write"),
+    ]
     return "\n".join(lines)
 
 
@@ -964,8 +1205,10 @@ def load_regs(*fields: tuple[str, str, int]) -> list[str]:
     base offset in the word, ...) -> ubfx/ldr pairs."""
     lines = []
     for register, _, low in fields:
-        lines += [f"ubfx x{register[1:]}, x8, #{low}, #8",
-                  f"ldr {register}, [_vcpu, x{register[1:]}]"]
+        lines += [
+            f"ubfx x{register[1:]}, x8, #{low}, #8",
+            f"ldr {register}, [_vcpu, x{register[1:]}]",
+        ]
     return lines
 
 
@@ -977,8 +1220,7 @@ def mul_gadget(kind: str, s: bool) -> str:
         lines.append("mul w11, w9, w10")
     else:
         lines += load_regs(("w12", "", 24))
-        lines.append("madd w11, w9, w10, w12" if kind == "mla"
-                     else "msub w11, w9, w10, w12")
+        lines.append("madd w11, w9, w10, w12" if kind == "mla" else "msub w11, w9, w10, w12")
     if s:
         lines.append(nz_update("w11"))
     lines += ["and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
@@ -989,22 +1231,34 @@ def mull_gadget(kind: str, s: bool) -> str:
     """UMULL SMULL UMLAL SMLAL UMAAL: lo[0:8] hi[8:16] rn[16:24] rm[24:32]."""
     lines = ["ldr x8, [_stream], #8"]
     lines += load_regs(("w9", "", 16), ("w10", "", 24))
-    lines.append("smull x11, w9, w10" if kind in ("smull", "smlal")
-                 else "umull x11, w9, w10")
+    lines.append("smull x11, w9, w10" if kind in ("smull", "smlal") else "umull x11, w9, w10")
     if kind in ("umlal", "smlal", "umaal"):
-        lines += ["ubfx x12, x8, #0, #8", "ldr w12, [_vcpu, x12]",
-                  "ubfx x13, x8, #8, #8", "ldr w13, [_vcpu, x13]"]
+        lines += [
+            "ubfx x12, x8, #0, #8",
+            "ldr w12, [_vcpu, x12]",
+            "ubfx x13, x8, #8, #8",
+            "ldr w13, [_vcpu, x13]",
+        ]
         if kind == "umaal":
             lines += ["add x11, x11, x12", "add x11, x11, x13"]
         else:
             lines += ["orr x12, x12, x13, lsl #32", "add x11, x11, x12"]
     if s:
         lines.append("tst x11, x11")
-        lines += ["mrs x14, nzcv", "and w14, w14, #0xc0000000",
-                  "and w27, w27, #0x30000000", "orr w27, w27, w14"]
-    lines += ["ubfx x12, x8, #0, #8", "ubfx x13, x8, #8, #8",
-              "str w11, [_vcpu, x12]", "lsr x11, x11, #32",
-              "str w11, [_vcpu, x13]", "next_gadget"]
+        lines += [
+            "mrs x14, nzcv",
+            "and w14, w14, #0xc0000000",
+            "and w27, w27, #0x30000000",
+            "orr w27, w27, w14",
+        ]
+    lines += [
+        "ubfx x12, x8, #0, #8",
+        "ubfx x13, x8, #8, #8",
+        "str w11, [_vcpu, x12]",
+        "lsr x11, x11, #32",
+        "str w11, [_vcpu, x13]",
+        "next_gadget",
+    ]
     return "\n".join(lines)
 
 
@@ -1020,12 +1274,10 @@ def mulh_gadget(index: int) -> str:
     if accumulate:
         lines += load_regs(("w12", "", 24))
         lines.append("lsl x12, x12, #32")
-        lines.append("sub x11, x12, x11" if subtract
-                     else "add x11, x12, x11")
+        lines.append("sub x11, x12, x11" if subtract else "add x11, x12, x11")
     if rounding:
         lines += ["mov x13, #0x80000000", "add x11, x11, x13"]
-    lines += ["lsr x11, x11, #32", "and x8, x8, #0xff",
-              "str w11, [_vcpu, x8]", "next_gadget"]
+    lines += ["lsr x11, x11, #32", "and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
     return "\n".join(lines)
 
 
@@ -1035,8 +1287,9 @@ def mulxy_gadget(index: int) -> str:
     names = list(MULXY)
     mnemonic = names[index]
     long_form = mnemonic.startswith("SMLAL")
-    word = mnemonic[len("SMLAL" if long_form else
-                        "SMUL" if mnemonic.startswith("SMUL") else "SMLA"):]
+    word = mnemonic[
+        len("SMLAL" if long_form else "SMUL" if mnemonic.startswith("SMUL") else "SMLA") :
+    ]
     lines = ["ldr x8, [_stream], #8"]
     n_field, m_field = (16, 24) if long_form else (8, 16)
     lines += load_regs(("w9", "", n_field), ("w10", "", m_field))
@@ -1050,12 +1303,20 @@ def mulxy_gadget(index: int) -> str:
         lines.append("asr w10, w10, #16" if m_top else "sxth w10, w10")
         lines.append("smull x11, w9, w10")
     if long_form:
-        lines += ["ubfx x12, x8, #0, #8", "ldr w12, [_vcpu, x12]",
-                  "ubfx x13, x8, #8, #8", "ldr w13, [_vcpu, x13]",
-                  "orr x12, x12, x13, lsl #32", "add x11, x11, x12",
-                  "ubfx x12, x8, #0, #8", "ubfx x13, x8, #8, #8",
-                  "str w11, [_vcpu, x12]", "lsr x11, x11, #32",
-                  "str w11, [_vcpu, x13]", "next_gadget"]
+        lines += [
+            "ubfx x12, x8, #0, #8",
+            "ldr w12, [_vcpu, x12]",
+            "ubfx x13, x8, #8, #8",
+            "ldr w13, [_vcpu, x13]",
+            "orr x12, x12, x13, lsl #32",
+            "add x11, x11, x12",
+            "ubfx x12, x8, #0, #8",
+            "ubfx x13, x8, #8, #8",
+            "str w11, [_vcpu, x12]",
+            "lsr x11, x11, #32",
+            "str w11, [_vcpu, x13]",
+            "next_gadget",
+        ]
         return "\n".join(lines)
     if mnemonic.startswith(("SMLA", "SMLAW")):
         lines += load_regs(("w12", "", 24))
@@ -1074,8 +1335,12 @@ def div_gadget(signed: bool) -> str:
     return "\n".join(lines)
 
 
-EXTENDS = {"sxtb": "sxtb w10, w10", "sxth": "sxth w10, w10",
-           "uxtb": "uxtb w10, w10", "uxth": "uxth w10, w10"}
+EXTENDS = {
+    "sxtb": "sxtb w10, w10",
+    "sxth": "sxth w10, w10",
+    "uxtb": "uxtb w10, w10",
+    "uxth": "uxth w10, w10",
+}
 
 
 def extend_gadget(kind: str, accumulate: bool) -> str:
@@ -1091,9 +1356,13 @@ def extend_gadget(kind: str, accumulate: bool) -> str:
     return "\n".join(lines)
 
 
-BIT_OPS = {"rev": ["rev w11, w10"], "rev16": ["rev16 w11, w10"],
-           "revsh": ["rev16 w11, w10", "sxth w11, w11"],
-           "rbit": ["rbit w11, w10"], "clz": ["clz w11, w10"]}
+BIT_OPS = {
+    "rev": ["rev w11, w10"],
+    "rev16": ["rev16 w11, w10"],
+    "revsh": ["rev16 w11, w10", "sxth w11, w11"],
+    "rbit": ["rbit w11, w10"],
+    "clz": ["clz w11, w10"],
+}
 
 
 def bits_gadget(kind: str) -> str:
@@ -1113,21 +1382,39 @@ def field_gadget(kind: str) -> str:
     lines = ["ldr x8, [_stream], #8"]
     if kind == "ubfx":
         lines += load_regs(("w9", "", 8))
-        lines += ["ubfx x11, x8, #16, #8", "lsr w9, w9, w11",
-                  "lsr x12, x8, #32", "and w11, w9, w12"]
+        lines += [
+            "ubfx x11, x8, #16, #8",
+            "lsr w9, w9, w11",
+            "lsr x12, x8, #32",
+            "and w11, w9, w12",
+        ]
     elif kind == "sbfx":
         lines += load_regs(("w9", "", 8))
-        lines += ["ubfx x11, x8, #16, #8", "lsl w9, w9, w11",
-                  "ubfx x11, x8, #24, #8", "asr w11, w9, w11"]
+        lines += [
+            "ubfx x11, x8, #16, #8",
+            "lsl w9, w9, w11",
+            "ubfx x11, x8, #24, #8",
+            "asr w11, w9, w11",
+        ]
     elif kind == "bfi":
         lines += load_regs(("w9", "", 8))
-        lines += ["ubfx x11, x8, #16, #8", "lsl w9, w9, w11",
-                  "lsr x12, x8, #32", "and w9, w9, w12",
-                  "and x13, x8, #0xff", "ldr w11, [_vcpu, x13]",
-                  "bic w11, w11, w12", "orr w11, w11, w9"]
+        lines += [
+            "ubfx x11, x8, #16, #8",
+            "lsl w9, w9, w11",
+            "lsr x12, x8, #32",
+            "and w9, w9, w12",
+            "and x13, x8, #0xff",
+            "ldr w11, [_vcpu, x13]",
+            "bic w11, w11, w12",
+            "orr w11, w11, w9",
+        ]
     else:
-        lines += ["lsr x12, x8, #32", "and x13, x8, #0xff",
-                  "ldr w11, [_vcpu, x13]", "bic w11, w11, w12"]
+        lines += [
+            "lsr x12, x8, #32",
+            "and x13, x8, #0xff",
+            "ldr w11, [_vcpu, x13]",
+            "bic w11, w11, w12",
+        ]
     lines += ["and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
     return "\n".join(lines)
 
@@ -1142,10 +1429,19 @@ def sat_gadget(unsigned: bool, shift: str) -> str:
         lines += ["sxtw x9, w9", "asr x9, x9, x14"]
     else:
         lines.append("lsl w9, w9, w14")
-    lines += ["lsr x15, x13, #32", "cmp w9, w13", "csel w11, w13, w9, gt",
-              "cmp w11, w15", "csel w11, w15, w11, lt", "cmp w11, w9",
-              "cset w12, ne", Q_UPDATE.format(flag="w12"),
-              "and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
+    lines += [
+        "lsr x15, x13, #32",
+        "cmp w9, w13",
+        "csel w11, w13, w9, gt",
+        "cmp w11, w15",
+        "csel w11, w15, w11, lt",
+        "cmp w11, w9",
+        "cset w12, ne",
+        Q_UPDATE.format(flag="w12"),
+        "and x8, x8, #0xff",
+        "str w11, [_vcpu, x8]",
+        "next_gadget",
+    ]
     return "\n".join(lines)
 
 
@@ -1155,13 +1451,15 @@ def pkh_gadget(top_bottom: bool) -> str:
     lines += load_regs(("w9", "", 8), ("w10", "", 16))
     lines.append("ubfx x14, x8, #24, #6")
     if not top_bottom:
-        lines += ["lsl w10, w10, w14", "and w10, w10, #0xffff0000",
-                  "and w9, w9, #0xffff"]
+        lines += ["lsl w10, w10, w14", "and w10, w10, #0xffff0000", "and w9, w9, #0xffff"]
     else:
-        lines += ["sxtw x10, w10", "asr x10, x10, x14",
-                  "and w10, w10, #0xffff", "and w9, w9, #0xffff0000"]
-    lines += ["orr w11, w9, w10", "and x8, x8, #0xff",
-              "str w11, [_vcpu, x8]", "next_gadget"]
+        lines += [
+            "sxtw x10, w10",
+            "asr x10, x10, x14",
+            "and w10, w10, #0xffff",
+            "and w9, w9, #0xffff0000",
+        ]
+    lines += ["orr w11, w9, w10", "and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
     return "\n".join(lines)
 
 
@@ -1175,8 +1473,7 @@ def emit_integer(asm: Assembly) -> None:
         for s in (False, True):
             asm.gadget(f"{kind}{'s' if s else ''}", mull_gadget(kind, s))
     asm.gadget("umaal", mull_gadget("umaal", False))
-    for index, name in enumerate(("smmul", "smmulr", "smmla", "smmlar",
-                                  "smmls", "smmlsr")):
+    for index, name in enumerate(("smmul", "smmulr", "smmla", "smmlar", "smmls", "smmlsr")):
         asm.gadget(name, mulh_gadget(index))
     for index, name in enumerate(MULXY):
         asm.gadget(name.lower(), mulxy_gadget(index))
@@ -1191,11 +1488,12 @@ def emit_integer(asm: Assembly) -> None:
         asm.gadget(kind, field_gadget(kind))
     for unsigned in (False, True):
         for shift in ("lsl", "asr"):
-            asm.gadget(f"{'usat' if unsigned else 'ssat'}_{shift}",
-                       sat_gadget(unsigned, shift))
+            asm.gadget(f"{'usat' if unsigned else 'ssat'}_{shift}", sat_gadget(unsigned, shift))
     asm.gadget("pkhbt", pkh_gadget(False))
     asm.gadget("pkhtb", pkh_gadget(True))
-    asm.gadget("movt", """
+    asm.gadget(
+        "movt",
+        """
         ldr x8, [_stream], #8
         and x9, x8, #0xff
         ldr w10, [_vcpu, x9]
@@ -1203,14 +1501,14 @@ def emit_integer(asm: Assembly) -> None:
         bfi w10, w11, #16, #16
         str w10, [_vcpu, x9]
         next_gadget
-    """)
+    """,
+    )
 
 
 # ---------------------------------------------------------------------------
 # The outputs
 
-DP_SHAPES = ["imm", "imc", "reg", "lsl", "lsr", "asr", "ror", "rrx", "rlsl",
-             "rlsr", "rasr", "rror"]
+DP_SHAPES = ["imm", "imc", "reg", "lsl", "lsr", "asr", "ror", "rrx", "rlsl", "rlsr", "rasr", "rror"]
 LOAD_ORDER = ["w", "b", "h", "sb", "sh"]
 STORE_ORDER = ["w", "b", "h"]
 SINGLE_MODES = ADDRESS_MODES + ["abs"]
@@ -1218,18 +1516,31 @@ SINGLE_MODES = ADDRESS_MODES + ["abs"]
 
 # The conditions in encoding order, and the run lengths in words that a skip
 # gadget holds as its distance (a32.inc's a32_skip).
-CONDITIONS = ("eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge",
-              "lt", "gt", "le")
+CONDITIONS = ("eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le")
 SKIP_WORDS = range(2, 10)
 
 # The gadgets a32.inc defines through macros, which its text does not name.
-MACRO_GADGETS = (
-    [name for cc in CONDITIONS
-     for name in [f"skip_{cc}"] + [f"skip_{cc}_{n}" for n in SKIP_WORDS]] +
-    ["cbz_inline", "cbz_linked", "cbz_plain", "cbnz_inline", "cbnz_linked",
-     "cbnz_plain",
-     "bx_cached", "bx_return_cached", "bx", "bw_cached", "bw_return_cached",
-     "bw", "tbb", "tbh", "cp15_dsb", "cp15_dmb", "cp15_isb"])
+MACRO_GADGETS = [
+    name for cc in CONDITIONS for name in [f"skip_{cc}"] + [f"skip_{cc}_{n}" for n in SKIP_WORDS]
+] + [
+    "cbz_inline",
+    "cbz_linked",
+    "cbz_plain",
+    "cbnz_inline",
+    "cbnz_linked",
+    "cbnz_plain",
+    "bx_cached",
+    "bx_return_cached",
+    "bx",
+    "bw_cached",
+    "bw_return_cached",
+    "bw",
+    "tbb",
+    "tbh",
+    "cp15_dsb",
+    "cp15_dmb",
+    "cp15_isb",
+]
 
 
 def hand_written(engine_dir: Path) -> list[str]:
@@ -1259,24 +1570,30 @@ def build_assembly(asm: Assembly) -> None:
 
 
 def write_assembly(path: Path, asm: Assembly, hand: list[str]) -> None:
-    out = ["/* SPDX-License-Identifier: GPL-2.0-or-later */",
-           "/* Generated by engine/generate_a32.py from the AArch32 decoder",
-           " * table. Do not edit. */", "",
-           "/* The widening half-precision multiply-adds (FEAT_FHM) are not in",
-           " * the architecture level the rest of the engine assembles at. */",
-           ".arch_extension fp16fml", ""]
+    out = [
+        "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+        "/* Generated by engine/generate_a32.py from the AArch32 decoder",
+        " * table. Do not edit. */",
+        "",
+        "/* The widening half-precision multiply-adds (FEAT_FHM) are not in",
+        " * the architecture level the rest of the engine assembles at. */",
+        ".arch_extension fp16fml",
+        "",
+    ]
     out += asm.text
-    out += [".pushsection __DATA_CONST,__gadget_a32", ".p2align 3",
-            ".globl CSYM(uml_arm64_a32_gadgets)",
-            "CSYM(uml_arm64_a32_gadgets):"]
+    out += [
+        ".pushsection __DATA_CONST,__gadget_a32",
+        ".p2align 3",
+        ".globl CSYM(uml_arm64_a32_gadgets)",
+        "CSYM(uml_arm64_a32_gadgets):",
+    ]
     for name in hand + asm.names:
         out.append(f"\t.quad CSYM(uml_arm64_gadget_a32_{name})")
     out += [".popsection", ""]
     path.write_text("\n".join(out))
 
 
-def write_header(path: Path, asm: Assembly, hand: list[str],
-                 forms: list[FormRow]) -> None:
+def write_header(path: Path, asm: Assembly, hand: list[str], forms: list[FormRow]) -> None:
     names = hand + asm.names
     index = {name: i for i, name in enumerate(names)}
     absent = "G::count"
@@ -1284,50 +1601,69 @@ def write_header(path: Path, asm: Assembly, hand: list[str],
     def g(name: str) -> str:
         return f"G::{name}" if name in index else absent
 
-    out = ["// SPDX-License-Identifier: GPL-2.0-or-later",
-           "// Generated by engine/generate_a32.py from the AArch32 decoder",
-           "// table. Do not edit.",
-           "#pragma once", "",
-           '#include "cpu/arm64/aarch32/a32_encodings.hpp"', "",
-           "#include <cstddef>", "#include <cstdint>", "",
-           "namespace uml::cpu::arm64::gadgets::a32 {", ""]
-    out.append("/* Every gadget of the AArch32 part, in the order of the table "
-               "engine.S")
+    out = [
+        "// SPDX-License-Identifier: GPL-2.0-or-later",
+        "// Generated by engine/generate_a32.py from the AArch32 decoder",
+        "// table. Do not edit.",
+        "#pragma once",
+        "",
+        '#include "cpu/arm64/aarch32/a32_encodings.hpp"',
+        "",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "",
+        "namespace uml::cpu::arm64::gadgets::a32 {",
+        "",
+    ]
+    out.append("/* Every gadget of the AArch32 part, in the order of the table engine.S")
     out.append(" * defines (uml_arm64_a32_gadgets). */")
     out.append("enum class G : std::uint16_t {")
     for name in names:
         out.append(f"\t{name},")
-    out += ["\tcount,", "};", "",
-            'extern "C" const std::uintptr_t uml_arm64_a32_gadgets[];', "",
-            "[[nodiscard]] inline std::uintptr_t gadget(G which) noexcept",
-            "{",
-            "\treturn uml_arm64_a32_gadgets[static_cast<std::size_t>(which)];",
-            "}", ""]
+    out += [
+        "\tcount,",
+        "};",
+        "",
+        'extern "C" const std::uintptr_t uml_arm64_a32_gadgets[];',
+        "",
+        "[[nodiscard]] inline std::uintptr_t gadget(G which) noexcept",
+        "{",
+        "\treturn uml_arm64_a32_gadgets[static_cast<std::size_t>(which)];",
+        "}",
+        "",
+    ]
     out.append("enum class Family : std::uint8_t {")
     for family in FAMILIES:
         out.append(f"\t{family},")
-    out += ["};", "",
-            "/* What the builder lowers a form as: the family, an operation",
-            " * within it and a family-specific aspect (generate_a32.py",
-            " * plan_of). */",
-            "struct FormPlan final {", "\tFamily family;",
-            "\tstd::uint8_t sub;", "\tstd::uint8_t aux;", "};", ""]
-    out.append("inline constexpr FormPlan kFormPlans["
-               "aarch32::kFormCount] = {")
+    out += [
+        "};",
+        "",
+        "/* What the builder lowers a form as: the family, an operation",
+        " * within it and a family-specific aspect (generate_a32.py",
+        " * plan_of). */",
+        "struct FormPlan final {",
+        "\tFamily family;",
+        "\tstd::uint8_t sub;",
+        "\tstd::uint8_t aux;",
+        "};",
+        "",
+    ]
+    out.append("inline constexpr FormPlan kFormPlans[aarch32::kFormCount] = {")
     unplanned = []
     for row in forms:
         family, sub, aux = plan_of(row)
-        if family == "none" and row.availability == "implemented" and \
-                row.name not in ("Undefined",):
+        if (
+            family == "none"
+            and row.availability == "implemented"
+            and row.name not in ("Undefined",)
+        ):
             unplanned.append(row.name)
         out.append(f"\t{{Family::{family}, {sub}, {aux}}},  // {row.name}")
     out += ["};", ""]
     if unplanned:
-        raise GenerationError(
-            "implemented forms without a lowering: " + ", ".join(unplanned))
+        raise GenerationError("implemented forms without a lowering: " + ", ".join(unplanned))
     # Operation tables.
-    out.append("/* Data processing: [operation][S][shape]; the operations "
-               "and shapes are")
+    out.append("/* Data processing: [operation][S][shape]; the operations and shapes are")
     out.append(" * DP_ORDER and DP_SHAPES. */")
     out.append("inline constexpr G kDp[17][2][12] = {")
     for op in DP_ORDER:
@@ -1343,47 +1679,58 @@ def write_header(path: Path, asm: Assembly, hand: list[str],
             out.append("\t\t{" + ", ".join(entries) + "},")
         out.append("\t},")
     out += ["};", ""]
-    out.append("/* In-place ADD and SUB of an immediate with the register "
-               "baked: [subtract][S][register]. */")
+    out.append(
+        "/* In-place ADD and SUB of an immediate with the register "
+        "baked: [subtract][S][register]. */"
+    )
     out.append(f"inline constexpr G kDpInplace[2][2][{INPLACE_REGISTERS}] = {{")
     for subtract in (False, True):
         out.append("\t{")
         for s in (False, True):
-            out.append("\t\t{" + ", ".join(
-                g(inplace_name(subtract, s, r))
-                for r in range(INPLACE_REGISTERS)) + "},")
+            out.append(
+                "\t\t{"
+                + ", ".join(g(inplace_name(subtract, s, r)) for r in range(INPLACE_REGISTERS))
+                + "},"
+            )
         out.append("\t},")
     out += ["};", ""]
-    out.append("/* Conditional data processing as a select: [operation][shape];"
-               " the operations")
-    out.append(" * are DP_ORDER's, the shapes imm and reg (generate_a32.py "
-               "SELECT_OPS). */")
+    out.append("/* Conditional data processing as a select: [operation][shape]; the operations")
+    out.append(" * are DP_ORDER's, the shapes imm and reg (generate_a32.py SELECT_OPS). */")
     out.append("inline constexpr G kDpSelect[17][2] = {")
     for op in DP_ORDER:
-        out.append("\t{" + ", ".join(
-            g(select_name(op, shape)) if op in SELECT_OPS else absent
-            for shape in SELECT_SHAPES) + "},")
+        out.append(
+            "\t{"
+            + ", ".join(
+                g(select_name(op, shape)) if op in SELECT_OPS else absent for shape in SELECT_SHAPES
+            )
+            + "},"
+        )
     out += ["};", ""]
-    out.append("/* Single transfers: [size][mode]; modes are i ipre ipost ra "
-               "rs rapre rspre rapost rspost abs. */")
+    out.append(
+        "/* Single transfers: [size][mode]; modes are i ipre ipost ra "
+        "rs rapre rspre rapost rspost abs. */"
+    )
     out.append("inline constexpr G kLoad[5][10] = {")
     for size in LOAD_ORDER:
-        out.append("\t{" + ", ".join(
-            g(f"ld_{size}_{m}") for m in SINGLE_MODES) + "},")
+        out.append("\t{" + ", ".join(g(f"ld_{size}_{m}") for m in SINGLE_MODES) + "},")
     out += ["};", "inline constexpr G kStore[3][10] = {"]
     for size in STORE_ORDER:
-        out.append("\t{" + ", ".join(
-            g(f"st_{size}_{m}") for m in SINGLE_MODES) + "},")
-    out += ["};", "inline constexpr G kLdrd[10] = {" + ", ".join(
-        g(f"ldrd_{m}") for m in DOUBLE_MODES) + "};",
-        "inline constexpr G kStrd[10] = {" + ", ".join(
-            g(f"strd_{m}") for m in DOUBLE_MODES) + "};",
-        "inline constexpr G kLdm[17] = {G::count, " + ", ".join(
-            f"G::ldm_{c}" for c in range(1, 17)) + "};",
-        "inline constexpr G kStm[17] = {G::count, " + ", ".join(
-            f"G::stm_{c}" for c in range(1, 17)) + "};", ""]
-    out.append("/* The skips whose distance is in the gadget: [condition]"
-               "[words - kSkipWordsMin]. */")
+        out.append("\t{" + ", ".join(g(f"st_{size}_{m}") for m in SINGLE_MODES) + "},")
+    out += [
+        "};",
+        "inline constexpr G kLdrd[10] = {" + ", ".join(g(f"ldrd_{m}") for m in DOUBLE_MODES) + "};",
+        "inline constexpr G kStrd[10] = {" + ", ".join(g(f"strd_{m}") for m in DOUBLE_MODES) + "};",
+        "inline constexpr G kLdm[17] = {G::count, "
+        + ", ".join(f"G::ldm_{c}" for c in range(1, 17))
+        + "};",
+        "inline constexpr G kStm[17] = {G::count, "
+        + ", ".join(f"G::stm_{c}" for c in range(1, 17))
+        + "};",
+        "",
+    ]
+    out.append(
+        "/* The skips whose distance is in the gadget: [condition][words - kSkipWordsMin]. */"
+    )
     for bound, words in (("Min", SKIP_WORDS[0]), ("Max", SKIP_WORDS[-1])):
         out.append(f"inline constexpr std::size_t kSkipWords{bound} = {words};")
     out.append(f"inline constexpr G kSkipBy[14][{len(SKIP_WORDS)}] = {{")
@@ -1413,8 +1760,7 @@ def main() -> int:
         hand = hand_written(Path(__file__).resolve().parent)
         for name in hand:
             if name in asm.names:
-                raise GenerationError("generated gadget shadows a32.inc's "
-                                      + name)
+                raise GenerationError("generated gadget shadows a32.inc's " + name)
         arguments.assembly.parent.mkdir(parents=True, exist_ok=True)
         write_assembly(arguments.assembly, asm, hand)
         write_header(arguments.header, asm, hand, forms)

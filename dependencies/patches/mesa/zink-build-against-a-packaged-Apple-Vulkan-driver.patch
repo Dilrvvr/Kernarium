@@ -1,20 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 12 Sep 2026 10:11:01 +0900
+Date: Thu, 3 Dec 2026 21:17:41 +0900
 Subject: [PATCH] zink: build against a packaged Apple Vulkan driver
 
-An Apple host that packages one in-process Vulkan driver has no MoltenVK SDK
-and no Vulkan loader, so zink could neither configure nor find an entry point
-there. Make the MoltenVK SDK optional on Apple, gating every MoltenVK-private
-header and code path on its presence, and add zink-vulkan-library-file: when
-it names a Vulkan implementation, zink links against that library and takes
-vkGetInstanceProcAddr from the dynamic linker instead of loading a loader at
-run time. The device entry point is an instance-level query there, so it is
-resolved once the instance exists.
+An Apple host that packages one in-process Vulkan driver has no MoltenVK
+SDK and no Vulkan loader, so zink could neither configure nor find an
+entry point there. Make the MoltenVK SDK optional on Apple, gating every
+MoltenVK-private header and code path on its presence, and add
+zink-vulkan-library-file: when it names a Vulkan implementation, zink
+links against that library and takes vkGetInstanceProcAddr from the
+dynamic linker instead of loading a loader at run time. The device entry
+point is an instance-level query there, so it is resolved once the
+instance exists.
 
-A driver reached without a loader also reports no instance layers, because
-layer enumeration is the loader's service. Treat vkEnumerateInstanceLayerProperties
-as optional rather than refusing to create the instance without it.
+A driver reached without a loader also reports no instance layers,
+because layer enumeration is the loader's service. Treat
+vkEnumerateInstanceLayerProperties as optional rather than refusing to
+create the instance without it.
 ---
  meson.build                               |  1 +
  meson.options                             | 10 ++++++++++
@@ -25,10 +27,10 @@ as optional rather than refusing to create the instance without it.
  6 files changed, 53 insertions(+), 13 deletions(-)
 
 diff --git a/meson.build b/meson.build
-index 32c620b997d8ec9d4392ffadc8bd1b685491f44a..bda93d65d0d28cf6f06785b616949320f18ad4a8 100644
+index c01d7108249e6fd866b06e57b793c7f42cb7e23b..d3ad233a30e701c2cb30b365ec5d0cc4083cfb23 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -101,6 +101,7 @@ cpp_args = []
+@@ -100,6 +100,7 @@ cpp_args = []
  
  with_moltenvk_dir = get_option('moltenvk-dir')
  with_vulkan_loader_rpath = get_option('vulkan-loader-rpath')
@@ -37,10 +39,10 @@ index 32c620b997d8ec9d4392ffadc8bd1b685491f44a..bda93d65d0d28cf6f06785b616949320
  with_tests = get_option('build-tests')
  with_glcpp_tests = get_option('enable-glcpp-tests')
 diff --git a/meson.options b/meson.options
-index 92dfd10dafecbc5850eee3fde73e9ca648ea2a7b..4716f09d8666c9124c32afce34b20808cf6ee40f 100644
+index fd29f2e6f81451fb5a5b724555c6fdf34475485f..e5bed502e346a8ffcd3d20b90cadb223e792a43f 100644
 --- a/meson.options
 +++ b/meson.options
-@@ -321,6 +321,16 @@ option(
+@@ -315,6 +315,16 @@ option(
                  'Defaults to /usr/local/lib since that is where the Vulkan SDK installs it to by default.'
  )
  
@@ -139,7 +141,7 @@ index e9c8f3329bbf76248c6f61ecb35fa6d001a28bd9..f0eafec5829bd1b2e68af8076a168c96
             mesa_loge("ZINK: vkEnumerateInstanceLayerProperties failed");
      } else {
 diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
-index 3ce373d857608ca86a8b3a76e16f76ec64779424..f15ab731833411f38069fd55cdb73831f8bf5e3e 100644
+index 94ecb67daebdbd858d4d7729a3fc71db89976a09..49d9eb6b5f43ac38f8c71e52ac7b54a899efd2ff 100644
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -60,11 +60,11 @@
@@ -157,7 +159,7 @@ index 3ce373d857608ca86a8b3a76e16f76ec64779424..f15ab731833411f38069fd55cdb73831
  #define ZINK_EXTERNAL_MEMORY_HANDLE 999
  
 diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
-index 99383884a6510456cb6e665e0f87ead05e88a2fc..928c0a4c6c0f0a31513f1f60481839501741728e 100644
+index 81b8bc85464a1dea286d14e4a6b12e4389c62a1a..2baffc381fbcd70126626402ca9007902bf23d52 100644
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -80,14 +80,14 @@ bool zink_tracing = false;
@@ -177,7 +179,7 @@ index 99383884a6510456cb6e665e0f87ead05e88a2fc..928c0a4c6c0f0a31513f1f6048183950
  
  #ifdef HAVE_LIBDRM
  #include "drm-uapi/dma-buf.h"
-@@ -3443,6 +3443,14 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3514,6 +3514,14 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
  
     u_trace_state_init();
  
@@ -192,7 +194,7 @@ index 99383884a6510456cb6e665e0f87ead05e88a2fc..928c0a4c6c0f0a31513f1f6048183950
     screen->loader_lib = util_dl_open(VK_LIBNAME);
     if (!screen->loader_lib) {
        if (!screen->driver_name_is_inferred)
-@@ -3458,6 +3466,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3529,6 +3537,7 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
           mesa_loge("ZINK: failed to get proc address");
        goto fail;
     }
@@ -200,7 +202,7 @@ index 99383884a6510456cb6e665e0f87ead05e88a2fc..928c0a4c6c0f0a31513f1f6048183950
  
     if (config) {
        driParseConfigFiles(config->options, config->options_info,
-@@ -3485,6 +3494,16 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+@@ -3556,6 +3565,16 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
     screen->instance_info = &instance_info;
     simple_mtx_unlock(&instance_lock);
  

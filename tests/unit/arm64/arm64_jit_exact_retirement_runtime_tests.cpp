@@ -51,6 +51,21 @@ struct Run final {
   return {event, executed};
 }
 
+void require_terminal(JitExecutor &executor, StaticGuestMemory &memory,
+                      unsigned long generation, arm64::CpuState &cpu,
+                      std::uint64_t target, Event expected,
+                      std::size_t retired, bool may_train) {
+  auto result = run(executor, memory, generation, cpu);
+  if (may_train && result.event == Event::continued) {
+    require(result.executed == 1 && cpu.pc == target);
+    const auto prefix = result.executed;
+    result = run(executor, memory, generation, cpu);
+    result.executed += prefix;
+  }
+  require(result.event == expected, "terminal event changed");
+  require(result.executed == retired, "terminal retirement changed");
+}
+
 void direct_constant_terminal(unsigned long generation, std::uint64_t base,
                               std::uint32_t terminal, Event expected_event,
                               std::size_t target_retired) {
@@ -60,7 +75,7 @@ void direct_constant_terminal(unsigned long generation, std::uint64_t base,
   backing.put32(0, branch(base, target));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = target;
@@ -68,12 +83,17 @@ void direct_constant_terminal(unsigned long generation, std::uint64_t base,
 
   auto result = run(executor, memory, generation, cpu);
   require(result.event == expected_event);
-  require(result.executed == target_retired);
+  require(result.executed == target_retired, "terminal retirement changed");
 
   cpu.pc = base;
-  result = run(executor, memory, generation, cpu);
-  require(result.event == expected_event);
-  require(result.executed == 1U + target_retired);
+  const bool v2 = true;
+  require_terminal(executor, memory, generation, cpu, target, expected_event,
+                   1U + target_retired, v2);
+  if (v2) {
+    cpu.pc = base;
+    require_terminal(executor, memory, generation, cpu, target, expected_event,
+                     1U + target_retired, false);
+  }
   executor.end_execution();
 }
 
@@ -86,7 +106,7 @@ void pic_constant_terminal(unsigned long generation, std::uint64_t base,
   backing.put32(0, branch_register(5));
   backing.put32(target_offset, terminal);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -100,28 +120,27 @@ void pic_constant_terminal(unsigned long generation, std::uint64_t base,
 
   result = run(executor, memory, generation, cpu);
   require(result.event == expected_event);
-  require(result.executed == target_retired);
+  require(result.executed == target_retired, "terminal retirement changed");
 
   cpu.pc = base;
-  result = run(executor, memory, generation, cpu);
-  require(result.event == expected_event);
-  require(result.executed == 1U + target_retired);
+  require_terminal(executor, memory, generation, cpu, target, expected_event,
+                   1U + target_retired, false);
   executor.end_execution();
 }
 
 void direct_and_pic_constant_terminals_are_exact() {
   direct_constant_terminal(8600, 0x5c00'0000, system_call,
-                           ::uml::cpu::EngineEvent::system_call, 1);
+                           Event::system_call, 1);
   direct_constant_terminal(8601, 0x5c10'0000, breakpoint,
-                           ::uml::cpu::EngineEvent::breakpoint, 1);
+                           Event::breakpoint, 1);
   direct_constant_terminal(8602, 0x5c20'0000, illegal,
-                           ::uml::cpu::EngineEvent::illegal_instruction, 0);
+                           Event::illegal_instruction, 0);
   pic_constant_terminal(8603, 0x5c30'0000, system_call,
-                        ::uml::cpu::EngineEvent::system_call, 1);
+                        Event::system_call, 1);
   pic_constant_terminal(8604, 0x5c40'0000, breakpoint,
-                        ::uml::cpu::EngineEvent::breakpoint, 1);
+                        Event::breakpoint, 1);
   pic_constant_terminal(8605, 0x5c50'0000, illegal,
-                        ::uml::cpu::EngineEvent::illegal_instruction, 0);
+                        Event::illegal_instruction, 0);
 }
 
 void dynamic_success_with_odd_prefix_is_exact() {
@@ -142,7 +161,7 @@ void dynamic_success_with_odd_prefix_is_exact() {
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   backing.put(page - 16U, data);
   JitMapping mapping{generation, base, backing, 2};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -152,9 +171,15 @@ void dynamic_success_with_odd_prefix_is_exact() {
 
   const auto result = run(executor, memory, generation, cpu);
   require(result.event == ::uml::cpu::EngineEvent::continued);
-  require(result.executed == 2);
+  require(result.executed == 2, "crossing pair changed prefix retirement");
   require(cpu.pc == base + 2U * sizeof(std::uint32_t));
   require(cpu.registers[5] == 42);
+  {
+    for (std::size_t index = 0; index < 16; ++index) {
+      require(cpu.vectors[0].bytes[index] == data[index]);
+      require(cpu.vectors[1].bytes[index] == data[index + 16]);
+    }
+  }
   executor.end_execution();
 }
 
@@ -171,7 +196,7 @@ void dynamic_fault_with_odd_prefix_is_exact() {
   for (std::size_t index = 0; index < code.size(); ++index)
     backing.put32(index * sizeof(std::uint32_t), code[index]);
   JitMapping mapping{generation, base, backing, 1};
-  JitExecutor executor{legacy_jit_backend()};
+  JitExecutor executor{uml::cpu::EngineConfiguration{}};
   StaticGuestMemory memory;
   arm64::CpuState cpu{};
   cpu.pc = base;
@@ -181,7 +206,7 @@ void dynamic_fault_with_odd_prefix_is_exact() {
 
   const auto result = run(executor, memory, generation, cpu);
   require(result.event == ::uml::cpu::EngineEvent::memory_fault);
-  require(result.executed == 1);
+  require(result.executed == 1, "faulting pair changed prefix retirement");
   require(cpu.pc == base + sizeof(std::uint32_t));
   require(cpu.registers[5] == 42);
   require(executor.fault_address() == base + page);

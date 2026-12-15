@@ -79,13 +79,29 @@ def _load(name: str, filename: str):
 sme_table = _load("sme_encoding_table", "sme_encoding_table.py")
 
 # The SM=0 family, by encoding-table name.
-FAMILY = frozenset({
-    "cntb_r_s_", "cnth_r_s_", "cntw_r_s_", "cntd_r_s_",
-    "rdvl_r_i_", "addvl_r_ri_", "addpl_r_ri_",
-    "incb_r_rs_", "inch_r_rs_", "incw_r_rs_", "incd_r_rs_",
-    "decb_r_rs_", "dech_r_rs_", "decw_r_rs_", "decd_r_rs_",
-    "ldr_z_bi_", "str_z_bi_", "ldr_p_bi_", "str_p_bi_",
-})
+FAMILY = frozenset(
+    {
+        "cntb_r_s_",
+        "cnth_r_s_",
+        "cntw_r_s_",
+        "cntd_r_s_",
+        "rdvl_r_i_",
+        "addvl_r_ri_",
+        "addpl_r_ri_",
+        "incb_r_rs_",
+        "inch_r_rs_",
+        "incw_r_rs_",
+        "incd_r_rs_",
+        "decb_r_rs_",
+        "dech_r_rs_",
+        "decw_r_rs_",
+        "decd_r_rs_",
+        "ldr_z_bi_",
+        "str_z_bi_",
+        "ldr_p_bi_",
+        "str_p_bi_",
+    }
+)
 
 # The features an SME word may need and the guest still has outside
 # streaming mode (BF16 and I8MM follow the host; the SME profile is SME1).
@@ -101,11 +117,11 @@ EM_AARCH64 = 183
 EM_NAMES = {3: "x86", 62: "x86-64", 40: "arm", 183: "aarch64"}
 
 # Mode-changing and SME-state system instructions.
-SMSTART_SM = frozenset({0xD503437F, 0xD503477F})   # SMSTART SM, SMSTART
-SMSTOP_SM = frozenset({0xD503427F, 0xD503467F})    # SMSTOP SM, SMSTOP
+SMSTART_SM = frozenset({0xD503437F, 0xD503477F})  # SMSTART SM, SMSTART
+SMSTOP_SM = frozenset({0xD503427F, 0xD503467F})  # SMSTOP SM, SMSTOP
 SMSTART_ZA, SMSTOP_ZA = 0xD503457F, 0xD503447F
-MSR_SVCR, MRS_SVCR = 0xD51B4240, 0xD53B4240        # | Rt
-MSR_TPIDR2, MRS_TPIDR2 = 0xD51BD0A0, 0xD53BD0A0    # | Rt
+MSR_SVCR, MRS_SVCR = 0xD51B4240, 0xD53B4240  # | Rt
+MSR_TPIDR2, MRS_TPIDR2 = 0xD51BD0A0, 0xD53BD0A0  # | Rt
 BTI_C, BTI_J, BTI_JC = 0xD503245F, 0xD503249F, 0xD50324DF
 
 _SMSTARTSTOP = re.compile(rb"\x7f[\x42-\x47]\x03\xd5")
@@ -185,8 +201,7 @@ def sm_effect(word: int) -> str | None:
 
 def marker(word: int, table) -> str | None:
     """The SME-code marker a word is, if any."""
-    if word in SMSTART_SM or word in SMSTOP_SM or word in (SMSTART_ZA,
-                                                          SMSTOP_ZA):
+    if word in SMSTART_SM or word in SMSTOP_SM or word in (SMSTART_ZA, SMSTOP_ZA):
         return "smstart" if word & 0x100 else "smstop"
     masked = word & 0xFFFFFFE0
     if masked in (MSR_SVCR, MRS_SVCR):
@@ -225,8 +240,7 @@ def classify(word: int, table) -> Classified:
     return Classified("unadvertised", row.encoding, note)
 
 
-_SPILL_FORMS = {"str_z_bi_": "z", "ldr_z_bi_": "z", "str_p_bi_": "p",
-                "ldr_p_bi_": "p"}
+_SPILL_FORMS = {"str_z_bi_": "z", "ldr_z_bi_": "z", "str_p_bi_": "p", "ldr_p_bi_": "p"}
 
 
 def _spill_note(word: int, row) -> str:
@@ -239,7 +253,8 @@ def _spill_note(word: int, row) -> str:
     saved = 8 <= register <= 23 if kind == "z" else 4 <= register <= 15
     if base in (29, 31) and saved:
         return f"callee-saved {kind}{register} " + (
-            "save" if row.encoding.startswith("str") else "restore")
+            "save" if row.encoding.startswith("str") else "restore"
+        )
     return ""
 
 
@@ -273,18 +288,33 @@ class Elf:
         if elf_machine(data) != "aarch64":
             raise NotAArch64("not a little-endian ELF64 AArch64 file")
         self.data = data
-        (self.type, _machine, _version, self.entry, self.phoff, self.shoff,
-         _flags, _ehsize, self.phentsize, self.phnum, self.shentsize,
-         self.shnum, self.shstrndx) = struct.unpack_from(
-             "<HHIQQQIHHHHHH", data, 16)
+        (
+            self.type,
+            _machine,
+            _version,
+            self.entry,
+            self.phoff,
+            self.shoff,
+            _flags,
+            _ehsize,
+            self.phentsize,
+            self.phnum,
+            self.shentsize,
+            self.shnum,
+            self.shstrndx,
+        ) = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
         self.relocatable = self.type == 1
         self.sections = self._sections()
         self.code: list[tuple[int, int, bytes]] = []
         for section in self.sections:
             if section.type == 1 and section.flags & 0x4 and section.size:
-                self.code.append((section.addr, section.addr + section.size,
-                                  data[section.offset:section.offset +
-                                       section.size]))
+                self.code.append(
+                    (
+                        section.addr,
+                        section.addr + section.size,
+                        data[section.offset : section.offset + section.size],
+                    )
+                )
         if not self.code and not self.sections:
             self.code = self._segments()
         self.code.sort(key=lambda item: item[0])
@@ -299,8 +329,9 @@ class Elf:
                 self.names.setdefault(symbol.value, symbol.name)
         for address, name in self.plt.items():
             self.names.setdefault(address, name + "@plt")
-        self._sized = sorted((s.value, s.value + s.size) for s in
-                             self.symbols if s.size and s.kind in (2, 10))
+        self._sized = sorted(
+            (s.value, s.value + s.size) for s in self.symbols if s.size and s.kind in (2, 10)
+        )
         self._fde_starts = [start for start, _end in self.fdes]
         self._starts: list[int] | None = None
 
@@ -315,10 +346,10 @@ class Elf:
             base = self.shoff + index * self.shentsize
             if base + 64 > len(data):
                 break
-            (name, kind, flags, addr, offset, size, link, info, _align,
-             entsize) = struct.unpack_from("<IIQQQQIIQQ", data, base)
-            sections.append(Section("", kind, flags, addr, offset, size,
-                                    link, info, entsize))
+            (name, kind, flags, addr, offset, size, link, info, _align, entsize) = (
+                struct.unpack_from("<IIQQQQIIQQ", data, base)
+            )
+            sections.append(Section("", kind, flags, addr, offset, size, link, info, entsize))
         if self.shstrndx < len(sections):
             names = sections[self.shstrndx]
             for index in range(len(sections)):
@@ -329,9 +360,10 @@ class Elf:
             cursor = 0
             for index, section in enumerate(sections):
                 if section.flags & 0x2:
-                    align = struct.unpack_from(
-                        "<Q", data, self.shoff + index * self.shentsize +
-                        48)[0] or 1
+                    align = (
+                        struct.unpack_from("<Q", data, self.shoff + index * self.shentsize + 48)[0]
+                        or 1
+                    )
                     align = max(align, 4)
                     cursor = (cursor + align - 1) // align * align
                     section.addr = cursor
@@ -343,16 +375,15 @@ class Elf:
         for index in range(self.phnum):
             base = self.phoff + index * self.phentsize
             kind, flags, offset, vaddr, _paddr, filesz = struct.unpack_from(
-                "<IIQQQQ", self.data, base)
+                "<IIQQQQ", self.data, base
+            )
             if kind == 1 and flags & 1 and filesz:
-                code.append((vaddr, vaddr + filesz,
-                             self.data[offset:offset + filesz]))
+                code.append((vaddr, vaddr + filesz, self.data[offset : offset + filesz]))
         return code
 
     def _string(self, offset: int) -> str:
         end = self.data.find(b"\0", offset)
-        return self.data[offset:end if end >= 0 else None].decode(
-            "utf-8", "replace")
+        return self.data[offset : end if end >= 0 else None].decode("utf-8", "replace")
 
     def _symbols(self) -> list[Symbol]:
         symbols = []
@@ -363,12 +394,12 @@ class Elf:
             for index in range(1, section.size // 24):
                 base = section.offset + index * 24
                 name, info, _other, shndx, value, size = struct.unpack_from(
-                    "<IBBHQQ", self.data, base)
+                    "<IBBHQQ", self.data, base
+                )
                 kind = info & 0xF
                 if kind not in (0, 2, 10) or shndx == 0 or shndx >= 0xFF00:
                     continue
-                if shndx >= len(self.sections) or not \
-                        self.sections[shndx].flags & 0x4:
+                if shndx >= len(self.sections) or not self.sections[shndx].flags & 0x4:
                     continue
                 if self.relocatable:
                     value += self.sections[shndx].addr
@@ -380,14 +411,15 @@ class Elf:
 
     def _mapping_data(self) -> list[tuple[int, int]]:
         """The [start, end) ranges the $d mapping symbols mark as data."""
-        marks = sorted((s.value, s.name[:2]) for s in self.symbols
-                       if s.name in ("$x", "$d") or s.name.startswith(
-                           ("$x.", "$d.")))
+        marks = sorted(
+            (s.value, s.name[:2])
+            for s in self.symbols
+            if s.name in ("$x", "$d") or s.name.startswith(("$x.", "$d."))
+        )
         ranges = []
         for index, (value, kind) in enumerate(marks):
             if kind == "$d":
-                end = marks[index + 1][0] if index + 1 < len(marks) else \
-                    self._code_end(value)
+                end = marks[index + 1][0] if index + 1 < len(marks) else self._code_end(value)
                 ranges.append((value, end))
         return ranges
 
@@ -425,20 +457,23 @@ class Elf:
                     result -= 1 << shift
                 return result, pos
 
-    def _encoded(self, data: bytes, pos: int, encoding: int,
-                 address: int) -> tuple[int, int]:
+    def _encoded(self, data: bytes, pos: int, encoding: int, address: int) -> tuple[int, int]:
         fmt = encoding & 0x0F
         if fmt == 0x01:
             value, end = self._uleb(data, pos)
         elif fmt == 0x09:
             value, end = self._sleb(data, pos)
         else:
-            size, signed = {0x00: (8, False), 0x02: (2, False),
-                            0x03: (4, False), 0x04: (8, False),
-                            0x0A: (2, True), 0x0B: (4, True),
-                            0x0C: (8, True)}[fmt]
-            value = int.from_bytes(data[pos:pos + size], "little",
-                                   signed=signed)
+            size, signed = {
+                0x00: (8, False),
+                0x02: (2, False),
+                0x03: (4, False),
+                0x04: (8, False),
+                0x0A: (2, True),
+                0x0B: (4, True),
+                0x0C: (8, True),
+            }[fmt]
+            value = int.from_bytes(data[pos : pos + size], "little", signed=signed)
             end = pos + size
         if encoding & 0x70 == 0x10:
             value += address
@@ -448,7 +483,7 @@ class Elf:
         section = self.section(".eh_frame")
         if section is None or section.type == 8:
             return []
-        data = self.data[section.offset:section.offset + section.size]
+        data = self.data[section.offset : section.offset + section.size]
         cies: dict[int, int] = {}
         fdes = []
         pos = 0
@@ -473,13 +508,11 @@ class Elf:
                     encoding = cies.get(cie)
                     if encoding is None:
                         cie_pos = cie + 4
-                        if struct.unpack_from("<I", data, cie)[0] == \
-                                0xFFFFFFFF:
+                        if struct.unpack_from("<I", data, cie)[0] == 0xFFFFFFFF:
                             cie_pos += 8
                         encoding = self._cie_encoding(data, cie_pos + 4)
                         cies[cie] = encoding
-                    begin, after = self._encoded(
-                        data, pos, encoding, section.addr + pos)
+                    begin, after = self._encoded(data, pos, encoding, section.addr + pos)
                     size, _ = self._encoded(data, after, encoding & 0x0F, 0)
                     if size:
                         fdes.append((begin, begin + size))
@@ -531,34 +564,33 @@ class Elf:
             strings = self.sections[symtab.link]
             for index in range(section.size // 24):
                 offset, info, _addend = struct.unpack_from(
-                    "<QQq", self.data, section.offset + index * 24)
-                if info & 0xFFFFFFFF != 1026:   # R_AARCH64_JUMP_SLOT
+                    "<QQq", self.data, section.offset + index * 24
+                )
+                if info & 0xFFFFFFFF != 1026:  # R_AARCH64_JUMP_SLOT
                     continue
                 name_offset = struct.unpack_from(
-                    "<I", self.data, symtab.offset + (info >> 32) * 24)[0]
+                    "<I", self.data, symtab.offset + (info >> 32) * 24
+                )[0]
                 slots[offset] = self._string(strings.offset + name_offset)
         names: dict[int, str] = {}
         if not slots:
             return names
         for section in self.sections:
-            if not section.name.startswith(".plt") or not \
-                    section.flags & 0x4:
+            if not section.name.startswith(".plt") or not section.flags & 0x4:
                 continue
-            code = self.data[section.offset:section.offset + section.size]
+            code = self.data[section.offset : section.offset + section.size]
             for pos in range(0, len(code) - 7, 4):
                 first, second = struct.unpack_from("<II", code, pos)
-                if first & 0x9F00001F != 0x90000010 or \
-                        second & 0xFFC003FF != 0xF9400211:
+                if first & 0x9F00001F != 0x90000010 or second & 0xFFC003FF != 0xF9400211:
                     continue
                 pc = section.addr + pos
-                page = (pc & ~0xFFF) + (_sext(
-                    (first >> 5 & 0x7FFFF) << 2 | first >> 29 & 3, 21) << 12)
-                slot = (page + (second >> 10 & 0xFFF) * 8) & \
-                    0xFFFFFFFFFFFFFFFF
+                page = (pc & ~0xFFF) + (
+                    _sext((first >> 5 & 0x7FFFF) << 2 | first >> 29 & 3, 21) << 12
+                )
+                slot = (page + (second >> 10 & 0xFFF) * 8) & 0xFFFFFFFFFFFFFFFF
                 if slot in slots:
                     start = pc
-                    if pos >= 4 and struct.unpack_from(
-                            "<I", code, pos - 4)[0] == BTI_C:
+                    if pos >= 4 and struct.unpack_from("<I", code, pos - 4)[0] == BTI_C:
                         start -= 4
                     names[start] = slots[slot]
         return names
@@ -600,16 +632,14 @@ class Elf:
                 word = struct.unpack_from("<I", code, pos)[0]
                 if marker(word, table) == "za":
                     found.append((start + pos, "za"))
-        return sorted(item for item in found
-                      if not self.in_data(item[0]))
+        return sorted(item for item in found if not self.in_data(item[0]))
 
     def _function_starts(self) -> list[int]:
         """Every address something marks as a function start: symbols,
         FDEs, PLT stubs, BL targets and BTI C landing pads."""
         if self._starts is not None:
             return self._starts
-        starts = {symbol.value for symbol in self.symbols
-                  if symbol.kind in (2, 10)}
+        starts = {symbol.value for symbol in self.symbols if symbol.kind in (2, 10)}
         starts.update(start for start, _end in self.fdes)
         starts.update(self.plt)
         for start, end, code in self.code:
@@ -634,8 +664,7 @@ class Elf:
                 if pos >= 4:
                     previous = struct.unpack_from("<I", code, pos - 4)[0]
                     kind, _target = control(previous, start + pos - 4)
-                    if previous != NOP and kind not in ("b", "br", "ret",
-                                                        "stop"):
+                    if previous != NOP and kind not in ("b", "br", "ret", "stop"):
                         continue
                 starts.add(start + pos)
         self._starts = sorted(starts)
@@ -658,8 +687,7 @@ class Elf:
         best = None
         for candidate in range(index, max(index - 64, -1), -1):
             start, end = self.fdes[candidate]
-            if start <= address < end and (
-                    best is None or end - start < best[1] - best[0]):
+            if start <= address < end and (best is None or end - start < best[1] - best[0]):
                 best = (start, end)
         if best is not None:
             return best[0], best[1], "fde"
@@ -718,8 +746,7 @@ class Function:
     reached_markers: int = 0
 
     def findings(self) -> list[Instruction]:
-        return [item for item in self.sm0
-                if item.classified.cls in UNDEFINED_CLASSES]
+        return [item for item in self.sm0 if item.classified.cls in UNDEFINED_CLASSES]
 
 
 ENTRY_STATES = {
@@ -746,8 +773,7 @@ class Analyzer:
             self._classified[word] = result
         return result
 
-    def functions(self, declared: dict[str, str] | None = None
-                  ) -> list[Function]:
+    def functions(self, declared: dict[str, str] | None = None) -> list[Function]:
         """Every SME function, analysed. declared maps a function name to a
         kind of ENTRY_STATES that overrides the inferred one."""
         by_start: dict[int, list] = {}
@@ -761,7 +787,8 @@ class Analyzer:
         for start, (end, bounds, markers) in sorted(by_start.items()):
             function = self.analyse(start, end, bounds, markers, declared)
             if all(kind == "za" for _address, kind in markers) and (
-                    function.reached_markers == 0 or bounds == "gap"):
+                function.reached_markers == 0 or bounds == "gap"
+            ):
                 # SME-like data: no function executes these words.
                 self.data_like.append(function)
                 continue
@@ -774,8 +801,9 @@ class Analyzer:
                 return True
         return False
 
-    def _successors(self, word: int, address: int, parts,
-                    jump_seeds: list[int]) -> tuple[list[int], bool]:
+    def _successors(
+        self, word: int, address: int, parts, jump_seeds: list[int]
+    ) -> tuple[list[int], bool]:
         """The successors inside the function and whether the word is an
         indirect jump."""
         kind, target = control(word, address)
@@ -789,9 +817,11 @@ class Analyzer:
         if target is not None:
             if self._contains(parts, target):
                 out.append(target)
-            elif not self.elf.is_function_start(target) and \
-                    self.elf.word(target) is not None and \
-                    not self.elf.relocatable:
+            elif (
+                not self.elf.is_function_start(target)
+                and self.elf.word(target) is not None
+                and not self.elf.relocatable
+            ):
                 # A branch to code no function starts at: a cold part.
                 start, end, _bounds = self.elf.function_bounds(target)
                 if start <= target < end and (end - start) < 1 << 20:
@@ -825,8 +855,7 @@ class Analyzer:
                 continue
             if self.classify(word).cls == "streaming-only":
                 needs_streaming = True
-            successors, _ = self._successors(word, address, parts,
-                                             jump_seeds)
+            successors, _ = self._successors(word, address, parts, jump_seeds)
             stack.extend(successors)
         if firsts == {"start"}:
             return "non-streaming"
@@ -846,13 +875,19 @@ class Analyzer:
                     return True
         return False
 
-    def analyse(self, start: int, end: int, bounds: str,
-                markers: list[tuple[int, str]],
-                declared: dict[str, str] | None = None) -> Function:
+    def analyse(
+        self,
+        start: int,
+        end: int,
+        bounds: str,
+        markers: list[tuple[int, str]],
+        declared: dict[str, str] | None = None,
+    ) -> Function:
         elf = self.elf
         parts = [(start, end)]
-        bti_j = [address for address in range(start, end, 4)
-                 if elf.word(address) in (BTI_J, BTI_JC)]
+        bti_j = [
+            address for address in range(start, end, 4) if elf.word(address) in (BTI_J, BTI_JC)
+        ]
         calls = []
         for address in range(start, end, 4):
             word = elf.word(address)
@@ -860,11 +895,9 @@ class Analyzer:
                 target = address + _sext(word & 0x3FFFFFF, 26) * 4
                 calls.append(elf.names.get(target, f"{target:#x}"))
         name = elf.name_of(start)
-        kind = (declared or {}).get(name) or self._infer(start, parts,
-                                                         bti_j, calls)
+        kind = (declared or {}).get(name) or self._infer(start, parts, bti_j, calls)
         entry = ENTRY_STATES[kind]
-        function = Function(name, start, end, bounds, kind, entry, markers,
-                            sorted(set(calls)))
+        function = Function(name, start, end, bounds, kind, entry, markers, sorted(set(calls)))
         states: dict[int, frozenset] = {}
         jump_states: set = set()
         work = [(start, entry)]
@@ -890,8 +923,7 @@ class Analyzer:
                     after = frozenset({0})
                 elif effect == "unknown":
                     after = frozenset({0, 1})
-                successors, indirect = self._successors(word, address,
-                                                        parts, bti_j)
+                successors, indirect = self._successors(word, address, parts, bti_j)
                 if indirect:
                     jump_states.update(new)
                 for successor in successors:
@@ -908,8 +940,7 @@ class Analyzer:
                     if address not in states:
                         work.append((address, seed))
             run()
-        function.reached_markers = sum(1 for address, _kind in markers
-                                       if address in states)
+        function.reached_markers = sum(1 for address, _kind in markers if address in states)
         for address in sorted(states):
             if 0 not in states[address]:
                 continue
@@ -918,9 +949,7 @@ class Analyzer:
                 continue
             classified = self.classify(word)
             if classified.cls != "a64":
-                function.sm0.append(Instruction(address, word,
-                                                states[address],
-                                                classified))
+                function.sm0.append(Instruction(address, word, states[address], classified))
         return function
 
 
@@ -931,9 +960,14 @@ class IndexedTable:
     def __init__(self, table):
         self.table = table
         self.rows = table.rows
-        self._buckets = [[row for row in table.rows
-                          if (top << 24) & row.mask == row.value & 0xFF000000
-                          & row.mask] for top in range(256)]
+        self._buckets = [
+            [
+                row
+                for row in table.rows
+                if (top << 24) & row.mask == row.value & 0xFF000000 & row.mask
+            ]
+            for top in range(256)
+        ]
 
     def row_for(self, word: int):
         for row in self._buckets[word >> 24]:
@@ -947,25 +981,36 @@ def disassemble(words: set[int], llvm_mc: str | None) -> dict[int, str]:
     if not words or not llvm_mc:
         return {}
     ordered = sorted(words)
-    text = "".join(",".join(f"0x{word >> shift & 0xFF:02x}"
-                            for shift in (0, 8, 16, 24)) + "\n"
-                   for word in ordered)
+    text = "".join(
+        ",".join(f"0x{word >> shift & 0xFF:02x}" for shift in (0, 8, 16, 24)) + "\n"
+        for word in ordered
+    )
     try:
         result = subprocess.run(
-            [llvm_mc, "--disassemble", "-triple=aarch64",
-             "-mattr=+sve2,+sme2,+sme-f64f64,+sme-i16i64,+bf16,+i8mm,"
-             "+sve2p1"],
-            input=text, capture_output=True, text=True, timeout=600)
+            [
+                llvm_mc,
+                "--disassemble",
+                "-triple=aarch64",
+                "-mattr=+sve2,+sme2,+sme-f64f64,+sme-i16i64,+bf16,+i8mm,+sve2p1",
+            ],
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
     except OSError:
         return {}
-    lines = [line.strip() for line in result.stdout.splitlines()
-             if line.strip() and not line.strip().startswith(".")]
-    invalid = sum(1 for line in result.stderr.splitlines()
-                  if "invalid instruction encoding" in line)
+    lines = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if line.strip() and not line.strip().startswith(".")
+    ]
+    invalid = sum(
+        1 for line in result.stderr.splitlines() if "invalid instruction encoding" in line
+    )
     if invalid or len(lines) != len(ordered):
         return {}
-    return {word: " ".join(line.split("//")[0].split())
-            for word, line in zip(ordered, lines)}
+    return {word: " ".join(line.split("//")[0].split()) for word, line in zip(ordered, lines)}
 
 
 def find_llvm_mc(explicit: str | None) -> str | None:
@@ -973,8 +1018,7 @@ def find_llvm_mc(explicit: str | None) -> str | None:
     versioned llvm-mc-N on PATH."""
     if explicit:
         return explicit
-    for name in ["llvm-mc"] + [f"llvm-mc-{major}" for major in
-                               range(30, 16, -1)]:
+    for name in ["llvm-mc"] + [f"llvm-mc-{major}" for major in range(30, 16, -1)]:
         found = shutil.which(name)
         if found:
             return found

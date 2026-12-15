@@ -3,9 +3,9 @@
 import AndariumCore
 import SwiftUI
 
-/// Setting up the one guest: its storage and backups. A new guest takes every
-/// vCPU the device offers and the default memory (`Guest.fresh`), which the
-/// System section of Home can change afterwards.
+/// Setting up a virtual machine's guest: its storage and backups. A new guest
+/// takes every vCPU the device offers and the default memory (`Guest.fresh`),
+/// which the System section of Home can change afterwards.
 struct NewGuestSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -46,6 +46,7 @@ struct NewGuestSheet: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("New virtual machine")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { model.refreshExistingStorage() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
@@ -148,7 +149,7 @@ struct InfoSheet: View {
                     }
                     .padding(.vertical, 6)
                     .accessibilityElement(children: .combine)
-                    if !model.whatsNew.releases.isEmpty {
+                    if !model.whatsNew.history.isEmpty {
                         NavigationLink(value: InfoPage.whatsNew) {
                             HStack(spacing: 12) {
                                 IconTile(symbol: "sparkles")

@@ -85,8 +85,7 @@ class Reference:
         words.append(int(ev.carry_flags))
         return fnv(words)
 
-    def decode(self, isa: str, word: int, it_state: int,
-               features: set[str]) -> Expected:
+    def decode(self, isa: str, word: int, it_state: int, features: set[str]) -> Expected:
         thumb = isa != "A32"
         row = render.walk_tree(self.trees, self.rows, isa, word)
         if row is None:
@@ -117,16 +116,19 @@ class Reference:
         try:
             ev.execute(self.program_ast(form))
         except evaluator.Outcome as outcome:
-            mapped = {
-                "nop": ("nop", "none"),
-                "unpredictable": ("undefined", "unpredictable"),
-                "feature": ("undefined", "feature"),
-                "undefined": ("undefined", "unallocated"),
-                "see": ("undefined", "unallocated"),
-            }[outcome.kind]
-            result.status, result.reason = mapped
-            self.conditioned(result, form, word, it_state, thumb)
-            return result
+            if not (
+                outcome.kind == "unpredictable" and executes_although_unpredictable(form.name, ev)
+            ):
+                mapped = {
+                    "nop": ("nop", "none"),
+                    "unpredictable": ("undefined", "unpredictable"),
+                    "feature": ("undefined", "feature"),
+                    "undefined": ("undefined", "unallocated"),
+                    "see": ("undefined", "unallocated"),
+                }[outcome.kind]
+                result.status, result.reason = mapped
+                self.conditioned(result, form, word, it_state, thumb)
+                return result
         sysreg = "none"
         if form.check == "coprocessor":
             sysreg = coprocessor_register(form.name, word)
@@ -158,8 +160,9 @@ class Reference:
         self.conditioned(result, form, word, it_state, thumb)
         return result
 
-    def operands(self, isa: str, word: int, it_state: int,
-                 features: set[str]) -> tuple[Expected, dict[str, object]]:
+    def operands(
+        self, isa: str, word: int, it_state: int, features: set[str]
+    ) -> tuple[Expected, dict[str, object]]:
         """The decode result and the Decode pseudocode's variables as Python
         values (integers, booleans and enumerator names)."""
         self.last = None
@@ -176,14 +179,33 @@ class Reference:
         return result, values
 
     @staticmethod
-    def conditioned(result: Expected, form: tm.FormModel, word: int,
-                    it_state: int, thumb: bool) -> None:
+    def conditioned(
+        result: Expected, form: tm.FormModel, word: int, it_state: int, thumb: bool
+    ) -> None:
         if result.status == "undefined" or not form.conditional:
             return
         if form.cond_low is not None:
             result.cond = word >> form.cond_low & 0xF
         elif thumb and it_state & 0xF:
             result.cond = it_state >> 4
+
+
+def executes_although_unpredictable(form: str, ev) -> bool:
+    """The UNPREDICTABLE encodings that execute; decode.cpp says why."""
+    if form == "CMP_r_T2":
+        return all(evaluator.to_int(ev.locals[name]) < 8 for name in ("n", "m"))
+    if form not in ("STM_T2", "STMDB_T1", "LDM_T2", "LDMDB_T1"):
+        return False
+    n = evaluator.to_int(ev.locals["n"])
+    registers = evaluator.to_int(ev.locals["registers"])
+    if registers.bit_count() != 1 or n == 15 or registers >> 13 & 1:
+        return False
+    if ev.locals["wback"] and registers >> n & 1:
+        return False
+    pc = registers >> 15 & 1
+    if form.startswith("STM"):
+        return not pc
+    return not (pc and ev.it_active and not ev.it_last)
 
 
 def reserved_hint_violation(isa: str, word: int) -> bool:
@@ -193,7 +215,8 @@ def reserved_hint_violation(isa: str, word: int) -> bool:
         return word >> 28 != 0xF and word >> 20 & 0xFF == 0x32 and word >> 12 & 0xF != 0xF
     if isa == "T32":
         return word >> 20 == 0xF3A and (
-            word >> 16 & 0xF != 0xF or bool(word >> 13 & 1) or bool(word >> 8 & 0xF))
+            word >> 16 & 0xF != 0xF or bool(word >> 13 & 1) or bool(word >> 8 & 0xF)
+        )
     return False
 
 

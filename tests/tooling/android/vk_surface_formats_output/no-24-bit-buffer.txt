@@ -1,0 +1,36 @@
+  3 formats: 37/0 43/0 4/0
+PASS api10
+  3 formats: 37/0 43/0 4/0
+PASS api10-no-app-info
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
+  3 formats: 37/0 43/0 4/0
+PASS api10-properties2
+  3 formats: 37/0 43/0 4/0
+PASS api10-formats2
+  39 formats: 37/0 37/1000104001 37/1000104003 37/1000104004 37/1000104005 37/1000104006 37/1000104007 37/1000104008 37/1000104010 37/1000104011 37/1000104012 37/1000104013 37/1000104003 43/0 43/1000104001 43/1000104003 43/1000104004 43/1000104005 43/1000104006 43/1000104007 43/1000104008 43/1000104010 43/1000104011 43/1000104012 43/1000104013 43/1000104003 4/0 4/1000104001 4/1000104003 4/1000104004 4/1000104005 4/1000104006 4/1000104007 4/1000104008 4/1000104010 4/1000104011 4/1000104012 4/1000104013 4/1000104003
+PASS api10-colorspace
+  3 formats: 37/0 43/0 4/0
+PASS api10-surfaceless
+  calling vkGetPhysicalDeviceFeatures2
+FAIL api10-queries: the process died on signal 11
+  calling vkGetPhysicalDeviceFeatures2
+  calling vkGetPhysicalDeviceProperties2
+  calling vkGetPhysicalDeviceFormatProperties2
+  calling vkGetPhysicalDeviceImageFormatProperties2
+  calling vkGetPhysicalDeviceQueueFamilyProperties2
+  calling vkGetPhysicalDeviceMemoryProperties2
+  calling vkGetPhysicalDeviceSparseImageFormatProperties2
+  7 of the seven queries offered
+  3 formats: 37/0 43/0 4/0
+PASS api11
+FAIL buffer-offered: no GPU-only R8G8B8_UNORM buffer is offered, so the loader asks the driver about no 24-bit image
+PASS same-formats
+FAIL: 10 checks, 2 failed
+kernarium-exit=1

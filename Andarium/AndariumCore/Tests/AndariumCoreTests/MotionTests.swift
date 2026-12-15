@@ -2,6 +2,7 @@
 
 import Darwin
 import Foundation
+import GuestHostCoreTestSupport
 import Testing
 @testable import AndariumCore
 import AndariumCoreTestSupport

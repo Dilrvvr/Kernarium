@@ -6,6 +6,7 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -26,9 +27,7 @@ VERIFY_RECEIPT = METADATA / "verify-receipt.py"
 RECEIPT = REPO_ROOT / "tests/integration/gpu/vulkan_cts_receipt.json"
 SEALER_PATH = METADATA / "seal-in-vm.py"
 
-SEALER_SPEC = importlib.util.spec_from_file_location(
-    "vulkan_rootfs_sealer", SEALER_PATH
-)
+SEALER_SPEC = importlib.util.spec_from_file_location("vulkan_rootfs_sealer", SEALER_PATH)
 assert SEALER_SPEC is not None and SEALER_SPEC.loader is not None
 sealer = importlib.util.module_from_spec(SEALER_SPEC)
 sys.modules[SEALER_SPEC.name] = sealer
@@ -59,15 +58,23 @@ def mesa_install_fixture(build_name: str = "mesa", wrap_mode: str = "nodownload"
         info_root.mkdir(parents=True)
         protocol = build.parent / "venus-protocol"
         protocol.mkdir()
-        info = {"error": False, "directories": {
-            "source": str(source), "build": str(build), "info": str(info_root),
-        }}
+        info = {
+            "error": False,
+            "directories": {
+                "source": str(source),
+                "build": str(build),
+                "info": str(info_root),
+            },
+        }
         (info_root / "meson-info.json").write_text(json.dumps(info))
-        options = {**sealer.EXPECTED_MESA_BUILD_OPTIONS, "wrap_mode": wrap_mode,
-                   "venus-protocol-dir": str(protocol)}
-        (info_root / "intro-buildoptions.json").write_text(json.dumps([
-            {"name": name, "value": value} for name, value in options.items()
-        ]))
+        options = {
+            **sealer.EXPECTED_MESA_BUILD_OPTIONS,
+            "wrap_mode": wrap_mode,
+            "venus-protocol-dir": str(protocol),
+        }
+        (info_root / "intro-buildoptions.json").write_text(
+            json.dumps([{"name": name, "value": value} for name, value in options.items()])
+        )
         introspection = {"installed": {}, "install_plan": {"targets": {}, "data": {}}}
         runtime = {}
         commands = []
@@ -100,8 +107,16 @@ def mesa_install_fixture(build_name: str = "mesa", wrap_mode: str = "nodownload"
                 for path, payload in compile_updates.items():
                     path.write_bytes(payload)
             else:
-                assert command[:8] == ["meson", "install", "-C", str(build),
-                                       "--no-rebuild", "--tags", "runtime", "--destdir"]
+                assert command[:8] == [
+                    "meson",
+                    "install",
+                    "-C",
+                    str(build),
+                    "--no-rebuild",
+                    "--tags",
+                    "runtime",
+                    "--destdir",
+                ]
                 canonical = Path(command[8])
                 for relative in runtime:
                     target = canonical / relative
@@ -116,8 +131,10 @@ def mesa_install_fixture(build_name: str = "mesa", wrap_mode: str = "nodownload"
             assert command == ["meson", "introspect", "--installed", "--install-plan", str(build)]
             return json.dumps(introspection)
 
-        with patch.object(sealer, "run", side_effect=run), \
-                patch.object(sealer, "output", side_effect=output):
+        with (
+            patch.object(sealer, "run", side_effect=run),
+            patch.object(sealer, "output", side_effect=output),
+        ):
             yield source, build, stage, info, introspection, runtime, commands, compile_updates
 
 
@@ -129,14 +146,20 @@ def cts_build_fixture(include_opengl_cts: bool = False):
         source.mkdir(parents=True)
         build.mkdir(parents=True)
         cache = build / "CMakeCache.txt"
-        cache.write_text("\n".join((
-            f"CMAKE_HOME_DIRECTORY:INTERNAL={source}",
-            f"CMAKE_CACHEFILE_DIR:INTERNAL={build}",
-            "DE_CPU:UNINITIALIZED=DE_CPU_ARM_64",
-            "DEQP_TARGET:STRING=default",
-            "CMAKE_BUILD_TYPE:STRING=Release",
-            "SELECTED_BUILD_TARGETS:STRING=" + ("deqp-vk;glcts" if include_opengl_cts else "deqp-vk"),
-        )) + "\n")
+        cache.write_text(
+            "\n".join(
+                (
+                    f"CMAKE_HOME_DIRECTORY:INTERNAL={source}",
+                    f"CMAKE_CACHEFILE_DIR:INTERNAL={build}",
+                    "DE_CPU:UNINITIALIZED=DE_CPU_ARM_64",
+                    "DEQP_TARGET:STRING=default",
+                    "CMAKE_BUILD_TYPE:STRING=Release",
+                    "SELECTED_BUILD_TARGETS:STRING="
+                    + ("deqp-vk;glcts" if include_opengl_cts else "deqp-vk"),
+                )
+            )
+            + "\n"
+        )
         release = "vulkan-cts-1.4.6.2-2-g" + "a" * 40
         binaries = [build / "external/vulkancts/modules/vulkan/deqp-vk"]
         if include_opengl_cts:
@@ -154,12 +177,21 @@ def cts_build_fixture(include_opengl_cts: bool = False):
         def git(repository, *arguments):
             commands.append(("git", repository, *arguments))
             assert repository == source
-            assert arguments == ("describe", "--tags", "--long", "--abbrev=40",
-                                 "--match", "vulkan-cts-*", "HEAD")
+            assert arguments == (
+                "describe",
+                "--tags",
+                "--long",
+                "--abbrev=40",
+                "--match",
+                "vulkan-cts-*",
+                "HEAD",
+            )
             return release
 
-        with patch.object(sealer, "output", side_effect=output), \
-                patch.object(sealer, "git", side_effect=git):
+        with (
+            patch.object(sealer, "output", side_effect=output),
+            patch.object(sealer, "git", side_effect=git),
+        ):
             yield source, build, cache, binaries, release, commands
 
 
@@ -173,14 +205,19 @@ def protocol_build_fixture():
         (sdk / "registry/vk.xml").write_text("pinned registry")
         info_root = build / "meson-info"
         info_root.mkdir(parents=True)
-        info = {"error": False, "directories": {
-            "source": str(source), "build": str(build), "info": str(info_root),
-        }}
+        info = {
+            "error": False,
+            "directories": {
+                "source": str(source),
+                "build": str(build),
+                "info": str(info_root),
+            },
+        }
         options = {"wrap_mode": "nodownload", "vulkan-headers-dir": str(sdk)}
         (info_root / "meson-info.json").write_text(json.dumps(info))
-        (info_root / "intro-buildoptions.json").write_text(json.dumps([
-            {"name": name, "value": value} for name, value in options.items()
-        ]))
+        (info_root / "intro-buildoptions.json").write_text(
+            json.dumps([{"name": name, "value": value} for name, value in options.items()])
+        )
         names = ("vn_protocol_driver.h", "vn_protocol_driver_command_buffer.h")
         for name in names:
             (build / name).write_text(name)
@@ -190,8 +227,11 @@ def protocol_build_fixture():
             command = [str(value) for value in arguments]
             commands.append(command)
             if command[:2] == ["meson", "setup"]:
-                assert command[3:] == [str(source), "--wrap-mode=nofallback",
-                                       f"-Dvulkan-headers-dir={sdk}"]
+                assert command[3:] == [
+                    str(source),
+                    "--wrap-mode=nofallback",
+                    f"-Dvulkan-headers-dir={sdk}",
+                ]
                 for name in names:
                     (Path(command[2]) / name).write_text(name)
             else:
@@ -208,9 +248,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             source, sdk, build, _, _, names, commands = fixture
             generation = sealer.verify_protocol_build(source.parent, source, sdk, build)
             self.assertEqual(generation["registry_sha256"], sealer.sha256(sdk / "registry/vk.xml"))
-            self.assertEqual(generation["driver_headers"], {
-                name: sealer.sha256(build / name) for name in names
-            })
+            self.assertEqual(
+                generation["driver_headers"], {name: sealer.sha256(build / name) for name in names}
+            )
             self.assertEqual([command[1] for command in commands], ["compile", "setup", "compile"])
 
     def test_protocol_build_rejects_foreign_configuration_before_compile(self) -> None:
@@ -222,9 +262,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                 else:
                     options["vulkan-headers-dir" if field == "sdk" else field] = "/"
                 (build / "meson-info/meson-info.json").write_text(json.dumps(info))
-                (build / "meson-info/intro-buildoptions.json").write_text(json.dumps([
-                    {"name": name, "value": value} for name, value in options.items()
-                ]))
+                (build / "meson-info/intro-buildoptions.json").write_text(
+                    json.dumps([{"name": name, "value": value} for name, value in options.items()])
+                )
                 with self.assertRaises(sealer.SealError):
                     sealer.verify_protocol_build(source.parent, source, sdk, build)
                 self.assertEqual(commands, [])
@@ -252,44 +292,80 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             return f"diff --git a/{path} b/{path if destination is None else destination}\n"
 
         source_verifier.verify_generated_ownership(
-            entry("src/kosmickrisp/libkk/libkk.spv") + entry("src/poly/cl/libpoly.spv"), "Mesa")
+            entry("src/kosmickrisp/libkk/libkk.spv") + entry("src/poly/cl/libpoly.spv"), "Mesa"
+        )
         source_verifier.verify_generated_ownership(entry("src/old.c", "src/new.c"), "Mesa")
         for path in ("libkk.spv", "test_spirv.hpp", "test_spirv.h"):
-            with self.subTest(path=path), self.assertRaisesRegex(
-                    source_verifier.VerificationError, "repeats a generated file"):
+            with (
+                self.subTest(path=path),
+                self.assertRaisesRegex(
+                    source_verifier.VerificationError, "repeats a generated file"
+                ),
+            ):
                 source_verifier.verify_generated_ownership(entry(path) * 2, "Mesa")
-        for payload in (entry("old.spv", "new.spv") + entry("old.spv"),
-                        entry("old.spv", "new.spv") + entry("new.spv")):
-            with self.subTest(payload=payload), self.assertRaisesRegex(
-                    source_verifier.VerificationError, "repeats a generated file"):
+        for payload in (
+            entry("old.spv", "new.spv") + entry("old.spv"),
+            entry("old.spv", "new.spv") + entry("new.spv"),
+        ):
+            with (
+                self.subTest(payload=payload),
+                self.assertRaisesRegex(
+                    source_verifier.VerificationError, "repeats a generated file"
+                ),
+            ):
                 source_verifier.verify_generated_ownership(payload, "Mesa")
-        for path, prefix in (("src/virtio/venus-protocol/vn_protocol_driver.h", "src/virtio/venus-protocol/"),
-                             ("xmls/vk.xml", "xmls/vk.xml"),
-                             ("include/vulkan/vulkan_core.h", "include/vulkan/")):
-            for source, destination in ((path, path), (path, "src/renamed.h"),
-                                        ("src/renamed.h", path)):
-                with self.subTest(source=source, destination=destination), self.assertRaisesRegex(
-                        source_verifier.VerificationError, "build-only generated input"):
+        for path, prefix in (
+            ("src/virtio/venus-protocol/vn_protocol_driver.h", "src/virtio/venus-protocol/"),
+            ("xmls/vk.xml", "xmls/vk.xml"),
+            ("include/vulkan/vulkan_core.h", "include/vulkan/"),
+        ):
+            for source, destination in (
+                (path, path),
+                (path, "src/renamed.h"),
+                ("src/renamed.h", path),
+            ):
+                with (
+                    self.subTest(source=source, destination=destination),
+                    self.assertRaisesRegex(
+                        source_verifier.VerificationError, "build-only generated input"
+                    ),
+                ):
                     source_verifier.verify_generated_ownership(
-                        entry(source, destination), "protocol", (prefix,))
-        for header in ('diff --git "a/xmls/vk.xml" "b/xmls/vk.xml"',
-                       'diff --git "a/path with spaces" b/plain',
-                       'diff --git a/plain "b/path with spaces"',
-                       'diff --git a/path with spaces b/path with spaces',
-                       r'diff --git "a/path\\name" "b/path\\name"',
-                       "diff --git a/plain b/plain trailing", "diff --cc plain",
-                       "diff --combined plain", "diff --git a/plain"):
-            with self.subTest(header=header), self.assertRaisesRegex(
-                    source_verifier.VerificationError, "unsupported or quoted diff header"):
-                source_verifier.verify_generated_ownership(header + "\n", "protocol", ("xmls/vk.xml",))
+                        entry(source, destination), "protocol", (prefix,)
+                    )
+        for header in (
+            'diff --git "a/xmls/vk.xml" "b/xmls/vk.xml"',
+            'diff --git "a/path with spaces" b/plain',
+            'diff --git a/plain "b/path with spaces"',
+            "diff --git a/path with spaces b/path with spaces",
+            r'diff --git "a/path\\name" "b/path\\name"',
+            "diff --git a/plain b/plain trailing",
+            "diff --cc plain",
+            "diff --combined plain",
+            "diff --git a/plain",
+        ):
+            with (
+                self.subTest(header=header),
+                self.assertRaisesRegex(
+                    source_verifier.VerificationError, "unsupported or quoted diff header"
+                ),
+            ):
+                source_verifier.verify_generated_ownership(
+                    header + "\n", "protocol", ("xmls/vk.xml",)
+                )
 
     def test_cts_build_reads_the_release_without_rebuilding(self) -> None:
         for combined in (False, True):
             with self.subTest(combined=combined), cts_build_fixture(combined) as fixture:
                 source, build, _, binaries, release, commands = fixture
-                self.assertEqual(sealer.verify_cts_build(
-                    source, build, include_opengl_cts=combined,
-                ), release)
+                self.assertEqual(
+                    sealer.verify_cts_build(
+                        source,
+                        build,
+                        include_opengl_cts=combined,
+                    ),
+                    release,
+                )
                 self.assertEqual(len(commands), 1 + len(binaries))
 
     def test_cts_build_rejects_foreign_source_and_build_before_readback(self) -> None:
@@ -298,10 +374,12 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                 with self.subTest(key=key, replacement=replacement), cts_build_fixture() as fixture:
                     source, build, cache, _, _, commands = fixture
                     lines = cache.read_text().splitlines()
-                    cache.write_text("\n".join(
-                        key + "=" + replacement if line.startswith(key + "=") else line
-                        for line in lines
-                    ))
+                    cache.write_text(
+                        "\n".join(
+                            key + "=" + replacement if line.startswith(key + "=") else line
+                            for line in lines
+                        )
+                    )
                     with self.assertRaisesRegex(sealer.SealError, "source/build"):
                         sealer.verify_cts_build(source, build, include_opengl_cts=False)
                     self.assertEqual(commands, [])
@@ -315,7 +393,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
         ):
             with self.subTest(replacement=replacement), cts_build_fixture() as fixture:
                 source, build, cache, _, _, commands = fixture
-                cache.write_text(cache.read_text().replace("DEQP_TARGET:STRING=default", replacement))
+                cache.write_text(
+                    cache.read_text().replace("DEQP_TARGET:STRING=default", replacement)
+                )
                 with self.assertRaises(sealer.SealError):
                     sealer.verify_cts_build(source, build, include_opengl_cts=False)
                 self.assertEqual(commands, [])
@@ -324,9 +404,12 @@ class VulkanGuestRootfsTests(unittest.TestCase):
         with cts_build_fixture(True) as fixture:
             source, build, _, binaries, release, _ = fixture
             for binary in binaries:
-                for invalid in ("missing\n", release + "-dirty\n",
-                                release.replace("a" * 40, "b" * 40) + "\n",
-                                release + "\n" + release.replace("-2-g", "-1-g") + "\n"):
+                for invalid in (
+                    "missing\n",
+                    release + "-dirty\n",
+                    release.replace("a" * 40, "b" * 40) + "\n",
+                    release + "\n" + release.replace("-2-g", "-1-g") + "\n",
+                ):
                     with self.subTest(binary=binary.name, invalid=invalid):
                         binary.write_text(invalid)
                         with self.assertRaisesRegex(sealer.SealError, "release"):
@@ -347,15 +430,11 @@ class VulkanGuestRootfsTests(unittest.TestCase):
 
     def test_hand_edited_series_is_rejected_before_build(self) -> None:
         def unlisted(directory: Path) -> None:
-            (directory / "stray.patch").write_bytes(
-                next(directory.glob("*.patch")).read_bytes()
-            )
+            (directory / "stray.patch").write_bytes(next(directory.glob("*.patch")).read_bytes())
 
         def not_exported(directory: Path) -> None:
             patch_file = next(directory.glob("*.patch"))
-            patch_file.write_bytes(
-                patch_file.read_bytes().replace(b"From 0000", b"From 1111", 1)
-            )
+            patch_file.write_bytes(patch_file.read_bytes().replace(b"From 0000", b"From 1111", 1))
 
         for name, tamper, message in (
             ("unlisted", unlisted, "patch files differ"),
@@ -390,7 +469,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             def git(*arguments: str) -> str:
                 return subprocess.run(
                     ("git", "-C", str(repository), *arguments),
-                    check=True, text=True, stdout=subprocess.PIPE,
+                    check=True,
+                    text=True,
+                    stdout=subprocess.PIPE,
                 ).stdout.strip()
 
             git("init", "--quiet")
@@ -411,8 +492,10 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                 "release_object": "-",
                 "series": "patches/mesa/series.tsv",
             }
-            for tree, accepted in ((git("rev-parse", "HEAD^{tree}"), True),
-                                   (row["base_tree"], False)):
+            for tree, accepted in (
+                (git("rev-parse", "HEAD^{tree}"), True),
+                (row["base_tree"], False),
+            ):
                 (series / "series.tsv").write_text(f"tree\t{tree}\n")
                 with self.subTest(accepted=accepted):
                     if accepted:
@@ -436,8 +519,12 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             canonical = root / "canonical"
             generated.mkdir()
             canonical.mkdir(parents=True)
-            names = ("vn_protocol_driver.h", "vn_protocol_driver_device.h",
-                     "vn_protocol_driver_info.h", "vn_protocol_driver_command_buffer.h")
+            names = (
+                "vn_protocol_driver.h",
+                "vn_protocol_driver_device.h",
+                "vn_protocol_driver_info.h",
+                "vn_protocol_driver_command_buffer.h",
+            )
             for name in names:
                 (generated / name).write_text(name)
                 (canonical / name).write_text(name)
@@ -502,11 +589,16 @@ class VulkanGuestRootfsTests(unittest.TestCase):
         for name, wrap_mode in (("mesa", "nodownload"), ("mesa-custom", "nofallback")):
             with self.subTest(build=name), mesa_install_fixture(name, wrap_mode) as fixture:
                 source, build, stage, _, _, runtime, commands, _ = fixture
-                argv = sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
-                self.assertEqual(argv[:5], ["meson", "setup", str(build), str(source),
-                                            f"--wrap-mode={wrap_mode}"])
-                self.assertEqual([command[1] for command in commands],
-                                 ["compile", "introspect", "install"])
+                argv = sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
+                self.assertEqual(
+                    argv[:5],
+                    ["meson", "setup", str(build), str(source), f"--wrap-mode={wrap_mode}"],
+                )
+                self.assertEqual(
+                    [command[1] for command in commands], ["compile", "introspect", "install"]
+                )
                 library = "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"
                 self.assertNotEqual(runtime[library].read_bytes(), (stage / library).read_bytes())
 
@@ -519,19 +611,26 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                 info["directories"][name] = str(other)
                 (build / "meson-info/meson-info.json").write_text(json.dumps(info))
                 with self.assertRaisesRegex(sealer.SealError, f"Mesa {name} directory differs"):
-                    sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                    sealer.verify_mesa_build_stage(
+                        source, build, stage, build.parent / "venus-protocol"
+                    )
                 self.assertEqual(commands, [])
 
     def test_mesa_binding_rejects_online_build_before_compile(self) -> None:
         with mesa_install_fixture() as fixture:
             source, build, stage, _, _, _, commands, _ = fixture
-            options = {**sealer.EXPECTED_MESA_BUILD_OPTIONS, "wrap_mode": "default",
-                       "venus-protocol-dir": str(build.parent / "venus-protocol")}
-            (build / "meson-info/intro-buildoptions.json").write_text(json.dumps([
-                {"name": name, "value": value} for name, value in options.items()
-            ]))
+            options = {
+                **sealer.EXPECTED_MESA_BUILD_OPTIONS,
+                "wrap_mode": "default",
+                "venus-protocol-dir": str(build.parent / "venus-protocol"),
+            }
+            (build / "meson-info/intro-buildoptions.json").write_text(
+                json.dumps([{"name": name, "value": value} for name, value in options.items()])
+            )
             with self.assertRaisesRegex(sealer.SealError, "offline wrap mode"):
-                sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
             self.assertEqual(commands, [])
 
     def test_mesa_binding_rejects_stale_runtime_stage(self) -> None:
@@ -539,7 +638,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             source, build, stage, _, _, _, _, _ = fixture
             (stage / "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so").write_bytes(b"old driver")
             with self.assertRaisesRegex(sealer.SealError, "staged runtime differs"):
-                sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
 
     def test_mesa_binding_rejects_missing_or_foreign_protocol_before_compile(self) -> None:
         for value in (None, "relative", "/"):
@@ -552,7 +653,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                         option["value"] = value
                 path.write_text(json.dumps(options))
                 with self.assertRaisesRegex(sealer.SealError, "Mesa protocol directory"):
-                    sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                    sealer.verify_mesa_build_stage(
+                        source, build, stage, build.parent / "venus-protocol"
+                    )
                 self.assertEqual(commands, [])
 
     def test_mesa_binding_retains_exact_stage_inventory(self) -> None:
@@ -566,7 +669,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
                     link.unlink()
                     link.symlink_to("unrelated.so")
                 with self.assertRaisesRegex(sealer.SealError, "install .* inventory changed"):
-                    sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                    sealer.verify_mesa_build_stage(
+                        source, build, stage, build.parent / "venus-protocol"
+                    )
 
     def test_mesa_binding_synchronizes_same_path_topic_updates(self) -> None:
         with mesa_install_fixture() as fixture:
@@ -574,10 +679,13 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             library = "usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"
             updates[runtime[library]] = b"newly compiled topic"
             with self.assertRaisesRegex(sealer.SealError, "staged runtime differs"):
-                sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
             self.assertEqual(runtime[library].read_bytes(), b"newly compiled topic")
-            self.assertEqual([command[1] for command in commands],
-                             ["compile", "introspect", "install"])
+            self.assertEqual(
+                [command[1] for command in commands], ["compile", "introspect", "install"]
+            )
 
     def test_mesa_binding_rejects_incomplete_runtime_mapping(self) -> None:
         with mesa_install_fixture() as fixture:
@@ -585,7 +693,9 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             library = str(runtime["usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"])
             del introspection["install_plan"]["targets"][library]
             with self.assertRaisesRegex(sealer.SealError, "runtime install mapping changed"):
-                sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
 
     def test_mesa_binding_rejects_foreign_runtime_output(self) -> None:
         with mesa_install_fixture() as fixture:
@@ -594,10 +704,13 @@ class VulkanGuestRootfsTests(unittest.TestCase):
             foreign = build.parent / "foreign.so"
             foreign.write_bytes(b"foreign")
             introspection["installed"][str(foreign)] = introspection["installed"].pop(library)
-            introspection["install_plan"]["targets"][str(foreign)] = \
-                introspection["install_plan"]["targets"].pop(library)
+            introspection["install_plan"]["targets"][str(foreign)] = introspection["install_plan"][
+                "targets"
+            ].pop(library)
             with self.assertRaisesRegex(sealer.SealError, "outside its authenticated source/build"):
-                sealer.verify_mesa_build_stage(source, build, stage, build.parent / "venus-protocol")
+                sealer.verify_mesa_build_stage(
+                    source, build, stage, build.parent / "venus-protocol"
+                )
 
     def test_gl_sealer_derives_only_xml_referenced_scope_and_checks_runner(self) -> None:
         import test_run_vk_gl_cts as fixtures
@@ -734,9 +847,7 @@ class GuestRuntimeArchitectureTests(unittest.TestCase):
         profile = sealer.architecture_profile("arm64")
         self.assertEqual(sealer.DEFAULT_ARCHITECTURE, "arm64")
         self.assertEqual(profile["mesa_stage_files"], sealer.EXPECTED_MESA_STAGE_FILES)
-        self.assertEqual(
-            profile["mesa_stage_symlinks"], sealer.EXPECTED_MESA_STAGE_SYMLINKS
-        )
+        self.assertEqual(profile["mesa_stage_symlinks"], sealer.EXPECTED_MESA_STAGE_SYMLINKS)
         self.assertEqual(profile["mesa_guest_symlinks"], sealer.MESA_GUEST_SYMLINKS)
         self.assertEqual(profile["mesa_elf_stage_files"], sealer.MESA_ELF_STAGE_FILES)
         self.assertEqual(profile["mesa_options"], sealer.MESA_OPTIONS)
@@ -803,6 +914,8 @@ class GuestRuntimeImporterTests(unittest.TestCase):
                     "artifact": importer.ARTIFACT,
                     "architecture": {"debian": "amd64"},
                     "mesa": {"portability_driver": False, "files": []},
+                    "protocol": {"base_commit": "c" * 40},
+                    "vulkan_headers": {"base_commit": "a" * 40, "base_tree": "b" * 40},
                     "vulkan_loader": {
                         "runtime": {
                             "path": "/usr/lib/x86_64-linux-gnu/libvulkan_virtio.so",
@@ -844,6 +957,37 @@ class GuestRuntimeImporterTests(unittest.TestCase):
             receipt.write_text(json.dumps(value), encoding="utf-8")
             with self.assertRaisesRegex(importer.RuntimeImportError, "portability driver"):
                 importer.install(source, receipt, target, "amd64")
+
+    def test_the_installed_record_names_the_headers_the_receipt_names(self) -> None:
+        """The headers the runtime was built against are part of what the image records, not only the loader's."""
+        with tempfile.TemporaryDirectory() as temporary:
+            source, receipt, target = self.fixture(Path(temporary))
+            value = json.loads(receipt.read_text(encoding="utf-8"))
+            value["vulkan_loader"]["runtime"]["sha256"] = hashlib.sha256(b"driver").hexdigest()
+            receipt.write_text(json.dumps(value), encoding="utf-8")
+            done = subprocess.CompletedProcess([], 0, stdout="")
+            with patch.object(importer.subprocess, "run", return_value=done):
+                importer.install(source, receipt, target, "amd64")
+            recorded = json.loads(
+                (target / importer.METADATA.lstrip("/")).read_text(encoding="utf-8")
+            )
+        self.assertEqual(recorded["vulkan_headers"], value["vulkan_headers"])
+
+    def test_rejects_a_receipt_that_names_no_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source, receipt, target = self.fixture(Path(temporary))
+            value = json.loads(receipt.read_text(encoding="utf-8"))
+            for broken in (None, [], "headers"):
+                with self.subTest(broken=broken):
+                    value.pop("vulkan_headers", None)
+                    if broken is not None:
+                        value["vulkan_headers"] = broken
+                    receipt.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(
+                        importer.RuntimeImportError, "names no Vulkan headers"
+                    ):
+                        importer.install(source, receipt, target, "amd64")
+                    self.assertEqual(list(target.rglob("*")), [])
 
     def test_rejects_an_unnormalized_guest_path(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

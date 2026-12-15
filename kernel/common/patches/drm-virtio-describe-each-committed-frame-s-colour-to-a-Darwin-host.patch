@@ -1,0 +1,858 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:44:06 +0900
+Subject: [PATCH] drm/virtio: describe each committed frame's colour to a
+ Darwin host
+
+A Darwin UML host cannot tell what colours a committed frame holds, so
+it offers one sRGB EDID. Negotiate two private features with it, behind
+DRM_VIRTIO_GPU_UML_COLOR (default n): VIRTIO_GPU_F_UML_COLOR (bit 22)
+and VIRTIO_GPU_F_UML_SCANOUT_10BIT (bit 21, valid only with the first).
+With the first, each connector gets the Colorspace property (Default,
+BT709_YCC, BT2020_RGB, DCI-P3_RGB_D65) and HDR_OUTPUT_METADATA, created
+before the first hotplug, so a guest never sees a capability the host
+did not offer.
+
+An atomic commit that changes either value for a scanout, and the first
+commit after probe or after a suspend, queues
+VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION on the control queue before
+its own scanout update and flush, and the host applies it to the flushes
+that follow. A commit that changes nothing sends nothing. The host
+keeps the description through a suspend, and the first commit after a
+resume sends one again all the same. The PM notifier records the suspend
+and the count of resumes in one word, which a commit reads whole: a
+commit that races it sends without counting the description as sent. A
+description is recorded as sent before it is queued, so that the reply
+of a host that refuses it cannot come first, and one the host refuses is
+sent again with the next commit. The connector refuses metadata other
+than type 1 with an EOTF of 0 to 3.
+
+With the second feature the primary plane also lists XBGR2101010 and
+ABGR2101010 and scans them out as the private formats the host names for
+them. Without the features, or without the option, nothing changes for a
+guest.
+
+The wire declarations are kernel/common/gpu/virtio_gpu_uml.h in the
+owning Darwin host repository; drivers/gpu/drm/virtio/virtgpu_uml.h is a
+copy that its sync script checks, together with the codes it shares with
+include/uapi/linux/virtio_gpu.h.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/virtio/Kconfig           |  16 ++
+ drivers/gpu/drm/virtio/Makefile          |   2 +-
+ drivers/gpu/drm/virtio/virtgpu_color.c   | 316 +++++++++++++++++++++++
+ drivers/gpu/drm/virtio/virtgpu_display.c |  10 +-
+ drivers/gpu/drm/virtio/virtgpu_drv.c     |   4 +
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  50 ++++
+ drivers/gpu/drm/virtio/virtgpu_kms.c     |  24 ++
+ drivers/gpu/drm/virtio/virtgpu_plane.c   |  12 +
+ drivers/gpu/drm/virtio/virtgpu_uml.h     | 121 +++++++--
+ drivers/gpu/drm/virtio/virtgpu_vq.c      |  19 ++
+ 10 files changed, 557 insertions(+), 17 deletions(-)
+ create mode 100644 drivers/gpu/drm/virtio/virtgpu_color.c
+
+diff --git a/drivers/gpu/drm/virtio/Kconfig b/drivers/gpu/drm/virtio/Kconfig
+index fc884fb57b7eaf4217cbdf9277f79b89f5ab9021..f322c90ede7f4f6c9723a70d914c5552de0fceba 100644
+--- a/drivers/gpu/drm/virtio/Kconfig
++++ b/drivers/gpu/drm/virtio/Kconfig
+@@ -23,3 +23,19 @@ config DRM_VIRTIO_GPU_KMS
+ 	   required.
+ 
+ 	   If unsure, say Y.
++
++config DRM_VIRTIO_GPU_UML_COLOR
++	bool "Describe each committed frame's colour to a Darwin UML host"
++	depends on DRM_VIRTIO_GPU_KMS
++	help
++	   A Darwin UML host can offer an EDID with wide-colour or HDR blocks,
++	   and can take the colour of what the guest scans out. Say Y to
++	   negotiate that extension (VIRTIO_GPU_F_UML_COLOR and
++	   VIRTIO_GPU_F_UML_SCANOUT_10BIT). When the host offers it, each
++	   connector gets the Colorspace and HDR_OUTPUT_METADATA properties,
++	   every atomic commit that changes their values sends the host a
++	   description of the frames that follow, and the primary plane also
++	   lists XBGR2101010 and ABGR2101010 if the host takes 10-bit scanout.
++	   A host that does not offer the extension is unaffected.
++
++	   If unsure, say N.
+diff --git a/drivers/gpu/drm/virtio/Makefile b/drivers/gpu/drm/virtio/Makefile
+index be00cb75d7acfddf641d971e5f1881639f0679f3..2a80a990276d37d61181e6803880cad2f96dd9fb 100644
+--- a/drivers/gpu/drm/virtio/Makefile
++++ b/drivers/gpu/drm/virtio/Makefile
+@@ -8,6 +8,6 @@ virtio-gpu-y := virtgpu_drv.o virtgpu_kms.o virtgpu_gem.o virtgpu_vram.o \
+ 	virtgpu_display.o virtgpu_vq.o \
+ 	virtgpu_fence.o virtgpu_object.o virtgpu_debugfs.o virtgpu_plane.o \
+ 	virtgpu_ioctl.o virtgpu_prime.o virtgpu_trace_points.o virtgpu_submit.o \
+-	virtgpu_memory_report.o
++	virtgpu_memory_report.o virtgpu_color.o
+ 
+ obj-$(CONFIG_DRM_VIRTIO_GPU) += virtio-gpu.o
+diff --git a/drivers/gpu/drm/virtio/virtgpu_color.c b/drivers/gpu/drm/virtio/virtgpu_color.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0b1fea3921ccc141c4adbb5c3ddf4d4b900ea3a
+--- /dev/null
++++ b/drivers/gpu/drm/virtio/virtgpu_color.c
+@@ -0,0 +1,316 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The colour of what the guest scans out.
++ *
++ * A Darwin UML host that offers VIRTIO_GPU_F_UML_COLOR (see virtgpu_uml.h)
++ * can offer an EDID with wide-colour or HDR blocks, and takes a description
++ * of the frames a scanout shows. Each connector then has the Colorspace and
++ * HDR_OUTPUT_METADATA properties, the only ones a compositor sets for it,
++ * and an atomic commit that changes either queues the description before its
++ * own scanout update and flush. The host applies a description to every flush
++ * that follows it on the control queue, so a commit that changes nothing
++ * sends nothing.
++ *
++ * The host returns to the description of an sRGB SDR frame when its device is
++ * reset, which is a new probe and starts with nothing sent. It keeps the
++ * description through a suspend, as it keeps the requests it holds across
++ * one, and the first commit after a resume sends one all the same, so that a
++ * host that does not keep it is in step. A suspend is seen through the PM
++ * notifier, which runs after the tasks thaw. It keeps the suspend and the
++ * count of resumes in one word that a commit reads whole: a commit that
++ * races the notifier sends a description without counting it as sent, and the
++ * first commit after the notifier sends one again.
++ */
++
++#include <linux/atomic.h>
++#include <linux/hdmi.h>
++#include <linux/string.h>
++#include <linux/suspend.h>
++
++#include <drm/drm_atomic.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_print.h>
++
++#include "virtgpu_drv.h"
++
++/* DRM_MODE_COLORIMETRY_DEFAULT is always listed. */
++#define VIRTIO_GPU_COLORSPACES \
++	(BIT(DRM_MODE_COLORIMETRY_BT709_YCC) | \
++	 BIT(DRM_MODE_COLORIMETRY_BT2020_RGB) | \
++	 BIT(DRM_MODE_COLORIMETRY_DCI_P3_RGB_D65))
++
++static const uint32_t virtio_gpu_10bit_formats[
++	VIRTIO_GPU_COLOR_PLANE_FORMATS] = {
++	DRM_FORMAT_XBGR2101010,
++	DRM_FORMAT_ABGR2101010,
++};
++
++#define to_virtio_gpu_output_of_connector(x) \
++	container_of(x, struct virtio_gpu_output, conn)
++
++static int virtio_gpu_color_pm_event(struct notifier_block *nb,
++				     unsigned long event, void *unused)
++{
++	struct virtio_gpu_device *vgdev =
++		container_of(nb, struct virtio_gpu_device, color_pm_nb);
++	int old, new;
++
++	switch (event) {
++	case PM_SUSPEND_PREPARE:
++	case PM_HIBERNATION_PREPARE:
++		atomic_or(VIRTIO_GPU_COLOR_PM_SUSPENDED, &vgdev->color_pm);
++		break;
++	case PM_POST_SUSPEND:
++	case PM_POST_HIBERNATION:
++		/*
++		 * One store ends the suspend and counts the resume, so that a
++		 * commit on another CPU reads either the state before the
++		 * resume, which is suspended, or the whole state after it.
++		 */
++		old = atomic_read(&vgdev->color_pm);
++		do {
++			new = (old | VIRTIO_GPU_COLOR_PM_SUSPENDED) + 1;
++		} while (!atomic_try_cmpxchg(&vgdev->color_pm, &old, new));
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static void
++virtio_gpu_color_describe(const struct drm_connector_state *conn_state,
++			  uint32_t scanout_id,
++			  struct virtio_gpu_uml_set_scanout_description *body);
++
++void virtio_gpu_color_init(struct virtio_gpu_device *vgdev)
++{
++	uint32_t i;
++
++	if (!vgdev->has_uml_color)
++		return;
++
++	mutex_init(&vgdev->color_lock);
++	for (i = 0; i < vgdev->num_scanouts; i++)
++		virtio_gpu_color_describe(NULL, i,
++					  &vgdev->outputs[i].color_wanted);
++	atomic_set(&vgdev->color_pm, 0);
++	vgdev->color_pm_nb.notifier_call = virtio_gpu_color_pm_event;
++	register_pm_notifier(&vgdev->color_pm_nb);
++}
++
++void virtio_gpu_color_fini(struct virtio_gpu_device *vgdev)
++{
++	if (vgdev->has_uml_color)
++		unregister_pm_notifier(&vgdev->color_pm_nb);
++}
++
++void virtio_gpu_color_connector_init(struct virtio_gpu_device *vgdev,
++				     struct drm_connector *connector)
++{
++	if (!vgdev->has_uml_color)
++		return;
++
++	if (drm_mode_create_hdmi_colorspace_property(connector,
++						     VIRTIO_GPU_COLORSPACES)) {
++		DRM_ERROR("failed to create the Colorspace property\n");
++		return;
++	}
++	drm_connector_attach_colorspace_property(connector);
++	drm_connector_attach_hdr_output_metadata_property(connector);
++	drm_info(connector->dev,
++		 "[CONNECTOR:%d:%s] Colorspace and HDR_OUTPUT_METADATA attached, 10-bit scanout formats %s\n",
++		 connector->base.id, connector->name,
++		 vgdev->has_uml_scanout_10bit ? "offered" : "not offered");
++}
++
++/*
++ * The description carries the static metadata of CTA-861-G type 1 only, with
++ * the four EOTFs it names.
++ */
++int virtio_gpu_color_connector_check(struct drm_connector *connector,
++				     struct drm_atomic_state *state)
++{
++	struct drm_connector_state *new_state =
++		drm_atomic_get_new_connector_state(state, connector);
++	const struct hdr_output_metadata *metadata;
++
++	if (!new_state->hdr_output_metadata)
++		return 0;
++
++	metadata = new_state->hdr_output_metadata->data;
++	if (metadata->metadata_type != HDMI_STATIC_METADATA_TYPE1 ||
++	    metadata->hdmi_metadata_type1.metadata_type !=
++		    HDMI_STATIC_METADATA_TYPE1 ||
++	    metadata->hdmi_metadata_type1.eotf > HDMI_EOTF_BT_2100_HLG) {
++		drm_dbg_atomic(connector->dev,
++			       "[CONNECTOR:%d:%s] unsupported HDR metadata\n",
++			       connector->base.id, connector->name);
++		return -EINVAL;
++	}
++	return 0;
++}
++
++/* A connector state of NULL describes an sRGB SDR frame. */
++static void
++virtio_gpu_color_describe(const struct drm_connector_state *conn_state,
++			  uint32_t scanout_id,
++			  struct virtio_gpu_uml_set_scanout_description *body)
++{
++	memset(body, 0, sizeof(*body));
++	body->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION);
++	body->version = cpu_to_le32(VIRTIO_GPU_UML_DESCRIPTION_VERSION);
++	body->scanout_id = cpu_to_le32(scanout_id);
++	if (!conn_state)
++		return;
++	body->colorimetry = cpu_to_le32(conn_state->colorspace);
++
++	if (conn_state->hdr_output_metadata) {
++		const struct hdr_output_metadata *in =
++			conn_state->hdr_output_metadata->data;
++		const struct hdr_metadata_infoframe *frame =
++			&in->hdmi_metadata_type1;
++		struct virtio_gpu_uml_hdr_metadata *out = &body->metadata;
++		int i;
++
++		body->flags = cpu_to_le32(VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT);
++		out->metadata_type = cpu_to_le32(in->metadata_type);
++		out->eotf = frame->eotf;
++		out->static_metadata_type = frame->metadata_type;
++		for (i = 0; i < 3; i++) {
++			out->display_primaries[i][0] =
++				cpu_to_le16(frame->display_primaries[i].x);
++			out->display_primaries[i][1] =
++				cpu_to_le16(frame->display_primaries[i].y);
++		}
++		out->white_point[0] = cpu_to_le16(frame->white_point.x);
++		out->white_point[1] = cpu_to_le16(frame->white_point.y);
++		out->max_display_mastering_luminance =
++			cpu_to_le16(frame->max_display_mastering_luminance);
++		out->min_display_mastering_luminance =
++			cpu_to_le16(frame->min_display_mastering_luminance);
++		out->max_cll = cpu_to_le16(frame->max_cll);
++		out->max_fall = cpu_to_le16(frame->max_fall);
++	}
++}
++
++/*
++ * Called with color_lock held. The description is recorded as sent before the
++ * command is queued: the host can answer it, and refuse it, as soon as the
++ * queue shows it, and the reply that clears color_sent_valid must not be
++ * overwritten by a store that comes after it.
++ */
++static void virtio_gpu_color_send(struct virtio_gpu_device *vgdev,
++				  struct virtio_gpu_output *output)
++{
++	int pm = atomic_read(&vgdev->color_pm);
++	bool suspended = pm & VIRTIO_GPU_COLOR_PM_SUSPENDED;
++
++	if (!suspended && READ_ONCE(output->color_sent_valid) &&
++	    output->color_sent_pm == pm &&
++	    !memcmp(&output->color_wanted, &output->color_sent,
++		    sizeof(output->color_sent)))
++		return;
++
++	output->color_sent = output->color_wanted;
++	output->color_sent_pm = pm;
++	WRITE_ONCE(output->color_sent_valid, !suspended);
++	if (virtio_gpu_cmd_uml_set_scanout_description(vgdev, output,
++						       &output->color_wanted)) {
++		WRITE_ONCE(output->color_sent_valid, false);
++		return;
++	}
++	virtio_gpu_notify(vgdev);
++}
++
++/*
++ * Queues the description of every scanout this commit touches whose
++ * description the host does not hold. Runs before the commit's plane updates.
++ * A commit that has the scanout's connector sets the description from its
++ * state; one that has only the CRTC finds the last one. Connectors serialize
++ * their commits, so the last one is in step with the host.
++ */
++void virtio_gpu_color_commit(struct virtio_gpu_device *vgdev,
++			     struct drm_atomic_state *state)
++{
++	struct drm_connector_state *conn_state;
++	struct drm_crtc_state *crtc_state;
++	struct drm_connector *connector;
++	struct drm_crtc *crtc;
++	unsigned long touched = 0;
++	int i;
++
++	if (!vgdev->has_uml_color)
++		return;
++
++	mutex_lock(&vgdev->color_lock);
++	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
++		__set_bit(drm_crtc_to_virtio_gpu_output(crtc)->index, &touched);
++	for_each_new_connector_in_state(state, connector, conn_state, i) {
++		struct virtio_gpu_output *output =
++			to_virtio_gpu_output_of_connector(connector);
++
++		virtio_gpu_color_describe(conn_state, output->index,
++					  &output->color_wanted);
++		__set_bit(output->index, &touched);
++	}
++
++	for_each_set_bit(i, &touched, vgdev->num_scanouts)
++		virtio_gpu_color_send(vgdev, &vgdev->outputs[i]);
++	mutex_unlock(&vgdev->color_lock);
++}
++
++/* A refused description leaves the host with the one before it. */
++void virtio_gpu_color_description_reply(struct virtio_gpu_device *vgdev,
++					struct virtio_gpu_vbuffer *vbuf)
++{
++	struct virtio_gpu_output *output = vbuf->resp_cb_data;
++	struct virtio_gpu_ctrl_hdr *resp =
++		(struct virtio_gpu_ctrl_hdr *)vbuf->resp_buf;
++
++	if (le32_to_cpu(resp->type) >= VIRTIO_GPU_RESP_ERR_UNSPEC)
++		WRITE_ONCE(output->color_sent_valid, false);
++}
++
++bool virtio_gpu_color_is_scanout_format(struct virtio_gpu_device *vgdev,
++					uint32_t drm_fourcc)
++{
++	unsigned int i;
++
++	if (!vgdev->has_uml_scanout_10bit)
++		return false;
++	for (i = 0; i < ARRAY_SIZE(virtio_gpu_10bit_formats); i++)
++		if (virtio_gpu_10bit_formats[i] == drm_fourcc)
++			return true;
++	return false;
++}
++
++/* Gives the code of a 10-bit format, or returns false for any other. */
++bool virtio_gpu_color_translate_format(uint32_t drm_fourcc, uint32_t *format)
++{
++	switch (drm_fourcc) {
++	case DRM_FORMAT_XBGR2101010:
++		*format = VIRTIO_GPU_UML_FORMAT_R10G10B10X2_UNORM;
++		return true;
++	case DRM_FORMAT_ABGR2101010:
++		*format = VIRTIO_GPU_UML_FORMAT_R10G10B10A2_UNORM;
++		return true;
++	default:
++		return false;
++	}
++}
++
++/*
++ * Appends the 10-bit formats the host takes to a primary plane's list, which
++ * has room for VIRTIO_GPU_COLOR_PLANE_FORMATS more. Returns the new count.
++ */
++unsigned int virtio_gpu_color_add_plane_formats(struct virtio_gpu_device *vgdev,
++						uint32_t *formats,
++						unsigned int count)
++{
++	if (!vgdev->has_uml_scanout_10bit)
++		return count;
++
++	memcpy(formats + count, virtio_gpu_10bit_formats,
++	       sizeof(virtio_gpu_10bit_formats));
++	return count + ARRAY_SIZE(virtio_gpu_10bit_formats);
++}
+diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
+index 7c31ff32787d99f2b4df14bdbe3e9a199ba6f6f3..be0f75d0a30993ac1711d88d27fae2ae06fa4508 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_display.c
++++ b/drivers/gpu/drm/virtio/virtgpu_display.c
+@@ -234,6 +234,7 @@ static const struct drm_encoder_helper_funcs virtio_gpu_enc_helper_funcs = {
+ static const struct drm_connector_helper_funcs virtio_gpu_conn_helper_funcs = {
+ 	.get_modes    = virtio_gpu_conn_get_modes,
+ 	.mode_valid   = virtio_gpu_conn_mode_valid,
++	.atomic_check = virtio_gpu_color_connector_check,
+ };
+ 
+ static enum drm_connector_status virtio_gpu_conn_detect(
+@@ -295,6 +296,7 @@ static int vgdev_output_init(struct virtio_gpu_device *vgdev, int index)
+ 	drm_connector_helper_add(connector, &virtio_gpu_conn_helper_funcs);
+ 	if (vgdev->has_edid)
+ 		drm_connector_attach_edid_property(connector);
++	virtio_gpu_color_connector_init(vgdev, connector);
+ 
+ 	drm_simple_encoder_init(dev, encoder, DRM_MODE_ENCODER_VIRTUAL);
+ 	drm_encoder_helper_add(encoder, &virtio_gpu_enc_helper_funcs);
+@@ -316,7 +318,9 @@ virtio_gpu_user_framebuffer_create(struct drm_device *dev,
+ 	int ret;
+ 
+ 	if (mode_cmd->pixel_format != DRM_FORMAT_HOST_XRGB8888 &&
+-	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888)
++	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888 &&
++	    !virtio_gpu_color_is_scanout_format(dev->dev_private,
++						mode_cmd->pixel_format))
+ 		return ERR_PTR(-ENOENT);
+ 
+ 	/* lookup object associated with res handle */
+@@ -359,11 +363,15 @@ static const struct drm_mode_config_funcs virtio_gpu_mode_funcs = {
+  * No scanout needs the wait: the host copies the frame when the driver
+  * flushes the resource, so nothing scans out the old framebuffer once the
+  * planes are programmed.
++ *
++ * The colour description goes first, so that it precedes the commit's scanout
++ * update and flush on the control queue.
+  */
+ static void virtio_gpu_commit_tail(struct drm_atomic_state *state)
+ {
+ 	struct drm_device *dev = state->dev;
+ 
++	virtio_gpu_color_commit(dev->dev_private, state);
+ 	drm_atomic_helper_commit_modeset_disables(dev, state);
+ 	drm_atomic_helper_commit_planes(dev, state, 0);
+ 	drm_atomic_helper_commit_modeset_enables(dev, state);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.c b/drivers/gpu/drm/virtio/virtgpu_drv.c
+index 86940e750941fc51d83d699e4ebeac326a1b3934..ec8bbfc1b605775be531740230534366b6b4c63f 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.c
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
+@@ -191,6 +191,10 @@ static unsigned int features[] = {
+ 	VIRTIO_GPU_F_RESOURCE_BLOB,
+ 	VIRTIO_GPU_F_CONTEXT_INIT,
+ 	VIRTIO_GPU_F_UML_MEMORY_REPORT,
++#ifdef CONFIG_DRM_VIRTIO_GPU_UML_COLOR
++	VIRTIO_GPU_F_UML_COLOR,
++	VIRTIO_GPU_F_UML_SCANOUT_10BIT,
++#endif
+ };
+ static struct virtio_driver virtio_gpu_driver = {
+ 	.feature_table = features,
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+index 02711d1ba129f4f5b8c60c3286db8c17da1fc698..93488a0e811281525651e435dd363f69ce29d8c3 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -27,6 +27,7 @@
+ #define VIRTIO_DRV_H
+ 
+ #include <linux/dma-direction.h>
++#include <linux/notifier.h>
+ #include <linux/virtio.h>
+ #include <linux/virtio_ids.h>
+ #include <linux/virtio_config.h>
+@@ -253,6 +254,19 @@ struct virtio_gpu_output {
+ 	int cur_x;
+ 	int cur_y;
+ 	bool needs_modeset;
++
++	/*
++	 * The colour description of the last commit that had this scanout's
++	 * connector, the one the host holds, and the
++	 * virtio_gpu_device.color_pm it was sent in. All are guarded by
++	 * virtio_gpu_device.color_lock, except that the reply to a description
++	 * the host refused clears color_sent_valid. The description is recorded
++	 * before it is queued, so that the reply cannot come first.
++	 */
++	struct virtio_gpu_uml_set_scanout_description color_wanted;
++	struct virtio_gpu_uml_set_scanout_description color_sent;
++	int color_sent_pm;
++	bool color_sent_valid;
+ };
+ #define drm_crtc_to_virtio_gpu_output(x) \
+ 	container_of(x, struct virtio_gpu_output, crtc)
+@@ -372,12 +386,25 @@ struct virtio_gpu_device {
+ 	bool has_host_visible;
+ 	bool has_context_init;
+ 	bool has_uml_memory_report;
++	bool has_uml_color;
++	bool has_uml_scanout_10bit;
+ 	struct virtio_shm_region host_visible_region;
+ 	struct drm_mm host_visible_mm;
+ 
+ 	struct work_struct config_changed_work;
+ 	struct virtio_gpu_memory_report memory_report;
+ 
++	/*
++	 * The suspend and the resumes as one word, which a commit reads whole:
++	 * VIRTIO_GPU_COLOR_PM_SUSPENDED is set from the start of a suspend
++	 * until its notifier has run after the resume, and the bits above it
++	 * count the resumes. Every commit sends a description while it is set,
++	 * and the first one after it sends one again.
++	 */
++	struct mutex color_lock;
++	struct notifier_block color_pm_nb;
++	atomic_t color_pm;
++
+ 	struct work_struct obj_free_work;
+ 	spinlock_t obj_free_lock;
+ 	struct list_head obj_free_list;
+@@ -492,6 +519,9 @@ int virtio_gpu_cmd_get_display_info(struct virtio_gpu_device *vgdev);
+ int virtio_gpu_cmd_get_capset_info(struct virtio_gpu_device *vgdev, int idx);
+ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
+ 				  u32 min_idle_ms, u64 min_bytes);
++int virtio_gpu_cmd_uml_set_scanout_description(struct virtio_gpu_device *vgdev,
++	struct virtio_gpu_output *output,
++	const struct virtio_gpu_uml_set_scanout_description *description);
+ int virtio_gpu_cmd_get_capset(struct virtio_gpu_device *vgdev,
+ 			      int idx, int version,
+ 			      struct virtio_gpu_drv_cap_cache **cache_p);
+@@ -642,6 +672,26 @@ void virtio_gpu_vram_unmap_dma_buf(struct device *dev,
+ int virtio_gpu_execbuffer_ioctl(struct drm_device *dev, void *data,
+ 				struct drm_file *file);
+ 
++/* virtgpu_color.c */
++#define VIRTIO_GPU_COLOR_PLANE_FORMATS 2
++#define VIRTIO_GPU_COLOR_PM_SUSPENDED 1
++void virtio_gpu_color_init(struct virtio_gpu_device *vgdev);
++void virtio_gpu_color_fini(struct virtio_gpu_device *vgdev);
++void virtio_gpu_color_connector_init(struct virtio_gpu_device *vgdev,
++				     struct drm_connector *connector);
++int virtio_gpu_color_connector_check(struct drm_connector *connector,
++				     struct drm_atomic_state *state);
++void virtio_gpu_color_commit(struct virtio_gpu_device *vgdev,
++			     struct drm_atomic_state *state);
++void virtio_gpu_color_description_reply(struct virtio_gpu_device *vgdev,
++					struct virtio_gpu_vbuffer *vbuf);
++bool virtio_gpu_color_is_scanout_format(struct virtio_gpu_device *vgdev,
++					uint32_t drm_fourcc);
++bool virtio_gpu_color_translate_format(uint32_t drm_fourcc, uint32_t *format);
++unsigned int virtio_gpu_color_add_plane_formats(struct virtio_gpu_device *vgdev,
++						uint32_t *formats,
++						unsigned int count);
++
+ /* virtgpu_memory_report.c */
+ void virtio_gpu_memory_report_init(struct virtio_gpu_device *vgdev);
+ int virtio_gpu_memory_report_register(struct virtio_gpu_device *vgdev);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+index 3a9782a618c0dd6748d1b99cedb43bce84a1766d..49e78b6d35659384a07d8e3d2b83508f07eac1a0 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
+@@ -210,6 +210,22 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_UML_MEMORY_REPORT))
+ 		vgdev->has_uml_memory_report = true;
+ 
++	/*
++	 * The bits are in the feature table only when the option is on, and
++	 * asking the core about one that is not in it is a bug.
++	 */
++	if (IS_ENABLED(CONFIG_DRM_VIRTIO_GPU_UML_COLOR) &&
++	    virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_UML_COLOR)) {
++		vgdev->has_uml_color = true;
++		if (virtio_has_feature(vgdev->vdev,
++				       VIRTIO_GPU_F_UML_SCANOUT_10BIT))
++			vgdev->has_uml_scanout_10bit = true;
++	} else if (IS_ENABLED(CONFIG_DRM_VIRTIO_GPU_UML_COLOR) &&
++		   virtio_has_feature(vgdev->vdev,
++				      VIRTIO_GPU_F_UML_SCANOUT_10BIT)) {
++		DRM_WARN("10-bit scanout offered without the colour description\n");
++	}
++
+ 	DRM_INFO("features: %cvirgl %cedid %cresource_blob %chost_visible",
+ 		 vgdev->has_virgl_3d    ? '+' : '-',
+ 		 vgdev->has_edid        ? '+' : '-',
+@@ -219,6 +235,10 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 	DRM_INFO("features: %ccontext_init %cmemory_report\n",
+ 		 vgdev->has_context_init ? '+' : '-',
+ 		 vgdev->has_uml_memory_report ? '+' : '-');
++	if (IS_ENABLED(CONFIG_DRM_VIRTIO_GPU_UML_COLOR))
++		DRM_INFO("features: %ccolor %cscanout_10bit\n",
++			 vgdev->has_uml_color ? '+' : '-',
++			 vgdev->has_uml_scanout_10bit ? '+' : '-');
+ 
+ 	ret = virtio_find_vqs(vgdev->vdev, 2, vqs, vqs_info, NULL);
+ 	if (ret) {
+@@ -243,6 +263,8 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 		DRM_INFO("KMS disabled\n");
+ 		vgdev->num_scanouts = 0;
+ 		vgdev->has_edid = false;
++		vgdev->has_uml_color = false;
++		vgdev->has_uml_scanout_10bit = false;
+ 		dev->driver_features &= ~(DRIVER_MODESET | DRIVER_ATOMIC);
+ 	} else {
+ 		DRM_INFO("number of scanouts: %d\n", num_scanouts);
+@@ -257,6 +279,7 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 		DRM_ERROR("modeset init failed\n");
+ 		goto err_scanouts;
+ 	}
++	virtio_gpu_color_init(vgdev);
+ 
+ 	virtio_device_ready(vgdev->vdev);
+ 
+@@ -302,6 +325,7 @@ void virtio_gpu_deinit(struct drm_device *dev)
+ {
+ 	struct virtio_gpu_device *vgdev = dev->dev_private;
+ 
++	virtio_gpu_color_fini(vgdev);
+ 	virtio_gpu_host_blob_unregister(vgdev);
+ 	virtio_gpu_memory_report_flush(vgdev);
+ 	flush_work(&vgdev->obj_free_work);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
+index 192327723bb9ad1e40c6742f5afa363498311fea..b1acdde536caa5994bbc665b0c3b6cb32490bdb5 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_plane.c
++++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
+@@ -45,6 +45,9 @@ uint32_t virtio_gpu_translate_format(uint32_t drm_fourcc)
+ {
+ 	uint32_t format;
+ 
++	if (virtio_gpu_color_translate_format(drm_fourcc, &format))
++		return format;
++
+ 	switch (drm_fourcc) {
+ 	case DRM_FORMAT_XRGB8888:
+ 		format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
+@@ -585,6 +588,8 @@ struct drm_plane *virtio_gpu_plane_init(struct virtio_gpu_device *vgdev,
+ 	struct drm_device *dev = vgdev->ddev;
+ 	const struct drm_plane_helper_funcs *funcs;
+ 	struct drm_plane *plane;
++	uint32_t wide_formats[ARRAY_SIZE(virtio_gpu_formats) +
++			      VIRTIO_GPU_COLOR_PLANE_FORMATS];
+ 	const uint32_t *formats;
+ 	int nformats;
+ 
+@@ -596,6 +601,13 @@ struct drm_plane *virtio_gpu_plane_init(struct virtio_gpu_device *vgdev,
+ 		formats = virtio_gpu_formats;
+ 		nformats = ARRAY_SIZE(virtio_gpu_formats);
+ 		funcs = &virtio_gpu_primary_helper_funcs;
++		if (vgdev->has_uml_scanout_10bit) {
++			memcpy(wide_formats, formats, sizeof(virtio_gpu_formats));
++			nformats = virtio_gpu_color_add_plane_formats(vgdev,
++								      wide_formats,
++								      nformats);
++			formats = wide_formats;
++		}
+ 	}
+ 
+ 	plane = drmm_universal_plane_alloc(dev, struct drm_plane, dev,
+diff --git a/drivers/gpu/drm/virtio/virtgpu_uml.h b/drivers/gpu/drm/virtio/virtgpu_uml.h
+index 6a11b4bd33a730311364e3ec107dfc480028fa80..5bcad0cf96dff641b0553eb3ffe3cf8c695f2eb5 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_uml.h
++++ b/drivers/gpu/drm/virtio/virtgpu_uml.h
+@@ -1,23 +1,48 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ /*
+- * Private Virtio-GPU memory-report extension.
++ * Private Virtio-GPU extensions of the Darwin host: the memory report and the
++ * frame colour description.
+  *
+- * The host GPU gives a guest a fixed device-memory budget that the guest's own
+- * memory accounting cannot see. This extension lets the host tell the guest
+- * kernel how much of the budget is in use and which guest processes hold it.
+- * It is negotiated with VIRTIO_GPU_F_UML_MEMORY_REPORT and used by the guest
+- * kernel alone: Mesa and libdrm never see it.
++ * Memory report. The host GPU gives a guest a fixed device-memory budget that
++ * the guest's own memory accounting cannot see. This extension lets the host
++ * tell the guest kernel how much of the budget is in use and which guest
++ * processes hold it. It is negotiated with VIRTIO_GPU_F_UML_MEMORY_REPORT and
++ * used by the guest kernel alone: Mesa and libdrm never see it.
+  *
+- * Bit 23 is the last device-specific feature bit (24 to 40 belong to the
+- * transports), and upstream's virtio_gpu.h uses 0 to 4. Command 0x0f00 and
+- * response 0x11f0 lie in no range upstream's header uses: its commands are
+- * 0x0100, 0x0200 and 0x0300 plus a few, its successes 0x1100 plus a few.
++ * Colour description. Without it the host cannot know what colours a
++ * committed frame holds, and it offers one sRGB EDID. VIRTIO_GPU_F_UML_COLOR
++ * lets the host offer an EDID with wide-colour or HDR blocks, and lets the
++ * guest kernel tell the host, with each atomic commit that changes it, the
++ * description of the frames that follow: the connector's Colorspace property
++ * and its HDR_OUTPUT_METADATA blob. The guest kernel creates those two
++ * properties only when the feature is negotiated, so a guest never sees a
++ * wide-colour or HDR capability the host did not offer. VIRTIO_GPU_F_UML_
++ * SCANOUT_10BIT, valid only with the first, lets the primary plane scan out
++ * the two 10-bit formats below. Mesa and libdrm never see either.
+  *
+- * The device raises the event with the display event's mechanism (events_read
+- * in the configuration space, cleared through events_clear) only after a
+- * GET_MEMORY with the SUBSCRIBE flag, and a GET_MEMORY without the flag ends
+- * the subscription. A reply is built from the host's counters when the command
+- * runs; it never waits for the renderer.
++ * Ordering rule. The description is part of the control queue's order: the
++ * driver queues VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION before the
++ * SET_SCANOUT and RESOURCE_FLUSH of the commit that changes it, and the host
++ * applies it to every flush that follows it on the queue, until the next
++ * description. A device reset, and a new negotiation of the features, return
++ * the host to the description of an sRGB SDR frame, so the driver sends one
++ * with the first commit after a probe. A suspend does not change it: the
++ * requests the host keeps across a suspend were made under it, and the driver
++ * sends one again with the first commit after a resume all the same. The host
++ * refuses a body it does not know, with VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER,
++ * and keeps what it had.
++ *
++ * Bits 21 to 23 are the last device-specific feature bits (24 to 40 belong to
++ * the transports), and upstream's virtio_gpu.h uses 0 to 4. Commands 0x0f00
++ * and 0x0f01, response 0x11f0 and formats 0x0f01 and 0x0f02 lie in no range
++ * upstream's header uses: its commands are 0x0100, 0x0200 and 0x0300 plus a
++ * few, its successes 0x1100 plus a few, and its formats 1 to 134.
++ *
++ * The device raises the memory event with the display event's mechanism
++ * (events_read in the configuration space, cleared through events_clear) only
++ * after a GET_MEMORY with the SUBSCRIBE flag, and a GET_MEMORY without the flag
++ * ends the subscription. A reply is built from the host's counters when the
++ * command runs; it never waits for the renderer.
+  */
+ #ifndef VIRTGPU_UML_H
+ #define VIRTGPU_UML_H
+@@ -28,6 +53,7 @@
+ #else
+ #include <stdint.h>
+ typedef uint8_t __u8;
++typedef uint16_t __le16;
+ typedef uint32_t __le32;
+ typedef uint64_t __le64;
+ struct virtio_gpu_ctrl_hdr {
+@@ -41,12 +67,31 @@ struct virtio_gpu_ctrl_hdr {
+ #endif
+ 
+ #define VIRTIO_GPU_F_UML_MEMORY_REPORT 23
++/* Frame descriptions, the Colorspace and HDR_OUTPUT_METADATA properties, and
++ * the EDID's colour blocks. */
++#define VIRTIO_GPU_F_UML_COLOR 22
++/* Valid only with VIRTIO_GPU_F_UML_COLOR: the host scans out the two 10-bit
++ * formats below. */
++#define VIRTIO_GPU_F_UML_SCANOUT_10BIT 21
+ 
+ /* events_read bit 1; VIRTIO_GPU_EVENT_DISPLAY is bit 0. */
+ #define VIRTIO_GPU_EVENT_UML_MEMORY (1 << 1)
+ 
+ #define VIRTIO_GPU_CMD_UML_GET_MEMORY 0x0f00
+ #define VIRTIO_GPU_RESP_OK_UML_MEMORY 0x11f0
++/* Answered with VIRTIO_GPU_RESP_OK_NODATA. */
++#define VIRTIO_GPU_CMD_UML_SET_SCANOUT_DESCRIPTION 0x0f01
++
++/*
++ * The two 10-bit scanout formats, in the guest's byte order: 32-bit words with
++ * the red channel in bits 0 to 9, green in 10 to 19 and blue in 20 to 29, and
++ * the top two bits the alpha channel or unused. They are DRM_FORMAT_ABGR2101010
++ * and DRM_FORMAT_XBGR2101010. A format field of RESOURCE_CREATE_2D,
++ * SET_SCANOUT_BLOB or RESOURCE_CREATE_3D carries them only when
++ * VIRTIO_GPU_F_UML_SCANOUT_10BIT was negotiated.
++ */
++#define VIRTIO_GPU_UML_FORMAT_R10G10B10X2_UNORM 0x0f01
++#define VIRTIO_GPU_UML_FORMAT_R10G10B10A2_UNORM 0x0f02
+ 
+ /* GET_MEMORY flags. */
+ /* Raise VIRTIO_GPU_EVENT_UML_MEMORY when the pool's state changes. */
+@@ -115,4 +160,50 @@ struct virtio_gpu_uml_memory {
+ 	struct virtio_gpu_uml_memory_holder holders[];
+ };
+ 
++/*
++ * SET_SCANOUT_DESCRIPTION: what the frames of one scanout hold from the next
++ * flush on. The body is fixed, packed and little-endian; version 1 is 96 bytes
++ * and the host refuses any other size or version.
++ */
++#define VIRTIO_GPU_UML_DESCRIPTION_VERSION 1
++
++/* flags: metadata is the committed HDR_OUTPUT_METADATA blob; without it the
++ * frames carry no metadata. */
++#define VIRTIO_GPU_UML_DESCRIPTION_METADATA_PRESENT (1 << 0)
++
++/* struct hdr_output_metadata (type 1) of include/uapi/drm/drm_mode.h. */
++struct virtio_gpu_uml_hdr_metadata {
++	/* hdr_output_metadata.metadata_type: 0, HDMI_STATIC_METADATA_TYPE1. */
++	__le32 metadata_type;
++	/* hdr_metadata_infoframe.eotf: 0 traditional gamma SDR, 1 traditional
++	 * gamma HDR, 2 SMPTE ST 2084 (PQ), 3 hybrid log-gamma. */
++	__u8 eotf;
++	/* hdr_metadata_infoframe.metadata_type: 0, static metadata type 1. */
++	__u8 static_metadata_type;
++	/* The three primaries' x and y, then the white point's, in units of
++	 * 0.00002; luminances in cd/m2 (the minimum in 0.0001 cd/m2). */
++	__le16 display_primaries[3][2];
++	__le16 white_point[2];
++	__le16 max_display_mastering_luminance;
++	__le16 min_display_mastering_luminance;
++	__le16 max_cll;
++	__le16 max_fall;
++} __attribute__((packed));
++
++struct virtio_gpu_uml_set_scanout_description {
++	struct virtio_gpu_ctrl_hdr hdr;
++	/* VIRTIO_GPU_UML_DESCRIPTION_VERSION. */
++	__le32 version;
++	__le32 scanout_id;
++	/* The DRM_MODE_COLORIMETRY_* value committed in the connector's
++	 * Colorspace property (0, Default, for none). */
++	__le32 colorimetry;
++	__le32 flags;
++	/* Meaningful only with METADATA_PRESENT; zero otherwise. Metadata with
++	 * eotf 0, and no metadata, both describe an SDR frame. */
++	struct virtio_gpu_uml_hdr_metadata metadata;
++	/* Zero. */
++	__u8 reserved[26];
++} __attribute__((packed));
++
+ #endif /* VIRTGPU_UML_H */
+diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
+index 1c50a1d64b2f96b0244cc1af0f85432cbcb42a37..63dc8d5a03a7dfd8bb7fb0657820d4a6b3184892 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_vq.c
++++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
+@@ -1125,6 +1125,25 @@ int virtio_gpu_cmd_uml_get_memory(struct virtio_gpu_device *vgdev, u32 flags,
+ 	return virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
+ }
+ 
++/*
++ * Queues the description of the frames a scanout shows from the next flush on.
++ * The reply tells the driver when the host refused it.
++ */
++int virtio_gpu_cmd_uml_set_scanout_description(struct virtio_gpu_device *vgdev,
++	struct virtio_gpu_output *output,
++	const struct virtio_gpu_uml_set_scanout_description *description)
++{
++	struct virtio_gpu_uml_set_scanout_description *cmd_p;
++	struct virtio_gpu_vbuffer *vbuf;
++
++	cmd_p = virtio_gpu_alloc_cmd_cb(vgdev, &vbuf, sizeof(*cmd_p),
++					virtio_gpu_color_description_reply);
++	memcpy(cmd_p, description, sizeof(*cmd_p));
++	vbuf->resp_cb_data = output;
++	/* A refused queue frees the buffer and never calls the callback. */
++	return virtio_gpu_queue_ctrl_buffer(vgdev, vbuf);
++}
++
+ int virtio_gpu_cmd_get_capset(struct virtio_gpu_device *vgdev,
+ 			      int idx, int version,
+ 			      struct virtio_gpu_drv_cap_cache **cache_p)

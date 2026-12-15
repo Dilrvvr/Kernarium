@@ -6,23 +6,17 @@ Every run, with or without --verify, also checks that no event type of the
 header is one the tree's own input-event-codes.h already defines, so a kernel
 base that grows a colliding type is caught here instead of on the wire.
 """
-__import__("sys").dont_write_bytecode = True
 
-import argparse
-import re
+import sys
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tooling"))
+from protocol_sync import DEFINE, literal_value, parse_args, strip_comments, sync_header
 
 HEADER = "virtio_input_uml.h"
 DESTINATION = "drivers/virtio/virtio_input_uml.h"
 UPSTREAM = "include/uapi/linux/input-event-codes.h"
-
-DEFINE = re.compile(r"^\s*#\s*define\s+(\w+)\s+(.+?)\s*$")
-SAFE = re.compile(r"^[0-9a-fA-FxX<>()|+\-uUlL ]+$")
-
-
-def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", text)
 
 
 def numbers(text, prefix):
@@ -32,13 +26,9 @@ def numbers(text, prefix):
         define = DEFINE.match(line)
         if not define or not define.group(1).startswith(prefix):
             continue
-        expression = re.sub(r"(?<=[0-9a-fA-F])[uUlL]+\b", "", define.group(2).strip())
-        if not SAFE.match(expression):
-            continue
-        try:
-            values[define.group(1)] = int(eval(expression, {"__builtins__": {}}, {}))  # noqa: S307 (digits and operators only)
-        except (SyntaxError, ValueError, TypeError):
-            continue
+        value = literal_value(define.group(2))
+        if value is not None:
+            values[define.group(1)] = value
     return values
 
 
@@ -52,20 +42,10 @@ def collisions(ours, theirs):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kernel-source", type=Path, required=True)
-    parser.add_argument("--verify", action="store_true")
-    args = parser.parse_args()
+    parser, args = parse_args(__doc__)
     source = Path(__file__).with_name(HEADER)
-    destination = args.kernel_source / DESTINATION
+    sync_header(parser, args, source, DESTINATION, "Virtio-input registration header copy is stale")
     upstream = args.kernel_source / UPSTREAM
-    if not (args.kernel_source / "Makefile").is_file() or not destination.parent.is_dir():
-        parser.error("--kernel-source must name a prepared Linux source tree")
-    if args.verify:
-        if not destination.is_file() or source.read_bytes() != destination.read_bytes():
-            parser.error("Virtio-input registration header copy is stale")
-    else:
-        destination.write_bytes(source.read_bytes())
     if not upstream.is_file():
         parser.error(f"{upstream} is missing")
     ours = numbers(source.read_text(), "VIRTIO_INPUT_UML_EV_")
@@ -73,7 +53,9 @@ def main():
         parser.error(f"{HEADER} defines no event type")
     problems = collisions(ours, numbers(upstream.read_text(), "EV_"))
     if problems:
-        parser.error("Virtio-input registration codes collide with the kernel:\n  " + "\n  ".join(problems))
+        parser.error(
+            "Virtio-input registration codes collide with the kernel:\n  " + "\n  ".join(problems)
+        )
 
 
 if __name__ == "__main__":

@@ -109,8 +109,7 @@ def main() -> int:
             require(result.returncode == 0, f"{platform}: {result.stdout}")
             require(
                 cached_target(build) == FLOORS[platform],
-                f"{platform} defaults to {cached_target(build)}, not "
-                f"{FLOORS[platform]}",
+                f"{platform} defaults to {cached_target(build)}, not {FLOORS[platform]}",
             )
 
         # The floor configures on every platform and a second configure of the
@@ -124,13 +123,10 @@ def main() -> int:
             ):
                 build = root / f"{platform}-{label}"
                 for attempt, arguments in (("first", extra), ("second", ())):
-                    result = configure(
-                        options.cmake, toolchain, bare, build, platform, *arguments
-                    )
+                    result = configure(options.cmake, toolchain, bare, build, platform, *arguments)
                     require(
                         result.returncode == 0,
-                        f"{platform} {label} {attempt} configure failed:\n"
-                        f"{result.stdout}",
+                        f"{platform} {label} {attempt} configure failed:\n{result.stdout}",
                     )
                     require(
                         cached_target(build) == floor,
@@ -160,9 +156,7 @@ def main() -> int:
                 cached_target(build) == stale,
                 f"{platform}: the refused configure rewrote the cache",
             )
-            recovered = configure(
-                options.cmake, toolchain, bare, build, platform, "--fresh"
-            )
+            recovered = configure(options.cmake, toolchain, bare, build, platform, "--fresh")
             require(
                 recovered.returncode == 0,
                 f"{platform}: --fresh did not recover:\n{recovered.stdout}",

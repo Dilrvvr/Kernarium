@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 14:44:19 +0900
+Subject: [PATCH] virtgpu: offer 10-bit and half-float render targets
+
+On the virgl path only the eight-bit RGB formats had a render target
+combination, so an Android window, pbuffer or Vulkan image of
+RGBA_1010102 or RGBA_FP16 could not be allocated: the two formats were
+listed for texturing alone.
+
+List ABGR2101010 and ABGR16161616F as render targets, with the same use
+flags as the eight-bit formats. virgl_add_combination() keeps them only
+where the host's capset lists the format as renderable, and a window
+buffer's composer use, which maps to scanout, is stripped when the host
+cannot scan the format out, so Android composes such a window itself
+and no buffer of these formats is put on a plane.
+
+A failed capability query was read as accepting everything, and the
+first capset has no scanout mask. Neither says anything about these
+formats, so only a host that answers with the second capset is offered
+them for rendering or scanout.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ virtgpu_virgl.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/virtgpu_virgl.c b/virtgpu_virgl.c
+index 23ad868878699c04e1b24501294373d7caea6ee7..fe2eca8ae85a49e4752364c0b7f4f6a6db57db64 100644
+--- a/virtgpu_virgl.c
++++ b/virtgpu_virgl.c
+@@ -41,6 +41,11 @@ static const uint32_t render_target_formats[] = { DRM_FORMAT_ABGR8888, DRM_FORMA
+ 						  DRM_FORMAT_RGB565, DRM_FORMAT_XBGR8888,
+ 						  DRM_FORMAT_XRGB8888 };
+ 
++/* Render targets deeper than eight bits. They are added on the 3D path only, where
++ * virgl_add_combination() keeps the formats the host lists as renderable. */
++static const uint32_t wide_render_target_formats[] = { DRM_FORMAT_ABGR2101010,
++						       DRM_FORMAT_ABGR16161616F };
++
+ static const uint32_t dumb_texture_source_formats[] = {
+ 	DRM_FORMAT_R8,		DRM_FORMAT_R16,		 DRM_FORMAT_YVU420,
+ 	DRM_FORMAT_NV12,	DRM_FORMAT_NV21,	 DRM_FORMAT_YVU420_ANDROID,
+@@ -412,6 +417,14 @@ static bool virgl_supports_combination_natively(struct driver *drv, uint32_t drm
+ 		    drm_format);
+ 		return supported_format;
+ 	}
++	/* A host that has not said what it takes is trusted with the formats every
++	 * host renders, not with the wide ones: they need the second capset, which an
++	 * unanswered query or the first capset does not give. */
++	if ((drm_format == DRM_FORMAT_ABGR2101010 || drm_format == DRM_FORMAT_ABGR16161616F) &&
++	    (use_flags & (BO_USE_RENDERING | BO_USE_SCANOUT)) &&
++	    (priv->caps.max_version == 0 || !priv->caps_is_v2))
++		return false;
++
+ 	if (priv->caps.max_version == 0)
+ 		return true;
+ 
+@@ -862,6 +875,9 @@ static int virgl_init(struct driver *drv)
+ 		virgl_add_combinations(drv, render_target_formats,
+ 				       ARRAY_SIZE(render_target_formats), &LINEAR_METADATA,
+ 				       BO_USE_RENDER_MASK | BO_USE_SCANOUT);
++		virgl_add_combinations(drv, wide_render_target_formats,
++				       ARRAY_SIZE(wide_render_target_formats), &LINEAR_METADATA,
++				       BO_USE_RENDER_MASK | BO_USE_SCANOUT);
+ 		virgl_add_combinations(drv, texture_source_formats,
+ 				       ARRAY_SIZE(texture_source_formats), &LINEAR_METADATA,
+ 				       BO_USE_TEXTURE_MASK);
+@@ -1591,6 +1607,8 @@ static void virgl_3d_resolve_format_and_use_flags(struct driver *drv, uint32_t f
+ 	case DRM_FORMAT_RGB565:
+ 	case DRM_FORMAT_XBGR8888:
+ 	case DRM_FORMAT_XRGB8888:
++	case DRM_FORMAT_ABGR2101010:
++	case DRM_FORMAT_ABGR16161616F:
+ 		/* These are the scanout capable formats to the guest. Strip scanout use_flag if the
+ 		 * host does not natively support scanout on the requested format. */
+ 		if ((*out_use_flags & BO_USE_SCANOUT) &&

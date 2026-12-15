@@ -4,20 +4,25 @@
 #include "memory/domain_heap.hpp"
 #include "memory/shared_backing.hpp"
 #include "native_window_test_support.hpp"
+#include "runtime/execution_engine.hpp"
 #include "require.hpp"
+#include "refused_device_run.hpp"
 #include "runtime/guest_memory_budget.hpp"
 #include "runtime/native_kernel_layout.hpp"
 #include "start_refusal.hpp"
 #include "testing.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <stdexcept>
 #include <string_view>
 #include <sys/resource.h>
+#include <vector>
 
 /* A process with little address space (an iOS application without Extended
  * Virtual Addressing has six GiB) refuses a guest through the run's pre-start
@@ -29,6 +34,15 @@
  * is the one these runs use. The limit is the system's own (RLIMIT_AS, which
  * counts every mapping of the process). */
 
+#if defined(UML_NATIVE_TEST_WINDOW_UNDER_TSAN) || \
+	defined(UML_NATIVE_TEST_WINDOW_UNDER_ASAN)
+int main()
+{
+	/* A sanitizer holds shadow memory that the limit would count. */
+	std::puts("skipped under a sanitizer");
+	return EXIT_SUCCESS;
+}
+#else
 namespace {
 
 using uml::testing::require;
@@ -70,6 +84,45 @@ int run_with_memory(uml_emulator *emulator, const char *memory)
 	return uml_emulator_run(emulator, 3, arguments, nullptr);
 }
 
+int refuse_with_memory(uml_emulator *emulator, const char *memory)
+{
+	const char *arguments[]{"uml-test-memory", "--execution-engine=gadgets", memory};
+	return uml::testing::refused_device_run(emulator, arguments);
+}
+
+void test_unavailable_execution_engine()
+{
+	const auto emulator = uml::testing::make_emulator(counting_kernel);
+	rlimit original{};
+	require(getrlimit(RLIMIT_AS, &original) == 0,
+		"could not read the address space limit");
+	const rlimit no_room{mapped_bytes(), original.rlim_max};
+	require(setrlimit(RLIMIT_AS, &no_room) == 0,
+		"could not limit the address space for the JIT availability probe");
+	const bool available = uml::runtime::execution_engine_available(
+		uml::runtime::ExecutionEngine::jit);
+	require(setrlimit(RLIMIT_AS, &original) == 0,
+		"could not restore the address space limit");
+	require(!available, "the JIT could still reserve its probe mapping");
+	const char *arguments[]{"uml-test-no-engine", "--execution-engine=jit"};
+	require(uml::testing::refused_device_run(emulator.get(), arguments) ==
+			-UML_EMULATOR_UNSUPPORTED && entries == 0,
+		"a launch with an unavailable engine ran its kernel");
+}
+
+void test_refused_native_window_publication()
+{
+	const auto emulator = uml::testing::make_emulator(counting_kernel);
+	uml::emulator::testing::set_native_window_publish_end(
+		DARWIN_UML_GUEST_ADDRESS_LIMIT + 1ULL);
+	const int refused = refuse_with_memory(emulator.get(), "mem=256M");
+	uml::emulator::testing::set_native_window_publish_end(0);
+	require(refused == -UML_EMULATOR_RUNTIME_ERROR && entries == 0,
+		"an out-of-range MMU window reached the kernel");
+	require(run_with_memory(emulator.get(), "mem=256M") == 0 && entries == 1,
+		"the original window could not be used after the refusal");
+}
+
 void test_a_refused_heap_or_window_leaves_the_room_a_smaller_guest_needs()
 {
 	const auto emulator = uml::testing::make_emulator(counting_kernel);
@@ -105,7 +158,7 @@ void test_a_refused_heap_or_window_leaves_the_room_a_smaller_guest_needs()
 	const auto before_first = uml::runtime::process_native_window();
 	require(before_first.begin == 0 && before_first.end == 0,
 		"the process held a window before the runs");
-	require(run_with_memory(emulator.get(), "mem=2176M") ==
+	require(refuse_with_memory(emulator.get(), "mem=2176M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY,
 		"a guest the process has no room for beside its heap region was not "
 		"refused with the out-of-memory result");
@@ -124,7 +177,7 @@ void test_a_refused_heap_or_window_leaves_the_room_a_smaller_guest_needs()
 	const auto before_second = uml::runtime::process_native_window();
 	require(before_second.begin != 0,
 		"the guest that started left no window");
-	require(run_with_memory(emulator.get(), "mem=2176M") ==
+	require(refuse_with_memory(emulator.get(), "mem=2176M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY && entries == 1,
 		"the larger guest was started once the smaller one had been");
 	expect_window_as_it_was(before_second);
@@ -154,7 +207,7 @@ void test_a_refused_heap_leaves_no_window_behind()
 	limit.rlim_cur = mapped_bytes() + window_bytes(1536) + 512 * mib;
 	require(setrlimit(RLIMIT_AS, &limit) == 0,
 		"could not limit the address space");
-	require(run_with_memory(emulator.get(), "mem=1536M") ==
+	require(refuse_with_memory(emulator.get(), "mem=1536M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY && entries == 0,
 		"a process without room for its heap region started a guest");
 	require(uml::emulator::start_refused_for_memory(emulator.get()),
@@ -183,7 +236,7 @@ void test_a_refused_ram_trial_ends_the_run_before_its_kernel()
 	constexpr std::uintptr_t beyond_the_address_space = 1ULL << 48;
 	const auto emulator = uml::testing::make_emulator(counting_kernel);
 	uml::emulator::testing::place_guest_ram_trial(beyond_the_address_space);
-	require(run_with_memory(emulator.get(), "mem=1536M") ==
+	require(refuse_with_memory(emulator.get(), "mem=1536M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY && entries == 0,
 		"a host that maps no RAM for the guest started it");
 	require(uml::emulator::start_refused_for_memory(emulator.get()),
@@ -200,7 +253,7 @@ void test_a_size_without_a_layout_reserves_nothing()
 	const auto emulator = uml::testing::make_emulator(counting_kernel);
 	require(uml::memory::HeapRegion::instance().base() == 0,
 		"the process's heap region was reserved before the runs");
-	require(run_with_memory(emulator.get(), "mem=0M") ==
+	require(refuse_with_memory(emulator.get(), "mem=0M") ==
 			-UML_EMULATOR_INVALID_ARGUMENT && entries == 0,
 		"a guest of no memory was not refused as an invalid argument");
 	require(uml::memory::HeapRegion::instance().base() == 0,
@@ -287,7 +340,7 @@ void test_the_refusal_belongs_to_the_run_of_its_handle()
 		"could not limit the address space");
 	/* The first handle is refused, then the second fails for another reason:
 	 * the first keeps what its run was. */
-	require(run_with_memory(first.get(), "mem=2176M") ==
+	require(refuse_with_memory(first.get(), "mem=2176M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY,
 		"the first guest was not refused");
 	require(uml_emulator_run(second.get(), -1, nullptr, nullptr) ==
@@ -302,7 +355,7 @@ void test_the_refusal_belongs_to_the_run_of_its_handle()
 	require(uml_emulator_run(first.get(), -1, nullptr, nullptr) ==
 			-UML_EMULATOR_INVALID_ARGUMENT,
 		"a run with a negative argument count was not refused");
-	require(run_with_memory(second.get(), "mem=2176M") ==
+	require(refuse_with_memory(second.get(), "mem=2176M") ==
 			-UML_EMULATOR_OUT_OF_MEMORY,
 		"the second guest was not refused");
 	require(!uml::emulator::start_refused_for_memory(first.get()),
@@ -348,14 +401,78 @@ bool kept_text_is_readable()
 		KERN_SUCCESS && size == 1 && byte == kept_text_marker;
 }
 
+/* A stretch of the process's mappings, and whether the allocator takes its
+ * small blocks from it. A large block is a mapping of its own, not an arena. */
+struct Region {
+	std::uint64_t begin;
+	std::uint64_t end;
+	bool arena;
+};
+
+using Mappings = std::vector<Region>;
+
+Mappings read_mappings()
+{
+	Mappings regions;
+	regions.reserve(1024);
+	mach_vm_address_t address = 0;
+	for (;;) {
+		mach_vm_size_t size = 0;
+		natural_t depth = 0;
+		vm_region_submap_info_data_64_t information{};
+		mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+		const auto status = mach_vm_region_recurse(mach_task_self(),
+			&address, &size, &depth,
+			reinterpret_cast<vm_region_recurse_info_t>(&information),
+			&count);
+		if (status == KERN_INVALID_ADDRESS)
+			return regions;
+		require(status == KERN_SUCCESS,
+			"could not walk the process's mappings");
+		const auto tag = information.user_tag;
+		regions.push_back({address, address + size,
+			tag == VM_MEMORY_MALLOC || tag == VM_MEMORY_MALLOC_NANO ||
+				tag == VM_MEMORY_MALLOC_TINY ||
+				tag == VM_MEMORY_MALLOC_SMALL ||
+				tag == VM_MEMORY_MALLOC_MEDIUM});
+		address += size;
+	}
+}
+
+/* The bytes of `from` outside its arenas that `in` does not cover: with its
+ * arenas, or with its other mappings alone. */
+std::uint64_t bytes_outside(const Mappings &from, const Mappings &in,
+	bool arenas_of_in_cover)
+{
+	std::uint64_t total = 0;
+	for (const Region &region : from) {
+		if (region.arena)
+			continue;
+		std::uint64_t outside = region.end - region.begin;
+		for (const Region &other : in) {
+			const auto begin = std::max(region.begin, other.begin);
+			const auto end = std::min(region.end, other.end);
+			if (begin < end && (arenas_of_in_cover || !other.arena))
+				outside -= end - begin;
+		}
+		total += outside;
+	}
+	return total;
+}
+
 /* How far the mappings of the process may differ between two readings of an
  * unchanged process: the allocations of the test itself. */
 constexpr std::uint64_t mapping_noise = 16 * mib;
 
-bool near_in_size(std::uint64_t before, std::uint64_t after)
+/* Addresses are compared, not sizes, so that nothing mapped elsewhere hides
+ * a leftover. Left behind: what is mapped now outside an arena and was not
+ * before. Taken away: what was mapped outside an arena and is no longer mapped
+ * at all. The allocator maps a few MiB of arena when a thread first allocates
+ * on a processor, so how many follow a call is the host scheduler's choice. */
+bool same_mappings(const Mappings &before, const Mappings &after)
 {
-	return before > after ? before - after <= mapping_noise :
-		after - before <= mapping_noise;
+	return bytes_outside(after, before, false) <= mapping_noise &&
+		bytes_outside(before, after, true) <= mapping_noise;
 }
 
 /* A process that holds the window of a 1536 MiB guest, with the signed text an
@@ -367,7 +484,7 @@ struct WindowWithKeptText {
 		kernel_that_keeps_text_and_fails)};
 	uml::testing::Emulator starter{uml::testing::make_emulator(counting_kernel)};
 	uml::runtime::ProcessNativeWindow window{};
-	std::uint64_t mapped{};
+	Mappings mapped{};
 
 	explicit WindowWithKeptText(bool by_the_host)
 	{
@@ -385,11 +502,12 @@ struct WindowWithKeptText {
 		require(window.begin != 0 && kept_text_address >= window.begin &&
 				kept_text_address < window.end,
 			"the informational run's window does not hold its text");
-		mapped = mapped_bytes();
+		mapped = read_mappings();
+		const std::uint64_t mapped_size = mapped_bytes();
 		rlimit limit{};
 		require(getrlimit(RLIMIT_AS, &limit) == 0,
 			"could not read the address space limit");
-		limit.rlim_cur = mapped + uml::memory::HeapRegion::reservation() +
+		limit.rlim_cur = mapped_size + uml::memory::HeapRegion::reservation() +
 			512 * mib;
 		require(setrlimit(RLIMIT_AS, &limit) == 0,
 			"could not limit the address space");
@@ -399,7 +517,7 @@ struct WindowWithKeptText {
 	 * process's window and its mappings as they were, and the text kept. */
 	void refused_larger_start_changes_nothing(const char *memory)
 	{
-		require(run_with_memory(starter.get(), memory) ==
+		require(refuse_with_memory(starter.get(), memory) ==
 				-UML_EMULATOR_OUT_OF_MEMORY && entries == 0,
 			"a process without room for its heap region started a guest");
 		require(uml::emulator::start_refused_for_memory(starter.get()),
@@ -407,7 +525,7 @@ struct WindowWithKeptText {
 		const auto held = uml::runtime::process_native_window();
 		require(held.begin == window.begin && held.end == window.end,
 			"a refused start left the process's window other than it was");
-		require(near_in_size(mapped, mapped_bytes()),
+		require(same_mappings(mapped, read_mappings()),
 			"a refused start left a reservation in the process");
 		require(uml::memory::host_range_kept(
 				reinterpret_cast<const void *>(kept_text_address),
@@ -508,12 +626,6 @@ void test_a_larger_window_keeps_the_text_a_load_kept()
 
 int main(int argc, char **argv)
 {
-#if defined(UML_NATIVE_TEST_WINDOW_UNDER_TSAN) || \
-	defined(UML_NATIVE_TEST_WINDOW_UNDER_ASAN)
-	/* A sanitizer holds shadow memory that the limit would count. */
-	std::puts("skipped under a sanitizer");
-	return EXIT_SUCCESS;
-#else
 	try {
 		uml::emulator::testing::place_native_kernel_window(
 			uml::testing::native_test_window_start);
@@ -522,6 +634,10 @@ int main(int argc, char **argv)
 			test_a_refused_heap_leaves_no_window_behind();
 		else if (mode == "--ram-trial")
 			test_a_refused_ram_trial_ends_the_run_before_its_kernel();
+		else if (mode == "--no-engine")
+			test_unavailable_execution_engine();
+		else if (mode == "--no-window-publication")
+			test_refused_native_window_publication();
 		else if (mode == "--no-layout")
 			test_a_size_without_a_layout_reserves_nothing();
 		else if (mode == "--heap-and-window-addresses")
@@ -544,5 +660,5 @@ int main(int argc, char **argv)
 			error.what());
 		return EXIT_FAILURE;
 	}
-#endif
 }
+#endif

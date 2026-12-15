@@ -43,6 +43,10 @@ CONFIG_IP6_NF_NAT=y
 # Android product leaves them off, as GKI does (see android.fragment).
 CONFIG_POSIX_AUX_CLOCKS=y
 
+# Linux userspace uses the NT synchronization device and joystick input.
+CONFIG_NTSYNC=y
+CONFIG_INPUT_JOYDEV=y
+
 # Sxmo, which postmarketOS Linux guests run, suspends the guest on its own
 # whenever /sys/power/wake_lock exists, and a desktop guest has no wakelock
 # service to hold it awake. The Android product builds the file in (see

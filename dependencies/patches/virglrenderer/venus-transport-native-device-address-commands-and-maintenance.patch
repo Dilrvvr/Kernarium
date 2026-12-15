@@ -35,10 +35,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  26 files changed, 336 insertions(+), 37 deletions(-)
 
 diff --git a/meson.build b/meson.build
-index 5f8c9e66d49b2275acb2ab8ccaa78bba39ab51ba..a3a7e0a8727916b2cb34e195584c193ea2a5573a 100644
+index 2bdb6fc7e9358b072e5c85ee2250010a63607f8c..eadee665f738b0f76fc4cecd50917327ae8a9a5d 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -387,23 +387,73 @@ if with_venus and with_host_darwin
+@@ -387,23 +387,73 @@ if with_host_darwin
  endif
  
  if with_venus
@@ -123,7 +123,7 @@ index 5f8c9e66d49b2275acb2ab8ccaa78bba39ab51ba..a3a7e0a8727916b2cb34e195584c193e
           link_args : [vulkan_library_file],
        )
     else
-@@ -499,7 +549,14 @@ if with_venus and with_host_darwin
+@@ -499,7 +549,14 @@ if with_host_darwin
     add_project_arguments('-DHAVE_CONFIG_H=1', language : 'objc')
  endif
  
@@ -549,7 +549,7 @@ index 980b6877f18409fe5cc5e4e99d1febc30796e480..fe7543148d01dd8b73330f382be6a02c
  #include "vkr_context.h"
  
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index b78b59b734981d64f066d7383d782c0b764e0c0d..530efdff06399c9f64f499faacf7967631e182b1 100644
+index 2123bfcb0e3672d1444cb6ca2a2ecc2c71a261da..20c832fce4a17fbd6dfff9c5af3aa3e1d16aba47 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
 @@ -8,7 +8,7 @@

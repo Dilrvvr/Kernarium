@@ -2,6 +2,7 @@
 """The options, boot, measured loop and report the guest benchmarks share."""
 
 from __future__ import annotations
+
 # Imported support must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -83,8 +84,7 @@ def measure(
             consumed = cpu_time_seconds(guest.process_id) - before_cpu
         if result.return_code != 0:
             raise RuntimeError(
-                f"repetition {repetition} failed "
-                f"({result.return_code})\n{result.output}"
+                f"repetition {repetition} failed ({result.return_code})\n{result.output}"
             )
         if check is not None:
             check(repetition, result)
@@ -124,9 +124,7 @@ def topology(arguments: argparse.Namespace, **extra: object) -> str:
     return "[" + " ".join(pairs) + "]"
 
 
-def print_median(
-    elapsed: list[float], utilization: list[float], suffix: str = ""
-) -> None:
+def print_median(elapsed: list[float], utilization: list[float], suffix: str = "") -> None:
     print(
         f"median: {statistics.median(elapsed):.3f}s wall, "
         f"{statistics.median(utilization):.2f} host cores{suffix}",

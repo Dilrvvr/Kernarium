@@ -3,6 +3,7 @@
 #include "cpu/arm64/jit/v2/v2_probe.hpp"
 
 #include "cpu/arm64/detail/instruction_primitives.hpp"
+#include "cpu/arm64/detail/pauth.hpp"
 #include "cpu/host_capabilities.hpp"
 #include "memory/tlb.hpp"
 
@@ -165,9 +166,14 @@ void emit_writeback(UnitBuilder &unit, unsigned rn,
 	const auto magnitude =
 		static_cast<unsigned>(negative ? -displacement : displacement);
 	const auto step = [&](unsigned destination, unsigned source) {
-		unit.emit(negative
-				  ? encode::sub_immediate(destination, source, magnitude)
-				  : encode::add_immediate(destination, source, magnitude));
+		if (magnitude == 4096U) {
+			/* The most negative LDRAA/LDRAB displacement. */
+			unit.emit(encode::sub_immediate_shifted(destination, source, 1));
+		} else {
+			unit.emit(negative
+					  ? encode::sub_immediate(destination, source, magnitude)
+					  : encode::add_immediate(destination, source, magnitude));
+		}
 	};
 	if (rn == 31U) {
 		step(host_guest_sp, host_guest_sp);
@@ -194,6 +200,20 @@ void emit_register_writeback(UnitBuilder &unit, unsigned rn,
 	} else {
 		unit.emit(encode::add_shifted(rn, rn, offset, 0));
 	}
+}
+
+/* The store of instruction `index` of a tracked unit, made: its host range
+ * is recorded before the writeback, which may use scratch0 (and scratch0 and
+ * scratch2 are the guest address and the delta, until `translated` says that
+ * scratch0 is the host address). */
+void track_store(UnitBuilder &unit, std::uint32_t index, unsigned bytes,
+		 bool translated) noexcept
+{
+	if (!unit.tracking())
+		return;
+	if (!translated)
+		unit.emit(encode::add_shifted(t0, t0, t2, 0));
+	unit.record_store(index, bytes);
 }
 
 /* LDR/STR x[rt], [x[scratch2], x[scratch0]]: the host's own access through
@@ -228,8 +248,7 @@ void emit_register_writeback(UnitBuilder &unit, unsigned rn,
 namespace {
 
 /* LD1-LD4 and ST1-ST4, to and from whole registers, to a lane, and
- * replicating (`single`): the legacy emitter's own allocation checks
- * (jit_compiler_memory.cpp, emit_simd_structure_memory). */
+ * replicating (`single`). Decode only allocated structure forms. */
 [[nodiscard]] std::optional<MemoryForm> decode_structure(std::uint32_t word,
 							 bool single) noexcept
 {
@@ -307,9 +326,8 @@ namespace {
 }
 
 
-/* LDAR, STLR, LDAPR, LDAPUR, STLUR, the LSE atomics and CAS: the legacy
- * decoder's classes and its cold action for each (jit_compiler_decode.cpp and
- * jit_compiler_memory.cpp), and its gate on the host's features. */
+/* Decode ordered and atomic accesses and select their cold action,
+ * subject to the architectural allocation and the host features. */
 [[nodiscard]] std::optional<MemoryForm> decode_ordered(std::uint32_t word) noexcept
 {
 	using Ordering = MemoryForm::Ordering;
@@ -440,6 +458,15 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 	form.rt = static_cast<std::uint8_t>(word & 31U);
 	form.rn = static_cast<std::uint8_t>((word >> 5) & 31U);
 
+	if (detail::is_pauth_load(word)) {
+		form.mode = (word & 0x800U) != 0 ? Mode::pre_index : Mode::offset;
+		form.load = true;
+		form.bytes = 8;
+		form.displacement = static_cast<std::int32_t>(detail::pauth_load_offset(word));
+		form.access = 0xc040'0000U;
+		return form;
+	}
+
 	/* LDP, STP, LDNP, STNP, LDPSW. */
 	if ((word & 0x3a00'0000U) == 0x2800'0000U) {
 		const unsigned opc = word >> 30;
@@ -545,7 +572,7 @@ std::optional<MemoryForm> decode_memory(std::uint32_t word) noexcept
 }
 
 
-/* The ordered and atomic accesses: the legacy backend's guard (SP's 16-byte
+/* The ordered and atomic accesses: the alignment guard (SP's 16-byte
  * alignment, then the natural alignment of the access unless the address is
  * SP's own), the probe, and the host's own word on the translated address.
  * The guard is stricter than the architecture's single-copy rule and never
@@ -621,6 +648,8 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 		unit.fail();
 		return;
 	}
+	if (write)
+		track_store(unit, index, form.bytes, true);
 	SiteRecord site;
 	site.resume_word = resume;
 	site.instruction = word;
@@ -638,7 +667,7 @@ void lower_ordered(UnitBuilder &unit, std::uint32_t word,
 /* DC ZVA: the block at the address, 64 bytes aligned and so in one page, is
  * written with zeros by four pair stores through the probe's translation. A
  * translation that fails is the instruction's memory fault, at the block's
- * address (as the legacy backend reports it). */
+ * address. */
 void lower_zero_block(UnitBuilder &unit, std::uint32_t word,
 		      const MemoryForm &form, std::uint32_t index) noexcept
 {
@@ -655,6 +684,7 @@ void lower_zero_block(UnitBuilder &unit, std::uint32_t word,
 	unit.emit(encode::add_shifted(t0, t0, t2, 0));
 	for (unsigned offset = 0; offset < block; offset += 16)
 		unit.emit(encode::store_zero_pair(t0, static_cast<int>(offset)));
+	track_store(unit, index, block, true);
 	SiteRecord site;
 	site.resume_word = resume;
 	site.instruction = word;
@@ -685,7 +715,7 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	const unsigned span = form.structure ? form.span
 			      : form.pair    ? 2U * form.bytes
 					     : form.bytes;
-	if (form.vector)
+	if (form.vector && form.slow != Helper::sme_memory)
 		unit.note_vectors();
 
 	/* SP is checked before anything else of the access is observed, once for
@@ -770,6 +800,11 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 		unit.emit(register_access(form.access,
 					  data_source(unit, form.rt, t1), false));
 	}
+	/* A store of a tracked unit records its range here: scratch0 is the host
+	 * address after a pair or structure access, the guest's with the delta
+	 * in scratch2 after a single register's. */
+	if (write)
+		track_store(unit, index, span, form.structure || form.pair);
 	/* Writeback runs once, after the access: the label is before it. A load
 	 * into its own base keeps the loaded value. */
 	if (form.mode == Mode::pre_index || form.mode == Mode::post_index) {
@@ -786,9 +821,10 @@ void lower_memory(UnitBuilder &unit, std::uint32_t word,
 	site.resume_word = resume;
 	site.instruction = word;
 	site.index = static_cast<std::uint8_t>(index);
-	site.helper = form.structure ? Helper::structure
-		      : form.pair    ? Helper::pair
-				     : Helper::memory;
+	site.helper = form.slow != Helper::memory ? form.slow
+		      : form.structure            ? Helper::structure
+		      : form.pair                 ? Helper::pair
+						  : Helper::memory;
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);
@@ -804,7 +840,8 @@ namespace {
 [[nodiscard]] bool run_form(const MemoryForm &form) noexcept
 {
 	return form.mode == MemoryForm::Mode::offset && !form.zero_block &&
-	       !form.structure && form.ordering == MemoryForm::Ordering::none;
+	       !form.structure && form.slow == Helper::memory &&
+	       form.ordering == MemoryForm::Ordering::none;
 }
 
 [[nodiscard]] constexpr std::int64_t access_span(const MemoryForm &form) noexcept
@@ -892,11 +929,12 @@ std::size_t run_length(std::span<const RunMember> members) noexcept
 	return count;
 }
 
-void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
+std::optional<RunStraddle> lower_run(UnitBuilder &unit,
+				     std::span<const RunMember> members) noexcept
 {
 	if (members.size() < 2 || members.size() > maximum_run) {
 		unit.fail();
-		return;
+		return std::nullopt;
 	}
 	const auto &first = members[0].form;
 	const bool sp_base = first.rn == 31U;
@@ -932,7 +970,7 @@ void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
 		const std::int64_t offset = std::int64_t{form.displacement} - low;
 		if (!run_offset_encodes(form, offset)) {
 			unit.fail();
-			return;
+			return std::nullopt;
 		}
 		if (form.pair) {
 			unsigned one = form.rt;
@@ -981,7 +1019,63 @@ void lower_run(UnitBuilder &unit, std::span<const RunMember> members) noexcept
 	site.write = write;
 	site.sp_base = sp_base;
 	site.span = static_cast<std::uint16_t>(span);
+	site.run = true;
 	unit.add_site(miss_branch, sp_branch, site);
+	if (!run_straddle_wanted(sp_base, whole, span))
+		return std::nullopt;
+	return RunStraddle{
+		.miss_branch = miss_branch,
+		.site = static_cast<std::uint16_t>(unit.last_site()),
+		.done = static_cast<std::uint16_t>(unit.here()),
+		.span = static_cast<std::uint16_t>(span),
+		.first_index = members[0].index,
+		.count = static_cast<std::uint8_t>(members.size()),
+		.sp_base = sp_base,
+	};
+}
+
+void lower_straddle(UnitBuilder &unit, const RunStraddle &straddle,
+		    std::span<const std::uint32_t> words) noexcept
+{
+	if (!unit.ok() || straddle.count < 2 || straddle.count > maximum_run ||
+	    straddle.first_index + straddle.count > words.size() ||
+	    straddle.span < 2U || straddle.span > page_bytes)
+		return;
+	std::array<RunMember, maximum_run> members;
+	for (std::size_t member = 0; member < straddle.count; ++member) {
+		const auto index = straddle.first_index + member;
+		const auto form = decode_memory(words[index]);
+		if (!form)
+			return;
+		members[member] = {words[index], *form,
+				   static_cast<std::uint32_t>(index)};
+	}
+	const auto mark = unit.checkpoint();
+	/* The run's probe has left on a miss with the lowest address in
+	 * scratch0, which nothing has touched. The span crosses a page end when
+	 * the offset of its last byte in the page carries out of the page. */
+	unit.bind_forward(straddle.miss_branch);
+	unit.emit(encode::ubfx(t1, t0, 0, page_shift));
+	unit.emit(encode::add_immediate(t1, t1, straddle.span - 1U));
+	const auto inside = unit.emit_forward(
+		encode::test_bit_zero_w(t1, page_shift), FixupKind::test14);
+	/* The run's own check of SP, which led here, has passed. */
+	if (straddle.sp_base)
+		unit.prove_sp();
+	for (std::size_t member = 0; member < straddle.count; ++member)
+		lower_memory(unit, members[member].word, members[member].form,
+			     members[member].index);
+	unit.branch_back(straddle.done);
+	if (unit.room_for_finish()) {
+		unit.divert_site_branch(straddle.site, straddle.miss_branch,
+					static_cast<std::uint16_t>(inside));
+		if (unit.ok()) {
+			if (!mark.sp_proven)
+				unit.forget_sp();
+			return;
+		}
+	}
+	unit.rollback(mark);
 }
 
 } // namespace uml::cpu::arm64::jit::v2

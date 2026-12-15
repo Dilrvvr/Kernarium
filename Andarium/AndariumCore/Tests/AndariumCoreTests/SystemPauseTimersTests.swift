@@ -10,23 +10,44 @@ import Testing
 /// window's three seconds are the three seconds from the leave.
 @MainActor
 struct SystemPauseTimersTests {
-    @Test func aWaitOnTheMainActorAfterSchedulingDoesNotMoveTheDeadline() async throws {
+    /// The instants the timers slept until.
+    private final class Sleeps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var instants: [ContinuousClock.Instant] = []
+        var all: [ContinuousClock.Instant] { lock.withLock { instants } }
+        func add(_ instant: ContinuousClock.Instant) { lock.withLock { instants.append(instant) } }
+    }
+
+    @Test func aWaitOnTheMainActorAfterSchedulingDoesNotMoveTheDeadline() async {
         // A timer asked for before a synchronous wait on the main actor (the
-        // edge's write-back is one) has its deadline in the wait: it fires as
-        // soon as the actor is free, before a timer asked for after the wait
-        // with a shorter time. Counted from where its task starts, it would
-        // fire after that one. The order is what the test judges, so that a
-        // loaded host moves both and none.
+        // edge's write-back is one) sleeps until its seconds from where it was
+        // asked for, not from where its task starts after the wait. The sleep
+        // is the test's own and returns at once: what is judged is the instant
+        // the timer sleeps until, which no load moves. When a timer fires
+        // depends on what else the process runs, and timers that are all due
+        // by then fire in no set order.
+        let sleeps = Sleeps()
+        let timers = SystemPauseTimers(sleep: { sleeps.add($0) })
+        let earliest = ContinuousClock.now + .seconds(0.8)
+        var latest = earliest
+        await withCheckedContinuation { (fired: CheckedContinuation<Void, Never>) in
+            _ = timers.schedule(after: 0.8) { fired.resume() }
+            latest = ContinuousClock.now + .seconds(0.8)
+            usleep(800_000)
+        }
+        #expect(sleeps.all.count == 1)
+        if let slept = sleeps.all.first {
+            #expect(slept >= earliest && slept <= latest, "it slept until \(slept - latest) after its time")
+        }
+    }
+
+    @Test func aTimerOnTheContinuousClockFiresNoSoonerThanItsTime() async {
         let timers = SystemPauseTimers()
-        var order: [String] = []
-        let before = timers.schedule(after: 0.8) { order.append("asked before the wait") }
-        usleep(800_000)
-        let after = timers.schedule(after: 0.4) { order.append("asked after the wait") }
-        let deadline = ContinuousClock.now + .seconds(30)
-        while order.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        before.cancel()
-        after.cancel()
-        #expect(order == ["asked before the wait", "asked after the wait"], "\(order)")
+        let asked = ContinuousClock.now
+        let firedAt = await withCheckedContinuation { (fired: CheckedContinuation<ContinuousClock.Instant, Never>) in
+            _ = timers.schedule(after: 0.2) { fired.resume(returning: ContinuousClock.now) }
+        }
+        #expect(firedAt - asked >= .seconds(0.2))
     }
 
     @Test func aCancelledTimerNeverFires() async throws {

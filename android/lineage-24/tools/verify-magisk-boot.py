@@ -38,15 +38,20 @@ def main() -> None:
     parser.add_argument("--disk", type=Path, help="the system disk holding the stock init_boot")
     parser.add_argument("--layout", type=Path, help="the release's partition layout")
     parser.add_argument(
-        "--pin", nargs="?", type=Path, const=magisk_image.PIN_PATH,
+        "--pin",
+        nargs="?",
+        type=Path,
+        const=magisk_image.PIN_PATH,
         help="require the pinned Magisk release (default: metadata/magisk.env)",
     )
     args = parser.parse_args()
 
     pin = magisk_image.read_pin(args.pin, error) if args.pin is not None else None
     if args.release is not None:
-        if any(value is not None for value in (
-                args.image, args.apk, args.stock_image, args.disk, args.layout)):
+        if any(
+            value is not None
+            for value in (args.image, args.apk, args.stock_image, args.disk, args.layout)
+        ):
             raise error("--release cannot be combined with file arguments")
         release = args.release.resolve()
         if not release.is_dir():
@@ -71,14 +76,17 @@ def main() -> None:
         apk = magisk_image.read_file(args.apk, magisk_image.MAX_APK_FILE, "the Magisk APK", error)
     if args.stock_image is not None:
         stock = magisk_image.read_file(
-            args.stock_image, magisk_image.MAX_BOOT_IMAGE, "the stock image", error)
+            args.stock_image, magisk_image.MAX_BOOT_IMAGE, "the stock image", error
+        )
     else:
         stock = magisk_image.read_partition(
-            regular_file(args.disk, "system disk"), layout, "init_boot", error)
+            regular_file(args.disk, "system disk"), layout, "init_boot", error
+        )
     patched = magisk_image.read_file(args.image, len(stock), "the patched image", error)
     with magisk_image.open_apk(apk, error) as archive:
         magisk_image.verify_patched(
-            patched, stock, archive, magisk_image.preinit_device(layout, error), error)
+            patched, stock, archive, magisk_image.preinit_device(layout, error), error
+        )
     print(f"verified Magisk-patched init_boot: {args.image}")
 
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 5 Sep 2026 01:28:14 +0900
+Date: Thu, 3 Dec 2026 21:17:29 +0900
 Subject: [PATCH] kosmickrisp: implement non-seamless cube maps
 
 A VK_EXT_non_seamless_cube_map sampler is served by sampling the same
@@ -9,20 +9,27 @@ lowering turns a cube coordinate into a face and, for a cube array, the
 array layer itself.
 
 The cube a cube array coordinate selects is rounded and clamped against
-the layer count the alias reports, and only then scaled by the six faces.
-Vulkan clamps the cube against the cube count before the faces are
-indexed, and clamping afterwards is not the same thing: a coordinate one
-cube past the end would become an index six faces past the end, which
-lands on the last face of the last cube instead of on the selected face
-of it, and a coordinate below zero would collapse onto the first face of
-the first cube the same way.
+the layer count the alias reports, and only then scaled by the six
+faces. Vulkan clamps the cube against the cube count before the faces
+are indexed, and clamping afterwards is not the same thing: a coordinate
+one cube past the end would become an index six faces past the end,
+which lands on the last face of the last cube instead of on the selected
+face of it, and a coordinate below zero would collapse onto the first
+face of the first cube the same way.
 
-dEQP-VK.texture.shadow.cube_array.* sweeps the coordinate from just below
-the first cube to well past the last one. In a native side by side
+dEQP-VK.texture.shadow.cube_array.* sweeps the coordinate from just
+below the first cube to well past the last one. In a native side by side
 comparison against the seamless path, which Metal resolves natively, the
 only differing texels are mip level choices near a face boundary, where
 the lowered path evaluates the projected derivative per fragment instead
-of across the quad; both lie inside the level range the reference allows.
+of across the quad; both lie inside the level range the reference
+allows.
+
+Fit cube alias descriptors into the original 64 bytes and include
+non-seamless cube lowering in upstream's feature key.
+
+Fit cube alias descriptors into the original 64 bytes and include
+non-seamless cube lowering in upstream's feature key.
 ---
  src/kosmickrisp/vulkan/kk_descriptor_set.c    |   3 +
  src/kosmickrisp/vulkan/kk_descriptor_types.h  |   5 +-
@@ -31,43 +38,43 @@ of across the quad; both lie inside the level range the reference allows.
  .../vulkan/kk_nir_lower_descriptors.c         | 137 +++++++-
  .../vulkan/kk_nir_lower_textures.c            | 312 +++++++++++++++++-
  src/kosmickrisp/vulkan/kk_physical_device.c   |   4 +
- src/kosmickrisp/vulkan/kk_shader.c            |   5 +-
- src/kosmickrisp/vulkan/kk_shader.h            |   5 +-
+ src/kosmickrisp/vulkan/kk_shader.c            |   8 +-
+ src/kosmickrisp/vulkan/kk_shader.h            |  11 +-
  src/kosmickrisp/vulkan/meson.build            |  22 ++
  .../tests/test_non_seamless_cube_lowering.c   | 267 +++++++++++++++
- 11 files changed, 771 insertions(+), 12 deletions(-)
+ 11 files changed, 778 insertions(+), 14 deletions(-)
  create mode 100644 src/kosmickrisp/vulkan/tests/test_non_seamless_cube_lowering.c
 
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_set.c b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-index ae9d752ca1a911affc567f1b077b7b38719ac6b6..50045f7f5d9c99e8c06abdcfc6ff0138185f4c1e 100644
+index f460141d480361275427a2b85f19e315baf3d409..f6ddde238d88f0d0e2cd0365e3a68e6a2580ea03 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_set.c
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_set.c
-@@ -77,6 +77,8 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
+@@ -78,6 +78,8 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
              assert(view->planes[plane].sampled_gpu_resource_id);
              desc[plane].image_gpu_resource_id =
                 view->planes[plane].sampled_gpu_resource_id;
 +            desc[plane].cube_array_gpu_resource_id =
 +               view->planes[plane].cube_array_gpu_resource_id;
           }
-          desc[plane].image_swizzle =
-             kk_pack_component_mapping(view->vk.swizzle);
-@@ -104,6 +106,7 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
-          desc[plane].lod_min_fp16 = sampler->lod_min_fp16;
-          desc[plane].lod_max_fp16 = sampler->lod_max_fp16;
+ 
+          float min_lod = MAX2(view->vk.min_lod - view->vk.base_mip_level, 0.0);
+@@ -109,6 +111,7 @@ get_sampled_image_view_desc(VkDescriptorType descriptor_type,
+          desc[plane].sampler_lod_min_fp16 = sampler->lod_min_fp16;
+          desc[plane].sampler_lod_max_fp16 = sampler->lod_max_fp16;
           desc[plane].sampler_swizzle = sampler->border_swizzle;
 +         desc[plane].sampler_flags = sampler->vk.flags;
        }
  
        if (sampler->has_border) {
 diff --git a/src/kosmickrisp/vulkan/kk_descriptor_types.h b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-index c0f74932a0392030c5e16a324068b7ebd7f31edf..1962ba6a1ccd8ed65d83593d1325dbba58800e28 100644
+index 9a4b87de084fb295ba1d4858a09f4d545252df3b..ddb552fd74abae1eb76ef0f74e3270dc490cd418 100644
 --- a/src/kosmickrisp/vulkan/kk_descriptor_types.h
 +++ b/src/kosmickrisp/vulkan/kk_descriptor_types.h
-@@ -28,7 +28,10 @@ struct kk_sampled_image_descriptor {
-    /* Packed VkComponentMapping supplied with the sampler.  Bit 31 indicates
-     * that the mapping was explicit; otherwise image_swizzle is used. */
+@@ -29,7 +29,10 @@ struct kk_sampled_image_descriptor {
     uint32_t sampler_swizzle;
--   uint32_t pad_to_power_2[5];
+    /* Packed VkComponentMapping from the sampled image view. */
+    uint32_t image_swizzle;
+-   uint32_t pad_to_power_2[4];
 +   /* Same-format 2D-array alias for cube sampling without edge seams. */
 +   uint64_t cube_array_gpu_resource_id;
 +   VkSamplerCreateFlags sampler_flags;
@@ -76,10 +83,10 @@ index c0f74932a0392030c5e16a324068b7ebd7f31edf..1962ba6a1ccd8ed65d83593d1325dbba
  
  static_assert(sizeof(struct kk_sampled_image_descriptor) == 64,
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 8d1786f8e7ee2212d2547901a53bce9a9d71a94b..9e601ea3333360b63fa253afdcbded153be81eaf 100644
+index 90eb6f6304c1547048caaa78e143f88e59996373..806a8c4ef67ecd9ded13f916d4cc7f1456e79853 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
-@@ -181,6 +181,22 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -185,6 +185,22 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
           view->planes[view_plane].sampled_gpu_resource_id =
              mtl_texture_get_gpu_resource_id(
                 view->planes[view_plane].mtl_handle_sampled);
@@ -102,7 +109,7 @@ index 8d1786f8e7ee2212d2547901a53bce9a9d71a94b..9e601ea3333360b63fa253afdcbded15
        }
  
        if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
-@@ -241,6 +257,9 @@ kk_image_view_finish(struct kk_device *dev, struct kk_image_view *view)
+@@ -245,6 +261,9 @@ kk_image_view_finish(struct kk_device *dev, struct kk_image_view *view)
        if (view->planes[plane].mtl_handle_sampled)
           mtl_release(view->planes[plane].mtl_handle_sampled);
  
@@ -113,7 +120,7 @@ index 8d1786f8e7ee2212d2547901a53bce9a9d71a94b..9e601ea3333360b63fa253afdcbded15
           mtl_release(view->planes[plane].mtl_handle_storage);
  
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.h b/src/kosmickrisp/vulkan/kk_image_view.h
-index e9927f93d22154d59bcd752edbd97c93739e641e..3c4447d2d953a23a81ed43a7d101793763e376b3 100644
+index 16ef4047d6c8d0bb99163bd1151559b958f8b9aa..0bb7d92c99aac82bb1882c5d71d97a018239cd32 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.h
 +++ b/src/kosmickrisp/vulkan/kk_image_view.h
 @@ -28,6 +28,9 @@ struct kk_image_view {
@@ -135,7 +142,7 @@ index e9927f93d22154d59bcd752edbd97c93739e641e..3c4447d2d953a23a81ed43a7d1017937
        uint64_t input_gpu_resource_id;
     } planes[3];
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
-index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d85dbcf27 100644
+index 02067881056142d33f58c787ba31e945002047ec..e20160e51b28bf47e563fd4ffc6cba812e0bf194 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_descriptors.c
 @@ -10,6 +10,7 @@
@@ -181,7 +188,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
  static const struct kk_descriptor_set_binding_layout *
  get_binding_layout(uint32_t set, uint32_t binding,
                     const struct lower_descriptors_ctx *ctx)
-@@ -353,6 +380,53 @@ get_resource_deref_binding(nir_builder *b, nir_deref_instr *deref,
+@@ -322,6 +349,53 @@ get_resource_deref_binding(nir_builder *b, nir_deref_instr *deref,
     *binding = var->data.binding;
  }
  
@@ -235,7 +242,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
  static nir_def *
  load_resource_addr(nir_builder *b, unsigned num_components, unsigned bit_size,
                     nir_deref_instr *deref, unsigned offset_B,
-@@ -548,6 +622,11 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -543,6 +617,11 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
  
     nir_deref_instr *texture_deref =
        nir_src_as_deref(nir_src_for_ssa(texture));
@@ -247,7 +254,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
     if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF) {
        assert(plane == 0);
        if (tex->op == nir_texop_txs) {
-@@ -690,8 +769,13 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -686,8 +765,13 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
     }
  
     {
@@ -263,7 +270,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
  
        nir_def *resource_addr = load_resource_addr(
           b, 1, 64, nir_src_as_deref(nir_src_for_ssa(texture)),
-@@ -699,15 +783,52 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+@@ -695,15 +779,52 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
  
        nir_def *handle = NULL;
        if (tex->is_shadow) {
@@ -320,7 +327,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
     }
  
     if (sampler != NULL) {
-@@ -926,7 +1047,8 @@ bool
+@@ -922,7 +1043,8 @@ bool
  kk_nir_lower_descriptors(nir_shader *nir,
                           const struct vk_pipeline_robustness_state *rs,
                           uint32_t set_layout_count,
@@ -330,7 +337,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
  {
     struct lower_descriptors_ctx ctx = {
        .clamp_desc_array_bounds =
-@@ -937,6 +1059,7 @@ kk_nir_lower_descriptors(nir_shader *nir,
+@@ -933,6 +1055,7 @@ kk_nir_lower_descriptors(nir_shader *nir,
           rs->images != VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED,
        .ssbo_addr_format = kk_buffer_addr_format(rs->storage_buffers),
        .ubo_addr_format = kk_buffer_addr_format(rs->uniform_buffers),
@@ -339,7 +346,7 @@ index f1f7f63a6a403c1dd84fa546252f0de7fbe89415..b6a69512d544c0e52ecf00eb0f03496d
  
     assert(set_layout_count <= KK_MAX_SETS);
 diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_textures.c b/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
-index 4e77b4de2d79158856908ad27c3e3bd89ddbb91c..b492059e869c2e95d39ca8b765633c402ae27a26 100644
+index c314baff3aa58ecfc4d770356a1a1dac1095c88f..c112eeb9ef8a4b074a9e0e932da7517ceabb8796 100644
 --- a/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
 +++ b/src/kosmickrisp/vulkan/kk_nir_lower_textures.c
 @@ -17,6 +17,315 @@
@@ -658,7 +665,7 @@ index 4e77b4de2d79158856908ad27c3e3bd89ddbb91c..b492059e869c2e95d39ca8b765633c40
  static bool
  lower_texture_buffer_tex_instr(nir_builder *b, nir_tex_instr *tex)
  {
-@@ -200,7 +509,8 @@ fence_image(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
+@@ -224,7 +533,8 @@ fence_image(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
  bool
  kk_nir_lower_textures(nir_shader *nir)
  {
@@ -669,10 +676,10 @@ index 4e77b4de2d79158856908ad27c3e3bd89ddbb91c..b492059e869c2e95d39ca8b765633c40
        nir_foreach_block_safe(block, impl) {
           nir_builder b = nir_builder_create(impl);
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 3b6abef5623321c2b01e71da3b36abcf613c8111..37ee3d63009edb8bb3ad76699950e228d67d0ad0 100644
+index 52f33db2362db96f302b32bc066e8d958308f8bf..020544417a659544a65b6a84e42ce86a94c27c58 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -181,6 +181,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
+@@ -193,6 +193,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
        .EXT_multi_draw = true,
        .EXT_mutable_descriptor_type = true,
        .EXT_nested_command_buffer = true,
@@ -680,7 +687,7 @@ index 3b6abef5623321c2b01e71da3b36abcf613c8111..37ee3d63009edb8bb3ad76699950e228
        .EXT_post_depth_coverage = true,
        .EXT_primitive_restart_index = true,
        .EXT_primitive_topology_list_restart = true,
-@@ -469,6 +470,9 @@ kk_get_device_features(
+@@ -497,6 +498,9 @@ kk_get_device_features(
        .nestedCommandBufferRendering = true,
        .nestedCommandBufferSimultaneousUse = true,
  
@@ -691,19 +698,36 @@ index 3b6abef5623321c2b01e71da3b36abcf613c8111..37ee3d63009edb8bb3ad76699950e228
        .primitiveRestartIndex = true,
  
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 93b77ae4a35eb7d96c3667d5d3de34ac9fc6b600..30f3e79e3ed19f91608d9813eaa8625a2af45867 100644
+index 366361332b03c3a5ff38ca8c955ba235914caf2f..d0e96101aa93a99ff14e5380990c8a60b4d9cb40 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -892,7 +892,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -224,6 +224,7 @@ enum kk_feature_key {
+    KK_FEAT_CUSTOM_BORDER = BITFIELD_BIT(0),
+    KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
+    KK_FEAT_IMAGE_VIEW_MIN_LOD = BITFIELD_BIT(2),
++   KK_FEAT_NON_SEAMLESS_CUBE = BITFIELD_BIT(3),
+ };
+ 
+ static enum kk_feature_key
+@@ -236,6 +237,8 @@ kk_make_feature_key(const struct vk_features *feats)
+       key |= KK_FEAT_NULL_DESCRIPTOR;
+    if (feats->minLod)
+       key |= KK_FEAT_IMAGE_VIEW_MIN_LOD;
++   if (feats->nonSeamlessCubeMap)
++      key |= KK_FEAT_NON_SEAMLESS_CUBE;
+    return key;
+ }
+ 
+@@ -849,7 +852,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
      * the lower descriptor pass
      */
     NIR_PASS(_, nir, kk_nir_lower_descriptors, rs, set_layout_count,
 -            set_layouts);
-+            set_layouts, dev->vk.enabled_features.nonSeamlessCubeMap);
-    NIR_PASS(_, nir, kk_nir_lower_textures);
++            set_layouts, features & KK_FEAT_NON_SEAMLESS_CUBE);
  
-    if (dev->vk.enabled_features.nullDescriptor)
-@@ -2450,7 +2450,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    /* KK_WORKAROUND_16 - must be called after kk_nir_lower_descriptors(), which
+     * lowers all image intrinsics to be bindless */
+@@ -2338,7 +2341,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
        /* Dynamic half-Z lowering above introduces load_clip_z_coeff after the
         * application GS has already completed descriptor lowering. */
        NIR_PASS(_, raster, kk_nir_lower_descriptors, gs_compile->robustness,
@@ -714,19 +738,23 @@ index 93b77ae4a35eb7d96c3667d5d3de34ac9fc6b600..30f3e79e3ed19f91608d9813eaa8625a
  
        kk_gs_to_compute(main, 64);
 diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
-index 67d45395434530d7b1f835fa75a079edb1588883..c3db6c67894eced6b1ac299b77006f39d03624e2 100644
+index 3e6dc4987839f5437d0a8dc8648d4d3ea4b426da..169a0c4ab601ba35b24d0965fc187572aecd516f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.h
 +++ b/src/kosmickrisp/vulkan/kk_shader.h
-@@ -25,6 +25,8 @@ struct kk_cmd_buffer;
+@@ -21,6 +21,12 @@
  
- enum kk_texture_flags {
-    KK_TEXTURE_FLAG_CLAMP_TO_0 = 1u << 0,
+ struct kk_cmd_buffer;
+ 
++enum kk_texture_flags {
++   KK_TEXTURE_FLAG_CLAMP_TO_0 = 1u << 0,
 +   KK_TEXTURE_FLAG_NON_SEAMLESS_STATIC = 1u << 1,
 +   KK_TEXTURE_FLAG_NON_SEAMLESS_DYNAMIC = 1u << 2,
- };
- 
++};
++
  struct kk_tess_info {
-@@ -193,7 +195,8 @@ bool
+    enum tess_primitive_mode mode : 8;
+    enum gl_tess_spacing spacing  : 8;
+@@ -176,7 +182,8 @@ bool
  kk_nir_lower_descriptors(nir_shader *nir,
                           const struct vk_pipeline_robustness_state *rs,
                           uint32_t set_layout_count,
@@ -734,13 +762,22 @@ index 67d45395434530d7b1f835fa75a079edb1588883..c3db6c67894eced6b1ac299b77006f39
 +                         struct vk_descriptor_set_layout *const *set_layouts,
 +                         bool lower_non_seamless_cube);
  
- /* Loads from the root descriptor table the way the descriptor lowering does,
-  * for the other passes that read it. */
+ /* KK_WORKAROUND_18 */
+ bool kk_nir_add_device_barrier_workaround(nir_shader *nir);
+@@ -199,8 +206,6 @@ bool kk_nir_lower_vs_multiview(nir_shader *nir, uint32_t view_mask);
+ bool kk_nir_lower_fs_multiview(nir_shader *nir, uint32_t view_mask);
+ 
+ /* Indicates that the sampler should be overridden to clamp to 0 instead of 1 */
+-#define KK_TEXTURE_FLAG_CLAMP_TO_0 (1 << 0)
+-
+ bool kk_nir_lower_custom_border(nir_shader *nir);
+ bool kk_nir_lower_image_view_min_lod(nir_shader *nir);
+ 
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index e0aa4cd8bad2045135b6e88e25b62294c90a2e22..41263c24aacc40a8a0848260ca4785663fecf8db 100644
+index eb3c9bbb52686beac2e0c41501b3b25a87f89b76..cdb50c9f1ad3e63fdea60dd3e5cd8b8a7781fbce 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -284,4 +284,26 @@ if with_tests
+@@ -271,4 +271,26 @@ if with_tests
      ),
      suite : ['kosmickrisp'],
    )

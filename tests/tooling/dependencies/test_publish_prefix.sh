@@ -10,22 +10,19 @@ trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 TEST_NAME=test-publish-prefix.sh
 . "$(dirname -- "$0")/../support/expect.sh"
 
-publish_status()
-{
+publish_status() {
 	status=0
 	python3 "$PUBLISHER" "$@" >"$TEST_ROOT/publish.out" \
 		2>"$TEST_ROOT/publish.err" || status=$?
 	printf '%s\n' "$status"
 }
 
-staged()
-{
+staged() {
 	mkdir -p "$TEST_ROOT/$1"
 	printf '%s\n' "$1" >"$TEST_ROOT/$1/identity"
 }
 
-identity()
-{
+identity() {
 	cat "$TEST_ROOT/$1/identity"
 }
 
@@ -95,7 +92,7 @@ SECOND_STATUS=0
 wait "$FIRST_PID" || FIRST_STATUS=$?
 wait "$SECOND_PID" || SECOND_STATUS=$?
 case "$FIRST_STATUS:$SECOND_STATUS" in
-0:1|1:0) ;;
+0:1 | 1:0) ;;
 *) fail "exclusive publication returned $FIRST_STATUS and $SECOND_STATUS" ;;
 esac
 [ -f "$PUBLISH_ROOT/winner/identity" ] ||
@@ -129,8 +126,7 @@ publish_verified "$2" "$3" verify_fixture "fixture prefix"
 printf 'stage=%s\n' "$STAGE"
 EOF_RUN
 
-publish_verified_status()
-{
+publish_verified_status() {
 	status=0
 	sh "$HELPER_ROOT/run.sh" "$ROOT_DIR" "$1" "$2" \
 		>"$HELPER_ROOT/out" 2>"$HELPER_ROOT/err" || status=$?
@@ -197,8 +193,7 @@ fail()
 merge_neutral_image "$2" "$3" "$4"
 EOF_MERGE
 
-merge_status()
-{
+merge_status() {
 	status=0
 	sh "$MERGE_ROOT/run.sh" "$ROOT_DIR" "$1" "$2" "$3" \
 		>"$MERGE_ROOT/out" 2>"$MERGE_ROOT/err" || status=$?

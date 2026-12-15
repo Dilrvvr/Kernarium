@@ -8,3 +8,5 @@ tests/tooling/android/test_adb_debugging_runner.py	kill-server	tests that the pr
 tests/tooling/andarium/test_android_runner.py	server-variable	clears the developer's selection before the run it checks
 tests/tooling/andarium/test_android_runner.py	kill-server	asserts that the runner never runs it
 tests/tooling/andarium/fake_device_tools.py	server-variable	records the selection, so the runner test can show the runner makes none
+tests/integration/android/cts/cts_tradefed.py	kill-server	the adb that tradefed gets refuses it, so a campaign cannot stop the shared server
+tests/tooling/android/test_android_cts_campaign.py	kill-server	asserts that the refusal holds

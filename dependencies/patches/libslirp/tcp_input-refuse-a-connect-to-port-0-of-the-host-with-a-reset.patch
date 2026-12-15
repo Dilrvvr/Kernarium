@@ -20,7 +20,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 30 insertions(+), 1 deletion(-)
 
 diff --git a/src/tcp_input.c b/src/tcp_input.c
-index 38a841a1ad84af86220d1f53412789a4766d558e..3e80126029ea25b40f3cb72db003a5989137667e 100644
+index 3a3b868c0b25392ae861a8738a343857217281d4..16cb908d6d8a28402f07e95f911db38b88f0e06b 100644
 --- a/src/tcp_input.c
 +++ b/src/tcp_input.c
 @@ -166,6 +166,30 @@ present:

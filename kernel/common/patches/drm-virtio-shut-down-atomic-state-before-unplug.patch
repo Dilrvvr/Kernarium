@@ -8,16 +8,16 @@ Subject: [PATCH] drm/virtio: shut down atomic state before unplug
  1 file changed, 3 insertions(+)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.c b/drivers/gpu/drm/virtio/virtgpu_drv.c
-index d9556e1b67b10bfbb1dbc9c13280b40e05bce578..7fcf4b6d85fca96f7d624c68a8a426230c9a9569 100644
+index 78cc388b434d9bc8a7d47a4091fb97f2f62cbd7a..6c027b188d99c033270ba30917a152d59b43b2c0 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
-@@ -135,6 +135,9 @@ static void virtio_gpu_shutdown(struct virtio_device *vdev)
+@@ -149,6 +149,9 @@ static void virtio_gpu_shutdown(struct virtio_device *vdev)
  {
  	struct drm_device *dev = vdev->priv;
  
 +	if (drm_core_check_feature(dev, DRIVER_ATOMIC))
 +		drm_atomic_helper_shutdown(dev);
 +
+ 	virtio_gpu_release_vqs(dev);
  	/* stop talking to the device */
  	drm_dev_unplug(dev);
- }

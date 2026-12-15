@@ -116,6 +116,9 @@ private final class Rig: @unchecked Sendable {
         client.observe { changes.bump() }
     }
 
+    /// The stream ends with its test: a scripted pipe waits for its close as the tool's does.
+    deinit { client.reset() }
+
     var pipe: ScriptedMediaPipe { pipes[0] }
 
     func session() async throws -> MediaSession? {
@@ -168,6 +171,29 @@ private struct SlowTeardownLink: MediaBridgeLink {
 @Suite(.timeLimit(.minutes(2)))
 struct MediaBridgeClientTests {
     // MARK: The stream's life
+
+    @Test func anIdleReadWaitsForCloseWithoutAHostDeadline() async throws {
+        final class ExpiringCondition: NSCondition, @unchecked Sendable {
+            override func wait(until deadline: Date) -> Bool {
+                // Model the host deadline expiring while the test task is suspended.
+                wait()
+                return false
+            }
+        }
+
+        let pipe = ScriptedMediaPipe(condition: ExpiringCondition())
+        defer { pipe.close() }
+        let read = Task {
+            try await withCheckedThrowingContinuation { (finished: CheckedContinuation<Data?, any Error>) in
+                Thread.detachNewThread {
+                    finished.resume(with: Result { try pipe.read(limit: nil) })
+                }
+            }
+        }
+        try #require(await waitFor { pipe.isIdle })
+        pipe.close()
+        await #expect(throws: AdbError.guestGone) { _ = try await read.value }
+    }
 
     @Test func theToolStartsWithTheFirstReadAndNotBefore() async throws {
         let rig = Rig()

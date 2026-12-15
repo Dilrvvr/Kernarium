@@ -46,8 +46,7 @@ def main() -> int:
         ]
     if stale:
         print(
-            f"{', '.join(stale)} differ from a regeneration; rerun "
-            "generate_a32_encoding_table.py",
+            f"{', '.join(stale)} differ from a regeneration; rerun generate_a32_encoding_table.py",
             file=sys.stderr,
         )
         return 1

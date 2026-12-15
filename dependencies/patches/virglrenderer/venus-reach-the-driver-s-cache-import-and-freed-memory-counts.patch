@@ -102,10 +102,10 @@ index f5867d07dc0233e71e33758b360de6bb4b4e8981..ea4b20863f5b82c4693338f130442f27
  vkr_renderer_device_memory_reserve(uint64_t size);
  
 diff --git a/src/virglrenderer.c b/src/virglrenderer.c
-index 8f7cc928f1656969b6c6f6b50574678d9dc5e23d..0f5e0e951f2e242b1c614ee994a20f5f8360a551 100644
+index 168cd8a1755ded1861f0e4a3042d4e2f3f5799d2..7c2d1945d5acc12609f14834e1d0a8602f3fe8c2 100644
 --- a/src/virglrenderer.c
 +++ b/src/virglrenderer.c
-@@ -1726,6 +1726,17 @@ virgl_renderer_set_device_memory_pool(
+@@ -1725,6 +1725,17 @@ virgl_renderer_set_device_memory_pool(
  #endif
  }
  

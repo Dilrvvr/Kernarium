@@ -184,9 +184,8 @@ enum SerialConsoleKeyboardInset {
         obstructions: [CGRect]
     ) -> CGFloat {
         let tops = obstructions.filter { frame in
-            !frame.isNull && !frame.isEmpty &&
-                frame.maxY >= screen.maxY - 1 &&
-                frame.minX < host.maxX && frame.maxX > host.minX
+            !frame.isNull && !frame.isEmpty && frame.maxY >= screen.maxY - 1 && frame.minX < host.maxX
+                && frame.maxX > host.minX
         }.map(\.minY)
         guard let top = tops.min() else { return 0 }
         return min(max(0, host.maxY - top), host.height)
@@ -269,7 +268,8 @@ final class SerialConsoleHostView: UIView {
             obstructions.append(keyboardFrame)
         }
         if let bar = terminal.inputAccessoryView,
-           bar.window != nil, !bar.isHidden {
+            bar.window != nil, !bar.isHidden
+        {
             obstructions.append(bar.convert(bar.bounds, to: space))
         }
         return SerialConsoleKeyboardInset.bottomInset(

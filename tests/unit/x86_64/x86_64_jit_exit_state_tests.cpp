@@ -1,0 +1,912 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The guest state the x86-64 JIT leaves when a dispatch ends inside a unit: a
+ * memory fault at the first, a middle or the last access of a block, a locked
+ * operand across a 16-byte granule, a budget that ends before a block, and
+ * single steps. Each case checks the instruction pointer, the registers, the
+ * memory, a fault's address and access and the arithmetic flags against what
+ * the guest program implies, and prints them, so the output of two builds of
+ * the translator compares line by line.
+ *
+ * The `far` cases run more blocks than a fixed code buffer holds, so units sit
+ * all over it, up to its end, and its translations are dropped once. A budget,
+ * a fault at a unit's last access and a locked operand are taken every thousand
+ * blocks. This is for a translator whose units reach shared code with a branch
+ * of limited range. */
+#include "cpu/execution_types.hpp"
+#include "cpu/x86_64/cpu_state.hpp"
+#include "cpu/x86_64/jit/fex_engine.hpp"
+#include "platform/apple/host_features.hpp"
+
+#include "jit_flat_memory.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace x86_64 = uml::cpu::x86_64;
+using Register = x86_64::Register;
+using uml::cpu::ExitReason;
+using uml::memory::MemoryAccess;
+
+constexpr std::uint64_t code_base = 0x10000;
+/* Above the far cases' guest code. */
+constexpr std::uint64_t data_base = 0x1000000;
+constexpr std::size_t data_size = 0x8000;
+/* The first byte after the data, which no region holds. */
+constexpr std::uint64_t data_end = data_base + data_size;
+constexpr std::uint64_t unmapped = 0x9000000;
+constexpr std::uint64_t flag_mask = 0x8d5;
+constexpr std::uint64_t trap_flag = 0x100;
+constexpr unsigned long generation = 1;
+
+int failures;
+int cases;
+
+void expect(bool condition, const std::string &label, const char *what)
+{
+	++cases;
+	if (condition)
+		return;
+	std::printf("FAIL %s: %s\n", label.c_str(), what);
+	++failures;
+}
+
+/* Guest code, with the address of each instruction. */
+struct Program {
+	std::vector<std::uint8_t> bytes;
+	std::vector<std::uint64_t> at;
+
+	Program &add(std::initializer_list<std::uint8_t> instruction)
+	{
+		at.push_back(code_base + bytes.size());
+		bytes.insert(bytes.end(), instruction);
+		return *this;
+	}
+
+	Program &add_bytes(const std::vector<std::uint8_t> &instruction)
+	{
+		at.push_back(code_base + bytes.size());
+		bytes.insert(bytes.end(), instruction.begin(), instruction.end());
+		return *this;
+	}
+};
+
+struct Machine {
+	uml::testing::FlatMemory memory;
+	std::byte *code{};
+	std::byte *data{};
+	x86_64::jit::FexEngine engine;
+	uml::cpu::InterruptToken interrupt{};
+
+	explicit Machine(const Program &program,
+		const x86_64::jit::FexEngineOptions &options = {})
+		: engine{uml::platform::apple::probed_host_capabilities(), options}
+	{
+		code = memory.add_region(code_base,
+			(program.bytes.size() + 0x1fff) & ~std::size_t{0xfff}, true);
+		data = memory.add_region(data_base, data_size, false);
+		std::memcpy(code, program.bytes.data(), program.bytes.size());
+		std::uint64_t seen_mapping = 0;
+		std::uint64_t seen_code = 0;
+		if (!engine.consumed_sequences(generation,
+			x86_64::ExecutionMode::long64, seen_mapping, seen_code))
+			engine.apply_changes(generation, x86_64::ExecutionMode::long64,
+				{.mapping_sequence = 1, .code_sequence = 1}, false);
+	}
+
+	uml::cpu::ExecutionResult run(x86_64::CpuState &cpu, std::size_t budget,
+		bool single_instruction = false)
+	{
+		return engine.run(cpu, memory, {
+			.generation = generation,
+			.instruction_budget = budget,
+			.execution_context = nullptr,
+			.interrupt = &interrupt,
+			.orders_stores = false,
+			.single_instruction = single_instruction,
+		}).execution;
+	}
+
+	void put(std::uint64_t address, std::uint64_t value)
+	{
+		std::memcpy(data + (address - data_base), &value, sizeof value);
+	}
+
+	[[nodiscard]] std::uint64_t get(std::uint64_t address) const
+	{
+		std::uint64_t value;
+		std::memcpy(&value, data + (address - data_base), sizeof value);
+		return value;
+	}
+
+	[[nodiscard]] std::uint64_t digest() const
+	{
+		std::uint64_t hash = 0xcbf29ce484222325ULL;
+		for (std::size_t index = 0; index < data_size; ++index)
+			hash = (hash ^ static_cast<std::uint8_t>(data[index])) *
+				0x100000001b3ULL;
+		return hash;
+	}
+};
+
+void dump(const std::string &label, const uml::cpu::ExecutionResult &result,
+	const x86_64::CpuState &cpu, std::uint64_t digest)
+{
+	const bool faulted = result.reason == ExitReason::memory_fault;
+	std::printf("%s: reason=%d retired=%zu rip=%llx fault=%llx/%d "
+		"rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx rbp=%llx "
+		"rsp=%llx flags=%llx data=%llx\n",
+		label.c_str(), static_cast<int>(result.reason),
+		result.retired_instructions,
+		static_cast<unsigned long long>(cpu.rip),
+		static_cast<unsigned long long>(faulted ? result.fault.address : 0),
+		faulted ? static_cast<int>(result.fault.access) : 0,
+		static_cast<unsigned long long>(cpu.gpr(Register::rax)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rbx)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rcx)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rdx)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rsi)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rdi)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rbp)),
+		static_cast<unsigned long long>(cpu.gpr(Register::rsp)),
+		static_cast<unsigned long long>(cpu.rflags & flag_mask),
+		static_cast<unsigned long long>(digest));
+}
+
+void expect_fault(const uml::cpu::ExecutionResult &result, std::uint64_t address,
+	MemoryAccess access, const std::string &label)
+{
+	expect(result.fault.address == address, label, "fault address");
+	expect(result.fault.access == access, label, "access type");
+}
+
+/* Three accesses among register work: a load, a store and a load. */
+Program three_accesses()
+{
+	Program program;
+	program.add({0x48, 0xb8, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11}) /* mov rax, imm64 */
+		.add({0x48, 0x8b, 0x1e})        /* mov rbx, [rsi] */
+		.add({0x48, 0x01, 0xd8})        /* add rax, rbx */
+		.add({0x48, 0x89, 0x07})        /* mov [rdi], rax */
+		.add({0x48, 0xff, 0xc1})        /* inc rcx */
+		.add({0x48, 0x8b, 0x55, 0x00})  /* mov rdx, [rbp] */
+		.add({0x48, 0x01, 0xc2})        /* add rdx, rax */
+		.add({0x0f, 0x05});             /* syscall */
+	return program;
+}
+
+constexpr std::uint64_t immediate = 0x1111111111111111ULL;
+constexpr std::uint64_t first_load = data_base + 0x100;
+constexpr std::uint64_t middle_store = data_base + 0x1100;
+constexpr std::uint64_t last_load = data_base + 0x2100;
+
+x86_64::CpuState entry_state()
+{
+	x86_64::CpuState cpu{};
+	cpu.rip = code_base;
+	cpu.rflags = 0x202;
+	cpu.gpr(Register::rbx) = 0xbbbb;
+	cpu.gpr(Register::rcx) = 5;
+	cpu.gpr(Register::rdx) = 0xdddd;
+	cpu.gpr(Register::rsi) = first_load;
+	cpu.gpr(Register::rdi) = middle_store;
+	cpu.gpr(Register::rbp) = last_load;
+	cpu.gpr(Register::rsp) = data_end - 0x100;
+	return cpu;
+}
+
+void fill(Machine &machine)
+{
+	for (std::size_t offset = 0; offset < data_size; offset += 8)
+		machine.put(data_base + offset, offset * 3 + 1);
+	machine.put(first_load, 2);
+	machine.put(last_load, 9);
+}
+
+/* `bad` is the access that fails, -1 for none; `warm` runs the unit once with
+ * every access in place first, so its own lookups have been filled. */
+void faults(const char *name, int bad, std::uint64_t bad_address, bool warm)
+{
+	const std::string label = std::string{name} + (warm ? " warm" : " cold");
+	const auto program = three_accesses();
+	Machine machine{program};
+	fill(machine);
+	if (warm) {
+		auto cpu = entry_state();
+		const auto result = machine.run(cpu, 100);
+		expect(result.reason == ExitReason::system_call, label, "the warming run");
+		fill(machine);
+	}
+	auto cpu = entry_state();
+	if (bad == 0)
+		cpu.gpr(Register::rsi) = bad_address;
+	if (bad == 1)
+		cpu.gpr(Register::rdi) = bad_address;
+	if (bad == 2)
+		cpu.gpr(Register::rbp) = bad_address;
+	const auto result = machine.run(cpu, 100);
+	dump(label, result, cpu, machine.digest());
+	const auto sum = immediate + 2;
+	if (bad < 0) {
+		expect(result.reason == ExitReason::system_call, label, "reason");
+		expect(result.retired_instructions == 8, label, "retired");
+		expect(cpu.gpr(Register::rax) == machine.get(middle_store), label, "stored");
+		return;
+	}
+	static constexpr int instruction[] = {1, 3, 5};
+	expect(result.reason == ExitReason::memory_fault, label, "reason");
+	expect_fault(result, bad_address,
+		bad == 1 ? MemoryAccess::write : MemoryAccess::read, label);
+	expect(cpu.rip == program.at[instruction[bad]], label, "rip");
+	expect(result.retired_instructions ==
+		static_cast<std::size_t>(instruction[bad]), label, "retired");
+	expect(cpu.gpr(Register::rax) == (bad == 0 ? immediate : sum), label, "rax");
+	expect(cpu.gpr(Register::rbx) == (bad == 0 ? 0xbbbbULL : 2), label, "rbx");
+	expect(cpu.gpr(Register::rcx) == (bad == 2 ? 6U : 5U), label, "rcx");
+	expect(cpu.gpr(Register::rdx) == 0xdddd, label, "rdx");
+	if (bad == 2)
+		expect(machine.get(middle_store) == sum, label, "the earlier store");
+	if (bad == 1)
+		expect(machine.get(middle_store) != sum, label, "no store");
+}
+
+/* The same unit with each access across a page, which takes the cold path. */
+void crossing_pages()
+{
+	const auto program = three_accesses();
+	Machine machine{program};
+	fill(machine);
+	machine.put(data_base + 0xffc, 2);
+	auto cpu = entry_state();
+	cpu.gpr(Register::rsi) = data_base + 0xffc;
+	cpu.gpr(Register::rdi) = data_base + 0x2ffc;
+	cpu.gpr(Register::rbp) = data_base + 0x4ffc;
+	const auto expected_rdx = machine.get(data_base + 0x4ffc) + immediate + 2;
+	for (int round = 0; round < 3; ++round) {
+		auto again = cpu;
+		const auto result = machine.run(again, 100);
+		dump("crossing pages", result, again, machine.digest());
+		expect(result.reason == ExitReason::system_call, "crossing", "reason");
+		expect(machine.get(data_base + 0x2ffc) == immediate + 2, "crossing", "store");
+		expect(again.gpr(Register::rdx) == expected_rdx, "crossing", "load");
+	}
+}
+
+/* A locked add between plain work; the fifth instruction reads it back. */
+Program locked_add()
+{
+	Program program;
+	program.add({0x48, 0xc7, 0xc0, 0x05, 0x00, 0x00, 0x00}) /* mov rax, 5 */
+		.add({0xf0, 0x48, 0x01, 0x06})  /* lock add [rsi], rax */
+		.add({0x48, 0xff, 0xc1})        /* inc rcx */
+		.add({0x48, 0x8b, 0x16})        /* mov rdx, [rsi] */
+		.add({0x0f, 0x05});             /* syscall */
+	return program;
+}
+
+/* `fault` is the access a failing operand is reported as, none for one that
+ * succeeds. */
+void locked(const char *name, std::uint64_t operand,
+	std::optional<MemoryAccess> fault = {})
+{
+	const bool succeeds = !fault;
+	const auto program = locked_add();
+	Machine machine{program};
+	fill(machine);
+	const auto before = succeeds ? machine.get(operand) : 0;
+	const auto untouched = machine.digest();
+	for (int round = 0; round < 3; ++round) {
+		auto cpu = entry_state();
+		cpu.gpr(Register::rsi) = operand;
+		const auto result = machine.run(cpu, 100);
+		dump(name, result, cpu, machine.digest());
+		if (succeeds) {
+			expect(result.reason == ExitReason::system_call, name, "reason");
+			expect(machine.get(operand) == before + 5U * (round + 1), name, "operand");
+			expect(cpu.gpr(Register::rdx) == machine.get(operand), name, "read back");
+			/* SYSCALL leaves the address after it in RCX. */
+			expect(cpu.gpr(Register::rcx) == code_base + program.bytes.size(),
+				name, "rcx");
+		} else {
+			expect(result.reason == ExitReason::memory_fault, name, "reason");
+			expect_fault(result, operand, *fault, name);
+			expect(cpu.rip == program.at[1], name, "rip");
+			expect(result.retired_instructions == 1, name, "retired");
+			expect(cpu.gpr(Register::rax) == 5, name, "rax");
+			expect(cpu.gpr(Register::rcx) == 5, name, "rcx");
+			expect(machine.digest() == untouched, name, "memory");
+		}
+	}
+}
+
+/* A block of three instructions, then one of six with several accesses. */
+Program two_blocks()
+{
+	Program program;
+	program.add({0x48, 0xff, 0xc0})          /* inc rax */
+		.add({0x48, 0xff, 0xc3})         /* inc rbx */
+		.add({0xeb, 0x00})               /* jmp to the next instruction */
+		.add({0x48, 0x8b, 0x1e})         /* mov rbx, [rsi] */
+		.add({0x48, 0x89, 0x1f})         /* mov [rdi], rbx */
+		.add({0x48, 0xff, 0xc1})         /* inc rcx */
+		.add({0x48, 0x8b, 0x55, 0x00})   /* mov rdx, [rbp] */
+		.add({0x48, 0x01, 0xda})         /* add rdx, rbx */
+		.add({0x0f, 0x05});              /* syscall */
+	return program;
+}
+
+void budgets()
+{
+	const auto program = two_blocks();
+	Machine machine{program};
+	fill(machine);
+	/* Compiles and links both blocks. */
+	{
+		auto cpu = entry_state();
+		const auto result = machine.run(cpu, 100);
+		dump("budget whole", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, "budget whole", "reason");
+		expect(result.retired_instructions == 9, "budget whole", "retired");
+	}
+	for (const std::size_t budget : {1, 3, 4, 5, 8, 9}) {
+		const std::string label = "budget " + std::to_string(budget);
+		auto cpu = entry_state();
+		cpu.gpr(Register::rax) = 100;
+		auto result = machine.run(cpu, budget);
+		dump(label, result, cpu, machine.digest());
+		if (budget == 9) {
+			expect(result.reason == ExitReason::system_call, label, "reason");
+			continue;
+		}
+		expect(result.reason == ExitReason::instruction_budget, label, "reason");
+		const bool first = budget < 3;
+		expect(cpu.rip == program.at[first ? 0 : 3], label, "rip");
+		expect(result.retired_instructions == (first ? 0U : 3U), label, "retired");
+		expect(cpu.gpr(Register::rax) == (first ? 100U : 101U), label, "rax");
+		expect(cpu.gpr(Register::rdx) == 0xdddd, label, "rdx");
+		result = machine.run(cpu, 100);
+		dump(label + " resumed", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, label, "resumed");
+		expect(cpu.gpr(Register::rax) == 101, label, "resumed rax");
+		expect(cpu.gpr(Register::rdx) == 11, label, "resumed rdx");
+	}
+}
+
+/* The first block's sum leaves arithmetic flags that the second block reads,
+ * and a budget ends at either block's entry. */
+void flags_across_a_budget()
+{
+	Program program;
+	program.add({0x48, 0x01, 0xd8})  /* add rax, rbx */
+		.add({0xeb, 0x00})       /* jmp to the next instruction */
+		.add({0x9c})             /* pushfq */
+		.add({0x5a})             /* pop rdx */
+		.add({0x0f, 0x05});      /* syscall */
+	struct Sum {
+		std::uint64_t rax;
+		std::uint64_t rbx;
+		/* CF, PF, AF, ZF, SF and OF of the sum. */
+		std::uint64_t flags;
+	};
+	static constexpr Sum sums[] = {
+		{0x7fffffffffffffffULL, 1, 0x894},
+		{0x8000000000000000ULL, 0x8000000000000000ULL, 0x845},
+		{5, 0xfffffffffffffffdULL, 0x011},
+		{1, 1, 0},
+	};
+	Machine machine{program};
+	fill(machine);
+	/* Compiles and links both blocks. */
+	auto warming = entry_state();
+	expect(machine.run(warming, 100).reason == ExitReason::system_call,
+		"flags", "the warming run");
+	for (const auto &sum : sums) {
+		const std::string label = "flags " + std::to_string(sum.flags);
+		/* The sum has to set or clear every flag it starts without. */
+		const auto seeded = flag_mask & ~sum.flags;
+		auto cpu = entry_state();
+		cpu.gpr(Register::rax) = sum.rax;
+		cpu.gpr(Register::rbx) = sum.rbx;
+		cpu.rflags |= seeded;
+		auto result = machine.run(cpu, 1);
+		dump(label + " before", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::instruction_budget &&
+			cpu.rip == program.at[0], label, "stops before the sum");
+		expect((cpu.rflags & flag_mask) == seeded, label, "flags kept");
+		result = machine.run(cpu, 2);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::instruction_budget &&
+			cpu.rip == program.at[2], label, "stops after the sum");
+		expect((cpu.rflags & flag_mask) == sum.flags, label, "flags at the exit");
+		result = machine.run(cpu, 100);
+		dump(label + " resumed", result, cpu, machine.digest());
+		expect(result.reason == ExitReason::system_call, label, "resumed");
+		expect((cpu.gpr(Register::rdx) & flag_mask) == sum.flags, label,
+			"flags after the resume");
+	}
+}
+
+/* A block that branches back to itself until RCX is zero. */
+void loop_budget()
+{
+	Program program;
+	program.add({0x48, 0x03, 0x06})   /* add rax, [rsi] */
+		.add({0x48, 0xff, 0xc9})  /* dec rcx */
+		.add({0x75, 0xf8})        /* jnz to the start */
+		.add({0x0f, 0x05});       /* syscall */
+	Machine machine{program};
+	fill(machine);
+	auto cpu = entry_state();
+	cpu.gpr(Register::rcx) = 100;
+	for (const std::size_t budget : {10, 1, 7, 1000}) {
+		const std::string label = "loop budget " + std::to_string(budget);
+		const auto result = machine.run(cpu, budget);
+		dump(label, result, cpu, machine.digest());
+		if (budget == 1000)
+			expect(result.reason == ExitReason::system_call &&
+				cpu.gpr(Register::rax) == 200, label, "finishes");
+		else
+			expect(result.reason == ExitReason::instruction_budget &&
+				cpu.rip == program.at[0], label, "stops at the loop");
+	}
+}
+
+/* One instruction at a time, by RFLAGS.TF and by the request. */
+void steps(bool by_flag, int bad)
+{
+	const std::string name = std::string{by_flag ? "step TF" : "step single"} +
+		(bad < 0 ? "" : " onto a fault");
+	const auto program = three_accesses();
+	Machine machine{program};
+	fill(machine);
+	auto cpu = entry_state();
+	if (by_flag)
+		cpu.rflags |= trap_flag;
+	if (bad == 1)
+		cpu.gpr(Register::rdi) = unmapped + 16;
+	if (bad == 2)
+		cpu.gpr(Register::rbp) = unmapped + 24;
+	const int faulting = bad == 1 ? 3 : bad == 2 ? 5 : -1;
+	for (int index = 0; index < 8; ++index) {
+		const std::string label = name + " " + std::to_string(index);
+		const auto result = machine.run(cpu, by_flag ? 100 : 1, !by_flag);
+		dump(label, result, cpu, machine.digest());
+		if (index == faulting) {
+			expect(result.reason == ExitReason::memory_fault, label, "reason");
+			expect_fault(result, bad == 1 ? unmapped + 16 : unmapped + 24,
+				bad == 1 ? MemoryAccess::write : MemoryAccess::read, label);
+			expect(cpu.rip == program.at[index], label, "rip");
+			return;
+		}
+		if (index < 7) {
+			expect(cpu.rip == program.at[index + 1], label, "rip");
+			expect(result.retired_instructions == 1, label, "retired");
+		} else {
+			expect(result.reason == ExitReason::system_call, label, "syscall");
+		}
+	}
+}
+
+void stepped_locked_add()
+{
+	const auto program = locked_add();
+	Machine machine{program};
+	fill(machine);
+	auto cpu = entry_state();
+	cpu.rflags |= trap_flag;
+	cpu.gpr(Register::rsi) = data_base + 0x10c;
+	const auto before = machine.get(data_base + 0x10c);
+	for (int index = 0; index < 4; ++index) {
+		const std::string label = "step locked " + std::to_string(index);
+		const auto result = machine.run(cpu, 100);
+		dump(label, result, cpu, machine.digest());
+		expect(result.reason == ExitReason::single_step, label, "reason");
+		expect(cpu.rip == program.at[index + 1], label, "rip");
+	}
+	expect(machine.get(data_base + 0x10c) == before + 5, "step locked", "operand");
+}
+
+/* These exits observe the state between guest instructions, before a corpus
+ * program could reach its final HLT. MMX and x87 alias the same registers,
+ * so exercise each in a separate dispatch. */
+void vector_exits()
+{
+	struct Case {
+		const char *name;
+		std::initializer_list<std::uint8_t> instruction;
+		ExitReason reason;
+	};
+	const Case exits[] = {
+		{"page fault", {0xc5, 0xfe, 0x6f, 0x06}, ExitReason::memory_fault}, // vmovdqu ymm0, [rsi]
+		{"alignment fault", {0x48, 0x8b, 0x06}, ExitReason::memory_fault}, // mov rax, [rsi]
+		{"SIMD exception", {0xf3, 0x0f, 0x5e, 0xd3}, ExitReason::floating_point_trap}, // divss xmm2, xmm3
+		{"FP mode change", {0x0f, 0xae, 0x16}, ExitReason::instruction_budget}, // ldmxcsr [rsi]
+		{"cooperative yield", {0xf3, 0xaa}, ExitReason::instruction_budget}, // rep stosb
+		{"block budget", {0xeb, 0x00}, ExitReason::instruction_budget}, // jmp next
+		{"debugger step", {0x0f, 0x05}, ExitReason::single_step},
+		{"breakpoint", {0xcc}, ExitReason::breakpoint},
+		{"syscall", {0x0f, 0x05}, ExitReason::system_call},
+	};
+	constexpr std::uint64_t mmx_value = 0x0123456789abcdefULL;
+	constexpr std::size_t yield_bytes = 64 * 1024;
+	for (const auto &test : exits) {
+		const std::string name = test.name;
+		const bool step = test.reason == ExitReason::single_step;
+		const bool yield = name == "cooperative yield";
+		const bool fault = test.reason == ExitReason::memory_fault ||
+			test.reason == ExitReason::floating_point_trap;
+		for (const bool mmx : {false, true}) {
+			const auto label = "vector " + name + (mmx ? " MMX" : " x87");
+			Program program;
+			program.add({0xc5, 0xfd, 0x76, 0xc0}) // vpcmpeqd ymm0, ymm0, ymm0
+				.add({0x66, 0x0f, 0xef, 0xc0}); // pxor xmm0, xmm0, preserving the upper half
+			if (mmx)
+				program.add({0x48, 0x0f, 0x6e, 0xc3}); // movq mm0, rbx
+			else
+				program.add({0xd9, 0xe8}); // fld1
+			program.add(test.instruction).add({0x0f, 0x05});
+			Machine machine{program};
+			auto cpu = entry_state();
+			cpu.gpr(Register::rbx) = mmx_value;
+			cpu.vectors[0].fill(std::byte{0x5a});
+			const std::atomic_bool interrupted{true};
+			if (name == "page fault") {
+				cpu.gpr(Register::rsi) = unmapped;
+			} else if (name == "alignment fault") {
+				cpu.gpr(Register::rsi) = first_load + 1;
+				cpu.rflags |= 1ULL << 18; // AC
+			} else if (name == "SIMD exception") {
+				cpu.mxcsr &= ~(1U << 9); // unmask divide-by-zero
+				constexpr std::uint32_t one = 0x3f800000;
+				std::memcpy(cpu.vectors[2].data(), &one, sizeof one);
+			} else if (name == "FP mode change") {
+				machine.put(first_load, cpu.mxcsr | (1U << 15)); // set FTZ
+			} else if (yield) {
+				machine.memory.add_region(data_end, yield_bytes + 0x1000, false);
+				cpu.gpr(Register::rdi) = data_end;
+				cpu.gpr(Register::rcx) = yield_bytes + 1;
+				machine.interrupt.stop = &interrupted;
+			}
+			if (step) {
+				cpu.rflags |= trap_flag;
+				for (std::size_t i = 0; i < 2; ++i) {
+					const auto result = machine.run(cpu, 100);
+					expect(result.reason == ExitReason::single_step &&
+						result.retired_instructions == 1 &&
+						cpu.rip == program.at[i + 1], label, "step through setup");
+				}
+			}
+			const auto budget = name == "block budget" ? 4U : 4096U;
+			const auto result = machine.run(cpu, budget);
+			expect(result.reason == test.reason, label, "reason");
+			expect(result.retired_instructions == (step ? 1U : fault || yield ? 3U : 4U),
+				label, "retired");
+			expect(cpu.rip == program.at[fault || yield || step ? 3 : 4], label, "rip");
+			if (name == "page fault")
+				expect_fault(result, unmapped, MemoryAccess::read, label);
+			if (name == "alignment fault")
+				expect(result.fault.alignment, label, "#AC");
+			if (name == "SIMD exception")
+				expect(result.syndrome == 19, label, "#XM");
+			if (name == "FP mode change")
+				expect(cpu.mxcsr == 0x9f80, label, "FTZ set");
+			if (yield)
+				expect(cpu.gpr(Register::rcx) == 1 &&
+					(cpu.rflags & x86_64::rflags_resume) != 0, label, "yield after 64 KiB");
+			const auto &ymm = cpu.vectors[0];
+			expect(std::all_of(ymm.begin(), ymm.begin() + 16,
+				[](std::byte byte) { return byte == std::byte{0}; }), label, "XMM0");
+			expect(std::all_of(ymm.begin() + 16, ymm.end(),
+				[](std::byte byte) { return byte == std::byte{0xff}; }), label, "YMM0 upper half");
+			if (mmx) {
+				expect(cpu.mmx[0] == mmx_value && cpu.x87[0].sign_exponent == 0xffff,
+					label, "MM0");
+			} else {
+				expect(cpu.x87_top == 7 && cpu.x87_tag == 0x3fff &&
+					cpu.x87[7].significand == (1ULL << 63) &&
+					cpu.x87[7].sign_exponent == 0x3fff, label, "ST(0), TOP and tag");
+			}
+		}
+	}
+}
+
+bool vector_bytes_are(const x86_64::CpuState &cpu, unsigned reg, std::size_t first,
+	std::size_t last, std::byte value)
+{
+	const auto &ymm = cpu.vectors[reg];
+	return std::all_of(ymm.begin() + first, ymm.begin() + last,
+		[value](std::byte byte) { return byte == value; });
+}
+
+/* A register defined twice in one block. The first value has been published at
+ * an instruction boundary and may be kept for reuse; the second replaces it and
+ * must be published before the next instruction can fault or exit. A register
+ * that is written only once, as in vector_exits, cannot tell a translator that
+ * keeps a replaced value's "already published" mark from one that drops it.
+ * The registers are the upper halves of YMM0 to YMM3, which only a 256-bit
+ * instruction writes in full; MM0; and the direction flag. Each case exits by a
+ * page fault on a load that touches none of them, and by SYSCALL. */
+void redefinitions()
+{
+	using Bytes = std::vector<std::uint8_t>;
+	struct Case {
+		const char *name;
+		std::vector<Bytes> instructions;
+		void (*prepare)(Machine &, x86_64::CpuState &);
+		void (*check)(const x86_64::CpuState &, const std::string &);
+	};
+	static constexpr std::uint64_t first_mmx = 0x0123456789abcdefULL;
+	static constexpr std::uint64_t second_mmx = 0xfedcba9876543210ULL;
+	const Bytes ones0{0xc5, 0xfd, 0x76, 0xc0};   // vpcmpeqd ymm0, ymm0, ymm0
+	const Bytes ones2{0xc5, 0xed, 0x76, 0xd2};   // vpcmpeqd ymm2, ymm2, ymm2
+	const Bytes ones3{0xc5, 0xe5, 0x76, 0xdb};   // vpcmpeqd ymm3, ymm3, ymm3
+	const Bytes zero0{0xc5, 0xf9, 0xef, 0xc0};   // vpxor xmm0, xmm0, xmm0
+	const Bytes zero2{0xc5, 0xe9, 0xef, 0xd2};   // vpxor xmm2, xmm2, xmm2
+	const Bytes zero3{0xc5, 0xe1, 0xef, 0xdb};   // vpxor xmm3, xmm3, xmm3
+	const Bytes copy0{0xc5, 0xf9, 0x6f, 0xc1};   // vmovdqa xmm0, xmm1
+	const Bytes load0{0xc5, 0xfe, 0x6f, 0x07};   // vmovdqu ymm0, [rdi]
+	const Bytes inc_rax{0x48, 0xff, 0xc0};       // inc rax
+	const Bytes inc_rcx{0x48, 0xff, 0xc1};       // inc rcx
+	const Bytes std_{0xfd};                      // std
+	const Bytes cld{0xfc};                       // cld
+	const Bytes movq_rbx{0x48, 0x0f, 0x6e, 0xc3}; // movq mm0, rbx
+	const Bytes movq_rcx{0x48, 0x0f, 0x6e, 0xc1}; // movq mm0, rcx
+	const auto none = [](Machine &, x86_64::CpuState &) {};
+	const std::vector<Case> cases_to_run = {
+		{"YMM0 zeroed by a VEX.128 idiom", {ones0, zero0}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 32, std::byte{0}), label,
+					"YMM0 is zero");
+			}},
+		{"YMM0 low half copied, upper half zeroed", {ones0, copy0},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 zeroed after other instructions",
+			{ones0, inc_rax, inc_rcx, inc_rax, copy0, inc_rcx, inc_rax},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.vectors[1].fill(std::byte{0x5a});
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 0, 0, 16, std::byte{0x5a}), label,
+					"XMM0 is the copy");
+				expect(vector_bytes_are(cpu, 0, 16, 32, std::byte{0}), label,
+					"YMM0 upper half is zero");
+			}},
+		{"YMM0 replaced by a 256-bit load", {ones0, load0},
+			[](Machine &machine, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rdi) = first_load;
+				for (std::uint8_t index = 0; index < 32; ++index)
+					machine.data[first_load - data_base + index] =
+						static_cast<std::byte>(index + 1);
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				bool same = true;
+				for (std::size_t index = 0; index < 32; ++index)
+					same = same && cpu.vectors[0][index] ==
+						static_cast<std::byte>(index + 1);
+				expect(same, label, "YMM0 is the load");
+			}},
+		{"YMM3 zeroed beside YMM2", {ones2, ones3, zero3}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0xff}), label,
+					"YMM2 is kept");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0}), label,
+					"YMM3 is zero");
+			}},
+		{"YMM2 zeroed beside YMM3", {ones2, ones3, zero2}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(vector_bytes_are(cpu, 2, 0, 32, std::byte{0}), label,
+					"YMM2 is zero");
+				expect(vector_bytes_are(cpu, 3, 0, 32, std::byte{0xff}), label,
+					"YMM3 is kept");
+			}},
+		{"MM0 written twice", {movq_rbx, movq_rcx},
+			[](Machine &, x86_64::CpuState &cpu) {
+				cpu.gpr(Register::rbx) = first_mmx;
+				cpu.gpr(Register::rcx) = second_mmx;
+			},
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect(cpu.mmx[0] == second_mmx && cpu.x87[0].sign_exponent == 0xffff,
+					label, "MM0 is the second value");
+			}},
+		{"direction flag set, then cleared", {std_, cld}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) == 0, label,
+					"DF is clear");
+			}},
+		{"direction flag cleared, then set", {cld, std_}, none,
+			[](const x86_64::CpuState &cpu, const std::string &label) {
+				expect((cpu.rflags & x86_64::rflags_direction) != 0, label,
+					"DF is set");
+			}},
+	};
+	for (const auto &test : cases_to_run) {
+		for (const bool by_fault : {true, false}) {
+			const std::string label = std::string{"redefinition "} + test.name +
+				(by_fault ? " fault" : " syscall");
+			Program program;
+			for (const auto &instruction : test.instructions)
+				program.add_bytes(instruction);
+			const auto exits_at = program.at.size();
+			if (by_fault)
+				program.add({0x48, 0x8b, 0x06}); // mov rax, [rsi]
+			else
+				program.add({0x0f, 0x05});       // syscall
+			program.add({0x0f, 0x05});
+			Machine machine{program};
+			auto cpu = entry_state();
+			cpu.gpr(Register::rsi) = unmapped;
+			test.prepare(machine, cpu);
+			const auto result = machine.run(cpu, 4096);
+			dump(label, result, cpu, machine.digest());
+			if (by_fault) {
+				expect(result.reason == ExitReason::memory_fault, label, "reason");
+				expect_fault(result, unmapped, MemoryAccess::read, label);
+				expect(result.retired_instructions == exits_at, label, "retired");
+				expect(cpu.rip == program.at[exits_at], label, "rip");
+			} else {
+				expect(result.reason == ExitReason::system_call, label, "reason");
+				expect(result.retired_instructions == exits_at + 1, label, "retired");
+				expect(cpu.rip == program.at[exits_at + 1], label, "rip");
+			}
+			test.check(cpu, label);
+		}
+	}
+}
+
+/* The far cases. Each block counts itself with a locked add across a granule,
+ * pushes and pops fourteen times in the same page, and loads once from another
+ * page that shares its lookup slot, so every block misses, and branches to the
+ * next. */
+constexpr unsigned far_blocks = 64'000;
+constexpr unsigned far_block_bytes = 46;
+constexpr unsigned far_block_instructions = 32;
+constexpr unsigned far_last_load_offset = 38;
+constexpr unsigned far_last_load_retired = 30;
+constexpr unsigned far_step = 1000;
+/* 2^14 pages of 4 KiB: the lookup's reach. */
+constexpr std::uint64_t far_alias = data_base + (std::uint64_t{1} << 26);
+
+Program far_program()
+{
+	Program program;
+	program.bytes.reserve(std::size_t{far_blocks} * far_block_bytes + 2);
+	for (unsigned block = 0; block < far_blocks; ++block) {
+		program.bytes.insert(program.bytes.end(),
+			{0xb8, 1, 0, 0, 0,                      /* mov eax, 1 */
+			 0xf0, 0x48, 0x01, 0x46, 0x7c});         /* lock add [rsi+0x7c], rax */
+		for (unsigned index = 0; index < 14; ++index)
+			program.bytes.insert(program.bytes.end(),
+				{0x50, 0x5b});                  /* push rax; pop rbx */
+		program.bytes.insert(program.bytes.end(),
+			{0x48, 0x8b, 0x0f,                      /* mov rcx, [rdi] */
+			 0xe9, 0, 0, 0, 0});                    /* jmp to the next block */
+	}
+	program.bytes.insert(program.bytes.end(), {0x0f, 0x05});
+	return program;
+}
+
+void far(std::uint32_t buffer_bytes)
+{
+	const std::string name = "far " + std::to_string(buffer_bytes);
+	const auto program = far_program();
+	expect(program.bytes.size() == std::size_t{far_blocks} * far_block_bytes + 2,
+		name, "block size");
+	Machine machine{program, {.code_buffer_bytes = buffer_bytes}};
+	auto *alias = machine.memory.add_region(far_alias, 0x1000, false);
+	std::memset(alias, 0, 0x1000);
+	x86_64::CpuState cpu{};
+	cpu.rip = code_base;
+	cpu.rflags = 0x202;
+	cpu.gpr(Register::rsi) = data_base;
+	cpu.gpr(Register::rdi) = far_alias;
+	cpu.gpr(Register::rsp) = data_base + 0x800;
+	std::uint64_t counted = 0;
+	const auto block_at = [](unsigned block) {
+		return code_base + std::uint64_t{block} * far_block_bytes;
+	};
+	unsigned block = 0;
+	while (block + far_step < far_blocks && failures == 0) {
+		const std::string label = name + " block " + std::to_string(block);
+		auto result = machine.run(cpu,
+			std::size_t{far_step} * far_block_instructions);
+		block += far_step;
+		counted += far_step;
+		expect(result.reason == ExitReason::instruction_budget, label, "budget");
+		expect(cpu.rip == block_at(block), label, "budget rip");
+		expect(machine.get(data_base + 0x7c) == counted, label, "count");
+		/* A fault at the block's last access, after its locked add. */
+		auto probe = cpu;
+		probe.gpr(Register::rdi) = unmapped;
+		result = machine.run(probe, far_block_instructions);
+		++counted;
+		expect(result.reason == ExitReason::memory_fault, label, "last fault");
+		expect_fault(result, unmapped, MemoryAccess::read, label);
+		expect(probe.rip == block_at(block) + far_last_load_offset, label,
+			"last fault rip");
+		expect(result.retired_instructions == far_last_load_retired, label,
+			"last fault retired");
+		expect(probe.gpr(Register::rbx) == 1 &&
+			probe.gpr(Register::rsp) == data_base + 0x800, label,
+			"last fault registers");
+		/* A fault of the locked operand, which resumes in cold code. */
+		probe = cpu;
+		probe.gpr(Register::rsi) = unmapped;
+		result = machine.run(probe, far_block_instructions);
+		expect(result.reason == ExitReason::memory_fault, label, "locked fault");
+		expect_fault(result, unmapped + 0x7c, MemoryAccess::write, label);
+		expect(probe.rip == block_at(block) + 5, label, "locked fault rip");
+		expect(result.retired_instructions == 1, label, "locked fault retired");
+		if (block % (20 * far_step) == 0)
+			dump(label, result, probe, machine.digest());
+	}
+	const auto result = machine.run(cpu,
+		std::size_t{far_blocks} * far_block_instructions);
+	counted += far_blocks - block;
+	dump(name + " end", result, cpu, machine.digest());
+	expect(result.reason == ExitReason::system_call, name, "the end");
+	expect(machine.get(data_base + 0x7c) == counted, name, "final count");
+	expect(machine.engine.code_buffer_wraps() >= 1, name,
+		"the buffer filled and started over");
+	std::printf("%s: wraps %llu\n", name.c_str(),
+		static_cast<unsigned long long>(machine.engine.code_buffer_wraps()));
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+	if (argc == 3 && std::strcmp(argv[1], "far") == 0) {
+		far(static_cast<std::uint32_t>(std::strtoul(argv[2], nullptr, 0)));
+	} else {
+		static constexpr const char *names[] = {"first", "middle", "last"};
+		static constexpr std::uint64_t holes[] = {
+			unmapped + 8, unmapped + 16, unmapped + 24};
+		for (const bool warm : {false, true}) {
+			faults("all in place", -1, 0, warm);
+			for (int bad = 0; bad < 3; ++bad) {
+				faults(names[bad], bad, holes[bad], warm);
+				faults((std::string{names[bad]} + " across the end").c_str(),
+					bad, data_end - 4, warm);
+			}
+		}
+		crossing_pages();
+		locked("locked in a page", data_base + 0x10c);
+		locked("locked across pages", data_base + 0xffc);
+		/* A split operand is read into the host's copy first, but x86
+		 * reports a locked operand as a write wherever it faults. */
+		locked("locked across the end", data_end - 4, MemoryAccess::write);
+		locked("locked split in a hole", unmapped + 12, MemoryAccess::write);
+		locked("locked in a hole", unmapped, MemoryAccess::write);
+		budgets();
+		flags_across_a_budget();
+		loop_budget();
+		for (const bool by_flag : {true, false}) {
+			steps(by_flag, -1);
+			steps(by_flag, 1);
+			steps(by_flag, 2);
+		}
+		stepped_locked_add();
+		vector_exits();
+		redefinitions();
+	}
+	std::printf("exit state checks: %d, failed: %d\n", cases, failures);
+	return failures != 0 ? 1 : 0;
+}

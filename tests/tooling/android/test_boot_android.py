@@ -38,29 +38,33 @@ class BootAndroidTests(unittest.TestCase):
         (release / "boot").mkdir(parents=True)
         (release / "guest").mkdir()
         (release / "release-manifest.json").write_text(
-            json.dumps({
-                "release_id": name,
-                "android": {
-                    "fingerprint": "fixture/fingerprint",
-                    "build_number": build,
-                    "security_patch": "2026-10-05",
-                },
-            }) + "\n",
+            json.dumps(
+                {
+                    "release_id": name,
+                    "android": {
+                        "fingerprint": "fixture/fingerprint",
+                        "build_number": build,
+                        "security_patch": "2026-10-05",
+                    },
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
         (release / "guest/partition-layout.json").write_text(
-            json.dumps({
-                "system_disk": {"sha256": f"{build:064x}"},
-                "data_disk": {
-                    "layout_version": data_layout,
-                    "capacity_gib": {"minimum": 4, "default": 8, "maximum": 64},
-                },
-            }) + "\n",
+            json.dumps(
+                {
+                    "system_disk": {"sha256": f"{build:064x}"},
+                    "data_disk": {
+                        "layout_version": data_layout,
+                        "capacity_gib": {"minimum": 4, "default": 8, "maximum": 64},
+                    },
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
-        (release / "boot/kernel-command-line.txt").write_text(
-            "console=ttyS0\n", encoding="utf-8"
-        )
+        (release / "boot/kernel-command-line.txt").write_text("console=ttyS0\n", encoding="utf-8")
         (release / "guest/system.img").write_bytes(b"image")
         return release
 
@@ -133,9 +137,9 @@ class BootAndroidTests(unittest.TestCase):
         command = self.command_for()
         self.assertIn("--android-identity=/tmp/instance/identity.json", command)
         # The command names the file and never a value of the installation.
-        self.assertFalse(any(
-            value.startswith(("--android-serialno", "--net-mac")) for value in command
-        ))
+        self.assertFalse(
+            any(value.startswith(("--android-serialno", "--net-mac")) for value in command)
+        )
 
     def test_values_a_run_states_replace_the_identity_file(self) -> None:
         both = self.command_for("--serialno", "TESTSERIAL01", "--eth-mac", "02:AA:bb:cc:dd:ee")
@@ -146,10 +150,14 @@ class BootAndroidTests(unittest.TestCase):
         # what the guest has without one.
         serial = self.command_for("--serialno", "TESTSERIAL01")
         self.assertIn("--android-serialno=TESTSERIAL01", serial)
-        self.assertFalse(any(value.startswith(("--net-mac", "--android-identity")) for value in serial))
+        self.assertFalse(
+            any(value.startswith(("--net-mac", "--android-identity")) for value in serial)
+        )
         mac = self.command_for("--eth-mac", "06:11:22:33:44:55")
         self.assertIn("--net-mac=06:11:22:33:44:55", mac)
-        self.assertFalse(any(value.startswith(("--android-serialno", "--android-identity")) for value in mac))
+        self.assertFalse(
+            any(value.startswith(("--android-serialno", "--android-identity")) for value in mac)
+        )
 
     def test_a_serial_and_an_address_that_cannot_be_the_guests_are_refused(self) -> None:
         for arguments in (
@@ -169,12 +177,8 @@ class BootAndroidTests(unittest.TestCase):
                     boot_android.parse_arguments(arguments)
 
     def test_vnc_display_names_its_port(self) -> None:
-        options = boot_android.parse_arguments(
-            ["--display", "vnc", "--vnc-port", "5931"]
-        )
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        options = boot_android.parse_arguments(["--display", "vnc", "--vnc-port", "5931"])
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertIn("--gpu-display=vnc", command)
         self.assertIn("--gpu-vnc-port=5931", command)
         self.assertNotIn("--gpu-display=native", command)
@@ -203,14 +207,10 @@ class BootAndroidTests(unittest.TestCase):
                 "800@15",
             ]
         )
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertIn("--gpu-offscreen-size=2266x1374", command)
         self.assertIn("--gpu-offscreen-mirror=800@15", command)
-        on = boot_android.parse_arguments(
-            ["--display", "offscreen", "--offscreen-mirror", "on"]
-        )
+        on = boot_android.parse_arguments(["--display", "offscreen", "--offscreen-mirror", "on"])
         self.assertIn(
             "--gpu-offscreen-mirror=on",
             boot_android.emulator_command(on, Path("/r"), Path("/i"), Path("/e")),
@@ -234,39 +234,46 @@ class BootAndroidTests(unittest.TestCase):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 boot_android.parse_arguments(arguments)
 
+    def test_launcher_arguments_come_last_in_the_order_given(self) -> None:
+        plain = boot_android.emulator_command(
+            boot_android.parse_arguments([]), Path("/r"), Path("/i"), Path("/e")
+        )
+        self.assertFalse(any("colour" in argument for argument in plain))
+        options = boot_android.parse_arguments(
+            [
+                "--launcher-argument=--display-colour=p3",
+                "--launcher-argument=--offer-scanout-10bit",
+            ]
+        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
+        self.assertEqual(command[-2:], ["--display-colour=p3", "--offer-scanout-10bit"])
+        self.assertEqual(command[:-2], plain)
+
     def test_audio_output_defaults_to_the_host_and_can_be_null(self) -> None:
         default = boot_android.emulator_command(
             boot_android.parse_arguments([]), Path("/r"), Path("/i"), Path("/e")
         )
         self.assertFalse(any("--audio" in argument for argument in default))
         options = boot_android.parse_arguments(["--audio-output", "null"])
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertIn("--audio-output=null", command)
         with self.assertRaises(SystemExit):
             boot_android.parse_arguments(["--audio-output", "speaker"])
 
-    def test_audio_input_is_silent_unless_the_host_microphone_is_asked_for(
-        self
-    ) -> None:
+    def test_audio_input_is_silent_unless_the_host_microphone_is_asked_for(self) -> None:
         default = boot_android.emulator_command(
             boot_android.parse_arguments([]), Path("/r"), Path("/i"), Path("/e")
         )
         self.assertFalse(any("--audio-input" in argument for argument in default))
         options = boot_android.parse_arguments(["--audio-input", "host"])
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertIn("--audio-input=host", command)
         with self.assertRaises(SystemExit):
             boot_android.parse_arguments(["--audio-input", "mic"])
 
     def test_adb_forward_is_loopback_only(self) -> None:
         options = boot_android.parse_arguments(["--adb-port", "15555"])
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertIn("--net-forward=tcp:127.0.0.1:15555-5555", command)
         self.assertFalse(any("0.0.0.0" in argument for argument in command))
 
@@ -276,9 +283,7 @@ class BootAndroidTests(unittest.TestCase):
         self.assertEqual(boot_android.parse_arguments([]).boot_mode, "auto")
         for mode in ("auto", "normal", "recovery"):
             options = boot_android.parse_arguments([f"--boot-mode={mode}"])
-            command = boot_android.emulator_command(
-                options, Path("/r"), Path("/i"), Path("/e")
-            )
+            command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
             self.assertIn(f"--android-boot-mode={mode}", command)
 
     def test_root_asks_for_the_releases_root_ramdisk_and_is_off_by_default(self) -> None:
@@ -311,17 +316,13 @@ class BootAndroidTests(unittest.TestCase):
             boot_android.emulator_command(plain, Path("/r"), Path("/i"), Path("/e")),
         )
         # Options a runner builds by hand, which have no safe_mode member, boot as before.
-        by_hand = argparse.Namespace(
-            **{k: v for k, v in vars(plain).items() if k != "safe_mode"}
-        )
+        by_hand = argparse.Namespace(**{k: v for k, v in vars(plain).items() if k != "safe_mode"})
         self.assertNotIn(
             "--android-safe-mode",
             boot_android.emulator_command(by_hand, Path("/r"), Path("/i"), Path("/e")),
         )
         options = boot_android.parse_arguments(["--root", "--safe-mode"])
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertEqual(command.count("--android-safe-mode"), 1)
         self.assertIn("--android-root", command)
         with self.assertRaises(SystemExit):
@@ -333,7 +334,9 @@ class BootAndroidTests(unittest.TestCase):
         self.assertFalse(
             [
                 argument
-                for argument in boot_android.emulator_command(plain, Path("/r"), Path("/i"), Path("/e"))
+                for argument in boot_android.emulator_command(
+                    plain, Path("/r"), Path("/i"), Path("/e")
+                )
                 if argument.startswith("--android-display-edges")
             ]
         )
@@ -344,7 +347,9 @@ class BootAndroidTests(unittest.TestCase):
         self.assertFalse(
             [
                 argument
-                for argument in boot_android.emulator_command(by_hand, Path("/r"), Path("/i"), Path("/e"))
+                for argument in boot_android.emulator_command(
+                    by_hand, Path("/r"), Path("/i"), Path("/e")
+                )
                 if argument.startswith("--android-display-edges")
             ]
         )
@@ -361,9 +366,7 @@ class BootAndroidTests(unittest.TestCase):
 
     def test_recovery_flag_selects_recovery_boot(self) -> None:
         options = boot_android.parse_arguments(["--recovery"])
-        command = boot_android.emulator_command(
-            options, Path("/r"), Path("/i"), Path("/e")
-        )
+        command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
         self.assertEqual(options.boot_mode, "recovery")
         self.assertIn("--android-boot-mode=recovery", command)
         with self.assertRaises(SystemExit):
@@ -432,15 +435,26 @@ class BootAndroidTests(unittest.TestCase):
         # The launchers' defaults, the tests' sizes, and the other spellings
         # the kernel reads as 64 MiB or more.
         for value in (
-            "8G", "4G", "6G", "2G", "1G", "1536M", "4096M", "512M", "64M",
-            "4g", "0x40000000", "010000000000", "67108864", "8589934592", "1Gignored",
+            "8G",
+            "4G",
+            "6G",
+            "2G",
+            "1G",
+            "1536M",
+            "4096M",
+            "512M",
+            "64M",
+            "4g",
+            "0x40000000",
+            "010000000000",
+            "67108864",
+            "8589934592",
+            "1Gignored",
         ):
             with self.subTest(memory=value):
                 options = boot_android.parse_arguments(["--memory", value])
                 self.assertEqual(options.memory, value)
-                command = boot_android.emulator_command(
-                    options, Path("/r"), Path("/i"), Path("/e")
-                )
+                command = boot_android.emulator_command(options, Path("/r"), Path("/i"), Path("/e"))
                 self.assertIn(f"mem={value}", command)
         self.assertEqual(boot_android.parse_arguments([]).memory, "8G")
 
@@ -456,26 +470,20 @@ class BootAndroidTests(unittest.TestCase):
             ("bogus", 0, False),
         ):
             with self.subTest(text=text):
-                self.assertEqual(
-                    boot_android.kernel_memory_size(text), (size, has_unit)
-                )
+                self.assertEqual(boot_android.kernel_memory_size(text), (size, has_unit))
 
     def test_default_instance_is_the_stable_directory(self) -> None:
         instance = boot_android.instance_path(None)
         self.assertEqual(instance.name, "android-17")
         # instance_path() resolves symbolic links, and `.build` may be one.
-        self.assertEqual(
-            instance.parent, boot_android.INSTANCES_ROOT.resolve(strict=False)
-        )
+        self.assertEqual(instance.parent, boot_android.INSTANCES_ROOT.resolve(strict=False))
 
     def test_data_capacity_stays_inside_the_releases_range(self) -> None:
         with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
             release = boot_android.android_instance.read_release(
                 self.installed_release(Path(temporary))
             )
-        self.assertIsNone(
-            boot_android.data_capacity(boot_android.parse_arguments([]), release)
-        )
+        self.assertIsNone(boot_android.data_capacity(boot_android.parse_arguments([]), release))
         for gib, accepted in ((3, False), (4, True), (64, True), (65, False)):
             options = boot_android.parse_arguments(["--data-gib", str(gib)])
             if accepted:
@@ -514,9 +522,7 @@ class BootAndroidTests(unittest.TestCase):
             boot_android.build_commands(Path("/usr/bin/cmake")),
             [
                 ["/usr/bin/cmake", "--preset", "macos-android17"],
-                [
-                    "/usr/bin/cmake", "--build", "--preset", "macos-android17"
-                ],
+                ["/usr/bin/cmake", "--build", "--preset", "macos-android17"],
             ],
         )
 
@@ -524,6 +530,7 @@ class BootAndroidTests(unittest.TestCase):
         guest = mock.Mock()
         guest.poll.return_value = None
         for state in ("device", "recovery"):
+
             def run(command, **_kwargs):
                 text = state if "get-state" in command else "connected"
                 return subprocess.CompletedProcess(command, 0, stdout=text + "\n")
@@ -531,6 +538,7 @@ class BootAndroidTests(unittest.TestCase):
             with mock.patch.object(boot_android.subprocess, "run", side_effect=run):
                 boot_android.wait_for_adb(Path("adb"), "127.0.0.1:5555", guest, 5)
         for state in ("offline", "unauthorized"):
+
             def refuse(command, **_kwargs):
                 text = state if "get-state" in command else "connected"
                 return subprocess.CompletedProcess(command, 0, stdout=text + "\n")
@@ -538,9 +546,7 @@ class BootAndroidTests(unittest.TestCase):
             with (
                 mock.patch.object(boot_android.subprocess, "run", side_effect=refuse),
                 mock.patch.object(boot_android.time, "sleep"),
-                mock.patch.object(
-                    boot_android.time, "monotonic", side_effect=(0.0, 0.5, 6.0)
-                ),
+                mock.patch.object(boot_android.time, "monotonic", side_effect=(0.0, 0.5, 6.0)),
                 self.assertRaises(boot_android.LauncherError),
             ):
                 boot_android.wait_for_adb(Path("adb"), "127.0.0.1:5555", guest, 5)
@@ -579,23 +585,23 @@ class BootAndroidTests(unittest.TestCase):
         emulator, adb = self.fake_tools(root)
         guest = guest or self.Guest()
         with (
-            mock.patch.object(
-                boot_android, "start_guest", return_value=guest
-            ) as popen,
+            mock.patch.object(boot_android, "start_guest", return_value=guest) as popen,
             mock.patch.object(boot_android, "ensure_loopback_port_available"),
             mock.patch.object(boot_android, "wait_for_adb") as wait_for_adb,
-            mock.patch.object(
-                boot_android, "wait_for_boot_completed", return_value=booted
-            ),
+            mock.patch.object(boot_android, "wait_for_boot_completed", return_value=booted),
             mock.patch.object(boot_android, "install_shutdown_handlers"),
             mock.patch.object(boot_android, "disconnect_adb"),
         ):
             result = boot_android.main(
                 [
-                    "--release", str(release),
-                    "--instance", str(instance),
-                    "--emulator", str(emulator),
-                    "--adb", str(adb),
+                    "--release",
+                    str(release),
+                    "--instance",
+                    str(instance),
+                    "--emulator",
+                    str(emulator),
+                    "--adb",
+                    str(adb),
                     *(extra or []),
                 ]
             )
@@ -609,23 +615,23 @@ class BootAndroidTests(unittest.TestCase):
             emulator, adb = self.fake_tools(root)
             guest = self.Guest()
             with (
-                mock.patch.object(
-                    boot_android, "start_guest", return_value=guest
-                ) as popen,
+                mock.patch.object(boot_android, "start_guest", return_value=guest) as popen,
                 mock.patch.object(boot_android, "ensure_loopback_port_available"),
                 mock.patch.object(boot_android, "wait_for_adb"),
-                mock.patch.object(
-                    boot_android, "wait_for_boot_completed", return_value=True
-                ),
+                mock.patch.object(boot_android, "wait_for_boot_completed", return_value=True),
                 mock.patch.object(boot_android, "install_shutdown_handlers"),
                 mock.patch.object(boot_android, "disconnect_adb") as disconnect,
             ):
                 result = boot_android.main(
                     [
-                        "--release", str(release),
-                        "--instance", str(root / "instance"),
-                        "--emulator", str(emulator),
-                        "--adb", str(adb),
+                        "--release",
+                        str(release),
+                        "--instance",
+                        str(root / "instance"),
+                        "--emulator",
+                        str(emulator),
+                        "--adb",
+                        str(adb),
                     ]
                 )
             self.assertEqual(result, 0)
@@ -653,9 +659,10 @@ class BootAndroidTests(unittest.TestCase):
             (["--provision"], True, 1),
             (["--provision"], False, 0),
         ):
-            with self.subTest(extra=extra, booted=booted), tempfile.TemporaryDirectory(
-                prefix="android-launcher-"
-            ) as temporary:
+            with (
+                self.subTest(extra=extra, booted=booted),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
                 root = Path(temporary)
                 release = self.installed_release(root / "releases")
                 with mock.patch.object(
@@ -673,14 +680,10 @@ class BootAndroidTests(unittest.TestCase):
             release = self.installed_release(root / "releases")
             error = boot_android.android_provision.ProvisionError("HOME is the wizard")
             with (
-                mock.patch.object(
-                    boot_android.android_provision, "provision", side_effect=error
-                ),
+                mock.patch.object(boot_android.android_provision, "provision", side_effect=error),
                 mock.patch.object(boot_android, "stop_guest") as stop,
             ):
-                result, guest, _ = self.run_main(
-                    root, release, root / "instance", ["--provision"]
-                )
+                result, guest, _ = self.run_main(root, release, root / "instance", ["--provision"])
             self.assertEqual(result, 1)
             # The start ends: the guest is stopped instead of left to run.
             stop.assert_called_once_with(guest)
@@ -750,9 +753,7 @@ class BootAndroidTests(unittest.TestCase):
             (instance / "data.img").write_bytes(b"guest data")
 
             # The second release's first boot does not complete.
-            result, _guest, _popen = self.run_main(
-                root, second, instance, booted=False
-            )
+            result, _guest, _popen = self.run_main(root, second, instance, booted=False)
             self.assertEqual(result, 0)
             state = json.loads((instance / "instance.json").read_text())
             self.assertEqual(state["release_id"], "rel-b")
@@ -768,9 +769,7 @@ class BootAndroidTests(unittest.TestCase):
 
             # Restoring puts back the data the update started from.
             (instance / "data.img").write_bytes(b"damaged by the update")
-            result, _guest, _popen = self.run_main(
-                root, second, instance, ["--restore-snapshot"]
-            )
+            result, _guest, _popen = self.run_main(root, second, instance, ["--restore-snapshot"])
             self.assertEqual(result, 0)
             state = json.loads((instance / "instance.json").read_text())
             self.assertIsNone(state["pending_update"])
@@ -793,9 +792,7 @@ class BootAndroidTests(unittest.TestCase):
 
             # The update boots, then the run ends without a clean shutdown
             # (the host application was killed): the update still counts.
-            result, _guest, _popen = self.run_main(
-                root, second, instance, guest=self.Guest(1)
-            )
+            result, _guest, _popen = self.run_main(root, second, instance, guest=self.Guest(1))
             self.assertEqual(result, 1)
             state = json.loads((instance / "instance.json").read_text())
             self.assertIsNone(state["pending_update"])
@@ -805,16 +802,12 @@ class BootAndroidTests(unittest.TestCase):
 
             # The data has moved on; the next release updates from it.
             (instance / "data.img").write_bytes(b"data of the booted update")
-            result, _guest, _popen = self.run_main(
-                root, third, instance, booted=False
-            )
+            result, _guest, _popen = self.run_main(root, third, instance, booted=False)
             self.assertEqual(result, 0)
             state = json.loads((instance / "instance.json").read_text())
             self.assertEqual(state["pending_update"]["to_release_id"], "rel-c")
             self.assertEqual(state["pending_update"]["from"]["release_id"], "rel-b")
-            self.assertEqual(
-                (instance / "data.img").read_bytes(), b"data of the booted update"
-            )
+            self.assertEqual((instance / "data.img").read_bytes(), b"data of the booted update")
             self.assertEqual(
                 (instance / "data.img.pre-rel-c").read_bytes(), b"data of the booted update"
             )
@@ -853,16 +846,21 @@ class BootAndroidTests(unittest.TestCase):
             popen.assert_not_called()
             self.assertEqual((instance / "instance.json").read_bytes(), before)
             self.assertEqual((instance / "data.img").read_bytes(), b"guest data")
-            dry = boot_android.main([
-                "--release", str(older), "--instance", str(instance), "--dry-run",
-                "--adb", str(self.fake_tools(root)[1]),
-            ])
+            dry = boot_android.main(
+                [
+                    "--release",
+                    str(older),
+                    "--instance",
+                    str(instance),
+                    "--dry-run",
+                    "--adb",
+                    str(self.fake_tools(root)[1]),
+                ]
+            )
             self.assertEqual(dry, 1)
 
             # Resetting is the user's way out.
-            result, _guest, _popen = self.run_main(
-                root, older, instance, ["--reset"]
-            )
+            result, _guest, _popen = self.run_main(root, older, instance, ["--reset"])
             self.assertEqual(result, 0)
             state = json.loads((instance / "instance.json").read_text())
             self.assertEqual(state["release_id"], "rel-a")
@@ -907,12 +905,132 @@ class BootAndroidTests(unittest.TestCase):
             release = self.installed_release(root / "releases")
             _emulator, adb = self.fake_tools(root)
             instance = root / "instance"
-            result = boot_android.main([
-                "--release", str(release), "--instance", str(instance),
-                "--dry-run", "--adb", str(adb),
-            ])
+            result = boot_android.main(
+                [
+                    "--release",
+                    str(release),
+                    "--instance",
+                    str(instance),
+                    "--dry-run",
+                    "--adb",
+                    str(adb),
+                ]
+            )
             self.assertEqual(result, 0)
             self.assertFalse(instance.exists())
+
+    LOCKED_LAYOUTS = {
+        "index": {"keystore.json": b"{}"},
+        "sealed file": {
+            "keystore-0123456789abcdef-g1-0123456789abcdef0123456789abcdef-01234567.sealed": b"x",
+        },
+        "any letter case": {"KeyStore-Tries.json": b"{}"},
+        "tries": {"keystore-tries.json": b"{}"},
+        "journal": {"keystore-journal.json": b"{}"},
+        "schema 3 record": {
+            "instance.json": b'{"schema": 3, "key_store": {"store": "x"}}',
+        },
+    }
+
+    def test_a_folder_locked_with_the_hosts_keys_is_refused_before_anything_is_decided(
+        self,
+    ) -> None:
+        for name, files in self.LOCKED_LAYOUTS.items():
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary,
+            ):
+                root = Path(temporary)
+                release = self.installed_release(root / "releases")
+                instance = root / "instance"
+                instance.mkdir()
+                for file, content in files.items():
+                    (instance / file).write_bytes(content)
+                before = {entry.name: entry.read_bytes() for entry in instance.iterdir()}
+                _emulator, adb = self.fake_tools(root)
+
+                # A dry run refuses too, and says why.
+                with (
+                    mock.patch("builtins.print") as printed,
+                    mock.patch.object(
+                        boot_android.android_instance,
+                        "apply",
+                        side_effect=AssertionError("apply ran"),
+                    ),
+                    mock.patch.object(
+                        boot_android.android_instance,
+                        "decide",
+                        side_effect=AssertionError("decide ran"),
+                    ),
+                ):
+                    dry = boot_android.main(
+                        [
+                            "--release",
+                            str(release),
+                            "--instance",
+                            str(instance),
+                            "--dry-run",
+                            "--adb",
+                            str(adb),
+                        ]
+                    )
+                self.assertEqual(dry, 1)
+                self.assertFalse(
+                    any("(" in str(call.args[0]) for call in printed.call_args_list if call.args)
+                )
+
+                # A real run never reaches the instance's files or the guest.
+                with mock.patch.object(
+                    boot_android.android_instance, "apply", side_effect=AssertionError("apply ran")
+                ) as apply:
+                    result, _guest, popen = self.run_main(root, release, instance)
+                self.assertEqual(result, 1)
+                apply.assert_not_called()
+                popen.assert_not_called()
+                after = {entry.name: entry.read_bytes() for entry in instance.iterdir()}
+                self.assertEqual(after, before)
+
+    def test_the_refusal_names_the_app_that_starts_a_locked_folder(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            instance = Path(temporary)
+            (instance / "keystore.json").write_bytes(b"{}")
+            reason = boot_android.android_instance.locked_folder(instance)
+            self.assertIsNotNone(reason)
+            assert reason is not None
+            self.assertIn("Andarium", reason)
+            self.assertIn("key store", reason)
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            instance = Path(temporary)
+            (instance / "instance.json").write_text('{"schema": 3}', encoding="utf-8")
+            self.assertEqual(
+                boot_android.android_instance.locked_folder(instance),
+                boot_android.android_instance.LOCKED_MESSAGE,
+            )
+
+    def test_folders_without_key_store_files_are_not_refused(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="android-launcher-") as temporary:
+            root = Path(temporary)
+            instance = root / "instance"
+            self.assertIsNone(boot_android.android_instance.locked_folder(instance))
+            instance.mkdir()
+            self.assertIsNone(boot_android.android_instance.locked_folder(instance))
+            (instance / "data.img").write_bytes(b"x")
+            (instance / "my-keystore.json").write_bytes(b"{}")
+            (instance / "instance.json").write_text('{"schema": 1}', encoding="utf-8")
+            self.assertIsNone(boot_android.android_instance.locked_folder(instance))
+            (instance / "instance.json").write_text("not json", encoding="utf-8")
+            self.assertIsNone(boot_android.android_instance.locked_folder(instance))
+
+    def test_a_record_of_schema_3_or_with_a_key_store_is_not_a_state_of_these_tools(self) -> None:
+        for document in (
+            {"schema": 3},
+            {"schema": 1, "key_store": {}},
+            {"schema": 2, "key_store": {"store": "x"}},
+        ):
+            with self.subTest(document):
+                with self.assertRaises(boot_android.android_instance.InstanceError) as error:
+                    boot_android.android_instance.parse_state(document)
+                self.assertEqual(str(error.exception), boot_android.android_instance.LOCKED_MESSAGE)
 
     def test_the_identity_file_is_the_emulators_to_make_and_the_start_leaves_it(self) -> None:
         # The launcher passes the file's name; the instance's files do not gain one
@@ -923,14 +1041,28 @@ class BootAndroidTests(unittest.TestCase):
             _emulator, adb = self.fake_tools(root)
             instance = root / "instance"
             with mock.patch("builtins.print") as printed:
-                result = boot_android.main([
-                    "--release", str(release), "--instance", str(instance),
-                    "--dry-run", "--adb", str(adb),
-                ])
+                result = boot_android.main(
+                    [
+                        "--release",
+                        str(release),
+                        "--instance",
+                        str(instance),
+                        "--dry-run",
+                        "--adb",
+                        str(adb),
+                    ]
+                )
             self.assertEqual(result, 0)
             lines = [str(call.args[0]) for call in printed.call_args_list if call.args]
-            self.assertTrue(any(f"--android-identity={instance.resolve()}/identity.json" in line for line in lines))
-            self.assertFalse(any("--android-serialno" in line or "--net-mac" in line for line in lines))
+            self.assertTrue(
+                any(
+                    f"--android-identity={instance.resolve()}/identity.json" in line
+                    for line in lines
+                )
+            )
+            self.assertFalse(
+                any("--android-serialno" in line or "--net-mac" in line for line in lines)
+            )
             self.assertFalse(instance.exists())
 
     def test_the_emulator_leads_its_own_process_group(self) -> None:
@@ -947,9 +1079,7 @@ class BootAndroidTests(unittest.TestCase):
             subprocess.TimeoutExpired("guest", 5),
             0,
         )
-        with mock.patch.object(
-            boot_android.os, "killpg", side_effect=ProcessLookupError
-        ):
+        with mock.patch.object(boot_android.os, "killpg", side_effect=ProcessLookupError):
             boot_android.stop_guest(guest)
         self.assertEqual(
             guest.send_signal.call_args_list,
@@ -1000,9 +1130,7 @@ class BootAndroidTests(unittest.TestCase):
                         guest.kill()
                     guest.wait(timeout=5)
             self.assertEqual(guest.returncode, -signal.SIGKILL)
-            self.assertEqual(
-                sorted(path.name for path in scratch.iterdir()), [other.name]
-            )
+            self.assertEqual(sorted(path.name for path in scratch.iterdir()), [other.name])
 
 
 if __name__ == "__main__":

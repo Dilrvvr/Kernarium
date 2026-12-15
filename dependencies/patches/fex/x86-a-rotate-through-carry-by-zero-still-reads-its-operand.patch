@@ -13,10 +13,10 @@ the zero-count path now reads it too.
  2 files changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 1949b300522c0e51b5698b7b3c9d738ac4c7841c..6ab0ab8d0546a92bc80fce6cc50652f541d492e4 100644
+index 9589fabd42e38b3d35b72a75ef8d7cd4411cf8e2..5ba3f6b7dc3b28f0495187fd1e141c54f70bc42f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -2412,7 +2412,7 @@ void OpDispatchBuilder::RCRSmallerOp(OpcodeArgs, bool UseRCX) {
+@@ -2441,7 +2441,7 @@ void OpDispatchBuilder::RCRSmallerOp(OpcodeArgs, bool UseRCX) {
        auto NewOF = _XorShift(OpSize::i32Bit, Res, Res, ShiftType::LSR, 1);
        SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(NewOF, Size - 2, true);
      }
@@ -25,7 +25,7 @@ index 1949b300522c0e51b5698b7b3c9d738ac4c7841c..6ab0ab8d0546a92bc80fce6cc50652f5
  }
  
  void OpDispatchBuilder::RCLOp1Bit(OpcodeArgs) {
-@@ -2595,7 +2595,7 @@ void OpDispatchBuilder::RCLSmallerOp(OpcodeArgs, bool UseRCX) {
+@@ -2624,7 +2624,7 @@ void OpDispatchBuilder::RCLSmallerOp(OpcodeArgs, bool UseRCX) {
        auto NewOF = _XorShift(OpSize::i64Bit, NewCF, Res, ShiftType::LSR, Size - 1);
        SetRFLAG<FEXCore::X86State::RFLAG_OF_RAW_LOC>(NewOF, 0, true);
      }
@@ -35,10 +35,10 @@ index 1949b300522c0e51b5698b7b3c9d738ac4c7841c..6ab0ab8d0546a92bc80fce6cc50652f5
  
  void OpDispatchBuilder::BTOp(OpcodeArgs, uint32_t SrcIndex, BTAction Action) {
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-index a8c8bf8a5e7f4d14766e4c324aa2f88f2cb22b4a..9c7d7bd91b363d345b924cceef012acb49a869b1 100644
+index a03c002ac4cad549e61a21b01363f4bdf9772b3e..e1a276b908d5b68c3e486bd149e13e59e6ca466a 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
-@@ -2371,6 +2371,14 @@ private:
+@@ -2473,6 +2473,14 @@ private:
  
    using ZeroShiftFunctionPtr = void (OpDispatchBuilder::*)(FEXCore::X86Tables::DecodedOp Op);
  

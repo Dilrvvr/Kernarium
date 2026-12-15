@@ -36,13 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 INTEGRATION_GPU = Path(__file__).resolve().parent
 IDENTITY_PATH = INTEGRATION_GPU / "vulkan_cts_identity.json"
 CAMPAIGNS_PATH = INTEGRATION_GPU / "vulkan_cts_development_campaigns.json"
-FUTURE_RECEIPT_SCHEMA_PATH = (
-    INTEGRATION_GPU / "vulkan_cts_future_receipt.schema.json"
-)
+FUTURE_RECEIPT_SCHEMA_PATH = INTEGRATION_GPU / "vulkan_cts_future_receipt.schema.json"
 RECEIPT_PATH = INTEGRATION_GPU / "vulkan_cts_receipt.json"
-RECEIPT_MANDATORY_PATH = (
-    INTEGRATION_GPU / "vulkan_cts_mandatory_1_4_6_2.txt"
-)
+RECEIPT_MANDATORY_PATH = INTEGRATION_GPU / "vulkan_cts_mandatory_1_4_6_2.txt"
 DEFAULT_ROOTFS = REPO_ROOT / "rootfs.erofs"
 DEFAULT_RECEIPT_ROOTFS = REPO_ROOT / ".build/rootfs/rootfs-vulkan-venus.ext4"
 DEFAULT_ARTIFACT_ROOT = REPO_ROOT / ".build/vulkan-cts"
@@ -137,9 +133,7 @@ class DeviceExclusion:
 
     def matches(self, case: str) -> bool:
         return any(
-            case.startswith(pattern)
-            if pattern.endswith(".")
-            else case == pattern
+            case.startswith(pattern) if pattern.endswith(".") else case == pattern
             for pattern in self.patterns
         )
 
@@ -195,24 +189,15 @@ def apple_mustpass_profile(index: int) -> AppleMustpassProfile:
     version = 4 if index == 3 else 3
     return AppleMustpassProfile(
         index=index,
-        identifier=(
-            f"vulkan-mustpass-{index:02d}"
-            f"of{APPLE_MUSTPASS_FRACTIONS:02d}-v{version}"
-        ),
+        identifier=(f"vulkan-mustpass-{index:02d}of{APPLE_MUSTPASS_FRACTIONS:02d}-v{version}"),
         guest_memory_mib=(
             APPLE_MUSTPASS_FRACTION03_GUEST_MEMORY_MIB
             if index == 3
             else APPLE_MUSTPASS_GUEST_MEMORY_MIB
         ),
-        restart_before=(
-            APPLE_MUSTPASS_FRACTION03_RESTART_BEFORE
-            if index == 3
-            else None
-        ),
+        restart_before=(APPLE_MUSTPASS_FRACTION03_RESTART_BEFORE if index == 3 else None),
         restart_pause_seconds=(
-            APPLE_MUSTPASS_FRACTION03_RESTART_PAUSE_SECONDS
-            if index == 3
-            else 0
+            APPLE_MUSTPASS_FRACTION03_RESTART_PAUSE_SECONDS if index == 3 else 0
         ),
     )
 
@@ -246,9 +231,7 @@ def device_exclusion_partition(
     """
 
     selected: list[str] = []
-    skipped: dict[str, list[str]] = {
-        exclusion.reason: [] for exclusion in exclusions
-    }
+    skipped: dict[str, list[str]] = {exclusion.reason: [] for exclusion in exclusions}
     for case in cases:
         for exclusion in exclusions:
             if exclusion.matches(case):
@@ -256,9 +239,7 @@ def device_exclusion_partition(
                 break
         else:
             selected.append(case)
-    return tuple(selected), {
-        reason: tuple(cases) for reason, cases in skipped.items()
-    }
+    return tuple(selected), {reason: tuple(cases) for reason, cases in skipped.items()}
 
 
 def validate_device_exclusions(
@@ -269,41 +250,26 @@ def validate_device_exclusions(
     seen: set[str] = set()
     for exclusion in exclusions:
         if EXCLUSION_REASON.fullmatch(exclusion.reason) is None:
-            raise CampaignError(
-                f"a device exclusion reason is not a cause: {exclusion.reason}"
-            )
+            raise CampaignError(f"a device exclusion reason is not a cause: {exclusion.reason}")
         if exclusion.reason in seen:
-            raise CampaignError(
-                f"a device exclusion reason repeats: {exclusion.reason}"
-            )
+            raise CampaignError(f"a device exclusion reason repeats: {exclusion.reason}")
         seen.add(exclusion.reason)
         if not exclusion.patterns:
-            raise CampaignError(
-                f"device exclusion {exclusion.reason} names no cases"
-            )
+            raise CampaignError(f"device exclusion {exclusion.reason} names no cases")
         for pattern in exclusion.patterns:
             if not pattern.startswith("dEQP-VK."):
-                raise CampaignError(
-                    f"a device exclusion must name dEQP-VK cases: {pattern}"
-                )
+                raise CampaignError(f"a device exclusion must name dEQP-VK cases: {pattern}")
             # A pattern names at least one group below the module, so no
             # exclusion can be written that takes the whole suite.
             if (
                 not pattern[len("dEQP-VK.") :].rstrip(".")
                 or CASE_NAME.fullmatch(pattern.rstrip(".")) is None
             ):
-                raise CampaignError(
-                    f"a device exclusion is not a case or group: {pattern}"
-                )
-    _, mandatory = device_exclusion_partition(
-        receipt_mandatory_cases(), exclusions
-    )
+                raise CampaignError(f"a device exclusion is not a case or group: {pattern}")
+    _, mandatory = device_exclusion_partition(receipt_mandatory_cases(), exclusions)
     for reason, cases in mandatory.items():
         if cases:
-            raise CampaignError(
-                f"device exclusion {reason} covers the mandatory case "
-                f"{cases[0]}"
-            )
+            raise CampaignError(f"device exclusion {reason} covers the mandatory case {cases[0]}")
     return tuple(exclusions)
 
 
@@ -320,10 +286,7 @@ def apple_campaigns() -> tuple[str, ...]:
     return (
         APPLE_DEVELOPMENT_CAMPAIGN,
         APPLE_RECEIPT_SMOKE_CAMPAIGN,
-        *(
-            apple_mustpass_campaign(index)
-            for index in range(APPLE_MUSTPASS_FRACTIONS)
-        ),
+        *(apple_mustpass_campaign(index) for index in range(APPLE_MUSTPASS_FRACTIONS)),
     )
 
 
@@ -398,19 +361,13 @@ def validate_wsi_operation(
     if receipt_selection_uses_wayland(selection):
         evidence = renderer.splitlines()
         if "wayland_server=kwin-x11" not in evidence:
-            raise CampaignError(
-                "Vulkan WSI evidence omits the nested Wayland server"
-            )
+            raise CampaignError("Vulkan WSI evidence omits the nested Wayland server")
         # A compositor that locks its idle session stops painting its clients,
         # and a surface the compositor is not painting is owed no frame
         # callback: every FIFO presentation after that waits out its bound.
         if "wayland_lockscreen=off" not in evidence:
-            raise CampaignError(
-                "Vulkan WSI evidence omits the compositor lock screen state"
-            )
-    if not any(
-        ".incremental_present." in case for case in selection.source_cases
-    ):
+            raise CampaignError("Vulkan WSI evidence omits the compositor lock screen state")
+    if not any(".incremental_present." in case for case in selection.source_cases):
         return
     reference_passes = {
         case.removesuffix(".reference")
@@ -423,9 +380,7 @@ def validate_wsi_operation(
         if case.endswith(".incremental_present") and status == "Pass"
     }
     if not reference_passes & incremental_passes:
-        raise CampaignError(
-            "Vulkan WSI selection lacks a matching reference/incremental Pass pair"
-        )
+        raise CampaignError("Vulkan WSI selection lacks a matching reference/incremental Pass pair")
 
 
 def validate_headless_wsi_results(results: dict[str, str]) -> None:
@@ -447,9 +402,7 @@ def validate_headless_wsi_results(results: dict[str, str]) -> None:
     ]
     if unexpected:
         case, status = unexpected[0]
-        raise CampaignError(
-            f"headless Vulkan WSI case returned {case}={status}"
-        )
+        raise CampaignError(f"headless Vulkan WSI case returned {case}={status}")
 
 
 RECEIPT_QPA_CASE_ORDER = (
@@ -481,9 +434,7 @@ def receipt_mandatory_cases() -> tuple[str, ...]:
     try:
         cases = tuple(
             line
-            for line in RECEIPT_MANDATORY_PATH.read_text(
-                encoding="utf-8"
-            ).splitlines()
+            for line in RECEIPT_MANDATORY_PATH.read_text(encoding="utf-8").splitlines()
             if line and not line.startswith("#")
         )
     except OSError as error:
@@ -566,15 +517,14 @@ def load_identity(path: Path = IDENTITY_PATH) -> dict[str, Any]:
         _sha256(row.get("sha256"), f"{name}.sha256")
     if binary.get("build_id") != "b4652c3d3923932193c272300201985e4d438863":
         raise CampaignError("development CTS build ID changed")
-    if cts.get("qualification_ready") is not False or cts.get(
-        "authoritative_build_receipt"
-    ) is not None:
+    if (
+        cts.get("qualification_ready") is not False
+        or cts.get("authoritative_build_receipt") is not None
+    ):
         raise CampaignError("the original image must remain development-only")
     _absolute_guest_path(icd.get("manifest_path"), "virtio_icd.manifest_path")
     _sha256(icd.get("manifest_sha256"), "virtio_icd.manifest_sha256")
-    _absolute_guest_path(
-        icd.get("resolved_library_path"), "virtio_icd.resolved_library_path"
-    )
+    _absolute_guest_path(icd.get("resolved_library_path"), "virtio_icd.resolved_library_path")
     _sha256(
         icd.get("resolved_library_sha256"),
         "virtio_icd.resolved_library_sha256",
@@ -711,9 +661,7 @@ def resolve_receipt_selection(
     mandatory = receipt_mandatory_cases()
     if mode == "smoke":
         if fraction != Fraction(0, 1):
-            raise CampaignError(
-                "receipt-backed smoke uses the complete native mandatory list"
-            )
+            raise CampaignError("receipt-backed smoke uses the complete native mandatory list")
         if exact_cases or family is not None:
             raise CampaignError("receipt-backed smoke owns the complete mandatory list")
         source = mandatory
@@ -727,10 +675,7 @@ def resolve_receipt_selection(
         if exact_cases:
             if len(exact_cases) != len(set(exact_cases)):
                 raise CampaignError("receipt-backed exact-family repeats a case")
-            invalid = [
-                case for case in exact_cases
-                if CASE_NAME.fullmatch(case) is None
-            ]
+            invalid = [case for case in exact_cases if CASE_NAME.fullmatch(case) is None]
             if invalid:
                 raise CampaignError(
                     f"receipt-backed exact-family has an invalid case: {invalid[0]}"
@@ -742,9 +687,7 @@ def resolve_receipt_selection(
                 raise CampaignError("receipt-backed family selects no mandatory cases")
     elif mode == "current-must-pass":
         if exact_cases or family is not None:
-            raise CampaignError(
-                "current-must-pass owns the authenticated released top-level list"
-            )
+            raise CampaignError("current-must-pass owns the authenticated released top-level list")
         if fraction.count > 16:
             raise CampaignError("released CTS permits at most 16 native fractions")
         return ReceiptSelection(mode, (), (), fraction, True)
@@ -823,8 +766,7 @@ def receipt_list_arguments(
         f"--deqp-caselist-file={output}/selected.txt",
         f"--deqp-archive-dir={install}",
         f"--deqp-fraction={selection.fraction.argument()}",
-        "--deqp-fraction-mandatory-caselist-file="
-        f"{receipt['mustpass']['mandatory']['path']}",
+        f"--deqp-fraction-mandatory-caselist-file={receipt['mustpass']['mandatory']['path']}",
         "--deqp-log-filename=/dev/null",
         "--deqp-watchdog=disable",
         "--deqp-crashhandler=disable",
@@ -856,15 +798,11 @@ def deqp_arguments(
     return tuple(arguments)
 
 
-def validate_released_results(
-    results: dict[str, str], oracle: dict[str, Any]
-) -> None:
+def validate_released_results(results: dict[str, str], oracle: dict[str, Any]) -> None:
     rejected = classify_released_results(results, oracle)
     if rejected:
         case, status = rejected[0]
-        raise CampaignError(
-            f"released Vulkan CTS status policy rejects {case}={status}"
-        )
+        raise CampaignError(f"released Vulkan CTS status policy rejects {case}={status}")
 
 
 def classify_released_results(
@@ -873,17 +811,11 @@ def classify_released_results(
     successful = set(oracle["successful"])
     failures = set(oracle["always_failure"])
     known = successful | failures
-    unknown = [
-        (case, status) for case, status in results.items() if status not in known
-    ]
+    unknown = [(case, status) for case, status in results.items() if status not in known]
     if unknown:
         case, status = unknown[0]
         raise CampaignError(f"released Vulkan CTS returned unknown status {case}={status}")
-    return tuple(
-        (case, status)
-        for case, status in results.items()
-        if status not in successful
-    )
+    return tuple((case, status) for case, status in results.items() if status not in successful)
 
 
 def _parse_case_artifact(payload: bytes, label: str) -> tuple[str, ...]:
@@ -945,9 +877,7 @@ def no_device_required_transcript(
     identity: dict[str, Any], *, experimental_venus: bool
 ) -> tuple[str, ...]:
     field = (
-        "experimental_venus_required_transcript"
-        if experimental_venus
-        else "required_transcript"
+        "experimental_venus_required_transcript" if experimental_venus else "required_transcript"
     )
     return tuple(identity["development_no_device_baseline"][field])
 
@@ -965,16 +895,12 @@ def build_guest_launcher(
     selected_setup = selected_list_setup(selection, case_list)
     command = deqp_arguments(identity, selection, "/run/uml-vk-cts")
     command_separator = " " + chr(92) + "\n    "
-    quoted_command = command_separator.join(
-        shlex.quote(argument) for argument in command
-    )
+    quoted_command = command_separator.join(shlex.quote(argument) for argument in command)
     required_transcript = no_device_required_transcript(
         identity, experimental_venus=experimental_venus
     )
     required_rows = "\n".join(
-        "printf '%s\\n' "
-        + shlex.quote(f"required_transcript_{index}={row}")
-        + ' >> "$summary"'
+        "printf '%s\\n' " + shlex.quote(f"required_transcript_{index}={row}") + ' >> "$summary"'
         for index, row in enumerate(required_transcript)
     )
     transport_functions = common.artifact_transport_program(
@@ -1004,7 +930,7 @@ finish()
     printf 'cts_rc=%s\n' "$status" > "$summary"
     printf 'mode=%s\n' {shlex.quote(selection.mode)} >> "$summary"
     printf 'expected_case_count=%s\n' {len(selection.expected_cases)} >> "$summary"
-    printf 'forced_driver_file=%s\n' {shlex.quote(icd['manifest_path'])} >> "$summary"
+    printf 'forced_driver_file=%s\n' {shlex.quote(icd["manifest_path"])} >> "$summary"
     {required_rows}
     transfer=0
     prepare_channel || transfer=1
@@ -1032,10 +958,10 @@ actual_page_size=$(getconf PAGESIZE)
     exit 1
 }}
 printf 'guest_page_size=%s\n' "$actual_page_size" > "$renderer"
-printf 'vk_driver_files=%s\n' {shlex.quote(icd['manifest_path'])} >> "$renderer"
+printf 'vk_driver_files=%s\n' {shlex.quote(icd["manifest_path"])} >> "$renderer"
 dpkg-query -W -f='${{Package}}=${{Version}}\\n' \
     mesa-vulkan-drivers libvulkan1 libdrm2 >> "$renderer"
-cat {shlex.quote(icd['manifest_path'])} >> "$renderer"
+cat {shlex.quote(icd["manifest_path"])} >> "$renderer"
 
 verify_file()
 {{
@@ -1048,34 +974,34 @@ verify_file()
     [ "$actual_sha" = "$expected_sha" ]
 }}
 
-verify_file {shlex.quote(cts['binary']['path'])} \
-    {cts['binary']['size']} {shlex.quote(cts['binary']['sha256'])} || {{
+verify_file {shlex.quote(cts["binary"]["path"])} \
+    {cts["binary"]["size"]} {shlex.quote(cts["binary"]["sha256"])} || {{
     echo 'UML_VK_CTS_ERROR: CTS executable identity changed'
     exit 1
 }}
-verify_file {shlex.quote(cts['installed_mandatory_list']['path'])} \
-    {cts['installed_mandatory_list']['size']} \
-    {shlex.quote(cts['installed_mandatory_list']['sha256'])} || {{
+verify_file {shlex.quote(cts["installed_mandatory_list"]["path"])} \
+    {cts["installed_mandatory_list"]["size"]} \
+    {shlex.quote(cts["installed_mandatory_list"]["sha256"])} || {{
     echo 'UML_VK_CTS_ERROR: installed mandatory list changed'
     exit 1
 }}
-verify_file {shlex.quote(icd['manifest_path'])} \
-    {icd['manifest_size']} {shlex.quote(icd['manifest_sha256'])} || {{
+verify_file {shlex.quote(icd["manifest_path"])} \
+    {icd["manifest_size"]} {shlex.quote(icd["manifest_sha256"])} || {{
     echo 'UML_VK_CTS_ERROR: Virtio ICD manifest changed'
     exit 1
 }}
-verify_file {shlex.quote(icd['resolved_library_path'])} \
-    {icd['resolved_library_size']} \
-    {shlex.quote(icd['resolved_library_sha256'])} || {{
+verify_file {shlex.quote(icd["resolved_library_path"])} \
+    {icd["resolved_library_size"]} \
+    {shlex.quote(icd["resolved_library_sha256"])} || {{
     echo 'UML_VK_CTS_ERROR: Virtio ICD library changed'
     exit 1
 }}
 
-cd {shlex.quote(cts['archive_directory'])}
+cd {shlex.quote(cts["archive_directory"])}
 set +e
 runuser -u uml -- env \
     HOME=/home/uml \
-    VK_DRIVER_FILES={shlex.quote(icd['manifest_path'])} \
+    VK_DRIVER_FILES={shlex.quote(icd["manifest_path"])} \
     timeout --signal=TERM --kill-after=30 {timeout} \
     {quoted_command}
 status=$?
@@ -1125,22 +1051,14 @@ def build_receipt_guest_launcher(
     # one deadline, so a continuation can only use what the first left.
     continuation_limit = VULKAN_CTS_SESSION_LIMIT
     if exclusions and not selection.generated_expected:
-        raise CampaignError(
-            "device exclusions apply to an enumerated released fraction"
-        )
+        raise CampaignError("device exclusions apply to an enumerated released fraction")
     if exclusions and resume_after:
-        raise CampaignError(
-            "a device exclusion and a resumed shard are not combined"
-        )
+        raise CampaignError("a device exclusion and a resumed shard are not combined")
     if exclusions:
         if selection.fraction.count != APPLE_MUSTPASS_FRACTIONS:
-            raise CampaignError(
-                "a baked device profile requires the native 16-way fraction"
-            )
+            raise CampaignError("a baked device profile requires the native 16-way fraction")
         device_profile = apple_mustpass_profile(selection.fraction.index)
-        if bool(device_profile.restart_before) != bool(
-            device_profile.restart_pause_seconds
-        ):
+        if bool(device_profile.restart_before) != bool(device_profile.restart_pause_seconds):
             raise CampaignError("a planned device restart profile is invalid")
     # Venus reports a stuck wait on the CTS process's own stderr, which is
     # redirected into a guest file and never leaves the guest. Surfacing it
@@ -1148,7 +1066,8 @@ def build_receipt_guest_launcher(
     # no host-side evidence can currently show. Off by default: the generated
     # script is an input to every recorded harness command, so changing it
     # unconditionally would invalidate the attempts a campaign already has.
-    relax_watch = """
+    relax_watch = (
+        """
     if [ "$stalled_seconds" -gt 0 ]; then
         relax_size=$(wc -c < "$cts_output" | tr -d ' ')
         if [ "$relax_size" -gt "$relax_offset" ]; then
@@ -1160,7 +1079,10 @@ def build_receipt_guest_launcher(
             relax_offset=$relax_size
         fi
     fi
-""" if relax_diagnostics else ""
+"""
+        if relax_diagnostics
+        else ""
+    )
     relax_state = "relax_offset=0\n" if relax_diagnostics else ""
     # Measured on the device: a mustpass fraction's results reach ~217 MB and
     # the CTS process's own output another ~90 MB, in a tmpfs that starts the
@@ -1168,11 +1090,15 @@ def build_receipt_guest_launcher(
     # no lane transports it -- so it is what gives way, rather than the results.
     # The watch above is its one reader, and reads it by offset, so the two are
     # not generated together.
-    spare_cts_output = "" if relax_diagnostics else """    if [ "$output_free_kb" -lt 65536 ]; then
+    spare_cts_output = (
+        ""
+        if relax_diagnostics
+        else """    if [ "$output_free_kb" -lt 65536 ]; then
         : > "$cts_output"
         echo 'UML_VK_CTS_NOTE: released the CTS output to keep room for results'
     fi
 """
+    )
     output = "/run/uml-vk-cts"
     icd_path = "/usr/share/vulkan/icd.d/virtio_icd.json"
     library_path = "/usr/lib/aarch64-linux-gnu/libvulkan_virtio.so"
@@ -1288,9 +1214,7 @@ chown uml:uml "$continuation"
             + ' "$selected"\nchown uml:uml "$selected"'
         )
         list_arguments = receipt_list_arguments(receipt, selection, output)
-        quoted_list_command = separator.join(
-            shlex.quote(argument) for argument in list_arguments
-        )
+        quoted_list_command = separator.join(shlex.quote(argument) for argument in list_arguments)
         expected_setup = f"""cd \"$output\"
 set +e
 runuser -u uml -- env \\
@@ -1352,11 +1276,11 @@ chown uml:uml \"$selected\"
                     for pattern in exclusion.patterns
                 )
                 expected_setup += (
-                    f"grep {patterns} \"$expected\" | "
+                    f'grep {patterns} "$expected" | '
                     f"awk -v reason={shlex.quote(exclusion.reason)} "
-                    "'{ print reason \"\\t\" $0 }' >> \"$skipped\" || :\n"
+                    '\'{ print reason "\\t" $0 }\' >> "$skipped" || :\n'
                     f"skipped_{exclusion.row}=$(grep -c {patterns} "
-                    "\"$expected\" || :)\n"
+                    '"$expected" || :)\n'
                 )
             expected_setup += 'chown uml:uml "$skipped"\n'
             expected_count = '"${selected_count:-0}"'
@@ -1421,9 +1345,7 @@ chown uml:uml \"$selected\"
         if exclusions
         else ""
     )
-    skipped_creation = (
-        ': > "$skipped"\nchown uml:uml "$skipped"\n' if exclusions else ""
-    )
+    skipped_creation = ': > "$skipped"\nchown uml:uml "$skipped"\n' if exclusions else ""
     # Linux truncates a thread name to fifteen characters plus its terminator.
     cts_comm = PurePosixPath(cts["executable"]["path"]).name[:15]
     use_wayland = use_wsi and receipt_selection_uses_wayland(selection)
@@ -1444,9 +1366,7 @@ chown uml:uml \"$selected\"
         native_display_cleanup || echo 'UML_VK_CTS_ERROR: native display cleanup failed'
     fi
 """
-        poweroff = (
-            "    systemctl poweroff --no-wall --no-block || kill -RTMIN+4 1\n"
-        )
+        poweroff = "    systemctl poweroff --no-wall --no-block || kill -RTMIN+4 1\n"
     transport_functions = common.artifact_transport_program(
         error_prefix="UML_VK_CTS_ERROR:",
         base64_line_length=ARTIFACT_BASE64_LINE_LENGTH,
@@ -1603,9 +1523,9 @@ printf 'guest_page_size=%s\n' "$actual_page_size" > "$renderer"
 printf 'vk_driver_files=%s\n' {shlex.quote(icd_path)} >> "$renderer"
 printf 'receipt_sha256=%s\n' {shlex.quote(receipt_digest)} >> "$renderer"
 printf 'vulkan_loader=%s\n' \
-    {shlex.quote(loader_runtime['path'])} >> "$renderer"
+    {shlex.quote(loader_runtime["path"])} >> "$renderer"
 printf 'vulkan_loader_sha256=%s\n' \
-    {shlex.quote(loader_runtime['sha256'])} >> "$renderer"
+    {shlex.quote(loader_runtime["sha256"])} >> "$renderer"
 dpkg-query -W -f='${{Package}}=${{Version}}\\n' \
     mesa-vulkan-drivers libvulkan1 libdrm2 >> "$renderer"
 cat {shlex.quote(icd_path)} >> "$renderer"
@@ -1627,7 +1547,7 @@ verify_file()
 {expected_setup}{planned_restart_setup}
 : > "$cts_output"
 chown uml:uml "$cts_output"
-cd {shlex.quote(cts['install_prefix'])}
+cd {shlex.quote(cts["install_prefix"])}
 prepare_channel || {{
     echo 'UML_VK_CTS_ERROR: artifact transfer failed'
     exit 1
@@ -1766,12 +1686,8 @@ def _guest_command(
     """The run_gpu_guest.py command that installs ``guest_files`` and runs the
     shell ``command`` in a guest on a ``rootfs_type`` image, with the run's
     console and artifact sockets named after ``artifact_directory``."""
-    run_identity = hashlib.sha256(
-        os.fsencode(artifact_directory.resolve())
-    ).hexdigest()[:20]
-    serial_socket_path = (
-        Path("/private/tmp") / f"uml-vk-cts-console-{run_identity}.sock"
-    )
+    run_identity = hashlib.sha256(os.fsencode(artifact_directory.resolve())).hexdigest()[:20]
+    serial_socket_path = Path("/private/tmp") / f"uml-vk-cts-console-{run_identity}.sock"
     return [
         *CAPABILITY_REPORT_ENVIRONMENT,
         sys.executable,
@@ -1817,9 +1733,7 @@ def plan_harness_command(
     artifact_directory: Path,
 ) -> tuple[list[str], gpu_guest.StagedGuestFiles]:
     """The development harness command and the files it installs, unwritten."""
-    guest_files = gpu_guest.StagedGuestFiles(
-        artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY
-    )
+    guest_files = gpu_guest.StagedGuestFiles(artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY)
     guest_files.add(GUEST_CASE_LIST_PATH, _selected_payload(selection))
     guest_files.add(
         CTS_SERVICE_PATH,
@@ -1832,9 +1746,7 @@ def plan_harness_command(
         ),
         0o755,
     )
-    expected_status = identity["development_no_device_baseline"][
-        "process_return_code"
-    ]
+    expected_status = identity["development_no_device_baseline"]["process_return_code"]
     run_and_check = (
         f"set +e; {CTS_SERVICE_PATH}; cts_status=$?; set -e; "
         f'[ "$cts_status" -eq {expected_status} ]'
@@ -1872,9 +1784,7 @@ def plan_receipt_harness_command(
     An explicit case list reaches the guest as its own file, so no count of
     cases lengthens a command line."""
     uses_wsi = receipt_selection_uses_wsi(selection)
-    guest_files = gpu_guest.StagedGuestFiles(
-        artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY
-    )
+    guest_files = gpu_guest.StagedGuestFiles(artifact_directory / gpu_guest.GUEST_FILE_DIRECTORY)
     case_list = None
     if not selection.generated_expected:
         case_list = GUEST_CASE_LIST_PATH
@@ -1896,7 +1806,9 @@ def plan_receipt_harness_command(
     if uses_wsi:
         guest_files.add(CTS_WSI_SERVICE_PATH, CTS_WSI_SERVICE)
         command = common.native_wsi_harness_command(
-            options, artifact_directory, CTS_WSI_SERVICE_NAME,
+            options,
+            artifact_directory,
+            CTS_WSI_SERVICE_NAME,
             guest_files=guest_files,
         )
         return [*CAPABILITY_REPORT_ENVIRONMENT, *command], guest_files
@@ -1984,10 +1896,7 @@ def validate_attempt(
         identity, experimental_venus=experimental_venus
     )
     expected_summary.update(
-        {
-            f"required_transcript_{index}": row
-            for index, row in enumerate(required_transcript)
-        }
+        {f"required_transcript_{index}": row for index, row in enumerate(required_transcript)}
     )
     if summary != expected_summary:
         raise CampaignError("Vulkan CTS summary changed")
@@ -2035,15 +1944,11 @@ def validate_receipt_attempt(
         raise CampaignError("a shard needs at least one guest session")
     exclusions = validate_device_exclusions(device_exclusions)
     if exclusions and not selection.generated_expected:
-        raise CampaignError(
-            "device exclusions require an enumerated released fraction"
-        )
+        raise CampaignError("device exclusions require an enumerated released fraction")
     device_profile: AppleMustpassProfile | None = None
     if exclusions:
         if selection.fraction.count != APPLE_MUSTPASS_FRACTIONS:
-            raise CampaignError(
-                "a baked device profile requires the native 16-way fraction"
-            )
+            raise CampaignError("a baked device profile requires the native 16-way fraction")
         device_profile = apple_mustpass_profile(selection.fraction.index)
     required = {"renderer.txt", "selected.txt", "results.qpa", "summary.txt"}
     if selection.generated_expected:
@@ -2058,20 +1963,12 @@ def validate_receipt_attempt(
             artifacts["expected.txt"], "receipt-backed enumerated fraction"
         )
         if exclusions:
-            expected_cases, skipped = device_exclusion_partition(
-                enumerated_cases, exclusions
-            )
-            expected_selected = "".join(
-                f"{case}\n" for case in expected_cases
-            ).encode()
+            expected_cases, skipped = device_exclusion_partition(enumerated_cases, exclusions)
+            expected_selected = "".join(f"{case}\n" for case in expected_cases).encode()
             if selected_payload != expected_selected:
-                raise CampaignError(
-                    "device CTS selection does not match its exclusions"
-                )
+                raise CampaignError("device CTS selection does not match its exclusions")
             expected_skipped = "".join(
-                f"{reason}\t{case}\n"
-                for reason, cases in skipped.items()
-                for case in cases
+                f"{reason}\t{case}\n" for reason, cases in skipped.items() for case in cases
             ).encode()
             if artifacts["skipped.txt"] != expected_skipped:
                 raise CampaignError("device CTS exclusion report drifted")
@@ -2079,18 +1976,13 @@ def validate_receipt_attempt(
             selected_contract = receipt["mustpass"]["top_level"]
             if (
                 len(selected_payload) != selected_contract["size"]
-                or hashlib.sha256(selected_payload).hexdigest()
-                != selected_contract["sha256"]
+                or hashlib.sha256(selected_payload).hexdigest() != selected_contract["sha256"]
             ):
-                raise CampaignError(
-                    "receipt-backed top-level CTS selection drifted"
-                )
+                raise CampaignError("receipt-backed top-level CTS selection drifted")
             expected_cases = enumerated_cases
     else:
         selected = selected_payload.decode("utf-8", errors="strict")
-        expected_selected = "".join(
-            f"{case}\n" for case in selection.source_cases
-        )
+        expected_selected = "".join(f"{case}\n" for case in selection.source_cases)
         if selected != expected_selected:
             raise CampaignError("receipt-backed CTS selection drifted")
         expected_cases = selection.expected_cases
@@ -2104,20 +1996,12 @@ def validate_receipt_attempt(
         "formal_conformance": "false",
     }
     if exclusions:
-        expected_summary["device_excluded"] = str(
-            sum(len(cases) for cases in skipped.values())
-        )
+        expected_summary["device_excluded"] = str(sum(len(cases) for cases in skipped.values()))
         for exclusion in exclusions:
             cases = skipped[exclusion.reason]
-            expected_summary[f"device_excluded_{exclusion.row}"] = str(
-                len(cases)
-            )
-            expected_summary[f"device_exclusion_{exclusion.row}"] = " ".join(
-                exclusion.patterns
-            )
-        expected_summary["device_memory_mib"] = str(
-            device_profile.guest_memory_mib
-        )
+            expected_summary[f"device_excluded_{exclusion.row}"] = str(len(cases))
+            expected_summary[f"device_exclusion_{exclusion.row}"] = " ".join(exclusion.patterns)
+        expected_summary["device_memory_mib"] = str(device_profile.guest_memory_mib)
     else:
         # The guest states whether every QPA byte it produced reached the host.
         # Anything but a complete transfer means results were lost, which no
@@ -2143,60 +2027,41 @@ def validate_receipt_attempt(
     # still complete when their QPA proves the exact selected union. The v4
     # profile requires counters and at least two sessions for its planned
     # restart. A single device launch must account for every selected case.
-    minimum_sessions = (
-        2 if device_profile is not None and device_profile.restart_before else 1
-    )
+    minimum_sessions = 2 if device_profile is not None and device_profile.restart_before else 1
     if (cts_sessions is None) != (cts_cases_run is None):
         raise CampaignError("receipt-backed CTS guest counters are incomplete")
     if cts_sessions is None:
         if not exclusions or minimum_sessions > 1:
-            raise CampaignError(
-                "receipt-backed CTS states no guest session count"
-            )
+            raise CampaignError("receipt-backed CTS states no guest session count")
     else:
         if not cts_sessions.isdigit() or not (
             minimum_sessions <= int(cts_sessions) <= VULKAN_CTS_SESSION_LIMIT
         ):
-            raise CampaignError(
-                "receipt-backed CTS states no guest session count"
-            )
-        if not cts_cases_run.isdigit() or not (
-            0 < int(cts_cases_run) <= len(expected_cases)
-        ):
+            raise CampaignError("receipt-backed CTS states no guest session count")
+        if not cts_cases_run.isdigit() or not (0 < int(cts_cases_run) <= len(expected_cases)):
             raise CampaignError("receipt-backed CTS states no guest case count")
         if exclusions and int(cts_cases_run) != len(expected_cases):
-            raise CampaignError(
-                "device CTS guest case count is not the complete selection"
-            )
+            raise CampaignError("device CTS guest case count is not the complete selection")
     if exclusions:
         transfer = summary.pop("qpa_transfer", None)
         missing = summary.pop("qpa_missing_bytes", None)
         if transfer == "complete":
             if missing is not None:
-                raise CampaignError(
-                    "complete device QPA transfer reports missing bytes"
-                )
+                raise CampaignError("complete device QPA transfer reports missing bytes")
         elif transfer == "recovered":
             if missing != "0":
-                raise CampaignError(
-                    "recovered device QPA transfer still misses bytes"
-                )
+                raise CampaignError("recovered device QPA transfer still misses bytes")
         else:
             raise CampaignError("device QPA transfer is incomplete")
-    allowed_return_codes = (
-        {"0", "1"} if selection.generated_expected else {"0"}
-    )
+    allowed_return_codes = {"0", "1"} if selection.generated_expected else {"0"}
     if summary != expected_summary or cts_rc not in allowed_return_codes:
         raise CampaignError("receipt-backed CTS summary changed")
     emitted_error = "UML_VK_CTS_ERROR:"
     if any(
-        line.strip().startswith(emitted_error) or
-        f": {emitted_error}" in line
+        line.strip().startswith(emitted_error) or f": {emitted_error}" in line
         for line in transcript.splitlines()
     ):
-        raise CampaignError(
-            f"receipt-backed CTS transcript contains {emitted_error}"
-        )
+        raise CampaignError(f"receipt-backed CTS transcript contains {emitted_error}")
     if not selection.generated_expected:
         for failure in (
             "VK_ERROR_INCOMPATIBLE_DRIVER",
@@ -2225,13 +2090,9 @@ def validate_receipt_attempt(
         '"library_path": "libvulkan_virtio.so"',
     ):
         if expected not in renderer:
-            raise CampaignError(
-                f"receipt-backed renderer evidence omits {expected}"
-            )
+            raise CampaignError(f"receipt-backed renderer evidence omits {expected}")
     if '"is_portability_driver"' in renderer:
-        raise CampaignError(
-            "receipt-backed renderer evidence selected a portability ICD"
-        )
+        raise CampaignError("receipt-backed renderer evidence selected a portability ICD")
     if FORBIDDEN_SOFTWARE_ICD.search(renderer):
         raise CampaignError("receipt-backed renderer evidence selected a software ICD")
     if headless_wsi:
@@ -2251,14 +2112,10 @@ def validate_receipt_attempt(
     for status in results.values():
         status_counts[status] = status_counts.get(status, 0) + 1
     not_supported = tuple(
-        (case, status)
-        for case, status in results.items()
-        if status == "NotSupported"
+        (case, status) for case, status in results.items() if status == "NotSupported"
     )
     return {
-        "outcome": (
-            "receipt-backed-cts-failures" if rejected else "receipt-backed-cts"
-        ),
+        "outcome": ("receipt-backed-cts-failures" if rejected else "receipt-backed-cts"),
         "cts_return_code": int(cts_rc),
         "qpa_sha256": hashlib.sha256(qpa_payload).hexdigest(),
         "selected_case_count": len(expected_cases),
@@ -2268,9 +2125,7 @@ def validate_receipt_attempt(
         "not_supported_count": len(not_supported),
         "not_supported_results_sha256": _status_rows_digest(not_supported),
         "first_rejected_result": (
-            {"case": rejected[0][0], "status": rejected[0][1]}
-            if rejected
-            else None
+            {"case": rejected[0][0], "status": rejected[0][1]} if rejected else None
         ),
         "qualification": not rejected,
         "formal_conformance": False,
@@ -2284,9 +2139,7 @@ def verify_staged_kosmickrisp(emulator: Path) -> str:
 def verify_only(path: Path, identity: dict[str, Any]) -> dict[str, Any]:
     metadata = load_json(path / "run.json")
     schema_version = metadata.get("schema_version")
-    if schema_version == 2 or (
-        schema_version == 3 and metadata.get("qualification") is True
-    ):
+    if schema_version == 2 or (schema_version == 3 and metadata.get("qualification") is True):
         receipt = receipt_contract.validate_receipt(RECEIPT_PATH)
         return verify_receipt_only(path, metadata, receipt)
     if schema_version not in (1, 3) or metadata.get("qualification") is not False:
@@ -2299,9 +2152,7 @@ def verify_only(path: Path, identity: dict[str, Any]) -> dict[str, Any]:
         if experimental_venus:
             _sha256(provider_sha256, "KosmicKrisp provider identity")
         elif provider_sha256 is not None:
-            raise CampaignError(
-                "non-Venus Vulkan CTS run records a KosmicKrisp provider"
-            )
+            raise CampaignError("non-Venus Vulkan CTS run records a KosmicKrisp provider")
     selection_data = metadata.get("selection")
     if not isinstance(selection_data, dict):
         raise CampaignError("Vulkan CTS run omits its frozen selection")
@@ -2414,20 +2265,14 @@ def verify_receipt_only(
     session_count = 1
     if sessions is not None:
         expected_cases = (
-            common.parse_case_list(
-                artifacts["expected.txt"].decode("utf-8", errors="strict")
-            )
+            common.parse_case_list(artifacts["expected.txt"].decode("utf-8", errors="strict"))
             if selection.generated_expected
             else list(selection.expected_cases)
         )
-        common.validate_session_provenance(
-            path, metadata, artifacts, len(expected_cases)
-        )
+        common.validate_session_provenance(path, metadata, artifacts, len(expected_cases))
         session_count = len(sessions)
         transcript = "".join(
-            (path / str(row["console"])).read_text(
-                encoding="utf-8", errors="replace"
-            )
+            (path / str(row["console"])).read_text(encoding="utf-8", errors="replace")
             for row in sessions
         )
     result = validate_receipt_attempt(
@@ -2451,9 +2296,7 @@ def run_receipt_campaign(
     artifact_directory = options.artifact_root.resolve() / (
         f"{timestamp}-{os.getpid()}-4k-receipt-{selection.mode}"
     )
-    command = build_receipt_harness_command(
-        options, receipt, selection, artifact_directory
-    )
+    command = build_receipt_harness_command(options, receipt, selection, artifact_directory)
     if options.dry_run:
         print(shlex.join(command))
         return 0
@@ -2486,9 +2329,9 @@ def run_receipt_campaign(
         "console_stall_timeout": options.console_stall_timeout,
         "rootfs_sha256": receipt["derivative"]["sha256"],
         "cts_sha256": receipt["cts"]["executable"]["sha256"],
-        "virtio_icd_sha256": _receipt_file(
-            receipt, "/usr/share/vulkan/icd.d/virtio_icd.json"
-        )["sha256"],
+        "virtio_icd_sha256": _receipt_file(receipt, "/usr/share/vulkan/icd.d/virtio_icd.json")[
+            "sha256"
+        ],
         "selection": {
             "mode": selection.mode,
             "exact_cases": list(options.case),
@@ -2509,43 +2352,29 @@ def run_receipt_campaign(
         if not selection.generated_expected:
             return selection.expected_cases
         if "expected.txt" not in found:
-            raise CampaignError(
-                "the first Vulkan session transported no enumerated fraction"
-            )
-        return tuple(
-            common.parse_case_list(
-                found["expected.txt"].decode("utf-8", errors="strict")
-            )
-        )
+            raise CampaignError("the first Vulkan session transported no enumerated fraction")
+        return tuple(common.parse_case_list(found["expected.txt"].decode("utf-8", errors="strict")))
 
     def check_session(index: int, resume_after: int, found: dict[str, bytes]) -> None:
         if index == 0:
             return
         # A continuation is only meaningful against the same ordered list, so
         # the resumed guest must re-derive an identical enumeration.
-        if selection.generated_expected and found.get("expected.txt") != first.get(
-            "expected.txt"
-        ):
-            raise CampaignError(
-                "resumed Vulkan session enumerated a different fraction"
-            )
+        if selection.generated_expected and found.get("expected.txt") != first.get("expected.txt"):
+            raise CampaignError("resumed Vulkan session enumerated a different fraction")
         source = (
-            first.get("expected.txt")
-            if selection.generated_expected
-            else first.get("selected.txt")
+            first.get("expected.txt") if selection.generated_expected else first.get("selected.txt")
         )
         if source is None:
             raise CampaignError("resumed Vulkan session has no ordered source list")
         remainder = "".join(
             f"{case}\n"
-            for case in common.parse_case_list(
-                source.decode("utf-8", errors="strict")
-            )[resume_after:]
+            for case in common.parse_case_list(source.decode("utf-8", errors="strict"))[
+                resume_after:
+            ]
         ).encode("utf-8")
         if found.get("selected.txt") not in (None, remainder):
-            raise CampaignError(
-                "resumed Vulkan session did not select the remaining cases"
-            )
+            raise CampaignError("resumed Vulkan session did not select the remaining cases")
 
     def record_sessions(rows: tuple[common.SessionEvidence, ...]) -> None:
         metadata.update(
@@ -2572,9 +2401,7 @@ def run_receipt_campaign(
     )
     final = sessions[-1]
     transcript = "".join(
-        (artifact_directory / session.console).read_text(
-            encoding="utf-8", errors="replace"
-        )
+        (artifact_directory / session.console).read_text(encoding="utf-8", errors="replace")
         for session in sessions
     )
     common.validate_host_backend(transcript)
@@ -2592,14 +2419,10 @@ def run_receipt_campaign(
     if common.shard_provenance(sessions) == "single-session-guest":
         artifacts = {
             item.name: item.read_bytes()
-            for item in sorted(
-                (artifact_directory / final.artifacts_directory).iterdir()
-            )
+            for item in sorted((artifact_directory / final.artifacts_directory).iterdir())
         }
     else:
-        artifacts = common.merged_shard_artifacts(
-            sessions, artifact_directory, len(expected_cases)
-        )
+        artifacts = common.merged_shard_artifacts(sessions, artifact_directory, len(expected_cases))
         common.write_artifacts(artifacts, artifact_path)
     if list(merged) != list(expected_cases):
         raise CampaignError("merged Vulkan shard results left the released order")
@@ -2608,8 +2431,7 @@ def run_receipt_campaign(
         "console_sha256": common.sha256_file(console_path),
         "serial_sha256": common.sha256_file(serial_path),
         "artifact_sha256": {
-            name: hashlib.sha256(payload).hexdigest()
-            for name, payload in sorted(artifacts.items())
+            name: hashlib.sha256(payload).hexdigest() for name, payload in sorted(artifacts.items())
         },
     }
     try:
@@ -2681,8 +2503,8 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
         "--relax-diagnostics",
         action="store_true",
         help="report Venus stuck-wait lines from the CTS process while a shard "
-             "is stalled; changes the generated guest script, so a campaign "
-             "may only enable it for a new generation",
+        "is stalled; changes the generated guest script, so a campaign "
+        "may only enable it for a new generation",
     )
     parser.add_argument(
         "--mode",
@@ -2756,9 +2578,7 @@ def parse_arguments(arguments: Sequence[str] | None = None) -> argparse.Namespac
     ):
         parser.error("--verify-only accepts only its recorded run directory")
     if options.rootfs is None:
-        options.rootfs = (
-            DEFAULT_RECEIPT_ROOTFS if options.qualification else DEFAULT_ROOTFS
-        )
+        options.rootfs = DEFAULT_RECEIPT_ROOTFS if options.qualification else DEFAULT_ROOTFS
     return options
 
 
@@ -2799,9 +2619,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     artifact_directory = options.artifact_root.resolve() / (
         f"{timestamp}-{os.getpid()}-4k-{selection.mode}"
     )
-    command, guest_files = plan_harness_command(
-        options, identity, selection, artifact_directory
-    )
+    command, guest_files = plan_harness_command(options, identity, selection, artifact_directory)
     if options.dry_run:
         print(shlex.join(command))
         return 0
@@ -2809,11 +2627,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     rootfs = options.rootfs.resolve()
     if not emulator.is_file() or not os.access(emulator, os.X_OK):
         raise CampaignError(f"emulator is not executable: {emulator}")
-    provider_sha256 = (
-        verify_staged_kosmickrisp(emulator)
-        if options.experimental_venus
-        else None
-    )
+    provider_sha256 = verify_staged_kosmickrisp(emulator) if options.experimental_venus else None
     if not rootfs.is_file() or rootfs.stat().st_size != identity["rootfs"]["size"]:
         raise CampaignError("rootfs size does not match the Vulkan CTS identity")
     subprocess.run(
@@ -2863,7 +2677,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     guest_files.write()
     with console_path.open("wb") as console:
         with common.guest_process.managed_child(
-            command, stop=common.stop_guest, stdout=console, stderr=subprocess.STDOUT,
+            command,
+            stop=common.stop_guest,
+            stdout=console,
+            stderr=subprocess.STDOUT,
         ) as process:
             transcript, serial = common.wait_for_guest(
                 process,

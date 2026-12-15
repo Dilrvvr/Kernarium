@@ -1,61 +1,68 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sun, 13 Sep 2026 19:01:17 +0900
+Date: Thu, 3 Dec 2026 21:17:47 +0900
 Subject: [PATCH] kosmickrisp: carry an authored primitive ID as an unsigned
  user varying
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-Metal's [[primitive_id]] is an unsigned value the rasterizer hands to the
-fragment stage. It is not a vertex output, so a Metal vertex function whose
-output struct declares it is rejected outright, taking the whole MTLLibrary
-with it:
+Metal's [[primitive_id]] is an unsigned value the rasterizer hands to
+the fragment stage. It is not a vertex output, so a Metal vertex
+function whose output struct declares it is rejected outright, taking
+the whole MTLLibrary with it:
 
   error: type 'int' is not valid for attribute 'primitive_id'
   error: invalid return type 'VertexOut' for vertex function
 
-A pipeline reaches that shape whenever an authored primitive ID has to travel
-as a varying. A geometry shader that writes gl_PrimitiveID is the usual
-producer - Mesa's zink emits one for every GL primitive Vulkan lacks, and
-copies the ID unconditionally because a driver that links the stages can drop
-the write - and the generated point and line raster stages republish the
-application's primitive ID the same way when the fragment shader reads it.
-nir_opt_varyings moves such a pair to a user slot, but only while the fragment
-shader takes part in the link; the generated-raster path deliberately keeps it
-out, and the geometry stage the driver emulates then leaves the ID on the
-built-in slot all the way into the generated vertex function.
+A pipeline reaches that shape whenever an authored primitive ID has to
+travel as a varying. A geometry shader that writes gl_PrimitiveID is the
+usual producer - Mesa's zink emits one for every GL primitive Vulkan
+lacks, and copies the ID unconditionally because a driver that links the
+stages can drop the write - and the generated point and line raster
+stages republish the application's primitive ID the same way when the
+fragment shader reads it. nir_opt_varyings moves such a pair to a user
+slot, but only while the fragment shader takes part in the link; the
+generated-raster path deliberately keeps it out, and the geometry stage
+the driver emulates then leaves the ID on the built-in slot all the way
+into the generated vertex function.
 
-Spell that varying as an ordinary user attribute instead. A fragment shader
-that wants the rasterizer's own primitive ID reads the system value, which
-nir_to_msl still spells with the Metal attribute, so the two sources stay
-distinct.
+Spell that varying as an ordinary user attribute instead. A fragment
+shader that wants the rasterizer's own primitive ID reads the system
+value, which nir_to_msl still spells with the Metal attribute, so the
+two sources stay distinct.
 
 The two ends of that varying are not written by the same party: the
-generated raster stages republish the ID unsigned, a geometry shader stores
-gl_PrimitiveID signed, and the fragment shader reads it signed. Pin the slot
-with the other shapes the translator does not take from the shader: both
-ends declare the unsigned scalar of the Metal value the varying stands in
-for. The stores and loads are plain scalar assignments, so the bits are
-unchanged.
+generated raster stages republish the ID unsigned, a geometry shader
+stores gl_PrimitiveID signed, and the fragment shader reads it signed.
+Pin the slot with the other shapes the translator does not take from the
+shader: both ends declare the unsigned scalar of the Metal value the
+varying stands in for. The stores and loads are plain scalar
+assignments, so the bits are unchanged.
 
 The slots Metal owns are declared with Metal's attribute alone. An
 interpolation qualifier samples a user varying; the layer and viewport
-indices are values of the primitive, and a fragment input struct no longer
-adds "[[flat]]" behind "[[render_target_array_index]]" or
+indices are values of the primitive, and a fragment input struct no
+longer adds "[[flat]]" behind "[[render_target_array_index]]" or
 "[[viewport_array_index]]". A user varying without a qualifier loses the
 stray space in front of its semicolon.
 
-On the OpenGL stack the missing library made every draw of a GL quad fail
-pipeline creation, and nothing caches a failure: glxgears rebuilt about twelve
-pipelines per frame and ran at 2.9 fps, with 314-358 host CPU-seconds per 1000
-frames against 6-8 for benchmarks that avoid quads.
+On the OpenGL stack the missing library made every draw of a GL quad
+fail pipeline creation, and nothing caches a failure: glxgears rebuilt
+about twelve pipelines per frame and ran at 2.9 fps, with 314-358 host
+CPU-seconds per 1000 frames against 6-8 for benchmarks that avoid quads.
 
 The new Meson test builds the ten combinations of {monolithic, pipeline
-library} x {geometry shader writes the ID, fragment reads it, neither} with
-static and dynamic polygon mode, and renders three triangles so the fragment
-shader can prove the value and not merely the compile. The four dynamic
-polygon mode cases fail with the Metal error without this change. The MSL
-translator test builds a vertex shader that stores the position, primitive
-ID, layer and viewport and a fragment shader that reads the last three, all
-as signed integers, and checks the declarations of both structs.
+library} x {geometry shader writes the ID, fragment reads it, neither}
+with static and dynamic polygon mode, and renders three triangles so the
+fragment shader can prove the value and not merely the compile. The four
+dynamic polygon mode cases fail with the Metal error without this
+change. The MSL translator test builds a vertex shader that stores the
+position, primitive ID, layer and viewport and a fragment shader that
+reads the last three, all as signed integers, and checks the
+declarations of both structs.
+
+Register this topic’s test independently of skipped topics.
 ---
  src/kosmickrisp/compiler/msl_iomap.c          |  67 +-
  src/kosmickrisp/vulkan/meson.build            |  14 +
@@ -83,7 +90,7 @@ as signed integers, and checks the declarations of both structs.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_geometry_primitive_id_link.cpp
 
 diff --git a/src/kosmickrisp/compiler/msl_iomap.c b/src/kosmickrisp/compiler/msl_iomap.c
-index f0cf216fd0db5b7b7170738d8c0541a72978c787..45bb7b7ecb42236676c3be8a60835e20f913d45b 100644
+index dac1c45ed905efc93715780ddcf45eddf92ff0a4..d1a14cf82f2de44ee17c31389e707c6ed254d0f0 100644
 --- a/src/kosmickrisp/compiler/msl_iomap.c
 +++ b/src/kosmickrisp/compiler/msl_iomap.c
 @@ -62,7 +62,15 @@ static const struct {
@@ -164,7 +171,7 @@ index f0cf216fd0db5b7b7170738d8c0541a72978c787..45bb7b7ecb42236676c3be8a60835e20
     }
  }
  
-@@ -485,6 +503,15 @@ pin_metal_builtin_slot_shapes(struct io_slot_info *slots)
+@@ -434,6 +452,15 @@ pin_metal_builtin_slot_shapes(struct io_slot_info *slots)
        {VARYING_SLOT_PSIZ, nir_type_float32, 1u},
        {VARYING_SLOT_LAYER, nir_type_uint32, 1u},
        {VARYING_SLOT_VIEWPORT, nir_type_uint32, 1u},
@@ -181,13 +188,13 @@ index f0cf216fd0db5b7b7170738d8c0541a72978c787..45bb7b7ecb42236676c3be8a60835e20
  
     for (unsigned i = 0u; i < ARRAY_SIZE(fixed); ++i) {
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index b9b532736485211caba6be7c32a2ba80aec8b85b..11f5c59c2a9ce71e876afd5e7c69fed5775765f1 100644
+index 05a74d38bef2b8642f48cced55baec83f89133b5..2cb653e38c7de7a8afa02522b1c58ff94440118d 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -759,6 +759,20 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -221,6 +221,20 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_geometry_primitive_id_link',
 +      executable(
@@ -203,7 +210,7 @@ index b9b532736485211caba6be7c32a2ba80aec8b85b..11f5c59c2a9ce71e876afd5e7c69fed5
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_max_varyings',
+       'kosmickrisp_terminate_full_quads',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/primitive_id_link_shaders/copy_id.geom b/src/kosmickrisp/vulkan/tests/primitive_id_link_shaders/copy_id.geom
 new file mode 100644

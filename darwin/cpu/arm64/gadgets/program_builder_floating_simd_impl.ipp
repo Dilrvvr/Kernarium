@@ -2,7 +2,9 @@
 #include "program_builder_decode.hpp"
 #include "gadget_selection.hpp"
 
+#include "../detail/floating_compare.hpp"
 #include "../detail/simd_floating_classes.hpp"
+#include "../detail/sme_decode.hpp"
 
 namespace uml::cpu::arm64::gadgets::builder_detail {
 
@@ -85,6 +87,13 @@ DecodeResult decode_floating_simd(DecodeContext &context)
 	auto &words = context.words;
 	const auto &options = context.options;
 
+	/* Check the guest's mode before selecting a base gadget, including
+	 * encodings that the ordinary decoder can reduce to a NOP. */
+	if ((options.svcr & svcr_sm) != 0U &&
+	    detail::classify_fp_simd_streaming(instruction) ==
+		    detail::FpSimdStreaming::advsimd)
+		return illegal_instruction(context);
+
 	/* The class decoders below match only the bits that separate their own
 	 * allocations, so a word in an unallocated region of the class table
 	 * must stop here rather than reach the nearest of them. */
@@ -125,8 +134,7 @@ DecodeResult decode_floating_simd(DecodeContext &context)
 	} else if ((instruction & 0xff20'fc00U) == 0x1e20'2000U) {
 		const auto type = (instruction >> 22) & 3U;
 		const bool zero = (instruction & 8U) != 0U;
-		if (type == 2U || (instruction & 7U) != 0U ||
-		    (zero && ((instruction >> 16) & 31U) != 0U))
+		if (!detail::valid_scalar_floating_compare(instruction))
 			return illegal_instruction(context);
 		emit(words, floating_compare_gadget(
 			type, (instruction & 16U) != 0U, zero));

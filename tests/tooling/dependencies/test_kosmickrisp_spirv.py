@@ -52,8 +52,9 @@ def literal_lines(payload: bytes) -> list[str]:
     lines = [f"literal {len(payload)}"]
     for offset in range(0, len(packed), 52):
         chunk = packed[offset : offset + 52]
-        length = chr(ord("A") + len(chunk) - 1) if len(chunk) <= 26 else chr(
-            ord("a") + len(chunk) - 27)
+        length = (
+            chr(ord("A") + len(chunk) - 1) if len(chunk) <= 26 else chr(ord("a") + len(chunk) - 27)
+        )
         chunk += b"\0" * (-len(chunk) % 4)
         lines.append(length + base64.b85encode(chunk).decode())
     return lines
@@ -69,8 +70,9 @@ def name_operands(target: int, text: str) -> list[int]:
     return [target, *struct.unpack(f"<{len(raw) // 4}I", raw)]
 
 
-def division_module(*, dividend: int, divisor_is_constant: bool,
-                    width: int = 32, entry_points: list[str] = ()) -> bytes:
+def division_module(
+    *, dividend: int, divisor_is_constant: bool, width: int = 32, entry_points: list[str] = ()
+) -> bytes:
     """A module with one function named poly_u32_checked_mul that holds one
     OpUDiv of a constant of the given value by a constant or by a value the
     compiler does not know (a function parameter), and the given entry
@@ -79,16 +81,15 @@ def division_module(*, dividend: int, divisor_is_constant: bool,
     words = [generator.SPIRV_MAGIC, 0x00010400, 0, 8, 0]
     for index, name in enumerate(entry_points):
         # Entry point ids stay clear of the ids the division uses.
-        words += instruction(generator.OP_ENTRY_POINT, 6, 100 + index,
-                             *name_operands(0, name)[1:])
+        words += instruction(generator.OP_ENTRY_POINT, 6, 100 + index, *name_operands(0, name)[1:])
     words += instruction(generator.OP_TYPE_INT, type_id, width, 0)
     words += instruction(generator.OP_CONSTANT, type_id, constant, dividend)
     words += instruction(generator.OP_CONSTANT, type_id, divisor, 4)
-    words += instruction(generator.OP_NAME, *name_operands(function,
-                                                           "poly_u32_checked_mul"))
+    words += instruction(generator.OP_NAME, *name_operands(function, "poly_u32_checked_mul"))
     words += instruction(generator.OP_FUNCTION, type_id, function, 0, 7)
-    words += instruction(generator.OP_UDIV, type_id, result, constant,
-                         divisor if divisor_is_constant else parameter)
+    words += instruction(
+        generator.OP_UDIV, type_id, result, constant, divisor if divisor_is_constant else parameter
+    )
     return struct.pack(f"<{len(words)}I", *words)
 
 
@@ -121,8 +122,7 @@ class Fixture:
         text = path.read_text(encoding="utf-8", errors="surrogateescape")
         if old not in text:
             raise AssertionError(f"{relative}: fixture text not found: {old!r}")
-        path.write_text(text.replace(old, new, 1), encoding="utf-8",
-                        errors="surrogateescape")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8", errors="surrogateescape")
 
     def record_row(self, kind: str, name: str) -> str:
         for line in self.record.read_text().splitlines():
@@ -136,30 +136,33 @@ class Fixture:
         index line and the record's blob and SHA-256 rows to match, so that
         only what the blob holds can make the check refuse it."""
         path = "src/kosmickrisp/libkk/libkk.spv"
-        patch = self.root / ("dependencies/patches/mesa/"
-                             "kosmickrisp-embed-LLVM-free-build-shaders.patch")
+        patch = self.root / (
+            "dependencies/patches/mesa/kosmickrisp-embed-LLVM-free-build-shaders.patch"
+        )
         lines = patch.read_text(encoding="utf-8").split("\n")
         header = lines.index(f"diff --git a/{path} b/{path}")
-        index = next(i for i in range(header, len(lines))
-                     if lines[i].startswith("index "))
-        start = next(i for i in range(index, len(lines))
-                     if lines[i].startswith("literal "))
+        index = next(i for i in range(header, len(lines)) if lines[i].startswith("index "))
+        start = next(i for i in range(index, len(lines)) if lines[i].startswith("literal "))
         end = start
         while lines[end]:
             end += 1
         lines[index] = f"index {'0' * 40}..{generator.git_blob_id(blob)}"
         lines[start:end] = literal_lines(blob)
         patch.write_text("\n".join(lines), encoding="utf-8")
-        for kind, value in (("blob", generator.git_blob_id(blob)),
-                            ("sha256", hashlib.sha256(blob).hexdigest())):
+        for kind, value in (
+            ("blob", generator.git_blob_id(blob)),
+            ("sha256", hashlib.sha256(blob).hexdigest()),
+        ):
             row = self.record_row(kind, path)
             old = row.split("\t")[3].strip()
-            self.edit("dependencies/kosmickrisp-spirv/record.tsv", row,
-                      row.replace(old, value))
+            self.edit("dependencies/kosmickrisp-spirv/record.tsv", row, row.replace(old, value))
 
     def kernels(self) -> list[str]:
-        return [line.split("\t")[2] for line in self.record.read_text().splitlines()
-                if line.startswith("kernel\tlibkk\t")]
+        return [
+            line.split("\t")[2]
+            for line in self.record.read_text().splitlines()
+            if line.startswith("kernel\tlibkk\t")
+        ]
 
     def last_writer(self, path: str) -> tuple[str, str]:
         """Return (patch path, index line) of the last topic writing PATH."""
@@ -204,15 +207,18 @@ class KosmicKrispSpirvGuardTest(unittest.TestCase):
     def test_record_input_must_match_the_series(self) -> None:
         row = self.fixture.record_row("input", "src/poly/cl/tessellation.cl")
         blob = row.split("\t")[3].strip()
-        self.fixture.edit("dependencies/kosmickrisp-spirv/record.tsv", row,
-                          row.replace(blob, "2" * 40))
+        self.fixture.edit(
+            "dependencies/kosmickrisp-spirv/record.tsv", row, row.replace(blob, "2" * 40)
+        )
         self.assert_rejected("src/poly/cl/tessellation.cl")
 
     def test_kernel_missing_from_the_blob_is_rejected(self) -> None:
         row = self.fixture.record_row("kernel", "libkk_gs_setup_indirect")
-        self.fixture.edit("dependencies/kosmickrisp-spirv/record.tsv", row,
-                          row + row.replace("libkk_gs_setup_indirect",
-                                            "libkk_not_compiled"))
+        self.fixture.edit(
+            "dependencies/kosmickrisp-spirv/record.tsv",
+            row,
+            row + row.replace("libkk_gs_setup_indirect", "libkk_not_compiled"),
+        )
         self.assert_rejected("missing from the blob ['libkk_not_compiled']")
 
     def test_entry_point_without_a_kernel_is_rejected(self) -> None:
@@ -224,10 +230,9 @@ class KosmicKrispSpirvGuardTest(unittest.TestCase):
         patch = "dependencies/patches/mesa/kosmickrisp-embed-LLVM-free-build-shaders.patch"
         lines = (self.fixture.root / patch).read_text().split("\n")
         header = lines.index(
-            "diff --git a/src/kosmickrisp/libkk/libkk.spv "
-            "b/src/kosmickrisp/libkk/libkk.spv")
-        start = next(i for i in range(header, len(lines))
-                     if lines[i].startswith("literal "))
+            "diff --git a/src/kosmickrisp/libkk/libkk.spv b/src/kosmickrisp/libkk/libkk.spv"
+        )
+        start = next(i for i in range(header, len(lines)) if lines[i].startswith("literal "))
         line = lines[start + 2]
         replacement = line[:10] + ("0" if line[10] != "0" else "1") + line[11:]
         self.fixture.edit(patch, "\n" + line + "\n", "\n" + replacement + "\n")
@@ -239,34 +244,43 @@ class KosmicKrispSpirvGuardTest(unittest.TestCase):
         # The check reads the blobs the series embeds, so this goes through
         # check() itself and not only through the scanner: the blob is whole
         # and recorded, and the one thing wrong with it is the division.
-        self.fixture.embed_libkk(division_module(
-            dividend=0xFFFFFFFF, divisor_is_constant=False,
-            entry_points=self.fixture.kernels()))
+        self.fixture.embed_libkk(
+            division_module(
+                dividend=0xFFFFFFFF, divisor_is_constant=False, entry_points=self.fixture.kernels()
+            )
+        )
         result = self.fixture.check()
         self.assertNotEqual(result.returncode, 0, "a dividing blob was accepted")
-        self.assertIn("poly_u32_checked_mul divides the 32-bit maximum by a "
-                      "run-time value 1 time", result.stderr)
-        problems = [line for line in result.stderr.splitlines()
-                    if line.startswith("  ")]
+        self.assertIn(
+            "poly_u32_checked_mul divides the 32-bit maximum by a run-time value 1 time",
+            result.stderr,
+        )
+        problems = [line for line in result.stderr.splitlines() if line.startswith("  ")]
         self.assertEqual(len(problems), 1, result.stderr)
 
     def test_blob_that_divides_by_a_constant_is_accepted(self) -> None:
         # The same blob with a divisor the compiler folds passes, which shows
         # the fixture is consistent and the division is what is refused.
-        self.fixture.embed_libkk(division_module(
-            dividend=0xFFFFFFFF, divisor_is_constant=True,
-            entry_points=self.fixture.kernels()))
+        self.fixture.embed_libkk(
+            division_module(
+                dividend=0xFFFFFFFF, divisor_is_constant=True, entry_points=self.fixture.kernels()
+            )
+        )
         result = self.fixture.check()
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_toolchain_change_requires_regeneration(self) -> None:
-        self.fixture.edit("dependencies/kosmickrisp-spirv/toolchain.tsv",
-                          "\t19.1.6-1\t", "\t19.1.7-1\t")
+        self.fixture.edit(
+            "dependencies/kosmickrisp-spirv/toolchain.tsv", "\t19.1.6-1\t", "\t19.1.7-1\t"
+        )
         self.assert_rejected("toolchain.tsv changed since")
 
     def test_toolchain_notes_do_not_require_regeneration(self) -> None:
-        self.fixture.edit("dependencies/kosmickrisp-spirv/toolchain.tsv",
-                          "\tits headers\n", "\tthe translator's headers\n")
+        self.fixture.edit(
+            "dependencies/kosmickrisp-spirv/toolchain.tsv",
+            "\tits headers\n",
+            "\tthe translator's headers\n",
+        )
         result = self.fixture.check()
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -278,23 +292,22 @@ class KosmicKrispSpirvGuardTest(unittest.TestCase):
     def test_source_digest_is_bound_to_the_inputs(self) -> None:
         row = self.fixture.record_row("source", "inputs")
         digest = row.split("\t")[3].strip()
-        self.fixture.edit("dependencies/kosmickrisp-spirv/record.tsv", row,
-                          row.replace(digest, "4" * 64))
+        self.fixture.edit(
+            "dependencies/kosmickrisp-spirv/record.tsv", row, row.replace(digest, "4" * 64)
+        )
         self.assert_rejected("source digest does not match")
 
 
 class KosmicKrispSpirvParserTest(unittest.TestCase):
     def test_entry_points_are_read_from_spirv(self) -> None:
         module = spirv_module(["libkk_one", "libkk_two"])
-        self.assertEqual(generator.entry_points(module, "fixture"),
-                         ["libkk_one", "libkk_two"])
+        self.assertEqual(generator.entry_points(module, "fixture"), ["libkk_one", "libkk_two"])
         with self.assertRaises(generator.SpirvError):
             generator.entry_points(module[:-4], "truncated")
 
     def test_a_division_of_the_maximum_by_a_run_time_value_is_found(self) -> None:
         module = division_module(dividend=0xFFFFFFFF, divisor_is_constant=False)
-        self.assertEqual(generator.max_divisions(module, "fixture"),
-                         {"poly_u32_checked_mul": 1})
+        self.assertEqual(generator.max_divisions(module, "fixture"), {"poly_u32_checked_mul": 1})
 
     def test_other_divisions_are_not_the_overflow_test(self) -> None:
         # A constant divisor folds; another dividend, or another width, is
@@ -307,25 +320,27 @@ class KosmicKrispSpirvParserTest(unittest.TestCase):
             self.assertEqual(generator.max_divisions(module, "fixture"), {})
 
     def test_every_kernel_macro_is_recognised(self) -> None:
-        text = ("KERNEL(1)\nlibkk_a(uint x)\n{}\n"
-                "KERNEL2D(8, 8)\nlibkk_b(void)\n{}\n"
-                "KERNEL3D(4, 4, 4) libkk_c(int y) {}\n"
-                "static void helper(void) {}\n")
+        text = (
+            "KERNEL(1)\nlibkk_a(uint x)\n{}\n"
+            "KERNEL2D(8, 8)\nlibkk_b(void)\n{}\n"
+            "KERNEL3D(4, 4, 4) libkk_c(int y) {}\n"
+            "static void helper(void) {}\n"
+        )
         self.assertEqual(generator.kernels_in([text]), ["libkk_a", "libkk_b", "libkk_c"])
 
     def test_binary_literal_round_trips(self) -> None:
         payload = bytes(range(256)) * 3
-        self.assertEqual(
-            generator.decode_literal(literal_lines(payload), "fixture"), payload)
+        self.assertEqual(generator.decode_literal(literal_lines(payload), "fixture"), payload)
 
     def test_depfile_rejects_foreign_absolute_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             depfile = Path(scratch) / "fixture.d"
             depfile.write_text(
-                "out.spv: src/a.cl /usr/lib/llvm-19/lib/clang/19/include/opencl-c.h "
-                "include/b.h\n")
-            self.assertEqual(generator.depfile_inputs(depfile, "fixture"),
-                             ["include/b.h", "src/a.cl"])
+                "out.spv: src/a.cl /usr/lib/llvm-19/lib/clang/19/include/opencl-c.h include/b.h\n"
+            )
+            self.assertEqual(
+                generator.depfile_inputs(depfile, "fixture"), ["include/b.h", "src/a.cl"]
+            )
             depfile.write_text("out.spv: src/a.cl /opt/other/c.h\n")
             with self.assertRaises(generator.SpirvError):
                 generator.depfile_inputs(depfile, "fixture")

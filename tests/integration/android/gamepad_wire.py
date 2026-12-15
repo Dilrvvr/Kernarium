@@ -8,6 +8,7 @@ guest's HELLO, CREATED, EVENT, OUTPUT, GET_REPORT and SET_REPORT are read by Gue
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -53,13 +54,27 @@ def fixed_text(text: str, size: int) -> bytes:
     return raw.ljust(size, b"\0")
 
 
-def create(slot: int, bus: int, vendor: int, product: int, version: int, country: int, name: str, uniq: str,
-           descriptor: bytes, flags: int = 0) -> bytes:
+def create(
+    slot: int,
+    bus: int,
+    vendor: int,
+    product: int,
+    version: int,
+    country: int,
+    name: str,
+    uniq: str,
+    descriptor: bytes,
+    flags: int = 0,
+) -> bytes:
     if not 1 <= len(descriptor) <= MAXIMUM_DESCRIPTOR:
         raise WireError("a descriptor is 1 through 4096 bytes")
-    payload = (struct.pack("<BBHIIII", slot, flags, bus, vendor, product, version, country)
-               + fixed_text(name, NAME_SIZE) + fixed_text(uniq, UNIQ_SIZE)
-               + struct.pack("<H", len(descriptor)) + descriptor)
+    payload = (
+        struct.pack("<BBHIIII", slot, flags, bus, vendor, product, version, country)
+        + fixed_text(name, NAME_SIZE)
+        + fixed_text(uniq, UNIQ_SIZE)
+        + struct.pack("<H", len(descriptor))
+        + descriptor
+    )
     return frame(CREATE, payload)
 
 
@@ -84,6 +99,7 @@ def set_report_reply(slot: int, request_id: int, error: int = 0) -> bytes:
 
 
 # ---- What the guest sends.
+
 
 @dataclass(frozen=True)
 class Hello:
@@ -156,7 +172,9 @@ def decode_guest_frame(frame_type: int, payload: bytes) -> GuestFrame:
         if len(payload) != 10 + length:
             raise WireError("SET_REPORT length does not fill the payload")
         return SetReport(slot, report_type, number, request_id, payload[10:])
-    raise WireError(f"frame type {frame_type} with a payload of {len(payload)} bytes is not one the relay sends")
+    raise WireError(
+        f"frame type {frame_type} with a payload of {len(payload)} bytes is not one the relay sends"
+    )
 
 
 class GuestReader:
@@ -172,10 +190,12 @@ class GuestReader:
         while len(self.buffer) >= HEADER_SIZE:
             magic, frame_type, length = struct.unpack("<4sHH", self.buffer[:HEADER_SIZE])
             if magic != MAGIC or length > MAXIMUM_PAYLOAD:
-                raise WireError(f"a header that is not the relay's: {self.buffer[:HEADER_SIZE].hex()}")
+                raise WireError(
+                    f"a header that is not the relay's: {self.buffer[:HEADER_SIZE].hex()}"
+                )
             if len(self.buffer) < HEADER_SIZE + length:
                 break
-            payload = self.buffer[HEADER_SIZE:HEADER_SIZE + length]
-            self.buffer = self.buffer[HEADER_SIZE + length:]
+            payload = self.buffer[HEADER_SIZE : HEADER_SIZE + length]
+            self.buffer = self.buffer[HEADER_SIZE + length :]
             frames.append(decode_guest_frame(frame_type, payload))
         return frames

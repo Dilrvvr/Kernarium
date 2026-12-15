@@ -1,47 +1,53 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Mon, 7 Sep 2026 11:21:53 +0900
+Date: Thu, 3 Dec 2026 21:17:38 +0900
 Subject: [PATCH] kosmickrisp: correct 2D array aliasing of 3D images
 
 Metal cannot view a 3D texture as a 2D array, so a 3D image created with
-VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT also allocates an auxiliary 2D array
-texture over the same heap memory. That alias was described with the 3D
-image's own mip count, but Metal bounds a 2D array texture's mip count with
-max(width, height) while a 3D texture's bound also considers depth. A 3D
-image deeper than it is wide therefore asked for more levels than the alias
-can hold and Metal aborted the process while binding image memory: a 7x7x12
-image with the four level chain Mesa allocates for it reports "requests 4
-mipmap levels, but the dimensions (7, 7, 1) can only support a maxiumum of 3
-levels". Every OpenGL CTS copy_image functional case that builds a
-GL_TEXTURE_3D hit this.
+VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT also allocates an auxiliary 2D
+array texture over the same heap memory. That alias was described with
+the 3D image's own mip count, but Metal bounds a 2D array texture's mip
+count with max(width, height) while a 3D texture's bound also considers
+depth. A 3D image deeper than it is wide therefore asked for more levels
+than the alias can hold and Metal aborted the process while binding
+image memory: a 7x7x12 image with the four level chain Mesa allocates
+for it reports "requests 4 mipmap levels, but the dimensions (7, 7, 1)
+can only support a maxiumum of 3 levels". Every OpenGL CTS copy_image
+functional case that builds a GL_TEXTURE_3D hit this.
 
-Bound the alias to the levels a 2D array of its width and height may carry.
+Bound the alias to the levels a 2D array of its width and height may
+carry.
 
-The alias also does not describe a mipmapped 3D image's slices: Metal packs a
-2D array layer's whole mip chain together, so the alias' layer stride stops
-matching the image's z slice stride as soon as the image has a second level.
-Metal has its own way to name a 3D texture's z slice as a render target, so
-render every 3D image through its own texture and select the slice with the
-render pass depth plane rather than with an alias layer. A view that also
-changes the format reinterprets that texture as a 3D view instead of taking a
-2D array view of the alias, so a mutable-format render reaches the same slice.
+The alias also does not describe a mipmapped 3D image's slices: Metal
+packs a 2D array layer's whole mip chain together, so the alias' layer
+stride stops matching the image's z slice stride as soon as the image
+has a second level. Metal has its own way to name a 3D texture's z slice
+as a render target, so render every 3D image through its own texture and
+select the slice with the render pass depth plane rather than with an
+alias layer. A view that also changes the format reinterprets that
+texture as a 3D view instead of taking a 2D array view of the alias, so
+a mutable-format render reaches the same slice.
 
-A 2D or 2D array view of a level the alias omits therefore still renders. It
-is made for rendering alone, with no texture to be sampled, stored or read as
-an input attachment through: core Vulkan uses such a view only as a render
-target. Refusing it ended the host process instead, because virglrenderer
-clears every level of a texture it creates and Zink clears a 3D level through
-such a view without a fallback; the Android CTS dEQP-GLES3 3D texture
-filtering cases build a texture deep enough to reach one.
+A 2D or 2D array view of a level the alias omits therefore still
+renders. It is made for rendering alone, with no texture to be sampled,
+stored or read as an input attachment through: core Vulkan uses such a
+view only as a render target. Refusing it ended the host process
+instead, because virglrenderer clears every level of a texture it
+creates and Zink clears a 3D level through such a view without a
+fallback; the Android CTS dEQP-GLES3 3D texture filtering cases build a
+texture deep enough to reach one.
 
-Add a KosmicKrisp test that binds a 7x7x12 image with one level and with the
-full four level chain, draws a distinct color into every z slice of every
-level, the level the alias omits included, through 2D array views restricted
-to attachment usage and through 2D views that keep the image's usage, and
-reads every level back, both through a matching view and through a
-format-reinterpreting one.
+Add a KosmicKrisp test that binds a 7x7x12 image with one level and with
+the full four level chain, draws a distinct color into every z slice of
+every level, the level the alias omits included, through 2D array views
+restricted to attachment usage and through 2D views that keep the
+image's usage, and reads every level back, both through a matching view
+and through a format-reinterpreting one.
 
 (cherry picked from commit e4769c2686948b47a4f74f608acb6fa071c8e502)
+
+Keep the 3D attachment alias changes and add their test independently of
+skipped registrations.
 ---
  src/kosmickrisp/bridge/mtl_render_state.h     |   3 +
  src/kosmickrisp/bridge/mtl_render_state.m     |  10 +
@@ -56,7 +62,7 @@ format-reinterpreting one.
  create mode 100644 src/kosmickrisp/vulkan/tests/test_3d_array_alias.c
 
 diff --git a/src/kosmickrisp/bridge/mtl_render_state.h b/src/kosmickrisp/bridge/mtl_render_state.h
-index f2515b2383e0cb99c59d8e596c58c431d56efeaf..49914266d4b599211a38de50147fb670a1285bef 100644
+index 5f96f15b6bdd113fe4addc0447195d272aacc96b..c90216130156610be30ee5fde2dd91dbcbdb2581 100644
 --- a/src/kosmickrisp/bridge/mtl_render_state.h
 +++ b/src/kosmickrisp/bridge/mtl_render_state.h
 @@ -43,6 +43,9 @@ void mtl_render_pass_attachment_descriptor_set_level(
@@ -70,7 +76,7 @@ index f2515b2383e0cb99c59d8e596c58c431d56efeaf..49914266d4b599211a38de50147fb670
     mtl_render_pass_attachment_descriptor *descriptor,
     enum mtl_load_action action);
 diff --git a/src/kosmickrisp/bridge/mtl_render_state.m b/src/kosmickrisp/bridge/mtl_render_state.m
-index b463cdbca15fd4549574434dbe79a1d54adf50a0..5dd010f8cadf52b8fdff8c61ba989aad6a5733c0 100644
+index 13c06c830b0965460c166dcbb7aaaaa21efd0873..a1af91d68490ab88969c088d3e160c3e68b0194f 100644
 --- a/src/kosmickrisp/bridge/mtl_render_state.m
 +++ b/src/kosmickrisp/bridge/mtl_render_state.m
 @@ -86,6 +86,16 @@
@@ -91,7 +97,7 @@ index b463cdbca15fd4549574434dbe79a1d54adf50a0..5dd010f8cadf52b8fdff8c61ba989aad
  mtl_render_pass_attachment_descriptor_set_load_action(
     mtl_render_pass_attachment_descriptor *descriptor,
 diff --git a/src/kosmickrisp/bridge/stubs/mtl_render_state.c b/src/kosmickrisp/bridge/stubs/mtl_render_state.c
-index ede8d596c2a869005e36da1e8ac38c4c5d8bc7f2..f8ecaffbcaea08539d27f83bf922572c5f81f5f5 100644
+index 054608a9515db65550c1c717802f0cb990bd1c87..c02ba3fd91645683b3bdfd10df295e868caadc5b 100644
 --- a/src/kosmickrisp/bridge/stubs/mtl_render_state.c
 +++ b/src/kosmickrisp/bridge/stubs/mtl_render_state.c
 @@ -57,6 +57,12 @@ mtl_render_pass_attachment_descriptor_set_slice(
@@ -108,10 +114,10 @@ index ede8d596c2a869005e36da1e8ac38c4c5d8bc7f2..f8ecaffbcaea08539d27f83bf922572c
  mtl_render_pass_attachment_descriptor_set_load_action(
     mtl_render_pass_attachment_descriptor *descriptor,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 1360a8a8b8cf670ce68b5d72c77d451e716197e8..9a850d4d51f045a505bc987850c78ba065bf333b 100644
+index 3f0831efce332fe0d905d48c1c645d4f3f3b5d57..32ced0d0d5ee9d2d6368427358f7a9042b573807 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -131,8 +131,13 @@ kk_fill_common_attachment_description(
+@@ -137,8 +137,13 @@ kk_fill_common_attachment_description(
     if (!iview->planes[0].render_is_view) {
        mtl_render_pass_attachment_descriptor_set_level(descriptor,
                                                        iview->vk.base_mip_level);
@@ -125,13 +131,13 @@ index 1360a8a8b8cf670ce68b5d72c77d451e716197e8..9a850d4d51f045a505bc987850c78ba0
 +         mtl_render_pass_attachment_descriptor_set_slice(
 +            descriptor, iview->vk.base_array_layer);
     }
-    enum mtl_load_action load_action =
-       force_attachment_load
+ 
+    /* STORE_OP_NONE behaves like DONT_CARE if there are writes
 diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
-index 28b4b063976cb6dda3f946326915bea04910c913..44c6720e48a0245d596c9253ae5c697c4c8928e8 100644
+index e6b55acb9f5a35b9949c60e83d8db56dd4c0f8d1..3beb3ca8d63f5f1c8f347f1076bc02cde88f3f65 100644
 --- a/src/kosmickrisp/vulkan/kk_image.c
 +++ b/src/kosmickrisp/vulkan/kk_image.c
-@@ -888,6 +888,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
+@@ -887,6 +887,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
        array_layout.type = MTL_TEXTURE_TYPE_2D_ARRAY;
        array_layout.layers = array_layout.layers * array_layout.depth_px;
        array_layout.depth_px = 1u;
@@ -140,7 +146,7 @@ index 28b4b063976cb6dda3f946326915bea04910c913..44c6720e48a0245d596c9253ae5c697c
           mem->bo->mtl_handle, &array_layout, *offset_B);
        if (!plane->mtl_handle_array) {
 diff --git a/src/kosmickrisp/vulkan/kk_image_layout.h b/src/kosmickrisp/vulkan/kk_image_layout.h
-index b49c188b1857fda6d6f0abeec4de21a63a7fbeb7..6b93665315420edc76b06d8f05c1052d5818a566 100644
+index 0e2a054ea8942901f21ae5385203c24ba0ccf45c..3d94477e6853209c725ce10abff065607b863c88 100644
 --- a/src/kosmickrisp/vulkan/kk_image_layout.h
 +++ b/src/kosmickrisp/vulkan/kk_image_layout.h
 @@ -12,6 +12,7 @@
@@ -151,7 +157,7 @@ index b49c188b1857fda6d6f0abeec4de21a63a7fbeb7..6b93665315420edc76b06d8f05c1052d
  #include "util/format/u_format.h"
  #include "vk_image.h"
  
-@@ -180,6 +181,20 @@ kk_image_layout_level_offsets_defined(const struct kk_image_layout *layout)
+@@ -181,6 +182,20 @@ kk_image_layout_level_offsets_defined(const struct kk_image_layout *layout)
     return true;
  }
  
@@ -173,10 +179,10 @@ index b49c188b1857fda6d6f0abeec4de21a63a7fbeb7..6b93665315420edc76b06d8f05c1052d
  kk_get_layer_offset_B(const struct kk_image_layout *layout, unsigned z_px)
  {
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
-index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f26e58216 100644
+index 806a8c4ef67ecd9ded13f916d4cc7f1456e79853..661f18322bbd8eddf962b86b938bf88425623142 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c
 +++ b/src/kosmickrisp/vulkan/kk_image_view.c
-@@ -140,10 +140,27 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -144,10 +144,27 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
              view_layout.swizzle.alpha = PIPE_SWIZZLE_0;
        }
  
@@ -206,7 +212,7 @@ index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f
  
        /* Block texel view requires subresource aliasing. We do it here to avoid
         * having to create a texture for every possible subresource up-front */
-@@ -174,8 +191,9 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -178,8 +195,9 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
           view_layout.array_len = subres_layout.layers;
        }
  
@@ -218,7 +224,7 @@ index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f
           view->planes[view_plane].mtl_handle_sampled =
              mtl_new_texture_view_with(mtl_handle, &view_layout);
           view->planes[view_plane].sampled_gpu_resource_id =
-@@ -199,7 +217,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -203,7 +221,7 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
           }
        }
  
@@ -227,7 +233,7 @@ index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f
           /* For storage images, we can't have any cubes */
           if (view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE ||
               view->vk.view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)
-@@ -224,7 +242,9 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -228,7 +246,9 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
            * 0, 1) for d/s attachments and render targets cannot have swizzle
            * according to Metal...
            */
@@ -238,7 +244,7 @@ index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f
              view_layout.view_type = requires_type_change
                                         ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
                                         : original_type;
-@@ -232,18 +252,38 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
+@@ -236,18 +256,38 @@ kk_image_view_init(struct kk_device *dev, struct kk_image_view *view,
                 mtl_new_texture_view_with(mtl_handle, &view_layout);
           } else
              view->planes[view_plane].mtl_handle_input = mtl_retain(mtl_handle);
@@ -287,13 +293,13 @@ index 9e601ea3333360b63fa253afdcbded153be81eaf..ed1661f14380b8ffe27ffce5c03ff20f
     }
  
 diff --git a/src/kosmickrisp/vulkan/meson.build b/src/kosmickrisp/vulkan/meson.build
-index c508305f4c3716f1e684f39edec42fd7552a9823..3594c1db35a1e502514911cbdcba81a121066bb7 100644
+index 873ca3e93a1ff92eb9c82f1febf20fc6a971e165..72c3a35a1cb76718f7f9b6e1beab7f0c9a0f0b81 100644
 --- a/src/kosmickrisp/vulkan/meson.build
 +++ b/src/kosmickrisp/vulkan/meson.build
-@@ -398,6 +398,26 @@ if with_tests
-       env : ['MESA_SHADER_CACHE_DISABLE=true'],
-       timeout : 120,
-     )
+@@ -216,6 +216,26 @@ if with_tests
+   ]
+ 
+   if host_machine.system() == 'darwin'
 +    test(
 +      'kosmickrisp_3d_array_alias',
 +      executable(
@@ -315,7 +321,7 @@ index c508305f4c3716f1e684f39edec42fd7552a9823..3594c1db35a1e502514911cbdcba81a1
 +      timeout : 120,
 +    )
      test(
-       'kosmickrisp_maintenance10_resolve',
+       'kosmickrisp_point_clip_volume',
        executable(
 diff --git a/src/kosmickrisp/vulkan/tests/test_3d_array_alias.c b/src/kosmickrisp/vulkan/tests/test_3d_array_alias.c
 new file mode 100644

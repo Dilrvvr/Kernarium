@@ -15,7 +15,9 @@
 #include <cstring>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1131,6 +1133,116 @@ std::optional<StatedColor> statedColor(VideoCodec codec, const EncodedVideoFrame
     return stated;
 }
 
+// A stated matrix and range govern both the RGB conversion and the SPS.
+unsigned packedRgbColor()
+{
+    step("stated colour of packed RGB");
+    struct Conversion {
+        VideoColorPrimaries primaries;
+        VideoMatrixCoefficients matrix;
+        unsigned primaryCode, matrixCode;
+        bool full;
+        std::array<std::array<int, 3>, 2> expected;
+    };
+    // writePicture turns these samples into RGB (0,191,0) and (191,0,1).
+    // The expected values apply the stated matrix and quantization to that RGB.
+    const std::array<std::array<std::uint8_t, 3>, 2> patches {{{133, 63, 52}, {51, 109, 212}}};
+    const Conversion ntsc {VideoColorPrimaries::bt601Ntsc, VideoMatrixCoefficients::bt601, 6, 6,
+                           false, {{{112, 72, 58}, {65, 100, 212}}}};
+    const Conversion hd {VideoColorPrimaries::bt709, VideoMatrixCoefficients::bt709, 1, 1,
+                         false, {{{133, 63, 52}, {51, 109, 212}}}};
+    const Conversion conversions[] = {
+        ntsc,
+        {VideoColorPrimaries::bt601Ntsc, VideoMatrixCoefficients::bt601, 6, 6, true, {{{112, 65, 48}, {57, 96, 223}}}},
+        hd,
+        {VideoColorPrimaries::bt709, VideoMatrixCoefficients::bt709, 1, 1, true, {{{137, 54, 41}, {41, 107, 223}}}},
+    };
+    const Conversion pal {VideoColorPrimaries::bt601Pal, VideoMatrixCoefficients::bt601, 5, 6,
+                          false, ntsc.expected};
+    const Conversion uhd {VideoColorPrimaries::bt2020, VideoMatrixCoefficients::bt2020, 9, 9,
+                          false, {{{127, 68, 51}, {59, 105, 212}}}};
+    struct Row {
+        unsigned width, height;
+        std::span<const Conversion> conversions;
+    };
+    const Row rows[] = {
+        {640, 360, conversions},
+        {720, 576, {&pal, 1}},
+        {1120, 480, {&hd, 1}},
+        {480, 854, {&hd, 1}},
+        {960, 540, {&hd, 1}},
+        {1280, 720, conversions},
+        {3840, 2160, {&uhd, 1}},
+        {2160, 3840, {&uhd, 1}},
+    };
+    unsigned cases = 0;
+    for (const auto codec : {VideoCodec::h264, VideoCodec::hevc}) {
+        const char* name = codec == VideoCodec::h264 ? "H.264" : "HEVC";
+        const auto* capability = codec == VideoCodec::h264 ? h264Capability : hevcCapability;
+        const auto profile = codec == VideoCodec::h264
+            ? pick(capability, {VideoEncodeProfile::h264High, VideoEncodeProfile::h264Main})
+            : pick(capability, {VideoEncodeProfile::hevcMain});
+        if (!profile || !supportsLayout(*capability, *profile, RawVideoLayout::bgra) || !hardwareDecodes(*profile)) {
+            std::printf("  %s: no matching BGRA encoder and decoder; skipped\n", name);
+            continue;
+        }
+        for (const auto& [width, height, formats] : rows) {
+            if (width < capability->minimumWidth || height < capability->minimumHeight ||
+                width > capability->maximumWidth || height > capability->maximumHeight ||
+                width % capability->sizeAlignment || height % capability->sizeAlignment) {
+                std::printf("  %s %ux%u: size outside discovered limits; skipped\n", name, width, height);
+                continue;
+            }
+            for (const auto& conversion : formats) {
+                auto settings = baseSettings(*profile, width, height, RawVideoLayout::bgra);
+                settings.color = {conversion.primaries, VideoTransferFunction::bt709, conversion.matrix, conversion.full};
+                settings.bitrate = 8'000'000;
+                for (std::size_t index = 0; index < patches.size(); ++index) {
+                    const auto& [y, cb, cr] = patches[index];
+                    Picture picture;
+                    picture.width = width;
+                    picture.height = height;
+                    picture.luma.assign(std::size_t(width) * height, y);
+                    picture.chroma.resize(picture.luma.size() / 2);
+                    for (std::size_t i = 0; i < picture.chroma.size(); i += 2) {
+                        picture.chroma[i] = cb;
+                        picture.chroma[i + 1] = cr;
+                    }
+                    std::printf("  %s %ux%u matrix %u %s %s\n", name, width, height, conversion.matrixCode,
+                                conversion.full ? "full" : "limited", index == 0 ? "green75" : "red75");
+                    const auto encoded = encode(settings, 3, [&](unsigned) { return picture; }, "packed RGB colour");
+                    expectOrdered(encoded.output, 3);
+                    const auto tag = statedColor(codec, *encoded.output.pictures().front());
+                    require(tag && tag->present && tag->primaries == conversion.primaryCode &&
+                            tag->matrix == conversion.matrixCode &&
+                            tag->transfer == 1 && tag->fullRange == conversion.full, "the SPS states the requested colour aspects");
+
+                    const auto decoded = decode(codec, encoded.output);
+                    require(decoded.size() == 3, "three decoded pictures");
+                    for (const auto& [timestamp, frame] : decoded) {
+                        require(frame.layout == VideoPixelLayout::planarYuv && frame.format.bitDepth == 8 &&
+                                frame.format.width == width && frame.format.height == height, "8-bit planar picture at the encoded size");
+                        require(frame.color.fullRange == conversion.full, "decoded samples have the requested range");
+                        const std::size_t yOffset = std::size_t(height / 2) * width + width / 2;
+                        const std::size_t uvOffset = std::size_t(height / 4) * width + (width / 4) * 2;
+                        const std::array<int, 3> samples {frame.luma[yOffset], frame.chroma[uvOffset], frame.chroma[uvOffset + 1]};
+                        const auto& expected = conversion.expected[index];
+                        if (timestamp == 0)
+                            std::printf("    decoded %d,%d,%d, expected %d,%d,%d\n",
+                                        samples[0], samples[1], samples[2], expected[0], expected[1], expected[2]);
+                        for (std::size_t channel = 0; channel < samples.size(); ++channel)
+                            require(std::abs(samples[channel] - expected[channel]) <= 3,
+                                    "packed RGB converted with the requested matrix and range");
+                    }
+                    ++cases;
+                }
+            }
+        }
+    }
+    std::printf("  %u stated packed RGB cases checked\n", cases);
+    return cases;
+}
+
 void colorAspects()
 {
     step("every combination of colour aspects");
@@ -1785,8 +1897,9 @@ void jpeg()
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) {
-        std::fprintf(stderr, "usage: uml_video_encoder_tests FIXTURE_DIRECTORY\n"
+    const bool packedRgbOnly = argc == 3 && std::string_view(argv[2]) == "--packed-rgb-color";
+    if (argc != 2 && !packedRgbOnly) {
+        std::fprintf(stderr, "usage: uml_video_encoder_tests FIXTURE_DIRECTORY [--packed-rgb-color]\n"
                              "  FIXTURE_DIRECTORY holds a copy of tests/support/video\n");
         return 2;
     }
@@ -1799,26 +1912,33 @@ int main(int argc, char** argv)
         const auto cachePath = (cacheDirectory.path() / "capabilities.json").string();
         require(::setenv("UML_VIDEO_ENCODE_CACHE", cachePath.c_str(), 1) == 0, "cache path");
         capabilityInvariants();
-        profileLayoutRoundtrip();
-        rateControlModes();
-        bitrateUpdate();
-        qualityAndQpUpdate();
-        keyFrames();
-        bFrames();
-        flow();
-        parameterSets();
-        hdr();
-        hdrColor();
-        rgbaInput();
-        lowLatency();
-        color();
-        colorAspects();
-        levelsAndEntropyMode();
-        timestamps();
-        sizes();
-        concurrentStreams();
-        refusals();
-        jpeg();
+        if (packedRgbOnly) {
+            if (packedRgbColor() == 0 && unresolvedCodecs.empty()) {
+                std::puts("no supported packed RGB encoder and decoder pair; skipped");
+                return 77;
+            }
+        } else {
+            profileLayoutRoundtrip();
+            rateControlModes();
+            bitrateUpdate();
+            qualityAndQpUpdate();
+            keyFrames();
+            bFrames();
+            flow();
+            parameterSets();
+            hdr();
+            hdrColor();
+            rgbaInput();
+            lowLatency();
+            color();
+            colorAspects();
+            levelsAndEntropyMode();
+            timestamps();
+            sizes();
+            concurrentStreams();
+            refusals();
+            jpeg();
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -34,21 +34,33 @@ ORIGIN_STRADDLE = LINE_4K - 2
 
 
 def thumb32(case: Case) -> bool:
-    return case.isa == "T" and len(case.program) == 2 and case.program[0] >> 11 in (0x1D, 0x1E, 0x1F)
+    return (
+        case.isa == "T" and len(case.program) == 2 and case.program[0] >> 11 in (0x1D, 0x1E, 0x1F)
+    )
 
 
 def suite_fetch(context: Context) -> list[Case]:
     sources: list[Case] = []
-    for builder in (plan.suite_alu, memory.suite_memory, memory.suite_prefetch, simd.suite_simd,
-                    simd.suite_simd_memory, armv8.suite_armv8, armv8.suite_armv8_memory):
+    for builder in (
+        plan.suite_alu,
+        memory.suite_memory,
+        memory.suite_prefetch,
+        simd.suite_simd,
+        simd.suite_simd_memory,
+        armv8.suite_armv8,
+        armv8.suite_armv8_memory,
+    ):
         sources += builder(context)
     cases: list[Case] = []
     seen = set()
     for case in sources:
         if thumb32(case) and case.form not in seen and case.straight and case.target == 0:
             seen.add(case.form)
-            cases.append(dataclasses.replace(case, suite="fetch", name=f"{case.form}/straddle",
-                                             origin=ORIGIN_STRADDLE))
+            cases.append(
+                dataclasses.replace(
+                    case, suite="fetch", name=f"{case.form}/straddle", origin=ORIGIN_STRADDLE
+                )
+            )
     # A 32-bit instruction whose second halfword is past the end of the region,
     # for each top byte of the first halfword (each major group of encodings).
     groups: dict[int, Case] = {}
@@ -56,20 +68,45 @@ def suite_fetch(context: Context) -> list[Case]:
         if thumb32(case) and case.straight:
             groups.setdefault(case.program[0] >> 8, case)
     for top, case in sorted(groups.items()):
-        cases.append(Case("fetch", f"{case.form}/unmapped-second.{top:02x}", case.form, "T",
-                          (case.program[0],), 0, case.recipe, dict(case.initial), straight=False,
-                          fault_retired=0, origin=CODE_END - 2))
+        cases.append(
+            Case(
+                "fetch",
+                f"{case.form}/unmapped-second.{top:02x}",
+                case.form,
+                "T",
+                (case.program[0],),
+                0,
+                case.recipe,
+                dict(case.initial),
+                straight=False,
+                fault_retired=0,
+                origin=CODE_END - 2,
+            )
+        )
     # A program that runs to the end of the region and falls off it.
     for suffix, form, isa, program, origin, retired in (
-            ("a32", "ADD_i_A1", "A", (0xE2821001,), CODE_END - 4, 1),
-            ("a32x2", "ADD_i_A1", "A", (0xE2821001, 0xE2832002), CODE_END - 8, 2),
-            ("t16", "MOV_i_T1", "T", (0x2105,), CODE_END - 2, 1),
-            ("t16x2", "MOV_i_T1", "T", (0x2105, 0x2206), CODE_END - 4, 2),
-            ("t32", "ADD_i_T3", "T", (0xF102, 0x0101), CODE_END - 4, 1)):
+        ("a32", "ADD_i_A1", "A", (0xE2821001,), CODE_END - 4, 1),
+        ("a32x2", "ADD_i_A1", "A", (0xE2821001, 0xE2832002), CODE_END - 8, 2),
+        ("t16", "MOV_i_T1", "T", (0x2105,), CODE_END - 2, 1),
+        ("t16x2", "MOV_i_T1", "T", (0x2105, 0x2206), CODE_END - 4, 2),
+        ("t32", "ADD_i_T3", "T", (0xF102, 0x0101), CODE_END - 4, 1),
+    ):
         context.model.by_name[form]
-        cases.append(Case("fetch", f"{form}/falls-off.{suffix}", form, isa, program, 0,
-                          f"edges-{'a' if isa == 'A' else 't'}", {}, straight=False, fault_retired=retired,
-                          origin=origin))
+        cases.append(
+            Case(
+                "fetch",
+                f"{form}/falls-off.{suffix}",
+                form,
+                isa,
+                program,
+                0,
+                f"edges-{'a' if isa == 'A' else 't'}",
+                {},
+                straight=False,
+                fault_retired=retired,
+                origin=origin,
+            )
+        )
     return cases
 
 
@@ -77,7 +114,10 @@ def suite_straddle(context: Context) -> list[Case]:
     cases: list[Case] = []
     read_only = memory.READ_ONLY
     for form in memory.memory_forms(context, "base"):
-        if "stores" not in form.traits or memory.MULTIPLE.fullmatch(memory.mnemonic(form.name)) is None:
+        if (
+            "stores" not in form.traits
+            or memory.MULTIPLE.fullmatch(memory.mnemonic(form.name)) is None
+        ):
             continue
         isa = form.encoding.isa
         for index, (word, operands) in enumerate(memory.pick_words(context, form, 4)):
@@ -87,9 +127,18 @@ def suite_straddle(context: Context) -> list[Case]:
             start = read_only - 4 * (count // 2)
             aim = memory.solve_multiple(operands, memory.multiple_mode(form.name), start)
             number = len(cases)
-            cases.append(Case("straddle", f"{form.name}/{index}.sro", form.name, ISA_LETTER[isa],
-                              word_of(isa, word), 0, f"{memory.RECIPES[number % 6]}-{'a' if isa == 'A32' else 't'}",
-                              {"apsr": FLAGS[pattern(number) >> 8 & 3], **aim}))
+            cases.append(
+                Case(
+                    "straddle",
+                    f"{form.name}/{index}.sro",
+                    form.name,
+                    ISA_LETTER[isa],
+                    word_of(isa, word),
+                    0,
+                    f"{memory.RECIPES[number % 6]}-{'a' if isa == 'A32' else 't'}",
+                    {"apsr": FLAGS[pattern(number) >> 8 & 3], **aim},
+                )
+            )
     for form_index, form in enumerate(simd.simd_forms(context)):
         if "stores" not in form.traits or form.name[0] not in "VF":
             continue
@@ -102,10 +151,19 @@ def suite_straddle(context: Context) -> list[Case]:
             aim = simd.aim_memory(operands, start, apsr, len(cases))
             if aim is None or operands.get("n") == 15:
                 continue
-            cases.append(Case("straddle", f"{form.name}/{index}.sro", form.name, ISA_LETTER[isa],
-                              word_of(isa, word), 0,
-                              f"{simd.RECIPES[(index + form_index) % len(simd.RECIPES)]}-"
-                              f"{'a' if isa == 'A32' else 't'}", {"apsr": apsr, **aim}))
+            cases.append(
+                Case(
+                    "straddle",
+                    f"{form.name}/{index}.sro",
+                    form.name,
+                    ISA_LETTER[isa],
+                    word_of(isa, word),
+                    0,
+                    f"{simd.RECIPES[(index + form_index) % len(simd.RECIPES)]}-"
+                    f"{'a' if isa == 'A32' else 't'}",
+                    {"apsr": apsr, **aim},
+                )
+            )
     return cases
 
 

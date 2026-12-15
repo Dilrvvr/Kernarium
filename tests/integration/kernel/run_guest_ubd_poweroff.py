@@ -19,6 +19,7 @@ of kernel/common/README.md.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -73,8 +74,7 @@ def power_off_while_reading(
         guest.boot_to_shell(180)
         guest.check_command(
             " ".join(
-                f"( {READER.format(index=index)} ) >/dev/null 2>&1 &"
-                for index in range(READERS)
+                f"( {READER.format(index=index)} ) >/dev/null 2>&1 &" for index in range(READERS)
             )
             + " true",
             30,
@@ -84,26 +84,23 @@ def power_off_while_reading(
         after = reads_completed(guest)
         if after <= before:
             raise RuntimeError(
-                f"round {round}: the readers completed no reads "
-                f"({before} before, {after} after)"
+                f"round {round}: the readers completed no reads ({before} before, {after} after)"
             )
         request = len(guest.output())
         if not guest.shutdown(POWEROFF_SECONDS):
             raise RuntimeError(
-                f"round {round}: the guest did not power off within "
-                f"{POWEROFF_SECONDS} s"
+                f"round {round}: the guest did not power off within {POWEROFF_SECONDS} s"
             )
         tail = guest.output()[request:]
         failure = FAILURE.search(tail)
         if failure is not None:
             raise RuntimeError(
                 f"round {round}: the power-off printed {failure[0]!r}:\n"
-                + tail[max(0, failure.start() - 2000):][:8000]
+                + tail[max(0, failure.start() - 2000) :][:8000]
             )
         if "reboot: Power down" not in tail:
             raise RuntimeError(
-                f"round {round}: the kernel never reached its power-off:\n"
-                + tail[-4000:]
+                f"round {round}: the kernel never reached its power-off:\n" + tail[-4000:]
             )
         if guest.return_code != 0:
             raise RuntimeError(

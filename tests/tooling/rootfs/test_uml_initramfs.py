@@ -69,8 +69,8 @@ def main() -> int:
         entries = verify_base.parse_newc(data)
         names = [entry.name for entry in entries]
         require(
-            names == ["init", "payload", "payload/a", "payload/a/b",
-                      "payload/a/b/token", "boot.env"],
+            names
+            == ["init", "payload", "payload/a", "payload/a/b", "payload/a/b/token", "boot.env"],
             f"unexpected entries {names}",
         )
         by_name = {entry.name: entry for entry in entries}

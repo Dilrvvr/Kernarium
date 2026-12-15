@@ -27,8 +27,7 @@ import types
 import unittest
 import unittest.mock
 
-RUNNER_DIRECTORY = (pathlib.Path(__file__).resolve().parents[2] /
-                    "integration" / "aot")
+RUNNER_DIRECTORY = pathlib.Path(__file__).resolve().parents[2] / "integration" / "aot"
 sys.path.insert(0, str(RUNNER_DIRECTORY))
 sys.path.insert(0, str(RUNNER_DIRECTORY.parent / "support"))
 import run_aot_guest as runner  # noqa: E402
@@ -91,12 +90,16 @@ if not link.exists():
     link.symlink_to("/bin/sleep")
 child = subprocess.Popen([str(link), "120"])
 def stop(*_):
+    (state / "booted").unlink(missing_ok=True)
     child.kill()
     if on_stop:
         sys.stdout.write(on_stop)
         sys.stdout.flush()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
+# Only now does the guest count as booted: a real one has written its start line
+# and has its emulator process long before Android reports the boot.
+(state / "booted").write_text("1")
 deadline = time.monotonic() + 120
 while time.monotonic() < deadline:
     time.sleep(0.05)
@@ -138,15 +141,18 @@ sys.stdout.write(scenario["vmmap"][arm])
 sys.exit(scenario.get("vmmap_status", 0))
 """
 
+
 def vmmap_text(resident: str, framework: str = "UmlArm64Aot") -> str:
-    return ("REGION TYPE                    START - END         [ VSIZE  RSDNT"
-            "  DIRTY   SWAP] PRT/MAX SHRMOD PURGE    REGION DETAIL\n"
-            "__TEXT                      114450000-123808000    [243.7M"
-            f"  {resident}     0K     0K] r-x/rwx SM=COW          "
-            f"/x/bin/Frameworks/{framework}.framework/{framework}\n"
-            "__LINKEDIT                  123808000-123884000    [  496K"
-            "    16K     0K     0K] r--/rwx SM=COW          "
-            f"/x/bin/Frameworks/{framework}.framework/{framework}\n")
+    return (
+        "REGION TYPE                    START - END         [ VSIZE  RSDNT"
+        "  DIRTY   SWAP] PRT/MAX SHRMOD PURGE    REGION DETAIL\n"
+        "__TEXT                      114450000-123808000    [243.7M"
+        f"  {resident}     0K     0K] r-x/rwx SM=COW          "
+        f"/x/bin/Frameworks/{framework}.framework/{framework}\n"
+        "__LINKEDIT                  123808000-123884000    [  496K"
+        "    16K     0K     0K] r--/rwx SM=COW          "
+        f"/x/bin/Frameworks/{framework}.framework/{framework}\n"
+    )
 
 
 FAKE_ADB = """\
@@ -161,7 +167,7 @@ verb = arguments[0] if arguments else ""
 if verb == "get-state":
     print("device")
 elif verb == "shell" and arguments[1].startswith("getprop"):
-    print("1")
+    print("1" if (state / "booted").exists() else "0")
 elif verb == "shell" and "LD_PRELOAD" in arguments[1]:
     counter = state / ("probe-" + arm)
     number = int(counter.read_text()) if counter.exists() else 0
@@ -204,9 +210,11 @@ def digest(name: str) -> str:
 
 
 def good_workloads() -> list[str]:
-    return [f"{name} {number} 0.25 {digest(name)} 0"
-            for name in runner.WORKLOAD_NAMES
-            for number in runner.REPETITIONS]
+    return [
+        f"{name} {number} 0.25 {digest(name)} 0"
+        for name in runner.WORKLOAD_NAMES
+        for number in runner.REPETITIONS
+    ]
 
 
 def workload_text(rows: list[str], finished: bool = True) -> str:
@@ -217,26 +225,36 @@ def good_probe() -> str:
     lines = []
     for case in runner.PROBE_CASES:
         lines.append(f"case {case}")
-        lines.append("  fault signo=11 code=2 addr=R+0x1000 pc=libz.so+0x40 "
-                     "sp=S+0x10 pstate=0x0")
+        lines.append("  fault signo=11 code=2 addr=R+0x1000 pc=libz.so+0x40 sp=S+0x10 pstate=0x0")
         lines.append("  regs x00=0x1 x01=0x2 x02=R+0x20")
     lines += ["done faults=%d" % len(runner.PROBE_CASES), "rc=0"]
     return "\n".join(lines) + "\n"
 
 
-def audit_line(runs: str = "{runs}", records: int = 40, mismatches: int = 0, anomalies: int = 0,
-               last_mismatches: int = 0, skipped: int = 1, nanos: str = "nanos_total 9000000 nanos_max 3200000",
-               sequence: str = "started {started} last_exact {last_exact}") -> str:
+def audit_line(
+    runs: str = "{runs}",
+    records: int = 40,
+    mismatches: int = 0,
+    anomalies: int = 0,
+    last_mismatches: int = 0,
+    skipped: int = 1,
+    nanos: str = "nanos_total 9000000 nanos_max 3200000",
+    sequence: str = "started {started} last_exact {last_exact}",
+) -> str:
     """A report's count-audit line; `runs`, `started` and `last_exact` follow the
     scripted guest's clock unless a row pins them."""
-    return (f"count_audit runs {runs} skipped {skipped} records {records} mismatches {mismatches} "
-            f"last_mismatches {last_mismatches} anomalies {anomalies} {nanos} {sequence}\n")
+    return (
+        f"count_audit runs {runs} skipped {skipped} records {records} mismatches {mismatches} "
+        f"last_mismatches {last_mismatches} anomalies {anomalies} {nanos} {sequence}\n"
+    )
 
 
 REPORT_STAMP = "report at {report_at}\n"
 GOOD_AUDIT = audit_line()
-GOOD_STACK = ("stack_free 59200 stack_size 65536 stack_kind 0 "
-              "stack_task_bytes 65536 stack_engine_free 62000 stack_growth 2800\n")
+GOOD_STACK = (
+    "stack_free 59200 stack_size 65536 stack_kind 0 "
+    "stack_task_bytes 65536 stack_engine_free 62000 stack_growth 2800\n"
+)
 
 
 ENTERED = "Darwin AOT: entered release r1 (blob 100 bytes, 3 libraries)\n"
@@ -245,14 +263,20 @@ TURNED_OFF = "Darwin AOT: not entered: turned off by DARWIN_UML_AOT=0\n"
 
 def good_scenario() -> dict:
     text = workload_text(good_workloads())
-    return {"workloads": {"off": text, "on": text},
-            "audit_clock": {"stop_at": None},
-            "probe": {"off": [good_probe()], "on": [good_probe()]},
-            "report": {"on": REPORT_STAMP + "binds 3 enters 9 steps 2 poisoned 0 refills 0\n" +
-                       GOOD_AUDIT + GOOD_STACK,
-                       "off": None},
-            "vmmap": {"off": vmmap_text("16K"), "on": vmmap_text("19.3M")},
-            "console": {"on": ENTERED, "off": TURNED_OFF}}
+    return {
+        "workloads": {"off": text, "on": text},
+        "audit_clock": {"stop_at": None},
+        "probe": {"off": [good_probe()], "on": [good_probe()]},
+        "report": {
+            "on": REPORT_STAMP
+            + "binds 3 enters 9 steps 2 poisoned 0 refills 0\n"
+            + GOOD_AUDIT
+            + GOOD_STACK,
+            "off": None,
+        },
+        "vmmap": {"off": vmmap_text("16K"), "on": vmmap_text("19.3M")},
+        "console": {"on": ENTERED, "off": TURNED_OFF},
+    }
 
 
 class RunnerTest(unittest.TestCase):
@@ -268,28 +292,49 @@ class RunnerTest(unittest.TestCase):
             adb.write_text(f"#!{sys.executable}\n" + FAKE_ADB)
             adb.chmod(0o755)
             wrapper = root / "wrapper.py"
-            wrapper.write_text(WRAPPER.format(
-                runner_directory=str(RUNNER_DIRECTORY),
-                support_directory=str(RUNNER_DIRECTORY.parent / "support"),
-                launcher=str(launcher)))
+            wrapper.write_text(
+                WRAPPER.format(
+                    runner_directory=str(RUNNER_DIRECTORY),
+                    support_directory=str(RUNNER_DIRECTORY.parent / "support"),
+                    launcher=str(launcher),
+                )
+            )
             vmmap = root / "vmmap"
             vmmap.write_text(f"#!{sys.executable}\n" + FAKE_VMMAP)
             vmmap.chmod(0o755)
             probe = root / "libaotprobe.so"
             probe.write_bytes(b"probe")
-            environment = {**os.environ, "FAKE_GUEST_STATE": str(state),
-                           "PYTHONDONTWRITEBYTECODE": "1"}
+            environment = {
+                **os.environ,
+                "FAKE_GUEST_STATE": str(state),
+                "PYTHONDONTWRITEBYTECODE": "1",
+            }
             return subprocess.run(
-                [sys.executable, "-B", str(wrapper), "--adb", str(adb),
-                 "--probe", str(probe), "--vmmap", str(vmmap),
-                 "--boot-timeout", "30", *extra],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                timeout=90, env=environment, check=False)
+                [
+                    sys.executable,
+                    "-B",
+                    str(wrapper),
+                    "--adb",
+                    str(adb),
+                    "--probe",
+                    str(probe),
+                    "--vmmap",
+                    str(vmmap),
+                    "--boot-timeout",
+                    "30",
+                    *extra,
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=90,
+                env=environment,
+                check=False,
+            )
 
     def passes(self, scenario: dict, *extra: str):
         result = self.run_runner(scenario, *extra)
-        self.assertEqual(result.returncode, 0,
-                         result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS", result.stdout)
         return result
 
@@ -299,8 +344,9 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn("PASS", result.stdout)
         self.assertIn(expected, result.stderr)
 
-    def both_arms(self, scenario: dict, rows: list[str], arm: str = "on",
-                  finished: bool = True) -> dict:
+    def both_arms(
+        self, scenario: dict, rows: list[str], arm: str = "on", finished: bool = True
+    ) -> dict:
         scenario["workloads"][arm] = workload_text(rows, finished)
         return scenario
 
@@ -318,18 +364,25 @@ class RunnerTest(unittest.TestCase):
 
     def test_the_lines_of_both_arms_are_printed(self):
         result = self.passes(good_scenario())
-        self.assertIn("component: the arm that asked for it: entered release r1 "
-                      "(blob 100 bytes, 3 libraries); the arm that turned it off: "
-                      "not entered: turned off by DARWIN_UML_AOT=0", result.stdout)
+        self.assertIn(
+            "component: the arm that asked for it: entered release r1 "
+            "(blob 100 bytes, 3 libraries); the arm that turned it off: "
+            "not entered: turned off by DARWIN_UML_AOT=0",
+            result.stdout,
+        )
 
     def test_an_arm_that_asked_for_the_component_and_did_not_enter_it_fails(self):
-        for reason in ("release ID differs (blob r1, booted r2)",
-                       "manifest digest differs (blob 0123456789ab, booted ba9876543210)",
-                       "the launch states no release"):
+        for reason in (
+            "release ID differs (blob r1, booted r2)",
+            "manifest digest differs (blob 0123456789ab, booted ba9876543210)",
+            "the launch states no release",
+        ):
             with self.subTest(reason=reason):
-                self.fails(self.console(f"Darwin AOT: not entered: {reason}\n"),
-                           "DARWIN_UML_AOT=1 (the arm that asks for the component) asked for the "
-                           f"translated libraries, and the guest ran without them: {reason}")
+                self.fails(
+                    self.console(f"Darwin AOT: not entered: {reason}\n"),
+                    "DARWIN_UML_AOT=1 (the arm that asks for the component) asked for the "
+                    f"translated libraries, and the guest ran without them: {reason}",
+                )
 
     def test_an_arm_whose_log_says_nothing_of_the_component_fails(self):
         self.fails(self.console(""), 'the console has no "Darwin AOT:" line')
@@ -351,8 +404,11 @@ class RunnerTest(unittest.TestCase):
         scenario = self.console(ENTERED)
         scenario["console_late"] = {"on": ENTERED}
         result = self.passes(scenario)
-        self.assertIn("the arm that asked for it: entered release r1 (blob 100 bytes, 3 libraries); "
-                      "entered release r1", result.stdout)
+        self.assertIn(
+            "the arm that asked for it: entered release r1 (blob 100 bytes, 3 libraries); "
+            "entered release r1",
+            result.stdout,
+        )
 
     MARKER = "guest restarting (command 'shell', restart 1)\n"
     REFUSAL = "Darwin AOT: not entered: the launch states no release\n"
@@ -364,8 +420,11 @@ class RunnerTest(unittest.TestCase):
         return scenario
 
     def test_every_start_the_console_shows_needs_its_own_line_at_the_end(self):
-        self.fails(self.late_console(self.MARKER), "start 2 of 2 (a restart or a boot the console shows) "
-                                                  'has no complete "Darwin AOT:" line')
+        self.fails(
+            self.late_console(self.MARKER),
+            "start 2 of 2 (a restart or a boot the console shows) "
+            'has no complete "Darwin AOT:" line',
+        )
         self.fails(self.late_console(self.MARKER + "Darwin AOT: entered rel"), "is cut off")
         self.fails(self.late_console("Kernarium: " + self.MARKER), "start 2 of 2")
         self.passes(self.late_console(self.MARKER + ENTERED))
@@ -375,8 +434,10 @@ class RunnerTest(unittest.TestCase):
         self.passes(self.late_console("[   9.000000][    T1] init: " + self.MARKER))
 
     BANNER = "[    5.000000][    T0] Linux version 6.18.1 (kernarium@host) #1 SMP\n"
-    HELD = ("Kernarium: the restarted guest waits until the application releases its GPU requests "
-            "or resumes the guest\n")
+    HELD = (
+        "Kernarium: the restarted guest waits until the application releases its GPU requests "
+        "or resumes the guest\n"
+    )
     RELEASED = "Kernarium: the restarted guest may boot\n"
     ANSWERED = "Kernarium: restart 1: the new guest's console answers\n"
 
@@ -400,7 +461,9 @@ class RunnerTest(unittest.TestCase):
         self.fails(self.late_console(self.MARKER + self.HELD + self.RELEASED), "start 2 of 2")
         self.fails(self.late_console(self.MARKER + self.HELD + self.ANSWERED), "start 2 of 2")
         self.fails(self.late_console(self.MARKER + self.HELD + self.BANNER), "start 2 of 2")
-        self.fails(self.late_console(self.MARKER + self.HELD + "Darwin AOT: entered rel"), "is cut off")
+        self.fails(
+            self.late_console(self.MARKER + self.HELD + "Darwin AOT: entered rel"), "is cut off"
+        )
         self.passes(self.late_console(self.MARKER + self.HELD + self.RELEASED + ENTERED))
 
     def test_a_refusal_that_arrives_while_the_residency_is_sampled_fails_the_arm(self):
@@ -410,7 +473,9 @@ class RunnerTest(unittest.TestCase):
         # The line that arrives is one that enters it: the arm passes and prints both.
         scenario["console_sampling"] = {"on": ENTERED}
         result = self.passes(scenario)
-        self.assertIn("entered release r1 (blob 100 bytes, 3 libraries); entered release r1", result.stdout)
+        self.assertIn(
+            "entered release r1 (blob 100 bytes, 3 libraries); entered release r1", result.stdout
+        )
 
     def test_a_refusal_the_launcher_writes_as_it_ends_fails_the_arm(self):
         scenario = self.console(ENTERED)
@@ -418,17 +483,24 @@ class RunnerTest(unittest.TestCase):
         self.fails(scenario, "start 2 of 2 ran without them: the launch states no release")
 
     def test_a_log_that_is_truncated_replaced_or_appended_to_fails_the_arm(self):
-        for meddle, reason in (("truncate", "hole|truncated"), ("replace", "replaced by another file"),
-                               ("append", "appended to")):
+        for meddle, reason in (
+            ("truncate", "hole|truncated"),
+            ("replace", "replaced by another file"),
+            ("append", "appended to"),
+        ):
             with self.subTest(meddle=meddle):
                 # What is written last is a start that enters it, except where it is the
                 # refusal that gets cut out of the file.
-                scenario = self.late_console(self.REFUSAL if meddle == "truncate" else self.MARKER + ENTERED,
-                                             console_meddle=meddle)
+                scenario = self.late_console(
+                    self.REFUSAL if meddle == "truncate" else self.MARKER + ENTERED,
+                    console_meddle=meddle,
+                )
                 result = self.run_runner(scenario)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertNotIn("PASS", result.stdout)
-                self.assertRegex(result.stderr, "the run cannot show it entered the blob: .*(" + reason + ")")
+                self.assertRegex(
+                    result.stderr, "the run cannot show it entered the blob: .*(" + reason + ")"
+                )
 
     def test_the_arm_that_turned_it_off_is_not_judged_by_what_happens_to_its_log(self):
         scenario = self.console(ENTERED)
@@ -438,7 +510,9 @@ class RunnerTest(unittest.TestCase):
 
     def test_the_arm_that_turned_it_off_is_not_judged_by_a_restart(self):
         scenario = self.console(ENTERED)
-        scenario["console_late"] = {"off": "Darwin AOT: not entered: the launch states no release\n"}
+        scenario["console_late"] = {
+            "off": "Darwin AOT: not entered: the launch states no release\n"
+        }
         self.passes(scenario)
 
     def test_a_line_the_guest_prints_with_the_words_is_not_the_emulators(self):
@@ -461,33 +535,32 @@ class RunnerTest(unittest.TestCase):
         rows = good_workloads()
         rows[4] = f"{runner.WORKLOAD_NAMES[1]} 2 0.25 {runner.EMPTY_DIGEST} 0"
         self.fails(self.both_arms(good_scenario(), rows), "printed nothing")
-        self.fails(self.both_arms(good_scenario(), rows, "off"),
-                   "printed nothing")
+        self.fails(self.both_arms(good_scenario(), rows, "off"), "printed nothing")
 
     def test_workload_exit_status_fails(self):
         rows = good_workloads()
         rows[9] = rows[9][:-1] + "1"
         self.fails(self.both_arms(good_scenario(), rows), "status 1")
         rows[9] = rows[9][:-1] + "missing"
-        self.fails(self.both_arms(good_scenario(), rows, "off"),
-                   "status missing")
+        self.fails(self.both_arms(good_scenario(), rows, "off"), "status missing")
 
     def test_missing_repetition_fails(self):
         rows = good_workloads()
         del rows[7]
-        self.fails(self.both_arms(good_scenario(), rows),
-                   "workload rows missing")
+        self.fails(self.both_arms(good_scenario(), rows), "workload rows missing")
 
     def test_missing_workload_fails(self):
-        rows = [row for row in good_workloads()
-                if not row.startswith(runner.WORKLOAD_NAMES[-1] + " ")]
-        self.fails(self.both_arms(good_scenario(), rows, "off"),
-                   "workload rows missing")
+        rows = [
+            row for row in good_workloads() if not row.startswith(runner.WORKLOAD_NAMES[-1] + " ")
+        ]
+        self.fails(self.both_arms(good_scenario(), rows, "off"), "workload rows missing")
         self.fails(self.both_arms(good_scenario(), []), "workload rows missing")
 
     def test_unfinished_workloads_fail(self):
-        self.fails(self.both_arms(good_scenario(), good_workloads(),
-                                  finished=False), "did not run to their end")
+        self.fails(
+            self.both_arms(good_scenario(), good_workloads(), finished=False),
+            "did not run to their end",
+        )
 
     def test_workload_command_status_fails(self):
         scenario = good_scenario()
@@ -497,10 +570,8 @@ class RunnerTest(unittest.TestCase):
     def test_output_that_differs_between_arms_fails(self):
         rows = good_workloads()
         rows[0] = f"{runner.WORKLOAD_NAMES[0]} 1 0.25 {digest('other')} 0"
-        rows[1] = rows[1].replace(digest(runner.WORKLOAD_NAMES[0]),
-                                  digest("other"))
-        rows[2] = rows[2].replace(digest(runner.WORKLOAD_NAMES[0]),
-                                  digest("other"))
+        rows[1] = rows[1].replace(digest(runner.WORKLOAD_NAMES[0]), digest("other"))
+        rows[2] = rows[2].replace(digest(runner.WORKLOAD_NAMES[0]), digest("other"))
         scenario = self.both_arms(good_scenario(), rows)
         self.fails(scenario, "output differs with the component on")
 
@@ -522,38 +593,47 @@ class RunnerTest(unittest.TestCase):
         return scenario
 
     def test_probe_ending_in_failure_fails(self):
-        self.fails(self.bad_probe(good_probe().replace("rc=0", "rc=1")),
-                   "not rc=0")
+        self.fails(self.bad_probe(good_probe().replace("rc=0", "rc=1")), "not rc=0")
 
     def test_probe_missing_a_scenario_fails(self):
-        self.fails(self.bad_probe(good_probe().replace(
-            "case patch-change\n", "case other\n")),
-            "did not take: patch-change")
+        self.fails(
+            self.bad_probe(good_probe().replace("case patch-change\n", "case other\n")),
+            "did not take: patch-change",
+        )
 
     def test_probe_that_skipped_patching_fails(self):
-        self.fails(self.bad_probe(good_probe().replace(
-            "case patch-before\n",
-            "case patch-before\n  patch cases skipped\n")),
-            "patch cases skipped")
+        self.fails(
+            self.bad_probe(
+                good_probe().replace(
+                    "case patch-before\n", "case patch-before\n  patch cases skipped\n"
+                )
+            ),
+            "patch cases skipped",
+        )
 
     def test_probe_without_faults_fails(self):
-        text = "\n".join(line for line in good_probe().splitlines()
-                         if not line.startswith("  regs")) + "\n"
+        text = (
+            "\n".join(line for line in good_probe().splitlines() if not line.startswith("  regs"))
+            + "\n"
+        )
         self.fails(self.bad_probe(text), "no fault registers")
-        self.fails(self.bad_probe(good_probe().replace(
-            "done faults=%d" % len(runner.PROBE_CASES), "done faults=0")),
-            "closing record")
+        self.fails(
+            self.bad_probe(
+                good_probe().replace("done faults=%d" % len(runner.PROBE_CASES), "done faults=0")
+            ),
+            "closing record",
+        )
 
     def test_probe_that_differs_between_arms_fails(self):
         scenario = good_scenario()
-        scenario["probe"]["on"] = [good_probe().replace(
-            "x01=0x2", "x01=0x3")]
+        scenario["probe"]["on"] = [good_probe().replace("x01=0x2", "x01=0x3")]
         self.fails(scenario, "without the component")
 
     def test_probe_that_does_not_run_to_its_end_fails(self):
-        self.fails(self.bad_probe(good_probe().replace(
-            "done faults=%d\n" % len(runner.PROBE_CASES), "")),
-            "closing record")
+        self.fails(
+            self.bad_probe(good_probe().replace("done faults=%d\n" % len(runner.PROBE_CASES), "")),
+            "closing record",
+        )
 
     def test_product_arm_without_residency_evidence_fails(self):
         scenario = good_scenario()
@@ -563,10 +643,12 @@ class RunnerTest(unittest.TestCase):
         scenario["vmmap"]["on"] = vmmap_text("512K")
         self.fails(scenario, "no residency evidence")
 
-    def test_framework_resident_with_the_component_off_fails(self):
+    def test_framework_residency_has_to_grow_from_startup(self):
         scenario = good_scenario()
-        scenario["vmmap"]["off"] = vmmap_text("19.3M")
-        self.fails(scenario, "resident with the component off")
+        scenario["vmmap"]["off"] = vmmap_text("1072K")
+        self.passes(scenario)
+        scenario["vmmap"]["on"] = vmmap_text("1072K")
+        self.fails(scenario, "no residency evidence")
 
     def test_product_mode_without_evidence_fails(self):
         scenario = good_scenario()
@@ -576,8 +658,7 @@ class RunnerTest(unittest.TestCase):
         scenario["vmmap"] = {"off": "nothing\n", "on": "nothing\n"}
         self.fails(scenario, "no text of the AOT framework")
         scenario = good_scenario()
-        scenario["vmmap"] = {"off": vmmap_text("16K", "Other"),
-                             "on": vmmap_text("19.3M", "Other")}
+        scenario["vmmap"] = {"off": vmmap_text("16K", "Other"), "on": vmmap_text("19.3M", "Other")}
         self.fails(scenario, "no text of the AOT framework")
 
     def test_diagnostics_mode_does_not_need_the_framework_regions(self):
@@ -588,7 +669,9 @@ class RunnerTest(unittest.TestCase):
     def test_diagnostics_report_is_judged(self):
         self.passes(good_scenario(), "--diagnostics")
         scenario = good_scenario()
-        scenario["report"]["on"] = REPORT_STAMP + "binds 3 enters 0 steps 0 poisoned 0\n" + GOOD_AUDIT
+        scenario["report"]["on"] = (
+            REPORT_STAMP + "binds 3 enters 0 steps 0 poisoned 0\n" + GOOD_AUDIT
+        )
         self.fails(scenario, "never entered rewritten code", "--diagnostics")
         scenario = good_scenario()
         scenario["report"]["off"] = "binds 3 enters 4 steps 0 poisoned 0\n"
@@ -602,7 +685,8 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("total 9.0 ms", result.stdout)
         scenario = good_scenario()
         scenario["report"]["on"] = scenario["report"]["on"].replace(
-            " nanos_total 9000000 nanos_max 3200000", "")
+            " nanos_total 9000000 nanos_max 3200000", ""
+        )
         self.fails(scenario, "lacks nanos_total, nanos_max", "--diagnostics")
 
     BASE = REPORT_STAMP + "binds 3 enters 9 steps 2 poisoned 0 refills 0\n"
@@ -611,15 +695,20 @@ class RunnerTest(unittest.TestCase):
         """The run recounts the executable-mapping counts and fails on a
         mismatch, on an anomaly, or when nothing was recounted."""
         for report, expected in (
-                (self.BASE, "no count audit"),
-                (self.BASE + audit_line(runs="1", skipped=0), "needs at least two"),
-                (self.BASE + audit_line(skipped=0, mismatches=2), "2 records whose"),
-                # What the last mismatching audit saw is in the failure.
-                (self.BASE + audit_line(skipped=0, mismatches=2, last_mismatches=2) +
-                 "count_audit_detail generations 7 unnamed 0 c0 3 e0 2 c1 1 e1 0 "
-                 "c2 0 e2 0 c3 0 e3 0\n", "c0 3, c1 1, c2 0, c3 0, e0 2"),
-                (self.BASE + audit_line(skipped=0, anomalies=3), "3 accounting anomalies"),
-                (self.BASE + audit_line(skipped=0, records=0), "compared no record")):
+            (self.BASE, "no count audit"),
+            (self.BASE + audit_line(runs="1", skipped=0), "needs at least two"),
+            (self.BASE + audit_line(skipped=0, mismatches=2), "2 records whose"),
+            # What the last mismatching audit saw is in the failure.
+            (
+                self.BASE
+                + audit_line(skipped=0, mismatches=2, last_mismatches=2)
+                + "count_audit_detail generations 7 unnamed 0 c0 3 e0 2 c1 1 e1 0 "
+                "c2 0 e2 0 c3 0 e3 0\n",
+                "c0 3, c1 1, c2 0, c3 0, e0 2",
+            ),
+            (self.BASE + audit_line(skipped=0, anomalies=3), "3 accounting anomalies"),
+            (self.BASE + audit_line(skipped=0, records=0), "compared no record"),
+        ):
             scenario = good_scenario()
             scenario["report"]["on"] = report
             self.fails(scenario, expected, "--diagnostics")
@@ -627,15 +716,24 @@ class RunnerTest(unittest.TestCase):
     def test_a_count_audit_without_its_results_is_not_a_clean_one(self):
         """A report that names runs and records but not what the audit found
         is not a run that found nothing."""
-        results = ("skipped", "mismatches", "last_mismatches", "anomalies", "nanos_total",
-                   "nanos_max", "started", "last_exact")
+        results = (
+            "skipped",
+            "mismatches",
+            "last_mismatches",
+            "anomalies",
+            "nanos_total",
+            "nanos_max",
+            "started",
+            "last_exact",
+        )
         scenario = good_scenario()
         scenario["report"]["on"] = self.BASE + "count_audit runs 5 records 40\n"
         self.fails(scenario, "lacks", "--diagnostics")
         for field in results:
             scenario = good_scenario()
-            scenario["report"]["on"] = re.sub(rf" {field} (\{{\w+\}}|\d+)", "",
-                                              scenario["report"]["on"], count=1)
+            scenario["report"]["on"] = re.sub(
+                rf" {field} (\{{\w+\}}|\d+)", "", scenario["report"]["on"], count=1
+            )
             self.assertNotIn(f" {field} ", scenario["report"]["on"])
             result = self.run_runner(scenario, "--diagnostics")
             self.assertEqual(result.returncode, 1, f"{field}: " + result.stdout + result.stderr)
@@ -651,8 +749,11 @@ class RunnerTest(unittest.TestCase):
         # showing audits that began before the guest's work was done.
         scenario = good_scenario()
         scenario["audit_clock"] = {"stop_at": 0.3}
-        self.fails(scenario, "no exact count audit finished after the guest's work was done",
-                   "--diagnostics")
+        self.fails(
+            scenario,
+            "no exact count audit finished after the guest's work was done",
+            "--diagnostics",
+        )
 
     def test_a_report_sampled_before_the_work_is_not_one_written_after_it(self):
         """A report whose counters were read before the guest's work ended and
@@ -661,8 +762,9 @@ class RunnerTest(unittest.TestCase):
         numbers say. The report carries when its counters were read."""
         scenario = good_scenario()
         scenario["audit_clock"] = {"stop_at": None, "frozen_stamp": True}
-        self.fails(scenario, "no report was written after the guest's work was done",
-                   "--diagnostics")
+        self.fails(
+            scenario, "no report was written after the guest's work was done", "--diagnostics"
+        )
 
     def test_a_report_without_the_time_it_was_sampled_is_refused(self):
         scenario = good_scenario()
@@ -683,12 +785,19 @@ class RunnerTest(unittest.TestCase):
             {"report.at": work_end + 900, "count_audit.started": 8, "count_audit.last_exact": 7},
             {"report.at": work_end + 1400, "count_audit.started": 9, "count_audit.last_exact": 8},
         ]
-        base = {"count_audit.runs": 9, **{f"count_audit.{name}": 0 for name in runner.COUNT_AUDIT_FIELDS}}
+        base = {
+            "count_audit.runs": 9,
+            **{f"count_audit.{name}": 0 for name in runner.COUNT_AUDIT_FIELDS},
+        }
         reports = iter([{**base, **step} for step in sequence])
         arm = types.SimpleNamespace(options=types.SimpleNamespace(diagnostics=True), aot=True)
-        with unittest.mock.patch.object(runner.time, "sleep"), \
-                unittest.mock.patch.object(runner.time, "clock_gettime_ns", return_value=work_end), \
-                unittest.mock.patch.object(runner, "read_report", side_effect=lambda _path: next(reports)):
+        with (
+            unittest.mock.patch.object(runner.time, "sleep"),
+            unittest.mock.patch.object(runner.time, "clock_gettime_ns", return_value=work_end),
+            unittest.mock.patch.object(
+                runner, "read_report", side_effect=lambda _path: next(reports)
+            ),
+        ):
             settled = runner.Arm.settled_report(arm, pathlib.Path("unused"))
         # The report that began audit 7 after the work is where `begun` comes
         # from; the first exact audit above 7 is the one that counts.
@@ -702,46 +811,83 @@ class RunnerTest(unittest.TestCase):
 
     def test_the_stack_the_runtime_left_is_judged(self):
         self.passes(good_scenario(), "--diagnostics")
-        self.fails(self.with_stack(GOOD_STACK.replace("59200", "4096")),
-                   "bytes of stack left", "--diagnostics")
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("59200", "4096")),
+            "bytes of stack left",
+            "--diagnostics",
+        )
 
     def test_a_report_without_a_stack_sample_is_not_a_run_that_had_room(self):
         sentinel = (1 << 64) - 1
         self.fails(self.with_stack(""), "no stack sample", "--diagnostics")
-        self.fails(self.with_stack("stack_free 59200 stack_size 65536\n"),
-                   "no stack sample", "--diagnostics")
+        self.fails(
+            self.with_stack("stack_free 59200 stack_size 65536\n"),
+            "no stack sample",
+            "--diagnostics",
+        )
         # What the sampler holds when no thread sampled at all.
-        self.fails(self.with_stack(
-            f"stack_free {sentinel} stack_size 0 stack_kind 0 "
-            f"stack_task_bytes 65536 stack_engine_free {sentinel} stack_growth 0\n"),
-                   "holds the sentinel", "--diagnostics")
-        self.fails(self.with_stack(GOOD_STACK.replace("stack_size 65536", "stack_size 0")),
-                   "zero bytes", "--diagnostics")
-        self.fails(self.with_stack(GOOD_STACK.replace("stack_free 59200", "stack_free 70000")),
-                   "bytes free of a stack of", "--diagnostics")
+        self.fails(
+            self.with_stack(
+                f"stack_free {sentinel} stack_size 0 stack_kind 0 "
+                f"stack_task_bytes 65536 stack_engine_free {sentinel} stack_growth 0\n"
+            ),
+            "holds the sentinel",
+            "--diagnostics",
+        )
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("stack_size 65536", "stack_size 0")),
+            "zero bytes",
+            "--diagnostics",
+        )
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("stack_free 59200", "stack_free 70000")),
+            "bytes free of a stack of",
+            "--diagnostics",
+        )
 
     def test_the_stack_size_is_the_kernels(self):
         # The runtime's assumption must be the kernel's configuration, and a
         # sample on a task stack must name that size.
-        self.fails(self.with_stack(GOOD_STACK.replace("stack_task_bytes 65536",
-                                                     "stack_task_bytes 32768")),
-                   "configuration gives 65536", "--diagnostics")
-        self.fails(self.with_stack(GOOD_STACK.replace("stack_size 65536", "stack_size 131072")),
-                   "names a stack of 131072", "--diagnostics")
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("stack_task_bytes 65536", "stack_task_bytes 32768")),
+            "configuration gives 65536",
+            "--diagnostics",
+        )
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("stack_size 65536", "stack_size 131072")),
+            "names a stack of 131072",
+            "--diagnostics",
+        )
         # A thread on a host stack measures against that stack.
-        self.passes(self.with_stack(GOOD_STACK.replace("stack_size 65536", "stack_size 524288")
-                                    .replace("stack_kind 0", "stack_kind 1")),
-                    "--diagnostics")
+        self.passes(
+            self.with_stack(
+                GOOD_STACK.replace("stack_size 65536", "stack_size 524288").replace(
+                    "stack_kind 0", "stack_kind 1"
+                )
+            ),
+            "--diagnostics",
+        )
 
     def test_the_growth_over_the_engine_is_bounded(self):
-        self.fails(self.with_stack(GOOD_STACK.replace("stack_growth 2800", "stack_growth 20000")),
-                   "deeper than the engine's own frame", "--diagnostics")
-        self.fails(self.with_stack(GOOD_STACK.replace(" stack_growth 2800", "")),
-                   "no stack sample", "--diagnostics")
+        self.fails(
+            self.with_stack(GOOD_STACK.replace("stack_growth 2800", "stack_growth 20000")),
+            "deeper than the engine's own frame",
+            "--diagnostics",
+        )
+        self.fails(
+            self.with_stack(GOOD_STACK.replace(" stack_growth 2800", "")),
+            "no stack sample",
+            "--diagnostics",
+        )
         # The budget itself is allowed.
-        self.passes(self.with_stack(GOOD_STACK.replace("stack_growth 2800",
-                                                      f"stack_growth {runner.STACK_GROWTH_BUDGET}")),
-                    "--diagnostics")
+        self.passes(
+            self.with_stack(
+                GOOD_STACK.replace(
+                    "stack_growth 2800", f"stack_growth {runner.STACK_GROWTH_BUDGET}"
+                )
+            ),
+            "--diagnostics",
+        )
 
     def test_the_kernel_stack_comes_from_the_kernel_configuration(self):
         self.assertEqual(runner.kernel_stack_bytes(), 65536)
@@ -754,33 +900,60 @@ class RunnerTest(unittest.TestCase):
                 runner.kernel_stack_bytes(config)
 
 
-def study_record(mode: str, before: int = 33, after: int = 8, faults: int = 3,
-                 pressure: tuple[int, ...] = (1, 2, 0, 1), evicted: int = 1) -> list[str]:
+def study_record(
+    mode: str,
+    before: int = 33,
+    after: int = 8,
+    faults: int = 3,
+    pressure: tuple[int, ...] = (1, 2, 0, 1),
+    evicted: int = 1,
+) -> list[str]:
     """What the share program prints for a mode, as a guest returned it."""
     count = share_rows.EXPECTED_CHILDREN[mode]
     lines = [f"sequential child {i} sum={0x1000 + i:#x}" for i in range(count)]
     if mode == "pressure":
-        lines += [f"# round {n}: {faults} faults read libz.so's pages back; the pressure child exited 0"
-                  for n, faults in enumerate(pressure)]
+        lines += [
+            f"# round {n}: {faults} faults read libz.so's pages back; the pressure child exited 0"
+            for n, faults in enumerate(pressure)
+        ]
     if mode == "evict":
-        lines += ["# control: 256 of 256 pages cached before, 0 after",
-                  f"# libz.so: 0 faults read pages back before the eviction, {evicted} after"]
+        lines += [
+            "# control: 256 of 256 pages cached before, 0 after",
+            f"# libz.so: 0 faults read pages back before the eviction, {evicted} after",
+        ]
     if mode == "reclaim":
-        lines += [f"# reclaim: libz.so {before} pages cached before the eviction, {after} after; "
-                  f"{faults} faults read them back"] * share_rows.RECLAIM_ROUNDS
+        lines += [
+            f"# reclaim: libz.so {before} pages cached before the eviction, {after} after; "
+            f"{faults} faults read them back"
+        ] * share_rows.RECLAIM_ROUNDS
     return lines + [f"done mode={mode}"]
 
 
 def study_arm(label: str, **eviction) -> types.SimpleNamespace:  # noqa: C901
     return types.SimpleNamespace(
-        label=label, workloads={}, probe=[], debug={}, report={}, resident=(1 << 20) if label == "on" else 0,
+        label=label,
+        workloads={},
+        probe=[],
+        debug={},
+        report={},
+        resident=(1 << 20) if label == "on" else 0,
         share={mode: study_record(mode, **eviction) for mode in share_rows.modes(True)},
-        share_counts={}, share_rounds={})
+        share_counts={},
+        share_rounds={},
+    )
 
 
 def study_options(**changes) -> types.SimpleNamespace:
-    values = dict(probe=None, debug_program=None, share_program=pathlib.Path("libaotshare.so"),
-                  study_eviction=True, diagnostics=False, manifest=None, expect_entered=[])
+    values = dict(
+        probe=None,
+        debug_program=None,
+        share_program=pathlib.Path("libaotshare.so"),
+        study_eviction=True,
+        diagnostics=False,
+        manifest=None,
+        expect_entered=[],
+        candidate=None,
+    )
     values.update(changes)
     return types.SimpleNamespace(**values)
 
@@ -803,28 +976,54 @@ class DebugBaselineTest(unittest.TestCase):
         def run_mode(shell, mode):
             calls[mode] += 1
             return ONE_RECORD
+
         arm = types.SimpleNamespace(
             options=types.SimpleNamespace(debug_program=pathlib.Path("libaotdebug.so")),
-            aot=False, label="off", debug={})
+            aot=False,
+            label="off",
+            debug={},
+        )
         device = unittest.mock.Mock()
         device.run.return_value = types.SimpleNamespace(returncode=0, stdout="")
         with unittest.mock.patch.object(runner.debug_rows, "run_mode", side_effect=run_mode):
             runner.Arm.run_debug_rows(arm, device, "serial")
         for mode in runner.debug_rows.MODES:
-            self.assertEqual(calls[mode],
-                             self.CRASH_SIBLING_RUNS if mode == "crash-sibling" else 3, mode)
+            self.assertEqual(
+                calls[mode], self.CRASH_SIBLING_RUNS if mode == "crash-sibling" else 3, mode
+            )
 
     def test_the_judging_wants_the_same_numbers(self):
         def records(sibling_runs: int):
-            return {mode: [ONE_RECORD] * (sibling_runs if mode == "crash-sibling" else 3)
-                    for mode in runner.debug_rows.MODES}
-        options = study_options(debug_program=pathlib.Path("libaotdebug.so"), share_program=None,
-                                study_eviction=False)
-        on = types.SimpleNamespace(label="on", workloads={}, probe=[], report={}, resident=1 << 20,
-                                   share={}, share_counts={}, share_rounds={},
-                                   debug={mode: [ONE_RECORD] for mode in runner.debug_rows.MODES})
-        short = types.SimpleNamespace(label="off", workloads={}, probe=[], report={}, resident=0,
-                                      share={}, share_counts={}, share_rounds={}, debug=records(3))
+            return {
+                mode: [ONE_RECORD] * (sibling_runs if mode == "crash-sibling" else 3)
+                for mode in runner.debug_rows.MODES
+            }
+
+        options = study_options(
+            debug_program=pathlib.Path("libaotdebug.so"), share_program=None, study_eviction=False
+        )
+        on = types.SimpleNamespace(
+            label="on",
+            workloads={},
+            probe=[],
+            report={},
+            resident=1 << 20,
+            share={},
+            share_counts={},
+            share_rounds={},
+            debug={mode: [ONE_RECORD] for mode in runner.debug_rows.MODES},
+        )
+        short = types.SimpleNamespace(
+            label="off",
+            workloads={},
+            probe=[],
+            report={},
+            resident=0,
+            share={},
+            share_counts={},
+            share_rounds={},
+            debug=records(3),
+        )
         with self.assertRaises(runner.Failure) as caught:
             runner.check(short, on, options)
         self.assertIn(f"crash-sibling ran 3 times without the component", str(caught.exception))
@@ -849,8 +1048,9 @@ class StudyEvictionTest(unittest.TestCase):
 
     def test_a_stock_kernel_fails_in_diagnostics_without_counts(self):
         with self.assertRaises(runner.Failure) as caught:
-            self.judged(study_arm("off", **self.STOCK), study_arm("on", **self.STOCK),
-                        diagnostics=True)
+            self.judged(
+                study_arm("off", **self.STOCK), study_arm("on", **self.STOCK), diagnostics=True
+            )
         self.assertIn("evicted 0 of 33 pages", str(caught.exception))
 
     def test_either_arm_that_evicted_nothing_fails(self):
@@ -877,31 +1077,39 @@ class StudyEvictionTest(unittest.TestCase):
 
     def test_the_study_option_names_what_it_needs_before_a_guest_starts(self):
         parser = runner.build_parser()
-        for arguments, needs in ((["--study-eviction"], "--share-program"),
-                                 (["--study-eviction", "--share-program", "p.so"], "--diagnostics"),
-                                 (["--study-eviction", "--share-program", "p.so", "--diagnostics"],
-                                  "--manifest")):
+        for arguments, needs in (
+            (["--study-eviction"], "--share-program"),
+            (["--study-eviction", "--share-program", "p.so"], "--diagnostics"),
+            (["--study-eviction", "--share-program", "p.so", "--diagnostics"], "--manifest"),
+        ):
             options = parser.parse_args(arguments)
-            with self.assertRaises(SystemExit) as caught, \
-                    unittest.mock.patch("sys.stderr", new=io.StringIO()) as error:
+            with (
+                self.assertRaises(SystemExit) as caught,
+                unittest.mock.patch("sys.stderr", new=io.StringIO()) as error,
+            ):
                 runner.check_options(parser, options)
             self.assertEqual(caught.exception.code, 2)
             self.assertIn(needs, error.getvalue())
-        options = parser.parse_args(["--study-eviction", "--share-program", "p.so", "--diagnostics",
-                                     "--manifest", "m.json"])
+        options = parser.parse_args(
+            ["--study-eviction", "--share-program", "p.so", "--diagnostics", "--manifest", "m.json"]
+        )
         runner.check_options(parser, options)
 
     def test_main_refuses_before_it_starts_a_guest(self):
         # The arms are replaced, so that a main which got as far as starting
         # one fails here and does not boot anything.
         started = unittest.mock.Mock(side_effect=AssertionError("a guest was started"))
-        for arguments in (["--study-eviction"],
-                          ["--study-eviction", "--share-program", "p.so"],
-                          ["--study-eviction", "--share-program", "p.so", "--diagnostics"]):
-            with unittest.mock.patch.object(runner, "Arm", started), \
-                    unittest.mock.patch.object(runner.signal, "signal"), \
-                    unittest.mock.patch("sys.argv", ["run_aot_guest.py", *arguments]), \
-                    unittest.mock.patch("sys.stderr", new=io.StringIO()):
+        for arguments in (
+            ["--study-eviction"],
+            ["--study-eviction", "--share-program", "p.so"],
+            ["--study-eviction", "--share-program", "p.so", "--diagnostics"],
+        ):
+            with (
+                unittest.mock.patch.object(runner, "Arm", started),
+                unittest.mock.patch.object(runner.signal, "signal"),
+                unittest.mock.patch("sys.argv", ["run_aot_guest.py", *arguments]),
+                unittest.mock.patch("sys.stderr", new=io.StringIO()),
+            ):
                 with self.assertRaises(SystemExit) as caught:
                     runner.main()
             self.assertEqual(caught.exception.code, 2)
@@ -913,18 +1121,19 @@ class ExpectEnteredTest(unittest.TestCase):
     bare name that fits both is refused, never judged by whichever came last,
     and a copy the guest never entered is not covered by its twin."""
 
-    NAMES = ["/system/lib64/libc.so", "/system/lib64/libcrypto.so",
-             "/apex/com.android.conscrypt/lib64/libcrypto.so",
-             "/apex/com.android.art/lib64/liblzma.so"]
+    NAMES = [
+        "/system/lib64/libc.so",
+        "/system/lib64/libcrypto.so",
+        "/apex/com.android.conscrypt/lib64/libcrypto.so",
+        "/apex/com.android.art/lib64/liblzma.so",
+    ]
 
     def judge(self, expect, entered):
         with tempfile.TemporaryDirectory() as scratch:
             manifest = pathlib.Path(scratch) / "manifest.json"
-            manifest.write_text(json.dumps(
-                {"libraries": [{"path": name} for name in self.NAMES]}))
+            manifest.write_text(json.dumps({"libraries": [{"path": name} for name in self.NAMES]}))
             report = {f"library.{index}.enters": 1 for index in entered}
-            options = types.SimpleNamespace(
-                manifest=manifest, expect_entered=expect)
+            options = types.SimpleNamespace(manifest=manifest, expect_entered=expect)
             with contextlib.redirect_stdout(io.StringIO()):
                 runner.report_libraries(report, options)
 
@@ -949,6 +1158,192 @@ class ExpectEnteredTest(unittest.TestCase):
             self.judge(["libnope.so"], [0])
         with self.assertRaisesRegex(runner.Failure, "does not cover"):
             self.judge(["lib64/libcrypto.so.1"], [1])
+
+
+class CandidateResidencyTest(unittest.TestCase):
+    PAGE = 16384
+
+    def off_limit(self, slots: int, records: int = 256) -> int:
+        layout = runner.release_artifact
+        libraries = 94
+        enter = records + layout.BLOB_LIBRARY_RECORD * libraries
+        hash_at = 0x12000
+        header = layout.BLOB_HEADER.pack(
+            layout.BLOB_MAGIC,
+            layout.BLOB_MIN_VERSION,
+            records,
+            libraries,
+            records,
+            enter,
+            hash_at,
+            slots,
+            0,
+        )
+        return runner.candidate_off_limit(
+            header.ljust(layout.BLOB_HEADER_BYTES, b"\0"),
+            hash_at + layout.BLOB_HASH_SLOT.size * slots,
+            self.PAGE,
+            self.PAGE,
+        )
+
+    def test_off_bound_tracks_the_hash_table_and_rounds_both_ends(self):
+        self.assertEqual(self.off_limit(65536), 72 * self.PAGE)
+        self.assertEqual(self.off_limit(32768), 40 * self.PAGE)
+        self.assertEqual(self.off_limit(65536, records=0x8000), 73 * self.PAGE)
+
+    def test_off_arm_reading_translated_pages_exceeds_its_allowance(self):
+        expected_startup = 68 * self.PAGE
+        off_limit = self.off_limit(65536)
+        on = 90 * self.PAGE
+        runner.check_candidate_residency(expected_startup, on, off_limit, 10 * self.PAGE)
+        runner.check_candidate_residency(off_limit, on, off_limit, 10 * self.PAGE)
+        with self.assertRaisesRegex(runner.Failure, "above the .* startup allowance"):
+            runner.check_candidate_residency(
+                expected_startup + 5 * self.PAGE, on, off_limit, 10 * self.PAGE
+            )
+        with self.assertRaisesRegex(runner.Failure, "below the .* minimum"):
+            runner.check_candidate_residency(
+                expected_startup, expected_startup + 9 * self.PAGE, off_limit, 10 * self.PAGE
+            )
+
+
+class QualificationTest(unittest.TestCase):
+    ARTIFACT_ARGS = ["--candidate-artifact", "artifact", "--framework", "framework"]
+    MEDIA_ARGS = ["--media-program", "media.so", "--media-clips", "clips", "--release", "image"]
+    DIGEST = "a" * 64
+
+    def run_main(self, host: str, *arguments: str, problem: runner.Failure | None = None):
+        arm = unittest.mock.Mock()
+        arm.return_value.component_starts = []
+        candidate = runner.Candidate("r1", 16384, 1179648, self.DIGEST)
+        argv = ["run_aot_guest.py", *self.MEDIA_ARGS, *arguments]
+        with (
+            unittest.mock.patch.object(runner, "Arm", arm),
+            unittest.mock.patch.object(runner, "check", side_effect=problem) as check,
+            unittest.mock.patch.object(runner, "verify_candidate", return_value=candidate),
+            unittest.mock.patch.object(runner.signal, "signal"),
+            unittest.mock.patch.object(
+                runner.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["sysctl"], 0, host + "\n", ""),
+            ),
+            unittest.mock.patch("sys.argv", argv),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            status = runner.main()
+        return status, output.getvalue(), error.getvalue(), arm, check
+
+    def test_i8mm_host_runs_image_and_default_artifact_without_qualification(self):
+        image_args = [
+            "--diagnostics",
+            "--manifest",
+            "image.json",
+            "--media-counterparts",
+            "counterparts.tsv",
+        ]
+        for arguments in (image_args, self.ARTIFACT_ARGS):
+            with self.subTest(arguments=arguments):
+                status, stdout, stderr, arm, check = self.run_main("1", *arguments)
+                self.assertEqual(status, 0, stderr)
+                self.assertIn("host FEAT_I8MM=1", stdout)
+                self.assertEqual(
+                    stdout.splitlines().count(
+                        "DotProd counterpart proof skipped on host FEAT_I8MM=1"
+                    ),
+                    1,
+                )
+                self.assertNotIn("qualified candidate", stdout)
+                self.assertEqual(arm.call_count, 2)
+                check.assert_called_once()
+                options = check.call_args.args[2]
+                self.assertEqual(options.hwcap, 1)
+                self.assertEqual(options.watches, [])
+
+    def test_i8mm_host_refuses_qualification_before_boot(self):
+        status, stdout, stderr, arm, check = self.run_main("1", *self.ARTIFACT_ARGS, "--qualify")
+        self.assertEqual(status, 1)
+        self.assertIn("candidate qualification requires host FEAT_I8MM=0", stderr)
+        self.assertNotIn("qualified candidate", stdout)
+        arm.assert_not_called()
+        check.assert_not_called()
+
+    def test_qualification_line_requires_an_explicit_artifact(self):
+        parser = runner.build_parser()
+        options = parser.parse_args([*self.MEDIA_ARGS, "--qualify"])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            runner.check_options(parser, options)
+        status, stdout, stderr, _, _ = self.run_main("0")
+        self.assertEqual(status, 0, stderr)
+        self.assertNotIn("DotProd counterpart proof skipped", stdout)
+        self.assertNotIn("qualified candidate", stdout)
+        status, stdout, stderr, _, check = self.run_main("0", *self.ARTIFACT_ARGS, "--qualify")
+        self.assertEqual(status, 0, stderr)
+        check.assert_called_once()
+        expected = f"qualified candidate {self.DIGEST} for r1 on host FEAT_I8MM=0"
+        self.assertEqual(stdout.splitlines().count(expected), 1)
+        self.assertEqual(stdout.splitlines()[-1], expected)
+        status, stdout, stderr, _, _ = self.run_main(
+            "0", *self.ARTIFACT_ARGS, "--qualify", problem=runner.Failure("rows differ")
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("rows differ", stderr)
+        self.assertNotIn("qualified candidate", stdout)
+
+
+class MediaRowsTest(unittest.TestCase):
+    def test_media_output_needs_the_component_hwcap_and_every_frame(self):
+        media = runner.media_rows
+        row = media.ROWS[0]
+        output = (
+            f"component {row.component}\nhwcap2_i8mm=0\n"
+            "frame 0 0123456789abcdef\nframe 1 fedcba9876543210\n"
+            "frames in=2 out=2\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            clip = pathlib.Path(scratch) / row.clip
+            clip.write_bytes(bytes(24) + (2).to_bytes(4, "little") + bytes(4))
+            self.assertEqual(len(media.verify_output(row, clip, output, 0)), 64)
+            with_i8mm = output.replace("hwcap2_i8mm=0", "hwcap2_i8mm=1")
+            self.assertEqual(len(media.verify_output(row, clip, with_i8mm, 1)), 64)
+            for invalid in (
+                output.replace(row.component, media.ROWS[1].component),
+                output.replace("hwcap2_i8mm=0", "hwcap2_i8mm=1"),
+                output.replace("frame 1 fedcba9876543210\n", ""),
+                output.replace("frames in=2 out=2", "frames in=2 out=1"),
+            ):
+                with self.assertRaisesRegex(media.MediaError, "invalid decode output"):
+                    media.verify_output(row, clip, invalid, 0)
+
+    def test_media_entry_needs_a_new_hit_inside_the_right_function(self):
+        media = runner.media_rows
+        vp9, av1 = media.ROWS
+        watch = [
+            media.Watch(vp9.name, 3, "vp9_dotprod", 16, 32),
+            media.Watch(av1.name, 6, "av1_dotprod", 32, 48),
+        ]
+        before = {"entry_watch.0.enters": 1, "entry_watch.0.offset": 16}
+        after = {"entry_watch.0.enters": 2, "entry_watch.0.offset": 20}
+        self.assertEqual(
+            media.verify_entry(vp9, watch, before, after), "vp9_dotprod+0x4 (1 entries)"
+        )
+        for row, snapshot in (
+            (vp9, before),
+            (av1, after),
+            (vp9, {**after, "entry_watch.0.offset": 32}),
+        ):
+            with self.assertRaisesRegex(media.MediaError, "no DotProd counterpart"):
+                media.verify_entry(row, watch, before, snapshot)
+
+    def test_media_console_requires_one_boot_and_no_crash(self):
+        banner = RunnerTest.BANNER
+        runner.verify_console(banner)
+        for text in ("", banner + banner):
+            with self.assertRaisesRegex(runner.Failure, "expected one kernel boot"):
+                runner.verify_console(text)
+        for fatal in ("Kernel panic", "Kernel mode signal 4", "SIGILL", "Illegal instruction"):
+            with self.assertRaisesRegex(runner.Failure, "guest crash"):
+                runner.verify_console(banner + fatal + "\n")
 
 
 if __name__ == "__main__":

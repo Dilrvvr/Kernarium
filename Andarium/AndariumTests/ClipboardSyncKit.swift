@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import AndariumCore
+import AndariumCoreTestSupport
+import Foundation
+@testable import Andarium
+
+/// The device's pasteboard as a test sees it: what was read, in which way, and what was written.
+@MainActor
+final class FakeDevicePasteboard: ClipboardPasteboard {
+    struct Write: Equatable {
+        var body: ClipboardFrame.Body
+        var options: ClipboardWriteOptions
+    }
+
+    private(set) var count = 100
+    private(set) var text: String?
+    private(set) var html: String?
+    /// Reads that tell nothing of the content: the count, whether there are items, whether they are strings.
+    private(set) var metadataReads = 0
+    /// Reads of the content itself.
+    private(set) var contentReads = 0
+    private(set) var writes: [Write] = []
+    private(set) var clears = 0
+
+    var changeCount: Int {
+        metadataReads += 1
+        return count
+    }
+
+    var numberOfItems: Int {
+        metadataReads += 1
+        return text == nil ? 0 : 1
+    }
+
+    var hasStrings: Bool {
+        metadataReads += 1
+        return text != nil
+    }
+
+    func readText() -> ClipboardFrame.Body? {
+        contentReads += 1
+        return text.map { ClipboardFrame.Body(plain: $0, html: html) }
+    }
+
+    func write(_ body: ClipboardFrame.Body, options: ClipboardWriteOptions) {
+        writes.append(Write(body: body, options: options))
+        text = body.plain
+        html = body.html
+        count += 1
+    }
+
+    func clear() {
+        clears += 1
+        text = nil
+        html = nil
+        count += 1
+    }
+
+    /// The person copies on the device.
+    func copyOnDevice(_ copied: String, html markup: String? = nil) {
+        text = copied
+        html = markup
+        count += 1
+    }
+}
+
+/// The connection to the guest's service, which a test drives.
+@MainActor
+final class FakeClipboardLink: ClipboardLink {
+    private(set) var opens = 0
+    private(set) var closes = 0
+    private(set) var sent: [ClipboardFrame] = []
+    private(set) var pauses: [Bool] = []
+
+    func open() { opens += 1 }
+    func close() { closes += 1 }
+    func send(_ frame: ClipboardFrame) { sent.append(frame) }
+    func setPaused(_ paused: Bool) { pauses.append(paused) }
+
+    func take() -> [ClipboardFrame] {
+        defer { sent.removeAll() }
+        return sent
+    }
+}
+
+/// A key as it reached Android.
+struct DeliveredKey: Equatable {
+    var usage: UInt32
+    var pressed: Bool
+}
+
+/// The events of the connection, which the sync's link reports from the thread it likes.
+final class SyncEventPort: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (ClipboardStream.Event) -> Void)?
+    func set(_ new: @escaping @Sendable (ClipboardStream.Event) -> Void) { lock.withLock { handler = new } }
+    func report(_ event: ClipboardStream.Event) { lock.withLock { handler }?(event) }
+}
+
+/// A virtual clock for the sync's machine.
+@MainActor
+final class SyncClock {
+    var now: Int64 = 1_000_000
+    /// Time the device slept: `now` does not count it, the continuous clock does.
+    var slept: Int64 = 0
+}
+
+/// A `ClipboardSync` over a fake pasteboard and a fake connection, with the package's fake guest on the other end
+/// of the codec and a clock the test moves. The sync's own timer runs on the clock's time.
+@MainActor
+final class SyncRig {
+    let pasteboard = FakeDevicePasteboard()
+    let link = FakeClipboardLink()
+    let guest = FakeClipboardGuest()
+    let port = SyncEventPort()
+    let clock = SyncClock()
+    var delivered: [DeliveredKey] = []
+    private(set) var sync: ClipboardSync!
+    private(set) var codecFailures = 0
+    private(set) var failures = 0
+    private(set) var confirmations = 0
+    /// The offers the sync raised and ended, and whether the person can be shown one.
+    private(set) var offers = 0
+    private(set) var offerEnds = 0
+    var canOffer = true
+
+    init(capability: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil) {
+        sync = makeSync(capability: capability, forward: forward)
+    }
+
+    /// A sync of this rig's parts: the run's own makes it when the runtime starts.
+    func makeSync(
+        capability: Bool = true, receivesAndroidCopies: Bool = true, forward: ((UInt32, Bool) -> Void)? = nil
+    ) -> ClipboardSync {
+        let clock = clock
+        let port = port
+        let link = link
+        let made = ClipboardSync(
+            capability: capability, receivesAndroidCopies: receivesAndroidCopies, pasteboard: pasteboard,
+            deliver: { [weak self] usage, pressed in
+                self?.delivered.append(DeliveredKey(usage: usage, pressed: pressed))
+                forward?(usage, pressed)
+            },
+            clock: { MainActor.assumeIsolated { clock.now } },
+            continuousClock: { MainActor.assumeIsolated { clock.now + clock.slept } },
+            makeLink: { handler in
+                port.set(handler)
+                return link
+            })
+        made.pasteFailed = { [weak self] in self?.failures += 1 }
+        made.pasteConfirmed = { [weak self] in self?.confirmations += 1 }
+        made.pasteOffered = { [weak self] in self?.offers += 1 }
+        made.pasteOfferEnded = { [weak self] in self?.offerEnds += 1 }
+        made.canOffer = { [weak self] in self?.canOffer ?? false }
+        return made
+    }
+
+    /// The sync of a run that the runtime makes through this rig: it replaces the rig's own.
+    func adopt(receivesAndroidCopies: Bool, forward: ((UInt32, Bool) -> Void)?) -> ClipboardSync {
+        sync = makeSync(receivesAndroidCopies: receivesAndroidCopies, forward: forward)
+        return sync
+    }
+
+    /// Moves frames both ways until neither end has any.
+    func pump() {
+        for _ in 0..<200 {
+            var moved = false
+            for frame in link.take() {
+                moved = true
+                if let decoded = roundTrip(frame, .toGuest) { guest.receive(decoded) }
+            }
+            for frame in guest.drain() {
+                moved = true
+                if let decoded = roundTrip(frame, .toHost) { sync.linkEvent(.frame(decoded)) }
+            }
+            if !moved { break }
+        }
+    }
+
+    private func roundTrip(_ frame: ClipboardFrame, _ direction: ClipboardProtocol.Direction) -> ClipboardFrame? {
+        do {
+            return try ClipboardProtocol.decode(try frame.encoded(), direction: direction)
+        } catch {
+            codecFailures += 1
+            return nil
+        }
+    }
+
+    /// H0a and H1.
+    func boot() {
+        sync.guestWillStart()
+        sync.guestDidBoot()
+    }
+
+    /// The first backoff passes, the link opens and the handshake runs: a host that is Live, connected and eligible.
+    func bringUp() {
+        boot()
+        sync.didBecomeActive()
+        sync.gateResponderChanged(true)
+        connect()
+    }
+
+    /// The backoff elapses, the connection is made and the handshake runs to quiescence.
+    func connect() {
+        if let wake = sync.host.nextWake, wake > clock.now { clock.now = wake }
+        sync.host.advance()
+        sync.linkEvent(.opened)
+        guest.connect()
+        pump()
+    }
+
+    /// Time passes: the deadlines that fall due run, in order.
+    func wait(_ milliseconds: Int64) {
+        let end = clock.now + milliseconds
+        for _ in 0..<1000 {
+            guard let wake = sync.host.nextWake, wake <= end else { break }
+            if wake > clock.now { clock.now = wake }
+            sync.host.advance()
+            pump()
+        }
+        clock.now = max(clock.now, end)
+        sync.host.advance()
+        pump()
+    }
+
+    // MARK: The keys
+
+    static let command: UInt32 = 0xE3
+    static let control: UInt32 = 0xE0
+    static let v: UInt32 = 0x19
+    static let a: UInt32 = 0x04
+
+    /// What a paste leaves on Android's keyboard.
+    static let controlV = [
+        DeliveredKey(usage: control, pressed: true), DeliveredKey(usage: v, pressed: true),
+        DeliveredKey(usage: v, pressed: false), DeliveredKey(usage: control, pressed: false),
+    ]
+
+    /// Cmd-V as the display delivers it: Command, V (passed up), `paste(_:)`, then the releases.
+    func cmdV() {
+        _ = sync.gateKey(usage: Self.command, pressed: true)
+        _ = sync.gateKey(usage: Self.v, pressed: true)
+        sync.gatePaste()
+        pump()
+        _ = sync.gateKey(usage: Self.v, pressed: false)
+        _ = sync.gateKey(usage: Self.command, pressed: false)
+        pump()
+    }
+}

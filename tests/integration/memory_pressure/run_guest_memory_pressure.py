@@ -29,6 +29,7 @@ runtime/memory_pressure_response.hpp.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -100,8 +101,7 @@ class Injector:
             time.sleep(0.05)
         answer = result.read_text().split()
         if answer[:1] != ["ok"] or int(answer[1]) == 0:
-            raise RuntimeError(
-                f"the injector could not raise {label}: {answer}")
+            raise RuntimeError(f"the injector could not raise {label}: {answer}")
         print(f"{level}: raised on {answer[1]} sources")
 
 
@@ -111,8 +111,7 @@ def commands(directory: pathlib.Path) -> list[str]:
     record = directory / "commands.log"
     if not record.exists():
         return []
-    return [line for line in record.read_text().splitlines()
-            if line.startswith("trim ")]
+    return [line for line in record.read_text().splitlines() if line.startswith("trim ")]
 
 
 def responses(guest: Guest) -> list[re.Match[str]]:
@@ -122,8 +121,7 @@ def responses(guest: Guest) -> list[re.Match[str]]:
 
 def trimming(guest: Guest) -> str:
     """The guest's periodic page-cache trimmer: Y when it runs."""
-    return guest.check_command(
-        "cat /sys/module/page_cache_trim/parameters/enabled").strip()
+    return guest.check_command("cat /sys/module/page_cache_trim/parameters/enabled").strip()
 
 
 def changes(guest: Guest) -> list[re.Match[str]]:
@@ -144,10 +142,7 @@ def wait_for(guest: Guest, what: str, condition, timeout: float):
         if found:
             return found
         time.sleep(0.1)
-    raise RuntimeError(
-        f"{what} within {timeout:.0f} s; the launcher wrote:\n"
-        f"{guest.host_output()}"
-    )
+    raise RuntimeError(f"{what} within {timeout:.0f} s; the launcher wrote:\n{guest.host_output()}")
 
 
 def cached_kib(guest: Guest) -> int:
@@ -201,65 +196,72 @@ def run(arguments: argparse.Namespace) -> None:
             raise RuntimeError("the guest's trimmer ran before any warning")
         if commands(directory):
             raise RuntimeError(
-                f"the host sent trim commands before any warning: "
-                f"{commands(directory)}")
+                f"the host sent trim commands before any warning: {commands(directory)}"
+            )
 
         # A warning touches nothing: no trimmer, no command, no response.
         injector.raise_level("warn")
-        wait_for(
-            guest, "no line for the change to warn",
-            lambda: changes(guest), RESPONSE_SECONDS)
+        wait_for(guest, "no line for the change to warn", lambda: changes(guest), RESPONSE_SECONDS)
         change = changes(guest)
         if change[0]["level"] != "warn" or change[0]["was"] != "normal":
             raise RuntimeError(f"no line for the change to warn: {change}")
         settle(guest, QUIET_SECONDS)
         if trimming(guest) != "N" or commands(directory) or responses(guest):
             raise RuntimeError(
-                f"a warning did something: {commands(directory)}\n"
-                + guest.host_output())
+                f"a warning did something: {commands(directory)}\n" + guest.host_output()
+            )
         print(f"warn: {change[0].group(0)}")
 
         # The way back from it is one line and touches nothing either.
         injector.raise_level("normal")
         wait_for(
-            guest, "no line for the way back to normal",
+            guest,
+            "no line for the way back to normal",
             lambda: sum(c["level"] == "normal" for c in changes(guest)) == 1,
-            RESPONSE_SECONDS)
+            RESPONSE_SECONDS,
+        )
         settle(guest, QUIET_SECONDS)
         if trimming(guest) != "N" or commands(directory) or responses(guest):
             raise RuntimeError(
                 f"the normal level after a warning did something: "
-                f"{commands(directory)}\n" + guest.host_output())
+                f"{commands(directory)}\n" + guest.host_output()
+            )
 
         # A critical level frees the GPU's caches (none without a GPU) and asks
         # for the gradual trimmer, never for a trim of all the cache.
         injector.raise_level("critical")
         first = wait_for(
-            guest, "no response to the critical level",
-            lambda: responses(guest), RESPONSE_SECONDS)[0]
+            guest, "no response to the critical level", lambda: responses(guest), RESPONSE_SECONDS
+        )[0]
         # The request is sent and not waited for: "sent" for a console that
         # took it.
         if first["trim"] != "sent":
             raise RuntimeError(f"the critical response: {first.group(0)}")
         wait_for(
-            guest, "the critical level left the trimmer off",
-            lambda: trimming(guest) == "Y", RESPONSE_SECONDS)
+            guest,
+            "the critical level left the trimmer off",
+            lambda: trimming(guest) == "Y",
+            RESPONSE_SECONDS,
+        )
         if commands(directory) != ["trim on"]:
             raise RuntimeError(
-                f"the critical level sent the guest {commands(directory)}, "
-                f"not just the trimmer on")
+                f"the critical level sent the guest {commands(directory)}, not just the trimmer on"
+            )
         print(f"critical: {first.group(0)}")
 
         # The page cache falls on its own, in passes: a fall that eventually
         # comes, not a drop at the critical level. The trimmer stays on while
         # the level held is critical.
         fallen = wait_for(
-            guest, "the page cache did not fall eventually after the critical "
-            "level",
-            lambda: filled - cached_kib(guest) >= MINIMUM_RELEASE_MIB * 1024
-            and filled - cached_kib(guest), RESPONSE_SECONDS)
-        print(f"the guest's page cache eventually fell by "
-              f"{fallen // 1024} MiB")
+            guest,
+            "the page cache did not fall eventually after the critical level",
+            lambda: (
+                filled - cached_kib(guest) >= MINIMUM_RELEASE_MIB * 1024
+                and filled - cached_kib(guest)
+            ),
+            RESPONSE_SECONDS,
+        )
+        print(f"the guest's page cache eventually fell by {fallen // 1024} MiB")
         if trimming(guest) != "Y":
             raise RuntimeError("the trimmer was turned off under a critical level")
 
@@ -268,23 +270,28 @@ def run(arguments: argparse.Namespace) -> None:
         count = len(responses(guest))
         injector.raise_level("critical")
         wait_for(
-            guest, "no response to the second critical level",
-            lambda: len(responses(guest)) > count, RESPONSE_SECONDS)
+            guest,
+            "no response to the second critical level",
+            lambda: len(responses(guest)) > count,
+            RESPONSE_SECONDS,
+        )
         settle(guest, QUIET_SECONDS)
         if commands(directory) != ["trim on"]:
             raise RuntimeError(
-                f"a critical level with the trimmer on sent the guest "
-                f"{commands(directory)}")
+                f"a critical level with the trimmer on sent the guest {commands(directory)}"
+            )
 
         # A warning after it is the pressure easing: the trimmer is turned off
         # at once, and the warning has no response line.
         injector.raise_level("warn")
         wait_for(
-            guest, "the trimmer stayed on after the warning",
-            lambda: trimming(guest) == "N", OFF_SECONDS)
+            guest,
+            "the trimmer stayed on after the warning",
+            lambda: trimming(guest) == "N",
+            OFF_SECONDS,
+        )
         if commands(directory) != ["trim on", "trim off"]:
-            raise RuntimeError(
-                f"the warning sent the guest {commands(directory)}")
+            raise RuntimeError(f"the warning sent the guest {commands(directory)}")
         print("the warning after the critical level turned the trimmer off")
 
         # Levels that alternate quickly are followed as they come.
@@ -293,42 +300,49 @@ def run(arguments: argparse.Namespace) -> None:
         injector.raise_level("critical")
         settle(guest, QUIET_SECONDS)
         wait_for(
-            guest, "the trimmer was off under a critical level",
-            lambda: trimming(guest) == "Y", OFF_SECONDS)
-        if commands(directory) != [
-                "trim on", "trim off", "trim on", "trim off", "trim on"]:
-            raise RuntimeError(
-                f"the alternating levels sent the guest {commands(directory)}")
+            guest,
+            "the trimmer was off under a critical level",
+            lambda: trimming(guest) == "Y",
+            OFF_SECONDS,
+        )
+        if commands(directory) != ["trim on", "trim off", "trim on", "trim off", "trim on"]:
+            raise RuntimeError(f"the alternating levels sent the guest {commands(directory)}")
         print("critical, warning and critical turned the trimmer on, off and on")
 
         # The way back to normal turns it off at once.
         injector.raise_level("normal")
         wait_for(
-            guest, "the trimmer stayed on after the normal level",
-            lambda: trimming(guest) == "N", OFF_SECONDS)
+            guest,
+            "the trimmer stayed on after the normal level",
+            lambda: trimming(guest) == "N",
+            OFF_SECONDS,
+        )
         settle(guest, QUIET_SECONDS)
         if commands(directory) != [
-                "trim on", "trim off", "trim on", "trim off", "trim on",
-                "trim off"]:
-            raise RuntimeError(
-                f"the host's requests were {commands(directory)}")
+            "trim on",
+            "trim off",
+            "trim on",
+            "trim off",
+            "trim on",
+            "trim off",
+        ]:
+            raise RuntimeError(f"the host's requests were {commands(directory)}")
         if "trim once" in commands(directory):
             raise RuntimeError("a level sent the guest a trim of all the cache")
 
         # Every line is a change of level or a critical level's response: a
         # warning has no response line of its own.
-        lines = [line for line in guest.host_output().splitlines()
-                 if "uml: memory pressure" in line]
-        stray = [line for line in lines
-                 if not CHANGE.search(line) and not RESPONSE.search(line)]
+        lines = [
+            line for line in guest.host_output().splitlines() if "uml: memory pressure" in line
+        ]
+        stray = [line for line in lines if not CHANGE.search(line) and not RESPONSE.search(line)]
         if stray or len(responses(guest)) < 3:
             raise RuntimeError(
                 "expected only level changes and the critical levels' "
-                "responses:\n" + "\n".join(lines))
+                "responses:\n" + "\n".join(lines)
+            )
         if not guest.shutdown(60) or guest.return_code != 0:
-            raise RuntimeError(
-                f"the power-off did not end the process with 0: "
-                f"{guest.return_code}")
+            raise RuntimeError(f"the power-off did not end the process with 0: {guest.return_code}")
     finally:
         guest.close()
         shutil.rmtree(directory, ignore_errors=True)
@@ -344,12 +358,14 @@ def main() -> int:
         if not getattr(arguments, name).is_file():
             parser.error(f"--{name.replace('_', '-')} is not a file")
     run(arguments)
-    print("ok: a warning and the normal level touch nothing while the trimmer "
-          "is off, a critical level turns the guest's trimmer on and never "
-          "trims all the cache, a warning or the normal level after it turns "
-          "the trimmer off at once, alternating levels are followed as they "
-          "come, the commands the guest was sent are exactly those, and the "
-          "lines say so")
+    print(
+        "ok: a warning and the normal level touch nothing while the trimmer "
+        "is off, a critical level turns the guest's trimmer on and never "
+        "trims all the cache, a warning or the normal level after it turns "
+        "the trimmer off at once, alternating levels are followed as they "
+        "come, the commands the guest was sent are exactly those, and the "
+        "lines say so"
+    )
     return 0
 
 

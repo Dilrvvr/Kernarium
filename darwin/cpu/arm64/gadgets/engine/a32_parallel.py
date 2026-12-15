@@ -42,7 +42,7 @@ def plan_of_parallel(mnemonic: str):
         return ("sel", 0, 0)
     for mode, prefix in enumerate(MODES):
         if mnemonic.startswith(prefix):
-            suffix = mnemonic[len(prefix):]
+            suffix = mnemonic[len(prefix) :]
             if suffix in KINDS:
                 return ("parallel", mode * 6 + KINDS.index(suffix), 0)
     return None
@@ -60,8 +60,7 @@ def lane_arrangement(kind: str) -> str:
     return "8b" if kind.endswith("8") else "4h"
 
 
-def lane_ops(mode: str, subtract: bool, arrangement: str, result: str,
-             flags: str) -> list[str]:
+def lane_ops(mode: str, subtract: bool, arrangement: str, result: str, flags: str) -> list[str]:
     """Vector instructions that leave the lanes of v0 (Rn) and v1 (Rm) added
     or subtracted in `result`, and the GE lane masks in `flags` for S and U.
     v6 and v7 are scratch."""
@@ -76,39 +75,50 @@ def lane_ops(mode: str, subtract: bool, arrangement: str, result: str,
         if subtract:
             lines.append(f"cmge v{flags}.{t}, v0.{t}, v1.{t}")
         else:
-            lines += [f"saddl v6.{wide}, v0.{t}, v1.{t}",
-                      f"cmge v6.{wide}, v6.{wide}, #0",
-                      f"xtn v{flags}.{t}, v6.{wide}"]
+            lines += [
+                f"saddl v6.{wide}, v0.{t}, v1.{t}",
+                f"cmge v6.{wide}, v6.{wide}, #0",
+                f"xtn v{flags}.{t}, v6.{wide}",
+            ]
     elif mode == "U":
-        lines.append(f"cmhs v{flags}.{t}, v0.{t}, v1.{t}" if subtract else
-                     f"cmhi v{flags}.{t}, v0.{t}, v{result}.{t}")
+        lines.append(
+            f"cmhs v{flags}.{t}, v0.{t}, v1.{t}"
+            if subtract
+            else f"cmhi v{flags}.{t}, v0.{t}, v{result}.{t}"
+        )
     elif mode == "UQ":
         if subtract:
             # A lane that borrows is zero.
-            lines += [f"cmhs v6.{t}, v0.{t}, v1.{t}",
-                      f"and v{result}.16b, v{result}.16b, v6.16b"]
+            lines += [f"cmhs v6.{t}, v0.{t}, v1.{t}", f"and v{result}.16b, v{result}.16b, v6.16b"]
         else:
             # A lane that carries is all ones.
-            lines += [f"cmhi v6.{t}, v0.{t}, v{result}.{t}",
-                      f"orr v{result}.16b, v{result}.16b, v6.16b"]
+            lines += [
+                f"cmhi v6.{t}, v0.{t}, v{result}.{t}",
+                f"orr v{result}.16b, v{result}.16b, v6.16b",
+            ]
     else:
         # Q: signed overflow of the lane, and the bound on the side of Rn's
         # sign (0x7f.. for a non-negative Rn, 0x80.. for a negative one).
         shift = 7 if t == "8b" else 15
         if subtract:
-            lines += ["eor v6.16b, v0.16b, v1.16b",
-                      f"eor v7.16b, v0.16b, v{result}.16b",
-                      "and v6.16b, v6.16b, v7.16b"]
+            lines += [
+                "eor v6.16b, v0.16b, v1.16b",
+                f"eor v7.16b, v0.16b, v{result}.16b",
+                "and v6.16b, v6.16b, v7.16b",
+            ]
         else:
-            lines += [f"eor v6.16b, v0.16b, v{result}.16b",
-                      f"eor v7.16b, v1.16b, v{result}.16b",
-                      "and v6.16b, v6.16b, v7.16b"]
-        lines += [f"cmlt v6.{t}, v6.{t}, #0",
-                  f"sshr v7.{t}, v0.{t}, #{shift}",
-                  (f"movi v{flags}.{t}, #0x7f" if t == "8b" else
-                   f"mvni v{flags}.{t}, #0x80, lsl #8"),
-                  f"eor v7.16b, v7.16b, v{flags}.16b",
-                  f"bit v{result}.16b, v7.16b, v6.16b"]
+            lines += [
+                f"eor v6.16b, v0.16b, v{result}.16b",
+                f"eor v7.16b, v1.16b, v{result}.16b",
+                "and v6.16b, v6.16b, v7.16b",
+            ]
+        lines += [
+            f"cmlt v6.{t}, v6.{t}, #0",
+            f"sshr v7.{t}, v0.{t}, #{shift}",
+            (f"movi v{flags}.{t}, #0x7f" if t == "8b" else f"mvni v{flags}.{t}, #0x80, lsl #8"),
+            f"eor v7.16b, v7.16b, v{flags}.16b",
+            f"bit v{result}.16b, v7.16b, v6.16b",
+        ]
     return lines
 
 
@@ -116,9 +126,13 @@ def parallel_gadget(mode: int, kind: int) -> str:
     prefix, name = MODES[mode], KINDS[kind]
     t = lane_arrangement(name)
     sets_flags = prefix in ("S", "U")
-    lines = ["ldr x8, [_stream], #8", "ubfx x9, x8, #8, #8",
-             "ldr w9, [_vcpu, x9]", "ubfx x10, x8, #16, #8",
-             "ldr w10, [_vcpu, x10]"]
+    lines = [
+        "ldr x8, [_stream], #8",
+        "ubfx x9, x8, #8, #8",
+        "ldr w9, [_vcpu, x9]",
+        "ubfx x10, x8, #16, #8",
+        "ldr w10, [_vcpu, x10]",
+    ]
     if name in ("ASX", "SAX"):
         lines.append("ror w10, w10, #16")
     lines += ["fmov s0, w9", "fmov s1, w10"]
@@ -138,19 +152,28 @@ def parallel_gadget(mode: int, kind: int) -> str:
         result, flags = base, flag_base
     lines.append(f"fmov w11, s{result}")
     if sets_flags:
-        lines += [f"fmov w12, s{flags}",
-                  "str w12, [_vcpu, #UML_ARM64_CPU_A32_GE_MASK]"]
+        lines += [f"fmov w12, s{flags}", "str w12, [_vcpu, #UML_ARM64_CPU_A32_GE_MASK]"]
     lines += ["and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"]
     return "\n".join(lines)
 
 
 def sel_gadget() -> str:
-    return "\n".join([
-        "ldr x8, [_stream], #8", "ubfx x9, x8, #8, #8", "ldr w9, [_vcpu, x9]",
-        "ubfx x10, x8, #16, #8", "ldr w10, [_vcpu, x10]",
-        "ldr w12, [_vcpu, #UML_ARM64_CPU_A32_GE_MASK]",
-        "and w11, w9, w12", "bic w13, w10, w12", "orr w11, w11, w13",
-        "and x8, x8, #0xff", "str w11, [_vcpu, x8]", "next_gadget"])
+    return "\n".join(
+        [
+            "ldr x8, [_stream], #8",
+            "ubfx x9, x8, #8, #8",
+            "ldr w9, [_vcpu, x9]",
+            "ubfx x10, x8, #16, #8",
+            "ldr w10, [_vcpu, x10]",
+            "ldr w12, [_vcpu, #UML_ARM64_CPU_A32_GE_MASK]",
+            "and w11, w9, w12",
+            "bic w13, w10, w12",
+            "orr w11, w11, w13",
+            "and x8, x8, #0xff",
+            "str w11, [_vcpu, x8]",
+            "next_gadget",
+        ]
+    )
 
 
 def emit(asm) -> None:
@@ -164,11 +187,14 @@ def header_tables(names: set[str]) -> list[str]:
     def g(name: str) -> str:
         return f"G::{name}" if name in names else "G::count"
 
-    out = ["/* Parallel add and subtract: [S, Q, SH, U, UQ, UH][ADD16, ASX, "
-           "SAX, SUB16, ADD8, SUB8]. */",
-           "inline constexpr G kParallel[6][6] = {"]
+    out = [
+        "/* Parallel add and subtract: [S, Q, SH, U, UQ, UH][ADD16, ASX, "
+        "SAX, SUB16, ADD8, SUB8]. */",
+        "inline constexpr G kParallel[6][6] = {",
+    ]
     for mode in range(len(MODES)):
-        out.append("\t{" + ", ".join(
-            g(gadget_name(mode, kind)) for kind in range(len(KINDS))) + "},")
+        out.append(
+            "\t{" + ", ".join(g(gadget_name(mode, kind)) for kind in range(len(KINDS))) + "},"
+        )
     out.append("};")
     return out

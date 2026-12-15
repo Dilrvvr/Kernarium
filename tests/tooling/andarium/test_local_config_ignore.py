@@ -61,8 +61,14 @@ class LocalConfigIgnore(unittest.TestCase):
 
     def test_the_tracked_examples_are_not_ignored(self) -> None:
         examples = sorted(
-            [str(p.relative_to(ROOT)) for p in (ROOT / "Andarium/Config").glob("*.local.xcconfig.example")]
-            + [str(p.relative_to(ROOT)) for p in (ROOT / "GuestHost/Config").glob("*.local.xcconfig.example")]
+            [
+                str(p.relative_to(ROOT))
+                for p in (ROOT / "Andarium/Config").glob("*.local.xcconfig.example")
+            ]
+            + [
+                str(p.relative_to(ROOT))
+                for p in (ROOT / "GuestHost/Config").glob("*.local.xcconfig.example")
+            ]
         )
         self.assertTrue(examples, "no tracked example found")
         for name in examples:

@@ -112,7 +112,7 @@ struct BluetoothIdentifierMaskTests {
             [ 1.2] bt: \(fileSalt.uppercased())
             """
         let text = SendFeedbackStartLog.text(
-            step: "Startup", seconds: 5, kind: .normal, restarts: 0, output: output + "\n", identifiers: known)
+            step: "Startup", seconds: 5, kind: .normal, restarts: 0, console: output + "\n", identifiers: known)
         #expect(text.contains("[ 1.0] bt: local <address> (hci dump)"))
         #expect(text.contains("[ 1.1] bt: <address> and <address>"))
         #expect(text.contains("[ 1.2] bt: <masked>"))

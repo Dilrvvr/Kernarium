@@ -2,6 +2,7 @@
 import AndariumCore
 import AndariumCoreTestSupport
 import Foundation
+import GuestHostCore
 import Testing
 import UIKit
 @testable import Andarium
@@ -99,7 +100,9 @@ struct StartHandoverTests {
         #expect(rig.model.phase == .home)
         // A start asked for while the stopped one's preparation still writes the files.
         rig.model.start(.normal)
+        #expect(rig.model.startTimeline?.seconds[.layout] == nil)
         layOut(rig.runtime)
+        #expect(rig.model.startTimeline?.seconds[.layout] != nil)
         try? await Task.sleep(for: .milliseconds(400))
         #expect(hold.entered == 1 && hold.mostInHand == 1, "a second preparation began beside the first")
         // The first ends, and the second goes on after it: the same files, one at a time.
@@ -245,6 +248,43 @@ struct StartHandoverTests {
         #expect(await until { run.hasBegun }, "the run never began")
         #expect(rig.runtime.statedEngine == .gadgets)
         #expect(lines == ["Started without JIT: this copy of Andarium cannot use it."])
+    }
+
+    /// A launch that asks for the JIT (`ANDARIUM_JIT=1`) in a build that never sets `jitAvailable` and has no
+    /// debugger to call (the AltStore configuration; the Simulator is the same) starts on the gadgets, says
+    /// that this copy cannot use the JIT, and never asks a debugger to prepare anything.
+    @Test func aLaunchThatAsksForTheJitWhereTheBuildHasNoneStatesTheGadgetsAndAsksNoDebugger() async throws {
+        let rig = try rig()
+        defer { try? FileManager.default.removeItem(at: rig.directory) }
+        let policy = JitLaunchPolicy.launch(in: ["ANDARIUM_JIT": "1"])
+        #expect(policy == .requireJit)
+        rig.model.jitPolicy = policy
+        #expect(!rig.model.jitAvailable, "a model starts without the JIT; only a device build with the JIT sets it")
+        var lines: [String] = []
+        rig.model.jitLog = { lines.append($0) }
+        let asked = RunMark()
+        rig.runtime.prepareJitOverride = { _, _ in
+            asked.mark()
+            return .disabled
+        }
+        rig.runtime.jitAttachedOverride = { true }
+        let hold = Hold()
+        hold.failing = false
+        rig.runtime.prepareFilesOverride = { _ in try await hold.prepare() }
+        let run = RunMark()
+        rig.runtime.guestRunOverride = {
+            run.mark()
+            return 0
+        }
+        rig.model.start(.normal)
+        layOut(rig.runtime)
+        try #require(await until { hold.entered == 1 })
+        hold.release()
+        #expect(await until { run.hasBegun }, "the run never began")
+        #expect(rig.runtime.statedEngine == .gadgets)
+        #expect(lines == ["Started without JIT: this copy of Andarium cannot use it."])
+        #expect(!asked.hasBegun, "a build with no JIT never asks a debugger to prepare it")
+        #expect(!rig.model.preparingJit)
     }
 
     /// A restart's replacement registers before its console answers: work

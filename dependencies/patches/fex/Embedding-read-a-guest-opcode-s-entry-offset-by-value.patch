@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 04:20:52 +0900
+Subject: [PATCH] Embedding: read a guest opcode's entry offset by value
+
+The JIT collects the entry offsets of a unit's guest opcodes with
+push_back, which takes a reference. IR ops are packed into the IR list
+at any byte, so the reference bound to a misaligned uint32_t, which
+UBSan reports on every unit compiled. Copy the field first.
+---
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index bac34dca2f2406c4e930b6ae37f3c1d5b6350bd5..cc8a49e8a3705736a3f91ac5bd426301a0171f7e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -990,7 +990,10 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
+       for (auto [CodeNode, IROp] : IR->GetCode(BlockNode)) {
+         if (IROp->Op == IR::OP_GUESTOPCODE) {
+-          EmbedderInstructionOffsets.push_back(IROp->C<IR::IROp_GuestOpcode>()->GuestEntryOffset);
++          // An op sits at any byte of the IR list, so its field is read by
++          // value: push_back would bind a reference to a misaligned uint32_t.
++          const uint32_t GuestEntryOffset = IROp->C<IR::IROp_GuestOpcode>()->GuestEntryOffset;
++          EmbedderInstructionOffsets.push_back(GuestEntryOffset);
+         }
+       }
+     }

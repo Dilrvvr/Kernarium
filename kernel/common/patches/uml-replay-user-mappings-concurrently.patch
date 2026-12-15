@@ -204,10 +204,10 @@ index 69ce461b08c9e2b37b56cf1405b4ea9f3b6fa710..e770c638bc22feef6238890837e6d3f5
  {
  	/* exit_mmap() is about to free the physical pages which back this mm.
 diff --git a/arch/um/kernel/skas/process.c b/arch/um/kernel/skas/process.c
-index 5e153236cbc104c5ac60297c9de16773e1a325dd..8cb774915731e131352e9f9e3249ac8422faa293 100644
+index 5619fb7bb0d1f3bbae910764c4251eb295ec460a..c090bae9909bd7bb23cb5761506da3e6e9bea783 100644
 --- a/arch/um/kernel/skas/process.c
 +++ b/arch/um/kernel/skas/process.c
-@@ -92,49 +92,68 @@ void current_mm_sync(void)
+@@ -94,49 +94,68 @@ void current_mm_sync(void)
  		return;
  	mm = current->mm;
  #ifdef UML_HOST_DARWIN
@@ -296,7 +296,7 @@ index 5e153236cbc104c5ac60297c9de16773e1a325dd..8cb774915731e131352e9f9e3249ac84
  int current_mm_prefault_host_slot(unsigned long address, int is_write)
  {
  	if (current->mm == NULL)
-@@ -143,6 +162,7 @@ int current_mm_prefault_host_slot(unsigned long address, int is_write)
+@@ -145,6 +164,7 @@ int current_mm_prefault_host_slot(unsigned long address, int is_write)
  	 * granularity. The fault handler has already resolved the addressed page;
  	 * synchronize only it so demand paging and MLOCK_ONFAULT remain observable.
  	 */

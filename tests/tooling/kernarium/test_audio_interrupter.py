@@ -59,7 +59,9 @@ class ScriptTests(unittest.TestCase):
             local.write_text("// the signer\nDEVELOPMENT_TEAM = " + TEAM + " // comment\n")
             self.assertEqual(interrupter.signing_team({}, local), TEAM)
             self.assertEqual(
-                interrupter.signing_team({interrupter.TEAM_VARIABLE: "ZYXWV98765"}, local), "ZYXWV98765")
+                interrupter.signing_team({interrupter.TEAM_VARIABLE: "ZYXWV98765"}, local),
+                "ZYXWV98765",
+            )
 
     def test_a_missing_team_says_where_to_set_it(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -85,14 +87,20 @@ class ScriptTests(unittest.TestCase):
 
     def test_launch_settings_travel_as_child_environment(self) -> None:
         _, environment = interrupter.launch_command(
-            launch_arguments("--mode", "switch", "--hold", "12", "--end", "notify", "--max", "99", "--retry", "2"))
-        self.assertEqual(environment, {
-            "DEVICECTL_CHILD_AUDIO_INTERRUPTER_MODE": "switch",
-            "DEVICECTL_CHILD_AUDIO_INTERRUPTER_HOLD": "12.0",
-            "DEVICECTL_CHILD_AUDIO_INTERRUPTER_END": "notify",
-            "DEVICECTL_CHILD_AUDIO_INTERRUPTER_MAX": "99.0",
-            "DEVICECTL_CHILD_AUDIO_INTERRUPTER_RETRY": "2.0",
-        })
+            launch_arguments(
+                "--mode", "switch", "--hold", "12", "--end", "notify", "--max", "99", "--retry", "2"
+            )
+        )
+        self.assertEqual(
+            environment,
+            {
+                "DEVICECTL_CHILD_AUDIO_INTERRUPTER_MODE": "switch",
+                "DEVICECTL_CHILD_AUDIO_INTERRUPTER_HOLD": "12.0",
+                "DEVICECTL_CHILD_AUDIO_INTERRUPTER_END": "notify",
+                "DEVICECTL_CHILD_AUDIO_INTERRUPTER_MAX": "99.0",
+                "DEVICECTL_CHILD_AUDIO_INTERRUPTER_RETRY": "2.0",
+            },
+        )
 
     def test_build_passes_team_identifier_and_version(self) -> None:
         arguments = interrupter.parser().parse_args(["build", "--build-version", "7"])
@@ -106,18 +114,61 @@ class ScriptTests(unittest.TestCase):
 
     def test_dry_run_prints_every_command_and_runs_none(self) -> None:
         environment = dict(os.environ, **{interrupter.TEAM_VARIABLE: TEAM})
-        for arguments in (["build"], ["install"], ["launch", "--console"], ["terminate", "--pid", "1"]):
+        for arguments in (
+            ["build"],
+            ["install"],
+            ["launch", "--console"],
+            ["terminate", "--pid", "1"],
+        ):
             done = subprocess.run(
-                [sys.executable, "-B", "-I", str(SCRIPT), "--device", "UDID", "--dry-run", *arguments],
-                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False,
-                env=environment)
+                [
+                    sys.executable,
+                    "-B",
+                    "-I",
+                    str(SCRIPT),
+                    "--device",
+                    "UDID",
+                    "--dry-run",
+                    *arguments,
+                ],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+                env=environment,
+            )
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertTrue(done.stdout.startswith("+ "), done.stdout)
+
+    def test_a_childs_status_is_forwarded_but_never_reads_as_the_report_refusal(self) -> None:
+        reports = interrupter.ios_device_reports
+        for child, expected in ((0, 0), (1, 1), (7, 7), (reports.EXIT_REPORTS_SHORT, 1)):
+            with mock.patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], child)
+            ) as ran:
+                self.assertEqual(interrupter.run(["devicectl"], False), expected, child)
+            ran.assert_called_once()
+        arguments = launch_arguments()
+        with (
+            mock.patch.object(interrupter, "check_report_slots"),
+            mock.patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], reports.EXIT_REPORTS_SHORT),
+            ),
+        ):
+            self.assertEqual(interrupter.do_launch(arguments), 1)
 
     def test_a_command_that_needs_a_device_says_so(self) -> None:
         done = subprocess.run(
             [sys.executable, "-B", "-I", str(SCRIPT), "--dry-run", "launch"],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("--device is required", done.stderr)
 
@@ -139,13 +190,30 @@ class SourceTests(unittest.TestCase):
 
     def test_the_sources_compile_for_the_ios_sdk(self) -> None:
         done = subprocess.run(
-            ["xcrun", "--sdk", "iphonesimulator", "swiftc", "-typecheck", "-swift-version", "5",
-             "-target", "arm64-apple-ios26.0-simulator",
-             "-enable-upcoming-feature", "MemberImportVisibility",
-             "-enable-upcoming-feature", "NonisolatedNonsendingByDefault",
-             "-enable-upcoming-feature", "InferIsolatedConformances",
-             *map(str, SOURCES)],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, check=False)
+            [
+                "xcrun",
+                "--sdk",
+                "iphonesimulator",
+                "swiftc",
+                "-typecheck",
+                "-swift-version",
+                "5",
+                "-target",
+                "arm64-apple-ios26.0-simulator",
+                "-enable-upcoming-feature",
+                "MemberImportVisibility",
+                "-enable-upcoming-feature",
+                "NonisolatedNonsendingByDefault",
+                "-enable-upcoming-feature",
+                "InferIsolatedConformances",
+                *map(str, SOURCES),
+            ],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=300,
+            check=False,
+        )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn("warning:", done.stderr)
 
@@ -156,12 +224,19 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(info["UIBackgroundModes"], ["audio"])
 
     def test_the_project_files_are_valid(self) -> None:
-        for path in (PROJECT / "AudioInterrupter.xcodeproj/project.pbxproj",
-                     PROJECT / "AudioInterrupter.xcodeproj/xcshareddata/xcschemes/AudioInterrupter.xcscheme"):
+        for path in (
+            PROJECT / "AudioInterrupter.xcodeproj/project.pbxproj",
+            PROJECT / "AudioInterrupter.xcodeproj/xcshareddata/xcschemes/AudioInterrupter.xcscheme",
+        ):
             self.assertTrue(path.is_file(), path)
         done = subprocess.run(
             ["plutil", "-lint", str(PROJECT / "AudioInterrupter.xcodeproj/project.pbxproj")],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_the_project_names_no_team_and_derives_the_identifier(self) -> None:
@@ -172,7 +247,9 @@ class ProjectTests(unittest.TestCase):
         self.assertIn("IPHONEOS_DEPLOYMENT_TARGET = 26.0;", project)
 
     def test_the_scheme_builds_the_application(self) -> None:
-        scheme = (PROJECT / "AudioInterrupter.xcodeproj/xcshareddata/xcschemes/AudioInterrupter.xcscheme").read_text()
+        scheme = (
+            PROJECT / "AudioInterrupter.xcodeproj/xcshareddata/xcschemes/AudioInterrupter.xcscheme"
+        ).read_text()
         self.assertIn('BuildableName = "AudioInterrupter.app"', scheme)
         project = (PROJECT / "AudioInterrupter.xcodeproj/project.pbxproj").read_text()
         blueprint = re.search(r'BlueprintIdentifier = "(\w+)"', scheme)

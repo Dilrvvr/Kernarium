@@ -33,7 +33,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  2 files changed, 30 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
-index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..c973f511e3714787d84ddd3d820406ef6bab4202 100644
+index 5b4fa6067e14352e17c88e7233e8195fe750bfbf..c9d024da8fe33a0da991c0851d4b2a339f4dfd2a 100644
 --- a/src/gallium/frontends/dri/dri_screen.c
 +++ b/src/gallium/frontends/dri/dri_screen.c
 @@ -33,6 +33,7 @@
@@ -44,7 +44,7 @@ index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..c973f511e3714787d84ddd3d820406ef
  #include "util/u_inlines.h"
  #include "pipe/p_screen.h"
  #include "util/format/u_formats.h"
-@@ -342,7 +343,7 @@ dri_fill_in_modes(struct dri_screen *screen)
+@@ -347,7 +348,7 @@ dri_fill_in_modes(struct dri_screen *screen)
        PIPE_FORMAT_R4G4B4A4_UNORM,
     };
     struct dri_config **configs = NULL;
@@ -53,7 +53,7 @@ index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..c973f511e3714787d84ddd3d820406ef
     unsigned num_zs_formats = 0;
     unsigned i;
     struct pipe_screen *p_screen = screen->base.screen;
-@@ -385,6 +386,17 @@ dri_fill_in_modes(struct dri_screen *screen)
+@@ -390,6 +391,17 @@ dri_fill_in_modes(struct dri_screen *screen)
     else if (HAS_ZS(Z32_FLOAT))
        zs_formats[num_zs_formats++] = PIPE_FORMAT_Z32_FLOAT;
  
@@ -72,10 +72,10 @@ index 7855f4b2b27d6795de4cbe7795d54ed669dcfba7..c973f511e3714787d84ddd3d820406ef
  
     mixed_color_depth =
 diff --git a/src/mesa/state_tracker/st_manager.c b/src/mesa/state_tracker/st_manager.c
-index 9af523a90a962a6e026a188e924646c34bfcdc6b..c3f6c64deb6ca104ee477703b99ef407ef28a003 100644
+index 2841b782c04e5ec30feb4446a04c9f3a7c6742e4..38e2aac0399abdc0b7aeffeb5362c3e6019b08d8 100644
 --- a/src/mesa/state_tracker/st_manager.c
 +++ b/src/mesa/state_tracker/st_manager.c
-@@ -261,6 +261,12 @@ st_framebuffer_validate(struct gl_framebuffer *stfb,
+@@ -271,6 +271,12 @@ st_framebuffer_validate(struct gl_framebuffer *stfb,
           continue;
        }
  
@@ -88,7 +88,7 @@ index 9af523a90a962a6e026a188e924646c34bfcdc6b..c3f6c64deb6ca104ee477703b99ef407
        rb = stfb->Attachment[idx].Renderbuffer;
        assert(rb);
        if (rb->texture == textures[i] &&
-@@ -324,6 +330,17 @@ st_framebuffer_update_attachments(struct gl_framebuffer *stfb)
+@@ -331,6 +337,17 @@ st_framebuffer_update_attachments(struct gl_framebuffer *stfb)
           continue;
  
        statt = buffer_index_to_attachment(idx);

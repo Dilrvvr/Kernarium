@@ -44,15 +44,8 @@ struct SystemSheetCameraTests {
         return (model, fake)
     }
 
-    private func find(in node: NSObject, depth: Int = 0, _ match: (NSObject) -> Bool) -> NSObject? {
-        if match(node) { return node }
-        guard depth < 64 else { return nil }
-        var children = (node.accessibilityElements ?? []).compactMap { $0 as? NSObject }
-        if let view = node as? UIView { children += view.subviews }
-        for child in children {
-            if let found = find(in: child, depth: depth + 1, match) { return found }
-        }
-        return nil
+    private func find(in node: NSObject, _ match: (NSObject) -> Bool) -> NSObject? {
+        ScreenTree.first(in: node, where: match)
     }
 
     /// The VRAM row's figure on the sheet, waiting for SwiftUI to publish it; nil if it never does.

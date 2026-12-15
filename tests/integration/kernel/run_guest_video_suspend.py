@@ -38,6 +38,7 @@ video README.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -55,10 +56,18 @@ REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPOSITORY / "tests" / "integration" / "support"))
 
 from guest import Guest, GuestFile  # noqa: E402
+
 # The directory of this script is first on sys.path.
 from run_guest_suspend_holds import (  # noqa: E402
-    ManagementConsole, SELF_SUSPEND, SUSPEND_ENTRY, SUSPEND_EXIT, drain,
-    hold_quietly, wait_for_exit_line, wait_for_line)
+    ManagementConsole,
+    SELF_SUSPEND,
+    SUSPEND_ENTRY,
+    SUSPEND_EXIT,
+    drain,
+    hold_quietly,
+    wait_for_exit_line,
+    wait_for_line,
+)
 
 
 VCPUS = 2
@@ -108,8 +117,7 @@ def session_command(label: str, kind: str, flag: str | None = None) -> str:
 def run_session(guest: Guest, label: str, kind: str, problems: list[str]) -> None:
     """One session in the foreground."""
     result = guest.run_command(
-        f"{session_command(label, kind)} >{log_path(label)} 2>&1; "
-        f"cat {log_path(label)}",
+        f"{session_command(label, kind)} >{log_path(label)} 2>&1; cat {log_path(label)}",
         SESSION_SECONDS,
     )
     report(label, result.output, problems)
@@ -163,8 +171,9 @@ def suspend_by_guest(guest: Guest, console: ManagementConsole) -> None:
     wait_for_exit_line(guest, exits, "guest suspend: the guest did not resume")
 
 
-def suspend_guest(suspend, guest: Guest, console: ManagementConsole, what: str,
-                  problems: list[str]) -> bool:
+def suspend_guest(
+    suspend, guest: Guest, console: ManagementConsole, what: str, problems: list[str]
+) -> bool:
     """One suspend and wake by ``suspend``'s route. A guest that does not
     enter it is reported, and the arm ends: it is wedged."""
     try:
@@ -182,8 +191,7 @@ def start_held(guest: Guest, clients: dict[str, str], flag: str, arm: str, suffi
     guest.check_command(f"rm -f {flag}", 30)
     for kind, label in clients.items():
         guest.check_command(
-            f"({session_command(label, kind + suffix, flag)} "
-            f">{log_path(label)} 2>&1 </dev/null &)",
+            f"({session_command(label, kind + suffix, flag)} >{log_path(label)} 2>&1 </dev/null &)",
             30,
         )
     for kind, label in clients.items():
@@ -216,13 +224,10 @@ def run_arm(arguments, private: pathlib.Path, arm: str) -> list[str]:
     environment["UML_VIDEO_ACTIVITY_LOG"] = str(activity)
     payloads = {
         PROBE: GuestFile(
-            (REPOSITORY / "tests/integration/kernel/video_suspend_probe.py")
-            .read_bytes(),
+            (REPOSITORY / "tests/integration/kernel/video_suspend_probe.py").read_bytes(),
             0o755,
         ),
-        PACKET: GuestFile(
-            (REPOSITORY / "tests/support/video/h264-main.bin").read_bytes()
-        ),
+        PACKET: GuestFile((REPOSITORY / "tests/support/video/h264-main.bin").read_bytes()),
     }
     problems: list[str] = []
     with Guest(
@@ -277,15 +282,14 @@ def run_arm(arguments, private: pathlib.Path, arm: str) -> list[str]:
         resets = RESET_CLOSE.findall(activity.read_text()) if activity.exists() else []
         if resets:
             problems.append(
-                f"{arm}: the host reset the video devices at the suspend:\n"
-                + "\n".join(resets)
+                f"{arm}: the host reset the video devices at the suspend:\n" + "\n".join(resets)
             )
         failure = FAILURE.search(guest.output()[request:])
         if failure is not None:
             tail = guest.output()[request:]
             problems.append(
                 f"{arm}: the guest printed {failure[0]!r}:\n"
-                + tail[max(0, failure.start() - 1500):][:5000]
+                + tail[max(0, failure.start() - 1500) :][:5000]
             )
         if not problems:
             guest.check_command("echo alive", 30)

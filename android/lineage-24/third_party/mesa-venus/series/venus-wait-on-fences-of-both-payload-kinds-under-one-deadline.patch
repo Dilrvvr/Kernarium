@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yi Xie <imxieyi@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:36:36 +0900
+Subject: [PATCH] venus: wait on fences of both payload kinds under one
+ deadline
+
+vkWaitForFences waited on each fence with an imported sync file payload
+first, with the whole timeout, and only then on the fences of the
+renderer. A wait-any over a pending imported fence and a signaled fence
+timed out or never returned, and a wait-all could take the timeout once
+for every imported fence and once more for the renderer.
+
+Make a temporary renderer sync of each imported sync file that has not
+signaled and wait for all fences in one renderer wait with the timeout
+of the call. A single imported fence alone is still polled, and a call
+with only native fences makes the same one wait as before.
+
+The scratch arrays of the call come from the heap above eight fences, so
+their allocation is checked and a failure returns
+VK_ERROR_OUT_OF_HOST_MEMORY. The simulated syncobj provider, which a
+kernel without timeline syncobjs would select, still polls one handle at
+a time inside its wait; that is not changed here.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/virtio/vulkan/vn_sync.c | 85 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 70 insertions(+), 15 deletions(-)
+
+diff --git a/src/virtio/vulkan/vn_sync.c b/src/virtio/vulkan/vn_sync.c
+index 6bbda3bc86287128d11c7428d465dd471c22d6fe..08e1ddbbae5547ca698bb24a3ba204ab363dd2af 100644
+--- a/src/virtio/vulkan/vn_sync.c
++++ b/src/virtio/vulkan/vn_sync.c
+@@ -203,23 +203,35 @@ vn_WaitForFences(VkDevice device,
+    if (fenceCount == 0)
+       return VK_SUCCESS;
+ 
++   /* The renderer syncs to wait on: the fences with a payload of their own
++    * come first, then one temporary sync for each imported sync file that
++    * may still be pending.
++    */
+    STACK_ARRAY(struct vn_renderer_sync *, syncs, fenceCount);
+    STACK_ARRAY(uint64_t, sync_vals, fenceCount);
++   STACK_ARRAY(int, pending_fds, fenceCount);
++
++   /* the arrays come from the heap above STACK_ARRAY_SIZE fences */
++   if (!syncs || !sync_vals || !pending_fds) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto out_stack_arr_fini;
++   }
+ 
+    uint32_t sync_count = 0;
++   uint32_t pending_fd_count = 0;
+    for (uint32_t i = 0; i < fenceCount; i++) {
+       VK_FROM_HANDLE(vn_fence, fence, pFences[i]);
+       struct vn_sync_payload *payload = fence->payload;
+ 
+       if (payload->type == VN_SYNC_TYPE_IMPORTED_SYNC_FD) {
+-         const int poll_timeout = vn_timeout_to_poll_timeout(timeout);
+-         if (payload->fd >= 0 && sync_wait(payload->fd, poll_timeout)) {
+-            result = errno == ETIME ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
+-            goto out_stack_arr_fini;
+-         } else if (waitAll == VK_FALSE) {
+-            goto out_stack_arr_fini;
++         /* the special value -1 refers to a sync file that has signaled */
++         if (payload->fd < 0) {
++            if (waitAll == VK_FALSE)
++               goto out_stack_arr_fini;
++            continue;
+          }
+ 
++         pending_fds[pending_fd_count++] = payload->fd;
+          continue;
+       }
+ 
+@@ -230,19 +242,62 @@ vn_WaitForFences(VkDevice device,
+       sync_count++;
+    }
+ 
+-   if (!sync_count)
++   if (pending_fd_count == 1 && !sync_count) {
++      /* one sync file and nothing else to wait on */
++      const int poll_timeout = vn_timeout_to_poll_timeout(timeout);
++      if (sync_wait(pending_fds[0], poll_timeout))
++         result = errno == ETIME ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
+       goto out_stack_arr_fini;
++   }
++
++   /* Wait for the imported sync files together with the native fences, in
++    * the one renderer wait that carries the timeout of the call. Wait-any
++    * then ends with whichever fence signals first, of either kind, and
++    * wait-all is bounded by the timeout as a whole. A sync file that has
++    * signaled already needs no renderer sync.
++    */
++   const uint32_t native_count = sync_count;
++   for (uint32_t i = 0; i < pending_fd_count; i++) {
++      if (!sync_wait(pending_fds[i], 0)) {
++         if (waitAll == VK_FALSE)
++            goto out_temp_syncs_fini;
++         continue;
++      }
++      if (errno != ETIME) {
++         result = VK_ERROR_DEVICE_LOST;
++         goto out_temp_syncs_fini;
++      }
++
++      struct vn_renderer_sync *temp;
++      if (vn_renderer_sync_create_from_syncobj(dev->renderer, pending_fds[i],
++                                               true, &temp) != VK_SUCCESS) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto out_temp_syncs_fini;
++      }
++
++      /* a sync made from a sync file holds a plain fence, not a point */
++      syncs[sync_count] = temp;
++      sync_vals[sync_count] = 0;
++      sync_count++;
++   }
++
++   if (sync_count) {
++      const struct vn_renderer_wait wait = {
++         .wait_any = waitAll == VK_FALSE,
++         .timeout = timeout,
++         .syncs = syncs,
++         .sync_values = sync_vals,
++         .sync_count = sync_count,
++      };
++      result = vn_renderer_wait(dev->renderer, &wait);
++   }
+ 
+-   const struct vn_renderer_wait wait = {
+-      .wait_any = waitAll == VK_FALSE,
+-      .timeout = timeout,
+-      .syncs = syncs,
+-      .sync_values = sync_vals,
+-      .sync_count = sync_count,
+-   };
+-   result = vn_renderer_wait(dev->renderer, &wait);
++out_temp_syncs_fini:
++   for (uint32_t i = native_count; i < sync_count; i++)
++      vn_renderer_sync_destroy(dev->renderer, syncs[i]);
+ 
+ out_stack_arr_fini:
++   STACK_ARRAY_FINISH(pending_fds);
+    STACK_ARRAY_FINISH(sync_vals);
+    STACK_ARRAY_FINISH(syncs);
+ 

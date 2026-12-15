@@ -72,6 +72,7 @@ constexpr std::uint64_t playingPerWindow = 10;
 constexpr double nominalRate = 48000.0 / frames;
 // The sink asks about other apps' audio once a second.
 constexpr auto recoveryLimit = 2500ms;
+constexpr auto earlyRetryLimit = uml::audio::routeRetryInterval - 200ms;
 
 int failures = 0;
 
@@ -129,10 +130,15 @@ std::atomic<std::uint64_t> playsMade {};
 // at the moment it was played: sound that renders before a pause that
 // follows the play at once.
 std::atomic<std::uint64_t> mostQueuedAtPlay {};
+std::atomic<bool> watchHeldScheduling {};
+std::atomic<std::uint64_t> heldPeriodsScheduled {};
+std::atomic<std::uint64_t> heldPeriodsScheduledWhilePlaying {};
 std::mutex queuedLock;
 const char queuedKey = 0;
-// Run once, right after an engine started: the route goes with the start.
+// Run once, right after an engine started.
 std::atomic<void (*)(AVAudioEngine*)> afterStart {};
+std::atomic<bool> insideRetryEngineStart {};
+std::atomic<bool> letRetryEngineFinish {};
 std::mutex enginesLock;
 NSHashTable<AVAudioEngine*>* engines =
     [NSHashTable weakObjectsHashTable];
@@ -564,7 +570,13 @@ void installHooks()
             AVAudioPlayerNodeCompletionCallbackType type,
             AVAudioNodeCompletionHandler handler) {
           ++scheduledPeriods;
-          {
+          // The retry's short silence probe is never part of the guest tail.
+          if (buffer.frameLength == frames) {
+              if (watchHeldScheduling) {
+                  ++heldPeriodsScheduled;
+                  if ([static_cast<AVAudioPlayerNode*>(player) isPlaying])
+                      ++heldPeriodsScheduledWhilePlaying;
+              }
               const std::lock_guard guard(queuedLock);
               setQueued(player, queuedOn(player) + 1);
           }
@@ -3782,7 +3794,10 @@ void aStartThatRaisesAfterAWaitEndsTheWaitAndStopsTheOutput()
         return;
     }
     playsToRaise = 1;
-    check(stream.resume(), "the start that finds the wait ends it");
+    check(stream.resume(), "the start requests a retry of the wait");
+    check(untilSaid(stream, lines, "Audio output unavailable", 1,
+              uml::audio::routeRetryInterval) && playsToRaise.load() == 0,
+        "the early retry consumes the exception and ends the wait");
     playsToRaise = 0;
     check(!anEngineRuns(),
         "an output that raised is stopped, not left to run under the sound "
@@ -3849,12 +3864,14 @@ void aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer()
     }
     mostQueuedAtPlay = 0;
     const auto played = playsMade.load();
-    check(stream.resume(), "the start finds the wait and ends it");
+    check(stream.resume(), "the start requests a retry under the hold");
+    const bool resumed = untilSaid(stream, lines, "Audio resumed after", 1,
+        uml::audio::routeRetryInterval);
     check(playsMade.load() > played, "its player plays");
     check(mostQueuedAtPlay.load() == 0,
         "no period is on the player when it plays under the hold",
         std::to_string(mostQueuedAtPlay.load()) + " periods");
-    check(StderrCapture::count(lines.peek(), "Audio resumed after") == 1,
+    check(resumed && StderrCapture::count(lines.peek(), "Audio resumed after") == 1,
         "the wait ends once, with its line", lines.peek());
     stream.hold(false);
     const auto seen = stream.window(300ms, 800ms);
@@ -3877,8 +3894,16 @@ void aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine()
         (void)lines.finish();
         return;
     }
+    // Fail the play during hand-back, after the worker's probe played.
+    playsToPass = 1;
     playsToFail = 1;
-    check(stream.resume(), "the start finds the wait and ends it");
+    check(stream.resume(), "the start requests a retry whose hand-back fails");
+    const auto deadline = std::chrono::steady_clock::now() + earlyRetryLimit;
+    while ((playsToFail.load() != 0 || anEngineRuns()) &&
+        std::chrono::steady_clock::now() < deadline)
+        stream.pump(10ms);
+    check(playsToFail.load() == 0, "the early retry consumes the failed play");
+    playsToPass = 0;
     playsToFail = 0;
     check(!anEngineRuns(),
         "the engine under a player that would not play is stopped");
@@ -3889,6 +3914,151 @@ void aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine()
         std::to_string(polled.count()) + " ms");
     const auto seen = stream.window(300ms, 800ms);
     check(seen.playing(), "and the stream plays", seen.text());
+    stream.close();
+    (void)lines.finish();
+}
+
+void aSecondStartPreservesTheHealthyQueuedTail()
+{
+    routeComesBack();
+    otherAudioPlaying = false;
+    Stream stream;
+    check(stream.open(cushionPeriods), "the output opens with a queued tail");
+    stream.hold(true);
+    stream.pump(100ms);
+    const auto played = playsMade.load();
+    const auto taken = activations.load();
+    check(stream.resume(), "the healthy output accepts a second START");
+    check(playsMade.load() == played && activations.load() == taken,
+        "a healthy second START adds no play or activation");
+    stream.hold(false);
+    const auto seen = stream.window(300ms, 600ms);
+    check(seen.playing(), "the healthy tail continues playing", seen.text());
+    stream.close();
+}
+
+void aStartInARestartWaitYieldsToOtherAudioAndKeepsTheDeadline()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (leaveACushionStreamWaiting(stream, lines, false,
+            "the stream opens before START competes with another app")) {
+        otherAudioPlaying = true;
+        stream.idle(uml::audio::routeWaitLimit - 2s);
+        const auto taken = activations.load();
+        check(stream.resume(), "START is accepted with another app playing");
+        stream.pump(200ms);
+        check(activations.load() == taken && !anEngineRuns(),
+            "START leaves the other app alone and the output halted");
+        check(StderrCapture::count(lines.peek(), waitForRestart) == 1 &&
+                StderrCapture::count(lines.peek(), "Audio resumed after") == 0,
+            "START leaves the existing restart wait in force", lines.peek());
+        check(untilSaid(stream, lines, "the output did not restart in time", 1, 3s),
+            "START keeps the restart wait's first deadline", lines.peek());
+    }
+    stream.close();
+    otherAudioPlaying = false;
+    (void)lines.finish();
+}
+
+void aStartLeavesAnInFlightRetryToItsHandback()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (leaveACushionStreamWaiting(stream, lines, false,
+            "the stream opens before START overlaps the retry worker")) {
+        insideRetryEngineStart = false;
+        letRetryEngineFinish = false;
+        afterStart = [](AVAudioEngine*) {
+            insideRetryEngineStart = true;
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (!letRetryEngineFinish &&
+                std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(1ms);
+        };
+        const auto untilWorker = std::chrono::steady_clock::now() + 3s;
+        while (!insideRetryEngineStart &&
+            std::chrono::steady_clock::now() < untilWorker)
+            stream.pump(10ms);
+        const auto played = playsMade.load();
+        const auto taken = activations.load();
+        const bool inFlight = insideRetryEngineStart.load();
+        check(inFlight, "the scheduled retry is inside engine bring-up");
+        if (inFlight) {
+            std::atomic<bool> returned {};
+            bool started = false;
+            std::thread start([&] {
+                started = stream.resume();
+                returned = true;
+            });
+            const auto untilReturn = std::chrono::steady_clock::now() + 1s;
+            while (!returned && std::chrono::steady_clock::now() < untilReturn)
+                std::this_thread::sleep_for(1ms);
+            check(returned, "START returns before the retry worker finishes");
+            otherAudioPlaying = true;
+            postInterruptionBegan();
+            letRetryEngineFinish = true;
+            start.join();
+            check(started, "the in-flight START is accepted");
+            stream.pump(1500ms);
+            check(playsMade.load() == played + 1 && activations.load() == taken,
+                "the in-flight START adds no second bring-up");
+            check(!anEngineRuns(),
+                "the interruption overtakes hand-back and halts the worker's engine");
+        }
+        letRetryEngineFinish = true;
+        afterStart = nullptr;
+    }
+    stream.close();
+    otherAudioPlaying = false;
+    (void)lines.finish();
+}
+
+void aHeldStartLeavesAQueuedInterruptionEndToTheDevice()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (leaveACushionStreamWaiting(stream, lines, true,
+            "the stream opens with held sound before a queued interruption end")) {
+        mostQueuedAtPlay = 0;
+        heldPeriodsScheduled = 0;
+        heldPeriodsScheduledWhilePlaying = 0;
+        watchHeldScheduling = true;
+        postInterruptionBegan();
+        postInterruptionEnded(true);
+        check(stream.resume(), "START is accepted with the interruption end queued");
+        const bool resumed = untilSaid(stream, lines, "Audio resumed after", 1, 3s);
+        watchHeldScheduling = false;
+        check(resumed && mostQueuedAtPlay.load() == 0 &&
+                heldPeriodsScheduled.load() != 0 &&
+                heldPeriodsScheduledWhilePlaying.load() == 0,
+            "the queued interruption end hands back held sound after play and pause");
+        stream.hold(false);
+        const auto seen = stream.window(300ms, 600ms);
+        check(seen.playing(), "the held sound plays when let go", seen.text());
+    }
+    stream.close();
+    (void)lines.finish();
+}
+
+void aStartMakesAnUncontestedRestartWaitRetryEarly()
+{
+    StderrCapture lines;
+    Stream stream;
+    if (leaveACushionStreamWaiting(stream, lines, false,
+            "the stream opens before START asks for an early retry")) {
+        const auto began = std::chrono::steady_clock::now();
+        const auto played = playsMade.load();
+        check(stream.resume(), "START is accepted in the restart wait");
+        check(playsMade.load() == played && !anEngineRuns(),
+            "START leaves bring-up to the device's retry");
+        const auto polled = stream.untilOutputPlayed(earlyRetryLimit);
+        const auto elapsed = std::chrono::steady_clock::now() - began;
+        check(polled < earlyRetryLimit && elapsed < earlyRetryLimit,
+            "guest sound returns before the ordinary retry poll",
+            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                elapsed).count()) + " ms");
+    }
     stream.close();
     (void)lines.finish();
 }
@@ -3955,6 +4125,11 @@ int main(int argc, char** argv)
         {"anInterruptionThatBeganDuringTheHandbackStopsTheOutputTheThreadStarted", anInterruptionThatBeganDuringTheHandbackStopsTheOutputTheThreadStarted},
         {"aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer", aStartThatEndsAWaitUnderTheHoldHandsBackToAPausedPlayer},
         {"aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine", aStartThatEndsAWaitAndFailsKeepsTheWaitAndStopsTheEngine},
+        {"aSecondStartPreservesTheHealthyQueuedTail", aSecondStartPreservesTheHealthyQueuedTail},
+        {"aStartInARestartWaitYieldsToOtherAudioAndKeepsTheDeadline", aStartInARestartWaitYieldsToOtherAudioAndKeepsTheDeadline},
+        {"aStartLeavesAnInFlightRetryToItsHandback", aStartLeavesAnInFlightRetryToItsHandback},
+        {"aHeldStartLeavesAQueuedInterruptionEndToTheDevice", aHeldStartLeavesAQueuedInterruptionEndToTheDevice},
+        {"aStartMakesAnUncontestedRestartWaitRetryEarly", aStartMakesAnUncontestedRestartWaitRetryEarly},
     };
     @autoreleasepool {
         installHooks();

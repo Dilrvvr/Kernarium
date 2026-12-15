@@ -22,12 +22,19 @@ def guest_base(topic: Path, metadata: dict[str, str]) -> str:
     guest_tree = metadata["MESA_VENUS_GUEST_TREE"]
     commit = run("git", "rev-parse", "HEAD", cwd=topic, error=RegenerationError)
     for _ in range(64):
-        if run(
-            "git", "rev-parse", f"{commit}^{{tree}}", cwd=topic, error=RegenerationError
-        ) == guest_tree:
+        if (
+            run("git", "rev-parse", f"{commit}^{{tree}}", cwd=topic, error=RegenerationError)
+            == guest_tree
+        ):
             return commit
         parents = run(
-            "git", "rev-list", "--parents", "-n", "1", commit, cwd=topic,
+            "git",
+            "rev-list",
+            "--parents",
+            "-n",
+            "1",
+            commit,
+            cwd=topic,
             error=RegenerationError,
         ).split()
         if len(parents) != 2:

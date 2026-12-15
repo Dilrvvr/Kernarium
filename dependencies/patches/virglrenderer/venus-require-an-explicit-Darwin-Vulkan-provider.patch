@@ -10,7 +10,7 @@ Subject: [PATCH] venus: require an explicit Darwin Vulkan provider
  3 files changed, 31 insertions(+), 3 deletions(-)
 
 diff --git a/meson.build b/meson.build
-index 755fa0fa2e846669da2f8fae51d49267c72c39bc..5f8c9e66d49b2275acb2ab8ccaa78bba39ab51ba 100644
+index 99c74af4eb200f2ec0c34b95196922330b266909..2bdb6fc7e9358b072e5c85ee2250010a63607f8c 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -396,6 +396,16 @@ if with_venus

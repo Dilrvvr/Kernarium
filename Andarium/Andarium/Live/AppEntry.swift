@@ -2,7 +2,7 @@
 
 import AndariumCore
 import Foundation
-import Metal
+import GuestHostCore
 import os
 import TipKit
 import UIKit
@@ -12,10 +12,27 @@ import UIKit
 /// environment (`Andarium/README.md#automation`).
 struct AppEntry {
     var overrides: LaunchOverrides
+    #if !NO_JIT
+    private let jitDisplayFrame = JitDisplayFrame()
+    #endif
+
+    @MainActor func attachJitDisplay(to window: UIWindow) {
+        #if !NO_JIT
+        jitDisplayFrame.window = window
+        #endif
+    }
     /// Whether this launch is the person's own, the only kind that announces
     /// the release notes with the ribbon and keeps their record. A launch
     /// that builds an entry without `fromArguments`, as a test does, is not.
     var announcesWhatsNew = false
+    /// The virtual machine this launch runs: the ordinary one, which is
+    /// `Library/Guest/`, one the person made (`VirtualMachineStore`), or a
+    /// harness's isolated instance. Fixed when the process starts.
+    var target = VirtualMachineTarget.ordinary
+    /// The folder of the person's virtual machines, for a launch that offers
+    /// the switcher: the person's own, with no instance. A harness, a test and
+    /// a probe launch has none, and runs the ordinary virtual machine.
+    var machineStore: VirtualMachineStore?
     /// The build this launch runs (`CFBundleVersion`); nil when the bundle
     /// states none as a number.
     var build = AppEntry.bundleBuild()
@@ -25,25 +42,155 @@ struct AppEntry {
     /// The live application opens no screen directly.
     var hints: ScreenHints { ScreenHints() }
 
-    static func fromArguments() -> AppEntry {
-        let info = ProcessInfo.processInfo
-        var overrides = LaunchOverrides(
-            environment: info.environment,
-            processorCount: GuestProcessorLimit.vCPUs(physicalProcessorCount: info.activeProcessorCount)
-        )
-        // The Screen area this run starts with, as the preview's `-screenArea` states it; the stored choice stays.
-        if overrides.screenArea == nil {
-            overrides.screenArea = UserDefaults.standard.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
-        }
-        return AppEntry(
-            overrides: overrides,
-            announcesWhatsNew: Self.isPersonsLaunch(overrides: overrides, environment: info.environment)
-        )
+    /// What the arguments, the environment and the choice for the next start
+    /// say this launch is.
+    struct Resolution: @unchecked Sendable {
+        var overrides: LaunchOverrides
+        var isPersonsLaunch: Bool
+        var target: VirtualMachineTarget
+        var machineStore: VirtualMachineStore?
     }
 
-    /// The adb key of the guest this launch runs.
+    /// Reads the launch once. Only a person's own launch without an instance
+    /// reads the choice for the next start and offers the switcher; a harness
+    /// launch, with or without an instance, never reads or changes it, and an
+    /// erase it asks for is of the ordinary virtual machine.
+    static func resolve(
+        environment: [String: String], defaults: UserDefaults, store: VirtualMachineStore?,
+        processorCount: Int
+    ) -> Resolution {
+        var overrides = LaunchOverrides(environment: environment, processorCount: processorCount)
+        // The Screen area this run starts with, as the preview's `-screenArea` states it; the stored choice stays.
+        if overrides.screenArea == nil {
+            overrides.screenArea = defaults.string(forKey: "screenArea").flatMap { ScreenArea(rawValue: $0) }
+        }
+        let persons = isPersonsLaunch(overrides: overrides, environment: environment)
+        // The one predicate for a launch that reads the choice and offers the switcher.
+        let reads = readsSavedChoice(overrides: overrides, environment: environment)
+        let target = VirtualMachineTarget.resolve(
+            instance: overrides.instance, isPersonsLaunch: reads, store: store,
+            choice: VirtualMachineChoice(defaults: defaults))
+        return Resolution(
+            overrides: overrides, isPersonsLaunch: persons, target: target,
+            machineStore: reads && overrides.instance == nil ? store : nil)
+    }
+
+    /// This process's launch, read once and for all: the entry, the cache the
+    /// Shortcuts queries read (`hubLocation`) and the model agree on the
+    /// virtual machine, though the system may ask the queries first. Read on
+    /// the main actor, where the launch's rules live.
+    private static var resolvedForProcess: Resolution?
+
+    private static func processResolution() -> Resolution {
+        if let resolved = resolvedForProcess { return resolved }
+        let info = ProcessInfo.processInfo
+        let resolved = resolve(
+            environment: info.environment, defaults: .standard, store: VirtualMachineStore.standard(),
+            processorCount: GuestProcessorLimit.vCPUs(physicalProcessorCount: info.activeProcessorCount))
+        resolvedForProcess = resolved
+        return resolved
+    }
+
+    static func fromArguments() -> AppEntry {
+        entry(for: processResolution())
+    }
+
+    /// The entry of a launch with these inputs, for a test that runs the real
+    /// resolution on a folder and a defaults database of its own.
+    static func fromArguments(
+        environment: [String: String], defaults: UserDefaults, store: VirtualMachineStore?
+    ) -> AppEntry {
+        var entry = entry(for: resolve(
+            environment: environment, defaults: defaults, store: store,
+            processorCount: GuestProcessorLimit.vCPUs(physicalProcessorCount: ProcessInfo.processInfo.activeProcessorCount)))
+        entry.defaults = defaults
+        return entry
+    }
+
+    private static func entry(for resolution: Resolution) -> AppEntry {
+        AppEntry(
+            overrides: resolution.overrides, announcesWhatsNew: resolution.isPersonsLaunch,
+            target: resolution.target, machineStore: resolution.machineStore)
+    }
+
+    /// Where the cache of Android's apps is and which virtual machine it
+    /// belongs to, for the hub's first use: a Shortcuts query can reach it
+    /// before any model exists.
+    nonisolated static func hubLocation() -> AndroidAppsHub.Location {
+        // A query the system runs reaches here on any thread; the launch is read once, on the main thread.
+        let target = Thread.isMainThread
+            ? MainActor.assumeIsolated { processResolution().target }
+            : DispatchQueue.main.sync { MainActor.assumeIsolated { processResolution().target } }
+        return hubLocation(for: target)
+    }
+
+    /// The cache and owner of the apps of the virtual machine `target` runs.
+    nonisolated static func hubLocation(for target: VirtualMachineTarget) -> AndroidAppsHub.Location {
+        switch target {
+        case let .named(machine):
+            AndroidAppsHub.Location(directory: appsDirectory(in: machine.directory), owner: machine.id)
+        case let .isolated(instance):
+            AndroidAppsHub.Location(
+                directory: appsDirectory(in: guestDirectory(instance: instance)), owner: nil, isolated: true)
+        case .ordinary:
+            AndroidAppsHub.Location(directory: AndroidAppsHub.defaultDirectory(), owner: nil)
+        }
+    }
+
+    /// The list of Android's apps a virtual machine keeps beside its disks.
+    nonisolated static func appsDirectory(in directory: URL) -> URL {
+        directory.appendingPathComponent("AndroidApps", isDirectory: true)
+    }
+
+    /// The adb key of the guest this launch runs: each virtual machine
+    /// authorizes with its own, and an isolated instance has one of its own.
     var adbKeyStore: AdbKeyStore {
+        if let id = target.machineID { return Self.machineKeyStore(id) }
         return AdbKeyStore(instance: overrides.instance)
+    }
+
+    /// A virtual machine's own adb key. The ordinary one keeps the key main has.
+    static func machineKeyStore(_ id: VirtualMachineID) -> AdbKeyStore {
+        AdbKeyStore(tag: "\(AdbKeyStore.defaultTag).machine.\(id.rawValue)")
+    }
+
+    /// What a deleted virtual machine leaves outside its folder: its adb key
+    /// and its remembered text-message sender. False where the key could not be
+    /// removed, which the next start tries again.
+    static func forgetMachine(_ id: VirtualMachineID, defaults: UserDefaults = .standard) -> Bool {
+        GuestSms.SenderMemory(defaults: defaults, owner: id).forget()
+        return machineKeyStore(id).delete()
+    }
+
+    /// The folder of the guest this launch runs.
+    var guestFolder: URL {
+        if case let .named(machine) = target { return machine.directory }
+        return Self.guestDirectory(instance: overrides.instance)
+    }
+
+    /// The switcher Home shows, for a launch that offers it. A start removes the
+    /// empty folder a kill left between making a virtual machine's folder and
+    /// its record, and finishes, off the main actor, the deletes an earlier
+    /// process left half done (`VirtualMachineSwitcher.finishPendingDeletes`);
+    /// a step that still fails is tried again at the next start.
+    @MainActor
+    func makeSwitcher(
+        for model: AppModel, freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() }
+    ) -> VirtualMachineSwitcher? {
+        guard let store = machineStore else { return nil }
+        let defaults = defaults
+        let forget: @Sendable (VirtualMachineID) -> Bool = { Self.forgetMachine($0, defaults: defaults) }
+        // Nothing is in such a folder, so this is quick; it runs before anything can make a folder.
+        store.removeEmptyUnclaimedFolders()
+        let named: VirtualMachine? = if case let .named(machine) = target { machine } else { nil }
+        let switcher = VirtualMachineSwitcher(
+            store: store, choice: VirtualMachineChoice(defaults: defaults), inUse: named, forget: forget)
+        switcher.storageChanged = { [weak model] in model?.host.freeStorageBytes = freeSpace() }
+        model.profiles.source = FolderProfileSnapshots { machine in
+            machine.map { store.directory(of: $0) } ?? Self.guestDirectory()
+        }
+        switcher.finishPendingDeletes()
+        return switcher
     }
 
     func configureTips() {
@@ -66,9 +213,12 @@ struct AppEntry {
     /// `freeSpace` is the space a run watches: the application's own reading
     /// (`freeStorageBytes`) unless a test supplies another.
     /// `environment` is the launch's unless a test supplies another.
+    /// `packagedKernel` is the release of the kernel the application carries
+    /// unless a test states another.
     func makeModel(
         freeSpace: @escaping @Sendable () -> UInt64 = { AppEntry.freeStorageBytes() },
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        packagedKernel: String? = AppEntry.packagedKernel
     ) -> AppModel {
         let launch = overrides
         let bundle = Bundle.main
@@ -91,7 +241,7 @@ struct AppEntry {
         if let systemFolder {
             do {
                 let manifest = try Data(contentsOf: systemFolder.appendingPathComponent(SystemFolder.manifest))
-                system = try SystemInfo(manifest: manifest, appVersion: version)
+                system = try SystemInfo(manifest: manifest, appVersion: version, packagedKernel: packagedKernel)
                 carried = try SystemFolder.release(in: systemFolder)
             } catch {
                 problem = String(localized: "This copy of Andarium does not carry a usable system: \(error.localizedDescription)")
@@ -100,10 +250,13 @@ struct AppEntry {
             problem = String(localized: "This copy of Andarium does not carry a system.")
         }
 
-        let locations = GuestLocations(directory: Self.guestDirectory(instance: launch.instance))
-        // An isolated test guest keeps its own list of Android's apps, beside its disks.
-        if launch.instance != nil {
-            AndroidAppsHub.shared.configure(directory: locations.directory.appendingPathComponent("AndroidApps", isDirectory: true))
+        let locations = GuestLocations(directory: guestFolder)
+        // An isolated test guest, and a virtual machine of the person's, keep
+        // their own list of Android's apps beside their disks.
+        if launch.instance != nil || target.machineID != nil {
+            AndroidAppsHub.shared.configure(
+                directory: Self.appsDirectory(in: locations.directory), owner: target.machineID,
+                isolated: launch.instance != nil)
         }
         let storage = TwoDiskStorage(
             locations: locations,
@@ -139,16 +292,21 @@ struct AppEntry {
             guest: guest, host: host, system: system, capabilities: Capabilities.device,
             createRequirementBytes: storage.createRequirementBytes
         )
+        if let id = target.machineID { model.smsSender = GuestSms.SenderMemory(defaults: defaults, owner: id) }
+        model.machines = makeSwitcher(for: model)
         // An iPhone's guest follows the device's orientation; a harness launch
         // may state it for another device.
         model.followsDeviceOrientation = launch.followsDeviceOrientation
             ?? (UIDevice.current.userInterfaceIdiom == .phone)
-        #if !targetEnvironment(simulator)
+        #if !targetEnvironment(simulator) && !NO_JIT
         // A build on an iPhone or an iPad, Debug or Release, can run the guest
         // on the JIT engine when a debugger prepares its memory; the iPad app
-        // on a Mac or a Vision Pro cannot, and the Simulator is not here.
+        // on a Mac or a Vision Pro cannot, the Simulator is not here, and a
+        // build without the JIT (`NO_JIT`) has no debugger to call.
         model.jitAvailable = JitStatus.available(simulator: false, host: model.padAppHost)
-        if model.jitAvailable { model.stikDebug = .live }
+        // A build whose gate counts no attached debugger as serving (Debug
+        // without `ANDARIUM_JIT_DEBUGGER=1`) is offered no call to make.
+        if model.jitAvailable { model.stikDebug = JitDebugger().offering(.live) }
         #endif
         // The rulers offer no size the carried system's data disk would refuse.
         model.releaseMaximumGiB = storage.release.maximumGiB
@@ -190,9 +348,9 @@ struct AppEntry {
             stated: HeatLimitLaunch.stated(in: environment))
         model.heatLimitOn = heat.isOn
         model.heatLimitDecidedByLaunch = !heat.keepsChanges
-        // Home's "120 Hz" is the person's last choice, off at first, unless the
-        // launch is a harness's and decides for its run alone
-        // (`HighRefreshPreference`).
+        // The Display sheet's "120 Hz" is the person's last choice, off at
+        // first, unless the launch is a harness's and decides for its run
+        // alone (`HighRefreshPreference`).
         let refresh = HighRefreshPreference().launch(
             automated: !launch.isEmpty || ThermalOverride.stated(in: environment) != nil,
             stated: HighRefreshLaunch.stated(in: environment))
@@ -216,18 +374,25 @@ struct AppEntry {
         model.backgroundModes = BackgroundModesLaunch.availability(in: environment)
         model.bluetoothLE = BluetoothLELaunch.availability(in: environment)
 
-        let markerDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
-        let marker = PauseMarker(url: markerDirectory.appendingPathComponent("pause.json"))
+        // What a run leaves for the next launch to read (the pause and edges
+        // markers, the session and start records and their copies) belongs to
+        // the virtual machine that ran: another's launch never ends, reports
+        // or repairs a run it did not make. MetricKit's reports and the
+        // camera's colour data are the install's, whichever virtual machine runs.
+        let recordsDirectory = Self.recordsDirectory(
+            instance: launch.instance, machine: target.machineID, guestFolder: locations.directory)
+        let installDirectory = launch.instance == nil ? Self.supportDirectory() : locations.directory
+        let marker = PauseMarker(url: recordsDirectory.appendingPathComponent("pause.json"))
         let closedInBackground = marker.consume()
         if closedInBackground, guest != nil {
             model.notice = .closedInBackground
             print("Andarium: the previous process ended out of the foreground; the guest starts again from boot")
         }
-        // The session records and MetricKit's reports live beside the marker.
-        let sessionRecord = markerDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
+        let sessionRecord = recordsDirectory.appendingPathComponent(BugReportAttachments.sessionRecord)
         model.adoptDiagnostics(
-            in: markerDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground)
-        ExitReports.shared.start(keepingIn: markerDirectory)
+            in: recordsDirectory, containers: Self.containerPaths(), endedOutOfForeground: closedInBackground,
+            metricKit: installDirectory)
+        ExitReports.shared.start(keepingIn: installDirectory)
         if carried != nil {
             // A harness launch of an isolated instance may state the free space.
             let watched = launch.instance == nil
@@ -237,7 +402,7 @@ struct AppEntry {
             }
             // The colour data's folder: the boot reads it and the planner asks the runtime
             // about it, and the planner's figure is the boot's only while they are one value.
-            let calibration = markerDirectory.appendingPathComponent("Camera", isDirectory: true)
+            let calibration = installDirectory.appendingPathComponent("Camera", isDirectory: true)
             let runtime = LiveRuntime(
                 model: model, storage: storage, marker: marker, keyStore: adbKeyStore,
                 sessionRecord: sessionRecord,
@@ -254,10 +419,17 @@ struct AppEntry {
             model.releaseTakesEdgesAtBoot = carried?.bootOptions.edges == true
             // The boot that told it and did not reach Android's completion is remembered across a relaunch.
             model.edgesBootMarker = model.releaseTakesEdgesAtBoot
-                ? PauseMarker(url: markerDirectory.appendingPathComponent("edges-boot.json")) : nil
+                ? PauseMarker(url: recordsDirectory.appendingPathComponent("edges-boot.json")) : nil
             // Home shows the Bluetooth row only in a build that has it, for a release that names it, in a launch that
             // offers Bluetooth LE (`AppModel.bluetoothOffered`).
             model.bluetoothReleaseOffers = BluetoothFeature.offered(byRelease: runtime.bluetoothOffered)
+            // Only a release that names the clipboard gives a run its bridge (`AppModel.clipboardOffered`).
+            runtime.clipboardOffered = carried?.bootOptions.clipboard == true
+            runtime.speechOffered = system.supportsHostSpeech
+            if Self.isPersonsLaunch(overrides: launch, environment: environment) {
+                runtime.observeSpeechCheck(appVersion: version)
+            }
+            model.clipboardOffered = runtime.clipboardOffered
             model.driver = runtime
             // A start with root that the last session's record shows ended
             // before Android booted was found before there was a driver.
@@ -276,19 +448,26 @@ struct AppEntry {
             model.location?.refresh()
             model.camera?.refresh()
             model.bluetooth?.refresh()
-            // A debugger attached at launch (StikDebug) is asked at once for
-            // what the JIT needs: it spins until it is served, and the system
-            // ends it within a minute. A guest the launch is about to make is
-            // the one the memory is prepared for.
+            #if !NO_JIT
+            // A guest the launch is about to make is the one the debugger
+            // prepares for once the first screen has rendered.
             let offered = Self.launchGuest(launch, on: model)
-            model.prepareJitIfAttached(
-                standard: JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores),
-                replacingGuest: launch.erase)
+            let shape = JitShape(memoryMiB: offered.memoryMiB, processorCount: offered.cores)
+            model.jitCoordinator.deferLaunchPreparation(
+                standard: shape, waitForFrame: jitDisplayFrame.wait
+            ) { [weak model] in
+                guard let model, model.phase == .home else { return }
+                model.prepareJitIfAttached(replacingGuest: launch.erase)
+            }
+            #endif
         }
+        stateUpdateSource(on: model)
         announceWhatsNew(
             on: model, hasGuest: guest != nil, vCPUs: guest?.cores ?? host.processorCount)
         model.appUpdate = makeAppUpdate(on: model)
-        model.alert = problem.map { AppAlert(title: String(localized: "Andarium is incomplete"), message: $0) }
+        if let problem {
+            model.alert = AppAlert(title: String(localized: "Andarium is incomplete"), message: problem)
+        }
         return model
     }
 
@@ -435,6 +614,10 @@ struct AppEntry {
         (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { Int($0) }
     }
 
+    /// The release of the kernel inside the runtime framework this build
+    /// embeds, read once: nil where it cannot be read.
+    nonisolated static let packagedKernel = PackagedKernel.release(inFrameworks: Bundle.main.privateFrameworksURL)
+
     private static func appVersion(_ bundle: Bundle) -> String {
         let short = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
@@ -445,7 +628,7 @@ struct AppEntry {
     /// that cannot carry a space, so the guest does not live in `Application
     /// Support`; the library directory's name is safe on a device and on a Mac.
     /// A harness launch's isolated `instance` lives beside it.
-    static func guestDirectory(instance: String? = nil) -> URL {
+    nonisolated static func guestDirectory(instance: String? = nil) -> URL {
         let library = (try? FileManager.default.url(
             for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )) ?? FileManager.default.temporaryDirectory
@@ -465,6 +648,14 @@ struct AppEntry {
             Bundle.main.bundleURL.deletingLastPathComponent().path,
             FileManager.default.temporaryDirectory.path,
         ]
+    }
+
+    /// Where the records of one virtual machine's runs are kept: `Application
+    /// Support/` for the ordinary one, as earlier versions kept them (so a
+    /// record from before there were several is its own), the folder of a
+    /// named one or of an isolated instance otherwise.
+    static func recordsDirectory(instance: String?, machine: VirtualMachineID?, guestFolder: URL) -> URL {
+        instance == nil && machine == nil ? supportDirectory() : guestFolder
     }
 
     static func supportDirectory() -> URL {
@@ -503,29 +694,15 @@ struct AppEntry {
             idiom: idiom, hasHaptics: DeviceHaptics.isAvailable,
             hasCompass: MotionSensors().compassAvailable, hasCamera: (camera ?? .system).hasCamera,
             memoryEntitlements: entitlements,
-            supportsPictureInPicture: GuestPictureInPicture.isSupported
+            supportsPictureInPicture: GuestPictureInPicture.isSupported,
+            // The iPad app on a Vision Pro has the iPad's idiom and no Pencil.
+            isiOSAppOnVision: IPadAppHost.system.isiOSAppOnVision
         )
     }
 
-    /// What the loader read of the application's signing and the system's
-    /// measurements (`kernarium_runtime_loader_memory_entitlements`): not
-    /// applicable in the Simulator and on a Mac.
-    static func memoryEntitlements() -> MemoryEntitlements {
-        let read = kernarium_runtime_loader_memory_entitlements()
-        return MemoryEntitlements(
-            increasedMemoryLimit: EntitlementStatus(code: read.increased_memory_limit),
-            extendedVirtualAddressing: EntitlementStatus(code: read.extended_virtual_addressing))
-    }
+    static func memoryEntitlements() -> MemoryEntitlements { GuestHostDeviceProbe.memoryEntitlements() }
 
-    /// The guest is drawn with Metal 4 (the A14 and later). The Simulator
-    /// draws it with the CPU and has no Metal 4 device, so it always can.
-    static func drawsGuestGraphics() -> Bool {
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        return MTLCreateSystemDefaultDevice()?.supportsFamily(.metal4) ?? false
-        #endif
-    }
+    static func drawsGuestGraphics() -> Bool { GuestHostDeviceProbe.graphicsRequirement() == nil }
 
     /// The most guest RAM at each vCPU count, the default a new guest gets, the
     /// size above which iOS is likely to end the application and the host

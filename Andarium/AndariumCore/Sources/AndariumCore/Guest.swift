@@ -13,7 +13,7 @@ public enum BootKind: Hashable, Sendable {
     case normal, firstStart, upgrade, recovery, restart
 }
 
-/// The one guest Andarium keeps: Android's data with the processors, memory
+/// The guest of a virtual machine: Android's data with the processors, memory
 /// and capacity it runs with.
 public struct Guest: Equatable, Codable, Sendable {
     public var cores: Int
@@ -37,6 +37,11 @@ public struct Guest: Equatable, Codable, Sendable {
     /// never during a run. Off for a new guest and for one stored before the
     /// switch existed.
     public var bluetooth: Bool
+    /// The person's choice to copy text between the guest's clipboard and this
+    /// device's, read when the guest starts and never during a run, and only
+    /// where automatic sync is offered (`ClipboardFeature`). Off for a new guest and for one stored before the
+    /// switch existed.
+    public var clipboard: Bool
     /// The person's choice to let the guest play its haptics (Android's
     /// vibrator and haptic feedback) on this device's Taptic Engine. On for
     /// a new guest and for one stored before the switch existed. A game
@@ -52,6 +57,17 @@ public struct Guest: Equatable, Codable, Sendable {
     /// What Android does when Andarium leaves the foreground. Keeps media
     /// playing for a new guest and for one stored before the choice existed.
     public var background: BackgroundMode
+    /// The forwards from a port on this device into a port in Android
+    /// (`PortForward`), at most 16 and in the order the person made them.
+    public var portForwards: [PortForward]
+    /// The switch for all of them. On for a new guest and for one stored before
+    /// the feature existed; a record that has the list and not the switch reads
+    /// off (`PortForwardRecord`).
+    public var portForwardingOn: Bool
+    /// What the guest remembers of Android's screen reader
+    /// (`ScreenReaderChoices`): nothing for a new guest and for one stored
+    /// before the card could be declined for good.
+    public var screenReader = ScreenReaderChoices()
 
     // Measured when the guest is loaded; never stored.
 
@@ -60,14 +76,17 @@ public struct Guest: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case cores, memoryMiB, capacityGiB, pendingCapacityGiB, microphone
-        case includeInBackups, location, haptics, camera, root, background, bluetooth
+        case includeInBackups, location, haptics, camera, root, background, bluetooth, clipboard
+        case portForwards, portForwardingOn, screenReader
     }
 
     public init(
         cores: Int, memoryMiB: Int, capacityGiB: Int, pendingCapacityGiB: Int? = nil,
         microphone: Bool = false, includeInBackups: Bool = false,
         location: Bool = false, haptics: Bool = true, camera: Bool = false, root: RootState = RootState(),
-        background: BackgroundMode = .default, bluetooth: Bool = false, usedBytes: UInt64 = 0
+        background: BackgroundMode = .default, bluetooth: Bool = false, clipboard: Bool = false,
+        portForwards: [PortForward] = [], portForwardingOn: Bool = true, screenReader: ScreenReaderChoices = ScreenReaderChoices(),
+        usedBytes: UInt64 = 0
     ) {
         self.cores = cores
         self.memoryMiB = memoryMiB
@@ -76,11 +95,15 @@ public struct Guest: Equatable, Codable, Sendable {
         self.microphone = microphone
         self.location = location
         self.bluetooth = bluetooth
+        self.clipboard = clipboard
         self.haptics = haptics
         self.camera = camera
         self.root = root
         self.includeInBackups = includeInBackups
         self.background = background
+        self.portForwards = portForwards
+        self.portForwardingOn = portForwardingOn
+        self.screenReader = screenReader
         self.usedBytes = usedBytes
     }
 
@@ -93,6 +116,7 @@ public struct Guest: Equatable, Codable, Sendable {
         microphone = try values.decode(Bool.self, forKey: .microphone)
         location = try values.decodeIfPresent(Bool.self, forKey: .location) ?? false
         bluetooth = try values.decodeIfPresent(Bool.self, forKey: .bluetooth) ?? false
+        clipboard = try values.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
         includeInBackups = try values.decode(Bool.self, forKey: .includeInBackups)
         haptics = try values.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         camera = try values.decodeIfPresent(Bool.self, forKey: .camera) ?? false
@@ -101,6 +125,16 @@ public struct Guest: Equatable, Codable, Sendable {
         // know, is no choice: the guest takes the default rather than fail to
         // load.
         background = (try? values.decodeIfPresent(BackgroundMode.self, forKey: .background)) ?? .default
+        // The forwards are read entry by entry and the switch for all by its own
+        // rule: neither key can fail the guest's load (`PortForwardRecord`).
+        let entries = (try? values.decodeIfPresent([PortForwardRecord.Entry].self, forKey: .portForwards)) ?? nil
+        var switchValue: Bool?
+        if values.contains(.portForwardingOn) {
+            switchValue = (try? values.decode(Bool.self, forKey: .portForwardingOn)) ?? false
+        }
+        (portForwards, portForwardingOn) = PortForwardRecord.resolve(
+            entries: (entries ?? []).map(\.forward), listKeyPresent: values.contains(.portForwards), switchValue: switchValue)
+        screenReader = (try? values.decodeIfPresent(ScreenReaderChoices.self, forKey: .screenReader)) ?? ScreenReaderChoices()
     }
 
     public var usedGiB: Double { Double(usedBytes) / Double(Limits.bytesPerGiB) }
@@ -157,6 +191,9 @@ public struct Guest: Equatable, Codable, Sendable {
         // and the application's memory of them goes.
         guest.root.attention = nil
         guest.root.dataDiskReplaced()
+        // The data held the screen reader the person installed: the choices
+        // about it go with it.
+        guest.screenReader = ScreenReaderChoices()
         return guest
     }
 

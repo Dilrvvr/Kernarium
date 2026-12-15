@@ -505,6 +505,9 @@ private:
              * the packet's configuration begins, and what precedes it cannot
              * affect any frame after it. libvpx too shows a packet's last
              * frame and no other. */
+            /* Only a key frame changes the stream's size and configuration
+             * here: an intra-only frame that states a different picture size
+             * is not supported. */
             std::optional<std::size_t> keyAt;
             for (std::size_t i = 0; i < parsed->frames.size(); ++i)
                 if (parsed->frames[i].key) keyAt = i;

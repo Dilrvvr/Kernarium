@@ -75,8 +75,25 @@ namespace uml::emulator::tests {
 	      expected.exclusive_value == actual.exclusive_value &&
 	      expected.exclusive_value2 == actual.exclusive_value2 &&
 	      expected.exclusive_version == actual.exclusive_version &&
-	      expected.exclusive_size == actual.exclusive_size))
-		return std::string{"exclusive monitor"};
+	      expected.exclusive_size == actual.exclusive_size)) {
+		std::string detail{"exclusive monitor"};
+		const auto field = [&](std::string_view name, std::uint64_t want,
+				       std::uint64_t have) {
+			if (want != have)
+				detail += " " + values(name, want, have);
+		};
+		field("address", expected.exclusive_address,
+			actual.exclusive_address);
+		field("key", expected.exclusive_key, actual.exclusive_key);
+		field("value", expected.exclusive_value,
+			actual.exclusive_value);
+		field("value2", expected.exclusive_value2,
+			actual.exclusive_value2);
+		field("version", expected.exclusive_version,
+			actual.exclusive_version);
+		field("size", expected.exclusive_size, actual.exclusive_size);
+		return detail;
+	}
 	return std::nullopt;
 }
 

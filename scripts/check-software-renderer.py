@@ -8,9 +8,10 @@ rasterizers or the LLVM that llvmpipe JITs through, and a device or macOS
 product must never fall back to either. Every Mach-O binary and static archive
 below each path is inspected:
 
-  --absent   none may define a software Gallium screen or an LLVM symbol, or
-             hold the host provider's marker string, so the product can
-             neither select the rasterizer nor JIT;
+  --absent   none may define a software Gallium screen or an LLVM symbol,
+             hold the host provider's marker string, or name the Simulator's
+             Vulkan driver in a load command, so the product can neither
+             select the rasterizer nor JIT;
   --present  at least one must define a software Gallium screen, so a
              Simulator slice that lost its rasterizer is caught.
 """
@@ -46,6 +47,9 @@ LLVM_SYMBOL = re.compile(r"^(LLVM[A-Za-z]|ZN4llvm)")
 # The host GL provider names itself with this line when it is the software
 # one (darwin/device/gpu/host_gl_provider.cpp).
 PROVIDER_MARKER = b"Virgl software rasterizer provider"
+# The install name of lavapipe, the Simulator's Vulkan driver, which runs on
+# llvmpipe's rasterizer and LLVM.
+VULKAN_DRIVER = "@rpath/Lavapipe.framework/Lavapipe"
 NM_TIMEOUT_SECONDS = 300
 
 
@@ -92,12 +96,36 @@ def screens(path: Path, nm: list[str]) -> tuple[list[str], list[str]] | str:
     return found, llvm
 
 
+def names_vulkan_driver(path: Path, otool: list[str]) -> bool | str:
+    """Whether a load command of the binary names the Simulator's Vulkan
+    driver, as a library it loads or as its own name, or otool's failure. An
+    archive's objects have no such command."""
+    listed = subprocess.run(
+        [*otool, "-L", str(path)],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        timeout=NM_TIMEOUT_SECONDS,
+    )
+    if listed.returncode != 0:
+        return f"{path}: otool failed: {listed.stderr.strip()}"
+    return any(line.split()[:1] == [VULKAN_DRIVER] for line in listed.stdout.splitlines())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--nm",
         default="xcrun nm",
         help="nm command that lists Mach-O files and archives",
+    )
+    parser.add_argument(
+        "--otool",
+        default="xcrun otool",
+        help="otool command that lists a Mach-O file's libraries",
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--absent", action="store_true")
@@ -106,6 +134,7 @@ def main() -> int:
     arguments = parser.parse_args()
 
     nm = arguments.nm.split()
+    otool = arguments.otool.split()
     checked = 0
     carriers = 0
     failures = []
@@ -128,18 +157,21 @@ def main() -> int:
                 carriers += 1
             if arguments.absent:
                 if defined:
-                    failures.append(
-                        f"{path}: defines the software renderer's "
-                        f"{defined[0]}")
+                    failures.append(f"{path}: defines the software renderer's {defined[0]}")
                 if llvm:
                     failures.append(f"{path}: defines the LLVM symbol {llvm[0]}")
                 if marked:
-                    failures.append(
-                        f"{path}: holds the software provider's marker")
+                    failures.append(f"{path}: holds the software provider's marker")
+                named = names_vulkan_driver(path, otool)
+                if isinstance(named, str):
+                    failures.append(named)
+                elif named:
+                    failures.append(f"{path}: its load commands name {VULKAN_DRIVER}")
     if arguments.present and carriers == 0 and not failures:
         failures.append(
             "no binary defines a software Gallium screen: "
-            + ", ".join(str(root) for root in arguments.paths))
+            + ", ".join(str(root) for root in arguments.paths)
+        )
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1

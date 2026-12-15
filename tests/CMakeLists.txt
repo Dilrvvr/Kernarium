@@ -14,23 +14,30 @@ endif()
 # VNC tooling smoke; the VNC client serves that smoke and the external
 # integration workflows, so either suite can use it without the other.
 if(TARGET uml_gpu_service AND UML_BUILD_TOOLING_TESTS)
-    add_executable(uml-virtio-gpu
-        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/virtio_gpu_fixture.cpp)
+    add_executable(uml-virtio-gpu ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/virtio_gpu_fixture.cpp)
     target_link_libraries(uml-virtio-gpu PRIVATE UML::GpuDevice)
-    target_include_directories(uml-virtio-gpu PRIVATE
-        ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
-    set_target_properties(uml-virtio-gpu PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+    target_include_directories(uml-virtio-gpu PRIVATE ${PROJECT_SOURCE_DIR}/darwin/device/gpu)
+    set_target_properties(
+        uml-virtio-gpu
+        PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin
+    )
 endif()
-if(TARGET uml_gpu_service AND (UML_BUILD_TOOLING_TESTS OR
-   (UML_BUILD_INTEGRATION_TESTS AND UML_ENABLE_EXTERNAL_NETWORK_TESTS)))
-    add_executable(uml-vnc-smoke-client
-        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/vnc_smoke_client.cpp)
-    target_link_libraries(uml-vnc-smoke-client PRIVATE
-        UML::ThirdPartyVncClient
-        "-framework CoreFoundation")
-    set_target_properties(uml-vnc-smoke-client PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
+if(
+    TARGET uml_gpu_service
+    AND (UML_BUILD_TOOLING_TESTS OR (UML_BUILD_INTEGRATION_TESTS AND UML_ENABLE_EXTERNAL_NETWORK_TESTS))
+)
+    add_executable(
+        uml-vnc-smoke-client
+        ${PROJECT_SOURCE_DIR}/tests/tooling/gpu/vnc_smoke_client.cpp
+    )
+    target_link_libraries(
+        uml-vnc-smoke-client
+        PRIVATE UML::ThirdPartyVncClient "-framework CoreFoundation"
+    )
+    set_target_properties(
+        uml-vnc-smoke-client
+        PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin
+    )
 endif()
 
 # Manual benchmark payloads have explicit source ownership but remain outside
@@ -44,39 +51,46 @@ if(UML_BUILD_UNIT_TESTS OR UML_BUILD_INTEGRATION_TESTS)
 endif()
 
 if(UML_BUILD_UNIT_TESTS)
-    add_library(uml_host_capabilities_test_support OBJECT
-        unit/host_capabilities_test_support.cpp)
-    target_link_libraries(uml_host_capabilities_test_support PRIVATE
-        UML::CpuContract
-        UML::PlatformContract)
-    target_include_directories(uml_host_capabilities_test_support PRIVATE
-        ${PROJECT_SOURCE_DIR}/darwin)
+    add_library(uml_host_capabilities_test_support OBJECT unit/host_capabilities_test_support.cpp)
+    target_link_libraries(
+        uml_host_capabilities_test_support
+        PRIVATE UML::CpuContract UML::PlatformContract
+    )
+    target_include_directories(
+        uml_host_capabilities_test_support
+        PRIVATE ${PROJECT_SOURCE_DIR}/darwin
+    )
     # Unit tests keep scratch files in the per-test build-tree directory that
     # uml_add_unit_test() names, instead of a host-global path.
-    add_library(uml_test_scratch_directory OBJECT
-        unit/scratch/scratch_directory.cpp)
-    target_include_directories(uml_test_scratch_directory PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit/scratch)
+    add_library(uml_test_scratch_directory OBJECT unit/scratch/scratch_directory.cpp)
+    target_include_directories(
+        uml_test_scratch_directory
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/unit/scratch
+    )
     # The require, fail and requireThrows assertions every unit test uses.
     add_library(uml_test_require INTERFACE)
-    target_include_directories(uml_test_require INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit/require)
+    target_include_directories(uml_test_require INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/unit/require)
     # One Mach VM region query for every test that inspects this task's map.
     add_library(uml_test_mach_vm_region INTERFACE)
-    target_include_directories(uml_test_mach_vm_region INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit/mach_vm)
+    target_include_directories(
+        uml_test_mach_vm_region
+        INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/unit/mach_vm
+    )
     # Change-sequence reads the tests make without an execution context. An
     # archive, so a binary that names neither helper links no MMU symbols.
-    add_library(uml_static_mmu_test_support STATIC
-        unit/static_mmu/static_mmu_test_support.cpp)
+    add_library(uml_static_mmu_test_support STATIC unit/static_mmu/static_mmu_test_support.cpp)
     target_link_libraries(uml_static_mmu_test_support PRIVATE UML::BridgeAbi)
-    target_include_directories(uml_static_mmu_test_support PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit/static_mmu)
+    target_include_directories(
+        uml_static_mmu_test_support
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/unit/static_mmu
+    )
     # The route a run would give, for white-box tests that call the runtime's
     # guest-kernel callbacks without one.
     add_library(uml_runtime_test_route INTERFACE)
-    target_include_directories(uml_runtime_test_route INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/unit/runtime)
+    target_include_directories(
+        uml_runtime_test_route
+        INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/unit/runtime
+    )
     # Unit binaries are independent consumers of the same scoped build
     # configuration as production targets; no directory-global definitions
     # are needed.
@@ -87,7 +101,8 @@ if(UML_BUILD_UNIT_TESTS)
         uml_test_mach_vm_region
         uml_static_mmu_test_support
         UML::GadgetHistogramConfiguration
-        UML::GuestPageConfiguration)
+        UML::GuestPageConfiguration
+    )
     add_subdirectory(unit)
 endif()
 
@@ -100,7 +115,11 @@ if(UML_BUILD_INTEGRATION_TESTS)
     # add themselves to this aggregate; the finalization below adds every
     # target a registered command names.
     add_custom_target(integration-test-binaries)
-    add_subdirectory(integration)
+    if(TARGET uml-darwin-android17 AND NOT TARGET uml-darwin)
+        add_subdirectory(integration/android)
+    else()
+        add_subdirectory(integration)
+    endif()
 endif()
 
 # Suite aggregates are derived from the actual target-backed CTest commands,
@@ -115,8 +134,7 @@ if(UML_BUILD_UNIT_TESTS AND UML_BUILD_GPU)
 endif()
 if(UML_BUILD_TOOLING_TESTS)
     uml_finalize_suite_binary_target(tooling tooling-test-binaries)
-    add_dependencies(tooling-test-binaries uml_arm64_instruction_corpus
-        uml_arm64_aarch32_corpus)
+    add_dependencies(tooling-test-binaries uml_arm64_instruction_corpus uml_arm64_aarch32_corpus)
     if(TARGET uml_arm64_aot_runtime)
         add_dependencies(tooling-test-binaries uml_arm64_aot_runtime)
     endif()

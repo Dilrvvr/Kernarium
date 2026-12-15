@@ -52,9 +52,11 @@ class GuestProcCommandTests(unittest.TestCase):
 
     def test_the_sections_are_read_with_their_outcomes(self) -> None:
         sources = [("/proc/a", 10), ("/proc/b", 10), ("/proc/c", 10)]
-        output = ("==> /proc/a <==\nbody a\n(read as the shell user)\n"
-                  "==> /proc/b <==\nroot body(read as root through su)\n"
-                  "==> /proc/c <==\n(not readable: denied; through su: not found)\n")
+        output = (
+            "==> /proc/a <==\nbody a\n(read as the shell user)\n"
+            "==> /proc/b <==\nroot body(read as root through su)\n"
+            "==> /proc/c <==\n(not readable: denied; through su: not found)\n"
+        )
         sections = runner.parse_sections(output, sources)
         self.assertEqual(sections["/proc/a"], ("body a\n", "(read as the shell user)"))
         self.assertEqual(sections["/proc/b"][1], "(read as root through su)")
@@ -76,15 +78,29 @@ class GuestProcCommandTests(unittest.TestCase):
             (root / "stat").chmod(0)
             try:
                 swapped = command.replace("/proc/timer_list", str(root / "timer_list")).replace(
-                    "/proc/stat", str(root / "stat"))
+                    "/proc/stat", str(root / "stat")
+                )
                 result = subprocess.run(
-                    ["/bin/sh", "-c", swapped], env={"PATH": f"{bin_directory}:/usr/bin:/bin"},
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
+                    ["/bin/sh", "-c", swapped],
+                    env={"PATH": f"{bin_directory}:/usr/bin:/bin"},
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
             finally:
                 (root / "stat").chmod(0o644)
         self.assertEqual(result.returncode, 0, result.stderr)
-        sources = [(path.replace("/proc/timer_list", str(root / "timer_list")).replace(
-            "/proc/stat", str(root / "stat")), limit) for path, limit in runner.sources_of(command)]
+        sources = [
+            (
+                path.replace("/proc/timer_list", str(root / "timer_list")).replace(
+                    "/proc/stat", str(root / "stat")
+                ),
+                limit,
+            )
+            for path, limit in runner.sources_of(command)
+        ]
         sections = runner.parse_sections(result.stdout, sources)
         self.assertEqual(sorted(sections), sorted(path for path, _limit in sources))
         timer = sections[str(root / "timer_list")]
@@ -92,7 +108,9 @@ class GuestProcCommandTests(unittest.TestCase):
         self.assertEqual(timer[1], "(read as the shell user)")
         self.assertEqual(sections[str(root / "stat")][1], "(read as root through su)")
         self.assertTrue(sections["/proc/interrupts"][1].startswith("(not readable: "))
-        self.assertIn("through su: su: /proc/interrupts: not found", sections["/proc/interrupts"][1])
+        self.assertIn(
+            "through su: su: /proc/interrupts: not found", sections["/proc/interrupts"][1]
+        )
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 34 insertions(+)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
-index ab60009bf2554263bd2ef232baf0bfbb08762e9e..84b56744f93d5d3d20e589cc658be52c370d369f 100644
+index 48294c62c98766bd1d8152c2c3f73f31ee241cf3..2f6afecca9b968c991e9c7f7cb50c8d571f731ec 100644
 --- a/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/EmbedderMemory.cpp
 @@ -199,6 +199,18 @@ DEF_OP(EmbedderRaiseGP) {
@@ -49,10 +49,10 @@ index ab60009bf2554263bd2ef232baf0bfbb08762e9e..84b56744f93d5d3d20e589cc658be52c
    const auto Host = EmbedderTranslate(Address, Size, Core::EMBEDDER_ACCESS_ATOMIC);
    auto* Site = EmbedderColdSites.back().get();
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index cf5bf6d1a295874f3678263dfab08d71291635cb..bc25dd2d4c59db2429b4193c5e3a122ec09d6f06 100644
+index a26d966641be6ecdd71778b2537c658696496c3c..a4781982f32c60b54335dbce3f6999ee5d1ddc3f 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -1581,6 +1581,15 @@ void OpDispatchBuilder::CPUIDOp(OpcodeArgs) {
+@@ -1582,6 +1582,15 @@ void OpDispatchBuilder::CPUIDOp(OpcodeArgs) {
    StoreGPRRegister(X86State::REG_RBX, RBX);
    StoreGPRRegister(X86State::REG_RCX, RCX);
    StoreGPRRegister(X86State::REG_RDX, RDX);
@@ -69,10 +69,10 @@ index cf5bf6d1a295874f3678263dfab08d71291635cb..bc25dd2d4c59db2429b4193c5e3a122e
  
  uint32_t OpDispatchBuilder::GetConstantShift(X86Tables::DecodedOp Op, bool Is1Bit) {
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index fa4f6846f8085789ce6f35ebf7ae7a9b231f5611..9c4e3d1e15cace91069c89a67bf1b53b409a69b8 100644
+index eed79364631e09902663c3fb5bde633ae3c607b9..b7c64e5a023fa9d2b92c04e657011b23f9961dca 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
-@@ -806,6 +806,14 @@
+@@ -812,6 +812,14 @@
          "HasSideEffects": true
        },
  
@@ -88,10 +88,10 @@ index fa4f6846f8085789ce6f35ebf7ae7a9b231f5611..9c4e3d1e15cace91069c89a67bf1b53b
          "Desc": ["Does a 64 byte cacheline clear at the address specified",
                   "Only clears the data cachelines. Doesn't do any zeroing",
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 617b47ffbf1f948da63ff6bff9f1cdb88f64db76..9cd4892e387e0631be032454172c31793fcf99df 100644
+index c5a3f79214531f248fd400673d895f1c9fd66fa0..f18b28fb01a642d9b9cff9677b47ed5ad736b792 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -385,6 +385,11 @@ enum EmbedderExitReason : uint32_t {
+@@ -415,6 +415,11 @@ enum EmbedderExitReason : uint32_t {
    // An access the alignment check found misaligned while RFLAGS.AC is set:
    // RIP names the instruction, which has done nothing, and x86 raises #AC.
    EMBEDDER_EXIT_ALIGNMENT_FAULT = 12,

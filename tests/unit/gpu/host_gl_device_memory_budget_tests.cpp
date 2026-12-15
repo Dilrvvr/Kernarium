@@ -18,8 +18,8 @@
 //    the driver still holds the released memory for reuse, because a refused
 //    allocation first drops what the driver caches and tries once more.
 
+#include "host_gl_budget_support.hpp"
 #include "host_gl_test_support.hpp"
-#include "host_gpu_memory.hpp"
 #include "require.hpp"
 #include "virgl_renderer.hpp"
 
@@ -39,6 +39,10 @@
 
 namespace {
 
+using uml::gpu::testing::budget::mebibyte;
+using uml::gpu::testing::budget::used;
+using uml::gpu::testing::budget::warmedUsage;
+using uml::gpu::testing::budget::warmRenderer;
 using uml::gpu::testing::pipeTexture2d;
 using uml::gpu::testing::skipWithoutRenderer;
 using uml::gpu::testing::virglBindRenderTarget;
@@ -46,7 +50,6 @@ using uml::gpu::testing::virglBindSamplerView;
 using uml::gpu::testing::virglFormatR8g8b8a8Unorm;
 using uml::testing::require;
 
-constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
 constexpr std::uint32_t textureSize = 1024;
 constexpr std::uint32_t bytesPerPixel = 4;
 // 4 MiB each; the room leaves space for some of them past what the renderer
@@ -56,14 +59,6 @@ constexpr std::uint32_t attempts = 120;
 // What the budget does not bound: the driver's own small allocations (command
 // pools, descriptor pools, upload buffers) are counted and never refused.
 constexpr std::uint64_t slackBytes = 8 * mebibyte;
-
-// What the pool counts: the larger of Metal's allocation and the graphics
-// footprint.
-std::uint64_t used() noexcept
-{
-    return std::max(uml::platform::hostGpuAllocatedBytes(),
-        uml::platform::hostGraphicsFootprintBytes());
-}
 
 class Texture final {
 public:
@@ -158,16 +153,20 @@ private:
 int main()
 {
     // The pool takes its limit when the renderer starts, and counts everything
-    // the process holds, so the limit is what is held now plus the room.
-    const std::uint64_t before = used();
-    const std::uint64_t limit = before + roomBytes;
-    uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
+    // the process holds, so the limit is what is held once the host driver has
+    // been used plus the room.
+    std::uint64_t before = 0;
+    std::uint64_t limit = 0;
     std::unique_ptr<uml::gpu::VirglRenderer> renderer;
     try {
+        before = warmedUsage();
+        limit = before + roomBytes;
+        uml::gpu::VirglRenderer::setDeviceMemoryLimit(limit);
         renderer = std::make_unique<uml::gpu::VirglRenderer>();
     } catch (const std::exception& error) {
         return skipWithoutRenderer(error);
     }
+    warmRenderer(*renderer);
 
     // The pool's figures are the applications': the budget, and the count
     // the budget refuses by.
@@ -215,7 +214,7 @@ int main()
         "%u of %u textures of %u MiB stored, %u refused at creation; the "
         "first refusal at %u; "
         "%.1f MiB held at most against a limit of %.1f MiB (%.1f MiB "
-        "before the renderer)\n",
+        "held by a warmed process)\n",
         stored, attempts, static_cast<unsigned>(textureSize * textureSize *
             bytesPerPixel / mebibyte),
         refusedAtCreation, firstRefused, static_cast<double>(peak) / mebibyte,

@@ -34,12 +34,18 @@ from __future__ import annotations
 __import__("sys").dont_write_bytecode = True
 
 import concurrent.futures
+import contextlib
+import ctypes
 import dataclasses
+import errno
 import os
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import unittest
 from pathlib import Path
@@ -51,16 +57,136 @@ import wifi_dump_fixtures
 CLOCK_LIMIT = 600
 # What `dumpsys wifi` does: fails, says nothing for twelve seconds, says the caller may not, or prints its first
 # lines and then stalls (up to a configuration's header, or through its first Auto-connect line).
-DUMP_OK, DUMP_FAILS, DUMP_SLOW, DUMP_DENIED, DUMP_CUT_BEFORE, DUMP_CUT_AFTER, DUMP_LATE = 0, 1, 2, 3, 4, 5, 6
-LATE = "--late--"   # in a stub's output: what follows is printed only after the call's whole duration
-OTHER_NONE, OTHER_ON, OTHER_OFF = 0, 1, 2                    # another saved network, and its Auto-connect
+DUMP_OK, DUMP_FAILS, DUMP_SLOW, DUMP_DENIED, DUMP_CUT_BEFORE, DUMP_CUT_AFTER, DUMP_LATE = (
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+)
+LATE = (
+    "--late--"  # in a stub's output: what follows is printed only after the call's whole duration
+)
+OTHER_NONE, OTHER_ON, OTHER_OFF = 0, 1, 2  # another saved network, and its Auto-connect
 # The other network's name: an ordinary one, the same name (with another security type), a name that holds the text
 # of a header, and a name that ends with a quote.
 OTHER_NAMES = ("Elsewhere", "VirtWifi", 'X SSID: "VirtWifi"', 'VirtWifi"')
 HEADER = "Network Id      SSID                         Security type"
+interrupted = False
+
+
+def interrupt(_signal, _frame) -> None:
+    # CTest interrupts the Python driver. Let the workers unwind their own
+    # groups before the executor and temporary directories are closed.
+    global interrupted
+    interrupted = True
+
+
+if sys.platform == "darwin":
+    sysctl = ctypes.CDLL(None, use_errno=True).sysctl
+    sysctl.argtypes = (
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    )
+    CTL_KERN, KERN_PROC, KERN_PROC_PGRP = 1, 14, 2  # <sys/sysctl.h>
+    SZOMB = 5  # <sys/proc.h>
+    # The 64-bit Darwin kinfo_proc has p_stat at byte 36 and p_pid at byte 40.
+    KINFO_PROC = struct.Struct("=36xB3xi604x")
+
+
+def live_group_members(group: int, deadline: float) -> list[int]:
+    if sys.platform != "darwin":
+        listing = subprocess.check_output(
+            ["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5
+        )
+        return [
+            int(pid)
+            for pid, pgid, state in map(str.split, listing.splitlines())
+            if int(pgid) == group and not state.startswith("Z")
+        ]
+
+    # Read the group's PIDs and states together, without spawning a process.
+    mib = (ctypes.c_int * 4)(CTL_KERN, KERN_PROC, KERN_PROC_PGRP, group)
+    size = ctypes.c_size_t()
+    while True:
+        if sysctl(mib, len(mib), None, ctypes.byref(size), None, 0) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"cannot size shell group {group}: {os.strerror(error)}")
+        records = ctypes.create_string_buffer(size.value)
+        if sysctl(mib, len(mib), records, ctypes.byref(size), None, 0) == 0:
+            return [
+                pid
+                for state, pid in KINFO_PROC.iter_unpack(memoryview(records)[: size.value])
+                if state != SZOMB
+            ]
+        error = ctypes.get_errno()
+        # The group can grow between sizing and reading it.
+        if error != errno.ENOMEM or time.monotonic() >= deadline:
+            raise OSError(error, f"cannot read shell group {group}: {os.strerror(error)}")
+
+
+def wait_for_empty_group(group: int) -> None:
+    """Check for live processes while the unreaped leader still owns the ID."""
+    deadline = time.monotonic() + 5
+    while True:
+        live = live_group_members(group, deadline)
+        if not live:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"shell group {group} still has live processes: {live}")
+        time.sleep(min(0.01, remaining))
+
+
+def run_shell(
+    argv: list[str], timeout: float, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run one shell and finish its entire process group before returning."""
+    if interrupted:
+        raise KeyboardInterrupt
+    # A command substitution can inherit both streams and block on a FIFO.
+    # Files let us observe the leader's exit independently of its descendants.
+    with tempfile.TemporaryFile(mode="w+t") as stdout, tempfile.TemporaryFile(mode="w+t") as stderr:
+        process = subprocess.Popen(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + timeout
+        try:
+            # Keep the PID reserved until the whole group is gone.
+            while not os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                if interrupted:
+                    raise KeyboardInterrupt
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                time.sleep(min(0.01, remaining))
+        finally:
+            try:
+                # On macOS a group with only a zombie may give EPERM.
+                # The process listing is the check in every case.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                wait_for_empty_group(process.pid)
+            finally:
+                process.wait(timeout=5)
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(argv, process.returncode, stdout.read(), stderr.read())
 
 
 # ---- The fake framework: what a `cmd wifi` call does.
+
 
 class Streams:
     """What one call prints."""
@@ -125,7 +251,9 @@ def framework(state: str, arguments: list[str], streams: Streams) -> int:
             memory["failing"] -= 1
             streams.say("cmd: Can't find service: wifi", error=True)
             status = 20
-        elif memory["stalled"] > 0 or (memory["stall_after"] is not None and now >= memory["stall_after"]):
+        elif memory["stalled"] > 0 or (
+            memory["stall_after"] is not None and now >= memory["stall_after"]
+        ):
             # The Wi-Fi thread does not answer: the service gives an empty list after four seconds, status 0. The
             # wall clock steps back while the call waits, when the boot says so.
             memory["stalled"] = max(0, memory["stalled"] - 1)
@@ -208,13 +336,17 @@ def dump(state: str, memory: dict, streams: Streams) -> int:
         return 0
     if memory["dump_fixture"]:
         # A dump the Wi-Fi service printed, kept in wifi_dump_fixtures.
-        streams.say(wifi_dump_fixtures.DUMPS[sorted(wifi_dump_fixtures.DUMPS)[memory["dump_fixture"] - 1]])
+        streams.say(
+            wifi_dump_fixtures.DUMPS[sorted(wifi_dump_fixtures.DUMPS)[memory["dump_fixture"] - 1]]
+        )
         return 0
     networks = []
     if memory["listed"]:
         networks.append((target_id(memory), "VirtWifi", memory["autojoin"]))
     if memory["other"]:
-        networks.append((other_id(memory), OTHER_NAMES[memory["other_name"]], memory["other"] == OTHER_ON))
+        networks.append(
+            (other_id(memory), OTHER_NAMES[memory["other_name"]], memory["other"] == OTHER_ON)
+        )
     lines = ['mWifiInfo SSID: "VirtWifi", BSSID: 02:00:00:00:00:00, Supplicant state: COMPLETED']
     for section, order in enumerate((networks, networks[::-1])):
         lines.append("Dump of WifiConfigManager")
@@ -222,16 +354,26 @@ def dump(state: str, memory: dict, streams: Streams) -> int:
             # A map prints its first entry after its name and the others after a comma. The header of the
             # connected configuration, and only that one, has a star before its ID.
             lead = ("mPerId={" if not position else ", ") + f"{number}=" if section else ""
-            star = "* " if memory["joined"] and number == target_id(memory) and name == "VirtWifi" else ""
-            lines.append(f'{lead}{star}ID: {number} SSID: "{name}" PROVIDER-NAME: null BSSID: null HIDDEN: false')
+            star = (
+                "* "
+                if memory["joined"] and number == target_id(memory) and name == "VirtWifi"
+                else ""
+            )
+            lines.append(
+                f'{lead}{star}ID: {number} SSID: "{name}" PROVIDER-NAME: null BSSID: null HIDDEN: false'
+            )
             lines.append(" Protocols: RSN")
-            lines.append(f" lcuid=0 allowAutojoin={str(on).lower()} mAllowedAutoJoinInAdvancedProtection=true")
+            lines.append(
+                f" lcuid=0 allowAutojoin={str(on).lower()} mAllowedAutoJoinInAdvancedProtection=true"
+            )
             lines.append("lastConnected: 2026-11-14T03:34:22.375")
-    lines.append('mScanResultMatchInfoMapForCurrentUser={ScanResultMatchInfo: SSID: "VirtWifi", from scan result: false')
+    lines.append(
+        'mScanResultMatchInfoMapForCurrentUser={ScanResultMatchInfo: SSID: "VirtWifi", from scan result: false'
+    )
     if mode in (DUMP_CUT_BEFORE, DUMP_CUT_AFTER):
         # The service stalls part-way: what it had written is all `timeout` leaves.
         first = next(number for number, line in enumerate(lines) if "allowAutojoin=" in line)
-        lines = lines[:first + (mode == DUMP_CUT_AFTER)]
+        lines = lines[: first + (mode == DUMP_CUT_AFTER)]
         duration(state, 12)
     if mode == DUMP_LATE:
         # The whole dump, after twelve seconds: too late for `timeout`.
@@ -257,14 +399,29 @@ def advance(memory: dict, end: int) -> None:
         due = []
         if not memory["read_done"] and memory["read_at"] <= end:
             due.append((memory["read_at"], 0, "read"))
-        if memory["read_done"] and memory["listed"] and memory["forget_at"] is not None and memory["forget_at"] <= end:
+        if (
+            memory["read_done"]
+            and memory["listed"]
+            and memory["forget_at"] is not None
+            and memory["forget_at"] <= end
+        ):
             due.append((max(memory["forget_at"], memory["read_at"]), 1, "forget"))
-        if (memory["read_done"] and memory["listed"] and memory["autojoin_off_at"] is not None
-                and memory["autojoin_off_at"] <= end):
+        if (
+            memory["read_done"]
+            and memory["listed"]
+            and memory["autojoin_off_at"] is not None
+            and memory["autojoin_off_at"] <= end
+        ):
             due.append((max(memory["autojoin_off_at"], memory["read_at"]), 2, "autojoin"))
-        if (memory["listed"] and memory["wifi_on"] and not memory["disabled_now"] and not memory["joined"]
-                and memory["autojoin"] and memory["join_after"] is not None
-                and memory["since"] + memory["join_after"] <= end):
+        if (
+            memory["listed"]
+            and memory["wifi_on"]
+            and not memory["disabled_now"]
+            and not memory["joined"]
+            and memory["autojoin"]
+            and memory["join_after"] is not None
+            and memory["since"] + memory["join_after"] <= end
+        ):
             due.append((memory["since"] + memory["join_after"], 3, "join"))
         if memory["store_due"] is not None and memory["store_due"] <= end:
             due.append((memory["store_due"], 4, "store"))
@@ -329,7 +486,7 @@ def stub_call(state: str, words: list[str]) -> tuple[int, str, str]:
     lines = text.split("\n") if text else []
     if limit is not None and passed > limit:
         append(os.path.join(state, "extras"), limit)
-        lines = lines[:lines.index(LATE)] if LATE in lines else lines
+        lines = lines[: lines.index(LATE)] if LATE in lines else lines
         status = 124
     else:
         if passed > 0:
@@ -369,7 +526,7 @@ class Service:
     def __exit__(self, *_exit) -> None:
         assert self.thread is not None
         self.stopping = True
-        os.write(self.descriptors[0], b"\n")    # wakes the service that waits for a request
+        os.write(self.descriptors[0], b"\n")  # wakes the service that waits for a request
         self.thread.join(30)
         alive = self.thread.is_alive()
         for descriptor in self.descriptors:
@@ -393,47 +550,61 @@ class Service:
                     continue
                 try:
                     status, out, err = stub_call(self.state, words)
-                except Exception:   # a defect of the fake: the stub fails and says why
+                except Exception:  # a defect of the fake: the stub fails and says why
                     status, out, err = 70, "", traceback.format_exc()
                 words = []
                 self.reply.write_text(f"{status}\n{out.count(chr(10))}\n{out}{err}")
                 os.write(answers, b"\n")
 
 
-SCRIPT = Path(__file__).resolve().parents[3] / "android/lineage-24/overlay/tools/kernarium_wifi_network.sh"
+SCRIPT = (
+    Path(__file__).resolve().parents[3]
+    / "android/lineage-24/overlay/tools/kernarium_wifi_network.sh"
+)
 MARKER = "persist.sys.kernarium.virtwifi_saved"
 
 
 # ---- A guest the cases boot.
 
-SLEEP_LIMIT = 113     # the script's own bound on its sleeping, which its header states
+SLEEP_LIMIT = 113  # the script's own bound on its sleeping, which its header states
 
 
 @dataclasses.dataclass(frozen=True)
 class Boot:
     """What the framework does during one boot."""
-    read_at: int | None = None       # when the config store is read; None: it was read before the script ran
-    store_delay: int = 10            # seconds from a change to the store's write
-    join_after: int | None = 5       # seconds an enabled network takes to join; None: never
-    stalled_looks: int = 0           # the first listings the Wi-Fi thread does not answer: four seconds, "No networks"
-    stall_after: int | None = None   # the listings from this second on stall as well
-    slow_looks: int = 0              # the first listings that take two seconds and answer
-    clock_step_back: int = 0         # seconds the wall clock steps back during each stalled listing
-    failing_looks: int = 0           # the first listings that fail: the Wi-Fi service is not up
-    add_fails: bool = False          # the Wi-Fi service is not up: saving fails
-    add_ignored: int = 0             # the first saves that do nothing (the service is busy)
+
+    read_at: int | None = (
+        None  # when the config store is read; None: it was read before the script ran
+    )
+    store_delay: int = 10  # seconds from a change to the store's write
+    join_after: int | None = 5  # seconds an enabled network takes to join; None: never
+    stalled_looks: int = (
+        0  # the first listings the Wi-Fi thread does not answer: four seconds, "No networks"
+    )
+    stall_after: int | None = None  # the listings from this second on stall as well
+    slow_looks: int = 0  # the first listings that take two seconds and answer
+    clock_step_back: int = 0  # seconds the wall clock steps back during each stalled listing
+    failing_looks: int = 0  # the first listings that fail: the Wi-Fi service is not up
+    add_fails: bool = False  # the Wi-Fi service is not up: saving fails
+    add_ignored: int = 0  # the first saves that do nothing (the service is busy)
     wifi_on: bool = True
-    forget_at: int | None = None     # when the user forgets the network
-    autojoin_off_at: int | None = None   # when the user turns Auto-connect off for the network
-    autojoin_start: bool | None = None   # the store holds Auto-connect on (True) or off (False) from the boot on
-    other: int = OTHER_NONE          # another saved network, with Auto-connect on or off
-    other_name: int = 0              # the index of its name in OTHER_NAMES
-    dump_fixture: int = 0            # a dump kept in wifi_dump_fixtures (the position in its sorted names, from 1)
-    virtwifi_id: int = 0             # VirtWifi's ID when it is not 0 (or 1, with swap_ids): the fixture's
-    swap_ids: bool = False           # the other network has the first ID and VirtWifi the second
-    dump_state: int = DUMP_OK        # `dumpsys wifi` fails, takes twelve seconds or says the caller may not
+    forget_at: int | None = None  # when the user forgets the network
+    autojoin_off_at: int | None = None  # when the user turns Auto-connect off for the network
+    autojoin_start: bool | None = (
+        None  # the store holds Auto-connect on (True) or off (False) from the boot on
+    )
+    other: int = OTHER_NONE  # another saved network, with Auto-connect on or off
+    other_name: int = 0  # the index of its name in OTHER_NAMES
+    dump_fixture: int = (
+        0  # a dump kept in wifi_dump_fixtures (the position in its sorted names, from 1)
+    )
+    virtwifi_id: int = 0  # VirtWifi's ID when it is not 0 (or 1, with swap_ids): the fixture's
+    swap_ids: bool = False  # the other network has the first ID and VirtWifi the second
+    dump_state: int = (
+        DUMP_OK  # `dumpsys wifi` fails, takes twelve seconds or says the caller may not
+    )
     kill_after_marker: bool = False  # the guest stops right after the script wrote the marker
-    stop_after: int = 30             # seconds the guest runs on after the script ends before it stops
+    stop_after: int = 30  # seconds the guest runs on after the script ends before it stops
 
 
 @dataclasses.dataclass(frozen=True)
@@ -443,9 +614,9 @@ class Expect:
     notes: int = 0
     marker: str = ""
     stored: bool = False
-    autojoin_off: bool = False       # the store holds Auto-connect off for the network afterwards
-    asks: int | None = None          # the calls the script made of the Wi-Fi service, when it must be none
-    slept: int | None = None         # the seconds the script slept, when the case pins them
+    autojoin_off: bool = False  # the store holds Auto-connect off for the network afterwards
+    asks: int | None = None  # the calls the script made of the Wi-Fi service, when it must be none
+    slept: int | None = None  # the seconds the script slept, when the case pins them
 
 
 @dataclasses.dataclass(frozen=True)
@@ -455,13 +626,15 @@ class Case:
     stored: bool
     boots: tuple[tuple[Boot, Expect], ...]
     disabled: bool = False
-    autojoin_off: bool = False       # the store holds Auto-connect off for the network
+    autojoin_off: bool = False  # the store holds Auto-connect off for the network
 
 
 class Guest:
     """The persistent half of the framework and the property store, kept between boots."""
 
-    def __init__(self, directory: Path, marker: str, stored: bool, disabled: bool, autojoin_off: bool) -> None:
+    def __init__(
+        self, directory: Path, marker: str, stored: bool, disabled: bool, autojoin_off: bool
+    ) -> None:
         self.directory = directory
         self.state = directory / "state"
         (self.state / "properties").mkdir(parents=True)
@@ -478,20 +651,24 @@ class Guest:
         # fails (the request not written, no acknowledgement, a reply that cannot be read whole) ends the stub
         # with status 69 and no reply: it never prints what an earlier call left in `reply`.
         service_call = (
-            'unreachable() {\n    echo "the fake Wi-Fi service failed to $1" >&2\n    exit 69\n}\n'
-            'printf "%s\\n" "@NAME@" "$@" "@END@" > "@STATE@/request" || unreachable "take the request"\n'
-            'read -r _ < "@STATE@/answer" || unreachable "acknowledge the request"\n'
-            'finished=\n'
-            '{\n    read -r rc || unreachable "give a status"\n    read -r n || unreachable "give a line count"\n'
-            '    case "$rc" in "" | *[!0-9]*) unreachable "give a numeric status" ;; esac\n'
-            '    case "$n" in "" | *[!0-9]*) unreachable "give a numeric line count" ;; esac\n'
-            '    while [ "$n" -gt 0 ]; do\n        IFS= read -r line || unreachable "give all its lines"\n'
-            '        printf "%s\\n" "$line"\n        n=$((n - 1))\n    done\n'
-            '    while IFS= read -r line; do\n        printf "%s\\n" "$line" >&2\n    done\n'
-            '    finished=yes\n} < "@STATE@/reply"\n'
-            '[ -n "$finished" ] || unreachable "give a reply"\n'
-            'exit "$rc"\n'
-        ).replace("@STATE@", str(self.state)).replace("@END@", Service.END)
+            (
+                'unreachable() {\n    echo "the fake Wi-Fi service failed to $1" >&2\n    exit 69\n}\n'
+                'printf "%s\\n" "@NAME@" "$@" "@END@" > "@STATE@/request" || unreachable "take the request"\n'
+                'read -r _ < "@STATE@/answer" || unreachable "acknowledge the request"\n'
+                "finished=\n"
+                '{\n    read -r rc || unreachable "give a status"\n    read -r n || unreachable "give a line count"\n'
+                '    case "$rc" in "" | *[!0-9]*) unreachable "give a numeric status" ;; esac\n'
+                '    case "$n" in "" | *[!0-9]*) unreachable "give a numeric line count" ;; esac\n'
+                '    while [ "$n" -gt 0 ]; do\n        IFS= read -r line || unreachable "give all its lines"\n'
+                '        printf "%s\\n" "$line"\n        n=$((n - 1))\n    done\n'
+                '    while IFS= read -r line; do\n        printf "%s\\n" "$line" >&2\n    done\n'
+                '    finished=yes\n} < "@STATE@/reply"\n'
+                '[ -n "$finished" ] || unreachable "give a reply"\n'
+                'exit "$rc"\n'
+            )
+            .replace("@STATE@", str(self.state))
+            .replace("@END@", Service.END)
+        )
         state = self.state
         bodies = {
             # `timeout LIMIT command...` is the service's too: it cuts a call that outlasts the limit.
@@ -502,7 +679,7 @@ class Guest:
                 f'echo "getprop $*" >> "{state}/calls"\n'
                 f'if [ -f "{state}/properties/$1" ]; then\n'
                 f'    while IFS= read -r line; do printf "%s\\n" "$line"; done < "{state}/properties/$1"\n'
-                'else\n    echo\nfi\n'
+                "else\n    echo\nfi\n"
             ),
             "setprop": (
                 f'echo "setprop $*" >> "{state}/calls"\necho "$2" > "{state}/properties/$1"\n'
@@ -511,7 +688,7 @@ class Guest:
             "sleep": f'echo "$1" >> "{state}/sleeps"\n',
             # The wall clock: the monotonic time less the steps back it took (the script no longer reads it).
             "date": (
-                f't=0\nfor f in sleeps extras; do\n'
+                f"t=0\nfor f in sleeps extras; do\n"
                 f'    while read -r s || [ -n "$s" ]; do t=$((t + s)); done < "{state}/$f"\ndone\n'
                 f'while read -r s || [ -n "$s" ]; do t=$((t - s)); done < "{state}/steps"\necho $t\n'
             ),
@@ -529,19 +706,35 @@ class Guest:
             self.autojoin_stored = boot.autojoin_start
         listed = self.stored and boot.read_at is None
         memory = {
-            "autojoin_stored": self.autojoin_stored, "autojoin": self.autojoin_stored or not listed,
-            "autojoin_off_at": boot.autojoin_off_at, "other": boot.other, "dump_state": boot.dump_state,
-            "other_name": boot.other_name, "swap_ids": boot.swap_ids, "dump_fixture": boot.dump_fixture,
+            "autojoin_stored": self.autojoin_stored,
+            "autojoin": self.autojoin_stored or not listed,
+            "autojoin_off_at": boot.autojoin_off_at,
+            "other": boot.other,
+            "dump_state": boot.dump_state,
+            "other_name": boot.other_name,
+            "swap_ids": boot.swap_ids,
+            "dump_fixture": boot.dump_fixture,
             "virtwifi_id": boot.virtwifi_id,
             "read_at": boot.read_at if boot.read_at is not None else 0,
-            "read_done": boot.read_at is None, "store_delay": boot.store_delay, "store_due": None,
-            "join_after": boot.join_after, "stalled": boot.stalled_looks, "failing": boot.failing_looks,
-            "stall_after": boot.stall_after, "slow": boot.slow_looks, "clock_step_back": boot.clock_step_back,
-            "add_fails": boot.add_fails, "add_ignored": boot.add_ignored, "wifi_on": boot.wifi_on,
-            "stored": self.stored, "disabled": self.disabled, "forget_at": boot.forget_at,
+            "read_done": boot.read_at is None,
+            "store_delay": boot.store_delay,
+            "store_due": None,
+            "join_after": boot.join_after,
+            "stalled": boot.stalled_looks,
+            "failing": boot.failing_looks,
+            "stall_after": boot.stall_after,
+            "slow": boot.slow_looks,
+            "clock_step_back": boot.clock_step_back,
+            "add_fails": boot.add_fails,
+            "add_ignored": boot.add_ignored,
+            "wifi_on": boot.wifi_on,
+            "stored": self.stored,
+            "disabled": self.disabled,
+            "forget_at": boot.forget_at,
             "listed": self.stored and boot.read_at is None,
             "disabled_now": self.disabled and self.stored and boot.read_at is None,
-            "since": 0 if self.stored and boot.read_at is None else None, "joined": False,
+            "since": 0 if self.stored and boot.read_at is None else None,
+            "joined": False,
         }
         save(str(self.state / "framework"), memory)
         for name in ("sleeps", "extras", "calls", "steps"):
@@ -550,8 +743,9 @@ class Guest:
         if boot.kill_after_marker:
             (self.state / "kill").touch()
         with self.service:
-            done = subprocess.run(["/bin/sh", str(script)], env={"PATH": f"{self.stubs}:/usr/bin:/bin"},
-                                  capture_output=True, text=True, timeout=120)
+            done = run_shell(
+                ["/bin/sh", str(script)], timeout=120, env={"PATH": f"{self.stubs}:/usr/bin:/bin"}
+            )
         (self.state / "kill").unlink(missing_ok=True)
         ended = elapsed(str(self.state))
         after = load(str(self.state / "framework"))
@@ -561,196 +755,440 @@ class Guest:
         marker_file = self.state / "properties" / MARKER
         marker = marker_file.read_text().strip() if marker_file.exists() else ""
         slept = sum(int(seconds) for seconds in (self.state / "sleeps").read_text().split())
-        return done.returncode, (self.state / "calls").read_text().splitlines(), marker, self.stored, slept
+        return (
+            done.returncode,
+            (self.state / "calls").read_text().splitlines(),
+            marker,
+            self.stored,
+            slept,
+        )
 
 
 # ---- The cases.
 
 ONE = Boot()
-SETTLED = Expect(notes=1, marker="2", stored=True)     # a boot that finds the network stored and joined
+SETTLED = Expect(
+    notes=1, marker="2", stored=True
+)  # a boot that finds the network stored and joined
 CASES = (
     # Marker 2 never asks the service anything, in any state.
-    *(Case(f"marker 2, {what}", "2", stored, (
-        (boot, Expect(marker="2", stored=stored, asks=0, autojoin_off=what == "Auto-connect off")),),
-        disabled=disabled, autojoin_off=what == "Auto-connect off")
-      for what, stored, disabled, boot in (
-          ("an empty list (forgotten)", False, False, ONE),
-          ("a joined network", True, False, ONE),
-          ("a network that does not join", True, False, Boot(join_after=None)),
-          ("a disabled network", True, True, ONE),
-          ("Wi-Fi off", True, False, Boot(wifi_on=False)),
-          ("Wi-Fi off and an empty list", False, False, Boot(wifi_on=False)),
-          ("a listing that fails", True, False, Boot(failing_looks=5)),
-          ("a listing that stalls", True, False, Boot(stalled_looks=5)),
-          ("the store read late", False, False, Boot(read_at=3)),
-          ("Auto-connect off", True, False, Boot(autojoin_start=False)),
-      )),
+    *(
+        Case(
+            f"marker 2, {what}",
+            "2",
+            stored,
+            (
+                (
+                    boot,
+                    Expect(
+                        marker="2", stored=stored, asks=0, autojoin_off=what == "Auto-connect off"
+                    ),
+                ),
+            ),
+            disabled=disabled,
+            autojoin_off=what == "Auto-connect off",
+        )
+        for what, stored, disabled, boot in (
+            ("an empty list (forgotten)", False, False, ONE),
+            ("a joined network", True, False, ONE),
+            ("a network that does not join", True, False, Boot(join_after=None)),
+            ("a disabled network", True, True, ONE),
+            ("Wi-Fi off", True, False, Boot(wifi_on=False)),
+            ("Wi-Fi off and an empty list", False, False, Boot(wifi_on=False)),
+            ("a listing that fails", True, False, Boot(failing_looks=5)),
+            ("a listing that stalls", True, False, Boot(stalled_looks=5)),
+            ("the store read late", False, False, Boot(read_at=3)),
+            ("Auto-connect off", True, False, Boot(autojoin_start=False)),
+        )
+    ),
     # A first boot saves the network and leaves 1: a join does not prove the store holds it. The next boot finds
     # it stored and joined and sets 2.
-    Case("a first boot, then a boot", "", False, (
-        (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
-        (ONE, SETTLED),
-    )),
+    Case(
+        "a first boot, then a boot",
+        "",
+        False,
+        (
+            (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+    ),
     # The guest stops right after the marker is written and before the store is: marker 1 and no network.
-    Case("A: a stop before the store wrote the network, then boots", "", False, (
-        (Boot(kill_after_marker=True, stop_after=0), Expect(status=-9, adds=1, marker="1", stored=False)),
-        (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
-        (ONE, SETTLED),
-    )),
+    Case(
+        "A: a stop before the store wrote the network, then boots",
+        "",
+        False,
+        (
+            (
+                Boot(kill_after_marker=True, stop_after=0),
+                Expect(status=-9, adds=1, marker="1", stored=False),
+            ),
+            (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+    ),
     # R1: the network joins before the store's write and the guest stops: the join did not make 2, so the next
     # boot saves again; and the stop right after 2, in the boot that follows, loses nothing, since 2 needs the
     # network to have been listed from the store.
-    Case("R1: a join before the store wrote the network, a stop, then a stop right after marker 2", "", False, (
-        (Boot(stop_after=0), Expect(adds=1, notes=1, marker="1", stored=False)),
-        (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
-        (Boot(kill_after_marker=True, stop_after=0), Expect(status=-9, marker="2", stored=True)),
-        (ONE, Expect(marker="2", stored=True, asks=0)),
-    )),
-    Case("data of an earlier release at marker 1 without the network", "1", False, (
-        (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
-        (ONE, SETTLED),
-    )),
+    Case(
+        "R1: a join before the store wrote the network, a stop, then a stop right after marker 2",
+        "",
+        False,
+        (
+            (Boot(stop_after=0), Expect(adds=1, notes=1, marker="1", stored=False)),
+            (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
+            (
+                Boot(kill_after_marker=True, stop_after=0),
+                Expect(status=-9, marker="2", stored=True),
+            ),
+            (ONE, Expect(marker="2", stored=True, asks=0)),
+        ),
+    ),
+    Case(
+        "data of an earlier release at marker 1 without the network",
+        "1",
+        False,
+        (
+            (ONE, Expect(adds=1, notes=2, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+    ),
     # R2: a listing that is not an answer is not an empty list. At marker 1 it never saves.
-    Case("R2: an unanswered listing at marker 1 with the network stored", "1", True, (
-        (Boot(stalled_looks=3), Expect(notes=1, marker="1", stored=True)),
-        (ONE, SETTLED),
-    )),
-    Case("R2: a failing listing at marker 1 with the network stored", "1", True, (
-        (Boot(failing_looks=3), Expect(notes=1, marker="1", stored=True)),
-    )),
-    Case("R2: an unanswered listing, Wi-Fi off, marker 1, the network stored", "1", True, (
-        (Boot(wifi_on=False, stalled_looks=9), Expect(marker="1", stored=True)),
-    )),
+    Case(
+        "R2: an unanswered listing at marker 1 with the network stored",
+        "1",
+        True,
+        (
+            (Boot(stalled_looks=3), Expect(notes=1, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+    ),
+    Case(
+        "R2: a failing listing at marker 1 with the network stored",
+        "1",
+        True,
+        ((Boot(failing_looks=3), Expect(notes=1, marker="1", stored=True)),),
+    ),
+    Case(
+        "R2: an unanswered listing, Wi-Fi off, marker 1, the network stored",
+        "1",
+        True,
+        ((Boot(wifi_on=False, stalled_looks=9), Expect(marker="1", stored=True)),),
+    ),
     # The listing that times out takes the wall clock with it: the script reads no clock, so a step back during
     # the call cannot make it an answer. A stored network that an earlier release left disabled must keep marker 1.
-    *(Case(f"R2: the final listing times out while the wall clock steps back {step} s", "1", True, (
-        (Boot(join_after=None, stall_after=40, clock_step_back=step), Expect(marker="1", stored=True)),
-    ), disabled=True) for step in (2, 9)),
-    Case("R2: a listing that answers in two seconds is an answer", "1", False, (
-        (Boot(slow_looks=9), Expect(adds=1, notes=2, marker="1", stored=True)),
-    )),
-    Case("R2: an unanswered listing at marker 1 and an empty store", "1", False, (
-        (Boot(stalled_looks=1), Expect(adds=1, notes=1, marker="1", stored=True)),
-    )),
+    *(
+        Case(
+            f"R2: the final listing times out while the wall clock steps back {step} s",
+            "1",
+            True,
+            (
+                (
+                    Boot(join_after=None, stall_after=40, clock_step_back=step),
+                    Expect(marker="1", stored=True),
+                ),
+            ),
+            disabled=True,
+        )
+        for step in (2, 9)
+    ),
+    Case(
+        "R2: a listing that answers in two seconds is an answer",
+        "1",
+        False,
+        ((Boot(slow_looks=9), Expect(adds=1, notes=2, marker="1", stored=True)),),
+    ),
+    Case(
+        "R2: an unanswered listing at marker 1 and an empty store",
+        "1",
+        False,
+        ((Boot(stalled_looks=1), Expect(adds=1, notes=1, marker="1", stored=True)),),
+    ),
     # With no marker there is nothing to lose: an unknown look still leads to the save.
-    Case("R2: an unanswered listing and no marker", "", True, (
-        (Boot(stalled_looks=1), Expect(adds=1, notes=1, marker="1", stored=True)),
-    )),
+    Case(
+        "R2: an unanswered listing and no marker",
+        "",
+        True,
+        ((Boot(stalled_looks=1), Expect(adds=1, notes=1, marker="1", stored=True)),),
+    ),
     # The stored networks are loaded late (before boot_completed in practice): the third look finds it.
-    Case("the guard: the store read after the first looks", "1", True, (
-        (Boot(read_at=7), Expect(notes=1, marker="1", stored=True)),
-    )),
+    Case(
+        "the guard: the store read after the first looks",
+        "1",
+        True,
+        ((Boot(read_at=7), Expect(notes=1, marker="1", stored=True)),),
+    ),
     # R3: removed during this boot, after it was listed at the first look: it stays removed.
-    Case("R3: a network forgotten during the boot after it was listed", "1", True, (
-        (Boot(join_after=None, forget_at=20), Expect(notes=1, marker="2", stored=False)),
-        (ONE, Expect(marker="2", stored=False, asks=0)),
-    )),
-    Case("R3: a join the script did not see, and a forget, between two polls", "1", True, (
-        (Boot(join_after=7, forget_at=8), Expect(notes=1, marker="2", stored=False)),
-    )),
+    Case(
+        "R3: a network forgotten during the boot after it was listed",
+        "1",
+        True,
+        (
+            (Boot(join_after=None, forget_at=20), Expect(notes=1, marker="2", stored=False)),
+            (ONE, Expect(marker="2", stored=False, asks=0)),
+        ),
+    ),
+    Case(
+        "R3: a join the script did not see, and a forget, between two polls",
+        "1",
+        True,
+        ((Boot(join_after=7, forget_at=8), Expect(notes=1, marker="2", stored=False)),),
+    ),
     # The network this boot saved and the user forgot before the settle is saved again (accepted).
-    Case("a network forgotten in the session that saved it", "", False, (
-        (Boot(join_after=None, forget_at=20), Expect(adds=2, notes=1, marker="1", stored=True)),
-    )),
+    Case(
+        "a network forgotten in the session that saved it",
+        "",
+        False,
+        ((Boot(join_after=None, forget_at=20), Expect(adds=2, notes=1, marker="1", stored=True)),),
+    ),
     Case("E: marker 1 and a stored network that joins", "1", True, ((ONE, SETTLED),)),
-    Case("E: marker 1 and a stored network that joins late", "1", True, ((Boot(join_after=30), SETTLED),)),
-    Case("marker 1, Wi-Fi off and an empty list", "1", False, (
-        (Boot(wifi_on=False), Expect(adds=1, notes=1, marker="1", stored=True)),
-    )),
-    Case("marker 1, Wi-Fi off and a stored network", "1", True, ((Boot(wifi_on=False), Expect(marker="1", stored=True)),)),
+    Case(
+        "E: marker 1 and a stored network that joins late",
+        "1",
+        True,
+        ((Boot(join_after=30), SETTLED),),
+    ),
+    Case(
+        "marker 1, Wi-Fi off and an empty list",
+        "1",
+        False,
+        ((Boot(wifi_on=False), Expect(adds=1, notes=1, marker="1", stored=True)),),
+    ),
+    Case(
+        "marker 1, Wi-Fi off and a stored network",
+        "1",
+        True,
+        ((Boot(wifi_on=False), Expect(marker="1", stored=True)),),
+    ),
     Case("no marker and a network saved by hand", "", True, ((ONE, SETTLED),)),
     # Wi-Fi on, a listed network that is not joined: the disabled network of an earlier release, or one the user
     # disconnected. It is saved again once and joins; the next boot finds it stored and joined.
-    Case("a disabled network", "1", True, (
-        (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
-        (ONE, SETTLED),
-    ), disabled=True),
-    Case("a disabled network that does not join once saved again", "1", True, (
-        (Boot(join_after=None), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), disabled=True),
-    Case("Wi-Fi on and the user disconnected the network", "1", True, (
-        (Boot(join_after=None), Expect(adds=1, notes=1, marker="1", stored=True)),
-    )),
+    Case(
+        "a disabled network",
+        "1",
+        True,
+        (
+            (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+        disabled=True,
+    ),
+    Case(
+        "a disabled network that does not join once saved again",
+        "1",
+        True,
+        ((Boot(join_after=None), Expect(adds=1, notes=1, marker="1", stored=True)),),
+        disabled=True,
+    ),
+    Case(
+        "Wi-Fi on and the user disconnected the network",
+        "1",
+        True,
+        ((Boot(join_after=None), Expect(adds=1, notes=1, marker="1", stored=True)),),
+    ),
     # Auto-connect off is the user's choice, not a disabled network: it keeps it at every boot until a boot joins.
     # The data of an earlier release that left the network disabled is repaired once, with no marker; the user then
     # turns Auto-connect off, and no later boot turns it on again. Turned on, the next boot joins and sets 2.
-    Case("an earlier release's disabled network, repaired, then Auto-connect off for every boot", "", True, (
-        (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
-        (Boot(autojoin_start=False), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-        (ONE, Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-        (Boot(autojoin_start=True), SETTLED),
-        (ONE, Expect(marker="2", stored=True, asks=0)),
-    ), disabled=True),
-    Case("Auto-connect turned off during the settle of the repair boot", "", True, (
-        (Boot(autojoin_off_at=10), Expect(notes=1, marker="", stored=True, autojoin_off=True)),
-    ), disabled=True),
-    Case("Auto-connect turned off during the settle of the first boot", "", False, (
-        (Boot(join_after=30, autojoin_off_at=8), Expect(adds=1, notes=1, marker="1", stored=True, autojoin_off=True)),
-    )),
-    Case("marker 1, a disabled network with Auto-connect off too, then Auto-connect on", "1", True, (
-        (Boot(), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-        (Boot(autojoin_start=True), Expect(adds=1, notes=1, marker="1", stored=True)),
-        (ONE, SETTLED),
-    ), disabled=True, autojoin_off=True),
-    Case("marker 1, Auto-connect off, a stored network that does not join", "1", True, (
-        (Boot(join_after=None), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-    ), autojoin_off=True),
+    Case(
+        "an earlier release's disabled network, repaired, then Auto-connect off for every boot",
+        "",
+        True,
+        (
+            (ONE, Expect(adds=1, notes=1, marker="1", stored=True)),
+            (
+                Boot(autojoin_start=False),
+                Expect(notes=1, marker="1", stored=True, autojoin_off=True),
+            ),
+            (ONE, Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
+            (Boot(autojoin_start=True), SETTLED),
+            (ONE, Expect(marker="2", stored=True, asks=0)),
+        ),
+        disabled=True,
+    ),
+    Case(
+        "Auto-connect turned off during the settle of the repair boot",
+        "",
+        True,
+        ((Boot(autojoin_off_at=10), Expect(notes=1, marker="", stored=True, autojoin_off=True)),),
+        disabled=True,
+    ),
+    Case(
+        "Auto-connect turned off during the settle of the first boot",
+        "",
+        False,
+        (
+            (
+                Boot(join_after=30, autojoin_off_at=8),
+                Expect(adds=1, notes=1, marker="1", stored=True, autojoin_off=True),
+            ),
+        ),
+    ),
+    Case(
+        "marker 1, a disabled network with Auto-connect off too, then Auto-connect on",
+        "1",
+        True,
+        (
+            (Boot(), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
+            (Boot(autojoin_start=True), Expect(adds=1, notes=1, marker="1", stored=True)),
+            (ONE, SETTLED),
+        ),
+        disabled=True,
+        autojoin_off=True,
+    ),
+    Case(
+        "marker 1, Auto-connect off, a stored network that does not join",
+        "1",
+        True,
+        ((Boot(join_after=None), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),),
+        autojoin_off=True,
+    ),
     # Only VirtWifi's Auto-connect counts, wherever the dump prints another network.
-    Case("another network with Auto-connect off, VirtWifi disabled with it on", "1", True, (
-        (Boot(other=OTHER_OFF), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), disabled=True),
-    Case("another network with Auto-connect on, VirtWifi with it off", "1", True, (
-        (Boot(other=OTHER_ON), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-    ), autojoin_off=True),
+    Case(
+        "another network with Auto-connect off, VirtWifi disabled with it on",
+        "1",
+        True,
+        ((Boot(other=OTHER_OFF), Expect(adds=1, notes=1, marker="1", stored=True)),),
+        disabled=True,
+    ),
+    Case(
+        "another network with Auto-connect on, VirtWifi with it off",
+        "1",
+        True,
+        ((Boot(other=OTHER_ON), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),),
+        autojoin_off=True,
+    ),
     # The configuration is the open VirtWifi row's ID, not a header's SSID text: another configuration of the same
     # name (another security type), a name that holds the text of a header and a name that ends with a quote have
     # other IDs, whichever of them comes first.
-    *(Case(f"another configuration ({what}) with Auto-connect on, VirtWifi with it off, {order} IDs", "1", True, (
-        (Boot(other=OTHER_ON, other_name=name, swap_ids=swapped),
-         Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-    ), autojoin_off=True) for what, name in (("the same name", 1), ("a name with header text", 2),
-                                             ("a name with a quote", 3))
-      for order, swapped in (("in order", False), ("swapped", True))),
-    *(Case(f"another configuration ({what}) with Auto-connect off, VirtWifi disabled with it on", "1", True, (
-        (Boot(other=OTHER_OFF, other_name=name, swap_ids=swapped), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), disabled=True) for what, name in (("the same name", 1), ("a name with header text", 2))
-      for swapped in (False, True)),
+    *(
+        Case(
+            f"another configuration ({what}) with Auto-connect on, VirtWifi with it off, {order} IDs",
+            "1",
+            True,
+            (
+                (
+                    Boot(other=OTHER_ON, other_name=name, swap_ids=swapped),
+                    Expect(notes=1, marker="1", stored=True, autojoin_off=True),
+                ),
+            ),
+            autojoin_off=True,
+        )
+        for what, name in (
+            ("the same name", 1),
+            ("a name with header text", 2),
+            ("a name with a quote", 3),
+        )
+        for order, swapped in (("in order", False), ("swapped", True))
+    ),
+    *(
+        Case(
+            f"another configuration ({what}) with Auto-connect off, VirtWifi disabled with it on",
+            "1",
+            True,
+            (
+                (
+                    Boot(other=OTHER_OFF, other_name=name, swap_ids=swapped),
+                    Expect(adds=1, notes=1, marker="1", stored=True),
+                ),
+            ),
+            disabled=True,
+        )
+        for what, name in (("the same name", 1), ("a name with header text", 2))
+        for swapped in (False, True)
+    ),
     # A dump the service stalls part-way leaves what it wrote. Cut through the configuration's own off value it
     # still reads as off (the value is the network's); cut before it, or through an on value, it repairs.
-    Case("marker 1, Auto-connect off and a dump cut after VirtWifi's own off value", "1", True, (
-        (Boot(dump_state=DUMP_CUT_AFTER), Expect(notes=1, marker="1", stored=True, autojoin_off=True)),
-    ), autojoin_off=True),
-    Case("marker 1, Auto-connect off and a dump cut before VirtWifi's value", "1", True, (
-        (Boot(dump_state=DUMP_CUT_BEFORE), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), autojoin_off=True),
-    Case("marker 1, a disabled network with Auto-connect on and a dump cut after its value", "1", True, (
-        (Boot(dump_state=DUMP_CUT_AFTER), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), disabled=True),
+    Case(
+        "marker 1, Auto-connect off and a dump cut after VirtWifi's own off value",
+        "1",
+        True,
+        (
+            (
+                Boot(dump_state=DUMP_CUT_AFTER),
+                Expect(notes=1, marker="1", stored=True, autojoin_off=True),
+            ),
+        ),
+        autojoin_off=True,
+    ),
+    Case(
+        "marker 1, Auto-connect off and a dump cut before VirtWifi's value",
+        "1",
+        True,
+        ((Boot(dump_state=DUMP_CUT_BEFORE), Expect(adds=1, notes=1, marker="1", stored=True)),),
+        autojoin_off=True,
+    ),
+    Case(
+        "marker 1, a disabled network with Auto-connect on and a dump cut after its value",
+        "1",
+        True,
+        ((Boot(dump_state=DUMP_CUT_AFTER), Expect(adds=1, notes=1, marker="1", stored=True)),),
+        disabled=True,
+    ),
     # The dumps the Wi-Fi service printed (wifi_dump_fixtures): the network connected or not, with other networks
     # or not, in each form of a header; and one with a log line in a block, which no real dump has. VirtWifi's ID is
     # the fixture's, and the script finds its Auto-connect under that ID alone. Off is left alone; on, with the
     # network disabled, is repaired.
-    *(Case(f"the dump {name}: Auto-connect {'on' if on else 'off'}", "1", True, (
-        (Boot(join_after=None, dump_fixture=sorted(wifi_dump_fixtures.DUMPS).index(name) + 1, virtwifi_id=number),
-         Expect(notes=1, marker="1", stored=True, autojoin_off=True) if not on else
-         Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), disabled=on, autojoin_off=not on) for name, (number, on) in sorted(wifi_dump_fixtures.STATES.items())),
+    *(
+        Case(
+            f"the dump {name}: Auto-connect {'on' if on else 'off'}",
+            "1",
+            True,
+            (
+                (
+                    Boot(
+                        join_after=None,
+                        dump_fixture=sorted(wifi_dump_fixtures.DUMPS).index(name) + 1,
+                        virtwifi_id=number,
+                    ),
+                    Expect(notes=1, marker="1", stored=True, autojoin_off=True)
+                    if not on
+                    else Expect(adds=1, notes=1, marker="1", stored=True),
+                ),
+            ),
+            disabled=on,
+            autojoin_off=not on,
+        )
+        for name, (number, on) in sorted(wifi_dump_fixtures.STATES.items())
+    ),
     # A dump that does not show it is no sign of the user's choice: the repair stays what it was.
-    *(Case(f"marker 1, Auto-connect off and {what}", "1", True, (
-        (Boot(dump_state=state), Expect(adds=1, notes=1, marker="1", stored=True)),
-    ), autojoin_off=True) for what, state in (
-        ("a dump that fails", DUMP_FAILS), ("a dump that says nothing for twelve seconds", DUMP_SLOW),
-        ("a dump that comes after twelve seconds", DUMP_LATE), ("a dump that is denied", DUMP_DENIED))),
-    Case("a Wi-Fi service that is not up, no marker", "", False, (
-        (Boot(add_fails=True), Expect(status=1, adds=30, marker="", stored=False)),
-    )),
-    Case("a Wi-Fi service that is not up, marker 1", "1", False, (
-        (Boot(add_fails=True), Expect(status=1, adds=30, marker="1", stored=False)),
-    )),
+    *(
+        Case(
+            f"marker 1, Auto-connect off and {what}",
+            "1",
+            True,
+            ((Boot(dump_state=state), Expect(adds=1, notes=1, marker="1", stored=True)),),
+            autojoin_off=True,
+        )
+        for what, state in (
+            ("a dump that fails", DUMP_FAILS),
+            ("a dump that says nothing for twelve seconds", DUMP_SLOW),
+            ("a dump that comes after twelve seconds", DUMP_LATE),
+            ("a dump that is denied", DUMP_DENIED),
+        )
+    ),
+    Case(
+        "a Wi-Fi service that is not up, no marker",
+        "",
+        False,
+        ((Boot(add_fails=True), Expect(status=1, adds=30, marker="", stored=False)),),
+    ),
+    Case(
+        "a Wi-Fi service that is not up, marker 1",
+        "1",
+        False,
+        ((Boot(add_fails=True), Expect(status=1, adds=30, marker="1", stored=False)),),
+    ),
     # The longest run: the guard, 29 saves that do nothing, the settle, the second save.
-    Case("the longest run", "1", False, (
-        (Boot(add_ignored=29, join_after=None), Expect(adds=31, notes=2, marker="1", stored=True, slept=SLEEP_LIMIT)),
-    )),
+    Case(
+        "the longest run",
+        "1",
+        False,
+        (
+            (
+                Boot(add_ignored=29, join_after=None),
+                Expect(adds=31, notes=2, marker="1", stored=True, slept=SLEEP_LIMIT),
+            ),
+        ),
+    ),
 )
 
 
@@ -765,23 +1203,40 @@ def judge(script: Path, case: Case) -> list[str]:
             notes = len([call for call in calls if call.startswith("log ")])
             asks = len([call for call in calls if call in ("add", "list", "status", "dump")])
             off = stored and not guest.autojoin_stored
-            if (status, adds, notes, marker, stored, off) != (expect.status, expect.adds, expect.notes, expect.marker,
-                                                               expect.stored, expect.autojoin_off):
-                problems.append(f"{case.name}, boot {number}: exit {status}, saves {adds}, log lines {notes}, "
-                                f"marker {marker!r}, store holds the network {stored}, with Auto-connect off {off}; "
-                                f"expected exit {expect.status}, saves {expect.adds}, log lines {expect.notes}, "
-                                f"marker {expect.marker!r}, store {expect.stored}, Auto-connect off "
-                                f"{expect.autojoin_off}")
+            if (status, adds, notes, marker, stored, off) != (
+                expect.status,
+                expect.adds,
+                expect.notes,
+                expect.marker,
+                expect.stored,
+                expect.autojoin_off,
+            ):
+                problems.append(
+                    f"{case.name}, boot {number}: exit {status}, saves {adds}, log lines {notes}, "
+                    f"marker {marker!r}, store holds the network {stored}, with Auto-connect off {off}; "
+                    f"expected exit {expect.status}, saves {expect.adds}, log lines {expect.notes}, "
+                    f"marker {expect.marker!r}, store {expect.stored}, Auto-connect off "
+                    f"{expect.autojoin_off}"
+                )
             if expect.asks is not None and asks != expect.asks:
-                problems.append(f"{case.name}, boot {number}: the script made {asks} calls of the Wi-Fi service; "
-                                f"expected {expect.asks}")
+                problems.append(
+                    f"{case.name}, boot {number}: the script made {asks} calls of the Wi-Fi service; "
+                    f"expected {expect.asks}"
+                )
             if slept > SLEEP_LIMIT or (expect.slept is not None and slept != expect.slept):
-                problems.append(f"{case.name}, boot {number}: the script slept {slept} s; its bound is "
-                                f"{SLEEP_LIMIT} s" + (f" and the case pins {expect.slept} s" if expect.slept else ""))
+                problems.append(
+                    f"{case.name}, boot {number}: the script slept {slept} s; its bound is "
+                    f"{SLEEP_LIMIT} s"
+                    + (f" and the case pins {expect.slept} s" if expect.slept else "")
+                )
             for call in calls:
                 if call.startswith("setprop ") and call.split()[1:] not in (
-                        [MARKER, "1"], [MARKER, "2"]):
-                    problems.append(f"{case.name}, boot {number}: {call!r} is not the marker's 1 or 2")
+                    [MARKER, "1"],
+                    [MARKER, "2"],
+                ):
+                    problems.append(
+                        f"{case.name}, boot {number}: {call!r} is not the marker's 1 or 2"
+                    )
     return problems
 
 
@@ -816,6 +1271,11 @@ class WifiNetworkScript(unittest.TestCase):
     def test_the_script_does_what_the_cases_say(self) -> None:
         self.assertEqual(problems_of(SCRIPT.read_text()), [])
 
+    def test_shell_cleanup_ends_a_descendant_after_the_leader_exits(self) -> None:
+        # Leave a child running with the shell's output descriptors.
+        done = run_shell(["/bin/sh", "-c", "/bin/sleep 30 & exit 7"], timeout=30)
+        self.assertEqual(done.returncode, 7, done)
+
     def test_a_stub_that_cannot_use_the_service_fails_and_prints_nothing_old(self) -> None:
         """A stub ends non-zero when its request is not written, no acknowledgement comes, or the reply
         cannot be read whole, and it never prints what an earlier call left in `reply`. The transport is
@@ -836,7 +1296,10 @@ class WifiNetworkScript(unittest.TestCase):
             "the reply ends before its lines": (file, "\n", "0\n3\nstale success\n"),
         }
         for step, (request, answer, reply) in steps.items():
-            with self.subTest(step), tempfile.TemporaryDirectory(prefix="wifi-stub-transport-") as scratch:
+            with (
+                self.subTest(step),
+                tempfile.TemporaryDirectory(prefix="wifi-stub-transport-") as scratch,
+            ):
                 guest = Guest(Path(scratch), "", False, False, False)
                 for name, kind in (("request", request), ("answer", answer), ("reply", reply)):
                     path = guest.state / name
@@ -844,63 +1307,120 @@ class WifiNetworkScript(unittest.TestCase):
                         path.mkdir()
                     elif kind != absent:
                         path.write_text("" if kind == file else kind)
-                done = subprocess.run(
-                    [str(guest.stubs / "cmd"), "wifi", "list-networks"], check=False, stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, timeout=30)
+                done = run_shell([str(guest.stubs / "cmd"), "wifi", "list-networks"], timeout=30)
                 self.assertNotEqual(done.returncode, 0, done)
-                if reply != "0\n3\nstale success\n":    # a reply cut short may print the lines it has
+                if reply != "0\n3\nstale success\n":  # a reply cut short may print the lines it has
                     self.assertEqual(done.stdout, "", done)
                 self.assertNotIn("stale success", done.stderr, done)
 
     def test_the_test_bites(self) -> None:
         text = SCRIPT.read_text()
         early = '[ "$current" = 2 ] && exit 0\n'
-        settled = 'if [ "$listed" = 1 ]; then\n        setprop "$marker" 2 && note "VirtWifi was stored'
+        settled = (
+            'if [ "$listed" = 1 ]; then\n        setprop "$marker" 2 && note "VirtWifi was stored'
+        )
         removed = 'if [ "$listed" = 1 ]; then\n            setprop "$marker" 2 && note "VirtWifi was removed'
         mutants = (
             ("marker 1 is final", mutated(text, early, 'case "$current" in 1|2) exit 0 ;; esac\n')),
             ("marker 2 asks the Wi-Fi service", mutated(text, early, "")),
-            ("a join in a boot that saved sets 2", mutated(text, settled, settled.replace('[ "$listed" = 1 ]', ":"))),
-            ("an unanswered listing reads as absent", mutated(
-                text, 'elif [ "$code" = 0 ]; then\n        state=absent', 'elif true; then\n        state=absent')),
-            ("a network removed during the boot is saved again", mutated(
-                text, removed, removed.replace('[ "$listed" = 1 ]', "false"))),
-            ("the listing's time is read from the wall clock", mutated(mutated(
-                text, 'listing=$(timeout "$limit" cmd wifi list-networks 2>/dev/null)\n    code=$?\n',
-                'began=$(date +%s)\n    listing=$(cmd wifi list-networks 2>/dev/null)\n    code=$?\n'
-                'ended=$(date +%s)\n'), 'elif [ "$code" = 0 ]; then\n        state=absent',
-                'elif [ "$code" = 0 ] && [ $((ended - began)) -lt 4 ]; then\n        state=absent')),
+            (
+                "a join in a boot that saved sets 2",
+                mutated(text, settled, settled.replace('[ "$listed" = 1 ]', ":")),
+            ),
+            (
+                "an unanswered listing reads as absent",
+                mutated(
+                    text,
+                    'elif [ "$code" = 0 ]; then\n        state=absent',
+                    "elif true; then\n        state=absent",
+                ),
+            ),
+            (
+                "a network removed during the boot is saved again",
+                mutated(text, removed, removed.replace('[ "$listed" = 1 ]', "false")),
+            ),
+            (
+                "the listing's time is read from the wall clock",
+                mutated(
+                    mutated(
+                        text,
+                        'listing=$(timeout "$limit" cmd wifi list-networks 2>/dev/null)\n    code=$?\n',
+                        "began=$(date +%s)\n    listing=$(cmd wifi list-networks 2>/dev/null)\n    code=$?\n"
+                        "ended=$(date +%s)\n",
+                    ),
+                    'elif [ "$code" = 0 ]; then\n        state=absent',
+                    'elif [ "$code" = 0 ] && [ $((ended - began)) -lt 4 ]; then\n        state=absent',
+                ),
+            ),
             ("a limit above the Wi-Fi thread's four seconds", mutated(text, "limit=3", "limit=5")),
             ("a limit that kills an answer of two seconds", mutated(text, "limit=3", "limit=1")),
             ("a guard of two looks", mutated(text, "looks=3", "looks=2")),
             ("a guard of one look", mutated(text, "looks=3", "looks=1")),
-            ("the saved network is not saved again after the settle", mutated(
-                text, 'cmd wifi add-network VirtWifi open >/dev/null 2>&1\nsaved_it\nnote "VirtWifi saved again',
-                'exit 0\nsaved_it\nnote "VirtWifi saved again')),
-            ("a join is not waited for", mutated(text, 'if wait_joined "$settle"; then', "if :; then")),
-            ("Auto-connect is not looked at", mutated(text, 'if [ "$autojoin" = off ]; then', "if false; then")),
-            ("an unreadable dump reads as off", mutated(
-                text, '[ "$off" = 1 ] && [ "$on" = 0 ] && autojoin=off', '[ "$on" = 0 ] && autojoin=off')),
-            ("another configuration's Auto-connect counts", mutated(
-                text, 'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
-                "mine=1")),
-            ("a header's SSID text names the configuration", mutated(
-                text, 'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
-                """case "$line" in *'SSID: "VirtWifi"'*) mine=1 ;; *) mine=0 ;; esac""")),
-            ("a header must have a star", mutated(text, "(^|=)(\\* )?ID: [0-9]+", "(^|=)\\* ID: [0-9]+")),
-            ("a line that holds the text of a header is a header", mutated(
-                text, "(^|=)(\\* )?ID: [0-9]+", "ID: [0-9]+")),
-            ("the dump has no time limit", mutated(
-                text, 'timeout "$dumplimit" dumpsys -t', "dumpsys -t")),
+            (
+                "the saved network is not saved again after the settle",
+                mutated(
+                    text,
+                    'cmd wifi add-network VirtWifi open >/dev/null 2>&1\nsaved_it\nnote "VirtWifi saved again',
+                    'exit 0\nsaved_it\nnote "VirtWifi saved again',
+                ),
+            ),
+            (
+                "a join is not waited for",
+                mutated(text, 'if wait_joined "$settle"; then', "if :; then"),
+            ),
+            (
+                "Auto-connect is not looked at",
+                mutated(text, 'if [ "$autojoin" = off ]; then', "if false; then"),
+            ),
+            (
+                "an unreadable dump reads as off",
+                mutated(
+                    text,
+                    '[ "$off" = 1 ] && [ "$on" = 0 ] && autojoin=off',
+                    '[ "$on" = 0 ] && autojoin=off',
+                ),
+            ),
+            (
+                "another configuration's Auto-connect counts",
+                mutated(
+                    text,
+                    'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
+                    "mine=1",
+                ),
+            ),
+            (
+                "a header's SSID text names the configuration",
+                mutated(
+                    text,
+                    'if [ "${rest%%[!0-9]*}" = "$netid" ]; then mine=1; else mine=0; fi',
+                    """case "$line" in *'SSID: "VirtWifi"'*) mine=1 ;; *) mine=0 ;; esac""",
+                ),
+            ),
+            (
+                "a header must have a star",
+                mutated(text, "(^|=)(\\* )?ID: [0-9]+", "(^|=)\\* ID: [0-9]+"),
+            ),
+            (
+                "a line that holds the text of a header is a header",
+                mutated(text, "(^|=)(\\* )?ID: [0-9]+", "ID: [0-9]+"),
+            ),
+            (
+                "the dump has no time limit",
+                mutated(text, 'timeout "$dumplimit" dumpsys -t', "dumpsys -t"),
+            ),
         )
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(lambda mutant: problems_of(mutant[1], stop_at_first=True), mutants))
+            results = list(
+                pool.map(lambda mutant: problems_of(mutant[1], stop_at_first=True), mutants)
+            )
         for (what, _), found in zip(mutants, results):
             with self.subTest(what):
                 self.assertNotEqual(found, [], what)
 
 
 if __name__ == "__main__":
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, interrupt)
     if len(sys.argv) > 2 and sys.argv[1] == "--script":
         found = problems_of(Path(sys.argv[2]).read_text())
         print("\n".join(found) if found else "no case fails")

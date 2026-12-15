@@ -26,6 +26,7 @@ has opted into external-network permission.
 """
 
 from __future__ import annotations
+
 # Standalone runners must not leave source-adjacent bytecode caches.
 __import__("sys").dont_write_bytecode = True
 
@@ -56,7 +57,7 @@ def slirp_dns_probe(server: str) -> str:
     return (
         'const dgram=require("dgram");'
         'const socket=dgram.createSocket("udp4");'
-        'const query=Buffer.from('
+        "const query=Buffer.from("
         '"c0de01000001000000000000096c6f63616c686f73740000010001","hex");'
         "let done=false;"
         "const finish=(message)=>{"
@@ -66,8 +67,8 @@ def slirp_dns_probe(server: str) -> str:
         'const timer=setTimeout(()=>finish("SLiRP DNS request timed out"),5000);'
         'socket.on("error",error=>finish(error.message));'
         'socket.on("message",(response,remote)=>{'
-        f'if(remote.address!=={json.dumps(server)}||response.length<12||'
-        'response.readUInt16BE(0)!==0xc0de){'
+        f"if(remote.address!=={json.dumps(server)}||response.length<12||"
+        "response.readUInt16BE(0)!==0xc0de){"
         'finish("invalid SLiRP DNS response");return;}finish();});'
         f"socket.send(query,53,{json.dumps(server)});"
     )
@@ -101,13 +102,10 @@ def unused_loopback_port() -> int:
 def verify_concurrent_forward(guest: Guest, host_port: int) -> None:
     """Connect a burst of host clients through one forward at once."""
     guest.check_command(
-        f"({NODE} -e {shlex.quote(FORWARD_ECHO_SERVER)} "
-        ">/run/forward-echo.log 2>&1 </dev/null &)"
+        f"({NODE} -e {shlex.quote(FORWARD_ECHO_SERVER)} >/run/forward-echo.log 2>&1 </dev/null &)"
     )
     deadline = time.monotonic() + 30
-    while "forward-echo-ready" not in guest.check_command(
-        "cat /run/forward-echo.log"
-    ):
+    while "forward-echo-ready" not in guest.check_command("cat /run/forward-echo.log"):
         if time.monotonic() > deadline:
             raise RuntimeError("the guest echo server never became ready")
         time.sleep(0.5)
@@ -119,9 +117,7 @@ def verify_concurrent_forward(guest: Guest, host_port: int) -> None:
         line = f"forward-client-{index}\n".encode()
         try:
             start.wait(10)
-            with socket.create_connection(
-                ("127.0.0.1", host_port), timeout=30
-            ) as connection:
+            with socket.create_connection(("127.0.0.1", host_port), timeout=30) as connection:
                 connection.sendall(line)
                 reply = b""
                 while not reply.endswith(b"\n"):
@@ -134,10 +130,7 @@ def verify_concurrent_forward(guest: Guest, host_port: int) -> None:
         except (OSError, threading.BrokenBarrierError) as error:
             failures.append(f"client {index}: {error!r}")
 
-    clients = [
-        threading.Thread(target=client, args=(index,))
-        for index in range(FORWARD_CLIENTS)
-    ]
+    clients = [threading.Thread(target=client, args=(index,)) for index in range(FORWARD_CLIENTS)]
     for thread in clients:
         thread.start()
     for thread in clients:
@@ -202,15 +195,11 @@ def main() -> int:
         for probe in (SLIRP_DNS_PROBE, SLIRP_GATEWAY_DNS_PROBE):
             dns_output = run_node(guest, probe, 15)
             if "slirp-dns-ok" not in dns_output:
-                raise RuntimeError(
-                    f"SLiRP DNS probe did not report success:\n{dns_output}"
-                )
+                raise RuntimeError(f"SLiRP DNS probe did not report success:\n{dns_output}")
         if arguments.external:
             output = run_node(guest, external_probe(arguments.external_host), 60)
             if "external-ok" not in output:
-                raise RuntimeError(
-                    f"external connectivity probe did not report success:\n{output}"
-                )
+                raise RuntimeError(f"external connectivity probe did not report success:\n{output}")
             print(f"external connectivity verified for {arguments.external_host}")
         else:
             print("deterministic SLiRP gateway connectivity verified")

@@ -18,7 +18,10 @@ OUT=${2:?the output directory (outside the source tree)}
 ROOT=$(CDPATH= cd -- "$ROOT" && pwd)
 mkdir -p "$OUT"
 OUT=$(CDPATH= cd -- "$OUT" && pwd)
-case "$OUT/" in "$ROOT"/*) echo "the output directory must be outside the source tree" >&2; exit 2 ;; esac
+case "$OUT/" in "$ROOT"/*)
+	echo "the output directory must be outside the source tree" >&2; exit 2
+	;;
+esac
 
 TOOLS=$ROOT/prebuilts/sdk/tools/linux
 JDK=$ROOT/prebuilts/jdk/jdk21/linux-x86/bin
@@ -27,12 +30,14 @@ D8=$ROOT/prebuilts/r8/r8.jar
 KEYDIR=$ROOT/build/make/target/product/security
 for f in "$TOOLS/bin/aapt2" "$TOOLS/bin/zipalign" "$TOOLS/lib/apksigner.jar" "$JDK/javac" "$JDK/java" "$ANDROID_JAR" "$D8" \
 	"$KEYDIR/testkey.pk8" "$KEYDIR/testkey.x509.pem"; do
-	[ -e "$f" ] || { echo "missing $f" >&2; exit 2; }
+	[ -e "$f" ] || {
+		echo "missing $f" >&2; exit 2
+	}
 done
 
 work=$(mktemp -d "$OUT/.work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-sign() {  # unsigned apk, output apk
+sign() { # unsigned apk, output apk
 	"$TOOLS/bin/zipalign" -f -p 4 "$1" "$work/aligned.apk"
 	"$JDK/java" -jar "$TOOLS/lib/apksigner.jar" sign --key "$KEYDIR/testkey.pk8" --cert "$KEYDIR/testkey.x509.pem" \
 		--out "$2" "$work/aligned.apk"
@@ -41,7 +46,8 @@ sign() {  # unsigned apk, output apk
 
 # The decoys: a manifest and nothing else.
 for pair in "decoy-services:AndariumMicrogDecoyServices" "decoy-store:AndariumMicrogDecoyStore"; do
-	dir=${pair%%:*}; name=${pair#*:}
+	dir=${pair%%:*}
+	name=${pair#*:}
 	"$TOOLS/bin/aapt2" link --manifest "$HERE/$dir/AndroidManifest.xml" -I "$ANDROID_JAR" -o "$work/$name.unsigned.apk"
 	sign "$work/$name.unsigned.apk" "$OUT/$name.apk"
 done
@@ -60,12 +66,17 @@ sign "$work/AndariumMicrogTests.unsigned.apk" "$OUT/AndariumMicrogTests.apk"
 want=$(openssl x509 -in "$KEYDIR/testkey.x509.pem" -outform DER | sha256sum | cut -d' ' -f1)
 for pair in "AndariumMicrogTests:com.android.frameworks.andariummicrog.tests" "AndariumMicrogDecoyServices:com.google.android.gms" \
 	"AndariumMicrogDecoyStore:com.android.vending"; do
-	name=${pair%%:*}; package=${pair#*:}
+	name=${pair%%:*}
+	package=${pair#*:}
 	"$TOOLS/bin/aapt2" dump badging "$OUT/$name.apk" | grep -q "^package: name='$package'" ||
-		{ echo "$name.apk is not the package $package" >&2; exit 3; }
+		{
+			echo "$name.apk is not the package $package" >&2; exit 3
+		}
 	got=$("$JDK/java" -jar "$TOOLS/lib/apksigner.jar" verify --print-certs "$OUT/$name.apk" |
 		sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-	[ "$got" = "$want" ] || { echo "$name.apk is not signed with the AOSP test key ($got, expected $want)" >&2; exit 3; }
+	[ "$got" = "$want" ] || {
+		echo "$name.apk is not signed with the AOSP test key ($got, expected $want)" >&2; exit 3
+	}
 	echo "$name.apk: package $package, signed by the AOSP test key $want"
 done
 (CDPATH= cd -- "$OUT" && sha256sum AndariumMicrogTests.apk AndariumMicrogDecoyServices.apk AndariumMicrogDecoyStore.apk)

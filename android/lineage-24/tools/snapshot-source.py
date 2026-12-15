@@ -39,9 +39,7 @@ def main() -> None:
         manifests = source / ".repo/manifests"
         if not manifests.is_dir():
             raise SnapshotError("source is not a Repo workspace")
-        dirty = run(
-            "repo", "forall", "-c", pinned_source.DIRTY_PROJECTS, cwd=source
-        )
+        dirty = run("repo", "forall", "-c", pinned_source.DIRTY_PROJECTS, cwd=source)
         if dirty:
             raise SnapshotError(f"projects have uncommitted changes: {dirty}")
         snapshot = run("repo", "manifest", "-r", cwd=source) + "\n"
@@ -51,12 +49,8 @@ def main() -> None:
         manifest_path.write_text(snapshot, encoding="utf-8")
         values = {
             "LINEAGE24_MANIFEST_COMMIT": run("git", "rev-parse", "HEAD", cwd=manifests),
-            "LINEAGE24_MANIFEST_TREE": run(
-                "git", "rev-parse", "HEAD^{tree}", cwd=manifests
-            ),
-            "LINEAGE24_BASE_MANIFEST_SHA256": pinned_source.digest(
-                manifest_path, SnapshotError
-            ),
+            "LINEAGE24_MANIFEST_TREE": run("git", "rev-parse", "HEAD^{tree}", cwd=manifests),
+            "LINEAGE24_BASE_MANIFEST_SHA256": pinned_source.digest(manifest_path, SnapshotError),
         }
         text = metadata_path.read_text(encoding="utf-8")
         for key, value in values.items():

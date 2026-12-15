@@ -13,30 +13,23 @@ struct Route final {
 
 class ActiveRouteScope final {
 public:
-	struct DeferredPublication final {};
-
+	/* Publication and retirement are intrusive and allocation-free. */
 	ActiveRouteScope(void *runtime, void *network) noexcept;
-	ActiveRouteScope(void *runtime, void *network,
-		DeferredPublication) noexcept;
 	~ActiveRouteScope();
 
 	ActiveRouteScope(const ActiveRouteScope &) = delete;
 	ActiveRouteScope &operator=(const ActiveRouteScope &) = delete;
 
-	/* Reservation and commit are intrusive and allocation-free. */
-	void commit() noexcept;
-
 private:
 	friend Route current_route() noexcept;
 
 	Route route_;
-	ActiveRouteScope *previous_thread_{};
-	bool committed_{};
 };
 
-/* A bound public entry thread resolves its exact route. An unbound kernel
- * thread resolves a route only while it is the sole, never-ambiguous active
- * run. Empty endpoints mean that the caller must fail closed. */
+/* A bound entry thread resolves its own route; an unbound kernel or carrier
+ * thread resolves the published active run's route. Process admission admits
+ * at most one active run at a time; empty endpoints mean no run is active and
+ * the caller must fail closed. */
 [[nodiscard]] Route current_route() noexcept;
 
 } // namespace uml::routing

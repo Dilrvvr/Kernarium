@@ -83,9 +83,7 @@ def section_headers(payload: bytes, error: Error = ValueError) -> list[SectionHe
         entry_size = struct.unpack_from("<Q", payload, offset + 56)[0]
         if kind != SHT_NOBITS:
             bounded_slice(payload, file_offset, size, f"section {index}", error)
-        headers.append(
-            SectionHeader(name, kind, flags, file_offset, size, link, entry_size)
-        )
+        headers.append(SectionHeader(name, kind, flags, file_offset, size, link, entry_size))
     return headers
 
 
@@ -160,9 +158,7 @@ def expected_imports(
         conditional[fields[1]].add(fields[0])
     undeclared = set().union(*conditional.values()) - declared
     if undeclared:
-        raise error(
-            f"ABI import policy names undeclared bridge symbols: {sorted(undeclared)}"
-        )
+        raise error(f"ABI import policy names undeclared bridge symbols: {sorted(undeclared)}")
     expected = set(declared)
     if kernel_slice == "x86_64":
         expected -= conditional["arm64-only"]
@@ -202,9 +198,7 @@ def main() -> None:
         action="store_true",
         help="print the bridge symbols an image must import",
     )
-    parser.add_argument(
-        "--slice", choices=("arm64", "x86_64"), required=True, dest="kernel_slice"
-    )
+    parser.add_argument("--slice", choices=("arm64", "x86_64"), required=True, dest="kernel_slice")
     args = parser.parse_args()
 
     def error(message: str) -> SystemExit:
@@ -224,8 +218,7 @@ def main() -> None:
         undefined = set(args.nm_output.read_bytes().decode("utf-8", "replace").split())
     verify_imports(undefined, args.kernel_slice, error=error)
     print(
-        f"verified {args.kernel_slice} Linux imports exactly "
-        "match the active synchronized bridge"
+        f"verified {args.kernel_slice} Linux imports exactly match the active synchronized bridge"
     )
 
 

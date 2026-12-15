@@ -48,9 +48,10 @@ final class AutomationHost: XCTestCase {
             environment["KERNARIUM_AUTOMATION_HOST"] == "1",
             "the automation host runs only when KERNARIUM_AUTOMATION_HOST=1"
         )
-        let lifetime = TimeInterval(
-            environment["KERNARIUM_AUTOMATION_HOST_SECONDS"] ?? ""
-        ) ?? 8 * 3600
+        let lifetime =
+            TimeInterval(
+                environment["KERNARIUM_AUTOMATION_HOST_SECONDS"] ?? ""
+            ) ?? 8 * 3600
         executionTimeAllowance = lifetime + 600
 
         let channel = try Channel(
@@ -179,6 +180,7 @@ private final class HostState: @unchecked Sendable {
                 "deadline": deadline.timeIntervalSince1970,
                 "served": served,
                 "finished": finished,
+                "thermal": ProcessInfo.processInfo.thermalState.rawValue,
             ]
             if let command, let commandStarted {
                 state["command"] = command
@@ -273,9 +275,11 @@ private final class Channel: @unchecked Sendable {
     }
 
     private func write(_ object: [String: Any], to url: URL) {
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: object, options: [.sortedKeys]
-        ) else { return }
+        guard
+            let data = try? JSONSerialization.data(
+                withJSONObject: object, options: [.sortedKeys]
+            )
+        else { return }
         try? files.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )
@@ -454,7 +458,8 @@ private struct Executor {
             let app = application(command)
             let start = point(app, x: try number(command, "x1"), y: try number(command, "y1"))
             let end = point(app, x: try number(command, "x2"), y: try number(command, "y2"))
-            let velocity = (command["velocity"] as? Double)
+            let velocity =
+                (command["velocity"] as? Double)
                 .map { XCUIGestureVelocity(rawValue: CGFloat($0)) } ?? .default
             start.press(
                 forDuration: command["press"] as? Double ?? 0.5,
@@ -487,11 +492,13 @@ private struct Executor {
             let app = application(command)
             let target = try element(command, in: app)
             let limit = timeout(command, default: 10)
-            let present = command["gone"] as? Bool == true
+            let present =
+                command["gone"] as? Bool == true
                 ? target.waitForNonExistence(timeout: limit)
                 : target.waitForExistence(timeout: limit)
             guard present else {
-                throw Failure(message: "the element did not \(command["gone"] as? Bool == true ? "disappear" : "appear")")
+                throw Failure(
+                    message: "the element did not \(command["gone"] as? Bool == true ? "disappear" : "appear")")
             }
             return [:]
 
@@ -511,7 +518,9 @@ private struct Executor {
             }
             // typeKey raises for anything but one UTF-16 code unit.
             guard key.utf16.count == 1 else {
-                throw Failure(message: "a key is one UTF-16 character, not \(key.debugDescription); type text with the type command")
+                throw Failure(
+                    message:
+                        "a key is one UTF-16 character, not \(key.debugDescription); type text with the type command")
             }
             var flags: XCUIElement.KeyModifierFlags = []
             for name in command["modifiers"] as? [String] ?? [] {

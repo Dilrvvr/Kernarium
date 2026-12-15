@@ -1471,6 +1471,109 @@ SegmentFault enter_segments(CpuState &cpu) noexcept
 	return {};
 }
 
+namespace {
+
+/* XSAVEOPT uses the XSAVE format. Describe only fields the requested
+ * components write; a zero request still updates XSTATE_BV. */
+[[nodiscard]] SegmentResult save_extended_state(CpuState &cpu,
+	SegmentMemory &memory, const Instruction &instruction) noexcept
+{
+	const bool legacy = instruction.vector_group == 0;
+	const auto mask = legacy ? 3U : static_cast<unsigned>(cpu.registers[0] & 7U);
+	const bool compat = cpu.execution_mode == ExecutionMode::compat32;
+	const std::size_t registers = compat ? 8U : 16U;
+	std::array<std::byte, 832> image{};
+	const auto put = [&image](std::size_t offset, const auto &value) {
+		std::memcpy(image.data() + offset, &value, sizeof(value));
+	};
+	const auto &destination = instruction.destination;
+	Accesses accesses{cpu, memory, instruction};
+	const auto offset = accesses.offset(destination);
+	const auto segment = operand_segment(destination.memory);
+	const std::uint64_t alignment = legacy ? 16 : 64;
+	std::array<::uml::memory::GuestWriteFragment, 15> fragments{};
+	std::size_t count{};
+	const auto add = [&](std::size_t start, std::size_t size, bool merge = false) {
+		std::uint64_t address{};
+		if (!accesses.linear(segment, offset + start, size, true, address))
+			return false;
+		auto bytes = std::span<const std::byte>{image}.subspan(start, size);
+		if (compat) {
+			const auto before_wrap = std::min<std::uint64_t>(
+				size, (std::uint64_t{1} << 32) - address);
+			if (before_wrap < size) {
+				fragments[count++] = {address, bytes.first(before_wrap), merge};
+				address = 0;
+				bytes = bytes.subspan(before_wrap);
+			}
+		}
+		fragments[count++] = {address, bytes, merge};
+		return true;
+	};
+	/* Check the alignment of the image, including a segment base, at a
+	 * byte belonging to its first selected field. */
+	const auto first = (mask & 1U) != 0 ? 0U : (mask & 6U) != 0 ? 24U : 512U;
+	std::uint64_t linear{};
+	if (!accesses.linear(segment, offset + first, 1, true, linear))
+		return accesses.result();
+	if ((linear - first) % alignment != 0)
+		return {SegmentOutcome::fault, general_protection(), false};
+	if ((mask & 1U) != 0) {
+		const auto status = static_cast<std::uint16_t>(
+			(cpu.x87_status & ~0x3800U) | (cpu.x87_top << 11U));
+		std::uint8_t tags{};
+		for (unsigned i = 0; i < 8; ++i)
+			if (((cpu.x87_tag >> (2U * i)) & 3U) != 3U)
+				tags |= static_cast<std::uint8_t>(1U << i);
+		put(0, cpu.x87_control);
+		put(2, status);
+		put(4, tags);
+		/* The opcode and instruction/data pointers are zero in the
+		 * embedded model, including the legacy selector bytes. */
+		if (!add(0, 5) || !add(6, 18))
+			return accesses.result();
+	}
+	if ((mask & 6U) != 0) {
+		put(24, cpu.mxcsr & 0xffffU);
+		put(28, 0xffffU);
+		if (!add(24, 8))
+			return accesses.result();
+	}
+	if ((mask & 1U) != 0) {
+		for (std::size_t i = 0; i < 8; ++i) {
+			const auto &value = cpu.x87[(cpu.x87_top + i) & 7U];
+			const auto start = 32 + 16 * i;
+			put(start, value.significand);
+			put(start + 8, value.sign_exponent);
+			if (!add(start, 10))
+				return accesses.result();
+		}
+	}
+	if ((mask & 2U) != 0) {
+		for (std::size_t i = 0; i < registers; ++i)
+			std::memcpy(image.data() + 160 + 16 * i, cpu.vectors[i].data(), 16);
+		if (!add(160, 16 * registers))
+			return accesses.result();
+	}
+	if (!legacy) {
+		put(512, static_cast<std::uint64_t>(mask));
+		if (!add(512, 8, true))
+			return accesses.result();
+	}
+	if ((mask & 4U) != 0) {
+		for (std::size_t i = 0; i < registers; ++i)
+			std::memcpy(image.data() + 576 + 16 * i, cpu.vectors[i].data() + 16, 16);
+		if (!add(576, 16 * registers))
+			return accesses.result();
+	}
+	if (!memory.write_image(std::span{fragments}.first(count)))
+		return {SegmentOutcome::memory_fault, {}, false};
+	cpu.rip = next_rip(cpu, instruction);
+	return {SegmentOutcome::retired, {}, false};
+}
+
+} // namespace
+
 bool segment_instruction(const Instruction &instruction) noexcept
 {
 	switch (instruction.operation) {
@@ -1478,6 +1581,8 @@ bool segment_instruction(const Instruction &instruction) noexcept
 		return instruction.vector_opcode == 0x8e;
 	case Operation::segment_stack:
 		return instruction.vector_control == 0;
+	case Operation::extended_state:
+		return instruction.vector_group == 0 || instruction.vector_group == 4;
 	case Operation::load_far_pointer:
 	case Operation::far_call:
 	case Operation::far_jump:
@@ -1501,6 +1606,8 @@ SegmentResult execute_segment_instruction(CpuState &cpu,
 		return load_segment_register(cpu, memory, instruction);
 	case Operation::segment_stack:
 		return pop_segment_register(cpu, memory, instruction);
+	case Operation::extended_state:
+		return save_extended_state(cpu, memory, instruction);
 	case Operation::load_far_pointer:
 		return load_far_pointer(cpu, memory, instruction);
 	case Operation::far_call:
@@ -1593,16 +1700,56 @@ bool AddressSpaceSegmentMemory::write(std::uint64_t address,
 		record(address, ::uml::memory::MemoryAccess::write);
 		return false;
 	}
-	/* x86 guests use 4 KiB pages. */
-	constexpr std::uint64_t page = 4096;
-	for (auto at = address & ~(page - 1U); at < address + source.size();
-		at += page)
-		if (memory_.is_executable(at))
-			memory_.invalidate_code(at, execution_context_);
+	publish_write(address, source.size());
 	return true;
 }
 
+bool AddressSpaceSegmentMemory::write_image(
+	std::span<const ::uml::memory::GuestWriteFragment> fragments) noexcept
+{
+	if (!memory_.write_image(fragments)) {
+		record(fragments.front().address, ::uml::memory::MemoryAccess::write);
+		fault_.access = ::uml::memory::MemoryAccess::write;
+		return false;
+	}
+	for (const auto &field : fragments)
+		publish_write(field.address, field.bytes.size());
+	return true;
+}
+
+void AddressSpaceSegmentMemory::publish_write(std::uint64_t address,
+	std::size_t size) noexcept
+{
+	constexpr std::uint64_t page_size = 4096;
+	while (size != 0) {
+		const auto offset = address & (page_size - 1);
+		const auto length = std::min<std::size_t>(size, page_size - offset);
+		const auto page = address - offset;
+		/* An executable alias is a holder even when this mapping is data.
+		 * The next dispatch consumes the notifications and retires its
+		 * translations, so the addresses need not be returned here. */
+		::uml::memory::FramePublication publication{};
+		if (memory_.publish_frame_store(address, length, execution_context_,
+			nullptr, 0, publication)) {
+			published_code_ = true;
+		} else if (memory_.is_executable(page)) {
+			memory_.invalidate_code(page, execution_context_);
+			published_code_ = true;
+		}
+		size -= length;
+		address += length;
+	}
+}
+
 namespace {
+
+void finish_step(SegmentStep &step, const AddressSpaceSegmentMemory &memory) noexcept
+{
+	if (step.result.outcome == SegmentOutcome::memory_fault)
+		step.fault = memory.fault();
+	else if (step.result.outcome == SegmentOutcome::retired && memory.published_code())
+		step.result.outcome = SegmentOutcome::retired_changed;
+}
 
 /* The instruction RIP names, or why there is none. */
 [[nodiscard]] bool decode_step(CpuState &cpu,
@@ -1635,8 +1782,7 @@ SegmentStep check_segment_step(CpuState &cpu,
 	AddressSpaceSegmentMemory segment_memory{memory, execution_context};
 	step.result = prepare_segment_step(cpu, segment_memory,
 		step.instruction, string_elements);
-	if (step.result.outcome == SegmentOutcome::memory_fault)
-		step.fault = segment_memory.fault();
+	finish_step(step, segment_memory);
 	if (step.result.outcome == SegmentOutcome::run && !cpu.flat_segments)
 		for (auto *operand : {&step.instruction.destination,
 			&step.instruction.source, &step.instruction.auxiliary})
@@ -1659,8 +1805,7 @@ SegmentStep run_segment_step(CpuState &cpu,
 	AddressSpaceSegmentMemory segment_memory{memory, execution_context};
 	step.result = execute_segment_instruction(cpu, segment_memory,
 		step.instruction);
-	if (step.result.outcome == SegmentOutcome::memory_fault)
-		step.fault = segment_memory.fault();
+	finish_step(step, segment_memory);
 	return step;
 }
 

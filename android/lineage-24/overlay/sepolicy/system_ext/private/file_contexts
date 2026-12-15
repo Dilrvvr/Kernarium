@@ -16,3 +16,9 @@
 /(system_ext|system/system_ext)/bin/kernarium_sms_listener  u:object_r:kernarium_sms_listener_exec:s0
 /(system_ext|system/system_ext)/bin/kernarium_sms_wake\.sh  u:object_r:kernarium_sms_wake_exec:s0
 /dev/socket/kernarium_sms  u:object_r:kernarium_sms_socket:s0
+
+/(system_ext|system/system_ext)/bin/kernarium_stream_relay  u:object_r:kernarium_stream_relay_exec:s0
+/dev/socket/kernarium_clipboard  u:object_r:kernarium_clipboard_socket:s0
+
+/(system_ext|system/system_ext)/bin/kernarium_speech_relay  u:object_r:kernarium_speech_relay_exec:s0
+/dev/socket/kernarium_speech  u:object_r:kernarium_speech_socket:s0

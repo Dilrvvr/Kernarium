@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yi Xie <imxieyi@users.noreply.github.com>
-Date: Sat, 19 Sep 2026 11:34:29 +0900
+Date: Fri, 4 Dec 2026 00:28:23 +0900
 Subject: [PATCH] kosmickrisp: retire a Metal command queue a failure has
  killed
 
@@ -16,19 +16,23 @@ fraction fails every remaining case after the collapse.
 The queue accepts work and runs none of it, and Metal 4 offers nothing
 that resets one, so the driver stops using it. The replacement is
 committed to on the queue's own submit thread and only once Metal has
-reported every submission the retired queue was given, which keeps this
-driver's single-queue ordering intact: no submission is split across the
-two queues, and the retired queue holds no report that could arrive
-after its owed signals were made good.
+reported every commit the retired queue was given, which keeps this
+driver's single-queue ordering intact: no commit is split across the two
+queues, and the retired queue holds no report that could arrive after
+its owed signals were made good. Every commit record holds its own
+reference to the native queue it went to, so the retired queue lives
+until its last report has been handled. The replacement joins the
+residency set before it takes any work.
 
 Retirement reads a queue's reports and its failure under one lock, so
-the commit callback publishes a submission's report and the failure it
-carries in the same critical section. Otherwise a failing queue would
-look drained and healthy in between, and a later failing submission
-could find the earlier one's report already counted, retire the queue,
-clear its failure count, and let the first callback fail the queue that
-replaced it. The error is described and printed before the lock is
-taken so nothing unbounded runs inside it.
+the shared report callback publishes a commit's report and the failure it
+carries in the same critical section, first submissions, replays and
+every other commit alike. Otherwise a failing queue would look drained
+and healthy in between, and a later failing commit could find the
+earlier one's report already counted, retire the queue, clear its
+failure count, and let the first callback fail the queue that replaced
+it. The error is described and printed before the lock is taken so
+nothing unbounded runs inside it.
 
 The callback also acts on its report inside that critical section: the
 sweep a failure owes, the one a completion after a failure owes, and the
@@ -44,18 +48,41 @@ The timeout contract in kk_queue_error.h said a device survives a
 timeout because the queue keeps working. The device still survives, but
 now because the queue that reported it is retired, and the contract says
 so.
+
+The window system used to be handed the native queue as a bare handle, which
+a retirement could release while the caller was still using it. It now
+reaches the queue through with_mtl4_command_queue, which runs a callback
+with the queue held for the call, and the handle is swapped under a mutex of
+its own that the callback also takes. The residency sets of an existing
+swapchain's layer are not moved to a replacement queue: no shipped path
+creates a swapchain through this driver, and one that did would need them
+registered under the lock the retirement takes.
+
+Tests: commit_accounting reports a timeout against a commit and checks
+that nothing is replaced until the next submission, that the next
+submission goes to a new queue with a fresh failure count and delivers
+its own signal, that a healthy queue is not replaced, and that a replay
+whose report fails is completed and accounted like any other commit and
+retires its queue in turn, and that the native queue handed to the window
+system is neither retired nor released while the call that was given it runs.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- src/kosmickrisp/vulkan/kk_queue.c       | 191 ++++++++++++++++++------
- src/kosmickrisp/vulkan/kk_queue.h       |   5 +-
- src/kosmickrisp/vulkan/kk_queue_error.c |  11 +-
- src/kosmickrisp/vulkan/kk_queue_error.h |  18 +--
- 4 files changed, 163 insertions(+), 62 deletions(-)
+ src/kosmickrisp/vulkan/kk_queue.c             | 170 ++++++++--
+ src/kosmickrisp/vulkan/kk_queue.h             |  14 +-
+ src/kosmickrisp/vulkan/kk_queue_error.c       |  11 +-
+ src/kosmickrisp/vulkan/kk_queue_error.h       |  18 +-
+ src/kosmickrisp/vulkan/kk_wsi.c               |  15 +-
+ .../vulkan/tests/test_commit_accounting.m     | 316 +++++++++++++++++-
+ src/vulkan/wsi/wsi_common.h                   |   9 +-
+ src/vulkan/wsi/wsi_common_metal.c             |  32 +-
+ 8 files changed, 514 insertions(+), 71 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
-index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771d124ea14 100644
+index f4395d0287d0c406d796ae91c66e8a1204b744ec..b1aca27d378b5a3de19b5e5dda7f1f80ebf1c78d 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.c
 +++ b/src/kosmickrisp/vulkan/kk_queue.c
-@@ -63,12 +63,11 @@ kk_queue_signals_prune_locked(struct kk_queue_feedback *feedback)
+@@ -116,12 +116,11 @@ kk_queue_signals_prune_locked(struct kk_queue_feedback *feedback)
   * nothing on it can signal any more, or to the waiter's bound. A record whose
   * event has already passed its value is not raised either. */
  static unsigned
@@ -70,7 +97,7 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
     kk_queue_signals_prune_locked(feedback);
     struct kk_queue_signal *records = util_dynarray_begin(&feedback->signals);
     uint32_t count =
-@@ -105,6 +104,17 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
+@@ -158,6 +157,17 @@ kk_queue_signals_make_good(struct kk_queue_feedback *feedback,
        }
     }
     kk_queue_signals_prune_locked(feedback);
@@ -88,7 +115,7 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
     simple_mtx_unlock(&feedback->signal_mutex);
  
     return made_good;
-@@ -142,14 +152,6 @@ kk_queue_complete_owed_signals(struct kk_queue *queue, mtl_shared_event *event)
+@@ -195,14 +205,6 @@ kk_queue_complete_owed_signals(struct kk_queue *queue, mtl_shared_event *event)
     return owed;
  }
  
@@ -103,9 +130,9 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
  static void
  kk_queue_feedback_unref(struct kk_queue_feedback *feedback)
  {
-@@ -214,15 +216,85 @@ kk_queue_record_signal(struct kk_queue_feedback *feedback,
-  * the queue may run before the record it would have resolved exists. Both
-  * sides therefore check, and whichever happens second does the work. */
+@@ -315,15 +317,96 @@ kk_queue_record_signal(struct kk_queue_feedback *feedback,
+  * queue may run before the record it would have resolved exists. Both sides
+  * therefore check, and whichever happens second does the work. */
  static void
 +kk_queue_resolve_if_drained_locked(struct kk_queue_feedback *feedback)
 +{
@@ -139,12 +166,14 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 + *
 + * The replacement is made here, on the queue's own submit thread, so nothing
 + * observes a half-swapped handle, and only once Metal has reported every
-+ * submission the retired queue was given. Waiting for that is what keeps the
-+ * driver's single-queue ordering intact: no submission is ever split across the
++ * commit the retired queue was given. Waiting for that is what keeps the
++ * driver's single-queue ordering intact: no commit is ever split across the
 + * two queues, and the retired queue has no report left that could arrive after
-+ * its signals were made good. A queue that never drains is a queue that stopped
-+ * reporting, which is device loss and is handled as such.
-+ */
++ * its signals were made good. A queue that never drains is a queue that
++ * stopped reporting, which is device loss and is handled as such.
++ *
++ * Every commit record holds its own reference to the native queue it went to,
++ * so the retired queue lives until its last report has been handled. */
 +static bool
 +kk_queue_replace_retired(struct kk_queue *queue)
 +{
@@ -169,17 +198,16 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 +    * exists. */
 +   kk_queue_signals_make_good(feedback, UINT64_MAX);
 +
++   mtx_lock(&queue->handle_mutex);
 +   mtl_command_queue *retired = queue->mtl_handle;
 +   queue->mtl_handle = replacement;
++   mtx_unlock(&queue->handle_mutex);
 +
 +   simple_mtx_lock(&feedback->signal_mutex);
-+   mtl_command_queue *retired_service = feedback->queue;
-+   feedback->queue = mtl_retain(replacement);
 +   /* The replacement owes nothing, so the recovery rules go back to sleep. */
 +   feedback->failures = 0u;
 +   simple_mtx_unlock(&feedback->signal_mutex);
 +
-+   mtl_release(retired_service);
 +   mtl_command_queue_remove_residency_set(retired, dev->residency_set.handle);
 +   mtl_release(retired);
 +
@@ -190,39 +218,25 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 +           "KosmicKrisp retired the Metal command queue a failure had left "
 +           "rejecting every submission, and committed to a new one\n");
 +   return true;
++}
++
++void
++kk_queue_with_native_queue(struct kk_queue *queue,
++                           void (*fn)(void *native_queue, void *data),
++                           void *data)
++{
++   mtx_lock(&queue->handle_mutex);
++   fn(queue->mtl_handle, data);
++   mtx_unlock(&queue->handle_mutex);
  }
  
- static struct kk_queue_submission *
-@@ -243,53 +315,71 @@ commit_callback(struct mtl_feedback_data *data)
-    struct kk_queue_submission *submission = data->user_data;
-    struct kk_queue_feedback *feedback = submission->feedback;
+ void
+@@ -447,39 +530,51 @@ kk_commit_part_done(struct mtl_feedback_data *data)
+    }
  
--   /* A serial is reserved immediately before its commit, so a submission the
--    * queue is still holding always keeps this below last_serial. */
--   simple_mtx_lock(&feedback->signal_mutex);
--   ++feedback->reported;
--   simple_mtx_unlock(&feedback->signal_mutex);
-+   char report[KK_QUEUE_ERROR_REPORT_SIZE];
-+   const bool failed = data->error != MTL_COMMAND_QUEUE_ERROR_NONE;
-+   /* A lost queue owes every signal it still holds, because it runs nothing
-+    * further. A survivable failure owes only the signals ordered behind the
-+    * submission it names. */
-+   const bool lost = failed && kk_queue_error_is_device_lost(data);
- 
--   if (data->error != MTL_COMMAND_QUEUE_ERROR_NONE) {
--      char report[KK_QUEUE_ERROR_REPORT_SIZE];
-+   if (failed) {
-       kk_queue_error_describe(report, sizeof(report), data);
-       fprintf(stderr, "KosmicKrisp %s\n", report);
-+   }
- 
--      /* A lost queue owes every signal it still holds, because it runs
--       * nothing further. A survivable failure owes only the signals ordered
--       * behind the submission it names. */
--      bool lost = kk_queue_error_is_device_lost(data);
--      simple_mtx_lock(&feedback->signal_mutex);
-+   /* A serial is reserved immediately before its commit, so a submission the
-+    * queue is still holding always keeps this below last_serial.
+    /* A serial is reserved immediately before its commit, so a commit the queue
+-    * is still holding keeps this below last_serial. */
++    * is still holding keeps this below last_serial.
 +    *
 +    * Publish the report together with the failure it carries. Retirement reads
 +    * both under this lock and acts once the queue has failed and has answered
@@ -235,42 +249,41 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 +    * dropped, the submit thread can retire a queue this report drained, clear
 +    * its failures and enqueue signals on the replacement at the serial it
 +    * last committed, so a sweep decided here and run after the lock would
-+    * raise signals whose work the replacement has not run.
-+    */
++    * raise signals whose work the replacement has not run. */
 +   unsigned made_good = 0u;
-+   simple_mtx_lock(&feedback->signal_mutex);
-+   ++feedback->reported;
-+   if (failed) {
+    simple_mtx_lock(&feedback->signal_mutex);
+    assert(part->serial <= feedback->last_serial);
+    ++feedback->reported;
+-   simple_mtx_unlock(&feedback->signal_mutex);
+-
+    if (failed) {
+-      /* A lost queue owes every signal it still holds, because it runs
+-       * nothing further. A survivable failure owes only the signals ordered
+-       * behind the commit it names. */
+-      simple_mtx_lock(&feedback->signal_mutex);
 +      /* Survived or not, a failed queue runs nothing more that can be
-+       * trusted. */
++       * trusted. A lost queue owes every signal it still holds, because it
++       * runs nothing further; a survivable failure owes only the signals
++       * ordered behind the commit it names. */
        ++feedback->failures;
 -      simple_mtx_unlock(&feedback->signal_mutex);
 -      unsigned made_good = kk_queue_signals_make_good(
 +      made_good = kk_queue_signals_make_good_locked(
-          feedback, lost ? UINT64_MAX : submission->serial);
+          feedback, lost ? UINT64_MAX : part->serial);
 -      if (made_good)
 -         fprintf(stderr,
 -                 "KosmicKrisp completed %u timeline signal%s the failed "
 -                 "submission owed, so its waiters do not block forever\n",
 -                 made_good, made_good == 1u ? "" : "s");
--
--      /* Device teardown clears this pointer under the same lock. Never carry
--       * a Vulkan pointer outside the lock into an asynchronous callback. */
--      if (lost) {
--         simple_mtx_lock(&feedback->mutex);
--         if (feedback->device)
--            vk_device_set_lost(&feedback->device->vk, "Metal %s", report);
--         simple_mtx_unlock(&feedback->mutex);
--      }
 -   } else if (p_atomic_read(&feedback->failures) > 0u) {
 +   } else if (feedback->failures > 0u) {
        /* This queue processes what it is given in order, so a completion also
-        * proves it went past every signal enqueued before this submission.
-        * One of those still short of its value was discarded rather than run,
-        * which is how the work killed behind a reported failure gets resolved
-        * without a report of its own. */
--      kk_queue_signals_make_good(feedback, submission->serial - 1u);
-+      kk_queue_signals_make_good_locked(feedback, submission->serial - 1u);
+        * proves it went past every signal enqueued before this commit. One of
+        * those still short of its value was discarded rather than run, which is
+        * how the work killed behind a reported failure gets resolved without a
+        * report of its own. */
+-      kk_queue_signals_make_good(feedback, part->serial - 1u);
++      kk_queue_signals_make_good_locked(feedback, part->serial - 1u);
     } else {
        /* A completion proves every signal ordered ahead of it has run. */
 -      kk_queue_signals_retire(feedback);
@@ -285,19 +298,10 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 +              "KosmicKrisp completed %u timeline signal%s the failed "
 +              "submission owed, so its waiters do not block forever\n",
 +              made_good, made_good == 1u ? "" : "s");
-+
-+   /* Device teardown clears this pointer under the same lock. Never carry
-+    * a Vulkan pointer outside the lock into an asynchronous callback. */
-+   if (lost) {
-+      simple_mtx_lock(&feedback->mutex);
-+      if (feedback->device)
-+         vk_device_set_lost(&feedback->device->vk, "Metal %s", report);
-+      simple_mtx_unlock(&feedback->mutex);
-+   }
  
-    if (feedback->submit_timing) {
-       /* These host-second timestamps cover the entire committed Metal batch.
-@@ -393,6 +483,13 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+    /* These host-second timestamps cover the entire committed Metal batch,
+     * including copies and clears. They are not Vulkan timestamp queries.
+@@ -694,6 +789,13 @@ kk_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
     if (vk_queue_is_lost(&queue->vk))
        return VK_ERROR_DEVICE_LOST;
  
@@ -308,14 +312,30 @@ index 507b0b8e22f2e1bf30335d7abeee9a60441a0b04..73bd1f010677394f5421bc268fe49771
 +                               "Failed to replace the Metal command queue a "
 +                               "failure retired");
 +
-    for (struct vk_sync_wait *wait = submit->waits,
-                             *end = submit->waits + submit->wait_count;
-         wait != end; ++wait) {
+    /* A failure to keep a signal's debt is found before the submission has
+     * published anything. The runtime loses the queue when the submit thread
+     * made the call, and hands the error back to the caller of vkQueueSubmit
+@@ -840,6 +942,7 @@ kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+    mtx_init(&queue->mutex, mtx_plain);
+    u_cnd_monotonic_init(&queue->cond);
+ 
++   mtx_init(&queue->handle_mutex, mtx_plain);
+    queue->mtl_handle = mtl_new_command_queue(dev->mtl_handle);
+    mtl_command_queue_add_residency_set(queue->mtl_handle,
+                                        dev->residency_set.handle);
+@@ -893,6 +996,7 @@ kk_queue_finish(struct kk_device *dev, struct kk_queue *queue)
+ 
+    u_cnd_monotonic_destroy(&queue->cond);
+    mtx_destroy(&queue->mutex);
++   mtx_destroy(&queue->handle_mutex);
+ 
+    kk_queue_feedback_unref(feedback);
+    queue->feedback = NULL;
 diff --git a/src/kosmickrisp/vulkan/kk_queue.h b/src/kosmickrisp/vulkan/kk_queue.h
-index ae0a65d8b2223d23eaaf1be9c6c18b0459f004a7..015e724e083ea39ca33200b0f709dca558b12d2e 100644
+index d081c05ab49df046d4c64641ae23f2a77b084490..a79c443f21661c203d956c982ba27bf29293b101 100644
 --- a/src/kosmickrisp/vulkan/kk_queue.h
 +++ b/src/kosmickrisp/vulkan/kk_queue.h
-@@ -47,7 +47,10 @@ struct kk_queue_feedback {
+@@ -62,7 +62,10 @@ struct kk_queue_feedback {
     struct util_dynarray signals;
     /* How many failures Metal has reported against this queue. A queue that
      * has never failed owes nothing it has not delivered, so the recovery
@@ -327,6 +347,29 @@ index ae0a65d8b2223d23eaaf1be9c6c18b0459f004a7..015e724e083ea39ca33200b0f709dca5
     uint32_t failures;
  };
  
+@@ -74,6 +77,9 @@ void kk_commit_unref(struct kk_commit *commit);
+ struct kk_queue {
+    struct vk_queue vk;
+    struct mtl_command_queue *mtl_handle;
++   /* Held to read the handle from any thread but the submit thread, and by
++    * the submit thread to replace it. */
++   mtx_t handle_mutex;
+    struct kk_queue_feedback *feedback;
+ 
+    /* Resources for command buffer re-recording. These are required for
+@@ -100,6 +106,12 @@ kk_queue_device(struct kk_queue *queue)
+ uint64_t kk_queue_complete_owed_signals(struct kk_queue *queue,
+                                         mtl_shared_event *event);
+ 
++/* Runs fn with the native queue, which cannot be retired and released before
++ * fn returns. fn must not call back into the driver. */
++void kk_queue_with_native_queue(struct kk_queue *queue,
++                                void (*fn)(void *native_queue, void *data),
++                                void *data);
++
+ VkResult kk_queue_init(struct kk_device *dev, struct kk_queue *queue,
+                        const VkDeviceQueueCreateInfo *pCreateInfo,
+                        uint32_t index_in_family);
 diff --git a/src/kosmickrisp/vulkan/kk_queue_error.c b/src/kosmickrisp/vulkan/kk_queue_error.c
 index 66e8e1e365f641dab079cb9816f465a953d82b11..5f3ce0fbe9e8bf441aa51d14bf76ba559b53a9e7 100644
 --- a/src/kosmickrisp/vulkan/kk_queue_error.c
@@ -356,7 +399,7 @@ index 66e8e1e365f641dab079cb9816f465a953d82b11..5f3ce0fbe9e8bf441aa51d14bf76ba55
  }
  
 diff --git a/src/kosmickrisp/vulkan/kk_queue_error.h b/src/kosmickrisp/vulkan/kk_queue_error.h
-index bd564c9ec9f0039cb6f1ac08d94d9108f8f2fc9d..ed26989e1aabaf52ed9398dc66da09ca490b1971 100644
+index bd564c9ec9f0039cb6f1ac08d94d9108f8f2fc9d..11d3681ae01b04e915ca1cc8bd2c5b1e6581fa86 100644
 --- a/src/kosmickrisp/vulkan/kk_queue_error.h
 +++ b/src/kosmickrisp/vulkan/kk_queue_error.h
 @@ -26,15 +26,15 @@ kk_queue_error_has_execution_interval(const struct mtl_feedback_data *data);
@@ -378,9 +421,498 @@ index bd564c9ec9f0039cb6f1ac08d94d9108f8f2fc9d..ed26989e1aabaf52ed9398dc66da09ca
 + * so the driver retires that queue for a new one (see kk_queue.c) rather than
 + * losing the device and every result that would follow; a timeout for a
 + * submission Metal admitted is reported and survived.
-+ * What such a report puts in doubt is that one submission's contents, which the
-+ * driver cannot repair and Vulkan cannot express short of device loss; the
-+ * work itself is where that shows.
++ * What such a report puts in doubt is that one submission's contents, which
++ * the driver cannot repair and Vulkan cannot express short of device loss;
++ * the work itself is where that shows.
   *
   * Every other error, and a timeout for a submission the queue never admitted
   * or started and abandoned without an end timestamp, means the queue stopped
+diff --git a/src/kosmickrisp/vulkan/kk_wsi.c b/src/kosmickrisp/vulkan/kk_wsi.c
+index d86376656ef27a0ff698d155703d2254322e598c..3e20961979b0f9c849e0145a35624d1a90ae7ec1 100644
+--- a/src/kosmickrisp/vulkan/kk_wsi.c
++++ b/src/kosmickrisp/vulkan/kk_wsi.c
+@@ -90,15 +90,14 @@ kk_encode_drawable_present(VkCommandBuffer vk_cmd, void *drawable)
+    cmd->drawable = drawable;
+ }
+ 
+-static void *
+-kk_get_mtl4_command_queue(VkDevice device)
++static void
++kk_with_mtl4_command_queue(VkDevice device,
++                           void (*fn)(void *mtl4_queue, void *data),
++                           void *data)
+ {
+    VK_FROM_HANDLE(kk_device, dev, device);
+-   if (dev->has_queue) {
+-      return dev->queue.mtl_handle;
+-   }
+-
+-   return NULL;
++   if (dev->has_queue)
++      kk_queue_with_native_queue(&dev->queue, fn, data);
+ }
+ 
+ static struct vk_queue *
+@@ -129,7 +128,7 @@ kk_init_wsi(struct kk_physical_device *pdev)
+    wsi->metal.bind_drawable_to_vkimage = kk_bind_drawable_to_vkimage;
+    wsi->metal.encode_drawable_present = kk_encode_drawable_present;
+    wsi->metal.cmd_blit_image = kk_wsi_cmd_blit_image;
+-   wsi->metal.get_mtl4_command_queue = kk_get_mtl4_command_queue;
++   wsi->metal.with_mtl4_command_queue = kk_with_mtl4_command_queue;
+    wsi->get_blit_queue = kk_get_blit_queue;
+ 
+    pdev->vk.wsi_device = wsi;
+diff --git a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+index f4ce66cebeddd2dd740c3a4a20c417d2befd1ffe..58b12f8ea622f5a2aafcc6a8d3dadf803602fe5c 100644
+--- a/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
++++ b/src/kosmickrisp/vulkan/tests/test_commit_accounting.m
+@@ -31,6 +31,12 @@
+  * - A fatal report publishes the loss of the device before it completes
+  *   anything, so a waiter asleep on a signal it completes wakes to a lost
+  *   device and never to success.
++ * - A queue that reported a failure is retired at the next submission, once
++ *   it has answered for everything it was given and not before: the
++ *   replacement takes the next commit, the failure count starts again, and a
++ *   failing replay is accounted like any other commit.
++ * - The native queue the window system is handed cannot be retired and
++ *   released while that call is using it.
+  *
+  * Failures are injected by interposing the Metal calls the driver makes, and a
+  * report the test delivers itself carries any error the test chooses. */
+@@ -39,6 +45,7 @@
+ #include "kk_cmd_buffer.h"
+ #include "kk_cmd_pool.h"
+ #include "kk_device.h"
++#include "kk_physical_device.h"
+ #include "kk_queue.h"
+ #include "util/u_atomic.h"
+ 
+@@ -291,9 +298,10 @@ - (CFTimeInterval)GPUEndTime
+ static void
+ wait_gpu_idle(struct kk_fixture *f)
+ {
++   id<MTL4CommandQueue> queue = (id<MTL4CommandQueue>)f->dev->queue.mtl_handle;
+    const bool was_swallowing = atomic_exchange(&swallowing, false);
+-   id<MTLSharedEvent> done = [[f->held.native device] newSharedEvent];
+-   [f->held.native signalEvent:done value:1];
++   id<MTLSharedEvent> done = [[queue device] newSharedEvent];
++   [queue signalEvent:done value:1];
+    CHECK([done waitUntilSignaledValue:1 timeoutMS:10000]);
+    [done release];
+    atomic_store(&swallowing, was_swallowing);
+@@ -687,6 +695,7 @@ - (CFTimeInterval)GPUEndTime
+          CHECK(vkEndCommandBuffer(command[i]) == VK_SUCCESS);
+       }
+ 
++      atomic_store(&deferred_count, 0);
+       atomic_store(&deferring, true);
+       atomic_store(&swallowing, true);
+       atomic_store(&swallowed, 0);
+@@ -784,7 +793,7 @@ - (CFTimeInterval)GPUEndTime
+    between.swept = value == 1;
+    between.destroy(between.device, between.semaphore, NULL);
+    between.semaphore = VK_NULL_HANDLE;
+-   between.alive = [between.watch pointerAtIndex:0] != NULL;
++   between.alive = live_objects(between.watch) != 0;
+    /* Metal is handed the event next; fail here, rather than in Metal, when it
+     * is gone. */
+    if (!between.alive) {
+@@ -881,7 +890,7 @@ - (CFTimeInterval)GPUEndTime
+ 
+       /* Whatever the submission took is given back. */
+       wait_gpu_idle(&f);
+-      KK_WAIT_UNTIL([between.watch pointerAtIndex:0] == NULL);
++      wait_released(between.watch, "signal event");
+       [between.watch release];
+       between.watch = nil;
+       KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
+@@ -1011,6 +1020,303 @@ - (CFTimeInterval)GPUEndTime
+    }
+ }
+ 
++/* A queue that has reported a failure is replaced by the next submission. */
++static void
++case_retirement(void)
++{
++   @autoreleasepool {
++      VkPhysicalDeviceVulkan12Features features = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++         .timelineSemaphore = VK_TRUE,
++      };
++      struct kk_fixture f;
++      kk_fixture_create_with(&f, &features);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      LOAD_D(vkCreateSemaphore);
++      LOAD_D(vkDestroySemaphore);
++      LOAD_D(vkGetSemaphoreCounterValue);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      unsigned free_buffers;
++      uint64_t last, reported;
++
++      VkSemaphoreTypeCreateInfo type = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++         .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++      };
++      VkSemaphoreCreateInfo semaphore_info = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++         .pNext = &type,
++      };
++      VkSemaphore timeline[2];
++      for (unsigned i = 0; i < 2; i++)
++         CHECK(vkCreateSemaphore(device, &semaphore_info, NULL, &timeline[i]) ==
++               VK_SUCCESS);
++
++      /* [0] and [1] and [3] are recorded for one submission; [2] is
++       * resubmitted, so its second submission is a replay. */
++      VkCommandBuffer command[4] = {f.command, VK_NULL_HANDLE, VK_NULL_HANDLE,
++                                    VK_NULL_HANDLE};
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = f.pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 3,
++      };
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &command[1]) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 4; i++) {
++         VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = i == 2 ? 0u : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++         };
++         CHECK(vkBeginCommandBuffer(command[i], &begin) == VK_SUCCESS);
++         f.fill(command[i], f.buffer, 0, 4096, 0x2000u + i);
++         CHECK(vkEndCommandBuffer(command[i]) == VK_SUCCESS);
++      }
++
++      const uint64_t one = 1;
++      /* Submits one command buffer, signalling `semaphore` if it is given,
++       * and waits until the queue has taken it. */
++      uint64_t expect_serial = 0;
++#define SUBMIT(cmd, semaphore_or_null)                                         \
++   do {                                                                        \
++      VkTimelineSemaphoreSubmitInfo signal_info = {                            \
++         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,            \
++         .signalSemaphoreValueCount = 1,                                       \
++         .pSignalSemaphoreValues = &one,                                       \
++      };                                                                       \
++      VkSemaphore signalled = (semaphore_or_null);                             \
++      VkSubmitInfo submit = {                                                  \
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,                               \
++         .pNext = signalled ? &signal_info : NULL,                             \
++         .commandBufferCount = 1,                                              \
++         .pCommandBuffers = &(cmd),                                            \
++         .signalSemaphoreCount = signalled ? 1u : 0u,                          \
++         .pSignalSemaphores = &signalled,                                      \
++      };                                                                       \
++      CHECK(vkQueueSubmit(f.t.queue, 1, &submit, VK_NULL_HANDLE) ==            \
++            VK_SUCCESS);                                                       \
++      ++expect_serial;                                                         \
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported),                   \
++                     last == expect_serial));                                  \
++   } while (0)
++
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++      mtl_command_queue *first_queue = f.dev->queue.mtl_handle;
++
++      /* A commit that fails, and a signal Metal dropped behind it. */
++      atomic_store(&swallowing, true);
++      SUBMIT(command[0], timeline[0]);
++      wait_gpu_idle(&f);
++      atomic_store(&swallowing, false);
++      deliver_report(0, true);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 1 && reported == 1);
++      CHECK(p_atomic_read(&feedback->failures) == 1);
++      uint64_t value;
++      CHECK(vkGetSemaphoreCounterValue(device, timeline[0], &value) ==
++            VK_SUCCESS);
++      CHECK(value == 1);
++      /* Nothing replaces the queue until something is submitted to it. */
++      CHECK(f.dev->queue.mtl_handle == first_queue);
++
++      /* The next submission is the first on a new queue, and its own signal
++       * goes through it. */
++      SUBMIT(command[1], timeline[1]);
++      mtl_command_queue *second_queue = f.dev->queue.mtl_handle;
++      CHECK(second_queue != first_queue);
++      CHECK(object_getClass((id)second_queue) ==
++            object_getClass((id)first_queue));
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++      wait_gpu_idle(&f);
++      CHECK(vkGetSemaphoreCounterValue(device, timeline[1], &value) ==
++            VK_SUCCESS);
++      CHECK(value == 1);
++      deliver_report(1, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 2 && reported == 2);
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++
++      /* A healthy queue is not replaced. A first submission, then a replay
++       * of it. */
++      SUBMIT(command[2], VK_NULL_HANDLE);
++      CHECK(f.dev->queue.mtl_handle == second_queue);
++      wait_gpu_idle(&f);
++      deliver_report(2, false);
++      KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
++      SUBMIT(command[2], VK_NULL_HANDLE);
++      CHECK(f.dev->queue.mtl_handle == second_queue);
++      CHECK(kk_in_flight(f.dev) == 1);
++      wait_gpu_idle(&f);
++
++      /* The replay is the commit that fails. It reports through the same
++       * callback as every other commit: counted, completed, and its buffer
++       * back on the free list, and the queue it failed on is retired next. */
++      deliver_report(3, true);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 4 && reported == 4);
++      CHECK(p_atomic_read(&feedback->failures) == 1);
++      CHECK(kk_in_flight(f.dev) == 0);
++      CHECK(kk_pool_buffers(f.dev, &free_buffers) == 1);
++      CHECK(free_buffers == 1);
++      CHECK(f.dev->queue.mtl_handle == second_queue);
++
++      SUBMIT(command[3], VK_NULL_HANDLE);
++      mtl_command_queue *third_queue = f.dev->queue.mtl_handle;
++      CHECK(third_queue != second_queue && third_queue != first_queue);
++      CHECK(p_atomic_read(&feedback->failures) == 0);
++      wait_gpu_idle(&f);
++      deliver_report(4, false);
++      kk_serials(feedback, &last, &reported);
++      CHECK(last == 5 && reported == 5);
++      CHECK(f.dev->queue.mtl_handle == third_queue);
++      atomic_store(&deferring, false);
++#undef SUBMIT
++
++      KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
++      for (unsigned i = 0; i < 2; i++)
++         vkDestroySemaphore(device, timeline[i], NULL);
++      kk_fixture_finish(&f);
++   }
++}
++
++struct submitter {
++   VkQueue queue;
++   PFN_vkQueueSubmit submit;
++   VkSubmitInfo info;
++   VkResult result;
++};
++
++static void *
++submitter_main(void *arg)
++{
++   struct submitter *s = arg;
++   s->result = s->submit(s->queue, 1, &s->info, VK_NULL_HANDLE);
++   return NULL;
++}
++
++/* What the window system's call does with the native queue, and what the
++ * submission that would retire it does meanwhile. */
++static struct {
++   struct kk_queue *queue;
++   void *seen;
++   NSPointerArray *watch;
++   struct submitter *submitter;
++   pthread_t thread;
++   bool alive;
++   bool unchanged;
++} during;
++
++static void
++use_native_queue(void *native_queue, void *data)
++{
++   (void)data;
++   during.seen = native_queue;
++   during.watch = [[NSPointerArray weakObjectsPointerArray] retain];
++   [during.watch addPointer:native_queue];
++   CHECK(pthread_create(&during.thread, NULL, submitter_main,
++                        during.submitter) == 0);
++   /* Long enough for the submission to have retired the queue, if it may. */
++   usleep(300 * 1000);
++   during.alive = live_objects(during.watch) != 0;
++   during.unchanged = during.queue->mtl_handle == native_queue;
++}
++
++/* The window system borrows the native queue to make a layer's residency set
++ * resident, and the driver may replace the queue at any submission. The
++ * queue is valid for the whole call, so a submission that would retire it
++ * waits for the call. */
++static void
++case_native_queue_access(void)
++{
++   @autoreleasepool {
++      VkPhysicalDeviceVulkan12Features features = {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
++         .timelineSemaphore = VK_TRUE,
++      };
++      struct kk_fixture f;
++      kk_fixture_create_with(&f, &features);
++      install_interposers(&f);
++      KK_LOAD_DEVICE_FUNCTIONS(f.t);
++      struct kk_queue_feedback *feedback = f.dev->queue.feedback;
++      uint64_t last, reported;
++
++      VkCommandBuffer command[2] = {f.command, VK_NULL_HANDLE};
++      VkCommandBufferAllocateInfo command_info = {
++         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++         .commandPool = f.pool,
++         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++         .commandBufferCount = 1,
++      };
++      CHECK(vkAllocateCommandBuffers(device, &command_info, &command[1]) ==
++            VK_SUCCESS);
++      for (unsigned i = 0; i < 2; i++) {
++         VkCommandBufferBeginInfo begin = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++         };
++         CHECK(vkBeginCommandBuffer(command[i], &begin) == VK_SUCCESS);
++         f.fill(command[i], f.buffer, 0, 4096, 0x4000u + i);
++         CHECK(vkEndCommandBuffer(command[i]) == VK_SUCCESS);
++      }
++
++      /* A commit that fails and is reported, so the next submission retires
++       * the queue. */
++      atomic_store(&deferred_count, 0);
++      atomic_store(&deferring, true);
++      VkSubmitInfo first = {
++         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++         .commandBufferCount = 1,
++         .pCommandBuffers = &command[0],
++      };
++      CHECK(vkQueueSubmit(f.t.queue, 1, &first, VK_NULL_HANDLE) == VK_SUCCESS);
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported), last == 1u));
++      wait_gpu_idle(&f);
++      deliver_report(0, true);
++      KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
++      CHECK(p_atomic_read(&feedback->failures) == 1);
++      mtl_command_queue *retiring = f.dev->queue.mtl_handle;
++
++      struct submitter submitter = {
++         .queue = f.t.queue,
++         .submit = vkQueueSubmit,
++         .info = {
++            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++            .commandBufferCount = 1,
++            .pCommandBuffers = &command[1],
++         },
++      };
++      during.queue = &f.dev->queue;
++      during.submitter = &submitter;
++      struct kk_physical_device *pdev = kk_device_physical(f.dev);
++      CHECK(pdev->wsi_device.metal.with_mtl4_command_queue);
++      pdev->wsi_device.metal.with_mtl4_command_queue(device, use_native_queue,
++                                                     NULL);
++      CHECK(pthread_join(during.thread, NULL) == 0);
++      CHECK(during.seen == retiring);
++      if (!during.alive || !during.unchanged) {
++         fprintf(stderr,
++                 "the native queue was retired while the call using it was "
++                 "running\n");
++         exit(1);
++      }
++      CHECK(submitter.result == VK_SUCCESS);
++      KK_WAIT_UNTIL((kk_serials(feedback, &last, &reported), last == 2u));
++      /* The call has ended, so the submission retired the queue. */
++      CHECK(f.dev->queue.mtl_handle != retiring);
++      wait_gpu_idle(&f);
++      deliver_report(1, false);
++      atomic_store(&deferring, false);
++      [during.watch release];
++      during.watch = nil;
++
++      KK_WAIT_UNTIL(kk_in_flight(f.dev) == 0);
++      kk_fixture_finish(&f);
++   }
++}
++
+ int
+ main(void)
+ {
+@@ -1026,6 +1332,8 @@ - (CFTimeInterval)GPUEndTime
+    case_owed_signals();
+    case_signal_debt_lifetime();
+    case_fatal_with_sleeping_waiter();
++   case_retirement();
++   case_native_queue_access();
+    alarm(0);
+    printf("commit accounting ok\n");
+    return 0;
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index cfb921da3b18722da8d5f4fb5e2847631f26af02..53396aee3786bb49bd584929e3eeb9bd765da61e 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -149,9 +149,12 @@ struct wsi_device {
+ 
+    struct {
+       /* Metal4 requires making CAMetalLayer's residencySet resident for the
+-       * queue that will render to it. We need a way to query the queue to
+-       * make it possible. */
+-      void *(*get_mtl4_command_queue)(VkDevice device);
++       * queue that will render to it. Runs fn with that queue. The driver may
++       * replace the queue at any submission, so the queue is valid only for
++       * the call. */
++      void (*with_mtl4_command_queue)(VkDevice device,
++                                      void (*fn)(void *mtl4_queue, void *data),
++                                      void *data);
+       VkResult (*bind_drawable_to_vkimage)(VkImage image, void *drawable);
+       /* Does not transfer the ownership to the command buffer. The command
+        * buffer must retain the drawable to ensure lifespan. */
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index 684a2701d09ddeb763951f7bfc5772e525aef43d..a4147f0df4c65910a772ca79f3612bb82e6c75a1 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -849,6 +849,22 @@ wsi_metal_create_image(const struct wsi_metal_swapchain *metal_chain,
+    return result;
+ }
+ 
++static void
++wsi_metal_make_queue_resident(void *mtl4_queue, void *layer)
++{
++   if (mtl4_queue)
++      wsi_metal_layer_make_queue_resident((const CAMetalLayer *)layer,
++                                          mtl4_queue);
++}
++
++static void
++wsi_metal_remove_queue_resident(void *mtl4_queue, void *layer)
++{
++   if (mtl4_queue)
++      wsi_metal_layer_remove_queue_resident((const CAMetalLayer *)layer,
++                                            mtl4_queue);
++}
++
+ static VkResult
+ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+                                const VkAllocationCallbacks *pAllocator)
+@@ -872,10 +888,10 @@ wsi_metal_swapchain_destroy(struct wsi_swapchain *wsi_chain,
+ 
+    wsi_metal_release_present_info(chain->present_info);
+ 
+-   if (chain->base.wsi->metal.get_mtl4_command_queue) {
+-      void *mtl4_queue = chain->base.wsi->metal.get_mtl4_command_queue(chain->base.device);
+-      if (mtl4_queue)
+-         wsi_metal_layer_remove_queue_resident(chain->surface->pLayer, mtl4_queue);
++   if (chain->base.wsi->metal.with_mtl4_command_queue) {
++      chain->base.wsi->metal.with_mtl4_command_queue(
++         chain->base.device, wsi_metal_remove_queue_resident,
++         (void *)chain->surface->pLayer);
+    }
+ 
+    wsi_swapchain_finish(&chain->base);
+@@ -968,10 +984,10 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       goto fail_present_info;
+    }
+ 
+-   if (wsi_device->metal.get_mtl4_command_queue) {
+-      void *mtl4_queue = wsi_device->metal.get_mtl4_command_queue(chain->base.device);
+-      if (mtl4_queue)
+-         wsi_metal_layer_make_queue_resident(metal_surface->pLayer, mtl4_queue);
++   if (wsi_device->metal.with_mtl4_command_queue) {
++      wsi_device->metal.with_mtl4_command_queue(
++         chain->base.device, wsi_metal_make_queue_resident,
++         (void *)metal_surface->pLayer);
+    }
+ 
+    uint32_t created_image_count = 0;
